@@ -338,6 +338,32 @@ typedef struct sc_owner_t
   size_t cap;
 } sc_owner_t;
 
+// The walks of one clause or condition: the states that they started from, the
+// states that they ended with, and whether they found no error.
+typedef struct sc_walk_cache_t
+{
+  sc_state_t* in;
+  sc_state_t* out;
+  bool* ok;
+  size_t count;
+  size_t cap;
+} sc_walk_cache_t;
+
+// The walks of the loop condition `cond` that ran with the same context. The
+// fields before `used` are each part of the context that a kept walk depends
+// on. The frames around the condition aren't among them: a walk with an exit to
+// one of them isn't kept.
+typedef struct sc_cond_walks_t
+{
+  ast_t* cond;
+  ast_t* rewalk_while_scope;
+  bool in_quiet_rewalk;
+  bool in_dead_code;
+  // The declarations of the locals that the condition refers to.
+  sc_ast_set_t used;
+  sc_walk_cache_t walks;
+} sc_cond_walks_t;
+
 // What a query from the expr pass checks for at its node.
 typedef enum sc_query_t
 {
@@ -384,6 +410,16 @@ typedef struct sc_ctx_t
   // True while a loop whose first walk failed walks its body, and the
   // condition after it, a second time (sc_walk_loop_backedge).
   bool in_quiet_rewalk;
+  // The walks of loop conditions that a later walk can reuse
+  // (sc_walk_loop_cond).
+  sc_cond_walks_t* cond_walks;
+  size_t cond_walk_count;
+  size_t cond_walk_cap;
+  // During a walk that sc_walk_loop_cond can keep: the lowest index of a frame
+  // that an error, a return, a break or a continue has reached, or the number
+  // of frames when the walk began if there was none. An exit from the function
+  // counts as 0.
+  size_t outermost_exit;
   // Assignments to a let or embed field already reported, so repeated walks
   // report each assignment at most once.
   sc_ast_set_t reported_reassigns;
@@ -762,6 +798,21 @@ static void sc_state_set_assigned(sc_state_t* s, ast_t* def, const char* path,
 }
 
 // The state a walk from `cur` leaves, given that a walk of the same code from
+// `e` is in the result of a walk from `prev_in` that is used for `cur`. Where
+// `e` has the assignment or the consume that it inherited from `prev_in`,
+// give it the one from `cur`.
+static void sc_entry_take_records(sc_entry_t* e, const sc_state_t* prev_in,
+  const sc_state_t* cur)
+{
+  if((e->assigned_at != NULL) &&
+    (sc_state_assigned_at(prev_in, e->def, e->path) == e->assigned_at))
+    e->assigned_at = sc_state_assigned_at(cur, e->def, e->path);
+
+  if((e->consume.at != NULL) &&
+    (sc_state_consumed_at(prev_in, e->def, e->path) == e->consume.at))
+    e->consume.at = sc_state_consumed_at(cur, e->def, e->path);
+}
+
 // `prev_in`, equal to `cur`, left `prev_out`. Equal states can record different
 // assignments and consumes for the same keys (sc_state_equal compares only
 // whether a key has an assignment, and doesn't compare which consume reaches
@@ -773,23 +824,82 @@ static sc_state_t sc_state_reuse(const sc_state_t* prev_out,
   sc_state_t result = sc_state_clone(prev_out);
 
   for(size_t i = 0; i < result.count; i++)
-  {
-    sc_entry_t* e = &result.entries[i];
-
-    if((e->assigned_at != NULL) &&
-      (sc_state_assigned_at(prev_in, e->def, e->path) == e->assigned_at))
-      e->assigned_at = sc_state_assigned_at(cur, e->def, e->path);
-
-    if((e->consume.at != NULL) &&
-      (sc_state_consumed_at(prev_in, e->def, e->path) == e->consume.at))
-      e->consume.at = sc_state_consumed_at(cur, e->def, e->path);
-  }
+    sc_entry_take_records(&result.entries[i], prev_in, cur);
 
   if((result.this_consume.at != NULL) &&
     (prev_in->this_consume.at == result.this_consume.at))
     result.this_consume.at = cur->this_consume.at;
 
   return result;
+}
+
+static void sc_walk_cache_init(sc_walk_cache_t* cache)
+{
+  cache->in = NULL;
+  cache->out = NULL;
+  cache->ok = NULL;
+  cache->count = 0;
+  cache->cap = 0;
+}
+
+static void sc_walk_cache_free(sc_walk_cache_t* cache)
+{
+  for(size_t i = 0; i < cache->count; i++)
+  {
+    sc_state_free(&cache->in[i]);
+    sc_state_free(&cache->out[i]);
+  }
+
+  if(cache->cap > 0)
+  {
+    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->in);
+    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->out);
+    ponyint_pool_free_size(cache->cap * sizeof(bool), cache->ok);
+  }
+
+  sc_walk_cache_init(cache);
+}
+
+static void sc_walk_cache_grow(sc_walk_cache_t* cache)
+{
+  size_t new_cap = (cache->cap == 0) ? 8 : (cache->cap * 2);
+  sc_state_t* in = (sc_state_t*)ponyint_pool_alloc_size(
+    new_cap * sizeof(sc_state_t));
+  sc_state_t* out = (sc_state_t*)ponyint_pool_alloc_size(
+    new_cap * sizeof(sc_state_t));
+  bool* ok = (bool*)ponyint_pool_alloc_size(new_cap * sizeof(bool));
+
+  if(cache->count > 0)
+  {
+    memcpy(in, cache->in, cache->count * sizeof(sc_state_t));
+    memcpy(out, cache->out, cache->count * sizeof(sc_state_t));
+    memcpy(ok, cache->ok, cache->count * sizeof(bool));
+  }
+
+  if(cache->cap > 0)
+  {
+    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->in);
+    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->out);
+    ponyint_pool_free_size(cache->cap * sizeof(bool), cache->ok);
+  }
+
+  cache->in = in;
+  cache->out = out;
+  cache->ok = ok;
+  cache->cap = new_cap;
+}
+
+// Adds a walk from `in` that ended with `out`. This takes over both states.
+static void sc_walk_cache_add(sc_walk_cache_t* cache, sc_state_t* in,
+  sc_state_t* out, bool ok)
+{
+  if(cache->count == cache->cap)
+    sc_walk_cache_grow(cache);
+
+  size_t slot = cache->count++;
+  cache->in[slot] = *in;
+  cache->out[slot] = *out;
+  cache->ok[slot] = ok;
 }
 
 // The scope of the part being walked in the loop at depth `loop_depth`, from
@@ -1312,6 +1422,16 @@ static void sc_ctx_free(sc_ctx_t* ctx)
 
   sc_use_reports_destroy(&ctx->reported_field_uses);
   sc_bad_consumes_destroy(&ctx->bad_consumes);
+
+  for(size_t i = 0; i < ctx->cond_walk_count; i++)
+  {
+    sc_ast_set_free(&ctx->cond_walks[i].used);
+    sc_walk_cache_free(&ctx->cond_walks[i].walks);
+  }
+
+  if(ctx->cond_walks != NULL)
+    ponyint_pool_free_size(ctx->cond_walk_cap * sizeof(sc_cond_walks_t),
+      ctx->cond_walks);
 
   if(ctx->consumed_fields != NULL)
   {
@@ -1903,6 +2023,12 @@ static void sc_record_consumed_exit(sc_ctx_t* ctx, sc_frame_t* to,
   }
 }
 
+static void sc_note_exit(sc_ctx_t* ctx, size_t frame_idx)
+{
+  if(frame_idx < ctx->outermost_exit)
+    ctx->outermost_exit = frame_idx;
+}
+
 // Route an error that `error_site` raises, or that leaves the `try` or `with`
 // frame `from`, whose node is `error_site`, after its cleanup clause.
 static bool sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
@@ -1937,6 +2063,7 @@ static bool sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
 
     if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
     {
+      sc_note_exit(ctx, i - 1);
       sc_route_error_to_frame(ctx, i - 1, state, is_explicit);
 
       // An error in the body of a `try` stops there; any other goes on
@@ -1951,6 +2078,7 @@ static bool sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
     }
   }
 
+  sc_note_exit(ctx, 0);
   return ok;
 }
 
@@ -1987,6 +2115,7 @@ static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state,
     if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
     {
       sc_exit_states_t* exits = sc_frame_exits(ctx, i - 1);
+      sc_note_exit(ctx, i - 1);
       sc_accum_merge_at(ctx, &exits->return_state, state, f->loop_depth,
         false, i - 1);
 
@@ -2006,6 +2135,8 @@ static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state,
       return ok;
     }
   }
+
+  sc_note_exit(ctx, 0);
 
   if(ctx->in_dead_code)
   {
@@ -2520,6 +2651,7 @@ static bool sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
 
     if(f->loop_depth == target_loop_depth)
     {
+      sc_note_exit(ctx, i - 1);
       bool ok = true;
 
       if((ctx->owned_key_count > 0) && sc_owner_check_due(from))
@@ -2730,75 +2862,8 @@ static bool sc_is_noop_clause(ast_t* clause)
   }
 }
 
-// The states a cleanup clause was walked from, and the states and results of
-// those walks.
-typedef struct sc_cleanup_cache_t
-{
-  sc_state_t* in;
-  sc_state_t* out;
-  bool* ok;
-  size_t count;
-  size_t cap;
-} sc_cleanup_cache_t;
-
-static void sc_cleanup_cache_init(sc_cleanup_cache_t* cache)
-{
-  cache->in = NULL;
-  cache->out = NULL;
-  cache->ok = NULL;
-  cache->count = 0;
-  cache->cap = 0;
-}
-
-static void sc_cleanup_cache_free(sc_cleanup_cache_t* cache)
-{
-  for(size_t i = 0; i < cache->count; i++)
-  {
-    sc_state_free(&cache->in[i]);
-    sc_state_free(&cache->out[i]);
-  }
-
-  if(cache->cap > 0)
-  {
-    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->in);
-    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->out);
-    ponyint_pool_free_size(cache->cap * sizeof(bool), cache->ok);
-  }
-
-  sc_cleanup_cache_init(cache);
-}
-
-static void sc_cleanup_cache_grow(sc_cleanup_cache_t* cache)
-{
-  size_t new_cap = (cache->cap == 0) ? 8 : (cache->cap * 2);
-  sc_state_t* in = (sc_state_t*)ponyint_pool_alloc_size(
-    new_cap * sizeof(sc_state_t));
-  sc_state_t* out = (sc_state_t*)ponyint_pool_alloc_size(
-    new_cap * sizeof(sc_state_t));
-  bool* ok = (bool*)ponyint_pool_alloc_size(new_cap * sizeof(bool));
-
-  if(cache->count > 0)
-  {
-    memcpy(in, cache->in, cache->count * sizeof(sc_state_t));
-    memcpy(out, cache->out, cache->count * sizeof(sc_state_t));
-    memcpy(ok, cache->ok, cache->count * sizeof(bool));
-  }
-
-  if(cache->cap > 0)
-  {
-    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->in);
-    ponyint_pool_free_size(cache->cap * sizeof(sc_state_t), cache->out);
-    ponyint_pool_free_size(cache->cap * sizeof(bool), cache->ok);
-  }
-
-  cache->in = in;
-  cache->out = out;
-  cache->ok = ok;
-  cache->cap = new_cap;
-}
-
 static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
-  sc_state_t* state, sc_cleanup_cache_t* cache, bool* still_live)
+  sc_state_t* state, sc_walk_cache_t* cache, bool* still_live)
 {
   *still_live = false;
 
@@ -2825,14 +2890,10 @@ static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
     }
   }
 
-  if(cache->count == cache->cap)
-    sc_cleanup_cache_grow(cache);
-
-  size_t slot = cache->count++;
-  cache->in[slot] = sc_state_clone(state);
+  sc_state_t in = sc_state_clone(state);
   bool ok = sc_walk(ctx, cleanup, state);
-  cache->out[slot] = sc_state_clone(state);
-  cache->ok[slot] = ok;
+  sc_state_t out = sc_state_clone(state);
+  sc_walk_cache_add(cache, &in, &out, ok);
   *still_live = !state->jumps_away;
   return ok;
 }
@@ -2851,7 +2912,7 @@ static bool sc_has_cleanup_jump(const sc_exit_states_t* exits)
 }
 
 static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
-  ast_t* cleanup, sc_cleanup_cache_t* cache, bool is_live)
+  ast_t* cleanup, sc_walk_cache_t* cache, bool is_live)
 {
   pony_assert(is_live ||
     (ctx->in_dead_code && (ctx->dead_frame_floor == ctx->frame_count)));
@@ -2920,8 +2981,8 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
   bool any_jump = sc_has_cleanup_jump(&saved->live) ||
     sc_has_cleanup_jump(&saved->dead);
 
-  sc_cleanup_cache_t cache;
-  sc_cleanup_cache_init(&cache);
+  sc_walk_cache_t cache;
+  sc_walk_cache_init(&cache);
 
   if(!sc_run_cleanup_cached(ctx, cleanup, normal_exit, &cache, &live))
     ok = false;
@@ -2937,8 +2998,8 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
   bool prev_dead = ctx->in_dead_code;
   size_t prev_floor = ctx->dead_frame_floor;
   bool share_cache = prev_dead && (prev_floor == ctx->frame_count);
-  sc_cleanup_cache_t dead_cache;
-  sc_cleanup_cache_init(&dead_cache);
+  sc_walk_cache_t dead_cache;
+  sc_walk_cache_init(&dead_cache);
 
   ctx->in_dead_code = true;
   ctx->dead_frame_floor = ctx->frame_count;
@@ -2949,7 +3010,7 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
 
   ctx->in_dead_code = prev_dead;
   ctx->dead_frame_floor = prev_floor;
-  sc_cleanup_cache_free(&dead_cache);
+  sc_walk_cache_free(&dead_cache);
 
   if(!had_normal_exit)
   {
@@ -3012,7 +3073,7 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
     }
   }
 
-  sc_cleanup_cache_free(&cache);
+  sc_walk_cache_free(&cache);
   return ok;
 }
 
@@ -5237,12 +5298,286 @@ static bool sc_walk_disposing(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   return ok;
 }
 
+static void sc_add_used_locals(sc_ast_set_t* used, ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      sc_ast_set_insert(used, (ast_t*)ast_data(ast));
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    sc_add_used_locals(used, child);
+}
+
+// The walks of `cond` that ran with the same context as now. The pointer is
+// good until the next call.
+static sc_cond_walks_t* sc_cond_walks(sc_ctx_t* ctx, ast_t* cond)
+{
+  for(size_t i = 0; i < ctx->cond_walk_count; i++)
+  {
+    sc_cond_walks_t* c = &ctx->cond_walks[i];
+
+    if((c->cond == cond) &&
+      (c->rewalk_while_scope == ctx->rewalk_while_scope) &&
+      (c->in_quiet_rewalk == ctx->in_quiet_rewalk) &&
+      (c->in_dead_code == ctx->in_dead_code))
+      return c;
+  }
+
+  if(ctx->cond_walk_count == ctx->cond_walk_cap)
+  {
+    size_t new_cap = (ctx->cond_walk_cap == 0) ? 8 : (ctx->cond_walk_cap * 2);
+    sc_cond_walks_t* next = (sc_cond_walks_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_cond_walks_t));
+
+    if(ctx->cond_walk_count > 0)
+      memcpy(next, ctx->cond_walks,
+        ctx->cond_walk_count * sizeof(sc_cond_walks_t));
+
+    if(ctx->cond_walks != NULL)
+      ponyint_pool_free_size(ctx->cond_walk_cap * sizeof(sc_cond_walks_t),
+        ctx->cond_walks);
+
+    ctx->cond_walks = next;
+    ctx->cond_walk_cap = new_cap;
+  }
+
+  sc_cond_walks_t* c = &ctx->cond_walks[ctx->cond_walk_count++];
+  c->cond = cond;
+  c->rewalk_while_scope = ctx->rewalk_while_scope;
+  c->in_quiet_rewalk = ctx->in_quiet_rewalk;
+  c->in_dead_code = ctx->in_dead_code;
+  sc_ast_set_init(&c->used);
+  sc_add_used_locals(&c->used, cond);
+  sc_walk_cache_init(&c->walks);
+  return c;
+}
+
+// Whether `a` and `b` name the same consume, if one of them names a consume in
+// `cond`.
+static bool sc_same_consume_in(const sc_consume_t* a, const sc_consume_t* b,
+  ast_t* cond)
+{
+  return (a->at == b->at) ||
+    (((a->at == NULL) || !ast_is_within(a->at, cond)) &&
+    ((b->at == NULL) || !ast_is_within(b->at, cond)));
+}
+
+// Whether a walk of the condition can depend on the key of `e`, or change it:
+// the condition declares the local or refers to it. A walk that uses `this`
+// checks all of its fields, so those always count.
+static bool sc_cond_uses(const sc_cond_walks_t* c, const sc_entry_t* e)
+{
+  return (e->def == NULL) || sc_ast_set_contains(&c->used, e->def) ||
+    ast_is_within(e->def, c->cond);
+}
+
+// A copy of `state` with only the keys that the condition uses.
+static sc_state_t sc_cond_state(const sc_cond_walks_t* c,
+  const sc_state_t* state)
+{
+  sc_state_t result = sc_state_empty(state->reachable);
+  result.jumps_away = state->jumps_away;
+  result.this_status = state->this_status;
+  result.this_consume = state->this_consume;
+
+  for(size_t i = 0; i < state->count; i++)
+  {
+    if(!sc_cond_uses(c, &state->entries[i]))
+      continue;
+
+    sc_state_reserve(&result, result.count + 1);
+    result.entries[result.count++] = state->entries[i];
+  }
+
+  return result;
+}
+
+// Whether each key of `a` fits the one in `b` (sc_cond_walk_fits).
+static bool sc_cond_keys_fit(const sc_state_t* a, const sc_state_t* b,
+  ast_t* cond)
+{
+  for(size_t i = 0; i < a->count; i++)
+  {
+    const sc_entry_t* e = &a->entries[i];
+    size_t index;
+
+    if(!sc_state_find(b, e->def, e->path, &index))
+    {
+      if(!sc_entry_is_default(e))
+        return false;
+
+      continue;
+    }
+
+    const sc_entry_t* f = &b->entries[index];
+
+    if((e->status != f->status) ||
+      (e->consume.unreported != f->consume.unreported) ||
+      ((e->assigned_at != NULL) != (f->assigned_at != NULL)) ||
+      !sc_same_consume_in(&e->consume, &f->consume, cond))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether a walk of `cond` from `prev_in` can be used for `cur`, given the keys
+// of both that the condition uses. The states can differ in the parts of their
+// consumes, and in which consumes they name. But where one of them names a
+// consume in the condition, the other one must name the same. Otherwise the
+// result of the walk doesn't say if that consume came with the state or if the
+// walk made it.
+static bool sc_cond_walk_fits(const sc_state_t* prev_in,
+  const sc_state_t* cur, ast_t* cond)
+{
+  return (prev_in->reachable == cur->reachable) &&
+    (prev_in->jumps_away == cur->jumps_away) &&
+    (prev_in->this_status == cur->this_status) &&
+    (prev_in->this_consume.unreported == cur->this_consume.unreported) &&
+    sc_same_consume_in(&prev_in->this_consume, &cur->this_consume, cond) &&
+    sc_cond_keys_fit(cur, prev_in, cond) &&
+    sc_cond_keys_fit(prev_in, cur, cond);
+}
+
+// The result of a walk from `cur` of the condition of the loop at depth
+// `depth`, given that a walk that fits (sc_cond_walk_fits) went from `prev_in`
+// to `prev_out`. Those two have only the keys that the condition uses. A
+// consume that came with the state is in a part outside the loop, and the
+// condition's own consumes are in parts at `depth` or deeper.
+static sc_state_t sc_cond_reuse(const sc_state_t* prev_in,
+  const sc_state_t* prev_out, const sc_state_t* cur, size_t depth)
+{
+  sc_state_t result = sc_state_clone(cur);
+  result.reachable = prev_out->reachable;
+  result.jumps_away = prev_out->jumps_away;
+  result.this_status = prev_out->this_status;
+  result.this_consume = prev_out->this_consume;
+
+  if((result.this_consume.at != NULL) &&
+    (prev_in->this_consume.at == result.this_consume.at))
+    result.this_consume.at = cur->this_consume.at;
+
+  if((result.this_consume.at != NULL) && (result.this_consume.part < depth))
+    result.this_consume.part = cur->this_consume.part;
+
+  for(size_t i = 0; i < prev_out->count; i++)
+  {
+    sc_entry_t e = prev_out->entries[i];
+    sc_entry_take_records(&e, prev_in, cur);
+    sc_entry_t* to = sc_state_entry(&result, e.def, e.path);
+
+    if((e.consume.at != NULL) && (e.consume.part < depth))
+      e.consume.part = to->consume.part;
+
+    *to = e;
+  }
+
+  return result;
+}
+
+// The most walks of one condition that are kept for one context. Loops nested
+// in each other's conditions need up to about as many as there are levels. A
+// condition that needs more has walks that really differ, so it isn't worth
+// comparing them.
+#define SC_MAX_COND_WALKS 64
+
+static bool sc_has_loop(ast_t* ast)
+{
+  if((ast_id(ast) == TK_WHILE) || (ast_id(ast) == TK_REPEAT))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(sc_has_loop(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Walk the condition `cond` of the innermost loop.
+//
+// A loop can walk its condition several times, and each walk walks the loops in
+// the condition. So for loops that are nested in each other's conditions, the
+// walks double with each level. After a loop has an error, its later walks are
+// quiet. A quiet walk is kept here, and used again for a later one that starts
+// from the same state. Outside a query, a walk is quiet only after an error, so
+// this never decides whether a method has one.
+//
+// The consumes in the state are all in parts outside this loop. No check in the
+// condition depends on which of those parts a consume is in, because the
+// condition's own loops check only their own parts. So states that differ only
+// in that walk the same, and so do states that differ only in keys that the
+// condition doesn't use.
+//
+// A walk with an exit out of the condition isn't kept, because the exit adds
+// its state to the frame that it reaches. While a field is consumed, the checks
+// depend on assignments around the condition that aren't in the state. A query
+// from the expr pass stops the walk at the node that it is about.
+static bool sc_walk_loop_cond(sc_ctx_t* ctx, ast_t* cond, sc_state_t* state)
+{
+  if(!ctx->quiet || (ctx->query != SC_QUERY_NONE) ||
+    (ctx->owned_key_count > 0) || !sc_has_loop(cond))
+    return sc_walk(ctx, cond, state);
+
+  size_t depth = ctx->loop_depth;
+  pony_assert(!sc_state_has_part_deeper(state, depth - 1));
+  const sc_cond_walks_t* c = sc_cond_walks(ctx, cond);
+  const sc_walk_cache_t* walks = &c->walks;
+
+  if(walks->count == SC_MAX_COND_WALKS)
+    return sc_walk(ctx, cond, state);
+
+  sc_state_t in = sc_cond_state(c, state);
+
+  for(size_t i = 0; i < walks->count; i++)
+  {
+    if(sc_cond_walk_fits(&walks->in[i], &in, cond))
+    {
+      sc_state_t out = sc_cond_reuse(&walks->in[i], &walks->out[i], state,
+        depth);
+      sc_state_free(&in);
+      sc_state_free(state);
+      *state = out;
+      return walks->ok[i];
+    }
+  }
+
+  size_t outer_exit = ctx->outermost_exit;
+  ctx->outermost_exit = ctx->frame_count;
+  bool ok = sc_walk(ctx, cond, state);
+  sc_cond_walks_t* now = sc_cond_walks(ctx, cond);
+
+  if((ctx->outermost_exit >= ctx->frame_count) &&
+    (ctx->owned_key_count == 0) && (now->walks.count < SC_MAX_COND_WALKS))
+  {
+    sc_state_t out = sc_cond_state(now, state);
+    sc_walk_cache_add(&now->walks, &in, &out, ok);
+  }
+  else
+  {
+    sc_state_free(&in);
+  }
+
+  if(outer_exit < ctx->outermost_exit)
+    ctx->outermost_exit = outer_exit;
+
+  return ok;
+}
+
 static bool sc_walk_loop_backedge_cond(sc_ctx_t* ctx, ast_t* loop_ast,
   ast_t* cond, sc_state_t* state)
 {
   ast_t* prev = ctx->rewalk_while_scope;
   ctx->rewalk_while_scope = (ast_id(loop_ast) == TK_WHILE) ? loop_ast : NULL;
-  bool ok = sc_walk(ctx, cond, state);
+  bool ok = sc_walk_loop_cond(ctx, cond, state);
   ctx->rewalk_while_scope = prev;
   return ok;
 }
@@ -5477,7 +5812,7 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   ctx->frames[frame_idx].part_scope = cond_scope;
   sc_state_t after_cond = sc_state_clone(&pre_loop);
 
-  if(!sc_walk(ctx, cond, &after_cond))
+  if(!sc_walk_loop_cond(ctx, cond, &after_cond))
     ok = false;
 
   sc_finish_loop_part(ctx, ast, cond_scope, part, &after_cond, &ok);

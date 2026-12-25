@@ -31453,6 +31453,837 @@ TEST_F(VerifyTest, LoopPartInnermostConsumesEachOuterBodyLocalRejected)
   }
 }
 
+// `depth` while loops, each in the condition of the one around it. `vN` is
+// consumed in the body of the Nth loop from the inside. `in_cond` goes to the
+// condition of each loop, and `after` follows the loop in the condition of the
+// next one, with # for N.
+static std::string nested_while_conditions_src(int depth, const char* in_cond,
+  const char* after)
+{
+  auto line = [](const char* text, int n)
+  {
+    std::string out = text;
+
+    for(size_t at; (at = out.find('#')) != std::string::npos;)
+      out.replace(at, 1, std::to_string(n));
+
+    return out;
+  };
+
+  std::string src = std::string(loop_part_header) + "  fun f(c: Bool) =>\n";
+
+  for(int i = 0; i < depth; i++)
+    src += "    var v" + std::to_string(i) + ": K iso = K\n";
+
+  for(int i = 0; i < depth; i++)
+    src += "    while\n";
+
+  for(int i = 0; i < depth; i++)
+  {
+    src += line(in_cond, i) + "    c do\n" +
+      line("    if c then Sink(consume v#) end\n", i) + "    end\n";
+
+    if(i < (depth - 1))
+      src += line(after, i);
+  }
+
+  return src;
+}
+
+// The back edge of a loop walks its condition, with the loops in it, from
+// another state than the first walk, because the body consumes a variable.
+// Unless walks are reused, the time doubles with each level, and this depth
+// takes hours.
+static const int nested_conditions_depth = 32;
+
+TEST_F(VerifyTest, LoopPartNestedWhileConditionsRejected)
+{
+  std::string src = nested_while_conditions_src(nested_conditions_depth, "",
+    "");
+  DO(test_error(src.c_str(), "verify"));
+  ASSERT_EQ((size_t)nested_conditions_depth,
+    errors_get_count(opt.check.errors));
+}
+
+TEST_F(VerifyTest, LoopPartNestedWhileConditionsThatConsumeRejected)
+{
+  // For each loop: the condition ends with the variable consumed, the body
+  // consumes it again, and the body ends with it consumed.
+  std::string src = nested_while_conditions_src(nested_conditions_depth,
+    "    if c then Sink(consume v#) end\n", "");
+  DO(test_error(src.c_str(), "verify"));
+  ASSERT_EQ((size_t)(3 * nested_conditions_depth),
+    errors_get_count(opt.check.errors));
+}
+
+TEST_F(VerifyTest, LoopPartNestedWhileConditionsThatAssignRejected)
+{
+  // The walks of a condition start from states that differ in each combination
+  // of the variables of the loops around it, which it doesn't use.
+  std::string src = nested_while_conditions_src(nested_conditions_depth, "",
+    "    v# = K\n");
+  DO(test_error(src.c_str(), "verify"));
+  ASSERT_EQ((size_t)nested_conditions_depth,
+    errors_get_count(opt.check.errors));
+}
+
+TEST_F(VerifyTest, LoopInWhileConditionReusedWalkNamesConsumeOfItsState)
+{
+  // The then clause runs for the break, which leaves k consumed at line 14, and
+  // for the other end of the body, which leaves it consumed at line 18. The
+  // walk of the condition in the clause is reused, and the innermost loop
+  // consumes k in it. The error at the break names line 14.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    var j: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then\n"
+    "          Sink(consume k)\n"
+    "          Sink(consume j)\n"
+    "          break\n"
+    "        end\n"
+    "        Sink(consume k)\n"
+    "        if c then error end\n"
+    "      then\n"
+    "        j = K\n"
+    "        while\n"
+    "          while c do Sink(consume k) end\n"
+    "          c\n"
+    "        do\n"
+    "          Sink(consume j)\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  DO(test_error(src.c_str(), "verify"));
+  bool found = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    if((e->line != 16) || (strcmp(e->msg, loop_exit_msg) != 0))
+      continue;
+
+    found = true;
+    ASSERT_NE((void*)NULL, e->frame);
+    EXPECT_STREQ("'k' is consumed here", e->frame->msg);
+    EXPECT_EQ((size_t)14, e->frame->line);
+  }
+
+  EXPECT_TRUE(found);
+}
+
+// For tests in which a loop condition is walked again after an error, so that
+// the walk could be reused. Only a condition with a loop in it is, so most of
+// them have a small one.
+static const char* const reuse_header =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive T\n"
+    "  fun apply(c: C tag) => None\n"
+    "primitive Look\n"
+    "  fun apply(k: K tag) => None\n"
+    "primitive P\n"
+    "  fun f() ? => error\n";
+
+TEST_F(VerifyTest, ConditionConsumeAgainIsNamed)
+{
+  // The inner condition consumes k in each walk. The errors after it name that
+  // consume, and not the one that the walk started with.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      while\n"
+    "        Sink(consume k)\n"
+    "        while c do None end; c\n"
+    "      do\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "      while c do None end; c\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "    Sink(consume k)\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 14, 7, "'k' is consumed here", 15, 14);
+  check_error_info(1, 18, 22, "'k' is consumed here", 15, 14);
+  check_error_info(2, 14, 7, "'k' is consumed here", 18, 14);
+  check_error_info(3, 24, 18, "'k' is consumed here", 15, 14);
+}
+
+TEST_F(VerifyTest, LoopConditionsWalkedFromEqualStatesDontShareAResult)
+{
+  // Quiet walks of the two inner conditions start from equal states. Only the
+  // second condition assigns k, so k has a value after the loops.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      while while c do None end; c do\n"
+    "        None\n"
+    "      end\n"
+    "      while\n"
+    "        k = K\n"
+    "        while c do None end; c\n"
+    "      do\n"
+    "        None\n"
+    "      end\n"
+    "      while c do None end; c\n"
+    "    do\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    Look(k)\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 13, 5, "'k' is consumed here", 25, 12);
+}
+
+TEST_F(VerifyTest, ConditionWithAnUnreportedConsumeIsWalkedAgain)
+{
+  // Walks of one condition start with a consume of k that is reported and with
+  // one that isn't.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      try\n"
+    "        Sink(consume k)\n"
+    "      then\n"
+    "        while\n"
+    "          while\n"
+    "            while\n"
+    "              while c do None end; c\n"
+    "            do\n"
+    "              None\n"
+    "            else\n"
+    "              Sink(consume k)\n"
+    "            end\n"
+    "            while c do None end; c\n"
+    "          do\n"
+    "            None\n"
+    "          end\n"
+    "          while c do None end; c\n"
+    "        do\n"
+    "          Sink(consume k)\n"
+    "        else\n"
+    "          k = K\n"
+    "        end\n"
+    "      end\n"
+    "      while c do None end; c\n"
+    "    do\n"
+    "      None\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "identifier 'k' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 24, 28, "'k' is consumed here", 15, 14);
+  check_error_info(1, 18, 11, "'k' is consumed here", 24, 20);
+  check_error_info(2, 32, 24, "'k' is consumed here", 24, 20);
+  check_error_info(3, 17, 9, "'k' is consumed here", 32, 16);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkNamesTheConsumeOfItsState)
+{
+  // A then clause is walked for each way into it. This one runs after two
+  // consumes of k, each on its own way. The walk of the condition for the
+  // second one is reused.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    var j: K iso = K\n"
+    "    var n: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "        Sink(consume k)\n"
+    "      else\n"
+    "        Sink(consume k)\n"
+    "        Sink(consume j)\n"
+    "        error\n"
+    "      then\n"
+    "        j = K\n"
+    "        while while c do None end; c do\n"
+    "          Sink(consume n)\n"
+    "        end\n"
+    "      end\n"
+    "      Look(k)\n"
+    "    else\n"
+    "      Look(k)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'n' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 25, 9, "'n' is consumed here", 26, 16);
+  check_error_info(1, 29, 12, "'k' is consumed here", 18, 14);
+  check_error_info(2, 31, 12, "'k' is consumed here", 20, 14);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkNamesTheConsumeOfThis)
+{
+  // The same with `this`.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun iso m(c: Bool) =>\n"
+    "    var j: K iso = K\n"
+    "    var n: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "        T(consume this)\n"
+    "      else\n"
+    "        T(consume this)\n"
+    "        Sink(consume j)\n"
+    "        error\n"
+    "      then\n"
+    "        j = K\n"
+    "        while while c do None end; c do\n"
+    "          Sink(consume n)\n"
+    "        end\n"
+    "      end\n"
+    "      T(this)\n"
+    "    else\n"
+    "      T(this)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'n' is consumed when the loop exits",
+    "can't use a consumed 'this' in an expression",
+    "can't use a consumed 'this' in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 24, 9, "'n' is consumed here", 25, 16);
+  check_error_info(1, 28, 9, "'this' is consumed here", 17, 11);
+  check_error_info(2, 30, 9, "'this' is consumed here", 19, 11);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkNamesTheAssignment)
+{
+  // The same with two assignments to a let field.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  let fa: U8\n"
+    "  var fb: U8\n"
+    "  new m(c: Bool) =>\n"
+    "    var j: K iso = K\n"
+    "    var n: K iso = K\n"
+    "    fb = 1\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "        fa = 1\n"
+    "      else\n"
+    "        fa = 2\n"
+    "        Sink(consume j)\n"
+    "        error\n"
+    "      then\n"
+    "        j = K\n"
+    "        while while c do None end; c do\n"
+    "          Sink(consume n)\n"
+    "        end\n"
+    "      end\n"
+    "      fa = 3\n"
+    "    else\n"
+    "      fa = 4\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'n' is consumed when the loop exits",
+    "can't assign to let field 'fa' more than once",
+    "can't assign to let field 'fa' more than once",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 27, 9, "'n' is consumed here", 28, 16);
+  check_error_info(1, 31, 7, "'fa' may already be assigned here", 20, 9);
+  check_error_info(2, 33, 7, "'fa' may already be assigned here", 22, 9);
+}
+
+TEST_F(VerifyTest, BreakInAConditionLeavesAgainOnALaterWalk)
+{
+  // The then clause is walked for its end and for the error. For the error, the
+  // break in the condition still has to bring the consumed k to the outer else.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    var j: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "        Sink(consume j)\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        j = K\n"
+    "        while\n"
+    "          if c then break end\n"
+    "          k = K\n"
+    "          while c do None end; c\n"
+    "        do\n"
+    "          Sink(consume k)\n"
+    "        end\n"
+    "      end\n"
+    "      k = K\n"
+    "    else\n"
+    "      Look(k)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 22, 9, "'k' is consumed here", 27, 16);
+  check_error_info(1, 32, 12, "'k' is consumed here", 27, 16);
+}
+
+TEST_F(VerifyTest, ErrorLeavingTwoNestedConditionsReachesTheElseAgain)
+{
+  // The same with an error that leaves two conditions.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    var j: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "        Sink(consume j)\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        j = K\n"
+    "        try\n"
+    "          while\n"
+    "            while\n"
+    "              if c then P.f()? end\n"
+    "              while c do None end; c\n"
+    "            do\n"
+    "              None\n"
+    "            end\n"
+    "            Sink(consume k)\n"
+    "            while c do None end; c\n"
+    "          do\n"
+    "            None\n"
+    "          end\n"
+    "          k = K\n"
+    "        end\n"
+    "      end\n"
+    "      k = K\n"
+    "    else\n"
+    "      Look(k)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 23, 11, "'k' is consumed here", 30, 18);
+  check_error_info(1, 40, 12, "'k' is consumed here", 30, 18);
+}
+
+TEST_F(VerifyTest, ConditionWalkedQuietlyFirstStillReports)
+{
+  // The first walk of the until condition with k consumed is the one after the
+  // continue. It's quiet, because the loop has an error. The walk for the other
+  // way into the then clause reports the read.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) ? =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      P.f()?\n"
+    "    else\n"
+    "      Sink(consume k)\n"
+    "      error\n"
+    "    then\n"
+    "      repeat\n"
+    "        if c then\n"
+    "          Sink(consume k)\n"
+    "          continue\n"
+    "        end\n"
+    "      until\n"
+    "        Look(k)\n"
+    "        while c do None end; c\n"
+    "      end\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 22, 11, "'k' is consumed here", 21, 16);
+  check_error_info(1, 21, 24, "'k' is consumed here", 16, 12);
+  check_error_info(2, 25, 14, "'k' is consumed here", 16, 12);
+}
+
+TEST_F(VerifyTest, ConditionVarFromAnotherLoopsWalkNotReported)
+{
+  // A walk from the back edge of a loop doesn't reset x, and the first walk of
+  // the condition does.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) ? =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      P.f()?\n"
+    "    else\n"
+    "      Sink(consume k)\n"
+    "      error\n"
+    "    then\n"
+    "      while\n"
+    "        while\n"
+    "          var x: K iso\n"
+    "          while c do None end; c\n"
+    "        do\n"
+    "          x = K\n"
+    "          Look(k)\n"
+    "        else\n"
+    "          x = K\n"
+    "        end\n"
+    "        while c do None end; c\n"
+    "      do\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 19, 7, "'k' is consumed here", 31, 14);
+  check_error_info(1, 25, 16, "'k' is consumed here", 16, 12);
+  check_error_info(2, 31, 22, "'k' is consumed here", 16, 12);
+}
+
+TEST_F(VerifyTest, LoopInConditionAfterSecondWalkOfOuterBodyReports)
+{
+  // In the walk of the outer condition after the second walk of the outer body,
+  // the inner loop doesn't walk its own body a second time.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    var p: K iso = K\n"
+    "    var q: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "      else\n"
+    "        Sink(consume p)\n"
+    "        Sink(consume q)\n"
+    "        error\n"
+    "      then\n"
+    "        while\n"
+    "          k = K\n"
+    "          while c do\n"
+    "            if c then\n"
+    "              Sink(consume k)\n"
+    "              continue\n"
+    "            end\n"
+    "            None\n"
+    "          else\n"
+    "            k = K\n"
+    "          end\n"
+    "          c\n"
+    "        do\n"
+    "          if c then\n"
+    "            Sink(consume p)\n"
+    "            continue\n"
+    "          end\n"
+    "          Sink(consume q)\n"
+    "        else\n"
+    "          k = K\n"
+    "        end\n"
+    "      end\n"
+    "      k = K\n"
+    "    else\n"
+    "      Look(k)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "identifier 'p' is consumed when the loop exits",
+    "identifier 'q' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 28, 15, "'k' is consumed here", 27, 20);
+  check_error_info(1, 38, 13, "'p' is consumed here", 37, 18);
+  check_error_info(2, 23, 9, "'q' is consumed here", 40, 16);
+  check_error_info(3, 37, 26, "'p' is consumed here", 19, 14);
+  check_error_info(4, 40, 24, "'q' is consumed here", 20, 14);
+  check_error_info(5, 47, 12, "'k' is consumed here", 27, 20);
+}
+
+TEST_F(VerifyTest, LoopInConditionInDeadCodeReports)
+{
+  // Code that can't run doesn't report consumes at the end of a loop.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun iso m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "        T(consume this)\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        try\n"
+    "          Sink(consume k)\n"
+    "        else\n"
+    "          return\n"
+    "        then\n"
+    "          while\n"
+    "            try\n"
+    "              if c then\n"
+    "                while\n"
+    "                  c\n"
+    "                do\n"
+    "                  T(consume this)\n"
+    "                end\n"
+    "              else\n"
+    "                Sink(consume k)\n"
+    "              end\n"
+    "              P.f()?\n"
+    "            else\n"
+    "              T(consume this)\n"
+    "            end\n"
+    "            c\n"
+    "          do\n"
+    "            None\n"
+    "          end\n"
+    "        end\n"
+    "      end\n"
+    "    else\n"
+    "      T(consume this)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "can't use a consumed 'this' in an expression",
+    "identifier 'this' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed 'this' in an expression",
+    "identifier 'k' is consumed when the loop exits",
+    "identifier 'this' is consumed when the loop exits",
+    "can't use a consumed 'this' in an expression",
+    "try expression never results in an error",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 31, 29, "'this' is consumed here", 16, 11);
+  check_error_info(1, 28, 17, "'this' is consumed here", 31, 21);
+  check_error_info(2, 34, 30, "'k' is consumed here", 21, 16);
+  check_error_info(3, 38, 25, "'this' is consumed here", 31, 21);
+  check_error_info(4, 25, 11, "'k' is consumed here", 34, 22);
+  check_error_info(5, 25, 11, "'this' is consumed here", 38, 17);
+  check_error_info(6, 47, 17, "'this' is consumed here", 38, 17);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkNeedsTheSameConsumeInTheCondition)
+{
+  // The condition of the while at line 20 consumes k at line 26, and its body
+  // consumes k at line 36. Walks of the condition start with one or the other.
+  // The read at the end names the first one.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      repeat\n"
+    "        None\n"
+    "      until\n"
+    "        try\n"
+    "          P.f()?\n"
+    "        then\n"
+    "          while\n"
+    "            while\n"
+    "              repeat\n"
+    "                None\n"
+    "              until\n"
+    "                while c do\n"
+    "                  Sink(consume k)\n"
+    "                end\n"
+    "                c\n"
+    "              end\n"
+    "              c\n"
+    "            do\n"
+    "              None\n"
+    "            end\n"
+    "            c\n"
+    "          do\n"
+    "            Sink(consume k)\n"
+    "          end\n"
+    "        end\n"
+    "        c\n"
+    "      end\n"
+    "      c\n"
+    "    do\n"
+    "      Look(k)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 25, 17, "'k' is consumed here", 26, 24);
+  check_error_info(1, 36, 26, "'k' is consumed here", 26, 24);
+  check_error_info(2, 20, 11, "'k' is consumed here", 36, 18);
+  check_error_info(3, 43, 12, "'k' is consumed here", 26, 24);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkKeepsConsumedFieldOfLocal)
+{
+  // The condition doesn't use a.s. The error's way into the then clause leaves
+  // a.s consumed, and only the reused walk brings that to the read.
+  std::string src = std::string(reuse_header) +
+    "primitive Q\n"
+    "  fun two(k: K iso, n: U8): K iso^ => consume k\n"
+    "  fun num(): U8 ? => error\n"
+    "class H\n"
+    "  var s: K iso = K\n"
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var a: H = H\n"
+    "    var n: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "      else\n"
+    "        a.s = Q.two(consume a.s, Q.num()?)\n"
+    "        error\n"
+    "      then\n"
+    "        while while c do None end; c do\n"
+    "          Sink(consume n)\n"
+    "        else\n"
+    "          a.s = K\n"
+    "        end\n"
+    "      end\n"
+    "      None\n"
+    "    else\n"
+    "      Look(a.s)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this error leaves the assignment to 'a.s' while 'a.s' is consumed",
+    "identifier 'n' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 23, 41, "the assignment to 'a.s' is here", 23, 13);
+  check_error_info(1, 26, 9, "'n' is consumed here", 27, 16);
+  check_error_info(2, 34, 13, "'a.s' is consumed here", 23, 21);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkAssignsFieldOfThis)
+{
+  // The condition assigns s, so s has a value in the else clause, also after
+  // the continue that leaves it consumed.
+  std::string src = std::string(reuse_header) +
+    "primitive Q\n"
+    "  fun two(k: K iso, n: U8): K iso^ => consume k\n"
+    "  fun num(): U8 ? => error\n"
+    "class H\n"
+    "  var s: K iso = K\n"
+    "class C\n"
+    "  var s: K iso = K\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var n: K iso = K\n"
+    "    while\n"
+    "      s = K\n"
+    "      while c do None end\n"
+    "      c\n"
+    "    do\n"
+    "      Sink(consume n)\n"
+    "      s = Q.two(consume s, if c then continue else 1 end)\n"
+    "    else\n"
+    "      Look(s)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 's' is consumed when the loop exits",
+    "identifier 'n' is consumed when the loop exits",
+    "identifier 'n' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 25, 38, "'s' is consumed here", 25, 17);
+  check_error_info(1, 25, 38, "'n' is consumed here", 24, 12);
+  check_error_info(2, 19, 5, "'n' is consumed here", 24, 12);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkAssignsLocalOfTheCondition)
+{
+  // The condition declares x with a value, and no reference to x is in it.
+  std::string src = std::string(reuse_header) +
+    "primitive Q\n"
+    "  fun two(k: K iso, n: U8): K iso^ => consume k\n"
+    "  fun num(): U8 ? => error\n"
+    "class H\n"
+    "  var s: K iso = K\n"
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var n: K iso = K\n"
+    "    while\n"
+    "      let x: K iso = K\n"
+    "      while c do None end\n"
+    "      c\n"
+    "    do\n"
+    "      Sink(consume n)\n"
+    "      if c then\n"
+    "        Sink(consume x)\n"
+    "        continue\n"
+    "      end\n"
+    "    else\n"
+    "      Look(x)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'n' is consumed when the loop exits",
+    "identifier 'x' is consumed when the loop exits",
+    "identifier 'n' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 26, 9, "'n' is consumed here", 23, 12);
+  check_error_info(1, 26, 9, "'x' is consumed here", 25, 14);
+  check_error_info(2, 18, 5, "'n' is consumed here", 23, 12);
+}
+
 TEST_F(VerifyTest, LoopInWhileConditionCarriesConsumeToReadAfterLoop)
 {
   // The inner loop's continue leaves k consumed, and its next iteration ends
