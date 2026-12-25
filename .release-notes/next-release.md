@@ -17972,3 +17972,9 @@ A set says nothing about the type. So if a value of any type can meet the condit
 
 The `iftype` guard of a method can't have a capability set, with a type or without one.
 
+## Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters
+
+Previously, `ponyc` rejected a direct `iftype` argument to a fixed parameter of a declared FFI call when the branches did not combine into a valid type that fits the parameter. Passing branches such as `Pointer[U8]` and `Pointer[I32]`, `NullablePointer[A]` and `Pointer[A]`, `USize` and `Pointer[A]`, or a bare lambda and `Pointer[A]` to a `Pointer[None]` parameter failed because structs and bare types cannot belong to a union. Passing a branch that fits the parameter only under the `iftype` condition (such as `Array[A] ref` under `iftype A <: U8` to `Array[U8] box`) failed with a parameter mismatch.
+
+Now `ponyc` checks each value-producing branch of a direct `iftype` argument against the declared FFI parameter type. For a `Pointer[None]` parameter, branches can be `Pointer[A]`, `NullablePointer[A]`, `USize` (passed as a raw pointer address), or a bare lambda. Variadic (`...`) arguments and arguments to parameters declared with an ephemeral `iso^` or `trn^` capability (such as `Pointer[None] iso^` or `(T iso^ | None)`) remain unchanged, and `ponyc` does not recover constructor calls in FFI `iftype` branches.
+
