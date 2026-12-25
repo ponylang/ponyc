@@ -614,6 +614,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a bare lambda that can send a message as an FFI argument in `_final` ([PR #8733](https://github.com/ponylang/ponyc/pull/8733))
 - Fix matches that could give two `iso` references to one object ([PR #8729](https://github.com/ponylang/ponyc/pull/8729))
 - Report an error in a shared `match` case body only once ([PR #8737](https://github.com/ponylang/ponyc/pull/8737))
+- Fix a `match` with a type parameter not being exhaustive ([PR #8730](https://github.com/ponylang/ponyc/pull/8730))
 
 ### Added
 
