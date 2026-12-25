@@ -433,6 +433,12 @@ bool type_assume_in_scope(ast_t* typeparam);
 size_t type_assume_growth(type_assume_op_t op, size_t* different,
   size_t* size, size_t* nesting);
 
+/**
+ * The number of type parameters, introduced by a method copy or narrowed by a
+ * guard, that `a` and `b` name or lead to through the bounds of others.
+ */
+size_t type_assume_bounds(ast_t* a, ast_t* b);
+
 PONY_EXTERN_C_END
 
 #endif

@@ -430,27 +430,42 @@ static bool bounds_lose_constraint(ast_t* guard, ast_t* ref, ast_t* type,
   return lost;
 }
 
+// Add each member of `type` to `isect` that isn't there yet.
+static void isect_add(ast_t* isect, ast_t* type)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      isect_add(isect, c);
+
+    return;
+  }
+
+  for(ast_t* c = ast_child(isect); c != NULL; c = ast_sibling(c))
+  {
+    if(type_same_tree(c, type))
+      return;
+  }
+
+  ast_append(isect, ast_dup(type));
+}
+
 // An intersection of two bounds that keeps both, even if one gives the other.
-// The caller frees it.
+// The caller frees it. In a check of a recursive type, a bound can have the
+// bounds of all earlier steps, so without the check for the same member, it
+// can double at each step.
 static ast_t* isect_keeping_both(ast_t* a, ast_t* b)
 {
   ast_t* isect = ast_from(a, TK_ISECTTYPE);
-  ast_t* bounds[2] = {a, b};
+  isect_add(isect, a);
+  isect_add(isect, b);
 
-  for(size_t i = 0; i < 2; i++)
-  {
-    if(ast_id(bounds[i]) != TK_ISECTTYPE)
-    {
-      ast_append(isect, ast_dup(bounds[i]));
-      continue;
-    }
+  if(ast_childcount(isect) > 1)
+    return isect;
 
-    for(ast_t* member = ast_child(bounds[i]); member != NULL;
-      member = ast_sibling(member))
-      ast_append(isect, ast_dup(member));
-  }
-
-  return isect;
+  ast_t* only = ast_dup(ast_child(isect));
+  ast_free_unattached(isect);
+  return only;
 }
 
 // The intersection of two bounds, which the caller frees. type_isect compares

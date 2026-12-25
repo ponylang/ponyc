@@ -877,6 +877,16 @@ static size_t bounds_size(ast_t* type)
   return size;
 }
 
+size_t type_assume_bounds(ast_t* a, ast_t* b)
+{
+  astlist_t* seen = NULL;
+  count_bounds(a, true, &seen);
+  count_bounds(b, true, &seen);
+  size_t count = astlist_length(seen);
+  astlist_free(seen);
+  return count;
+}
+
 static void parts_free(parts_t* s)
 {
   if(s->parts != NULL)

@@ -7444,6 +7444,86 @@ TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
   }
 }
 
+TEST_F(TypeParamsTest, BoundsThatShareTypeParametersAreCheckedInBoundedTime)
+{
+  // The bound of each type parameter of f names the one before it twice, and
+  // the check of f's result starts again with X3 as A. If a walk through the
+  // bounds looked at a type parameter each time a bound names it, each step
+  // would take eight times as long as the one before it.
+  const char* src =
+    "trait val S\n"
+    "interface val F[P1: Any val, Q1: Any val]\n"
+    "  fun p(): P1\n"
+    "  fun q(): Q1\n"
+    "interface val T[A: Any val]\n"
+    "  fun f[X0: A, X1: Any val, X2: Any val, X3: Any val, Y: X3](y: Y):\n"
+    "    T[X3] iftype X0 <: S and X1 <: F[X0, X0] and X2 <: F[X1, X1] and\n"
+    "    X3 <: F[X2, X2]\n"
+    "  fun f[X0: A, X1: Any val, X2: Any val, X3: Any val, Y: X3](y: Y):\n"
+    "    Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X0: A, X1: Any val, X2: Any val, X3: Any val, Y: X3](y: Y):\n"
+    "    N[X3] iftype X0 <: S and X1 <: F[X0, X0] and X2 <: F[X1, X1] and\n"
+    "    X3 <: F[X2, X2]\n"
+    "  fun f[X0: A, X1: Any val, X2: Any val, X3: Any val, Y: X3](y: Y):\n"
+    "    Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, GuardThatAddsABoundAtEachStepIsCheckedInBoundedTime)
+{
+  // Each step of the check adds a type parameter to the bounds of A or B, so
+  // the check has to stop when they lead to too many. If the bounds kept each
+  // member more than once, they would also double at each step.
+  const char* src =
+    "interface val T[A: Any val, B: Any val]\n"
+    "  fun f[M: B](): (T[B, A], T[A, M]) iftype A <: M\n"
+    "  fun f[M: B](): Any val\n"
+    "interface val N[A: Any val, B: Any val]\n"
+    "  fun f[M: B](): (N[B, A], N[A, M]) iftype A <: M\n"
+    "  fun f[M: B](): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val, B: Any val](n: N[A, B]): T[A, B] => n\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, ChainThatEndsAfterEachTypeParameterIsNarrowed)
+{
+  // Each step of the check adds one of S0, S1 and S2 to the bounds of A. The
+  // check ends when A has all of them, so growing bounds alone must not stop
+  // it.
+  std::string src =
+    "trait val S0\n"
+    "  fun s0(): U8\n"
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "trait val S2\n"
+    "  fun s2(): U8\n";
+
+  for(const char* name : {"T", "N"})
+  {
+    src += std::string("interface val ") + name + "[A: Any val]\n";
+
+    for(const char* i : {"0", "1", "2"})
+    {
+      std::string method = std::string("  fun f") + i +
+        "[X0: A, X1: A, X2: A](): ";
+      src += method + name + "[X" + i + "]\n"
+        "    iftype X0 <: S0 and X1 <: S1 and X2 <: S2\n" +
+        method + "Any val\n";
+    }
+  }
+
+  src += "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  SCOPED_TRACE(src);
+  DO(test_compile(src.c_str(), "expr"));
+}
+
 TEST_F(TypeParamsTest, CoveredMethodsDontCompareTheirResults)
 {
   // Where both guards of f hold, the first f of each interface is chosen. So

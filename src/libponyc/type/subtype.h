@@ -20,9 +20,10 @@ PONY_EXTERN_C_BEGIN
 // argument and doubles another gives very large ones. These limits are for
 // checks inside SUBTYPE_GROWTH_LIMIT others with the same definitions and
 // different types: how many of them one check can make, how many of those
-// others can be in progress, how many parts the types can have, and how deep
-// the check and the types together can be, which bounds the C stack. Every
-// check after one that the guard stopped counts towards the first limit too.
+// others can be in progress, how many parts the types can have, how many type
+// parameters they can lead to (type_assume_bounds), and how deep the check and
+// the types together can be, which bounds the C stack. Every check after one
+// that the guard stopped counts towards the first limit too.
 // After a check goes over a limit, the guard stops each pair that is inside a
 // check with the same definitions. Other pairs go on until the same count gets
 // to SUBTYPE_OTHER_CHECKS.
@@ -34,6 +35,7 @@ PONY_EXTERN_C_BEGIN
 #define SUBTYPE_OTHER_CHECKS 10000
 #define SUBTYPE_CHAIN_LIMIT 300
 #define SUBTYPE_SIZE_LIMIT 2000
+#define SUBTYPE_BOUNDS_LIMIT 40
 #define SUBTYPE_DEPTH_LIMIT 500
 
 // A check compares two guarded methods a second time if that uses more bounds

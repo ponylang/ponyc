@@ -921,26 +921,56 @@ static bool has_source_constraints(ast_t* typeparams)
 typedef struct lasting_path_t
 {
   ast_t* def;
+  size_t depth;
   const struct lasting_path_t* prev;
 } lasting_path_t;
 
-static ast_t* lasting_typeparam(ast_t* def, const lasting_path_t* path);
+typedef struct lasting_copy_t
+{
+  ast_t* def;
+  ast_t* kept;
+  struct lasting_copy_t* next;
+} lasting_copy_t;
+
+// The results of lasting_typeparam. The constraints of many type parameters can
+// lead to the same one, and copying it for each way to get there can take
+// exponentially long. `leads_back` is the smallest depth in the path of a type
+// parameter that the last constraint leads back to. Such a constraint names the
+// root of that one, so the result isn't the same on another path.
+typedef struct lasting_copies_t
+{
+  lasting_copy_t* first;
+  size_t leads_back;
+} lasting_copies_t;
+
+static void lasting_copies_free(lasting_copies_t* copies)
+{
+  while(copies->first != NULL)
+  {
+    lasting_copy_t* copy = copies->first;
+    copies->first = copy->next;
+    POOL_FREE(lasting_copy_t, copy);
+  }
+}
+
+static ast_t* lasting_typeparam(ast_t* def, const lasting_path_t* path,
+  lasting_copies_t* copies);
 
 // Name type parameters that the program keeps, except in the references to
 // `own`, which the caller replaces.
 static void name_lasting_typeparams(ast_t* ast, ast_t* own,
-  const lasting_path_t* path)
+  const lasting_path_t* path, lasting_copies_t* copies)
 {
   if(ast_id(ast) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(ast);
 
     if((own == NULL) || (typeparam_root_index(own, typeparam_root(def)) < 0))
-      ast_setdata(ast, lasting_typeparam(def, path));
+      ast_setdata(ast, lasting_typeparam(def, path, copies));
   }
 
   for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-    name_lasting_typeparams(c, own, path);
+    name_lasting_typeparams(c, own, path, copies);
 }
 
 static uint64_t hash_typeparam(ast_t* ref, void* arg)
@@ -957,33 +987,11 @@ static bool is_narrowed_copy(ast_t* typeargs)
   return typeparam_root(def) != def;
 }
 
-// The type parameter that a copy's constraint names in place of `def`. The
-// program keeps the copy after a comparison ends, so the constraint can't name
-// a type parameter that the comparison made for itself. If that is one that a
-// guard narrowed, the program keeps another one with the same root and the same
-// constraint. If not, or if its constraint leads back to it, this gives the
-// root. The root can still be freed before the copy, if its method isn't
-// attached to a type. The constraint is then only read for the addresses in it
-// (copies_have_constraints).
-static ast_t* lasting_typeparam(ast_t* def, const lasting_path_t* path)
+// A type parameter that the program keeps, with the root of `def` and the
+// constraint `constraint`, which this takes.
+static ast_t* narrowed_copy(ast_t* def, ast_t* constraint)
 {
-  if(!typeparam_is_temporary(def))
-    return def;
-
   ast_t* root = typeparam_root(def);
-
-  if((root == def) || typeparam_is_temporary(root))
-    return root;
-
-  for(const lasting_path_t* p = path; p != NULL; p = p->prev)
-  {
-    if(p->def == def)
-      return root;
-  }
-
-  lasting_path_t next = { def, path };
-  ast_t* constraint = ast_dup(ast_childidx(def, 1));
-  name_lasting_typeparams(constraint, NULL, &next);
   size_t hash = (size_t)type_assume_hash(constraint, hash_typeparam, NULL);
 
   for(const typeparam_copies_t* c = program_typeparam_copies(root, hash);
@@ -1014,6 +1022,64 @@ static ast_t* lasting_typeparam(ast_t* def, const lasting_path_t* path)
   return kept;
 }
 
+// The type parameter that a copy's constraint names in place of `def`. The
+// program keeps the copy after a comparison ends, so the constraint can't name
+// a type parameter that the comparison made for itself. If that is one that a
+// guard narrowed, the program keeps another one with the same root and the same
+// constraint. If not, or if its constraint leads back to it, this gives the
+// root. The root can still be freed before the copy, if its method isn't
+// attached to a type. The constraint is then only read for the addresses in it
+// (copies_have_constraints).
+static ast_t* lasting_typeparam(ast_t* def, const lasting_path_t* path,
+  lasting_copies_t* copies)
+{
+  if(!typeparam_is_temporary(def))
+    return def;
+
+  ast_t* root = typeparam_root(def);
+
+  if((root == def) || typeparam_is_temporary(root))
+    return root;
+
+  for(lasting_copy_t* c = copies->first; c != NULL; c = c->next)
+  {
+    if(c->def == def)
+      return c->kept;
+  }
+
+  for(const lasting_path_t* p = path; p != NULL; p = p->prev)
+  {
+    if(p->def == def)
+    {
+      if(p->depth < copies->leads_back)
+        copies->leads_back = p->depth;
+
+      return root;
+    }
+  }
+
+  lasting_path_t next = {def, (path != NULL) ? (path->depth + 1) : 0, path};
+  size_t leads_back = copies->leads_back;
+  copies->leads_back = SIZE_MAX;
+  ast_t* constraint = ast_dup(ast_childidx(def, 1));
+  name_lasting_typeparams(constraint, NULL, &next, copies);
+  ast_t* kept = narrowed_copy(def, constraint);
+
+  if(copies->leads_back >= next.depth)
+  {
+    lasting_copy_t* copy = POOL_ALLOC(lasting_copy_t);
+    copy->def = def;
+    copy->kept = kept;
+    copy->next = copies->first;
+    copies->first = copy;
+    copies->leads_back = leads_back;
+  } else if(leads_back < copies->leads_back) {
+    copies->leads_back = leads_back;
+  }
+
+  return kept;
+}
+
 static void set_copy_caps(ast_t* type)
 {
   if((ast_id(type) == TK_TYPEPARAMREF) &&
@@ -1026,10 +1092,11 @@ static void set_copy_caps(ast_t* type)
 
 // The constraint of `tp` for a copy of it, where the references to its
 // siblings `own` are references to the copies `typeargs`.
-static ast_t* copied_constraint(ast_t* tp, ast_t* own, ast_t* typeargs)
+static ast_t* copied_constraint(ast_t* tp, ast_t* own, ast_t* typeargs,
+  lasting_copies_t* copies)
 {
   ast_t* constraint = ast_dup(ast_childidx(tp, 1));
-  name_lasting_typeparams(constraint, own, NULL);
+  name_lasting_typeparams(constraint, own, NULL, copies);
   ast_t* arg = ast_child(typeargs);
 
   for(ast_t* o = ast_child(own); o != NULL; o = ast_sibling(o))
@@ -1042,25 +1109,33 @@ static ast_t* copied_constraint(ast_t* tp, ast_t* own, ast_t* typeargs)
   return constraint;
 }
 
+typedef struct own_refs_t
+{
+  ast_t* own;
+  lasting_copies_t* copies;
+} own_refs_t;
+
 // For type_assume_hash: a constraint of one of `own` has the same hash as that
 // of its copy.
-static uint64_t hash_own_ref(ast_t* ref, void* own)
+static uint64_t hash_own_ref(ast_t* ref, void* arg)
 {
+  own_refs_t* refs = (own_refs_t*)arg;
   ast_t* def = (ast_t*)ast_data(ref);
-  int index = typeparam_root_index((ast_t*)own, typeparam_root(def));
+  int index = typeparam_root_index(refs->own, typeparam_root(def));
   return (index >= 0) ? (uint64_t)index :
-    (uint64_t)(uintptr_t)lasting_typeparam(def, NULL);
+    (uint64_t)(uintptr_t)lasting_typeparam(def, NULL, refs->copies);
 }
 
 // Whether the copies `typeargs` have the constraints of `own`.
-static bool copies_have_constraints(ast_t* typeargs, ast_t* own)
+static bool copies_have_constraints(ast_t* typeargs, ast_t* own,
+  lasting_copies_t* copies)
 {
   ast_t* arg = ast_child(typeargs);
   bool same = true;
 
   for(ast_t* tp = ast_child(own); same && (tp != NULL); tp = ast_sibling(tp))
   {
-    ast_t* constraint = copied_constraint(tp, own, typeargs);
+    ast_t* constraint = copied_constraint(tp, own, typeargs, copies);
     same = type_assume_same(constraint, ast_childidx((ast_t*)ast_data(arg), 1),
       true);
     ast_free_unattached(constraint);
@@ -1092,10 +1167,12 @@ static bool avoided(ast_t** avoid, ast_t* roots)
 static ast_t* typeparam_copies(ast_t* own, ast_t** avoid)
 {
   size_t hash = 0;
+  lasting_copies_t copies = {NULL, SIZE_MAX};
+  own_refs_t refs = {own, &copies};
 
   for(ast_t* tp = ast_child(own); tp != NULL; tp = ast_sibling(tp))
     hash = (hash * 31) +
-      (size_t)type_assume_hash(ast_childidx(tp, 1), hash_own_ref, own);
+      (size_t)type_assume_hash(ast_childidx(tp, 1), hash_own_ref, &refs);
 
   ast_t* first = typeparam_source(ast_child(own));
 
@@ -1104,9 +1181,13 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid)
   {
     ast_t* typeargs = c->typeargs;
 
-    if(!is_narrowed_copy(typeargs) && copies_have_constraints(typeargs, own) &&
+    if(!is_narrowed_copy(typeargs) &&
+      copies_have_constraints(typeargs, own, &copies) &&
       !avoided(avoid, typeargs))
+    {
+      lasting_copies_free(&copies);
       return typeargs;
+    }
   }
 
   // The program keeps these for longer than own can exist.
@@ -1136,9 +1217,11 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid)
   for(ast_t* tp = ast_child(own); tp != NULL; tp = ast_sibling(tp))
   {
     ast_t* constraint = ast_childidx((ast_t*)ast_data(arg), 1);
-    ast_replace(&constraint, copied_constraint(tp, own, typeargs));
+    ast_replace(&constraint, copied_constraint(tp, own, typeargs, &copies));
     arg = ast_sibling(arg);
   }
+
+  lasting_copies_free(&copies);
 
   // The capability of a reference comes from the constraint of the copy, and
   // that can be a reference to another copy.

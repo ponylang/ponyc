@@ -524,8 +524,6 @@ static bool is_typeparam_constructable_sub(ast_t* sub, ast_t* sub_typeparam,
   return false;
 }
 
-// `check_concrete` is false when it doesn't matter that `sub` needs a concrete
-// type argument where `super` doesn't.
 // Whether `sub`, the type of a result, is a subtype of `super`. A type is a
 // subtype of itself, and a check of that can compare the methods of recursive
 // interfaces.
@@ -535,6 +533,8 @@ static bool is_result_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   return type_same_tree(sub, super) || is_subtype(sub, super, errorf, opt);
 }
 
+// `check_concrete` is false when it doesn't matter that `sub` needs a concrete
+// type argument where `super` doesn't.
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -6857,7 +6857,8 @@ static bool guard_stops_pair(ast_t* sub, ast_t* super)
 
   needs_too_much = (extra_checks > SUBTYPE_EXTRA_CHECKS) ||
     (different > SUBTYPE_CHAIN_LIMIT) || (size > SUBTYPE_SIZE_LIMIT) ||
-    ((check_depth + nesting) > SUBTYPE_DEPTH_LIMIT);
+    ((check_depth + nesting) > SUBTYPE_DEPTH_LIMIT) ||
+    (type_assume_bounds(sub, super) > SUBTYPE_BOUNDS_LIMIT);
   return needs_too_much;
 }
 
