@@ -31491,7 +31491,8 @@ static std::string nested_while_conditions_src(int depth, const char* in_cond,
 }
 
 // The back edge of a loop walks its condition, with the loops in it, from
-// another state than the first walk, because the body consumes a variable.
+// another state than the first walk, because the body consumes or assigns a
+// variable.
 // Unless walks are reused, the time doubles with each level, and this depth
 // takes hours.
 static const int nested_conditions_depth = 32;
@@ -31503,6 +31504,54 @@ TEST_F(VerifyTest, LoopPartNestedWhileConditionsRejected)
   DO(test_error(src.c_str(), "verify"));
   ASSERT_EQ((size_t)nested_conditions_depth,
     errors_get_count(opt.check.errors));
+}
+
+TEST_F(VerifyTest, LoopPartNestedWhileConditionsCompile)
+{
+  // Each variable is consumed before the loops, and the body of one loop
+  // assigns it. So the walks of a condition start from states that differ in
+  // each combination of the variables of the loops around it.
+  std::string src = std::string(loop_part_header) + "  fun f(c: Bool) =>\n";
+
+  for(int i = 0; i < nested_conditions_depth; i++)
+  {
+    std::string v = "v" + std::to_string(i);
+    src += "    var " + v + ": K iso = K\n    Sink(consume " + v + ")\n";
+  }
+
+  for(int i = 0; i < nested_conditions_depth; i++)
+    src += "    while\n";
+
+  for(int i = 0; i < nested_conditions_depth; i++)
+    src += "    c do v" + std::to_string(i) + " = K end\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartNestedWhileConditionsInARejectedLoop)
+{
+  // The body of the loop around them leaves k consumed. Its first walk can
+  // report errors, and its second one is quiet.
+  std::string src = std::string(loop_part_header) + "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n";
+
+  for(int i = 0; i < nested_conditions_depth; i++)
+  {
+    std::string v = "v" + std::to_string(i);
+    src += "    var " + v + ": K iso = K\n    Sink(consume " + v + ")\n";
+  }
+
+  src += "    while c do\n"
+    "    Sink(consume k)\n";
+
+  for(int i = 0; i < nested_conditions_depth; i++)
+    src += "    while\n";
+
+  for(int i = 0; i < nested_conditions_depth; i++)
+    src += "    c do v" + std::to_string(i) + " = K end\n";
+
+  src += "    end\n";
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
 }
 
 TEST_F(VerifyTest, LoopPartNestedWhileConditionsThatConsumeRejected)
@@ -31575,9 +31624,9 @@ TEST_F(VerifyTest, LoopInWhileConditionReusedWalkNamesConsumeOfItsState)
   EXPECT_TRUE(found);
 }
 
-// For tests in which a loop condition is walked again after an error, so that
-// the walk could be reused. Only a condition with a loop in it is, so most of
-// them have a small one.
+// For tests in which a loop condition is walked more than once, so that a walk
+// could be reused. Only a condition with a loop in it is, so most of them have
+// a small one.
 static const char* const reuse_header =
     "class iso K\n"
     "primitive Sink\n"
@@ -32282,6 +32331,191 @@ TEST_F(VerifyTest, ReusedConditionWalkAssignsLocalOfTheCondition)
   check_error_info(0, 26, 9, "'n' is consumed here", 23, 12);
   check_error_info(1, 26, 9, "'x' is consumed here", 25, 14);
   check_error_info(2, 18, 5, "'n' is consumed here", 23, 12);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkWithAnExitMissesNoError)
+{
+  // The error in the condition leaves it with k consumed or not. Both ways have
+  // to reach the else clause.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        if c then Sink(consume k); return end\n"
+    "        P.f()?\n"
+    "      then\n"
+    "        while while c do None end; P.f()?; c do None end\n"
+    "      end\n"
+    "    else\n"
+    "      Look(k)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 21, 12, "'k' is consumed here", 15, 24);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkReportsConsumedLocal)
+{
+  // The then clause is walked with k consumed and without. Only one of them is
+  // an error.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      if c then Sink(consume k); return end\n"
+    "      P.f()?\n"
+    "    then\n"
+    "      while while c do None end; Look(k); c do None end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 17, 39, "'k' is consumed here", 14, 22);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkReportsConsumedThis)
+{
+  // The same with `this`.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun iso f(c: Bool) =>\n"
+    "    try\n"
+    "      if c then T(consume this); return end\n"
+    "      P.f()?\n"
+    "    then\n"
+    "      while while c do None end; T(this); c do None end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(), "can't use a consumed 'this' in an expression");
+  check_error_info(0, 16, 36, "'this' is consumed here", 13, 19);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkReportsSecondAssignment)
+{
+  // On one way through the then clause, fa has a value already.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  let fa: U8\n"
+    "  new m(c: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "      else\n"
+    "        if c then fa = 1 end\n"
+    "        error\n"
+    "      then\n"
+    "        while while c do None end; c do None end\n"
+    "      end\n"
+    "      fa = 2\n"
+    "    else\n"
+    "      fa = 3\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(), "can't assign to let field 'fa' more than once");
+  check_error_info(0, 24, 7, "'fa' may already be assigned here", 17, 19);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkReportsFieldWithoutAValue)
+{
+  // On one way through the then clause, fa has no value.
+  std::string src = std::string(reuse_header) +
+    "primitive Num\n"
+    "  fun apply(n: U8) => None\n"
+    "class C\n"
+    "  var fa: U8\n"
+    "  new m(c: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        P.f()?\n"
+    "        fa = 1\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        while while c do None end; Num(fa); c do None end\n"
+    "      end\n"
+    "    else\n"
+    "      fa = 2\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ConditionWalkedWhileAFieldIsConsumedIsWalkedAgain)
+{
+  // The then clause is walked with a.s consumed and without. The call can use
+  // a.s, because a and b can be the same object.
+  std::string src = std::string(reuse_header) +
+    "class H\n"
+    "  var s: K iso = K\n"
+    "  fun ref touch() => s = K\n"
+    "class C\n"
+    "  fun ref m(c: Bool, a: H, b: H) =>\n"
+    "    a.s = try\n"
+    "      try\n"
+    "        if c then\n"
+    "          Sink(consume a.s)\n"
+    "          error\n"
+    "        end\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        while\n"
+    "          while c do None end\n"
+    "          b.touch()\n"
+    "          c\n"
+    "        do\n"
+    "          None\n"
+    "        end\n"
+    "      end\n"
+    "      K\n"
+    "    else\n"
+    "      K\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(), "can't call 'touch' while 'a.s' is consumed");
+  check_error_info(0, 26, 12,
+    "this uses field 's', which the compiler can't tell apart from the "
+      "consumed field", 12, 22);
+}
+
+TEST_F(VerifyTest, ConditionWithAnUnreportedConsumeStillReports)
+{
+  // The then clause is walked with a consume of k from before the outer loop,
+  // which no loop reports, and with one from its body, which it has to report.
+  std::string src = std::string(reuse_header) +
+    "class C\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do\n"
+    "      try\n"
+    "        try\n"
+    "          if c then\n"
+    "            k = K\n"
+    "            Sink(consume k)\n"
+    "            error\n"
+    "          end\n"
+    "        else\n"
+    "          error\n"
+    "        then\n"
+    "          while\n"
+    "            while c do None end\n"
+    "            if c then k = K end\n"
+    "            c\n"
+    "          do\n"
+    "            None\n"
+    "          end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(), "identifier 'k' is consumed when the loop exits");
+  check_error_info(0, 14, 5, "'k' is consumed here", 19, 18);
 }
 
 TEST_F(VerifyTest, LoopInWhileConditionCarriesConsumeToReadAfterLoop)
