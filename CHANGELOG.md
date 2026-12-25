@@ -641,6 +641,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject inherited methods with conflicting type-alias capabilities ([PR #8806](https://github.com/ponylang/ponyc/pull/8806))
 - Fix unsound types in an `iftype` on `A!` or `A^` ([PR #8809](https://github.com/ponylang/ponyc/pull/8809))
 - Fix rejection of `this` in a constructor when call arguments set the last field ([PR #8813](https://github.com/ponylang/ponyc/pull/8813))
+- Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters ([PR #8816](https://github.com/ponylang/ponyc/pull/8816))
 
 ### Added
 
