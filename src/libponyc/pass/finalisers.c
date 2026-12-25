@@ -23,8 +23,9 @@ enum
   FINAL_RECURSE = (1 << 2)
 };
 
-// A method that a _final runs, on a receiver of the type `type`. `result` has
-// the FINAL_* flags for it, and is FINAL_RECURSE until its body is checked.
+// A method that a _final runs or takes the address of, on a receiver of the
+// type `type`. `result` has the FINAL_* flags for it, and is FINAL_RECURSE until
+// its body is checked.
 typedef struct visited_t
 {
   ast_t* fun;
@@ -35,9 +36,9 @@ typedef struct visited_t
 } visited_t;
 
 // The check of one _final. `stopped` is true once a type is over reach's limit,
-// until the end of the call in the _final that this comes from. Then the type
-// arguments of some method keep growing, and looking at the other calls that it
-// makes could take forever.
+// until the end of the call or addressof in the _final that this comes from.
+// Then the type arguments of some method keep growing, and looking at the other
+// methods that it uses could take forever.
 typedef struct final_check_t
 {
   visited_t* visited;
@@ -47,11 +48,31 @@ typedef struct final_check_t
 static int check_body_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
   bool in_final);
 
-// A call that doesn't send has no mark, and its receiver or an argument can
-// still send.
+// Whether `ast` is a call, or an addressof on a method, which C can call.
+static bool runs_method(ast_t* ast)
+{
+  if(ast_id(ast) == TK_CALL)
+    return true;
+
+  if(ast_id(ast) != TK_ADDRESS)
+    return false;
+
+  switch(ast_id(ast_child(ast)))
+  {
+    case TK_FUNREF:
+    case TK_BEREF:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// A call or an addressof that doesn't send has no mark, and its receiver or an
+// argument can still send.
 static bool look_in(ast_t* ast)
 {
-  return ast_cansend(ast) || ast_mightsend(ast) || (ast_id(ast) == TK_CALL);
+  return ast_cansend(ast) || ast_mightsend(ast) || runs_method(ast);
 }
 
 static void show_send(pass_opt_t* opt, ast_t* ast)
@@ -78,7 +99,7 @@ static void show_send(pass_opt_t* opt, ast_t* ast)
     child = ast_sibling(child);
   }
 
-  if(ast_id(ast) == TK_CALL)
+  if(runs_method(ast))
   {
     if(ast_cansend(ast))
       ast_error_continue(opt->check.errors, ast, "a message can be sent here");
@@ -227,13 +248,14 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
   return v->result;
 }
 
+// `ast` is a call or an addressof on a method.
 static int check_call_send(pass_opt_t* opt, ast_t* ast,
   final_check_t* check, bool in_final)
 {
   if(in_final)
     check->stopped = false;
 
-  AST_GET_CHILDREN(ast, lhs, positional, named, question);
+  ast_t* lhs = ast_child(ast);
   AST_GET_CHILDREN(lhs, receiver, method);
   ast_t* typeargs = NULL;
 
@@ -292,17 +314,14 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast,
 
   if(r == FINAL_NO_SEND)
   {
-    // Mark the call as no send.
     ast_clearmightsend(ast);
   } else if(in_final && (r == FINAL_RECURSE)) {
     // If we're in the finaliser, which can't recurse, we treat a recurse as
     // a no send.
     ast_clearmightsend(ast);
   } else if((r & FINAL_CAN_SEND) != 0) {
-    // Mark the call as can send.
     ast_setsend(ast);
   } else if((r & FINAL_MAY_SEND) != 0) {
-    // Mark the call as might send.
     ast_setmightsend(ast);
   }
 
@@ -314,7 +333,7 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast,
 {
   int send = FINAL_NO_SEND;
 
-  if(ast_id(ast) == TK_CALL)
+  if(runs_method(ast))
     send |= check_call_send(opt, ast, check, in_final);
 
   // An iftype whose branch is decided here runs only that branch.

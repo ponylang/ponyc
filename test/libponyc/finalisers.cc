@@ -1230,6 +1230,154 @@ TEST_F(FinalisersTest, AddressOfBehaviourInFinal)
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
 
+static const char* const addressof_in_final_prefix =
+  "use @cb[None](...)\n"
+  "actor A\n"
+  "  be go() => None\n"
+  "  fun tag quiet() => None\n"
+  "trait tag T\n"
+  "  fun tag go()\n"
+  "actor Impl is T\n"
+  "  be go() => None\n"
+  "primitive Maker\n"
+  "  fun none() => None\n"
+  "  fun make() => A\n"
+  "  fun @bare() => None\n"
+  "  fun @bare_make() => A\n"
+  "  fun even() => @cb(addressof Maker.odd)\n"
+  "  fun odd() => @cb(addressof Maker.even)\n"
+  "  fun even_make() => @cb(addressof Maker.odd_make)\n"
+  "  fun odd_make() => @cb(addressof Maker.even_make); A\n"
+  "  fun generic[X: Any #any = A]() iftype X <: A => A\n"
+  "  fun generic[X: Any #any = A]() => None\n"
+  "  fun default_arg(a: (A | None) = A) => None\n"
+  "  fun register_none() => @cb(addressof Maker.none)\n"
+  "class Holder[X: Any #any]\n"
+  "  fun f() => iftype X <: A then A end\n"
+  "  fun register_behavior(a: A) =>\n"
+  "    iftype X <: A then @cb(addressof a.go, a) end\n"
+  "class Helper\n"
+  "  let a: A = A\n"
+  "  var n: U8 = 0\n"
+  "  fun send() => a.go()\n"
+  "  fun fine() => None\n"
+  "class Other\n"
+  "  fun fine() => None\n"
+  "actor Main\n"
+  "  let a: A = A\n"
+  "  let h: Helper = Helper\n"
+  "  let t: T = Impl\n"
+  "  let u: (Helper | Other) = Helper\n"
+  "  let lambda: @{(): None} = @{() => None}\n"
+  "  let holder_u8: Holder[U8] = Holder[U8]\n"
+  "  let holder_a: Holder[A] = Holder[A]\n"
+  "  new create(env: Env) => None\n"
+  "  fun fine() => None\n"
+  "  fun send() => a.go()\n"
+  "  fun _final() => ";
+
+TEST_F(FinalisersTest, AddressOfMethodThatCanSendInFinal)
+{
+  const char* sends = "a message can be sent here";
+  const char* might_send = "a message might be sent here";
+
+  struct {const char* use; const char* info;} const cases[] =
+  {
+    {"@cb(addressof Maker.make)", sends},
+    {"@cb(addressof Maker.bare_make)", sends},
+    {"@cb(addressof Maker.even_make)", sends},
+    {"@cb(addressof Maker.generic[A])", sends},
+    {"@cb(addressof Maker.generic)", sends},
+    {"@cb(addressof (Maker~make()).apply)", sends},
+    {"@cb(addressof holder_a.f, holder_a)", sends},
+    {"holder_a.register_behavior(a)", sends},
+    {"@cb(addressof h.send, h)", sends},
+    {"@cb(addressof send, this)", sends},
+    {"@cb(addressof a.go, a)", sends},
+    // The receiver creates an actor.
+    {"@cb(addressof A.quiet)", sends},
+    // The receiver doesn't have one concrete type.
+    {"@cb(addressof t.go, t)", might_send},
+    {"@cb(addressof u.fine, u)", might_send},
+    {"@cb(addressof lambda.apply)", might_send}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.use);
+    std::string src = std::string(addressof_in_final_prefix) + c.use;
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages", c.info));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, AddressOfMethodThatCantSendInFinal)
+{
+  const char* uses[] =
+  {
+    "@cb(addressof Maker.none)",
+    "@cb(addressof Maker.bare)",
+    "@cb(addressof Maker.even)",
+    "@cb(addressof Maker.generic[U8])",
+    "@cb(addressof holder_u8.f, holder_u8)",
+    "holder_u8.register_behavior(a)",
+    "Maker.register_none()",
+    // C passes an argument for each parameter, so the default isn't used.
+    "@cb(addressof Maker.default_arg)",
+    "@cb(addressof h.fine, h)",
+    "@cb(addressof fine, this)",
+    "@cb(addressof a.quiet, a)",
+    "@cb(addressof (Maker~none()).apply)",
+    // This isn't a method.
+    "@cb(addressof h.n)"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(addressof_in_final_prefix) + use;
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, ReceiverOfAddressOfMethodThatDoesntSendCreatesActor)
+{
+  // The first check finds out that quiet doesn't send. The second one still has
+  // to look at the receiver.
+  const char* src =
+    "use @cb[None](...)\n"
+    "actor A\n"
+    "  fun tag quiet() => None\n"
+    "primitive Maker\n"
+    "  fun register() => @cb(addressof A.quiet)\n"
+    "class C\n"
+    "  fun _final() => Maker.register()\n"
+    "class D\n"
+    "  fun _final() => Maker.register()\n";
+
+  const char* err = "_final cannot create actors or send messages";
+  const char* errs[] = {err, err, NULL};
+  DO(test_expected_errors(src, "final", errs));
+}
+
+TEST_F(FinalisersTest, AddressOfInMethodThatFinalCalls)
+{
+  const char* src =
+    "use @cb[None](...)\n"
+    "actor A\n"
+    "primitive Maker\n"
+    "  fun make() => A\n"
+    "  fun register() => @cb(addressof Maker.make)\n"
+    "class C\n"
+    "  fun _final() => Maker.register()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
 TEST_F(FinalisersTest, FinalCannotCreateActorInASpecialization)
 {
   // It takes 6 steps to find that Q is a subtype of I. The specialization with
