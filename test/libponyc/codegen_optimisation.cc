@@ -3083,6 +3083,69 @@ TEST_F(CodegenOptimisationTest, StraightLineBehaviorDoesNotPoll)
   EXPECT_EQ(0u, polls_in("Main$tag_run", ""));
 }
 
+TEST_F(CodegenOptimisationTest, UnreachedRepeatConditionKeepsPolls)
+{
+  // COND can't run, so each method has the polls that it has with `true`.
+  struct {const char* method; const char* suffix; const char* condition;
+    const char* src;} const programs[] =
+  {
+    // A consume: s is still a root after the loop.
+    {"Main$tag_run", "", "(let q: C iso = consume s; true)",
+      "  be run(n: U64) =>\n"
+      "    let s: C iso = recover C end\n"
+      "    repeat break until COND end\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    keep(consume s)\n"},
+    // A declaration in the condition of an `if`
+    {"Main$tag_run", "", "(let q: U64 = n; q == 1)",
+      "  be run(n: U64) =>\n"
+      "    if (repeat break true until COND end) then\n"
+      "      var i: U64 = 0\n"
+      "      while i < n do\n"
+      "        Array[U64]\n"
+      "        i = i + 1\n"
+      "      end\n"
+      "    end\n"},
+    // A return of something else in a method that always returns `this`
+    {"Down$ref_go_", ".gc", "if n == 3 then return other else true end",
+      "  be run(n: U64) => Down.go(n, Down)\n"
+      "class Down\n"
+      "  fun ref go(n: U64, other: Down): Down =>\n"
+      "    Array[U64]\n"
+      "    repeat break until COND end\n"
+      "    if n == 0 then return this end\n"
+      "    go(n - 1, other)\n"
+      "    this\n"}
+  };
+
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.condition);
+    size_t polls[2];
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      std::string src = std::string("class C\nactor Main\n"
+        "  new create(env: Env) => run(3)\n"
+        "  be keep(s: C iso) => None\n") + program.src;
+      src.replace(src.find("COND"), 4,
+        (i == 0) ? "true" : program.condition);
+
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+      polls[i] = polls_in(program.method, program.suffix);
+    }
+
+    EXPECT_LT(0u, polls[0]);
+    EXPECT_EQ(polls[0], polls[1]);
+  }
+}
+
 TEST_F(CodegenOptimisationTest, LoopFreeCalleeInsideLoopHasNoCollectingCopy)
 {
   const char* src =
