@@ -4111,11 +4111,11 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   if(!normalise_args(opt, params, positional, namedargs))
     return constructor_path_failed(opt, ast, typeref, class_typeparams);
 
-  // Visit arguments early. Skip arguments that contain dependent
-  // expressions without explicit types (untyped lambdas, untyped arrays)
-  // at positions whose parameter type mentions a type parameter or this-> —
-  // infer_typeargs can visit them, and the normal post-order visit types what
-  // is left against the reified parameter type.
+  // Visit arguments early. Skip arguments whose value has an untyped lambda or
+  // an untyped array literal that takes its type from the parameter, if the
+  // parameter type mentions a type parameter or this->. infer_typeargs can
+  // visit them, and the normal post-order visit types what is left against the
+  // reified parameter type.
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
 
@@ -4378,11 +4378,11 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
     return AST_ERROR;
   }
 
-  // Visit arguments early. Skip arguments that contain dependent
-  // expressions without explicit types (untyped lambdas, untyped arrays)
-  // at positions whose parameter type mentions a type parameter —
-  // infer_typeargs can visit them, and the normal post-order visit types what
-  // is left against the reified parameter type.
+  // Visit arguments early. Skip arguments whose value has an untyped lambda or
+  // an untyped array literal that takes its type from the parameter, if the
+  // parameter type mentions a type parameter. infer_typeargs can visit them,
+  // and the normal post-order visit types what is left against the reified
+  // parameter type.
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
 
