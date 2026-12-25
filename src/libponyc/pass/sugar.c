@@ -338,7 +338,8 @@ static ast_result_t sugar_typeparam(ast_t* ast)
 {
   AST_GET_CHILDREN(ast, id, constraint);
 
-  if(ast_id(constraint) == TK_NONE)
+  // `#any` alone limits nothing, so [A: #any] is [A].
+  if((ast_id(constraint) == TK_NONE) || (ast_id(constraint) == TK_CAP_ANY))
   {
     REPLACE(&constraint,
       NODE(TK_NOMINAL,
@@ -348,6 +349,35 @@ static ast_result_t sugar_typeparam(ast_t* ast)
         NONE
         NONE));
   }
+
+  return AST_OK;
+}
+
+
+// Replace a capability set without a type, such as the `#send` in
+// `[A: #send]`, with the type that is_bare_cap_set finds.
+static ast_result_t sugar_cap_set(pass_opt_t* opt, ast_t** astp)
+{
+  ast_t* ast = *astp;
+
+  switch(ast_id(ast_parent(ast)))
+  {
+    case TK_TYPEPARAM:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      break;
+
+    default:
+      return AST_OK;
+  }
+
+  REPLACE(astp,
+    NODE(TK_NOMINAL,
+      ID("$0")
+      ID(BARE_CAP_SET_NAME)
+      NONE
+      NODE(ast_id(ast))
+      NONE));
 
   return AST_OK;
 }
@@ -1855,6 +1885,13 @@ ast_result_t pass_sugar(ast_t** astp, pass_opt_t* options)
     case TK_TRAIT:
     case TK_INTERFACE:           return sugar_entity(options, ast, false, TK_REF);
     case TK_TYPEPARAM:           return sugar_typeparam(ast);
+    case TK_CAP_READ:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:        return sugar_cap_set(options, astp);
     case TK_NEW:                 return sugar_new(options, ast);
     case TK_BE:                  return sugar_be(options, ast);
     case TK_FUN:                 return sugar_fun(options, ast);

@@ -994,7 +994,14 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
         _HoverChecker(
           87, 6, ["fun box alias(x: A!, y: (B! | None val)): Array[A!] ref"])
         _HoverChecker(89, 6, ["fun box ephemeral(x: {(): B^} ref)"])
-        _HoverChecker(91, 6, ["fun box direct(): (B^ | None val) ?\n"])])
+        _HoverChecker(91, 6, ["fun box direct(): (B^ | None val) ?\n"])
+        _HoverChecker(
+          93,
+          6,
+          [ "class _SetsWithoutAType[A: #send, " +
+              "B: (_Item #any & #share), C]\n" ])
+        // The type that the compiler makes for `#send` isn't shown.
+        _HoverChecker(93, 27, [])])
 
 class \nodoc\ iso _HoverIntegrationLocalInitialiserTest is UnitTest
   """

@@ -571,6 +571,23 @@ static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b)
   return out;
 }
 
+// The part of `mask` that a type argument can have, where `mask` is what the
+// members of the intersection `isect` have in common. A member such as `C iso`
+// accepts an iso^ (ponylang/ponyc#1931), so cap_eph_mask_isect keeps that of
+// another member. A capability set without a type accepts one only if it's
+// #send* or #any*.
+static cap_eph_mask_t cap_eph_mask_exact(cap_eph_mask_t mask, ast_t* isect)
+{
+  for(ast_t* child = ast_child(isect); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(is_bare_cap_set(child) && !is_cap_star(type_cap(child)))
+      return mask & ~CAP_EPH_EPH_MASK;
+  }
+
+  return mask;
+}
+
 static cap_eph_mask_t cap_eph_mask_apply_chain(cap_eph_mask_t mask,
   eph_map_t chain)
 {
@@ -924,7 +941,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
         child = ast_sibling(child);
       }
 
-      return mask;
+      return cap_eph_mask_exact(mask, type);
     }
 
     case TK_NOMINAL:
@@ -1598,6 +1615,8 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
     isect_mask = first ? c_mask : cap_eph_mask_isect(isect_mask, c_mask);
     first = false;
   }
+
+  isect_mask = cap_eph_mask_exact(isect_mask, type);
 
   eph_map_t eph_chain = eph_map_compose(chain_map,
     eph_map_from_token(TK_EPHEMERAL));

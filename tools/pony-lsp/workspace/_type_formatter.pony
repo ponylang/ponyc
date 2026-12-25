@@ -1,4 +1,5 @@
 use "pony_compiler"
+use @is_bare_cap_set[Bool](type_node: Pointer[None] tag)
 
 primitive _TypeFormatter
   """
@@ -11,6 +12,9 @@ primitive _TypeFormatter
     """
     let node_id = type_node.id()
     match node_id
+    | TokenIds.tk_nominal() if @is_bare_cap_set(type_node.raw) =>
+      // A capability set without a type, such as the `#send` in `[A: #send]`
+      try extract_capability(type_node(3)?.id()) else "?" end
     | TokenIds.tk_nominal() =>
       // Nominal type
       try

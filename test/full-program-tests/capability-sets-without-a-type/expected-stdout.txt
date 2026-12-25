@@ -1,0 +1,17 @@
+made: 4
+same: 1
+shared: 1
+iftype hidden: 1
+iftype text: 2
+iftype tuple: 0
+iftype box: 0
+match hidden: 11
+match text: 22
+match tuple: 34
+any hidden: 0
+any text: 1
+union text: 7
+union hidden: 100
+specialized hidden: 1
+specialized text: 2
+maker: 1

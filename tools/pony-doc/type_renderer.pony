@@ -62,7 +62,12 @@ primitive TypeRenderer
         break_lines,
         include_private)
     | let _: DocThis => "this"
-    | let c: DocCapability => c.name
+    | let c: DocCapability =>
+      match format
+      | let f: LinkFormat => f.capability(c.name)
+      else
+        c.name
+      end
     end
 
   fun render_type_params(

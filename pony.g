@@ -328,6 +328,7 @@ type
 atomtype
   : 'this'
   | cap
+  | gencap
   | ('(' | LPAREN_NEW) infixtype tupletype? ')'
   | nominal
   | lambdatype

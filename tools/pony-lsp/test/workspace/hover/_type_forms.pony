@@ -90,3 +90,6 @@ class _EphemeralSets[A: Any #send*, B: Any #any*]
   fun ephemeral(x: {(): B^}) => None
 
   fun direct(): (B^ | None) ? => error
+
+class _SetsWithoutAType[A: #send, B: (_Item #any & #share), C: #any]
+  new create() => None

@@ -788,7 +788,7 @@ TEST_F(CapStarNoteTest, NoConstraint)
     SetUp();
     DO(test_expected_error_with_frame((std::string(decls) + src).c_str(),
       "verify", "type argument is outside its constraint",
-      "there is no constraint, which is the same as #any"));
+      "constraint: #any, which is the same as no constraint"));
   }
 }
 

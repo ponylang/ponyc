@@ -274,9 +274,10 @@ DEF(barelambdatype);
   OPT TOKEN(NULL, TK_EPHEMERAL, TK_ALIASED);
   DONE();
 
-// (thistype | cap | typeexpr | nominal | lambdatype | barelambdatype)
+// (thistype | cap | gencap | typeexpr | nominal | lambdatype | barelambdatype)
 DEF(atomtype);
-  RULE("type", thistype, cap, groupedtype, nominal, lambdatype, barelambdatype);
+  RULE("type", thistype, cap, gencap, groupedtype, nominal, lambdatype,
+    barelambdatype);
   DONE();
 
 // ARROW type

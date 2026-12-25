@@ -936,6 +936,14 @@ static bool is_bare_pointer_exception(ast_t* a, ast_t* b, pass_opt_t* opt)
     (type_may_be_bare(b, opt) && is_pointer_none_or_open(a, opt));
 }
 
+// How a capability is compared with that of `member`, a constraint or a member
+// of one. See check_cap_for_super in subtype.c, which has the same rule.
+static cap_compare_t* constraint_member_compare(ast_t* member)
+{
+  return is_bare_cap_set(member) ? is_cap_sub_cap_constraint_exact_eph :
+    is_cap_sub_cap_constraint;
+}
+
 static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   pass_opt_t* opt)
 {
@@ -954,7 +962,7 @@ static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     return false;
 
   cap_compare_t* cmp = (cap_mode == REFUTE_CAP_SUB) ?
-    is_cap_sub_cap : is_cap_sub_cap_constraint;
+    is_cap_sub_cap : constraint_member_compare(r);
 
   for(int i = 0; i < l_count; i++)
   {
@@ -993,6 +1001,8 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
     TK_EPHEMERAL, TK_NONE, TK_EPHEMERAL, TK_NONE,
     TK_NONE, TK_NONE, TK_NONE, TK_NONE
   };
+  cap_compare_t* in_member_a = constraint_member_compare(a);
+  cap_compare_t* in_member_b = constraint_member_compare(b);
 
   for(int k = 0; k < 8; k++)
   {
@@ -1000,15 +1010,13 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
     bool in_b = false;
 
     for(int i = 0; !in_a && (i < a_count); i++)
-      in_a = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k],
-        a_caps[i], a_ephs[i]);
+      in_a = in_member_a(all_caps[k], all_ephs[k], a_caps[i], a_ephs[i]);
 
     if(!in_a)
       continue;
 
     for(int j = 0; !in_b && (j < b_count); j++)
-      in_b = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k],
-        b_caps[j], b_ephs[j]);
+      in_b = in_member_b(all_caps[k], all_ephs[k], b_caps[j], b_ephs[j]);
 
     if(in_b)
       return false;
@@ -1608,6 +1616,9 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
         is_type_closed(abs, opt) && never_related(conc, abs,
           is_subtype_ignore_cap_noting_guard, indet, opt);
     }
+
+    if(is_bare_cap_set(abs))
+      return false;
 
     if(ast_id(abs_def) == TK_INTERFACE)
     {
@@ -2441,7 +2452,8 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
         return true;
     }
 
-    if(l_conc && (ast_id(r_def) == TK_INTERFACE))
+    if(l_conc && (ast_id(r_def) == TK_INTERFACE) &&
+      !is_bare_cap_set(r_base))
     {
       if((ast_id(l_def) == TK_STRUCT) ||
         ast_has_annotation(l_def, "nosupertype", opt->strtab))
@@ -8293,8 +8305,8 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
 
       for(int ci = 0; !in_constraint && (ci < c_count); ci++)
       {
-        in_constraint = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k],
-          c_caps[ci], c_ephs[ci]);
+        in_constraint = constraint_member_compare(constraint)(all_caps[k],
+          all_ephs[k], c_caps[ci], c_ephs[ci]);
       }
 
       if(!in_constraint)

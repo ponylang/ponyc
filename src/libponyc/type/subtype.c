@@ -185,6 +185,15 @@ static void cap_not_in_constraint_frame(ast_t* sub, ast_t* super,
     cap_print(type_cap(super)), cap_print(type_eph(super)));
 }
 
+// How to compare a capability with that of `super`. A constraint with a type
+// accepts an iso^ for an iso (ponylang/ponyc#1931). A capability set without a
+// type doesn't. constraint_member_compare in guard.c has the same rule.
+static check_cap_t check_cap_for_super(ast_t* super, check_cap_t check_cap)
+{
+  return ((check_cap == CHECK_CAP_EQ) && is_bare_cap_set(super)) ?
+    CHECK_CAP_EQ_EXACT_EPH : check_cap;
+}
+
 static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -194,6 +203,7 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
   token_id sub_eph = type_eph(sub);
   token_id super_cap = type_cap(super);
   token_id super_eph = type_eph(super);
+  check_cap = check_cap_for_super(super, check_cap);
 
   switch(check_cap)
   {
@@ -618,17 +628,23 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     ast_t* sub_constraint = ast_childidx(sub_typeparam, 1);
     ast_t* super_constraint = ast_childidx(super_typeparam, 1);
 
+    // A constraint that is the type parameter itself stands for no constraint,
+    // or for #any. That's any type argument except an iso^ or a trn^.
+    bool any = is_own_constraint(sub_constraint, sub_typeparam) ||
+      is_own_constraint(sub_constraint, super_typeparam);
+
     // Contravariant recursion. See the coupling note on the TK_FUN/TK_BE
     // covariant-result branch above about divergence on recursive
     // generic interfaces and the divergence guard.
-    if(!is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf,
-      opt))
+    if(any ? ((typeparam_capset(super_typeparam) & ~CAPSET_ANY) != 0) :
+      !is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf, opt))
     {
       if(errorf != NULL)
       {
         ast_error_frame(errorf, sub,
           "type parameter constraint %s is not a supertype of %s",
-          ast_print_type(sub_constraint, opt->strtab), ast_print_type(super_constraint, opt->strtab));
+          any ? "#any" : ast_print_type(sub_constraint, opt->strtab),
+          ast_print_type(super_constraint, opt->strtab));
       }
 
       if(!parts_check_add(&check, false))
@@ -1538,9 +1554,10 @@ static void isect_flatten_members(ast_t* type, ast_t* members,
 
 // Whether a member of an intersection contributes methods and a capability to
 // the aggregate structural check against an interface. A struct, a
-// nosupertype type, or a type whose bareness differs from the interface's
-// can't be a subtype of the interface, so it contributes neither. Returns
-// false for a member that isn't a nominal type with a definition.
+// nosupertype type, a capability set without a type, or a type whose bareness
+// differs from the interface's can't be a subtype of the interface, so it
+// contributes neither. Returns false for a member that isn't a nominal type
+// with a definition.
 static bool is_isect_member_eligible(ast_t* member, bool super_bare,
   pass_opt_t* opt)
 {
@@ -1559,6 +1576,9 @@ static bool is_isect_member_eligible(ast_t* member, bool super_bare,
     return false;
 
   if(ast_has_annotation(def, "nosupertype", opt->strtab))
+    return false;
+
+  if(is_bare_cap_set(member))
     return false;
 
   return is_bare(member, opt) == super_bare;
@@ -1989,6 +2009,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
 {
   stops_t before = stops_now();
   *missing_method = false;
+  check_cap = check_cap_for_super(super, check_cap);
 
   ast_t* super_def = (ast_t*)ast_data(super);
   pony_assert(ast_id(super_def) == TK_INTERFACE);
@@ -3734,12 +3755,13 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   (void)sub_pass; (void)super_pass;
 
   // type/overlap.c's nominal_sub_no gives NO for a nosupertype type under
-  // another definition, for a type under an interface of different bareness,
-  // and for a type that has no method of a matching shape for a method of
-  // the interface (see the member loop below). Its overlap_step gives NO for
-  // two traits or interfaces of different bareness, because no type is a
-  // subtype of both. A change to these rules needs the same change there, or
-  // could_overlap can say that two types never overlap when they do.
+  // another definition, except a capability set without a type, for a type
+  // under an interface of different bareness, and for a type that has no
+  // method of a matching shape for a method of the interface (see the member
+  // loop below). Its overlap_step gives NO for two traits or interfaces of
+  // different bareness, because no type is a subtype of both. A change to
+  // these rules needs the same change there, or could_overlap can say that two
+  // types never overlap when they do.
   if(ast_has_annotation(sub_def, "nosupertype", opt->strtab))
   {
     if(errorf != NULL)
@@ -3980,10 +4002,10 @@ static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
 
   // A struct has no object header, so it can't be a subtype of an interface.
   // type/overlap.c's nominal_sub_no gives NO for a struct under any other
-  // definition, so a change to this rule, or to is_struct_sub_trait, needs
-  // the same change there, or could_overlap can say that two types never
-  // overlap when they do. codegen/gencall.c's look_at_target leaves out structs
-  // by this rule too.
+  // definition, except a capability set without a type, so a change to this
+  // rule, or to is_struct_sub_trait, needs the same change there, or
+  // could_overlap can say that two types never overlap when they do.
+  // codegen/gencall.c's look_at_target leaves out structs by this rule too.
   ast_t* sub_def = (ast_t*)ast_data(sub);
   ast_t* super_def = (ast_t*)ast_data(super);
 
@@ -4254,6 +4276,19 @@ static bool is_nominal_sub_trait(ast_t* sub, ast_t* super,
   return false;
 }
 
+// Report that `sub`, a capability set without a type, isn't a subtype of
+// `super`.
+static void not_bounded_by_cap_set(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(errorf == NULL)
+    return;
+
+  ast_error_frame(errorf, sub,
+    "%s is not a subtype of %s: a capability set doesn't limit the type",
+    ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+}
+
 static bool is_nominal_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -4261,6 +4296,12 @@ static bool is_nominal_sub_nominal(ast_t* sub, ast_t* super,
   // outer wrapper catches every pair, including this one, before the
   // dispatch reaches here.
   ast_t* super_def = (ast_t*)ast_data(super);
+
+  if(is_bare_cap_set(sub))
+  {
+    not_bounded_by_cap_set(sub, super, errorf, opt);
+    return false;
+  }
 
   switch(ast_id(super_def))
   {
@@ -5283,6 +5324,9 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     if(owned)
       ast_free_unattached(sub_upper);
+  } else if(is_bare_cap_set(super)) {
+    // Its capability is all that there is to compare.
+    ok = is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
   } else if(!direct && (errorf != NULL)) {
     ast_error_frame(errorf, sub,
       "%s is not a subtype of %s: the subtype has no constraint",
@@ -5361,7 +5405,7 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
 
   if(go_on && is_check_cap_constraint(check_cap) &&
     !arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super),
-      check_cap, opt))
+      check_cap_for_super(super, check_cap), opt))
   {
     parts_check_add(&check, false);
 
@@ -6604,6 +6648,15 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     type_assume_same(ast_childidx(sub, 2), ast_childidx(super, 2), true))
     return true;
 
+  // A nominal type is in a capability set without a type when its capability is
+  // in the set. That includes a nosupertype type, and a struct in a tuple.
+  // type/overlap.c's nominal_sub_no never gives NO for such a set, and
+  // type/guard.c doesn't refute one by its definition. A change to this rule
+  // needs the same change there, or could_overlap can say that two types never
+  // overlap when they do. This compares no other types, so it needs no guard.
+  if((ast_id(sub) == TK_NOMINAL) && is_bare_cap_set(super))
+    return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
+
   // Co-inductive cycle protection at recurrence-prone pairs. Cycles
   // form at:
   //   - TK_NOMINAL pairs (recursive interface back-references and
@@ -7267,6 +7320,18 @@ bool is_literal(ast_t* type, const char* name)
 
   // Don't have to check the module, since literals are all builtins.
   return !strcmp(ast_name(ast_childidx(type, 1)), name);
+}
+
+bool is_bare_cap_set(ast_t* type)
+{
+  if((type == NULL) || (ast_id(type) != TK_NOMINAL))
+    return false;
+
+  AST_GET_CHILDREN(type, package, id);
+
+  // A program can have a type with this name, but not in the package $0.
+  return (ast_id(package) == TK_ID) && !strcmp(ast_name(package), "$0") &&
+    !strcmp(ast_name(id), BARE_CAP_SET_NAME);
 }
 
 bool is_pointer(ast_t* type)

@@ -314,6 +314,18 @@ bool is_eqtype_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
 bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,
   pass_opt_t* opt);
 
+/**
+ * The name of the empty interface in builtin that a capability set without a
+ * type is stored as. packages/builtin/_capability_set.pony defines it.
+ */
+#define BARE_CAP_SET_NAME "_CapabilitySet"
+
+/**
+ * Whether a type is a capability set without a type, such as the `#send` in
+ * `[A: #send]`. It has subtype rules of its own.
+ */
+bool is_bare_cap_set(ast_t* type);
+
 bool is_pointer(ast_t* type);
 
 bool is_nullable_pointer(ast_t* type);

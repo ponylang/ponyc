@@ -38,6 +38,10 @@ Multiple definitions of the same method distinguished by `iftype` guards on type
 
 Moves values through a generic `Stack` and `Collect` that have the capability set `#any*` in their constraints. They work for a `Page iso^`, which nothing else refers to, and for a shared `Page val`. Shows where a type can be `A`, where it has to be `A!`, and the type alias that gives the type of a consumed `A!`.
 
+### [capability-set-constraints](language-features/capability-set-constraints/)
+
+Uses type parameters whose constraints have a capability set without a type. A `Mailbox[A: #send]` holds a value that you can send to another actor. That includes a `\nosupertype\` class, which `Any #send` rejects. A `Label[A: (Stringable #read & #share)]` combines a type with a set.
+
 ### [noalloc](language-features/noalloc/)
 
 Uses the `\noalloc\` annotation on methods to guarantee they perform no heap allocation. A trait declares `\noalloc\` on `score()`, and two implementing classes provide `\noalloc\` implementations whose bodies contain no heap allocation.
