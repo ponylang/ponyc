@@ -3500,7 +3500,7 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       guard_bounds_t* bounds = NULL;
 
       // The coverage checks run first. The signature check of a recursive
-      // interface can lead to many others, and it compares twice.
+      // interface can lead to many others, and it can compare twice.
       if(ok != GUARD_REL_YES)
       {
         guard_rel_t cov = guard_rel_or(

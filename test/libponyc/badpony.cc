@@ -5899,7 +5899,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
   // equality of typeargs and never matches drifting chains.
   //
   // The divergence guard in guard_stops_pair ends the chain once the types have
-  // grown SUBTYPE_GROWTH_LIMIT times, and bails with a diagnostic.
+  // grown growth_limit times, and bails with a diagnostic.
   //
   // The specific message matched below is incidental — the critical
   // property under test is that compilation terminates with a

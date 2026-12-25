@@ -468,8 +468,9 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
 
       // With Y: Z, the clause Z <: Y can make Z's constraint Y, and Y's is Z.
       // Z would then have no constraint at all, not even its declared one. So
-      // write both bounds. Also do that for each clause that names a type
-      // parameter, because clauses that follow can make such a cycle too.
+      // write both bounds. Also do that for each clause whose right side is a
+      // plain type parameter, because clauses that follow can make such a cycle
+      // too.
       if(!self && (is_plain_typeparamref(sup) ||
         bounds_lose_constraint(bounds->guard, sub, constraint, opt)))
       {
@@ -606,9 +607,11 @@ static void bounds_outside_cycle(guard_bounds_t* bounds, ast_t* root,
 // The clauses of two guards can bound type parameters by each other, as in
 // `X <: Y` and `Y <: X`. A constraint can't do that. So add to the constraint
 // of each narrowing the bounds that the others in the cycle have from outside
-// it.
-static void bounds_close_cycles(guard_bounds_t* bounds, ast_t* typeparams)
+// it. Returns whether a constraint changed.
+static bool bounds_close_cycles(guard_bounds_t* bounds, ast_t* typeparams)
 {
+  bool changed = false;
+
   for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
   {
     ast_t* constraint = ast_childidx(tp, 1);
@@ -622,12 +625,15 @@ static void bounds_close_cycles(guard_bounds_t* bounds, ast_t* typeparams)
       ast_add(all, ast_dup(constraint));
       ast_setflag_tree(all, AST_FLAG_SYNTHESIZED);
       ast_replace(&constraint, all);
+      changed = true;
     } else {
       ast_free_unattached(all);
     }
 
     astlist_free(seen);
   }
+
+  return changed;
 }
 
 // Make the references in `type` name the last narrowing of their type
@@ -761,11 +767,16 @@ bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
     if(!bounds->cycles_closed)
     {
       bounds->cycles_closed = true;
-      bounds_close_cycles(bounds, bounds->dependent);
+
+      if(bounds_close_cycles(bounds, bounds->dependent))
+        changed = true;
 
       for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
         clause = ast_sibling(clause))
-        bounds_close_cycles(bounds, ast_childidx(clause, 2));
+      {
+        if(bounds_close_cycles(bounds, ast_childidx(clause, 2)))
+          changed = true;
+      }
     }
   }
 

@@ -6696,6 +6696,40 @@ TEST_F(TypeParamsTest, ClausesCoverAGuardThroughABound)
     "  fun g[A: Any val](n: N[A]): T[A] => n\n";
   DO(test_compile(in_typearg, "expr"));
 
+  // N's second f is chosen where Y is an X. With T's guard, X is a Y then, so
+  // X, Y and Z are the same type. That is an S1, so N's first f is chosen.
+  struct
+  {
+    const char* params;
+    const char* t_guard;
+    const char* n_guard;
+  } cycles[] =
+  {
+    {"X: A, Y: A", "X <: Y and Y <: S1", "Y <: X"},
+    {"X: A, Y: A", "Y <: S1 and X <: Y", "Y <: X"},
+    {"X: A, Y: A, Z: A", "X <: Y and Y <: Z and Z <: S1", "Z <: X"},
+  };
+
+  for(const auto& c : cycles)
+  {
+    std::string f = std::string("  fun f[") + c.params + "](): ";
+    std::string cycle = "trait val S1\n"
+      "  fun s1(): U8\n"
+      "interface val T[A: Any val]\n" +
+      f + "U8 iftype " + c.t_guard + "\n" +
+      f + "Any val\n"
+      "interface val N[A: Any val]\n" +
+      f + "U8 iftype X <: S1\n" +
+      f + "String iftype " + c.n_guard + "\n" +
+      f + "(U8 | String)\n"
+      "primitive P\n"
+      "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(cycle.c_str(), "expr"));
+  }
+
   TearDown();
   SetUp();
 
@@ -6912,8 +6946,6 @@ TEST_F(TypeParamsTest, RecursiveMethodsWithGuardsThatMakeACycle)
   const program_t programs[] =
   {
     {"M: B", "SELF[B, A] iftype A <: M", "SELF[A, M] iftype A <: S1", false},
-    {"M: (A & S2), N: M", "SELF[N, B] iftype M <: S1",
-      "SELF[M, A] iftype A <: S2", true},
     {"M: A, N: M", "SELF[A, N] iftype B <: M", "SELF[N, A] iftype B <: A",
       true},
     {"M: A, N: B", "SELF[A, B] iftype N <: A", "SELF[N, A] iftype M <: A",
@@ -6953,6 +6985,29 @@ TEST_F(TypeParamsTest, RecursiveMethodsWithGuardsThatMakeACycle)
     else
       TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
   }
+}
+
+TEST_F(TypeParamsTest, RecursiveMethodWithGrowingBoundsThatEnds)
+{
+  // The types in this check grow SUBTYPE_GROWTH_LIMIT times through the bounds
+  // of M and X before it gets back to a pair that it has seen.
+  const char* src =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "trait val S2\n"
+    "  fun s2(): U8\n"
+    "interface val T[A: Any val, B: Any val]\n"
+    "  fun f[M: (A & S2), X: M](): T[X, B] iftype M <: S1\n"
+    "  fun f[M: (A & S2), X: M](): T[M, A] iftype A <: S2\n"
+    "  fun f[M: (A & S2), X: M](): Any val\n"
+    "interface val N[A: Any val, B: Any val]\n"
+    "  fun f[M: (A & S2), X: M](): N[X, B] iftype M <: S1\n"
+    "  fun f[M: (A & S2), X: M](): N[M, A] iftype A <: S2\n"
+    "  fun f[M: (A & S2), X: M](): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val, B: Any val](n: N[A, B]): T[A, B] => n\n";
+
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(TypeParamsTest, SpecializationHiddenThroughABoundAccepted)
@@ -7187,7 +7242,7 @@ TEST_F(TypeParamsTest, RecursiveSpecializationsCompileInBoundedTime)
       "f[X: Any #read, Y: Array[X] val](): (SELF[Y] | None)"},
     {"f[X: A, Y: OrNone[X]](): SELF[Y]",
       "f[X: A, Y: OrNone[X]](): (SELF[Y] | None)"},
-    {"f[X: (S0 & S1)](): SELF[X]", "f[X: (S0 & S1)](): (SELF[X] | None)"},
+    {"f[X: (B0 & B1)](): SELF[X]", "f[X: (B0 & B1)](): (SELF[X] | None)"},
 
     // One result for the type parameter in the guard and one for another that
     // it bounds.
@@ -7196,7 +7251,11 @@ TEST_F(TypeParamsTest, RecursiveSpecializationsCompileInBoundedTime)
   };
 
   const size_t count = 12;
-  std::string traits = "type OrNone[Q: Any val] is (Q | None)\n";
+  std::string traits = "type OrNone[Q: Any val] is (Q | None)\n"
+    "trait val B0\n"
+    "  fun b0(): U8\n"
+    "trait val B1\n"
+    "  fun b1(): U8\n";
 
   for(size_t i = 0; i < count; i++)
   {
