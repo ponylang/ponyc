@@ -624,6 +624,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix release builds misapplying \noalloc\ across intersections and unions ([PR #8754](https://github.com/ponylang/ponyc/pull/8754))
 - Fix compiler crash with a lambda or an object literal in an inherited method ([PR #8742](https://github.com/ponylang/ponyc/pull/8742))
 - Fix rejection of `this` in a constructor when it goes through another expression ([PR #8759](https://github.com/ponylang/ponyc/pull/8759))
+- Fix wrong errors, crashes and slow compiles in match checks ([PR #8758](https://github.com/ponylang/ponyc/pull/8758))
 
 ### Added
 
