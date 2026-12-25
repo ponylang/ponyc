@@ -16,7 +16,6 @@
 #include "../pkg/package.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
-#include "../type/matchtype.h"
 #include "../type/typealias.h"
 #include "../type/safeto.h"
 #include "../type/subtype.h"
@@ -1613,209 +1612,6 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-typedef enum
-{
-  AS_LEAF_RESOLVE_ALIASED,
-  AS_LEAF_STRIP_EPHEMERAL
-} as_leaf_rewrite_t;
-
-// For AS_LEAF_RESOLVE_ALIASED, resolve TK_ALIASED on concrete nominals and
-// self-aliasing type parameters so `consume !` cannot strip `!` to iso or trn.
-// For AS_LEAF_STRIP_EPHEMERAL, strip TK_EPHEMERAL while preserving `!`.
-// Returns `type` unchanged if no leaf changes.
-static ast_t* strip_as_leaf_ephemeral(ast_t* type)
-{
-  if(cap_series_needs_eph_op(type, CAP_EPH_STRIP))
-  {
-    ast_t* r_type = ast_dup(type);
-    type_apply_eph(r_type, CAP_EPH_STRIP, type);
-    return r_type;
-  }
-
-  // The iso^ and trn^ of #send* and #any* aren't in the ephemerality.
-  pony_assert(!is_cap_star(type_cap(type)));
-
-  if(type_eph(type) != TK_EPHEMERAL)
-    return type;
-
-  ast_t* r_type = ast_dup(type);
-  type_set_eph(r_type, TK_NONE);
-  return r_type;
-}
-
-static ast_t* rewrite_as_type_leaves(ast_t* type,
-  as_leaf_rewrite_t mode, pass_opt_t* opt)
-{
-  bool strip_eph = (mode == AS_LEAF_STRIP_EPHEMERAL);
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    {
-      if(strip_eph)
-        return strip_as_leaf_ephemeral(type);
-
-      if(type_eph(type) != TK_ALIASED)
-        return type;
-
-      ast_t* r_type = ast_dup(type);
-      token_id cap = type_cap(r_type);
-      token_id eph = TK_ALIASED;
-      cap_aliasing(&cap, &eph);
-      type_convert(r_type, CAPENTRY_ALIAS, cap, cap, TK_NONE, TK_ALIASED,
-        type);
-      type_set_eph(r_type, eph);
-      return r_type;
-    }
-
-    case TK_TYPEPARAMREF:
-    {
-      if(strip_eph)
-        return strip_as_leaf_ephemeral(type);
-
-      if(type_eph(type) != TK_ALIASED)
-        return type;
-
-      if(cap_tracks_eph(type_cap(type)))
-        return type;
-
-      ast_t* r_type = ast_dup(type);
-      type_set_eph(r_type, TK_NONE);
-      return r_type;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      ast_t* r_type = NULL;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        ast_t* rewritten = rewrite_as_type_leaves(child, mode, opt);
-
-        if((r_type == NULL) && (rewritten != child))
-        {
-          r_type = ast_from(type, ast_id(type));
-
-          for(ast_t* prev = ast_child(type); prev != child;
-            prev = ast_sibling(prev))
-            ast_append(r_type, ast_dup(prev));
-        }
-
-        if(r_type != NULL)
-          ast_append(r_type, (rewritten == child) ? ast_dup(child) : rewritten);
-      }
-
-      return (r_type != NULL) ? r_type : type;
-    }
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(type, left, right);
-
-      // The leaves of an arrow with whole-type steps don't carry the arrow's
-      // `!` or `^`: the record does.
-      if(!arrow_mods_empty(type))
-      {
-        // As for a nominal type, `consume !` must not turn the alias of an
-        // iso into an iso: (iso->A)!, a tag for a ref A, would become iso->A.
-        // When the steps can end in `!`, replace the arrow with the least
-        // upper bound of its capabilities.
-        if(!strip_eph)
-        {
-          if(!arrow_mods_may_end_aliased(type))
-            return type;
-
-          ast_t* resolved = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
-            type, opt);
-          return (resolved != NULL) ? resolved : type;
-        }
-
-        ast_t* stripped = ast_dup(type);
-        viewpoint_arrow_apply_eph(stripped, CAP_EPH_STRIP, type, opt);
-
-        if(arrow_mods_equal(stripped, type))
-        {
-          ast_free_unattached(stripped);
-          return type;
-        }
-
-        return stripped;
-      }
-
-      ast_t* rewritten = rewrite_as_type_leaves(right, mode, opt);
-
-      if(rewritten == right)
-        return type;
-
-      return ast_from_arrow(type, left, rewritten);
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return type;
-
-      ast_t* rewritten = rewrite_as_type_leaves(unfolded, mode, opt);
-
-      if(rewritten == unfolded)
-      {
-        ast_free_unattached(unfolded);
-        return type;
-      }
-
-      ast_free_unattached(unfolded);
-      return rewritten;
-    }
-
-    default:
-      return type;
-  }
-}
-
-static bool type_has_aliased(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-      return cap_series_can_be_aliased(type);
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(type_has_aliased(child))
-          return true;
-      }
-      return false;
-
-    case TK_ARROW:
-      return type_has_aliased(ast_childidx(type, 1));
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = type_has_aliased(unfolded);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default:
-      return false;
-  }
-}
-
 static void add_as_type(pass_opt_t* opt, ast_t* type, ast_t* pattern,
   ast_t* body)
 {
@@ -1888,34 +1684,18 @@ static void add_as_type(pass_opt_t* opt, ast_t* type, ast_t* pattern,
     default:
     {
       const char* name = module_hygienic_id(&opt->check, opt);
-      ast_t* norm_type = rewrite_as_type_leaves(type,
-        AS_LEAF_RESOLVE_ALIASED, opt);
-      bool keep_aliased = type_has_aliased(norm_type);
-      ast_t* a_type = keep_aliased ?
-        rewrite_as_type_leaves(norm_type, AS_LEAF_STRIP_EPHEMERAL, opt) :
-        alias(norm_type, opt);
-
-      if((norm_type != type) && (a_type != norm_type))
-        ast_free_unattached(norm_type);
 
       BUILD(pattern_elem, pattern,
         NODE(TK_SEQ,
-          NODE(TK_LET, ID(name) TREE(a_type))));
+          NODE(TK_LET, ID(name) TREE(ast_dup(type)))));
 
-      ast_t* body_elem;
+      BUILD(consume_node, body,
+        NODE(TK_CONSUME, NONE NODE(TK_REFERENCE, ID(name))));
+      ast_add_internal_annotation(consume_node, SYNTHETIC_AS_MOVE_ANNOTATION,
+        opt->strtab);
 
-      if(keep_aliased)
-      {
-        BUILD(elem, body,
-          NODE(TK_SEQ,
-            NODE(TK_CONSUME, NONE NODE(TK_REFERENCE, ID(name)))));
-        body_elem = elem;
-      } else {
-        BUILD(elem, body,
-          NODE(TK_SEQ,
-            NODE(TK_CONSUME, NODE(TK_ALIASED) NODE(TK_REFERENCE, ID(name)))));
-        body_elem = elem;
-      }
+      BUILD(body_elem, body,
+        NODE(TK_SEQ, TREE(consume_node)));
 
       ast_append(pattern, pattern_elem);
       ast_append(body, body_elem);
@@ -1978,26 +1758,6 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
     return false;
   }
 
-  errorframe_t info = NULL;
-  matchtype_t is_match = is_matchtype(expr_type, type, &info, opt);
-
-  if(is_match == MATCHTYPE_DENY_CAP)
-  {
-    errorframe_t frame = NULL;
-    ast_error_frame(&frame, ast, "this capture violates capabilities");
-    ast_error_frame(&frame, expr,
-      "match type: %s", ast_print_type(expr_type, opt->strtab));
-    ast_error_frame(&frame, type,
-      "pattern type: %s", ast_print_type(type, opt->strtab));
-    errorframe_append(&frame, &info);
-    errorframe_report(&frame, opt->check.errors);
-    ast_free(pattern_root);
-    ast_free(body);
-    return false;
-  }
-
-  errorframe_discard(&info);
-
   // Don't need top sequence in pattern
   pony_assert(ast_id(ast_child(pattern_root)) == TK_SEQ);
   ast_t* pattern = ast_pop(ast_child(pattern_root));
@@ -2022,6 +1782,8 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
           NONE
           TREE(body)))
       NODE(TK_SEQ, AST_SCOPE TREE(as_err))));
+  ast_add_internal_annotation(*astp, SYNTHETIC_AS_MATCH_ANNOTATION,
+    opt->strtab);
 
   if(!ast_passes_subtree(astp, opt, PASS_EXPR))
     return false;
@@ -2050,6 +1812,13 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
 
   if(is_typecheck_error(type))
     return false;
+
+  if(ast_has_annotation(ast, SYNTHETIC_AS_MOVE_ANNOTATION, opt->strtab))
+  {
+    pony_assert((ast_id(cap) == TK_NONE) && (ast_id(term) == TK_LETREF));
+    ast_settype(ast, ast_dup(type));
+    return true;
+  }
 
   token_id tcap = ast_id(cap);
   ast_t* extracted = NULL;

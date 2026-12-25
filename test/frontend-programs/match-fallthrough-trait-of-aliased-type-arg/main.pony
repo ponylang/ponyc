@@ -1,5 +1,6 @@
-// C[String iso^] provides T[String iso], because the ! changes the iso^ to an
-// iso. So the match can take an iso from an operand that isn't ephemeral.
+// C[String iso^] provides T[String iso], because `!` changes `iso^` to `iso`.
+// Matching `A!` against `T[String iso] iso` is rejected because `iso!` is not
+// a subcap of `iso^`.
 trait T[Z]
 
 class C[Q: Any #any] is T[Q!]

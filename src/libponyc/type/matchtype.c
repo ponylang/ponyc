@@ -33,9 +33,9 @@ static matchtype_t match_quiet(ast_t* operand, ast_t* pattern,
 // the same flags.
 enum
 {
-  // Set while is_extractable or is_matchtype_codegen runs. Only then does
-  // match_indet_note record a pair, so a recorded pair always has a caller
-  // that reads it and frees it.
+  // Set while is_extractable, is_matchtype_codegen, or
+  // is_matchtype_codegen_direct runs. Only then does match_indet_note record a
+  // pair, so a recorded pair always has a caller that reads it and frees it.
   MODE_RECORD = 1 << 0,
 
   // Set while is_extractable_subtype_only runs. The match of two nominal types
@@ -44,9 +44,9 @@ enum
   // TODO(#8086): remove with that function.
   MODE_SUBTYPE_ONLY = 1 << 1,
 
-  // Set while is_matchtype_some_value runs. A denial then says that the
-  // pattern can't safely take the values of one part of a type, and not that
-  // the whole match is denied:
+  // Set while is_matchtype_some_value or is_matchtype_some_value_direct runs.
+  // A denial then says that the pattern can't safely take the values of one
+  // part of a type, and not that the whole match is denied:
   //
   // - Union: a member that accepts wins over one that denies.
   // - Intersection operand: a value has every member's type, so the pattern
@@ -64,7 +64,8 @@ enum
 
   // Set while the elements of a tuple are matched against an empty interface.
   // Trait and interface capability checks then use the operand's
-  // ephemerality. Other matches use TK_EPHEMERAL (ponylang/ponyc#7012).
+  // ephemerality. Without this flag, those checks preserve TK_ALIASED and map
+  // TK_NONE and TK_EPHEMERAL to TK_EPHEMERAL (ponylang/ponyc#7012).
   MODE_OPERAND_EPH = 1 << 4,
 
   // Set while a match accepts two types that only a `^` in a type argument
@@ -2063,21 +2064,16 @@ bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt)
   return ok;
 }
 
-// #send and #any contain iso or trn, but they also contain tag, so
-// cap_can_be_tag rejects them before the caller reaches this check. Check the
-// raw capability without resolving `!`: is_trait_match_trait treats trn! as
-// ephemeral, so trn! still needs pairwise alias checking here.
+// #send, #any, and iso! (tag) can be tag, so cap_can_be_tag rejects them
+// before the caller reaches this check. Resolve `!` so trn! (box) is not
+// treated as unique (and iso! returns false if called directly).
 static bool cap_is_unique(ast_t* type)
 {
-  switch(type_cap(type))
-  {
-    case TK_ISO:
-    case TK_TRN:
-      return true;
+  token_id cap = type_cap(type);
+  token_id eph = type_eph(type);
+  cap_aliasing(&cap, &eph);
 
-    default:
-      return false;
-  }
+  return (cap == TK_ISO) || (cap == TK_TRN);
 }
 
 // Whether every reference that `a` holds can alias every reference that `b`
@@ -2663,7 +2659,8 @@ static matchtype_t check_nominal_cap(ast_t* operand, ast_t* pattern,
       cap_print(o_cap), cap_print(type_eph(operand)),
       cap_print(p_cap), cap_print(p_eph));
 
-    if(is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
+    if((type_eph(operand) != TK_ALIASED) &&
+      is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
       ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
   }
 
@@ -2674,7 +2671,8 @@ static matchtype_t check_nominal_cap(ast_t* operand, ast_t* pattern,
 // an interface.
 static token_id trait_check_eph(ast_t* operand)
 {
-  return in_mode(MODE_OPERAND_EPH) ? type_eph(operand) : TK_EPHEMERAL;
+  return in_mode(MODE_OPERAND_EPH) ? type_eph(operand) :
+    cap_match_operand_eph(type_eph(operand));
 }
 
 // The result of a match of two nominal types that aren't proved apart. `r` is
@@ -3126,13 +3124,15 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   return is_x_match_x(operand, pattern, errorf, true, opt);
 }
 
-bool matchtype_denied_by_eph(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
+bool matchtype_denied_by_eph(ast_t* operand, ast_t* pattern,
+  bool consume_pattern, pass_opt_t* opt)
 {
   int saved = mode_enter(MODE_EPH_NOT_APART);
-  bool r = is_matchtype_with_consumed_pattern(operand, pattern, NULL, opt) ==
-    MATCHTYPE_ACCEPT;
+  matchtype_t res = consume_pattern ?
+    is_matchtype_with_consumed_pattern(operand, pattern, NULL, opt) :
+    is_matchtype(operand, pattern, NULL, opt);
   match_mode = saved;
-  return r;
+  return res == MATCHTYPE_ACCEPT;
 }
 
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern,
@@ -3179,12 +3179,13 @@ matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, e
   return rslt;
 }
 
-matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
-  match_indet_t* indet, pass_opt_t* opt)
+static matchtype_t matchtype_codegen(ast_t* operand, ast_t* pattern,
+  bool consume_pattern, match_indet_t* indet, pass_opt_t* opt)
 {
   indet_scope_t scope = indet_scope_begin(true);
-  matchtype_t r = is_matchtype_with_consumed_pattern(operand, pattern, NULL,
-    opt);
+  matchtype_t r = consume_pattern ?
+    is_matchtype_with_consumed_pattern(operand, pattern, NULL, opt) :
+    is_matchtype(operand, pattern, NULL, opt);
   indet_scope_end(scope, indet);
 
   if(r != MATCHTYPE_DENY_EPH)
@@ -3201,11 +3202,36 @@ matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
   return proof ? MATCHTYPE_REJECT : MATCHTYPE_DENY_EPH;
 }
 
+matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
+  match_indet_t* indet, pass_opt_t* opt)
+{
+  return matchtype_codegen(operand, pattern, true, indet, opt);
+}
+
+matchtype_t is_matchtype_codegen_direct(ast_t* operand, ast_t* pattern,
+  match_indet_t* indet, pass_opt_t* opt)
+{
+  return matchtype_codegen(operand, pattern, false, indet, opt);
+}
+
+static matchtype_t matchtype_some_value(ast_t* operand, ast_t* pattern,
+  bool consume_pattern, match_indet_t* indet, pass_opt_t* opt)
+{
+  int saved = mode_enter(MODE_SOME_VALUE);
+  matchtype_t r = matchtype_codegen(operand, pattern, consume_pattern, indet,
+    opt);
+  match_mode = saved;
+  return r;
+}
+
 matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt)
 {
-  int saved = mode_enter(MODE_SOME_VALUE);
-  matchtype_t r = is_matchtype_codegen(operand, pattern, indet, opt);
-  match_mode = saved;
-  return r;
+  return matchtype_some_value(operand, pattern, true, indet, opt);
+}
+
+matchtype_t is_matchtype_some_value_direct(ast_t* operand, ast_t* pattern,
+  match_indet_t* indet, pass_opt_t* opt)
+{
+  return matchtype_some_value(operand, pattern, false, indet, opt);
 }

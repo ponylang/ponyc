@@ -11870,3 +11870,69 @@ TEST_F(CodegenTest, HeldReportsWithOneTextKeepTheFirstPlace)
     }
   }
 }
+
+TEST_F(CodegenTest, AsCastUnconstrainedTypeParamMixedUnionDeniedAtCodegen)
+{
+  const char* src =
+    "class A\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun unconsumed[T](x: (T | A iso)): Bool =>\n"
+    "    try\n"
+    "      (x as A iso).n = 5\n"
+    "      true\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+    "  fun consumed_eph[T](x: (T | A iso)): Bool =>\n"
+    "    try\n"
+    "      let a: A iso = (consume x) as A iso^\n"
+    "      a.n = 5\n"
+    "      true\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+    "  fun consumed_tuple[T](x: (T | (A iso, U32))): Bool =>\n"
+    "    try\n"
+    "      (let a: A iso, let _: U32) = (consume x) as (A iso^, U32)\n"
+    "      a.n = 5\n"
+    "      true\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A val = A\n"
+    "    P.unconsumed[A val](a)\n"
+    "    P.consumed_eph[A val](a)\n"
+    "    P.consumed_tuple[(A val, U32)]((a, 1))\n";
+
+  const char* errs[] = {
+    "this pattern is unsafe in this method for some type arguments or "
+    "receivers",
+    "this pattern is unsafe in this method for some type arguments or "
+    "receivers",
+    "this pattern is unsafe in this method for some type arguments or "
+    "receivers",
+    NULL
+  };
+  DO(test_expected_errors(src, "ir", errs));
+
+  const char* reason =
+    "the pattern is unsafe for some values of the match type, but it can "
+    "safely take a value that may reach it";
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    bool saw_reason = false;
+
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      if(strstr(f->msg, reason) != NULL)
+        saw_reason = true;
+    }
+
+    ASSERT_TRUE(saw_reason);
+  }
+}

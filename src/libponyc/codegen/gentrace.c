@@ -1283,10 +1283,8 @@ void gentrace_prototype(compile_t* c, reach_type_t* t)
 
 // Replaces each iso! with tag and each trn! with box, in *type and in its
 // union, intersection and tuple members, and unfolds the type aliases among
-// them. Type arguments keep their capabilities. The caller must own *type.
-// Until #7012 is fixed, matching accepts extractions through an iso! or trn!
-// member that its alias, tag or box, rejects, so the probes see the alias
-// capability instead.
+// them so tracing probes see normalized alias capabilities directly. Type
+// arguments keep their capabilities. The caller must own *type.
 static void resolve_aliased_members(ast_t** type)
 {
   switch(ast_id(*type))

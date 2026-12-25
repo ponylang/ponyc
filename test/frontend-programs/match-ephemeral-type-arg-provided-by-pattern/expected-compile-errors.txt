@@ -78,8 +78,9 @@ main.pony:99:42: this capture violates capabilities, because the match would nee
     main.pony:99:23: only a ^ in a type argument keeps T[C iso] ref and GenericClass[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
     main.pony:99:42: matching (T[C iso] ref, U8 val) with (GenericClass[C iso] ref^, U8 val^) could violate capabilities
     main.pony:99:11: the match expression with the inadequate capability is here
-main.pony:103:7: this capture violates capabilities
-    main.pony:103:5: match type: (I[C iso] ref | None val)
+main.pony:103:10: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:102:26: match type: (I[C iso] ref | None val)
     main.pony:103:10: pattern type: Interface ref
     main.pony:103:10: only a ^ in a type argument keeps I[C iso] ref and Interface ref from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
     main.pony:103:10: matching (I[C iso] ref | None val) with Interface ref could violate capabilities
+    main.pony:103:7: the match expression with the inadequate capability is here

@@ -49,8 +49,8 @@ actor Main
         match h
         | let a: Array[(T iso! | U val)] ref =>
           match a.pop()?
-          | let u: U val =>
-            if u.text() == ("payload-" + i.string()) then good = good + 1 end
+          | let b: B val =>
+            if b.text() == ("payload-" + i.string()) then good = good + 1 end
           end
         end
       end

@@ -7382,6 +7382,7 @@ TEST_F(MatchTypeTest, AsErrorsNameTheTypesTheWayMatchDoes)
     "pattern type: A val",
     "matching A ref with A val could violate capabilities",
     "matching (A ref | None val) with A val could violate capabilities",
+    "the match expression with the inadequate capability is here",
     NULL
   };
   const char** cap_frames[] = {cap_frame, NULL};
@@ -10727,4 +10728,393 @@ TEST_F(MatchTypeTest, MatchCheckSameInEveryDeclarationOrder)
     TearDown();
     SetUp();
   }
+}
+
+TEST_F(MatchTypeTest, AsCastMixedAliasedTypeParamAndNonEphemeralIso)
+{
+  const char* ok_src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "trait SomeTrait\n"
+    "  fun m()\n"
+    "class C[T: SomeTrait #any]\n"
+    "  fun get(): (T! | Foo iso | NoSup) => NoSup\n"
+    "  fun get_trn(): (T! | Foo trn | NoSup) => NoSup\n"
+    "  fun test_non_eph(): (T! | Foo iso) ? =>\n"
+    "    get() as (T! | Foo iso)\n"
+    "  fun test_non_eph_trn(): (T! | Foo trn) ? =>\n"
+    "    get_trn() as (T! | Foo trn)\n"
+    "  fun test_consumed_exact(x: (T! | Foo iso | NoSup))\n"
+    "    : (T! | Foo iso) ?\n"
+    "  =>\n"
+    "    (consume x) as (T! | Foo iso)\n"
+    "  fun test_consumed_eph(x: (T! | Foo iso | NoSup)): (T! | Foo val) ? =>\n"
+    "    (consume x) as (T! | Foo iso^)\n"
+    "  fun test_consumed_trn_exact(x: (T! | Foo trn | NoSup))\n"
+    "    : (T! | Foo trn) ?\n"
+    "  =>\n"
+    "    (consume x) as (T! | Foo trn)\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_over_eph =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "trait SomeTrait\n"
+    "  fun m()\n"
+    "class C[T: SomeTrait #any]\n"
+    "  fun test_over_eph(x: (T! | Foo iso | NoSup)): (T! | Foo val) ? =>\n"
+    "    (consume x) as (T! | Foo iso)\n"
+    "  fun test_over_eph_trn(x: (T! | Foo trn | NoSup)): (T! | Foo val) ? =>\n"
+    "    (consume x) as (T! | Foo trn)\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(bad_over_eph, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, AsCastPreservesExactTargetCapabilitiesAndModifiers)
+{
+  const char* ok_src =
+    "class A\n"
+    "class B\n"
+    "class Foo\n"
+    "class Inner\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun iso_alias(u: (A val | None)): A iso! ? => u as A iso!\n"
+    "  fun iso_alias_as_tag(u: (A val | None)): A tag ? => u as A iso!\n"
+    "  fun trn_alias(u: (A val | None)): A trn! ? => u as A trn!\n"
+    "  fun trn_alias_as_box(u: (A val | None)): A box ? => u as A trn!\n"
+    "  fun mixed_union(u: (A val | B iso | None)): (A iso! | B iso) ? =>\n"
+    "    u as (A iso! | B iso)\n"
+    "  fun aliased_view(x: (Aliased[iso->A ref] | None)): A tag ? =>\n"
+    "    x as Aliased[iso->A ref]\n"
+    "  fun star_producer[T: Inner #any*](p: {(): (T | None)} val): T ? =>\n"
+    "    p() as T\n"
+    "  fun tuple_eph(x: ((Foo iso, U8) | None)): Foo iso^ ? =>\n"
+    "    (consume x) as (Foo iso^, _)\n"
+    "  fun tuple_aliased(x: ((Foo val, U8) | None)): Foo iso! ? =>\n"
+    "    x as (Foo iso!, _)\n"
+    "  fun tuple_non_eph(x: ((Foo iso, U8) | None)): Foo iso ? =>\n"
+    "    x as (Foo iso, _)\n"
+    "  fun tuple_trn_eph(x: ((Foo trn, U8) | None)): Foo trn^ ? =>\n"
+    "    (consume x) as (Foo trn^, _)\n"
+    "  fun tuple_trn_aliased(x: ((Foo val, U8) | None)): Foo trn! ? =>\n"
+    "    x as (Foo trn!, _)\n"
+    "  fun tuple_trn_non_eph(x: ((Foo trn, U8) | None)): Foo trn ? =>\n"
+    "    x as (Foo trn, _)\n"
+    "  fun isect_non_eph(x: ((T1 iso & T2 iso) | None)): (T1 iso & T2 iso) ? =>\n"
+    "    x as (T1 iso & T2 iso)\n"
+    "  fun isect_eph(x: ((T1 iso & T2 iso) | None)): (T1 iso^ & T2 iso^) ? =>\n"
+    "    (consume x) as (T1 iso^ & T2 iso^)\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class A\n"
+    "  var v: U64 = 1\n"
+    "class B\n"
+    "class Foo\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun bad_iso_alias_field(u: (A val | None)) ? =>\n"
+    "    let x = (u as A iso!).v\n"
+    "  fun bad_iso_alias_as_iso(u: (A val | None)): A iso ? =>\n"
+    "    u as A iso!\n"
+    "  fun bad_trn_alias_write(u: (A val | None)) ? =>\n"
+    "    (u as A trn!).v = 2\n"
+    "  fun bad_trn_alias_recover_iso(u: (A val | None)): A iso ? =>\n"
+    "    recover iso (u as A trn!) end\n"
+    "  fun bad_mixed_union_val(u: (A val | B iso | None))\n"
+    "    : (A iso! | B val) ?\n"
+    "  =>\n"
+    "    (consume u) as (A iso! | B iso)\n"
+    "  fun bad_aliased_view_iso(x: (Aliased[iso->A ref] | None)): A iso ? =>\n"
+    "    x as Aliased[iso->A ref]\n"
+    "  fun bad_tuple_non_eph_val(x: ((Foo iso, U8) | None)): Foo val ? =>\n"
+    "    (consume x) as (Foo iso, _)\n"
+    "  fun bad_tuple_trn_non_eph_val(x: ((Foo trn, U8) | None)): Foo val ? =>\n"
+    "    (consume x) as (Foo trn, _)\n";
+
+  const char* errs[] = {
+    "can't read a field through A iso!",
+    "function body isn't the result type",
+    "left side is immutable",
+    "can't recover to this capability",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, AsCastDisjointStarTargetOmitsEphemeralityNote)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #send*](x: U32): A ? =>\n"
+    "    x as A\n";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    ASSERT_EQ(nullptr, strstr(f->msg, "has the capability #send*"));
+  }
+}
+
+TEST_F(MatchTypeTest, AsCastEphemeralTypeArgDenialOmitsMultiPossibilityPrefix)
+{
+  const char* src =
+    "class C\n"
+    "trait T[A]\n"
+    "class Eph is T[C iso^]\n"
+    "primitive P\n"
+    "  fun f(x: (Eph iso | None)): T[C iso] iso^ ? =>\n"
+    "    (consume x) as T[C iso] iso^\n";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+
+  bool saw_match_type = false;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    ASSERT_EQ(nullptr, strstr(f->msg, "allows for more than one possibility"));
+
+    if(strstr(f->msg, "match type:") != NULL)
+      saw_match_type = true;
+  }
+
+  ASSERT_TRUE(saw_match_type);
+}
+
+TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
+{
+  const char* ok_src =
+    "trait Tr\n"
+    "class A is Tr\n"
+    "class B\n"
+    "interface I1\n"
+    "interface I2\n"
+    "class C\n"
+    "  fun box arrow_iso(x: (this->A iso | None)): this->A iso ? =>\n"
+    "    x as this->A iso\n"
+    "  fun box arrow_trn(x: (this->A trn | None)): this->A trn ? =>\n"
+    "    x as this->A trn\n"
+    "primitive P\n"
+    "  fun trait_iso(x: (A iso | None)): Tr iso ? =>\n"
+    "    x as Tr iso\n"
+    "  fun trait_trn(x: (A trn | None)): Tr trn ? =>\n"
+    "    x as Tr trn\n"
+    "  fun isect_tuple(x: (I1 iso & I2 iso)): (A iso, B tag) ? =>\n"
+    "    x as (A iso, B tag)\n";
+
+  TEST_COMPILE(ok_src);
+  TearDown();
+  SetUp();
+
+  // Rejected by capture_soundness_cap ("this capture is unsound").
+  const char* unsound_cases[] = {
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T](x: A val): T^ ? =>\n"
+    "    x as T^\n",
+
+    "trait Tr\n"
+    "class A is Tr\n"
+    "primitive P\n"
+    "  fun f(x: (A iso | None)): Tr iso^ ? =>\n"
+    "    x as Tr iso^\n",
+
+    "trait Tr\n"
+    "class A is Tr\n"
+    "primitive P\n"
+    "  fun f(x: (A trn | None)): Tr trn^ ? =>\n"
+    "    x as Tr trn^\n",
+
+    "class A\n"
+    "type Eph[X: Any #any] is X^\n"
+    "class C\n"
+    "  fun box f(x: (this->A iso | None)): Eph[this->A iso] ? =>\n"
+    "    x as Eph[this->A iso]\n",
+
+    "trait I1\n"
+    "trait I2\n"
+    "class A is (I1 & I2)\n"
+    "primitive P\n"
+    "  fun f(x: (A iso | None)): (I1 iso^ & I2 iso^) ? =>\n"
+    "    x as (I1 iso^ & I2 iso^)\n",
+
+    "interface I1\n"
+    "interface I2\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun f[T](x: (I1 iso & I2 iso)): (T^, B tag) ? =>\n"
+    "    x as (T^, B tag)\n"
+  };
+
+  for(const char* src : unsound_cases)
+  {
+    TEST_ERRORS_1(src, "this capture is unsound");
+    TearDown();
+    SetUp();
+  }
+
+  // Rejected earlier by is_matchtype ("this capture violates capabilities").
+  const char* cap_cases[] = {
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #send*](x: (T! | None)): T ? =>\n"
+    "    x as T\n",
+
+    "class A\n"
+    "primitive P\n"
+    "  fun f(x: (A iso | None)): A iso^ ? =>\n"
+    "    x as A iso^\n",
+
+    "class A\n"
+    "primitive P\n"
+    "  fun f(x: (A trn | None)): A trn^ ? =>\n"
+    "    x as A trn^\n",
+
+    "class A\n"
+    "primitive P\n"
+    "  fun f(x: ((A iso, U8) | None)): (A iso^, U8) ? =>\n"
+    "    x as (A iso^, U8)\n",
+
+    "class A\n"
+    "primitive P\n"
+    "  fun f(x: ((A trn, U8) | None)): (A trn^, U8) ? =>\n"
+    "    x as (A trn^, U8)\n"
+  };
+
+  for(const char* src : cap_cases)
+  {
+    TEST_ERRORS_1(src, "this capture violates capabilities");
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(MatchTypeTest, MatchAnyTrnAliasedResolvesUniqueAndPreservesAliased)
+{
+  // Any trn! aliases to Any box (not unique), so the tuple pattern is not
+  // rejected via pairwise alias compatibility.
+  const char* ok_src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun ok_match(u: (Any trn! | (Foo box, NoSup iso))): Bool =>\n"
+    "    match consume u\n"
+    "    | (let f: Foo box, let n: NoSup iso) => true\n"
+    "    else false\n"
+    "    end\n"
+    "  fun ok_as(u: (Any trn! | (Foo box, NoSup iso)))\n"
+    "    : (Foo box, NoSup iso) ?\n"
+    "  =>\n"
+    "    u as (Foo box, NoSup iso)\n";
+
+  TEST_COMPILE(ok_src);
+  TearDown();
+  SetUp();
+
+  // Any iso! aliases to Any tag (rejected by cap_can_be_tag before
+  // cap_is_unique), and Any trn! / Foo trn! stay aliased against val / ref.
+  const char* bad_src =
+    "trait Mut\n"
+    "  fun ref m()\n"
+    "class Foo is Mut\n"
+    "  fun ref m() => None\n"
+    "class \\nosupertype\\ NoSup\n"
+    "class \\nosupertype\\ NoSupB\n"
+    "primitive P\n"
+    "  fun bad_any_val(u: Any trn!) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun bad_mut_ref(u: Foo trn!) =>\n"
+    "    match u\n"
+    "    | let m: Mut ref => None\n"
+    "    end\n"
+    "  fun bad_iso_alias_tuple(u: (Any iso! | (NoSup iso, NoSupB ref))): Bool =>\n"
+    "    match consume u\n"
+    "    | (let a: NoSup iso, let b: NoSupB ref) => true\n"
+    "    else false\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", errs));
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      ASSERT_EQ(nullptr, strstr(f->msg, "Perhaps you meant to consume"));
+    }
+  }
+}
+
+TEST_F(MatchTypeTest, MatchTypeCodegenDirectVsConsumed)
+{
+  const char* src =
+    "class Foo\n"
+    "interface Test\n"
+    "  fun z(trn_op: Foo trn, trn_pat: Foo trn,\n"
+    "    iso_eph_op: Foo iso^, iso_eph_pat: Foo iso^,\n"
+    "    iso_op: Foo iso, mixed_op: (Foo val | Foo iso), iso_pat: Foo iso)";
+
+  TEST_COMPILE(src);
+
+  match_indet_t indet = {false, NULL, NULL};
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype_codegen_direct(
+    type_of("trn_op"), type_of("trn_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_DENY_CAP, is_matchtype_codegen(
+    type_of("trn_op"), type_of("trn_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype_codegen_direct(
+    type_of("iso_eph_op"), type_of("iso_eph_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_DENY_EPH, is_matchtype_codegen(
+    type_of("iso_eph_op"), type_of("iso_eph_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+
+  ASSERT_EQ(MATCHTYPE_DENY_CAP, is_matchtype_codegen_direct(
+    type_of("iso_op"), type_of("iso_eph_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+
+  ASSERT_EQ(MATCHTYPE_DENY_CAP, is_matchtype_codegen_direct(
+    type_of("mixed_op"), type_of("iso_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype_some_value_direct(
+    type_of("mixed_op"), type_of("iso_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_DENY_CAP, is_matchtype_some_value(
+    type_of("mixed_op"), type_of("iso_pat"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
 }

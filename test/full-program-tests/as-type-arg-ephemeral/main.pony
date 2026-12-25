@@ -1,17 +1,33 @@
-// x as A^ is a match with a pattern of type A, which is C iso^ here. A pattern
-// can't have such a type. Without the error, the `as` would raise an error for
-// a C.
+// `make() as A^` with `A = C iso^` or `C trn^` checks the ephemeral operand
+// directly against the ephemeral target, so matching values succeed and `None`
+// raises `error`.
 class C
+  var n: U64 = 0
 
 primitive P
-  fun f[A](make: {(): (A^ | None)} val): String =>
-    try
-      let a = make() as A^
-      "A"
-    else
-      "not an A"
-    end
+  fun f[A](make: {(): (A^ | None)} val): A^ ? =>
+    make() as A^
 
 actor Main
   new create(env: Env) =>
-    env.out.print(P.f[C iso^]({(): (C iso^ | None) => recover iso C end }))
+    try
+      let v: C val = P.f[C iso^]({(): (C iso^ | None) => recover iso C end })?
+      env.out.print("iso " + v.n.string())
+    else
+      env.out.print("iso err")
+    end
+
+    try
+      let r: C ref = P.f[C trn^]({(): (C trn^ | None) => recover trn C end })?
+      r.n = 7
+      env.out.print("trn " + r.n.string())
+    else
+      env.out.print("trn err")
+    end
+
+    try
+      let _: C val = P.f[C iso^]({(): (C iso^ | None) => None })?
+      env.out.print("none ok")
+    else
+      env.out.print("none err")
+    end

@@ -13,6 +13,20 @@ PONY_EXTERN_C_BEGIN
  */
 #define SYNTHETIC_AS_ERROR_ANNOTATION "ponyint_synthetic_as_error"
 
+/** Marks the synthetic `TK_MATCH` node built when `expr_as` lowers `x as T`
+ * into a `match`, so expression checking and code generation check the target
+ * type directly instead of calling `consume_binding_type()`, and capture
+ * soundness requires an ephemeral operand only for types that can be `iso^`
+ * or `trn^`.
+ */
+#define SYNTHETIC_AS_MATCH_ANNOTATION "ponyint_synthetic_as_match"
+
+/** Marks each synthetic `TK_CONSUME` node in the case body built by `expr_as`,
+ * so `expr_consume` copies the captured leaf type's capability, `^`, and `!`
+ * unchanged.
+ */
+#define SYNTHETIC_AS_MOVE_ANNOTATION "ponyint_synthetic_as_move"
+
 bool expr_identity(pass_opt_t* opt, ast_t* ast);
 bool expr_assign(pass_opt_t* opt, ast_t* ast);
 

@@ -1,0 +1,10 @@
+c1: false true
+c2: 0 42 2
+c3: 0 3
+c4: false true
+c5: false true
+c6: false true
+c7: 0 7
+c8: 0 8
+c9: false true
+val.n: 0

@@ -16,6 +16,7 @@
 #include "../ast/id.h"
 #include "../codegen/genname.h"
 #include "../expr/control.h"
+#include "../expr/operator.h"
 #include "../expr/reference.h"
 #include "../pass/expr.h"
 #include "../pass/traits.h"
@@ -1813,15 +1814,47 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
   }
 }
 
-// Check if a capture type has an unaliased capability that tracks ephemerality
-// (including explicit `^`), requiring an ephemeral match operand.
-static bool capture_needs_ephemeral(ast_t* type, pass_opt_t* opt)
+static bool cap_is_ephemeral_tracking(token_id cap, token_id eph)
+{
+  cap_aliasing(&cap, &eph);
+  return (eph == TK_EPHEMERAL) && cap_tracks_eph(cap);
+}
+
+// Whether a capture or `as` target type requires an ephemeral operand. For
+// `match` captures (`!is_as`), any unaliased capability that tracks
+// ephemerality requires an ephemeral operand; for `as` casts (`is_as`), only a
+// type that can be `iso^` or `trn^` does.
+static bool capture_needs_ephemeral(ast_t* type, bool is_as, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(is_as)
+      {
+        if(cap_series_owns_eph(type))
+        {
+          token_id caps[CAP_SPLIT_MAX];
+          token_id ephs[CAP_SPLIT_MAX];
+          int count = 0;
+
+          if(!cap_series_possible_caps(type, caps, ephs, &count, true) ||
+            (count == 0))
+            return true;
+
+          for(int i = 0; i < count; i++)
+          {
+            if(cap_is_ephemeral_tracking(caps[i], ephs[i]))
+              return true;
+          }
+
+          return false;
+        }
+
+        return cap_is_ephemeral_tracking(type_cap(type), type_eph(type));
+      }
+
       if(cap_series_ends_in_view(type))
       {
         token_id caps[CAP_SPLIT_MAX];
@@ -1859,12 +1892,18 @@ static bool capture_needs_ephemeral(ast_t* type, pass_opt_t* opt)
 
       for(int i = 0; i < count; i++)
       {
-        token_id cap = caps[i];
-        token_id eph = ephs[i];
-        cap_aliasing(&cap, &eph);
+        if(is_as)
+        {
+          if(cap_is_ephemeral_tracking(caps[i], ephs[i]))
+            return true;
+        } else {
+          token_id cap = caps[i];
+          token_id eph = ephs[i];
+          cap_aliasing(&cap, &eph);
 
-        if(cap_tracks_eph(cap))
-          return true;
+          if(cap_tracks_eph(cap))
+            return true;
+        }
       }
 
       return false;
@@ -1878,7 +1917,7 @@ static bool capture_needs_ephemeral(ast_t* type, pass_opt_t* opt)
 
       while(child != NULL)
       {
-        if(capture_needs_ephemeral(child, opt))
+        if(capture_needs_ephemeral(child, is_as, opt))
           return true;
 
         child = ast_sibling(child);
@@ -1894,7 +1933,7 @@ static bool capture_needs_ephemeral(ast_t* type, pass_opt_t* opt)
       if(unfolded == NULL)
         return true;
 
-      bool result = capture_needs_ephemeral(unfolded, opt);
+      bool result = capture_needs_ephemeral(unfolded, is_as, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -2507,9 +2546,11 @@ static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
 
 // Whether `operand` and `capture` are the same type parameter, with #send* or
 // #any*, and the operand is ephemeral for each type argument that gives the
-// capture an iso or a trn. The two have the same type argument, so this
-// compares them for one capability at a time.
-static bool star_operand_allows_capture(ast_t* operand, ast_t* capture)
+// capture an unaliased `iso`/`trn` (for `match`) or `iso^`/`trn^` (for `as`).
+// The two have the same type argument, so this compares them for one
+// capability at a time.
+static bool star_operand_allows_capture(ast_t* operand, ast_t* capture,
+  bool is_as)
 {
   if((ast_id(operand) != TK_TYPEPARAMREF) ||
     (ast_id(capture) != TK_TYPEPARAMREF) ||
@@ -2534,8 +2575,13 @@ static bool star_operand_allows_capture(ast_t* operand, ast_t* capture)
 
     for(int j = 0; j < results; j++)
     {
-      if((ephs[j] != TK_ALIASED) && cap_tracks_eph(caps[j]))
+      if(is_as)
+      {
+        if(cap_is_ephemeral_tracking(caps[j], ephs[j]))
+          needs_ephemeral = true;
+      } else if((ephs[j] != TK_ALIASED) && cap_tracks_eph(caps[j])) {
         needs_ephemeral = true;
+      }
     }
 
     if(!needs_ephemeral)
@@ -2600,15 +2646,16 @@ static bool exempts_later(capcheck_t r, overlap_t overlap, bool* earlier)
 }
 
 static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
-  ast_t* capture_type, ast_t* root_match_type, bool* suggest_consume);
+  ast_t* capture_type, ast_t* root_match_type, bool is_as,
+  bool* suggest_consume);
 
 static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
-  ast_t* match_type, ast_t* capture_type, bool* suggest_consume);
+  ast_t* match_type, ast_t* capture_type, bool is_as, bool* suggest_consume);
 
 // The capability part of operand_ephemeral_cap, for an operand and capture
 // that may share a value.
 static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
-  ast_t* match_type, ast_t* capture_type, ast_t* root_match_type,
+  ast_t* match_type, ast_t* capture_type, ast_t* root_match_type, bool is_as,
   bool* suggest_consume)
 {
   if(ast_id(capture_type) == TK_ISECTTYPE)
@@ -2619,7 +2666,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
       (child != NULL) && (acc != CAPCHECK_FAIL); child = ast_sibling(child))
     {
       acc = capcheck_all(acc, capture_ephemeral_cap(opt, match_type,
-        child, suggest_consume));
+        child, is_as, suggest_consume));
     }
 
     return acc;
@@ -2640,7 +2687,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
       while((mc != NULL) && (cc != NULL))
       {
         capcheck_t r = capcheck_under(capture_ephemeral_cap(opt, mc,
-          cc, suggest_consume), earlier);
+          cc, is_as, suggest_consume), earlier);
         acc = capcheck_all(acc, r);
 
         if(acc == CAPCHECK_FAIL)
@@ -2689,7 +2736,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
         {
           ast_free_unattached(proj);
 
-          if(capture_needs_ephemeral(cc, opt))
+          if(capture_needs_ephemeral(cc, is_as, opt))
           {
             if(has_non_eph)
               *suggest_consume = true;
@@ -2700,7 +2747,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
           if(type_is_ephemeral(match_type, opt))
             return acc;
 
-          if(capture_needs_ephemeral(cc, opt))
+          if(capture_needs_ephemeral(cc, is_as, opt))
           {
             if(has_non_eph)
               *suggest_consume = true;
@@ -2717,13 +2764,13 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
           if(exempts_later(CAPCHECK_PASS, overlap, &earlier))
             return acc;
 
-          if(capture_needs_ephemeral(cc, opt))
+          if(capture_needs_ephemeral(cc, is_as, opt))
           {
             *suggest_consume = true;
             r = CAPCHECK_FAIL;
           }
         } else {
-          r = capcheck_under(capture_ephemeral_cap(opt, proj, cc,
+          r = capcheck_under(capture_ephemeral_cap(opt, proj, cc, is_as,
             suggest_consume), earlier);
 
           // As above, the test runs only when this position's own check
@@ -2760,7 +2807,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
   if(type_is_ephemeral(match_type, opt))
     return CAPCHECK_PASS;
 
-  if(star_operand_allows_capture(match_type, capture_type))
+  if(star_operand_allows_capture(match_type, capture_type, is_as))
     return CAPCHECK_PASS;
 
   if(type_has_non_ephemeral_tracking_cap(match_type, opt))
@@ -2787,7 +2834,8 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
 }
 
 static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
-  ast_t* capture_type, ast_t* root_match_type, bool* suggest_consume)
+  ast_t* capture_type, ast_t* root_match_type, bool is_as,
+  bool* suggest_consume)
 {
   if(ast_id(match_type) == TK_TYPEALIASREF)
   {
@@ -2797,7 +2845,7 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
       return CAPCHECK_FAIL;
 
     capcheck_t result = operand_ephemeral_cap(opt, unfolded, capture_type,
-      root_match_type, suggest_consume);
+      root_match_type, is_as, suggest_consume);
     ast_free_unattached(unfolded);
     return result;
   }
@@ -2810,7 +2858,7 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
       (child != NULL) && (acc != CAPCHECK_FAIL); child = ast_sibling(child))
     {
       acc = capcheck_all(acc, operand_ephemeral_cap(opt, child, capture_type,
-        root_match_type, suggest_consume));
+        root_match_type, is_as, suggest_consume));
     }
 
     return acc;
@@ -2825,14 +2873,14 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
     return CAPCHECK_PASS;
 
   return capcheck_under(operand_ephemeral_cap_overlapping(opt, match_type,
-    capture_type, root_match_type, suggest_consume),
+    capture_type, root_match_type, is_as, suggest_consume),
     overlap == OVERLAP_INDETERMINATE);
 }
 
 static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
-  ast_t* match_type, ast_t* capture_type, bool* suggest_consume)
+  ast_t* match_type, ast_t* capture_type, bool is_as, bool* suggest_consume)
 {
-  if(!capture_needs_ephemeral(capture_type, opt))
+  if(!capture_needs_ephemeral(capture_type, is_as, opt))
     return CAPCHECK_PASS;
 
   if(ast_id(capture_type) == TK_TYPEALIASREF)
@@ -2842,7 +2890,7 @@ static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
     if(unfolded == NULL)
       return CAPCHECK_FAIL;
 
-    capcheck_t result = capture_ephemeral_cap(opt, match_type, unfolded,
+    capcheck_t result = capture_ephemeral_cap(opt, match_type, unfolded, is_as,
       suggest_consume);
     ast_free_unattached(unfolded);
     return result;
@@ -2856,18 +2904,18 @@ static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
       (child != NULL) && (acc != CAPCHECK_FAIL); child = ast_sibling(child))
     {
       acc = capcheck_all(acc, capture_ephemeral_cap(opt, match_type,
-        child, suggest_consume));
+        child, is_as, suggest_consume));
     }
 
     return acc;
   }
 
-  return operand_ephemeral_cap(opt, match_type, capture_type, match_type,
+  return operand_ephemeral_cap(opt, match_type, capture_type, match_type, is_as,
     suggest_consume);
 }
 
-// Reports a capture that capture_ephemeral_cap failed. With CAPCHECK_INDET,
-// the error says the capture may be unsound.
+// Reports a capture or `as` target that capture_ephemeral_cap failed. With
+// CAPCHECK_INDET, the error says the capture may be unsound.
 static void report_capture_unsound(pass_opt_t* opt, ast_t* pattern,
   ast_t* capture_type, ast_t* match_type, ast_t* match_expr,
   bool suggest_consume, capcheck_t result)
@@ -2904,11 +2952,11 @@ static void report_capture_unsound(pass_opt_t* opt, ast_t* pattern,
   errorframe_report(&frame, opt->check.errors);
 }
 
-// Fails each capture in `pattern` that needs an ephemeral operand, and each
-// value pattern whose eq() parameter does. `undecided` makes each failure
-// CAPCHECK_INDET. Reports the failures when `report` is true.
+// Fails each capture or `as` target in `pattern` that needs an ephemeral
+// operand, and each value pattern whose eq() parameter does. `undecided` makes
+// each failure CAPCHECK_INDET. Reports the failures when `report` is true.
 static capcheck_t report_unsound_captures_cap(pass_opt_t* opt, ast_t* pattern,
-  ast_t* pattern_type, ast_t* match_type, ast_t* match_expr,
+  ast_t* pattern_type, ast_t* match_type, ast_t* match_expr, bool is_as,
   bool suggest_consume, bool report, bool undecided)
 {
   capcheck_t fail = capcheck_under(CAPCHECK_FAIL, undecided);
@@ -2924,7 +2972,7 @@ static capcheck_t report_unsound_captures_cap(pass_opt_t* opt, ast_t* pattern,
     {
       ast_t* capture_type = ast_type(pattern);
 
-      if(!capture_needs_ephemeral(capture_type, opt))
+      if(!capture_needs_ephemeral(capture_type, is_as, opt))
         return CAPCHECK_PASS;
 
       if(report)
@@ -2940,7 +2988,7 @@ static capcheck_t report_unsound_captures_cap(pass_opt_t* opt, ast_t* pattern,
 
       if(element != pattern)
         return report_unsound_captures_cap(opt, element, pattern_type,
-          match_type, match_expr, suggest_consume, report, undecided);
+          match_type, match_expr, is_as, suggest_consume, report, undecided);
 
       break;
     }
@@ -2954,7 +3002,7 @@ static capcheck_t report_unsound_captures_cap(pass_opt_t* opt, ast_t* pattern,
 
       if(ast_sibling(first) == NULL)
         return report_unsound_captures_cap(opt, first, pattern_type,
-          match_type, match_expr, suggest_consume, report, undecided);
+          match_type, match_expr, is_as, suggest_consume, report, undecided);
 
       ast_t* pt_child = ((pattern_type != NULL) &&
         (ast_id(pattern_type) == TK_TUPLETYPE)) ?
@@ -2964,7 +3012,7 @@ static capcheck_t report_unsound_captures_cap(pass_opt_t* opt, ast_t* pattern,
       for(ast_t* child = first; child != NULL; child = ast_sibling(child))
       {
         acc = capcheck_all(acc, report_unsound_captures_cap(opt, child,
-          pt_child, match_type, match_expr, suggest_consume, report,
+          pt_child, match_type, match_expr, is_as, suggest_consume, report,
           undecided));
 
         pt_child = (pt_child != NULL) ? ast_sibling(pt_child) : NULL;
@@ -2978,7 +3026,8 @@ static capcheck_t report_unsound_captures_cap(pass_opt_t* opt, ast_t* pattern,
   }
 
   // Value pattern (matched via eq()): check its parameter type.
-  if((pattern_type != NULL) && capture_needs_ephemeral(pattern_type, opt))
+  if((pattern_type != NULL) &&
+    capture_needs_ephemeral(pattern_type, is_as, opt))
   {
     if(report)
       report_capture_unsound(opt, pattern, pattern_type, match_type,
@@ -2990,18 +3039,19 @@ static capcheck_t report_unsound_captures_cap(pass_opt_t* opt, ast_t* pattern,
   return CAPCHECK_PASS;
 }
 
-// Reject match captures, typed don't-care captures, and value patterns whose
-// eq() parameter requires an ephemeral match operand when the operand (or a
-// matching member) is not ephemeral. Covers viewpoint-adapted, generic, and
-// explicit ephemeral captures that pass is_matchtype_with_consumed_pattern.
+// Reject match captures, typed don't-care captures, `as` targets, and value
+// patterns whose eq() parameter requires an ephemeral operand when the operand
+// (or a matching member) is not ephemeral. Covers viewpoint-adapted, generic,
+// and explicit ephemeral patterns that pass is_matchtype_with_consumed_pattern
+// (for `match`) or is_matchtype (for `as`).
 //
 // Reports each failure when `report` is true. `undecided` is set when a check
 // of whether two types can share a value stopped before it decided at a place
 // where a proof would have exempted this call. A failure is then
 // CAPCHECK_INDET and is reported as one that may be unsound.
 static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
-  ast_t* pattern_type, ast_t* match_type, ast_t* match_expr, bool report,
-  bool undecided)
+  ast_t* pattern_type, ast_t* match_type, ast_t* match_expr, bool is_as,
+  bool report, bool undecided)
 {
   // Unfold a top-level type alias in `match_type` so tuple patterns inspect
   // the underlying union, tuple, or intersection type and diagnostics print
@@ -3013,7 +3063,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
     if(unfolded != NULL)
     {
       capcheck_t result = capture_soundness_cap(opt, pattern, pattern_type,
-        unfolded, match_expr, report, undecided);
+        unfolded, match_expr, is_as, report, undecided);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -3031,7 +3081,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
       ast_t* capture_type = ast_type(pattern);
       bool suggest_consume = false;
       capcheck_t r = capcheck_under(capture_ephemeral_cap(opt, match_type,
-        capture_type, &suggest_consume), undecided);
+        capture_type, is_as, &suggest_consume), undecided);
 
       if((r != CAPCHECK_PASS) && report)
         report_capture_unsound(opt, pattern, capture_type, match_type,
@@ -3046,7 +3096,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
 
       if(element != pattern)
         return capture_soundness_cap(opt, element, pattern_type, match_type,
-          match_expr, report, undecided);
+          match_expr, is_as, report, undecided);
 
       break;
     }
@@ -3060,7 +3110,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
 
       if(ast_sibling(first) == NULL)
         return capture_soundness_cap(opt, first, pattern_type, match_type,
-          match_expr, report, undecided);
+          match_expr, is_as, report, undecided);
 
       // A proof that the whole pattern can't overlap the operand exempts the
       // whole call.
@@ -3089,7 +3139,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
           (arm != NULL) && (first_fail == NULL); arm = ast_sibling(arm))
         {
           capcheck_t r = capture_soundness_cap(opt, pattern, pattern_type,
-            arm, match_expr, false, undecided);
+            arm, match_expr, is_as, false, undecided);
           acc = capcheck_all(acc, r);
 
           if(r == CAPCHECK_FAIL)
@@ -3104,7 +3154,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
 
           if(blamed != NULL)
             capture_soundness_cap(opt, pattern, pattern_type, blamed,
-              match_expr, true, undecided);
+              match_expr, is_as, true, undecided);
         }
 
         return acc;
@@ -3127,7 +3177,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
         while((pattern_child != NULL) && (type_child != NULL))
         {
           capcheck_t r = capture_soundness_cap(opt, pattern_child, pt_child,
-            type_child, match_expr, report, earlier);
+            type_child, match_expr, is_as, report, earlier);
           acc = capcheck_all(acc, r);
 
           overlap_t overlap = (pt_child != NULL) ?
@@ -3171,15 +3221,15 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
           if(failed)
           {
             acc = capcheck_all(acc, report_unsound_captures_cap(opt,
-              pattern_child, pt_child, match_type, match_expr, has_non_eph,
-              report, earlier));
+              pattern_child, pt_child, match_type, match_expr, is_as,
+              has_non_eph, report, earlier));
           } else if(proj == NULL) {
             if(type_is_ephemeral(match_type, opt))
               return acc;
 
             acc = capcheck_all(acc, report_unsound_captures_cap(opt,
-              pattern_child, pt_child, match_type, match_expr, has_non_eph,
-              report, earlier));
+              pattern_child, pt_child, match_type, match_expr, is_as,
+              has_non_eph, report, earlier));
           } else if(has_non_eph) {
             // This test comes before this position's own check, so a proof
             // exempts this position too, and a stop leaves its failure
@@ -3191,12 +3241,12 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
             if(!stop_after)
             {
               acc = capcheck_all(acc, report_unsound_captures_cap(opt,
-                pattern_child, pt_child, match_type, match_expr, true, report,
-                earlier));
+                pattern_child, pt_child, match_type, match_expr, is_as, true,
+                report, earlier));
             }
           } else {
             capcheck_t r = capture_soundness_cap(opt, pattern_child, pt_child,
-              proj, match_expr, report, earlier);
+              proj, match_expr, is_as, report, earlier);
             acc = capcheck_all(acc, r);
 
             overlap_t overlap = (pt_child != NULL) ?
@@ -3223,7 +3273,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
       while(pattern_child != NULL)
       {
         acc = capcheck_all(acc, capture_soundness_cap(opt, pattern_child,
-          pt_child, match_type, match_expr, report, undecided));
+          pt_child, match_type, match_expr, is_as, report, undecided));
 
         pattern_child = ast_sibling(pattern_child);
         pt_child = (pt_child != NULL) ? ast_sibling(pt_child) : NULL;
@@ -3242,7 +3292,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
 
   bool suggest_consume = false;
   capcheck_t r = capcheck_under(capture_ephemeral_cap(opt, match_type,
-    pattern_type, &suggest_consume), undecided);
+    pattern_type, is_as, &suggest_consume), undecided);
 
   if((r != CAPCHECK_PASS) && report)
     report_capture_unsound(opt, pattern, pattern_type, match_type, match_expr,
@@ -3547,14 +3597,19 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
   ast_settype(ast, pattern_type);
 
   bool ok = true;
+  bool is_as = ast_has_annotation(match, SYNTHETIC_AS_MATCH_ANNOTATION,
+    opt->strtab);
 
   errorframe_t info = NULL;
+  matchtype_t match_res = is_as ?
+    is_matchtype(match_type, pattern_type, &info, opt) :
+    is_matchtype_with_consumed_pattern(match_type, pattern_type, &info, opt);
 
-  switch(is_matchtype_with_consumed_pattern(match_type, pattern_type, &info, opt))
+  switch(match_res)
   {
     case MATCHTYPE_ACCEPT:
       if(capture_soundness_cap(opt, pattern, pattern_type, match_type,
-        match_expr, true, false) != CAPCHECK_PASS)
+        match_expr, is_as, true, false) != CAPCHECK_PASS)
         ok = false;
 
       if(!check_capture_tuple_layout(opt, pattern, match_type, match_expr))
@@ -3569,10 +3624,12 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
       ast_error_frame(&frame, pattern, "this pattern can never match");
       ast_error_frame(&frame, match_type, "match type: %s",
         ast_print_type(match_type, opt->strtab));
-      // TODO report unaliased type when body is consume !
       ast_error_frame(&frame, pattern, "pattern type: %s",
         ast_print_type(pattern_type, opt->strtab));
-      note_star_typeparam(&frame, pattern, pattern_type);
+
+      if(match_res == MATCHTYPE_DENY_EPH)
+        note_star_typeparam(&frame, pattern, pattern_type);
+
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
 
@@ -3588,7 +3645,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
         "need to differentiate by capability at runtime instead of matching "
         "on type alone");
       ast_error_frame(&frame, match_type, "%smatch type: %s",
-        matchtype_denied_by_eph(match_type, pattern_type, opt) ? "" :
+        matchtype_denied_by_eph(match_type, pattern_type, !is_as, opt) ? "" :
         "the match type allows for more than one possibility with the same "
         "type as pattern type, but different capabilities. ",
         ast_print_type(match_type, opt->strtab));

@@ -5,6 +5,7 @@
 
 #include "util.h"
 #include "../libponyc/expr/lambda.h"
+#include "../libponyc/expr/operator.h"
 
 
 // Tests for sugar that is applied during the expr pass
@@ -12,6 +13,7 @@
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
 #define TEST_EQUIV(src, expect) DO(test_equiv(src, "expr", expect, "expr"))
+#define TEST_AS_EQUIV(src, expect) DO(test_as_equiv(src, expect))
 #define TEST_PARTIAL_EQUIV(src, expect) DO(test_partial_equiv(src, expect))
 
 #define TEST_ERRORS_1(src, err1) \
@@ -184,6 +186,159 @@ protected:
     ast_t* actual_bar = lookup_member("Foo", "bar");
     ASSERT_NE((void*)NULL, actual_bar);
     DO(check_ast_same(expect_bar, actual_bar, true));
+  }
+
+  // Pony source has no syntax for SYNTHETIC_AS_MOVE_ANNOTATION, so
+  // `expect_src` uses plain `consume`, which adds `^` that `as` does not.
+  // Requires a single `as` cast to non-ephemeral TK_NOMINAL targets.
+  void test_as_equiv(const char* actual_src, const char* expect_src)
+  {
+    struct AstGuard
+    {
+      ast_t* ast;
+      ~AstGuard() { ast_free(ast); }
+    };
+
+    DO(test_compile(expect_src, "expr"));
+    AstGuard expect_guard{program};
+    ast_t* expect_module = ast_child(expect_guard.ast);
+    program = NULL;
+    module = NULL;
+    file = NULL;
+
+    DO(test_compile(actual_src, "expr"));
+
+    size_t match_count = 0;
+    size_t move_count = 0;
+
+    auto verify_moves = [&](ast_t* node, auto&& self) -> void
+    {
+      if(node == NULL)
+        return;
+
+      if(ast_id(node) == TK_CONSUME)
+      {
+        ASSERT_TRUE(ast_has_annotation(node, SYNTHETIC_AS_MOVE_ANNOTATION,
+          opt.strtab));
+        AST_GET_CHILDREN(node, cap, term);
+        ASSERT_EQ(TK_NONE, ast_id(cap));
+        ASSERT_EQ(TK_LETREF, ast_id(term));
+        DO(check_ast_same(ast_type(term), ast_type(node)));
+        move_count++;
+        return;
+      }
+
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        self(child, self);
+        if(HasFatalFailure())
+          return;
+      }
+    };
+
+    auto visit_matches = [&](ast_t* node, auto&& self) -> void
+    {
+      if(node == NULL)
+        return;
+
+      if((ast_id(node) == TK_MATCH) &&
+        ast_has_annotation(node, SYNTHETIC_AS_MATCH_ANNOTATION, opt.strtab))
+      {
+        match_count++;
+        AST_GET_CHILDREN(node, match_expr, cases, else_expr);
+        (void)match_expr;
+        ASSERT_EQ(TK_CASES, ast_id(cases));
+        ASSERT_EQ(TK_SEQ, ast_id(else_expr));
+        ast_t* err_node = ast_child(else_expr);
+        ASSERT_NE((void*)NULL, err_node);
+        ASSERT_EQ(TK_ERROR, ast_id(err_node));
+        ASSERT_TRUE(ast_has_annotation(err_node, SYNTHETIC_AS_ERROR_ANNOTATION,
+          opt.strtab));
+
+        ast_t* the_case = ast_child(cases);
+        ASSERT_NE((void*)NULL, the_case);
+        ast_t* body = ast_childidx(the_case, 2);
+        verify_moves(body, verify_moves);
+        if(HasFatalFailure())
+          return;
+      }
+
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        self(child, self);
+        if(HasFatalFailure())
+          return;
+      }
+    };
+
+    auto strip_eph_in_type = [&](ast_t* type, auto&& self) -> void
+    {
+      if(type == NULL)
+        return;
+
+      if(ast_id(type) == TK_NOMINAL)
+      {
+        AST_GET_CHILDREN(type, pkg, id, typeargs, cap, eph);
+        (void)pkg;
+        (void)id;
+        (void)typeargs;
+        (void)cap;
+        if((eph != NULL) && (ast_id(eph) == TK_EPHEMERAL))
+          ast_setid(eph, TK_NONE);
+        return;
+      }
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        self(child, self);
+    };
+
+    auto normalize_expect_match = [&](ast_t* node, auto&& self) -> void
+    {
+      if(node == NULL)
+        return;
+
+      if(ast_id(node) == TK_MATCH)
+      {
+        strip_eph_in_type(ast_type(node), strip_eph_in_type);
+        ast_t* parent = ast_parent(node);
+        if((parent != NULL) && (ast_id(parent) == TK_SEQ))
+          strip_eph_in_type(ast_type(parent), strip_eph_in_type);
+
+        ast_t* cases = ast_childidx(node, 1);
+        strip_eph_in_type(ast_type(cases), strip_eph_in_type);
+
+        ast_t* the_case = ast_child(cases);
+        if(the_case != NULL)
+        {
+          ast_t* body = ast_childidx(the_case, 2);
+          auto strip_body = [&](ast_t* n, auto&& rec) -> void
+          {
+            if(n == NULL)
+              return;
+            strip_eph_in_type(ast_type(n), strip_eph_in_type);
+            for(ast_t* c = ast_child(n); c != NULL; c = ast_sibling(c))
+              rec(c, rec);
+          };
+          strip_body(body, strip_body);
+        }
+      }
+
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+        self(child, self);
+    };
+
+    visit_matches(module, visit_matches);
+    if(HasFatalFailure())
+      return;
+
+    ASSERT_EQ((size_t)1, match_count);
+    ASSERT_GT(move_count, (size_t)0);
+    normalize_expect_match(expect_module, normalize_expect_match);
+    DO(check_ast_same(expect_module, module));
   }
 };
 
@@ -2548,12 +2703,12 @@ TEST_F(SugarExprTest, As)
     "  var create: U32\n"
     "  fun box f(a: (Foo | Bar)): Foo ? =>\n"
     "    match a\n"
-    "    | $let $1: Foo ref => consume $aliased $1\n"
+    "    | $let $1: Foo ref => consume $1\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 TEST_F(SugarExprTest, AsSameType)
@@ -2625,12 +2780,12 @@ TEST_F(SugarExprTest, AsTuple)
     "  fun box f(a: (Foo, Baz)): (Foo, Bar) ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, $let $2: Bar ref) =>\n"
-    "      (consume $aliased $1, consume $aliased $2)\n"
+    "      (consume $1, consume $2)\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2656,13 +2811,12 @@ TEST_F(SugarExprTest, AsNestedTuple)
     "  fun box f(a: (Foo, (Qux, Qux))): (Foo, (Bar, Baz)) ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, ($let $2: Bar ref, $let $3: Baz ref)) =>\n"
-    "      (consume $aliased $1,\n"
-    "        (consume $aliased $2, consume $aliased $3))\n"
+    "      (consume $1, (consume $2, consume $3))\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2719,12 +2873,12 @@ TEST_F(SugarExprTest, AsDontCare2Tuple)
     "  fun box f(a: (Baz, Bar)): Foo ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, _) =>\n"
-    "      consume $aliased $1\n"
+    "      consume $1\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2750,12 +2904,12 @@ TEST_F(SugarExprTest, AsDontCareMultiTuple)
     "  fun box f(a: (Foo, Qux, Qux)): (Foo, Baz) ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, _, $let $2: Baz ref) =>\n"
-    "      (consume $aliased $1, consume $aliased $2)\n"
+    "      (consume $1, consume $2)\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2777,12 +2931,12 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleUnwrap)
     "  fun box f(a: (Foo, (Qux, U32))): (Foo, Bar) ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, ($let $2: Bar ref, _)) =>\n"
-    "      (consume $aliased $1, consume $aliased $2)\n"
+    "      (consume $1, consume $2)\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2806,12 +2960,12 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleMultiRemaining)
     "  fun box f(a: (Foo, (Qux, U32, Qux))): (Foo, (Bar, Baz)) ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, ($let $2: Bar ref, _, $let $3: Baz ref)) =>\n"
-    "      (consume $aliased $1, (consume $aliased $2, consume $aliased $3))\n"
+    "      (consume $1, (consume $2, consume $3))\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2827,12 +2981,12 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleAllDontCareInner)
     "  fun box f(a: ((Foo, (U32, String)) | None)): Foo ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, (_, _)) =>\n"
-    "      consume $aliased $1\n"
+    "      consume $1\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2854,12 +3008,12 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleAllDontCareInnerMultiOuter)
     "  fun box f(a: ((Foo, (U32, String), Qux) | None)): (Foo, Bar) ? =>\n"
     "    match a\n"
     "    | ($let $1: Foo ref, (_, _), $let $2: Bar ref) =>\n"
-    "      (consume $aliased $1, consume $aliased $2)\n"
+    "      (consume $1, consume $2)\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2881,12 +3035,12 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleDoubleUnwrap)
     "  fun box f(a: (U32, (Qux, String))): Bar ? =>\n"
     "    match a\n"
     "    | (_, ($let $1: Bar ref, _)) =>\n"
-    "      consume $aliased $1\n"
+    "      consume $1\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -2913,12 +3067,12 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleDeep)
     "  =>\n"
     "    match a\n"
     "    | (_, (($let $1: Foo ref, (_, _)), (_, ($let $2: Bar ref, _)))) =>\n"
-    "      (consume $aliased $1, consume $aliased $2)\n"
+    "      (consume $1, consume $2)\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
@@ -3121,12 +3275,12 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleTypeAliasSibling)
     "  fun box f(a: ((Pair, (U32, String)) | None)): (Bar, Baz) ? =>\n"
     "    match a\n"
     "    | (($let $1: Bar ref, $let $2: Baz ref), (_, _)) =>\n"
-    "      (consume $aliased $1, consume $aliased $2)\n"
+    "      (consume $1, consume $2)\n"
     "    else\n"
     "      error\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_AS_EQUIV(short_form, full_form);
 }
 
 
