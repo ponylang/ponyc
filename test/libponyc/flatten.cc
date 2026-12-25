@@ -1790,6 +1790,50 @@ TEST_F(FlattenTest, EphemeralClassOriginPartialApplication)
   TEST_COMPILE(src);
 }
 
+// The names pass puts the type argument in place of the X in a default before
+// it looks up the type that the argument names. The result type says which type
+// the default has to become.
+TEST_F(FlattenTest, DefaultTypeArgOfTypeArgWithoutADefinitionYet)
+{
+  struct
+  {
+    const char* typedefs;
+    const char* arg;
+    const char* default_type;
+    const char* expected;
+  } const rows[] = {
+    {"type W is U8\n", "W val", "X!", "U8 val"},
+    {"type W is U8\n", "W val", "box->X", "U8 val"},
+    {"type W is U8\n", "W val", "(X! | None)", "(U8 val | None)"},
+    {"class K\ntype W is K\n", "W ref", "X!", "K ref"},
+    {"class K\ntype W is K\n", "W ref", "box->X", "K box"},
+    {"class K\ntype W is K\n", "W iso", "X!", "K tag"},
+    {"class K\ntype W is K\n", "W", "box->X", "K box"},
+    {"class K\ntype W is K val\n", "W", "box->X", "K val"},
+    {"class K\ntype W is (K ref | None)\n", "W", "box->X", "(K box | None)"},
+    {"class K\ntype V is K\ntype W is V\n", "W ref", "X!", "K ref"},
+    {"class K\ntype V is K\ntype W is V\n", "W iso", "X!", "K tag"},
+    {"class K\ntype V is K\ntype W is V\n", "W", "box->X", "K box"},
+    {"class W\n", "W ref", "box->X", "W box"},
+    {"class W\n", "W iso^", "X!", "W iso"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string arg = row.arg;
+    std::string expected = row.expected;
+    SCOPED_TRACE(arg + " with the default " + row.default_type);
+    TearDown();
+    SetUp();
+
+    std::string src = "primitive P\n"
+      "  fun f(x: T1[" + arg + "]): T1[" + arg + ", " + expected + "] => x\n"
+      "class T1[X: Any #any*, Z: Any #any = " + row.default_type + "]\n" +
+      row.typedefs;
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
 // The names pass substitutes the type arguments into a default type argument
 // such as `B = T->A`. A class type or a viewpoint for `T` becomes the left
 // side of that viewpoint.

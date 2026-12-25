@@ -107,6 +107,21 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
       return false;
   }
 
+  // As in set_default_cap, a change can be recorded here already, such as the
+  // capability of an alias whose body names this one. An alias reference has no
+  // recorded changes. A conversion gives the same capability whatever it starts
+  // from, so that's the capability of the reference.
+  if(cap_series_has_conversion(ast))
+  {
+    if(type_start_cap(ast) == TK_NONE)
+      type_set_start_cap(ast, TK_TAG);
+
+    token_id r_cap = type_cap(ast);
+    token_id r_eph = type_eph(ast);
+    type_replace_cap(ast, r_cap);
+    type_set_eph(ast, r_eph);
+  }
+
   // Change to a typealiasref.
   bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
 
@@ -193,7 +208,13 @@ static void reset_added_defaults(ast_t* typeargs, size_t written)
 // written without one.
 static void set_default_cap(ast_t* type, ast_t* def)
 {
-  token_id cap = ast_id(ast_childidx(type, 3));
+  // In a default type argument such as `X!` or `box->X`, a change can be
+  // recorded on the type that X stands for before that type has a definition.
+  // Then the capability in `def` is what the change starts from.
+  token_id cap = type_start_cap(type);
+
+  if((cap != TK_NONE) && !cap_series_empty(type))
+    return;
 
   if(cap == TK_NONE)
     cap = ast_id(ast_childidx(def, 2));

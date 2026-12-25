@@ -672,8 +672,9 @@ token_id type_start_eph(ast_t* type);
 /**
  * Set the start capability of a type that the caller owns. Its recorded
  * changes and start ephemerality stay. Call this only on a type with no
- * recorded changes, or on a type parameter reference, whose changes are
- * replayed on the new start (updating ephemerality too for trailing views).
+ * recorded changes, on one whose start is TK_NONE, or on a type parameter
+ * reference. The changes are replayed on the new start (updating ephemerality
+ * too for trailing views).
  * If `cap` is #send* or #any* and the type has a `!` or a `^` that isn't
  * recorded, this does to it what type_set_eph does.
  */
