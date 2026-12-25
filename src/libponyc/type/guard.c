@@ -737,6 +737,10 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
 
             bool has_conv = cap_series_has_conversion(type);
 
+            // Only after a conversion to #send* or #any* does the replay give a
+            // `^` that the start doesn't have.
+            pony_assert(!has_conv || !is_cap_star(type_cap(type)));
+
             for(int j = 0; j < r_count; j++)
             {
               token_id rc = r_caps[j];
@@ -5561,6 +5565,8 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
 // type argument for C iso! has the capability tag.
 static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
 {
+  // This compares capabilities only, which isn't enough for #send* and #any*.
+  pony_assert(!is_cap_star(type_cap(m)));
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(type_cap(m), type_eph(m), members);
   int kept = 0;

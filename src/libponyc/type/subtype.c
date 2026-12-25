@@ -4574,7 +4574,9 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // next one as written. An iftype narrows a type parameter's capability set,
 // and a case split gives one capability of it. When every
 // capability the sub can have is one the super can have, and `cmp` holds
-// between the two with each side's ephemerality, the sub fits the super.
+// between the two with each side's ephemerality, the sub fits the super. An
+// ephemeral member of #send* or #any* is a capability of its own, which only
+// those two have.
 // Otherwise sets *fail_k, if it isn't NULL, to the first capability that
 // doesn't fit, or to TK_NONE when the sub has no capability to compare, and
 // sets *fail_missing, if it isn't NULL, to whether that capability is missing
@@ -4602,7 +4604,10 @@ static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super,
     bool found = false;
 
     for(int j = 0; !found && (j < super_count); j++)
-      found = (cap == super_caps[j].cap);
+    {
+      found = (cap == super_caps[j].cap) &&
+        (sub_caps[i].eph == super_caps[j].eph);
+    }
 
     if(!found || !cmp(cap, type_eph(sub), cap, type_eph(super)))
     {
@@ -4689,16 +4694,17 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   if(errorf != NULL)
   {
     // With no capability in both starts, no type argument reaches here.
-    if(fail.k == TK_NONE)
+    if(fail.k.cap == TK_NONE)
       ast_error_frame(errorf, sub,
         "%s is not a subtype of %s: no type argument has both capabilities",
         ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
     else
       ast_error_frame(errorf, sub,
-        "%s is not a subtype of %s: when the type argument is %s, %s%s is "
+        "%s is not a subtype of %s: when the type argument is %s%s, %s%s is "
         "not a subcap of %s%s",
         ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-        cap_print(fail.k), cap_print(fail.sub_cap), cap_print(fail.sub_eph),
+        cap_print(fail.k.cap), cap_print(fail.k.eph), cap_print(fail.sub_cap),
+        cap_print(fail.sub_eph),
         cap_print(fail.super_cap), cap_print(fail.super_eph));
   }
 

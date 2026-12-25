@@ -2422,7 +2422,7 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
 
         if(errorf != NULL)
         {
-          if(fail.k == TK_NONE)
+          if(fail.k.cap == TK_NONE)
             ast_error_frame(errorf, pattern,
               "matching %s with %s could violate capabilities: no type "
               "argument has both capabilities",
@@ -2431,10 +2431,11 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
           else
             ast_error_frame(errorf, pattern,
               "matching %s with %s could violate capabilities: when the "
-              "type argument is %s, %s%s isn't a bound subcap of %s%s",
+              "type argument is %s%s, %s%s isn't a bound subcap of %s%s",
               ast_print_type(operand, opt->strtab),
-              ast_print_type(pattern, opt->strtab), cap_print(fail.k),
-              cap_print(fail.sub_cap), cap_print(fail.sub_eph),
+              ast_print_type(pattern, opt->strtab), cap_print(fail.k.cap),
+              cap_print(fail.k.eph), cap_print(fail.sub_cap),
+              cap_print(fail.sub_eph),
               cap_print(fail.super_cap), cap_print(fail.super_eph));
 
           return r;

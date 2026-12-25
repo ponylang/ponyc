@@ -13,6 +13,10 @@ class \nodoc\ iso _TokenIdsMatchCompiler is UnitTest
   fun name(): String => "TokenIds/match-compiler"
 
   fun apply(h: TestHelper) =>
+    _check(h, TokenIds.tk_cap_any(), "#any")
+    _check(h, TokenIds.tk_cap_send_star(), "#send*")
+    _check(h, TokenIds.tk_cap_any_star(), "#any*")
+    _check(h, TokenIds.tk_this(), "this")
     _check(h, TokenIds.tk_methodgroup(), "methodgroup")
     _check(h, TokenIds.tk_capentry(), "capentry")
     _check(h, TokenIds.tk_argorder(), "argorder")
@@ -24,6 +28,9 @@ class \nodoc\ iso _TokenIdsMatchCompiler is UnitTest
     _check(h, TokenIds.tk_viewforced(), "viewforced")
     _check(h, TokenIds.tk_newline(), "\\n")
     _check(h, TokenIds.tk_test_extra(), "$extra")
+    h.assert_eq[String](
+      "TK_CAP_ANY_STAR", TokenIds.string(TokenIds.tk_cap_any_star()))
+    h.assert_eq[String]("TK_THIS", TokenIds.string(TokenIds.tk_this()))
     h.assert_eq[String]("TK_VIEWCTX", TokenIds.string(TokenIds.tk_viewctx()))
     h.assert_eq[String]("TK_VIEWSEG", TokenIds.string(TokenIds.tk_viewseg()))
     h.assert_eq[String]("TK_VIEWSIBS", TokenIds.string(TokenIds.tk_viewsibs()))

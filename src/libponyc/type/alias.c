@@ -1680,6 +1680,10 @@ static bool has_strippable(ast_t* type, alias_memo_t** seen)
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
     {
+      // The iso^ and trn^ of #send* and #any* aren't in the ephemerality.
+      pony_assert(!is_cap_star(type_cap(type)) ||
+        cap_series_ends_in_view(type));
+
       if(((type_eph(type) == TK_EPHEMERAL) && cap_tracks_eph(type_cap(type))) ||
         (cap_series_ends_in_view(type) &&
         cap_series_needs_eph_op(type, CAP_EPH_STRIP)))

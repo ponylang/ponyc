@@ -1606,6 +1606,9 @@ static ast_t* strip_as_leaf_ephemeral(ast_t* type)
     return r_type;
   }
 
+  // The iso^ and trn^ of #send* and #any* aren't in the ephemerality.
+  pony_assert(!is_cap_star(type_cap(type)));
+
   if(type_eph(type) != TK_EPHEMERAL)
     return type;
 

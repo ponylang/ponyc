@@ -1711,8 +1711,10 @@ static bool declared_types(ast_t* type, through_typeparam_t* through,
       if(!is_concrete(type))
         return false;
 
-      // A type argument has one of the capabilities in a set.
+      // A type argument has one of the capabilities in a set. `caps` has no
+      // ephemeral ones, so it isn't enough for #send* and #any*.
       token_id cap = cap_single(type);
+      pony_assert(!is_cap_star(cap));
 
       for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
       {

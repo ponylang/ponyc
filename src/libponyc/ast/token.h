@@ -140,6 +140,8 @@ typedef enum token_id
   TK_CAP_SHARE,
   TK_CAP_ALIAS,
   TK_CAP_ANY,
+  TK_CAP_SEND_STAR,
+  TK_CAP_ANY_STAR,
 
   TK_THIS,
   TK_RETURN,

@@ -43,7 +43,9 @@ enum
   CAPSET_SEND = CAPSET_ISO | CAPSET_VAL | CAPSET_TAG,
   CAPSET_SHARE = CAPSET_VAL | CAPSET_TAG,
   CAPSET_ALIAS = CAPSET_READ | CAPSET_TAG,
-  CAPSET_ANY = CAPSET_ISO | CAPSET_TRN | CAPSET_ALIAS
+  CAPSET_ANY = CAPSET_ISO | CAPSET_TRN | CAPSET_ALIAS,
+  CAPSET_SEND_STAR = CAPSET_SEND | CAPSET_ISO_EPH,
+  CAPSET_ANY_STAR = CAPSET_ANY | CAPSET_ISO_EPH | CAPSET_TRN_EPH
 };
 
 /**
@@ -58,6 +60,13 @@ void cap_aliasing(token_id* cap, token_id* eph);
  */
 bool is_cap_sub_cap(token_id sub, token_id subalias, token_id super,
   token_id supalias);
+
+/**
+ * Whether `cap` is #send* or #any*. These include iso^ next to iso, and #any*
+ * also trn^ next to trn, so they have no ephemerality of their own: `!` and `^`
+ * give another capability, and a type with one of these has TK_NONE.
+ */
+bool is_cap_star(token_id cap);
 
 /**
  * Whether `cap` is iso, trn, or a capability set that includes either.
@@ -91,6 +100,9 @@ bool is_cap_sub_cap_constraint_exact_eph(token_id sub, token_id subalias,
  * If both rcaps are generic/set capabilities, use the following rule:
  * every instantiation of the super rcap must be a supertype of some
  * instantiation of the sub rcap (but not necessarily the same instantiation
+ *
+ * If either rcap is #send* or #any*, use the first rule, even when the other
+ * one is a set.
  */
 bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
   token_id supalias);
@@ -149,14 +161,15 @@ typedef enum cap_eph_op_t
 } cap_eph_op_t;
 
 /**
- * Whether `^` and `!` affect `cap` (`iso`, `trn`, `#send`, `#any`, or
- * unresolved `TK_NONE`).
+ * Whether `^` and `!` affect `cap` (`iso`, `trn`, `#send`, `#any`, `#send*`,
+ * `#any*`, or unresolved `TK_NONE`).
  */
 bool cap_tracks_eph(token_id cap);
 
 /**
  * Apply ephemerality operation `op` to `(cap, eph)` and return the resulting
- * ephemerality.
+ * ephemerality. `cap` can't be #send* or #any*, because the operation changes
+ * those to another capability.
  */
 token_id cap_apply_eph(token_id cap, token_id eph, cap_eph_op_t op);
 
@@ -252,11 +265,12 @@ typedef bool cap_compare_t(token_id sub, token_id subalias, token_id super,
 /**
  * Where cap_series_compare found two references to differ: the capability
  * of the type argument, or TK_NONE when the starts share none, and what each
- * side's recorded changes give from it.
+ * side's recorded changes give from it. `k` has an ephemerality only when it's
+ * the iso^ or trn^ of #send* or #any*.
  */
 typedef struct cap_series_failure_t
 {
-  token_id k;
+  cap_member_t k;
   token_id sub_cap;
   token_id sub_eph;
   token_id super_cap;
@@ -471,7 +485,8 @@ bool is_cap_set(token_id cap);
  * room for CAP_MEMBERS_MAX, and return how many there are. A single capability
  * stands for itself, and TK_NONE for nothing. Each member gets the ephemerality
  * `eph` as it is, so `iso!` stays an aliased iso. Use capset_of for the set
- * after `!` and `^` are applied.
+ * after `!` and `^` are applied. For #send* and #any*, `eph` has to be TK_NONE,
+ * and each member has its own ephemerality.
  */
 int cap_members(token_id cap, token_id eph, cap_member_t* out);
 
