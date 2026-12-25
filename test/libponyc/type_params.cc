@@ -183,6 +183,433 @@ TEST_F(TypeParamsTest, DefaultRefersToEarlierParam_ArrowRegression)
   TEST_COMPILE_IR(src);
 }
 
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InAliasBody)
+{
+  const char* src =
+    "type Outer[Y] is (Id[Y] | None)\n"
+    "class C\n"
+    "  fun f(a: P[Outer[U8]]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InTypeArg)
+{
+  const char* src =
+    "type Id[Y] is Y\n"
+    "class C\n"
+    "  fun f(a: P[Id[Later[U8]]]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Later[Y] is (Y | None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InTuple)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[(Id[U8], None)]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_RecursiveAlias)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Tree[U8]]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Tree[Y] is (Y | Array[Tree[Y]])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[String]]): P[String, Array[String]] => a\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+    "type Id[Y: Any #any] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_Aliased)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[C iso]]) => None\n"
+    "class P[X, Z = X!]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_Ephemeral)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[U8]]) => None\n"
+    "class P[X, Z = Array[(X^ | None)]]\n"
+    "type Id[Y] is (Y | None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InDefaultOfDefault)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[U8]]) => None\n"
+    "class P[X, Z = P2[box->X]]\n"
+    "class P2[X, Z = Array[X^]]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InWrittenDefault)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[U8]) => None\n"
+    "class P[X, Z = Array[box->Id[X]]]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UnionAsViewpoint)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[(String | Array[U8])]]) => None\n"
+    "class P[X, Z = Array[X->String]]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UsedInItsOwnBody)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[U]) => None\n"
+    "class P[X, Z = Array[X->String]]\n"
+    "type U is (String val | Array[P[U]] val)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InAliasDefault)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[U8]]) => None\n"
+    "type P[X, Z = Array[box->X]] is (X | Z)\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InDefaultOfEarlierParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[U8]) => None\n"
+    "class P[X, Y = Id[X], Z = Array[box->Y]]\n"
+    "type Id[Q] is Q\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InWrittenViewpoint)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[box->Id[U8]]) => None\n"
+    "class P[X, Z = X]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InClassInAliasBody)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[U8]]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Id[Y] is Array[box->Later[Y]]\n"
+    "type Later[W] is W\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InItsOwnBody)
+{
+  const char* src =
+    "class P[X, Z = Array[box->X]]\n"
+    "type U[Y] is (Array[P[U[String]]] | Y)\n"
+    "class C\n"
+    "  fun f(a: U[None]) =>\n"
+    "    match a\n"
+    "    | let x: Array[P[U[String]]] box => None\n"
+    "    | None => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_MutuallyRecursive)
+{
+  const char* src =
+    "class P[X, Z = Array[box->X]]\n"
+    "type A[Y] is (Array[P[B]] | Y)\n"
+    "type B is (Array[P[A[String]]] | None)\n"
+    "class C\n"
+    "  fun f(a: A[U8], b: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InItsOwnTypeParams)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Id[U8]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Id[Y, W = P[Id[U8, None]]] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_FromAnotherPackage)
+{
+  const char* pkg =
+    "type Id[Y: Any #any] is Y\n";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use \"pkg\"\n"
+    "class C\n"
+    "  fun f(a: P[Id[String]]): P[String, Array[String]] => a\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_SameNameAtTheUse)
+{
+  const char* src =
+    "class C[Y]\n"
+    "  fun f(a: P[Id[U8]]): P[U8, Array[U8]] => a\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Id[Y] is Y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_SameNameInTheUsingPackage)
+{
+  const char* pkg =
+    "type Id[Y] is Y\n";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use \"pkg\"\n"
+    "class Y\n"
+    "class C\n"
+    "  fun f(a: P[Id[U8]]): P[U8, Array[U8]] => a\n"
+    "class P[X, Z = Array[box->X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_ConstraintDeclaredLater)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Id[String]]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Id[Y: S val] is (Y | Array[Y!] | None)\n"
+    "type S is (String | None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAlias_UsesTheClassInAnArgumentThatIsNotViewed)
+{
+  const char* src =
+    "class Q[X, Z = P[U8, A]]\n"
+    "class P[X, W, D = Array[box->X]]\n"
+    "type A is (None | Array[Q[U8]])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAlias_UsesTheClassInAnUnusedArgument)
+{
+  const char* src =
+    "class Q[X, Z = P[Ignore[A]]]\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type Ignore[Y] is None\n"
+    "type A is (None | Array[Q[U8]])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAlias_UsesTheClassThatHasTheDefault)
+{
+  const char* src =
+    "class P[X, Z = P2[Id[X]]]\n"
+    "class P2[X, Z = Array[box->X]]\n"
+    "type Id[Y] is (Y | P[Y])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAlias_CycleIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type A is B\n"
+    "type B is A\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive");
+}
+
+TEST_F(TypeParamsTest, DefaultWithAlias_GrowingArgumentsIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[T[U8]]) => None\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "type T[Y] is (Y | Array[box->T[Array[Y]]])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src,
+    "type alias 'T' can't be infinitely recursive: its type arguments grow at "
+    "each level of the recursion");
+}
+
 TEST_F(TypeParamsTest, DefaultRefersToEarlierParam_IterIssue3540)
 {
   // The original program from issue #3540.
