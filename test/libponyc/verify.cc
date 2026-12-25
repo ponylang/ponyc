@@ -564,8 +564,15 @@ TEST_F(VerifyTest, PartialFunctionCompileIntrinsic)
 {
   // The body doesn't show whether it can raise an error.
   const char* src =
+    "type Unit is None\n"
     "primitive P\n"
-    "  fun f(): U8 ? => compile_intrinsic";
+    "  fun f(): U8 ? => compile_intrinsic\n"
+    "  fun g() ? => compile_intrinsic\n"
+    "  fun h(): None ? => compile_intrinsic\n"
+    "  fun i(): Unit ? => compile_intrinsic\n"
+    "  fun j(): this->None ? =>\n"
+    "    \"docs\"\n"
+    "    compile_intrinsic";
 
   TEST_COMPILE(src);
 }
@@ -9910,8 +9917,8 @@ TEST_F(VerifyTest, WrittenNoneAfterCodeThatJumpsRejected)
 
 TEST_F(VerifyTest, WrittenNoneAfterCodeThatJumpsInNoneFunctionRejected)
 {
-  // The compiler appends another None after the one that's written, unless the
-  // result type is only another way to write None.
+  // The compiler appends another None after the one that's written, except with
+  // (None | None).
   for(const char* result : {"", ": None", ": N", ": (None | None)", ": R[None]"})
   {
     SCOPED_TRACE(result);

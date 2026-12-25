@@ -241,7 +241,6 @@ static bool is_callable(ast_t* fun)
   AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, can_error,
     body);
 
-  // A method that returns None has a None after the compile_intrinsic.
   ast_t* first = ast_child(body);
   return (ast_id(can_error) != TK_QUESTION) &&
     ((first == NULL) || (ast_id(first) != TK_COMPILE_INTRINSIC));

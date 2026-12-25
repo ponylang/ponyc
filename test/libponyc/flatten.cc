@@ -3104,3 +3104,150 @@ TEST_F(FlattenTest, ViewpointThroughLaterTypeParamWithTupleAliasConstraint)
     "constraint contains a tuple; tuple types can't be used as type "
     "constraints");
 }
+
+namespace
+{
+  const char* const none_aliases =
+    "type Unit is None\n"
+    "type Unit2 is Unit\n"
+    "type Id[X] is X\n";
+}
+
+TEST_F(FlattenTest, FunReturningAliasOfNoneEndsAsWithNone)
+{
+  const char* const results[] = {"None", "Unit", "Unit2", "Unit val",
+    "Unit box", "Unit tag", "Id[None]", "Id[Unit]", "this->None",
+    "None iso!", "None trn!", "Unit iso!", "Unit trn!", "Id[None iso]!"};
+
+  // No body has the type None. Its value isn't used.
+  const char* const bodies[] = {
+    "\"string\"",
+    "U8(1)",
+    "let x: U8 = 1",
+    "b = 1",
+    "if a then U8(1) else \"string\" end",
+    "if a then return end\n    U8(1)",
+    "while a do U8(1) end",
+    "s"
+  };
+
+  for(const char* result : results)
+  {
+    for(const char* body : bodies)
+    {
+      std::string src(none_aliases);
+      src += "primitive P\n  fun f(a: Bool, s: String iso): ";
+      src += result;
+      src += " =>\n    var b: U8 = 0\n    ";
+      src += body;
+      src += "\n";
+
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(FlattenTest, LiteralReturningAliasOfNoneEndsAsWithNone)
+{
+  const char* src =
+    "type Unit is None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    {(): Unit => U8(1)}()\n"
+    "    @{(): Unit => U8(1)}()\n"
+    "    object fun g(): Unit => U8(1) end.g()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(FlattenTest, InheritedFunReturningAliasOfNoneEndsAsWithNone)
+{
+  const char* src =
+    "type Unit is None\n"
+    "trait T\n"
+    "  fun f(): Unit => U8(1)\n"
+    "class C is T\n"
+    "primitive P\n"
+    "  fun g(c: C): None => c.f()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(FlattenTest, FunReturningOtherCapOfNoneReturnsItsValue)
+{
+  // A None val isn't a subtype of any of these, so no None is appended.
+  const char* const results[] = {"None ref", "None iso", "None trn", "Unit ref",
+    "Unit iso", "NoneRef", "NoneIso", "Id[None ref]", "ref->None ref"};
+
+  for(const char* result : results)
+  {
+    std::string src(none_aliases);
+    src += "type NoneRef is None ref\ntype NoneIso is None iso\n";
+    src += "primitive P\n  fun f(x: ";
+    src += result;
+    src += "): ";
+    src += result;
+    src += " => consume x\n";
+
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(FlattenTest, FunReturningAliasOfNoneHasDocstring)
+{
+  // A string that is all of the body, and one with more after it.
+  const char* src =
+    "type Unit is None\n"
+    "primitive P\n"
+    "  fun only(): Unit => \"docs\"\n"
+    "  fun first(): Unit =>\n"
+    "    \"docs\"\n"
+    "    \"value\"\n"
+    "  fun view(): this->None => \"docs\"\n"
+    "  fun same(): None => \"docs\"";
+
+  DO(test_compile(src, "flatten"));
+
+  const struct { const char* name; size_t count; } methods[] =
+    {{"only", 1}, {"first", 2}, {"view", 1}, {"same", 1}};
+
+  for(const auto& m : methods)
+  {
+    SCOPED_TRACE(m.name);
+    ast_t* fun = lookup_member("P", m.name);
+    ASSERT_NE((void*)NULL, fun);
+    AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, error,
+      body, docstring);
+
+    ASSERT_ID(TK_STRING, docstring);
+    ASSERT_STREQ("docs", ast_name(docstring));
+    ASSERT_EQ(m.count, ast_childcount(body));
+    ASSERT_ID(TK_REFERENCE, ast_childlast(body));
+  }
+}
+
+TEST_F(FlattenTest, FunReturningOtherAliasKeepsItsValue)
+{
+  const char* src =
+    "type NoneOrU8 is (None | U8)\n"
+    "primitive P\n"
+    "  fun f(): NoneOrU8 => U8(1)\n"
+    "  fun g(): NoneOrU8 => \"string\"";
+
+  DO(test_compile(src, "flatten"));
+
+  const char* const names[] = {"f", "g"};
+
+  for(const char* name : names)
+  {
+    ast_t* fun = lookup_member("P", name);
+    ASSERT_NE((void*)NULL, fun);
+    ASSERT_EQ(1U, ast_childcount(ast_childidx(fun, 7)));
+  }
+
+  // Only g has an error.
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
