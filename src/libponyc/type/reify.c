@@ -3103,7 +3103,9 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
   // to bind a struct as a type argument (which is not safe on any user defined
   // type, as that type might then be used for pattern matching). A type
   // parameter with #send* or #any* still can't be one, as in
-  // typearg_meets_constraint.
+  // typearg_meets_constraint. A bare lambda can be one too. If a type outside
+  // the builtin package could have one, can_become_bare in pass/finalisers.c
+  // would miss it, and a _final could send a message.
   if(is_pointer(ast) || is_literal(ast, "Array"))
   {
     ast_t* typearg = ast_child(ast_childidx(ast, 2));

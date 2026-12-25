@@ -1179,12 +1179,15 @@ TEST_F(FinalisersTest, RecursionWithGrowingTypeArguments)
 
 TEST_F(FinalisersTest, RecursionWithTwoGrowingTypeArguments)
 {
-  // There are twice as many types at each step.
+  // There are twice as many types at each step. The iftype sends only for some
+  // type arguments, so walk has to be checked with them.
   const char* src =
+    "actor Act\n"
     "class Node[A, B]\n"
     "class Tree[A]\n"
     "  new create() => None\n"
     "  fun walk(n: Bool) =>\n"
+    "    iftype A <: Act then Act end\n"
     "    if n then\n"
     "      Tree[Node[A, None]].walk(n)\n"
     "      Tree[Node[None, A]].walk(n)\n"
@@ -1283,6 +1286,10 @@ static const char* const method_typeargs_prefix =
   "primitive BothOnType[X: Any #any, Y: Any #any]\n"
   "  fun both(x: X) =>\n"
   "    iftype (X, Y) <: (Quiet box, HasField ref) then x.go() end\n"
+  "primitive OtherOnType[X: Any #any, Y: Any #any]\n"
+  "  fun both(x: X) =>\n"
+  "    iftype X <: A then A end\n"
+  "    iftype (X, Y) <: (Quiet box, HasField ref) then x.go() end\n"
   "class C[Z: Any #any]\n"
   "  fun tag helper[Y: Any #any]() => iftype Y <: A then A end\n"
   "  fun _final() => ";
@@ -1317,6 +1324,7 @@ TEST_F(FinalisersTest, TypeArgumentsOfMethodThatCreateNoActor)
     "More.both[U8, Z](1)",
     "More.both[Loud, Z](Loud)",
     "More.both[HasField, Z](HasField)",
+    "BothOnType[HasField, Z].both(HasField)",
     // Two finalisers use one method.
     "More.plain()\nclass D\n  fun _final() => More.plain()"
   };
@@ -1360,7 +1368,7 @@ TEST_F(FinalisersTest, TypeArgumentsOfMethodThatCreateActor)
     "More.plain(); More.loop2(true)",
     "Maker.grow[U8](true); Maker.make[A]()",
     // The type has a field with the name of the method that the branch calls.
-    "BothOnType[HasField, Z].both(HasField)"
+    "OtherOnType[HasField, Z].both(HasField)"
   };
 
   for(const char* use : uses)
@@ -1370,6 +1378,205 @@ TEST_F(FinalisersTest, TypeArgumentsOfMethodThatCreateActor)
     TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
     TearDown();
     SetUp();
+  }
+}
+
+static const char* const type_typeargs_prefix =
+  "use @cb[None](...)\n"
+  "actor A\n"
+  "trait Tr\n"
+  "  fun t() => None\n"
+  "primitive P is Tr\n"
+  "primitive Grow[X: Any #any]\n"
+  "  fun call(n: Bool) => if n then Grow[Array[X]].call(false) end\n"
+  "  fun twice(n: Bool) =>\n"
+  "    if n then Grow[(X, X)].twice(n); Grow[Array[X]].twice(n) end\n"
+  "  fun with_method[Y](n: Bool) =>\n"
+  "    if n then Grow[Array[X]].with_method[Array[Y]](false) end\n"
+  "  fun @address() => @cb(addressof Grow[Array[X]].address)\n"
+  "  fun lambda() => @cb(@{() => Grow[Array[X]].lambda()})\n"
+  "  fun other(n: Bool) => if n then Other[Array[X]].back(false) end\n"
+  "  fun default(n: Bool, f: None = Maker.make()) =>\n"
+  "    if n then Grow[Array[X]].default(false, None) end\n"
+  "  fun uses_default(n: Bool) =>\n"
+  "    default(false)\n"
+  "    if n then Grow[Array[X]].uses_default(false) end\n"
+  "  fun guarded(n: Bool) => if n then Grow[Array[X]].guarded(false) end\n"
+  "  fun guarded(n: Bool) iftype X <: A => A\n"
+  "  fun partial_sends(n: Bool) =>\n"
+  "    @cb(Maker~bare_make())\n"
+  "    if n then Grow[Array[X]].partial_sends(false) end\n"
+  "  fun sends(n: Bool) => if n then Grow[Array[X]].sends(false) end; A\n"
+  "  fun lambda_sends(n: Bool) =>\n"
+  "    @cb(@{() => A})\n"
+  "    if n then Grow[Array[X]].lambda_sends(false) end\n"
+  "  fun sends_for_a(n: Bool) =>\n"
+  "    iftype X <: A then A end\n"
+  "    if n then Grow[Array[X]].sends_for_a(false) end\n"
+  "primitive ToC[X: Any val]\n"
+  "  fun apply(x: X, n: Bool) =>\n"
+  "    @cb(x)\n"
+  "    if n then ToC[(X, None)].apply((x, None), false) end\n"
+  "primitive Maker\n"
+  "  fun make() => A\n"
+  "  fun @bare_make() => A\n"
+  "trait Default\n"
+  "  fun go() => own()\n"
+  "  fun own()\n"
+  "class Safe[X] is Default\n"
+  "  fun own() => None\n"
+  "class Sends[X] is Default\n"
+  "  fun own() => A\n"
+  "primitive Other[X]\n"
+  "  fun back(n: Bool) => if n then Grow[Other[X]].other(false) end\n"
+  // These need their type arguments, because a type that provides Tr can
+  // have its own t.
+  "class NeedsArg[X: Tr val]\n"
+  "  let x: X\n"
+  "  new create(x': X) => x = x'\n"
+  "  fun calls() => x.t(); Grow[X].call(true)\n"
+  "  fun grows[Y](n: Bool) => x.t(); if n then grows[Array[Y]](false) end\n"
+  "primitive NeedsMethodArg\n"
+  "  fun calls[X: Tr val](x: X) => x.t(); Grow[X].call(true)\n"
+  // h calls m, m calls k, and k calls h. Only h creates an actor itself.
+  "primitive Cycle\n"
+  "  fun h[X](n: Bool) =>\n"
+  "    iftype X <: A then A end\n"
+  "    if n then m[X](false) end\n"
+  "  fun m[X](n: Bool) => k[X](n)\n"
+  "  fun k[X](n: Bool) => if n then h[X](false) end\n"
+  // Here v is in two cycles, with r and with w.
+  "primitive TwoCycles\n"
+  "  fun r[X](n: Bool) =>\n"
+  "    iftype X <: A then A end\n"
+  "    if n then v[X](false) end\n"
+  "  fun v[X](n: Bool) =>\n"
+  "    if n then r[X](false) end\n"
+  "    if n then w[X](false) end\n"
+  "  fun w[X](n: Bool) => if n then v[X](false) end\n"
+  // Here m also calls a method that isn't in the cycle.
+  "primitive CallsOut\n"
+  "  fun s() => None\n"
+  "  fun h[X](n: Bool) =>\n"
+  "    iftype X <: A then A end\n"
+  "    if n then m[X](false) end\n"
+  "  fun m[X](n: Bool) => s(); if n then h[X](false) end\n"
+  "primitive GrowMethod\n"
+  "  fun apply[X](n: Bool) =>\n"
+  "    iftype X <: A then A end\n"
+  "    if n then apply[Array[X]](n) end\n"
+  "class C\n"
+  "  fun _final() => ";
+
+TEST_F(FinalisersTest, TypeArgumentsOfTypeThatCreateNoActor)
+{
+  const char* uses[] =
+  {
+    "Grow[U8].call(true)",
+    "Grow[U8].twice(true)",
+    "Grow[U8].with_method[U8](true)",
+    "@cb(addressof Grow[U8].address)",
+    "Grow[U8].lambda()",
+    "Grow[U8].other(true)",
+    "ToC[U8].apply(1, true)",
+    "Grow[U8].default(true, None)",
+    "Safe[U8].go()",
+    "NeedsArg[P](P).calls()",
+    "NeedsArg[P](P).grows[U8](true)",
+    "NeedsMethodArg.calls[P](P)",
+    "Cycle.h[None](true); Cycle.m[None](true); Cycle.k[U8](true)",
+    "TwoCycles.r[None](true); TwoCycles.w[None](true)",
+    "CallsOut.s(); CallsOut.h[None](true); CallsOut.m[None](true)"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(type_typeargs_prefix) + use;
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, TypeArgumentsOfTypeThatCreateActor)
+{
+  const char* uses[] =
+  {
+    "Grow[U8].sends(true)",
+    "Grow[U8].lambda_sends(true)",
+    "Grow[U8].partial_sends(true)",
+    "Grow[U8].uses_default(true)",
+    "Grow[U8].guarded(true)",
+    "Grow[A].guarded(true)",
+    // Each class has its own copy of go.
+    "Safe[U8].go(); Sends[U8].go()",
+    // The _final of C gets to m first, and nothing sends there.
+    "Cycle.h[None](true)\nclass D\n  fun _final() => Cycle.m[A](true)",
+    "Grow[A].sends_for_a(true)",
+    // The type arguments never get to be A, but they keep growing.
+    "Grow[U8].sends_for_a(true)",
+    "NeedsArg[Tr val](P).calls()",
+    // The first call gets to all three methods, and sends nothing.
+    "Cycle.h[None](true); Cycle.h[A](true)",
+    "Cycle.h[None](true); Cycle.m[A](true)",
+    "Cycle.h[None](true); Cycle.k[A](true)",
+    "Cycle.k[None](true); Cycle.m[A](true)",
+    "TwoCycles.r[None](true); TwoCycles.v[A](true)",
+    "TwoCycles.r[None](true); TwoCycles.w[A](true)",
+    "CallsOut.s(); CallsOut.h[None](true); CallsOut.m[A](true)",
+    "GrowMethod[U8](true)"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(type_typeargs_prefix) + use;
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, BareLambdaAsTypeArgumentOfArray)
+{
+  // No method of the real Array passes an element to C.
+  std::string builtin = std::string("use @cb[None](...)\n") +
+    default_builtin();
+  std::string create = "  new create(len: USize = 0) => true\n";
+  size_t pos = builtin.find(create);
+  ASSERT_NE(pos, std::string::npos);
+  builtin.insert(pos + create.size(),
+    "  fun to_c(a: A) => @cb(a)\n"
+    "  fun alias_to_c(a: Same[A]) => @cb(a)\n"
+    "  fun viewpoint_to_c(a: this->A) => @cb(a)\n");
+  builtin += "\ntype Same[A] is A\n";
+  set_builtin(builtin.c_str());
+
+  for(const char* method : {"to_c", "alias_to_c", "viewpoint_to_c"})
+  {
+    SCOPED_TRACE(method);
+    std::string prefix = std::string(
+      "actor A\n"
+      "primitive P\n"
+      "  fun @sends() => A\n"
+      "  fun @doesnt_send() => None\n"
+      "class C\n"
+      "  fun _final() =>\n");
+
+    std::string src = prefix + "    let f = P~sends()\n"
+      "    [f]." + method + "(f)\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    TearDown();
+    SetUp();
+    set_builtin(builtin.c_str());
+
+    src = prefix + "    let f = P~doesnt_send()\n"
+      "    [f]." + method + "(f)\n";
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+    set_builtin(builtin.c_str());
   }
 }
 

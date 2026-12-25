@@ -139,6 +139,11 @@ const char* module_path(ast_t* module);
 const char* module_qualified_name(ast_t* module);
 
 /**
+ * Whether a node is in a module of the builtin package.
+ */
+bool ast_in_builtin(ast_t* ast);
+
+/**
  * Gets the last component of the module path.
  */
 const char* module_filename(ast_t* module);

@@ -1,2 +1,2 @@
-main.pony:19:3: _final cannot create actors or send messages
-    main.pony:20:20: a message might be sent here
+main.pony:23:3: _final cannot create actors or send messages
+    main.pony:24:20: a message might be sent here
