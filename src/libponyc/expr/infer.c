@@ -340,14 +340,12 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams)
   }
 }
 
-// The node that `ast` gets its expected type from, or NULL if it gets none. For
-// the value of a break, it's the loop.
+// The next node up from `ast` on the way to the argument that it's a part of,
+// or NULL if the search stops. `ast` doesn't always get its expected type from
+// that node, see gets_expected_type. For the value of a break, it's the loop.
 static ast_t* antecedent_parent(ast_t* ast)
 {
   ast_t* parent = ast_parent(ast);
-
-  if(!gets_expected_type(parent, ast))
-    return NULL;
 
   switch(ast_id(parent))
   {
@@ -390,17 +388,33 @@ static ast_t* antecedent_parent(ast_t* ast)
 }
 
 // Whether `node`, a part of `argument`, gets its expected type from the
-// expected type of `argument`. An array literal in the condition of an `if`
-// doesn't.
-static bool antecedent_is_argument(ast_t* node, ast_t* argument)
+// expected type of `argument`. If `value_only` is false, also returns true for
+// some parts that get no type from it, such as an array literal in the
+// condition of an `if`, or one that a method is called on.
+static bool antecedent_is_argument(ast_t* node, ast_t* argument,
+  bool value_only)
 {
-  // From an array literal that `values` is called on, go on to the dot.
-  if((node != argument) && (ast_id(node) == TK_ARRAY) &&
-    is_receiver_of_values(node))
-    node = ast_parent(node);
+  // From an array literal that a method is called on, go on to the dot.
+  if((ast_id(node) == TK_ARRAY) && (node != argument))
+  {
+    ast_t* parent = ast_parent(node);
+
+    if((ast_id(parent) == TK_DOT) && (ast_child(parent) == node))
+    {
+      if(value_only && !is_receiver_of_values(node))
+        return false;
+
+      node = parent;
+    }
+  }
 
   while((node != NULL) && (node != argument))
+  {
+    if(value_only && !gets_expected_type(ast_parent(node), node))
+      return false;
+
     node = antecedent_parent(node);
+  }
 
   return node != NULL;
 }
@@ -417,7 +431,7 @@ static bool subtree_has_dependent(ast_t* node, ast_t* argument)
     case TK_BARELAMBDA:
     case TK_OBJECT:
     case TK_AS:
-      return antecedent_is_argument(node, argument);
+      return antecedent_is_argument(node, argument, true);
 
     default:
       break;
@@ -520,7 +534,7 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
       else
         needs_type = lambda_has_untyped_params(node);
 
-      if(needs_type && antecedent_is_argument(node, argument))
+      if(needs_type && antecedent_is_argument(node, argument, true))
         return true;
 
       // A break in an element can still give a loop around it its value.
