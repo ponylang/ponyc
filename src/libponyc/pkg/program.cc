@@ -7,8 +7,7 @@
 #include <string.h>
 
 
-// A trait method and its template: a closed copy taken when the trait's
-// methods were complete and bound where written, before any check of them.
+// A trait method and its template (program_set_template).
 typedef struct template_t
 {
   ast_t* method;

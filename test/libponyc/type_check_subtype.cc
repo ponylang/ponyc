@@ -7407,13 +7407,15 @@ TEST_F(SubTypeTest, ThisInConstraintIsTheThisOfTheTypeArgument)
   std::string src = std::string(constraint_prefix) +
     "interface HasI[R]\n"
     "  fun box inner(): I[R] box\n"
+    "class Get[R]\n"
+    "  fun ref apply(y: I[R] box) => None\n"
     "class C\n"
     "  fun box f[X: I[this->S ref] #read](k: K[X] box): HasI[this->S ref] box\n"
     "  =>\n"
     "    k\n"
     "  fun box g[X: Any #read](x: X) =>\n"
     "    iftype X <: I[this->S box] #read then\n"
-    "      let l: {ref(X)} ref = {ref(y) => y.get()}\n"
+    "      let l: {ref(X)} ref = Get[this->S box]\n"
     "      l(x)\n"
     "    end\n";
 

@@ -1,6 +1,5 @@
-// A type parameter's `^` in an object literal's text stays. In T, the iftype
-// narrows only A, so `B^` is left as written. In K, the narrowing of A is
-// written as A, because Tr[A] breaks Tr's constraint outside the iftype.
+// A type parameter's `^` in an object literal's text stays, for a type
+// parameter that the iftype narrows (K) and for one that it doesn't (T).
 // Expects "ok" and "ok".
 trait T[A, B: Any iso]
   fun go(a: A, b: B): B^ =>

@@ -930,9 +930,9 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
     if(is_typecheck_error(type))
       return false;
 
-    // The reference already names its definition, which for inherited code
-    // was found where the code is written. Looking the name up again here
-    // would search the scope the code was copied into.
+    // The reference already names its definition. For a name the compiler
+    // wrote, as in a partial application, that definition may not be in scope
+    // here under that name, so don't look it up again.
     if((ref_def != NULL) && (ast_id(type) == TK_NOMINAL) &&
       (ast_data(type) == NULL))
     {

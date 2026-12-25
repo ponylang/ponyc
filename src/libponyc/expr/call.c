@@ -3192,8 +3192,7 @@ static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   // iftype checks for. Any other type is the same type outside, and the check
   // of the lambda's body reports it if it isn't valid there.
   ast_t* outside = (!is_static && leads_to_typeparam(inside)) ?
-    typeparam_write_literal_type(opt, inside, ast, true,
-      TYPEPARAM_FLATTENED) :
+    typeparam_write_receiver(opt, inside, ast) :
     typeparam_write_parents_leaving(inside, ast);
 
   if(outside == NULL)
@@ -3729,10 +3728,8 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   {
     // The partial call has type args, add them to the actual call in apply().
     // `$0.f[T2]`
-    if(written_args != NULL)
-      type_args = sanitise_type(written_args, opt);
-    else if(outside_type != NULL)
-      type_args = sanitise_type(type_args, opt);
+    type_args = sanitise_type((written_args != NULL) ? written_args : type_args,
+      opt);
 
     BUILD(qualified, type_args,
       NODE(TK_QUALIFY,

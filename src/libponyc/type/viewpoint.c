@@ -7,6 +7,7 @@
 #include "typealias.h"
 #include "typeparam.h"
 #include "../ast/astbuild.h"
+#include "../pass/names.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -86,7 +87,7 @@ bool viewpoint_left_side_ok(ast_t* arrow)
   return false;
 }
 
-bool viewpoint_arrow_ready_to_reduce(ast_t* ast)
+bool viewpoint_typeparams_have_caps(ast_t* ast)
 {
   if(ast == NULL)
     return true;
@@ -96,11 +97,17 @@ bool viewpoint_arrow_ready_to_reduce(ast_t* ast)
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(!viewpoint_arrow_ready_to_reduce(child))
+    if(!viewpoint_typeparams_have_caps(child))
       return false;
   }
 
   return true;
+}
+
+bool viewpoint_can_reduce_arrow(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow);
 }
 
 typedef struct type_visit_t
@@ -3484,7 +3491,8 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
       default:
         pony_assert(0);
     }
-  } else if((ast_id(ast) == TK_ARROW) && !defer_arrow) {
+  } else if((ast_id(ast) == TK_ARROW) && !defer_arrow &&
+    viewpoint_can_reduce_arrow(ast)) {
     // Recalculate outermost arrow types top-down.
     AST_GET_CHILDREN(ast, left, right);
     ast_t* r_type = viewpoint_rebuild_arrow(ast, left, right,

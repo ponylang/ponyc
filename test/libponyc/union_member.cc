@@ -260,7 +260,7 @@ TEST_F(UnionMemberTest, LambdaInMethodGuardedToStructIsValid)
     "  fun h(x: A): U8 => 0\n"
     "  fun h(x: A): U8 iftype A <: S val =>\n"
     "    iftype A <: S val then\n"
-    "      let l = {(): A => x}\n"
+    "      let l = {(): S val => x}\n"
     "    end\n"
     "    1\n"
     MAIN;
@@ -287,7 +287,7 @@ TEST_F(UnionMemberTest, LambdaTypeInLambdaInMethodGuardedToStructIsValid)
 
 TEST_F(UnionMemberTest, NarrowedTypeParamInLiteralUnionIsValid)
 {
-  // The literal's class writes the narrowed A as the supertype, S val.
+  // The literal's class keeps A, and A can't be a struct.
   const char* src =
     "struct S\n"
     "primitive P\n"
@@ -376,7 +376,7 @@ TEST_F(UnionMemberTest, IftypeNarrowingToStructOrBareIsValid)
     "  fun f[A: Any val](x: A): U8 =>\n"
     "    iftype A <: S val then\n"
     "      let y: S val = x\n"
-    "      let lambda = {(): A => x}\n"
+    "      let lambda = {(): S val => x}\n"
     "      let z: S val = lambda()\n"
     "      U8(1)\n"
     "    else\n"
@@ -1575,7 +1575,7 @@ TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatDontFitDeclaredType)
     "primitive P\n"
     "  fun f[A: Any val](a: A) =>\n"
     "    let g: @{(A): U32} = iftype A <: U32 then\n"
-    "      @{(x: A): U32 => x}\n"
+    "      @{(x: A): U32 => 8}\n"
     "    else\n"
     "      @{(x: Bool): U32 => 7}\n"
     "    end\n"
@@ -1592,7 +1592,7 @@ TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatFitDeclaredResultType)
     "primitive P\n"
     "  fun f[A: Any val](): @{(A): U32} =>\n"
     "    iftype A <: U32 then\n"
-    "      @{(x: A): U32 => x}\n"
+    "      @{(x: U32): U32 => x}\n"
     "    else\n"
     "      @{(x: A): U32 => 7}\n"
     "    end\n"
@@ -1620,14 +1620,13 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesAsPointer)
 
 TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatFitDeclaredType)
 {
-  // The then branch's bare lambda takes the narrowed A, so the branches have
-  // different signatures. Each branch fits the declared type where it is
-  // written.
+  // The branches have different signatures. Each one fits the declared type
+  // where it is written.
   const char* src =
     "primitive P\n"
     "  fun f[A: Any val](a: A): U32 =>\n"
     "    let g: @{(A): U32} = iftype A <: U32 then\n"
-    "      @{(x: A): U32 => x}\n"
+    "      @{(x: U32): U32 => x}\n"
     "    else\n"
     "      @{(x: A): U32 => 7}\n"
     "    end\n"
@@ -1701,13 +1700,13 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithPrivateMethodAsPointer)
 
 TEST_F(UnionMemberTest, BareLambdaBranchesThatLeaveIftypeWithDifferentTypes)
 {
-  // The then branch's bare lambda takes the narrowed A, and the else branch's
-  // takes any A, so the signatures differ.
+  // The then branch's bare lambda takes the condition's type, and the else
+  // branch's takes an A, so the signatures differ.
   const char* src =
     "primitive P\n"
     "  fun f[A: Any val](c: Bool) =>\n"
     "    let g = iftype A <: U32 then\n"
-    "      @{(a: A): USize => 0}\n"
+    "      @{(a: U32): USize => 0}\n"
     "    else\n"
     "      @{(a: A): USize => 1}\n"
     "    end\n"

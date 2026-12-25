@@ -870,7 +870,7 @@ TEST_F(CapSafetyTest, CapturelessLambdaKeepsRefForCapturedTypeParam)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, CapturelessLambdaKeepsRefForIftypeNarrowing)
+TEST_F(CapSafetyTest, CapturelessLambdaKeepsRefForGuardNarrowing)
 {
   // The narrowing of A holds C's `this`, which can be ref, so a.get() can be
   // Foo ref inside the lambda.
@@ -878,13 +878,11 @@ TEST_F(CapSafetyTest, CapturelessLambdaKeepsRefForIftypeNarrowing)
     "class Foo\n"
     "interface Getter[T]\n"
     "  fun ref get(): T\n"
-    "interface val Conv[A]\n"
-    "  fun box apply(a: A): this->Foo trn\n"
-    "class C\n"
-    "  fun box m[A: Any ref](g: A) =>\n"
-    "    iftype A <: Getter[this->Foo ref] ref then\n"
-    "      let k: Conv[A] = {box(a) => a.get()}\n"
-    "    end";
+    "class C[A: Any ref]\n"
+    "  fun box m(g: A): U8 iftype A <: Getter[this->Foo ref] ref =>\n"
+    "    let k = {box(a: A): this->Foo trn => a.get()}\n"
+    "    1\n"
+    "  fun box m(g: A): U8 => 0";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));

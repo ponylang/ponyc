@@ -122,10 +122,9 @@ trait or interface where it is written, is attached after the expression pass
 Uses the data field of various AST nodes:
 * For entities, as a marker to spot dependency loops.
 * For methods, internally for storing a data block. At the end of pass points
-  to the entity that provided the method body used. For a method with no body,
-  points to the trait or interface its signature is written in, if it is an
-  abstract method a trait or interface takes from another one and it is not
-  body ambiguous, or else to the containing entity.
+  to the entity that provided the method body used. For an inherited method
+  with no body, points to the trait or interface its signature is written in.
+  For a method that the entity writes without a body, points to that entity.
 * For method bodies and error indicators, points to an entity providing an
   ambiguous default body.
 
@@ -167,7 +166,8 @@ Mutates the AST extensively.
 After the expression pass, if it reported no errors, each type gets the checked
 signature and body of every method it inherits, with the trait's type
 arguments substituted and `this` given the type's own type. A trait or
-interface also gets the checked signature of each abstract method it inherits.
+interface also gets the checked signature of each abstract or body ambiguous
+method it inherits.
 
 
 * Flow pass (AST)

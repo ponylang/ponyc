@@ -11851,6 +11851,242 @@ TEST_F(TraitsTest, SpecializationThatNeverHoldsFromSeveralTraits)
   }
 }
 
+TEST_F(TraitsTest, MatchOnPrimitiveWithTwoBodiesForEqThatNeverRuns)
+{
+  // Each eq compares identity, so the case for Q takes every Q, and the match
+  // needs no else.
+  const char* providers[] = {
+    "primitive Q[A: Any val, B: A] is (T1[A, B] & T2[A, B])\n",
+
+    "trait val M[A: Any val, B: Any val] is (T1[A, B] & T2[A, B])\n"
+    "primitive Q[A: Any val, B: A] is M[A, B]\n"
+  };
+
+  for(const char* q : providers)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait val T1[A: Any val, B: Any val]\n"
+      "  fun eq(that: Any tag): Bool => this is that\n"
+      "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String =>\n"
+      "    this is that\n"
+      "trait val T2[A: Any val, B: Any val]\n"
+      "  fun eq(that: Any tag): Bool\n"
+      "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String =>\n"
+      "    this is that\n") + q +
+      "primitive P\n"
+      "  fun f[A: Any val, B: A](x: (Q[A, B] | None)): U8 =>\n"
+      "    match x\n"
+      "    | Q[A, B] => 1\n"
+      "    | None => 2\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(TraitsTest, MatchOnPrimitiveCountsBodyOfEqThatNeverRuns)
+{
+  // No type arguments of Q satisfy the guard, so every Q equals itself. The
+  // match gets an error because #8008 can still make that specialization run.
+  const char* src =
+    "trait val T[A: Any val, B: Any val]\n"
+    "  fun eq(that: Any tag): Bool => this is that\n"
+    "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String => false\n"
+    "primitive Q[A: Any val, B: A] is T[A, B]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: A](x: (Q[A, B] | None)): U8 =>\n"
+    "    match x\n"
+    "    | Q[A, B] => 1\n"
+    "    | None => 2\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TraitsTest, MethodTypeParamBoundedByTraitsWithOtherConstraintsMatch)
+{
+  // The capability of A differs in the traits' templates. The methods' own
+  // constraints are both U8.
+  const char* providers[] = {"(T1[U8] & T2[U8])", "(T2[U8] & T1[U8])"};
+
+  for(const char* p : providers)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait val T1[B: Any val]\n"
+      "  fun f[A: B](x: A, y: (Array[A] | None) = None): (A | None) =>\n"
+      "    let z: A = x\n"
+      "    z\n"
+      "trait val T2[B: Any #any]\n"
+      "  fun f[A: B](x: A, y: (Array[A] | None) = None): (A | None)\n"
+      "primitive C is ") + p + "\n"
+      "primitive P\n"
+      "  fun g(): (U8 | None) => C.f[U8](1)\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(TraitsTest, SignaturesWithTypeParamBoundedByTraitsMatch)
+{
+  // The traits' constraints for B, the type argument for B, and the signature.
+  const struct { const char* a; const char* b; const char* arg;
+    const char* sig; } cases[] =
+  {
+    {"Any val", "Any #any", "U8", "f[A: B](x: box->A)"},
+    {"Any val", "Any #any", "U8", "f[A: B](x: box->(Id[A] val))"},
+    {"Any val", "Any #any", "U8", "f[A: B, D: Array[A] ref]()"},
+    {"Any val", "Any #any", "U8", "f[A: B, D: Any #any = A]()"},
+    {"Any val", "Any #share", "U8", "f[A: B](x: (A, Array[A]))"},
+    {"Any iso", "Any #send", "Foo iso", "f[A: B](x: A)"},
+    {"Any ref", "Any #any", "Foo ref", "f[A: B](x: A)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* order : {"T1 T2", "T2 T1"})
+    {
+      TearDown();
+      SetUp();
+      std::string o = order;
+      std::string args = std::string("[") + c.arg + "]";
+      std::string src = std::string(
+        "class Foo\n"
+        "type Id[X: Any #any] is X\n"
+        "trait T1[B: ") + c.a + "]\n"
+        "  fun " + c.sig + ": U8 => 1\n"
+        "trait T2[B: " + c.b + "]\n"
+        "  fun " + c.sig + ": U8\n"
+        "class C is (" + o.substr(0, 2) + args + " & " + o.substr(3) + args +
+        ")\n";
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(TraitsTest, ConstructorOfTypeParamBoundedByTraitsTypeParam)
+{
+  // D's constraint names A, whose capability differs in the traits' templates.
+  for(const char* p : {"(T1[P] & T2[P])", "(T2[P] & T1[P])"})
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait val Cr\n"
+      "  new val create()\n"
+      "primitive P is Cr\n"
+      "trait val T1[B: Cr val]\n"
+      "  fun f[A: B, D: A](x: (A | None) = None): Cr => D.create()\n"
+      "trait val T2[B: Cr #share]\n"
+      "  fun f[A: B, D: A](x: (A | None) = None): Cr\n"
+      "trait val M is ") + p + "\n"
+      "  fun g(): Cr => f[P, P]()\n"
+      "primitive C is M\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    C.f[P, P]()\n"
+      "    C.g()\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
+
+TEST_F(TraitsTest, TypeParamWithOtherCapabilityThroughAliasClash)
+{
+  // Id[A] val and Id[A] box differ only in the change of capability that is
+  // recorded for A.
+  const char* src =
+    "type Id[X: Any #any] is X\n"
+    "trait T1\n"
+    "  fun f[A: Any #any](x: (box->(Id[A] val) | None) = None): U8 => 1\n"
+    "trait T2\n"
+    "  fun f[A: Any #any](x: (box->(Id[A] box) | None) = None): U8\n"
+    "trait C is (T1 & T2)\n";
+
+  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
+}
+
+TEST_F(TraitsTest, MethodTypeParamWithOtherEphemeralityClash)
+{
+  // With #send* or #any*, the `!` and the `^` of A are recorded changes.
+  const struct { const char* a; const char* b; } types[] =
+  {
+    {"A!", "A"},
+    {"A", "A!"},
+    {"A^", "A"}
+  };
+
+  for(const char* cap : {"#send", "#send*", "#any", "#any*"})
+  {
+    for(const auto& t : types)
+    {
+      for(const char* sig : {"(): (%A | None)", "(x: %A): None"})
+      {
+        TearDown();
+        SetUp();
+        auto fun = [&](const char* type) {
+          std::string s = sig;
+          return std::string("  fun f[A: Any ") + cap + "]" +
+            s.replace(s.find("%A"), 2, type);
+        };
+        std::string src = "trait T1\n" + fun(t.a) + " => None\n"
+          "trait T2\n" + fun(t.b) + "\n"
+          "trait C is (T1 & T2)";
+        SCOPED_TRACE(src);
+        TEST_ERRORS_1(src.c_str(),
+          "clashing definitions for method 'f' provided");
+      }
+    }
+  }
+}
+
+TEST_F(TraitsTest, TypeParamWithSameCapabilityThroughAliasMatch)
+{
+  // The two types of x are one type, but a change of capability is recorded in
+  // only one of them, or another one in each.
+  const char* programs[] = {
+    "type Id[X: Any #any] is X\n"
+    "trait T[A: Any #read]\n"
+    "  fun f(x: (box->A | None) = None): U8 => 1\n"
+    "trait M[A: Any val] is T[Id[A] val]\n"
+    "class C[Z: Any val] is (T[Z] & M[Z])\n",
+
+    "type Id[X: Any #any] is X\n"
+    "trait T1[A: Any val]\n"
+    "  fun f(x: (box->(Id[A] val) | None) = None): U8 => 1\n"
+    "trait T2[A: Any val]\n"
+    "  fun f(x: (box->A | None) = None): U8\n"
+    "trait C[Z: Any val] is (T1[Z] & T2[Z])\n",
+
+    "type Id[X: Any #any] is X\n"
+    "type H[X: Any #any] is X!\n"
+    "trait T1[A: Any #any]\n"
+    "  fun f(x: (box->(Id[A] val) | None) = None): U8 => 1\n"
+    "trait T2[A: Any #any]\n"
+    "  fun f(x: (box->(H[A] val) | None) = None): U8\n"
+    "trait C[Z: Any #any] is (T1[Z] & T2[Z])\n",
+
+    "type Id[X: Any #any] is X\n"
+    "trait T1[A: Any val]\n"
+    "  fun f(x: box->A): box->A => x\n"
+    "trait T2[A: Any val]\n"
+    "  fun f(x: box->(Id[A] val)): box->(Id[A] val)\n"
+    "class C[A: Any val] is (T1[A] & T2[A])\n"
+  };
+
+  for(const char* src : programs)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "verify"));
+  }
+}
+
 TEST_F(TraitsTest, SpecializationThatNeverHoldsDoesntChangeSubtyping)
 {
   // No type satisfies the guard in C, because X would have to be a U8 and a

@@ -67,7 +67,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a socket leak when a TCP connection's `from` address doesn't resolve ([PR #7780](https://github.com/ponylang/ponyc/pull/7780))
 - Fix a debug runtime abort when an asio event is unsubscribed twice ([PR #7780](https://github.com/ponylang/ponyc/pull/7780))
 - Fix object literals that are actors rejecting `embed` fields and fields that aren't sendable ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
-- Fix `iftype` narrowing in a field initialiser of an object literal inside another object literal ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
+- Fix false constraint errors for lambdas and object literals in an `iftype` ([PR #8742](https://github.com/ponylang/ponyc/pull/8742))
 - Fix the type of a `repeat` loop without an `else` clause ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
 - Accept a class as an interface through the types it lists after `is` ([PR #7696](https://github.com/ponylang/ponyc/pull/7696))
 - Fix a lambda being rejected for a local with the same name as a field that isn't set yet ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))

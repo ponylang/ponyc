@@ -46,9 +46,10 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 
 /** The internal annotation on a provided method: a method of a type that is
  * written in a trait or interface the type provides. That is a method whose
- * body is written there or, in a trait or interface, an abstract method. The
- * method is checked once, where it is written. The checked method is attached
- * to the type after the expr pass (attach_provided_bodies).
+ * body is written there or, if it has no body or two bodies conflict, whose
+ * signature is. The method is checked once, where it is written. The
+ * checked method is attached to the type after the expr pass
+ * (attach_provided_bodies).
  */
 #define PROVIDED_ANNOTATION "ponyint_provided"
 
@@ -69,9 +70,9 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 bool is_provided_method(ast_t* method, pass_opt_t* opt);
 
 /** Whether `method` of `entity` is written in a trait or interface other
- * than `entity`: its body, or for an abstract method of a trait or interface
- * its signature. This holds whether or not the method is marked as provided
- * and whether or not a body has been attached to `entity` yet.
+ * than `entity`: its body or, if it has no body or two bodies conflict, its
+ * signature. This holds whether or not the method is marked as provided and
+ * whether or not a body has been attached to `entity` yet.
  */
 bool method_written_in_trait(ast_t* entity, ast_t* method);
 
@@ -97,28 +98,25 @@ void release_provided_errors(ast_t* entity, ast_t* method, pass_opt_t* opt);
 /** Attach to each type of the program the methods it is provided, as checked
  * where they are written, in place of the unchecked copies the traits pass
  * made: the checked signature and body of each method with a body, and, in a
- * trait or interface, the checked signature of each abstract method and of each
- * method that it takes under two sets of type arguments. Call it after the expr
- * pass. Later calls on the same program return the first call's result.
+ * trait or interface, the checked signature of each abstract method, of each
+ * method with conflicting bodies, and of each method that it takes under two
+ * sets of type arguments. Call it after the expr pass. Later calls on the same
+ * program return the first call's result.
  */
 bool attach_provided_bodies(ast_t* program, pass_opt_t* opt);
 
 /** The method that provided_signature_source returns, if it has a body, or else
- * NULL. The type can have no body for the method even if the result has one:
- * when it takes the method under two sets of type arguments, or when the method
- * has AST_FLAG_OVERRIDDEN_DEFAULT or AST_FLAG_CANT_RUN.
+ * NULL. NULL also for a method with conflicting bodies, unless it has
+ * AST_FLAG_CANT_RUN. The type can have no body for the method even if the
+ * result has one: when it takes the method under two sets of type arguments, or
+ * when the method has AST_FLAG_OVERRIDDEN_DEFAULT or AST_FLAG_CANT_RUN.
  */
 ast_t* provided_source(ast_t* method, pass_opt_t* opt);
 
 /** For a provided method, the method of the trait it is written in, which
- * holds its signature and default arguments. It can be abstract. NULL for the
- * type's own methods, and for a method with conflicting bodies, in the type or
- * in a trait that it takes the method through.
- *
- * A specialization with AST_FLAG_CANT_RUN has a result in spite of
- * conflicting bodies: the method that the first trait gives, as written. If
- * the bodies conflict in a trait in between, and the specialization doesn't
- * have the flag there, it's that trait's method.
+ * holds its signature and default arguments. It can be abstract. For a method
+ * with conflicting bodies, it's the one that the type took first, as written.
+ * NULL for the type's own methods.
  */
 ast_t* provided_signature_source(ast_t* method, pass_opt_t* opt);
 

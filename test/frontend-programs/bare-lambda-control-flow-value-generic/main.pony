@@ -21,10 +21,10 @@ class C[B: Stringable val]
   fun n[A: Any val](c: Bool, a: A): USize =>
     iftype A <: U32 then
       (if c then
-        @{(a: A): USize => a.usize()}
+        @{(a: A): A => a}
       else
-        @{(a: A): USize => a.usize() + 1}
-      end)(a)
+        @{(a: A): A => let b = a; b}
+      end)(a).usize()
     else
       0
     end
@@ -33,5 +33,5 @@ actor Main
   new create(env: Env) =>
     env.out.print(C[U8].f[U16](true, [1; 2], 7))
     env.out.print(C[String].f[Bool](false, [true], "s"))
-    env.out.print(C[U8].n[U32](false, 41).string())
+    env.out.print(C[U8].n[U32](false, 42).string())
     env.out.print(C[U8].n[String](false, "").string())
