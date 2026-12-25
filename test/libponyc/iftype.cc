@@ -5417,11 +5417,12 @@ TEST_F(IftypeTest, NarrowedValueThroughNominalSupertypeKeepsCapability)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, NarrowedValueThroughViewpointAliasSupertype)
+TEST_F(IftypeTest, NarrowedValueThroughAliasSupertype)
 {
   const char* src =
     "class A\n"
-    "type V is box->A\n"
+    "type Id[X] is X\n"
+    "type V is Id[A ref] box\n"
     "primitive P\n"
     "  fun f[U: A #read](u: U): A box =>\n"
     "    iftype U <: V then u else A end\n"
@@ -5433,11 +5434,12 @@ TEST_F(IftypeTest, NarrowedValueThroughViewpointAliasSupertype)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, NarrowedValueThroughViewpointAliasInSupertypeUnion)
+TEST_F(IftypeTest, NarrowedValueThroughAliasInSupertypeUnion)
 {
   const char* src =
     "class A\n"
-    "type V is box->A\n"
+    "type Id[X] is X\n"
+    "type V is Id[A ref] box\n"
     "primitive P\n"
     "  fun f[U: (A #read | None)](u: U): (A box | None) =>\n"
     "    iftype U <: (V | None) then u else None end\n"
@@ -5449,11 +5451,12 @@ TEST_F(IftypeTest, NarrowedValueThroughViewpointAliasInSupertypeUnion)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, ObjectLiteralParameterThroughViewpointAliasSupertype)
+TEST_F(IftypeTest, ObjectLiteralParameterThroughAliasSupertype)
 {
   const char* src =
     "class A\n"
-    "type V is box->A\n"
+    "type Id[X] is X\n"
+    "type V is Id[A ref] box\n"
     "primitive P\n"
     "  fun f[U: A #read](u: U): Bool =>\n"
     "    iftype U <: V then\n"

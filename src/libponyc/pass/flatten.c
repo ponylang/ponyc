@@ -10,6 +10,7 @@
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
 // The name of a type parameter whose capability has a recorded change, in a
@@ -276,6 +277,176 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
   }
 }
 
+// Mark in `used` each of `typeparams` that `type`, the default of a later one,
+// uses outside the type arguments of nominal types. This doesn't enter tuples
+// and viewpoints, because a constraint with one of those is an error anyway.
+static void mark_used_by_default(ast_t* type, ast_t* typeparams, bool* used)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      size_t i = typealias_typeparam_index(typeparams, type);
+
+      if(i != SIZE_MAX)
+        used[i] = true;
+
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        mark_used_by_default(child, typeparams, used);
+
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if(alias_paths_without(typealias_param_paths(def, i),
+          ALIAS_PATH_NOMINAL) != 0)
+          mark_used_by_default(arg, typeparams, used);
+      }
+
+      return;
+    }
+
+    default: {}
+  }
+}
+
+// For each type argument of `ref`, a reference to an alias, whether the
+// expansion has it outside the type arguments of nominal types, directly or
+// through the default of a later type parameter as mark_used_by_default finds
+// it. Sets `count` to the number of type arguments. The caller frees the result
+// with ponyint_pool_free_size. Returns NULL when there are none.
+static bool* used_typeargs(ast_t* ref, size_t* count)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  ast_t* typeparams = ast_childidx(def, 1);
+  ast_t* typeargs = ast_childidx(ref, 1);
+  *count = ast_childcount(typeargs);
+
+  if(*count == 0)
+    return NULL;
+
+  bool* used = (bool*)ponyint_pool_alloc_size(*count * sizeof(bool));
+
+  for(size_t i = 0; i < *count; i++)
+  {
+    used[i] = alias_paths_without(typealias_param_paths(def, i),
+      ALIAS_PATH_NOMINAL) != 0;
+  }
+
+  // A default can name only the type parameters before it, so going backwards
+  // marks a type parameter before its own default is looked at.
+  for(size_t i = *count; i > 0; i--)
+  {
+    if(used[i - 1] && ast_checkflag(ast_childidx(typeargs, i - 1),
+      AST_FLAG_DEFAULT_TYPEARG))
+      mark_used_by_default(ast_childidx(ast_childidx(typeparams, i - 1), 2),
+        typeparams, used);
+  }
+
+  return used;
+}
+
+static bool viewpoint_walk(ast_t* type, astlist_t** searched);
+
+// viewpoint_walk for part of an alias's declaration, its body or a type
+// parameter's default. Each part is searched once, because the result doesn't
+// depend on the type arguments, and a viewpoint ends the whole search.
+static bool viewpoint_in_declaration(ast_t* type, astlist_t** searched)
+{
+  if(astlist_find(*searched, type) != NULL)
+    return false;
+
+  *searched = astlist_push(*searched, type);
+  return viewpoint_walk(type, searched);
+}
+
+// Whether `type` is a viewpoint (`->`) or has one as a union or intersection
+// member, also behind an alias reference or in a type argument that the alias
+// uses there. This looks at the types as they are written, because unfolding an
+// alias can reduce a viewpoint: with `type W is box->String ref`,
+// typealias_unfold gives `String box` for `W`. `searched` has the parts of
+// alias declarations that this has entered already.
+static bool viewpoint_walk(ast_t* type, astlist_t** searched)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(viewpoint_walk(child, searched))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* body = typealias_body(def);
+      bool found = (body != NULL) && viewpoint_in_declaration(body, searched);
+
+      size_t count;
+      bool* used = used_typeargs(type, &count);
+      ast_t* arg = ast_child(ast_childidx(type, 1));
+      ast_t* typeparam = ast_child(ast_childidx(def, 1));
+
+      for(size_t i = 0; (i < count) && !found; i++)
+      {
+        // The argument made from a default can have its viewpoints reduced
+        // already, so look at the default in the alias's declaration.
+        if(used[i])
+          found = ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG) ?
+            viewpoint_in_declaration(ast_childidx(typeparam, 2), searched) :
+            viewpoint_walk(arg, searched);
+
+        arg = ast_sibling(arg);
+        typeparam = ast_sibling(typeparam);
+      }
+
+      if(used != NULL)
+        ponyint_pool_free_size(count * sizeof(bool), used);
+
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// The kind of a forbidden type in `type`. A viewpoint that unfolding an alias
+// reduces counts only if there is no other forbidden type.
+static forbidden_t forbidden_kind(ast_t* type, bool with_ephemeral,
+  alias_memo_t* memo)
+{
+  forbidden_t found = forbidden_walk(type, with_ephemeral, memo);
+
+  if(found != FORBIDDEN_NONE)
+    return found;
+
+  astlist_t* searched = NULL;
+  bool viewpoint = viewpoint_walk(type, &searched);
+  astlist_free(searched);
+  return viewpoint ? FORBIDDEN_ARROW : FORBIDDEN_NONE;
+}
+
 // The member of `constraint` that holds the first forbidden type, through
 // union and intersection members. NULL if there is none.
 static ast_t* forbidden_member(ast_t* constraint, bool with_ephemeral,
@@ -297,7 +468,7 @@ static ast_t* forbidden_member(ast_t* constraint, bool with_ephemeral,
       return NULL;
 
     default:
-      *kind = forbidden_walk(constraint, with_ephemeral, memo);
+      *kind = forbidden_kind(constraint, with_ephemeral, memo);
       return (*kind != FORBIDDEN_NONE) ? constraint : NULL;
   }
 }
@@ -342,6 +513,29 @@ static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
   }
 
   return true;
+}
+
+// Remove what an iftype condition or a guard with a `!` or a `^` on its subject
+// adds to the constraint of `def`, where that doesn't say what the type
+// parameter is. No later check finds the removed supertype, so this reports a
+// tuple or an arrow in it.
+static bool drop_modified_narrowings(pass_opt_t* opt, ast_t* def)
+{
+  bool ok = true;
+  ast_t* narrowing = typeparam_modified_narrowing(def);
+
+  while(narrowing != NULL)
+  {
+    AST_GET_CHILDREN(narrowing, current, supertype);
+
+    if(!check_forbidden_constraint(opt, supertype, false))
+      ok = false;
+
+    ast_replace(&narrowing, ast_dup(current));
+    narrowing = typeparam_modified_narrowing(def);
+  }
+
+  return ok;
 }
 
 // Resolve a type parameter to the constraint we should walk, collapsing bare
@@ -506,8 +700,9 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
   token_id cap = type_start_cap(ast);
 
   // An iftype's narrowing comes after its then branch in the tree.
-  if(ast_data(ast) != NULL)
-    typeparam_drop_modified_narrowing((ast_t*)ast_data(ast));
+  if((ast_data(ast) != NULL) &&
+    !drop_modified_narrowings(opt, (ast_t*)ast_data(ast)))
+    return AST_ERROR;
 
   // flatten_typeparam reports a tuple or an arrow in a written constraint at
   // the type parameter, so this reports one only in a compiler-built
@@ -520,7 +715,7 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
     if(!ast_checkflag(constraint, AST_FLAG_SYNTHESIZED))
     {
       alias_memo_t* memo = alias_memo_create();
-      forbidden_t kind = forbidden_walk(constraint, false, memo);
+      forbidden_t kind = forbidden_kind(constraint, false, memo);
       alias_memo_free(memo);
 
       if(kind != FORBIDDEN_NONE)
@@ -802,16 +997,18 @@ void flatten_discard_deferred_types(pass_opt_t* opt)
   opt->deferred_viewpoint_types = NULL;
 }
 
-// Whether this arrow sits inside the right side of an enclosing TK_ARROW or
-// inside a TK_TYPE alias body (through unions, intersections, tuples, or
-// type arguments of a TK_TYPEALIASREF). Keeping it unreduced preserves two
-// invariants:
+// Whether this arrow sits inside the right side of an enclosing TK_ARROW,
+// inside a TK_TYPE alias body, or inside the default of an alias's type
+// parameter (through unions, intersections, tuples, or type arguments of a
+// TK_TYPEALIASREF). Keeping it unreduced preserves three invariants:
 // 1. It covers every position typealias.c's apply_cap_to_type descends into,
 //    so a capability on an alias reference applies under the viewpoint
 //    before the viewpoint reduces.
 // 2. An enclosing viewpoint adapts inner viewpoints top-down before an inner
 //    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
-static bool in_enclosing_arrow_or_alias_body(ast_t* arrow)
+// 3. viewpoint_walk finds the arrow, whether the alias is declared before or
+//    after a constraint that refers to it.
+static bool in_enclosing_arrow_or_alias(ast_t* arrow)
 {
   ast_t* child = arrow;
   ast_t* parent = ast_parent(child);
@@ -836,12 +1033,51 @@ static bool in_enclosing_arrow_or_alias_body(ast_t* arrow)
         return (def != NULL) && (ast_id(def) == TK_TYPE);
       }
 
+      case TK_TYPEPARAM:
+      {
+        ast_t* typeparams = ast_parent(parent);
+        ast_t* def = (typeparams != NULL) ? ast_parent(typeparams) : NULL;
+        return (ast_childidx(parent, 2) == child) && (def != NULL) &&
+          (ast_id(def) == TK_TYPE);
+      }
+
       default:
         return false;
     }
   }
 
   return false;
+}
+
+// Whether this arrow is a viewpoint that viewpoint_walk finds in a type
+// parameter's constraint. It is an error there, which
+// check_forbidden_constraint can report only while the arrow is unreduced. This
+// includes the supertype of an iftype: the constraint of the type parameter
+// that the iftype narrows has a copy of it.
+static bool in_constraint_viewpoint(ast_t* arrow)
+{
+  ast_t* child = arrow;
+  ast_t* parent = ast_parent(child);
+
+  while(viewpoint_defers_arrow_container(parent))
+  {
+    if(ast_id(parent) == TK_TYPEARGS)
+    {
+      size_t count;
+      bool* used = used_typeargs(ast_parent(parent), &count);
+      bool counts = used[ast_index(child)];
+      ponyint_pool_free_size(count * sizeof(bool), used);
+
+      if(!counts)
+        return false;
+    }
+
+    child = parent;
+    parent = ast_parent(child);
+  }
+
+  return (parent != NULL) && (ast_id(parent) == TK_TYPEPARAM) &&
+    (ast_childidx(parent, 1) == child);
 }
 
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
@@ -862,9 +1098,10 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
     return AST_ERROR;
   }
 
-  // Keep arrows inside an enclosing arrow's RHS or a type alias body until
-  // the outermost arrow adapts them top-down or alias unfolding reduces them.
-  if(in_enclosing_arrow_or_alias_body(*astp))
+  // Keep arrows inside an enclosing arrow's RHS or a type alias until the
+  // outermost arrow adapts them top-down or alias unfolding reduces them. Keep
+  // an arrow in a constraint for check_forbidden_constraint to report.
+  if(in_enclosing_arrow_or_alias(*astp) || in_constraint_viewpoint(*astp))
     return AST_OK;
 
   // A type parameter in the arrow has an invalid constraint. Flatten reports
@@ -988,10 +1225,9 @@ static ast_result_t flatten_provides_list(pass_opt_t* opt, ast_t* provider,
 
 ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
 {
-  (void)options;
-
-  if(ast_id(*astp) == TK_TYPEPARAM)
-    typeparam_drop_modified_narrowing(*astp);
+  if((ast_id(*astp) == TK_TYPEPARAM) &&
+    !drop_modified_narrowings(options, *astp))
+    return AST_ERROR;
 
   return AST_OK;
 }

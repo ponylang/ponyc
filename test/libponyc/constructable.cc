@@ -861,7 +861,6 @@ TEST_P(ConstructableUnionTest, HasNoConstructorCalls)
     "type DefaultOther[X: Any val, Y: Any val = (X | Make val)] is Y\n",
     "type DefaultMember[X: Any val, Y: Any val = ((X | X) & Any val)] is Y\n",
     "type InnerDefault[X: Any val] is Default[X]\n",
-    "type View[X: Any val] is (val->X)\n",
     "type Either[X: Any val, Y: Any val] is (X | Y)\n",
     std::string("class D[A: ") + std::get<0>(GetParam()) + "]\n" +
     std::get<1>(GetParam()),
@@ -889,7 +888,6 @@ INSTANTIATE_TEST_SUITE_P(BothOrders, ConstructableUnionTest,
       "DefaultOther[Make val]",
       "DefaultMember[Make val]",
       "InnerDefault[Make val]",
-      "View[Make val]",
       "Either[Make val, Make val]"),
     ::testing::Values(
       "  fun go(): A => A.create()\n",

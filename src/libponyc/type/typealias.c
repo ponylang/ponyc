@@ -19,7 +19,7 @@
 // capability to, directly and through the `blocking` path kinds it reads for
 // nested alias references. If it misses one, the flatten pass accepts a
 // capability set on an alias to a type parameter, which can't be recorded as
-// a change. flatten.c's in_enclosing_arrow_or_alias_body must also cover the
+// a change. flatten.c's in_enclosing_arrow_or_alias must also cover the
 // positions this descends into: the flatten pass keeps a viewpoint there
 // unreduced, so that the capability applies under it.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,

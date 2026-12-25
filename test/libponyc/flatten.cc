@@ -341,6 +341,597 @@ TEST_F(FlattenTest, ArrowConstraintInIftypeCondition)
   TEST_ERRORS_1(src, arrow_error);
 }
 
+TEST_F(FlattenTest, ReducibleArrowConstraintInAlias)
+{
+  // regression for #8055: unfolding the alias reduces this viewpoint.
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A: W](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowConstraintInAliasChain)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "type V is W\n"
+    "primitive P\n"
+    "  fun f[A: V](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowConstraintInAliasWithAliasModifier)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A: W!](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowConstraintInAliasWithCap)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A: W val](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowConstraintInUnionInAlias)
+{
+  const char* src =
+    "type U is (box->String ref | None)\n"
+    "primitive P\n"
+    "  fun f[A: U](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowConstraintInIsectInAlias)
+{
+  const char* src =
+    "type I is (box->String ref & Any box)\n"
+    "primitive P\n"
+    "  fun f[A: I](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowConstraintInRecursiveAlias)
+{
+  const char* src =
+    "type R is (None | Array[R] | box->String ref)\n"
+    "primitive P\n"
+    "  fun f[A: R]() => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowConstraintOnUnusedParameter)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "trait T[A: W]";
+
+  DO(expect_errors_at(src, arrow_error, 1, 2, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInConstraint)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A: Id[box->String ref]](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ArrowInNestedAliasTypeArgInConstraint)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type M[X] is (None | Id[X])\n"
+    "primitive P\n"
+    "  fun f[A: M[Id[box->String ref]]](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 12));
+}
+
+TEST_F(FlattenTest, ThisArrowInAliasTypeArgWithCapInConstraint)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class C\n"
+    "  fun f[A: Id[this->String ref] val](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasDefaultTypeArgInConstraint)
+{
+  const char* src =
+    "type D[X = box->String ref] is X\n"
+    "primitive P\n"
+    "  fun f[A: D](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasDefaultTypeArgUsedByDefaultInConstraint)
+{
+  const char* src =
+    "type D[X = box->String ref, Y = X] is (None | Y)\n"
+    "primitive P\n"
+    "  fun f[A: D](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInIftype)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A](a: A) =>\n"
+    "    iftype A <: W then None end";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 17));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInIftype)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A](a: A) =>\n"
+    "    iftype A <: Id[box->String ref] then None end";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 17));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInIftypeTuple)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A, B](a: A) =>\n"
+    "    iftype (A, B) <: (U8, Id[box->String ref]) then None end";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 27));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInIftypeGuard)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "class C[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: W => 1";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 27));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInIftypeGuard)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class C[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Id[box->String ref] => 1";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 27));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasDeclaredAfterConstraint)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[A: W](a: A) => None\n"
+    "type W is Id[box->String ref]\n"
+    "type Id[X] is X";
+
+  DO(expect_errors_at(src, arrow_error, 1, 2, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgUsedByDefaultInConstraint)
+{
+  // The alias uses the first type argument only through the defaults.
+  const char* src =
+    "type D[X, Y = X, Z = Y] is Z\n"
+    "primitive P\n"
+    "  fun f[A: D[box->String ref]](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgUsedByNestedDefaultInConstraint)
+{
+  const char* src =
+    "type E[P, Q = P] is Q\n"
+    "type D[X, Y = E[X]] is Y\n"
+    "primitive P1\n"
+    "  fun f[A: D[box->String ref]](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgUsedByUnionInDefaultInConstraint)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type D[X, Y = (None | Id[Id[X]])] is Y\n"
+    "primitive P\n"
+    "  fun f[A: D[box->String ref]](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 12));
+}
+
+TEST_F(FlattenTest, ArrowInUnionInAliasDefaultTypeArgInConstraint)
+{
+  const char* src =
+    "type D[X = (box->String ref | None)] is X\n"
+    "primitive P\n"
+    "  fun f[A: D](a: A) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasDefaultTypeArgDeclaredAfterConstraint)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: D](a: A) => None\n"
+    "type D[X = box->String ref] is X";
+
+  DO(expect_errors_at(src, arrow_error, 1, 2, 12));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInAndGuard)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class C[A, B]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U8 and B <: Id[box->String ref] => 1";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 39));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInOrGuard)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class C[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Id[box->String ref] or A <: U8 => 1";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 27));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInLambdaTypeConstraint)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f(x: {[A: W](A)} val) => None";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 17));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInLambdaConstraint)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f(): Any => {[A: W](a: A) => None}";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 24, "expr"));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInIftypeInLambda)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A](): Any => {(a: A): U8 => iftype A <: W then 1 else 0 end}";
+
+  DO(expect_errors_at(src, arrow_error, 1, 3, 49, "expr"));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasTypeParamConstraint)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "type G[X: W] is Array[X]";
+
+  DO(expect_errors_at(src, arrow_error, 1, 2, 11));
+}
+
+TEST_F(FlattenTest, ArrowInAliasDefaultTypeArgInUnionWithWrittenTypeArg)
+{
+  // The default `box->String val` reduces to the written `String val`.
+  const char* unions[] = {
+    "(D | D[String val])",
+    "(D[String val] | D)",
+    "(Id[D[String val]] | Id[D])"
+  };
+
+  for(const char* u : unions)
+  {
+    SCOPED_TRACE(u);
+    std::string src = std::string(
+      "type D[X = box->String val] is X\n"
+      "type Id[X] is X\n"
+      "type U is ") + u + "\n"
+      "primitive P\n"
+      "  fun f[A: U](a: A) => None";
+
+    TearDown();
+    SetUp();
+    DO(expect_errors_at(src.c_str(), arrow_error, 1, 5, 12));
+  }
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInIftypeOnAliasedSubject)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*](a: A): Bool =>\n"
+    "    iftype A! <: W then true else false end";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 18));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInIftypeOnEphemeralSubject)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A: Any #send*](a: A): Bool =>\n"
+    "    iftype A^ <: Id[box->String ref] then true else false end";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 18));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInIftypeTupleOnAliasedSubject)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*, B: Any #any](a: A, b: B): Bool =>\n"
+    "    iftype (A!, B) <: (W, U8) then true else false end";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 24));
+}
+
+TEST_F(FlattenTest, ReducibleArrowInAliasInNestedIftypeOnAliasedSubject)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*, B: Any #any](a: A, b: B): Bool =>\n"
+    "    iftype A! <: W then\n"
+    "      iftype A <: U8 then true else false end\n"
+    "    else\n"
+    "      false\n"
+    "    end";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 18));
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInIftypeGuardOnEphemeralSubject)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class C[A: Any #send*]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A^ <: Id[box->String ref] => 1";
+
+  DO(expect_errors_at(src, arrow_error, 1, 4, 28));
+}
+
+TEST_F(FlattenTest, TupleInAliasInIftypeOnAliasedSubject)
+{
+  const char* src =
+    "type T is (U8, U8)\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*](a: A): Bool =>\n"
+    "    iftype A! <: T then true else false end";
+
+  DO(expect_errors_at(src,
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints", 1, 4, 18));
+}
+
+TEST_F(FlattenTest, ArrowInNominalTypeArgThroughAliasInIftypeOnAliasedSubjectAllowed)
+{
+  const char* src =
+    "type Ar[X] is Array[X]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*, B: Any #read](a: A, b: B): Any =>\n"
+    "    iftype A! <: Ar[B->String ref] box then\n"
+    "      {(x: B): None => None}\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ArrowInNominalTypeArgThroughAliasInConstraintReduces)
+{
+  const char* src =
+    "type Ar[X] is Array[X]\n"
+    "primitive P\n"
+    "  fun f[A: Ar[box->String ref] ref](a: A) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* f = ast_get(lookup_type("P"), stringtab(opt.strtab, "f"));
+  ASSERT_NE((void*)NULL, f);
+  ast_t* constraint = ast_childidx(ast_child(ast_childidx(f, 2)), 1);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(constraint));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(ast_childidx(constraint, 1))));
+}
+
+TEST_F(FlattenTest, ArrowInUnusedAliasTypeArgInConstraintAllowed)
+{
+  // The alias doesn't use the argument, so the expanded constraint has no
+  // viewpoint.
+  const char* src =
+    "type Un[X] is String\n"
+    "primitive P\n"
+    "  fun f[A: Un[box->String ref]](a: A) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, WrittenTypeArgInPlaceOfArrowDefaultAllowed)
+{
+  const char* src =
+    "type D[X = box->String ref] is X\n"
+    "type E[X, Y = X] is Y\n"
+    "primitive P\n"
+    "  fun f[A: D[String box]](a: A) => None\n"
+    "  fun g[A: E[box->String ref, U8]](a: A) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ReducibleArrowInConstraintTypeArgAllowed)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "type Id[X] is X\n"
+    "type Arr is Array[W]\n"
+    "primitive P\n"
+    "  fun f[A: Array[box->String ref] ref](a: A) => None\n"
+    "  fun g[A: Array[Id[W]] ref](a: A) => None\n"
+    "  fun h[A: Id[Array[box->String ref]] ref](a: A) => None\n"
+    "  fun i[A: Arr ref](a: A) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ArrowInAliasDefaultTypeArgOutsideConstraintAllowed)
+{
+  const char* src =
+    "type D[X = box->String ref] is X\n"
+    "type E[Y, X = Y->String ref] is (X, Y)\n"
+    "class C\n"
+    "  let x: D\n"
+    "  let z: Array[D] = Array[D]\n"
+    "  new create(y: D) => x = y\n"
+    "  fun f(a: D): String box => a\n"
+    "  fun g(a: this->D): box->D => a\n"
+    "  fun h(a: E[String box]): String box => a._1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ArrowAliasInstantiatesConstraintAllowed)
+{
+  // A constraint can name a type parameter whose type argument is a viewpoint.
+  const char* src =
+    "type W is box->String ref\n"
+    "type Id[X] is X\n"
+    "class T[X, A: Id[X]]\n"
+    "primitive P\n"
+    "  fun f[X, A: X](a: A) => None\n"
+    "class C\n"
+    "  fun g(x: T[W, String box], s: String box) =>\n"
+    "    P.f[W, String box](s)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ArrowAliasInInheritedConstraintAllowed)
+{
+  const char* src =
+    "type W is box->String ref\n"
+    "type Id[X] is X\n"
+    "trait T[X: Any #read, B]\n"
+    "  fun f[A: X](a: A) => None\n"
+    "  fun g[A: Id[X]](): Any => {(a: A) => None}\n"
+    "  fun h[A](a: A): U8 => iftype A <: Id[X] then 1 else 0 end\n"
+    "  fun i(): U8 => 0\n"
+    "  fun i(): U8 iftype B <: X => 1\n"
+    "class C[Z] is T[W, Z]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ArrowInNominalTypeArgThroughAliasInIftypeAllowed)
+{
+  const char* src =
+    "class Boxed\n"
+    "type Ar[X] is Array[X]\n"
+    "type Dd[Y, X = Y->String ref] is Array[X]\n"
+    "class C\n"
+    "  fun f[A: Boxed #read, B: Any #read](a: A, b: B): Any =>\n"
+    "    iftype (A, B) <: (Boxed val, Ar[A->String ref] box) then\n"
+    "      {()(a, b) => None}\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun g[A: Boxed #read, B: Any #read](a: A, b: B): Any =>\n"
+    "    iftype (A, B) <: (Boxed val, Dd[A] box) then\n"
+    "      {()(a, b) => None}\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ArrowInAliasTypeArgInNominalInDefaultAllowed)
+{
+  const char* src =
+    "class Boxed\n"
+    "type Ar[X] is Array[X]\n"
+    "type D[X, Y = Ar[X]] is Y\n"
+    "class C\n"
+    "  fun f[A: Boxed #read, B: Any #read](a: A, b: B): Any =>\n"
+    "    iftype (A, B) <: (Boxed val, D[A->String ref] box) then\n"
+    "      {()(a, b) => None}\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, SubstitutedUnionOriginInAliasDefaultTypeArgAllowed)
+{
+  // The type argument for `Y` makes the viewpoint's left side a union.
+  const char* src =
+    "class Boxed\n"
+    "type D[Y: Any #read, X = Y->String ref] is X\n"
+    "class C\n"
+    "  fun f(a: D[(Boxed ref | Boxed val)]): (String ref | String val) => a";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, InvalidOriginInAliasDefaultTypeArgIsReportedOnce)
+{
+  const char* src =
+    "type D[X = String->Array[U8]] is X\n"
+    "class C\n"
+    "  fun f(a: D) => None\n"
+    "  fun g(a: D) => None";
+
+  DO(expect_errors_at(src,
+    "only 'this', refcaps, and type parameters can be viewpoints", 1, 1, 12));
+}
+
 TEST_F(FlattenTest, ArrowInConstraintTypeArgAllowed)
 {
   // A nominal type's type arguments are types of their own, so an arrow

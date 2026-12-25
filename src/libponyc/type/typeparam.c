@@ -2620,25 +2620,20 @@ static ast_t* guard_narrowing_of(ast_t* guard, ast_t* root, ast_t* stop)
   }
 }
 
-void typeparam_drop_modified_narrowing(ast_t* def)
+ast_t* typeparam_modified_narrowing(ast_t* def)
 {
   ast_t* constraint = ast_childidx(def, 1);
 
   // A narrowing inside another one starts with a copy of that one's constraint.
   while(ast_id(constraint) == TK_ISECTTYPE)
   {
-    ast_t* current = ast_child(constraint);
-
     if(ast_checkflag(constraint, AST_FLAG_MODIFIED_SUBJECT))
-    {
-      if(!root_has_star(def))
-        return;
+      return root_has_star(def) ? constraint : NULL;
 
-      ast_replace(&constraint, ast_dup(current));
-    } else {
-      constraint = current;
-    }
+    constraint = ast_child(constraint);
   }
+
+  return NULL;
 }
 
 ast_t* typeparam_parent(ast_t* def)
@@ -2850,7 +2845,7 @@ static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref, pass_opt_t* opt)
   }
 
   // An unfolded alias can hold a nominal with a recorded view, such as
-  // `box->A`. `ref`'s capability replaces that view.
+  // `Id[A ref] box`. `ref`'s capability replaces that view.
   ast_t* plain = ast_dup(type);
 
   if(ast_id(plain) == TK_NOMINAL)

@@ -4839,7 +4839,7 @@ TEST_F(CapSeriesTest, AliasedLowerBoundPositiveControlsValid)
     "  fun ok_this(a: A trn): this->T => consume a\n"
     "primitive P\n"
     "  fun ok_aliased_con[T: Aliased[A iso]](a: A tag): T => a\n"
-    "  fun ok_aliased_viewed_con[T: Aliased[iso->A ref]](a: A tag): T => a\n"
+    "  fun ok_aliased_viewed(a: A tag): Aliased[iso->A ref] => a\n"
     "  fun ok_narrow_val[T: A #send](a: A val): (T! | None) =>\n"
     "    iftype T <: A val then a else None end\n"
     "  fun ok_conv_val[T: A iso](a: A val): Id[T] val ! => a\n"
@@ -4942,7 +4942,8 @@ TEST_F(CapSeriesTest, AliasedUnionAndSingleConstraintsValid)
     "  =>\n"
     "    consume z\n"
     "  fun ok_single[X: A iso, Y: X!, Z: Y](z: Z): A tag => z\n"
-    "  fun ok_viewed[T: Aliased[iso->A ref]](x: T): A tag => x\n";
+    "  fun ok_alias[T: Aliased[A iso]](x: T): A tag => x\n"
+    "  fun ok_viewed(x: Aliased[iso->A ref]): A tag => x\n";
 
   TEST_COMPILE(src);
 }
@@ -4954,7 +4955,7 @@ TEST_F(CapSeriesTest, AliasedViewedUnionMemberNotDropped)
     "class B\n"
     "type Aliased[X: Any #any] is X!\n"
     "primitive P\n"
-    "  fun bad[T: (Aliased[iso->A ref] | B ref)](x: T): B ref => x\n";
+    "  fun bad(x: (Aliased[iso->A ref] | B ref)): B ref => x\n";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
@@ -5001,7 +5002,7 @@ TEST_F(CapSeriesTest, CompoundAliasMemberInUnionConstraintPreservesAliasing)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-TEST_F(CapSeriesTest, AliasedViewedAndAliasMembersInUnionConstraintValid)
+TEST_F(CapSeriesTest, AliasedAndViewedUnionMembersValid)
 {
   const char* src =
     "class A\n"
@@ -5017,7 +5018,11 @@ TEST_F(CapSeriesTest, AliasedViewedAndAliasMembersInUnionConstraintValid)
     "  fun ok_filtered(x: X): (C ref | None) =>\n"
     "    iftype X <: C ref then x else None end\n"
     "primitive P\n"
-    "  fun ok_viewed_union[T: (Aliased[iso->A ref] | B ref)](x: T):\n"
+    "  fun ok_aliased_union[T: (Aliased[A iso] | B ref)](x: T):\n"
+    "    (A tag | B ref)\n"
+    "  =>\n"
+    "    x\n"
+    "  fun ok_viewed_union(x: (Aliased[iso->A ref] | B ref)):\n"
     "    (A tag | B ref)\n"
     "  =>\n"
     "    x\n"
