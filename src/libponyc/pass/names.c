@@ -1,8 +1,10 @@
 #include "names.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
+#include "../type/subtype.h"
 #include "../type/cap.h"
 #include "../type/reify.h"
+#include "../type/subtype.h"
 #include "../type/typeparam.h"
 #include "../pkg/package.h"
 #include "ponyassert.h"
@@ -401,8 +403,13 @@ bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr)
 
   bool r = true;
 
-  if(def == NULL)
+  if((def == NULL) && is_bare_cap_set(ast))
   {
+    ast_error(opt->check.errors, type_id,
+      "can't use a capability set without a type: the builtin package is for "
+      "another version of the compiler");
+    r = false;
+  } else if(def == NULL) {
     ast_error(opt->check.errors, type_id,
       "can't find definition of '%s'", name);
 
@@ -412,7 +419,7 @@ bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr)
     r = false;
   } else {
     // Check for a private type.
-    if(!local_module && is_name_private(name))
+    if(!local_module && is_name_private(name) && !is_bare_cap_set(ast))
     {
       ast_error(opt->check.errors, type_id,
         "can't access a private type from another module");

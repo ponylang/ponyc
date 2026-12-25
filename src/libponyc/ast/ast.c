@@ -7,6 +7,7 @@
 #include "printbuf.h"
 #include "../expr/literal.h"
 #include "../type/cap.h"
+#include "../type/subtype.h"
 #include "../type/typeparam.h"
 #include "../pass/pass.h"
 #include "../pkg/program.h"
@@ -2438,6 +2439,14 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       ast_t* origpkg = ast_childidx(type, 5);
       token_id cap = type_cap(type);
       token_id eph = type_eph(type);
+
+      if(is_bare_cap_set(type))
+      {
+        // A narrowed one can have a single capability, which isn't a type.
+        printbuf(buffer, "%s%s%s", is_cap_set(cap) ? "" : "any ",
+          cap_print(cap), (eph != TK_NONE) ? cap_print(eph) : "");
+        break;
+      }
 
       if(origpkg != NULL && ast_id(origpkg) != TK_NONE)
         printbuf(buffer, "%s.", ast_name(origpkg));

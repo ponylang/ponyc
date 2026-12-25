@@ -5039,18 +5039,19 @@ static bool provides_trait(query_t* q, ast_t* def, ast_t* trait)
 
 // Whether a nominal type `a` can't be a subtype of a nominal type `b` with
 // another definition, by rules that compare no types. A struct or a
-// `\nosupertype` type is a subtype of no other definition. A type is a
-// subtype of a concrete definition only through a bare type's rule (see
-// bare_under_pointer). An interface is a subtype of no trait, even one that
-// its provides list names, and another type is a subtype of a trait only
-// through its provides list. A type is a subtype of an interface only when
-// both are bare or neither is, and when it has a method of a matching shape
-// for each of the interface's methods.
+// `\nosupertype` type is a subtype of no other definition, except a capability
+// set without a type. A type is a subtype of a concrete definition only through
+// a bare type's rule (see bare_under_pointer). An interface is a subtype of no
+// trait, even one that its provides list names, and another type is a subtype
+// of a trait only through its provides list. A type is a subtype of an
+// interface only when both are bare or neither is, and when it has a method of
+// a matching shape for each of the interface's methods.
 //
-// A NO here holds only while subtype.c's is_nominal_sub_interface,
-// is_struct_sub_trait, is_nominal_sub_structural_members,
-// is_interface_sub_trait and nominal_provides_trait have the same rules, and
-// while pass/syntax.c rejects a provides list on a `\nosupertype` type.
+// A NO here holds only while subtype.c's is_part_sub_part,
+// is_nominal_sub_interface, is_struct_sub_trait,
+// is_nominal_sub_structural_members, is_interface_sub_trait and
+// nominal_provides_trait have the same rules, and while pass/syntax.c rejects a
+// provides list on a `\nosupertype` type.
 static bool nominal_sub_no(query_t* q, ast_t* a, ast_t* b)
 {
   ast_t* da = nominal_def(a);
@@ -5058,6 +5059,9 @@ static bool nominal_sub_no(query_t* q, ast_t* a, ast_t* b)
   pony_assert((da != NULL) && (db != NULL) && (da != db));
   token_id ka = ast_id(da);
   token_id kb = ast_id(db);
+
+  if(is_bare_cap_set(b))
+    return false;
 
   if((ka == TK_STRUCT) || ast_has_annotation(da, "nosupertype", q->opt->strtab))
     return true;

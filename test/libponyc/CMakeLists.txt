@@ -13,6 +13,7 @@ add_executable(libponyc.tests
     buildflagset.cc
     cap.cc
     cap_series.cc
+    bare_cap_set.cc
     cap_star.cc
     capset.cc
     cap_safety.cc

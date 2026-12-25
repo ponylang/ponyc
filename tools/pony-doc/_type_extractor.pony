@@ -1,5 +1,6 @@
 use "collections"
 use ast = "pony_compiler"
+use @is_bare_cap_set[Bool](type_ast: Pointer[None] tag)
 
 primitive _TypeExtractor
   """
@@ -15,6 +16,8 @@ primitive _TypeExtractor
     : DocType
   =>
     match type_ast.id()
+    | ast.TokenIds.tk_nominal() if @is_bare_cap_set(type_ast.raw) =>
+      _capability_set(type_ast)
     | ast.TokenIds.tk_nominal() => _nominal(type_ast, module_map)
     | ast.TokenIds.tk_typealiasref() =>
       _type_alias_ref(type_ast, module_map)
@@ -46,6 +49,19 @@ primitive _TypeExtractor
       // Unhandled token — should never happen in practice.
       // In practice, TK_LAMBDATYPE, TK_BARELAMBDATYPE, TK_FUNTYPE,
       // and TK_DONTCARETYPE never appear at this AST level.
+      _Unreachable()
+      DocCapability("unknown")
+    end
+
+  fun _capability_set(type_ast: ast.AST box): DocCapability =>
+    """
+    Extracts a capability set without a type, such as the `#send` in
+    `[A: #send]`. The compiler stores the set as the capability of a type in
+    `builtin` that a program can't name.
+    """
+    try
+      DocCapability(type_ast(3)?.get_print())
+    else
       _Unreachable()
       DocCapability("unknown")
     end

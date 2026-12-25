@@ -1528,14 +1528,44 @@ static ast_result_t syntax_cap(pass_opt_t* opt, ast_t* ast)
 }
 
 
+// Whether `cap` is a capability set without a type, and not the capability of a
+// type.
+static bool is_type_alone(ast_t* cap)
+{
+  switch(ast_id(ast_parent(cap)))
+  {
+    case TK_TYPEPARAM:
+    case TK_IFTYPE:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      return true;
+
+    default: {}
+  }
+
+  return false;
+}
+
+
 static ast_result_t syntax_cap_set(pass_opt_t* opt, ast_t* ast)
 {
-  // Cap sets can only appear in type parameter constraints.
+  // Cap sets can only appear in type parameter constraints and iftype
+  // conditions.
   if((opt->check.frame->constraint == NULL) &&
     (opt->check.frame->iftype_constraint == NULL))
   {
     ast_error(opt->check.errors, ast,
       "a capability set can only appear in a type constraint");
+    return AST_ERROR;
+  }
+
+  if((opt->check.frame->iftype_constraint != NULL) && is_type_alone(ast))
+  {
+    ast_error(opt->check.errors, ast, "a capability set without a type isn't "
+      "supported in an iftype condition yet");
+    ast_error_continue(opt->check.errors, ast,
+      "write a type before it, such as Any %s", ast_get_print(ast));
     return AST_ERROR;
   }
 

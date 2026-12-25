@@ -524,7 +524,7 @@ RULE(param_ref,
 
 
 GROUP(type,
-  type_infix, type_tuple, type_arrow, type_this, cap, nominal,
+  type_infix, type_tuple, type_arrow, type_this, cap, gencap, nominal,
   type_param_ref, type_alias_ref, dontcare_type, fun_type, error_type,
   infer_type, lambda_type, barelambda_type, literal_type, opliteral_type,
   control_type);

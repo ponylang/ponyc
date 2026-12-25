@@ -1,6 +1,7 @@
 // use "debug"
 use "assert"
 use "itertools"
+use @is_bare_cap_set[Bool](type_node: Pointer[_AST] box)
 
 
 primitive DefinitionResolver
@@ -192,6 +193,10 @@ primitive DefinitionResolver
         .filter_map[AST](
           {(mod: AST) => mod.child() })
         .collect(Array[AST](num_modules))
+    | TokenIds.tk_nominal() if @is_bare_cap_set(ast.raw) =>
+      // a capability set without a type, such as the `#send` in `[A: #send]`.
+      // Its definition is one that the compiler uses for itself.
+      []
     | TokenIds.tk_nominal()
     | TokenIds.tk_typealiasref() =>
       // the definition of the type is set as ast-data

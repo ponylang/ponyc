@@ -22,6 +22,7 @@ primitive \nodoc\ _DefinitionIntegrationTests is TestList
     test(_DefinitionLastEntityBarePrimTest.create(server))
     test(_DefinitionNarrowedTypeParamTest.create(server))
     test(_DefinitionInheritedTypeParamTest.create(server))
+    test(_DefinitionCapabilitySetTest.create(server))
 
 class \nodoc\ iso _DefinitionClassIntegrationTest is UnitTest
   let _server: _LspTestServer
@@ -303,6 +304,36 @@ class \nodoc\ iso _DefinitionLastEntityBarePrimTest is UnitTest
       _server,
       "definition/_bare_prim.pony",
       [ _DefinitionChecker(1, 13, [("_bare_prim.pony", (4, 0), (4, 26))])])
+
+class \nodoc\ iso _DefinitionCapabilitySetTest is UnitTest
+  """
+  A capability set without a type has no definition to go to. The compiler
+  stores it as a type of its own, in `builtin`.
+
+  The positions are in the first line of _capability_sets.pony.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "definition/integration/capability_set"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "definition/_capability_sets.pony",
+      [ // `#send` as the whole constraint, and the `,` after it
+        _DefinitionChecker(0, 18, [])
+        _DefinitionChecker(0, 23, [])
+        // `#share` in an intersection
+        _DefinitionChecker(0, 48, [])
+        // The types beside a set still have one.
+        _DefinitionChecker(
+          0, 29, [("_capability_sets.pony", (3, 0), (3, 17))])
+        _DefinitionChecker(
+          0, 60, [("_capability_sets.pony", (3, 0), (3, 17))])])
 
 type DefinitionExpectation is (String val, (I64, I64), (I64, I64))
 

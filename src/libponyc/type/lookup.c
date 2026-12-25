@@ -1015,9 +1015,10 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
   ast_t* def = (ast_t*)ast_data(type);
   AST_GET_CHILDREN(def, type_id, typeparams);
   const char* type_name = ast_name(type_id);
+  bool cap_set = is_bare_cap_set(type);
 
   if(is_name_private(type_name) && (from != NULL) && (opt != NULL)
-    && !allow_private)
+    && !allow_private && !cap_set)
   {
     typecheck_t* t = &opt->check;
 
@@ -1156,8 +1157,8 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
           member = ast_sibling(member);
         }
       } else {
-        ast_error(opt->check.errors, from,
-          "couldn't find '%s' in '%s'", name, type_name);
+        ast_error(opt->check.errors, from, "couldn't find '%s' in '%s'", name,
+          cap_set ? ast_print_type(type, opt->strtab) : type_name);
       }
     }
 

@@ -40,7 +40,8 @@ bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt);
 ast_t* typeparam_root(ast_t* def);
 
 // Whether `constraint` is a reference to the type parameter `tp` itself. A type
-// parameter that was written without a constraint has that as its constraint.
+// parameter that was written without a constraint, or with only #any, has that
+// as its constraint.
 bool is_own_constraint(ast_t* constraint, ast_t* tp);
 
 // The constraint that a type parameter was declared with, which says whether

@@ -13,21 +13,29 @@ class \nodoc\ _TestCapabilitySets is UnitTest
     let params = Array[String]
     for (i, set) in sets.pairs() do
       params.push("P" + i.string() + ": Any " + set)
+      params.push("Q" + i.string() + ": " + set)
+      params.push("R" + i.string() + ": (Stringable #any & " + set + ")")
     end
     let source: String = "class Sets[" + ", ".join(params.values()) + "]\n"
     try
       let program = _DefaultValueTestHelper._compile(h, source)?
       let docs = doc.Extractor(program, false)
       let entity = _FindDocs.entity(docs, "Sets")?
-      h.assert_eq[USize](sets.size(), entity.type_params.size())
+      h.assert_eq[USize](sets.size() * 3, entity.type_params.size())
       for (i, set) in sets.pairs() do
-        h.assert_eq[String](
-          "Any " + set,
-          doc.TypeRenderer.render(
-            entity.type_params(i)?.constraint as doc.DocType,
-            None,
-            false,
-            false))
+        // `[A: #any]` is `[A]`, whose constraint is the type parameter.
+        let alone = if set == "#any" then "Q" + i.string() else set end
+        for (offset, expected) in
+          ["Any " + set; alone; "(Stringable #any & " + set + ")"].pairs()
+        do
+          h.assert_eq[String](
+            expected,
+            doc.TypeRenderer.render(
+              entity.type_params((i * 3) + offset)?.constraint as doc.DocType,
+              None,
+              false,
+              false))
+        end
       end
     else
       h.fail("extraction failed")
@@ -120,3 +128,9 @@ class \nodoc\ _TestCapabilitySetInMarkdown is UnitTest
       h.assert_eq[String](
         expected, doc.TypeRenderer.render(any, format, false, false))
     end
+    let alone = doc.DocCapability("#any*")
+    h.assert_eq[String](
+      "#any\\*",
+      doc.TypeRenderer.render(alone, doc.MkDocsLinkFormat, false, false))
+    h.assert_eq[String](
+      "#any*", doc.TypeRenderer.render(alone, None, false, false))

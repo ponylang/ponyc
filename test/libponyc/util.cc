@@ -146,6 +146,7 @@ static const char* const _builtin =
   "  fun eq(that: A): Bool => this is that\n"
   "  fun ne(that: A): Bool => not eq(that)\n"
   "interface tag Any\n"
+  "interface tag _CapabilitySet\n"
   "primitive Bool\n"
   "  new create(a: Bool) => a\n"
   "  fun eq(a: Bool): Bool => this == a\n"

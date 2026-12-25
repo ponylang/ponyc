@@ -133,6 +133,18 @@ class \nodoc\ iso _InspectDefinitionTest is UnitTest
       h.fail("inspect at 70:5 failed: " + err)
     end
 
+    // The compiler stores a capability set without a type as a type of its own.
+    // That one isn't shown.
+    match \exhaustive\ InspectQuery(session, fixture_file, 615, 28)
+    | let r: InspectResult val =>
+      h.assert_eq[String]("#send", r.type_string)
+      match r.definition_kind
+      | let k: String val => h.fail("#send has a definition: " + k)
+      end
+    | let err: String val =>
+      h.fail("inspect at 615:28 failed: " + err)
+    end
+
     session.dispose()
 
 class \nodoc\ iso _InspectEnclosingTest is UnitTest

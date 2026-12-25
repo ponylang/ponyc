@@ -2522,10 +2522,11 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
         ast_error_frame(&frame, typearg,
           "argument: %s", ast_print_type(typearg, opt->strtab));
 
-        // The constraint of a type parameter without one is the type parameter.
+        // The constraint of a type parameter with no constraint, or with only
+        // #any, is the type parameter.
         if(is_own_constraint(constraint, typeparam))
           ast_error_frame(&frame, typeparam,
-            "there is no constraint, which is the same as #any");
+            "constraint: #any, which is the same as no constraint");
         else
           ast_error_frame(&frame, typeparam,
             "constraint: %s", ast_print_type(r_constraint, opt->strtab));

@@ -611,3 +611,6 @@ class RecoveredUses
     ref_and_val: (NeedsRef ref | NeedsVal val))
   =>
     ref_and_box; box_is_box; ref_and_val
+
+class CapabilitySetOnly[A: #send]
+  new create() => None
