@@ -6,8 +6,6 @@ parameter
 provided
 union
 right
-class page
-matched note
 1
 2
 7

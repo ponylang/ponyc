@@ -113,11 +113,6 @@ ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
  */
 ast_t* strip_ephemeral(ast_t* type);
 
-/**
- * Whether strip_ephemeral() would remove a `^` from `type`.
- */
-bool has_strippable_ephemeral(ast_t* type);
-
 bool sendable(ast_t* type, pass_opt_t* opt);
 
 PONY_EXTERN_C_END

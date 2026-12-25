@@ -1,0 +1,7 @@
+main.pony:15:7: the compiler can't decide whether this pattern can match a value that reaches it: a check of its types stopped before it decided
+    main.pony:15:7: match type: (T[X iso, X iso, X iso, X iso, X iso, X iso, X iso, X iso, X iso] ref | K ref)
+    main.pony:15:7: pattern type: K ref
+    main.pony:15:7: the check that stopped compared this type: T[X iso, X iso, X iso, X iso, X iso, X iso, X iso, X iso, X iso] ref
+    main.pony:15:7: with this type: K ref^
+    main.pony:15:7: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types, declare that one type provides the other with `is`, or, if they should never match, remove this pattern
+    main.pony:11:3: in P.apply

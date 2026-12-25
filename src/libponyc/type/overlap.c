@@ -1,4 +1,6 @@
 #include "overlap.h"
+#include "assemble.h"
+#include "typeforms.h"
 #include "reify.h"
 #include "subtype.h"
 #include "typealias.h"
@@ -51,9 +53,11 @@ typedef enum
   REL_OVERLAP
 } rel_t;
 
-// The most operations one query counts before it stops with
-// OVERLAP_INDETERMINATE. The engine counts its own work, in five counts that
-// the budget limits together:
+// The most operations that one query counts before the call stops with
+// OVERLAP_INDETERMINATE. A call that needs a query for each form of two types
+// (see overlap_any_form) allows this many for each of them, so a pair that one
+// query decides doesn't stop because it has many forms. The engine counts its
+// own work, in five counts that the budget limits together:
 //
 // - Steps: relation steps; methods examined by shape, and lookups of a method
 //   in a type; the entries of the provides lists the engine walks, and the
@@ -91,14 +95,16 @@ typedef enum
 //
 // The engine gives subtype.c only a pair that holds no type parameter and that
 // the rules that compare no types don't decide (see closed_sub), and counts the
-// pair's size and CLOSED_PAIR_COST, not subtype.c's work. So one query gives
-// subtype.c at most about OVERLAP_BUDGET / CLOSED_PAIR_COST pairs, and a union
-// of more classes than that against an interface whose methods they have with
-// other types in their signatures stops at the budget. The budget doesn't bound
-// the time subtype.c takes. Each pair takes as long as subtype.c takes on it,
-// so a query whose pairs are slow in subtype.c, such as the pairs of
-// ponylang/ponyc#8091, can take up to about OVERLAP_BUDGET / CLOSED_PAIR_COST
-// times as long as one such pair.
+// pair's size and CLOSED_PAIR_COST, not subtype.c's work. subtype.c can check
+// one pair in up to 2^TYPE_FORMS_MAX forms, or in that many for each type
+// argument when both types have one definition that isn't an interface. They
+// count as one pair. So one query gives subtype.c at most about OVERLAP_BUDGET
+// / CLOSED_PAIR_COST pairs, and a union of more classes than that against an
+// interface whose methods they have with other types in their signatures stops
+// at the budget. The budget doesn't bound the time subtype.c takes. Each pair
+// takes as long as subtype.c takes on it, so a query whose pairs are slow in
+// subtype.c, such as the pairs of ponylang/ponyc#8091, can take up to about
+// OVERLAP_BUDGET / CLOSED_PAIR_COST times as long as one such pair.
 //
 // The budget also limits how far other shapes reach. A class can hold a few
 // tens of distinct bindings before the query stops, as the engine relates each
@@ -129,6 +135,12 @@ typedef enum
 // query that gives subtype.c a few pairs stays far below the budget.
 #define CLOSED_PAIR_COST 1000
 
+// The most operations that one query without capabilities counts (see
+// blind_query). The engine doesn't add them to the counts of the call that
+// needs it. A call runs at most one for each pair that it gives subtype.c, for
+// which CLOSED_PAIR_COST stands, and one more for its two types.
+#define BLIND_BUDGET (OVERLAP_BUDGET / 10)
+
 // The most calls of relate, open_walk, occurs_walk and flatten_isect that one
 // query has in progress at once. Each of them goes down one level of a type,
 // of an alias or of a binding, and calls itself or the others for the next
@@ -151,9 +163,10 @@ typedef enum
 // thread, which is 128 KB on musl.
 #define OVERLAP_MAX_DEPTH 128
 
-// One query's counts and limits. A query resets the counts and active_limit
-// when it starts, so a query can't run inside another on the same thread.
-// work_limit stays until a test changes it.
+// The counts and limits of one call of could_overlap or overlap_any_form_sub.
+// All queries of the call add to the counts, except those of blind_query. A
+// call resets them when it starts, so a call can't run inside another on the
+// same thread. work_limit stays until a test changes it.
 static __pony_thread_local bool query_running = false;
 static __pony_thread_local size_t step_count = 0;
 static __pony_thread_local size_t validation_count = 0;
@@ -164,14 +177,51 @@ static __pony_thread_local size_t work_limit = 0;
 static __pony_thread_local size_t active_limit = OVERLAP_BUDGET;
 static __pony_thread_local bool limit_hit = false;
 
+typedef struct work_counts_t
+{
+  size_t steps;
+  size_t validations;
+  size_t occurs_visits;
+  size_t scans;
+  size_t nodes;
+} work_counts_t;
+
+static work_counts_t counts_get(void)
+{
+  work_counts_t c = {step_count, validation_count, occurs_visit_count,
+    scan_count, node_count};
+  return c;
+}
+
+static void counts_set(work_counts_t c)
+{
+  step_count = c.steps;
+  validation_count = c.validations;
+  occurs_visit_count = c.occurs_visits;
+  scan_count = c.scans;
+  node_count = c.nodes;
+}
+
+static void counts_clear(void)
+{
+  work_counts_t c;
+  memset(&c, 0, sizeof(work_counts_t));
+  counts_set(c);
+}
+
+static size_t counts_total(void)
+{
+  return step_count + validation_count + occurs_visit_count + scan_count +
+    node_count;
+}
+
 // Counts n operations. Returns false once the counters together pass the
 // limit.
 static bool tick_n(size_t* counter, size_t n)
 {
   *counter += n;
 
-  if((step_count + validation_count + occurs_visit_count + scan_count +
-    node_count) > active_limit)
+  if(counts_total() > active_limit)
     limit_hit = true;
 
   return !limit_hit;
@@ -862,7 +912,8 @@ struct query_t
   // The relation step in progress was reached through a type parameter's
   // binding or constraint (see all_pairs_bound), or through the methods of an
   // intersection whose members were found by following a binding (see
-  // isect_sub_interface).
+  // isect_sub_interface), or the query gives nothing to subtype.c (see
+  // blind_query).
   bool derived;
 
   // The roots of the method type parameters of the method comparisons in
@@ -871,19 +922,18 @@ struct query_t
   size_t opaque_len;
   size_t opaque_cap;
 
-  // Trees that stay until the query ends: the stripped inputs, the
-  // constraints of the union-find nodes, and the trees of frames that
-  // finished with bindings that point into them.
+  // Trees that stay until the query ends: the inputs, the constraints of the
+  // union-find nodes, and the trees of frames that finished with bindings that
+  // point into them.
   tree_list_t trees;
 
   // Every alias unfold of the query, kept until it ends. unfold_index maps
-  // each distinct alias reference to its position in this list and to
-  // whether its body held `^` (see unfold).
+  // each distinct alias reference to its position in this list (see unfold).
   tree_list_t unfolds;
   alias_memo_t* unfold_index;
 
-  // The unfolds whose expansion open_walk found to hold a type parameter, an
-  // arrow or `^`, which no later step of the query changes.
+  // The unfolds whose expansion open_walk found to hold a type parameter or
+  // an arrow, which no later step of the query changes.
   unfold_set_t open_unfolds;
 
   // The results of structural's check for missing methods, of subtype.c for
@@ -892,6 +942,10 @@ struct query_t
   overlap_avail_t* avail;
   overlap_closed_t* closed_results;
   overlap_provided_t* provided;
+
+  // Whether closed_results outlives the query, so that each entry must own its
+  // keys.
+  bool closed_shared;
 
   // The calls of relate, open_walk, occurs_walk and flatten_isect in
   // progress (see OVERLAP_MAX_DEPTH).
@@ -1155,6 +1209,15 @@ static void ctx_free(ctx_t* ctx)
   POOL_FREE(ctx_t, ctx);
 }
 
+static void closed_results_free(overlap_closed_t* results)
+{
+  if(results == NULL)
+    return;
+
+  overlap_closed_destroy(results);
+  POOL_FREE(overlap_closed_t, results);
+}
+
 static void query_free(query_t* q)
 {
   pony_assert(q->opaque_len == 0);
@@ -1173,11 +1236,8 @@ static void query_free(query_t* q)
     POOL_FREE(overlap_avail_t, q->avail);
   }
 
-  if(q->closed_results != NULL)
-  {
-    overlap_closed_destroy(q->closed_results);
-    POOL_FREE(overlap_closed_t, q->closed_results);
-  }
+  if(!q->closed_shared)
+    closed_results_free(q->closed_results);
 
   if(q->provided != NULL)
   {
@@ -1282,7 +1342,7 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 // Keys.
 //
 // The engine orders definitions by key wherever it needs an order: to put
-// the two types of a query in order (see could_overlap), to sort the members
+// the two types of a query in order (see run_query), to sort the members
 // of unions and intersections, the entries of a provides list and the
 // bindings of a class, and to pick the root when it links two classes of
 // equal rank. A key depends on what a definition is and where it is
@@ -1665,11 +1725,7 @@ static overlap_keys_t* query_keys(query_t* q)
 // and restores after it.
 typedef struct check_state_t
 {
-  size_t steps;
-  size_t validations;
-  size_t occurs_visits;
-  size_t scans;
-  size_t nodes;
+  work_counts_t counts;
   bool hit;
 } check_state_t;
 
@@ -1680,11 +1736,7 @@ typedef struct check_state_t
 // same points as a release build.
 static overlap_keys_t* check_begin(query_t* q, check_state_t* state)
 {
-  state->steps = step_count;
-  state->validations = validation_count;
-  state->occurs_visits = occurs_visit_count;
-  state->scans = scan_count;
-  state->nodes = node_count;
+  state->counts = counts_get();
   state->hit = limit_hit;
 
   if(q->check_keys == NULL)
@@ -1695,11 +1747,7 @@ static overlap_keys_t* check_begin(query_t* q, check_state_t* state)
 
 static void check_end(check_state_t* state)
 {
-  step_count = state->steps;
-  validation_count = state->validations;
-  occurs_visit_count = state->occurs_visits;
-  scan_count = state->scans;
-  node_count = state->nodes;
+  counts_set(state->counts);
   limit_hit = state->hit;
 }
 #endif
@@ -2183,144 +2231,23 @@ static ast_t* canon_copy(query_t* q, ast_t* t, size_t* cost)
   return r;
 }
 
-// `^` inside type arguments doesn't change which runtime types match, so every
-// type the relations see has it removed. `!` stays: on `iso` and `trn` it
-// changes the capability, as `String iso!` is `String tag`. An alias reference
-// is a leaf here apart from its type arguments and its own `^`: its unfolded
-// body is stripped when a relation unfolds it.
-static bool has_eph(ast_t* t);
-
-static bool children_have_eph(ast_t* t)
-{
-  for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
-  {
-    if(has_eph(c))
-      return true;
-  }
-
-  return false;
-}
-
-static bool has_eph(ast_t* t)
-{
-  switch(ast_id(t))
-  {
-    case TK_NOMINAL:
-      return (ast_id(ast_childidx(t, 4)) == TK_EPHEMERAL) ||
-        children_have_eph(ast_childidx(t, 2));
-
-    case TK_TYPEPARAMREF:
-      return ast_id(ast_childidx(t, 2)) == TK_EPHEMERAL;
-
-    case TK_TYPEALIASREF:
-      return (ast_id(ast_childidx(t, 3)) == TK_EPHEMERAL) ||
-        children_have_eph(ast_childidx(t, 1));
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_ARROW:
-      return children_have_eph(t);
-
-    default:
-      return false;
-  }
-}
-
-static void strip_in_place(ast_t* t);
-
-static void strip_children(ast_t* t)
-{
-  for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
-    strip_in_place(c);
-}
-
-static void strip_eph(ast_t* eph)
-{
-  if(ast_id(eph) == TK_EPHEMERAL)
-    ast_setid(eph, TK_NONE);
-}
-
-static void strip_in_place(ast_t* t)
-{
-  switch(ast_id(t))
-  {
-    case TK_NOMINAL:
-      strip_eph(ast_childidx(t, 4));
-      strip_children(ast_childidx(t, 2));
-      break;
-
-    case TK_TYPEPARAMREF:
-      strip_eph(ast_childidx(t, 2));
-      break;
-
-    case TK_TYPEALIASREF:
-      strip_eph(ast_childidx(t, 3));
-      strip_children(ast_childidx(t, 1));
-      break;
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_ARROW:
-      strip_children(t);
-      break;
-
-    default: {}
-  }
-}
-
-// A stripped copy of t, or NULL when t has nothing to strip.
-static ast_t* strip_copy(ast_t* t)
-{
-  if((t == NULL) || !has_eph(t))
-    return NULL;
-
-  ast_t* copy = ast_dup(t);
-  strip_in_place(copy);
-  return copy;
-}
-
-// t with `^` removed, in canonical form. A copy with `^` removed is kept
-// (see keep), which counts its nodes. Counts the work of the canonical form
-// (see canon_copy).
-static ast_t* strip_canon(query_t* q, ast_t* t)
+// t in canonical form. Counts the work of the canonical form (see canon_copy).
+static ast_t* counted_canon(query_t* q, ast_t* t)
 {
   if(t == NULL)
     return NULL;
 
-  if(!has_eph(t))
-  {
-    size_t cost = 0;
-    ast_t* r = canon_copy(q, t, &cost);
-    tick_n(&node_count, cost);
-    return r;
-  }
-
-  ast_t* r = ast_dup(t);
-  strip_in_place(r);
-  canon_in_place(q, &r);
-  count_canon(r);
-  return keep(q, r);
+  size_t cost = 0;
+  ast_t* r = canon_copy(q, t, &cost);
+  tick_n(&node_count, cost);
+  return r;
 }
 
-// Removes `^` from the parameter and result types of a method the engine
-// made.
-static void strip_signature(ast_t* method)
-{
-  for(ast_t* p = ast_child(ast_childidx(method, 3)); p != NULL;
-    p = ast_sibling(p))
-    strip_in_place(ast_childidx(p, 1));
-
-  strip_in_place(ast_childidx(method, 4));
-}
-
-// The unfold of an alias reference, with `^` removed and in canonical form,
-// made once for each distinct reference in a query. Sets *index, when it
-// isn't NULL, to the unfold's position in the query's list, and *eph, when it
-// isn't NULL, to whether the body held `^` before the removal. Counts the
-// unfold's nodes and the work of its canonical form once.
-static ast_t* unfold(query_t* q, ast_t* ref, size_t* index, bool* eph)
+// The unfold of an alias reference, in canonical form, made once for each
+// distinct reference in a query. Sets *index, when it isn't NULL, to the
+// unfold's position in the query's list. Counts the unfold's nodes and the
+// work of its canonical form once.
+static ast_t* unfold(query_t* q, ast_t* ref, size_t* index)
 {
   const void* known;
 
@@ -2331,22 +2258,14 @@ static ast_t* unfold(query_t* q, ast_t* ref, size_t* index, bool* eph)
   if(q->unfold_index == NULL)
     q->unfold_index = alias_memo_create();
 
-  // The memo holds the position plus one, shifted left by one, with the
-  // lowest bit set when the body held `^`.
+  // The memo holds the position plus one.
   size_t i;
-  bool had_eph;
 
   if(alias_memo_get(q->unfold_index, ref, &known))
   {
-    size_t value = (size_t)(uintptr_t)known;
-    i = (value >> 1) - 1;
-    had_eph = (value & 1) != 0;
+    i = (size_t)(uintptr_t)known - 1;
   } else {
     ast_t* body = typealias_unfold(ref);
-    had_eph = (body != NULL) && has_eph(body);
-
-    if(had_eph)
-      strip_in_place(body);
 
     if(body != NULL)
     {
@@ -2358,14 +2277,11 @@ static ast_t* unfold(query_t* q, ast_t* ref, size_t* index, bool* eph)
     i = q->unfolds.len;
     tree_list_add(&q->unfolds, body);
     alias_memo_put(q->unfold_index, ref,
-      (const void*)(uintptr_t)(((i + 1) << 1) | (had_eph ? 1 : 0)));
+      (const void*)(uintptr_t)(i + 1));
   }
 
   if(index != NULL)
     *index = i;
-
-  if(eph != NULL)
-    *eph = had_eph;
 
   return q->unfolds.trees[i];
 }
@@ -2380,7 +2296,7 @@ static ast_t* norm(query_t* q, ast_t* t)
     switch(ast_id(t))
     {
       case TK_TYPEALIASREF:
-        t = unfold(q, t, NULL, NULL);
+        t = unfold(q, t, NULL);
         break;
 
       case TK_ARROW:
@@ -2443,15 +2359,10 @@ static bool open_walk_impl(query_t* q, ast_t* t, unfold_set_t* seen)
 
     case TK_TYPEALIASREF:
     {
-      // subtype.c unfolds the alias itself, so it would meet a `^` that the
-      // engine removes from the body, and compare `String iso^` with
-      // `String iso` as different types. Such an alias counts as open, so
-      // the relations unfold it instead.
       size_t index = 0;
-      bool eph = false;
-      ast_t* body = unfold(q, t, &index, &eph);
+      ast_t* body = unfold(q, t, &index);
 
-      if((body == NULL) || eph || limit_hit ||
+      if((body == NULL) || limit_hit ||
         unfold_set_has(&q->open_unfolds, index))
         return true;
 
@@ -2495,9 +2406,9 @@ static bool open_walk(query_t* q, ast_t* t, unfold_set_t* seen)
 }
 
 // Whether t, with its aliases expanded, is made only of nominal types,
-// unions, intersections and tuples, with no `^` in an alias body. subtype.c
-// can then decide it alone: it holds no type parameter, and no arrow, whose
-// left side needs the method it belongs to.
+// unions, intersections and tuples. subtype.c can then decide it alone: it
+// holds no type parameter, and no arrow, whose left side needs the method it
+// belongs to.
 static bool closed(query_t* q, ast_t* t)
 {
   if(plain(t))
@@ -2601,7 +2512,7 @@ static void read_node(ctx_t* ctx, node_t* n)
 // every conjunct again after a pass that added a binding or a link, so in
 // its last pass each conjunct reads every term that any conjunct adds. Every
 // relation runs inside all_of: the query runs as the one conjunct of all_of
-// (see could_overlap), and so does each alternative of a disjunction (see
+// (see run_query), and so does each alternative of a disjunction (see
 // any_of). So a step that stops when the substitution grows, and gives what
 // it found so far, runs again in the new substitution (see
 // isect_sub_interface and shared_value). A conjunct that gives NO in one
@@ -2684,22 +2595,10 @@ static node_t* node_of(query_t* q, ast_t* ref)
   if((ast_id(constraint) != TK_NONE) && !self)
   {
     // The node lives until the query ends, and so must its constraint.
-    ast_t* stripped = strip_copy(constraint);
-
-    if(stripped != NULL)
-    {
-      canon_in_place(q, &stripped);
-      count_tree(stripped);
-      tree_list_add(&q->trees, stripped);
-      count_canon(stripped);
-    } else {
-      size_t cost = 0;
-      stripped = canon_copy(q, constraint, &cost);
-      tick_n(&node_count, cost);
-    }
+    ast_t* canon = counted_canon(q, constraint);
 
     n->cons = (ast_t**)grow(n->cons, &n->cons_cap, 0, sizeof(ast_t*));
-    n->cons[n->cons_len++] = stripped;
+    n->cons[n->cons_len++] = canon;
   }
 
   return n;
@@ -3364,20 +3263,72 @@ static overlap_t type_free_sub(query_t* q, ast_t* a, ast_t* b)
   return no ? OVERLAP_NO : OVERLAP_MAYBE;
 }
 
-// subtype.c's answer for a pair that holds no type parameter. A pair of two
+static overlap_t blind_query(rel_t rel, ast_t* a, ast_t* b, size_t depth,
+  pass_opt_t* opt);
+
+// Whether some form of `a` can be a subtype of some form of `b`, for a pair
+// that subtype.c rejects as it is. *stopped says whether that check stopped
+// before it decided, and is set to whether this one did.
+// TODO(#8005): remove this with the forms (see type_forms_t).
+static bool other_form_sub(query_t* q, ast_t* a, ast_t* b, bool* stopped)
+{
+  if(!has_type_forms(a) && !has_type_forms(b))
+    return false;
+
+  // One query without capabilities can rule out every form, also for a pair
+  // whose forms can't all be listed.
+  if(blind_query(REL_SUB, a, b, q->depth, q->opt) == OVERLAP_NO)
+  {
+    *stopped = false;
+    return false;
+  }
+
+  // The other forms use the same definitions, so a check that stopped once can
+  // take as long and stop again for each of them.
+  if(*stopped)
+    return false;
+
+  return is_subtype_ignore_cap_any_form(a, b, stopped, q->opt);
+}
+
+// Removes the `^` of the type itself, or of each member of a union, an
+// intersection or a tuple, but not one inside a type argument.
+static void clear_own_eph(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      if(type_eph(type) == TK_EPHEMERAL)
+        type_set_eph(type, TK_NONE);
+      return;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        clear_own_eph(child);
+      return;
+
+    default: {}
+  }
+}
+
+// subtype.c's answer for a pair that holds no type parameter, in any of its
+// forms: a NO holds for each of them (see type_forms_t). A pair of two
 // nominal types of different definitions first meets the rules that compare
 // no types (see nominal_sub_no), and a pair that they give NO for doesn't
-// reach subtype.c. Each other distinct pair goes to subtype.c once per
-// query. The engine counts the pair's size and CLOSED_PAIR_COST, not the
-// work that subtype.c does: subtype.c compares a definition's methods in the
-// order they are declared and stops at the first one that definitely fails, so
-// its work depends on that order. ponylang/ponyc#8130 tracks counting it. So
-// the budget can't stop a call of subtype.c, and one call takes as long as
-// subtype.c takes on the pair, such as a pair of ponylang/ponyc#8091. Of the
-// checks that come back to the same definitions, subtype.c's guard ends those
-// whose types keep growing and those that go over a limit. But a check through
-// a long chain of distinct definitions takes time and stack that grow with the
-// chain's length.
+// reach subtype.c. Each other distinct pair is checked once per query, in each
+// form that the check needs. The engine counts the pair's size and
+// CLOSED_PAIR_COST, not the work that subtype.c does: subtype.c compares a
+// definition's methods in the order they are declared and stops at the first
+// one that definitely fails, so its work depends on that order.
+// ponylang/ponyc#8130 tracks counting it. So the budget can't stop a call of
+// subtype.c, and one call takes as long as subtype.c takes on the pair, such as
+// a pair of ponylang/ponyc#8091. Of the checks that come back to the same
+// definitions, subtype.c's guard ends those whose types keep growing and those
+// that go over a limit. But a check through a long chain of distinct
+// definitions takes time and stack that grow with the chain's length.
 static overlap_t closed_sub(query_t* q, ast_t* a, ast_t* b)
 {
   overlap_t pre = type_free_sub(q, a, b);
@@ -3394,42 +3345,70 @@ static overlap_t closed_sub(query_t* q, ast_t* a, ast_t* b)
     overlap_closed_init(q->closed_results, 8);
   }
 
+  // The result is the same for every form of the pair, unless the check of one
+  // form stops, which stops the call too. subtype.c ignores the `^` of the two
+  // types themselves. So the first form without that `^` is the key when the
+  // forms can be listed.
+  type_forms_t forms;
+  ast_t* key_a = a;
+  ast_t* key_b = b;
+
+  if(q->closed_shared)
+  {
+    type_forms_init(&forms, a, b);
+
+    if(!forms.incomplete)
+    {
+      type_forms_get(&forms, 0, &key_a, &key_b);
+      clear_own_eph(key_a);
+      clear_own_eph(key_b);
+    }
+  }
+
   closed_entry_t key;
-  key.hash = ponyint_hash_size((type_tree_hash(a) * 31) ^ type_tree_hash(b));
-  key.a = a;
-  key.b = b;
+  key.hash = ponyint_hash_size((type_tree_hash(key_a) * 31) ^
+    type_tree_hash(key_b));
+  key.a = key_a;
+  key.b = key_b;
   size_t index = HASHMAP_UNKNOWN;
   closed_entry_t* e = overlap_closed_get(q->closed_results, &key, &index);
 
-  if(e != NULL)
-    return e->result;
+  if((e != NULL) || !tick_n(&step_count, CLOSED_PAIR_COST))
+  {
+    if(q->closed_shared)
+      type_forms_done(&forms);
 
-  if(!tick_n(&step_count, CLOSED_PAIR_COST))
-    return OVERLAP_INDETERMINATE;
+    return (e != NULL) ? e->result : OVERLAP_INDETERMINATE;
+  }
 
   bool stopped = false;
   overlap_t r = OVERLAP_MAYBE;
 
-  if(!is_subtype_ignore_cap_noting_guard(a, b, &stopped, q->opt))
+  if(!is_subtype_ignore_cap_noting_guard(a, b, &stopped, q->opt) &&
+    !other_form_sub(q, a, b, &stopped))
     r = stopped ? OVERLAP_INDETERMINATE : OVERLAP_NO;
 
-  // The entry needs copies only of a tree that a frame in progress keeps and
-  // frees when it ends. Every other tree stays until the query ends.
+  // The entry needs copies when it outlives the query, or when a frame in
+  // progress keeps the tree and frees it when it ends. Every other tree stays
+  // until the query ends.
   e = POOL_ALLOC(closed_entry_t);
   e->hash = key.hash;
-  e->owns_keys = (q->ctx != NULL) &&
-    (frame_owned(q->ctx, a) || frame_owned(q->ctx, b));
+  e->owns_keys = q->closed_shared || ((q->ctx != NULL) &&
+    (frame_owned(q->ctx, a) || frame_owned(q->ctx, b)));
 
   if(e->owns_keys)
   {
-    e->a = ast_dup(a);
-    e->b = ast_dup(b);
+    e->a = ast_dup(key_a);
+    e->b = ast_dup(key_b);
     count_tree(e->a);
     count_tree(e->b);
   } else {
     e->a = a;
     e->b = b;
   }
+
+  if(q->closed_shared)
+    type_forms_done(&forms);
 
   e->result = r;
   overlap_closed_putindex(q->closed_results, e, index);
@@ -3464,11 +3443,11 @@ static overlap_t closed_unify(query_t* q, ast_t* a, ast_t* b)
 // marks these pairs, the pairs of a value's types of which one came through a
 // binding or a constraint (see shared_value), and the pairs of an
 // intersection's methods once the walk of its members has followed a binding
-// (see isect_sub_interface). It is part of the keys of remembered results and
-// frames in progress, because a pair related this way and the same pair given
-// to subtype.c can give different results. A pair that isn't marked doesn't go
-// to subtype.c either when the rules that compare no types decide it (see
-// closed_sub). Frees the list.
+// (see isect_sub_interface). blind_query sets it for its whole query. It is
+// part of the keys of remembered results and frames in progress, because a pair
+// related this way and the same pair given to subtype.c can give different
+// results. A pair that isn't marked doesn't go to subtype.c either when the
+// rules that compare no types decide it (see closed_sub). Frees the list.
 static overlap_t all_pairs_bound(query_t* q, pairs_t* p)
 {
   bool derived = q->derived;
@@ -3478,10 +3457,9 @@ static overlap_t all_pairs_bound(query_t* q, pairs_t* p)
   return r;
 }
 
-// Whether a pair goes to subtype.c (see closed_sub): every pair of a query
-// whose types hold no type parameter, and otherwise a pair that holds none
-// and that the engine didn't reach through a binding or a constraint (see
-// all_pairs_bound).
+// Whether a pair goes to subtype.c (see closed_sub): every pair of a query with
+// `closed` set, and otherwise a pair that holds no type parameter and that the
+// engine didn't reach through a binding or a constraint (see all_pairs_bound).
 static bool goes_closed(query_t* q, ast_t* a, ast_t* b)
 {
   return q->closed || (!q->derived && closed(q, a) && closed(q, b));
@@ -3835,7 +3813,7 @@ static occ_t occurs_walk_impl(query_t* q, node_t* root, ast_t* t,
         return OCC_NONE;
 
       size_t index = 0;
-      ast_t* body = unfold(q, t, &index, NULL);
+      ast_t* body = unfold(q, t, &index);
 
       if((body == NULL) || limit_hit)
         return OCC_FLEX;
@@ -4281,6 +4259,9 @@ static overlap_t tuple_elementwise(query_t* q, rel_t rel, ast_t* a, ast_t* b)
   return all_pairs(q, &p);
 }
 
+// settle_closed_parts splits a pair into the same parts as this does for two
+// tuples and for two types with one definition. If it split a pair that can be
+// the same type in another way too, could_overlap could give a false NO.
 static overlap_t unify_step(query_t* q, ast_t* a, ast_t* b)
 {
   node_t* ra;
@@ -4346,8 +4327,7 @@ static overlap_t unify_step(query_t* q, ast_t* a, ast_t* b)
   return OVERLAP_MAYBE;
 }
 
-// The method reified with the nominal type's type arguments, with `^`
-// removed from its signature where reification made a copy.
+// The method reified with the nominal type's type arguments.
 static ast_t* reify_member(query_t* q, ast_t* method, ast_t* nominal)
 {
   ast_t* def = nominal_def(nominal);
@@ -4355,10 +4335,7 @@ static ast_t* reify_member(query_t* q, ast_t* method, ast_t* nominal)
     ast_childidx(nominal, 2), q->opt);
 
   if((r != NULL) && (r != method))
-  {
-    strip_signature(r);
     keep_method(q, r);
-  }
 
   return r;
 }
@@ -4464,10 +4441,7 @@ static overlap_t method_check(query_t* q, ast_t* r_sub, ast_t* r_super)
     ast_free_unattached(typeargs);
 
     if((rr_sub != NULL) && (rr_sub != r_sub))
-    {
-      strip_signature(rr_sub);
       keep_method(q, rr_sub);
-    }
 
     if(rr_sub == NULL)
     {
@@ -4478,16 +4452,16 @@ static overlap_t method_check(query_t* q, ast_t* r_sub, ast_t* r_super)
 
   pairs_t p;
   pairs_init(&p);
-  pairs_add(&p, REL_SUB, strip_canon(q, ast_childidx(rr_sub, 4)),
-    strip_canon(q, super_result));
+  pairs_add(&p, REL_SUB, counted_canon(q, ast_childidx(rr_sub, 4)),
+    counted_canon(q, super_result));
 
   ast_t* sub_param = ast_child(ast_childidx(rr_sub, 3));
   ast_t* super_param = ast_child(super_params);
 
   while((sub_param != NULL) && (super_param != NULL))
   {
-    pairs_add(&p, REL_SUB, strip_canon(q, ast_childidx(super_param, 1)),
-      strip_canon(q, ast_childidx(sub_param, 1)));
+    pairs_add(&p, REL_SUB, counted_canon(q, ast_childidx(super_param, 1)),
+      counted_canon(q, ast_childidx(sub_param, 1)));
     sub_param = ast_sibling(sub_param);
     super_param = ast_sibling(super_param);
   }
@@ -4900,12 +4874,9 @@ static void add_provides(query_t* q, pairs_t* p, ast_t* nominal,
       continue;
 
     if(r != entry)
-    {
-      strip_in_place(r);
       keep(q, r);
-    }
 
-    pairs_add(p, REL_SUB, strip_canon(q, r), super);
+    pairs_add(p, REL_SUB, counted_canon(q, r), super);
   }
 
   // The provides list is a set: its order doesn't change the type.
@@ -6645,25 +6616,36 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
   return r;
 }
 
-overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
+// Starts the counts and limits of a call. The caller must clear query_running
+// when it ends.
+static void query_begin(void)
 {
   pony_assert(!query_running);
   query_running = true;
-  step_count = 0;
-  validation_count = 0;
-  occurs_visit_count = 0;
-  scan_count = 0;
-  node_count = 0;
+  counts_clear();
   limit_hit = false;
   active_limit = ((work_limit != 0) && (work_limit < OVERLAP_BUDGET)) ?
     work_limit : OVERLAP_BUDGET;
+}
 
+// One query on `a` and `b` as they are. Sets *is_closed to whether subtype.c
+// can decide each of them alone (see closed). When `results` isn't NULL, the
+// query uses the results of closed_sub in it and adds its own.
+static overlap_t run_query(ast_t* a, ast_t* b, bool* is_closed,
+  overlap_closed_t** results, pass_opt_t* opt)
+{
   query_t q;
   memset(&q, 0, sizeof(query_t));
   q.opt = opt;
 
-  ast_t* sa = strip_canon(&q, a);
-  ast_t* sb = strip_canon(&q, b);
+  if(results != NULL)
+  {
+    q.closed_shared = true;
+    q.closed_results = *results;
+  }
+
+  ast_t* sa = counted_canon(&q, a);
+  ast_t* sb = counted_canon(&q, b);
 
   // REL_OVERLAP is symmetric, so the query starts with the lower type first,
   // and the order of the arguments doesn't change the work.
@@ -6675,6 +6657,7 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
   }
 
   q.closed = (sa != NULL) && (sb != NULL) && closed(&q, sa) && closed(&q, sb);
+  *is_closed = q.closed;
 
   // The query runs as the one conjunct of all_of, for the reason any_of gives.
   pairs_t p;
@@ -6685,8 +6668,211 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
   if(limit_hit)
     r = OVERLAP_INDETERMINATE;
 
+  if(results != NULL)
+    *results = q.closed_results;
+
   pony_assert(q.depth == 0);
   query_free(&q);
+  return r;
+}
+
+// A query that gives nothing to subtype.c. The engine's own rules ignore all
+// capabilities, so a NO holds for every form of the two types. `depth` is the
+// depth of the query that needs this one, whose calls are in progress too. Any
+// other result decides nothing, so this query has its own limit, and a stop
+// doesn't stop the query that needs it.
+static overlap_t blind_query(rel_t rel, ast_t* a, ast_t* b, size_t depth,
+  pass_opt_t* opt)
+{
+  pony_assert(!limit_hit);
+  work_counts_t saved_counts = counts_get();
+  size_t saved_limit = active_limit;
+  counts_clear();
+
+  if(active_limit > BLIND_BUDGET)
+    active_limit = BLIND_BUDGET;
+
+  query_t q;
+  memset(&q, 0, sizeof(query_t));
+  q.opt = opt;
+  q.derived = true;
+  q.depth = depth;
+  pairs_t p;
+  pairs_init(&p);
+  pairs_add(&p, rel, counted_canon(&q, a), counted_canon(&q, b));
+  overlap_t r = all_pairs(&q, &p);
+
+  if(limit_hit)
+    r = OVERLAP_INDETERMINATE;
+
+  pony_assert(q.depth == depth);
+  query_free(&q);
+  counts_set(saved_counts);
+  active_limit = saved_limit;
+  limit_hit = false;
+  return r;
+}
+
+// Compares each pair of parts of `a` and `b` that holds no type parameter and
+// that must be the same type for `a` and `b` to be the same type (see
+// unify_step). Replaces both parts of such a pair with None, so the rest needs
+// only the forms of its own types. Returns false if some pair can't be the same
+// type in any form. Sets *stopped if a pair is undecided.
+static bool settle_closed_parts(query_t* q, ast_t* a, ast_t* b, bool* stopped)
+{
+  if(closed(q, a) && closed(q, b))
+  {
+    overlap_t r = closed_unify(q, a, b);
+
+    if(r == OVERLAP_INDETERMINATE)
+      *stopped = true;
+
+    ast_t* none = type_builtin(q->opt, a, "None");
+    ast_replace(&a, none);
+    ast_replace(&b, ast_dup(none));
+    return r != OVERLAP_NO;
+  }
+
+  ast_t* def = nominal_def(a);
+
+  if((def != NULL) && (def == nominal_def(b)) &&
+    (ast_id(def) != TK_INTERFACE))
+  {
+    a = ast_childidx(a, 2);
+    b = ast_childidx(b, 2);
+  } else if((ast_id(a) != TK_TUPLETYPE) || (ast_id(b) != TK_TUPLETYPE)) {
+    return true;
+  }
+
+  if(ast_childcount(a) != ast_childcount(b))
+    return true;
+
+  ast_t* part_a = ast_child(a);
+  ast_t* part_b = ast_child(b);
+
+  while(part_a != NULL)
+  {
+    ast_t* next_a = ast_sibling(part_a);
+    ast_t* next_b = ast_sibling(part_b);
+
+    if(!settle_closed_parts(q, part_a, part_b, stopped))
+      return false;
+
+    part_a = next_a;
+    part_b = next_b;
+  }
+
+  return true;
+}
+
+// could_overlap over all forms of `a` and `b`, for two types that give NO as
+// they are written and of which subtype.c can't decide at least one alone. A
+// definition can use a type argument in a way that depends on its `^`, such as
+// `A!`, so this runs one query for each form. The queries share the results of
+// closed_sub, which hold for every form.
+// TODO(#8005): remove this with the forms (see type_forms_t).
+static overlap_t overlap_any_form(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  // settle_closed_parts replaces parts of the two types, so they need a parent.
+  ast_t* pair = ast_from(a, TK_TUPLETYPE);
+  bool stopped = false;
+  bool can_match = true;
+
+  query_t q;
+  memset(&q, 0, sizeof(query_t));
+  q.opt = opt;
+  q.closed_shared = true;
+  a = counted_canon(&q, a);
+  b = counted_canon(&q, b);
+
+  // The loop below stops at the first form that decides, so the order of the
+  // forms must not follow the order of the arguments.
+  if(cmp_type(query_keys(&q), a, b) > 0)
+  {
+    ast_t* t = a;
+    a = b;
+    b = t;
+  }
+
+  ast_append(pair, ast_dup(a));
+  ast_append(pair, ast_dup(b));
+  ast_t* def = nominal_def(ast_child(pair));
+
+  if((def != NULL) && (def == nominal_def(ast_childidx(pair, 1))) &&
+    is_concrete_def(def))
+    can_match = settle_closed_parts(&q, ast_child(pair),
+      ast_childidx(pair, 1), &stopped);
+
+  overlap_closed_t* results = q.closed_results;
+  query_free(&q);
+
+  if(!can_match || limit_hit)
+  {
+    ast_free_unattached(pair);
+    closed_results_free(results);
+    return limit_hit ? OVERLAP_INDETERMINATE : OVERLAP_NO;
+  }
+
+  type_forms_t forms;
+  type_forms_init(&forms, ast_child(pair), ast_childidx(pair, 1));
+  ast_free_unattached(pair);
+  overlap_t r = forms.incomplete ? OVERLAP_INDETERMINATE : OVERLAP_NO;
+
+  // Without a type that varies, the rest of the pair is as it is written, and
+  // the first query of could_overlap gave NO for it: only the closed parts
+  // could have another form, and settle_closed_parts has compared them.
+  size_t count = (r == OVERLAP_NO) && (forms.count > 0) ?
+    type_forms_count(&forms) : 0;
+  size_t limit = active_limit;
+
+  for(size_t i = 0; (r == OVERLAP_NO) && (i < count); i++)
+  {
+    ast_t* form_a;
+    ast_t* form_b;
+    bool ignored;
+    type_forms_get(&forms, i, &form_a, &form_b);
+    active_limit = counts_total() + limit;
+    r = run_query(form_a, form_b, &ignored, &results, opt);
+  }
+
+  type_forms_done(&forms);
+  closed_results_free(results);
+  return ((r == OVERLAP_MAYBE) && stopped) ? OVERLAP_INDETERMINATE : r;
+}
+
+overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  query_begin();
+  bool is_closed = false;
+  overlap_t r = run_query(a, b, &is_closed, NULL, opt);
+
+  // When subtype.c can decide both types, closed_sub has tried the forms of
+  // each pair.
+  if((r == OVERLAP_NO) && !is_closed &&
+    (has_type_forms(a) || has_type_forms(b)) &&
+    (blind_query(REL_OVERLAP, a, b, 0, opt) != OVERLAP_NO))
+    r = overlap_any_form(a, b, opt);
+
+  query_running = false;
+  return r;
+}
+
+overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  query_begin();
+  query_t q;
+  memset(&q, 0, sizeof(query_t));
+  q.opt = opt;
+  overlap_t r = OVERLAP_INDETERMINATE;
+
+  if(closed(&q, sub) && closed(&q, super))
+    r = closed_sub(&q, sub, super);
+
+  query_free(&q);
+
+  if(limit_hit)
+    r = OVERLAP_INDETERMINATE;
+
   query_running = false;
   return r;
 }

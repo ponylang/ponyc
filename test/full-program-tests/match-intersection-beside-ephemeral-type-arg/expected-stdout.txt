@@ -1,0 +1,5 @@
+IsEph
+none
+IsEph
+both
+none

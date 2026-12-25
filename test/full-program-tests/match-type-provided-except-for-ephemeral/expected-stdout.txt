@@ -1,0 +1,8 @@
+plain: class ClassEph
+eph: else ClassEph
+plain: else ClassPlain
+eph: class ClassPlain
+plain: trait HasTraitEph
+eph: else HasTraitEph
+plain: else HasTraitPlain
+eph: trait HasTraitPlain and Q

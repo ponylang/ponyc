@@ -1,0 +1,6 @@
+main.pony:17:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:15:23: the match type allows for more than one possibility with the same type as pattern type, but different capabilities. match type: (K tag | L ref)
+    main.pony:17:7: pattern type: T[B #any] ref
+    main.pony:17:14: matching K tag with T[B #any] ref^ could violate capabilities: tag isn't a subcap of ref^
+    main.pony:17:14: matching (K tag | L ref) with T[B #any] ref^ could violate capabilities
+    main.pony:16:11: the match expression with the inadequate capability is here

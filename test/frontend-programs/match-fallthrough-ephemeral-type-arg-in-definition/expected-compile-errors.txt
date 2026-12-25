@@ -1,0 +1,16 @@
+main.pony:49:7: this case can bind the match operand as Eph iso, but an earlier case can expose it as T[C iso^] ref and fall through; these capabilities can't alias one object
+    main.pony:48:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch
+main.pony:55:7: this case can bind the match operand as Plain iso, but an earlier case can expose it as T[C iso] ref and fall through; these capabilities can't alias one object
+    main.pony:54:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch
+main.pony:61:7: this case can bind the match operand as Deep iso, but an earlier case can expose it as T[C iso^] ref and fall through; these capabilities can't alias one object
+    main.pony:60:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch
+main.pony:67:7: this case can bind the match operand as Generic[U8 val] iso, but an earlier case can expose it as T[(C iso^ | U8 val)] ref and fall through; these capabilities can't alias one object
+    main.pony:66:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch
+main.pony:73:7: this case can bind the match operand as Bang[C iso^] iso, but an earlier case can expose it as T[C iso] ref and fall through; these capabilities can't alias one object
+    main.pony:72:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch
+main.pony:79:7: this case can bind the match operand as NestedBang[C iso^, U8 val] iso, but an earlier case can expose it as T[(G[C iso] ref, U8 val)] ref and fall through; these capabilities can't alias one object
+    main.pony:78:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch
+main.pony:85:7: this case can bind the match operand as InInterface iso, but an earlier case can expose it as T[WithArg[C iso^] ref] ref and fall through; these capabilities can't alias one object
+    main.pony:84:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch
+main.pony:91:7: this case can bind the match operand as T[C iso] iso, but an earlier case can expose it as Eph ref and fall through; these capabilities can't alias one object
+    main.pony:90:7: the earlier case binds it here, and its guard can keep it; if the guard only reads it, test it with an if in one case body and put the later case's code in the else branch

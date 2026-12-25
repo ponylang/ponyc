@@ -3428,11 +3428,7 @@ static bool set_inner_ephemerality(ast_t* type, token_id eph, uint32_t unfolds)
 
     if(ast_id(child) == TK_NOMINAL)
     {
-      token_id cap = type_cap(child);
-
-      // X iso! and X trn! have reach types of their own.
-      if(((cap == TK_ISO) || (cap == TK_TRN)) &&
-        !cap_is_aliased_iso_or_trn(cap, type_eph(child)) &&
+      if(cap_descriptor_ignores_eph(type_cap(child), type_eph(child)) &&
         (type_eph(child) != eph))
       {
         type_set_eph(child, eph);

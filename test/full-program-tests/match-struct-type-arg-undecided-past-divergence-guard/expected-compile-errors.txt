@@ -1,4 +1,4 @@
 main.pony:28:15: the compiler can't decide whether two struct types are the same type, so it can't generate a test that tells them apart
     main.pony:28:15: one type: S[Three] ref
     main.pony:23:10: the other type: S[Two] ref
-    main.pony:28:15: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^ or simplify the types
+    main.pony:28:15: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types
