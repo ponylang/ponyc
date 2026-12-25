@@ -11,3 +11,7 @@ class _SrWrittenTypes
 
   fun last(): U32 =>
     4
+
+class _SrSets
+  fun set[A](): U32 =>
+    iftype A <: (#share | #send^) then 1 else 2 end

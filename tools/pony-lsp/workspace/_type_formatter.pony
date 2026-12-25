@@ -14,7 +14,12 @@ primitive _TypeFormatter
     match node_id
     | TokenIds.tk_nominal() if @is_bare_cap_set(type_node.raw) =>
       // A capability set without a type, such as the `#send` in `[A: #send]`
-      try extract_capability(type_node(3)?.id()) else "?" end
+      try
+        extract_capability(type_node(3)?.id()) +
+          _extract_ephemeral(type_node, 4)
+      else
+        "?"
+      end
     | TokenIds.tk_nominal() =>
       // Nominal type
       try

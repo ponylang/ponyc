@@ -1589,7 +1589,8 @@ TEST_F(BadPonyTest, CapSetInConstraintTypeParam)
     "class B[X: A[Any #read]]\n";
 
   TEST_ERRORS_1(src,
-    "a capability set can only appear in a type constraint");
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition");
 }
 
 TEST_F(BadPonyTest, MatchCasePatternConstructorTooFewArguments)

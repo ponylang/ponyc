@@ -524,7 +524,7 @@ RULE(param_ref,
 
 
 GROUP(type,
-  type_infix, type_tuple, type_arrow, type_this, cap, gencap, nominal,
+  type_infix, type_tuple, type_arrow, type_this, cap, cap_set_type, nominal,
   type_param_ref, type_alias_ref, dontcare_type, fun_type, error_type,
   infer_type, lambda_type, barelambda_type, literal_type, opliteral_type,
   control_type);
@@ -626,6 +626,12 @@ RULE(infer_type, LEAF, TK_INFERTYPE);
 RULE(float_literal, HAS_TYPE(type), TK_FLOAT);
 RULE(gencap, LEAF, TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS,
   TK_CAP_ANY, TK_CAP_SEND_STAR, TK_CAP_ANY_STAR);
+
+// A capability set without a type, until the sugar pass replaces it.
+RULE(cap_set_type,
+  OPTIONAL(ephemeral),
+  TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS, TK_CAP_ANY,
+  TK_CAP_SEND_STAR, TK_CAP_ANY_STAR);
 
 // The capability of a type. The id is the current capability. With recorded
 // changes, the first entry is the start, then one entry for each change.

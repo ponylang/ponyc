@@ -1059,10 +1059,19 @@ static bool check_constraint_ephemeral(pass_opt_t* opt, ast_t* type)
   switch(ast_id(type))
   {
     case TK_NOMINAL:
+    // A capability set without a type. It has a child only if it has a ^.
+    case TK_CAP_READ:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
     {
-      AST_GET_CHILDREN(type, ign0, ign1, ign2, ign3, ephemeral);
+      ast_t* ephemeral = (ast_id(type) == TK_NOMINAL) ?
+        ast_childidx(type, 4) : ast_child(type);
 
-      if(ast_id(ephemeral) == TK_EPHEMERAL)
+      if((ephemeral != NULL) && (ast_id(ephemeral) == TK_EPHEMERAL))
       {
         ast_error(opt->check.errors, ephemeral,
           "can't specify ephemeral (^) in a type parameter constraint");
@@ -1528,44 +1537,14 @@ static ast_result_t syntax_cap(pass_opt_t* opt, ast_t* ast)
 }
 
 
-// Whether `cap` is a capability set without a type, and not the capability of a
-// type.
-static bool is_type_alone(ast_t* cap)
-{
-  switch(ast_id(ast_parent(cap)))
-  {
-    case TK_TYPEPARAM:
-    case TK_IFTYPE:
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      return true;
-
-    default: {}
-  }
-
-  return false;
-}
-
-
 static ast_result_t syntax_cap_set(pass_opt_t* opt, ast_t* ast)
 {
-  // Cap sets can only appear in type parameter constraints and iftype
-  // conditions.
   if((opt->check.frame->constraint == NULL) &&
     (opt->check.frame->iftype_constraint == NULL))
   {
     ast_error(opt->check.errors, ast,
-      "a capability set can only appear in a type constraint");
-    return AST_ERROR;
-  }
-
-  if((opt->check.frame->iftype_constraint != NULL) && is_type_alone(ast))
-  {
-    ast_error(opt->check.errors, ast, "a capability set without a type isn't "
-      "supported in an iftype condition yet");
-    ast_error_continue(opt->check.errors, ast,
-      "write a type before it, such as Any %s", ast_get_print(ast));
+      "a capability set can only appear in a type parameter's constraint or "
+      "the right side of an iftype expression's condition");
     return AST_ERROR;
   }
 

@@ -5011,7 +5011,9 @@ TEST_F(LambdaTest, WrittenCapSetInCaptureTypeRejected)
     "  fun f(x: A val) =>\n"
     "    let k = {()(y: A #share = x): U64 => 0}\n";
 
-  TEST_ERRORS_1(src, "a capability set can only appear in a type constraint");
+  TEST_ERRORS_1(src,
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition");
 
   errormsg_t* errormsg = errors_get_first(opt.check.errors);
   ASSERT_EQ(4u, errormsg->line);
@@ -15652,7 +15654,8 @@ TEST_F(LambdaTest, CapSetInLambdaParamInsideConstraintRejected)
     "class C[A: {(String #read)} val]";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15665,7 +15668,8 @@ TEST_F(LambdaTest, CapSetInLambdaParamInsideIftypeRejected)
     "    iftype A <: {(String #read)} val then None end";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
@@ -15676,7 +15680,8 @@ TEST_F(LambdaTest, CapSetInLambdaReturnInsideConstraintRejected)
     "class C[A: {(): String #read} val]";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15687,7 +15692,8 @@ TEST_F(LambdaTest, CapSetInBareLambdaParamInsideConstraintRejected)
     "class C[A: @{(String #read)}]";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15700,7 +15706,8 @@ TEST_F(LambdaTest, CapSetInBareLambdaParamInsideIftypeRejected)
     "    iftype A <: @{(String #read)} then None end";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
@@ -15711,7 +15718,8 @@ TEST_F(LambdaTest, CapSetInBareLambdaReturnInsideConstraintRejected)
     "class C[A: @{(): String #read}]";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15724,7 +15732,8 @@ TEST_F(LambdaTest, CapSetInBareLambdaReturnInsideIftypeRejected)
     "    iftype A <: @{(): String #read} then None end";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
@@ -15735,7 +15744,8 @@ TEST_F(LambdaTest, CapSetInLambdaDefaultTypeArgInsideConstraintRejected)
     "class C[A: {[B: Any #read = String #read](B)} val]";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   errormsg_t* err = errors_get_first(opt.check.errors);
   ASSERT_EQ(1U, err->line);
@@ -15750,7 +15760,8 @@ TEST_F(LambdaTest, CapSetInLambdaDefaultTypeArgInsideIftypeRejected)
     "    iftype A <: {[B: Any #read = String #read](B)} val then None end";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   errormsg_t* err = errors_get_first(opt.check.errors);
   ASSERT_EQ(3U, err->line);
@@ -15763,7 +15774,8 @@ TEST_F(LambdaTest, CapSetOnNestedLambdaInParamInsideConstraintRejected)
     "class C[A: {({()} #read)} val]";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15774,7 +15786,8 @@ TEST_F(LambdaTest, CapSetOnNestedLambdaInReturnInsideConstraintRejected)
     "class C[A: {(): {()} #read} val]";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15787,7 +15800,8 @@ TEST_F(LambdaTest, CapSetOnNestedLambdaInReturnInsideIftypeRejected)
     "    iftype A <: {(): {()} #read} val then None end";
 
   const char* errs[] = {
-    "a capability set can only appear in a type constraint", NULL};
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }

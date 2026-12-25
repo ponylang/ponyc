@@ -572,21 +572,58 @@ static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b)
   return out;
 }
 
+// Whether a capability set without a type keeps each iso^ and trn^ out of
+// `type`. Such a set accepts one only if it's #send* or #any*, or if it has a ^.
+// The other members of a union can't accept one either. An iso^ or a trn^ is
+// never a C ref, C val, C box or C tag.
+static bool cap_set_excludes_eph(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return is_bare_cap_set(type) && !is_cap_star(type_cap(type)) &&
+        (type_eph(type) != TK_EPHEMERAL);
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(cap_set_excludes_eph(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_UNIONTYPE:
+    {
+      bool has_set = false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(cap_set_excludes_eph(child))
+          has_set = true;
+        else if((ast_id(child) != TK_NOMINAL) ||
+          cap_tracks_eph(type_cap(child)))
+          return false;
+      }
+
+      return has_set;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
 // The part of `mask` that a type argument can have, where `mask` is what the
 // members of the intersection `isect` have in common. A member such as `C iso`
 // accepts an iso^ (ponylang/ponyc#1931), so cap_eph_mask_isect keeps that of
-// another member. A capability set without a type accepts one only if it's
-// #send* or #any*.
+// another member.
 static cap_eph_mask_t cap_eph_mask_exact(cap_eph_mask_t mask, ast_t* isect)
 {
-  for(ast_t* child = ast_child(isect); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(is_bare_cap_set(child) && !is_cap_star(type_cap(child)))
-      return mask & ~CAP_EPH_EPH_MASK;
-  }
-
-  return mask;
+  return cap_set_excludes_eph(isect) ? (mask & ~CAP_EPH_EPH_MASK) : mask;
 }
 
 static cap_eph_mask_t cap_eph_mask_apply_chain(cap_eph_mask_t mask,
@@ -3499,9 +3536,10 @@ static void collect_both(ast_t* super, ast_t* members, bool unfold,
 }
 
 // The values of `super`, with each type in it written for a value of `ref` by
-// write_narrowed_leaf. With `unfold`, a type parameter stands for its
-// constraint. The constraint's own capabilities, and a `!` or `^` on the type
-// parameter, don't matter then: each type in it gets `ref`'s capability.
+// write_narrowed_leaf. A capability set without a type doesn't limit the
+// values. With `unfold`, a type parameter stands for its constraint. The
+// constraint's own capabilities, and a `!` or `^` on the type parameter, don't
+// matter then: each type in it gets `ref`'s capability.
 // `unfolded` holds the type parameters that already limit the values.
 static values_t values_of(ast_t* super, ast_t* ref, bool unfold,
   astlist_t* unfolded, pass_opt_t* opt)
@@ -3521,7 +3559,10 @@ static values_t values_of(ast_t* super, ast_t* ref, bool unfold,
 
     if(ast_id(m) != TK_UNIONTYPE)
     {
-      member = (values_t){VALUES_OF, write_narrowed_leaf(m, ref, opt), 1};
+      if(is_bare_cap_set(m))
+        member = (values_t){VALUES_ALL, NULL, 1};
+      else
+        member = (values_t){VALUES_OF, write_narrowed_leaf(m, ref, opt), 1};
     } else {
       bool grew = false;
 

@@ -126,8 +126,9 @@ ast_t* typeparam_parent(ast_t* def);
 // concrete: `#read` gives `box`, other sets give `tag`); a type parameter in
 // it keeps its own start capability and gets the narrowing's recorded
 // capability changes and `!` or `^`, as reification writes it; a type alias in
-// it is written as what it stands for. If that supertype breaks a constraint,
-// the narrowing becomes typeparam_parent of it. Inside a type argument, a
+// it is written as what it stands for. If that supertype breaks a constraint, or
+// doesn't limit the values, as in an iftype on `A <: #share`, the narrowing
+// becomes typeparam_parent of it. Inside a type argument, a
 // narrowing becomes typeparam_parent of it, because the type argument is part
 // of the runtime type. On the left of an arrow it does too. When the right
 // side of an arrow becomes a union or an intersection, the arrow's viewpoint

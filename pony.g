@@ -328,11 +328,15 @@ type
 atomtype
   : 'this'
   | cap
-  | gencap
+  | capsettype
   | ('(' | LPAREN_NEW) infixtype tupletype? ')'
   | nominal
   | lambdatype
   | barelambdatype
+  ;
+
+capsettype
+  : gencap '^'?
   ;
 
 barelambdatype
