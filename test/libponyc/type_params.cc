@@ -7349,6 +7349,55 @@ TEST_F(TypeParamsTest, RecursiveSpecializationsCompileInBoundedTime)
   }
 }
 
+TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
+{
+  // The type parameters, the results of T's and N's f, and the two guards.
+  // SELF is the interface.
+  const char* methods[][5] =
+  {
+    {"X: Any val", "U8", "U8", "X <: SELF[X]", "X <: S1"},
+    {"X: Any val", "(U8 | None)", "U8", "X <: SELF[X]", "X <: S1"},
+  };
+
+  for(size_t i = 0; i < (sizeof(methods) / sizeof(methods[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    const char* const* m = methods[i];
+    std::string src = "trait val S1\n"
+      "  fun s1(): U8\n"
+      "trait val S2\n"
+      "  fun s2(): U8\n";
+
+    for(int is_n = 0; is_n < 2; is_n++)
+    {
+      std::string name = (is_n == 0) ? "T" : "N";
+      std::string f = std::string("  fun f[") + m[0] + "](x: X): " +
+        m[1 + is_n];
+      std::string def = "interface val SELF[A: Any val]\n"
+        "  fun p(): A\n" +
+        f + " iftype " + m[3] + "\n" +
+        f + " iftype " + m[4] + "\n" +
+        f + " iftype X <: S2\n" +
+        f + "\n";
+
+      for(size_t at; (at = def.find("SELF")) != std::string::npos;)
+        def.replace(at, 4, name);
+
+      src += def;
+    }
+
+    src += "primitive P\n"
+      "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
 TEST_F(TypeParamsTest, RecursiveMethodWithTypeParametersOfOneBoundCompilesInBoundedTime)
 {
   const char* src =
