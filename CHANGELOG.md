@@ -635,6 +635,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix an intersection not being a subtype of an interface with `iftype` specializations ([PR #8793](https://github.com/ponylang/ponyc/pull/8793))
 - Reject a bare lambda that uses a consumed field as an FFI argument ([PR #8789](https://github.com/ponylang/ponyc/pull/8789))
 - Fix StartProcess racing on reused process ids on Linux ([PR #8792](https://github.com/ponylang/ponyc/pull/8792))
+- Fix capability soundness and target-type preservation in `as` casts ([PR #8795](https://github.com/ponylang/ponyc/pull/8795))
 
 ### Added
 
