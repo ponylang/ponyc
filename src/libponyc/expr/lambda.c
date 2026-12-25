@@ -890,6 +890,73 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
 }
 
 
+// Makes the type `*astp`, from a method's signature, use the type parameters of
+// a lambda, `t_params`. `def_args` names the method's type parameters. A
+// reference to one of those becomes the name of the lambda's type parameter at
+// the same place, unresolved, like a type that's written in the lambda. Returns
+// false, with `*astp` possibly changed in part, if a reference can't become a
+// name: the lambda has a different number of type parameters, or the reference
+// has recorded capability changes, which a name can't express.
+static bool name_lambda_typeparams(ast_t** astp, ast_t* def_args,
+  ast_t* t_params)
+{
+  ast_t* ast = *astp;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(ast));
+
+    for(size_t i = 0; i < ast_childcount(def_args); i++)
+    {
+      ast_t* arg = ast_childidx(def_args, i);
+
+      if(typeparam_root((ast_t*)ast_data(arg)) == root)
+      {
+        AST_GET_CHILDREN(ast, id, cap, eph);
+
+        if(!cap_series_empty(ast) ||
+          (ast_childcount(def_args) != ast_childcount(t_params)))
+          return false;
+
+        REPLACE(astp,
+          NODE(TK_NOMINAL,
+            NONE
+            TREE(ast_child(ast_childidx(t_params, i)))
+            NONE
+            NONE
+            TREE(eph)));
+        return true;
+      }
+    }
+
+    return true;
+  }
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(!name_lambda_typeparams(&c, def_args, t_params))
+      return false;
+  }
+
+  return true;
+}
+
+// Replaces `*astp`, a type that a lambda leaves out, with a copy of `type`,
+// from a method's signature, that uses the lambda's type parameters,
+// `t_params`. `def_args` names the method's type parameters, and is NULL if the
+// method has none. Changes nothing if the lambda's type parameters can't
+// express `type`.
+static void infer_lambda_type(ast_t** astp, ast_t* type, ast_t* def_args,
+  ast_t* t_params)
+{
+  ast_t* copy = ast_dup(type);
+
+  if((def_args == NULL) || name_lambda_typeparams(&copy, def_args, t_params))
+    ast_replace(astp, copy);
+  else
+    ast_free_unattached(copy);
+}
+
 // Frees the list from find_possible_fun_defs and the methods that were made for
 // it. ast_free_unattached leaves a method that belongs to an interface alone.
 static void free_fun_defs(astlist_t* fun_defs)
@@ -944,6 +1011,11 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     find_possible_fun_defs(opt, antecedent_type, &possible_fun_defs,
       &possible_obj_caps);
 
+  size_t t_param_count = ast_childcount(t_params);
+
+  // Names the type parameters that the types of the possible fun defs use.
+  ast_t* def_args = NULL;
+
   // If there's more than one possible fun defs, rule out impossible ones by
   // comparing each fun def by some basic criteria against the lambda, and
   // combine those that join_fun_defs can. Create a new list containing only the
@@ -952,6 +1024,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   {
     astlist_t* new_fun_defs = NULL;
     astlist_t* new_obj_caps = NULL;
+    bool found_same_t_param_count = false;
 
     astlist_t* fun_def_cursor = possible_fun_defs;
     astlist_t* obj_cap_cursor = possible_obj_caps;
@@ -999,6 +1072,44 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
         ast_free_unattached(fun_def);
         ast_free_unattached(def_obj_cap);
         continue;
+      }
+
+      // Once a def has the same number of type parameters, all must have it.
+      bool same_t_param_count = ast_childcount(def_t_params) == t_param_count;
+
+      if(!same_t_param_count && found_same_t_param_count)
+      {
+        ast_free_unattached(fun_def);
+        ast_free_unattached(def_obj_cap);
+        continue;
+      }
+
+      if(same_t_param_count && !found_same_t_param_count)
+      {
+        free_fun_defs(new_fun_defs);
+        new_fun_defs = NULL;
+
+        for(astlist_t* oc = new_obj_caps; oc != NULL; oc = astlist_next(oc))
+          ast_free_unattached(astlist_data(oc));
+
+        astlist_free(new_obj_caps);
+        new_obj_caps = NULL;
+        found_same_t_param_count = true;
+      }
+
+      // Make these fun defs use the type parameters of the first one, so that
+      // their types can be compared.
+      if(same_t_param_count && (t_param_count > 0))
+      {
+        if(def_args == NULL)
+        {
+          def_args = typeargs_naming_typeparams(def_t_params);
+        } else {
+          ast_t* reified = reify_method_def(fun_def, def_t_params, def_args,
+            opt);
+          ast_free_unattached(fun_def);
+          fun_def = reified;
+        }
       }
 
       // TODO: This logic could potentially be expanded to do deeper
@@ -1052,6 +1163,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     // Try to complete the lambda's type info by inferring from the lambda type.
     if(!is_typecheck_error(fun_def))
     {
+      if((def_args == NULL) && (ast_childcount(ast_childidx(fun_def, 2)) > 0))
+        def_args = typeargs_naming_typeparams(ast_childidx(fun_def, 2));
+
       // Infer the object cap, receiver cap, and return type if unspecified.
       if(ast_id(obj_cap) == TK_NONE)
       {
@@ -1065,7 +1179,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       if(ast_id(receiver_cap) == TK_NONE)
         ast_replace(&receiver_cap, ast_child(fun_def));
       if(ast_id(ret_type) == TK_NONE)
-        ast_replace(&ret_type, ast_childidx(fun_def, 4));
+        infer_lambda_type(&ret_type, ast_childidx(fun_def, 4), def_args,
+          t_params);
 
       // Infer the type of any parameters that were left unspecified.
       ast_t* param = ast_child(params);
@@ -1084,12 +1199,14 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
             module_hygienic_id(&opt->check, opt), opt->strtab);
           ast_set_nice_name(new_id, "_", opt->strtab);
           ast_replace(&param_id, new_id);
-          ast_replace(&param_type, ast_childidx(def_param, 1));
+          infer_lambda_type(&param_type, ast_childidx(def_param, 1), def_args,
+            t_params);
         }
         // Give a type-unspecified parameter the type of the expected parameter.
         else if(ast_id(param_type) == TK_NONE)
         {
-          ast_replace(&param_type, ast_childidx(def_param, 1));
+          infer_lambda_type(&param_type, ast_childidx(def_param, 1), def_args,
+            t_params);
         }
 
         param = ast_sibling(param);
@@ -1106,6 +1223,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     ast_free_unattached(astlist_data(oc));
   }
   astlist_free(possible_obj_caps);
+
+  ast_free_unattached(def_args);
 
   if(antecedent_owner != NULL)
     ast_free_unattached(antecedent_owner);
@@ -1135,6 +1254,19 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
           ast_error_continue(opt->check.errors, astlist_data(fun_def_cursor),
             "this lambda interface is inferred, but it's not the only one");
         }
+      }
+      else if((astlist_length(possible_fun_defs) == 1) &&
+        !is_typecheck_error(astlist_data(possible_fun_defs)))
+      {
+        ast_t* fun_def = astlist_data(possible_fun_defs);
+        AST_GET_CHILDREN(fun_def, def_cap, def_name, def_t_params, def_params);
+
+        // Not if the method has no parameter at this place.
+        if((ast_childcount(def_t_params) != t_param_count) &&
+          (ast_index(param) < ast_childcount(def_params)))
+          ast_error_continue(opt->check.errors, fun_def,
+            "this lambda interface is inferred, but its method has a different "
+            "number of type parameters than the lambda");
       }
 
       free_fun_defs(possible_fun_defs);

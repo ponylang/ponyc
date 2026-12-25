@@ -645,6 +645,201 @@ TEST_F(LambdaTest, CantInferFromGenericLambdaInterfacesThatBothFit)
 }
 
 
+// The lambda gets its missing types from a method with type parameters. Those
+// types use the lambda's own type parameters.
+TEST_F(LambdaTest, InferFromGenericMethod)
+{
+  static const char* const lambdas[][2] =
+  {
+    // A parameter, the result, or both.
+    {"{[Z: Any val](Z): Z} val", "{[Z: Any val](z) => z}"},
+    {"{[Z: Any val](Z): Z} val", "{[Z: Any val](z): Z => z}"},
+    {"{[Z: Any val](Z): Z} val", "{[Z: Any val](z: Z) => z}"},
+    // With another name, and in another order.
+    {"{[Z: Any val](Z): Z} val", "{[Y: Any val](y) => y}"},
+    {"{[Z: Any val, Y: Any val](Z, Y): Y} val",
+      "{[Y: Any val, Z: Any val](a, b) => b}"},
+    // Inside other types.
+    {"{[Z: Any val](Array[Z] val, Z): (Z | None)} val",
+      "{[Y: Any val](a, y) => y}"},
+    // With the type parameter of the class.
+    {"{[Z: A](Z): (Z | A)} val", "{[Z: A](z) => z}"},
+    {"{[Z: A](Z): A} val", "{[Z: A](z) => z}"},
+    // The lambda's constraint allows more. Its type parameter has the
+    // capability of its own constraint.
+    {"{[Z: Any val](Z): Z} val", "{[Z: Any #read](z) => z}"},
+    // Aliased and ephemeral.
+    {"{[Z: Any #any](Z): Z^} val", "{[Y: Any #any](y) => consume y}"},
+    {"{[Z: Any #any](Z!): Z!} val", "{[Y: Any #any](y) => y}"},
+    // Only the member with as many type parameters counts.
+    {"({[Z: Any val](Z): Z} val | {(U8): U8} val)", "{(n) => n + 1}"},
+    {"({[Z: Any val](Z): Z} val | {(U8): U8} val)", "{[Z: Any val](z) => z}"},
+    // The capability comes from the member that counts too.
+    {"({(U8): U8} val | {[Z: Any val](Z): Z} ref)", "{(n) => n + 1}"},
+    // Two members with as many type parameters, and the same types where the
+    // lambda leaves them out.
+    {"({[Z: Any val](Array[Z] val, U8): None} val | "
+      "{[Y: Any val](Array[Y] val, U16): None} val)",
+      "{[X: Any val](a, n: U8) => None}"},
+    // The results differ, so the lambda doesn't get its result type from them.
+    {"({[Z: Any val](Z): (Array[Z] val | None)} val | "
+      "{[Y: Any val](Y): (Array[U8] val | None)} val)",
+      "{[X: Any val](x: X) => None}"},
+    {"({[Z: Any val, Y: Any val](Z, Y): (Z | None)} val | "
+      "{[Z: Any val, Y: Any val](Z, Y): (Y | None)} val)",
+      "{[Z: Any val, Y: Any val](z: Z, y: Y) => None}"},
+    // The only method has another number of type parameters. The lambda still
+    // gets the capability, and a type without the method's type parameters.
+    {"({[Z: Any val](Z, U8): U8} iso | Any val)",
+      "{ref(z: U8, n)(m = U8(0)) => m = n}"},
+    // The same, with a member that has another number of parameters.
+    {"({[Z: Any val](Z, U8): U8} iso | {(U8, U8, U8): U8} ref | Any val)",
+      "{(z: U8, n) => n}"}
+  };
+
+  for(const auto& l : lambdas)
+  {
+    std::string src = std::string("class K[A: Any val]\n"
+      "  fun f(): ") + l[0] + " =>\n"
+      "    " + l[1] + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The lambda's type parameter can't have the name of the class's. It's the same
+// error if the types are written in the lambda.
+TEST_F(LambdaTest, InferFromGenericMethodWithNameOfEnclosingTypeParam)
+{
+  const char* src =
+    "class K[Z: Any val]\n"
+    "  fun f(): {[Y: Any val](Y, Z): Z} val =>\n"
+    "    {[Z: Any val](y, z) => z}\n";
+
+  TEST_ERRORS_1(src, "can't reuse name 'Z'");
+}
+
+TEST_F(LambdaTest, CantInferFromMethodWithOtherNumberOfTypeParams)
+{
+  static const char* const other_count = "this lambda interface is inferred, "
+    "but its method has a different number of type parameters than the lambda";
+  static const char* const not_only_one =
+    "this lambda interface is inferred, but it's not the only one";
+
+  struct
+  {
+    const char* type;
+    const char* lambda;
+    const char* frames[3];
+  } static const lambdas[] =
+  {
+    {"{[Z: Any val](Z): Z} val", "{(z) => z}", {other_count, NULL}},
+    {"{[Z: Any val](Z): Z} val", "{[Y: Any val, Z: Any val](z) => z}",
+      {other_count, NULL}},
+    // If `z` got the method's type parameter as its type, this would compile,
+    // because the lambda would be an Any val.
+    {"({[Z: Any val](Z): Z} ref | Any val)", "{(z) => z} val",
+      {other_count, NULL}},
+    // Inside another type, and for a parameter without a name.
+    {"({[Z: Any val](Array[Z] val): None} ref | Any val)", "{(z) => None} val",
+      {other_count, NULL}},
+    {"({[Z: Any val](Z): None} ref | Any val)", "{(_) => None} val",
+      {other_count, NULL}},
+    // The method has no second parameter, so its type parameters don't matter.
+    {"{[Z: Any val](U8): U8} val", "{(n: U8, m): U8 => n}", {NULL}},
+    // No member has as many type parameters as the lambda.
+    {"({[Z: Any val](Z): Z} val | {[Z: Any val](Array[Z] val): Z} val)",
+      "{(z) => z}", {not_only_one, not_only_one, NULL}}
+  };
+
+  for(const auto& l : lambdas)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f(): ") + l.type + " =>\n"
+      "    " + l.lambda + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    const char* errs[] = {
+      "a lambda parameter must specify a type or be inferable from context",
+      NULL};
+    const char** frames[] = {const_cast<const char**>(l.frames), NULL};
+    DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+  }
+}
+
+// A name can't express the capability changes of the type that's left out.
+TEST_F(LambdaTest, CantInferTypeWithCapabilityChangesFromGenericMethod)
+{
+  const char* src =
+    "type T[Y: Any #any] is Y\n"
+    "primitive P\n"
+    "  fun f(): {[Z: Any #any](box->T[Z] box): None} val =>\n"
+    "    {[Z: Any #any](a) => None}\n";
+
+  TEST_ERRORS_1(src,
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+// The type parameters have the same name, but the lambda's allows more types.
+TEST_F(LambdaTest, GenericLambdaDoesntGetConstraintFromMethod)
+{
+  const char* src =
+    "interface val S\n"
+    "  fun s(): U8\n"
+    "primitive P\n"
+    "  fun f(): {[Z: S](Z): U8} val =>\n"
+    "    {[Z: Any val](z) => z.s()}\n";
+
+  TEST_ERRORS_1(src, "couldn't find 's' in 'Any'");
+}
+
+// The type argument of I has the name of the type parameter of its method, so
+// the compiler renames the one of the method.
+TEST_F(LambdaTest, InferFromGenericMethodWithRenamedTypeParam)
+{
+  const char* src =
+    "interface val I[X: Any val]\n"
+    "  fun apply[A: Any val](a: A, x: X): (A | X) =>\n"
+    "    let f: I[A] = {[Z: Any val](z, y): (Z | A) => z}\n"
+    "    a\n";
+
+  TEST_COMPILE(src);
+}
+
+// The two methods have different types for a parameter that the lambda leaves
+// out, although the type parameters are the same.
+TEST_F(LambdaTest, CantInferFromGenericMethodsWithDifferentTypes)
+{
+  static const char* const types[] =
+  {
+    "({[Z: Any val](Array[Z] val): None} val | "
+      "{[Z: Any val](Array[U8] val): None} val)",
+    "({[Z: Any val, Y: Any val](Z): None} val | "
+      "{[Z: Any val, Y: Any val](Y): None} val)"
+  };
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f(): ") + types[i] + " =>\n"
+      "    " + (i == 0 ? "{[Z: Any val](z) => None}\n" :
+      "{[Z: Any val, Y: Any val](z) => None}\n");
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "a lambda parameter must specify a type or be inferable from context");
+  }
+}
+
+
 TEST_F(LambdaTest, CantInferFromAmbiguousLambdaChoices)
 {
   const char* src =
