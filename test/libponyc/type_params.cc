@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <cstring>
 #include <string>
+#include <vector>
 
 #include <ast/ast.h>
 
@@ -7446,8 +7448,8 @@ TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
 
 TEST_F(TypeParamsTest, BoundsThatShareTypeParametersAreCheckedInBoundedTime)
 {
-  // The bound of each type parameter of f names the one before it twice, and
-  // the check of f's result starts again with X3 as A. If a walk through the
+  // The bounds of X1, X2 and X3 each name the type parameter before it twice,
+  // and the check of f's result starts again with X3 as A. If a walk through the
   // bounds looked at a type parameter each time a bound names it, each step
   // would take eight times as long as the one before it.
   const char* src =
@@ -7470,7 +7472,7 @@ TEST_F(TypeParamsTest, BoundsThatShareTypeParametersAreCheckedInBoundedTime)
     "primitive P\n"
     "  fun g[A: Any val](n: N[A]): T[A] => n\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TypeParamsTest, GuardThatAddsABoundAtEachStepIsCheckedInBoundedTime)
@@ -7521,6 +7523,146 @@ TEST_F(TypeParamsTest, ChainThatEndsAfterEachTypeParameterIsNarrowed)
   src += "primitive P\n"
     "  fun g[A: Any val](n: N[A]): T[A] => n\n";
   SCOPED_TRACE(src);
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+// An interface called `name` with type parameters A0, A1 and so on.
+// Each of `orders` gives it a method that returns the interface with the
+// method's type parameters in that order. With `guarded`, that is only so if
+// each type parameter has a bound of its own.
+static std::string moves_typeparams(const char* name,
+  const std::vector<std::vector<int>>& orders, bool guarded)
+{
+  size_t count = orders[0].size();
+  std::string type = std::string("interface val ") + name + "[";
+  std::string params;
+  std::string guard;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string sep = (i == 0) ? "" : ", ";
+    type += sep + "A" + n + ": Any val";
+    params += sep + "B" + n + ": A" + n;
+    guard += ((i == 0) ? " iftype B" : " and B") + n + " <: S" + n;
+  }
+
+  type += "]\n";
+
+  for(size_t m = 0; m < orders.size(); m++)
+  {
+    std::string method = "  fun f" + std::to_string(m) + "[" + params + "](): ";
+    std::string args;
+
+    for(int i : orders[m])
+      args += (args.empty() ? "B" : ", B") + std::to_string(i);
+
+    type += method + name + "[" + args + "]" + (guarded ? guard : "") + "\n";
+
+    if(guarded)
+      type += method + "Any val\n";
+  }
+
+  return type;
+}
+
+TEST_F(TypeParamsTest, MethodsThatMoveTypeParametersCompileInBoundedTime)
+{
+  // Each step of these checks has new type parameters, and each of those is
+  // bounded by one from the step before it. The check has to close when a step
+  // has the same bounds as an earlier one, although there are more type
+  // parameters between them and the first ones.
+  struct
+  {
+    std::vector<std::vector<int>> orders;
+    bool guarded;
+  } cases[] =
+  {
+    {{{1, 2, 3, 4, 5, 6, 0}}, false},
+    {{{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0}}, false},
+    {{{1, 0, 2, 3}, {1, 2, 3, 0}}, false},
+    {{{1, 0, 2, 3, 4}, {1, 2, 3, 4, 0}}, false},
+    {{{1, 2, 3, 4, 0}}, true},
+    {{{1, 2, 3, 4, 5, 6, 0}}, true}
+  };
+
+  for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string src;
+    std::string params;
+    std::string args;
+
+    for(size_t j = 0; j < cases[i].orders[0].size(); j++)
+    {
+      std::string n = std::to_string(j);
+      src += "trait val S" + n + "\n  fun s" + n + "(): U8\n";
+      params += (args.empty() ? "A" : ", A") + n + ": Any val";
+      args += (args.empty() ? "A" : ", A") + n;
+    }
+
+    src += moves_typeparams("T", cases[i].orders, cases[i].guarded) +
+      moves_typeparams("N", cases[i].orders, cases[i].guarded) +
+      "primitive P\n"
+      "  fun g[" + params + "](n: N[" + args + "]): T[" + args + "] => n\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(TypeParamsTest, StepWithoutTheBoundOfAnEarlierStepIsCompared)
+{
+  // f moves the type arguments. For the first two steps, the first one has the
+  // bound S. For the third one it doesn't, so N's `first` returns less than S.
+  const char* src =
+    "trait val S\n"
+    "  fun s(): U8\n"
+    "interface val T[A: Any val, B: Any val, C: Any val]\n"
+    "  fun first(): S\n"
+    "  fun f[X: A, Y: B, Z: C](): T[Y, Z, X]\n"
+    "interface val N[A: Any val, B: Any val, C: Any val]\n"
+    "  fun first(): A\n"
+    "  fun f[X: A, Y: B, Z: C](): N[Y, Z, X]\n"
+    "primitive P\n"
+    "  fun g[A: S, B: S, C: Any val](n: N[A, B, C]): T[A, B, C] => n\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  // With the bound for all three, it is a subtype.
+  std::string all = src;
+  size_t c = all.rfind("C: Any val");
+  all.replace(c, strlen("C: Any val"), "C: S");
+  DO(test_compile(all.c_str(), "expr"));
+}
+
+TEST_F(TypeParamsTest, GuardsThatNameTheTypeOfTheResultCompileInBoundedTime)
+{
+  // The results are the two types that the check is about, so comparing them
+  // takes no time. Comparing the guards of earlier methods does.
+  std::string src;
+
+  for(const char* name : {"T", "N"})
+  {
+    std::string t = name;
+    std::string f = "  fun f[X: Any val, Y: Any val](x: X): " + t + "[A]";
+    src += "interface val " + t + "[A: Any val]\n"
+      "  fun pp(): A\n" +
+      f + " iftype X <: " + t + "[Y] and Y <: " + t + "[X]\n" +
+      f + " iftype X <: " + t + "[Y]\n" +
+      f + " iftype Y <: " + t + "[X]\n" +
+      f + "\n";
+  }
+
+  src += "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
   DO(test_compile(src.c_str(), "expr"));
 }
 

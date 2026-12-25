@@ -3424,12 +3424,19 @@ static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases)
 
 static const int MAX_ALIASES = 4;
 
-// Whether a check of `a` against `b`, the same type of two signatures, looks at
-// an interface of the given kind.
-static bool compares_interface(ast_t* a, ast_t* b, interface_kind_t kind)
+static bool assumption_implies(ast_t* query_sub, ast_t* query_super,
+  ast_t* stored_sub, ast_t* stored_super, int tag);
+
+// Whether a check of `sub` against `super`, the same type of two signatures,
+// looks at an interface of the given kind. If this check is already in
+// progress, it ends at once.
+static bool compares_interface(ast_t* sub, ast_t* super, interface_kind_t kind)
 {
-  return !type_same_tree(a, b) && (names_interface(a, kind, MAX_ALIASES) ||
-    names_interface(b, kind, MAX_ALIASES));
+  return !type_same_tree(sub, super) &&
+    (names_interface(sub, kind, MAX_ALIASES) ||
+      names_interface(super, kind, MAX_ALIASES)) &&
+    !type_assume_hits_below_floor(TYPE_ASSUME_SUBTYPE, sub, super,
+      type_assume_depth(TYPE_ASSUME_SUBTYPE), assumption_implies);
 }
 
 // Whether a check of one signature against the other looks at an interface of
@@ -3448,7 +3455,8 @@ static bool signatures_compare_interface(ast_t* sub, ast_t* super,
 
     for(; (a != NULL) && (b != NULL); a = ast_sibling(a), b = ast_sibling(b))
     {
-      if(compares_interface(ast_childidx(a, 1), ast_childidx(b, 1), kind))
+      // The subtype's method has to accept what the supertype's does.
+      if(compares_interface(ast_childidx(b, 1), ast_childidx(a, 1), kind))
         return true;
     }
   }
@@ -6243,6 +6251,7 @@ typedef struct renaming_t
   size_t count;
   size_t alloc;
   size_t tries;
+  astlist_t* named; // See find_named.
 } renaming_t;
 
 // Record that `to` takes the place of `from`. False if the renaming is then not
@@ -6443,6 +6452,119 @@ static bool is_renamed_root(ast_t* bound, ast_t* constraint, renaming_t* r)
   return false;
 }
 
+// Find the type parameters that matter to a check of `type` for more than their
+// bounds, and add their roots to `named`. Those are the ones that `type` names,
+// and the ones inside a bound that those lead to, such as `Y` in
+// `[X: Get[Y]]`. A type parameter that is a bound itself, such as `Y` in
+// `[X: Y]` or `[X: (Y & S)]`, isn't one. `bound` is whether `type` is a bound.
+// `seen` has the type parameters whose bounds this has looked at.
+static void find_named(ast_t* type, bool bound, astlist_t** named,
+  astlist_t** seen)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(def == NULL)
+      return;
+
+    ast_t* root = typeparam_root(def);
+
+    if((!bound || !is_plain_typeparamref(type)) && !astlist_find(*named, root))
+      *named = astlist_push(*named, root);
+
+    if(!astlist_find(*seen, def))
+    {
+      *seen = astlist_push(*seen, def);
+      find_named(ast_childidx(def, 1), true, named, seen);
+    }
+
+    return;
+  }
+
+  bound = bound && (ast_id(type) == TK_ISECTTYPE);
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    find_named(c, bound, named, seen);
+}
+
+// Whether `bound` is `type`, or implies it as a bound. `seen` has the type
+// parameters whose bounds this has looked at.
+static bool implies_bound(ast_t* bound, ast_t* type, astlist_t** seen)
+{
+  if(type_assume_same(bound, type, true))
+    return true;
+
+  if(is_plain_typeparamref(bound))
+  {
+    ast_t* def = (ast_t*)ast_data(bound);
+
+    if(astlist_find(*seen, def))
+      return false;
+
+    *seen = astlist_push(*seen, def);
+    return implies_bound(ast_childidx(def, 1), type, seen);
+  }
+
+  if(ast_id(bound) != TK_ISECTTYPE)
+    return false;
+
+  for(ast_t* c = ast_child(bound); c != NULL; c = ast_sibling(c))
+  {
+    if(implies_bound(c, type, seen))
+      return true;
+  }
+
+  return false;
+}
+
+// Add the members of `constraint` to `goals`, with the bounds of a type
+// parameter in place of one that isn't in `named`. Nothing in the check names
+// that one, so only what it's bounded by matters. Otherwise, a recursive check
+// would only close when the query has as many type parameters between the ones
+// that it names and their bounds. `seen` has the ones that were replaced. A
+// member that names no type parameter is no goal, because a renaming doesn't
+// change it. False if `bound` doesn't imply such a member.
+static bool add_goals(ast_t* goals, ast_t* constraint, ast_t* bound,
+  astlist_t* named, astlist_t** seen)
+{
+  if(ast_id(constraint) == TK_ISECTTYPE)
+  {
+    for(ast_t* c = ast_child(constraint); c != NULL; c = ast_sibling(c))
+    {
+      if(!add_goals(goals, c, bound, named, seen))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(is_plain_typeparamref(constraint))
+  {
+    ast_t* def = (ast_t*)ast_data(constraint);
+
+    if(!astlist_find(named, typeparam_root(def)))
+    {
+      if(astlist_find(*seen, def))
+        return true;
+
+      *seen = astlist_push(*seen, def);
+      return add_goals(goals, ast_childidx(def, 1), bound, named, seen);
+    }
+  }
+
+  if(!type_has_typeparamref(constraint))
+  {
+    astlist_t* looked_at = NULL;
+    bool implied = implies_bound(bound, constraint, &looked_at);
+    astlist_free(looked_at);
+    return implied;
+  }
+
+  ast_append(goals, ast_dup(constraint));
+  return true;
+}
+
 static bool is_renaming(renaming_t* r, size_t i);
 
 static bool meets_goals(renaming_t* r, const bound_goal_t* goal, size_t i);
@@ -6535,8 +6657,16 @@ static bool is_renaming(renaming_t* r, size_t i)
       is_renaming(r, i + 1);
   }
 
-  bound_goal_t goal = {constraint, false, ast_childidx(to, 1), NULL};
-  return meets_goals(r, &goal, i + 1);
+  ast_t* goals = ast_from(constraint, TK_ISECTTYPE);
+  ast_t* bound = ast_childidx(to, 1);
+  astlist_t* seen = NULL;
+  bool ok = add_goals(goals, constraint, bound, r->named, &seen);
+  astlist_free(seen);
+
+  bound_goal_t goal = {ast_child(goals), true, bound, NULL};
+  ok = ok && meets_goals(r, (goal.constraint != NULL) ? &goal : NULL, i + 1);
+  ast_free_unattached(goals);
+  return ok;
 }
 
 // Whether the types of the query can only be the same as the stored ones once
@@ -6566,12 +6696,21 @@ static bool names_other_typeparams(ast_t* query, ast_t* stored)
 static bool is_assumption_instance(ast_t* query_sub, ast_t* query_super,
   ast_t* stored_sub, ast_t* stored_super)
 {
-  renaming_t r = {NULL, 0, 0, RENAMING_TRIES};
+  renaming_t r = {NULL, 0, 0, RENAMING_TRIES, NULL};
   bool ok = (names_other_typeparams(query_sub, stored_sub) ||
     names_other_typeparams(query_super, stored_super)) &&
     is_renamed(query_sub, stored_sub, &r) &&
-    is_renamed(query_super, stored_super, &r) && !reorders(&r) &&
-    is_renaming(&r, 0);
+    is_renamed(query_super, stored_super, &r) && !reorders(&r);
+
+  if(ok)
+  {
+    astlist_t* seen = NULL;
+    find_named(stored_sub, false, &r.named, &seen);
+    find_named(stored_super, false, &r.named, &seen);
+    astlist_free(seen);
+    ok = is_renaming(&r, 0);
+    astlist_free(r.named);
+  }
 
   if(r.pairs != NULL)
     ponyint_pool_free_size(r.alloc * sizeof(renamed_t), r.pairs);
@@ -6858,7 +6997,7 @@ static bool guard_stops_pair(ast_t* sub, ast_t* super)
   needs_too_much = (extra_checks > SUBTYPE_EXTRA_CHECKS) ||
     (different > SUBTYPE_CHAIN_LIMIT) || (size > SUBTYPE_SIZE_LIMIT) ||
     ((check_depth + nesting) > SUBTYPE_DEPTH_LIMIT) ||
-    (type_assume_bounds(sub, super) > SUBTYPE_BOUNDS_LIMIT);
+    (type_assume_narrowed(sub, super) > SUBTYPE_NARROWED_LIMIT);
   return needs_too_much;
 }
 

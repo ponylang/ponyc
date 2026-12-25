@@ -934,9 +934,10 @@ typedef struct lasting_copy_t
 
 // The results of lasting_typeparam. The constraints of many type parameters can
 // lead to the same one, and copying it for each way to get there can take
-// exponentially long. `leads_back` is the smallest depth in the path of a type
-// parameter that the last constraint leads back to. Such a constraint names the
-// root of that one, so the result isn't the same on another path.
+// exponentially long. `leads_back` is the depth in the path of the outermost
+// type parameter that the last constraint leads back to, or SIZE_MAX if there
+// is none. Such a constraint names the root of that one, so the result isn't
+// the same on another path.
 typedef struct lasting_copies_t
 {
   lasting_copy_t* first;

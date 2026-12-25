@@ -450,8 +450,8 @@ static void isect_add(ast_t* isect, ast_t* type)
   ast_append(isect, ast_dup(type));
 }
 
-// An intersection of two bounds that keeps both, even if one gives the other.
-// The caller frees it. In a check of a recursive type, a bound can have the
+// An intersection of two bounds that keeps both, even if one gives the other,
+// or the one type if both are the same. The caller frees it. In a check of a recursive type, a bound can have the
 // bounds of all earlier steps, so without the check for the same member, it
 // can double at each step.
 static ast_t* isect_keeping_both(ast_t* a, ast_t* b)
@@ -464,6 +464,7 @@ static ast_t* isect_keeping_both(ast_t* a, ast_t* b)
     return isect;
 
   ast_t* only = ast_dup(ast_child(isect));
+  ast_set_scope(only, NULL);
   ast_free_unattached(isect);
   return only;
 }
