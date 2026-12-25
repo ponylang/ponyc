@@ -20,6 +20,8 @@ primitive \nodoc\ _DefinitionIntegrationTests is TestList
     test(_DefinitionTupleIntegrationTest.create(server))
     test(_DefinitionTypeAliasIntegrationTest.create(server))
     test(_DefinitionLastEntityBarePrimTest.create(server))
+    test(_DefinitionNarrowedTypeParamTest.create(server))
+    test(_DefinitionInheritedTypeParamTest.create(server))
 
 class \nodoc\ iso _DefinitionClassIntegrationTest is UnitTest
   let _server: _LspTestServer
@@ -43,6 +45,66 @@ class \nodoc\ iso _DefinitionClassIntegrationTest is UnitTest
         _DefinitionChecker(13, 9, [("_class.pony", (9, 2), (10, 10))])
         // no definition on docstring content
         _DefinitionChecker(1, 4, [])])
+
+class \nodoc\ iso _DefinitionNarrowedTypeParamTest is UnitTest
+  """
+  In an `iftype`, the compiler has another version of the type parameter. Its
+  definition is the declaration, and not all the code up to the `iftype`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "definition/integration/narrowed_type_param"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "definition/_narrowed_type_param.pony",
+      [ // outside of an `iftype`
+        _DefinitionChecker(
+          1, 20, [("_narrowed_type_param.pony", (0, 25), (0, 42))])
+        // the condition of an `iftype`, and in it
+        _DefinitionChecker(
+          5, 11, [("_narrowed_type_param.pony", (0, 25), (0, 42))])
+        _DefinitionChecker(
+          6, 16, [("_narrowed_type_param.pony", (0, 25), (0, 42))])
+        _DefinitionChecker(
+          7, 13, [("_narrowed_type_param.pony", (0, 25), (0, 42))])
+        _DefinitionChecker(
+          8, 19, [("_narrowed_type_param.pony", (0, 25), (0, 42))])
+        // a guard, and the parameter of its method
+        _DefinitionChecker(
+          12, 42, [("_narrowed_type_param.pony", (12, 14), (12, 24))])
+        _DefinitionChecker(
+          12, 32, [("_narrowed_type_param.pony", (12, 14), (12, 24))])
+        // a lambda in a method with a guard
+        _DefinitionChecker(
+          13, 23, [("_narrowed_type_param.pony", (12, 14), (12, 24))]) ])
+
+class \nodoc\ iso _DefinitionInheritedTypeParamTest is UnitTest
+  """
+  The type that inherits the method is written before the trait. Its copy of the
+  method has the same positions, but other types in the constraints.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "definition/integration/inherited_type_param"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "definition/_inherited_type_param.pony",
+      [ _DefinitionChecker(
+          3, 39, [("_inherited_type_param.pony", (3, 8), (3, 12))])
+        _DefinitionChecker(
+          3, 45, [("_inherited_type_param.pony", (3, 14), (3, 34))]) ])
 
 class \nodoc\ iso _DefinitionThisIntegrationTest is UnitTest
   let _server: _LspTestServer

@@ -738,13 +738,14 @@ class \nodoc\ iso _SelectionRangeExpressionsTest is UnitTest
   fun name(): String => "selection_range/integration/expressions"
 
   fun apply(h: TestHelper) =>
-    let file: _SrRange = (0, 0, 109, 46)
+    let file: _SrRange = (0, 0, 122, 23)
     let expressions: _SrRange = (2, 0, 29, 30)
     let none: _SrRange = (36, 0, 50, 5)
     let calls: _SrRange = (52, 0, 65, 35)
     let literals: _SrRange = (76, 0, 99, 7)
     let inferred: _SrRange = (101, 0, 109, 46)
     let actor_calls: _SrRange = (67, 0, 74, 38)
+    let loops: _SrRange = (111, 0, 117, 7)
     _RunLspChecks(
       h,
       _server,
@@ -1126,7 +1127,12 @@ class \nodoc\ iso _SelectionRangeExpressionsTest is UnitTest
         // `i` in a `for`
         _SelectionRangeChainChecker(
           (63, 8),
-          [(63, 4, 63, 39); (56, 4, 63, 39); (55, 2, 63, 39); calls; file]
+          [ (63, 8, 63, 9)
+            (63, 4, 63, 39)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
           where exactly = true)
         // after `if`, in a literal that is copied for each constructor
         _SelectionRangeChainChecker(
@@ -1337,6 +1343,61 @@ class \nodoc\ iso _SelectionRangeExpressionsTest is UnitTest
             (72, 2, 74, 38)
             (68, 2, 74, 38)
             actor_calls
+            file ]
+          where exactly = true)
+        // the `_` of a `for`
+        _SelectionRangeChainChecker(
+          (113, 8),
+          [ (113, 8, 113, 9)
+            (113, 4, 113, 39)
+            (113, 4, 117, 7)
+            (112, 2, 117, 7)
+            loops
+            file ]
+          where exactly = true)
+        // the variable of a `with`
+        _SelectionRangeChainChecker(
+          (114, 9),
+          [ (114, 9, 114, 14)
+            (114, 9, 114, 36)
+            (114, 4, 114, 56)
+            (113, 4, 117, 7)
+            (112, 2, 117, 7)
+            loops
+            file ]
+          where exactly = true)
+        // the value of that variable
+        _SelectionRangeChainChecker(
+          (114, 17),
+          [ (114, 17, 114, 36)
+            (114, 9, 114, 36)
+            (114, 4, 114, 56)
+            (113, 4, 117, 7)
+            (112, 2, 117, 7)
+            loops
+            file ]
+          where exactly = true)
+        // the `(` of a `with` with a tuple
+        _SelectionRangeChainChecker(
+          (115, 9),
+          [ (115, 9, 115, 22)
+            (115, 9, 115, 67)
+            (115, 4, 117, 7)
+            (113, 4, 117, 7)
+            (112, 2, 117, 7)
+            loops
+            file ]
+          where exactly = true)
+        // a variable in that tuple
+        _SelectionRangeChainChecker(
+          (115, 10),
+          [ (115, 10, 115, 14)
+            (115, 9, 115, 22)
+            (115, 9, 115, 67)
+            (115, 4, 117, 7)
+            (113, 4, 117, 7)
+            (112, 2, 117, 7)
+            loops
             file ]
           where exactly = true)
       ])

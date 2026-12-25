@@ -139,6 +139,7 @@ primitive HoverFormatter
     | TokenIds.tk_reference()
     | TokenIds.tk_typeref()
     | TokenIds.tk_typealiasref()
+    | TokenIds.tk_typeparamref()
     | TokenIds.tk_nominal() => _format_reference(ast)
 
     // Function/method/constructor calls
@@ -302,7 +303,7 @@ primitive HoverFormatter
     """
     let keyword: String val =
       match ast.id()
-      | TokenIds.tk_let() => "let"
+      | TokenIds.tk_let() | TokenIds.tk_match_capture() => "let"
       | TokenIds.tk_var() => "var"
       else return None
       end
@@ -338,6 +339,12 @@ primitive HoverFormatter
     """
     try format_param(_DeclarationReader.param(ast)?) end
 
+  fun _format_type_param(ast: AST box): (String | None) =>
+    """
+    Format type parameter declarations.
+    """
+    try _wrap_code_block(_TypeFormatter.extract_type_param(ast)?) end
+
   fun _format_declaration(ast: AST box): (String | None) =>
     """
     Format a declaration AST node based on its type. Returns None for
@@ -362,9 +369,11 @@ primitive HoverFormatter
     | TokenIds.tk_embed() => _format_field(ast)
 
     | TokenIds.tk_let()
-    | TokenIds.tk_var() => _format_local_var(ast)
+    | TokenIds.tk_var()
+    | TokenIds.tk_match_capture() => _format_local_var(ast)
 
     | TokenIds.tk_param() => _format_param(ast)
+    | TokenIds.tk_typeparam() => _format_type_param(ast)
     else
       None
     end

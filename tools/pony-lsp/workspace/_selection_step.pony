@@ -60,6 +60,8 @@ primitive _SelectionStep
     // `x as T` is a `match` at the `as`, with a block for `x` and a case.
     | TokenIds.tk_cases() | TokenIds.tk_case() =>
       if SourceText.has_name(ast, "as") then return None end
+    // The name in it is the `_`.
+    | TokenIds.tk_dontcare() => return None
     | TokenIds.tk_positionalargs() =>
       if _are_added_arguments(ast) then return None end
     | TokenIds.tk_tuple() | TokenIds.tk_match_capture() =>

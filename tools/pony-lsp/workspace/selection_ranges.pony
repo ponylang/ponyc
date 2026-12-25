@@ -74,6 +74,9 @@ primitive SelectionRanges
           match _SelectionStep(n)
           | let step: AST box => chain.push(step)
           end
+          match _with_binding(n)
+          | let binding: AST box => chain.push(binding)
+          end
         end
         // The initializer of a field is written in the field, although the
         // compiler moves it to a constructor or, for an object literal, to the
@@ -163,6 +166,28 @@ primitive SelectionRanges
       end
     end
     result
+
+  fun _with_binding(assign: AST box): (AST box | None) =>
+    """
+    For the assignment that the compiler makes to `x` in `with x = y do`, return
+    the one with the `y`. The compiler gives the `y` to a variable of its own
+    first, and that one to `x`.
+    """
+    try
+      let value = assign(1)?
+      if
+        (assign.id() == TokenIds.tk_assign()) and
+        (value.id() == TokenIds.tk_letref()) and
+        (value(0)?.token_value() as String).at("$")
+      then
+        var binding = value.definitions()(0)?.parent() as AST
+        if binding.id() == TokenIds.tk_let() then
+          binding = binding.parent() as AST
+        end
+        if binding.id() == TokenIds.tk_assign() then return binding end
+      end
+    end
+    None
 
   fun _written_node(
     node: AST box,

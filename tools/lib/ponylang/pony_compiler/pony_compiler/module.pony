@@ -134,6 +134,8 @@ class val PositionIndex
         None // indexed where it is written, in the parameter
       elseif child'._is_inferred_local_type() then
         None // not in the source
+      elseif child'._is_added_dispose() then
+        None // not in the source
       elseif child'._is_synthetic_literal_field_node() then
         None // anonymous type holds the real TK_FLET/TK_FVAR/TK_EMBED
       elseif (child'.id() == TokenIds.tk_typeargs()) and
@@ -192,6 +194,22 @@ class val PositionIndex
     end
 
   fun _refine_node(node: AST box): AST box =>
+    let refined = _refine_to_name(node)
+    // At the `[` of an array literal, `refined` can be the `Array.create` that
+    // the compiler adds. The literal is the sequence around it.
+    try
+      let assign = (refined.parent() as AST).parent() as AST
+      if
+        (refined.id() == TokenIds.tk_newref()) and
+        assign._is_added_assign() and
+        assign(0)?(0)?._is_added_name()
+      then
+        return assign.parent() as AST
+      end
+    end
+    refined
+
+  fun _refine_to_name(node: AST box): AST box =>
     match node.id()
     | TokenIds.tk_positionalargs() =>
       // first child is TK_SEQ, first child of which is the first param
@@ -314,14 +332,27 @@ class ref _PositionIndexBuilder is ASTVisitor
               return Continue
             end
           end
-        | TokenIds.tk_match_capture() | TokenIds.tk_letref() =>
-          if _is_added_name(ast(0)?) then return Continue end
+        | TokenIds.tk_assign() =>
+          // At the `(` of `with (a, b) = x`, the assignment is all there is.
+          if ast._is_added_assign() and (ast(0)?.id() != TokenIds.tk_tuple())
+          then
+            return Continue
+          end
+        | TokenIds.tk_iftype() | TokenIds.tk_iftypeguard() =>
+          // Without a tuple, the condition of an `iftype` has the position of
+          // its type parameter and would hide it.
+          if ast.position() == ast(0)?.position() then return Continue end
+        | TokenIds.tk_let() | TokenIds.tk_match_capture() | TokenIds.tk_letref()
+        =>
+          if ast(0)?._is_added_name() then return Continue end
         | TokenIds.tk_consume() =>
-          if _is_added_name(ast(1)?(0)?) then return Continue end
+          if ast(1)?(0)?._is_added_name() then return Continue end
         | TokenIds.tk_id() =>
           match (ast.parent() as AST box).id()
-          | TokenIds.tk_match_capture() | TokenIds.tk_letref() =>
-            if _is_added_name(ast) then return Continue end
+          | TokenIds.tk_let() | TokenIds.tk_match_capture()
+          | TokenIds.tk_letref()
+          =>
+            if ast._is_added_name() then return Continue end
           end
         | TokenIds.tk_fvarref()
         | TokenIds.tk_fletref()
@@ -356,16 +387,6 @@ class ref _PositionIndexBuilder is ASTVisitor
       end
     end
     Continue
-
-  fun _is_added_name(id: AST box): Bool =>
-    """
-    Whether the compiler made this name of a local variable. It has a `$`, which
-    a name in the source can't have.
-
-    For `x as T`, the compiler makes a capture and consumes it, all at the
-    position of `T`. An array literal has a variable at the `[`.
-    """
-    try (id.token_value() as String).at("$") else false end
 
   fun index(): this->Array[_Entry] =>
     _index

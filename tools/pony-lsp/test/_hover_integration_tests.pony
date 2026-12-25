@@ -33,6 +33,8 @@ primitive \nodoc\ _HoverIntegrationTests is TestList
     test(_HoverIntegrationTypeFormsTest.create(server))
     test(_HoverIntegrationUnwrittenNamesTest.create(server))
     test(_HoverIntegrationLocalInitialiserTest.create(server))
+    test(_HoverIntegrationUnwrittenTokensTest.create(server))
+    test(_HoverIntegrationCapturesTest.create(server))
 
 class \nodoc\ iso _HoverIntegrationLiteralsTest is UnitTest
   let _server: _LspTestServer
@@ -1010,4 +1012,112 @@ class \nodoc\ iso _HoverIntegrationLocalInitialiserTest is UnitTest
         _DefinitionChecker(
           4, 15, [("_local_initialiser.pony", (1, 2), (1, 32))])
         _DefinitionChecker(
-          8, 14, [("_local_initialiser.pony", (0, 0), (8, 45))]) ])
+          8, 14, [("_local_initialiser.pony", (0, 0), (11, 56))])
+        // the variable of a `for`
+        _TypeDefinitionChecker(
+          11, 8, [("_local_initialiser.pony", (0, 0), (11, 56))]) ])
+
+class \nodoc\ iso _HoverIntegrationUnwrittenTokensTest is UnitTest
+  """
+  There is no hover on the keyword of a declaration, on a capability, or after a
+  name. The compiler gives a type without a capability its default one, and the
+  variable of a `for`, a `with` or a capture is a declaration without a keyword.
+  There is a hover on each character of such a name.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/unwritten_tokens"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_unwritten_tokens.pony",
+      [ // `is _Named`
+        _HoverChecker(0, 26, ["interface _Named"])
+        // `let plain: String`: keyword, name, type
+        _HoverChecker(1, 2, [])
+        _HoverChecker(1, 4, [])
+        _HoverChecker(1, 6, ["let plain: String val"])
+        _HoverChecker(1, 13, ["class String"])
+        _HoverChecker(1, 15, ["class String"])
+        // a type argument
+        _HoverChecker(2, 20, ["interface _Named"])
+        // `fun name(): String`
+        _HoverChecker(4, 4, [])
+        _HoverChecker(4, 14, ["class String"])
+        // the variables of a `for`
+        _HoverChecker(7, 8, ["let word: String val"])
+        _HoverChecker(7, 11, ["let word: String val"])
+        _HoverChecker(10, 9, ["let index: U8 val"])
+        _HoverChecker(10, 16, ["let other: String val"])
+        // the variable of a `with`
+        _HoverChecker(13, 9, ["let guard: _Guard ref"])
+        // a capture
+        _HoverChecker(18, 22, ["var value: String val"])
+        // `fun box name`: the capability
+        _HoverChecker(21, 6, [])
+        _HoverChecker(21, 8, [])
+        // names that start like a keyword
+        _HoverChecker(30, 8, ["let letter: U8 val"])
+        _HoverChecker(36, 22, ["var variable: String val"])
+        // after a short name: `in`, `=`, and the `]` and `,` after a type
+        _HoverChecker(31, 8, ["let x: U8 val"])
+        _HoverChecker(31, 10, [])
+        _HoverChecker(32, 9, ["let g: _Guard ref"])
+        _HoverChecker(32, 11, [])
+        _HoverChecker(29, 22, ["primitive U8"])
+        _HoverChecker(29, 24, [])
+        _HoverChecker(29, 25, [])
+        // the `~` of a partial application, which has a variable of its own
+        _HoverChecker(35, 17, [])
+        // a lambda type without a capability
+        _HoverChecker(38, 21, ["interface"])
+        _HoverChecker(38, 30, [])
+        // `dispose` in a partial application
+        _HoverChecker(39, 21, ["be tag dispose()"]) ])
+
+class \nodoc\ iso _HoverIntegrationCapturesTest is UnitTest
+  """
+  A variable that a `match` captures has the hover of a local variable. A type
+  parameter shows its constraint, which can be another one in an `iftype`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/captures_and_type_params"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_captures_and_type_params.pony",
+      [ // type parameters: declarations, and references in types
+        _HoverChecker(0, 18, ["A: Stringable val"])
+        _HoverChecker(0, 37, ["B: Any val = U8"])
+        _HoverChecker(1, 19, ["A: Stringable val"])
+        _HoverChecker(1, 20, [])
+        _HoverChecker(3, 20, ["A: Stringable val"])
+        _HoverChecker(6, 15, ["C: A"])
+        // in the condition and the body of an `iftype`, and in a guard
+        _HoverChecker(7, 11, ["A: (Stringable val & String val)"])
+        _HoverChecker(8, 16, ["A: (Stringable val & String val)"])
+        _HoverChecker(11, 30, ["A: (Stringable val & String val)"])
+        // variables that a `match` captures: `let`, declaration, reference
+        _HoverChecker(19, 6, [])
+        _HoverChecker(19, 10, ["let text: String val"])
+        _HoverChecker(19, 26, ["let text: String val"])
+        _HoverChecker(20, 10, ["let x: U8 val"])
+        _HoverChecker(20, 11, [])
+        _HoverChecker(23, 30, ["let second: U8 val"])
+        _HoverChecker(23, 45, ["let first: String val"])
+        // the space after the `let`, and the `)` after a capture
+        _HoverChecker(19, 9, [])
+        _HoverChecker(25, 26, [])
+        // There is no name at the `<:`.
+        _DefinitionChecker(7, 13, []) ])

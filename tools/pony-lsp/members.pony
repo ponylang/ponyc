@@ -46,6 +46,57 @@ primitive Members
     end
     result
 
+  fun declared_type_param(type_param: AST box): (AST | None) =>
+    """
+    Return the type parameter that is written at the position of `type_param`,
+    or None if there isn't one. The compiler has copies with that position, for
+    example in an `iftype`, in a literal and in an inherited method. A part of a
+    copy can be from another place.
+    """
+    try
+      var program = type_param.parent() as AST
+      while program.id() != TokenIds.tk_program() do
+        program = program.parent() as AST
+      end
+      let file = type_param.source_file() as String val
+      for package in program.children() do
+        for source in package.children() do
+          if
+            (source.id() == TokenIds.tk_file()) and
+            try (source.source_file() as String val) == file else false end
+          then
+            return _written_type_param(source, type_param.position())
+          end
+        end
+      end
+    end
+    None
+
+  fun _written_type_param(scope: AST, position: Position): (AST | None) =>
+    """
+    Return the type parameter at `position` of a type or a method in `scope`.
+    The compiler adds the types of literals and lambda types at the end of the
+    file, so the first one that isn't inherited is the one that is written.
+    """
+    for child in scope.children() do
+      if child.is_inherited_code() then continue end
+      match child.id()
+      | TokenIds.tk_typeparams() =>
+        for type_param in child.children() do
+          if type_param.position() == position then return type_param end
+        end
+      | TokenIds.tk_members() | TokenIds.tk_methodgroup()
+      | TokenIds.tk_class() | TokenIds.tk_actor() | TokenIds.tk_struct()
+      | TokenIds.tk_primitive() | TokenIds.tk_trait() | TokenIds.tk_interface()
+      | TokenIds.tk_type() | TokenIds.tk_fun() | TokenIds.tk_be()
+      | TokenIds.tk_new() =>
+        match _written_type_param(child, position)
+        | let found: AST => return found
+        end
+      end
+    end
+    None
+
   fun entity_of(member: AST box): (AST | None) =>
     """
     Return the type that has `member`, or None if it isn't a member of one.
