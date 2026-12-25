@@ -963,8 +963,7 @@ static bool viewpoint_changed_type(pass_opt_t* opt, ast_t* expr,
       token_id lhs_id = ast_id(lhs);
 
       if((lhs_id != TK_FUNREF) && (lhs_id != TK_BEREF) &&
-        (lhs_id != TK_NEWREF) && (lhs_id != TK_NEWBEREF) &&
-        (lhs_id != TK_FUNCHAIN) && (lhs_id != TK_BECHAIN))
+        (lhs_id != TK_NEWREF) && (lhs_id != TK_NEWBEREF))
         return true;
 
       ast_t* method_name_node = ast_childidx(method_ref_unqualified(lhs), 1);
@@ -1013,11 +1012,20 @@ static void viewpoint_adaptation_info(errorframe_t* frame, ast_t* expr,
   if(!is_subtype_ignore_cap(r_type, wl_type, NULL, opt))
     return;
 
-  while((expr != NULL) && (ast_id(expr) == TK_SEQ))
-    expr = ast_child(expr);
+  expr = unwrap_sequence_result(expr);
 
-  if(expr == NULL)
-    return;
+  // The value of a method chain is its receiver.
+  while((ast_id(expr) == TK_CALL) && (chain_receiver(expr) != NULL))
+  {
+    ast_t* chained = unwrap_sequence_result(chain_receiver(expr));
+
+    // The method can weaken an iso^ or trn^ receiver, which isn't viewpoint
+    // adaptation.
+    if(!is_eqtype(ast_type(chained), ast_type(expr), NULL, opt))
+      return;
+
+    expr = chained;
+  }
 
   ast_t* receiver = NULL;
 
@@ -1033,17 +1041,13 @@ static void viewpoint_adaptation_info(errorframe_t* frame, ast_t* expr,
         case TK_BEREF:
         case TK_NEWREF:
         case TK_NEWBEREF:
-        case TK_FUNCHAIN:
-        case TK_BECHAIN:
           receiver = ast_child(lhs);
 
           while((receiver != NULL) &&
             ((ast_id(receiver) == TK_FUNREF) ||
              (ast_id(receiver) == TK_FUNAPP) ||
-             (ast_id(receiver) == TK_FUNCHAIN) ||
              (ast_id(receiver) == TK_BEREF) ||
              (ast_id(receiver) == TK_BEAPP) ||
-             (ast_id(receiver) == TK_BECHAIN) ||
              (ast_id(receiver) == TK_NEWREF) ||
              (ast_id(receiver) == TK_NEWAPP) ||
              (ast_id(receiver) == TK_NEWBEREF)))

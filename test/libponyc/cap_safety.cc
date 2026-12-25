@@ -352,6 +352,105 @@ TEST_F(CapSafetyTest, ViewpointHintOnFieldReadThroughVal)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
+static const char* const viewpoint_hint_types =
+  "class Holder\n"
+  "  let arr: String ref = String\n"
+  "  let unrelated: Holder2 ref = Holder2\n"
+  "  fun get(): this->String ref => arr\n"
+  "class Holder2\n"
+  "  let arr: String ref = String\n"
+  "  fun hi() => None\n"
+  "  fun gen[A]() => None\n"
+  "class Weakened\n"
+  "  new iso create() => None\n"
+  "  fun iso to_tag() => None\n"
+  "  fun val to_val() => None\n"
+  "  fun ref to_ref(s: String ref) => None\n"
+  "class Owner\n"
+  "  let i: Weakened iso = Weakened\n"
+  "  let t: Weakened trn = Weakened\n"
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    let h: Holder box = Holder\n"
+  "    let g: Holder2 box = Holder2\n"
+  "    let c: Holder val = recover val Holder end\n"
+  "    let o: Owner iso = recover iso Owner end\n"
+  "    let p: Owner trn = recover trn Owner end\n"
+  "    let s: String ref = String\n";
+
+TEST_F(CapSafetyTest, ViewpointHintIsAboutTheValueThatIsAssigned)
+{
+  // The value of a sequence is its last expression, and the value of a method
+  // chain is its receiver.
+  struct { const char* line; const char* hint; const char* why; } cases[] =
+  {
+    {"    let v: String ref = (None; h.arr)\n", "box reference to this Holder ",
+      "String box is not a subtype of String ref"},
+    {"    let v: String ref = (None; (None; h.arr))\n",
+      "box reference to this Holder ",
+      "String box is not a subtype of String ref"},
+    {"    let v: String ref = (h.unrelated; g.arr)\n",
+      "box reference to this Holder2 ",
+      "String box is not a subtype of String ref"},
+    {"    let v: Holder2 ref = (None; h.unrelated).>hi()\n",
+      "box reference to this Holder ",
+      "Holder2 box is not a subtype of Holder2 ref"},
+    {"    let v: Holder2 ref = h.unrelated.>hi().>hi()\n",
+      "box reference to this Holder ",
+      "Holder2 box is not a subtype of Holder2 ref"},
+    {"    let v: Holder2 ref = h.unrelated.>gen[U8]()\n",
+      "box reference to this Holder ",
+      "Holder2 box is not a subtype of Holder2 ref"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.line);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    const char* frame0[] = {c.hint, c.why, NULL};
+    const char** frames[] = {frame0, NULL};
+    DO(test_expected_error_frames(
+      (std::string(viewpoint_hint_types) + c.line).c_str(), "expr", errs,
+      frames));
+  }
+}
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForAnotherPartOfTheRightSide)
+{
+  // `h.unrelated` and the result of `get` aren't assigned. In the other cases,
+  // the chain weakens the receiver and the field on its own would fit.
+  struct { const char* line; const char* why; } cases[] =
+  {
+    {"    let v: String val = (h.unrelated; s)\n",
+      "String ref is not a subtype of String val"},
+    {"    let v: Holder ref = c.>get()\n",
+      "Holder val is not a subtype of Holder ref"},
+    {"    let v: Weakened iso = (consume o).i.>to_tag()\n",
+      "Weakened tag is not a subtype of Weakened iso"},
+    {"    let v: Weakened iso = (consume o).i.>to_ref(s)\n",
+      "Weakened ref is not a subtype of Weakened iso"},
+    {"    let v: Weakened trn = (consume p).t.>to_val()\n",
+      "Weakened val is not a subtype of Weakened trn"},
+    {"    let v: Weakened trn = (consume p).t.>to_val().>to_val()\n",
+      "Weakened val is not a subtype of Weakened trn"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.line);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    const char* frame0[] = {c.why, NULL};
+    const char** frames[] = {frame0, NULL};
+    DO(test_expected_error_frames(
+      (std::string(viewpoint_hint_types) + c.line).c_str(), "expr", errs,
+      frames));
+  }
+}
+
 TEST_F(CapSafetyTest, ViewpointHintOnMethodCallThroughVal)
 {
   const char* src =
