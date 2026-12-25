@@ -1333,12 +1333,46 @@ static void filter_list(ast_t* list, bool* drop, size_t count)
     ast_setid(list, TK_NONE);
 }
 
-static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
+typedef struct lambdatype_t
 {
-  pony_assert(astp != NULL);
-  ast_t* ast = *astp;
-  pony_assert(ast != NULL);
+  struct lambdatype_t* next;
 
+  // The lambda type. After replace_lambdatype, the nominal type that replaced
+  // it.
+  ast_t* ast;
+
+  ast_t* apply_cap;
+  ast_t* apply_name;
+  ast_t* apply_t_params;
+  ast_t* params;
+  ast_t* ret_type;
+  ast_t* error;
+  ast_t* interface_cap;
+  ast_t* ephemeral;
+
+  // The new interface, its internal name, and the name that errors show.
+  ast_t* def;
+  const char* i_name;
+  const char* nice_name;
+
+  // For each type parameter of the enclosing entity and then of the enclosing
+  // method, whether the interface leaves it out.
+  bool* drop_mask;
+  size_t drop_count;
+  size_t entity_tp_count;
+
+  bool bare;
+  bool is_addressof;
+  bool has_thistype;
+  bool is_fun_box;
+} lambdatype_t;
+
+
+// Find what the interface for a lambda type needs from the enclosing type
+// parameters. Call this for all lambda types of a list before replacing any of
+// them.
+static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
+{
   AST_GET_CHILDREN(ast, apply_cap, apply_name, apply_t_params, params,
     ret_type, error, interface_cap, ephemeral);
 
@@ -1402,19 +1436,13 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   }
 
   size_t drop_count = entity_tp_count + method_tp_count;
-  bool stack_drop[64];
-  ast_t* stack_params[64];
-  bool* drop_mask = stack_drop;
-  ast_t** all_params = stack_params;
-
-  if(drop_count > 64)
-  {
-    drop_mask = (bool*)ponyint_pool_alloc_size(drop_count * sizeof(bool));
-    all_params = (ast_t**)ponyint_pool_alloc_size(drop_count * sizeof(ast_t*));
-  }
+  bool* drop_mask = NULL;
+  ast_t** all_params = NULL;
 
   if(drop_count > 0)
   {
+    drop_mask = (bool*)ponyint_pool_alloc_size(drop_count * sizeof(bool));
+    all_params = (ast_t**)ponyint_pool_alloc_size(drop_count * sizeof(ast_t*));
     size_t idx = 0;
 
     if(entity_tp_count > 0)
@@ -1514,28 +1542,57 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     }
   }
 
-  if(has_thistype)
+  if(all_params != NULL)
+    ponyint_pool_free_size(drop_count * sizeof(ast_t*), all_params);
+
+  lt->next = NULL;
+  lt->ast = ast;
+  lt->apply_cap = apply_cap;
+  lt->apply_name = apply_name;
+  lt->apply_t_params = apply_t_params;
+  lt->params = params;
+  lt->ret_type = ret_type;
+  lt->error = error;
+  lt->interface_cap = interface_cap;
+  lt->ephemeral = ephemeral;
+  lt->def = NULL;
+  lt->i_name = NULL;
+  lt->nice_name = NULL;
+  lt->drop_mask = drop_mask;
+  lt->drop_count = drop_count;
+  lt->entity_tp_count = entity_tp_count;
+  lt->bare = bare;
+  lt->is_addressof = is_addressof;
+  lt->has_thistype = has_thistype;
+  lt->is_fun_box = is_fun_box;
+}
+
+
+static void replace_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
+{
+  ast_t* ast = lt->ast;
+
+  if(lt->has_thistype)
   {
-    replace_thistype(apply_t_params, opt);
-    replace_thistype(params, opt);
-    replace_thistype(ret_type, opt);
+    replace_thistype(lt->apply_t_params, opt);
+    replace_thistype(lt->params, opt);
+    replace_thistype(lt->ret_type, opt);
   }
 
-  const char* nice_name = ast_print_type_no_cap(ast, opt->strtab);
-  const char* i_name = module_hygienic_id(&opt->check, opt);
+  lt->nice_name = ast_print_type_no_cap(ast, opt->strtab);
+  lt->i_name = module_hygienic_id(&opt->check, opt);
 
   // REPLACE frees the lambda type, and its children are used after that.
   while(ast_child(ast) != NULL)
     ast_pop(ast);
 
-  ast_t* interface_t_params;
   ast_t* t_args;
   collect_type_params(ast, NULL, &t_args, opt);
 
-  if(drop_count > 0)
-    filter_list(t_args, drop_mask, drop_count);
+  if(lt->drop_count > 0)
+    filter_list(t_args, lt->drop_mask, lt->drop_count);
 
-  if(has_thistype)
+  if(lt->has_thistype)
   {
     // Pass this->Any ref to carry the enclosing receiver's capability
     // regardless of the enclosing entity's kind or default capability.
@@ -1554,18 +1611,27 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   }
 
   // We will replace {..} with $0
-  REPLACE(astp,
+  REPLACE(&ast,
     NODE(TK_NOMINAL,
       NONE  // Module
-      ID(i_name)
+      ID(lt->i_name)
       TREE(t_args)
-      TREE(interface_cap)
-      TREE(ephemeral)));
+      TREE(lt->interface_cap)
+      TREE(lt->ephemeral)));
 
-  ast = *astp;
+  ast_setdata(ast_childidx(ast, 1), (void*)lt->nice_name);
+  lt->ast = ast;
+}
+
+
+static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
+{
+  ast_t* ast = lt->ast;
+  ast_t* params = lt->params;
 
   // Fetch the interface type parameters after we replace the ast, so that if
   // we are an interface type parameter, we get ourselves as the constraint.
+  ast_t* interface_t_params;
   collect_type_params(ast, &interface_t_params, NULL, opt);
 
   // A lambda type built by the compiler or lowered inside an anonymous
@@ -1573,14 +1639,14 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   // enclosing type parameters. Point them at the interface's own parameters.
   if(ast_id(interface_t_params) == TK_TYPEPARAMS)
   {
-    remap_collected_typeparams(apply_t_params, interface_t_params);
+    remap_collected_typeparams(lt->apply_t_params, interface_t_params);
     remap_collected_typeparams(params, interface_t_params);
-    remap_collected_typeparams(ret_type, interface_t_params);
+    remap_collected_typeparams(lt->ret_type, interface_t_params);
   }
 
   own_collected_typeparams(interface_t_params);
 
-  if(has_thistype && is_fun_box &&
+  if(lt->has_thistype && lt->is_fun_box &&
     (ast_id(interface_t_params) == TK_TYPEPARAMS))
   {
     size_t idx = 0;
@@ -1588,21 +1654,22 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     for(ast_t* p = ast_child(interface_t_params); p != NULL;
       p = ast_sibling(p), idx++)
     {
-      if((idx >= entity_tp_count) && (idx < drop_count) && !drop_mask[idx])
+      if((idx >= lt->entity_tp_count) && (idx < lt->drop_count) &&
+        !lt->drop_mask[idx])
         replace_thistype(p, opt);
     }
   }
 
-  if(drop_count > 0)
-    filter_list(interface_t_params, drop_mask, drop_count);
+  if(lt->drop_count > 0)
+    filter_list(interface_t_params, lt->drop_mask, lt->drop_count);
 
-  if(drop_count > 64)
+  if(lt->drop_mask != NULL)
   {
-    ponyint_pool_free_size(drop_count * sizeof(bool), drop_mask);
-    ponyint_pool_free_size(drop_count * sizeof(ast_t*), all_params);
+    ponyint_pool_free_size(lt->drop_count * sizeof(bool), lt->drop_mask);
+    lt->drop_mask = NULL;
   }
 
-  if(has_thistype)
+  if(lt->has_thistype)
   {
     // #read matches the receiver capability range of fun box methods.
     BUILD(this_param, ast,
@@ -1622,8 +1689,8 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
   const char* fn_name = "apply";
 
-  if(ast_id(apply_name) == TK_ID)
-    fn_name = ast_name(apply_name);
+  if(ast_id(lt->apply_name) == TK_ID)
+    fn_name = ast_name(lt->apply_name);
 
   // Convert parameter type list to a normal parameter list.
   int p_no = 1;
@@ -1643,31 +1710,28 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     p_no++;
   }
 
-  // Attach the nice name to the original lambda.
-  ast_setdata(ast_childidx(ast, 1), (void*)nice_name);
-
   // Create a new anonymous type.
   BUILD(def, ast,
     NODE(TK_INTERFACE, AST_SCOPE
-      NICE_ID(i_name, nice_name)
+      NICE_ID(lt->i_name, lt->nice_name)
       TREE(interface_t_params)
       NONE  // Cap
       NONE  // Provides
       NODE(TK_MEMBERS,
         NODE(TK_FUN, AST_SCOPE
-          TREE(apply_cap)
+          TREE(lt->apply_cap)
           ID(fn_name)
-          TREE(apply_t_params)
+          TREE(lt->apply_t_params)
           TREE(params)
-          TREE(ret_type)
+          TREE(lt->ret_type)
           NONE  // Guard
-          TREE(error)
+          TREE(lt->error)
           NONE  // Body
           NONE))// Doc string
       NONE    // @
       NONE)); // Doc string
 
-  if(bare)
+  if(lt->bare)
   {
     BUILD(bare_annotation, def,
       NODE(TK_ANNOTATION,
@@ -1679,22 +1743,96 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     ast_setannotation(def, bare_annotation);
   }
 
-  if(is_addressof)
+  if(lt->is_addressof)
     ast_add_internal_annotation(def, ADDRESSOF_TYPE_ANNOTATION, opt->strtab);
 
-  // Add new type to current file and bring it up to date with passes.
   ast_t* file = ast_nearest(ast, TK_FILE);
   ast_append(file, def);
   program_record_anon(def, ast);
+  lt->def = def;
+}
 
-  if(!ast_passes_type(&def, opt, opt->program_pass))
+
+static ast_result_t lower_lambdatypes(pass_opt_t* opt, lambdatype_t* list)
+{
+  // Each interface copies the constraints of the enclosing type parameters. So
+  // replace all lambda types before the first copy. A lambda type in a copy
+  // would need another interface.
+  for(lambdatype_t* lt = list; lt != NULL; lt = lt->next)
+    replace_lambdatype(opt, lt);
+
+  for(lambdatype_t* lt = list; lt != NULL; lt = lt->next)
+    declare_lambdatype(opt, lt);
+
+  // These are the last types in the file.
+  if(!ast_passes_types(list->def, opt, opt->program_pass))
     return AST_FATAL;
 
-  // Sugar the call.
-  if(!ast_passes_subtree(astp, opt, PASS_SUGAR))
-    return AST_FATAL;
+  for(lambdatype_t* lt = list; lt != NULL; lt = lt->next)
+  {
+    if(!ast_passes_subtree(&lt->ast, opt, PASS_SUGAR))
+      return AST_FATAL;
+  }
 
   return AST_OK;
+}
+
+
+static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
+{
+  pony_assert(astp != NULL);
+  pony_assert(*astp != NULL);
+
+  lambdatype_t lt;
+  read_lambdatype(opt, *astp, &lt);
+  ast_result_t r = lower_lambdatypes(opt, &lt);
+  *astp = lt.ast;
+  return r;
+}
+
+
+// Append the lambda types in a type to the list that ends at end, without the
+// ones inside other lambda types. Return the new end.
+static lambdatype_t** find_lambdatypes(pass_opt_t* opt, ast_t* type,
+  lambdatype_t** end)
+{
+  if((ast_id(type) == TK_LAMBDATYPE) || (ast_id(type) == TK_BARELAMBDATYPE))
+  {
+    *end = POOL_ALLOC(lambdatype_t);
+    read_lambdatype(opt, type, *end);
+    return &(*end)->next;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    end = find_lambdatypes(opt, child, end);
+
+  return end;
+}
+
+
+// Replace the lambda types in the constraints together, so that the order in
+// which they are written makes no difference to their interfaces.
+static ast_result_t sugar_typeparams(pass_opt_t* opt, ast_t* ast)
+{
+  lambdatype_t* list = NULL;
+  lambdatype_t** end = &list;
+
+  for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
+    end = find_lambdatypes(opt, ast_childidx(p, 1), end);
+
+  if(list == NULL)
+    return AST_OK;
+
+  ast_result_t r = lower_lambdatypes(opt, list);
+
+  while(list != NULL)
+  {
+    lambdatype_t* next = list->next;
+    POOL_FREE(lambdatype_t, list);
+    list = next;
+  }
+
+  return r;
 }
 
 
@@ -1854,6 +1992,7 @@ ast_result_t pass_sugar(ast_t** astp, pass_opt_t* options)
     case TK_ACTOR:               return sugar_entity(options, ast, true, TK_TAG);
     case TK_TRAIT:
     case TK_INTERFACE:           return sugar_entity(options, ast, false, TK_REF);
+    case TK_TYPEPARAMS:          return sugar_typeparams(options, ast);
     case TK_TYPEPARAM:           return sugar_typeparam(ast);
     case TK_NEW:                 return sugar_new(options, ast);
     case TK_BE:                  return sugar_be(options, ast);
