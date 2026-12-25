@@ -159,10 +159,23 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   ast_t* typeargs, ast_t* super_canonical_tps, ast_t* other,
   simplified_methodgroup_t* out, pass_opt_t* opt);
 static void simplified_methodgroup_free(simplified_methodgroup_t* g);
+
+// The number of a method in a group, and the number of one alternative of its
+// guard. The unguarded method is number `spec_count`, and has one alternative.
+typedef struct group_part_t
+{
+  size_t method;
+  size_t alt;
+} group_part_t;
+
+static bool signature_names_interface(simplified_methodgroup_t* group,
+  size_t method);
+
 static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
   ast_t* super_member_id, simplified_methodgroup_t* sub_g,
-  simplified_methodgroup_t* super_g, bool* definite_fail, bool* exp_fail,
-  bool* indet_fail, errorframe_t* errorf, pass_opt_t* opt);
+  simplified_methodgroup_t* super_g, const group_part_t* part,
+  bool* definite_fail, bool* exp_fail, bool* indet_fail, errorframe_t* errorf,
+  pass_opt_t* opt);
 
 static void struct_cant_be_x(ast_t* sub, ast_t* super, errorframe_t* errorf,
   const char* entity, pass_opt_t* opt)
@@ -1260,6 +1273,15 @@ static bool is_x_sub_union(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
+static bool has_only_entities(ast_t* type);
+
+// Whether `type` is a class, primitive, struct or actor without type arguments.
+static bool is_plain_entity(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) && has_only_entities(type) &&
+    (ast_id(ast_childidx(type, 2)) == TK_NONE);
+}
+
 // any_form_by_parts in typeforms.c gives a definite result by this rule, so a
 // change to it needs the same change there, or a method call can run the method
 // of another type.
@@ -1277,25 +1299,36 @@ static bool is_union_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
 
-  for(ast_t* child = ast_child(sub);
-    child != NULL;
-    child = ast_sibling(child))
+  // One element that isn't a subtype decides the result. Most checks of a plain
+  // entity are short, and those of a recursive type can take long. So plain
+  // entities go first, unless an error has to name the first element that
+  // fails.
+  int passes = (errorf == NULL) ? 2 : 1;
+
+  for(int pass = 0; (pass < passes) && !any_definite_fail; pass++)
   {
-    size_t elem_exp = expansive_guard_stops;
-    size_t elem_nm = non_monotone_guard_stops;
-
-    if(!is_x_sub_x(child, super, check_cap, ret ? errorf : NULL, opt))
+    for(ast_t* child = ast_child(sub); child != NULL;
+      child = ast_sibling(child))
     {
-      if(first_fail == NULL)
-        first_fail = child;
+      if((passes == 2) && (is_plain_entity(child) != (pass == 0)))
+        continue;
 
-      ret = false;
+      size_t elem_exp = expansive_guard_stops;
+      size_t elem_nm = non_monotone_guard_stops;
 
-      if((expansive_guard_stops == elem_exp) &&
-        (non_monotone_guard_stops == elem_nm))
+      if(!is_x_sub_x(child, super, check_cap, ret ? errorf : NULL, opt))
       {
-        any_definite_fail = true;
-        break;
+        if(first_fail == NULL)
+          first_fail = child;
+
+        ret = false;
+
+        if((expansive_guard_stops == elem_exp) &&
+          (non_monotone_guard_stops == elem_nm))
+        {
+          any_definite_fail = true;
+          break;
+        }
       }
     }
   }
@@ -1839,13 +1872,26 @@ static bool isect_caps_pass(token_id* caps, token_id* ephs, size_t count,
     isect_cap_passes(cap, eph, super_cap, super_eph, check_cap);
 }
 
-// An interface method that the aggregate check looks for.
+// The method group of a nominal type that a member leads to. Every part of the
+// interface's method uses the same copy. Each copy has its own type parameters,
+// so what the cache has for one can't be used for another.
+typedef struct isect_group_t
+{
+  ast_t* type;
+  simplified_methodgroup_t group;
+  struct isect_group_t* next;
+} isect_group_t;
+
+// The part of an interface method that the aggregate check looks for, and the
+// members' method groups of that name.
 typedef struct isect_method_t
 {
   ast_t* super;
   ast_t* super_member_id;
   const char* name;
   simplified_methodgroup_t* super_g;
+  group_part_t part;
+  isect_group_t* groups;
   bool super_bare;
   check_cap_t check_cap;
 
@@ -1854,6 +1900,39 @@ typedef struct isect_method_t
   // doesn't show that no member on its own provides the method.
   bool undecided;
 } isect_method_t;
+
+// The simplified group of the methods `raw` of the nominal `type`.
+static simplified_methodgroup_t* isect_group(ast_t* type, ast_t* raw,
+  isect_method_t* method, pass_opt_t* opt)
+{
+  for(isect_group_t* g = method->groups; g != NULL; g = g->next)
+  {
+    if(type_written_same(g->type, type))
+      return &g->group;
+  }
+
+  ast_t* def = (ast_t*)ast_data(type);
+  isect_group_t* g = POOL_ALLOC(isect_group_t);
+  g->type = ast_dup(type);
+  simplify_reified_methodgroup(raw, ast_childidx(def, 1),
+    ast_childidx(type, 2), method->super_g->owned_canonical_tps, NULL,
+    &g->group, opt);
+  g->next = method->groups;
+  method->groups = g;
+  return &g->group;
+}
+
+static void isect_groups_free(isect_method_t* method)
+{
+  while(method->groups != NULL)
+  {
+    isect_group_t* g = method->groups;
+    method->groups = g->next;
+    simplified_methodgroup_free(&g->group);
+    ast_free_unattached(g->type);
+    POOL_FREE(isect_group_t, g);
+  }
+}
 
 // Doesn't record a stop. The callers combine results symmetrically and record
 // one only if the overall check is indeterminate.
@@ -1890,21 +1969,13 @@ static isect_provides_t isect_type_provides(ast_t* type,
         (ast_id(sub_first) != TK_BE) && (ast_id(sub_first) != TK_NEW)))
         return ISECT_PROVIDES_NO;
 
-      subtype_temp_typeparam_enter();
-      simplified_methodgroup_t sub_g;
-      simplify_reified_methodgroup(sub_raw, ast_childidx(def, 1),
-        ast_childidx(type, 2), method->super_g->owned_canonical_tps, NULL,
-        &sub_g, opt);
-
       bool definite_fail = false;
       bool exp_fail = false;
       bool indet_fail = false;
       check_simplified_methodgroup_sub(type, method->super,
-        method->super_member_id, &sub_g, method->super_g, &definite_fail,
-        &exp_fail, &indet_fail, NULL, opt);
-
-      simplified_methodgroup_free(&sub_g);
-      subtype_temp_typeparam_leave();
+        method->super_member_id, isect_group(type, sub_raw, method, opt),
+        method->super_g, &method->part, &definite_fail, &exp_fail, &indet_fail,
+        NULL, opt);
 
       if(definite_fail)
         return ISECT_PROVIDES_NO;
@@ -2023,6 +2094,60 @@ static isect_provides_t isect_type_provides(ast_t* type,
     default:
       return ISECT_PROVIDES_NO;
   }
+}
+
+// Whether each part of the group in `method` has a member of the intersection
+// `providers` that provides it. Every value of the intersection is a value of
+// each member, so different parts can have different members. An `or` guard
+// means the same as a specialization for each of its alternatives.
+static isect_provides_t isect_provides_group(ast_t* providers,
+  isect_method_t* method, isect_memo_t* memo, pass_opt_t* opt)
+{
+  simplified_methodgroup_t* group = method->super_g;
+  group_part_t* part = &method->part;
+
+  // Every part has to have a provider: NO > INDET > EXP > YES.
+  bool any_indet = false;
+  bool any_exp = false;
+
+  // A part whose signature names no interface goes first, because its check
+  // leads to few others. If it has no provider, the rest of the checks aren't
+  // necessary. In each half, the unguarded method goes first, as in
+  // check_simplified_methodgroup_sub. With its result in the cache, the
+  // comparisons under guards take less time.
+  size_t count = group->spec_count + 1;
+
+  for(size_t i = 0; i < (2 * count); i++)
+  {
+    part->method = ((i % count) == 0) ? group->spec_count : ((i % count) - 1);
+
+    if(signature_names_interface(group, part->method) != (i >= count))
+      continue;
+
+    size_t alt_count = (part->method < group->spec_count) ?
+      guard_alt_count(group->spec_guards[part->method]) : 1;
+
+    for(part->alt = 0; part->alt < alt_count; part->alt++)
+    {
+      method->undecided = false;
+      isect_provides_t r = isect_type_provides(providers, method, NULL, memo,
+        opt);
+      isect_memo_clear(memo);
+
+      if(r == ISECT_PROVIDES_NO)
+        return ISECT_PROVIDES_NO;
+
+      if(r == ISECT_PROVIDES_INDET)
+        any_indet = true;
+      else if(r == ISECT_PROVIDES_EXP)
+        any_exp = true;
+    }
+  }
+
+  if(any_indet)
+    return ISECT_PROVIDES_INDET;
+
+  return any_exp ? ISECT_PROVIDES_EXP : ISECT_PROVIDES_YES;
 }
 
 // Whether the intersection `sub` is a subtype of the interface `super`
@@ -2219,11 +2344,10 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     method.super_member_id = super_member_id;
     method.name = name;
     method.super_g = &super_g;
-    method.undecided = false;
+    method.groups = NULL;
 
-    isect_provides_t res = isect_type_provides(providers, &method, NULL, &memo,
+    isect_provides_t res = isect_provides_group(providers, &method, &memo,
       opt);
-    isect_memo_clear(&memo);
 
     if(res == ISECT_PROVIDES_INDET)
     {
@@ -2264,6 +2388,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
       }
     }
 
+    isect_groups_free(&method);
     simplified_methodgroup_free(&super_g);
     subtype_temp_typeparam_leave();
   }
@@ -3335,9 +3460,11 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
 }
 
 // Whether one of the first `count` methods of the group is chosen for every
-// type that satisfies the conjunction.
+// type that satisfies the conjunction, or the next method is because of one of
+// the first `alts` alternatives of its guard.
 static guard_rel_t group_earlier_covers(simplified_methodgroup_t* group,
-  size_t count, guard_conj_t* conj, ast_t* dst_tps, pass_opt_t* opt)
+  size_t count, size_t alts, guard_conj_t* conj, ast_t* dst_tps,
+  pass_opt_t* opt)
 {
   guard_rel_t res = GUARD_REL_NO;
 
@@ -3346,6 +3473,13 @@ static guard_rel_t group_earlier_covers(simplified_methodgroup_t* group,
     group_method_t e = group_method(group, p);
     res = guard_rel_or(res, guard_conj_covered_by(conj, e.guard, e.tps,
       dst_tps, opt));
+  }
+
+  for(size_t a = 0; (a < alts) && (res != GUARD_REL_YES); a++)
+  {
+    group_method_t e = group_method(group, count);
+    res = guard_rel_or(res, guard_conj_covered_by(conj, guard_alt(e.guard, a),
+      e.tps, dst_tps, opt));
   }
 
   return res;
@@ -3481,6 +3615,23 @@ static bool signatures_compare_interface(ast_t* sub, ast_t* super,
   return false;
 }
 
+// Whether the type parameters, the parameters or the result of the method with
+// number `method` name an interface that has methods.
+static bool signature_names_interface(simplified_methodgroup_t* group,
+  size_t method)
+{
+  ast_t* fun = group_method(group, method).method;
+
+  for(size_t i = 2; i <= 4; i++)
+  {
+    if(names_interface(ast_childidx(fun, i), INTERFACE_WITH_METHODS,
+      MAX_ALIASES))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether a guard of the group's methods up to number `last` names an interface
 // of the given kind.
 static bool guards_name_interface(simplified_methodgroup_t* group, size_t last,
@@ -3526,16 +3677,20 @@ static bool check_signature_first(simplified_methodgroup_t* sub_g, size_t j,
   return first;
 }
 
+// Make a conjunction of each alternative that group_earlier_covers looks at,
+// and return their number. With NULL for `conjs`, only return the number.
 static size_t group_earlier_conjs(simplified_methodgroup_t* group, size_t count,
-  ast_t* dst_tps, guard_conj_t** conjs, pass_opt_t* opt)
+  size_t alts, ast_t* dst_tps, guard_conj_t** conjs, pass_opt_t* opt)
 {
   size_t found = 0;
+  size_t end = (alts > 0) ? (count + 1) : count;
 
-  for(size_t p = 0; p < count; p++)
+  for(size_t p = 0; p < end; p++)
   {
     group_method_t e = group_method(group, p);
+    size_t alt_end = (p < count) ? guard_alt_count(e.guard) : alts;
 
-    for(size_t a = 0; a < guard_alt_count(e.guard); a++)
+    for(size_t a = 0; a < alt_end; a++)
     {
       if(conjs != NULL)
         conjs[found] = guard_conj_make(guard_alt(e.guard, a), e.tps, NULL, NULL,
@@ -3615,8 +3770,8 @@ static bool method_pair_fails_for_typeargs(void* context, ast_t* tps,
 // coverage in design/PONY_LANGUAGE_DESIGN.md). False if no such type arguments
 // were found.
 static bool group_pair_fails_for_typeargs(simplified_methodgroup_t* sub_g,
-  size_t j, simplified_methodgroup_t* super_g, size_t i, guard_conj_t* conj,
-  ast_t* dst_tps, pass_opt_t* opt)
+  size_t j, simplified_methodgroup_t* super_g, size_t i, size_t super_alts,
+  guard_conj_t* conj, ast_t* dst_tps, pass_opt_t* opt)
 {
   method_pair_t pair = {group_method(sub_g, j), group_method(super_g, i)};
 
@@ -3624,17 +3779,18 @@ static bool group_pair_fails_for_typeargs(simplified_methodgroup_t* sub_g,
     method_pair_fails_for_typeargs, &pair, opt))
     return false;
 
-  size_t sub_count = group_earlier_conjs(sub_g, j, dst_tps, NULL, opt);
+  size_t sub_count = group_earlier_conjs(sub_g, j, 0, dst_tps, NULL, opt);
   size_t count = sub_count +
-    group_earlier_conjs(super_g, i, dst_tps, NULL, opt);
+    group_earlier_conjs(super_g, i, super_alts, dst_tps, NULL, opt);
 
   if(count == 0)
     return true;
 
   size_t size = count * sizeof(guard_conj_t*);
   guard_conj_t** earlier = (guard_conj_t**)ponyint_pool_alloc_size(size);
-  group_earlier_conjs(sub_g, j, dst_tps, earlier, opt);
-  group_earlier_conjs(super_g, i, dst_tps, earlier + sub_count, opt);
+  group_earlier_conjs(sub_g, j, 0, dst_tps, earlier, opt);
+  group_earlier_conjs(super_g, i, super_alts, dst_tps, earlier + sub_count,
+    opt);
 
   // In most cases, some type arguments fail all of the earlier ones.
   bool found = guard_conj_find_typeargs(conj, earlier, count, dst_tps, NULL,
@@ -3661,10 +3817,12 @@ static bool group_pair_fails_for_typeargs(simplified_methodgroup_t* sub_g,
 // alternative of the one guard with each alternative of the other, one of
 // these holds: no type satisfies both, an earlier method of the subtype or of
 // the supertype is chosen for every type that satisfies both, or `s`
-// overrides `t` for the types that satisfy both.
+// overrides `t` for the types that satisfy both. If `super_alt` isn't NULL,
+// it is the number of the only alternative of `t`'s guard to check.
 static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
-  size_t j, simplified_methodgroup_t* super_g, size_t i, bool* expansive_only,
-  errorframe_t* errorf, pass_opt_t* opt)
+  size_t j, simplified_methodgroup_t* super_g, size_t i,
+  const size_t* super_alt, bool* expansive_only, errorframe_t* errorf,
+  pass_opt_t* opt)
 {
   group_method_t s = group_method(sub_g, j);
   group_method_t t = group_method(super_g, i);
@@ -3675,6 +3833,10 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
 
   size_t dst_count = (dst_tps != NULL) ? ast_childcount(dst_tps) : 0;
   *expansive_only = false;
+
+  // The alternatives before `super_alt` are parts of their own, as if they were
+  // the guards of earlier methods.
+  size_t super_alts = (super_alt != NULL) ? *super_alt : 0;
 
   // The guards can't be written with one list of type parameters.
   if(((s.guard != NULL) && (s.tps != NULL) &&
@@ -3705,6 +3867,9 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
     for(size_t g = 0; (g < guard_alt_count(t.guard)) && (res != GUARD_REL_NO);
       g++)
     {
+      if((super_alt != NULL) && (g != *super_alt))
+        continue;
+
       guard_conj_t* conj = guard_conj_make(guard_alt(s.guard, h), s.tps,
         guard_alt(t.guard, g), t.tps, dst_tps, opt);
       guard_rel_t ok = guard_conj_unsatisfiable(conj, opt);
@@ -3730,8 +3895,8 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
           ok = guard_rel_or(ok, sig);
         } else {
           guard_rel_t cov = guard_rel_or(
-            group_earlier_covers(sub_g, j, conj, dst_tps, opt),
-            group_earlier_covers(super_g, i, conj, dst_tps, opt));
+            group_earlier_covers(sub_g, j, 0, conj, dst_tps, opt),
+            group_earlier_covers(super_g, i, super_alts, conj, dst_tps, opt));
 
           if(cov == GUARD_REL_INDETERMINATE)
             undecided = true;
@@ -3748,8 +3913,8 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       // A definite no needs type arguments that show it, unless unshown_is_no
       // is set. The checks above can miss that there are none.
       if((ok == GUARD_REL_NO) && !unshown_is_no &&
-        !group_pair_fails_for_typeargs(sub_g, j, super_g, i, conj, dst_tps,
-          opt))
+        !group_pair_fails_for_typeargs(sub_g, j, super_g, i, super_alts, conj,
+          dst_tps, opt))
       {
         ok = GUARD_REL_INDETERMINATE;
         undecided = true;
@@ -3782,7 +3947,9 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
   return res;
 }
 
-static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
+// Whether the unguarded method of the subtype agrees with that of the
+// supertype.
+static void check_group_defaults(ast_t* sub, ast_t* super,
   ast_t* super_member_id, simplified_methodgroup_t* sub_g,
   simplified_methodgroup_t* super_g, bool* definite_fail, bool* exp_fail,
   bool* indet_fail, errorframe_t* errorf, pass_opt_t* opt)
@@ -3891,89 +4058,131 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
       }
     }
   }
+}
 
-  // Every method of the subtype that can be chosen has to agree with every
-  // method of the supertype that can be chosen for the same types (see "Pony
-  // compares `iftype` method specialization guards for override matching and
-  // shadowing" in design/PONY_LANGUAGE_DESIGN.md). The two unguarded methods
-  // are compared above.
+// Whether every method of the subtype that can be chosen agrees with method `i`
+// of the supertype for the types that both can be chosen for (see "Pony
+// compares `iftype` method specialization guards for override matching and
+// shadowing" in design/PONY_LANGUAGE_DESIGN.md). `super_alt` is as in
+// group_methods_compatible. check_group_defaults compares the two unguarded
+// methods.
+static void check_group_method(ast_t* sub, ast_t* super,
+  ast_t* super_member_id, simplified_methodgroup_t* sub_g,
+  simplified_methodgroup_t* super_g, size_t i, const size_t* super_alt,
+  bool* definite_fail, bool* exp_fail, bool* indet_fail, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
   size_t sub_count = group_method_count(sub_g);
-  size_t super_count = group_method_count(super_g);
 
   // A specialization that was left out because its reachability isn't decided
   // could be the earlier method that covers a pair, so a pair that fails isn't
   // a definite failure.
   bool incomplete = super_g->indeterminate || sub_g->indeterminate;
 
-  for(size_t i = 0; i < super_count; i++)
+  for(size_t j = 0; j < sub_count; j++)
   {
-    for(size_t j = 0; j < sub_count; j++)
+    if((i == super_g->spec_count) && (j == sub_g->spec_count))
+      continue;
+
+    // A specialization against the supertype's own unguarded method, when
+    // the subtype's unguarded method is its own too: PASS_VERIFY checks the
+    // specialization against the subtype's unguarded method, which
+    // check_group_defaults compares. Checking it here would only hide
+    // PASS_VERIFY's error behind a provides list error.
+    if((i == super_g->spec_count) && !super_g->effective_default_from_spec &&
+      !sub_g->effective_default_from_spec &&
+      !sub_g->effective_default_unresolved)
+      continue;
+
+    // A specialization was left out, so a failure here isn't definite and
+    // gets no error frame.
+    bool expansive_only = false;
+    guard_rel_t rel = group_methods_compatible(sub_g, j, super_g, i,
+      super_alt, &expansive_only, incomplete ? NULL : errorf, opt);
+
+    if(rel == GUARD_REL_YES)
+      continue;
+
+    if((rel == GUARD_REL_INDETERMINATE) || incomplete)
     {
-      if((i == super_g->spec_count) && (j == sub_g->spec_count))
-        continue;
-
-      // A specialization against the supertype's own unguarded method, when
-      // the subtype's unguarded method is its own too: PASS_VERIFY checks the
-      // specialization against the subtype's unguarded method, which is
-      // compared above. Checking it here would only hide PASS_VERIFY's error
-      // behind a provides list error.
-      if((i == super_g->spec_count) && !super_g->effective_default_from_spec &&
-        !sub_g->effective_default_from_spec &&
-        !sub_g->effective_default_unresolved)
-        continue;
-
-      // A specialization was left out, so a failure here isn't definite and
-      // gets no error frame.
-      bool expansive_only = false;
-      guard_rel_t rel = group_methods_compatible(sub_g, j, super_g, i,
-        &expansive_only, incomplete ? NULL : errorf, opt);
-
-      if(rel == GUARD_REL_YES)
-        continue;
-
-      if((rel == GUARD_REL_INDETERMINATE) || incomplete)
+      if((rel == GUARD_REL_INDETERMINATE) && expansive_only)
       {
-        if((rel == GUARD_REL_INDETERMINATE) && expansive_only)
-        {
-          *exp_fail = true;
-          continue;
-        }
-
-        *indet_fail = true;
-
-        if((errorf != NULL) && !incomplete)
-        {
-          group_method_t s = group_method(sub_g, j);
-          group_method_t t = group_method(super_g, i);
-          ast_error_frame(errorf, s.src,
-            "%s is not a subtype of %s: ponyc can't tell whether this method "
-            "'%s' and the supertype's method below are ever chosen for the "
-            "same types",
-            ast_print_type(sub, opt->strtab),
-            ast_print_type(super, opt->strtab), ast_name(super_member_id));
-          ast_error_frame(errorf, t.src, "the supertype's method");
-        }
-
+        *exp_fail = true;
         continue;
       }
 
-      *definite_fail = true;
+      *indet_fail = true;
 
-      // The result is a definite failure. The other pairs matter only for the
-      // error frame.
-      if(errorf == NULL)
-        return;
+      if((errorf != NULL) && !incomplete)
+      {
+        group_method_t s = group_method(sub_g, j);
+        group_method_t t = group_method(super_g, i);
+        ast_error_frame(errorf, s.src,
+          "%s is not a subtype of %s: ponyc can't tell whether this method "
+          "'%s' and the supertype's method below are ever chosen for the "
+          "same types",
+          ast_print_type(sub, opt->strtab),
+          ast_print_type(super, opt->strtab), ast_name(super_member_id));
+        ast_error_frame(errorf, t.src, "the supertype's method");
+      }
 
-      group_method_t s = group_method(sub_g, j);
-      group_method_t t = group_method(super_g, i);
-      ast_error_frame(errorf, s.src,
-        "%s is not a subtype of %s: this method '%s' isn't a subtype of the "
-        "supertype's method below, and ponyc can't show that the two are "
-        "never chosen for the same types",
-        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-        ast_name(super_member_id));
-      ast_error_frame(errorf, t.src, "the supertype's method");
+      continue;
     }
+
+    *definite_fail = true;
+
+    // The result is a definite failure. The other pairs matter only for the
+    // error frame.
+    if(errorf == NULL)
+      return;
+
+    group_method_t s = group_method(sub_g, j);
+    group_method_t t = group_method(super_g, i);
+    ast_error_frame(errorf, s.src,
+      "%s is not a subtype of %s: this method '%s' isn't a subtype of the "
+      "supertype's method below, and ponyc can't show that the two are "
+      "never chosen for the same types",
+      ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+      ast_name(super_member_id));
+    ast_error_frame(errorf, t.src, "the supertype's method");
+  }
+}
+
+// Whether the subtype's methods agree with `part` of the supertype's group, or
+// with all of the group if `part` is NULL.
+static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
+  ast_t* super_member_id, simplified_methodgroup_t* sub_g,
+  simplified_methodgroup_t* super_g, const group_part_t* part,
+  bool* definite_fail, bool* exp_fail, bool* indet_fail, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  size_t count = group_method_count(super_g);
+  size_t first = (part != NULL) ? part->method : 0;
+  size_t end = (part != NULL) ? (part->method + 1) : (super_g->spec_count + 1);
+
+  if(end > super_g->spec_count)
+  {
+    check_group_defaults(sub, super, super_member_id, sub_g, super_g,
+      definite_fail, exp_fail, indet_fail, errorf, opt);
+  }
+  else if(super_g->effective_default_unresolved ||
+    sub_g->effective_default_unresolved)
+  {
+    check_method_structural_requirements(sub_g->raw_default,
+      super_g->raw_default, false, definite_fail, indet_fail, errorf, opt);
+  }
+
+  // An unguarded method that isn't known has no pairs to check.
+  for(size_t i = first; (i < end) && (i < count); i++)
+  {
+    // The result is a definite failure. The other methods matter only for the
+    // error frame.
+    if(*definite_fail && (errorf == NULL))
+      return;
+
+    check_group_method(sub, super, super_member_id, sub_g, super_g, i,
+      (part != NULL) ? &part->alt : NULL, definite_fail, exp_fail, indet_fail,
+      errorf, opt);
   }
 
   if(super_g->indeterminate || sub_g->indeterminate)
@@ -4180,8 +4389,8 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
     errorframe_t member_err = NULL;
     errorframe_t* member_errf = (errorf != NULL) ? &member_err : NULL;
     check_simplified_methodgroup_sub(sub, super, super_member_id, &sub_g,
-      &super_g, &member_def_fail, &member_exp_fail, &member_indet_fail,
-      member_errf, opt);
+      &super_g, NULL, &member_def_fail, &member_exp_fail,
+      &member_indet_fail, member_errf, opt);
 
     if(member_err != NULL)
     {
