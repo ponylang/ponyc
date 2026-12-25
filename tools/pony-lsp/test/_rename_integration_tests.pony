@@ -32,6 +32,7 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_PrepareRenameFieldTest.create(server))
     test(_PrepareRenameLiteralTest.create(server))
     test(_PrepareRenameStdlibTest.create(server))
+    test(_RenameTypeParamInNarrowedLiteralTest.create(server))
     test(_RenameSpecializedMethodTest.create(server))
     test(_RenameReplacedVersionTest.create(server))
     test(_RenameSplitVersionsTest.create(server))
@@ -570,6 +571,66 @@ class \nodoc\ iso _RenameSingleOccurrenceTest is UnitTest
           6,
           "_only",
           [ ("actor.pony", 10, 6, 10, 15)])])
+
+class \nodoc\ iso _RenameTypeParamInNarrowedLiteralTest is UnitTest
+  """
+  A type parameter in a lambda and in an object literal, both in the body of an
+  `iftype` that narrows it, and in a lambda in a trait's method that a class
+  inherits. Find references, highlight and definition use the same rule.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/type_param_in_narrowed_literal"
+
+  fun apply(h: TestHelper) =>
+    let uses: Array[(String, I64, I64, I64, I64)] val =
+      [ ("narrowed.pony", 0, 21, 0, 22)
+        ("narrowed.pony", 1, 19, 1, 20)
+        ("narrowed.pony", 2, 11, 2, 12)
+        ("narrowed.pony", 3, 20, 3, 21)
+        ("narrowed.pony", 3, 24, 3, 25)
+        ("narrowed.pony", 6, 19, 6, 20)
+        ("narrowed.pony", 7, 19, 7, 20) ]
+    let inherited: Array[(String, I64, I64, I64, I64)] val =
+      [ ("narrowed.pony", 11, 26, 11, 27)
+        ("narrowed.pony", 12, 19, 12, 20)
+        ("narrowed.pony", 13, 11, 13, 12)
+        ("narrowed.pony", 14, 20, 14, 21)
+        ("narrowed.pony", 14, 24, 14, 25) ]
+    let declaration: Array[DefinitionExpectation] val =
+      [("narrowed.pony", (0, 21), (0, 38))]
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/narrowed.pony",
+      [ _RenameChecker(0, 21, "Item", uses)
+        _RenameChecker(3, 20, "Item", uses)
+        _RenameChecker(3, 24, "Item", uses)
+        _RenameChecker(6, 19, "Item", uses)
+        _RenameChecker(7, 19, "Item", uses)
+        _RefsChecker(0, 21, uses where include_declaration = true)
+        _RefsChecker(3, 20, uses where include_declaration = true)
+        _DefinitionChecker(3, 20, declaration)
+        _DefinitionChecker(3, 24, declaration)
+        _DefinitionChecker(6, 19, declaration)
+        _DefinitionChecker(7, 19, declaration)
+        _DocHighlightChecker(
+          3,
+          20,
+            [ (0, 21, 0, 22, 1)
+              (1, 19, 1, 20, 1)
+              (2, 11, 2, 12, 1)
+              (3, 20, 3, 21, 1)
+              (3, 24, 3, 25, 1)
+              (6, 19, 6, 20, 1)
+              (7, 19, 7, 20, 1) ])
+        _RenameChecker(11, 26, "Item", inherited)
+        _RenameChecker(14, 20, "Item", inherited)
+        _DefinitionChecker(
+          14, 20, [("narrowed.pony", (11, 26), (11, 43))]) ])
 
 class \nodoc\ iso _RenameSpecializedMethodTest is UnitTest
   """
