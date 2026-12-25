@@ -327,6 +327,12 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
  */
 bool reach_type_over_limit(ast_t* type);
 
+/**
+ * Whether the type arguments of a method are over one of these limits, the size
+ * of all of them together or the depth of one.
+ */
+bool reach_typeargs_over_limit(ast_t* typeargs);
+
 /** A copy of type with the ephemerality eph on each `iso` and `trn` type inside
  * it, or NULL if that's type itself.
  */

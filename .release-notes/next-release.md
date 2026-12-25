@@ -16611,20 +16611,6 @@ The receiver must have one concrete type, as for a call. So you also get this er
 
 `ponyc` also rejected a `_final` because of an `addressof` of a behavior in a branch of an `iftype` that doesn't run for the type arguments of the receiver. That compiles now.
 
-As for a call, you can get this error for a generic method that doesn't create an actor or send a message with your type arguments. If you do, move the type parameter from the method to its type:
-
-```pony
-// Before: addressof Maker.make[U8] is an error.
-primitive Maker
-  fun make[X: Any #any]() =>
-    iftype X <: A then A end
-
-// After: addressof Maker[U8].make compiles.
-primitive Maker[X: Any #any]
-  fun make() =>
-    iftype X <: A then A end
-```
-
 ## Reject a bare lambda that can send a message as an FFI argument in `_final`
 
 In a `_final`, you can't create actors or send messages. But you could pass a bare lambda that does so to a C function:
@@ -16647,7 +16633,7 @@ class C
 
 If C calls the lambda while `_final` runs, it creates an actor. Now each of these calls gives the error "_final cannot create actors or send messages". The same is true in each method that your `_final` calls.
 
-`ponyc` checks the body like the body of a method that you call. So you also get this error if the lambda calls a method on a value whose type is, for example, a trait or a union, or a generic method that sends a message only for other type arguments.
+`ponyc` checks the body like the body of a method that you call. So you also get this error if the lambda calls a method on a value whose type is, for example, a trait or a union.
 
 You can still pass a value whose type is a bare lambda type, such as a field `let callback: @{(): None}` of an actor. The type doesn't say which lambda it is, so `ponyc` doesn't check it. That way, the `_final` of an actor can pass a stored callback to a C function that unregisters it.
 

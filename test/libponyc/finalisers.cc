@@ -1192,6 +1192,144 @@ TEST_F(FinalisersTest, RecursionWithManyTypeArguments)
   TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
 }
 
+static const char* const method_typeargs_prefix =
+  "use @cb[None](...)\n"
+  "actor A\n"
+  "class Box[X: Any #any]\n"
+  "trait Inherited\n"
+  "  fun inherited[X: Any #any]() => iftype X <: A then A end\n"
+  "primitive Maker is Inherited\n"
+  "  fun make[X: Any #any]() => iftype X <: A then A end\n"
+  "  fun second[X: Any #any, Y: Any #any = U8]() => make[Y]()\n"
+  "  fun boxed[X: Any #any]() => make[Box[X]]()\n"
+  "  fun inferred[X: Any #any](x: X) => make[X]()\n"
+  "  fun register[X: Any #any]() =>\n"
+  "    @cb(@{() => iftype X <: A then A end})\n"
+  "  fun swap[X: Any #any, Y: Any #any](n: Bool) =>\n"
+  "    if n then swap[Y, X](false) end\n"
+  "    make[X]()\n"
+  "  fun grow[X: Any #any](n: Bool) =>\n"
+  "    if n then grow[Box[X]](n) end\n"
+  "  fun grow_twice[X: Any #any](n: Bool) =>\n"
+  "    if n then grow_twice[(X, None)](n); grow_twice[(None, X)](n) end\n"
+  "primitive On[T: Any #any]\n"
+  "  fun both[X: Any #any]() =>\n"
+  "    iftype T <: A then A end\n"
+  "    iftype X <: A then A end\n"
+  "class Made\n"
+  "  new create[X: Any #any]() => iftype X <: A then A end\n"
+  "class Quiet\n"
+  "  fun go() => None\n"
+  "class Loud\n"
+  "  fun go() => A\n"
+  "class HasField\n"
+  "  let go: U8 = 1\n"
+  "primitive More\n"
+  "  fun plain() => Maker.make[U8]()\n"
+  "  fun plain_a() => Maker.make[A]()\n"
+  "  fun loop1(n: Bool) => if n then loop2(false) end; Maker.make[A]()\n"
+  "  fun loop2(n: Bool) => if n then loop1(false) end\n"
+  "  fun defaults[X: Any #any, Y: Any #any = X]() => Maker.make[Y]()\n"
+  "  fun renamed[X: Any #any, Y: Any #any]() => Maker.make[X]()\n"
+  "  fun renamed[Y: Any #any, X: Any #any]() iftype X <: U8 =>\n"
+  "    Maker.make[Y]()\n"
+  "  fun up[X: Any #any]() =>\n"
+  "    iftype X <: Box[Box[U8]] then None else up[Box[X]]() end\n"
+  "  fun both[X: Any #any, Y: Any #any](x: X) =>\n"
+  "    iftype (X, Y) <: (Quiet box, HasField ref) then x.go() end\n"
+  "primitive BothOnType[X: Any #any, Y: Any #any]\n"
+  "  fun both(x: X) =>\n"
+  "    iftype (X, Y) <: (Quiet box, HasField ref) then x.go() end\n"
+  "class C[Z: Any #any]\n"
+  "  fun tag helper[Y: Any #any]() => iftype Y <: A then A end\n"
+  "  fun _final() => ";
+
+TEST_F(FinalisersTest, TypeArgumentsOfMethodThatCreateNoActor)
+{
+  const char* uses[] =
+  {
+    "Maker.make[U8]()",
+    "Maker.make[U8](); Maker.make[None]()",
+    "Maker.>make[U8]()",
+    "Maker.second[A]()",
+    "Maker.boxed[A]()",
+    "Maker.inferred(U8(1))",
+    "Maker.inherited[U8]()",
+    "Maker.register[U8]()",
+    "Maker.swap[U8, None](true)",
+    "On[U8].both[None]()",
+    "Made.create[U8]()",
+    "More.plain()",
+    "More.defaults[U8]()",
+    "More.renamed[U8, U8]()",
+    "helper[U8]()",
+    "let f = Maker~make[U8](); f()",
+    "@cb(addressof Maker.make[U8])",
+    "@cb(addressof Maker.second[A])",
+    // Nothing in these methods can send, whatever their type arguments are.
+    "Maker.grow[U8](true)",
+    "Maker.grow_twice[U8](true)",
+    "More.up[Z]()",
+    // The branch with the call never runs, because X isn't a Quiet.
+    "More.both[U8, Z](1)",
+    "More.both[Loud, Z](Loud)",
+    "More.both[HasField, Z](HasField)",
+    // Two finalisers use one method.
+    "More.plain()\nclass D\n  fun _final() => More.plain()"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(method_typeargs_prefix) + use;
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, TypeArgumentsOfMethodThatCreateActor)
+{
+  const char* uses[] =
+  {
+    "Maker.make[A]()",
+    "Maker.make[U8](); Maker.make[A]()",
+    "Maker.make[A](); Maker.make[U8]()",
+    "Maker.second[U8, A]()",
+    "Maker.inferred(A)",
+    "Maker.inherited[A]()",
+    "Maker.register[A]()",
+    "Maker.swap[U8, A](true)",
+    "On[U8].both[A]()",
+    "On[A].both[U8]()",
+    "Made.create[A]()",
+    "More.plain_a()",
+    "More.plain(); More.plain_a()",
+    "More.defaults[A]()",
+    "More.renamed[A, U8]()",
+    "Maker.make[Z]()",
+    // The type argument is the Z of the class with the _final, not U8.
+    "C[U8].helper[Z]()",
+    "let f = Maker~make[A](); f()",
+    "@cb(addressof Maker.make[A])",
+    // The second method sends only through the first one.
+    "More.loop2(true)",
+    "More.plain(); More.loop2(true)",
+    "Maker.grow[U8](true); Maker.make[A]()",
+    // The type has a field with the name of the method that the branch calls.
+    "BothOnType[HasField, Z].both(HasField)"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(method_typeargs_prefix) + use;
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    TearDown();
+    SetUp();
+  }
+}
+
 TEST_F(FinalisersTest, ArgumentOfCallThatDoesntSendCreatesActor)
 {
   // The first check finds out that f doesn't send. The second one still has to

@@ -24,24 +24,36 @@ enum
 };
 
 // A method that a _final runs or that C can call from it, on a receiver of the
-// type `type`. `result` has the FINAL_* flags for it, and is FINAL_RECURSE until
-// its body is checked.
+// type `type`. `typeargs` has the method's type arguments if the check uses
+// them, and is NULL otherwise. `result` has the FINAL_* flags for it, and is
+// FINAL_RECURSE until its body is checked.
 typedef struct visited_t
 {
   ast_t* fun;
   ast_t* type;
+  ast_t* typeargs;
   const char* type_name;
+  const char* typeargs_name;
   int result;
   struct visited_t* next;
 } visited_t;
 
 // The check of one _final. `stopped` is true once a type is over reach's limit,
-// until the end of the call, addressof or FFI call in the _final that this comes
-// from. Then the type arguments of some method keep growing, and looking at the
-// other methods that it uses could take forever.
+// until the end of the call, addressof or FFI call in the _final that this
+// comes from. Then the type arguments of some method keep growing, and looking
+// at the other methods that it uses could take forever.
+//
+// Each of those is checked as it's written first, without the type arguments of
+// the methods. If something can send then, `use_typeargs` is true for a second
+// check, with them. The first check stays, because it can accept what the
+// second one can't: with the type arguments in place, a branch that never runs
+// for them can call a method that their types don't have, or the type arguments
+// can grow. `written` and `reified` have the methods of each check.
 typedef struct final_check_t
 {
-  visited_t* visited;
+  visited_t* written;
+  visited_t* reified;
+  bool use_typeargs;
   bool stopped;
 } final_check_t;
 
@@ -165,37 +177,42 @@ static bool same_written_type(ast_t* a, ast_t* b)
   return (a_child == NULL) && (b_child == NULL);
 }
 
-static visited_t* find_visited(visited_t* visited, ast_t* fun, ast_t* type,
-  const char* type_name)
+static visited_t* find_visited(visited_t* visited, const visited_t* key)
 {
   for(visited_t* v = visited; v != NULL; v = v->next)
   {
-    // Types in two packages can have one name. If one type is written in two
-    // ways, the method is only checked twice.
-    if((v->fun == fun) && (v->type_name == type_name) &&
-      same_written_type(v->type, type))
+    // Types in two packages can have one name, so the names only find the
+    // methods to compare. If a type is written in several ways, the method is
+    // checked for each.
+    if((v->fun == key->fun) && (v->type_name == key->type_name) &&
+      (v->typeargs_name == key->typeargs_name) &&
+      same_written_type(v->type, key->type) && ((key->typeargs == NULL) ||
+        same_written_type(v->typeargs, key->typeargs)))
       return v;
   }
 
   return NULL;
 }
 
-static void visited_free(visited_t* visited)
+// Frees the methods that were visited after `end`.
+static void visited_free(visited_t* visited, visited_t* end)
 {
-  while(visited != NULL)
+  while(visited != end)
   {
     visited_t* next = visited->next;
     ast_free_unattached(visited->type);
+    ast_free_unattached(visited->typeargs);
     POOL_FREE(visited_t, visited);
     visited = next;
   }
 }
 
-// The FINAL_* flags for running `fun` on a receiver of type `type`, which
-// is_known() accepts. The flags of the methods that `check` has visited are part
-// of the result for the _final already, so none is checked again.
+// The FINAL_* flags for running `fun` with the type arguments `typeargs` on a
+// receiver of type `type`, which is_known() accepts. The flags of the methods
+// that `check` has visited are part of the result already, so none is checked
+// again.
 static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
-  final_check_t* check)
+  ast_t* typeargs, final_check_t* check)
 {
   // A call checked against a trait's `fun tag` sends a message when the type
   // it runs on implements that method with a behaviour.
@@ -208,44 +225,56 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
   if((ast_id(fun) == TK_NEW) && (ast_id(def) == TK_ACTOR))
     return FINAL_CAN_SEND;
 
+  if(!check->use_typeargs)
+    typeargs = NULL;
+
   // The type arguments decide what the body calls, so it's checked for each.
-  const char* type_name = ast_print_type(type, opt->strtab);
-  visited_t* v = find_visited(check->visited, fun, type, type_name);
+  visited_t** visited = check->use_typeargs ? &check->reified : &check->written;
+  visited_t key = {fun, type, typeargs, ast_print_type(type, opt->strtab),
+    (typeargs != NULL) ? ast_print_type(typeargs, opt->strtab) : NULL,
+    FINAL_RECURSE, *visited};
+  visited_t* v = find_visited(*visited, &key);
 
   if(v != NULL)
     return v->result;
 
-  if(check->stopped || reach_type_over_limit(type))
+  if(check->stopped || reach_type_over_limit(type) ||
+    ((typeargs != NULL) && reach_typeargs_over_limit(typeargs)))
   {
     check->stopped = true;
     return FINAL_MAY_SEND;
   }
 
   v = POOL_ALLOC(visited_t);
-  v->fun = fun;
+  *v = key;
   v->type = ast_dup(type);
-  v->type_name = type_name;
-  v->result = FINAL_RECURSE;
-  v->next = check->visited;
-  check->visited = v;
+  v->typeargs = (typeargs != NULL) ? ast_dup(typeargs) : NULL;
+  *visited = v;
 
-  // If the receiver type has type arguments and the entity has type parameters,
-  // reify the method body so generic type parameters are replaced with their
-  // concrete types. Without this, expressions like `_min.lt(_max)` inside
+  // Reify the body with the type arguments of the receiver type and of the
+  // method. Without this, expressions like `_min.lt(_max)` inside
   // `Range[USize]` have receiver type `A` (the type parameter), which fails
-  // is_known() and produces a false positive FINAL_MAY_SEND.
+  // is_known() and produces a false positive FINAL_MAY_SEND. An iftype on a
+  // type parameter would be undecided, and each of its branches would count.
   ast_t* body = ast_childidx(fun, 7);
   ast_t* reified_body = NULL;
 
   if(ast_id(type) == TK_NOMINAL)
   {
-    ast_t* typeargs = ast_childidx(type, 2);
+    ast_t* entity_typeargs = ast_childidx(type, 2);
     ast_t* entity_typeparams = ast_childidx(def, 1);
 
-    if((ast_id(typeargs) == TK_TYPEARGS) &&
+    if((ast_id(entity_typeargs) == TK_TYPEARGS) &&
       (ast_id(entity_typeparams) == TK_TYPEPARAMS))
-      reified_body = reify(body, entity_typeparams, typeargs, NULL, true);
+      reified_body = reify(body, entity_typeparams, entity_typeargs, NULL,
+        true);
   }
+
+  ast_t* typeparams = ast_childidx(fun, 2);
+
+  if((typeargs != NULL) && (ast_id(typeparams) == TK_TYPEPARAMS))
+    reified_body = reify((reified_body != NULL) ? reified_body : body,
+      typeparams, typeargs, NULL, reified_body == NULL);
 
   v->result = check_body_send(opt,
     (reified_body != NULL) ? reified_body : body, check, false);
@@ -255,28 +284,34 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
 }
 
 // Sets the send mark of `ast` from `r`, the FINAL_* flags for what it runs.
-static void mark_send(ast_t* ast, int r, bool in_final)
+static void mark_send(ast_t* ast, int r, const final_check_t* check,
+  bool in_final)
 {
   // Nothing can call a _final again, so in its own body, FINAL_RECURSE means
   // that nothing sends.
   if((r == FINAL_NO_SEND) || (in_final && (r == FINAL_RECURSE)))
     ast_clearmightsend(ast);
+  else if(!in_final && !check->use_typeargs)
+    // The check with the type arguments can still find that it doesn't send.
+    return;
   else if((r & FINAL_CAN_SEND) != 0)
     ast_setsend(ast);
   else if((r & FINAL_MAY_SEND) != 0)
     ast_setmightsend(ast);
 }
 
-// The FINAL_* flags for running the method `name` on a receiver of type `type`,
-// which is_known() accepts.
+// The FINAL_* flags for running the method `name` with the type arguments
+// `typeargs` on a receiver of type `type`, which is_known() accepts.
 static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   const char* name, ast_t* typeargs, final_check_t* check)
 {
   // Use lookup_try to resolve the method, which handles inherited methods
   // from the provides chain. ast_get only searches the entity's own scope.
   ast_t* run_type = concrete_type(type);
-  deferred_reification_t* method_ref = lookup_try(opt, NULL, run_type, name,
-    true);
+  // In a branch that never runs for these type arguments, the type can have no
+  // such method, or a field with that name.
+  deferred_reification_t* method_ref = lookup_has_method(run_type, name) ?
+    lookup_try(opt, NULL, run_type, name, true) : NULL;
 
   if(method_ref == NULL)
   {
@@ -288,7 +323,7 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   int r = FINAL_NO_SEND;
 
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
-    r |= check_method_send(opt, astlist_data(p), run_type, check);
+    r |= check_method_send(opt, astlist_data(p), run_type, typeargs, check);
 
   astlist_free(methods);
   deferred_reify_free(method_ref);
@@ -296,9 +331,9 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   return r;
 }
 
-// The name of the method of the bare lambda with the type `type`, or NULL if the
-// type doesn't say which lambda it is. The lambda can have another name than
-// `apply`, such as `@{foo() => None}`.
+// The name of the method of the bare lambda with the type `type`, or NULL if
+// the type doesn't say which lambda it is. The method can have another name
+// than `apply`, such as in `@{foo() => None}`.
 static const char* bare_lambda_method(pass_opt_t* opt, ast_t* type)
 {
   if(!is_known(type) || !is_bare(type, opt))
@@ -323,11 +358,8 @@ static const char* bare_lambda_method(pass_opt_t* opt, ast_t* type)
 // argument whose type is only a bare lambda type is allowed: an actor's _final
 // can pass a stored callback to a C function that unregisters it.
 static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
-  final_check_t* check, bool in_final)
+  final_check_t* check)
 {
-  if(in_final)
-    check->stopped = false;
-
   AST_GET_CHILDREN(ast, id, typeargs, positional);
   int r = FINAL_NO_SEND;
 
@@ -340,17 +372,12 @@ static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
       r |= check_named_method_send(opt, type, name, NULL, check);
   }
 
-  mark_send(ast, r, in_final);
   return r;
 }
 
 // `ast` is a call or an addressof on a method.
-static int check_call_send(pass_opt_t* opt, ast_t* ast,
-  final_check_t* check, bool in_final)
+static int check_call_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 {
-  if(in_final)
-    check->stopped = false;
-
   ast_t* lhs = ast_child(ast);
   AST_GET_CHILDREN(lhs, receiver, method);
   ast_t* typeargs = NULL;
@@ -386,7 +413,36 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast,
   if(effective_type != type)
     ast_free_unattached(effective_type);
 
-  mark_send(ast, r, in_final);
+  return r;
+}
+
+// The FINAL_* flags for what `ast`, which is_checked, runs. Sets its send mark.
+static int check_run_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
+  bool in_final)
+{
+  int (*check_send)(pass_opt_t*, ast_t*, final_check_t*) =
+    (ast_id(ast) == TK_FFICALL) ? check_ffi_call_send : check_call_send;
+  visited_t* written = check->written;
+
+  if(in_final)
+  {
+    check->use_typeargs = false;
+    check->stopped = false;
+  }
+
+  int r = check_send(opt, ast, check);
+
+  if(in_final && ((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) != 0))
+  {
+    // These flags aren't part of the result.
+    visited_free(check->written, written);
+    check->written = written;
+    check->use_typeargs = true;
+    check->stopped = false;
+    r = check_send(opt, ast, check);
+  }
+
+  mark_send(ast, r, check, in_final);
   return r;
 }
 
@@ -395,10 +451,8 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast,
 {
   int send = FINAL_NO_SEND;
 
-  if(runs_method(ast))
-    send |= check_call_send(opt, ast, check, in_final);
-  else if(ast_id(ast) == TK_FFICALL)
-    send |= check_ffi_call_send(opt, ast, check, in_final);
+  if(is_checked(ast))
+    send |= check_run_send(opt, ast, check, in_final);
 
   // An iftype whose branch is decided here runs only that branch.
   if(ast_id(ast) == TK_IFTYPE_SET)
@@ -442,7 +496,7 @@ static int check_body_send(pass_opt_t* opt, ast_t* ast,
   {
     // Mark the body as no send.
     ast_clearmightsend(ast);
-  } else if((r & FINAL_CAN_SEND) != 0) {
+  } else if(((r & FINAL_CAN_SEND) != 0) && check->use_typeargs) {
     // Mark the body as can send.
     ast_setsend(ast);
   }
@@ -459,9 +513,10 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
     return true;
 
   ast_t* body = ast_childidx(fun, 7);
-  final_check_t check = {NULL, false};
+  final_check_t check = {NULL, NULL, false, false};
   int r = check_body_send(opt, body, &check, true);
-  visited_free(check.visited);
+  visited_free(check.written, NULL);
+  visited_free(check.reified, NULL);
 
   if((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0)
     return true;
