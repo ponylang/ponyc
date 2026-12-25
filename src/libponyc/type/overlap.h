@@ -73,11 +73,11 @@ typedef enum
  * - The check meets the `iftype` specializations of a method in the order
  *   in which they are written, which the language gives a meaning. When
  *   they are reordered, the work can change.
- * - When the compiler builds a union, it keeps one of two tuples that are
- *   subtypes of each other, such as `(I1, U8)` and `(I2, U8)` for two
- *   interfaces with the same methods. Which one depends on their order. So
- *   the order can change the type that the check receives, and with it the
- *   work and the result.
+ * - A union in the program keeps the first of two tuples that are subtypes
+ *   of each other, such as `(I1, U8)` and `(I2, U8)` for two interfaces with
+ *   the same methods. A union that the compiler builds does so only if no
+ *   tuple joins them. So the order can change the type that the check
+ *   receives, and with it the work and the result.
  *
  * The check also orders what it compares by the names of definitions, of
  * methods and of package directories, and by the positions of type

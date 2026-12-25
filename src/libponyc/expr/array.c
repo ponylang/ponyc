@@ -402,9 +402,9 @@ static ast_t* consume_candidate_type(pass_opt_t* opt, ast_t* candidate)
 // Combines the candidates that are subtypes of each other, so that their order
 // doesn't matter. Those that are one type are replaced by one of them. Others,
 // such as two interfaces that name a parameter differently, are replaced by
-// their union, which is a subtype of each. Different structs or bare types
-// can't be in a union, so they stay as they are. Frees `candidates`, and adds
-// each union to `unions`, which the caller frees.
+// their union, which is a subtype of each. Equivalent structs or bare types, or
+// tuples with those, can't be combined, so they stay as they are. Frees
+// `candidates`, and adds each union to `unions`, which the caller frees.
 static astlist_t* combine_equivalent_types(pass_opt_t* opt,
   astlist_t* candidates, astlist_t** unions)
 {
@@ -424,14 +424,16 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
       if(guard_types_merge(candidate, other, opt))
       {
         same = true;
-      } else if(types_can_combine(candidate, other, opt)) {
-        ast_t* joined = type_union(opt, other, candidate);
+      } else {
+        ast_t* joined = types_can_combine(candidate, other, opt) ?
+          type_join(opt, TK_UNIONTYPE, other, candidate) : NULL;
 
-        if((joined != other) && (joined != candidate))
+        if(joined != NULL)
+        {
           *unions = astlist_push(*unions, joined);
-
-        candidate = joined;
-        continue;
+          candidate = joined;
+          continue;
+        }
       }
 
       rest = astlist_push(rest, other);

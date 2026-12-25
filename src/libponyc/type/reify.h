@@ -7,6 +7,8 @@
 
 PONY_EXTERN_C_BEGIN
 
+struct deferred_other_t;
+
 typedef struct deferred_reification_t
 {
   ast_t* ast;
@@ -20,7 +22,25 @@ typedef struct deferred_reification_t
   ast_t* all_typeparams;
   ast_t* all_typeargs;
   ast_t* thistype;
+  // The methods of other members of a union or an intersection that the
+  // signature has types from too. deferred_reify ignores them, so read the
+  // signature with deferred_reify_method_def.
+  struct deferred_other_t* others;
+  // The signature with the types of `others`, or NULL if nothing needed it yet.
+  ast_t* joined;
+  // Set with `joined`, for the result and then for each parameter: TK_NONE, or
+  // if there is no type that joins those of the methods, the kind of type whose
+  // members they are from. `joined` has the type of one of the methods then.
+  token_id* conflicts;
 } deferred_reification_t;
+
+typedef struct deferred_other_t
+{
+  deferred_reification_t* method;
+  // TK_UNIONTYPE or TK_ISECTTYPE, whichever has both members.
+  token_id members_of;
+  struct deferred_other_t* next;
+} deferred_other_t;
 
 ast_t* reify_default(ast_t* typeparam, ast_t* typeparams,
   ast_t* typeargs_so_far, pass_opt_t* opt);
@@ -192,6 +212,39 @@ ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
 
 ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
+
+/**
+ * Join the types in the signature of `other` to the signature that
+ * deferred_reify_method_def gives for `deferred`, when they differ.
+ * `members_of` is TK_UNIONTYPE if the two methods are of members of a union,
+ * and TK_ISECTTYPE if they are of members of an intersection. The signature of
+ * `other` has to be a subtype of the one of `deferred` in a union, and a
+ * supertype in an intersection. `signature` and `other_signature` are those of
+ * the two methods, and this updates `signature`. Takes ownership of `other`.
+ */
+void deferred_reify_add_other(deferred_reification_t* deferred,
+  ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
+  token_id members_of, pass_opt_t* opt);
+
+/**
+ * Whether no type joins what the methods of `deferred` return.
+ */
+bool deferred_reify_result_conflict(deferred_reification_t* deferred,
+  pass_opt_t* opt);
+
+/**
+ * TK_NONE if there is a type that joins those that the methods of `deferred`
+ * take for the parameter at `index`. If not, TK_UNIONTYPE or TK_ISECTTYPE,
+ * whichever has the members with those methods.
+ */
+token_id deferred_reify_param_conflict(deferred_reification_t* deferred,
+  size_t index, pass_opt_t* opt);
+
+/**
+ * Forget the signature that deferred_reify_method_def keeps, after a change of
+ * what `this` or a type parameter stands for.
+ */
+void deferred_reify_changed(deferred_reification_t* deferred);
 
 deferred_reification_t* deferred_reify_dup(deferred_reification_t* deferred);
 

@@ -1331,7 +1331,8 @@ static bool same_or_null(ast_t* a, ast_t* b)
 static bool same_reification(deferred_reification_t* a,
   deferred_reification_t* b)
 {
-  return (a->ast == b->ast) && same_or_null(a->thistype, b->thistype) &&
+  return (a->ast == b->ast) && (a->others == NULL) && (b->others == NULL) &&
+    same_or_null(a->thistype, b->thistype) &&
     same_or_null(a->type_typeargs, b->type_typeargs) &&
     same_or_null(a->type_typeparams, b->type_typeparams) &&
     same_or_null(a->method_typeargs, b->method_typeargs) &&
@@ -1358,6 +1359,13 @@ static void set_thistype(deferred_reification_t* method, ast_t* orig,
 
   ast_free(method->thistype);
   method->thistype = thistype;
+  deferred_reify_changed(method);
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    if(o->method->thistype != NULL)
+      set_thistype(o->method, orig, from, opt);
+  }
 }
 
 // Add the types in `stack` to `m`'s `called_on`.
@@ -1590,22 +1598,18 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
 {
   // A constraint can mention `this`, which is the receiver of the call. A union
   // around the intersection compares its members' methods with `this` as each
-  // member, so put that back afterwards.
-  ast_t* member_thistype = method->thistype;
+  // member, so change only a copy.
+  deferred_reification_t* on_receiver = NULL;
 
-  if((receiver != NULL) && (member_thistype != NULL))
+  if((receiver != NULL) && (method->thistype != NULL))
   {
-    method->thistype = NULL;
-    set_thistype(method, receiver, from, opt);
+    on_receiver = deferred_reify_dup(method);
+    set_thistype(on_receiver, receiver, from, opt);
   }
 
-  ast_t* r_method = deferred_reify_method_def(method, method->ast, opt);
-
-  if(method->thistype != member_thistype)
-  {
-    ast_free(method->thistype);
-    method->thistype = member_thistype;
-  }
+  ast_t* r_method = deferred_reify_method_def(
+    (on_receiver != NULL) ? on_receiver : method, method->ast, opt);
+  deferred_reify_free(on_receiver);
 
   ast_t* typeparams = ast_dup(ast_childidx(r_method, 2));
   ast_free_unattached(r_method);
@@ -1851,8 +1855,9 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
                 if(errors)
                   errorframe_discard(pframe);
 
+                deferred_reify_add_other(r, reified_r, result, reified_result,
+                  TK_UNIONTYPE, opt);
                 ast_free_unattached(reified_result);
-                deferred_reify_free(result);
                 reified_result = reified_r;
                 result = r;
               } else {
@@ -1871,8 +1876,9 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
                 ok = false;
               }
             } else {
+              deferred_reify_add_other(result, reified_result, r, reified_r,
+                TK_UNIONTYPE, opt);
               ast_free_unattached(reified_r);
-              deferred_reify_free(r);
             }
           }
           break;
@@ -2064,9 +2070,11 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
 
 // Replace `*best` with `method` if `*best` is NULL, or if the signature of
 // `method` is a subtype of that of `*best` and not equal to it: it takes the
-// least specific arguments and returns the most specific result. Takes
-// ownership of `method`. `*signature` is the signature of `*best`, or NULL when
-// nothing needed it yet. The caller frees both.
+// least specific arguments and returns the most specific result. If one of the
+// signatures is a subtype of the other, the types of the method that goes are
+// joined into the signature of the one that stays. Takes ownership of `method`.
+// `*signature` is the signature of `*best`, or NULL when nothing needed it yet.
+// The caller frees both.
 static void keep_best_method(pass_opt_t* opt, deferred_reification_t** best,
   ast_t** signature, deferred_reification_t* method)
 {
@@ -2085,11 +2093,15 @@ static void keep_best_method(pass_opt_t* opt, deferred_reification_t** best,
   // stays, whichever needs a concrete type argument.
   // TODO(#6992): combine the members' default arguments, also when neither
   // function is a subtype of the other.
-  if(!is_subtype_fun_ignore_concrete(*signature, r_method, NULL, opt) &&
-    is_subtype_fun_ignore_concrete(r_method, *signature, NULL, opt))
+  if(is_subtype_fun_ignore_concrete(*signature, r_method, NULL, opt))
   {
+    deferred_reify_add_other(*best, *signature, method, r_method, TK_ISECTTYPE,
+      opt);
+    ast_free_unattached(r_method);
+  } else if(is_subtype_fun_ignore_concrete(r_method, *signature, NULL, opt)) {
+    deferred_reify_add_other(method, r_method, *best, *signature, TK_ISECTTYPE,
+      opt);
     ast_free_unattached(*signature);
-    deferred_reify_free(*best);
     *signature = r_method;
     *best = method;
   } else {
@@ -2098,9 +2110,10 @@ static void keep_best_method(pass_opt_t* opt, deferred_reification_t** best,
   }
 }
 
-// The method of one member of an intersection: the first member's, or a later
-// one's when that is a subtype of it. When `receiver` isn't NULL, only methods
-// that it can call count.
+// The method of an intersection: the first member's, or a later one's when that
+// is a subtype of it. Its signature also has the types of each other member's
+// method that is a subtype or a supertype of it. When `receiver` isn't NULL,
+// only methods that it can call count.
 static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
   ast_t* type, ast_t* receiver, const char* name, bool allow_private,
   found_methods_t* found, lookup_memo_t* memo)
@@ -2990,9 +3003,18 @@ static bool any_method_is_subtype(pass_opt_t* opt, candidate_t* list,
   return false;
 }
 
+static bool signatures_are_equal(candidate_t* a, candidate_t* b,
+  pass_opt_t* opt)
+{
+  return
+    is_subtype_fun_ignore_concrete(a->signature, b->signature, NULL, opt) &&
+    is_subtype_fun_ignore_concrete(b->signature, a->signature, NULL, opt);
+}
+
 // Whether one of the candidates before `c`, which is in `members[i]`, has an
-// equal signature. `c` then adds nothing. Most members of a big union have the
-// same signature, and this compares each one with only the different ones.
+// equal signature. `c` then only adds its types to that candidate's signature.
+// Most members of a big union have the same signature, and this compares each
+// one with only the different ones.
 static bool is_repeated(method_call_t* call, candidate_t** members, size_t i,
   candidate_t* c, pass_opt_t* opt)
 {
@@ -3007,13 +3029,53 @@ static bool is_repeated(method_call_t* call, candidate_t** members, size_t i,
     {
       if(!d->repeated && (c->needs_concrete || !d->needs_concrete) &&
         (ast_id(d->method->ast) == ast_id(c->method->ast)) &&
-        is_subtype_fun_ignore_concrete(c->signature, d->signature, NULL, opt) &&
-        is_subtype_fun_ignore_concrete(d->signature, c->signature, NULL, opt))
+        signatures_are_equal(c, d, opt))
         return true;
     }
   }
 
   return false;
+}
+
+// A copy of `c`, a candidate of one member of a union, joined with the others
+// of that member that have an equal signature. `list` has the member's
+// candidates.
+static candidate_t* member_candidate(candidate_t* c, candidate_t* list,
+  pass_opt_t* opt)
+{
+  candidate_t* copy = candidate_copy(c);
+
+  for(candidate_t* d = list; d != NULL; d = d->next)
+  {
+    if((d != c) && signatures_are_equal(c, d, opt))
+      deferred_reify_add_other(copy->method, copy->signature,
+        deferred_reify_dup(d->method), d->signature, TK_ISECTTYPE, opt);
+  }
+
+  return copy;
+}
+
+// Joins `c`, which can stand in for a method of each member, with those
+// methods. members[i] has the candidates of the member that `c` is from.
+static void join_members(candidate_t* c, candidate_t** members, size_t count,
+  size_t i, pass_opt_t* opt)
+{
+  for(size_t j = 0; j < count; j++)
+  {
+    candidate_t* d = (j != i) ? members[j] : NULL;
+
+    while((d != NULL) && !is_subtype_fun_ignore_concrete(d->signature,
+      c->signature, NULL, opt))
+      d = d->next;
+
+    if(d == NULL)
+      continue;
+
+    candidate_t* other = member_candidate(d, members[j], opt);
+    deferred_reify_add_other(c->method, c->signature,
+      deferred_reify_dup(other->method), other->signature, TK_UNIONTYPE, opt);
+    candidate_free(other);
+  }
 }
 
 // A member's method can be used for a call on the union when every member has
@@ -3059,7 +3121,8 @@ static candidate_t* union_candidates(pass_opt_t* opt, method_call_t* call,
 
       if(ok)
       {
-        *end = candidate_copy(c);
+        *end = member_candidate(c, members[i], opt);
+        join_members(*end, members, count, i, opt);
         (*end)->needs_concrete = !usable || c->needs_concrete;
         end = &(*end)->next;
       }

@@ -87,9 +87,9 @@ static bool eq_compares_identity(deferred_reification_t* eq, ast_t* method,
   return r;
 }
 
-// Whether `case_expr` is a primitive, and a match on that value is a match on
-// its type alone.
-static bool is_identity_primitive(pass_opt_t* opt, ast_t* case_expr)
+// Whether a match on a value of `type` is a match on its type alone, because
+// `type` is a primitive, or a union of equivalent ones.
+static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
 {
   // A value pattern matches on structural equality. A primitive that isn't a
   // machine word has one value. So if its eq compares identity, as the one that
@@ -99,10 +99,22 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* case_expr)
   // primitive. The match can also call a specialization of eq in place of the
   // definition without a guard. So each definition that the type arguments can
   // select must take the primitive and compare it with `this`.
-  ast_t* type = ast_type(case_expr);
-
   if(is_typecheck_error(type))
     return false;
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    ast_t* first = ast_child(type);
+
+    for(ast_t* child = first; child != NULL; child = ast_sibling(child))
+    {
+      if((ast_id(child) != TK_NOMINAL) || !is_eqtype(child, first, NULL, opt) ||
+        !is_identity_primitive(opt, child))
+        return false;
+    }
+
+    return true;
+  }
 
   ast_t* def = (ast_t*)ast_data(type);
 
@@ -160,7 +172,7 @@ bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
   }
 
   // Of the other forms, only a primitive can match on type alone.
-  return is_identity_primitive(opt, case_expr);
+  return is_identity_primitive(opt, ast_type(case_expr));
 }
 
 static ast_t* make_bool_singleton_type(ast_t* bool_type, token_id id)
@@ -980,7 +992,7 @@ static ast_t* pattern_own_type(ast_t* case_expr, ast_t* expr_type,
     (ast_id(pattern_type) != TK_TUPLETYPE))
   {
     // A capture whose type is a primitive has the same type either way.
-    return is_identity_primitive(opt, case_expr) ?
+    return is_identity_primitive(opt, ast_type(case_expr)) ?
       type_as_taken(expr_type, pattern_type, opt) : ast_dup(pattern_type);
   }
 

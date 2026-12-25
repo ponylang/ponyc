@@ -48,6 +48,7 @@ add_executable(libponyc.tests
     inline_remaining_alloc.cc
     isect.cc
     isect_call.cc
+    joined_signature.cc
     lambda.cc
     lexer.cc
     lexint.cc

@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix calls on unions and intersections that depend on the order of the types ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))
 - Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))
 - Fix matches that bind a tuple as a narrower type ([PR #8694](https://github.com/ponylang/ponyc/pull/8694))
 - Fix wrong memory access with unions of tuples ([PR #8694](https://github.com/ponylang/ponyc/pull/8694))
@@ -630,6 +631,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject calls on unions and intersections whose types can't be combined ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))
 - Report unneeded cases and casts on viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))
 - Store more unions of tuples in place ([PR #8694](https://github.com/ponylang/ponyc/pull/8694))
 - Reject `return` in a default argument of a lambda or an object literal's method ([PR #8649](https://github.com/ponylang/ponyc/pull/8649))
