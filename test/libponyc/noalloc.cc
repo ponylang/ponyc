@@ -10117,3 +10117,368 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "P$box_g2"));
   }
 }
+
+TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
+{
+  // `E[String iso]` is ephemeral-dependent, so static subtype checks do not
+  // rule it out of `(T & I)` even when `K2` does not satisfy `E.m`'s `V1`.
+  for(const char* e_decl : {"class E is T\n", "class E[X] is T\n"})
+  {
+    bool generic = (e_decl[7] == '[');
+    std::string e_use = generic ? "E[String iso]" : "E";
+    SCOPED_TRACE(std::string("trapping forwarding wrapper ") + e_use);
+    std::string src =
+      "trait val V1\n"
+      "trait val V2\n"
+      "primitive K1 is V1\n"
+      "primitive K2 is V2\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m[Z: V1](a: (U32, String)): U32\n"
+      "interface I\n"
+      "  fun m[Z: V2](a: (U32, (String | None))): U32\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+    {
+      src += std::string("class ") + name + " is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ m[Z: Any val](a: (U32, (String | None | Main)))\n"
+        "    : U32 => a._1\n";
+    }
+    src += std::string(e_decl) +
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m[Z: V1](a: (U32, String)): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T & I), n: U32): U32 => g[(T & I)](x, n)\n"
+      "  fun \\noinline\\ g[X: I ref](x: X, n: U32): U32 =>\n"
+      "    x.m[K2]((n, \"a\"))\n"
+      "  fun t(x: T, n: U32): U32 => x.m[K1]((n, \"a\"))\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+      src += std::string("    P.f(") + name + ", 1)\n";
+    src += "    P.t(" + e_use + ", 1)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    assert_defined_function("P$box_g");
+    EXPECT_TRUE(has_indirect_call_matching("P$box_g",
+      [](llvm::Type* ty) { return ty->isIntegerTy(32); }));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // `D[String iso]` is ephemeral-dependent, so static subtype checks do not
+  // rule it out of `(T & I)` despite the incompatible `U32` vs `U8` return.
+  for(const char* d_decl : {"class D is T\n", "class D[X] is T\n"})
+  {
+    bool generic = (d_decl[7] == '[');
+    std::string d_use = generic ? "D[String iso]" : "D";
+    SCOPED_TRACE(std::string("incompatible return forwarding trap ") + d_use);
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ m(): (U8 | U32)\n"
+      "interface I\n"
+      "  fun m(): U8\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+    {
+      src += std::string("class ") + name + " is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ m(): U8 => 1\n";
+    }
+    src += std::string(d_decl) +
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(): U32 => 7\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T & I)): U32 => x.m(); 1\n"
+      "  fun g(x: T): (U8 | U32) => x.m()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+      src += std::string("    P.f(") + name + ")\n";
+    src += "    P.g(" + d_use + ")";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    check_small_number_in_object();
+  }
+
+  for(const char* pair : {"(I & T)", "(T & I)"})
+  {
+    SCOPED_TRACE(std::string("interface be with class tag fun ") + pair);
+    std::string x(pair);
+    std::string src =
+      "trait tag T\n"
+      "  fun \\noalloc\\ tag m(a: U32)\n"
+      "interface tag I\n"
+      "  be m(a: U32)\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+    {
+      src += std::string("class tag ") + name + " is T\n"
+        "  new tag create() => None\n"
+        "  fun \\noalloc\\ tag m(a: U32) => while true do a end\n";
+    }
+    src +=
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + x + "): U32 => g[" + x + "](x)\n"
+      "  fun g[X: T tag](x: X): U32 => x.m(1); 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+      src += std::string("    P.f(") + name + ")\n";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // `C0$tag_m_pQmoo__send` boxes `U128` into `(U128 | None)`.
+  {
+    SCOPED_TRACE("trait be noalloc boxing forwarding wrapper");
+    const char* src =
+      "class Holder\n"
+      "  var v: (U128 | None) = None\n"
+      "  new iso create() => None\n"
+      "trait tag T\n"
+      "  be \\noalloc\\ m(a: U128, h: Holder iso)\n"
+      "class tag C0 is T\n"
+      "  new tag create() => None\n"
+      "  fun \\noalloc\\ tag m(a: (U128 | None), h: Holder iso): None =>\n"
+      "    while true do h.v = a end\n"
+      "class tag C1 is T\n"
+      "  new tag create() => None\n"
+      "  fun \\noalloc\\ tag m(a: (U128 | None), h: Holder iso): None =>\n"
+      "    while true do h.v = a end\n"
+      "primitive P\n"
+      "  fun f(x: T, h: Holder iso) => x.m(1, consume h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C0, Holder)\n"
+      "    P.f(C1, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C0$tag_m_pQmoo__send");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("trait be noalloc non-boxing forwarding wrapper");
+    const char* src =
+      "class Holder\n"
+      "  var v: U128 = 0\n"
+      "  new iso create() => None\n"
+      "trait tag T\n"
+      "  be \\noalloc\\ m(a: U128, h: Holder iso)\n"
+      "class tag C0 is T\n"
+      "  new tag create() => None\n"
+      "  fun \\noalloc\\ tag m(a: U128, h: Holder iso): None =>\n"
+      "    while true do h.v = a end\n"
+      "class tag C1 is T\n"
+      "  new tag create() => None\n"
+      "  fun \\noalloc\\ tag m(a: U128, h: Holder iso): None =>\n"
+      "    while true do h.v = a end\n"
+      "primitive P\n"
+      "  fun f(x: T, h: Holder iso) => x.m(1, consume h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C0, Holder)\n"
+      "    P.f(C1, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C0$tag_m_pQmoo__send");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool boxing : {false, true})
+  {
+    SCOPED_TRACE(std::string("noalloc caller on trait be ") +
+      (boxing ? "boxing" : "non-boxing"));
+    std::string a_ty = boxing ? "(U128 | None)" : "U128";
+    std::string field_init = boxing ? "(U128 | None) = None" : "U128 = 0";
+    std::string src =
+      "class Holder\n"
+      "  var v: " + field_init + "\n"
+      "  new iso create() => None\n"
+      "trait tag T\n"
+      "  be \\noalloc\\ m(a: U128, h: Holder iso)\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+    {
+      src += std::string("class tag ") + name + " is T\n"
+        "  new tag create() => None\n"
+        "  fun \\noalloc\\ tag m(a: " + a_ty + ", h: Holder iso): None =>\n"
+        "    while true do h.v = a end\n";
+    }
+    src +=
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: T, h: Holder iso): U32 => g[T](x, consume h)\n"
+      "  fun g[X: T tag](x: X, h: Holder iso): U32 => x.m(1, consume h); 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n";
+    for(const char* name : {"C0", "C1", "C2", "C3", "C4"})
+      src += std::string("    P.f(") + name + ", Holder)\n";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    if(boxing)
+    {
+      EXPECT_TRUE(run_noalloc_check());
+      EXPECT_TRUE(all_errors_report("a virtual call that can allocate"))
+        << errors_text();
+    }
+    else
+    {
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  for(const char* u_type : {
+    "((I & T1) | (I & T2))", "((T1 & I) | (T2 & I))"})
+  {
+    for(bool boxing : {false, true})
+    {
+      SCOPED_TRACE(std::string("union of be/fun isects ") + u_type +
+        (boxing ? " boxing" : " non-boxing"));
+      std::string u(u_type);
+      std::string a_ty = boxing ? "(U128 | None)" : "U128";
+      std::string field_init = boxing ? "(U128 | None) = None" : "U128 = 0";
+      std::string src =
+        "class Holder\n"
+        "  var v: " + field_init + "\n"
+        "  new iso create() => None\n"
+        "interface tag I\n"
+        "  be m(a: U128, h: Holder iso)\n"
+        "trait tag T1\n"
+        "  fun \\noalloc\\ tag m(a: U128, h: Holder iso)\n"
+        "trait tag T2\n"
+        "  fun \\noalloc\\ tag m(a: U128, h: Holder iso)\n";
+      for(const char* name : {"C1", "C2", "C3"})
+      {
+        src += std::string("class tag ") + name + " is T1\n"
+          "  new tag create() => None\n"
+          "  fun \\noalloc\\ tag m(a: " + a_ty + ", h: Holder iso): None =>\n"
+          "    while true do h.v = a end\n";
+      }
+      for(const char* name : {"D1", "D2", "D3"})
+      {
+        src += std::string("class tag ") + name + " is T2\n"
+          "  new tag create() => None\n"
+          "  fun \\noalloc\\ tag m(a: " + a_ty + ", h: Holder iso): None =>\n"
+          "    while true do h.v = a end\n";
+      }
+      src +=
+        "primitive P\n"
+        "  fun \\noalloc\\ f(x: " + u + ", h: Holder iso): U32 =>\n"
+        "    g[" + u + "](x, consume h)\n"
+        "  fun g[X: I tag](x: X, h: Holder iso): U32 =>\n"
+        "    x.m(1, consume h); 1\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C1, Holder)\n"
+        "    P.f(C2, Holder)\n"
+        "    P.f(C3, Holder)\n"
+        "    P.f(D1, Holder)\n"
+        "    P.f(D2, Holder)\n"
+        "    P.f(D3, Holder)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      if(boxing)
+      {
+        EXPECT_TRUE(run_noalloc_check());
+        EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+      }
+      else
+      {
+        EXPECT_FALSE(run_noalloc_check()) << errors_text();
+      }
+    }
+  }
+
+  {
+    SCOPED_TRACE("actor handler noalloc still checked");
+    const char* src =
+      "class Boxed\n"
+      "  let n: U64 = 1\n"
+      "  new create() => None\n"
+      "trait tag T\n"
+      "  be \\noalloc\\ m(a: U128)\n"
+      "actor A is T\n"
+      "  var held: (Boxed | None) = None\n"
+      "  new create() => None\n"
+      "  be \\noalloc\\ m(a: U128) => held = Boxed\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let t: T = A\n"
+      "    t.m(1)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+  }
+
+  for(const char* kind : {"class", "actor"})
+  {
+    SCOPED_TRACE(std::string("concrete ") + kind + " new noalloc checked");
+    std::string src =
+      "class Boxed\n"
+      "  let n: U64 = 1\n"
+      "  new create() => None\n" +
+      std::string(kind) + " C\n"
+      "  var held: Boxed\n"
+      "  new \\noalloc\\ create() => held = Boxed\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    C";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+  }
+
+  for(const char* t2_decl : {
+    "  be \\noalloc\\ m(a: U128, h: Holder iso)\n",
+    "  fun \\noalloc\\ tag m(a: (U128 | None), h: Holder iso)\n"})
+  {
+    SCOPED_TRACE(std::string("multi-hop trait be noalloc ") + t2_decl);
+    std::string src =
+      "class Holder\n"
+      "  var v: (U128 | None) = None\n"
+      "  new iso create() => None\n"
+      "trait tag T1\n"
+      "  be \\noalloc\\ m(a: U128, h: Holder iso)\n"
+      "trait tag T2 is T1\n" +
+      std::string(t2_decl) +
+      "class tag C0 is T2\n"
+      "  new tag create() => None\n"
+      "  fun \\noalloc\\ tag m(a: (U128 | None), h: Holder iso): None =>\n"
+      "    while true do h.v = a end\n"
+      "class tag C1 is T2\n"
+      "  new tag create() => None\n"
+      "  fun \\noalloc\\ tag m(a: (U128 | None), h: Holder iso): None =>\n"
+      "    while true do h.v = a end\n"
+      "primitive P\n"
+      "  fun f1(x: T1, h: Holder iso) => x.m(1, consume h)\n"
+      "  fun f2(x: T2, h: Holder iso) => x.m(1, consume h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f1(C0, Holder)\n"
+      "    P.f1(C1, Holder)\n"
+      "    P.f2(C0, Holder)\n"
+      "    P.f2(C1, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C0$tag_m_pQmoo__send");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
