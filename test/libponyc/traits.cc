@@ -13119,3 +13119,647 @@ TEST_F(TraitsTest, InheritedGuardsThatDifferCountedInTwoSetsOfTypeArguments)
   const char** frames[] = {frame0, NULL};
   DO(test_expected_error_frames(src, "verify", errs, frames));
 }
+
+TEST_F(TraitsTest, IntersectionMembersEachProvideASpecialization)
+{
+  // A has only the U32 specialization and B only the U64 one. A value of the
+  // intersection has both, whichever member comes first.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32 => 1\n"
+    "  fun f[X: Any val](x: X): (U8 | None) => None\n"
+    "  fun o(): None => None\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64 => 2\n"
+    "  fun f[X: Any val](x: X): (U8 | None) => None\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): I =>\n"
+    "    x\n"
+    "  fun b(x: (B & A)): I =>\n"
+    "    x\n"
+    "  fun c[T: (A & B)](x: T): I =>\n"
+    "    x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, IntersectionMemberProvidesOnlyTheUnguardedMethod)
+{
+  // A returns what I's method without a guard returns, and B doesn't. B has
+  // the specialization, and A doesn't.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None | String)\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): I =>\n"
+    "    x\n"
+    "  fun b(x: (B & A)): I =>\n"
+    "    x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, IntersectionWithoutAProviderForASpecializationRejected)
+{
+  // No member has a specialization that returns a U8 for a U64.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): None iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): I =>\n"
+    "    x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (A val^ & B val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, IntersectionWithoutAProviderForTheUnguardedMethodRejected)
+{
+  // The members have both specializations, but neither one's method without a
+  // guard returns a U8.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): U8\n"
+    "  fun o(): None\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): I =>\n"
+    "    x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (A val^ & B val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, IntersectionMemberWithAnUndecidedSpecialization)
+{
+  // ponyc can't decide whether Fl's guard holds, because it names I. Q1 and Q2
+  // provide the specializations.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): U8 iftype Y <: U32\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): U8 iftype Y <: U64\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): (U8 | None)\n"
+    "trait val Fl\n"
+    "  fun f[X: Any val, Y: Any val](y: Y): (U8 | None) iftype X <: I\n"
+    "  fun f[X: Any val, Y: Any val](y: Y): (U8 | None)\n"
+    "trait val Q1\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): U8 iftype Y <: U32\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): (U8 | None)\n"
+    "trait val Q2\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): U8 iftype Y <: U64\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): (U8 | None)\n"
+    "primitive P\n"
+    "  fun m0(x: (Fl & Q1 & Q2)): I => x\n"
+    "  fun m1(x: (Q2 & Q1 & Fl)): I => x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, UndecidedSpecializationIsNoProvider)
+{
+  // ponyc can't decide whether Fl's guard holds, because it names I. So nothing
+  // shows that the intersection has a specialization that returns a U8 for a
+  // U64.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): U8 iftype Y <: U32\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): U8 iftype Y <: U64\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): (U8 | None)\n"
+    "trait val Fl\n"
+    "  fun f[X: Any val, Y: Any val](y: Y): (U8 | None) iftype X <: I\n"
+    "  fun f[X: Any val, Y: Any val](y: Y): (U8 | None)\n"
+    "trait val Q1\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): U8 iftype Y <: U32\n"
+    "  fun f[X: Fl, Y: Any val](y: Y): (U8 | None)\n"
+    "primitive P\n"
+    "  fun m0(x: (Fl & Q1)): I => x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (Fl val^ & Q1 val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, IntersectionMemberWithACheckThatNeverEnds)
+{
+  // The comparison of Ge[U8] with He[U8] never ends. Cc provides the U32
+  // specialization, and Bb the other methods.
+  const char* src =
+    "interface val Ge[Z: Any val]\n"
+    "  fun n(): Ge[Ge[Z]]\n"
+    "interface val He[Z: Any val]\n"
+    "  fun n(): He[He[Z]]\n"
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): He[U8] iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (He[U8] | U8 | None)\n"
+    "trait val Ee\n"
+    "  fun f[X: Any val](x: X): Ge[U8] iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (Ge[U8] | String)\n"
+    "trait val Bb\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (He[U8] | U8 | None)\n"
+    "trait val Cc\n"
+    "  fun f[X: Any val](x: X): He[U8] iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (He[U8] | U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (Ee & Bb & Cc)): I => x\n"
+    "  fun b(x: (Cc & Bb & Ee)): I => x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, CheckThatNeverEndsIsNoProvider)
+{
+  // The comparison of Ge[U8] with He[U8] never ends, so nothing provides the
+  // U32 specialization.
+  const char* src =
+    "interface val Ge[Z: Any val]\n"
+    "  fun n(): Ge[Ge[Z]]\n"
+    "interface val He[Z: Any val]\n"
+    "  fun n(): He[He[Z]]\n"
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): He[U8] iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (He[U8] | U8 | None)\n"
+    "trait val Ee\n"
+    "  fun f[X: Any val](x: X): Ge[U8] iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (Ge[U8] | String)\n"
+    "trait val Bb\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (He[U8] | U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (Ee & Bb)): I => x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (Ee val^ & Bb val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, TypeParameterInIntersectionProvidesASpecialization)
+{
+  // S provides the U32 specialization, and Bb the U64 one.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val Aa\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val Bb\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun m0[S: Aa, T: (S & Bb)](x: T): I => x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, TypeParameterInIntersectionProvidesOnlyOneSpecialization)
+{
+  // S provides the U32 specialization, and nothing provides the U64 one.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val Aa\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val Nn\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun m0[S: Aa, T: (S & Nn)](x: T): I => x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (S val & Nn val) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, FirstSpecializationWithoutAProviderRejected)
+{
+  // No member has a specialization that returns a U8 for a U32.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val Bo\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val An\n"
+    "  fun f[X: Any val](x: X): None iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun m0(x: (An & Bo)): I => x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (An val^ & Bo val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, IntersectionProviderNeedsOnlyTheTypesThatReachAMethod)
+{
+  // Bb doesn't return a (U8 | None) for a U32, but I's second specialization
+  // never runs for a U32.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None) iftype X <: (U32 | U64)\n"
+    "  fun f[X: Any val](x: X): (U8 | None | String)\n"
+    "  fun o(): None\n"
+    "trait val Aa\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None | String)\n"
+    "  fun o(): None\n"
+    "trait val Bb\n"
+    "  fun f[X: Any val](x: X): (U8 | None | String) iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None) iftype X <: (U32 | U64)\n"
+    "  fun f[X: Any val](x: X): (U8 | None | String)\n"
+    "primitive P\n"
+    "  fun a(x: (Aa & Bb)): I => x\n"
+    "  fun b(x: (Bb & Aa)): I => x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, IntersectionMembersCantShareASpecialization)
+{
+  // X can be (U32 | U64), and no member returns a U8 for that.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: (U32 | U64)\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val Aa\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait val Bb\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun m0(x: (Aa & Bb)): I => x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (Aa val^ & Bb val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, IntersectionMembersProvideTheAlternativesOfAGuard)
+{
+  // A guard with `or` means the same as a specialization for each of its
+  // alternatives.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32 or X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): I => x\n"
+    "  fun b(x: (B & A)): I => x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, AlternativeOfAGuardIsOnlyForTypesThatFailTheEarlierOnes)
+{
+  // B returns (U8 | None) for a type that is both a Named and a Hashable. The
+  // guard that names Named first leaves those types to A.
+  const char* members =
+    "interface val Named\n"
+    "  fun name(): String\n"
+    "interface val Hashable\n"
+    "  fun hash(): USize\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: Named\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): (U8 | None) iftype X <: Named\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: Hashable\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): I => x\n"
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n";
+
+  const char* named_first[] =
+  {
+    "  fun f[X: Any val](x: X): U8 iftype X <: Named or X <: Hashable\n",
+    "  fun f[X: Any val](x: X): U8 iftype X <: Named\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: Hashable\n"
+  };
+
+  for(const char* methods : named_first)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(members) + methods;
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  const char* hashable_first[] =
+  {
+    "  fun f[X: Any val](x: X): U8 iftype X <: Hashable or X <: Named\n",
+    "  fun f[X: Any val](x: X): U8 iftype X <: Hashable\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: Named\n"
+  };
+
+  for(const char* methods : hashable_first)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(members) + methods;
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(TraitsTest, AlternativeOfAGuardWithoutAProviderRejected)
+{
+  // No member has a specialization that returns a U8 for a String.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32 or X <: U64 or\n"
+    "    X <: String\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): I => x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (A val^ & B val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, UndecidedMemberWithTheWrongShapeIsNoProvider)
+{
+  // ponyc can't decide whether K1's guard holds. But K1's method has two
+  // parameters, and I's has one. So K1 doesn't provide it, whatever the guard
+  // does, and the iftype has an answer.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+    "interface I\n"
+    "  fun g[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun g[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "trait K1[Q: Any ref]\n"
+    "  fun g[X: Any val](x: X, y: X): U8 iftype Q <: FlipI\n"
+    "  fun g[X: Any val](x: X, y: X): (U8 | None)\n"
+    "trait K2\n"
+    "  fun g[X: Any val](x: X): (U8 | None)\n"
+    "  fun o(): None\n"
+    "primitive R\n"
+    "  fun m[T: Any ref](): String =>\n"
+    "    iftype T <: I then \"yes\" else \"no\" end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    R.m[(K1[Flip] & K2)]()\n";
+
+  DO(test_compile(src, "reach"));
+}
+
+TEST_F(TraitsTest, MatchFromIntersectionToItsInterfaceIsExhaustive)
+{
+  // The members provide I between them, so the first case takes every value.
+  const char* src =
+    "interface val I\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "trait val B\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: U64\n"
+    "  fun f[X: Any val](x: X): (U8 | None)\n"
+    "primitive P\n"
+    "  fun a(x: (A & B)): U8 =>\n"
+    "    match x\n"
+    "    | let i: I => 1\n"
+    "    else\n"
+    "      2\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "match is exhaustive, the else clause is unreachable");
+}
+
+TEST_F(TraitsTest, NestedIntersectionsProvideInterfacesInBoundedTime)
+{
+  // Aa<n> and Bb<n> provide Ii<n> between them. The specializations of each one
+  // return the types with the next number, and the last ones have a guard that
+  // ponyc can't decide. If the check of one interface checks the next one more
+  // than once, the time grows exponentially with their number.
+  const int count = 9;
+  std::string src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+    "primitive P\n"
+    "  fun a(x: (Aa0 & Bb0 & Ii0)): Ii0 => x\n";
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    std::string both = "(Aa" + next + " & Bb" + next + ")";
+    src +=
+      "interface Ii" + n + "\n"
+      "  fun g[X: Any val](x: X): Ii" + next + " iftype X <: U32\n"
+      "  fun g[X: Any val](x: X): (Ii" + next + " | None)\n"
+      "  fun o" + n + "(): None\n"
+      "trait Aa" + n + "\n"
+      "  fun g[X: Any val](x: X): " + both + " iftype X <: U32\n"
+      "  fun g[X: Any val](x: X): (" + both + " | None)\n"
+      "trait Bb" + n + "\n"
+      "  fun o" + n + "(): None\n";
+  }
+
+  std::string last = std::to_string(count);
+  src +=
+    "interface Ii" + last + "\n"
+    "  fun g[X: Any val](x: X): U8 iftype X <: U32\n"
+    "  fun g[X: Any val](x: X): (U8 | None)\n"
+    "  fun o" + last + "(): None\n"
+    "trait K[Q: Any ref]\n"
+    "  fun g[X: Any val](x: X): U8 iftype Q <: FlipI\n"
+    "  fun g[X: Any val](x: X): (U8 | None)\n"
+    "type Aa" + last + " is K[Flip]\n"
+    "trait Bb" + last + "\n"
+    "  fun o" + last + "(): None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(TraitsTest, IntersectionProvidesARecursiveInterfaceInBoundedTime)
+{
+  // Each member provides one specialization of I, and the results are the
+  // intersection and I again. A check of the parts in the wrong order compares
+  // the same types again for each part.
+  const char* recursive =
+    "primitive G0\n"
+    "primitive G1\n"
+    "primitive G2\n"
+    "primitive G3\n"
+
+    "interface val I[T: Any val]\n"
+    "  fun f[X: Any val](x: X): I[X] iftype X <: G0\n"
+    "  fun f[X: Any val](x: X): I[X] iftype X <: G1\n"
+    "  fun f[X: Any val](x: X): I[X] iftype X <: G2\n"
+    "  fun f[X: Any val](x: X): I[X] iftype X <: G3\n"
+    "  fun f[X: Any val](x: X): (I[X] | None)\n"
+
+    "type All[T: Any val] is (M0[T] & M1[T] & M2[T] & M3[T])\n"
+
+    "trait val M0[T: Any val]\n"
+    "  fun f[X: Any val](x: X): All[X] iftype X <: G0\n"
+    "  fun f[X: Any val](x: X): (All[X] | None)\n"
+
+    "trait val M1[T: Any val]\n"
+    "  fun f[X: Any val](x: X): All[X] iftype X <: G1\n"
+    "  fun f[X: Any val](x: X): (All[X] | None)\n"
+
+    "trait val M2[T: Any val]\n"
+    "  fun f[X: Any val](x: X): All[X] iftype X <: G2\n"
+    "  fun f[X: Any val](x: X): (All[X] | None)\n"
+
+    "trait val M3[T: Any val]\n"
+    "  fun f[X: Any val](x: X): All[X] iftype X <: G3\n"
+    "  fun f[X: Any val](x: X): (All[X] | None)\n"
+
+    "primitive P\n"
+    "  fun a[T: Any val](x: All[T]): I[T] => x\n";
+
+  TEST_COMPILE(recursive);
+
+  TearDown();
+  SetUp();
+
+  // The last specialization of I returns U8, which no member does. J makes the
+  // type of the result a union, so the results are checked against each side.
+  const char* in_union =
+    "primitive G0\n"
+    "primitive G1\n"
+    "primitive G2\n"
+    "primitive G3\n"
+    "primitive G4\n"
+
+    "interface val J\n"
+    "  fun g(): U8\n"
+
+    "interface val I[T: Any val]\n"
+    "  fun f[X: Any val](x: X): (I[X] | J) iftype X <: G0\n"
+    "  fun f[X: Any val](x: X): (I[X] | J) iftype X <: G1\n"
+    "  fun f[X: Any val](x: X): (I[X] | J) iftype X <: G2\n"
+    "  fun f[X: Any val](x: X): (I[X] | J) iftype X <: G3\n"
+    "  fun f[X: Any val](x: X): U8 iftype X <: G4\n"
+    "  fun f[X: Any val](x: X): (I[X] | J | None | U8)\n"
+
+    "trait val M0[T: Any val]\n"
+    "  fun f[X: Any val](x: X): (M0[X] & M1[X]) iftype X <: G0\n"
+    "  fun f[X: Any val](x: X): (M0[X] & M1[X]) iftype X <: G2\n"
+    "  fun f[X: Any val](x: X): ((M0[X] & M1[X]) | None)\n"
+
+    "trait val M1[T: Any val]\n"
+    "  fun f[X: Any val](x: X): (M0[X] & M1[X]) iftype X <: G1\n"
+    "  fun f[X: Any val](x: X): (M0[X] & M1[X]) iftype X <: G3\n"
+    "  fun f[X: Any val](x: X): ((M0[X] & M1[X]) | None)\n"
+    "  fun g(): U8\n"
+
+    "primitive P\n"
+    "  fun a[T: Any val](x: (M0[T] & M1[T])): (I[T] | J) => x\n";
+
+  TEST_COMPILE(in_union);
+}
+
+TEST_F(TraitsTest, UnionsInResultsWithoutAnAnswerCompileInBoundedTime)
+{
+  // The results of C<n> and Ix<n> lead to the next ones, and the last guard has
+  // no answer. A check without an answer isn't in the cache, so checking an
+  // element of a union twice would double the time at each step.
+  const int count = 24;
+  std::string src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+    "primitive P\n"
+    "  fun a(x: C0): (Ix0 | C0) => x\n";
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    src +=
+      "interface val Ix" + n + "\n"
+      "  fun f(): (Ix" + next + " | None)\n"
+      "primitive C" + n + "\n"
+      "  fun f(): (C" + next + " | None) => None\n";
+  }
+
+  std::string last = std::to_string(count);
+  src +=
+    "interface val Ix" + last + "\n"
+    "  fun g[A: Flip](): U8\n"
+    "primitive C" + last + "\n"
+    "  fun g[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun g[A: Any ref](): (U8 | String) => \"no\"\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
