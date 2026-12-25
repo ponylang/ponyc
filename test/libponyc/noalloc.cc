@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <lto_attributes.h>
 
 #include <codegen/genopt.h>
 #include <heap_to_stack.h>
@@ -1924,82 +1925,126 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAfterCallOnSubtype)
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentOfOtherMember)
 {
   // Only B's method can take K2, and only A's is \noalloc\. An object's own
-  // method is a subtype of both.
-  const char* src =
-    "trait val V1\n"
-    "trait val V2\n"
-    "\n"
-    "primitive K2 is V2\n"
-    "\n"
-    "trait A\n"
-    "  fun \\noalloc\\ @m[Z: V1](a: U8): U8\n"
-    "\n"
-    "trait B\n"
-    "  fun @m[Z: V2](a: U8): U8\n"
-    "\n"
-    "class C is (A & B)\n"
-    "  new create() => None\n"
-    "  fun \\noalloc\\ @m[Z: Any val](a: (U8 | None)): U8 =>\n"
-    "    match a | let n: U8 => n else 0 end\n"
-    "\n"
-    "class D is (A & B)\n"
-    "  new create() => None\n"
-    "  fun \\noalloc\\ @m[Z: Any val](a: (U8 | None)): U8 =>\n"
-    "    match a | let n: U8 => n else 1 end\n"
-    "\n"
-    "primitive P\n"
-    "  fun \\noalloc\\ f(x: (A & B)): U8 => g[(A & B)](x)\n"
-    "  fun g[X: B ref](x: X): U8 => x.m[K2](1)\n"
-    "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f(C)\n"
-    "    P.f(D)";
+  // method is a subtype of both. On 64-bit targets U8 -> (U8 | None) uses a
+  // tagged pointer, so C's and D's forwarding methods are \noalloc\. On 32-bit
+  // targets that conversion boxes U8, and (A & B) does not mark the method
+  // \noalloc\ because A's constraint rejects K2.
+  for(const char* type : {"(A & B)", "(B & A)"})
+  {
+    SCOPED_TRACE(type);
+    std::string x(type);
+    std::string src =
+      "trait val V1\n"
+      "trait val V2\n"
+      "\n"
+      "primitive K2 is V2\n"
+      "\n"
+      "trait A\n"
+      "  fun \\noalloc\\ @m[Z: V1](a: U8): U8\n"
+      "\n"
+      "trait B\n"
+      "  fun @m[Z: V2](a: U8): U8\n"
+      "\n"
+      "class C is (A & B)\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m[Z: Any val](a: (U8 | None)): U8 =>\n"
+      "    match a | let n: U8 => n else 0 end\n"
+      "\n"
+      "class D is (A & B)\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m[Z: Any val](a: (U8 | None)): U8 =>\n"
+      "    match a | let n: U8 => n else 1 end\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + x + "): U8 => g[" + x + "](x)\n"
+      "  fun g[X: B ref](x: X): U8 => x.m[K2](1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
 
-  opt.release = true;
-  TEST_COMPILE(src);
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    bool violations = run_noalloc_check();
+
+    if(target_is_ilp32(opt.triple))
+      EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+        errors_text();
+    else
+      EXPECT_FALSE(violations) << errors_text();
+  }
 }
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallOnUnionWithIntersection)
 {
   // Every object has a \noalloc\ method, so the union can't use I's, which
-  // isn't \noalloc\.
-  const char* src =
-    "trait N[Z: Any val]\n"
-    "  fun \\noalloc\\ @m(a: U8): (U8 | None)\n"
-    "  fun \\noalloc\\ @m(a: U8): U8 iftype Z <: U8\n"
-    "\n"
-    "interface I\n"
-    "  fun @m(a: U8): (U8 | None)\n"
-    "  fun other() => None\n"
-    "\n"
-    "class C is N[U8]\n"
-    "  new create() => None\n"
-    "  fun other() => None\n"
-    "  fun \\noalloc\\ @m(a: U8): U8 => a\n"
-    "\n"
-    "class D is N[U8]\n"
-    "  new create() => None\n"
-    "  fun other() => None\n"
-    "  fun \\noalloc\\ @m(a: U8): U8 => a\n"
-    "\n"
-    "class K\n"
-    "  new create() => None\n"
-    "  fun \\noalloc\\ @m(a: U8): (U8 | None) => a\n"
-    "\n"
-    "primitive P\n"
-    "  fun \\noalloc\\ f(x: ((N[U8] & I) | K)): (U8 | None) => x.m(1)\n"
-    "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f(C)\n"
-    "    P.f(D)\n"
-    "    P.f(K)";
+  // isn't \noalloc\. Both intersection member orders must behave identically.
+  for(const char* type : {"((N[U8] & I) | K)", "((I & N[U8]) | K)"})
+  {
+    SCOPED_TRACE(type);
+    std::string src =
+      "trait N[Z: Any val]\n"
+      "  fun \\noalloc\\ @m(a: U8): (U8 | None)\n"
+      "  fun \\noalloc\\ @m(a: U8): U8 iftype Z <: U8\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U8): (U8 | None)\n"
+      "  fun other() => None\n"
+      "\n"
+      "class C is N[U8]\n"
+      "  new create() => None\n"
+      "  fun other() => None\n"
+      "  fun \\noalloc\\ @m(a: U8): U8 => a\n"
+      "\n"
+      "class D is N[U8]\n"
+      "  new create() => None\n"
+      "  fun other() => None\n"
+      "  fun \\noalloc\\ @m(a: U8): U8 => a\n"
+      "\n"
+      "class K\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U8): (U8 | None) => a\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + "): (U8 | None) =>\n"
+      "    x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)\n"
+      "    P.f(K)";
 
-  opt.release = true;
-  TEST_COMPILE(src);
-  check_small_number_in_object();
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    bool violations = run_noalloc_check();
+
+    if(target_is_ilp32(opt.triple))
+    {
+      // On 32-bit targets, K.@m heap-boxes U8 -> (U8 | None) and P.f makes a
+      // virtual call whose C/D forwarding methods are not marked \noalloc\.
+      EXPECT_TRUE(violations);
+      bool saw_alloc = false;
+      bool saw_vcall = false;
+
+      for(const auto& msg : errors)
+      {
+        if(msg.find("performs a heap allocation") != std::string::npos)
+          saw_alloc = true;
+        else if(msg.find("performs a virtual call that can allocate") !=
+          std::string::npos)
+          saw_vcall = true;
+        else
+          ADD_FAILURE() << "Unexpected error: " << msg;
+      }
+
+      EXPECT_TRUE(saw_alloc) << errors_text();
+      EXPECT_TRUE(saw_vcall) << errors_text();
+    } else {
+      EXPECT_FALSE(violations) << errors_text();
+    }
+  }
 }
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithNumberForObject)
@@ -2570,56 +2615,63 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodNotForTypeWithoutTrait)
 #ifndef PLATFORM_IS_ILP32
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForTypeWithNoAllocMethod)
 {
-  // The bare method of (U & T) has the types and the \noalloc\ of U's method.
-  // All the classes get that method and its \noalloc\, although C to G don't
-  // implement U. The call in f can run it.
-  std::string types =
-    "trait T\n"
-    "  fun \\noalloc\\ @m(a: U128, b: U32): U32\n"
-    "\n"
-    "trait U\n"
-    "  fun \\noalloc\\ @m(a: U128, b: (U32 | None)): U32\n"
-    "\n"
-    "interface I\n"
-    "  fun @m(a: U128, b: (U32 | None)): U32\n"
-    "\n"
-    "class H is (T & U)\n"
-    "  new create() => None\n"
-    "  fun \\noalloc\\ @m(a: (U128 | None), b: (U32 | None)): U32 => 2\n"
-    "\n";
-  std::string calls = "    g(H, 1)\n    f(H, 1)\n";
-
-  // With this many types, the call goes through the vtable.
-  for(const char* name : {"C", "D", "E", "F", "G"})
+  // (I & T) picks T's \noalloc\ bare method even with I before T, whether or
+  // not a separate call on (U & T) is present. C to G do not inherit U's
+  // \noalloc\ method from (U & T).
+  for(const char* type : {"(I & T)", "(T & I)"})
   {
-    types += std::string("class ") + name + " is T\n"
-      "  new create() => None\n"
-      "  fun \\noalloc\\ @m(a: (U128 | None), b: (U32 | None)): U32 =>\n"
-      "    match a | let n: U128 => 1 else 0 end\n"
-      "\n";
-    calls += std::string("    f(") + name + ", 1)\n";
+    for(bool call_g : {true, false})
+    {
+      SCOPED_TRACE(std::string(type) + (call_g ? " with g" : " without g"));
+      std::string types =
+        "trait T\n"
+        "  fun \\noalloc\\ @m(a: U128, b: U32): U32\n"
+        "\n"
+        "trait U\n"
+        "  fun \\noalloc\\ @m(a: U128, b: (U32 | None)): U32\n"
+        "\n"
+        "interface I\n"
+        "  fun @m(a: U128, b: (U32 | None)): U32\n"
+        "\n"
+        "class H is (T & U)\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), b: (U32 | None)): U32 => 2\n"
+        "\n";
+      std::string calls = std::string(call_g ? "    g(H, 1)\n" : "") +
+        "    f(H, 1)\n";
+
+      // With this many types, the call goes through the vtable.
+      for(const char* name : {"C", "D", "E", "F", "G"})
+      {
+        types += std::string("class ") + name + " is T\n"
+          "  new create() => None\n"
+          "  fun \\noalloc\\ @m(a: (U128 | None), b: (U32 | None)): U32 =>\n"
+          "    match a | let n: U128 => 1 else 0 end\n"
+          "\n";
+        calls += std::string("    f(") + name + ", 1)\n";
+      }
+
+      std::string src = types +
+        "actor Main\n"
+        "  new create(env: Env) =>\n" + calls +
+        "\n"
+        "  fun \\noalloc\\ f(x: " + std::string(type) + ", n: U128): U32 =>\n"
+        "    x.m(n, 2)\n"
+        "  fun \\noalloc\\ g(x: (U & T), n: U128): U32 => x.m(n, 2)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
   }
-
-  std::string src = types +
-    "actor Main\n"
-    "  new create(env: Env) =>\n" + calls +
-    "\n"
-    "  fun \\noalloc\\ f(x: (I & T), n: U128): U32 => x.m(n, 2)\n"
-    "  fun \\noalloc\\ g(x: (U & T), n: U128): U32 => x.m(n, 2)";
-
-  opt.release = true;
-  TEST_COMPILE(src.c_str());
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
 }
 #endif
 
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatOnlyTraps)
 {
-  // N isn't a J, but the compiler counts its method as a possible target of the
-  // call in g, because J is an interface. The method that the intersection
-  // gives N returns an object, and N's own method returns a U128. But N's own
-  // method takes a tuple and the intersection's takes a U8, so the method from
-  // the intersection is only a trap and makes no box.
+  // N isn't a J (N.@m takes (U32, U32) rather than U8), so N is not a
+  // possible target of the call in g. N's forwarding method for (T & I)'s U8
+  // signature also only traps and makes no box.
   const char* src =
     "trait T\n"
     "  fun \\noalloc\\ @m(a: U8): (String | U128)\n"
@@ -2725,83 +2777,94 @@ TEST_F(NoAllocLTOTest, NoAllocBareMethodOfTraitThatBoxesResultFails)
 
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForTypeThatReturnsAnObject)
 {
-  // f can call N's method, which doesn't implement a \noalloc\ one. The method
-  // that the intersection gives N only takes the tuple out of an object.
-  const char* src =
-    "trait T\n"
-    "  fun \\noalloc\\ @m(x: C): (U32, Any val)\n"
-    "\n"
-    "interface I\n"
-    "  fun @m(x: C): (U32, Any val)\n"
-    "\n"
-    "class C is T\n"
-    "  let _x: ((U32, String) | (U32, Env))\n"
-    "  new create() => _x = (7, \"seven\")\n"
-    "  fun ref get(): ((U32, String) | (U32, Env)) => _x\n"
-    "  fun \\noalloc\\ @m(x: C): ((U32, String) | (U32, Env)) => x.get()\n"
-    "\n"
-    "class N\n"
-    "  new create() => None\n"
-    "  fun @m(x: C): ((U32, String) | (U32, Env)) => x.get()\n"
-    "\n"
-    "primitive P\n"
-    "  fun \\noalloc\\ f(x: I, c: C): U32 => g(x, c)\n"
-    "  fun g(x: I, c: C): U32 => x.m(c)._1\n"
-    "  fun both(x: (T & I), c: C): U32 => x.m(c)._1\n"
-    "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f(C, C)\n"
-    "    P.f(N, C)\n"
-    "    P.both(C, C)\n";
+  // f can call N's method, which isn't \noalloc\. An unrelated call on (T & I)
+  // must not mark N's method \noalloc\ (ponylang/ponyc#8695).
+  for(bool with_both : {true, false})
+  {
+    SCOPED_TRACE(with_both ? "with both" : "without both");
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(x: C): (U32, Any val)\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(x: C): (U32, Any val)\n"
+      "\n"
+      "class C is T\n"
+      "  let _x: ((U32, String) | (U32, Env))\n"
+      "  new create() => _x = (7, \"seven\")\n"
+      "  fun ref get(): ((U32, String) | (U32, Env)) => _x\n"
+      "  fun \\noalloc\\ @m(x: C): ((U32, String) | (U32, Env)) => x.get()\n"
+      "\n"
+      "class N\n"
+      "  new create() => None\n"
+      "  fun @m(x: C): ((U32, String) | (U32, Env)) => x.get()\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: I, c: C): U32 => g(x, c)\n"
+      "  fun g(x: I, c: C): U32 => x.m(c)._1\n"
+      "  fun both(x: (T & I), c: C): U32 => x.m(c)._1\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, C)\n"
+      "    P.f(N, C)\n" +
+      std::string(with_both ? "    P.both(C, C)\n" : "");
 
-  opt.release = true;
-  TEST_COMPILE(src);
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
 }
 
 #ifndef PLATFORM_IS_ILP32
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatReturnsNumberInPointer)
 {
-  // f can call N's method, which doesn't implement a \noalloc\ one. The method
-  // that the intersection gives N returns a U32 as an object, and only a 32-bit
-  // target boxes that.
-  const char* src =
-    "trait T\n"
-    "  fun \\noalloc\\ @m(a: U32): (U32 | None)\n"
-    "\n"
-    "interface I\n"
-    "  fun @m(a: U32): (U32 | None)\n"
-    "\n"
-    "class C is T\n"
-    "  new create() => None\n"
-    "  fun \\noalloc\\ @m(a: U32): U32 => a\n"
-    "\n"
-    "class N\n"
-    "  new create() => None\n"
-    "  fun @m(a: U32): U32 => a\n"
-    "\n"
-    "primitive P\n"
-    "  fun \\noalloc\\ f(x: I): (U32 | None) => g(x)\n"
-    "  fun g(x: I): (U32 | None) => x.m(1)\n"
-    "  fun both(x: (T & I)): (U32 | None) => x.m(1)\n"
-    "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f(C)\n"
-    "    P.f(N)\n"
-    "    P.both(C)";
+  // f can call N's method, which isn't \noalloc\. An unrelated call on (T & I)
+  // must not mark N's method \noalloc\ (ponylang/ponyc#8695).
+  for(bool with_both : {true, false})
+  {
+    SCOPED_TRACE(with_both ? "with both" : "without both");
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32 | None)\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U32): (U32 | None)\n"
+      "\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): U32 => a\n"
+      "\n"
+      "class N\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): U32 => a\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: I): (U32 | None) => g(x)\n"
+      "  fun g(x: I): (U32 | None) => x.m(1)\n"
+      "  fun both(x: (T & I)): (U32 | None) => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(N)\n" +
+      std::string(with_both ? "    P.both(C)" : "");
 
-  opt.release = true;
-  TEST_COMPILE(src);
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
 }
 
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForOtherTypeArguments)
 {
-  // N implements the trait with other type arguments, for which the trait's
-  // method isn't \noalloc\. The compiler counts N's method as a possible target
-  // of the call in f. Only a 32-bit target boxes its U32.
+  // N implements T[String], whose @m is not \noalloc\. Because N cannot have
+  // type T[U8], it is not a possible target of the call in f. C returns U32
+  // into (U32 | None), which only fits in a pointer on 64-bit targets.
   const char* src =
     "trait T[A: Any val]\n"
     "  fun @m(a: U32): (U32 | None)\n"
@@ -2835,38 +2898,43 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForOtherTypeArguments)
 
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatReturnsObject)
 {
-  // f can call N's method, which doesn't implement a \noalloc\ one. N's own
-  // method returns an object too, so the method that the intersection gives N
-  // makes no box for it.
-  const char* src =
-    "trait T\n"
-    "  fun \\noalloc\\ @m(a: U32): (String | U128)\n"
-    "\n"
-    "interface I\n"
-    "  fun @m(a: U32): (String | U128 | None)\n"
-    "\n"
-    "class C is T\n"
-    "  new create() => None\n"
-    "  fun \\noalloc\\ @m(a: (U32 | None)): String => \"a\"\n"
-    "\n"
-    "class N\n"
-    "  new create() => None\n"
-    "  fun @m(a: (U32 | None)): String => \"b\"\n"
-    "\n"
-    "primitive P\n"
-    "  fun \\noalloc\\ f(x: I): Bool => g(x); true\n"
-    "  fun g(x: I): (String | U128 | None) => x.m(1)\n"
-    "  fun both(x: (T & I)): (String | U128 | None) => x.m(1)\n"
-    "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f(C)\n"
-    "    P.f(N)\n"
-    "    P.both(C)";
+  // f can call N's method, which isn't \noalloc\. An unrelated call on (T & I)
+  // must not mark N's method \noalloc\ (ponylang/ponyc#8695).
+  for(bool with_both : {true, false})
+  {
+    SCOPED_TRACE(with_both ? "with both" : "without both");
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U32): (String | U128)\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U32): (String | U128 | None)\n"
+      "\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U32 | None)): String => \"a\"\n"
+      "\n"
+      "class N\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U32 | None)): String => \"b\"\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: I): Bool => g(x); true\n"
+      "  fun g(x: I): (String | U128 | None) => x.m(1)\n"
+      "  fun both(x: (T & I)): (String | U128 | None) => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(N)\n" +
+      std::string(with_both ? "    P.both(C)" : "");
 
-  opt.release = true;
-  TEST_COMPILE(src);
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
 }
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallOfSpecializedTraitMethodPasses)
@@ -2930,45 +2998,53 @@ TEST_F(NoAllocLTOTest, NoAllocMethodWithBoxedTupleResultPasses)
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentThatTraitRejects)
 {
-  // K2 doesn't meet the constraint of A's method, so that method can't give
-  // \noalloc\ to the classes. The method of the intersection has to.
-  std::string types =
-    "trait val V1\n"
-    "\n"
-    "trait val V2\n"
-    "\n"
-    "primitive K2 is V2\n"
-    "\n"
-    "trait A\n"
-    "  fun \\noalloc\\ @m[Z: V1](a: U128): U32\n"
-    "\n"
-    "trait B\n"
-    "  fun @m[Z: V2](a: U128): U32\n"
-    "\n";
-  std::string calls;
-
-  // With this many types, the call goes through the vtable.
-  for(const char* name : {"C", "D", "E", "F", "G"})
+  // K2 does not meet A's constraint, and B's method is not \noalloc\. Neither
+  // member guarantees \noalloc\ for K2, so the intersection method is not
+  // marked \noalloc\ in either member order.
+  for(const char* type : {"(A & B)", "(B & A)"})
   {
-    types += std::string("class ") + name + " is (A & B)\n"
-      "  new create() => None\n"
-      "  fun \\noalloc\\ @m[Z: Any val](a: (U128 | None)): U32 =>\n"
-      "    match a | let n: U128 => 1 else 0 end\n"
+    SCOPED_TRACE(type);
+    std::string x(type);
+    std::string types =
+      "trait val V1\n"
+      "\n"
+      "trait val V2\n"
+      "\n"
+      "primitive K2 is V2\n"
+      "\n"
+      "trait A\n"
+      "  fun \\noalloc\\ @m[Z: V1](a: U128): U32\n"
+      "\n"
+      "trait B\n"
+      "  fun @m[Z: V2](a: U128): U32\n"
       "\n";
-    calls += std::string("    P.f(") + name + ", 1)\n";
+    std::string calls;
+
+    // With this many types, the call goes through the vtable.
+    for(const char* name : {"C", "D", "E", "F", "G"})
+    {
+      types += std::string("class ") + name + " is (A & B)\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m[Z: Any val](a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 1 else 0 end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + x + ", n: U128): U32 => g[" + x + "](x, n)\n"
+      "  fun g[X: B ref](x: X, n: U128): U32 => x.m[K2](n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
   }
-
-  std::string src = types +
-    "primitive P\n"
-    "  fun \\noalloc\\ f(x: (A & B), n: U128): U32 => g[(A & B)](x, n)\n"
-    "  fun g[X: B ref](x: X, n: U128): U32 => x.m[K2](n)\n"
-    "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n" + calls;
-
-  opt.release = true;
-  TEST_COMPILE(src.c_str());
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
 }
 
 #ifndef PLATFORM_IS_ILP32
@@ -3836,4 +3912,2721 @@ TEST_F(NoAllocLTOTest, CodegenKeepsNoAllocFunctionsForTheCheck)
   }
 
   EXPECT_LT(0u, marked);
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareIntersectionDoesNotMarkUnrelatedSubtype)
+{
+  // Calling a bare method on (T & I) or (I & T) must not mark the forwarding
+  // method on NotT, which satisfies I but does not implement T
+  // (ponylang/ponyc#8692). NotT.@m has a different mangled signature from
+  // T.@m / I.@m so it emits a forwarding method.
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    for(bool both_first : {true, false})
+    {
+      SCOPED_TRACE(std::string("direct-alloc ") + type +
+        (both_first ? " both_first" : " i_first"));
+      std::string calls = both_first
+        ? "    P.both(HasT)\n    P.on_i(NotT)\n"
+        : "    P.on_i(NotT)\n    P.both(HasT)\n";
+      std::string src =
+        "trait T\n"
+        "  fun \\noalloc\\ @m(a: U128): String\n"
+        "\n"
+        "interface I\n"
+        "  fun @m(a: U128): String\n"
+        "\n"
+        "class HasT is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: U128): String => \"ok\"\n"
+        "\n"
+        "class NotT\n"
+        "  new create() => None\n"
+        "  fun @m(a: (U128 | None)): String => String\n"
+        "\n"
+        "primitive P\n"
+        "  fun both(x: " + std::string(type) + "): String => x.m(1)\n"
+        "  fun on_i(x: I): String => x.m(1)\n"
+        "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n" + calls;
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  // Direct allocation with a tagged-pointer parameter conversion on 64-bit.
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(std::string("tagged-param ") + type);
+    std::string types =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U32): String\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U32): String\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): String => \"ok\"\n"
+      "\n"
+      "class NotT\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U32 | None)): String => String\n"
+      "\n";
+
+    std::string good = types +
+      "primitive P\n"
+      "  fun both(x: " + std::string(type) + "): String => x.m(1)\n"
+      "  fun on_i(x: I): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.both(HasT)\n"
+      "    P.on_i(NotT)";
+
+    opt.release = true;
+    TEST_COMPILE(good.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+
+    std::string bad = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: I): String => on_i(x)\n"
+      "  fun on_i(x: I): String => x.m(1)\n"
+      "  fun both(x: " + std::string(type) + "): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.both(HasT)\n"
+      "    P.f(HasT)\n"
+      "    P.f(NotT)";
+
+    opt.release = true;
+    TEST_COMPILE(bad.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+
+  // Escaping parameter box in NotT.@m (cannot be stack-promoted).
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(std::string("escaping-param-box ") + type);
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(h: Holder ref, a: U128): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(h: Holder ref, a: U128): U32\n"
+      "\n"
+      "class Holder\n"
+      "  var x: Any val = None\n"
+      "  new create() => None\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(h: Holder ref, a: U128): U32 => 1\n"
+      "\n"
+      "class NotT\n"
+      "  new create() => None\n"
+      "  fun @m(h: Holder ref, a: (U128 | None)): U32 =>\n"
+      "    h.x = a\n"
+      "    0\n"
+      "\n"
+      "primitive P\n"
+      "  fun both(x: " + std::string(type) + ", h: Holder ref): U32 =>\n"
+      "    x.m(h, 1)\n"
+      "  fun on_i(x: I, h: Holder ref): U32 => x.m(h, 1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let h = Holder\n"
+      "    P.both(HasT, h)\n"
+      "    P.on_i(NotT, h)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(std::string("ffi-call ") + type);
+    std::string src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128): I32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): I32\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): I32 => 0\n"
+      "\n"
+      "class NotT\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U128 | None)): I32 => @pony_os_errno()\n"
+      "\n"
+      "primitive P\n"
+      "  fun both(x: " + std::string(type) + "): I32 => x.m(1)\n"
+      "  fun on_i(x: I): I32 => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.both(HasT)\n"
+      "    P.on_i(NotT)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(std::string("bare-lambda ") + type);
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(f: @{(U64): U64}, a: U128, b: U64): U64\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(f: @{(U64): U64}, a: U128, b: U64): U64\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(f: @{(U64): U64}, a: U128, b: U64): U64 => b\n"
+      "\n"
+      "class NotT\n"
+      "  new create() => None\n"
+      "  fun @m(f: @{(U64): U64}, a: (U128 | None), b: U64): U64 => f(b)\n"
+      "\n"
+      "primitive P\n"
+      "  fun both(x: " + std::string(type) + ", f: @{(U64): U64}): U64 =>\n"
+      "    x.m(f, 1, 2)\n"
+      "  fun on_i(x: I, f: @{(U64): U64}): U64 => x.m(f, 1, 2)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let cb: @{(U64): U64} = @{(x: U64): U64 => x + 1}\n"
+      "    P.both(HasT, cb)\n"
+      "    P.on_i(NotT, cb)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // A call-specific method on (T & I) must not mark an unrelated NotT's
+  // forwarding method \noalloc\ even when NotT implements another \noalloc\
+  // trait Key sharing the same base signature.
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(std::string("converts-like-leak ") + type);
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (U32, String)): U32\n"
+      "\n"
+      "trait Key\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (U32, String)): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: (U32, (String | Array[U8] val))): U32\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128,\n"
+      "    b: (U32, (String | Array[U8] val))): U32 => 1\n"
+      "\n"
+      "class NotT is Key\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None),\n"
+      "    b: (U32, (String | Array[U8] val))): U32 => 1\n"
+      "\n"
+      "primitive P\n"
+      "  fun both(x: " + std::string(type) + ",\n"
+      "    b: (String | Array[U8] val)): U32 =>\n"
+      "    g[" + std::string(type) + "](x, b)\n"
+      "  fun g[X: I ref](x: X, b: (String | Array[U8] val)): U32 =>\n"
+      "    x.m(1, (2, b))\n"
+      "  fun on_key(x: Key): U32 => x.m(1, (2, \"k\"))\n"
+      "  fun on_i(x: I, b: (String | Array[U8] val)): U32 => x.m(1, (2, b))\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let arr: Array[U8] val = recover Array[U8] end\n"
+      "    P.on_key(NotT)\n"
+      "    P.both(HasT, arr)\n"
+      "    P.on_i(NotT, arr)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+
+    auto module = llvm::unwrap(compile->module);
+    llvm::Function* key_fn = nullptr;
+    llvm::Function* i_fn = nullptr;
+
+    for(auto& fn : *module)
+    {
+      auto name = fn.getName();
+
+      if(!name.starts_with("NotT$m_Q"))
+        continue;
+
+      if(name.contains("Array"))
+        i_fn = &fn;
+      else if(name.contains("String"))
+        key_fn = &fn;
+    }
+
+    ASSERT_NE(nullptr, key_fn);
+    ASSERT_NE(nullptr, i_fn);
+    EXPECT_TRUE(key_fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(i_fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Negative control: a \noalloc\ caller calling I.@m via a non-\noalloc\
+  // helper must be rejected when NotT is reachable, even if both(x: (T & I))
+  // is also called.
+  {
+    SCOPED_TRACE("negative control");
+    const char* src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128): String\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): String\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): String => \"ok\"\n"
+      "\n"
+      "class NotT\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U128 | None)): String => String\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: I): String => on_i(x)\n"
+      "  fun on_i(x: I): String => x.m(1)\n"
+      "  fun both(x: (T & I)): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.both(HasT)\n"
+      "    P.f(HasT)\n"
+      "    P.f(NotT)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIntersectionOrderAndSpecificity)
+{
+  // (T1 & T2) and (T2 & T1) where T2 takes a wider parameter (String | None)
+  // than T1's String must behave identically in both orders. Concrete classes
+  // take (U128 | None) so forwarding boxes U128 and \noalloc\ must come from
+  // the intersection.
+  for(const char* type : {"(T1 & T2)", "(T2 & T1)"})
+  {
+    SCOPED_TRACE(std::string("two-noalloc-traits ") + type);
+    std::string types =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U128, b: String): String\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (String | None)): String\n"
+      "\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+    {
+      types += std::string("class ") + name + " is (T1 & T2)\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), b: (String | None)): String =>\n"
+        "    match a | let n: U128 => \"ok\" else \"no\" end\n"
+        "\n";
+      calls += std::string("    P.run(") + name + ", None)\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ run(x: " + std::string(type) +
+      ", n: None): String =>\n"
+      "    g(x, n)\n"
+      "  fun g(x: " + std::string(type) + ", n: None): String =>\n"
+      "    x.m(1, n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // (T1 & I) and (I & T1) where non-\noalloc\ I returns String and \noalloc\ T1
+  // returns (String | None): calling through a generic I-constrained helper
+  // from a non-\noalloc\ caller must compile cleanly in both orders without
+  // leaking \noalloc\ onto OnlyI.
+  for(const char* type : {"(T1 & I)", "(I & T1)"})
+  {
+    SCOPED_TRACE(std::string("more-specific-interface ") + type);
+    std::string src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U128): (String | None)\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): String\n"
+      "\n"
+      "class C is T1\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): String => \"ok\"\n"
+      "\n"
+      "class OnlyI\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U128 | None)): String =>\n"
+      "    @pony_os_errno()\n"
+      "    \"bad\"\n"
+      "\n"
+      "primitive P\n"
+      "  fun run(x: " + std::string(type) + "): String =>\n"
+      "    g[" + std::string(type) + "](x)\n"
+      "  fun g[X: I ref](x: X): String => x.m(1)\n"
+      "  fun on_i(x: I): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(C)\n"
+      "    P.on_i(OnlyI)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // ((T1 & T2) | T3) and ((T2 & T1) | T3) where T2 matches T3's parameter
+  // type must accept a \noalloc\ caller in both member orders.
+  for(const char* type : {"((T1 & T2) | T3)", "((T2 & T1) | T3)"})
+  {
+    SCOPED_TRACE(std::string("union-nested-two-noalloc ") + type);
+    std::string types =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: (U32, U128)): U32\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: (U32, (U128 | None))): U32\n"
+      "\n"
+      "trait T3\n"
+      "  fun \\noalloc\\ @m(a: (U32, (U128 | None))): U32\n"
+      "\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3"})
+    {
+      types += std::string("class ") + name + " is (T1 & T2)\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: Any val): U32 => 1\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", None)\n";
+    }
+
+    for(const char* name : {"C4", "C5"})
+    {
+      types += std::string("class ") + name + " is T3\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: Any val): U32 => 2\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", None)\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + ", n: None): U32 =>\n"
+      "    x.m((7, n))\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocUnionWithOneNoAllocMemberDoesNotMarkOther)
+{
+  // A union (T | I) or (I | T) must not mark methods \noalloc\ when not every
+  // member guarantees \noalloc\ without boxing (ponylang/ponyc#8692).
+  for(const char* type : {"(T | I)", "(I | T)"})
+  {
+    SCOPED_TRACE(std::string("result-box ") + type);
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U32): (String | U128)\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U32): (String | U128)\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): String => \"a\"\n"
+      "\n"
+      "class NotT\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): U128 => 1\n"
+      "\n"
+      "primitive P\n"
+      "  fun u(x: " + std::string(type) + "): (String | U128) => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.u(HasT)\n"
+      "    P.u(NotT)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Parameter boxing on a union of two \noalloc\ traits whose signatures
+  // disagree on boxing.
+  for(const char* type : {"(T | U)", "(U | T)"})
+  {
+    SCOPED_TRACE(std::string("param-box ") + type);
+    std::string types =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128): (U128 | String)\n"
+      "\n"
+      "trait U\n"
+      "  fun \\noalloc\\ @m(a: (U128 | String)): (U128 | String)\n"
+      "\n"
+      "class C1 is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): (U128 | String) => \"a\"\n"
+      "\n"
+      "class C2 is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | String)): (U128 | String) => a\n"
+      "\n";
+
+    // Non-\noalloc\ caller passes even though C2 returns the boxed parameter
+    // (preventing stack promotion).
+    std::string non_noalloc = types +
+      "primitive P\n"
+      "  fun u(x: " + std::string(type) + "): (U128 | String) => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.u(C1)\n"
+      "    P.u(C2)";
+
+    opt.release = true;
+    TEST_COMPILE(non_noalloc.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+
+    // Negative control: \noalloc\ caller via non-\noalloc\ helper on (T | U)
+    // is rejected when U's parameter conversion boxes U128.
+    std::string bad_noalloc = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + "): (U128 | String) =>\n"
+      "    g(x)\n"
+      "  fun g(x: " + std::string(type) + "): (U128 | String) => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C1)\n"
+      "    P.f(C2)";
+
+    opt.release = true;
+    TEST_COMPILE(bad_noalloc.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+
+  // Regular (non-bare) method on (T | I) where I is not \noalloc\. NotT1..4
+  // take (U128 | None) so they emit forwarding methods for (T | I).m(U128).
+  for(const char* type : {"(T | I)", "(I | T)"})
+  {
+    SCOPED_TRACE(std::string("non-bare ") + type);
+    std::string types =
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128): String\n"
+      "\n"
+      "interface I\n"
+      "  fun m(a: U128): String\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128): String => \"ok\"\n"
+      "\n";
+    std::string calls = "    P.u(HasT)\n";
+    std::string bad_calls = "    P.f(HasT)\n";
+
+    // Use 5 subtypes so the call goes through the vtable.
+    for(const char* name : {"NotT1", "NotT2", "NotT3", "NotT4"})
+    {
+      types += std::string("class ") + name + "\n"
+        "  new create() => None\n"
+        "  fun m(a: (U128 | None)): String => String\n"
+        "\n";
+      calls += std::string("    P.u(") + name + ")\n";
+      bad_calls += std::string("    P.f(") + name + ")\n";
+    }
+
+    std::string good = types +
+      "primitive P\n"
+      "  fun u(x: " + std::string(type) + "): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(good.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+
+    std::string bad = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + "): String => g(x)\n"
+      "  fun g(x: " + std::string(type) + "): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + bad_calls;
+
+    opt.release = true;
+    TEST_COMPILE(bad.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+
+  // An undecided iftype guard on a union or intersection member must not emit
+  // a compile error when checking \noalloc\, even when a specialization
+  // carries \noalloc\, and must behave identically in any member order.
+  for(bool spec_noalloc : {false, true})
+  {
+    std::string spec = spec_noalloc
+      ? "  fun \\noalloc\\ @m(a: U32): U32 iftype A <: LoopI => a\n"
+      : "  fun @m(a: U32): U32 iftype A <: LoopI => a\n";
+
+    for(const char* type : {
+      "(T | U[GrowBare[U8]])",
+      "(U[GrowBare[U8]] | T)",
+      "(U[GrowBare[U8]] | I)",
+      "(I | U[GrowBare[U8]])",
+      "((I & U[GrowBare[U8]] & T) | T2)"})
+    {
+      SCOPED_TRACE(std::string("undecided-iftype ") +
+        (spec_noalloc ? "noalloc-spec " : "plain-spec ") + type);
+      std::string src =
+        "class W[X]\n"
+        "interface LoopI\n"
+        "  fun f(): LoopI\n"
+        "class GrowBare[X]\n"
+        "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+        "\n"
+        "interface I\n"
+        "  fun @m(a: U32): U32\n"
+        "\n"
+        "trait T\n"
+        "  fun \\noalloc\\ @m(a: U32): U32\n"
+        "\n"
+        "trait T2\n"
+        "  fun \\noalloc\\ @m(a: U32): U32\n"
+        "\n"
+        "trait U[A]\n" + spec +
+        "  fun @m(a: U32): U32 => a\n"
+        "\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: U32): U32 => a\n"
+        "\n"
+        "primitive P\n"
+        "  fun run(x: (" + std::string(type) + " | None)): U32 =>\n"
+        "    match x\n"
+        "    | let y: " + std::string(type) + " => y.m(1)\n"
+        "    else\n"
+        "      0\n"
+        "    end\n"
+        "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.run(None)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  // A method-level type argument with an undecided iftype guard must not
+  // report a compile error when checking \noalloc\ on a union.
+  for(const char* type : {"(T | U)", "(U | T)"})
+  {
+    SCOPED_TRACE(std::string("method-typearg undecided-iftype ") + type);
+    std::string src =
+      "class W[X]\n"
+      "interface LoopI\n"
+      "  fun f(): LoopI\n"
+      "class GrowBare[X]\n"
+      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+      "\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m[Z](a: U32): U32\n"
+      "\n"
+      "trait U\n"
+      "  fun \\noalloc\\ @m[Z](a: U32): U32 iftype Z <: LoopI => a\n"
+      "  fun @m[Z](a: U32): U32 => a\n"
+      "\n"
+      "primitive P\n"
+      "  fun run(x: (" + std::string(type) + " | None)): U32 =>\n"
+      "    match x\n"
+      "    | let y: " + std::string(type) + " => y.m[GrowBare[U8]](1)\n"
+      "    else\n"
+      "      0\n"
+      "    end\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(None)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // When an undecided iftype guard precedes a \noalloc\ specialization and the
+  // guarded specialization is not \noalloc\, the union call must not be marked
+  // \noalloc\.
+  {
+    SCOPED_TRACE("undecided non-noalloc spec before noalloc spec");
+    std::string utypes =
+      "class W[X]\n"
+      "interface LoopI\n"
+      "  fun f(): LoopI\n"
+      "class GrowBare[X]\n"
+      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+      "\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128): U32\n"
+      "\n"
+      "trait U[A]\n"
+      "  fun @m(a: U128): U32 iftype A <: LoopI => 0\n"
+      "  fun \\noalloc\\ @m(a: U128): U32 iftype A <: Any => 1\n"
+      "  fun @m(a: U128): U32 => 2\n"
+      "\n";
+    std::string ucalls;
+
+    for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+    {
+      utypes += std::string("class ") + name + " is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 1 else 0 end\n"
+        "\n";
+      ucalls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = utypes +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T | U[GrowBare[U8]]), n: U128): U32 =>\n"
+      "    g(x, n)\n"
+      "  fun g(x: (T | U[GrowBare[U8]]), n: U128): U32 => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + ucalls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocUnionOfTwoNoAllocTraitsPasses)
+{
+  // Both T1 and T2 guarantee \noalloc\ without boxing for @m(U128): U32, so
+  // (T1 | T2)'s method is marked \noalloc\ and the vtable call passes.
+  std::string types =
+    "trait T1\n"
+    "  fun \\noalloc\\ @m(a: U128): U32\n"
+    "\n"
+    "trait T2\n"
+    "  fun \\noalloc\\ @m(a: U128): U32\n"
+    "\n";
+  std::string calls;
+
+  for(const char* name : {"C1", "C2", "C3"})
+  {
+    types += std::string("class ") + name + " is T1\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None)): U32 =>\n"
+      "    match a | let n: U128 => 1 else 0 end\n"
+      "\n";
+    calls += std::string("    P.f(") + name + ", 1)\n";
+  }
+
+  for(const char* name : {"C4", "C5"})
+  {
+    types += std::string("class ") + name + " is T2\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None)): U32 =>\n"
+      "    match a | let n: U128 => 2 else 1 end\n"
+      "\n";
+    calls += std::string("    P.f(") + name + ", 1)\n";
+  }
+
+  std::string src = types +
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: (T1 | T2), n: U128): U32 => g(x, n)\n"
+    "  fun g(x: (T1 | T2), n: U128): U32 => x.m(n)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n" + calls;
+
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+
+  {
+    SCOPED_TRACE("fun tag union");
+    std::string ttypes =
+      "trait T1\n"
+      "  fun \\noalloc\\ tag m(a: U128): U32\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ tag m(a: U128): U32\n"
+      "\n";
+    std::string tcalls;
+
+    for(const char* name : {"A1", "A2", "A3"})
+    {
+      ttypes += std::string("class ") + name + " is T1\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ tag m(a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 1 else 0 end\n"
+        "\n";
+      tcalls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    for(const char* name : {"A4", "A5"})
+    {
+      ttypes += std::string("class ") + name + " is T2\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ tag m(a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 2 else 1 end\n"
+        "\n";
+      tcalls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string tsrc = ttypes +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T1 tag | T2 tag), n: U128): U32 => g(x, n)\n"
+      "  fun g(x: (T1 tag | T2 tag), n: U128): U32 => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + tcalls;
+
+    opt.release = true;
+    TEST_COMPILE(tsrc.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // A union combining a `fun \noalloc\ tag` trait and an actor with `be
+  // \noalloc\` must still reject a \noalloc\ caller with "a message send".
+  {
+    SCOPED_TRACE("fun tag and actor be union");
+    std::string btypes =
+      "trait T\n"
+      "  fun \\noalloc\\ tag m(): None\n"
+      "\n"
+      "actor Act\n"
+      "  new create() => None\n"
+      "  be \\noalloc\\ m() => while true do let _: U32 = 0 end\n"
+      "\n";
+    std::string bcalls = "    P.f(Act)\n";
+
+    for(const char* name : {"B1", "B2", "B3", "B4"})
+    {
+      btypes += std::string("class ") + name + " is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ tag m(): None => while true do let _: U32 = 0 end\n"
+        "\n";
+      bcalls += std::string("    P.f(") + name + ")\n";
+    }
+
+    std::string bsrc = btypes +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T tag | Act)): None => g(x)\n"
+      "  fun g(x: (T tag | Act)): None => x.m()\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + bcalls;
+
+    opt.release = true;
+    TEST_COMPILE(bsrc.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a message send")) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocUnionOfIntersections)
+{
+  // Intersection-inside-union: when one branch's \noalloc\ trait boxes the
+  // union's result type, a non-\noalloc\ caller must pass in every branch and
+  // member order.
+  for(const char* type : {
+    "((T1 & I) | (T2 & I))",
+    "((I & T1) | (I & T2))",
+    "((T2 & I) | (T1 & I))",
+    "((I & T2) | (I & T1))"})
+  {
+    SCOPED_TRACE(std::string("boxing ") + type);
+    std::string src =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U32): (String | U128)\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: U32): U128\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U32): (String | U128)\n"
+      "\n"
+      "class C1 is T1\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): String => \"a\"\n"
+      "\n"
+      "class C2 is T2\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): U128 => 1\n"
+      "\n"
+      "primitive P\n"
+      "  fun u(x: " + std::string(type) + "): (String | U128) => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.u(C1)\n"
+      "    P.u(C2)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // When every union branch has an intersection member guaranteeing \noalloc\
+  // without boxing, a \noalloc\ caller passes in every member order.
+  for(const char* type : {
+    "((T1 & I) | (T2 & I))",
+    "((I & T1) | (I & T2))",
+    "((T1 & I) | (I & T2))",
+    "((I & T1) | (T2 & I))"})
+  {
+    SCOPED_TRACE(std::string("valid ") + type);
+    std::string types =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U128): U32\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: U128): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): U32\n"
+      "\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3"})
+    {
+      types += std::string("class ") + name + " is T1\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 1 else 0 end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    for(const char* name : {"C4", "C5"})
+    {
+      types += std::string("class ") + name + " is T2\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 2 else 1 end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + ", n: U128): U32 =>\n"
+      "    g(x, n)\n"
+      "  fun g(x: " + std::string(type) + ", n: U128): U32 => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Union of intersections with incomparable \noalloc\ bare signatures (using
+  // reference types for 32-bit portability, and U128 -> (U128 | None) so
+  // forwarding boxes U128).
+  for(const char* type : {
+    "((T1 & I) | (T2 & I))",
+    "((I & T1) | (I & T2))",
+    "((T2 & I) | (T1 & I))"})
+  {
+    SCOPED_TRACE(std::string("incomparable-branches ") + type);
+    std::string types =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(k: U128, a: (String | None)): (String | None)\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(k: U128, a: (String | Array[U8] val)):\n"
+      "    (String | Array[U8] val)\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(k: U128, a: String): (String | None | Array[U8] val)\n"
+      "\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3"})
+    {
+      types += std::string("class ") + name + " is T1\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(k: (U128 | None), a: (String | None)): String =>\n"
+        "    match k | let n: U128 => \"a\" else \"x\" end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    for(const char* name : {"C4", "C5"})
+    {
+      types += std::string("class ") + name + " is T2\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(k: (U128 | None), a: (String | Array[U8] val))\n"
+        "    : String =>\n"
+        "    match k | let n: U128 => \"b\" else \"y\" end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + ", k: U128):\n"
+      "    (String | None | Array[U8] val) =>\n"
+      "    g(x, k)\n"
+      "  fun g(x: " + std::string(type) + ", k: U128):\n"
+      "    (String | None | Array[U8] val) =>\n"
+      "    x.m(k, \"s\")\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // A union of an intersection with a non-\noalloc\ interface must not mark
+  // the union method \noalloc\, and a \noalloc\ caller must be rejected.
+  for(const char* type : {"((I1 & T) | I2)", "(I2 | (I1 & T))"})
+  {
+    SCOPED_TRACE(std::string("mixed-isect-union ") + type);
+    std::string types =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128): String\n"
+      "\n"
+      "interface I1\n"
+      "  fun @m(a: U128): String\n"
+      "\n"
+      "interface I2\n"
+      "  fun @m(a: U128): String\n"
+      "\n"
+      "class HasT is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): String => \"ok\"\n"
+      "\n"
+      "class NotT\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U128 | None)): String => String\n"
+      "\n";
+
+    std::string good = types +
+      "primitive P\n"
+      "  fun u(x: " + std::string(type) + "): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.u(HasT)\n"
+      "    P.u(NotT)";
+
+    opt.release = true;
+    TEST_COMPILE(good.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+
+    std::string bad = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + "): String => u(x)\n"
+      "  fun u(x: " + std::string(type) + "): String => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(HasT)\n"
+      "    P.f(NotT)";
+
+    opt.release = true;
+    TEST_COMPILE(bad.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIfdefExcludedLiteralInAnyCallOrder)
+{
+  // Methods of an object literal in an unselected ifdef branch emit only
+  // llvm.trap(), so forwarding, direct, subordinate (fun tag via box), and
+  // actor-behaviour methods on it must pass vtable calls (>= 5 concrete
+  // subtypes) in any call order without needing an unrelated (T & I) call
+  // (ponylang/ponyc#8695).
+  for(bool excluded_first : {true, false})
+  {
+    SCOPED_TRACE(excluded_first ? "excluded first" : "excluded last");
+    std::string names;
+    std::string name_calls;
+
+    for(const char* cname : {"Name1", "Name2", "Name3", "Name4", "Name5"})
+    {
+      names += std::string("class ") + cname + "\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: U128): String => \"abc\"\n"
+        "  fun \\noalloc\\ @d(a: U128): U128 => a\n"
+        "  fun \\noalloc\\ tag ping(): Any tag => this\n"
+        "  fun \\noalloc\\ tag sub(): U32 => 2\n"
+        "\n";
+      name_calls += std::string("    Calls.name_fwd(") + cname + ", 7)\n" +
+        "    Calls.name_direct(" + cname + ", 7)\n" +
+        "    Calls.name_tag(" + cname + ")\n" +
+        "    Calls.name_sub(" + cname + ")\n";
+    }
+
+    std::string left_out_calls =
+      "    Calls.left_out_fwd(7)\n"
+      "    Calls.left_out_direct(7)\n"
+      "    Calls.left_out_be()\n"
+      "    Calls.left_out_sub()\n";
+    std::string calls = excluded_first
+      ? (left_out_calls + name_calls)
+      : (name_calls + left_out_calls);
+
+    std::string src =
+      "interface FwdI\n"
+      "  fun @m(a: U128): (String | U128)\n"
+      "\n"
+      "interface DirectI\n"
+      "  fun @d(a: U128): U128\n"
+      "\n"
+      "interface TagI\n"
+      "  fun tag ping(): Any tag\n"
+      "\n"
+      "interface BoxSub\n"
+      "  fun box sub(): U32\n"
+      "\n" + names +
+      "primitive Calls\n"
+      "  fun \\noalloc\\ name_fwd(x: FwdI, n: U128): U32 => either_fwd(x, n)\n"
+      "  fun either_fwd(x: FwdI, n: U128): U32 =>\n"
+      "    match x.m(n)\n"
+      "    | let s: String => 1\n"
+      "    | let y: U128 => 2\n"
+      "    end\n"
+      "\n"
+      "  fun \\noalloc\\ name_direct(x: DirectI, n: U128): U128 =>\n"
+      "    either_direct(x, n)\n"
+      "  fun either_direct(x: DirectI, n: U128): U128 => x.d(n)\n"
+      "\n"
+      "  fun \\noalloc\\ name_tag(x: TagI tag): Any tag => either_tag(x)\n"
+      "  fun either_tag(x: TagI tag): Any tag => x.ping()\n"
+      "\n"
+      "  fun \\noalloc\\ name_sub(x: BoxSub box): U32 => either_sub(x)\n"
+      "  fun either_sub(x: BoxSub box): U32 => x.sub()\n"
+      "\n"
+      "  fun left_out_fwd(n: U128): U32 =>\n"
+      "    let x =\n"
+      "      ifdef \"noalloc_undefined_flag\" then\n"
+      "        object ref\n"
+      "          fun @m(a: U128): U128 => a\n"
+      "        end\n"
+      "      else\n"
+      "        return 0\n"
+      "      end\n"
+      "    name_fwd(x, n)\n"
+      "\n"
+      "  fun left_out_direct(n: U128): U128 =>\n"
+      "    let x =\n"
+      "      ifdef \"noalloc_undefined_flag\" then\n"
+      "        object ref\n"
+      "          fun @d(a: U128): U128 => a\n"
+      "        end\n"
+      "      else\n"
+      "        return n\n"
+      "      end\n"
+      "    name_direct(x, n)\n"
+      "\n"
+      "  fun left_out_be(): None =>\n"
+      "    let x =\n"
+      "      ifdef \"noalloc_undefined_flag\" then\n"
+      "        object\n"
+      "          be ping() => None\n"
+      "        end\n"
+      "      else\n"
+      "        return\n"
+      "      end\n"
+      "    either_tag(x)\n"
+      "    None\n"
+      "\n"
+      "  fun left_out_sub(): U32 =>\n"
+      "    let x =\n"
+      "      ifdef \"noalloc_undefined_flag\" then\n"
+      "        object ref\n"
+      "          fun tag sub(): U32 => 1\n"
+      "        end\n"
+      "      else\n"
+      "        return 0\n"
+      "      end\n"
+      "    let _ = x.sub()\n"
+      "    either_sub(x)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+
+    // The ifdef-excluded actor literal's `be ping` sender must emit
+    // llvm.trap() instead of sending a message.
+    auto* mod = llvm::unwrap(compile->module);
+    bool found_be_sender = false;
+
+    for(auto& fn : *mod)
+    {
+      if(fn.isDeclaration())
+        continue;
+
+      llvm::StringRef fname = fn.getName();
+
+      if(fname.ends_with("tag_ping_o__send") && fname.starts_with("$"))
+      {
+        found_be_sender = true;
+        EXPECT_TRUE(runtime_function_is_called_from("llvm.trap",
+          fname.str().c_str())) << fname.str();
+        EXPECT_FALSE(runtime_function_is_called_from("pony_sendv",
+          fname.str().c_str())) << fname.str();
+      }
+    }
+
+    EXPECT_TRUE(found_be_sender);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // In unoptimized IR, calling x.create() outside the ifdef must trap in the
+  // actor literal's constructor sender.
+  {
+    SCOPED_TRACE("ifdef-excluded actor constructor sender traps");
+    const char* newbe_src =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x =\n"
+      "      ifdef \"noalloc_undefined_flag\" then\n"
+      "        object\n"
+      "          be ping() => None\n"
+      "        end\n"
+      "      else\n"
+      "        return\n"
+      "      end\n"
+      "    let y = x.create()\n"
+      "    y.ping()";
+
+    opt.release = false;
+    TEST_COMPILE(newbe_src);
+
+    auto* mod = llvm::unwrap(compile->module);
+    bool found_new_sender = false;
+
+    for(auto& fn : *mod)
+    {
+      if(fn.isDeclaration())
+        continue;
+
+      llvm::StringRef fname = fn.getName();
+
+      if(fname.contains("tag_create_") && fname.ends_with("__send") &&
+        fname.starts_with("$"))
+      {
+        found_new_sender = true;
+        EXPECT_TRUE(runtime_function_is_called_from("llvm.trap",
+          fname.str().c_str())) << fname.str();
+        EXPECT_FALSE(runtime_function_is_called_from("pony_sendv",
+          fname.str().c_str())) << fname.str();
+      }
+    }
+
+    EXPECT_TRUE(found_new_sender);
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIfdefExcludedLiteralFinaliserWithAllocatingEmbed)
+{
+  // A build with no \noalloc\ annotations must attach zero PONY_ATTR_NOALLOC
+  // attributes, even when it has ifdef-excluded literals and trapping
+  // forwarding wrappers.
+  const char* src =
+    "use @pony_os_errno[I32]()\n"
+    "\n"
+    "class FfiFinal\n"
+    "  new create() => None\n"
+    "  fun _final() => @pony_os_errno()\n"
+    "\n"
+    "trait PairT\n"
+    "  fun @m(a: U8): U8\n"
+    "\n"
+    "interface PairI\n"
+    "  fun @m(a: (U8, U8)): U8\n"
+    "\n"
+    "class HasPair is PairT\n"
+    "  new create() => None\n"
+    "  fun @m(a: (U8 | (U8, U8))): U8 => 0\n"
+    "\n"
+    "class TrapClass\n"
+    "  new create() => None\n"
+    "  fun @m(a: (U8, U8)): U8 => a._1\n"
+    "\n"
+    "primitive Calls\n"
+    "  fun both(x: (PairT & PairI)): U8 => x.m(1)\n"
+    "  fun on_i(x: PairI): U8 => x.m((1, 2))\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Calls.both(HasPair)\n"
+    "    Calls.on_i(TrapClass)\n"
+    "    let x =\n"
+    "      ifdef \"noalloc_undefined_flag\" then\n"
+    "        object\n"
+    "          embed _e: FfiFinal = FfiFinal\n"
+    "          be ping() => None\n"
+    "          fun _final() => None\n"
+    "        end\n"
+    "      else\n"
+    "        return\n"
+    "      end\n"
+    "    x.ping()";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_TRUE(runtime_function_is_called_from("llvm.trap", "TrapClass$m_"));
+
+  auto* mod = llvm::unwrap(compile->module);
+  for(auto& fn : *mod)
+  {
+    EXPECT_FALSE(fn.hasFnAttribute(PONY_ATTR_NOALLOC))
+      << "non-\\noalloc\\ build marked " << fn.getName().str();
+  }
+
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+
+  // A \noalloc\ method on an ifdef-excluded non-_final literal must omit
+  // PONY_ATTR_NOALLOC so unselected ifdef branches do not activate LTO
+  // \noalloc\ checking.
+  {
+    SCOPED_TRACE("ifdef-excluded noalloc method omits PONY_ATTR_NOALLOC");
+    const char* excluded_noalloc_src =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x =\n"
+      "      ifdef \"noalloc_undefined_flag\" then\n"
+      "        object ref\n"
+      "          fun \\noalloc\\ m(): String => String\n"
+      "        end\n"
+      "      else\n"
+      "        return\n"
+      "      end\n"
+      "    x.m()";
+
+    opt.release = true;
+    TEST_COMPILE(excluded_noalloc_src);
+
+    auto* emod = llvm::unwrap(compile->module);
+    for(auto& fn : *emod)
+    {
+      EXPECT_FALSE(fn.hasFnAttribute(PONY_ATTR_NOALLOC))
+        << "ifdef-excluded method marked " << fn.getName().str();
+    }
+
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // An ifdef-excluded actor literal's \noalloc\ _final still runs embedded
+  // finalisers before its body, so it must still be checked for its embedded
+  // FFI finaliser.
+  {
+    SCOPED_TRACE("ifdef-excluded noalloc _final with FFI embed fails");
+    const char* excluded_final_src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "class FfiFinal\n"
+      "  new create() => None\n"
+      "  fun _final() => @pony_os_errno()\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x =\n"
+      "      ifdef \"noalloc_undefined_flag\" then\n"
+      "        object\n"
+      "          embed _e: FfiFinal = FfiFinal\n"
+      "          be ping() => None\n"
+      "          fun \\noalloc\\ _final() => None\n"
+      "        end\n"
+      "      else\n"
+      "        return\n"
+      "      end\n"
+      "    x.ping()";
+
+    opt.release = true;
+    TEST_COMPILE(excluded_final_src);
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("an FFI call")) << errors_text();
+  }
+}
+
+#ifndef PLATFORM_IS_ILP32
+TEST_F(NoAllocLTOTest, NoAllocForwardingBeSlotOnNonActorClass)
+{
+  // A class implementing `fun \noalloc\ tag m(a: (U32 | None)): Any tag`
+  // satisfies ITag and gets a non-trapping forwarding wrapper for `tag_m_Io`
+  // on 64-bit targets (where U32 -> (U32 | None) uses a tagged pointer) when
+  // (IBe & IBox) also participates. That wrapper must carry PONY_ATTR_NOALLOC
+  // so a \noalloc\ vtable call on ITag passes.
+  std::string types =
+    "interface IBe\n"
+    "  be m(a: U32)\n"
+    "\n"
+    "interface IBox\n"
+    "  fun box m(a: U32): Any tag\n"
+    "\n"
+    "interface ITag\n"
+    "  fun tag m(a: U32): Any tag\n"
+    "\n"
+    "class OnlyTag\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ tag m(a: (U32 | None)): Any tag => this\n"
+    "\n";
+  std::string calls;
+
+  for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+  {
+    types += std::string("class ") + name + "\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ tag m(a: U32): Any tag => this\n"
+      "\n";
+    calls += std::string("    P.f(") + name + ", 1)\n";
+  }
+
+  std::string src = types +
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: ITag tag, n: U32): Any tag => g(x, n)\n"
+    "  fun g(x: ITag tag, n: U32): Any tag => x.m(n)\n"
+    "  fun both(x: ((IBe & IBox) | None), n: U32): Any tag =>\n"
+    "    match x\n"
+    "    | let y: (IBe & IBox) => y.m(n)\n"
+    "    end\n"
+    "  fun box_call(x: IBox, n: U32): Any tag => x.m(n)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.both(None, 1)\n"
+    "    P.box_call(OnlyTag, 1)\n"
+    "    P.f(OnlyTag, 1)\n" + calls;
+
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+
+  auto* mod = llvm::unwrap(compile->module);
+  bool found_fwd = false;
+
+  for(auto& fn : *mod)
+  {
+    if(fn.isDeclaration())
+      continue;
+
+    if(fn.getName().starts_with("OnlyTag$tag_m_Io"))
+    {
+      found_fwd = true;
+      EXPECT_TRUE(fn.hasFnAttribute(PONY_ATTR_NOALLOC))
+        << fn.getName().str() << " missing PONY_ATTR_NOALLOC";
+    }
+  }
+
+  EXPECT_TRUE(found_fwd);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+#endif
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallOnGenericTraitIsectIgnoresOtherArg)
+{
+  // C1[U128] implements T[U128], not T[U8], so it cannot be a target of a
+  // virtual call on (T[U8] & I) or (I & T[U8]) (ponylang/ponyc#8695).
+  std::string types =
+    "trait T[A: Any val]\n"
+    "  fun @m(a: U128): String\n"
+    "  fun \\noalloc\\ @m(a: U128): String iftype A <: U8\n"
+    "\n"
+    "interface I\n"
+    "  fun @m(a: U128): String\n"
+    "\n";
+  std::string calls;
+
+  // With this many types, the call goes through the vtable.
+  for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+  {
+    types += std::string("class ") + name + "[A: Any val] is T[A]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): String iftype A <: U8 => \"ok\"\n"
+      "  fun @m(a: U128): String => String\n"
+      "\n";
+    calls += std::string("    f(") + name + "[U8], 1)\n";
+  }
+
+  for(const char* type : {"(T[U8] & I)", "(I & T[U8])"})
+  {
+    SCOPED_TRACE(type);
+    std::string src = types +
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls +
+      "    i(C1[U128], 1)\n"
+      "\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + ", n: U128): String =>\n"
+      "    x.m(n)\n"
+      "  fun i(x: I, n: U128): String => x.m(n)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Negative control: a call on I itself (via a non-\noalloc\ helper) still
+  // has C1[U128] as a possible target and is rejected.
+  {
+    SCOPED_TRACE("interface negative control");
+    std::string src = types +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    f(C1[U8], 1)\n"
+      "    i(C1[U128], 1)\n"
+      "\n"
+      "  fun \\noalloc\\ f(x: I, n: U128): String => i(x, n)\n"
+      "  fun i(x: I, n: U128): String => x.m(n)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+
+  // Bad[Box iso] provides T[Box tag] rather than T[Box iso], while
+  // Bad[Box iso^] could provide T[Box iso] and shares one reach type with
+  // Bad[Box iso]; virtual-call checking must conservatively keep Bad as a
+  // possible target.
+  {
+    SCOPED_TRACE("ephemeral iso safety");
+    std::string etypes =
+      "class Box\n"
+      "  new create() => None\n"
+      "\n"
+      "trait T[A]\n"
+      "  fun @m(a: U128): String\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): String\n"
+      "\n"
+      "class Bad[A: Box iso] is T[A!]\n"
+      "  new create() => None\n"
+      "  fun @m(a: U128): String => String\n"
+      "\n";
+    std::string ecalls;
+
+    for(const char* name : {"G1", "G2", "G3", "G4", "G5"})
+    {
+      etypes += std::string("class ") + name + " is T[Box iso]\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: U128): String => \"ok\"\n"
+        "\n";
+      ecalls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = etypes +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T[Box iso] & I), n: U128): String => g(x, n)\n"
+      "  fun g(x: (T[Box iso] & I), n: U128): String => x.m(n)\n"
+      "  fun on_i(x: I, n: U128): String => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + ecalls +
+      "    P.on_i(Bad[Box iso], 1)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+
+  // Generic concrete class in a union: C[U128] cannot be a target of a call on
+  // (C[U8] | D1 | D2 | D3 | D4).
+  {
+    SCOPED_TRACE("generic concrete class in union");
+    std::string ctypes =
+      "class C[A: Any val]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): String iftype A <: U8 => \"ok\"\n"
+      "  fun @m(a: U128): String => String\n"
+      "\n";
+    std::string ccalls;
+
+    for(const char* name : {"D1", "D2", "D3", "D4"})
+    {
+      ctypes += std::string("class ") + name + "\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: U128): String => \"ok\"\n"
+        "\n";
+      ccalls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = ctypes +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (C[U8] | D1 | D2 | D3 | D4), n: U128): String =>\n"
+      "    g(x, n)\n"
+      "  fun g(x: (C[U8] | D1 | D2 | D3 | D4), n: U128): String => x.m(n)\n"
+      "  fun other(x: C[U128], n: U128): String => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + ccalls +
+      "    P.f(C[U8], 1)\n"
+      "    P.other(C[U128], 1)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocMembersGuaranteeEdgeCases)
+{
+  // (T1 & I & T2) where T1 is \noalloc\ with a different typearg count, I is
+  // not \noalloc\, and T2 is \noalloc\ with matching typearg count. Both
+  // orders must skip T1 cleanly without crashing.
+  for(const char* type : {"(T1 & I & T2)", "(T2 & I & T1)"})
+  {
+    SCOPED_TRACE(std::string("typearg-count 0-vs-1 ") + type);
+    std::string types =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m[Z: Any val](a: Z): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): U32\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: U128): U32\n"
+      "\n";
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ run(x: (" + std::string(type) + " | None)): U32 =>\n"
+      "    match x\n"
+      "    | let y: " + std::string(type) + " => g[" + std::string(type) +
+        "](y)\n"
+      "    else\n"
+      "      0\n"
+      "    end\n"
+      "  fun g[X: I ref](y: X): U32 => y.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(None)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Generic \noalloc\ bare method on (T & I) and (I & T) whose type argument
+  // meets T's constraint, with U128 -> (U128 | None) so forwarding boxes U128.
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(std::string("generic-typearg happy-path ") + type);
+    std::string types =
+      "trait V1\n"
+      "primitive K1 is V1\n"
+      "\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m[Z: V1 val](a: U128): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m[Z: V1 val](a: U128): U32\n"
+      "\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+    {
+      types += std::string("class ") + name + " is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m[Z: V1 val](a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 1 else 0 end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + ", n: U128): U32 =>\n"
+      "    g(x, n)\n"
+      "  fun g(x: " + std::string(type) + ", n: U128): U32 => x.m[K1](n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Generic call on (T1 & I & T2) where \noalloc\ T1 takes no type parameters
+  // and \noalloc\ T2 takes one.
+  for(const char* type : {"(T1 & I & T2)", "(T2 & I & T1)"})
+  {
+    SCOPED_TRACE(std::string("typearg-count 1-vs-0 ") + type);
+    std::string src =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U128): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m[Z: Any val](a: U128): U32\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m[Z: Any val](a: U128): U32\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ run(x: (" + std::string(type) + " | None)): U32 =>\n"
+      "    match x\n"
+      "    | let y: " + std::string(type) + " => g[" + std::string(type) +
+        "](y)\n"
+      "    else\n"
+      "      0\n"
+      "    end\n"
+      "  fun g[X: I ref](y: X): U32 => y.m[U8](1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(None)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Parameter-count mismatch (1-param \noalloc\ member vs 2-param call): T1
+  // must be skipped cleanly without crashing when checking the 2-param call.
+  for(const char* type : {"(T1 & I & T2)", "(T2 & I & T1)"})
+  {
+    SCOPED_TRACE(std::string("param-count 1-vs-2 ") + type);
+    std::string src =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U128): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: U32): U32\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): U32\n"
+      "\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ run(x: (" + std::string(type) + " | None)): U32 =>\n"
+      "    match x\n"
+      "    | let y: " + std::string(type) + " => g[" + std::string(type) +
+        "](y)\n"
+      "    else\n"
+      "      0\n"
+      "    end\n"
+      "  fun g[X: I ref](y: X): U32 => y.m(1, 2)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(None)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Parameter-count mismatch (2-param \noalloc\ member vs 1-param call): T1's
+  // 2-param \noalloc\ method must not mark a 1-param call on ((T1 & I) | Good)
+  // \noalloc\ even though T1's first parameter and result match I's signature.
+  // BadGood returns its boxed U128 parameter so marking the union call
+  // \noalloc\ triggers a link-time allocation error.
+  for(const char* type : {"((T1 & I) | Good)", "((I & T1) | Good)"})
+  {
+    SCOPED_TRACE(std::string("param-count 2-vs-1 ") + type);
+    std::string src =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): (U128 | String)\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): (U128 | String)\n"
+      "\n"
+      "trait Good\n"
+      "  fun \\noalloc\\ @m(a: U128): (U128 | String)\n"
+      "\n"
+      "class BadGood is Good\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | String)): (U128 | String) => a\n"
+      "\n"
+      "primitive P\n"
+      "  fun run(x: " + std::string(type) + "): (U128 | String) => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(BadGood)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Nested intersection through type aliases: (I2 & TI) where TI is (I & T).
+  {
+    SCOPED_TRACE("nested typealias isect");
+    std::string types =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128): U32\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: U128): U32\n"
+      "\n"
+      "interface I2\n"
+      "  fun @m(a: U128): U32\n"
+      "\n"
+      "type TI is (I & T)\n"
+      "type TI2 is (I2 & TI)\n"
+      "\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+    {
+      types += std::string("class ") + name + " is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None)): U32 =>\n"
+        "    match a | let n: U128 => 1 else 0 end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ", 1)\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: TI2, n: U128): U32 => g(x, n)\n"
+      "  fun g(x: TI2, n: U128): U32 => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Bare/non-bare conflict with `this->` in an `iftype` guard inside a union
+  // with a bare trait must compile cleanly.
+  {
+    SCOPED_TRACE("conflict with this-> iftype guard");
+    const char* src =
+      "class Foo\n"
+      "class Cell[T]\n"
+      "\n"
+      "trait A[X]\n"
+      "  fun box f(): U32 iftype X <: Cell[this->Foo ref] ref => 1\n"
+      "  fun box f(): U32 => 2\n"
+      "\n"
+      "trait B\n"
+      "  fun \\noalloc\\ @f(): U32\n"
+      "\n"
+      "trait C\n"
+      "  fun \\noalloc\\ @f(): U32\n"
+      "\n"
+      "primitive P\n"
+      "  fun run(x: (((A[Cell[Foo box] ref] box & B box) | C box) | None)):\n"
+      "    U32 =>\n"
+      "    match x\n"
+      "    | let y: ((A[Cell[Foo box] ref] box & B box) | C box) => y.f()\n"
+      "    else\n"
+      "      0\n"
+      "    end\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(None)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Non-\noalloc\ call on (A & B) and (B & A) where A's \noalloc\ method
+  // rejects the type argument and C's implementation either boxes the result
+  // or runs a non-\noalloc\ default must pass.
+  for(const char* type : {"(A & B)", "(B & A)"})
+  {
+    SCOPED_TRACE(std::string("constraint-reject boxing ") + type);
+    std::string src =
+      "trait val V1\n"
+      "\n"
+      "trait A\n"
+      "  fun \\noalloc\\ @m[Z: V1](a: Z): (Z | None)\n"
+      "\n"
+      "trait B\n"
+      "  fun @m[Z: Any val](a: Z): (Z | None)\n"
+      "\n"
+      "class C is (A & B)\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m[Z: Any val](a: Z): Z => a\n"
+      "\n"
+      "primitive P\n"
+      "  fun run(x: " + std::string(type) + ", a: U128): (U128 | None) =>\n"
+      "    g[" + std::string(type) + "](x, a)\n"
+      "  fun g[X: B ref](x: X, a: U128): (U128 | None) => x.m[U128](a)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(C, 3)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* type : {"(A & B)", "(B & A)"})
+  {
+    SCOPED_TRACE(std::string("constraint-reject non-noalloc default ") + type);
+    std::string src =
+      "trait val V1\n"
+      "\n"
+      "trait A\n"
+      "  fun \\noalloc\\ @m[Z: V1](a: Z): String\n"
+      "\n"
+      "trait B\n"
+      "  fun @m[Z: Any val](a: Z): String\n"
+      "\n"
+      "class C is (A & B)\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m[Z: Any val](a: (Z | None)): String\n"
+      "    iftype Z <: V1 => \"ok\"\n"
+      "  fun @m[Z: Any val](a: (Z | None)): String => String\n"
+      "\n"
+      "primitive P\n"
+      "  fun run(x: " + std::string(type) + ", a: U128): String =>\n"
+      "    g[" + std::string(type) + "](x, a)\n"
+      "  fun g[X: B ref](x: X, a: U128): String => x.m[U128](a)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.run(C, 3)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocVirtualCallSkipsIncompatibleBareTargets)
+{
+  // Concrete classes whose parameter or result types are incompatible with an
+  // interface's bare method are excluded from virtual-call analysis, and
+  // distinct machine-word forwarding wrappers (bare U32 vs U128, tuple
+  // (U32, U32) vs (U32, I32)) emit llvm.trap().
+  {
+    SCOPED_TRACE("bare void vs U128");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait Quiet\n"
+      "  fun \\noalloc\\ @m(a: U32): None\n"
+      "\n"
+      "interface NothingOrNumber\n"
+      "  fun @m(a: U32): (U128 | None)\n"
+      "\n"
+      "interface Nothing\n"
+      "  fun @m(a: U32): None\n"
+      "\n"
+      "class Quiet1 is Quiet\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): None =>\n"
+      "    while true do a end\n"
+      "\n"
+      "class Quiet2 is Quiet\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): None =>\n"
+      "    while true do a end\n"
+      "\n"
+      "class Counter\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): U128 =>\n"
+      "    @pony_os_errno()\n"
+      "    1\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ quiet(x: Quiet, n: U32): U32 => nothing(x, n)\n"
+      "  fun nothing(x: Nothing, n: U32): U32 => x.m(n); n\n"
+      "  fun quiet_both(x: (Quiet & NothingOrNumber), n: U32): U32 =>\n"
+      "    x.m(n); n\n"
+      "  fun nothing_or_number(x: NothingOrNumber, n: U32): (U128 | None) =>\n"
+      "    x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.quiet(Quiet1, 7)\n"
+      "    Calls.quiet(Quiet2, 7)\n"
+      "    Calls.quiet_both(Quiet2, 7)\n"
+      "    Calls.nothing_or_number(Counter, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare U32 vs U128");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait Small\n"
+      "  fun \\noalloc\\ @m(a: U32): U32\n"
+      "\n"
+      "interface SmallOrBig\n"
+      "  fun @m(a: U32): (U128 | U32)\n"
+      "\n"
+      "interface OnlySmall\n"
+      "  fun @m(a: U32): U32\n"
+      "\n"
+      "class Small1 is Small\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): U32 => a\n"
+      "\n"
+      "class Small2 is Small\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): U32 => a\n"
+      "\n"
+      "class Big\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): U128 =>\n"
+      "    @pony_os_errno()\n"
+      "    1\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ small(x: Small, n: U32): U32 => only_small(x, n)\n"
+      "  fun only_small(x: OnlySmall, n: U32): U32 => x.m(n)\n"
+      "  fun both(x: (Small & SmallOrBig), n: U32): U32 => x.m(n)\n"
+      "  fun small_or_big(x: SmallOrBig, n: U32): (U128 | U32) => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.small(Small1, 7)\n"
+      "    Calls.small(Small2, 7)\n"
+      "    Calls.both(Small2, 7)\n"
+      "    Calls.small_or_big(Big, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_TRUE(runtime_function_is_called_from("llvm.trap", "Big$m_"));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare U32 vs String result");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait Small\n"
+      "  fun \\noalloc\\ @m(a: U32): U32\n"
+      "\n"
+      "interface SmallOrText\n"
+      "  fun @m(a: U32): (String | U32)\n"
+      "\n"
+      "interface OnlySmall\n"
+      "  fun @m(a: U32): U32\n"
+      "\n"
+      "class Small1 is Small\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): U32 => a\n"
+      "\n"
+      "class Small2 is Small\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): U32 => a\n"
+      "\n"
+      "class Text\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): String =>\n"
+      "    @pony_os_errno()\n"
+      "    \"ok\"\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ small(x: Small, n: U32): U32 => only_small(x, n)\n"
+      "  fun only_small(x: OnlySmall, n: U32): U32 => x.m(n)\n"
+      "  fun both(x: (Small & SmallOrText), n: U32): U32 => x.m(n)\n"
+      "  fun small_or_text(x: SmallOrText, n: U32): (String | U32) => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.small(Small1, 7)\n"
+      "    Calls.small(Small2, 7)\n"
+      "    Calls.both(Small2, 7)\n"
+      "    Calls.small_or_text(Text, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare tuple (U32, U32) vs (U32, I32)");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait PairUU\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32)\n"
+      "\n"
+      "interface AnyPair\n"
+      "  fun @m(a: U32): ((U32, U32) | (U32, I32))\n"
+      "\n"
+      "interface OnlyUU\n"
+      "  fun @m(a: U32): (U32, U32)\n"
+      "\n"
+      "class UU1 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class UU2 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class UI\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): (U32, I32) =>\n"
+      "    @pony_os_errno()\n"
+      "    (a, 1)\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ uu(x: PairUU, n: U32): (U32, U32) => only_uu(x, n)\n"
+      "  fun only_uu(x: OnlyUU, n: U32): (U32, U32) => x.m(n)\n"
+      "  fun both(x: (PairUU & AnyPair), n: U32): (U32, U32) => x.m(n)\n"
+      "  fun any_pair(x: AnyPair, n: U32): ((U32, U32) | (U32, I32)) =>\n"
+      "    x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.uu(UU1, 7)\n"
+      "    Calls.uu(UU2, 7)\n"
+      "    Calls.both(UU2, 7)\n"
+      "    Calls.any_pair(UI, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_TRUE(runtime_function_is_called_from("llvm.trap", "UI$m_"));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("tuple result (U32, U32) vs (U32, String)");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait PairUU\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32)\n"
+      "\n"
+      "interface AnyPair\n"
+      "  fun @m(a: U32): ((U32, U32) | (U32, String))\n"
+      "\n"
+      "interface OnlyUU\n"
+      "  fun @m(a: U32): (U32, U32)\n"
+      "\n"
+      "class UU1 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class UU2 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class US\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): (U32, String) =>\n"
+      "    @pony_os_errno()\n"
+      "    (a, \"hi\")\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ uu(x: PairUU, n: U32): (U32, U32) => only_uu(x, n)\n"
+      "  fun only_uu(x: OnlyUU, n: U32): (U32, U32) => x.m(n)\n"
+      "  fun both(x: (PairUU & AnyPair), n: U32): (U32, U32) => x.m(n)\n"
+      "  fun any_pair(x: AnyPair, n: U32): ((U32, U32) | (U32, String)) =>\n"
+      "    x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.uu(UU1, 7)\n"
+      "    Calls.uu(UU2, 7)\n"
+      "    Calls.both(UU2, 7)\n"
+      "    Calls.any_pair(US, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("tuple result (U32, U32) vs non-tuple String");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait PairUU\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32)\n"
+      "\n"
+      "interface PairOrText\n"
+      "  fun @m(a: U32): ((U32, U32) | String)\n"
+      "\n"
+      "interface OnlyUU\n"
+      "  fun @m(a: U32): (U32, U32)\n"
+      "\n"
+      "class UU1 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class UU2 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class Text\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): String =>\n"
+      "    @pony_os_errno()\n"
+      "    \"hi\"\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ uu(x: PairUU, n: U32): (U32, U32) => only_uu(x, n)\n"
+      "  fun only_uu(x: OnlyUU, n: U32): (U32, U32) => x.m(n)\n"
+      "  fun both(x: (PairUU & PairOrText), n: U32): (U32, U32) => x.m(n)\n"
+      "  fun pair_or_text(x: PairOrText, n: U32): ((U32, U32) | String) =>\n"
+      "    x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.uu(UU1, 7)\n"
+      "    Calls.uu(UU2, 7)\n"
+      "    Calls.both(UU2, 7)\n"
+      "    Calls.pair_or_text(Text, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("tuple result (U32, U32) vs boxed union");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait PairUU\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32)\n"
+      "\n"
+      "interface AnyPair\n"
+      "  fun @m(a: U32): ((U32, U32) | (U32, I32))\n"
+      "\n"
+      "interface OnlyUU\n"
+      "  fun @m(a: U32): (U32, U32)\n"
+      "\n"
+      "class UU1 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class UU2 is PairUU\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, U32) => (a, a)\n"
+      "\n"
+      "class Mixed\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): ((U32, U32) | (U32, I32)) =>\n"
+      "    @pony_os_errno()\n"
+      "    (a, I32(1))\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ uu(x: PairUU, n: U32): (U32, U32) => only_uu(x, n)\n"
+      "  fun only_uu(x: OnlyUU, n: U32): (U32, U32) => x.m(n)\n"
+      "  fun both(x: (PairUU & AnyPair), n: U32): (U32, U32) => x.m(n)\n"
+      "  fun any_pair(x: AnyPair, n: U32): ((U32, U32) | (U32, I32)) =>\n"
+      "    x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.uu(UU1, 7)\n"
+      "    Calls.uu(UU2, 7)\n"
+      "    Calls.both(UU2, 7)\n"
+      "    Calls.any_pair(Mixed, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare param U32 vs String");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait NumArg\n"
+      "  fun \\noalloc\\ @m(a: U32): U32\n"
+      "\n"
+      "interface TextArg\n"
+      "  fun @m(a: String): U32\n"
+      "\n"
+      "interface OnlyNum\n"
+      "  fun @m(a: U32): U32\n"
+      "\n"
+      "class Both1 is NumArg\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U32 | String)): U32 => 1\n"
+      "\n"
+      "class Both2 is NumArg\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U32 | String)): U32 => 2\n"
+      "\n"
+      "class OnlyText\n"
+      "  new create() => None\n"
+      "  fun @m(a: String): U32 =>\n"
+      "    @pony_os_errno()\n"
+      "    0\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ num(x: NumArg, n: U32): U32 => only_num(x, n)\n"
+      "  fun only_num(x: OnlyNum, n: U32): U32 => x.m(n)\n"
+      "  fun both(x: (NumArg & TextArg), n: U32): U32 => x.m(n)\n"
+      "  fun text(x: TextArg, s: String): U32 => x.m(s)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.num(Both1, 7)\n"
+      "    Calls.num(Both2, 7)\n"
+      "    Calls.both(Both2, 7)\n"
+      "    Calls.text(OnlyText, \"hi\")";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare tuple param (U32, U32) vs (U32, String) and String");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait PairNumArg\n"
+      "  fun \\noalloc\\ @m(a: (U32, U32)): U32\n"
+      "\n"
+      "interface PairTextArg\n"
+      "  fun @m(a: (U32, String)): U32\n"
+      "\n"
+      "interface TextArg\n"
+      "  fun @m(a: String): U32\n"
+      "\n"
+      "interface OnlyPairNum\n"
+      "  fun @m(a: (U32, U32)): U32\n"
+      "\n"
+      "class Both1 is PairNumArg\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: Any val): U32 => 1\n"
+      "\n"
+      "class Both2 is PairNumArg\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: Any val): U32 => 2\n"
+      "\n"
+      "class OnlyPairText\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U32, String)): U32 =>\n"
+      "    @pony_os_errno()\n"
+      "    0\n"
+      "\n"
+      "class OnlyText\n"
+      "  new create() => None\n"
+      "  fun @m(a: String): U32 =>\n"
+      "    @pony_os_errno()\n"
+      "    0\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ pnum(x: PairNumArg, a: (U32, U32)): U32 =>\n"
+      "    only_pnum(x, a)\n"
+      "  fun only_pnum(x: OnlyPairNum, a: (U32, U32)): U32 => x.m(a)\n"
+      "  fun both1(x: (PairNumArg & PairTextArg), a: (U32, U32)): U32 =>\n"
+      "    x.m(a)\n"
+      "  fun both2(x: (PairNumArg & TextArg), a: (U32, U32)): U32 => x.m(a)\n"
+      "  fun ptext(x: PairTextArg, a: (U32, String)): U32 => x.m(a)\n"
+      "  fun text(x: TextArg, s: String): U32 => x.m(s)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.pnum(Both1, (7, 8))\n"
+      "    Calls.pnum(Both2, (7, 8))\n"
+      "    Calls.both1(Both2, (7, 8))\n"
+      "    Calls.both2(Both2, (7, 8))\n"
+      "    Calls.ptext(OnlyPairText, (7, \"hi\"))\n"
+      "    Calls.text(OnlyText, \"hi\")";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Positive control: a concrete class returning a boxed union
+  // ((U32, String) | (U32, None)) satisfies OnlyUOpt returning
+  // (U32, (String | None)) (result mangle 2TIo), so it must NOT be skipped or
+  // trapped and must fail a \noalloc\ call on OnlyUOpt.
+  {
+    SCOPED_TRACE("positive control boxed union satisfying tuple interface");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "trait PairUString\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, String)\n"
+      "\n"
+      "interface OnlyUOpt\n"
+      "  fun @m(a: U32): (U32, (String | None))\n"
+      "\n"
+      "class Good1 is PairUString\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U32): (U32, String) => (a, \"ok\")\n"
+      "\n"
+      "class Bad\n"
+      "  new create() => None\n"
+      "  fun @m(a: U32): ((U32, String) | (U32, None)) =>\n"
+      "    @pony_os_errno()\n"
+      "    (a, \"bad\")\n"
+      "\n"
+      "primitive Calls\n"
+      "  fun \\noalloc\\ f(x: OnlyUOpt, n: U32): (U32, (String | None)) =>\n"
+      "    g(x, n)\n"
+      "  fun g(x: OnlyUOpt, n: U32): (U32, (String | None)) => x.m(n)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Calls.f(Good1, 7)\n"
+      "    Calls.f(Bad, 7)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocReachableForwardingDoesNotTrap)
+{
+  // Reachable forwarding wrappers must not emit llvm.trap() when a call
+  // produces a tuple-of-unions parameter (U32, (String | Bytes)) and a
+  // concrete subtype accepts the union-of-tuples
+  // ((U32, String) | (U32, Bytes)).
+  const char* src =
+    "type Bytes is Array[U8] val\n"
+    "\n"
+    "trait ResultT\n"
+    "  fun @m(a: (U32, String)): U64\n"
+    "\n"
+    "interface ResultI\n"
+    "  fun @m(a: (U32, Bytes)): (U64 | None)\n"
+    "\n"
+    "class Result1 is ResultT\n"
+    "  new create() => None\n"
+    "  fun @m(a: ((U32, String) | (U32, Bytes))): U64 => 42\n"
+    "\n"
+    "class Result2 is ResultT\n"
+    "  new create() => None\n"
+    "  fun @m(a: (U32, (String | Bytes))): U64 => 43\n"
+    "\n"
+    "primitive Calls\n"
+    "  fun generic[X: ResultI ref](x: X, y: Bytes): U64 =>\n"
+    "    match x.m((1, y)) | let n: U64 => n else 0 end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: Bytes = recover val Array[U8] end\n"
+    "    let r1: (ResultT & ResultI) = Result1\n"
+    "    let r2: (ResultT & ResultI) = Result2\n"
+    "    Calls.generic[(ResultT & ResultI)](r1, y)\n"
+    "    Calls.generic[(ResultT & ResultI)](r2, y)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+
+  auto* mod = llvm::unwrap(compile->module);
+  bool found_result1_fwd = false;
+
+  for(auto& fn : *mod)
+  {
+    if(!fn.isDeclaration() && fn.getName().starts_with("Result1$m_2TIo"))
+      found_result1_fwd = true;
+  }
+
+  EXPECT_TRUE(found_result1_fwd);
+  EXPECT_FALSE(runtime_function_is_called_from("llvm.trap", "Result1$m_"));
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+#ifndef PLATFORM_IS_ILP32
+TEST_F(NoAllocLTOTest, NoAllocConvertsLikeRequiresBaseNoAlloc)
+{
+  // A call on a non-\noalloc\ intersection (I & J) must not inherit \noalloc\
+  // from an unrelated trait Key that shares I's signature on C.
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+    "\n"
+    "class val Bob\n"
+    "  new val create() => None\n"
+    "  fun name(): String => \"bob\"\n"
+    "\n"
+    "trait Key\n"
+    "  fun \\noalloc\\ @m(a: U128, b: U32): U32\n"
+    "\n"
+    "interface I\n"
+    "  fun @m(a: U128, b: U32): U32\n"
+    "\n"
+    "interface J\n"
+    "  fun @m(a: U128, b: Named val): U32\n"
+    "\n"
+    "class C is Key\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: (U128 | None), b: (Named val | U32)): U32 =>\n"
+    "    match a | let n: U128 => 1 else 0 end\n"
+    "\n"
+    "primitive P\n"
+    "  fun call_ij(x: (I & J), b: Named val): U32 =>\n"
+    "    generic[(I & J)](x, b)\n"
+    "  fun generic[X: J ref](x: X, b: Named val): U32 =>\n"
+    "    x.m(U128(1), b)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: Key = C\n"
+    "    k.m(U128(1), 5)\n"
+    "    P.call_ij(C, Bob)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+
+  auto* mod = llvm::unwrap(compile->module);
+  bool found_ij_wrapper = false;
+
+  for(auto& fn : *mod)
+  {
+    if(fn.isDeclaration())
+      continue;
+
+    llvm::StringRef fname = fn.getName();
+
+    if(fname.starts_with("C$m_QoI"))
+    {
+      found_ij_wrapper = true;
+      EXPECT_FALSE(fn.hasFnAttribute(PONY_ATTR_NOALLOC))
+        << "non-\\noalloc\\ (I & J) inherited \\noalloc\\ via converts_like on "
+        << fname.str();
+    }
+  }
+
+  EXPECT_TRUE(found_ij_wrapper);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+#endif
+
+TEST_F(NoAllocLTOTest, NoAllocCallSpecificBareIntersectionMethod)
+{
+  // Call-specific bare intersection method where T1 is not \noalloc\ (returns
+  // (U128 | String)) and T2 is \noalloc\ (returns U128), with C1..C5 taking
+  // (U128 | None) so forwarding boxes U128 and \noalloc\ must come from the
+  // call-specific intersection method in both orders.
+  for(const char* type : {"(T1 & T2)", "(T2 & T1)"})
+  {
+    SCOPED_TRACE(std::string("call-specific ") + type);
+    std::string types =
+      "trait T1\n"
+      "  fun @m(a: U128): (U128 | String)\n"
+      "\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: U128): U128\n"
+      "\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+    {
+      types += std::string("class ") + name + " is (T1 & T2)\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None)): U128 =>\n"
+        "    match a | let n: U128 => n else 0 end\n"
+        "\n";
+      calls += std::string("    P.f(") + name + ")\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(type) + "): U128 =>\n"
+      "    g[" + std::string(type) + "](x)\n"
+      "  fun g[X: T2 ref](x: X): U128 => x.m(1)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocVirtualCallSkipsNeedsFFITarget)
+{
+  // A primitive's ref method can only run via FFI (PONY_ATTR_NEEDS_FFI).
+  // Virtual calls through a vtable (>= 5 concrete subtypes) must skip it just
+  // like direct calls do.
+  std::string types =
+    "use @pony_os_errno[I32]()\n"
+    "\n"
+    "interface I\n"
+    "  fun ref m(): I32\n"
+    "\n"
+    "primitive NeedsFFI\n"
+    "  fun ref m(): I32 => @pony_os_errno()\n"
+    "\n";
+  std::string calls;
+
+  for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+  {
+    types += std::string("class ") + name + "\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ ref m(): I32 => 1\n"
+      "\n";
+    calls += std::string("    P.f(") + name + ")\n";
+  }
+
+  std::string src = types +
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: I ref): I32 => g(x)\n"
+    "  fun g(x: I ref): I32 => x.m()\n"
+    "  fun reach_prim(x: I ref): I32 =>\n"
+    "    match x\n"
+    "    | let p: NeedsFFI ref => p.m()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n" + calls +
+    "    P.reach_prim(C1)";
+
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocUnionRespectsMemberCapAndEntryCap)
+{
+  // A union call on `(A trn | B trn)` where B defines `fun box m[X]` must
+  // evaluate B's `this->` iftype guard with `ref` (the compiled method's entry
+  // capability), not B's declared `box` capability. Otherwise B's `\noalloc\`
+  // specialization matches `Cell[String box] ref` under `box` while B's
+  // compiled `ref` method selects the allocating default (ponylang/ponyc#8692).
+  {
+    SCOPED_TRACE("trn union normalizes box member to ref");
+    const char* src =
+      "use @pony_os_errno[I32]()\n"
+      "\n"
+      "class Cell[T]\n"
+      "  new create() => None\n"
+      "\n"
+      "class A\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ trn m[X](x: X): U32\n"
+      "    iftype X <: Cell[String box] ref => 1\n"
+      "  fun trn m[X](x: X): U32 => 0\n"
+      "\n"
+      "class B\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ box m[X](x: X): U32\n"
+      "    iftype X <: Cell[this->String ref] ref => 2\n"
+      "  fun box m[X](x: X): U32 =>\n"
+      "    @pony_os_errno()\n"
+      "    0\n"
+      "\n"
+      "primitive Caller\n"
+      "  fun call(u: (A trn | B trn), c: Cell[String box] ref): U32 =>\n"
+      "    (consume u).m[Cell[String box] ref](c)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: (A trn | B trn) = recover trn A end\n"
+      "    let b: (A trn | B trn) = recover trn B end\n"
+      "    Caller.call(consume a, Cell[String box])\n"
+      "    Caller.call(consume b, Cell[String box])";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // A `box` call on `((T & I) | U) box` where T declares `fun \noalloc\ ref m`
+  // must not treat T's `ref` method as guaranteeing `\noalloc\` for a `box`
+  // receiver on primitive P (whose `ref` method has PONY_ATTR_NEEDS_FFI but
+  // whose `box` wrapper does not).
+  {
+    SCOPED_TRACE("box union rejects ref-only noalloc member");
+    const char* src =
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(): (U128 | String)\n"
+      "\n"
+      "interface I\n"
+      "  fun box m(): (U128 | String)\n"
+      "\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(): (U128 | String)\n"
+      "\n"
+      "primitive P is T\n"
+      "  fun \\noalloc\\ box m(): U128 => 42\n"
+      "\n"
+      "class C is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(): (U128 | String) => \"ok\"\n"
+      "\n"
+      "primitive Caller\n"
+      "  fun call(x: ((T box & I box) | U box)): (U128 | String) => x.m()\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Caller.call(P)\n"
+      "    Caller.call(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
 }

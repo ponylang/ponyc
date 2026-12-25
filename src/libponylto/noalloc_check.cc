@@ -340,8 +340,9 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
       {
         // LTO can still find the target. Then it can inline the target, and the
         // C functions that it calls, in one step. If the call has
-        // PONY_ATTR_NOALLOC, each function that it can run has it too or can't
-        // allocate, so only the functions with the attribute matter.
+        // PONY_ATTR_NOALLOC, each function that it can run has that attribute
+        // too, has PONY_ATTR_NEEDS_FFI (which carries noinline), only traps, or
+        // can't allocate, so only the functions with the attribute matter.
         bool noalloc = CB->hasFnAttr(PONY_ATTR_NOALLOC);
 
         if(!CB->isInlineAsm() && (noalloc ? noalloc_types : types).insert(

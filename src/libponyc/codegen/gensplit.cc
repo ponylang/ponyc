@@ -104,8 +104,9 @@ static function_set_t find_noalloc_imports(compile_t* c)
           callee = definitions.lookup(callee->getName());
 
         // LTO can find out what this call runs, and inline it here. Each
-        // function that it can run has the attribute too, or is one that
-        // codegen made for `is` or `digestof`, which needs no import.
+        // function that it can run has the attribute too, has
+        // PONY_ATTR_NEEDS_FFI, only traps, or is one that codegen made for
+        // `is` or `digestof`, none of which needs an import.
         if((call != nullptr) && call->isIndirectCall() &&
           call->hasFnAttr(PONY_ATTR_NOALLOC) &&
           types.insert(call->getFunctionType()).second)
@@ -247,7 +248,7 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
 
   function_set_t imports;
 
-  if(!c->opt->fat_lto)
+  if(!c->opt->fat_lto && c->has_noalloc)
     imports = find_noalloc_imports(c);
 
   for(size_t i = 0; i < count; i++)
