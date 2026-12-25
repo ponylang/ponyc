@@ -691,11 +691,26 @@ static LLVMValueRef devirt_candidate_func(compile_t* c, reach_type_t* sub,
 {
   reach_method_t* m_sub = devirt_candidate_method(c, sub, m, method_name);
 
-  if(m_sub == NULL)
-    return NULL;
+  if(m_sub != NULL)
+  {
+    compile_method_t* c_m_sub = (compile_method_t*)m_sub->c_method;
+    return codegen_resolve_function(c, c_m_sub->func);
+  }
 
-  compile_method_t* c_m_sub = (compile_method_t*)m_sub->c_method;
-  return codegen_resolve_function(c, c_m_sub->func);
+  // A bare method has no receiver and never uses an unbox wrapper, so a
+  // concrete subtype's vtable slot holds the slot method's function directly.
+  if(m->cap == TK_AT)
+  {
+    reach_method_t* slot = reach_method_for_slot(sub, method_name, m);
+    compile_method_t* c_slot = (slot != NULL) ?
+      (compile_method_t*)slot->c_method : NULL;
+
+    if((c_slot != NULL) && (c_slot->func != NULL) &&
+      (slot->representation_name == m->representation_name))
+      return codegen_resolve_function(c, c_slot->func);
+  }
+
+  return NULL;
 }
 
 static void return_call(compile_t* c, LLVMValueRef call)
@@ -2390,6 +2405,7 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   // Static or virtual dispatch.
   token_id cap = cap_dispatch(pattern_type);
   reach_method_t* m = reach_method(t, cap, c->str_eq, NULL, c->opt);
+  pony_assert(!m->bare_isect_anchor);
 
   if(m->conflict)
   {

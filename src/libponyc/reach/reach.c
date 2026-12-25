@@ -389,6 +389,8 @@ static bool reach_mangled_cmp(reach_method_t* a, reach_method_t* b)
   return a->mangled_name == b->mangled_name;
 }
 
+static void bare_member_cache_free(struct bare_member_cache_t* cache);
+
 static void reach_mangled_free(reach_method_t* m)
 {
   while(m->gc_callees != NULL)
@@ -397,6 +399,8 @@ static void reach_mangled_free(reach_method_t* m)
     POOL_FREE(reach_callee_t, m->gc_callees);
     m->gc_callees = next;
   }
+
+  bare_member_cache_free(m->bare_members);
 
   if(m->param_count > 0)
     ponyint_pool_free_size(m->param_count * sizeof(reach_param_t), m->params);
@@ -430,6 +434,19 @@ static bool reach_method_name_cmp(reach_method_name_t* a,
 
 static void reach_method_name_free(reach_method_name_t* n)
 {
+  // Bare intersection anchors are stored only in r_methods, not r_mangled.
+  size_t i = HASHMAP_BEGIN;
+  reach_method_t* m;
+
+  while((m = reach_methods_next(&n->r_methods, &i)) != NULL)
+  {
+    if(m->bare_isect_anchor)
+    {
+      pony_assert(m->mangled_name == NULL);
+      reach_mangled_free(m);
+    }
+  }
+
   reach_methods_destroy(&n->r_methods);
   reach_mangled_destroy(&n->r_mangled);
   POOL_FREE(reach_method_name_t, n);
@@ -998,47 +1015,182 @@ static ast_t* meet_caps(ast_t* type, ast_t* other)
   return replace_cap_and_ephemeral(type, cap, eph);
 }
 
-// A type that can hold every value that is both an `a` and a `b`, or NULL when
-// it's certain that there are none. A subtype check on recursive generic types
-// can fail for a type that is a subtype. So when both are passed as a pointer,
-// they only have nothing in common if they're different concrete types.
-static ast_t* meet_types(ast_t* a, ast_t* b, pass_opt_t* opt)
+typedef struct meet_ctx_t meet_ctx_t;
+typedef ast_t* (*meet_leaf_fn)(ast_t* a, ast_t* b, meet_ctx_t* ctx);
+
+static ast_t* unfold_owned(ast_t* type);
+static const char* storage_type_repr(ast_t* type, bool* is_bare_none,
+  pass_opt_t* opt);
+
+static ast_t* unfold_borrowed(ast_t* type, ast_t** owned)
 {
-  if(is_subtype(a, b, NULL, opt))
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    *owned = unfold_owned(ast_dup(type));
+    return *owned;
+  }
+
+  *owned = NULL;
+  return type;
+}
+
+// Higher rank wins between mutual subtypes in call narrowing.
+typedef enum
+{
+  MEET_EQUIV_COMPOUND = 1,
+  MEET_EQUIV_BOXED_NOMINAL = 2,
+  MEET_EQUIV_UNBOXED_OR_VOID = 3
+} meet_equiv_rank_t;
+
+static meet_equiv_rank_t meet_equiv_rank(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* owned = NULL;
+  ast_t* u = unfold_borrowed(type, &owned);
+  bool bare_none = false;
+  const char* mangle = storage_type_repr(u, &bare_none, opt);
+  meet_equiv_rank_t rank = MEET_EQUIV_COMPOUND;
+
+  if(bare_none || (strcmp(mangle, "o") != 0))
+    rank = MEET_EQUIV_UNBOXED_OR_VOID;
+  else if(ast_id(u) == TK_NOMINAL)
+    rank = MEET_EQUIV_BOXED_NOMINAL;
+
+  ast_free_unattached(owned);
+  return rank;
+}
+
+struct meet_ctx_t
+{
+  meet_leaf_fn leaf;
+  bool call_narrowing;
+  size_t max_arms;
+  size_t budget;
+  bool overflow;
+  pass_opt_t* opt;
+};
+
+// Returns NULL for an empty meet, or sets `ctx->overflow` and returns NULL
+// when call narrowing exhausts `ctx->budget`, fails to unfold an alias,
+// exceeds `ctx->max_arms`, or hits a fail-closed leaf check.
+static ast_t* meet_types_ex(ast_t* a, ast_t* b, meet_ctx_t* ctx)
+{
+  if(ctx->overflow)
+    return NULL;
+
+  if(ctx->call_narrowing)
+  {
+    if(ctx->budget == 0)
+    {
+      ctx->overflow = true;
+      return NULL;
+    }
+
+    ctx->budget--;
+  }
+
+  if(type_same_tree(a, b))
     return ast_dup(a);
 
-  if(is_subtype(b, a, NULL, opt))
+  pass_opt_t* opt = ctx->opt;
+
+  if(is_subtype(a, b, NULL, opt))
+  {
+    if(ctx->call_narrowing && is_subtype(b, a, NULL, opt))
+    {
+      ast_t* ua_owned = NULL;
+      ast_t* ub_owned = NULL;
+      ast_t* ua = unfold_borrowed(a, &ua_owned);
+      ast_t* ub = unfold_borrowed(b, &ub_owned);
+      bool both_tuples = (ast_id(ua) == TK_TUPLETYPE) &&
+        (ast_id(ub) == TK_TUPLETYPE) &&
+        (ast_childcount(ua) == ast_childcount(ub));
+      ast_free_unattached(ua_owned);
+      ast_free_unattached(ub_owned);
+
+      if(!both_tuples)
+        return (meet_equiv_rank(b, opt) > meet_equiv_rank(a, opt)) ?
+          ast_dup(b) : ast_dup(a);
+    } else {
+      return ast_dup(a);
+    }
+  } else if(is_subtype(b, a, NULL, opt)) {
     return ast_dup(b);
+  }
+
+  if((ast_id(a) != TK_TYPEALIASREF) && (ast_id(b) == TK_TYPEALIASREF))
+  {
+    ast_t* tmp = a;
+    a = b;
+    b = tmp;
+  }
 
   if(ast_id(a) == TK_TYPEALIASREF)
   {
     ast_t* unfolded = typealias_unfold(a);
 
     if(unfolded == NULL)
-      return NULL;
+    {
+      if(ctx->call_narrowing)
+        ctx->overflow = true;
 
-    ast_t* r = meet_types(unfolded, b, opt);
+      return NULL;
+    }
+
+    ast_t* r = meet_types_ex(unfolded, b, ctx);
     ast_free_unattached(unfolded);
     return r;
   }
 
+  if((ast_id(a) != TK_UNIONTYPE) && (ast_id(b) == TK_UNIONTYPE))
+  {
+    ast_t* tmp = a;
+    a = b;
+    b = tmp;
+  }
+
   if(ast_id(a) == TK_UNIONTYPE)
   {
+    if(ctx->call_narrowing)
+    {
+      size_t a_arms = ast_childcount(a);
+      size_t b_arms = (ast_id(b) == TK_UNIONTYPE) ? ast_childcount(b) : 1;
+
+      if((b_arms > 0) && (a_arms > (ctx->budget + 1) / b_arms))
+      {
+        ctx->overflow = true;
+        return NULL;
+      }
+    }
+
     ast_t* r = NULL;
 
     for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
     {
-      ast_t* arm = meet_types(child, b, opt);
+      ast_t* arm = meet_types_ex(child, b, ctx);
+
+      if(ctx->overflow)
+      {
+        ast_free_unattached(arm);
+        ast_free_unattached(r);
+        return NULL;
+      }
 
       if(arm != NULL)
+      {
         r = (r == NULL) ? arm : type_union_owned(opt, r, arm);
+
+        if((ctx->max_arms > 0) && (ast_id(r) == TK_UNIONTYPE) &&
+          (ast_childcount(r) > ctx->max_arms))
+        {
+          ctx->overflow = true;
+          ast_free_unattached(r);
+          return NULL;
+        }
+      }
     }
 
     return r;
   }
-
-  if((ast_id(b) == TK_TYPEALIASREF) || (ast_id(b) == TK_UNIONTYPE))
-    return meet_types(b, a, opt);
 
   if((ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE))
   {
@@ -1050,7 +1202,7 @@ static ast_t* meet_types(ast_t* a, ast_t* b, pass_opt_t* opt)
     for(ast_t* a_child = ast_child(a), *b_child = ast_child(b); a_child != NULL;
       a_child = ast_sibling(a_child), b_child = ast_sibling(b_child))
     {
-      ast_t* element = meet_types(a_child, b_child, opt);
+      ast_t* element = meet_types_ex(a_child, b_child, ctx);
 
       if(element == NULL)
       {
@@ -1064,19 +1216,27 @@ static ast_t* meet_types(ast_t* a, ast_t* b, pass_opt_t* opt)
     return tuple;
   }
 
-  if(ast_id(b) == TK_TUPLETYPE)
-    return meet_types(b, a, opt);
+  if((ast_id(a) != TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE))
+  {
+    ast_t* tmp = a;
+    a = b;
+    b = tmp;
+  }
 
   if(ast_id(a) == TK_TUPLETYPE)
   {
-    if(!is_subtype_ignore_cap(a, b, NULL, opt))
+    // During call narrowing, a tuple whose union element contains a struct or
+    // \nosupertype\ arm is not a subtype of a top type (`Any val` or an empty
+    // interface), yet still overlaps it on the union's remaining arms.
+    if(!(ctx->call_narrowing && is_top_type(b, true, opt)) &&
+      !is_subtype_ignore_cap(a, b, NULL, opt))
       return NULL;
 
     ast_t* tuple = ast_from(a, TK_TUPLETYPE);
 
     for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
     {
-      ast_t* element = meet_types(child, b, opt);
+      ast_t* element = meet_types_ex(child, b, ctx);
 
       if(element == NULL)
       {
@@ -1089,6 +1249,13 @@ static ast_t* meet_types(ast_t* a, ast_t* b, pass_opt_t* opt)
 
     return tuple;
   }
+
+  return ctx->leaf(a, b, ctx);
+}
+
+static ast_t* meet_types_leaf(ast_t* a, ast_t* b, meet_ctx_t* ctx)
+{
+  pass_opt_t* opt = ctx->opt;
 
   if(is_subtype_ignore_cap(a, b, NULL, opt))
     return meet_caps(a, b);
@@ -1112,6 +1279,16 @@ static ast_t* meet_types(ast_t* a, ast_t* b, pass_opt_t* opt)
   }
 
   return is_concrete(b) ? meet_caps(b, a) : meet_caps(a, b);
+}
+
+// A type that can hold every value that is both an `a` and a `b`, or NULL when
+// it's certain that there are none. A subtype check on recursive generic types
+// can fail for a type that is a subtype. So when both are passed as a pointer,
+// they only have nothing in common if they're different concrete types.
+static ast_t* meet_types(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  meet_ctx_t ctx = {meet_types_leaf, false, 0, 0, false, opt};
+  return meet_types_ex(a, b, &ctx);
 }
 
 // The type that an alias stands for, or the type itself. This takes ownership
@@ -1316,6 +1493,7 @@ static callable_t* union_callable(callable_t** members, size_t count,
 
 ast_t* reach_declared_result(reach_method_t* m, pass_opt_t* opt)
 {
+  pony_assert(!m->bare_isect_anchor);
   return (m->combined_result != NULL) ? ast_dup(m->combined_result) :
     deferred_reify_for_check(m->fun, ast_childidx(m->fun->ast, 4), opt);
 }
@@ -1430,6 +1608,8 @@ static void trace_kind_append(printbuf_t* buf, ast_t* type)
 // Sets m's mangled name and representation name.
 static void make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 {
+  pony_assert(!m->bare_isect_anchor);
+
   // Generate the mangled name.
   // cap_name[__Arg1_Arg2]_<args><result>[_p|_v][.<tuple1>.][.<tuple2>.]...
   //
@@ -1701,6 +1881,8 @@ static bool has_abstract_typearg(ast_t* typeargs)
   return false;
 }
 
+#define TYPE_WALK_BUDGET 256
+
 // False only if a `^` can't change the result of a subtype check of `type` that
 // ignores the capability of `type` itself. A type argument that reach has as
 // `String iso` can be `String iso^` in the call (#8005), and the signatures
@@ -1722,6 +1904,7 @@ static bool depends_on_ephemeral(ast_t* type, bool is_typearg, size_t* budget)
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_TYPEARGS:
       break;
 
     case TK_NOMINAL:
@@ -1760,7 +1943,7 @@ static bool depends_on_ephemeral(ast_t* type, bool is_typearg, size_t* budget)
 bool reach_subtype_never_related(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
   // Far more than the types in ordinary code need.
-  size_t budget = 256;
+  size_t budget = TYPE_WALK_BUDGET;
 
   if(depends_on_ephemeral(sub, false, &budget) ||
     depends_on_ephemeral(super, false, &budget))
@@ -1995,6 +2178,8 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, bool member_rejects,
   bool propagate_noalloc, pass_opt_t* opt)
 {
+  pony_assert(!m->bare_isect_anchor);
+
   // Add the method to the type if it isn't already there.
   reach_method_name_t* n2 = add_method_name(t, n->name, false, opt);
 
@@ -2018,8 +2203,8 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   bool noalloc = propagate_noalloc && m->noalloc &&
     (!m->forwarding || (m->combined_result != NULL));
 
-  // A method with the types of one call takes `noalloc` from t's method for
-  // converts_like when arriving on a real subtype edge.
+  // An `addressof` method on a non-anchor method takes `noalloc` from t's
+  // method for converts_like when arriving on a real subtype edge.
   if(propagate_noalloc && (m->converts_like != NULL))
   {
     add_rmethod_to_subtype(r, t, n, m->converts_like, member_rejects,
@@ -2036,7 +2221,8 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   // method is `noalloc` and no conversion allocates, t's method for m doesn't
   // allocate either. If the call sends a message, make_prototype in
   // codegen/genfun.c doesn't mark the function.
-  if((own != NULL) && own->noalloc && forwards_without_box(m, own, opt))
+  if((own != NULL) && !own->bare_isect_anchor && own->noalloc &&
+    forwards_without_box(m, own, opt))
     noalloc = true;
 
   // Add this mangling to the type if it isn't already there.
@@ -2070,9 +2256,9 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   // new one without another search
   reach_mangled_putindex(&n2->r_mangled, mangled, index);
 
-  // When t's own method isn't left out, add_rmethod gives it to the subtypes
-  // of t.
-  if(left_out)
+  // Propagate `mangled` when add_rmethod did not propagate `own` to t's
+  // subtypes.
+  if(left_out || (own == NULL) || own->bare_isect_anchor)
     add_rmethod_to_subtypes(r, t, n2, mangled, opt);
 }
 
@@ -2401,12 +2587,15 @@ static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt)
 
 // The method `name` of `type` for a receiver with the capability `cap`, which
 // is the capability of `this` in the method's types. The types in the
-// reification are scoped to `type`.
-static deferred_reification_t* lookup_for_cap(ast_t* type, token_id cap,
-  const char* name, pass_opt_t* opt)
+// reification are scoped to `type`. When `default_only` is true, returns the
+// unguarded default method without running `iftype` specialization.
+static deferred_reification_t* lookup_for_cap_ex(ast_t* type, token_id cap,
+  const char* name, bool default_only, pass_opt_t* opt)
 {
   ast_t* r_type = replace_cap_and_ephemeral(type, cap, TK_NONE);
-  deferred_reification_t* fun = lookup_try(opt, NULL, r_type, name, false);
+  deferred_reification_t* fun = default_only ?
+    lookup_try_default(opt, NULL, r_type, name, false) :
+    lookup_try(opt, NULL, r_type, name, false);
 
   if(fun != NULL)
   {
@@ -2418,6 +2607,18 @@ static deferred_reification_t* lookup_for_cap(ast_t* type, token_id cap,
 
   ast_free_unattached(r_type);
   return fun;
+}
+
+static deferred_reification_t* lookup_for_cap(ast_t* type, token_id cap,
+  const char* name, pass_opt_t* opt)
+{
+  return lookup_for_cap_ex(type, cap, name, false, opt);
+}
+
+static deferred_reification_t* lookup_default_for_cap(ast_t* type,
+  token_id cap, const char* name, pass_opt_t* opt)
+{
+  return lookup_for_cap_ex(type, cap, name, true, opt);
 }
 
 deferred_reification_t* reach_selected_method(ast_t* type, token_id cap,
@@ -2474,10 +2675,71 @@ static bool method_group_has_noalloc(ast_t* method, strtable_t* strtab)
   return false;
 }
 
-// Mutates `fun` by binding `typeargs` and selecting its specialization without
-// reporting undecided `iftype` guards.
-static bool member_fun_is_noalloc(deferred_reification_t* fun, bool bare,
+static bool bind_member_typeargs(deferred_reification_t* fun,
   ast_t* typeargs, pass_opt_t* opt)
+{
+  if(typeargs == NULL)
+    return true;
+
+  ast_t* typeparams = ast_childidx(fun->ast, 2);
+  deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
+  ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
+  bool ok = typeargs_meet_constraints(r_typeparams, typeargs, opt);
+  ast_free_unattached(r_typeparams);
+  return ok;
+}
+
+// Fails silently on constraint failure or undecided `iftype` guards so callers
+// can probe intersection members without emitting errors.
+static bool bind_and_specialize_member_fun(deferred_reification_t* fun,
+  ast_t* typeargs, pass_opt_t* opt)
+{
+  if(!bind_member_typeargs(fun, typeargs, opt))
+    return false;
+
+  bool undecided = false;
+  use_specialization_ex(fun, false, &undecided, opt);
+  return !undecided;
+}
+
+// Whether `type` or `typeargs` has an inner iso/trn type argument whose
+// ephemerality reach merges in `reach_type_t` or `genname_fun` spellings.
+static bool member_depends_on_ephemeral(ast_t* type, ast_t* typeargs)
+{
+  size_t budget = TYPE_WALK_BUDGET;
+  return depends_on_ephemeral(type, false, &budget) ||
+    ((typeargs != NULL) && depends_on_ephemeral(typeargs, false, &budget));
+}
+
+// Whether every type parameter in `typeparams` is unconstrained or constrained
+// to a nominal top type (`Any` or an empty interface), so constraint checking
+// does not depend on inner ephemerality of reach-merged type arguments.
+static bool typeparams_have_top_constraints(ast_t* typeparams, pass_opt_t* opt)
+{
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    ast_t* constraint = ast_childidx(tp, 1);
+
+    if((ast_id(constraint) == TK_TYPEPARAMREF) &&
+      (ast_data(constraint) == tp) &&
+      (ast_id(ast_childidx(constraint, 1)) == TK_CAP_ANY) &&
+      (ast_id(ast_childidx(constraint, 2)) == TK_NONE))
+      continue;
+
+    if((ast_id(constraint) == TK_NOMINAL) &&
+      is_top_type(constraint, true, opt))
+      continue;
+
+    return false;
+  }
+
+  return true;
+}
+
+// Mutates `fun` in place with bound `typeargs`, and selects a specialization
+// when `type` and `typeargs` do not depend on ephemerality.
+static bool member_fun_is_noalloc(ast_t* type, deferred_reification_t* fun,
+  bool bare, ast_t* typeargs, pass_opt_t* opt)
 {
   if((fun == NULL) || (ast_id(fun->ast) != TK_FUN) ||
     ((ast_id(ast_child(fun->ast)) == TK_AT) != bare) ||
@@ -2485,22 +2747,25 @@ static bool member_fun_is_noalloc(deferred_reification_t* fun, bool bare,
     !method_group_has_noalloc(fun->ast, opt->strtab))
     return false;
 
-  if(typeargs != NULL)
+  if(member_depends_on_ephemeral(type, typeargs))
   {
-    ast_t* typeparams = ast_childidx(fun->ast, 2);
-    deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
-    ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
-    bool ok = typeargs_meet_constraints(r_typeparams, typeargs, opt);
-    ast_free_unattached(r_typeparams);
+    // A `TK_METHODGROUP` specialization can narrow the default's return type
+    // so forwarding wrappers box even when the default is `\noalloc\`.
+    ast_t* parent = ast_parent(fun->ast);
 
-    if(!ok)
+    if(((parent != NULL) && (ast_id(parent) == TK_METHODGROUP)) ||
+      !ast_has_annotation(fun->ast, "noalloc", opt->strtab))
       return false;
+
+    if((typeargs != NULL) &&
+      (!typeparams_have_top_constraints(ast_childidx(fun->ast, 2), opt) ||
+      !bind_member_typeargs(fun, typeargs, opt)))
+      return false;
+
+    return true;
   }
 
-  bool undecided = false;
-  use_specialization_ex(fun, false, &undecided, opt);
-
-  if(undecided)
+  if(!bind_and_specialize_member_fun(fun, typeargs, opt))
     return false;
 
   return ast_has_annotation(fun->ast, "noalloc", opt->strtab);
@@ -2570,10 +2835,10 @@ static bool members_guarantee_noalloc(ast_t* type, reach_method_t* m,
 
       token_id lookup_cap = bare ? TK_BOX :
         method_cap_for_entry(TK_FUN, member_cap, m->cap);
-      deferred_reification_t* fun = lookup_for_cap(type, lookup_cap, n->name,
-        opt);
+      deferred_reification_t* fun = lookup_default_for_cap(type, lookup_cap,
+        n->name, opt);
 
-      if(!member_fun_is_noalloc(fun, bare, m->typeargs, opt))
+      if(!member_fun_is_noalloc(type, fun, bare, m->typeargs, opt))
       {
         deferred_reify_free(fun);
         return false;
@@ -2616,6 +2881,22 @@ static bool members_guarantee_noalloc(ast_t* type, reach_method_t* m,
   }
 }
 
+static void check_typeargs_limit(reach_t* r, ast_t* fun_ast, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  if(typeargs == NULL)
+    return;
+
+  // Check size before depth: the size walk is O(limit) on any input, and a
+  // branching argument that trips it would make the depth walk exponential,
+  // so short-circuiting on size keeps the depth walk bounded.
+  if(reach_type_too_big(typeargs))
+    report_type_size_exceeded(r, fun_ast, opt);
+  else if(reach_siblings_max_depth(ast_child(typeargs)) >
+    REACH_TYPE_DEPTH_LIMIT)
+    report_type_depth_exceeded(r, fun_ast, opt);
+}
+
 static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, token_id cap, ast_t* typeargs, pass_opt_t* opt,
   bool internal)
@@ -2645,14 +2926,16 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     callable_t* list = NULL;
 
     m->conflict = lookup_mixes_kinds(t->ast, n->name);
+    // Keep as an anchor in r_methods only so no arbitrary member's signature
+    // or `iftype` guard leaks into r_mangled or concrete subtypes.
+    m->bare_isect_anchor = bare && has_isect(t->ast) && !m->conflict;
 
     // The method that lookup gives for a union is a supertype of the other
-    // members' methods. A bare method of an intersection has the types of one
-    // member's method, and a call that they don't fit gets its own method from
-    // reach_bare_call_method.
+    // members' methods. For a bare method on a type with an intersection, any
+    // matching member supplies the anchor's name and type arguments.
     if(bare || !has_isect(t->ast))
     {
-      fun = lookup_for_cap(t->ast, cap, n->name, opt);
+      fun = lookup_for_cap_ex(t->ast, cap, n->name, m->bare_isect_anchor, opt);
 
       if((fun != NULL) &&
         (((ast_id(ast_child(fun->ast)) == TK_AT) != bare) ||
@@ -2665,7 +2948,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     if(fun == NULL)
       list = callable_methods(t->ast, t->ast, cap, n->name, typeargs,
-        specialize, opt);
+        specialize && !m->bare_isect_anchor, opt);
 
     // When no method of this kind can take the call's type arguments, the call
     // uses a bare method instead of an ordinary one, or the reverse.
@@ -2678,18 +2961,21 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       m->fun = list->fun;
       m->typeargs = m->fun->method_typeargs;
 
-      if(bare && !list->combined)
+      if(!m->bare_isect_anchor)
       {
-        set_method_types(r, t, m, opt);
+        if(bare && !list->combined)
+        {
+          set_method_types(r, t, m, opt);
 
-        // m->fun can be ordinary, but then no object has m.
-        m->partial = false;
-      } else {
-        // Leave m->noalloc false for a non-bare intersection because calling a
-        // subtype's method through m can box a value; add_rmethod_to_subtype
-        // computes `noalloc` per subtype, and unions and bare intersections use
-        // members_guarantee_noalloc below.
-        set_combined_types(r, m, list, opt);
+          // m->fun can be ordinary, but then no object has m.
+          m->partial = false;
+        } else {
+          // Leave m->noalloc false for a non-bare intersection because calling
+          // a subtype's method through m can box a value.
+          // add_rmethod_to_subtype computes `noalloc` per subtype, and unions
+          // use members_guarantee_noalloc below.
+          set_combined_types(r, m, list, opt);
+        }
       }
 
       list->fun = NULL;
@@ -2699,7 +2985,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
   if(!internal && (m->fun == NULL))
   {
-    if(fun == NULL)
+    if((fun == NULL) && !m->bare_isect_anchor)
       fun = lookup_for_cap(t->ast, cap, n->name, opt);
 
     if((fun == NULL) && can_lack_method(t))
@@ -2728,8 +3014,9 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     // A union keeps the method signature lookup gave it. Each member's reach
     // method selects its own specialization, whose signature satisfies that
-    // one, and a call through the union forwards to it.
-    if(t->underlying != TK_UNIONTYPE)
+    // one, and a call through the union forwards to it. A bare intersection
+    // anchor is never called directly, so skip specialization here.
+    if((t->underlying != TK_UNIONTYPE) && !m->bare_isect_anchor)
     {
       bool specialized = use_specialization(fun, opt);
       m->typeargs = fun->method_typeargs;
@@ -2760,9 +3047,20 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     }
 
     m->fun = fun;
-    m->noalloc = (t->underlying != TK_ISECTTYPE) &&
-      ast_has_annotation(fun->ast, "noalloc", opt->strtab);
-    set_method_types(r, t, m, opt);
+
+    if(!m->bare_isect_anchor)
+    {
+      m->noalloc = (t->underlying != TK_ISECTTYPE) &&
+        ast_has_annotation(fun->ast, "noalloc", opt->strtab);
+      set_method_types(r, t, m, opt);
+    }
+  }
+
+  if(m->bare_isect_anchor)
+  {
+    reach_methods_put(&n->r_methods, m);
+    check_typeargs_limit(r, m->fun->ast, typeargs, opt);
+    return m;
   }
 
   if(!internal && uses_member_noalloc(t, m))
@@ -2786,25 +3084,15 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     // while building m's own types (set_method_types above add_type's the param
     // and result types, which can trip the limit on a result/param that is
     // itself the ever-growing generic).
-    // Check size before depth: the size walk is O(limit) on any input, and a
-    // branching argument that trips it would make the depth walk exponential,
-    // so short-circuiting on size keeps the depth walk bounded.
-    if(typeargs != NULL)
-    {
-      if(reach_type_too_big(typeargs))
-        report_type_size_exceeded(r, m->fun->ast, opt);
-      else if(reach_siblings_max_depth(ast_child(typeargs)) >
-        REACH_TYPE_DEPTH_LIMIT)
-        report_type_depth_exceeded(r, m->fun->ast, opt);
-    }
+    check_typeargs_limit(r, m->fun->ast, typeargs, opt);
 
     if(r->limit_exceeded)
       return m;
 
     // Put on a stack of reachable methods to trace. The body of an abstract
     // type's method is never generated, so leave out one that isn't valid for
-    // the type arguments. For a bare method of an intersection, that can be the
-    // body of a member's method that no call uses.
+    // the type arguments. For a conflicting bare method of an intersection,
+    // that can be the body of a member's method that no call uses.
     if(!is_abstract(t) ||
       (!needs_concrete_typearg(ast_childidx(m->fun->ast, 2), m->typeargs,
         opt) &&
@@ -5244,6 +5532,7 @@ reach_t* reach_new()
   r->total_type_count = 0;
   r->trait_type_count = 0;
   r->limit_exceeded = false;
+  r->finished = false;
   r->union_storage = NULL;
   r->any_typeargs_differ = false;
   r->by_value_ffi = NULL;
@@ -5500,77 +5789,1327 @@ static bool same_conversions(reach_method_t* f, reach_method_t* m,
   return forwards_without_box(f, m, opt) && forwards_without_box(m, f, opt);
 }
 
-// The type of a parameter or a result of the method for one call of m. `mine`
-// is m's type for it, and `checked` is the type that the call was checked with.
-// `arg` is the type of the argument, or NULL for a result. The type is `mine`
-// where the value fits it, so that the call works as it does with m. Otherwise
-// a result has the type `checked`. An argument has the union of both types,
-// because an object's own method takes both. If that makes a box, the caller
-// makes it, as it does with m. The elements of a tuple have types of their own.
-static ast_t* type_for_call(ast_t* arg, ast_t* mine, ast_t* checked,
-  pass_opt_t* opt)
+typedef enum
 {
-  if((arg != NULL) ? is_subtype_ignore_cap(arg, mine, NULL, opt) :
-    is_subtype_ignore_cap(mine, checked, NULL, opt))
-    return ast_dup(mine);
+  BARE_NODE_LEAF,
+  BARE_NODE_ISECT,
+  BARE_NODE_UNION
+} bare_node_kind_t;
 
-  ast_t* u_arg = (arg != NULL) ? unfold_owned(ast_dup(arg)) : NULL;
-  ast_t* u_mine = unfold_owned(ast_dup(mine));
-  ast_t* u_checked = unfold_owned(ast_dup(checked));
-  size_t count = ast_childcount(u_mine);
+typedef struct bare_type_node_t
+{
+  bare_node_kind_t kind;
   ast_t* type;
+  struct bare_type_node_t* child;
+  struct bare_type_node_t* next;
+} bare_type_node_t;
 
-  if((ast_id(u_mine) == TK_TUPLETYPE) && (ast_id(u_checked) == TK_TUPLETYPE) &&
-    (ast_childcount(u_checked) == count) && ((u_arg == NULL) ||
-    ((ast_id(u_arg) == TK_TUPLETYPE) && (ast_childcount(u_arg) == count))))
+typedef struct bare_member_node_t
+{
+  bare_node_kind_t kind;
+  deferred_reification_t* fun;
+  struct bare_member_node_t* child;
+  struct bare_member_node_t* next;
+} bare_member_node_t;
+
+typedef struct bare_member_cache_t
+{
+  size_t param_count;
+  bare_type_node_t** param_trees;
+  bare_type_node_t* result_tree;
+  struct bare_member_cache_t* next;
+} bare_member_cache_t;
+
+static void bare_type_tree_free(bare_type_node_t* node)
+{
+  while(node != NULL)
   {
-    type = ast_from(u_mine, TK_TUPLETYPE);
+    bare_type_node_t* next = node->next;
+    bare_type_tree_free(node->child);
+    ast_free_unattached(node->type);
+    POOL_FREE(bare_type_node_t, node);
+    node = next;
+  }
+}
 
-    for(size_t i = 0; i < count; i++)
-      ast_append(type, type_for_call(
-        (u_arg != NULL) ? ast_childidx(u_arg, i) : NULL,
-        ast_childidx(u_mine, i), ast_childidx(u_checked, i), opt));
-  } else if(arg != NULL) {
-    type = type_union_owned(opt, ast_dup(mine), ast_dup(checked));
-  } else {
-    type = ast_dup(checked);
+static void bare_member_tree_free(bare_member_node_t* node)
+{
+  while(node != NULL)
+  {
+    bare_member_node_t* next = node->next;
+    bare_member_tree_free(node->child);
+    deferred_reify_free(node->fun);
+    POOL_FREE(bare_member_node_t, node);
+    node = next;
+  }
+}
+
+static void bare_member_cache_free(bare_member_cache_t* cache)
+{
+  while(cache != NULL)
+  {
+    bare_member_cache_t* next = cache->next;
+
+    if(cache->param_trees != NULL)
+    {
+      for(size_t i = 0; i < cache->param_count; i++)
+        bare_type_tree_free(cache->param_trees[i]);
+
+      ponyint_pool_free_size(cache->param_count * sizeof(bare_type_node_t*),
+        cache->param_trees);
+    }
+
+    bare_type_tree_free(cache->result_tree);
+    POOL_FREE(bare_member_cache_t, cache);
+    cache = next;
+  }
+}
+
+// Re-scopes the returned reification to `scope` so unfolded type aliases can
+// be freed by the caller.
+static deferred_reification_t* bare_member_fun(ast_t* type, ast_t* scope,
+  ast_t* typeargs, const char* name, size_t param_count, pass_opt_t* opt)
+{
+  ast_t* member = lookup_member_def((ast_t*)ast_data(type), name);
+
+  if((member == NULL) || (ast_id(member) != TK_FUN) ||
+    (ast_id(ast_child(member)) != TK_AT))
+    return NULL;
+
+  deferred_reification_t* fun = lookup_default_for_cap(type, TK_BOX, name,
+    opt);
+
+  if(fun == NULL)
+    return NULL;
+
+  if(fun->type_typeargs != NULL)
+    ast_set_scope(fun->type_typeargs, scope);
+
+  ast_set_scope(fun->thistype, scope);
+
+  if((ast_id(fun->ast) != TK_FUN) ||
+    (ast_id(ast_child(fun->ast)) != TK_AT) ||
+    !takes_typearg_count(fun, typeargs) ||
+    member_depends_on_ephemeral(type, typeargs) ||
+    !bind_and_specialize_member_fun(fun, typeargs, opt) ||
+    (ast_childcount(ast_childidx(fun->ast, 3)) != param_count))
+  {
+    deferred_reify_free(fun);
+    return NULL;
   }
 
-  ast_free_unattached(u_arg);
-  ast_free_unattached(u_mine);
-  ast_free_unattached(u_checked);
-  return type;
+  return fun;
+}
+
+// Mirrors `type`'s intersections and unions with eligible bare member methods.
+// Returns NULL if no member is eligible, if any union arm lacks one, or if
+// `budget` runs out (setting `*overflow`).
+static bare_member_node_t* bare_member_tree_build(ast_t* type, ast_t* scope,
+  ast_t* typeargs, const char* name, size_t param_count, size_t* budget,
+  bool* overflow, pass_opt_t* opt)
+{
+  if(*budget == 0)
+  {
+    *overflow = true;
+    return NULL;
+  }
+
+  (*budget)--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      bare_member_node_t* node = bare_member_tree_build(unfolded, scope,
+        typeargs, name, param_count, budget, overflow, opt);
+      ast_free_unattached(unfolded);
+      return node;
+    }
+
+    case TK_NOMINAL:
+    {
+      deferred_reification_t* fun = bare_member_fun(type, scope, typeargs, name,
+        param_count, opt);
+
+      if(fun == NULL)
+        return NULL;
+
+      bare_member_node_t* node = POOL_ALLOC(bare_member_node_t);
+      node->kind = BARE_NODE_LEAF;
+      node->fun = fun;
+      node->child = NULL;
+      node->next = NULL;
+      return node;
+    }
+
+    case TK_ISECTTYPE:
+    case TK_UNIONTYPE:
+    {
+      bare_node_kind_t kind = (ast_id(type) == TK_ISECTTYPE) ?
+        BARE_NODE_ISECT : BARE_NODE_UNION;
+      bare_member_node_t* head = NULL;
+      bare_member_node_t** tail = &head;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        bare_member_node_t* sub = bare_member_tree_build(child, scope, typeargs,
+          name, param_count, budget, overflow, opt);
+
+        if(*overflow)
+        {
+          bare_member_tree_free(sub);
+          bare_member_tree_free(head);
+          return NULL;
+        }
+
+        if(sub == NULL)
+        {
+          if(kind == BARE_NODE_UNION)
+          {
+            bare_member_tree_free(head);
+            return NULL;
+          }
+
+          continue;
+        }
+
+        if(sub->kind == kind)
+        {
+          *tail = sub->child;
+
+          while(*tail != NULL)
+            tail = &(*tail)->next;
+
+          sub->child = NULL;
+          POOL_FREE(bare_member_node_t, sub);
+        } else {
+          *tail = sub;
+          tail = &sub->next;
+        }
+      }
+
+      if(head == NULL)
+        return NULL;
+
+      bare_member_node_t* node = POOL_ALLOC(bare_member_node_t);
+      node->kind = kind;
+      node->fun = NULL;
+      node->child = head;
+      node->next = NULL;
+      return node;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+static void bare_type_trees_from_member(const bare_member_node_t* node,
+  size_t param_count, bare_type_node_t** out_params,
+  bare_type_node_t** out_result, pass_opt_t* opt)
+{
+  switch(node->kind)
+  {
+    case BARE_NODE_LEAF:
+    {
+      ast_t* p = ast_child(ast_childidx(node->fun->ast, 3));
+
+      for(size_t i = 0; i < param_count; i++, p = ast_sibling(p))
+      {
+        bare_type_node_t* t = POOL_ALLOC(bare_type_node_t);
+        t->kind = BARE_NODE_LEAF;
+        t->type = unfold_owned(deferred_reify_for_check(node->fun,
+          ast_type(p), opt));
+        t->child = NULL;
+        t->next = NULL;
+        out_params[i] = t;
+      }
+
+      bare_type_node_t* r = POOL_ALLOC(bare_type_node_t);
+      r->kind = BARE_NODE_LEAF;
+      r->type = unfold_owned(deferred_reify_for_check(node->fun,
+        ast_childidx(node->fun->ast, 4), opt));
+      r->child = NULL;
+      r->next = NULL;
+      *out_result = r;
+      return;
+    }
+
+    case BARE_NODE_ISECT:
+    case BARE_NODE_UNION:
+    {
+      bare_type_node_t* stack_heads[8];
+      bare_type_node_t** stack_tails[8];
+      bare_type_node_t* stack_subs[8];
+      bare_type_node_t** p_heads = (param_count <= 8) ? stack_heads :
+        (bare_type_node_t**)ponyint_pool_alloc_size(
+          param_count * sizeof(bare_type_node_t*));
+      bare_type_node_t*** p_tails = (param_count <= 8) ? stack_tails :
+        (bare_type_node_t***)ponyint_pool_alloc_size(
+          param_count * sizeof(bare_type_node_t**));
+      bare_type_node_t** p_subs = (param_count <= 8) ? stack_subs :
+        (bare_type_node_t**)ponyint_pool_alloc_size(
+          param_count * sizeof(bare_type_node_t*));
+
+      for(size_t i = 0; i < param_count; i++)
+      {
+        p_heads[i] = NULL;
+        p_tails[i] = &p_heads[i];
+      }
+
+      bare_type_node_t* r_head = NULL;
+      bare_type_node_t** r_tail = &r_head;
+
+      for(const bare_member_node_t* c = node->child; c != NULL; c = c->next)
+      {
+        bare_type_node_t* r_sub = NULL;
+        bare_type_trees_from_member(c, param_count, p_subs, &r_sub, opt);
+
+        for(size_t i = 0; i < param_count; i++)
+        {
+          *p_tails[i] = p_subs[i];
+          p_tails[i] = &p_subs[i]->next;
+        }
+
+        *r_tail = r_sub;
+        r_tail = &r_sub->next;
+      }
+
+      for(size_t i = 0; i < param_count; i++)
+      {
+        bare_type_node_t* t = POOL_ALLOC(bare_type_node_t);
+        t->kind = node->kind;
+        t->type = NULL;
+        t->child = p_heads[i];
+        t->next = NULL;
+        out_params[i] = t;
+      }
+
+      bare_type_node_t* r = POOL_ALLOC(bare_type_node_t);
+      r->kind = node->kind;
+      r->type = NULL;
+      r->child = r_head;
+      r->next = NULL;
+      *out_result = r;
+
+      if(param_count > 8)
+      {
+        ponyint_pool_free_size(param_count * sizeof(bare_type_node_t*),
+          p_heads);
+        ponyint_pool_free_size(param_count * sizeof(bare_type_node_t**),
+          p_tails);
+        ponyint_pool_free_size(param_count * sizeof(bare_type_node_t*),
+          p_subs);
+      }
+
+      return;
+    }
+
+    default:
+      pony_assert(0);
+      return;
+  }
+}
+
+static const bare_member_cache_t* bare_member_cache_get(reach_type_t* t,
+  reach_method_t* m, const char* name, size_t param_count, pass_opt_t* opt)
+{
+  pony_assert(m->bare_isect_anchor);
+
+  for(bare_member_cache_t* e = m->bare_members; e != NULL; e = e->next)
+  {
+    if(e->param_count == param_count)
+      return e;
+  }
+
+  size_t budget = TYPE_WALK_BUDGET;
+  bool overflow = false;
+  bare_member_node_t* tree = bare_member_tree_build(t->ast, t->ast,
+    m->typeargs, name, param_count, &budget, &overflow, opt);
+
+  if(overflow)
+  {
+    bare_member_tree_free(tree);
+    tree = NULL;
+  }
+
+  bare_member_cache_t* e = POOL_ALLOC(bare_member_cache_t);
+  e->param_count = param_count;
+  e->param_trees = NULL;
+  e->result_tree = NULL;
+
+  if(tree != NULL)
+  {
+    if(param_count > 0)
+      e->param_trees = (bare_type_node_t**)ponyint_pool_alloc_size(
+        param_count * sizeof(bare_type_node_t*));
+
+    bare_type_trees_from_member(tree, param_count, e->param_trees,
+      &e->result_tree, opt);
+    bare_member_tree_free(tree);
+  }
+
+  e->next = m->bare_members;
+  m->bare_members = e;
+  return e;
+}
+
+typedef enum
+{
+  CAP_GLB_OK,
+  CAP_GLB_INCOMPATIBLE,
+  CAP_GLB_UNKNOWN
+} cap_glb_status_t;
+
+static cap_glb_status_t isect_cap_glb(ast_t* type, bool* have, token_id* cap,
+  token_id* eph, size_t* budget)
+{
+  if(*budget == 0)
+    return CAP_GLB_UNKNOWN;
+
+  (*budget)--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return CAP_GLB_UNKNOWN;
+
+      cap_glb_status_t r = isect_cap_glb(unfolded, have, cap, eph, budget);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_NOMINAL:
+    {
+      token_id c = type_cap(type);
+      token_id e = type_eph(type);
+
+      if(!*have)
+      {
+        cap_aliasing(&c, &e);
+        *cap = c;
+        *eph = e;
+        *have = true;
+        return CAP_GLB_OK;
+      }
+
+      return cap_glb(cap, eph, c, e) ? CAP_GLB_OK : CAP_GLB_INCOMPATIBLE;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      ast_t* child = ast_child(type);
+
+      if(child == NULL)
+        return CAP_GLB_UNKNOWN;
+
+      for(; child != NULL; child = ast_sibling(child))
+      {
+        cap_glb_status_t r = isect_cap_glb(child, have, cap, eph, budget);
+
+        if(r != CAP_GLB_OK)
+          return r;
+      }
+
+      return CAP_GLB_OK;
+    }
+
+    default:
+      return CAP_GLB_UNKNOWN;
+  }
+}
+
+static bool meet_cap_glb(ast_t* a, ast_t* b, token_id* cap, token_id* eph,
+  meet_ctx_t* ctx)
+{
+  bool have = false;
+  size_t budget = TYPE_WALK_BUDGET;
+  *cap = TK_NONE;
+  *eph = TK_NONE;
+  cap_glb_status_t st = isect_cap_glb(a, &have, cap, eph, &budget);
+
+  if(st == CAP_GLB_OK)
+    st = isect_cap_glb(b, &have, cap, eph, &budget);
+
+  if(st != CAP_GLB_OK)
+  {
+    if(st == CAP_GLB_UNKNOWN)
+      ctx->overflow = true;
+
+    return false;
+  }
+
+  return true;
+}
+
+static bool meet_result_disjoint(ast_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return (!is_subtype(r, a, NULL, opt) &&
+      reach_subtype_never_related(r, a, opt)) ||
+    (!is_subtype(r, b, NULL, opt) &&
+      reach_subtype_never_related(r, b, opt));
+}
+
+// Whether concrete nominal `base` is provably disjoint from `other`.
+// Descends into intersections so an ephemeral-dependent sibling does not hide
+// a member that is provably disjoint from `base`.
+static bool concrete_disjoint_from_other(ast_t* base, ast_t* other,
+  size_t* budget, pass_opt_t* opt)
+{
+  if(*budget == 0)
+    return false;
+
+  (*budget)--;
+
+  if(reach_subtype_never_related(base, other, opt))
+    return true;
+
+  ast_t* owned = NULL;
+  ast_t* u = unfold_borrowed(other, &owned);
+  bool disjoint = false;
+
+  if(ast_id(u) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(u); child != NULL; child = ast_sibling(child))
+    {
+      if(concrete_disjoint_from_other(base, child, budget, opt))
+      {
+        disjoint = true;
+        break;
+      }
+    }
+  }
+
+  ast_free_unattached(owned);
+  return disjoint;
+}
+
+// Meets concrete nominal `a` with `b` (concrete or abstract). When
+// `prune_prim_actor` is true (parameters), drops primitive/actor arms with
+// capabilities unconstructible in pure Pony; result narrowing keeps them
+// because FFI can forge primitive/actor capabilities.
+static ast_t* meet_concrete_with(ast_t* a, ast_t* b, bool prune_prim_actor,
+  meet_ctx_t* ctx)
+{
+  pass_opt_t* opt = ctx->opt;
+
+  if(!is_known(a))
+  {
+    ctx->overflow = true;
+    return NULL;
+  }
+
+  ast_t* base = concrete_type(a);
+
+  if(is_concrete(b))
+  {
+    if(!is_known(b))
+    {
+      ast_free_unattached(base);
+      ctx->overflow = true;
+      return NULL;
+    }
+
+    ast_t* other_base = concrete_type(b);
+    bool sub_ab = is_subtype_ignore_cap(base, other_base, NULL, opt);
+    bool sub_ba = is_subtype_ignore_cap(other_base, base, NULL, opt);
+
+    if(!sub_ab && !sub_ba)
+    {
+      if((ast_data(base) == ast_data(other_base)) &&
+        !reach_subtype_never_related(base, other_base, opt) &&
+        !reach_subtype_never_related(other_base, base, opt))
+        ctx->overflow = true;
+
+      ast_free_unattached(base);
+      ast_free_unattached(other_base);
+      return NULL;
+    }
+
+    // Choose symmetrically between mutually subtype concrete nominals so two
+    // equivalent spellings meet to the same AST in either operand order.
+    bool pick_other = (!sub_ab && sub_ba) ||
+      (sub_ab && sub_ba &&
+        (strcmp(genname_written_type(other_base, opt->strtab),
+          genname_written_type(base, opt->strtab)) < 0));
+
+    if(pick_other)
+    {
+      ast_free_unattached(base);
+      base = other_base;
+    } else {
+      ast_free_unattached(other_base);
+    }
+  } else if(!is_subtype_ignore_cap(base, b, NULL, opt)) {
+    size_t budget = TYPE_WALK_BUDGET;
+
+    if(!concrete_disjoint_from_other(base, b, &budget, opt))
+      ctx->overflow = true;
+
+    ast_free_unattached(base);
+    return NULL;
+  }
+
+  token_id cap = TK_NONE;
+  token_id eph = TK_NONE;
+
+  if(!meet_cap_glb(a, b, &cap, &eph, ctx))
+  {
+    ast_free_unattached(base);
+    return NULL;
+  }
+
+  ast_t* def = (ast_t*)ast_data(base);
+
+  if(prune_prim_actor &&
+    ((ast_id(def) == TK_PRIMITIVE) || (ast_id(def) == TK_ACTOR)) &&
+    (!reach_can_have_receiver(def, cap) || (eph != TK_NONE)))
+  {
+    ast_free_unattached(base);
+    return NULL;
+  }
+
+  ast_t* r = replace_cap_and_ephemeral(base, cap, eph);
+  ast_free_unattached(base);
+
+  if(meet_result_disjoint(r, a, b, opt))
+  {
+    ast_free_unattached(r);
+    return NULL;
+  }
+
+  return r;
+}
+
+static ast_t* meet_call_leaf_ex(ast_t* a, ast_t* b, bool prune_prim_actor,
+  meet_ctx_t* ctx)
+{
+  if(is_concrete(a))
+    return meet_concrete_with(a, b, prune_prim_actor, ctx);
+
+  if(is_concrete(b))
+    return meet_concrete_with(b, a, prune_prim_actor, ctx);
+
+  token_id cap = TK_NONE;
+  token_id eph = TK_NONE;
+
+  if(!meet_cap_glb(a, b, &cap, &eph, ctx))
+    return NULL;
+
+  pass_opt_t* opt = ctx->opt;
+  ast_t* a_cap = replace_cap_and_ephemeral(a, cap, eph);
+  ast_t* b_cap = replace_cap_and_ephemeral(b, cap, eph);
+  ast_t* r = type_join(opt, TK_ISECTTYPE, a_cap, b_cap);
+  ast_free_unattached(a_cap);
+  ast_free_unattached(b_cap);
+
+  if((r != NULL) && meet_result_disjoint(r, a, b, opt))
+  {
+    ast_free_unattached(r);
+    return NULL;
+  }
+
+  return r;
+}
+
+static ast_t* meet_call_param_leaf(ast_t* a, ast_t* b, meet_ctx_t* ctx)
+{
+  return meet_call_leaf_ex(a, b, true, ctx);
+}
+
+static ast_t* meet_call_result_leaf(ast_t* a, ast_t* b, meet_ctx_t* ctx)
+{
+  return meet_call_leaf_ex(a, b, false, ctx);
+}
+
+#define MEET_MAX_UNION_ARMS 64
+
+static meet_ctx_t make_call_meet_ctx(bool is_param, pass_opt_t* opt)
+{
+  meet_ctx_t ctx = {
+    is_param ? meet_call_param_leaf : meet_call_result_leaf,
+    true,
+    MEET_MAX_UNION_ARMS,
+    (MEET_MAX_UNION_ARMS + 1) * (MEET_MAX_UNION_ARMS + 1),
+    false,
+    opt
+  };
+  return ctx;
+}
+
+static ast_t* validate_narrowed_type(ast_t* candidate, ast_t* arg,
+  ast_t* checked, pass_opt_t* opt)
+{
+  if((candidate == NULL) ||
+    !is_subtype(candidate, checked, NULL, opt) ||
+    ((arg != NULL) && !is_subtype(arg, candidate, NULL, opt)))
+  {
+    ast_free_unattached(candidate);
+    return ast_dup(checked);
+  }
+
+  return candidate;
+}
+
+// Takes ownership of `candidate`.
+static ast_t* meet_and_validate_call_type(ast_t* checked, ast_t* candidate,
+  ast_t* arg, pass_opt_t* opt)
+{
+  meet_ctx_t ctx = make_call_meet_ctx(arg != NULL, opt);
+  ast_t* narrowed = meet_types_ex(checked, candidate, &ctx);
+  ast_free_unattached(candidate);
+
+  if(ctx.overflow)
+  {
+    ast_free_unattached(narrowed);
+    return ast_dup(checked);
+  }
+
+  return validate_narrowed_type(narrowed, arg, checked, opt);
+}
+
+// Takes ownership of `a` and `b`. Joins matching-arity tuples element-wise so
+// a union of intersections keeps an unboxed tuple when every arm narrows to
+// the same arity. Sets `*conflict` if `budget` runs out.
+static ast_t* join_call_type(ast_t* a, ast_t* b, bool* conflict,
+  size_t* budget, pass_opt_t* opt)
+{
+  if(*budget == 0)
+  {
+    ast_free_unattached(a);
+    ast_free_unattached(b);
+    *conflict = true;
+    return NULL;
+  }
+
+  (*budget)--;
+
+  ast_t* u_a = unfold_owned(a);
+  ast_t* u_b = unfold_owned(b);
+
+  if((ast_id(u_a) == TK_TUPLETYPE) && (ast_id(u_b) == TK_TUPLETYPE) &&
+    (ast_childcount(u_a) == ast_childcount(u_b)))
+  {
+    ast_t* tuple = ast_from(u_a, TK_TUPLETYPE);
+    size_t count = ast_childcount(u_a);
+
+    for(size_t i = 0; i < count; i++)
+    {
+      ast_t* elem = join_call_type(ast_pop(u_a), ast_pop(u_b), conflict,
+        budget, opt);
+
+      if((elem == NULL) || *conflict)
+      {
+        ast_free_unattached(elem);
+        ast_free_unattached(tuple);
+        tuple = NULL;
+        break;
+      }
+
+      ast_append(tuple, elem);
+    }
+
+    ast_free_unattached(u_a);
+    ast_free_unattached(u_b);
+    return tuple;
+  }
+
+  return join_types(u_a, u_b, conflict, opt);
+}
+
+static ast_t* project_tuple_type(ast_t* type, size_t arity, size_t index)
+{
+  ast_t* owned = NULL;
+  ast_t* u = unfold_borrowed(type, &owned);
+  ast_t* r = ((ast_id(u) == TK_TUPLETYPE) && (ast_childcount(u) == arity)) ?
+    unfold_owned(ast_dup(ast_childidx(u, index))) : NULL;
+  ast_free_unattached(owned);
+  return r;
+}
+
+static bare_type_node_t* bare_type_tree_project_tuple(
+  const bare_type_node_t* node, size_t arity, size_t index)
+{
+  if(node == NULL)
+    return NULL;
+
+  switch(node->kind)
+  {
+    case BARE_NODE_LEAF:
+    {
+      ast_t* elem = project_tuple_type(node->type, arity, index);
+
+      if(elem == NULL)
+        return NULL;
+
+      bare_type_node_t* t = POOL_ALLOC(bare_type_node_t);
+      t->kind = BARE_NODE_LEAF;
+      t->type = elem;
+      t->child = NULL;
+      t->next = NULL;
+      return t;
+    }
+
+    case BARE_NODE_ISECT:
+    case BARE_NODE_UNION:
+    {
+      bare_type_node_t* head = NULL;
+      bare_type_node_t** tail = &head;
+
+      for(const bare_type_node_t* c = node->child; c != NULL; c = c->next)
+      {
+        bare_type_node_t* sub = bare_type_tree_project_tuple(c, arity, index);
+
+        if(sub == NULL)
+        {
+          if(node->kind == BARE_NODE_UNION)
+          {
+            bare_type_tree_free(head);
+            return NULL;
+          }
+
+          continue;
+        }
+
+        *tail = sub;
+        tail = &sub->next;
+      }
+
+      if(head == NULL)
+        return NULL;
+
+      bare_type_node_t* t = POOL_ALLOC(bare_type_node_t);
+      t->kind = node->kind;
+      t->type = NULL;
+      t->child = head;
+      t->next = NULL;
+      return t;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+static size_t union_arm_count(ast_t* type)
+{
+  ast_t* owned = NULL;
+  ast_t* u = unfold_borrowed(type, &owned);
+  size_t count = (ast_id(u) == TK_UNIONTYPE) ? ast_childcount(u) : 1;
+  ast_free_unattached(owned);
+  return count;
+}
+
+typedef struct narrowed_sort_key_t
+{
+  size_t arms;
+  bool ephem;
+  const char* name;
+} narrowed_sort_key_t;
+
+static bool narrowed_key_greater(const narrowed_sort_key_t* a,
+  const narrowed_sort_key_t* b)
+{
+  if(a->arms != b->arms)
+    return a->arms > b->arms;
+
+  if(a->ephem != b->ephem)
+    return a->ephem;
+
+  return strcmp(a->name, b->name) > 0;
+}
+
+// Orders intersection constraints by fewest union arms first, non-ephemeral
+// types before ephemeral-dependent ones (so provable disjointness prunes
+// before indeterminate iso/trn meets), and written type name as a canonical
+// tie-breaker independent of intersection member order.
+static void sort_narrowed_items(ast_t** items, size_t count, pass_opt_t* opt)
+{
+  if(count < 2)
+    return;
+
+  narrowed_sort_key_t stack_keys[16];
+  narrowed_sort_key_t* keys = (count <= 16) ? stack_keys :
+    (narrowed_sort_key_t*)ponyint_pool_alloc_size(
+      count * sizeof(narrowed_sort_key_t));
+
+  for(size_t i = 0; i < count; i++)
+  {
+    size_t budget = TYPE_WALK_BUDGET;
+    keys[i].arms = union_arm_count(items[i]);
+    keys[i].ephem = depends_on_ephemeral(items[i], false, &budget);
+    keys[i].name = genname_written_type(items[i], opt->strtab);
+  }
+
+  for(size_t i = 1; i < count; i++)
+  {
+    ast_t* item = items[i];
+    narrowed_sort_key_t key = keys[i];
+    size_t j = i;
+
+    while((j > 0) && narrowed_key_greater(&keys[j - 1], &key))
+    {
+      items[j] = items[j - 1];
+      keys[j] = keys[j - 1];
+      j--;
+    }
+
+    items[j] = item;
+    keys[j] = key;
+  }
+
+  if(count > 16)
+    ponyint_pool_free_size(count * sizeof(narrowed_sort_key_t), keys);
+}
+
+// Takes ownership of each `members[i]`.
+static ast_t* fold_narrowed_isect(ast_t** members, size_t count, ast_t* arg,
+  ast_t* checked, pass_opt_t* opt)
+{
+  size_t total = count + 1;
+  ast_t* stack_items[16];
+  ast_t** items = (total <= 16) ? stack_items :
+    (ast_t**)ponyint_pool_alloc_size(total * sizeof(ast_t*));
+
+  for(size_t i = 0; i < count; i++)
+    items[i] = members[i];
+
+  items[count] = ast_dup(checked);
+  sort_narrowed_items(items, total, opt);
+
+  ast_t* best = ast_dup(items[0]);
+  meet_ctx_t ctx = make_call_meet_ctx(arg != NULL, opt);
+
+  for(size_t i = 1; (i < total) && (best != NULL) && !ctx.overflow; i++)
+  {
+    ast_t* next = meet_types_ex(best, items[i], &ctx);
+    ast_free_unattached(best);
+    best = next;
+  }
+
+  for(size_t i = 0; i < total; i++)
+    ast_free_unattached(items[i]);
+
+  if(total > 16)
+    ponyint_pool_free_size(total * sizeof(ast_t*), items);
+
+  if(ctx.overflow)
+  {
+    ast_free_unattached(best);
+    return ast_dup(checked);
+  }
+
+  return validate_narrowed_type(best, arg, checked, opt);
+}
+
+// Returns NULL when `arg != NULL` and `node` does not accept `arg`.
+static ast_t* collect_narrowed_walk(const bare_type_node_t* node, ast_t* arg,
+  ast_t* checked, pass_opt_t* opt)
+{
+  switch(node->kind)
+  {
+    case BARE_NODE_LEAF:
+      if((arg != NULL) && !is_subtype(arg, node->type, NULL, opt))
+        return NULL;
+
+      return ast_dup(node->type);
+
+    case BARE_NODE_ISECT:
+    {
+      size_t n = 0;
+
+      for(const bare_type_node_t* c = node->child; c != NULL; c = c->next)
+        n++;
+
+      ast_t* stack_buf[8];
+      ast_t** members = (n <= 8) ? stack_buf :
+        (ast_t**)ponyint_pool_alloc_size(n * sizeof(ast_t*));
+      size_t got = 0;
+
+      for(const bare_type_node_t* c = node->child; c != NULL; c = c->next)
+      {
+        ast_t* member = collect_narrowed_walk(c, arg, checked, opt);
+
+        if(member != NULL)
+          members[got++] = member;
+      }
+
+      ast_t* r = (got == 0) ? NULL :
+        fold_narrowed_isect(members, got, arg, checked, opt);
+
+      if(n > 8)
+        ponyint_pool_free_size(n * sizeof(ast_t*), members);
+
+      return r;
+    }
+
+    case BARE_NODE_UNION:
+    {
+      ast_t* joined = NULL;
+      bool conflict = false;
+      size_t budget = TYPE_WALK_BUDGET;
+
+      for(const bare_type_node_t* c = node->child; c != NULL; c = c->next)
+      {
+        ast_t* arm = collect_narrowed_walk(c, arg, checked, opt);
+
+        if(arm == NULL)
+        {
+          ast_free_unattached(joined);
+          return NULL;
+        }
+
+        if(joined == NULL)
+          joined = arm;
+        else if(!conflict)
+          joined = join_call_type(joined, arm, &conflict, &budget, opt);
+        else
+          ast_free_unattached(arm);
+      }
+
+      if(conflict || (joined == NULL))
+      {
+        ast_free_unattached(joined);
+        return ast_dup(checked);
+      }
+
+      return meet_and_validate_call_type(checked, joined, arg, opt);
+    }
+
+    default:
+      return ast_dup(checked);
+  }
+}
+
+static ast_t* collect_narrowed_whole(const bare_type_node_t* node,
+  ast_t* u_arg, ast_t* u_checked, pass_opt_t* opt)
+{
+  ast_t* r = collect_narrowed_walk(node, u_arg, u_checked, opt);
+
+  if(r == NULL)
+    return ast_dup(u_checked);
+
+  if(node->kind == BARE_NODE_LEAF)
+    return meet_and_validate_call_type(u_checked, r, u_arg, opt);
+
+  return r;
+}
+
+// Takes ownership of `whole`. Returns an `arity`-tuple if `whole` is one or a
+// union of them, otherwise NULL.
+static ast_t* tuple_from_narrowed(ast_t* whole, ast_t* fallback, size_t arity,
+  pass_opt_t* opt)
+{
+  ast_t* u = unfold_owned(whole);
+
+  if((ast_id(u) == TK_TUPLETYPE) && (ast_childcount(u) == arity))
+    return u;
+
+  if(ast_id(u) != TK_UNIONTYPE)
+  {
+    ast_free_unattached(u);
+    return NULL;
+  }
+
+  for(ast_t* child = ast_child(u); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* owned = NULL;
+    ast_t* arm = unfold_borrowed(child, &owned);
+    bool ok = (ast_id(arm) == TK_TUPLETYPE) && (ast_childcount(arm) == arity);
+    ast_free_unattached(owned);
+
+    if(!ok)
+    {
+      ast_free_unattached(u);
+      return NULL;
+    }
+  }
+
+  ast_t* tuple = ast_from(fallback, TK_TUPLETYPE);
+  ast_t* fb_child = ast_child(fallback);
+
+  for(size_t i = 0; i < arity; i++, fb_child = ast_sibling(fb_child))
+  {
+    ast_t* joined = NULL;
+    bool conflict = false;
+    size_t budget = TYPE_WALK_BUDGET;
+
+    for(ast_t* child = ast_child(u); child != NULL; child = ast_sibling(child))
+    {
+      ast_t* owned = NULL;
+      ast_t* arm = unfold_borrowed(child, &owned);
+      ast_t* elem = ast_dup(ast_childidx(arm, i));
+      ast_free_unattached(owned);
+
+      if(joined == NULL)
+        joined = elem;
+      else if(!conflict)
+        joined = join_call_type(joined, elem, &conflict, &budget, opt);
+      else
+        ast_free_unattached(elem);
+    }
+
+    if(conflict || (joined == NULL))
+    {
+      ast_free_unattached(joined);
+      joined = ast_dup(fb_child);
+    }
+
+    ast_append(tuple, joined);
+  }
+
+  ast_free_unattached(u);
+  return tuple;
+}
+
+static ast_t* collect_narrowed_type_ex(const bare_type_node_t* node,
+  ast_t* arg, ast_t* checked, size_t* budget, bool* overflow, pass_opt_t* opt)
+{
+  if(*budget == 0)
+  {
+    *overflow = true;
+    return NULL;
+  }
+
+  (*budget)--;
+
+  if(node == NULL)
+    return ast_dup(checked);
+
+  ast_t* u_arg_owned = NULL;
+  ast_t* u_checked_owned = NULL;
+  ast_t* u_arg = (arg != NULL) ? unfold_borrowed(arg, &u_arg_owned) : NULL;
+  ast_t* u_checked = unfold_borrowed(checked, &u_checked_owned);
+  ast_t* whole = collect_narrowed_whole(node, u_arg, u_checked, opt);
+  ast_t* r = NULL;
+
+  if((ast_id(u_checked) == TK_TUPLETYPE) &&
+    ((u_arg == NULL) ||
+      ((ast_id(u_arg) == TK_TUPLETYPE) &&
+        (ast_childcount(u_arg) == ast_childcount(u_checked)))))
+  {
+    size_t arity = ast_childcount(u_checked);
+    ast_t* refined = tuple_from_narrowed(whole, u_checked, arity, opt);
+
+    if(refined != NULL)
+      refined = validate_narrowed_type(refined, u_arg, u_checked, opt);
+
+    ast_t* base = (refined != NULL) ? refined : u_checked;
+
+    if(reach_type_over_limit(base))
+    {
+      *overflow = true;
+    } else {
+      r = ast_from(u_checked, TK_TUPLETYPE);
+      ast_t* a_child = (u_arg != NULL) ? ast_child(u_arg) : NULL;
+      ast_t* c_child = ast_child(base);
+
+      for(size_t i = 0; i < arity; i++, c_child = ast_sibling(c_child))
+      {
+        bare_type_node_t* proj = bare_type_tree_project_tuple(node, arity, i);
+        ast_t* elem = collect_narrowed_type_ex(proj, a_child, c_child, budget,
+          overflow, opt);
+        bare_type_tree_free(proj);
+
+        if(*overflow)
+        {
+          ast_free_unattached(elem);
+          ast_free_unattached(r);
+          r = NULL;
+          break;
+        }
+
+        ast_append(r, elem);
+
+        if(a_child != NULL)
+          a_child = ast_sibling(a_child);
+      }
+    }
+
+    ast_free_unattached(refined);
+  } else {
+    r = whole;
+  }
+
+  ast_free_unattached(u_arg_owned);
+  ast_free_unattached(u_checked_owned);
+  return r;
+}
+
+// Narrows a bare call's parameter (`arg != NULL`) or result (`arg == NULL`)
+// symmetrically across `node`. Runs whole-type narrowing first, then projects
+// direct tuple members element-by-element so tuples with disjoint siblings
+// still narrow their remaining elements.
+static ast_t* collect_narrowed_type(const bare_type_node_t* node, ast_t* arg,
+  ast_t* checked, pass_opt_t* opt)
+{
+  size_t budget = TYPE_WALK_BUDGET;
+  bool overflow = false;
+  ast_t* r = collect_narrowed_type_ex(node, arg, checked, &budget, &overflow,
+    opt);
+
+  if(overflow || (r == NULL))
+  {
+    ast_free_unattached(r);
+    return ast_dup(checked);
+  }
+
+  return r;
+}
+
+static const char* storage_type_repr(ast_t* type, bool* is_bare_none,
+  pass_opt_t* opt)
+{
+  ast_t* stored = type_with_storage(type, opt);
+  ast_t* t = (stored != NULL) ? stored : type;
+  const char* mangle = make_type_mangle(t, opt);
+
+  if(is_bare_none != NULL)
+    *is_bare_none = is_none(t);
+
+  ast_free_unattached(stored);
+  return mangle;
+}
+
+static ast_t* reconcile_call_param_ex(ast_t* narrowed, ast_t* checked,
+  size_t* budget, bool* overflow, pass_opt_t* opt)
+{
+  if(*budget == 0)
+  {
+    *overflow = true;
+    return NULL;
+  }
+
+  (*budget)--;
+
+  if(type_same_tree(narrowed, checked))
+    return ast_dup(checked);
+
+  ast_t* u_narrowed_owned = NULL;
+  ast_t* u_checked_owned = NULL;
+  ast_t* u_narrowed = unfold_borrowed(narrowed, &u_narrowed_owned);
+  ast_t* u_checked = unfold_borrowed(checked, &u_checked_owned);
+  ast_t* r = NULL;
+
+  if((ast_id(u_narrowed) == TK_TUPLETYPE) &&
+    (ast_id(u_checked) == TK_TUPLETYPE) &&
+    (ast_childcount(u_narrowed) == ast_childcount(u_checked)))
+  {
+    r = ast_from(u_checked, TK_TUPLETYPE);
+    ast_t* n_child = ast_child(u_narrowed);
+    ast_t* c_child = ast_child(u_checked);
+
+    for(; n_child != NULL;
+      n_child = ast_sibling(n_child), c_child = ast_sibling(c_child))
+    {
+      ast_t* elem = reconcile_call_param_ex(n_child, c_child, budget, overflow,
+        opt);
+
+      if(*overflow)
+      {
+        ast_free_unattached(elem);
+        ast_free_unattached(r);
+        r = NULL;
+        break;
+      }
+
+      ast_append(r, elem);
+    }
+  } else {
+    const char* narrowed_mangle = storage_type_repr(u_narrowed, NULL, opt);
+    const char* checked_mangle = storage_type_repr(u_checked, NULL, opt);
+    r = (narrowed_mangle != checked_mangle) ?
+      ast_dup(narrowed) : ast_dup(checked);
+  }
+
+  ast_free_unattached(u_narrowed_owned);
+  ast_free_unattached(u_checked_owned);
+  return r;
+}
+
+// Keeps `checked` (or its elements, for matching-arity tuples) whenever
+// `narrowed` has the same storage representation, avoiding duplicate parameter
+// vtable slots that differ only in tuple element type names.
+static ast_t* reconcile_call_param(ast_t* narrowed, ast_t* checked,
+  pass_opt_t* opt)
+{
+  size_t budget = TYPE_WALK_BUDGET;
+  bool overflow = false;
+  ast_t* r = reconcile_call_param_ex(narrowed, checked, &budget, &overflow,
+    opt);
+
+  if(overflow || (r == NULL))
+  {
+    ast_free_unattached(r);
+    return ast_dup(checked);
+  }
+
+  return r;
 }
 
 // A method of t, not partial, for one call or one `addressof` of m. `param` is
 // the first of its `count` parameters. `args` is the TK_POSITIONALARGS of a
-// call that can use m's types, and NULL otherwise. Reach adds it to t and its
-// subtypes the first time. Calls and `addressof`s whose types give the same
-// mangled name share it, so its types can be those of another one. A tuple
-// parameter has the same type for all of them.
+// call (in which case `m->bare_isect_anchor` must be true), or NULL for
+// `addressof` (whose C ABI uses exact checked types). When `args != NULL`,
+// each parameter narrows symmetrically across eligible bare members of
+// `t->ast` when doing so changes storage representation (keeping the call's
+// checked type otherwise), and the result keeps the narrowed type. Reach adds
+// the method to t and its subtypes the first time. Calls and `addressof`s
+// whose types give the same mangled name share it.
 static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* args, ast_t* param,
   size_t count, ast_t* result, pass_opt_t* opt)
 {
+  pony_assert((args == NULL) || m->bare_isect_anchor);
+
   reach_method_t* f = new_forwarding_method(m);
   f->partial = false;
   f->param_count = count;
+
+  const char* name = ast_name(ast_childidx(f->fun->ast, 1));
+  const bare_member_cache_t* cache = (args != NULL) ?
+    bare_member_cache_get(t, m, name, count, opt) : NULL;
+  bool narrow = (cache != NULL) && (cache->result_tree != NULL);
 
   if(count > 0)
     f->params = (reach_param_t*)ponyint_pool_alloc_size(
       count * sizeof(reach_param_t));
 
+  ast_t* arg_node = narrow ? ast_child(args) : NULL;
+
   for(size_t i = 0; i < count; i++)
   {
-    ast_t* type = deferred_reify(reify, ast_childidx(param, 1), opt);
+    ast_t* checked = deferred_reify_for_check(reify, ast_childidx(param, 1),
+      opt);
+    ast_t* type = checked;
 
-    if(args != NULL)
+    if(narrow)
     {
-      ast_t* arg = deferred_reify(reify, ast_type(ast_childidx(args, i)), opt);
-      ast_t* checked = type;
-      type = type_for_call(arg, m->params[i].ast, checked, opt);
+      ast_t* arg = deferred_reify_for_check(reify, ast_type(arg_node), opt);
+      ast_t* narrowed = collect_narrowed_type(cache->param_trees[i], arg,
+        checked, opt);
+      type = reconcile_call_param(narrowed, checked, opt);
+
+      if(reach_type_over_limit(type))
+      {
+        ast_free_unattached(type);
+        type = ast_dup(checked);
+      }
+
       ast_free_unattached(arg);
+      ast_free_unattached(narrowed);
       ast_free_unattached(checked);
+      arg_node = ast_sibling(arg_node);
     }
 
     f->params[i].name = ast_name(ast_child(param));
@@ -5578,15 +7117,26 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     param = ast_sibling(param);
   }
 
-  f->combined_result = deferred_reify_for_check(reify, result, opt);
+  ast_t* checked_result = deferred_reify_for_check(reify, result, opt);
 
-  if(args != NULL)
+  if(narrow)
   {
-    ast_t* mine = reach_declared_result(m, opt);
-    ast_t* checked = f->combined_result;
-    f->combined_result = type_for_call(NULL, mine, checked, opt);
-    ast_free_unattached(mine);
-    ast_free_unattached(checked);
+    // Result mangling omits nominal/tuple-element type names, so keeping the
+    // full narrowed result preserves subtype precision for finish_call_result
+    // without creating extra vtable slots.
+    ast_t* narrowed = collect_narrowed_type(cache->result_tree, NULL,
+      checked_result, opt);
+
+    if(reach_type_over_limit(narrowed))
+    {
+      ast_free_unattached(narrowed);
+      f->combined_result = checked_result;
+    } else {
+      ast_free_unattached(checked_result);
+      f->combined_result = narrowed;
+    }
+  } else {
+    f->combined_result = checked_result;
   }
 
   ast_set_scope(f->combined_result, NULL);
@@ -5594,8 +7144,7 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
   make_mangled_name(f, opt);
   f->full_name = genname_method(t->name, f->mangled_name, opt->strtab);
 
-  reach_method_name_t* n = reach_method_name(t,
-    ast_name(ast_childidx(f->fun->ast, 1)));
+  reach_method_name_t* n = reach_method_name(t, name);
   size_t index = HASHMAP_UNKNOWN;
   reach_method_t* existing = reach_mangled_get(&n->r_mangled, f, &index);
   bool add = existing == NULL;
@@ -5605,15 +7154,56 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
   {
     reach_mangled_putindex(&n->r_mangled, f, index);
   } else {
-    // t can have a forwarding method for a call on a supertype. Without
-    // combined_result, codegen takes the result type from `fun`, and that type
-    // can have another representation than `result`.
-    if(existing->forwarding && (existing->combined_result == NULL))
+    // Only mutate `existing` during reachability; once reach_finish() has run,
+    // codegen assumes reachable types and method signatures are frozen.
+    if(!r->finished)
     {
-      existing->combined_result = f->combined_result;
-      existing->result = f->result;
-      f->combined_result = NULL;
-      promoted = true;
+      // t can have a forwarding method for a call on a supertype. Without
+      // combined_result, codegen takes the result type from `fun`, and that
+      // type can have another representation than `result`.
+      if(existing->forwarding && (existing->combined_result == NULL))
+      {
+        existing->combined_result = f->combined_result;
+        existing->result = f->result;
+        f->combined_result = NULL;
+        promoted = true;
+      } else if(existing->forwarding && (args != NULL) &&
+        (existing->combined_result != NULL) &&
+        !is_subtype(existing->combined_result, f->combined_result, NULL, opt)) {
+        // An earlier `addressof` or supertype-checked call on the same result
+        // mangling can leave a wider `combined_result`; refine it (and its
+        // reached `result`) to their meet when storage representation and
+        // void-None ABI are unchanged.
+        ast_t* refined = meet_and_validate_call_type(existing->combined_result,
+          ast_dup(f->combined_result), NULL, opt);
+
+        if(is_subtype(refined, f->combined_result, NULL, opt) &&
+          !type_same_tree(refined, existing->combined_result) &&
+          !reach_type_over_limit(refined))
+        {
+          bool ex_none = false;
+          bool ref_none = false;
+          const char* ex_mangle = storage_type_repr(existing->combined_result,
+            &ex_none, opt);
+          const char* ref_mangle = storage_type_repr(refined, &ref_none, opt);
+
+          if((ex_mangle == ref_mangle) && (ex_none == ref_none))
+          {
+            ast_set_scope(refined, NULL);
+            reach_type_t* ref_type = add_type(r, refined, opt);
+
+            if((ref_type != NULL) && !r->limit_exceeded)
+            {
+              ast_free_unattached(existing->combined_result);
+              existing->combined_result = refined;
+              existing->result = ref_type;
+              refined = NULL;
+            }
+          }
+        }
+
+        ast_free_unattached(refined);
+      }
     }
 
     for(size_t i = 0; i < f->param_count; i++)
@@ -5621,6 +7211,9 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
 
     reach_mangled_free(f);
     f = existing;
+
+    if(r->finished)
+      return f;
   }
 
   if((add || promoted) && f->forwarding)
@@ -5633,14 +7226,14 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
       add = true;
   }
 
-  if(f->forwarding && m->noalloc && (f->converts_like == NULL) &&
-    same_conversions(f, m, opt))
+  if(f->forwarding && !m->bare_isect_anchor && m->noalloc &&
+    (f->converts_like == NULL) && same_conversions(f, m, opt))
   {
     f->converts_like = m;
     add = true;
   }
 
-  if(add)
+  if(add && !r->limit_exceeded)
     add_rmethod_to_subtypes(r, t, n, f, opt);
 
   return f;
@@ -5667,7 +7260,10 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_ref_free(&ref);
 
   if(bare != (m->cap == TK_AT))
+  {
+    pony_assert(!m->bare_isect_anchor);
     return m;
+  }
 
   // The type of the function pointer is a bare lambda type. If the method isn't
   // bare, the lambda type's first parameter is the receiver.
@@ -5690,18 +7286,14 @@ reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* call,
   pass_opt_t* opt)
 {
-  if((m->cap != TK_AT) || m->conflict || !has_isect(t->ast))
+  if(!m->bare_isect_anchor)
     return m;
 
   AST_GET_CHILDREN(ast_type(ast_child(call)), cap, typeparams, params, result);
   size_t count = ast_childcount(params);
 
-  // If the members' methods take different numbers of parameters, no object can
-  // have both, and only the types that the call was checked with fit it.
-  ast_t* args = (count == m->param_count) ? ast_childidx(call, 1) : NULL;
-
-  return method_with_types(r, t, m, reify, args, ast_child(params), count,
-    result, opt);
+  return method_with_types(r, t, m, reify, ast_childidx(call, 1),
+    ast_child(params), count, result, opt);
 }
 
 reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
@@ -5766,11 +7358,13 @@ uint32_t reach_vtable_index(reach_type_t* t, const char* name, pass_opt_t* opt)
   if(m == NULL)
     return (uint32_t)-1;
 
+  pony_assert(!m->bare_isect_anchor);
   return m->vtable_index;
 }
 
 bool reach_method_is_partial(reach_method_t* m)
 {
+  pony_assert(!m->bare_isect_anchor);
   pony_assert(m->fun != NULL);
   pony_assert(!m->partial || (m->cap != TK_AT));
   return m->partial;
@@ -5801,6 +7395,7 @@ bool reach_method_needs_ffi(reach_type_t* t, reach_method_t* m)
 reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,
   reach_method_t* m)
 {
+  pony_assert(!m->bare_isect_anchor);
   reach_method_name_t* n = reach_method_name(t, name);
 
   if(n == NULL)
@@ -5812,6 +7407,8 @@ reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,
 
 bool reach_params_same_representation(reach_method_t* a, reach_method_t* b)
 {
+  pony_assert(!a->bare_isect_anchor && !b->bare_isect_anchor);
+
   if(a->param_count != b->param_count)
     return false;
 
@@ -5826,6 +7423,7 @@ bool reach_params_same_representation(reach_method_t* a, reach_method_t* b)
 
 bool reach_method_is_bare_void(reach_method_t* m)
 {
+  pony_assert(!m->bare_isect_anchor);
   return (m->cap == TK_AT) && is_none(m->result->ast);
 }
 
@@ -6138,6 +7736,7 @@ void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
   if(!r->limit_exceeded)
     report_undecided_pair(r, program, opt);
 
+  r->finished = true;
   subtype_kept_stop();
   pass_timers_stop(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 }

@@ -291,7 +291,9 @@ static void set_inline_policy(compile_t* c, reach_type_t* t, reach_method_t* m,
     return;
   }
 
-  if(ast_id(m->fun->ast) == TK_FUN)
+  // For a forwarding wrapper, m->fun is the supertype or anchor declaration,
+  // so its inline annotations must not apply to the wrapper.
+  if(!m->forwarding && (ast_id(m->fun->ast) == TK_FUN))
   {
     lexint_t* inline_val = NULL;
 
