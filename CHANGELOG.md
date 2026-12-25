@@ -610,6 +610,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix rejection of `this` in a constructor when an argument sets the last field ([PR #8720](https://github.com/ponylang/ponyc/pull/8720))
 - Fix the `type_api` query of `pony-agent-server` for an `iso` and a `trn` ([PR #8727](https://github.com/ponylang/ponyc/pull/8727))
 - Reject an `addressof` in `_final` on a method that can send a message ([PR #8724](https://github.com/ponylang/ponyc/pull/8724))
+- Reject a bare lambda that can send a message as an FFI argument in `_final` ([PR #8733](https://github.com/ponylang/ponyc/pull/8733))
 
 ### Added
 
