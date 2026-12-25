@@ -920,31 +920,51 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
       "iso^ trn^", "", "#1931"},
     {"A: Foo #any, B: Foo #any", "A <: B!", false, 0, "ref val box tag",
       "iso^ iso trn^ trn", "", "#1931"},
-    {"A: Foo #any", "A! <: Foo tag", false, 0, "tag", "iso", "", "#8008"},
-    {"A: Foo #any", "A! <: Foo #share", false, 0, "val tag", "iso", "",
-      "#8008"},
-    {"A: Foo #any", "A! <: Foo box", false, 0, "box", "trn", "", "#8008"},
-    {"A: Foo #any", "A! <: Foo iso", false, 0, "iso", "iso^", "iso",
-      "#1931, #8008"},
+    {"A: Foo #any", "A! <: Foo tag", false, 0, "iso tag", "", "", ""},
+    {"A: Foo #any", "A! <: Foo #share", false, 0, "iso val tag", "", "", ""},
+    {"A: Foo #any", "A! <: Foo box", false, 0, "trn box", "", "", ""},
+    {"A: Foo #any", "A! <: Foo ref", false, 0, "ref", "", "", ""},
+    {"A: Foo #any", "A! <: Foo #read", false, 0, "trn ref val box", "", "", ""},
+    {"A: Foo #any", "A! <: Foo #alias", false, 0, "iso trn ref val box tag", "",
+      "", ""},
+    {"A", "A! <: Foo box", false, 0, "trn box", "", "", ""},
+    {"A: Foo box", "A! <: Foo box", false, 0, "box", "", "", ""},
+    {"A: Foo #any", "A! <: (Foo tag | Foo box)", false, 0, "iso trn box tag",
+      "", "", ""},
+    {"A: Foo #any", "A! <: S2", false, 0, "trn val box", "", "", ""},
+    {"A: Foo #any", "A^ <: S2", false, 0, "val box", "", "", ""},
+    {"A: Foo #any, B: Foo tag", "A! <: B", false, 0, "iso tag", "", "", ""},
+    {"A: Foo #any, B: Foo trn", "A! <: B!", false, 0, "trn box", "trn^",
+      "", "#1931"},
+    {"A: Foo #any, B: Foo val", "A! <: B", false, 0, "val", "", "", ""},
+    {"A: Foo #read, B: Foo trn", "A! <: B!", false, 0, "box", "", "", ""},
+    {"A: (Foo iso | Foo box), B: (Foo iso | Foo trn)", "A! <: B!", false, 0,
+      "iso box", "iso^", "", "#1931"},
+    {"A: Foo #any, B: #read", "A! <: B", false, 0, "trn ref val box", "", "",
+      ""},
+    {"A: Foo #any, B: #share", "A! <: B", false, 0, "iso val tag", "", "", ""},
+    {"A: Foo #any, B: Foo #any", "(A!, B) <: (Foo tag, Foo box)", false, 0,
+      "iso tag", "", "", ""},
+    // With #1931, an iso^ takes the branch, and it's an iso for ponyc.
+    {"A: Foo #any", "A! <: Foo iso", false, 0, "iso", "iso^", "iso", "#1931"},
     {"A: Foo #any", "A! <: Foo #send", false, 0, "iso val tag", "iso^", "",
       "#1931"},
-    {"A: Foo #any", "A^ <: Foo iso^", false, 0, "iso^", "iso", "",
-      "#1931, #8008"},
-    {"A: Foo #any", "A^ <: Foo trn^", false, 0, "trn^", "trn", "",
-      "#1931, #8008"},
+    {"A: Foo #any", "A^ <: Foo iso^", false, 0, "iso", "iso^", "", "#1931"},
+    {"A: Foo #any", "A^ <: Foo trn^", false, 0, "trn", "trn^", "", "#1931"},
+    {"A: Foo #any", "A^ <: Foo tag", false, 0, "tag", "", "", ""},
     {"A: Foo #any", "A^ <: Foo iso", false, 0, "iso", "iso^", "", "#1931"},
     {"A: Foo #any", "A^ <: Foo #send", false, 0, "iso val tag", "iso^", "",
       "#1931"},
     {"A: Foo #any", "A^ <: Foo val", false, 0, "val", "", "", ""},
     {"A: Foo #any", "A <: Foo val", true, 0, "val", "", "", ""},
-    {"A: Foo #any", "A! <: Foo tag", true, 0, "tag", "iso", "", "#8008"},
+    {"A: Foo #any", "A! <: Foo tag", true, 0, "iso tag", "", "", ""},
+    {"A: Foo #any, B: Foo #any", "(A!, B) <: (Foo tag, Foo box)", true, 0,
+      "iso tag", "", "", ""},
     {"A: Foo #any", "A <: Foo iso", true, 0, "iso", "iso^", "", "#1931"},
-    // #7382 makes the set too wide, and that hides the iso that #8008 leaves
-    // out. An exact `&` alone gives only tag.
     {"A: Foo #send", "A! <: Foo tag", false, 0, "iso val tag", "", "val",
-      "#7382, #8008"},
+      "#7382"},
     {"A: (Foo trn | Foo val)", "A! <: (Foo box & T1 #read)", false, 0,
-      "trn val", "", "val", "#7382, #8008"},
+      "trn val", "", "val", "#7382"},
     {"A: Foo #any, B: A!", "B! <: Foo tag", false, 1, "ref val box tag", "iso",
       "ref val box", "#1931, #7382"},
     {"A: Foo #any", "A <: Foo #send^", false, 0, "iso^ val tag", "", "", ""},
@@ -971,6 +991,7 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
       "trait T2\n"
       "class Obj is (Foo & T1 & T2)\n"
       "type S is (Foo iso | Foo val)\n"
+      "type S2 is (Foo box | T1 val)\n"
       "class Holder\n"
       "  fun hold(argument: Obj box) => None\n"
       "primitive P\n";
@@ -1009,6 +1030,50 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     EXPECT_EQ(row.missing, text((capset_t)(ok & ~set)));
     EXPECT_EQ(row.extra, text((capset_t)(set & ~ok)));
     EXPECT_EQ(set == ok, std::string(row.cause).empty());
+  }
+}
+
+TEST_F(CapSetTest, TypeParameterSetWithoutAClauseOfAnInheritedGuard)
+{
+  // No type argument for A meets a clause on P in K, so K's guard doesn't have
+  // that clause.
+  struct
+  {
+    const char* params;
+    const char* guard;
+    const char* set;
+  } const rows[] =
+  {
+    {"A: Foo #any", "A! <: Foo tag or A <: P", "iso tag"},
+    {"A: Foo #any", "A <: P or A! <: Foo tag", "iso tag"},
+    {"A: Foo #any", "A! <: Foo box or A <: P", "trn box"},
+    {"A: Foo #any", "A! <: P or A <: Foo tag", "tag"},
+    {"A: Foo #any", "A! <: P or A <: Foo val or A! <: Foo tag", "iso val tag"},
+    {"A: Foo #any", "A^ <: Foo iso^ or A <: P", "iso"},
+    {"A", "A! <: Foo tag or A <: (P & Foo val)", "iso tag"},
+    {"A", "A <: (P & Foo val) or A! <: Foo box", "trn box"},
+    {"A", "A^ <: Foo iso^ or A <: (P & Foo val)", "iso"}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(row.guard);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class Foo\n"
+      "class Bar\n"
+      "trait T[P: Any #any]\n"
+      "  fun f[") + row.params + "]() => None\n"
+      "  fun f[" + row.params + "]() iftype " + row.guard +
+      " => None\n"
+      "class K is T[Bar val]\n";
+    TEST_COMPILE(src.c_str());
+
+    ast_t* cond = find(lookup_type("K"), TK_IFTYPEGUARD);
+    ASSERT_NE((ast_t*)NULL, cond);
+    ast_t* tp = ast_child(typeparam_narrowing_store(cond));
+    ASSERT_NE((ast_t*)NULL, tp);
+    EXPECT_EQ(row.set, text(typeparam_capset(tp)));
   }
 }
 

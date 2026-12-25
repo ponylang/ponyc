@@ -11913,8 +11913,8 @@ TEST_F(TraitsTest, MatchOnPrimitiveWithTwoBodiesForEqThatNeverRuns)
 
 TEST_F(TraitsTest, MatchOnPrimitiveCountsBodyOfEqThatNeverRuns)
 {
-  // No type arguments of Q satisfy the guard, so every Q equals itself. The
-  // match gets an error because #8008 can still make that specialization run.
+  // No type arguments of Q satisfy the guard, so every Q equals itself.
+  // TODO(#8743): this must compile.
   const char* src =
     "trait val T[A: Any val, B: Any val]\n"
     "  fun eq(that: Any tag): Bool => this is that\n"

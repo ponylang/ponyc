@@ -66,14 +66,38 @@ void typeparam_record_written(ast_t* def, ast_t* constraint);
 // NULL if `ast` is neither an iftype nor a guard.
 ast_t* typeparam_narrowing_store(ast_t* ast);
 
-// The part of the constraint of `def`, a type parameter, that doesn't say what
-// the type parameter is, or NULL. In `iftype A! <: R`, R says what A! is. If
-// the declared constraint of A has #send* or #any*, A can be ephemeral, so R
-// doesn't say what A is. This returns the outermost such TK_ISECTTYPE. Its
-// first child is the constraint without R, and its second child is R. The
-// flatten pass replaces it with the first child before anything reads the
-// constraint. Call this only when every name in the program is resolved.
+// The flags for the TK_ISECTTYPE that is the constraint of a narrowing: its
+// first child is the constraint without the condition, and its second child is
+// the right side of the condition. `eph` is the `!` or `^` on the subject, or
+// TK_NONE. The result is 0 only for TK_NONE. With any other result, the
+// constraint isn't right before typeparam_finish_narrowing changes it.
+uint32_t typeparam_subject_flags(token_id eph);
+
+// A copy of `right`, the right side of a clause of an `or` guard, for the union
+// of the right sides of all clauses. With a `!` on the clause's subject, the
+// copy is in a TK_ISECTTYPE that marks it with AST_FLAG_ALIASED_SUBJECT.
+ast_t* typeparam_or_clause_right(ast_t* right, token_id eph);
+
+// The flags that a clause of an `or` guard adds to the constraint with that
+// union.
+uint32_t typeparam_or_clause_flags(token_id eph);
+
+// The innermost TK_ISECTTYPE in the constraint of `def`, a type parameter, that
+// typeparam_finish_narrowing has to change, or NULL. In `iftype A! <: R`, R
+// says what A! is and not what A is. The flatten pass changes it before the
+// branch or the method is checked, and so does code that later builds such a
+// constraint again. Until then, typeparam_capset ignores R.
 ast_t* typeparam_modified_narrowing(ast_t* def);
+
+// Replace R in `narrowing`, from typeparam_modified_narrowing, with what a type
+// argument T for `def` meets when T! or T^ meets R. For `A! <: C tag`, T can be
+// a C tag or a C iso, and for `A! <: C box`, a C box or a C trn. This adds the
+// iso or the trn only if the constraint without the condition allows it. The
+// result can allow more than such a T, and never less: it leaves out R if the
+// declared constraint of `def` has #send* or #any*, and it leaves out tuples,
+// arrows and parts of a very large R. If `use_right` is false, it also leaves
+// out R. Call this only when every name in the program is resolved.
+void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right);
 
 // The iftype or guard clause whose store holds `def`, or NULL if `def` is not
 // a narrowing. An `or` guard keeps its one narrowing on its first clause.
@@ -217,12 +241,10 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
 
 /**
  * The capabilities that a type argument for `typeparam`, a TK_TYPEPARAM, can
- * have. For a narrowing, these are the ones for which its condition holds.
+ * have. For a narrowing, these include each one for which its condition holds.
  * TODO(#7382): an intersection can give more than it allows.
  * TODO(#1931): this leaves out an iso^ or trn^ that ponyc accepts for an iso or
  * trn.
- * TODO(#8008): this leaves out capabilities that a condition on `A!` or `A^`
- * allows.
  */
 capset_t typeparam_capset(ast_t* typeparam);
 

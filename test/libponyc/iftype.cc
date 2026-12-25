@@ -1341,6 +1341,58 @@ TEST_F(IftypeTest, NestedIftypeThatNoTypeReachesInBothOrders)
   }
 }
 
+TEST_F(IftypeTest, NestedIftypeThatNoTypeReachesUnderModifiedSubject)
+{
+  // The type arguments of X and P can't meet both conditions on them. The
+  // condition with a `!` doesn't change that.
+  const char* methods[] = {
+    "  fun f[A: Any #any, P: Any val, X: P](x: D iso)\n"
+    "    : (D iso^, D iso^) ?\n"
+    "  =>\n"
+    "    iftype A! <: I box then\n"
+    "      iftype X <: U8 then\n"
+    "        iftype P <: String then (x, x) else error end\n"
+    "      else error end\n"
+    "    else error end\n",
+
+    "  fun f[A: Any #any, P: Any val, X: P](x: D iso)\n"
+    "    : (D iso^, D iso^) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[A: Any #any, P: Any val, X: P](x: D iso)\n"
+    "    : (D iso^, D iso^) iftype A! <: I box ?\n"
+    "  =>\n"
+    "    iftype X <: U8 then\n"
+    "      iftype P <: String then (x, x) else error end\n"
+    "    else error end\n",
+
+    "  fun f[P: Any #any, X: P](x: D iso): (D iso^, D iso^) ? =>\n"
+    "    iftype X! <: I box then\n"
+    "      iftype P <: U8 then (x, x) else error end\n"
+    "    else error end\n",
+
+    "  fun f[A: Any #any, P: Any val, X: P](x: D iso)\n"
+    "    : (D iso^, D iso^) ?\n"
+    "  =>\n"
+    "    iftype A^ <: I iso^ then\n"
+    "      iftype X <: U8 then\n"
+    "        iftype P <: String then (x, x) else error end\n"
+    "      else error end\n"
+    "    else error end\n"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    std::string src = std::string("trait I\n"
+      "class D is I\n"
+      "primitive O\n") + method;
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
 TEST_F(IftypeTest, NestedIftypeThatATypeReachesInBothOrders)
 {
   // A type satisfies both conditions, so x is consumed twice in the innermost
@@ -1384,9 +1436,8 @@ TEST_F(IftypeTest, NestedIftypeThatATypeReachesInBothOrders)
 
 TEST_F(IftypeTest, NestedIftypeThatATypeReachesUnderAliasedClause)
 {
-  // The clause on X! narrows X to a bound on X!. That isn't a bound on X, so
-  // the compiler must not use the narrowed X. The type arguments in the
-  // comments reach the innermost branch, where x is consumed twice.
+  // The type arguments in the comments meet every condition, so they reach the
+  // innermost branch, where x is consumed twice.
   const char* methods[] = {
     // C trn, Array[C trn] val and Array[C trn] val
     "  fun f[X: C #any, Y: Any val, Z: Y](x: D iso): (D iso^, D iso^) ? =>\n"
@@ -1412,8 +1463,7 @@ TEST_F(IftypeTest, NestedIftypeThatATypeReachesUnderAliasedClause)
     "  =>\n"
     "    iftype Y <: C iso then (x, x) else error end\n",
 
-    // C iso for each. With the narrowed X, the compiler drops Y, and in the
-    // second method X, from the unions in the constraints.
+    // C iso for each
     "  fun f[X: Any #any, Y: (C tag | X), Z: (C tag | Y)](x: D iso)\n"
     "    : (D iso^, D iso^) ?\n"
     "  =>\n"
@@ -7277,6 +7327,632 @@ TEST_F(IftypeTest, AliasedSubjectOfTagIsNotAlwaysIso)
   TEST_ERROR(src, "function body isn't the result type");
 }
 
+// Each `method` is in a primitive P. Foo has a method for a tag, a box and a
+// ref receiver, and Bar has one for a tag.
+static std::string modified_subject(const char* method)
+{
+  return std::string("class Foo\n"
+    "  fun tag t(): U8 => 1\n"
+    "  fun box b(): U8 => 2\n"
+    "  fun ref r(): U8 => 3\n"
+    "class Bar\n"
+    "  fun tag t(): U8 => 4\n"
+    "class H[X: Any #any]\n"
+    "  let f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "class Hold[X: Any #any]\n"
+    "  var f: X\n"
+    "  new create(f': X) => f = consume f'\n"
+    "  fun ref swap(f': X): X^ => f = consume f'\n"
+    "class Rel[Y: Any #any, X: Y]\n"
+    "trait Eq[X: Eq[X] #read]\n"
+    "type D1 is (Foo tag | Foo box)\n"
+    "type D2[Z] is (Z | D1)\n"
+    "primitive P\n"
+    "  fun f") + method + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+}
+
+TEST_F(IftypeTest, ModifiedSubjectAllowsEachCapabilityThatTakesTheBranch)
+{
+  const char* same = "right side must be a subtype of left side";
+
+  // A Foo iso takes a branch for `A! <: Foo tag`, and a Foo trn one for
+  // `A! <: Foo box`.
+  const char* programs[][2] =
+  {
+    {"[A: Foo #any](y: Foo ref) =>\n"
+     "    iftype A! <: Foo tag then let z: A = y end", same},
+    {"[A: Foo #any](y: Foo ref) =>\n"
+     "    iftype A! <: Foo box then let z: A = y end", same},
+    {"[A](y: Foo ref) =>\n"
+     "    iftype A! <: Foo tag then let z: A = y end", same},
+    {"[A: Foo #any](a: A) =>\n"
+     "    iftype A! <: Foo #share then let z: A = a end", same},
+    {"[A: Foo #any](a: A) =>\n"
+     "    iftype A! <: Foo #read then let z: A = a end", same},
+    {"[A: Any #any](a: A) =>\n"
+     "    iftype A! <: (Foo tag | Bar box) then let z: A = a end", same},
+    {"[A: Foo #any](a: A) =>\n"
+     "    iftype A! <: (Any tag & Foo tag) then let z: A = a end", same},
+    {"[A: Foo #any](a: A) =>\n"
+     "    iftype A! <: D1 then let z: A = a end", same},
+    {"[A: Foo #any](a: A) =>\n"
+     "    iftype A! <: D2[Foo val] then let z: A = a end", same},
+
+    // The bound comes from the constraint of another type parameter.
+    {"[A: Foo #any, B: Foo tag](a: A) =>\n"
+     "    iftype A! <: B then let z: A = a end", same},
+    {"[A: Foo #any, C: Foo iso, B: C!](a: A) =>\n"
+     "    iftype A! <: B then let z: A = a end", same},
+    {"[A: Foo #any, B: Foo iso](a: A) =>\n"
+     "    iftype A! <: B! then let z: A = a end", same},
+
+    // B can be a Foo tag where A is a Foo iso.
+    {"[A: Foo #any, B: Foo #any]() =>\n"
+     "    iftype A! <: B then let z: (Rel[B, A] | None) = None end",
+     "type argument is outside its constraint"},
+    {"[A: Foo #any, B: Foo #any]() =>\n"
+     "    iftype A! <: D2[B] then let z: (Rel[D2[B], A] | None) = None end",
+     "type argument is outside its constraint"},
+
+    // Nested conditions, and a tuple.
+    {"[A: Any #any](a: A) =>\n"
+     "    iftype A! <: Any tag then\n"
+     "      iftype A <: Foo #any then let z: A = a end end", same},
+    {"[A: Any #any](a: A) =>\n"
+     "    iftype A <: Foo #any then\n"
+     "      iftype A! <: Foo tag then let z: A = a end end", same},
+    {"[A: Any #any](a: A) =>\n"
+     "    iftype A! <: Foo #alias then\n"
+     "      iftype A! <: Foo tag then let z: A = a end end", same},
+    {"[A: Foo #any, B: Foo #any](a: A) =>\n"
+     "    iftype (B, A!) <: (Foo tag, Foo tag) then let z: A = a end", same},
+
+    // Capability sets without a type.
+    {"[A: Foo #any, B: #share](a: A) =>\n"
+     "    iftype A! <: B then let z: A = a end", same},
+    {"[A: Foo #any, B: #read](a: A) =>\n"
+     "    iftype A! <: B then let z: A = a end", same},
+
+    // Nested conditions on a type parameter without a constraint.
+    {"[A](a: A) =>\n"
+     "    iftype A! <: Foo tag then\n"
+     "      iftype A <: Foo #any then let z: A = a end end", same},
+    {"[A](a: A) =>\n"
+     "    iftype A! <: Foo box then\n"
+     "      iftype A <: Any #any then let z: A = a end end", same},
+
+    // Methods with a guard. In the second one, A is the constraint of B.
+    {"[A: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any](a: A) iftype A! <: Foo tag => let z: A = a", same},
+    {"[A: Foo #any, B: A](b: B) => None\n"
+     "  fun f[A: Foo #any, B: A](b: B) iftype A! <: Foo tag => let z: B = b",
+     same},
+    {"[A: Foo #any, B: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
+     "    iftype B <: Foo tag and A! <: Foo tag => let z: A = a", same},
+    {"[A: Foo #any, B: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
+     "    iftype A! <: Foo tag and B <: Foo tag => let z: A = a", same},
+    {"[A: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any](a: A)\n"
+     "    iftype A! <: Foo tag or A <: Foo box => let z: A = a", same},
+    {"[A: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any](a: A)\n"
+     "    iftype A <: Foo box or A! <: Foo tag => let z: A = a", same},
+
+    // An object literal and a lambda.
+    {"[A: Foo #any](h: Hold[A], y: Foo ref) =>\n"
+     "    iftype A! <: Foo box then\n"
+     "      let q = object\n"
+     "        fun apply(b: Hold[A], z: A) => b.swap(consume z)\n"
+     "      end\n"
+     "      q(h, y)\n"
+     "    end", "argument not assignable to parameter"},
+    {"[A: Foo #any](h: Hold[A], y: Foo ref) =>\n"
+     "    iftype A! <: Foo box then\n"
+     "      let q = {(b: Hold[A], z: A) => b.swap(consume z)}\n"
+     "      q(h, y)\n"
+     "    end", "argument not assignable to parameter"},
+
+    // The innermost branch runs for a Foo trn.
+    {"[X: Foo #any, Y: Any val](s: Foo iso): (Foo iso^, Foo iso^) ? =>\n"
+     "    iftype X! <: Foo box then\n"
+     "      iftype Y <: Array[X] val then\n"
+     "        iftype Y <: Array[Foo trn] val then (s, s) else error end\n"
+     "      else error end\n"
+     "    else error end",
+     "can't use a consumed local or field in an expression"},
+
+    {"[A: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any](a: A)\n"
+     "    iftype A <: Foo val or A! <: Foo tag or A <: Foo ref => let z: A = a",
+     same},
+    {"[A: Foo #any](a: A) => None\n"
+     "  new create() => None\n"
+     "  new make[A: Foo #any](a: A) => None\n"
+     "  new make[A: Foo #any](a: A) iftype A! <: Foo tag => let z: A = a",
+     same},
+
+    // `A^ <: Foo iso^` says that A is a Foo iso.
+    {"[A: Foo #any](a: A) =>\n"
+     "    iftype A^ <: Foo iso^ then let z: Foo iso = a end", same},
+    {"[A: Foo #any, B: Foo iso](a: A) =>\n"
+     "    iftype A^ <: B^ then let z: A = a end", same},
+
+    // A guard with a tuple.
+    {"[A: Foo #any, B: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
+     "    iftype (A!, B) <: (Foo tag, Foo tag) => let z: A = a", same},
+
+    // Both conditions have a `!` or a `^`, and one names the subject of the
+    // other.
+    {"[A: Foo #any, B: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
+     "    iftype A^ <: B and B! <: Foo tag => let z: A = a", same},
+    {"[A: Foo #any, B: Foo #any](a: A) => None\n"
+     "  fun f[A: Foo #any, B: Foo #any](a: A)\n"
+     "    iftype B! <: Foo tag and A^ <: B => let z: A = a", same},
+    {"[A: Foo #any, B: Foo #any](a: A) =>\n"
+     "    iftype (A^, B!) <: (B, Foo tag) then let z: A = a end", same},
+
+    // A view of a trn is a box.
+    {"[A: Any #any](x: box->A): (A^ | None) =>\n"
+     "    iftype A! <: Foo box then x else None end",
+     "function body isn't the result type"},
+
+    // A trn takes the branch, and the constraint of Eq's type parameter is
+    // #read.
+    {"[A: Any #any](a: A) =>\n"
+     "    iftype A! <: Eq[A] box then None end",
+     "type argument is outside its constraint"}
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program[0]);
+    TearDown();
+    SetUp();
+    TEST_ERROR(modified_subject(program[0]).c_str(), program[1]);
+  }
+}
+
+TEST_F(IftypeTest, ModifiedSubjectInGuardOfEachKindOfMethod)
+{
+  // G.g needs the narrowing. A Foo iso meets the second guard, but it can't be
+  // the type argument of G.t.
+  for(const char* method : {"primitive P\n  fun", "actor P\n  be",
+    "class P\n  new"})
+  {
+    SCOPED_TRACE(method);
+    std::string head = std::string("class Foo\n"
+      "primitive G\n"
+      "  fun g[X: Any val]() => None\n"
+      "  fun t[X: Any tag]() => None\n") + method + " f[A]() => None\n"
+      "  " + (strrchr(method, ' ') + 1) + " f[A]() iftype A! <: ";
+    std::string tail = "[A]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((head + "Foo val => G.g" + tail).c_str());
+
+    TearDown();
+    SetUp();
+    TEST_ERROR((head + "Foo tag => G.t" + tail).c_str(),
+      "type argument is outside its constraint");
+  }
+}
+
+TEST_F(IftypeTest, ModifiedSubjectInItsOwnConstraint)
+{
+  // The number of errors for a guard and for an iftype. An iftype has one
+  // condition, so -1 leaves it out.
+  struct { const char* params; const char* condition; int guard; int iftype; }
+    cases[] =
+  {
+    {"A: Foo #any", "A! <: A", 1, 1},
+    {"A: Foo #any", "A^ <: A", 1, 1},
+    {"A: Foo #any", "A! <: Same[A]", 1, 1},
+    {"A: Foo #any, B: Foo #any", "A! <: (A | B)", 1, 1},
+    {"A: Foo #any, B: A", "A! <: B", 1, 0},
+    {"A: Foo #any, B: A", "A <: B", 1, 0},
+    {"A: Foo #any, B: A", "B! <: Foo box and A! <: B", 3, -1},
+    {"A: Foo #any, B: A", "A! <: B and B! <: Foo box", 3, -1},
+    {"A: Foo #any, B: A", "B! <: Foo tag and A! <: B!", 3, -1},
+    {"A: Foo #any, B: Foo #any", "(A!, B!) <: (B, A)", 2, 2},
+    {"A, B: Foo #any", "A <: B and B! <: A", 1, -1},
+    {"A, B: Foo #any", "A! <: B or A <: (A | Foo tag)", 1, -1},
+    {"A, B: Foo #any", "(A, B!) <: (B, A)", 1, 1},
+    {"A, B: A", "B! <: Foo box and A! <: B", 1, -1},
+    {"A", "A! <: (A | Foo box)", 1, 1},
+    {"A", "A! <: (Foo ref | A) or A <: Foo box", 1, -1},
+
+    // A type parameter can lead back to itself if none of the type parameters
+    // on the way has a constraint of its own.
+    {"A", "A! <: A", 0, 0},
+    {"A, B: A", "A! <: B", 0, 0},
+    {"A, B: A", "A^ <: B", 0, 0},
+    {"A, B: A!", "A! <: B", 0, 0},
+    {"A, B: A, C: B", "A! <: C", 0, 0},
+    {"A, B", "(A!, B!) <: (B, A)", 0, 0},
+    {"A, B", "(A!, B) <: (B, A)", 0, 0},
+    {"A, B", "A! <: B and B! <: A", 0, -1},
+    {"A, B", "A <: B and B! <: A", 0, -1}
+  };
+
+  const char* error = "can't appear directly in its own constraint";
+  const char* errors[] = {error, error, error, NULL};
+
+  for(const auto& c : cases)
+  {
+    std::string method = std::string("[") + c.params + "]()";
+    std::string condition = std::string(" iftype ") + c.condition;
+    std::string guard = method + " => None\n  fun f" + method + condition +
+      " => None";
+    std::string iftype = method + " =>\n   " + condition + " then None end";
+
+    SCOPED_TRACE(method + condition);
+
+    for(int i = 0; i < 2; i++)
+    {
+      int count = (i == 0) ? c.guard : c.iftype;
+      std::string src = "type Same[X] is X\n" +
+        modified_subject(((i == 0) ? guard : iftype).c_str());
+
+      TearDown();
+      SetUp();
+
+      if(count == 0)
+        TEST_COMPILE(src.c_str());
+      else if(count > 0)
+        DO(test_expected_errors(src.c_str(), "ir", &errors[3 - count]));
+    }
+  }
+}
+
+TEST_F(IftypeTest, ModifiedSubjectReportsArrowOrTupleInAlias)
+{
+  const char* programs[][2] =
+  {
+    {"type R is (box->Foo ref | U8)\n",
+     "constraint contains an arrow type; arrow types can't be used as type "
+     "constraints"},
+    {"type R is ((U8, U8) | Foo tag)\n",
+     "constraint contains a tuple; tuple types can't be used as type "
+     "constraints"}
+  };
+  const char* methods[] =
+  {
+    "[A](a: A) => iftype A! <: R then None end",
+    "[A](a: A) => iftype A^ <: R then None end",
+    "[A](a: A) => None\n"
+    "  fun f[A](a: A) iftype A! <: R => None",
+    "[A](a: A) => None\n"
+    "  fun f[A](a: A) iftype A <: Foo ref or A! <: R => None"
+  };
+
+  for(const auto& program : programs)
+  {
+    for(const char* method : methods)
+    {
+      SCOPED_TRACE(std::string(program[0]) + method);
+      TearDown();
+      SetUp();
+      TEST_ERROR((program[0] + modified_subject(method)).c_str(), program[1]);
+    }
+  }
+}
+
+TEST_F(IftypeTest, ModifiedSubjectReportsCapabilityOnAliasToTypeParameter)
+{
+  // U2 is an alias to its type parameter or Bar.
+  const char* rights[] =
+  {
+    "U2[B] box",
+    "U2[B] tag",
+    "W[B]",
+    "(Foo tag | U2[B] box)"
+  };
+
+  for(const char* right : rights)
+  {
+    for(const char* subject : {"A", "A!", "A^"})
+    {
+      SCOPED_TRACE(std::string(subject) + " <: " + right);
+      std::string aliases = "type U2[X] is (X | Bar box)\n"
+        "type W[X] is (U2[X] box | Foo tag)\n";
+      std::string condition = std::string("iftype ") + subject + " <: " + right;
+      std::string head = "[A: Foo #any, B: Foo #any](a: A)";
+      std::string expr = head + " =>\n    " + condition + " then None end";
+      std::string guard = head + " => None\n  fun f" + head + " " + condition +
+        " => None";
+
+      TearDown();
+      SetUp();
+      TEST_ERROR((aliases + modified_subject(expr.c_str())).c_str(),
+        "can't specify a capability for an alias to a type parameter in an "
+        "iftype condition");
+
+      TearDown();
+      SetUp();
+      TEST_ERROR((aliases + modified_subject(guard.c_str())).c_str(),
+        "can't specify a capability for an alias to a type parameter in an "
+        "iftype guard");
+    }
+  }
+}
+
+TEST_F(IftypeTest, InheritedOrGuardThatNamesATypeParameterBoundByTheSubject)
+{
+  // B's constraint is A, so a clause that puts B in A's constraint puts B in
+  // its own.
+  const char* methods[][2] =
+  {
+    {"A: (Foo trn | Foo val), B: A!", "A! <: B or A <: Foo box"},
+    {"A: (Foo trn | Foo val), B: A!", "A! <: (B | Foo tag) or A <: Foo box"},
+    {"A: (Foo trn | Foo val), B: A!", "A! <: B or A^ <: Foo box"},
+    {"A: Foo trn, B: A!", "A! <: (B | Foo tag) or A^ <: Foo box"}
+  };
+
+  for(const auto& method : methods)
+  {
+    SCOPED_TRACE(method[1]);
+    TearDown();
+    SetUp();
+    std::string src = std::string("class Foo\n"
+      "trait val T\n"
+      "  fun f[") + method[0] + "](): Bool => false\n"
+      "  fun f[" + method[0] + "](): Bool iftype " + method[1] + " => true\n"
+      "primitive Q is T\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TEST_ERROR(src.c_str(),
+      "type parameter 'B' can't appear directly in its own constraint");
+  }
+}
+
+TEST_F(IftypeTest, InheritedOrGuardOnTypeParameterOfTrait)
+{
+  // K's guard has no clause for U16 or for String. The subject of the other
+  // clause is a type argument.
+  for(const char* arg : {"(U8 | U16)", "(U8, U16)", "(I val & Any val)", "U8"})
+  {
+    for(const char* clause : {"X <: Y", "X! <: Y", "X^ <: Y"})
+    {
+      SCOPED_TRACE(std::string(arg) + ", " + clause);
+      TearDown();
+      SetUp();
+      std::string src = std::string("interface I\n"
+        "trait T[X, Y]\n"
+        "  fun f(): U8 => 0\n"
+        "  fun f(): U8 iftype ") + clause + " or X <: U16 or X <: String => 1\n"
+        "class K[Z] is T[" + arg + ", Z]\n"
+        "actor Main\n"
+        "  new create(env: Env) => K[" + arg + "].f()\n";
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IftypeTest, InheritedGuardOnModifiedSubjectWithSignatureThatNamesIt)
+{
+  const char* signatures[] =
+  {
+    "f[A: P1](a: A): U8",
+    "f[A: P1](a: H[A]): U8",
+    "f[A: P1](a: A): (A | U8)",
+
+    // The guard doesn't narrow B.
+    "f[A: P1, B: P1](b: B): U8",
+    "f[A: P1, B: P1](b: H[B]): U8",
+    "f[A: P1, B: P1](b: B): (B | U8)",
+    "f[A: P1, B: P1](): (B | U8)"
+  };
+
+  for(const char* signature : signatures)
+  {
+    for(const char* args : {"Any val, String val", "(U16 | U8), U16",
+      "Any ref, Foo ref", "Any val, Any val", "((U16, U16) | U8), U8"})
+    {
+      for(const char* subject : {"A", "A!", "A^"})
+      {
+        SCOPED_TRACE(std::string(signature) + " " + args + " " + subject);
+        TearDown();
+        SetUp();
+        std::string src = std::string("class Foo\n"
+          "class H[X]\n"
+          "trait T[P1, X]\n"
+          "  fun ") + signature + " => 0\n"
+          "  fun " + signature + " iftype " + subject + " <: X => 1\n"
+          "class K is T[" + args + "]\n"
+          "actor Main\n"
+          "  new create(env: Env) => K\n";
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+TEST_F(IftypeTest, InheritedOrGuardWithTupleForAModifiedSubject)
+{
+  // K's guard has no clause on Q.
+  for(const char* arg : {"(U8, U8)", "Pair", "(Pair | U8)", "(Foo tag, U8)"})
+  {
+    for(const char* subject : {"A!", "A^", "A"})
+    {
+      SCOPED_TRACE(std::string(subject) + " <: " + arg);
+      TearDown();
+      SetUp();
+      std::string src = std::string("class Foo\n"
+        "type Pair is (Foo tag, U8)\n"
+        "trait val T[P, Q]\n"
+        "  fun f[A: Any val](): U8 => 0\n"
+        "  fun f[A: Any val](): U8 iftype ") + subject + " <: P or A <: Q =>\n"
+        "    iftype A <: U8 then 2 else 1 end\n"
+        "  fun g[A](a: A): (P | None) => None\n"
+        "  fun g[A](a: A): (P | None) iftype " + subject +
+        " <: (P & P) or A <: (Q & Foo val) =>\n"
+        "    iftype A <: P then consume a else None end\n"
+        "class val K is T[" + arg + ", Foo ref]\n"
+        "actor Main\n"
+        "  new create(env: Env) => K.f[U8]()\n";
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IftypeTest, ModifiedSubjectWithAliasOfExponentialSize)
+{
+  // Each alias has twice the members of the one before it.
+  std::string aliases = "type X0 is (Foo tag | Bar box)\n";
+
+  for(int i = 1; i <= 24; i++)
+  {
+    std::string before = "X" + std::to_string(i - 1);
+    aliases += "type X" + std::to_string(i) + " is ((" + before +
+      " & Foo tag) | (" + before + " & Any tag))\n";
+  }
+
+  TEST_COMPILE((aliases + modified_subject("[A](a: A): U8 =>\n"
+    "    iftype A! <: X24 then\n"
+    "      iftype A <: Foo iso then a.t() else 0 end\n"
+    "    else 0 end")).c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERROR((aliases + modified_subject("[A](a: A) =>\n"
+    "    iftype A! <: X24 then let z: A = a end")).c_str(),
+    "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, DefaultTypeArgumentWithIntersectionKeepsItsCapability)
+{
+  // The type argument of the alias comes from the default. All of it counts
+  // for the capability of A.
+  const char* src =
+    "trait T\n"
+    "class C is T\n"
+    "type Al[Y: Any #any, X: Any #any = (Y & T val)] is X\n"
+    "actor Q[B: Any #any, A: Al[B]]\n"
+    "  be g(a: A) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => Q[C val, C val].g(recover val C end)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, ModifiedSubjectStillNarrows)
+{
+  const char* methods[] =
+  {
+    "[A: Foo #any](a: A): U8 => iftype A! <: Foo box then a.b() else 0 end",
+    "[A](a: A): U8 => iftype A! <: Foo box then a.b() else 0 end",
+    "[A](a: A): U8 => iftype A! <: Foo tag then a.t() else 0 end",
+    "[A](a: A): U8 => iftype A! <: Foo #read then a.b() else 0 end",
+    "[A](a: A): U8 => iftype A! <: Foo ref then a.r() else 0 end",
+    "[A](a: A): U8 => iftype A! <: (Foo box | Bar tag) then a.t() else 0 end",
+    "[A](a: A): U8 => iftype A! <: D1 then a.t() else 0 end",
+    "[A](a: A): U8 => iftype A! <: D2[Bar tag] then a.t() else 0 end",
+    "[A](a: A) => iftype A! <: Foo box then let z: Foo box = a end",
+    "[A](a: A) => iftype A! <: Foo tag then let z: Foo tag = a end",
+    "[A: Foo #any, B: #read](a: A): U8 =>\n"
+    "    iftype A! <: B then a.b() else 0 end",
+
+    // The right side says nothing about A, and A has no constraint.
+    "[A](a: A): U8 =>\n"
+    "    iftype A! <: A then\n"
+    "      iftype A <: Foo val then a.b() else 0 end\n"
+    "    else 0 end",
+    "[A](a: A): U8 =>\n"
+    "    iftype A^ <: A^ then\n"
+    "      iftype A <: Foo val then a.b() else 0 end\n"
+    "    else 0 end",
+    "[A, B: A](a: A): U8 =>\n"
+    "    iftype A^ <: B^ then\n"
+    "      iftype A <: Foo val then a.b() else 0 end\n"
+    "    else 0 end",
+    "[A, B](a: A): U8 =>\n"
+    "    iftype A! <: B then\n"
+    "      iftype A <: Foo iso then a.b() else 0 end\n"
+    "    else 0 end",
+    "[A, B](a: A): U8 =>\n"
+    "    iftype A^ <: B^ then\n"
+    "      iftype A <: Foo val then a.b() else 0 end\n"
+    "    else 0 end",
+    "[A, B](a: A): U8 =>\n"
+    "    iftype A! <: (Foo box | B) then\n"
+    "      iftype A <: Foo trn then a.b() else 0 end\n"
+    "    else 0 end",
+    "[A, B](a: A): U8 =>\n"
+    "    iftype A! <: B then\n"
+    "      iftype A! <: Foo box then a.b() else 0 end\n"
+    "    else 0 end",
+    "[A, B](a: A): U8 => 0\n"
+    "  fun f[A, B](a: A): U8 iftype A! <: B and A <: Foo iso => a.b()",
+    "[A, B](a: A) =>\n"
+    "    iftype A! <: B then\n"
+    "      let q = object fun g(x: A): U8 =>\n"
+    "        iftype A <: Foo box then x.b() else 0 end end\n"
+    "    end",
+
+    // The right side still narrows A.
+    "[A](a: A) => iftype A! <: Foo val then let z: A = a; let y: Foo val = z\n"
+    "    end",
+    "[A](a: A) => iftype A! <: Foo #share then\n"
+    "    let h = recover val H[A](consume a) end end",
+    "[A: Foo #read](a: A) => iftype A! <: Foo box then let z: A = a end",
+    "[A](a: A) => iftype A! <: Foo box then\n"
+    "    iftype A <: Foo trn then let z: Foo trn = consume a end end",
+    "[A: Any #any, B: Foo tag](a: A): U8 =>\n"
+    "    iftype A! <: B then a.t() else 0 end",
+    "[A, B](a: A): U8 =>\n"
+    "    iftype A! <: (B & Foo tag) then a.t() else 0 end",
+    "[A: Any #any, C: Foo tag, B: C](a: A): U8 =>\n"
+    "    iftype A! <: B then a.t() else 0 end",
+    "[A: Any #any, B: Foo val](a: A) =>\n"
+    "    iftype A! <: B then let z: B = a end",
+    "[A: Any #alias, B: Any #share](a: A) =>\n"
+    "    iftype A! <: B then let z: B = a end",
+    "[A: Foo #alias, B: Foo #any]() =>\n"
+    "    iftype A! <: B then let z: (Rel[B, A] | None) = None end",
+    "[A](a: A) => iftype A^ <: Foo iso^ then let z: Foo iso = consume a end",
+    "[A](a: A): U8 => iftype A^ <: Foo box then a.b() else 0 end",
+    "[A](a: A): U8 => 0\n"
+    "  fun f[A](a: A): U8 iftype A! <: Foo box => a.b()",
+    "[A](a: A): U8 => 0\n"
+    "  fun f[A](a: A): U8 iftype A! <: Foo box or A! <: Bar box => a.t()",
+    "[A](a: A): U8 => 0\n"
+    "  fun f[A](a: A): U8 iftype A! <: Foo box and A <: Foo trn => a.b()",
+
+    "[A: Any #any](a: A) =>\n"
+    "    iftype A <: Eq[A] #read then None end",
+    "[A, B: Foo #any](a: A) => None\n"
+    "  fun f[A, B: Foo #any](a: A) iftype A! <: H[D2[B] iso] ref => None",
+    "[A: Any #read](a: A) =>\n"
+    "    iftype A! <: Eq[A] box then None end",
+
+    // The `!` is only on the subject of one clause: A can't be a Foo trn.
+    "[A: Foo #any](a: A, y: Foo ref) => None\n"
+    "  fun f[A: Foo #any](a: A, y: Foo ref)\n"
+    "    iftype A! <: Foo ref or A <: Foo box => let z: A = y",
+    "[A: Foo #any](a: A, y: Foo ref) => None\n"
+    "  fun f[A: Foo #any](a: A, y: Foo ref)\n"
+    "    iftype A <: Foo box or A! <: Foo ref => let z: A = y"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(modified_subject(method).c_str());
+  }
+}
+
 TEST_F(IftypeTest, InheritedDefaultArgumentUsesNarrowedTypeParameter)
 {
   // The guard, or the clause of it about f's type parameter, always holds, so
@@ -7650,8 +8326,7 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
 
 TEST_F(IftypeTest, NoCapabilityLeftInInheritedGuard)
 {
-  // `Y` in `K` makes some clauses of the inherited guard always true. The first
-  // clause leaves no capability for `A`, because a trn isn't in #read.
+  // `Y` in `K` makes some clauses of the inherited guard always true.
   const char* methods[][2] =
   {
     {"A: C trn, B: A", "A! <: Z and B! <: C box and A! <: C box"},
@@ -7891,8 +8566,8 @@ TEST_F(IftypeTest, LiteralWithConstraintThatNamesANarrowing)
 TEST_F(IftypeTest, NarrowingOutsideTheConstraintOfAnotherMethod)
 {
   // The program names these, and they have type parameters of their own. No
-  // capability is left for `A` in the last two branches, but a C trn takes the
-  // one with the subject `A!`.
+  // capability is left for `A` in the second branch. A C trn takes the last
+  // one.
   const char* narrowings[][2] =
   {
     {"C tag", "A <: C box"},
@@ -8129,7 +8804,7 @@ TEST_F(IftypeTest, LiteralWithSpecializationInABranchThatNeverRuns)
 
 TEST_F(IftypeTest, LiteralInAGuardedMethod)
 {
-  // No capability is left for `A` under the first two guards. A C trn meets the
+  // No capability is left for `A` under the first guard. A C trn meets the
   // second one.
   const char* guards[][2] =
   {
