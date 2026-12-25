@@ -758,8 +758,8 @@ static bool check_method_instances(consumed_field_t* f, pass_opt_t* opt,
 
 // Checks the methods that a call of `name` on `type` can run, with the method
 // type arguments `typeargs` or NULL. `method_ref` is the node for an error that
-// isn't in one of those methods. If C makes the call, it's the argument of the
-// FFI call. `param` is as for check_method.
+// isn't in one of those methods. If C makes the call, it's the bare lambda
+// expression passed to C. `param` is as for check_method.
 static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* method_ref, ast_t* receiver, ast_t* type,
   const char* name, ast_t* typeargs, size_t param)
@@ -931,18 +931,53 @@ static bool check_method_ref_body(consumed_field_t* f, pass_opt_t* opt,
   return check_method_ref(f, opt, in, method_ref, METHOD_BODY);
 }
 
-// Checks the body of the bare lambda that `arg`, an argument of an FFI call,
-// passes to C, if the type says which lambda it is. An error is at `arg` itself
-// only if the second run stops at a limit. Then has_error returns the first
-// run's error instead.
+typedef struct ffi_arg_ctx_t
+{
+  consumed_field_t* f;
+  pass_opt_t* opt;
+  instance_t* in;
+} ffi_arg_ctx_t;
+
+static void pick_consumed_iftype_branches(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* ctx)
+{
+  ffi_arg_ctx_t* c = (ffi_arg_ctx_t*)ctx;
+  ast_t* taken = iftype_decided_branch(c->opt, iftype_set);
+
+  if(taken != NULL)
+  {
+    *first = taken;
+    *second = NULL;
+    return;
+  }
+
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  AST_GET_CHILDREN(left_control, sub, super, left);
+
+  *first = ((c->in != NULL) &&
+    condition_never_holds(c->opt, c->in->reify, sub, super)) ? NULL : left;
+  *second = right;
+}
+
+static bool check_consumed_ffi_lambda(ast_t* expr, ast_t* type,
+  const char* method, void* ctx)
+{
+  ffi_arg_ctx_t* c = (ffi_arg_ctx_t*)ctx;
+  return check_call_as_written(c->f, c->opt, c->in, expr, expr, type, method,
+    NULL, METHOD_BODY);
+}
+
+// Checks the body of each bare lambda that `arg`, an argument of an FFI call,
+// passes to C, when `arg` has a concrete bare-lambda type or is a
+// `Pointer[None]` expression containing bare lambdas. An error is at the
+// lambda expression itself only if the second run stops at a limit. Then
+// has_error returns the first run's error instead.
 static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* arg)
 {
-  ast_t* type = ast_type(arg);
-  const char* name = bare_lambda_method(type, opt);
-
-  return (name == NULL) || check_call_as_written(f, opt, in, arg, arg, type,
-    name, NULL, METHOD_BODY);
+  ffi_arg_ctx_t ctx = {f, opt, in};
+  return control_visit_ffi_arg_bare_lambdas(opt, arg,
+    pick_consumed_iftype_branches, check_consumed_ffi_lambda, &ctx);
 }
 
 // Checks the default arguments that `arg` stands for. `arg` is an argument that

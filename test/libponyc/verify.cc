@@ -43198,6 +43198,245 @@ TEST_F(VerifyTest, BareLambdaAsFFIArgumentWhileConsumedCompiles)
   }
 }
 
+TEST_F(VerifyTest, BareLambdaInIftypePointerNoneWhileConsumed)
+{
+  const char* prefix =
+    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "use @cb_alias[None](p: VoidPtr)\n"
+    "type VoidPtr is Pointer[None] tag\n"
+    "type ViewVoidPtr[T: Any #read] is T->Pointer[None] ref\n"
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive Disp\n"
+    "  fun dispose() => None\n"
+    "trait TagTrait\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive GPtr[X: Any #any]\n"
+    "  fun register() =>\n"
+    "    @cb_ptr(iftype X <: K then @{(c: C) => c.a} else Pointer[U8] end)\n"
+    "  fun else_bad() =>\n"
+    "    @cb_ptr(iftype X <: K then Pointer[U8] else @{(c: C) => c.a} end)\n"
+    "  fun jumps_else() =>\n"
+    "    try\n"
+    "      @cb_ptr(iftype X <: K then @{(c: C) => c.a} else error end)\n"
+    "    end\n"
+    "  fun recover_jumps_else() =>\n"
+    "    try\n"
+    "      @cb_ptr(recover val\n"
+    "        (iftype X <: K then @{(c: C) => c.a} else error end) end)\n"
+    "    end\n"
+    "  fun with_jumps_else() =>\n"
+    "    try\n"
+    "      @cb_ptr(with d = Disp do\n"
+    "        iftype X <: K then @{(c: C) => c.a} else error end end)\n"
+    "    end\n"
+    "  fun iftype_break(cond: Bool) =>\n"
+    "    @cb_ptr(while cond do\n"
+    "      iftype X <: K then break @{(c: C) => c.a}\n"
+    "      else break @{() => None} end\n"
+    "    else\n"
+    "      @{(n: U8) => None}\n"
+    "    end)\n"
+    "  fun def_then(x: None =\n"
+    "    @cb_ptr(iftype X <: K then @{(c: C) => c.a} else Pointer[U8] end))\n"
+    "  =>\n"
+    "    None\n"
+    "  fun def_else(x: None =\n"
+    "    @cb_ptr(iftype X <: K then Pointer[U8] else @{(c: C) => c.a} end))\n"
+    "  =>\n"
+    "    None\n"
+    "  fun def_trait(x: None =\n"
+    "    @cb_ptr(iftype X <: TagTrait then @{(c: C) => c.a}\n"
+    "      else Pointer[U8] end))\n"
+    "  =>\n"
+    "    None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref run[Y: Any #any, Z: Any #read](cond: Bool, cond2: Bool,\n"
+    "    vp: Y->Pointer[None] ref, avp: ViewVoidPtr[Z])\n"
+    "  =>\n"
+    "    let f = @{(c: C) => c.a}\n"
+    "    ";
+
+  const char* pass = CANT_PASS_TO_C("a");
+  const char* uses = INFO_USES_FIELD("a");
+
+  struct {const char* use; const char* error;} const rejected[] =
+  {
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then f else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then Pointer[U8] else f end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then @{(c: C) => c.a} "
+      "else NullablePointer[S].none() end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then @{(c: C) => c.a} else USize(0) end); K)",
+      pass},
+    {"a = (Sink(consume a); "
+      "@cb_alias(iftype Y <: K then f else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr((let t = U8(0); iftype Y <: K then f "
+      "else Pointer[U8] end)); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "iftype Y <: K then f else Pointer[I32] end "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then f else @{() => None} end); K)", pass},
+    {"a = (Sink(consume a); try "
+      "@cb_ptr(iftype Y <: K then error "
+      "elseif Y <: U8 then f else Pointer[U8] end) end; K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(if cond then f else @{() => None} end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(if cond then @{() => None} else f end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(if cond then vp else f end) "
+      "else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(if cond then avp else f end) "
+      "else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(recover tag "
+      "iftype Y <: K then f else @{() => None} end end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "while cond do if cond then break f end; @{() => None} "
+      "else @{(n: U8) => None} end else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "while cond do break (if cond2 then break f end; @{() => None}) "
+      "else @{(n: U8) => None} end else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "while cond do break (if cond2 then break f else @{() => None} end) "
+      "else @{(n: U8) => None} end else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "while cond do "
+      "while cond2 do None else break f end; @{() => None} "
+      "else @{(n: U8) => None} end else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "while (if cond then break f end; cond2) do @{() => None} "
+      "else @{(n: U8) => None} end else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "while cond do f else @{() => None} end "
+      "else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "while cond do @{() => None} else f end "
+      "else Pointer[I32] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(try if cond then error end; f else @{() => None} end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(try if cond then error end; @{() => None} else f end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(try (if cond then f else @{() => None} end) then None end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(match cond | true => f else @{() => None} end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(match cond | true => @{() => None} | false => f end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(match cond | true => @{() => None} else f end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(repeat if cond then break f end; @{() => None} until cond end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(repeat @{() => None} until (if cond then break f end; cond2) end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(repeat if cond then break end; f until cond2 "
+      "else @{() => None} end) else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(repeat if cond then break end; @{() => None} until cond2 "
+      "else f end) else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); "
+      "@cb_ptr(iftype Y <: K then "
+      "(with d = Disp do if cond then f else @{() => None} end end) "
+      "else Pointer[U8] end); K)", pass},
+    {"a = (Sink(consume a); GPtr[K].register(); K)",
+      CANT_CALL("register", "a")},
+    {"a = (Sink(consume a); GPtr[Y].register(); K)",
+      CANT_CALL("register", "a")},
+    {"a = (Sink(consume a); GPtr[U8].else_bad(); K)",
+      CANT_CALL("else_bad", "a")},
+    {"a = (Sink(consume a); GPtr[K].jumps_else(); K)",
+      CANT_CALL("jumps_else", "a")},
+    {"a = (Sink(consume a); GPtr[K].recover_jumps_else(); K)",
+      CANT_CALL("recover_jumps_else", "a")},
+    {"a = (Sink(consume a); GPtr[K].with_jumps_else(); K)",
+      CANT_CALL("with_jumps_else", "a")},
+    {"a = (Sink(consume a); GPtr[K].iftype_break(cond); K)",
+      CANT_CALL("iftype_break", "a")},
+    {"a = (Sink(consume a); GPtr[U8].def_else(); K)",
+      CANT_CALL("def_else", "a")}
+  };
+
+  for(auto& c : rejected)
+  {
+    SCOPED_TRACE(c.use);
+    std::string src = std::string(prefix) + c.use;
+    DO(test_expected_error_with_frame(src.c_str(), "verify", c.error, uses));
+    TearDown();
+    SetUp();
+  }
+
+  const char* accepted[] =
+  {
+    "a = (Sink(consume a); "
+    "@cb_ptr(iftype Y <: K then @{(c: C) => None} else Pointer[U8] end); K)",
+    "a = (Sink(consume a); "
+    "@cb_ptr(iftype Y <: K then "
+    "while cond do "
+    "(while cond2 do break f end); @{() => None} "
+    "else @{(n: U8) => None} end else Pointer[I32] end); K)",
+    "a = (Sink(consume a); GPtr[U8].register(); K)",
+    "a = (Sink(consume a); GPtr[U8].jumps_else(); K)",
+    "a = (Sink(consume a); GPtr[U8].recover_jumps_else(); K)",
+    "a = (Sink(consume a); GPtr[U8].with_jumps_else(); K)",
+    "a = (Sink(consume a); GPtr[U8].iftype_break(cond); K)",
+    "a = (Sink(consume a); GPtr[U8].def_then(); K)",
+    "a = (Sink(consume a); GPtr[K].def_else(); K)",
+    "a = (Sink(consume a); GPtr[U8].def_trait(); K)"
+  };
+
+  for(const char* use : accepted)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(prefix) + use;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
 TEST_F(VerifyTest, BareLambdaAsFFIArgumentWhileConsumedErrorPlaces)
 {
   // Each lambda that uses the field has its own error.

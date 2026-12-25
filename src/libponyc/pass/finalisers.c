@@ -464,6 +464,40 @@ static bool can_become_bare(ast_t* type)
   }
 }
 
+typedef struct ffi_send_ctx_t
+{
+  pass_opt_t* opt;
+  final_check_t* check;
+  int result;
+} ffi_send_ctx_t;
+
+static void pick_final_iftype_branches(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* ctx)
+{
+  ffi_send_ctx_t* c = (ffi_send_ctx_t*)ctx;
+  ast_t* taken = iftype_decided_branch(c->opt, iftype_set);
+
+  if(taken != NULL)
+  {
+    *first = taken;
+    *second = NULL;
+    return;
+  }
+
+  AST_GET_CHILDREN(iftype_set, left, right);
+  *first = ast_childidx(left, 2);
+  *second = right;
+}
+
+static bool check_final_ffi_lambda(ast_t* expr, ast_t* type,
+  const char* method, void* ctx)
+{
+  (void)expr;
+  ffi_send_ctx_t* c = (ffi_send_ctx_t*)ctx;
+  c->result |= check_named_method_send(c->opt, type, method, NULL, c->check);
+  return true;
+}
+
 // C can call a bare lambda that is an argument of `ast`, an FFI call. An
 // argument whose type is only a bare lambda type is allowed: an actor's _final
 // can pass a stored callback to a C function that unregisters it.
@@ -471,21 +505,20 @@ static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
   final_check_t* check)
 {
   AST_GET_CHILDREN(ast, id, typeargs, positional);
-  int r = FINAL_NO_SEND;
+  ffi_send_ctx_t ctx = {opt, check, FINAL_NO_SEND};
+  bool check_builtin_param = (check->used == TYPEARGS_NONE) &&
+    ast_in_builtin(ast);
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
-    ast_t* type = ast_type(arg);
-    const char* name = bare_lambda_method(type, opt);
+    control_visit_ffi_arg_bare_lambdas(opt, arg, pick_final_iftype_branches,
+      check_final_ffi_lambda, &ctx);
 
-    if(name != NULL)
-      r |= check_named_method_send(opt, type, name, NULL, check);
-    else if((check->used == TYPEARGS_NONE) && ast_in_builtin(ast) &&
-      can_become_bare(type))
-      r |= FINAL_MAY_SEND;
+    if(check_builtin_param && can_become_bare(ast_type(arg)))
+      ctx.result |= FINAL_MAY_SEND;
   }
 
-  return r;
+  return ctx.result;
 }
 
 // `ast` is a call or an addressof on a method.

@@ -1487,7 +1487,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   if(!fits &&
-    !(retyped = iftype_retype_to_fit(opt, right, wl_type, false, &info)))
+    !(retyped = iftype_retype_to_fit(opt, right, wl_type, IFTYPE_FIT_NORMAL,
+      &info)))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");
 

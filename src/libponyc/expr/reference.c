@@ -210,7 +210,7 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
       ok = false;
     }
     else if(!is_subtype(init_type, type, &err, opt) &&
-      !iftype_retype_to_fit(opt, init, type, false, &err))
+      !iftype_retype_to_fit(opt, init, type, IFTYPE_FIT_NORMAL, &err))
     {
       ast_error_frame(&err2, init,
         "default argument is not a subtype of the parameter type");
@@ -3130,7 +3130,7 @@ static bool check_return_type(pass_opt_t* opt, ast_t* ast)
   if(!is_subtype(body_type, type, &info, opt))
   {
     ast_t* last = ast_childlast(body);
-    ok = iftype_retype_to_fit(opt, body, type, false, &info);
+    ok = iftype_retype_to_fit(opt, body, type, IFTYPE_FIT_NORMAL, &info);
 
     if(!ok)
     {

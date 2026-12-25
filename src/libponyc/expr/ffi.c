@@ -1,4 +1,5 @@
 #include "ffi.h"
+#include "control.h"
 #include "reference.h"
 #include "literal.h"
 #include "../type/subtype.h"
@@ -13,9 +14,33 @@
 #include "ponyassert.h"
 #include <string.h>
 
-// Whether `param_type` is `Pointer[None]` and an FFI call accepts an argument
-// of type `arg_type` for it as a C `void*`, whatever the capabilities.
-static bool void_star_param(ast_t* param_type, ast_t* arg_type)
+static bool ffi_void_star_arg(ast_t* arg_type)
+{
+  switch(ast_id(arg_type))
+  {
+    case TK_ARROW:
+      return ffi_void_star_arg(ast_childidx(arg_type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(arg_type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = ffi_void_star_arg(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return is_pointer(arg_type) ||
+        is_nullable_pointer(arg_type) ||
+        is_literal(arg_type, "USize");
+  }
+}
+
+bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type)
 {
   pony_assert(param_type != NULL);
   pony_assert(arg_type != NULL);
@@ -23,8 +48,11 @@ static bool void_star_param(ast_t* param_type, ast_t* arg_type)
   if(ast_id(param_type) == TK_TYPEALIASREF)
   {
     ast_t* unfolded = typealias_unfold(param_type);
-    pony_assert(unfolded != NULL);
-    bool r = void_star_param(unfolded, arg_type);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool r = ffi_void_star_param(unfolded, arg_type);
     ast_free_unattached(unfolded);
     return r;
   }
@@ -34,20 +62,10 @@ static bool void_star_param(ast_t* param_type, ast_t* arg_type)
 
   ast_t* type_args = ast_childidx(param_type, 2);
 
-  if(ast_childcount(type_args) != 1 || !is_none(ast_child(type_args)))
+  if((ast_childcount(type_args) != 1) || !is_none(ast_child(type_args)))
     return false;
 
-  // Parameter type is Pointer[None]
-  // If the argument is Pointer[A], NullablePointer[A] or USize, allow it
-  while(ast_id(arg_type) == TK_ARROW)
-    arg_type = ast_childidx(arg_type, 1);
-
-  if(is_pointer(arg_type) ||
-    is_nullable_pointer(arg_type) ||
-    is_literal(arg_type, "USize"))
-    return true;
-
-  return false;
+  return ffi_void_star_arg(arg_type);
 }
 
 // Whether `type` names a private type of another package, which a program can't
@@ -118,9 +136,7 @@ static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
   ast_free_unattached(a_seen);
 }
 
-// Whether `type` is a tuple, or a union that is stored as one, directly or
-// through an alias. If a type argument makes it one, code generation finds it.
-static bool is_tuple(ast_t* type, pass_opt_t* opt)
+bool ffi_is_tuple(ast_t* type, pass_opt_t* opt)
 {
   if(ast_id(type) == TK_TUPLETYPE)
     return true;
@@ -138,8 +154,11 @@ static bool is_tuple(ast_t* type, pass_opt_t* opt)
     return false;
 
   ast_t* unfolded = typealias_unfold(type);
-  pony_assert(unfolded != NULL);
-  bool r = is_tuple(unfolded, opt);
+
+  if(unfolded == NULL)
+    return false;
+
+  bool r = ffi_is_tuple(unfolded, opt);
   ast_free_unattached(unfolded);
   return r;
 }
@@ -173,7 +192,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     if(is_typecheck_error(arg_type))
       return false;
 
-    if(is_tuple(arg_type, opt) || is_tuple(p_type, opt))
+    if(ffi_is_tuple(arg_type, opt) || ffi_is_tuple(p_type, opt))
     {
       ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
       return false;
@@ -183,6 +202,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     // object, can go to a parameter with a weaker capability.
     ast_t* target = consume_type(p_type, TK_NONE, false, NULL, opt);
     ast_t* a_type = arg_type;
+    bool consumed_target = (target != NULL);
 
     // An FFI declaration can have a type that can't be consumed, such as a
     // union with an `iso^` in it.
@@ -193,7 +213,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     }
 
     errorframe_t info = NULL;
-    bool fits = void_star_param(p_type, a_type) ||
+    bool fits = ffi_void_star_param(p_type, a_type) ||
       is_subtype(a_type, target, &info, opt);
 
     bool a_type_is_args = (a_type == arg_type);
@@ -208,6 +228,14 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
       a_type = ast_type(arg);
       fits = is_subtype(a_type, target, &info, opt);
+    }
+
+    if(!fits && consumed_target)
+    {
+      fits = iftype_retype_to_fit(opt, arg, target, IFTYPE_FIT_FFI, &info);
+
+      if(fits)
+        a_type = ast_type(arg);
     }
 
     if(!fits)
@@ -262,7 +290,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     }
 
     // If this is a type parameter, code generation checks its type argument.
-    if((a_type != NULL) && is_tuple(a_type, opt))
+    if((a_type != NULL) && ffi_is_tuple(a_type, opt))
     {
       ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
       return false;
@@ -277,7 +305,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
   bool intrinsic = !strncmp(f_name, "llvm.", 5) ||
     !strncmp(f_name, "internal.", 9);
 
-  if(!intrinsic && is_tuple(decl_ret_type, opt))
+  if(!intrinsic && ffi_is_tuple(decl_ret_type, opt))
   {
     ast_error(opt->check.errors, decl_ret_type, "an FFI function cannot return "
       "a tuple");
@@ -286,7 +314,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
   // The return type at the call site might be different from declaration
   if(!intrinsic &&
-    (call_ret_type != NULL) && is_tuple(call_ret_type, opt))
+    (call_ret_type != NULL) && ffi_is_tuple(call_ret_type, opt))
   {
     ast_error(opt->check.errors, call_ret_type, "an FFI function cannot return "
       "a tuple");

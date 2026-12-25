@@ -1907,3 +1907,219 @@ TEST_F(FinalisersTest, FinalCannotCreateActorInASpecialization)
 
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
+
+TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
+{
+  const char* prefix =
+    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "use @cb_alias[None](p: VoidPtr)\n"
+    "use @cb_ptr_h[None](p: Pointer[None] tag, h: Helper box)\n"
+    "type VoidPtr is Pointer[None] tag\n"
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "actor A\n"
+    "  be go() => None\n"
+    "class Helper\n"
+    "  let a: A = A\n"
+    "  fun box send() => a.go()\n"
+    "primitive Pick[X: Any #any]\n"
+    "  fun direct() =>\n"
+    "    @cb_ptr(iftype X <: A then @{() => A} else Pointer[U8] end)\n"
+    "  fun else_bad() =>\n"
+    "    @cb_ptr(iftype X <: A then Pointer[U8] else @{() => A} end)\n"
+    "  fun nullable() =>\n"
+    "    @cb_ptr(iftype X <: A then @{() => A}\n"
+    "      else NullablePointer[S].none() end)\n"
+    "  fun usize_else() =>\n"
+    "    @cb_ptr(iftype X <: A then @{() => A} else USize(0) end)\n"
+    "  fun alias_param() =>\n"
+    "    @cb_alias(iftype X <: A then @{() => A} else Pointer[U8] end)\n"
+    "  fun in_seq() =>\n"
+    "    @cb_ptr((let t = U8(0); iftype X <: A then @{() => A}\n"
+    "      else Pointer[U8] end))\n"
+    "  fun nested() =>\n"
+    "    @cb_ptr(iftype X <: A then\n"
+    "      iftype X <: A then @{() => A} else Pointer[I32] end\n"
+    "      else Pointer[U8] end)\n"
+    "  fun sends(h: Helper box) =>\n"
+    "    @cb_ptr_h(iftype X <: A then @{(x: Helper box) => x.send()}\n"
+    "      else Pointer[U8] end, h)\n"
+    "  fun diff_sig() =>\n"
+    "    @cb_ptr(iftype X <: A then @{() => A} else @{(n: U8) => None} end)\n"
+    "  fun if_in_branch(cond: Bool) =>\n"
+    "    @cb_ptr(iftype X <: A then\n"
+    "      if cond then @{(n: U8) => A} else @{() => None} end\n"
+    "      else Pointer[U8] end)\n"
+    "  fun safe_then_bad_else(cond: Bool) =>\n"
+    "    @cb_ptr(iftype X <: A then\n"
+    "      if cond then @{() => None} else @{(n: U8) => A} end\n"
+    "      else Pointer[U8] end)\n"
+    "  fun recover_wrap() =>\n"
+    "    @cb_ptr(recover tag\n"
+    "      iftype X <: A then @{() => A} else @{(n: U8) => None} end end)\n"
+    "  fun recover_jumps_else() =>\n"
+    "    try\n"
+    "      @cb_ptr(recover val\n"
+    "        (iftype X <: A then @{() => A} else error end) end)\n"
+    "    end\n"
+    "  fun while_break(cond: Bool) =>\n"
+    "    @cb_ptr(iftype X <: A then\n"
+    "      while cond do\n"
+    "        if cond then break @{(n: U8) => A} end\n"
+    "        @{() => None}\n"
+    "      else\n"
+    "        @{(n: U16) => None}\n"
+    "      end\n"
+    "      else Pointer[I32] end)\n"
+    "  fun nested_break_seq(cond: Bool) =>\n"
+    "    @cb_ptr(iftype X <: A then\n"
+    "      while cond do\n"
+    "        break (if cond then break @{(n: U8) => A} end; @{() => None})\n"
+    "      else\n"
+    "        @{(n: U16) => None}\n"
+    "      end\n"
+    "      else Pointer[I32] end)\n"
+    "  fun nested_break_if(cond: Bool) =>\n"
+    "    @cb_ptr(iftype X <: A then\n"
+    "      while cond do\n"
+    "        break (if cond then break @{(n: U8) => A}\n"
+    "          else @{() => None} end)\n"
+    "      else\n"
+    "        @{(n: U16) => None}\n"
+    "      end\n"
+    "      else Pointer[I32] end)\n"
+    "  fun iftype_break(cond: Bool) =>\n"
+    "    @cb_ptr(while cond do\n"
+    "      iftype X <: A then break @{(n: U8) => A}\n"
+    "      else break @{() => None} end\n"
+    "    else\n"
+    "      @{(n: U16) => None}\n"
+    "    end)\n"
+    "  fun jumps_then() =>\n"
+    "    try\n"
+    "      @cb_ptr(iftype X <: A then error\n"
+    "        elseif X <: U8 then @{() => A} else Pointer[U8] end)\n"
+    "    end\n"
+    "  fun jumps_else() =>\n"
+    "    try\n"
+    "      @cb_ptr(iftype X <: A then @{() => A} else error end)\n"
+    "    end\n"
+    "  fun safe_lambda() =>\n"
+    "    @cb_ptr(iftype X <: A then @{() => None} else Pointer[U8] end)\n"
+    "actor Main\n"
+    "  let h: Helper = Helper\n"
+    "  new create(env: Env) => None\n"
+    "  fun _final() => ";
+
+  const char* rejected[] =
+  {
+    "Pick[A].direct()",
+    "Pick[U8].else_bad()",
+    "Pick[A].nullable()",
+    "Pick[A].usize_else()",
+    "Pick[A].alias_param()",
+    "Pick[A].in_seq()",
+    "Pick[A].nested()",
+    "Pick[A].sends(h)",
+    "Pick[A].diff_sig()",
+    "Pick[A].if_in_branch(true)",
+    "Pick[A].safe_then_bad_else(true)",
+    "Pick[A].recover_wrap()",
+    "Pick[A].recover_jumps_else()",
+    "Pick[A].while_break(true)",
+    "Pick[A].nested_break_seq(true)",
+    "Pick[A].nested_break_if(true)",
+    "Pick[A].iftype_break(true)",
+    "Pick[U8].jumps_then()",
+    "Pick[A].jumps_else()"
+  };
+
+  for(const char* use : rejected)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(prefix) + use;
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message can be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Undecided conditions in a generic actor's _final.
+  const char* generic_actors[] =
+  {
+    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "actor A\n"
+    "actor G[X: Any #any]\n"
+    "  new create() => None\n"
+    "  fun _final() =>\n"
+    "    @cb_ptr(iftype X <: U8 then @{() => A} else Pointer[U8] end)\n",
+    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "actor A\n"
+    "actor G[X: Any #any]\n"
+    "  new create() => None\n"
+    "  fun _final() =>\n"
+    "    @cb_ptr(iftype X <: U8 then Pointer[U8] else @{() => A} end)\n",
+    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "actor A\n"
+    "actor G[X: Any #any]\n"
+    "  new create() => None\n"
+    "  fun _final() =>\n"
+    "    try\n"
+    "      @cb_ptr(iftype X <: U8 then error\n"
+    "        elseif X <: I32 then @{() => A} else Pointer[U8] end)\n"
+    "    end\n",
+    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "actor A\n"
+    "actor G[X: Any #any]\n"
+    "  var p: Pointer[None] ref = Pointer[None]\n"
+    "  let cond: Bool = false\n"
+    "  new create() => None\n"
+    "  fun _final() =>\n"
+    "    @cb_ptr(iftype X <: U8 then\n"
+    "      (if cond then p else @{() => A} end)\n"
+    "      else Pointer[I32] end)\n",
+    "use @cb_ptr[None](p: Pointer[None] tag)\n"
+    "type ViewVoidPtr[T: Any #read] is T->Pointer[None] ref\n"
+    "actor A\n"
+    "actor G[X: Any #read]\n"
+    "  let vp: ViewVoidPtr[X] = recover Pointer[None] end\n"
+    "  let cond: Bool = false\n"
+    "  new create() => None\n"
+    "  fun _final() =>\n"
+    "    @cb_ptr(iftype X <: U8 then\n"
+    "      Pointer[I32]\n"
+    "      else (if cond then vp else @{() => A} end) end)\n"
+  };
+
+  for(const char* generic_actor : generic_actors)
+  {
+    SCOPED_TRACE(generic_actor);
+    DO(test_expected_error_with_frame(generic_actor, "final",
+      "_final cannot create actors or send messages",
+      "a message can be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  const char* accepted[] =
+  {
+    "Pick[U8].direct()",
+    "Pick[A].else_bad()",
+    "Pick[U8].recover_jumps_else()",
+    "Pick[U8].iftype_break(true)",
+    "Pick[A].jumps_then()",
+    "Pick[U8].jumps_else()",
+    "Pick[A].safe_lambda()",
+    "Pick[U8].safe_lambda()"
+  };
+
+  for(const char* use : accepted)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(prefix) + use;
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}

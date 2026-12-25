@@ -1175,17 +1175,38 @@ TEST_F(BareTest, BareFunction_PointerNoneDefaultArgumentIsPointerNone)
 }
 
 
-TEST_F(BareTest, FFICall_IftypeBranchesAreNotChecked)
+TEST_F(BareTest, FFICall_PointerNoneTakesIftypeBranches)
 {
-  TEST_ERROR(
+  // Unlike bare calls, fixed-parameter FFI calls accept pointers of any
+  // capability, NullablePointer, and USize in Pointer[None] iftype branches.
+  TEST_COMPILE(
     "use @take[None](p: Pointer[None] tag)\n"
+    "use @take_iso[None](p: Pointer[None] iso)\n"
+    "struct S\n"
+    "  var x: U8 = 0\n"
     "class G[A: Any #read]\n"
-    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "  fun f(p: Pointer[U8] box, q: Pointer[A] val, u: USize) =>\n"
     "    @take(iftype A <: U8 then p else q end)\n"
+    "    @take_iso(iftype A <: U8 then p else Pointer[I32] end)\n"
+    "    @take(iftype A <: U8 then NullablePointer[S].none() else q end)\n"
+    "    @take(iftype A <: U8 then u else q end)\n"
+    "    @take(iftype A <: U8 then @{() => None} else q end)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    None\n", STRUCT_IN_UNION);
-  EXPECT_TRUE(errors_get_first(opt.check.errors)->frame == NULL);
+    "    G[U8].f(Pointer[U8], Pointer[U8], 0)\n"
+    "    G[U16].f(Pointer[U8], Pointer[U16], 0)\n");
+
+  TEST_ERROR_FRAME(
+    "use @take[None](p: Pointer[None] tag)\n"
+    "class G[A: Any #read]\n"
+    "  fun f(p: Pointer[U8] val) =>\n"
+    "    @take(iftype A <: U8 then p else U8(0) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n",
+    STRUCT_IN_UNION,
+    "this branch's value has type U8 val^, which isn't a subtype of "
+    "Pointer[None val] tag");
 }
 
 

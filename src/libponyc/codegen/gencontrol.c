@@ -7,6 +7,7 @@
 #include "genname.h"
 #include "genreference.h"
 #include "../expr/control.h"
+#include "../expr/ffi.h"
 #include "../pass/expr.h"
 #include "../type/subtype.h"
 #include "../../libponyrt/mem/pool.h"
@@ -234,10 +235,24 @@ LLVMValueRef gen_iftype(compile_t* c, ast_t* ast)
   if(needed && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
   {
     ast_t* type = deferred_reify(reify, ast_type(ast), c->opt);
-    compile_type_t* c_t = (compile_type_t*)reach_type(c->reach, type, c->opt)->c_type;
-
+    reach_type_t* t = reach_type(c->reach, type, c->opt);
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
     ast_t* branch_type = deferred_reify(reify, ast_type(branch), c->opt);
-    value = gen_assign_cast(c, c_t->use_type, value, branch_type);
+
+    if((LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMIntegerTypeKind) &&
+      ffi_void_star_param(t->ast, branch_type))
+    {
+      // A USize branch of an iftype retyped to a fixed FFI Pointer[None]
+      // parameter is an address, not a value to box.
+      pony_assert(LLVMABISizeOfType(c->target_data, LLVMTypeOf(value)) ==
+        LLVMABISizeOfType(c->target_data, c_t->use_type));
+      value = LLVMBuildIntToPtr(c->builder, value, c_t->use_type, "");
+    } else {
+      pony_assert(!is_pointer(t->ast) ||
+        (LLVMGetTypeKind(LLVMTypeOf(value)) != LLVMIntegerTypeKind));
+      value = gen_assign_cast(c, c_t->use_type, value, branch_type);
+    }
+
     ast_free_unattached(branch_type);
     ast_free_unattached(type);
   }

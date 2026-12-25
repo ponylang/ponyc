@@ -92,9 +92,9 @@ bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error);
 
 // As consumed_field_call_error, for `arg`, an argument of an FFI call. C can
-// call a bare lambda that it gets. If the type of `arg` doesn't say which bare
-// lambda it is, there is no error: C can also get a callback only to unregister
-// it.
+// call a bare lambda that it gets, including one inside a `Pointer[None]`
+// expression. An argument whose type is only a bare-lambda type has no error:
+// C can also get a callback only to unregister it.
 bool consumed_field_ffi_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error);
 

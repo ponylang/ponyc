@@ -1,5 +1,6 @@
 #include "call.h"
 #include "control.h"
+#include "ffi.h"
 #include "literal.h"
 #include "operator.h"
 #include "../ast/astbuild.h"
@@ -635,7 +636,8 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
     } else {
       // The then branch of an iftype can fit only with the narrowings of the
       // iftype's condition.
-      ok = iftype_retype_to_fit(opt, control, expected, false, NULL);
+      ok = iftype_retype_to_fit(opt, control, expected, IFTYPE_FIT_NORMAL,
+        NULL);
     }
 
     if(!ok)
@@ -795,12 +797,12 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
 }
 
 static bool branches_retype_to_fit(pass_opt_t* opt, ast_t* iftype_set,
-  ast_t* target, bool bare_arg, errorframe_t* errorf);
+  ast_t* target, iftype_fit_t fit, errorframe_t* errorf);
 
 // The value of `branch`, the last expression through any sequences.
 static ast_t* branch_value(ast_t* branch)
 {
-  while(ast_id(branch) == TK_SEQ)
+  while((branch != NULL) && (ast_id(branch) == TK_SEQ))
     branch = ast_childlast(branch);
 
   return branch;
@@ -811,7 +813,7 @@ static ast_t* branch_value(ast_t* branch)
 static ast_t* iftype_of_value(ast_t* value)
 {
   value = branch_value(value);
-  return (ast_id(value) == TK_IFTYPE_SET) ? value : NULL;
+  return ((value != NULL) && (ast_id(value) == TK_IFTYPE_SET)) ? value : NULL;
 }
 
 // Sets the type of `value`, the iftype `iftype_set` in it, and each sequence
@@ -828,7 +830,7 @@ static void retype_path(ast_t* value, ast_t* iftype_set, ast_t* target)
 // not, adds to `errorf` why, at the value that doesn't fit. A nested iftype
 // at the end of the branch that fits is given `target` as its type.
 static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
-  bool bare_arg, errorframe_t* errorf)
+  iftype_fit_t fit, errorframe_t* errorf)
 {
   if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
     return true;
@@ -839,10 +841,20 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
     return false;
 
   ast_t* value = branch_value(branch);
-  ast_t* recovered = recovered_newref_type(target, value, opt);
+
+  if((fit == IFTYPE_FIT_FFI) && ffi_is_tuple(branch_type, opt))
+  {
+    ast_error_frame(errorf, value, "cannot pass tuples as FFI arguments");
+    return false;
+  }
+
+  ast_t* recovered = (fit != IFTYPE_FIT_FFI) ?
+    recovered_newref_type(target, value, opt) : NULL;
   errorframe_t info = NULL;
-  bool fits = value_type_fits((recovered != NULL) ? recovered : branch_type,
-    target, bare_arg, &info, opt);
+  bool fits = ((fit == IFTYPE_FIT_FFI) &&
+    ffi_void_star_param(target, branch_type)) ||
+    value_type_fits((recovered != NULL) ? recovered : branch_type,
+      target, fit == IFTYPE_FIT_BARE, &info, opt);
   ast_free_unattached(recovered);
 
   if(fits)
@@ -862,7 +874,7 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   errorframe_discard(&info);
 
-  if(!branches_retype_to_fit(opt, inner, target, bare_arg, errorf))
+  if(!branches_retype_to_fit(opt, inner, target, fit, errorf))
     return false;
 
   retype_path(branch, inner, target);
@@ -873,7 +885,7 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 // a declared type. Inside the then branch, the condition holds, so the
 // branch is checked against `target` with the condition's narrowings in it.
 static bool branches_retype_to_fit(pass_opt_t* opt, ast_t* iftype_set,
-  ast_t* target, bool bare_arg, errorframe_t* errorf)
+  ast_t* target, iftype_fit_t fit, errorframe_t* errorf)
 {
   pony_assert(ast_id(iftype_set) == TK_IFTYPE_SET);
   AST_GET_CHILDREN(iftype_set, left_control, right);
@@ -885,14 +897,14 @@ static bool branches_retype_to_fit(pass_opt_t* opt, ast_t* iftype_set,
   if(ast_id(store) != TK_NONE)
     typeparam_narrow(narrowed, store);
 
-  bool ok = branch_retype_to_fit(opt, left, narrowed, bare_arg, errorf);
+  bool ok = branch_retype_to_fit(opt, left, narrowed, fit, errorf);
   ast_free_unattached(narrowed);
 
-  return ok && branch_retype_to_fit(opt, right, target, bare_arg, errorf);
+  return ok && branch_retype_to_fit(opt, right, target, fit, errorf);
 }
 
 bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
-  bool bare_arg, errorframe_t* errorf)
+  iftype_fit_t fit, errorframe_t* errorf)
 {
   ast_t* iftype_set = iftype_of_value(value);
 
@@ -901,7 +913,7 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
 
   errorframe_t branches = NULL;
 
-  if(!branches_retype_to_fit(opt, iftype_set, target, bare_arg, &branches))
+  if(!branches_retype_to_fit(opt, iftype_set, target, fit, &branches))
   {
     if(errorf != NULL)
     {
@@ -1014,10 +1026,13 @@ static bool is_type_inferred_from_value(ast_t* type)
 // The type that the taker of the value of `iftype_set` checks it against, when
 // the value goes directly to a declared type: only sequences that end in it
 // and branches of other iftypes can be between the iftype and the taker.
-// Sets `*call` to the call that the value is an argument of, or to NULL if it
-// isn't an argument. Returns NULL if the value doesn't go directly to a
-// declared type, if it is an FFI argument, or if the declared type is still to
-// be inferred from the value or can't be consumed. The caller frees the result.
+// Sets `*call` to the call (TK_CALL or TK_FFICALL) that the value is an
+// argument of, or to NULL if it isn't an argument. Returns NULL if the value
+// doesn't go directly to a declared type, if it is an FFI argument without a
+// declared fixed positional parameter, if the declared type is still to be
+// inferred from the value, or if the taker (an assignment, parameter default,
+// or call argument) consumes the declared type and the declared type can't be
+// consumed. The caller frees the result.
 static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
   ast_t** call)
 {
@@ -1051,8 +1066,8 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
       if(ast_id(taker) != TK_POSITIONALARGS)
         *call = ast_parent(*call);
 
-      // The check of an FFI argument doesn't look at the branches.
-      if(ast_id(*call) != TK_CALL)
+      if((ast_id(*call) != TK_CALL) &&
+        ((ast_id(taker) != TK_POSITIONALARGS) || (ast_id(*call) != TK_FFICALL)))
         return NULL;
 
       break;
@@ -1132,8 +1147,17 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     return control_type_members_ok(opt, control, type, true);
 
   errorframe_t why = NULL;
-  bool bare_arg = (call != NULL) && is_bare_call(opt, call);
-  bool ok = iftype_retype_to_fit(opt, control, target, bare_arg, &why);
+  iftype_fit_t fit = IFTYPE_FIT_NORMAL;
+
+  if(call != NULL)
+  {
+    if(ast_id(call) == TK_FFICALL)
+      fit = IFTYPE_FIT_FFI;
+    else if(is_bare_call(opt, call))
+      fit = IFTYPE_FIT_BARE;
+  }
+
+  bool ok = iftype_retype_to_fit(opt, control, target, fit, &why);
   ast_free_unattached(target);
 
   if(!ok)
@@ -1740,8 +1764,8 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
         // An iftype that is the returned value can fit where its own type
         // doesn't, when each branch fits.
         if(!narrowed_ok)
-          narrowed_ok = iftype_retype_to_fit(opt, body, narrowed, false,
-            &info);
+          narrowed_ok = iftype_retype_to_fit(opt, body, narrowed,
+            IFTYPE_FIT_NORMAL, &info);
 
         ast_free_unattached(narrowed);
 
@@ -1795,4 +1819,184 @@ ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)
     return NULL;
 
   return holds ? left : right;
+}
+
+static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
+  iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,
+  void* ctx)
+{
+  if(ast == NULL)
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_BREAK:
+      if(break_value_loop(ast) == loop)
+        return visit_loop_breaks(opt, loop, ast_child(ast), pick_branches,
+          on_lambda, ctx) &&
+          control_visit_ffi_arg_bare_lambdas(opt, ast_child(ast),
+            pick_branches, on_lambda, ctx);
+      return true;
+
+    case TK_IFTYPE_SET:
+    {
+      ast_t* first = NULL;
+      ast_t* second = NULL;
+      pick_branches(ast, &first, &second, ctx);
+      return visit_loop_breaks(opt, loop, first, pick_branches, on_lambda,
+        ctx) &&
+        visit_loop_breaks(opt, loop, second, pick_branches, on_lambda, ctx);
+    }
+
+    case TK_WHILE:
+    case TK_REPEAT:
+      // Breaks inside an inner loop's cond or body target the inner loop;
+      // only its else clause can break out of `loop`.
+      return visit_loop_breaks(opt, loop, ast_childidx(ast, 2), pick_branches,
+        on_lambda, ctx);
+
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      return true;
+
+    default:
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!visit_loop_breaks(opt, loop, child, pick_branches, on_lambda, ctx))
+          return false;
+      }
+      return true;
+  }
+}
+
+static bool is_pointer_type(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return is_pointer_type(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = is_pointer_type(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return is_pointer(type);
+  }
+}
+
+bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
+  iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,
+  void* ctx)
+{
+  if((arg == NULL) || (ast_id(arg) == TK_NONE) ||
+    ast_checkflag(arg, AST_FLAG_JUMPS_AWAY))
+    return true;
+
+  ast_t* type = ast_type(arg);
+
+  if(type == NULL)
+    return true;
+
+  ast_t* inner = branch_value(arg);
+
+  if((inner == NULL) || (ast_id(inner) == TK_NONE) ||
+    ast_checkflag(inner, AST_FLAG_JUMPS_AWAY))
+    return true;
+
+  const char* name = bare_lambda_method(type, opt);
+
+  if((name == NULL) && !is_pointer_type(type))
+    return true;
+
+  switch(ast_id(inner))
+  {
+    case TK_IFTYPE_SET:
+    {
+      ast_t* first = NULL;
+      ast_t* second = NULL;
+      pick_branches(inner, &first, &second, ctx);
+      return control_visit_ffi_arg_bare_lambdas(opt, first, pick_branches,
+        on_lambda, ctx) &&
+        control_visit_ffi_arg_bare_lambdas(opt, second, pick_branches,
+          on_lambda, ctx);
+    }
+
+    case TK_RECOVER:
+      return control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 1),
+        pick_branches, on_lambda, ctx);
+
+    case TK_DISPOSING_BLOCK:
+      return control_visit_ffi_arg_bare_lambdas(opt, ast_child(inner),
+        pick_branches, on_lambda, ctx);
+
+    case TK_IF:
+    case TK_IFDEF:
+      return control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 1),
+        pick_branches, on_lambda, ctx) &&
+        control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 2),
+          pick_branches, on_lambda, ctx);
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      return control_visit_ffi_arg_bare_lambdas(opt, ast_child(inner),
+        pick_branches, on_lambda, ctx) &&
+        control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 1),
+          pick_branches, on_lambda, ctx);
+
+    case TK_MATCH:
+    {
+      ast_t* cases = ast_childidx(inner, 1);
+
+      if(ast_id(cases) == TK_CASES)
+      {
+        for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+        {
+          if(!control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(c, 2),
+            pick_branches, on_lambda, ctx))
+            return false;
+        }
+      }
+
+      return control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 2),
+        pick_branches, on_lambda, ctx);
+    }
+
+    case TK_WHILE:
+    {
+      AST_GET_CHILDREN(inner, cond, body, else_clause);
+      return visit_loop_breaks(opt, inner, cond, pick_branches, on_lambda,
+        ctx) &&
+        visit_loop_breaks(opt, inner, body, pick_branches, on_lambda, ctx) &&
+        control_visit_ffi_arg_bare_lambdas(opt, body, pick_branches, on_lambda,
+          ctx) &&
+        control_visit_ffi_arg_bare_lambdas(opt, else_clause, pick_branches,
+          on_lambda, ctx);
+    }
+
+    case TK_REPEAT:
+    {
+      AST_GET_CHILDREN(inner, body, cond, else_clause);
+      return visit_loop_breaks(opt, inner, body, pick_branches, on_lambda,
+        ctx) &&
+        visit_loop_breaks(opt, inner, cond, pick_branches, on_lambda, ctx) &&
+        control_visit_ffi_arg_bare_lambdas(opt, body, pick_branches, on_lambda,
+          ctx) &&
+        control_visit_ffi_arg_bare_lambdas(opt, else_clause, pick_branches,
+          on_lambda, ctx);
+    }
+
+    default:
+      return (name != NULL) ? on_lambda(arg, type, name, ctx) : true;
+  }
 }
