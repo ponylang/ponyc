@@ -3611,11 +3611,23 @@ static bool subj_open_alias_mentions_open_param(ast_t* node, ast_t* typeparams,
   return false;
 }
 
+// `can_unfold` has the references that this search has found with
+// `in_eager_reify` and that can be unfolded. Any other result ends the search.
 static bool subj_open_alias_can_unfold_visited(ast_t* alias,
-  bool in_eager_reify, const alias_visit_t* visited);
+  bool in_eager_reify, const alias_visit_t* visited, alias_memo_t** can_unfold);
+
+// The aliases around `reified`, which was reified from `node`, a reference in
+// the body of the last alias in `visited`. A reference to a renaming alias
+// becomes its type argument, which can come from outside of these aliases. If
+// it's from the body, the search looks at it as a type argument too.
+static const alias_visit_t* subj_visited_of(ast_t* node, ast_t* reified,
+  const alias_visit_t* visited)
+{
+  return (ast_data(reified) == ast_data(node)) ? visited : NULL;
+}
 
 static bool subj_type_has_blocked_alias(ast_t* node,
-  const alias_visit_t* visited)
+  const alias_visit_t* visited, alias_memo_t** can_unfold)
 {
   if(node == NULL)
     return false;
@@ -3624,11 +3636,11 @@ static bool subj_type_has_blocked_alias(ast_t* node,
     return false;
 
   if(ast_id(node) == TK_TYPEALIASREF)
-    return !subj_open_alias_can_unfold_visited(node, true, visited);
+    return !subj_open_alias_can_unfold_visited(node, true, visited, can_unfold);
 
   for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
   {
-    if(subj_type_has_blocked_alias(child, visited))
+    if(subj_type_has_blocked_alias(child, visited, can_unfold))
       return true;
   }
 
@@ -3636,7 +3648,8 @@ static bool subj_type_has_blocked_alias(ast_t* node,
 }
 
 static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
-  ast_t* typeargs, bool in_eager_reify, const alias_visit_t* visited)
+  ast_t* typeargs, bool in_eager_reify, const alias_visit_t* visited,
+  alias_memo_t** can_unfold)
 {
   if(node == NULL)
     return false;
@@ -3657,7 +3670,7 @@ static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
         if(ast_id(ast_childidx(node, 2)) != TK_NONE)
           return true;
 
-        if(in_eager_reify && subj_type_has_blocked_alias(arg, NULL))
+        if(in_eager_reify && subj_type_has_blocked_alias(arg, NULL, can_unfold))
           return true;
       }
     }
@@ -3676,7 +3689,7 @@ static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
       if(in_eager_reify)
       {
         if(subj_open_alias_has_param_modifier(ast_childidx(node, 1), typeparams,
-          typeargs, true, visited))
+          typeargs, true, visited, can_unfold))
           return true;
 
         ast_t* r_node = reify(node, typeparams, typeargs, NULL, true);
@@ -3685,7 +3698,8 @@ static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
           return true;
 
         bool blocked = (ast_id(r_node) == TK_TYPEALIASREF) &&
-          !subj_open_alias_can_unfold_visited(r_node, true, visited);
+          !subj_open_alias_can_unfold_visited(r_node, true,
+            subj_visited_of(node, r_node, visited), can_unfold);
         ast_free_unattached(r_node);
         return blocked;
       }
@@ -3703,27 +3717,16 @@ static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
   for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
   {
     if(subj_open_alias_has_param_modifier(child, typeparams, typeargs,
-      child_eager, visited))
+      child_eager, visited, can_unfold))
       return true;
   }
 
   return false;
 }
 
-static bool subj_open_alias_can_unfold_visited(ast_t* alias,
-  bool in_eager_reify, const alias_visit_t* visited)
+static bool subj_open_alias_body_can_unfold(ast_t* alias, ast_t* def,
+  bool in_eager_reify, const alias_visit_t* visited, alias_memo_t** can_unfold)
 {
-  if(!type_mentions_typeparam(alias))
-    return true;
-
-  if(ast_id(ast_childidx(alias, 3)) != TK_NONE)
-    return false;
-
-  ast_t* def = (ast_t*)ast_data(alias);
-
-  if((def == NULL) || alias_visit_has(visited, def))
-    return false;
-
   alias_visit_t frame = { def, visited };
   ast_t* typeparams = ast_childidx(def, 1);
   ast_t* provides = ast_childidx(def, 3);
@@ -3742,7 +3745,7 @@ static bool subj_open_alias_can_unfold_visited(ast_t* alias,
       return false;
 
     if(subj_open_alias_has_param_modifier(body_args, typeparams, typeargs,
-      in_eager_reify, &frame))
+      in_eager_reify, &frame, can_unfold))
       return false;
 
     ast_t* next = reify(body, typeparams, typeargs, NULL, true);
@@ -3751,13 +3754,14 @@ static bool subj_open_alias_can_unfold_visited(ast_t* alias,
       return false;
 
     bool ok = (ast_id(next) == TK_TYPEALIASREF) &&
-      subj_open_alias_can_unfold_visited(next, in_eager_reify, &frame);
+      subj_open_alias_can_unfold_visited(next, in_eager_reify,
+        subj_visited_of(body, next, &frame), can_unfold);
     ast_free_unattached(next);
     return ok;
   }
 
   if(subj_open_alias_has_param_modifier(body, typeparams, typeargs,
-    in_eager_reify, &frame))
+    in_eager_reify, &frame, can_unfold))
     return false;
 
   if(ast_id(body) == TK_TYPEPARAMREF)
@@ -3770,7 +3774,8 @@ static bool subj_open_alias_can_unfold_visited(ast_t* alias,
       ast_t* arg = ast_childidx(typeargs, (size_t)idx);
 
       if((arg != NULL) && (ast_id(arg) == TK_TYPEALIASREF))
-        return subj_open_alias_can_unfold_visited(arg, in_eager_reify, NULL);
+        return subj_open_alias_can_unfold_visited(arg, in_eager_reify, NULL,
+          can_unfold);
     }
 
     return true;
@@ -3779,9 +3784,44 @@ static bool subj_open_alias_can_unfold_visited(ast_t* alias,
   return true;
 }
 
+static bool subj_open_alias_can_unfold_visited(ast_t* alias,
+  bool in_eager_reify, const alias_visit_t* visited, alias_memo_t** can_unfold)
+{
+  if(!type_mentions_typeparam(alias))
+    return true;
+
+  if(ast_id(ast_childidx(alias, 3)) != TK_NONE)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(alias);
+
+  if((def == NULL) || alias_visit_has(visited, def))
+    return false;
+
+  const void* ignored;
+
+  if(in_eager_reify && alias_memo_get(*can_unfold, alias, &ignored))
+    return true;
+
+  bool ok = subj_open_alias_body_can_unfold(alias, def, in_eager_reify, visited,
+    can_unfold);
+
+  // Each alias in `visited` is named in the body of the one before it. So if
+  // the result depends on `visited`, this alias leads to one that leads back to
+  // this one.
+  if(ok && in_eager_reify && !typealias_is_recursive(def))
+    alias_memo_add(can_unfold, alias, NULL);
+
+  return ok;
+}
+
 static bool subj_open_alias_can_unfold(ast_t* alias)
 {
-  return subj_open_alias_can_unfold_visited(alias, false, NULL);
+  alias_memo_t* can_unfold = NULL;
+  bool ok = subj_open_alias_can_unfold_visited(alias, false, NULL,
+    &can_unfold);
+  alias_memo_free(can_unfold);
+  return ok;
 }
 
 guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b)
