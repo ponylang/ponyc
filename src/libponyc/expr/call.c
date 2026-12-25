@@ -522,7 +522,8 @@ static bool method_may_accept_args(pass_opt_t* opt, ast_t* call,
 // receiver's capability can rule `m` out. With `typed`, so can the arguments,
 // the result, and the rule about receivers from outside a recover expression,
 // and the arguments must have types. On a union, `typed` has no effect: the
-// call uses the types of one member's method, and the object can run another's.
+// call uses types joined from the members' methods, and the object can run a
+// method with other types.
 static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m,
   bool typed)
 {

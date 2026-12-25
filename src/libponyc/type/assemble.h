@@ -78,6 +78,20 @@ bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
 bool types_can_combine(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
+ * Whether `a` and `b` are subtypes of each other.
+ */
+bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
+ * The union or the intersection, by `t`, of `a` and `b`, of which one is a
+ * subtype of the other. Two equivalent tuples become one, with the union or the
+ * intersection of each two elements, also inside a union. NULL if the type
+ * isn't valid: a union can't have a struct or a bare type as a member, and an
+ * intersection can't have a class either. The caller frees the result.
+ */
+ast_t* type_join(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b);
+
+/**
  * Build a type that is the union of these two types.
  */
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);

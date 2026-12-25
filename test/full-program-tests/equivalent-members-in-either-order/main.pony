@@ -120,7 +120,9 @@ actor Main
 
   fun structs(): U8 =>
     let xs: (Array[S[I1]] | Array[S[I2]]) = [S[I1](7); S[I2](9)]
-    try (xs(0)?.v * 10) + xs(1)?.v else 0 end
+    // A union can't have a struct, so xs(0)? is an error.
+    let ys: Array[S[I1]] = xs
+    try (ys(0)?.v * 10) + ys(1)?.v else 0 end
 
   fun lambdas(b: U8): U8 =>
     """

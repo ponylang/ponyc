@@ -815,12 +815,18 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 }
 
 
-static void join_type(pass_opt_t* opt, ast_t* type, ast_t* other)
+// Replaces `type` with its union with `other`. Returns false if they aren't
+// equivalent, or if there is no such union.
+static bool join_type(pass_opt_t* opt, ast_t* type, ast_t* other)
 {
-  ast_t* joined = type_union(opt, type, other);
+  ast_t* joined = types_can_combine(type, other, opt) ?
+    type_join(opt, TK_UNIONTYPE, type, other) : NULL;
 
-  if(joined != type)
-    ast_replace(&type, joined);
+  if(joined == NULL)
+    return false;
+
+  ast_replace(&type, joined);
+  return true;
 }
 
 static bool infers_param_type(ast_t* param)
@@ -831,10 +837,10 @@ static bool infers_param_type(ast_t* param)
 
 // Combines `a` and `b`, two methods that a lambda could get its types from. For
 // each type that the lambda leaves out, the result has the union of the two, so
-// their order doesn't matter. Returns NULL if types_can_combine is false for
-// one of those types, or if the lambda would get a different capability from
-// each method. `a_cap` and `b_cap` are the capabilities of the methods'
-// interfaces. The caller frees the result.
+// their order doesn't matter. Returns NULL if two of those types can't be
+// joined, or if the lambda would get a different capability from each method.
+// `a_cap` and `b_cap` are the capabilities of the methods' interfaces. The
+// caller frees the result.
 static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
   ast_t* a_cap, ast_t* b, ast_t* b_cap)
 {
@@ -848,42 +854,26 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
     (ast_id(ast_child(a)) != ast_id(ast_child(b))))
     return NULL;
 
-  bool infers_ret = ast_id(ret_type) == TK_NONE;
-
-  if(infers_ret &&
-    !types_can_combine(ast_childidx(a, 4), ast_childidx(b, 4), opt))
-    return NULL;
-
-  ast_t* a_param = ast_child(ast_childidx(a, 3));
+  ast_t* joined = ast_dup(a);
+  bool ok = (ast_id(ret_type) != TK_NONE) ||
+    join_type(opt, ast_childidx(joined, 4), ast_childidx(b, 4));
+  ast_t* a_param = ast_child(ast_childidx(joined, 3));
   ast_t* b_param = ast_child(ast_childidx(b, 3));
 
-  for(ast_t* param = ast_child(params); param != NULL;
+  for(ast_t* param = ast_child(params); ok && (param != NULL);
     param = ast_sibling(param))
   {
-    if(infers_param_type(param) && !types_can_combine(
-      ast_childidx(a_param, 1), ast_childidx(b_param, 1), opt))
-      return NULL;
+    if(infers_param_type(param))
+      ok = join_type(opt, ast_childidx(a_param, 1), ast_childidx(b_param, 1));
 
     a_param = ast_sibling(a_param);
     b_param = ast_sibling(b_param);
   }
 
-  ast_t* joined = ast_dup(a);
-
-  if(infers_ret)
-    join_type(opt, ast_childidx(joined, 4), ast_childidx(b, 4));
-
-  a_param = ast_child(ast_childidx(joined, 3));
-  b_param = ast_child(ast_childidx(b, 3));
-
-  for(ast_t* param = ast_child(params); param != NULL;
-    param = ast_sibling(param))
+  if(!ok)
   {
-    if(infers_param_type(param))
-      join_type(opt, ast_childidx(a_param, 1), ast_childidx(b_param, 1));
-
-    a_param = ast_sibling(a_param);
-    b_param = ast_sibling(b_param);
+    ast_free_unattached(joined);
+    return NULL;
   }
 
   return joined;

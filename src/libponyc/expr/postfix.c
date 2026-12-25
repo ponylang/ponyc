@@ -2,6 +2,7 @@
 #include "reference.h"
 #include "literal.h"
 #include "call.h"
+#include "infer.h"
 #include "../ast/id.h"
 #include "../pkg/package.h"
 #include "../pass/expr.h"
@@ -225,6 +226,153 @@ static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method,
   }
 
   ast_settype(ast, type_for_fun(method, source));
+  return true;
+}
+
+// Adds what each method of `method` returns, or takes for the parameter at
+// `*index` if that isn't NULL.
+static void add_joined_info(pass_opt_t* opt, errorframe_t* frame,
+  deferred_reification_t* method, size_t* index)
+{
+  ast_t* type = (index != NULL) ?
+    ast_childidx(ast_childidx(ast_childidx(method->ast, 3), *index), 1) :
+    ast_childidx(method->ast, 4);
+  ast_t* r_type = deferred_reify_for_check(method, type, opt);
+  ast_error_frame(frame, type, "this %s %s",
+    (index != NULL) ? "takes" : "returns", ast_print_type(r_type, opt->strtab));
+  ast_free_unattached(r_type);
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+    add_joined_info(opt, frame, o->method, index);
+}
+
+// Whether `arg`, which has no types yet, has a lambda that gets a type from the
+// parameter that `arg` is for.
+static bool takes_lambda_types(ast_t* arg)
+{
+  if(!infer_needs_antecedent_type(arg))
+    return false;
+
+  token_id id = ast_id(arg);
+
+  if((id == TK_LAMBDA) || (id == TK_BARELAMBDA))
+    return true;
+
+  for(ast_t* child = ast_child(arg); child != NULL; child = ast_sibling(child))
+  {
+    if(takes_lambda_types(child))
+      return true;
+  }
+
+  return false;
+}
+
+// The argument that `call` has for the parameter `param` at `index`, or NULL.
+static ast_t* arg_for_param(ast_t* call, ast_t* param, size_t index)
+{
+  AST_GET_CHILDREN(call, lhs, positional, named);
+  ast_t* arg = ast_childidx(positional, index);
+
+  if(arg != NULL)
+    return arg;
+
+  for(ast_t* n = ast_child(named); n != NULL; n = ast_sibling(n))
+  {
+    if(ast_name(ast_child(n)) == ast_name(ast_child(param)))
+      return ast_childidx(n, 1);
+  }
+
+  return NULL;
+}
+
+// Whether each type that `ast`, a reference to `method` on `type`, needs from
+// the signature of `method` exists. The members of a union or an intersection
+// can return or take types that no type joins.
+static bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  deferred_reification_t* method)
+{
+  if(method->others == NULL)
+    return true;
+
+  ast_t* id = ast_childidx(ast, 1);
+  const char* name = ast_name(id);
+  const char* type_name = ast_print_type(type, opt->strtab);
+  errorframe_t frame = NULL;
+
+  if(deferred_reify_result_conflict(method, opt))
+  {
+    ast_error_frame(&frame, id, "can't use '%s' of %s: the '%s' methods return "
+      "types that can't be combined into one type", name, type_name, name);
+    add_joined_info(opt, &frame, method, NULL);
+    errorframe_report(&frame, opt->check.errors);
+    return false;
+  }
+
+  ast_t* user = ast_parent(ast);
+
+  if((user != NULL) && (ast_id(user) == TK_QUALIFY))
+    user = ast_parent(user);
+
+  if(user == NULL)
+    return true;
+
+  bool is_call = ast_id(user) == TK_CALL;
+  bool is_partial = ast_id(ast) == TK_TILDE;
+  bool is_address = ast_id(user) == TK_ADDRESS;
+
+  if(!is_call && !is_address)
+    return true;
+
+  size_t index = 0;
+
+  for(ast_t* param = ast_child(ast_childidx(method->ast, 3)); param != NULL;
+    param = ast_sibling(param))
+  {
+    size_t i = index++;
+    token_id conflict = deferred_reify_param_conflict(method, i, opt);
+
+    if(conflict == TK_NONE)
+      continue;
+
+    ast_t* arg = is_call ? arg_for_param(user, param, i) : NULL;
+    const char* advice = NULL;
+
+    if(arg == NULL)
+    {
+      // A call without an argument uses the default one.
+      if(is_call && !is_partial)
+        continue;
+
+      if(is_partial && (conflict == TK_UNIONTYPE) &&
+        (ast_id(ast_child(method->ast)) != TK_AT))
+        advice = "pass an argument for this parameter, or give the receiver "
+          "one of the types first";
+    } else if((conflict == TK_UNIONTYPE) && takes_lambda_types(arg)) {
+      advice = "write the types of the lambda's parameters, or give the "
+        "receiver one of the types first";
+    } else if(conflict == TK_UNIONTYPE) {
+      // An argument that fits what one member takes fits the others.
+      continue;
+    }
+
+    ast_error_frame(&frame, id, "can't %s '%s' of %s%s: the '%s' methods take "
+      "types for parameter " __zu " that can't be combined into one type",
+      is_address ? "take the address of" :
+      (is_partial ? "partially apply" : "call"), name, type_name,
+      (arg != NULL) ? " with this argument" : "", name, i + 1);
+    add_joined_info(opt, &frame, method, &i);
+
+    // In an intersection, no argument helps.
+    if((advice == NULL) && (conflict == TK_ISECTTYPE))
+      advice = "give the receiver one of the types first";
+
+    if(advice != NULL)
+      ast_error_frame(&frame, (arg != NULL) ? arg : id, "%s", advice);
+
+    errorframe_report(&frame, opt->check.errors);
+    return false;
+  }
+
   return true;
 }
 
@@ -548,7 +696,8 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
     case TK_NEW:
     case TK_BE:
     case TK_FUN:
-      ret = method_access(opt, ast, r_find, find->ast);
+      ret = check_joined_types(opt, ast, type, find) &&
+        method_access(opt, ast, r_find, find->ast);
       break;
 
     default:

@@ -997,6 +997,9 @@ deferred_reification_t* deferred_reify_new(ast_t* ast, ast_t* typeparams,
   deferred->method_typeargs = NULL;
   deferred->all_typeparams = NULL;
   deferred->all_typeargs = NULL;
+  deferred->others = NULL;
+  deferred->joined = NULL;
+  deferred->conflicts = NULL;
 
   return deferred;
 }
@@ -1024,6 +1027,12 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
 
   if(typeparams == NULL)
     return;
+
+  deferred_reify_changed(deferred);
+
+  for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)
+    deferred_reify_add_method_typeparams(o->method,
+      ast_childidx(o->method->ast, 2), typeargs, opt);
 
   ast_t* r_typeparams = ast_dup(typeparams);
   deferred->method_typeargs = ast_dup(typeargs);
@@ -1673,7 +1682,158 @@ ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
   return r_ast;
 }
 
-ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
+// Whether a call can have a value of `type`, the type of a parameter or a
+// result.
+static bool is_value_type(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NONE:
+    case TK_DONTCARETYPE:
+    case TK_ERRORTYPE:
+      return false;
+
+    default:
+      return true;
+  }
+}
+
+// A signature has a type for its result, and then for each parameter.
+static size_t type_count(ast_t* method)
+{
+  return ast_childcount(ast_childidx(method, 3)) + 1;
+}
+
+static ast_t* type_at(ast_t* signature, size_t index)
+{
+  if(index == 0)
+    return ast_childidx(signature, 4);
+
+  return ast_childidx(ast_childidx(ast_childidx(signature, 3), index - 1), 1);
+}
+
+static token_id* conflicts_alloc(size_t count)
+{
+  token_id* conflicts = (token_id*)ponyint_pool_alloc_size(
+    count * sizeof(token_id));
+
+  for(size_t i = 0; i < count; i++)
+    conflicts[i] = TK_NONE;
+
+  return conflicts;
+}
+
+static void conflicts_free(token_id* conflicts, size_t count)
+{
+  if(conflicts != NULL)
+    ponyint_pool_free_size(count * sizeof(token_id), conflicts);
+}
+
+// `signature` with the type parameters of `to`, another method with as many.
+static ast_t* with_typeparams_of(ast_t* signature, ast_t* to, pass_opt_t* opt)
+{
+  ast_t* typeparams = ast_childidx(signature, 2);
+
+  if(ast_id(typeparams) == TK_NONE)
+    return ast_dup(signature);
+
+  ast_t* typeargs = typeargs_naming_typeparams(ast_childidx(to, 2));
+  ast_t* renamed = reify_method_def(signature, typeparams, typeargs, opt);
+  ast_free_unattached(typeargs);
+  return renamed;
+}
+
+// Whether each argument for a parameter of type `sub` fits one of type `super`,
+// but not the other way around. A parameter gets a consumed argument, so a
+// `C iso` parameter takes fewer arguments than a `C ref` one.
+static bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  ast_t* c_sub = consume_type(sub, TK_NONE, false, NULL, opt);
+  ast_t* c_super = consume_type(super, TK_NONE, false, NULL, opt);
+  bool fewer = (c_sub != NULL) && (c_super != NULL) &&
+    is_subtype(c_sub, super, NULL, opt) && !is_subtype(c_super, sub, NULL, opt);
+  ast_free_unattached(c_sub);
+  ast_free_unattached(c_super);
+  return fewer;
+}
+
+// Joins the types of `other` into `signature`, for methods of members of a
+// union or an intersection. A union needs an argument that every member takes,
+// and gives a result that any member can give. An intersection is the other way
+// around. If no type joins two types, the one in `signature` stays, and
+// `conflicts` gets `members_of`. `other_conflicts` has the conflicts between
+// the methods that `other` is joined from, or is NULL. Returns whether a type
+// or a conflict changed.
+static bool join_signatures(ast_t* signature, token_id* conflicts, ast_t* other,
+  token_id* other_conflicts, token_id members_of, pass_opt_t* opt)
+{
+  size_t count = type_count(signature);
+
+  if(type_count(other) != count)
+    return false;
+
+  ast_t* renamed = with_typeparams_of(other, signature, opt);
+  bool differ = false;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* type = type_at(signature, i);
+    ast_t* o_type = type_at(renamed, i);
+
+    if(!is_value_type(type) || !is_value_type(o_type))
+      continue;
+
+    token_id conflict = (other_conflicts != NULL) ? other_conflicts[i] :
+      TK_NONE;
+
+    // If the types aren't equivalent, one of them includes the other. A
+    // conflict between the methods that `other` is joined from doesn't matter
+    // then.
+    if((conflict != TK_NONE) && !types_are_equivalent(type, o_type, opt))
+      conflict = TK_NONE;
+
+    if((conflict == TK_NONE) && !type_same_tree(type, o_type))
+    {
+      token_id id = members_of;
+
+      if(i > 0)
+        id = (members_of == TK_UNIONTYPE) ? TK_ISECTTYPE : TK_UNIONTYPE;
+
+      ast_t* joined = type_join(opt, id, type, o_type);
+
+      if(joined == NULL)
+      {
+        // This isn't a conflict if the type in `signature` is enough: a result
+        // that includes the other one in a union, and that the other one
+        // includes in an intersection. For a parameter, it's the other way
+        // around, and an argument is consumed.
+        if((i == 0) ? types_are_equivalent(type, o_type, opt) :
+          !((id == TK_ISECTTYPE) ?
+          takes_fewer(type, o_type, opt) : takes_fewer(o_type, type, opt)))
+          conflict = members_of;
+      } else if(type_same_tree(type, joined)) {
+        ast_free_unattached(joined);
+      } else {
+        ast_replace(&type, joined);
+        differ = true;
+      }
+    }
+
+    // One between members of an intersection concerns each argument, and one
+    // between members of a union only some.
+    if((conflict != TK_NONE) && (conflicts[i] != conflict) &&
+      (conflicts[i] != TK_ISECTTYPE))
+    {
+      conflicts[i] = conflict;
+      differ = true;
+    }
+  }
+
+  ast_free_unattached(renamed);
+  return differ;
+}
+
+static ast_t* reify_one_method_def(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt)
 {
   switch(ast_id(ast))
@@ -1711,6 +1871,92 @@ ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
   return r_ast;
 }
 
+static void join_others(deferred_reification_t* deferred, pass_opt_t* opt)
+{
+  if((deferred->others == NULL) || (deferred->joined != NULL))
+    return;
+
+  ast_t* joined = reify_one_method_def(deferred, deferred->ast, opt);
+  token_id* conflicts = conflicts_alloc(type_count(joined));
+
+  for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)
+  {
+    ast_t* other = deferred_reify_method_def(o->method, o->method->ast, opt);
+    join_signatures(joined, conflicts, other, o->method->conflicts,
+      o->members_of, opt);
+    ast_free_unattached(other);
+  }
+
+  deferred->joined = joined;
+  deferred->conflicts = conflicts;
+}
+
+void deferred_reify_changed(deferred_reification_t* deferred)
+{
+  if(deferred->joined == NULL)
+    return;
+
+  conflicts_free(deferred->conflicts, type_count(deferred->joined));
+  deferred->conflicts = NULL;
+  ast_free_unattached(deferred->joined);
+  deferred->joined = NULL;
+}
+
+void deferred_reify_add_other(deferred_reification_t* deferred,
+  ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
+  token_id members_of, pass_opt_t* opt)
+{
+  join_others(other, opt);
+  size_t count = type_count(signature);
+  token_id* conflicts = conflicts_alloc(count);
+  bool differ = join_signatures(signature, conflicts, other_signature,
+    other->conflicts, members_of, opt);
+  conflicts_free(conflicts, count);
+
+  if(!differ)
+  {
+    deferred_reify_free(other);
+    return;
+  }
+
+  deferred_reify_changed(deferred);
+  deferred_other_t** last = &deferred->others;
+
+  while(*last != NULL)
+    last = &(*last)->next;
+
+  *last = POOL_ALLOC(deferred_other_t);
+  (*last)->method = other;
+  (*last)->members_of = members_of;
+  (*last)->next = NULL;
+}
+
+bool deferred_reify_result_conflict(deferred_reification_t* deferred,
+  pass_opt_t* opt)
+{
+  join_others(deferred, opt);
+  return (deferred->conflicts != NULL) && (deferred->conflicts[0] != TK_NONE);
+}
+
+token_id deferred_reify_param_conflict(deferred_reification_t* deferred,
+  size_t index, pass_opt_t* opt)
+{
+  join_others(deferred, opt);
+  return (deferred->conflicts != NULL) ? deferred->conflicts[index + 1] :
+    TK_NONE;
+}
+
+ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
+  pass_opt_t* opt)
+{
+  if((ast != deferred->ast) || (deferred->others == NULL))
+    return reify_one_method_def(deferred, ast, opt);
+
+  join_others(deferred, opt);
+  bool dup_child[9] = {true, true, true, true, true, true, true, false, false};
+  return ast_dup_partial(deferred->joined, dup_child, true, true, true);
+}
+
 deferred_reification_t* deferred_reify_dup(deferred_reification_t* deferred)
 {
   if(deferred == NULL)
@@ -1726,6 +1972,19 @@ deferred_reification_t* deferred_reify_dup(deferred_reification_t* deferred)
   copy->all_typeparams = ast_dup(deferred->all_typeparams);
   copy->all_typeargs = ast_dup(deferred->all_typeargs);
   copy->thistype = ast_dup(deferred->thistype);
+  copy->others = NULL;
+  copy->joined = NULL;
+  copy->conflicts = NULL;
+  deferred_other_t** last = &copy->others;
+
+  for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)
+  {
+    *last = POOL_ALLOC(deferred_other_t);
+    (*last)->method = deferred_reify_dup(o->method);
+    (*last)->members_of = o->members_of;
+    (*last)->next = NULL;
+    last = &(*last)->next;
+  }
 
   return copy;
 }
@@ -1742,6 +2001,14 @@ deferred_reification_t* deferred_reify_dup_for(deferred_reification_t* deferred,
   copy->all_typeparams = NULL;
   ast_free_unattached(copy->all_typeargs);
   copy->all_typeargs = NULL;
+  deferred_reify_changed(copy);
+
+  for(deferred_other_t* o = copy->others; o != NULL; o = o->next)
+  {
+    deferred_reification_t* other = o->method;
+    o->method = deferred_reify_dup_for(other, NULL, NULL, opt);
+    deferred_reify_free(other);
+  }
 
   if((typeargs != NULL) && (ast_id(typeparams) != TK_NONE))
     deferred_reify_add_method_typeparams(copy, typeparams, typeargs, opt);
@@ -1760,6 +2027,18 @@ void deferred_reify_free(deferred_reification_t* deferred)
     ast_free_unattached(deferred->all_typeparams);
     ast_free_unattached(deferred->all_typeargs);
     ast_free_unattached(deferred->thistype);
+    deferred_reify_changed(deferred);
+
+    deferred_other_t* o = deferred->others;
+
+    while(o != NULL)
+    {
+      deferred_other_t* next = o->next;
+      deferred_reify_free(o->method);
+      POOL_FREE(deferred_other_t, o);
+      o = next;
+    }
+
     POOL_FREE(deferred_reification_t, deferred);
   }
 }
