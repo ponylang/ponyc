@@ -622,6 +622,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong subtype answers for types with `iftype` specializations ([PR #8721](https://github.com/ponylang/ponyc/pull/8721))
 - Fix `ponyc` rejecting some functions that return `None` ([PR #8751](https://github.com/ponylang/ponyc/pull/8751))
 - Fix release builds misapplying \noalloc\ across intersections and unions ([PR #8754](https://github.com/ponylang/ponyc/pull/8754))
+- Fix compiler crash with a lambda or an object literal in an inherited method ([PR #8742](https://github.com/ponylang/ponyc/pull/8742))
 
 ### Added
 
