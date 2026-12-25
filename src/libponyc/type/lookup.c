@@ -2822,9 +2822,9 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 }
 
 // A call that call_candidates finds methods for. `written` and `all` are as for
-// typeargs_for_method, and `receiver` is as in found_methods_t. Only bare
-// methods count when `bare` is true, and only others when it's false. With
-// `check_defaults`, a default argument that doesn't type-check reports an
+// typeargs_for_method, and `receiver` and `this_cap` are as in found_methods_t.
+// Only bare methods count when `bare` is true, and only others when it's false.
+// With `check_defaults`, a default argument that doesn't type-check reports an
 // error. `whole` is the type whose members' methods are compared with each
 // other. That is the type that the call is on, its constraint if that type is a
 // type parameter, or an intersection inside it. The signatures of those methods
@@ -2840,6 +2840,7 @@ typedef struct method_call_t
   bool all;
   bool bare;
   ast_t* receiver;
+  token_id this_cap;
   ast_t* whole;
 
   // The candidates for each reference, for the call and its `receiver`. The
@@ -3387,7 +3388,8 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
   bool bare = (method != NULL) ? (ast_id(ast_child(method->ast)) == TK_AT) :
     lookup_is_bare(type, name);
   method_call_t call = {from, name, allow_private, !skip_defaults, typeargs,
-    written, false, bare, NULL, whole_of_call(type), NULL};
+    written, false, bare, NULL, lookup_this_cap(type), whole_of_call(type),
+    NULL};
 
   if(method != NULL)
   {
@@ -3547,7 +3549,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
     {
       method_call_t call = {from, name, true, false, typeargs,
         ast_childcount(typeargs), true, lookup_is_bare(type, name), NULL,
-        type, NULL};
+        this_cap, type, NULL};
       candidate_t* list = call_candidates(opt, &call, type, type);
       ref_memo_free(call.refs);
       bool usable = any_method_is_usable(list);

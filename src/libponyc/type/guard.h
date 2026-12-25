@@ -419,10 +419,8 @@ guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt);
 bool guard_conj_never_holds(guard_conj_t* conj, pass_opt_t* opt);
 
 /**
- * Whether a clause of the conjunction names, on its right side or inside its
- * left side, a type parameter that is the left side of a clause. For such
- * clauses, GUARD_REL_NO from guard_conj_unsatisfiable doesn't show that a type
- * can satisfy them all.
+ * Whether the type arguments `args` for the type parameters `tps` show what the
+ * caller of guard_conj_find_typeargs looks for.
  */
 typedef bool (*guard_typeargs_fn)(void* context, ast_t* tps, ast_t* args,
   pass_opt_t* opt);

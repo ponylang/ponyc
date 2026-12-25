@@ -534,7 +534,8 @@ static bool is_result_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
 }
 
 // `check_concrete` is false when it doesn't matter that `sub` needs a concrete
-// type argument where `super` doesn't.
+// type argument where `super` doesn't. method_pair_fails_for_typeargs has the
+// same rules for the result, `?` and `noalloc`.
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3509,6 +3510,136 @@ static bool check_signature_first(simplified_methodgroup_t* sub_g, size_t j,
   return first;
 }
 
+static size_t group_earlier_conjs(simplified_methodgroup_t* group, size_t count,
+  ast_t* dst_tps, guard_conj_t** conjs, pass_opt_t* opt)
+{
+  size_t found = 0;
+
+  for(size_t p = 0; p < count; p++)
+  {
+    group_method_t e = group_method(group, p);
+
+    for(size_t a = 0; a < guard_alt_count(e.guard); a++)
+    {
+      if(conjs != NULL)
+        conjs[found] = guard_conj_make(guard_alt(e.guard, a), e.tps, NULL, NULL,
+          dst_tps, opt);
+
+      found++;
+    }
+  }
+
+  return found;
+}
+
+typedef struct
+{
+  group_method_t sub;
+  group_method_t super;
+} method_pair_t;
+
+// Whether the subtype's method doesn't override the supertype's for the type
+// arguments `args` of `tps`. Leaves out the types of the parameters and the
+// constraints: those are the same with and without a guard, and the methods
+// without a guard are compared on their own.
+//
+// The rules for the result, `?` and `noalloc` are those of
+// is_reified_fun_sub_fun. If they differ, a type can wrongly not be a subtype.
+static bool method_pair_fails_for_typeargs(void* context, ast_t* tps,
+  ast_t* args, pass_opt_t* opt)
+{
+  method_pair_t* pair = (method_pair_t*)context;
+  ast_t* sub = pair->sub.method;
+  ast_t* super = pair->super.method;
+
+  if((ast_id(ast_childidx(sub, 6)) == TK_QUESTION) &&
+    (ast_id(ast_childidx(super, 6)) != TK_QUESTION))
+    return true;
+
+  if(ast_has_annotation(super, "noalloc", opt->strtab) &&
+    !ast_has_annotation(sub, "noalloc", opt->strtab))
+    return true;
+
+  bool definite = false;
+  bool indet = false;
+  check_method_structural_requirements(sub, super, false, &definite, &indet,
+    NULL, opt);
+
+  if(definite)
+    return true;
+
+  ast_t* with_super_tps = reify_with_super_typeparams(sub, super, opt);
+  ast_t* sub_result = ast_dup(ast_childidx(with_super_tps, 4));
+  ast_t* super_result = ast_dup(ast_childidx(super, 4));
+
+  if(with_super_tps != sub)
+    ast_free_unattached(with_super_tps);
+
+  guard_strip_method_narrowings(sub_result, pair->sub.src);
+  guard_strip_method_narrowings(super_result, pair->super.src);
+
+  ast_t* r_sub = counted_reify(sub_result, tps, args, opt);
+  ast_t* r_super = counted_reify(super_result, tps, args, opt);
+  bool stopped = false;
+  bool fails = !type_has_typeparamref(r_sub) &&
+    !type_has_typeparamref(r_super) &&
+    !is_subtype_noting_guard(r_sub, r_super, &stopped, opt) && !stopped;
+
+  ast_free_unattached(sub_result);
+  ast_free_unattached(super_result);
+  ast_free_unattached(r_sub);
+  ast_free_unattached(r_super);
+  return fails;
+}
+
+// Whether some type arguments show that method j of `sub_g` doesn't override
+// method i of `super_g` where `conj` holds. For each earlier conjunction, some
+// type arguments also have to satisfy `conj` and fail that one. Earlier
+// conjunctions that cover `conj` only together make no difference (see Guard
+// coverage in design/PONY_LANGUAGE_DESIGN.md). False if no such type arguments
+// were found.
+static bool group_pair_fails_for_typeargs(simplified_methodgroup_t* sub_g,
+  size_t j, simplified_methodgroup_t* super_g, size_t i, guard_conj_t* conj,
+  ast_t* dst_tps, pass_opt_t* opt)
+{
+  method_pair_t pair = {group_method(sub_g, j), group_method(super_g, i)};
+
+  if(!guard_conj_find_typeargs(conj, NULL, 0, dst_tps,
+    method_pair_fails_for_typeargs, &pair, opt))
+    return false;
+
+  size_t sub_count = group_earlier_conjs(sub_g, j, dst_tps, NULL, opt);
+  size_t count = sub_count +
+    group_earlier_conjs(super_g, i, dst_tps, NULL, opt);
+
+  if(count == 0)
+    return true;
+
+  size_t size = count * sizeof(guard_conj_t*);
+  guard_conj_t** earlier = (guard_conj_t**)ponyint_pool_alloc_size(size);
+  group_earlier_conjs(sub_g, j, dst_tps, earlier, opt);
+  group_earlier_conjs(super_g, i, dst_tps, earlier + sub_count, opt);
+
+  // In most cases, some type arguments fail all of the earlier ones.
+  bool found = guard_conj_find_typeargs(conj, earlier, count, dst_tps, NULL,
+    NULL, opt);
+
+  if(!found)
+  {
+    found = true;
+
+    for(size_t c = 0; found && (c < count); c++)
+      found = guard_conj_find_typeargs(conj, &earlier[c], 1, dst_tps, NULL,
+        NULL, opt);
+  }
+
+  for(size_t c = 0; c < count; c++)
+    guard_conj_free(earlier[c]);
+
+  ponyint_pool_free_size(size, earlier);
+  return found;
+}
+
 // Whether the subtype's method `s` (number `j`) and the supertype's method `t`
 // (number `i`) agree for every type that both can be chosen for. For each
 // alternative of the one guard with each alternative of the other, one of
@@ -3569,7 +3700,11 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       {
         if((step == 0) == signature_first)
         {
+          // A check that stops while this makes the bounds says nothing about
+          // the two methods.
+          stops_t before = stops_now();
           bounds = guard_conj_bounds(conj, opt);
+          stops_restore(before);
           guard_rel_t sig = fun_overrides_under_bounds(&s, &t, bounds,
             &expansive, NULL, opt);
 
@@ -3592,10 +3727,13 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       if((ok != GUARD_REL_YES) && guard_conj_never_holds(conj, opt))
         ok = GUARD_REL_YES;
 
-      // The checks of whether a type can satisfy both guards can miss that none
-      // can if one clause names a type parameter that another one bounds. With
-      // such clauses, a pair that fails can be a pair that no type selects.
-      if((ok == GUARD_REL_NO) && guard_conj_dependent(conj))
+      bool differ = (ok == GUARD_REL_NO);
+
+      // A definite no needs type arguments that show it, unless unshown_is_no
+      // is set. The checks above can miss that there are none.
+      if((ok == GUARD_REL_NO) && !unshown_is_no &&
+        !group_pair_fails_for_typeargs(sub_g, j, super_g, i, conj, dst_tps,
+          opt))
       {
         ok = GUARD_REL_INDETERMINATE;
         undecided = true;

@@ -4870,14 +4870,23 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
       if(!guard_same_tree(subs[i], subs[j], NULL))
         continue;
 
+      // type_isect leaves out the C tag of a C val and a C tag. But a guard
+      // needs the exact capability, so nothing fits both.
+      for(size_t k = i; (k < j) && (res != GUARD_REL_YES); k++)
+      {
+        if(guard_same_tree(subs[i], subs[k], NULL) &&
+          caps_intersection_empty(sups[k], sups[j], opt))
+          res = GUARD_REL_YES;
+      }
+
       all = isect_of_bounds(all, sups[j], opt);
       ast_vec_push(&owned, all);
     }
 
     bool indet = false;
 
-    if(refute_by_conjunction(subs[i], all, REFUTE_CAP_CONSTRAINT, &indet,
-      &outside, opt))
+    if((res != GUARD_REL_YES) && refute_by_conjunction(subs[i], all,
+      REFUTE_CAP_CONSTRAINT, &indet, &outside, opt))
       res = GUARD_REL_YES;
     else if(indet)
       res = GUARD_REL_INDETERMINATE;

@@ -7046,16 +7046,13 @@ TEST_F(TypeParamsTest, RecursiveMethodsWithGuardsThatMakeACycle)
     const char* params;
     const char* first;
     const char* second;
-    bool accepted;
   };
 
   const program_t programs[] =
   {
-    {"M: B", "SELF[B, A] iftype A <: M", "SELF[A, M] iftype A <: S1", false},
-    {"M: A, N: M", "SELF[A, N] iftype B <: M", "SELF[N, A] iftype B <: A",
-      true},
-    {"M: A, N: B", "SELF[A, B] iftype N <: A", "SELF[N, A] iftype M <: A",
-      true},
+    {"M: B", "SELF[B, A] iftype A <: M", "SELF[A, M] iftype A <: S1"},
+    {"M: A, N: M", "SELF[A, N] iftype B <: M", "SELF[N, A] iftype B <: A"},
+    {"M: A, N: B", "SELF[A, B] iftype N <: A", "SELF[N, A] iftype M <: A"},
   };
 
   for(const program_t& p : programs)
@@ -7086,10 +7083,7 @@ TEST_F(TypeParamsTest, RecursiveMethodsWithGuardsThatMakeACycle)
     TearDown();
     SetUp();
 
-    if(p.accepted)
-      DO(test_compile(src.c_str(), "expr"));
-    else
-      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    DO(test_compile(src.c_str(), "expr"));
   }
 }
 
