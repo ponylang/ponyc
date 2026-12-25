@@ -631,6 +631,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix viewpoint types behind type aliases being accepted in constraints ([PR #8767](https://github.com/ponylang/ponyc/pull/8767))
 - Fix wrong default type arguments with a generic type alias ([PR #8778](https://github.com/ponylang/ponyc/pull/8778))
 - Fix lost objects and wrong method calls with types that differ only in a `^` ([PR #8775](https://github.com/ponylang/ponyc/pull/8775))
+- Fix wrong type parameter bounds in generic methods ([PR #8682](https://github.com/ponylang/ponyc/pull/8682))
 
 ### Added
 
