@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix the types in the error for conflicting type arguments ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
+- Fix inferred type arguments that depend on the order of the arguments ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Fix calls on unions and intersections that depend on the order of the types ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))
 - Fix `iftype` results for methods with an `iso^` or `trn^` type argument ([PR #8736](https://github.com/ponylang/ponyc/pull/8736))
 - Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))
@@ -638,6 +640,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject inferred type arguments that depend on the order of types ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Reject calls on unions and intersections whose types can't be combined ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))
 - Report unneeded cases and casts on viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))
 - Store more unions of tuples in place ([PR #8694](https://github.com/ponylang/ponyc/pull/8694))

@@ -13,6 +13,7 @@
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../ast/symtab.h"
+#include "../expr/infer.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -3936,7 +3937,13 @@ typedef enum
 
   // As AGREE_SAME, for two types that are subtypes of each other. Viewpoints,
   // and the capabilities of type parameters, don't count.
-  AGREE_EQUIVALENT
+  AGREE_EQUIVALENT,
+
+  // As AGREE_MERGE, for two types that are subtypes of each other. Viewpoints
+  // don't count in two parts that are equivalent, and neither does a `!` or a
+  // `^` that doesn't change a type parameter. Two generic lambda types also
+  // have to be the same for a call that leaves out the type arguments.
+  AGREE_MERGE_EQUIVALENT
 } guard_agree_mode_t;
 
 // What two types are compared under.
@@ -4151,6 +4158,14 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
       (ast_childcount(tps_a) == ast_childcount(tps_b)) &&
       (ast_childcount(params_a) == ast_childcount(params_b)))
     {
+      // Name the type parameters of `b` as those of `a`, because is_eqtype
+      // compares them by definition.
+      if(with->mode == AGREE_MERGE_EQUIVALENT)
+      {
+        guard_rebind_method_typeparams(fun_b, tps_b, tps_a);
+        tps_b = tps_a;
+      }
+
       guard_binders_t binders = {tps_a, tps_b, with->binders};
       guard_agree_t inner = *with;
       inner.binders = &binders;
@@ -4162,23 +4177,39 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
 
       while((param_a != NULL) && (res != GUARD_REL_NO))
       {
-        res = guard_rel_and(res, guard_types_agree_rec(
-          ast_childidx(param_a, 1), ast_childidx(param_b, 1), &inner, opt));
+        ast_t* type_a = ast_childidx(param_a, 1);
+        ast_t* type_b = ast_childidx(param_b, 1);
+        res = guard_rel_and(res, guard_types_agree_rec(type_a, type_b, &inner,
+          opt));
+
+        // A call of the lambda can infer X from a parameter of type X, but not
+        // from one whose type is an alias for X.
+        if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+          (infer_bindable_position(type_a, tps_a) !=
+          infer_bindable_position(type_b, tps_b)))
+          res = GUARD_REL_NO;
+
         param_a = ast_sibling(param_a);
         param_b = ast_sibling(param_b);
       }
 
       ast_t* tp_a = ast_child(tps_a);
-      ast_t* tp_b = ast_child(tps_b);
+      ast_t* tp_b = ast_child(ast_childidx(fun_b, 2));
 
       while((tp_a != NULL) && (res != GUARD_REL_NO))
       {
         res = guard_rel_and(res, guard_types_agree_rec(ast_childidx(tp_a, 1),
           ast_childidx(tp_b, 1), &inner, opt));
 
-        // Default type arguments count if both have one.
+        // Default type arguments count if both have one. A call can only leave
+        // out a type argument that has a default, so one that only one type has
+        // counts too if one of the two types is used for both.
         ast_t* default_a = ast_childidx(tp_a, 2);
         ast_t* default_b = ast_childidx(tp_b, 2);
+
+        if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+          ((ast_id(default_a) == TK_NONE) != (ast_id(default_b) == TK_NONE)))
+          res = GUARD_REL_NO;
 
         if((ast_id(default_a) != TK_NONE) && (ast_id(default_b) != TK_NONE))
           res = guard_rel_and(res, guard_types_agree_rec(default_a, default_b,
@@ -4753,12 +4784,19 @@ static bool guard_has_same_tree(astlist_t* list, ast_t* type)
   return false;
 }
 
+// Whether `mode` compares a recursive alias as written, not by what it names.
+static bool guard_keeps_recursive(guard_agree_mode_t mode)
+{
+  return (mode == AGREE_MERGE) || (mode == AGREE_MERGE_EQUIVALENT);
+}
+
 // Whether a comparison looks at what `alias` names. Unfolding some aliases that
 // have a type parameter as a type argument loses the type parameter's
 // capability.
 static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
 {
-  if((mode == AGREE_MERGE) && typealias_is_recursive((ast_t*)ast_data(alias)))
+  if(guard_keeps_recursive(mode) &&
+    typealias_is_recursive((ast_t*)ast_data(alias)))
     return false;
 
   return (mode == AGREE_EQUIVALENT) || subj_open_alias_can_unfold(alias);
@@ -4766,7 +4804,7 @@ static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
 
 static ast_t* guard_unfold(ast_t* alias, guard_agree_mode_t mode)
 {
-  return (mode == AGREE_MERGE) ?
+  return guard_keeps_recursive(mode) ?
     typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
 }
 
@@ -4840,11 +4878,24 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b,
 
   // The members of `b` that a member of `a` agrees with.
   astlist_t* matched = NULL;
+  astlist_t* same_place = members_b;
 
   for(astlist_t* m = members_a; (m != NULL) && (res != GUARD_REL_NO);
     m = astlist_next(m))
   {
     guard_rel_t found = GUARD_REL_NO;
+
+    // Members that are written in the same order are found at once.
+    if(same_place != NULL)
+    {
+      found = guard_types_agree_rec(astlist_data(m), astlist_data(same_place),
+        with, opt);
+
+      if(found == GUARD_REL_YES)
+        matched = astlist_push(matched, astlist_data(same_place));
+
+      same_place = astlist_next(same_place);
+    }
 
     for(astlist_t* n = members_b; (n != NULL) && (found != GUARD_REL_YES);
       n = astlist_next(n))
@@ -5016,7 +5067,23 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   if(!guard_spend_work(with, 1))
     return GUARD_REL_INDETERMINATE;
 
-  if(with->mode == AGREE_EQUIVALENT)
+  bool drop_views = with->mode == AGREE_EQUIVALENT;
+  bool equivalent = false;
+
+  if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+    ((ast_id(a) == TK_ARROW) || (ast_id(b) == TK_ARROW)))
+  {
+    // Two equivalent interface types can have type arguments that aren't
+    // equivalent, if the interface's methods don't use the type parameter. So
+    // check that these two parts are.
+    if(!is_eqtype(a, b, NULL, opt))
+      return GUARD_REL_NO;
+
+    drop_views = true;
+    equivalent = true;
+  }
+
+  if(drop_views)
   {
     while(ast_id(a) == TK_ARROW)
       a = ast_childidx(a, 1);
@@ -5034,6 +5101,15 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   switch(ast_id(a))
   {
     case TK_TYPEPARAMREF:
+      // A viewpoint, a `!` or a `^` can leave a type parameter as it is: where
+      // `A` is val, `A!` and `A` are the same. The viewpoint can also make the
+      // other two irrelevant: `box->A!` and `box->A` are the same for any `A`.
+      if((with->mode == AGREE_MERGE_EQUIVALENT) &&
+        (typeparam_root((ast_t*)ast_data(a)) ==
+        typeparam_root((ast_t*)ast_data(b))) &&
+        (equivalent || is_eqtype(a, b, NULL, opt)))
+        return GUARD_REL_YES;
+
       return guard_typeparamrefs_agree(a, b, with);
 
     case TK_NOMINAL:
@@ -5141,6 +5217,14 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
+}
+
+bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
+  pass_opt_t* opt)
+{
+  // The comparison gives up on a very large type, even with itself.
+  return type_same_tree(a, b) ||
+    guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt);
 }
 
 // The parts of one alternative of a guard: the clauses of an `and` guard, or

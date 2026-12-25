@@ -194,6 +194,18 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
+ * Whether two types that are subtypes of each other merge into one, as in
+ * guard_types_merge, except that viewpoints don't count in two parts that are
+ * equivalent: where `A` is val, `this->A` and `A` are the same. Two
+ * generic lambda types only merge if a call can leave out the type arguments of
+ * both. Unlike in guard_equivalent_types_merge, a recursive alias merges
+ * only with itself, and the capability of a type parameter counts. So does a
+ * `!` or a `^` that changes it.
+ */
+bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
+  pass_opt_t* opt);
+
+/**
  * Add each member of `type` to `members`, once. `t` is TK_UNIONTYPE or
  * TK_ISECTTYPE. If `type` isn't a `t` or an alias for one, it is the only
  * member. The members of an alias count as members of the type that has the

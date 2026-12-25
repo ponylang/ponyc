@@ -37,10 +37,29 @@ typedef enum
   REC_CONFLICT
 } record_state_t;
 
+// A type that an argument gives for a type parameter.
+typedef struct evidence_t
+{
+  ast_t* type;
+  ast_t* arg;
+
+  // Only for direct positions: every argument in a direct position fits `type`.
+  bool accepts_all;
+
+  struct evidence_t* next;
+} evidence_t;
+
 typedef struct
 {
   record_state_t state;
   ast_t* typeparam;
+
+  // `direct` has the types from parameters whose type is the type parameter
+  // itself. `nested` has those from parameters whose type only contains it. The
+  // state is set once both lists are complete, so it doesn't depend on the
+  // order of the arguments.
+  evidence_t* direct;
+  evidence_t* nested;
 
   // The type argument is the default, although the arguments give a type.
   bool default_kept;
@@ -76,9 +95,12 @@ typedef struct
 
     struct
     {
-      ast_t* arg_i;
-      ast_t* arg_j;
-      bool nested;
+      evidence_t* a;
+      evidence_t* b;
+
+      // The types aren't the same, but either could be used: every argument
+      // fits both, or, for nested types, each is a subtype of the other.
+      bool equivalent;
     } conflict;
   };
 } infer_record_t;
@@ -611,114 +633,167 @@ static size_t typeparam_index(ast_t* def, ast_t* typeparams)
   return (size_t)-1;
 }
 
-// Record evidence at a direct position: the argument's aliased type is a
-// candidate for the type parameter. The record takes ownership of a dup.
-static void record_direct(infer_record_t* records, ast_t* typeparams,
-  ast_t* def, ast_t* candidate, ast_t* arg, pass_opt_t* opt)
+// Adds a copy of `type` to what `arg` gives for the type parameter `def`, once:
+// a trait can be reached through many entries of provides lists.
+static void add_evidence(infer_record_t* records, ast_t* typeparams,
+  ast_t* def, ast_t* type, ast_t* arg, bool nested)
 {
   size_t idx = typeparam_index(def, typeparams);
+
   if(idx == (size_t)-1)
     return;
 
-  infer_record_t* rec = &records[idx];
+  evidence_t** end = nested ? &records[idx].nested : &records[idx].direct;
 
-  switch(rec->state)
+  while(*end != NULL)
   {
-    case REC_UNBOUND:
-      rec->state = REC_BOUND;
-      rec->bound.type = ast_dup(candidate);
-      rec->bound.arg = arg;
-      break;
+    if(((*end)->arg == arg) && type_same_tree((*end)->type, type))
+      return;
 
-    case REC_BOUND:
-    {
-      // Merge: find the supertype.
-      if(is_subtype(rec->bound.type, candidate, NULL, opt))
-      {
-        ast_free_unattached(rec->bound.type);
-        rec->bound.type = ast_dup(candidate);
-        rec->bound.arg = arg;
-      }
-      else if(is_subtype(candidate, rec->bound.type, NULL, opt))
-      {
-        // Existing bound is the supertype already.
-      }
-      else if(is_subtype(ast_type(arg), rec->bound.type, NULL, opt))
-      {
-        // The argument's un-aliased type (e.g. iso^) is a subtype of the
-        // existing bound; the bound is the supertype.
-      }
-      else if(is_subtype(ast_type(rec->bound.arg), candidate, NULL, opt))
-      {
-        // The previous argument's un-aliased type is a subtype of the new
-        // candidate; the candidate is the supertype.
-        ast_free_unattached(rec->bound.type);
-        rec->bound.type = ast_dup(candidate);
-        rec->bound.arg = arg;
-      }
-      else
-      {
-        ast_t* first_arg = rec->bound.arg;
-        ast_free_unattached(rec->bound.type);
-        rec->state = REC_CONFLICT;
-        rec->conflict.arg_i = first_arg;
-        rec->conflict.arg_j = arg;
-        rec->conflict.nested = false;
-      }
-      break;
-    }
+    end = &(*end)->next;
+  }
 
-    case REC_PINNED:
-      // Pinned wins; direct left to check_arg_types.
-      break;
+  evidence_t* e = POOL_ALLOC(evidence_t);
+  e->type = ast_dup(type);
+  e->arg = arg;
+  e->accepts_all = false;
+  e->next = NULL;
+  *end = e;
+}
 
-    case REC_CONFLICT:
-      break;
+static void free_evidence(evidence_t* list)
+{
+  while(list != NULL)
+  {
+    evidence_t* next = list->next;
+    ast_free_unattached(list->type);
+    POOL_FREE(evidence_t, list);
+    list = next;
   }
 }
 
-// Record evidence at a nested position: exact type from structural matching.
-// The record takes ownership of a dup.
-static void record_nested(infer_record_t* records, ast_t* typeparams,
-  ast_t* def, ast_t* exact_type, ast_t* arg, pass_opt_t* opt)
+static void set_conflict(infer_record_t* rec, evidence_t* a, evidence_t* b,
+  bool equivalent)
 {
-  size_t idx = typeparam_index(def, typeparams);
-  if(idx == (size_t)-1)
-    return;
+  rec->state = REC_CONFLICT;
+  rec->conflict.a = a;
+  rec->conflict.b = b;
+  rec->conflict.equivalent = equivalent;
+}
 
-  infer_record_t* rec = &records[idx];
+// Types from nested positions are exact, so all of them have to be the same.
+static void settle_nested(infer_record_t* rec, pass_opt_t* opt)
+{
+  evidence_t* first = rec->nested;
 
-  switch(rec->state)
+  for(evidence_t* e = first->next; e != NULL; e = e->next)
   {
-    case REC_UNBOUND:
-      rec->state = REC_PINNED;
-      rec->pinned.type = ast_dup(exact_type);
-      rec->pinned.arg = arg;
-      break;
+    bool equivalent = is_eqtype(first->type, e->type, NULL, opt);
 
-    case REC_BOUND:
-      // Pinned wins over direct.
-      ast_free_unattached(rec->bound.type);
-      rec->state = REC_PINNED;
-      rec->pinned.type = ast_dup(exact_type);
-      rec->pinned.arg = arg;
-      break;
-
-    case REC_PINNED:
+    if(!equivalent ||
+      !guard_equivalent_types_merge_as_written(first->type, e->type, opt))
     {
-      if(!is_eqtype(rec->pinned.type, exact_type, NULL, opt))
+      set_conflict(rec, first, e, equivalent);
+      return;
+    }
+  }
+
+  rec->state = REC_PINNED;
+  rec->pinned.type = first->type;
+  rec->pinned.arg = first->arg;
+}
+
+// Whether the type of `e`'s argument fits a parameter of type `type`.
+static bool accepts_evidence(ast_t* type, evidence_t* e, pass_opt_t* opt)
+{
+  ast_t* wp = consume_type(type, TK_NONE, false, NULL, opt);
+  bool fits = (wp != NULL) && is_subtype(ast_type(e->arg), wp, NULL, opt);
+
+  if((wp != NULL) && (wp != type))
+    ast_free_unattached(wp);
+
+  return fits;
+}
+
+// Two types that each accept every argument are in conflict if neither is
+// narrower than the other and they aren't the same type.
+static bool evidence_conflicts(evidence_t* a, evidence_t* b, pass_opt_t* opt)
+{
+  return (is_subtype(a->type, b->type, NULL, opt) ==
+    is_subtype(b->type, a->type, NULL, opt)) &&
+    !guard_equivalent_types_merge_as_written(a->type, b->type, opt);
+}
+
+// Binds the type parameter to the narrowest of the given types that every
+// argument fits. It's a conflict if there is none, or if there are several that
+// aren't the same type.
+static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
+{
+  evidence_t* best = NULL;
+
+  for(evidence_t* e = rec->direct; e != NULL; e = e->next)
+  {
+    e->accepts_all = true;
+
+    for(evidence_t* o = rec->direct; e->accepts_all && (o != NULL); o = o->next)
+      e->accepts_all = (o == e) || accepts_evidence(e->type, o, opt);
+
+    if(e->accepts_all && ((best == NULL) ||
+      (is_subtype(e->type, best->type, NULL, opt) &&
+      !is_subtype(best->type, e->type, NULL, opt))))
+      best = e;
+  }
+
+  if(best == NULL)
+  {
+    // Report two arguments that don't fit each other's type.
+    evidence_t* a = rec->direct;
+    evidence_t* b = a->next;
+
+    for(evidence_t* e = a; e != NULL; e = e->next)
+    {
+      for(evidence_t* o = e->next; o != NULL; o = o->next)
       {
-        ast_free_unattached(rec->pinned.type);
-        rec->state = REC_CONFLICT;
-        rec->conflict.arg_i = rec->pinned.arg;
-        rec->conflict.arg_j = arg;
-        rec->conflict.nested = true;
+        if(!accepts_evidence(e->type, o, opt) &&
+          !accepts_evidence(o->type, e, opt))
+        {
+          set_conflict(rec, e, o, false);
+          return;
+        }
       }
-      break;
     }
 
-    case REC_CONFLICT:
-      break;
+    // Of any two arguments, at least one fits the type that the other gives,
+    // but no type fits all the arguments.
+    set_conflict(rec, a, b, false);
+    return;
+  }
+
+  for(evidence_t* e = rec->direct; e != NULL; e = e->next)
+  {
+    if(e->accepts_all && (e != best) && evidence_conflicts(best, e, opt))
+    {
+      set_conflict(rec, best, e, true);
+      return;
+    }
+  }
+
+  rec->state = REC_BOUND;
+  rec->bound.type = best->type;
+  rec->bound.arg = best->arg;
+}
+
+// Sets the state of each record from its evidence. Types from nested positions
+// are exact, so they win over types from direct positions.
+static void settle_records(infer_record_t* records, size_t count,
+  pass_opt_t* opt)
+{
+  for(size_t i = 0; i < count; i++)
+  {
+    if(records[i].nested != NULL)
+      settle_nested(&records[i], opt);
+    else if(records[i].direct != NULL)
+      settle_direct(&records[i], opt);
   }
 }
 
@@ -726,8 +801,8 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* param_type, ast_t* arg_type, ast_t* arg,
   pass_opt_t* opt);
 
-// Walk the provides list of arg_type's def, transitively, to find
-// param_type's def.
+// Adds the evidence from each entry with param_type's def in the provides list
+// of arg_type's def, transitively.
 static void provides_walk(infer_record_t* records, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* param_type, ast_t* arg_type, ast_t* arg,
   pass_opt_t* opt)
@@ -757,37 +832,8 @@ static void provides_walk(infer_record_t* records, ast_t* typeparams,
 
     if(ast_id(reified_entry) == TK_NOMINAL)
     {
-      ast_t* entry_def = (ast_t*)ast_data(reified_entry);
-      if(entry_def == param_def)
-      {
-        // Match: recurse pairwise.
-        ast_t* p_ta = ast_childidx(param_type, 2);
-        ast_t* e_ta = ast_childidx(reified_entry, 2);
-
-        ast_t* p_arg = ast_child(p_ta);
-        ast_t* e_arg = ast_child(e_ta);
-
-        while(p_arg != NULL && e_arg != NULL)
-        {
-          extract_nested(records, typeparams, other_typeparams,
-            p_arg, e_arg, arg, opt);
-          p_arg = ast_sibling(p_arg);
-          e_arg = ast_sibling(e_arg);
-        }
-
-        ast_free_unattached(reified_entry);
-        return;
-      }
-      else
-      {
-        extract_nested(records, typeparams, other_typeparams,
-          param_type, reified_entry, arg, opt);
-      }
-    }
-    else if(ast_id(reified_entry) != TK_ARROW)
-    {
-      // Non-arrow, non-nominal: might have nested matches.
-      // (Arrow types from reification treated as opaque.)
+      extract_nested(records, typeparams, other_typeparams, param_type,
+        reified_entry, arg, opt);
     }
 
     ast_free_unattached(reified_entry);
@@ -812,25 +858,27 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
       param_type = p_unfolded;
   }
 
-  if(ast_id(arg_type) == TK_TYPEALIASREF)
-  {
-    a_unfolded = typealias_unfold(arg_type);
-    if(a_unfolded != NULL)
-      arg_type = a_unfolded;
-  }
-
-  // Direct position: bare TYPEPARAMREF of the inferred list.
+  // The part of the parameter's type is a type parameter itself.
   if(ast_id(param_type) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(param_type);
 
     if(is_typeparam_of(def, typeparams))
     {
-      record_nested(records, typeparams, def, arg_type, arg, opt);
+      // A recursive alias isn't the same type as what it names, so keep the
+      // argument's type as written.
+      add_evidence(records, typeparams, def, arg_type, arg, true);
       goto cleanup;
     }
 
     goto cleanup;
+  }
+
+  if(ast_id(arg_type) == TK_TYPEALIASREF)
+  {
+    a_unfolded = typealias_unfold(arg_type);
+    if(a_unfolded != NULL)
+      arg_type = a_unfolded;
   }
 
   // Nominal: same def -> pairwise; different def -> provides walk.
@@ -942,7 +990,7 @@ static void collect_evidence(infer_record_t* records, ast_t* typeparams,
       return;
     }
 
-    record_direct(records, typeparams, def, candidate, arg, opt);
+    add_evidence(records, typeparams, def, candidate, arg, false);
 
     if(candidate != arg_type)
       ast_free_unattached(candidate);
@@ -1064,40 +1112,47 @@ static void report_conflict(pass_opt_t* opt, ast_t* error_at,
   ast_error(opt->check.errors, error_at,
     "the arguments give conflicting types for type parameter '%s'", tp_name);
 
-  if(rec->conflict.nested)
+  bool nested = rec->nested != NULL;
+  evidence_t* evidence[] = {rec->conflict.a, rec->conflict.b};
+
+  for(size_t i = 0; i < 2; i++)
   {
-    ast_error_continue(opt->check.errors, rec->conflict.arg_i,
-      "this argument gives %s for '%s', from %s",
-      ast_print_type(ast_type(rec->conflict.arg_i), opt->strtab),
-      tp_name,
-      ast_print_type(ast_type(rec->conflict.arg_i), opt->strtab));
+    evidence_t* e = evidence[i];
 
-    ast_error_continue(opt->check.errors, rec->conflict.arg_j,
-      "this argument gives %s for '%s', from %s",
-      ast_print_type(ast_type(rec->conflict.arg_j), opt->strtab),
-      tp_name,
-      ast_print_type(ast_type(rec->conflict.arg_j), opt->strtab));
+    if(nested)
+    {
+      ast_error_continue(opt->check.errors, e->arg,
+        "this argument gives %s for '%s', from %s",
+        ast_print_type(e->type, opt->strtab), tp_name,
+        ast_print_type(ast_type(e->arg), opt->strtab));
+    }
+    else
+    {
+      ast_error_continue(opt->check.errors, e->arg,
+        "this argument gives %s for '%s'",
+        ast_print_type(e->type, opt->strtab), tp_name);
+    }
+  }
 
+  if(rec->conflict.equivalent)
+  {
     ast_error_continue(opt->check.errors, error_at,
-      "the types must be exactly the same, because type arguments "
-      "are invariant");
+      "%s, but they aren't the same type", nested ?
+      "each type is a subtype of the other" :
+      "every argument fits both types");
+  }
+  else if(nested)
+  {
+    ast_error_continue(opt->check.errors, error_at,
+      "the types must be exactly the same, because '%s' is only a part of the "
+      "parameter's type", tp_name);
   }
   else
   {
-    ast_error_continue(opt->check.errors, rec->conflict.arg_i,
-      "this argument gives %s for '%s'",
-      ast_print_type(ast_type(rec->conflict.arg_i), opt->strtab),
-      tp_name);
-
-    ast_error_continue(opt->check.errors, rec->conflict.arg_j,
-      "this argument gives %s for '%s'",
-      ast_print_type(ast_type(rec->conflict.arg_j), opt->strtab),
-      tp_name);
-
     ast_error_continue(opt->check.errors, error_at,
       "the types must be the same, or one a subtype of the other");
     ast_error_continue(opt->check.errors, error_at,
-      "when one is a subtype of the other, the supertype is used");
+      "the type that every argument fits is used");
   }
 
   report_typeargs_hint(opt, error_at,
@@ -1108,10 +1163,8 @@ static void free_records(infer_record_t* records, size_t count)
 {
   for(size_t i = 0; i < count; i++)
   {
-    if(records[i].state == REC_BOUND)
-      ast_free_unattached(records[i].bound.type);
-    else if(records[i].state == REC_PINNED)
-      ast_free_unattached(records[i].pinned.type);
+    free_evidence(records[i].direct);
+    free_evidence(records[i].nested);
   }
 
   ponyint_pool_free_size(count * sizeof(infer_record_t), records);
@@ -2136,12 +2189,6 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
     ast_t* tp_node = ast_child(typeparams);
     for(size_t i = 0; i < tp_count; i++)
     {
-      if(records[i].state != REC_UNBOUND)
-      {
-        tp_node = ast_sibling(tp_node);
-        continue;
-      }
-
       if(bindable_position_one(p_type, tp_node))
       {
         if((records[i].unbound.reason == REASON_NO_POSITION) ||
@@ -2182,8 +2229,7 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
       tp_node = ast_child(typeparams);
       for(size_t i = 0; i < tp_count; i++)
       {
-        if(records[i].state == REC_UNBOUND &&
-          records[i].unbound.reason != REASON_DEPENDENT)
+        if(records[i].unbound.reason != REASON_DEPENDENT)
         {
           if(type_mentions_one_typeparam(p_type, tp_node))
           {
@@ -2206,8 +2252,7 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
       tp_node = ast_child(typeparams);
       for(size_t i = 0; i < tp_count; i++)
       {
-        if(records[i].state == REC_UNBOUND &&
-          type_mentions_one_typeparam(p_type, tp_node))
+        if(type_mentions_one_typeparam(p_type, tp_node))
         {
           records[i].unbound.reason = REASON_UNTYPED_ARG;
           records[i].unbound.anchor = arg;
@@ -2225,8 +2270,7 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
       tp_node = ast_child(typeparams);
       for(size_t i = 0; i < tp_count; i++)
       {
-        if(records[i].state == REC_UNBOUND &&
-          records[i].unbound.reason != REASON_LITERAL_ONLY &&
+        if(records[i].unbound.reason != REASON_LITERAL_ONLY &&
           records[i].unbound.reason != REASON_DEPENDENT)
         {
           if(type_mentions_one_typeparam(p_type, tp_node))
@@ -2249,14 +2293,13 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
       collect_evidence(&records[tp_count], other_typeparams, typeparams, p_type,
         arg, opt);
 
-    // When this argument's parameter type has a type parameter at a bindable
-    // position, but the argument's type gave no evidence for it, the argument
-    // is the reason the type parameter is undetermined, not a missing one.
+    // If no argument gives evidence for a type parameter at a bindable position
+    // of this argument's parameter type, this argument is the reason that it's
+    // undetermined, not a missing one.
     tp_node = ast_child(typeparams);
     for(size_t i = 0; i < tp_count; i++)
     {
-      if((records[i].state == REC_UNBOUND) &&
-        (records[i].unbound.reason == REASON_NO_ARGUMENT) &&
+      if((records[i].unbound.reason == REASON_NO_ARGUMENT) &&
         bindable_position_one(p_type, tp_node))
       {
         records[i].unbound.reason = REASON_NO_EVIDENCE;
@@ -2269,6 +2312,7 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
     arg = ast_sibling(arg);
   }
 
+  settle_records(records, count, opt);
   return records;
 }
 
