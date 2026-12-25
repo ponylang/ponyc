@@ -260,6 +260,9 @@ struct guard_bounds_t
   // The narrowings of type parameters whose constraints lead to a narrowed one,
   // in the store of a clause that isn't in `guard`.
   ast_t* dependent;
+
+  // Whether bounds_close_cycles has run.
+  bool cycles_closed;
   bool omits_clause;
 };
 
@@ -424,6 +427,7 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
 {
   guard_bounds_t* bounds = POOL_ALLOC(guard_bounds_t);
   bounds->omits_clause = false;
+  bounds->cycles_closed = false;
   bounds->guard = NULL;
   bounds->dependent = NULL;
 
@@ -464,8 +468,10 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
 
       // With Y: Z, the clause Z <: Y can make Z's constraint Y, and Y's is Z.
       // Z would then have no constraint at all, not even its declared one. So
-      // write both bounds.
-      if(!self && bounds_lose_constraint(bounds->guard, sub, constraint, opt))
+      // write both bounds. Also do that for each clause that names a type
+      // parameter, because clauses that follow can make such a cycle too.
+      if(!self && (is_plain_typeparamref(sup) ||
+        bounds_lose_constraint(bounds->guard, sub, constraint, opt)))
       {
         ast_free_unattached(constraint);
         constraint = ast_from(sub, TK_ISECTTYPE);
@@ -551,6 +557,79 @@ static bool bounds_find_dependent(guard_bounds_t* bounds, ast_t* type,
   return leads;
 }
 
+// The last narrowing of the type parameter `root`, or NULL if it has none.
+static ast_t* bounds_any_narrowing(guard_bounds_t* bounds, ast_t* root)
+{
+  ast_t* n = narrowing_in(bounds->dependent, root);
+  return (n != NULL) ? n : bounds_last_narrowing(bounds->guard, root);
+}
+
+// Append to `out` a copy of each bound that `type` gives and that doesn't lead
+// to `root`. Follows the type parameters that do. `seen` has their roots.
+static void bounds_outside_cycle(guard_bounds_t* bounds, ast_t* root,
+  ast_t* type, astlist_t** seen, ast_t* out)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      bounds_outside_cycle(bounds, root, child, seen, out);
+
+    return;
+  }
+
+  // A reference that closes a cycle doesn't name the last narrowing. So look at
+  // that one's constraint.
+  if(is_plain_typeparamref(type))
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* def_root = typeparam_root(def);
+
+    if((def_root == root) || (astlist_find(*seen, def_root) != NULL))
+      return;
+
+    ast_t* n = bounds_any_narrowing(bounds, def_root);
+    ast_t* constraint = ast_childidx((n != NULL) ? n : def, 1);
+
+    if(bounds_lead_to(root, constraint))
+    {
+      *seen = astlist_push(*seen, def_root);
+      bounds_outside_cycle(bounds, root, constraint, seen, out);
+      return;
+    }
+  }
+
+  if(!bounds_lead_to(root, type))
+    ast_append(out, ast_dup(type));
+}
+
+// The clauses of two guards can bound type parameters by each other, as in
+// `X <: Y` and `Y <: X`. A constraint can't do that. So add to the constraint
+// of each narrowing the bounds that the others in the cycle have from outside
+// it.
+static void bounds_close_cycles(guard_bounds_t* bounds, ast_t* typeparams)
+{
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    ast_t* constraint = ast_childidx(tp, 1);
+    ast_t* root = typeparam_root(tp);
+    astlist_t* seen = NULL;
+    ast_t* all = ast_from(constraint, TK_ISECTTYPE);
+    bounds_outside_cycle(bounds, root, constraint, &seen, all);
+
+    if(seen != NULL)
+    {
+      ast_add(all, ast_dup(constraint));
+      ast_setflag_tree(all, AST_FLAG_SYNTHESIZED);
+      ast_replace(&constraint, all);
+    } else {
+      ast_free_unattached(all);
+    }
+
+    astlist_free(seen);
+  }
+}
+
 // Make the references in `type` name the last narrowing of their type
 // parameter, but not in type arguments unless `in_typeargs`. Returns whether
 // `type` changed.
@@ -564,18 +643,18 @@ static bool bounds_narrow_all(guard_bounds_t* bounds, ast_t* type, ast_t* root,
   {
     ast_t* def = (ast_t*)ast_data(type);
     ast_t* def_root = typeparam_root(def);
-    ast_t* n = narrowing_in(bounds->dependent, def_root);
+    ast_t* n = bounds_any_narrowing(bounds, def_root);
 
-    if(n == NULL)
-      n = bounds_last_narrowing(bounds->guard, def_root);
-
-    if((n == NULL) || (n == def) || (def_root == root) ||
+    if((n == NULL) || (def_root == root) ||
       ((root != NULL) && bounds_lead_to(root, ast_childidx(n, 1))))
       return false;
 
+    // A reference that names the last narrowing already can have the capability
+    // from before that one's constraint changed.
+    token_id cap = type_start_cap(type);
     ast_setdata(type, n);
     typeparam_set_cap(type);
-    return true;
+    return (n != def) || (type_start_cap(type) != cap);
   }
 
   if(ast_id(type) == TK_TYPEARGS)
@@ -676,6 +755,16 @@ bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
           in_typeargs))
           changed = true;
       }
+    }
+
+    if(!bounds->cycles_closed)
+    {
+      bounds->cycles_closed = true;
+      bounds_close_cycles(bounds, bounds->dependent);
+
+      for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
+        clause = ast_sibling(clause))
+        bounds_close_cycles(bounds, ast_childidx(clause, 2));
     }
   }
 
@@ -2991,6 +3080,8 @@ typedef struct guard_parts_t
   // Whether these clauses also bound a type parameter whose constraint leads
   // to one that they narrow, in a check that other clauses cover them. That
   // takes a second check, and only the clauses of two compared methods need it.
+  // A specialization that an earlier one of the same type hides only through
+  // such a bound isn't reported as unreachable.
   bool bounds_dependent;
 } guard_parts_t;
 

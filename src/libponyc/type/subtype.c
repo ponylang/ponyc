@@ -3499,24 +3499,8 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       bool expansive = false;
       guard_bounds_t* bounds = NULL;
 
-      // The signature check runs first because it costs less than the
-      // coverage checks.
-      if(ok != GUARD_REL_YES)
-      {
-        // A check that stops while this makes the bounds says nothing about the
-        // two methods.
-        stops_t before = stops_now();
-        bounds = guard_conj_bounds(conj, opt);
-        stops_restore(before);
-        guard_rel_t sig = fun_overrides_under_bounds(&s, &t, bounds,
-          &expansive, NULL, opt);
-
-        if((sig == GUARD_REL_INDETERMINATE) && !expansive)
-          undecided = true;
-
-        ok = guard_rel_or(ok, sig);
-      }
-
+      // The coverage checks run first. The signature check of a recursive
+      // interface can lead to many others, and it compares twice.
       if(ok != GUARD_REL_YES)
       {
         guard_rel_t cov = guard_rel_or(
@@ -3527,6 +3511,18 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
           undecided = true;
 
         ok = guard_rel_or(ok, cov);
+      }
+
+      if(ok != GUARD_REL_YES)
+      {
+        bounds = guard_conj_bounds(conj, opt);
+        guard_rel_t sig = fun_overrides_under_bounds(&s, &t, bounds,
+          &expansive, NULL, opt);
+
+        if((sig == GUARD_REL_INDETERMINATE) && !expansive)
+          undecided = true;
+
+        ok = guard_rel_or(ok, sig);
       }
 
       if((ok != GUARD_REL_YES) && guard_conj_never_holds(conj, opt))
@@ -6371,8 +6367,9 @@ static const bound_goal_t* next_goal(const bound_goal_t* goal,
   return rest;
 }
 
-// Whether `bound` is the type parameter that a guard narrows to the one that
-// takes the place of `constraint`. Those two are the same type.
+// Whether the type parameter that takes the place of `constraint` is a
+// narrowing of `bound`. A narrowing is the same type as the type parameter that
+// it narrows.
 static bool is_renamed_root(ast_t* bound, ast_t* constraint, renaming_t* r)
 {
   if((ast_id(bound) != TK_TYPEPARAMREF) ||

@@ -63,19 +63,3 @@ class C
   fun box g(): this->X => _x
   fun box f[A: I #read](r: A, a: this->X) => None
 ```
-
-`ponyc` also rejected some valid programs with guards, because it didn't use everything that the guards of two methods say together. Where both guards below hold, `Y` is an `A` and `A` is a `String`, so an `Echo[A]` is a `Text[A]`, but this was an error:
-
-```pony
-interface val Text[A: Any val]
-  fun f[Y: A](y: Y): String iftype A <: String
-  fun f[Y: A](y: Y): Any val
-
-class val Echo[A: Any val]
-  new val create() => None
-  fun f[Y: A](y: Y): Y iftype Y <: Stringable val => y
-  fun f[Y: A](y: Y): (Y | String) => "echo"
-
-primitive Convert
-  fun apply[A: Any val](e: Echo[A]): Text[A] => e
-```

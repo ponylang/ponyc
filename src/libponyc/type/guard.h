@@ -330,9 +330,9 @@ void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type);
  * Change `type` in place so that it also names narrowings of the type
  * parameters whose constraints lead to a narrowed one. With `Y: X`, the clause
  * `X <: String` also makes `Y` a `String`. Without `in_typeargs`, the type
- * arguments in `type` stay as they are. Call guard_bounds_apply on `type` first.
- * Returns whether `type`, or a bound of a type parameter that it can name,
- * changed.
+ * arguments in `type` stay as they are. The constraints of the narrowings in
+ * `bounds` change too, and a type that names those has the new bounds. Returns
+ * whether `type`, or a bound of a type parameter that it can name, changed.
  */
 bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
   bool in_typeargs);
