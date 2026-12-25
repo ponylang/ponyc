@@ -134,9 +134,9 @@ TEST(ErrorTest, AnErrorInCopiedCodeIsReportedOnceInBothModes)
   token_t* other_token = token_new(TK_ID);
   token_set_pos(other_token, other_source, 1, 5);
   ast_t* other_file = ast_token(other_token);
-  ast_set_in_copy(other_file);
+  ast_set_copy_kind(other_file, COPY_SAME);
   ast_t* copied = ast_dup(written);
-  ast_set_in_copy(copied);
+  ast_set_copy_kind(copied, COPY_SAME);
   size_t count = 0;
 
   report_t report = [&](errors_t* errors)
@@ -181,6 +181,160 @@ TEST(ErrorTest, AnErrorInCopiedCodeIsReportedOnceInBothModes)
     "    Info:\n    a.pony:1:5: second\n" + info_code +
     one + "    Info:\n    a.pony:1:5: third\n" + info_code +
     "Error:\nb.pony:1:5: one\n" + code;
+
+  EXPECT_EQ(expect, buffered);
+  EXPECT_EQ(expect, immediate);
+}
+
+TEST(ErrorTest, AnErrorInRetypedCodeWithOtherFramesIsReportedInBothModes)
+{
+  source_t* source = source_open_string("let x = 1\n");
+  source->file = "a.pony";
+  token_t* token = token_new(TK_ID);
+  token_set_pos(token, source, 1, 5);
+  ast_t* copied = ast_token(token);
+  ast_set_copy_kind(copied, COPY_RETYPED);
+  size_t count = 0;
+
+  report_t report = [&](errors_t* errors)
+  {
+    auto report_with = [&](const char* first, const char* second)
+    {
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, copied, "one");
+
+      if(first != NULL)
+        ast_error_frame(&frame, copied, "%s", first);
+
+      if(second != NULL)
+        ast_error_frame(&frame, copied, "%s", second);
+
+      errorframe_report(&frame, errors);
+    };
+
+    report_with("a", "b");
+    report_with("a", "b");
+    report_with("a", "c");
+
+    // More can follow, so these can still be the first error.
+    report_with("a", NULL);
+    report_with(NULL, NULL);
+
+    report_with("b", NULL);
+    report_with("b", "a");
+    count = errors_get_count(errors);
+  };
+
+  std::string buffered = printed(false, report);
+  EXPECT_EQ(7U, count);
+
+  std::string immediate = printed(true, report);
+  source->file = NULL;
+  ast_free(copied);
+  source_close(source);
+
+  auto line = [](std::string indent, std::string text)
+  {
+    return indent + "a.pony:1:5: " + text + "\n" + indent + "let x = 1\n" +
+      indent + "    ^\n";
+  };
+
+  std::string one = "Error:\n" + line("", "one") + "    Info:\n";
+  std::string a = line("    ", "a");
+  std::string b = line("    ", "b");
+  std::string c = line("    ", "c");
+  std::string expect = one + a + b + one + a + c + one + b + one + b + a;
+
+  EXPECT_EQ(expect, buffered);
+  EXPECT_EQ(expect, immediate);
+}
+
+TEST(ErrorTest, AnErrorInCopiedCodeIsReportedOnceForEachHoldInBothModes)
+{
+  source_t* source = source_open_string("let x = 1\n");
+  source->file = "a.pony";
+  token_t* token = token_new(TK_ID);
+  token_set_pos(token, source, 1, 5);
+  ast_t* copied = ast_token(token);
+  ast_set_copy_kind(copied, COPY_SAME);
+
+  report_t report = [&](errors_t* errors)
+  {
+    ast_error(errors, copied, "one");
+
+    for(const char* name : {"A", "B"})
+    {
+      errors_hold(errors);
+      ast_error(errors, copied, "one");
+      ast_error(errors, copied, "one");
+      ast_error(errors, copied, "two");
+      EXPECT_TRUE(errors_any_held(errors));
+      errors_release(errors);
+      errorf_continue(errors, "b.pony", "%s", name);
+    }
+
+    ast_error(errors, copied, "one");
+  };
+
+  std::string buffered = printed(false, report);
+  std::string immediate = printed(true, report);
+  source->file = NULL;
+  ast_free(copied);
+  source_close(source);
+
+  std::string one = "Error:\na.pony:1:5: one\nlet x = 1\n    ^\n";
+  std::string two = "Error:\na.pony:1:5: two\nlet x = 1\n    ^\n";
+  std::string expect = one +
+    one + two + "    Info:\n    b.pony: A\n" +
+    one + two + "    Info:\n    b.pony: B\n";
+
+  EXPECT_EQ(expect, buffered);
+  EXPECT_EQ(expect, immediate);
+}
+
+TEST(ErrorTest, AContinuationInCopiedCodeIsAddedOnceInBothModes)
+{
+  source_t* source = source_open_string("let x = 1\n");
+  source->file = "a.pony";
+  token_t* token = token_new(TK_ID);
+  token_set_pos(token, source, 1, 5);
+  ast_t* written = ast_token(token);
+  ast_t* copied = ast_dup(written);
+  ast_set_copy_kind(copied, COPY_SAME);
+
+  report_t report = [&](errors_t* errors)
+  {
+    ast_error(errors, written, "one");
+    ast_error_continue(errors, copied, "first");
+    ast_error_continue(errors, copied, "second");
+    ast_error_continue(errors, copied, "first");
+    ast_error_continue(errors, written, "first");
+    ast_error_continue(errors, written, "first");
+
+    // Another error can have the same line.
+    ast_error(errors, written, "two");
+    ast_error_continue(errors, written, "first");
+    ast_error_continue(errors, copied, "first");
+  };
+
+  std::string buffered = printed(false, report);
+  std::string immediate = printed(true, report);
+  source->file = NULL;
+  ast_free(written);
+  ast_free(copied);
+  source_close(source);
+
+  auto line = [](std::string indent, std::string text)
+  {
+    return indent + "a.pony:1:5: " + text + "\n" + indent + "let x = 1\n" +
+      indent + "    ^\n";
+  };
+
+  std::string first = line("    ", "first");
+  std::string expect =
+    "Error:\n" + line("", "one") + "    Info:\n" +
+    first + line("    ", "second") + first + first +
+    "Error:\n" + line("", "two") + "    Info:\n" + first + first;
 
   EXPECT_EQ(expect, buffered);
   EXPECT_EQ(expect, immediate);

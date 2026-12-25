@@ -1726,12 +1726,17 @@ ast_t* ast_get_case(ast_t* ast, const char* name, strtable_t* strtab)
   return lookup_name(ast, name, strtab);
 }
 
-void ast_set_in_copy(ast_t* ast)
+copy_kind_t ast_copy_kind(ast_t* ast)
 {
-  token_set_in_copy(ast->t);
+  return token_copy_kind(ast->t);
+}
+
+void ast_set_copy_kind(ast_t* ast, copy_kind_t copy_kind)
+{
+  token_set_copy_kind(ast->t, copy_kind);
 
   for(ast_t* child = ast->child; child != NULL; child = child->sibling)
-    ast_set_in_copy(child);
+    ast_set_copy_kind(child, copy_kind);
 }
 
 bool ast_in_type_field_init(ast_t* ast)
@@ -2626,9 +2631,8 @@ void ast_error(errors_t* errors, ast_t* ast, const char* fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
-  (token_in_copy(ast->t) ? errorv_in_copy : errorv)(errors,
-    token_source(ast->t), token_line_number(ast->t),
-    token_line_position(ast->t), fmt, ap);
+  errorv_in_copy(errors, token_copy_kind(ast->t), token_source(ast->t),
+    token_line_number(ast->t), token_line_position(ast->t), fmt, ap);
   va_end(ap);
 }
 
@@ -2636,8 +2640,8 @@ void ast_error_continue(errors_t* errors, ast_t* ast, const char* fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
-  errorv_continue(errors, token_source(ast->t), token_line_number(ast->t),
-    token_line_position(ast->t), fmt, ap);
+  errorv_continue_in_copy(errors, token_copy_kind(ast->t), token_source(ast->t),
+    token_line_number(ast->t), token_line_position(ast->t), fmt, ap);
   va_end(ap);
 }
 
@@ -2649,9 +2653,8 @@ void ast_error_frame(errorframe_t* frame, ast_t* ast, const char* fmt, ...)
 
   va_list ap;
   va_start(ap, fmt);
-  (token_in_copy(ast->t) ? errorframev_in_copy : errorframev)(frame,
-    token_source(ast->t), token_line_number(ast->t),
-    token_line_position(ast->t), fmt, ap);
+  errorframev_in_copy(frame, token_copy_kind(ast->t), token_source(ast->t),
+    token_line_number(ast->t), token_line_position(ast->t), fmt, ap);
   va_end(ap);
 }
 

@@ -3,6 +3,7 @@
 
 #include <platform.h>
 
+#include "error.h"
 #include "lexint.h"
 #include "source.h"
 #include <stdbool.h>
@@ -329,10 +330,10 @@ token_id token_get_id(token_t* token);
 uint16_t token_mutation_exclusions(token_t* token);
 void token_set_mutation_exclusions(token_t* token, uint16_t exclusions);
 
-/// Whether the token's text is in code that the compiler copied to several
-/// places. A duplicate of the token keeps this. See errorv_in_copy.
-bool token_in_copy(token_t* token);
-void token_set_in_copy(token_t* token);
+/// How the compiler copied the code that the token's text is in. A duplicate of
+/// the token keeps this. See copy_kind_t.
+copy_kind_t token_copy_kind(token_t* token);
+void token_set_copy_kind(token_t* token, copy_kind_t copy_kind);
 
 /** Report the given token's literal value.
  * Only valid for TK_STRING and TK_ID tokens.

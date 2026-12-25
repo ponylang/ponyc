@@ -375,11 +375,15 @@ bool ast_is_type_field_init(ast_t* ast);
 bool ast_in_type_field_init(ast_t* ast);
 
 /** Mark `ast` and its children as code that the compiler copies to several
- * places, so that an error that is the same in each copy is reported once. A
- * node made from a marked one, such as a literal's anonymous type, is marked
- * too.
+ * places, so that an error that is the same in each copy is reported once.
+ * `copy_kind` says which errors are the same. A node made from a marked one,
+ * such as a literal's anonymous type, is marked too. This replaces the marks
+ * that they have.
  */
-void ast_set_in_copy(ast_t* ast);
+void ast_set_copy_kind(ast_t* ast, copy_kind_t copy_kind);
+
+/// The mark that ast_set_copy_kind gave `ast`, or COPY_NONE.
+copy_kind_t ast_copy_kind(ast_t* ast);
 
 ast_t* ast_get_case(ast_t* ast, const char* name, strtable_t* strtab);
 bool ast_set(ast_t* ast, const char* name, ast_t* value, sym_status_t status,

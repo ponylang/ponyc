@@ -220,6 +220,17 @@ static void sugar_docstring(ast_t* ast)
 }
 
 
+// Marks code that this pass copies to several places. The pass visits outer
+// code first, so if this code is already part of a copy, that copy's kind
+// stays: whatever makes the outer copies differ makes this code differ too. A
+// capture in a field initialiser can then have an error for only one of its
+// types.
+static void mark_copied(ast_t* ast, copy_kind_t copy_kind)
+{
+  if(ast_copy_kind(ast) == COPY_NONE)
+    ast_set_copy_kind(ast, copy_kind);
+}
+
 static ast_result_t sugar_entity(pass_opt_t* opt, ast_t* ast, bool add_create,
   token_id def_def_cap)
 {
@@ -268,7 +279,7 @@ static ast_result_t sugar_entity(pass_opt_t* opt, ast_t* ast, bool add_create,
             NODE(TK_ASSIGN,
               NODE(TK_REFERENCE, TREE(f_id))
               TREE(marked_init)));
-          ast_set_in_copy(init);
+          mark_copied(init, COPY_SAME);
 
           ast_add(init_seq, init);
         }
@@ -837,6 +848,7 @@ static ast_result_t sugar_with(pass_opt_t* opt, ast_t** astp)
       NODE(TK_ASSIGN,
         TREE(idseq)
         NODE(TK_REFERENCE, ID(init_name))));
+    mark_copied(local, COPY_SAME);
 
     ast_list_append(replace, &replace_tail, assign);
     ast_list_append(dbody, &dbody_tail, local);
@@ -962,6 +974,9 @@ static ast_result_t sugar_case(pass_opt_t* opt, ast_t* ast)
     next_body = ast_childidx(next, 2);
   }
 
+  // Each pattern can capture a variable that the body uses, with a different
+  // type.
+  mark_copied(next_body, COPY_RETYPED);
   ast_replace(&body, next_body);
   return r;
 }

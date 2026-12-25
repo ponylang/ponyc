@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <string>
+
 #include "util.h"
 
 
@@ -645,7 +647,7 @@ TEST_F(WithTest, DuplicateWithBindingReportsSecondAtFirst)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_2(src, "can't reuse name 'a'", "can't reuse name 'a'");
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
 
   errormsg_t* first = errors_get_first(opt.check.errors);
   ASSERT_NE(nullptr, first);
@@ -654,14 +656,6 @@ TEST_F(WithTest, DuplicateWithBindingReportsSecondAtFirst)
   ASSERT_EQ(17u, first->pos);
   ASSERT_EQ(6u, first->frame->line);
   ASSERT_EQ(10u, first->frame->pos);
-
-  errormsg_t* second = first->next;
-  ASSERT_NE(nullptr, second);
-  ASSERT_NE(nullptr, second->frame);
-  ASSERT_EQ(6u, second->line);
-  ASSERT_EQ(17u, second->pos);
-  ASSERT_EQ(6u, second->frame->line);
-  ASSERT_EQ(10u, second->frame->pos);
 }
 
 TEST_F(WithTest, EndedLocalInTwoInitialisersPointsToSecond)
@@ -857,4 +851,30 @@ TEST_F(WithTest, FailedDestructuringIsTheOnlyError)
 
   const char* errs[] = {"could not infer type of local", NULL};
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(WithTest, ErrorInABindingIsReportedOnce)
+{
+  // The binding is copied, because the disposals need it too.
+  const char* cases[][2] = {
+    {"with x = D, x = D do None end", "can't reuse name 'x'"},
+    {"with (a, b) = d do None end", "could not infer type of local"},
+    {"with (a, b) = (d, d, d) do None end",
+      "right side must be a subtype of left side"}
+  };
+
+  for(auto& c : cases)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(c[0]);
+    std::string src = std::string(
+      "class val D\n"
+      "  new val create() => None\n"
+      "  fun dispose() => None\n"
+      "primitive P\n"
+      "  fun f(d: D) =>\n"
+      "    ") + c[0];
+    TEST_ERRORS_1(src.c_str(), c[1]);
+  }
 }

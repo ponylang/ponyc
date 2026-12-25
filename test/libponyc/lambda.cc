@@ -13776,10 +13776,7 @@ TEST_F(LambdaTest, LambdaBodyWithInitialiserReadsFieldNamedLikeWithNameRejected)
     "    let f = {(): U8 => with x = x do 1 end}\n"
     "    x = 1";
 
-  const char* errs[] = {
-    "can't reuse name 'x'",
-    "can't reuse name 'x'",
-    NULL};
+  const char* errs[] = {"can't reuse name 'x'", NULL};
   DO(test_errors_at(src, "verify", errs, 4, 29));
 }
 

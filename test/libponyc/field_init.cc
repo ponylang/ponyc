@@ -279,6 +279,36 @@ TEST_F(FieldInitTest, OneErrorForAllConstructors)
   }
 }
 
+TEST_F(FieldInitTest, OneErrorWithAGuardThatNarrowsATypeParameter)
+{
+  // The guard gives `A` another constraint in the second copy, so the lines
+  // after the first differ.
+  DO(rejects(
+    "interface val I1\n"
+    "  fun one(): U8\n"
+    "class C[A: Any val]\n"
+    "  let x: String = C[A].f()\n"
+    "  fun tag f(): (A | None) => None\n"
+    "  new create() => None\n"
+    "  new create() iftype A <: I1 => None\n",
+    {"right side must be a subtype of left side"}));
+
+  // The initialiser has code that is copied too.
+  DO(rejects(
+    "interface val I1\n"
+    "  fun one(): U8\n"
+    "class C[A: Any val]\n"
+    "  let x: U8 =\n"
+    "    match U8(1)\n"
+    "    | 1 | 2 => let y: String = C[A].f(); 1\n"
+    "    else 2\n"
+    "    end\n"
+    "  fun tag f(): (A | None) => None\n"
+    "  new create() => None\n"
+    "  new create() iftype A <: I1 => None\n",
+    {"right side must be a subtype of left side"}));
+}
+
 TEST_F(FieldInitTest, DifferentErrorsStay)
 {
   // Two errors in one initialiser, one with the same text in the next field,

@@ -178,16 +178,61 @@ static bool same_text(const char* a, const char* b)
   return ((a == NULL) || (b == NULL)) ? (a == b) : (strcmp(a, b) == 0);
 }
 
+// Whether `a` and `b` are at the same position and have the same text. Ignores
+// their frames.
+static bool same_msg(errormsg_t* a, errormsg_t* b)
+{
+  return (a->line == b->line) && (a->pos == b->pos) &&
+    same_text(a->file, b->file) && same_text(a->msg, b->msg);
+}
+
+// As same_msg, for two that both are in copied code.
+static bool same_in_copies(errormsg_t* a, errormsg_t* b)
+{
+  return (a->copy_kind != COPY_NONE) && (b->copy_kind != COPY_NONE) &&
+    same_msg(a, b);
+}
+
+// Whether the frames of `e` are the same as the first ones of `earlier`. `e` is
+// a new error, so it can still get more.
+static bool frames_start_the_same(errormsg_t* e, errormsg_t* earlier)
+{
+  errormsg_t* p = earlier->frame;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if((p == NULL) || !same_msg(f, p))
+      return false;
+
+    p = p->frame;
+  }
+
+  return true;
+}
+
+// The first error stored since errors_hold, or NULL.
+static errormsg_t* first_held(errors_t* errors)
+{
+  pony_assert(errors->held);
+  return (errors->before_held != NULL) ?
+    errors->before_held->next : errors->head;
+}
+
 // Whether another copy of the code that `e` is in already had the same error.
+// During a hold, only the errors since errors_hold count. The caller adds a
+// line to each of those, such as which type inherits the code, so an error
+// from before the hold isn't the same one.
 static bool is_repeated(errors_t* errors, errormsg_t* e)
 {
-  if(!e->in_copy)
+  if(e->copy_kind == COPY_NONE)
     return false;
 
-  for(errormsg_t* p = errors->head; p != NULL; p = p->next)
+  errormsg_t* first = errors->held ? first_held(errors) : errors->head;
+
+  for(errormsg_t* p = first; p != NULL; p = p->next)
   {
-    if(p->in_copy && (p->line == e->line) && (p->pos == e->pos) &&
-      same_text(p->file, e->file) && same_text(p->msg, e->msg))
+    if(same_in_copies(e, p) &&
+      ((e->copy_kind == COPY_SAME) || frames_start_the_same(e, p)))
       return true;
   }
 
@@ -242,7 +287,8 @@ static void append_to_frame(errorframe_t* frame, errormsg_t* e)
   }
 }
 
-// Add `e` to the last error as a frame that continues it. With no error to
+// Add `e` to the last error as a frame that continues it, unless another copy
+// of the code that `e` is in already added the same one. With no error to
 // continue, `e` is an error itself. In immediate mode, if the last error is
 // already printed, print the frame now.
 static void errors_continue(errors_t* errors, errormsg_t* e)
@@ -259,20 +305,21 @@ static void errors_continue(errors_t* errors, errormsg_t* e)
     return;
   }
 
+  for(errormsg_t* f = errors->tail->frame; f != NULL; f = f->frame)
+  {
+    if(same_in_copies(e, f))
+    {
+      error_free(e);
+      return;
+    }
+  }
+
   bool first = errors->tail->frame == NULL;
   append_to_frame(&errors->tail, e);
 
   if(errors->immediate_report &&
     (!errors->held || (errors->tail == errors->before_held)))
     error_print_frame(e, first, errors->output_stream);
-}
-
-// The first error stored since errors_hold, or NULL.
-static errormsg_t* first_held(errors_t* errors)
-{
-  pony_assert(errors->held);
-  return (errors->before_held != NULL) ?
-    errors->before_held->next : errors->head;
 }
 
 void errors_hold(errors_t* errors)
@@ -364,21 +411,29 @@ static errormsg_t* make_errorv(source_t* source, size_t line, size_t pos,
 void errorv(errors_t* errors, source_t* source, size_t line, size_t pos,
   const char* fmt, va_list ap)
 {
-  errors_push(errors, make_errorv(source, line, pos, fmt, ap));
+  errorv_in_copy(errors, COPY_NONE, source, line, pos, fmt, ap);
 }
 
-void errorv_in_copy(errors_t* errors, source_t* source, size_t line,
-  size_t pos, const char* fmt, va_list ap)
+void errorv_in_copy(errors_t* errors, copy_kind_t copy_kind, source_t* source,
+  size_t line, size_t pos, const char* fmt, va_list ap)
 {
   errormsg_t* e = make_errorv(source, line, pos, fmt, ap);
-  e->in_copy = true;
+  e->copy_kind = (uint8_t)copy_kind;
   errors_push(errors, e);
 }
 
 void errorv_continue(errors_t* errors, source_t* source, size_t line,
   size_t pos, const char* fmt, va_list ap)
 {
-  errors_continue(errors, make_errorv(source, line, pos, fmt, ap));
+  errorv_continue_in_copy(errors, COPY_NONE, source, line, pos, fmt, ap);
+}
+
+void errorv_continue_in_copy(errors_t* errors, copy_kind_t copy_kind,
+  source_t* source, size_t line, size_t pos, const char* fmt, va_list ap)
+{
+  errormsg_t* e = make_errorv(source, line, pos, fmt, ap);
+  e->copy_kind = (uint8_t)copy_kind;
+  errors_continue(errors, e);
 }
 
 void error(errors_t* errors, source_t* source, size_t line, size_t pos,
@@ -402,16 +457,15 @@ void error_continue(errors_t* errors, source_t* source, size_t line, size_t pos,
 void errorframev(errorframe_t* frame, source_t* source, size_t line,
   size_t pos, const char* fmt, va_list ap)
 {
-  pony_assert(frame != NULL);
-  append_to_frame(frame, make_errorv(source, line, pos, fmt, ap));
+  errorframev_in_copy(frame, COPY_NONE, source, line, pos, fmt, ap);
 }
 
-void errorframev_in_copy(errorframe_t* frame, source_t* source, size_t line,
-  size_t pos, const char* fmt, va_list ap)
+void errorframev_in_copy(errorframe_t* frame, copy_kind_t copy_kind,
+  source_t* source, size_t line, size_t pos, const char* fmt, va_list ap)
 {
   pony_assert(frame != NULL);
   errormsg_t* e = make_errorv(source, line, pos, fmt, ap);
-  e->in_copy = true;
+  e->copy_kind = (uint8_t)copy_kind;
   append_to_frame(frame, e);
 }
 
