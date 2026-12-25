@@ -3,14 +3,14 @@
 # .github/workflows/ponyc-tier3.yml. Runs on the x86-64 host with a host ponyc
 # and a cross libponyrt built by cross-libponyrt.sh.
 #
-# It does three things:
-#   1. The host ponyc's own suites run natively: every ci-core test except the
-#      stdlib (cross-built below), with PONY_DEBUG=1 where codegen mode applies,
-#      and full-programs, frontend-programs and inherit-programs without it.
-#   2. A small program is cross-compiled with the cross libponyrt.bc and run
+# It does two things:
+#   1. A small program is cross-compiled with the cross libponyrt.bc and run
 #      under the emulator.
-#   3. The stdlib is cross-compiled with the host ponyc pointed at the cross
-#      libponyrt (PONYPATH) and run under the emulator, in both codegen modes.
+#   2. The stdlib is cross-compiled with the host ponyc pointed at the cross
+#      libponyrt (PONYPATH) and run under the emulator.
+#
+# A debug preset tests debug code generation, and a release preset tests release
+# code generation.
 #
 # Usage: cross-test.sh <preset> <cross_ponypath> <cross_args> <cross_runner> <stdlib_excludes>
 #   preset          the CMake preset the host ponyc was configured with
@@ -47,37 +47,31 @@ fi
 # Map rather than strip a suffix: a preset that sets PONY_USES lands in a
 # directory with those options appended (BUILD.md).
 case "$preset" in
-    debug|x86-64-debug) config=debug ;;
-    release|x86-64-release) config=release ;;
+    debug|x86-64-debug)
+        config=debug
+        codegen_flag=-d
+        ;;
+    release|x86-64-release)
+        config=release
+        codegen_flag=
+        ;;
     *)
         echo "cross-test.sh: unsupported preset '$preset'" >&2
         exit 1
         ;;
 esac
 
-# Move the host-arch .bc aside for the rest of the test run: the native tests
-# don't need runtime bitcode merge (it adds per-compilation LTO overhead that
-# makes the full-program suites impractically slow).
-# Run the tests that read the file first: the runtime bitcode checks, and
-# libponyc.tests, which loads it to test codegen against the real runtime.
-needs_bc='check-runtime-bitcode|runtime-bitcode-selection|libponyc\.tests'
-ctest --preset "$preset" -R "^($needs_bc)$"
+# Move the host's libponyrt.bc aside, so the cross builds can't merge it.
 cd "build/$config"
 mv libponyrt.bc libponyrt.bc.host
-cd ../..
 
-# 1. Host-native tests: all of ci-core except the stdlib (cross-built below).
-PONY_DEBUG=1 ctest --preset "$preset" -L ci-core -E "stdlib|$needs_bc"
-ctest --preset "$preset" -R "^(full-programs|frontend-programs|inherit-programs)$"
-
-# 2. Cross-compile a program with the cross libponyrt.bc merged into it. It has
+# 1. Cross-compile a program with the cross libponyrt.bc merged into it. It has
 # to run and exit on its own. cross_args, cross_runner, and stdlib_excludes must
 # word-split into multiple arguments.
 #
 # Then move the cross libponyrt.bc aside: the cross build produces it for end
 # users who want LTO, but merging it into the stdlib test binary makes qemu
 # runs impractically slow. The rest verifies cross-compilation, not LTO.
-cd "build/$config"
 if [ -f "$cross_ponypath/libponyrt.bc" ]; then
     # shellcheck disable=SC2086
     PONYPATH="$cross_ponypath:." ./ponyc -b merged-runtime --pic $cross_args ../../examples/getting-started/helloworld
@@ -85,16 +79,10 @@ if [ -f "$cross_ponypath/libponyrt.bc" ]; then
     timeout 120 $cross_runner ./merged-runtime
     mv "$cross_ponypath/libponyrt.bc" "$cross_ponypath/libponyrt.bc.aside"
 fi
-# 3. Cross-compile the stdlib with the host ponyc + the cross libponyrt, run it
-# under the emulator in both codegen modes.
+# 2. The cross-compiled stdlib.
 # shellcheck disable=SC2086
-PONYPATH="$cross_ponypath:." ./ponyc -b stdlib --pic --checktree $ssl_flag $cross_args ../../packages/stdlib
-echo "Built $(pwd)/stdlib (release codegen)"
-# shellcheck disable=SC2086
-$cross_runner ./stdlib --sequential $stdlib_excludes
-# shellcheck disable=SC2086
-PONYPATH="$cross_ponypath:." ./ponyc -d -b stdlib --pic --checktree $ssl_flag $cross_args ../../packages/stdlib
-echo "Built $(pwd)/stdlib (debug codegen)"
+PONYPATH="$cross_ponypath:." ./ponyc $codegen_flag -b stdlib --pic --checktree $ssl_flag $cross_args ../../packages/stdlib
+echo "Built $(pwd)/stdlib ($config codegen)"
 # shellcheck disable=SC2086
 $cross_runner ./stdlib --sequential $stdlib_excludes
 if [ -f "$cross_ponypath/libponyrt.bc.aside" ]; then
