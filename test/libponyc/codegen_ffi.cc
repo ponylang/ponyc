@@ -19,7 +19,34 @@
 
 
 class CodegenFFITest : public PassTest
-{};
+{
+protected:
+  // Runs check on each call of `name` that passes `arg_count` arguments. ponyc
+  // can make several copies of the method that has the call.
+  void for_calls(const char* name, unsigned arg_count,
+    std::function<void(LLVMValueRef)> check)
+  {
+    LLVMValueRef function = LLVMGetNamedFunction(compile->module, name);
+    ASSERT_NE(function, nullptr);
+    unsigned found = 0;
+
+    for(LLVMUseRef use = LLVMGetFirstUse(function); use != nullptr;
+      use = LLVMGetNextUse(use))
+    {
+      LLVMValueRef call = LLVMGetUser(use);
+
+      if((LLVMIsACallInst(call) != nullptr) &&
+        (LLVMGetCalledValue(call) == function) &&
+        (LLVMGetNumArgOperands(call) == arg_count))
+      {
+        found++;
+        check(call);
+      }
+    }
+
+    EXPECT_GT(found, 0u);
+  }
+};
 
 struct FFIExtensionTarget
 {
@@ -122,32 +149,6 @@ protected:
     }
     EXPECT_EQ(calls, call_count);
     EXPECT_EQ(variadic_calls, variadic_call_count);
-  }
-
-  // Runs check on each call of `name` that passes `arg_count` arguments. ponyc
-  // can make several copies of the method that has the call.
-  void for_calls(const char* name, unsigned arg_count,
-    std::function<void(LLVMValueRef)> check)
-  {
-    LLVMValueRef function = LLVMGetNamedFunction(compile->module, name);
-    ASSERT_NE(function, nullptr);
-    unsigned found = 0;
-
-    for(LLVMUseRef use = LLVMGetFirstUse(function); use != nullptr;
-      use = LLVMGetNextUse(use))
-    {
-      LLVMValueRef call = LLVMGetUser(use);
-
-      if((LLVMIsACallInst(call) != nullptr) &&
-        (LLVMGetCalledValue(call) == function) &&
-        (LLVMGetNumArgOperands(call) == arg_count))
-      {
-        found++;
-        check(call);
-      }
-    }
-
-    EXPECT_GT(found, 0u);
   }
 };
 
@@ -1230,4 +1231,134 @@ TEST_F(CodegenFFITest, TupleTypeArgumentAsResult)
     "  new create(env: Env) => P.f[(U32, U32)]()";
 
   TEST_ERRORS_1(src, "an FFI function cannot return a tuple");
+}
+
+
+TEST_F(CodegenFFITest, IftypeUSizeToPointerNoneUsesIntToPtr)
+{
+  // Values from @get_u() keep LLVM from folding inttoptr on a constant.
+  const char* src =
+    "use @get_u[USize]()\n"
+    "use @take_direct[None](p: Pointer[None] tag)\n"
+    "use @take_alias[None](p: VoidPtr)\n"
+    "use @take_myusize[None](p: Pointer[None] tag)\n"
+    "use @take_viewusize[None](p: Pointer[None] tag)\n"
+    "use @take_paren[None](p: Pointer[None] tag)\n"
+    "use @take_seq[None](p: Pointer[None] tag)\n"
+    "use @take_nested[None](p: Pointer[None] tag)\n"
+    "use @take_else_usize[None](p: Pointer[None] tag)\n"
+    "use @take_else[None](p: Pointer[None] tag)\n"
+    "use @take_any[None](x: Any val)\n"
+    "use @take_union[None](x: (USize | None))\n"
+    "type VoidPtr is Pointer[None] tag\n"
+    "type MyUSize is USize\n"
+    "type ViewUSize is box->USize\n"
+    "primitive Helper\n"
+    "  fun direct[A](u: USize) =>\n"
+    "    @take_direct(iftype A <: U8 then u else Pointer[I32] end)\n"
+    "  fun via_alias[A](u: USize) =>\n"
+    "    @take_alias(iftype A <: U8 then u else Pointer[I32] end)\n"
+    "  fun via_myusize[A](u: MyUSize) =>\n"
+    "    @take_myusize(iftype A <: U8 then u else Pointer[I32] end)\n"
+    "  fun via_viewusize[A](u: ViewUSize) =>\n"
+    "    @take_viewusize(iftype A <: U8 then u else Pointer[I32] end)\n"
+    "  fun via_paren[A](u: USize) =>\n"
+    "    @take_paren((iftype A <: U8 then u else Pointer[I32] end))\n"
+    "  fun via_seq[A](u: USize) =>\n"
+    "    @take_seq((let t = U8(0); iftype A <: U8 then u\n"
+    "      else Pointer[I32] end))\n"
+    "  fun nested[A](u: USize) =>\n"
+    "    @take_nested(iftype A <: U8 then\n"
+    "      iftype A <: U8 then u else Pointer[U16] end\n"
+    "      else Pointer[I32] end)\n"
+    "  fun else_usize[A](u: USize) =>\n"
+    "    @take_else_usize(iftype A <: U8 then Pointer[I32] else u end)\n"
+    "  fun else_branch[A](u: USize) =>\n"
+    "    @take_else(iftype A <: U8 then u else Pointer[I32] end)\n"
+    "  fun boxed_any[A](u: USize) =>\n"
+    "    @take_any(iftype A <: U8 then u else None end)\n"
+    "  fun boxed_union[A](u: USize) =>\n"
+    "    @take_union(iftype A <: U8 then u else None end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u = @get_u()\n"
+    "    Helper.direct[U8](u)\n"
+    "    Helper.via_alias[U8](u)\n"
+    "    Helper.via_myusize[U8](u)\n"
+    "    Helper.via_viewusize[U8](u)\n"
+    "    Helper.via_paren[U8](u)\n"
+    "    Helper.via_seq[U8](u)\n"
+    "    Helper.nested[U8](u)\n"
+    "    Helper.else_usize[I32](u)\n"
+    "    Helper.else_branch[I32](u)\n"
+    "    Helper.boxed_any[U8](u)\n"
+    "    Helper.boxed_union[U8](u)\n";
+
+  TEST_COMPILE(src);
+
+  const char* usize_fns[] =
+  {
+    "take_direct", "take_alias", "take_myusize", "take_viewusize",
+    "take_paren", "take_seq", "take_nested", "take_else_usize"
+  };
+
+  for(const char* name : usize_fns)
+  {
+    SCOPED_TRACE(name);
+    for_calls(name, 1, [&](LLVMValueRef call) {
+      LLVMValueRef arg = LLVMGetArgOperand(call, 0);
+      ASSERT_NE(LLVMIsAInstruction(arg), nullptr);
+      EXPECT_EQ(LLVMGetInstructionOpcode(arg), LLVMIntToPtr);
+      EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(arg, 0)), compile->intptr);
+    });
+  }
+
+  const char* non_inttoptr_fns[] =
+  {
+    "take_else", "take_any", "take_union"
+  };
+
+  for(const char* name : non_inttoptr_fns)
+  {
+    SCOPED_TRACE(name);
+    for_calls(name, 1, [&](LLVMValueRef call) {
+      LLVMValueRef arg = LLVMGetArgOperand(call, 0);
+      EXPECT_EQ(LLVMGetTypeKind(LLVMTypeOf(arg)), LLVMPointerTypeKind);
+
+      if(LLVMIsAInstruction(arg) != nullptr)
+        EXPECT_NE(LLVMGetInstructionOpcode(arg), LLVMIntToPtr);
+    });
+  }
+}
+
+
+TEST_F(CodegenFFITest, IftypeFixedParamBranches)
+{
+  const char* src =
+    "use @take_ptr[None](p: Pointer[None] tag)\n"
+    "use @take_arr[None](a: Array[U8] box)\n"
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive Helper\n"
+    "  fun ptrs[A]() =>\n"
+    "    @take_ptr(iftype A <: U8 then Pointer[U8] else Pointer[I32] end)\n"
+    "  fun nullable[A]() =>\n"
+    "    @take_ptr(iftype A <: U8 then NullablePointer[S].none()\n"
+    "      else Pointer[I32] end)\n"
+    "  fun bare_and_ptr[A]() =>\n"
+    "    @take_ptr(iftype A <: U8 then @{() => None} else Pointer[U8] end)\n"
+    "  fun arr[A: Any #read](a: Array[A] ref) =>\n"
+    "    @take_arr(iftype A <: U8 then a else Array[U8] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Helper.ptrs[U8]()\n"
+    "    Helper.ptrs[I32]()\n"
+    "    Helper.nullable[U8]()\n"
+    "    Helper.nullable[I32]()\n"
+    "    Helper.bare_and_ptr[U8]()\n"
+    "    Helper.bare_and_ptr[I32]()\n"
+    "    Helper.arr[U8](Array[U8])\n"
+    "    Helper.arr[I32](Array[I32])\n";
+
+  TEST_COMPILE(src);
 }

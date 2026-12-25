@@ -73,12 +73,23 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * Whether the control-flow expression `control` has a valid type for its value.
  * Returns true if its own type is valid (control_type_members_ok). An iftype
  * whose own type isn't valid, such as one with branches of different struct
- * types, can still go directly to a declared type, such as the type of a local.
- * If each branch fits that type, and the value isn't an FFI argument, sets the
- * type of the iftype to it and returns true. In every other case, reports an
- * error and returns false, and the caller must replace the type of `control`.
+ * types, can still go directly to a declared type, such as the type of a local
+ * or a fixed parameter of a declared FFI call. If each branch fits that type,
+ * sets the type of the iftype to it and returns true. In every other case,
+ * reports an error and returns false, and the caller must replace the type of
+ * `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
+
+/**
+ * How each branch of an `iftype` is checked against its target type.
+ */
+typedef enum
+{
+  IFTYPE_FIT_NORMAL,
+  IFTYPE_FIT_BARE,
+  IFTYPE_FIT_FFI
+} iftype_fit_t;
 
 /**
  * Whether `value` is an iftype, possibly in parentheses, whose branches each
@@ -91,12 +102,15 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
  * value is converted to `target`, and discards `errorf`. If `value` is an
  * iftype that doesn't fit, replaces `errorf` with why its first failing
  * branch doesn't, and a nested iftype in a branch checked before that one
- * keeps `target` as its type. `errorf` can be NULL. A branch that is a
- * constructor call can fit once it is recovered (recovered_newref_type).
- * `bare_arg` is as for value_type_fits.
+ * keeps `target` as its type. `errorf` can be NULL. For IFTYPE_FIT_NORMAL and
+ * IFTYPE_FIT_BARE, a branch that is a constructor call can fit once it is
+ * recovered (recovered_newref_type). IFTYPE_FIT_BARE also uses the bare-call
+ * `Pointer[None]` rule (value_type_fits). IFTYPE_FIT_FFI uses the FFI
+ * `Pointer[None]` rule (ffi_void_star_param), rejects tuple branches
+ * (ffi_is_tuple), and does not recover constructor calls.
  */
 bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
-  bool bare_arg, errorframe_t* errorf);
+  iftype_fit_t fit, errorframe_t* errorf);
 
 /**
  * A check of `type`, the type of a value, against `context`, such as whether
@@ -201,6 +215,33 @@ bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super,
  * other condition, and if the check stops before it has an answer.
  */
 ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set);
+
+/**
+ * Selects which branches of `iftype_set` to inspect (`*first` and `*second`,
+ * either or both NULL).
+ */
+typedef void (*iftype_branches_fn_t)(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* ctx);
+
+/**
+ * Callback for a concrete bare lambda (`type`, method `method`) found at `expr`
+ * by `control_visit_ffi_arg_bare_lambdas`. Return false to stop visiting.
+ */
+typedef bool (*ffi_bare_lambda_fn_t)(ast_t* expr, ast_t* type,
+  const char* method, void* ctx);
+
+/**
+ * Visits concrete bare lambdas produced by `arg`, an argument of an FFI call.
+ * When `arg` has a concrete bare-lambda type or is typed as a `Pointer`,
+ * descends through sequences, `iftype`, `recover`, `with`, `if`, `ifdef`,
+ * `try`, `match`, `while`, `repeat`, and loop `break` values (selecting
+ * `iftype` branches with `pick_branches`). Calls `on_lambda` on any other
+ * expression with a concrete bare-lambda type. Returns false if `on_lambda`
+ * returns false.
+ */
+bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
+  iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,
+  void* ctx);
 
 PONY_EXTERN_C_END
 

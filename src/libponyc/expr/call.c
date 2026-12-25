@@ -1495,7 +1495,8 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* receiver_type,
 
       return false;
     }
-    else if(!fits && !iftype_retype_to_fit(opt, arg, wp_type, is_bare, &info))
+    else if(!fits && !iftype_retype_to_fit(opt, arg, wp_type,
+      is_bare ? IFTYPE_FIT_BARE : IFTYPE_FIT_NORMAL, &info))
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, arg, "argument not assignable to parameter");

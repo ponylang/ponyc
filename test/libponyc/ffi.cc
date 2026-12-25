@@ -14,6 +14,11 @@
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
+#define TEST_ERROR_FRAME(src, err, frame) \
+  { TearDown(); \
+    SetUp(); \
+    DO(test_expected_error_with_frame(src, "expr", err, frame)); }
+
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 
 
@@ -688,4 +693,335 @@ TEST_F(FFITest, DeclaredLowercaseDoesNotBreakErroredMixedCaseDedup)
     "    @Foo()";
 
   TEST_ERRORS_1(src, "Multiple possible declarations for FFI call");
+}
+
+
+TEST_F(FFITest, FixedParamIftypePointerNone)
+{
+  const char* src =
+    "use @take_ptr[None](p: Pointer[None] tag)\n"
+    "use @take_iso[None](p: Pointer[None] iso)\n"
+    "use @take_alias[None](p: VoidPtr)\n"
+    "type VoidPtr is Pointer[None] tag\n"
+    "type MyUSize is USize\n"
+    "type ViewPtr[X: Any #read] is X->Pointer[U8] ref\n"
+    "type ViewUSize is box->USize\n"
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "class Holder[A: Any #read]\n"
+    "  var ptr: Pointer[U8] = Pointer[U8]\n"
+    "  fun box call_all(p: Pointer[U8] box, vp: ViewPtr[A], u: USize,\n"
+    "    mu: MyUSize, vu: ViewUSize) ?\n"
+    "  =>\n"
+    "    @take_ptr(iftype A <: U8 then Pointer[U8] else Pointer[I32] end)\n"
+    "    @take_iso(iftype A <: U8 then p else Pointer[I32] end)\n"
+    "    @take_ptr(iftype A <: U8 then ptr else Pointer[I32] end)\n"
+    "    @take_ptr(iftype A <: U8 then Pointer[I32] else vp end)\n"
+    "    @take_ptr(iftype A <: U8 then NullablePointer[S].none()\n"
+    "      else Pointer[I32] end)\n"
+    "    @take_ptr(iftype A <: U8 then u else Pointer[I32] end)\n"
+    "    @take_alias(iftype A <: U8 then mu else Pointer[I32] end)\n"
+    "    @take_alias(iftype A <: U8 then vu else Pointer[I32] end)\n"
+    "    @take_ptr(iftype A <: U8 then @{() => None} else Pointer[U8] end)\n"
+    "    @take_ptr((iftype A <: U8 then Pointer[U8] else Pointer[I32] end))\n"
+    "    @take_ptr((let t = U8(0); iftype A <: U8 then Pointer[U8]\n"
+    "      else Pointer[I32] end))\n"
+    "    @take_ptr(iftype A <: U8 then\n"
+    "      iftype A <: U16 then Pointer[U8] else Pointer[U16] end\n"
+    "      else Pointer[I32] end)\n"
+    "    @take_ptr(iftype A <: U8 then Pointer[U8]\n"
+    "      elseif A <: U16 then Pointer[I32] else error end)\n"
+    "    @take_ptr(iftype A <: U8 then Pointer[U8] else error end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try Holder[U8].call_all(Pointer[U8], Pointer[U8], 0, 0, 0)? end\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(FFITest, FixedParamIftypeNonPointerNone)
+{
+  const char* src =
+    "use @take_arr[None](a: Array[U8] box)\n"
+    "primitive Helper\n"
+    "  fun call_arr[A: Any #read](a: Array[A] ref) =>\n"
+    "    @take_arr(iftype A <: U8 then a else Array[U8] end)\n"
+    "    @take_arr(iftype A <: U8 then\n"
+    "      iftype A <: U8 then a else Array[U8] end\n"
+    "      else Array[U8] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Helper.call_arr[U8](Array[U8])\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(FFITest, FixedParamIftypeChecksEachBranch)
+{
+  const char* struct_in_union =
+    "and a struct can't be a member of a union type";
+
+  TEST_ERROR_FRAME(
+    "use @take_ptr[None](p: Pointer[None] tag)\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @take_ptr(iftype A <: U8 then Pointer[U8] else U8(0) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    struct_in_union,
+    "this branch's value has type U8 val^, which isn't a subtype of "
+    "Pointer[None val] tag");
+
+  TEST_ERROR_FRAME(
+    "use @take_ptr[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @take_ptr(iftype A <: U8 then C else Pointer[U8] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    struct_in_union,
+    "this branch's value has type C iso^, which isn't a subtype of "
+    "Pointer[None val] tag");
+
+  TEST_ERROR_FRAME(
+    "use @take_arr[None](a: Array[U8] box)\n"
+    "primitive Helper\n"
+    "  fun f[A: Any #read](a: Array[A] ref) =>\n"
+    "    @take_arr(iftype A <: U8 then a else a end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not a assignable to parameter",
+    "this branch's value has type Array[A #read] ref, which isn't a subtype "
+    "of Array[U8 val] box^");
+}
+
+
+TEST_F(FFITest, FixedParamIftypeNoConstructorRecovery)
+{
+  // ponyc does not recover constructor calls in direct FFI arguments or FFI
+  // iftype branches.
+  TEST_ERROR_FRAME(
+    "use @take_iso[None](b: Box iso)\n"
+    "class Box\n"
+    "  new create() => None\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @take_iso(iftype A <: U8 then Box else Box end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not a assignable to parameter",
+    "this branch's value has type Box ref^, which isn't a subtype of "
+    "Box iso^");
+
+  TEST_ERROR_FRAME(
+    "use @take_iso[None](b: Box iso)\n"
+    "class Box\n"
+    "  new create() => None\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @take_iso(iftype A <: U8 then\n"
+    "      iftype A <: U8 then Box else Box end\n"
+    "      else Box end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not a assignable to parameter",
+    "this branch's value has type Box ref^, which isn't a subtype of "
+    "Box iso^");
+
+  TEST_ERROR_FRAME(
+    "use @take_s[None](s: S val)\n"
+    "struct S\n"
+    "  new create() => None\n"
+    "primitive Helper\n"
+    "  fun f[A](s_val: S val) =>\n"
+    "    @take_s(iftype A <: U8 then S else s_val end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "and a struct can't be a member of a union type",
+    "this branch's value has type S ref^, which isn't a subtype of S val");
+}
+
+
+TEST_F(FFITest, FixedParamIftypeTupleProhibition)
+{
+  TEST_ERRORS_1(
+    "use @take_any[None](x: Any val)\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @take_any(iftype A <: U8 then (U8(1), U8(2))\n"
+    "      else (U8(3), U8(4)) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "cannot pass tuples as FFI arguments");
+
+  // Union stored as a tuple.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "use @take_any[None](x: Any box)\n"
+    "class C\n"
+    "primitive Helper\n"
+    "  fun f[A](c1: C ref, c2: C val) =>\n"
+    "    @take_any(iftype A <: U8 then (c1, U32(1)) else (c2, U32(2)) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "cannot pass tuples as FFI arguments");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "use @take_pair[None](x: (U8, U8))\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @take_pair(iftype A <: U8 then (U8(1), U8(2))\n"
+    "      else (U8(3), U8(4)) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "cannot pass tuples as FFI arguments");
+
+  // Per-branch FFI checking rejects tuple branches.
+  TEST_ERROR_FRAME(
+    "use @take_u[None](x: (Array[U8] box | (U8, U8)))\n"
+    "primitive Helper\n"
+    "  fun f[A: Any #read](a: Array[A] ref) =>\n"
+    "    @take_u(iftype A <: U8 then a else (U8(1), U8(2)) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not a assignable to parameter",
+    "cannot pass tuples as FFI arguments");
+
+  TEST_ERROR_FRAME(
+    "use @take_u[None](x: (Array[U8] box | Pair))\n"
+    "type Pair is (U8, U8)\n"
+    "primitive Helper\n"
+    "  fun f[A: Any #read](a: Array[A] ref, p: Pair) =>\n"
+    "    @take_u(iftype A <: U8 then a else p end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not a assignable to parameter",
+    "cannot pass tuples as FFI arguments");
+
+  TEST_ERROR_FRAME(
+    "use @take_u[None](x: (Array[U8] box | (U8, U8)))\n"
+    "primitive Helper\n"
+    "  fun f[A: Any #read, B: Any #read](b: Array[B] ref) =>\n"
+    "    @take_u(iftype A <: U8 then\n"
+    "      iftype B <: U8 then b else (U8(1), U8(2)) end\n"
+    "      else Array[U8] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not a assignable to parameter",
+    "cannot pass tuples as FFI arguments");
+
+  // Mixed non-tuple + tuple union already fits Any val without retyping.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "use @take_any[None](x: Any val)\n"
+    "primitive Helper\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    @take_any(iftype A <: String val then \"hi\"\n"
+    "      else (U8(1), U8(2)) end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => Helper.f[U8]()\n");
+}
+
+
+TEST_F(FFITest, VariadicAndUndeclaredIftypeNotRetyped)
+{
+  const char* struct_in_union =
+    "and a struct can't be a member of a union type";
+
+  TEST_COMPILE(
+    "use @mixed[None](p: Pointer[None] tag, ...)\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @mixed(iftype A <: U8 then Pointer[U8] else Pointer[I32] end,\n"
+    "      U32(1))\n"
+    "actor Main\n"
+    "  new create(env: Env) => Helper.f[U8]()\n");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "use @mixed[None](p: Pointer[None] tag, ...)\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @mixed(Pointer[U8],\n"
+    "      iftype A <: U8 then Pointer[U8] else Pointer[I32] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    struct_in_union);
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "use @varfn[None](...)\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @varfn(iftype A <: U8 then Pointer[U8] else Pointer[I32] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    struct_in_union);
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @undeclared[None](iftype A <: U8 then Pointer[U8]\n"
+    "      else Pointer[I32] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    struct_in_union,
+    "An FFI call needs a declaration");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "use @take_ptr[None](p: Pointer[None] tag)\n"
+    "primitive Helper\n"
+    "  fun f[A](c: Bool) =>\n"
+    "    @take_ptr(if c then iftype A <: U8 then Pointer[U8]\n"
+    "      else Pointer[I32] end else Pointer[U8] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    struct_in_union);
+}
+
+
+TEST_F(FFITest, UnconsumableParamIftypeNotRetyped)
+{
+  // Both branches would fit `Pointer[None] iso^` if retyped, so this fails
+  // only because the parameter type can't be consumed.
+  TEST_ERRORS_1(
+    "use @take_u[None](p: Pointer[None] iso^)\n"
+    "primitive Helper\n"
+    "  fun f[A]() =>\n"
+    "    @take_u(iftype A <: U8 then Pointer[U8] else Pointer[I32] end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "and a struct can't be a member of a union type");
+  ASSERT_EQ(errors_get_first(opt.check.errors)->frame, nullptr);
+
+  // Narrowed `consume a` and `None` would fit `(String iso^ | None)` if
+  // retyped, so this fails only because the parameter type can't be consumed.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "use @take_u[None](x: (String iso^ | None))\n"
+    "primitive Helper\n"
+    "  fun f[A: Any iso](a: A) =>\n"
+    "    @take_u(iftype A <: String iso then consume a else None end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "argument not a assignable to parameter");
+  for(errormsg_t* frame = errors_get_first(opt.check.errors)->frame;
+    frame != nullptr; frame = frame->frame)
+  {
+    EXPECT_EQ(strstr(frame->msg, "this branch's value has type"), nullptr);
+  }
 }
