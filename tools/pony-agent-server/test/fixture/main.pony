@@ -407,3 +407,114 @@ class ScopeNarrowing[A]
     end
 
   fun guarded(parameter: A, other: A) => None
+
+type InspectPair is (TypeApiTarget, U8)
+
+class InspectAdded[A]
+  let field: TypeApiTarget ref = TypeApiTarget
+
+  fun box inferred() =>
+    let local = field
+    local.look()
+    let flag = recover val true end
+    var other = field
+    other = local
+    let array = [local; field]
+    let flags = [recover val false end]
+    take([field])
+
+  fun take(targets: Array[TypeApiTarget box]) =>
+    None
+
+  fun as_type(union: (TypeApiTarget | InspectPair | None)) ? =>
+    (union as TypeApiTarget).look()
+    let target = union as TypeApiTarget
+    target.look()
+    (union as InspectPair)._1.look()
+
+  fun narrowed(parameter: A, parameter': A) =>
+    let local: A = consume parameter
+    var other: A = consume parameter'
+    iftype A <: Any val then
+      other = local
+      other
+    end
+
+  fun written(parameter: this->TypeApiTarget ref) =>
+    None
+
+class RecoverFields
+  let iso_field: TypeApiTarget iso = recover TypeApiTarget end
+  let trn_field: TypeApiTarget trn = recover TypeApiTarget end
+  let ref_field: TypeApiTarget ref = TypeApiTarget
+  let val_field: TypeApiTarget val = recover TypeApiTarget end
+  let box_field: TypeApiTarget box = TypeApiTarget
+  let tag_field: TypeApiTarget tag = TypeApiTarget
+  let int_field: U8 = 0
+  let alias_field: RecoverAlias = 0
+  let pointer_field: Pointer[U8] tag = Pointer[U8]
+  let box_int_field: U8 box = 0
+  let union_field: (U8 | None) = None
+
+  new create() =>
+    let in_new = recover val U8(1) end
+
+  new val create_val() =>
+    let in_new_val = recover val U8(2) end
+
+  fun box in_box() =>
+    let in_box' = recover val U8(3) end
+
+  fun ref in_ref() =>
+    let in_ref' = recover val U8(4) end
+
+  fun trn in_trn() =>
+    let in_trn' = recover val U8(5) end
+
+  fun val in_val() =>
+    let in_val' = recover val U8(6) end
+    let literal = object
+      let first: TypeApiTarget box = TypeApiTarget
+      let second: U8 = recover val U8(7) end
+    end
+
+  fun iso in_iso() =>
+    let in_iso' = recover val U8(8) end
+
+  fun tag in_tag() =>
+    let in_tag' = recover val U8(9) end
+
+  fun @in_bare() =>
+    let in_bare' = recover val U8(10) end
+
+  fun in_default(argument: U8 = recover val U8(11) end) =>
+    None
+
+  fun _final() =>
+    let in_final = recover val U8(12) end
+
+type RecoverAlias is U8
+
+actor RecoverActorFields
+  let ref_field: TypeApiTarget ref = TypeApiTarget
+  let val_field: TypeApiTarget val = recover TypeApiTarget end
+
+  new create() =>
+    let in_new = recover val U8(13) end
+
+  be in_behavior() =>
+    let in_be = recover val U8(14) end
+
+  fun _final() =>
+    let in_final = recover val U8(15) end
+
+class RecoverGenericField[A]
+  let generic_field: A
+  new create(generic_field': A) => generic_field = consume generic_field'
+
+  fun box narrowed() =>
+    iftype A <: Any val then
+      let in_then = recover val U8(16) end
+    else
+      let in_else = recover val U8(17) end
+    end

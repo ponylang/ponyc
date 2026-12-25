@@ -97,7 +97,9 @@ RULE(type_param,
   TK_TYPEPARAM);
 
 RULE(type_args,
-  HAS_DATA  // Non-NULL when inferred (points to definition TK_TYPEPARAMS)
+  // Non-NULL when inferred. Points to the definition's TK_TYPEPARAMS, or to a
+  // marker for the `Array` of an array literal.
+  HAS_DATA
   ONE_OR_MORE(type),
   TK_TYPEARGS);
 
@@ -457,6 +459,7 @@ RULE(barelambda,
   TK_BARELAMBDA);
 
 RULE(array_literal,
+  HAS_DATA  // Marker for an inferred element type, optional.
   CHILD(type, none)
   CHILD(rawseq, none),
   TK_ARRAY);

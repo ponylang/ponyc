@@ -467,6 +467,45 @@ primitive SendableAt
     session.is_sendable(type_ast, node)
 ```
 
+## Fix wrong answers of `pony-agent-server` and `pony-lsp` for local variables
+
+If you declared a local variable without a type, a query of `pony-agent-server` could answer for the type that the compiler inferred, and not for the code that you wrote at the position. In this method, `inspect` gave an error for `foo`, and it said that `true` isn't in a `recover` block:
+
+```pony
+class C
+  let foo: Foo ref = Foo
+
+  fun f() =>
+    let x = foo
+    let y = recover val true end
+```
+
+The same happened for the last element of an array literal, such as the `foo` in `[foo]`, and for the return type of a method that you call. `inspect` could say that this type is in the method with the call. In `pony-lsp`, hover and "go to definition" didn't work at these positions.
+
+`inspect` could also give an error for the type after `as`, such as the `Foo` in `(x as Foo).bar()`. "Go to definition" didn't work there.
+
+The `type` that `inspect` gives for a local variable was the one from its definition. Now it's the one that the compiler has at the position. In an `iftype`, it has the constraint from there. In a `recover` block, it can be a `tag`, and it can have a `^` at the last use. The type from the definition is in `declared_type`, as before. You also get a type for a viewpoint that's written in the source, such as `this->Foo ref`.
+
+If you use the `pony_compiler` library, `PositionIndex.find_node_at` and `Types.get_ast_type` have the same fixes.
+
+## Fix the `scope` query of `pony-agent-server` rejecting fields that you can use in a `recover` block
+
+In a `recover` block, the `scope` query had `"accessible": false` for every field. But you can read a field there if its type is sendable, such as `name` here:
+
+```pony
+class C
+  let name: String val = "a"
+
+  fun f(): String val =>
+    recover val
+      name
+    end
+```
+
+In a `recover` block in a `fun val` or a `fun iso`, you can read all fields. The query has `"accessible": true` in both cases now. This is only about reading a field. The compiler can still reject an assignment to it.
+
+For a field that you can't use, `reason` now tells you why. It starts with the capability of the field's type, such as `ref not accessible in recover block`, or it names the method, such as `a bare method has no this`. It was always `this is tag in recover block`.
+
 ## Fix `AST.get` in `pony_compiler` never finding a name
 
 `AST.get` always returned `None`. It now returns the definition that the compiler finds for the name.

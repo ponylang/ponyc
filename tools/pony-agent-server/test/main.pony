@@ -25,6 +25,9 @@ actor \nodoc\ Main is TestList
     test(_ScopeFieldInitialiserTest)
     test(_ScopeRecoverReasonsTest)
     test(_ScopeNarrowingTest)
+    test(_ScopeRecoverFieldsTest)
+    test(_InspectAddedNodesTest)
+    test(_InspectResolvedTypeTest)
     test(_ScopeUsesTest)
     test(_InspectFieldInitialiserTest)
     test(_InspectMatchCaptureTest)
@@ -406,21 +409,13 @@ class \nodoc\ iso _ScopeRecoverTest is UnitTest
         h.fail("expected 'outer_ref' in scope")
       end
 
-      // _val_field is a field — inaccessible because this is tag
+      // _val_field is a field with a `val` type — sendable, so accessible
       match \exhaustive\ _FixtureHelper.find_scope_entry(result, "_val_field")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("field", e.kind)
-        h.assert_false(
+        h.assert_true(
           e.accessible,
-          "_val_field should not be accessible in recover")
-        match \exhaustive\ e.reason
-        | let r: String val =>
-          h.assert_true(
-            r.contains("tag"),
-            "field reason should mention tag: " + r)
-        | None =>
-          h.fail("expected a reason for inaccessible _val_field")
-        end
+          "_val_field should be accessible in recover")
       | None =>
         h.fail("expected '_val_field' in scope")
       end
@@ -579,6 +574,198 @@ class \nodoc\ iso _ScopeNarrowingTest is UnitTest
         end
       | let err: String val =>
         h.fail("scope at line " + line.string() + " failed: " + err)
+      end
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _InspectAddedNodesTest is UnitTest
+  """
+  The compiler adds the types that it infers for a local variable and for an
+  array literal, and a capture for `as`. A position gives the code that's
+  written there.
+  """
+  fun name(): String => "inspect/added_nodes"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // (line, column, node, type, in a `recover` block, method)
+    let cases =
+      [ as (USize, USize, String, String, Bool, String):
+        (417, 17, "TK_FLETREF", "this->TypeApiTarget ref", false, "inferred")
+        (419, 28, "TK_TRUE", "Bool val", true, "inferred")
+        (420, 17, "TK_FLETREF", "this->TypeApiTarget ref", false, "inferred")
+        (422, 25, "TK_FLETREF", "this->TypeApiTarget ref", false, "inferred")
+        (423, 30, "TK_FALSE", "Bool val", true, "inferred")
+        (426, 27, "TK_NOMINAL", "TypeApiTarget box", false, "take")
+        (430, 15, "TK_NOMINAL", "TypeApiTarget ref", false, "as_type")
+        (431, 27, "TK_NOMINAL", "TypeApiTarget ref", false, "as_type") ]
+    let file = _FixtureHelper.fixture_path(h)
+    for (line, column, kind, type_name, in_recover, method) in cases.values() do
+      let at: String = line.string() + ":" + column.string()
+      match \exhaustive\ InspectQuery(session, file, line, column)
+      | let r: InspectResult val =>
+        h.assert_eq[String](kind, r.node_kind, at)
+        h.assert_eq[String](type_name, r.type_string, at)
+        h.assert_eq[Bool](in_recover, r.in_recover, at)
+        match \exhaustive\ r.enclosing_method
+        | let method': String => h.assert_eq[String](method, method', at)
+        | None => h.fail("no method at " + at)
+        end
+      | let err: String val =>
+        h.fail("inspect failed at " + at + ": " + err)
+      end
+    end
+
+    // The alias of a tuple has a capture for each element. None of them is the
+    // type that's written here.
+    match InspectQuery(session, file, 433, 15)
+    | let r: InspectResult val =>
+      h.fail("inspect gives the type " + r.type_string)
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _InspectResolvedTypeTest is UnitTest
+  """
+  The type of a local variable is the one that the compiler has at the position,
+  and `declared_type` is the one from the definition.
+  """
+  fun name(): String => "inspect/resolved_type"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let file = _FixtureHelper.fixture_path(h)
+    // A `let` and a `var` in an `iftype`
+    for (line, column) in [as (USize, USize): (439, 15); (440, 7)].values() do
+      let at: String = line.string() + ":" + column.string()
+      match \exhaustive\ InspectQuery(session, file, line, column)
+      | let r: InspectResult val =>
+        h.assert_eq[String]("A val", r.type_string, at)
+        h.assert_true(r.sendable, at)
+        match \exhaustive\ r.declared_type
+        | let declared: String => h.assert_eq[String]("A #any", declared, at)
+        | None => h.fail("no declared type at " + at)
+        end
+      | let err: String val =>
+        h.fail("inspect failed at " + at + ": " + err)
+      end
+    end
+
+    // A viewpoint that is written in the source
+    match \exhaustive\ InspectQuery(session, file, 443, 26)
+    | let r: InspectResult val =>
+      h.assert_eq[String]("this->TypeApiTarget ref", r.type_string)
+    | let err: String val =>
+      h.fail("inspect failed: " + err)
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _ScopeRecoverFieldsTest is UnitTest
+  """
+  In a `recover` block, you can use a field if its type is sendable, or if
+  `this` is. Some places don't have a `this` that you can read a field through.
+  """
+  fun name(): String => "scope/recover_fields"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let sendable =
+      "iso_field val_field tag_field int_field alias_field pointer_field " +
+        "union_field"
+    let all =
+      "iso_field trn_field ref_field val_field box_field tag_field " +
+        "int_field alias_field pointer_field box_int_field union_field"
+    // (line, column, fields that you can use)
+    let cases =
+      [ as (USize, USize, String):
+        // `new` and `new val`
+        (460, 30, sendable)
+        (463, 34, sendable)
+        // `fun box`, `fun ref` and `fun trn`
+        (466, 31, sendable)
+        (469, 31, sendable)
+        (472, 31, sendable)
+        // `fun val` and `fun iso`
+        (475, 31, all)
+        (482, 31, all)
+        // `fun tag`, `fun @`, and a default argument
+        (485, 31, "")
+        (488, 32, "")
+        (490, 45, "")
+        // The `_final` of a class
+        (494, 32, "int_field alias_field pointer_field")
+        // An actor's constructor, behavior and `_final`
+        (503, 30, "val_field")
+        (506, 29, "val_field")
+        (509, 32, "val_field")
+        // The `then` and the `else` of an `iftype`
+        (517, 33, "generic_field")
+        (519, 33, "") ]
+    let file = _FixtureHelper.fixture_path(h)
+    for (line, column, expected) in cases.values() do
+      match \exhaustive\ ScopeQuery(session, file, line, column)
+      | let result: ScopeResult val =>
+        let at: String = "line " + line.string()
+        h.assert_true(result.in_recover, at)
+        let usable = Array[String]
+        for name' in (all + " generic_field").split(" ").values() do
+          match _FixtureHelper.find_scope_entry(result, name')
+          | let e: ScopeEntry val =>
+            if e.accessible then usable.push(name') end
+          end
+        end
+        h.assert_eq[String](expected, " ".join(usable.values()), at)
+      | let err: String val =>
+        h.fail("scope failed: " + err)
+      end
+    end
+
+    // (line, column, field, why you can't use it)
+    let reasons =
+      [ as (USize, USize, String, String):
+        ( 466, 31, "ref_field"
+        , "ref not accessible in recover block" )
+        ( 485, 31, "val_field"
+        , "this is tag in recover block" )
+        ( 488, 32, "val_field"
+        , "a bare method has no this" )
+        ( 490, 45, "val_field"
+        , "a default argument can't use this" )
+        ( 494, 32, "val_field"
+        , "a class's _final can't read this field" )
+        ( 494, 32, "union_field"
+        , "a class's _final can't read this field" )
+        ( 494, 32, "box_int_field"
+        , "box not accessible in recover block" )
+        ( 519, 33, "generic_field"
+        , "#any not accessible in recover block" )
+        ( 478, 36, "first"
+        , "box not accessible in recover block" ) ]
+    for (line, column, name', reason) in reasons.values() do
+      let at: String = name' + " at line " + line.string()
+      match ScopeQuery(session, file, line, column)
+      | let result: ScopeResult val =>
+        match _FixtureHelper.find_scope_entry(result, name')
+        | let e: ScopeEntry val =>
+          h.assert_false(e.accessible, at)
+          h.assert_eq[String](reason, try e.reason as String else "" end, at)
+        else
+          h.fail("no " + at)
+        end
       end
     end
 

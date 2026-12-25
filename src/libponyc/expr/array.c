@@ -19,6 +19,12 @@
 
 static char lowered_array_literal;
 
+// The data of a TK_ARRAY without an element type in the source, once the expr
+// pass has inferred one from where the literal is used. Also the data of the
+// type arguments of the `Array` that expr_array builds for a literal without
+// one. See written_typeargs.
+static char inferred_element_type;
+
 ast_t* array_literal_constructor(ast_t* seq)
 {
   if(ast_data(seq) != &lowered_array_literal)
@@ -653,6 +659,9 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
         ast_free_unattached(antecedent_owner);
       return AST_ERROR;
     }
+
+    if(ast_id(type_spec) != TK_NONE)
+      ast_setdata(ast, &inferred_element_type);
   }
 
   // If we still don't have an element type, bail out.
@@ -726,6 +735,8 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
     type = type_spec;
     told_type = true;
   }
+
+  bool is_written = told_type && (ast_data(ast) != &inferred_element_type);
 
   if(!told_type && (size == 0))
   {
@@ -898,7 +909,8 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
       NODE(TK_DOT,
         NODE(TK_QUALIFY,
           NODE(TK_REFERENCE, ID("Array"))
-          NODE(TK_TYPEARGS, TREE(type)))
+          NODE(TK_TYPEARGS,
+            DATA(is_written ? NULL : &inferred_element_type) TREE(type)))
         ID("create"))
       NODE(TK_POSITIONALARGS, NODE(TK_SEQ, INT(size)))
       NONE

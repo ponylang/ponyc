@@ -68,6 +68,8 @@ Response fields:
 
 When `accessible` is false, `reason` explains why (typically because a non-sendable reference is blocked by a recover expression).
 
+For a field, `accessible` tells you if you can read it. The compiler can still reject an assignment to it in a `recover` block.
+
 `type` is the type from the definition of the name. `accessible` uses the constraint that a type parameter has at the position, so a name with the type `A` can be accessible in an `iftype` that makes `A` sendable.
 
 ### exports
