@@ -3335,9 +3335,9 @@ static bool sc_set_being_written(sc_ctx_t* ctx, ast_t* assign, ast_t* def,
 }
 
 // Whether `ast` has no record that the expr pass finished with it. A query can
-// meet such a node where the expr pass types the query's node before code that
-// runs earlier (flow_this_incomplete), or after a type error. The expr pass
-// makes no record on a call that it builds itself.
+// meet such a node where it runs before code that runs earlier has types
+// (flow_this_incomplete), or after a type error. The expr pass makes no record
+// on a call that it builds itself.
 static bool sc_is_untyped(const sc_ctx_t* ctx, ast_t* ast)
 {
   return (ctx->query_node != NULL) &&

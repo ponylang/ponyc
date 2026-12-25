@@ -594,7 +594,8 @@ static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
 // argument of an FFI call only has one if `ffi_args` is true. If the type of an
 // expression depends on this, has_own_type or arg_has_own_type (expr/call.c)
 // must be false for it. Otherwise, a named argument can go to the wrong
-// parameter without an error.
+// parameter without an error. visit_before_type (expr/infer.c) must stop at it
+// too, or a valid argument in a constructor can be an error.
 static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t** out_owner, bool ffi_args)
 {
@@ -1034,6 +1035,7 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
   {
     case TK_ARRAY: return expr_pre_array(options, astp);
     case TK_CALL: return expr_pre_call(options, astp);
+    case TK_ASSIGN: return expr_pre_assign(options, ast);
     case TK_ARGORDER: return AST_IGNORE;
     case TK_LAMBDACAPTURES:
       if(!ast_has_annotation(ast_parent(ast), PARTIAL_APP_ANNOTATION,

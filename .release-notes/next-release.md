@@ -15882,17 +15882,17 @@ Choose the element in each branch:
     let first: Paint tag = if flag then this else other end
 ```
 
-One unusual kind of valid code can stop compiling. In it, the right operand of an `and` or `or` that isn't `Bool`'s sets the last field, and the same expression uses `this` as the value of an `if` or another control expression, in a tuple, as the operand of a `match`, as the receiver of a `.>` call to a `tag` method whose result is used, or to infer a type. Here `mask` is a `U8`, and `mix_with` is a `fun ref` that takes one:
+One unusual kind of valid code can stop compiling. In it, the right operand of an `and` or `or` that isn't `Bool`'s sets the last field, in or after an argument that is or has an array literal, a lambda, a partial application, an `iftype`, or a control expression with bare lambda branches. The receiver of the same call has `this` as the value of an `if` or another control expression, in a tuple, as the operand of a `match`, as the receiver of a `.>` call to a `tag` method whose result is used, or to infer a type. Here `mask` is a `U8`, and `mix_all` is a `fun ref` that takes an array:
 
 ```pony
-    (if flag then this else other end).mix_with(mask and (code = 1; U8(3)))
+    (if flag then this else other end).mix_all([mask and (code = 1; U8(3))])
 ```
 
 Set the field in an earlier statement:
 
 ```pony
     let m = mask and (code = 1; U8(3))
-    (if flag then this else other end).mix_with(m)
+    (if flag then this else other end).mix_all([m])
 ```
 
 ## Fix compiler crash when an `iftype` condition rules out a type parameter's capability
@@ -16705,8 +16705,6 @@ class Paint
 ```
 
 This failed with "receiver type is not a subtype of target type". It now compiles. So do `this~mix(match ... end)` and `palette_of(this).count = match ... end`, where `palette_of` takes a `Paint ref`.
-
-The program can still be rejected if `this` is the value of an `if` or another control expression, is in a tuple, is matched on, is the receiver of a `.>` call to a `tag` method whose result you use, or sets an inferred type. Set the field in an earlier statement there.
 
 ## Fix the `type_api` query of `pony-agent-server` for an `iso` and a `trn`
 

@@ -615,6 +615,185 @@ static bool visit_to_needed(pass_opt_t* opt, ast_t** node, ast_t* argument,
     AST_FATAL;
 }
 
+// Whether `node` is an expression whose branches with different bare types
+// combine as the type that its context expects (check_control_value).
+static bool combines_branches(ast_t* node)
+{
+  switch(ast_id(node))
+  {
+    case TK_IF:
+    case TK_IFDEF:
+    case TK_IFTYPE_SET:
+    case TK_WHILE:
+    case TK_REPEAT:
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    case TK_MATCH:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether combines_branches is true for `node` or a part of it.
+static bool subtree_combines_branches(ast_t* node)
+{
+  if(combines_branches(node))
+    return true;
+
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(subtree_combines_branches(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `node`, a part of `argument`, is or has an expression that may take a
+// type from the parameter or the left side that `argument` is for. It can also
+// be true for a part that gets no type from there, such as one in the condition
+// of an `if`. It isn't true for a control expression that gives `argument` its
+// value, unless a `break` does; visit_before_type checks its branches.
+static bool subtree_may_take_type(ast_t* node, ast_t* argument)
+{
+  switch(ast_id(node))
+  {
+    case TK_ARRAY:
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+    case TK_IFTYPE_SET:
+      if(antecedent_is_argument(node, argument, false))
+        return true;
+      break;
+
+    // A partial application becomes a lambda, which takes its capability.
+    case TK_CALL:
+    {
+      ast_t* callee = ast_child(node);
+
+      if(ast_id(callee) == TK_QUALIFY)
+        callee = ast_child(callee);
+
+      if((ast_id(callee) == TK_TILDE) &&
+        antecedent_is_argument(node, argument, false))
+        return true;
+      break;
+    }
+
+    // The value goes to the loop, from any place in its body.
+    case TK_BREAK:
+      if(subtree_combines_branches(node) &&
+        antecedent_is_argument(ast_child(node), argument, false))
+        return true;
+      break;
+
+    // Don't enter lambda/object bodies.
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return false;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(subtree_may_take_type(child, argument))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether a part of `node` that may give `argument` its value has a bare type.
+// The children of `node` have types.
+static bool has_bare_branch(ast_t* node, ast_t* argument, pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* type = ((ast_id(child) == TK_SEQ) &&
+      antecedent_is_argument(child, argument, false)) ? ast_type(child) : NULL;
+
+    if(type != NULL)
+    {
+      switch(ast_id(type))
+      {
+        case TK_NOMINAL:
+        case TK_UNIONTYPE:
+        case TK_ISECTTYPE:
+        case TK_TUPLETYPE:
+        case TK_ARROW:
+        case TK_TYPEPARAMREF:
+        case TK_TYPEALIASREF:
+          if(is_bare(type, opt))
+            return true;
+          break;
+
+        // A literal, an error, or no value.
+        default: {}
+      }
+    }
+
+    if(has_bare_branch(child, argument, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// Visits `*node`, a part of `argument`, in the expr pass, up to the first part
+// that may take a type from the parameter or the left side. This stops at more
+// than visit_to_needed does: a lambda with typed parameters needs no type, but
+// it can take its result type, and an array literal with an element type can
+// take its capability.
+static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
+  bool* stopped)
+{
+  bool may_give_value = visits_children_first(*node) &&
+    antecedent_is_argument(*node, argument, false);
+
+  if(may_give_value || subtree_may_take_type(*node, argument))
+  {
+    if(!visits_children_first(*node) || (ast_id(*node) == TK_IFTYPE_SET))
+    {
+      *stopped = true;
+      return true;
+    }
+
+    bool pop = frame_push(&opt->check, *node);
+    bool ok = true;
+
+    for(ast_t* child = ast_child(*node); ok && !*stopped && (child != NULL);
+      child = ast_sibling(child))
+      ok = visit_before_type(opt, &child, argument, stopped);
+
+    if(pop)
+      frame_pop(&opt->check);
+
+    // Branches with different bare types combine only as the type that's
+    // expected for the control expression (control_combine_bare_branches).
+    if(ok && !*stopped && may_give_value && combines_branches(*node) &&
+      has_bare_branch(*node, argument, opt))
+      *stopped = true;
+
+    if(!ok || *stopped)
+      return ok;
+  }
+
+  return ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR) !=
+    AST_FATAL;
+}
+
+bool infer_visit_before_type(pass_opt_t* opt, ast_t** value, bool* stopped)
+{
+  return visit_before_type(opt, value, *value, stopped);
+}
+
 // Find the index of a type parameter in the list by root pointer.
 static size_t typeparam_index(ast_t* def, ast_t* typeparams)
 {

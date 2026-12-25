@@ -604,9 +604,9 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_EXPR);
 
-  // An error in an argument that a call visits early, to infer its type
-  // arguments, doesn't always fail the visit (expr_pre_call), so check the
-  // error count.
+  // An error in an argument that a call visits early (expr_pre_call), or in a
+  // right side that an assignment does (expr_pre_assign), doesn't always fail
+  // the visit, so check the error count.
   if(is_program && (errors_get_count(options->check.errors) > errors_before))
     return false;
 
