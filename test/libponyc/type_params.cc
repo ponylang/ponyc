@@ -6914,6 +6914,40 @@ TEST_F(TypeParamsTest, RecursiveMethodKeepsWhichTypeParametersAreTheSame)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
+TEST_F(TypeParamsTest, RecursiveMethodDoesntUseTheConstraintOfAnotherTypeParameter)
+{
+  // S[U8] isn't a T[U8]. Z's constraint says that M can't be a U8, but N can.
+  const char* start =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "interface val T[A: Any val]\n";
+  const char* f[][2] =
+  {
+    {"  fun f[M: Any val, N: Any val, Z: (M & S1)](): (T[M], T[N])\n",
+      "  fun f[M: Any val, N: Any val, Z: (M & S1)](): (S[M], S[N])\n"},
+    {"  fun f[M: Any val, N: Any val, Z: Any val](): (T[M], T[N])\n",
+      "  fun f[M: Any val, N: Any val, Z: Any val](): (S[M], S[N])\n"},
+  };
+
+  for(size_t i = 0; i < (sizeof(f) / sizeof(f[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string src = std::string(start) + f[i][0] +
+      "  fun g(): U64 iftype A <: U8\n"
+      "  fun g(): Any val\n"
+      "interface val S[A: Any val]\n" + f[i][1] +
+      "  fun g(): Any val\n"
+      "primitive P\n"
+      "  fun h(s: S[None]): T[None] => s\n";
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
 // An interface with a method that has a specialization for each trait. Each one
 // returns the interface with Y as its type argument.
 static std::string recursive_specializations(const char* name, size_t count)
@@ -6968,6 +7002,41 @@ TEST_F(TypeParamsTest, RecursiveMethodWithTypeParametersOfOneBoundCompilesInBoun
     "  fun g[A: Any val](n: N[A]): T[A] => n\n";
 
   DO(test_compile(src, "expr"));
+}
+
+// An interface that returns itself for a type parameter and for the one that
+// bounds it, with a specialization for each trait.
+static std::string specializations_with_dependent(const char* name,
+  size_t count)
+{
+  std::string n = name;
+  std::string start = "  fun f[X: A, Y: X](y: Y): (" + n + "[Y] | " + n + "[X]";
+  std::string src = "interface val " + n + "[A: Any val]\n"
+    "  fun tagged(): U8\n";
+
+  for(size_t i = 0; i < count; i++)
+    src += start + ") iftype X <: S" + std::to_string(i) + "\n";
+
+  return src + start + " | None)\n";
+}
+
+TEST_F(TypeParamsTest, RecursiveSpecializationsWithDependentBoundCompileInBoundedTime)
+{
+  const size_t count = 12;
+  std::string src;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "trait val S" + n + "\n  fun s" + n + "(): U8\n";
+  }
+
+  src += specializations_with_dependent("T", count) +
+    specializations_with_dependent("N", count) +
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  DO(test_compile(src.c_str(), "expr"));
 }
 
 TEST_F(TypeParamsTest, ChainOfGuardedMethodsWithoutAnAnswerCompilesInBoundedTime)

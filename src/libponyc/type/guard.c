@@ -4943,9 +4943,10 @@ static bool bounds_unsatisfiable(ast_t* bounds, pass_opt_t* opt)
 // parameter and its narrowing. In a method with X: P, the clauses P <: U8 and
 // X <: String can't both hold. With X: (P & String val), P <: U8 can't hold.
 // False doesn't show that the clauses can hold. `tps` are the type parameters
-// of the method, or NULL.
+// of the method, or NULL. With `related`, a type parameter that is declared
+// beside another one and whose constraint names that one counts too.
 static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
-  size_t count, ast_t* tps, pass_opt_t* opt)
+  size_t count, ast_t* tps, bool related, pass_opt_t* opt)
 {
   ast_vec_t params;
   ast_vec_init(&params);
@@ -4957,7 +4958,8 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
     collect_typeparams(sups[i], &params);
   }
 
-  collect_related_typeparams(&params);
+  if(related)
+    collect_related_typeparams(&params);
 
   if(params.count == 0)
   {
@@ -5138,7 +5140,7 @@ static bool clauses_never_hold(ast_t* guard, ast_t* owner, ast_t** subs,
       ((guard_conjunction_unsatisfiable(parts.subs.items, parts.sups.items,
         total, opt) == GUARD_REL_YES) ||
       (related && parts_rule_each_other_out(parts.subs.items, parts.sups.items,
-        total, tps, opt)));
+        total, tps, true, opt)));
     guard_parts_free(&parts);
   }
 
@@ -7970,8 +7972,11 @@ guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt)
 
 bool guard_conj_never_holds(guard_conj_t* conj, pass_opt_t* opt)
 {
+  // The answer has to hold for each type parameter by its own constraint. A
+  // recursive check uses it again for another type parameter that is declared
+  // alike, and that one doesn't have the same ones beside it.
   return parts_rule_each_other_out(conj->parts.subs.items,
-    conj->parts.sups.items, conj->parts.subs.count, NULL, opt);
+    conj->parts.sups.items, conj->parts.subs.count, NULL, false, opt);
 }
 
 guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,

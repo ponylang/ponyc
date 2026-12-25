@@ -6371,6 +6371,25 @@ static const bound_goal_t* next_goal(const bound_goal_t* goal,
   return rest;
 }
 
+// Whether `bound` is the type parameter that a guard narrows to the one that
+// takes the place of `constraint`. Those two are the same type.
+static bool is_renamed_root(ast_t* bound, ast_t* constraint, renaming_t* r)
+{
+  if((ast_id(bound) != TK_TYPEPARAMREF) ||
+    (ast_id(constraint) != TK_TYPEPARAMREF) ||
+    (type_cap(bound) != type_cap(constraint)) ||
+    (type_eph(bound) != type_eph(constraint)))
+    return false;
+
+  for(size_t i = 0; i < r->count; i++)
+  {
+    if(r->pairs[i].from == (ast_t*)ast_data(constraint))
+      return typeparam_root(r->pairs[i].to) == (ast_t*)ast_data(bound);
+  }
+
+  return false;
+}
+
 static bool is_renaming(renaming_t* r, size_t i);
 
 static bool meets_goals(renaming_t* r, const bound_goal_t* goal, size_t i);
@@ -6391,7 +6410,9 @@ static bool find_bound(renaming_t* r, const bound_goal_t* goal, ast_t* bound,
   bound_goal_t rest;
   const bound_goal_t* next = next_goal(goal, &rest);
 
-  if(is_renamed(bound, goal->constraint, r) && meets_goals(r, next, i))
+  if((is_renamed(bound, goal->constraint, r) ||
+      is_renamed_root(bound, goal->constraint, r)) &&
+    meets_goals(r, next, i))
     return true;
 
   r->count = mark;
