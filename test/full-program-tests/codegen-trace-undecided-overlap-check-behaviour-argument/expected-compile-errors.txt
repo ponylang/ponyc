@@ -1,6 +1,6 @@
-main.pony:26:32: the compiler can't decide how to trace a value of this type for garbage collection: a check of its types stopped before it decided
-    main.pony:26:32: type to trace: (GrowBare[P1 val] tag | LoopI val)
-    main.pony:26:32: the check that stopped compared this type: GrowBare[P1 val] tag^
-    main.pony:26:32: with this type: LoopI val
-    main.pony:26:32: the compiler makes this check only in some programs: when a generic type is used with type arguments that differ only in ^, such as G[C iso] and G[C iso^], and when it can't decide whether two type arguments are the same. Using the same type argument in each place avoids the check
-    main.pony:26:32: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types, declare that one type provides the other with `is`, or, if they should never match, add a method to the trait or interface that the other type doesn't have
+main.pony:25:32: the compiler can't decide how to trace a value of this type for garbage collection: a check of its types stopped before it decided
+    main.pony:25:32: type to trace: (GrowBare[P1 val] tag | LoopI val)
+    main.pony:25:32: the check that stopped compared this type: LoopI val^
+    main.pony:25:32: with this type: GrowBare[P1 val] tag
+    main.pony:25:32: the compiler makes this check only in some programs: when a generic type is used with type arguments that differ only in ^, such as G[C iso] and G[C iso^], and when it can't decide whether two type arguments are the same. Using the same type argument in each place avoids the check
+    main.pony:25:32: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types, declare that one type provides the other with `is`, or, if they should never match, add a method to the trait or interface that the other type doesn't have

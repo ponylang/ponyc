@@ -557,9 +557,12 @@ static void add_dispatch_case(compile_t* c, reach_type_t* t,
   {
     gencall_runtime(c, "pony_gc_recv", &ctx, 1, "");
 
+    c->trace_owner = t;
+
     for(size_t i = 1; i < count; i++)
       gentrace(c, ctx, args[i], params[i - 1].ast);
 
+    c->trace_owner = NULL;
     gencall_runtime(c, "pony_recv_done", &ctx, 1, "");
   }
 

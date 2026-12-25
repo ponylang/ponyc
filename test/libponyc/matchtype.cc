@@ -10368,16 +10368,68 @@ TEST_F(MatchTypeTest, ExtractableDeniedThroughTagMemberIsOpaque)
     is_extractable_subtype_only(type_of("holder"), type_of("g"), &opt));
 }
 
+// is_extractable_subtype_only counts two types as related if a form of one,
+// with or without each ^, is a subtype of a form of the other. Without that, a
+// trace would treat a member that differs only in a ^ as one that can't hold
+// the object.
+TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
+{
+  const char* src =
+    "class X\n"
+    "trait T[A, B]\n"
+    "class G[A]\n"
+    "class K is T[X iso^, X iso]\n"
+    "class Other\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    g: G[X iso] ref, g_eph: G[X iso^] ref, g_tag: G[X iso^] tag,\n"
+    "    k: K ref, t_none: T[X iso, X iso] ref, t_all: T[X iso^, X iso^] ref,\n"
+    "    t_tag: T[X iso, X iso] tag, other: Other ref)\n";
+
+  TEST_COMPILE(src);
+
+  struct
+  {
+    const char* operand;
+    const char* pattern;
+    matchtype_t extractable;
+  } tests[] = {
+    {"g_eph", "g", MATCHTYPE_ACCEPT},
+    {"g", "g_eph", MATCHTYPE_ACCEPT},
+    {"g_tag", "g", MATCHTYPE_DENY_CAP},
+    {"t_none", "k", MATCHTYPE_ACCEPT},
+    {"t_all", "k", MATCHTYPE_ACCEPT},
+    {"k", "t_none", MATCHTYPE_ACCEPT},
+    {"t_tag", "k", MATCHTYPE_DENY_CAP}};
+
+  for(auto& test : tests)
+  {
+    SCOPED_TRACE(std::string(test.operand) + " " + test.pattern);
+    ast_t* operand = type_of(test.operand);
+    ast_t* pattern = type_of(test.pattern);
+    EXPECT_EQ(test.extractable,
+      is_extractable_subtype_only(operand, pattern, &opt));
+  }
+
+  EXPECT_EQ(MATCHTYPE_REJECT, is_extractable_subtype_only(type_of("other"),
+    type_of("g"), &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT, is_extractable_subtype_only(type_of("other"),
+    type_of("k"), &opt));
+}
+
 // The same holder as a field of a class sent to another actor. G's type
-// arguments differ only in `^`, so trace functions test each value against
-// each member of a holder, which runs the probes. Under a work limit in code
-// generation, the probe of the Other tag member stops, so the trace mode
-// rests on a stopped check: the compiler reports an error at the holder's
-// type and writes nothing.
+// arguments differ only in `^`, so the program takes the fallback in tracing,
+// which runs the probes. Under a work limit in code generation, the probe of
+// the Other tag member stops, so the trace mode rests on a stopped check: the
+// compiler reports an error at the holder's type and writes nothing.
+//
+// G is a struct, because a struct is never a subtype of a trait. For a class,
+// the work limit would also stop reach's check of whether a G is an A, and that
+// is another error.
 TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
 {
   std::string src = std::string(trace_src) +
-    "class G[X]\n"
+    "struct G[X]\n"
     "  new create() => None\n"
     "class Holder\n"
     "  let s: W[U8] = W[U8]\n"

@@ -1,7 +1,0 @@
-main.pony:12:7: the compiler can't decide whether this pattern can match a value that reaches it: a check of its types stopped before it decided
-    main.pony:12:7: match type: (G[(FourEph, FourEph, C iso^), U8 val] ref | None val)
-    main.pony:12:7: pattern type: G[(Four, Four, C iso), U8 val] ref
-    main.pony:12:7: the check that stopped compared this type: G[(FourEph, FourEph, C iso^), U8 val] ref
-    main.pony:12:7: with this type: G[(Four, Four, C iso), U8 val] ref^
-    main.pony:12:7: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types, or, if they should never match, remove this pattern
-    main.pony:10:3: in P.apply[U8 val]

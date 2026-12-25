@@ -1,9 +1,8 @@
-// The type arguments of G differ only in ^, so trace functions test a value
-// against each member of its holder, and the compiler chooses the trace for a
-// member from what code can read out of the holder.
-// Here that choice, for a QQ held as an I, rests on whether a QQ can be a
-// LoopI, and that check stops before it decides: QQ's method uses it with ever
-// larger type arguments.
+// The type arguments of G differ only in ^, so the program takes the fallback
+// in tracing (takes_fallback in gentrace.c): the compiler chooses the trace for
+// a class from what code can read out of the holder. Here that choice, for a QQ
+// held as an I, rests on whether a QQ can be a LoopI, and that check stops
+// before it decides: QQ's method uses it with ever larger type arguments.
 primitive P1
 class W[X]
 

@@ -729,6 +729,33 @@ static void make_intrinsic_methods(compile_t* c, reach_type_t* t)
   }
 }
 
+// The type of field i as the program writes it, or NULL for a type without a
+// definition.
+static ast_t* written_field_type(reach_type_t* t, uint32_t i)
+{
+  if(ast_id(t->ast) != TK_NOMINAL)
+    return NULL;
+
+  ast_t* members = ast_childidx((ast_t*)ast_data(t->ast), 4);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    switch(ast_id(m))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+        if(i-- == 0)
+          return ast_childidx(m, 1);
+        break;
+
+      default: {}
+    }
+  }
+
+  return NULL;
+}
+
 static bool make_trace(compile_t* c, reach_type_t* t)
 {
   compile_type_t* c_t = (compile_type_t*)t->c_type;
@@ -765,10 +792,7 @@ static bool make_trace(compile_t* c, reach_type_t* t)
   {
     // A tuple has a trace function only in a program that takes the fallback
     // (gentrace.c, takes_fallback). Skip over the box's descriptor now. It
-    // avoids multi-level GEPs later. In such a program, gentrace.c's
-    // trace_inline_tuple_fields calls this function on a tuple stored inline
-    // in another, with a pointer that is not a real box, so it must not read
-    // the box's descriptor.
+    // avoids multi-level GEPs later.
     object = LLVMBuildStructGEP2(c->builder, c_t->structure, object, 1, "");
     structure = c_t->primitive;
   }
@@ -787,7 +811,11 @@ static bool make_trace(compile_t* c, reach_type_t* t)
       field = LLVMBuildLoad2(c->builder, f_c_t->mem_type, field, "");
       ast_t* field_type = f->ast;
       field = gen_assign_cast(c, f_c_t->use_type, field, field_type);
+      c->trace_owner = t;
+      c->trace_written = written_field_type(t, i);
       gentrace(c, ctx, field, field_type);
+      c->trace_owner = NULL;
+      c->trace_written = NULL;
     } else {
       // Call the trace function directly without marking the field.
       LLVMValueRef trace_fn = f_c_t->trace_fn;

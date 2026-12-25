@@ -3,6 +3,7 @@
 
 #include <platform.h>
 #include "../ast/ast.h"
+#include "../ast/stringtab.h"
 #include "../pass/pass.h"
 #include "typealias.h"
 
@@ -24,17 +25,21 @@ PONY_EXTERN_C_BEGIN
  *
  * TODO(#8005): when types that differ only in such a `^` have different
  * descriptors, remove typeforms.c and typeforms.h, and what needs them:
+ * - type_form_key, but gentrace.c needs it as long as it has shared_types.
  * - overlap.c: other_form_sub, clear_own_eph, closed_shared and the keys that
  *   closed_sub makes for it, blind_query, BLIND_BUDGET, settle_closed_parts,
- *   overlap_any_form, overlap_any_form_sub, never_subtype_as_written,
- *   unify_as_written, the `as_written` field, and the `is_closed` and `results`
- *   parameters of run_query.
- * - matchtype.c: deny_eph_apart, deny_concrete_eph_apart, deny_isect_operand,
- *   deny_isect_pattern, matchtype_denied_by_eph, MODE_EPH_NOT_APART, the step
- *   of is_entity_match_trait for MODE_SUBTYPE_ONLY, and the functions that only
+ *   overlap_any_form, overlap_any_form_sub, overlap_any_cap_sub,
+ *   never_subtype_as_written, unify_as_written, the `as_written` field, and the
+ *   `is_closed` and `results` parameters of run_query.
+ * - matchtype.c: either_form_sub and its use in nominal_overlap, deny_eph_apart,
+ *   deny_concrete_eph_apart, deny_isect_operand, deny_isect_pattern,
+ *   matchtype_denied_by_eph, MODE_EPH_NOT_APART, and the functions that only
  *   these use.
  * - cap.c: cap_descriptor_ignores_eph.
- * - gentrace.c: deciding_form, which lists forms of its own.
+ * - reach.c: is_subtype_in_any_form and what needs it, and EDGE_CALLS.
+ * - gentrace.c: takes_fallback and what its TODO names, if nothing else sets
+ *   any_typeargs_differ in reach_t. Also the loop in iface_match, and
+ *   reach_has_subtype in object_leaf_live, which becomes reach_matches.
  */
 typedef struct type_forms_t
 {
@@ -83,11 +88,38 @@ size_t type_forms_count(type_forms_t* forms);
 void type_forms_get(type_forms_t* forms, size_t index, ast_t** a, ast_t** b);
 
 /**
+ * What the key of a type leaves out about each iso or trn type in its type
+ * arguments: whether it has a `^`, or whether it has a `^` or a `!`.
+ */
+typedef enum
+{
+  KEY_IGNORES_EPH,
+  KEY_IGNORES_EPH_AND_ALIASED
+} type_key_t;
+
+/**
+ * A string for `type` without its own capability, in `strtab`. Two types with
+ * one key are the same type, apart from what the key leaves out: the order and
+ * the repeats of the members of a union or an intersection don't matter, and
+ * neither do aliases. The converse isn't so: types with two keys can still be
+ * equivalent, as (Any val | None) and Any val are.
+ *
+ * Returns NULL for a type that can't have a key: one with a type parameter or
+ * an arrow, and one that is too large.
+ */
+const char* type_form_key(ast_t* type, type_key_t ignores, strtable_t* strtab);
+
+/**
  * Whether some form of `sub` is a subtype of some form of `super`, ignoring
- * their own capabilities. If the result is false because a check stopped before
- * it decided, or because the forms can't all be listed, *stopped is set to
- * true, and otherwise to false. The types can hold type parameters. For types
- * without them, overlap_any_form_sub can decide more pairs.
+ * their own capabilities. When the forms of the pair can't all be listed, this
+ * compares the members of unions, intersections and tuples one by one. Two
+ * members of a union can then need different forms of the other type, so true
+ * means that each value of the type `sub` fits some form of `super`.
+ *
+ * If the result is false because a check stopped before it decided, or because
+ * the members don't decide either, *stopped is set to true, and otherwise to
+ * false. The types can hold type parameters. For types without them,
+ * overlap_any_form_sub can decide more pairs.
  */
 bool is_subtype_ignore_cap_any_form(ast_t* sub, ast_t* super, bool* stopped,
   pass_opt_t* opt);

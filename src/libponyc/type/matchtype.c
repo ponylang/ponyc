@@ -39,8 +39,9 @@ enum
   MODE_RECORD = 1 << 0,
 
   // Set while is_extractable_subtype_only runs. The match of two nominal types
-  // then uses only subtype checks, never could_overlap. TODO(#8086): remove
-  // with that function.
+  // then uses only subtype checks, and never could_overlap. It counts two types
+  // as related if any form of one is a subtype of a form of the other.
+  // TODO(#8086): remove with that function.
   MODE_SUBTYPE_ONLY = 1 << 1,
 
   // Set while is_matchtype_some_value runs. A denial then says that the
@@ -546,12 +547,29 @@ static bool is_struct_type(ast_t* type)
   return (def != NULL) && (ast_id(def) == TK_STRUCT);
 }
 
+// Whether a form of one type is a subtype of a form of the other, ignoring
+// their own capabilities. `forward` is whether to check `operand` as a subtype
+// of `pattern`, and `reverse` the other way round. OVERLAP_INDETERMINATE if a
+// check stopped before it decided.
+static overlap_t either_form_sub(ast_t* operand, ast_t* pattern, bool forward,
+  bool reverse, pass_opt_t* opt)
+{
+  overlap_t op = forward ? overlap_any_form_sub(operand, pattern, opt) :
+    OVERLAP_NO;
+
+  if((op == OVERLAP_MAYBE) || !reverse)
+    return op;
+
+  overlap_t po = overlap_any_form_sub(pattern, operand, opt);
+  return (po == OVERLAP_NO) ? op : po;
+}
+
 // Whether a value can have both of two nominal types, ignoring their own
 // capabilities. `sub` and `super` are the two types: `super` is the trait or
 // the interface when only one of them is. Sets `*related` to whether `sub` is a
 // subtype of `super`. A value of a subtype has both types. Under
-// MODE_SUBTYPE_ONLY, OVERLAP_NO isn't a proof: it means that `sub` isn't a
-// subtype of `super`.
+// MODE_SUBTYPE_ONLY, OVERLAP_NO isn't a proof: it means that no form of one is
+// a subtype of a form of the other.
 static overlap_t nominal_overlap(ast_t* sub, ast_t* super, bool* related,
   pass_opt_t* opt)
 {
@@ -561,7 +579,15 @@ static overlap_t nominal_overlap(ast_t* sub, ast_t* super, bool* related,
     return OVERLAP_MAYBE;
 
   if(in_mode(MODE_SUBTYPE_ONLY))
-    return OVERLAP_NO;
+  {
+    // TODO(#8005): return OVERLAP_NO. Types that differ only in a ^ share a
+    // descriptor, so a trace has to count two types as related if any form of
+    // one is a subtype of a form of the other.
+    if(!has_type_forms(sub) && !has_type_forms(super))
+      return OVERLAP_NO;
+
+    return either_form_sub(sub, super, true, true, opt);
+  }
 
   // An object has one concrete type, and a struct is never a subtype of a trait
   // or an interface. So these need no could_overlap call.
@@ -671,13 +697,9 @@ static matchtype_t deny_forms_apart(ast_t* operand, ast_t* pattern,
         never_subtype_as_written(pattern, operand, opt);
       stopped = false;
     } else {
-      overlap_t op = !forward ? OVERLAP_NO :
-        overlap_any_form_sub(operand, pattern, opt);
-      overlap_t po = ((op == OVERLAP_MAYBE) || !reverse) ? OVERLAP_NO :
-        overlap_any_form_sub(pattern, operand, opt);
-      apart = (op == OVERLAP_MAYBE) || (po == OVERLAP_MAYBE);
-      stopped = !apart &&
-        ((op == OVERLAP_INDETERMINATE) || (po == OVERLAP_INDETERMINATE));
+      overlap_t sub = either_form_sub(operand, pattern, forward, reverse, opt);
+      apart = sub == OVERLAP_MAYBE;
+      stopped = sub == OVERLAP_INDETERMINATE;
     }
   }
 
@@ -2328,10 +2350,7 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
 
   // Check pairwise alias compatibility even when an element rejects: earlier
   // elements can still run against the iso/trn top type before the rejecting
-  // element fails at runtime. is_extractable skips this check. It finds how to
-  // trace one element, and a case that fails this check isn't generated. In a
-  // trace, the skip can only turn a denial into an accept, which gives a trace
-  // that goes into the object and not one that treats it as opaque.
+  // element fails at runtime. is_extractable skips this check (matchtype.h).
   if(!in_mode(MODE_EXTRACTABLE) && cap_is_unique(operand) &&
     !tuple_leaves_alias_compat(operand, pattern, errorf, opt))
     return MATCHTYPE_DENY_CAP;
@@ -2700,19 +2719,6 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
 {
   bool related;
   overlap_t overlap = nominal_overlap(operand, pattern, &related, opt);
-
-  // When a class K fits an interface I[C iso^], the runtime test for an
-  // I[C iso] takes a K. So the K tag member of an (I[C iso] val | K tag) has to
-  // deny the I[C iso] val, or a trace reads a K that is held as a tag.
-  // TODO(#8678): this has to hold for traits, for a class pattern and for two
-  // forms of one class too. But a match can take an object out of a tuple by a
-  // narrower type for another element, and the trace of a tuple element doesn't
-  // look for that. So a rule that denies more frees objects that are in use.
-  if((overlap == OVERLAP_NO) && in_mode(MODE_SUBTYPE_ONLY) &&
-    (ast_id((ast_t*)ast_data(pattern)) == TK_INTERFACE) &&
-    (has_type_forms(operand) || has_type_forms(pattern)) &&
-    (overlap_any_form_sub(operand, pattern, opt) == OVERLAP_MAYBE))
-    overlap = OVERLAP_MAYBE;
 
   if(overlap == OVERLAP_NO)
   {

@@ -1,9 +1,9 @@
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// The type arguments of G differ only in ^, so trace functions test a value
-// against each member of its holder. The struct in Holder's tuple has no
-// type descriptor in its memory. Its trace must keep the String alive.
+// The type arguments of G differ only in ^, so the program takes the fallback
+// in tracing (takes_fallback in gentrace.c). The struct in Holder's tuple has
+// no type descriptor in its memory. Its trace must keep the String alive.
 
 class X
 class G[A]

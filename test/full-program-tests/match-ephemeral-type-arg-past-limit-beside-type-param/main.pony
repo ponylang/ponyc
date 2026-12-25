@@ -1,6 +1,8 @@
-// With 9 iso types in one type argument, the compiler can't check every form of
-// the types with and without a ^. The pair has a type parameter, so the error
-// comes only when the compiler generates the match.
+// With 9 iso types in one type argument, the compiler doesn't check every form
+// of the types with and without a ^. It still finds that the two differ only in
+// a ^. The pair has a type parameter, so it finds that when it generates the
+// match, and leaves the case out, as in
+// match-ephemeral-type-arg-beside-type-param.
 class C
 class G[X, Y]
 type Four is (C iso, C iso, C iso, C iso)

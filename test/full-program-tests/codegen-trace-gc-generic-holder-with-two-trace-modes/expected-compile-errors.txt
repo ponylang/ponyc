@@ -1,0 +1,6 @@
+main.pony:12:7: the compiler can't decide how to trace a value of this type for garbage collection: it is in generic code that is used with type arguments that differ only in ^, such as G[C iso] and G[C iso^]. For one of them, the program can read an object that it can't read for the other
+    main.pony:12:7: type to trace: (Box[X iso] val | Box[X iso!] tag)
+    main.pony:12:7: to compile this, use the same type argument in each place
+main.pony:13:7: the compiler can't decide how to trace a value of this type for garbage collection: it is in generic code that is used with type arguments that differ only in ^, such as G[C iso] and G[C iso^]. For one of them, the program can read an object that it can't read for the other
+    main.pony:13:7: type to trace: ((U8 val, Box[X iso] val) | (U8 val, Box[X iso!] tag))
+    main.pony:13:7: to compile this, use the same type argument in each place

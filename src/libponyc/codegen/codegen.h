@@ -342,6 +342,18 @@ typedef struct compile_t
   // holder has it, or NULL (see takes_fallback in gentrace.c).
   ast_t* traced_type;
 
+  // The type whose fields or messages are being traced, or NULL if the trace is
+  // for elements, or for a method's variables or arguments. For a field, also
+  // the field's type as the program writes it.
+  reach_type_t* trace_owner;
+  ast_t* trace_written;
+
+  // The type whose trace function gentrace_holder_bodies is emitting, or NULL,
+  // and what shared_code_forms in gentrace.c gives for the code that uses the
+  // function.
+  ast_t* shared_holder;
+  uint8_t shared_forms;
+
   // The errors that codegen_report_held will report.
   held_report_t* held_reports;
   size_t held_report_count;
@@ -370,6 +382,16 @@ typedef struct compile_t
   // their bodies and frees the list.
   struct tuple_matcher_t* tuple_matchers;
   size_t tuple_matcher_count;
+
+  // The results of shared_types in gentrace.c, one for each type.
+  // gentrace_holder_bodies frees the list.
+  struct shared_types_t* shared_types;
+
+  // For shared_types: the classes, actors and primitives with an iso or trn
+  // type in their type arguments, and their keys (type_form_key).
+  struct keyed_type_t* keyed_types;
+  size_t keyed_type_count;
+  size_t keyed_type_alloc;
 } compile_t;
 
 // Gives the runtime functions in c->module the attributes that the runtime

@@ -5,17 +5,29 @@
 #include "subtype.h"
 #include "type_assume.h"
 #include "typealias.h"
+#include "../ast/printbuf.h"
+#include "../ast/stringtab.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <stdlib.h>
 #include <string.h>
 
-// The deepest nesting of aliases that find_varying unfolds.
+// The deepest nesting of aliases that find_varying unfolds, and of aliases,
+// unions, intersections and tuples that any_form_by_parts follows.
 #define FORMS_MAX_DEPTH 32
 
 // An alias reference that is being unfolded.
 typedef struct forms_link_t
 {
   ast_t* ref;
-  const struct forms_link_t* parent;
+
+  // Whether the reference is in a type argument.
+  bool inside;
+
+  // Whether the alias holds the same reference again.
+  bool recursive;
+
+  struct forms_link_t* parent;
 } forms_link_t;
 
 // Whether this type, as a type argument, can have a `^` or not.
@@ -132,10 +144,10 @@ bool has_type_forms(ast_t* type)
 // aliases that hold one with their bodies. `inside` is whether `type` is in a
 // type argument.
 static void find_varying(type_forms_t* f, ast_t* type, bool inside,
-  const forms_link_t* links, size_t depth);
+  forms_link_t* links, size_t depth);
 
 static void find_in_children(type_forms_t* f, ast_t* parent, bool inside,
-  const forms_link_t* links, size_t depth)
+  forms_link_t* links, size_t depth)
 {
   ast_t* child = ast_child(parent);
 
@@ -148,7 +160,7 @@ static void find_in_children(type_forms_t* f, ast_t* parent, bool inside,
 }
 
 static void find_varying(type_forms_t* f, ast_t* type, bool inside,
-  const forms_link_t* links, size_t depth)
+  forms_link_t* links, size_t depth)
 {
   const void* ignored;
 
@@ -172,11 +184,13 @@ static void find_varying(type_forms_t* f, ast_t* type, bool inside,
         return;
       }
 
-      for(const forms_link_t* l = links; l != NULL; l = l->parent)
+      // A recursive alias holds the types that vary in it any number of times.
+      // If the first round finds none, there are none.
+      for(forms_link_t* l = links; l != NULL; l = l->parent)
       {
-        if(type_assume_same(l->ref, type, true))
+        if((l->inside == inside) && type_assume_same(l->ref, type, true))
         {
-          f->incomplete = true;
+          l->recursive = true;
           return;
         }
       }
@@ -190,12 +204,17 @@ static void find_varying(type_forms_t* f, ast_t* type, bool inside,
       }
 
       size_t count = f->count;
-      forms_link_t link = {ast_dup(type), links};
+      forms_link_t link = {ast_dup(type), inside, false, links};
       ast_replace(&type, unfolded);
       find_varying(f, type, inside, &link, depth + 1);
 
-      if(!f->incomplete && (f->count == count))
-        alias_memo_add(&f->fixed[inside], link.ref, NULL);
+      if(f->count == count)
+      {
+        if(!f->incomplete)
+          alias_memo_add(&f->fixed[inside], link.ref, NULL);
+      } else if(link.recursive) {
+        f->incomplete = true;
+      }
 
       ast_free_unattached(link.ref);
       return;
@@ -239,6 +258,216 @@ static void find_varying(type_forms_t* f, ast_t* type, bool inside,
 
     default: {}
   }
+}
+
+// The most types in one key. Aliases can stand for a type that is exponentially
+// larger than their definitions.
+#define KEY_MAX_TYPES 1024
+
+typedef struct key_state_t
+{
+  type_key_t ignores;
+
+  // Whether the type is in the type arguments of a recursive alias. The key has
+  // such an alias as a reference, and its body can depend on each `^` and `!`.
+  bool exact;
+
+  size_t types;
+} key_state_t;
+
+static bool key_append(printbuf_t* buf, ast_t* type, bool top,
+  key_state_t* state);
+
+// Appends the keys of the children of `list`.
+static bool key_append_list(printbuf_t* buf, ast_t* list, key_state_t* state)
+{
+  printbuf(buf, "[");
+
+  for(ast_t* child = ast_child(list); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!key_append(buf, child, false, state))
+      return false;
+
+    printbuf(buf, ",");
+  }
+
+  printbuf(buf, "]");
+  return true;
+}
+
+typedef struct key_member_t
+{
+  printbuf_t* key;
+  struct key_member_t* next;
+} key_member_t;
+
+// Adds the keys of the members of `type`, a union or an intersection as `id`
+// says or a member of one, to a sorted list without repeats.
+static bool key_add_members(key_member_t** list, ast_t* type, token_id id,
+  key_state_t* state)
+{
+  if(ast_id(type) == id)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!key_add_members(list, child, id, state))
+        return false;
+    }
+
+    return true;
+  }
+
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    !typealias_is_recursive((ast_t*)ast_data(type)))
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    bool ok = (unfolded != NULL) && (state->types++ < KEY_MAX_TYPES) &&
+      key_add_members(list, unfolded, id, state);
+    ast_free_unattached(unfolded);
+    return ok;
+  }
+
+  printbuf_t* key = printbuf_new();
+
+  if(!key_append(key, type, false, state))
+  {
+    printbuf_free(key);
+    return false;
+  }
+
+  int order = 1;
+
+  while((*list != NULL) &&
+    ((order = strcmp((*list)->key->m, key->m)) < 0))
+    list = &(*list)->next;
+
+  if((*list != NULL) && (order == 0))
+  {
+    printbuf_free(key);
+    return true;
+  }
+
+  key_member_t* member = POOL_ALLOC(key_member_t);
+  member->key = key;
+  member->next = *list;
+  *list = member;
+  return true;
+}
+
+// Appends the key of `type`, without its own capability if `top`. Returns false
+// if the type can't have a key.
+static bool key_append(printbuf_t* buf, ast_t* type, bool top,
+  key_state_t* state)
+{
+  if(state->types++ >= KEY_MAX_TYPES)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      printbuf(buf, "%p", ast_data(type));
+
+      if(!key_append_list(buf, ast_childidx(type, 2), state))
+        return false;
+
+      if(top)
+        return true;
+
+      token_id cap = type_cap(type);
+      token_id eph = type_eph(type);
+      printbuf(buf, "%s", ast_get_print(ast_childidx(type, 3)));
+
+      if((cap == TK_ISO) || (cap == TK_TRN))
+      {
+        if((eph == TK_EPHEMERAL) && state->exact)
+          printbuf(buf, "^");
+        else if((eph == TK_ALIASED) &&
+          (state->exact || (state->ignores == KEY_IGNORES_EPH)))
+          printbuf(buf, "!");
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(!typealias_is_recursive((ast_t*)ast_data(type)))
+      {
+        ast_t* unfolded = typealias_unfold(type);
+        bool ok = (unfolded != NULL) && key_append(buf, unfolded, top, state);
+        ast_free_unattached(unfolded);
+        return ok;
+      }
+
+      bool exact = state->exact;
+      state->exact = true;
+      printbuf(buf, "*%p", ast_data(type));
+      bool ok = key_append_list(buf, ast_childidx(type, 1), state);
+      state->exact = exact;
+      printbuf(buf, "%s%s", token_id_desc(type_cap(type)),
+        token_id_desc(type_eph(type)));
+      return ok;
+    }
+
+    case TK_TUPLETYPE:
+      printbuf(buf, "()");
+      return key_append_list(buf, type, state);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      key_member_t* list = NULL;
+      bool ok = key_add_members(&list, type, ast_id(type), state);
+
+      // A union or an intersection of one member is that member.
+      const char* separator = "";
+
+      if((list != NULL) && (list->next != NULL))
+        separator = (ast_id(type) == TK_UNIONTYPE) ? "|" : "&";
+
+      printbuf(buf, "%s", (separator[0] != '\0') ? "(" : "");
+
+      while(list != NULL)
+      {
+        key_member_t* member = list;
+        list = member->next;
+        printbuf(buf, "%s%s", member->key->m, separator);
+        printbuf_free(member->key);
+        POOL_FREE(key_member_t, member);
+      }
+
+      printbuf(buf, "%s", (separator[0] != '\0') ? ")" : "");
+      return ok;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+const char* type_form_key(ast_t* type, type_key_t ignores, strtable_t* strtab)
+{
+  key_state_t state = {ignores, false, 0};
+  printbuf_t* buf = printbuf_new();
+  const char* key = NULL;
+
+  if(key_append(buf, type, true, &state))
+    key = stringtab(strtab, buf->m);
+
+  printbuf_free(buf);
+  return key;
+}
+
+// Whether `a` and `b` have one form in common for certain.
+static bool same_form_key(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  const char* key = type_form_key(a, KEY_IGNORES_EPH, opt->strtab);
+  return (key != NULL) &&
+    (key == type_form_key(b, KEY_IGNORES_EPH, opt->strtab));
 }
 
 static void forms_begin(type_forms_t* forms, ast_t* a, ast_t* b)
@@ -345,6 +574,11 @@ static bool any_form_same_def(ast_t* sub, ast_t* super, bool* stopped,
 {
   bool ok = true;
   *stopped = false;
+
+  // This needs no list of the forms, so TYPE_FORMS_MAX doesn't limit it.
+  if(same_form_key(sub, super, opt))
+    return true;
+
   size_t count = ast_childcount(ast_childidx(sub, 2));
   pony_assert(count == ast_childcount(ast_childidx(super, 2)));
 
@@ -378,7 +612,194 @@ static bool any_form_same_def(ast_t* sub, ast_t* super, bool* stopped,
   return ok;
 }
 
-bool is_subtype_ignore_cap_any_form(ast_t* sub, ast_t* super, bool* stopped,
+static bool any_form(ast_t* sub, ast_t* super, size_t depth, bool* stopped,
+  pass_opt_t* opt);
+
+// any_form for each member of `parts` with `other`, which is the supertype if
+// `is_sub`, and otherwise the subtype. The result is whether all members hold,
+// or with `any`, whether one does. Two members can hold in different forms of
+// `other`. That's enough, because each value has the type of one member.
+static bool any_form_members(ast_t* parts, ast_t* other, bool is_sub, bool any,
+  size_t depth, bool* stopped, pass_opt_t* opt)
+{
+  bool any_stopped = false;
+
+  for(ast_t* part = ast_child(parts); part != NULL; part = ast_sibling(part))
+  {
+    bool this_stopped;
+    bool ok = is_sub ? any_form(part, other, depth, &this_stopped, opt) :
+      any_form(other, part, depth, &this_stopped, opt);
+
+    if(ok ? any : (!any && !this_stopped))
+    {
+      *stopped = false;
+      return ok;
+    }
+
+    any_stopped = any_stopped || this_stopped;
+  }
+
+  *stopped = any_stopped;
+  return !any && !any_stopped;
+}
+
+// any_form for two nominal types whose forms can't all be listed together, and
+// that any_form_same_def doesn't take. Only a type that `sub` lists after `is`
+// can make it a subtype of a trait, so that type's arguments decide. A type can
+// also be a subtype of an interface by its methods, so an interface as `super`
+// stays undecided.
+static bool any_form_provided(ast_t* sub, ast_t* super, bool* stopped,
+  pass_opt_t* opt)
+{
+  token_id sub_kind = ast_id((ast_t*)ast_data(sub));
+  token_id super_kind = ast_id((ast_t*)ast_data(super));
+
+  // The methods can make any type but a struct a subtype of an interface.
+  *stopped = (super_kind == TK_INTERFACE) && (sub_kind != TK_STRUCT);
+
+  if((super_kind != TK_TRAIT) || (sub_kind == TK_STRUCT) ||
+    (sub_kind == TK_INTERFACE))
+    return false;
+
+  ast_t* provided = ast_from(sub, TK_ISECTTYPE);
+  subtype_append_provided(sub, provided, opt);
+  bool ok = false;
+
+  for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
+  {
+    if(ast_data(p) != ast_data(super))
+      continue;
+
+    // Then `sub` as it is written fits a form of `super`.
+    if(same_form_key(p, super, opt))
+    {
+      ast_free_unattached(provided);
+      *stopped = false;
+      return true;
+    }
+
+    bool this_stopped;
+    ok = any_form_same_def(p, super, &this_stopped, opt);
+    *stopped = *stopped || this_stopped;
+  }
+
+  ast_free_unattached(provided);
+
+  if(ok)
+  {
+    // Each type argument of the provided type can need another form of `sub`.
+    *stopped = has_type_forms(sub);
+    ok = !*stopped;
+  }
+
+  return ok;
+}
+
+// any_form for two types whose forms can't all be listed together. It follows
+// the rules of subtype.c for unions, intersections and tuples, so
+// TYPE_FORMS_MAX limits each pair of their members and not the whole pair.
+// On entry, *stopped says whether the check of the types as they are written
+// stopped. It is set as is_subtype_ignore_cap_any_form does.
+static bool any_form_by_parts(ast_t* sub, ast_t* super, size_t depth,
+  bool* stopped, pass_opt_t* opt)
+{
+  bool written_stopped = *stopped;
+  *stopped = true;
+
+  if(depth >= FORMS_MAX_DEPTH)
+    return false;
+
+  depth++;
+  token_id sub_id = ast_id(sub);
+  token_id super_id = ast_id(super);
+
+  if((sub_id == TK_TYPEALIASREF) || (super_id == TK_TYPEALIASREF))
+  {
+    bool unfold_sub = sub_id == TK_TYPEALIASREF;
+    ast_t* unfolded = typealias_unfold(unfold_sub ? sub : super);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool ok = any_form(unfold_sub ? unfolded : sub,
+      unfold_sub ? super : unfolded, depth, stopped, opt);
+    ast_free_unattached(unfolded);
+    return ok;
+  }
+
+  if(sub_id == TK_UNIONTYPE)
+    return any_form_members(sub, super, true, false, depth, stopped, opt);
+
+  if(super_id == TK_ISECTTYPE)
+    return any_form_members(super, sub, false, false, depth, stopped, opt);
+
+  if(sub_id == TK_ISECTTYPE)
+  {
+    bool super_stopped = false;
+
+    if((super_id == TK_UNIONTYPE) &&
+      any_form_members(super, sub, false, true, depth, &super_stopped, opt))
+    {
+      *stopped = false;
+      return true;
+    }
+
+    bool ok = any_form_members(sub, super, true, true, depth, stopped, opt);
+
+    // The members can provide an interface together.
+    if(!ok && (super_stopped || ((super_id == TK_NOMINAL) &&
+      (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE))))
+      *stopped = true;
+
+    return ok;
+  }
+
+  if((sub_id != TK_NOMINAL) && (sub_id != TK_TUPLETYPE))
+    return false;
+
+  if(super_id == TK_UNIONTYPE)
+    return any_form_members(super, sub, false, true, depth, stopped, opt);
+
+  if((super_id != TK_NOMINAL) && (super_id != TK_TUPLETYPE))
+    return false;
+
+  if((sub_id == TK_NOMINAL) && (super_id == TK_NOMINAL))
+    return any_form_provided(sub, super, stopped, opt);
+
+  // A tuple is a subtype of a nominal type only if that is an empty interface,
+  // and a nominal type is never a subtype of a tuple, whatever the forms.
+  if(sub_id != super_id)
+  {
+    *stopped = written_stopped;
+    return false;
+  }
+
+  *stopped = false;
+
+  if(ast_childcount(sub) != ast_childcount(super))
+    return false;
+
+  bool any_stopped = false;
+  ast_t* b = ast_child(super);
+
+  for(ast_t* a = ast_child(sub); a != NULL; a = ast_sibling(a))
+  {
+    if(!any_form(a, b, depth, stopped, opt))
+    {
+      if(!*stopped)
+        return false;
+
+      any_stopped = true;
+    }
+
+    b = ast_sibling(b);
+  }
+
+  *stopped = any_stopped;
+  return !any_stopped;
+}
+
+static bool any_form(ast_t* sub, ast_t* super, size_t depth, bool* stopped,
   pass_opt_t* opt)
 {
   if((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL) &&
@@ -388,7 +809,25 @@ bool is_subtype_ignore_cap_any_form(ast_t* sub, ast_t* super, bool* stopped,
 
   type_forms_t forms;
   type_forms_init(&forms, sub, super);
-  bool ok = any_form_holds(&forms, stopped, opt);
+  bool listed = !forms.incomplete;
+  bool ok = listed && any_form_holds(&forms, stopped, opt);
   type_forms_done(&forms);
-  return ok;
+
+  if(listed)
+    return ok;
+
+  // The types as they are written can still decide.
+  if(is_subtype_ignore_cap_noting_guard(sub, super, stopped, opt))
+  {
+    *stopped = false;
+    return true;
+  }
+
+  return any_form_by_parts(sub, super, depth, stopped, opt);
+}
+
+bool is_subtype_ignore_cap_any_form(ast_t* sub, ast_t* super, bool* stopped,
+  pass_opt_t* opt)
+{
+  return any_form(sub, super, 0, stopped, opt);
 }

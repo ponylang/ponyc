@@ -46,11 +46,6 @@ typedef struct trace_caps_t
  */
 token_id trace_isect_cap(const trace_caps_t* parts);
 
-/** The trace mode for a single holder capability: `trace_caps_mode` of a set
- * holding only `cap`.
- */
-int trace_cap_mode(token_id cap);
-
 /** The capability with which to trace the target of a non-null
  * `NullablePointer[A]` whose own capability is `outer` and whose target `A` has
  * the capability `target`, both after `cap_single`: `tag` for a `tag` `outer`;
