@@ -1898,7 +1898,7 @@ static bool recover_allows_method(pass_opt_t* opt, ast_t* call, token_id cap,
     return true;
 
   return args_type_safe(opt, positional, is_sendable, NULL, all) &&
-    ((result == NULL) || is_sendable(NULL, result, opt));
+    ((result == NULL) || sendable(result, opt));
 }
 
 // Whether the call in `ast` obeys the rule of recover_allows_method.

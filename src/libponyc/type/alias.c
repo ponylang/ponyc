@@ -1797,7 +1797,7 @@ static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
   return false;
 }
 
-static bool is_type_sendable(ast_t* type, pass_opt_t* opt)
+bool is_type_sendable(ast_t* type, pass_opt_t* opt)
 {
   alias_memo_t* seen = NULL;
   bool ok = sendable_walk(type, &seen, opt);

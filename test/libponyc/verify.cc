@@ -11487,8 +11487,8 @@ TEST_F(VerifyTest, MethodGroupTypeParamCapabilitySetMismatch)
 
 TEST_F(VerifyTest, MethodGroupConstraintFromTypeArgumentWithTuples)
 {
-  // Each value of the second tuple type is one of the first. Both methods still
-  // have the same constraint.
+  // Each `(C trn, C trn)` is a `(C box, C box)`. As a constraint, the union
+  // still has to keep both tuple types, in both methods.
   const char* src =
     "class C\n"
     "trait T[P1, X]\n"

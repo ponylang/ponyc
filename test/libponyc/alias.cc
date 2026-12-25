@@ -3478,7 +3478,8 @@ TEST_F(AliasTest, AliasWithBoxMemberStaysInIsoReceiver)
 
 TEST_F(AliasTest, AliasesWithEphemeralMembersInEitherOrder)
 {
-  // The type of `f` is needed to compare K with I, which is needed for U.
+  // Folding U compares K with I, and that compares the types of their
+  // parameters. Those are V, so V has to fold first.
   const char* v = "type V is (C iso^ | C val)\n";
   const char* u = "type U is (K iso^ | I val)\n";
 
@@ -3558,4 +3559,122 @@ TEST_F(AliasTest, AliasWithTagMemberFromCallInRecover)
     "  new create(env: Env) => None";
 
   TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasWithEphemeralMemberInFieldCapture)
+{
+  const char* src =
+    "class C\n"
+    "type T is (C trn^ | C val)\n"
+
+    "class K\n"
+    "  let a: T\n"
+    "  new create(x: T) => a = x\n"
+    "  fun ref f(): {(): C val} val => {(): C val => a} val\n"
+    "  fun g(): {(): Any tag} val => {(): Any tag => a} val\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasOfUnionInFieldCaptureInFinal)
+{
+  const char* src =
+    "type N is (None val | None box)\n"
+
+    "class K\n"
+    "  let a: N = None\n"
+    "  fun _final() =>\n"
+    "    let direct = a\n"
+    "    let captured = {(): Any tag => a}\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => K";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasOfSendableUnionInObjectLiteral)
+{
+  const char* src =
+    "class C\n"
+    "type R is (C ref | C tag)\n"
+
+    "primitive P\n"
+    "  fun f(y: R): Any val => {()(x: R = y): Any tag => x} val\n"
+    "  fun g(y: R): Any tag =>\n"
+    "    object val let x: R = y fun h(): Any tag => x end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, BehaviourParameterWithNonSendableMember)
+{
+  // Whether one member of these unions includes the other one isn't known yet
+  // when the compiler checks the parameters of a behaviour.
+  for(const char* type : {"(C ref | I box)", "(C ref | C tag)", "R",
+    "Id[(C ref | C tag)]"})
+  {
+    std::string src = std::string("class C\n"
+      "  fun a(): U8 => 1\n"
+      "interface I\n"
+      "  fun a(): U8\n"
+      "type R is (C ref | C tag)\n"
+      "type Id[A] is A\n"
+
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  be f(x: ") + type + ") => None";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "this parameter must be sendable (iso, val or tag)");
+  }
+}
+
+
+TEST_F(AliasTest, UnionInViewpointWithNonSendableMember)
+{
+  // The viewpoint is on a tuple with two elements that aren't sendable.
+  const char* interfaces =
+    "interface I\n"
+    "  fun a(): U8\n"
+    "interface J\n"
+    "  fun a(): U8\n"
+    "class C\n"
+
+    "class K\n"
+    "  fun f[A: Any iso](x: A^->(box->(J ref | I tag), C ref)): None => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(interfaces);
+
+  const char* consumed =
+    "class C\n"
+    "class D\n"
+
+    "class K\n"
+    "  fun f[A: C iso](x: A^->(box->(D ref | D tag), C ref)): U8 =>\n"
+    "    let y = consume x\n"
+    "    0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TearDown();
+  SetUp();
+  TEST_VERIFY(consumed);
 }

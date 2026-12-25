@@ -330,8 +330,12 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
             return NULL;
           }
 
-          adapted = final_field_read_type(opt, capture, name, ast_type(def),
+          ast_t* own_type = fold_as_value(ast_type(def), opt);
+          adapted = final_field_read_type(opt, capture, name, own_type,
             adapted);
+
+          if(own_type != ast_type(def))
+            ast_free_unattached(own_type);
 
           if(adapted == NULL)
             return NULL;

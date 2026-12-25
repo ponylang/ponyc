@@ -133,8 +133,15 @@ ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
 ast_t* strip_ephemeral(ast_t* type);
 
 /**
+ * Whether each member and element of `type` can be sent to another actor. This
+ * works in any pass.
+ */
+bool is_type_sendable(ast_t* type, pass_opt_t* opt);
+
+/**
  * Whether every value of `type` can be sent to another actor. A value of
- * `(C ref | C tag)` is a `C tag`, so it can.
+ * `(C ref | C tag)` is a `C tag`, so it can. This compares types, so it needs
+ * the traits pass.
  */
 bool sendable(ast_t* type, pass_opt_t* opt);
 
