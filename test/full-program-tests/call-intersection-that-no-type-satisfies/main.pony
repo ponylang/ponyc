@@ -210,18 +210,6 @@ primitive P14
   fun get(): (A14 ref & B14 ref) ? => error
   fun apply(x: (A14 ref & B14 ref)): USize => @strnlen(addressof x.m, 0)
 
-interface A15
-  fun val m(x: U8): U8
-  fun box one() => None
-
-interface B15
-  fun @m(): U8
-  fun box two() => None
-
-primitive P15
-  fun get(): (A15 box & B15 box) ? => error
-  fun apply(x: (A15 box & B15 box)): USize => @strnlen(addressof x.m, 0)
-
 struct S16
   new create() => None
 
@@ -248,7 +236,7 @@ interface B17
 
 primitive P17
   fun get(): (A17 box & B17 box) ? => error
-  fun apply(x: (A17 box & B17 box)): U8 => x.m()
+  fun apply[X: B17 box](x: X): U8 => x.m()
 
 interface A18
   fun @m(a: (U32 | None)): (U32 | None)
@@ -331,10 +319,9 @@ actor Main
     try P12.get()?.m(1) else env.out.print("12") end
     try P13.get()?.m(1, 2) else env.out.print("13") end
     try P14(P14.get()?) else env.out.print("14") end
-    try P15(P15.get()?) else env.out.print("15") end
     try P16.struct_first(P16.get()?) else env.out.print("16 struct") end
     try P16.number_first(P16.get()?) else env.out.print("16 number") end
-    try P17(P17.get()?) else env.out.print("17") end
+    try P17[(A17 box & B17 box)](P17.get()?) else env.out.print("17") end
     try P18.bare[(A18 & B18)](P18.get()?) else env.out.print("18 bare 1") end
     try P18.bare[(B18 & A18)](P18.get()?) else env.out.print("18 bare 2") end
     try P18.not_bare[(A18 & B18)](P18.get()?) else env.out.print("18 fun 1") end

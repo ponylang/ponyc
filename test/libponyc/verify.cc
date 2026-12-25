@@ -38481,7 +38481,7 @@ TEST_F(VerifyTest, TypeParamPartialConstructor_OneMemberNotPartial)
 
 TEST_F(VerifyTest, TypeParamPartialConstructor_OtherMemberHasFunction)
 {
-  // A function with the constructor's name isn't one, so it doesn't count.
+  // No type can have a constructor and a function with the same name.
   const char* src =
     "interface Maker\n"
     "  new ref make() ?\n"
@@ -38490,7 +38490,7 @@ TEST_F(VerifyTest, TypeParamPartialConstructor_OtherMemberHasFunction)
     "primitive P\n"
     "  fun f[B: (Maker ref & F ref)](): B ? => B.make()?";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "can't use 'make' of");
 }
 
 TEST_F(VerifyTest, TypeParamPartialConstructor_IndirectConstraint)

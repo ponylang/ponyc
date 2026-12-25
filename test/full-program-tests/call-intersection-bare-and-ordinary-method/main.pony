@@ -1,6 +1,7 @@
 // No type implements both Ordinary and Bare, but a program can have the type of
-// their intersection. A call through it must not change the methods of the
-// types that implement one of them.
+// their intersection. A call on it is an error, unless generic code gets the
+// type as a type argument. Such a call must not change the methods of the types
+// that implement one of them.
 trait val Ordinary
   fun f(x: U8): U8
 
@@ -14,7 +15,7 @@ class val OnlyOrdinary is Ordinary
 class val OnlyBare is Bare
   fun @f(x: U8): U8 => x + 10
 
-class val InUnion
+class val InUnion is Bare
   fun @f(x: U8): U8 => x + 20
 
 trait val Generic
@@ -29,20 +30,20 @@ class val OnlyGeneric is Generic
 primitive Call
   fun bare_first(x: ((Bare & Ordinary) | None)): U8 =>
     match x
-    | let y: (Bare & Ordinary) => y.f(1)
+    | let y: (Bare & Ordinary) => InGeneric.bare[(Bare & Ordinary)](y)
     else
       0
     end
 
   fun ordinary_first(x: ((Ordinary & Bare) | None)): U8 =>
     match x
-    | let y: (Ordinary & Bare) => y.f(1)
+    | let y: (Ordinary & Bare) => InGeneric.ordinary[(Ordinary & Bare)](y)
     else
       0
     end
 
   fun union(x: ((Bare & Ordinary) | InUnion)): U8 =>
-    x.f(1)
+    InGeneric.bare[((Bare & Ordinary) | InUnion)](x)
 
   fun not_generic(x: ((NotGeneric & Generic) | None)): U8 =>
     match x
@@ -57,12 +58,6 @@ primitive Call
 primitive InGeneric
   fun bare[X: Bare](x: X): U8 => x.f(1)
   fun ordinary[X: Ordinary](x: X): U8 => x.f(1)
-
-  fun direct_bare(x: ((Ordinary & Bare) | OnlyBare)): U8 =>
-    x.f(1)
-
-  fun direct_ordinary(x: ((Bare & Ordinary) | OnlyOrdinary)): U8 =>
-    x.f(1)
 
 actor Main
   new create(env: Env) =>
@@ -81,10 +76,8 @@ actor Main
     let b: OnlyBare = OnlyBare
     env.out.print(InGeneric.bare[((Bare & Ordinary) | OnlyBare)](b).string())
     env.out.print(InGeneric.bare[((Ordinary & Bare) | OnlyBare)](b).string())
-    env.out.print(InGeneric.direct_bare(b).string())
     let o: OnlyOrdinary = OnlyOrdinary
     env.out.print(
       InGeneric.ordinary[((Bare & Ordinary) | OnlyOrdinary)](o).string())
     env.out.print(
       InGeneric.ordinary[((Ordinary & Bare) | OnlyOrdinary)](o).string())
-    env.out.print(InGeneric.direct_ordinary(o).string())

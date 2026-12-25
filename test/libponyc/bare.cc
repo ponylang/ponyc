@@ -1488,6 +1488,9 @@ static const char* const bare_receiver_types =
   "class val D\n"
   "  new val create() => None\n"
   "  fun @f(x: U8, y: U8): U64 => 4\n"
+  "class val FieldF\n"
+  "  let f: U64 = 8\n"
+  "  new val create() => None\n"
   "class val E\n"
   "  new val create() => None\n"
   "  fun f(): U64 => 5\n"
@@ -1890,7 +1893,6 @@ TEST_F(BareTest, BareReceiver_InsideIftype)
     "iftype A <: C then let p = A~g[A](); p(a) end",
     "iftype A <: D then let p: @{(): U64} val = A~f() end",
     "iftype A <: D then let p: @{(U8, U8): U64} val = a~f() end",
-    "iftype A <: E then let p: @{(): U64} val = A~f() end",
     "iftype A <: F then let p: @{(U8): U8} val = a~f() end",
     "iftype A <: Wide then iftype A <: C then\n"
     "    let p: @{(U8): (U64 | None)} val = A~wider()\n"
@@ -1948,11 +1950,22 @@ TEST_F(BareTest, BareReceiver_InsideIftypeErrors)
       "NoMake val isn't a class, actor, primitive or struct",
       "a partial application is defined outside the iftype, where this is "
       "NoMake val"},
-    {"A: Make", "iftype A <: E then a~f() end",
+    // No type argument for A can be an E, because E has an ordinary `f`.
+    {"A: Make", "iftype A <: E then a~f() end", "can't use 'f' of",
+      "in Make val, it's a bare method", "in E val, it's an ordinary method"},
+    {"A: Make", "iftype A <: E then A~f() end", "can't use 'f' of",
+      "in Make val, it's a bare method", "in E val, it's an ordinary method"},
+    // A field isn't a method of another kind.
+    {"A: Make", "iftype A <: FieldF then a~f() end",
       "can't partially apply 'f', because it isn't a bare method outside the "
-      "iftype", "this is the method outside the iftype",
+      "iftype", "this is 'f' outside the iftype",
       "a partial application is defined outside the iftype, where this is "
-      "E val"},
+      "FieldF val"},
+    {"A: FieldF", "iftype A <: Make then A~f() end",
+      "can't partially apply 'f', because it isn't a bare method outside the "
+      "iftype", "this is 'f' outside the iftype",
+      "a partial application is defined outside the iftype, where this is "
+      "A val"},
     {"A: Make", "iftype A <: AliasTraits then a~f() end",
       BARE_PARTIAL_ABSTRACT, NOT_CONCRETE_NOTE,
       "a partial application is defined outside the iftype"},
@@ -3075,4 +3088,207 @@ TEST_F(BareVtableTest, BoxedPrimitiveHasNoUnboxWrapper)
   EXPECT_EQ(slots("U8", "U8$no_parameters"), Slots({"i64()"}));
   EXPECT_EQ(slots("U8", "U8$byte"), Slots({"i8(i8)"}));
   EXPECT_EQ(slots("U8", "U8$wider"), Slots({"i64(i16)", "i64(ptr)"}));
+}
+
+
+// Methods named `m` of each kind, and types with them.
+#define MIXED_KINDS \
+  "interface A\n" \
+  "  fun @m(): U32\n" \
+  "  fun @add(o: U32): U32\n" \
+  "  fun @apply(): U32\n" \
+  "  fun @eq(o: U32): Bool\n" \
+  "  fun @values(): Iterator[U8]\n" \
+  "interface A2\n" \
+  "  fun @m(): U32\n" \
+  "  fun a2()\n" \
+  "interface B\n" \
+  "  fun m(): U32\n" \
+  "  fun add(o: U32): U32\n" \
+  "  fun apply(): U32\n" \
+  "  fun eq(o: U32): Bool\n" \
+  "  fun values(): Iterator[U8]\n" \
+  "interface C\n" \
+  "  fun other()\n" \
+  "interface N\n" \
+  "  new val m()\n" \
+  "class CA\n" \
+  "  fun @m(): U32 => 1\n" \
+  "class CB\n" \
+  "  fun m(): U32 => 2\n" \
+  "type AB is (A & B)\n" \
+  "type CAB is (C & AB)\n" \
+  "class Field\n" \
+  "  let x: (A & B)\n" \
+  "  new create(x': (A & B)) => x = x'\n" \
+  "  fun f(): U32 => \n"
+
+TEST_F(BareTest, IntersectionThatMixesKindsOfMethods)
+{
+  // No object can have two of the kinds, so no call on it can run.
+  struct { const char* use; const char* err; } cases[] = {
+    {"f(x: (A & B)) => x.m()", "can't use 'm' of (A ref & B ref)"},
+    {"f(x: (B & A)) => x.m()", "can't use 'm' of (B ref & A ref)"},
+    {"f(x: (A & B)) => x.>m()", "can't use 'm' of"},
+    {"f(x: (B & A)) => x.>m()", "can't use 'm' of"},
+    {"f(x: (A & B)) => x~m()", "can't use 'm' of"},
+    {"f(x: (B & A)) => x~m()", "can't use 'm' of"},
+
+    // Code that the compiler turns into a call.
+    {"f(x: (A & B)) => x + 1", "can't use 'add' of"},
+    {"f(x: (B & A)) => x + 1", "can't use 'add' of"},
+    {"f(x: (A & B)) => x()", "can't use 'apply' of"},
+    {"f(x: (B & A)) => x()", "can't use 'apply' of"},
+    {"f(x: (A & B)) => for i in x.values() do None end",
+      "can't use 'values' of"},
+    {"f(x: (A & B)) => match U32(1) | x => true else false end",
+      "can't use 'eq' of"},
+    {"f(x: (B & A)) => match U32(1) | x => true else false end",
+      "can't use 'eq' of"},
+
+    // The intersection can be a part of the type, or what it names.
+    {"f(x: (A & C & B)) => x.m()", "can't use 'm' of"},
+    {"f(x: (A & A2 & B)) => x.m()", "can't use 'm' of"},
+    {"f(x: AB) => x.m()", "can't use 'm' of"},
+    {"f(x: CAB) => x.m()", "can't use 'm' of"},
+    {"f[X: ((A | B) & (B | N val) & (A | N val))](x: X) => x.m()",
+      "can't use 'm' of"},
+    {"f(x: ((A & B) | CA)) => x.m()", "can't use 'm' of"},
+    {"f(x: (CB | (A & B))) => x.m()", "can't use 'm' of"},
+    {"f(x: Field) => x.x.m()", "can't use 'm' of"},
+    {"f[X: (A & B)](x: this->X) => x.m()", "can't use 'm' of"},
+    {"f[X: (A & B)](x: box->X) => x.m()", "can't use 'm' of"},
+    {"f[X: (A & B)](x: X) => x.m()", "can't use 'm' of"},
+    {"f[X: (B & A)](x: X) => x.m()", "can't use 'm' of"},
+    {"f[X: A](x: X) => iftype X <: B then x.m() end", "can't use 'm' of"},
+    {"f[X: B](x: X) => iftype X <: A then x.m() end", "can't use 'm' of"},
+
+    // A constructor is another kind.
+    {"f(x: (N val & B val)) => x.m()", "can't use 'm' of"},
+    {"f(x: (B val & N val)) => x.m()", "can't use 'm' of"},
+    {"f(x: (N val & A val)) => x.m()", "can't use 'm' of"},
+    {"f[X: (N val & B val)]() => X.m()", "can't use 'm' of"},
+    {"f[X: (B val & N val)]() => X.m()", "can't use 'm' of"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.use);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(MIXED_KINDS) + "    1\n"
+      "primitive P\n  fun " + c.use + "\n";
+    const char* errs[] = {c.err, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(BareTest, IntersectionThatMixesKindsOfMethods_AddressOf)
+{
+  for(const char* type : {"(A & B)", "(B & A)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("use @f[None](p: Pointer[None])\n")
+      + MIXED_KINDS "    1\n"
+      "primitive P\n  fun f(x: " + type + ") => @f(addressof x.m)\n";
+    const char* errs[] = {"can't use 'm' of",
+      "can only take the address of a local, field or method", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(BareTest, IntersectionThatMixesKindsOfMethods_Notes)
+{
+  const char* src =
+    "interface A\n  fun @m(): U32\n"
+    "interface B\n  fun m(): U32\n"
+    "interface C\n  fun other()\n"
+    "interface N\n  new val m()\n"
+    "primitive P\n"
+    "  fun f(x: (A val & B val & C val & N val)) => x.m()\n";
+
+  TEST_ERROR_NOTES(src, "can't use 'm' of (A val & B val & C val & N val): the "
+    "members' 'm' methods are of different kinds, so no object can have all of "
+    "them",
+    "in A val, it's a bare method", "in B val, it's an ordinary method",
+    "in N val, it's a constructor", NULL);
+
+  // A member can have several kinds, or none.
+  src =
+    "interface A\n  fun @m(): U32\n"
+    "interface B\n  fun m(): U32\n"
+    "interface N\n  new val m()\n"
+    "primitive P\n"
+    "  fun f[X: (A val | B val)](x: X) =>\n"
+    "    iftype X <: N val then x.m() end\n";
+
+  TEST_ERROR_NOTES(src, "can't use 'm' of ((A val | B val) & N val)",
+    "in (A val | B val), it can be of more than one kind",
+    "in N val, it's a constructor", NULL);
+
+  src =
+    "interface A\n  fun @m(): U32\n"
+    "interface B\n  fun m(): U32\n"
+    "interface C\n  fun other()\n"
+    "type AB is (A val & B val)\n"
+    "primitive P\n"
+    "  fun f(x: (C val & AB)) => x.m()\n";
+
+  TEST_ERROR_NOTES(src, "can't use 'm' of (C val & AB)",
+    "in AB, the methods are of different kinds too", NULL);
+}
+
+TEST_F(BareTest, PatternWithADifferentEqInEachMemberHasOneError)
+{
+  const char* src =
+    "interface A\n  fun @eq(o: U32): Bool\n"
+    "interface B\n  fun eq(o: U32): Bool\n"
+    "primitive P\n"
+    "  fun f(x: (A | B)) => match U32(1) | x => true else false end\n";
+
+  TEST_ERROR(src,
+    "a member of the union type has an incompatible method signature");
+}
+
+TEST_F(BareTest, IntersectionThatDoesNotMixKindsOfMethods)
+{
+  for(const char* use : {
+    // Only one kind.
+    "f(x: (A & A2)): U32 => x.m()",
+    "f(x: (A & C)): U32 => x.m()",
+    "f(x: (C & B)): U32 => x.m()",
+
+    // The kinds differ, but the call uses another method.
+    "f(x: (A & B & C)) => x.other()",
+
+    // In the branch, an X is always the type that the iftype checks for.
+    "f[X: (CA | CB)](x: X): U32 => iftype X <: CB then x.m() else 0 end",
+    "f[X: (CA | CB)](x: X): U32 => iftype X <: CA then x.m() else 0 end",
+    "f[X: ((A & B) | CA)](x: X): U32 => iftype X <: CA then x.m() else 0 end",
+
+      // Generic code can get a type argument that has such an intersection.
+    "f(x: (A & B)): U32 => bare[(A & B)](x)",
+    "f(x: (B & A)): U32 => bare[(B & A)](x)",
+    "f(x: (A & B)): U32 => ordinary[(A & B)](x)",
+    "f(x: (B & A)): U32 => ordinary[(B & A)](x)",
+    "f(x: ((A & B) | CA)): U32 => bare2[((A & B) | CA)](x)"})
+  {
+    SCOPED_TRACE(use);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(MIXED_KINDS) + "    1\n"
+      "interface JustM\n  fun @m(): U32\n"
+      "primitive P\n"
+      "  fun bare[X: A](x: X): U32 => x.m()\n"
+      "  fun bare2[X: JustM](x: X): U32 => x.m()\n"
+      "  fun ordinary[X: B](x: X): U32 => x.m()\n"
+      "  fun " + use + "\n"
+      "actor Main\n  new create(env: Env) => None\n";
+    DO(test_compile(src.c_str(), "expr"));
+  }
 }

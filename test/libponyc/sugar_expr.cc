@@ -2526,9 +2526,8 @@ TEST_F(SugarExprTest, MatchStructuralEqualityOnIncompatibleUnion)
     "    | let c: (C1 | None) => false"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "a member of the union type has an incompatible method signature",
-    "this pattern element doesn't support structural equality");
+  TEST_ERRORS_1(src,
+    "a member of the union type has an incompatible method signature");
 }
 
 

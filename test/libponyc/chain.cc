@@ -742,6 +742,30 @@ TEST_F(ChainTest, Chain_OtherMembersCountWhenOneHasABehaviour)
     "function body isn't the result type");
 }
 
+TEST_F(ChainTest, Chain_BareMethodIsAnError)
+{
+  for(const char* f : {
+    "f(x: C) => x.>m()",
+    "f(x: A) => x.>m()",
+    "f(x: (A | A2)) => x.>m()",
+    "f(x: (A & A2)) => x.>m()",
+    // An X is always an A in the branch.
+    "f[X: (A | B)](x: X) => iftype X <: A then x.>m() end"})
+  {
+    SCOPED_TRACE(f);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "interface A\n  fun @m(): U32\n"
+      "interface A2\n  fun @m(): U32\n  fun a2()\n"
+      "interface B\n  fun m(): U32\n"
+      "class C\n  fun @m(): U32 => 1\n"
+      "primitive P\n  fun ") + f;
+    TEST_ERRORS_1(src.c_str(), "a bare method cannot be chained");
+  }
+}
+
 TEST_F(ChainTest, Chain_MemberBareMethodIsAnError)
 {
   const char* src =
@@ -754,8 +778,8 @@ TEST_F(ChainTest, Chain_MemberBareMethodIsAnError)
     "  fun g(x: (J iso & I iso)) => (consume x).>m()";
 
   TEST_ERRORS_2(src,
-    "a bare method cannot be chained",
-    "a bare method cannot be chained");
+    "can't use 'm' of",
+    "can't use 'm' of");
 }
 
 TEST_F(ChainTest, Chain_GenericMemberBareMethodIsAnError)
@@ -772,8 +796,8 @@ TEST_F(ChainTest, Chain_GenericMemberBareMethodIsAnError)
     "  fun g(x: (I ref & J ref), z: Z ref) => x.>m[Z ref](z)";
 
   TEST_ERRORS_2(src,
-    "a bare method cannot be chained",
-    "a bare method cannot be chained");
+    "can't use 'm' of",
+    "can't use 'm' of");
 }
 
 TEST_F(ChainTest, Chain_MemberMethodTheCallCannotUseDoesNotCount)
@@ -846,7 +870,7 @@ TEST_F(ChainTest, Chain_MembersWithEveryReceiverCapability)
 
   std::string bad = prelude + "class T\n  fun f(x: (" + isect +
     "Bare iso)) => (consume x).>m()";
-  TEST_ERRORS_1(bad.c_str(), "a bare method cannot be chained");
+  TEST_ERRORS_1(bad.c_str(), "can't use 'm' of");
 }
 
 TEST_F(ChainTest, Chain_MemberConstraintUsesReceiverTypeArgs)

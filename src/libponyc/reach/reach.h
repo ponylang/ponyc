@@ -105,7 +105,8 @@ struct reach_method_t
 
   // No call can run this method. Either the methods that it combines take
   // different numbers of arguments, or have types that no method can combine.
-  // Or an object would need both a bare and an ordinary method of this name.
+  // Or an object would need methods of this name of more than one kind (see
+  // lookup_mixes_kinds).
   bool conflict;
 
   // A call to the method can raise an error.

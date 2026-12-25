@@ -458,9 +458,14 @@ primitive Constructor
 
   fun both(x: ((ConstructorB & ConstructorA) | None)): Bool =>
     match x
-    | let y: (ConstructorB & ConstructorA) => y.f() is None
+    | let y: (ConstructorB & ConstructorA) =>
+      call[(ConstructorB & ConstructorA)](y)
     else true
     end
+
+  // A call on the intersection itself is an error.
+  fun call[T: ConstructorB](x: T): Bool =>
+    x.f() is None
 
   fun only_a(): Bool =>
     let a: ConstructorA = ConstructorOnlyA.f()
