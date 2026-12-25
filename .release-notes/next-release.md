@@ -1,3 +1,75 @@
+## Fix inferred type arguments that depend on the order of the arguments
+
+When the arguments of a generic call give more than one type for a type parameter, whether the call compiled could depend on the order of the arguments. The first of these calls was an error, although `Animal` works for all three arguments:
+
+```pony
+trait val Animal
+primitive Cat is Animal
+primitive Dog is Animal
+
+primitive Shelter
+  fun admit[A: Any val](x: A, y: A, z: A) => None
+
+  fun apply(animal: Animal) =>
+    admit(Cat, Dog, animal)
+    admit(animal, Cat, Dog)
+```
+
+Both calls now compile, and `A` is `Animal`. A call that also passes an `Array[Animal]` for an `Array[A]` parameter had the same problem. It was an error if the array came after two arguments with unrelated types. Now it compiles in any order.
+
+## Fix the types in the error for conflicting type arguments
+
+If a type parameter is only a part of a parameter's type, the error for conflicting type arguments named the type of the whole argument. For an `Array[U8]` passed as an `Array[A]`, it said that the argument gives `Array[U8 val] ref` for `A`. It now says `U8 val`.
+
+## Reject inferred type arguments that depend on the order of types
+
+Two types can be subtypes of each other without being the same type, such as two interfaces with the same methods, an interface and a lambda type, or a type parameter and the class that is its constraint. If the arguments of a generic call gave both of them for one type parameter, `ponyc` picked one by the order of the arguments or of the types in an intersection. If the interfaces name a parameter differently, that could change what a named argument means. This program printed `23` and then `32`:
+
+```pony
+interface val WidthFirst
+  fun area(width: U32, height: U32): U32
+
+interface val HeightFirst
+  fun area(height: U32, width: U32): U32
+
+primitive Shape is (WidthFirst & HeightFirst)
+  fun area(x: U32, y: U32): U32 => (x * 10) + y
+
+interface val Get[T: Any val]
+  fun get(): T
+
+primitive GetShape
+  fun get(): Shape => Shape
+
+primitive Call
+  fun apply[T: Any val](g: Get[T]): T => g.get()
+
+actor Main
+  new create(env: Env) =>
+    let a: (Get[WidthFirst] & Get[HeightFirst]) = GetShape
+    let b: (Get[HeightFirst] & Get[WidthFirst]) = GetShape
+    env.out.print(Call(a).area(where width = 2, height = 3).string())
+    env.out.print(Call(b).area(where width = 2, height = 3).string())
+```
+
+The result also depended on the order of the types after `is`, even for unrelated types. For a `primitive Both is (Sink[Cat] & Sink[Dog])` passed as a `Sink[T]`, `T` was `Cat`. With the two swapped, it was `Dog`.
+
+Such a call is now an error, even if the type parameter has a default type argument. There's one exception. If every one of the types comes from a whole argument, as in `same(a, b)` for a `fun same[A: Any val](x: A, y: A)`, another argument can still settle it. That argument can have a type that all the arguments fit, or it can give the exact type, such as an `Array[WidthFirst]` for an `Array[A]` parameter. To fix your code, write the type argument.
+
+Before:
+
+```pony
+    env.out.print(Call(a).area(where width = 2, height = 3).string())
+```
+
+After:
+
+```pony
+    env.out.print(Call[WidthFirst](a).area(where width = 2, height = 3).string())
+```
+
+A recursive type alias and the type that it names are two different types here as well. With `type Tree is (None | (U8, Array[Tree]))`, a call that gets a `Tree` and a `(None | (U8, Array[Tree]))` for the same type parameter also needs the type argument.
+
 ## Fix calls on unions and intersections that depend on the order of the types
 
 Two different types are equivalent if each is a subtype of the other, such as two interfaces with the same methods. They can still name parameters differently. If the types in a union or an intersection had the same method with equivalent signatures, a call took its result type and its parameter types from only one of them. So the order of the types could change what a named argument meant. In this example, `shape.area` got `(2, 3)`. With `(Array[HeightFirst] | Array[WidthFirst])`, it got `(3, 2)`:
