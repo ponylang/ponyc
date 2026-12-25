@@ -73,8 +73,9 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 //
 // `reify` has the type arguments of the member that has `method`. Its `this` is
 // that member too. For a method from the constraint of a type parameter, `this`
-// is the outermost type parameter, or an arrow or an alias to it. It has no
-// type arguments for the method's own type parameters.
+// is the outermost type parameter, or an arrow or an alias to it. In both
+// cases, it has the capability from lookup_this_cap if that isn't TK_NONE.
+// `reify` has no type arguments for the method's own type parameters.
 //
 // A list can have a method more than once. A later entry then leaves out the
 // types in `called_on` that an earlier entry of the same method has, and there
@@ -137,9 +138,18 @@ void found_method_free(found_method_t* list);
 // receiver's own capability isn't checked, so the result can include a method
 // that the receiver can't call. `caps` has room for FUN_CAP_MAX entries.
 // Returns the number of entries, which isn't 0 when lookup finds a function or
-// a behaviour. Reports no errors.
+// a behaviour. Reports no errors. `type` can be one member of the receiver, so
+// `this_cap` is what lookup_this_cap gives for the whole receiver.
 int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
-  const char* name, ast_t* typeargs, token_id* caps);
+  const char* name, ast_t* typeargs, token_id this_cap, token_id* caps);
+
+// The capability of `this` in a `fun box` method for a call on `type`, when
+// `type` is a union. An object has no capability at runtime, so `this` has the
+// same one whichever member the object is. TK_NONE if `type` isn't a union, or
+// if the capability depends on a type parameter or on the `this` of the method
+// around the call. `this` then has the receiver's own capability, or that of
+// each member of the union.
+token_id lookup_this_cap(ast_t* type);
 
 // Whether the methods named `name` that a call on `type` can run can take
 // `typeargs`, as far as concrete type arguments go. `lookup` gives only one of
@@ -179,9 +189,10 @@ bool lookup_mixes_kinds(ast_t* type, const char* name);
 // constraints of `method`. Doesn't check that a type argument is concrete where
 // it has to be. True when `typeargs` is NULL. `receiver` is what `this` stands
 // for in a constraint: one member of a union or an intersection, or the type
-// parameter whose constraint has the method.
+// parameter whose constraint has the method. `this_cap` is what lookup_this_cap
+// gives for the whole receiver.
 bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
-  deferred_reification_t* method, ast_t* typeargs);
+  token_id this_cap, deferred_reification_t* method, ast_t* typeargs);
 
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When

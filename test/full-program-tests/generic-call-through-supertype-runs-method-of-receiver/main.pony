@@ -74,7 +74,7 @@ primitive UnionReceiver
     call(HolderReceiver) + " " + call(recover val AnyRefReceiver end)
 
   fun call(t: (TakesHolder ref | TakesAnyRef val)): String =>
-    t.f[Holder[String ref] ref](Holder[String ref])
+    t.f[Holder[String box] ref](Holder[String box])
 
   fun generic(): String =>
     call_generic[(TakesHolder ref | TakesHolder val)](HolderReceiver)

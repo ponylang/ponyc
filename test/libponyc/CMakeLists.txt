@@ -97,6 +97,7 @@ add_executable(libponyc.tests
     typearg_inference.cc
     type_params.cc
     union_member.cc
+    union_receiver.cc
     unswitch_polled_loops.cc
     use.cc
     userflags.cc

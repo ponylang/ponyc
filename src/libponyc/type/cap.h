@@ -631,7 +631,22 @@ void type_replace_cap(ast_t* type, token_id cap);
 token_id cap_single(ast_t* type);
 
 /**
- * Get the capability that should be used for dispatch.
+ * The capability of `this` in a `fun box` method that is called on a receiver
+ * with the capability `cap`. TK_NONE if `cap` isn't a single capability.
+ */
+token_id cap_box_this(token_id cap);
+
+/**
+ * The receiver capability that chooses which version of a method a call on
+ * `type` runs. An object has no capability at runtime, so a union has one for
+ * all its members: ref, val or box, the capability of `this` in a `fun box`
+ * method. For another type it can be any capability.
+ *
+ * TK_NONE for a tuple, and for a type whose capability isn't known before
+ * reification: an arrow, or a union with a member that is an arrow or has a
+ * capability set. But such a union gives box if its other members are enough to
+ * make it box: one of them is a box, or two of them give different
+ * capabilities. A type parameter with a capability set gives that set.
  */
 token_id cap_dispatch(ast_t* type);
 

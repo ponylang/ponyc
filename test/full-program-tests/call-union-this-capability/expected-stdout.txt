@@ -1,0 +1,29 @@
+iso iso ref ref
+iso trn ref ref
+iso ref ref ref
+iso val box box
+iso box box box
+trn trn ref ref
+trn ref ref ref
+trn val box box
+trn box box box
+ref ref ref ref
+ref val box box
+ref box box box
+val val val val
+val box box box
+box box box box
+ref_ref ref
+trn_ref ref
+iso_val ref
+val_val val
+ref_tag ref
+mixed_tag box
+val_tag val
+val_primitive val val
+ref_primitive box box
+ref_actor ref
+others C2
+branch holder holder
+type argument ref ref
+type argument val ref ref ref

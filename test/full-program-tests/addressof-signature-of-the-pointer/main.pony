@@ -91,10 +91,10 @@ primitive Take
   fun field(x: Holder val): U64 =>
     x.field()
 
-  fun viewpoint[V: C #read](x: (V->Viewed ref | WideTuple[U8] box)): U64 =>
+  fun viewpoint[V: C #read](x: (V->Viewed ref | WideTuple[U8] val)): U64 =>
     number(@addressof_signature_object(x, addressof x.get))
 
-  fun capabilities(x: (Viewed ref | WideTuple[U8] val)): U64 =>
+  fun tuples(x: (Viewed ref | WideTuple[U8] ref)): U64 =>
     number(@addressof_signature_object(x, addressof x.get))
 
   // Both members of each intersection are the same type with these type
@@ -125,9 +125,9 @@ actor Main
       Holder(Viewed).this_in_type_argument(GuardOnClass[C ref])
       Holder(Viewed).this_in_type_argument(Wide[U8])
       Take.viewpoint[C val](recover val Viewed end)
-      Take.viewpoint[C val](WideTuple[U8])
-      Take.capabilities(Viewed)
-      Take.capabilities(recover val WideTuple[U8] end)
+      Take.viewpoint[C val](recover val WideTuple[U8] end)
+      Take.tuples(Viewed)
+      Take.tuples(WideTuple[U8])
       Take.intersection_member[K val, String, String](both)
       Take.intersection_member[K val, String, String](Wide[U8])
       Take.intersection[K val, String, String](both)

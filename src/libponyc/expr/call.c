@@ -2258,10 +2258,13 @@ static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
 // Whether every method a call on a receiver of `type` can run is a 'noalloc'
 // function. Each member of a union is checked on its own. Reports an error at
 // `ast` for the first method that is not. `self` is what `this` stands for in
-// a method of `type`. With `keep_self`, it stays the same for the members of
-// `type`, because `type` is in the constraint of the type parameter `self`.
+// a method of `type`, before `this_cap` replaces its capability. `this_cap` is
+// what lookup_this_cap gives for the whole receiver. With `keep_self`, `self`
+// stays the same for the members of `type`, because `type` is in the constraint
+// of the type parameter `self`.
 static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* type, ast_t* self, bool keep_self, const char* name, ast_t* typeargs)
+  ast_t* type, ast_t* self, bool keep_self, token_id this_cap,
+  const char* name, ast_t* typeargs)
 {
   switch(ast_id(type))
   {
@@ -2271,7 +2274,7 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         member = ast_sibling(member))
       {
         if(!check_noalloc_receiver(opt, ast, lhs, member,
-          keep_self ? self : member, keep_self, name, typeargs))
+          keep_self ? self : member, keep_self, this_cap, name, typeargs))
           return false;
       }
 
@@ -2297,7 +2300,7 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         errors_t* saved_errors = opt->check.errors;
         opt->check.errors = errors_alloc();
         bool ok = check_noalloc_receiver(opt, ast, lhs, member,
-          keep_self ? self : member, keep_self, name, typeargs);
+          keep_self ? self : member, keep_self, this_cap, name, typeargs);
         errors_free(opt->check.errors);
         opt->check.errors = saved_errors;
 
@@ -2307,14 +2310,14 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
       if(first != NULL)
         return check_noalloc_receiver(opt, ast, lhs, first,
-          keep_self ? self : first, keep_self, name, typeargs);
+          keep_self ? self : first, keep_self, this_cap, name, typeargs);
 
       break;
     }
 
     case TK_ARROW:
       return check_noalloc_receiver(opt, ast, lhs, ast_childidx(type, 1),
-        self, keep_self, name, typeargs);
+        self, keep_self, this_cap, name, typeargs);
 
     case TK_TYPEALIASREF:
     {
@@ -2324,7 +2327,7 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         return true;
 
       bool ok = check_noalloc_receiver(opt, ast, lhs, unfolded, self,
-        keep_self, name, typeargs);
+        keep_self, this_cap, name, typeargs);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -2335,7 +2338,7 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
       if(constraint != NULL)
         return check_noalloc_receiver(opt, ast, lhs, constraint, self, true,
-          name, typeargs);
+          this_cap, name, typeargs);
 
       break;
     }
@@ -2351,7 +2354,7 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   // The method of an intersection's member is only noalloc for the type
   // arguments that it accepts. The object can run a method that isn't noalloc
   // for others.
-  if(!lookup_typeargs_fit(opt, lhs, self, callee, typeargs))
+  if(!lookup_typeargs_fit(opt, lhs, self, this_cap, callee, typeargs))
   {
     ast_error(opt->check.errors, ast,
       "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
@@ -2420,8 +2423,8 @@ static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
   {
     const char* name = ast_name(ast_childidx(method_ref_unqualified(lhs), 1));
 
-    if(!check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false, name,
-      method_ref_typeargs(lhs)))
+    if(!check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false,
+      lookup_this_cap(r_type), name, method_ref_typeargs(lhs)))
       return false;
   }
 
@@ -3675,7 +3678,9 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
 // member of a union chains by its own methods, unless the union is nested in an
 // intersection, which chains as a whole. Returns NULL after reporting an error
 // when a method is bare. Also returns NULL when an alias can't be unfolded.
-static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type)
+// `this_cap` is what lookup_this_cap gives for the whole receiver.
+static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  token_id this_cap)
 {
   AST_GET_CHILDREN(ast, lhs, positional);
 
@@ -3686,7 +3691,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type)
     if(unfolded == NULL)
       return NULL;
 
-    ast_t* c_type = chain_receiver_type(opt, ast, unfolded);
+    ast_t* c_type = chain_receiver_type(opt, ast, unfolded, this_cap);
     ast_free_unattached(unfolded);
     return c_type;
   }
@@ -3698,7 +3703,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type)
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
     {
-      ast_t* c_child = chain_receiver_type(opt, ast, child);
+      ast_t* c_child = chain_receiver_type(opt, ast, child, this_cap);
 
       if(c_child == NULL)
       {
@@ -3716,7 +3721,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type)
   ast_t* typeargs = method_ref_typeargs(lhs);
   token_id caps[FUN_CAP_MAX];
   int count = lookup_method_caps(opt, method, type,
-    ast_name(ast_childidx(method, 1)), typeargs, caps);
+    ast_name(ast_childidx(method, 1)), typeargs, this_cap, caps);
 
   // The call's own lookup found a method. Without its capability, chain_type
   // would keep a type that the call can weaken.
@@ -3765,7 +3770,8 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     (!check_receiver_cap(opt, ast) || !check_nonsendable_recover(opt, ast)))
     return false;
 
-  ast_t* c_type = chain_receiver_type(opt, ast, r_type);
+  ast_t* c_type = chain_receiver_type(opt, ast, r_type,
+    lookup_this_cap(r_type));
 
   if(c_type == NULL)
     return false;

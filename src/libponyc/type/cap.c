@@ -2616,37 +2616,83 @@ token_id cap_single(ast_t* type)
   return tcap;
 }
 
+token_id cap_box_this(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+      return TK_REF;
+
+    case TK_VAL:
+      return TK_VAL;
+
+    case TK_BOX:
+    case TK_TAG:
+      return TK_BOX;
+
+    default:
+      return TK_NONE;
+  }
+}
+
+// Combines the capability of `this` for each member of `type`, a union or a
+// member of one, into `cap`. TK_NONE there means no member so far has a known
+// one. Sets `open` if a member has an unknown one. A union in an alias shares
+// both with the union around it, because a ref in one and a val in the other
+// make a box.
+static void union_this_cap(ast_t* type, token_id* cap, bool* open)
+{
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      union_this_cap(child, cap, open);
+
+    return;
+  }
+
+  ast_t* unfolded = (ast_id(type) == TK_TYPEALIASREF) ?
+    typealias_unfold(type) : NULL;
+
+  if(unfolded != NULL)
+  {
+    union_this_cap(unfolded, cap, open);
+    ast_free_unattached(unfolded);
+    return;
+  }
+
+  token_id this_cap = cap_box_this(cap_dispatch(type));
+
+  if(this_cap == TK_NONE)
+    *open = true;
+  else if((*cap == TK_NONE) || (*cap == this_cap))
+    *cap = this_cap;
+  else
+    *cap = TK_BOX;
+}
+
 token_id cap_dispatch(ast_t* type)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     {
-      // Use the least specific capability.
-      ast_t* child = ast_child(type);
-      token_id cap = cap_dispatch(child);
-      child = ast_sibling(child);
+      token_id cap = TK_NONE;
+      bool open = false;
+      union_this_cap(type, &cap, &open);
 
-      while(child != NULL)
-      {
-        token_id child_cap = cap_dispatch(child);
-
-        if(is_cap_sub_cap(cap, TK_NONE, child_cap, TK_NONE))
-          cap = child_cap;
-        else if(!is_cap_sub_cap(child_cap, TK_NONE, cap, TK_NONE))
-          cap = TK_BOX;
-
-        child = ast_sibling(child);
-      }
-
-      return cap;
+      // With a box member, the other members don't matter.
+      return (open && (cap != TK_BOX)) ? TK_NONE : cap;
     }
 
     case TK_ISECTTYPE:
     {
       // Use the most specific capability. Because all capabilities will be
       // locally compatible, there is a subtype relationship. A tuple member
-      // has no methods, so the method is dispatched on the other members.
+      // has no methods, so the method is dispatched on the other members. If a
+      // member is an arrow, they all are.
       token_id cap = TK_NONE;
 
       for(ast_t* child = ast_child(type);
@@ -2667,7 +2713,11 @@ token_id cap_dispatch(ast_t* type)
     }
 
     case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
       return cap_single(type);
+
+    case TK_ARROW:
+      return TK_NONE;
 
     case TK_TUPLETYPE:
       // A tuple has no methods.
