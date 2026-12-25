@@ -511,12 +511,10 @@ static token_id method_entry_cap(reach_method_name_t* n, token_id cap)
   {
     case TK_ISO:
     case TK_TRN:
-      return TK_REF;
-
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
-      return cap;
+      return cap_box_this(cap);
 
     default:
       return n->cap;
@@ -538,6 +536,25 @@ static void incompatible_method_error(reach_type_t* t, const char* name,
 static bool can_lack_method(reach_type_t* t)
 {
   return (t->underlying == TK_UNIONTYPE) || has_isect(t->ast);
+}
+
+// Whether t is a union with a member whose method `name` is a box function.
+static bool has_box_method(reach_type_t* t, const char* name, pass_opt_t* opt)
+{
+  if(t->underlying != TK_UNIONTYPE)
+    return false;
+
+  found_method_t* list = lookup_methods(opt, NULL, t->ast, name, NULL, 0);
+  bool found = false;
+
+  for(found_method_t* m = list; !found && (m != NULL); m = m->next)
+  {
+    found = (ast_id(m->method) == TK_FUN) &&
+      (ast_id(ast_child(m->method)) == TK_BOX);
+  }
+
+  found_method_free(list);
+  return found;
 }
 
 static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
@@ -586,8 +603,12 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
 
       // Which member's method a call on an intersection is checked against
       // depends on the receiver's capability, so give the method the ref, val
-      // and box entries of a box function.
-      if(isect && (n->id == TK_FUN) && (n->cap != TK_TAG) && (n->cap != TK_AT))
+      // and box entries of a box function. A union needs them when a member has
+      // a box function, even if lookup gives another member's method, such as
+      // a `fun val`. Otherwise the call would run the val entry of the box
+      // function for every receiver.
+      if((n->id == TK_FUN) && (n->cap != TK_BOX) && (n->cap != TK_TAG) &&
+        (n->cap != TK_AT) && (isect || has_box_method(t, name, opt)))
         n->cap = TK_BOX;
 
       n->internal = false;
@@ -1813,8 +1834,10 @@ static bool rejects_typeargs(ast_t* type, reach_method_name_t* n,
     while(!rejects && (typeparam != NULL))
     {
       // `this` is a ref here, because every reach type is, but the receiver of
-      // the call can have another capability. m->cap doesn't give it either:
-      // that is box for a call on a union of a ref and a val.
+      // the call can have another capability. m->cap doesn't always give it
+      // either: that is box when the type argument for a type parameter is a
+      // union of a ref and a val, but the call was checked with the type
+      // parameter as `this`.
       rejects = !type_contains_thistype(ast_childidx(typeparam, 1)) &&
         fails_constraint(typearg, ast_childidx(r_typeparam, 1), opt);
       typeparam = ast_sibling(typeparam);

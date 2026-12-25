@@ -1,0 +1,13 @@
+iso_val box box box box
+trn_val box box box box
+ref_val box box box box
+ref_box box box box box
+val_ref box box box box
+val_box box box box box
+box_ref box box box box
+trn_ref ref ref ref ref
+ref_trn ref ref ref ref
+val_val val val val val
+read_ref box box box box
+read_val box box box box
+read_box box box box box

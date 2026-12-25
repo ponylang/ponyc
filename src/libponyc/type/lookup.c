@@ -49,6 +49,7 @@ typedef struct type_stack_t
 // an alias to it. When one type parameter constrains another, it's the outermost
 // one. Otherwise it's NULL. With `each_member`, a union's members each count by
 // themselves, for a union whose members' methods don't agree on a signature.
+// `this_cap` is as in lookup_memo_t.
 typedef struct found_methods_t
 {
   ast_t* typeargs;
@@ -60,6 +61,7 @@ typedef struct found_methods_t
   ast_t* receiver;
   found_method_t* first;
   bool each_member;
+  token_id this_cap;
 } found_methods_t;
 
 // What the `call_type` of a lookup on a reference is: NULL, the reference, or
@@ -288,19 +290,22 @@ typedef struct ref_result_t
 // methods collected depend on the type parameters and arrows around them, so a
 // lookup that collects methods uses another memo inside each of those. When
 // `skip_defaults` is true, the lookup doesn't check default arguments.
+// `this_cap` is what lookup_this_cap gives for the whole receiver.
 typedef struct lookup_memo_t
 {
   ast_t* receiver;
   ref_memo_t* refs;
   bool skip_defaults;
+  token_id this_cap;
 } lookup_memo_t;
 
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
 // arguments. A lookup that returns NULL adds nothing, except from a union that
 // counts_union_members holds for.
-// `orig` is the type of the method's `this`. `call_type` is the type that the
-// call is on. When it's NULL, the method of an intersection is chosen without
-// checking that the receiver can call it.
+// `orig` is the type of the method's `this`, before memo->this_cap replaces its
+// capability. `call_type` is the type that the call is on. When it's NULL, the
+// method of an intersection is chosen without checking that the receiver can
+// call it.
 static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* call_type, ast_t* type, const char* name, bool errors,
   bool allow_private, found_methods_t* found, lookup_memo_t* memo);
@@ -499,7 +504,8 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
       {
         case TK_TRN:
         case TK_ISO:
-          return convert_cap_and_ephemeral(receiver, TK_REF, TK_NONE,
+          return convert_cap_and_ephemeral(receiver,
+            cap_box_this(cap_single(receiver)), TK_NONE,
             CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver);
 
         default:
@@ -1258,6 +1264,37 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
   return reified;
 }
 
+// What `this` stands for in a method that a call at `from` runs on `type`, a
+// receiver or a member of one. `this_cap` is what lookup_this_cap gives for the
+// whole receiver. The caller frees the result.
+static ast_t* lookup_this_type(ast_t* type, token_id this_cap, ast_t* from)
+{
+  if(this_cap == TK_NONE)
+    return ast_dup(type);
+
+  // This records the change, so a type argument that later replaces a type
+  // parameter in `type` gets the capability too.
+  return convert_cap_and_ephemeral(type, this_cap, TK_NONE,
+    CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : type);
+}
+
+// lookup_nominal, with `this_cap` as the capability of `this` unless that's
+// TK_NONE.
+static deferred_reification_t* lookup_with_this(pass_opt_t* opt, ast_t* from,
+  ast_t* orig, token_id this_cap, ast_t* type, const char* name, bool errors,
+  bool allow_private, bool check_defaults)
+{
+  if(this_cap == TK_NONE)
+    return lookup_nominal(opt, from, orig, type, name, errors, allow_private,
+      check_defaults);
+
+  ast_t* this_type = lookup_this_type(orig, this_cap, from);
+  deferred_reification_t* result = lookup_nominal(opt, from, this_type, type,
+    name, errors, allow_private, check_defaults);
+  ast_free_unattached(this_type);
+  return result;
+}
+
 // The type parameter that `def`'s constraint names, or NULL.
 static ast_t* constraint_typeparam_def(ast_t* def)
 {
@@ -1339,12 +1376,30 @@ static bool same_reification(deferred_reification_t* a,
     same_or_null(a->method_typeparams, b->method_typeparams);
 }
 
-// Make `orig` what `this` stands for in `method`, with the same iso/trn-to-ref
-// downcast that lookup_nominal applies.
-static void set_thistype(deferred_reification_t* method, ast_t* orig,
-  ast_t* from, pass_opt_t* opt)
+token_id lookup_this_cap(ast_t* type)
 {
-  ast_t* thistype = ast_dup(orig);
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return TK_NONE;
+
+    token_id cap = lookup_this_cap(unfolded);
+    ast_free_unattached(unfolded);
+    return cap;
+  }
+
+  return (ast_id(type) == TK_UNIONTYPE) ? cap_dispatch(type) : TK_NONE;
+}
+
+// Make `orig`, with the capability `this_cap` if that isn't TK_NONE, what
+// `this` stands for in `method`. This has the same iso/trn-to-ref downcast that
+// lookup_nominal applies.
+static void set_thistype(deferred_reification_t* method, ast_t* orig,
+  token_id this_cap, ast_t* from, pass_opt_t* opt)
+{
+  ast_t* thistype = lookup_this_type(orig, this_cap, from);
 
   if((ast_id(method->ast) == TK_FUN) &&
     (ast_id(ast_child(method->ast)) == TK_BOX))
@@ -1364,7 +1419,7 @@ static void set_thistype(deferred_reification_t* method, ast_t* orig,
   for(deferred_other_t* o = method->others; o != NULL; o = o->next)
   {
     if(o->method->thistype != NULL)
-      set_thistype(o->method, orig, from, opt);
+      set_thistype(o->method, orig, this_cap, from, opt);
   }
 }
 
@@ -1400,7 +1455,7 @@ static void add_method(found_methods_t* found, deferred_reification_t* method,
   // A call on a type parameter has it as `this`, not a member of its
   // constraint.
   if((found->receiver != NULL) && (m->reify->thistype != NULL))
-    set_thistype(m->reify, found->receiver, from, opt);
+    set_thistype(m->reify, found->receiver, found->this_cap, from, opt);
 
   push_called_on(m, found->called_on);
   m->next = found->first;
@@ -1591,10 +1646,11 @@ static bool receiver_can_be_any(found_methods_t* found, ast_t* type,
 // `written` is all of them, so the method's defaults don't count. NULL if the
 // method doesn't accept them. Without `concrete`, it accepts a type argument
 // that has to be concrete and isn't. When `receiver` isn't NULL, it's what
-// `this` stands for. The caller frees the result.
+// `this` stands for, with `this_cap` as for set_thistype. The caller frees the
+// result.
 static ast_t* typeargs_for_method(deferred_reification_t* method,
-  ast_t* receiver, ast_t* typeargs, size_t written, bool all, bool concrete,
-  ast_t* from, pass_opt_t* opt)
+  ast_t* receiver, token_id this_cap, ast_t* typeargs, size_t written,
+  bool all, bool concrete, ast_t* from, pass_opt_t* opt)
 {
   // A constraint can mention `this`, which is the receiver of the call. A union
   // around the intersection compares its members' methods with `this` as each
@@ -1604,7 +1660,7 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
   if((receiver != NULL) && (method->thistype != NULL))
   {
     on_receiver = deferred_reify_dup(method);
-    set_thistype(on_receiver, receiver, from, opt);
+    set_thistype(on_receiver, receiver, this_cap, from, opt);
   }
 
   ast_t* r_method = deferred_reify_method_def(
@@ -1647,14 +1703,14 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
 // when the call has none, and then only a method without type parameters
 // accepts them. The other arguments are those of typeargs_for_method.
 static bool accepts_typeargs(deferred_reification_t* method, ast_t* receiver,
-  ast_t* typeargs, size_t written, bool all, bool concrete, ast_t* from,
-  pass_opt_t* opt)
+  token_id this_cap, ast_t* typeargs, size_t written, bool all, bool concrete,
+  ast_t* from, pass_opt_t* opt)
 {
   if(typeargs == NULL)
     return ast_id(ast_childidx(method->ast, 2)) == TK_NONE;
 
-  ast_t* own = typeargs_for_method(method, receiver, typeargs, written, all,
-    concrete, from, opt);
+  ast_t* own = typeargs_for_method(method, receiver, this_cap, typeargs,
+    written, all, concrete, from, opt);
   bool ok = own != NULL;
   ast_free_unattached(own);
   return ok;
@@ -1681,8 +1737,8 @@ static bool call_can_use(found_methods_t* found, deferred_reification_t* method,
     return true;
 
   // A chain has all of the call's type arguments, defaults included.
-  return accepts_typeargs(method, found->receiver, found->typeargs,
-    found->written, for_chain, true, from, opt);
+  return accepts_typeargs(method, found->receiver, found->this_cap,
+    found->typeargs, found->written, for_chain, true, from, opt);
 }
 
 // Look up `name` on `type`: the constraint of `view` when that's a type
@@ -1697,7 +1753,8 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
       allow_private, found, memo);
 
   type_stack_t views = {view, found->views};
-  lookup_memo_t inner = {memo->receiver, NULL, memo->skip_defaults};
+  lookup_memo_t inner = {memo->receiver, NULL, memo->skip_defaults,
+    memo->this_cap};
   found->views = &views;
   deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
     type, name, errors, allow_private, found, &inner);
@@ -1742,7 +1799,7 @@ static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
   // intersection or union constraint. The actual receiver is the type parameter
   // itself.
   if((result != NULL) && (result->thistype != NULL))
-    set_thistype(result, orig, from, opt);
+    set_thistype(result, orig, memo->this_cap, from, opt);
 
   return result;
 }
@@ -2190,7 +2247,8 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   if((result != NULL) && (call_type != NULL) && (from != NULL) &&
     !receiver_may_run(call_type, result, from, opt))
   {
-    lookup_memo_t inner = {call_type, NULL, memo->skip_defaults};
+    lookup_memo_t inner = {call_type, NULL, memo->skip_defaults,
+      memo->this_cap};
     deferred_reification_t* callable = isect_pick(opt, from, type, call_type,
       name, allow_private, NULL,
       (memo->receiver == call_type) ? memo : &inner);
@@ -2397,8 +2455,8 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
 
     case TK_NOMINAL:
     {
-      deferred_reification_t* result = lookup_nominal(opt, from, orig, type,
-        name, errors, allow_private,
+      deferred_reification_t* result = lookup_with_this(opt, from, orig,
+        memo->this_cap, type, name, errors, allow_private,
         (found == NULL) && !memo->skip_defaults);
 
       if((result != NULL) && (found != NULL) &&
@@ -2443,7 +2501,9 @@ static deferred_reification_t* lookup_type(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, bool errors, bool allow_private,
   bool skip_defaults, found_methods_t* found)
 {
-  lookup_memo_t memo = {type, NULL, skip_defaults};
+  // With `found`, `type` can be one member of the receiver.
+  lookup_memo_t memo = {type, NULL, skip_defaults,
+    (found != NULL) ? found->this_cap : lookup_this_cap(type)};
   deferred_reification_t* result = lookup_base(opt, from, type, type, type,
     name, errors, allow_private, found, &memo);
   ref_memo_free(memo.refs);
@@ -2488,11 +2548,11 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 
 static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, size_t written, bool check_typeargs,
-  bool need_called_on, bool each_member)
+  bool need_called_on, bool each_member, token_id this_cap)
 {
   type_stack_t whole = {type, NULL};
   found_methods_t found = {typeargs, written, check_typeargs, false,
-    need_called_on ? &whole : NULL, NULL, NULL, NULL, each_member};
+    need_called_on ? &whole : NULL, NULL, NULL, NULL, each_member, this_cap};
   deferred_reify_free(lookup_type(opt, from, type, name, false, false, true,
     &found));
 
@@ -2512,13 +2572,14 @@ static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
 found_method_t* lookup_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, size_t written)
 {
+  token_id this_cap = lookup_this_cap(type);
   found_method_t* list = find_methods(opt, from, type, name, typeargs, written,
-    written != 0, true, false);
+    written != 0, true, false, this_cap);
 
   // lookup_call can find a method for a union where lookup_base finds none.
   if(list == NULL)
     list = find_methods(opt, from, type, name, typeargs, written, written != 0,
-      true, true);
+      true, true, this_cap);
 
   return list;
 }
@@ -2668,7 +2729,7 @@ ast_t* lookup_total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
   type_stack_t whole = {type, NULL};
   size_t written = (typeargs != NULL) ? ast_childcount(typeargs) : 0;
   found_methods_t call = {typeargs, written, true, false, &whole, NULL, NULL,
-    NULL, false};
+    NULL, false, TK_NONE};
   constructor_search_t search = {&call, NULL, 0, SIZE_MAX, NULL};
   ast_t* total = total_constructor(opt, from, type, name, &search);
   alias_memo_free(search.memo);
@@ -2724,11 +2785,11 @@ static int method_caps(found_method_t* list, token_id* caps)
 }
 
 int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
-  const char* name, ast_t* typeargs, token_id* caps)
+  const char* name, ast_t* typeargs, token_id this_cap, token_id* caps)
 {
   size_t written = (typeargs != NULL) ? ast_childcount(typeargs) : 0;
   found_method_t* list = find_methods(opt, from, type, name, typeargs, written,
-    true, false, false);
+    true, false, false, this_cap);
   int count = method_caps(list, caps);
   found_method_free(list);
 
@@ -2737,7 +2798,7 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
     // `type` can be one member of the union that the call is on, so this is the
     // same case as in lookup_union.
     list = find_methods(opt, from, type, name, typeargs, written, false,
-      false, false);
+      false, false, this_cap);
     count = method_caps(list, caps);
     found_method_free(list);
   }
@@ -2746,7 +2807,7 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
   {
     // lookup_call can find a method for a union where lookup_base finds none.
     list = find_methods(opt, from, type, name, typeargs, written, false,
-      false, true);
+      false, true, this_cap);
     count = method_caps(list, caps);
     found_method_free(list);
   }
@@ -2755,9 +2816,9 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 }
 
 // A call that call_candidates finds methods for. `written` and `all` are as for
-// typeargs_for_method, and `receiver` is as in found_methods_t. Only bare
-// methods count when `bare` is true, and only others when it's false. With
-// `check_defaults`, a default argument that doesn't type-check reports an
+// typeargs_for_method, and `receiver` and `this_cap` are as in found_methods_t.
+// Only bare methods count when `bare` is true, and only others when it's false.
+// With `check_defaults`, a default argument that doesn't type-check reports an
 // error.
 typedef struct method_call_t
 {
@@ -2770,6 +2831,7 @@ typedef struct method_call_t
   bool all;
   bool bare;
   ast_t* receiver;
+  token_id this_cap;
 
   // The candidates for each reference, for the call and its `receiver`. The
   // variant is lookup_member_defaults.
@@ -2901,7 +2963,7 @@ static candidate_t* target_candidates(pass_opt_t* opt, method_call_t* call,
   {
     if(c->method->thistype != NULL)
     {
-      set_thistype(c->method, orig, call->from, opt);
+      set_thistype(c->method, orig, call->this_cap, call->from, opt);
       ast_free_unattached(c->signature);
       c->signature = deferred_reify_method_def(c->method, c->method->ast,
         opt);
@@ -2945,8 +3007,9 @@ static candidate_t* ref_candidates(pass_opt_t* opt, method_call_t* call,
 static candidate_t* nominal_candidate(pass_opt_t* opt, method_call_t* call,
   ast_t* orig, ast_t* type)
 {
-  deferred_reification_t* method = lookup_nominal(opt, call->from, orig, type,
-    call->name, false, call->allow_private, call->check_defaults);
+  deferred_reification_t* method = lookup_with_this(opt, call->from, orig,
+    call->this_cap, type, call->name, false, call->allow_private,
+    call->check_defaults);
 
   if(method == NULL)
     return NULL;
@@ -2957,12 +3020,13 @@ static candidate_t* nominal_candidate(pass_opt_t* opt, method_call_t* call,
     ((ast_id(ast_child(method->ast)) == TK_AT) == call->bare);
   bool needs_concrete = false;
 
-  if(ok && !accepts_typeargs(method, call->receiver, call->typeargs,
-    call->written, call->all, true, call->from, opt))
+  if(ok && !accepts_typeargs(method, call->receiver, call->this_cap,
+    call->typeargs, call->written, call->all, true, call->from, opt))
   {
     needs_concrete = true;
     ok = (call->typeargs != NULL) && accepts_typeargs(method, call->receiver,
-      call->typeargs, call->written, call->all, false, call->from, opt);
+      call->this_cap, call->typeargs, call->written, call->all, false,
+      call->from, opt);
   }
 
   if(!ok)
@@ -3188,7 +3252,7 @@ static bool call_can_take_typeargs(pass_opt_t* opt, method_call_t* call,
   if(call->typeargs == NULL)
     return true;
 
-  ast_t* typeargs = typeargs_for_method(method, NULL, call->typeargs,
+  ast_t* typeargs = typeargs_for_method(method, NULL, TK_NONE, call->typeargs,
     call->written, false, true, call->from, opt);
   bool ok = (typeargs != NULL) &&
     lookup_check_concrete(opt, call->from, type, call->name, typeargs, false);
@@ -3272,7 +3336,7 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
   bool bare = (method != NULL) ? (ast_id(ast_child(method->ast)) == TK_AT) :
     lookup_is_bare(type, name);
   method_call_t call = {from, name, allow_private, !skip_defaults, typeargs,
-    written, false, bare, NULL, NULL};
+    written, false, bare, NULL, lookup_this_cap(type), NULL};
 
   if(method != NULL)
   {
@@ -3410,7 +3474,8 @@ static bool all_concrete(ast_t* typeargs)
 }
 
 static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
-  const char* name, ast_t* typeargs, bool errors, alias_memo_t** memo)
+  const char* name, ast_t* typeargs, bool errors, token_id this_cap,
+  alias_memo_t** memo)
 {
   switch(ast_id(type))
   {
@@ -3420,7 +3485,8 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
     case TK_UNIONTYPE:
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(!methods_take_concrete(opt, from, m, name, typeargs, errors, memo))
+        if(!methods_take_concrete(opt, from, m, name, typeargs, errors,
+          this_cap, memo))
           return false;
       }
 
@@ -3430,7 +3496,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
     {
       method_call_t call = {from, name, true, false, typeargs,
         ast_childcount(typeargs), true, lookup_is_bare(type, name), NULL,
-        NULL};
+        this_cap, NULL};
       candidate_t* list = call_candidates(opt, &call, type, type);
       ref_memo_free(call.refs);
       bool usable = any_method_is_usable(list);
@@ -3447,7 +3513,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        lookup_memo_t lookups = {NULL, NULL, true};
+        lookup_memo_t lookups = {NULL, NULL, true, this_cap};
         deferred_reification_t* method = lookup_base(opt, from, m, NULL, m,
           name, false, true, NULL, &lookups);
         ref_memo_free(lookups.refs);
@@ -3458,7 +3524,8 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
         bool fits = typeargs_fit(opt, method, typeargs);
         deferred_reify_free(method);
 
-        if(!methods_take_concrete(opt, from, m, name, typeargs, false, memo))
+        if(!methods_take_concrete(opt, from, m, name, typeargs, false,
+          this_cap, memo))
         {
           if(first == NULL)
             first = m;
@@ -3469,12 +3536,13 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
       // Without errors, a second check of `first` would only give false again.
       return (first == NULL) || (errors &&
-        methods_take_concrete(opt, from, first, name, typeargs, true, memo));
+        methods_take_concrete(opt, from, first, name, typeargs, true, this_cap,
+          memo));
     }
 
     case TK_ARROW:
       return methods_take_concrete(opt, from, ast_childidx(type, 1), name,
-        typeargs, errors, memo);
+        typeargs, errors, this_cap, memo);
 
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
@@ -3489,7 +3557,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
       ast_t* target = referenced_type(type);
       bool ok = (target == NULL) || methods_take_concrete(opt, from, target,
-        name, typeargs, errors, memo);
+        name, typeargs, errors, this_cap, memo);
       ast_free_unattached(target);
 
       if(ok || !errors)
@@ -3513,16 +3581,16 @@ bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
   alias_memo_t* memo = NULL;
   bool ok = methods_take_concrete(opt, from, type, name, typeargs, errors,
-    &memo);
+    lookup_this_cap(type), &memo);
   alias_memo_free(memo);
   return ok;
 }
 
 bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
-  deferred_reification_t* method, ast_t* typeargs)
+  token_id this_cap, deferred_reification_t* method, ast_t* typeargs)
 {
-  return (typeargs == NULL) || accepts_typeargs(method, receiver, typeargs,
-    ast_childcount(typeargs), true, false, from, opt);
+  return (typeargs == NULL) || accepts_typeargs(method, receiver, this_cap,
+    typeargs, ast_childcount(typeargs), true, false, from, opt);
 }
 
 typedef struct method_kinds_t

@@ -167,12 +167,11 @@ primitive Sizes
   =>
     x.size_of("abc").string()
 
-// The members view T with their own capability, and code generation uses the
-// same one for both.
+// `this` is `box` for both members, because one is `ref` and the other `val`.
 class T
 
 interface Plain
-  fun view(a: T val): T val
+  fun view(a: T val): T box
 
 interface Viewed
   fun view(a: this->T): this->T
@@ -193,6 +192,21 @@ primitive View
   fun viewed_first(x: (Viewed val | Plain ref)): String =>
     let t: T val = recover T end
     (x.view(t) is t).string()
+
+// `this->T` is `T box` here. The method of PlainVal returns a more specific
+// type, and the method of Viewed takes a less specific one, so neither is a
+// subtype of the other.
+interface PlainVal
+  fun view(a: T val): T val
+
+interface HasView
+  fun view(a: T iso): T box
+
+primitive ViewInGeneric
+  fun apply[X: HasView #read](x: X): String =>
+    let t: T iso = recover T end
+    let same: T tag = t
+    (x.view(consume t) is same).string()
 
 actor Sum
   let _main: Main
@@ -258,6 +272,10 @@ actor Main
       View.plain_first(recover ViewsThis end)
       View.viewed_first(ViewsVal)
       View.viewed_first(recover ViewsThis end)
+      ViewInGeneric[(PlainVal ref | Viewed val)](ViewsVal)
+      ViewInGeneric[(PlainVal ref | Viewed val)](recover ViewsThis end)
+      ViewInGeneric[(Viewed val | PlainVal ref)](ViewsVal)
+      ViewInGeneric[(Viewed val | PlainVal ref)](recover ViewsThis end)
     ].values()))
     Send[(Sum | Times)](Sum(this))
     Send[(Sum | Times)](Times(this))

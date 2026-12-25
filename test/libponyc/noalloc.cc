@@ -743,6 +743,67 @@ TEST_F(NoAllocVirtualCallTest, NoAllocChainsNonNoAllocGenericInterfaceError)
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
 }
 
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnUnionUsesOneCapabilityOfThis)
+{
+  // Whether the method of A accepts HoldV depends on the capability of `this`,
+  // which is the same for all members of the union. The method of B accepts it,
+  // but isn't `\noalloc\`.
+  auto call = [](const char* type)
+  {
+    return std::string(
+      "class C\n"
+      "interface Hold[T]\n"
+      "  fun hold(x: T)\n"
+      "class HoldV\n"
+      "  fun hold(x: C val) => None\n"
+      "trait A\n"
+      "  fun \\noalloc\\ box f[T: Hold[this->C ref] ref](): U32\n"
+      "trait B\n"
+      "  fun box f[T: Any #any](): U32\n"
+      "class D\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box f[T: Any #any](): U32 => 1\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ run(x: ") + type + "): U32 =>\n"
+      "    x.f[HoldV ref]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+  };
+
+  TEST_COMPILE(call("((B val & A val) | D val)").c_str());
+  TEST_ERRORS_1(call("((B val & A val) | D ref)").c_str(),
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnUnionThatFitsOnlyWithBoxThis)
+{
+  auto call = [](const char* typeparams, const char* type)
+  {
+    return std::string(
+      "class val Holder[A]\n"
+      "  new val create() => None\n"
+      "trait HasM\n"
+      "  fun \\noalloc\\ m[A: Holder[this->String ref] val](a: A): U32\n"
+      "class C1 is HasM\n"
+      "  fun \\noalloc\\ m[A: Holder[this->String ref] val](a: A): U32 => 1\n"
+      "class C2\n"
+      "  fun \\noalloc\\ m[A: Holder[this->String ref] val](a: A): U32 => 2\n"
+      "type U is (C1 val | C2 ref)\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ run") + typeparams + "(x: " + type +
+      ", h: Holder[String box])\n"
+      "    : U32\n"
+      "  =>\n"
+      "    x.m[Holder[String box]](h)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+  };
+
+  TEST_COMPILE(call("", "(C1 val | C2 ref)").c_str());
+  TEST_COMPILE(call("", "U").c_str());
+  TEST_COMPILE(call("[X: HasM val]", "(X | C2 ref)").c_str());
+}
+
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocInferredGenericError)
 {
   const char* src =

@@ -821,8 +821,8 @@ TEST_F(AddressofTest, ThisInATypeArgument)
 TEST_F(AddressofTest, CapabilityThatChangesAUnionInTheSignature)
 {
   // With S val and P ref in the type argument, `this->C` is `(C val | C ref)`
-  // in the pointer and `C val` in the method of S. So the results are different
-  // types.
+  // in the pointer and `C box` in the method of S, because `this` is `box` for
+  // both. So the results are different types.
   auto tuple = [this](const char* constraint)
   {
     return program(
@@ -842,7 +842,10 @@ TEST_F(AddressofTest, CapabilityThatChangesAUnionInTheSignature)
   DO(fails(tuple("P ref | P val"),
     OTHER_SIGNATURE("get", "A #read", "(S val | P ref)")));
 
-  // `this->X` is a union for a tuple X and a receiver with two capabilities.
+  // In the pointer, `this->Y` is a union with the type for each capability of
+  // the receiver. In the method, `this` is `box` for all members. With a `box`
+  // member, the type for `box` includes the others, so the pointer has the same
+  // signature.
   auto view = [this](const char* constraint)
   {
     return program(
@@ -860,8 +863,9 @@ TEST_F(AddressofTest, CapabilityThatChangesAUnionInTheSignature)
       "    @sink(addressof a.put)\n");
   };
 
-  DO(fails(view("P[Y] ref | Q[Y] box"), OTHER_SIGNATURE("put", "A #read",
-    "(P[Y #any] ref | Q[Y #any] box)")));
+  DO(compiles(view("P[Y] ref | Q[Y] box")));
+  DO(fails(view("P[Y] ref | Q[Y] val"), OTHER_SIGNATURE("put", "A #read",
+    "(P[Y #any] ref | Q[Y #any] val)")));
   DO(fails(view("P[Y] #read | Q[Y] #read"), OTHER_SIGNATURE("put", "A #read",
     "(P[Y #any] ref | P[Y #any] val)")));
 }

@@ -100,6 +100,7 @@ add_executable(libponyc.tests
     typeforms.cc
     type_params.cc
     union_member.cc
+    union_receiver.cc
     unswitch_polled_loops.cc
     use.cc
     userflags.cc

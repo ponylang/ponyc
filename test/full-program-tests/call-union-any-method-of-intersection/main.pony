@@ -288,14 +288,15 @@ class ViewD
 type Views is (ViewNarrow ref & ViewWide ref)
 
 primitive ViewOfTypeParameter
-  // `this` in the method of X's constraint stands for X.
-  fun apply[X: (ViewNarrow #read & ViewWide #read)](x: (X | ViewOther[X] box))
+  // `this` in the method of X's constraint stands for X. With a `box` member,
+  // it would be `box`.
+  fun apply[X: (ViewNarrow #read & ViewWide #read)](x: (X | ViewOther[X] ref))
     : (X->String ref | U8)
   =>
     x.f()
 
   fun swapped[X: (ViewWide #read & ViewNarrow #read)](
-    x: (X | ViewOther[X] box))
+    x: (X | ViewOther[X] ref))
     : (X->String ref | U8)
   =>
     x.f()
