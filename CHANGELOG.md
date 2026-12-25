@@ -602,6 +602,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix errors and extra code for a `repeat` condition that can't be reached ([PR #8699](https://github.com/ponylang/ponyc/pull/8699))
 - Fix a crash with generic lambdas that leave out types ([PR #8708](https://github.com/ponylang/ponyc/pull/8708))
 - Fix `--thin-lto` builds rejecting some `\noalloc\` calls on an intersection ([PR #8707](https://github.com/ponylang/ponyc/pull/8707))
+- Fix the capability of `this->` in the `_init` and the `_final` of a primitive ([PR #8709](https://github.com/ponylang/ponyc/pull/8709))
 
 ### Added
 
