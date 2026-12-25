@@ -640,6 +640,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix slow compilation of behavior parameters with nested type aliases ([PR #8803](https://github.com/ponylang/ponyc/pull/8803))
 - Reject inherited methods with conflicting type-alias capabilities ([PR #8806](https://github.com/ponylang/ponyc/pull/8806))
 - Fix unsound types in an `iftype` on `A!` or `A^` ([PR #8809](https://github.com/ponylang/ponyc/pull/8809))
+- Fix rejection of `this` in a constructor when call arguments set the last field ([PR #8813](https://github.com/ponylang/ponyc/pull/8813))
 
 ### Added
 
