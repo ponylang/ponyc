@@ -1179,9 +1179,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTypeAlias)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnconstrained)
 {
-  // Bare type parameters produce a NULL upper bound (typeparam_upper).
-  // The "unconstrained typeparam unifies with anything" branch must accept
-  // any reification-compatible partner.
+  // An unconstrained type parameter can be any type, so each of these pairs can
+  // be one type.
   const char* src =
     "class val Cell[A]\n"
 
@@ -1204,10 +1203,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnconstrained)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgMultiArg)
 {
-  // A multi-argument generic exercises the pairwise iteration in
-  // match_typeargs_pairwise. A wrong implementation that stopped at the
-  // first accepting pair, or got deny/reject precedence wrong, would pass
-  // the earlier single-argument tests.
+  // With two type arguments, the result needs both pairs.
   const char* src =
     "class val Pair[A: Any #share, B: Any #share]\n"
     "  let first: A\n"
@@ -1234,8 +1230,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMultiArg)
   // accepts.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("p_a_u"), type_of("p_u_i"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("p_a_u"), type_of("p_u_i"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("p_a_u"), type_of("p_u_i"), NULL, &opt));
 
@@ -1247,8 +1241,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMultiArg)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("sp_u8_u8"), type_of("sp_u8_a"), NULL, &opt));
 
-  // Struct pairwise, both concrete: first eqtype, second concrete-unequal
-  // — reject (delegated to the entity path via the concrete fallthrough).
+  // Neither type has a type parameter, and I32 is never U8.
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("sp_u8_u8"), type_of("sp_u8_i32"), NULL, &opt));
 }
@@ -1284,8 +1277,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTypeParamPair)
   // and it accepts.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_u"), type_of("c1_i"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_u"), type_of("c1_i"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_u"), type_of("c1_i"), NULL, &opt));
 }
@@ -1321,7 +1312,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
 {
   // Occurs check: when the same type parameter appears on one side of a
   // type-argument pair and inside the other, only a recursive type satisfies
-  // A = f(A), and the subtype checks reject.
+  // A = f(A).
   const char* src =
     "class val C1[A: Any #share]\n"
     "  let value: A\n"
@@ -1353,52 +1344,36 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
 
   TEST_COMPILE(src);
 
-  // The subtype checks reject each pair below, but could_overlap finds no
-  // proof that A can't equal a type that holds A, so the capability check
-  // decides, and it accepts.
+  // could_overlap finds no proof that A can't equal a type that holds A, so
+  // for each pair below the capability check decides, and it accepts.
 
   // Direct occurs: A on one side, Wrap[A] on the other.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_a"), NULL, &opt));
 
   // Reversed direction.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_wrap_a"), type_of("c1_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_wrap_a"), type_of("c1_a"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_wrap_a"), type_of("c1_a"), NULL, &opt));
 
   // Nested wrapping: A appears two levels deep.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_wrap_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_wrap_a"), NULL, &opt));
 
   // Alias on the pattern side: WrapAlias[A] unfolds to Wrap[A] val.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_wrap_alias_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_alias_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_alias_a"), NULL, &opt));
 
-  // Alias nested under a wrapper: Wrap[WrapAlias[A]] — the alias is inside
-  // the wrapper, so the pattern-side alias is not unfolded before the
-  // occurs walk starts.
+  // The alias is inside another type here.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_wrap_wrap_alias_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_wrap_alias_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_wrap_alias_a"), NULL, &opt));
 
@@ -1406,27 +1381,18 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
   // one arm.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_union_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_union_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_union_wrap_a"), NULL, &opt));
 
   // Tuple element carrying occurs through a wrapper.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_tuple_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_tuple_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_tuple_wrap_a"), NULL, &opt));
 
   // Intersection arm carrying occurs through a wrapper.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_isect_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_isect_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_isect_wrap_a"), NULL, &opt));
 
@@ -1524,23 +1490,17 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitProvides)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("t_wrap_b"), NULL, &opt));
 
-  // Cons[U8] operand, T[U8] pattern — the strict subtype check already
-  // accepts this. Pin that it still accepts after the fallback runs.
+  // Cons[U8] operand, T[U8] pattern — Cons provides T[U8].
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_u8"), type_of("t_u8"), NULL, &opt));
 
   // Cons[U8] operand, T[Wrap[B]] pattern — Cons provides T[U8]; U8 is
   // concrete and cannot equal Wrap[B] under any reification of B. Reject.
-  // The strict subtype check already rejects this; the assertion pins
-  // that the fallback doesn't over-accept.
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("cons_u8"), type_of("t_wrap_b"), NULL, &opt));
 
   // Cons[A] operand, U[Wrap[B]] pattern — Cons doesn't provide U at all.
-  // No reification can add a provides declaration; reject. The strict
-  // subtype check already rejects this; the assertion pins that the
-  // fallback doesn't over-accept (it's the issue's literal repro for
-  // the trait side).
+  // No reification can add a provides declaration; reject.
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("cons_a"), type_of("u_wrap_b"), NULL, &opt));
 }
@@ -1551,8 +1511,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitOccurs)
   // Occurs check on the trait-provides path: when the operand's provided
   // trait's type argument shares a type parameter with the pattern's type
   // argument such that the pattern's argument wraps that parameter, only a
-  // recursive type satisfies the equality. The subtype checks reject the
-  // pair, and could_overlap finds no proof.
+  // recursive type satisfies the equality. could_overlap finds no proof.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let value: A\n"
@@ -1578,17 +1537,12 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitOccurs)
   // so the capability check decides, and it accepts.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("cons_a"), type_of("t_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("cons_a"), type_of("t_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("t_wrap_a"), NULL, &opt));
 
   // Nested wrapping on the trait path.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("cons_a"), type_of("t_wrap_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("cons_a"), type_of("t_wrap_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("t_wrap_wrap_a"), NULL, &opt));
 }
@@ -1623,10 +1577,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgInterfaceProvides)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_wrap_b"), NULL, &opt));
 
-  // Cons[U8] operand, I[Wrap[U8]] pattern — Cons provides I[U8]; U8 is
-  // concrete and cannot equal Wrap[U8]. Reject. The strict subtype
-  // check already rejects this; the assertion pins that the fallback
-  // doesn't over-accept.
+  // Cons[U8] operand, I[Wrap[U8]] pattern: Cons provides I[U8], and U8 is never
+  // Wrap[U8].
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("cons_u8"), type_of("i_wrap_u8"), NULL, &opt));
 }
@@ -1660,17 +1612,12 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgInterfaceOccurs)
   // so the capability check decides, and it accepts.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("cons_a"), type_of("i_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_wrap_a"), NULL, &opt));
 
   // Nested wrapping on the interface path.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("cons_a"), type_of("i_wrap_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_wrap_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_wrap_wrap_a"), NULL, &opt));
 }
@@ -1714,8 +1661,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitTransitiveProvides)
 
   // Transitive walk with a concrete-only operand: Other[U8] provides
   // Mid[U8] provides Top[U8]; U8 can't equal Wrap[U8] at any layer.
-  // The strict subtype check already rejects this; the assertion pins
-  // that the fallback doesn't over-accept along the transitive walk.
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("other_u8"), type_of("top_wrap_u8"), NULL, &opt));
 }
@@ -1723,9 +1668,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitTransitiveProvides)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgActorAndPrimitiveOperand)
 {
-  // The fallback applies to every entity operand kind is_nominal_match_trait
-  // routes to is_entity_match_trait. Pin actor and primitive operands
-  // separately from the class cases above.
+  // The operand is an actor or a primitive here, and a class in the tests
+  // above.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let value: A\n"
@@ -1766,9 +1710,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgActorAndPrimitiveOperand)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgTraitPatternCapDenies)
 {
-  // The fallback is cap-agnostic; the outer cap check in
-  // is_entity_match_trait must still deny when the operand refcap can't
-  // become the pattern refcap.
+  // The types can match, but the capabilities don't fit.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let value: A\n"
@@ -1788,8 +1730,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitPatternCapDenies)
 
   TEST_COMPILE(src);
 
-  // Cons[A] ref cannot become T[Wrap[B]] val: the fallback finds the
-  // same-def provides match, but the outer cap check must deny.
+  // A Cons[A] is a T[Wrap[B]] when A is Wrap[B], but a ref can't become a val.
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("cons_a"), type_of("t_wrap_b"), NULL, &opt));
 }
@@ -1954,8 +1895,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlap)
   // so the capability check decides, and it accepts.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_d"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_d"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_d"), NULL, &opt));
 }
@@ -1963,13 +1902,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlap)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlapTrait)
 {
-  // Two type parameters constrained to disjoint traits: neither
-  // constraint is a subtype of the other, and precise inhabitation of
-  // the two-trait intersection would require walking every class in the
-  // program. The check accepts unconditionally when either side is a
-  // trait or interface — a common implementer, if one exists (like the
-  // class `Both` here), makes runtime match legitimate; when none
-  // exists, the runtime descriptor check discriminates.
+  // A and B are constrained to two traits, and neither trait is a subtype of
+  // the other. A type that provides both, such as `Both`, can be both type
+  // arguments, so the match is accepted.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
@@ -1997,12 +1932,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlapTrait)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlapTraitNoImplementer)
 {
-  // Same trait-vs-trait shape as TypeParamInTypeArgConstraintOverlapTrait
-  // but with no common implementer in the program. The check still
-  // accepts — the constraint-overlap helper doesn't attempt trait
-  // inhabitation, so the presence or absence of a common implementer
-  // isn't consulted. Runtime descriptor identity discriminates, so an
-  // accepted match with no legitimate reification simply never fires.
+  // As in TypeParamInTypeArgConstraintOverlapTrait, but no class here provides
+  // both traits. The check doesn't look for one, so the match is accepted, and
+  // the case never runs.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
@@ -2026,13 +1958,10 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlapTraitNoImplementer)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintDisjointConcrete)
 {
-  // Two type parameters constrained to different concrete entities. The
-  // subtype checks reject each pair. No type argument meets both
-  // constraints, but could_overlap doesn't prove that for two type
-  // parameters, so the capability check decides, and it accepts. Covers
-  // class, primitive, and actor kinds pairwise. Struct constraints can't
-  // satisfy `Any` (structs aren't subtypes of interfaces), so a struct
-  // never reaches the constraint-overlap helper.
+  // Two type parameters constrained to different concrete entities. No type
+  // argument meets both constraints, but could_overlap doesn't prove that for
+  // two type parameters, so the capability check decides, and it accepts.
+  // Covers class, primitive, and actor kinds pairwise.
   const char* src =
     "primitive P1\n"
     "actor A1\n"
@@ -2051,36 +1980,24 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintDisjointConcrete)
   // class vs primitive
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_class_str"), type_of("c1_prim_u8"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_class_str"), type_of("c1_prim_u8"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_class_str"), type_of("c1_prim_u8"), NULL, &opt));
 
   // primitive vs primitive (different defs)
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_prim_u8"), type_of("c1_prim_p1"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_prim_u8"), type_of("c1_prim_p1"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_prim_u8"), type_of("c1_prim_p1"), NULL, &opt));
 
   // class vs actor
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_class_str"), type_of("c1_actor"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_class_str"), type_of("c1_actor"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_class_str"), type_of("c1_actor"), NULL, &opt));
 
   // primitive vs actor
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_prim_p1"), type_of("c1_actor"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_prim_p1"), type_of("c1_actor"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_prim_p1"), type_of("c1_actor"), NULL, &opt));
 }
@@ -2138,11 +2055,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmDisjoint)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmConcreteMismatch)
 {
-  // Two unions of concrete primitives that are not eqtype: rejected
-  // because both sides are typeparam-free, so no reification could
-  // relate them. Companion to TypeParamInTypeArgUnionArmMismatchTyped,
-  // which exercises the same rejection through the compound branch
-  // when a typeparam is present.
+  // Two different unions of primitives are never one type.
+  // TypeParamInTypeArgUnionArmMismatchTyped has unions with type parameters.
   const char* src =
     "primitive P\n"
     "primitive Q\n"
@@ -2167,11 +2081,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmConcreteMismatch)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMismatchTyped)
 {
-  // Union-vs-union in the compound branch: pattern has an arm no operand
-  // arm can supply even under any reification of the operand's
-  // typeparams. Neither `Ai` (constrained to (I32 | I8)) nor `Au`
-  // (constrained to (U32 | U8)) can reify to `String`, so the pattern
-  // arm String has no operand match.
+  // The pattern's union holds String. Neither `Ai`, which is an I32 or an I8,
+  // nor `Au`, which is a U32 or a U8, can be String. So the two unions are
+  // never one type.
   const char* src =
     "class val C1[A: Any #share]\n"
     "  let value: A\n"
@@ -2184,8 +2096,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMismatchTyped)
 
   TEST_COMPILE(src);
 
-  // Pattern arm String has no operand-side match; neither Ai nor Au can
-  // reify to String. Reject via compound branch.
+  // Neither Ai nor Au can be String.
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("c1_ai_au"), type_of("c1_ai_au_string"), NULL, &opt));
 }
@@ -2193,14 +2104,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMismatchTyped)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmSameTypeParam)
 {
-  // `(P | A)` vs `(Q | A)` with the same unconstrained `A` on both
-  // sides — accepted by the compound branch's mutual arm-covering rule
-  // (P<->A, A<->Q both unify). A CAN reify to a union such as (P | Q),
-  // making `(P | (P|Q))` and `(Q | (P|Q))` both equal to `(P | Q)`, so
-  // the accept is legitimate for that reification. The check does not
-  // require every arm-vs-arm choice to share a consistent reification,
-  // same as the same-def nominal recursion accepts `Pair[A, A]` vs
-  // `Pair[U8, U16]` without cross-position consistency.
+  // `(P | A)` and `(Q | A)` with the same `A` can be one type: when A is `(P |
+  // Q)`, both are `(P | Q)`.
   const char* src =
     "primitive P\n"
     "primitive Q\n"
@@ -2225,9 +2130,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmSameTypeParam)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmOccurs)
 {
-  // Occurs check through union arms: A vs `(P | Wrap[A])`. The subtype
-  // checks reject the pair, but could_overlap finds no proof that A can't
-  // equal (P | Wrap[A]), so the capability check decides, and it accepts.
+  // A against `(P | Wrap[A])`: could_overlap finds no proof that A can't equal
+  // `(P | Wrap[A])`, so the capability check decides, and it accepts.
   const char* src =
     "primitive P\n"
 
@@ -2247,17 +2151,11 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmOccurs)
 
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_union_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_union_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_union_wrap_a"), NULL, &opt));
 
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_union_wrap_a"), type_of("c1_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_union_wrap_a"), type_of("c1_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_union_wrap_a"), type_of("c1_a"), NULL, &opt));
 }
@@ -2289,9 +2187,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTypeParamVsCompoundConstraintReject)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionVsNominal)
 {
-  // Union on one side, non-compound on the other. Every arm of the
-  // union must be able to unify with the nominal — for the union to
-  // equal the nominal at runtime, every arm must reify to that nominal.
+  // A union can be the same type argument as a class only if every member of
+  // the union is that class.
   const char* src =
     "primitive P\n"
     "primitive Q\n"
@@ -2327,9 +2224,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionVsNominal)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionVsNominalDisjoint)
 {
-  // Compound-vs-non-compound branch reject: even under any reification
-  // of the operand's typeparam, one arm can never equal the pattern
-  // nominal, so the union can never collapse to the pattern's shape.
+  // One member of the operand's union is never the pattern's type, whatever the
+  // type parameter is. So the union is never that type.
   const char* src =
     "primitive P\n"
     "primitive Q\n"
@@ -2373,10 +2269,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmStruct)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgMixedCompoundArms)
 {
-  // Mixed-kind compound arms: one type argument is a union, the other is
-  // an intersection. Accepts iff any arm-vs-arm pair could unify — a
-  // common subtype supplies a valid reification. See compound_types_
-  // could_unify's mixed-kinds rule.
+  // One type argument is a union and the other one is an intersection. No proof
+  // keeps them apart, so the capability check decides, and it accepts.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
@@ -2398,8 +2292,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMixedCompoundArms)
 
   TEST_COMPILE(src);
 
-  // Union arm Both val is a subtype of the intersection (Named & Aged),
-  // so a reification A = Both val makes the compound arms line up.
+  // Both val is a subtype of (Named & Aged).
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_union"), type_of("c1_isect"), NULL, &opt));
 
@@ -2410,10 +2303,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMixedCompoundArms)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgMixedCompoundArmsReject)
 {
-  // Mixed-kind compound arms with no arm-vs-arm pair that could unify.
-  // The typeparam `A` is constrained to I32, so it can't reify to
-  // anything inhabiting `(Named & Aged)`, and neither primitive
-  // provides those traits — no arm-vs-arm pair accepts.
+  // One type argument is a union and the other one is an intersection. `A` is
+  // constrained to I32, and neither I32 nor a primitive of the union provides
+  // Named and Aged. So the two are never one type.
   const char* src =
     "primitive P\n"
     "primitive Q\n"
@@ -2444,10 +2336,10 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMixedCompoundArmsReject)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsIsect)
 {
-  // Same-kind intersection distribution. Every arm on each side must
-  // have a matching arm on the other. `(Named & Aged & Both[A])` vs
-  // `(Named & Aged & Both[U8])`: Both is a subtype of Named and of Aged, and
-  // A can reify to U8. B can't, because its constraint is Named.
+  // Two intersections can be the same type argument only if each is a subtype
+  // of the other. `(Named & Aged & Both[A])` vs `(Named & Aged & Both[U8])`:
+  // Both is a subtype of Named and of Aged, and A can reify to U8. B can't,
+  // because its constraint is Named.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
@@ -2482,12 +2374,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsIsect)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominal)
 {
-  // Intersection on one side, nominal on the other. Every arm of the
-  // intersection must be able to unify with the nominal — an
-  // over-approximation of "the meet of the arms must equal the
-  // nominal." Here `(Named & Aged)`: Both[T] val is a subtype of both.
-  // X, constrained to `(Named & A)` where `A: Aged val`, can reify to
-  // Both[T] val too.
+  // Both[T] is a subtype of `(Named & Aged)`, but never the same type. X,
+  // constrained to `(Named & A)` where `A: Aged val`, can be Both[T] val.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
@@ -2509,10 +2397,10 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominal)
 
   TEST_COMPILE(src);
 
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("c1_isect"), type_of("c1_both"), NULL, &opt));
 
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("c1_both"), type_of("c1_isect"), NULL, &opt));
 
   ASSERT_EQ(MATCHTYPE_ACCEPT,
@@ -2525,9 +2413,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominal)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominalReject)
 {
-  // Intersection-vs-non-compound reject: the nominal isn't a subtype of
-  // every arm of the intersection. Both[A] val isn't a Tagged, so it isn't
-  // in `(Named & Tagged)`, whatever A is.
+  // An intersection and a class are never the same type argument.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
@@ -2559,14 +2445,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominalReject)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMissingArmAccepts)
 {
-  // The same-kind branch's second loop covers a specific case: the
-  // operand side has an arm no pattern arm can supply, so even after
-  // the first loop passes (every operand arm found a match), the
-  // reverse check fails. Here operand arm `String val` has no pattern
-  // arm to line up with (pattern's `A: I32` can't reify to String, and
-  // U8 is not String). So the subtype checks reject the pair. No type
-  // argument is both a String and an I32, but could_overlap doesn't prove
-  // that for two type parameters, and the capability check accepts.
+  // Astr can only be a String, and no member of the pattern's union can be
+  // one: Ai is an I32. could_overlap doesn't prove that for two type
+  // parameters, and the capability check accepts.
   const char* src =
     "class val C1[A: Any #share]\n"
     "  let value: A\n"
@@ -2581,8 +2462,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMissingArmAccepts)
 
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_left"), type_of("c1_right"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_left"), type_of("c1_right"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_left"), type_of("c1_right"), NULL, &opt));
 }
@@ -2590,10 +2469,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMissingArmAccepts)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgTuple)
 {
-  // Tuple type argument containing a type parameter: same-arity
-  // element-pair recursion. Reifying A to U8 makes the two tuple
-  // arguments equal, so the two Cell descriptors coincide at runtime —
-  // accept.
+  // When A is U8, the two tuple type arguments are equal, and so are the two
+  // Cell types.
   const char* src =
     "primitive P\n"
 
@@ -2661,9 +2538,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTupleArityMismatch)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgTupleOccurs)
 {
-  // Occurs check through tuple elements: `A` vs `(P, Wrap[A])`. The subtype
-  // checks reject the pair, but could_overlap finds no proof that A can't
-  // equal (P, Wrap[A]), so the capability check decides, and it accepts.
+  // A against `(P, Wrap[A])`: could_overlap finds no proof that A can't equal
+  // `(P, Wrap[A])`, so the capability check decides, and it accepts.
   const char* src =
     "primitive P\n"
 
@@ -2683,9 +2559,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTupleOccurs)
 
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("c1_a"), type_of("c1_tuple_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_tuple_wrap_a"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_tuple_wrap_a"), NULL, &opt));
 }
@@ -2696,7 +2569,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionRepeatedParam)
   // The same type parameter appearing in more than one typearg position
   // must reify to the same type at every occurrence. `Pair[A, A]` vs
   // `Pair[String val, U8]` has no reification of A that is both String and
-  // U8, so match_typeargs_pairwise must reject.
+  // U8.
   //
   // The consistent-both-concrete case `Pair[A, A]` vs `Pair[String, String]`
   // must still accept — A = String satisfies both positions.
@@ -2727,10 +2600,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionRepeatedParam)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionDistinctParams)
 {
-  // Distinct type parameters bind independently. `Pair[A, B]` vs
-  // `Pair[String val, U8]` must still accept: A can reify to String and B
-  // to U8; the consistency check only fires for repeated occurrences of
-  // the same def.
+  // A `Pair[A, B]` is a `Pair[String val, U8]` when A is String and B is U8.
+  // The two type parameters don't have to be equal.
   const char* src =
     "class val Pair[A: Any #share, B: Any #share]\n"
     "  let first: A\n"
@@ -2751,10 +2622,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionDistinctParams)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionNested)
 {
-  // Substitution threads through nested nominal recursion:
-  // `Cell[Pair[A, A]]` vs `Cell[Pair[String val, U8]]` recurses into the
-  // outer Cell's typearg, which is itself Pair[..] vs Pair[..], and the
-  // inner walk must reject the mismatched pair.
+  // `Cell[Pair[A, A]]` is never `Cell[Pair[String val, U8]]`, because A can't
+  // be both String and U8.
   const char* src =
     "class val Cell[X: Any #share]\n"
     "  let value: X\n"
@@ -2780,12 +2649,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionNested)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionMixedPosition)
 {
-  // Repeated typeparam on the operand paired against a mix of concrete and
-  // typeparam on the pattern side. `Pair[A, A]` vs `Pair[String val, B]`:
-  // position 0 binds A = String; position 1 pairs A against B (two-typeparam
-  // branch, over-approximates without consulting subst). The pair still
-  // accepts because a consistent reification exists — A = B = String —
-  // even though the current algorithm doesn't check it.
+  // `Pair[A, A]` against `Pair[String val, B]` must be accepted: when A and B
+  // are String, both are `Pair[String val, String val]`.
   const char* src =
     "class val Pair[A: Any #share, B: Any #share]\n"
     "  let first: A\n"
@@ -2806,14 +2671,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionMixedPosition)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionAlias)
 {
-  // Type alias in a typearg position exercises typealias_unfold, which
-  // returns a freshly allocated tree. The unfolded tree may contribute a
-  // subtree to subst; subst_keep must hold it alive across positions or a
-  // later position's lookup would dereference freed memory.
-  //
-  // `Pair[A, A]` vs `Pair[StringAlias, U8]` (with StringAlias = String val)
-  // must reject: after unfolding StringAlias the pattern is effectively
-  // Pair[String val, U8], and the reported shape's rejection applies.
+  // `Pair[A, A]` is never `Pair[StringAlias, U8]`, because StringAlias is
+  // String val, and A can't be both String and U8.
   const char* src =
     "type StringAlias is String val\n"
 
@@ -2836,12 +2695,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionAlias)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionRepeatedCompoundArg)
 {
-  // Repeated typeparam paired against a repeated compound arg. `Pair[A, A]`
-  // vs `Pair[(U8 | I32), (U8 | I32)]`: position 0 enters the one-typeparam
-  // branch (typeparam checks come before the compound branch) and binds A
-  // to the union; position 1 looks up A and recurses on the two identical
-  // unions, which is_eqtype accepts. Whole pair accepts because
-  // A = (U8 | I32) is a consistent reification.
+  // `Pair[A, A]` against `Pair[(U8 | I32), (U8 | I32)]` must be accepted,
+  // because A can be `(U8 | I32)`.
   const char* src =
     "class val Pair[A: Any #share, B: Any #share]\n"
     "  let first: A\n"
@@ -2863,10 +2718,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionRepeatedCompoundAr
 TEST_F(MatchTypeTest,
   TypeParamInTypeArgConsistentSubstitutionConstrainedTypeParam)
 {
-  // Constrained typeparam repeated across positions. A is constrained to
-  // (U8 | String val); position 0 binds A = U8, position 1 recurses with
-  // the bound U8 against String — is_eqtype false, nominal-nominal
-  // different-def rejects. Whole pair rejects.
+  // A is constrained to (U8 | String val). `Pair[A, A]` is never `Pair[U8,
+  // String val]`, because A can't be both.
   const char* src =
     "class val Pair[A: Any #share, B: Any #share]\n"
     "  let first: A\n"
@@ -2887,11 +2740,9 @@ TEST_F(MatchTypeTest,
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionTraitPath)
 {
-  // Same-shape consistency for the trait/interface path
-  // (provides_could_match_pattern → match_typeargs_pairwise). Cons[A]
-  // provides T[A, A]; the pattern T[String val, U8] can never be reached
-  // from a Cons[A] operand because no reification of A is both String and
-  // U8.
+  // Cons[A] provides T[A, A]. The pattern T[String val, U8] can never be
+  // reached from a Cons[A] operand because no reification of A is both String
+  // and U8.
   const char* src =
     "trait val T[A: Any #share, B: Any #share]\n"
     "  fun first(): A\n"
@@ -2917,11 +2768,10 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionTraitPath)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionInterfacePath)
 {
-  // Interface-path parallel to the TraitPath test above. Cons[A] provides
-  // an interface I that carries T[A, A]; the pattern I[String val, U8]
-  // has no reification of A that is String and U8 by the subtype checks.
-  // could_overlap doesn't prove that no type argument is both, and the
-  // capability check accepts.
+  // Interface-path parallel to the TraitPath test above. Cons[A] provides an
+  // interface I that carries T[A, A]; for the pattern I[String val, U8], A
+  // would have to be both String and U8. could_overlap doesn't prove that no
+  // type argument is, and the capability check accepts.
   const char* src =
     "interface val I[A: Any #share, B: Any #share]\n"
     "  fun first(): A\n"
@@ -2942,9 +2792,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionInterfacePath)
 
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("cons_a"), type_of("i_string_u8"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_string_u8"),
-      &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_string_u8"), NULL, &opt));
 }
@@ -2952,10 +2799,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionInterfacePath)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionTupleElement)
 {
-  // Substitution threads through the tuple recursion path in
-  // typeargs_could_unify. `Cell[(A, A)]` vs `Cell[(String val, U8)]`
-  // reaches the tuple branch during the outer Cell's typearg walk, and the
-  // tuple's second element rejects because A is already bound to String.
+  // `Cell[(A, A)]` is never `Cell[(String val, U8)]`, because A can't be both
+  // String and U8.
   const char* src =
     "class val Cell[X: Any #share]\n"
     "  let value: X\n"
@@ -2977,11 +2822,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionTupleElement)
 TEST_F(MatchTypeTest,
   TypeParamInTypeArgConsistentSubstitutionMultipleRepeatedParams)
 {
-  // Multiple distinct repeated typeparams live in subst simultaneously.
-  // Quad[A, A, B, B] vs Quad[String, U8, I32, I32]: A binds to String at
-  // position 0 and mismatches U8 at position 1, so the whole list rejects.
-  // A separate accept case swaps position 1 to String to prove B's binding
-  // is looked up independently of A's.
+  // `Quad[A, A, B, B]` is never `Quad[String, U8, I32, I32]`, because A can't
+  // be both String and U8. With String in place of U8, the two can be one type:
+  // A is String and B is I32.
   const char* src =
     "class val Quad[A: Any #share, B: Any #share,\n"
     "               C: Any #share, D: Any #share]\n"
@@ -3010,17 +2853,9 @@ TEST_F(MatchTypeTest,
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionWithOccurs)
 {
-  // Occurs and consistent-substitution interact when a typeparam appears
-  // both bare in one position and inside a generative constructor in a
-  // later position that also carries a concrete on the other side.
-  //
-  // Pair[A, Wrap[A]] vs Pair[String val, Wrap[String val]] accepts:
-  // A = String satisfies both positions.
-  //
-  // Pair[A, Wrap[A]] vs Pair[String val, Wrap[U8]] rejects: A bound to
-  // String at position 0, then position 1's nominal-nominal recursion into
-  // Wrap's typearg finds A already bound to String, which does not unify
-  // with U8.
+  // `Pair[A, Wrap[A]]` against `Pair[String val, Wrap[String val]]` must be
+  // accepted, because A can be String. It is never `Pair[String val,
+  // Wrap[U8]]`, because A can't be both String and U8.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let value: A\n"
@@ -3052,17 +2887,13 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionWithOccurs)
 TEST_F(MatchTypeTest,
   TypeParamInTypeArgConsistentSubstitutionCompoundArg)
 {
-  // Compound (union / intersection) typearg position honors outer subst.
-  // `Pair[A, (A | U8)]` vs `Pair[String val, (I32 | U8)]` rejects: position
-  // 0 binds A = String, position 1's arm-covering finds no b-arm that
-  // matches a-arm A once A is bound (String ≠ I32, String ≠ U8).
+  // `Pair[A, (A | U8)]` is never `Pair[String val, (I32 | U8)]`: A must be
+  // String for the first type argument, and `(String | U8)` isn't `(I32 | U8)`.
   //
   // The intersection variant has A inside a trait's type argument.
   //
-  // Legit-accept `(P | A)` vs `(Q | A)` must still accept — the per-arm
-  // snapshot/restore in any_arm_could_unify keeps sibling arm attempts
-  // independent so A can bind to P and Q in separate attempts without
-  // conflict. That's covered by TypeParamInTypeArgUnionArmSameTypeParam.
+  // TypeParamInTypeArgUnionArmSameTypeParam has two unions with the same A that
+  // can be equal.
   const char* src =
     "primitive P\n"
 
@@ -3113,9 +2944,8 @@ TEST_F(MatchTypeTest,
 TEST_F(MatchTypeTest,
   TypeParamInTypeArgConsistentSubstitutionCompoundArgNested)
 {
-  // Nested inside another nominal — the outer Cell recursion still
-  // threads subst into the inner Pair's typearg walk, so the same
-  // rejection fires at any depth.
+  // The types of TypeParamInTypeArgConsistentSubstitutionCompoundArg inside
+  // another type.
   const char* src =
     "class val Cell[X: Any #share]\n"
     "  let value: X\n"
@@ -3144,10 +2974,9 @@ TEST_F(MatchTypeTest,
 TEST_F(MatchTypeTest,
   TypeParamInTypeArgConsistentSubstitutionCompoundArgArmNominal)
 {
-  // Typeparam one nominal down inside a compound arm. Position 0 binds
-  // A = String; position 1's arm-covering tries Cell[A] vs Cell[I32],
-  // which recurses into the inner typearg and hits A already bound to
-  // String — String ≠ I32 → reject.
+  // `Pair[A, (Cell[A] val | U8)]` is never `Pair[String val, (Cell[I32] val |
+  // U8)]`: A must be String for the first type argument, and Cell[String] isn't
+  // Cell[I32].
   const char* src =
     "class val Cell[X: Any #share]\n"
     "  let value: X\n"
@@ -3176,10 +3005,8 @@ TEST_F(MatchTypeTest,
 TEST_F(MatchTypeTest,
   TypeParamInTypeArgConsistentSubstitutionCompoundArgTraitPath)
 {
-  // Trait/interface path exercises the same subst threading via
-  // provides_could_match_pattern. Cons[A] provides T[A, (A | U8)]; the
-  // pattern T[String val, (I32 | U8)] requires A both String and (I32|U8)
-  // — impossible.
+  // Cons[A] provides T[A, (A | U8)]. The pattern T[String val, (I32 | U8)]
+  // requires A both String and (I32 | U8) — impossible.
   const char* src =
     "trait val T[A: Any #share, B: Any #share]\n"
     "  fun first(): A\n"
@@ -3207,16 +3034,9 @@ TEST_F(MatchTypeTest,
 TEST_F(MatchTypeTest,
   TypeParamInTypeArgConsistentSubstitutionTwoTypeParams)
 {
-  // Two-typeparam branch also consults subst. `Pair[A, A]` vs
-  // `Pair[String val, B]` where B: I32: position 0 binds A = String,
-  // position 1 pairs A (bound to String) against B (unbound); the
-  // recursive check on String val vs B falls to the one-typeparam branch
-  // and rejects because B's I32 constraint doesn't admit String.
-  //
-  // The legit-accept counterpart — `Pair[A, A]` vs `Pair[String, B]`
-  // where B: Any share — must still accept, because after A binds to
-  // String at position 0, position 1's B vs String recurse binds B =
-  // String successfully.
+  // `Pair[A, A]` is never `Pair[String val, B]` with `B: I32`, because A would
+  // have to be both String and I32. With `B: Any #share`, both A and B can be
+  // String.
   const char* src =
     "class val Pair[A: Any #share, B: Any #share]\n"
     "  let first: A\n"
@@ -3277,9 +3097,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterface)
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("cons_u8"), type_of("i_wrap_u8"), NULL, &opt));
 
-  // Cons[A] operand, I[U8] pattern — strict subtype already accepts
-  // (A's constraint is Any #share which is a supertype of U8). Pin that
-  // the structural fallback doesn't break that.
+  // Cons[A] operand, I[U8] pattern: A can be U8.
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_u8"), NULL, &opt));
 }
@@ -3288,8 +3106,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterface)
 TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceOccurs)
 {
   // Occurs check on the structural-interface path: only a recursive type
-  // satisfies A = Wrap[A], so the subtype checks reject the pair, and
-  // could_overlap finds no proof. See #5863.
+  // satisfies A = Wrap[A]. could_overlap finds no proof. See #5863.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let _value: A\n"
@@ -3316,8 +3133,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceOccurs)
   // accepts.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("cons_a"), type_of("i_wrap_a"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_wrap_a"), NULL, &opt));
 }
@@ -3356,10 +3171,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceNoMethod)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceMultiMethod)
 {
-  // Interface with two methods exercises cross-method substitution
-  // consistency: the subst state accumulated from the first method's
-  // typeargs_could_unify call must remain consistent with the second
-  // method's result type. See #5863.
+  // Both methods of the interface must fit for the same type arguments. See
+  // #5863.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let _value: A\n"
@@ -3391,10 +3204,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceMultiMethod)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceMethodTypeParam)
 {
-  // Interface method with its own type parameter exercises the
-  // method-level reification branch in structural_could_match_pattern:
-  // the sub method is re-reified with the super method's type params
-  // before comparison. See #5863.
+  // The interface's method and the class's method each have a type parameter
+  // of their own, and they are compared as if these were the same one. See
+  // #5863.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let _value: A\n"
@@ -3431,10 +3243,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceMethodTypeParam)
 TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceLambdaParam)
 {
   // Lambda parameters desugar into unique anonymous interfaces per source
-  // position. structural_could_match_pattern compares method signatures
-  // through typeargs_could_unify, which must recognise two structurally
-  // identical lambda interfaces as potentially equal rather than comparing
-  // by def pointer identity. See #5873.
+  // position. Two of them with the same methods can be one type, although
+  // their definitions differ. See #5873.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let _value: A\n"
@@ -3470,8 +3280,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceLambdaParam)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceLambdaNoMethodTypeParam)
 {
-  // Lambda interfaces without method-level type parameters exercise the path
-  // where method-level reification is skipped in lambda_interfaces_could_unify.
+  // Lambda interfaces whose methods have no type parameters of their own.
   const char* src =
     "interface val Applier[A: Any #share]\n"
     "  fun apply_it(f: {(A): U8} val): U8\n"
@@ -3552,7 +3361,6 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceUserDefinedVsLambda)
 {
   // A user-defined single-method interface (MyFunc) and a lambda type
   // ({(A): B} val) are structurally equivalent but have different defs.
-  // typeargs_could_unify must recognise them as potentially equal.
   const char* src =
     "interface val MyFunc[A: Any #share, B: Any #share]\n"
     "  fun apply(a: A): B\n"
@@ -3653,16 +3461,12 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameRefcapViewpoint)
   // it accepts.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("ref_u"), type_of("ref_s"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("ref_u"), type_of("ref_s"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("ref_u"), type_of("ref_s"), NULL, &opt));
 
   // Symmetric.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("ref_s"), type_of("ref_u"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("ref_s"), type_of("ref_u"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("ref_s"), type_of("ref_u"), NULL, &opt));
 }
@@ -4033,10 +3837,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgNominalWithTypeParamVsConstraint)
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("box_xw"), type_of("box_bar_a"), NULL, &opt));
 
-  // Against an interface constraint, a nominal type with a type parameter is
-  // accepted without checking the interface's methods, even when no
-  // reification provides them. The runtime check then never matches.
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
+  // Bar2 doesn't have the method of the interface.
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("box_xm"), type_of("box_bar2_a"), NULL, &opt));
 }
 
@@ -4121,11 +3923,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIntersectionArmVsTypeParamOperand)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughBinding)
 {
-  // A binds to Bar[B] and then B to Bar[A], which only recursive types
-  // satisfy. The occurs check of the subtype checks looks through A's
-  // binding, so they reject instead of recursing without end, but
+  // A binds to Bar[B] and then B to Bar[A], which only recursive types satisfy.
   // could_overlap finds no proof, so the capability check decides, and it
-  // accepts. Looking through a binding that has no cycle accepts.
+  // accepts. The second pair has no such cycle and is accepted.
   const char* src =
     "class Bar[T]\n"
     "class Foo[P, Q, R]\n"
@@ -4142,16 +3942,13 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughBinding)
 
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("operand"), type_of("pattern"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("operand"), type_of("pattern"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("operand"), type_of("pattern"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("ok_operand"), type_of("ok_pattern"), NULL, &opt));
 
-  // A and B reach each other through union arms. typeargs_could_unify doesn't
-  // bind the type parameter that would close the cycle, so both checks end.
-  // With A bound to (B | U8), A can never equal U16.
+  // The first pair makes A and B contain each other through a union. The second
+  // makes A equal to (B | U8), which is never U16.
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("union_operand"), type_of("union_pattern"), NULL,
       &opt));
@@ -4162,9 +3959,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughBinding)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgSelfReferentialConstraint)
 {
-  // Checking Node[Y] against X's constraint unifies Y with Node[X], which
-  // checks Node[X] against Y's constraint, and so on. Past a fixed depth the
-  // check returns true, which leaves the decision to the runtime check.
+  // The constraints refer to themselves: comparing Node[Y] with X's constraint
+  // compares Node[X] with Y's constraint, and so on. The check must end. It
+  // finds no proof, so the match is accepted.
   const char* src =
     "class Node[T]\n"
     "class Box[T]\n"
@@ -4182,9 +3979,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgSelfReferentialConstraint)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgSelfReferentialIntersectionConstraint)
 {
-  // Each intersection member recurses like the single constraint above, so
-  // the work grows with every level. The check stops after a fixed number of
-  // calls and leaves the decision to the runtime check.
+  // With an intersection, each comparison of the constraints above leads to
+  // several others. The check must end soon all the same.
   const char* src =
     "class Node[T]\n"
     "class Box[T]\n"
@@ -8279,8 +8075,6 @@ TEST_F(MatchTypeTest, SameClassConstraintsShareValues)
   // doesn't prove that for two type parameters.
   ASSERT_EQ(OVERLAP_MAYBE,
     could_overlap(type_of("box_c"), type_of("box_f"), &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(type_of("box_c"), type_of("box_f"), &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("box_c"), type_of("box_f"), NULL, &opt));
 }
@@ -8310,6 +8104,291 @@ TEST_F(MatchTypeTest, CanMatchTypeParamsConstrainedBySameClass)
   TEST_COMPILE(src);
 }
 
+TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintSameEntityBinding)
+{
+  // A Pair[X, U8] is a Pair[String, X] only if X is both String and U8.
+  // could_overlap doesn't prove that from the constraints of two type
+  // parameters.
+  const char* src =
+    "class Pair[P, Q]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[X: Any val, A: Pair[X, U8], B: Pair[String, X]]\n"
+    "    (box_a: Box[A], box_b: Box[B], pair_a: Pair[X, U8],\n"
+    "     pair_b: Pair[String, X])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("pair_a"), type_of("pair_b"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_a"), type_of("box_b"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintSameEntitySelfReferential)
+{
+  // Comparing the constraints of A and B compares A with B again.
+  const char* src =
+    "class Pair[P, Q]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[X: Any val, A: Pair[A, X], B: Pair[B, U8]]\n"
+    "    (box_a: Box[A], box_b: Box[B])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("box_a"), type_of("box_b"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_a"), type_of("box_b"), NULL, &opt));
+}
+
+
+// Whether G[A^] and G[A] are one type depends on A, so code generation decides.
+// Where an iso^ differs from an iso too, no type argument helps. #8005.
+TEST_F(MatchTypeTest, EphemeralTypeParamIsLeftToCodegen)
+{
+  const char* src =
+    "class C\n"
+    "class G[X]\n"
+    "class Two[X, Y]\n"
+    "trait TA[X]\n"
+    "trait TB\n"
+    "class K[X] is TA[X]\n"
+    "interface I[X]\n"
+    "  fun f(): X\n"
+    "trait FA[X]\n"
+    "  fun f(): X\n"
+    "interface Test\n"
+    "  fun z[A](g: G[A], g_eph: G[A^],\n"
+    "    two: Two[C iso, A], two_iso: Two[C iso^, A],\n"
+    "    two_a: Two[C iso, A^], two_both: Two[C iso^, A^],\n"
+    "    k: K[A], ta_eph: TA[A^], k_iso: K[C iso], ta_iso: TA[C iso^],\n"
+    "    isect: (FA[G[A^] val] ref & TB ref), i: I[G[A] val],\n"
+    "    isect_iso: (FA[G[C iso^] val] ref & TB ref), i_iso: I[G[C iso] val])";
+
+  TEST_COMPILE(src);
+
+  auto match = [this](const char* operand, const char* pattern)
+  {
+    return is_matchtype(type_of(operand), type_of(pattern), NULL, &opt);
+  };
+
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("g_eph", "g"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("g", "g_eph"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("two_a", "two"));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two_iso", "two"));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two_both", "two"));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two_iso", "two_a"));
+
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("k", "ta_eph"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("ta_eph", "k"));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("k_iso", "ta_iso"));
+
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("isect", "i"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("i", "isect"));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("isect_iso", "i_iso"));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("i_iso", "isect_iso"));
+
+  // A check that stops proves nothing, so code generation decides these too.
+  overlap_set_work_limit(1);
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("two_iso", "two"));
+  overlap_set_work_limit(0);
+}
+
+
+// A type parameter whose constraint is an iso can be an iso^, and a type can
+// provide a trait in two ways. So some type arguments make each of these pairs
+// match as it is written, and code generation decides. No type argument does
+// that for the last pair. #8005.
+TEST_F(MatchTypeTest, EphemeralTypeArgsThatCanFitAreLeftToCodegen)
+{
+  const char* src =
+    "class C\n"
+    "class G[X]\n"
+    "class Two[X, Y]\n"
+    "trait T[X]\n"
+    "trait T2[X] is T[X]\n"
+    "class K[X] is T[X]\n"
+    "class Both[X] is (T[C iso^] & T2[X])\n"
+    "interface Test\n"
+    "  fun z[A: C iso, B](g: G[A], g_iso: G[C iso], g_eph: G[C iso^],\n"
+    "    k: K[A], t_iso: T[C iso], t_eph: T[C iso^], both: Both[B],\n"
+    "    two: Two[C iso^, A], two_iso: Two[C iso, A])";
+
+  TEST_COMPILE(src);
+
+  auto match = [this](const char* operand, const char* pattern)
+  {
+    return is_matchtype(type_of(operand), type_of(pattern), NULL, &opt);
+  };
+
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("g", "g_eph"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("g", "g_iso"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("k", "t_eph"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("t_eph", "k"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("both", "t_iso"));
+
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two", "two_iso"));
+}
+
+
+// The capability of B->C iso depends on B, and that of this->C iso on the
+// receiver, so some of these pairs can be one type as they are written. The
+// others differ in a ^ that no view changes.
+TEST_F(MatchTypeTest, EphemeralTypeArgBehindAViewIsLeftToCodegen)
+{
+  const char* src =
+    "class C\n"
+    "class G[X]\n"
+    "trait T[X, Y]\n"
+    "class K[B: Any #read, Y] is T[G[B->C iso^], Y]\n"
+    "type View[B: Any #read] is B->C iso^\n"
+    "interface Test\n"
+    "  fun z[A, B: Any #read](g_b: G[B->C iso], g_b_eph: G[B->C iso^],\n"
+    "    g_view: G[View[B]], g_this: G[this->C iso],\n"
+    "    g_this_eph: G[this->C iso^], k: K[B, A], t_b: T[G[B->C iso], A],\n"
+    "    deep: G[B->G[C iso]], deep_eph: G[B->G[C iso^]],\n"
+    "    t_this: T[(C iso, this->C ref), U8],\n"
+    "    t_this_eph: T[(C iso^, this->C ref), U8])";
+
+  TEST_COMPILE(src);
+
+  auto match = [this](const char* operand, const char* pattern)
+  {
+    return is_matchtype(type_of(operand), type_of(pattern), NULL, &opt);
+  };
+
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("g_b_eph", "g_b"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("g_view", "g_b"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("g_this_eph", "g_this"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("k", "t_b"));
+
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("deep_eph", "deep"));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("t_this_eph", "t_this"));
+}
+
+
+// A Fit pattern takes only a Fit, and a Fit is an I[C iso, A] for every A. So
+// the operand is an I[C iso^, A] that can't hold a Fit as it is written, and the
+// capability check is enough. #8005.
+TEST_F(MatchTypeTest, ClassWithoutTypeArgsIsNotDeniedByItsOtherForm)
+{
+  const char* src =
+    "class C\n"
+    "class G[X]\n"
+    "interface I[X, Y]\n"
+    "  fun f(): G[X] val\n"
+    "  fun g(y: Y): U8\n"
+    "class Fit\n"
+    "  fun f(): G[C iso] val => recover G[C iso] end\n"
+    "  fun g(y: Any tag): U8 => 1\n"
+    "interface Test\n"
+    "  fun z[A: Any tag](i: I[C iso^, A], fit: Fit)";
+
+  TEST_COMPILE(src);
+
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("i"), type_of("fit"), NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("fit"), type_of("i"), NULL, &opt));
+}
+
+
+// An interface that provides a trait isn't a subtype of it, so a class that
+// provides only the interface isn't one either. See #7832.
+TEST_F(MatchTypeTest, TraitThroughInterfaceNeverMatches)
+{
+  const char* prelude =
+    "trait T\n"
+    "interface I is T\n"
+    "class C is I\n"
+    "class D is T\n"
+    "primitive P\n";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors((std::string(prelude) +
+    "  fun f(c: C) =>\n"
+    "    match c\n"
+    "    | let t: T => None\n"
+    "    end").c_str(), "expr", errs));
+
+  DO(test_compile((std::string(prelude) +
+    "  fun f(x: (C val | D ref)) =>\n"
+    "    match x\n"
+    "    | let t: T ref => None\n"
+    "    end").c_str(), "expr"));
+}
+
+
+// K has a method with the name and the types of the interface's method, but
+// its receiver must be ref, so no K is an I.
+TEST_F(MatchTypeTest, InterfaceWithOtherReceiverCapNeverMatches)
+{
+  const char* src =
+    "interface I\n"
+    "  fun f(): U8\n"
+    "class K[A]\n"
+    "  fun ref f(): U8 => 1\n"
+    "interface Test\n"
+    "  fun z(k: K[U8] tag, i: I val)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("k"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable_subtype_only(type_of("k"), type_of("i"), &opt));
+}
+
+
+// Each type parameter is bound to a type that holds the one before it three
+// times. The limit is far below 3 to the power of 20. See #7098.
+TEST_F(MatchTypeTest, SharedBindingsAreComparedOnce)
+{
+  std::string params, operand, pattern = "U8";
+
+  for(int side = 0; side < 2; side++)
+  {
+    std::string p = (side == 0) ? "A" : "B";
+
+    for(int i = 1; i <= 20; i++)
+    {
+      std::string n = p + std::to_string(i);
+      params += n + ", ";
+      operand += n + ", ";
+
+      if(i < 20)
+        pattern += ", Bar[" + n + ", " + n + ", " + n + "]";
+    }
+
+    pattern += (side == 0) ? ", U8" : ", B20";
+  }
+
+  std::string foo;
+
+  for(int i = 0; i <= 40; i++)
+    foo += ((i == 0) ? "P" : ", P") + std::to_string(i);
+
+  std::string src = "class Bar[Q0, Q1, Q2]\nclass Foo[" + foo + "]\n"
+    "interface Test\n"
+    "  fun z[" + params + "C](x: Foo[" + operand + "A20], y: Foo[" + pattern +
+    "])";
+
+  TEST_COMPILE(src.c_str());
+  overlap_set_work_limit(100000);
+
+  match_indet_t indet = {false, NULL, NULL};
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype_codegen(type_of("x"), type_of("y"), &indet, &opt));
+  EXPECT_FALSE(indet.set);
+  match_indet_clear(&indet);
+}
+
+
 TEST_F(MatchTypeTest, CantCaptureByCapabilityWithSameClassConstraints)
 {
   // A and B can both be Wrap[U8], so a Box[B] ref capture would have to tell
@@ -8332,8 +8411,8 @@ TEST_F(MatchTypeTest, CantCaptureByCapabilityWithSameClassConstraints)
 
 TEST_F(MatchTypeTest, FalseNeverMatchShapesCompile)
 {
-  // The subtype checks reject each pair below without a proof, and each match
-  // can match for some type arguments.
+  // Each match below can match, or the compiler finds no proof that it can't.
+  // So none is an error.
   const char* src =
     // A Box[A] is a T[U8] when A is U8.
     "trait T[X]\n"
@@ -8494,19 +8573,23 @@ TEST_F(MatchTypeTest, SameStructFollowsTheClassRule)
   match_indet_clear(&indet);
 }
 
-// When the subtype checks reject a pair and could_overlap stops before it
-// decides, a capability denial gets a note that says so. A pair that the
-// subtype checks relate gets no note, under the same work limit.
+// When could_overlap stops before it decides, a capability denial gets a note
+// that says so. When one type is a subtype of the other, it gets no note, and
+// a match that the capabilities allow isn't undecided.
 TEST_F(MatchTypeTest, DenialNotesStoppedOverlapCheck)
 {
   const char* src =
     "class Wrap[W]\n"
-    "class Box[T]\n"
+    "trait Tr[T]\n"
+    "interface In[T]\n"
+    "  fun f(): T\n"
+    "class Box[T] is Tr[T]\n"
+    "  fun f(): T => f()\n"
 
     "interface Test\n"
     "  fun z[X: Any val, Y: Any val, A: Wrap[X], B: Wrap[Y]]\n"
     "    (box_a_val: Box[A] val, box_b_ref: Box[B] ref,\n"
-    "     box_a_ref: Box[A] ref)";
+    "     box_a_ref: Box[A] ref, tr_ref: Tr[A] ref, in_ref: In[A] ref)";
 
   TEST_COMPILE(src);
   overlap_set_work_limit(1);
@@ -8530,12 +8613,31 @@ TEST_F(MatchTypeTest, DenialNotesStoppedOverlapCheck)
     is_matchtype(type_of("box_a_val"), type_of("box_a_ref"), &frame, &opt));
   EXPECT_FALSE(frames_hold(frame, stopped_note));
   EXPECT_FALSE(frames_hold(frame, stopped_advice));
+  EXPECT_FALSE(frames_hold(frame, no_proof_note));
   errorframe_discard(&frame);
+
+  // A value of a subtype has both types.
+  const char* related[][2] = {
+    {"box_a_ref", "box_a_ref"},
+    {"box_a_ref", "tr_ref"}, {"tr_ref", "box_a_ref"},
+    {"box_a_ref", "in_ref"}, {"in_ref", "box_a_ref"}
+  };
+
+  for(auto& pair : related)
+  {
+    ASSERT_EQ(OVERLAP_INDETERMINATE,
+      could_overlap(type_of(pair[0]), type_of(pair[1]), &opt)) << pair[1];
+    match_indet_t indet = {false, NULL, NULL};
+    EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype_codegen(type_of(pair[0]),
+      type_of(pair[1]), &indet, &opt)) << pair[0] << " " << pair[1];
+    EXPECT_FALSE(indet.set) << pair[0] << " " << pair[1];
+    match_indet_clear(&indet);
+  }
 }
 
-// `as` reports a capability denial where the subtype checks reject a pair
-// that can share a value, and adds the note when could_overlap stopped
-// before it decided.
+// `as` reports a capability denial for two types that can share a value,
+// although neither is a subtype of the other, and adds the note when
+// could_overlap stopped before it decided.
 TEST_F(MatchTypeTest, AsDenialOnPairWithoutProof)
 {
   const char* src =
@@ -9306,9 +9408,8 @@ TEST_F(StoppedMemberTest, KeptResultsAreReusedAcrossMatches)
   ASSERT_EQ((size_t)2, count(second));
 }
 
-// Inside matchtype_keep_results, a match doesn't reuse the result of a match
-// of the same types that reads another flag: whether could_overlap runs,
-// whether a stopped pair is recorded, and how denials combine.
+// Inside matchtype_keep_results, a match doesn't reuse the result of a match of
+// the same types that runs with other flags.
 TEST_F(StoppedMemberTest, KeptResultsAreSeparateForEachKindOfMatch)
 {
   DO(compile());
@@ -9333,9 +9434,6 @@ TEST_F(StoppedMemberTest, KeptResultsAreSeparateForEachKindOfMatch)
       EXPECT_TRUE(indet.set) << extract;
       match_indet_clear(&indet);
     }
-
-    EXPECT_EQ(MATCHTYPE_REJECT,
-      is_matchtype_subtype_only(operand, pattern, &opt));
   }
 
   // is_matchtype_codegen consumes the pattern, so is_matchtype gets a consumed
@@ -10232,7 +10330,8 @@ TEST_F(MatchTypeTest, ExtractableThroughProvidedTraitIsMutable)
 // GrowBare[P1] provides traits that LoopI and Other provide, so a holder
 // (LoopI ref | Other tag) can hold one. Code can't read it as box: its Other
 // tag member has no proof that it can't be a GrowBare[P1], and tag can't be
-// read. The subtype checks alone deny it too, so it is traced as opaque.
+// read. A probe with subtype checks instead of could_overlap denies it too, so
+// it is traced as opaque.
 TEST_F(MatchTypeTest, ExtractableDeniedThroughTagMemberIsOpaque)
 {
   const char* src =

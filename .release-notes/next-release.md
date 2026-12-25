@@ -5875,9 +5875,7 @@ primitive P
     end
 ```
 
-Against an interface constraint, `ponyc` no longer reports some patterns that can never match, such as `Box[Bar2[A]]` against `Box[X]` with `X: HasM` when `Bar2` has no `m`. Those patterns now compile and never match at run time.
-
-`ponyc` also crashed with a stack overflow on some patterns whose type arguments tie type parameters to each other, such as `Foo[A, B, A]` against `Foo[Bar[B], Bar[A], B]` or against `Foo[(B | U8), (A | U8), U16]`. It now reports "this pattern can never match".
+`ponyc` also crashed with a stack overflow on some patterns whose type arguments tie type parameters to each other, such as `Foo[A, B, A]` against `Foo[Bar[B], Bar[A], B]` or against `Foo[(B | U8), (A | U8), U16]`. The first one now compiles, and for the second one `ponyc` reports "this pattern can never match".
 
 ## Fix `DoNotOptimise.observe` not keeping writes
 

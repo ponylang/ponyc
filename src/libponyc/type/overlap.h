@@ -135,6 +135,18 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
 overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
+ * Whether `sub` isn't a subtype of `super` under any instantiation of their
+ * type parameters, ignoring the capabilities of the two types themselves. Types
+ * that differ in the capability or the `^` of a type argument count as
+ * different types, as they do in the type system. True is a proof. False isn't:
+ * the check may have found none, or stopped. It counts as a could_overlap call
+ * for the limits and the counts below.
+ *
+ * TODO(#8005): remove this with the forms (see type_forms_t).
+ */
+bool never_subtype_as_written(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
+/**
  * The name by which could_overlap orders the package `module`: the name of
  * the package's directory, which is module_filename, with ASCII letters in
  * lower case, or an empty name for the program's own package, the one the

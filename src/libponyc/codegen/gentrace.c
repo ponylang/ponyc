@@ -68,7 +68,7 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 // values against each member (trace_by_members) and trace intersections by
 // parts.
 //
-// TODO(#8005): remove this and trace_by_members, with everything that only
+// TODO(#8086): remove this and trace_by_members, with everything that only
 // trace_by_members reaches, here and in matchtype.c, and compile_t's
 // traced_type.
 static bool takes_fallback(compile_t* c)
@@ -851,9 +851,9 @@ static ast_t* with_sibling_types(ast_t* pattern)
 
 // Whether code can extract pattern from orig, by either of two probes:
 //
-// - With the sibling elements of a tuple pattern as "don't care", and with the
-//   subtype checks alone.
-// - With the types of the sibling elements, and with could_overlap too. A
+// - With the sibling elements of a tuple pattern as "don't care", and with
+//   subtype checks (see is_extractable_subtype_only).
+// - With the types of the sibling elements, and with could_overlap. A
 //   sibling's type can rule out a tuple member of orig that denies the
 //   element, so code can take out an element that the first probe rejects.
 //

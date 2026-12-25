@@ -6375,6 +6375,40 @@ TEST_F(OverlapTest, SubtypeInAnyFormHasThreeResults)
     overlap_any_form_sub(type_of("k_nine"), type_of("t_nine"), &opt));
 }
 
+TEST_F(OverlapTest, NeverSubtypeAsWrittenIsAProof)
+{
+  const char* src =
+    "class C\n"
+    "trait T[X, Y]\n"
+    "class K[X] is T[C iso^, X]\n"
+    "interface Test\n"
+    "  fun z[A, B: Any #read](k: K[A], t_eph: T[C iso^, A], t: T[C iso, A],\n"
+    "    t_ref: T[C ref, A], t_val: T[C val, A], k_view: K[B->C iso],\n"
+    "    t_view: T[C iso^, C iso])\n";
+
+  TEST_COMPILE(src);
+
+  auto never = [this](const char* sub, const char* super)
+  {
+    return never_subtype_as_written(type_of(sub), type_of(super), &opt);
+  };
+
+  ASSERT_FALSE(never("k", "t_eph"));
+  ASSERT_TRUE(never("t_eph", "k"));
+  ASSERT_TRUE(never("k", "t"));
+  ASSERT_TRUE(never("t_eph", "t"));
+  ASSERT_TRUE(never("t_ref", "t_val"));
+  ASSERT_FALSE(never("k_view", "t_view"));
+
+  // could_overlap finds no proof: one class can provide both traits.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("t_ref"), type_of("t_val"), &opt));
+
+  overlap_set_work_limit(1);
+  ASSERT_FALSE(never("k", "t"));
+  overlap_set_work_limit(0);
+}
+
 // The engine finds, before it compares any types, that a provider has no
 // method of a name the interface has. Here no member of H's intersection has
 // c, so the query gives NO whatever order the engine examines the interface's

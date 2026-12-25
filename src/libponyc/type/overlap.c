@@ -947,6 +947,11 @@ struct query_t
   // keys.
   bool closed_shared;
 
+  // Whether the query compares the types only as they are written: closed_sub
+  // leaves out their other forms, and unify_as_written compares the capability
+  // and the `^` of type arguments too.
+  bool as_written;
+
   // The calls of relate, open_walk, occurs_walk and flatten_isect in
   // progress (see OVERLAP_MAX_DEPTH).
   size_t depth;
@@ -3315,14 +3320,14 @@ static void clear_own_eph(ast_t* type)
 }
 
 // subtype.c's answer for a pair that holds no type parameter, in any of its
-// forms: a NO holds for each of them (see type_forms_t). A pair of two
-// nominal types of different definitions first meets the rules that compare
-// no types (see nominal_sub_no), and a pair that they give NO for doesn't
-// reach subtype.c. Each other distinct pair is checked once per query, in each
-// form that the check needs. The engine counts the pair's size and
-// CLOSED_PAIR_COST, not the work that subtype.c does: subtype.c compares a
-// definition's methods in the order they are declared and stops at the first
-// one that definitely fails, so its work depends on that order.
+// forms: a NO holds for each of them (see type_forms_t), except in a query with
+// `as_written` set. A pair of two nominal types of different definitions first
+// meets the rules that compare no types (see nominal_sub_no), and a pair that
+// they give NO for doesn't reach subtype.c. Each other distinct pair is checked
+// once per query, in each form that the check needs. The engine counts the
+// pair's size and CLOSED_PAIR_COST, not the work that subtype.c does: subtype.c
+// compares a definition's methods in the order they are declared and stops at
+// the first one that definitely fails, so its work depends on that order.
 // ponylang/ponyc#8130 tracks counting it. So the budget can't stop a call of
 // subtype.c, and one call takes as long as subtype.c takes on the pair, such as
 // a pair of ponylang/ponyc#8091. Of the checks that come back to the same
@@ -3385,7 +3390,7 @@ static overlap_t closed_sub(query_t* q, ast_t* a, ast_t* b)
   overlap_t r = OVERLAP_MAYBE;
 
   if(!is_subtype_ignore_cap_noting_guard(a, b, &stopped, q->opt) &&
-    !other_form_sub(q, a, b, &stopped))
+    (q->as_written || !other_form_sub(q, a, b, &stopped)))
     r = stopped ? OVERLAP_INDETERMINATE : OVERLAP_NO;
 
   // The entry needs copies when it outlives the query, or when a frame in
@@ -6487,6 +6492,25 @@ static bool same_pair(rel_t rel, bool derived, frame_t* f, ast_t* a,
     type_same_tree(f->b, a);
 }
 
+// `r` is the result of unifying `a` and `b`, which ignores their own
+// capabilities. A query with `as_written` set compares those too, because an
+// iso^ and an iso are different type arguments as they are written. `a` and `b`
+// must be the types as they were before norm, which drops the arrow of a
+// B->C iso: that type's capability depends on B, so this doesn't compare it.
+static overlap_t unify_as_written(query_t* q, ast_t* a, ast_t* b, overlap_t r)
+{
+  if(!q->as_written || q->derived || (r == OVERLAP_NO) || !closed(q, a) ||
+    !closed(q, b))
+    return r;
+
+  bool stopped = false;
+
+  if(is_eqtype_noting_guard(a, b, &stopped, q->opt))
+    return r;
+
+  return stopped ? OVERLAP_INDETERMINATE : OVERLAP_NO;
+}
+
 static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
 {
   if(!tick(&step_count))
@@ -6610,6 +6634,9 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
     r = OVERLAP_INDETERMINATE;
   else
     r = dispatch(q, rel, na, nb);
+
+  if(rel == REL_UNIFY)
+    r = unify_as_written(q, a, b, r);
 
   stack_pop(q, hash, r);
   q->depth--;
@@ -6875,6 +6902,24 @@ overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt)
 
   query_running = false;
   return r;
+}
+
+bool never_subtype_as_written(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  query_begin();
+  query_t q;
+  memset(&q, 0, sizeof(query_t));
+  q.opt = opt;
+  q.as_written = true;
+  pairs_t p;
+  pairs_init(&p);
+  pairs_add(&p, REL_SUB, counted_canon(&q, sub), counted_canon(&q, super));
+  overlap_t r = all_pairs(&q, &p);
+  bool never = (r == OVERLAP_NO) && !limit_hit;
+  pony_assert(q.depth == 0);
+  query_free(&q);
+  query_running = false;
+  return never;
 }
 
 const char* overlap_package_key(ast_t* module, pass_opt_t* opt)

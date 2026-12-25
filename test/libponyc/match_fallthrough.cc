@@ -4,7 +4,6 @@
 #include <ast/stringtab.h>
 #include <expr/matchfallthrough.h>
 #include <pkg/package.h>
-#include <type/matchtype.h>
 #include <type/overlap.h>
 
 #include <algorithm>
@@ -1592,39 +1591,31 @@ TEST_F(MatchFallthroughTest, FirstStoppedConflictIsReported)
   TEST_ERRORS_1(src.c_str(), may_conflict);
 }
 
-// could_overlap proves that no Box[R] is an I. Where R holds a `^` that can't
-// be removed, because R is recursive, the check of the pair without its `^`s
-// can't finish, so the proof doesn't stand, and the conflict may happen.
-static std::string recursive_alias_src(const char* arg)
+// No Box[R] is an I, because Box doesn't have the method. That holds in every
+// form of Box[R], although the forms of a recursive alias that holds a `^`
+// can't all be listed.
+TEST_F(MatchFallthroughTest, MissingMethodDecidesForRecursiveAlias)
 {
-  return std::string(
-    "class W[X]\n"
-    "class Box[X]\n"
-    "type R is W[(R | ") + arg + ")]\n"
-    "interface I\n"
-    "  fun z(): None\n"
-    "primitive Steal\n"
-    "  fun apply(x: Any tag): Bool => false\n"
-    "primitive Q\n"
-    "  fun f(x: (Box[R] iso | I iso)) =>\n"
-    "    match consume x\n"
-    "    | let r: I ref if Steal(r) => None\n"
-    "    | let i: Box[R] iso => None\n"
-    "    end";
-}
+  for(const char* arg : {"String iso^", "String val"})
+  {
+    std::string src = std::string(
+      "class W[X]\n"
+      "class Box[X]\n"
+      "type R is W[(R | ") + arg + ")]\n"
+      "interface I\n"
+      "  fun z(): None\n"
+      "primitive Steal\n"
+      "  fun apply(x: Any tag): Bool => false\n"
+      "primitive Q\n"
+      "  fun f(x: (Box[R] iso | I iso)) =>\n"
+      "    match consume x\n"
+      "    | let r: I ref if Steal(r) => None\n"
+      "    | let i: Box[R] iso => None\n"
+      "    end";
 
-TEST_F(MatchFallthroughTest, UnfinishedEphemeralStripConflictMayHappen)
-{
-  std::string src = recursive_alias_src("String iso^");
-  DO(test_expected_error_with_frame(src.c_str(), "expr",
-    "this case may bind the match operand as Box[R] iso while an earlier case "
-    "exposes it as I ref and falls through", reach_stopped));
-}
-
-TEST_F(MatchFallthroughTest, FinishedEphemeralStripKeepsProof)
-{
-  std::string src = recursive_alias_src("String val");
-  TEST_COMPILE(src.c_str());
+    std::vector<std::string> errors;
+    EXPECT_TRUE(compiles(src, &errors)) << arg;
+  }
 }
 
 TEST_F(MatchFallthroughTest, StoppedReachabilityWithoutConflictCompiles)
@@ -1953,11 +1944,30 @@ TEST_F(MatchFallthroughTest, FallthroughCheckSameInEveryUseOrder)
   }
 }
 
-// could_overlap proves C[A] and T[K[B]] apart, and only one direction of the
-// subtype checks rejects the pair. That exempts the pair in neither order.
-// TODO(#8616): the proof is enough, so expect OVERLAP_NO when that change
-// removes the subtype checks.
-TEST_F(MatchFallthroughTest, OneDirectionOfSubtypeChecksDoesNotExempt)
+// The type T[A^] is never a T[C iso] as it is written, but for A = C iso the
+// two are one type at run time. So the first case can take a K, and the second
+// one takes the same K as an iso.
+TEST_F(MatchFallthroughTest, EphemeralTypeParamKeepsNoTypesApart)
+{
+  const char* src =
+    "class C\n"
+    "trait T[X]\n"
+    "class K is T[C iso]\n"
+    "class Other\n"
+    "primitive P\n"
+    "  fun fall[A](x: (T[A^] iso | Other iso)): (K box | Other box | None) =>\n"
+    "    var leaked: (K box | Other box | None) = None\n"
+    "    match consume x\n"
+    "    | let y: (K box | Other box) if (leaked = y; false) => None\n"
+    "    | let z: T[A^] iso => None\n"
+    "    end\n"
+    "    leaked";
+
+  TEST_ERRORS_1(src, conflict);
+}
+
+// No type argument for A makes C[A] a T[K[B]], because a K isn't an IFoo.
+TEST_F(MatchFallthroughTest, ConstraintKeepsTypeArgsApart)
 {
   const char* src =
     "trait T[X]\n"
@@ -1972,11 +1982,8 @@ TEST_F(MatchFallthroughTest, OneDirectionOfSubtypeChecksDoesNotExempt)
   ast_t* c = type_of("c");
   ast_t* t = type_of("t");
 
-  ASSERT_EQ(OVERLAP_NO, could_overlap(c, t, &opt));
-  ASSERT_NE(is_matchtype_subtype_only(c, t, &opt) == MATCHTYPE_REJECT,
-    is_matchtype_subtype_only(t, c, &opt) == MATCHTYPE_REJECT);
-  EXPECT_EQ(OVERLAP_MAYBE, match_types_overlap(c, t, &opt));
-  EXPECT_EQ(OVERLAP_MAYBE, match_types_overlap(t, c, &opt));
+  EXPECT_EQ(OVERLAP_NO, match_types_overlap(c, t, &opt));
+  EXPECT_EQ(OVERLAP_NO, match_types_overlap(t, c, &opt));
 }
 
 // Whether an object can be both a J[U8, U16, U32] and an

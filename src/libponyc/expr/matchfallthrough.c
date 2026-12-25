@@ -796,32 +796,18 @@ static overlap_t overlap_all(overlap_t acc, overlap_t r)
   return OVERLAP_MAYBE;
 }
 
-#ifndef PONY_NDEBUG
-static const char* overlap_name(overlap_t r)
-{
-  switch(r)
-  {
-    case OVERLAP_NO: return "NO";
-    case OVERLAP_MAYBE: return "MAYBE";
-    case OVERLAP_INDETERMINATE: return "INDETERMINATE";
-  }
-
-  return "?";
-}
-#endif
-
 // Whether `operand` and `pattern` can share a runtime type, ignoring
 // top-level capabilities. OVERLAP_NO is a proof that they can't,
 // OVERLAP_INDETERMINATE means a check stopped before it decided, and
 // OVERLAP_MAYBE means no proof was found. Under OVERLAP_REACHABILITY, the
 // relation is symmetric (used for cross-case fallthrough reachability): two
 // same-arity tuples are disjoint if any element pair is disjoint, and a top
-// type vs a tuple checks each tuple element so MATCHTYPE_DENY_CAP does not hide
-// a rejecting element (such as a class marked \nosupertype\). Under
-// OVERLAP_CAPTURE, `operand` and `pattern` are asymmetric (used for capture
-// soundness): recursive calls must preserve `(operand, pattern)` order,
-// same-arity tuples give OVERLAP_MAYBE (a later element must not exempt an
-// earlier binding), and so does a top-type `operand` against a tuple `pattern`.
+// type and a tuple are disjoint if any element can't match the top type (such
+// as a class marked \nosupertype\). Under OVERLAP_CAPTURE, `operand` and
+// `pattern` are asymmetric (used for capture soundness): recursive calls must
+// preserve `(operand, pattern)` order, same-arity tuples give OVERLAP_MAYBE (a
+// later element must not exempt an earlier binding), and so does a top-type
+// `operand` against a tuple `pattern`.
 static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt, size_t depth, overlap_mode_t mode)
 {
@@ -1036,74 +1022,7 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
     type_has_unreified_typearg_view(pattern))
     return OVERLAP_MAYBE;
 
-  overlap_t engine = could_overlap(operand, pattern, opt);
-
-#ifndef PONY_NDEBUG
-  bool log = matchtype_log_enabled();
-#else
-  bool log = false;
-#endif
-
-  if((engine == OVERLAP_INDETERMINATE) && !log)
-    return OVERLAP_INDETERMINATE;
-
-  // An exemption needs the subtype checks to reject too, so that a match and
-  // the fall-through check agree (see reject_overlap in type/matchtype.c).
-  // They compare the types without `^`, because types that differ only in that
-  // share a runtime descriptor, and a type that keeps a `^` leaves the pair
-  // undecided.
-  // TODO(#8616): remove this check and the log, and return the result of
-  // could_overlap.
-  ast_t* norm_a = strip_ephemeral(operand);
-  ast_t* norm_b = strip_ephemeral(pattern);
-  bool incomplete = (norm_a == NULL) || (norm_b == NULL);
-  bool old_disjoint = false;
-
-  if(!incomplete && ((engine == OVERLAP_NO) || log))
-  {
-    old_disjoint =
-      (is_matchtype_subtype_only(norm_a, norm_b, opt) == MATCHTYPE_REJECT) &&
-      (is_matchtype_subtype_only(norm_b, norm_a, opt) == MATCHTYPE_REJECT);
-  }
-
-  // Without the `^`, a type can provide another trait. If `C[Q: Any #any*]` is
-  // `T[Q!]`, C[String iso^] is a T[String iso], and C[String iso] is a
-  // T[String tag]. could_overlap leaves out the `^` too, so the types as they
-  // are have to be disjoint as well.
-  if(old_disjoint)
-  {
-    old_disjoint =
-      (is_matchtype_subtype_only(operand, pattern, opt) == MATCHTYPE_REJECT) &&
-      (is_matchtype_subtype_only(pattern, operand, opt) == MATCHTYPE_REJECT);
-  }
-
-  ast_free_unattached(norm_a);
-  ast_free_unattached(norm_b);
-
-  overlap_t r;
-
-  if(engine == OVERLAP_INDETERMINATE)
-    r = OVERLAP_INDETERMINATE;
-  else if((engine == OVERLAP_NO) && incomplete)
-    r = OVERLAP_INDETERMINATE;
-  else if((engine == OVERLAP_NO) && old_disjoint)
-    r = OVERLAP_NO;
-  else
-    r = OVERLAP_MAYBE;
-
-#ifndef PONY_NDEBUG
-  if(old_disjoint && (engine != OVERLAP_NO))
-  {
-    matchtype_log_overlap("fallthrough", (engine == OVERLAP_MAYBE) ?
-      "exempt/maybe" : "exempt/indeterminate", overlap_name(r), operand,
-      pattern, opt);
-  } else if(!old_disjoint && (engine == OVERLAP_NO)) {
-    matchtype_log_overlap("fallthrough", "no/not-exempt", overlap_name(r),
-      operand, pattern, opt);
-  }
-#endif
-
-  return r;
+  return could_overlap(operand, pattern, opt);
 }
 
 static overlap_t match_types_overlap_sym(ast_t* a, ast_t* b, pass_opt_t* opt)

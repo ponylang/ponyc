@@ -13,6 +13,11 @@ interface Methods[X, Y, Z]
   fun first(): (G[X!, U8] | G[Y, U8])
   fun second(): G[Z, U8]
 
+interface Method[X]
+  fun f(): G[X, U8] val
+class Has[A]
+  fun f(): G[C iso^, U8] val => f()
+
 primitive P
   fun operand_ephemeral[A](x: (G[C iso^, A] | None)) =>
     match x | let y: G[C iso, A] => None end
@@ -34,6 +39,10 @@ primitive P
   // The type of the receiver's `c` changes nothing about the ^.
   fun beside_this(x: (T[(C iso^, this->C ref)] box | None)) =>
     match x | let y: T[(C iso, this->C ref)] box => None end
+
+  // The ^ is in the type of a method.
+  fun method_type[A](x: (Has[A] | None)) =>
+    match x | let y: Method[C iso] => None end
 
 actor Main
   new create(env: Env) => None

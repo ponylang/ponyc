@@ -1,7 +1,5 @@
 #include "matchtype.h"
 #include "cap.h"
-#include "assemble.h"
-#include "reify.h"
 #include "subtype.h"
 #include "typealias.h"
 #include "typeforms.h"
@@ -10,171 +8,8 @@
 #include "ponyassert.h"
 #include "alias.h"
 #include "overlap.h"
-#include "../ast/astbuild.h"
-#include "../ast/frame.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../libponyrt/ds/hash.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-// Substitution tracked across a single match_typeargs_pairwise walk. When
-// the same type parameter appears in more than one position of the two
-// typeargs lists being compared, every occurrence must reify to the same
-// type; without tracking, Pair[A, A] vs Pair[String, U8] would accept each
-// position independently even though no reification of A is both String
-// and U8.
-//
-// The typeparam_root(def) canonicalization keys each binding. The bound
-// type is a raw pointer into the AST tree being walked. When a recursive
-// call unfolds a type alias — typealias_unfold returns a freshly allocated
-// tree — subtrees of that unfolded tree may be bound; the tree therefore
-// has to outlive the walk, so subst_keep parks it on the substitution and
-// subst_free releases it at the end.
-typedef struct
-{
-  ast_t* def;
-  ast_t* type;
-} subst_entry_t;
-
-typedef struct
-{
-  subst_entry_t* entries;
-  size_t len;
-  size_t cap;
-  ast_t** keep;
-  size_t keep_len;
-  size_t keep_cap;
-} subst_t;
-
-static void subst_init(subst_t* s)
-{
-  s->entries = NULL;
-  s->len = 0;
-  s->cap = 0;
-  s->keep = NULL;
-  s->keep_len = 0;
-  s->keep_cap = 0;
-}
-
-static void subst_free(subst_t* s)
-{
-  if(s->entries != NULL)
-  {
-    ponyint_pool_free_size(s->cap * sizeof(subst_entry_t), s->entries);
-    s->entries = NULL;
-    s->len = 0;
-    s->cap = 0;
-  }
-
-  if(s->keep != NULL)
-  {
-    for(size_t i = 0; i < s->keep_len; i++)
-      ast_free_unattached(s->keep[i]);
-
-    ponyint_pool_free_size(s->keep_cap * sizeof(ast_t*), s->keep);
-    s->keep = NULL;
-    s->keep_len = 0;
-    s->keep_cap = 0;
-  }
-}
-
-static ast_t* subst_lookup(subst_t* s, ast_t* def)
-{
-  if(s == NULL)
-    return NULL;
-
-  for(size_t i = 0; i < s->len; i++)
-  {
-    if(s->entries[i].def == def)
-      return s->entries[i].type;
-  }
-
-  return NULL;
-}
-
-static void subst_bind(subst_t* s, ast_t* def, ast_t* type)
-{
-  if(s == NULL)
-    return;
-
-  // Invariant: callers look up first and only bind on a miss.
-  pony_assert(subst_lookup(s, def) == NULL);
-
-  if(s->len == s->cap)
-  {
-    size_t new_cap = (s->cap == 0) ? 4 : (s->cap * 2);
-    size_t old_size = s->cap * sizeof(subst_entry_t);
-    size_t new_size = new_cap * sizeof(subst_entry_t);
-    s->entries = (subst_entry_t*)ponyint_pool_realloc_size(old_size, new_size,
-      s->entries);
-    s->cap = new_cap;
-  }
-
-  s->entries[s->len].def = def;
-  s->entries[s->len].type = type;
-  s->len++;
-}
-
-static void subst_keep(subst_t* s, ast_t* ast)
-{
-  if(s == NULL)
-  {
-    ast_free_unattached(ast);
-    return;
-  }
-
-  if(s->keep_len == s->keep_cap)
-  {
-    size_t new_cap = (s->keep_cap == 0) ? 4 : (s->keep_cap * 2);
-    size_t old_size = s->keep_cap * sizeof(ast_t*);
-    size_t new_size = new_cap * sizeof(ast_t*);
-    s->keep = (ast_t**)ponyint_pool_realloc_size(old_size, new_size, s->keep);
-    s->keep_cap = new_cap;
-  }
-
-  s->keep[s->keep_len++] = ast;
-}
-
-// Save/restore checkpoint. Used by compound arm-covering to make each arm
-// attempt's bindings transient: one arm's bind must not leak to sibling
-// arms (which would spuriously reject `(P | A)` vs `(Q | A)`, where A can
-// reify to (P | Q)), and no arm's transient bind persists past the compound
-// branch. Restore truncates entries AND frees the extra keep trees; the
-// entries added since the checkpoint are the only references to those trees.
-typedef struct
-{
-  size_t entries_len;
-  size_t keep_len;
-} subst_checkpoint_t;
-
-static subst_checkpoint_t subst_save(subst_t* s)
-{
-  subst_checkpoint_t cp;
-
-  if(s == NULL)
-  {
-    cp.entries_len = 0;
-    cp.keep_len = 0;
-  } else {
-    cp.entries_len = s->len;
-    cp.keep_len = s->keep_len;
-  }
-
-  return cp;
-}
-
-static void subst_restore(subst_t* s, subst_checkpoint_t cp)
-{
-  if(s == NULL)
-    return;
-
-  for(size_t i = cp.keep_len; i < s->keep_len; i++)
-    ast_free_unattached(s->keep[i]);
-
-  s->keep_len = cp.keep_len;
-  s->len = cp.entries_len;
-}
 
 static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt);
@@ -203,10 +38,9 @@ enum
   // that reads it and frees it.
   MODE_RECORD = 1 << 0,
 
-  // TODO(#8616): remove with the subtype checks that exist only for a match.
-  // Set while is_matchtype_subtype_only or is_extractable_subtype_only runs.
-  // The nominal leaves then keep the REJECT of the subtype checks and don't
-  // call could_overlap.
+  // Set while is_extractable_subtype_only runs. The match of two nominal types
+  // then uses only subtype checks, never could_overlap. TODO(#8086): remove
+  // with that function.
   MODE_SUBTYPE_ONLY = 1 << 1,
 
   // Set while is_matchtype_some_value runs. A denial then says that the
@@ -706,87 +540,58 @@ void matchtype_note_indet(errorframe_t* frame, ast_t* at,
     ast_print_type(indet->pattern, opt->strtab));
 }
 
-#ifndef PONY_NDEBUG
-// TODO(#8616): remove the log with the subtype checks that it compares.
-bool matchtype_log_enabled(void)
-{
-  static __pony_thread_local int enabled = -1;
-
-  if(enabled < 0)
-    enabled = (getenv("PONY_OVERLAP_LOG") != NULL) ? 1 : 0;
-
-  return enabled == 1;
-}
-
-void matchtype_log_overlap(const char* site, const char* kind,
-  const char* outcome, ast_t* operand, ast_t* pattern, pass_opt_t* opt)
-{
-  if(!matchtype_log_enabled())
-    return;
-
-  bool narrowed = (opt->check.frame != NULL) &&
-    (opt->check.frame->iftype_body != NULL);
-  source_t* source = ast_source(pattern);
-  const char* file = ((source != NULL) && (source->file != NULL)) ?
-    source->file : "?";
-
-  fprintf(stderr, "overlap-log: site=%s pass=%s kind=%s outcome=%s%s "
-    "at=%s:%zu:%zu operand=%s pattern=%s\n", site,
-    in_mode(MODE_RECORD) ? "codegen" : "expr", kind, outcome,
-    narrowed ? " iftype" : "", file, ast_line(pattern), ast_pos(pattern),
-    ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-}
-
-static const char* matchtype_name(matchtype_t r)
-{
-  switch(r)
-  {
-    case MATCHTYPE_ACCEPT: return "ACCEPT";
-    case MATCHTYPE_REJECT: return "REJECT";
-    case MATCHTYPE_DENY_CAP: return "DENY_CAP";
-    case MATCHTYPE_DENY_EPH: return "DENY_EPH";
-  }
-
-  return "?";
-}
-#endif
-
 static bool is_struct_type(ast_t* type)
 {
   ast_t* def = (ast_t*)ast_data(type);
   return (def != NULL) && (ast_id(def) == TK_STRUCT);
 }
 
-// The result of could_overlap for two nominal types that the subtype checks
-// don't relate. The REJECT stands only on OVERLAP_NO.
-//
-// The match checks need both because neither is enough. The subtype checks can
-// fail to relate two types that share a value, and an exemption from the
-// capability check needs a proof. But they also relate pairs for which
-// could_overlap gives OVERLAP_NO, and accepting those keeps programs that
-// already compile. So could_overlap runs only after the subtype checks reject.
-// TODO(#8616): let could_overlap decide alone, and remove the subtype checks
-// that exist only for a match.
-//
-// Two types with different definitions give OVERLAP_NO without the call when
-// either is a struct or both are concrete: no value has both types.
-static overlap_t reject_overlap(ast_t* operand, ast_t* pattern,
+// Whether a value can have both of two nominal types, ignoring their own
+// capabilities. `sub` and `super` are the two types: `super` is the trait or
+// the interface when only one of them is. Sets `*related` to whether `sub` is a
+// subtype of `super`. A value of a subtype has both types. Under
+// MODE_SUBTYPE_ONLY, OVERLAP_NO isn't a proof: it means that `sub` isn't a
+// subtype of `super`.
+static overlap_t nominal_overlap(ast_t* sub, ast_t* super, bool* related,
   pass_opt_t* opt)
 {
+  *related = is_subtype_ignore_cap(sub, super, NULL, opt);
+
+  if(*related)
+    return OVERLAP_MAYBE;
+
   if(in_mode(MODE_SUBTYPE_ONLY))
     return OVERLAP_NO;
 
-  if((ast_data(operand) != ast_data(pattern)) &&
-    (is_struct_type(operand) || is_struct_type(pattern) ||
-    is_distinct_concrete_nominal(operand, pattern)))
+  // An object has one concrete type, and a struct is never a subtype of a trait
+  // or an interface. So these need no could_overlap call.
+  if((ast_data(sub) != ast_data(super)) &&
+    (is_struct_type(sub) || is_struct_type(super) ||
+    is_distinct_concrete_nominal(sub, super)))
     return OVERLAP_NO;
 
-  return could_overlap(operand, pattern, opt);
+  return could_overlap(sub, super, opt);
 }
 
-// Adds to `errorf`, when it isn't NULL, why a nominal leaf whose types the
-// subtype checks don't relate isn't a REJECT: could_overlap gave `overlap`,
-// not OVERLAP_NO.
+// Adds to `errorf`, when it isn't NULL, that `sub` isn't a subtype of `super`.
+// These are the types of `operand` and `pattern`, in either order.
+static void note_not_subtype(errorframe_t* errorf, ast_t* operand,
+  ast_t* pattern, ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  if(errorf == NULL)
+    return;
+
+  ast_error_frame(errorf, pattern,
+    "%s cannot match %s: %s isn't a subtype of %s",
+    ast_print_type(operand, opt->strtab),
+    ast_print_type(pattern, opt->strtab),
+    ast_print_type_no_cap(sub, opt->strtab),
+    ast_print_type_no_cap(super, opt->strtab));
+}
+
+// Adds to `errorf`, when it isn't NULL, that nothing proves that two nominal
+// types can't match, although neither is a subtype of the other. `overlap` says
+// whether the check stopped, and isn't OVERLAP_NO.
 static void note_no_proof(errorframe_t* errorf, ast_t* operand, ast_t* pattern,
   overlap_t overlap, pass_opt_t* opt)
 {
@@ -849,14 +654,21 @@ static matchtype_t deny_forms_apart(ast_t* operand, ast_t* pattern,
   {
     if(is_open_type(operand) || is_open_type(pattern))
     {
-      // Code generation checks this pair again, so here only a proof counts.
-      // When the check of the types as they are stopped, a check of each form
-      // can take as long.
+      // Code generation checks this pair again, so this denies two nominal
+      // types only when code generation would, whatever the type arguments are.
+      // Some type argument can make one type a subtype of the other as it is
+      // written, such as G[A^] and G[A], or G[A] and G[C iso^] with `A: C iso`.
+      // For an intersection pattern, this can deny a pair that code generation
+      // accepts, because isect_takes_as_written can depend on a type argument
+      // of the operand. When the check of the types as they are written
+      // stopped, a check of each form can take as long.
       bool ignored;
       apart = !stopped && ((forward &&
         is_subtype_ignore_cap_any_form(operand, pattern, &ignored, opt)) ||
         (reverse &&
-        is_subtype_ignore_cap_any_form(pattern, operand, &ignored, opt)));
+        is_subtype_ignore_cap_any_form(pattern, operand, &ignored, opt))) &&
+        never_subtype_as_written(operand, pattern, opt) &&
+        never_subtype_as_written(pattern, operand, opt);
       stopped = false;
     } else {
       overlap_t op = !forward ? OVERLAP_NO :
@@ -1079,49 +891,6 @@ static matchtype_t deny_isect_pattern(ast_t* operand, ast_t* pattern,
 
   return r;
 }
-
-// The result of a nominal leaf whose types the subtype checks don't relate
-// and for which could_overlap gave `overlap`, not OVERLAP_NO. `r` is the result
-// of the capability check. A difference only in `^` can still deny it.
-static matchtype_t relaxed_result(matchtype_t r, overlap_t overlap,
-  ast_t* operand, ast_t* pattern, errorframe_t* errorf, const char* site,
-  pass_opt_t* opt)
-{
-  pony_assert(overlap != OVERLAP_NO);
-
-  if(overlap == OVERLAP_INDETERMINATE)
-    match_indet_note(operand, pattern);
-
-  if(r == MATCHTYPE_DENY_CAP)
-    note_no_proof(errorf, operand, pattern, overlap, opt);
-  else
-    r = deny_eph_apart(r, operand, pattern, errorf, opt);
-
-#ifndef PONY_NDEBUG
-  matchtype_log_overlap(site, (overlap == OVERLAP_MAYBE) ?
-    "reject/maybe" : "reject/indeterminate", matchtype_name(r), operand,
-    pattern, opt);
-#else
-  (void)site;
-#endif
-
-  return r;
-}
-
-#ifndef PONY_NDEBUG
-// Logs a pair that the subtype checks relate and that could_overlap says no
-// value can have. This calls could_overlap only while the log is on.
-static void log_accepted_pair(matchtype_t r, ast_t* operand, ast_t* pattern,
-  const char* site, pass_opt_t* opt)
-{
-  if(!matchtype_log_enabled() || in_mode(MODE_SUBTYPE_ONLY) ||
-    (could_overlap(operand, pattern, opt) != OVERLAP_NO))
-    return;
-
-  matchtype_log_overlap(site, "accept/no", matchtype_name(r), operand,
-    pattern, opt);
-}
-#endif
 
 // Replaces each leaf of `type` that can't match the empty interface `top`,
 // such as a \nosupertype\ class, a struct or a bare type, with a copy of
@@ -2853,1556 +2622,109 @@ static bool contains_typeparam(ast_t* ast)
   return r;
 }
 
-// The bindings the walk has already looked through, one byte per subst
-// entry: bit 1 for a walk with under_wrapper false, bit 2 for true. subst can
-// share a binding between several type parameters, and walking it again finds
-// nothing new, because the walk returns as soon as it finds tp_def. A walk
-// with under_wrapper true finds everything one with false would, so it covers
-// both.
-typedef struct
+// ACCEPT when the capabilities of two nominal types fit, and DENY_CAP when they
+// don't. `check_eph` is the `^` to use for the operand's capability.
+static matchtype_t check_nominal_cap(ast_t* operand, ast_t* pattern,
+  token_id check_eph, errorframe_t* errorf, pass_opt_t* opt)
 {
-  uint8_t* seen;
-  size_t len;
-} occurs_visited_t;
+  token_id o_cap = type_cap(operand);
+  token_id p_cap = type_cap(pattern);
+  token_id p_eph = type_eph(pattern);
 
-static bool occurs_seen(occurs_visited_t* v, size_t index, bool under_wrapper)
-{
-  uint8_t bit = under_wrapper ? 2 : 1;
+  if(is_cap_sub_cap(o_cap, check_eph, p_cap, p_eph))
+    return MATCHTYPE_ACCEPT;
 
-  if((v->seen[index] & (bit | 2)) != 0)
-    return true;
+  if(errorf != NULL)
+  {
+    ast_error_frame(errorf, pattern,
+      "matching %s with %s could violate capabilities: "
+      "%s%s isn't a subcap of %s%s",
+      ast_print_type(operand, opt->strtab),
+      ast_print_type(pattern, opt->strtab),
+      cap_print(o_cap), cap_print(type_eph(operand)),
+      cap_print(p_cap), cap_print(p_eph));
 
-  v->seen[index] |= bit;
-  return false;
+    if(is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
+      ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
+  }
+
+  return MATCHTYPE_DENY_CAP;
 }
 
-static bool typeparam_occurs_in_walk(subst_t* subst, occurs_visited_t* v,
-  ast_t* tp_def, ast_t* other, bool under_wrapper)
+// The `^` to use for the capability of `operand` when the pattern is a trait or
+// an interface.
+static token_id trait_check_eph(ast_t* operand)
 {
-  if(ast_id(other) == TK_TYPEPARAMREF)
-  {
-    ast_t* other_def = typeparam_root((ast_t*)ast_data(other));
-
-    if(other_def == tp_def)
-      return under_wrapper;
-
-    if(subst == NULL)
-      return false;
-
-    for(size_t i = 0; i < subst->len; i++)
-    {
-      if(subst->entries[i].def != other_def)
-        continue;
-
-      if(occurs_seen(v, i, under_wrapper))
-        return false;
-
-      return typeparam_occurs_in_walk(subst, v, tp_def,
-        subst->entries[i].type, under_wrapper);
-    }
-
-    return false;
-  }
-
-  if(ast_id(other) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(other);
-    if(unfolded == NULL)
-      return false;
-
-    bool r = typeparam_occurs_in_walk(subst, v, tp_def, unfolded,
-      under_wrapper);
-    if(unfolded != other)
-      ast_free_unattached(unfolded);
-    return r;
-  }
-
-  token_id id = ast_id(other);
-  bool descend_wrapped = under_wrapper
-    || (id == TK_NOMINAL) || (id == TK_TUPLETYPE) || (id == TK_ARROW);
-
-  ast_t* child = ast_child(other);
-  while(child != NULL)
-  {
-    if(typeparam_occurs_in_walk(subst, v, tp_def, child, descend_wrapped))
-      return true;
-
-    child = ast_sibling(child);
-  }
-
-  return false;
+  return in_mode(MODE_OPERAND_EPH) ? type_eph(operand) : TK_EPHEMERAL;
 }
 
-// Does the type parameter identified by tp_def appear anywhere inside
-// other's structure, under a generative type constructor (a nominal,
-// a tuple, or an arrow)?
-//
-// A pair like A vs Wrap[A] cannot unify: no substitution for A satisfies
-// A = Wrap[A] without an infinite type. Direct occurrences in a union or
-// intersection arm do NOT count — A vs (A | U8) is satisfied by any
-// reification with U8 ⊆ A (e.g. A = (U8 | I32) makes (A | U8) = A).
-// under_wrapper becomes true when the walk descends into a generative
-// constructor. Canonicalizes each typeparamref def through typeparam_root
-// — a raw def pointer may be one layer in a chain built by
-// collect_type_params. A type parameter that subst already binds is looked
-// through to its binding, so A vs Bar[B] with B bound to Bar[A] also counts.
-// The lookup through bindings ends because subst never holds a cycle:
-// typeargs_could_unify doesn't bind a type parameter that this walk, started
-// with under_wrapper set, finds anywhere in the other side.
-static bool typeparam_occurs_in(subst_t* subst, ast_t* tp_def, ast_t* other,
-  bool under_wrapper)
-{
-  occurs_visited_t visited;
-  visited.len = (subst != NULL) ? subst->len : 0;
-  visited.seen = NULL;
-
-  if(visited.len > 0)
-  {
-    visited.seen = (uint8_t*)ponyint_pool_alloc_size(visited.len);
-    memset(visited.seen, 0, visited.len);
-  }
-
-  bool r = typeparam_occurs_in_walk(subst, &visited, tp_def, other,
-    under_wrapper);
-
-  if(visited.seen != NULL)
-    ponyint_pool_free_size(visited.len, visited.seen);
-
-  return r;
-}
-
-static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
-  pass_opt_t* opt);
-
-// A concrete entity — class, primitive, actor, or struct — has no user-
-// visible subtype other than itself: Pony has no class-extends-class
-// inheritance. Two distinct concrete entities therefore share no common
-// inhabitant, which lets constraints_could_overlap reject that pair
-// precisely instead of over-approximating.
-static bool nominal_is_concrete_entity(ast_t* nominal)
-{
-  if(ast_id(nominal) != TK_NOMINAL)
-    return false;
-
-  ast_t* def = (ast_t*)ast_data(nominal);
-  switch(ast_id(def))
-  {
-    case TK_CLASS:
-    case TK_PRIMITIVE:
-    case TK_ACTOR:
-    case TK_STRUCT:
-      return true;
-
-    default:
-      return false;
-  }
-}
-
-// Do two typeparam constraints share any common inhabitant? Used by the
-// two-typeparam branch of typeargs_could_unify to decide whether some
-// concrete reification could satisfy both constraints simultaneously.
-//
-//   - The subtype fast path in either direction accepts.
-//   - A union on either side distributes: (X | Y) shares an inhabitant
-//     with Z iff X shares one with Z or Y does.
-//   - After distribution reaches two nominals, only two distinct concrete
-//     entities can be proved disjoint. Any other pair — trait or
-//     interface on either side, intersection constraint, type alias
-//     reference, arrow, tuple, typeparamref — is over-approximated to
-//     accept.
-//
-// Over-approximation trade-off: two disjoint traits with no common
-// implementer in the program accept unconditionally. Precise trait
-// inhabitation would require walking every class in the program, which is
-// not cheap and not available at this pass.
-static bool constraints_could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  if(is_subtype_ignore_cap(a, b, NULL, opt))
-    return true;
-
-  if(is_subtype_ignore_cap(b, a, NULL, opt))
-    return true;
-
-  if(ast_id(a) == TK_UNIONTYPE)
-  {
-    ast_t* arm = ast_child(a);
-    while(arm != NULL)
-    {
-      if(constraints_could_overlap(arm, b, opt))
-        return true;
-
-      arm = ast_sibling(arm);
-    }
-
-    return false;
-  }
-
-  if(ast_id(b) == TK_UNIONTYPE)
-  {
-    ast_t* arm = ast_child(b);
-    while(arm != NULL)
-    {
-      if(constraints_could_overlap(a, arm, opt))
-        return true;
-
-      arm = ast_sibling(arm);
-    }
-
-    return false;
-  }
-
-  if(nominal_is_concrete_entity(a) && nominal_is_concrete_entity(b))
-    return false;
-
-  return true;
-}
-
-static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
-  pass_opt_t* opt);
-
-// Could some reification of the type parameters in the nominal type sub make
-// it a subtype of super, ignoring capabilities?
-//   - An interface: true. Whether sub provides it can depend on how its type
-//     parameters reify.
-//   - The same entity with type arguments: true if each pair of type
-//     arguments could unify.
-//   - A trait with type arguments: true if a trait that sub's entity
-//     provides, reified with sub's type arguments, could be a subtype of it.
-//   - Another entity with type arguments: false.
-//   - A union needs one member that could, and an intersection needs every
-//     member.
-//   - A type alias is unfolded first, and a type parameter is replaced by its
-//     constraint. An unconstrained type parameter: true.
-// The same-entity case unifies in a fresh subst, so bindings made at other
-// type-argument positions don't constrain it.
-// Any other super, such as a class or trait with no type arguments, gets the
-// plain subtype check.
-static bool nominal_with_typeparams_could_be_subtype_impl(ast_t* sub,
-  ast_t* super, pass_opt_t* opt);
-
-// A self-referential constraint, such as X: Node[Node[X]], can make the
-// same-entity case recurse through typeargs_could_unify without end, and an
-// intersection of such constraints multiplies the work at each level. Past a
-// fixed depth, or a fixed number of calls for one outermost query, the answer
-// is true, which leaves the decision to the runtime check.
-#define COULD_BE_SUBTYPE_DEPTH_LIMIT 32
-#define COULD_BE_SUBTYPE_CALL_LIMIT 1024
-static __pony_thread_local size_t could_be_subtype_depth = 0;
-static __pony_thread_local size_t could_be_subtype_calls = 0;
-
-static bool nominal_with_typeparams_could_be_subtype(ast_t* sub,
-  ast_t* super, pass_opt_t* opt)
-{
-  if(could_be_subtype_depth == 0)
-    could_be_subtype_calls = 0;
-
-  if((could_be_subtype_depth >= COULD_BE_SUBTYPE_DEPTH_LIMIT) ||
-    (could_be_subtype_calls >= COULD_BE_SUBTYPE_CALL_LIMIT))
-    return true;
-
-  could_be_subtype_depth++;
-  could_be_subtype_calls++;
-  bool r = nominal_with_typeparams_could_be_subtype_impl(sub, super, opt);
-  could_be_subtype_depth--;
-  return r;
-}
-
-static bool nominal_with_typeparams_could_be_subtype_impl(ast_t* sub,
-  ast_t* super, pass_opt_t* opt)
-{
-  switch(ast_id(super))
-  {
-    case TK_NOMINAL:
-    {
-      ast_t* sub_def = (ast_t*)ast_data(sub);
-      ast_t* def = (ast_t*)ast_data(super);
-      ast_t* typeargs = ast_childidx(super, 2);
-
-      if((def == NULL) || (sub_def == NULL))
-        break;
-
-      if(ast_id(def) == TK_INTERFACE)
-        return true;
-
-      if(ast_id(typeargs) == TK_NONE)
-        break;
-
-      if(sub_def != def)
-      {
-        if(ast_id(def) != TK_TRAIT)
-          return false;
-
-        // Reify each trait sub's entity provides with sub's type arguments,
-        // and check that trait against super.
-        AST_GET_CHILDREN(sub_def, sub_id, sub_typeparams, sub_cap,
-          sub_provides);
-        ast_t* sub_typeargs = ast_childidx(sub, 2);
-
-        for(ast_t* p = ast_child(sub_provides); p != NULL;
-          p = ast_sibling(p))
-        {
-          if(ast_id(p) != TK_NOMINAL)
-            continue;
-
-          ast_t* r = reify(p, sub_typeparams, sub_typeargs, opt, true);
-          if(r == NULL)
-            continue;
-
-          bool ok = nominal_with_typeparams_could_be_subtype(r, super, opt);
-          if(r != p)
-            ast_free_unattached(r);
-
-          if(ok)
-            return true;
-        }
-
-        return false;
-      }
-
-      subst_t subst;
-      subst_init(&subst);
-      bool ok = true;
-      ast_t* a = ast_child(ast_childidx(sub, 2));
-      ast_t* b = ast_child(typeargs);
-
-      while(ok && (a != NULL) && (b != NULL))
-      {
-        ok = typeargs_could_unify(&subst, a, b, opt);
-        a = ast_sibling(a);
-        b = ast_sibling(b);
-      }
-
-      subst_free(&subst);
-      return ok;
-    }
-
-    case TK_UNIONTYPE:
-      for(ast_t* member = ast_child(super);
-        member != NULL;
-        member = ast_sibling(member))
-      {
-        if(nominal_with_typeparams_could_be_subtype(sub, member, opt))
-          return true;
-      }
-
-      return false;
-
-    case TK_ISECTTYPE:
-      for(ast_t* member = ast_child(super);
-        member != NULL;
-        member = ast_sibling(member))
-      {
-        if(!nominal_with_typeparams_could_be_subtype(sub, member, opt))
-          return false;
-      }
-
-      return true;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(super);
-      if(unfolded == NULL)
-        return false;
-
-      bool r = nominal_with_typeparams_could_be_subtype(sub, unfolded, opt);
-      if(unfolded != super)
-        ast_free_unattached(unfolded);
-      return r;
-    }
-
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* upper = typeparam_upper(super, opt);
-      if(upper == NULL)
-        return true;
-
-      bool r = nominal_with_typeparams_could_be_subtype(sub, upper, opt);
-      ast_free_unattached(upper);
-      return r;
-    }
-
-    default: {}
-  }
-
-  return is_subtype_ignore_cap(sub, super, NULL, opt);
-}
-
-// Could some reification of the type parameters in sub make sub a subtype of
-// super, ignoring capabilities? A wrong true answer only leaves the decision
-// to the runtime check, so the cases below over-approximate.
-//
-//   - A type parameter could if its constraint can share an inhabitant with
-//     super (see constraints_could_overlap). An unconstrained type parameter
-//     always could.
-//   - A union could only if each of its members could.
-//   - A nominal type that contains a type parameter: see
-//     nominal_with_typeparams_could_be_subtype.
-//   - An intersection or arrow that contains a type parameter anywhere
-//     could. The function returns true without checking its other members.
-//   - A tuple could be a subtype of a union if it could be a subtype of one of
-//     its members, and of a top type only if each of its elements could.
-//   - A type alias is unfolded first.
-//
-// A tuple against any other super gets a plain subtype check, even when its
-// elements contain type parameters. That check can return false for a type
-// that some reification would make a subtype.
-static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
+// The result of a match of two nominal types that aren't proved apart. `r` is
+// the result of the capability check. `overlap` is whether a value can have
+// both types, and isn't OVERLAP_NO. For `related`, see nominal_overlap.
+static matchtype_t nominal_result(matchtype_t r, overlap_t overlap,
+  bool related, ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  switch(ast_id(sub))
-  {
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* upper = typeparam_upper(sub, opt);
-      if(upper == NULL)
-        return true;
+  pony_assert(overlap != OVERLAP_NO);
 
-      bool r = constraints_could_overlap(upper, super, opt);
-      ast_free_unattached(upper);
-      return r;
-    }
+  if(overlap == OVERLAP_INDETERMINATE)
+    match_indet_note(operand, pattern);
 
-    case TK_UNIONTYPE:
-    {
-      for(ast_t* child = ast_child(sub);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!could_be_subtype_ignore_cap(child, super, opt))
-          return false;
-      }
+  if((r != MATCHTYPE_ACCEPT) && !related)
+    note_no_proof(errorf, operand, pattern, overlap, opt);
 
-      return true;
-    }
-
-    case TK_NOMINAL:
-      if(contains_typeparam(sub))
-        return nominal_with_typeparams_could_be_subtype(sub, super, opt);
-      break;
-
-    case TK_ISECTTYPE:
-    case TK_ARROW:
-      if(contains_typeparam(sub))
-        return true;
-      break;
-
-    case TK_TUPLETYPE:
-    {
-      if(ast_id(super) == TK_UNIONTYPE)
-      {
-        for(ast_t* member = ast_child(super);
-          member != NULL;
-          member = ast_sibling(member))
-        {
-          if(could_be_subtype_ignore_cap(sub, member, opt))
-            return true;
-        }
-
-        break;
-      }
-
-      if(!is_top_type(super, true, opt))
-        break;
-
-      for(ast_t* child = ast_child(sub);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!could_be_subtype_ignore_cap(child, super, opt))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(sub);
-      if(unfolded == NULL)
-        return false;
-
-      bool r = could_be_subtype_ignore_cap(unfolded, super, opt);
-      if(unfolded != sub)
-        ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default: {}
-  }
-
-  return is_subtype_ignore_cap(sub, super, NULL, opt);
-}
-
-// True if any arm of `compound` could unify with `other`. Each arm attempt
-// snapshots subst on entry and restores on exit — bindings added by a
-// failed attempt must not leak to the next attempt, and bindings from a
-// successful attempt must not leak past the compound to the outer walk
-// (a bind of A→P from one arm attempt would then block a sibling arm from
-// binding A→Q that would otherwise succeed). Lookups still see outer
-// bindings, so a typeparam already bound by an earlier position is honored
-// inside the arm attempts.
-static bool any_arm_could_unify(subst_t* subst, ast_t* compound, ast_t* other,
-  pass_opt_t* opt)
-{
-  ast_t* arm = ast_child(compound);
-  while(arm != NULL)
-  {
-    subst_checkpoint_t cp = subst_save(subst);
-    bool r = typeargs_could_unify(subst, arm, other, opt);
-    subst_restore(subst, cp);
-
-    if(r)
-      return true;
-
-    arm = ast_sibling(arm);
-  }
-
-  return false;
-}
-
-// True if every arm of `compound` could unify with `other`. Same
-// snapshot/restore discipline as any_arm_could_unify — bindings from one
-// arm are transient. This is safe because compound-arm consistency is not
-// enforced across arms here; outer bindings are still visible via lookup.
-static bool every_arm_could_unify(subst_t* subst, ast_t* compound, ast_t* other,
-  pass_opt_t* opt)
-{
-  ast_t* arm = ast_child(compound);
-  while(arm != NULL)
-  {
-    subst_checkpoint_t cp = subst_save(subst);
-    bool r = typeargs_could_unify(subst, arm, other, opt);
-    subst_restore(subst, cp);
-
-    if(!r)
-      return false;
-
-    arm = ast_sibling(arm);
-  }
-
-  return true;
-}
-
-// Could `other` satisfy the constraint of the type parameter tp? An
-// unconstrained tp admits every type.
-static bool could_satisfy_constraint(ast_t* other, ast_t* tp, pass_opt_t* opt)
-{
-  ast_t* upper = typeparam_upper(tp, opt);
-  if(upper == NULL)
-    return true;
-
-  bool ok = could_be_subtype_ignore_cap(other, upper, opt);
-  ast_free_unattached(upper);
-  return ok;
-}
-
-// True if `other` could inhabit every arm of the intersection `compound`, so
-// the intersection could reify to `other`.
-static bool other_could_inhabit_every_arm(ast_t* compound, ast_t* other,
-  pass_opt_t* opt)
-{
-  ast_t* arm = ast_child(compound);
-  while(arm != NULL)
-  {
-    if(ast_id(arm) == TK_TYPEPARAMREF)
-    {
-      if(!could_satisfy_constraint(other, arm, opt))
-        return false;
-    } else if(!could_be_subtype_ignore_cap(other, arm, opt)) {
-      return false;
-    }
-
-    arm = ast_sibling(arm);
-  }
-
-  return true;
-}
-
-// Could two type-argument positions reify to equal types when at least one
-// side is a union or intersection literal? Callers must have already ruled
-// out the type-parameter branches — a bare type parameter on either side
-// is handled by typeargs_could_unify's earlier branches, whose occurs
-// check would otherwise be bypassed.
-//
-// `subst` is looked up but effectively read-only through this branch:
-// any_arm_could_unify and every_arm_could_unify snapshot on each arm
-// attempt and restore on exit. Outer bindings from an earlier position
-// are honored inside arm attempts (so `Pair[A, (A | U8)]` vs
-// `Pair[String val, (I32 | U8)]` rejects — position 1 sees A bound to
-// String and no arm of the pattern matches). Bindings added inside an
-// arm attempt don't leak — required for `(P | A)` vs `(Q | A)` to accept,
-// which needs each arm to be tried with a fresh A.
-//
-// Rules:
-//   - Same kind (both union or both intersection): each arm on either side
-//     must have some arm on the other side that could unify.
-//   - Mixed kinds (union vs intersection): any arm-vs-arm pair that could
-//     unify accepts. A common subtype of both sides supplies a valid
-//     reification.
-//   - Union vs non-compound: every arm on the union side must could-unify
-//     with the non-compound side. `(X | Y | ...) = W` requires every arm
-//     to reify equal to W (union collapse).
-//   - Intersection vs non-compound: `(X & Y & ...) = W` requires W to be
-//     a subtype of every arm (so W inhabits the intersection). A
-//     typeparam arm accepts W if W could satisfy the arm's constraint
-//     (see other_could_inhabit_every_arm).
-//
-// Residual gap: a typeparam bound inside a compound arm doesn't constrain
-// positions outside the compound. Fully closing that requires backtracking
-// across arm pairings, which is combinatorial.
-static bool compound_types_could_unify(subst_t* subst, ast_t* a, ast_t* b,
-  pass_opt_t* opt)
-{
-  bool a_union = ast_id(a) == TK_UNIONTYPE;
-  bool a_isect = ast_id(a) == TK_ISECTTYPE;
-  bool b_union = ast_id(b) == TK_UNIONTYPE;
-  bool b_isect = ast_id(b) == TK_ISECTTYPE;
-  bool a_compound = a_union || a_isect;
-  bool b_compound = b_union || b_isect;
-
-  pony_assert(a_compound || b_compound);
-
-  if((a_union && b_union) || (a_isect && b_isect))
-  {
-    ast_t* arm = ast_child(a);
-    while(arm != NULL)
-    {
-      if(!any_arm_could_unify(subst, b, arm, opt))
-        return false;
-
-      arm = ast_sibling(arm);
-    }
-
-    arm = ast_child(b);
-    while(arm != NULL)
-    {
-      if(!any_arm_could_unify(subst, a, arm, opt))
-        return false;
-
-      arm = ast_sibling(arm);
-    }
-
-    return true;
-  }
-
-  if(a_compound && b_compound)
-  {
-    ast_t* a_arm = ast_child(a);
-    while(a_arm != NULL)
-    {
-      if(any_arm_could_unify(subst, b, a_arm, opt))
-        return true;
-
-      a_arm = ast_sibling(a_arm);
-    }
-
-    return false;
-  }
-
-  ast_t* compound = a_compound ? a : b;
-  ast_t* other = a_compound ? b : a;
-
-  if(ast_id(compound) == TK_UNIONTYPE)
-    return every_arm_could_unify(subst, compound, other, opt);
-
-  return other_could_inhabit_every_arm(compound, other, opt);
-}
-
-// Two single-method interfaces with different def pointers can still be
-// structurally equivalent — lambda types desugared at different source
-// positions, or a user-defined interface vs a lambda. When
-// typeargs_could_unify encounters two such nominals, it compares the
-// interfaces structurally rather than by identity.
-static bool single_method_interfaces_could_unify(subst_t* subst,
-  ast_t* a, ast_t* a_def, ast_t* b, ast_t* b_def, pass_opt_t* opt)
-{
-  if(ast_id(a_def) != TK_INTERFACE || ast_id(b_def) != TK_INTERFACE)
-    return false;
-
-  // Both must have exactly one member.
-  ast_t* a_members = ast_childidx(a_def, 4);
-  ast_t* b_members = ast_childidx(b_def, 4);
-  ast_t* a_method = ast_child(a_members);
-  ast_t* b_method = ast_child(b_members);
-
-  if(a_method == NULL || b_method == NULL)
-    return false;
-
-  if(ast_sibling(a_method) != NULL || ast_sibling(b_method) != NULL)
-    return false;
-
-  // Reify both methods with their class-level type arguments.
-  ast_t* a_typeparams = ast_childidx(a_def, 1);
-  ast_t* a_typeargs = ast_childidx(a, 2);
-  ast_t* b_typeparams = ast_childidx(b_def, 1);
-  ast_t* b_typeargs = ast_childidx(b, 2);
-
-  ast_t* r_a = reify_method_def(a_method, a_typeparams, a_typeargs, opt);
-  if(r_a == NULL) return false;
-
-  ast_t* r_b = reify_method_def(b_method, b_typeparams, b_typeargs, opt);
-  if(r_b == NULL)
-  {
-    if(r_a != a_method) ast_free_unattached(r_a);
-    return false;
-  }
-
-  bool result = false;
-  ast_t* rr_a = r_a;
-
-  // Structural shape checks.
-  token_id t_a = ast_id(r_a);
-  token_id t_b = ast_id(r_b);
-
-  if(((t_a == TK_NEW) || (t_b == TK_NEW)) && (t_a != t_b))
-    goto cleanup;
-
-  AST_GET_CHILDREN(r_a, a_cap, a_id, a_tps, a_params, a_result, a_guard,
-    a_throws);
-  AST_GET_CHILDREN(r_b, b_cap, b_id, b_tps, b_params, b_result, b_guard,
-    b_throws);
-
-  (void)a_guard;
-  (void)b_guard;
-
-  if(ast_name(a_id) != ast_name(b_id))
-    goto cleanup;
-
-  if((ast_id(a_cap) == TK_AT) != (ast_id(b_cap) == TK_AT))
-    goto cleanup;
-
-  if(ast_childcount(a_tps) != ast_childcount(b_tps))
-    goto cleanup;
-
-  if(ast_childcount(a_params) != ast_childcount(b_params))
-    goto cleanup;
-
-  // If method-level type params exist, reify a's method with b's type params
-  // so both are in the same variable space (mirrors structural_could_match_pattern).
-  if(ast_id(b_tps) != TK_NONE)
-  {
-    ast_t* typeargs = typeargs_naming_typeparams(b_tps);
-
-    rr_a = reify_method_def(r_a, a_tps, typeargs, opt);
-    ast_free_unattached(typeargs);
-
-    a_result = ast_childidx(rr_a, 4);
-    a_throws = ast_childidx(rr_a, 6);
-    a_params = ast_childidx(rr_a, 3);
-  }
-
-  // Throws must match for unification.
-  if((ast_id(a_throws) == TK_QUESTION) != (ast_id(b_throws) == TK_QUESTION))
-    goto cleanup_rr;
-
-  // Result types must be unifiable.
-  if(!typeargs_could_unify(subst, a_result, b_result, opt))
-    goto cleanup_rr;
-
-  // Parameters.
-  {
-    ast_t* ap = ast_child(a_params);
-    ast_t* bp = ast_child(b_params);
-    while(ap != NULL && bp != NULL)
-    {
-      ast_t* a_type = ast_childidx(ap, 1);
-      ast_t* b_type = ast_childidx(bp, 1);
-
-      if(!typeargs_could_unify(subst, a_type, b_type, opt))
-        goto cleanup_rr;
-
-      ap = ast_sibling(ap);
-      bp = ast_sibling(bp);
-    }
-  }
-
-  result = true;
-
-cleanup_rr:
-  if(rr_a != r_a)
-    subst_keep(subst, rr_a);
-
-cleanup:
-  if(r_a != a_method) subst_keep(subst, r_a);
-  if(r_b != b_method) subst_keep(subst, r_b);
-  return result;
-}
-
-static bool eqtype_type(ast_t* a, ast_t* b, void* env)
-{
-  return is_eqtype(a, b, NULL, (pass_opt_t*)env);
-}
-
-// Could two type-argument positions reify to equal types for some
-// substitution of the type parameters they contain?
-//
-// The is_eqtype fast path is cap-aware. The type-parameter fallback
-// deliberately ignores capabilities: the outer entity descriptor identity
-// check at runtime discriminates on the fully reified type arguments'
-// caps, so a compile-time cap check on the pair itself would spuriously
-// reject matches the runtime would accept.
-//
-// `subst` threads a substitution through the recursion so repeated
-// occurrences of the same type parameter across positions must reify to
-// the same type. Compound branches thread subst too, but each arm attempt
-// snapshots and restores it (see any_arm_could_unify) so within-compound
-// bindings are transient.
-//
-//   - eqtype pairs unify.
-//   - a bare type parameter unifies with a type that, under some
-//     reification, could satisfy the parameter's constraint, ignoring caps
-//     (see could_be_subtype_ignore_cap); an unconstrained parameter unifies
-//     with anything. The parameter's def must not appear inside a generative
-//     constructor on the other side, looking through bindings already in
-//     subst (occurs check): no reification satisfies A = f(A) without an
-//     infinite type. Occurrences in a union or intersection arm are not
-//     generative — A vs (A | U8) can unify. If the parameter is already bound
-//     in subst, the recorded binding must in turn unify with the other side.
-//     On a miss we record the binding, unless the parameter appears anywhere
-//     in the other side through subst; then we accept without binding, so
-//     subst never holds a cycle.
-//   - two type parameters unify when either side is bound in subst and its
-//     binding unifies with the other side, or when neither side is bound
-//     and their constraints share any common inhabitant (see
-//     constraints_could_overlap for the check and its over-approximation
-//     trade-offs). The two-typeparam case doesn't add its own binding —
-//     that would require unifying two unification variables — but honors
-//     bindings recorded by earlier positions.
-//   - a union or intersection literal on either side (with neither side a
-//     bare type parameter) distributes over the arms (see
-//     compound_types_could_unify).
-//   - an arrow type (viewpoint adaptation) on either side: when both
-//     sides are arrows with the same left-hand side and the same marks
-//     (viewpoint_arrow_same_marks), the viewpoint is deterministic so the
-//     arrows unify iff the right-hand sides do.
-//     Otherwise, each arrow is reduced to its viewpoint bound
-//     (viewpoint_upper when the leftmost viewpoint is `this`, viewpoint_lower
-//     otherwise), falling back to the arrow's right-hand side if that bound
-//     is NULL, and the results are compared recursively.
-//   - two same-definition nominals unify when every pair of type arguments
-//     recursively unifies.
-//   - two tuples unify when they have the same arity and every element
-//     pair recursively unifies.
-//   - a type alias reference is unfolded and re-tried.
-//   - anything else does not unify.
-static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
-  pass_opt_t* opt)
-{
-  if(is_eqtype(a, b, NULL, opt))
-    return true;
-
-  if(ast_id(a) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(a);
-    if(unfolded == NULL)
-      return false;
-
-    bool r = typeargs_could_unify(subst, unfolded, b, opt);
-    if(unfolded != a)
-      subst_keep(subst, unfolded);
-    return r;
-  }
-
-  if(ast_id(b) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(b);
-    if(unfolded == NULL)
-      return false;
-
-    bool r = typeargs_could_unify(subst, a, unfolded, opt);
-    if(unfolded != b)
-      subst_keep(subst, unfolded);
-    return r;
-  }
-
-  bool a_tp = ast_id(a) == TK_TYPEPARAMREF;
-  bool b_tp = ast_id(b) == TK_TYPEPARAMREF;
-
-  if(a_tp && b_tp)
-  {
-    ast_t* a_def = typeparam_root((ast_t*)ast_data(a));
-    ast_t* b_def = typeparam_root((ast_t*)ast_data(b));
-
-    // If either side is bound in subst, recurse through the binding — a
-    // later position that pairs an already-bound typeparam with another
-    // typeparam must check the bound value, not just constraint overlap.
-    ast_t* a_bound = subst_lookup(subst, a_def);
-    ast_t* b_bound = subst_lookup(subst, b_def);
-    if(a_bound != NULL && b_bound != NULL)
-      return typeargs_could_unify(subst, a_bound, b_bound, opt);
-    if(a_bound != NULL)
-      return typeargs_could_unify(subst, a_bound, b, opt);
-    if(b_bound != NULL)
-      return typeargs_could_unify(subst, a, b_bound, opt);
-
-    ast_t* a_up = typeparam_upper(a, opt);
-    ast_t* b_up = typeparam_upper(b, opt);
-    bool r;
-
-    if((a_up == NULL) || (b_up == NULL))
-      r = true;
-    else
-      r = constraints_could_overlap(a_up, b_up, opt);
-
-    if(a_up != NULL) ast_free_unattached(a_up);
-    if(b_up != NULL) ast_free_unattached(b_up);
-    return r;
-  }
-
-  if(a_tp || b_tp)
-  {
-    ast_t* tp = a_tp ? a : b;
-    ast_t* other = a_tp ? b : a;
-
-    ast_t* tp_def = typeparam_root((ast_t*)ast_data(tp));
-    if(typeparam_occurs_in(subst, tp_def, other, false))
-      return false;
-
-    ast_t* bound = subst_lookup(subst, tp_def);
-    if(bound != NULL)
-      return typeargs_could_unify(subst, bound, other, opt);
-
-    if(!could_satisfy_constraint(other, tp, opt))
-      return false;
-
-    // Binding tp to a type that reaches tp through a union or intersection
-    // would put a cycle in subst, so leave it unbound and accept.
-    if(typeparam_occurs_in(subst, tp_def, other, true))
-      return true;
-
-    subst_bind(subst, tp_def, other);
-    return true;
-  }
-
-  if((ast_id(a) == TK_UNIONTYPE) || (ast_id(a) == TK_ISECTTYPE)
-    || (ast_id(b) == TK_UNIONTYPE) || (ast_id(b) == TK_ISECTTYPE))
-  {
-    return compound_types_could_unify(subst, a, b, opt);
-  }
-
-  if(ast_id(a) == TK_ARROW || ast_id(b) == TK_ARROW)
-  {
-    if((ast_id(a) == TK_ARROW) && (ast_id(b) == TK_ARROW) &&
-      viewpoint_arrow_same_marks(a, b, eqtype_type, opt))
-    {
-      ast_t* a_left = ast_child(a);
-      ast_t* b_left = ast_child(b);
-
-      bool same_lhs = false;
-
-      if(ast_id(a_left) == ast_id(b_left))
-      {
-        switch(ast_id(a_left))
-        {
-          case TK_THISTYPE:
-            same_lhs = true;
-            break;
-
-          case TK_TYPEPARAMREF:
-            same_lhs = typeparam_root((ast_t*)ast_data(a_left)) ==
-                        typeparam_root((ast_t*)ast_data(b_left));
-            break;
-
-          // A refcap is not a type, so is_eqtype can't compare it. Equal
-          // refcaps are the same viewpoint.
-          case TK_ISO:
-          case TK_TRN:
-          case TK_REF:
-          case TK_VAL:
-          case TK_BOX:
-          case TK_TAG:
-            same_lhs = true;
-            break;
-
-          default:
-            same_lhs = is_eqtype(a_left, b_left, NULL, opt);
-            break;
-        }
-      }
-
-      if(same_lhs)
-      {
-        ast_t* a_right = ast_sibling(a_left);
-        ast_t* b_right = ast_sibling(b_left);
-        return typeargs_could_unify(subst, a_right, b_right, opt);
-      }
-    }
-
-    ast_t* r_a = a;
-    ast_t* r_b = b;
-    bool a_owned = false;
-    bool b_owned = false;
-
-    if(ast_id(a) == TK_ARROW)
-    {
-      AST_GET_CHILDREN(a, a_left, a_right);
-      if(arrow_leftmost_is_thistype(a))
-        r_a = viewpoint_upper(a, opt);
-      else
-        r_a = viewpoint_lower(a, opt);
-
-      if(r_a != NULL)
-        a_owned = true;
-      else
-        r_a = a_right;
-    }
-
-    if(ast_id(b) == TK_ARROW)
-    {
-      AST_GET_CHILDREN(b, b_left, b_right);
-      if(arrow_leftmost_is_thistype(b))
-        r_b = viewpoint_upper(b, opt);
-      else
-        r_b = viewpoint_lower(b, opt);
-
-      if(r_b != NULL)
-        b_owned = true;
-      else
-        r_b = b_right;
-    }
-
-    bool result = typeargs_could_unify(subst, r_a, r_b, opt);
-
-    if(a_owned) subst_keep(subst, r_a);
-    if(b_owned) subst_keep(subst, r_b);
-
-    return result;
-  }
-
-  if((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL))
-  {
-    ast_t* a_def = (ast_t*)ast_data(a);
-    ast_t* b_def = (ast_t*)ast_data(b);
-
-    if(a_def != b_def)
-      return single_method_interfaces_could_unify(subst, a, a_def, b, b_def,
-        opt);
-
-    ast_t* a_typeargs = ast_childidx(a, 2);
-    ast_t* b_typeargs = ast_childidx(b, 2);
-
-    ast_t* a_arg = ast_child(a_typeargs);
-    ast_t* b_arg = ast_child(b_typeargs);
-
-    while((a_arg != NULL) && (b_arg != NULL))
-    {
-      if(!typeargs_could_unify(subst, a_arg, b_arg, opt))
-        return false;
-
-      a_arg = ast_sibling(a_arg);
-      b_arg = ast_sibling(b_arg);
-    }
-
-    return (a_arg == NULL) && (b_arg == NULL);
-  }
-
-  if((ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE))
-  {
-    ast_t* a_elem = ast_child(a);
-    ast_t* b_elem = ast_child(b);
-
-    while((a_elem != NULL) && (b_elem != NULL))
-    {
-      if(!typeargs_could_unify(subst, a_elem, b_elem, opt))
-        return false;
-
-      a_elem = ast_sibling(a_elem);
-      b_elem = ast_sibling(b_elem);
-    }
-
-    return (a_elem == NULL) && (b_elem == NULL);
-  }
-
-  return false;
-}
-
-// Pairwise match of two type-argument lists for same-definition nominals.
-//
-// For each pair:
-//   - is_eqtype: the pair matches.
-//   - both sides fully concrete but not eqtype: reject.
-//   - a type parameter appears in either side: check whether the pair could
-//     unify under some reification of the type parameters.
-//
-// A single failing pair rejects the whole list.
-static matchtype_t match_typeargs_pairwise(ast_t* o_typeargs, ast_t* p_typeargs,
-  pass_opt_t* opt)
-{
-  ast_t* o_arg = ast_child(o_typeargs);
-  ast_t* p_arg = ast_child(p_typeargs);
-
-  matchtype_t ok = MATCHTYPE_ACCEPT;
-  subst_t subst;
-  subst_init(&subst);
-
-  while((o_arg != NULL) && (p_arg != NULL))
-  {
-    matchtype_t pair;
-
-    if(is_eqtype(o_arg, p_arg, NULL, opt))
-      pair = MATCHTYPE_ACCEPT;
-    else if(!contains_typeparam(o_arg) && !contains_typeparam(p_arg))
-      pair = MATCHTYPE_REJECT;
-    else if(typeargs_could_unify(&subst, o_arg, p_arg, opt))
-      pair = MATCHTYPE_ACCEPT;
-    else
-      pair = MATCHTYPE_REJECT;
-
-    if((pair == MATCHTYPE_REJECT) && (ok == MATCHTYPE_ACCEPT))
-      ok = MATCHTYPE_REJECT;
-
-    o_arg = ast_sibling(o_arg);
-    p_arg = ast_sibling(p_arg);
-  }
-
-  subst_free(&subst);
-  return ok;
+  return deny_eph_apart(r, operand, pattern, errorf, opt);
 }
 
 static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
-  token_id o_cap = type_cap(operand);
-  token_id o_eph = type_eph(operand);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
-  token_id p_cap = type_cap(pattern);
-  token_id p_eph = type_eph(pattern);
+  bool related;
+  overlap_t overlap = nominal_overlap(pattern, operand, &related, opt);
 
-  // We say the pattern provides the operand if it is a subtype without taking
-  // capabilities into account.
-  bool provides = is_subtype_ignore_cap(pattern, operand, NULL, opt);
-
-  // The checks below, up to the REJECT, decide which pairs reach
-  // could_overlap: a pair they accept skips it. They can't prove that the
-  // types share no value. If the strict subtype check rejects but the operand
-  // and pattern share the same entity definition, the rejection may be caused
-  // solely by type arguments that cannot be proved equivalent when a type
-  // parameter is involved. Re-check the type arguments pairwise; a type
-  // parameter can reify to make the pair equal at runtime, and a
-  // same-definition entity pattern is discriminated at runtime by descriptor
-  // identity of the fully reified type. See #723.
-  if(!provides)
+  if(overlap == OVERLAP_NO)
   {
-    ast_t* operand_def = (ast_t*)ast_data(operand);
-    ast_t* pattern_def = (ast_t*)ast_data(pattern);
+    if(report_reject)
+      note_not_subtype(errorf, operand, pattern, pattern, operand, opt);
 
-    if(operand_def == pattern_def
-      && match_typeargs_pairwise(o_typeargs, p_typeargs, opt)
-        == MATCHTYPE_ACCEPT)
-    {
-      provides = true;
-    }
+    return MATCHTYPE_REJECT;
   }
 
-  overlap_t overlap = OVERLAP_NO;
-
-  if(!provides)
-  {
-    overlap = reject_overlap(operand, pattern, opt);
-
-    if(overlap == OVERLAP_NO)
-    {
-      if((errorf != NULL) && report_reject)
-      {
-        ast_error_frame(errorf, pattern,
-          "%s cannot match %s: %s isn't a subtype of %s",
-          ast_print_type(operand, opt->strtab),
-          ast_print_type(pattern, opt->strtab),
-          ast_print_type_no_cap(pattern, opt->strtab),
-          ast_print_type_no_cap(operand, opt->strtab));
-      }
-
-      return MATCHTYPE_REJECT;
-    }
-  }
-
-  // If the operand refcap can't match the pattern refcap, deny the match.
-  matchtype_t r = MATCHTYPE_ACCEPT;
-
-  if(!is_cap_sub_cap(o_cap, o_eph,
-    p_cap, p_eph))
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s could violate capabilities: "
-        "%s%s isn't a subcap of %s%s",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
-        cap_print(o_cap), cap_print(o_eph),
-        cap_print(p_cap), cap_print(p_eph));
-
-        if(is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap,
-          p_eph))
-          ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
-  }
-
-    r = MATCHTYPE_DENY_CAP;
-  }
-
-  if(!provides)
-    return relaxed_result(r, overlap, operand, pattern, errorf, "entity", opt);
-
-#ifndef PONY_NDEBUG
-  log_accepted_pair(r, operand, pattern, "entity", opt);
-#endif
-
-  return r;
-}
-
-// Same-def match in an open-ended provides walk: the operand's declared
-// provides list is followed transitively; at any reified provided nominal
-// whose def matches the pattern's, the type-argument pair is checked with
-// match_typeargs_pairwise, which accepts when a type parameter could reify
-// to make the pair equal. See #5859.
-//
-// Handles nominal provides only. Structural interface satisfaction is
-// handled separately in structural_could_match_pattern below.
-//
-// The walk terminates because Pony rejects cyclic trait/interface provides
-// declarations at compile time ("traits and interfaces can't be recursive"),
-// so the provides DAG the walk follows is finite.
-static bool provides_could_match_pattern(ast_t* operand, ast_t* pattern,
-  pass_opt_t* opt)
-{
-  if(ast_id(operand) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(operand);
-    if(unfolded == NULL)
-      return false;
-    bool r = provides_could_match_pattern(unfolded, pattern, opt);
-    if(unfolded != operand)
-      ast_free_unattached(unfolded);
-    return r;
-  }
-
-  if(ast_id(operand) != TK_NOMINAL)
-    return false;
-
-  ast_t* operand_def = (ast_t*)ast_data(operand);
-  ast_t* pattern_def = (ast_t*)ast_data(pattern);
-  ast_t* o_typeargs = ast_childidx(operand, 2);
-  ast_t* p_typeargs = ast_childidx(pattern, 2);
-
-  if(operand_def == pattern_def)
-  {
-    return match_typeargs_pairwise(o_typeargs, p_typeargs, opt)
-      == MATCHTYPE_ACCEPT;
-  }
-
-  AST_GET_CHILDREN(operand_def, o_id, o_typeparams, o_defcap, o_provides);
-  ast_t* child = ast_child(o_provides);
-  while(child != NULL)
-  {
-    ast_t* r_child = reify(child, o_typeparams, o_typeargs, opt, true);
-    pony_assert(r_child != NULL);
-
-    bool matched = provides_could_match_pattern(r_child, pattern, opt);
-
-    if(r_child != child)
-      ast_free_unattached(r_child);
-
-    if(matched)
-      return true;
-
-    child = ast_sibling(child);
-  }
-
-  return false;
-}
-
-// Loose structural match: could the operand entity structurally satisfy the
-// pattern interface for some reification of type parameters in their type
-// arguments?
-//
-// Mirrors is_nominal_sub_structural in subtype.c but replaces strict subtype
-// checks on method result types and parameter types with
-// typeargs_could_unify. This avoids duplicating the four subtype recursion
-// sites in is_reified_fun_sub_fun — we only need to know whether a
-// reification COULD make the method signatures compatible, not whether they
-// ARE compatible right now.
-//
-// Structural checks that remain strict: method existence, name match,
-// fun/be/new kind compatibility, type-parameter count, parameter count,
-// bareness, and throws. Receiver capability and type-parameter constraints
-// are not checked here; any mismatch is caught by the full structural
-// subtype check at runtime, so this is a safe over-approximation.
-static bool structural_could_match_pattern(ast_t* operand, ast_t* pattern,
-  pass_opt_t* opt)
-{
-  ast_t* sub_def = (ast_t*)ast_data(operand);
-  ast_t* super_def = (ast_t*)ast_data(pattern);
-
-  if(ast_has_annotation(sub_def, "nosupertype", opt->strtab))
-    return false;
-
-  if(is_bare(operand, opt) != is_bare(pattern, opt))
-    return false;
-
-  ast_t* sub_typeargs = ast_childidx(operand, 2);
-  ast_t* sub_typeparams = ast_childidx(sub_def, 1);
-
-  ast_t* super_typeargs = ast_childidx(pattern, 2);
-  ast_t* super_typeparams = ast_childidx(super_def, 1);
-
-  ast_t* super_members = ast_childidx(super_def, 4);
-  ast_t* super_member = ast_child(super_members);
-
-  subst_t subst;
-  subst_init(&subst);
-
-  while(super_member != NULL)
-  {
-    ast_t* s_member = super_member;
-
-    if(ast_id(s_member) == TK_METHODGROUP)
-      s_member = ast_child(s_member);
-
-    ast_t* super_member_id = ast_childidx(s_member, 1);
-    ast_t* sub_member = ast_get(sub_def, ast_name(super_member_id));
-
-    if((sub_member != NULL) && (ast_id(sub_member) == TK_METHODGROUP))
-      sub_member = ast_child(sub_member);
-
-    if((sub_member == NULL) || (ast_id(sub_member) != TK_FUN &&
-      ast_id(sub_member) != TK_BE && ast_id(sub_member) != TK_NEW))
-    {
-      subst_free(&subst);
-      return false;
-    }
-
-    // Reify both methods with their class-level type arguments.
-    ast_t* r_sub = reify_method_def(sub_member, sub_typeparams,
-      sub_typeargs, opt);
-    pony_assert(r_sub != NULL);
-
-    ast_t* r_super = reify_method_def(s_member, super_typeparams,
-      super_typeargs, opt);
-    pony_assert(r_super != NULL);
-
-    // Structural shape checks (these don't depend on type-arg reification).
-    token_id tsub = ast_id(r_sub);
-    token_id tsuper = ast_id(r_super);
-
-    // A constructor can only match a constructor.
-    if(((tsub == TK_NEW) || (tsuper == TK_NEW)) && (tsub != tsuper))
-    {
-      if(r_sub != sub_member) ast_free_unattached(r_sub);
-      if(r_super != super_member) ast_free_unattached(r_super);
-      subst_free(&subst);
-      return false;
-    }
-
-    AST_GET_CHILDREN(r_sub, sub_cap, sub_id, sub_tps, sub_params,
-      sub_result, sub_guard, sub_throws);
-    AST_GET_CHILDREN(r_super, super_cap, super_id, super_tps, super_params,
-      super_result, super_guard, super_throws);
-
-    (void)sub_guard;
-    (void)super_guard;
-
-    // Must have same number of type parameters and parameters.
-    if(ast_childcount(sub_tps) != ast_childcount(super_tps)
-      || ast_childcount(sub_params) != ast_childcount(super_params))
-    {
-      if(r_sub != sub_member) ast_free_unattached(r_sub);
-      if(r_super != super_member) ast_free_unattached(r_super);
-      subst_free(&subst);
-      return false;
-    }
-
-    // Bareness must match.
-    bool sub_bare = ast_id(sub_cap) == TK_AT;
-    bool super_bare = ast_id(super_cap) == TK_AT;
-    if(sub_bare != super_bare)
-    {
-      if(r_sub != sub_member) ast_free_unattached(r_sub);
-      if(r_super != super_member) ast_free_unattached(r_super);
-      subst_free(&subst);
-      return false;
-    }
-
-    // If the super method has method-level type params, reify the sub method
-    // with the super's type params so both are in the same variable space
-    // (mirrors is_fun_sub_fun).
-    ast_t* rr_sub = r_sub;
-    if(ast_id(super_tps) != TK_NONE)
-    {
-      ast_t* typeargs = typeargs_naming_typeparams(super_tps);
-
-      rr_sub = reify_method_def(r_sub, sub_tps, typeargs, opt);
-      ast_free_unattached(typeargs);
-
-      // Re-extract children from the re-reified sub method.
-      sub_result = ast_childidx(rr_sub, 4);
-      sub_throws = ast_childidx(rr_sub, 6);
-      sub_params = ast_childidx(rr_sub, 3);
-    }
-
-    // Park reified trees on the substitution so typeargs_could_unify's
-    // subst bindings (which point into these trees) stay valid across
-    // method iterations. subst_free releases them at the end.
-    if(rr_sub != r_sub) subst_keep(&subst, rr_sub);
-    if(r_sub != sub_member) subst_keep(&subst, r_sub);
-    if(r_super != super_member) subst_keep(&subst, r_super);
-
-    // Covariant result: could the types unify?
-    if(!typeargs_could_unify(&subst, sub_result, super_result, opt))
-    {
-      subst_free(&subst);
-      return false;
-    }
-
-    // Contravariant parameters: could each pair unify?
-    ast_t* sub_param = ast_child(sub_params);
-    ast_t* super_param = ast_child(super_params);
-    bool params_ok = true;
-    while((sub_param != NULL) && (super_param != NULL))
-    {
-      ast_t* sub_type = ast_childidx(sub_param, 1);
-      ast_t* super_type = ast_childidx(super_param, 1);
-
-      if(!typeargs_could_unify(&subst, sub_type, super_type, opt))
-      {
-        params_ok = false;
-        break;
-      }
-
-      sub_param = ast_sibling(sub_param);
-      super_param = ast_sibling(super_param);
-    }
-
-    if(!params_ok)
-    {
-      subst_free(&subst);
-      return false;
-    }
-
-    // Covariant throws.
-    if((ast_id(sub_throws) == TK_QUESTION) &&
-      (ast_id(super_throws) != TK_QUESTION))
-    {
-      subst_free(&subst);
-      return false;
-    }
-
-    super_member = ast_sibling(super_member);
-  }
-
-  subst_free(&subst);
-  return true;
-}
-
-static matchtype_t check_nominal_match_trait_cap(ast_t* operand,
-  ast_t* pattern, token_id o_cap, token_id o_eph, token_id p_cap,
-  token_id p_eph, errorframe_t* errorf, pass_opt_t* opt)
-{
-  token_id check_eph = in_mode(MODE_OPERAND_EPH) ? o_eph : TK_EPHEMERAL;
-
-  if(!is_cap_sub_cap(o_cap, check_eph, p_cap, p_eph))
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s could violate capabilities: "
-        "%s%s isn't a subcap of %s%s",
-        ast_print_type(operand, opt->strtab),
-        ast_print_type(pattern, opt->strtab),
-        cap_print(o_cap), cap_print(o_eph),
-        cap_print(p_cap), cap_print(p_eph));
-
-      if(in_mode(MODE_OPERAND_EPH) &&
-        is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
-      {
-        ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
-      }
-    }
-
-    return MATCHTYPE_DENY_CAP;
-  }
-
-  return MATCHTYPE_ACCEPT;
+  matchtype_t r = check_nominal_cap(operand, pattern, type_eph(operand),
+    errorf, opt);
+  return nominal_result(r, overlap, related, operand, pattern, errorf, opt);
 }
 
 static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
-  token_id o_cap = type_cap(operand);
-  token_id o_eph = type_eph(operand);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
-  token_id p_cap = type_cap(pattern);
-  token_id p_eph = type_eph(pattern);
+  bool related;
+  overlap_t overlap = nominal_overlap(operand, pattern, &related, opt);
 
-  bool subtype = is_subtype_ignore_cap(operand, pattern, NULL, opt);
-  bool provides = subtype;
+  // When a class K fits an interface I[C iso^], the runtime test for an
+  // I[C iso] takes a K. So the K tag member of an (I[C iso] val | K tag) has to
+  // deny the I[C iso] val, or a trace reads a K that is held as a tag.
+  // TODO(#8678): this has to hold for traits, for a class pattern and for two
+  // forms of one class too. But a match can take an object out of a tuple by a
+  // narrower type for another element, and the trace of a tuple element doesn't
+  // look for that. So a rule that denies more frees objects that are in use.
+  if((overlap == OVERLAP_NO) && in_mode(MODE_SUBTYPE_ONLY) &&
+    (ast_id((ast_t*)ast_data(pattern)) == TK_INTERFACE) &&
+    (has_type_forms(operand) || has_type_forms(pattern)) &&
+    (overlap_any_form_sub(operand, pattern, opt) == OVERLAP_MAYBE))
+    overlap = OVERLAP_MAYBE;
 
-  // The checks below, up to the REJECT, decide which pairs reach
-  // could_overlap: a pair they accept skips it. They can't prove that the
-  // types share no value. If the strict subtype check rejects, the rejection
-  // may be caused solely by type arguments that cannot be proved equivalent
-  // when a type parameter is involved. Walk the operand's `provides`
-  // transitively: at any reified provided type that shares its def with the
-  // pattern, a type parameter could reify to make the pair equal at runtime,
-  // and the reachable-trait bitmap discriminates on the fully reified type.
-  // See #5859.
-  //
-  // Struct operands are excluded: a struct is never a subtype of a trait or an
-  // interface, and it has no object header to dispatch a call with. A struct
-  // also keeps the REJECT below (see reject_overlap).
-  if(!provides
-    && ast_id((ast_t*)ast_data(operand)) != TK_STRUCT
-    && provides_could_match_pattern(operand, pattern, opt))
-    provides = true;
-
-  // If the nominal provides walk didn't find a match and the pattern is an
-  // interface, the class may still satisfy it structurally (no `is I`
-  // declaration). Check whether the entity's methods could match the
-  // interface's methods for some reification of the type parameters. See
-  // #5863.
-  if(!provides
-    && ast_id((ast_t*)ast_data(operand)) != TK_STRUCT
-    && ast_id((ast_t*)ast_data(pattern)) == TK_INTERFACE
-    && structural_could_match_pattern(operand, pattern, opt))
-    provides = true;
-
-  overlap_t overlap = OVERLAP_NO;
-
-  if(!provides)
+  if(overlap == OVERLAP_NO)
   {
-    overlap = reject_overlap(operand, pattern, opt);
+    if(report_reject)
+      note_not_subtype(errorf, operand, pattern, operand, pattern, opt);
 
-    if(overlap == OVERLAP_NO)
-    {
-      if((errorf != NULL) && report_reject)
-      {
-        ast_error_frame(errorf, pattern,
-          "%s cannot match %s: %s isn't a subtype of %s",
-          ast_print_type(operand, opt->strtab),
-          ast_print_type(pattern, opt->strtab),
-          ast_print_type_no_cap(operand, opt->strtab),
-          ast_print_type_no_cap(pattern, opt->strtab));
-      }
-
-      return MATCHTYPE_REJECT;
-    }
+    return MATCHTYPE_REJECT;
   }
 
-  // If the operand refcap can't match the pattern refcap, deny the match.
-  matchtype_t r = check_nominal_match_trait_cap(operand, pattern, o_cap,
-    o_eph, p_cap, p_eph, errorf, opt);
-
-  if(!provides)
-    return relaxed_result(r, overlap, operand, pattern, errorf, "trait", opt);
-
-  if(!subtype)
-    r = deny_concrete_eph_apart(r, operand, pattern, errorf, opt);
-
-#ifndef PONY_NDEBUG
-  log_accepted_pair(r, operand, pattern, "trait", opt);
-#endif
-
-  return r;
+  matchtype_t r = check_nominal_cap(operand, pattern, trait_check_eph(operand),
+    errorf, opt);
+  return nominal_result(r, overlap, related, operand, pattern, errorf, opt);
 }
 
 static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
@@ -4410,29 +2732,14 @@ static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
 {
   if(is_bare(operand, opt) != is_bare(pattern, opt))
   {
-    if((errorf != NULL) && report_reject)
-    {
-      ast_error_frame(errorf, pattern,
-        "%s cannot match %s: %s isn't a subtype of %s",
-        ast_print_type(operand, opt->strtab),
-        ast_print_type(pattern, opt->strtab),
-        ast_print_type_no_cap(operand, opt->strtab),
-        ast_print_type_no_cap(pattern, opt->strtab));
-    }
+    if(report_reject)
+      note_not_subtype(errorf, operand, pattern, operand, pattern, opt);
 
     return MATCHTYPE_REJECT;
   }
 
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
-  token_id o_cap = type_cap(operand);
-  token_id o_eph = type_eph(operand);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
-  token_id p_cap = type_cap(pattern);
-  token_id p_eph = type_eph(pattern);
-
-  // If the operand refcap can't match the pattern refcap, deny the match.
-  matchtype_t r = check_nominal_match_trait_cap(operand, pattern, o_cap, o_eph,
-    p_cap, p_eph, errorf, opt);
+  matchtype_t r = check_nominal_cap(operand, pattern, trait_check_eph(operand),
+    errorf, opt);
   return deny_concrete_eph_apart(r, operand, pattern, errorf, opt);
 }
 
@@ -4886,15 +3193,6 @@ matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
   proof = proof && !stopped.set;
   match_indet_clear(&stopped);
   return proof ? MATCHTYPE_REJECT : MATCHTYPE_DENY_EPH;
-}
-
-matchtype_t is_matchtype_subtype_only(ast_t* operand, ast_t* pattern,
-  pass_opt_t* opt)
-{
-  int saved = mode_enter(MODE_SUBTYPE_ONLY);
-  matchtype_t r = match_quiet(operand, pattern, opt);
-  match_mode = saved;
-  return r;
 }
 
 matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
