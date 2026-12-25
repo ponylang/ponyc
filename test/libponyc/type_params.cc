@@ -5471,6 +5471,39 @@ TEST_F(TypeParamsTest, RecursiveMethodKeepsWhichTypeParametersAreConcrete)
     "  fun f(g: G[C val]): T[C val] => g\n";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
+
+  // All of these constraints are the type Mk. A union doesn't make W need a
+  // concrete type argument, so W can be (C | D).
+  const char* constraints[][2] =
+  {
+    {"Mk", "(Mk | Mk)"},
+    {"Mk", "(Mk | C)"},
+    {"Same[Mk]", "Same[(Mk | Mk)]"},
+  };
+
+  for(const char* const* c : constraints)
+  {
+    std::string params = std::string("[Z: ") + c[0] + ", W: " + c[1] + "]";
+    std::string both = "interface val Mk\n"
+      "  new val create()\n"
+      "  fun name(): String\n"
+      "type Same[Q: Any val] is Q\n"
+      "class val C\n"
+      "  new val create() => None\n"
+      "  fun name(): String => \"C\"\n"
+      "interface val T[Q: Any val]\n"
+      "  fun m" + params + "(): (T[Z], T[W])\n"
+      "  fun k[K: Q](): String\n"
+      "interface val G[Q: Any val]\n"
+      "  fun m" + params + "(): (G[Z], G[W])\n"
+      "  fun k[K: Mk](): String\n"
+      "primitive P\n"
+      "  fun f(g: G[C]): T[C] => g\n";
+
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(both.c_str(), "function body isn't the result type");
+  }
 }
 
 TEST_F(TypeParamsTest, RecursiveBoundedMethodWithTwoTypeParameters)
@@ -6647,6 +6680,25 @@ TEST_F(TypeParamsTest, ClausesCoverAGuardThroughABound)
   TearDown();
   SetUp();
 
+  // An H[String] is an H[Y] when Y is a String. N's guard says nothing about X,
+  // so only T's does that.
+  const char* in_typearg =
+    "interface val H[Q: Any val]\n"
+    "  fun c(q: Q)\n"
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X, V: Any val](): U8\n"
+    "    iftype V <: H[String] and X <: String\n"
+    "  fun f[X: A, Y: X, V: Any val](): (U8 | None)\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X, V: Any val](): U8 iftype V <: H[Y]\n"
+    "  fun f[X: A, Y: X, V: Any val](): (U8 | None)\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  DO(test_compile(in_typearg, "expr"));
+
+  TearDown();
+  SetUp();
+
   // Here N's guard needs more than T's.
   const char* rejected =
     "interface val T[A: Any val]\n"
@@ -6843,6 +6895,64 @@ TEST_F(TypeParamsTest, GuardedBoundInATypeArgumentUsesTheInterfacesTypeArgument)
     "  fun conv(n: N[U8]): T[U8, A]\n";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, RecursiveMethodsWithGuardsThatMakeACycle)
+{
+  // The guards and the constraints of the methods can together bound the type
+  // parameters by each other.
+  struct program_t
+  {
+    const char* params;
+    const char* first;
+    const char* second;
+    bool accepted;
+  };
+
+  const program_t programs[] =
+  {
+    {"M: B", "SELF[B, A] iftype A <: M", "SELF[A, M] iftype A <: S1", false},
+    {"M: (A & S2), N: M", "SELF[N, B] iftype M <: S1",
+      "SELF[M, A] iftype A <: S2", true},
+    {"M: A, N: M", "SELF[A, N] iftype B <: M", "SELF[N, A] iftype B <: A",
+      true},
+    {"M: A, N: B", "SELF[A, B] iftype N <: A", "SELF[N, A] iftype M <: A",
+      true},
+  };
+
+  for(const program_t& p : programs)
+  {
+    std::string src =
+      "trait val S1\n"
+      "  fun s1(): U8\n"
+      "trait val S2\n"
+      "  fun s2(): U8\n";
+
+    for(const char* name : {"TT", "NN"})
+    {
+      std::string method = std::string("  fun f[") + p.params + "](): ";
+      std::string type = "interface val SELF[A: Any val, B: Any val]\n" +
+        method + p.first + "\n" + method + p.second + "\n" + method +
+        "Any val\n";
+
+      for(size_t at = type.find("SELF"); at != std::string::npos;
+        at = type.find("SELF"))
+        type.replace(at, 4, name);
+
+      src += type;
+    }
+
+    src += "primitive P\n"
+      "  fun g[A: Any val, B: Any val](n: NN[A, B]): TT[A, B] => n\n";
+
+    TearDown();
+    SetUp();
+
+    if(p.accepted)
+      DO(test_compile(src.c_str(), "expr"));
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
 }
 
 TEST_F(TypeParamsTest, SpecializationHiddenThroughABoundAccepted)

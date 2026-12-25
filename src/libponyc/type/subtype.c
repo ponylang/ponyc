@@ -6729,10 +6729,13 @@ static bool has_only_entities(ast_t* type)
 // How many times the types of a pair can grow before the recursion-divergence
 // guard stops. In a finite chain, a type argument can move from each type
 // parameter to the next one and grow on the way, so types with more parameters
-// can grow more often.
+// can grow more often. The bounds of type parameters count too, and in some
+// chains that end, those grow SUBTYPE_GROWTH_LIMIT times. So the types can grow
+// one time more than that until a part stops. After that, the check mostly
+// fails, and each step can take many times longer than the one before it.
 static size_t growth_limit(ast_t* sub, ast_t* super)
 {
-  size_t limit = SUBTYPE_GROWTH_LIMIT;
+  size_t limit = SUBTYPE_GROWTH_LIMIT + (stopped_a_part ? 0 : 1);
   size_t params = ast_childcount(ast_childidx(super, 2));
 
   if(params > limit)

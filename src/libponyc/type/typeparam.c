@@ -3747,6 +3747,11 @@ bool typeparam_declared_alike(ast_t* a, ast_t* b)
     !written_alike(ast_childidx(a, 1), ast_childidx(b, 1)))
     return false;
 
+  // `Mk` and `(Mk | Mk)` are the same type, but only the first one makes the
+  // type parameter need a concrete type argument.
+  if(is_constructable(a) != is_constructable(b))
+    return false;
+
   if(ast_parent(a) == ast_parent(b))
     return true;
 

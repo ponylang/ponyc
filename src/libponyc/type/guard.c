@@ -736,8 +736,9 @@ bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
     for(ast_t* tp = ast_child(bounds->dependent); tp != NULL;
       tp = ast_sibling(tp))
     {
-      bounds_narrow(bounds->guard, ast_childidx(tp, 1));
-      typeparam_narrow(ast_childidx(tp, 1), bounds->dependent);
+      if(bounds_narrow_all(bounds, ast_childidx(tp, 1), typeparam_root(tp),
+        true))
+        changed = true;
     }
 
     // guard_bounds_make uses the clauses in the order in which they come. With

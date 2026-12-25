@@ -157,8 +157,8 @@ bool typeparam_same_place(ast_t* a, ast_t* b);
 
 // Whether the program declares the type parameters `a` and `b` alike: they are
 // the same one, or they are type parameters of one method, or of two
-// specializations of it, that have the same written constraint. So if one of
-// them needs a concrete type argument, the other one does too.
+// specializations of it, that have the same written constraint, and both or
+// neither of them need a concrete type argument.
 bool typeparam_declared_alike(ast_t* a, ast_t* b);
 
 // Whether `def` is a copy that a comparison made for itself and frees at its

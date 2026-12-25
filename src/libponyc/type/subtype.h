@@ -11,7 +11,8 @@ PONY_EXTERN_C_BEGIN
 
 // The recursion-divergence guard stops a check once its types have grown this
 // many times (type_assume_growth), or as many times as one of its generic types
-// has type parameters, if that's more.
+// has type parameters, if that's more. The first stop in a check can be one
+// time later (see growth_limit).
 #define SUBTYPE_GROWTH_LIMIT 4
 
 // A chain that ends can still take too long. Two methods that reorder ten type
