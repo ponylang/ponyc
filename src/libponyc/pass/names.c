@@ -78,6 +78,38 @@ static bool names_typeargs(pass_opt_t* opt, ast_t* typeargs)
   return true;
 }
 
+// Resolve each name in `type`, a part of an alias's body, that is one of the
+// alias's own type parameters.
+static bool resolve_alias_typeparams(pass_opt_t* opt, ast_t* type,
+  ast_t* typeparams)
+{
+  ast_t* child = ast_child(type);
+
+  while(child != NULL)
+  {
+    // Resolving a name replaces the node.
+    ast_t* next = ast_sibling(child);
+
+    if(!resolve_alias_typeparams(opt, child, typeparams))
+      return false;
+
+    child = next;
+  }
+
+  if((ast_id(type) != TK_NOMINAL) || (ast_id(ast_child(type)) != TK_NONE))
+    return true;
+
+  const char* name = ast_name(ast_childidx(type, 1));
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(ast_name(ast_child(tp)) == name)
+      return names_nominal(opt, type, &type, false);
+  }
+
+  return true;
+}
+
 static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   bool expr)
 {
@@ -87,6 +119,15 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   // The alias body is name-resolved by the names-pass walk; recursion
   // through aliases is legal and checked later by PASS_TYPEALIAS_RECURSION.
   AST_GET_CHILDREN(def, alias_id, typeparams, def_cap, provides);
+
+  // Filling in a default type argument can unfold this reference before that
+  // walk gets to the alias. In the copy of the body, the name of a type
+  // parameter would find nothing, or a different type with the same name.
+  if((ast_id(typeparams) != TK_NONE) &&
+    ((pass_id)ast_checkflag(provides, AST_FLAG_PASS_MASK) <
+      PASS_NAME_RESOLUTION) &&
+    !resolve_alias_typeparams(opt, provides, typeparams))
+    return false;
 
   if(!resolve_default_typeargs(opt, typeparams, typeargs, ast))
     return false;
