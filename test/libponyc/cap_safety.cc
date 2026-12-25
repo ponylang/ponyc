@@ -360,11 +360,22 @@ static const char* const viewpoint_hint_types =
   "class Holder2\n"
   "  let arr: String ref = String\n"
   "  fun hi() => None\n"
+  "  fun gen[A]() => None\n"
+  "class Weakened\n"
+  "  new iso create() => None\n"
+  "  fun iso to_tag() => None\n"
+  "  fun val to_val() => None\n"
+  "  fun ref to_ref(s: String ref) => None\n"
+  "class Owner\n"
+  "  let i: Weakened iso = Weakened\n"
+  "  let t: Weakened trn = Weakened\n"
   "actor Main\n"
   "  new create(env: Env) =>\n"
   "    let h: Holder box = Holder\n"
   "    let g: Holder2 box = Holder2\n"
   "    let c: Holder val = recover val Holder end\n"
+  "    let o: Owner iso = recover iso Owner end\n"
+  "    let p: Owner trn = recover trn Owner end\n"
   "    let s: String ref = String\n";
 
 TEST_F(CapSafetyTest, ViewpointHintIsAboutTheValueThatIsAssigned)
@@ -386,6 +397,9 @@ TEST_F(CapSafetyTest, ViewpointHintIsAboutTheValueThatIsAssigned)
       "Holder2 box is not a subtype of Holder2 ref"},
     {"    let v: Holder2 ref = h.unrelated.>hi().>hi()\n",
       "box reference to this Holder ",
+      "Holder2 box is not a subtype of Holder2 ref"},
+    {"    let v: Holder2 ref = h.unrelated.>gen[U8]()\n",
+      "box reference to this Holder ",
       "Holder2 box is not a subtype of Holder2 ref"}
   };
 
@@ -405,13 +419,22 @@ TEST_F(CapSafetyTest, ViewpointHintIsAboutTheValueThatIsAssigned)
 
 TEST_F(CapSafetyTest, ViewpointHintAbsentForAnotherPartOfTheRightSide)
 {
-  // `h.unrelated` and the result of `get` aren't assigned.
+  // `h.unrelated` and the result of `get` aren't assigned. In the other cases,
+  // the chain weakens the receiver and the field on its own would fit.
   struct { const char* line; const char* why; } cases[] =
   {
     {"    let v: String val = (h.unrelated; s)\n",
       "String ref is not a subtype of String val"},
     {"    let v: Holder ref = c.>get()\n",
-      "Holder val is not a subtype of Holder ref"}
+      "Holder val is not a subtype of Holder ref"},
+    {"    let v: Weakened iso = (consume o).i.>to_tag()\n",
+      "Weakened tag is not a subtype of Weakened iso"},
+    {"    let v: Weakened iso = (consume o).i.>to_ref(s)\n",
+      "Weakened ref is not a subtype of Weakened iso"},
+    {"    let v: Weakened trn = (consume p).t.>to_val()\n",
+      "Weakened val is not a subtype of Weakened trn"},
+    {"    let v: Weakened trn = (consume p).t.>to_val().>to_val()\n",
+      "Weakened val is not a subtype of Weakened trn"}
   };
 
   for(const auto& c : cases)
