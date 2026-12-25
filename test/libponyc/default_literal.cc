@@ -1690,3 +1690,120 @@ TEST_F(DefaultLiteralTest, DefaultOfMethodWithTwoBodiesNamesTypeParameter)
   ASSERT_EQ(TK_SEQ, ast_id(def));
   ASSERT_EQ(nullptr, ast_type(def));
 }
+
+TEST_F(DefaultLiteralTest, LiteralDefaultWithEnclosingStarEphemeralityClash)
+{
+  for(const char* cap : {"#send*", "#any*"})
+  {
+    for(const char* provides : {"T1[A] & T2[A]", "T2[A] & T1[A]"})
+    {
+      std::string src = std::string(
+        "trait T1[A: Any ") + cap + "]\n"
+        "  fun f(g: Any val = {(): A! ? => error} val): None\n"
+        "trait T2[A: Any " + cap + "]\n"
+        "  fun f(g: Any val = {(): A ? => error} val): None\n"
+        "trait Sub[A: Any " + cap + "] is (" + provides + ")\n";
+      SCOPED_TRACE(src);
+      DO(check_traits_and_interfaces(src.c_str(),
+        "clashing definitions for method 'f' provided"));
+    }
+  }
+}
+
+TEST_F(DefaultLiteralTest, LiteralDefaultWithEnclosingStarEphemeralityMatch)
+{
+  for(const char* cap : {"#send*", "#any*"})
+  {
+    for(const char* provides : {"T1[A] & T2[A]", "T2[A] & T1[A]"})
+    {
+      std::string src = std::string(
+        "trait T1[A: Any ") + cap + "]\n"
+        "  fun f(g: Any val = {(): A! ? => error} val): None => None\n"
+        "trait T2[A: Any " + cap + "]\n"
+        "  fun f(g: Any val = {(): A! ? => error} val): None\n"
+        "trait Sub[A: Any " + cap + "] is (" + provides + ")\n";
+      SCOPED_TRACE(src);
+      DO(check_traits_and_interfaces(src.c_str()));
+    }
+  }
+}
+
+TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameClash)
+{
+  const char* pairs[][2] = {
+    {"x: P", "x: Q"},
+    {"x: G[P]", "x: G[Q]"},
+  };
+
+  for(size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++)
+  {
+    for(const char* provides : {"T1 & T2", "T2 & T1"})
+    {
+      std::string src = std::string(
+        "class G[X]\n"
+        "trait T1\n"
+        "  fun f(cb: Any val = object val fun g[P, Q](") + pairs[i][0] +
+        ") => None end) => None\n"
+        "trait T2\n"
+        "  fun f(cb: Any val = object val fun g[P, Q](" + pairs[i][1] +
+        ") => None end)\n"
+        "trait Sub is (" + provides + ")\n";
+      SCOPED_TRACE(src);
+      DO(check_traits_and_interfaces(src.c_str(),
+        "clashing definitions for method 'f' provided"));
+    }
+  }
+
+  // Resolved package-qualified nominals match across traits in inherited
+  // signatures, while unresolved type aliases (TK_TYPE) left as TK_NOMINAL
+  // keep their qualifier and ephemerality comparison.
+  const std::vector<std::pair<const char*, const char*>> lib_mod = {
+    {"lib", "class Foo\ntype Pair[X] is (X, Foo iso)\n"},
+  };
+
+  for(const char* provides : {"T1 & T2", "T2 & T1"})
+  {
+    std::string match_src = std::string(
+      "use l = \"lib\"\n"
+      "use \"lib\"\n"
+      "trait T1\n"
+      "  fun f(x: l.Foo val) => None\n"
+      "trait T2\n"
+      "  fun f(x: Foo val)\n"
+      "trait Sub is (") + provides + ")\n";
+    SCOPED_TRACE(match_src);
+    DO(check_traits_and_interfaces(match_src.c_str(), NULL, lib_mod));
+
+    std::string alias_qual_clash = std::string(
+      "use l = \"lib\"\n"
+      "use \"lib\"\n"
+      "trait T1\n"
+      "  fun f(cb: Any val = object val fun g(x: l.Pair[{()}]) => None end)"
+      " => None\n"
+      "trait T2\n"
+      "  fun f(cb: Any val = object val fun g(x: Pair[{()}]) => None end)\n"
+      "trait Sub is (") + provides + ")\n";
+    SCOPED_TRACE(alias_qual_clash);
+    DO(check_traits_and_interfaces(alias_qual_clash.c_str(),
+      "clashing definitions for method 'f' provided", lib_mod));
+
+    TearDown();
+    SetUp();
+    std::string alias_eph_clash = std::string(
+      "class Foo\n"
+      "type Pair[X] is (X, Foo iso)\n"
+      "trait T1\n"
+      "  fun f(cb: Any val = object val fun g(x: Pair[{()}] val^) => None"
+      " end)\n"
+      "trait T2\n"
+      "  fun f(cb: Any val = object val fun g(x: Pair[{()}] val) => None"
+      " end)\n"
+      "trait Sub is (") + provides + ")\n";
+    SCOPED_TRACE(alias_eph_clash);
+    const char* clash_errs[] = {
+      "clashing definitions for method 'f' provided",
+      NULL
+    };
+    DO(test_expected_errors(alias_eph_clash.c_str(), "traits", clash_errs));
+  }
+}

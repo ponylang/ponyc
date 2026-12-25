@@ -41,9 +41,10 @@
  * 3. Identical inheritance.
  *    If T does NOT get an M from either (1) or (2) then we use "identical"
  *    inheritance.
- *    All Ms from T's provides list must have identical signatures, not
- *    counting the capability that a constraint or a guard gives a type
- *    parameter, and the same annotations, except for nodoc.
+ *    All Ms from T's provides list must have identical signatures (with type
+ *    parameter capability and ephemerality changes agreeing across every
+ *    capability permitted by the constraint), and the same annotations except
+ *    for nodoc.
  *    If exactly one default body is provided for M then T.M uses that.
  *    If multiple default bodies are provided for M then T.M is body ambiguous.
  *    If any types in T's provides list are body ambiguous for M then T.M is
@@ -331,8 +332,7 @@ static bool compare_type(ast_t* a, ast_t* b, void* env)
 // Taking the first unused matching child is correct only because the
 // comparison is an equivalence relation.
 static bool compare_unordered_children(alias_pair_t* pairs, ast_t* a,
-  ast_t* b,
-  signature_comparison_t comparison)
+  ast_t* b, signature_comparison_t comparison)
 {
   size_t count = ast_childcount(a);
   if(count != ast_childcount(b))
@@ -561,13 +561,14 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
 
       if((root_a != NULL) && (root_a == root_b))
       {
-        // An inherited guard can refine a reference's capability without
-        // changing its declaration or ephemerality, and two guards on one
-        // parameter differ by what they test it against.
-        if((comparison == COMPARE_INHERITED_SIGNATURE) ||
-          (comparison == COMPARE_GUARDS))
-          return ast_id(ast_childidx(sig_a, 2)) ==
-            ast_id(ast_childidx(sig_b, 2));
+        // An inherited guard can refine a reference's cached capability
+        // without changing its declaration, so COMPARE_INHERITED_SIGNATURE
+        // and COMPARE_GUARDS do not compare the cached capability child.
+        if(comparison == COMPARE_INHERITED_SIGNATURE)
+          return cap_param_equal(sig_a, sig_b);
+
+        if(comparison == COMPARE_GUARDS)
+          return cap_changes_equal(sig_a, sig_b);
 
         // Two references to one parameter. The name each was written with
         // can differ once a narrowing of it has been substituted.
@@ -584,22 +585,17 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
         typeparam_match_t match = typeparam_method_refs_compare(sig_a, sig_b);
         if(match != TYPEPARAM_MATCH_NEITHER_METHOD)
         {
-          // The capability that a reference starts from comes from the
-          // constraint and the guard, and two references can get it at
-          // different times: before or after a trait's type arguments replace
-          // its type parameters, or a guard is dropped. So a signature compares
-          // only the changes that are recorded for it, such as the one that an
-          // alias with a capability makes. The constraints are compared where
-          // the type parameters are declared.
-          //
-          // Two guards compare the whole capability here, and
-          // check_provided_specs_agree compares them again.
-          bool same_cap = (comparison == COMPARE_INHERITED_SIGNATURE) ?
-            cap_series_equal(sig_a, sig_b) :
-            compare_nodes(pairs, ast_childidx(sig_a, 1),
-              ast_childidx(sig_b, 1), comparison);
+          if(match != TYPEPARAM_MATCH_SAME)
+            return false;
 
-          return (match == TYPEPARAM_MATCH_SAME) && same_cap &&
+          // Cached capabilities depend on when enclosing type arguments and
+          // guards are applied. COMPARE_INHERITED_SIGNATURE compares
+          // constraints separately, so compare parameter changes here.
+          if(comparison == COMPARE_INHERITED_SIGNATURE)
+            return cap_param_equal(sig_a, sig_b);
+
+          return compare_nodes(pairs, ast_childidx(sig_a, 1),
+              ast_childidx(sig_b, 1), comparison) &&
             compare_nodes(pairs, ast_childidx(sig_a, 2),
               ast_childidx(sig_b, 2), comparison);
         }
@@ -612,15 +608,22 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
       if(ast_data(sig_a) != ast_data(sig_b))
         return false;
 
-      if(comparison == COMPARE_GUARDS && a_id == TK_NOMINAL)
+      if(((comparison == COMPARE_GUARDS) ||
+        (comparison == COMPARE_INHERITED_SIGNATURE)) &&
+        (a_id == TK_NOMINAL) && (ast_data(sig_a) != NULL) &&
+        (ast_id((ast_t*)ast_data(sig_a)) != TK_TYPE))
       {
         // The resolved definition identifies the nominal type. The written
         // module qualifier is only used in diagnostics. A concrete type's
-        // capability is the one its recorded changes give.
+        // capability is the one its recorded changes give. For inherited
+        // signatures, match cap_param_equal so concrete reifications agree
+        // with generic ones.
         return compare_nodes(pairs, ast_childidx(sig_a, 2),
-            ast_childidx(sig_b, 2), COMPARE_GUARDS) &&
+            ast_childidx(sig_b, 2), comparison) &&
           (type_cap(sig_a) == type_cap(sig_b)) &&
-          (type_eph(sig_a) == type_eph(sig_b));
+          (((comparison == COMPARE_INHERITED_SIGNATURE) &&
+              !cap_tracks_eph(type_cap(sig_a))) ||
+            (type_eph(sig_a) == type_eph(sig_b)));
       }
 
       break;
@@ -2087,9 +2090,10 @@ bool is_written_binding(ast_t* def)
 // names that the traits or their methods give their type parameters don't
 // matter. A type also matches when only one of the two leaves out the default
 // capability or, if its arguments are resolved, a default type argument. Other
-// ways to write one type still differ, such as an alias, a package name, the
-// order or the grouping of a union's members, and a default type argument
-// beside an argument that isn't resolved, as in `G[{()}, U8]`.
+// ways to write one type still differ, such as an alias, a package name on an
+// alias or an unresolved type, the order or the grouping of a union's members,
+// and a default type argument beside an argument that isn't resolved, as in
+// `G[{()}, U8]`.
 //
 // One default can also differ from itself, if it has a viewpoint such as
 // `A->(Foo | None)` and a type takes it both directly and through another

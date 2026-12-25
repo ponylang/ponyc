@@ -449,6 +449,46 @@ bool cap_series_append(ast_t* dst, ast_t* src);
 bool cap_series_equal(ast_t* a, ast_t* b);
 
 /**
+ * Fold `type`'s starting ephemerality and any leading CAPENTRY_EPH steps into
+ * the results for ephemeral, plain, and aliased inputs. When the first
+ * recorded change is a conversion, leaves `*f_eph`, `*f_none`, and `*f_aliased`
+ * as the identity mapping and does not apply `type_start_eph`. If `out_next`
+ * is not NULL, stores the first non-CAPENTRY_EPH entry (or NULL if none).
+ */
+void cap_series_eph_triple(ast_t* type, ast_t** out_next, token_id* f_eph,
+  token_id* f_none, token_id* f_aliased);
+
+/**
+ * Whether two types record the same capability and ephemerality changes,
+ * independent of their starting or cached result capabilities. Treats
+ * equivalent recorded and unrecorded `!` or `^` modifiers as equal.
+ */
+bool cap_changes_equal(ast_t* a, ast_t* b);
+
+/**
+ * Replay the capability and ephemerality changes of a TK_TYPEPARAMREF on a
+ * single concrete starting capability and ephemerality `start`, matching
+ * reification (`reify_typeparamref_typearg` and `cap_series_append`). Writes
+ * the distinct `(cap, eph)` results into `caps` and `ephs` (each with room for
+ * CAP_SPLIT_MAX) and stores their number in `*count`. Returns false if
+ * `start.cap` is TK_NONE, a conversion gives TK_NONE, a view has no result, or
+ * any step exceeds CAP_SPLIT_MAX.
+ */
+bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
+  token_id* ephs, int* count);
+
+/**
+ * Whether two TK_TYPEPARAMREF nodes for a matched type parameter produce the
+ * same capability and ephemerality across every capability either constraint
+ * permits, or all CAPSET_ANY_STAR capabilities if either constraint is
+ * unsatisfiable. Under #1931 and #7012, also tests `iso` and `iso!` when `tag`
+ * is permitted and `trn` and `trn!` when `box` is permitted, and keeps `iso!`
+ * distinct from `tag` and `trn!` distinct from `box`. Treats equivalent
+ * recorded and unrecorded `!` or `^` changes as equal.
+ */
+bool cap_param_equal(ast_t* a, ast_t* b);
+
+/**
  * The kind of change a TK_CAPENTRY node records. The node's source position
  * is the expression that made the change.
  */
@@ -563,6 +603,18 @@ capset_t capset_of(token_id cap, token_id eph);
  * and return how many there are. The ephemeral ones come last.
  */
 int capset_members(capset_t set, cap_member_t* out);
+
+// CAP_MEMBERS_MAX plus `iso!` (when tag is in the set) and `trn!` (when box is
+// in the set), which ponyc accepts as type arguments under #7012.
+#define CAP_PERMITTED_MEMBERS_MAX (CAP_MEMBERS_MAX + 2)
+
+/**
+ * Write the members of `set` into `out`, which has room for
+ * CAP_PERMITTED_MEMBERS_MAX. Includes `iso` (#1931) and `iso!` (#7012) when
+ * CAPSET_TAG is in `set`, and `trn` (#1931) and `trn!` (#7012) when CAPSET_BOX
+ * is in `set`. Returns the number written.
+ */
+int capset_permitted_members(capset_t set, cap_member_t* out);
 
 /**
  * Set `cap` and `eph` to the capability, with its ephemerality, that is exactly
