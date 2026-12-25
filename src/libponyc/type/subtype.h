@@ -11,7 +11,8 @@ PONY_EXTERN_C_BEGIN
 
 // The recursion-divergence guard stops a check once its types have grown this
 // many times (type_assume_growth), or as many times as one of its generic types
-// has type parameters, if that's more.
+// has type parameters, if that's more. The first stop in a check can be one
+// time later (see growth_limit).
 #define SUBTYPE_GROWTH_LIMIT 4
 
 // A chain that ends can still take too long. Two methods that reorder ten type
@@ -19,9 +20,14 @@ PONY_EXTERN_C_BEGIN
 // argument and doubles another gives very large ones. These limits are for
 // checks inside SUBTYPE_GROWTH_LIMIT others with the same definitions and
 // different types: how many of them one check can make, how many of those
-// others can be in progress, how many parts the types can have, and how deep
-// the check and the types together can be, which bounds the C stack. Every
-// check after one that the guard stopped counts towards the first limit too.
+// others can be in progress, how many parts the types can have, how many type
+// parameters that a guard narrowed they can lead to, beyond one for each type
+// parameter that they name, and how deep the check and the types together can
+// be, which bounds the C stack. Most checks that end don't need many of those
+// type parameters, but a guard like `A <: M` can add one at each step. A higher
+// limit accepts more programs with a guard on each of many type parameters, but
+// some checks that don't end then take minutes. Every check after one that the
+// guard stopped counts towards the first limit too.
 // After a check goes over a limit, the guard stops each pair that is inside a
 // check with the same definitions. Other pairs go on until the same count gets
 // to SUBTYPE_OTHER_CHECKS.
@@ -33,7 +39,14 @@ PONY_EXTERN_C_BEGIN
 #define SUBTYPE_OTHER_CHECKS 10000
 #define SUBTYPE_CHAIN_LIMIT 300
 #define SUBTYPE_SIZE_LIMIT 2000
+#define SUBTYPE_NARROWED_LIMIT 18
 #define SUBTYPE_DEPTH_LIMIT 500
+
+// A check compares two guarded methods a second time if that uses more bounds
+// (see fun_overrides_under_bounds). This is how often one check can do that
+// after a comparison that the guard stopped. Without a limit, a chain of
+// interfaces that ends at such a stop takes twice as long for each interface.
+#define SUBTYPE_SECOND_COMPARISONS 8
 
 // The note that a capability check adds when the value would fit if it were
 // ephemeral.
@@ -211,6 +224,7 @@ typedef struct subtype_isolated_state_t
   bool short_checks;
   bool needs_too_much;
   size_t extra_checks;
+  size_t second_comparisons;
   bool stopped_a_part;
   bool comparing_methods;
   guard_typeargs_limit_t typeargs_limit;

@@ -732,6 +732,74 @@ TEST_F(JoinedSignatureTest, ErrorsShowTheTypeOfEachMember)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
+TEST_F(JoinedSignatureTest, TypeArgumentIsTheTypeParameterOfTheMethod)
+{
+  // The call in A1's f is on members whose type argument is the X of that same
+  // f. The call's own type argument for X is U8, and the results still have the
+  // outer X.
+  const char* src =
+    "interface val W[A: Any val]\n"
+    "  fun area(w: A, h: A): U8\n"
+    "interface val H[A: Any val]\n"
+    "  fun area(h: A, w: A): U8\n"
+    "primitive Make\n"
+    "  fun apply[Z: Any val](): MEMBERS ? => error\n"
+    "trait val A1[Y: Any val]\n"
+    "  fun f[X: Any val](x: X): W[Y] ? =>\n"
+    "    Make[X]()?.f[U8](1)?.area(CALL)\n"
+    "    error\n"
+    "trait val A2[Y: Any val]\n"
+    "  fun f[X: Any val](x: X): W[Y] ?\n"
+    "trait val A3[Y: Any val]\n"
+    "  fun f[X: Any val](x: X): H[Y] ?\n";
+  const char* members[] =
+  {
+    "(A1[Z] | A2[Z] | A3[Z])",
+    "(A3[Z] | A2[Z] | A1[Z])",
+    "(A1[Z] & A2[Z] & A3[Z])",
+    "(A3[Z] & A2[Z] & A1[Z])",
+    "((A1[Z] & A3[Z]) | A2[Z])",
+    "(A2[Z] | (A1[Z] & A3[Z]))",
+  };
+
+  for(size_t i = 0; i < (sizeof(members) / sizeof(members[0])); i++)
+  {
+    std::string with_members = with(src, "MEMBERS", members[i]);
+    DO(check(with(with_members, "CALL", "x, x"), NULL));
+    DO(check(with(with_members, "CALL", "x, U8(1)"),
+      "argument not assignable to parameter"));
+    DO(check(with(with_members, "CALL", "where w = x, h = x"), disagree));
+  }
+}
+
+TEST_F(JoinedSignatureTest, OtherMemberNamesTheTypeParameterOfTheMethod)
+{
+  // In A's f, the f of B[X] returns a W of that X, and not of the call's own
+  // type argument. So it doesn't agree with the other two.
+  const char* src =
+    "interface val W[Q: Any val]\n"
+    "  fun area(w: Q, h: Q): U8\n"
+    "interface val H[Q: Any val]\n"
+    "  fun area(h: Q, w: Q): U8\n"
+    "primitive Make\n"
+    "  fun apply[Z: Any val](): MEMBERS ? => error\n"
+    "trait val A\n"
+    "  fun f[X: Any val](x: X): W[X] ? =>\n"
+    "    Make[X]()?.f[U8](1)?.area(U8(1), U8(1))\n"
+    "    error\n"
+    "trait val C\n"
+    "  fun f[X: Any val](x: X): H[X] ?\n"
+    "trait val B[Y: Any val]\n"
+    "  fun f[X: Any val](x: X): W[Y] ?\n";
+
+  DO(check(with(src, "MEMBERS", "((A & C) | B[U8])"),
+    "incompatible method signature"));
+  DO(check(with(src, "MEMBERS", "((A & C) | B[Z])"),
+    "incompatible method signature"));
+  DO(check(with(src, "MEMBERS", "(B[Z] | (A & C))"),
+    "incompatible method signature"));
+  DO(check(with(src, "MEMBERS", "(A & C)"), NULL));
+}
 
 // If A can only be a C val, T[A] and C have equivalent methods, and so do Has[A]
 // and HasC.

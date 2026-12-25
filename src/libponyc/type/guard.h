@@ -326,6 +326,17 @@ bool guard_bounds_omits_clause(guard_bounds_t* bounds);
  */
 void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type);
 
+/**
+ * Change `type` in place so that it also names narrowings of the type
+ * parameters whose constraints lead to a narrowed one. With `Y: X`, the clause
+ * `X <: String` also makes `Y` a `String`. Without `in_typeargs`, the type
+ * arguments in `type` stay as they are. The constraints of the narrowings in
+ * `bounds` change too, and a type that names those has the new bounds. Returns
+ * whether `type`, or a bound of a type parameter that it can name, changed.
+ */
+bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
+  bool in_typeargs);
+
 void guard_bounds_free(guard_bounds_t* bounds);
 
 /**
@@ -353,9 +364,8 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
  * (ponylang/ponyc#8008). False doesn't show that the clauses can all hold.
  * False when there are no clauses at all.
  *
- * Don't use this or guard_never_holds to decide whether a value converts. When
- * two types are compared, two type parameters can look like one
- * (ponylang/ponyc#8200).
+ * This is about the method that is being checked. guard_conj_never_holds is for
+ * two methods that are compared.
  */
 bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
   ast_t** sups, size_t count, pass_opt_t* opt);
@@ -398,6 +408,15 @@ guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
  * do; see guard_conj_find_typeargs. Establishes a fresh non-monotone boundary.
  */
 guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt);
+
+/**
+ * Whether the clauses can't all hold because of the constraints of the type
+ * parameters, or because of what one clause says about a type parameter in
+ * another one. guard_conj_unsatisfiable checks neither. With `Y: X`,
+ * `X <: String` and `Y <: U8` can't both hold. False doesn't show that the
+ * clauses can all hold. Establishes a fresh non-monotone boundary.
+ */
+bool guard_conj_never_holds(guard_conj_t* conj, pass_opt_t* opt);
 
 /**
  * Whether the type arguments `args` for the type parameters `tps` show what the

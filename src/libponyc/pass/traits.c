@@ -4959,6 +4959,8 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
           ast_t* ph = ast_from(m, TK_NONE);
           ast_swap(m, ph);
           ast_remove(ph);
+          // The group is freed below.
+          ast_set_scope(m, ast_childidx(entity, 4));
         } else {
           cleanup_old_inherited_method(entity, m);
         }

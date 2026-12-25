@@ -129,6 +129,47 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner);
 // -1 if there is none.
 int typeparam_root_index(ast_t* typeparams, ast_t* root);
 
+// The type parameter in the source that `def` is a copy of, or narrows.
+ast_t* typeparam_source(ast_t* def);
+
+// The method whose list of type parameters has `def`, or NULL if there is none.
+// The method can be a copy that isn't part of the program.
+ast_t* typeparam_method(ast_t* def);
+
+// Where a type parameter is declared. Each specialization of a method declares
+// the method's type parameters again. The ones at the same position of two
+// specializations have the same place.
+typedef struct typeparam_place_t
+{
+  // The members of the type that has the method. For a type parameter that no
+  // method declares, the type parameter itself.
+  ast_t* owner;
+
+  // The name of the method, or NULL.
+  const char* method;
+  size_t index;
+} typeparam_place_t;
+
+// The place of typeparam_source of `def`.
+typeparam_place_t typeparam_place(ast_t* def);
+
+bool typeparam_same_place(ast_t* a, ast_t* b);
+
+// Whether the program declares the type parameters `a` and `b` alike: they are
+// the same one, or they are type parameters of one method, or of two
+// specializations of it, that have the same written constraint, and both or
+// neither of them need a concrete type argument.
+bool typeparam_declared_alike(ast_t* a, ast_t* b);
+
+// Whether `def` is a copy that a comparison made for itself and frees at its
+// end. The program keeps the copies that reify.c makes.
+bool typeparam_is_temporary(ast_t* def);
+
+// Whether a type is a reference to a type parameter with no `^` or `!` and no
+// recorded capability change. Only then does it have the constraint of the
+// type parameter.
+bool is_plain_typeparamref(ast_t* type);
+
 typedef enum
 {
   // Neither reference is to a method's own type parameter.

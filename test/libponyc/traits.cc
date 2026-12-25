@@ -3070,18 +3070,47 @@ TEST_F(TraitsTest, TypeParamConstraintIsComparedUnderBothGuards)
   DO(test_compile(src, "expr"));
 }
 
+TEST_F(TraitsTest, GuardUsesWhatAnotherClauseSaysAboutATypeArgument)
+{
+  const char* start =
+    "interface val T1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C\n"
+    "  fun f[M: Any val, N: Any val](): String\n"
+    "    iftype M <: ";
+  const char* rest =
+    " and N <: Array[M] val => \"s\"\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val => 1\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n"
+    "primitive P\n"
+    "  fun apply(): T1 => C\n";
+
+  // No type satisfies C's first guard and T1's guard: N would be an
+  // Array[M] val and an Array[U16] val, and M a U8.
+  std::string never = std::string(start) + "U8" + rest;
+  DO(test_compile(never.c_str(), "expr"));
+
+  TearDown();
+  SetUp();
+
+  // Here an M that is a U16 satisfies both.
+  std::string possible = std::string(start) + "U16" + rest;
+  TEST_ERRORS_1(possible.c_str(), "function body isn't the result type");
+}
+
 TEST_F(TraitsTest, GuardsThatDependOnEachOtherCantBeDecided)
 {
-  // No type satisfies C's first guard and T1's guard: N would be an
-  // Array[M] val and an Array[U16] val, and M a U8. ponyc doesn't use what one
-  // clause says about M in the other clauses, so it can't show that.
+  // No type satisfies C's first guard and T1's guard: M would be a U16 and an
+  // Array[N] val. ponyc doesn't use a bound that names a type parameter to
+  // check another clause, so it can't show that.
   const char* src =
     "interface val T1\n"
     "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val\n"
     "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
     "primitive C\n"
     "  fun f[M: Any val, N: Any val](): String\n"
-    "    iftype M <: U8 and N <: Array[M] val => \"s\"\n"
+    "    iftype M <: Array[N] val and N <: Array[M] val => \"s\"\n"
     "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val => 1\n"
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n"
     "primitive P\n"
@@ -11636,11 +11665,7 @@ TEST_F(TraitsTest, InheritedSpecializationHasItsBodyWhenItsGuardDiffers)
     // The clauses can't all hold, but the compiler doesn't find that. The type
     // parameter X, which has a bound that names P, is inside a union.
     {"[P: Any val]", "[P]", "[X: Array[P] val, Z: (X | None)]",
-      "P <: U8 and Z <: Array[String] val"},
-
-    // No type is a subtype of A's constraint in C.
-    {"[P: Any val, Q: Any val]", "[(D, U8), (I, U8)]",
-      "[X: P, Y: Q, A: (X & Y)]", "A <: Any val"}
+      "P <: U8 and Z <: Array[String] val"}
   };
 
   for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
@@ -12265,6 +12290,58 @@ TEST_F(TraitsTest, TwoSetsOfTypeArgumentsForSpecializationThatNeverHolds)
       }
     }
   }
+}
+
+TEST_F(TraitsTest, InheritedSpecializationForATupleReplacesTheDefault)
+{
+  // In C, each type argument for A is a subtype of a tuple of val elements, so
+  // the guard always holds.
+  const char* src =
+    "trait val I\n"
+    "class val D is I\n"
+    "trait T[P: Any val, Q: Any val]\n"
+    "  fun f[X: P, Y: Q, A: (X & Y)](): U8 => 0\n"
+    "  fun f[X: P, Y: Q, A: (X & Y)](): U8 iftype A <: Any val => 1\n"
+    "class C is T[(D, U8), (I, U8)]\n"
+    "primitive Caller\n"
+    "  fun apply(c: C): U8 => c.f[(D, U8), (I, U8), (D, U8)]()\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
+  ASSERT_NE((void*)NULL, f);
+  ASSERT_EQ(TK_FUN, ast_id(f));
+  ASSERT_EQ(TK_NONE, ast_id(ast_childidx(f, 5)));
+
+  ast_t* result = ast_child(ast_childidx(f, 7));
+  ASSERT_EQ(TK_INT, ast_id(result));
+  ASSERT_EQ((uint64_t)1, ast_int(result)->low);
+}
+
+TEST_F(TraitsTest, InheritedSpecializationWithoutABodyWhenConstraintsRuleItOut)
+{
+  // In C, the clauses can't both hold, so the specialization needs no body. With
+  // A, the constraints alone can't all hold: nothing is both a U8 and an
+  // Array[U16] val. That says nothing about the clauses, so it's an error.
+  const char* start =
+    "trait T[P: Any val, Q: Any val, S: Any val]\n";
+  const char* end =
+    "class C[S: Any val] is T[U8, Array[U16] val, S]\n";
+
+  std::string rejected = std::string(start) +
+    "  fun f[X: P, Y: Q, A: (X & Y)](): U8 => 0\n"
+    "  fun f[X: P, Y: Q, A: (X & Y)](): U8\n"
+    "    iftype S <: U8 and Q <: Array[S] val\n" + end;
+  TEST_ERRORS_1(rejected.c_str(), "no body found for method 'f'");
+
+  TearDown();
+  SetUp();
+
+  std::string accepted = std::string(start) +
+    "  fun f[X: P, Y: Q](): U8 => 0\n"
+    "  fun f[X: P, Y: Q](): U8\n"
+    "    iftype S <: U8 and Q <: Array[S] val\n" + end;
+  TEST_COMPILE(accepted.c_str());
 }
 
 TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)

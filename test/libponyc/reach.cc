@@ -2910,7 +2910,6 @@ static const char* undecided_guard_types =
 static const char* const undecided_guards[][4] =
 {
   {"Any val", "GivesG[G] val", "HasG val", "NoG val"},
-  {"HasG val", "G", "HasG val", "NoG val"},
   {"HasG val", "Box[G] val", "GetsG val", "Box[Lacks val] val"},
   {"Any val", "Box[GivesG[G] val] val", "GetsG val", "Box[Lacks val] val"}
 };
@@ -3026,9 +3025,9 @@ TEST_F(ReachTest, UndecidedInheritedGuardIsAnError)
 }
 
 // Each Impl is a J and each J is a Target. Impl is a Target too, because there
-// are no type arguments for which its method doesn't override Target's. The
-// compiler can't show that.
-static const char* const undecided_impls[][2] =
+// are no type arguments for which its method doesn't override Target's. That
+// follows from the constraints of the type parameters.
+static const char* const impls_decided_by_constraints[][2] =
 {
   // X is a U8, because it fits M.
   {
@@ -3095,10 +3094,9 @@ static const char* const undecided_impls[][2] =
   }
 };
 
-TEST_F(ReachTest, UndecidedSubtypeWithoutAConflictingCallIsAnError)
+TEST_F(ReachTest, SubtypeThatDependsOnConstraintsIsDecided)
 {
-  // If the compiler took Impl not to be a Target, a call through b would crash.
-  for(const char* const* program : undecided_impls)
+  for(const char* const* program : impls_decided_by_constraints)
   {
     SCOPED_TRACE(program[0]);
     std::string src = std::string(program[0]) +
@@ -3106,6 +3104,29 @@ TEST_F(ReachTest, UndecidedSubtypeWithoutAConflictingCallIsAnError)
       "  new create(env: Env) =>\n"
       "    let a: J = Impl\n"
       "    let b: " + program[1] + " = a\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "reach"));
+  }
+}
+
+TEST_F(ReachTest, UndecidedSubtypeWithoutAConflictingCallIsAnError)
+{
+  // If the compiler took Impl not to be a Target, a call through b would crash.
+  for(const char* const* guards : undecided_guards)
+  {
+    SCOPED_TRACE(guards[1]);
+    std::string src = undecided_guard_program(guards) +
+      "class val Impl\n"
+      "  new val create() => None\n" +
+      undecided_guard_method(guards, "(U8 | String)", NULL, " => 0") +
+      undecided_guard_method(guards, "(U8 | String)", guards[3], " => 1") +
+      undecided_guard_method(guards, "U8", guards[2], " => 7") +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: J1 val = Impl\n"
+      "    let b: Target val = a\n";
 
     TearDown();
     SetUp();

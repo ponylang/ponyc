@@ -11,6 +11,7 @@
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
 #include "../ast/token.h"
+#include "../pkg/program.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/ds/fun.h"
@@ -1009,11 +1010,35 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       return result;
     }
 
+    // The program can't write a tuple or an arrow as a constraint, but a type
+    // argument can put one there. A type parameter with a tuple as its bound
+    // has every capability that an element has.
     case TK_TUPLETYPE:
+    {
+      cap_eph_mask_t mask = 0;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        mask |= cap_constraint_mask_walk(child, memo, visited, min_cycle_depth);
+
+      return mask;
+    }
+
     case TK_ARROW:
-      // Tuples and arrows can't be used as constraints. Return #any and let
-      // the flatten pass report the error.
-      return cap_eph_bit(TK_CAP_ANY, TK_NONE);
+    {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+      cap_eph_mask_t mask = 0;
+
+      if(viewpoint_possible_caps(type, caps, ephs, &count, NULL))
+      {
+        for(int i = 0; i < count; i++)
+          mask |= cap_eph_bit(caps[i], ephs[i]);
+      }
+
+      return (mask != 0) ? mask : cap_eph_bit(TK_CAP_ANY, TK_NONE);
+    }
 
     default: {}
   }
@@ -1557,11 +1582,11 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
 
 static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
   token_id outer_eph, bool is_lower, visited_node_t* visited,
-  constraint_mask_memo_t* memo);
+  constraint_mask_memo_t* memo, pass_opt_t* opt);
 
 static bool apply_cap_isect_uniform(ast_t* type, token_id tcap,
   eph_map_t chain_map, token_id outer_eph, bool is_lower,
-  visited_node_t* visited, constraint_mask_memo_t* memo)
+  visited_node_t* visited, constraint_mask_memo_t* memo, pass_opt_t* opt)
 {
   ast_t* child = ast_child(type);
 
@@ -1569,7 +1594,8 @@ static bool apply_cap_isect_uniform(ast_t* type, token_id tcap,
   {
     ast_t* next = ast_sibling(child);
 
-    if(!apply_cap(&child, tcap, chain_map, outer_eph, is_lower, visited, memo))
+    if(!apply_cap(&child, tcap, chain_map, outer_eph, is_lower, visited, memo,
+      opt))
     {
       if(is_lower)
         return false;
@@ -1585,14 +1611,14 @@ static bool apply_cap_isect_uniform(ast_t* type, token_id tcap,
 
 static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
   token_id outer_eph, bool is_lower, visited_node_t* visited,
-  constraint_mask_memo_t* memo)
+  constraint_mask_memo_t* memo, pass_opt_t* opt)
 {
   // An ephemeral intersection member requires ephemeral instantiation, so
   // non-ephemeral members must also be evaluated as ephemeral.
   if(chain_map.on_eph == chain_map.on_none)
   {
     return apply_cap_isect_uniform(type, tcap, chain_map, outer_eph,
-      is_lower, visited, memo);
+      is_lower, visited, memo, opt);
   }
 
   cap_eph_mask_t isect_mask = 0;
@@ -1624,7 +1650,7 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
   if(!cap_eph_has_eph(isect_mask))
   {
     return apply_cap_isect_uniform(type, tcap, chain_map, outer_eph,
-      is_lower, visited, memo);
+      is_lower, visited, memo, opt);
   }
 
   if(!cap_eph_has_non_eph(isect_mask))
@@ -1640,7 +1666,7 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
         eph_chain : chain_map;
 
       if(!apply_cap(&child, tcap, child_chain, outer_eph, is_lower, visited,
-        memo))
+        memo, opt))
       {
         if(is_lower)
           return false;
@@ -1673,9 +1699,9 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
     {
       ast_t* eph_copy = ast_dup(child);
       bool ok_base = apply_cap(&child, tcap, chain_map, outer_eph, false,
-        visited, memo);
+        visited, memo, opt);
       bool ok_eph = apply_cap(&eph_copy, tcap, eph_chain, outer_eph, false,
-        visited, memo);
+        visited, memo, opt);
 
       if(!ok_base && !ok_eph)
       {
@@ -1692,7 +1718,8 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
         ast_replace(&child, u);
       }
     } else {
-      if(!apply_cap(&child, tcap, chain_map, outer_eph, false, visited, memo))
+      if(!apply_cap(&child, tcap, chain_map, outer_eph, false, visited, memo,
+        opt))
         ast_remove(child);
     }
 
@@ -1704,7 +1731,7 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
 
 static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
   eph_map_t chain_map, token_id outer_eph, bool is_lower,
-  visited_node_t* visited, constraint_mask_memo_t* memo)
+  visited_node_t* visited, constraint_mask_memo_t* memo, pass_opt_t* opt)
 {
   ast_t* type = *typep;
 
@@ -1795,7 +1822,7 @@ static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
           ast_t* unfolded = ast_dup(step);
 
           if(!apply_cap(&unfolded, step_tcap, step_chain, outer_eph, false,
-            &node, memo))
+            &node, memo, opt))
           {
             ast_free_unattached(unfolded);
             return false;
@@ -1812,9 +1839,35 @@ static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
     visited, memo);
 }
 
+// Change an arrow that is an upper bound as `m` changes the values. The result
+// can be a supertype of the exact one: a consumed value also has the arrow's
+// type, and an alias of the value is a supertype of the value. Returns false if
+// the arrow can't be aliased.
+static bool apply_eph_to_arrow_bound(ast_t** arrowp, eph_map_t m,
+  pass_opt_t* opt)
+{
+  if((m.on_eph == TK_EPHEMERAL) && (m.on_none != TK_ALIASED))
+    return true;
+
+  int count = (m.on_eph == TK_ALIASED) ? 2 : 1;
+
+  for(int i = 0; i < count; i++)
+  {
+    ast_t* aliased = alias(*arrowp, opt);
+
+    if(aliased == NULL)
+      return false;
+
+    if(aliased != *arrowp)
+      ast_replace(arrowp, aliased);
+  }
+
+  return true;
+}
+
 static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
   token_id outer_eph, bool is_lower, visited_node_t* visited,
-  constraint_mask_memo_t* memo)
+  constraint_mask_memo_t* memo, pass_opt_t* opt)
 {
   ast_t* type = *typep;
 
@@ -1835,10 +1888,10 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
           ast_t* orig = ast_dup(child);
 
           if(!apply_cap(&child, tcap, chain_map, outer_eph, true, visited,
-            memo))
+            memo, opt))
           {
             bool reachable = apply_cap(&orig, tcap, chain_map, outer_eph,
-              false, visited, memo);
+              false, visited, memo, opt);
             ast_free_unattached(orig);
 
             if(reachable)
@@ -1849,7 +1902,7 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
             ast_free_unattached(orig);
           }
         } else if(!apply_cap(&child, tcap, chain_map, outer_eph, false,
-          visited, memo)) {
+          visited, memo, opt)) {
           ast_remove(child);
         }
 
@@ -1861,11 +1914,11 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
 
     case TK_ISECTTYPE:
       return apply_cap_isect(type, tcap, chain_map, outer_eph, is_lower,
-        visited, memo);
+        visited, memo, opt);
 
     case TK_TYPEPARAMREF:
       return apply_cap_typeparamref(typep, tcap, chain_map, outer_eph,
-        is_lower, visited, memo);
+        is_lower, visited, memo, opt);
 
     case TK_NOMINAL:
       return apply_cap_to_single(type, tcap, chain_map, outer_eph, is_lower,
@@ -1879,7 +1932,7 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
         return false;
 
       if(!apply_cap(&unfolded, tcap, chain_map, outer_eph, is_lower, visited,
-        memo))
+        memo, opt))
       {
         ast_free_unattached(unfolded);
         return false;
@@ -1889,11 +1942,30 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
       return true;
     }
 
+    // `tcap` doesn't say which of its capabilities an element of a tuple has,
+    // or which an arrow has for one of its viewing capabilities. So these keep
+    // all the capabilities in them.
     case TK_TUPLETYPE:
+      if(is_lower)
+        return false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
+          memo, opt))
+          return false;
+      }
+
+      return true;
+
     case TK_ARROW:
-      // Tuples and arrows can't be used as constraints. Return false and let
-      // the flatten pass report the error.
-      return false;
+      if(is_lower)
+        return false;
+
+      return apply_eph_to_arrow_bound(typep, (outer_eph == TK_NONE) ?
+        chain_map : eph_map_compose(eph_map_from_token(outer_eph), chain_map),
+        opt);
 
     default: {}
   }
@@ -2016,7 +2088,7 @@ static ast_t* constraint_cap(ast_t* typeparamref,
   constraint_mask_memo_t memo;
   constraint_mask_memo_empty(&memo);
   bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
-    NULL, &memo);
+    NULL, &memo, opt);
 
   if(!ok)
   {
@@ -3574,6 +3646,146 @@ int typeparam_root_index(ast_t* typeparams, ast_t* root)
   }
 
   return -1;
+}
+
+ast_t* typeparam_source(ast_t* def)
+{
+  ast_t* root = typeparam_root(def);
+  ast_t* origin = program_alpha_origin(root);
+  return (origin != NULL) ? origin : root;
+}
+
+ast_t* typeparam_method(ast_t* def)
+{
+  ast_t* typeparams = ast_parent(def);
+  ast_t* parent = (typeparams != NULL) ? ast_parent(typeparams) : NULL;
+
+  return ((parent != NULL) && is_method(parent)) ? parent : NULL;
+}
+
+typeparam_place_t typeparam_place(ast_t* def)
+{
+  ast_t* source = typeparam_source(def);
+  typeparam_place_t place = {source, NULL, 0};
+  ast_t* method = typeparam_method(source);
+
+  if((method != NULL) && (ast_parent(method) != NULL))
+  {
+    place.owner = ast_parent(method);
+    place.method = ast_name(ast_childidx(method, 1));
+    place.index = ast_index(source);
+  }
+
+  return place;
+}
+
+bool typeparam_same_place(ast_t* a, ast_t* b)
+{
+  typeparam_place_t pa = typeparam_place(a);
+  typeparam_place_t pb = typeparam_place(b);
+
+  return (pa.owner == pb.owner) && (pa.method == pb.method) &&
+    (pa.index == pb.index);
+}
+
+// Whether two written constraints are the same if a type parameter counts as the
+// one at the same place in another specialization.
+static bool written_alike(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_ID:
+      return ast_name(a) == ast_name(b);
+
+    case TK_TYPEPARAMREF:
+      if((ast_data(a) != ast_data(b)) &&
+        ((ast_data(a) == NULL) || (ast_data(b) == NULL) ||
+          !typeparam_same_place((ast_t*)ast_data(a), (ast_t*)ast_data(b))))
+        return false;
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+      if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    default: {}
+  }
+
+  ast_t* ca = ast_child(a);
+  ast_t* cb = ast_child(b);
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!written_alike(ca, cb))
+      return false;
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  return (ca == NULL) && (cb == NULL);
+}
+
+bool typeparam_declared_alike(ast_t* a, ast_t* b)
+{
+  a = typeparam_source(a);
+  b = typeparam_source(b);
+
+  if(a == b)
+    return true;
+
+  typeparam_place_t pa = typeparam_place(a);
+  typeparam_place_t pb = typeparam_place(b);
+
+  if((pa.method == NULL) || (pa.owner != pb.owner) ||
+    (pa.method != pb.method) ||
+    !written_alike(ast_childidx(a, 1), ast_childidx(b, 1)))
+    return false;
+
+  // `Mk` and `(Mk | Mk)` are the same type, but only the first one makes the
+  // type parameter need a concrete type argument.
+  if(is_constructable(a) != is_constructable(b))
+    return false;
+
+  if(ast_parent(a) == ast_parent(b))
+    return true;
+
+  // The constraints can name the other type parameters of the two
+  // specializations.
+  ast_t* ta = ast_childidx(ast_parent(a), 0);
+  ast_t* tb = ast_childidx(ast_parent(b), 0);
+
+  while((ta != NULL) && (tb != NULL))
+  {
+    if(!written_alike(ast_childidx(ta, 1), ast_childidx(tb, 1)))
+      return false;
+
+    ta = ast_sibling(ta);
+    tb = ast_sibling(tb);
+  }
+
+  return (ta == NULL) && (tb == NULL);
+}
+
+bool typeparam_is_temporary(ast_t* def)
+{
+  ast_t* top = def;
+
+  while((top != NULL) && (ast_id(top) != TK_PROGRAM))
+    top = ast_parent(top);
+
+  return (top == NULL) && (program_alpha_origin(def) == NULL);
+}
+
+bool is_plain_typeparamref(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEPARAMREF) && (ast_data(type) != NULL) &&
+    (ast_id(ast_childidx(type, 2)) == TK_NONE) && cap_series_empty(type);
 }
 
 // The position of `def` in its method's type parameter list, or -1 if `def`

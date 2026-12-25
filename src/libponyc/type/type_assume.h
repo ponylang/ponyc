@@ -2,6 +2,7 @@
 #define TYPE_ASSUME_H
 
 #include <platform.h>
+#include <stdint.h>
 #include "../ast/ast.h"
 
 PONY_EXTERN_C_BEGIN
@@ -347,6 +348,17 @@ void type_assume_proven_settle(type_assume_op_t op, size_t mark, int depth,
  */
 bool type_assume_same(ast_t* a, ast_t* b, bool caps);
 
+typedef uint64_t (type_assume_hash_ref_t)(ast_t* ref, void* arg);
+
+/**
+ * A hash of a type without its capabilities. It is the same for two types that
+ * type_assume_same finds the same, with or without 'caps'. 'hash_ref' gives the
+ * hash of a type parameter reference. If it is NULL, that is the type parameter
+ * that the reference names.
+ */
+uint64_t type_assume_hash(ast_t* type, type_assume_hash_ref_t* hash_ref,
+  void* arg);
+
 /**
  * Pop the most recent assumption from op's stack. Pairs with a true
  * return from type_assume_enter or a -1 return from
@@ -366,6 +378,21 @@ void type_assume_leave(type_assume_op_t op);
  * cycle-hit indices relative to its own pushed entry.
  */
 size_t type_assume_depth(type_assume_op_t op);
+
+/**
+ * The pair that op's outermost check in progress is about. False if there is no
+ * check in progress.
+ */
+bool type_assume_outermost(type_assume_op_t op, ast_t** a, ast_t** b);
+
+/**
+ * Whether the outermost subtype check in progress names `typeparam`, a type
+ * parameter's typeparam_root, also through the constraint of another one. Then
+ * `typeparam` is in scope where that check was made, and stands for one type
+ * during the whole check. The others are from the methods that the check
+ * compares, and a copy of one can stand for another type.
+ */
+bool type_assume_in_scope(ast_t* typeparam);
 
 /**
  * How many times the types of the newest pair on op's stack have grown.
@@ -392,6 +419,9 @@ size_t type_assume_depth(type_assume_op_t op);
  * that differ from the newest one in more than capabilities and the order of
  * the pair.
  *
+ * The bounds of a type parameter that a method copy introduced, or that a guard
+ * narrowed, count as parts of a type that names it.
+ *
  * `*size` is set to the number of parts of the newest pair's types, and
  * `*nesting` to how many parts are inside each other at most. Both are 0 if
  * `*different` is 0.
@@ -402,6 +432,13 @@ size_t type_assume_depth(type_assume_op_t op);
  */
 size_t type_assume_growth(type_assume_op_t op, size_t* different,
   size_t* size, size_t* nesting);
+
+/**
+ * How many type parameters narrowed by a guard `a` and `b` name, or lead to
+ * through the bounds of others, beyond one for each type parameter that they
+ * name.
+ */
+size_t type_assume_extra_narrowed(ast_t* a, ast_t* b);
 
 PONY_EXTERN_C_END
 

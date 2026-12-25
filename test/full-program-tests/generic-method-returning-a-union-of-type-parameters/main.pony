@@ -1,12 +1,13 @@
 // or_else returns the type that it belongs to, with a union of the type's
 // parameter and its own as the type argument. Each step of a comparison of two
-// of these types gives the union the method's type parameter again.
+// of these types makes the union larger, so the comparison never ends. Source
+// has to be a trait that the classes provide.
 
-interface Source[A: Any val]
+trait Source[A: Any val]
   fun value(): A
   fun or_else[B: Any val](b: B): Source[(A | B)]
 
-class Just[A: Any val]
+class Just[A: Any val] is Source[A]
   let _a: A
 
   new create(a: A) =>
@@ -28,7 +29,7 @@ class Provides[A: Any val] is Source[A]
   fun or_else[B: Any val](b: B): Provides[(B | A)] =>
     Provides[(B | A)](_a)
 
-class Converts[A: Any val]
+class Converts[A: Any val] is Source[A]
   let _a: A
 
   new create(a: A) =>

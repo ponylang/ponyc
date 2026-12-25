@@ -31,11 +31,34 @@ typedef enum
   REFUTE_CAP_VALUE_INHABITED
 } refute_cap_t;
 
+typedef struct unrefuted_t
+{
+  ast_t* l;
+  ast_t* r;
+  uint64_t hash;
+  refute_cap_t cap_mode;
+  bool indet;
+} unrefuted_t;
+
+// The pairs that guard_refute has finished and not refuted. The bounds of two
+// type parameters give a pair for each two of them, and each of those can give
+// the same pairs again. Without this, the work multiplies with each type
+// parameter that bounds another.
+typedef struct unrefuted_vec_t
+{
+  unrefuted_t* items;
+  size_t count;
+  size_t alloc;
+} unrefuted_vec_t;
+
+// A pair in progress. The outermost entry has no pair (refute_from_outside).
+// All entries share the caller's `unrefuted`.
 typedef struct refute_cycle_t
 {
   ast_t* l;
   ast_t* r;
   refute_cap_t cap_mode;
+  unrefuted_vec_t* unrefuted;
   const struct refute_cycle_t* prev;
 } refute_cycle_t;
 
@@ -48,6 +71,35 @@ static bool alias_visit_has(const alias_visit_t* visit, ast_t* def)
   }
 
   return false;
+}
+
+static void unrefuted_init(unrefuted_vec_t* v)
+{
+  memset(v, 0, sizeof(unrefuted_vec_t));
+}
+
+static void unrefuted_rollback(unrefuted_vec_t* v, size_t count)
+{
+  while(v->count > count)
+  {
+    v->count--;
+    ast_free_unattached(v->items[v->count].l);
+    ast_free_unattached(v->items[v->count].r);
+  }
+}
+
+static void unrefuted_free(unrefuted_vec_t* v)
+{
+  unrefuted_rollback(v, 0);
+
+  if(v->items != NULL)
+    ponyint_pool_free_size(v->alloc * sizeof(unrefuted_t), v->items);
+}
+
+static refute_cycle_t refute_from_outside(unrefuted_vec_t* unrefuted)
+{
+  refute_cycle_t outside = {NULL, NULL, REFUTE_CAP_CONSTRAINT, unrefuted, NULL};
+  return outside;
 }
 
 static bool refute_cycle_has(const refute_cycle_t* cycle, ast_t* l, ast_t* r,
@@ -204,8 +256,29 @@ struct guard_bounds_t
   // it has one. typeparam_parent finds an earlier narrowing of the same type
   // parameter through this shape, as it does in a written `and` guard.
   ast_t* guard;
+
+  // The narrowings of type parameters whose constraints lead to a narrowed one,
+  // in the store of a clause that isn't in `guard`.
+  ast_t* dependent;
+
+  // Whether bounds_close_cycles has run.
+  bool cycles_closed;
   bool omits_clause;
 };
+
+// The last narrowing of `root` in `store`.
+static ast_t* narrowing_in(ast_t* store, ast_t* root)
+{
+  ast_t* found = NULL;
+
+  for(ast_t* tp = ast_child(store); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(typeparam_root(tp) == root)
+      found = tp;
+  }
+
+  return found;
+}
 
 // The narrowing of `root` in the last clause of `guard` that has one.
 static ast_t* bounds_last_narrowing(ast_t* guard, ast_t* root)
@@ -215,12 +288,10 @@ static ast_t* bounds_last_narrowing(ast_t* guard, ast_t* root)
   for(ast_t* clause = ast_child(guard); clause != NULL;
     clause = ast_sibling(clause))
   {
-    for(ast_t* tp = ast_child(ast_childidx(clause, 2)); tp != NULL;
-      tp = ast_sibling(tp))
-    {
-      if(typeparam_root(tp) == root)
-        found = tp;
-    }
+    ast_t* n = narrowing_in(ast_childidx(clause, 2), root);
+
+    if(n != NULL)
+      found = n;
   }
 
   return found;
@@ -240,9 +311,13 @@ static void bounds_narrow(ast_t* guard, ast_t* type)
 
 static ast_t* guard_flat_copy(ast_t* type);
 
-// bounds_reach, where `seen` holds the definitions already followed.
-static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
-  astlist_t** seen)
+static ast_t* bounds_any_narrowing(guard_bounds_t* bounds, ast_t* root);
+
+// bounds_reach, where `seen` holds the definitions already followed. With
+// `follow_all`, the constraint of each type parameter counts. If `bounds` isn't
+// NULL, that is the constraint of its last narrowing.
+static bool bounds_reach_within(ast_t* within, bool follow_all,
+  guard_bounds_t* bounds, ast_t* root, ast_t* type, astlist_t** seen)
 {
   bool reaches = false;
 
@@ -253,12 +328,21 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
     if(typeparam_root(def) == root)
       return true;
 
-    if((within == NULL) || (ast_parent(def) != within) ||
+    if(bounds != NULL)
+    {
+      ast_t* n = bounds_any_narrowing(bounds, typeparam_root(def));
+
+      if(n != NULL)
+        def = n;
+    }
+
+    if((!follow_all && ((within == NULL) || (ast_parent(def) != within))) ||
       (astlist_find(*seen, def) != NULL))
       return false;
 
     *seen = astlist_push(*seen, def);
-    return bounds_reach_within(within, root, ast_childidx(def, 1), seen);
+    return bounds_reach_within(within, follow_all, bounds, root,
+      ast_childidx(def, 1), seen);
   }
 
   ast_t* flat = (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
@@ -271,7 +355,8 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
   {
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
-      reaches = bounds_reach_within(within, root, flat, seen);
+      reaches = bounds_reach_within(within, follow_all, bounds, root, flat,
+        seen);
       break;
 
     case TK_UNIONTYPE:
@@ -279,11 +364,13 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
     case TK_TUPLETYPE:
       for(ast_t* child = ast_child(flat); (child != NULL) && !reaches;
         child = ast_sibling(child))
-        reaches = bounds_reach_within(within, root, child, seen);
+        reaches = bounds_reach_within(within, follow_all, bounds, root, child,
+          seen);
       break;
 
     case TK_ARROW:
-      reaches = bounds_reach_within(within, root, ast_childidx(flat, 1), seen);
+      reaches = bounds_reach_within(within, follow_all, bounds, root,
+        ast_childidx(flat, 1), seen);
       break;
 
     default: {}
@@ -300,9 +387,21 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
 static bool bounds_reach(ast_t* within, ast_t* root, ast_t* type)
 {
   astlist_t* seen = NULL;
-  bool reaches = bounds_reach_within(within, root, type, &seen);
+  bool reaches = bounds_reach_within(within, false, NULL, root, type, &seen);
   astlist_free(seen);
   return reaches;
+}
+
+// Whether `type` names the type parameter `root` outside type arguments, itself
+// or through the constraints of others. If `bounds` isn't NULL, each type
+// parameter has the constraint of its last narrowing, even if the reference
+// names an older one.
+static bool bounds_lead_to(guard_bounds_t* bounds, ast_t* root, ast_t* type)
+{
+  astlist_t* seen = NULL;
+  bool leads = bounds_reach_within(NULL, true, bounds, root, type, &seen);
+  astlist_free(seen);
+  return leads;
 }
 
 // Whether the type parameter that `ref` names would have no constraint if its
@@ -331,12 +430,67 @@ static bool bounds_lose_constraint(ast_t* guard, ast_t* ref, ast_t* type,
   return lost;
 }
 
+// Add each member of `type` to `isect` that isn't there yet.
+static void isect_add(ast_t* isect, ast_t* type)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      isect_add(isect, c);
+
+    return;
+  }
+
+  for(ast_t* c = ast_child(isect); c != NULL; c = ast_sibling(c))
+  {
+    if(type_same_tree(c, type))
+      return;
+  }
+
+  ast_append(isect, ast_dup(type));
+}
+
+// The intersection of two bounds, which the caller frees. It keeps both, even
+// if one gives the other. If both are the same type, it's that type. In a check
+// of a recursive type, a bound can have the bounds of all earlier steps, so
+// without the check for the same member, it can double at each step.
+static ast_t* isect_keeping_both(ast_t* a, ast_t* b)
+{
+  ast_t* isect = ast_from(a, TK_ISECTTYPE);
+  isect_add(isect, a);
+  isect_add(isect, b);
+
+  if(ast_childcount(isect) > 1)
+    return isect;
+
+  ast_t* only = ast_dup(ast_child(isect));
+  ast_set_scope(only, NULL);
+  ast_free_unattached(isect);
+  return only;
+}
+
+// The intersection of two bounds, which the caller frees. type_isect compares
+// the methods of the two, to leave out a member that the other one gives. For
+// bounds that name a type parameter, such as T[X], the guards of those methods
+// can lead back to here with a new type parameter, again and again.
+static ast_t* isect_of_bounds(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(type_same_tree(a, b))
+    return ast_dup(a);
+
+  if(type_has_typeparamref(a) || type_has_typeparamref(b))
+    return isect_keeping_both(a, b);
+
+  // type_isect can give back one of its arguments.
+  ast_t* isect = type_isect(opt, a, b);
+  return ((isect == a) || (isect == b)) ? ast_dup(isect) : isect;
+}
+
 // Whether a clause with `sub` on its left bounds a type parameter: `sub` is a
 // plain reference to one. M! isn't, because a bound on M! doesn't bound M.
 static bool clause_can_bound(ast_t* sub)
 {
-  return (ast_id(sub) == TK_TYPEPARAMREF) && (type_eph(sub) == TK_NONE) &&
-    cap_series_empty(sub);
+  return is_plain_typeparamref(sub);
 }
 
 guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
@@ -344,7 +498,9 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
 {
   guard_bounds_t* bounds = POOL_ALLOC(guard_bounds_t);
   bounds->omits_clause = false;
+  bounds->cycles_closed = false;
   bounds->guard = NULL;
+  bounds->dependent = NULL;
 
   for(size_t i = 0; i < count; i++)
   {
@@ -352,7 +508,11 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
     ast_t* sup = sups[i];
 
     if(bounds->guard == NULL)
+    {
       bounds->guard = ast_from(sub, TK_IFTYPEGUARD_AND);
+      BUILD(clause, sub, NODE(TK_IFTYPEGUARD, NONE NONE NODE(TK_TYPEPARAMS)));
+      bounds->dependent = ast_childidx(clause, 2);
+    }
 
     ast_t* store = NULL;
 
@@ -370,23 +530,30 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       // A type parameter with no constraint has itself as its constraint.
       bool self = (ast_id(current) == TK_TYPEPARAMREF) &&
         (typeparam_root((ast_t*)ast_data(current)) == root);
-      ast_t* constraint = self ? ast_dup(sup) :
-        type_isect(opt, current, sup);
+      ast_t* constraint = NULL;
 
-      // type_isect can give back one of its arguments.
-      if((constraint == current) || (constraint == sup))
-        constraint = ast_dup(constraint);
+      if(self)
+      {
+        constraint = ast_dup(sup);
+      } else if(!is_plain_typeparamref(sup) &&
+        !bounds_lead_to(bounds, root, current)) {
+        constraint = isect_of_bounds(current, sup, opt);
+
+        if(bounds_lose_constraint(bounds->guard, sub, constraint, opt))
+        {
+          ast_free_unattached(constraint);
+          constraint = NULL;
+        }
+      }
 
       // With Y: Z, the clause Z <: Y can make Z's constraint Y, and Y's is Z.
       // Z would then have no constraint at all, not even its declared one. So
-      // write both bounds.
-      if(!self && bounds_lose_constraint(bounds->guard, sub, constraint, opt))
-      {
-        ast_free_unattached(constraint);
-        constraint = ast_from(sub, TK_ISECTTYPE);
-        ast_append(constraint, ast_dup(current));
-        ast_append(constraint, ast_dup(sup));
-      }
+      // write both bounds. Also do that for each clause whose right side is a
+      // plain type parameter, because clauses that follow can make such a cycle
+      // too. If the constraint already leads back to Z, type_isect could leave
+      // out a bound that the others only give through Z itself.
+      if(constraint == NULL)
+        constraint = isect_keeping_both(current, sup);
 
       ast_setflag_tree(constraint, AST_FLAG_SYNTHESIZED);
 
@@ -427,6 +594,301 @@ bool guard_bounds_omits_clause(guard_bounds_t* bounds)
   return bounds->omits_clause;
 }
 
+// Add to `found` each type parameter that `bounds` doesn't narrow but whose
+// constraint leads to one that it does. Follows the type parameters in `type`
+// and in their constraints. Returns whether `type` leads to a narrowed one.
+// `seen` has the type parameters whose constraints the search has followed.
+static bool bounds_find_dependent(guard_bounds_t* bounds, ast_t* type,
+  astlist_t** seen, astlist_t** found)
+{
+  bool leads = false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* root = typeparam_root(def);
+
+    if((bounds_last_narrowing(bounds->guard, root) != NULL) ||
+      (narrowing_in(bounds->dependent, root) != NULL) ||
+      astlist_find(*found, def))
+    {
+      leads = true;
+    } else if(!astlist_find(*seen, def)) {
+      *seen = astlist_push(*seen, def);
+
+      if(bounds_find_dependent(bounds, ast_childidx(def, 1), seen, found))
+      {
+        *found = astlist_push(*found, def);
+        leads = true;
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(bounds_find_dependent(bounds, child, seen, found))
+      leads = true;
+  }
+
+  return leads;
+}
+
+// The last narrowing of the type parameter `root`, or NULL if it has none.
+static ast_t* bounds_any_narrowing(guard_bounds_t* bounds, ast_t* root)
+{
+  ast_t* n = narrowing_in(bounds->dependent, root);
+  return (n != NULL) ? n : bounds_last_narrowing(bounds->guard, root);
+}
+
+// Append to `out` a copy of each bound that `type` gives and that doesn't lead
+// to `root`. Follows the type parameters that do, and appends a reference to
+// each of those as it is declared. `seen` has their roots.
+static void bounds_outside_cycle(guard_bounds_t* bounds, ast_t* root,
+  ast_t* type, astlist_t** seen, ast_t* out)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      bounds_outside_cycle(bounds, root, child, seen, out);
+
+    return;
+  }
+
+  // A reference that closes a cycle doesn't name the last narrowing. So look at
+  // that one's constraint.
+  if(is_plain_typeparamref(type))
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* def_root = typeparam_root(def);
+
+    if((def_root == root) || (astlist_find(*seen, def_root) != NULL))
+      return;
+
+    ast_t* n = bounds_any_narrowing(bounds, def_root);
+    ast_t* constraint = ast_childidx((n != NULL) ? n : def, 1);
+
+    if(bounds_lead_to(bounds, root, constraint))
+    {
+      *seen = astlist_push(*seen, def_root);
+      ast_t* declared = ast_dup(type);
+      ast_setdata(declared, def_root);
+      typeparam_set_cap(declared);
+      ast_append(out, declared);
+      bounds_outside_cycle(bounds, root, constraint, seen, out);
+      return;
+    }
+  }
+
+  if(!bounds_lead_to(bounds, root, type))
+    ast_append(out, ast_dup(type));
+}
+
+// Add to `narrowings` each one in `typeparams` that is part of a cycle, and to
+// `constraints` the constraint that closes it.
+static void bounds_find_cycles(guard_bounds_t* bounds, ast_t* typeparams,
+  astlist_t** narrowings, astlist_t** constraints)
+{
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    ast_t* root = typeparam_root(tp);
+
+    // Only the last narrowing of a type parameter counts.
+    if(bounds_any_narrowing(bounds, root) != tp)
+      continue;
+
+    ast_t* constraint = ast_childidx(tp, 1);
+    astlist_t* seen = NULL;
+    ast_t* all = ast_from(constraint, TK_ISECTTYPE);
+    ast_append(all, ast_dup(constraint));
+    bounds_outside_cycle(bounds, root, constraint, &seen, all);
+
+    if(seen != NULL)
+    {
+      ast_setflag_tree(all, AST_FLAG_SYNTHESIZED);
+      *narrowings = astlist_push(*narrowings, tp);
+      *constraints = astlist_push(*constraints, all);
+    } else {
+      ast_free_unattached(all);
+    }
+
+    astlist_free(seen);
+  }
+}
+
+// The clauses of two guards can bound type parameters by each other, as in
+// `X <: Y` and `Y <: X`. A constraint can't do that. So add to the constraint
+// of each narrowing the others in the cycle as they are declared, and the
+// bounds that those have from outside it. Returns whether a constraint changed.
+static bool bounds_close_cycles(guard_bounds_t* bounds)
+{
+  astlist_t* narrowings = NULL;
+  astlist_t* constraints = NULL;
+  bounds_find_cycles(bounds, bounds->dependent, &narrowings, &constraints);
+
+  for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
+    clause = ast_sibling(clause))
+    bounds_find_cycles(bounds, ast_childidx(clause, 2), &narrowings,
+      &constraints);
+
+  // Each new constraint has copies of the bounds of the others, so all of them
+  // come from the old constraints.
+  astlist_t* c = constraints;
+
+  for(astlist_t* n = narrowings; n != NULL; n = astlist_next(n))
+  {
+    ast_t* old = ast_childidx((ast_t*)astlist_data(n), 1);
+    ast_replace(&old, (ast_t*)astlist_data(c));
+    c = astlist_next(c);
+  }
+
+  bool changed = narrowings != NULL;
+  astlist_free(narrowings);
+  astlist_free(constraints);
+  return changed;
+}
+
+// Make the references in `type` name the last narrowing of their type
+// parameter, but not in type arguments unless `in_typeargs`. Returns whether
+// `type` changed.
+//
+// If `type` is the constraint of a narrowing of `root`, a reference that would
+// make `root` bound itself stays as it is. Otherwise `root` is NULL.
+static bool bounds_narrow_all(guard_bounds_t* bounds, ast_t* type, ast_t* root,
+  bool in_typeargs)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* def_root = typeparam_root(def);
+    ast_t* n = bounds_any_narrowing(bounds, def_root);
+
+    if((n == NULL) || (def_root == root) ||
+      ((root != NULL) && bounds_lead_to(NULL, root, ast_childidx(n, 1))))
+      return false;
+
+    // A reference that names the last narrowing already can have the capability
+    // from before that one's constraint changed.
+    token_id cap = type_start_cap(type);
+    ast_setdata(type, n);
+    typeparam_set_cap(type);
+    return (n != def) || (type_start_cap(type) != cap);
+  }
+
+  if(ast_id(type) == TK_TYPEARGS)
+  {
+    if(!in_typeargs)
+      return false;
+
+    // In a type argument, `root` doesn't bound itself.
+    root = NULL;
+  }
+
+  bool changed = false;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(bounds_narrow_all(bounds, child, root, in_typeargs))
+      changed = true;
+  }
+
+  return changed;
+}
+
+// Add each type parameter that `type` or a clause of the guard names, and whose
+// constraint leads to a narrowed one, to `bounds->dependent`.
+static void bounds_add_dependent(guard_bounds_t* bounds, ast_t* type)
+{
+  astlist_t* found = NULL;
+  size_t count;
+
+  // A search stops at a constraint that leads back to a type parameter it
+  // followed before, so it can miss some.
+  do
+  {
+    count = astlist_length(found);
+    astlist_t* seen = NULL;
+    bounds_find_dependent(bounds, type, &seen, &found);
+
+    for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
+      clause = ast_sibling(clause))
+      bounds_find_dependent(bounds, ast_childidx(clause, 2), &seen, &found);
+
+    astlist_free(seen);
+  } while(astlist_length(found) > count);
+
+  for(astlist_t* f = found; f != NULL; f = astlist_next(f))
+  {
+    ast_t* def = astlist_data(f);
+
+    // One type parameter can have two definitions here.
+    if(narrowing_in(bounds->dependent, typeparam_root(def)) != NULL)
+      continue;
+
+    BUILD(typeparam, def,
+      NODE(TK_TYPEPARAM,
+        TREE(ast_child(def))
+        TREE(ast_childidx(def, 1))
+        NONE));
+
+    ast_setdata(typeparam, typeparam_root(def));
+    ast_append(bounds->dependent, typeparam);
+  }
+
+  astlist_free(found);
+}
+
+bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
+  bool in_typeargs)
+{
+  if(bounds->guard == NULL)
+    return false;
+
+  bounds_add_dependent(bounds, type);
+  bool changed = false;
+
+  // The capability of a reference comes from the constraints behind it. So set
+  // it again once all of them name the narrowings.
+  for(int i = 0; i < 2; i++)
+  {
+    for(ast_t* tp = ast_child(bounds->dependent); tp != NULL;
+      tp = ast_sibling(tp))
+    {
+      if(bounds_narrow_all(bounds, ast_childidx(tp, 1), typeparam_root(tp),
+        true))
+        changed = true;
+    }
+
+    // guard_bounds_make uses the clauses in the order in which they come. With
+    // `Y: X`, the clauses `Y <: Stringable and X <: String` also make `Y` a
+    // `String`, and with `Z <: Y`, `Z` too.
+    for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
+      clause = ast_sibling(clause))
+    {
+      for(ast_t* tp = ast_child(ast_childidx(clause, 2)); tp != NULL;
+        tp = ast_sibling(tp))
+      {
+        ast_t* constraint = ast_childidx(tp, 1);
+
+        if(bounds_narrow_all(bounds, constraint, typeparam_root(tp),
+          in_typeargs))
+          changed = true;
+      }
+    }
+
+    if(!bounds->cycles_closed)
+    {
+      bounds->cycles_closed = true;
+
+      if(bounds_close_cycles(bounds))
+        changed = true;
+    }
+  }
+
+  bounds_narrow(bounds->guard, type);
+  return bounds_narrow_all(bounds, type, NULL, in_typeargs) || changed;
+}
+
 void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type)
 {
   if(bounds->guard != NULL)
@@ -436,6 +898,10 @@ void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type)
 void guard_bounds_free(guard_bounds_t* bounds)
 {
   ast_free_unattached(bounds->guard);
+
+  if(bounds->dependent != NULL)
+    ast_free(ast_parent(bounds->dependent));
+
   POOL_FREE(guard_bounds_t, bounds);
 }
 
@@ -2117,28 +2583,17 @@ static bool bare_lambda_refute(ast_t* l, ast_t* l_def, ast_t* r, ast_t* r_def,
   return refuted;
 }
 
-// Constructive refutation (see "Pony evaluates `iftype` clauses using
-// four-valued evaluation and constructive refutation" in
-// design/PONY_LANGUAGE_DESIGN.md). Returns true only when no instantiation
-// can satisfy `l <: r` under `cap_mode`.
-static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+// guard_refute, for a pair that `cycles` starts with.
+static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
 {
-  if((l == NULL) || (r == NULL))
-    return false;
-
-  if(refute_cycle_has(cycles, l, r, cap_mode))
-    return false;
-
-  refute_cycle_t next_cycle = { l, r, cap_mode, cycles };
-
   if(ast_id(l) == TK_TYPEALIASREF)
   {
     ast_t* unfolded = typealias_unfold(l);
 
     if(unfolded != NULL)
     {
-      bool res = guard_refute(unfolded, r, cap_mode, indet, &next_cycle, opt);
+      bool res = guard_refute(unfolded, r, cap_mode, indet, cycles, opt);
       ast_free_unattached(unfolded);
       return res;
     }
@@ -2152,7 +2607,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
     if(unfolded != NULL)
     {
-      bool res = guard_refute(l, unfolded, cap_mode, indet, &next_cycle, opt);
+      bool res = guard_refute(l, unfolded, cap_mode, indet, cycles, opt);
       ast_free_unattached(unfolded);
       return res;
     }
@@ -2173,7 +2628,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       if(dist != NULL)
       {
-        bool res = guard_refute(dist, r, cap_mode, indet, &next_cycle, opt);
+        bool res = guard_refute(dist, r, cap_mode, indet, cycles, opt);
         ast_free_unattached(dist);
         return res;
       }
@@ -2193,7 +2648,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       if(dist != NULL)
       {
-        bool res = guard_refute(l, dist, cap_mode, indet, &next_cycle, opt);
+        bool res = guard_refute(l, dist, cap_mode, indet, cycles, opt);
         ast_free_unattached(dist);
         return res;
       }
@@ -2218,7 +2673,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   {
     for(ast_t* child = ast_child(l); child != NULL; child = ast_sibling(child))
     {
-      if(guard_refute(child, r, cap_mode, indet, &next_cycle, opt))
+      if(guard_refute(child, r, cap_mode, indet, cycles, opt))
         return true;
     }
 
@@ -2229,11 +2684,11 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   {
     for(ast_t* child = ast_child(r); child != NULL; child = ast_sibling(child))
     {
-      if(guard_refute(l, child, cap_mode, indet, &next_cycle, opt))
+      if(guard_refute(l, child, cap_mode, indet, cycles, opt))
         return true;
     }
 
-    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+    return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
   ast_t* l_base = l;
@@ -2262,7 +2717,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       {
         bool child_indet = false;
 
-        if(!guard_refute(l, child, cap_mode, &child_indet, &next_cycle, opt))
+        if(!guard_refute(l, child, cap_mode, &child_indet, cycles, opt))
         {
           all_refuted = false;
 
@@ -2282,7 +2737,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       return false;
     }
 
-    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+    return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
   // An intersection subtypes a tuple, concrete nominal, or trait only when
@@ -2311,7 +2766,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       {
         bool child_indet = false;
 
-        if(!guard_refute(child, r, cap_mode, &child_indet, &next_cycle, opt))
+        if(!guard_refute(child, r, cap_mode, &child_indet, cycles, opt))
         {
           all_refuted = false;
 
@@ -2344,7 +2799,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       while((lc != NULL) && (rc != NULL))
       {
-        if(guard_refute(lc, rc, cap_mode, indet, &next_cycle, opt))
+        if(guard_refute(lc, rc, cap_mode, indet, cycles, opt))
           return true;
 
         lc = ast_sibling(lc);
@@ -2362,7 +2817,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
         {
           for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
           {
-            if(guard_refute(lc, r, cap_mode, indet, &next_cycle, opt))
+            if(guard_refute(lc, r, cap_mode, indet, cycles, opt))
               return true;
           }
 
@@ -2377,13 +2832,13 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       return true;
     }
 
-    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+    return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
   if(guard_caps_incompatible(l, r, cap_mode, opt))
     return true;
 
-  if(refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt))
+  if(refute_by_conjunction(l, r, cap_mode, indet, cycles, opt))
     return true;
 
   if((ast_id(l_base) == TK_NOMINAL) && (ast_id(r_base) == TK_NOMINAL))
@@ -2406,7 +2861,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       return false;
 
     if(l_bare && r_bare &&
-      bare_lambda_refute(l_base, l_def, r_base, r_def, indet, &next_cycle, opt))
+      bare_lambda_refute(l_base, l_def, r_base, r_def, indet, cycles, opt))
       return true;
 
     bool l_conc = is_concrete_nominal_def(l_def);
@@ -2435,8 +2890,8 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       while((la != NULL) && (ra != NULL))
       {
-        if(guard_refute(la, ra, REFUTE_CAP_SUB, indet, &next_cycle, opt) ||
-          guard_refute(ra, la, REFUTE_CAP_SUB, indet, &next_cycle, opt))
+        if(guard_refute(la, ra, REFUTE_CAP_SUB, indet, cycles, opt) ||
+          guard_refute(ra, la, REFUTE_CAP_SUB, indet, cycles, opt))
           return true;
 
         la = ast_sibling(la);
@@ -2462,6 +2917,89 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   }
 
   return false;
+}
+
+static uint64_t pair_hash(ast_t* l, ast_t* r)
+{
+  return (type_assume_hash(l, NULL, NULL) * 31) +
+    type_assume_hash(r, NULL, NULL);
+}
+
+static const unrefuted_t* find_unrefuted(const unrefuted_vec_t* v, ast_t* l,
+  ast_t* r, uint64_t hash, refute_cap_t cap_mode)
+{
+  for(size_t i = 0; i < v->count; i++)
+  {
+    const unrefuted_t* u = &v->items[i];
+
+    if((u->hash == hash) && (u->cap_mode == cap_mode) &&
+      type_assume_same(l, u->l, true) && type_assume_same(r, u->r, true))
+      return u;
+  }
+
+  return NULL;
+}
+
+static void unrefuted_push(unrefuted_vec_t* v, ast_t* l, ast_t* r,
+  uint64_t hash, refute_cap_t cap_mode, bool indet)
+{
+  if(v->count == v->alloc)
+  {
+    size_t alloc = (v->alloc == 0) ? 8 : (v->alloc * 2);
+    v->items = (unrefuted_t*)ponyint_pool_realloc_size(
+      v->alloc * sizeof(unrefuted_t), alloc * sizeof(unrefuted_t), v->items);
+    v->alloc = alloc;
+  }
+
+  unrefuted_t* u = &v->items[v->count++];
+  u->l = ast_dup(l);
+  u->r = ast_dup(r);
+  u->hash = hash;
+  u->cap_mode = cap_mode;
+  u->indet = indet;
+}
+
+// Constructive refutation (see "Pony evaluates `iftype` clauses using
+// four-valued evaluation and constructive refutation" in
+// design/PONY_LANGUAGE_DESIGN.md). Returns true only when no instantiation
+// can satisfy `l <: r` under `cap_mode`.
+static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+  bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  if((l == NULL) || (r == NULL))
+    return false;
+
+  if(refute_cycle_has(cycles, l, r, cap_mode))
+    return false;
+
+  unrefuted_vec_t* unrefuted = cycles->unrefuted;
+  uint64_t hash = pair_hash(l, r);
+  const unrefuted_t* known = find_unrefuted(unrefuted, l, r, hash, cap_mode);
+
+  if(known != NULL)
+  {
+    if(known->indet)
+      *indet = true;
+
+    return false;
+  }
+
+  size_t mark = unrefuted->count;
+  bool pair_indet = false;
+  refute_cycle_t next_cycle = { l, r, cap_mode, unrefuted, cycles };
+  bool refuted = refute_pair(l, r, cap_mode, &pair_indet, &next_cycle, opt);
+
+  if(pair_indet)
+    *indet = true;
+
+  // A pair inside this one may have stayed unrefuted only because this one was
+  // in progress. That holds while this one isn't refuted either.
+  if(refuted)
+    unrefuted_rollback(unrefuted, mark);
+  else
+    unrefuted_push(unrefuted, l, r, hash, cap_mode, pair_indet);
+
+  return refuted;
 }
 
 static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
@@ -2617,9 +3155,14 @@ static iftype_eval_t guard_eval_inhabited(ast_t* l, ast_t* r, pass_opt_t* opt)
     return prov_indet ? IFTYPE_INDETERMINATE : IFTYPE_FALSE;
 
   bool ref_indet = false;
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
+  bool refuted = guard_refute(l, r, REFUTE_CAP_CONSTRAINT, &ref_indet, &outside,
+    opt);
+  unrefuted_free(&unrefuted);
 
-  if(guard_refute(l, r, REFUTE_CAP_CONSTRAINT, &ref_indet, NULL, opt) ||
-    exact_typeparam_fails(l, r, &ref_indet, opt))
+  if(refuted || exact_typeparam_fails(l, r, &ref_indet, opt))
     return IFTYPE_FALSE;
 
   if(!prov_indet && !ref_indet)
@@ -2650,6 +3193,13 @@ typedef struct guard_parts_t
 
   // Splitting stopped early, so the parts say less than the written clause.
   bool cut_off;
+
+  // Whether these clauses also bound a type parameter whose constraint leads
+  // to one that they narrow, in a check that other clauses cover them. That
+  // takes a second check, and only the clauses of two compared methods need it.
+  // A specialization that an earlier one of the same type hides only through
+  // such a bound isn't reported as unreachable.
+  bool bounds_dependent;
 } guard_parts_t;
 
 // The most parts that one guard splits into.
@@ -2744,6 +3294,7 @@ static void guard_parts_init(guard_parts_t* parts)
   ast_vec_init(&parts->subs);
   ast_vec_init(&parts->sups);
   parts->cut_off = false;
+  parts->bounds_dependent = false;
 }
 
 static void guard_parts_free(guard_parts_t* parts)
@@ -4293,6 +4844,9 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt)
 {
   guard_rel_t res = GUARD_REL_NO;
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
 
   for(size_t i = 0; (i < count) && (res != GUARD_REL_YES); i++)
   {
@@ -4325,18 +4879,14 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
           res = GUARD_REL_YES;
       }
 
-      ast_t* isect = type_isect(opt, all, sups[j]);
-
-      if((isect != all) && (isect != sups[j]))
-        ast_vec_push(&owned, isect);
-
-      all = isect;
+      all = isect_of_bounds(all, sups[j], opt);
+      ast_vec_push(&owned, all);
     }
 
     bool indet = false;
 
     if((res != GUARD_REL_YES) && refute_by_conjunction(subs[i], all,
-      REFUTE_CAP_CONSTRAINT, &indet, NULL, opt))
+      REFUTE_CAP_CONSTRAINT, &indet, &outside, opt))
       res = GUARD_REL_YES;
     else if(indet)
       res = GUARD_REL_INDETERMINATE;
@@ -4347,6 +4897,7 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
     ast_vec_free(&owned);
   }
 
+  unrefuted_free(&unrefuted);
   return res;
 }
 
@@ -4578,12 +5129,16 @@ static ast_t* closed_bounds(ast_t* bounds)
 
 static bool bounds_unsatisfiable(ast_t* bounds, pass_opt_t* opt)
 {
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
   conj_search_t search;
-  conj_search_init(&search, REFUTE_CAP_CONSTRAINT, NULL);
+  conj_search_init(&search, REFUTE_CAP_CONSTRAINT, &outside);
   bool indet = false;
   bool unsat = conjunction_unsatisfiable(bounds, false, NULL, false, &search,
     &indet, opt);
   conj_search_free(&search);
+  unrefuted_free(&unrefuted);
   return unsat;
 }
 
@@ -4592,9 +5147,10 @@ static bool bounds_unsatisfiable(ast_t* bounds, pass_opt_t* opt)
 // parameter and its narrowing. In a method with X: P, the clauses P <: U8 and
 // X <: String can't both hold. With X: (P & String val), P <: U8 can't hold.
 // False doesn't show that the clauses can hold. `tps` are the type parameters
-// of the method, or NULL.
+// of the method, or NULL. With `related`, a type parameter that is declared
+// beside another one and whose constraint names that one counts too.
 static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
-  size_t count, ast_t* tps, pass_opt_t* opt)
+  size_t count, ast_t* tps, bool related, pass_opt_t* opt)
 {
   ast_vec_t params;
   ast_vec_init(&params);
@@ -4606,7 +5162,8 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
     collect_typeparams(sups[i], &params);
   }
 
-  collect_related_typeparams(&params);
+  if(related)
+    collect_related_typeparams(&params);
 
   if(params.count == 0)
   {
@@ -4672,6 +5229,10 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
   ast_vec_free(&all_bounds);
   ponyint_pool_free_size(size, clause_adds);
 
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
+
   // A clause whose left side isn't a plain reference isn't in the bounds.
   for(size_t i = 0; (i < count) && !never; i++)
   {
@@ -4683,12 +5244,13 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
     typeparam_narrow(sub, copies);
     typeparam_narrow(sup, copies);
     bool indet = false;
-    never = refute_by_conjunction(sub, sup, REFUTE_CAP_CONSTRAINT, &indet, NULL,
-      opt);
+    never = refute_by_conjunction(sub, sup, REFUTE_CAP_CONSTRAINT, &indet,
+      &outside, opt);
     ast_free_unattached(sub);
     ast_free_unattached(sup);
   }
 
+  unrefuted_free(&unrefuted);
   subtype_temp_typeparam_leave();
   ast_free_unattached(copies);
 
@@ -4782,7 +5344,7 @@ static bool clauses_never_hold(ast_t* guard, ast_t* owner, ast_t** subs,
       ((guard_conjunction_unsatisfiable(parts.subs.items, parts.sups.items,
         total, opt) == GUARD_REL_YES) ||
       (related && parts_rule_each_other_out(parts.subs.items, parts.sups.items,
-        total, tps, opt)));
+        total, tps, true, opt)));
     guard_parts_free(&parts);
   }
 
@@ -5543,6 +6105,16 @@ static guard_rel_t guard_parts_cover_clauses(guard_parts_t* e,
       guard_bounds_apply(bounds, n_sub);
       guard_bounds_apply(bounds, n_sup);
       rel = guard_rel_or(rel, guard_constraint_subtype(n_sub, n_sup, opt));
+
+      if((rel != GUARD_REL_YES) && l->bounds_dependent)
+      {
+        bool more = guard_bounds_apply_dependent(bounds, n_sub, true);
+        more = guard_bounds_apply_dependent(bounds, n_sup, true) || more;
+
+        if(more)
+          rel = guard_rel_or(rel, guard_constraint_subtype(n_sub, n_sup, opt));
+      }
+
       ast_free_unattached(n_sub);
       ast_free_unattached(n_sup);
     }
@@ -6742,6 +7314,7 @@ guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
 {
   guard_conj_t* conj = POOL_ALLOC(guard_conj_t);
   guard_parts_init(&conj->parts);
+  conj->parts.bounds_dependent = true;
   guard_conj_add(conj, h_alt, h_tps, dst_tps, opt);
   guard_conj_add(conj, g_alt, g_tps, dst_tps, opt);
   return conj;
@@ -7601,6 +8174,15 @@ guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt)
     conj->parts.sups.items, conj->parts.subs.count, opt);
 }
 
+bool guard_conj_never_holds(guard_conj_t* conj, pass_opt_t* opt)
+{
+  // The answer has to hold for each type parameter by its own constraint. A
+  // recursive check uses it again for another type parameter that is declared
+  // alike, and that one doesn't have the same ones beside it.
+  return parts_rule_each_other_out(conj->parts.subs.items,
+    conj->parts.sups.items, conj->parts.subs.count, NULL, false, opt);
+}
+
 guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
   ast_t* tps, ast_t* dst_tps, pass_opt_t* opt)
 {
@@ -8429,8 +9011,8 @@ typedef struct unsat_todo_t
 // One check for an unsatisfiable intersection.
 typedef struct unsat_check_t
 {
-  // The alias references found so far: the ones that have to fit the
-  // constraint, and the others.
+  // The references to aliases and type parameters found so far: the ones that
+  // have to fit the constraint, and the others.
   alias_memo_t* constrained;
   alias_memo_t* unconstrained;
 
@@ -8442,6 +9024,81 @@ typedef struct unsat_check_t
   // The search that the intersections share.
   conj_search_t conj;
 } unsat_check_t;
+
+// Whether this is the first look at a reference to an alias or a type
+// parameter. A later one can skip it: an unsatisfiable intersection in it would
+// have ended the check. A type can name the same alias or type parameter twice,
+// so without this, the work doubles with each level. The first look at a type
+// parameter can miss an intersection if it stopped at a type parameter that was
+// still being checked. A type parameter that `iftype` narrowed counts as a
+// different one.
+static bool first_look(ast_t* type, ast_t* constraint, unsat_check_t* check)
+{
+  alias_memo_t** memo = (constraint != NULL) ? &check->constrained :
+    &check->unconstrained;
+  const void* ignored;
+
+  if(alias_memo_get(*memo, type, &ignored))
+    return false;
+
+  alias_memo_add(memo, type, NULL);
+  return true;
+}
+
+// Whether the bound `type` is a tuple or has one as a member of a union or an
+// intersection. `roots` has the type parameters that the search is inside.
+static bool bound_has_tuple(ast_t* type, astlist_t* roots)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(bound_has_tuple(child, roots))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* root = typeparam_root((ast_t*)ast_data(type));
+
+      if(astlist_find(roots, root) != NULL)
+        return false;
+
+      ast_t* constraint = typeparam_constraint(type);
+
+      if(constraint == NULL)
+        return false;
+
+      roots = astlist_push(roots, root);
+      bool res = bound_has_tuple(constraint, roots);
+      astlist_pop(roots, &root);
+      return res;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool res = bound_has_tuple(unfolded, roots);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    default:
+      return false;
+  }
+}
 
 // Whether `type` has an unsatisfiable intersection outside the aliases that it
 // refers to. Adds those to `check->todo`.
@@ -8525,17 +9182,11 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
 
     case TK_TYPEALIASREF:
     {
-      // An alias can name the same alias in more than one way, so without
-      // this, the work doubles with each level. This also ends the check of an
-      // alias that names itself in the type argument of a named type.
-      alias_memo_t** memo = (constraint != NULL) ? &check->constrained :
-        &check->unconstrained;
-      const void* ignored;
-
-      if(alias_memo_get(*memo, type, &ignored))
+      // This also ends the check of an alias that names itself in the type
+      // argument of a named type.
+      if(!first_look(type, constraint, check))
         return false;
 
-      alias_memo_add(memo, type, NULL);
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
@@ -8559,7 +9210,8 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
 
-      if((root == NULL) || (astlist_find(roots, root) != NULL))
+      if((root == NULL) || (astlist_find(roots, root) != NULL) ||
+        !first_look(type, constraint, check))
         return false;
 
       bool u_owned = false;
@@ -8569,8 +9221,12 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
         return false;
 
       roots = astlist_push(roots, root);
-      bool res = type_has_unsatisfiable_isect_rec(upper, constraint, roots,
-        check, opt);
+
+      // A type argument can turn the constraint `(A & Stringable val)` into one
+      // with a tuple that no type satisfies. Then nothing can call the method,
+      // but the type that has the method is still valid.
+      bool res = !bound_has_tuple(upper, roots) &&
+        type_has_unsatisfiable_isect_rec(upper, constraint, roots, check, opt);
       astlist_pop(roots, &root);
 
       if(u_owned)
@@ -8589,11 +9245,14 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
 {
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
   unsat_check_t check;
   check.constrained = NULL;
   check.unconstrained = NULL;
   check.todo = NULL;
-  conj_search_init(&check.conj, REFUTE_CAP_VALUE_INHABITED, NULL);
+  conj_search_init(&check.conj, REFUTE_CAP_VALUE_INHABITED, &outside);
   bool res = type_has_unsatisfiable_isect_rec(type, constraint, NULL, &check,
     opt);
 
@@ -8614,6 +9273,7 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
   alias_memo_free(check.constrained);
   alias_memo_free(check.unconstrained);
   conj_search_free(&check.conj);
+  unrefuted_free(&unrefuted);
   opt->check.comparing_methods = saved_comparing;
   return res;
 }
