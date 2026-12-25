@@ -2134,6 +2134,16 @@ void codegen_use_c_abi(compile_t* c, LLVMValueRef fun)
   }
 }
 
+void codegen_mark_noalloc_fun(compile_t* c, LLVMValueRef fun)
+{
+  // A function attribute rather than metadata: MergeFunctions compares
+  // attributes but ignores metadata, so a \noalloc\ function never merges
+  // with an unannotated one.
+  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1, "", 0);
+  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, attr);
+}
+
 void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call)
 {
   LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,

@@ -68,22 +68,25 @@ struct reach_method_t
   // Mark as true if the method is a forwarding method.
   bool forwarding;
 
-  // Mark as true if the method has the annotation `noalloc`. A forwarding
-  // method can stand for methods of several supertypes. It is `noalloc` if any
-  // of them is, except one that reach left out because it can't take the type
-  // arguments. It is also `noalloc` if the type's own method is and the
-  // conversions between the types of the two don't allocate.
+  // True if the method has the annotation `noalloc`. Always false for a
+  // non-bare method of an intersection. For a union or a bare method of an
+  // intersection, true only if members that cover every object of the type
+  // declare `noalloc` and converting between their signatures and this method's
+  // cannot allocate. A forwarding method is `noalloc` if it comes from a
+  // supertype whose own or call-specific method is `noalloc` (not through an
+  // individual member of an intersection), or if the type's own method is
+  // `noalloc` and conversions between the two do not allocate.
   //
-  // make_prototype in codegen/genfun.c doesn't mark the function of a
-  // forwarding method that sends a message, or of some bare ones that return a
-  // box (see forwarding_returns_box there).
+  // make_prototype in codegen/genfun.c omits the LLVM attribute on a
+  // forwarding method that sends a message and on any method that only traps.
   bool noalloc;
 
-  // For a method with the types of one call or one `addressof`, the method of
-  // the same name whose types it replaces, if converting between the types of
-  // the two can't allocate. A type's method that forwards for this one is
-  // `noalloc` if the type's method with the mangled name of `converts_like` is.
-  // NULL for any other method.
+  // For a method with the types of one call or one `addressof`, the `\noalloc\`
+  // method of the same name whose types it replaces, if converting between the
+  // types of the two can't allocate. For a subtype of this method's type (not
+  // through an individual member of an intersection), a type's method that
+  // forwards for this one is `noalloc` if the type's method with the mangled
+  // name of `converts_like` is. NULL for any other method.
   reach_method_t* converts_like;
 
   // Linked list of instantiations that use the same func.
@@ -390,6 +393,11 @@ bool reach_same_type(reach_type_t* a, reach_type_t* b);
 
 /// Returns whether reach recorded `concrete` as a subtype of `abstract`.
 bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete);
+
+/// Returns true only when `sub` is definitely not a subtype of `super`,
+/// ignoring top-level capability and returning false whenever `^` in type
+/// arguments could change the result or a subtype check stops or hits a guard.
+bool reach_subtype_never_related(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /// Returns whether a match on `abstract` accepts an object of `concrete`.
 bool reach_matches(reach_type_t* abstract, reach_type_t* concrete);

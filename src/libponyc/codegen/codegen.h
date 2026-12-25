@@ -306,6 +306,11 @@ typedef struct compile_t
 
   bool runtime_bitcode_merged;
 
+  // True if codegen attached PONY_ATTR_NOALLOC to a non-intrinsic Pony method
+  // (excluding leaf intrinsics such as DoNotOptimise that make no Pony or
+  // virtual calls).
+  bool has_noalloc;
+
   // The search path directory whose libponyrt.bc ponyc merged, or NULL. It is
   // not NULL exactly when runtime_bitcode_merged is true.
   const char* merged_runtime_dir;
@@ -483,9 +488,16 @@ void codegen_use_c_abi(compile_t* c, LLVMValueRef fun);
 LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun);
 
 /**
+ * Tell the link-time \noalloc\ check to check `fun`. Does not set
+ * `c->has_noalloc`; callers marking non-intrinsic methods that can make Pony
+ * or virtual calls must also set `c->has_noalloc = true`.
+ */
+void codegen_mark_noalloc_fun(compile_t* c, LLVMValueRef fun);
+
+/**
  * Tell the link-time \noalloc\ check to skip `call`: each function that it can
- * run can't allocate or gets its own check. The check can't see that for a call
- * through a vtable.
+ * run can't allocate, only traps, has PONY_ATTR_NEEDS_FFI, or gets its own
+ * check. The check can't see that for a call through a vtable.
  */
 void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call);
 

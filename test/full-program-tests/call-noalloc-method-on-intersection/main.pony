@@ -70,10 +70,8 @@ class Key1 is Key
     | None => last = a; 0
     end
 
-// Counter isn't a Nothing, but the compiler counts its method as a possible
-// target of the call in Calls.nothing, because Nothing is an interface. The
-// method that (Quiet & NothingOrNumber) gives Counter returns nothing, so it
-// makes no box.
+// Counter isn't a Nothing (Counter.@m returns U128 rather than None), so
+// Counter is not a possible target of the call in Calls.nothing.
 trait Quiet
   fun \noalloc\ @m(a: U32): None
 

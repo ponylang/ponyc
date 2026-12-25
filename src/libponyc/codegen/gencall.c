@@ -1044,16 +1044,18 @@ static bool provides_trait(ast_t* def, ast_t* trait)
   return false;
 }
 
-// False if no object of a type with the definition def can have the type
-// `type`, whatever their type arguments are. This doesn't use is_subtype, which
-// can return false for a type that is a subtype.
+// False if no object of the concrete nominal reach type `sub` can have the type
+// `type`.
 //
 // A false here holds only while subtype.c's nominal_provides_trait,
 // is_interface_sub_trait and is_nominal_sub_entity have the same rules. If a
 // type can become a subtype in another way, mark_virtual_call can mark a call
 // that allocates.
-static bool can_have_type(ast_t* def, ast_t* type)
+static bool can_have_type(ast_t* sub, ast_t* type, pass_opt_t* opt)
 {
+  pony_assert(ast_id(sub) == TK_NOMINAL);
+  ast_t* def = (ast_t*)ast_data(sub);
+
   switch(ast_id(type))
   {
     case TK_NOMINAL:
@@ -1063,21 +1065,31 @@ static bool can_have_type(ast_t* def, ast_t* type)
       switch(ast_id(type_def))
       {
         case TK_INTERFACE:
-          return true;
+          return !reach_subtype_never_related(sub, type, opt);
 
         case TK_TRAIT:
-          return provides_trait(def, type_def);
+          if(!provides_trait(def, type_def))
+            return false;
+          break;
 
         default:
-          return def == type_def;
+          if(def != type_def)
+            return false;
+          break;
       }
+
+      if((ast_id(ast_childidx(type, 2)) != TK_NONE) &&
+        reach_subtype_never_related(sub, type, opt))
+        return false;
+
+      return true;
     }
 
     case TK_UNIONTYPE:
     {
       for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
       {
-        if(can_have_type(def, p))
+        if(can_have_type(sub, p, opt))
           return true;
       }
 
@@ -1086,9 +1098,22 @@ static bool can_have_type(ast_t* def, ast_t* type)
 
     case TK_ISECTTYPE:
     {
+      // Check cheap non-interface nominal members before interfaces and
+      // compound types so (I & T) rejects non-T concretes without structural
+      // subtyping.
       for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
       {
-        if(!can_have_type(def, p))
+        if((ast_id(p) == TK_NOMINAL) &&
+          (ast_id((ast_t*)ast_data(p)) != TK_INTERFACE) &&
+          !can_have_type(sub, p, opt))
+          return false;
+      }
+
+      for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
+      {
+        if(((ast_id(p) != TK_NOMINAL) ||
+          (ast_id((ast_t*)ast_data(p)) == TK_INTERFACE)) &&
+          !can_have_type(sub, p, opt))
           return false;
       }
 
@@ -1098,7 +1123,7 @@ static bool can_have_type(ast_t* def, ast_t* type)
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
-      bool ok = (unfolded == NULL) || can_have_type(def, unfolded);
+      bool ok = (unfolded == NULL) || can_have_type(sub, unfolded, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -1108,46 +1133,50 @@ static bool can_have_type(ast_t* def, ast_t* type)
   }
 }
 
-// Looks at the function that sub has in the vtable slot of m, if it has one.
-// Clears *noalloc if the function doesn't have PONY_ATTR_NOALLOC, and sets
-// *can_send if it's for a behaviour.
-static void look_at_target(reach_type_t* sub, reach_method_t* m,
-  const char* method_name, bool* noalloc, bool* can_send)
+static bool look_at_target(reach_type_t* sub, reach_method_t* m,
+  const char* method_name, bool* can_send)
 {
   // An object doesn't have the type of a trait, and a struct has no vtable.
   if(sub->is_trait || (sub->underlying == TK_STRUCT))
-    return;
+    return false;
 
-  reach_method_t* target = reach_method_for_slot(sub, method_name, m);
+  reach_method_name_t* n = reach_method_name(sub, method_name);
+
+  if(n == NULL)
+    return false;
+
+  size_t index = HASHMAP_UNKNOWN;
+  reach_method_t* target = reach_mangled_get(&n->r_mangled, m, &index);
 
   if(target == NULL)
-    return;
+    return false;
 
-  LLVMValueRef func = ((compile_method_t*)target->c_method)->func;
+  compile_method_t* c_target = (compile_method_t*)target->c_method;
 
-  if(LLVMGetStringAttributeAtIndex(func, LLVMAttributeFunctionIndex,
-    PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1) == NULL)
-    *noalloc = false;
+  if(c_target->traps_only)
+    return false;
 
-  if(reach_method_name(sub, method_name)->id == TK_BE)
+  if((LLVMGetStringAttributeAtIndex(c_target->func,
+    LLVMAttributeFunctionIndex, PONY_ATTR_NOALLOC,
+    sizeof(PONY_ATTR_NOALLOC) - 1) != NULL) ||
+    (LLVMGetStringAttributeAtIndex(c_target->func,
+    LLVMAttributeFunctionIndex, PONY_ATTR_NEEDS_FFI,
+    sizeof(PONY_ATTR_NEEDS_FFI) - 1) != NULL))
+    return false;
+
+  if((can_send != NULL) && (n->id == TK_BE))
     *can_send = true;
+
+  return true;
 }
 
-// Tells NoAllocCheck (src/libponylto/noalloc_check.cc) about `call`, which
-// calls method m of a t through the vtable of its receiver. The check can't
-// follow such a call, but it checks each function that has PONY_ATTR_NOALLOC,
-// unless only a program with the FFI can run it.
-// So if every function that the call can run has that attribute, the check can
-// skip the call. The function that sends a behaviour's message never has it.
-static void mark_virtual_call(compile_t* c, reach_type_t* t,
-  reach_method_t* m, const char* method_name, LLVMValueRef func,
-  LLVMValueRef call)
+static virtual_call_kind_t classify_virtual_call(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name)
 {
-  // The check only runs in release builds. A direct call needs no mark, and
-  // nothing is known about what a bare lambda runs.
-  if(!c->opt->release || (LLVMIsAFunction(func) != NULL) ||
-    (t->bare_method == m))
-    return;
+  compile_method_t* c_m = (compile_method_t*)m->c_method;
+
+  if(c_m->virtual_call_kind != VIRTUAL_CALL_UNCHECKED)
+    return c_m->virtual_call_kind;
 
   bool noalloc = true;
   bool can_send = false;
@@ -1156,28 +1185,71 @@ static void mark_virtual_call(compile_t* c, reach_type_t* t,
 
   while((noalloc || !can_send) &&
     ((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL))
-    look_at_target(sub, m, method_name, &noalloc, &can_send);
+  {
+    if(look_at_target(sub, m, method_name, &can_send))
+      noalloc = false;
+  }
 
   // t's subtypes can leave out a type of the receiver, because is_subtype can
   // return false for a type that is a subtype. But the call can only run a
-  // function that a type has in the vtable slot. So look at every type with one
-  // before marking the call.
+  // function that a concrete type has in the vtable slot.
   i = HASHMAP_BEGIN;
 
-  while(noalloc && ((sub = reach_types_next(&c->reach->types, &i)) != NULL))
+  while((noalloc || !can_send) &&
+    ((sub = reach_type_cache_next(&c->reach->concretes, &i)) != NULL))
   {
+    bool target_is_be = false;
+
+    if(!look_at_target(sub, m, method_name, &target_is_be))
+      continue;
+
+    if(!noalloc && !target_is_be)
+      continue;
+
     if((ast_id(sub->ast) != TK_NOMINAL) ||
-      can_have_type((ast_t*)ast_data(sub->ast), t->ast))
-      look_at_target(sub, m, method_name, &noalloc, &can_send);
+      can_have_type(sub->ast, t->ast, c->opt))
+    {
+      noalloc = false;
+
+      if(target_is_be)
+        can_send = true;
+    }
   }
 
-  if(noalloc)
+  virtual_call_kind_t kind = noalloc ? VIRTUAL_CALL_NOALLOC :
+    (can_send ? VIRTUAL_CALL_CAN_SEND : VIRTUAL_CALL_ALLOC);
+  c_m->virtual_call_kind = kind;
+  return kind;
+}
+
+// Tells NoAllocCheck (src/libponylto/noalloc_check.cc) about `call`, which
+// calls method m of a t through the vtable of its receiver. The check can't
+// follow such a call, but it checks each function that has PONY_ATTR_NOALLOC,
+// unless only a program with the FFI can run it. So if every function that the
+// call can run has PONY_ATTR_NOALLOC, has PONY_ATTR_NEEDS_FFI, or only traps,
+// the check can skip the call. A reachable non-FFI function that sends a
+// behaviour's message never has any of those.
+static void mark_virtual_call(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name, LLVMValueRef func,
+  LLVMValueRef call)
+{
+  // Only release builds with at least one non-intrinsic \noalloc\ method can
+  // reach a virtual call from a checked function. A direct call needs no mark,
+  // and nothing is known about what a bare lambda runs.
+  if(!c->opt->release || !c->has_noalloc || (LLVMIsAFunction(func) != NULL) ||
+    (t->bare_method == m))
+    return;
+
+  virtual_call_kind_t kind = classify_virtual_call(c, t, m, method_name);
+
+  if(kind == VIRTUAL_CALL_NOALLOC)
   {
     codegen_mark_noalloc_call(c, call);
     return;
   }
 
-  const char* value = can_send ? PONY_VIRTUAL_CALL_CAN_SEND : "";
+  const char* value = (kind == VIRTUAL_CALL_CAN_SEND) ?
+    PONY_VIRTUAL_CALL_CAN_SEND : "";
   LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
     PONY_ATTR_VIRTUAL_CALL, sizeof(PONY_ATTR_VIRTUAL_CALL) - 1, value,
     (unsigned)strlen(value));

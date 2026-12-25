@@ -18,7 +18,8 @@
 // Marks a function that NoAllocCheck checks, unless it has PONY_ATTR_NEEDS_FFI:
 // one that the Pony source annotates with \noalloc\, or a method of
 // DoNotOptimise. On a call, it says that NoAllocCheck can skip the call: each
-// function that the call can run can't allocate or has this attribute too.
+// function that the call can run can't allocate, only traps, has
+// PONY_ATTR_NEEDS_FFI, or has this attribute too.
 #define PONY_ATTR_NOALLOC "pony.noalloc"
 
 // Marks a method that only a program with the FFI can run, such as the one that

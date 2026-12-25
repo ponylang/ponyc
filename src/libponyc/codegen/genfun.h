@@ -16,6 +16,14 @@ typedef enum
   GC_RESOLVED
 } gc_search_state_t;
 
+typedef enum
+{
+  VIRTUAL_CALL_UNCHECKED = 0,
+  VIRTUAL_CALL_NOALLOC,
+  VIRTUAL_CALL_ALLOC,
+  VIRTUAL_CALL_CAN_SEND
+} virtual_call_kind_t;
+
 typedef struct compile_method_t
 {
   compile_opaque_free_fn free_fn;
@@ -28,15 +36,23 @@ typedef struct compile_method_t
   struct compile_method_t* gc_next;
   reach_type_t* gc_owner;
   reach_method_t* gc_method;
+  reach_method_t* forward_target;
+  // The first method of this one's cycle that the search found. It's the same
+  // for two methods only if they can call each other, directly or not.
+  struct compile_method_t* gc_cycle;
   LLVMMetadataRef di_method;
   LLVMMetadataRef di_file;
-  bool is_partial;
 
-  bool gc_base_checked;
-  bool gc_base_eligible;
+  virtual_call_kind_t virtual_call_kind;
   gc_search_state_t gc_state;
   uint32_t gc_index;
   uint32_t gc_lowlink;
+
+  bool is_partial;
+  // True when func only traps.
+  bool traps_only;
+  bool gc_base_checked;
+  bool gc_base_eligible;
   bool gc_self_call;
   // Set during the search: a call from this method reaches a method outside
   // its strongly connected component that gets a collecting copy.
@@ -44,9 +60,6 @@ typedef struct compile_method_t
   // Valid once gc_state is GC_RESOLVED.
   bool gc_copy;
   bool gc_recursive;
-  // The first method of this one's cycle that the search found. It's the same
-  // for two methods only if they can call each other, directly or not.
-  struct compile_method_t* gc_cycle;
 } compile_method_t;
 
 LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m);

@@ -630,9 +630,7 @@ void genprim_nullable_pointer_methods(compile_t* c, reach_type_t* t)
 // allocate, and that it can skip `call`, the inline assembly in it.
 static void mark_noalloc(compile_t* c, LLVMValueRef fun, LLVMValueRef call)
 {
-  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-    PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1, "", 0);
-  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, attr);
+  codegen_mark_noalloc_fun(c, fun);
   codegen_mark_noalloc_call(c, call);
 }
 

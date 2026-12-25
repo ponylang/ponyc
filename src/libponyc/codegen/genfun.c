@@ -9,7 +9,6 @@
 #include "genexpr.h"
 #include "gengc.h"
 #include "genreference.h"
-#include "gentagged.h"
 #include "gentype.h"
 #include "../pass/names.h"
 #include "../pkg/ifdef.h"
@@ -349,8 +348,8 @@ void genfun_mark_never_recurses(compile_t* c, LLVMValueRef fun)
   LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, attr);
 }
 
-static bool forwarding_returns_box(compile_t* c, reach_type_t* t,
-  reach_method_name_t* n, reach_method_t* m);
+static bool forwarding_traps(compile_t* c, reach_type_t* t,
+  reach_method_t* m, reach_method_t* m2);
 
 static void make_prototype(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m)
@@ -439,23 +438,34 @@ static void make_prototype(compile_t* c, reach_type_t* t,
   set_inline_policy(c, t, m, c_m->func);
 
   // For a behaviour or actor constructor, \noalloc\ covers the handler, not
-  // the sender, which allocates and sends a message. A forwarding wrapper
-  // calls the type's own method. If that's one of these, the wrapper calls its
-  // sender and gets no attribute either.
-  LLVMValueRef target = handler ? c_m->func_handler : c_m->func;
+  // the sender, which allocates and sends a message. A non-trap forwarding
+  // wrapper for one calls its sender and gets no attribute. For trapping
+  // wrappers and `ifdef`-excluded methods (except `_final`, which runs
+  // embedded finalisers before the body), set `traps_only` instead of
+  // attaching PONY_ATTR_NOALLOC: virtual-call analysis skips `traps_only`
+  // methods, and omitting the attribute keeps unselected `ifdef` branches
+  // from activating the LTO \noalloc\ pass.
+  LLVMValueRef target = NULL;
 
-  if(m->forwarding && ((n->id == TK_BE) ||
-    ((n->id == TK_NEW) && (t->underlying == TK_ACTOR))))
-    target = NULL;
-
-  if((target != NULL) && m->noalloc && !forwarding_returns_box(c, t, n, m))
+  if(m->forwarding)
   {
-    // A function attribute rather than metadata: MergeFunctions compares
-    // attributes but ignores metadata, so a \noalloc\ function never merges
-    // with an unannotated one.
-    LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-      PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1, "", 0);
-    LLVMAddAttributeAtIndex(target, LLVMAttributeFunctionIndex, attr);
+    c_m->forward_target = reach_method(t, m->cap, n->name, m->typeargs, c->opt);
+    c_m->traps_only = forwarding_traps(c, t, m, c_m->forward_target);
+
+    if(!c_m->traps_only && (n->id != TK_BE) &&
+      !((n->id == TK_NEW) && (t->underlying == TK_ACTOR)))
+      target = c_m->func;
+  } else if((m->fun != NULL) && (n->name != c->str__final) &&
+    ifdef_excludes_method(m->fun->ast, c->opt)) {
+    c_m->traps_only = true;
+  } else {
+    target = handler ? c_m->func_handler : c_m->func;
+  }
+
+  if((target != NULL) && m->noalloc)
+  {
+    c->has_noalloc = true;
+    codegen_mark_noalloc_fun(c, target);
   }
 
   compile_type_t* c_t = (compile_type_t*)t->c_type;
@@ -843,40 +853,47 @@ static bool genfun_be(compile_t* c, reach_type_t* t, reach_method_t* m)
 
   // Generate the sender.
   codegen_startfun(c, c_m->func, NULL, NULL, m->fun, false);
-  size_t buf_size = (m->param_count + 1) * sizeof(LLVMValueRef);
-  LLVMValueRef* param_vals = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
-  LLVMGetParams(c_m->func, param_vals);
 
-  // 'this' can be of another reach type that is the same type. If one of those
-  // doesn't handle this message, let the sender of 'this' send its own.
-  if(!gencall_linked_actors_handle_message(c, t, m, ast_name(id)))
+  if(c_m->traps_only)
   {
-    LLVMValueRef desc = gendesc_fetch(c, param_vals[0]);
-    LLVMValueRef own_desc = codegen_resolve_global(c,
-      ((compile_type_t*)t->c_type)->desc);
-    LLVMBasicBlockRef own_block = codegen_block(c, "own_type");
-    LLVMBasicBlockRef other_block = codegen_block(c, "other_type");
-    LLVMValueRef is_own = LLVMBuildICmp(c->builder, LLVMIntEQ, desc, own_desc,
-      "");
-    LLVMBuildCondBr(c->builder, is_own, own_block, other_block);
+    codegen_trap(c);
+    codegen_finishfun(c);
+  } else {
+    size_t buf_size = (m->param_count + 1) * sizeof(LLVMValueRef);
+    LLVMValueRef* param_vals = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
+    LLVMGetParams(c_m->func, param_vals);
 
-    LLVMPositionBuilderAtEnd(c->builder, other_block);
-    LLVMValueRef sender = gendesc_vtable(c, desc, m->vtable_index);
-    LLVMValueRef ret = codegen_call(c, c_m->func_type, sender, param_vals,
-      m->param_count + 1, true);
-    genfun_build_ret(c, ret);
+    // 'this' can be of another reach type that is the same type. If one of
+    // those doesn't handle this message, let the sender of 'this' send its own.
+    if(!gencall_linked_actors_handle_message(c, t, m, ast_name(id)))
+    {
+      LLVMValueRef desc = gendesc_fetch(c, param_vals[0]);
+      LLVMValueRef own_desc = codegen_resolve_global(c,
+        ((compile_type_t*)t->c_type)->desc);
+      LLVMBasicBlockRef own_block = codegen_block(c, "own_type");
+      LLVMBasicBlockRef other_block = codegen_block(c, "other_type");
+      LLVMValueRef is_own = LLVMBuildICmp(c->builder, LLVMIntEQ, desc, own_desc,
+        "");
+      LLVMBuildCondBr(c->builder, is_own, own_block, other_block);
 
-    LLVMPositionBuilderAtEnd(c->builder, own_block);
+      LLVMPositionBuilderAtEnd(c->builder, other_block);
+      LLVMValueRef sender = gendesc_vtable(c, desc, m->vtable_index);
+      LLVMValueRef ret = codegen_call(c, c_m->func_type, sender, param_vals,
+        m->param_count + 1, true);
+      genfun_build_ret(c, ret);
+
+      LLVMPositionBuilderAtEnd(c->builder, own_block);
+    }
+
+    // Send the arguments in a message to 'this'.
+    gen_send_message(c, m, param_vals, params);
+
+    // Return None.
+    genfun_build_ret(c, codegen_resolve_global(c, c->none_instance));
+    codegen_finishfun(c);
+
+    ponyint_pool_free_size(buf_size, param_vals);
   }
-
-  // Send the arguments in a message to 'this'.
-  gen_send_message(c, m, param_vals, params);
-
-  // Return None.
-  genfun_build_ret(c, codegen_resolve_global(c, c->none_instance));
-  codegen_finishfun(c);
-
-  ponyint_pool_free_size(buf_size, param_vals);
 
   // Add the dispatch case.
   add_dispatch_case(c, t, m->params, m->vtable_index, c_m->func_handler,
@@ -976,18 +993,25 @@ static bool genfun_newbe(compile_t* c, reach_type_t* t, reach_method_t* m)
 
   // Generate the sender.
   codegen_startfun(c, c_m->func, NULL, NULL, m->fun, false);
-  size_t buf_size = (m->param_count + 1) * sizeof(LLVMValueRef);
-  LLVMValueRef* param_vals = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
-  LLVMGetParams(c_m->func, param_vals);
 
-  // Send the arguments in a message to 'this'.
-  gen_send_message(c, m, param_vals, params);
+  if(c_m->traps_only)
+  {
+    codegen_trap(c);
+    codegen_finishfun(c);
+  } else {
+    size_t buf_size = (m->param_count + 1) * sizeof(LLVMValueRef);
+    LLVMValueRef* param_vals = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
+    LLVMGetParams(c_m->func, param_vals);
 
-  // Return 'this'.
-  genfun_build_ret(c, param_vals[0]);
-  codegen_finishfun(c);
+    // Send the arguments in a message to 'this'.
+    gen_send_message(c, m, param_vals, params);
 
-  ponyint_pool_free_size(buf_size, param_vals);
+    // Return 'this'.
+    genfun_build_ret(c, param_vals[0]);
+    codegen_finishfun(c);
+
+    ponyint_pool_free_size(buf_size, param_vals);
+  }
 
   // Add the dispatch case.
   add_dispatch_case(c, t, m->params, m->vtable_index, c_m->func_handler,
@@ -1009,6 +1033,7 @@ static void copy_subordinate(reach_method_t* m)
     c_m2->func_type = c_m->func_type;
     c_m2->func = c_m->func;
     c_m2->is_partial = c_m->is_partial;
+    c_m2->traps_only = c_m->traps_only;
     m2 = m2->subordinate;
   }
 }
@@ -1106,9 +1131,9 @@ static bool genfun_allocator(compile_t* c, reach_type_t* t)
 }
 
 // Cast an argument or the result of a forwarding method from the type `from` to
-// l_type, the type of `to`. converts_without_box in reach/reach.c lists the
-// conversions that can't allocate. If one of them starts to allocate, a release
-// build rejects valid programs.
+// l_type, the type of `to`. mangle_converts_without_box in reach/reach.c lists
+// the conversions that can't allocate. If one of them starts to allocate, a
+// release build rejects valid programs.
 //
 // Methods of several supertypes can share the forwarding method, and it has the
 // types of one of them. So a boxed value can be one that the forwarding
@@ -1117,12 +1142,17 @@ static bool genfun_allocator(compile_t* c, reach_type_t* t)
 // method that the forwarding method calls. For a result, it's the same number
 // type in all the methods that share the forwarding method, because each number
 // type and Bool has a mangle of its own.
+static bool is_reach_machine_word(reach_type_t* t)
+{
+  return t->can_be_boxed && (t->underlying == TK_PRIMITIVE);
+}
+
 static LLVMValueRef forward_value(compile_t* c, LLVMTypeRef l_type,
   reach_type_t* to, LLVMValueRef value, reach_type_t* from)
 {
   bool boxed = LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMPointerTypeKind;
 
-  if(boxed && is_machine_word(to->ast))
+  if(boxed && is_reach_machine_word(to))
   {
     value = gen_unbox(c, to->ast_cap, value);
     return gen_assign_cast(c, l_type, value, to->ast_cap);
@@ -1148,17 +1178,24 @@ static LLVMValueRef forward_value(compile_t* c, LLVMTypeRef l_type,
   return result;
 }
 
-// Whether forward_value can cast a value from the type `from` to the type `to`.
+// Whether forward_value can cast a value from `from` to `to`. Rejects
+// distinct machine-word types because they are never subtypes of each other,
+// even when can_assign_cast accepts their LLVM types.
 static bool can_forward_value(reach_type_t* from, reach_type_t* to)
 {
-  LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
-  LLVMTypeRef to_type = ((compile_type_t*)to->c_type)->use_type;
-  bool boxed = LLVMGetTypeKind(from_type) == LLVMPointerTypeKind;
-
-  if(boxed && is_machine_word(to->ast))
+  if(from == to)
     return true;
 
-  if((to->underlying != TK_TUPLETYPE) || (from_type == to_type))
+  LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
+  bool boxed = LLVMGetTypeKind(from_type) == LLVMPointerTypeKind;
+
+  if(is_reach_machine_word(from) && is_reach_machine_word(to))
+    return false;
+
+  if(boxed && is_reach_machine_word(to))
+    return true;
+
+  if(to->underlying != TK_TUPLETYPE)
     return can_assign_cast(from, to);
 
   if(boxed)
@@ -1203,67 +1240,21 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
   return can_forward_value(m2->result, m->result);
 }
 
-// Whether forward_value makes a box for every value that it casts from the type
-// `from` to the type `to`. A box for one element of a tuple counts. This is
-// false for every `from` that is an object, although forward_value can take a
-// tuple out of the object and box an element of that. can_forward_value has to
-// be true for the types.
-static bool forward_value_boxes(compile_t* c, reach_type_t* from,
-  reach_type_t* to)
+static bool forwarding_traps(compile_t* c, reach_type_t* t,
+  reach_method_t* m, reach_method_t* m2)
 {
-  LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
-  LLVMTypeRef to_type = ((compile_type_t*)to->c_type)->use_type;
-
-  if(LLVMGetTypeKind(from_type) == LLVMPointerTypeKind)
-    return false;
-
-  if(LLVMGetTypeKind(to_type) == LLVMPointerTypeKind)
-    return !gentagged_is_taggable(c, from);
-
-  pony_assert(from->field_count == to->field_count);
-
-  for(uint32_t i = 0; i < to->field_count; i++)
-  {
-    if(forward_value_boxes(c, from->fields[i].type, to->fields[i].type))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether m, which the caller knows is `noalloc`, has to return a box and has
-// `noalloc` only from a type that t doesn't implement. In reach/reach.c,
-// add_rmethod_to_subtype gives t the bare method of an intersection and that
-// method's `noalloc`, even if t doesn't implement the member that has the
-// `noalloc` method. A type that implements that member has a `noalloc` method
-// of its own. So if t's own method isn't `noalloc`, t doesn't implement that
-// member.
-//
-// The box is on the heap, so a release build would reject m as a `noalloc`
-// method. If t's own method never returns, the optimizer removes the box, but
-// the result here is still true, so m loses `noalloc`. If m or t's own method
-// is only a trap, m makes no box and has to keep `noalloc`, because a `noalloc`
-// method can make a call that has m as a possible target.
-static bool forwarding_returns_box(compile_t* c, reach_type_t* t,
-  reach_method_name_t* n, reach_method_t* m)
-{
-  if(!m->forwarding || (m->cap != TK_AT) || reach_method_is_bare_void(m))
-    return false;
-
-  reach_method_t* m2 = reach_method(t, m->cap, n->name, m->typeargs, c->opt);
-
-  return can_forward(t, m, m2) && !m2->noalloc &&
-    !ifdef_excludes_method(m2->fun->ast, c->opt) &&
-    forward_value_boxes(c, m2->result, m->result);
+  return !can_forward(t, m, m2) ||
+    ((m2->fun != NULL) && ifdef_excludes_method(m2->fun->ast, c->opt));
 }
 
 static bool genfun_forward(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m)
 {
+  (void)n;
   compile_method_t* c_m = (compile_method_t*)m->c_method;
   pony_assert(c_m->func != NULL);
 
-  reach_method_t* m2 = reach_method(t, m->cap, n->name, m->typeargs, c->opt);
+  reach_method_t* m2 = c_m->forward_target;
   pony_assert(m2 != m);
 
   codegen_startfun(c, c_m->func, c_m->di_file, c_m->di_method, m->fun,
@@ -1273,8 +1264,9 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   // Reach gives a method of an intersection to each member that has a method
   // with its name, and from there to types that don't implement the other
   // members. So m can be for a call that never has a t as its receiver, and t's
-  // own method can't always take that call.
-  if(!can_forward(t, m, m2))
+  // own method can't always take that call. A method of an object literal in an
+  // unselected ifdef branch can never run either.
+  if(c_m->traps_only)
   {
     codegen_debugloc(c, m->fun->ast);
     codegen_trap(c);

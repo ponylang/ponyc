@@ -42,7 +42,7 @@ primitive Calls
     let x =
       ifdef windows then
         object ref
-          fun @m(a: ULong): ULong => a
+          fun \noalloc\ @m(a: ULong): ULong => a
         end
       else
         return n.u32()
@@ -52,8 +52,6 @@ primitive Calls
 actor Main
   new create(env: Env) =>
     let n: ULong = 7
-    // Keep these calls first. With these calls last, a release build rejects
-    // Calls.name_too (ponylang/ponyc#8695).
     print("left out", Calls.left_out(n), Calls.left_out_too(n))
     print("name", Calls.name(Name, n), Calls.name_too(Name, n))
     print("both", Calls.name_or_none(Name, n), 0)
