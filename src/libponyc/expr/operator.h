@@ -9,7 +9,8 @@ PONY_EXTERN_C_BEGIN
 
 /** Marks the synthetic `TK_ERROR` node built when `expr_as` lowers `x as T`
  * into a `match`, so later passes treat it as a conditional error point rather
- * than a user-written `error` jump.
+ * than a user-written `error` jump. Keep in sync with `_is_as_error` in
+ * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony`.
  */
 #define SYNTHETIC_AS_ERROR_ANNOTATION "ponyint_synthetic_as_error"
 
@@ -17,7 +18,8 @@ PONY_EXTERN_C_BEGIN
  * into a `match`, so expression checking and code generation check the target
  * type directly instead of calling `consume_binding_type()`, and capture
  * soundness requires an ephemeral operand only for types that can be `iso^`
- * or `trn^`.
+ * or `trn^`. Keep in sync with `_is_as_match` in
+ * `tools/libponyc/pony_compiler/pony_compiler/ast.pony`.
  */
 #define SYNTHETIC_AS_MATCH_ANNOTATION "ponyint_synthetic_as_match"
 
