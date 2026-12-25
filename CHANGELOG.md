@@ -633,6 +633,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix lost objects and wrong method calls with types that differ only in a `^` ([PR #8775](https://github.com/ponylang/ponyc/pull/8775))
 - Fix wrong type parameter bounds in generic methods ([PR #8682](https://github.com/ponylang/ponyc/pull/8682))
 - Fix an intersection not being a subtype of an interface with `iftype` specializations ([PR #8793](https://github.com/ponylang/ponyc/pull/8793))
+- Reject a bare lambda that uses a consumed field as an FFI argument ([PR #8789](https://github.com/ponylang/ponyc/pull/8789))
 
 ### Added
 
