@@ -639,6 +639,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix release builds rejecting bare `\noalloc\` calls on intersections ([PR #8799](https://github.com/ponylang/ponyc/pull/8799))
 - Fix slow compilation of behavior parameters with nested type aliases ([PR #8803](https://github.com/ponylang/ponyc/pull/8803))
 - Reject inherited methods with conflicting type-alias capabilities ([PR #8806](https://github.com/ponylang/ponyc/pull/8806))
+- Fix unsound types in an `iftype` on `A!` or `A^` ([PR #8809](https://github.com/ponylang/ponyc/pull/8809))
 
 ### Added
 
