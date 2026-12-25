@@ -410,7 +410,18 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
   star_program_t{"PointerToARefSeenFromTheTypeParam",
     "primitive P\n"
     "  fun f[A: X #send*](x: Pointer[A->X ref]) => None\n",
-    "type argument is outside its constraint"}),
+    "type argument is outside its constraint"},
+  star_program_t{"MatchOnATraitOfAnAlias",
+    "trait T[Z]\n"
+    "class C[Q: Any #any*] is T[Q!]\n"
+    "  new iso create() => None\n"
+    "primitive P\n"
+    "  fun f[A: C[String iso^] iso](x: A!) =>\n"
+    "    match consume x\n"
+    "    | let y: T[String iso] iso => None\n"
+    "    end\n",
+    "this capture is unsound: the capture type can grant capabilities that "
+    "require an ephemeral match operand"}),
   program_name);
 
 INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
@@ -687,6 +698,30 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Y #send*](p: {(): A} val): (A | None) =>\n"
     "    iftype A <: Y iso^ then p().>add(1) end\n",
+    NULL},
+  star_program_t{"MatchOnATraitOfAnotherAlias",
+    "trait T[Z]\n"
+    "class C[Q: Any #any*] is T[Q!]\n"
+    "  new iso create() => None\n"
+    "primitive P\n"
+    "  fun f(x: C[String iso^] iso): (T[String iso] iso^ | None) =>\n"
+    "    match consume x\n"
+    "    | let y: T[String iso] iso => consume y\n"
+    "    end\n",
+    NULL},
+  star_program_t{"MatchOnTypesWithAnEphemeralTypeParam",
+    "class Gs[Z: Any #any*]\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any*](x: (Gs[A^] | None)): U8 =>\n"
+    "    match x | let y: Gs[A^] => 1 | None => 2 end\n"
+    "  fun g[A: Foo #any*](x: (Gs[A!] | None)): U8 =>\n"
+    "    match x | let y: Gs[A!] => 1 | None => 2 end\n",
+    NULL},
+  star_program_t{"MatchOnATypeThatTheTypeParamCanGive",
+    "class Gs[Z: Any #any*]\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any*](x: (Gs[A^] | None)): U8 =>\n"
+    "    match x | let y: Gs[X iso] => 1 else 2 end\n",
     NULL}),
   program_name);
 

@@ -1066,6 +1066,17 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
       (is_matchtype_subtype_only(norm_b, norm_a, opt) == MATCHTYPE_REJECT);
   }
 
+  // Without the `^`, a type can provide another trait. If `C[Q: Any #any*]` is
+  // `T[Q!]`, C[String iso^] is a T[String iso], and C[String iso] is a
+  // T[String tag]. could_overlap leaves out the `^` too, so the types as they
+  // are have to be disjoint as well.
+  if(old_disjoint)
+  {
+    old_disjoint =
+      (is_matchtype_subtype_only(operand, pattern, opt) == MATCHTYPE_REJECT) &&
+      (is_matchtype_subtype_only(pattern, operand, opt) == MATCHTYPE_REJECT);
+  }
+
   ast_free_unattached(norm_a);
   ast_free_unattached(norm_b);
 

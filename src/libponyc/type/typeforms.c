@@ -282,8 +282,14 @@ void type_forms_get(type_forms_t* forms, size_t index, ast_t** a, ast_t** b)
 
   for(size_t i = 0; i < forms->count; i++)
   {
-    type_set_eph(forms->varies[i],
-      ((index >> i) & 1) != 0 ? TK_EPHEMERAL : TK_NONE);
+    ast_t* type = forms->varies[i];
+    bool eph = ((index >> i) & 1) != 0;
+
+    // For a type parameter with #send* or #any*, the `^` is a recorded change.
+    if(cap_series_eph_only(type))
+      type_change_eph(type, eph ? CAP_EPH_CONSUME : CAP_EPH_STRIP, type);
+    else
+      type_set_eph(type, eph ? TK_EPHEMERAL : TK_NONE);
   }
 
   *a = ast_child(forms->pair);
