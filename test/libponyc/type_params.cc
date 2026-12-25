@@ -6892,7 +6892,7 @@ TEST_F(TypeParamsTest, ClausesKeepABoundThatTheRestOfTheCycleGetsFromIt)
 TEST_F(TypeParamsTest, ClausesThatBoundEachOtherAcrossACycle)
 {
   // The guards bound A, Y and Z by each other, and N's one also bounds X, which
-  // Y and Z are bounded by.
+  // Y and Z are bounded by. Nothing makes Z an S1, so N's first f can't be T's.
   const char* src =
     "trait val S1\n"
     "  fun s1(): U8\n"
@@ -7431,6 +7431,48 @@ TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
     SCOPED_TRACE(src);
     DO(test_compile(src.c_str(), "expr"));
   }
+}
+
+TEST_F(TypeParamsTest, CoveredMethodsDontCompareTheirResults)
+{
+  // Where both guards of f hold, the first f of each interface is chosen. So
+  // E1 isn't compared with E2, which never ends. That comparison would leave
+  // fewer steps for the one of g's results.
+  const char* src =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "trait val S2\n"
+    "  fun s2(): U8\n"
+    "interface val E1[A: Any val]\n"
+    "  fun e(): E1[Array[A] val]\n"
+    "interface val E2[A: Any val]\n"
+    "  fun e(): E2[Array[A] val]\n"
+    "interface val RT[A: Any val]\n"
+    "  fun a(): Any val\n"
+    "  fun r1(): RT[Array[U8] val]\n"
+    "  fun r2(): RT[Array[Array[U8] val] val]\n"
+    "  fun r3(): RT[Array[Array[Array[U8] val] val] val]\n"
+    "  fun r4(): RT[Array[Array[Array[Array[U8] val] val] val] val]\n"
+    "interface val RN[A: Any val]\n"
+    "  fun a(): Any val\n"
+    "  fun r1(): RN[Array[U8] val]\n"
+    "  fun r2(): RN[Array[Array[U8] val] val]\n"
+    "  fun r3(): RN[Array[Array[Array[U8] val] val] val]\n"
+    "  fun r4(): RN[Array[Array[Array[Array[U8] val] val] val] val]\n"
+    "interface val T\n"
+    "  fun f[X: Any val](): E2[U8] iftype X <: S1\n"
+    "  fun f[X: Any val](): E1[U8] iftype X <: S2\n"
+    "  fun f[X: Any val](): Any val\n"
+    "  fun g(): RT[U8]\n"
+    "interface val N\n"
+    "  fun f[X: Any val](): E2[U8] iftype X <: S1\n"
+    "  fun f[X: Any val](): E1[U8] iftype X <: S2\n"
+    "  fun f[X: Any val](): Any val\n"
+    "  fun g(): RN[U8]\n"
+    "primitive P\n"
+    "  fun h(n: N): T => n\n";
+
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TypeParamsTest, RecursiveMethodWithTypeParametersOfOneBoundCompilesInBoundedTime)

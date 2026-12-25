@@ -3316,78 +3316,112 @@ static guard_rel_t group_earlier_covers(simplified_methodgroup_t* group,
   return res;
 }
 
-static bool names_typeparam(ast_t* type)
+// Which interfaces names_interface looks for: the ones that have methods, or
+// the ones that have a type parameter in their type arguments.
+typedef enum
 {
-  if(ast_id(type) == TK_TYPEPARAMREF)
-    return true;
+  INTERFACE_WITH_METHODS,
+  INTERFACE_OF_TYPEPARAM
+} interface_kind_t;
 
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-  {
-    if(names_typeparam(child))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether `type` names an interface that has a type parameter in its type
-// arguments. Also true if that isn't known after `aliases` aliases, since an
-// alias can be recursive.
-static bool names_interface_of_typeparam(ast_t* type, int aliases)
+// Whether `ast` names an interface of the given kind. Also true if that isn't
+// known after `aliases` aliases, since an alias can be recursive.
+static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases)
 {
-  if(ast_id(type) == TK_NOMINAL)
+  if(ast_id(ast) == TK_NOMINAL)
   {
-    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* def = (ast_t*)ast_data(ast);
 
     if((def != NULL) && (ast_id(def) == TK_INTERFACE) &&
-      names_typeparam(ast_childidx(type, 2)))
+      ((kind == INTERFACE_WITH_METHODS) ?
+        (ast_childcount(ast_childidx(def, 4)) > 0) :
+        type_has_typeparamref(ast_childidx(ast, 2))))
       return true;
   }
 
-  if(ast_id(type) == TK_TYPEALIASREF)
+  if(ast_id(ast) == TK_TYPEALIASREF)
   {
     if(aliases == 0)
       return true;
 
-    ast_t* unfolded = typealias_unfold(type);
+    ast_t* unfolded = typealias_unfold(ast);
     bool found = (unfolded == NULL) ||
-      names_interface_of_typeparam(unfolded, aliases - 1);
+      names_interface(unfolded, kind, aliases - 1);
     ast_free_unattached(unfolded);
     return found;
   }
 
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(names_interface_of_typeparam(child, aliases))
+    if(names_interface(child, kind, aliases))
       return true;
   }
 
   return false;
 }
 
-// Whether a check of the method's signature can compare the methods of an
-// interface for other type parameters, which can lead to many other checks.
-static bool signature_may_recurse(ast_t* method)
+// Whether the method's signature names an interface of the given kind.
+static bool signature_names_interface(ast_t* method, interface_kind_t kind)
 {
   const int aliases = 4;
   AST_GET_CHILDREN(method, cap, id, typeparams, params, result);
 
-  if(names_interface_of_typeparam(result, aliases))
+  if(names_interface(result, kind, aliases))
     return true;
 
   for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
   {
-    if(names_interface_of_typeparam(ast_childidx(p, 1), aliases))
+    if(names_interface(ast_childidx(p, 1), kind, aliases))
       return true;
   }
 
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
   {
-    if(names_interface_of_typeparam(ast_childidx(p, 1), aliases))
+    if(names_interface(ast_childidx(p, 1), kind, aliases))
       return true;
   }
 
   return false;
+}
+
+// Whether a guard of the group's methods up to number `last` names an interface
+// of the given kind.
+static bool guards_name_interface(simplified_methodgroup_t* group, size_t last,
+  interface_kind_t kind)
+{
+  const int aliases = 4;
+
+  for(size_t p = 0; p <= last; p++)
+  {
+    ast_t* guard = group_method(group, p).guard;
+
+    if((guard != NULL) && names_interface(guard, kind, aliases))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether to check the signatures of method `j` of the subtype and method `i`
+// of the supertype before the guards of earlier methods. Either check can lead
+// to many others, if it compares the methods of interfaces. So the signatures
+// go first if they have no such interface. They also do if a guard names an
+// interface of a type parameter, which the check of a recursive interface
+// compares again for each new type parameter, and the signatures don't.
+static bool check_signature_first(simplified_methodgroup_t* sub_g, size_t j,
+  simplified_methodgroup_t* super_g, size_t i)
+{
+  ast_t* sub = group_method(sub_g, j).method;
+  ast_t* super = group_method(super_g, i).method;
+
+  if(!signature_names_interface(sub, INTERFACE_WITH_METHODS) &&
+    !signature_names_interface(super, INTERFACE_WITH_METHODS))
+    return true;
+
+  return !signature_names_interface(sub, INTERFACE_OF_TYPEPARAM) &&
+    !signature_names_interface(super, INTERFACE_OF_TYPEPARAM) &&
+    (guards_name_interface(sub_g, j, INTERFACE_OF_TYPEPARAM) ||
+      guards_name_interface(super_g, i, INTERFACE_OF_TYPEPARAM));
 }
 
 // Whether the subtype's method `s` (number `j`) and the supertype's method `t`
@@ -3425,8 +3459,7 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
 
   guard_rel_t res = GUARD_REL_YES;
 
-  bool signature_first = !signature_may_recurse(s.method) &&
-    !signature_may_recurse(t.method);
+  bool signature_first = check_signature_first(sub_g, j, super_g, i);
 
   // Whether every pair that isn't decided is undecided only because the
   // signature check stopped at the limit for expansive recursion.
@@ -3446,9 +3479,6 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       bool expansive = false;
       guard_bounds_t* bounds = NULL;
 
-      // The coverage checks and the signature check can each lead to many
-      // others: a guard can name a recursive interface, and so can a signature.
-      // The signature check runs first only if it can't.
       for(int step = 0; (step < 2) && (ok != GUARD_REL_YES); step++)
       {
         if((step == 0) == signature_first)

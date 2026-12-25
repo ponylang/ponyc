@@ -393,9 +393,9 @@ static bool bounds_reach(ast_t* within, ast_t* root, ast_t* type)
 }
 
 // Whether `type` names the type parameter `root` outside type arguments, itself
-// or through the constraints of others. If `bounds` isn't NULL, those are the
-// constraints of their last narrowings, also where a reference doesn't name
-// that one.
+// or through the constraints of others. If `bounds` isn't NULL, each type
+// parameter has the constraint of its last narrowing, even if the reference
+// names an older one.
 static bool bounds_lead_to(guard_bounds_t* bounds, ast_t* root, ast_t* type)
 {
   astlist_t* seen = NULL;
