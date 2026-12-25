@@ -68,6 +68,12 @@ struct reach_method_t
   // Mark as true if the method is a forwarding method.
   bool forwarding;
 
+  // Placeholder in r_methods for a non-conflict bare method on an intersection
+  // (or a union containing one). Stored only in r_methods with NULL
+  // mangled_name, params, and result and false noalloc; call and `addressof`
+  // methods are created separately in r_mangled.
+  bool bare_isect_anchor;
+
   // True if the method has the annotation `noalloc`. Always false for a
   // non-bare method of an intersection. For a union or a bare method of an
   // intersection, true only if members that cover every object of the type
@@ -81,13 +87,17 @@ struct reach_method_t
   // forwarding method that sends a message and on any method that only traps.
   bool noalloc;
 
-  // For a method with the types of one call or one `addressof`, the `\noalloc\`
-  // method of the same name whose types it replaces, if converting between the
-  // types of the two can't allocate. For a subtype of this method's type (not
+  // For an `addressof` method on a non-anchor method, the `\noalloc\` method
+  // of the same name whose types it replaces, if converting between the types
+  // of the two can't allocate. For a subtype of this method's type (not
   // through an individual member of an intersection), a type's method that
   // forwards for this one is `noalloc` if the type's method with the mangled
   // name of `converts_like` is. NULL for any other method.
   reach_method_t* converts_like;
+
+  // Cached reified bare member type trees for a `bare_isect_anchor`, keyed by
+  // parameter count. NULL for all other methods.
+  struct bare_member_cache_t* bare_members;
 
   // Linked list of instantiations that use the same func.
   reach_method_t* subordinate;
@@ -266,6 +276,9 @@ typedef struct reach_t
   // the build.
   bool limit_exceeded;
 
+  // Set once reach_finish() completes, freezing reachable types and methods.
+  bool finished;
+
   // How reach stored each union of tuples that it has seen, by the name of the
   // union.
   reach_union_storage_t* union_storage;
@@ -405,30 +418,39 @@ reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt);
 deferred_reification_t* reach_selected_method(ast_t* type, token_id cap,
   const char* name, pass_opt_t* opt);
 
+/**
+ * Returns the reach method in `t`'s `r_methods` for `cap`, `name`, and
+ * `typeargs`, or NULL if absent. For a non-conflict bare method (returned
+ * entry has `cap == TK_AT`) on an intersection or a union containing one, the
+ * returned entry is a `bare_isect_anchor` placeholder (`mangled_name`,
+ * `params`, and `result` are NULL); callers must resolve it with
+ * `reach_bare_call_method` or `reach_funptr_method` before reading signature
+ * or codegen fields.
+ */
 reach_method_t* reach_method(reach_type_t* t, token_id cap,
   const char* name, ast_t* typeargs, pass_opt_t* opt);
 
 /**
  * The method that the function pointer made by `address`, a TK_ADDRESS node,
- * points at. m is the method that a call reaches. C code calls the pointer with
- * the signature in its type. m can have another one: the type arguments and the
- * dispatched capability can select another method than the one that the type
- * checker used, and m can combine the signatures of several members of an
- * intersection. If m has another signature, the result is a method with the
- * pointer's signature, which reach adds the first time.
+ * points at. `m` is the method that a call reaches. C code calls the pointer
+ * with the signature in its type. `m` can have another signature (because the
+ * type arguments and dispatched capability select another method, or `m`
+ * combines the signatures of intersection members), or `m->bare_isect_anchor`
+ * can be true (an anchor in `r_methods` with no signature of its own). In both
+ * cases, returns a method in `r_mangled` with the pointer's signature, which
+ * reach adds the first time.
  */
 reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,
   pass_opt_t* opt);
 
 /**
- * The method that `call`, a TK_CALL node, uses. m is the method that the call
- * reaches. If m is a bare method of an intersection, or of a union with one in
- * it, m can have the types of one member's method while `call` was checked
- * against another member's. When m's types don't fit the call's arguments or
- * result, this is a method that has m's type for each part that fits, and a
- * type that the value fits for each other part. Reach adds it if t doesn't have
- * one.
+ * The method that `call`, a TK_CALL node, uses, where `m` is the method that
+ * the call reaches. When `m->bare_isect_anchor` is true, returns a method in
+ * `r_mangled` (adding it the first time) whose parameters narrow symmetrically
+ * across the eligible bare members of `t->ast` when doing so changes storage
+ * representation (keeping the call's checked type otherwise), and whose result
+ * keeps the narrowed type. Otherwise returns `m`.
  */
 reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* call,
