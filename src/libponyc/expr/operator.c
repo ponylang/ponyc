@@ -1012,11 +1012,12 @@ static void viewpoint_adaptation_info(errorframe_t* frame, ast_t* expr,
   if(!is_subtype_ignore_cap(r_type, wl_type, NULL, opt))
     return;
 
-  while((expr != NULL) && (ast_id(expr) == TK_SEQ))
-    expr = ast_child(expr);
+  // The value of a sequence is that of its last expression, and the value of a
+  // method chain is its receiver.
+  expr = unwrap_sequence_result(expr);
 
-  if(expr == NULL)
-    return;
+  while((ast_id(expr) == TK_CALL) && (chain_receiver(expr) != NULL))
+    expr = unwrap_sequence_result(chain_receiver(expr));
 
   ast_t* receiver = NULL;
 
@@ -1032,8 +1033,6 @@ static void viewpoint_adaptation_info(errorframe_t* frame, ast_t* expr,
         case TK_BEREF:
         case TK_NEWREF:
         case TK_NEWBEREF:
-        case TK_FUNCHAIN:
-        case TK_BECHAIN:
           receiver = ast_child(lhs);
 
           while((receiver != NULL) &&
