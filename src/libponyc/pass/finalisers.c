@@ -23,7 +23,7 @@ enum
   FINAL_RECURSE = (1 << 2)
 };
 
-// A method that a _final runs or takes the address of, on a receiver of the
+// A method that a _final runs or that C can call from it, on a receiver of the
 // type `type`. `result` has the FINAL_* flags for it, and is FINAL_RECURSE until
 // its body is checked.
 typedef struct visited_t
@@ -36,9 +36,9 @@ typedef struct visited_t
 } visited_t;
 
 // The check of one _final. `stopped` is true once a type is over reach's limit,
-// until the end of the call or addressof in the _final that this comes from.
-// Then the type arguments of some method keep growing, and looking at the other
-// methods that it uses could take forever.
+// until the end of the call, addressof or FFI call in the _final that this comes
+// from. Then the type arguments of some method keep growing, and looking at the
+// other methods that it uses could take forever.
 typedef struct final_check_t
 {
   visited_t* visited;
@@ -68,11 +68,17 @@ static bool runs_method(ast_t* ast)
   }
 }
 
-// A call or an addressof that doesn't send has no mark, and its receiver or an
+// Whether the check decides if `ast` itself sends, and marks it.
+static bool is_checked(ast_t* ast)
+{
+  return runs_method(ast) || (ast_id(ast) == TK_FFICALL);
+}
+
+// A node that is_checked and doesn't send has no mark, and its receiver or an
 // argument can still send.
 static bool look_in(ast_t* ast)
 {
-  return ast_cansend(ast) || ast_mightsend(ast) || runs_method(ast);
+  return ast_cansend(ast) || ast_mightsend(ast) || is_checked(ast);
 }
 
 static void show_send(pass_opt_t* opt, ast_t* ast)
@@ -99,7 +105,7 @@ static void show_send(pass_opt_t* opt, ast_t* ast)
     child = ast_sibling(child);
   }
 
-  if(runs_method(ast))
+  if(is_checked(ast))
   {
     if(ast_cansend(ast))
       ast_error_continue(opt->check.errors, ast, "a message can be sent here");
@@ -248,6 +254,96 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
   return v->result;
 }
 
+// Sets the send mark of `ast` from `r`, the FINAL_* flags for what it runs.
+static void mark_send(ast_t* ast, int r, bool in_final)
+{
+  // Nothing can call a _final again, so in its own body, FINAL_RECURSE means
+  // that nothing sends.
+  if((r == FINAL_NO_SEND) || (in_final && (r == FINAL_RECURSE)))
+    ast_clearmightsend(ast);
+  else if((r & FINAL_CAN_SEND) != 0)
+    ast_setsend(ast);
+  else if((r & FINAL_MAY_SEND) != 0)
+    ast_setmightsend(ast);
+}
+
+// The FINAL_* flags for running the method `name` on a receiver of type `type`,
+// which is_known() accepts.
+static int check_named_method_send(pass_opt_t* opt, ast_t* type,
+  const char* name, ast_t* typeargs, final_check_t* check)
+{
+  // Use lookup_try to resolve the method, which handles inherited methods
+  // from the provides chain. ast_get only searches the entity's own scope.
+  ast_t* run_type = concrete_type(type);
+  deferred_reification_t* method_ref = lookup_try(opt, NULL, run_type, name,
+    true);
+
+  if(method_ref == NULL)
+  {
+    ast_free_unattached(run_type);
+    return FINAL_MAY_SEND;
+  }
+
+  astlist_t* methods = lookup_reachable_methods(opt, method_ref, typeargs);
+  int r = FINAL_NO_SEND;
+
+  for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
+    r |= check_method_send(opt, astlist_data(p), run_type, check);
+
+  astlist_free(methods);
+  deferred_reify_free(method_ref);
+  ast_free_unattached(run_type);
+  return r;
+}
+
+// The name of the method of the bare lambda with the type `type`, or NULL if the
+// type doesn't say which lambda it is. The lambda can have another name than
+// `apply`, such as `@{foo() => None}`.
+static const char* bare_lambda_method(pass_opt_t* opt, ast_t* type)
+{
+  if(!is_known(type) || !is_bare(type, opt))
+    return NULL;
+
+  ast_t* run_type = concrete_type(type);
+  ast_t* members = ast_childidx((ast_t*)ast_data(run_type), 4);
+  ast_free_unattached(run_type);
+
+  for(ast_t* member = ast_child(members); member != NULL;
+    member = ast_sibling(member))
+  {
+    if((ast_id(member) == TK_FUN) && (ast_id(ast_child(member)) == TK_AT))
+      return ast_name(ast_childidx(member, 1));
+  }
+
+  pony_assert(0);
+  return NULL;
+}
+
+// C can call a bare lambda that is an argument of `ast`, an FFI call. An
+// argument whose type is only a bare lambda type is allowed: an actor's _final
+// can pass a stored callback to a C function that unregisters it.
+static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
+  final_check_t* check, bool in_final)
+{
+  if(in_final)
+    check->stopped = false;
+
+  AST_GET_CHILDREN(ast, id, typeargs, positional);
+  int r = FINAL_NO_SEND;
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    ast_t* type = ast_type(arg);
+    const char* name = bare_lambda_method(opt, type);
+
+    if(name != NULL)
+      r |= check_named_method_send(opt, type, name, NULL, check);
+  }
+
+  mark_send(ast, r, in_final);
+  return r;
+}
+
 // `ast` is a call or an addressof on a method.
 static int check_call_send(pass_opt_t* opt, ast_t* ast,
   final_check_t* check, bool in_final)
@@ -283,48 +379,14 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast,
   if(!is_known(type))
     return FINAL_MAY_SEND;
 
-  const char* method_name = ast_name(method);
-
-  // Use lookup_try to resolve the method, which handles inherited methods
-  // from the provides chain. ast_get only searches the entity's own scope.
   ast_t* effective_type = method_ref_effective_receiver_type(lhs, type, opt);
-  ast_t* run_type = concrete_type(effective_type);
+  int r = check_named_method_send(opt, effective_type, ast_name(method),
+    typeargs, check);
 
   if(effective_type != type)
     ast_free_unattached(effective_type);
 
-  deferred_reification_t* method_ref = lookup_try(opt, NULL, run_type,
-    method_name, true);
-
-  if(method_ref == NULL)
-  {
-    ast_free_unattached(run_type);
-    return FINAL_MAY_SEND;
-  }
-
-  astlist_t* methods = lookup_reachable_methods(opt, method_ref, typeargs);
-  int r = FINAL_NO_SEND;
-
-  for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
-    r |= check_method_send(opt, astlist_data(p), run_type, check);
-
-  astlist_free(methods);
-  deferred_reify_free(method_ref);
-  ast_free_unattached(run_type);
-
-  if(r == FINAL_NO_SEND)
-  {
-    ast_clearmightsend(ast);
-  } else if(in_final && (r == FINAL_RECURSE)) {
-    // If we're in the finaliser, which can't recurse, we treat a recurse as
-    // a no send.
-    ast_clearmightsend(ast);
-  } else if((r & FINAL_CAN_SEND) != 0) {
-    ast_setsend(ast);
-  } else if((r & FINAL_MAY_SEND) != 0) {
-    ast_setmightsend(ast);
-  }
-
+  mark_send(ast, r, in_final);
   return r;
 }
 
@@ -335,6 +397,8 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast,
 
   if(runs_method(ast))
     send |= check_call_send(opt, ast, check, in_final);
+  else if(ast_id(ast) == TK_FFICALL)
+    send |= check_ffi_call_send(opt, ast, check, in_final);
 
   // An iftype whose branch is decided here runs only that branch.
   if(ast_id(ast) == TK_IFTYPE_SET)

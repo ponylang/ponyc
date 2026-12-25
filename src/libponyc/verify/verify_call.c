@@ -225,6 +225,10 @@ bool verify_ffi_call(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_FFICALL);
   ast_inheritflags(ast);
 
+  // C can call a bare lambda that it gets. The check of _final
+  // (pass/finalisers.c) finds out if there is one.
+  ast_setmightsend(ast);
+
   if(!module_allow_ffi(&opt->check))
   {
     ast_error(opt->check.errors, ast, "this module isn't allowed to do C FFI");
