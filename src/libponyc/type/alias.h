@@ -51,7 +51,8 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
  * already-ephemeral capabilities.
  * The members of a union nested in a union become members of the outer union.
  * If the nested union is written as an alias and the same alias repeats, its
- * members are added once. The same applies to an intersection nested in an
+ * members are added once. If different aliases add the same member, at most two
+ * copies of it are added. The same applies to an intersection nested in an
  * intersection.
  * When cap is a capability and the type is an arrow, every capability the
  * consumed arrow can have must convert to cap. When those capabilities can't
