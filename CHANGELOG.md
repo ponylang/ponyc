@@ -659,6 +659,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Compile C shims with a stack protector on macOS and OpenBSD ([PR #8528](https://github.com/ponylang/ponyc/pull/8528))
 - Add an `AST` method for the `^` and `!` on a whole viewpoint type ([PR #8588](https://github.com/ponylang/ponyc/pull/8588))
 - Allow a capability set without a type in a type parameter's constraint ([PR #8774](https://github.com/ponylang/ponyc/pull/8774))
+- Allow a capability set without a type in an iftype condition ([PR #8805](https://github.com/ponylang/ponyc/pull/8805))
 
 ### Changed
 
