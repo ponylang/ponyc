@@ -187,8 +187,11 @@ primitive _TypeExtractor
       let name = id_node.nice_name()
 
       let eph_node = type_ast(2)?
+      let modifiers = _type_param_modifiers(type_ast)
       let ephemeral: (String | None) =
-        if eph_node.id() != ast.TokenIds.tk_none() then
+        if modifiers != "" then
+          modifiers
+        elseif eph_node.id() != ast.TokenIds.tk_none() then
           eph_node.get_print()
         else
           None
@@ -198,6 +201,21 @@ primitive _TypeExtractor
     else
       DocTypeParamRef("unknown", None)
     end
+
+  fun _type_param_modifiers(type_ast: ast.AST box): String =>
+    """
+    The `!` and `^` in the compiler's text for a type parameter reference, in
+    the order they apply. They're after the name and the capability, as in
+    `A #send* !`. With `#send*` or `#any*` in the constraint, the child for the
+    ephemerality doesn't have the `!` of an `A!`.
+    """
+    let modifiers = recover String end
+    try
+      for part in (type_ast.type_string() as String).split(" ").values() do
+        if (part == "!") or (part == "^") then modifiers.append(part) end
+      end
+    end
+    modifiers
 
   fun _type_list(
     type_ast: ast.AST box,
@@ -287,7 +305,9 @@ primitive _TypeExtractor
     | ast.TokenIds.tk_cap_send()
     | ast.TokenIds.tk_cap_share()
     | ast.TokenIds.tk_cap_alias()
-    | ast.TokenIds.tk_cap_any() =>
+    | ast.TokenIds.tk_cap_any()
+    | ast.TokenIds.tk_cap_send_star()
+    | ast.TokenIds.tk_cap_any_star() =>
       cap_node.get_print()
     else
       None

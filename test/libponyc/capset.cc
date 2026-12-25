@@ -803,12 +803,39 @@ TEST_F(CapSetTest, StarHasNoEphemeralityOfItsOwn)
   TEST_COMPILE("class Obj\n"
     "class Holder\n"
     "  fun hold(argument: Obj box) => None\n");
-  ast_t* type = argument({TK_CAP_ANY_STAR, TK_NONE});
-  ast_t* aliased = argument({TK_ISO, TK_ALIASED});
-  cap_member_t members[CAP_MEMBERS_MAX];
-  EXPECT_DEATH(type_set_eph(type, TK_ALIASED), "is_cap_star");
 
-  // Also when a change has made it another capability.
+  // On a type other than a type parameter, a `!` or a `^` gives another set.
+  struct
+  {
+    token_id star;
+    token_id eph;
+    token_id cap;
+    token_id result;
+  } const rows[] = {
+    {TK_CAP_SEND_STAR, TK_ALIASED, TK_CAP_SEND, TK_NONE},
+    {TK_CAP_SEND_STAR, TK_EPHEMERAL, TK_CAP_SEND, TK_EPHEMERAL},
+    {TK_CAP_ANY_STAR, TK_ALIASED, TK_CAP_ANY, TK_NONE},
+    {TK_CAP_ANY_STAR, TK_EPHEMERAL, TK_CAP_ANY, TK_EPHEMERAL}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(name(row.star, row.eph));
+    ast_t* eph_last = argument({row.star, TK_NONE});
+    type_set_eph(eph_last, row.eph);
+    ast_t* cap_last = argument({TK_ISO, row.eph});
+    type_set_start_cap(cap_last, row.star);
+
+    for(ast_t* type : {eph_last, cap_last})
+    {
+      EXPECT_EQ(row.cap, type_cap(type));
+      EXPECT_EQ(row.result, type_eph(type));
+      EXPECT_TRUE(cap_series_empty(type));
+      ast_free_unattached(type);
+    }
+  }
+
+  // After a change to another capability, the record has the ephemerality.
   ast_t* changed = argument({TK_CAP_ANY_STAR, TK_NONE});
   type_view(changed, CAPENTRY_VIEW_UPPER, TK_CAP_SHARE, TK_NONE, TK_VAL,
     TK_NONE, TK_NONE, changed);
@@ -816,13 +843,11 @@ TEST_F(CapSetTest, StarHasNoEphemeralityOfItsOwn)
   EXPECT_DEATH(type_set_eph(changed, TK_ALIASED), "is_cap_star");
   ast_free_unattached(changed);
 
-  EXPECT_DEATH(type_set_start_cap(aliased, TK_CAP_ANY_STAR), "is_cap_star");
+  cap_member_t members[CAP_MEMBERS_MAX];
   EXPECT_DEATH(cap_members(TK_CAP_ANY_STAR, TK_EPHEMERAL, members),
     "is_cap_star");
   EXPECT_DEATH(cap_apply_eph(TK_CAP_ANY_STAR, TK_NONE, CAP_EPH_ALIAS),
     "is_cap_star");
-  ast_free_unattached(type);
-  ast_free_unattached(aliased);
 }
 
 // typeparam_capset has to have each capability that a type argument for the

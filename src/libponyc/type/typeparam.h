@@ -65,6 +65,14 @@ void typeparam_record_written(ast_t* def, ast_t* constraint);
 // NULL if `ast` is neither an iftype nor a guard.
 ast_t* typeparam_narrowing_store(ast_t* ast);
 
+// Undo each part of the narrowing `def` that comes from an iftype or a method
+// guard whose subject has a `!` or a `^`, if the type parameter has #send* or
+// #any* in its declared constraint. In `iftype A! <: R`, R says what A! is. A
+// can be ephemeral, so that doesn't say what A is. Call this before anything
+// reads the constraint of `def`, and only when every name in the program is
+// resolved.
+void typeparam_drop_modified_narrowing(ast_t* def);
+
 // The iftype or guard clause whose store holds `def`, or NULL if `def` is not
 // a narrowing. An `or` guard keeps its one narrowing on its first clause.
 ast_t* typeparam_origin(ast_t* def);

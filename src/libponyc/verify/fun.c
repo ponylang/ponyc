@@ -653,7 +653,7 @@ static bool passes_own_typeparams(ast_t* typeparams, ast_t* typeargs)
     if((ast_id(typearg) != TK_TYPEPARAMREF) ||
       (typeparam_root_index(typeparams,
         typeparam_root((ast_t*)ast_data(typearg))) != index) ||
-      (type_eph(typearg) != TK_NONE))
+      type_has_eph_modifier(typearg))
       return false;
 
     typeparam = ast_sibling(typeparam);
@@ -887,7 +887,10 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
 
     if(consumed == NULL)
     {
-      ast_error(opt->check.errors, p_type, "illegal type for parameter");
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, p_type, "illegal type for parameter");
+      note_star_typeparam(&frame, p_type, p_type);
+      errorframe_report(&frame, opt->check.errors);
       return false;
     }
 

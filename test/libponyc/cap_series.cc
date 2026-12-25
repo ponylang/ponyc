@@ -7340,7 +7340,7 @@ TEST_F(CapSeriesTest, ArrowModsFoldLikeSteps)
 }
 
 // Whole-type steps print outside parentheses around the arrow, one pair for
-// each text that arrow_mods_text returns.
+// each text that type_modifier_text returns.
 TEST_F(CapSeriesTest, ArrowModsPrint)
 {
   TEST_COMPILE(arrow_mods_src);
@@ -7381,7 +7381,7 @@ TEST_F(CapSeriesTest, ArrowModsPrint)
     std::vector<std::string> texts;
     const char* text;
 
-    for(size_t i = 0; (text = arrow_mods_text(arrow, i)) != NULL; i++)
+    for(size_t i = 0; (text = type_modifier_text(arrow, i)) != NULL; i++)
       texts.push_back(text);
 
     ASSERT_EQ(c.texts, texts) << c.expect;
@@ -7389,7 +7389,7 @@ TEST_F(CapSeriesTest, ArrowModsPrint)
   }
 
   ASSERT_EQ(base, std::string(ast_print_type(bare, opt.strtab)));
-  ASSERT_EQ((const char*)NULL, arrow_mods_text(bare, 0));
+  ASSERT_EQ((const char*)NULL, type_modifier_text(bare, 0));
   ast_free_unattached(bare);
 }
 

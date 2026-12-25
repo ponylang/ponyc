@@ -44,7 +44,7 @@ use @ast_has_annotation[Bool](
   strtab: Pointer[_StrTable] tag)
 use @ast_get_print[Pointer[U8] val](ast: Pointer[_AST] box)
 use @ast_is_type_field_init[Bool](ast: Pointer[_AST] box)
-use @arrow_mods_text[Pointer[U8] val](arrow: Pointer[_AST] box, index: USize)
+use @type_modifier_text[Pointer[U8] val](type': Pointer[_AST] box, index: USize)
 
 
 primitive _AST
@@ -377,7 +377,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     recover val
       let modifiers = Array[String]
       while true do
-        let text = @arrow_mods_text(arrow, modifiers.size())
+        let text = @type_modifier_text(arrow, modifiers.size())
         if text.is_null() then break end
         modifiers.push(recover val String.copy_cstring(text) end)
       end
@@ -899,12 +899,14 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       | TokenIds.tk_until() | TokenIds.tk_match() | TokenIds.tk_where()
       | TokenIds.tk_error() | TokenIds.tk_location()
       | TokenIds.tk_cap_read() | TokenIds.tk_cap_send()
+      | TokenIds.tk_cap_any_star()
       => Position(l, col + 4)
       // 6 character keywords
       | TokenIds.tk_object() | TokenIds.tk_return()
       | TokenIds.tk_iftype() | TokenIds.tk_elseif()
       | TokenIds.tk_repeat()
       | TokenIds.tk_cap_share() | TokenIds.tk_cap_alias()
+      | TokenIds.tk_cap_send_star()
       => Position(l, col + 5)
       // 7 character keywords
       | TokenIds.tk_consume() | TokenIds.tk_recover()

@@ -105,6 +105,10 @@ enum
   // doesn't write this type argument, and the type is the type parameter's
   // default. A copy of the type keeps the flag, so read it only there.
   AST_FLAG_DEFAULT_TYPEARG = AST_FLAG_MAY_BREAK,
+  // On the TK_ISECTTYPE of a narrowed type parameter's constraint only
+  // (disjoint from loop parts and type arguments): the subject of the iftype or
+  // the method guard has a `!` or a `^`. See typeparam_drop_modified_narrowing.
+  AST_FLAG_MODIFIED_SUBJECT = AST_FLAG_MAY_BREAK,
   // On TK_ARROW only: the flatten pass accepts this arrow's left side when it
   // is a TK_ARROW, a TK_NOMINAL, or an alias that stands for either, which a
   // program can't write there. Set it only through ast_arrow_mark_provenance,

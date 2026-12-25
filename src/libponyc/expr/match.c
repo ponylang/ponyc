@@ -2321,6 +2321,52 @@ static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
   return false;
 }
 
+// Whether `operand` and `capture` are the same type parameter, with #send* or
+// #any*, and the operand is ephemeral for each type argument that gives the
+// capture an iso or a trn. The two have the same type argument, so this
+// compares them for one capability at a time.
+static bool star_operand_allows_capture(ast_t* operand, ast_t* capture)
+{
+  if((ast_id(operand) != TK_TYPEPARAMREF) ||
+    (ast_id(capture) != TK_TYPEPARAMREF) ||
+    !is_cap_star(type_start_cap(operand)) ||
+    (typeparam_root((ast_t*)ast_data(operand)) !=
+      typeparam_root((ast_t*)ast_data(capture))))
+    return false;
+
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = cap_members(type_start_cap(operand), TK_NONE, members);
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int results = 0;
+
+    if(!cap_series_replay_split(capture, members[i], caps, ephs, &results))
+      return false;
+
+    bool needs_ephemeral = false;
+
+    for(int j = 0; j < results; j++)
+    {
+      if((ephs[j] != TK_ALIASED) && cap_tracks_eph(caps[j]))
+        needs_ephemeral = true;
+    }
+
+    if(!needs_ephemeral)
+      continue;
+
+    results = 0;
+
+    if(!cap_series_replay_split(operand, members[i], caps, ephs, &results) ||
+      !caps_are_ephemeral(caps, ephs, results))
+      return false;
+  }
+
+  return true;
+}
+
 // The result of a capture check. CAPCHECK_INDET means that the check failed
 // only where a check of whether two types can share a value stopped before it
 // decided, so the failure isn't definite.
@@ -2528,6 +2574,9 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
   }
 
   if(type_is_ephemeral(match_type, opt))
+    return CAPCHECK_PASS;
+
+  if(star_operand_allows_capture(match_type, capture_type))
     return CAPCHECK_PASS;
 
   if(type_has_non_ephemeral_tracking_cap(match_type, opt))
@@ -3339,6 +3388,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
       // TODO report unaliased type when body is consume !
       ast_error_frame(&frame, pattern, "pattern type: %s",
         ast_print_type(pattern_type, opt->strtab));
+      note_star_typeparam(&frame, pattern, pattern_type);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
 

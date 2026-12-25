@@ -23,7 +23,10 @@ static const char* converted_walk(ast_t* type, alias_memo_t* memo)
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
-      return cap_series_empty(type) ? NULL : ast_name(ast_child(type));
+      // A constraint can be `A!`, and for #send* and #any* that's a recorded
+      // change.
+      return (cap_series_empty(type) || cap_series_eph_only(type)) ? NULL :
+        ast_name(ast_child(type));
 
     case TK_NOMINAL:
     case TK_CAPENTRY:
@@ -477,6 +480,10 @@ static ast_result_t flatten_typeparam(pass_opt_t* opt, ast_t* ast)
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 {
   token_id cap = type_start_cap(ast);
+
+  // An iftype's narrowing comes after its then branch in the tree.
+  if(ast_data(ast) != NULL)
+    typeparam_drop_modified_narrowing((ast_t*)ast_data(ast));
 
   // flatten_typeparam reports a tuple or an arrow in a written constraint at
   // the type parameter, so this reports one only in a compiler-built
@@ -952,6 +959,16 @@ static ast_result_t flatten_provides_list(pass_opt_t* opt, ast_t* provider,
   }
 
   ast_replace(&provides, list);
+  return AST_OK;
+}
+
+ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
+{
+  (void)options;
+
+  if(ast_id(*astp) == TK_TYPEPARAM)
+    typeparam_drop_modified_narrowing(*astp);
+
   return AST_OK;
 }
 

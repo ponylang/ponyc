@@ -1256,6 +1256,27 @@ static token_t* keyword(lexer_t* lexer, bool allow_identifiers)
 }
 
 
+// Process the * after a hash keyword. The * has been seen, but not consumed.
+static token_t* hash_star(lexer_t* lexer, token_t* t)
+{
+  token_id id;
+
+  switch(token_get_id(t))
+  {
+    case TK_CAP_SEND: id = TK_CAP_SEND_STAR; break;
+    case TK_CAP_ANY: id = TK_CAP_ANY_STAR; break;
+
+    default:
+      lex_error(lexer, "only #send* and #any* have a *");
+      token_free(t);
+      return make_token(lexer, TK_LEX_ERROR);
+  }
+
+  consume_chars(lexer, 1);
+  token_free(t);
+  return make_token(lexer, id);
+}
+
 // Process a hash, which has been seen, but not consumed.
 static token_t* hash(lexer_t* lexer)
 {
@@ -1264,7 +1285,7 @@ static token_t* hash(lexer_t* lexer)
   token_t* t = keyword(lexer, false);
 
   if(t != NULL)
-    return t;
+    return (look(lexer) == '*') ? hash_star(lexer, t) : t;
 
   // No hash keyword found, just return the hash.
   return make_token(lexer, TK_CONSTANT);

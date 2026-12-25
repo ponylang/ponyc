@@ -73,11 +73,25 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Apply the recorded changes of `from`, for which cap_series_eph_only is true,
+ * to a copy of `type`, one at a time. `type` is what `from` stands for without
+ * them.
+ */
+ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt);
+
+/**
  * Returns true when consume_binding_type rejects `type` only because `type`,
  * or an element of it, is `iso^` or `trn^` for some type arguments or
  * receiver.
  */
 bool is_binding_type_maybe_unique_only(ast_t* type, pass_opt_t* opt);
+
+/**
+ * For each type parameter in `type` that has #send* or #any* and no `!`, add a
+ * note at `pos` that says to write it with one. This also looks in type aliases
+ * and viewpoints. Use it when `type` can be ephemeral where that isn't allowed.
+ */
+void note_star_typeparam(errorframe_t* frame, ast_t* pos, ast_t* type);
 
 /**
  * Returns NULL when type can't be recovered to cap. Otherwise returns a new

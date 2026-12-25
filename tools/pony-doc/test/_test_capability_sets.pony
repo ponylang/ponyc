@@ -8,7 +8,8 @@ class \nodoc\ _TestCapabilitySets is UnitTest
   fun name(): String => "Extractor/capability-sets"
 
   fun apply(h: TestHelper) =>
-    let sets = ["#read"; "#send"; "#share"; "#alias"; "#any"]
+    let sets =
+      ["#read"; "#send"; "#share"; "#alias"; "#any"; "#send*"; "#any*"]
     let params = Array[String]
     for (i, set) in sets.pairs() do
       params.push("P" + i.string() + ": Any " + set)
@@ -30,4 +31,92 @@ class \nodoc\ _TestCapabilitySets is UnitTest
       end
     else
       h.fail("extraction failed")
+    end
+
+class \nodoc\ _TestEphemeralSetTypeParamRefs is UnitTest
+  """
+  With `#send*` or `#any*` in the constraint, the `!` and `^` of a type
+  parameter are in the documentation, as they are for the other sets.
+  """
+  fun name(): String => "Extractor/ephemeral-set-type-param-refs"
+
+  fun apply(h: TestHelper) =>
+    for set in ["#any"; "#any*"].values() do
+      let source: String =
+        "class C[A: Any " + set + "]\n" +
+        "  fun alias(x: A!) => None\n" +
+        "  fun union(x: (A! | None)) => None\n" +
+        "  fun argument(x: Array[A!]) => None\n" +
+        "  fun ephemeral(x: {(): A^}) => None\n" +
+        "  fun direct(): A^ ? => error\n" +
+        "class D[A: Any " + set + "] is T[A!]\n" +
+        "trait T[V: Any " + set + "]\n" +
+        "  fun inherited(): V^ ? => error\n"
+      try
+        let program = _DefaultValueTestHelper._compile(h, source)?
+        let docs = doc.Extractor(program, false)
+        let entity = _FindDocs.entity(docs, "C")?
+        for (method, expected) in
+          [ as (String, String):
+            ("alias", "A!")
+            ("union", "(A! | None val)")
+            ("argument", "Array[A!] ref")
+            ("ephemeral", "{(): A^}[A] ref")
+          ].values()
+        do
+          let param = _FindDocs.function(entity, method)?.params(0)?
+          h.assert_eq[String](
+            expected,
+            doc.TypeRenderer.render(
+              param.param_type, None, false, false),
+            set + " " + method)
+        end
+
+        let direct = _FindDocs.function(entity, "direct")?.return_type
+        h.assert_eq[String](
+          "A^",
+          doc.TypeRenderer.render(
+            direct as doc.DocType, None, false, false),
+          set + " direct")
+
+        // The value that `inherited` returns was an `A!` and is consumed.
+        if set == "#any*" then
+          let inherited =
+            _FindDocs.function(
+              _FindDocs.entity(docs, "D")?, "inherited")?.return_type
+          h.assert_eq[String](
+            "A!^",
+            doc.TypeRenderer.render(
+              inherited as doc.DocType, None, false, false))
+        end
+      else
+        h.fail("extraction failed for " + set)
+      end
+    end
+
+class \nodoc\ _TestCapabilitySetInMarkdown is UnitTest
+  """
+  Two asterisks in one heading don't make the text between them italic.
+  """
+  fun name(): String => "TypeRenderer/capability-set-in-markdown"
+
+  fun apply(h: TestHelper) =>
+    let any =
+      doc.DocNominal(
+        "Any",
+        "builtin-Any",
+        recover val Array[doc.DocType] end,
+        "#any*",
+        None,
+        false,
+        false)
+    for (format, expected) in
+      [ as ((doc.LinkFormat val | None), String):
+        (doc.MkDocsLinkFormat, "[Any](builtin-Any.md) #any\\*")
+        (doc.InfoLinkFormat, "*note Any: builtin-Any. #any*")
+        (None, "Any #any*")
+      ].values()
+    do
+      h.assert_eq[String](
+        expected, doc.TypeRenderer.render(any, format, false, false))
     end

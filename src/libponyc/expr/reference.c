@@ -1705,23 +1705,27 @@ static bool declared_types(ast_t* type, through_typeparam_t* through,
   {
     case TK_NOMINAL:
     {
-      static const token_id caps[] =
-        {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
-
       if(!is_concrete(type))
         return false;
 
-      // A type argument has one of the capabilities in a set. `caps` has no
-      // ephemeral ones, so it isn't enough for #send* and #any*.
+      // A type argument has one of the capabilities in a set. Only #send* and
+      // #any* have ephemeral ones.
       token_id cap = cap_single(type);
-      pony_assert(!is_cap_star(cap));
+      cap_member_t members[CAP_MEMBERS_MAX];
+      int count = cap_members(is_cap_star(cap) ? TK_CAP_ANY_STAR : TK_CAP_ANY,
+        TK_NONE, members);
 
-      for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
+      for(int i = 0; i < count; i++)
       {
-        if(is_cap_sub_cap_constraint(caps[i], TK_NONE, cap, TK_NONE))
+        if(is_cap_sub_cap_constraint(members[i].cap, members[i].eph, cap,
+          TK_NONE))
         {
           ast_t* one = ast_dup(type);
-          ast_setid(ast_childidx(one, 3), caps[i]);
+          ast_setid(ast_childidx(one, 3), members[i].cap);
+
+          if(members[i].eph != TK_NONE)
+            type_set_eph(one, members[i].eph);
+
           *list = astlist_push(*list, one);
         }
       }

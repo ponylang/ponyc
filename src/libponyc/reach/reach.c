@@ -3554,7 +3554,7 @@ static bool members_may_be_ephemeral(ast_t* type)
 }
 
 // Adds each nominal type and tuple inside type, a union, intersection or tuple,
-// to its reach type, unfolding aliases. A reach type's name drops ephemerality,
+// to its reach type, unfolding aliases. A reach type's name can leave out a ^,
 // so when type's reach type already exists, the types inside type can differ
 // from those in that reach type's AST.
 static void add_members_to_reach_types(reach_t* r, ast_t* type,

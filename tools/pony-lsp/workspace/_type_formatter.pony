@@ -146,7 +146,13 @@ primitive _TypeFormatter
           else
             type_node.token_value() as String
           end
-        name + _extract_ephemeral(type_node, 2)
+        let modifiers = _type_param_modifiers(type_node)
+        name +
+          if modifiers == "" then
+            _extract_ephemeral(type_node, 2)
+          else
+            modifiers
+          end
       else
         try
           type_node.token_value() as String
@@ -209,6 +215,21 @@ primitive _TypeFormatter
     """
     name.clone() .> replace("$This", "this")
 
+  fun _type_param_modifiers(type_node: AST box): String =>
+    """
+    Return the `!` and `^` in the compiler's text for a type parameter
+    reference, in the order they apply. They're after the name and the
+    capability, as in `A #send* !`. With `#send*` or `#any*` in the constraint,
+    the child for the ephemerality doesn't have the `!` of an `A!`.
+    """
+    let modifiers = recover String end
+    try
+      for part in (type_node.type_string() as String).split(" ").values() do
+        if (part == "!") or (part == "^") then modifiers.append(part) end
+      end
+    end
+    modifiers
+
   fun _extract_ephemeral(type_node: AST box, idx: USize): String =>
     """
     Return the `^` or `!` of a type, which is its child at `idx`, or an empty
@@ -238,6 +259,8 @@ primitive _TypeFormatter
     | TokenIds.tk_cap_share() => "#share"
     | TokenIds.tk_cap_alias() => "#alias"
     | TokenIds.tk_cap_any() => "#any"
+    | TokenIds.tk_cap_send_star() => "#send*"
+    | TokenIds.tk_cap_any_star() => "#any*"
     else
       ""
     end

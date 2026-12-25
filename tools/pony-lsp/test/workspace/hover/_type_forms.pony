@@ -83,3 +83,10 @@ primitive _AliasedTwice
   fun apply[A: _Item trn](cell: _Cell[A] iso) =>
     let once = (consume cell).item
     let twice = once
+
+class _EphemeralSets[A: Any #send*, B: Any #any*]
+  fun alias(x: A!, y: (B! | None)): Array[A!] => Array[A!]
+
+  fun ephemeral(x: {(): B^}) => None
+
+  fun direct(): (B^ | None) ? => error

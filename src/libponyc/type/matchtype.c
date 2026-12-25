@@ -2188,6 +2188,8 @@ static ast_t* find_cap_set_typeparam(ast_t* type)
         case TK_CAP_READ:
         case TK_CAP_ALIAS:
         case TK_CAP_ANY:
+        case TK_CAP_SEND_STAR:
+        case TK_CAP_ANY_STAR:
           return type;
 
         default:
@@ -2605,7 +2607,8 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
 
   if(operand_def == pattern_def)
   {
-    if(cap_series_empty(operand) && cap_series_empty(pattern))
+    if(cap_series_empty(operand) && cap_series_empty(pattern) &&
+      !is_cap_star(o_cap) && !is_cap_star(p_cap))
     {
       token_id check_eph = cap_match_operand_eph(o_eph);
       r = is_cap_sub_cap_bound(o_cap, check_eph, p_cap, p_eph) ?

@@ -79,6 +79,11 @@ bool is_cap_sub_cap(token_id sub, token_id subalias, token_id super,
 bool is_cap_star(token_id cap);
 
 /**
+ * The set with the members of `cap`, #send* or #any*, that aren't ephemeral.
+ */
+token_id cap_star_plain(token_id cap);
+
+/**
  * Whether `cap` is iso, trn, or a capability set that includes either.
  */
 bool cap_has_iso_or_trn(token_id cap);
@@ -154,7 +159,7 @@ typedef enum capentry_kind_t
   CAPENTRY_NEED,            // a capability that a check requires
   CAPENTRY_VIEW_UPPER,      // the upper bound of a viewpoint
   CAPENTRY_VIEW_LOWER,      // the lower bound of a viewpoint
-  CAPENTRY_EPH,             // an ephemerality change in a viewpoint series
+  CAPENTRY_EPH,             // a change of the ephemerality only
   CAPENTRY_START            // where the type starts, before its changes
 } capentry_kind_t;
 
@@ -169,6 +174,10 @@ typedef enum cap_eph_op_t
   CAP_EPH_UNALIAS,        // unalias: ! -> _, _ -> ^ (if cap tracks eph)
   CAP_EPH_STRIP           // strip ephemeral: ^ -> _
 } cap_eph_op_t;
+
+// The most CAPENTRY_EPH entries that a type has in a row. Longer runs are
+// recorded as an equivalent one.
+#define CAP_EPH_OPS_MAX 2
 
 /**
  * Whether `^` and `!` affect `cap` (`iso`, `trn`, `#send`, `#any`, `#send*`,
@@ -198,15 +207,15 @@ void cap_lub(token_id* lub_cap, token_id* lub_eph, token_id cap, token_id eph);
 
 /**
  * Whether applying `op` to the trailing CAPENTRY_EPH run of `type` leaves its
- * effect on all ephemerality states unchanged (or `type` does not end in a
- * view).
+ * effect on all ephemerality states unchanged, or `cap_series_owns_eph(type)`
+ * is false.
  */
 bool cap_series_eph_is_noop(ast_t* type, cap_eph_op_t op);
 
 /**
- * Whether `type` ends in a view and its start capability is unknown
- * (`TK_NONE`), its possible capabilities cannot be computed, or they include
- * `iso` or `trn`.
+ * Whether `cap_series_owns_eph(type)` is true, and the start capability is
+ * unknown (`TK_NONE`), the possible capabilities cannot be computed, or they
+ * include `iso` or `trn`.
  */
 bool cap_series_can_track_eph(ast_t* type);
 
@@ -364,9 +373,9 @@ bool cap_series_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, bool allow_partial);
 
 /**
- * Whether `type` is aliased (`TK_ALIASED`) or has a trailing view whose replay
- * can produce `TK_ALIASED` for some start capability. Returns true when a
- * trailing-view type's start capability is unknown (`TK_NONE`).
+ * Whether `type` is aliased (`TK_ALIASED`), or `cap_series_owns_eph(type)` is
+ * true and a replay can produce `TK_ALIASED` for some start capability. Returns
+ * true in the second case when the start capability is unknown (`TK_NONE`).
  */
 bool cap_series_can_be_aliased(ast_t* type);
 
@@ -386,6 +395,39 @@ bool cap_series_has_conversion(ast_t* type);
  * (including when CAPENTRY_EPH entries follow that view).
  */
 bool cap_series_ends_in_view(ast_t* type);
+
+/**
+ * Whether the recorded changes of `type` say what its ephemerality is, so that
+ * a `^` or a `!` is another recorded change. That's so when there is a view or
+ * a CAPENTRY_EPH entry after the last conversion, and for #send* and #any*,
+ * which have members that are ephemeral and members that aren't. Otherwise the
+ * ephemerality is only in type_eph.
+ */
+bool cap_series_owns_eph(ast_t* type);
+
+/**
+ * Whether `type` has recorded changes, and all of them are CAPENTRY_EPH
+ * entries.
+ */
+bool cap_series_eph_only(ast_t* type);
+
+/**
+ * Whether `type`, which isn't an arrow, has a `!` or a `^`, in type_eph or as a
+ * recorded change that no conversion or view comes with.
+ */
+bool type_has_eph_modifier(ast_t* type);
+
+/**
+ * Whether `type` is a type parameter with #send* or #any*, or its `^`, so that
+ * it can be an iso^ or a trn^. False for its `!`.
+ */
+bool is_ephemeral_star(ast_t* type);
+
+/**
+ * Write the operations of a type for which cap_series_eph_only is true into
+ * `out`, in order, and return how many there are.
+ */
+int cap_series_eph_ops(ast_t* type, cap_eph_op_t out[CAP_EPH_OPS_MAX]);
 
 /**
  * Whether a type has any recorded view entry in its capability series.
@@ -473,13 +515,15 @@ void arrow_mods_apply_pair(ast_t* arrow, token_id* cap, token_id* eph);
 size_t arrow_mods_ops(ast_t* arrow, cap_eph_op_t out[2]);
 
 /**
- * The text of one modifier on an arrow as a whole: `!`, `^`, or `unaliased` for
- * an unalias, which has no symbol. `index` counts the modifiers in the order
- * they apply. Returns NULL if `index` is past the last one. One recorded step
- * can give two modifiers, such as `!` and then `^`, so there can be more of them
- * than arrow_mods_ops returns.
+ * The text of the modifier at `index`, in the order that they apply: `!`, `^`,
+ * or `unaliased` for an unalias, which has no symbol. NULL if `index` is past
+ * the last one. For an arrow, these are the modifiers of the arrow as a whole.
+ * For a type parameter with #send* or #any*, they are its recorded `!` and `^`.
+ * type_eph can have the `^` too, so print one or the other. Any other type has
+ * none here. One recorded change can give two modifiers, such as `!` and then
+ * `^`.
  */
-const char* arrow_mods_text(ast_t* arrow, size_t index);
+const char* type_modifier_text(ast_t* type, size_t index);
 
 /**
  * Whether two arrows have the same recorded steps.
@@ -557,7 +601,11 @@ const char* cap_print(token_id id);
 token_id type_eph(ast_t* type);
 
 /**
- * Set the ephemerality of a type that the caller owns.
+ * Set the ephemerality of a type that the caller owns. #send* and #any* have no
+ * `!` or `^` of their own. For a type with one of those, this does what a
+ * written `!` or `^` does: it makes it another set, such as #send for
+ * `#send*!`, and for a type parameter without recorded changes, it records a
+ * change. To apply another `!` or `^` after that, use type_change_eph.
  */
 void type_set_eph(ast_t* type, token_id eph);
 
@@ -577,14 +625,24 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   token_id op1, token_id op2, token_id in_eph, ast_t* pos);
 
 /**
- * When `cap_series_ends_in_view(type)` is false, does nothing and returns
- * false. Otherwise, records ephemerality operation `op` on `type` (which the
- * caller owns), folds trailing ephemerality entries into a canonical form, and
- * recomputes capability and ephemerality. If replay fails or start is TK_NONE,
- * updates `type_eph` via `cap_apply_eph` and returns false; otherwise returns
- * true.
+ * Record `op` as a change at `pos` and compute the capability and the
+ * ephemerality again. Does nothing and returns false unless
+ * cap_series_owns_eph(type) is true. Also returns false when the recorded
+ * changes can't be replayed. The ephemerality is then what `op` makes of it, or
+ * if the start is TK_NONE, still what it was.
  */
 bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
+
+/**
+ * Do what `op` does to the ephemerality of `type`: with type_apply_eph if
+ * cap_series_owns_eph(type) is true, and with type_set_eph if it isn't.
+ */
+void type_change_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
+
+/**
+ * The operation of a written `eph`, TK_ALIASED or TK_EPHEMERAL.
+ */
+cap_eph_op_t cap_eph_op(token_id eph);
 
 /**
  * Record that a type the caller owns is now seen through a viewpoint, as
@@ -616,6 +674,8 @@ token_id type_start_eph(ast_t* type);
  * changes and start ephemerality stay. Call this only on a type with no
  * recorded changes, or on a type parameter reference, whose changes are
  * replayed on the new start (updating ephemerality too for trailing views).
+ * If `cap` is #send* or #any* and the type has a `!` or a `^` that isn't
+ * recorded, this does to it what type_set_eph does.
  */
 void type_set_start_cap(ast_t* type, token_id cap);
 

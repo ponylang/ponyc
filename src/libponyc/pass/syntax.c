@@ -1995,7 +1995,9 @@ ast_result_t pass_syntax(ast_t** astp, pass_opt_t* options)
     case TK_CAP_SEND:
     case TK_CAP_SHARE:
     case TK_CAP_ALIAS:
-    case TK_CAP_ANY:    r = syntax_cap_set(options, ast); break;
+    case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR: r = syntax_cap_set(options, ast); break;
 
     case TK_ANNOTATION: r = syntax_annotation(options, ast); break;
 

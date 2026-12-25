@@ -34,6 +34,10 @@ Creates and applies lambda functions with the syntax `{(a: U32, b: U32): U32 => 
 
 Multiple definitions of the same method distinguished by `iftype` guards on type parameters. The matching body is selected at reification time with zero runtime cost. Demonstrates a `Container[A]` class where `describe()` returns a generic message by default and calls `.string()` on the value when `A <: Stringable val`.
 
+### [ephemeral-capability-sets](language-features/ephemeral-capability-sets/)
+
+Moves values through a generic `Stack` and `Collect` that have the capability set `#any*` in their constraints. They work for a `Page iso^`, which nothing else refers to, and for a shared `Page val`. Shows where a type can be `A`, where it has to be `A!`, and the type alias that gives the type of a consumed `A!`.
+
 ### [noalloc](language-features/noalloc/)
 
 Uses the `\noalloc\` annotation on methods to guarantee they perform no heap allocation. A trait declares `\noalloc\` on `score()`, and two implementing classes provide `\noalloc\` implementations whose bodies contain no heap allocation.

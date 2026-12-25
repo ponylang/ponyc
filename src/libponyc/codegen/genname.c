@@ -2,6 +2,7 @@
 #include "../pkg/package.h"
 #include "../type/typealias.h"
 #include "../type/cap.h"
+#include "../type/typeparam.h"
 #include "../ast/stringtab.h"
 #include "../ast/lexer.h"
 #include "../ast/id.h"
@@ -10,9 +11,31 @@
 #include <string.h>
 
 static void alias_append(printbuf_t* buf, ast_t* type);
+
+// Which types in a name have their `^` in the name.
+typedef struct eph_names_t
+{
+  // Every ^, and each alias is a reference.
+  bool written;
+
+  // Every ^ of this type argument, but not those in its own type arguments.
+  // This is for the type arguments of a method and of an object literal's type.
+  bool all;
+
+  // The type parameter that has this type argument, or NULL. The name has the
+  // ^ if the type parameter's constraint has #send* or #any*.
+  ast_t* typeparam;
+} eph_names_t;
+
+static const eph_names_t eph_names_none = {false, false, NULL};
+static const eph_names_t eph_names_written = {true, false, NULL};
+static const eph_names_t eph_names_all = {false, true, NULL};
+
 static void type_append(printbuf_t* buf, ast_t* type, bool first,
-  bool written);
-static void types_append(printbuf_t* buf, ast_t* elements, bool written);
+  eph_names_t names);
+static void types_append(printbuf_t* buf, ast_t* elements, eph_names_t names);
+static void typeargs_append(printbuf_t* buf, ast_t* typeargs,
+  ast_t* typeparams);
 
 // How many aliases a name unfolds for each outermost alias, which counts as one
 // of them. The rest are in the name as references.
@@ -114,9 +137,29 @@ static void package_append(printbuf_t* buf, ast_t* module, const char* name)
   }
 }
 
-// With `written`, the name has the ^ of X^ too.
+// Whether a name has the ^ of X iso^ or X trn^.
+//
+// G[X iso^] and G[X iso] are different types. For [A: Any #any*], a field of
+// type A! is an iso in the first and a tag in the second. They have different
+// names only if G's type parameter has #send* or #any*. For any other type
+// parameter, generic code can still use one for the other (#1931), so they
+// share a name (#8005).
+static bool names_eph(token_id cap, eph_names_t names)
+{
+  if(names.written)
+    return true;
+
+  // A ref^ is a ref, and so on.
+  if((cap != TK_ISO) && (cap != TK_TRN))
+    return false;
+
+  return names.all || ((names.typeparam != NULL) &&
+    ((typeparam_capset(names.typeparam) &
+    (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) != 0));
+}
+
 static void cap_append(printbuf_t* buf, token_id cap, token_id eph,
-  bool written)
+  eph_names_t names)
 {
   // Types with one name share a descriptor and a trace function. X iso! is an
   // X tag and X trn! is an X box, so neither is the same type as X iso or
@@ -125,7 +168,7 @@ static void cap_append(printbuf_t* buf, token_id cap, token_id eph,
 
   if(cap_is_aliased_iso_or_trn(cap, eph))
     suffix = "alias";
-  else if(written && (eph == TK_EPHEMERAL))
+  else if((eph == TK_EPHEMERAL) && names_eph(cap, names))
     suffix = "eph";
 
   printbuf(buf, "_%s%s", cap_print(cap), suffix);
@@ -144,7 +187,7 @@ static void alias_append(printbuf_t* buf, ast_t* type)
   ast_t* def = (ast_t*)ast_data(type);
   package_append(buf, ast_nearest(def, TK_MODULE), ast_name(name));
   printbuf(buf, "%s", ast_name(name));
-  types_append(buf, typeargs, true);
+  types_append(buf, typeargs, eph_names_written);
 
   if(ast_id(cap) != TK_NONE)
     printbuf(buf, "_%s", cap_print(ast_id(cap)));
@@ -166,12 +209,12 @@ typedef struct member_name_t
 // one. An alias of another union in a union adds that union's members, so that
 // the name is the same as without the alias.
 static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
-  token_id id)
+  token_id id, eph_names_t names)
 {
   if(ast_id(type) == id)
   {
     for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      add_member_names(list, count, c, id);
+      add_member_names(list, count, c, id, names);
 
     return;
   }
@@ -184,7 +227,7 @@ static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
 
     if(unfolded != NULL)
     {
-      add_member_names(list, count, unfolded, id);
+      add_member_names(list, count, unfolded, id, names);
       end_unfold(unfolded);
       printbuf_free(name);
       return;
@@ -192,7 +235,7 @@ static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
 
     alias_append(name, type);
   } else {
-    type_append(name, type, false, false);
+    type_append(name, type, false, names);
   }
 
   while(*list != NULL)
@@ -213,21 +256,21 @@ static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
   (*count)++;
 }
 
-static void members_append(printbuf_t* buf, ast_t* type, bool written)
+static void members_append(printbuf_t* buf, ast_t* type, eph_names_t names)
 {
   // u3_Arg1_Arg2_Arg3 or i3_Arg1_Arg2_Arg3
   const char* prefix = (ast_id(type) == TK_UNIONTYPE) ? "u" : "i";
 
-  if(written)
+  if(names.written)
   {
     printbuf(buf, "%s%d", prefix, ast_childcount(type));
-    types_append(buf, type, true);
+    types_append(buf, type, names);
     return;
   }
 
   member_name_t* list = NULL;
   size_t count = 0;
-  add_member_names(&list, &count, type, ast_id(type));
+  add_member_names(&list, &count, type, ast_id(type), names);
   printbuf(buf, "%s%d", prefix, (int)count);
 
   while(list != NULL)
@@ -240,21 +283,21 @@ static void members_append(printbuf_t* buf, ast_t* type, bool written)
   }
 }
 
-// With `written`, each alias is a reference, and the name has each ^.
-static void type_append(printbuf_t* buf, ast_t* type, bool first, bool written)
+static void type_append(printbuf_t* buf, ast_t* type, bool first,
+  eph_names_t names)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-      members_append(buf, type, written);
+      members_append(buf, type, names);
       return;
 
     case TK_TUPLETYPE:
     {
       // t3_Arg1_Arg2_Arg3
       printbuf(buf, "t%d", ast_childcount(type));
-      types_append(buf, type, written);
+      types_append(buf, type, names);
       return;
     }
 
@@ -266,17 +309,25 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first, bool written)
       ast_t* def = (ast_t*)ast_data(type);
       package_append(buf, ast_nearest(def, TK_MODULE), ast_name(name));
       printbuf(buf, "%s", ast_name(name));
-      types_append(buf, typeargs, written);
+
+      // An object literal's type is made for the code around it, which is a
+      // method's own code. No other code names the type.
+      if(names.written)
+        types_append(buf, typeargs, names);
+      else if(ast_checkflag(def, AST_FLAG_OBJECT_LITERAL))
+        types_append(buf, typeargs, eph_names_all);
+      else
+        typeargs_append(buf, typeargs, ast_childidx(def, 1));
 
       if(!first)
-        cap_append(buf, type_cap(type), type_eph(type), written);
+        cap_append(buf, type_cap(type), type_eph(type), names);
 
       return;
     }
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = written ? NULL : begin_unfold(type);
+      ast_t* unfolded = names.written ? NULL : begin_unfold(type);
 
       if(unfolded == NULL)
       {
@@ -284,7 +335,7 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first, bool written)
         return;
       }
 
-      type_append(buf, unfolded, first, false);
+      type_append(buf, unfolded, first, names);
       end_unfold(unfolded);
       return;
     }
@@ -295,7 +346,7 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first, bool written)
   pony_assert(0);
 }
 
-static void types_append(printbuf_t* buf, ast_t* elements, bool written)
+static void types_append(printbuf_t* buf, ast_t* elements, eph_names_t names)
 {
   // _Arg1_Arg2
   if(elements == NULL)
@@ -306,8 +357,26 @@ static void types_append(printbuf_t* buf, ast_t* elements, bool written)
   while(elem != NULL)
   {
     printbuf(buf, "_");
-    type_append(buf, elem, false, written);
+    type_append(buf, elem, false, names);
     elem = ast_sibling(elem);
+  }
+}
+
+// The type arguments of a type with the type parameters `typeparams`.
+static void typeargs_append(printbuf_t* buf, ast_t* typeargs,
+  ast_t* typeparams)
+{
+  ast_t* typeparam = ast_child(typeparams);
+
+  for(ast_t* typearg = ast_child(typeargs); typearg != NULL;
+    typearg = ast_sibling(typearg))
+  {
+    eph_names_t names = {false, false, typeparam};
+    printbuf(buf, "_");
+    type_append(buf, typearg, false, names);
+
+    if(typeparam != NULL)
+      typeparam = ast_sibling(typeparam);
   }
 }
 
@@ -345,7 +414,7 @@ const char* genname_type(ast_t* ast, strtable_t* strtab)
 {
   // [module$]Type[_Arg1_Arg2]
   printbuf_t* buf = printbuf_new();
-  type_append(buf, ast, true, false);
+  type_append(buf, ast, true, eph_names_none);
   return stringtab_buf(buf, strtab);
 }
 
@@ -353,14 +422,14 @@ const char* genname_type_and_cap(ast_t* ast, strtable_t* strtab)
 {
   // [module$]Type[_Arg1_Arg2]_cap
   printbuf_t* buf = printbuf_new();
-  type_append(buf, ast, false, false);
+  type_append(buf, ast, false, eph_names_none);
   return stringtab_buf(buf, strtab);
 }
 
 const char* genname_written_type(ast_t* ast, strtable_t* strtab)
 {
   printbuf_t* buf = printbuf_new();
-  type_append(buf, ast, false, true);
+  type_append(buf, ast, false, eph_names_written);
   return stringtab_buf(buf, strtab);
 }
 
@@ -452,7 +521,9 @@ const char* genname_fun(token_id cap, const char* name, ast_t* typeargs, strtabl
   if((typeargs != NULL) && (ast_childcount(typeargs) > 0))
     printbuf(buf, "_");
 
-  types_append(buf, typeargs, false);
+  // Each reification of a method has its own code. Its body can test for the ^
+  // of a type argument.
+  types_append(buf, typeargs, eph_names_all);
   return stringtab_buf(buf, strtab);
 }
 

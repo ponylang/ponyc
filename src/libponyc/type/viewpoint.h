@@ -314,6 +314,14 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
 /**
+ * As viewpoint_possible_caps, but a left side that a viewpoint can't be read
+ * through, such as a tag, adds nothing. With A as an iso^ or a tag, these are
+ * the capabilities that `A->T` has for the type arguments that allow it.
+ */
+bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt);
+
+/**
  * Like viewpoint_possible_caps, with `this` having the capabilities in
  * `this_cap`, a capability or capability set, in place of ref, val or box.
  */
