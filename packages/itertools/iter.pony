@@ -1062,12 +1062,16 @@ class Iter[A] is Iterator[A]
           end
       end)
 
-  fun ref zip[B](i2: Iterator[B]): Iter[(A, B)]^ =>
+  fun ref zip[B](i2: Iterator[B]): Iter[(A!, B)]^ =>
     """
     Zip two iterators together so that each call to next() results in
     a tuple with the next value of the first iterator and the next value
     of the second iterator. The number of items returned is the minimum of
     the number of items returned by the two iterators.
+
+    The first element's type is aliased (`A!`) because the second iterator
+    advances while the first element is live; the last element keeps its
+    type (`B`).
 
     #### Example
 
@@ -1077,28 +1081,32 @@ class Iter[A] is Iterator[A]
     ```
     `(1, 3) (2, 4)`
     """
-    Iter[(A, B)](
-      object is Iterator[(A, B)]
+    Iter[(A!, B)](
+      object is Iterator[(A!, B)]
         let _i1: Iterator[A] = _iter
         let _i2: Iterator[B] = i2
 
         fun ref has_next(): Bool =>
           _i1.has_next() and _i2.has_next()
 
-        fun ref next(): (A, B) ? =>
+        fun ref next(): (A!, B) ? =>
           (_i1.next()?, _i2.next()?)
       end)
 
-  fun ref zip2[B, C](i2: Iterator[B], i3: Iterator[C]): Iter[(A, B, C)]^ =>
+  fun ref zip2[B, C](i2: Iterator[B], i3: Iterator[C]): Iter[(A!, B!, C)]^ =>
     """
     Zip three iterators together so that each call to next() results in
     a tuple with the next value of the first iterator, the next value
     of the second iterator, and the value of the third iterator. The
     number of items returned is the minimum of the number of items
     returned by the three iterators.
+
+    All element types before the last are aliased (`!`) because later
+    iterators advance while earlier elements are live; the last element
+    keeps its type (`C`).
     """
-    Iter[(A, B, C)](
-      object is Iterator[(A, B, C)]
+    Iter[(A!, B!, C)](
+      object is Iterator[(A!, B!, C)]
         let _i1: Iterator[A] = _iter
         let _i2: Iterator[B] = i2
         let _i3: Iterator[C] = i3
@@ -1106,21 +1114,25 @@ class Iter[A] is Iterator[A]
         fun ref has_next(): Bool =>
           _i1.has_next() and _i2.has_next() and _i3.has_next()
 
-        fun ref next(): (A, B, C) ? =>
+        fun ref next(): (A!, B!, C) ? =>
           (_i1.next()?, _i2.next()?, _i3.next()?)
       end)
 
   fun ref zip3[B, C, D](i2: Iterator[B], i3: Iterator[C], i4: Iterator[D])
-    : Iter[(A, B, C, D)]^
+    : Iter[(A!, B!, C!, D)]^
   =>
     """
     Zip four iterators together so that each call to next() results in
     a tuple with the next value of each of the iterators. The number of
     items returned is the minimum of the number of items returned by the
     iterators.
+
+    All element types before the last are aliased (`!`) because later
+    iterators advance while earlier elements are live; the last element
+    keeps its type (`D`).
     """
-    Iter[(A, B, C, D)](
-      object is Iterator[(A, B, C, D)]
+    Iter[(A!, B!, C!, D)](
+      object is Iterator[(A!, B!, C!, D)]
         let _i1: Iterator[A] = _iter
         let _i2: Iterator[B] = i2
         let _i3: Iterator[C] = i3
@@ -1132,7 +1144,7 @@ class Iter[A] is Iterator[A]
             _i3.has_next() and
             _i4.has_next()
 
-        fun ref next(): (A, B, C, D) ? =>
+        fun ref next(): (A!, B!, C!, D) ? =>
           (_i1.next()?, _i2.next()?, _i3.next()?, _i4.next()?)
       end)
 
@@ -1141,16 +1153,20 @@ class Iter[A] is Iterator[A]
     i3: Iterator[C],
     i4: Iterator[D],
     i5: Iterator[E])
-    : Iter[(A, B, C, D, E)]^
+    : Iter[(A!, B!, C!, D!, E)]^
   =>
     """
     Zip five iterators together so that each call to next() results in
     a tuple with the next value of each of the iterators. The number of
     items returned is the minimum of the number of items returned by the
     iterators.
+
+    All element types before the last are aliased (`!`) because later
+    iterators advance while earlier elements are live; the last element
+    keeps its type (`E`).
     """
-    Iter[(A, B, C, D, E)](
-      object is Iterator[(A, B, C, D, E)]
+    Iter[(A!, B!, C!, D!, E)](
+      object is Iterator[(A!, B!, C!, D!, E)]
         let _i1: Iterator[A] = _iter
         let _i2: Iterator[B] = i2
         let _i3: Iterator[C] = i3
@@ -1164,7 +1180,7 @@ class Iter[A] is Iterator[A]
             _i4.has_next() and
             _i5.has_next()
 
-        fun ref next(): (A, B, C, D, E) ? =>
+        fun ref next(): (A!, B!, C!, D!, E) ? =>
           (_i1.next()?, _i2.next()?, _i3.next()?, _i4.next()?, _i5.next()?)
       end)
 

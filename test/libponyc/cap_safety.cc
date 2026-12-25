@@ -4244,14 +4244,24 @@ TEST_F(CapSafetyTest, NoRecoverIsoLiftNonEphemeralArrowToEphemeral)
     "  var a: A\n"
     "  new ref create(s: A) => a = consume s\n"
     "class C\n"
-    "  fun bad_ref[A: String ref](p: Pair[A] iso)\n"
+    "  fun bad_ref[A: String ref](p: Pair[A] iso): String iso^ =>\n"
+    "    recover iso\n"
+    "      let p': Pair[A] iso = consume p\n"
+    "      p'.a\n"
+    "    end\n"
+    "  fun bad_trn[A: String trn](p: Pair[A] iso): String iso^ =>\n"
+    "    recover iso\n"
+    "      let p': Pair[A] iso = consume p\n"
+    "      p'.a\n"
+    "    end\n"
+    "  fun bad_tuple_ref[A: String ref](p: Pair[A] iso)\n"
     "    : (String iso^, Pair[A] iso^)\n"
     "  =>\n"
     "    recover iso\n"
     "      let p': Pair[A] iso = consume p\n"
     "      (p'.a, consume p')\n"
     "    end\n"
-    "  fun bad_trn[A: String trn](p: Pair[A] iso)\n"
+    "  fun bad_tuple_trn[A: String trn](p: Pair[A] iso)\n"
     "    : (String iso^, Pair[A] iso^)\n"
     "  =>\n"
     "    recover iso\n"
@@ -4262,6 +4272,8 @@ TEST_F(CapSafetyTest, NoRecoverIsoLiftNonEphemeralArrowToEphemeral)
   const char* errs[] = {
     "function body isn't the result type",
     "function body isn't the result type",
+    "can't recover to this capability",
+    "can't recover to this capability",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -9465,4 +9477,352 @@ TEST_F(CapSafetyTest, EphemeralViewpointPairWithSameAdaptationHasNoNote)
   }
 
   ASSERT_TRUE(reached_viewpoints);
+}
+
+TEST_F(CapSafetyTest, TupleNonLastIsoBeforeConsumeCantMutate)
+{
+  const char* src =
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((x, (v = consume x))._1).n = 5";
+
+  const char* errs[] = {
+    "can't read a field through X iso!",
+    "left side must be something that can be assigned to",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, TupleNonLastIsoBeforeConsumeCantCallRefMethodOrReadField)
+{
+  const char* mutate_src =
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "  fun ref bump() => n = n + 1\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((x, (v = consume x))._1).bump()";
+
+  const char* mutate_errs[] = {
+    "receiver type is not a subtype of target type",
+    NULL
+  };
+  DO(test_expected_errors(mutate_src, "expr", mutate_errs));
+
+  TearDown();
+  SetUp();
+
+  const char* read_src =
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f(): U64 =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((x, (v = consume x))._1).n";
+
+  const char* read_errs[] = {
+    "can't read a field through X iso!",
+    NULL
+  };
+  DO(test_expected_errors(read_src, "expr", read_errs));
+}
+
+TEST_F(CapSafetyTest, TupleNonLastTrnBeforeConsumeCantMutate)
+{
+  const char* src =
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: X trn = recover trn X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((x, (v = consume x))._1).n = 5";
+
+  const char* errs[] = {
+    "left side is immutable",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, TupleNonLastFieldVarAndCompoundExpressionsAliased)
+{
+  const char* cases[] = {
+    // Field swap in later element.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "class C\n"
+    "  var a: X iso = recover iso X end\n"
+    "  var v: (X val | None) = None\n"
+    "  fun ref f() =>\n"
+    "    ((a, (v = (a = recover iso X end)))._1).n = 5",
+
+    // `as` cast in non-last element.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f(u: (X iso | None)) ? =>\n"
+    "    var v: (X val | None) = None\n"
+    "    ((u as X iso, (v = (consume u) as X val))._1).n = 5",
+
+    // Tuple local holding non-ephemeral iso inside an outer tuple.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let t: (X iso, U8) = (recover iso X end, 1)\n"
+    "    var v: (X val | None) = None\n"
+    "    ((t, (v = (consume t)._1))._1._1).n = 5",
+
+    // Nested tuple literal where x is last in the inner tuple, but the inner
+    // tuple is non-last in the outer tuple.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    (((U8(1), x), (v = consume x))._1._2).n = 5",
+
+    // Mixed ephemeral and non-ephemeral branches in a non-last element.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((if cond then x else recover iso X end end, (v = consume x))._1).n = 5",
+
+    // Middle element of a 3-tuple.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((U8(1), x, (v = consume x))._2).n = 5",
+
+    // Value tuple directly on TK_ASSIGN RHS.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    let t = (x, (v = consume x))\n"
+    "    t._1.n = 5",
+
+    // Value tuple directly as an ordinary match case body.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() ? =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((match true\n"
+    "    | true => (x, (v = consume x))\n"
+    "    else error\n"
+    "    end)._1).n = 5",
+
+    // Value tuple inside a match guard.
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    var v: (X val | None) = None\n"
+    "    match true\n"
+    "    | true if (((x, (v = consume x))._1).n = 5) == 0 => None\n"
+    "    end"
+  };
+
+  const char* errs[] = {
+    "can't read a field through X iso!",
+    "left side must be something that can be assigned to",
+    NULL
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src, "expr", errs));
+  }
+}
+
+TEST_F(CapSafetyTest, TupleCoercionKeepsNonLastElementsAliased)
+{
+  const char* lit_src =
+    "primitive P\n"
+    "  fun bad[A](f1: {ref(): A}, f2: {ref(): None}): ((U8, A), None) =>\n"
+    "    ((1, f1()), (f2(); None))";
+
+  const char* lit_errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(lit_src, "expr", lit_errs));
+
+  TearDown();
+  SetUp();
+
+  const char* nested_arg_src =
+    "primitive P\n"
+    "  fun take[A](t: ((((U8 | U16), A), None) | String)) => None\n"
+    "  fun bad[A](f1: {ref(): A}, f2: {ref(): None}) =>\n"
+    "    take[A](((U8(1), f1()), (f2(); None)))";
+
+  DO(test_expected_error_with_frame(nested_arg_src, "expr",
+    "argument not assignable to parameter",
+    "A #any ! is not a subtype of A #any"));
+
+  TearDown();
+  SetUp();
+
+  const char* sibling_arg_src =
+    "primitive P\n"
+    "  fun take[A](t: ((A, (U8 | U16)) | String)) => None\n"
+    "  fun bad[A](f1: {ref(): A}, f2: {ref(): None}) =>\n"
+    "    take[A]((f1(), (f2(); U8(1))))";
+
+  DO(test_expected_error_with_frame(sibling_arg_src, "expr",
+    "argument not assignable to parameter",
+    "A #any ! is not a subtype of A #any"));
+
+  TearDown();
+  SetUp();
+
+  // Compile through "verify" to check that partial-application capture fields
+  // keep the aliased element type when an earlier or later sibling widens.
+  const char* partial_widen_src =
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive Helper\n"
+    "  fun take_nested_first(t: ((((U8 | U16), X tag) | Bool), U8)) => None\n"
+    "  fun take_sibling_later(t: ((X tag, (U8 | U16)) | Bool)) => None\n"
+    "  fun take_nested_later(t: ((((X tag, (U8 | U16)) | Bool), U8))) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x1: X iso = recover iso X end\n"
+    "    var v1: (X val | None) = None\n"
+    "    let f1 = Helper~take_nested_first(((U8(1), x1), (v1 = consume x1; U8(0))))\n"
+    "    f1()\n"
+    "    let x2: X iso = recover iso X end\n"
+    "    var v2: (X val | None) = None\n"
+    "    let f2 = Helper~take_sibling_later((x2, (v2 = consume x2; U8(0))))\n"
+    "    f2()\n"
+    "    let x3: X iso = recover iso X end\n"
+    "    var v3: (X val | None) = None\n"
+    "    let f3 = Helper~take_nested_later(((x3, U8(1)), (v3 = consume x3; U8(0))))\n"
+    "    f3()";
+
+  DO(test_compile(partial_widen_src, "verify"));
+}
+
+TEST_F(CapSafetyTest, TupleGenericNonLastElementRequiresAliasedReturnType)
+{
+  const char* bad_pair_src =
+    "primitive P\n"
+    "  fun pair[A, B](f1: {ref(): A}, f2: {ref(): B}): (A, B) =>\n"
+    "    (f1(), f2())";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(bad_pair_src, "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  const char* bad_triple_src =
+    "primitive P\n"
+    "  fun triple[A, B, C](f1: {ref(): A}, f2: {ref(): B}, f3: {ref(): C})\n"
+    "    : (A!, B, C)\n"
+    "  =>\n"
+    "    (f1(), f2(), f3())";
+
+  DO(test_expected_errors(bad_triple_src, "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  const char* ok_src =
+    "primitive P\n"
+    "  fun pair[A, B](f1: {ref(): A}, f2: {ref(): B}): (A!, B) =>\n"
+    "    (f1(), f2())\n"
+    "  fun triple[A, B, C](f1: {ref(): A}, f2: {ref(): B}, f3: {ref(): C})\n"
+    "    : (A!, B!, C)\n"
+    "  =>\n"
+    "    (f1(), f2(), f3())";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(CapSafetyTest, TupleValidPatternsAndLastElementStillCompile)
+{
+  const char* src =
+    "class X\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun ephemeral_elem() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    ((consume x, U8(1))._1).n = 5\n"
+    "  fun ephemeral_trn_elem() =>\n"
+    "    let x: X trn = recover trn X end\n"
+    "    ((consume x, U8(1))._1).n = 5\n"
+    "  fun non_last_trn_readable(): U64 =>\n"
+    "    let x: X trn = recover trn X end\n"
+    "    var v: (X val | None) = None\n"
+    "    ((x, (v = consume x))._1).n\n"
+    "  fun owning_tuple_binding() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    let t: (X iso, U8) = (consume x, 1)\n"
+    "    t._1.n = 5\n"
+    "  fun last_element_unaliased() =>\n"
+    "    let x: X iso = recover iso X end\n"
+    "    ((U8(1), x)._2).n = 5\n"
+    "    let y: X trn = recover trn X end\n"
+    "    ((U8(1), y)._2).n = 5\n"
+    "  fun generic_last_element[A](f: {ref(): A}): (U8, A) =>\n"
+    "    (U8(1), f())\n"
+    "  fun return_auto_consumed(x: X iso): (X iso^, U8) =>\n"
+    "    (x, 1)\n"
+    "  fun destructuring_lhs() =>\n"
+    "    var x: X iso = recover iso X end\n"
+    "    var y: X iso = recover iso X end\n"
+    "    (x, y) = (recover iso X end, recover iso X end)\n"
+    "    x.n = 1\n"
+    "    y.n = 2\n"
+    "  fun match_pattern(t: (X iso, U8)) =>\n"
+    "    match consume t\n"
+    "    | (let a: X iso, let b: U8) => a.n = 5\n"
+    "    end\n"
+    "  fun as_tuple_cast_eph(u: ((X iso, U8) | None)): (X iso^, U8) ? =>\n"
+    "    (consume u) as (X iso^, U8)\n"
+    "  fun as_tuple_cast_non_eph(u: ((X iso, U8) | None)) ? =>\n"
+    "    ((u as (X iso, U8))._1).n = 5\n"
+    "  fun as_nested_tuple_cast_non_eph(u: (((X iso, U8), U8) | None)) ? =>\n"
+    "    ((u as ((X iso, U8), U8))._1._1).n = 5\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.ephemeral_elem()\n"
+    "    P.ephemeral_trn_elem()\n"
+    "    P.non_last_trn_readable()\n"
+    "    P.owning_tuple_binding()\n"
+    "    P.last_element_unaliased()\n"
+    "    P.generic_last_element[X iso]({(): X iso^ => recover iso X end})\n"
+    "    P.return_auto_consumed(recover iso X end)\n"
+    "    P.destructuring_lhs()\n"
+    "    P.match_pattern((recover iso X end, 1))\n"
+    "    try\n"
+    "      P.as_tuple_cast_eph((recover iso X end, 1))?\n"
+    "      P.as_tuple_cast_non_eph((recover iso X end, 1))?\n"
+    "      P.as_nested_tuple_cast_non_eph(((recover iso X end, 1), 2))?\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
 }
