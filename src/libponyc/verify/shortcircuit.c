@@ -352,11 +352,13 @@ typedef struct sc_walk_cache_t
 // The walks of the loop condition `cond` that ran with the same context. The
 // fields before `used` are each part of the context that a kept walk depends
 // on. The frames around the condition aren't among them: a walk with an exit to
-// one of them isn't kept.
+// one of them isn't kept. If a check depends on anything else that isn't in the
+// state, a reused walk can miss an error, and an invalid program compiles.
 typedef struct sc_cond_walks_t
 {
   ast_t* cond;
   ast_t* rewalk_while_scope;
+  bool quiet;
   bool in_quiet_rewalk;
   bool in_dead_code;
   // The declarations of the locals that the condition refers to.
@@ -5325,6 +5327,7 @@ static sc_cond_walks_t* sc_cond_walks(sc_ctx_t* ctx, ast_t* cond)
 
     if((c->cond == cond) &&
       (c->rewalk_while_scope == ctx->rewalk_while_scope) &&
+      (c->quiet == ctx->quiet) &&
       (c->in_quiet_rewalk == ctx->in_quiet_rewalk) &&
       (c->in_dead_code == ctx->in_dead_code))
       return c;
@@ -5351,6 +5354,7 @@ static sc_cond_walks_t* sc_cond_walks(sc_ctx_t* ctx, ast_t* cond)
   sc_cond_walks_t* c = &ctx->cond_walks[ctx->cond_walk_count++];
   c->cond = cond;
   c->rewalk_while_scope = ctx->rewalk_while_scope;
+  c->quiet = ctx->quiet;
   c->in_quiet_rewalk = ctx->in_quiet_rewalk;
   c->in_dead_code = ctx->in_dead_code;
   sc_ast_set_init(&c->used);
@@ -5483,9 +5487,9 @@ static sc_state_t sc_cond_reuse(const sc_state_t* prev_in,
 }
 
 // The most walks of one condition that are kept for one context. Loops nested
-// in each other's conditions need up to about as many as there are levels. A
-// condition that needs more has walks that really differ, so it isn't worth
-// comparing them.
+// in each other's conditions need up to about as many as there are levels, if
+// the conditions don't use what the loops around them change. A condition that
+// needs more has walks that really differ, so it isn't worth comparing them.
 #define SC_MAX_COND_WALKS 64
 
 static bool sc_has_loop(ast_t* ast)
@@ -5506,10 +5510,11 @@ static bool sc_has_loop(ast_t* ast)
 //
 // A loop can walk its condition several times, and each walk walks the loops in
 // the condition. So for loops that are nested in each other's conditions, the
-// walks double with each level. After a loop has an error, its later walks are
-// quiet. A quiet walk is kept here, and used again for a later one that starts
-// from the same state. Outside a query, a walk is quiet only after an error, so
-// this never decides whether a method has one.
+// walks double with each level. A walk is kept here, and used again for a later
+// one that starts from the same state. A quiet walk reports nothing, so a walk
+// that can report errors never reuses one. Reusing a walk that can report
+// errors misses none, because it has reported each error at its site and key
+// (sc_state_equal).
 //
 // The consumes in the state are all in parts outside this loop. No check in the
 // condition depends on which of those parts a consume is in, because the
@@ -5523,7 +5528,7 @@ static bool sc_has_loop(ast_t* ast)
 // from the expr pass stops the walk at the node that it is about.
 static bool sc_walk_loop_cond(sc_ctx_t* ctx, ast_t* cond, sc_state_t* state)
 {
-  if(!ctx->quiet || (ctx->query != SC_QUERY_NONE) ||
+  if((ctx->query != SC_QUERY_NONE) ||
     (ctx->owned_key_count > 0) || !sc_has_loop(cond))
     return sc_walk(ctx, cond, state);
 
