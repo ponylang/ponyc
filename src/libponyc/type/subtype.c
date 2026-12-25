@@ -6593,8 +6593,10 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
       return false;
   }
 
-  // Bool singleton types: only the identical singleton matches as super.
-  if(ast_id(super) == TK_BOOL_TRUE || ast_id(super) == TK_BOOL_FALSE)
+  // Bool singleton types: only the identical singleton matches as super, or an
+  // intersection that has it as a member.
+  if(((ast_id(super) == TK_BOOL_TRUE) || (ast_id(super) == TK_BOOL_FALSE)) &&
+    (ast_id(sub) != TK_ISECTTYPE))
     return ast_id(sub) == ast_id(super);
 
   switch(ast_id(sub))

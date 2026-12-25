@@ -310,15 +310,104 @@ static ast_t* substitute_bool_singleton_type(ast_t* case_expr,
   }
 }
 
+// The viewpoint `arrow` with `type` at its right end. For a type that isn't a
+// viewpoint, `type`.
+static ast_t* view_as(ast_t* arrow, ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(arrow) != TK_ARROW)
+    return ast_dup(type);
+
+  AST_GET_CHILDREN(arrow, left, right);
+  ast_t* view = view_as(right, type, opt);
+  ast_t* result = viewpoint_rebuild_arrow(arrow, left, view,
+    VIEWPOINT_REBUILD_KEEP, opt);
+  ast_free_unattached(view);
+  return result;
+}
+
+// The upper bound of the type parameter that `type` is, or that the viewpoint
+// `type` has at its right end, with both values in place of each Bool. NULL if
+// there's no type parameter or it has no bound.
+static ast_t* bound_with_bool_values(ast_t* type, pass_opt_t* opt)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  if(ast_id(type) != TK_TYPEPARAMREF)
+    return NULL;
+
+  ast_t* upper = typeparam_upper(type, opt);
+
+  if(upper == NULL)
+    return NULL;
+
+  ast_t* result = expand_bool_in_type(upper);
+  ast_free_unattached(upper);
+  return result;
+}
+
+// The type of the values of `type` that `alt` allows, as an intersection.
+// `type` is a type parameter or a viewpoint of one, and `alt` is an alternative
+// of its bound. With keep_type, `type` is in the intersection too, for the
+// cases that name it.
+static ast_t* narrow_to_alternative(ast_t* type, ast_t* alt, bool keep_type,
+  pass_opt_t* opt)
+{
+  ast_t* result = ast_from(type, TK_ISECTTYPE);
+
+  if(keep_type)
+    ast_append(result, ast_dup(type));
+
+  ast_t* member = (ast_id(alt) == TK_ISECTTYPE) ? ast_child(alt) : alt;
+
+  while(member != NULL)
+  {
+    // A comparison with an interface needs Bool, not only one of its values.
+    bool is_value = (ast_id(member) == TK_BOOL_TRUE) ||
+      (ast_id(member) == TK_BOOL_FALSE);
+
+    if(is_value)
+      ast_append(result, ast_dup(member));
+
+    ast_t* whole = ast_dup(member);
+    restore_bool_in_type(whole);
+    ast_append(result, view_as(type, whole, opt));
+    ast_free_unattached(whole);
+
+    member = (member == alt) ? NULL : ast_sibling(member);
+  }
+
+  return result;
+}
+
+static ast_t* single_alternative(ast_t* type)
+{
+  ast_t* result = ast_from(type, TK_UNIONTYPE);
+  ast_append(result, ast_dup(type));
+  return result;
+}
+
+// What expand_type_alternatives does with a type parameter, or with a viewpoint
+// of one.
+typedef enum
+{
+  PARAMS_WHOLE, // Leaves it whole.
+  PARAMS_SPLIT, // Replaces it by the alternatives of its upper bound.
+  PARAMS_NARROW // The same, and each alternative has the type itself in it too.
+} params_t;
+
 // Expand a type by distributing tuples over unions into a union of tuples.
 // Returns a TK_UNIONTYPE containing all expanded alternatives, or NULL if
 // the expansion would exceed max_alternatives.
 //
 // For TK_UNIONTYPE: collects alternatives from all members.
 // For TK_TUPLETYPE: computes the cross-product of each element's alternatives.
+// For TK_ISECTTYPE in the bound of a type parameter: does the same.
+// For TK_TYPEPARAMREF, and TK_ARROW with one at its right end: see params_t.
 // For TK_TYPEALIASREF: unfolds the alias and recurses.
 // For anything else: returns a 1-element union containing a copy of the type.
-static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives)
+static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
+  params_t params, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -330,7 +419,8 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives)
         child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* child_alts = expand_type_alternatives(child, max_alternatives);
+        ast_t* child_alts = expand_type_alternatives(child, max_alternatives,
+          params, opt);
 
         if(child_alts == NULL)
         {
@@ -357,17 +447,23 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives)
       return result;
     }
 
+    case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     {
-      // Start with a single empty tuple.
+      // Only the bound of a type parameter can have a union in an intersection.
+      if((ast_id(type) == TK_ISECTTYPE) && (params == PARAMS_WHOLE))
+        return single_alternative(type);
+
+      // Start with a single empty tuple or intersection.
       ast_t* result = ast_from(type, TK_UNIONTYPE);
-      ast_append(result, ast_from(type, TK_TUPLETYPE));
+      ast_append(result, ast_from(type, ast_id(type)));
 
       for(ast_t* child = ast_child(type);
         child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* child_alts = expand_type_alternatives(child, max_alternatives);
+        ast_t* child_alts = expand_type_alternatives(child, max_alternatives,
+          params, opt);
 
         if(child_alts == NULL)
         {
@@ -385,9 +481,19 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives)
             alt != NULL;
             alt = ast_sibling(alt))
           {
-            ast_t* new_tuple = ast_dup(partial);
-            ast_append(new_tuple, ast_dup(alt));
-            ast_append(new_result, new_tuple);
+            ast_t* combined = ast_dup(partial);
+
+            // Keep intersections flat.
+            if((ast_id(type) == TK_ISECTTYPE) && (ast_id(alt) == TK_ISECTTYPE))
+            {
+              for(ast_t* member = ast_child(alt); member != NULL;
+                member = ast_sibling(member))
+                ast_append(combined, ast_dup(member));
+            } else {
+              ast_append(combined, ast_dup(alt));
+            }
+
+            ast_append(new_result, combined);
           }
         }
 
@@ -405,34 +511,144 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives)
       return result;
     }
 
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      ast_t* bound = (params != PARAMS_WHOLE) ?
+        bound_with_bool_values(type, opt) : NULL;
+
+      if(bound == NULL)
+        return single_alternative(type);
+
+      ast_t* alts = expand_type_alternatives(bound, max_alternatives,
+        params, opt);
+      ast_free_unattached(bound);
+
+      if(alts == NULL)
+        return NULL;
+
+      ast_t* result = ast_from(type, TK_UNIONTYPE);
+
+      for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+        ast_append(result, narrow_to_alternative(type, alt,
+          params == PARAMS_NARROW, opt));
+
+      ast_free_unattached(alts);
+      return result;
+    }
+
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
-      {
-        ast_t* result = ast_from(type, TK_UNIONTYPE);
-        ast_append(result, ast_dup(type));
-        return result;
-      }
+        return single_alternative(type);
 
-      ast_t* result = expand_type_alternatives(unfolded, max_alternatives);
+      ast_t* result = expand_type_alternatives(unfolded, max_alternatives,
+        params, opt);
       ast_free_unattached(unfolded);
       return result;
     }
 
     default:
-    {
-      ast_t* result = ast_from(type, TK_UNIONTYPE);
-      ast_append(result, ast_dup(type));
-      return result;
-    }
+      return single_alternative(type);
   }
+}
+
+static bool cases_cover(ast_t* type, ast_t* cases_type, pass_opt_t* opt);
+
+// How to split the type parameters in a value's type for these cases. Only a
+// case that names a type parameter needs the type itself in the alternatives.
+// It's left out otherwise, because each comparison with it looks at its whole
+// bound again.
+static params_t params_for_cases(ast_t* cases_type)
+{
+  return type_has_typeparamref(cases_type) ? PARAMS_NARROW : PARAMS_SPLIT;
+}
+
+// Whether the cases cover each member of `bound`, the bound of the type
+// parameter that `type` is or has at its right end. No case covers the whole of
+// `type`.
+static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
+  pass_opt_t* opt)
+{
+  switch(ast_id(bound))
+  {
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!cases_cover_bound(type, child, cases_type, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* view = view_as(type, bound, opt);
+      bool r = cases_cover(view, cases_type, opt);
+      ast_free_unattached(view);
+      return r;
+    }
+
+    default: {}
+  }
+
+  ast_t* alts = expand_type_alternatives(bound, 256,
+    params_for_cases(cases_type), opt);
+
+  if(alts == NULL)
+    return false;
+
+  bool covered = true;
+
+  for(ast_t* alt = ast_child(alts); covered && (alt != NULL);
+    alt = ast_sibling(alt))
+  {
+    ast_t* narrowed = narrow_to_alternative(type, alt, false, opt);
+    covered = is_subtype(narrowed, cases_type, NULL, opt);
+    ast_free_unattached(narrowed);
+  }
+
+  ast_free_unattached(alts);
+  return covered;
+}
+
+// Whether the cases cover each alternative of `type`, a tuple.
+static bool cases_cover_alternatives(ast_t* type, ast_t* cases_type,
+  params_t params, pass_opt_t* opt)
+{
+  ast_t* alternatives = expand_type_alternatives(type, 256, params, opt);
+
+  if(alternatives == NULL)
+    return false;
+
+  bool covered = true;
+
+  for(ast_t* alt = ast_child(alternatives); covered && (alt != NULL);
+    alt = ast_sibling(alt))
+  {
+    covered = is_subtype(alt, cases_type, NULL, opt);
+
+    // Split the type parameters only where the cases don't cover them whole.
+    // Then the limit is for each alternative, so it doesn't stop a match that
+    // doesn't need the split.
+    if(!covered && (params == PARAMS_WHOLE) && type_has_typeparamref(alt))
+      covered = cases_cover_alternatives(alt, cases_type,
+        params_for_cases(cases_type), opt);
+  }
+
+  ast_free_unattached(alternatives);
+  return covered;
 }
 
 // Whether the cases cover type. Subtyping doesn't distribute a tuple over the
 // unions in its elements, but a match covers a tuple of unions when its cases
-// cover each combination of the element types' members.
+// cover each combination of the element types' members. A type parameter counts
+// as the union in its constraint.
 static bool cases_cover(ast_t* type, ast_t* cases_type, pass_opt_t* opt)
 {
   if(is_subtype(type, cases_type, NULL, opt))
@@ -467,27 +683,24 @@ static bool cases_cover(ast_t* type, ast_t* cases_type, pass_opt_t* opt)
     }
 
     case TK_TUPLETYPE:
-      break;
+      return cases_cover_alternatives(type, cases_type, PARAMS_WHOLE, opt);
+
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      ast_t* bound = bound_with_bool_values(type, opt);
+
+      if(bound == NULL)
+        return false;
+
+      bool r = cases_cover_bound(type, bound, cases_type, opt);
+      ast_free_unattached(bound);
+      return r;
+    }
 
     default:
       return false;
   }
-
-  ast_t* alternatives = expand_type_alternatives(type, 256);
-
-  if(alternatives == NULL)
-    return false;
-
-  bool covered = ast_childcount(alternatives) > 1;
-
-  for(ast_t* alt = ast_child(alternatives); covered && (alt != NULL);
-    alt = ast_sibling(alt))
-  {
-    covered = is_subtype(alt, cases_type, NULL, opt);
-  }
-
-  ast_free_unattached(alternatives);
-  return covered;
 }
 
 // `expr_type`, the type of `case_expr`, with the value of each Bool literal in
@@ -1060,8 +1273,6 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
   // Construct a union of all pattern types that count toward exhaustive match.
   ast_t* cases_union_type = ast_from(cases, TK_UNIONTYPE);
   ast_t* result = NULL;
-  bool seen_true = false;
-  bool seen_false = false;
 
   for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
   {
@@ -1079,47 +1290,17 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
     if(ast_id(guard) != TK_NONE)
       continue;
 
-    // Track Bool literal patterns separately. expand_bool_in_type expands
-    // Bool nominals to (True | False), but viewpoint-adapted Bool (e.g.
-    // this->T where T: Bool val) reaches us as TK_ARROW or TK_TYPEPARAMREF
-    // and isn't expanded. The seen_true/seen_false fallback below covers
-    // those cases by adding Bool nominal to the cases union and rechecking.
-    {
-      switch(ast_id(pattern_value(case_expr)))
-      {
-        case TK_TRUE: seen_true = true; break;
-        case TK_FALSE: seen_false = true; break;
-        default: {}
-      }
-    }
-
-    ast_t* covered = case_covered_type(opt, c, case_type);
-
-    if(covered == NULL)
+    if(!case_expr_matches_type_alone(opt, case_expr))
       continue;
 
-    ast_add(cases_union_type, covered);
+    ast_add(cases_union_type,
+      substitute_bool_singleton_type(case_expr, case_type));
 
     if(cases_cover(expanded_expr_type, cases_union_type, opt))
     {
       result = c;
       break;
     }
-  }
-
-  // Fallback: if the cases include both `true` and `false` literals (without
-  // guards) and the cover check on the expanded type did not declare the match
-  // exhaustive, add Bool nominal to the cases union and recheck against the
-  // original expr_type. This catches discriminees where the Bool nominal is
-  // hidden behind a viewpoint adapter or a typeparamref constraint, which
-  // expand_bool_in_type cannot rewrite directly.
-  if(result == NULL && seen_true && seen_false)
-  {
-    ast_t* bool_type = type_builtin(opt, cases, "Bool");
-    ast_add(cases_union_type, bool_type);
-
-    if(cases_cover(expr_type, cases_union_type, opt))
-      result = ast_childlast(cases);
   }
 
   ast_free_unattached(expanded_expr_type);
