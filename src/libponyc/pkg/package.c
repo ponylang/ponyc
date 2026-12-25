@@ -1385,6 +1385,14 @@ const char* module_qualified_name(ast_t* module)
 }
 
 
+bool ast_in_builtin(ast_t* ast)
+{
+  // ponyc loads builtin first. The qualified name is the name of a directory,
+  // so builtin can have another one, and the program can have "builtin".
+  return module_load_index(ast_nearest(ast, TK_MODULE)) == 0;
+}
+
+
 size_t module_load_index(ast_t* module)
 {
   pony_assert(module != NULL);

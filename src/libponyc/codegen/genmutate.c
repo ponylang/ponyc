@@ -1311,9 +1311,7 @@ static bool is_string_return(ast_t* type)
   if(!is_literal(type, "String"))
     return false;
 
-  ast_t* def = (ast_t*)ast_data(type);
-  return strcmp(module_qualified_name(ast_nearest(def, TK_MODULE)),
-    "builtin") == 0;
+  return ast_in_builtin((ast_t*)ast_data(type));
 }
 
 // Find a descendant of `ast` that carries a nonzero source length. Parser-synthesized nodes (TK_SEQ, TK_CALL, TK_REFERENCE, etc.)

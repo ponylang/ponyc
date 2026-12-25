@@ -4,6 +4,7 @@
 #include "../pkg/package.h"
 #include "../type/lookup.h"
 #include "../type/subtype.h"
+#include "../type/typealias.h"
 #include "../type/reify.h"
 #include "../type/typeparam.h"
 #include "../expr/call.h"
@@ -23,10 +24,23 @@ enum
   FINAL_RECURSE = (1 << 2)
 };
 
+// The type arguments that a check of a method puts in place of the type
+// parameters in its body.
+typedef enum
+{
+  // None. If a method sends nothing in this check, it sends nothing for all
+  // type arguments, even if the type arguments of its calls keep growing.
+  TYPEARGS_NONE,
+  // Those of the receiver's type.
+  TYPEARGS_OF_TYPE,
+  // Those of the receiver's type and of the method.
+  TYPEARGS_ALL
+} typeargs_used_t;
+
 // A method that a _final runs or that C can call from it, on a receiver of the
-// type `type`. `typeargs` has the method's type arguments if the check uses
-// them, and is NULL otherwise. `result` has the FINAL_* flags for it, and is
-// FINAL_RECURSE until its body is checked.
+// type `type`. `typeargs`, the method's type arguments, is NULL if the check
+// doesn't use them. `result` has the FINAL_* flags for it, and is FINAL_RECURSE
+// until its body is checked.
 typedef struct visited_t
 {
   ast_t* fun;
@@ -38,23 +52,40 @@ typedef struct visited_t
   struct visited_t* next;
 } visited_t;
 
+// A method in the check without type arguments. `result` is as in visited_t.
+// `index` is the order in which the methods were found, or SIZE_MAX if `result`
+// is final, see check_without_typeargs.
+typedef struct open_visited_t
+{
+  ast_t* fun;
+  int result;
+  size_t index;
+  struct open_visited_t* next;
+} open_visited_t;
+
 // The check of one _final. `stopped` is true once a type is over reach's limit,
 // until the end of the call, addressof or FFI call in the _final that this
 // comes from. Then the type arguments of some method keep growing, and looking
 // at the other methods that it uses could take forever.
 //
-// Each of those is checked as it's written first, without the type arguments of
-// the methods. If something can send then, `use_typeargs` is true for a second
-// check, with them. The first check stays, because it can accept what the
+// Each call, addressof and FFI call in the _final is checked with
+// TYPEARGS_OF_TYPE first. If something can send then, there's a second check
+// with TYPEARGS_ALL. The first check is needed because it can accept what the
 // second one can't: with the type arguments in place, a branch that never runs
 // for them can call a method that their types don't have, or the type arguments
-// can grow. `written` and `reified` have the methods of each check.
+// can grow. For the same reasons, both checks start with TYPEARGS_NONE at each
+// method that they get to. `open`, `of_type` and `all` have the methods that
+// were checked with TYPEARGS_NONE, TYPEARGS_OF_TYPE and TYPEARGS_ALL.
 typedef struct final_check_t
 {
-  visited_t* written;
-  visited_t* reified;
-  bool use_typeargs;
+  open_visited_t* open;
+  visited_t* of_type;
+  visited_t* all;
+  typeargs_used_t used;
   bool stopped;
+  // For check_without_typeargs.
+  size_t next_index;
+  size_t lowest_index;
 } final_check_t;
 
 static int check_body_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
@@ -188,7 +219,8 @@ static visited_t* find_visited(visited_t* visited, const visited_t* key)
     // checked for each.
     if((v->fun == key->fun) && (v->type_name == key->type_name) &&
       (v->typeargs_name == key->typeargs_name) &&
-      same_written_type(v->type, key->type) && ((key->typeargs == NULL) ||
+      same_written_type(v->type, key->type) &&
+      ((key->typeargs == NULL) ||
         same_written_type(v->typeargs, key->typeargs)))
       return v;
   }
@@ -209,10 +241,72 @@ static void visited_free(visited_t* visited, visited_t* end)
   }
 }
 
+// The FINAL_* flags for running `fun` when its type arguments aren't known. If
+// nothing can send, that's true for all type arguments. FINAL_RECURSE is one of
+// the flags only if the result depends on a method whose check isn't done.
+//
+// If something can send here, the check with type arguments still goes on, and
+// it can use the results of this one. If methods call each other, one of them
+// can seem not to send only because the check of another isn't done. So the
+// result of a method is final only when the check of each method that it can
+// get to is done. This is Tarjan's algorithm for strongly connected components:
+// `lowest_index` is the lowest index of a method without a final result that
+// the current method can get to.
+static int check_without_typeargs(pass_opt_t* opt, ast_t* fun,
+  final_check_t* check)
+{
+  for(open_visited_t* v = check->open; v != NULL; v = v->next)
+  {
+    if(v->fun == fun)
+    {
+      if(v->index < check->lowest_index)
+        check->lowest_index = v->index;
+
+      return v->result;
+    }
+  }
+
+  open_visited_t* v = POOL_ALLOC(open_visited_t);
+  v->fun = fun;
+  v->result = FINAL_RECURSE;
+  v->index = check->next_index++;
+  v->next = check->open;
+  check->open = v;
+
+  size_t lowest_index = check->lowest_index;
+  check->lowest_index = v->index;
+  v->result = check_body_send(opt, ast_childidx(fun, 7), check, false);
+
+  if(check->lowest_index == v->index)
+  {
+    // This method and each one found after it that has no final result can all
+    // get to each other through calls, so they have one result.
+    int r = v->result & ~FINAL_RECURSE;
+
+    for(open_visited_t* w = check->open; w != v->next; w = w->next)
+    {
+      if(w->index != SIZE_MAX)
+      {
+        w->result = r;
+        w->index = SIZE_MAX;
+      }
+    }
+
+    check->lowest_index = lowest_index;
+  }
+  else if(lowest_index < check->lowest_index)
+  {
+    check->lowest_index = lowest_index;
+  }
+
+  return v->result;
+}
+
 // The FINAL_* flags for running `fun` with the type arguments `typeargs` on a
-// receiver of type `type`, which is_known() accepts. The flags of the methods
-// that `check` has visited are part of the result already, so none is checked
-// again.
+// receiver of type `type`, which is_known() accepts. If the method can send
+// without type arguments in place, that result is dropped, and the method is
+// checked with them. The flags of the methods in `of_type` or `all` are part of
+// the result of that check already, so no method is checked twice in it.
 static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
   ast_t* typeargs, final_check_t* check)
 {
@@ -227,11 +321,22 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
   if((ast_id(fun) == TK_NEW) && (ast_id(def) == TK_ACTOR))
     return FINAL_CAN_SEND;
 
-  if(!check->use_typeargs)
+  if(check->used == TYPEARGS_NONE)
+    return check_without_typeargs(opt, fun, check);
+
+  typeargs_used_t used = check->used;
+  check->used = TYPEARGS_NONE;
+  int r = check_without_typeargs(opt, fun, check);
+  check->used = used;
+
+  if((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0)
+    return FINAL_NO_SEND;
+
+  if(used != TYPEARGS_ALL)
     typeargs = NULL;
 
   // The type arguments decide what the body calls, so it's checked for each.
-  visited_t** visited = check->use_typeargs ? &check->reified : &check->written;
+  visited_t** visited = (used == TYPEARGS_ALL) ? &check->all : &check->of_type;
   visited_t key = {fun, type, typeargs, ast_print_type(type, opt->strtab),
     (typeargs != NULL) ? ast_print_type(typeargs, opt->strtab) : NULL,
     FINAL_RECURSE, *visited};
@@ -247,10 +352,10 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
     return FINAL_MAY_SEND;
   }
 
+  key.type = ast_dup(type);
+  key.typeargs = (typeargs != NULL) ? ast_dup(typeargs) : NULL;
   v = POOL_ALLOC(visited_t);
   *v = key;
-  v->type = ast_dup(type);
-  v->typeargs = (typeargs != NULL) ? ast_dup(typeargs) : NULL;
   *visited = v;
 
   // Reify the body with the type arguments of the receiver type and of the
@@ -293,8 +398,8 @@ static void mark_send(ast_t* ast, int r, const final_check_t* check,
   // that nothing sends.
   if((r == FINAL_NO_SEND) || (in_final && (r == FINAL_RECURSE)))
     ast_clearmightsend(ast);
-  else if(!in_final && !check->use_typeargs)
-    // The check with the type arguments can still find that it doesn't send.
+  else if(!in_final && (check->used != TYPEARGS_ALL))
+    // The TYPEARGS_ALL check can still find that it doesn't send.
     return;
   else if((r & FINAL_CAN_SEND) != 0)
     ast_setsend(ast);
@@ -333,6 +438,32 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   return r;
 }
 
+// Whether `type`, written in the builtin package, is a bare lambda for some
+// type arguments. Only types of that package can have a bare lambda as a type
+// argument, see check_nominal_constraints.
+static bool can_become_bare(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_ARROW:
+      return can_become_bare(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool r = (unfolded == NULL) || can_become_bare(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
 // C can call a bare lambda that is an argument of `ast`, an FFI call. An
 // argument whose type is only a bare lambda type is allowed: an actor's _final
 // can pass a stored callback to a C function that unregisters it.
@@ -349,6 +480,9 @@ static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
 
     if(name != NULL)
       r |= check_named_method_send(opt, type, name, NULL, check);
+    else if((check->used == TYPEARGS_NONE) && ast_in_builtin(ast) &&
+      can_become_bare(type))
+      r |= FINAL_MAY_SEND;
   }
 
   return r;
@@ -401,11 +535,11 @@ static int check_run_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
 {
   int (*check_send)(pass_opt_t*, ast_t*, final_check_t*) =
     (ast_id(ast) == TK_FFICALL) ? check_ffi_call_send : check_call_send;
-  visited_t* written = check->written;
+  visited_t* of_type = check->of_type;
 
   if(in_final)
   {
-    check->use_typeargs = false;
+    check->used = TYPEARGS_OF_TYPE;
     check->stopped = false;
   }
 
@@ -414,9 +548,9 @@ static int check_run_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
   if(in_final && ((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) != 0))
   {
     // These flags aren't part of the result.
-    visited_free(check->written, written);
-    check->written = written;
-    check->use_typeargs = true;
+    visited_free(check->of_type, of_type);
+    check->of_type = of_type;
+    check->used = TYPEARGS_ALL;
     check->stopped = false;
     r = check_send(opt, ast, check);
   }
@@ -475,7 +609,7 @@ static int check_body_send(pass_opt_t* opt, ast_t* ast,
   {
     // Mark the body as no send.
     ast_clearmightsend(ast);
-  } else if(((r & FINAL_CAN_SEND) != 0) && check->use_typeargs) {
+  } else if(((r & FINAL_CAN_SEND) != 0) && (check->used == TYPEARGS_ALL)) {
     // Mark the body as can send.
     ast_setsend(ast);
   }
@@ -492,10 +626,19 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
     return true;
 
   ast_t* body = ast_childidx(fun, 7);
-  final_check_t check = {NULL, NULL, false, false};
+  final_check_t check = {NULL, NULL, NULL, TYPEARGS_OF_TYPE, false, 0,
+    SIZE_MAX};
   int r = check_body_send(opt, body, &check, true);
-  visited_free(check.written, NULL);
-  visited_free(check.reified, NULL);
+
+  while(check.open != NULL)
+  {
+    open_visited_t* next = check.open->next;
+    POOL_FREE(open_visited_t, check.open);
+    check.open = next;
+  }
+
+  visited_free(check.of_type, NULL);
+  visited_free(check.all, NULL);
 
   if((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0)
     return true;
