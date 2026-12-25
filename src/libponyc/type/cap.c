@@ -2654,7 +2654,8 @@ token_id type_start_eph(ast_t* type)
 
 void type_set_start_cap(ast_t* type, token_id cap)
 {
-  pony_assert(cap_series_empty(type) || (ast_id(type) == TK_TYPEPARAMREF));
+  pony_assert(cap_series_empty(type) || (ast_id(type) == TK_TYPEPARAMREF) ||
+    (type_start_cap(type) == TK_NONE));
   ast_t* node = cap_node(type);
   ast_t* start = cap_start_entry(type);
 
