@@ -1878,6 +1878,60 @@ static bool leaves_out_own_method(reach_type_t* t, reach_method_name_t* n,
   return member_rejects && rejects_typeargs(t->ast, n, m, opt);
 }
 
+// Whether forward_value in codegen/genfun.c can't allocate when it converts a
+// value of the type `from` to the type `to`.
+static bool converts_without_box(reach_type_t* from, reach_type_t* to,
+  pass_opt_t* opt)
+{
+  // gentagged_box in codegen/gentagged.c puts a number of up to 32 bits in the
+  // pointer. gentagged_is_taggable decides when, and this has to allow no other
+  // number. Otherwise a method that allocates is marked `noalloc`, and a
+  // release build rejects it.
+  const char* tagged = "";
+
+  if(target_is_llp64(opt->triple))
+    tagged = "bcCsSiIflL";
+  else if(target_is_lp64(opt->triple))
+    tagged = "bcCsSiIf";
+
+  const char* x = from->mangle;
+  const char* y = to->mangle;
+
+  for(; (*x != '\0') && (*y != '\0'); x++, y++)
+  {
+    if(*x == *y)
+      continue;
+
+    // Taking a number out of a box doesn't allocate. Taking a tuple out can,
+    // because an element can need a box of its own. A tuple's mangle starts
+    // with a digit.
+    if((*x == 'o') && ((*y < '0') || (*y > '9')))
+      continue;
+
+    if((*y != 'o') || (strchr(tagged, *x) == NULL))
+      return false;
+  }
+
+  return *x == *y;
+}
+
+// Whether a method that forwards for m to `own` converts the parameters and the
+// result without allocating.
+static bool forwards_without_box(reach_method_t* m, reach_method_t* own,
+  pass_opt_t* opt)
+{
+  if(m->param_count != own->param_count)
+    return false;
+
+  for(size_t i = 0; i < m->param_count; i++)
+  {
+    if(!converts_without_box(m->params[i].type, own->params[i].type, opt))
+      return false;
+  }
+
+  return converts_without_box(own->result, m->result, opt);
+}
+
 static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt);
 
@@ -1898,14 +1952,22 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   // receiver.
   bool left_out = leaves_out_own_method(t, n, m, member_rejects, opt);
 
+  reach_method_t* own = NULL;
+
   if(!left_out)
-    add_rmethod(r, t, n2, m->cap, m->typeargs, opt, false);
+    own = add_rmethod(r, t, n2, m->cap, m->typeargs, opt, false);
 
   // If m is a forwarding method, it can come from a call through an
   // intersection, and t can be a type that doesn't implement every member. So
   // `noalloc` isn't taken from a forwarding method itself. The member that has
   // `noalloc` gives its own method to the types that implement it. If that
   // method is left out, they don't get `noalloc` from it.
+  //
+  // For a bare method, add_rmethod can give an intersection the types and the
+  // `noalloc` of one member's method. The result isn't a forwarding method. So
+  // t gets `noalloc` even if t doesn't implement that member.
+  // forwarding_returns_box in codegen/genfun.c finds the methods that then have
+  // to return a box.
   bool noalloc = m->noalloc && !m->forwarding;
 
   // A method with the types of one call takes `noalloc` from t's method for
@@ -1920,6 +1982,13 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
     pony_assert(like != NULL);
     noalloc = like->noalloc;
   }
+
+  // t's method for m converts values and calls t's own method. If the own
+  // method is `noalloc` and no conversion allocates, t's method for m doesn't
+  // allocate either. If the call sends a message, make_prototype in
+  // codegen/genfun.c doesn't mark the function.
+  if((own != NULL) && own->noalloc && forwards_without_box(m, own, opt))
+    noalloc = true;
 
   // Add this mangling to the type if it isn't already there.
   size_t index = HASHMAP_UNKNOWN;
@@ -2383,10 +2452,9 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
         m->partial = false;
       } else {
         // This leaves m->noalloc false. Calling an object's own method through
-        // m can box a value. Types that don't implement the member with
-        // `noalloc` can get m too. For an intersection, that member's own
-        // method gives `noalloc` to the types that do, unless
-        // add_rmethod_to_subtype leaves it out.
+        // m can box a value, and types that don't implement the member with
+        // `noalloc` can get m too. add_rmethod_to_subtype decides `noalloc` for
+        // each type's method.
         set_combined_types(r, m, list, opt);
       }
 
@@ -4987,52 +5055,14 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
   return reach_rmethod(n, name);
 }
 
-// Whether converting a value between the representations of a and b can't
-// allocate.
-static bool converts_in_place(reach_type_t* a, reach_type_t* b,
-  pass_opt_t* opt)
-{
-  // gentagged_box in codegen/gentagged.c puts a number of up to 32 bits in the
-  // pointer. gentagged_is_taggable decides when, and this has to allow no other
-  // number. Otherwise a method that allocates is marked `noalloc`, and a
-  // release build rejects it.
-  const char* tagged = "";
-
-  if(target_is_llp64(opt->triple))
-    tagged = "bcCsSiIflL";
-  else if(target_is_lp64(opt->triple))
-    tagged = "bcCsSiIf";
-
-  const char* x = a->mangle;
-  const char* y = b->mangle;
-
-  for(; (*x != '\0') && (*y != '\0'); x++, y++)
-  {
-    if((*x != *y) &&
-      !((*x == 'o') && (strchr(tagged, *y) != NULL)) &&
-      !((*y == 'o') && (strchr(tagged, *x) != NULL)))
-      return false;
-  }
-
-  return *x == *y;
-}
-
 // Whether a method that forwards for f converts its parameters and result
 // without allocating if one that forwards for m does. If the one for m only
 // traps, it converts nothing, so this says nothing about the one for f.
 static bool same_conversions(reach_method_t* f, reach_method_t* m,
   pass_opt_t* opt)
 {
-  if(f->param_count != m->param_count)
-    return false;
-
-  for(size_t i = 0; i < f->param_count; i++)
-  {
-    if(!converts_in_place(f->params[i].type, m->params[i].type, opt))
-      return false;
-  }
-
-  return converts_in_place(f->result, m->result, opt);
+  // In both directions, so that the two make the same boxes.
+  return forwards_without_box(f, m, opt) && forwards_without_box(m, f, opt);
 }
 
 // The type of a parameter or a result of the method for one call of m. `mine`

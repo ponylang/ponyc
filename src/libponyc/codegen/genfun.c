@@ -9,6 +9,7 @@
 #include "genexpr.h"
 #include "gengc.h"
 #include "genreference.h"
+#include "gentagged.h"
 #include "gentype.h"
 #include "../pass/names.h"
 #include "../pkg/ifdef.h"
@@ -336,6 +337,9 @@ void genfun_mark_never_recurses(compile_t* c, LLVMValueRef fun)
   LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, attr);
 }
 
+static bool forwarding_returns_box(compile_t* c, reach_type_t* t,
+  reach_method_name_t* n, reach_method_t* m);
+
 static void make_prototype(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m)
 {
@@ -424,14 +428,15 @@ static void make_prototype(compile_t* c, reach_type_t* t,
 
   // For a behaviour or actor constructor, \noalloc\ covers the handler, not
   // the sender, which allocates and sends a message. A forwarding wrapper
-  // calls the type's own method, so a wrapper for a behaviour calls its
+  // calls the type's own method. If that's one of these, the wrapper calls its
   // sender and gets no attribute either.
   LLVMValueRef target = handler ? c_m->func_handler : c_m->func;
 
-  if(m->forwarding && (n->id == TK_BE))
+  if(m->forwarding && ((n->id == TK_BE) ||
+    ((n->id == TK_NEW) && (t->underlying == TK_ACTOR))))
     target = NULL;
 
-  if((target != NULL) && m->noalloc)
+  if((target != NULL) && m->noalloc && !forwarding_returns_box(c, t, n, m))
   {
     // A function attribute rather than metadata: MergeFunctions compares
     // attributes but ignores metadata, so a \noalloc\ function never merges
@@ -1089,7 +1094,9 @@ static bool genfun_allocator(compile_t* c, reach_type_t* t)
 }
 
 // Cast an argument or the result of a forwarding method from the type `from` to
-// l_type, the type of `to`.
+// l_type, the type of `to`. converts_without_box in reach/reach.c lists the
+// conversions that can't allocate. If one of them starts to allocate, a release
+// build rejects valid programs.
 //
 // Methods of several supertypes can share the forwarding method, and it has the
 // types of one of them. So a boxed value can be one that the forwarding
@@ -1182,6 +1189,60 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
   }
 
   return can_forward_value(m2->result, m->result);
+}
+
+// Whether forward_value makes a box for every value that it casts from the type
+// `from` to the type `to`. A box for one element of a tuple counts. This is
+// false for every `from` that is an object, although forward_value can take a
+// tuple out of the object and box an element of that. can_forward_value has to
+// be true for the types.
+static bool forward_value_boxes(compile_t* c, reach_type_t* from,
+  reach_type_t* to)
+{
+  LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
+  LLVMTypeRef to_type = ((compile_type_t*)to->c_type)->use_type;
+
+  if(LLVMGetTypeKind(from_type) == LLVMPointerTypeKind)
+    return false;
+
+  if(LLVMGetTypeKind(to_type) == LLVMPointerTypeKind)
+    return !gentagged_is_taggable(c, from);
+
+  pony_assert(from->field_count == to->field_count);
+
+  for(uint32_t i = 0; i < to->field_count; i++)
+  {
+    if(forward_value_boxes(c, from->fields[i].type, to->fields[i].type))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether m, which the caller knows is `noalloc`, has to return a box and has
+// `noalloc` only from a type that t doesn't implement. In reach/reach.c,
+// add_rmethod_to_subtype gives t the bare method of an intersection and that
+// method's `noalloc`, even if t doesn't implement the member that has the
+// `noalloc` method. A type that implements that member has a `noalloc` method
+// of its own. So if t's own method isn't `noalloc`, t doesn't implement that
+// member.
+//
+// The box is on the heap, so a release build would reject m as a `noalloc`
+// method. If t's own method never returns, the optimizer removes the box, but
+// the result here is still true, so m loses `noalloc`. If m or t's own method
+// is only a trap, m makes no box and has to keep `noalloc`, because a `noalloc`
+// method can make a call that has m as a possible target.
+static bool forwarding_returns_box(compile_t* c, reach_type_t* t,
+  reach_method_name_t* n, reach_method_t* m)
+{
+  if(!m->forwarding || (m->cap != TK_AT) || reach_method_is_bare_void(m))
+    return false;
+
+  reach_method_t* m2 = reach_method(t, m->cap, n->name, m->typeargs, c->opt);
+
+  return can_forward(t, m, m2) && !m2->noalloc &&
+    !ifdef_excludes_method(m2->fun->ast, c->opt) &&
+    forward_value_boxes(c, m2->result, m->result);
 }
 
 static bool genfun_forward(compile_t* c, reach_type_t* t,

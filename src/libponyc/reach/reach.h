@@ -71,7 +71,12 @@ struct reach_method_t
   // Mark as true if the method has the annotation `noalloc`. A forwarding
   // method can stand for methods of several supertypes. It is `noalloc` if any
   // of them is, except one that reach left out because it can't take the type
-  // arguments.
+  // arguments. It is also `noalloc` if the type's own method is and the
+  // conversions between the types of the two don't allocate.
+  //
+  // make_prototype in codegen/genfun.c doesn't mark the function of a
+  // forwarding method that sends a message, or of some bare ones that return a
+  // box (see forwarding_returns_box there).
   bool noalloc;
 
   // For a method with the types of one call or one `addressof`, the method of
