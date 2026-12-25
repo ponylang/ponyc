@@ -658,6 +658,46 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       false
     end
 
+  fun _is_added_assign(): Bool =>
+    """
+    Whether the compiler made this assignment. It has the position of its left
+    side then. One in the source is at its `=`.
+    """
+    try
+      (id() == TokenIds.tk_assign()) and (position() == this(0)?.position())
+    else
+      false
+    end
+
+  fun _is_added_dispose(): Bool =>
+    """
+    Whether this is the call of `dispose` that the compiler adds for a variable
+    of a `with`. All of it has the position of the variable. A call in the
+    source is at its `(`, and the one for `x~dispose()` has a receiver that the
+    compiler made.
+    """
+    try
+      let method = this(0)?
+      let receiver = method(0)?
+      (id() == TokenIds.tk_call()) and
+        (position() == receiver.position()) and
+        ((method(1)?.token_value() as String) == "dispose") and
+        (receiver.id() == TokenIds.tk_letref()) and
+        (not receiver(0)?._is_added_name())
+    else
+      false
+    end
+
+  fun _is_added_name(): Bool =>
+    """
+    Whether this is the name of a local variable that the compiler made. It has
+    a `$`, which a name in the source can't have.
+
+    For `x as T`, the compiler makes a capture and consumes it, all at the
+    position of `T`. An array literal has a variable at the `[`.
+    """
+    try (token_value() as String).at("$") else false end
+
   fun _is_synthetic_literal_field_node(): Bool =>
     // Matches `LITERAL_FIELD_BINDING_ANNOTATION` in
     // `src/libponyc/expr/lambda.h`; if this string drifts, this method always
@@ -774,7 +814,18 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     `"a" + "b"`, with the position of the last `+`. If `x` is a `String`, it
     also makes one of the two in `x + "a" + "b"`, with the position of `"a"`. In
     both cases, this is the position of the last quote of `"b"`.
+
+    The variable of a `for` or a `with` is a declaration without a keyword. For
+    that, this is the position of the last character of its name.
     """
+    match id()
+    | TokenIds.tk_let() | TokenIds.tk_var() | TokenIds.tk_fvar() =>
+      try
+        let name = this(0)?
+        if name.position() == position() then return name.end_pos() end
+      end
+    end
+
     let l = line()
     let col = pos()
     try

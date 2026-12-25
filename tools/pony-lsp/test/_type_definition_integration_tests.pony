@@ -14,6 +14,7 @@ primitive \nodoc\ _TypeDefinitionIntegrationTests is TestList
     test(_TypeDefinitionParamIntegrationTest.create(server))
     test(_TypeDefinitionNoTypeIntegrationTest.create(server))
     test(_TypeDefinitionInferredIntegrationTest.create(server))
+    test(_TypeDefinitionNarrowedTypeParamTest.create(server))
 
 class \nodoc\ iso _TypeDefinitionLocalVarIntegrationTest is UnitTest
   """
@@ -118,6 +119,29 @@ class \nodoc\ iso _TypeDefinitionInferredIntegrationTest is UnitTest
           35,
           4,
           [("type_definition.pony", (21, 0), (23, 8))])])
+
+class \nodoc\ iso _TypeDefinitionNarrowedTypeParamTest is UnitTest
+  """
+  The type of a variable in an `iftype` is a type parameter. Its definition is
+  the declaration, and not all the code up to the `iftype`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "type_definition/integration/narrowed_type_param"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "type_definition/_narrowed_type_param.pony",
+      [ // `text`, and then `item`
+        _TypeDefinitionChecker(
+          3, 10, [("_narrowed_type_param.pony", (0, 23), (0, 40))])
+        _TypeDefinitionChecker(
+          3, 20, [("_narrowed_type_param.pony", (0, 23), (0, 40))]) ])
 
 class val _TypeDefinitionChecker
   let _line: I64

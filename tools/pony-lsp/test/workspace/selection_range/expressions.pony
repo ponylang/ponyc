@@ -108,3 +108,16 @@ class _SrExpressionsInferred
     let defaults = array.read_u8(0)?
     let tuple = pair as (U8, U16)
     let joined = "a" + "b" + defaults.string()
+
+class _SrExpressionsLoops
+  fun loops(array: Array[U8]) =>
+    for _ in array.values() do None end
+    with guard = _SrExpressionsGuard do guard.size() end
+    with (left, right) = (_SrExpressionsGuard, _SrExpressionsGuard) do
+      left.size()
+    end
+
+class _SrExpressionsGuard
+  new ref create() => None
+  fun size(): U8 => 1
+  fun dispose() => None

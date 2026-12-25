@@ -582,7 +582,8 @@ class \nodoc\ iso _ScopeNarrowingTest is UnitTest
 class \nodoc\ iso _InspectAddedNodesTest is UnitTest
   """
   The compiler adds the types that it infers for a local variable and for an
-  array literal, and a capture for `as`. A position gives the code that's
+  array literal, a capture for `as`, and an assignment for the variable of a
+  `for` or a `with` and for an array literal. A position gives the code that's
   written there.
   """
   fun name(): String => "inspect/added_nodes"
@@ -603,7 +604,25 @@ class \nodoc\ iso _InspectAddedNodesTest is UnitTest
         (423, 30, "TK_FALSE", "Bool val", true, "inferred")
         (426, 27, "TK_NOMINAL", "TypeApiTarget box", false, "take")
         (430, 15, "TK_NOMINAL", "TypeApiTarget ref", false, "as_type")
-        (431, 27, "TK_NOMINAL", "TypeApiTarget ref", false, "as_type") ]
+        (431, 27, "TK_NOMINAL", "TypeApiTarget ref", false, "as_type")
+        // The variables of a `for` and a `with`, and an array literal
+        (524, 9, "TK_LET", "String val", false, "loops")
+        (527, 10, "TK_LET", "U8 val", false, "loops")
+        (527, 17, "TK_LET", "String val", false, "loops")
+        (530, 10, "TK_LET", "InspectGuard ref", false, "loops")
+        ( 533, 17, "TK_SEQ"
+        , "Array[Array[String val] ref] ref", false, "loops" )
+        // A `dispose` that is in the source
+        (541, 32, "TK_FUNREF", "None val", false, "apply")
+        // The `as` in an array, the iterators of a `for`, a tuple in a `with`,
+        // and the keyword `for`
+        (534, 18, "TK_SEQ", "Array[U8 val] ref", false, "loops")
+        (535, 27, "TK_PARAMREF", "Array[String val] ref", false, "loops")
+        ( 535, 41, "TK_PARAMREF", "Array[(U8 val, String val)] ref"
+        , false, "loops" )
+        (538, 11, "TK_LET", "InspectGuard ref", false, "loops")
+        ( 524, 5, "TK_WHILE", "(USize val | None val^)"
+        , false, "loops" ) ]
     let file = _FixtureHelper.fixture_path(h)
     for (line, column, kind, type_name, in_recover, method) in cases.values() do
       let at: String = line.string() + ":" + column.string()

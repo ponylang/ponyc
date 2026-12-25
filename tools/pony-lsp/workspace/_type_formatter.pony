@@ -248,34 +248,26 @@ primitive _TypeFormatter
     """
     let type_param_strs = Array[String]
     for type_param in type_params.children() do
-      try
-        let tp_id = type_param(0)?
-        if tp_id.id() == TokenIds.tk_id() then
-          let tp_name = tp_id.nice_name()
-          let constraint =
-            try
-              // Without a written constraint, a type parameter is its own.
-              let constraint_type = extract_type(type_param(1)?)
-              if constraint_type != tp_name then
-                ": " + constraint_type
-              else
-                ""
-              end
-            else
-              ""
-            end
-          let default_type = extract_default(type_param)
-          type_param_strs.push(
-            tp_name + constraint +
-              if default_type != "" then " = " + default_type else "" end)
-        end
-      end
+      try type_param_strs.push(extract_type_param(type_param)?) end
     end
     if type_param_strs.size() > 0 then
       "[" + ", ".join(type_param_strs.values()) + "]"
     else
       ""
     end
+
+  fun extract_type_param(type_param: AST box): String ? =>
+    """
+    Return the name of a type parameter with its constraint and its default.
+    """
+    let id = type_param(0)?
+    if id.id() != TokenIds.tk_id() then error end
+    let name = id.nice_name()
+    // Without a written constraint, a type parameter is its own.
+    let constraint = try extract_type(type_param(1)?) else name end
+    let default_type = extract_default(type_param)
+    name + if constraint != name then ": " + constraint else "" end +
+      if default_type != "" then " = " + default_type else "" end
 
   fun extract_default(param: AST box): String =>
     """

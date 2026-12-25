@@ -593,51 +593,11 @@ actor WorkspaceManager
     | (let hover_node: AST box, _, let cursor: Position) =>
       this._channel.log("Found AST node: " + hover_node.debug())
 
-      // Suppress hover when the cursor lands directly on a declaration keyword
-      // (fun/be/new, let/var/embed for fields, let/var for locals) or a
-      // capability keyword (iso/trn/ref/val/box/tag).
-      // _refine_node promotes the name tk_id and cap keywords to their parent
-      // node, so compare the cursor position against each keyword's span.
-      let cursor_line = cursor.line()
-      let cursor_col = cursor.column()
-      let keyword_len: USize =
-        match hover_node.id()
-        | TokenIds.tk_fun() | TokenIds.tk_new()
-        | TokenIds.tk_flet() | TokenIds.tk_let()
-        | TokenIds.tk_fvar() | TokenIds.tk_var() => 3
-        | TokenIds.tk_be() => 2
-        | TokenIds.tk_embed() => 5
-        else 0
-        end
-      if keyword_len > 0 then
-        let node_line = hover_node.position().line()
-        let node_col = hover_node.position().column()
-        if (cursor_line == node_line) and
-          (cursor_col >= node_col) and
-          (cursor_col <= ((node_col + keyword_len) - 1))
-        then
-          this._channel.send(ResponseMessage.create(request.id, None))
-          return
-        end
-      end
-      // Suppress hover on capability keywords (iso/trn/ref/val/box/tag).
-      // _refine_node navigates from cap keywords to their parent, so scan
-      // the refined node's children for a cap keyword covering the cursor.
-      for child in hover_node.children() do
-        let child_id = child.id()
-        if (child_id == TokenIds.tk_iso()) or (child_id == TokenIds.tk_trn()) or
-          (child_id == TokenIds.tk_ref()) or (child_id == TokenIds.tk_val()) or
-          (child_id == TokenIds.tk_box()) or (child_id == TokenIds.tk_tag())
-        then
-          let cap_col = child.position().column()
-          if (cursor_line == child.position().line()) and
-            (cursor_col >= cap_col) and
-            (cursor_col <= (cap_col + 2))
-          then
-            this._channel.send(ResponseMessage.create(request.id, None))
-            return
-          end
-        end
+      if
+        _is_on_keyword(hover_node, cursor) or _is_after_name(hover_node, cursor)
+      then
+        this._channel.send(ResponseMessage.create(request.id, None))
+        return
       end
 
       // Extract hover information and build response
@@ -659,6 +619,77 @@ actor WorkspaceManager
 
     // Send null response on failure
     this._channel.send(ResponseMessage.create(request.id, None))
+
+  fun _is_on_keyword(node: AST box, cursor: Position): Bool =>
+    """
+    Return whether `cursor` is on the keyword that `node` starts with (`fun`,
+    `be`, `new`, `let`, `var` or `embed`), or on one of its capabilities. There
+    is no hover on those, but the index finds `node` there.
+
+    The compiler can add such a token, for example the default capability of a
+    type. Then there is none in the source, and this returns `false`.
+    """
+    let keyword =
+      match node.id()
+      | TokenIds.tk_fun() => "fun"
+      | TokenIds.tk_be() => "be"
+      | TokenIds.tk_new() => "new"
+      | TokenIds.tk_flet() | TokenIds.tk_let() => "let"
+      | TokenIds.tk_fvar() | TokenIds.tk_var() => "var"
+      | TokenIds.tk_embed() => "embed"
+      else
+        ""
+      end
+    if (keyword != "") and _is_on_word(node, keyword, cursor) then
+      return true
+    end
+    for child in node.children() do
+      match child.id()
+      | TokenIds.tk_iso() | TokenIds.tk_trn() | TokenIds.tk_ref()
+      | TokenIds.tk_val() | TokenIds.tk_box() | TokenIds.tk_tag()
+      =>
+        if _is_on_word(child, child.get_print(), cursor) then return true end
+      end
+    end
+    false
+
+  fun _is_after_name(node: AST box, cursor: Position): Bool =>
+    """
+    Return whether `cursor` is after the name of a variable, a field or a type,
+    or on something that the compiler named, so that its name isn't in the
+    source. The index can find `node` there, because a capability that isn't in
+    the source has three characters too. For a lambda type, it's at the `}`. The
+    `{` stands for the type.
+    """
+    let name = ASTIdentifier.identifier_node(node)
+    let is_added = try (name.token_value() as String).at("$") else false end
+    match node.id()
+    | TokenIds.tk_param() =>
+      // The hover shows the nice name, such as `p1` in a lambda type.
+      name.nice_name().at("$")
+    | TokenIds.tk_let() | TokenIds.tk_var()
+    | TokenIds.tk_flet() | TokenIds.tk_fvar() | TokenIds.tk_embed()
+    =>
+      is_added or (cursor > name.span()._2)
+    | TokenIds.tk_nominal() | TokenIds.tk_typealiasref()
+    | TokenIds.tk_typeparamref()
+    =>
+      if is_added then
+        let columns = Columns(node)
+        not SourceScanner.at(columns.source, columns.index(cursor), '{')
+      else
+        cursor > name.span()._2
+      end
+    else
+      false
+    end
+
+  fun _is_on_word(node: AST box, word: String, cursor: Position): Bool =>
+    let start = node.position()
+    (cursor.line() == start.line()) and
+      (cursor.column() >= start.column()) and
+      (cursor.column() < (start.column() + word.size())) and
+      SourceText.has_name(node, word)
 
   fun ref _parse_position(
     request: RequestMessage val
@@ -1124,17 +1155,24 @@ actor WorkspaceManager
 
   fun _node_location(node: AST box): (LspLocation val | None) =>
     """
-    Builds an `LspLocation` for `node`.
+    Builds an `LspLocation` for `node`. For a type parameter, it's the location
+    of the declaration.
 
     Returns `None` if the node has no source file (e.g. synthesised nodes)
     or if the computed source span is inverted.
     """
     try
       let doc_path = node.source_file() as String val
+      var written = node
+      if node.id() == TokenIds.tk_typeparam() then
+        match Members.declared_type_param(node)
+        | let declared: AST => written = declared
+        end
+      end
       let range =
         match \exhaustive\
           ASTClampedRange(
-            node, doc_path, Columns(node), SiblingBound(node))
+            written, doc_path, Columns(written), SiblingBound(written))
         | let r: LspPositionRange => r
         | None => error
         end

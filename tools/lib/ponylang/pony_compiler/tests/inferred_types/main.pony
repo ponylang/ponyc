@@ -9,6 +9,11 @@ class Types
     let c = [a; foo]
     let d = (value as Foo)
 
+  fun loop(values: Array[Foo]) =>
+    for e in values.values() do
+      e
+    end
+
 actor Main
   new create(env: Env) =>
     None

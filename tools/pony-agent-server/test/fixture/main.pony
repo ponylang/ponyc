@@ -518,3 +518,28 @@ class RecoverGenericField[A]
     else
       let in_else = recover val U8(17) end
     end
+
+class InspectLoops
+  fun loops(words: Array[String], pairs: Array[(U8, String)]) =>
+    for word in words.values() do
+      word.size()
+    end
+    for (index, other) in pairs.values() do
+      other.size()
+    end
+    with guard = InspectGuard do
+      guard.dispose()
+    end
+    let array = [words]
+    let bytes = [as U8: 1; 2]
+    for (left, right) in (words.keys(), pairs.keys()) do
+      left + right
+    end
+    with (first, second) = (InspectGuard, InspectGuard) do
+      first.dispose()
+    end
+    let partial = InspectGuard~dispose()
+
+class InspectGuard
+  new ref create() => None
+  fun dispose() => None

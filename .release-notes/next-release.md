@@ -506,6 +506,60 @@ In a `recover` block in a `fun val` or a `fun iso`, you can read all fields. The
 
 For a field that you can't use, `reason` now tells you why. It starts with the capability of the field's type, such as `ref not accessible in recover block`, or it names the method, such as `a bare method has no this`. It was always `this is tag in recover block`.
 
+## Fix the `inspect` query of `pony-agent-server` for loop variables and array literals
+
+At the variable of a `for` loop or a `with` block, `inspect` gave an assignment that isn't in the source, with the type `_`. Now it gives the variable and its type, such as `String val` for `arg` here:
+
+```pony
+for arg in env.args.values() do
+  env.out.print(arg)
+end
+```
+
+The same happened at the `[` of an array literal, and at the iterators in `for (a, b) in (x.values(), y.values())`. Now `inspect` gives the type of the array and of the iterators there.
+
+In `pony-lsp`, "go to type definition" works on these variables now. If you expand the selection from the variable of a `for`, the first step is the variable. It was the whole loop. In `with d = Foo do`, there's a step for `d` before the one for `d = Foo`.
+
+If you use the `pony_compiler` library, `PositionIndex.find_node_at` has the same fix.
+
+## Fix missing hover in `pony-lsp` on type names and loop variables
+
+There was no hover on the first three characters of a type name without a capability. For a short name, that's the whole name. In `a: Foo`, there was nothing on `Foo`, and in `a: Foo ref`, there was. The same happened for the variables of a `for` loop, a `with` block and a capture list.
+
+Now there's a hover on each character of these names. There's still none on the keyword of a declaration, such as `let`, or on a capability, such as `ref`.
+
+Hover could also show a name that the compiler made, such as `$1$4`, for the variable of a `with` or at the `~` of a partial application. It doesn't do that there now.
+
+## Fix missing hover in `pony-lsp` on `match` variables and type parameters
+
+Hover showed nothing on a variable that a `match` captures, such as `z` here, and nothing on a type parameter, such as `A`:
+
+```pony
+class C[A: Stringable val]
+  fun f(x: (A | None)) =>
+    match x
+    | let z: A => z.string()
+    end
+```
+
+Now it shows `let z: A` for the variable, and `A: Stringable val` for the type parameter. In an `iftype`, it shows the constraint from there too. "Go to definition" on the type parameter after `iftype` works now.
+
+## Fix the definition range of a narrowed type parameter in `pony-lsp`
+
+If you went to the definition of a type parameter in an `iftype`, the range was too long. It started at the declaration and ended at the constraint in the `iftype`:
+
+```pony
+class C[A: Stringable val]
+  fun f(item: A) =>
+    iftype A <: String val then
+      let text: A = item
+    end
+```
+
+For the `A` in `let text: A`, it was all the code from `A: Stringable val` to `String val`. An editor could show all of that as a preview. Now the range is only the declaration, `A: Stringable val`.
+
+The same is fixed for a method with an `iftype` guard, and for "go to type definition", for example on `text`. For a type parameter in a lambda, the range left out the default, such as the `= None` in `D: Any val = None`. That is fixed too.
+
 ## Fix `AST.get` in `pony_compiler` never finding a name
 
 `AST.get` always returned `None`. It now returns the definition that the compiler finds for the name.
