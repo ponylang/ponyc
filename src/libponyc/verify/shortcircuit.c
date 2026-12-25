@@ -276,7 +276,8 @@ typedef enum sc_field_use_t
   SC_USE_WRITE,
   SC_USE_CONSUME,
   SC_USE_CALL,
-  SC_USE_DEFAULT_ARG
+  SC_USE_DEFAULT_ARG,
+  SC_USE_FFI_ARG
 } sc_field_use_t;
 
 // What an error for a use of a consumed field is about.
@@ -292,6 +293,8 @@ typedef enum sc_use_group_t
   SC_REPORT_METHOD,
   // The calls that a `for` makes on one iterator.
   SC_REPORT_ITERATOR,
+  // A bare lambda that C gets.
+  SC_REPORT_BARE_LAMBDA,
   SC_REPORT_INTERNAL_ERROR
 } sc_use_group_t;
 
@@ -4714,13 +4717,15 @@ static bool sc_is_bad_consume(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
   return sc_bad_consumes_get(&ctx->bad_consumes, &key, &index) != NULL;
 }
 
-// The reference to the method that the use of `node` calls or takes the address
-// of, or NULL for a direct use of a field, a local or `this`.
-static ast_t* sc_used_method_ref(sc_field_use_t use, ast_t* node)
+// What the use of `node` runs, or lets C run: the reference to the method that
+// it calls or takes the address of, or the bare lambda that it passes to C.
+// NULL for a direct use of a field, a local or `this`.
+static ast_t* sc_used_code(sc_field_use_t use, ast_t* node)
 {
   switch(use)
   {
     case SC_USE_CALL:
+    case SC_USE_FFI_ARG:
       return node;
 
     case SC_USE_DEFAULT_ARG:
@@ -4737,10 +4742,11 @@ static const char* sc_method_ref_name(ast_t* method_ref)
   return ast_name(ast_childidx(method_ref_unqualified(method_ref), 1));
 }
 
-// The error to report for `error`. `method_ref` is what sc_used_method_ref
-// returns for the use. An error in called code is reported at the call.
+// The error to report for `error`. `code` is what sc_used_code returns for the
+// use. An error in code that the use runs is reported at `code`, or at the
+// iterator of a `for`.
 static sc_use_report_t sc_use_report(const consumed_field_error_t* error,
-  ast_t* method_ref)
+  ast_t* code)
 {
   sc_use_report_t r = {SC_REPORT_FIELD, error->at};
 
@@ -4754,9 +4760,9 @@ static sc_use_report_t sc_use_report(const consumed_field_error_t* error,
     default: {}
   }
 
-  if(method_ref != NULL)
+  if(code != NULL)
   {
-    ast_t* iterator = sc_hidden_receiver(method_ref);
+    ast_t* iterator = sc_hidden_receiver(code);
 
     if(iterator != NULL)
     {
@@ -4765,8 +4771,8 @@ static sc_use_report_t sc_use_report(const consumed_field_error_t* error,
     }
     else
     {
-      r.group = SC_REPORT_METHOD;
-      r.at = method_ref;
+      r.group = is_method_ref(code) ? SC_REPORT_METHOD : SC_REPORT_BARE_LAMBDA;
+      r.at = code;
     }
 
     return r;
@@ -4942,16 +4948,16 @@ static void sc_add_method_use(errorframe_t* frame, ast_t* at,
 }
 
 // Reports the error of `pending[i]`. Later items with the same error share it.
-// For each consumed field there is an Info line at the place in the called
-// code, unless that place is the call itself, and one at the consume.
-// `method_ref` is as for sc_use_report.
+// For each consumed field there is an Info line at the place in the code that
+// runs, unless that place is `code` itself, and one at the consume. `code` is
+// as for sc_use_report.
 static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
-  size_t i, sc_use_report_t* report, ast_t* method_ref)
+  size_t i, sc_use_report_t* report, ast_t* code)
 {
   const sc_pending_t* first = &pending->items[i];
   const char* name = sc_key_display_name(ctx, first->def, first->path);
   bool unknown = (first->error.kind == CONSUMED_FIELD_UNKNOWN_METHOD) &&
-    (first->error.at == method_ref);
+    (first->error.at == code);
   bool in_callee = false;
   errorframe_t frame = NULL;
 
@@ -4965,7 +4971,13 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
 
     case SC_REPORT_METHOD:
       in_callee = true;
-      sc_add_method_use(&frame, report->at, method_ref, unknown, name);
+      sc_add_method_use(&frame, report->at, code, unknown, name);
+      break;
+
+    case SC_REPORT_BARE_LAMBDA:
+      in_callee = true;
+      ast_error_frame(&frame, report->at,
+        "can't pass this bare lambda to C while '%s' is consumed", name);
       break;
 
     case SC_REPORT_ITERATOR:
@@ -4991,7 +5003,7 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
   for(; i < pending->count; i++)
   {
     const sc_pending_t* r = &pending->items[i];
-    sc_use_report_t other = sc_use_report(&r->error, method_ref);
+    sc_use_report_t other = sc_use_report(&r->error, code);
 
     if(!sc_same_use_report(&other, report))
       continue;
@@ -5004,7 +5016,7 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
 
     name = sc_key_display_name(ctx, r->def, r->path);
 
-    if(in_callee && (r->error.at != method_ref))
+    if(in_callee && (r->error.at != code))
       sc_add_callee_info(&frame, &r->error, name);
 
     sc_add_consume_info(&frame, r->consume->at, name);
@@ -5018,18 +5030,18 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
 static void sc_report_field_uses(sc_ctx_t* ctx, const sc_pendings_t* pending,
   sc_field_use_t use, ast_t* node)
 {
-  ast_t* method_ref = sc_used_method_ref(use, node);
+  ast_t* code = sc_used_code(use, node);
 
   for(size_t i = 0; i < pending->count; i++)
   {
     const sc_pending_t* r = &pending->items[i];
-    sc_use_report_t report = sc_use_report(&r->error, method_ref);
+    sc_use_report_t report = sc_use_report(&r->error, code);
 
     if(use == SC_USE_CONSUME)
       sc_add_bad_consume(ctx, node, r->def, r->path);
 
     if(sc_first_use_report(ctx, &report))
-      sc_report_field_use(ctx, pending, i, &report, method_ref);
+      sc_report_field_use(ctx, pending, i, &report, code);
   }
 }
 
@@ -5073,6 +5085,9 @@ static bool sc_field_use_error(sc_ctx_t* ctx, const sc_owned_t* k,
 
     case SC_USE_DEFAULT_ARG:
       return consumed_field_default_arg_error(k->field, ctx->opt, node, error);
+
+    case SC_USE_FFI_ARG:
+      return consumed_field_ffi_arg_error(k->field, ctx->opt, node, error);
   }
 
   pony_assert(false);
@@ -6805,6 +6820,14 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           if(state->jumps_away)
             break;
         }
+      }
+
+      // C can call a bare lambda that it gets.
+      for(ast_t* arg = ast_child(positional); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(!sc_check_field_use(ctx, SC_USE_FFI_ARG, arg, state))
+          ok = false;
       }
 
       if(!state->jumps_away && (ast_id(question) == TK_QUESTION) &&
