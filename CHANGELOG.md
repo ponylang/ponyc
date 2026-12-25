@@ -627,6 +627,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong errors, crashes and slow compiles in match checks ([PR #8758](https://github.com/ponylang/ponyc/pull/8758))
 - Fix rejection of literals with several lambda types in a constraint ([PR #8762](https://github.com/ponylang/ponyc/pull/8762))
 - Fix wrong default type arguments made from a type alias ([PR #8766](https://github.com/ponylang/ponyc/pull/8766))
+- Fix viewpoint types behind type aliases being accepted in constraints ([PR #8767](https://github.com/ponylang/ponyc/pull/8767))
 
 ### Added
 
