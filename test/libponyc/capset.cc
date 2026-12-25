@@ -8,11 +8,12 @@
 #include <type/reify.h>
 #include <type/subtype.h>
 #include <type/typeparam.h>
+#include <type/viewpoint.h>
 
 #include "util.h"
 
-// Tests of capset_t, the set of capabilities that a type argument can have, and
-// of the set that typeparam_capset gives for a type parameter.
+// Tests of capset_t, typeparam_capset, typeparam_permitted_capset,
+// cap_param_replay_split, cap_changes_equal, and cap_param_equal.
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 
@@ -225,6 +226,57 @@ TEST_F(CapSetTest, MembersOfEachSet)
     }
 
     EXPECT_EQ(text(set), text(together));
+  }
+}
+
+TEST_F(CapSetTest, PermittedMembersOfEachSet)
+{
+  for(int i = 0; i < 256; i++)
+  {
+    capset_t set = (capset_t)i;
+    bool has_tag = (set & CAPSET_TAG) != 0;
+    bool has_box = (set & CAPSET_BOX) != 0;
+    capset_t expanded = set |
+      (has_tag ? CAPSET_ISO : CAPSET_NONE) |
+      (has_box ? CAPSET_TRN : CAPSET_NONE);
+
+    cap_member_t expected[CAP_PERMITTED_MEMBERS_MAX];
+    int expected_count = capset_members(expanded, expected);
+
+    if(has_tag)
+    {
+      expected[expected_count].cap = TK_ISO;
+      expected[expected_count].eph = TK_ALIASED;
+      expected_count++;
+    }
+
+    if(has_box)
+    {
+      expected[expected_count].cap = TK_TRN;
+      expected[expected_count].eph = TK_ALIASED;
+      expected_count++;
+    }
+
+    cap_member_t permitted[CAP_PERMITTED_MEMBERS_MAX];
+    int perm_count = capset_permitted_members(set, permitted);
+    ASSERT_EQ(expected_count, perm_count);
+
+    for(int m = 0; m < perm_count; m++)
+    {
+      for(int n = m + 1; n < perm_count; n++)
+        EXPECT_FALSE((permitted[m].cap == permitted[n].cap) &&
+          (permitted[m].eph == permitted[n].eph));
+
+      bool found = false;
+      for(int k = 0; k < expected_count; k++)
+      {
+        if((permitted[m].cap == expected[k].cap) &&
+          (permitted[m].eph == expected[k].eph))
+          found = true;
+      }
+
+      EXPECT_TRUE(found);
+    }
   }
 }
 
@@ -1009,6 +1061,10 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     EXPECT_EQ(row.missing, text((capset_t)(ok & ~set)));
     EXPECT_EQ(row.extra, text((capset_t)(set & ~ok)));
     EXPECT_EQ(set == ok, std::string(row.cause).empty());
+
+    // typeparam_permitted_capset must cover every capability ponyc accepts.
+    capset_t permitted = typeparam_permitted_capset(tp);
+    EXPECT_EQ("", text((capset_t)(ok & ~permitted)));
   }
 }
 
@@ -1061,4 +1117,721 @@ TEST_F(CapSetTest, ViewsWithoutASingleResultSplitASet)
   }
 
   ast_free_unattached(viewed);
+}
+
+TEST_F(CapSetTest, PermittedCapsetCoversConstraintForms)
+{
+  struct Row
+  {
+    const char* decls;
+    const char* owner;
+    const char* method;
+    size_t tp_index;
+    const char* expected;
+  };
+
+  const Row rows[] = {
+    {
+      "primitive P\n"
+      "  fun f[A: Any val]() => None\n",
+      "P", "f", 0, "val"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: Any ref]() => None\n",
+      "P", "f", 0, "ref"
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[A: (Foo #read & Bar #send)]() => None\n",
+      "P", "f", 0, "val"
+    },
+    // Unsatisfiable intersections (#8226).
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[A: (Foo iso & Bar tag)]() => None\n",
+      "P", "f", 0, ""
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[A: (Foo trn & Bar box)]() => None\n",
+      "P", "f", 0, ""
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[A: (Foo trn & Bar #read)]() => None\n",
+      "P", "f", 0, ""
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[A: (Foo iso & Bar #share)]() => None\n",
+      "P", "f", 0, ""
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[A: (Foo val & Bar tag)]() => None\n",
+      "P", "f", 0, ""
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[A: (Foo ref & Bar box)]() => None\n",
+      "P", "f", 0, ""
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T[B: Any #any]\n"
+      "  fun f[A: (B & Bar val)]() => None\n"
+      "class C is T[Foo ref]\n",
+      "C", "f", 0, ""
+    },
+    // Intersecting iso^ with iso stays satisfiable under #1931.
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T[X: Any #send*]\n"
+      "  fun f[A: (X & Bar iso)]() => None\n"
+      "class C is T[Foo iso^]\n",
+      "C", "f", 0, "iso^ iso"
+    },
+    // Conversion on an unsatisfiable type parameter keeps its output cap.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T[X: Any #any]\n"
+      "  fun f[A: X]() => None\n"
+      "class C[B: (Foo ref & Bar box)] is T[Id[B] val]\n",
+      "C", "f", 0, "val"
+    },
+    // Unsatisfiable arm inside a union falls back conservatively to #any*.
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "primitive P\n"
+      "  fun f[B: (Foo ref & Bar box), A: (B | Bar val)]() => None\n",
+      "P", "f", 1, "iso^ iso trn^ trn ref val box tag"
+    },
+    // Aliasing a tag-constrained parameter stays tag (no false iso/iso^).
+    {
+      "primitive P\n"
+      "  fun f[X: Any tag, A: X!]() => None\n",
+      "P", "f", 1, "tag"
+    },
+    // Diamond and cyclic type-parameter / alias memoization.
+    {
+      "primitive P\n"
+      "  fun f[A: B, B: A]() => None\n",
+      "P", "f", 0, "iso^ iso trn^ trn ref val box tag"
+    },
+    {
+      "primitive P\n"
+      "  fun f[B: Any val, A: (B | B)]() => None\n",
+      "P", "f", 1, "val"
+    },
+    {
+      "primitive P\n"
+      "  fun f[A: B, B: A, C: (A | B)]() => None\n",
+      "P", "f", 2, "iso^ iso trn^ trn ref val box tag"
+    },
+    {
+      "trait Foo\n"
+      "trait Bar\n"
+      "type ValOnly is (Foo val | Bar val)\n"
+      "primitive P\n"
+      "  fun f[A: (ValOnly | ValOnly)]() => None\n",
+      "P", "f", 0, "val"
+    },
+    // Reified conversion with leading alias: Id[B!] iso must include tag.
+    {
+      "type Id[A: Any #any*] is A\n"
+      "trait T[X: Any #any*]\n"
+      "  fun f[M: X]() => None\n"
+      "class C[B: Any #any*] is T[Id[B!] iso]\n",
+      "C", "f", 0, "iso^ iso tag"
+    },
+    // Reified nominal with trailing view.
+    {
+      "trait Foo\n"
+      "trait T[B: Any #any]\n"
+      "  fun f[A: B]() => None\n"
+      "class C is T[box->Foo val]\n",
+      "C", "f", 0, "val"
+    },
+    {
+      "trait Foo\n"
+      "trait T[B: Any #any]\n"
+      "  fun f[A: B]() => None\n"
+      "class C is T[box->Foo ref]\n",
+      "C", "f", 0, "box"
+    },
+    // Reified alias-overridden type parameter constraint (Id[B] val).
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T[X: Any #any]\n"
+      "  fun f[A: X]() => None\n"
+      "class C[B: Any #any] is T[Id[B] val]\n",
+      "C", "f", 0, "val"
+    },
+    // Unsimplified TK_ARROW constraint falls back conservatively to #any*.
+    {
+      "trait T[B: Any #any]\n"
+      "  fun f[A: B]() => None\n"
+      "class C[B: Any val] is T[box->B]\n",
+      "C", "f", 0, "iso^ iso trn^ trn ref val box tag"
+    },
+    // Recorded leading `!` in constraint chain (#send* reified to val).
+    {
+      "trait T[X: Any #send*]\n"
+      "  fun f[A: X!]() => None\n"
+      "class C[X: Any val] is T[X]\n",
+      "C", "f", 0, "val"
+    },
+    // Consumed `X^` on `tag`/`box` exposes iso/trn pre-images under #1931.
+    {
+      "trait T[Y: Any #any*]\n"
+      "  fun f[A: Y]() => None\n"
+      "class C[X: Any tag] is T[X^]\n",
+      "C", "f", 0, "iso^ iso tag"
+    },
+    {
+      "trait T[Y: Any #any*]\n"
+      "  fun f[A: Y]() => None\n"
+      "class C[X: Any box] is T[X^]\n",
+      "C", "f", 0, "trn^ trn box"
+    },
+  };
+
+  for(const auto& row : rows)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(row.decls);
+    TEST_COMPILE(row.decls);
+    ast_t* f = lookup_member(row.owner, row.method);
+    ASSERT_NE((ast_t*)NULL, f);
+    ast_t* tp = ast_childidx(ast_childidx(f, 2), row.tp_index);
+    ASSERT_NE((ast_t*)NULL, tp);
+    EXPECT_EQ(row.expected, text(typeparam_permitted_capset(tp)));
+  }
+}
+
+TEST_F(CapSetTest, PermittedCapsetNominalTrailingViewSplitsSet)
+{
+  TEST_COMPILE(
+    "trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo ref]() => None\n");
+  ast_t* f = lookup_member("P", "f");
+  ASSERT_NE((ast_t*)NULL, f);
+  ast_t* tp = ast_childidx(ast_childidx(f, 2), 0);
+  ast_t* constraint = ast_childidx(tp, 1);
+  ASSERT_EQ(TK_NOMINAL, ast_id(constraint));
+
+  // #read->Foo ref splits to {ref, val, box}, whereas type_cap is box.
+  type_view(constraint, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_CAP_READ,
+    TK_NONE, TK_NONE, constraint);
+  EXPECT_EQ("ref val box", text(typeparam_permitted_capset(tp)));
+}
+
+TEST_F(CapSetTest, PermittedCapsetCycleMemoAndUnsatView)
+{
+  // Cycle-depth memoization must not cache B's cycle-dependent fallback before
+  // A's conversion to val is applied; otherwise C reads B as #any*.
+  TEST_COMPILE(
+    "primitive P\n"
+    "  fun f[A: B, B: A, C: (A | B)]() => None\n");
+  ast_t* f = lookup_member("P", "f");
+  ASSERT_NE((ast_t*)NULL, f);
+  ast_t* tps = ast_childidx(f, 2);
+  ast_t* tp_a = ast_childidx(tps, 0);
+  ast_t* tp_c = ast_childidx(tps, 2);
+  ast_t* a_constraint = ast_childidx(tp_a, 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(a_constraint));
+  type_convert(a_constraint, CAPENTRY_ALIAS, TK_VAL, TK_NONE, TK_NONE,
+    TK_NONE, a_constraint);
+  EXPECT_EQ("val", text(typeparam_permitted_capset(tp_c)));
+
+  // Same cycle-depth guard when a type alias participates in the cycle.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Box[T: Any #any]\n"
+    "type Wrap[X: Any #any] is (X | Box[Wrap[X]] val)\n"
+    "primitive P\n"
+    "  fun f[A: B, B: Any #any, D: Wrap[A], E: Any #any, C: (A | E)]() =>\n"
+    "    None\n");
+  f = lookup_member("P", "f");
+  ASSERT_NE((ast_t*)NULL, f);
+  tps = ast_childidx(f, 2);
+  tp_a = ast_childidx(tps, 0);
+  ast_t* tp_b = ast_childidx(tps, 1);
+  ast_t* tp_d = ast_childidx(tps, 2);
+  tp_c = ast_childidx(tps, 4);
+  a_constraint = ast_childidx(tp_a, 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(a_constraint));
+  type_convert(a_constraint, CAPENTRY_ALIAS, TK_VAL, TK_NONE, TK_NONE,
+    TK_NONE, a_constraint);
+  ast_t* wrap_src = ast_childidx(tp_d, 1);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(wrap_src));
+  ast_t* old_b = ast_childidx(tp_b, 1);
+  ast_swap(old_b, ast_dup(wrap_src));
+  ast_free_unattached(old_b);
+  ast_t* c_union = ast_childidx(tp_c, 1);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(c_union));
+  ast_t* old_c1 = ast_childidx(c_union, 1);
+  ast_swap(old_c1, ast_dup(wrap_src));
+  ast_free_unattached(old_c1);
+  EXPECT_EQ("val", text(typeparam_permitted_capset(tp_c)));
+
+  // A view without conversion on an unsatisfiable type parameter stays empty.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "trait Foo\n"
+    "trait Bar\n"
+    "primitive P\n"
+    "  fun f[B: (Foo ref & Bar box), A: B]() => None\n");
+  f = lookup_member("P", "f");
+  ASSERT_NE((ast_t*)NULL, f);
+  ast_t* tp_a2 = ast_childidx(ast_childidx(f, 2), 1);
+  ast_t* ref_b = ast_childidx(tp_a2, 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ref_b));
+  type_view(ref_b, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, ref_b);
+  EXPECT_EQ(CAPSET_NONE, typeparam_permitted_capset(tp_a2));
+
+  // A view on a satisfiable `tag`/`box` type parameter constraint replays
+  // permitted pre-images (iso/iso! on tag, trn/trn! on box).
+  struct ViewedConstraintCase
+  {
+    const char* constraint;
+    const char* expected;
+  };
+
+  const ViewedConstraintCase viewed_cases[] = {
+    {"Any tag", "iso^ iso tag"},
+    {"Any box", "trn^ trn box"},
+  };
+
+  for(const auto& vc : viewed_cases)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string("primitive P\n  fun f[B: ") +
+      vc.constraint + ", A: B]() => None\n";
+    TEST_COMPILE(src.c_str());
+    f = lookup_member("P", "f");
+    ASSERT_NE((ast_t*)NULL, f);
+    ast_t* tp_a3 = ast_childidx(ast_childidx(f, 2), 1);
+    ast_t* ref_b3 = ast_childidx(tp_a3, 1);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ref_b3));
+    type_view(ref_b3, CAPENTRY_VIEW_UPPER, TK_REF, TK_NONE, TK_REF, TK_NONE,
+      TK_NONE, ref_b3);
+    EXPECT_EQ(vc.expected, text(typeparam_permitted_capset(tp_a3)));
+  }
+}
+
+TEST_F(CapSetTest, CapParamReplaySplitAndParity)
+{
+  const char* src =
+    "type Id[A: Any #any*] is A\n"
+    "class Obj\n"
+    "class Holder\n"
+    "  fun hold(argument: Obj box) => None\n"
+    "class P[A: Any #any*]\n"
+    "  fun f(\n"
+    "    p_plain: A,\n"
+    "    p_eph: A^,\n"
+    "    p_alias: A!,\n"
+    "    p_iso: ref->(Id[A] iso),\n"
+    "    p_iso_eph: ref->(Id[A] iso^),\n"
+    "    p_iso_alias: ref->(Id[A] iso!),\n"
+    "    p_a_alias_iso: ref->(Id[A!] iso),\n"
+    "    p_a_eph_iso: ref->(Id[A^] iso),\n"
+    "    p_a_alias_iso_eph: ref->(Id[A!] iso^)) => None\n"
+    "class Q[A: Any #any]\n"
+    "  fun g(\n"
+    "    q_eph: A^,\n"
+    "    q_alias: A!,\n"
+    "    q_a_alias_iso: ref->(Id[A!] iso),\n"
+    "    q_a_eph_iso: ref->(Id[A^] iso)) => None\n";
+  TEST_COMPILE(src);
+
+  cap_member_t all_starts[CAP_PERMITTED_MEMBERS_MAX];
+  int start_count = capset_permitted_members(CAPSET_ANY_STAR, all_starts);
+  ASSERT_EQ(10, start_count);
+
+  struct ParamSpec
+  {
+    const char* owner;
+    const char* method;
+    size_t idx;
+    const char* label;
+    bool apply_box_view;
+    bool expect_conv;
+    bool expect_view;
+  };
+
+  const ParamSpec params[] = {
+    {"P", "f", 0, "P:plain", false, false, false},
+    {"P", "f", 1, "P:eph", false, false, false},
+    {"P", "f", 2, "P:alias", false, false, false},
+    {"P", "f", 3, "P:iso", false, true, false},
+    {"P", "f", 4, "P:iso^", false, true, false},
+    {"P", "f", 5, "P:iso!", false, true, false},
+    {"P", "f", 6, "P:Id[A!] iso", false, true, false},
+    {"P", "f", 7, "P:Id[A^] iso", false, true, false},
+    {"P", "f", 8, "P:Id[A!] iso^", false, true, false},
+    {"P", "f", 3, "P:box->(Id[A] iso)", true, true, true},
+    {"P", "f", 4, "P:box->(Id[A] iso^)", true, true, true},
+    {"P", "f", 5, "P:box->(Id[A] iso!)", true, true, true},
+    {"P", "f", 6, "P:box->(Id[A!] iso)", true, true, true},
+    {"P", "f", 2, "P:box->(A!)", true, false, true},
+    {"Q", "g", 0, "Q:eph", false, false, false},
+    {"Q", "g", 1, "Q:alias", false, false, false},
+    {"Q", "g", 1, "Q:box->(A!)", true, false, true},
+    {"Q", "g", 2, "Q:Id[A!] iso", false, true, false},
+    {"Q", "g", 3, "Q:Id[A^] iso", false, true, false},
+  };
+
+  ast_t* m_p = lookup_member("P", "f");
+  ASSERT_NE((ast_t*)NULL, m_p);
+  ast_t* box_tok = ast_from(m_p, TK_BOX);
+
+  auto box_view = [&](ast_t* base) -> ast_t* {
+    ast_t* arrow = viewpoint_type(box_tok, base, &opt);
+    ast_t* upper = viewpoint_upper(arrow, &opt);
+    ast_free_unattached(arrow);
+    return upper;
+  };
+
+  for(const auto& spec : params)
+  {
+    ast_t* m = lookup_member(spec.owner, spec.method);
+    ASSERT_NE((ast_t*)NULL, m) << spec.label;
+    ast_t* p = ast_childidx(ast_childidx(m, 3), spec.idx);
+    ast_t* raw = ast_childidx(p, 1);
+    ast_t* base = (ast_id(raw) == TK_ARROW) ? ast_childidx(raw, 1) : raw;
+    ast_t* viewed = spec.apply_box_view ? box_view(base) : NULL;
+    ast_t* ref = (viewed != NULL) ? viewed : base;
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ref)) << spec.label;
+    EXPECT_EQ(spec.expect_conv, cap_series_has_conversion(ref)) << spec.label;
+    EXPECT_EQ(spec.expect_view, cap_series_has_view(ref)) << spec.label;
+
+    for(int i = 0; i < start_count; i++)
+    {
+      SCOPED_TRACE(std::string(spec.label) + " on " +
+        name(all_starts[i].cap, all_starts[i].eph));
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+      ASSERT_TRUE(cap_param_replay_split(ref, all_starts[i], caps, ephs,
+        &count));
+      ASSERT_EQ(1, count);
+
+      ast_t* arg = argument(all_starts[i]);
+      ast_t* reified = reify_typeparamref_typearg(ref, arg, &opt);
+      ASSERT_EQ(TK_NOMINAL, ast_id(reified));
+      token_id r_cap = type_cap(reified);
+      token_id r_eph = cap_tracks_eph(r_cap) ? type_eph(reified) : TK_NONE;
+      EXPECT_EQ(r_cap, caps[0]);
+      EXPECT_EQ(r_eph, ephs[0]);
+
+      if(reified != arg)
+        ast_free_unattached(reified);
+
+      ast_free_unattached(arg);
+    }
+
+    if(viewed != NULL)
+      ast_free_unattached(viewed);
+  }
+
+  ast_free_unattached(box_tok);
+
+  {
+    token_id caps[CAP_SPLIT_MAX], ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    EXPECT_FALSE(cap_param_replay_split(type_of("p_plain"),
+      {TK_NONE, TK_NONE}, caps, ephs, &count));
+  }
+
+  {
+    ast_t* ref = ast_dup(type_of("p_plain"));
+    type_view(ref, CAPENTRY_VIEW_UPPER, TK_CAP_ANY_STAR, TK_NONE, TK_REF,
+      TK_NONE, TK_NONE, ref);
+    ASSERT_TRUE(type_apply_eph(ref, CAP_EPH_ALIAS, ref));
+
+    token_id caps[CAP_SPLIT_MAX], ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    ASSERT_TRUE(cap_param_replay_split(ref, {TK_ISO, TK_EPHEMERAL}, caps, ephs,
+      &count));
+    ASSERT_EQ(1, count);
+    EXPECT_EQ(TK_ISO, caps[0]);
+    EXPECT_EQ(TK_NONE, ephs[0]);
+
+    ASSERT_TRUE(cap_param_replay_split(ref, {TK_ISO, TK_NONE}, caps, ephs,
+      &count));
+    ASSERT_EQ(1, count);
+    EXPECT_EQ(TK_ISO, caps[0]);
+    EXPECT_EQ(TK_ALIASED, ephs[0]);
+
+    ASSERT_TRUE(cap_param_replay_split(ref, {TK_VAL, TK_NONE}, caps, ephs,
+      &count));
+    ASSERT_EQ(1, count);
+    EXPECT_EQ(TK_VAL, caps[0]);
+    EXPECT_EQ(TK_NONE, ephs[0]);
+    ast_free_unattached(ref);
+  }
+
+  auto pair_set = [](const token_id* caps, const token_id* ephs, int count) {
+    capset_t set = CAPSET_NONE;
+    for(int i = 0; i < count; i++)
+      set |= capset_of(caps[i], ephs[i]);
+    return set;
+  };
+
+  // #read->#send* preserves iso^ from #send* alongside iso, val, tag.
+  {
+    ast_t* ref = ast_dup(type_of("p_plain"));
+    type_convert(ref, CAPENTRY_ALIAS, TK_CAP_SEND_STAR, TK_NONE, TK_NONE,
+      TK_NONE, ref);
+    type_view(ref, CAPENTRY_VIEW_UPPER, TK_CAP_ANY_STAR, TK_NONE, TK_CAP_READ,
+      TK_NONE, TK_NONE, ref);
+
+    token_id caps[CAP_SPLIT_MAX], ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    ASSERT_TRUE(cap_param_replay_split(ref, {TK_VAL, TK_NONE}, caps, ephs,
+      &count));
+    EXPECT_EQ(4, count);
+    EXPECT_EQ("iso^ iso val tag", text(pair_set(caps, ephs, count)));
+    ast_free_unattached(ref);
+  }
+
+  {
+    ast_t* ref = ast_dup(type_of("p_plain"));
+    type_view(ref, CAPENTRY_VIEW_LOWER, TK_BOX, TK_NONE, TK_CAP_READ, TK_NONE,
+      TK_NONE, ref);
+
+    token_id caps[CAP_SPLIT_MAX], ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    ASSERT_TRUE(cap_param_replay_split(ref, {TK_REF, TK_NONE}, caps, ephs,
+      &count));
+    EXPECT_EQ(3, count);
+    EXPECT_EQ("ref val box", text(pair_set(caps, ephs, count)));
+    ast_free_unattached(ref);
+  }
+
+  {
+    ast_t* ref = ast_dup(type_of("p_plain"));
+    type_view(ref, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_TAG, TK_NONE,
+      TK_NONE, ref);
+
+    token_id caps[CAP_SPLIT_MAX], ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    EXPECT_FALSE(cap_param_replay_split(ref, {TK_REF, TK_NONE}, caps, ephs,
+      &count));
+    ast_free_unattached(ref);
+  }
+}
+
+TEST_F(CapSetTest, CapChangesAndParamEqual)
+{
+  const char* src =
+    "type Id[A: Any #any*] is A\n"
+    "trait Foo\n"
+    "trait Bar\n"
+    "class C1[A: Any #any]\n"
+    "  fun f3(c_iso: ref->(Id[A] iso), c_iso_eph: ref->(Id[A] iso^),\n"
+    "    c_plain: A) => None\n"
+    "class C2[A: Any val]\n"
+    "  fun f4(d_plain: A, d_val: ref->(Id[A] val)) => None\n"
+    "class C3[A: (Foo ref & Bar box)]\n"
+    "  fun f5(u_plain: A) => None\n"
+    "primitive P\n"
+    "  fun f1[A: Any #send*](a_alias: A!, a_eph: A^) => None\n"
+    "  fun f2[A: Any #send](b_alias: A!, b_eph: A^) => None\n";
+  TEST_COMPILE(src);
+
+  auto param_tp = [&](const char* owner, const char* method,
+    size_t idx, const char* label) -> ast_t* {
+    ast_t* m = lookup_member(owner, method);
+    EXPECT_NE((ast_t*)NULL, m) << label;
+    ast_t* p = ast_childidx(ast_childidx(m, 3), idx);
+    ast_t* t = ast_childidx(p, 1);
+    ast_t* u = (ast_id(t) == TK_ARROW) ? ast_childidx(t, 1) : t;
+    EXPECT_EQ(TK_TYPEPARAMREF, ast_id(u)) << label;
+    return u;
+  };
+
+  ast_t* a_alias = param_tp("P", "f1", 0, "a_alias");
+  ast_t* a_eph = param_tp("P", "f1", 1, "a_eph");
+  ast_t* b_alias = param_tp("P", "f2", 0, "b_alias");
+  ast_t* b_eph = param_tp("P", "f2", 1, "b_eph");
+  ast_t* c_iso = param_tp("C1", "f3", 0, "c_iso");
+  ast_t* c_iso_eph = param_tp("C1", "f3", 1, "c_iso_eph");
+  ast_t* c_plain = param_tp("C1", "f3", 2, "c_plain");
+  ast_t* d_plain = param_tp("C2", "f4", 0, "d_plain");
+  ast_t* d_val = param_tp("C2", "f4", 1, "d_val");
+  ast_t* u_plain = param_tp("C3", "f5", 0, "u_plain");
+
+  ast_t* box_tok = ast_from(c_plain, TK_BOX);
+  auto box_view = [&](ast_t* base) -> ast_t* {
+    ast_t* arrow = viewpoint_type(box_tok, base, &opt);
+    ast_t* upper = viewpoint_upper(arrow, &opt);
+    ast_free_unattached(arrow);
+    return upper;
+  };
+
+  ast_t* c_boxed = box_view(c_plain);
+  ast_t* d_boxed = box_view(d_plain);
+  ast_t* c_b1 = box_view(c_iso);
+  ast_t* c_b2 = box_view(c_iso_eph);
+  ast_t* a_alias_boxed = box_view(a_alias);
+  ast_t* b_alias_boxed = box_view(b_alias);
+  ast_t* a_eph_boxed = box_view(a_eph);
+  ast_t* b_eph_boxed = box_view(b_eph);
+
+  EXPECT_TRUE(cap_series_has_view(c_boxed));
+  EXPECT_TRUE(cap_series_has_view(d_boxed));
+  EXPECT_NE(type_cap(c_boxed), type_cap(d_boxed));
+  EXPECT_TRUE(cap_series_has_conversion(c_b1));
+  EXPECT_TRUE(cap_series_has_view(c_b1));
+  EXPECT_TRUE(cap_series_has_conversion(c_b2));
+  EXPECT_TRUE(cap_series_has_view(c_b2));
+
+  // Recorded (#send*) and unrecorded (#send) `!` / `^` match, bare and viewed.
+  EXPECT_TRUE(cap_changes_equal(a_alias, b_alias));
+  EXPECT_TRUE(cap_changes_equal(a_eph, b_eph));
+  EXPECT_FALSE(cap_changes_equal(a_alias, b_eph));
+  EXPECT_FALSE(cap_changes_equal(a_alias, a_alias_boxed));
+  EXPECT_FALSE(cap_changes_equal(c_plain, c_iso));
+  EXPECT_TRUE(cap_changes_equal(a_alias_boxed, b_alias_boxed));
+  EXPECT_TRUE(cap_changes_equal(a_eph_boxed, b_eph_boxed));
+
+  // Identical view with differing cached result caps (#any vs val) matches.
+  EXPECT_TRUE(cap_changes_equal(c_boxed, d_boxed));
+
+  EXPECT_FALSE(cap_changes_equal(c_iso, c_iso_eph));
+  EXPECT_FALSE(cap_changes_equal(c_iso, d_val));
+  EXPECT_FALSE(cap_changes_equal(c_iso, c_b1));
+  EXPECT_FALSE(cap_changes_equal(c_b1, c_b2));
+
+  // Differing constraints: union of permitted capsets and unsatisfiable
+  // fallback apply symmetrically in both argument orders.
+  EXPECT_TRUE(cap_param_equal(d_plain, d_val));
+  EXPECT_FALSE(cap_param_equal(c_plain, d_val));
+  EXPECT_FALSE(cap_param_equal(d_val, c_plain));
+  EXPECT_FALSE(cap_param_equal(u_plain, d_val));
+  EXPECT_FALSE(cap_param_equal(d_val, u_plain));
+
+  ast_free_unattached(c_boxed);
+  ast_free_unattached(d_boxed);
+  ast_free_unattached(c_b1);
+  ast_free_unattached(c_b2);
+  ast_free_unattached(a_alias_boxed);
+  ast_free_unattached(b_alias_boxed);
+  ast_free_unattached(a_eph_boxed);
+  ast_free_unattached(b_eph_boxed);
+  ast_free_unattached(box_tok);
+
+  {
+    ast_t* v_upper = ast_dup(c_plain);
+    ast_t* v_lower = ast_dup(c_plain);
+    ast_t* v_ref = ast_dup(c_plain);
+    ast_t* v_iso = ast_dup(c_plain);
+    ast_t* v_iso_eph = ast_dup(c_plain);
+    ast_t* v_double = ast_dup(c_plain);
+    ast_t* v_alias = ast_dup(c_plain);
+    ast_t* v_alias_dup = ast_dup(c_plain);
+    ast_t* v_consume = ast_dup(c_plain);
+
+    type_view(v_upper, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+      TK_NONE, v_upper);
+    type_view(v_lower, CAPENTRY_VIEW_LOWER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+      TK_NONE, v_lower);
+    type_view(v_ref, CAPENTRY_VIEW_UPPER, TK_CAP_ANY, TK_NONE, TK_REF, TK_NONE,
+      TK_NONE, v_ref);
+    type_view(v_iso, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, v_iso);
+    type_view(v_iso_eph, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO,
+      TK_EPHEMERAL, TK_NONE, v_iso_eph);
+    type_view(v_double, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+      TK_NONE, v_double);
+    type_view(v_double, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF, TK_NONE,
+      TK_NONE, v_double);
+    type_view(v_alias, CAPENTRY_VIEW_UPPER, TK_CAP_ANY, TK_NONE, TK_REF,
+      TK_NONE, TK_NONE, v_alias);
+    type_view(v_alias_dup, CAPENTRY_VIEW_UPPER, TK_CAP_ANY, TK_NONE, TK_REF,
+      TK_NONE, TK_NONE, v_alias_dup);
+    type_view(v_consume, CAPENTRY_VIEW_UPPER, TK_CAP_ANY, TK_NONE, TK_REF,
+      TK_NONE, TK_NONE, v_consume);
+    ASSERT_TRUE(type_apply_eph(v_alias, CAP_EPH_ALIAS, v_alias));
+    ASSERT_TRUE(type_apply_eph(v_alias_dup, CAP_EPH_ALIAS, v_alias_dup));
+    ASSERT_TRUE(type_apply_eph(v_consume, CAP_EPH_CONSUME, v_consume));
+
+    EXPECT_FALSE(cap_changes_equal(v_upper, v_lower));
+    EXPECT_FALSE(cap_changes_equal(v_upper, v_ref));
+    EXPECT_FALSE(cap_changes_equal(v_iso, v_iso_eph));
+    EXPECT_FALSE(cap_changes_equal(v_upper, v_double));
+    EXPECT_TRUE(cap_changes_equal(v_alias, v_alias_dup));
+    EXPECT_FALSE(cap_changes_equal(v_alias, v_consume));
+
+    ast_free_unattached(v_upper);
+    ast_free_unattached(v_lower);
+    ast_free_unattached(v_ref);
+    ast_free_unattached(v_iso);
+    ast_free_unattached(v_iso_eph);
+    ast_free_unattached(v_double);
+    ast_free_unattached(v_alias);
+    ast_free_unattached(v_alias_dup);
+    ast_free_unattached(v_consume);
+  }
+
+  // #read->(Id[A] ref) yields {ref, val, box}, equal to Id[A] #read,
+  // unequal to Id[A] #send (same count, different members) and Id[A] #alias.
+  {
+    ast_t* view_read = ast_dup(c_plain);
+    type_convert(view_read, CAPENTRY_ALIAS, TK_REF, TK_NONE, TK_NONE, TK_NONE,
+      view_read);
+    type_view(view_read, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_CAP_READ,
+      TK_NONE, TK_NONE, view_read);
+
+    ast_t* conv_read = ast_dup(c_plain);
+    type_convert(conv_read, CAPENTRY_ALIAS, TK_CAP_READ, TK_NONE, TK_NONE,
+      TK_NONE, conv_read);
+
+    ast_t* conv_send = ast_dup(c_plain);
+    type_convert(conv_send, CAPENTRY_ALIAS, TK_CAP_SEND, TK_NONE, TK_NONE,
+      TK_NONE, conv_send);
+
+    ast_t* conv_alias = ast_dup(c_plain);
+    type_convert(conv_alias, CAPENTRY_ALIAS, TK_CAP_ALIAS, TK_NONE, TK_NONE,
+      TK_NONE, conv_alias);
+
+    EXPECT_TRUE(cap_param_equal(view_read, conv_read));
+    EXPECT_TRUE(cap_param_equal(conv_read, view_read));
+    EXPECT_FALSE(cap_param_equal(view_read, conv_send));
+    EXPECT_FALSE(cap_param_equal(view_read, conv_alias));
+
+    ast_free_unattached(view_read);
+    ast_free_unattached(conv_read);
+    ast_free_unattached(conv_send);
+    ast_free_unattached(conv_alias);
+  }
 }

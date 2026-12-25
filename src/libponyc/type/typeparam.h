@@ -227,6 +227,18 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
 capset_t typeparam_capset(ast_t* typeparam);
 
 /**
+ * Returns the capabilities that a type argument for `typeparam` (a
+ * TK_TYPEPARAM) can have from its declared constraints, ignoring `iftype` and
+ * guard narrowings. Adds `iso^` whenever `iso` is permitted (and vice versa),
+ * and `trn^` whenever `trn` is permitted (and vice versa), under #1931.
+ * Callers that also account for `iso`/`iso!` on `tag` and `trn`/`trn!` on
+ * `box` under #1931 and #7012 expand the result with
+ * `capset_permitted_members`. Returns CAPSET_NONE for an unsatisfiable
+ * intersection constraint.
+ */
+capset_t typeparam_permitted_capset(ast_t* typeparam);
+
+/**
  * Keep only the capabilities in `caps` that a type argument for this
  * typeparamref can have, going by the types its constraint is made of. Keeps
  * one when that isn't certain. Returns the new count.

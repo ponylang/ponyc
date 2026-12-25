@@ -3788,6 +3788,370 @@ bool is_plain_typeparamref(ast_t* type)
     (ast_id(ast_childidx(type, 2)) == TK_NONE) && cap_series_empty(type);
 }
 
+typedef struct capset_tp_entry_t
+{
+  ast_t* def;
+  capset_t set;
+} capset_tp_entry_t;
+
+static size_t capset_tp_hash(capset_tp_entry_t* entry)
+{
+  return ponyint_hash_ptr(entry->def);
+}
+
+static bool capset_tp_cmp(capset_tp_entry_t* a, capset_tp_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void capset_tp_free(capset_tp_entry_t* entry)
+{
+  POOL_FREE(capset_tp_entry_t, entry);
+}
+
+DECLARE_HASHMAP(capset_tp_map, capset_tp_map_t, capset_tp_entry_t);
+DEFINE_HASHMAP(capset_tp_map, capset_tp_map_t, capset_tp_entry_t,
+  capset_tp_hash, capset_tp_cmp, capset_tp_free);
+
+typedef struct permitted_capset_memo_t
+{
+  alias_memo_t* alias_memo;
+  capset_tp_map_t tp_memo;
+  bool tp_memo_init;
+} permitted_capset_memo_t;
+
+static void permitted_capset_memo_init(permitted_capset_memo_t* memo)
+{
+  memo->alias_memo = NULL;
+  memo->tp_memo_init = false;
+}
+
+static void permitted_capset_memo_destroy(permitted_capset_memo_t* memo)
+{
+  if(memo->alias_memo != NULL)
+  {
+    alias_memo_free(memo->alias_memo);
+    memo->alias_memo = NULL;
+  }
+
+  if(memo->tp_memo_init)
+  {
+    capset_tp_map_destroy(&memo->tp_memo);
+    memo->tp_memo_init = false;
+  }
+}
+
+// Recover the declared or reified TK_TYPEPARAM from an iftype/guard narrowing.
+static ast_t* unwrap_narrowed_typeparam(ast_t* def)
+{
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return NULL;
+
+  ast_t* origin = typeparam_origin(def);
+
+  if(origin == NULL)
+    return def;
+
+  ast_t* root = typeparam_root(def);
+
+  for(ast_t* p = origin; p != NULL; p = ast_parent(p))
+  {
+    if(is_method(p))
+    {
+      ast_t* params = ast_childidx(p, 2);
+      int idx = typeparam_root_index(params, root);
+
+      if(idx >= 0)
+        return ast_childidx(params, (size_t)idx);
+    }
+  }
+
+  return root;
+}
+
+static capset_t capset_expand_eph_1931(capset_t set)
+{
+  capset_t out = set;
+
+  if((set & (CAPSET_ISO | CAPSET_ISO_EPH)) != 0)
+    out |= CAPSET_ISO | CAPSET_ISO_EPH;
+
+  if((set & (CAPSET_TRN | CAPSET_TRN_EPH)) != 0)
+    out |= CAPSET_TRN | CAPSET_TRN_EPH;
+
+  return out;
+}
+
+static capset_t capset_apply_eph_map(capset_t set, eph_map_t chain)
+{
+  if(eph_map_is_identity(chain))
+    return set;
+
+  set = capset_expand_eph_1931(set);
+  cap_member_t members[CAP_PERMITTED_MEMBERS_MAX];
+  int count = capset_permitted_members(set, members);
+  capset_t out = CAPSET_NONE;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id c = members[i].cap;
+    token_id e = eph_map_apply(c, members[i].eph, chain);
+    out |= capset_of(c, e);
+  }
+
+  return out;
+}
+
+static eph_map_t eph_map_from_series(ast_t* type)
+{
+  eph_map_t m;
+  cap_series_eph_triple(type, NULL, &m.on_eph, &m.on_none, &m.on_aliased);
+  return m;
+}
+
+static capset_t capset_from_possible_caps(ast_t* type)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!cap_series_possible_caps(type, caps, ephs, &count, false) || (count == 0))
+    return CAPSET_ANY_STAR;
+
+  capset_t set = CAPSET_NONE;
+
+  for(int i = 0; i < count; i++)
+    set |= capset_of(caps[i], ephs[i]);
+
+  return set;
+}
+
+static capset_t permitted_capset_walk(ast_t* type,
+  permitted_capset_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth);
+
+static capset_t permitted_capset_for_tp_def(ast_t* def,
+  permitted_capset_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth)
+{
+  def = unwrap_narrowed_typeparam(def);
+
+  if(def == NULL)
+    return CAPSET_ANY_STAR;
+
+  size_t found = visited_find_depth(visited, def);
+
+  if(found > 0)
+  {
+    if((min_cycle_depth != NULL) && (found < *min_cycle_depth))
+      *min_cycle_depth = found;
+
+    return CAPSET_ANY_STAR;
+  }
+
+  if((visited != NULL) && memo->tp_memo_init)
+  {
+    capset_tp_entry_t key;
+    key.def = def;
+    key.set = CAPSET_NONE;
+    size_t index = HASHMAP_UNKNOWN;
+    capset_tp_entry_t* found_entry = capset_tp_map_get(&memo->tp_memo, &key,
+      &index);
+
+    if(found_entry != NULL)
+      return found_entry->set;
+  }
+
+  size_t my_depth = (visited != NULL) ? visited->depth : 0;
+  visited_node_t node;
+  node.def = def;
+  node.depth = my_depth + 1;
+  node.next = visited;
+  size_t sub_cycle = SIZE_MAX;
+
+  ast_t* constraint = ast_childidx(def, 1);
+
+  // An object literal inside a guarded method receives a synthesized copy of
+  // the guard's narrowed constraint while `typeparam_record_written` keeps the
+  // original un-narrowed constraint in `ast_type(def)` (NULL if unconstrained).
+  if((constraint != NULL) && ast_checkflag(constraint, AST_FLAG_SYNTHESIZED))
+    constraint = ast_type(def);
+
+  capset_t set = ((constraint != NULL) && (ast_id(constraint) != TK_NONE)) ?
+    permitted_capset_walk(constraint, memo, &node, &sub_cycle) :
+    CAPSET_ANY_STAR;
+
+  if((visited != NULL) && (sub_cycle > my_depth))
+  {
+    if(!memo->tp_memo_init)
+    {
+      capset_tp_map_init(&memo->tp_memo, 8);
+      memo->tp_memo_init = true;
+    }
+
+    capset_tp_entry_t* entry = POOL_ALLOC(capset_tp_entry_t);
+    entry->def = def;
+    entry->set = set;
+    capset_tp_entry_t* old = capset_tp_map_put(&memo->tp_memo, entry);
+
+    if(old != NULL)
+      POOL_FREE(capset_tp_entry_t, old);
+  } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
+    *min_cycle_depth = sub_cycle;
+  }
+
+  return set;
+}
+
+static capset_t permitted_capset_walk(ast_t* type,
+  permitted_capset_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth)
+{
+  if((type == NULL) || (ast_id(type) == TK_NONE))
+    return CAPSET_ANY_STAR;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      capset_t set = CAPSET_NONE;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        capset_t child_set = permitted_capset_walk(child, memo, visited,
+          min_cycle_depth);
+
+        // An unsatisfiable branch can still be named inside a generic body;
+        // do not let it vanish and narrow the union to only its other arms.
+        if(child_set == CAPSET_NONE)
+          return CAPSET_ANY_STAR;
+
+        set |= child_set;
+      }
+
+      return set;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      capset_t acc = CAPSET_ANY_STAR;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        acc &= capset_expand_eph_1931(
+          permitted_capset_walk(child, memo, visited, min_cycle_depth));
+
+      return acc;
+    }
+
+    case TK_NOMINAL:
+    {
+      if(!cap_series_empty(type) && cap_series_ends_in_view(type))
+        return capset_from_possible_caps(type);
+
+      token_id c = type_cap(type);
+
+      if(c == TK_NONE)
+        return CAPSET_ANY_STAR;
+
+      return capset_of(c, type_eph(type));
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* ref_def = (ast_t*)ast_data(type);
+
+      if(ref_def == NULL)
+        return CAPSET_ANY_STAR;
+
+      capset_t chained = permitted_capset_for_tp_def(ref_def, memo, visited,
+        min_cycle_depth);
+
+      if(cap_series_empty(type) || cap_series_eph_only(type))
+        return capset_apply_eph_map(chained, eph_map_from_series(type));
+
+      capset_t r_set = capset_expand_eph_1931(chained);
+
+      if(r_set == CAPSET_NONE)
+      {
+        if(!cap_series_has_conversion(type))
+          return CAPSET_NONE;
+
+        r_set = CAPSET_ANY_STAR;
+      }
+
+      cap_member_t starts[CAP_PERMITTED_MEMBERS_MAX];
+      int start_count = capset_permitted_members(r_set, starts);
+      capset_t out = CAPSET_NONE;
+
+      for(int i = 0; i < start_count; i++)
+      {
+        token_id s_caps[CAP_SPLIT_MAX];
+        token_id s_ephs[CAP_SPLIT_MAX];
+        int s_count = 0;
+
+        if(!cap_param_replay_split(type, starts[i], s_caps, s_ephs, &s_count) ||
+          (s_count == 0))
+          return CAPSET_ANY_STAR;
+
+        for(int j = 0; j < s_count; j++)
+          out |= capset_of(s_caps[j], s_ephs[j]);
+      }
+
+      return out;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(ast_data(type) == NULL)
+        return CAPSET_ANY_STAR;
+
+      if(memo->alias_memo == NULL)
+        memo->alias_memo = alias_memo_create();
+
+      const void* known;
+
+      if(alias_memo_get(memo->alias_memo, type, &known))
+        return (capset_t)(uintptr_t)known;
+
+      ast_t* unfolded = typealias_unfold(type);
+      capset_t result = CAPSET_ANY_STAR;
+      size_t my_depth = (visited != NULL) ? visited->depth : 0;
+      size_t sub_cycle = SIZE_MAX;
+
+      if(unfolded != NULL)
+      {
+        result = permitted_capset_walk(unfolded, memo, visited, &sub_cycle);
+        ast_free_unattached(unfolded);
+      }
+
+      if(sub_cycle > my_depth)
+      {
+        alias_memo_put(memo->alias_memo, type,
+          (const void*)(uintptr_t)result);
+      } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
+        *min_cycle_depth = sub_cycle;
+      }
+
+      return result;
+    }
+
+    default:
+      return CAPSET_ANY_STAR;
+  }
+}
+
+capset_t typeparam_permitted_capset(ast_t* typeparam)
+{
+  pony_assert(ast_id(typeparam) == TK_TYPEPARAM);
+  permitted_capset_memo_t memo;
+  permitted_capset_memo_init(&memo);
+  capset_t set = permitted_capset_for_tp_def(typeparam, &memo, NULL, NULL);
+  permitted_capset_memo_destroy(&memo);
+  return capset_expand_eph_1931(set);
+}
+
 // The position of `def` in its method's type parameter list, or -1 if `def`
 // is not one of a method's own type parameters. A narrowing made by a
 // specialization guard counts as the method type parameter it narrows. A

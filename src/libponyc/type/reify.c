@@ -149,7 +149,10 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
     typearg = converted;
   }
 
-  // typeparam_apply_series computed final ephemerality for trailing views.
+  // Keep in sync with cap_param_replay_split in src/libponyc/type/cap.c:
+  // when a non-empty series does not own ephemerality, apply type_eph(ref)
+  // after typeparam_apply_series; otherwise inherited-signature comparison
+  // disagrees with concrete reification.
   if(cap_series_owns_eph(ref))
     return typearg;
 

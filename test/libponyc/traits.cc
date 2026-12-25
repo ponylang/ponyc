@@ -1817,10 +1817,10 @@ TEST_F(TraitsTest, MultiInheritGenericMethodTypeParamEphemeralFail)
   // ephemeral.
   const char* src =
     "trait T1\n"
-    "  fun f[A: Any val](x: A^)\n"
+    "  fun f[A: Any #any](x: A^)\n"
 
     "trait T2\n"
-    "  fun f[A: Any val](x: A)\n"
+    "  fun f[A: Any #any](x: A)\n"
 
     "class C is (T1 & T2)";
 
@@ -13762,4 +13762,1090 @@ TEST_F(TraitsTest, UnionsInResultsWithoutAnAnswerCompileInBoundedTime)
     "  fun g[A: Any ref](): (U8 | String) => \"no\"\n";
 
   DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
+{
+  // Issue #8738: a type alias can override a type parameter's capability while
+  // keeping the same underlying type parameter. Inherited signatures that
+  // apply different capability or ephemerality changes to the same type
+  // parameter must clash in both orders after `is`.
+  struct Case
+  {
+    const char* decls;
+    const char* class_head;
+    const char* t1;
+    const char* t2;
+  };
+
+  const Case cases[] = {
+    // Return, parameter, and method type parameter alias capability clashes
+    // (#8738).
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: box->A): box->(Id[A] val)\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: box->A): box->A => consume x\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: box->(Id[A] ref)) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: box->(Id[A] val))\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1\n"
+      "  fun f[A: Any #any](x: box->A): box->(Id[A] val)\n"
+      "trait T2\n"
+      "  fun f[B: Any #any](x: box->B): box->B => consume x\n",
+      "class C", "T1", "T2"
+    },
+    // Concrete TK_NOMINAL clashes after reification.
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Foo\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: box->A): box->(Id[A] val)\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: box->A): box->A => consume x\n",
+      "class C", "T1[Foo ref]", "T2[Foo ref]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Foo\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(): Id[A] iso^ ? => error\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(): Id[A] iso ?\n",
+      "class C", "T1[Foo iso]", "T2[Foo iso]"
+    },
+    // Unsatisfiable intersection constraints (#8226).
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T1[A: (Foo iso & Bar tag)]\n"
+      "  fun f(x: box->A) => None\n"
+      "trait T2[A: (Foo iso & Bar tag)]\n"
+      "  fun f(x: box->(Id[A] tag))\n",
+      "class C[A: (Foo iso & Bar tag)]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T1[A: (Foo trn & Bar box)]\n"
+      "  fun f(x: box->A) => None\n"
+      "trait T2[A: (Foo trn & Bar box)]\n"
+      "  fun f(x: box->(Id[A] box))\n",
+      "class C[A: (Foo trn & Bar box)]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T1[A: (Foo val & Bar tag)]\n"
+      "  fun f(x: box->A) => None\n"
+      "trait T2[A: (Foo val & Bar tag)]\n"
+      "  fun f(x: box->(Id[A] val))\n",
+      "class C[A: (Foo val & Bar tag)]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T1[A: (Foo ref & Bar box)]\n"
+      "  fun f(x: box->A) => None\n"
+      "trait T2[A: (Foo ref & Bar box)]\n"
+      "  fun f(x: box->(Id[A] ref))\n",
+      "class C[A: (Foo ref & Bar box)]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T1[B: Any #any]\n"
+      "  fun f[A: (B & Bar val)](x: box->(Id[A] ref)) => None\n"
+      "trait T2[B: Any #any]\n"
+      "  fun f[A: (B & Bar val)](x: box->(Id[A] val))\n",
+      "class C", "T1[Foo ref]", "T2[Foo ref]"
+    },
+    // Unsatisfiable type parameter inside a union constraint (with and without
+    // an alias-applied capability conversion).
+    {
+      "type Id[Z: Any #any] is Z\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait Baz\n"
+      "trait T1[Y: Any #any]\n"
+      "  fun f[A: (Y | Baz ref)](x: ref->A): ref->(Id[A] ref)\n"
+      "trait T2[Y: Any #any]\n"
+      "  fun f[A: (Y | Baz ref)](x: ref->A): ref->A => consume x\n",
+      "class C[X: (Foo ref & Bar box)]", "T1[Id[X] val]", "T2[Id[X] val]"
+    },
+    {
+      "type Id[Z: Any #any] is Z\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait Baz\n"
+      "trait T1[X: (Foo ref & Bar box)]\n"
+      "  fun f[A: (X | Baz val)](x: ref->A): ref->(Id[A] val)\n"
+      "trait T2[X: (Foo ref & Bar box)]\n"
+      "  fun f[A: (X | Baz val)](x: ref->A): ref->A => consume x\n",
+      "class C[X: (Foo ref & Bar box)]", "T1[X]", "T2[X]"
+    },
+    // Constraints with iso/trn/box/tag, aliased chains, and reified ephemeral
+    // chains under #1931 and #7012.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[X: Any iso, A: X!]\n"
+      "  fun f(x: ref->(Id[A] tag)) => None\n"
+      "trait T2[X: Any iso, A: X!]\n"
+      "  fun f(x: ref->A)\n",
+      "class C[X: Any iso, A: X!]", "T1[X, A]", "T2[X, A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[X: Any trn, A: X!]\n"
+      "  fun f(x: ref->(Id[A] box)) => None\n"
+      "trait T2[X: Any trn, A: X!]\n"
+      "  fun f(x: ref->A)\n",
+      "class C[X: Any trn, A: X!]", "T1[X, A]", "T2[X, A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any box]\n"
+      "  fun f(x: box->(Id[A] box)) => None\n"
+      "trait T2[A: Any box]\n"
+      "  fun f(x: box->A)\n",
+      "class C[A: Any box]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any tag]\n"
+      "  fun f(x: box->(Id[A] tag)) => None\n"
+      "trait T2[A: Any tag]\n"
+      "  fun f(x: box->A)\n",
+      "class C[A: Any tag]", "T1[A]", "T2[A]"
+    },
+    {
+      "trait T1\n"
+      "  fun f[A: Any #read](): A! ? => error\n"
+      "trait T2\n"
+      "  fun f[B: Any #read](): B ?\n",
+      "class C", "T1", "T2"
+    },
+    {
+      "trait T1[A: Any box]\n"
+      "  fun f(x: A): (A^, A^)\n"
+      "trait T2[A: Any box]\n"
+      "  fun f(x: A): (A, A) => (x, x)\n",
+      "class C[A: Any box]", "T1[A]", "T2[A]"
+    },
+    {
+      "trait T1[A: Any tag]\n"
+      "  fun f(x: A): (A^, A^)\n"
+      "trait T2[A: Any tag]\n"
+      "  fun f(x: A): (A, A) => (x, x)\n",
+      "class C[A: Any tag]", "T1[A]", "T2[A]"
+    },
+    {
+      "class Foo\n"
+      "trait T1[A: Foo iso!]\n"
+      "  fun f(x: A): (A^, A^)\n"
+      "trait T2[A: Foo iso!]\n"
+      "  fun f(x: A): (A, A) => (x, x)\n",
+      "class C[A: Foo iso!]", "T1[A]", "T2[A]"
+    },
+    {
+      "class Foo\n"
+      "trait T1\n"
+      "  fun f[A: Foo iso!](): A! ? => error\n"
+      "trait T2\n"
+      "  fun f[B: Foo iso!](): B ?\n",
+      "class C", "T1", "T2"
+    },
+    {
+      "class Foo\n"
+      "trait T1[A: Foo trn!]\n"
+      "  fun f(x: A): (A^, A^)\n"
+      "trait T2[A: Foo trn!]\n"
+      "  fun f(x: A): (A, A) => (x, x)\n",
+      "class C[A: Foo trn!]", "T1[A]", "T2[A]"
+    },
+    {
+      "class Foo\n"
+      "trait T1\n"
+      "  fun f[A: Foo trn!](): A! ? => error\n"
+      "trait T2\n"
+      "  fun f[B: Foo trn!](): B ?\n",
+      "class C", "T1", "T2"
+    },
+    {
+      "trait T1[X: Any #send*]\n"
+      "  fun f[A: X](): A ? => error\n"
+      "trait T2[X: Any #send*]\n"
+      "  fun f[A: X](): A^ ?\n",
+      "class C[X: Any iso]", "T1[X^]", "T2[X^]"
+    },
+    {
+      "type Id[X: Any #any*] is X\n"
+      "trait T1[Y: Any #any*]\n"
+      "  fun f[A: Y](x: ref->(Id[A] tag)) => None\n"
+      "trait T2[Y: Any #any*]\n"
+      "  fun f[A: Y](x: ref->A)\n",
+      "class C[X: Any tag]", "T1[X^]", "T2[X^]"
+    },
+    // Method type parameter guard narrowing must be unwrapped.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait T1\n"
+      "  fun f[A: Any #any](x: ref->A) => None\n"
+      "  fun f[A: Any #any](x: ref->A) iftype A^ <: Foo val => None\n"
+      "trait T2\n"
+      "  fun f[B: Any #any](x: ref->B)\n"
+      "  fun f[B: Any #any](x: ref->(Id[B] val)) iftype B^ <: Foo val\n",
+      "class C", "T1", "T2"
+    },
+    // Alias-applied conversion with differing final ephemerality.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(): Id[A] iso^ ? => error\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(): Id[A] iso ?\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: Id[A] iso!) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: Id[A] iso)\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(): Id[A] trn^ ? => error\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(): Id[A] trn ?\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    // #7012 inside a viewpoint: iso! vs tag and trn! vs box.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] iso!)) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] tag))\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] trn!)) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] box))\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    // Differing ephemerality inside an iso viewpoint.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: iso->(Id[A] iso)) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: iso->(Id[A] iso^))\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    // Post-view aliasing.
+    {
+      "type RefView[X: Any #any*] is ref->X\n"
+      "type Aliased[X: Any #any*] is X!\n"
+      "trait T1[A: Any #any*]\n"
+      "  fun f(x: Aliased[RefView[A]]) => None\n"
+      "trait T2[A: Any #any*]\n"
+      "  fun f(x: RefView[A])\n",
+      "class C[A: Any #any*]", "T1[A]", "T2[A]"
+    },
+    // Leading alias/consume modifiers combined with conversion.
+    {
+      "type Id[A: Any #any*] is A\n"
+      "type Consumed[A: Any #any*] is A^\n"
+      "type Stripped[A: Any #any*] is Consumed[A]!\n"
+      "trait T1[B: Any #any*]\n"
+      "  fun f[M: B](x: ref->(Id[M!] iso)): ref->(Stripped[M])\n"
+      "trait T2[B: Any #any*]\n"
+      "  fun f[M: B](x: ref->(Stripped[M])): ref->(Stripped[M]) => consume x\n",
+      "class C[B: Any iso]", "T1[B]", "T2[B]"
+    },
+    {
+      "type Id[A: Any #any*] is A\n"
+      "type Aliased[A: Any #any*] is A!\n"
+      "type DoubleAliased[A: Any #any*] is Aliased[Aliased[A]]\n"
+      "trait T1[B: Any #any*]\n"
+      "  fun f[M: B](x: ref->(DoubleAliased[M])): ref->(Id[M] iso!)\n"
+      "trait T2[B: Any #any*]\n"
+      "  fun f[M: B](x: ref->(DoubleAliased[M])):\n"
+      "    ref->(DoubleAliased[M]) => x\n",
+      "class C[B: Any iso]", "T1[B]", "T2[B]"
+    },
+    {
+      "type Id[A: Any #any*] is A\n"
+      "type Consumed[A: Any #any*] is A^\n"
+      "type Stripped[A: Any #any*] is Consumed[A]!\n"
+      "trait T1[B: Any #any*]\n"
+      "  fun f[M: B](): ref->(Id[M] iso) ?\n"
+      "trait T2[B: Any #any*]\n"
+      "  fun f[M: B](): ref->(Stripped[M]) ? => error\n",
+      "class C[B: Any iso]", "T1[B]", "T2[B]"
+    },
+    {
+      "type Id[A: Any #any*] is A\n"
+      "trait T1[X: Any #any*]\n"
+      "  fun f[M: X](x: ref->M): ref->(Id[M] iso^)\n"
+      "trait T2[X: Any #any*]\n"
+      "  fun f[M: X](x: ref->M): ref->(M^) => consume x\n",
+      "class C[B: Any #any*]", "T1[Id[B!] iso]", "T2[Id[B!] iso]"
+    },
+    // Enclosing type parameter guard narrowings must be unwrapped.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: ref->A) => None\n"
+      "  fun f(x: ref->A) iftype A <: Foo val => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: ref->A)\n"
+      "  fun f(x: ref->(Id[A] val)) iftype A <: Foo val\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: ref->A) => None\n"
+      "  fun f(x: ref->A) iftype A^ <: Foo val => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: ref->A)\n"
+      "  fun f(x: ref->(Id[A] val)) iftype A^ <: Foo val\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+  };
+
+  const char* errs[] = {
+    "clashing definitions for method 'f' provided, local disambiguation "
+    "required", NULL};
+
+  for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+  {
+    for(int rev = 0; rev < 2; rev++)
+    {
+      if((i > 0) || (rev > 0))
+      {
+        TearDown();
+        SetUp();
+      }
+      std::string src = std::string(cases[i].decls) + cases[i].class_head +
+        " is (" + (rev ? cases[i].t2 : cases[i].t1) + " & " +
+        (rev ? cases[i].t1 : cases[i].t2) + ")\n";
+      SCOPED_TRACE(src);
+      DO(test_expected_errors(src.c_str(), "traits", errs));
+    }
+  }
+
+  // Object literals inside guarded methods copy synthesized guard narrowings
+  // onto their type parameters; those narrowings must be unwrapped so guards
+  // cannot drop permitted capabilities.
+  struct ObjGuardCase
+  {
+    const char* tparam;
+    const char* guard;
+  };
+
+  const ObjGuardCase obj_cases[] = {
+    {"A: (Foo trn | Foo val)", "A! <: (Foo box | Foo val)"},
+    {"A", "A! <: (Foo tag | Foo val) and A <: (Foo iso | Foo val)"},
+    {"A", "A^ <: Foo val"},
+    {"A: Any #any", "A <: Foo val"},
+  };
+
+  for(size_t i = 0; i < sizeof(obj_cases) / sizeof(obj_cases[0]); i++)
+  {
+    for(int rev = 0; rev < 2; rev++)
+    {
+      TearDown();
+      SetUp();
+      std::string provides = rev ? "(T2[A] & T1[A])" : "(T1[A] & T2[A])";
+      std::string src = std::string(
+        "type Id[X] is X\n"
+        "class Foo\n"
+        "  var n: U8 = 0\n"
+        "trait T1[A]\n"
+        "  fun f(x: box->A): box->(Id[A] val)\n"
+        "trait T2[A]\n"
+        "  fun f(x: box->A): box->A => x\n"
+        "primitive Maker\n"
+        "  fun make[") + obj_cases[i].tparam + "]() => None\n"
+        "  fun make[" + obj_cases[i].tparam + "]() iftype " +
+        obj_cases[i].guard + " =>\n"
+        "    let _ = object is " + provides + " end\n";
+      SCOPED_TRACE(src);
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedStarTypeParamEphemeralityClash)
+{
+  // Under #send* and #any*, A!, A^, A, and (A!)! have distinct ephemerality
+  // transformations and must clash in both orders after `is`.
+  const char* pairs[][2] = {
+    {"A!", "A"},
+    {"A^", "A"},
+    {"A!", "A^"},
+    {"Aliased[A]!", "A!"},
+  };
+
+  const char* errs[] = {
+    "clashing definitions for method 'f' provided, local disambiguation "
+    "required", NULL};
+
+  bool first = true;
+
+  for(const char* cap : {"#send*", "#any*"})
+  {
+    for(size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++)
+    {
+      for(int rev = 0; rev < 2; rev++)
+      {
+        if(!first)
+        {
+          TearDown();
+          SetUp();
+        }
+        first = false;
+        std::string src = std::string(
+          "type Aliased[A: Any #any*] is A!\n"
+          "trait T1[A: Any ") + cap + "]\n"
+          "  fun f(): " + pairs[i][0] + " ? => error\n"
+          "trait T2[A: Any " + cap + "]\n"
+          "  fun f(): " + pairs[i][1] + " ?\n"
+          "class C[A: Any " + cap + "] is (" +
+          (rev ? "T2[A] & T1[A]" : "T1[A] & T2[A]") + ")\n";
+        SCOPED_TRACE(src);
+        DO(test_expected_errors(src.c_str(), "traits", errs));
+      }
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedGuardCapabilityAndEphemeralityMismatch)
+{
+  // Guards that differ only in ephemerality or alias-applied capability must
+  // stay distinct when matching inherited specializations.
+  struct GuardPair
+  {
+    const char* decls;
+    const char* tparams;
+    const char* targs;
+    const char* g1;
+    const char* g2;
+    bool non_shadowing;
+  };
+
+  const GuardPair pairs[] = {
+    {
+      "trait Foo\n",
+      "[A: Any #any]", "[A]",
+      "A <: Foo val", "A^ <: Foo val", true
+    },
+    {
+      "trait Foo\n",
+      "[A: Any #any]", "[A]",
+      "A! <: Foo val", "A <: Foo val", false
+    },
+    // Clause 2 is checked under clause 1's narrowing (A <: Any val): A! and A
+    // still differ because iftype A <: Any val admits iso^ under subtyping.
+    {
+      "trait Foo\n",
+      "[A: Any #any]", "[A]",
+      "A <: Any val and A! <: Foo val", "A <: Any val and A <: Foo val", false
+    },
+    {
+      "trait Foo\n",
+      "[A: Any #send*]", "[A]",
+      "A! <: Foo iso", "A <: Foo iso", false
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any]\n",
+      "[A: Any #any, B: Any #any]", "[A, B]",
+      "B <: Box[Id[A] val] ref", "B <: Box[A] ref", true
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any]\n",
+      "[A: Any #any, B: Any #any]", "[A, B]",
+      "B <: Box[Id[A] ref] ref", "B <: Box[Id[A] val] ref", true
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any*]\n",
+      "[A: Any #any, B: Any #any]", "[A, B]",
+      "B <: Box[Id[A] iso^] ref", "B <: Box[Id[A] iso] ref", true
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any*]\n",
+      "[A: Any #any, B: Any #any]", "[A, B]",
+      "B <: Box[iso->(Id[A] iso)] ref",
+      "B <: Box[iso->(Id[A] iso^)] ref", true
+    },
+  };
+
+  const char* spec_errs[] = {
+    "provided types have different iftype specializations of method 'f', "
+    "local unguarded method and specialization required", NULL};
+
+  bool first = true;
+
+  for(size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++)
+  {
+    for(int rev = 0; rev < 2; rev++)
+    {
+      if(!first)
+      {
+        TearDown();
+        SetUp();
+      }
+      first = false;
+      std::string t1 = std::string("T1") + pairs[i].targs;
+      std::string t2 = std::string("T2") + pairs[i].targs;
+      std::string provides = rev ? (t2 + " & " + t1) : (t1 + " & " + t2);
+
+      std::string err_src = std::string(pairs[i].decls) +
+        "trait T1" + pairs[i].tparams + "\n"
+        "  fun f(): (U8 | U32) => U8(0)\n"
+        "  fun f(): U8 iftype " + pairs[i].g1 + " => 1\n"
+        "trait T2" + pairs[i].tparams + "\n"
+        "  fun f(): (U8 | U32)\n"
+        "  fun f(): U32 iftype " + pairs[i].g2 + "\n"
+        "class C" + pairs[i].tparams + " is (" + provides + ")\n";
+      SCOPED_TRACE(err_src);
+      DO(test_expected_errors(err_src.c_str(), "traits", spec_errs));
+
+      if(pairs[i].non_shadowing)
+      {
+        TearDown();
+        SetUp();
+        std::string ok_src = std::string(pairs[i].decls) +
+          "trait T1" + pairs[i].tparams + "\n"
+          "  fun f(): (U8 | U32) => U8(0)\n"
+          "  fun f(): U8 iftype " + pairs[i].g1 + " => 1\n"
+          "  fun f(): U32 iftype " + pairs[i].g2 + " => 2\n"
+          "trait T2" + pairs[i].tparams + "\n"
+          "  fun f(): (U8 | U32)\n"
+          "  fun f(): U8 iftype " + pairs[i].g1 + "\n"
+          "  fun f(): U32 iftype " + pairs[i].g2 + "\n"
+          "class C" + pairs[i].tparams + " is (" + provides + ")\n";
+        SCOPED_TRACE(ok_src);
+        DO(test_compile(ok_src.c_str(), "verify"));
+      }
+    }
+  }
+
+  struct MethodGuardPair
+  {
+    const char* decls;
+    const char* mparams;
+    const char* g1;
+    const char* g2;
+    bool non_shadowing;
+  };
+
+  const MethodGuardPair mpairs[] = {
+    {
+      "trait Foo\n",
+      "[A: Any #any]",
+      "A <: Foo val", "A^ <: Foo val", true
+    },
+    {
+      "trait Foo\n",
+      "[A: Any #any]",
+      "A! <: Foo val", "A <: Foo val", false
+    },
+    {
+      "trait Foo\n",
+      "[A: Any #any]",
+      "A <: Any val and A! <: Foo val", "A <: Any val and A <: Foo val", false
+    },
+    {
+      "trait Foo\n",
+      "[A: Any #send*]",
+      "A! <: Foo iso", "A <: Foo iso", false
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any]\n",
+      "[A: Any #any, B: Any #any]",
+      "B <: Box[Id[A] val] ref", "B <: Box[A] ref", true
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any]\n",
+      "[A: Any #any, B: Any #any]",
+      "B <: Box[Id[A] ref] ref", "B <: Box[Id[A] val] ref", true
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any*]\n",
+      "[A: Any #any, B: Any #any]",
+      "B <: Box[Id[A] iso^] ref", "B <: Box[Id[A] iso] ref", true
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any*]\n",
+      "[A: Any #any, B: Any #any]",
+      "B <: Box[iso->(Id[A] iso)] ref",
+      "B <: Box[iso->(Id[A] iso^)] ref", true
+    },
+  };
+
+  for(size_t i = 0; i < sizeof(mpairs) / sizeof(mpairs[0]); i++)
+  {
+    for(int rev = 0; rev < 2; rev++)
+    {
+      TearDown();
+      SetUp();
+      std::string provides = rev ? "T2 & T1" : "T1 & T2";
+      std::string err_src = std::string(mpairs[i].decls) +
+        "trait T1\n"
+        "  fun f" + mpairs[i].mparams + "(): (U8 | U32) => U8(0)\n"
+        "  fun f" + mpairs[i].mparams + "(): U8 iftype " + mpairs[i].g1 +
+        " => 1\n"
+        "trait T2\n"
+        "  fun f" + mpairs[i].mparams + "(): (U8 | U32)\n"
+        "  fun f" + mpairs[i].mparams + "(): U32 iftype " + mpairs[i].g2 +
+        "\n"
+        "class C is (" + provides + ")\n";
+      SCOPED_TRACE(err_src);
+      DO(test_expected_errors(err_src.c_str(), "traits", spec_errs));
+
+      if(mpairs[i].non_shadowing)
+      {
+        TearDown();
+        SetUp();
+        std::string ok_src = std::string(mpairs[i].decls) +
+          "trait T1\n"
+          "  fun f" + mpairs[i].mparams + "(): (U8 | U32) => U8(0)\n"
+          "  fun f" + mpairs[i].mparams + "(): U8 iftype " + mpairs[i].g1 +
+          " => 1\n"
+          "  fun f" + mpairs[i].mparams + "(): U32 iftype " + mpairs[i].g2 +
+          " => 2\n"
+          "trait T2\n"
+          "  fun f" + mpairs[i].mparams + "(): (U8 | U32)\n"
+          "  fun f" + mpairs[i].mparams + "(): U8 iftype " + mpairs[i].g1 +
+          "\n"
+          "  fun f" + mpairs[i].mparams + "(): U32 iftype " + mpairs[i].g2 +
+          "\n"
+          "class C is (" + provides + ")\n";
+        SCOPED_TRACE(ok_src);
+        DO(test_compile(ok_src.c_str(), "verify"));
+      }
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedCapChangesMatch)
+{
+  // Equivalent capability and ephemerality transformations on the same type
+  // parameter — whether identical or equal across every capability permitted
+  // by the constraint — match in both orders after `is`.
+  struct Case
+  {
+    const char* decls;
+    const char* class_head;
+    const char* t1;
+    const char* t2;
+  };
+
+  const Case cases[] = {
+    {
+      "trait T1[A: Any #send*]\n"
+      "  fun f(): A! ? => error\n"
+      "trait T2[A: Any #send*]\n"
+      "  fun f(): A! ?\n",
+      "class C[A: Any #send*]", "T1[A]", "T2[A]"
+    },
+    // Recorded leading `!` (#send* / #any*) matches unrecorded `!` (#send /
+    // #any) when reified to the same constraint.
+    {
+      "trait T1[B: Any #send*]\n"
+      "  fun f[A: B](x: A!) => None\n"
+      "trait T2[B: Any #send]\n"
+      "  fun f[A: B](x: A!)\n",
+      "class C[B: Any #send]", "T1[B]", "T2[B]"
+    },
+    {
+      "trait T1[B: Any #any*]\n"
+      "  fun f[A: B](x: A!) => None\n"
+      "trait T2[B: Any #any]\n"
+      "  fun f[A: B](x: A!)\n",
+      "class C[B: Any #any]", "T1[B]", "T2[B]"
+    },
+    // Recorded leading `!` followed by a view (#send* vs #send).
+    {
+      "type Boxed[X: Any #any*] is box->X\n"
+      "trait T1[B: Any #send*]\n"
+      "  fun f[A: B](x: ref->(Boxed[A!])) => None\n"
+      "trait T2[B: Any #send]\n"
+      "  fun f[A: B](x: ref->(Boxed[A!]))\n",
+      "class C[B: Any #send]", "T1[B]", "T2[B]"
+    },
+    // Identical view operation across different template starting capabilities
+    // (#any vs val), where cached result capabilities differ.
+    {
+      "type Boxed[X: Any #any] is box->X\n"
+      "trait T1[B: Any #any]\n"
+      "  fun f[A: B](x: ref->(Boxed[A])) => None\n"
+      "trait T2[B: Any val]\n"
+      "  fun f[A: B](x: ref->(Boxed[A]))\n",
+      "class C[B: Any val]", "T1[B]", "T2[B]"
+    },
+    // Matching guards across differing template constraints (#send* vs #send
+    // and #any vs val).
+    {
+      "class Box[X: Any #any]\n"
+      "trait T1[A: Any #send*, B: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype B <: Box[A!] ref => 1\n"
+      "trait T2[A: Any #send, B: Any #any]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype B <: Box[A!] ref\n",
+      "class C[A: Any #send, B: Any #any]", "T1[A, B]", "T2[A, B]"
+    },
+    {
+      "trait Foo\n"
+      "trait T1[A: Any #send*]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A^ <: Foo iso^ => 1\n"
+      "trait T2[A: Any #send]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype A^ <: Foo iso^\n",
+      "class C[A: Any #send]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Boxed[X: Any #any*] is box->X\n"
+      "class Box[X: Any #any]\n"
+      "trait T1[A: Any #send*, B: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype B <: Box[Boxed[A!]] ref => 1\n"
+      "trait T2[A: Any #send, B: Any #any]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype B <: Box[Boxed[A!]] ref\n",
+      "class C[A: Any #send, B: Any #any]", "T1[A, B]", "T2[A, B]"
+    },
+    {
+      "type Boxed[X: Any #any] is box->X\n"
+      "class Box[X: Any #any]\n"
+      "trait T1[A: Any #any, B: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype B <: Box[Boxed[A]] ref => 1\n"
+      "trait T2[A: Any val, B: Any #any]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype B <: Box[Boxed[A]] ref\n",
+      "class C[A: Any val, B: Any #any]", "T1[A, B]", "T2[A, B]"
+    },
+    // Reified guarded method type parameter unwraps to the reified bound.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait T1[B: Any #any]\n"
+      "  fun f[A: B](x: box->A) => None\n"
+      "  fun f[A: B](x: box->(Id[A] val)) iftype A <: Foo val => None\n"
+      "trait T2[B: Any #any]\n"
+      "  fun f[A: B](x: box->A)\n"
+      "  fun f[A: B](x: box->A) iftype A <: Foo val\n",
+      "class C[B: Any val]", "T1[B]", "T2[B]"
+    },
+    // Identical alias-applied capabilities across traits.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: box->(Id[A] val)) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: box->(Id[A] val))\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T1[B: Any #any]\n"
+      "  fun f[A: (B & Bar val)](x: box->(Id[A] val)) => None\n"
+      "trait T2[B: Any #any]\n"
+      "  fun f[A: (B & Bar val)](x: box->(Id[A] val))\n",
+      "class C", "T1[Foo ref]", "T2[Foo ref]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(): Id[A] iso^ ? => error\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(): Id[A] iso^ ?\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "type BoxIdIso[A: Any #any] is box->(Id[A] iso)\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: ref->(BoxIdIso[A])) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: ref->(BoxIdIso[A]))\n",
+      "class C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    // Permitted-capability equivalence on val, ref, and iso (Id[A] iso! == A!
+    // for both iso and iso^), plus concrete instantiation and subtrait order
+    // independence.
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any val]\n"
+      "  fun f(x: box->A): box->(Id[A] val) => x\n"
+      "trait T2[A: Any val]\n"
+      "  fun f(x: box->A): box->A\n",
+      "class C[A: Any val]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "class Box[X: Any #any]\n"
+      "trait T1[A: Any val]\n"
+      "  fun f(x: Box[box->(Id[A] val)] ref) => None\n"
+      "trait T2[A: Any val]\n"
+      "  fun f(x: Box[box->A] ref)\n",
+      "class C[A: Any val]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any val]\n"
+      "  fun f(x: box->A): box->(Id[A] val) => x\n"
+      "trait T2[A: Any val]\n"
+      "  fun f(x: box->A): box->A\n",
+      "class Concrete", "T1[String val]", "T2[String val]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any val]\n"
+      "  fun f(x: box->A): box->(Id[A] val) => x\n"
+      "trait T2[A: Any val]\n"
+      "  fun f(x: box->A): box->A\n"
+      "trait Sub[A: Any val] is (T1[A] & T2[A])\n",
+      "class D", "Sub[String val]", "T2[String val]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any ref]\n"
+      "  fun f(x: box->A): box->(Id[A] ref) => x\n"
+      "trait T2[A: Any ref]\n"
+      "  fun f(x: box->A): box->A\n",
+      "class C[A: Any ref]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any iso]\n"
+      "  fun f(x: ref->(Id[A] iso!)) => None\n"
+      "trait T2[A: Any iso]\n"
+      "  fun f(x: ref->(A!))\n",
+      "class C[A: Any iso]", "T1[A]", "T2[A]"
+    },
+    // Nominals whose capability ignores ephemerality.
+    {
+      "trait T1[A: Any val]\n"
+      "  fun f(x: A^): A^ => x\n"
+      "trait T2[A: Any val]\n"
+      "  fun f(x: A): A\n",
+      "class Concrete", "T1[String val]", "T2[String val]"
+    },
+    {
+      "trait T1[A: Any val]\n"
+      "  fun f(x: A^): A^ => x\n"
+      "trait T2[A: Any val]\n"
+      "  fun f(x: A): A\n"
+      "trait Sub1[A: Any val] is (T1[A] & T2[A])\n",
+      "class D1", "Sub1[String val]", "T2[String val]"
+    },
+    {
+      "trait T1[A: Any val]\n"
+      "  fun f(x: A^): A^ => x\n"
+      "trait T2[A: Any val]\n"
+      "  fun f(x: A): A\n"
+      "trait Sub2[A: Any val] is (T2[A] & T1[A])\n",
+      "class D2", "Sub2[String val]", "T2[String val]"
+    },
+    {
+      "class Foo\n"
+      "trait T1[A: Any ref]\n"
+      "  fun f(x: A^): A^ => x\n"
+      "trait T2[A: Any ref]\n"
+      "  fun f(x: A): A\n",
+      "class Concrete", "T1[Foo ref]", "T2[Foo ref]"
+    },
+    {
+      "type Id[A: Any #any*] is A\n"
+      "class Foo\n"
+      "trait T1[A: Any #any*]\n"
+      "  fun f(x: ref->(Id[A] val)) => None\n"
+      "trait T2\n"
+      "  fun f(x: Foo val)\n",
+      "class Concrete", "T1[Foo iso^]", "T2"
+    },
+    // Ephemerality and aliasing have no effect on val or ref method type
+    // parameters.
+    {
+      "trait T1\n"
+      "  fun f[A: Any val](x: A^): A^ => x\n"
+      "trait T2\n"
+      "  fun f[B: Any val](x: B): B\n",
+      "class C", "T1", "T2"
+    },
+    {
+      "trait T1\n"
+      "  fun f[A: Any val](x: A!): A! => x\n"
+      "trait T2\n"
+      "  fun f[B: Any val](x: B): B\n",
+      "class C", "T1", "T2"
+    },
+    {
+      "trait T1\n"
+      "  fun f[A: Any ref](x: A^): A^ => x\n"
+      "trait T2\n"
+      "  fun f[B: Any ref](x: B): B\n",
+      "class C", "T1", "T2"
+    },
+    {
+      "trait T1\n"
+      "  fun f[A: Any ref](x: A!): A! => x\n"
+      "trait T2\n"
+      "  fun f[B: Any ref](x: B): B\n",
+      "class C", "T1", "T2"
+    },
+    // Identically written Id[A!] val on unsatisfiable intersection across
+    // #any* vs #any template constraints.
+    {
+      "type Id[A: Any #any*] is A\n"
+      "trait Foo\n"
+      "trait Bar\n"
+      "trait T1[B: Any #any*]\n"
+      "  fun f[A: (B & Bar #send)](x: Id[A!] val) => None\n"
+      "trait T2[B: Any #any]\n"
+      "  fun f[A: (B & Bar #send)](x: Id[A!] val)\n",
+      "class C", "T1[Foo ref]", "T2[Foo ref]"
+    },
+  };
+
+  for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+  {
+    for(int rev = 0; rev < 2; rev++)
+    {
+      if((i > 0) || (rev > 0))
+      {
+        TearDown();
+        SetUp();
+      }
+      std::string src = std::string(cases[i].decls) + cases[i].class_head +
+        " is (" + (rev ? cases[i].t2 : cases[i].t1) + " & " +
+        (rev ? cases[i].t1 : cases[i].t2) + ")\n";
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+
+  const char* perms[][3] = {
+    {"T1[B]", "T2[B]", "T3[B]"},
+    {"T1[B]", "T3[B]", "T2[B]"},
+    {"T2[B]", "T1[B]", "T3[B]"},
+    {"T2[B]", "T3[B]", "T1[B]"},
+    {"T3[B]", "T1[B]", "T2[B]"},
+    {"T3[B]", "T2[B]", "T1[B]"},
+  };
+
+  for(size_t i = 0; i < sizeof(perms) / sizeof(perms[0]); i++)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "type Id[A: Any #any] is A\n"
+      "type Boxed[A: Any #any] is box->A\n"
+      "trait T1[B: Any #any]\n"
+      "  fun f[A: B](x: ref->(Boxed[A]), y: box->(Id[A] val)) => None\n"
+      "trait T2[B: Any #read]\n"
+      "  fun f[A: B](x: ref->(Boxed[A]), y: box->(Id[A] val))\n"
+      "trait T3[B: Any val]\n"
+      "  fun f[A: B](x: ref->(Boxed[A]), y: box->(Id[A] val))\n"
+      "class C[B: Any val] is (") + perms[i][0] + " & " + perms[i][1] +
+      " & " + perms[i][2] + ")\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  // Object literal inside a reified generic trait method preserves the
+  // inheriting entity's reified type parameter bound for both guarded and
+  // unguarded inherited traits.
+  for(int guarded = 0; guarded < 2; guarded++)
+  {
+    for(int rev = 0; rev < 2; rev++)
+    {
+      TearDown();
+      SetUp();
+      std::string provides = rev ? "(T2[A] & T1[A])" : "(T1[A] & T2[A])";
+      std::string src = std::string(
+        "type Id[X: Any #any] is X\n"
+        "trait Foo\n"
+        "trait T1[A: Any #any]\n"
+        "  fun f(x: box->A): Any box ? => error\n") +
+        (guarded ?
+          "  fun f(x: box->A): box->(Id[A] val) iftype A <: Foo box ? =>\n"
+          "    error\n" :
+          "  fun g(x: box->(Id[A] val)) => None\n") +
+        "trait T2[A: Any #any]\n"
+        "  fun f(x: box->A): Any box ?\n" +
+        (guarded ?
+          "  fun f(x: box->A): box->A iftype A <: Foo box ?\n" :
+          "  fun g(x: box->A)\n") +
+        "trait Maker[B: Any val]\n"
+        "  fun make[A: B]() =>\n"
+        "    let _ = object is " + provides + " end\n"
+        "class Host[B: Any val] is Maker[B]\n";
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+
+  // Object literal inside a guarded method recovers the original un-narrowed
+  // Any val constraint via ast_type(def) instead of falling back to #any*.
+  for(int rev = 0; rev < 2; rev++)
+  {
+    TearDown();
+    SetUp();
+    std::string provides = rev ? "(T2[A] & T1[A])" : "(T1[A] & T2[A])";
+    std::string src = std::string(
+      "type Id[X: Any #any] is X\n"
+      "trait Foo\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: box->(Id[A] val)) => None\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: box->A)\n"
+      "class Host\n"
+      "  fun make[A: Any val]() => None\n"
+      "  fun make[A: Any val]() iftype A <: Foo val =>\n"
+      "    let _ = object is ") + provides + " end\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
 }
