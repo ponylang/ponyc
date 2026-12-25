@@ -41,9 +41,9 @@
  * 3. Identical inheritance.
  *    If T does NOT get an M from either (1) or (2) then we use "identical"
  *    inheritance.
- *    All Ms from T's provides list must have identical signatures when
- *    compared using the declared type parameter capabilities, and the same
- *    annotations, except for nodoc.
+ *    All Ms from T's provides list must have identical signatures, not
+ *    counting the capability that a constraint or a guard gives a type
+ *    parameter, and the same annotations, except for nodoc.
  *    If exactly one default body is provided for M then T.M uses that.
  *    If multiple default bodies are provided for M then T.M is body ambiguous.
  *    If any types in T's provides list are body ambiguous for M then T.M is
@@ -64,12 +64,11 @@
  * Once processing of T is finished these are freed and the data field is set
  * to the body donor, ie the type in which the body actually used was defined.
  * This can be used in later passes to determine the source of a method body.
- * When T is a trait or interface and takes an abstract method from another
- * one, and the method is not body ambiguous, the data field is set to the type
- * the method's signature is written in, so the signature and its default
- * arguments are checked there. The same goes for every method with no body and
- * AST_FLAG_CANT_RUN, and for one with AST_FLAG_OVERRIDDEN_DEFAULT that is
- * not body ambiguous. Any other method with no body has the containing type.
+ * For an inherited method with no body, it is set to the type the method's
+ * signature is written in, so the signature and its default arguments are
+ * checked there. A body ambiguous method takes its signature from the first
+ * type that T took it from. For a method that T writes without a body, it is
+ * set to T.
  * After the expr pass, a trait or interface also has no body for a method that
  * it takes under two sets of type arguments (attach_body). The data field still
  * has the donor of the body.
@@ -146,9 +145,7 @@ static method_source_t* deciding_source(ast_t* entity, ast_t* method)
 
 
 // The written method that `entity`'s `method` is, or NULL if a method has no
-// source. If two bodies conflict in a trait in between, it's that trait's
-// method, but with AST_FLAG_CANT_RUN there, it's the one that the first
-// source leads to.
+// source. If two bodies conflict, it's the one that the first source leads to.
 static ast_t* written_method(ast_t* entity, ast_t* method)
 {
   while(ast_data(method) != entity)
@@ -193,6 +190,24 @@ static void setup_one_method(ast_t* entity, ast_t* method)
     info->body_donor = entity;
 }
 
+// Set up a method_t structure for a method that `entity` takes from the trait
+// that `trait_ref` names, and record its source. `member` is the method of the
+// trait that `method` is a copy of.
+static void setup_inherited_method(ast_t* entity, ast_t* method,
+  ast_t* trait_ref, ast_t* member)
+{
+  ast_t* donor = (ast_t*)ast_data(method);
+  method_t* info = attach_method_t(method);
+  info->written_in = donor;
+  info->trait_ref = trait_ref;
+  bool has_body = ast_id(ast_childidx(method, 7)) != TK_NONE;
+
+  if(has_body)
+    info->body_donor = donor;
+
+  program_set_method_source(entity, method, trait_ref, member, has_body);
+}
+
 static void setup_local_methods(ast_t* ast)
 {
   pony_assert(ast != NULL);
@@ -233,16 +248,9 @@ static bool finish_method(ast_t* entity, ast_t* method, pass_opt_t* opt,
   pony_assert(info != NULL);
   ast_t* body_donor = info->body_donor;
 
-  // A trait or interface that takes an abstract method from another one
-  // takes its signature, default arguments included, as written there. The
-  // signature is checked once, where it is written. A method that two traits
-  // give different bodies has no single place it is written. One with
-  // AST_FLAG_CANT_RUN takes the signature from the first of them.
-  if((body_donor == NULL) && (info->written_in != NULL) &&
-    (ast_checkflag(method, AST_FLAG_CANT_RUN) ||
-      (((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE) ||
-        ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT)) &&
-      !ast_checkflag(method, AST_FLAG_AMBIGUOUS))))
+  // An inherited method with no body has its signature, default arguments
+  // included, checked once, where it is written.
+  if(body_donor == NULL)
     body_donor = info->written_in;
 
   POOL_FREE(method_t, info);
@@ -576,9 +584,22 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
         typeparam_match_t match = typeparam_method_refs_compare(sig_a, sig_b);
         if(match != TYPEPARAM_MATCH_NEITHER_METHOD)
         {
-          return (match == TYPEPARAM_MATCH_SAME) &&
+          // The capability that a reference starts from comes from the
+          // constraint and the guard, and two references can get it at
+          // different times: before or after a trait's type arguments replace
+          // its type parameters, or a guard is dropped. So a signature compares
+          // only the changes that are recorded for it, such as the one that an
+          // alias with a capability makes. The constraints are compared where
+          // the type parameters are declared.
+          //
+          // Two guards compare the whole capability here, and
+          // check_provided_specs_agree compares them again.
+          bool same_cap = (comparison == COMPARE_INHERITED_SIGNATURE) ?
+            cap_series_equal(sig_a, sig_b) :
             compare_nodes(pairs, ast_childidx(sig_a, 1),
-              ast_childidx(sig_b, 1), comparison) &&
+              ast_childidx(sig_b, 1), comparison);
+
+          return (match == TYPEPARAM_MATCH_SAME) && same_cap &&
             compare_nodes(pairs, ast_childidx(sig_a, 2),
               ast_childidx(sig_b, 2), comparison);
         }
@@ -1145,23 +1166,13 @@ static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
   if(!check_add_method(entity, trait_ref, basis_method, name, opt))
     return NULL;
 
-  ast_t* body = ast_childidx(basis_method, 7);
   strip_local_docs(basis_method, opt);
 
   ast_t* local = ast_append(ast_childidx(entity, 4), basis_method);
   bool set = ast_set(entity, name, local, SYM_DEFINED, false, opt->strtab);
   (void)set;
   pony_assert(set);
-  ast_t* body_donor = (ast_t*)ast_data(basis_method);
-  method_t* info = attach_method_t(local);
-  info->written_in = body_donor;
-  info->trait_ref = trait_ref;
-  bool has_body = ast_id(body) != TK_NONE;
-
-  if(has_body)
-    info->body_donor = body_donor;
-
-  program_set_method_source(entity, local, trait_ref, member, has_body);
+  setup_inherited_method(entity, local, trait_ref, member);
   return local;
 }
 
@@ -1302,9 +1313,10 @@ static void rescope_guard(ast_t* method, ast_t* guard, pass_opt_t* opt)
 
 // Bind the narrowings of the trait's type parameters in a closed copy of an
 // inherited method to the inheriting type's parameters that replaced them, and
-// give its local declarations their types. Everything else in the copy already
-// refers to the copy's own nodes or to definitions bound where the method was
-// written.
+// give its local declarations their types. Every other type in the copy,
+// outside the text of literals, already refers to the copy's own nodes or to
+// definitions bound where the method was written. Names used as values, and the
+// names in that text, are bound only in default arguments.
 static void rescope_copy_narrowings(ast_t* ast, ast_t* entity,
   pass_opt_t* opt)
 {
@@ -1444,15 +1456,14 @@ static void graft_body_typeparams(ast_t* ast, ast_t* body_typeparams,
     (ast_id(sig_typeparams) != TK_TYPEPARAMS))
     return;
 
-  // A reference to the body method's parameter itself, as a type or as a
-  // value, or a narrowing of it. A reference to a narrowing keeps pointing at
-  // the narrowing, which this repoints.
+  // A reference to the body method's parameter itself, or a narrowing of it. A
+  // reference to a narrowing keeps pointing at the narrowing, which this
+  // repoints.
   token_id id = ast_id(ast);
   ast_t* def = (ast_t*)ast_data(ast);
   if((def != NULL) && (def != ast) &&
     ((id == TK_TYPEPARAM) ||
-      (((id == TK_TYPEPARAMREF) || (id == TK_REFERENCE)) &&
-        (ast_parent(def) == body_typeparams))))
+      ((id == TK_TYPEPARAMREF) && (ast_parent(def) == body_typeparams))))
   {
     ast_t* root = typeparam_root(def);
     int index = typeparam_root_index(body_typeparams, root);
@@ -1526,17 +1537,7 @@ static bool is_local_methodgroup(ast_t* group)
 static void attach_inherited_method_meta(ast_t* entity, ast_t* method,
   ast_t* trait_ref, ast_t* member, pass_opt_t* opt)
 {
-  ast_t* donor = (ast_t*)ast_data(method);
-  method_t* info = attach_method_t(method);
-  info->written_in = donor;
-  info->trait_ref = trait_ref;
-
-  bool has_body = ast_id(ast_childidx(method, 7)) != TK_NONE;
-
-  if(has_body)
-    info->body_donor = donor;
-
-  program_set_method_source(entity, method, trait_ref, member, has_body);
+  setup_inherited_method(entity, method, trait_ref, member);
   strip_local_docs(method, opt);
   rescope_copied_method(&method, entity, opt);
 }
@@ -2077,324 +2078,102 @@ bool is_written_binding(ast_t* def)
   }
 }
 
-typedef struct literal_names_t
-{
-  const char** names;
-  size_t count;
-  size_t size;
-  struct literal_names_t* outer;
-} literal_names_t;
-
-static void add_literal_name(literal_names_t* scope, const char* name)
-{
-  if(scope->count == scope->size)
-  {
-    size_t size = (scope->size == 0) ? 8 : scope->size * 2;
-    const char** names = (const char**)ponyint_pool_alloc_size(
-      size * sizeof(const char*));
-
-    if(scope->count > 0)
-    {
-      memcpy(names, scope->names, scope->count * sizeof(const char*));
-      ponyint_pool_free_size(scope->size * sizeof(const char*), scope->names);
-    }
-
-    scope->names = names;
-    scope->size = size;
-  }
-
-  scope->names[scope->count++] = name;
-}
-
-// The names declared anywhere in the text of an object literal or lambda.
-static void collect_literal_names(ast_t* ast, literal_names_t* scope)
-{
-  switch(ast_id(ast))
-  {
-    case TK_LET:
-    case TK_VAR:
-    case TK_PARAM:
-    case TK_FVAR:
-    case TK_FLET:
-    case TK_EMBED:
-    case TK_TYPEPARAM:
-    case TK_MATCH_CAPTURE:
-    case TK_LAMBDACAPTURE:
-      if(ast_id(ast_child(ast)) == TK_ID)
-        add_literal_name(scope, ast_name(ast_child(ast)));
-      break;
-
-    case TK_FUN:
-    case TK_BE:
-    case TK_NEW:
-      if(ast_id(ast_childidx(ast, 1)) == TK_ID)
-        add_literal_name(scope, ast_name(ast_childidx(ast, 1)));
-      break;
-
-    default: {}
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    collect_literal_names(child, scope);
-}
-
-static bool is_literal_name(literal_names_t* scope, const char* name)
-{
-  for(; scope != NULL; scope = scope->outer)
-  {
-    for(size_t i = 0; i < scope->count; i++)
-    {
-      if(scope->names[i] == name)
-        return true;
-    }
-  }
-
-  return false;
-}
-
-static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
-  pass_opt_t* opt);
-
-// Whether `type` names, anywhere in it, a type whose name is in `literal`.
-static bool names_literal_name(ast_t* type, literal_names_t* literal)
-{
-  if((ast_id(type) == TK_NOMINAL) && (ast_id(ast_child(type)) == TK_NONE) &&
-    is_literal_name(literal, ast_name(ast_childidx(type, 1))))
-    return true;
-
-  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-  {
-    if(names_literal_name(c, literal))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether every type named in an iftype's subject is a nominal declared
-// outside the literal.
-static bool written_iftype_subject(ast_t* subject, literal_names_t* literal)
-{
-  if(ast_id(subject) == TK_TUPLETYPE)
-  {
-    for(ast_t* p = ast_child(subject); p != NULL; p = ast_sibling(p))
-    {
-      if(!written_iftype_subject(p, literal))
-        return false;
-    }
-
-    return true;
-  }
-
-  return (ast_id(subject) == TK_NOMINAL) &&
-    (ast_id(ast_child(subject)) == TK_NONE) &&
-    !is_literal_name(literal, ast_name(ast_childidx(subject, 1)));
-}
-
-// Adds to `scope` the name of each type written in `cond`, an iftype's
-// subject or a method's guard.
-static void add_subject_names(ast_t* cond, literal_names_t* scope)
-{
-  switch(ast_id(cond))
-  {
-    case TK_NOMINAL:
-      if(ast_id(ast_child(cond)) == TK_NONE)
-        add_literal_name(scope, ast_name(ast_childidx(cond, 1)));
-      return;
-
-    case TK_IFTYPEGUARD:
-      add_subject_names(ast_child(cond), scope);
-      return;
-
-    case TK_TUPLETYPE:
-    case TK_IFTYPEGUARD_AND:
-    case TK_IFTYPEGUARD_OR:
-      for(ast_t* c = ast_child(cond); c != NULL; c = ast_sibling(c))
-        add_subject_names(c, scope);
-      return;
-
-    default: {}
-  }
-}
-
-static void bind_written_children(ast_t* ast, literal_names_t* literal,
-  pass_opt_t* opt);
-
-// Binds the names in `ast`, an iftype or a method in a literal's text, except
-// the names of the types that its subject or guard `cond` narrows.
-static void bind_written_names_under_subject(ast_t* ast, ast_t* cond,
-  literal_names_t* literal, pass_opt_t* opt)
-{
-  literal_names_t narrowed = {NULL, 0, 0, literal};
-  add_subject_names(cond, &narrowed);
-  bind_written_children(ast, &narrowed, opt);
-
-  if(narrowed.size > 0)
-    ponyint_pool_free_size(narrowed.size * sizeof(const char*),
-      narrowed.names);
-}
-
-static void bind_written_children(ast_t* ast, literal_names_t* literal,
-  pass_opt_t* opt)
-{
-  ast_t* child = ast_child(ast);
-
-  while(child != NULL)
-  {
-    ast_t* next = ast_sibling(child);
-    bind_written_names_in(&child, literal, opt);
-    child = next;
-  }
-}
-
-static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
-  pass_opt_t* opt)
+// Binds the names in a template's default argument to their definitions where
+// the default is written. When a type takes a method from two traits, the
+// compiler compares the bound defaults. Types outside literals are already
+// bound.
+//
+// Type names compare by definition: two types with one name differ, and the
+// names that the traits or their methods give their type parameters don't
+// matter. A type also matches when only one of the two leaves out the default
+// capability or, if its arguments are resolved, a default type argument. Other
+// ways to write one type still differ, such as an alias, a package name, the
+// order or the grouping of a union's members, and a default type argument
+// beside an argument that isn't resolved, as in `G[{()}, U8]`.
+//
+// One default can also differ from itself, if it has a viewpoint such as
+// `A->(Foo | None)` and a type takes it both directly and through another
+// generic trait. Outside literals, the flatten pass reduces a viewpoint before
+// any type argument replaces `A`. Here the type arguments reduce it, and the
+// result depends on the type parameters that replace `A` on the way.
+//
+// The names in the type parameter list of a literal or of its method aren't
+// compared, so they matter only where a type uses them. The body and the guard
+// of an object literal's method aren't compared either, so defaults that differ
+// only in those match.
+//
+// Value names compare as written. One that names a type, an alias, a package or
+// a type parameter where the default is written is bound to it, so a type
+// parameter with that name in a type that provides the method can't capture it.
+// Any other name stays unbound. A provider's type parameter can still capture
+// the name of a literal's own type parameter, and then equal defaults clash.
+//
+// A literal's own type parameter with the name of a type or a type parameter
+// that is in scope where the default is written is bound to that one. The check
+// of the default reports such a literal.
+//
+// No later pass checks this text. Inherited copies of the method, and the types
+// of calls to it, keep its bound type names; unbind_unchecked_defaults clears
+// the value names. The method's own text stays as written.
+static void bind_default_names(ast_t** astp, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
 
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    bind_default_names(&c, opt);
+    child = c;
+  }
+
   switch(ast_id(ast))
   {
-    case TK_OBJECT:
-    case TK_LAMBDA:
-    case TK_BARELAMBDA:
-    {
-      literal_names_t inner = {NULL, 0, 0, literal};
-      collect_literal_names(ast, &inner);
-      bind_written_children(ast, &inner, opt);
-
-      if(inner.size > 0)
-        ponyint_pool_free_size(inner.size * sizeof(const char*), inner.names);
-      return;
-    }
-
     case TK_REFERENCE:
     {
-      const char* name = ast_name(ast_child(ast));
+      ast_t* def = ast_get(ast, ast_name(ast_child(ast)));
 
-      if((ast_data(ast) == NULL) && !is_name_dontcare(name) &&
-        !is_literal_name(literal, name))
-      {
-        ast_t* def = ast_get(ast, name);
+      // Don't bind the name of a method: this copy can outlive that method.
+      if((def != NULL) && is_written_binding(def))
+        ast_setdata(ast, def);
 
-        if((def != NULL) && is_written_binding(def))
-          ast_setdata(ast, def);
-      }
       return;
-    }
-
-    case TK_IFTYPE:
-    {
-      // An iftype in literal text narrows a type parameter of the enclosing
-      // method or type. Narrow it here, where it is written, so the names in
-      // the iftype resolve to the narrowing before the method is copied.
-      if((literal != NULL) &&
-        (ast_id(ast_childidx(ast, 3)) == TK_NONE) &&
-        written_iftype_subject(ast_child(ast), literal))
-      {
-        // A condition that can't be narrowed is left as written, names and
-        // all: the scope pass narrows it again when the literal's class is
-        // made, and reports the error there, once for each class.
-        errors_t* errors = opt->check.errors;
-        opt->check.errors = errors_alloc();
-        bool narrowed = scope_written_iftype(opt, ast);
-        errors_free(opt->check.errors);
-        opt->check.errors = errors;
-
-        if(!narrowed)
-          return;
-      }
-
-      // The scope pass narrows an iftype not narrowed above when the
-      // literal's class is made, and finds its type parameters by the names
-      // written in its subject. Leave those names as written everywhere in
-      // the iftype, as the literal's own names are, so the subject, the
-      // supertype and the body all name the narrowing.
-      if((literal != NULL) && (ast_id(ast_childidx(ast, 3)) == TK_NONE))
-      {
-        bind_written_names_under_subject(ast, ast_child(ast), literal, opt);
-        return;
-      }
-      break;
-    }
-
-    case TK_FUN:
-    case TK_BE:
-    case TK_NEW:
-    {
-      // The scope pass narrows a guard's type parameters for the whole
-      // method when the literal's class is made, and finds them by name.
-      // Leave those names as written everywhere in the method.
-      ast_t* guard = ast_childidx(ast, 5);
-
-      if((literal != NULL) && (ast_id(guard) != TK_NONE))
-      {
-        bind_written_names_under_subject(ast, guard, literal, opt);
-        return;
-      }
-      break;
     }
 
     case TK_NOMINAL:
     {
-      // The names pass resolved the types written outside object literals and
-      // lambdas. Resolve those inside them here, where they are written; the
-      // names pass runs on a literal's methods, and on an actor literal's
-      // field initialisers, only when the literal is expanded, in whatever
-      // type they were copied into. It runs on a non-actor literal's field
-      // initialisers when the refer pass reaches the literal. A name
-      // declared in the literal itself, or narrowed by an iftype or guard in
-      // it, is left for that pass, and so is a nominal whose type arguments
-      // name one, because the names pass resolves a nominal's type arguments
-      // with it.
-      //
-      // A name that doesn't resolve, or names a type its writer can't use,
-      // is left as written, so the names pass reports it where it reports
-      // the same error outside a literal.
-      if((literal != NULL) && (ast_data(ast) == NULL) &&
-        !is_literal_name(literal, ast_name(ast_childidx(ast, 1))) &&
-        !names_literal_name(ast_childidx(ast, 2), literal))
+      if(ast_data(ast) != NULL)
+        return;
+
+      // No type can be built from arguments that aren't resolved.
+      if(!names_resolved(ast_childidx(ast, 2)))
       {
-        ast_t* written = ast_dup(ast);
-        errors_t* errors = opt->check.errors;
-        opt->check.errors = errors_alloc();
-        bool ok = names_nominal(opt, ast, astp, false);
-        errors_free(opt->check.errors);
-        opt->check.errors = errors;
-
-        if(ok)
-          ast_free(written);
-        else
-          ast_replace(astp, written);
-
-        ast = *astp;
+        names_record_def(ast);
+        return;
       }
 
-      // The names pass resolves a nominal's type arguments with it.
-      if(ast_id(ast) != TK_NOMINAL || ast_data(ast) != NULL)
+      // Drop any error. Either the literal declares the name as a type
+      // parameter, or the error is reported when the default is checked where
+      // it is written. A type that fails can have its definition set already,
+      // with type arguments that don't fit, so leave it as written.
+      ast_t* written = ast_dup(ast);
+      errors_t* errors = opt->check.errors;
+      opt->check.errors = errors_alloc();
+      bool ok = names_nominal(opt, ast, astp, false);
+      errors_free(opt->check.errors);
+      opt->check.errors = errors;
+
+      if(!ok)
+      {
+        ast_replace(astp, written);
         return;
-      break;
+      }
+
+      ast_free_unattached(written);
+
+      return;
     }
 
     default: {}
-  }
-
-  bind_written_children(ast, literal, opt);
-}
-
-// Bind the names in a trait's or interface's own methods that mean a type, a
-// type alias, a package or a type parameter to the definition they have where
-// the method is written. Copies of the method keep these bindings, so a name
-// in a provided method's signature, default arguments included, means the
-// same thing in every type that provides it, whatever that type's own file
-// and package declare.
-static void bind_written_names(ast_t* entity, pass_opt_t* opt)
-{
-  ast_t* members = ast_childidx(entity, 4);
-
-  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-  {
-    if(is_method(p) || (ast_id(p) == TK_METHODGROUP))
-      bind_written_children(p, NULL, opt);
   }
 }
 
@@ -3632,6 +3411,16 @@ static ast_t* provided_source_member(ast_t* method, ast_t** trait_ref,
 
 ast_t* provided_source(ast_t* method, pass_opt_t* opt)
 {
+  // With AST_FLAG_CANT_RUN, conflicting bodies aren't an error. `method` has no
+  // body then, but whether a match on a primitive matches its type alone
+  // depends on what the body of eq compares. So give the source of the
+  // signature, if it has a body. Which body that is depends on the order of the
+  // provides list. If type arguments select the specialization after all,
+  // add_rmethod in reach.c reports an error.
+  if(ast_checkflag(method, AST_FLAG_AMBIGUOUS) &&
+    !ast_checkflag(method, AST_FLAG_CANT_RUN))
+    return NULL;
+
   ast_t* source = provided_source_member(method, NULL, opt);
 
   if((source == NULL) || (ast_id(ast_childidx(source, 7)) == TK_NONE))
@@ -3840,27 +3629,41 @@ bool attach_provided_bodies(ast_t* program, pass_opt_t* opt)
   return ok;
 }
 
-static void make_member_templates(ast_t* entity, ast_t* p)
+static void make_member_templates(ast_t* entity, ast_t* p, pass_opt_t* opt)
 {
   ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
 
   for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
   {
-    if(is_method(m))
-      program_set_template(entity, m, ast_dup_closed(m));
+    if(!is_method(m))
+      continue;
+
+    ast_t* copy = ast_dup_closed(m);
+
+    // A method the entity takes from another trait has its names bound already.
+    if(program_is_local_method(entity, m))
+    {
+      for(ast_t* param = ast_child(ast_childidx(copy, 3)); param != NULL;
+        param = ast_sibling(param))
+      {
+        ast_t* def_arg = ast_childidx(param, 2);
+        bind_default_names(&def_arg, opt);
+      }
+    }
+
+    program_set_template(entity, m, copy);
   }
 }
 
 // Keep a closed copy of each method of a trait or interface, taken once its
-// methods are complete and their names bound where written, before any check
-// of them. Every type that provides the trait takes its signatures from
-// these, so each compares the same text.
-static void make_templates(ast_t* entity)
+// methods are complete, before any check of them. Every type that provides the
+// trait takes its signatures from these, so each compares the same text.
+static void make_templates(ast_t* entity, pass_opt_t* opt)
 {
   ast_t* members = ast_childidx(entity, 4);
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-    make_member_templates(entity, p);
+    make_member_templates(entity, p, opt);
 }
 
 // The trait method a provided method is copied from: its template, taken
@@ -3935,9 +3738,6 @@ static bool trait_entity(ast_t* entity, pass_opt_t* opt)
 
   setup_local_methods(entity);
 
-  if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
-    bind_written_names(entity, opt);
-
   bool r =
     provided_methods(entity, opt) &&
     check_concrete_bodies(entity, opt);
@@ -3949,7 +3749,7 @@ static bool trait_entity(ast_t* entity, pass_opt_t* opt)
 
   if(r && ((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE)))
   {
-    make_templates(entity);
+    make_templates(entity, opt);
 
     // A trait keeps the copies of the methods it is provided until the
     // checked ones are attached: the templates made from its methods above
@@ -5289,7 +5089,7 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 
     if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
     {
-      make_member_templates(entity, rebuilt);
+      make_member_templates(entity, rebuilt, opt);
       mark_provided_member(entity, rebuilt, opt);
       unbind_provided_member_defaults(rebuilt, opt);
     }

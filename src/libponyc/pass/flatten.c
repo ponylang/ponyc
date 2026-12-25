@@ -869,7 +869,7 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   // A type parameter in the arrow has an invalid constraint. Flatten reports
   // that at the type parameter or at a reference to it, so this adds no
   // message.
-  if(!viewpoint_arrow_ready_to_reduce(*astp))
+  if(!viewpoint_typeparams_have_caps(*astp))
     return AST_ERROR;
 
   // An alias is a viewpoint as what it stands for.

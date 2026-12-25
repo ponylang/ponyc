@@ -188,25 +188,32 @@ static void reset_added_defaults(ast_t* typeargs, size_t written)
     ast_resetpass(arg, PASS_NAME_RESOLUTION);
 }
 
+// Give the nominal type `type` the capability that its definition `def`, a
+// class, actor, struct, primitive, trait or interface, declares, if the type is
+// written without one.
+static void set_default_cap(ast_t* type, ast_t* def)
+{
+  token_id cap = ast_id(ast_childidx(type, 3));
+
+  if(cap == TK_NONE)
+    cap = ast_id(ast_childidx(def, 2));
+
+  // `#send*!` is #send, and so on. This applies a written `!` or `^` to the
+  // set.
+  type_set_start_cap(type, cap);
+}
+
 static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
 {
   ast_t* ast = *astp;
   AST_GET_CHILDREN(ast, mod_id, id, typeargs, cap, eph);
-  AST_GET_CHILDREN(def, def_id, typeparams, def_cap);
-  token_id tcap = ast_id(cap);
+  AST_GET_CHILDREN(def, def_id, typeparams);
 
-  if(tcap == TK_NONE)
-  {
-    tcap = ast_id(def_cap);
-  }
+  set_default_cap(ast, def);
 
   // We keep the actual module id for printing out in errors, etc.
   ast_append(ast, mod_id);
   ast_replace(&mod_id, module_id(def, opt));
-
-  // `#send*!` is #send, and so on. This applies a written `!` or `^` to the
-  // set.
-  type_set_start_cap(ast, tcap);
 
   // Store our definition for later use.
   ast_setdata(ast, def);
@@ -280,6 +287,60 @@ ast_t* names_def(ast_t* ast)
     return NULL;
 
   return ast_get(scope, ast_name(type_id));
+}
+
+void names_record_def(ast_t* type)
+{
+  pony_assert(!names_resolved(ast_childidx(type, 2)));
+  ast_t* def = names_def(type);
+
+  if(def == NULL)
+    return;
+
+  switch(ast_id(def))
+  {
+    case TK_INTERFACE:
+    case TK_TRAIT:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+      set_default_cap(type, def);
+      ast_setdata(type, def);
+      return;
+
+    case TK_TYPE:
+      ast_setdata(type, def);
+      return;
+
+    default: {}
+  }
+}
+
+bool names_resolved(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_LAMBDATYPE:
+    case TK_BARELAMBDATYPE:
+      return false;
+
+    case TK_NOMINAL:
+      if(ast_data(type) == NULL)
+        return false;
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!names_resolved(child))
+      return false;
+  }
+
+  return true;
 }
 
 bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr)

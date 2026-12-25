@@ -1,0 +1,3 @@
+x: U8
+x: other
+field: U8

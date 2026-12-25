@@ -134,7 +134,8 @@ bool program_flow_failed(ast_t* ast);
 void program_set_flow_failed(ast_t* ast);
 
 /** Templates of trait and interface methods: closed copies taken when a
- * trait's methods are complete and bound where written, before any check.
+ * trait's methods are complete, before any check, with the names in their
+ * default arguments bound where they are written.
  * The methods the traits pass copies into each providing type are made from
  * them.
  */

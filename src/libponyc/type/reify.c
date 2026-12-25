@@ -93,7 +93,7 @@ static void reify_arrow(ast_t** astp, pass_opt_t* opt)
   ast_t* ast = *astp;
   pony_assert(ast_id(ast) == TK_ARROW);
 
-  if(!viewpoint_arrow_ready_to_reduce(ast))
+  if(!viewpoint_can_reduce_arrow(ast))
     return;
 
   AST_GET_CHILDREN(ast, left, right);
@@ -111,7 +111,7 @@ static void reduce_deferred_arrows(ast_t** astp, pass_opt_t* opt)
 
   if(ast_id(ast) == TK_ARROW)
   {
-    if(!viewpoint_arrow_ready_to_reduce(ast))
+    if(!viewpoint_typeparams_have_caps(ast))
       return;
 
     ast_t* left = ast_child(ast);

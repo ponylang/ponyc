@@ -29,6 +29,7 @@ add_executable(libponyc.tests
     create_file.cc
     cshim.cc
     default_args.cc
+    default_literal.cc
     dontcare.cc
     enclosing_this.cc
     error.cc

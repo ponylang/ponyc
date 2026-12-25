@@ -251,12 +251,20 @@ bool viewpoint_defers_arrow_container(ast_t* ast);
 bool viewpoint_left_side_ok(ast_t* arrow);
 
 /**
- * Returns whether every type parameter reference in `ast` has a capability, so
- * `viewpoint_rebuild_arrow` can reduce it. A reference has none before the
- * flatten pass visits it, or after that visit fails because the type
- * parameter's constraint is invalid.
+ * Returns whether every type parameter reference in `ast` has a capability. A
+ * reference has none before the flatten pass visits it, or after that visit
+ * fails because the type parameter's constraint is invalid. In a type that can
+ * hold unresolved names, use `viewpoint_can_reduce_arrow`.
  */
-bool viewpoint_arrow_ready_to_reduce(ast_t* ast);
+bool viewpoint_typeparams_have_caps(ast_t* ast);
+
+/**
+ * Returns whether `viewpoint_rebuild_arrow` can reduce `arrow`: every type
+ * parameter reference in it has a capability and every type in it is resolved
+ * (names_resolved). Check this in a copy of a method, which can hold the text
+ * of an object literal or a lambda whose class isn't made yet.
+ */
+bool viewpoint_can_reduce_arrow(ast_t* arrow);
 
 /**
  * Returns whether the left side of `arrow` can instantiate to a mutable

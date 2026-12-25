@@ -39,6 +39,14 @@ trait A0
 
 trait A1 is A0
 
+trait B0
+  fun b(x: U8 = 1): U8 => x
+
+trait B1
+  fun b(x: U8 = 1): U8 => x + 1
+
+trait B2 is (B0 & B1)
+
 actor Main
   new create(env: Env) =>
     env.out.print(C.mk()().string())

@@ -743,8 +743,8 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
     return true;
   }
 
-  // A name in a trait's text that means a type, a package or a type parameter
-  // was bound where the trait was written; a copy of that text keeps it.
+  // A name the compiler wrote, as in a partial application, can be bound
+  // already. Its definition may not be in scope here under that name.
   ast_t* def = (ast_t*)ast_data(ast);
   if(def == NULL)
     def = ast_get(ast, name);

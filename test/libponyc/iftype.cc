@@ -6070,10 +6070,9 @@ TEST_F(IftypeTest, IftypeDefaultLambdaUnionAliasKeepsTypeParameter)
     "    end\n");
 }
 
-// In a trait default, the type names in the literal's text are already
-// resolved when the literal's class is made. The constraints of their type
-// arguments are checked in the literal's class, after the flatten pass applies
-// each arrow to the members of its right side.
+// The constraints of the type arguments in a literal's text are checked in the
+// literal's class, after the flatten pass applies each arrow to the members of
+// its right side.
 TEST_F(IftypeTest, IftypeTraitLambdaTypeArgViewpointOverUnion)
 {
   const char* src =
@@ -6193,8 +6192,6 @@ TEST_F(IftypeTest, IftypeTraitLambdaTypeArgTraitParamViewpointOverUnion)
   TEST_COMPILE(src);
 }
 
-// In a class method the type names in the literal's text aren't resolved yet
-// when the literal's class is made.
 TEST_F(IftypeTest, IftypeClassLambdaTypeArgViewpointOverUnion)
 {
   const char* src =

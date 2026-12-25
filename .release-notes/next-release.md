@@ -3373,6 +3373,8 @@ The type of a lambda, object literal, or partial application built in an `iftype
 
 Only the last form works when the condition's type isn't valid without the condition. That is the case for `iftype A <: Comparable[A] val`, because `Comparable` needs an `A` that is `Comparable` itself.
 
+An `iftype` in the literal uses only its own condition. Under `iftype A <: Bar`, `{(x: A): String => iftype A <: U8 then x.bar() else "" end}` is an error. Test both conditions in the literal instead: `iftype A <: (U8 & Bar)`.
+
 If only the condition makes `A` sendable, `object val let _v: A = a end` is rejected with `this parameter must be sendable (iso, val or tag)`, and `{(x: A): A => let y = x; y}` is rejected because `y` isn't an `A`. If only the condition makes `A` a number type, a number literal isn't an `A` in the literal: under `iftype A <: U8`, write `{(): U8 => 3}` instead of `{(): A => 3}`. And `A` can't be a member of an intersection type: write `(x: (Bar & Stringable val))` instead of `(x: (A & Stringable val))`. A capability that you write on `A` has to be the one that `A`'s constraint gives it: with `A: Any #share` under `iftype A <: Bar val`, write `{(x: Bar val): U8 => 1}` instead of `{(x: A val): U8 => 1}`.
 
 A capture without a written type has the condition's type, so an `iftype` on `A` inside the lambda doesn't narrow that value. It also means that `{(): A => a}` no longer compiles: `a` is a `Bar` there, and a `Bar` isn't an `A`. Give the capture its type, as in `{()(b: A = a): A => b}`. The field initialisers of an actor literal run in the actor, outside the branch, so the same applies to a value that one of them uses: write `let _v: Bar = a` instead of `let _v: A = a`. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
@@ -5510,7 +5512,7 @@ use l = "lib"
 trait S1 is l.T0
 ```
 
-This program failed with "can't lookup fields or methods on private types from other modules". It now compiles. ponyc checks the default once, where it is written, and a call through `S1` uses that default.
+This program failed with "can't lookup fields or methods on private types from other modules". It now compiles. ponyc checks the default once, where it is written, and a call through `S1` uses that default. The same now holds for a method that a trait takes from two others that each give it a body.
 
 ## Fix compiler crash on uninitialized var in while conditions, tuple destructuring, and tuple matches
 

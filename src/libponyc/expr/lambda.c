@@ -2610,9 +2610,8 @@ static bool mark_used_typeparams_in(ast_t* ast, ast_t* t_params, bool* used,
     }
   } else if((id == TK_REFERENCE) && (ast_data(ast) != NULL) &&
     (ast_id((ast_t*)ast_data(ast)) == TK_TYPEPARAM)) {
-    // A value use (`A.create()`) bound where it is written to a type
-    // parameter, which a body taken from another trait's method can name by
-    // that method's name for it: matched by the parameter it is bound to.
+    // A value use (`A.create()`) that the compiler bound to a type parameter,
+    // as in a partial application: matched by the parameter it is bound to.
     ast_t* root = typeparam_root((ast_t*)ast_data(ast));
     size_t i = 0;
 
