@@ -9,8 +9,10 @@
 #include "../pkg/program.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
+#include "../type/cap.h"
 #include "../type/sanitise.h"
 #include "../type/subtype.h"
+#include "../type/typealias.h"
 #include "../type/viewpoint.h"
 #include "../ast/stringtab.h"
 #include "../ast/token.h"
@@ -450,8 +452,7 @@ static ast_result_t sugar_be(pass_opt_t* opt, ast_t* ast)
 void fun_defaults(ast_t* ast, pass_opt_t* opt)
 {
   pony_assert(ast != NULL);
-  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard, can_error,
-    body, docstring);
+  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result);
 
   // If the receiver cap is not specified, set it to box.
   if(ast_id(cap) == TK_NONE)
@@ -463,27 +464,61 @@ void fun_defaults(ast_t* ast, pass_opt_t* opt)
     ast_t* type = type_sugar(ast, NULL, "None", opt);
     ast_replace(&result, type);
   }
+}
 
-  // If the return type is None, add a None at the end of the body, unless it
-  // already ends with an error or return statement
-  if(is_none(result) && (ast_id(body) != TK_NONE))
+
+// Whether `result` is None, directly or through an alias, and a None val is a
+// subtype of it. A None val isn't a subtype of None iso, trn or ref, so a
+// function that returns one of these returns the value of its body.
+static bool result_is_none(ast_t* result)
+{
+  if(ast_id(result) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(result);
+    bool r = (unfolded != NULL) && result_is_none(unfolded);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(!is_none(result))
+    return false;
+
+  // Before name resolution, an unwritten capability is TK_NONE. Name resolution
+  // makes it val.
+  token_id cap = type_cap(result);
+  return (cap == TK_NONE) ||
+    is_cap_sub_cap(TK_VAL, TK_NONE, cap, type_eph(result));
+}
+
+
+void sugar_fun_body(ast_t* ast, pass_opt_t* opt)
+{
+  pony_assert(ast != NULL);
+  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard, can_error,
+    body);
+
+  if(result_is_none(result) && (ast_id(body) != TK_NONE))
   {
     ast_t* last_cmd = ast_childlast(body);
 
-    if(ast_id(last_cmd) != TK_ERROR && ast_id(last_cmd) != TK_RETURN)
+    if((ast_id(last_cmd) != TK_ERROR) && (ast_id(last_cmd) != TK_RETURN) &&
+      (ast_id(last_cmd) != TK_COMPILE_INTRINSIC) &&
+      !ast_checkflag(last_cmd, AST_FLAG_APPENDED_NONE))
     {
       BUILD(ref, body, NODE(TK_REFERENCE, ID("None")));
       ast_setflag(ref, AST_FLAG_APPENDED_NONE);
       ast_append(body, ref);
     }
   }
+
+  sugar_docstring(ast);
 }
 
 
 static ast_result_t sugar_fun(pass_opt_t* opt, ast_t* ast)
 {
   fun_defaults(ast, opt);
-  sugar_docstring(ast);
+  sugar_fun_body(ast, opt);
   return check_method(opt, ast);
 }
 

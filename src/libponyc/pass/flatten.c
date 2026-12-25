@@ -1,4 +1,5 @@
 #include "flatten.h"
+#include "sugar.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -982,6 +983,12 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
       }
       break;
     }
+
+    case TK_FUN:
+      // The sugar pass calls this too, but type aliases aren't resolved and
+      // viewpoints aren't reduced there.
+      sugar_fun_body(ast, options);
+      break;
 
     case TK_BE:
       return flatten_async(options, ast);

@@ -10,9 +10,22 @@ PONY_EXTERN_C_BEGIN
 // Report whether the given member list contains a member with the given name.
 bool has_member(ast_t* members, const char* name, pass_opt_t* opt);
 
-// Apply default receiver capability and return value, if needed, for the given
-// function.
+// Apply the default receiver capability and return type, if needed, for the
+// given function.
 void fun_defaults(ast_t* ast, pass_opt_t* opt);
+
+/**
+ * Append a None to the body of the function `ast` if its result type is None
+ * and a None val is a subtype of it, unless the body ends with an error or a
+ * return, or is a compile_intrinsic. Then, if the function has no docstring and
+ * its body starts with a string that something follows, make that string the
+ * docstring.
+ *
+ * A second call changes nothing, unless the result type wasn't known to be None
+ * at the first call. An alias is known to be None after name resolution, and a
+ * viewpoint such as this->None once the flatten pass has reduced it.
+ */
+void sugar_fun_body(ast_t* ast, pass_opt_t* opt);
 
 // The internal annotation on the object literal expand_location makes, and on
 // the type made from it.

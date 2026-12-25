@@ -23,7 +23,7 @@
 #include "ponyassert.h"
 #include <string.h>
 
-// True if `ast` is the None that the sugar pass appends to the body of a
+// True if `ast` is the None that sugar_fun_body appends to the body of a
 // function that returns None. The refer pass turns it from a TK_REFERENCE into
 // a TK_TYPEREF.
 static bool is_appended_none(ast_t* ast)
@@ -36,8 +36,8 @@ bool check_code_after_jump(pass_opt_t* opt, ast_t* ast)
 {
   ast_t* next = ast_sibling(ast);
 
-  // gen_seq stops emitting code after a GEN_NOVALUE child, so the None that the
-  // sugar pass appends does no harm.
+  // gen_seq stops emitting code after a GEN_NOVALUE child, so the None that
+  // sugar_fun_body appends does no harm.
   if((ast_id(ast_parent(ast)) != TK_SEQ) || (next == NULL) ||
     is_appended_none(next))
     return true;
@@ -1659,7 +1659,7 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
     if(ast_id(parent) == TK_SEQ)
     {
       // Only a with block can have code after it here, because the syntax
-      // pass rejects code after a return. The None that the sugar pass
+      // pass rejects code after a return. The None that sugar_fun_body
       // appends is not code that follows.
       if((ast_childlast(parent) != current) &&
         !is_appended_none(ast_sibling(current)))
