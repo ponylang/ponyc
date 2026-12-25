@@ -1378,6 +1378,125 @@ TEST_F(FinalisersTest, AddressOfInMethodThatFinalCalls)
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
 
+static const char* const ffi_in_final_prefix =
+  "use @cb[None](...)\n"
+  "actor A\n"
+  "  be go() => None\n"
+  "primitive Maker\n"
+  "  fun @bare_make() => A\n"
+  "  fun @bare_none() => None\n"
+  "  fun make() => A\n"
+  "  fun register_make() => @cb(@{() => A})\n"
+  "  fun register_none() => @cb(@{() => None})\n"
+  "  fun register_itself() => @cb(@{() => Maker.register_itself()})\n"
+  "  fun register(f: @{(): None}) => @cb(f)\n"
+  "primitive OnlyFor[X: Any #any]\n"
+  "  fun register() => @cb(@{() => iftype X <: A then A end})\n"
+  "trait Fine\n"
+  "  fun fine()\n"
+  "class Helper\n"
+  "  let a: A = A\n"
+  "  fun send() => a.go()\n"
+  "  fun fine() => None\n"
+  "actor Main\n"
+  "  let h: Helper = Helper\n"
+  "  let maker: Maker = Maker\n"
+  "  let stored: @{(): None} = @{() => None}\n"
+  "  var n: U8 = 0\n"
+  "  new create(env: Env) => None\n"
+  "  fun _final() => ";
+
+TEST_F(FinalisersTest, BareLambdaThatCanSendAsFFIArgumentInFinal)
+{
+  const char* sends = "a message can be sent here";
+  const char* might_send = "a message might be sent here";
+
+  struct {const char* use; const char* info;} const cases[] =
+  {
+    {"@cb(@{() => A})", sends},
+    {"@cb(@{name() => A})", sends},
+    {"@cb(n, @{() => A})", sends},
+    {"@cb(@{(x: Helper) => x.send()}, h)", sends},
+    {"@cb(Maker~bare_make())", sends},
+    {"@cb(maker~bare_make())", sends},
+    {"let f = @{() => A}; @cb(f)", sends},
+    {"let f = @{() => A}; @cb(f~apply())", sends},
+    {"let f = @{() => A}; @cb(if n == 0 then f else f end)", sends},
+    {"@cb(recover @{() => A} end)", sends},
+    {"Maker.register_make()", sends},
+    {"OnlyFor[A].register()", sends},
+    {"@cb(@{() => Maker.make()})", sends},
+    {"@cb(@{() => @cb(@{() => A})})", sends},
+    {"@cb(@{() => @cb(addressof Maker.make)})", sends},
+    // The receiver doesn't have one concrete type.
+    {"@cb(@{(x: Fine) => x.fine()}, h)", might_send}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.use);
+    std::string src = std::string(ffi_in_final_prefix) + c.use;
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages", c.info));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, BareLambdaAsFFIArgumentInFinal)
+{
+  const char* uses[] =
+  {
+    "@cb(@{() => None})",
+    "@cb(@{name() => None})",
+    "@cb(@{_name() => None})",
+    "@cb(@{(x: Helper) => x.fine()}, h)",
+    "@cb(Maker~bare_none())",
+    "@cb(maker~bare_none())",
+    "let f = @{name() => None}; @cb(f)",
+    "let f = @{name() => None}; @cb(f~name())",
+    "let f = @{() => None}; @cb(if n == 0 then f else f end)",
+    "Maker.register_none()",
+    "Maker.register_itself()",
+    "OnlyFor[U8].register()",
+    "@cb(n)",
+    // This isn't a bare lambda, so C can't call it.
+    "@cb(Maker~make())",
+    // The type doesn't say which lambda it is. An actor's _final can pass such a
+    // callback to a C function that unregisters it.
+    "@cb(stored)",
+    "Maker.register(@{() => A})",
+    "@cb(if n == 0 then @{() => A} else @{() => A} end)"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(ffi_in_final_prefix) + use;
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, BareLambdaThatSendsInMethodOfTwoFinalisers)
+{
+  // The first check has already looked at the call when the second one starts.
+  const char* src =
+    "use @cb[None](...)\n"
+    "actor A\n"
+    "primitive Maker\n"
+    "  fun register() => @cb(@{() => A})\n"
+    "class C\n"
+    "  fun _final() => Maker.register()\n"
+    "class D\n"
+    "  fun _final() => Maker.register()\n";
+
+  const char* err = "_final cannot create actors or send messages";
+  const char* errs[] = {err, err, NULL};
+  DO(test_expected_errors(src, "final", errs));
+}
+
 TEST_F(FinalisersTest, FinalCannotCreateActorInASpecialization)
 {
   // It takes 6 steps to find that Q is a subtype of I. The specialization with
