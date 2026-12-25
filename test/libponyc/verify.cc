@@ -8642,7 +8642,7 @@ TEST_F(VerifyTest, ConstructorDeadReturnInsideTryNotReported)
   EXPECT_EQ((size_t)5, e->line);
 }
 
-TEST_F(VerifyTest, ConstructorReturnInThenClauseIncompleteOnLaterWalkReported)
+TEST_F(VerifyTest, ConstructorReturnInThenClauseIncompleteOnOneExitReported)
 {
   // The return in the then clause has y on the normal exit but not on the
   // first return's path.
@@ -24435,11 +24435,11 @@ TEST_F(VerifyTest, ConstructorReturnInDeadThenClauseCompiles)
   TEST_COMPILE(src);
 }
 
-// Each try clause here is walked again for the paths that can't run. Without
-// a cache shared between those walks, the time to compile doubles with each
-// level, so this depth would not finish.
+// Paths that can run and paths that can't both enter each `then` clause here.
+// If each kind had its own walk in code that can't run, the time to compile
+// would double with each level, so this depth would not finish.
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignNestedDeadCleanupCacheLinearCompiles)
+  ShortCircuitDefiniteAssignNestedDeadCleanupLinearCompiles)
 {
   // The compile_error jumps away, so nothing runs the return after it.
   std::string src =
@@ -28316,8 +28316,7 @@ TEST_F(VerifyTest, LetFieldAssignedBeforeReturnThroughThenRejected)
 TEST_F(VerifyTest, LetFieldReassignInThenReportedOnce)
 {
   // y is assigned on the path to the error but not on the path to the return,
-  // so the then clause is walked for each of them. The assignment in it is
-  // reported once.
+  // and the then clause runs for both. The assignment in it is reported once.
   const char* src =
     "primitive Q\n"
     "  fun apply(): U8 ? => error\n"
@@ -28572,9 +28571,8 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopThenAfterGetsBothErrors)
 
 TEST_F(VerifyTest, VarFieldAssignmentInConstructorThenClauseErrorReportedOnce)
 {
-  // Assigning a var field doesn't make the end of the try body and the error
-  // in the else reach the then clause in different states, so its error is
-  // reported once.
+  // The end of the try body and the error in the else both run the then clause.
+  // The error in it is reported once.
   const char* src =
     "class Box\n"
     "primitive Sink\n"
@@ -28604,9 +28602,8 @@ TEST_F(VerifyTest, VarFieldAssignmentInConstructorThenClauseErrorReportedOnce)
 
 TEST_F(VerifyTest, FieldAssignmentInMethodThenClauseErrorReportedOnce)
 {
-  // Assigning a field outside a constructor doesn't make the return and the
-  // error reach the then clause in different states, so its error is reported
-  // once.
+  // The return and the error both run the then clause. The error in it is
+  // reported once.
   const char* src =
     "class Box\n"
     "primitive Sink\n"
@@ -28668,11 +28665,10 @@ TEST_F(VerifyTest, LetFieldAssignedBeforeErrorThenAfterAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, LetFieldAssignedOnceInThenWalkedForEachExitAllowed)
+TEST_F(VerifyTest, LetFieldAssignedOnceInThenForEachExitAllowed)
 {
-  // y makes the states at the return and at the error differ, so the then
-  // clause is walked for each; the assignment in one walk doesn't count in the
-  // other.
+  // y makes the states at the return and at the error differ. The then clause
+  // assigns f once on each path.
   const char* src =
     "primitive Q\n"
     "  fun apply(): U8 ? => error\n"
@@ -29584,11 +29580,32 @@ TEST_F(VerifyTest, LetFieldAssignedThreeTimesPointsAtFirstAssignment)
   EXPECT_EQ((size_t)4, e->next->frame->line);
 }
 
+TEST_F(VerifyTest, LetFieldAssignedInThenClauseTooPointsAtFirstAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    f = 1\n"
+    "    try\n"
+    "      if c then error end\n"
+    "    then\n"
+    "      if c then None end\n"
+    "      f = 2\n"
+    "    end\n"
+    "    f = 3";
+
+  const char* msg = "can't assign to let field 'f' more than once";
+  const char* info = "'f' may already be assigned here";
+  DO(check_all_errors(src,
+    {{9, 7, msg, {{4, 5, info}}},
+     {11, 5, msg, {{4, 5, info}}}}));
+}
+
 TEST_F(VerifyTest, LetFieldAssignedAfterWithPointsAtAssignmentOnReachingPath)
 {
-  // Only the error reaches f = 3, and it passes f = 1, not f = 2. The walk of
-  // the dispose clause made for the normal end of the with block is reused for
-  // the error.
+  // Only the error reaches f = 3, and it passes f = 1, not f = 2. The dispose
+  // clause also runs for the normal end of the with block, which passes f = 2.
   const char* src =
     "class D\n"
     "  new create() => None\n"
@@ -29622,8 +29639,8 @@ TEST_F(VerifyTest,
   LetFieldAssignedAfterNestedTryPointsAtAssignmentOnReachingPath)
 {
   // Only the inner else clause's error reaches f = 3, and it passes f = 2. The
-  // walk of the then clause made for the normal exit is reused for the error,
-  // so the then clause must not be a no-op.
+  // then clause also runs for the normal exit. The `let` is there because the
+  // compiler doesn't walk a clause that is a no-op.
   const char* src =
     "class C\n"
     "  let f: U32\n"
@@ -29654,9 +29671,8 @@ TEST_F(VerifyTest,
 
 TEST_F(VerifyTest, LetFieldAssignedInThenClauseAndAfterPointsAtThenClause)
 {
-  // Both inner exits are errors that run the then clause, and the walk made for
-  // the first is reused for the second. The then clause assigns f itself, so
-  // the reused walk keeps its own assignment.
+  // The inner else clause's error runs the then clause, which assigns f. So
+  // f = 2 is reported with that assignment.
   const char* src =
     "class C\n"
     "  let f: U32\n"
@@ -31267,8 +31283,8 @@ TEST_F(VerifyTest, BreakThroughReassigningThenCompiles)
 
 TEST_F(VerifyTest, LoopExitInThenClauseReportedOnce)
 {
-  // #8033: the walker walks the then clause once for each distinct exit state.
-  // The loop in it is reported once.
+  // The return and the error reach the then clause with different states. The
+  // loop in it is reported once.
   const char* src =
     "class Box\n"
     "primitive Sink\n"
@@ -31295,7 +31311,7 @@ TEST_F(VerifyTest, LoopExitInThenClauseReportedOnce)
 
 TEST_F(VerifyTest, ConsumedThisInThenClauseReportedOnce)
 {
-  // #8033: the walker walks the then clause once for each distinct exit state.
+  // The return and the error reach the then clause with different states.
   const char* src =
     "class Box\n"
     "primitive Sink\n"
@@ -31320,7 +31336,7 @@ TEST_F(VerifyTest, ConsumedThisInThenClauseReportedOnce)
 
 TEST_F(VerifyTest, ThisLoopExitInThenClauseReportedOnce)
 {
-  // #8033: the walker walks the then clause once for each distinct exit state.
+  // The return and the error reach the then clause with different states.
   const char* src =
     "class Box\n"
     "primitive Sink\n"
@@ -32116,7 +32132,7 @@ TEST_F(VerifyTest, ConditionWithAnUnreportedConsumeIsWalkedAgain)
   DO(test_expected_errors(src.c_str(), "verify", errs));
   check_error_info(0, 24, 28, "'k' is consumed here", 15, 14);
   check_error_info(1, 18, 11, "'k' is consumed here", 24, 20);
-  check_error_info(2, 32, 24, "'k' is consumed here", 24, 20);
+  check_error_info(2, 32, 24, "'k' is consumed here", 15, 14);
   check_error_info(3, 17, 9, "'k' is consumed here", 32, 16);
 }
 
@@ -32325,43 +32341,6 @@ TEST_F(VerifyTest, ErrorLeavingTwoNestedConditionsReachesTheElseAgain)
   check_error_info(1, 40, 12, "'k' is consumed here", 30, 18);
 }
 
-TEST_F(VerifyTest, ConditionWalkedQuietlyFirstStillReports)
-{
-  // The first walk of the until condition with k consumed is the one after the
-  // continue. It's quiet, because the loop has an error. The walk for the other
-  // way into the then clause reports the read.
-  std::string src = std::string(reuse_header) +
-    "class C\n"
-    "  fun ref m(c: Bool) ? =>\n"
-    "    var k: K iso = K\n"
-    "    try\n"
-    "      P.f()?\n"
-    "    else\n"
-    "      Sink(consume k)\n"
-    "      error\n"
-    "    then\n"
-    "      repeat\n"
-    "        if c then\n"
-    "          Sink(consume k)\n"
-    "          continue\n"
-    "        end\n"
-    "      until\n"
-    "        Look(k)\n"
-    "        while c do None end; c\n"
-    "      end\n"
-    "    end\n";
-
-  const char* errs[] = {
-    "identifier 'k' is consumed when the loop exits",
-    "can't use a consumed local or field in an expression",
-    "can't use a consumed local or field in an expression",
-    NULL};
-  DO(test_expected_errors(src.c_str(), "verify", errs));
-  check_error_info(0, 22, 11, "'k' is consumed here", 21, 16);
-  check_error_info(1, 21, 24, "'k' is consumed here", 16, 12);
-  check_error_info(2, 25, 14, "'k' is consumed here", 16, 12);
-}
-
 TEST_F(VerifyTest, ConditionVarFromAnotherLoopsWalkNotReported)
 {
   // A walk from the back edge of a loop doesn't reset x, and the first walk of
@@ -32393,14 +32372,14 @@ TEST_F(VerifyTest, ConditionVarFromAnotherLoopsWalkNotReported)
     "    end\n";
 
   const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
     "identifier 'k' is consumed when the loop exits",
-    "can't use a consumed local or field in an expression",
-    "can't use a consumed local or field in an expression",
     NULL};
   DO(test_expected_errors(src.c_str(), "verify", errs));
-  check_error_info(0, 19, 7, "'k' is consumed here", 31, 14);
-  check_error_info(1, 25, 16, "'k' is consumed here", 16, 12);
-  check_error_info(2, 31, 22, "'k' is consumed here", 16, 12);
+  check_error_info(0, 25, 16, "'k' is consumed here", 16, 12);
+  check_error_info(1, 31, 22, "'k' is consumed here", 16, 12);
+  check_error_info(2, 19, 7, "'k' is consumed here", 31, 14);
 }
 
 TEST_F(VerifyTest, LoopInConditionAfterSecondWalkOfOuterBodyReports)
@@ -32450,18 +32429,18 @@ TEST_F(VerifyTest, LoopInConditionAfterSecondWalkOfOuterBodyReports)
 
   const char* errs[] = {
     "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
     "identifier 'p' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
     "identifier 'q' is consumed when the loop exits",
-    "can't use a consumed local or field in an expression",
-    "can't use a consumed local or field in an expression",
     "can't use a consumed local or field in an expression",
     NULL};
   DO(test_expected_errors(src.c_str(), "verify", errs));
   check_error_info(0, 28, 15, "'k' is consumed here", 27, 20);
-  check_error_info(1, 38, 13, "'p' is consumed here", 37, 18);
-  check_error_info(2, 23, 9, "'q' is consumed here", 40, 16);
-  check_error_info(3, 37, 26, "'p' is consumed here", 19, 14);
-  check_error_info(4, 40, 24, "'q' is consumed here", 20, 14);
+  check_error_info(1, 37, 26, "'p' is consumed here", 19, 14);
+  check_error_info(2, 38, 13, "'p' is consumed here", 37, 18);
+  check_error_info(3, 40, 24, "'q' is consumed here", 20, 14);
+  check_error_info(4, 23, 9, "'q' is consumed here", 40, 16);
   check_error_info(5, 47, 12, "'k' is consumed here", 27, 20);
 }
 
@@ -32942,6 +32921,1765 @@ TEST_F(VerifyTest, LoopPartConsumeAndReassignAtDepth70Compiles)
   TEST_COMPILE(src.c_str());
 }
 
+// The start of the programs in the tests of `then` clauses below.
+static const char* then_clause_header =
+  "primitive Sink\n"
+  "  fun apply(s: Any tag) => None\n"
+  "class iso K\n"
+  "  new iso create() => None\n";
+
+// A method whose body nests `depth` levels. For level i, `level` returns the
+// code before the next level, and `end` is the code after it. `locals` has the
+// prefixes of the K iso locals that each level gets.
+static std::string nested_then_src(const char* signature, const char* locals,
+  int depth, std::string (*level)(const std::string& i), const char* end)
+{
+  std::string src = std::string(then_clause_header) + signature;
+
+  for(const char* l = locals; *l != '\0'; l++)
+  {
+    for(int i = 0; i < depth; i++)
+      src += std::string("    var ") + *l + std::to_string(i) + ": K iso = K\n";
+  }
+
+  for(int i = 0; i < depth; i++)
+    src += level(std::to_string(i));
+
+  src += "    None\n";
+
+  for(int i = 0; i < depth; i++)
+    src += end;
+
+  return src;
+}
+
+// In each test that uses this depth, paths with different states enter each
+// `then` clause, and the clause holds the next level. A separate walk of the
+// clause for each state would multiply the walks at each level, so this depth
+// would not finish.
+static const int then_depth = 40;
+
+TEST_F(VerifyTest, NestedThenClausesConsumeOnReturn)
+{
+  std::string src = nested_then_src(
+    "primitive P\n  fun f(c: Bool) =>\n", "k", then_depth,
+    [](const std::string& i) -> std::string
+    {
+      return
+        "    try\n"
+        "      if c then Sink(consume k" + i + "); return end\n"
+        "      if c then error end\n"
+        "    then\n";
+    },
+    "    end\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, NestedThenClausesConsumeOnError)
+{
+  std::string src = nested_then_src(
+    "primitive P\n  fun f(c: Bool) ? =>\n", "k", then_depth,
+    [](const std::string& i) -> std::string
+    {
+      return
+        "    try\n"
+        "      if c then Sink(consume k" + i + "); error end\n"
+        "    else\n"
+        "      error\n"
+        "    then\n";
+    },
+    "    end\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, NestedThenClausesConsumeOnJumps)
+{
+  std::string src = nested_then_src(
+    "primitive P\n  fun f(c: Bool) =>\n", "kj", then_depth,
+    [](const std::string& i) -> std::string
+    {
+      return
+        "    while c do\n"
+        "    try\n"
+        "      if c then Sink(consume k" + i + "); break end\n"
+        "      if c then Sink(consume j" + i + "); continue end\n"
+        "      if c then\n"
+        "        Sink(consume k" + i + ")\n"
+        "        Sink(consume j" + i + ")\n"
+        "        break\n"
+        "      end\n"
+        "    then\n"
+        "      k" + i + " = K\n"
+        "      j" + i + " = K\n";
+    },
+    "    end\n    end\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, NestedThenClausesReturnThroughDispose)
+{
+  std::string src = nested_then_src(
+    "class D\n"
+    "  new create() => None\n"
+    "  fun ref dispose() => None\n"
+    "primitive P\n  fun f(c: Bool) =>\n", "k", then_depth,
+    [](const std::string& i) -> std::string
+    {
+      return
+        "    try\n"
+        "      with d = D do\n"
+        "        if c then Sink(consume k" + i + "); return end\n"
+        "      end\n"
+        "    then\n";
+    },
+    "    end\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, NestedThenClausesAssignLetFieldOnSomePaths)
+{
+  std::string fields = "class P\n";
+
+  for(int i = 0; i < then_depth; i++)
+    fields += "  let x" + std::to_string(i) + ": U8\n";
+
+  fields += "  new create(c: Bool) ? =>\n";
+
+  std::string src = nested_then_src(fields.c_str(), "", then_depth,
+    [](const std::string& i) -> std::string
+    {
+      return
+        "    try\n"
+        "      if c then error end\n"
+        "      x" + i + " = 1\n"
+        "    else\n"
+        "      error\n"
+        "    then\n";
+    },
+    "    end\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, NestedThenClausesInCodeThatCantRun)
+{
+  // The compile errors jump away, so nothing runs the return after them. The
+  // `var` gives each `then` clause a scope of its own.
+  std::string src = nested_then_src(
+    "primitive P\n  fun f(c: Bool) =>\n", "", then_depth,
+    [](const std::string& i) -> std::string
+    {
+      return
+        "    try\n"
+        "      if c then error end\n"
+        "      ifdef \"n\" then\n"
+        "        try\n"
+        "          if c then error end\n"
+        "          ifdef \"m\" then compile_error \"a\"\n"
+        "          else compile_error \"b\" end\n"
+        "        else\n"
+        "          ifdef \"m\" then compile_error \"a\"\n"
+        "          else compile_error \"b\" end\n"
+        "        then\n"
+        "          if c then return end\n"
+        "        end\n"
+        "      end\n"
+        "    then\n"
+        "      var u" + i + ": U8\n"
+        "      u" + i + " = 1\n";
+    },
+    "    end\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, ThenClauseKeepsTheStateOfEachExit)
+{
+  // In all cases but the last, the error and the normal end of the inner `try`
+  // enter its `then` clause with different states. Each exit keeps its own
+  // state after the clause.
+  const char* consumed_msg =
+    "can't use a consumed local or field in an expression";
+
+  struct { const char* body; const char* error; } cases[] =
+  {
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "      Sink(consume k)\n"
+      "    else\n"
+      "      k = K\n"
+      "    end\n",
+      NULL},
+    {"    try\n"
+      "      try\n"
+      "        if c then error end\n"
+      "        Sink(consume k)\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "      Sink(consume k)\n"
+      "    else\n"
+      "      Sink(consume k)\n"
+      "    end\n",
+      consumed_msg},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(consume k)\n"
+      "    end\n",
+      consumed_msg},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then k = K end\n"
+      "      end\n"
+      "      Sink(consume k)\n"
+      "    else\n"
+      "      k = K\n"
+      "    end\n",
+      NULL},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then k = K end\n"
+      "      end\n"
+      "      Sink(consume k)\n"
+      "    else\n"
+      "      Sink(consume k)\n"
+      "    end\n",
+      consumed_msg},
+    {"    try\n"
+      "      try\n"
+      "        if c then error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        Sink(consume k)\n"
+      "      end\n"
+      "      Sink(consume k)\n"
+      "    else\n"
+      "      k = K\n"
+      "    end\n",
+      consumed_msg}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      "primitive P\n"
+      "  fun f(c: Bool, d: Bool) =>\n"
+      "    var k: K iso = K\n" + c.body;
+
+    if(c.error == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+TEST_F(VerifyTest, ThenClauseKeepsTheAssignmentsOfEachExit)
+{
+  const char* undefined_msg =
+    "can't use an undefined variable in an expression";
+
+  struct { const char* body; const char* error; } cases[] =
+  {
+    {"    try\n"
+      "      try\n"
+      "        if c then u = 1; error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "      u = 2\n"
+      "    else\n"
+      "      Sink(u)\n"
+      "    end\n"
+      "    u = 3\n",
+      NULL},
+    {"    try\n"
+      "      try\n"
+      "        if c then u = 1; error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "      Sink(u)\n"
+      "    else\n"
+      "      Sink(u)\n"
+      "    end\n"
+      "    u = 3\n",
+      undefined_msg}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      "primitive P\n"
+      "  fun f(c: Bool, d: Bool) =>\n"
+      "    var k: K iso = K\n"
+      "    var u: U8\n" + c.body;
+
+    if(c.error == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+TEST_F(VerifyTest, ThenClauseKeepsTheLetAssignmentsOfEachExit)
+{
+  const char* let_msg =
+    "can't assign to let field 'y' more than once";
+
+  struct { const char* body; const char* error; } cases[] =
+  {
+    {"    x = 1\n"
+      "    try\n"
+      "      try\n"
+      "        if c then y = 1; error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "      y = 2\n"
+      "    else\n"
+      "      x = 3\n"
+      "    end\n",
+      NULL},
+    {"    x = 1\n"
+      "    try\n"
+      "      try\n"
+      "        if c then y = 1; error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "      y = 2\n"
+      "    else\n"
+      "      y = 3\n"
+      "    end\n",
+      let_msg},
+    {"    x = 1\n"
+      "    try\n"
+      "      try\n"
+      "        if c then y = 1; error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        try\n"
+      "          if d then error end\n"
+      "        else\n"
+      "          x = 2\n"
+      "        then\n"
+      "          y = 4\n"
+      "        end\n"
+      "      end\n"
+      "    else\n"
+      "      x = 3\n"
+      "    end\n",
+      let_msg}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class P\n"
+      "  var x: U8\n"
+      "  let y: U8\n"
+      "  new create(c: Bool, d: Bool) =>\n") + c.body;
+
+    if(c.error == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+TEST_F(VerifyTest, NestedThenClauseKeepsTheStateOfEachExit)
+{
+  // An exit from the inner `then` clause carries what each exit through the
+  // outer one did before it.
+  const char* consumed_msg =
+    "can't use a consumed local or field in an expression";
+
+  struct { const char* body; const char* error; } cases[] =
+  {
+    {"    try\n"
+      "      if c then error end\n"
+      "    then\n"
+      "      try\n"
+      "        u = 1\n"
+      "        try\n"
+      "          if c then error end\n"
+      "        then\n"
+      "          if d then error end\n"
+      "        end\n"
+      "      end\n"
+      "    end\n"
+      "    Sink(u)\n",
+      NULL},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        try\n"
+      "          if d then error end\n"
+      "        else\n"
+      "          error\n"
+      "        then\n"
+      "          if c then None end\n"
+      "        end\n"
+      "      end\n"
+      "      Sink(consume k)\n"
+      "    else\n"
+      "      k = K\n"
+      "    end\n"
+      "    u = 1\n",
+      NULL},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        try\n"
+      "          if d then error end\n"
+      "        else\n"
+      "          error\n"
+      "        then\n"
+      "          if c then None end\n"
+      "        end\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(consume k)\n"
+      "    end\n"
+      "    u = 1\n",
+      consumed_msg},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        try\n"
+      "          if d then error end\n"
+      "        else\n"
+      "          if c then u = 1 end\n"
+      "        then\n"
+      "          if c then None end\n"
+      "        end\n"
+      "      end\n"
+      "      Sink(consume k)\n"
+      "    else\n"
+      "      k = K\n"
+      "    end\n"
+      "    u = 2\n",
+      NULL},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume k); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        try\n"
+      "          if d then u = 1; error end\n"
+      "        else\n"
+      "          u = 2\n"
+      "        then\n"
+      "          k = K\n"
+      "        end\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(consume k)\n"
+      "    end\n"
+      "    u = 3\n",
+      NULL},
+    {"    try\n"
+      "      while c do\n"
+      "        try\n"
+      "          Sink(consume k)\n"
+      "          if d then error end\n"
+      "          k = K\n"
+      "        else\n"
+      "          error\n"
+      "        then\n"
+      "          try\n"
+      "            if c then error end\n"
+      "          else\n"
+      "            None\n"
+      "          then\n"
+      "            if d then None end\n"
+      "          end\n"
+      "        end\n"
+      "      end\n"
+      "    else\n"
+      "      k = K\n"
+      "    end\n"
+      "    Sink(consume k)\n"
+      "    u = 1\n",
+      NULL},
+    {"    try\n"
+      "      while c do\n"
+      "        try\n"
+      "          Sink(consume k)\n"
+      "          if d then error end\n"
+      "          k = K\n"
+      "        else\n"
+      "          error\n"
+      "        then\n"
+      "          try\n"
+      "            if c then error end\n"
+      "          else\n"
+      "            None\n"
+      "          then\n"
+      "            if d then None end\n"
+      "          end\n"
+      "        end\n"
+      "      end\n"
+      "    else\n"
+      "      None\n"
+      "    end\n"
+      "    Sink(consume k)\n"
+      "    u = 1\n",
+      consumed_msg}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      "primitive P\n"
+      "  fun f(c: Bool, d: Bool) =>\n"
+      "    var k: K iso = K\n"
+      "    var u: U8\n" + c.body;
+
+    if(c.error == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+TEST_F(VerifyTest, ThenClauseKeepsTheStateOfThis)
+{
+  // As ThenClauseKeepsTheStateOfEachExit, with `this` consumed on some exits.
+  struct { const char* body; bool valid; } cases[] =
+  {
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume this); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "      Sink(this)\n"
+      "    end\n",
+      true},
+    {"    try\n"
+      "      try\n"
+      "        if c then Sink(consume this); error end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n"
+      "        if d then None end\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(this)\n"
+      "    end\n",
+      false},
+    // The consume reaches the last line only through an error in the innermost
+    // `then` clause.
+    {"    try\n"
+      "      if c then error end\n"
+      "    then\n"
+      "      try\n"
+      "        try\n"
+      "          Sink(consume this)\n"
+      "        then\n"
+      "          if d then error end\n"
+      "        end\n"
+      "        return\n"
+      "      end\n"
+      "    end\n"
+      "    Sink(this)\n",
+      false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      "class C\n"
+      "  fun iso f(c: Bool, d: Bool) =>\n" + c.body;
+
+    if(c.valid)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(),
+        "can't use a consumed 'this' in an expression");
+  }
+}
+
+TEST_F(VerifyTest, ThenClauseAfterCallErrorKeepsConsume)
+{
+  // Only the error of the call takes k to the `then` clause consumed.
+  std::string src = std::string(then_clause_header) +
+    "primitive P\n"
+    "  fun g() ? => if true then error end\n"
+    "  fun f(c: Bool, d: Bool) ? =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      if c then error end\n"
+    "    else\n"
+    "      if d then Sink(consume k); g()?; k = K end\n"
+    "    then\n"
+    "      Sink(consume k)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ThenClauseUseReachedByTwoKindsOfExitReportedOnce)
+{
+  // The return takes k to the `then` clause without a value, and the others
+  // take it there consumed. The use gets one error.
+  std::string src = std::string(then_clause_header) +
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso\n"
+    "    try\n"
+    "      if c then return end\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "      if d then error end\n"
+    "    then\n"
+    "      Sink(consume k)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, CallInThenClauseReportsTheFieldsConsumedOnEveryExit)
+{
+  // The error takes x to the `then` clause consumed, and the end of the body
+  // takes y. The call uses both.
+  std::string src = std::string(then_clause_header) +
+    "  fun z() => None\n"
+    "class P\n"
+    "  var x: K iso = K\n"
+    "  var y: K iso = K\n"
+    "  fun ref g() => x.z(); y.z()\n"
+    "  fun ref f(c: Bool) =>\n"
+    "    (x, y) =\n"
+    "      try\n"
+    "        try\n"
+    "          if c then Sink(consume x); error end\n"
+    "          Sink(consume y)\n"
+    "        else\n"
+    "          error\n"
+    "        then\n"
+    "          g()\n"
+    "        end\n"
+    "        (K, K)\n"
+    "      else\n"
+    "        (K, K)\n"
+    "      end\n";
+
+  DO(check_all_errors(src.c_str(),
+    {{19, 11, "can't call 'g' while 'x' is consumed",
+      {{9, 18, "this uses field 'x', which the compiler can't tell apart from"
+        " the consumed field"},
+       {14, 26, "'x' is consumed here"},
+       {9, 25, "this uses field 'y', which the compiler can't tell apart from"
+        " the consumed field"},
+       {15, 16, "'y' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, TypeQueryInClauseOrConditionCompiles)
+{
+  // To type `this` or an assignment in each clause or condition, the expr pass
+  // walks the method up to it. Other keys, which that type doesn't need, are
+  // used in an earlier statement or operand or in the same statement.
+  const char* bodies[] =
+  {
+    "class C\n"
+    "  let n: Bool\n"
+    "  new create(n': Bool, ok: Bool) =>\n"
+    "    while ok and (None; n') and Bar(this) do break end\n"
+    "    n = n'\n",
+    "class C\n"
+    "  new create(p: Bool, x: Bool) =>\n"
+    "    try error else return then\n"
+    "      if p and (None; x) and Bar(this) then None end\n"
+    "    end\n",
+    "class C\n"
+    "  fun f(p: Bool, x: (Bool | None)) =>\n"
+    "    var y: U8\n"
+    "    match x\n"
+    "    | let n: Bool =>\n"
+    "      while p and (None; n) and (y = 2; true) do None end\n"
+    "    end\n"
+    "    y = 3\n",
+    "class C\n"
+    "  fun f(m: (K iso | None)) ? =>\n"
+    "    var y: K iso = K\n"
+    "    Sink(consume y)\n"
+    "    y = K\n"
+    "    match consume m\n"
+    "    | let i: K iso =>\n"
+    "      try error else error then\n"
+    "        None\n"
+    "        y = consume i\n"
+    "      end\n"
+    "    end\n",
+    "class D\n"
+    "  var a: String\n"
+    "  new create(p: U64) =>\n"
+    "    try error else return then\n"
+    "      None\n"
+    "      consume p + P.num(this)\n"
+    "      a = \"\"\n"
+    "    end\n"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      "primitive Bar\n"
+      "  fun apply(a: Any tag): Bool => true\n"
+      "primitive P\n"
+      "  fun num(a: Any tag): U64 => 1\n" + body;
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The start of a method whose code is in a clause that can't run.
+static const char* start_of_code_that_cant_run =
+  "primitive P\n"
+  "  fun f(c: Bool, d: Bool) =>\n"
+  "    ifdef \"o\" then\n"
+  "    try\n"
+  "      if c then error end\n"
+  "      ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+  "    else\n"
+  "      ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+  "    then\n";
+
+// A return that nothing runs: the compile errors before it jump away.
+static const char* return_that_cant_run =
+  "    ifdef \"nb\" then\n"
+  "      try\n"
+  "        if c then error end\n"
+  "        ifdef \"mb\" then compile_error \"a\""
+  " else compile_error \"b\" end\n"
+  "      else\n"
+  "        ifdef \"mb\" then compile_error \"a\""
+  " else compile_error \"b\" end\n"
+  "      then\n"
+  "        if c then return end\n"
+  "      end\n"
+  "    end\n";
+
+TEST_F(VerifyTest, ThenClauseInCodeThatCantRunKeepsItsExitsApart)
+{
+  // Everything after `start` is in a clause that can't run. In it, the return
+  // of return_that_cant_run enters a `then` clause with k consumed or z without
+  // a value. That state must not reach the code after the clause. Only the
+  // other paths that enter the clause go on to that code.
+  std::string start = std::string(then_clause_header) +
+    start_of_code_that_cant_run;
+
+  struct { const char* before; const char* after; } cases[] =
+  {
+    {"    var z: U8\n"
+      "    try\n"
+      "      try\n",
+      "        z = 1\n"
+      "      then\n"
+      "        if c then error end\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(z)\n"
+      "    end\n"
+      "    z = 2\n"},
+    {"    var k: K iso = K\n"
+      "    try\n"
+      "      try\n"
+      "        Sink(consume k)\n",
+      "        k = K\n"
+      "      then\n"
+      "        if c then error end\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(consume k)\n"
+      "    end\n"},
+    {"    var k: K iso = K\n"
+      "    while c do\n"
+      "      try\n"
+      "        try\n"
+      "          Sink(consume k)\n",
+      "          k = K\n"
+      "        then\n"
+      "          if c then break end\n"
+      "        end\n"
+      "      then\n"
+      "        if c then None end\n"
+      "      end\n"
+      "    end\n"
+      "    Sink(consume k)\n"},
+    {"    var k: K iso = K\n"
+      "    while c do\n"
+      "      try\n"
+      "        Sink(consume k)\n",
+      "        k = K\n"
+      "      then\n"
+      "        if c then break end\n"
+      "      end\n"
+      "    end\n"
+      "    Sink(consume k)\n"},
+    {"    var k: K iso = K\n"
+      "    while c do\n"
+      "      try\n"
+      "        try\n"
+      "          Sink(consume k)\n",
+      "          k = K\n"
+      "        then\n"
+      "          if c then continue end\n"
+      "        end\n"
+      "      then\n"
+      "        if c then None end\n"
+      "      end\n"
+      "    end\n"
+      "    Sink(consume k)\n"},
+    {"    if c then\n"
+      "      var z: U8\n"
+      "      try\n",
+      "        z = 1\n"
+      "      then\n"
+      "        if c then return end\n"
+      "      end\n"
+      "      Sink(z)\n"
+      "      return\n"
+      "    end\n"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.after);
+    TearDown();
+    SetUp();
+    std::string src = start + c.before + return_that_cant_run + c.after +
+      "    end\n"
+      "    end\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, ThenClauseInCodeThatCantRunKeepsItsConsumingExit)
+{
+  // The return of return_that_cant_run enters the inner `then` clause with k
+  // consumed, and the jump in the clause takes that to the outer one.
+  for(const char* jump : {"return", "break", "continue"})
+  {
+    SCOPED_TRACE(jump);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      start_of_code_that_cant_run +
+      "    var k: K iso = K\n"
+      "    while c do\n"
+      "      try\n"
+      "        try\n"
+      "          Sink(consume k)\n" +
+      return_that_cant_run +
+      "          k = K\n"
+      "        then\n"
+      "          if c then " + jump + " end\n"
+      "          k = K\n"
+      "        end\n"
+      "      then\n"
+      "        Sink(consume k)\n"
+      "        k = K\n"
+      "      end\n"
+      "    end\n"
+      "    end\n"
+      "    end\n";
+
+    TEST_ERRORS_1(src.c_str(),
+      "can't use a consumed local or field in an expression");
+  }
+}
+
+TEST_F(VerifyTest, ErrorInClauseInCodeThatCantRunKeepsConsume)
+{
+  // As ThenClauseInCodeThatCantRunKeepsItsConsumingExit, with an error that
+  // leaves the inner clause.
+  struct { const char* before; const char* raise; const char* after; } cases[] =
+  {
+    {"", "error", ""},
+    {"", "Q()?", ""},
+    {"      with x = D do\n", "error", "      end\n"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.before) + c.raise);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      "primitive Q\n"
+      "  fun apply() ? => if true then error end\n"
+      "class D\n"
+      "  new create() => None\n"
+      "  fun ref dispose() => None\n" +
+      start_of_code_that_cant_run +
+      "    var k: K iso = K\n"
+      "    try\n"
+      "      try\n"
+      "        if c then error end\n"
+      "      else\n" + c.before +
+      "        try\n"
+      "          Sink(consume k)\n" +
+      return_that_cant_run +
+      "          k = K\n"
+      "        then\n"
+      "          if c then " + c.raise + " end\n"
+      "          k = K\n"
+      "        end\n" + c.after +
+      "      then\n"
+      "        Sink(consume k)\n"
+      "        k = K\n"
+      "      end\n"
+      "    end\n"
+      "    end\n"
+      "    end\n";
+
+    TEST_ERRORS_1(src.c_str(),
+      "can't use a consumed local or field in an expression");
+  }
+}
+
+TEST_F(VerifyTest, ThenClauseInCodeThatCantRunWithOneKindOfExitCompiles)
+{
+  std::string start = std::string(then_clause_header) +
+    start_of_code_that_cant_run;
+  std::string end =
+    "    end\n"
+    "    end\n";
+
+  {
+    SCOPED_TRACE("no exit of a clause that can't run");
+    std::string src = start +
+      "    var z: U8 = 1\n"
+      "    try\n"
+      "      try\n"
+      "        if c then error end\n"
+      "      then\n"
+      "        if c then return end\n"
+      "      end\n"
+      "    then\n"
+      "      Sink(z)\n"
+      "    end\n" + end;
+    TEST_COMPILE(src.c_str());
+  }
+
+  // The body and the else clause always jump away. Only the return of
+  // return_that_cant_run enters the `then` clause.
+  std::string always_jumps =
+    "        ifdef \"q\" then compile_error \"a\""
+    " else compile_error \"b\" end\n";
+  std::string only_that_return = std::string(return_that_cant_run) +
+    always_jumps +
+    "      else\n" +
+    always_jumps +
+    "      then\n";
+
+  struct { const char* name; const char* before; const char* after; } cases[] =
+  {
+    {"return in the clause",
+      "    if c then\n"
+      "      var z: U8\n"
+      "      try\n"
+      "        if d then error end\n"
+      "        z = 1\n",
+      "        if c then return end\n"
+      "      end\n"
+      "    end\n"},
+    {"error in the clause",
+      "    var u: U8\n"
+      "    try\n"
+      "      u = 1\n"
+      "      try\n"
+      "        if d then error end\n",
+      "        if c then error end\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(u)\n"
+      "    end\n"
+      "    u = 2\n"},
+    {"break with a value in the clause",
+      "    while\n"
+      "      var w: U8\n"
+      "      w = 1\n"
+      "      c\n"
+      "    do\n"
+      "      try\n"
+      "        if d then error end\n",
+      "        if c then break None end\n"
+      "      end\n"
+      "    end\n"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    std::string src = start + c.before + only_that_return + c.after + end;
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, LoopInThenClauseConsumesThisRejected)
+{
+  // The loop rule doesn't check code that can't run. The consume in the loop
+  // reaches itself in the next iteration, and the error takes it to the inner
+  // else clause.
+  std::string src = std::string(then_clause_header) +
+    "class C\n"
+    "  fun iso f(c: Bool, d: Bool) =>\n"
+    "    ifdef \"o\" then\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+    "    else\n"
+    "      ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+    "    then\n"
+    "      try\n"
+    "        while c do\n"
+    "          if d then error end\n"
+    "          Sink(consume this)\n"
+    "        end\n"
+    "      else\n"
+    "        Sink(this)\n"
+    "      end\n"
+    "    end\n"
+    "    end\n";
+
+  TEST_ERRORS_2(src.c_str(), "can't use a consumed 'this' in an expression",
+    "can't use a consumed 'this' in an expression");
+}
+
+TEST_F(VerifyTest, NestedLoopsWithBodyLocalsCompile)
+{
+  // Each loop's body consumes a local that it declares. That is no reason to
+  // walk the body again. With two walks at each level, this wouldn't finish.
+  std::string body = "None\n";
+
+  for(int i = 0; i < 40; i++)
+  {
+    std::string k = "k" + std::to_string(i);
+    body = "while c do var " + k + ": K iso = K\n" + body + "Sink(consume " +
+      k + ") end\n";
+  }
+
+  std::string src = std::string(then_clause_header) +
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n" + body;
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopInThenClauseAfterReassignRejected)
+{
+  // Every path enters the outer `then` clause with k consumed, and the clause
+  // assigns k. So not every path enters the inner clause with k consumed, and
+  // the error in the loop takes the consume of the iteration before it to the
+  // last `Sink(consume k)`.
+  std::string src = std::string(then_clause_header) +
+    start_of_code_that_cant_run +
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      Sink(consume k)\n"
+    "    then\n"
+    "      k = K\n"
+    "      try\n"
+    "        try\n"
+    "          Sink(consume k)\n" +
+    return_that_cant_run +
+    "          k = K\n"
+    "        then\n"
+    "          while c do\n"
+    "            if d then error end\n"
+    "            k = K\n"
+    "            Sink(consume k)\n"
+    "          end\n"
+    "          k = K\n"
+    "        end\n"
+    "      else\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end\n"
+    "    end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConditionReadsLocalConsumedAtContinueRejected)
+{
+  // The walk of the until condition from the end of the body, where k has a
+  // value, doesn't serve for the walk from the continue.
+  std::string src = std::string(then_clause_header) +
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      k = K\n"
+    "    until\n"
+    "      Sink(k)\n"
+    "      while c do None end\n"
+    "      c\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConditionReadsLocalConsumedOnSomePathsAtContinueRejected)
+{
+  // Only the return enters the then clause with k consumed, so at the continue k
+  // is consumed on some paths and not on others.
+  std::string src = std::string(then_clause_header) +
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      if c then Sink(consume k); return end\n"
+    "    then\n"
+    "      repeat\n"
+    "        if c then continue end\n"
+    "        k = K\n"
+    "      until\n"
+    "        Sink(k)\n"
+    "        while c do None end\n"
+    "        c\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConditionReadsThisConsumedAtContinueRejected)
+{
+  // The loop is in a clause that can't run, where no error is reported for a
+  // consume that reaches the end of a loop part.
+  std::string src = std::string(then_clause_header) +
+    "class C\n"
+    "  fun iso f(c: Bool) =>\n"
+    "    ifdef \"o\" then\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+    "      else\n"
+    "        ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+    "      then\n"
+    "        repeat\n"
+    "          if c then Sink(consume this); continue end\n"
+    "        until\n"
+    "          Sink(this)\n"
+    "          while c do None end\n"
+    "          c\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  const char* errs[] = {"can't use a consumed 'this' in an expression", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(0, 17, 16, "'this' is consumed here", 15, 26);
+}
+
+TEST_F(VerifyTest, ReusedConditionWalkConsumesThis)
+{
+  // The condition consumes `this`, so it is consumed in the else clause. Only
+  // the continue goes there, with j consumed. The condition doesn't use j, so
+  // its walk from the end of the body serves for the continue too.
+  std::string src = std::string(then_clause_header) +
+    "class C\n"
+    "  fun iso f(c: Bool) =>\n"
+    "    var j: K iso = K\n"
+    "    ifdef \"o\" then\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+    "      else\n"
+    "        ifdef \"p\" then compile_error \"a\" else compile_error \"b\" end\n"
+    "      then\n"
+    "        repeat\n"
+    "          if c then Sink(consume j); continue end\n"
+    "        until\n"
+    "          if c then Sink(consume this) end\n"
+    "          while c do None end\n"
+    "          c\n"
+    "        else\n"
+    "          Sink(this)\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed 'this' in an expression",
+    "can't use a consumed 'this' in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  check_error_info(2, 22, 16, "'this' is consumed here", 18, 26);
+}
+
+TEST_F(VerifyTest, ExitFromConditionAfterContinueCarriesConsume)
+{
+  // An exit leaves the until condition. From the continue, it takes the consume
+  // of k to code after the loop. From the end of the body, it doesn't.
+  std::string start = std::string(then_clause_header) +
+    "primitive E\n"
+    "  fun apply() ? => error\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n";
+
+  const char* const cases[] =
+  {
+    // An error.
+    "    try\n"
+    "      repeat\n"
+    "        if c then continue end\n"
+    "        k = K\n"
+    "      until\n"
+    "        while c do None end\n"
+    "        E()?\n"
+    "        c\n"
+    "      end\n"
+    "    else\n"
+    "      Sink(k)\n"
+    "    end\n",
+    // An error before a loop whose own condition has a loop.
+    "    try\n"
+    "      repeat\n"
+    "        if c then continue end\n"
+    "        k = K\n"
+    "      until\n"
+    "        E()?\n"
+    "        while\n"
+    "          while c do None end\n"
+    "          c\n"
+    "        do\n"
+    "          None\n"
+    "        end\n"
+    "        c\n"
+    "      end\n"
+    "    else\n"
+    "      Sink(k)\n"
+    "    end\n",
+    // A return.
+    "    try\n"
+    "      repeat\n"
+    "        if c then continue end\n"
+    "        k = K\n"
+    "      until\n"
+    "        while c do None end\n"
+    "        if c then return end\n"
+    "        c\n"
+    "      end\n"
+    "      k = K\n"
+    "    then\n"
+    "      Sink(k)\n"
+    "    end\n",
+    // A break with a value, which skips the else clause.
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      k = K\n"
+    "    until\n"
+    "      while c do None end\n"
+    "      if c then break None end\n"
+    "      c\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(k)\n"
+  };
+
+  for(const char* code : cases)
+  {
+    SCOPED_TRACE(code);
+    TearDown();
+    SetUp();
+
+    std::string src = start + code;
+    TEST_ERRORS_1(src.c_str(),
+      "can't use a consumed local or field in an expression");
+  }
+}
+
+TEST_F(VerifyTest, ConditionWalkedQuietlyFirstStillReports)
+{
+  // For the outer return that can't run, the inner then clause is walked again,
+  // with j not consumed. The earlier walks reported the read of j in the body,
+  // so their walks of the until condition from the continue were quiet, and only
+  // this one reports the read of k there.
+  std::string src = std::string(then_clause_header) +
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var j: K iso = K\n"
+    "    var k: K iso = K\n"
+    "    try\n" +
+    return_that_cant_run +
+    "      Sink(consume j)\n"
+    "    then\n"
+    "      try\n" +
+    return_that_cant_run +
+    "        None\n"
+    "      then\n"
+    "        repeat\n"
+    "          if c then\n"
+    "            Sink(consume k)\n"
+    "            continue\n"
+    "          end\n"
+    "          Sink(j)\n"
+    "        until\n"
+    "          Sink(k)\n"
+    "          while c do None end\n"
+    "          c\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+TEST_F(VerifyTest, LoopInConditionAfterContinueWithoutConsumeRejected)
+{
+  // The return enters the `then` clause with k consumed, and the other paths
+  // with k defined. On those, k is consumed at the end of the repeat's body
+  // but not at the continue. From the continue, the inner loop consumes k in
+  // one iteration and leaves in the next, and the repeat's else clause takes
+  // that to the last `Sink(consume k)`.
+  std::string src = std::string(then_clause_header) +
+    start_of_code_that_cant_run +
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      if c then Sink(consume k); return end\n"
+    "    then\n"
+    "      try\n"
+    "        repeat\n"
+    "          if c then continue end\n"
+    "          k = K\n"
+    "          Sink(consume k)\n"
+    "        until\n"
+    "          try\n"
+    "            while c do\n"
+    "              if d then break end\n"
+    "              k = K\n"
+    "              Sink(consume k)\n"
+    "            else\n"
+    "              error\n"
+    "            end\n"
+    "            k = K\n"
+    "          end\n"
+    "          c\n"
+    "        else\n"
+    "          error\n"
+    "        end\n"
+    "        k = K\n"
+    "      end\n"
+    "    end\n"
+    "    Sink(consume k)\n"
+    "    end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, NestedLoopsInThenClausesAfterConsumeCompile)
+{
+  // Each loop's body leaves the local of its level consumed. In the first
+  // program, that needs a second walk of the outermost body. In that walk, and
+  // in every walk of the second program, the locals are already consumed where
+  // the loops start, so no loop needs another. The loop rule doesn't check code
+  // that can't run, so these are valid. With two walks at each level, this
+  // wouldn't finish.
+  const int depth = 40;
+  std::string start = std::string(then_clause_header) +
+    start_of_code_that_cant_run;
+  std::string in_body = "None\n";
+  std::string in_cond = "None\n";
+  std::string locals;
+
+  for(int i = 0; i < depth; i++)
+  {
+    std::string k = "k" + std::to_string(i);
+    locals += "var " + k + ": K iso = K\n";
+    in_body = "while c do try None then " + in_body + " end; " + k +
+      " = K; Sink(consume " + k + ") end\n";
+    in_cond = "var " + k + ": K iso = K\n"
+      "try Sink(consume " + k + ") then\n"
+      "while (if c then " + in_cond + " end; c) do " + k +
+      " = K; Sink(consume " + k + ") end\n"
+      "end\n" + k + " = K\n";
+  }
+
+  {
+    SCOPED_TRACE("clauses in loop bodies");
+    std::string src = start + locals + in_body + "end\nend\n";
+    TEST_COMPILE(src.c_str());
+  }
+
+  TearDown();
+  SetUp();
+
+  {
+    SCOPED_TRACE("loops in conditions in clauses");
+    std::string src = start + in_cond + "end\nend\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, NestedLoopConditionsWithBodyLocalsCompile)
+{
+  // The body of each loop declares a local that some paths leave without a
+  // value. That is no reason to walk the condition, which holds the next loop,
+  // again. With two walks of each condition, this wouldn't finish.
+  const char* bodies[] =
+  {
+    "try let z: U8 = e()? end",
+    "if a then let z: U8 = if b then continue else 1 end end"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+
+    for(bool repeat : {false, true})
+    {
+      SCOPED_TRACE(repeat);
+      TearDown();
+      SetUp();
+      std::string cond = "a";
+
+      for(int i = 0; i < 40; i++)
+      {
+        if(repeat)
+          cond = std::string("(repeat ") + body + " until " + cond +
+            " end; a)";
+        else
+          cond = "(while " + cond + " do " + body + " end; a)";
+      }
+
+      std::string src =
+        "primitive P\n"
+        "  fun e(): U8 ? => error\n"
+        "  fun f(a: Bool, b: Bool) =>\n"
+        "    if " + cond + " then None end\n";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(VerifyTest, LoopInThenClauseConsumeInFirstIterationRejected)
+{
+  // The return enters the `then` clause with k consumed, so k can be consumed
+  // both where the loop starts and at its back edge. The other paths enter it
+  // with k defined. On those, the first iteration consumes k, and the second
+  // leaves the loop. The loop rule doesn't check code that can't run, so only
+  // the use of k after the clause has an error.
+  std::string src = std::string(then_clause_header) +
+    start_of_code_that_cant_run +
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      if c then Sink(consume k); return end\n"
+    "    then\n"
+    "      while c do\n"
+    "        if d then break None end\n"
+    "        k = K\n"
+    "        Sink(consume k)\n"
+    "        continue\n"
+    "      else\n"
+    "        k = K\n"
+    "        None\n"
+    "      end\n"
+    "    end\n"
+    "    Sink(consume k)\n"
+    "    end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, LoopInThenClauseErrorAfterConsumeRejected)
+{
+  // As LoopInThenClauseConsumeInFirstIterationRejected, but the return that
+  // enters the clause with k consumed can't run.
+  // An error in the body or the condition of the loop takes the consume of the
+  // iteration before it to the last `Sink(consume k)`.
+  const char* loops[] =
+  {
+    "        while c do\n"
+    "          if d then error end\n"
+    "          k = K\n"
+    "          Sink(consume k)\n"
+    "        end\n",
+    "        repeat\n"
+    "          if d then error end\n"
+    "          k = K\n"
+    "          Sink(consume k)\n"
+    "        until c end\n",
+    "        while\n"
+    "          if d then error end\n"
+    "          c\n"
+    "          do\n"
+    "          k = K\n"
+    "          Sink(consume k)\n"
+    "        end\n",
+    "        while\n"
+    "          if d then error end\n"
+    "          c\n"
+    "          do\n"
+    "          k = K\n"
+    "          Sink(consume k)\n"
+    "          continue\n"
+    "        end\n"
+  };
+
+  for(const char* loop : loops)
+  {
+    SCOPED_TRACE(loop);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) +
+      start_of_code_that_cant_run +
+      "    var k: K iso = K\n"
+      "    try\n"
+      "      try\n"
+      "        Sink(consume k)\n" +
+      return_that_cant_run +
+      "        k = K\n"
+      "      then\n" +
+      loop +
+      "        k = K\n"
+      "      end\n"
+      "    else\n"
+      "      Sink(consume k)\n"
+      "    end\n"
+      "    end\n"
+      "    end\n";
+
+    TEST_ERRORS_1(src.c_str(),
+      "can't use a consumed local or field in an expression");
+  }
+}
+
+TEST_F(VerifyTest, ThenClauseBreakAndLaterBreakBothReported)
+{
+  std::string src = std::string(then_clause_header) +
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        try\n"
+    "          if c then error end\n"
+    "          Sink(consume k)\n"
+    "          return\n"
+    "        then\n"
+    "          if d then break end\n"
+    "        end\n"
+    "        break\n"
+    "      then\n"
+    "        k = K\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  // The consume in the try body doesn't reach the exits, because the clause
+  // assigns k after it.
+  DO(check_error_info(0, 15, 21, "'k' is consumed here", 20, 14));
+  DO(check_error_info(1, 17, 9, "'k' is consumed here", 20, 14));
+}
+
+TEST_F(VerifyTest, NestedThenClauseTypesUseEveryExit)
+{
+  // The type of a node in the inner `then` clause depends on every exit that
+  // enters the outer one: which fields have a value, whether the assigned
+  // variable has one, and whether the local is consumed.
+  struct { const char* body; const char* error; } cases[] =
+  {
+    {"class P\n"
+      "  var x: U8\n"
+      "  new create(c: Bool) ? =>\n"
+      "    try\n"
+      "      if c then error end\n"
+      "    else\n"
+      "      error\n"
+      "    then\n"
+      "      try\n"
+      "        if c then error end\n"
+      "        x = 1\n"
+      "      else\n"
+      "        x = 2\n"
+      "      then\n"
+      "        take(this)\n"
+      "      end\n"
+      "    end\n"
+      "  fun tag take(p: P ref) => None\n",
+      NULL},
+    {"class P\n"
+      "  var x: U8\n"
+      "  new create(c: Bool) ? =>\n"
+      "    try\n"
+      "      if c then error end\n"
+      "    else\n"
+      "      error\n"
+      "    then\n"
+      "      try\n"
+      "        if c then error end\n"
+      "        x = 1\n"
+      "      else\n"
+      "        None\n"
+      "      then\n"
+      "        take(this)\n"
+      "      end\n"
+      "      x = 3\n"
+      "    end\n"
+      "  fun tag take(p: P ref) => None\n",
+      "argument not assignable to parameter"},
+    {"primitive P\n"
+      "  fun f(c: Bool) ? =>\n"
+      "    var z: U8\n"
+      "    try\n"
+      "      if c then error end\n"
+      "      z = 1\n"
+      "    else\n"
+      "      z = 2\n"
+      "      error\n"
+      "    then\n"
+      "      try\n"
+      "        if c then error end\n"
+      "      then\n"
+      "        Sink(z = 3)\n"
+      "      end\n"
+      "    end\n",
+      NULL},
+    {"primitive P\n"
+      "  fun f(c: Bool) ? =>\n"
+      "    var z: U8\n"
+      "    try\n"
+      "      if c then error end\n"
+      "      z = 1\n"
+      "    else\n"
+      "      error\n"
+      "    then\n"
+      "      try\n"
+      "        if c then error end\n"
+      "      then\n"
+      "        Sink(z = 3)\n"
+      "      end\n"
+      "    end\n",
+      "the left side is undefined but its value is used"},
+    {"primitive T\n"
+      "  fun apply(k: K iso) => None\n"
+      "primitive P\n"
+      "  fun f(c: Bool) ? =>\n"
+      "    let k: K iso = K\n"
+      "    try\n"
+      "      if c then T(consume k); error end\n"
+      "    else\n"
+      "      error\n"
+      "    then\n"
+      "      try\n"
+      "        if c then error end\n"
+      "      then\n"
+      "        T(k)\n"
+      "      end\n"
+      "    end\n",
+      "argument not assignable to parameter"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+    std::string src = std::string(then_clause_header) + c.body;
+
+    if(c.error == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
 TEST_F(VerifyTest, LoopPartNestedBreakConsumeReportedOnce)
 {
   // The inner break reports k. The outer body ends with the same consume,
@@ -33403,10 +35141,9 @@ TEST_F(VerifyTest, LoopInDeadRepeatConditionBreakConsumeCompiles)
 
 TEST_F(VerifyTest, BreaksThroughNestedThenClausesCompiles)
 {
-  // Each try holds six breaks that leave different states, and its then
-  // clause holds the next loop. Breaks that leave no consume share one walk
-  // of the then clause. Without that sharing, the time grows at least six
-  // times with each level, so this depth would not finish.
+  // Each try holds six breaks that leave different states, and its then clause
+  // holds the next loop. A walk of the clause for each break would multiply the
+  // time by at least six with each level, so this depth would not finish.
   const int depth = 14;
   const int breaks = 6;
   std::string src = "primitive P\n  fun f(c: Bool) =>\n";
@@ -33448,9 +35185,7 @@ TEST_F(VerifyTest, BreaksThroughNestedThenClausesConsumingBodyLocalsCompiles)
 {
   // As BreaksThroughNestedThenClausesCompiles, with each try body consuming a
   // local of its loop's body first. The loop rule doesn't check a local of the
-  // part, so the breaks still share one walk of the then clause. Without that
-  // sharing, the time grows at least six times with each level, so this depth
-  // would not finish.
+  // part, so this is valid.
   const int depth = 14;
   const int breaks = 6;
   std::string src =
@@ -33496,11 +35231,9 @@ TEST_F(VerifyTest, ErrorExitsOfInnerLoopsThroughNestedThenClausesCompiles)
 {
   // Each try's body is a repeat that consumes its own local, and an error
   // takes the consume out of the repeat. The else clause breaks, and the then
-  // clause holds the next try. The break and the try's end reach the then
-  // clause with the same statuses, and on neither path can the repeat's local
-  // get a loop-exit error. So they share one walk of the then clause. Without
-  // that sharing, the time doubles with each level, so this depth would not
-  // finish.
+  // clause holds the next try. A walk of the clause for the break and another
+  // for the try's end would double the time with each level, so this depth
+  // would not finish.
   const int depth = 40;
   std::string src =
     "primitive Sink\n  fun apply(s: String iso) => None\n"
@@ -33526,10 +35259,9 @@ TEST_F(VerifyTest,
   // Each try's body declares a local, so the outer loop's body holds its
   // declaration. One path consumes it and returns. The other consumes it in a
   // repeat whose body always raises an error, and the else clause ends the
-  // try. No exit can report the consume, so the return and the try's end
-  // reach the then clause in states that compare equal (sc_state_equal) and
-  // share one walk of it. Without that sharing, the time doubles with each
-  // level, so this depth would not finish.
+  // try. No exit can report the consume. A walk of the then clause for the
+  // return and another for the try's end would double the time with each level,
+  // so this depth would not finish.
   const int depth = 40;
   std::string src =
     "primitive Sink\n  fun apply(s: String iso) => None\n"
@@ -33556,9 +35288,8 @@ TEST_F(VerifyTest, ExitsOfWhileConditionLocalsThroughNestedThenClausesCompiles)
   // consumes the local and raises an error, and the body consumes it and
   // returns. Neither exit checks the loop rule. Both go to the outer loop's
   // body, which holds the local's declaration, so no exit can report the
-  // consume on either path. The two paths reach the then clause with the same
-  // statuses and share one walk of it. Without that sharing, the time doubles
-  // with each level, so this depth would not finish.
+  // consume on either path. A walk of the then clause for each path would
+  // double the time with each level, so this depth would not finish.
   const int depth = 40;
   std::string src =
     "primitive Sink\n  fun apply(s: String iso) => None\n"
@@ -34276,9 +36007,8 @@ TEST_F(VerifyTest, LoopPartPartialCallInTryElseThenLoopInThenCompiles)
 
 TEST_F(VerifyTest, BreaksThroughThenReportEachConsumingBreak)
 {
-  // Each of the first 40 breaks leaves a different local consumed, so the
-  // then clause is walked once for each. The last break leaves the state of
-  // the first one, so it reuses that walk.
+  // Each of the first 40 breaks leaves a different local consumed, and the last
+  // break leaves the state of the first one. All of them run the then clause.
   const int count = 40;
   std::string src = std::string(loop_part_header) +
     "  fun f(c: Bool, d: Bool) =>\n";
@@ -38901,7 +40631,7 @@ TEST_F(VerifyTest, CallInTraitMethodReportedOnce)
 
 TEST_F(VerifyTest, CallInLoopReportedOnce)
 {
-  // The compiler checks the `then` clause and the loop more than once.
+  // More than one path reaches the call, which is in a `then` clause in a loop.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
