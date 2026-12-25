@@ -415,6 +415,27 @@ static bool tuple_access(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Whether `member` can be accessed on a tag with `.`, `.>` or `~`.
+static bool tag_can_access(ast_t* member)
+{
+  switch(ast_id(member))
+  {
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      return false;
+
+    case TK_FUN:
+    {
+      token_id cap = ast_id(ast_child(member));
+      return (cap == TK_TAG) || (cap == TK_AT);
+    }
+
+    default:
+      return true;
+  }
+}
+
 static bool member_access(pass_opt_t* opt, ast_t* ast)
 {
   // Left is a postfix expression, right is an id.
@@ -429,6 +450,16 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
 
   if(find == NULL)
     return false;
+
+  if(!tag_can_access(find->ast) && assume_complete_this(opt, left))
+  {
+    type = ast_type(left);
+    deferred_reify_free(find);
+    find = lookup_member(opt, ast, type);
+
+    if(find == NULL)
+      return false;
+  }
 
   // Alias an infix receiver before method reification so `this->` viewpoint
   // adaptation and `iftype` method guards use the aliased type (e.g. `trn!`

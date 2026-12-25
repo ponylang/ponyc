@@ -21353,7 +21353,6 @@ TEST_F(VerifyTest, ThisWhereSomePathLeavesAFieldUnsetIsIncomplete)
     "this.r({() ? => error}); x = 1",
     "this.r(@{() => if true then return else return end}()); x = 1",
     "this.r(object fun q() ? => error end); x = 1",
-    "this.r(b and (x = 1; b)); x = 1",
     "try if b then S.e()? end; x = 1 then this.r() end; x = 1",
     "while b do try if b then break end; x = 1 then this.r() end end; x = 1",
     "while b do try if b then continue end; x = 1 then this.r() end end; x = 1",
@@ -21481,17 +21480,9 @@ TEST_F(VerifyTest, ThisInAnUnreachedElseIsComplete)
 
 TEST_F(VerifyTest, ThisInTheTargetOfAnAssignmentBeforeTheFieldIsSet)
 {
-  for(const char* statements : {
-    "S.d(this).f = 1; x = 1",
-    "S.d(this).f = (b and (x = 1; b); U8(2)); x = 1"})
-  {
-    SCOPED_TRACE(statements);
-    TearDown();
-    SetUp();
-    TEST_ERRORS_2(this_program("class", statements).c_str(),
-      "argument not assignable to parameter",
-      "left side must be something that can be assigned to");
-  }
+  TEST_ERRORS_2(this_program("class", "S.d(this).f = 1; x = 1").c_str(),
+    "argument not assignable to parameter",
+    "left side must be something that can be assigned to");
 }
 
 TEST_F(VerifyTest, ThisInThenAfterAReturn)
@@ -21610,48 +21601,191 @@ TEST_F(VerifyTest, ConstructorReturnBeforeThenSetsTheFieldAllowed)
     "try if b then return end then x = 1 end").c_str());
 }
 
-TEST_F(VerifyTest, ThisBeforeTheTypesOfItsArgumentsAreKnownIsIncomplete)
+// Uses of `this` that need more than a tag, and that the expr pass types before
+// the value `$`, which runs earlier.
+static const char* const this_uses_typed_early[] =
 {
-  // These programs are valid (https://github.com/ponylang/ponyc/issues/8606).
-  // Every field has a value where `this` is used, because the arguments run
-  // first. But the expr pass types `this` before them. At that point nothing
-  // shows that the right operand always runs, or that the match is exhaustive.
-  for(const char* arg : {
+  "this.r($)",
+  "r($)",
+  "(this).r($)",
+  "this.>r($)",
+  "let o = this~p($)",
+  "S.d(this).f = $",
+  "S.d((this)).f = $",
+  "S.d(this).set($)",
+  "S.d(S.same(S.same(this))).set($)",
+  "S.d((let c: C ref = this; c)).set($)",
+  "S.arr([as C ref: this]).set($)",
+  "S.none(@take[None](this)).set($)",
+  // The parameter's type can't be consumed.
+  "S.none(@take_union[None](this)).set($)",
+  // `this` is the last of several expressions.
+  "S.d((None; this)).set($)",
+  "(None; this).let_d.set($)",
+  "(None; this).var_d.set($)",
+  "(None; this).embed_d.set($)",
+  // The result of a chain has the type of its receiver.
+  "S.d(this.>r()).set($)"
+};
+
+static std::string early_this_program(const char* entity,
+  const std::string& statements)
+{
+  std::string src = this_program(entity, statements);
+  src = replace_all(src, "  fun d(c: C ref): D => D\n",
+    "  fun d(c: C ref): D => D\n"
+    "  fun same(c: C ref): C ref => c\n"
+    "  fun arr(c: Array[C ref]): D => D\n"
+    "  fun none(n: None): D => D\n"
+    "  fun tagged(c: Any tag): D => D\n"
+    "  fun val_d(c: C val): D => D\n"
+    "  fun val_arr(c: Array[C val]): D => D\n"
+    "  fun pair(p: (C ref, None)): D => D\n"
+    "  fun id[T: Any #any](v: T): T^ => consume v\n"
+    "  fun call(f: {ref()} ref): D => D\n");
+  src = replace_all(src, "  var x: U8\n  new create(b",
+    "  var x: U8\n"
+    "  let let_d: D = D\n"
+    "  var var_d: D = D\n"
+    "  embed embed_d: D = D\n"
+    "  new create(b");
+  return "use @take[None](c: C ref)\n"
+    "use @take_val[None](c: C val)\n"
+    "use @take_union[None](c: (C iso^ | C ref))\n" + src +
+    "\n  fun @bare(v: U8): U8 => 1"
+    "\n  fun ref add(v: U8): U8 => 1" +
+    ((strcmp(entity, "actor") == 0) ? "\n  be go(v: U8) => None" : "");
+}
+
+TEST_F(VerifyTest, ThisTypedBeforeCodeThatSetsEveryFieldIsComplete)
+{
+  // While the value has no type, nothing shows that the right operand always
+  // runs, or that the match is exhaustive.
+  for(const char* value : {
     "Op and (x = 1; U8(1))",
     "Op or (x = 1; U8(1))",
-    "U64(2) and (x = 1; U64(1))",
+    "(U64(2) and (x = 1; U64(1)); U8(1))",
     "match z | A => x = 1; U8(1) | B => x = 1; U8(1) end"})
   {
-    SCOPED_TRACE(arg);
-    TearDown();
-    SetUp();
-    TEST_ERRORS_1(
-      this_program("class", std::string("this.r(") + arg + ")").c_str(),
-      "receiver type is not a subtype of target type");
+    SCOPED_TRACE(value);
+
+    for(const char* use : this_uses_typed_early)
+    {
+      SCOPED_TRACE(use);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(early_this_program("class",
+        replace_all(use, "$", value)).c_str());
+    }
 
     TearDown();
     SetUp();
     TEST_COMPILE(this_program("class",
-      std::string("let t = ") + arg + "; this.r(t)").c_str());
+      std::string("S.infer(U8(1), [") + value + "], this)").c_str());
+  }
+
+  for(const char* entity : {"actor", "struct"})
+  {
+    SCOPED_TRACE(entity);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(this_program(entity,
+      "this.r(Op and (x = 1; U8(1)))").c_str());
   }
 }
 
-TEST_F(VerifyTest, ThisTypedBeforeCodeThatSetsTheFieldIsIncomplete)
+TEST_F(VerifyTest, ThisTypedBeforeCodeThatCanLeaveAFieldUnsetIsAnError)
 {
-  // These programs are valid (https://github.com/ponylang/ponyc/issues/8606).
-  // The expr pass also types `this` before code that runs earlier when `this`
-  // is in the target of an assignment, in the receiver of a call or of a
-  // partial application, or in an argument of a call whose type arguments are
-  // inferred.
-  const char* arg = "argument not assignable to parameter";
-  struct { const char* before; const char* after; const char* errs[3]; }
-    cases[] =
+  // Only the types show that these values can leave x unset.
+  for(const char* value : {
+    "(b and (x = 1; true); U8(1))",
+    "(b or (x = 1; true); U8(1))",
+    "(match z | A => x = 1 end; U8(1))"})
   {
-    {"S.d(this).f = ", "",
-      {arg, "left side must be something that can be assigned to", NULL}},
-    {"S.d(this).set(", ")", {arg, NULL}},
-    {"S.infer(U8(1), [", "], this)", {arg, NULL}},
-    {"let o = this~p(", ")",
+    SCOPED_TRACE(value);
+
+    for(const char* use : this_uses_typed_early)
+    {
+      SCOPED_TRACE(use);
+      TearDown();
+      SetUp();
+      DO(test_expected_error_with_frame(early_this_program("class",
+        replace_all(use, "$", value) + "; x = 1").c_str(), "verify",
+        "can't use 'this' as C ref here, because some field may not be defined",
+        "until all fields are defined, 'this' is a tag"));
+    }
+
+    // The other arguments have types when the expr pass checks `this`.
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(this_program("class",
+      std::string("S.infer(U8(1), [") + value + "], this); x = 1").c_str(),
+      "argument not assignable to parameter");
+  }
+
+  for(const char* entity : {"actor", "struct"})
+  {
+    SCOPED_TRACE(entity);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(this_program(entity,
+      "this.r(b and (x = 1; true)); x = 1").c_str(),
+      "can't use 'this' as C ref here, because some field may not be defined");
+  }
+}
+
+TEST_F(VerifyTest, ThisOfAGenericClassTypedBeforeCodeThatSetsTheField)
+{
+  std::string header =
+    "class C[T: Any #share]\n"
+    "  var x: U8\n"
+    "  fun ref r(v: Any tag): U8 => 1\n"
+    "  new create(b: Bool, z: (Bool | None)) =>\n"
+    "    ";
+
+  TEST_COMPILE((header +
+    "this.r(match z | let q: Bool => x = 1; q | None => x = 2; b end)")
+    .c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((header + "this.r(b and (x = 1; true)); x = 1").c_str(),
+    "can't use 'this' as C[T #share] ref here, because some field may not be "
+    "defined");
+}
+
+TEST_F(VerifyTest, ThisAsALeftOperandRunsBeforeTheRightOperand)
+{
+  // An infix operator uses its left operand before the right one runs, so x
+  // has no value there. A call's arguments run before its receiver.
+  const char* value = "(Op and (x = 1; U8(1)))";
+  TEST_ERRORS_1(early_this_program("class",
+    std::string("this + ") + value).c_str(),
+    "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(early_this_program("class",
+    std::string("this.add(") + value + ")").c_str());
+}
+
+TEST_F(VerifyTest, ThisThatGoesThroughAnotherExpressionBeforeCodeThatSetsX)
+{
+  // These programs are valid
+  // (https://github.com/ponylang/ponyc/issues/8717). The expr pass gives
+  // `this` its full type only where the use of `this` itself fails.
+  const char* arg = "argument not assignable to parameter";
+  struct { const char* before; const char* errs[3]; } cases[] =
+  {
+    {"S.d(if b then this else this end)", {arg, NULL}},
+    {"S.d(match z | A => this | B => this end)", {arg, NULL}},
+    {"S.pair((this, None))", {arg, NULL}},
+    {"S.d((let q = this; q))", {arg, NULL}},
+    {"S.d(match this | let q: C ref => q end)",
+      {"this capture violates capabilities", arg, NULL}},
+    {"S.d(this.>k())", {arg, NULL}},
+    {"S.d(S.id(this))", {arg, NULL}},
+    {"S.call({ref()(q = this) => q.r() } ref)",
       {"receiver type is not a subtype of target type", NULL}}
   };
 
@@ -21660,14 +21794,64 @@ TEST_F(VerifyTest, ThisTypedBeforeCodeThatSetsTheFieldIsIncomplete)
     SCOPED_TRACE(c.before);
     TearDown();
     SetUp();
-    DO(test_expected_errors(this_program("class", std::string(c.before) +
-      "Op and (x = 1; U8(1))" + c.after).c_str(), "verify", c.errs));
+    DO(test_expected_errors(early_this_program("class", std::string(c.before) +
+      ".set(Op and (x = 1; U8(1)))").c_str(), "verify", c.errs));
 
     TearDown();
     SetUp();
-    TEST_COMPILE(this_program("class", std::string(
-      "let t = Op and (x = 1; U8(1)); ") + c.before + "t" + c.after).c_str());
+    TEST_COMPILE(early_this_program("class", std::string(
+      "let t = Op and (x = 1; U8(1)); ") + c.before + ".set(t)").c_str());
   }
+}
+
+TEST_F(VerifyTest, CompleteThisTypedEarlyIsStillChecked)
+{
+  // Every field has a value, but a ref isn't enough for these uses.
+  struct { const char* before; const char* after; const char* error; }
+    cases[] =
+  {
+    {"S.val_d(this).set(", ")", "argument not assignable to parameter"},
+    {"S.none(@take_val[None](this)).set(", ")",
+      "argument not a assignable to parameter"},
+    {"S.val_d((let c: C val = this; c)).set(", ")",
+      "right side must be a subtype of left side"},
+    {"S.val_arr([as C val: this]).set(", ")",
+      "array element not a subtype of specified array type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.before);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(early_this_program("class",
+      std::string(c.before) + "Op and (x = 1; U8(1))" + c.after).c_str(),
+      "verify", c.error, "C ref is not a subtype of C val^"));
+  }
+}
+
+TEST_F(VerifyTest, TagUseOfThisTypedBeforeCodeThatCanLeaveAFieldUnset)
+{
+  for(const char* statements : {
+    "this.k(b and (x = 1; true)); x = 1",
+    "this.>k(b and (x = 1; true)); x = 1",
+    "let o = this~k(b and (x = 1; true)); x = 1",
+    "S.tagged(this).set((b and (x = 1; true); U8(1))); x = 1",
+    "S.tagged(this).f = (match z | A => x = 1 end; U8(1)); x = 1",
+    "S.tagged((let c: C tag = this; c)).set((b and (x = 1; true); U8(1))); "
+      "x = 1",
+    "this.bare((b and (x = 1; true); U8(1))); x = 1"})
+  {
+    SCOPED_TRACE(statements);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(early_this_program("class", statements).c_str());
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(early_this_program("actor",
+    "this.go((b and (x = 1; true); U8(1))); x = 1").c_str());
 }
 
 TEST_F(VerifyTest, CompleteThisIsInferredAsRef)
