@@ -15846,7 +15846,7 @@ primitive Example
     let y = x
 ```
 
-Each extra level nearly doubled the time to check a parameter with such a type, and a local whose type `ponyc` inferred from it. The same happened with intersections. The program above took 30 seconds to build with 20 levels, and it takes under 5 now. Other uses of these types can still be slow, for example when the program calls `Example.f`, when a field has such a type, when the aliases are nested in tuples, or when each level writes a `^` after the alias.
+Each extra level nearly doubled the time to check a parameter with such a type, and a local whose type `ponyc` inferred from it. The same happened with intersections. The program above took 30 seconds to build with 20 levels, and it takes under 5 now. Other uses of these types can still be slow, for example a `match` on one, a method call on one, aliases that are nested in tuples, or, when the aliases are intersections, reading a field that has such a type.
 
 Some error messages that print such a type are also shorter now. They print the members of a nested union directly in the outer union. If an alias to a union is used more than once, they print the members of that union once. The same applies to intersections. Take these aliases, where `A`, `B` and `C` are `trait val`s:
 

@@ -961,18 +961,36 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   return ast_from_arrow(type, left, r_right);
 }
 
+// Returns whether to add another copy of `member` to a consumed union or
+// intersection, and counts it in `added` if so. Two copies are enough:
+// is_isect_compatible checks a member that repeats against itself. Unions
+// follow the same rule. Without a limit, aliases that each use the level below
+// twice with a `^` double the size of the type with each level, because
+// unfolding `P^` gives the members of `P` and not a reference to it.
+static bool add_member_copy(alias_memo_t** added, ast_t* member)
+{
+  const void* copies = NULL;
+  alias_memo_get(*added, member, &copies);
+
+  if((uintptr_t)copies >= 2)
+    return false;
+
+  alias_memo_add(added, member, (const void*)((uintptr_t)copies + 1));
+  return true;
+}
+
 // Consumes each member of the union or intersection `type` and appends it to
 // `r_type`, which is the same kind of type. `last` is the last member of
 // `r_type`, or NULL. A nested type of that kind, or an alias to one, adds its
 // own members instead. Returns false if a member can't be consumed or a type
 // alias can't be unfolded.
 // `seen` has the aliases to nested types of that kind, which add nothing when
-// they repeat. Other aliases aren't in it: a member that repeats in an
-// intersection has to stay, because is_isect_compatible checks it against
-// itself. Unions follow the same rule.
+// they repeat. `added` has the members that those aliases add, for
+// add_member_copy. `in_alias` is whether `type` was reached through one of
+// those aliases. Only then does add_member_copy limit the copies of a member.
 static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
-  alias_memo_t* seen, token_id cap, eph_rule_t rule, ast_t* pos,
-  pass_opt_t* opt)
+  alias_memo_t* seen, alias_memo_t** added, bool in_alias, token_id cap,
+  eph_rule_t rule, ast_t* pos, pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
@@ -999,8 +1017,9 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
       if(member != child)
         alias_memo_put(seen, child, NULL);
 
-      ok = consume_members(member, r_type, last, seen, cap, rule, pos, opt);
-    } else {
+      ok = consume_members(member, r_type, last, seen, added,
+        in_alias || (member != child), cap, rule, pos, opt);
+    } else if(!in_alias || add_member_copy(added, member)) {
       ast_t* consumed = consume_type_rule(member, cap, rule, pos, opt);
       ok = consumed != NULL;
 
@@ -1042,9 +1061,12 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
     {
       ast_t* r_type = ast_from(type, ast_id(type));
       alias_memo_t* seen = alias_memo_create();
+      alias_memo_t* added = NULL;
       ast_t* last = NULL;
-      bool ok = consume_members(type, r_type, &last, seen, cap, rule, pos, opt);
+      bool ok = consume_members(type, r_type, &last, seen, &added, false, cap,
+        rule, pos, opt);
       alias_memo_free(seen);
+      alias_memo_free(added);
 
       if(!ok)
       {
@@ -1664,7 +1686,9 @@ ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
   return chain_convert(type, result.cap, pos);
 }
 
-bool sendable(ast_t* type, pass_opt_t* opt)
+// `seen` has the aliases that were already tested. The first type that isn't
+// sendable ends the search, so each alias needs one test.
+static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1677,7 +1701,7 @@ bool sendable(ast_t* type, pass_opt_t* opt)
 
       while(child != NULL)
       {
-        if(!sendable(child, opt))
+        if(!sendable_walk(child, seen, opt))
           return false;
 
         child = ast_sibling(child);
@@ -1716,12 +1740,18 @@ bool sendable(ast_t* type, pass_opt_t* opt)
 
     case TK_TYPEALIASREF:
     {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return true;
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return false;
 
-      bool ok = sendable(unfolded, opt);
+      alias_memo_add(seen, type, NULL);
+      bool ok = sendable_walk(unfolded, seen, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -1738,6 +1768,14 @@ bool sendable(ast_t* type, pass_opt_t* opt)
 
   pony_assert(0);
   return false;
+}
+
+bool sendable(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* seen = NULL;
+  bool ok = sendable_walk(type, &seen, opt);
+  alias_memo_free(seen);
+  return ok;
 }
 
 #define STRIP_MAX_DEPTH 32

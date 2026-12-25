@@ -2709,6 +2709,175 @@ TEST_F(AliasTest, RepeatedAliasesInParameterInBoundedTime)
 }
 
 
+// Aliases like the ones in fan_out, with a modifier after each use of an alias
+// of the level below: `odd` in odd levels and `even` in even levels. Either can
+// be empty.
+static std::string modified_fan_out(const char* op, const char* odd,
+  const char* even, int depth, const char* bottom_a, const char* bottom_b,
+  const char* use)
+{
+  std::string src = std::string("trait T1\ntrait T2\n") +
+    "type A0 is " + bottom_a + "\ntype B0 is " + bottom_b + "\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    const char* modifier = ((i % 2) == 1) ? odd : even;
+    std::string n = std::to_string(i);
+    std::string a = "A" + std::to_string(i - 1) + modifier;
+    std::string b = "B" + std::to_string(i - 1) + modifier;
+    src += "type A" + n + " is (" + a + " " + op + " " + b + ")\n";
+    src += "type B" + n + " is (" + b + " " + op + " " + a + ")\n";
+  }
+
+  return src + use;
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesInBehaviorParameterInBoundedTime)
+{
+  const char* use =
+    "actor X\n"
+    "  be f(x: A40) => None\n";
+
+  for(const char* op : {"|", "&"})
+  {
+    DO(test_compile(fan_out(op, 40, "T1 val", "T2 tag", use).c_str(),
+      "flatten"));
+  }
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesInBehaviorParameterWithOneNotSendable)
+{
+  // The member that isn't sendable comes after all of the repeated aliases.
+  std::string src = fan_out("|", 40, "T1 val", "T2 tag",
+    "actor X\n"
+    "  be f(x: (A40 | T3 ref)) => None\n");
+
+  DO(test_expected_errors(src.c_str(), "flatten",
+    (const char*[]){"this parameter must be sendable", NULL}));
+}
+
+
+TEST_F(AliasTest, BehaviorParameterWithSendableAndNonSendableAliasCaps)
+{
+  // `U val` and `U ref` are different types, so testing the first one says
+  // nothing about the second.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type U is (T1 | T2)\n"
+    "actor X\n"
+    "  be f(x: (U val | U ref)) => None\n";
+
+  DO(test_expected_errors(src, "flatten",
+    (const char*[]){"this parameter must be sendable", NULL}));
+}
+
+
+TEST_F(AliasTest, BehaviorParameterWithSendableAndNonSendableAliasTypeArgs)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type G[Z] is (Z | T2 val)\n"
+    "actor X\n"
+    "  be f(x: (G[T1 val] | G[T1 ref])) => None\n";
+
+  DO(test_expected_errors(src, "flatten",
+    (const char*[]){"this parameter must be sendable", NULL}));
+}
+
+
+TEST_F(AliasTest, ModifiedRepeatedAliasesInParameterInBoundedTime)
+{
+  for(const char* op : {"|", "&"})
+  {
+    for(const char* even : {"^", "!", ""})
+    {
+      // Without a modifier on the even levels, only every second level doubles
+      // the type.
+      int depth = (even[0] == '\0') ? 48 : 24;
+      std::string use = "class X\n"
+        "  fun f(x: A" + std::to_string(depth) + ") => None\n";
+      std::string src = modified_fan_out(op, "^", even, depth, "T1 val",
+        "T2 val", use.c_str());
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+
+TEST_F(AliasTest, ConsumeKeepsTwoOfEachMemberOfModifiedAliases)
+{
+  for(const char* op : {"|", "&"})
+  {
+    std::string src = modified_fan_out(op, "^", "^", 6, "T1 iso", "T2 iso",
+      "interface Test\n"
+      "  fun z(fan_out: A6)");
+
+    DO(test_compile(src.c_str(), "flatten"));
+    ast_t* consumed = consume_type(type_of("fan_out"), TK_NONE, true, NULL,
+      &opt);
+    ASSERT_NE((void*)NULL, consumed);
+
+    size_t t1 = 0;
+    size_t t2 = 0;
+
+    for(ast_t* m = ast_child(consumed); m != NULL; m = ast_sibling(m))
+    {
+      ASSERT_ID(TK_NOMINAL, m);
+      ASSERT_EQ(TK_EPHEMERAL, type_eph(m));
+      bool first = strcmp("T1", ast_name(ast_childidx(m, 1))) == 0;
+      (first ? t1 : t2)++;
+    }
+
+    ASSERT_EQ((size_t)2, t1);
+    ASSERT_EQ((size_t)2, t2);
+    ast_free_unattached(consumed);
+  }
+}
+
+
+TEST_F(AliasTest, ConsumeKeepsWrittenMembersThatRepeat)
+{
+  const char* src =
+    "trait T1\n"
+    "interface Test\n"
+    "  fun z(x: (T1 val | T1 val | T1 val))";
+
+  DO(test_compile(src, "flatten"));
+  ASSERT_ID(TK_UNIONTYPE, type_of("x"));
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_NE((void*)NULL, consumed);
+  ASSERT_EQ((size_t)3, ast_childcount(consumed));
+  ast_free_unattached(consumed);
+}
+
+
+TEST_F(AliasTest, IsectOfModifiedRepeatedAliasesIsIncompatibleWithItself)
+{
+  // Two ephemeral members aren't compatible when ephemeral members aren't
+  // allowed, even if they are the same. A single member has nothing to be
+  // checked against.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type Twice is (T1 iso & T1 iso)\n"
+    "type M is (Twice^ & Twice^)\n"
+    "interface Test\n"
+    "  fun z(x: M)";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_ID(TK_ISECTTYPE, consumed);
+  ASSERT_STREQ("(T1 iso^ & T1 iso^)", ast_print_type(consumed, opt.strtab));
+  ASSERT_TRUE(is_isect_compatible(consumed, true, &opt));
+  ASSERT_FALSE(is_isect_compatible(consumed, false, &opt));
+  ast_free_unattached(consumed);
+}
+
+
 TEST_F(AliasTest, RepeatedAliasesInDestructiveRead)
 {
   // Assigning to a field of an iso extracts the old value.
