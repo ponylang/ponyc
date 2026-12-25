@@ -1669,7 +1669,8 @@ static isect_cap_t isect_member_cap(ast_t* type, check_cap_t check_cap,
         } else if(first) {
           result.cap = c.cap;
           result.eph = c.eph;
-        } else if(!isect_same_cap(c.cap, c.eph, result.cap, result.eph)) {
+        } else if(result.uniform &&
+          !isect_same_cap(c.cap, c.eph, result.cap, result.eph)) {
           result.uniform = false;
         }
 

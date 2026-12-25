@@ -7553,3 +7553,31 @@ TEST_F(SubTypeTest, ThisInConstraintIntersectionNotSubInterface)
 
   TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
 }
+
+TEST_F(SubTypeTest, UnionMemberWithoutCapabilityInIntersectionSubInterface)
+{
+  // A has no constraint, so it has no type to take a capability from.
+  for(const char* members : {"A | T trn", "T trn | A", "A | T trn | T2 trn",
+    "T trn | A | T2 trn", "A | T iso", "A | T ref"})
+  {
+    SCOPED_TRACE(members);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait T\n"
+      "trait T2\n"
+      "interface I\n"
+      "  fun box i(): U8\n"
+      "primitive P\n"
+      "  fun f[A, B: ((") + members + ") & I box)](b: B): Any tag =>\n"
+      "    consume b\n"
+      "  fun g[A, B: ((" + members + ") & I trn)](b: B): I box =>\n"
+      "    consume b\n"
+      "  fun h[A, B: ((" + members + ") & I trn)](b: B): I iso =>\n"
+      "    consume b\n";
+
+    // Only h has an error.
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
