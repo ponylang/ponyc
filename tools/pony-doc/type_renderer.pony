@@ -205,7 +205,12 @@ primitive TypeRenderer
     match n.cap
     | let c: String =>
       result.append(" ")
-      result.append(c)
+
+      match format
+      | let f: LinkFormat => result.append(f.capability(c))
+      else
+        result.append(c)
+      end
     end
 
     match n.ephemeral

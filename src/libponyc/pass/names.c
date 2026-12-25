@@ -1,6 +1,7 @@
 #include "names.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
+#include "../type/cap.h"
 #include "../type/reify.h"
 #include "../type/typeparam.h"
 #include "../pkg/package.h"
@@ -119,6 +120,8 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   if(synthesized)
     ast_setflag(*astp, AST_FLAG_SYNTHESIZED);
 
+  // As in names_type, this applies a written `!` or `^` to #send* or #any*.
+  type_set_start_cap(*astp, type_start_cap(*astp));
   ast_setdata(*astp, def);
 
   if(!expr)
@@ -197,11 +200,13 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
     tcap = ast_id(def_cap);
   }
 
-  ast_setid(cap, tcap);
-
   // We keep the actual module id for printing out in errors, etc.
   ast_append(ast, mod_id);
   ast_replace(&mod_id, module_id(def, opt));
+
+  // `#send*!` is #send, and so on. This applies a written `!` or `^` to the
+  // set.
+  type_set_start_cap(ast, tcap);
 
   // Store our definition for later use.
   ast_setdata(ast, def);

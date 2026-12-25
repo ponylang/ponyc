@@ -177,6 +177,8 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
     case TK_CAP_SHARE:
     case TK_CAP_ALIAS:
     case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
       // Recovers as tag or is kept as it is.
       if(rcap == TK_NONE)
         rcap = type_cap(type);
@@ -186,9 +188,15 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
       // A kept #alias or #any element can be ref, so it can alias an object
       // that a lifted element holds.
       if((tuple_elem_recover != NULL) && (rcap != TK_TAG) &&
-        ((tcap == TK_CAP_ALIAS) || (tcap == TK_CAP_ANY)) &&
+        ((tcap == TK_CAP_ALIAS) || (tcap == TK_CAP_ANY) ||
+        (tcap == TK_CAP_ANY_STAR)) &&
         !tuple_elem_add(tuple_elem_recover, RECOVERY_KEPT_MUTABLE))
         return NULL;
+
+      // A recorded conversion to #send* or #any* would lose which member the
+      // type argument is.
+      if(is_cap_star(rcap))
+        return ast_dup(type);
       break;
 
     default:
@@ -224,6 +232,17 @@ typedef enum
   EPH_DENY_MAYBE_UNIQUE
 } eph_rule_t;
 
+// Make `type` ephemeral, before a `consume` with a capability converts it.
+// Unlike type_change_eph, this keeps a `!` in type_eph, and it doesn't record a
+// change after a view.
+static void consume_before_convert(ast_t* type, ast_t* pos)
+{
+  if(cap_series_owns_eph(type) && !cap_series_ends_in_view(type))
+    type_apply_eph(type, CAP_EPH_CONSUME, (pos != NULL) ? pos : type);
+  else if(type_eph(type) == TK_NONE)
+    type_set_eph(type, TK_EPHEMERAL);
+}
+
 static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
   ast_t* pos)
 {
@@ -233,7 +252,7 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
 
   if(rule != EPH_KEEP)
   {
-    if(cap_series_ends_in_view(type))
+    if(cap_series_owns_eph(type))
     {
       token_id caps[CAP_SPLIT_MAX];
       token_id ephs[CAP_SPLIT_MAX];
@@ -286,6 +305,10 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
       return type;
     }
 
+    // An `A!` that can only be a tag, for example, stays one.
+    if(cap_series_eph_only(type))
+      return type;
+
     if(teph == TK_NONE)
       type_set_eph(type, TK_EPHEMERAL);
     else if((teph == TK_ALIASED) && (ccap == TK_ALIASED))
@@ -294,8 +317,8 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
     return type;
   }
 
-  if(teph == TK_NONE)
-    type_set_eph(type, TK_EPHEMERAL);
+  consume_before_convert(type, pos);
+  tcap = type_cap(type);
 
   // We're only modifying the cap, not the type, so the bounds are the same.
   if(!is_cap_sub_cap_bound(tcap, type_eph(type), ccap, TK_NONE))
@@ -804,11 +827,8 @@ static ast_t* consume_view_target(ast_t* type, token_id cap, ast_t* pos)
     {
       ast_t* r_type = ast_dup(type);
       token_id eph = type_eph(r_type);
-
-      if(eph == TK_NONE)
-        type_set_eph(r_type, TK_EPHEMERAL);
-
       pony_assert(pos != NULL);
+      consume_before_convert(r_type, pos);
       type_convert(r_type, CAPENTRY_CONSUME, cap, cap, TK_NONE, eph, pos);
       return r_type;
     }
@@ -1142,6 +1162,66 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt)
 {
   return consume_type_rule(type, TK_NONE, EPH_DENY_MAYBE_UNIQUE, NULL, opt);
+}
+
+static void note_star_typeparam_walk(errorframe_t* frame, ast_t* pos,
+  ast_t* type, alias_memo_t** seen)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        note_star_typeparam_walk(frame, pos, child, seen);
+
+      return;
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      break;
+
+    default:
+      return;
+  }
+
+  const void* known;
+
+  if(alias_memo_get(*seen, type, &known))
+    return;
+
+  alias_memo_add(seen, type, NULL);
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+    {
+      note_star_typeparam_walk(frame, pos, unfolded, seen);
+      ast_free_unattached(unfolded);
+    }
+
+    return;
+  }
+
+  // For the `^` of an `A!`, writing `A!` isn't the answer.
+  if(!is_ephemeral_star(type) || (type_modifier_text(type, 1) != NULL))
+    return;
+
+  const char* name = ast_nice_name(ast_child(type));
+  ast_error_frame(frame, pos, "%s has the capability %s, so it can be "
+    "ephemeral. Use %s! in place of %s", name,
+    cap_print(type_start_cap(type)), name, name);
+}
+
+void note_star_typeparam(errorframe_t* frame, ast_t* pos, ast_t* type)
+{
+  alias_memo_t* seen = NULL;
+  note_star_typeparam_walk(frame, pos, type, &seen);
+  alias_memo_free(seen);
 }
 
 bool is_binding_type_maybe_unique_only(ast_t* type, pass_opt_t* opt)
@@ -1682,10 +1762,10 @@ static bool has_strippable(ast_t* type, alias_memo_t** seen)
     {
       // The iso^ and trn^ of #send* and #any* aren't in the ephemerality.
       pony_assert(!is_cap_star(type_cap(type)) ||
-        cap_series_ends_in_view(type));
+        cap_series_owns_eph(type));
 
       if(((type_eph(type) == TK_EPHEMERAL) && cap_tracks_eph(type_cap(type))) ||
-        (cap_series_ends_in_view(type) &&
+        (cap_series_owns_eph(type) &&
         cap_series_needs_eph_op(type, CAP_EPH_STRIP)))
         return true;
 
@@ -1791,7 +1871,7 @@ static ast_t* strip_type(ast_t* type, const strip_link_t* links, size_t depth)
       // fall through
 
     case TK_TYPEPARAMREF:
-      if(cap_series_ends_in_view(copy))
+      if(cap_series_owns_eph(copy))
         ok = ok && (!cap_series_needs_eph_op(copy, CAP_EPH_STRIP) ||
           type_apply_eph(copy, CAP_EPH_STRIP, copy));
       else if(type_eph(copy) == TK_EPHEMERAL)
@@ -1824,6 +1904,51 @@ static ast_t* strip_type(ast_t* type, const strip_link_t* links, size_t depth)
 
   ast_free_unattached(copy);
   return NULL;
+}
+
+ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
+{
+  cap_eph_op_t ops[CAP_EPH_OPS_MAX];
+  int count = cap_series_eph_ops(from, ops);
+  ast_t* result = ast_dup(type);
+
+  for(int i = 0; i < count; i++)
+  {
+    ast_t* next = NULL;
+
+    switch(ops[i])
+    {
+      case CAP_EPH_ALIAS:
+        next = alias(result, opt);
+        break;
+
+      case CAP_EPH_ALIAS_KEEP_EPH:
+        next = alias_keep_ephemeral(result, opt);
+        break;
+
+      case CAP_EPH_CONSUME:
+        next = consume_type(result, TK_NONE, true, NULL, opt);
+        break;
+
+      case CAP_EPH_UNALIAS:
+        next = consume_type(result, TK_ALIASED, true, NULL, opt);
+        break;
+
+      case CAP_EPH_STRIP:
+        next = strip_ephemeral(result);
+        break;
+    }
+
+    // consume_type gives NULL for a type that the operation doesn't change, as
+    // it does for a tag that an aliased iso became.
+    if((next != NULL) && (next != result))
+    {
+      ast_free_unattached(result);
+      result = next;
+    }
+  }
+
+  return result;
 }
 
 ast_t* strip_ephemeral(ast_t* type)

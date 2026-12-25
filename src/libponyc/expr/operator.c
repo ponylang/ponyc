@@ -1449,6 +1449,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         "the type, or an element of it, is iso^ or trn^ for some type "
         "arguments or receiver, and a local or field can't have such a type");
 
+    note_star_typeparam(&frame, left, fl_type);
+
     if(ast_checkflag(ast_type(right), AST_FLAG_INCOMPLETE))
       ast_error_frame(&frame, right,
         "this might be possible if all fields were already defined");
@@ -2059,9 +2061,12 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
   if(c_type == NULL)
   {
     ast_t* err_type = (extracted != NULL) ? extracted : type;
-    ast_error(opt->check.errors, ast, "can't consume to this capability");
-    ast_error_continue(opt->check.errors, term, "expression type is %s",
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ast, "can't consume to this capability");
+    ast_error_frame(&frame, term, "expression type is %s",
       ast_print_type(err_type, opt->strtab));
+    note_star_typeparam(&frame, term, err_type);
+    errorframe_report(&frame, opt->check.errors);
 
     if(extracted != NULL)
       ast_free_unattached(extracted);

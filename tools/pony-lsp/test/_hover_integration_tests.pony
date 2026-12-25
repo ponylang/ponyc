@@ -988,7 +988,13 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
           21,
           ["fun box view(x: (((A->B)!)->String ref | None val) = None)"])
         _HoverChecker(71, 8, ["let y: (A->B)!\n"])
-        _HoverChecker(84, 8, ["let twice: ((_Cell[A] iso^->A)!)!\n"])])
+        _HoverChecker(84, 8, ["let twice: ((_Cell[A] iso^->A)!)!\n"])
+        _HoverChecker(
+          86, 6, ["class _EphemeralSets[A: Any #send*, B: Any #any*]\n"])
+        _HoverChecker(
+          87, 6, ["fun box alias(x: A!, y: (B! | None val)): Array[A!] ref"])
+        _HoverChecker(89, 6, ["fun box ephemeral(x: {(): B^} ref)"])
+        _HoverChecker(91, 6, ["fun box direct(): (B^ | None val) ?\n"])])
 
 class \nodoc\ iso _HoverIntegrationLocalInitialiserTest is UnitTest
   """

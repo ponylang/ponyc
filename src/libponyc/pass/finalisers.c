@@ -157,6 +157,8 @@ static bool same_written_type(ast_t* a, ast_t* b)
     case TK_CAP_SHARE:
     case TK_CAP_ALIAS:
     case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
       return true;
 
     default: {}

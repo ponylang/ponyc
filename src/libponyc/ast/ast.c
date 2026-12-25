@@ -2486,11 +2486,24 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       // `this`.
       if(print_cap && !ast_is_enclosing_this(type))
       {
-        if(cap != TK_NONE)
-          printbuf(buffer, " %s", cap_print(cap));
+        // With recorded modifiers, print what they apply to, as in A #send* !.
+        // For the `!` of an A that is an iso^, that's A iso^ !.
+        if(type_modifier_text(type, 0) != NULL)
+        {
+          printbuf(buffer, " %s%s", cap_print(type_start_cap(type)),
+            cap_print(type_start_eph(type)));
+        } else {
+          if(cap != TK_NONE)
+            printbuf(buffer, " %s", cap_print(cap));
 
-        if(eph != TK_NONE)
-          printbuf(buffer, " %s", cap_print(eph));
+          if(eph != TK_NONE)
+            printbuf(buffer, " %s", cap_print(eph));
+        }
+
+        const char* text;
+
+        for(size_t i = 0; (text = type_modifier_text(type, i)) != NULL; i++)
+          printbuf(buffer, " %s", text);
       }
 
       break;
@@ -2529,7 +2542,7 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       // one pair for each: ((L->R)!)^. TypeRenderer._arrow in pony-doc and
       // _TypeFormatter._with_modifiers in pony-lsp use the same layout, so that
       // their types read like the ones in compiler errors.
-      for(size_t i = 0; arrow_mods_text(type, i) != NULL; i++)
+      for(size_t i = 0; type_modifier_text(type, i) != NULL; i++)
         printbuf(buffer, "(");
 
       if(ast_id(left) == TK_ARROW)
@@ -2545,7 +2558,7 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
 
       const char* text;
 
-      for(size_t i = 0; (text = arrow_mods_text(type, i)) != NULL; i++)
+      for(size_t i = 0; (text = type_modifier_text(type, i)) != NULL; i++)
       {
         bool symbol = (*text == '!') || (*text == '^');
         printbuf(buffer, symbol ? ")%s" : ") %s", text);

@@ -2,6 +2,7 @@
 #include "cap.h"
 #include "../type/assemble.h"
 #include "typealias.h"
+#include "typeparam.h"
 #include "viewpoint.h"
 #include "ponyassert.h"
 
@@ -232,6 +233,24 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
+      if(is_cap_star(type_cap(receiver_type)) &&
+        (ast_id(receiver_type) == TK_TYPEPARAMREF))
+      {
+        // In `iftype A <: X iso^`, A still has the whole set, but the type
+        // argument is an iso^.
+        cap_member_t members[CAP_MEMBERS_MAX];
+        int count = cap_members(type_cap(receiver_type), TK_NONE, members);
+        count = typeparam_keep_permitted_caps(receiver_type, members, count);
+
+        for(int i = 0; i < count; i++)
+        {
+          if(!safe_field_move(members[i].cap, type, direction, alias_type, opt))
+            return false;
+        }
+
+        return count > 0;
+      }
+
       if(!cap_series_ends_in_view(receiver_type))
         return safe_field_move(cap_single(receiver_type), type, direction,
           alias_type, opt);

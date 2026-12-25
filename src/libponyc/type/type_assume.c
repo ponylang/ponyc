@@ -263,6 +263,8 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
     case TK_CAP_SHARE:
     case TK_CAP_ALIAS:
     case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
     case TK_THISTYPE:
       return true;
 

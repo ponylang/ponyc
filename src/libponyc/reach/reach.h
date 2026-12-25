@@ -165,8 +165,9 @@ struct reach_type_t
   ast_t* ast_cap;
 
   // Copies of `ast` without and with ^ on each `iso` and `trn` type inside it.
-  // NULL if the copy has no change. The name of a reach type leaves out ^, so
-  // all three types have this reach type.
+  // NULL if the copy has no change. The name of a reach type leaves out ^,
+  // except in a type argument for a type parameter with #send* or #any*. So all
+  // three types can have this reach type.
   ast_t* ast_plain;
   ast_t* ast_ephemeral;
 

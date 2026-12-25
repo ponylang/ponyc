@@ -3539,6 +3539,8 @@ static bool is_subj_arrow_left_token(token_id id)
     case TK_CAP_SHARE:
     case TK_CAP_ALIAS:
     case TK_CAP_ANY:
+    case TK_CAP_SEND_STAR:
+    case TK_CAP_ANY_STAR:
       return true;
 
     default:
@@ -5314,7 +5316,7 @@ typedef struct case_typeparam_t
   // these are the capabilities and the index of the current one.
   ast_t* case_def;
   bool split;
-  token_id caps[CAP_MEMBERS_MAX];
+  cap_member_t caps[CAP_MEMBERS_MAX];
   int cap_count;
   int cap;
 
@@ -5562,11 +5564,10 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
 }
 
 // Keep the capabilities in `t` that the member `m` of its constraint allows. A
-// type argument for C iso! has the capability tag.
+// type argument for C iso! has the capability tag. An iso^ is a type argument
+// for C iso too (#1931).
 static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
 {
-  // This compares capabilities only, which isn't enough for #send* and #any*.
-  pony_assert(!is_cap_star(type_cap(m)));
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(type_cap(m), type_eph(m), members);
   int kept = 0;
@@ -5579,7 +5580,7 @@ static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
     {
       cap_member_t member = members[j];
       cap_aliasing(&member.cap, &member.eph);
-      found = t->caps[i] == member.cap;
+      found = t->caps[i].cap == member.cap;
     }
 
     if(found)
@@ -5613,11 +5614,18 @@ static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
   }
 
   bool has_nominal = false;
-  cap_member_t members[CAP_MEMBERS_MAX];
-  t->cap_count = cap_members(TK_CAP_ANY, TK_NONE, members);
+  bool has_star = false;
 
-  for(int i = 0; i < t->cap_count; i++)
-    t->caps[i] = members[i].cap;
+  for(ast_t* m = ast_child(constraint); m != NULL; m = ast_sibling(m))
+  {
+    has_star = has_star || ((ast_id(m) == TK_NOMINAL) &&
+      is_cap_star(type_cap(m)));
+  }
+
+  // An iftype can tell an iso^ from an iso, but without #send* or #any*, no
+  // type argument should be an iso^ or a trn^.
+  t->cap_count = cap_members(has_star ? TK_CAP_ANY_STAR : TK_CAP_ANY, TK_NONE,
+    t->caps);
 
   ast_t* m = ast_child(constraint);
 
@@ -5808,8 +5816,9 @@ static void case_set_caps(case_typeparam_t* list)
       if(ast_id(m) == TK_NOMINAL)
       {
         type_clear_changes(m);
-        type_set_start_cap(m, t->caps[t->cap]);
         type_set_eph(m, TK_NONE);
+        type_set_start_cap(m, t->caps[t->cap].cap);
+        type_set_eph(m, t->caps[t->cap].eph);
       }
     }
   }

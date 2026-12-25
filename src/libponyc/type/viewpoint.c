@@ -338,7 +338,7 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(cap_series_ends_in_view(l_type))
+      if(cap_series_ends_in_view(l_type) || is_cap_star(type_cap(l_type)))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
@@ -2188,6 +2188,8 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
         case TK_CAP_READ:
         case TK_CAP_ALIAS:
         case TK_CAP_ANY:
+        case TK_CAP_SEND_STAR:
+        case TK_CAP_ANY_STAR:
           // Don't compact through an unknown refcap.
           if(upper == VIEW_UPPER_YES)
             upper = VIEW_UPPER_NO;
@@ -2406,7 +2408,7 @@ static bool arrow_left_is_simple_non_ephemeral(ast_t* left)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      if(cap_series_ends_in_view(left))
+      if(cap_series_owns_eph(left))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
@@ -2642,6 +2644,7 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
       {
         case TK_ISO:
         case TK_CAP_SEND:
+        case TK_CAP_SEND_STAR:
           return consume_type_owned(r_type, opt);
 
         case TK_VAL:
@@ -2663,6 +2666,7 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
         case TK_CAP_READ:
         case TK_CAP_ALIAS:
         case TK_CAP_ANY:
+        case TK_CAP_ANY_STAR:
           return viewpoint_extract_iso_box(l_cap, r_type, opt);
 
         default: {}
@@ -2821,13 +2825,7 @@ static void apply_mods_to_bound(ast_t* bound, ast_t* arrow)
   size_t count = arrow_mods_ops(arrow, ops);
 
   for(size_t i = 0; i < count; i++)
-  {
-    if(cap_series_ends_in_view(bound))
-      type_apply_eph(bound, ops[i], arrow);
-    else
-      type_set_eph(bound, cap_apply_eph(type_cap(bound), type_eph(bound),
-        ops[i]));
-  }
+    type_change_eph(bound, ops[i], arrow);
 }
 
 // Whether the upper and lower bounds of an arrow with whole-type steps must
@@ -3441,7 +3439,7 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
           {
             ast_t* a_with = with;
             bool has_series = !cap_series_empty(ast);
-            bool ends_in_view = cap_series_ends_in_view(ast);
+            bool owns_eph = cap_series_owns_eph(ast);
             bool defer_eph = has_series && (ast_id(with) == TK_TYPEPARAMREF);
 
             if(!defer_eph)
@@ -3454,12 +3452,15 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
               (typeparam_root((ast_t*)ast_data(a_with)) == left_root))
               ast_setdata(a_with, left_def);
 
-            // The occurrence's recorded changes apply on top of the split.
+            // The occurrence's recorded changes apply on top of the split. They
+            // stay recorded: with A as an iso^, `A!` is an iso, and that isn't
+            // the same as A when A is an iso. In `iftype A <: X iso^`, the
+            // constraint makes the second one an X iso^.
             if(defer_eph)
             {
               bool replayed = cap_series_append(a_with, ast);
 
-              if(ends_in_view)
+              if(owns_eph)
               {
                 if(!replayed)
                   type_set_eph(a_with, eph);
@@ -3530,15 +3531,16 @@ ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate, pass_opt_t
 }
 
 static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref,
-  pass_opt_t* opt, token_id cap)
+  pass_opt_t* opt, cap_member_t member)
 {
   // The split states only what the type argument is. Each occurrence keeps
   // its own recorded changes and ^/! modifier, which replace_type applies on
   // top.
   ast_t* r_tp = ast_dup(typeparamref);
   type_clear_changes(r_tp);
-  type_set_start_cap(r_tp, cap);
   type_set_eph(r_tp, TK_NONE);
+  type_set_start_cap(r_tp, member.cap);
+  type_set_eph(r_tp, member.eph);
   ast_t* r_type = viewpoint_replace(type, typeparamref, r_tp, true, opt);
   ast_free_unattached(r_tp);
   ast_append(tuple, r_type);
@@ -3566,72 +3568,25 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   // A case split enumerates what the type argument's capability can be,
   // which is the start.
-  switch(type_start_cap(typeparamref))
+  token_id cap = type_start_cap(typeparamref);
+
+  if(!is_cap_set(cap))
+    return NULL;
+
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = cap_members(cap, TK_NONE, members);
+  ast_t* tuple = ast_from(type, TK_TUPLETYPE);
+
+  for(int i = 0; i < count; i++)
   {
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-      return NULL;
+    if((cap == TK_CAP_READ) && (members[i].cap == TK_REF) &&
+      is_this_never_ref(typeparamref))
+      continue;
 
-    case TK_CAP_SEND:
-    {
-      ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_ISO);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
-      return tuple;
-    }
-
-    case TK_CAP_SHARE:
-    {
-      ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
-      return tuple;
-    }
-
-    case TK_CAP_READ:
-    {
-      ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-
-      if(!is_this_never_ref(typeparamref))
-        replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
-
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX);
-      return tuple;
-    }
-
-    case TK_CAP_ALIAS:
-    {
-      ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
-      return tuple;
-    }
-
-    case TK_CAP_ANY:
-    {
-      ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_ISO);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TRN);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
-      return tuple;
-    }
-
-    default: {}
+    replace_typeparam(tuple, type, typeparamref, opt, members[i]);
   }
 
-  pony_assert(0);
-  return NULL;
+  return tuple;
 }
 
 bool viewpoint_this_can_be_ref(pass_opt_t* opt)
@@ -3817,22 +3772,35 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
 }
 
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  bool with_mods, token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
+  bool with_mods, bool skip_unreadable, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt);
 
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, this_cap, true, caps, ephs, count, opt);
+  return possible_caps_impl(type, this_cap, true, false, caps, ephs, count,
+    opt);
 }
 
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, true, caps, ephs, count, opt);
+  return possible_caps_impl(type, TK_CAP_READ, true, false, caps, ephs, count,
+    opt);
 }
 
+bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt)
+{
+  return possible_caps_impl(type, TK_CAP_READ, true, true, caps, ephs, count,
+    opt);
+}
+
+// With `skip_unreadable`, a left side that can't be read through, such as a
+// tag, adds nothing. Otherwise the capabilities can't be listed.
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  bool with_mods, token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
+  bool with_mods, bool skip_unreadable, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt)
 {
   cap_member_t members[CAP_MEMBERS_MAX];
 
@@ -3885,7 +3853,8 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!possible_caps_impl(child, this_cap, true, caps, ephs, count, opt))
+        if(!possible_caps_impl(child, this_cap, true, skip_unreadable, caps,
+          ephs, count, opt))
           return false;
       }
 
@@ -3899,8 +3868,8 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       if(unfolded == NULL)
         return false;
 
-      bool ok = possible_caps_impl(unfolded, this_cap, with_mods, caps,
-        ephs, count, opt);
+      bool ok = possible_caps_impl(unfolded, this_cap, with_mods,
+        skip_unreadable, caps, ephs, count, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -3915,10 +3884,10 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       int l_count = 0;
       int r_count = 0;
 
-      if(!possible_caps_impl(left, this_cap, true, l_caps, l_ephs,
-          &l_count, opt) ||
-        !possible_caps_impl(right, this_cap, true, r_caps, r_ephs,
-          &r_count, opt) ||
+      if(!possible_caps_impl(left, this_cap, true, skip_unreadable, l_caps,
+          l_ephs, &l_count, opt) ||
+        !possible_caps_impl(right, this_cap, true, skip_unreadable, r_caps,
+          r_ephs, &r_count, opt) ||
         !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
         return false;
 
@@ -3933,7 +3902,12 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
           token_id eph = r_ephs[j];
 
           if(!cap_view_upper(lc, le, &cap, &eph))
+          {
+            if(skip_unreadable)
+              continue;
+
             return false;
+          }
 
           // A whole-type `!` or `^` applies to each adapted capability
           // before any caller joins them: (iso^)! is iso, which isn't below
@@ -3991,7 +3965,8 @@ static bool arrow_mods_are_identity(ast_t* arrow, pass_opt_t* opt)
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, false, caps, ephs, &count, opt))
+  if(!possible_caps_impl(arrow, TK_CAP_READ, false, false, caps, ephs, &count,
+    opt))
     return false;
 
   for(int i = 0; i < count; i++)

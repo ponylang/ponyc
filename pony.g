@@ -368,6 +368,8 @@ gencap
   | '#share'
   | '#alias'
   | '#any'
+  | '#send*'
+  | '#any*'
   ;
 
 cap

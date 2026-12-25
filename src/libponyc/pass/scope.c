@@ -559,8 +559,15 @@ static ast_t* subject_typeparam(ast_t* scope, ast_t* sub)
   return ((def != NULL) && (ast_id(def) == TK_TYPEPARAM)) ? def : NULL;
 }
 
+static bool subject_has_modifier(ast_t* subtype)
+{
+  return (ast_id(subtype) == TK_NOMINAL) &&
+    (ast_id(ast_childidx(subtype, 4)) != TK_NONE);
+}
+
+// `modified` is whether a `!` or a `^` is written on the subject.
 static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
-  ast_t* supertype, ast_t* scope, const char* what)
+  ast_t* supertype, ast_t* scope, bool modified, const char* what)
 {
   ast_t* def = subject_typeparam(scope, subtype);
   if(def == NULL)
@@ -595,6 +602,9 @@ static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
         TREE(new_constraint)));
 
     new_constraint = isect;
+
+    if(modified)
+      ast_setflag(new_constraint, AST_FLAG_MODIFIED_SUBJECT);
   }
 
   ast_setflag_tree(new_constraint, AST_FLAG_SYNTHESIZED);
@@ -684,7 +694,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
     case TK_NOMINAL:
     {
       ast_t* typeparam = make_iftype_typeparam(opt, subtype, supertype, ast,
-        "condition");
+        subject_has_modifier(subtype), "condition");
       if(typeparam == NULL)
       {
         ast_free_unattached(typeparams);
@@ -727,7 +737,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
       while(sub_child != NULL)
       {
         ast_t* typeparam = make_iftype_typeparam(opt, sub_child, super_child,
-          ast, "condition");
+          ast, subject_has_modifier(sub_child), "condition");
         if(typeparam == NULL)
         {
           free_iftype_typeparams(ast, typeparams);
@@ -850,7 +860,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
     case TK_NOMINAL:
     {
       ast_t* typeparam = make_iftype_typeparam(opt, subtype, supertype,
-        method, "guard");
+        method, subject_has_modifier(subtype), "guard");
       if(typeparam == NULL)
       {
         ast_free_unattached(typeparams);
@@ -891,7 +901,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
       while(sub_child != NULL)
       {
         ast_t* typeparam = make_iftype_typeparam(opt, sub_child, super_child,
-          method, "guard");
+          method, subject_has_modifier(sub_child), "guard");
         if(typeparam == NULL)
         {
           store_guard_typeparams(typeparam_store, typeparams);
@@ -975,6 +985,7 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
   // only once.
   ast_set_copy_kind(first_super, COPY_SAME);
   ast_t* union_super = ast_dup(first_super);
+  bool modified = subject_has_modifier(first_sub);
 
   ast_t* other = ast_sibling(first);
   while(other != NULL)
@@ -1002,6 +1013,7 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
     }
 
     ast_set_copy_kind(o_super, COPY_SAME);
+    modified = modified || subject_has_modifier(o_sub);
 
     BUILD(u, union_super,
       NODE(TK_UNIONTYPE,
@@ -1013,7 +1025,7 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
   }
 
   ast_t* typeparam = make_iftype_typeparam(opt, first_sub, union_super, method,
-    "guard");
+    modified, "guard");
   ast_free_unattached(union_super);
 
   if(typeparam == NULL)

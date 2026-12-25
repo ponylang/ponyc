@@ -161,7 +161,7 @@ DEF(cap);
 // GENCAP
 DEF(gencap);
   TOKEN("generic capability", TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE,
-    TK_CAP_ALIAS, TK_CAP_ANY);
+    TK_CAP_ALIAS, TK_CAP_ANY, TK_CAP_SEND_STAR, TK_CAP_ANY_STAR);
   DONE();
 
 // AT

@@ -9,6 +9,8 @@ PONY_EXTERN_C_BEGIN
 
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast);
 
+ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options);
+
 ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options);
 
 /**

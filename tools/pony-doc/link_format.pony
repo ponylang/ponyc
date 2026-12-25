@@ -34,6 +34,12 @@ trait val LinkFormat
     contexts.
     """
 
+  fun capability(name: String): String =>
+    """
+    Escape the name of a capability or a capability set, such as `#any*`.
+    """
+    name
+
 primitive MkDocsLinkFormat is LinkFormat
   """
   Markdown link format for MkDocs documentation output.
@@ -48,6 +54,10 @@ primitive MkDocsLinkFormat is LinkFormat
   fun open_bracket(): String => "\\["
 
   fun close_bracket(): String => "\\]"
+
+  fun capability(name: String): String =>
+    // Markdown makes the text between two asterisks italic.
+    name.clone() .> replace("*", "\\*")
 
 primitive InfoLinkFormat is LinkFormat
   """

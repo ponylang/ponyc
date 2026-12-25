@@ -14,8 +14,7 @@ bool is_cap_star(token_id cap)
   return (cap == TK_CAP_SEND_STAR) || (cap == TK_CAP_ANY_STAR);
 }
 
-// The set with the members of `cap`, #send* or #any*, that aren't ephemeral.
-static token_id cap_star_plain(token_id cap)
+token_id cap_star_plain(token_id cap)
 {
   return (cap == TK_CAP_SEND_STAR) ? TK_CAP_SEND : TK_CAP_ANY;
 }
@@ -893,9 +892,9 @@ const char* cap_print(token_id id)
 //   high bits  0-15: the second operand
 //   high bits 16-31: the ephemerality the type had before the change
 // For a view, the operands are the viewing capability and its ephemerality.
-// A CAPENTRY_EPH entry never directly follows a conversion and never appears
-// in a series without a view. A recorded change is never modified after it is
-// made.
+// A CAPENTRY_EPH entry never directly follows a conversion. Without a view
+// before it, it's for a type parameter with #send* or #any*. A recorded change
+// is never modified after it is made.
 
 typedef enum cap_entry_field_t
 {
@@ -1597,7 +1596,7 @@ bool cap_series_can_be_aliased(ast_t* type)
   if(type_eph(type) == TK_ALIASED)
     return true;
 
-  if(!cap_series_ends_in_view(type))
+  if(!cap_series_owns_eph(type))
     return false;
 
   if(type_start_cap(type) == TK_NONE)
@@ -1645,6 +1644,59 @@ bool cap_series_ends_in_view(ast_t* type)
   }
 
   return in_view;
+}
+
+bool cap_series_owns_eph(ast_t* type)
+{
+  bool owns = is_cap_star(type_start_cap(type));
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+    owns = !cap_entry_is_conversion(entry);
+
+  return owns;
+}
+
+bool cap_series_eph_only(ast_t* type)
+{
+  ast_t* entry = cap_first_change(type);
+
+  if(entry == NULL)
+    return false;
+
+  for(; entry != NULL; entry = ast_sibling(entry))
+  {
+    if(!cap_entry_is_eph(entry))
+      return false;
+  }
+
+  return true;
+}
+
+bool is_ephemeral_star(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEPARAMREF) &&
+    is_cap_star(type_start_cap(type)) && (is_cap_star(type_cap(type)) ||
+    (cap_series_eph_only(type) && (type_eph(type) == TK_EPHEMERAL)));
+}
+
+bool type_has_eph_modifier(ast_t* type)
+{
+  return (type_eph(type) != TK_NONE) || cap_series_eph_only(type);
+}
+
+int cap_series_eph_ops(ast_t* type, cap_eph_op_t out[CAP_EPH_OPS_MAX])
+{
+  int count = 0;
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    pony_assert(cap_entry_is_eph(entry) && (count < CAP_EPH_OPS_MAX));
+    out[count++] = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+  }
+
+  return count;
 }
 
 token_id cap_match_operand_eph(token_id eph)
@@ -1701,6 +1753,12 @@ static bool cap_series_compare_start(ast_t* sub, ast_t* super, cap_member_t k,
   if(!cmp(sc, se, pc, pe))
   {
     fail->k = k;
+
+    // The record of an `A!` for an iso^ starts with the `^`.
+    if((cap_series_eph_only(sub) && (sub_eph == TK_EPHEMERAL)) ||
+      (cap_series_eph_only(super) && (super_eph == TK_EPHEMERAL)))
+      fail->k.eph = TK_EPHEMERAL;
+
     fail->sub_cap = sc;
     fail->sub_eph = se;
     fail->super_cap = pc;
@@ -1827,7 +1885,7 @@ static bool cap_recompute(ast_t* type)
 
   ast_setid(cap_node(type), cap);
 
-  if(replayed && cap_series_ends_in_view(type))
+  if(replayed && cap_series_owns_eph(type))
     type_set_eph_raw(type, eph);
 
   return replayed;
@@ -2101,10 +2159,15 @@ size_t arrow_mods_ops(ast_t* arrow, cap_eph_op_t out[2])
   return count;
 }
 
-const char* arrow_mods_text(ast_t* arrow, size_t index)
+const char* type_modifier_text(ast_t* type, size_t index)
 {
-  cap_eph_op_t ops[2];
-  size_t count = arrow_mods_ops(arrow, ops);
+  cap_eph_op_t ops[CAP_EPH_OPS_MAX];
+  size_t count = 0;
+
+  if(ast_id(type) == TK_ARROW)
+    count = arrow_mods_ops(type, ops);
+  else if((ast_id(type) == TK_TYPEPARAMREF) && cap_series_eph_only(type))
+    count = (size_t)cap_series_eph_ops(type, ops);
 
   for(size_t i = 0; i < count; i++)
   {
@@ -2168,7 +2231,7 @@ void arrow_mods_fingerprint(ast_t* arrow, void (*append)(uint32_t))
 
 bool cap_series_eph_is_noop(ast_t* type, cap_eph_op_t op)
 {
-  if(!cap_series_ends_in_view(type))
+  if(!cap_series_owns_eph(type))
     return true;
 
   token_id f_eph, f_none, f_aliased;
@@ -2184,7 +2247,7 @@ bool cap_series_eph_is_noop(ast_t* type, cap_eph_op_t op)
 
 bool cap_series_can_track_eph(ast_t* type)
 {
-  if(!cap_series_ends_in_view(type))
+  if(!cap_series_owns_eph(type))
     return false;
 
   if(type_start_cap(type) == TK_NONE)
@@ -2209,7 +2272,7 @@ bool cap_series_can_track_eph(ast_t* type)
 
 bool cap_series_needs_eph_op(ast_t* type, cap_eph_op_t op)
 {
-  if(!cap_series_ends_in_view(type))
+  if(!cap_series_owns_eph(type))
     return false;
 
   // Each operation makes #send* and #any* another capability.
@@ -2255,6 +2318,19 @@ bool cap_series_needs_eph_op(ast_t* type, cap_eph_op_t op)
   return any_changes;
 }
 
+// Adds the ephemerality operation `op` at the end of `dst`, for
+// cap_series_append. After a conversion, `*eph` has it and there's no entry.
+static void append_eph_step(ast_t* dst, cap_eph_op_t op, ast_t* pos,
+  bool after_conversion, token_id* eph)
+{
+  if(!after_conversion)
+    cap_append_eph_raw(dst, op, pos);
+
+  // For #send* and #any*, only the entries say what the ephemerality is.
+  if(!is_cap_star(type_cap(dst)))
+    *eph = cap_apply_eph(type_cap(dst), *eph, op);
+}
+
 bool cap_series_append(ast_t* dst, ast_t* src)
 {
   ast_t* change = cap_first_change(src);
@@ -2262,9 +2338,11 @@ bool cap_series_append(ast_t* dst, ast_t* src)
   if(change == NULL)
     return true;
 
-  bool dst_ends_in_conv = !cap_series_empty(dst) &&
-    !cap_series_ends_in_view(dst);
+  bool after_conversion = !cap_series_empty(dst) && !cap_series_owns_eph(dst);
   token_id dst_eph = type_eph(dst);
+
+  // The ephemerality before the first view or conversion of `src`.
+  token_id eph = dst_eph;
 
   cap_ensure_start(dst);
   ast_t* d = cap_node(dst);
@@ -2276,49 +2354,43 @@ bool cap_series_append(ast_t* dst, ast_t* src)
 
   if(!cap_entry_is_conversion(change))
   {
-    if(dst_ends_in_conv)
+    if(src_start_eph != TK_NONE)
+      append_eph_step(dst, cap_eph_op(src_start_eph), pos, after_conversion,
+        &eph);
+
+    while((change != NULL) && cap_entry_is_eph(change))
     {
-      token_id combined = dst_eph;
+      append_eph_step(dst,
+        (cap_eph_op_t)cap_entry_field(change, CAP_ENTRY_OP1), change,
+        after_conversion, &eph);
+      change = ast_sibling(change);
+    }
 
-      if(src_start_eph == TK_ALIASED)
-        combined = cap_apply_eph(type_cap(dst), combined, CAP_EPH_ALIAS);
-      else if(src_start_eph == TK_EPHEMERAL)
-        combined = cap_apply_eph(type_cap(dst), combined, CAP_EPH_CONSUME);
-
-      while((change != NULL) && cap_entry_is_eph(change))
-      {
-        cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(change, CAP_ENTRY_OP1);
-        combined = cap_apply_eph(type_cap(dst), combined, op);
-        change = ast_sibling(change);
-      }
-
-      pony_assert((change != NULL) && cap_entry_is_view(change));
+    // After a conversion, the entry of the view has the ephemerality before it.
+    if(after_conversion && (change != NULL) && cap_entry_is_view(change))
+    {
       ast_append(d, cap_entry_new(change, cap_entry_kind(change),
         cap_entry_token(change, CAP_ENTRY_RESULT),
         cap_entry_token(change, CAP_ENTRY_RESULT_EPH),
         cap_entry_token(change, CAP_ENTRY_OP1),
         cap_entry_token(change, CAP_ENTRY_OP2),
-        combined));
+        eph));
       change = ast_sibling(change);
-    } else {
-      if(src_start_eph == TK_ALIASED)
-        cap_append_eph_raw(dst, CAP_EPH_ALIAS, pos);
-      else if(src_start_eph == TK_EPHEMERAL)
-        cap_append_eph_raw(dst, CAP_EPH_CONSUME, pos);
-
-      while((change != NULL) && cap_entry_is_eph(change))
-      {
-        cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(change, CAP_ENTRY_OP1);
-        cap_append_eph_raw(dst, op, change);
-        change = ast_sibling(change);
-      }
     }
   }
 
   for(; change != NULL; change = ast_sibling(change))
     ast_append(d, ast_dup(change));
 
-  return cap_recompute(dst);
+  bool replayed = cap_recompute(dst);
+
+  // A conversion keeps the ephemerality before it. #send* and #any* can't have
+  // one, so leave it out for a conversion to one of those.
+  if((eph != dst_eph) && !cap_series_owns_eph(dst) &&
+    !is_cap_star(type_cap(dst)))
+    type_set_eph(dst, eph);
+
+  return replayed;
 }
 
 int cap_entry_snprint(char* buf, size_t size, ast_t* entry)
@@ -2408,10 +2480,41 @@ token_id type_eph(ast_t* type)
   return ast_id(ast_sibling(cap_node(type)));
 }
 
+// Whether `type` is #send* or #any* itself, and not a type parameter or a
+// viewed type. A `!` or a `^` gives it another capability set. For a type
+// parameter, the result also depends on what the type argument is.
+static bool is_star_set(ast_t* type)
+{
+  return (ast_id(type) != TK_TYPEPARAMREF) && is_cap_star(type_cap(type)) &&
+    !cap_series_has_view(type);
+}
+
+// Gives `type`, for which is_star_set is true, the set without iso^ and trn^,
+// with the ephemerality `eph`.
+static void star_set_replace(ast_t* type, token_id eph)
+{
+  type_replace_cap(type, cap_star_plain(type_cap(type)));
+  type_set_eph_raw(type, eph);
+}
+
 void type_set_eph(ast_t* type, token_id eph)
 {
-  // #send* and #any* have no `!` or `^` of their own. After a conversion to
+  if((eph != TK_NONE) && is_star_set(type))
+  {
+    star_set_replace(type, (eph == TK_ALIASED) ? TK_NONE : eph);
+    return;
+  }
+
+  if((eph != TK_NONE) && is_cap_star(type_start_cap(type)) &&
+    cap_series_empty(type))
+  {
+    type_apply_eph(type, cap_eph_op(eph), type);
+    return;
+  }
+
+  // The recorded changes say what the ephemerality is. After a conversion to
   // another capability, the start doesn't matter.
+  pony_assert(!cap_series_eph_only(type) || (eph == type_eph(type)));
   pony_assert((eph == TK_NONE) || !is_cap_star(type_cap(type)));
   pony_assert((eph == TK_NONE) || cap_series_has_conversion(type) ||
     !is_cap_star(type_start_cap(type)));
@@ -2465,16 +2568,42 @@ bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos)
   pony_assert(pos != NULL);
   pony_assert(ast_id(type) != TK_TYPEALIASREF);
 
-  if(!cap_series_ends_in_view(type))
+  if(!cap_series_owns_eph(type))
     return false;
 
+  if(is_star_set(type))
+  {
+    bool aliased = (op == CAP_EPH_ALIAS) || (op == CAP_EPH_STRIP);
+    star_set_replace(type, aliased ? TK_NONE : TK_EPHEMERAL);
+    return true;
+  }
+
+  cap_ensure_start(type);
   cap_append_eph_raw(type, op, pos);
 
   if(cap_recompute(type))
     return true;
 
-  type_set_eph(type, cap_apply_eph(type_cap(type), type_eph(type), op));
+  // Until a type parameter's constraint gives its capability, there's only the
+  // record.
+  if(type_start_cap(type) != TK_NONE)
+    type_set_eph(type, cap_apply_eph(type_cap(type), type_eph(type), op));
+
   return false;
+}
+
+void type_change_eph(ast_t* type, cap_eph_op_t op, ast_t* pos)
+{
+  if(cap_series_owns_eph(type))
+    type_apply_eph(type, op, pos);
+  else
+    type_set_eph(type, cap_apply_eph(type_cap(type), type_eph(type), op));
+}
+
+cap_eph_op_t cap_eph_op(token_id eph)
+{
+  pony_assert((eph == TK_ALIASED) || (eph == TK_EPHEMERAL));
+  return (eph == TK_ALIASED) ? CAP_EPH_ALIAS : CAP_EPH_CONSUME;
 }
 
 void type_view(ast_t* type, capentry_kind_t kind, token_id result,
@@ -2526,15 +2655,25 @@ token_id type_start_eph(ast_t* type)
 void type_set_start_cap(ast_t* type, token_id cap)
 {
   pony_assert(cap_series_empty(type) || (ast_id(type) == TK_TYPEPARAMREF));
-  pony_assert(!is_cap_star(cap) || (type_start_eph(type) == TK_NONE));
   ast_t* node = cap_node(type);
   ast_t* start = cap_start_entry(type);
 
   if(start == NULL)
   {
+    token_id eph = type_eph(type);
+
+    if(is_cap_star(cap))
+      type_set_eph_raw(type, TK_NONE);
+
     ast_setid(node, cap);
+
+    if(is_cap_star(cap))
+      type_set_eph(type, eph);
+
     return;
   }
+
+  pony_assert(!is_cap_star(cap) || (type_start_eph(type) == TK_NONE));
 
   // A recorded entry is never modified, so the start entry is replaced,
   // preserving its recorded starting ephemerality.

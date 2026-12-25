@@ -198,6 +198,10 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
           case TK_CAP_SEND:  generic = "iso, val, tag"; break;
           case TK_CAP_SHARE: generic = "val, tag"; break;
           case TK_CAP_ANY:   generic = "iso, trn, ref, val, box, tag"; break;
+          case TK_CAP_SEND_STAR: generic = "iso^, iso, val, tag"; break;
+          case TK_CAP_ANY_STAR:
+            generic = "iso^, trn^, iso, trn, ref, val, box, tag";
+            break;
           default: break;
         }
 
@@ -3851,6 +3855,12 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
   token_id tcap = type_cap(trait);
   token_id teph = type_eph(trait);
 
+  // The two types below then have the same capability. A set isn't a subcap of
+  // itself, because not every member is one of every other. The caller compares
+  // the capability of `type` with the trait's.
+  if(is_cap_set(tcap))
+    check_cap = CHECK_CAP_IGNORE;
+
   // Check traits, depth first. type/overlap.c's provided_traits follows the
   // provides lists as this loop does, and its nominal_sub_no gives NO for a
   // type under a trait that the walk doesn't find. codegen/gencall.c's
@@ -4635,7 +4645,13 @@ static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super,
 static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
-  if(cap_series_empty(sub) && cap_series_empty(super))
+  bool star = is_cap_star(type_start_cap(sub)) ||
+    is_cap_star(type_start_cap(super));
+
+  // Both have the same type argument, so an iso^ in #send* never has to be a
+  // subtype of the iso in it. is_sub_cap_and_eph compares each with each.
+  if(cap_series_empty(sub) && cap_series_empty(super) &&
+    (!star || is_check_cap_constraint(check_cap)))
   {
     if((check_cap == CHECK_CAP_BOUND) &&
       same_typeparam_caps_fit(sub, super, is_cap_sub_cap_bound, NULL, NULL))

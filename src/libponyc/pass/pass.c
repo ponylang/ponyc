@@ -553,7 +553,8 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_TYPEALIAS_RECURSION);
 
-  if(!visit_pass(astp, options, last, &r, PASS_FLATTEN, NULL, pass_flatten))
+  if(!visit_pass(astp, options, last, &r, PASS_FLATTEN, pre_pass_flatten,
+    pass_flatten))
     return r;
 
   if(is_program)

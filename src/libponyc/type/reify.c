@@ -139,6 +139,9 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
   // changes after its own.
   ast_t* converted = NULL;
 
+  if(cap_series_eph_only(ref))
+    return apply_eph_changes(typearg, ref, opt);
+
   if(!cap_series_empty(ref))
   {
     converted = typeparam_apply_series(typearg, ref, opt);
@@ -146,7 +149,7 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
   }
 
   // typeparam_apply_series computed final ephemerality for trailing views.
-  if(cap_series_ends_in_view(ref))
+  if(cap_series_owns_eph(ref))
     return typearg;
 
   ast_t* modified = apply_modifier(typearg, type_eph(ref), opt);
@@ -2043,6 +2046,141 @@ void deferred_reify_free(deferred_reification_t* deferred)
   }
 }
 
+// Whether #send* or #any* can make the viewpoint `type` an iso^ or a trn^.
+static bool viewpoint_has_star(ast_t* type)
+{
+  AST_GET_CHILDREN(type, left, right);
+
+  if((ast_id(left) == TK_ARROW) ? viewpoint_has_star(left) :
+    is_ephemeral_star(left))
+    return true;
+
+  if(ast_id(right) == TK_ARROW)
+    return viewpoint_has_star(right);
+
+  return (ast_id(right) == TK_TYPEPARAMREF) &&
+    is_cap_star(type_start_cap(right));
+}
+
+// The ones of iso^ and trn^ that `type` can be, for a type parameter with
+// #send* or #any*, or a viewpoint with one in it.
+static capset_t star_ephemerals(ast_t* type, pass_opt_t* opt)
+{
+  const capset_t both = CAPSET_ISO_EPH | CAPSET_TRN_EPH;
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  // Without a list, it can be anything.
+  if(!viewpoint_readable_caps(type, caps, ephs, &count, opt))
+    return both;
+
+  capset_t found = 0;
+
+  for(int i = 0; i < count; i++)
+    found |= capset_of(caps[i], ephs[i]);
+
+  return found & both;
+}
+
+// As disallowed_ephemeral, with the aliases that it has been to in `seen`.
+static ast_t* disallowed_ephemeral_walk(ast_t* type, capset_t allowed,
+  capset_t* which, alias_memo_t** seen, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* found = disallowed_ephemeral_walk(child, allowed, which, seen,
+          opt);
+
+        if(found != NULL)
+          return found;
+      }
+
+      return NULL;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      // The walk ends when it finds one, so an alias that this has been to has
+      // none.
+      const void* known;
+
+      if(alias_memo_get(*seen, type, &known))
+        return NULL;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* found = disallowed_ephemeral_walk(unfolded, allowed, which,
+        seen, opt);
+      ast_free_unattached(unfolded);
+      return (found != NULL) ? type : NULL;
+    }
+
+    case TK_ARROW:
+    {
+      // Either side can make it ephemeral. For an iso^ as A, `A->X iso` is an
+      // X iso^.
+      if(!viewpoint_has_star(type))
+        return disallowed_ephemeral_walk(ast_childidx(type, 1), allowed,
+          which, seen, opt);
+
+      break;
+    }
+
+    case TK_TYPEPARAMREF:
+      if(!is_cap_star(type_start_cap(type)))
+        return NULL;
+
+      break;
+
+    default:
+      return NULL;
+  }
+
+  *which = star_ephemerals(type, opt) & ~allowed;
+  return (*which != 0) ? type : NULL;
+}
+
+// The first part of `type` that can be an iso^ or a trn^ that isn't in
+// `allowed`, or NULL. Sets `which` to the ones that it can be. This looks only
+// at type parameters with #send* or #any*.
+static ast_t* disallowed_ephemeral(ast_t* type, capset_t allowed,
+  capset_t* which, pass_opt_t* opt)
+{
+  if((~allowed & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) == 0)
+    return NULL;
+
+  alias_memo_t* seen = NULL;
+  ast_t* found = disallowed_ephemeral_walk(type, allowed, which, &seen, opt);
+  alias_memo_free(seen);
+  return found;
+}
+
+static void disallowed_ephemeral_frame(ast_t* part, capset_t which,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(errorf == NULL)
+    return;
+
+  const char* caps = (which == CAPSET_ISO_EPH) ? "iso^" :
+    (which == CAPSET_TRN_EPH) ? "trn^" : "iso^ or trn^";
+  ast_error_frame(errorf, part,
+    "%s can be %s, and the type parameter doesn't allow that",
+    ast_print_type(part, opt->strtab), caps);
+  note_star_typeparam(errorf, part, part);
+}
+
 bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2050,6 +2188,22 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   // sendability, which capability subtyping doesn't keep: trn is a subtype
   // of box, but trn! is box, not trn. So the check is is_subtype_constraint
   // alone, which requires a concrete constraint capability to match exactly.
+  //
+  // is_subtype_constraint accepts an iso^ for an iso (#1931). When `typearg` is
+  // a type parameter with #send* or #any*, it can be an iso^ without the
+  // program naming one, and generic code for a plain iso can give one iso two
+  // names. So `typeparam` has to allow each iso^ and trn^ that such a `typearg`
+  // can be.
+  capset_t which = 0;
+  ast_t* ephemeral = disallowed_ephemeral(typearg, typeparam_capset(typeparam),
+    &which, opt);
+
+  if(ephemeral != NULL)
+  {
+    disallowed_ephemeral_frame(ephemeral, which, errorf, opt);
+    return false;
+  }
+
   ast_t* r_constraint = reify(ast_childidx(typeparam, 1), typeparams,
     typeargs, opt, true);
   bool ok = is_subtype_constraint(typearg, r_constraint, errorf, opt);
@@ -2216,8 +2370,15 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
           "type argument is outside its constraint");
         ast_error_frame(&frame, typearg,
           "argument: %s", ast_print_type(typearg, opt->strtab));
-        ast_error_frame(&frame, typeparam,
-          "constraint: %s", ast_print_type(r_constraint, opt->strtab));
+
+        // The constraint of a type parameter without one is the type parameter.
+        if(is_own_constraint(constraint, typeparam))
+          ast_error_frame(&frame, typeparam,
+            "there is no constraint, which is the same as #any");
+        else
+          ast_error_frame(&frame, typeparam,
+            "constraint: %s", ast_print_type(r_constraint, opt->strtab));
+
         errorframe_append(&frame, &info);
         errorframe_report(&frame, opt->check.errors);
         ast_free_unattached(r_constraint);
@@ -2260,9 +2421,25 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
   // Special case: don't check the constraint of a Pointer or an Array. These
   // builtin types have no constraint on their type parameter, and it is safe
   // to bind a struct as a type argument (which is not safe on any user defined
-  // type, as that type might then be used for pattern matching).
+  // type, as that type might then be used for pattern matching). A type
+  // parameter with #send* or #any* still can't be one, as in
+  // typearg_meets_constraint.
   if(is_pointer(ast) || is_literal(ast, "Array"))
-    return true;
+  {
+    ast_t* typearg = ast_child(ast_childidx(ast, 2));
+    capset_t which = 0;
+    ast_t* ephemeral = (typearg != NULL) ?
+      disallowed_ephemeral(typearg, CAPSET_ANY, &which, opt) : NULL;
+
+    if(ephemeral == NULL)
+      return true;
+
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ast, "type argument is outside its constraint");
+    disallowed_ephemeral_frame(ephemeral, which, &frame, opt);
+    errorframe_report(&frame, opt->check.errors);
+    return false;
+  }
 
   ast_t* typeparams = ast_childidx(def, 1);
   ast_t* typeargs = ast_childidx(ast, 2);

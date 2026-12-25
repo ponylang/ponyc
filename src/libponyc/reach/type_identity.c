@@ -10,8 +10,9 @@
 #include <string.h>
 
 // A type that has `type` as its reach type. A reach type can have several,
-// because its name doesn't have a ^ in it: G[String iso] and G[String iso^]
-// have one name, and the type checker treats them as different.
+// because its name can leave out a ^. G[String iso] and G[String iso^] have one
+// name, unless G's type parameter has #send* or #any*, and the type checker
+// treats them as different.
 typedef struct added_type_t
 {
   reach_type_t* type;
