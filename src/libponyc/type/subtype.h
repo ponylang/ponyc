@@ -23,9 +23,11 @@ PONY_EXTERN_C_BEGIN
 // others can be in progress, how many parts the types can have, how many type
 // parameters that a guard narrowed they can lead to, beyond one for each type
 // parameter that they name, and how deep the check and the types together can
-// be, which bounds the C stack. A check that ends doesn't need many of those
-// type parameters, but a guard like `A <: M` can add one at each step. Every
-// check after one that the guard stopped counts towards the first limit too.
+// be, which bounds the C stack. Most checks that end don't need many of those
+// type parameters, but a guard like `A <: M` can add one at each step. A higher
+// limit accepts more programs with a guard on each of many type parameters, but
+// some checks that don't end then take minutes. Every check after one that the
+// guard stopped counts towards the first limit too.
 // After a check goes over a limit, the guard stops each pair that is inside a
 // check with the same definitions. Other pairs go on until the same count gets
 // to SUBTYPE_OTHER_CHECKS.

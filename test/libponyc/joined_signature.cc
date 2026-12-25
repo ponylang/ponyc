@@ -800,3 +800,386 @@ TEST_F(JoinedSignatureTest, OtherMemberNamesTheTypeParameterOfTheMethod)
     "incompatible method signature"));
   DO(check(with(src, "MEMBERS", "(A & C)"), NULL));
 }
+
+// If A can only be a C val, T[A] and C have equivalent methods, and so do Has[A]
+// and HasC.
+static const char* const narrowed_types =
+  "type Opt[X: Any #any] is (X | None)\n"
+  "type Arr[X: Any #any] is Array[X]\n"
+  "interface I1\n"
+  "  fun i()\n"
+  "interface I2\n"
+  "  fun i()\n"
+  "class val G[X: Any #any]\n"
+  "  new val create() => None\n"
+  "class Two[X: Any #any, Y: Any #any]\n"
+  "trait T[A: T[A] #any]\n"
+  "  fun same(): A\n"
+  "  fun opt(): (A | None)\n"
+  "  fun arr(): Array[A]\n"
+  "  fun pair(): (A, Array[A])\n"
+  "  fun opts(): Array[(None | A)]\n"
+  "  fun pairs(): Array[(A, U8)]\n"
+  "  fun aliased(): Array[Opt[A]]\n"
+  "  fun second(): Two[(U8 | None), A]\n"
+  "  fun fns(): Array[{(A): A} val]\n"
+  "  fun generic_fns(): Array[{[X: Any val](A, X): A} val]\n"
+  "  fun with_alias(): Array[(Opt[A] | U8)]\n"
+  "  fun named(): Array[(A | C val)]\n"
+  "  fun take(x: A): A\n"
+  "  fun take_opt(x: (A | None)): A\n"
+  "class val C is T[C val]\n"
+  "  new val create() => None\n"
+  "  fun same(): C val => C\n"
+  "  fun opt(): (C val | None) => C\n"
+  "  fun arr(): Array[C val]^ => [C]\n"
+  "  fun pair(): (C val, Array[C val]) => (C, [C])\n"
+  "  fun opts(): Array[(C val | None)] => [None]\n"
+  "  fun pairs(): Array[(C val, U8)] => [(C, U8(1))]\n"
+  "  fun aliased(): Array[(None | C val)] => [None]\n"
+  "  fun second(): Two[(None | U8), C val] => Two[(U8 | None), C val]\n"
+  "  fun fns(): Array[{(C val): C val} val] => []\n"
+  "  fun generic_fns(): Array[{[Y: Any val](C val, Y): C val} val] => []\n"
+  "  fun with_alias(): Array[(C val | None | U8)] => []\n"
+  "  fun named(): Array[C val] => []\n"
+  "  fun take(x: C val): C val => x\n"
+  "  fun take_opt(x: (C val | None)): C val => C\n"
+  "trait V[A: V[A] #any]\n"
+  "  fun viewed(): this->Array[A] ?\n"
+  "  fun viewed_arg(): Array[this->A] ?\n"
+  "class D is V[D box]\n"
+  "  new create() => None\n"
+  "  fun viewed(): this->Array[D box] ? => error\n"
+  "  fun viewed_arg(): Array[this->D box] ? => error\n"
+  "interface Has[X: Any #any]\n"
+  "  fun one(): X\n"
+  "  fun many(): Array[X]\n"
+  "  fun alias(): Arr[X]\n"
+  "interface HasC\n"
+  "  fun one(): C val\n"
+  "  fun many(): Array[C val]\n"
+  "  fun alias(): Array[C val]\n";
+
+TEST_F(JoinedSignatureTest, ResultKeepsATypeParameterThatIsOneType)
+{
+  // Outside of the iftype, an Array[C val] isn't an Array[A]. So these also
+  // test that the type parameter is the one that stays.
+  struct { const char* constraint; const char* receiver; const char* call;
+    const char* result; } cases[] =
+  {
+    // In the branch, the constraint of A combines T[A] and C.
+    {"T[A] val", "A", "arr", "Array[A]"},
+    {"T[A] val", "A", "opts", "Array[(A | None)]"},
+    {"T[A] val", "A", "pairs", "Array[(A, U8)]"},
+    {"T[A] val", "A", "aliased", "Array[(A | None)]"},
+    {"T[A] val", "A", "second", "Two[(U8 | None), A]"},
+    {"T[A] val", "A", "fns", "Array[{(A): A} val]"},
+    {"T[A] val", "A", "generic_fns", "Array[{[Z: Any val](A, Z): A} val]"},
+    {"T[A] val", "A", "with_alias", "Array[(A | None | U8)]"},
+    {"T[A] val", "A", "named", "Array[(A | C val)]"},
+
+    // The order of the members doesn't matter.
+    {"T[A] val", "(Has[A] & HasC)", "many", "Array[A]"},
+    {"T[A] val", "(HasC & Has[A])", "many", "Array[A]"},
+    {"T[A] val", "(Has[A] | HasC)", "many", "Array[A]"},
+    {"T[A] val", "(HasC | Has[A])", "many", "Array[A]"},
+    {"T[A] val", "(Has[A] & HasC)", "alias", "Array[A]"},
+    {"T[A] val", "(HasC & Has[A])", "alias", "Array[A]"},
+    {"T[A] val", "(HasC | Has[A])", "alias", "Array[A]"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.receiver) + "." + c.call);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(narrowed_types) + "primitive P\n"
+      "  fun f[A: " + c.constraint + "](x: " + c.receiver + "): " + c.result +
+      " ? =>\n    let r = iftype A <: C val then x." + c.call +
+      "() else error end\n    r\n";
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(JoinedSignatureTest, CallOnATypeParameterThatIsOneType)
+{
+  for(const char* body : {
+    "f[A: T[A] val](a: A): A => iftype A <: C val then a.same() else a end",
+    "f[A: T[A] val](a: A): (A | None) =>\n"
+      "    iftype A <: C val then a.opt() else None end",
+    "f[A: T[A] val](a: A): (A, Array[A]) =>\n"
+      "    iftype A <: C val then a.pair() else (a, [a]) end",
+    "f[A: T[A] val](a: A): A => iftype A <: C val then a.take(a) else a end",
+    "f[A: T[A] val](a: A): A => iftype A <: C val then a.take(C) else a end",
+    "f[A: T[A] val](a: A): A =>\n"
+      "    iftype A <: C val then a.take_opt(a) else a end",
+
+    // The result is also a C there.
+    "f[A: T[A] val](a: A) =>\n"
+      "    iftype A <: C val then let c: C val = a.same() end",
+    "f[A: T[A] val](a: A) =>\n"
+      "    iftype A <: C val then let c: Array[C val] = a.arr() end",
+
+    // Both results have the same viewpoint.
+    "f[A: (D box & V[A] box)](a: A) => a~viewed()",
+    "f[A: (V[A] box & D box)](a: A) => a~viewed()",
+    "f[A: (D box & V[A] box)](a: A) => a~viewed_arg()",
+    "f[A: (V[A] box & D box)](a: A) => a~viewed_arg()",
+
+    // The constraint itself makes A one type.
+    "f[A: (T[A] val & C val)](a: A): Array[A] => a.arr()",
+    "f[A: (C val & T[A] val)](a: A): Array[A] => a.arr()"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(narrowed_types) + "primitive P\n  fun " +
+      body + "\n";
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(JoinedSignatureTest, TypeParameterStaysOnlyForTheTypeThatItIs)
+{
+  // An A can go where an Any val is expected, but the result isn't an A.
+  for(const char* receiver : {"(G1[A] | H1)", "(H1 | G1[A])"})
+  {
+    SCOPED_TRACE(receiver);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(narrowed_types) +
+      "interface G1[X: Any #any]\n  fun m(): X\n  fun g()\n"
+      "interface H1\n  fun m(): Any val\n  fun h()\n"
+      "primitive P\n  fun f[A: T[A] val](x: " + receiver + ") =>\n"
+      "    let y: A = x.m()\n";
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(JoinedSignatureTest, TypeParameterThatIsTwoEquivalentTypes)
+{
+  // A is equivalent to both, so it's the result in every order.
+  struct { const char* constraint; const char* call; } forms[] = {
+    {"(G[I1] val & G[I2] val)", "x.one()"},
+    {"(G[I2] val & G[I1] val)", "x.one()"},
+    {"Any val", "iftype A <: G[I1] val then x.one() else error end"},
+    {"Any val", "iftype A <: G[I2] val then x.one() else error end"}};
+
+  for(const auto& form : forms)
+  {
+    for(const char* receiver : {"(S[A] & S[G[I1] val] & S[G[I2] val])",
+      "(S[A] & S[G[I2] val] & S[G[I1] val])",
+      "(S[G[I1] val] & S[A] & S[G[I2] val])",
+      "(S[G[I2] val] & S[A] & S[G[I1] val])",
+      "(S[G[I1] val] & S[G[I2] val] & S[A])",
+      "(S[G[I2] val] & S[G[I1] val] & S[A])"})
+    {
+      SCOPED_TRACE(std::string(form.constraint) + " " + form.call + " " +
+        receiver);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(narrowed_types) +
+        "interface S[X: Any #any]\n  fun one(): Array[X]\n"
+        "primitive P\n  fun f[A: " + form.constraint + "](x: " + receiver +
+        "): Array[A] ? =>\n    if false then error end\n    let r = " +
+        form.call + "\n    r\n";
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+
+  // Without A, only the order could choose one.
+  TearDown();
+  SetUp();
+  std::string src = std::string(narrowed_types) +
+    "interface S[X: Any #any]\n  fun one(): X\n"
+    "primitive P\n  fun f(x: (S[G[I1] val] & S[G[I2] val])) => x.one()\n";
+  const char* errs[] = {no_type, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(JoinedSignatureTest, MostSpecificOfThreeTypes)
+{
+  // Two[A, A] is more specific than the other two, and neither of those is more
+  // specific than the other.
+  for(const char* receiver : {
+    "(S[Two[A, C val]] & S[Two[C val, A]] & S[Two[A, A]])",
+    "(S[Two[C val, A]] & S[Two[A, C val]] & S[Two[A, A]])",
+    "(S[Two[A, C val]] & S[Two[A, A]] & S[Two[C val, A]])",
+    "(S[Two[C val, A]] & S[Two[A, A]] & S[Two[A, C val]])",
+    "(S[Two[A, A]] & S[Two[A, C val]] & S[Two[C val, A]])",
+    "(S[Two[A, A]] & S[Two[C val, A]] & S[Two[A, C val]])"})
+  {
+    SCOPED_TRACE(receiver);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(narrowed_types) +
+      "interface S[X: Any #any]\n  fun one(): X\n  fun take(x: X)\n"
+      "primitive P\n  fun f[A: T[A] val](x: " + receiver +
+      "): Two[A, A] ? =>\n"
+      "    let r = iftype A <: C val then x.one() else error end\n"
+      "    r\n"
+      "  fun g[A: T[A] val](x: " + receiver + ") =>\n"
+      "    iftype A <: C val then x~take() end\n";
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  for(const char* receiver : {"(S[Two[A, C val]] & S[Two[C val, A]])",
+    "(S[Two[C val, A]] & S[Two[A, C val]])",
+    "(S[Two[A, C val]] & S[Two[C val, A]] & S[Two[C val, C val]])",
+    "(S[Two[C val, C val]] & S[Two[C val, A]] & S[Two[A, C val]])"})
+  {
+    SCOPED_TRACE(receiver);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(narrowed_types) +
+      "interface S[X: Any #any]\n  fun one(): X\n"
+      "primitive P\n  fun f[A: T[A] val](x: " + receiver + ") =>\n"
+      "    iftype A <: C val then x.one() end\n";
+    const char* errs[] = {no_type, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(JoinedSignatureTest, MostSpecificTypeOfNestedMembers)
+{
+  // The most specific type can have parts from several members, and a member
+  // can be an intersection without a most specific type of its own.
+  const char* first = "S[(Two[A, C val], Array[C val])]";
+  const char* second = "S[(Two[C val, A], Array[A])]";
+  const char* third = "S[(Two[A, A], Array[C val])]";
+  std::vector<std::string> tuples = {first, second, third};
+  std::sort(tuples.begin(), tuples.end());
+  std::vector<std::pair<std::string, std::string>> cases;
+
+  do
+    cases.push_back({"(" + tuples[0] + " & " + tuples[1] + " & " + tuples[2] +
+      ")", "(Two[A, A], Array[A])"});
+  while(std::next_permutation(tuples.begin(), tuples.end()));
+
+  cases.push_back({"(S[Two[A, A]] | (S[Two[A, C val]] & S[Two[C val, A]]))",
+    "Two[A, A]"});
+  cases.push_back({"((S[Two[A, C val]] & S[Two[C val, A]]) | S[Two[A, A]])",
+    "Two[A, A]"});
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.first);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(narrowed_types) +
+      "interface S[X: Any #any]\n  fun one(): X\n"
+      "primitive P\n  fun f[A: T[A] val](x: " + c.first + "): " + c.second +
+      " ? =>\n"
+      "    let r = iftype A <: C val then x.one() else error end\n"
+      "    r\n";
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(JoinedSignatureTest, TypeParameterReplacesEachMemberThatItIs)
+{
+  // Two[A, A] is the same as both of the others, which aren't the same as each
+  // other. The order doesn't decide which types the union has.
+  for(const char* receiver : {
+    "(S[Two[A, C val]] | S[Two[C val, A]] | S[Two[A, A]])",
+    "(S[Two[A, C val]] | S[Two[A, A]] | S[Two[C val, A]])",
+    "(S[Two[A, A]] | S[Two[C val, A]] | S[Two[A, C val]])"})
+  {
+    SCOPED_TRACE(receiver);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(narrowed_types) +
+      "interface S[X: Any #any]\n  fun one(): X\n"
+      "primitive P\n  fun f[A: T[A] val](x: " + receiver +
+      "): Two[A, A] ? =>\n"
+      "    let r = iftype A <: C val then x.one() else error end\n"
+      "    r\n";
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(JoinedSignatureTest, ResultThatIsALongChainOfAliasesOfATypeParameter)
+{
+  // The two results are the same alias, and only the type argument differs. So
+  // the comparison doesn't have to look at what the aliases name.
+  std::string src =
+    "class Two[X: Any #any, Y: Any #any]\n"
+    "type L0[X: Any #any] is Array[X]\n";
+
+  for(int i = 1; i < 25; i++)
+  {
+    std::string p = "Two[L" + std::to_string(i - 1) + "[X], ";
+    src += "type L" + std::to_string(i) + "[X: Any #any] is (" + p + "U8] | " +
+      p + "U16])\n";
+  }
+
+  src += "trait T[A: T[A] #any]\n"
+    "  fun m(): L24[A]\n"
+    "class val C is T[C val]\n"
+    "  new val create() => None\n"
+    "  fun m(): L24[C val] => m()\n"
+    "primitive P\n"
+    "  fun f[A: T[A] val](a: A): (L24[A] | None) =>\n"
+    "    iftype A <: C val then a.m() end\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(JoinedSignatureTest, ResultsThatAreLongChainsOfAliases)
+{
+  // Each P and the Q with the same number are the same type. Comparing them
+  // again wherever they occur takes twice as long with each number.
+  std::string src = std::string(narrowed_types) +
+    "interface S[X: Any #any]\n  fun one(): X\n"
+    "type P0[X: Any #any] is (X | None)\n"
+    "type Q0[X: Any #any] is (X | None)\n";
+
+  for(int i = 1; i < 25; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+
+    for(const char* t : {"P", "Q"})
+      src += "type " + (t + n) + "[X: Any #any] is (Array[" + (t + p) +
+        "[X]], Array[" + (t + p) + "[X]])\n";
+  }
+
+  src += "primitive P\n"
+    "  fun f[A: T[A] val](x: (S[Array[P24[A]]] | S[Array[Q24[C val]]])) =>\n"
+    "    iftype A <: C val then x.one() end\n"
+    "  fun g(x: (S[Array[P24[C val]]] | S[Array[Q24[C val]]])) => x.one()\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(JoinedSignatureTest, IntersectionOfTwoTypeParametersThatAreOneType)
+{
+  // An intersection can't have both A and B, and only their order could choose
+  // one.
+  for(const char* receiver : {"(Has[A] & Has[B])", "(Has[B] & Has[A])",
+    "(Has[A] & Has[B] & HasC)", "(HasC & Has[A] & Has[B])",
+    "(Has[A] & HasC & Has[B])"})
+  {
+    for(const char* method : {"one", "many"})
+    {
+      SCOPED_TRACE(std::string(receiver) + "." + method);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(narrowed_types) + "primitive P\n"
+        "  fun f[A: T[A] val, B: T[B] val](x: " + receiver + ") =>\n"
+        "    iftype (A, B) <: (C val, C val) then x." + method + "() end\n";
+      const char* errs[] = {no_type, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}

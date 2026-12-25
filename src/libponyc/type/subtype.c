@@ -649,8 +649,9 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     // Contravariant recursion. See the coupling note on the TK_FUN/TK_BE
     // covariant-result branch above about divergence on recursive
     // generic interfaces and the divergence guard.
-    if(!type_same_tree(super_constraint, sub_constraint) &&
-      !is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf, opt))
+    if(any ? ((typeparam_capset(super_typeparam) & ~CAPSET_ANY) != 0) :
+      (!type_same_tree(super_constraint, sub_constraint) &&
+      !is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf, opt)))
     {
       if(errorf != NULL)
       {
@@ -6778,7 +6779,9 @@ static bool meets_goals(renaming_t* r, const bound_goal_t* goal, size_t i)
 // **Environment conditions** in design/PONY_LANGUAGE_DESIGN.md. One that stays
 // the same keeps the ones its constraint mentions. One that takes the place of
 // another has bounds that are the renamed constraint of the other, or the
-// members of that. The guide accepts any constraint that satisfies the other's.
+// members of that. A type parameter in that constraint that the stored pair
+// doesn't name stands for its own bounds (see add_goals). The guide accepts any
+// constraint that satisfies the other's.
 static bool is_renaming(renaming_t* r, size_t i)
 {
   if(i == r->count)

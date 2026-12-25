@@ -3355,6 +3355,169 @@ static ast_t* whole_of_call(ast_t* type)
   return type;
 }
 
+// The kinds of method that an object of a type can have under one name.
+enum
+{
+  KIND_ORDINARY = 1 << 0,
+  KIND_BARE = 1 << 1,
+  KIND_CONSTRUCTOR = 1 << 2,
+  KIND_COUNT = 1 << 3
+};
+
+// Sets *kinds for the method named `name` of `type`. Returns false if `type`
+// doesn't have the method.
+static bool find_kinds(ast_t* type, const char* name, int* kinds,
+  alias_memo_t** memo)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* member = (def != NULL) ? lookup_member_def(def, name) : NULL;
+
+      if((member == NULL) || (ast_id(member) == TK_FVAR) ||
+        (ast_id(member) == TK_FLET) || (ast_id(member) == TK_EMBED))
+        return false;
+
+      if(ast_id(member) == TK_NEW)
+        *kinds = KIND_CONSTRUCTOR;
+      else if((ast_id(member) == TK_FUN) &&
+        (ast_id(ast_child(member)) == TK_AT))
+        *kinds = KIND_BARE;
+      else
+        *kinds = KIND_ORDINARY;
+
+      return true;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      // An object of any member is one of the union.
+      *kinds = 0;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        int member_kinds;
+
+        if(!find_kinds(m, name, &member_kinds, memo))
+          return false;
+
+        *kinds |= member_kinds;
+      }
+
+      return true;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      // An object of the intersection is one of every member.
+      bool found = false;
+      *kinds = KIND_COUNT - 1;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        int member_kinds;
+
+        if(find_kinds(m, name, &member_kinds, memo))
+        {
+          *kinds &= member_kinds;
+          found = true;
+        }
+      }
+
+      return found;
+    }
+
+    case TK_ARROW:
+      return find_kinds(ast_childidx(type, 1), name, kinds, memo);
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    {
+      // The memo has NULL for a type that doesn't have the method.
+      static const int all[KIND_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
+      const void* known;
+
+      if(alias_memo_get(*memo, type, &known))
+      {
+        if(known != NULL)
+          *kinds = *(const int*)known;
+
+        return known != NULL;
+      }
+
+      ast_t* target = referenced_type(type);
+      bool ok = (target != NULL) && find_kinds(target, name, kinds, memo);
+      ast_free_unattached(target);
+      alias_memo_add(memo, type, ok ? &all[*kinds] : NULL);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool method_kinds(ast_t* type, const char* name, int* kinds)
+{
+  alias_memo_t* memo = NULL;
+  bool ok = find_kinds(type, name, kinds, &memo);
+  alias_memo_free(memo);
+  return ok;
+}
+
+bool lookup_has_method(ast_t* type, const char* name)
+{
+  int kinds;
+  return method_kinds(type, name, &kinds);
+}
+
+bool lookup_is_bare(ast_t* type, const char* name)
+{
+  int kinds;
+  return method_kinds(type, name, &kinds) && (kinds == KIND_BARE);
+}
+
+bool lookup_mixes_kinds(ast_t* type, const char* name)
+{
+  int kinds;
+  return method_kinds(type, name, &kinds) && (kinds == 0);
+}
+
+static void report_mixed_kinds(pass_opt_t* opt, ast_t* from, ast_t* isect,
+  const char* name)
+{
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, from, "can't use '%s' of %s: the members' '%s' "
+    "methods are of different kinds, so no object can have all of them", name,
+    ast_print_type(isect, opt->strtab), name);
+
+  for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
+  {
+    int kinds;
+
+    if(!method_kinds(m, name, &kinds))
+      continue;
+
+    const char* kind;
+
+    switch(kinds)
+    {
+      case KIND_ORDINARY: kind = "it's an ordinary method"; break;
+      case KIND_BARE: kind = "it's a bare method"; break;
+      case KIND_CONSTRUCTOR: kind = "it's a constructor"; break;
+      case 0: kind = "the methods are of different kinds too"; break;
+      default: kind = "it can be of more than one kind"; break;
+    }
+
+    ast_error_frame(&frame, m, "in %s, %s",
+      ast_print_type(m, opt->strtab), kind);
+  }
+
+  errorframe_report(&frame, opt->check.errors);
+}
+
 static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, ast_t* typeargs, bool errors,
   bool allow_private, bool skip_defaults)
