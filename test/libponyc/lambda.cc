@@ -16862,3 +16862,121 @@ TEST_F(LambdaTest, ReturnInDefaultArgumentOfLiteral)
     }
   }
 }
+
+TEST_F(LambdaTest, LambdaTypesInConstraintOfLiteralMethod)
+{
+  // The interfaces for the lambda types name each other. The compiler sugars a
+  // literal in the expr pass, so they have to catch up on the passes before it.
+  const char* constraints[] =
+  {
+    "A: ({(A): U8} | {(A): U16})",
+    "A: ({(A): U16} | {(A): U8})",
+    "A: ({(A): U8} & {(U8, A): U16})",
+    "A: ({(A, {(A): U8}): U8} | {({(A): U8}): U16})",
+    "A: {(B): U8}, B: {(A): U16}",
+    "A: ({[Z: ({(Z): A} | {(A): Z})](Z): A} | {(A): U16})",
+    "A: ({(this->A): U8} | {(A): this->A})",
+    "A: (Array[{(A): U8}] | Array[{(A): U16}])",
+    "A: (Array[{(A): X}] | {(A): U16})",
+    "A: {(A, {(A): U8}): U8}",
+    "A: ({(A): U8} | {(A): U16}) = {(A): U8}",
+    "A: {(A): U8} = {({(A): U8}): U8}",
+    NULL
+  };
+
+  for(size_t i = 0; constraints[i] != NULL; i++)
+  {
+    std::string t(constraints[i]);
+    SCOPED_TRACE(t);
+
+    std::string src =
+      "class C[X: Any #any]\n"
+      "  let field: Any = object\n"
+      "    fun m[" + t + "](a: A) => None\n"
+      "  end\n"
+      "  fun f(d: Any = {[" + t + "](a: A) => None}) =>\n"
+      "    let x = {[" + t + "](a: A) => None}\n"
+      "    let y = {() =>\n"
+      "      let z = object\n"
+      "        fun m[" + t + "](a: A) => None\n"
+      "      end\n"
+      "      None }\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, OneInterfaceForEachLambdaTypeInConstraintOfLiteralMethod)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x = {[A: ({(A): U8} | {(A): U16})](a: A) => None}\n";
+
+  TEST_COMPILE(src);
+
+  size_t count = 0;
+
+  for(ast_t* p = ast_child(ast_child(module)); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) == TK_INTERFACE)
+      count++;
+  }
+
+  ASSERT_EQ((size_t)2, count);
+}
+
+TEST_F(LambdaTest, ErrorInLambdaTypeInConstraintOfLiteralMethod)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x = {[A: ({(A): Missing} | {(A): U16})](a: A) => None}\n";
+
+  TEST_ERRORS_1(src, "can't find definition of 'Missing'");
+}
+
+TEST_F(LambdaTest, ViewedAliasInLambdaTypeOfLiteralReportedAtItsUse)
+{
+  // Flatten replaces the alias reference with its expansion, so it keeps the
+  // reference for a check before the expr pass.
+  const char* src =
+    "class G[X: U8]\n"
+    "type L[X: U8] is G[X]\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x = {(a: {(U8): (box->L[String])}) => None}\n";
+
+  TEST_ERRORS_2(src,
+    "type argument is outside its constraint",
+    "type argument is outside its constraint");
+  check_error_at(0, 5, 32);
+  check_error_at(1, 2, 19);
+}
+
+TEST_F(LambdaTest, ViewedAliasInLambdaTypeOfLiteralReportedBeforeLaterErrors)
+{
+  const char* src =
+    "class NS\n"
+    "type Al[T: U8] is (T | None)\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x =\n"
+    "      {[A: ({(box->Al[NS]): U8} | {(A): U8})](a: A) => None}\n"
+    "    let z: U8 = \"a\"\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(LambdaTest, ViewedAliasInLambdaTypeOfLiteralReportedOnce)
+{
+  const char* src =
+    "type K[X: U8] is Array[U8]\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let o = object\n"
+    "      let q: ({(U8): (box->K[String])} | None) = None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}

@@ -771,6 +771,48 @@ bool ast_passes_type(ast_t** astp, pass_opt_t* options, pass_id last_pass)
 }
 
 
+static bool passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass)
+{
+  for(pass_id pass = PASS_SUGAR; pass <= last_pass; pass = pass_next(pass))
+  {
+    // Flatten leaves some checks for just before the expr pass. A run that ends
+    // earlier hands them back, so do the ones for all of these types here.
+    bool deferred_ok = (pass != PASS_EXPR) || (options->limit < PASS_EXPR) ||
+      flatten_check_deferred_types(options);
+
+    // Sugaring a type can add more types to the file, and catches them up to
+    // program_pass. They can name these types, so they have to wait for them.
+    pass_id program_pass = options->program_pass;
+
+    if(pass == PASS_SUGAR)
+      options->program_pass = PASS_SUGAR;
+
+    bool ok = true;
+
+    for(ast_t* type = first; ok && (type != NULL); type = ast_sibling(type))
+      ok = ast_passes_type(&type, options, pass);
+
+    options->program_pass = program_pass;
+
+    if(!ok || !deferred_ok)
+      return false;
+  }
+
+  return true;
+}
+
+
+bool ast_passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass)
+{
+  pony_assert(last_pass < PASS_ALL);
+
+  ast_t* outer = flatten_take_deferred_types(options);
+  bool ok = passes_types(first, options, last_pass);
+  flatten_restore_deferred_types(options, outer);
+  return ok;
+}
+
+
 bool ast_passes_subtree(ast_t** astp, pass_opt_t* options, pass_id last_pass)
 {
   return ast_passes(astp, options, last_pass);

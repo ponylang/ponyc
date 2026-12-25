@@ -537,6 +537,16 @@ bool ast_passes_program(ast_t* program, pass_opt_t* options);
  */
 bool ast_passes_type(ast_t** astp, pass_opt_t* options, pass_id last_pass);
 
+/** Catch up new types that can name each other to the specified pass.
+ * Returns true on success, false on failure.
+ *
+ * The types are first and all types after it in its file, with the ones that
+ * the passes add there. All of them finish a pass before the next one starts.
+ *
+ * A fail should be treated as an AST_FATAL, as for ast_passes_type.
+ */
+bool ast_passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass);
+
 /** Catch up the given sub-AST to the specified pass.
  * Returns true on success, false on failure.
  *

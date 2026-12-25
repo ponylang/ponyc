@@ -3,6 +3,8 @@
 
 #include "util.h"
 
+#include <string>
+
 #define TEST_COMPILE(src) DO(test_compile(src, "sugar"))
 #define TEST_ERROR(src) DO(test_error(src, "sugar"))
 #define TEST_EQUIV(src, expect) DO(test_equiv(src, "sugar", expect, "parse"))
@@ -2212,6 +2214,159 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointInTypeParamConstraint)
     "  fun box apply[B: Boxed[$This->A] #read]($p1: B): None";
 
   TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypesInTypeParamConstraint)
+{
+  const char* short_form =
+    "trait Foo[A: ({(A): U8} | {(A): U16})]";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[A: ($T1[A] | $T2[A])]\n"
+
+    "interface ref $T1[A: ($T1[A] | $T2[A])]\n"
+    "  fun box apply($p1: A): U8\n"
+
+    "interface ref $T2[A: ($T1[A] | $T2[A])]\n"
+    "  fun box apply($p1: A): U16";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypesInTypeParamConstraintInOtherOrder)
+{
+  const char* short_form =
+    "trait Foo[A: ({(A): U16} | {(A): U8})]";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[A: ($T2[A] | $T1[A])]\n"
+
+    "interface ref $T2[A: ($T2[A] | $T1[A])]\n"
+    "  fun box apply($p1: A): U16\n"
+
+    "interface ref $T1[A: ($T2[A] | $T1[A])]\n"
+    "  fun box apply($p1: A): U8";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypesInTypeParamConstraintOfAlias)
+{
+  const char* short_form =
+    "trait Bar[X]\n"
+    "type Foo[A: ({(A): U8} | {(A): U16})] is Bar[A]";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Bar[X: X]\n"
+    "type Foo[A: ($T1[A] | $T2[A])] is Bar[A]\n"
+
+    "interface ref $T1[A: ($T1[A] | $T2[A])]\n"
+    "  fun box apply($p1: A): U8\n"
+
+    "interface ref $T2[A: ($T1[A] | $T2[A])]\n"
+    "  fun box apply($p1: A): U16";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypesInConstraintsOfTwoTypeParams)
+{
+  const char* short_form =
+    "trait Foo[A: {(B): U8}, B: Bar[{(A): U16}], C: Any = {(B): U32}]\n"
+    "trait Bar[X]";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[A: $T1[A, B], B: Bar[$T2[A, B]],\n"
+    "  C: Any = $T3[A, B]]\n"
+    "trait ref Bar[X: X]\n"
+
+    "interface ref $T1[A: $T1[A, B], B: Bar[$T2[A, B]]]\n"
+    "  fun box apply($p1: B): U8\n"
+
+    "interface ref $T2[A: $T1[A, B], B: Bar[$T2[A, B]]]\n"
+    "  fun box apply($p1: A): U16\n"
+
+    "interface ref $T3[A: $T1[A, B], B: Bar[$T2[A, B]]]\n"
+    "  fun box apply($p1: B): U32";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypesWithThisViewpointInTypeParamConstraint)
+{
+  // Each interface gets a $This, also the one whose lambda type has no this->,
+  // because the constraint of its type parameter has one.
+  const char* short_form =
+    "trait Foo\n"
+    "  fun f[A: ({(A): U8} | {(this->A): U16})](a: A)";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo\n"
+    "  fun box f[A: ($T1[A, this->Any ref] | $T2[A, this->Any ref])](\n"
+    "    a: A): None\n"
+
+    "interface ref $T1[A: ($T1[A, $This->Any ref] | $T2[A, $This->Any ref]),\n"
+    "  $This: Any #read]\n"
+    "  fun box apply($p1: A): U8\n"
+
+    "interface ref $T2[A: ($T1[A, $This->Any ref] | $T2[A, $This->Any ref]),\n"
+    "  $This: Any #read]\n"
+    "  fun box apply($p1: $This->A): U16";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, BareLambdaTypesInConstraintsOfTwoTypeParams)
+{
+  const char* short_form =
+    "trait Foo[A: @{(B): U8}, B: @{(A): U16}]";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[A: $T1[A, B] val, B: $T2[A, B] val]\n"
+
+    "interface \\ponyint_bare\\ ref $T1[A: $T1[A, B] val, B: $T2[A, B] val]\n"
+    "  fun @apply($p1: B): U8\n"
+
+    "interface \\ponyint_bare\\ ref $T2[A: $T1[A, B] val, B: $T2[A, B] val]\n"
+    "  fun @apply($p1: A): U16";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, OneInterfaceForEachLambdaTypeInTypeParamConstraint)
+{
+  // If each copy of the constraint had lambda types of its own, these would
+  // need 2^10 - 1 interfaces.
+  std::string src = "trait Foo[A: (U8";
+
+  for(int i = 0; i < 10; i++)
+    src += " | {(A): U8}";
+
+  src += ")]";
+  TEST_COMPILE(src.c_str());
+
+  size_t count = 0;
+
+  for(ast_t* p = ast_child(ast_child(module)); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) == TK_INTERFACE)
+      count++;
+  }
+
+  ASSERT_EQ((size_t)10, count);
 }
 
 
