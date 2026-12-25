@@ -2,7 +2,16 @@
 #include <stdint.h>
 
 typedef struct { uint32_t a; void* b; } pair_t;
+
+// Pony returns this tuple in two registers. C on 32-bit x86 Linux and 32-bit
+// ARM returns a struct like it in memory, but a uint64_t in those registers.
+#if UINTPTR_MAX == UINT32_MAX
+typedef uint64_t object_and_number_t;
+#define NUMBER(x) ((uint8_t)((x) >> 32))
+#else
 typedef struct { void* t; uint8_t n; } object_and_number_t;
+#define NUMBER(x) ((x).n)
+#endif
 
 uint32_t callit(uint32_t (*f)(pair_t))
 {
@@ -22,5 +31,5 @@ void* getf(void)
 
 uint8_t call_get(object_and_number_t (*f)(void*), void* receiver)
 {
-  return f(receiver).n;
+  return NUMBER(f(receiver));
 }
