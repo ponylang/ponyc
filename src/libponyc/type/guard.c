@@ -311,10 +311,13 @@ static void bounds_narrow(ast_t* guard, ast_t* type)
 
 static ast_t* guard_flat_copy(ast_t* type);
 
+static ast_t* bounds_any_narrowing(guard_bounds_t* bounds, ast_t* root);
+
 // bounds_reach, where `seen` holds the definitions already followed. With
-// `follow_all`, the constraint of each type parameter counts.
-static bool bounds_reach_within(ast_t* within, bool follow_all, ast_t* root,
-  ast_t* type, astlist_t** seen)
+// `follow_all`, the constraint of each type parameter counts. If `bounds` isn't
+// NULL, that is the constraint of its last narrowing.
+static bool bounds_reach_within(ast_t* within, bool follow_all,
+  guard_bounds_t* bounds, ast_t* root, ast_t* type, astlist_t** seen)
 {
   bool reaches = false;
 
@@ -325,13 +328,21 @@ static bool bounds_reach_within(ast_t* within, bool follow_all, ast_t* root,
     if(typeparam_root(def) == root)
       return true;
 
+    if(bounds != NULL)
+    {
+      ast_t* n = bounds_any_narrowing(bounds, typeparam_root(def));
+
+      if(n != NULL)
+        def = n;
+    }
+
     if((!follow_all && ((within == NULL) || (ast_parent(def) != within))) ||
       (astlist_find(*seen, def) != NULL))
       return false;
 
     *seen = astlist_push(*seen, def);
-    return bounds_reach_within(within, follow_all, root, ast_childidx(def, 1),
-      seen);
+    return bounds_reach_within(within, follow_all, bounds, root,
+      ast_childidx(def, 1), seen);
   }
 
   ast_t* flat = (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
@@ -344,7 +355,8 @@ static bool bounds_reach_within(ast_t* within, bool follow_all, ast_t* root,
   {
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
-      reaches = bounds_reach_within(within, follow_all, root, flat, seen);
+      reaches = bounds_reach_within(within, follow_all, bounds, root, flat,
+        seen);
       break;
 
     case TK_UNIONTYPE:
@@ -352,11 +364,12 @@ static bool bounds_reach_within(ast_t* within, bool follow_all, ast_t* root,
     case TK_TUPLETYPE:
       for(ast_t* child = ast_child(flat); (child != NULL) && !reaches;
         child = ast_sibling(child))
-        reaches = bounds_reach_within(within, follow_all, root, child, seen);
+        reaches = bounds_reach_within(within, follow_all, bounds, root, child,
+          seen);
       break;
 
     case TK_ARROW:
-      reaches = bounds_reach_within(within, follow_all, root,
+      reaches = bounds_reach_within(within, follow_all, bounds, root,
         ast_childidx(flat, 1), seen);
       break;
 
@@ -374,17 +387,19 @@ static bool bounds_reach_within(ast_t* within, bool follow_all, ast_t* root,
 static bool bounds_reach(ast_t* within, ast_t* root, ast_t* type)
 {
   astlist_t* seen = NULL;
-  bool reaches = bounds_reach_within(within, false, root, type, &seen);
+  bool reaches = bounds_reach_within(within, false, NULL, root, type, &seen);
   astlist_free(seen);
   return reaches;
 }
 
 // Whether `type` names the type parameter `root` outside type arguments, itself
-// or through the constraints of others.
-static bool bounds_lead_to(ast_t* root, ast_t* type)
+// or through the constraints of others. If `bounds` isn't NULL, those are the
+// constraints of their last narrowings, also where a reference doesn't name
+// that one.
+static bool bounds_lead_to(guard_bounds_t* bounds, ast_t* root, ast_t* type)
 {
   astlist_t* seen = NULL;
-  bool leads = bounds_reach_within(NULL, true, root, type, &seen);
+  bool leads = bounds_reach_within(NULL, true, bounds, root, type, &seen);
   astlist_free(seen);
   return leads;
 }
@@ -459,22 +474,32 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       // A type parameter with no constraint has itself as its constraint.
       bool self = (ast_id(current) == TK_TYPEPARAMREF) &&
         (typeparam_root((ast_t*)ast_data(current)) == root);
-      ast_t* constraint = self ? ast_dup(sup) :
-        type_isect(opt, current, sup);
+      ast_t* constraint = NULL;
 
-      // type_isect can give back one of its arguments.
-      if((constraint == current) || (constraint == sup))
-        constraint = ast_dup(constraint);
+      if(self)
+      {
+        constraint = ast_dup(sup);
+      } else if(!is_plain_typeparamref(sup)) {
+        constraint = type_isect(opt, current, sup);
+
+        // type_isect can give back one of its arguments.
+        if((constraint == current) || (constraint == sup))
+          constraint = ast_dup(constraint);
+
+        if(bounds_lose_constraint(bounds->guard, sub, constraint, opt))
+        {
+          ast_free_unattached(constraint);
+          constraint = NULL;
+        }
+      }
 
       // With Y: Z, the clause Z <: Y can make Z's constraint Y, and Y's is Z.
       // Z would then have no constraint at all, not even its declared one. So
       // write both bounds. Also do that for each clause whose right side is a
       // plain type parameter, because clauses that follow can make such a cycle
       // too.
-      if(!self && (is_plain_typeparamref(sup) ||
-        bounds_lose_constraint(bounds->guard, sub, constraint, opt)))
+      if(constraint == NULL)
       {
-        ast_free_unattached(constraint);
         constraint = ast_from(sub, TK_ISECTTYPE);
         ast_append(constraint, ast_dup(current));
         ast_append(constraint, ast_dup(sup));
@@ -566,7 +591,8 @@ static ast_t* bounds_any_narrowing(guard_bounds_t* bounds, ast_t* root)
 }
 
 // Append to `out` a copy of each bound that `type` gives and that doesn't lead
-// to `root`. Follows the type parameters that do. `seen` has their roots.
+// to `root`. Follows the type parameters that do, and appends a reference to
+// each of those as it is declared. `seen` has their roots.
 static void bounds_outside_cycle(guard_bounds_t* bounds, ast_t* root,
   ast_t* type, astlist_t** seen, ast_t* out)
 {
@@ -592,47 +618,83 @@ static void bounds_outside_cycle(guard_bounds_t* bounds, ast_t* root,
     ast_t* n = bounds_any_narrowing(bounds, def_root);
     ast_t* constraint = ast_childidx((n != NULL) ? n : def, 1);
 
-    if(bounds_lead_to(root, constraint))
+    if(bounds_lead_to(bounds, root, constraint))
     {
       *seen = astlist_push(*seen, def_root);
+      ast_t* declared = ast_dup(type);
+      ast_setdata(declared, def_root);
+      typeparam_set_cap(declared);
+      ast_append(out, declared);
       bounds_outside_cycle(bounds, root, constraint, seen, out);
       return;
     }
   }
 
-  if(!bounds_lead_to(root, type))
+  if(!bounds_lead_to(bounds, root, type))
     ast_append(out, ast_dup(type));
 }
 
-// The clauses of two guards can bound type parameters by each other, as in
-// `X <: Y` and `Y <: X`. A constraint can't do that. So add to the constraint
-// of each narrowing the bounds that the others in the cycle have from outside
-// it. Returns whether a constraint changed.
-static bool bounds_close_cycles(guard_bounds_t* bounds, ast_t* typeparams)
+// Add to `narrowings` each one in `typeparams` that is part of a cycle, and to
+// `constraints` the constraint that closes it.
+static void bounds_find_cycles(guard_bounds_t* bounds, ast_t* typeparams,
+  astlist_t** narrowings, astlist_t** constraints)
 {
-  bool changed = false;
-
   for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
   {
-    ast_t* constraint = ast_childidx(tp, 1);
     ast_t* root = typeparam_root(tp);
+
+    // Only the last narrowing of a type parameter counts.
+    if(bounds_any_narrowing(bounds, root) != tp)
+      continue;
+
+    ast_t* constraint = ast_childidx(tp, 1);
     astlist_t* seen = NULL;
     ast_t* all = ast_from(constraint, TK_ISECTTYPE);
+    ast_append(all, ast_dup(constraint));
     bounds_outside_cycle(bounds, root, constraint, &seen, all);
 
     if(seen != NULL)
     {
-      ast_add(all, ast_dup(constraint));
       ast_setflag_tree(all, AST_FLAG_SYNTHESIZED);
-      ast_replace(&constraint, all);
-      changed = true;
+      *narrowings = astlist_push(*narrowings, tp);
+      *constraints = astlist_push(*constraints, all);
     } else {
       ast_free_unattached(all);
     }
 
     astlist_free(seen);
   }
+}
 
+// The clauses of two guards can bound type parameters by each other, as in
+// `X <: Y` and `Y <: X`. A constraint can't do that. So add to the constraint
+// of each narrowing the others in the cycle as they are declared, and the
+// bounds that those have from outside it. Returns whether a constraint changed.
+static bool bounds_close_cycles(guard_bounds_t* bounds)
+{
+  astlist_t* narrowings = NULL;
+  astlist_t* constraints = NULL;
+  bounds_find_cycles(bounds, bounds->dependent, &narrowings, &constraints);
+
+  for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
+    clause = ast_sibling(clause))
+    bounds_find_cycles(bounds, ast_childidx(clause, 2), &narrowings,
+      &constraints);
+
+  // Each new constraint has copies of the bounds of the others, so all of them
+  // come from the old constraints.
+  astlist_t* c = constraints;
+
+  for(astlist_t* n = narrowings; n != NULL; n = astlist_next(n))
+  {
+    ast_t* old = ast_childidx((ast_t*)astlist_data(n), 1);
+    ast_replace(&old, (ast_t*)astlist_data(c));
+    c = astlist_next(c);
+  }
+
+  bool changed = narrowings != NULL;
+  astlist_free(narrowings);
+  astlist_free(constraints);
   return changed;
 }
 
@@ -652,7 +714,7 @@ static bool bounds_narrow_all(guard_bounds_t* bounds, ast_t* type, ast_t* root,
     ast_t* n = bounds_any_narrowing(bounds, def_root);
 
     if((n == NULL) || (def_root == root) ||
-      ((root != NULL) && bounds_lead_to(root, ast_childidx(n, 1))))
+      ((root != NULL) && bounds_lead_to(NULL, root, ast_childidx(n, 1))))
       return false;
 
     // A reference that names the last narrowing already can have the capability
@@ -768,15 +830,8 @@ bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
     {
       bounds->cycles_closed = true;
 
-      if(bounds_close_cycles(bounds, bounds->dependent))
+      if(bounds_close_cycles(bounds))
         changed = true;
-
-      for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
-        clause = ast_sibling(clause))
-      {
-        if(bounds_close_cycles(bounds, ast_childidx(clause, 2)))
-          changed = true;
-      }
     }
   }
 

@@ -6795,6 +6795,12 @@ TEST_F(TypeParamsTest, ClausesNarrowABoundInAnyOrder)
     {"X: A, Y: A, Z: Y", "X <: Z and A <: S1", "S1", "Y <: X", "Z"},
     {"X: A, Y: A", "X <: Y and Y <: S1", "S1", "Y <: X", "Y"},
     {"X: A, Y: A", "Y <: S1 and X <: Y", "S1", "Y <: X", "Y"},
+
+    // The type parameters in the cycle are all the same type.
+    {"X: Any val, Y: A", "A <: X", "X", "X <: Y", "Y"},
+    {"X: Any val, Y: Any val, Z: Y", "Y <: X", "X", "X <: Z", "Z"},
+    {"X: Any val, Y: A, Z: X", "A <: X and X <: S1 and Z <: A", "F[X]",
+      "X <: Y", "F[Y]"},
   };
   const char* rejected[][5] =
   {
@@ -6811,6 +6817,10 @@ TEST_F(TypeParamsTest, ClausesNarrowABoundInAnyOrder)
     {"X: A, Y: X, Z: X", "Y <: Z and X <: S1", "S2", "Z <: Y", "Z"},
     {"X: A, Y: A, Z: Y", "X <: Z and A <: S1", "S2", "Y <: X", "Z"},
     {"X: A, Y: A, Z: A", "X <: Y and Z <: S1", "S1", "Y <: X", "Y"},
+
+    // Z isn't in the cycle.
+    {"X: A, Y: A, Z: A", "X <: Y", "Z", "Y <: X", "Y"},
+    {"X: A, Y: A, Z: A", "X <: Y", "Y", "Y <: X", "Z"},
   };
 
   auto make = [&](const char* const* c) -> std::string
@@ -6842,6 +6852,65 @@ TEST_F(TypeParamsTest, ClausesNarrowABoundInAnyOrder)
     std::string src = make(rejected[i]);
     TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
   }
+}
+
+TEST_F(TypeParamsTest, ClausesThatBoundEachOtherAcrossACycle)
+{
+  // The guards bound A, Y and Z by each other, and N's one also bounds X, which
+  // Y and Z are bounded by.
+  const char* src =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "interface val T[A: Any #read]\n"
+    "  fun f[X: Any #read, Y: X, Z: X](): S1 box iftype Y <: Z and Z <: A\n"
+    "  fun f[X: Any #read, Y: X, Z: X](): Any tag\n"
+    "interface val N[A: Any #read]\n"
+    "  fun f[X: Any #read, Y: X, Z: X](): Z\n"
+    "    iftype A <: Z and Z <: Y and X <: Any ref\n"
+    "  fun f[X: Any #read, Y: X, Z: X](): S1 box iftype Y <: Z and Z <: A\n"
+    "  fun f[X: Any #read, Y: X, Z: X](): Any tag\n"
+    "primitive P\n"
+    "  fun g[A: Any #read](n: N[A]): T[A] => n\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, ClausesThatBoundEachOtherCompileInBoundedTime)
+{
+  // T's guard bounds each type parameter by the ones before it, and N's guard
+  // by the ones after it.
+  const int count = 14;
+  std::string params;
+  std::string down;
+  std::string up;
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string x = "X" + std::to_string(i);
+    params += ((i > 0) ? ", " : "") + x + ": A";
+
+    for(int j = 0; j < i; j++)
+    {
+      std::string y = "X" + std::to_string(j);
+      down += x + " <: " + y + " and ";
+      up += ((i > 1) ? " and " : "") + y + " <: " + x;
+    }
+  }
+
+  std::string f = "  fun f[" + params + "](): ";
+  std::string src = "trait val S1\n"
+    "  fun s1(): U8\n"
+    "interface val T[A: Any val]\n" +
+    f + "S1 iftype " + down + "X5 <: S1\n" +
+    f + "Any val\n"
+    "interface val N[A: Any val]\n" +
+    f + "X7 iftype " + up + "\n" +
+    f + "X5 iftype X5 <: S1\n" +
+    f + "Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  DO(test_compile(src.c_str(), "expr"));
 }
 
 TEST_F(TypeParamsTest, GuardedMethodNeedsTheBoundInATypeArgument)
