@@ -1,7 +1,7 @@
 // A default argument can call its own method on a union with an intersection in
 // it, when the call supplies the parameter. Make has a constructor, so N.f
-// needs a concrete type argument, and B.f is a bare method. The call prints the
-// argument plus 1.
+// needs a concrete type argument. Made isn't one, so the call is checked
+// with B.f. The call prints the argument plus 1.
 interface val Make
   new val create()
 primitive MadeA
@@ -12,7 +12,7 @@ trait val M
 trait val N
   fun f[A: Make val](x: U8 = P.r()~f[Made](1)()): U8
 trait val B
-  fun @f(x: U8): U8
+  fun f[A: Made](x: U8): U8
 type R is (M | (N & B))
 class val MM is M
   new val create() => None
