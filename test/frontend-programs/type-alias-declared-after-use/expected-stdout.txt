@@ -1,6 +1,8 @@
 7
 special
+special
 8
 special
-no yes
+special
+no yes yes
 1

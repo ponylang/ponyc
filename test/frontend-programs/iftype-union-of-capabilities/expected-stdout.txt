@@ -2,7 +2,7 @@ ref yes yes yes yes
 box yes yes yes yes
 val no no no no
 ok ok
-box box
+other other
 ref box
 special special 0
 first first none
