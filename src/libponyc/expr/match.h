@@ -109,6 +109,17 @@ ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
  */
 bool match_has_else_path(ast_t* match);
 
+/**
+ * Whether `match`, a `match` without an `else` clause, is exhaustive from its
+ * typed operand and unguarded type-only case patterns. Guarded cases (other
+ * than bare `_`) and value patterns that do not match on type alone do not
+ * count toward exhaustiveness. Returns false when the operand or any unguarded
+ * case pattern has not finished the expr pass, when any case has a bare `_`
+ * pattern, or when the operand or a checked pattern fails the preconditions of
+ * exhaustiveness checking.
+ */
+bool match_is_exhaustive_query(pass_opt_t* opt, ast_t* match);
+
 PONY_EXTERN_C_END
 
 #endif

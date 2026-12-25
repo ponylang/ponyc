@@ -475,9 +475,11 @@ static void free_unions(astlist_t* unions)
 bool is_receiver_of_values(ast_t* array)
 {
   ast_t* parent = ast_parent(array);
+  ast_t* rhs = ast_sibling(array);
 
   return (ast_id(parent) == TK_DOT) && (ast_child(parent) == array) &&
-    (strcmp(ast_name(ast_sibling(array)), "values") == 0);
+    (rhs != NULL) && (ast_id(rhs) == TK_ID) &&
+    (strcmp(ast_name(rhs), "values") == 0);
 }
 
 static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
@@ -697,6 +699,34 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
     if(antecedent_owner != NULL)
       ast_free_unattached(antecedent_owner);
     ast_free_unattached(array_type);
+
+    // An array literal whose elements were visited early contains a direct
+    // assignment to a field of `this` in a constructor, where `this` is `ref`
+    // and cannot be mutated inside `recover iso`.
+    if(ast_has_annotation(ast, EARLY_VISITED_ARRAY_ANNOTATION, opt->strtab))
+    {
+      pony_assert((opt->check.frame->method != NULL) &&
+        (ast_id(opt->check.frame->method) == TK_NEW));
+
+      ast_t* target = find_this_field_assignment(ast);
+
+      if(target == NULL)
+        target = ast;
+
+      bool already_errored =
+        ((pass_id)ast_checkflag(target, AST_FLAG_PASS_MASK) >= PASS_EXPR) &&
+        is_typecheck_error(ast_type(target));
+
+      if(!already_errored)
+      {
+        ast_error(opt->check.errors, target,
+          "can't assign to field of non-sendable object inside of a recover "
+          "expression");
+      }
+
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+      return AST_IGNORE;
+    }
 
     BUILD(recover, ast,
       NODE(TK_RECOVER,

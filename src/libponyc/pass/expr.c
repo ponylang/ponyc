@@ -1008,6 +1008,12 @@ bool visits_children_first(ast_t* node)
   }
 }
 
+bool expr_visit_done(ast_t* node)
+{
+  return ast_checkflag(node, AST_FLAG_PRESERVE) ||
+    ((pass_id)ast_checkflag(node, AST_FLAG_PASS_MASK) >= PASS_EXPR);
+}
+
 ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;

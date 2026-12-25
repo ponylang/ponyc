@@ -2,6 +2,7 @@
 #include "array.h"
 #include "call.h"
 #include "literal.h"
+#include "reference.h"
 #include "../ast/astbuild.h"
 #include "../pass/expr.h"
 #include "../type/alias.h"
@@ -343,7 +344,9 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams)
 // The next node up from `ast` on the way to the argument that it's a part of,
 // or NULL if the search stops. `ast` doesn't always get its expected type from
 // that node, see gets_expected_type. For the value of a break, it's the loop.
-static ast_t* antecedent_parent(ast_t* ast)
+// When `through_array` is true, also walks through `TK_ARRAY` and `.values()`
+// on an array literal.
+static ast_t* antecedent_parent(ast_t* ast, bool through_array)
 {
   ast_t* parent = ast_parent(ast);
 
@@ -359,6 +362,13 @@ static ast_t* antecedent_parent(ast_t* ast)
 
       return NULL;
     }
+
+    case TK_ARRAY:
+      return through_array ? parent : NULL;
+
+    case TK_DOT:
+      return (through_array && (ast_id(ast) == TK_ARRAY) &&
+        is_receiver_of_values(ast)) ? parent : NULL;
 
     case TK_BREAK:
       return break_value_loop(parent);
@@ -379,8 +389,10 @@ static ast_t* antecedent_parent(ast_t* ast)
     case TK_TRY:
     case TK_TRY_NO_CHECK:
     case TK_DISPOSING_BLOCK:
-    case TK_CALL:
       return parent;
+
+    case TK_CALL:
+      return (ast_id(ast) == TK_DOT) ? parent : NULL;
 
     default:
       return NULL;
@@ -388,20 +400,18 @@ static ast_t* antecedent_parent(ast_t* ast)
 }
 
 // Whether `node`, a part of `argument`, gets its expected type from the
-// expected type of `argument`. If `value_only` is false, also returns true for
-// some parts that get no type from it, such as an array literal in the
-// condition of an `if`, or one that a method is called on.
+// expected type of `argument`. When `through_array` is true, also walks
+// through `TK_ARRAY` and `.values()`.
 static bool antecedent_is_argument(ast_t* node, ast_t* argument,
-  bool value_only)
+  bool through_array)
 {
-  // From an array literal that a method is called on, go on to the dot.
   if((ast_id(node) == TK_ARRAY) && (node != argument))
   {
     ast_t* parent = ast_parent(node);
 
     if((ast_id(parent) == TK_DOT) && (ast_child(parent) == node))
     {
-      if(value_only && !is_receiver_of_values(node))
+      if(!is_receiver_of_values(node))
         return false;
 
       node = parent;
@@ -410,10 +420,10 @@ static bool antecedent_is_argument(ast_t* node, ast_t* argument,
 
   while((node != NULL) && (node != argument))
   {
-    if(value_only && !gets_expected_type(ast_parent(node), node))
+    if(!gets_expected_type(ast_parent(node), node))
       return false;
 
-    node = antecedent_parent(node);
+    node = antecedent_parent(node, through_array);
   }
 
   return node != NULL;
@@ -431,7 +441,7 @@ static bool subtree_has_dependent(ast_t* node, ast_t* argument)
     case TK_BARELAMBDA:
     case TK_OBJECT:
     case TK_AS:
-      return antecedent_is_argument(node, argument, true);
+      return antecedent_is_argument(node, argument, false);
 
     default:
       break;
@@ -534,7 +544,7 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
       else
         needs_type = lambda_has_untyped_params(node);
 
-      if(needs_type && antecedent_is_argument(node, argument, true))
+      if(needs_type && antecedent_is_argument(node, argument, false))
         return true;
 
       // A break in an element can still give a loop around it its value.
@@ -653,11 +663,10 @@ static bool subtree_combines_branches(ast_t* node)
 }
 
 // Whether `node`, a part of `argument`, is or has an expression that may take a
-// type from the parameter or the left side that `argument` is for. It can also
-// be true for a part that gets no type from there, such as one in the condition
-// of an `if`. It isn't true for a control expression that gives `argument` its
-// value, unless a `break` does; visit_before_type checks its branches.
-static bool subtree_may_take_type(ast_t* node, ast_t* argument)
+// type from the parameter or the left side that `argument` is for. It isn't
+// true for a control expression that gives `argument` its value, except
+// `iftype` and `break`; visit_before_type checks other control branches.
+static bool subtree_may_take_type(pass_opt_t* opt, ast_t* node, ast_t* argument)
 {
   switch(ast_id(node))
   {
@@ -665,28 +674,21 @@ static bool subtree_may_take_type(ast_t* node, ast_t* argument)
     case TK_LAMBDA:
     case TK_BARELAMBDA:
     case TK_IFTYPE_SET:
-      if(antecedent_is_argument(node, argument, false))
+      if(antecedent_is_argument(node, argument, true))
         return true;
       break;
 
     // A partial application becomes a lambda, which takes its capability.
     case TK_CALL:
-    {
-      ast_t* callee = ast_child(node);
-
-      if(ast_id(callee) == TK_QUALIFY)
-        callee = ast_child(callee);
-
-      if((ast_id(callee) == TK_TILDE) &&
-        antecedent_is_argument(node, argument, false))
+      if(call_is_partial_app(opt, node) &&
+        antecedent_is_argument(node, argument, true))
         return true;
       break;
-    }
 
     // The value goes to the loop, from any place in its body.
     case TK_BREAK:
       if(subtree_combines_branches(node) &&
-        antecedent_is_argument(ast_child(node), argument, false))
+        antecedent_is_argument(ast_child(node), argument, true))
         return true;
       break;
 
@@ -702,7 +704,69 @@ static bool subtree_may_take_type(ast_t* node, ast_t* argument)
   for(ast_t* child = ast_child(node); child != NULL;
     child = ast_sibling(child))
   {
-    if(subtree_may_take_type(child, argument))
+    if(subtree_may_take_type(opt, child, argument))
+      return true;
+  }
+
+  return false;
+}
+
+static bool has_scope_decl(ast_t* node)
+{
+  if((node == NULL) || ast_has_scope(node))
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_LET:
+    case TK_VAR:
+      return true;
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+    case TK_OBJECT:
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return false;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(has_scope_decl(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool case_pattern_or_guard_stopped(ast_t* c)
+{
+  AST_GET_CHILDREN(c, pattern, guard);
+
+  return ((ast_id(pattern) != TK_NONE) && !expr_visit_done(pattern)) ||
+    ((ast_id(guard) != TK_NONE) && !expr_visit_done(guard));
+}
+
+static bool any_case_pattern_or_guard_stopped(ast_t* cases)
+{
+  for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+  {
+    if(case_pattern_or_guard_stopped(c))
+      return true;
+  }
+
+  return false;
+}
+
+static bool any_child_may_take_type(pass_opt_t* opt, ast_t* node,
+  ast_t* argument)
+{
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(subtree_may_take_type(opt, child, argument))
       return true;
   }
 
@@ -717,7 +781,7 @@ static bool has_bare_branch(ast_t* node, ast_t* argument, pass_opt_t* opt)
     child = ast_sibling(child))
   {
     ast_t* type = ((ast_id(child) == TK_SEQ) &&
-      antecedent_is_argument(child, argument, false)) ? ast_type(child) : NULL;
+      antecedent_is_argument(child, argument, true)) ? ast_type(child) : NULL;
 
     if(type != NULL)
     {
@@ -746,20 +810,155 @@ static bool has_bare_branch(ast_t* node, ast_t* argument, pass_opt_t* opt)
   return false;
 }
 
-// Visits `*node`, a part of `argument`, in the expr pass, up to the first part
-// that may take a type from the parameter or the left side. This stops at more
-// than visit_to_needed does: a lambda with typed parameters needs no type, but
-// it can take its result type, and an array literal with an element type can
-// take its capability.
+bool infer_should_visit_after_stop(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert((opt->check.frame->method != NULL) &&
+    (ast_id(opt->check.frame->method) == TK_NEW));
+  return (find_this_field_assignment(ast) != NULL) &&
+    !has_this_completeness_may_change(opt, ast) &&
+    !has_assign_previous_value_may_change(opt, ast);
+}
+
+static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
+  bool* stopped);
+
+static bool visit_siblings_before_type(pass_opt_t* opt, ast_t* first,
+  ast_t* argument, bool check_scope_decl, bool* stopped)
+{
+  bool prev_stopped = false;
+  bool ok = true;
+
+  for(ast_t* child = first; ok && (child != NULL); child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_NONE)
+      continue;
+
+    if(prev_stopped && !infer_should_visit_after_stop(opt, child))
+    {
+      if(check_scope_decl && has_scope_decl(child))
+        break;
+
+      continue;
+    }
+
+    bool child_stopped = false;
+    ok = visit_before_type(opt, &child, argument, &child_stopped);
+
+    if(child_stopped)
+    {
+      *stopped = true;
+      prev_stopped = true;
+
+      if(check_scope_decl && has_scope_decl(child))
+        break;
+    }
+  }
+
+  return ok;
+}
+
+// Visits `*node`, a part of `argument`, in the expr pass, leaving parts that
+// may take a type from the parameter or the left side unvisited while still
+// visiting sibling control branches and later parts that satisfy
+// infer_should_visit_after_stop. This leaves more unvisited than
+// visit_to_needed does: a lambda with typed parameters needs no type, but it
+// can take its result type, and an array literal with an element type can take
+// its capability.
 static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
   bool* stopped)
 {
-  bool may_give_value = visits_children_first(*node) &&
-    antecedent_is_argument(*node, argument, false);
+  if(expr_visit_done(*node))
+    return true;
 
-  if(may_give_value || subtree_may_take_type(*node, argument))
+  if(antecedent_is_argument(*node, argument, true))
   {
-    if(!visits_children_first(*node) || (ast_id(*node) == TK_IFTYPE_SET))
+    switch(ast_id(*node))
+    {
+      case TK_ARRAY:
+      {
+        bool ok = true;
+
+        if(find_this_field_assignment(*node) != NULL)
+        {
+          if(!ast_has_annotation(*node, EARLY_VISITED_ARRAY_ANNOTATION,
+            opt->strtab))
+            ast_add_internal_annotation(*node, EARLY_VISITED_ARRAY_ANNOTATION,
+              opt->strtab);
+
+          // Array literal elements share one scope, so a stopped or skipped
+          // declaration prevents typing later elements that may use it.
+          ast_t* elements = ast_childidx(*node, 1);
+          bool elem_stopped = false;
+          ok = visit_siblings_before_type(opt, ast_child(elements), argument,
+            true, &elem_stopped);
+        }
+
+        *stopped = true;
+        return ok;
+      }
+
+      case TK_LAMBDA:
+      case TK_BARELAMBDA:
+      {
+        ast_t* captures = ast_childidx(*node, 4);
+
+        if((ast_id(captures) == TK_LAMBDACAPTURES) &&
+          (find_this_field_assignment(captures) != NULL) &&
+          !subtree_may_take_type(opt, captures, argument))
+        {
+          if(ast_visit(&captures, pass_pre_expr, pass_expr, opt, PASS_EXPR) ==
+            AST_FATAL)
+            return false;
+        }
+
+        *stopped = true;
+        return true;
+      }
+
+      case TK_CALL:
+      {
+        if(call_is_partial_app(opt, *node))
+        {
+          if((find_this_field_assignment(*node) != NULL) &&
+            !any_child_may_take_type(opt, *node, argument) &&
+            !call_pre_visit_partial_app(opt, node))
+            return false;
+
+          *stopped = true;
+          return true;
+        }
+
+        ast_t* lhs = ast_child(*node);
+
+        if((ast_id(lhs) == TK_DOT) && (ast_id(ast_child(lhs)) == TK_ARRAY) &&
+          is_receiver_of_values(ast_child(lhs)))
+        {
+          ast_t* array = ast_child(lhs);
+          bool ok = true;
+
+          if(find_this_field_assignment(array) != NULL)
+          {
+            bool arr_stopped = false;
+            ok = visit_before_type(opt, &array, argument, &arr_stopped);
+          }
+
+          *stopped = true;
+          return ok;
+        }
+
+        break;
+      }
+
+      default: {}
+    }
+  }
+
+  bool may_give_value = visits_children_first(*node) &&
+    antecedent_is_argument(*node, argument, true);
+
+  if(may_give_value || subtree_may_take_type(opt, *node, argument))
+  {
+    if(!visits_children_first(*node))
     {
       *stopped = true;
       return true;
@@ -768,17 +967,173 @@ static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
     bool pop = frame_push(&opt->check, *node);
     bool ok = true;
 
-    for(ast_t* child = ast_child(*node); ok && !*stopped && (child != NULL);
-      child = ast_sibling(child))
-      ok = visit_before_type(opt, &child, argument, stopped);
+    switch(ast_id(*node))
+    {
+      case TK_IF:
+      case TK_IFDEF:
+      {
+        ast_t* cond = ast_child(*node);
+        ast_t* body = ast_sibling(cond);
+        ast_t* else_clause = ast_sibling(body);
+        ast_t* else_cond = ast_sibling(else_clause);
+        bool cond_stopped = false;
+
+        ok = visit_before_type(opt, &cond, argument, &cond_stopped);
+
+        if(ok && cond_stopped)
+        {
+          *stopped = true;
+        }
+        else if(ok)
+        {
+          bool body_stopped = false;
+          bool else_stopped = false;
+          ok = visit_before_type(opt, &body, argument, &body_stopped);
+
+          if(ok && (else_clause != NULL) && (ast_id(else_clause) != TK_NONE))
+            ok = visit_before_type(opt, &else_clause, argument, &else_stopped);
+
+          if(body_stopped || else_stopped)
+            *stopped = true;
+          else if(ok && (else_cond != NULL))
+            ok = visit_before_type(opt, &else_cond, argument, stopped);
+        }
+        break;
+      }
+
+      case TK_IFTYPE_SET:
+      {
+        ast_t* left = ast_child(*node);
+        ast_t* right = ast_sibling(left);
+        bool left_stopped = false;
+        bool right_stopped = false;
+
+        ok = visit_before_type(opt, &left, argument, &left_stopped);
+
+        if(ok && (right != NULL))
+          ok = visit_before_type(opt, &right, argument, &right_stopped);
+
+        if(left_stopped || right_stopped)
+          *stopped = true;
+        break;
+      }
+
+      case TK_CASES:
+      {
+        for(ast_t* c = ast_child(*node); ok && (c != NULL); c = ast_sibling(c))
+        {
+          bool case_stopped = false;
+          ok = visit_before_type(opt, &c, argument, &case_stopped);
+
+          if(case_stopped)
+          {
+            *stopped = true;
+
+            if(case_pattern_or_guard_stopped(c))
+              break;
+          }
+        }
+        break;
+      }
+
+      case TK_MATCH:
+      {
+        AST_GET_CHILDREN(*node, operand, cases, else_clause);
+        bool op_stopped = false;
+        ok = visit_before_type(opt, &operand, argument, &op_stopped);
+
+        if(ok && op_stopped)
+        {
+          *stopped = true;
+        }
+        else if(ok)
+        {
+          bool cases_stopped = false;
+          ok = visit_before_type(opt, &cases, argument, &cases_stopped);
+
+          if(cases_stopped)
+            *stopped = true;
+
+          if(ok && (ast_id(else_clause) != TK_NONE) &&
+            (!cases_stopped || !any_case_pattern_or_guard_stopped(cases) ||
+              infer_should_visit_after_stop(opt, else_clause)))
+          {
+            bool else_stopped = false;
+            ok = visit_before_type(opt, &else_clause, argument, &else_stopped);
+
+            if(else_stopped)
+              *stopped = true;
+          }
+        }
+        break;
+      }
+
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+        ok = visit_siblings_before_type(opt, ast_child(*node), argument, false,
+          stopped);
+        break;
+
+      case TK_WHILE:
+      {
+        AST_GET_CHILDREN(*node, cond, body);
+        bool cond_stopped = false;
+        ok = visit_before_type(opt, &cond, argument, &cond_stopped);
+
+        if(ok && cond_stopped)
+          *stopped = true;
+        else if(ok)
+          ok = visit_siblings_before_type(opt, body, argument, false, stopped);
+        break;
+      }
+
+      case TK_REPEAT:
+      {
+        AST_GET_CHILDREN(*node, body, cond);
+        bool body_stopped = false;
+        ok = visit_before_type(opt, &body, argument, &body_stopped);
+
+        if(ok && body_stopped)
+        {
+          // `repeat_in_unreached_cond` in `expr_break` requires `body` to
+          // finish the expr pass before `cond` is visited.
+          *stopped = true;
+        }
+        else if(ok)
+        {
+          ok = visit_siblings_before_type(opt, cond, argument, false, stopped);
+        }
+        break;
+      }
+
+      case TK_SEQ:
+        ok = visit_siblings_before_type(opt, ast_child(*node), argument, true,
+          stopped);
+        break;
+
+      case TK_TUPLE:
+        ok = visit_siblings_before_type(opt, ast_child(*node), argument, false,
+          stopped);
+        break;
+
+      default:
+      {
+        for(ast_t* child = ast_child(*node); ok && !*stopped && (child != NULL);
+          child = ast_sibling(child))
+          ok = visit_before_type(opt, &child, argument, stopped);
+        break;
+      }
+    }
 
     if(pop)
       frame_pop(&opt->check);
 
-    // Branches with different bare types combine only as the type that's
-    // expected for the control expression (control_combine_bare_branches).
-    if(ok && !*stopped && may_give_value && combines_branches(*node) &&
-      has_bare_branch(*node, argument, opt))
+    // An iftype can retype its branches to fit the expected type
+    // (control_value_type_ok), and control branches with different bare types
+    // combine only as the expected type (control_combine_bare_branches).
+    if(ok && !*stopped && may_give_value &&
+      ((ast_id(*node) == TK_IFTYPE_SET) ||
+        (combines_branches(*node) && has_bare_branch(*node, argument, opt))))
       *stopped = true;
 
     if(!ok || *stopped)
@@ -791,7 +1146,41 @@ static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
 
 bool infer_visit_before_type(pass_opt_t* opt, ast_t** value, bool* stopped)
 {
+  pony_assert((opt->check.frame->method != NULL) &&
+    (ast_id(opt->check.frame->method) == TK_NEW));
   return visit_before_type(opt, value, *value, stopped);
+}
+
+bool infer_visit_earlier_args_before_type(pass_opt_t* opt,
+  call_arg_order_t* ao, size_t step)
+{
+  pony_assert((opt->check.frame->method != NULL) &&
+    (ast_id(opt->check.frame->method) == TK_NEW));
+  pony_assert(step <= ao->order_count);
+  bool stopped = false;
+
+  for(size_t p = 0; p < step; p++)
+  {
+    size_t pidx = ao->order[p];
+    pony_assert(pidx < ao->count);
+    ast_t* prev_arg = ao->arg_nodes[pidx];
+
+    if((ast_id(prev_arg) == TK_NONE) || expr_visit_done(prev_arg))
+      continue;
+
+    if(stopped && !infer_should_visit_after_stop(opt, prev_arg))
+      continue;
+
+    bool p_stopped = false;
+
+    if(!infer_visit_before_type(opt, &ao->arg_nodes[pidx], &p_stopped))
+      return false;
+
+    if(p_stopped)
+      stopped = true;
+  }
+
+  return true;
 }
 
 // Find the index of a type parameter in the list by root pointer.
@@ -2522,38 +2911,56 @@ static bool may_determine_unbound(infer_record_t* records, ast_t* typeparams,
 // completely, and `has_untyped` if a visit reported an error. Returns false if
 // the expr pass must stop.
 static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
-  ast_t* typeparams, ast_t* params, ast_t* positional, bool* visited,
-  bool* has_untyped)
+  ast_t* typeparams, ast_t* params, ast_t* positional, ast_t* namedargs,
+  bool* visited, bool* has_untyped)
 {
   size_t errors = errors_get_count(opt->check.errors);
-  ast_t* param = ast_child(params);
+  call_arg_order_t ao;
+  call_arg_order_init(&ao, params, positional, namedargs);
 
-  for(ast_t* arg = ast_child(positional); (param != NULL) && (arg != NULL);
-    param = ast_sibling(param), arg = ast_sibling(arg))
+  bool ok = true;
+
+  for(size_t step = 0; ok && (step < ao.order_count); step++)
   {
-    if((ast_id(arg) == TK_NONE) ||
-      !may_determine_unbound(records, typeparams, ast_childidx(param, 1)) ||
-      !infer_needs_antecedent_type(arg))
+    size_t idx = ao.order[step];
+
+    if((ast_id(ao.arg_nodes[idx]) == TK_NONE) ||
+      !may_determine_unbound(records, typeparams,
+        ast_childidx(ao.param_nodes[idx], 1)) ||
+      !infer_needs_antecedent_type(ao.arg_nodes[idx]))
       continue;
+
+    if(has_this_that_may_become_complete(opt, ao.arg_nodes[idx]) &&
+      !infer_visit_earlier_args_before_type(opt, &ao, step))
+    {
+      ok = false;
+      break;
+    }
 
     bool stopped = false;
 
-    if(!visit_to_needed(opt, &arg, arg, &stopped))
-      return false;
+    if(!visit_to_needed(opt, &ao.arg_nodes[idx], ao.arg_nodes[idx], &stopped))
+    {
+      ok = false;
+      break;
+    }
 
     if(!stopped)
       *visited = true;
   }
 
+  call_arg_order_free(&ao);
+
   if(errors_get_count(opt->check.errors) > errors)
     *has_untyped = true;
 
-  return true;
+  return ok;
 }
 
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
-  ast_t* error_at, const infer_names_t* names, bool visit_args)
+  ast_t* namedargs, ast_t* error_at, const infer_names_t* names,
+  bool visit_args)
 {
   pony_assert(ast_id(typeparams) == TK_TYPEPARAMS);
   pony_assert(ast_child(typeparams) != NULL);
@@ -2578,7 +2985,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     bool visited = false;
 
     if(!visit_waiting_args(opt, records, typeparams, params, positional,
-      &visited, &has_untyped))
+      namedargs, &visited, &has_untyped))
     {
       free_records(records, count);
       ast_free_unattached(all_typeparams);

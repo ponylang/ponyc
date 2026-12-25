@@ -21764,11 +21764,12 @@ TEST_F(VerifyTest, ThisWrittenBeforeCodeThatCanLeaveAFieldUnsetIsAnError)
   }
 }
 
-TEST_F(VerifyTest, ThisUsedBeforeAnArrayLiteralThatSetsXIsChecked)
+TEST_F(VerifyTest, ThisUsedBeforeAnUnvisitedAssignmentThatSetsXIsChecked)
 {
-  // An array literal may take its type from the parameter, so it has no type
-  // yet when the expr pass types `this`. The flow pass finds whether x has a
-  // value.
+  // The `break` with an `if` leaves the `let` declaration untyped before
+  // `this`, so the following `and` expression is not typed before `this`
+  // either. The flow pass checks whether `x` has a value
+  // (assume_complete_this).
   for(size_t i = 0; i < direct_this_uses; i++)
   {
     const char* use = this_uses_written_before_value[i].use;
@@ -21776,14 +21777,23 @@ TEST_F(VerifyTest, ThisUsedBeforeAnArrayLiteralThatSetsXIsChecked)
     TearDown();
     SetUp();
     TEST_COMPILE(early_this_program("class", replace_all(use, "$",
-      "try [Op and (x = 1; U8(1))](0)? else U8(1) end")).c_str());
+      "while true do "
+      "let v: U8 = if b then Op and (x = 1; U8(1)); "
+      "break if b then U8(1) else U8(2) end else U8(1) end; "
+      "Op and (x = 1; v); break U8(1) "
+      "else x = 1; U8(1) end")).c_str());
 
     TearDown();
     SetUp();
     DO(test_expected_error_with_frame(early_this_program("class",
       replace_all(use, "$",
-        "try [(b and (x = 1; true); U8(1))](0)? else U8(1) end") +
-      "; x = 1").c_str(), "verify",
+        "while true do "
+        "let v: U8 = if b then Op and (x = 1; U8(1)); "
+        "break if b then U8(1) else U8(2) end else U8(1) end; "
+        "b and (x = 1; true); break v "
+        "else x = 1; U8(1) end") +
+      "; x = 1").c_str(),
+      "verify",
       "can't use 'this' as C ref here, because some field may not be defined",
       "until all fields are defined, 'this' is a tag"));
   }
@@ -21791,8 +21801,9 @@ TEST_F(VerifyTest, ThisUsedBeforeAnArrayLiteralThatSetsXIsChecked)
 
 TEST_F(VerifyTest, ThisBeforeAnArgumentThatTakesItsTypeFromTheParameter)
 {
-  // The array literal takes its type from the parameter, so the expr pass types
-  // it after `this`. Only the flow pass finds that x can be unset.
+  // The array literal sets a field of `this`, so its elements are typed before
+  // `this`, and the expr pass rejects `this` because `b and (...)` can leave x
+  // unset.
   const char* src =
     "primitive A\n"
     "primitive B\n"
@@ -21809,15 +21820,21 @@ TEST_F(VerifyTest, ThisBeforeAnArgumentThatTakesItsTypeFromTheParameter)
   DO(test_expected_error_with_frame(replace_all(src, "$",
     "S.d(this).run([(b and (x = 1; true); U8(1)); None]); x = 1").c_str(),
     "verify",
-    "can't use 'this' as C ref here, because some field may not be defined",
-    "until all fields are defined, 'this' is a tag"));
+    "argument not assignable to parameter",
+    "this might be possible if all fields were already defined"));
 
-  // What runs before the literal has a type in time.
+  // What runs before or inside the literal has a type in time.
   TearDown();
   SetUp();
   TEST_COMPILE(replace_all(src, "$",
     "S.d(if b then this else this end).run((match z | A => x = 1 | B => x = 2 "
     "end; [U8(1); None]))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "S.d(if b then this else this end).run([(match z | A => x = 1 | B => x = 2 "
+    "end; U8(1)); None])").c_str());
 }
 
 TEST_F(VerifyTest, ThisBeforeCodeThatSetsTheFieldInAnAssignment)
@@ -21915,7 +21932,8 @@ TEST_F(VerifyTest, ArgumentsThatNeedTheTypeOfTheParameterGetItAfterThis)
     "this.run_val(SETS_X, if b then v~get() else v~other() end)",
     "S.d(this).f = (SETS_X; v~get())",
 
-    // No later argument gets its type early after one that has to wait.
+    // A later argument without a `this` field assignment waits after one that
+    // has to wait.
     "this.last([SETS_X], if b then this else this end)",
     "this.last([SETS_X] where c = if b then this else this end)",
     "this.last(where l = [SETS_X], c = if b then this else this end)",
@@ -21956,8 +21974,8 @@ TEST_F(VerifyTest, LiteralsInBranchesBeforeThisTakeTheTypeOfTheParameter)
 
 TEST_F(VerifyTest, ThisBeforeAnArgumentAfterOneThatWaitsForItsType)
 {
-  // These are valid, but the match gets its type after `this`, because it's in
-  // or after an argument that may take its type from the parameter.
+  // Both are valid: `SETS_X` gets its type before `this` after a lambda
+  // argument and inside an array literal.
   for(const char* statement : {
     "S.d(if b then this else this end).two({(): U8 => 3}, SETS_X)",
     "S.d(if b then this else this end).set(try [SETS_X](0)? else 1 end)"})
@@ -21965,8 +21983,7 @@ TEST_F(VerifyTest, ThisBeforeAnArgumentAfterOneThatWaitsForItsType)
     SCOPED_TRACE(statement);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(expected_type_program(statement).c_str(),
-      "argument not assignable to parameter");
+    TEST_COMPILE(expected_type_program(statement).c_str());
   }
 }
 
@@ -22219,6 +22236,1327 @@ TEST_F(VerifyTest, TagUseOfThisWrittenBeforeCodeThatCanLeaveAFieldUnset)
   SetUp();
   TEST_COMPILE(early_this_program("actor",
     "this.go((b and (x = 1; true); U8(1))); x = 1").c_str());
+}
+
+// Issue #8761: constructor `this` is complete when arguments that take a type
+// from the parameter or generic call arguments set the last field via `and` or
+// exhaustive `match`.
+TEST_F(VerifyTest, ThisCompleteWithDependentOrGenericArguments)
+{
+  const char* base =
+    "primitive Red\n"
+    "primitive Blue\n"
+    "type Color is (Red | Blue)\n"
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  var arr: Array[U8] = []\n"
+    "  var fn_f: {(): U8} val = {(): U8 => 0}\n"
+    "  var u: U8 = 0\n"
+    "  fun ref mix_all(codes: Array[U8]) => None\n"
+    "  fun ref mix_nested(codes: Array[Array[U8]]) => None\n"
+    "  fun ref mix_mixed(codes: Array[({(): U8} val | U8)]) => None\n"
+    "  fun ref on_mix(f: {(): U8} val, code: U8) => None\n"
+    "  fun ref on_mix_arr(xs: Array[U8], code: U8) => None\n"
+    "  fun ref on_mix_bools(xs: Array[Bool], code: U8) => None\n"
+    "  fun ref on_fn(f: {(): U8} val) => None\n"
+    "  fun ref on_fn_or_none(f: ({(): U8} val | None)) => None\n"
+    "  fun ref on_fn_or_u8(v: ({(): U8} val | U8)) => None\n"
+    "  fun ref on_arr_or_u8(v: (Array[U8] | U8)) => None\n"
+    "  fun ref on_none(n: None) => None\n"
+    "  fun ref on_u8(n: U8) => None\n"
+    "  fun ref on_iter(it: Iterator[U8]) => None\n"
+    "  fun ref on_fn_iter(it: Iterator[({(U8): U8} val | U8)]) => None\n"
+    "  fun ref on_bare(f: @{(U8): U8}) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "  fun of_tag(paint: Paint tag): Gallery => Gallery\n"
+    "  fun first(a: U8): U8 => a\n"
+    "  fun id[A: Any val](x: A): A => x\n"
+    "  fun add_two(a: U8, b: U8): U8 => b\n"
+    "  fun pair[A: Any val](codes: Array[A], first': A, paint: Paint ref) =>\n"
+    "    None\n"
+    "  fun pair_gen[A: Any val, B: Paint ref](codes: Array[A], first': A,\n"
+    "    paint: B) => None\n"
+    "  fun pair_same[A: Any #read](codes: Array[A], paint: A) => None\n"
+    "  fun pair_rev[A: Any val](paint: Paint ref, codes: Array[A],\n"
+    "    first': A) => None\n"
+    "  fun keep[A: Any val](paint: Paint ref, code: A) => None\n"
+    "  fun trio[A: Any val, B: Paint ref](codes: Array[A], n: U8,\n"
+    "    paint: B, first': A) => None\n"
+    "  fun run_after_fn[A: Any val, B: Any #any](f: {(A): A} val, n: U8,\n"
+    "    x: B, a: A): B => consume x\n"
+    "  fun need_ref(p: Paint ref) => None\n"
+    "class PairBox[A: Any val]\n"
+    "  new create(codes: Array[A], first': A, paint: Paint ref) => None\n"
+    "class PairGenBox[A: Any val, B: Paint ref]\n"
+    "  new create(codes: Array[A], first': A, paint: B) => None\n"
+    "class PairRevBox[A: Any val]\n"
+    "  new create(paint: Paint ref, codes: Array[A], first': A) => None\n"
+    "class KeepBox[A: Any val]\n"
+    "  new create(paint: Paint ref, code: A) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, color: Color,\n"
+    "    num: U8, other: Paint ref) =>\n"
+    "    $\n"
+    "  new plain() => code = 0\n";
+
+  const char* sets_and = "mask and (code = 1; U8(3))";
+  const char* sets_match =
+    "match color | Red => code = 1; U8(1) | Blue => code = 2; U8(2) end";
+
+  for(const char* setter : {sets_and, sets_match})
+  {
+    SCOPED_TRACE(setter);
+
+    for(const char* stmt : {
+      "Galleries.of(if flag then this else other end).mix_all([SET])",
+      "Galleries.of(if flag then this else other end)"
+        ".on_mix({() => 3}, SET)",
+      "Galleries.of(if flag then this else other end)"
+        ".on_mix({() => 3} where code = SET)",
+      "Galleries.of(if flag then this else other end)"
+        ".on_mix(where f = {() => 3}, code = SET)",
+      "Galleries.pair([SET], U8(1), if flag then this else other end)",
+      "Galleries.keep(where code = SET, "
+        "paint = if flag then this else other end)",
+      "Galleries.of(if flag then this else other end).arr = [SET]",
+      "(Galleries.of(if flag then this else other end).fn_f, "
+        "Galleries.of(if flag then this else other end).u) = ({() => 3}, SET)",
+      "Galleries.of(if flag then this else other end).mix_nested([[SET]])",
+      "Galleries.of(if flag then this else other end)"
+        ".mix_mixed([{() => 3}; SET])",
+      "Galleries.of(if flag then this else other end)"
+        ".on_none([SET].push(U8(0)))",
+      "Galleries.of(if flag then this else other end)"
+        ".on_u8(try [SET](0)? else U8(0) end)",
+      "Galleries.of(if flag then this else other end)"
+        ".on_iter([SET].values())",
+      "Galleries.of(if flag then this else other end)"
+        ".on_fn_iter([{(x) => x}; SET].values())",
+      "Galleries.of(if flag then this else other end)"
+        ".on_fn({()(c = SET) => c})",
+      "Galleries.of(if flag then this else other end)"
+        ".on_fn(Galleries~first(SET))",
+      "Galleries.of(if flag then this else other end)"
+        ".on_fn(Galleries~first(where a = SET))",
+      "Galleries.of(if flag then this else other end)"
+        ".on_fn(Galleries~id[U8](SET))",
+      "Galleries.of(if flag then this else other end)"
+        ".on_fn(Galleries~add_two(where b = SET, a = U8(1)))",
+      "Galleries.of(if flag then this else other end)"
+        ".on_fn_or_u8(if flag then code = 1; {() => 3} else SET end)",
+      "Galleries.pair_gen([SET], U8(1), if flag then this else other end)",
+      "Galleries.pair_same([(SET; other)], if flag then this else other end)",
+      "Galleries.pair_rev(where codes = [SET], first' = U8(1), "
+        "paint = if flag then this else other end)",
+      // Field-setting argument before a generic `this` argument, after an
+      // array literal.
+      "Galleries.trio([U8(1)], SET, if flag then this else other end, U8(2))",
+      "PairBox([SET], U8(1), if flag then this else other end)",
+      "PairGenBox([SET], U8(1), if flag then this else other end)",
+      "PairRevBox(where codes = [SET], first' = U8(1), "
+        "paint = if flag then this else other end)",
+      "KeepBox(where code = SET, paint = if flag then this else other end)",
+      // Later argument sets `code` and reads `this` after an untyped lambda
+      // without an assignment.
+      "Galleries.of(if flag then this else other end).on_mix({() => 3}, "
+        "(SET; let p: Paint ref = if flag then this else other end; U8(1)))",
+      "Galleries.need_ref(Galleries.run_after_fn({(x) => x}, "
+        "(SET; let p: Paint ref = if flag then this else other end; U8(1)), "
+        "this, U8(2)))",
+      // Later argument sets `code` and reads `this` after an untyped array
+      // that assigns only a local variable.
+      "var local_v: U8 = 0; Galleries.of(if flag then this else other end)"
+        ".on_mix_arr([(local_v = 1; U8(0))], "
+        "(SET; let p: Paint ref = if flag then this else other end; U8(1)))",
+      "var tmp: U8 = 0; Galleries.of(if flag then this else other end)"
+        ".mix_all([((code, tmp) = (SET, U8(0)); U8(1))])",
+      "Galleries.of(if flag then this else other end)"
+        ".mix_all([(let tmp: U8 = SET; tmp)])",
+      "Galleries.of(if flag then this else other end)"
+        ".mix_mixed([{()(k = SET) => k}])"})
+    {
+      SCOPED_TRACE(stmt);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(replace_all(base, "$",
+        replace_all(stmt, "SET", setter)).c_str());
+    }
+  }
+
+  for(const char* stmt : {
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn(match color | Red => code = 1; {() => 3} "
+      "| Blue => code = 2; {() => 4} end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn(match (color, flag) | (Red, _) => code = 1; {() => 3} "
+      "| (Blue, _) => code = 2; {() => 4} end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn(match num | 0 => code = 1; {() => 3} "
+      "| (1 + 2) => code = 2; {() => 4} "
+      "| (if flag then 1 else 2 end) => code = 3; {() => 5} "
+      "| let x: U8 => code = 4; {() => x} end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn(match (color, num) | (Red, 0) => code = 1; {() => 3} "
+      "| (Red, let x: U8) => code = 2; {() => x} "
+      "| (Blue, _) => code = 3; {() => 4} end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn(match num | 0 if flag => code = 1; {() => 3} "
+      "| let x: U8 => code = 2; {() => x} end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn(match color | let _: Color => code = 1; {() => 3} end)",
+    // A `match` whose branches end in `code` assignments is still visited early
+    // after a stopped lambda.
+    "Galleries.of(if flag then this else other end)"
+      ".on_mix({() => 3}, "
+      "(match color | Red => code = 1 | Blue => code = 2 end; U8(1)))",
+    // `.values()` inside a control branch where one array sets `code` and the
+    // other does not.
+    "Galleries.of(if flag then this else other end)"
+      ".on_iter(if flag then [mask and (code = 1; U8(3))].values() "
+      "else code = 2; [U8(0)].values() end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_bare(if flag then mask and (code = 1; U8(3)); "
+      "@{(x: U8): U8 => x} else code = 1; @{(x: U8): U8 => x} end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_bare(match color | Red => code = 1; @{(x: U8): U8 => x} "
+      "| Blue => code = 2; @{(x: U8): U8 => x} end)",
+    // `while` and `repeat` loops setting `code` after a `break` with a lambda
+    // value.
+    "Galleries.of(if flag then this else other end).on_fn("
+      "while flag do code = 1; break {() => 3} "
+      "else mask and (code = 2; U8(2)); {() => 4} end)",
+    "Galleries.of(if flag then this else other end).on_fn("
+      "while flag do if flag2 then code = 1; break {() => 3} end; "
+      "mask and (code = 1; U8(1)); break {() => 4} "
+      "else code = 2; {() => 5} end)",
+    "Galleries.of(if flag then this else other end).on_fn_or_none("
+      "repeat if flag then break end "
+      "until (if flag2 then code = 1; break {() => 3} end; code = 1; true) "
+      "else mask and (code = 2; U8(1)); {() => 4} end)",
+    // Unreachable `until` break must not pollute the `repeat` type even when
+    // `until` assigns a field of `this`.
+    "Galleries.of(if flag then this else other end)"
+      ".mix_all(repeat code = 1; break [U8(1)] "
+      "until code = 1; if flag then break \"not an array\" end; true end)",
+    // Untyped `and` inside a candidate sibling before a second discarded
+    // assignment to a local does not block early visiting of `code = 1` after
+    // `{() => 3}`.
+    "var x: U8; Galleries.of(if flag then this else other end)"
+      ".on_mix({() => 3}, (mask and (x = 1; U8(3)); x = 2; "
+      "mask and (code = 1; U8(0)))); x = 0",
+    // Discarded assignment after an array with a non-short-circuiting `and`
+    // assignment to the same local keeps its previous value.
+    "var x: U8; Galleries.of(this).on_mix_arr([mask and (x = 0; U8(1))], "
+      "(if flag then x = 2 else 3 end; code = 1; U8(0)))"})
+  {
+    SCOPED_TRACE(stmt);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(replace_all(base, "$", stmt).c_str());
+  }
+
+  // Literal `break` in an unreachable `until` condition remains an error even
+  // when `until` assigns a field of `this`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(base, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".on_arr_or_u8(repeat code = 1; break [U8(1)] "
+    "until code = 1; if flag then break 1 end; true end)").c_str(),
+    "could not infer literal type, no valid types found");
+
+  // Discarded assignment after an array with a short-circuiting `Bool` `and`
+  // assignment to the same local does not gain a previous value, even when an
+  // untyped `Bool` `and` inside the later sibling also assigns that local.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(base, "$",
+    "var x: U8; Galleries.of(this).on_mix_bools([flag and (x = 0; true)], "
+    "(if flag then x = 2 else 3 end; code = 1; U8(0)))").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(base, "$",
+    "var x: U8; Galleries.of(this).on_mix_bools([flag and (x = 0; true)], "
+    "(flag2 and (x = 1; true); if flag then x = 2 else 3 end; "
+    "code = 1; U8(0))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Short-circuiting Bool `and` and non-exhaustive `match` must still be
+  // rejected.
+  const char* bad_and = "(flag and (code = 1; true); U8(3))";
+  const char* bad_match = "(match color | Red => code = 1 end; U8(3))";
+
+  for(const char* setter : {bad_and, bad_match})
+  {
+    SCOPED_TRACE(setter);
+
+    for(const char* stmt : {
+      "Galleries.of(if flag then this else other end).mix_all([SET]); code = 0",
+      "Galleries.of(if flag then this else other end)"
+        ".on_mix({() => U8(3)}, SET); code = 0",
+      "Galleries.pair([SET], U8(1), if flag then this else other end); "
+        "code = 0",
+      "Galleries.keep(where code = SET, "
+        "paint = if flag then this else other end); code = 0"})
+    {
+      SCOPED_TRACE(stmt);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(replace_all(base, "$",
+        replace_all(stmt, "SET", setter)).c_str(),
+        "argument not assignable to parameter");
+    }
+
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(replace_all(base, "$",
+      replace_all(
+        "Galleries.pair_gen([SET], U8(1), if flag then this else other end); "
+        "code = 0", "SET", setter)).c_str(),
+      "type argument is outside its constraint");
+  }
+
+  // Reversed named arguments: `paint` runs before `codes`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(base, "$",
+    "Galleries.pair(where paint = if flag then this else other end, "
+    "codes = [mask and (code = 1; U8(3))], first' = U8(1)); code = 0").c_str(),
+    "argument not assignable to parameter");
+
+  // The lambda bodies keep each non-exhaustive `match` untyped during early
+  // visiting, so exhaustiveness is checked from the operand and patterns
+  // directly.
+  for(const char* stmt : {
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn_or_none(match color | Red => code = 1; {() => U8(3)} end); "
+      "code = 0",
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn_or_none(match color | Red if flag => code = 1; {() => U8(3)} "
+      "| Blue => code = 2; {() => U8(4)} end); code = 0",
+    "Galleries.of(if flag then this else other end)"
+      ".on_fn_or_none(match (color, flag) "
+      "| (Red, true) => code = 1; {() => U8(3)} "
+      "| (Blue, _) => code = 2; {() => U8(4)} end); code = 0"})
+  {
+    SCOPED_TRACE(stmt);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(replace_all(base, "$", stmt).c_str(),
+      "argument not assignable to parameter");
+  }
+
+  for(const char* stmt : {
+    "Galleries.of_tag(if flag then this else other end)"
+      ".mix_all([(flag and (code = 1; true); U8(3))]); code = 0",
+    "Galleries.of_tag(if flag then this else other end)"
+      ".on_mix({() => 3}, (flag and (code = 1; true); U8(3))); code = 0"})
+  {
+    SCOPED_TRACE(stmt);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(replace_all(base, "$", stmt).c_str());
+  }
+}
+
+TEST_F(VerifyTest, EarlyVisitedArrayRejectsImplicitRecoverIso)
+{
+  const char* base =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "trait val ValTrait\n"
+    "trait tag TagTrait\n"
+    "class Inner\n"
+    "  new create() => None\n"
+    "class Gallery\n"
+    "  fun ref mix_val(codes: Array[U8] val) => None\n"
+    "  fun ref mix_iso(codes: Array[U8] iso) => None\n"
+    "  fun ref mix_trn(codes: Array[U8] trn) => None\n"
+    "  fun ref mix_val_or_fn(codes: Array[({(): U8} val | U8)] val) => None\n"
+    "  fun ref mix_nested_inner_val(codes: Array[Array[U8] val] ref) => None\n"
+    "  fun ref mix_nested_outer_val(codes: Array[Array[U8] ref] val) => None\n"
+    "  fun ref mix_objs_val(objs: Array[ValTrait] val, n: U8 = 0) => None\n"
+    "  fun ref mix_tags_val(objs: Array[TagTrait] val, n: U8 = 0) => None\n"
+    "  fun ref on_iter_val(it: Iterator[Array[U8] val]) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "  fun pair_val[A: Any val, B: Paint ref](codes: Array[A] val, first: A,\n"
+    "    paint: B) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, other: Paint ref,\n"
+    "    mut_ref: Array[U8] ref) =>\n"
+    "    $\n";
+
+  for(const char* stmt : {
+    "Galleries.of(if flag then this else other end)"
+      ".mix_val([mask and (code = 1; U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_val([mask and (this.code = 1; U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_val([mask and ((this).code = 1; U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_iso([mask and (code = 1; U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_trn([mask and (code = 1; U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_val([mask and (code = 1; mut_ref.push(1); U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_val_or_fn([{() => 3}; mask and (code = 1; U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_nested_inner_val([[mask and (code = 1; U8(3))]])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_nested_outer_val([[mask and (code = 1; U8(3))]])",
+    "Galleries.pair_val([mask and (code = 1; U8(3))], U8(1), "
+      "if flag then this else other end)",
+    "Galleries.of(if flag then this else other end)"
+      ".on_iter_val([[U8(2)]; [mask and (code = 1; U8(3))]].values())",
+    "var tmp: U8 = 0; Galleries.of(if flag then this else other end)"
+      ".mix_val([mask and (((code, tmp) = (U8(1), U8(2))); U8(3))])",
+    "Galleries.of(if flag then this else other end)"
+      ".mix_objs_val([object val is ValTrait\n"
+      "      let k: U8 = mask and (code = 1; U8(3))\n"
+      "    end])"})
+  {
+    SCOPED_TRACE(stmt);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(replace_all(base, "$", stmt).c_str(),
+      "can't assign to field of non-sendable object inside of a recover "
+      "expression");
+  }
+
+  // Explicit `recover` reports the field assignment error once (plus the
+  // cascading assignment target error) without duplicating it.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(replace_all(base, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".mix_val([recover mask and (code = 1; U8(3)) end])").c_str(),
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+
+  // `let` and `embed` fields of `this` inside an implicitly recovered array.
+  const char* let_embed_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Inner\n"
+    "  new create() => None\n"
+    "class Gallery\n"
+    "  fun ref mix_val(codes: Array[U8] val) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  $\n"
+    "  new create(mask: Mask, flag: Bool, other: Paint ref) =>\n"
+    "    Galleries.of(if flag then this else other end)\n"
+    "      .mix_val([mask and (code = #; U8(3))])\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(replace_all(let_embed_src, "$", "let code: U8"),
+    "#", "1").c_str(),
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(
+    replace_all(let_embed_src, "$", "embed code: Inner"), "#", "Inner").c_str(),
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression");
+
+  // Object and actor literals that assign only their own fields remain valid
+  // inside a `val` array even while `Paint.code` is still unset.
+  for(const char* stmt : {
+    "Galleries.of(if flag then this else other end).mix_objs_val(\n"
+      "      [object val is ValTrait\n"
+      "        var own: U8 = 0\n"
+      "        fun ref f() => own = 1\n"
+      "      end], mask and (code = 1; U8(3)))",
+    "Galleries.of(if flag then this else other end).mix_tags_val(\n"
+      "      [object is TagTrait\n"
+      "        var a: U8 = 0\n"
+      "        var b: U8 = (a = 1; 2)\n"
+      "        be f() => None\n"
+      "      end], mask and (code = 1; U8(3)))"})
+  {
+    SCOPED_TRACE(stmt);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(replace_all(base, "$", stmt).c_str());
+  }
+}
+
+TEST_F(VerifyTest, ThisCompleteWithIftypeAndInvariantTagInference)
+{
+  const char* iftype_base =
+    "primitive Red\n"
+    "primitive Blue\n"
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref mix(n: U8) => None\n"
+    "  fun ref on_fn_or_u8(v: ({(): U8} val | U8)) => None\n"
+    "  fun ref on_fn(f: {(): U8} val) => None\n"
+    "primitive Galleries\n"
+    "  fun of[T](paint: Paint[T] ref): Gallery => Gallery\n"
+    "class Paint[T]\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, color: (Red | Blue), tp: T,\n"
+    "    other: Paint[T] ref) =>\n"
+    "    $\n";
+
+  for(const char* stmt : {
+    "Galleries.of[T](if flag then this else other end)"
+      ".mix(iftype T <: U8 then mask and (code = 1; U8(3)) "
+      "else code = 1; U8(0) end)",
+    "Galleries.of[T](if flag then this else other end)"
+      ".on_fn_or_u8(iftype T <: U8 then code = 1; {() => 3} "
+      "else mask and (code = 1; U8(0)) end)",
+    "Galleries.of[T](if flag then this else other end)"
+      ".on_fn(match consume tp | let _: T => code = 1; {() => 3} end)",
+    // `iftype` in a condition, match operand, or match guard must not block
+    // branches or cases.
+    "Galleries.of[T](if flag then this else other end).mix("
+      "if (iftype T <: U8 then true else false end) then "
+      "mask and (code = 1; U8(1)) else code = 2; U8(2) end)",
+    "Galleries.of[T](if flag then this else other end).mix("
+      "match (iftype T <: U8 then color else Red end) "
+      "| Red => mask and (code = 1; U8(1)) "
+      "| Blue => code = 2; U8(2) end)",
+    "Galleries.of[T](if flag then this else other end).on_fn("
+      "match color "
+      "| Red if (iftype T <: U8 then true else false end) => "
+      "code = 1; {() => 1} "
+      "| Red => code = 1; {() => 2} "
+      "| Blue => code = 2; {() => 3} end)"})
+  {
+    SCOPED_TRACE(stmt);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(replace_all(iftype_base, "$", stmt).c_str());
+  }
+
+  const char* inv_src =
+    "class Holder[T]\n"
+    "  var item: T\n"
+    "  new create(x: T) => item = consume x\n"
+    "  fun ref mix_all(codes: Array[Bool]) => None\n"
+    "primitive Galleries\n"
+    "  fun same[T](x: T): Holder[T] => Holder[T](consume x)\n"
+    "  fun need_tag_holder(h: Holder[Paint tag]): Holder[Paint tag] => h\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(flag: Bool) =>\n"
+    "    Galleries.need_tag_holder(Galleries.same(this))\n"
+    "      .mix_all([flag and (code = 1; true)])\n"
+    "    code = 0\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(inv_src);
+}
+
+TEST_F(VerifyTest, EarlyVisitRegressionsAndEdgeCases)
+{
+  const char* field_init_src =
+    "primitive P\n"
+    "  fun pair[A: Any val, B: C tag](xs: Array[A], x: A, owner: B): U8 => 1\n"
+    "class C\n"
+    "  let n: U8 = P.pair([U8(1)], U8(2), this)\n"
+    "  new create() => None\n";
+
+  TEST_COMPILE(field_init_src);
+
+  // Generic partial application, and a partial application before two `this`
+  // arguments.
+  const char* partial_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref on_fn(f: {(): U8} val) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "  fun id[A: Any val](x: A): A => x\n"
+    "  fun add_one(a: U8, b: U8): U8 => b\n"
+    "  fun take_two[A: Any val, B: Paint tag, C: Paint ref](\n"
+    "    p: ({(A): A} val, {(U8): U8} val), first: A, p1: B, s2: U8, p2: C)\n"
+    "  => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  new create(mask: Mask, flag: Bool, other: Paint ref) =>\n"
+    "    code2 = 0\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(partial_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".on_fn(Galleries~id(mask and (code = 1; U8(3))))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(replace_all(partial_src, "    code2 = 0\n", ""), "$",
+    "Galleries.take_two(({(x) => x}, "
+    "Galleries~add_one(mask and (code = 1; U8(3)))), U8(2), "
+    "if flag then this else other end, mask and (code2 = 2; U8(4)), "
+    "if flag then this else other end)").c_str());
+
+  // Failing partial applications report each error once.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(partial_src, "$",
+    "Galleries.of(this)"
+    ".on_fn(1~add(mask and (code = 1; U8(3)))); code = 0").c_str(),
+    "can't do partial application on a literal number");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(partial_src, "$",
+    "Galleries.of(this)"
+    ".on_fn(this~code(mask and (code = 1; U8(3)))); code = 0").c_str(),
+    "can't do partial application of a field");
+
+  // Array literal element scope declarations: a direct local declaration stops
+  // later elements from being typed before it, while a nested scope does not.
+  const char* array_scope_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref mix(xs: Array[({(): U8} val | U8)]) => None\n"
+    "  fun ref mix_u8(xs: Array[U8]) => None\n"
+    "  fun ref mix_any(xs: Array[(U8 | Paint tag)]) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    $\n"
+    "  fun tag tag_code(): U8 => 1\n";
+
+  // Malformed `let` directly as an array element stops later elements from
+  // being typed before the declaration rather than cascading on `v`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(array_scope_src, "$",
+    "Galleries.of(this).mix_u8(while flag do break ["
+    "let v: U8 = if flag2 then mask and (code = 1; U8(3)); break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v)] "
+    "else code = 1; [U8(0)] end)").c_str(),
+    "the left side is undefined but its value is used");
+
+  // Skipped untyped `let` in a sequence or array must not leave later
+  // references typed before the declaration.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(array_scope_src, "$",
+    "Galleries.of(this).mix_u8(while flag do "
+    "(let v: U8 = if flag2 then mask and (code = 1; U8(3)); break [U8(1)] "
+    "else U8(0) end; v); "
+    "let p = if flag then this else other end; "
+    "code = p.tag_code(); break [U8(1)] "
+    "else code = 1; [U8(0)] end)").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(array_scope_src, "$",
+    "Galleries.of(this).mix_any(while flag do break ["
+    "(let v: U8 = if flag2 then mask and (code = 1; U8(3)); break [U8(1)] "
+    "else U8(0) end; v); "
+    "let p = if flag then this else other end; "
+    "(code = p.tag_code(); U8(1))] "
+    "else code = 1; [U8(0)] end)").c_str(),
+    "the left side is undefined but its value is used");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(array_scope_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".mix([(let x: U8 = 1; {() => x}); mask and (code = 1; U8(2))])").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(array_scope_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".mix([{() => let y: U8 = 1; y}; mask and (code = 1; U8(2))])").c_str());
+
+  // A `break` inside a lambda capture or partial application targeting an
+  // enclosing loop gets the loop's expected type.
+  const char* break_loop_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref take(v: ({(U8): U8} val | {(): U8} val)) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "  fun id(x: U8): U8 => x\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, flag3: Bool,\n"
+    "    other: Paint ref) =>\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(break_loop_src, "$",
+    "Galleries.of(this).take(while flag do "
+    "if flag2 then break "
+    "{()(x = (mask and (code = 1; U8(0)); "
+    "if flag3 then break {(a) => a} end; U8(3))) => x} "
+    "else code = 1; break {() => 3} end "
+    "else mask and (code = 1; U8(0)); {() => 3} end)")
+    .c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(break_loop_src, "$",
+    "Galleries.of(this).take(while flag do "
+    "if flag2 then break "
+    "Galleries~id((mask and (code = 1; U8(0)); "
+    "if flag3 then break {(a) => a} end; U8(3))) "
+    "else code = 1; break {() => 3} end "
+    "else mask and (code = 1; U8(0)); {() => 3} end)")
+    .c_str());
+
+  const char* bad_match_query_src =
+    "class Gallery\n"
+    "  fun ref on_fn(f: {(): U8} val) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(flag: Bool, bare: @{(U8): U8}, any_val: Any,\n"
+    "    other: Paint ref) =>\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_3(replace_all(bad_match_query_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".on_fn(match (1 + 2) | true => code = 1; {() => U8(3)} end); code = 0")
+    .c_str(),
+    "argument not assignable to parameter",
+    "cannot infer type for literal match expression",
+    "cannot infer type for literal match expression");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_3(replace_all(bad_match_query_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".on_fn(match 1 | true => code = 1; {() => U8(3)} end); code = 0").c_str(),
+    "argument not assignable to parameter",
+    "cannot infer type for literal match expression",
+    "cannot infer type for literal match expression");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_3(replace_all(bad_match_query_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".on_fn(match bare | let _: Any tag => code = 1; {() => U8(3)} end); "
+    "code = 0").c_str(),
+    "argument not assignable to parameter",
+    "this pattern can never match",
+    "a match operand cannot have a bare type");
+
+  // Bare `_` case pattern is rejected and must not count as exhaustive.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(replace_all(bad_match_query_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".on_fn(match flag | _ => code = 1; {() => U8(3)} end); code = 0").c_str(),
+    "argument not assignable to parameter",
+    "can't have a case with `_` only, use an else clause");
+
+  // Bare type in a case pattern of a non-bare operand must not count as
+  // exhaustive.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(replace_all(bad_match_query_src, "$",
+    "Galleries.of(if flag then this else other end)"
+    ".on_fn(match any_val | let _: @{(U8): U8} => code = 1; {() => U8(3)} "
+    "end); code = 0").c_str(),
+    "argument not assignable to parameter",
+    "a match pattern cannot have a bare type");
+
+  // `repeat ... until` argument with `this` that binds `A` during inference
+  // after an earlier skipped field-setting argument (both positional and
+  // reordered named forms).
+  const char* waiting_arg_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "primitive Galleries\n"
+    "  fun wait_for[A: Any val](xs: Array[A], r: A) => None\n"
+    "  fun wait_for_rev[A: Any val](r: A, xs: Array[A]) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, other: Paint ref) =>\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(waiting_arg_src, "$",
+    "Galleries.wait_for([mask and (code = 1; U8(3))], "
+    "repeat let p: Paint ref = if flag then this else other end; break U8(1) "
+    "until (if flag then break [U8(1)] end; true) end)").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(waiting_arg_src, "$",
+    "Galleries.wait_for_rev(where xs = [mask and (code = 1; U8(3))], "
+    "r = repeat let p: Paint ref = if flag then this else other end; "
+    "break U8(1) until (if flag then break [U8(1)] end; true) end)").c_str());
+
+  // `try ... else ... then ...`: an untyped assignment in `body` before
+  // `error` must not make `this` a `tag` in `else`, and `else` and `then`
+  // still set `code` after an untyped `body` or skipped `else`.
+  const char* try_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref take(v: (Array[U8] | U8)) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(try_src, "$",
+    "Galleries.of(this).take(while flag2 do break "
+    "try let v: U8 = if flag then mask and (code = 1; code2 = 0; U8(3)); "
+    "break if flag then U8(1) else U8(2) end else U8(0) end; "
+    "mask and (code = 1; v); error "
+    "else code2 = 1; let p: Paint ref = if flag then this else other end; "
+    "U8(0) end else code = 1; code2 = 2; U8(0) end)").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(try_src, "$",
+    "code2 = 0; Galleries.of(if flag then this else other end).take("
+    "try if flag then error end; code = 1; [U8(1)] "
+    "else mask and (code = 2; U8(2)); [U8(2)] end)").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(try_src, "$",
+    "code2 = 0; Galleries.of(if flag then this else other end).take("
+    "try if flag then error end; [U8(1)] else [U8(2)] "
+    "then mask and (code = 1; U8(3)) end)").c_str());
+
+  // `try` with a skipped `else` (no `this` field assignment) before a `then`
+  // that sets `code` and `code2`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(try_src, "$",
+    "Galleries.of(if flag then this else other end).take("
+    "try if flag then error end; [U8(1)] "
+    "else U8(0) "
+    "then mask and (code = 1; U8(2)); code2 = 1 end)").c_str());
+
+  // `match`: an untyped assignment in a guard can reach later cases and `else`,
+  // so `else` must not be visited early when doing so would mistype a
+  // discarded assignment; an untyped case body still lets `else` set `code`.
+  const char* match_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref take(v: (Array[U8] | U8)) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(match_src, "$",
+    "var x: U8 = 0; Galleries.of(this).take(while flag2 do break "
+    "match flag "
+    "| let _: Bool if (let v: U8 = if flag then code = 1; "
+    "break if flag then U8(1) else U8(2) end else U8(0) end; "
+    "let c = consume x; mask and (x = c; v); false) => code = 1; U8(0) "
+    "else if flag then x = 2 else 3 end; code = 1; U8(0) end "
+    "else code = 1; U8(0) end)").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(match_src, "$",
+    "var x: U8 = 0; Galleries.of(this).take(while flag2 do break "
+    "match flag "
+    "| let _: Bool if (let v: U8 = if flag then code = 1; "
+    "break if flag then U8(1) else U8(2) end else U8(0) end; "
+    "let c = consume x; flag2 and (x = c; true); false) => code = 1; U8(0) "
+    "else if flag then x = 2 else 3 end; code = 1; U8(0) end "
+    "else code = 1; U8(0) end)").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(match_src, "$",
+    "Galleries.of(if flag then this else other end).take("
+    "match flag | true => code = 1; [U8(1)] "
+    "else mask and (code = 2; U8(2)); [U8(2)] end)").c_str());
+
+  // Untyped non-exhaustive `match` (with an already-visited assignment or with
+  // jumping cases and zero assignments) must not skew previous-value tracking
+  // on a later sibling's discarded assignment.
+  const char* untyped_match_flow_src =
+    "primitive Red\n"
+    "primitive Blue\n"
+    "class Gallery\n"
+    "  fun ref on_mix_opt(xs: (Array[U8] | None), code: U8) => None\n"
+    "  fun ref take(v: (Array[U8] | U8)) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  new create(flag: Bool, flag2: Bool, num: U8, color: (Red | Blue),\n"
+    "    other: Paint ref) =>\n"
+    "    $\n";
+
+  // Already-visited `x = 1` inside untyped non-exhaustive `match`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(untyped_match_flow_src, "$",
+    "var x: U8; code2 = 0; Galleries.of(this).on_mix_opt("
+    "match num | 0 => x = 1; [U8(1)] end, "
+    "(if flag then x = 2 else U8(3) end; code = 1; U8(0))); x = 0").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(untyped_match_flow_src, "$",
+    "var x: U8; code2 = 0; Galleries.of(this).on_mix_opt("
+    "match num | 0 => x = 1; [U8(1)] end, "
+    "(if flag then x = 2 else 3 end; code = 1; U8(0))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Zero-assignment untyped non-exhaustive `match` whose written cases jump
+  // away must not make a later discarded assignment look unreachable.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(untyped_match_flow_src, "$",
+    "var x: U8; code2 = 0; Galleries.of(this).take(while flag2 do "
+    "try match color | Red => break [U8(1)] end; "
+    "(if flag then x = 2 else U8(3) end; code = 1; U8(0)) "
+    "then code = 1 end; break [U8(0)] "
+    "else code = 1; U8(0) end); x = 0").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(untyped_match_flow_src, "$",
+    "var x: U8; code2 = 0; Galleries.of(this).take(while flag2 do "
+    "try match color | Red => break [U8(1)] end; "
+    "(if flag then x = 2 else 3 end; code = 1; U8(0)) "
+    "then code = 1 end; break [U8(0)] "
+    "else code = 1; U8(0) end); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Same for a branch-tail `this` field assignment (`code2 = 2`).
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(untyped_match_flow_src, "$",
+    "Galleries.of(this).take(while flag2 do "
+    "try match color | Red => break [U8(1)] end; "
+    "(if flag then code2 = 2 else 3 end; code = 1; U8(0)) "
+    "then code = 1; code2 = 1 end; break [U8(0)] "
+    "else code = 1; code2 = 1; U8(0) end)").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `while`: a stopped `body` can reach `else` via a valueless `break` or
+  // `continue`, so `else` must not be visited early when doing so would mistype
+  // a discarded assignment.
+  const char* while_else_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref take(v: (Array[U8] | U8)) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(while_else_src, "$",
+    "var x: U8 = 0; Galleries.of(this).take(while flag do "
+    "let v: U8 = if flag2 then code = 1; break [U8(1)] else U8(0) end; "
+    "let c = consume x; mask and (x = c; v); break "
+    "else if flag then x = 2 else 3 end; code = 1; U8(0) end); x = 0")
+    .c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(while_else_src, "$",
+    "var x: U8 = 0; Galleries.of(this).take(while flag do "
+    "let v: U8 = if flag2 then code = 1; break [U8(1)] else U8(0) end; "
+    "let c = consume x; flag2 and (x = c; true); break "
+    "else if flag then x = 2 else 3 end; code = 1; U8(0) end); x = 0")
+    .c_str(),
+    "Cannot infer type of unused literal");
+
+  // Non-constructor generic call: a non-inferring argument after a skipped
+  // argument still finishes typing in order when it has no incomplete `this`.
+  const char* non_this_generic_src =
+    "primitive Helper\n"
+    "  fun take[A: Any val](xs: Array[A], b: Bool, x: A) => None\n"
+    "class Runner\n"
+    "  fun run(flag: Bool) =>\n"
+    "    var v: U8\n"
+    "    $\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(non_this_generic_src, "$",
+    "Helper.take([U8(1)], flag and (v = 1; true), "
+    "(if flag then v = 2 else U8(3) end; U8(1))); v = 0").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(non_this_generic_src, "$",
+    "Helper.take([U8(1)], flag and (v = 1; true), "
+    "(if flag then v = 2 else 3 end; U8(1))); v = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Scoped per-key dependence checks: inner untyped `and` on another target or
+  // the same field must not mask outer untyped dependence.
+  const char* scoped_per_key_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref take3(a: Array[U8], b: Bool, c: U8) => None\n"
+    "  fun ref take4(a: Array[U8], b: Bool, c: U8, d: U8) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var a: U8\n"
+    "  var b: U8\n"
+    "  new create(mask: Mask, flag: Bool) =>\n"
+    "    $\n"
+    "  fun ref use_ref() => None\n";
+
+  // Tuple `(x, y)` with outer untyped `flag and (x = c; true)` and inner
+  // untyped `mask and (y = 1; U8(0))`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(scoped_per_key_src, "$",
+    "var x: U8 = 0; var y: U8; b = 0; Galleries.of(this).take3("
+    "[U8(1)], "
+    "(let c = consume x; flag and (x = c; true)), "
+    "(mask and (y = 1; U8(0)); "
+    "if flag then (x, y) = (2, 2) else (3, 3) end; a = 1; U8(0))); "
+    "x = 0; y = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Outer untyped `mask and (a = 1; U8(0))` and inner untyped
+  // `flag and ((a = 2) == 1)` before `let p = this; p.use_ref()`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(scoped_per_key_src, "$",
+    "var x: U8; Galleries.of(this).take4("
+    "[U8(1)], "
+    "flag and (x = 1; true), "
+    "(if flag then x = 2 else U8(3) end; mask and (a = 1; U8(0)); U8(0)), "
+    "(flag and ((a = 2) == 1); b = 1; let p = this; p.use_ref(); U8(0))); "
+    "x = 0").c_str());
+
+  // Generic calls with a non-inferring `this` argument after a skipped
+  // argument: do not defer past a later uncertain discarded assignment or
+  // `this` use, while still deferring `this` when later arguments are
+  // unaffected.
+  const char* infer_defer_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref take4[A: Any val](\n"
+    "    xs: Array[A], p: Paint ref, ys: Array[A], x: A) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "primitive Helper\n"
+    "  fun take[A: Any val](xs: Array[A], p: Paint tag, x: A) => None\n"
+    "  fun take_any[A](xs: Array[A], p: Paint tag, x: A): A => consume x\n"
+    "  fun take_ref[A: Any val](xs: Array[A], p: Paint ref, x: A) => None\n"
+    "  fun take_ref_rev[A: Any val](p: Paint ref, xs: Array[A], x: A) => None\n"
+    "  fun skip_arg[A: Any val, B: Paint tag](\n"
+    "    xs: Array[A], ys: Array[A], p: B, x: A) => None\n"
+    "class GenCtor[A: Any val]\n"
+    "  new create[B: Paint ref](xs: Array[A], x: A, p: B) => None\n"
+    "class GenRevBox[A: Any val]\n"
+    "  new create(p: Paint ref, xs: Array[A], x: A) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  fun ref use_ref() => None\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    $\n";
+
+  // When the first argument sets `code` early, the compiler types the second
+  // argument in order (as `Paint ref`) and rejects `else 3` in the third
+  // argument.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(infer_defer_src, "$",
+    "var v: U8; code2 = 0; Helper.take_ref("
+    "(mask and (code = 1; U8(0)); [U8(1)]), "
+    "(flag and (v = 1; true); if flag then this else other end), "
+    "(if flag then v = 2 else 3 end; U8(1))); v = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // When the first argument stops on a `let`, the second argument cannot be
+  // deferred past the third argument's uncertain discarded assignment.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(infer_defer_src, "$",
+    "var v: U8; code2 = 0; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (v = 1; true); this), "
+    "(if flag then v = 2 else 3 end; U8(1))); v = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // An untyped non-exhaustive `match` without `else` in the second argument
+  // also prevents deferring it past a later uncertain discarded assignment.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(infer_defer_src, "$",
+    "var v: U8; code2 = 0; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag | true => v = 1 end; this), "
+    "(if flag then v = 2 else 3 end; U8(1))); v = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // When the first argument stops on a `let` and the second argument contains
+  // an untyped `and` that sets `code`, do not defer the second argument past
+  // a later `this` argument that infers `A`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "Helper.take_any("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [other] else U8(0) end; mask and (code = 1; t); break [other] "
+    "else code = 1; [other] end, "
+    "(code2 = 1; let t: Paint tag = this; mask and (code = 1; U8(0)); t), "
+    "this).use_ref()").c_str());
+
+  // When the first argument stops on a `let` and later arguments have no
+  // uncertain discarded assignment, the compiler defers the `Paint ref`
+  // argument and the call compiles.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "code2 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "if flag then this else other end, U8(1))").c_str());
+
+  // The compiler visits two deferred reordered named arguments in written
+  // evaluation order after type inference (generic method and non-generic
+  // constructor on a generic class).
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "code2 = 0; Helper.take_ref_rev("
+    "where xs = while flag2 do let t: U8 = if flag then "
+    "mask and (code = 1; U8(3)); break [U8(1)] else U8(0) end; "
+    "mask and (code = 1; t); break [U8(1)] else code = 1; [U8(0)] end, "
+    "p = if flag then this else other end, x = U8(1))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "code2 = 0; GenRevBox("
+    "where xs = while flag2 do let t: U8 = if flag then "
+    "mask and (code = 1; U8(3)); break [U8(1)] else U8(0) end; "
+    "mask and (code = 1; t); break [U8(1)] else code = 1; [U8(0)] end, "
+    "p = if flag then this else other end, x = U8(1))").c_str());
+
+  // A `Paint ref` argument with no untyped short-circuiting construct still
+  // defers even when the first argument's untyped `and` affects a later
+  // discarded assignment.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "code2 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "if flag then this else other end, "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // An untyped `match` with an `else` clause in the second argument does not
+  // block deferring `Paint ref` past a later discarded assignment affected by
+  // the first argument.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "code2 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag | true => U8(1) else U8(0) end; "
+    "if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // A partially-visited later argument with a lowered `this.field` reference
+  // is not misclassified as an unvisited bare `this`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "code2 = 0; Galleries.of(this).take4("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and true; if flag then this else other end), "
+    "[code2 = 1; U8(0)], U8(1))").c_str());
+
+  // Generic class with a generic constructor.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(infer_defer_src, "$",
+    "code2 = 0; GenCtor([mask and (code = 1; U8(3))], U8(1), "
+    "if flag then this else other end)").c_str());
+
+  // Do not visit the second argument early when the first stops with an
+  // untyped `Bool` `and` that affects the second argument's discarded
+  // assignment.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(infer_defer_src, "$",
+    "var x: U8; code2 = 0; Helper.skip_arg("
+    "[flag and (x = 0; true)], "
+    "[(if flag then x = 2 else 3 end; code = 1; false)], "
+    "this, true); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Multi-case `match` with a stopped guard: later cases wait, while an
+  // unaffected `else` is still visited early.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(match_src, "$",
+    "var x: U8 = 0; Galleries.of(this).take(while flag2 do break "
+    "match flag "
+    "| let _: Bool if (let v: U8 = if flag then code = 1; "
+    "break if flag then U8(1) else U8(2) end else U8(0) end; "
+    "let c = consume x; flag2 and (x = c; true); false) => code = 1; U8(0) "
+    "| true => if flag then x = 2 else 3 end; code = 1; U8(0) "
+    "else code = 1; U8(0) end "
+    "else code = 1; U8(0) end); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(match_src, "$",
+    "Galleries.of(if flag then this else other end).take(while flag2 do break "
+    "match flag "
+    "| let _: Bool if (let v: U8 = if flag then code = 1; "
+    "break if flag then U8(1) else U8(2) end else U8(0) end; "
+    "mask and (code = 1; v); false) => code = 1; U8(0) "
+    "else mask and (code = 2; U8(1)); U8(0) end "
+    "else code = 1; U8(0) end)").c_str());
+
+  // Leading-zero tuple index (`_01`), untyped `TK_CONSUME` of `TK_DOT`, and
+  // non-`this` `TK_DOT` targets (`h.f`, `h.inner.n`).
+  const char* dot_field_src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Leaf\n"
+    "  var n: U8 = 0\n"
+    "class Holder\n"
+    "  var f: U8 = 0\n"
+    "  var inner: Leaf ref = Leaf\n"
+    "class Gallery\n"
+    "  fun ref take2(a: Array[U8], b: U8) => None\n"
+    "  fun ref take2_bool(a: Array[Bool], b: U8) => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "  fun of_tag(paint: Paint tag): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, t: (Holder ref, U8), h: Holder ref,\n"
+    "    leaf: Leaf ref, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    $\n";
+
+  // Prior consume of `h.f` followed by an untyped `Bool` `and` that restores
+  // `h.f`: the compiler defers the second argument and rejects `else 3` once
+  // `flag2 and` is typed.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(dot_field_src, "$",
+    "h.f = (consume h.f; Galleries.of_tag(this).take2_bool("
+    "[flag2 and (h.f = 0; true)], "
+    "(if flag then h.f = 2 else 3 end; code = 1; U8(0))); U8(0))").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Untyped `h.f = (consume h.f; U8(0))` inside `Mask` `and` restores `h.f`
+  // on the LHS, so the compiler still visits the second argument early and
+  // types `code = 1` before `Galleries.of`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(dot_field_src, "$",
+    "Galleries.of(if flag then this else other end).take2("
+    "[mask and (h.f = (consume h.f; U8(0)); U8(1))], "
+    "(if flag then h.f = 2 else 3 end; mask and (code = 1; U8(0))))").c_str());
+
+  // Prior consume of `h.inner.n` followed by an untyped `Mask` `and` that
+  // replaces `h.inner`: resetting subfields on the untyped `h.inner` target
+  // lets the expr pass accept `else 3`, so the verify pass reports only the
+  // write to `h.inner` while `h.inner.n` is consumed.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(dot_field_src, "$",
+    "h.inner.n = (consume h.inner.n; Galleries.of_tag(this).take2("
+    "[mask and (h.inner = leaf; U8(1))], "
+    "(if flag then h.inner.n = 2 else 3 end; code = 1; U8(0))); U8(0))")
+    .c_str(),
+    "can't assign to 'h.inner' while 'h.inner.n' is consumed");
+
+  // Untyped `TK_CONSUME` of `TK_DOT` (`consume h.f` and `consume h.inner.n`)
+  // in an earlier skipped argument removes the previous value on a later
+  // discarded assignment to the same field path.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(dot_field_src, "$",
+    "h.f = (Galleries.of(this).take2_bool("
+    "[flag2 and (consume h.f; true)], "
+    "(if flag then h.f = 2 else 3 end; code = 1; U8(0))); U8(0))").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(dot_field_src, "$",
+    "h.inner.n = (Galleries.of(this).take2_bool("
+    "[flag2 and (consume h.inner.n; true)], "
+    "(if flag then h.inner.n = 2 else 3 end; code = 1; U8(0))); U8(0))")
+    .c_str(),
+    "Cannot infer type of unused literal");
+
+  // Leading-zero tuple index `_01` in an untyped `consume t._01.f` matches
+  // `t._1.f` in a later discarded assignment.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(dot_field_src, "$",
+    "t._01.f = (Galleries.of(this).take2_bool("
+    "[flag2 and (consume t._01.f; true)], "
+    "(if flag then t._1.f = 2 else 3 end; code = 1; U8(0))); U8(0))").c_str(),
+    "Cannot infer type of unused literal");
 }
 
 TEST_F(VerifyTest, CompleteThisIsInferredAsRef)

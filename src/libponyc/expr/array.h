@@ -17,6 +17,11 @@ ast_t* array_literal_constructor(ast_t* seq);
 // the one method whose expected result type gives the literal its element type.
 bool is_receiver_of_values(ast_t* array);
 
+// The internal annotation on a TK_ARRAY in a constructor (`TK_NEW`) whose
+// elements were visited early before expr_pre_array because the literal
+// contains an assignment to a field of `this`.
+#define EARLY_VISITED_ARRAY_ANNOTATION "ponyint_early_visited_array"
+
 PONY_EXTERN_C_END
 
 #endif

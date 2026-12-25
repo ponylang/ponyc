@@ -25,6 +25,29 @@ bool expr_nominal(pass_opt_t* opt, ast_t** astp);
 bool expr_fun(pass_opt_t* opt, ast_t* ast);
 bool expr_compile_intrinsic(pass_opt_t* opt, ast_t* ast);
 
+// Whether `ast` has a `this` in the current constructor that is a tag as far
+// as the types so far show, but may get its full type once earlier code has
+// types. False outside a constructor.
+bool has_this_that_may_become_complete(pass_opt_t* opt, ast_t* ast);
+
+// Whether `ast` has a `this` in the current constructor whose completeness
+// depends on untyped code outside `ast`. False outside a constructor.
+bool has_this_completeness_may_change(pass_opt_t* opt, ast_t* ast);
+
+// The first target of a direct assignment to a field of `this` that runs where
+// `ast` is written, or NULL when `ast` has none.
+ast_t* find_this_field_assignment(ast_t* ast);
+
+// Whether `ast` contains an unvisited discarded assignment that runs where
+// `ast` is written and whose flow_has_previous_value result can change when
+// untyped code outside `ast` finishes the expr pass.
+bool has_assign_previous_value_may_change(pass_opt_t* opt, ast_t* ast);
+
+// Whether `ast` contains an unvisited expression (`and`, `or`, or `match`
+// without an `else` clause) that runs where `ast` is written and whose
+// skipping behavior is not yet fixed by the expr pass.
+bool has_untyped_skippable(pass_opt_t* opt, ast_t* ast);
+
 // Whether `ast`, the receiver of a call or the left side of an assignment, has
 // a `this` that is a tag as far as the types so far show, but that may get its
 // full type once `earlier` has types. `earlier` runs before `ast`: it's a list

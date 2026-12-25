@@ -238,7 +238,7 @@ static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp,
   infer_names_t names = {.method = callee_name, .owner = callee_name};
 
   ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    ast_parent(lhs), &names, false);
+    namedargs, ast_parent(lhs), &names, false);
 
   if(typeargs == NULL)
     return false;
@@ -449,7 +449,7 @@ static bool apply_typeargs_alone(pass_opt_t* opt, ast_t* call, ast_t** type,
     }
 
     infer_names_t names = {.method = "", .owner = ""};
-    typeargs = infer_typeargs(opt, typeparams, NULL, params, args, call,
+    typeargs = infer_typeargs(opt, typeparams, NULL, params, args, NULL, call,
       &names, false);
 
     if(typeargs == NULL)
@@ -4045,6 +4045,176 @@ static ast_result_t constructor_path_failed(pass_opt_t* opt, ast_t* ast,
   return AST_ERROR;
 }
 
+void call_arg_order_init(call_arg_order_t* out, ast_t* params,
+  ast_t* positional, ast_t* namedargs)
+{
+  out->count = 0;
+  out->order_count = 0;
+  out->param_nodes = NULL;
+  out->arg_nodes = NULL;
+  out->order = NULL;
+
+  pony_assert((namedargs == NULL) || (ast_id(namedargs) == TK_NONE) ||
+    (ast_id(namedargs) == TK_ARGORDER));
+
+  size_t arg_count = ast_childcount(positional);
+  size_t count = arg_count;
+
+  if(params != NULL)
+  {
+    size_t param_count = ast_childcount(params);
+    if(param_count < count)
+      count = param_count;
+  }
+
+  if(count == 0)
+    return;
+
+  out->count = count;
+  out->arg_nodes = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+
+  if(params != NULL)
+  {
+    out->param_nodes =
+      (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+    ast_t* param = ast_child(params);
+
+    for(size_t i = 0; i < count; i++, param = ast_sibling(param))
+      out->param_nodes[i] = param;
+  }
+
+  ast_t* arg = ast_child(positional);
+
+  for(size_t i = 0; i < count; i++, arg = ast_sibling(arg))
+    out->arg_nodes[i] = arg;
+
+  bool has_order = (namedargs != NULL) && (ast_id(namedargs) == TK_ARGORDER);
+  size_t order_count = has_order ? ast_childcount(namedargs) : count;
+  out->order_count = order_count;
+
+  if(order_count == 0)
+    return;
+
+  out->order = (size_t*)ponyint_pool_alloc_size(order_count * sizeof(size_t));
+
+  if(has_order)
+  {
+    size_t k = 0;
+
+    for(ast_t* ord = ast_child(namedargs); ord != NULL;
+      ord = ast_sibling(ord), k++)
+    {
+      size_t idx = (size_t)ast_int(ord)->low;
+      pony_assert(idx < count);
+      out->order[k] = idx;
+    }
+  }
+  else
+  {
+    for(size_t k = 0; k < order_count; k++)
+      out->order[k] = k;
+  }
+}
+
+void call_arg_order_free(call_arg_order_t* order)
+{
+  if(order->order != NULL)
+    ponyint_pool_free_size(order->order_count * sizeof(size_t), order->order);
+
+  if(order->arg_nodes != NULL)
+    ponyint_pool_free_size(order->count * sizeof(ast_t*), order->arg_nodes);
+
+  if(order->param_nodes != NULL)
+    ponyint_pool_free_size(order->count * sizeof(ast_t*), order->param_nodes);
+}
+
+static ast_result_t visit_args_for_infer(pass_opt_t* opt, ast_t* params,
+  ast_t* positional, ast_t* namedargs, ast_t* typeparams,
+  ast_t* other_typeparams, bool check_thistype)
+{
+  call_arg_order_t ao;
+  call_arg_order_init(&ao, params, positional, namedargs);
+
+  ast_result_t res = AST_OK;
+  bool skipped_any = false;
+
+  for(size_t step = 0; step < ao.order_count; step++)
+  {
+    size_t idx = ao.order[step];
+
+    if(ast_id(ao.arg_nodes[idx]) == TK_NONE)
+      continue;
+
+    ast_t* p_type = ast_childidx(ao.param_nodes[idx], 1);
+    bool skip = false;
+
+    if(infer_needs_antecedent_type(ao.arg_nodes[idx]))
+    {
+      if(type_mentions_typeparams(p_type, typeparams) ||
+        ((other_typeparams != NULL) &&
+          type_mentions_typeparams(p_type, other_typeparams)) ||
+        (check_thistype && type_contains_thistype(p_type)))
+        skip = true;
+    }
+
+    if(skip)
+    {
+      skipped_any = true;
+      continue;
+    }
+
+    if(skipped_any && has_this_that_may_become_complete(opt, ao.arg_nodes[idx]))
+    {
+      if(!infer_visit_earlier_args_before_type(opt, &ao, step))
+      {
+        res = AST_FATAL;
+        break;
+      }
+
+      bool used_for_infer = infer_uses_arg(p_type, typeparams) ||
+        ((other_typeparams != NULL) &&
+          infer_uses_arg(p_type, other_typeparams));
+
+      if(!used_for_infer &&
+        has_this_that_may_become_complete(opt, ao.arg_nodes[idx]))
+      {
+        bool blocks_later_arg = false;
+
+        if(has_untyped_skippable(opt, ao.arg_nodes[idx]))
+        {
+          for(size_t k = step + 1; k < ao.order_count; k++)
+          {
+            ast_t* later = ao.arg_nodes[ao.order[k]];
+
+            if((ast_id(later) != TK_NONE) &&
+              (has_assign_previous_value_may_change(opt, later) ||
+                has_this_completeness_may_change(opt, later)))
+            {
+              blocks_later_arg = true;
+              break;
+            }
+          }
+        }
+
+        if(!blocks_later_arg)
+          continue;
+      }
+    }
+
+    ast_result_t ar = ast_visit(&ao.arg_nodes[idx], pass_pre_expr, pass_expr,
+      opt, PASS_EXPR);
+
+    if(ar == AST_FATAL)
+    {
+      res = AST_FATAL;
+      break;
+    }
+  }
+
+  call_arg_order_free(&ao);
+  return res;
+}
+
 static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   ast_t* typeref, infer_names_t* names)
 {
@@ -4111,49 +4281,15 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   if(!normalise_args(opt, params, positional, namedargs))
     return constructor_path_failed(opt, ast, typeref, class_typeparams);
 
-  // Visit arguments early. Skip arguments whose value has an untyped lambda or
-  // an untyped array literal that takes its type from the parameter, if the
-  // parameter type mentions a type parameter or this->. infer_typeargs can
-  // visit them, and the normal post-order visit types what is left against the
-  // reified parameter type.
-  ast_t* param = ast_child(params);
-  ast_t* arg = ast_child(positional);
-
-  while(param != NULL && arg != NULL)
-  {
-    if(ast_id(arg) != TK_NONE)
-    {
-      bool skip = false;
-
-      if(infer_needs_antecedent_type(arg))
-      {
-        ast_t* p_type = ast_childidx(param, 1);
-
-        if(type_mentions_typeparams(p_type, class_typeparams) ||
-          ((ast_id(method_typeparams) == TK_TYPEPARAMS) &&
-            type_mentions_typeparams(p_type, method_typeparams)) ||
-          type_contains_thistype(p_type))
-          skip = true;
-      }
-
-      if(!skip)
-      {
-        ast_result_t ar = ast_visit(&arg, pass_pre_expr, pass_expr,
-          opt, PASS_EXPR);
-
-        if(ar == AST_FATAL)
-          return AST_FATAL;
-      }
-    }
-
-    param = ast_sibling(param);
-    arg = ast_sibling(arg);
-  }
-
-  positional = ast_childidx(ast, 1);
-
   ast_t* other_tp = (ast_id(method_typeparams) == TK_TYPEPARAMS)
     ? method_typeparams : NULL;
+
+  if(visit_args_for_infer(opt, params, positional, namedargs, class_typeparams,
+    other_tp, true) == AST_FATAL)
+    return AST_FATAL;
+
+  positional = ast_childidx(ast, 1);
+  namedargs = ast_childidx(ast, 2);
   names->method_typeargs = names->method_typeargs && (other_tp != NULL);
 
   names->package =
@@ -4161,7 +4297,7 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   names->owner = ast_name(owner);
 
   ast_t* inferred = infer_typeargs(opt, class_typeparams, other_tp, params,
-    positional, typeref, names, true);
+    positional, namedargs, typeref, names, true);
 
   if(inferred == NULL)
     return constructor_path_failed(opt, ast, typeref, class_typeparams);
@@ -4279,36 +4415,170 @@ static void mark_args_with_own_type(pass_opt_t* opt, ast_t* call)
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
     mark_own_type(opt, arg);
 
-  for(ast_t* named = ast_child(namedargs); named != NULL;
-    named = ast_sibling(named))
-    mark_own_type(opt, ast_childidx(named, 1));
+  if(ast_id(namedargs) == TK_NAMEDARGS)
+  {
+    for(ast_t* named = ast_child(namedargs); named != NULL;
+      named = ast_sibling(named))
+      mark_own_type(opt, ast_childidx(named, 1));
+  }
 }
 
-// Visits the arguments of `call` in the expr pass, in the order in which they
-// run, up to the first part that can take a type from a parameter. Returns
-// false if the expr pass must stop.
-static bool visit_args_before_receiver(pass_opt_t* opt, ast_t* call)
+#define PRE_VISITED_PARTIAL_APP_ANNOTATION "ponyint_pre_visited_partial_app"
+
+static bool visit_call_args_in_order(pass_opt_t* opt, ast_t* call)
 {
   AST_GET_CHILDREN(call, lhs, positional, namedargs);
-  bool stopped = false;
+  (void)lhs;
 
-  for(ast_t* arg = ast_child(positional); !stopped && (arg != NULL);
-    arg = ast_sibling(arg))
+  if(ast_id(namedargs) == TK_ARGORDER)
   {
-    mark_own_type(opt, arg);
+    call_arg_order_t ao;
+    call_arg_order_init(&ao, NULL, positional, namedargs);
 
-    if(!infer_visit_before_type(opt, &arg, &stopped))
+    bool ok = true;
+
+    for(size_t step = 0; step < ao.order_count; step++)
+    {
+      size_t i = ao.order[step];
+
+      if((ast_id(ao.arg_nodes[i]) != TK_NONE) &&
+        (ast_visit(&ao.arg_nodes[i], pass_pre_expr, pass_expr, opt,
+          PASS_EXPR) == AST_FATAL))
+      {
+        ok = false;
+        break;
+      }
+    }
+
+    call_arg_order_free(&ao);
+    return ok;
+  }
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if((ast_id(arg) != TK_NONE) &&
+      (ast_visit(&arg, pass_pre_expr, pass_expr, opt, PASS_EXPR) == AST_FATAL))
       return false;
   }
 
-  for(ast_t* named = ast_child(namedargs); !stopped && (named != NULL);
-    named = ast_sibling(named))
+  if(ast_id(namedargs) == TK_NAMEDARGS)
   {
-    ast_t* arg = ast_childidx(named, 1);
-    mark_own_type(opt, arg);
+    for(ast_t* named = ast_child(namedargs); named != NULL;
+      named = ast_sibling(named))
+    {
+      ast_t* arg = ast_childidx(named, 1);
 
-    if(!infer_visit_before_type(opt, &arg, &stopped))
+      if((arg != NULL) && (ast_id(arg) != TK_NONE) &&
+        (ast_visit(&arg, pass_pre_expr, pass_expr, opt, PASS_EXPR) ==
+          AST_FATAL))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+bool call_is_partial_app(pass_opt_t* opt, ast_t* node)
+{
+  if(ast_id(node) != TK_CALL)
+    return false;
+
+  // A failed pre-visit can rewrite `TK_TILDE` to a non-app callee node.
+  if(ast_has_annotation(node, PRE_VISITED_PARTIAL_APP_ANNOTATION, opt->strtab))
+    return true;
+
+  ast_t* callee = ast_child(node);
+
+  if(ast_id(callee) == TK_QUALIFY)
+    callee = ast_child(callee);
+
+  switch(ast_id(callee))
+  {
+    case TK_TILDE:
+    case TK_FUNAPP:
+    case TK_NEWAPP:
+    case TK_BEAPP:
+      return true;
+
+    default:
       return false;
+  }
+}
+
+bool call_pre_visit_partial_app(pass_opt_t* opt, ast_t** node)
+{
+  pony_assert(call_is_partial_app(opt, *node));
+
+  if(ast_has_annotation(*node, PRE_VISITED_PARTIAL_APP_ANNOTATION,
+    opt->strtab))
+    return true;
+
+  ast_result_t pr = expr_pre_call(opt, node);
+
+  if(pr == AST_FATAL)
+    return false;
+
+  if(pr == AST_ERROR)
+  {
+    ast_settype(*node, ast_from(*node, TK_ERRORTYPE));
+    ast_t* lhs = ast_child(*node);
+
+    if(!is_typecheck_error(ast_type(lhs)))
+      ast_settype(lhs, ast_from(lhs, TK_ERRORTYPE));
+  }
+
+  ast_add_internal_annotation(*node, PRE_VISITED_PARTIAL_APP_ANNOTATION,
+    opt->strtab);
+
+  if((pr == AST_OK) && !visit_call_args_in_order(opt, *node))
+    return false;
+
+  return true;
+}
+
+static bool visit_arg_before_receiver(pass_opt_t* opt, ast_t** argp,
+  bool* stopped)
+{
+  if(*stopped && !infer_should_visit_after_stop(opt, *argp))
+    return true;
+
+  mark_own_type(opt, *argp);
+  bool arg_stopped = false;
+
+  if(!infer_visit_before_type(opt, argp, &arg_stopped))
+    return false;
+
+  if(arg_stopped)
+    *stopped = true;
+
+  return true;
+}
+
+// Visits the arguments of `call` in evaluation order before typing the
+// receiver, leaving parts that may take a type from a parameter for later.
+// Returns false if the expr pass must stop.
+static bool visit_args_before_receiver(pass_opt_t* opt, ast_t* call)
+{
+  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+  (void)lhs;
+  bool stopped = false;
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(!visit_arg_before_receiver(opt, &arg, &stopped))
+      return false;
+  }
+
+  if(ast_id(namedargs) == TK_NAMEDARGS)
+  {
+    for(ast_t* named = ast_child(namedargs); named != NULL;
+      named = ast_sibling(named))
+    {
+      ast_t* arg = ast_childidx(named, 1);
+
+      if(!visit_arg_before_receiver(opt, &arg, &stopped))
+        return false;
+    }
   }
 
   return true;
@@ -4318,6 +4588,10 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
   ast_t* lhs = ast_child(ast);
+
+  if(ast_has_annotation(ast, PRE_VISITED_PARTIAL_APP_ANNOTATION, opt->strtab))
+    return (((ast_type(ast) != NULL) && is_typecheck_error(ast_type(ast))) ||
+      is_typecheck_error(ast_type(lhs))) ? AST_ERROR : AST_OK;
 
   // Constructor-path shapes: the LHS is rooted at an unqualified TYPEREF.
   infer_names_t ctor_names = {0};
@@ -4355,18 +4629,18 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
   mark_args_with_own_type(opt, ast);
 
   if(type == NULL || ast_id(type) != TK_FUNTYPE)
-    return AST_OK;
+    goto finish_ok;
 
   ast_t* typeparams = ast_childidx(type, 1);
 
   if(ast_id(typeparams) != TK_TYPEPARAMS)
-    return AST_OK;
+    goto finish_ok;
 
   // Check that at least one parameter mentions a type parameter.
   ast_t* params = ast_childidx(type, 2);
 
   if(!has_bindable_param(params, typeparams))
-    return AST_OK;
+    goto finish_ok;
 
   // Normalise arguments.
   ast_t* positional = ast_childidx(ast, 1);
@@ -4378,44 +4652,13 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
     return AST_ERROR;
   }
 
-  // Visit arguments early. Skip arguments whose value has an untyped lambda or
-  // an untyped array literal that takes its type from the parameter, if the
-  // parameter type mentions a type parameter. infer_typeargs can visit them,
-  // and the normal post-order visit types what is left against the reified
-  // parameter type.
-  ast_t* param = ast_child(params);
-  ast_t* arg = ast_child(positional);
-
-  while(param != NULL && arg != NULL)
-  {
-    if(ast_id(arg) != TK_NONE)
-    {
-      bool skip = false;
-
-      if(infer_needs_antecedent_type(arg))
-      {
-        ast_t* p_type = ast_childidx(param, 1);
-
-        if(type_mentions_typeparams(p_type, typeparams))
-          skip = true;
-      }
-
-      if(!skip)
-      {
-        ast_result_t ar = ast_visit(&arg, pass_pre_expr, pass_expr,
-          opt, PASS_EXPR);
-
-        if(ar == AST_FATAL)
-          return AST_FATAL;
-      }
-    }
-
-    param = ast_sibling(param);
-    arg = ast_sibling(arg);
-  }
+  if(visit_args_for_infer(opt, params, positional, namedargs, typeparams, NULL,
+    false) == AST_FATAL)
+    return AST_FATAL;
 
   // Re-read after visits may have replaced children.
   positional = ast_childidx(ast, 1);
+  namedargs = ast_childidx(ast, 2);
   lhs = ast_child(ast);
 
   ast_t* method_name = ast_childidx(lhs, 1);
@@ -4425,7 +4668,7 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
   infer_names_t names = {.method = callee_name, .owner = callee_name};
 
   ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    ast_parent(lhs), &names, true);
+    namedargs, ast_parent(lhs), &names, true);
 
   if(typeargs == NULL)
   {
@@ -4439,6 +4682,14 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
     return AST_ERROR;
   }
+
+finish_ok:
+  // If arguments were reordered into parameter order during normalisation,
+  // visit any remaining arguments in written evaluation order before ast_visit
+  // traverses `positional` in parameter order.
+  if((ast_id(ast_childidx(ast, 2)) == TK_ARGORDER) &&
+    !visit_call_args_in_order(opt, ast))
+    return AST_FATAL;
 
   return AST_OK;
 }
