@@ -1674,6 +1674,266 @@ TEST_F(SugarExprTest, MatchExhaustiveBoolFalseTrue)
 }
 
 
+TEST_F(SugarExprTest, MatchExhaustiveTypeParameterThatCanBeABool)
+{
+  // Each match has these cases, on a U that is a Bool or an A.
+  const char* cases[] =
+  {
+    "    | let b: Bool => 1\n    | let a: A => 2\n",
+    "    | let a: A => 2\n    | let b: Bool => 1\n",
+    "    | true => 1\n    | false => 1\n    | let a: A => 2\n",
+    "    | true => 1\n    | let a: A => 2\n    | false => 1\n",
+    "    | true => 1\n    | let b: Bool => 1\n    | let a: A => 2\n"
+  };
+
+  const char* prefixes[] =
+  {
+    "type BoolOrA is (Bool | A)\n"
+    "class A\n"
+    "primitive Foo\n"
+    "  fun f[U: BoolOrA](u: U): U32 =>\n"
+    "    match \\exhaustive\\ u\n",
+    "class A\n"
+    "class Foo[U: (Bool | A)]\n"
+    "  fun f[V: U](u: V): U32 =>\n"
+    "    match \\exhaustive\\ u\n"
+  };
+
+  for(const char* prefix : prefixes)
+  {
+    for(const char* c : cases)
+    {
+      std::string src = std::string(prefix) + c + "    end\n";
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "expr"));
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+
+TEST_F(SugarExprTest, MatchOnTypeParameterThatCanBeABoolLeavesValues)
+{
+  const char* cases[] =
+  {
+    "    | let b: Bool => 1\n",
+    "    | let a: A => 2\n",
+    "    | true => 1\n    | let a: A => 2\n",
+    "    | let b: Bool if b => 1\n    | let a: A => 2\n",
+    "    | true if true => 1\n    | false => 1\n    | let a: A => 2\n"
+  };
+
+  for(const char* c : cases)
+  {
+    std::string src = std::string(
+      "class A\n"
+      "primitive Foo\n"
+      "  fun f[U: (Bool | A)](u: U): U32 =>\n"
+      "    match \\exhaustive\\ u\n") + c + "    end\n";
+    SCOPED_TRACE(src);
+    const char* errs[] =
+      {"match marked \\exhaustive\\ is not exhaustive", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    TearDown();
+    SetUp();
+  }
+}
+
+
+TEST_F(SugarExprTest, UnreachableAfterMatchOnTypeParameterThatCanBeABool)
+{
+  struct {const char* rest; const char* err;} const cases[] =
+  {
+    {"    | let u': U => 3\n", "match contains unreachable cases"},
+    {"    else 3\n", "the else clause is unreachable"}
+  };
+
+  for(const char* bool_cases : {"    | let b: Bool => 1\n",
+    "    | true => 1\n    | false => 1\n"})
+  {
+    for(auto& c : cases)
+    {
+      std::string src = std::string(
+        "class A\n"
+        "primitive Foo\n"
+        "  fun f[U: (Bool | A)](u: U): U32 =>\n"
+        "    match u\n") + bool_cases + "    | let a: A => 2\n" + c.rest +
+        "    end\n";
+      SCOPED_TRACE(src);
+      const char* errs[] = {c.err, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+
+TEST_F(SugarExprTest, MatchOnTupleWithTypeParameterThatIsABool)
+{
+  const char* prefix =
+    "primitive Foo\n"
+    "  fun f[U: Bool](u: U, b: Bool): U32 =>\n"
+    "    match \\exhaustive\\ (u, b)\n"
+    "    | (let x: Bool, true) => 1\n";
+  const char* other_case = "    | (let x: Bool, false) => 2\n";
+
+  std::string src = std::string(prefix) + other_case + "    end\n";
+  DO(test_compile(src.c_str(), "expr"));
+  TearDown();
+  SetUp();
+
+  src = std::string(prefix) + "    end\n";
+  TEST_ERRORS_1(src.c_str(), "match marked \\exhaustive\\ is not exhaustive");
+  TearDown();
+  SetUp();
+
+  src = std::string(prefix) + other_case + "    else 3\n    end\n";
+  TEST_ERRORS_1(src.c_str(), "the else clause is unreachable");
+}
+
+
+static std::string match_on(const char* params, const char* operand,
+  std::initializer_list<const char*> cases)
+{
+  std::string src = std::string(
+    "interface HasAnd\n"
+    "  fun op_and(a: Bool): Bool\n"
+    "class A\n"
+    "primitive N1\n"
+    "primitive N2\n"
+    "class C[") + params + "]\n"
+    "  let f: U\n"
+    "  new create(f': U) => f = consume f'\n"
+    "  fun m(u: U, n: (N1 | N2)): U32 =>\n"
+    "    match \\exhaustive\\ " + operand + "\n";
+
+  for(const char* c : cases)
+    src += std::string("    | ") + c + " => 1\n";
+
+  return src + "    end\n";
+}
+
+
+TEST_F(SugarExprTest, MatchExhaustiveTupleWithTypeParameter)
+{
+  const char* u8 = "U: (U8 | A val)";
+  const char* boolean = "U: (Bool | A val)";
+
+  std::string srcs[] =
+  {
+    match_on(u8, "(u, n)", {"(let x: U8, _)", "(let a: A val, _)"}),
+    match_on(u8, "(n, u)", {"(_, let x: U8)", "(_, let a: A val)"}),
+    match_on(u8, "((u, n), n)",
+      {"((let x: U8, _), _)", "((let a: A val, _), _)"}),
+    match_on(u8, "(u, u)",
+      {"(let x: U8, let y: U8)", "(let x: U8, let b: A val)",
+        "(let a: A val, let y: U8)", "(let a: A val, let b: A val)"}),
+    match_on(u8, "(u, n)",
+      {"(let x: U, N1)", "(let x: U8, N2)", "(let a: A val, N2)"}),
+    match_on(u8, "(f, n)", {"(let x: U8, _)", "(let a: A val, _)"}),
+    match_on("U: (U8 | A ref)", "(f, n)",
+      {"(let x: U8, _)", "(let a: this->A, _)"}),
+    match_on("U: ((U8 | A val) & Any val)", "(u, n)",
+      {"(let x: U8, _)", "(let a: A val, _)"}),
+    match_on(boolean, "(u, n)",
+      {"(true, _)", "(false, _)", "(let a: A val, _)"}),
+    match_on(boolean, "(f, n)",
+      {"(true, _)", "(false, _)", "(let a: A val, _)"}),
+    match_on(boolean, "(u, n)",
+      {"(let h: HasAnd val, _)", "(let a: A val, _)"}),
+    match_on("U: ((Bool | A val) & Any val)", "u",
+      {"true", "false", "let a: A val"}),
+    match_on(boolean, "(u, n)",
+      {"(let x: U, N1)", "(true, N2)", "(false, N2)", "(let a: A val, N2)"}),
+    match_on("U: (V | N2), V: (U8 | A val)", "(u, n)",
+      {"(let x: U8, _)", "(let a: A val, _)", "(N2, _)"}),
+    match_on("U: (A iso | N1)", "(consume u, n)",
+      {"(let a: A iso, _)", "(N1, _)"}),
+    // A case names another type parameter, one from the constraint of U.
+    match_on("V: (N1 | N2), U: (V | Bool)", "u", {"true", "false", "let v: V"}),
+    match_on("V: Any val, U: (V | Bool)", "(f, n)",
+      {"(true, _)", "(false, _)", "(let v: V, _)"}),
+    // Splitting each U would make more combinations than the check looks at.
+    match_on("U: (N1 | N2 | A val | U8 | U16 | U32 | U64)", "(u, u, u, n)",
+      {"(_, _, _, N1)", "(_, _, _, N2)"}),
+  };
+
+  for(const std::string& src : srcs)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "expr"));
+    TearDown();
+    SetUp();
+  }
+}
+
+
+TEST_F(SugarExprTest, MatchTupleWithTypeParameterLeavesValues)
+{
+  const char* u8 = "U: (U8 | A val)";
+  const char* boolean = "U: (Bool | A val)";
+
+  std::string srcs[] =
+  {
+    match_on(u8, "(u, n)", {"(let x: U8, _)"}),
+    match_on(u8, "(u, n)", {"(let x: U8, _)", "(let a: A val, N1)"}),
+    match_on(u8, "(u, n)", {"(let x: U, N1)", "(let x: U8, N2)"}),
+    match_on(u8, "(u, u)",
+      {"(let x: U8, let y: U8)", "(let x: U8, let b: A val)",
+        "(let a: A val, let b: A val)"}),
+    match_on(u8, "(f, n)", {"(let a: A val, _)"}),
+    match_on(boolean, "(u, n)", {"(true, _)", "(let a: A val, _)"}),
+    match_on(boolean, "(u, u)",
+      {"(true, _)", "(false, true)", "(let a: A val, _)"}),
+    match_on("U: Any val", "(u, n)", {"(let x: U8, _)"}),
+    match_on("V: (N1 | N2), U: (V | Bool)", "u", {"true", "let v: V"}),
+  };
+
+  for(const std::string& src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), "match marked \\exhaustive\\ is not exhaustive");
+    TearDown();
+    SetUp();
+  }
+}
+
+
+TEST_F(SugarExprTest, UnreachableAfterMatchOnTupleWithTypeParameter)
+{
+  std::string src = match_on("U: (U8 | A val)", "(u, n)",
+    {"(let x: U8, _)", "(let a: A val, _)", "(let x: U, _)"});
+
+  TEST_ERRORS_1(src.c_str(), "match contains unreachable cases");
+  TearDown();
+  SetUp();
+
+  src = match_on("U: (U8 | A val)", "(u, n)",
+    {"(let x: U8, _)", "(let a: A val, _)"});
+  src.insert(src.rfind("    end\n"), "    else 2\n");
+  TEST_ERRORS_1(src.c_str(), "the else clause is unreachable");
+}
+
+
+TEST_F(SugarExprTest, MatchExhaustiveBoolThroughViewpoint)
+{
+  const char* src =
+    "class A\n"
+    "class Foo[U: (Bool | A)]\n"
+    "  let u: U\n"
+    "  new create(u': U) => u = consume u'\n"
+    "  fun f(): U32 =>\n"
+    "    match \\exhaustive\\ u\n"
+    "    | let b: Bool => 1\n"
+    "    | let a: this->A => 2\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(SugarExprTest, MatchNonExhaustiveBoolOnlyTrue)
 {
   const char* src =
@@ -1930,11 +2190,8 @@ TEST_F(SugarExprTest, MatchExhaustiveBoolAliasInTuple)
 }
 
 
-// Regression test: a discriminee typed `this->T` where T is a typeparam
-// constrained to Bool reaches is_match_exhaustive as a TK_ARROW around a
-// TK_TYPEPARAMREF. expand_bool_in_type cannot rewrite that into
-// (True | False), so the seen_true/seen_false fallback in is_match_exhaustive
-// is what recognizes the match as exhaustive. Compiles on main.
+// `this->T`, with a T that's constrained to Bool, is a viewpoint of a type
+// parameter, not a Bool.
 TEST_F(SugarExprTest, MatchExhaustiveBoolViaTypeparamViewpoint)
 {
   const char* src =
