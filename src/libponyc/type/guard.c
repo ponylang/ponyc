@@ -430,6 +430,46 @@ static bool bounds_lose_constraint(ast_t* guard, ast_t* ref, ast_t* type,
   return lost;
 }
 
+// An intersection of two bounds that keeps both, even if one gives the other.
+// The caller frees it.
+static ast_t* isect_keeping_both(ast_t* a, ast_t* b)
+{
+  ast_t* isect = ast_from(a, TK_ISECTTYPE);
+  ast_t* bounds[2] = {a, b};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    if(ast_id(bounds[i]) != TK_ISECTTYPE)
+    {
+      ast_append(isect, ast_dup(bounds[i]));
+      continue;
+    }
+
+    for(ast_t* member = ast_child(bounds[i]); member != NULL;
+      member = ast_sibling(member))
+      ast_append(isect, ast_dup(member));
+  }
+
+  return isect;
+}
+
+// The intersection of two bounds, which the caller frees. type_isect compares
+// the methods of the two, to leave out a member that the other one gives. For
+// bounds that name a type parameter, such as T[X], the guards of those methods
+// can lead back to here with a new type parameter, again and again.
+static ast_t* isect_of_bounds(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(type_same_tree(a, b))
+    return ast_dup(a);
+
+  if(type_has_typeparamref(a) || type_has_typeparamref(b))
+    return isect_keeping_both(a, b);
+
+  // type_isect can give back one of its arguments.
+  ast_t* isect = type_isect(opt, a, b);
+  return ((isect == a) || (isect == b)) ? ast_dup(isect) : isect;
+}
+
 // Whether a clause with `sub` on its left bounds a type parameter: `sub` is a
 // plain reference to one. M! isn't, because a bound on M! doesn't bound M.
 static bool clause_can_bound(ast_t* sub)
@@ -481,11 +521,7 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
         constraint = ast_dup(sup);
       } else if(!is_plain_typeparamref(sup) &&
         !bounds_lead_to(bounds, root, current)) {
-        constraint = type_isect(opt, current, sup);
-
-        // type_isect can give back one of its arguments.
-        if((constraint == current) || (constraint == sup))
-          constraint = ast_dup(constraint);
+        constraint = isect_of_bounds(current, sup, opt);
 
         if(bounds_lose_constraint(bounds->guard, sub, constraint, opt))
         {
@@ -501,11 +537,7 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       // too. If the constraint already leads back to Z, type_isect could leave
       // out a bound that the others only give through Z itself.
       if(constraint == NULL)
-      {
-        constraint = ast_from(sub, TK_ISECTTYPE);
-        ast_append(constraint, ast_dup(current));
-        ast_append(constraint, ast_dup(sup));
-      }
+        constraint = isect_keeping_both(current, sup);
 
       ast_setflag_tree(constraint, AST_FLAG_SYNTHESIZED);
 
@@ -4822,21 +4854,8 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
       if(!guard_same_tree(subs[i], subs[j], NULL))
         continue;
 
-      // type_isect leaves out the C tag of a C val and a C tag. But a guard
-      // needs the exact capability, so nothing fits both.
-      for(size_t k = i; (k < j) && (res != GUARD_REL_YES); k++)
-      {
-        if(guard_same_tree(subs[i], subs[k], NULL) &&
-          caps_intersection_empty(sups[k], sups[j], opt))
-          res = GUARD_REL_YES;
-      }
-
-      ast_t* isect = type_isect(opt, all, sups[j]);
-
-      if((isect != all) && (isect != sups[j]))
-        ast_vec_push(&owned, isect);
-
-      all = isect;
+      all = isect_of_bounds(all, sups[j], opt);
+      ast_vec_push(&owned, all);
     }
 
     bool indet = false;

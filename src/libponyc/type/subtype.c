@@ -525,8 +525,16 @@ static bool is_typeparam_constructable_sub(ast_t* sub, ast_t* sub_typeparam,
 }
 
 // `check_concrete` is false when it doesn't matter that `sub` needs a concrete
-// type argument where `super` doesn't. method_pair_fails_for_typeargs has the
-// same rules for the result, `?` and `noalloc`.
+// type argument where `super` doesn't.
+// Whether `sub`, the type of a result, is a subtype of `super`. A type is a
+// subtype of itself, and a check of that can compare the methods of recursive
+// interfaces.
+static bool is_result_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  return type_same_tree(sub, super) || is_subtype(sub, super, errorf, opt);
+}
+
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -558,7 +566,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
       // Covariant result. See the coupling note on the TK_FUN/TK_BE
       // covariant-result branch below about divergence on recursive
       // generic interfaces and the divergence guard.
-      if(!is_subtype(sub_result, super_result, errorf, opt))
+      if(!is_result_subtype(sub_result, super_result, errorf, opt))
       {
         if(errorf != NULL)
         {
@@ -605,7 +613,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
       // type arguments). Termination relies on the recursion-divergence
       // guard. If you change how any of these four
       // recursions work, revisit guard_stops_pair. See ponylang/ponyc#1216.
-      if(!is_subtype(sub_result, super_result, errorf, opt))
+      if(!is_result_subtype(sub_result, super_result, errorf, opt))
       {
         if(errorf != NULL)
         {
@@ -640,7 +648,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     // Contravariant recursion. See the coupling note on the TK_FUN/TK_BE
     // covariant-result branch above about divergence on recursive
     // generic interfaces and the divergence guard.
-    if(any ? ((typeparam_capset(super_typeparam) & ~CAPSET_ANY) != 0) :
+    if(!type_same_tree(super_constraint, sub_constraint) &&
       !is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf, opt))
     {
       if(errorf != NULL)
@@ -688,7 +696,8 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     // See the coupling note on the TK_FUN/TK_BE covariant-result branch
     // above about divergence on recursive generic interfaces and the
     // divergence guard.
-    if(!is_x_sub_x(super_type, sub_type, CHECK_CAP_SUB, errorf, opt))
+    if(!type_same_tree(super_type, sub_type) &&
+      !is_x_sub_x(super_type, sub_type, CHECK_CAP_SUB, errorf, opt))
     {
       if(errorf != NULL)
       {
@@ -3196,6 +3205,18 @@ static void set_typeparam_caps(ast_t* type, ast_t* typeparams,
     set_typeparam_caps(child, typeparams, narrowed);
 }
 
+// Copies of the two methods' signatures that both name the type parameters of
+// `super`, without the narrowings of their own guards. The caller frees them.
+static void signatures_without_guards(group_method_t* sub,
+  group_method_t* super, ast_t** n_sub, ast_t** n_super, pass_opt_t* opt)
+{
+  ast_t* r_sub = reify_with_super_typeparams(sub->method, super->method, opt);
+  *n_sub = (r_sub == sub->method) ? ast_dup(r_sub) : r_sub;
+  *n_super = ast_dup(super->method);
+  guard_strip_method_narrowings(*n_sub, sub->src);
+  guard_strip_method_narrowings(*n_super, super->src);
+}
+
 // Whether the method `sub` overrides the method `super` for the types that
 // satisfy `bounds`: the clauses of both methods' guards.
 static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
@@ -3213,13 +3234,10 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
 
-  // Both signatures name the type parameters of `super`, without the
-  // narrowings of their own guards. The bounds have those of both guards.
-  ast_t* r_sub = reify_with_super_typeparams(sub->method, super->method, opt);
-  ast_t* n_sub = (r_sub == sub->method) ? ast_dup(r_sub) : r_sub;
-  ast_t* n_super = ast_dup(super->method);
-  guard_strip_method_narrowings(n_sub, sub->src);
-  guard_strip_method_narrowings(n_super, super->src);
+  // The bounds have the narrowings of both guards.
+  ast_t* n_sub;
+  ast_t* n_super;
+  signatures_without_guards(sub, super, &n_sub, &n_super, opt);
   ast_t* super_typeparams = ast_childidx(super->method, 2);
 
   if(ast_id(super_typeparams) != TK_NONE)
@@ -3316,28 +3334,72 @@ static guard_rel_t group_earlier_covers(simplified_methodgroup_t* group,
   return res;
 }
 
-// Which interfaces names_interface looks for: the ones that have methods, or
-// the ones that have a type parameter in their type arguments.
+// Which interfaces names_interface looks for: the ones that have methods, the
+// ones with a type parameter in their type arguments, or those of the second
+// kind that have a method whose signature or guard names one of that kind too.
 typedef enum
 {
   INTERFACE_WITH_METHODS,
-  INTERFACE_OF_TYPEPARAM
+  INTERFACE_OF_TYPEPARAM,
+  INTERFACE_THAT_LEADS_ON
 } interface_kind_t;
+
+static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases);
+
+// Whether the signature or the guard of a method in `members` names an
+// interface of a type parameter. `members` has methods and groups of them.
+static bool methods_lead_on(ast_t* members, int aliases)
+{
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    switch(ast_id(m))
+    {
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+        // The type parameters, the parameters, the result and the guard.
+        for(size_t i = 2; i <= 5; i++)
+        {
+          if(names_interface(ast_childidx(m, i), INTERFACE_OF_TYPEPARAM,
+            aliases))
+            return true;
+        }
+        break;
+
+      default:
+        if(methods_lead_on(m, aliases))
+          return true;
+    }
+  }
+
+  return false;
+}
+
+static bool is_interface_of_kind(ast_t* type, interface_kind_t kind,
+  int aliases)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if((def == NULL) || (ast_id(def) != TK_INTERFACE))
+    return false;
+
+  ast_t* members = ast_childidx(def, 4);
+
+  if(kind == INTERFACE_WITH_METHODS)
+    return ast_childcount(members) > 0;
+
+  if(!type_has_typeparamref(ast_childidx(type, 2)))
+    return false;
+
+  return (kind == INTERFACE_OF_TYPEPARAM) || methods_lead_on(members, aliases);
+}
 
 // Whether `ast` names an interface of the given kind. Also true if that isn't
 // known after `aliases` aliases, since an alias can be recursive.
 static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases)
 {
-  if(ast_id(ast) == TK_NOMINAL)
-  {
-    ast_t* def = (ast_t*)ast_data(ast);
-
-    if((def != NULL) && (ast_id(def) == TK_INTERFACE) &&
-      ((kind == INTERFACE_WITH_METHODS) ?
-        (ast_childcount(ast_childidx(def, 4)) > 0) :
-        type_has_typeparamref(ast_childidx(ast, 2))))
-      return true;
-  }
+  if((ast_id(ast) == TK_NOMINAL) && is_interface_of_kind(ast, kind, aliases))
+    return true;
 
   if(ast_id(ast) == TK_TYPEALIASREF)
   {
@@ -3360,25 +3422,35 @@ static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases)
   return false;
 }
 
-// Whether the method's signature names an interface of the given kind.
-static bool signature_names_interface(ast_t* method, interface_kind_t kind)
-{
-  const int aliases = 4;
-  AST_GET_CHILDREN(method, cap, id, typeparams, params, result);
+static const int MAX_ALIASES = 4;
 
-  if(names_interface(result, kind, aliases))
+// Whether a check of `a` against `b`, the same type of two signatures, looks at
+// an interface of the given kind.
+static bool compares_interface(ast_t* a, ast_t* b, interface_kind_t kind)
+{
+  return !type_same_tree(a, b) && (names_interface(a, kind, MAX_ALIASES) ||
+    names_interface(b, kind, MAX_ALIASES));
+}
+
+// Whether a check of one signature against the other looks at an interface of
+// the given kind.
+static bool signatures_compare_interface(ast_t* sub, ast_t* super,
+  interface_kind_t kind)
+{
+  if(compares_interface(ast_childidx(sub, 4), ast_childidx(super, 4), kind))
     return true;
 
-  for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
+  // The type parameters and the parameters have their types in the same place.
+  for(size_t list = 2; list <= 3; list++)
   {
-    if(names_interface(ast_childidx(p, 1), kind, aliases))
-      return true;
-  }
+    ast_t* a = ast_child(ast_childidx(sub, list));
+    ast_t* b = ast_child(ast_childidx(super, list));
 
-  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-  {
-    if(names_interface(ast_childidx(p, 1), kind, aliases))
-      return true;
+    for(; (a != NULL) && (b != NULL); a = ast_sibling(a), b = ast_sibling(b))
+    {
+      if(compares_interface(ast_childidx(a, 1), ast_childidx(b, 1), kind))
+        return true;
+    }
   }
 
   return false;
@@ -3389,13 +3461,11 @@ static bool signature_names_interface(ast_t* method, interface_kind_t kind)
 static bool guards_name_interface(simplified_methodgroup_t* group, size_t last,
   interface_kind_t kind)
 {
-  const int aliases = 4;
-
   for(size_t p = 0; p <= last; p++)
   {
     ast_t* guard = group_method(group, p).guard;
 
-    if((guard != NULL) && names_interface(guard, kind, aliases))
+    if((guard != NULL) && names_interface(guard, kind, MAX_ALIASES))
       return true;
   }
 
@@ -3405,23 +3475,30 @@ static bool guards_name_interface(simplified_methodgroup_t* group, size_t last,
 // Whether to check the signatures of method `j` of the subtype and method `i`
 // of the supertype before the guards of earlier methods. Either check can lead
 // to many others, if it compares the methods of interfaces. So the signatures
-// go first if they have no such interface. They also do if a guard names an
-// interface of a type parameter, which the check of a recursive interface
-// compares again for each new type parameter, and the signatures don't.
+// go first if they don't do that. They also do if a guard names a recursive
+// interface of a type parameter, which is compared again for each new type
+// parameter, and the signatures don't compare one.
 static bool check_signature_first(simplified_methodgroup_t* sub_g, size_t j,
-  simplified_methodgroup_t* super_g, size_t i)
+  simplified_methodgroup_t* super_g, size_t i, pass_opt_t* opt)
 {
-  ast_t* sub = group_method(sub_g, j).method;
-  ast_t* super = group_method(super_g, i).method;
+  group_method_t sub = group_method(sub_g, j);
+  group_method_t super = group_method(super_g, i);
 
-  if(!signature_names_interface(sub, INTERFACE_WITH_METHODS) &&
-    !signature_names_interface(super, INTERFACE_WITH_METHODS))
+  // The signature check ends at once.
+  if(!method_shape_compatible(sub.method, super.method, false, NULL))
     return true;
 
-  return !signature_names_interface(sub, INTERFACE_OF_TYPEPARAM) &&
-    !signature_names_interface(super, INTERFACE_OF_TYPEPARAM) &&
-    (guards_name_interface(sub_g, j, INTERFACE_OF_TYPEPARAM) ||
-      guards_name_interface(super_g, i, INTERFACE_OF_TYPEPARAM));
+  ast_t* n_sub;
+  ast_t* n_super;
+  signatures_without_guards(&sub, &super, &n_sub, &n_super, opt);
+  bool first = !signatures_compare_interface(n_sub, n_super,
+    INTERFACE_WITH_METHODS) ||
+    (!signatures_compare_interface(n_sub, n_super, INTERFACE_THAT_LEADS_ON) &&
+    (guards_name_interface(sub_g, j, INTERFACE_THAT_LEADS_ON) ||
+    guards_name_interface(super_g, i, INTERFACE_THAT_LEADS_ON)));
+  ast_free_unattached(n_sub);
+  ast_free_unattached(n_super);
+  return first;
 }
 
 // Whether the subtype's method `s` (number `j`) and the supertype's method `t`
@@ -3459,7 +3536,8 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
 
   guard_rel_t res = GUARD_REL_YES;
 
-  bool signature_first = check_signature_first(sub_g, j, super_g, i);
+  bool signature_first = check_signature_first(sub_g, j, super_g, i,
+    opt);
 
   // Whether every pair that isn't decided is undecided only because the
   // signature check stopped at the limit for expansive recursion.

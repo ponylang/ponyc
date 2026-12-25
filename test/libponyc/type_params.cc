@@ -7386,12 +7386,17 @@ TEST_F(TypeParamsTest, RecursiveSpecializationsCompileInBoundedTime)
 
 TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
 {
-  // The type parameters, the results of T's and N's f, and the two guards.
-  // SELF is the interface.
-  const char* methods[][5] =
+  // The type of the parameter of f, the results of T's and N's f, and another
+  // method of the interface. The first guard of f names the interface.
+  const char* methods[][4] =
   {
-    {"X: Any val", "U8", "U8", "X <: SELF[X]", "X <: S1"},
-    {"X: Any val", "(U8 | None)", "U8", "X <: SELF[X]", "X <: S1"},
+    {"X", "U8", "U8", "fun p(): A"},
+    {"X", "(U8 | None)", "U8", "fun p(): A"},
+    {"X", "Get[X]", "Box1[X]", "fun p(): A"},
+    {"Many[A] val", "U8", "U8", "fun p(): A"},
+    {"Get[X]", "U8", "U8", "fun p(): A"},
+    {"{(X): U8} val", "U8", "U8", "fun p(): A"},
+    {"X", "U8", "U8", ""},
   };
 
   for(size_t i = 0; i < (sizeof(methods) / sizeof(methods[0])); i++)
@@ -7403,7 +7408,16 @@ TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
     }
 
     const char* const* m = methods[i];
-    std::string src = "trait val S1\n"
+    std::string src = "interface val Get[A: Any val]\n"
+      "  fun get(): A\n"
+      "interface val Many[A: Any val]\n"
+      "  fun apply(i: USize): A\n"
+      "  fun values(): Many[A] val\n"
+      "class val Box1[A: Any val]\n"
+      "  let a: A\n"
+      "  new val create(a': A) => a = a'\n"
+      "  fun get(): A => a\n"
+      "trait val S1\n"
       "  fun s1(): U8\n"
       "trait val S2\n"
       "  fun s2(): U8\n";
@@ -7411,17 +7425,14 @@ TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
     for(int is_n = 0; is_n < 2; is_n++)
     {
       std::string name = (is_n == 0) ? "T" : "N";
-      std::string f = std::string("  fun f[") + m[0] + "](x: X): " +
+      std::string f = std::string("  fun f[X: Any val](x: ") + m[0] + "): " +
         m[1 + is_n];
-      std::string def = "interface val SELF[A: Any val]\n"
-        "  fun p(): A\n" +
-        f + " iftype " + m[3] + "\n" +
-        f + " iftype " + m[4] + "\n" +
+      std::string def = "interface val " + name + "[A: Any val]\n"
+        "  " + m[3] + "\n" +
+        f + " iftype X <: " + name + "[X]\n" +
+        f + " iftype X <: S1\n" +
         f + " iftype X <: S2\n" +
         f + "\n";
-
-      for(size_t at; (at = def.find("SELF")) != std::string::npos;)
-        def.replace(at, 4, name);
 
       src += def;
     }
