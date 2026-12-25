@@ -462,6 +462,9 @@ bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
 
+  if(refuted_stacks[op].len == 0)
+    return false;
+
   return is_refuted(op, a, b, type_key(a), type_key(b), refute_tag);
 }
 

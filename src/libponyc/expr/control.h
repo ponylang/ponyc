@@ -189,13 +189,16 @@ bool expr_compile_error(pass_opt_t* opt, ast_t* ast);
 bool expr_location(pass_opt_t* opt, ast_t* ast);
 
 /** Whether an iftype condition with no type parameters and no `this` viewpoint
- * left in it holds, so that its then branch runs.
+ * left in it holds, so that its then branch runs. If the subtype check stops
+ * before it has an answer, sets `stopped` and returns false. The condition can
+ * still hold then, so don't take the else branch.
  */
-bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super);
+bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super,
+  bool* stopped);
 
 /** For an iftype set whose condition names no type parameter and has no `this`
  * viewpoint, the branch that runs, by iftype_condition_holds. NULL for any
- * other condition.
+ * other condition, and if the check stops before it has an answer.
  */
 ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set);
 

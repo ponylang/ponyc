@@ -54,8 +54,9 @@ bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
  * Whether sub is a subtype of super. Sets *guard_stopped to true when the
  * result is false because the recursion-divergence guard (ponylang/ponyc#1216),
  * a non-monotone check boundary, or an indeterminate iftype specialization
- * guard stopped part of the check, and to false otherwise. Restores the
- * caller's stop state on return.
+ * guard stopped part of the check, or because ponyc can't tell whether two
+ * guarded methods are ever chosen for the same types, and to false otherwise.
+ * Restores the caller's stop state on return.
  */
 bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt);
@@ -63,8 +64,8 @@ bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
 /**
  * Like is_subtype_noting_guard, but tells the reasons apart. When the result is
  * false, `*expansive` is set to whether the recursion-divergence guard stopped
- * part of the check, and `*other` to whether a non-monotone check boundary or
- * an indeterminate iftype guard did. Both can be true.
+ * part of the check, and `*other` to whether anything else that
+ * is_subtype_noting_guard lists did. Both can be true.
  */
 bool is_subtype_noting_stops(ast_t* sub, ast_t* super, bool* expansive,
   bool* other, pass_opt_t* opt);
@@ -85,18 +86,10 @@ typedef bool subtype_check_t(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt);
 
 /**
- * Whether `sub` fails `check` against `super`, and no type can be between
- * them: a type `T` where `sub` passes against `T` and `T` passes against
- * `super`.
- *
- * A failed check alone doesn't show that, because subtyping isn't always
- * transitive. With C <: I1 and I1 <: I2, the check of C <: I2 can fail, because
- * the compiler can't always show that two methods with iftype guards are never
- * chosen for the same types. The result is false when the check fails only
- * because of such methods.
- *
- * Sets `stopped` and gives false if a stop decides the result of the check
- * (see is_subtype_noting_guard).
+ * Whether `sub` definitely fails `check` against `super`. Then no type `T` can
+ * be between them, with `sub` passing against `T` and `T` against `super`. Sets
+ * `stopped` and gives false if a stop decides the result of the check (see
+ * is_subtype_noting_guard).
  */
 bool subtype_never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
   bool* stopped, pass_opt_t* opt);
@@ -123,6 +116,13 @@ typedef struct subtype_non_monotone_state_t
 } subtype_non_monotone_state_t;
 
 /**
+ * Record that part of the current check stopped because of earlier or enclosing
+ * checks, so that the same check can have an answer elsewhere. Without this
+ * call, the pair can be remembered as one without an answer.
+ */
+void subtype_note_context_stop(void);
+
+/**
  * Establish a non-monotone check boundary at the current assumption stack
  * depth, saving and clearing exact don't-care matching for checks inside the
  * boundary.
@@ -135,13 +135,65 @@ subtype_non_monotone_state_t subtype_non_monotone_begin(void);
  */
 void subtype_non_monotone_end(subtype_non_monotone_state_t saved);
 
+/**
+ * Sets whether two guarded methods that don't match count as a definite no even
+ * if ponyc finds no type arguments that show it. If this isn't set, a check
+ * that depends on such a pair has no answer (see is_subtype_noting_guard). If
+ * it is set, a check has no answer only for the other reasons listed there, and
+ * a no isn't a proof. Such a no can also hide a stop in another part of the
+ * check. Returns the old setting, which the caller must restore. The type
+ * arguments are the proof of the no: other comments say that a proof is missing
+ * if ponyc finds none.
+ */
+bool subtype_set_unshown_is_no(bool set);
+
+bool subtype_unshown_is_no(void);
+
+/**
+ * Counts the checks without an answer where the reason can be a missing proof.
+ * If it is the same after a check as before, subtype_set_unshown_is_no makes no
+ * difference to that check.
+ */
+size_t subtype_unshown_count(void);
+
+/**
+ * Whether a check without an answer can be made again with
+ * subtype_set_unshown_is_no, to find out whether all that is missing is a
+ * proof. `unshown` is subtype_unshown_count from before the check. A caller
+ * that uses the second result adds one to subtype_rechecks. While the methods
+ * of two types are compared, only the simplification of their own guards can do
+ * this, because it takes into account that such a guard may always hold.
+ */
+bool subtype_can_recheck(size_t unshown);
+
+size_t subtype_rechecks(void);
+
+void subtype_set_rechecks(size_t count);
+
+/**
+ * Sets whether subtype_can_recheck can be true where it's called now. A
+ * comparison of two types' methods decides that for itself. Returns the old
+ * setting.
+ */
+bool subtype_allow_recheck(bool allow);
+
+// The work of the searches of guard_conj_find_typeargs.
+typedef struct
+{
+  // The types tried and the conditions checked since the last
+  // guard_typeargs_limit_reset.
+  size_t checks;
+
+  // The searches in progress.
+  size_t searches;
+} guard_typeargs_limit_t;
+
 typedef struct subtype_isolated_state_t
 {
   type_assume_saved_t assume;
   size_t non_monotone_floor;
   size_t expansive_guard_stops;
   size_t non_monotone_guard_stops;
-  bool guard_failures_are_stops;
   size_t subtype_pushes;
   size_t method_comparisons;
   size_t temp_typeparam_depth;
@@ -149,6 +201,10 @@ typedef struct subtype_isolated_state_t
   bool subtree_poisoned;
   bool dontcare_exact;
   bool ignore_eph;
+  bool unshown_is_no;
+  size_t unshown_count;
+  size_t recheck_depth;
+  size_t rechecks;
   bool in_provides_retry;
   bool top_level_active;
   bool second_run;
@@ -157,6 +213,7 @@ typedef struct subtype_isolated_state_t
   size_t extra_checks;
   bool stopped_a_part;
   bool comparing_methods;
+  guard_typeargs_limit_t typeargs_limit;
 } subtype_isolated_state_t;
 
 /**

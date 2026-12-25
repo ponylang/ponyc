@@ -1,2 +1,2 @@
 main.pony:13:12: cannot decide whether Grow[U8 val] ref is a subtype of Loop ref in this iftype condition
-    main.pony:13:12: the comparison never ends, takes too many steps, or depends on its own result
+    main.pony:13:12: the comparison never ends, takes too many steps, or depends on its own result, or ponyc can't tell whether a method of the one and a method of the other are ever chosen for the same types

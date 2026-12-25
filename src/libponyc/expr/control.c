@@ -1772,9 +1772,10 @@ bool expr_location(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super)
+bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super,
+  bool* stopped)
 {
-  return is_subtype_constraint(sub, super, NULL, opt);
+  return is_subtype_constraint_noting_guard(sub, super, stopped, opt);
 }
 
 ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)
@@ -1787,5 +1788,11 @@ ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)
     type_contains_thistype(sub) || type_contains_thistype(super))
     return NULL;
 
-  return iftype_condition_holds(opt, sub, super) ? left : right;
+  bool stopped = false;
+  bool holds = iftype_condition_holds(opt, sub, super, &stopped);
+
+  if(!holds && stopped)
+    return NULL;
+
+  return holds ? left : right;
 }

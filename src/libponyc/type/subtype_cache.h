@@ -210,8 +210,8 @@ void subtype_cache_min_match_idx_set(int v);
  * Get the current value of the per-thread subtree_poisoned flag.
  *
  * subtree_poisoned tracks whether any descendant in the current
- * is_part_sub_part frame's subtree tripped the recursion-divergence guard
- * (see ponylang/ponyc#1216). The bailed `false` from that guard is a
+ * is_part_sub_part frame's subtree has no answer (see
+ * is_subtype_noting_guard). The `false` of such a check is a
  * conservative answer ("can't decide; default false"), not a real
  * subtype refutation, so caching it could give wrong answers in
  * another stack context within the same top-level call.
@@ -224,7 +224,7 @@ void subtype_cache_min_match_idx_set(int v);
  *
  * is_part_sub_part reads this flag after its impl returns. When it is true,
  * the frame's result is not cached, and a failure isn't recorded as a
- * refuted pair, except as a stop (see REFUTED_TAG_STOPPED in
+ * refuted pair, except as a pair without an answer (see REFUTED_TAG_STOPPED in
  * subtype.c). The flag is propagated upward via
  * `saved_poisoned || my_poisoned` so ancestors that pick up a
  * poisoned subtree also skip caching. Sibling frames that reset the

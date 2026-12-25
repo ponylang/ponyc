@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "subtype.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -248,8 +249,9 @@ typedef enum guard_typeargs_t
  * many pairs of clauses to compare over all the combinations of capabilities.
  * `which` is then the index of an earlier guard that couldn't be compared with
  * an alternative that nothing covers. `typeargs` says what the comparison uses
- * about type arguments. `which` and `together` can be NULL. Establishes a fresh
- * non-monotone boundary.
+ * about type arguments. `which` and `together` can be NULL. If all that is
+ * missing is a proof (see subtype_set_unshown_is_no), the result is
+ * GUARD_REL_NO. Establishes a fresh non-monotone boundary.
  */
 guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   ast_t** earlier_tps, size_t count, ast_t* later, ast_t* later_owner,
@@ -367,18 +369,46 @@ guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
   ast_t* g_tps, ast_t* dst_tps, pass_opt_t* opt);
 
 /**
- * Whether no types satisfy all the clauses. Establishes a fresh non-monotone
- * boundary.
+ * Whether no types satisfy all the clauses. GUARD_REL_NO doesn't show that some
+ * do; see guard_conj_find_typeargs. Establishes a fresh non-monotone boundary.
  */
 guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt);
 
 /**
- * Whether a clause of the conjunction names, on its right side or inside its
- * left side, a type parameter that is the left side of a clause. For such
- * clauses, GUARD_REL_NO from guard_conj_unsatisfiable doesn't show that a type
- * can satisfy them all.
+ * Whether the type arguments `args` for the type parameters `tps` show what the
+ * caller of guard_conj_find_typeargs looks for.
  */
-bool guard_conj_dependent(guard_conj_t* conj);
+typedef bool (*guard_typeargs_fn)(void* context, ast_t* tps, ast_t* args,
+  pass_opt_t* opt);
+
+/**
+ * Start a new limit on the work of guard_conj_find_typeargs, unless a search is
+ * in progress.
+ */
+void guard_typeargs_limit_reset(void);
+
+/**
+ * Replace the state of the limit, and return the old one. For a check that has
+ * nothing to do with the one in progress.
+ */
+guard_typeargs_limit_t guard_typeargs_limit_swap(guard_typeargs_limit_t limit);
+
+/**
+ * Look for type arguments that satisfy the constraints and all the clauses of
+ * `conj`, and that fail each of the `earlier` conjunctions for sure. `accept`
+ * also has to accept them, unless it's NULL. `method_tps` are the type
+ * parameters of the method that the clauses are written with, or NULL. The
+ * clauses can also name type parameters of the types around it.
+ *
+ * True means that a program can have such type arguments. False means that the
+ * search found none, and there can still be some. A type argument can be the
+ * type parameter itself if the clauses don't name it, so `accept` can only rely
+ * on types that name no type parameter. Establishes a fresh non-monotone
+ * boundary.
+ */
+bool guard_conj_find_typeargs(guard_conj_t* conj, guard_conj_t** earlier,
+  size_t earlier_count, ast_t* method_tps, guard_typeargs_fn accept,
+  void* context, pass_opt_t* opt);
 
 /**
  * Whether `guard`, written with `tps`, holds for every type that satisfies

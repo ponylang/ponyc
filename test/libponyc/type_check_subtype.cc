@@ -4586,7 +4586,9 @@ TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRefWithOtherResult)
   const char* frame0[] = {
     "function return type: I[Cell[Foo box] ref] ref",
     "function body type: C[Cell[Foo box] ref] ref^",
-    "cannot decide iftype specialization guard for method 'get'",
+    "ponyc can't tell whether this method 'get' and the supertype's method "
+      "below are ever chosen for the same types",
+    "the supertype's method",
     NULL
   };
   const char** frames[] = {frame0, NULL};

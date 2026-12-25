@@ -303,6 +303,24 @@ void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
  */
 bool explain_not_concrete(ast_t* type, pass_opt_t* opt);
 
+typedef enum
+{
+  TYPEARG_OK,
+  TYPEARG_BARE,
+  TYPEARG_STRUCT,
+  TYPEARG_OUTSIDE_CONSTRAINT,
+  TYPEARG_NOT_CONCRETE
+} typearg_fault_t;
+
+/**
+ * Why `typearg` can't be the type argument for `typeparam`, one of
+ * `typeparams`, with the others in `typeargs`. This doesn't look for
+ * intersections that no type satisfies; see guard_type_has_unsatisfiable_isect.
+ * errorf may be NULL.
+ */
+typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt);
+
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);
 

@@ -3492,8 +3492,16 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     // the unguarded method because its guard always holds. Its guard must
     // still hold: the subtype checks read the method as unguarded.
     ast_t* parent = ast_parent(method);
-    pony_assert(((parent != NULL) && (ast_id(parent) == TK_METHODGROUP) &&
-      (ast_child(parent) != method)) || (e == IFTYPE_TRUE));
+    bool is_unguarded = (parent == NULL) ||
+      (ast_id(parent) != TK_METHODGROUP) || (ast_child(parent) == method);
+
+    // A trait between can have the proof, for its own constraint, although
+    // ponyc finds none for the constraint of this type.
+    if(is_unguarded && (e == IFTYPE_UNDECIDED))
+      guard_clear_on_method(method, opt);
+
+    pony_assert(!is_unguarded || (e == IFTYPE_TRUE) ||
+      (e == IFTYPE_UNDECIDED));
   }
 
   return true;
@@ -4749,7 +4757,8 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
       // A match puts the local specialization in this one's place, behind the
       // inherited ones before it. If nothing matches, it goes in front of them
       // all. So which method runs depends on the result, and this is an error
-      // even if only the comparison with GUARD_TYPEARGS_SHARED stops.
+      // even if only the comparison with GUARD_TYPEARGS_SHARED stops, or only a
+      // proof that one guard covers the other is missing.
       if(rel == GUARD_REL_INDETERMINATE)
       {
         ast_error(opt->check.errors, l_guard,
@@ -4986,6 +4995,11 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
   ast_t* indet_node = NULL;
   size_t r_idx = 0;
 
+  // Whether a guard always holds, and whether a specialization is shadowed,
+  // decide where the local method goes, and so which method runs. So with a
+  // local method, it's an error if a proof is missing for one of them.
+  bool saved_allow = subtype_allow_recheck(local_decl == NULL);
+
   for(ast_t* trait_ref = ast_child(provides);
     compute_ok && (trait_ref != NULL);
     trait_ref = ast_sibling(trait_ref), r_idx++)
@@ -5008,6 +5022,8 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       compute_ok = false;
     }
   }
+
+  subtype_allow_recheck(saved_allow);
 
   if(compute_ok &&
     !check_provided_specs_agree(entity, name, results, prov_count, opt))

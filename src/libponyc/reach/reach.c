@@ -2220,7 +2220,8 @@ static void report_undecided_iftype(deferred_reification_t* fun, ast_t* sub,
     ast_print_type(r_sub, opt->strtab), ast_print_type(r_super, opt->strtab));
   ast_error_continue(opt->check.errors, sub,
     "the comparison never ends, takes too many steps, or depends on its own "
-    "result");
+    "result, or ponyc can't tell whether a method of the one and a method of "
+    "the other are ever chosen for the same types");
   ast_free_unattached(r_sub);
   ast_free_unattached(r_super);
 }
@@ -2942,12 +2943,13 @@ static void add_pending_pair(reach_t* r, reach_pending_pair_t pair)
 // Two kinds of pairs go on r->pending, for reach_finish. A pair whose check has
 // no answer is retried via provides-list transitivity. A match uses the result
 // only if the check stopped solely due to the recursion-divergence guard (never
-// a non-monotone boundary or indeterminate iftype guard). If the pair still has
-// no answer, it's an error when the program uses both types. A pair that is a
-// subtype only for calls has to wait: its methods can name types that the rest
-// of the program names with another ^, and the program can use the types that
-// match later. A struct is never a subtype of an abstract type, even one it
-// lists after `is`, so its pairs don't go there.
+// a non-monotone boundary, an indeterminate iftype guard, or two guarded
+// methods that ponyc can't tell apart). If the pair still has no answer, it's
+// an error when the program uses both types. A pair that is a subtype only for
+// calls has to wait: its methods can name types that the rest of the program
+// names with another ^, and the program can use the types that match later. A
+// struct is never a subtype of an abstract type, even one it lists after `is`,
+// so its pairs don't go there.
 static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   reach_type_t* concrete, pass_opt_t* opt)
 {
@@ -5839,7 +5841,8 @@ static void report_undecided(first_pair_t* first, const char* fmt)
   ast_error(opt->check.errors, at_b ? first->b->ast : first->a->ast, fmt, a, b);
   ast_error_continue(opt->check.errors, at_b ? first->a->ast : first->b->ast,
     "%s is here. The comparison never ends, takes too many steps, or depends "
-    "on its own result", at_b ? a : b);
+    "on its own result, or ponyc can't tell whether a method of the one and a "
+    "method of the other are ever chosen for the same types", at_b ? a : b);
 }
 
 // Reports a used concrete type that might be a subtype of a used abstract type,
