@@ -3943,7 +3943,11 @@ typedef enum
   // don't count in two parts that are equivalent, and neither does a `!` or a
   // `^` that doesn't change a type parameter. Two generic lambda types also
   // have to be the same for a call that leaves out the type arguments.
-  AGREE_MERGE_EQUIVALENT
+  AGREE_MERGE_EQUIVALENT,
+
+  // As AGREE_MERGE, but a type parameter in the first type, or a viewpoint of
+  // one, also agrees with a type that is equivalent to it.
+  AGREE_NARROWED
 } guard_agree_mode_t;
 
 // What two types are compared under.
@@ -4787,7 +4791,8 @@ static bool guard_has_same_tree(astlist_t* list, ast_t* type)
 // Whether `mode` compares a recursive alias as written, not by what it names.
 static bool guard_keeps_recursive(guard_agree_mode_t mode)
 {
-  return (mode == AGREE_MERGE) || (mode == AGREE_MERGE_EQUIVALENT);
+  return (mode == AGREE_MERGE) || (mode == AGREE_MERGE_EQUIVALENT) ||
+    (mode == AGREE_NARROWED);
 }
 
 // Whether a comparison looks at what `alias` names. Unfolding some aliases that
@@ -4859,8 +4864,9 @@ void guard_typeexpr_members(ast_t* type, token_id t, astlist_t** members,
   astlist_free(seen);
 }
 
-// Whether every member of each compound type agrees with one of the other.
-static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b,
+// Whether every member of each compound type agrees with one of the other. One
+// of them can be a type that isn't a `kind`, which then is the only member.
+static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
   const guard_agree_t* with, pass_opt_t* opt)
 {
   astlist_t* members_a = NULL;
@@ -4868,9 +4874,9 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b,
   astlist_t* owned = NULL;
   astlist_t* seen_a = NULL;
   astlist_t* seen_b = NULL;
-  guard_collect_members(a, ast_id(a), with->mode, &members_a, &owned,
+  guard_collect_members(a, kind, with->mode, &members_a, &owned,
     &seen_a);
-  guard_collect_members(b, ast_id(b), with->mode, &members_b, &owned,
+  guard_collect_members(b, kind, with->mode, &members_b, &owned,
     &seen_b);
   astlist_free(seen_a);
   astlist_free(seen_b);
@@ -4954,6 +4960,19 @@ static bool guard_names_typeparam(ast_t* type, ast_t* tps)
   return false;
 }
 
+// Whether `a` and `b` are the same type alias, with type arguments that agree.
+static guard_rel_t guard_same_alias_agrees(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  if((ast_id(a) != ast_id(b)) || (ast_data(a) != ast_data(b)) ||
+    (type_cap(a) != type_cap(b)) || (type_eph(a) != type_eph(b)) ||
+    !cap_series_equal(a, b))
+    return GUARD_REL_NO;
+
+  return guard_children_agree(ast_childidx(a, 1), ast_childidx(b, 1), with,
+    opt);
+}
+
 // Compare two types, at least one of them a type alias, by what the alias
 // names.
 static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
@@ -4996,6 +5015,11 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   if(!guard_spend_work(with, size))
     return GUARD_REL_INDETERMINATE;
 
+  // In other modes, type arguments that agree are nearly always the same tree.
+  if((with->mode == AGREE_NARROWED) &&
+    (guard_same_alias_agrees(a, b, with, opt) == GUARD_REL_YES))
+    return GUARD_REL_YES;
+
   // An alias that doesn't open agrees only with the same alias.
   bool unfold_a = (ast_id(a) == TK_TYPEALIASREF) &&
     guard_alias_opens(a, with->mode);
@@ -5003,15 +5027,7 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
     guard_alias_opens(b, with->mode);
 
   if(!unfold_a && !unfold_b)
-  {
-    if((ast_id(a) != ast_id(b)) || (ast_data(a) != ast_data(b)) ||
-      (type_cap(a) != type_cap(b)) || (type_eph(a) != type_eph(b)) ||
-      !cap_series_equal(a, b))
-      return GUARD_REL_NO;
-
-    return guard_children_agree(ast_childidx(a, 1), ast_childidx(b, 1), with,
-      opt);
-  }
+    return guard_same_alias_agrees(a, b, with, opt);
 
   ast_t* unfolded = guard_unfold(unfold_a ? a : b, with->mode);
 
@@ -5041,6 +5057,20 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
 
 static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt);
+
+static bool guard_is_compound(ast_t* type)
+{
+  return (ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_ISECTTYPE);
+}
+
+// Whether `type` is a type parameter or a viewpoint of one.
+static bool guard_views_typeparam(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  return ast_id(type) == TK_TYPEPARAMREF;
+}
 
 typedef struct agree_env_t
 {
@@ -5095,6 +5125,18 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   if((ast_id(a) == TK_TYPEALIASREF) || (ast_id(b) == TK_TYPEALIASREF))
     return guard_aliases_agree(a, b, with, opt);
 
+  if(with->mode == AGREE_NARROWED)
+  {
+    if(guard_views_typeparam(a) && !guard_views_typeparam(b) &&
+      !guard_is_compound(b) && is_eqtype(a, b, NULL, opt))
+      return GUARD_REL_YES;
+
+    // Where A can only be F64, an (A | F64) is one too.
+    if(guard_is_compound(a) != guard_is_compound(b))
+      return guard_compounds_agree(a, b,
+        ast_id(guard_is_compound(a) ? a : b), with, opt);
+  }
+
   if(ast_id(a) != ast_id(b))
     return GUARD_REL_NO;
 
@@ -5142,7 +5184,7 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-      return guard_compounds_agree(a, b, with, opt);
+      return guard_compounds_agree(a, b, ast_id(a), with, opt);
 
     case TK_ARROW:
     {
@@ -5225,6 +5267,27 @@ bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   // The comparison gives up on a very large type, even with itself.
   return type_same_tree(a, b) ||
     guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt);
+}
+
+static bool guard_has_typeparamref(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(guard_has_typeparamref(child))
+      return true;
+  }
+
+  return false;
+}
+
+bool guard_type_is_more_specific(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return guard_has_typeparamref(a) &&
+    guard_types_agree_in(a, b, AGREE_NARROWED, opt) &&
+    !guard_types_agree_in(b, a, AGREE_NARROWED, opt);
 }
 
 // The parts of one alternative of a guard: the clauses of an `and` guard, or

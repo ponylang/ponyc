@@ -87,7 +87,11 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
  * subtype of the other. Two equivalent tuples become one, with the union or the
  * intersection of each two elements, also inside a union. NULL if the type
  * isn't valid: a union can't have a struct or a bare type as a member, and an
- * intersection can't have a class either. The caller frees the result.
+ * intersection can't have a class either.
+ *
+ * If one is more specific (see guard_type_is_more_specific), such as Array[A]
+ * and not Array[F64] in an `iftype A <: F64`, it's that one. The caller frees
+ * the result.
  */
 ast_t* type_join(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b);
 

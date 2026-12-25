@@ -206,6 +206,19 @@ bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   pass_opt_t* opt);
 
 /**
+ * Whether `a` and `b` would merge if a type parameter in `a`, or a viewpoint of
+ * one, merged with a type in `b` that is equivalent to it, as A is to F64 in an
+ * `iftype A <: F64`. False if `b` also has that relation to `a`, as two types
+ * that merge do. So Two[A, A] is more specific than Two[A, F64], and that isn't
+ * more specific than Two[F64, A].
+ *
+ * This is a strict partial order. The two types have the same values in the
+ * iftype, but outside of it, only `a` still names the type parameter. False if
+ * the comparison can't decide.
+ */
+bool guard_type_is_more_specific(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
  * Add each member of `type` to `members`, once. `t` is TK_UNIONTYPE or
  * TK_ISECTTYPE. If `type` isn't a `t` or an alias for one, it is the only
  * member. The members of an alias count as members of the type that has the
