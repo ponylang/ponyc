@@ -877,8 +877,29 @@ static size_t bounds_size(ast_t* type)
   return size;
 }
 
-size_t type_assume_narrowed(ast_t* a, ast_t* b)
+// Add the type parameters that `type` names to `named`, once each.
+static void find_typeparams(ast_t* type, astlist_t** named)
 {
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(!astlist_find(*named, def))
+      *named = astlist_push(*named, def);
+
+    return;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    find_typeparams(c, named);
+}
+
+size_t type_assume_extra_narrowed(ast_t* a, ast_t* b)
+{
+  astlist_t* named = NULL;
+  find_typeparams(a, &named);
+  find_typeparams(b, &named);
+
   astlist_t* seen = NULL;
   count_bounds(a, true, &seen);
   count_bounds(b, true, &seen);
@@ -892,7 +913,11 @@ size_t type_assume_narrowed(ast_t* a, ast_t* b)
       count++;
   }
 
+  for(astlist_t* l = named; (l != NULL) && (count > 0); l = astlist_next(l))
+    count--;
+
   astlist_free(seen);
+  astlist_free(named);
   return count;
 }
 

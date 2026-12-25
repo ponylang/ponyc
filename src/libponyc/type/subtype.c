@@ -7135,7 +7135,7 @@ static bool guard_stops_pair(ast_t* sub, ast_t* super)
   needs_too_much = (extra_checks > SUBTYPE_EXTRA_CHECKS) ||
     (different > SUBTYPE_CHAIN_LIMIT) || (size > SUBTYPE_SIZE_LIMIT) ||
     ((check_depth + nesting) > SUBTYPE_DEPTH_LIMIT) ||
-    (type_assume_narrowed(sub, super) > SUBTYPE_NARROWED_LIMIT);
+    (type_assume_extra_narrowed(sub, super) > SUBTYPE_NARROWED_LIMIT);
   return needs_too_much;
 }
 

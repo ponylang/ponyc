@@ -7609,6 +7609,59 @@ TEST_F(TypeParamsTest, MethodsThatMoveTypeParametersCompileInBoundedTime)
   }
 }
 
+TEST_F(TypeParamsTest, CheckThatEndsCanNarrowManyTypeParameters)
+{
+  // Each step of these checks moves the type arguments by one place and puts X
+  // in the last one. So the check ends after 24 steps, and the guards of those
+  // steps narrow 24 type parameters or more. That can't make the check stop.
+  const int count = 24;
+
+  for(const char* guarded : {"X", "last", "all"})
+  {
+    std::string params;
+    std::string bounds;
+    std::string bparams;
+    std::string args;
+    std::string moved;
+    std::string guard;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string sep = (i == 0) ? "" : ", ";
+      params += sep + "A" + n + ": Any val";
+      bounds += sep + "A" + n + ": S";
+      bparams += "B" + n + ": A" + n + ", ";
+      args += sep + "A" + n;
+      moved += (i == 0) ? "" : ("B" + n + ", ");
+      guard += ((i == 0) ? "B" : " and B") + n + " <: S";
+    }
+
+    if(!strcmp(guarded, "X"))
+      guard = "X <: S";
+    else if(!strcmp(guarded, "last"))
+      guard = "B" + std::to_string(count - 1) + " <: S";
+
+    std::string src = "trait val S\n"
+      "  fun s(): U8\n";
+
+    for(const char* name : {"T", "N"})
+    {
+      std::string method = "  fun f[" + bparams + "X: Any val](): ";
+      src += std::string("interface val ") + name + "[" + params + "]\n" +
+        method + name + "[" + moved + "X] iftype " + guard + "\n" +
+        method + "Any val\n";
+    }
+
+    src += "primitive P\n"
+      "  fun g[" + bounds + "](n: N[" + args + "]): T[" + args + "] => n\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
 TEST_F(TypeParamsTest, StepWithoutTheBoundOfAnEarlierStepIsCompared)
 {
   // f moves the type arguments. For the first two steps, the first one has the
