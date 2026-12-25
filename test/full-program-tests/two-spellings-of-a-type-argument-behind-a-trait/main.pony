@@ -71,17 +71,6 @@ class val Right[A]
   fun name(): String => "right"
   fun hop(): String => "hop"
 
-// Calls use the methods of both types, but a match doesn't accept `Page6` as a
-// `Text6[String iso]`.
-trait Text6[A]
-  fun text(): String
-
-class Page6 is Text6[String iso^]
-  fun text(): String => "page"
-
-class Note6 is Text6[String iso]
-  fun text(): String => "note"
-
 // A boxed tuple is inside another one, and `(Wrap[String iso^], U8)` is first.
 type Inner is ((Wrap[String iso], U8) | (String, String))
 
@@ -148,8 +137,6 @@ actor Main
     texts(env)
     union(env, Page3[String iso])
     env.out.print(second())
-    matched(env, Page6)
-    matched(env, Note6)
     nested(env)
     let steps: Steps[String iso] = Cycle[P1, P2, P3, String iso](7)
     let pairs: Pairs[P1, P2] = steps
@@ -172,12 +159,6 @@ actor Main
   fun second(): String =>
     let r: HasWrap[String iso^] = Right[String iso^]
     r.name()
-
-  fun matched(env: Env, x: (Text6[String iso] | Page6)) =>
-    match x
-    | let t: Text6[String iso] => env.out.print("matched " + t.text())
-    | let p: Page6 => env.out.print("class " + p.text())
-    end
 
   fun nested(env: Env) =>
     let n: Nested = NestedC

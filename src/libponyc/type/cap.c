@@ -742,6 +742,12 @@ bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph)
   return (eph == TK_ALIASED) && ((cap == TK_ISO) || (cap == TK_TRN));
 }
 
+bool cap_descriptor_ignores_eph(token_id cap, token_id eph)
+{
+  return ((cap == TK_ISO) || (cap == TK_TRN)) &&
+    !cap_is_aliased_iso_or_trn(cap, eph);
+}
+
 // The capability that each bit of a capset_t stands for.
 static const cap_member_t capset_bits[CAP_MEMBERS_MAX] = {
   {TK_ISO, TK_NONE},

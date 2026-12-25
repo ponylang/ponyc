@@ -1,12 +1,12 @@
 main.pony:16:28: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
     main.pony:14:29: match type: (G[X iso] ref, U8 val)
     main.pony:16:28: pattern type: (G[X iso^] ref, U8 val)
-    main.pony:16:15: only a ^ in a type argument keeps G[X iso] ref and G[X iso^] ref^ from matching, and a ^ doesn't exist at run time. Use the same type argument in both
+    main.pony:16:15: only a ^ in a type argument keeps G[X iso] ref and G[X iso^] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
     main.pony:16:28: matching (G[X iso] ref, U8 val) with (G[X iso^] ref^, U8 val^) could violate capabilities
     main.pony:15:11: the match expression with the inadequate capability is here
 main.pony:23:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
     main.pony:21:29: match type: (G[X iso] ref, U8 val)
     main.pony:23:7: pattern type: T
-    main.pony:7:12: only a ^ in a type argument keeps G[X iso] ref and G[X iso^] ref^ from matching, and a ^ doesn't exist at run time. Use the same type argument in both
+    main.pony:7:12: only a ^ in a type argument keeps G[X iso] ref and G[X iso^] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
     main.pony:7:25: matching (G[X iso] ref, U8 val) with (G[X iso^] ref^, U8 val^) could violate capabilities
     main.pony:22:11: the match expression with the inadequate capability is here

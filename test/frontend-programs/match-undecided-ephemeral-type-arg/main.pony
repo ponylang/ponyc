@@ -1,6 +1,7 @@
 // The compiler can't decide whether Two and Three are the same type, so it
 // can't decide whether only the ^ keeps the types in f apart. A match on them
-// is an error. In control, no type argument has a ^.
+// is an error, also when no ^ is written. In control, no type argument is iso
+// or trn.
 class W[A]
 
 interface GrowTwo[A]
@@ -19,6 +20,13 @@ primitive P
   fun f(x: (G[Two, X iso] ref | None)): String =>
     match x
     | let g: G[Three, X iso^] ref => "G"
+    else
+      "else"
+    end
+
+  fun no_ephemeral(x: (G[Two, X iso] ref | None)): String =>
+    match x
+    | let g: G[Three, X iso] ref => "G"
     else
       "else"
     end

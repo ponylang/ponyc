@@ -2595,6 +2595,9 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
     return false;
   }
 
+  // any_form_same_def in typeforms.c relies on two types with one definition
+  // being subtypes only when their type arguments are equal. If they could be
+  // subtypes in another way, a match could be left without its error.
   parts_check_t check = parts_check_start();
   parts_check_add(&check, is_eq_typeargs(sub, super, errorf, opt));
   parts_check_add(&check, is_sub_cap_and_eph(sub, super, check_cap, errorf,
@@ -3922,6 +3925,8 @@ static bool is_trait_sub_trait(ast_t* sub, ast_t* super, check_cap_t check_cap,
   ast_t* super_def = (ast_t*)ast_data(super);
   parts_check_t check = parts_check_start();
 
+  // any_form_same_def in typeforms.c relies on this for two types with one
+  // definition (see is_nominal_sub_entity).
   if(sub_def == super_def)
     parts_check_add(&check, is_eq_typeargs(sub, super, errorf, opt));
   else

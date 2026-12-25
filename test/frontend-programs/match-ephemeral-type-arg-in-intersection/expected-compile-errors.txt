@@ -1,0 +1,60 @@
+main.pony:27:19: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:24:29: match type: (this->I[C iso^] ref | None val)
+    main.pony:27:19: pattern type: (TA[C iso] box & TB box)
+    main.pony:27:41: only a ^ in a type argument keeps I[C iso^] ref and (TA[C iso] box^ & TB box^) from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:27:41: matching I[C iso^] ref with (TA[C iso] box^ & TB box^) could violate capabilities
+    main.pony:27:11: the match expression with the inadequate capability is here
+main.pony:40:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:39:24: match type: (Both | None val)
+    main.pony:40:15: pattern type: I[C iso] ref
+    main.pony:40:22: only a ^ in a type argument keeps (TE ref & TB ref) and I[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:40:22: matching (TE ref & TB ref) with I[C iso] ref^ could violate capabilities
+    main.pony:40:22: matching (Both | None val) with I[C iso] ref^ could violate capabilities
+    main.pony:40:11: the match expression with the inadequate capability is here
+main.pony:43:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:42:33: match type: (I[C iso^] ref | None val)
+    main.pony:43:15: pattern type: (TA[C iso] ref & TB ref)
+    main.pony:43:37: only a ^ in a type argument keeps I[C iso^] ref and (TA[C iso] ref^ & TB ref^) from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:43:37: matching I[C iso^] ref with (TA[C iso] ref^ & TB ref^) could violate capabilities
+    main.pony:43:11: the match expression with the inadequate capability is here
+main.pony:46:35: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:45:50: match type: ((TA[C iso^] ref & TB ref), U8 val)
+    main.pony:46:35: pattern type: (I[C iso] ref, U8 val)
+    main.pony:46:23: only a ^ in a type argument keeps (TA[C iso^] ref & TB ref) and I[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:46:23: matching (TA[C iso^] ref & TB ref) with I[C iso] ref^ could violate capabilities
+    main.pony:46:35: matching ((TA[C iso^] ref & TB ref), U8 val) with (I[C iso] ref^, U8 val^) could violate capabilities
+    main.pony:46:11: the match expression with the inadequate capability is here
+main.pony:49:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:48:55: match type: ((TA[C iso^] ref & TB ref) | None val)
+    main.pony:49:15: pattern type: (I[C iso] ref & TB ref)
+    main.pony:49:23: only a ^ in a type argument keeps (TA[C iso^] ref & TB ref) and I[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:49:23: matching (TA[C iso^] ref & TB ref) with I[C iso] ref^ could violate capabilities
+    main.pony:49:23: matching ((TA[C iso^] ref & TB ref) | None val) with I[C iso] ref^ could violate capabilities
+    main.pony:49:36: matching ((TA[C iso^] ref & TB ref) | None val) with (I[C iso] ref^ & TB ref^) could violate capabilities
+    main.pony:49:11: the match expression with the inadequate capability is here
+main.pony:52:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:51:55: match type: ((I[C iso^] ref & Marker ref) | None val)
+    main.pony:52:15: pattern type: (TA[C iso] ref & TB ref)
+    main.pony:52:37: only a ^ in a type argument keeps I[C iso^] ref and (TA[C iso] ref^ & TB ref^) from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:52:37: matching I[C iso^] ref with (TA[C iso] ref^ & TB ref^) could violate capabilities
+    main.pony:52:11: the match expression with the inadequate capability is here
+main.pony:55:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:54:42: match type: X ref
+    main.pony:55:15: pattern type: (TA[C iso] ref & TB ref)
+    main.pony:55:37: only a ^ in a type argument keeps I[C iso^] ref and (TA[C iso] ref^ & TB ref^) from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:55:37: matching I[C iso^] ref with (TA[C iso] ref^ & TB ref^) could violate capabilities
+    main.pony:55:11: the match expression with the inadequate capability is here
+main.pony:58:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:57:68: match type: ((TA[C iso^] ref & TB ref) | None val)
+    main.pony:58:15: pattern type: X ref
+    main.pony:57:24: only a ^ in a type argument keeps (TA[C iso^] ref & TB ref) and I[C iso] ref from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:57:24: matching (TA[C iso^] ref & TB ref) with I[C iso] ref could violate capabilities
+    main.pony:58:22: matching ((TA[C iso^] ref & TB ref) | None val) with X ref ^ could violate capabilities
+    main.pony:58:11: the match expression with the inadequate capability is here
+main.pony:61:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:60:48: match type: ((TA[C iso^] ref & TB ref) | G[X #any] ref)
+    main.pony:61:15: pattern type: I[C iso] ref
+    main.pony:61:22: only a ^ in a type argument keeps (TA[C iso^] ref & TB ref) and I[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:61:22: matching (TA[C iso^] ref & TB ref) with I[C iso] ref^ could violate capabilities
+    main.pony:61:22: matching ((TA[C iso^] ref & TB ref) | G[X #any] ref) with I[C iso] ref^ could violate capabilities
+    main.pony:61:11: the match expression with the inadequate capability is here

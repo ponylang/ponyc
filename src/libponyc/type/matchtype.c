@@ -4,6 +4,7 @@
 #include "reify.h"
 #include "subtype.h"
 #include "typealias.h"
+#include "typeforms.h"
 #include "typeparam.h"
 #include "viewpoint.h"
 #include "ponyassert.h"
@@ -274,6 +275,11 @@ static int mode_enter(int flag)
 // - Tuple against an empty interface (is_tuple_match_top_type): it rests on the
 //   pairs of the elements up to the first one that rejects.
 //
+// When the members of an intersection give an accept, the result can also rest
+// on a pair with the whole intersection (see deny_isect_operand and
+// deny_isect_pattern). A pair of a member still counts then, even if the check
+// of the whole denies. This can only add an error.
+//
 // An intersection that isn't settled rests on every member's pair. So while a
 // record is kept, a match visits members after the one that gives the result,
 // but they don't change the result.
@@ -535,6 +541,11 @@ static matchtype_t is_union_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+static matchtype_t deny_isect_operand(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, pass_opt_t* opt);
+static matchtype_t deny_isect_pattern(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, pass_opt_t* opt);
+
 static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -542,7 +553,10 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
     match_any_member(operand, pattern, opt) :
     match_every_member(operand, pattern, true, opt);
 
-  if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
+  if(ok == MATCHTYPE_ACCEPT)
+    return deny_isect_operand(operand, pattern, errorf, opt);
+
+  if(errorf != NULL)
   {
     if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
@@ -567,6 +581,13 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
 }
 
 static bool contains_typeparam(ast_t* ast);
+
+// Whether `type` depends on a type argument or on the capability of the
+// receiver. Code generation knows both, and checks such a match again.
+static bool is_open_type(ast_t* type)
+{
+  return contains_typeparam(type) || type_contains_thistype(type);
+}
 
 typedef enum
 {
@@ -652,7 +673,6 @@ void matchtype_note_stopped(errorframe_t* frame, ast_t* at,
   bool any_answer = (check == STOPPED_CASE) || (check == STOPPED_COMPARE);
   const char* provide = (any_answer && (use == TRAIT_ITSELF)) ?
     ", declare that one type provides the other with `is`" : "";
-  const char* simplify = ", simplify the types";
   const char* apart = "";
 
   // With a method that keeps the types apart, a pattern can never match, which
@@ -665,15 +685,15 @@ void matchtype_note_stopped(errorframe_t* frame, ast_t* at,
   else if(use == TRAIT_IN_TYPEARG)
     apart = ", or, if they should never match, add a method to a type "
       "argument of one that the other's type argument doesn't have";
-  else
-    simplify = " or simplify the types";
 
   ast_error_frame(frame, at,
     "this can happen with very large types, with long chains of constraints or "
-    "type aliases, with a recursive type alias that has a ^ in a type "
-    "argument, and with a generic type whose methods use it with ever larger "
-    "type arguments, such as G[W[A]] in G[A]. To compile this, remove any such "
-    "^%s%s%s", simplify, provide, apart);
+    "type aliases, with more than %d iso or trn types in the type arguments of "
+    "the two types together, with a recursive type alias that holds an iso or "
+    "trn type, and with a generic type whose methods use it with ever larger "
+    "type arguments, such as G[W[A]] in G[A]. To compile this, simplify the "
+    "types%s%s",
+    TYPE_FORMS_MAX, provide, apart);
 }
 
 void matchtype_note_indet(errorframe_t* frame, ast_t* at,
@@ -802,26 +822,83 @@ static bool either_subtype(ast_t* a, ast_t* b, bool* stopped, pass_opt_t* opt)
   return false;
 }
 
-// Whether a type argument of either nominal type holds a `^` that
-// strip_ephemeral removes.
-static bool typeargs_hold_eph(ast_t* operand, ast_t* pattern)
+// Whether every object that the nominal type `pattern` takes has that type as
+// it is written: a class or trait without type arguments. A K[C iso] pattern
+// can take a K[C iso^], and an interface can take an object whose methods fit
+// in another form. This is also false for a K[U8], which has no other form.
+static bool takes_as_written(ast_t* pattern)
 {
-  return has_strippable_ephemeral(ast_childidx(operand, 2)) ||
-    has_strippable_ephemeral(ast_childidx(pattern, 2));
+  return (ast_child(ast_childidx(pattern, 2)) == NULL) &&
+    (ast_id((ast_t*)ast_data(pattern)) != TK_INTERFACE);
+}
+
+// The check of deny_eph_apart, without its result for a match that the
+// capabilities already deny. `forward` is whether to compare the forms of
+// `operand` as a subtype of `pattern`, and `reverse` the other way round.
+static matchtype_t deny_forms_apart(ast_t* operand, ast_t* pattern,
+  bool forward, bool reverse, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(in_mode(MODE_EPH_NOT_APART | MODE_SUBTYPE_ONLY) ||
+    (!has_type_forms(operand) && !has_type_forms(pattern)))
+    return MATCHTYPE_ACCEPT;
+
+  bool stopped = false;
+  bool apart = false;
+
+  if(!either_subtype(operand, pattern, &stopped, opt))
+  {
+    if(is_open_type(operand) || is_open_type(pattern))
+    {
+      // Code generation checks this pair again, so here only a proof counts.
+      // When the check of the types as they are stopped, a check of each form
+      // can take as long.
+      bool ignored;
+      apart = !stopped && ((forward &&
+        is_subtype_ignore_cap_any_form(operand, pattern, &ignored, opt)) ||
+        (reverse &&
+        is_subtype_ignore_cap_any_form(pattern, operand, &ignored, opt)));
+      stopped = false;
+    } else {
+      overlap_t op = !forward ? OVERLAP_NO :
+        overlap_any_form_sub(operand, pattern, opt);
+      overlap_t po = ((op == OVERLAP_MAYBE) || !reverse) ? OVERLAP_NO :
+        overlap_any_form_sub(pattern, operand, opt);
+      apart = (op == OVERLAP_MAYBE) || (po == OVERLAP_MAYBE);
+      stopped = !apart &&
+        ((op == OVERLAP_INDETERMINATE) || (po == OVERLAP_INDETERMINATE));
+    }
+  }
+
+  if(stopped)
+  {
+    match_indet_note(operand, pattern);
+    note_no_proof(errorf, operand, pattern, OVERLAP_INDETERMINATE, opt);
+  } else if(apart && (errorf != NULL)) {
+    ast_error_frame(errorf, pattern,
+      "only a ^ in a type argument keeps %s and %s from matching, and a ^ "
+      "doesn't exist at run time. Write that type argument the same way "
+      "everywhere, with or without the ^, also in definitions such as "
+      "`class K is T[C iso^]`",
+      ast_print_type(operand, opt->strtab),
+      ast_print_type(pattern, opt->strtab));
+  }
+
+  return (stopped || apart) ? MATCHTYPE_DENY_CAP : MATCHTYPE_ACCEPT;
 }
 
 // Returns `r`, the result for two nominal types whose capabilities a match
-// checks, or a denial when `r` accepts and only the `^` of an iso^ or a trn^ in
-// their type arguments keeps the types apart. Such types have one runtime
-// descriptor, so the match would take a G[C iso] as a G[C iso^], and code could
-// then get a second reference to an iso. When a check stops before it decides
-// that, the denial rests on this pair (see match_indet).
+// checks, or a denial when `r` accepts and only the `^` of an iso^ or a trn^
+// keeps the types apart, in their type arguments or in the definitions that
+// they use. T[C iso] and T[C iso^] have one runtime descriptor (see
+// typeforms.h), so the match would take an object of a class that provides
+// T[C iso^] as a T[C iso], and code could then get a second reference to an
+// iso. One such pair is accepted: when `pattern` provides `operand` and every
+// object that it takes has that type as it is written, the capability check is
+// enough. When a check stops before it decides that, the denial rests on this
+// pair (see match_indet).
 //
-// This compares the two types with the subtype checks, which accept a pair
-// where one type provides the other with the `^`. So it doesn't stop every
-// match that a missing `^` in a descriptor makes unsound. It stops
-// could_overlap from accepting a pair that the subtype checks reject because of
-// the `^`.
+// This accepts a pair where one type provides the other as it is written. So it
+// doesn't stop every match that a missing `^` in a descriptor makes unsound.
 //
 // is_extractable doesn't use this: code can hold the object by the type it was
 // made with, so the garbage collector must trace it.
@@ -831,41 +908,11 @@ static bool typeargs_hold_eph(ast_t* operand, ast_t* pattern)
 static matchtype_t deny_eph_apart(matchtype_t r, ast_t* operand,
   ast_t* pattern, errorframe_t* errorf, pass_opt_t* opt)
 {
-  if((r != MATCHTYPE_ACCEPT) ||
-    in_mode(MODE_EPH_NOT_APART | MODE_SUBTYPE_ONLY) ||
-    !typeargs_hold_eph(operand, pattern))
+  if(r != MATCHTYPE_ACCEPT)
     return r;
 
-  ast_t* o = strip_ephemeral(operand);
-  ast_t* p = strip_ephemeral(pattern);
-  bool stopped = false;
-  bool apart = false;
-
-  if((o == NULL) || (p == NULL))
-  {
-    stopped = !either_subtype(operand, pattern, &stopped, opt);
-  } else {
-    apart = !either_subtype(operand, pattern, &stopped, opt) &&
-      either_subtype(o, p, &stopped, opt);
-    stopped = stopped && !apart;
-  }
-
-  ast_free_unattached(o);
-  ast_free_unattached(p);
-
-  if(stopped)
-  {
-    match_indet_note(operand, pattern);
-    note_no_proof(errorf, operand, pattern, OVERLAP_INDETERMINATE, opt);
-  } else if(apart && (errorf != NULL)) {
-    ast_error_frame(errorf, pattern,
-      "only a ^ in a type argument keeps %s and %s from matching, and a ^ "
-      "doesn't exist at run time. Use the same type argument in both",
-      ast_print_type(operand, opt->strtab),
-      ast_print_type(pattern, opt->strtab));
-  }
-
-  return (stopped || apart) ? MATCHTYPE_DENY_CAP : r;
+  return deny_forms_apart(operand, pattern, true, !takes_as_written(pattern),
+    errorf, opt);
 }
 
 // deny_eph_apart for two types that a match accepts without a check of their
@@ -874,11 +921,163 @@ static matchtype_t deny_eph_apart(matchtype_t r, ast_t* operand,
 static matchtype_t deny_concrete_eph_apart(matchtype_t r, ast_t* operand,
   ast_t* pattern, errorframe_t* errorf, pass_opt_t* opt)
 {
-  if(!typeargs_hold_eph(operand, pattern) || contains_typeparam(operand) ||
-    contains_typeparam(pattern))
+  if(contains_typeparam(operand) || contains_typeparam(pattern))
     return r;
 
   return deny_eph_apart(r, operand, pattern, errorf, opt);
+}
+
+static bool is_interface(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) &&
+    (ast_id((ast_t*)ast_data(type)) == TK_INTERFACE);
+}
+
+// The check of deny_eph_apart for an intersection operand that `pattern`
+// accepts. The members can have the methods of an interface together and not
+// alone, so the results for each member don't show that only a `^` keeps the
+// types apart. An intersection provides any other type through one member.
+static matchtype_t deny_isect_operand(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(!is_interface(pattern))
+    return MATCHTYPE_ACCEPT;
+
+  matchtype_t r = deny_forms_apart(operand, pattern, true, false, errorf, opt);
+
+  if((r == MATCHTYPE_DENY_CAP) && (errorf != NULL))
+    note_denied(errorf, operand, pattern, opt);
+
+  return r;
+}
+
+// Appends a copy of each member of `type` that takes_as_written is true for to
+// `members`. Returns whether it is true for all members. `type` is a member of
+// an intersection, or an intersection.
+static bool members_as_written(ast_t* type, ast_t* members)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      if(!takes_as_written(type))
+        return false;
+
+      ast_append(members, ast_dup(type));
+      return true;
+
+    case TK_ISECTTYPE:
+    {
+      bool all = true;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!members_as_written(child, members))
+          all = false;
+      }
+
+      return all;
+    }
+
+    case TK_ARROW:
+      return members_as_written(ast_childidx(type, 1), members);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool all = members_as_written(unfolded, members);
+      ast_free_unattached(unfolded);
+      return all;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Whether the intersection `pattern` stays accepted for the interface
+// `operand`, as a class or trait without type arguments does (see
+// deny_eph_apart). The members that every object has as they are written must
+// be all of its members, or provide `operand` in some form, alone or together.
+// The other members aren't checked.
+static bool isect_takes_as_written(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  ast_t* members = ast_from(pattern, TK_ISECTTYPE);
+  bool r = members_as_written(pattern, members);
+
+  if(!r && (ast_child(members) != NULL))
+  {
+    bool ignored;
+    r = is_subtype_ignore_cap_any_form(members, operand, &ignored, opt);
+  }
+
+  ast_free_unattached(members);
+  return r;
+}
+
+// As deny_isect_operand, for an intersection pattern that accepts `operand`.
+static matchtype_t deny_isect_pattern(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  matchtype_t r = MATCHTYPE_ACCEPT;
+
+  switch(ast_id(operand))
+  {
+    case TK_NOMINAL:
+      if(!is_interface(operand) ||
+        in_mode(MODE_EPH_NOT_APART | MODE_SUBTYPE_ONLY) ||
+        (!has_type_forms(operand) && !has_type_forms(pattern)) ||
+        isect_takes_as_written(operand, pattern, opt))
+        return r;
+
+      r = deny_forms_apart(operand, pattern, false, true, errorf, opt);
+
+      if((r == MATCHTYPE_DENY_CAP) && (errorf != NULL))
+        note_denied(errorf, operand, pattern, opt);
+
+      return r;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(operand);
+        (child != NULL) && ((r == MATCHTYPE_ACCEPT) || in_mode(MODE_RECORD));
+        child = ast_sibling(child))
+      {
+        if(deny_isect_pattern(child, pattern, errorf, opt) != MATCHTYPE_ACCEPT)
+          r = MATCHTYPE_DENY_CAP;
+      }
+      return r;
+
+    // The check ignores the types' own capabilities, so a view gives the same
+    // result as the type that is viewed.
+    case TK_ARROW:
+      return deny_isect_pattern(ast_childidx(operand, 1), pattern, errorf, opt);
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    {
+      ast_t* type = (ast_id(operand) == TK_TYPEALIASREF) ?
+        typealias_unfold(operand) : typeparam_upper(operand, opt);
+
+      if(type == NULL)
+        return r;
+
+      r = deny_isect_pattern(type, pattern, errorf, opt);
+      ast_free_unattached(type);
+      return r;
+    }
+
+    // An intersection doesn't provide a tuple.
+    default: {}
+  }
+
+  return r;
 }
 
 // The result of a nominal leaf whose types the subtype checks don't relate
@@ -1054,7 +1253,7 @@ static cover_t operand_cover(ast_t* operand, ast_t* coverer,
   if(cover_subtype(operand, coverer, false, stop, opt))
     return COVER_ALL;
 
-  if(contains_typeparam(coverer) || type_contains_thistype(coverer))
+  if(is_open_type(coverer))
     return COVER_NONE;
 
   return cover_subtype(operand, coverer, true, stop, opt) ? COVER_ALL :
@@ -1839,7 +2038,10 @@ static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
 {
   matchtype_t ok = match_every_member(operand, pattern, false, opt);
 
-  if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
+  if(ok == MATCHTYPE_ACCEPT)
+    return deny_isect_pattern(operand, pattern, errorf, opt);
+
+  if(errorf != NULL)
   {
     if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
@@ -4418,9 +4620,10 @@ static matchtype_t is_x_match_base_typeparam(ast_t* operand, ast_t* pattern,
     case TK_UNIONTYPE:
       return is_union_match_x(operand, pattern, errorf, report_reject, opt);
 
+    // A type parameter can't be a member of an intersection. The caller matches
+    // the whole intersection with the constraint, as members can provide an
+    // interface together.
     case TK_ISECTTYPE:
-      return is_isect_match_x(operand, pattern, errorf, report_reject, opt);
-
     case TK_TUPLETYPE:
     case TK_NOMINAL:
       return MATCHTYPE_REJECT;

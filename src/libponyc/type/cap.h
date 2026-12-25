@@ -248,6 +248,14 @@ ast_t* type_cap_pos(ast_t* type);
  */
 bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph);
 
+/** Whether a nominal type with this capability has, as a type argument, the
+ * same runtime descriptor with a `^` and without one. That holds for iso and
+ * trn, but not for iso! and trn!.
+ *
+ * TODO(#8005): remove this when the descriptors differ.
+ */
+bool cap_descriptor_ignores_eph(token_id cap, token_id eph);
+
 /**
  * Pass each recorded change of a type, together with its starting ephemerality
  * when it has changes, by kind, capability and operands to `append`. Source

@@ -41,7 +41,9 @@ typedef enum
  *
  * TODO(#8005): DENY_CAP also comes from a pair of types that the capabilities
  * allow and that only a `^` in a type argument keeps apart, such as G[C iso]
- * and G[C iso^]. A runtime check can't tell these types apart.
+ * and G[C iso^]. A runtime check can't tell these types apart. A pattern
+ * without type arguments that isn't an interface is the exception when it
+ * provides the operand: then the capabilities alone decide.
  *
  * Each pass, code generation included, applies the same rule. When errorf
  * isn't NULL and a denial rests on a pair that the subtype checks don't
@@ -53,7 +55,7 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
 
 /**
  * A pair of types whose check stopped before it decided: an operand type and a
- * pattern type that could_overlap compared, or two types that the subtype
+ * pattern type that a match compared, or two types that the subtype
  * check compared to find whether one member of a union pattern covers another.
  * When `set` is false, the other fields are NULL. The record owns copies of
  * the types; match_indet_clear frees them.

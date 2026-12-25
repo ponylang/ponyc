@@ -1721,7 +1721,7 @@ static bool has_strippable(ast_t* type, alias_memo_t** seen)
   return false;
 }
 
-bool has_strippable_ephemeral(ast_t* type)
+static bool has_strippable_ephemeral(ast_t* type)
 {
   alias_memo_t* seen = NULL;
   bool r = has_strippable(type, &seen);

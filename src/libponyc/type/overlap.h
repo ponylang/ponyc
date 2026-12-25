@@ -29,28 +29,32 @@ typedef enum
  * invariant position. It gives a part to the subtype check instead when all
  * of these hold:
  *
- * - The part holds no type parameter, no arrow and no alias whose body holds
- *   `^`.
+ * - The part holds no type parameter and no arrow.
  * - The rules that compare no types don't decide it.
  * - could_overlap didn't reach the part through a type parameter's binding
  *   or constraint, or through the methods of an intersection whose members
  *   it found by following a binding.
  *
  * The subtype check ignores the part's own capability, but compares the
- * capabilities inside its type arguments.
+ * capabilities inside its type arguments. Types that differ only in the `^`
+ * of an iso or trn type argument have one runtime descriptor, so could_overlap
+ * gives OVERLAP_NO only when no form of one type overlaps any form of the other
+ * (see typeforms.h).
  *
  * Only OVERLAP_NO is a proof: no instantiation lets one value have both
  * types. OVERLAP_MAYBE means the check found no proof. OVERLAP_INDETERMINATE
  * means the check stopped before it found one. It stops at the guard on
  * expansive cycles, at the subtype check's guard on a pair that it was
- * given, at the depth limit on nested calls, at a work limit that a test
- * sets, and at the work budget, which is a fixed number of counted
- * operations. It also stops when it can't key a definition, because two
- * definitions have the same key or an anonymous definition's method is no
- * longer in its type. A correct compiler gives neither of these two. The
- * budget counts the check's own work and a fixed number of operations for
- * each part it gives to the subtype check, not the work of the subtype
- * check.
+ * given, at a pair whose forms can't all be listed, at the depth limit on
+ * nested calls, at a work limit that a test sets, and at the work budget,
+ * which is a fixed number of counted operations. It also stops when it can't
+ * key a definition, because two definitions have the same key or an anonymous
+ * definition's method is no longer in its type. A correct compiler gives
+ * neither of these two. The budget counts the check's own work and a fixed
+ * number of operations for each part it gives to the subtype check, not the
+ * work of the subtype check. It doesn't count the queries that ignore all
+ * capabilities, which have a limit of their own. When the check must compare
+ * the two types in each of their forms, each form has the whole budget.
  *
  * Inside an `iftype`, the check reads a type parameter's constraint as it is
  * written, not as the `iftype` narrows it, so a NO that only the narrowed
@@ -117,6 +121,20 @@ typedef enum
 overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
+ * Whether some form of `sub` is a subtype of some form of `super`, ignoring
+ * their own capabilities (see typeforms.h).
+ * OVERLAP_MAYBE means that one is, OVERLAP_NO that none is, and
+ * OVERLAP_INDETERMINATE that a check stopped before it decided, or that a type
+ * holds a type parameter or an arrow. For those, use
+ * is_subtype_ignore_cap_any_form, whose true result is certain. This function
+ * can also decide a pair whose forms can't all be listed. It counts as a
+ * could_overlap call for the limits and the counts below.
+ *
+ * TODO(#8005): remove this with the forms (see type_forms_t).
+ */
+overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
+/**
  * The name by which could_overlap orders the package `module`: the name of
  * the package's directory, which is module_filename, with ASCII letters in
  * lower case, or an empty name for the program's own package, the one the
@@ -130,8 +148,7 @@ const char* overlap_package_key(ast_t* module, pass_opt_t* opt);
  * The order in which could_overlap sorts the members of unions and
  * intersections: negative when `a` comes before `b`, 0 when they are the same
  * type, and positive when `a` comes after `b`. Each type is first put in
- * canonical form, as could_overlap puts the types it compares, except that
- * `^` stays. For tests.
+ * canonical form, as could_overlap puts the types it compares. For tests.
  */
 int overlap_cmp_type(ast_t* a, ast_t* b, pass_opt_t* opt);
 
@@ -152,31 +169,32 @@ size_t overlap_validation_count(void);
 
 /**
  * The number of occurs-check visits the last could_overlap call on this
- * thread made. For tests of how the work of could_overlap grows.
+ * thread counted. For tests of how the work of could_overlap grows.
  */
 size_t overlap_occurs_visit_count(void);
 
 /**
  * The number of steps in progress that the last could_overlap call on this
- * thread examined to find a repeated step or to stop a growing chain of
- * steps, or that a remembered result added to what a step depends on. For
- * tests of how the work of could_overlap grows.
+ * thread counted when it examined them to find a repeated step or to stop a
+ * growing chain of steps, or when a remembered result added them to what a step
+ * depends on. For tests of how the work of could_overlap grows.
  */
 size_t overlap_scan_count(void);
 
 /**
  * The number of type nodes that the last could_overlap call on this thread
- * made, copied, compared, sorted or visited. For tests of how the work of
- * could_overlap grows.
+ * counted when it made, copied, compared, sorted or visited them. For tests of
+ * how the work of could_overlap grows.
  */
 size_t overlap_node_count(void);
 
 /**
  * Stop each later could_overlap call on this thread once the sum of the five
- * counts above passes `limit`, returning OVERLAP_INDETERMINATE. The limit
- * counts operations, not time. The work budget still applies, so a limit
- * above it has no effect. 0 removes the limit and leaves the budget. For
- * tests.
+ * counts above passes `limit`, returning OVERLAP_INDETERMINATE. A call that
+ * compares the types in each of their forms can count `limit` operations more
+ * for each form. The limit counts operations, not time. The work budget still
+ * applies, so a limit above it has no effect. 0 removes the limit and leaves
+ * the budget. For tests.
  */
 void overlap_set_work_limit(size_t limit);
 

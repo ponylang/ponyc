@@ -1,0 +1,85 @@
+main.pony:63:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:62:34: the match type allows for more than one possibility with the same type as pattern type, but different capabilities. match type: (T[C iso] tag | ClassEph ref)
+    main.pony:63:15: pattern type: ClassEph ref
+    main.pony:63:22: matching T[C iso] tag with ClassEph ref^ could violate capabilities: tag isn't a subcap of ref^
+    main.pony:63:22: the compiler can't rule out that these types match, so their capabilities must fit
+    main.pony:63:22: matching (T[C iso] tag | ClassEph ref) with ClassEph ref^ could violate capabilities
+    main.pony:63:11: the match expression with the inadequate capability is here
+main.pony:66:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:65:35: the match type allows for more than one possibility with the same type as pattern type, but different capabilities. match type: (T[C iso^] box | None val)
+    main.pony:66:15: pattern type: ClassPlain ref
+    main.pony:66:22: matching T[C iso^] box with ClassPlain ref^ could violate capabilities: box isn't a subcap of ref^
+    main.pony:66:22: the compiler can't rule out that these types match, so their capabilities must fit
+    main.pony:66:22: matching (T[C iso^] box | None val) with ClassPlain ref^ could violate capabilities
+    main.pony:66:11: the match expression with the inadequate capability is here
+main.pony:69:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:68:34: match type: (T[C iso] ref | None val)
+    main.pony:69:15: pattern type: GenericClass[C iso^] ref
+    main.pony:69:22: only a ^ in a type argument keeps T[C iso] ref and GenericClass[C iso^] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:69:22: matching (T[C iso] ref | None val) with GenericClass[C iso^] ref^ could violate capabilities
+    main.pony:69:11: the match expression with the inadequate capability is here
+main.pony:72:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:71:47: match type: (T[C iso] ref | None val)
+    main.pony:72:15: pattern type: GenericClass[U8 val] ref
+    main.pony:72:22: only a ^ in a type argument keeps T[C iso] ref and GenericClass[U8 val] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:72:22: matching (T[C iso] ref | None val) with GenericClass[U8 val] ref^ could violate capabilities
+    main.pony:72:11: the match expression with the inadequate capability is here
+main.pony:75:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:74:43: match type: (T[C iso] ref | GenericClass[C iso^] ref)
+    main.pony:75:15: pattern type: GenericClass[C iso^] ref
+    main.pony:75:22: only a ^ in a type argument keeps T[C iso] ref and GenericClass[C iso^] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:75:22: matching (T[C iso] ref | GenericClass[C iso^] ref) with GenericClass[C iso^] ref^ could violate capabilities
+    main.pony:75:11: the match expression with the inadequate capability is here
+main.pony:78:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:77:34: match type: (T[C iso] ref | None val)
+    main.pony:78:15: pattern type: GenericTrait[C iso!] ref
+    main.pony:78:22: only a ^ in a type argument keeps T[C iso] ref and GenericTrait[C iso!] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:78:22: matching (T[C iso] ref | None val) with GenericTrait[C iso!] ref^ could violate capabilities
+    main.pony:78:11: the match expression with the inadequate capability is here
+main.pony:81:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:80:33: match type: (I[C iso] ref | None val)
+    main.pony:81:15: pattern type: GenericFits[C iso] ref
+    main.pony:81:22: only a ^ in a type argument keeps I[C iso] ref and GenericFits[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:81:22: matching (I[C iso] ref | None val) with GenericFits[C iso] ref^ could violate capabilities
+    main.pony:81:11: the match expression with the inadequate capability is here
+main.pony:84:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:83:38: match type: (I[C iso] ref | None val)
+    main.pony:84:15: pattern type: Interface ref
+    main.pony:84:22: only a ^ in a type argument keeps I[C iso] ref and Interface ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:84:22: matching (I[C iso] ref | None val) with Interface ref^ could violate capabilities
+    main.pony:84:11: the match expression with the inadequate capability is here
+main.pony:87:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:86:38: match type: (I[C iso] ref | None val)
+    main.pony:87:15: pattern type: GenericInterface[U8 val] ref
+    main.pony:87:22: only a ^ in a type argument keeps I[C iso] ref and GenericInterface[U8 val] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:87:22: matching (I[C iso] ref | None val) with GenericInterface[U8 val] ref^ could violate capabilities
+    main.pony:87:11: the match expression with the inadequate capability is here
+main.pony:90:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:89:41: match type: (I[C iso] ref | None val)
+    main.pony:90:15: pattern type: Both[C iso!] ref
+    main.pony:90:22: only a ^ in a type argument keeps I[C iso] ref and Both[C iso!] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:90:22: matching (I[C iso] ref | None val) with Both[C iso!] ref^ could violate capabilities
+    main.pony:90:11: the match expression with the inadequate capability is here
+main.pony:93:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:92:39: match type: (T[C iso^] ref | None val)
+    main.pony:93:15: pattern type: PlainClass[U8 val] ref
+    main.pony:93:22: only a ^ in a type argument keeps T[C iso^] ref and PlainClass[U8 val] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:93:22: matching (T[C iso^] ref | None val) with PlainClass[U8 val] ref^ could violate capabilities
+    main.pony:93:11: the match expression with the inadequate capability is here
+main.pony:96:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:95:45: match type: (T[C iso^] ref | None val)
+    main.pony:96:15: pattern type: PlainTrait[C iso!] ref
+    main.pony:96:22: only a ^ in a type argument keeps T[C iso^] ref and PlainTrait[C iso!] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:96:22: matching (T[C iso^] ref | None val) with PlainTrait[C iso!] ref^ could violate capabilities
+    main.pony:96:11: the match expression with the inadequate capability is here
+main.pony:99:42: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:98:33: match type: (T[C iso] ref, U8 val)
+    main.pony:99:42: pattern type: (GenericClass[C iso] ref, U8 val)
+    main.pony:99:23: only a ^ in a type argument keeps T[C iso] ref and GenericClass[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:99:42: matching (T[C iso] ref, U8 val) with (GenericClass[C iso] ref^, U8 val^) could violate capabilities
+    main.pony:99:11: the match expression with the inadequate capability is here
+main.pony:103:7: this capture violates capabilities
+    main.pony:103:5: match type: (I[C iso] ref | None val)
+    main.pony:103:10: pattern type: Interface ref
+    main.pony:103:10: only a ^ in a type argument keeps I[C iso] ref and Interface ref from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:103:10: matching (I[C iso] ref | None val) with Interface ref could violate capabilities

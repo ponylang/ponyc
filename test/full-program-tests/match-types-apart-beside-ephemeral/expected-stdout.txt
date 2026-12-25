@@ -1,0 +1,10 @@
+not a T[Y iso]
+IsY
+not a T[Eph]
+IsEph
+none
+nine
+not nine
+G
+none
+lines

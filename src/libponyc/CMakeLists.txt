@@ -107,6 +107,7 @@ add_library(libponyc STATIC
     type/subtype_ffi.c
     type/type_assume.c
     type/typealias.c
+    type/typeforms.c
     type/typeparam.c
     type/viewpoint.c
     verify/consumed_field.c

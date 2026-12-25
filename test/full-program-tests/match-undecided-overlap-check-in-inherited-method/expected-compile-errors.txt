@@ -3,5 +3,5 @@ main.pony:15:7: the compiler can't decide whether this pattern can match a value
     main.pony:15:7: pattern type: LoopI ref
     main.pony:15:7: the check that stopped compared this type: GrowBare[P1 val] ref
     main.pony:15:7: with this type: LoopI ref^
-    main.pony:15:7: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^, simplify the types, declare that one type provides the other with `is`, or, if they should never match, remove this pattern
+    main.pony:15:7: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types, declare that one type provides the other with `is`, or, if they should never match, remove this pattern
     main.pony:13:3: in C1.g
