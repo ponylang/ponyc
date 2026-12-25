@@ -3,6 +3,7 @@
 #include "literal.h"
 #include "postfix.h"
 #include "control.h"
+#include "infer.h"
 #include "reference.h"
 #include "call.h"
 #include "lambda.h"
@@ -1351,10 +1352,20 @@ static bool safe_to_write_through_ref_this(ast_t* ast, ast_t* type,
   return ok;
 }
 
+ast_result_t expr_pre_assign(pass_opt_t* opt, ast_t* ast)
+{
+  AST_GET_CHILDREN(ast, left, right);
+  bool stopped = false;
+
+  if(this_may_become_complete(opt, left, right) &&
+    !infer_visit_before_type(opt, &right, &stopped))
+    return AST_FATAL;
+
+  return AST_OK;
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
-  // Left and right are swapped in the AST to make sure we type check the
-  // right side before the left. Fetch them in the opposite order.
   pony_assert(ast_id(ast) == TK_ASSIGN);
   AST_GET_CHILDREN(ast, left, right);
   ast_t* l_type = ast_type(left);

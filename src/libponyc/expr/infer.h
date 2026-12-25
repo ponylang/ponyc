@@ -78,6 +78,13 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams);
 // doesn't always leave the loop.
 bool infer_needs_antecedent_type(ast_t* arg);
 
+// Visits `*value`, an argument or the right side of an assignment, in the expr
+// pass, before the parameter or the left side that it's for has a type. Stops
+// at the first part that may take a type from there, and sets `stopped`. A
+// later visit of `*value` does the rest. Returns false if the expr pass must
+// stop.
+bool infer_visit_before_type(pass_opt_t* opt, ast_t** value, bool* stopped);
+
 PONY_EXTERN_C_END
 
 #endif

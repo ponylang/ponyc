@@ -152,12 +152,17 @@ Also performs some "sugar" replacements that require knowledge of types.
 In a constructor, `this` is a `tag` where some field may have no value, except
 on the left side of a field access. The flow pass's walk computes where that is
 (flow_this_incomplete). The answer can depend on the types of code that runs
-earlier but has none yet. So where a use of `this` itself fails because it's a
-`tag`, and every field could have a value once that code has types, this pass
-gives `this` its full type (assume_complete_this). The flow pass checks that
-use. The walk also computes whether an assignment whose result isn't used has an
-old value to take its type from (flow_has_previous_value), and whether a value
-in a type error may already be consumed (flow_maybe_consumed).
+earlier but has none yet. So if that can change the answer for a `this` in the
+receiver of a call, this pass types the arguments first. It does the same with
+the right side of an assignment for a `this` in the left side. It stops at the
+first part that may take a type from the receiver or the left side, such as an
+array literal. So where a use of `this` itself fails because it's a `tag`, and
+every field could have a value once the rest has types, this pass gives `this`
+its full type (assume_complete_this). The flow pass checks that use.
+
+The walk also computes whether an assignment whose result isn't used has an old
+value to take its type from (flow_has_previous_value), and whether a value in a
+type error may already be consumed (flow_maybe_consumed).
 
 Mutates the AST extensively.
 

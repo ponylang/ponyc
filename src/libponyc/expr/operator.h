@@ -15,6 +15,10 @@ PONY_EXTERN_C_BEGIN
 
 bool expr_identity(pass_opt_t* opt, ast_t* ast);
 bool expr_assign(pass_opt_t* opt, ast_t* ast);
+
+// Runs before the visit of a TK_ASSIGN's children. Types the right side, which
+// runs first, if the type of a `this` in the left side may depend on it.
+ast_result_t expr_pre_assign(pass_opt_t* opt, ast_t* ast);
 bool expr_as(pass_opt_t* opt, ast_t** astp);
 bool expr_consume(pass_opt_t* opt, ast_t* ast);
 

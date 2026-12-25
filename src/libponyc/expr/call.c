@@ -4241,9 +4241,10 @@ static void mark_own_type(pass_opt_t* opt, ast_t* arg)
     ast_add_internal_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab);
 }
 
-// Marks the arguments of `call` that has_own_type is true for. They must not
-// have types yet. Only a call that can run more than one method, and that uses
-// a name or is a partial application, needs the marks.
+// Marks the arguments of `call` that has_own_type is true for. An argument must
+// have no type yet, or have been through mark_own_type before it got one. Only
+// a call that can run more than one method, and that uses a name or is a
+// partial application, needs the marks.
 static void mark_args_with_own_type(pass_opt_t* opt, ast_t* call)
 {
   AST_GET_CHILDREN(call, lhs, positional, namedargs);
@@ -4286,6 +4287,36 @@ static void mark_args_with_own_type(pass_opt_t* opt, ast_t* call)
     mark_own_type(opt, ast_childidx(named, 1));
 }
 
+// Visits the arguments of `call` in the expr pass, in the order in which they
+// run, up to the first part that can take a type from a parameter. Returns
+// false if the expr pass must stop.
+static bool visit_args_before_receiver(pass_opt_t* opt, ast_t* call)
+{
+  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+  bool stopped = false;
+
+  for(ast_t* arg = ast_child(positional); !stopped && (arg != NULL);
+    arg = ast_sibling(arg))
+  {
+    mark_own_type(opt, arg);
+
+    if(!infer_visit_before_type(opt, &arg, &stopped))
+      return false;
+  }
+
+  for(ast_t* named = ast_child(namedargs); !stopped && (named != NULL);
+    named = ast_sibling(named))
+  {
+    ast_t* arg = ast_childidx(named, 1);
+    mark_own_type(opt, arg);
+
+    if(!infer_visit_before_type(opt, &arg, &stopped))
+      return false;
+  }
+
+  return true;
+}
+
 ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -4302,6 +4333,13 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
     if(cr != AST_OK)
       return cr;
   }
+
+  // The arguments run before the receiver, except those of an infix operator.
+  if(!ast_has_annotation(ast, INFIX_BINOP_ANNOTATION, opt->strtab) &&
+    (this_may_become_complete(opt, lhs, ast_childidx(ast, 1)) ||
+    this_may_become_complete(opt, lhs, ast_childidx(ast, 2))) &&
+    !visit_args_before_receiver(opt, ast))
+    return AST_FATAL;
 
   // Type the LHS.
   ast_result_t r = ast_visit(&lhs, pass_pre_expr, pass_expr, opt, PASS_EXPR);

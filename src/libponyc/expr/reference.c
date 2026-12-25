@@ -2919,6 +2919,90 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+static bool has_this_that_may_become_complete(pass_opt_t* opt, ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_THIS:
+      return !is_field_receiver(ast, NULL) && flow_this_incomplete(opt, ast) &&
+        flow_this_may_be_complete(opt, ast);
+
+    // Of a lambda, only the captures run where it is written.
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return has_this_that_may_become_complete(opt, ast_childidx(ast, 4));
+
+    // Of an object literal, only the values of its fields do. In an actor
+    // literal, a `this` in them is the new actor.
+    case TK_OBJECT:
+    {
+      if(object_literal_is_actor(ast))
+        return false;
+
+      for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
+        m = ast_sibling(m))
+      {
+        if(((ast_id(m) == TK_FVAR) || (ast_id(m) == TK_FLET) ||
+          (ast_id(m) == TK_EMBED)) &&
+          has_this_that_may_become_complete(opt, ast_childidx(m, 2)))
+          return true;
+      }
+
+      return false;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(has_this_that_may_become_complete(opt, child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `ast` has an assignment that runs where it is written.
+static bool has_assignment(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_ASSIGN:
+      return true;
+
+    // Of a lambda, only the captures run where it is written.
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return has_assignment(ast_childidx(ast, 4));
+
+    // The methods of an object literal.
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return false;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(has_assignment(child))
+      return true;
+  }
+
+  return false;
+}
+
+bool this_may_become_complete(pass_opt_t* opt, ast_t* ast, ast_t* earlier)
+{
+  // Only an assignment gives a field its value. This check comes first because
+  // the others take longer.
+  ast_t* method = opt->check.frame->method;
+  return (method != NULL) && (ast_id(method) == TK_NEW) &&
+    has_assignment(earlier) && has_this_that_may_become_complete(opt, ast);
+}
+
 bool assume_complete_this(pass_opt_t* opt, ast_t* value)
 {
   ast_t* this_node = value;

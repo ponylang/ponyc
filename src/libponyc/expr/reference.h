@@ -25,6 +25,13 @@ bool expr_nominal(pass_opt_t* opt, ast_t** astp);
 bool expr_fun(pass_opt_t* opt, ast_t* ast);
 bool expr_compile_intrinsic(pass_opt_t* opt, ast_t* ast);
 
+// Whether `ast`, the receiver of a call or the left side of an assignment, has
+// a `this` that is a tag as far as the types so far show, but that may get its
+// full type once `earlier` has types. `earlier` runs before `ast`: it's a list
+// of the call's arguments, or the right side of the assignment. For the expr
+// pass, before `ast` has types.
+bool this_may_become_complete(pass_opt_t* opt, ast_t* ast, ast_t* earlier);
+
 // In a constructor, the expr pass can type a `this` as a tag only because code
 // that runs earlier has no types yet (flow_this_incomplete). If `value` is such
 // a `this`, itself or as the value of a sequence, gives it the type that it has

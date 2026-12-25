@@ -22,12 +22,15 @@ bool verify_short_circuit_param(pass_opt_t* opt, ast_t* def_arg);
 // In a constructor, whether some field of the type being checked can have no
 // value where `this_node` is used. `this_node` is a `this` in the method being
 // checked. False if that method isn't a constructor, and where nothing can run
-// the code. For the expr pass, while it types `this_node`.
+// the code. For the expr pass, before or while it types `this_node`.
 //
-// The expr pass can type `this_node` before code that runs earlier: the
-// arguments of a call or of a partial application whose receiver holds
-// `this_node`, the value of an assignment whose left side holds it, and an
-// earlier argument of a call whose type arguments are inferred. In that code,
+// The expr pass can type `this_node` before code that runs earlier: an argument
+// of a call or of a partial application whose receiver holds `this_node`, the
+// value of an assignment whose left side holds it, and an earlier argument of a
+// call whose type arguments are inferred. It types the first two of these early
+// if the type of `this_node` may depend on them (this_may_become_complete), up
+// to a part that may take a type from the parameter or the left side. In code
+// without types,
 // every `and` and `or` counts as one that can skip its right operand, and a
 // match without an else clause as one where no case can match. So the answer
 // can be true where every field has a value. flow_this_may_be_complete returns
