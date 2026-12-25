@@ -102,7 +102,7 @@ jobs:
         run: |
           $env:PONY_TEST_DEBUGGER = & .ci-scripts/test-debugger.ps1 lldb
           $env:PONY_DEBUG = "1"
-          ctest --preset windows-x86-64-debug -L ci-core
+          ctest --preset windows-x86-64-debug -L ci-core -LE frontend
       - name: Build pony-compiler tests
         id: compiler-tests-build
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
@@ -182,7 +182,7 @@ jobs:
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
           $env:PONY_DEBUG = "1"
-          ctest --preset windows-arm64-debug -L ci-core
+          ctest --preset windows-arm64-debug -L ci-core -LE frontend
       - name: Test pony-doc
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset windows-arm64-debug -R pony-doc-tests
@@ -248,7 +248,7 @@ jobs:
           cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+        run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core -LE frontend
       - name: Check FFI symbols
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug --no-tests=error -R '^macos-ffi-symbols$'
@@ -314,7 +314,7 @@ jobs:
           cmake --build --preset armv8-debug
       - name: Test with Debug Runtime
         if: steps.debug-build.outcome == 'success'
-        run: PONY_DEBUG=1 ctest --preset armv8-debug -L ci-core
+        run: PONY_DEBUG=1 ctest --preset armv8-debug -L ci-core -LE frontend
       - name: Check FFI symbols
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: ctest --preset armv8-debug --no-tests=error -R '^macos-ffi-symbols$'
@@ -401,7 +401,7 @@ jobs:
           cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+        run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core -LE frontend
       - name: Test pony-doc
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-doc-tests
@@ -520,7 +520,7 @@ jobs:
             -w /home/pony/project \
             -e PONY_DEBUG=1 \
             ${{ matrix.image }} \
-            ctest --preset armv8-a-debug -L ci-core
+            ctest --preset armv8-a-debug -L ci-core -LE frontend
       - name: Test pony-doc
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |

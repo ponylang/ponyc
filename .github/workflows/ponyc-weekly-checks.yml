@@ -64,6 +64,11 @@ jobs:
     if: needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
 
+    # To stay under the six-hour job limit, these jobs test debug code
+    # generation only with the debug runtime, and release code generation only
+    # with the release runtime. They also leave out the frontend tests, which
+    # use nothing that these directives change. The always-assert job runs
+    # those.
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -100,9 +105,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
           export PONY_TEST_DEBUGGER
           export PONY_FULL_PROGRAM_TIMEOUT=120
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
-          ctest --preset x86-64-debug -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L "ci-core|ci-weekly" -LE frontend
       - name: Build Release Runtime
         run: |
           cmake --preset x86-64-release -DPONY_USES=${{ matrix.directives }}
@@ -111,9 +114,7 @@ jobs:
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
           export PONY_TEST_DEBUGGER
-          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
-          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
+          ctest --preset x86-64-release -L "ci-core|ci-weekly" -LE frontend
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -477,7 +478,10 @@ jobs:
       # others.
       - name: Test ci-core
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'ci-core' }}
-        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-core -E "^stdlib$"
+        # The thread sanitizer jobs leave out the frontend tests: those are for
+        # the compiler front end, which runs on one thread. full-programs tests
+        # the runtime's threads.
+        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-core ${{ contains(matrix.directives, 'thread_sanitizer') && '-LE frontend' || '' }} -E "^stdlib$"
       - name: Test ci-weekly
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'weekly-stdlib' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-weekly

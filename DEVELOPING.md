@@ -30,7 +30,7 @@ Use `-L` to select tests by label. This example runs the core tests.
 ctest --preset debug -L ci-core
 ```
 
-The `frontend-programs` test has the `frontend` label: its programs' results don't change with the target. Add `-LE frontend` to leave it out. The tier 3 VM jobs do this in their `ci-core` steps. [test/frontend-programs/README.md](test/frontend-programs/README.md) says which programs belong in that test.
+The `frontend-programs` test has the `frontend` label: its programs' results don't change with the target. Add `-LE frontend` to leave it out. Many scheduled CI jobs do this. [test/frontend-programs/README.md](test/frontend-programs/README.md) says which programs belong in that test.
 
 To run the tool tests, first build their test binaries.
 

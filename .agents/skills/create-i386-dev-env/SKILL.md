@@ -495,19 +495,13 @@ re-run the build block above. For exact CI parity, the tier-3 `i386-linux` job
 (`.github/workflows/ponyc-tier3.yml`) runs more than this. After the debug build and the
 hello-world check, in order:
 
-- `PONY_DEBUG=1 ctest --preset debug -L ci-core -LE frontend -E '^stdlib$'`,
-  `PONY_DEBUG=1 ctest --preset debug -L ci-weekly -E '^inherit-programs$'` and
-  `PONY_DEBUG=1 ctest --preset debug -R "^stdlib-per-package$"` (debug runtime, debug
-  codegen)
-- `ctest --preset debug -R "^full-programs$"` and
-  `ctest --preset debug -R "^stdlib-per-package$"` (debug runtime, release codegen)
+- `PONY_DEBUG=1 ctest --preset debug -L 'ci-core|ci-weekly' -LE frontend -E '^(stdlib|inherit-programs)$'`
+  and `PONY_DEBUG=1 ctest --preset debug -R "^stdlib-per-package$"` (debug runtime,
+  debug codegen)
 - `cmake --preset release` and `cmake --build --preset release`
-- `PONY_DEBUG=1 ctest --preset release -L ci-core -LE frontend -E '^stdlib$'`,
-  `PONY_DEBUG=1 ctest --preset release -L ci-weekly -E '^inherit-programs$'` and
-  `PONY_DEBUG=1 ctest --preset release -R "^stdlib-per-package$"` (release runtime, debug
+- `ctest --preset release -L 'ci-core|ci-weekly' -LE frontend -E '^(stdlib|inherit-programs)$'`
+  and `ctest --preset release -R "^stdlib-per-package$"` (release runtime, release
   codegen)
-- `ctest --preset release -R "^full-programs$"` and
-  `ctest --preset release -R "^stdlib-per-package$"` (release runtime, release codegen)
 - `ctest --preset debug -R pony-doc-tests`, `ctest --preset debug -R pony-lint-tests`
   and `ctest --preset debug -R pony-lsp-tests`
 
