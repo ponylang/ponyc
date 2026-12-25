@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix type argument inference with an array literal that isn't the value of an argument ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
 - Fix the types in the error for conflicting type arguments ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Fix inferred type arguments that depend on the order of the arguments ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Fix calls on unions and intersections that depend on the order of the types ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))
@@ -649,6 +650,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject calls that only compiled because of an unrelated array literal ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
 - Reject inferred type arguments that depend on the order of types ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Reject calls on unions and intersections whose types can't be combined ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))
 - Report unneeded cases and casts on viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))

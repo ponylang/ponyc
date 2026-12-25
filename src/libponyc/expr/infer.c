@@ -431,7 +431,7 @@ static bool subtree_has_dependent(ast_t* node, ast_t* argument)
     case TK_BARELAMBDA:
     case TK_OBJECT:
     case TK_AS:
-      return antecedent_is_argument(node, argument, false);
+      return antecedent_is_argument(node, argument, true);
 
     default:
       break;
@@ -454,7 +454,9 @@ static bool subtree_has_dependent(ast_t* node, ast_t* argument)
 
 static bool is_antecedent_dependent(ast_t* arg)
 {
-  return subtree_has_dependent(arg, arg);
+  // subtree_has_dependent doesn't look inside an array literal that isn't in
+  // the value. A `break [3]` in it can still be the value of a loop around it.
+  return subtree_has_dependent(arg, arg) || infer_needs_antecedent_type(arg);
 }
 
 // True when a lambda or bare lambda has any parameter without an explicit
@@ -517,10 +519,7 @@ static bool may_jump_away_in_expr_pass(ast_t* node)
 // loop, so an expression in that value isn't certain to need the type. It still
 // counts if the loop is below a node that visit_to_needed can't enter
 // (visits_children_first).
-//
-// `value_only` is as for antecedent_is_argument.
-static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain,
-  bool value_only)
+static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
 {
   switch(ast_id(node))
   {
@@ -535,10 +534,11 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain,
       else
         needs_type = lambda_has_untyped_params(node);
 
-      if(!needs_type)
-        break;
+      if(needs_type && antecedent_is_argument(node, argument, true))
+        return true;
 
-      return antecedent_is_argument(node, argument, value_only);
+      // A break in an element can still give a loop around it its value.
+      break;
     }
 
     // Object literals and `as` casts always have explicit types.
@@ -559,13 +559,13 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain,
   for(ast_t* child = ast_child(node); child != NULL;
     child = ast_sibling(child))
   {
-    // If the visit of the body can find that it always leaves the loop, only
-    // an expression that gives the `until` condition its own value counts.
-    ast_t* target = (certain && is_until_cond(child) &&
-      may_jump_away_in_expr_pass(ast_child(node))) ? child : argument;
+    // The visit of the body can find that it always leaves the loop. Then a
+    // break in the `until` condition gives its value to nothing.
+    if(certain && is_until_cond(child) &&
+      may_jump_away_in_expr_pass(ast_child(node)))
+      continue;
 
-    if(subtree_needs_antecedent(child, target, certain, value_only) &&
-      antecedent_is_argument(target, argument, value_only))
+    if(subtree_needs_antecedent(child, argument, certain))
       return true;
   }
 
@@ -574,7 +574,7 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain,
 
 bool infer_needs_antecedent_type(ast_t* arg)
 {
-  return subtree_needs_antecedent(arg, arg, false, false);
+  return subtree_needs_antecedent(arg, arg, false);
 }
 
 // Visits `*node`, a part of `argument`, in the expr pass, up to the first part
@@ -583,12 +583,12 @@ bool infer_needs_antecedent_type(ast_t* arg)
 // finds in loop bodies, nothing is visited. Returns false if the expr pass must
 // stop.
 static bool visit_to_needed(pass_opt_t* opt, ast_t** node, ast_t* argument,
-  bool value_only, bool* stopped)
+  bool* stopped)
 {
-  if(subtree_needs_antecedent(*node, argument, false, value_only))
+  if(subtree_needs_antecedent(*node, argument, false))
   {
     if(((*node == argument) || is_until_cond(*node)) &&
-      subtree_needs_antecedent(*node, argument, true, value_only))
+      subtree_needs_antecedent(*node, argument, true))
     {
       *stopped = true;
       return true;
@@ -600,7 +600,7 @@ static bool visit_to_needed(pass_opt_t* opt, ast_t** node, ast_t* argument,
 
     for(ast_t* child = ast_child(*node); ok && !*stopped && (child != NULL);
       child = ast_sibling(child))
-      ok = visit_to_needed(opt, &child, argument, value_only, stopped);
+      ok = visit_to_needed(opt, &child, argument, stopped);
 
     if(pop)
       frame_pop(&opt->check);
@@ -2518,13 +2518,12 @@ static bool may_determine_unbound(infer_record_t* records, ast_t* typeparams,
 
 // Visits the arguments that the caller skipped and that may determine a type
 // parameter that has no default and is still undetermined. The call is an
-// error if it stays undetermined. If `value_only` is false, a visit also stops
-// at an array literal or a lambda that isn't in the value of the argument. Sets
-// `visited` if an argument was visited completely, and `has_untyped` if a visit
-// reported an error. Returns false if the expr pass must stop.
+// error if it stays undetermined. Sets `visited` if an argument was visited
+// completely, and `has_untyped` if a visit reported an error. Returns false if
+// the expr pass must stop.
 static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
-  ast_t* typeparams, ast_t* params, ast_t* positional, bool value_only,
-  bool* visited, bool* has_untyped)
+  ast_t* typeparams, ast_t* params, ast_t* positional, bool* visited,
+  bool* has_untyped)
 {
   size_t errors = errors_get_count(opt->check.errors);
   ast_t* param = ast_child(params);
@@ -2539,7 +2538,7 @@ static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
 
     bool stopped = false;
 
-    if(!visit_to_needed(opt, &arg, arg, value_only, &stopped))
+    if(!visit_to_needed(opt, &arg, arg, &stopped))
       return false;
 
     if(!stopped)
@@ -2574,17 +2573,12 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   infer_record_t* records = record_args(opt, typeparams, other_typeparams,
     params, positional, count, &has_untyped);
 
-  for(int round = 0; visit_args && (round < 2); round++)
+  if(visit_args)
   {
-    // An argument such as an `if` with an array literal in its condition only
-    // gets visited in the second round. The branches can need the parameter's
-    // type to combine, and in the first round, another argument can determine
-    // it. If none does, the call is an error without the second round.
-    bool value_only = round == 1;
     bool visited = false;
 
     if(!visit_waiting_args(opt, records, typeparams, params, positional,
-      value_only, &visited, &has_untyped))
+      &visited, &has_untyped))
     {
       free_records(records, count);
       ast_free_unattached(all_typeparams);

@@ -1,3 +1,62 @@
+## Fix type argument inference with an array literal that isn't the value of an argument
+
+An array literal in an argument could keep `ponyc` from using the argument to infer a type argument, even if the literal wasn't its value. In this program, the first call compiled, and the second one was an error. Only the condition is different:
+
+```pony
+primitive P
+  fun two[A: Any val](x: A, y: A) => None
+
+  fun apply(c: Bool) =>
+    two(U8(1), if c then U8(1) else None end)
+    two(U8(1), if [true].contains(c) then U8(1) else None end)
+```
+
+Both calls now compile. The same happened with an array literal in the condition of a `while` or a `repeat`, in the operand or a guard of a `match`, and in the `then` of a `try`. It also happened with one that a method is called on, such as `[U8(1)].size()` in `two(None, if c then [U8(1)].size() else None end)`.
+
+## Reject calls that only compiled because of an unrelated array literal
+
+Some generic calls compiled only because an argument had an array literal that wasn't its value. This one compiled with `if [true].contains(c)`, but not with `if c`:
+
+```pony
+primitive P
+  fun app[A: Any val](x: A, y: Array[A] val) => None
+
+  fun apply(c: Bool, v: Array[U8] val) =>
+    app(U8(1), if [true].contains(c) then [as U8: 3] else v end)
+```
+
+`[as U8: 3]` is only an `Array[U8] val` if the type of the parameter is known. Without that, it's an `Array[U8] ref`, which doesn't fit. Now the call is an error with both conditions. Write the type argument.
+
+Before:
+
+```pony
+    app(U8(1), if [true].contains(c) then [as U8: 3] else v end)
+```
+
+After:
+
+```pony
+    app[U8](U8(1), if [true].contains(c) then [as U8: 3] else v end)
+```
+
+`ponyc` can also infer another type argument than before. Here it inferred `Square` from `s`, because it didn't use the `if`. Now it uses the `if` too and infers `Shape`, so the assignment is an error:
+
+```pony
+trait val Shape
+trait val Square is Shape
+
+interface val Eater[A: Any val]
+  fun eat(x: A)
+
+primitive P
+  fun feed[A: Any val](eater: Eater[A], x: A): Array[A] => [x]
+
+  fun apply(c: Bool, e: Eater[Shape], s: Square) =>
+    let a: Array[Square] = feed(if [true].contains(c) then e else e end, s)
+```
+
+Write `feed[Square]` to keep the old type. The same goes for `[e](0)?` in place of the `if`, because the array literal isn't the value of the argument there either.
+
 ## Fix inferred type arguments that depend on the order of the arguments
 
 When the arguments of a generic call give more than one type for a type parameter, whether the call compiled could depend on the order of the arguments. The first of these calls was an error, although `Animal` works for all three arguments:

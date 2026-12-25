@@ -68,14 +68,13 @@ bool type_mentions_typeparams(ast_t* type, ast_t* typeparams);
 // one of its members, or NULL).
 ast_t* antecedent_prune(ast_t* type, ast_t* typeparams);
 
-// True when the argument subtree contains a dependent expression that lacks
-// explicit types and can fail if visited before the parameter type is
-// reified. Unlike is_antecedent_dependent (which marks any dependent
-// expression), this returns false for arrays with an `as` type and lambdas
-// with all parameters typed. It can be true for an argument that needs no type:
-// the expression can be outside the value of the argument, such as in the
-// condition of an `if`, or need a type only if the body of a repeat loop
-// doesn't always leave the loop.
+// True when an expression in the argument takes its type from the parameter
+// type, lacks explicit types, and can fail if visited before the parameter type
+// is reified. Unlike is_antecedent_dependent (which marks any dependent
+// expression), this returns false for arrays with an `as` type and lambdas with
+// all parameters typed. It can be true for an argument that needs no type: the
+// expression can be the value of a break in the condition of a repeat loop, and
+// that value isn't used if the loop's body always leaves the loop.
 bool infer_needs_antecedent_type(ast_t* arg);
 
 // Visits `*value`, an argument or the right side of an assignment, in the expr
