@@ -625,6 +625,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash with a lambda or an object literal in an inherited method ([PR #8742](https://github.com/ponylang/ponyc/pull/8742))
 - Fix rejection of `this` in a constructor when it goes through another expression ([PR #8759](https://github.com/ponylang/ponyc/pull/8759))
 - Fix wrong errors, crashes and slow compiles in match checks ([PR #8758](https://github.com/ponylang/ponyc/pull/8758))
+- Fix rejection of literals with several lambda types in a constraint ([PR #8762](https://github.com/ponylang/ponyc/pull/8762))
 
 ### Added
 
