@@ -2795,22 +2795,9 @@ bool expr_digestof(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-bool expr_this(pass_opt_t* opt, ast_t* ast)
+// The type of `ast`, a `this`, if every field has a value. NULL after an error.
+static ast_t* complete_this_type(pass_opt_t* opt, ast_t* ast)
 {
-  if(opt->check.frame->def_arg != NULL)
-  {
-    ast_error(opt->check.errors, ast,
-      "can't reference 'this' in a default argument");
-    return false;
-  }
-
-  if(ast_id(ast_child(opt->check.frame->method)) == TK_AT)
-  {
-    ast_error(opt->check.errors, ast,
-      "can't reference 'this' in a bare method");
-    return false;
-  }
-
   token_id cap = cap_for_this(&opt->check);
 
   // In a class's or trait's `_final`, `this` is a tag except as the receiver
@@ -2861,7 +2848,7 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
     {
       ast_error(opt->check.errors, ast, "couldn't create a type for 'this'");
       ast_free(type);
-      return false;
+      return NULL;
     }
 
     typearg = ast_sibling(typearg);
@@ -2874,32 +2861,82 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
   {
     ast_error(opt->check.errors, ast, "couldn't create a type for 'this'");
     ast_free(type);
-    return false;
+    return NULL;
   }
 
   if(!expr_nominal(opt, &nominal))
   {
     ast_error(opt->check.errors, ast, "couldn't create a type for 'this'");
     ast_free(type);
+    return NULL;
+  }
+
+  return arrow ? ast_parent(nominal) : nominal;
+}
+
+bool expr_this(pass_opt_t* opt, ast_t* ast)
+{
+  if(opt->check.frame->def_arg != NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "can't reference 'this' in a default argument");
     return false;
   }
+
+  if(ast_id(ast_child(opt->check.frame->method)) == TK_AT)
+  {
+    ast_error(opt->check.errors, ast,
+      "can't reference 'this' in a bare method");
+    return false;
+  }
+
+  ast_t* type = complete_this_type(opt, ast);
+
+  if(type == NULL)
+    return false;
 
   // In a constructor, `this` is a `tag` until every field has a value. On the
   // left side of a field access it keeps its capability, so that the
   // constructor can assign the field, and read it once it has a value.
   if(!is_field_receiver(ast, NULL) && flow_this_incomplete(opt, ast))
   {
-    ast_t* tag_type = set_start_cap_and_ephemeral(nominal, TK_TAG, TK_NONE);
+    // `this` has an arrow type only in a box method.
+    pony_assert(ast_id(type) == TK_NOMINAL);
+    ast_t* tag_type = set_start_cap_and_ephemeral(type, TK_TAG, TK_NONE);
     ast_setflag(tag_type, AST_FLAG_INCOMPLETE);
-    ast_replace(&nominal, tag_type);
+
+    if(tag_type != type)
+      ast_free_unattached(type);
+
+    type = tag_type;
   }
 
-  if(arrow)
-    type = ast_parent(nominal);
-  else
-    type = nominal;
-
   ast_settype(ast, type);
+  return true;
+}
+
+bool assume_complete_this(pass_opt_t* opt, ast_t* value)
+{
+  ast_t* this_node = value;
+
+  while(ast_id(this_node) == TK_SEQ)
+    this_node = ast_childlast(this_node);
+
+  if((ast_id(this_node) != TK_THIS) || (ast_type(this_node) == NULL) ||
+    !ast_checkflag(ast_type(this_node), AST_FLAG_INCOMPLETE) ||
+    !flow_this_may_be_complete(opt, this_node))
+    return false;
+
+  ast_t* type = complete_this_type(opt, this_node);
+
+  if(type == NULL)
+    return false;
+
+  for(ast_t* v = value; v != this_node; v = ast_childlast(v))
+    ast_settype(v, ast_dup(type));
+
+  ast_settype(this_node, type);
+  ast_setflag(this_node, AST_FLAG_ASSUMED_COMPLETE);
   return true;
 }
 

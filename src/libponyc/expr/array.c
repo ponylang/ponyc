@@ -782,7 +782,17 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
         errorframe_report(&frame, opt->check.errors);
         return false;
       }
-      else if(!is_subtype(c_type, w_type, &info, opt))
+
+      bool fits = is_subtype(c_type, w_type, &info, opt);
+
+      if(!fits && assume_complete_this(opt, ele))
+      {
+        errorframe_discard(&info);
+        c_type = ast_type(ele);
+        fits = is_subtype(c_type, w_type, &info, opt);
+      }
+
+      if(!fits)
       {
         ast_error_frame(&frame, ele,
           "array element not a subtype of specified array type");

@@ -25,6 +25,14 @@ bool expr_nominal(pass_opt_t* opt, ast_t** astp);
 bool expr_fun(pass_opt_t* opt, ast_t* ast);
 bool expr_compile_intrinsic(pass_opt_t* opt, ast_t* ast);
 
+// In a constructor, the expr pass can type a `this` as a tag only because code
+// that runs earlier has no types yet (flow_this_incomplete). If `value` is such
+// a `this`, itself or as the value of a sequence, gives it the type that it has
+// once every field has a value, and returns true. That frees the old type of
+// `value`. The flow pass then reports an error if some field may have none. So
+// call it only where the program has an error if `value` is a tag.
+bool assume_complete_this(pass_opt_t* opt, ast_t* value);
+
 // Whether `def`, a local or parameter of type `type`, is defined outside the
 // recover that encloses the current expression, and `type` isn't sendable.
 bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type);

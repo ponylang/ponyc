@@ -344,6 +344,9 @@ typedef enum sc_query_t
   SC_QUERY_NONE,
   // Some field has no value (flow_this_incomplete).
   SC_QUERY_INCOMPLETE,
+  // Some field has no value, even if the untyped code skips no part
+  // (flow_this_may_be_complete).
+  SC_QUERY_STAYS_INCOMPLETE,
   // The local or `this` is consumed (flow_maybe_consumed).
   SC_QUERY_CONSUMED,
   // Some target of the assignment has no value (flow_has_previous_value).
@@ -368,7 +371,9 @@ typedef struct sc_ctx_t
   // TK_WHILE-owned TK_VAR declarations to SC_UNDEFINED.
   ast_t* rewalk_while_scope;
   // Each `this`, except the left side of a field access, that the expr pass
-  // typed as if every field had a value, where some field can have none.
+  // typed as if every field had a value, where some field can have none. If
+  // assume_complete_this gave the `this` its type, the program has an error.
+  // Otherwise the compiler does.
   sc_ast_set_t incomplete_this;
   // TK_VAR nodes that already have a "not assigned in all code paths" error,
   // an undefined-read error or a "the left side is undefined" error. A scope
@@ -3278,11 +3283,13 @@ static bool sc_is_untyped(const sc_ctx_t* ctx, ast_t* ast)
 
 // Whether a query treats the untyped `ast` as code that can skip a part: the
 // right operand of an `and` or `or`, or every case of a match without an else
-// clause. The query for an assignment doesn't, because that could reject a
-// valid program. The other queries do.
+// clause. The query for an assignment and the one for whether `this` stays
+// incomplete don't, because that could reject a valid program. The other
+// queries do.
 static bool sc_untyped_can_skip(const sc_ctx_t* ctx, ast_t* ast)
 {
-  return (ctx->query != SC_QUERY_NO_VALUE) && sc_is_untyped(ctx, ast);
+  return (ctx->query != SC_QUERY_NO_VALUE) &&
+    (ctx->query != SC_QUERY_STAYS_INCOMPLETE) && sc_is_untyped(ctx, ast);
 }
 
 // Whether `target`, or a target in it, is the key (def, path).
@@ -5128,7 +5135,8 @@ static void sc_meet_query_node(sc_ctx_t* ctx, sc_state_t* state, bool found)
 // reference to a local.
 static bool sc_query_node_found(sc_ctx_t* ctx, const sc_state_t* state)
 {
-  if(ctx->query == SC_QUERY_INCOMPLETE)
+  if((ctx->query == SC_QUERY_INCOMPLETE) ||
+    (ctx->query == SC_QUERY_STAYS_INCOMPLETE))
     return !sc_all_fields_defined(ctx, state);
 
   pony_assert(ctx->query == SC_QUERY_CONSUMED);
@@ -6288,7 +6296,7 @@ static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
   ctx.query_region = region;
   ctx.quiet = true;
 
-  if(query == SC_QUERY_INCOMPLETE)
+  if((query == SC_QUERY_INCOMPLETE) || (query == SC_QUERY_STAYS_INCOMPLETE))
   {
     // A field that has a value after a statement has one after each later
     // statement: a statement that leaves a field consumed is an error. So once
@@ -6329,6 +6337,14 @@ bool flow_this_incomplete(pass_opt_t* opt, ast_t* this_node)
 
   return (ast_id(opt->check.frame->method) == TK_NEW) &&
     sc_run_query(opt, this_node, SC_QUERY_INCOMPLETE);
+}
+
+bool flow_this_may_be_complete(pass_opt_t* opt, ast_t* this_node)
+{
+  pony_assert(ast_id(this_node) == TK_THIS);
+
+  return (ast_id(opt->check.frame->method) != TK_NEW) ||
+    !sc_run_query(opt, this_node, SC_QUERY_STAYS_INCOMPLETE);
 }
 
 bool flow_maybe_consumed(pass_opt_t* opt, ast_t* ref)
@@ -6562,9 +6578,21 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
   {
     for(size_t i = 0; i < ctx.incomplete_this.count; i++)
     {
-      ast_error(opt->check.errors, ctx.incomplete_this.items[i],
-        "internal error: 'this' was checked as if all fields were defined, but "
-        "some field may not be");
+      ast_t* this_node = ctx.incomplete_this.items[i];
+
+      if(ast_checkflag(this_node, AST_FLAG_ASSUMED_COMPLETE))
+      {
+        ast_error(opt->check.errors, this_node,
+          "can't use 'this' as %s here, because some field may not be defined",
+          ast_print_type(ast_type(this_node), opt->strtab));
+        ast_error_continue(opt->check.errors, this_node,
+          "until all fields are defined, 'this' is a tag");
+      } else {
+        ast_error(opt->check.errors, this_node,
+          "internal error: 'this' was checked as if all fields were defined, "
+          "but some field may not be");
+      }
+
       ok = false;
     }
   }

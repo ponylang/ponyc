@@ -15532,17 +15532,17 @@ Choose the element in each branch:
     let first: Paint tag = if flag then this else other end
 ```
 
-One unusual kind of valid code can stop compiling: an expression that uses `this`, and that also sets the last field in the right operand of an `and` or `or` that isn't `Bool`'s. An example is a call on `this` whose argument sets the field. Here `mask` is a `U8`, and `mix_with` is a `fun ref` that takes one:
+One unusual kind of valid code can stop compiling. In it, the right operand of an `and` or `or` that isn't `Bool`'s sets the last field, and the same expression uses `this` as the value of an `if` or another control expression, in a tuple, as the operand of a `match`, as the receiver of a `.>` call to a `tag` method whose result is used, or to infer a type. Here `mask` is a `U8`, and `mix_with` is a `fun ref` that takes one:
 
 ```pony
-    mix_with(mask and (code = 1; U8(3)))
+    (if flag then this else other end).mix_with(mask and (code = 1; U8(3)))
 ```
 
 Set the field in an earlier statement:
 
 ```pony
     let m = mask and (code = 1; U8(3))
-    mix_with(m)
+    (if flag then this else other end).mix_with(m)
 ```
 
 ## Fix compiler crash when an `iftype` condition rules out a type parameter's capability

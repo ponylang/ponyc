@@ -42,7 +42,13 @@ enum
   AST_FLAG_DONE_2       = 0x40000,
   AST_FLAG_ERROR_2      = 0x80000,
   AST_FLAG_JUMPS_AWAY   = 0x100000, // Jumps away (control flow) without a value.
-  AST_FLAG_INCOMPLETE   = 0x200000, // On a type: some field may be unset.
+  // On a type: some field may be unset.
+  // On a TK_THIS, the bit is AST_FLAG_ASSUMED_COMPLETE.
+  AST_FLAG_INCOMPLETE   = 0x200000,
+  // On a TK_THIS only (disjoint from types): the expr pass typed it as if every
+  // field had a value, before the code that runs earlier had types. The flow
+  // pass checks that every field has one.
+  AST_FLAG_ASSUMED_COMPLETE = AST_FLAG_INCOMPLETE,
   // On TK_USE: import the referenced module.
   // On child 0 of a TK_METHODGROUP, the bit is AST_FLAG_OVERRIDDEN_DEFAULT.
   // On TK_VAR and TK_LET, the bit is AST_FLAG_INFERRED_TYPE.

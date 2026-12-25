@@ -1359,6 +1359,16 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* receiver_type,
     bool fits = arg_fits_param(opt, arg, p_type, is_bare, &wp_type,
       &recovered_arg_type, &info);
 
+    if(!fits && (wp_type != NULL) && assume_complete_this(opt, arg))
+    {
+      errorframe_discard(&info);
+      ast_free_unattached(wp_type);
+      ast_free_unattached(recovered_arg_type);
+      arg_type = ast_type(arg);
+      fits = arg_fits_param(opt, arg, p_type, is_bare, &wp_type,
+        &recovered_arg_type, &info);
+    }
+
     if(recovered_arg_type != NULL)
       arg_type = recovered_arg_type;
 

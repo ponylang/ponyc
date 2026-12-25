@@ -1461,7 +1461,16 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  if(!is_subtype(r_type, wl_type, &info, opt) &&
+  bool fits = is_subtype(r_type, wl_type, &info, opt);
+
+  if(!fits && assume_complete_this(opt, right))
+  {
+    errorframe_discard(&info);
+    r_type = ast_type(right);
+    fits = is_subtype(r_type, wl_type, &info, opt);
+  }
+
+  if(!fits &&
     !(retyped = iftype_retype_to_fit(opt, right, wl_type, false, &info)))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");

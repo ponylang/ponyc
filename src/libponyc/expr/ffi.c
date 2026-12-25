@@ -182,6 +182,20 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     bool fits = void_star_param(p_type, a_type) ||
       is_subtype(a_type, target, &info, opt);
 
+    bool a_type_is_args = (a_type == arg_type);
+
+    if(!fits && assume_complete_this(opt, arg))
+    {
+      errorframe_discard(&info);
+
+      // assume_complete_this freed the old type of `arg`.
+      if(!a_type_is_args)
+        ast_free_unattached(a_type);
+
+      a_type = ast_type(arg);
+      fits = is_subtype(a_type, target, &info, opt);
+    }
+
     if(!fits)
     {
       errorframe_t frame = NULL;
