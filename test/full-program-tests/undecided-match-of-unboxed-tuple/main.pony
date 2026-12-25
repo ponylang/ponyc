@@ -1,7 +1,6 @@
 // Whether J[U8] is a subtype of I[U8] has no answer, because the type arguments
-// grow each time that their methods are compared. C lists both. A tuple that
-// isn't boxed has no type descriptor to test, so F can't find out whether `t`
-// matches.
+// grow each time that their methods are compared. C lists both. The match puts
+// the tuple in a box, so it can test the type of each element.
 interface J[A]
   fun next(): J[Array[A]]
 
