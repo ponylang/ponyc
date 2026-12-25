@@ -17912,3 +17912,33 @@ The right side can also be a type parameter, as in `iftype A! <: B`. If `B` can 
 
 A condition on `A!` that uses `A` as a type argument on its right side, such as `iftype A! <: Equatable[A] box`, is an error if `A` can have a capability in the branch that `Equatable` doesn't allow for its type argument. `Equatable` allows only `#read`, and here `A` could be a `trn`. Use `iftype A <: Equatable[A] #read`.
 
+## Fix rejection of `this` in a constructor when call arguments set the last field
+
+In a constructor, the arguments of a call run before the call uses its receiver, and earlier arguments run before later ones. When an expression uses `this` as a `ref` and an argument sets the last unset field, `ponyc` rejected the call in these cases:
+
+- An argument that takes its type from the parameter sets the last field, such as an array literal, a lambda whose capture sets the field, a partial application, an `iftype`, or an `if` or `match` with bare lambda branches.
+- A later argument sets the last field after an argument that takes its type from the parameter, such as a lambda.
+- A generic call passes `this` after an argument that takes its type from the parameter, or after a named argument written in another order.
+
+For example, this constructor failed with "argument not assignable to parameter":
+
+```pony
+primitive Red
+primitive Blue
+
+class Gallery
+  fun ref mix(codes: Array[U8]) => None
+
+primitive Galleries
+  fun of(paint: Paint ref): Gallery => Gallery
+
+class Paint
+  var code: U8
+
+  new create(color: (Red | Blue), flag: Bool, other: Paint ref) =>
+    Galleries.of(if flag then this else other end)
+      .mix([match color | Red => code = 1; U8(1) | Blue => code = 2; U8(2) end])
+```
+
+These calls now compile. When an array literal sets a field of `this` for a `val`, `iso`, or `trn` parameter, `ponyc` rejects the assignment because the literal is implicitly recovered and expressions inside it cannot assign to a field of `this`.
+
