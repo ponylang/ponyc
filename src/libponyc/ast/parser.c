@@ -274,9 +274,16 @@ DEF(barelambdatype);
   OPT TOKEN(NULL, TK_EPHEMERAL, TK_ALIASED);
   DONE();
 
-// (thistype | cap | gencap | typeexpr | nominal | lambdatype | barelambdatype)
+// gencap [EPHEMERAL]
+DEF(capsettype);
+  RULE("capability set", gencap);
+  OPT_NO_DFLT TOKEN(NULL, TK_EPHEMERAL);
+  DONE();
+
+// (thistype | cap | capsettype | typeexpr | nominal | lambdatype |
+// barelambdatype)
 DEF(atomtype);
-  RULE("type", thistype, cap, gencap, groupedtype, nominal, lambdatype,
+  RULE("type", thistype, cap, capsettype, groupedtype, nominal, lambdatype,
     barelambdatype);
   DONE();
 

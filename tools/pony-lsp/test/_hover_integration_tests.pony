@@ -1001,7 +1001,10 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
           [ "class _SetsWithoutAType[A: #send, " +
               "B: (_Item #any & #share), C]\n" ])
         // The type that the compiler makes for `#send` isn't shown.
-        _HoverChecker(93, 27, [])])
+        _HoverChecker(93, 27, [])
+        _HoverChecker(100, 17, [])
+        _HoverChecker(100, 37, ["A: (#any* & #send^)\n"])
+        _HoverChecker(103, 37, ["A: (#any* & #share)\n"])])
 
 class \nodoc\ iso _HoverIntegrationLocalInitialiserTest is UnitTest
   """

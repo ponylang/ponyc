@@ -3,14 +3,16 @@
 
 #include <string.h>
 
+#include <sstream>
 #include <string>
 
 #include "util.h"
 
-// Tests of a constraint that is a capability set without a type, such as
-// [A: #send], or that has one as a member of a union or an intersection. Such a
-// set only limits the capability of the type argument. There's no upper bound,
-// not even Any.
+// Tests of a capability set without a type, such as the #send in [A: #send] or
+// `iftype A <: #send`. It can be a constraint, the right side of an iftype
+// condition, or a member of a union or an intersection in one of these. In a
+// condition, it can be an element of a tuple too. A set only limits the
+// capability of the type argument. There's no upper bound, not even Any.
 
 static const char* const decls =
     "class X\n"
@@ -27,7 +29,12 @@ static const char* const decls =
     "class Share[A: #share]\n"
     "class Send[A: #send]\n"
     "interface Iter[A: #any*]\n"
-    "  fun ref next(): A\n";
+    "  fun ref next(): A\n"
+    "interface val Producer[A: #any*]\n"
+    "  fun apply(): A\n"
+    "primitive ShareName[A: #share]\n"
+    "primitive SendName[A: #send]\n"
+    "primitive SendStarName[A: #send*]\n";
 
 struct bare_set_program_t
 {
@@ -198,66 +205,164 @@ INSTANTIATE_TEST_SUITE_P(Rejected, BareCapSetTest, testing::Values(
     "  fun f(): U8 iftype Z <: (NG[B] val | NG[B] iso^) => 2\n"
     "  fun f(): U8 => 3\n",
     "specialization is unreachable"},
-  bare_set_program_t{"IftypeCondition",
+  bare_set_program_t{"ConditionUsedAsAny",
     "primitive P\n"
-    "  fun f[A](x: A) => iftype A <: #send then None end\n",
-    "a capability set without a type isn't supported in an iftype "
-    "condition yet"},
-  bare_set_program_t{"IftypeConditionInUnion",
+    "  fun f[A](x: A): (Any tag | None) => iftype A <: #share then x end\n",
+    "function body isn't the result type"},
+  bare_set_program_t{"ConditionInUnionUsedAsItsClass",
     "primitive P\n"
-    "  fun f[A](x: A) => iftype A <: (C val | #send) then None end\n",
-    "a capability set without a type isn't supported in an iftype "
-    "condition yet"},
-  bare_set_program_t{"IftypeConditionInTuple",
+    "  fun f[A](x: A): (C tag | None) =>\n"
+    "    iftype A <: (C val | #share) then x end\n",
+    "function body isn't the result type"},
+  bare_set_program_t{"ConditionWithAWiderSet",
+    "primitive P\n"
+    "  fun f[A](x: A) => iftype A <: #send then Share[A] end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"ConditionOnTheOtherElement",
     "primitive P\n"
     "  fun f[A, B](x: A, y: B) =>\n"
-    "    iftype (A, B) <: (#send, C val) then None end\n",
-    "a capability set without a type isn't supported in an iftype "
-    "condition yet"},
-  bare_set_program_t{"IftypeConditionInIntersection",
+    "    iftype (A, B) <: (#share, #send) then Share[B] end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"EphemeralSetKeepsTheIso",
     "primitive P\n"
-    "  fun f[A](x: A) => iftype A <: (C #any & #send) then None end\n",
-    "a capability set without a type isn't supported in an iftype "
-    "condition yet"},
+    "  fun f[A: #any*]() => iftype A <: #send^ then ShareName[A] end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"EphemeralSetIsntThePlainSet",
+    "primitive P\n"
+    "  fun f[A: #any*]() => iftype A <: #send^ then SendName[A] end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"EphemeralSetInIntersectionKeepsTheIso",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: (T #any* & #send^) then SendName[A] end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"UnionWithAnEphemeralSetForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: (#send^ | #share) then SendName[A] end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"UnionWithAnIsoForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*](): (T tag | None) =>\n"
+    "    iftype A <: (T #send* | #share) then SendName[A] end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"NarrowedLocalIsntAnAny",
+    "primitive P\n"
+    "  fun f[A](x: A): (Any tag | None) =>\n"
+    "    let r = iftype A <: #share then x end\n"
+    "    r\n",
+    "function body isn't the result type"},
+  bare_set_program_t{"ConditionInElseifWithAWiderSet",
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: C val then None\n"
+    "    elseif A <: #read then ShareName[A]\n"
+    "    end\n",
+    "type argument is outside its constraint"},
+  bare_set_program_t{"AliasedSet",
+    "primitive P\n"
+    "  fun f[A]() => iftype A <: #send! then None end\n",
+    "syntax error: expected then after type"},
+  bare_set_program_t{"EphemeralSetLocal",
+    "primitive P\n"
+    "  fun f[A: #any*](p: Producer[A]) =>\n"
+    "    iftype A <: #send^ then let x: A = p() end\n",
+    "Invalid type for field of assignment: A #send*"},
+  bare_set_program_t{"ReadEphemeralInConstraint",
+    "class Z[A: #read^]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"SendEphemeralInConstraint",
+    "class Z[A: #send^]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"SendStarEphemeralInConstraint",
+    "class Z[A: #send*^]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"ShareEphemeralInConstraint",
+    "class Z[A: #share^]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"AliasEphemeralInConstraint",
+    "class Z[A: #alias^]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"AnyEphemeralInConstraint",
+    "class Z[A: #any^]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"AnyStarEphemeralInConstraint",
+    "class Z[A: #any*^]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"EphemeralSetInConstraintUnion",
+    "class Z[A: (C ref | #send^)]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"EphemeralSetInConstraintIntersection",
+    "class Z[A: (C #any & #send^)]\n",
+    "can't specify ephemeral (^) in a type parameter constraint"},
+  bare_set_program_t{"EphemeralSetAsParameterType",
+    "primitive P\n"
+    "  fun f(x: #send^) => None\n",
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
+  bare_set_program_t{"ConditionSubject",
+    "primitive P\n"
+    "  fun f[A](x: A) => iftype #send <: C val then None end\n",
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
+  bare_set_program_t{"ConditionTypeArgument",
+    "primitive P\n"
+    "  fun f[A](x: A) => iftype A <: Share[#share] then None end\n",
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
+  bare_set_program_t{"ConditionViewpoint",
+    "primitive P\n"
+    "  fun f[A](x: A) => iftype A <: (box->#send) then None end\n",
+    "arrow types can't be used as type constraints"},
   bare_set_program_t{"MethodGuard",
     "class K[A]\n"
     "  fun f() iftype A <: #send => None\n"
     "  fun f() => None\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"AliasBody",
     "type S is #send\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"TypeArgument",
     "primitive P\n"
     "  fun f(x: Share[#share]) => None\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"TypeArgumentInConstraint",
     "primitive P\n"
     "  fun f[A: Share[#share] ref](x: A) => None\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"ParameterType",
     "primitive P\n"
     "  fun f(x: #send) => None\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"ResultType",
     "primitive P\n"
     "  fun f(): #send => None\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"FieldType",
     "class Z\n"
     "  let a: #send\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"DefaultTypeArgument",
     "class Z[A = #send]\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"LambdaTypeParameter",
     "primitive P\n"
     "  fun f(x: {(#send)}) => None\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"LambdaTypeInConstraint",
     "primitive P\n"
     "  fun f[A: {(#send)} val](x: A) => None\n",
-    "a capability set can only appear in a type constraint"},
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype expression's condition"},
   bare_set_program_t{"ViewpointRight",
     "class Z[A: box->#send]\n",
     "arrow types can't be used as type constraints"},
@@ -458,6 +563,154 @@ INSTANTIATE_TEST_SUITE_P(Accepted, BareCapSetTest, testing::Values(
     "primitive P\n"
     "  fun f[A: ({(C val)} #any & #read)](x: A) => x(recover C end)\n",
     NULL},
+  bare_set_program_t{"Condition",
+    "primitive P\n"
+    "  fun f[A](x: A) => iftype A <: #share then ShareName[A] end\n",
+    NULL},
+  bare_set_program_t{"ConditionInUnion",
+    "primitive P\n"
+    "  fun f[A](x: A) => iftype A <: (C val | #share) then ShareName[A] end\n",
+    NULL},
+  bare_set_program_t{"ConditionInIntersection",
+    "primitive P\n"
+    "  fun f[A](x: A): (C ref | None) =>\n"
+    "    iftype A <: (C #read & #share) then x.foo() end\n",
+    NULL},
+  bare_set_program_t{"ConditionInTuple",
+    "primitive P\n"
+    "  fun f[A, B](x: A, y: B) =>\n"
+    "    iftype (A, B) <: (#share, #send) then ShareName[A]; SendName[B] end\n",
+    NULL},
+  bare_set_program_t{"ConditionInNestedIftype",
+    "primitive P\n"
+    "  fun f[A](x: A): (A | None) =>\n"
+    "    iftype A <: #send then\n"
+    "      iftype A <: #alias then ShareName[A]; x end\n"
+    "    end\n",
+    NULL},
+  bare_set_program_t{"ConditionInLiteral",
+    "primitive P\n"
+    "  fun f[A](x: A) =>\n"
+    "    object\n"
+    "      fun g[B](y: B) =>\n"
+    "        iftype (A, B) <: (#share, #send) then\n"
+    "          ShareName[A]\n"
+    "          SendName[B]\n"
+    "        end\n"
+    "    end\n"
+    "    None\n",
+    NULL},
+  bare_set_program_t{"PlainSetForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*]() => iftype A <: #send then SendName[A] end\n",
+    NULL},
+  bare_set_program_t{"PlainSetInIntersectionForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: (T #any & #send) then SendName[A] end\n",
+    NULL},
+  bare_set_program_t{"PlainSetInUnionForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: (C val | #send) then SendName[A] end\n",
+    NULL},
+  bare_set_program_t{"UnionOfPlainSetsForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #send*]() =>\n"
+    "    iftype A <: (#send | #share) then SendName[A] end\n",
+    NULL},
+  bare_set_program_t{"PlainSetInUnionInIntersectionForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: (T #any & (C tag | #send)) then SendName[A] end\n",
+    NULL},
+  bare_set_program_t{"PlainAndEphemeralSetsForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: (#any & #send^) then ShareName[A] end\n",
+    NULL},
+  bare_set_program_t{"EphemeralAndPlainSetsForAStarTypeParam",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: (#send^ & #any) then ShareName[A] end\n",
+    NULL},
+  bare_set_program_t{"UnionOfPlainSetsInConstraint",
+    "primitive P\n"
+    "  fun f[A: (#any* & (#send | #share))]() => SendName[A]\n",
+    NULL},
+  bare_set_program_t{"ConditionInElseif",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: #share then ShareName[A]\n"
+    "    elseif A <: #send^ then SendStarName[A]\n"
+    "    elseif A <: #send then SendName[A]\n"
+    "    end\n",
+    NULL},
+  bare_set_program_t{"EphemeralSet",
+    "primitive P\n"
+    "  fun f[A: #any*](p: Producer[A]): (A | None) =>\n"
+    "    iftype A <: #send^ then SendStarName[A]; p() end\n",
+    NULL},
+  bare_set_program_t{"PlainSetNarrowedByEphemeralSet",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: #send then\n"
+    "      iftype A <: #send^ then ShareName[A] end\n"
+    "    end\n",
+    NULL},
+  bare_set_program_t{"PlainSetNarrowedByStarSet",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: #any then\n"
+    "      iftype A <: #send* then SendName[A] end\n"
+    "    end\n",
+    NULL},
+  bare_set_program_t{"EphemeralSetNarrowedByPlainSet",
+    "primitive P\n"
+    "  fun f[A: #any*]() =>\n"
+    "    iftype A <: #send^ then\n"
+    "      iftype A <: #send then ShareName[A] end\n"
+    "    end\n",
+    NULL},
+  bare_set_program_t{"EphemeralSetInIntersection",
+    "primitive P\n"
+    "  fun f[A: #any*](p: Producer[A]): (T tag | None) =>\n"
+    "    iftype A <: (T #any* & #send^) then SendStarName[A]; p() end\n",
+    NULL},
+  bare_set_program_t{"EphemeralSetInUnion",
+    "primitive P\n"
+    "  fun f[A: #any*](p: Producer[A]): (A | None) =>\n"
+    "    iftype A <: (C val | #send^) then SendStarName[A]; p() end\n",
+    NULL},
+  bare_set_program_t{"EphemeralSetInTuple",
+    "primitive P\n"
+    "  fun f[A: #any*, B](p: Producer[A]): (A | None) =>\n"
+    "    iftype (A, B) <: (#any^, #share) then ShareName[B]; p() end\n",
+    NULL},
+  bare_set_program_t{"ConditionValueAfterIftype",
+    "primitive P\n"
+    "  fun f[A](x: A): (A | None) =>\n"
+    "    let r = iftype A <: #share then consume x end\n"
+    "    consume r\n",
+    NULL},
+  bare_set_program_t{"ConditionValueAfterIftypeInUnion",
+    "primitive P\n"
+    "  fun f[A](x: A): (A | None) =>\n"
+    "    let r = iftype A <: (C val | #share) then consume x end\n"
+    "    consume r\n",
+    NULL},
+  bare_set_program_t{"ConditionValueAfterIftypeInIntersection",
+    "primitive P\n"
+    "  fun f[A](x: A): (T tag | None) =>\n"
+    "    let r = iftype A <: (T #any & #share) then x end\n"
+    "    r\n",
+    NULL},
+  bare_set_program_t{"ConditionValueAfterIftypeThroughTypeParam",
+    "primitive P\n"
+    "  fun f[A, B: #share](x: A): (T val | None) =>\n"
+    "    let r = iftype A <: (B & T val) then x end\n"
+    "    r\n",
+    NULL},
   bare_set_program_t{"TypeWithTheCompilersName",
     "class _CapabilitySet\n"
     "primitive P\n"
@@ -492,17 +745,17 @@ TEST_F(BareCapSetNoteTest, NarrowedToOneCapability)
     "no element of (any val & Any val) is a subtype of C val"));
 }
 
-// An iftype condition can't have a set without a type yet, and the error says
-// what to write.
-TEST_F(BareCapSetNoteTest, IftypeCondition)
+// When the condition is only a set, a value has the type A outside the then
+// branch. The error must not show the type that the compiler uses for the set,
+// because a program can't name it.
+TEST_F(BareCapSetNoteTest, ConditionValueAfterIftype)
 {
   std::string src = std::string(decls) +
     "primitive P\n"
-    "  fun f[A](x: A) => iftype A <: #send* then None end\n";
+    "  fun f[A](x: A): U8 => iftype A <: #share then x else 0 end\n";
   DO(test_expected_error_with_frame(src.c_str(), "verify",
-    "a capability set without a type isn't supported in an iftype condition "
-    "yet",
-    "write a type before it, such as Any #send*"));
+    "function body isn't the result type",
+    "function body type: (A #any ^ | U8 val)"));
 }
 
 struct set_members_t
@@ -589,6 +842,93 @@ INSTANTIATE_TEST_SUITE_P(Sets, BareCapSetMembersTest, testing::Values(
   set_members_t{"Any", "#any", "iso trn ref val box tag "},
   set_members_t{"AnyStar", "#any*", "iso^ iso trn^ trn ref val box tag "}),
   [](const testing::TestParamInfo<set_members_t>& info)
+  {
+    return std::string(info.param.name);
+  });
+
+struct set_condition_t
+{
+  const char* name;
+  const char* set;
+
+  // The capabilities that A can have in the branch, each with a space after it.
+  const char* narrowed;
+};
+
+static void PrintTo(const set_condition_t& set, std::ostream* out)
+{
+  *out << set.set;
+}
+
+class BareCapSetConditionTest : public PassTest,
+  public testing::WithParamInterface<set_condition_t>
+{};
+
+// In the branch, A can be the type argument for a set when the set has each
+// capability that A can have.
+TEST_P(BareCapSetConditionTest, Narrows)
+{
+  struct
+  {
+    const char* set;
+    const char* members;
+  } const params[] = {
+    {"#read", " ref val box "},
+    {"#send", " iso val tag "},
+    {"#send*", " iso^ iso val tag "},
+    {"#share", " val tag "},
+    {"#alias", " ref val box tag "},
+    {"#any", " iso trn ref val box tag "},
+    {"#any*", " iso^ iso trn^ trn ref val box tag "}
+  };
+
+  for(const auto& param : params)
+  {
+    SCOPED_TRACE(std::string("a type argument for ") + param.set);
+    std::string src = std::string("primitive Takes[A: ") + param.set + "]\n"
+      "primitive P\n"
+      "  fun f[A: #any*]() =>\n"
+      "    iftype A <: " + GetParam().set + " then Takes[A] end\n";
+
+    bool has_all = true;
+    std::istringstream narrowed(GetParam().narrowed);
+    std::string cap;
+
+    while(narrowed >> cap)
+    {
+      if(strstr(param.members, (" " + cap + " ").c_str()) == NULL)
+        has_all = false;
+    }
+
+    TearDown();
+    SetUp();
+
+    if(has_all)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errors[] = {"type argument is outside its constraint", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errors));
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Sets, BareCapSetConditionTest, testing::Values(
+  set_condition_t{"Read", "#read", "ref val box "},
+  set_condition_t{"Send", "#send", "iso val tag "},
+  set_condition_t{"SendStar", "#send*", "iso^ iso val tag "},
+  set_condition_t{"Share", "#share", "val tag "},
+  set_condition_t{"Alias", "#alias", "ref val box tag "},
+  set_condition_t{"Any", "#any", "iso trn ref val box tag "},
+  set_condition_t{"AnyStar", "#any*", "iso^ iso trn^ trn ref val box tag "},
+  set_condition_t{"ReadEphemeral", "#read^", "ref val box "},
+  set_condition_t{"SendEphemeral", "#send^", "iso^ val tag "},
+  set_condition_t{"SendStarEphemeral", "#send*^", "iso^ val tag "},
+  set_condition_t{"ShareEphemeral", "#share^", "val tag "},
+  set_condition_t{"AliasEphemeral", "#alias^", "ref val box tag "},
+  set_condition_t{"AnyEphemeral", "#any^", "iso^ trn^ ref val box tag "},
+  set_condition_t{"AnyStarEphemeral", "#any*^", "iso^ trn^ ref val box tag "}),
+  [](const testing::TestParamInfo<set_condition_t>& info)
   {
     return std::string(info.param.name);
   });

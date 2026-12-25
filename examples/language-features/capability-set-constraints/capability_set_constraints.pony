@@ -1,5 +1,6 @@
 """
-Type parameters whose constraints have a capability set without a type.
+Type parameters whose constraints have a capability set without a type, and an
+`iftype` condition that has one.
 
 * `Mailbox[A: #send]` takes a value that you can send to another actor. The
   constraint says nothing about the type, so `A` has no methods, and it isn't a
@@ -9,6 +10,9 @@ Type parameters whose constraints have a capability set without a type.
   always a `val`.
 * `Secret` is a `\nosupertype\` class, so it isn't a subtype of `Any`.
   `Any #send` rejects it, and `#send` accepts it.
+* `Broadcast` sends a value to two mailboxes. The condition
+  `iftype A <: #share` is true when `A` is a `val` or a `tag`, whatever its type
+  is. Only one actor can have an `iso`, so that goes to the first mailbox.
 """
 class \nosupertype\ Secret
   """
@@ -36,3 +40,15 @@ primitive Label[A: (Stringable #read & #share)]
   Returns the name and the text of a `val`.
   """
   fun apply(name: String, value: A): String => name + ": " + value.string()
+
+primitive Broadcast
+  """
+  Sends a `val` or a `tag` to both mailboxes, and an `iso` only to the first.
+  """
+  fun apply[A: #send](value: A, first: Mailbox[A], second: Mailbox[A]) =>
+    iftype A <: #share then
+      first.put(value)
+      second.put(value)
+    else
+      first.put(consume value)
+    end

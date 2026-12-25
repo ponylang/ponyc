@@ -466,7 +466,10 @@ class \nodoc\ iso _SelectionRangeWrittenTypesTest is UnitTest
         _SelectionRangeChainChecker(
           (8, 4), [(8, 4, 8, 18); constructor; entity])
         _SelectionRangeChainChecker(
-          (12, 4), [(12, 4, 12, 5); (11, 2, 12, 5); entity]) ])
+          (12, 4), [(12, 4, 12, 5); (11, 2, 12, 5); entity])
+        // The range of a capability set without a type includes its `^`.
+        _SelectionRangeChainChecker(
+          (16, 26), [(16, 26, 16, 32); (16, 17, 16, 32); (16, 4, 16, 51)]) ])
 
 class \nodoc\ iso _SelectionRangeTypeArgumentsTest is UnitTest
   """

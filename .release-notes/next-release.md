@@ -17440,8 +17440,6 @@ A capability set without a type doesn't accept an `iso^` or a `trn^` type argume
 
 A method whose type parameter has no constraint can now override one whose type parameter has a constraint, because it accepts every type argument that the other one does. That was an error before. It's still an error if the constraint has `#send*` or `#any*`.
 
-An `iftype` condition can't have a set without a type yet.
-
 ## Reject calls on an intersection with different kinds of methods
 
 No object can have both a bare method and an ordinary method with the same name. So no object can have the type `(A & B)` in this example, and the call can never run:

@@ -40,7 +40,7 @@ Moves values through a generic `Stack` and `Collect` that have the capability se
 
 ### [capability-set-constraints](language-features/capability-set-constraints/)
 
-Uses type parameters whose constraints have a capability set without a type. A `Mailbox[A: #send]` holds a value that you can send to another actor. That includes a `\nosupertype\` class, which `Any #send` rejects. A `Label[A: (Stringable #read & #share)]` combines a type with a set.
+Uses a capability set without a type in constraints and in an `iftype` condition. A `Mailbox[A: #send]` holds a value that you can send to another actor, including a `\nosupertype\` class, which `Any #send` rejects. A `Label[A: (Stringable #read & #share)]` combines a type with a set. `Broadcast` has the condition `iftype A <: #share`, so the program sends a `String val` to two mailboxes, and a `Secret iso` to only one.
 
 ### [noalloc](language-features/noalloc/)
 

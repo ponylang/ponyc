@@ -93,3 +93,12 @@ class _EphemeralSets[A: Any #send*, B: Any #any*]
 
 class _SetsWithoutAType[A: #send, B: (_Item #any & #share), C: #any]
   new create() => None
+
+primitive _AnyStar[A: #any*]
+
+primitive _NarrowedBySet
+  fun ephemeral[A: #any*]() =>
+    iftype A <: #send^ then _AnyStar[A] end
+
+  fun plain[A: #any*]() =>
+    iftype A <: #share then _AnyStar[A] end

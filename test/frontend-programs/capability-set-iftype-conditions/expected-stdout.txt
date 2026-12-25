@@ -1,0 +1,46 @@
+#read: ref val box
+#send: iso val tag
+#send*: iso^ iso val tag
+#share: val tag
+#alias: ref val box tag
+#any: iso trn ref val box tag
+#any*: iso^ iso trn^ trn ref val box tag
+#send^: iso^ val tag
+#any^: iso^ trn^ ref val box tag
+#send*^: iso^ val tag
+#any*^: iso^ trn^ ref val box tag
+#read^: ref val box
+#share^: val tag
+#alias^: ref val box tag
+hidden #send: iso val tag
+hidden #any*: iso^ iso trn^ trn ref val box tag
+hidden #any^: iso^ trn^ ref val box tag
+union Name: ref val tag
+union Text: val tag
+intersection Name: iso val tag
+intersection Text: none
+union ^ Name: iso^ ref val tag
+union ^ Text: iso^ val tag
+intersection ^ Name: iso^ val tag
+intersection ^ Text: none
+[A] #send: iso val tag
+[A] #send^: iso^ val tag
+[A: #any] #any: iso trn ref val box tag
+[A: Text iso] #send iso^: false
+[A: Text iso] #send iso: true
+tuple: true
+tuple first: false
+tuple second: false
+tuple argument: true
+tuple argument element: false
+first of iso^: send^
+first of iso: any*
+first of trn^: any*
+first of trn: any*
+first of ref: read
+first of val: share
+first of box: read
+first of tag: share
+after U64: true
+after tuple: true
+after ref: true
