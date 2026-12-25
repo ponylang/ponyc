@@ -2304,9 +2304,8 @@ Previously, `ponyc` handled some `iftype` method specializations wrongly when a 
 
 - When an inherited guard always holds for the type arguments, `ponyc` rejected a type that overrides the method with one unguarded method.
 - When part of an inherited `and` or `or` guard always holds or never holds for the type arguments, `ponyc` rejected a type whose own specialization has the rest of the guard.
-- When an inherited `_final` specialization's guard never holds for the type arguments, `ponyc` still checked its body, and rejected the type if the body created an actor or sent a message.
 
-`ponyc` now handles all three cases. For example, `ponyc` rejected `C1`, `C2`, and `C3`. Now it compiles them, and this program prints `2` twice:
+`ponyc` now handles both cases. For example, `ponyc` rejected `C1` and `C2`. Now it compiles them, and this program prints `2` twice:
 
 ```pony
 trait T1[A: Any val]
@@ -2323,20 +2322,10 @@ trait T2[A: Any val, B: Any val]
 class C2[B: Any val] is T2[U8, B]
   fun f(): U8 iftype B <: U16 => 2
 
-actor Sink
-  be ping() => None
-
-trait T3[A: Any val]
-  fun _final() => None
-  fun _final() iftype A <: U8 => Sink.ping()
-
-class C3 is T3[U16]
-
 actor Main
   new create(env: Env) =>
     env.out.print(C1.f().string())
     env.out.print(C2[U16].f().string())
-    C3
 ```
 
 `ponyc` also uses a different rule to decide that a type provides a trait or interface whose methods have `iftype` specializations. A type no longer needs a specialization with the same guard as each of the supertype's specializations. It is enough that, for every type argument, the method that `ponyc` selects in the type is a subtype of the method that it selects in the supertype. For example, `ponyc` now accepts `Fixed` as a `Sizer`:
@@ -4680,43 +4669,36 @@ main.pony:2:17: default argument is not a subtype of the parameter type
                 ^
 ```
 
-Some errors in a trait's code happen only for one inheriting type. Such an error now carries a note naming the method, the type, and the trait. Here `C1` replaces `g()` with one that sends nothing, and `C2` keeps `Foo`'s `g()`, which creates an actor:
+Some errors in a trait's code happen only for one inheriting type. Such an error now carries a note naming the method, the type, and the trait. Here `me()` returns `this`. That's fine in `C`, but a struct can't inherit a method that uses `this` as a value:
 
 ```pony
-actor Pinger
-  be ping() => None
+trait Named
+  fun me(): Any tag => this
 
-trait Foo
-  fun tag g() => Pinger
-  fun _final() => g()
+class C is Named
 
-class C1 is Foo
-  new create() => None
-  fun tag g() => None
-
-class C2 is Foo
-  new create() => None
+struct S is Named
 
 actor Main
   new create(env: Env) =>
-    C1
-    C2
+    C
+    S
 ```
 
-The error now ends with a note that names `C2`:
+The error now has a note that names `S`:
 
 ```
 Error:
-main.pony:6:3: _final cannot create actors or send messages
-  fun _final() => g()
-  ^
-    Info:
-    main.pony:6:20: a message can be sent here
-      fun _final() => g()
+main.pony:2:24: a struct can't inherit a method that uses 'this' as a value
+  fun me(): Any tag => this
                        ^
-    main.pony:12:13: in method '_final' inherited by C2 from Foo
-    class C2 is Foo
+    Info:
+    main.pony:6:13: in method 'me' inherited by S from Named
+    struct S is Named
                 ^
+    main.pony:6:8: giving S its own 'me' resolves this
+    struct S is Named
+           ^
 ```
 
 ## Fix compiler crash on a default argument that uses itself
@@ -4851,7 +4833,7 @@ actor Main
 
 ## Reject a trait's default `_final` that calls a sending method through a local, `if`, or tuple holding `this`
 
-A trait's default `_final` can be rejected where 0.78.2 accepted it. When the compiler checks whether a `_final` can create actors or send messages, it uses the inheriting type for `this`. A `let` or `var` bound to `this`, an `if` whose branches are `this`, and a tuple that holds `this` have the trait's type, so a call through them is checked as a call on the trait. This program compiled on 0.78.2 and is now rejected with `_final cannot create actors or send messages`. Call through `this` directly instead.
+A trait's default `_final` can be rejected where 0.78.2 accepted it. A `let` or `var` bound to `this`, an `if` whose branches are `this`, and a tuple that holds `this` have the trait's type, so a call through them is checked as a call on the trait. This program compiled on 0.78.2 and is now rejected with `_final cannot create actors or send messages`. Write the `_final` in the type that needs it instead. A direct call on `this` in the trait's `_final` is an error too.
 
 Before:
 
@@ -4880,8 +4862,11 @@ After:
 ```pony
 trait Foo
   fun tag g() => Pinger
-  fun _final() =>
-    this.g()
+
+class C is Foo
+  new create() => None
+  fun tag g() => None
+  fun _final() => g()
 ```
 
 ## A struct can no longer take a trait's default method that binds `this` to a local or partially applies a method on it
