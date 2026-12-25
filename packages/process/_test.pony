@@ -17,6 +17,7 @@ use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
 use @signal[Pointer[None]](signum: I32, handler: Pointer[None])
 use @waitid[I32](idtype: I32, id: I32, info: Pointer[U8] tag, options: I32)
   if linux
+use @ponyint_child_pidfd_open[I32](pid: I32) if linux
 
 actor \nodoc\ Main is TestList
   new create(env: Env) => PonyTest(env, this)
@@ -84,6 +85,7 @@ actor \nodoc\ Main is TestList
     test(_TestExpectLoweredFromStderrDuringDrain)
     // Linux pidfd child check and signaling
     ifdef linux then
+      test(_TestLinuxPidfdProbe)
       test(_TestChildPidfdRefusesNonChild)
       test(_TestChildPidfdRefusesThread)
       test(_TestChildPidfdOpensZombieChild)
@@ -3399,6 +3401,98 @@ class \nodoc\ _SignalChildProcessNotify is ProcessNotify
     child_exit_status: ProcessExitStatus)
   =>
     _probe.child_done(child_exit_status)
+
+class \nodoc\ _FakeLinuxPidfdProbe is _LinuxPidfdProbe
+  let _clone3: Bool
+  let _open_fd: I32
+  let _open_err: I32
+  var pidfd_open_calls: USize = 0
+  let closed_fds: Array[U32] = Array[U32]
+
+  new create(clone3: Bool, open_fd: I32, open_err: I32) =>
+    _clone3 = clone3
+    _open_fd = open_fd
+    _open_err = open_err
+
+  fun ref clone3_supported(): Bool =>
+    _clone3
+
+  fun ref pidfd_open_self(): (I32, I32) =>
+    pidfd_open_calls = pidfd_open_calls + 1
+    (_open_fd, _open_err)
+
+  fun ref close_fd(fd: U32) =>
+    closed_fds.push(fd)
+
+class \nodoc\ iso _TestLinuxPidfdProbe is UnitTest
+  """
+  StartProcess._check_linux_pidfd skips the pidfd_open probe when clone3 is
+  supported, returns UnsupportedKernel when clone3 is unsupported and
+  pidfd_open fails with ENOSYS, defers non-ENOSYS pidfd_open errors to
+  pipe/child creation, closes a probed descriptor on success, and succeeds with
+  the real host probe on Linux >= 5.3.
+  """
+  fun name(): String => "process/linux-pidfd-probe"
+
+  fun apply(h: TestHelper) =>
+    ifdef linux then
+      let skip_probe = _FakeLinuxPidfdProbe(true, -1, _ENOSYS())
+      h.assert_true(
+        StartProcess._check_linux_pidfd(skip_probe) is None,
+        "should skip pidfd_open when clone3 is supported")
+      h.assert_eq[USize](0, skip_probe.pidfd_open_calls)
+      h.assert_eq[USize](0, skip_probe.closed_fds.size())
+
+      let unsupported = _FakeLinuxPidfdProbe(false, -1, _ENOSYS())
+      match StartProcess._check_linux_pidfd(unsupported)
+      | let err: ProcessError =>
+        h.assert_true(
+          err.error_type is UnsupportedKernel,
+          "expected UnsupportedKernel, got " + err.string())
+      else
+        h.fail(
+          "expected UnsupportedKernel when clone3 is unsupported and " +
+            "pidfd_open returns ENOSYS")
+      end
+      h.assert_eq[USize](1, unsupported.pidfd_open_calls)
+      h.assert_eq[USize](0, unsupported.closed_fds.size())
+
+      // 24 is EMFILE on Linux.
+      let emfile = _FakeLinuxPidfdProbe(false, -1, 24)
+      h.assert_true(
+        StartProcess._check_linux_pidfd(emfile) is None,
+        "should defer non-ENOSYS pidfd_open failure")
+      h.assert_eq[USize](1, emfile.pidfd_open_calls)
+      h.assert_eq[USize](0, emfile.closed_fds.size())
+
+      let open_ok = _FakeLinuxPidfdProbe(false, 42, _ENOSYS())
+      h.assert_true(
+        StartProcess._check_linux_pidfd(open_ok) is None,
+        "expected None when pidfd_open succeeds")
+      h.assert_eq[USize](1, open_ok.pidfd_open_calls)
+      h.assert_eq[USize](1, open_ok.closed_fds.size())
+      try
+        h.assert_eq[U32](42, open_ok.closed_fds(0)?)
+      else
+        h.fail("expected closed_fds(0) to exist")
+      end
+
+      let open_zero = _FakeLinuxPidfdProbe(false, 0, _ENOSYS())
+      h.assert_true(
+        StartProcess._check_linux_pidfd(open_zero) is None,
+        "expected None when pidfd_open returns fd 0")
+      h.assert_eq[USize](1, open_zero.pidfd_open_calls)
+      h.assert_eq[USize](1, open_zero.closed_fds.size())
+      try
+        h.assert_eq[U32](0, open_zero.closed_fds(0)?)
+      else
+        h.fail("expected closed_fds(0) to exist for fd 0")
+      end
+
+      h.assert_true(
+        StartProcess._check_linux_pidfd() is None,
+        "real Linux pidfd probe failed on Linux >= 5.3")
+    end
 
 class \nodoc\ iso _TestChildPidfdRefusesNonChild is UnitTest
   """

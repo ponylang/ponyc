@@ -31,9 +31,9 @@ build; earlier versions, including Windows 10, are unsupported and a Pony binary
 will not run on them.
 
 On Linux, the minimum supported version is **kernel 5.3**. Pony's process
-support detects a child's exit with `pidfd_open`, a system call added in that
-release; on an older kernel, starting a process returns an error. Earlier
-kernels are unsupported.
+support detects a child's exit with a pidfd created with `clone3`, falling back
+to `pidfd_open`; both system calls were added in that release. On an older
+kernel, starting a process returns an error. Earlier kernels are unsupported.
 
 ## Build prerequisites
 

@@ -105,9 +105,12 @@ class ProcessClient is ProcessNotify
 ## Process portability
 
 The ProcessMonitor supports spawning processes on Linux, FreeBSD, OSX and
-Windows. On Linux, detecting a child's exit uses `pidfd_open`, so it requires
-kernel 5.3 or newer; on an older kernel, `StartProcess` returns a
-`ProcessError` of type `UnsupportedKernel`.
+Windows. On Linux, detecting a child's exit uses a pidfd (created with `clone3`,
+falling back to `pidfd_open`), so it requires kernel 5.3 or newer; on an older
+kernel, `StartProcess` returns a `ProcessError` of type `UnsupportedKernel`.
+Reaping a child through its pidfd requires kernel 5.4 or newer; on Linux 5.3,
+or when a seccomp profile rejects `waitid` on a pidfd with `EINVAL`, `EPERM`,
+or `ENOSYS`, reaping falls back to `waitpid` on the pid.
 
 ## Shutting down ProcessMonitor and external process
 
@@ -152,22 +155,36 @@ with a [WaitpidError](process-WaitpidError.md) in place of
 child wrote and the `ProcessMonitor` had not yet read can be lost. An exec or
 chdir failure that the child reported as it started can also be lost.
 
-On Linux, the kernel can also reap the child before `StartProcess` finishes
-setting up the handle it uses to monitor the child. `StartProcess` then
-returns a `ProcessError` with [ForkError](process-ForkError.md) in place of a
-`ProcessMonitor`, although the child ran.
+On Linux, `StartProcess` normally creates the child and its handle (a pidfd) in
+one `clone3` call. Raw `clone3` bypasses `pthread_atfork` handlers and
+`LD_PRELOAD` `fork` interceptors. When the build lacks `clone3`, the system
+rejects `clone3` with an error other than `EFAULT` (such as under an
+errno-returning seccomp profile), or ThreadSanitizer disables `clone3`,
+`StartProcess` falls back to opening the handle after `fork`. On that fallback
+path, the kernel can reap the child before `StartProcess` finishes opening the
+handle. `StartProcess` then returns a `ProcessError` with
+[ForkError](process-ForkError.md) in place of a `ProcessMonitor`, although the
+child ran. On that fallback path, if opening the handle fails for a reason
+other than the child already being reaped (such as running out of file
+descriptors), the child may run briefly before `StartProcess` kills and reaps
+it and returns `ForkError`.
 
 Once the kernel reaps the child, another process can take the child's pid. On
-Linux, `ProcessMonitor.dispose` signals the child through a handle that refers
-only to the child, so its SIGTERM doesn't reach that other process. It can
-still reach another process if a seccomp profile blocks signaling through the
-handle, or if another child of your program takes the pid before
-`StartProcess` sets up the handle. That includes an orphan that the kernel
-gives to your program when it runs as PID 1 or as a child subreaper. If
-`StartProcess` runs out of file descriptors as the child exits, its SIGKILL
-can reach the process that took the pid. On macOS and the BSDs, `dispose`
-signals the child by pid, so its SIGTERM can reach whatever process took the
-pid.
+Linux, `ProcessMonitor.dispose` normally signals the child through a handle (a
+pidfd) that refers only to the child, so its SIGTERM doesn't reach that other
+process. It can still reach another process if a seccomp profile rejects
+signaling through the handle with an error other than `EBADF`. On the fallback
+path, it can also reach another child of your program that takes the pid before
+`StartProcess` opens the handle. That includes an orphan that the kernel gives
+to your program when it runs as PID 1 or as a child subreaper. On the fallback
+path, if opening the handle fails for a reason other than the child already
+being reaped (an error other than `ESRCH`, such as running out of file
+descriptors), `StartProcess` sends SIGKILL and blocks in `waitpid` waiting on
+the child's pid. If the kernel reaps the child first, that SIGKILL can reach
+whatever process took the pid. If another child of your program took the pid,
+`waitpid` can block a scheduler thread and reap that child. On macOS and the
+BSDs, `dispose` signals the child by pid, so its SIGTERM can reach whatever
+process took the pid.
 
 SIGCHLD can end up ignored, or with `SA_NOCLDWAIT` set, in three ways:
 

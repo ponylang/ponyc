@@ -1053,6 +1053,7 @@ TEST(ProcessChildFork, RestoresSigpipeFromBeforeTheRuntime)
 }
 
 #ifdef PLATFORM_IS_LINUX
+#include <poll.h>
 #include <sched.h>
 #include <sys/mount.h>
 #include <sys/ptrace.h>
@@ -1464,6 +1465,1315 @@ TEST(ProcessPidfdWait, RejectsANegativePidfd)
   int err = errno;
   EXPECT_EQ(-1, r);
   EXPECT_EQ(EBADF, err);
+}
+
+namespace
+{
+  const int wrong_pidfd = 50;
+  const int pidfd_not_cloexec = 51;
+  const int child_inherited_pidfd = 52;
+  const int child_ran = 53;
+  const int child_not_reaped = 54;
+  const int child_was_killed = 55;
+  const int wrong_errno = 56;
+  const int wrong_mask = 57;
+  const int pidfd_not_ready = 58;
+
+  bool write_all(int fd, const void* data, size_t len)
+  {
+    const char* p = (const char*)data;
+
+    while(len > 0)
+    {
+      ssize_t n = write(fd, p, len);
+
+      if(n < 0)
+      {
+        if(errno == EINTR)
+          continue;
+
+        return false;
+      }
+
+      p += n;
+      len -= (size_t)n;
+    }
+
+    return true;
+  }
+
+  bool read_all(int fd, void* data, size_t len)
+  {
+    char* p = (char*)data;
+
+    while(len > 0)
+    {
+      ssize_t n = read(fd, p, len);
+
+      if(n < 0)
+      {
+        if(errno == EINTR)
+          continue;
+
+        return false;
+      }
+
+      if(n == 0)
+        return false;
+
+      p += n;
+      len -= (size_t)n;
+    }
+
+    return true;
+  }
+
+  bool set_test_mask()
+  {
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR2);
+
+    if(pthread_sigmask(SIG_BLOCK, &block, NULL) != 0)
+      return false;
+
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, SIGUSR1);
+    return pthread_sigmask(SIG_UNBLOCK, &unblock, NULL) == 0;
+  }
+
+  bool has_test_mask()
+  {
+    sigset_t mask;
+
+    if(pthread_sigmask(SIG_SETMASK, NULL, &mask) != 0)
+      return false;
+
+    return (sigismember(&mask, SIGUSR2) == 1) &&
+      (sigismember(&mask, SIGUSR1) == 0);
+  }
+
+  bool install_seccomp_prog(struct sock_filter* filter, size_t count)
+  {
+    struct sock_fprog prog;
+    prog.len = (unsigned short)count;
+    prog.filter = filter;
+
+    if(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
+      return false;
+
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) == 0;
+  }
+
+  bool reject_syscall(int nr, int err)
+  {
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    (void)nr;
+    (void)err;
+    return false;
+#else
+    struct sock_filter filter[] =
+    {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (__u32)nr, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K,
+        SECCOMP_RET_ERRNO | ((__u32)err & SECCOMP_RET_DATA)),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    return install_seccomp_prog(filter, sizeof(filter) / sizeof(filter[0]));
+#endif
+  }
+
+  // Rejects clone3 with err except when args[0] matches probe_addr. Coupled
+  // with ponyint_clone3_supported() in src/libponyrt/lang/process.c: both must
+  // use (uintptr_t)-1, or this filter rejects the probe with err instead of
+  // letting it reach the kernel for EFAULT.
+  bool reject_clone3_valid_args(int err)
+  {
+#if !defined(__NR_clone3) || (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
+    (void)err;
+    return false;
+#else
+    const uint64_t probe_addr = (uint64_t)(uintptr_t)-1;
+    const __u32 probe_lo = (__u32)(probe_addr & 0xffffffffULL);
+    const __u32 probe_hi = (__u32)(probe_addr >> 32);
+    const __u32 ret_err = SECCOMP_RET_ERRNO | ((__u32)err & SECCOMP_RET_DATA);
+    struct sock_filter filter[] =
+    {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 5),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+        offsetof(struct seccomp_data, args[0])),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, probe_lo, 0, 2),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+        offsetof(struct seccomp_data, args[0]) + 4),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, probe_hi, 1, 0),
+      BPF_STMT(BPF_RET | BPF_K, ret_err),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    return install_seccomp_prog(filter, sizeof(filter) / sizeof(filter[0]));
+#endif
+  }
+
+  bool reject_clone3_and_fork_syscalls()
+  {
+#if (!defined(__NR_clone) && !defined(__NR_fork)) || \
+    (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
+    return false;
+#else
+    const __u32 ret_eagain = SECCOMP_RET_ERRNO | (EAGAIN & SECCOMP_RET_DATA);
+    std::vector<struct sock_filter> filter;
+    filter.push_back(
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
+#ifdef __NR_clone3
+    const __u32 ret_enosys = SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA);
+    filter.push_back(
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1));
+    filter.push_back(BPF_STMT(BPF_RET | BPF_K, ret_enosys));
+#endif
+#ifdef __NR_clone
+    filter.push_back(
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 1));
+    filter.push_back(BPF_STMT(BPF_RET | BPF_K, ret_eagain));
+#endif
+#ifdef __NR_fork
+    filter.push_back(
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_fork, 0, 1));
+    filter.push_back(BPF_STMT(BPF_RET | BPF_K, ret_eagain));
+#endif
+    filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    return install_seccomp_prog(filter.data(), filter.size());
+#endif
+  }
+
+#ifdef PONY_TSAN_ENABLED
+  bool trap_clone3()
+  {
+#if !defined(__NR_clone3) || (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
+    return false;
+#else
+    struct sock_filter filter[] =
+    {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    return install_seccomp_prog(filter, sizeof(filter) / sizeof(filter[0]));
+#endif
+  }
+#endif
+
+  bool reject_two_syscalls(int nr1, int err1, int nr2, int err2)
+  {
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    (void)nr1;
+    (void)err1;
+    (void)nr2;
+    (void)err2;
+    return false;
+#else
+    struct sock_filter filter[] =
+    {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (__u32)nr1, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K,
+        SECCOMP_RET_ERRNO | ((__u32)err1 & SECCOMP_RET_DATA)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (__u32)nr2, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K,
+        SECCOMP_RET_ERRNO | ((__u32)err2 & SECCOMP_RET_DATA)),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    return install_seccomp_prog(filter, sizeof(filter) / sizeof(filter[0]));
+#endif
+  }
+
+  bool reject_clone3_and_pid_is_child_waitid()
+  {
+#if !defined(__NR_clone3) || !defined(__NR_waitid) || \
+    (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
+    return false;
+#else
+    const __u32 child_check_opts = (__u32)(WEXITED | WNOHANG | WNOWAIT);
+    struct sock_filter filter[] =
+    {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K,
+        SECCOMP_RET_ERRNO | ((__u32)ENOSYS & SECCOMP_RET_DATA)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_waitid, 0, 3),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+        offsetof(struct seccomp_data, args[3])),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, child_check_opts, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K,
+        SECCOMP_RET_ERRNO | ((__u32)ECHILD & SECCOMP_RET_DATA)),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    return install_seccomp_prog(filter, sizeof(filter) / sizeof(filter[0]));
+#endif
+  }
+
+  template<typename Fn>
+  int run_fork_helper(Fn body)
+  {
+    pid_t pid = fork();
+
+    if(pid < 0)
+      return -1;
+
+    if(pid == 0)
+    {
+      alarm(30);
+      _exit(body());
+    }
+
+    int status = 0;
+
+    while(waitpid(pid, &status, 0) < 0)
+    {
+      if(errno != EINTR)
+        return -1;
+    }
+
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  }
+
+  int check_cloexec_and_non_inheritance()
+  {
+    for(int fd = 3; fd < top_fd(); fd++)
+      close(fd);
+
+    int p[2];
+
+    if(pipe(p) != 0)
+      return setup_failed;
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+    if(pid == 0)
+    {
+      close(p[1]);
+
+      if(pidfd != -1)
+        _exit(wrong_pidfd);
+
+      int32_t parent_pidfd = -1;
+
+      if(!read_all(p[0], &parent_pidfd, sizeof(parent_pidfd)))
+        _exit(setup_failed);
+
+      if((fcntl(parent_pidfd, F_GETFD) != -1) || (errno != EBADF))
+        _exit(child_inherited_pidfd);
+
+      _exit(ok);
+    }
+
+    close(p[0]);
+
+    if((pid < 0) || (pidfd < 0))
+    {
+      close(p[1]);
+
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return wrong_pidfd;
+    }
+
+    int flags = fcntl(pidfd, F_GETFD);
+
+    if((flags < 0) || ((flags & FD_CLOEXEC) == 0))
+    {
+      close(p[1]);
+      kill_and_reap(pid);
+      close(pidfd);
+      return pidfd_not_cloexec;
+    }
+
+    if(!write_all(p[1], &pidfd, sizeof(pidfd)))
+    {
+      close(p[1]);
+      kill_and_reap(pid);
+      close(pidfd);
+      return setup_failed;
+    }
+
+    close(p[1]);
+
+    int32_t wstatus = 0;
+    int32_t r = reap(pidfd, pid, &wstatus);
+    close(pidfd);
+
+    if((r != pid) || !WIFEXITED(wstatus))
+      return wrong_status;
+
+    return WEXITSTATUS(wstatus);
+  }
+
+  int check_clone3_without_pidfd_open()
+  {
+#if !defined(__NR_pidfd_open)
+    return filter_failed;
+#else
+    if(!reject_syscall(__NR_pidfd_open, ENOSYS))
+      return filter_failed;
+
+    if((ponyint_pidfd_open(getpid()) != -1) || (errno != ENOSYS))
+      return setup_failed;
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+    if(pid == 0)
+      _exit(7);
+
+    if((pid < 0) || (pidfd < 0))
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return wrong_pidfd;
+    }
+
+    int32_t wstatus = 0;
+    int32_t r = reap(pidfd, pid, &wstatus);
+    close(pidfd);
+
+    if((r != pid) || !WIFEXITED(wstatus) || (WEXITSTATUS(wstatus) != 7))
+      return wrong_status;
+
+    return ok;
+#endif
+  }
+
+  int check_sigchld_autoreap_keeps_pidfd(bool use_nocldwait)
+  {
+#if !defined(__NR_pidfd_open)
+    (void)use_nocldwait;
+    return filter_failed;
+#else
+    if(!reject_syscall(__NR_pidfd_open, ENOSYS))
+      return filter_failed;
+
+    if((ponyint_pidfd_open(getpid()) != -1) || (errno != ENOSYS))
+      return setup_failed;
+
+    if(use_nocldwait)
+    {
+      if(!set_disposition(SIGCHLD, SIG_DFL, SA_NOCLDWAIT))
+        return setup_failed;
+    }
+    else
+    {
+      if(!set_disposition(SIGCHLD, SIG_IGN, 0))
+        return setup_failed;
+    }
+
+    for(int i = 0; i < 500; i++)
+    {
+      int32_t pidfd = 42;
+      int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+      if(pid == 0)
+        _exit(0);
+
+      if((pid <= 0) || (pidfd < 0))
+      {
+        if(pidfd >= 0)
+          close(pidfd);
+
+        return wrong_pidfd;
+      }
+
+      if(i == 0)
+      {
+        struct pollfd pfd;
+        pfd.fd = pidfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 5000);
+
+        if((pr != 1) || ((pfd.revents & POLLIN) == 0))
+        {
+          close(pidfd);
+          return pidfd_not_ready;
+        }
+      }
+
+      close(pidfd);
+    }
+
+    return ok;
+#endif
+  }
+
+  int check_pidfd_bound_on_pid_reuse()
+  {
+#if !defined(__NR_pidfd_open)
+    return filter_failed;
+#else
+    if(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+      mount("proc", "/proc", "proc", 0, NULL) != 0)
+      return no_proc_mount;
+
+    if(!set_last_pid(99))
+      return no_last_pid;
+
+    int32_t self_fd = ponyint_pidfd_open(getpid());
+
+    if(self_fd < 0)
+      return setup_failed;
+
+    if(!reject_syscall(__NR_pidfd_open, ENOSYS))
+    {
+      close(self_fd);
+      return filter_failed;
+    }
+
+    if((ponyint_pidfd_open(getpid()) != -1) || (errno != ENOSYS))
+    {
+      close(self_fd);
+      return setup_failed;
+    }
+
+    int32_t a_fd = 42;
+    int32_t a = ponyint_child_fork_pidfd(&a_fd);
+
+    if(a == 0)
+      _exit(7);
+
+    if((a != 100) || (a_fd < 0))
+    {
+      if(a > 0)
+        kill_and_reap(a);
+
+      if(a_fd >= 0)
+        close(a_fd);
+
+      close(self_fd);
+      return setup_failed;
+    }
+
+    if(!waitid_takes_a_pidfd(a_fd))
+    {
+      kill_and_reap(a);
+      close(a_fd);
+      close(self_fd);
+      return no_pidfd_waitid;
+    }
+
+    int status = 0;
+
+    if((waitpid(a, &status, 0) != a) || !set_last_pid(99))
+    {
+      close(a_fd);
+      close(self_fd);
+      return setup_failed;
+    }
+
+    int go[2];
+
+    if(pipe(go) != 0)
+    {
+      close(a_fd);
+      close(self_fd);
+      return setup_failed;
+    }
+
+    pid_t b = fork();
+
+    if(b == 0)
+    {
+      alarm(30);
+      close(go[1]);
+      char byte = 0;
+      (void)read_all(go[0], &byte, 1);
+      close(go[0]);
+      _exit(7);
+    }
+
+    close(go[0]);
+
+    if(b != a)
+    {
+      close(go[1]);
+
+      if(b > 0)
+        kill_and_reap(b);
+
+      close(a_fd);
+      close(self_fd);
+      return setup_failed;
+    }
+
+    int32_t wstatus = 0;
+
+    if((ponyint_pidfd_wait(a_fd, b, &wstatus) != -1) || (errno != ECHILD))
+    {
+      close(go[1]);
+      kill_and_reap(b);
+      close(a_fd);
+      close(self_fd);
+      return reaped_the_wrong_process;
+    }
+
+    int32_t sig_r = ponyint_pidfd_send_signal(a_fd, 0);
+    int sig_err = errno;
+    bool sig_ok = (sig_r == -1) && (sig_err == ESRCH);
+
+    if(!sig_ok && (sig_r == -1) && (sig_err == ENOSYS))
+    {
+      // Accept ENOSYS only if pidfd_send_signal is unavailable or blocked on
+      // this host (signaling our own process also fails with ENOSYS).
+      sig_ok = (ponyint_pidfd_send_signal(self_fd, 0) == -1) &&
+        (errno == ENOSYS);
+    }
+
+    close(self_fd);
+
+    if(!sig_ok)
+    {
+      close(go[1]);
+      kill_and_reap(b);
+      close(a_fd);
+      return reaped_the_wrong_process;
+    }
+
+    close(a_fd);
+
+    char byte = 'G';
+    (void)write_all(go[1], &byte, 1);
+    close(go[1]);
+
+    if((waitpid(b, &status, 0) != b) || !WIFEXITED(status) ||
+      (WEXITSTATUS(status) != 7))
+      return lost_the_new_childs_status;
+
+    return ok;
+#endif
+  }
+
+  int check_emfile_creates_no_child()
+  {
+#if !defined(__NR_pidfd_open)
+    return filter_failed;
+#else
+    if(!reject_syscall(__NR_pidfd_open, ENOSYS))
+      return filter_failed;
+
+    if((ponyint_pidfd_open(getpid()) != -1) || (errno != ENOSYS))
+      return setup_failed;
+
+    for(int fd = 3; fd < top_fd(); fd++)
+      close(fd);
+
+    int p[2];
+
+    if(pipe(p) != 0)
+      return setup_failed;
+
+    int fl = fcntl(p[0], F_GETFL);
+
+    if((fl < 0) || (fcntl(p[0], F_SETFL, fl | O_NONBLOCK) != 0))
+      return setup_failed;
+
+    struct rlimit rl;
+
+    if(getrlimit(RLIMIT_NOFILE, &rl) != 0)
+      return setup_failed;
+
+    rl.rlim_cur = 64;
+
+    if(setrlimit(RLIMIT_NOFILE, &rl) != 0)
+      return limit_unavailable;
+
+    int devnull = open("/dev/null", O_RDONLY);
+
+    if(devnull < 0)
+      return setup_failed;
+
+    while(dup(devnull) >= 0)
+    {}
+
+    if(errno != EMFILE)
+      return setup_failed;
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+    int err = errno;
+
+    if(pid == 0)
+    {
+      char marker = 'X';
+      (void)write_all(p[1], &marker, 1);
+      _exit(0);
+    }
+
+    close(p[1]);
+
+    if(pid != -1)
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return child_ran;
+    }
+
+    if(err != EMFILE)
+      return wrong_errno;
+
+    if(pidfd != -1)
+      return wrong_pidfd;
+
+    char buf = 0;
+    ssize_t n = read(p[0], &buf, 1);
+    close(p[0]);
+
+    if(n != 0)
+      return child_ran;
+
+    int status = 0;
+
+    if((waitpid(-1, &status, WNOHANG) != -1) || (errno != ECHILD))
+      return child_not_reaped;
+
+    return ok;
+#endif
+  }
+
+  int check_does_not_fall_back_on_kernel_error()
+  {
+    if(!set_test_mask())
+      return setup_failed;
+
+    if(!reject_clone3_valid_args(EAGAIN))
+      return filter_failed;
+
+    if(!ponyint_clone3_supported())
+      return setup_failed;
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+    int err = errno;
+
+    if(pid == 0)
+      _exit(0);
+
+    if(pid != -1)
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return child_ran;
+    }
+
+    if(err != EAGAIN)
+      return wrong_errno;
+
+    if(pidfd != -1)
+      return wrong_pidfd;
+
+    if(!has_test_mask())
+      return wrong_mask;
+
+    int status = 0;
+
+    if((waitpid(-1, &status, WNOHANG) != -1) || (errno != ECHILD))
+      return child_not_reaped;
+
+    return ok;
+  }
+
+  int check_fallback_when_clone3_blocked(int err)
+  {
+#if !defined(__NR_clone3)
+    (void)err;
+    return filter_failed;
+#else
+    if(!set_test_mask())
+      return setup_failed;
+
+    if(!reject_syscall(__NR_clone3, err))
+      return filter_failed;
+
+    if((syscall(__NR_clone3, (void*)(uintptr_t)-1, (size_t)64) != -1) ||
+      (errno != err))
+      return setup_failed;
+
+    if(ponyint_clone3_supported())
+      return setup_failed;
+
+    if(!set_disposition(SIGUSR1, handle_signal, 0))
+      return setup_failed;
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+    if(pid == 0)
+    {
+      if(pidfd != -1)
+        _exit(wrong_pidfd);
+
+      if(!has_test_mask())
+        _exit(wrong_mask);
+
+      _exit(is_default(SIGUSR1) ? 7 : fork_wrong_state);
+    }
+
+    if((pid < 0) || (pidfd < 0))
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return wrong_pidfd;
+    }
+
+    if(!has_test_mask())
+    {
+      kill_and_reap(pid);
+      close(pidfd);
+      return wrong_mask;
+    }
+
+    int flags = fcntl(pidfd, F_GETFD);
+
+    if((flags < 0) || ((flags & FD_CLOEXEC) == 0))
+    {
+      kill_and_reap(pid);
+      close(pidfd);
+      return pidfd_not_cloexec;
+    }
+
+    int32_t wstatus = 0;
+    int32_t r = reap(pidfd, pid, &wstatus);
+    close(pidfd);
+
+    if((r != pid) || !WIFEXITED(wstatus) || (WEXITSTATUS(wstatus) != 7))
+      return wrong_status;
+
+    return ok;
+#endif
+  }
+
+  int check_fallback_cleans_up_on_pidfd_open_failure()
+  {
+#if !defined(__NR_clone3) || !defined(__NR_pidfd_open)
+    return filter_failed;
+#else
+    if(!set_test_mask())
+      return setup_failed;
+
+    // Set SIG_IGN on SIGTERM (preserved across fork) so sending SIGTERM
+    // instead of SIGKILL fails to terminate the paused child.
+    if(!set_disposition(SIGTERM, SIG_IGN, 0))
+      return setup_failed;
+
+    if(!reject_two_syscalls(__NR_clone3, ENOSYS, __NR_pidfd_open, EMFILE))
+      return filter_failed;
+
+    if((syscall(__NR_clone3, (void*)(uintptr_t)-1, (size_t)64) != -1) ||
+      (errno != ENOSYS))
+      return setup_failed;
+
+    if((ponyint_pidfd_open(getpid()) != -1) || (errno != EMFILE))
+      return setup_failed;
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+    int err = errno;
+
+    if(pid == 0)
+    {
+      alarm(60);
+
+      for(;;)
+        pause();
+    }
+
+    if((pid != -1) || (pidfd != -1))
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return wrong_pidfd;
+    }
+
+    if(err != EMFILE)
+      return wrong_errno;
+
+    if(!has_test_mask())
+      return wrong_mask;
+
+    int status = 0;
+
+    if((waitpid(-1, &status, WNOHANG) != -1) || (errno != ECHILD))
+      return child_not_reaped;
+
+    return ok;
+#endif
+  }
+
+  int check_fallback_does_not_kill_on_esrch()
+  {
+    if(!set_test_mask())
+      return setup_failed;
+
+    if(!set_disposition(SIGPIPE, SIG_IGN, 0))
+      return setup_failed;
+
+    int go[2];
+
+    if(pipe(go) != 0)
+      return setup_failed;
+
+    if(!reject_clone3_and_pid_is_child_waitid())
+      return filter_failed;
+
+#ifdef __NR_clone3
+    if((syscall(__NR_clone3, (void*)(uintptr_t)-1, (size_t)64) != -1) ||
+      (errno != ENOSYS))
+      return setup_failed;
+#endif
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+    int err = errno;
+
+    if(pid == 0)
+    {
+      alarm(30);
+      close(go[1]);
+      char byte = 0;
+      (void)read_all(go[0], &byte, 1);
+      close(go[0]);
+      _exit(7);
+    }
+
+    close(go[0]);
+
+    if((pid != -1) || (pidfd != -1))
+    {
+      close(go[1]);
+
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return wrong_pidfd;
+    }
+
+    if(err != ESRCH)
+    {
+      close(go[1]);
+      return wrong_errno;
+    }
+
+    if(!has_test_mask())
+    {
+      close(go[1]);
+      return wrong_mask;
+    }
+
+    char byte = 'G';
+    (void)write_all(go[1], &byte, 1);
+    close(go[1]);
+
+    int status = 0;
+    pid_t reaped = -1;
+
+    while((reaped = waitpid(-1, &status, 0)) < 0)
+    {
+      if(errno != EINTR)
+        return child_was_killed;
+    }
+
+    if((reaped <= 0) || !WIFEXITED(status) || (WEXITSTATUS(status) != 7))
+      return child_was_killed;
+
+    return ok;
+  }
+
+  int check_child_fork_error_restores_mask()
+  {
+    if(!set_test_mask())
+      return setup_failed;
+
+    if(!reject_clone3_and_fork_syscalls())
+      return filter_failed;
+
+    int32_t pid = ponyint_child_fork();
+    int err = errno;
+
+    if(pid == 0)
+      _exit(0);
+
+    if(pid != -1)
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      return child_ran;
+    }
+
+    if(err != EAGAIN)
+      return wrong_errno;
+
+    if(!has_test_mask())
+      return wrong_mask;
+
+    return ok;
+  }
+
+  int check_fallback_fork_error_restores_mask()
+  {
+    if(!set_test_mask())
+      return setup_failed;
+
+    if(!reject_clone3_and_fork_syscalls())
+      return filter_failed;
+
+#ifdef __NR_clone3
+    if((syscall(__NR_clone3, (void*)(uintptr_t)-1, (size_t)64) != -1) ||
+      (errno != ENOSYS))
+      return setup_failed;
+#endif
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+    int err = errno;
+
+    if(pid == 0)
+      _exit(0);
+
+    if((pid != -1) || (pidfd != -1))
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return wrong_pidfd;
+    }
+
+    if(err != EAGAIN)
+      return wrong_errno;
+
+    if(!has_test_mask())
+      return wrong_mask;
+
+    return ok;
+  }
+
+#ifdef PONY_TSAN_ENABLED
+  int check_bypasses_clone3_under_tsan()
+  {
+    if(!set_disposition(SIGSYS, SIG_DFL, 0))
+      return setup_failed;
+
+    if(!trap_clone3())
+      return filter_failed;
+
+    if(ponyint_clone3_supported())
+      return setup_failed;
+
+    int32_t pidfd = 42;
+    int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+    if(pid == 0)
+      _exit(7);
+
+    if((pid < 0) || (pidfd < 0))
+    {
+      if(pid > 0)
+        kill_and_reap(pid);
+
+      if(pidfd >= 0)
+        close(pidfd);
+
+      return wrong_pidfd;
+    }
+
+    int32_t wstatus = 0;
+    int32_t r = reap(pidfd, pid, &wstatus);
+    close(pidfd);
+
+    if((r != pid) || !WIFEXITED(wstatus) || (WEXITSTATUS(wstatus) != 7))
+      return wrong_status;
+
+    return ok;
+  }
+#endif
+}
+
+TEST(ProcessChildForkPidfd, CreatesChildAndCloexecPidfd)
+{
+  ASSERT_EQ(ok, run_fork_helper(check_cloexec_and_non_inheritance));
+}
+
+TEST(ProcessChildForkPidfd, UsesClone3WithoutPidfdOpen)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "clone3 is unavailable, blocked, or disabled in this build";
+
+  int code = run_fork_helper(check_clone3_without_pidfd_open);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  ASSERT_EQ(ok, code);
+}
+
+TEST(ProcessChildForkPidfd, KeepsPidfdWhenSigchldAutoReaps)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "clone3 is unavailable, blocked, or disabled in this build";
+
+  for(bool use_nocldwait : {false, true})
+  {
+    int code = run_fork_helper([use_nocldwait]()
+    {
+      return check_sigchld_autoreap_keeps_pidfd(use_nocldwait);
+    });
+
+    if(code == filter_failed)
+      GTEST_SKIP() << "this host can't install a seccomp filter";
+
+    EXPECT_EQ(ok, code) << (use_nocldwait ? "SA_NOCLDWAIT" : "SIG_IGN");
+  }
+}
+
+TEST(ProcessChildForkPidfd, ResetsSignalsAndKeepsMask)
+{
+  MaskGuard mask_guard;
+  ASSERT_TRUE(set_test_mask());
+
+  DispositionGuard usr1_guard(SIGUSR1);
+  DispositionGuard usr2_guard(SIGUSR2);
+  ASSERT_TRUE(usr1_guard.saved());
+  ASSERT_TRUE(usr2_guard.saved());
+  ASSERT_TRUE(set_disposition(SIGUSR1, handle_signal, 0));
+  ASSERT_TRUE(set_disposition(SIGUSR2, SIG_IGN, 0));
+
+  int32_t pidfd = 42;
+  int32_t pid = ponyint_child_fork_pidfd(&pidfd);
+
+  if(pid == 0)
+  {
+    if(!has_test_mask())
+      _exit(fork_wrong_state);
+
+    if(!is_default(SIGUSR1))
+      _exit(fork_wrong_state);
+
+    _exit(is_ignored(SIGUSR2) ? fork_ok : fork_wrong_state);
+  }
+
+  ASSERT_GT(pid, 0);
+  EXPECT_TRUE(has_test_mask());
+
+  if(pidfd < 0)
+  {
+    kill_and_reap(pid);
+    FAIL() << "ponyint_child_fork_pidfd returned pid > 0 with pidfd < 0";
+  }
+
+  close(pidfd);
+  EXPECT_EQ(fork_ok, wait_child(pid));
+
+  ASSERT_TRUE(set_disposition(SIGUSR1, exit_from_handler, 0));
+
+  for(int i = 0; i < 500; i++)
+  {
+    pidfd = 42;
+    pid = ponyint_child_fork_pidfd(&pidfd);
+
+    if(pid == 0)
+    {
+      for(;;)
+        pause();
+    }
+
+    int32_t saved_fd = pidfd;
+
+    if(saved_fd >= 0)
+      close(saved_fd);
+
+    ASSERT_GT(pid, 0) << "iteration " << i;
+    EXPECT_TRUE(has_test_mask()) << "iteration " << i;
+
+    if(saved_fd < 0)
+    {
+      kill_and_reap(pid);
+      FAIL() << "iteration " << i << ": pidfd < 0";
+    }
+
+    ASSERT_EQ(0, kill(pid, SIGUSR1));
+    int status = 0;
+    ASSERT_TRUE(wait_child_status(pid, &status))
+      << "iteration " << i << ": the child didn't end";
+    ASSERT_TRUE(WIFSIGNALED(status) && (WTERMSIG(status) == SIGUSR1))
+      << "iteration " << i << ": child exited with "
+      << (WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+  }
+}
+
+TEST(ProcessChildForkPidfd, PidfdStaysBoundToOriginalChildOnPidReuse)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "clone3 is unavailable, blocked, or disabled in this build";
+
+  int code = in_new_pid_namespace(check_pidfd_bound_on_pid_reuse);
+
+  switch(code)
+  {
+    case no_namespace:
+      GTEST_SKIP() << "this host doesn't allow a new user and pid namespace";
+    case no_proc_mount:
+      GTEST_SKIP() << "this host doesn't allow a new /proc mount";
+    case no_last_pid:
+      GTEST_SKIP() << "this host doesn't allow setting the next pid";
+    case no_pidfd_waitid:
+      GTEST_SKIP() << "this kernel's waitid doesn't take a pidfd";
+    case filter_failed:
+      GTEST_SKIP() << "this host can't install a seccomp filter";
+    case ok:
+      break;
+    case reaped_the_wrong_process:
+      FAIL() << "ponyint_pidfd_wait or ponyint_pidfd_send_signal accepted the "
+        "process that reused the pid";
+    case lost_the_new_childs_status:
+      FAIL() << "the new child did not keep its exit status";
+    default:
+      FAIL() << "unexpected result " << code;
+  }
+}
+
+TEST(ProcessChildForkPidfd, EmfileCreatesNoChild)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "clone3 is unavailable, blocked, or disabled in this build";
+
+  int code = run_fork_helper(check_emfile_creates_no_child);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  if(code == limit_unavailable)
+    GTEST_SKIP() << "this host can't lower RLIMIT_NOFILE to 64";
+
+  ASSERT_EQ(ok, code);
+}
+
+TEST(ProcessChildForkPidfd, DoesNotFallBackOnKernelError)
+{
+  if(!ponyint_clone3_supported())
+    GTEST_SKIP() << "clone3 is unavailable, blocked, or disabled in this build";
+
+  int code = run_fork_helper(check_does_not_fall_back_on_kernel_error);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  ASSERT_EQ(ok, code);
+}
+
+TEST(ProcessChildForkPidfd, FallsBackWhenClone3Blocked)
+{
+  for(int err : {ENOSYS, EPERM, EACCES, EINVAL})
+  {
+    int code = run_fork_helper([err]()
+    {
+      return check_fallback_when_clone3_blocked(err);
+    });
+
+    if(code == filter_failed)
+      GTEST_SKIP() << "this host can't install a seccomp filter";
+
+    EXPECT_EQ(ok, code) << strerror(err);
+  }
+}
+
+TEST(ProcessChildForkPidfd, FallbackCleansUpChildOnPidfdOpenFailure)
+{
+  int code = run_fork_helper(check_fallback_cleans_up_on_pidfd_open_failure);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  ASSERT_EQ(ok, code);
+}
+
+TEST(ProcessChildForkPidfd, FallbackDoesNotKillOnEsrch)
+{
+  int code = run_fork_helper(check_fallback_does_not_kill_on_esrch);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  ASSERT_EQ(ok, code);
+}
+
+TEST(ProcessChildFork, ForkErrorPreservesErrnoAndMask)
+{
+  int code = run_fork_helper(check_child_fork_error_restores_mask);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  ASSERT_EQ(ok, code);
+}
+
+TEST(ProcessChildForkPidfd, FallbackForkErrorRestoresMask)
+{
+  int code = run_fork_helper(check_fallback_fork_error_restores_mask);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  ASSERT_EQ(ok, code);
+}
+
+#ifdef PONY_TSAN_ENABLED
+TEST(ProcessChildForkPidfd, BypassesClone3UnderThreadSanitizer)
+{
+  int code = run_fork_helper(check_bypasses_clone3_under_tsan);
+
+  if(code == filter_failed)
+    GTEST_SKIP() << "this host can't install a seccomp filter";
+
+  ASSERT_EQ(ok, code);
+}
+#endif
+
+TEST(ProcessChildForkPidfd, RejectsNullPidfd)
+{
+  int32_t r = ponyint_child_fork_pidfd(NULL);
+  int err = errno;
+  EXPECT_EQ(-1, r);
+  EXPECT_EQ(EINVAL, err);
 }
 #endif
 

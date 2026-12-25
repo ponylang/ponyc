@@ -2,8 +2,10 @@ use "signals"
 use "files"
 use @pony_os_errno[I32]()
 use @ponyint_wnohang[I32]() if posix
+use @getpid[I32]() if linux
 use @ponyint_pidfd_open[I32](pid: I32) if linux
-use @ponyint_child_pidfd_open[I32](pid: I32) if linux
+use @ponyint_clone3_supported[Bool]() if linux
+use @ponyint_child_fork_pidfd[I32](pidfd: Pointer[I32] tag) if linux
 use @ponyint_pidfd_send_signal[I32](pidfd: I32, sig: U32) if linux
 use @ponyint_pidfd_wait[I32](pidfd: I32, pid: I32, wstatus: Pointer[I32] tag)
   if linux
@@ -208,9 +210,9 @@ class _ProcessPosix is _Process
     stdout_far_fd: U32,
     stderr_far_fd: U32) ?
   =>
-    // Prepare the C strings, argp, envp and fd_limit ahead of fork(): after
-    // fork() the child may only make async-signal-safe calls, so it can't
-    // allocate or call getrlimit.
+    // Prepare the C strings, argp, envp and fd_limit ahead of creating the
+    // child: after creating the child, it may only make async-signal-safe
+    // calls, so it can't allocate or call getrlimit.
     let path_c = path.cstring()
     let wdir_c: Pointer[U8] tag =
       match \exhaustive\ wdir
@@ -220,8 +222,13 @@ class _ProcessPosix is _Process
     let argp = _make_argv(args)
     let envp = _make_argv(vars)
     let fd_limit = @ponyint_child_fd_limit()
-    // Fork the child process, handling errors and the child fork case.
-    pid = @ponyint_child_fork()
+    ifdef linux then
+      var fd: I32 = -1
+      pid = @ponyint_child_fork_pidfd(addressof fd)
+      _exit_fd = fd
+    else
+      pid = @ponyint_child_fork()
+    end
     match pid
     | -1 => error
     | 0 =>
@@ -235,31 +242,6 @@ class _ProcessPosix is _Process
         stdout_far_fd,
         stderr_far_fd,
         fd_limit)
-    end
-
-    // Parent. Open the child's exit source: a pidfd on Linux.
-    ifdef linux then
-      let fd = @ponyint_child_pidfd_open(pid)
-      if fd < 0 then
-        // ESRCH: the pid is no longer our child; the kernel reaped it (SIGCHLD
-        // ignored or SA_NOCLDWAIT). Nothing is left to signal or reap.
-        if @pony_os_errno() == _ESRCH() then error end
-        // Any other failure (e.g. out of file descriptors): force-kill and
-        // reap the child we cannot monitor. SIGKILL, not SIGTERM: an exec'd
-        // child can ignore SIGTERM, and the reap below blocks. If the kernel
-        // reaps the child after ponyint_child_pidfd_open returns, this kill
-        // reaches whatever process has taken the pid.
-        @kill(pid, Sig.kill())
-        var wstatus: I32 = 0
-        while
-          (@waitpid(pid, addressof wstatus, 0) < 0) and
-            (@pony_os_errno() == _EINTR())
-        do
-          None
-        end
-        error
-      end
-      _exit_fd = fd
     end
 
   fun tag _make_argv(args: Array[String] box): Array[Pointer[U8] tag] =>
@@ -326,10 +308,13 @@ class _ProcessPosix is _Process
   fun box kill() =>
     """
     Terminate the process with SIGTERM, or with SIGKILL if sending SIGTERM
-    fails. On Linux the signal reaches only the process the pidfd was opened
-    for, which is the child unless another child of this process took its pid
-    first. If a seccomp profile blocks pidfd_send_signal, and on other
-    platforms, the signal goes to the pid, and reaches whatever process has
+    fails. On Linux, the signal normally goes through the pidfd and reaches
+    only the child. When the build lacks `clone3`, the system rejects `clone3`
+    with an error other than `EFAULT`, or ThreadSanitizer disables `clone3`,
+    `StartProcess` opens the pidfd after `fork`. That pidfd can refer to
+    another child of this process that took the pid first. If a seccomp profile
+    rejects `pidfd_send_signal` with an error other than `EBADF`, and on other
+    platforms, the signal goes to the pid and can reach whatever process has
     that pid if the kernel already reaped the child.
     """
     if pid > 0 then
