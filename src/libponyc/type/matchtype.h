@@ -148,11 +148,14 @@ matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, e
 
 // TODO(#8005): remove with the denial that it explains.
 /**
- * For a match that is_matchtype_with_consumed_pattern() denies with
- * MATCHTYPE_DENY_CAP: whether the rule about a `^` in a type argument is the
- * only reason. That includes a check of the `^` that stopped before it decided.
+ * For a match that is_matchtype_with_consumed_pattern() (when
+ * `consume_pattern` is true) or is_matchtype() (when `consume_pattern` is
+ * false) denies with MATCHTYPE_DENY_CAP: whether the rule about a `^` in a
+ * type argument is the only reason. That includes a check of the `^` that
+ * stopped before it decided.
  */
-bool matchtype_denied_by_eph(ast_t* operand, ast_t* pattern, pass_opt_t* opt);
+bool matchtype_denied_by_eph(ast_t* operand, ast_t* pattern,
+  bool consume_pattern, pass_opt_t* opt);
 
 /**
  * Same as is_matchtype_with_consumed_pattern() with no error frame, for code
@@ -164,6 +167,14 @@ bool matchtype_denied_by_eph(ast_t* operand, ast_t* pattern, pass_opt_t* opt);
  * `indet` with match_indet_clear.
  */
 matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
+  match_indet_t* indet, pass_opt_t* opt);
+
+/**
+ * Same as is_matchtype_codegen(), without consuming `pattern` with
+ * consume_binding_type(). Calls is_matchtype(), so it never returns
+ * MATCHTYPE_DENY_EPH.
+ */
+matchtype_t is_matchtype_codegen_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
 /**
@@ -180,6 +191,14 @@ matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
  * not rely on the result, whatever it is.
  */
 matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
+  match_indet_t* indet, pass_opt_t* opt);
+
+/**
+ * Same as is_matchtype_some_value(), without consuming `pattern` with
+ * consume_binding_type(). Calls is_matchtype(), so it never returns
+ * MATCHTYPE_DENY_EPH.
+ */
+matchtype_t is_matchtype_some_value_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
 // What a check that stopped before it decided was for. The advice in its error

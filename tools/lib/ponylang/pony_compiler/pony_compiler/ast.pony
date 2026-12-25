@@ -704,6 +704,16 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     // returns false.
     has_annotation("ponyint_literal_field_binding")
 
+  fun _is_as_match(): Bool =>
+    // Matches `SYNTHETIC_AS_MATCH_ANNOTATION` in
+    // `src/libponyc/expr/operator.h`.
+    has_annotation("ponyint_synthetic_as_match")
+
+  fun _is_as_error(): Bool =>
+    // Matches `SYNTHETIC_AS_ERROR_ANNOTATION` in
+    // `src/libponyc/expr/operator.h`.
+    has_annotation("ponyint_synthetic_as_error")
+
   fun _from_same_source(source': (String val | None)): Bool =>
     match (source', this.source_file())
     | (let s1: String val, let s2: String val) =>
@@ -896,11 +906,23 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       | TokenIds.tk_class() | TokenIds.tk_actor()
       | TokenIds.tk_embed() | TokenIds.tk_break()
       | TokenIds.tk_ifdef() | TokenIds.tk_while()
-      | TokenIds.tk_until() | TokenIds.tk_match() | TokenIds.tk_where()
-      | TokenIds.tk_error() | TokenIds.tk_location()
+      | TokenIds.tk_until() | TokenIds.tk_where()
+      | TokenIds.tk_location()
       | TokenIds.tk_cap_read() | TokenIds.tk_cap_send()
       | TokenIds.tk_cap_any_star()
       => Position(l, col + 4)
+      | TokenIds.tk_match() =>
+        if _is_as_match() then
+          Position(l, col + 1)
+        else
+          Position(l, col + 4)
+        end
+      | TokenIds.tk_error() =>
+        if _is_as_error() then
+          Position(l, col)
+        else
+          Position(l, col + 4)
+        end
       // 6 character keywords
       | TokenIds.tk_object() | TokenIds.tk_return()
       | TokenIds.tk_iftype() | TokenIds.tk_elseif()

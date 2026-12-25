@@ -18,6 +18,8 @@ class \nodoc\ iso _PositionIndexInferredTypes is UnitTest
         (7, 13, TokenIds.tk_fletref(), "this->Foo ref")
         (8, 13, TokenIds.tk_fletref(), "this->Foo ref")
         (9, 17, TokenIds.tk_fletref(), "this->Foo ref")
+        (10, 20, TokenIds.tk_match(), "Foo ref")
+        (10, 21, TokenIds.tk_match(), "Foo ref")
         (10, 23, TokenIds.tk_nominal(), "Foo ref")
         // the array literal, and the variable of a `for`
         (9, 13, TokenIds.tk_seq(), "Array[this->Foo ref] ref")
@@ -35,6 +37,13 @@ class \nodoc\ iso _PositionIndexInferredTypes is UnitTest
         h.assert_eq[String](
           TokenIds.string(id), TokenIds.string(node.id()), at)
         h.assert_eq[String](type_name, Types.get_ast_type(node) as String, at)
+      end
+      // The lowered `as` keyword is two characters wide; the space after `as`
+      // does not match the synthetic `TK_MATCH` or `TK_ERROR`.
+      match \exhaustive\ index.find_node_at(10, 22)
+      | let node: AST box =>
+        h.fail("unexpected node at 10:22: " + TokenIds.string(node.id()))
+      | None => None
       end
     | let errors: Array[Error] val =>
       h.fail("The fixture didn't compile: " + errors(0)?.msg)

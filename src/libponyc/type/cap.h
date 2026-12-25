@@ -251,9 +251,9 @@ void type_normalize_caps(ast_t* type);
  */
 ast_t* type_cap_pos(ast_t* type);
 
-/** Whether a capability is iso! or trn!. The type checker treats those as tag
- * and box, but `match` and tracing don't. Until #7012 is fixed, code generation
- * has to keep a type with one of them apart from the same type with tag or box.
+/** Whether a capability is iso! or trn!. In nominal type arguments, the type
+ * checker treats those as tag and box, while descriptor naming, type identity,
+ * and tracing keep them apart until #7012 is fixed.
  */
 bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph);
 
@@ -307,8 +307,9 @@ typedef struct cap_series_failure_t
 /**
  * Returns the ephemerality that a match checks for an operand with
  * ephemerality `eph`, when the operand and the pattern are the same type
- * parameter. An aliased operand stays aliased: with T bound to iso, T! is tag,
- * and a match can't make it a T. Any other operand is checked as ephemeral.
+ * parameter or when matching against a trait or interface. An aliased operand
+ * stays aliased: with T bound to iso, T! is tag, and a match can't make it a
+ * T. Any other operand is checked as ephemeral (ponylang/ponyc#7012).
  */
 token_id cap_match_operand_eph(token_id eph);
 

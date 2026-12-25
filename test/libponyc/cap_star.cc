@@ -312,9 +312,10 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "    match p.next()? | let x: B! => None else None end\n",
     "this capture is unsound: the capture type can grant capabilities that "
     "require an ephemeral match operand"},
-  star_program_t{"AsOnAnAliasedOperand",
+  star_program_t{"AsEphemeralOnAnAliasedOperand",
+    "type Moved[Z: Any #any*] is Z^\n"
     "primitive P\n"
-    "  fun f[A: X #any*](y: (A! | None)): A! ? => y as A!\n",
+    "  fun f[A: X #any*](y: (A! | None)): Moved[A!] ? => y as Moved[A!]\n",
     "this capture is unsound: the capture type can grant capabilities that "
     "require an ephemeral match operand"},
   star_program_t{"ViewpointOfAConstrainedAlias",
@@ -420,8 +421,9 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "    match consume x\n"
     "    | let y: T[String iso] iso => None\n"
     "    end\n",
-    "this capture is unsound: the capture type can grant capabilities that "
-    "require an ephemeral match operand"}),
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"}),
   program_name);
 
 INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
@@ -572,6 +574,10 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
   star_program_t{"AsTheTypeParam",
     "primitive P\n"
     "  fun f[A: Foo #send*](p: {(): (A | None)} val): A ? => p() as A\n",
+    NULL},
+  star_program_t{"AsOnAnAliasedOperand",
+    "primitive P\n"
+    "  fun f[A: X #any*](y: (A! | None)): A! ? => y as A!\n",
     NULL},
   star_program_t{"TwoGuards",
     "class K[A: Foo #any*]\n"

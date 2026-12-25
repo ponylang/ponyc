@@ -9,6 +9,7 @@
 #include <type/safeto.h>
 #include <type/sanitise.h>
 #include <type/subtype.h>
+#include <type/typealias.h>
 #include <type/typeparam.h>
 #include <type/viewpoint.h>
 #include <codegen/genname.h>
@@ -3395,9 +3396,7 @@ TEST_F(CapSeriesTest, ApplyCapToSingleKeepsTrailingViewSynchronized)
   ast_replace(&v_constraint, orig_v);
 }
 
-// Casting with `as` preserves aliasing on trailing-view types and strips
-// ephemeral in the cap series.
-TEST_F(CapSeriesTest, AsCastPreservesAliasedTrailingViewAndStripsEph)
+TEST_F(CapSeriesTest, AsCastPreservesAliasedAndEphemeralTrailingView)
 {
   const char* ok_src =
     "class A\n"
@@ -3452,10 +3451,7 @@ TEST_F(CapSeriesTest, AsCastPreservesAliasedTrailingViewAndStripsEph)
   ast_free_unattached(be_read);
 }
 
-// Narrowing a consumed value to a union containing an aliased type parameter
-// branch and Eph[iso->Holder ref] strips ephemerality from the generated
-// capture, while the unconsumed cast fails capability checking.
-TEST_F(CapSeriesTest, AsCastStripEphTrailingViewUnconsumedRejected)
+TEST_F(CapSeriesTest, AsCastPreservesTrailingViewEphUnconsumedRejected)
 {
   const char* ok_strip =
     "class A\n"
@@ -3493,15 +3489,19 @@ TEST_F(CapSeriesTest, AsCastStripEphTrailingViewUnconsumedRejected)
   ASSERT_NE((void*)NULL, cap_type);
   ASSERT_EQ(TK_UNIONTYPE, ast_id(cap_type));
 
-  ast_t* holder_arm = NULL;
+  ast_t* eph_arm = NULL;
   for(ast_t* arm = ast_child(cap_type); arm != NULL; arm = ast_sibling(arm))
   {
-    if((ast_id(arm) == TK_NOMINAL) && cap_series_ends_in_view(arm))
-      holder_arm = arm;
+    if(ast_id(arm) == TK_TYPEALIASREF)
+      eph_arm = arm;
   }
-  ASSERT_NE((void*)NULL, holder_arm);
-  ASSERT_EQ(TK_NONE, type_eph(holder_arm));
-  ASSERT_FALSE(cap_series_needs_eph_op(holder_arm, CAP_EPH_STRIP));
+  ASSERT_NE((void*)NULL, eph_arm);
+  ast_t* unfolded = typealias_unfold(eph_arm);
+  ASSERT_NE((void*)NULL, unfolded);
+  ASSERT_EQ(TK_NOMINAL, ast_id(unfolded));
+  ASSERT_TRUE(cap_series_ends_in_view(unfolded));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(unfolded));
+  ast_free_unattached(unfolded);
 
   const char* bad_strip =
     "class A\n"

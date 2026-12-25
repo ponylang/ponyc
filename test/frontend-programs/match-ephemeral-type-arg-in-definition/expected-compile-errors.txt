@@ -117,8 +117,9 @@ main.pony:107:15: this pattern can never match
     main.pony:107:22: G[C iso^] ref cannot match G[C iso!] ref^: G[C iso!] isn't a subtype of G[C iso^]
     main.pony:107:22: None val cannot match G[C iso!] ref^: G[C iso!] isn't a subtype of None
     main.pony:107:22: no element of (G[C iso^] ref | None val) can match G[C iso!] ref^
-main.pony:111:7: this capture violates capabilities
-    main.pony:111:5: match type: (Eph ref | None val)
+main.pony:111:10: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:110:21: match type: (Eph ref | None val)
     main.pony:111:10: pattern type: T[C iso] ref
     main.pony:111:10: only a ^ in a type argument keeps Eph ref and T[C iso] ref from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
     main.pony:111:10: matching (Eph ref | None val) with T[C iso] ref could violate capabilities
+    main.pony:111:7: the match expression with the inadequate capability is here

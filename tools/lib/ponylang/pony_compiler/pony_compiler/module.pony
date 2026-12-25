@@ -136,6 +136,8 @@ class val PositionIndex
         None // not in the source
       elseif child'._is_added_dispose() then
         None // not in the source
+      elseif child'._is_as_error() then
+        None // not in the source
       elseif child'._is_synthetic_literal_field_node() then
         None // anonymous type holds the real TK_FLET/TK_FVAR/TK_EMBED
       elseif (child'.id() == TokenIds.tk_typeargs()) and

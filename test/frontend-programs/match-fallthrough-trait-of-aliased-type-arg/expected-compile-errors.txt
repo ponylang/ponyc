@@ -1,3 +1,5 @@
-main.pony:11:7: this capture is unsound: the capture type can grant capabilities that require an ephemeral match operand
-    main.pony:11:7: capture type: T[String iso] iso
-    main.pony:10:11: match type: A iso !
+main.pony:12:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:10:35: the match type allows for more than one possibility with the same type as pattern type, but different capabilities. match type: A iso !
+    main.pony:12:7: pattern type: T[String iso] iso
+    main.pony:12:14: matching C[String iso^] iso! with T[String iso] iso^ could violate capabilities: iso! isn't a subcap of iso^
+    main.pony:11:11: the match expression with the inadequate capability is here
