@@ -11911,23 +11911,153 @@ TEST_F(TraitsTest, MatchOnPrimitiveWithTwoBodiesForEqThatNeverRuns)
   }
 }
 
-TEST_F(TraitsTest, MatchOnPrimitiveCountsBodyOfEqThatNeverRuns)
+// A match on the primitive Q or None in `P.f`, without an else. `types`
+// declares Q, and `params` are the type parameters of Q and of `P.f`.
+static std::string match_on_primitive(const char* types, const char* params)
 {
-  // No type arguments of Q satisfy the guard, so every Q equals itself.
-  // TODO(#8743): this must compile.
-  const char* src =
-    "trait val T[A: Any val, B: Any val]\n"
-    "  fun eq(that: Any tag): Bool => this is that\n"
-    "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String => false\n"
-    "primitive Q[A: Any val, B: A] is T[A, B]\n"
+  std::string args = (strstr(params, "C:") != NULL) ? "Q[A, B, C]" :
+    ((strstr(params, "B:") != NULL) ? "Q[A, B]" : "Q[A]");
+  return std::string("class Foo\n"
+    "class Box[X: Foo #any]\n"
+    "  fun ref get(): (X | None) => None\n"
+    "interface GetIso\n"
+    "  fun ref get(): (Foo iso^ | None)\n"
+    "class val N\n"
+    "  fun get(): (Foo iso | None) => None\n"
+    "interface val GetFoo\n"
+    "  fun get(): (Foo iso^ | None)\n"
+    "interface val InheritsGetFoo is GetFoo\n"
+    "type BoxIso is Box[Foo iso] ref\n") + types +
     "primitive P\n"
-    "  fun f[A: Any val, B: A](x: (Q[A, B] | None)): U8 =>\n"
+    "  fun f[" + params + "](x: (" + args + " | None)): U8 =>\n"
     "    match x\n"
-    "    | Q[A, B] => 1\n"
+    "    | " + args + " => 1\n"
     "    | None => 2\n"
     "    end\n";
+}
+
+TEST_F(TraitsTest, MatchOnPrimitiveIgnoresEqThatNeverRuns)
+{
+  // No type arguments of Q satisfy the guard, so every Q equals itself.
+  const char* programs[][2] = {
+    {"trait val T[A: Any val, B: Any val]\n"
+     "  fun eq(that: Any tag): Bool => this is that\n"
+     "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String => false\n"
+     "primitive Q[A: Any val, B: A] is T[A, B]\n",
+     "A: Any val, B: A"},
+
+    {"primitive Q[A: Any val, B: A]\n"
+     "  fun eq(that: Any tag): Bool => this is that\n"
+     "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String => false\n",
+     "A: Any val, B: A"},
+
+    {"trait val T1[A: Any val, B: Any val]\n"
+     "  fun eq(that: Any tag): Bool => this is that\n"
+     "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String =>\n"
+     "    this is that\n"
+     "trait val T2[A: Any val, B: Any val]\n"
+     "  fun eq(that: Any tag): Bool\n"
+     "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: String => false\n"
+     "primitive Q[A: Any val, B: A] is (T2[A, B] & T1[A, B])\n",
+     "A: Any val, B: A"},
+
+    {"primitive Q[A: (Foo ref | Foo val)]\n"
+     "  fun eq(that: Any tag): Bool => this is that\n"
+     "  fun eq(that: Any tag): Bool iftype A <: Foo box => false\n",
+     "A: (Foo ref | Foo val)"}
+  };
+
+  for(const auto& program : programs)
+  {
+    TearDown();
+    SetUp();
+    std::string src = match_on_primitive(program[0], program[1]);
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(TraitsTest, MatchOnObjectLiteralIgnoresEqThatNeverRuns)
+{
+  // An object literal without fields is a primitive.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val, B: A](): U8 =>\n"
+    "    let o = object\n"
+    "      fun eq(that: Any tag): Bool => this is that\n"
+    "      fun eq(that: Any tag): Bool iftype A <: U8 and B <: String =>\n"
+    "        false\n"
+    "    end\n"
+    "    match o\n"
+    "    | o => 1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, MatchOnObjectLiteralCountsEqThatATypeArgumentCanSelect)
+{
+  // TODO(#1931): this must compile. See
+  // MatchOnPrimitiveCountsEqThatATypeArgumentCanSelect.
+  const char* src =
+    "class Foo\n"
+    "class val N\n"
+    "  fun get(): (Foo iso | None) => None\n"
+    "interface val GetFoo\n"
+    "  fun get(): (Foo iso^ | None)\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: A](): U8 =>\n"
+    "    let o = object\n"
+    "      fun eq(that: Any tag): Bool => this is that\n"
+    "      fun eq(that: Any tag): Bool iftype A <: GetFoo and B <: N =>\n"
+    "        false\n"
+    "    end\n"
+    "    match o\n"
+    "    | o => 1\n"
+    "    end";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TraitsTest, MatchOnPrimitiveCountsEqThatATypeArgumentCanSelect)
+{
+  const char* programs[][2] = {
+    {"A: Any val, B: A", "A <: U8 and B <: U8"},
+
+    // TODO(#1931): the rest must compile. Their constraints accept a type
+    // argument that they shouldn't, and it can select the specialization: a
+    // Foo iso^, a Foo trn^, an X! for one of those, or a Box of one.
+    {"A: Foo iso", "A <: Foo iso^"},
+    {"A: Foo trn", "A <: Foo trn^"},
+    {"A: Foo box", "A <: Foo trn"},
+    {"A: Foo tag", "A <: Foo iso"},
+    {"A: Foo val, B: Foo tag", "A <: Foo val and B <: Foo iso"},
+    {"A: Box[Foo iso] ref", "A <: Box[Foo iso^] ref"},
+    {"A: Any ref, B: A",
+      "A <: Box[Foo iso] ref and B <: Box[Foo iso^] ref"},
+    {"A: Box[Foo iso] ref", "A <: GetIso ref"},
+    {"A: BoxIso", "A <: GetIso ref"},
+    {"A: (Foo val | Box[Foo iso] ref)", "A <: GetIso ref"},
+
+    // Generic code accepts N for a B that is an interface G[Z], where Z is a
+    // Foo iso, and Z can be a Foo iso^.
+    {"A: Any val, B: A", "A <: GetFoo and B <: N"},
+    {"A: Any val, B: A", "A <: InheritsGetFoo and B <: N"},
+    {"A: GetFoo", "A <: N"},
+    {"A: Any val, B: A, C: GetFoo", "A <: C and B <: N"}
+  };
+
+  for(const auto& program : programs)
+  {
+    TearDown();
+    SetUp();
+    std::string q = std::string("primitive Q[") + program[0] + "]\n"
+      "  fun eq(that: Any tag): Bool => this is that\n"
+      "  fun eq(that: Any tag): Bool iftype " + program[1] + " => false\n";
+    std::string src = match_on_primitive(q.c_str(), program[0]);
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
 }
 
 TEST_F(TraitsTest, MethodTypeParamBoundedByTraitsWithOtherConstraintsMatch)
