@@ -153,11 +153,14 @@ on the left side of a field access. The flow pass's walk computes where that is
 (flow_this_incomplete). The answer can depend on the types of code that runs
 earlier but has none yet. So if that can change the answer for a `this` in the
 receiver of a call, this pass types the arguments first. It does the same with
-the right side of an assignment for a `this` in the left side. It stops at the
-first part that may take a type from the receiver or the left side, such as an
-array literal. So where a use of `this` itself fails because it's a `tag`, and
-every field could have a value once the rest has types, this pass gives `this`
-its full type (assume_complete_this). The flow pass checks that use.
+the right side of an assignment for a `this` in the left side, and with earlier
+skipped arguments of a generic call. It leaves expressions that may take a type
+from the parameter or the left side (such as an array literal or lambda) for
+later, while still visiting sibling control branches and later field-setting
+parts whose typing does not depend on earlier untyped code. So where a use of
+`this` itself fails because it's a `tag`, and every field could have a value
+once the rest has types, this pass gives `this` its full type
+(assume_complete_this). The flow pass checks that use.
 
 The walk also computes whether an assignment whose result isn't used has an old
 value to take its type from (flow_has_previous_value), and whether a value in a

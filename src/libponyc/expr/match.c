@@ -117,6 +117,9 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
     return true;
   }
 
+  if(ast_id(type) != TK_NOMINAL)
+    return false;
+
   ast_t* def = (ast_t*)ast_data(type);
 
   if((def == NULL) || (ast_id(def) != TK_PRIMITIVE) || is_machine_word(type))
@@ -3714,4 +3717,96 @@ bool match_has_else_path(ast_t* match)
   pony_assert(ast_id(match) == TK_MATCH);
   pony_assert((pass_id)ast_checkflag(match, AST_FLAG_PASS_MASK) >= PASS_EXPR);
   return ast_id(ast_childidx(match, 2)) != TK_NONE;
+}
+
+static bool match_query_type_ok(ast_t* type, bool allow_dontcare)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      return true;
+
+    case TK_DONTCARETYPE:
+      return allow_dontcare;
+
+    case TK_ARROW:
+      return match_query_type_ok(ast_childidx(type, 1), allow_dontcare);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* child = ast_child(type);
+
+      if(child == NULL)
+        return false;
+
+      for(; child != NULL; child = ast_sibling(child))
+      {
+        if(!match_query_type_ok(child, allow_dontcare))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}
+
+bool match_is_exhaustive_query(pass_opt_t* opt, ast_t* match)
+{
+  if(ast_id(match) != TK_MATCH)
+    return false;
+
+  AST_GET_CHILDREN(match, expr, cases, else_clause);
+
+  if((ast_id(else_clause) != TK_NONE) || (ast_id(cases) != TK_CASES))
+    return false;
+
+  if(((pass_id)ast_checkflag(expr, AST_FLAG_PASS_MASK) < PASS_EXPR) ||
+    ast_checkflag(expr, AST_FLAG_JUMPS_AWAY))
+    return false;
+
+  ast_t* expr_type = ast_type(expr);
+
+  if(!match_query_type_ok(expr_type, false) || is_bare(expr_type, opt))
+    return false;
+
+  for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+  {
+    AST_GET_CHILDREN(c, case_expr, guard, case_body);
+    (void)case_body;
+
+    if((ast_id(case_expr) == TK_NONE) && (ast_id(guard) == TK_NONE))
+      return false;
+
+    if(ast_id(case_expr) == TK_DONTCAREREF)
+      return false;
+
+    if(ast_id(guard) != TK_NONE)
+      continue;
+
+    pony_assert(ast_id(case_expr) != TK_NONE);
+
+    if(((pass_id)ast_checkflag(case_expr, AST_FLAG_PASS_MASK) < PASS_EXPR) ||
+      ast_checkflag(case_expr, AST_FLAG_JUMPS_AWAY))
+      return false;
+
+    if(!case_expr_matches_type_alone(opt, case_expr))
+      continue;
+
+    ast_t* case_type = ast_type(case_expr);
+
+    if(!match_query_type_ok(case_type, true) || is_bare(case_type, opt))
+      return false;
+  }
+
+  return is_match_exhaustive(opt, expr_type, cases) != NULL;
 }

@@ -83,6 +83,9 @@ void fold_unions(ast_t** astp, pass_opt_t* opt);
 // or a bare lambda.
 bool is_bare_call(pass_opt_t* opt, ast_t* call);
 
+// Whether `node` has finished the expr pass or is preserved from visiting.
+bool expr_visit_done(ast_t* node);
+
 ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options);
 
 ast_result_t pass_expr(ast_t** astp, pass_opt_t* options);

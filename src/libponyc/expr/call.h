@@ -79,6 +79,33 @@ ast_t* constructor_path_member(pass_opt_t* opt, ast_t* lhs, ast_t** out_def);
 // Pre-order hook for TK_CALL: infer type arguments before child visiting.
 ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp);
 
+// Whether `node` is a partial-application TK_CALL.
+bool call_is_partial_app(pass_opt_t* opt, ast_t* node);
+
+// Pre-visits a partial-application TK_CALL and its arguments in evaluation
+// order without lowering the partial application to a lambda yet. Does nothing
+// if `*node` was already pre-visited. Returns false if the expr pass must stop
+// (AST_FATAL).
+bool call_pre_visit_partial_app(pass_opt_t* opt, ast_t** node);
+
+// Normalised positional arguments (and parameter nodes when `params` is
+// non-NULL) indexed by `order[step]` in written evaluation order
+// (`TK_ARGORDER` when reordered, else positional order). Initialise with
+// call_arg_order_init and free with call_arg_order_free.
+typedef struct call_arg_order_t
+{
+  size_t count;
+  size_t order_count;
+  ast_t** param_nodes;
+  ast_t** arg_nodes;
+  size_t* order;
+} call_arg_order_t;
+
+void call_arg_order_init(call_arg_order_t* out, ast_t* params,
+  ast_t* positional, ast_t* namedargs);
+
+void call_arg_order_free(call_arg_order_t* order);
+
 // Checks that the receiver of method reference `ref` can call the method with
 // any values of its parameter types, using the result. `ast` is where errors
 // point.

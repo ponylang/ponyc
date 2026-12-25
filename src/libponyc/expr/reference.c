@@ -2919,88 +2919,212 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static bool has_this_that_may_become_complete(pass_opt_t* opt, ast_t* ast)
+typedef ast_t* (*in_place_expr_fn)(pass_opt_t* opt, ast_t* ast, void* data);
+
+static ast_t* walk_in_place_expr(pass_opt_t* opt, ast_t* ast,
+  bool unvisited_only, in_place_expr_fn fn, void* data)
 {
+  if((ast == NULL) || (unvisited_only && expr_visit_done(ast)))
+    return NULL;
+
+  ast_t* found = fn(opt, ast, data);
+
+  if(found != NULL)
+    return found;
+
   switch(ast_id(ast))
   {
-    case TK_THIS:
-      return !is_field_receiver(ast, NULL) && flow_this_incomplete(opt, ast) &&
-        flow_this_may_be_complete(opt, ast);
-
     // Of a lambda, only the captures run where it is written.
     case TK_LAMBDA:
     case TK_BARELAMBDA:
-      return has_this_that_may_become_complete(opt, ast_childidx(ast, 4));
+      return walk_in_place_expr(opt, ast_childidx(ast, 4), unvisited_only, fn,
+        data);
 
-    // Of an object literal, only the values of its fields do. In an actor
-    // literal, a `this` in them is the new actor.
+    // Of an object literal, only the values of its fields run where it is
+    // written; an actor literal's field initialisers run in its constructor.
     case TK_OBJECT:
     {
       if(object_literal_is_actor(ast))
-        return false;
+        return NULL;
 
       for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
         m = ast_sibling(m))
       {
-        if(((ast_id(m) == TK_FVAR) || (ast_id(m) == TK_FLET) ||
-          (ast_id(m) == TK_EMBED)) &&
-          has_this_that_may_become_complete(opt, ast_childidx(m, 2)))
-          return true;
+        if((ast_id(m) == TK_FVAR) || (ast_id(m) == TK_FLET) ||
+          (ast_id(m) == TK_EMBED))
+        {
+          found = walk_in_place_expr(opt, ast_childidx(m, 2), unvisited_only,
+            fn, data);
+
+          if(found != NULL)
+            return found;
+        }
       }
 
-      return false;
+      return NULL;
     }
-
-    default: {}
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(has_this_that_may_become_complete(opt, child))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether `ast` has an assignment that runs where it is written.
-static bool has_assignment(ast_t* ast)
-{
-  switch(ast_id(ast))
-  {
-    case TK_ASSIGN:
-      return true;
-
-    // Of a lambda, only the captures run where it is written.
-    case TK_LAMBDA:
-    case TK_BARELAMBDA:
-      return has_assignment(ast_childidx(ast, 4));
 
     // The methods of an object literal.
     case TK_FUN:
     case TK_BE:
     case TK_NEW:
-      return false;
+      return NULL;
 
     default: {}
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(has_assignment(child))
-      return true;
+    found = walk_in_place_expr(opt, child, unvisited_only, fn, data);
+
+    if(found != NULL)
+      return found;
   }
 
-  return false;
+  return NULL;
+}
+
+static ast_t* match_this_may_become_complete(pass_opt_t* opt, ast_t* ast,
+  void* data)
+{
+  ast_t* scope = (ast_t*)data;
+
+  if((ast_id(ast) == TK_THIS) && !is_field_receiver(ast, NULL))
+  {
+    bool may_change = (scope != NULL) ?
+      flow_this_completeness_may_change(opt, ast, scope) :
+      (flow_this_incomplete(opt, ast) && flow_this_may_be_complete(opt, ast));
+
+    if(may_change)
+      return ast;
+  }
+
+  return NULL;
+}
+
+bool has_this_that_may_become_complete(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* method = opt->check.frame->method;
+
+  if((method == NULL) || (ast_id(method) != TK_NEW))
+    return false;
+
+  return walk_in_place_expr(opt, ast, true,
+    match_this_may_become_complete, NULL) != NULL;
+}
+
+bool has_this_completeness_may_change(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* method = opt->check.frame->method;
+
+  if((method == NULL) || (ast_id(method) != TK_NEW))
+    return false;
+
+  return walk_in_place_expr(opt, ast, true,
+    match_this_may_become_complete, ast) != NULL;
+}
+
+static ast_t* find_this_field_target(ast_t* target)
+{
+  target = unwrap_single_seq_expr(target);
+
+  if(target == NULL)
+    return NULL;
+
+  switch(ast_id(target))
+  {
+    case TK_DOT:
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      ast_t* recv = unwrap_single_seq_expr(ast_child(target));
+
+      if((recv != NULL) && (ast_id(recv) == TK_THIS))
+        return target;
+
+      return NULL;
+    }
+
+    case TK_TUPLE:
+    {
+      for(ast_t* child = ast_child(target); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* found = find_this_field_target(child);
+
+        if(found != NULL)
+          return found;
+      }
+
+      return NULL;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+static ast_t* match_this_field_assignment(pass_opt_t* opt, ast_t* ast,
+  void* data)
+{
+  (void)opt;
+  (void)data;
+
+  if(ast_id(ast) == TK_ASSIGN)
+    return find_this_field_target(ast_child(ast));
+
+  return NULL;
+}
+
+static ast_t* match_assign_previous_value_may_change(pass_opt_t* opt,
+  ast_t* ast, void* data)
+{
+  ast_t* scope = (ast_t*)data;
+
+  if((ast_id(ast) == TK_ASSIGN) && !is_result_needed(ast, opt) &&
+    flow_previous_value_may_change(opt, ast, scope))
+    return ast;
+
+  return NULL;
+}
+
+static ast_t* match_untyped_skippable(pass_opt_t* opt, ast_t* ast, void* data)
+{
+  (void)data;
+
+  if(flow_is_untyped_skippable(opt, ast))
+    return ast;
+
+  return NULL;
+}
+
+ast_t* find_this_field_assignment(ast_t* ast)
+{
+  return walk_in_place_expr(NULL, ast, false, match_this_field_assignment,
+    NULL);
+}
+
+bool has_assign_previous_value_may_change(pass_opt_t* opt, ast_t* ast)
+{
+  return walk_in_place_expr(opt, ast, true,
+    match_assign_previous_value_may_change, ast) != NULL;
+}
+
+bool has_untyped_skippable(pass_opt_t* opt, ast_t* ast)
+{
+  return walk_in_place_expr(opt, ast, true, match_untyped_skippable,
+    NULL) != NULL;
 }
 
 bool this_may_become_complete(pass_opt_t* opt, ast_t* ast, ast_t* earlier)
 {
-  // Only an assignment gives a field its value. This check comes first because
-  // the others take longer.
+  // Only a direct assignment to a field of `this` gives a field its value.
+  // This check comes first because checking `this` takes longer.
   ast_t* method = opt->check.frame->method;
   return (method != NULL) && (ast_id(method) == TK_NEW) &&
-    has_assignment(earlier) && has_this_that_may_become_complete(opt, ast);
+    (find_this_field_assignment(earlier) != NULL) &&
+    has_this_that_may_become_complete(opt, ast);
 }
 
 bool assume_complete_this(pass_opt_t* opt, ast_t* value)

@@ -17257,8 +17257,6 @@ class Paint
 
 This failed with "argument not assignable to parameter". It now compiles, and so does an assignment such as `Galleries.of(if flag then this else other end).count = match ... end`.
 
-A few programs like this are still rejected. In one kind, the last field gets its value inside an argument that may take a type from the parameter, or in an argument after one of those: an array literal, a lambda, a partial application, an `iftype`, or an `if` or another control expression with bare lambda branches. The other kind calls a generic method with `this` as an argument, after an argument like that or after a named argument in another order. Set the field in an earlier statement there.
-
 In code like this, `ponyc` could also take `this` to be a `tag` without an error. Now it's a `ref`, as it is after a statement that sets the last field. That matters if a type is inferred from it, or if you pass it to a method of an `iso` or a `trn`, which can take only sendable arguments. If your code needs the `tag`, write the type:
 
 ```pony

@@ -27,14 +27,14 @@ bool verify_short_circuit_param(pass_opt_t* opt, ast_t* def_arg);
 // The expr pass can type `this_node` before code that runs earlier: an argument
 // of a call or of a partial application whose receiver holds `this_node`, the
 // value of an assignment whose left side holds it, and an earlier argument of a
-// call whose type arguments are inferred. It types the first two of these early
-// if the type of `this_node` may depend on them (this_may_become_complete), up
-// to a part that may take a type from the parameter or the left side. In code
-// without types,
-// every `and` and `or` counts as one that can skip its right operand, and a
-// match without an else clause as one where no case can match. So the answer
-// can be true where every field has a value. flow_this_may_be_complete returns
-// whether that is possible.
+// call whose type arguments are inferred. It types those early if the type of
+// `this_node` may depend on them, leaving parts that may take a type from the
+// parameter or the left side unvisited. In code without types, every `and` and
+// and `or` counts as one that can skip its right operand, and a match without
+// an else clause as one where no case can match (unless its typed operand and
+// unguarded case patterns already cover the operand type). So the answer can be
+// true where every field has a value. flow_this_may_be_complete returns whether
+// that is possible.
 //
 // In a constructor with another error, such as a statement that leaves a field
 // consumed, the answer can differ from what verify_short_circuit_fun finds.
@@ -49,6 +49,13 @@ bool flow_this_incomplete(pass_opt_t* opt, ast_t* this_node);
 // that code has types, this is the opposite of flow_this_incomplete.
 bool flow_this_may_be_complete(pass_opt_t* opt, ast_t* this_node);
 
+// Whether untyped code outside `scope` can change flow_this_incomplete for
+// `this_node` once that code finishes the expr pass. For early visiting before
+// `this_node` is typed. `scope` is the non-NULL candidate subtree to visit
+// early. False outside a constructor.
+bool flow_this_completeness_may_change(pass_opt_t* opt, ast_t* this_node,
+  ast_t* scope);
+
 // Whether every target of `assign` has a value on each way to it, so that the
 // assignment has the old value as its own. A `let`, a `var` and `_` have none.
 // Where nothing can run the code, every other target counts as having one. For
@@ -60,6 +67,17 @@ bool flow_this_may_be_complete(pass_opt_t* opt, ast_t* this_node);
 // where some case matches. So the answer can be true where a target may have no
 // value. In a method with another error, the answer can be wrong either way.
 bool flow_has_previous_value(pass_opt_t* opt, ast_t* assign);
+
+// Whether untyped code outside `scope` can change flow_has_previous_value for
+// `assign` once that code finishes the expr pass. For early visiting before
+// `assign` is typed. `scope` is the non-NULL candidate subtree to visit early.
+bool flow_previous_value_may_change(pass_opt_t* opt, ast_t* assign,
+  ast_t* scope);
+
+// Whether `ast` is an untyped expression (`and`, `or` with an unvisited
+// callee, or non-exhaustive `match` without an `else` clause) whose skipping
+// behavior is not yet fixed by the expr pass.
+bool flow_is_untyped_skippable(pass_opt_t* opt, ast_t* ast);
 
 // Whether `ref`, a `this` or a reference to a local, a parameter or a match
 // capture, can already be consumed where it is used. False where nothing can

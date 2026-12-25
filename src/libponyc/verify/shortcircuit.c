@@ -414,7 +414,10 @@ typedef enum sc_query_t
   // The local or `this` is consumed (flow_maybe_consumed).
   SC_QUERY_CONSUMED,
   // Some target of the assignment has no value (flow_has_previous_value).
-  SC_QUERY_NO_VALUE
+  SC_QUERY_NO_VALUE,
+  // Some target of the assignment may have no value when untyped code can skip
+  // (flow_previous_value_may_change).
+  SC_QUERY_MAY_HAVE_NO_VALUE
 } sc_query_t;
 
 // The states that tracked code starts with, joined.
@@ -546,6 +549,13 @@ typedef struct sc_ctx_t
   bool query_done;
   // The query found what it checks for on some way to query_node.
   bool query_found;
+  // Optional subtree where untyped nodes always count as skippable, isolating
+  // skipping differences to untyped code outside this subtree.
+  ast_t* untyped_scope;
+  bool in_untyped_scope;
+  // When non-NULL, points to caller-owned state recording query_node
+  // reachability and the queried keys that are not SC_DEFINED at query_node.
+  sc_state_t* query_state;
 } sc_ctx_t;
 
 static sc_status_t default_status_for_key(ast_t* def, const char* path)
@@ -3042,14 +3052,45 @@ static const char* sc_path_segment(pass_opt_t* opt, ast_t* ref)
 {
   ast_t* right = ast_childidx(ref, 1);
 
-  if(ast_id(ref) != TK_TUPLEELEMREF)
-    return ast_name(right);
+  if(ast_id(ref) == TK_TUPLEELEMREF)
+  {
+    // The expr pass makes the index zero-based.
+    char buf[32];
+    snprintf(buf, sizeof(buf), "_%llu",
+      (unsigned long long)(ast_int(right)->low + 1));
+    return stringtab(opt->strtab, buf);
+  }
 
-  // The expr pass makes the index zero-based.
-  char buf[32];
-  snprintf(buf, sizeof(buf), "_%llu",
-    (unsigned long long)(ast_int(right)->low + 1));
-  return stringtab(opt->strtab, buf);
+  const char* name = ast_name(right);
+
+  // Before the expr pass, tuple indices with leading zeros (e.g. `_01`) are
+  // still TK_IDs; normalise them to match TK_TUPLEELEMREF (`_1`).
+  if((ast_id(ref) == TK_DOT) && (name[0] == '_') && (name[1] == '0') &&
+    (name[2] != '\0'))
+  {
+    const char* p = &name[1];
+
+    while((*p >= '0') && (*p <= '9'))
+      p++;
+
+    if(*p == '\0')
+    {
+      const char* digits = &name[1];
+
+      while((digits[0] == '0') && (digits[1] != '\0'))
+        digits++;
+
+      size_t len = strlen(digits) + 2;
+      char* buf = (char*)ponyint_pool_alloc_size(len);
+      buf[0] = '_';
+      memcpy(buf + 1, digits, len - 1);
+      const char* interned = stringtab(opt->strtab, buf);
+      ponyint_pool_free_size(len, buf);
+      return interned;
+    }
+  }
+
+  return name;
 }
 
 // Resolve a static field chain (this.f, this.a.b, local.a.b, local._1.b) into
@@ -3065,6 +3106,7 @@ static bool sc_field_key(pass_opt_t* opt, ast_t* ast, ast_t** out_def,
 
   while((cur != NULL) && ((ast_id(cur) == TK_FVARREF) ||
     (ast_id(cur) == TK_FLETREF) || (ast_id(cur) == TK_EMBEDREF) ||
+    ((ast_id(cur) == TK_DOT) && (ast_id(ast_childidx(cur, 1)) == TK_ID)) ||
     ((ast_id(cur) == TK_TUPLEELEMREF) && (depth > 0))))
   {
     const char* seg = sc_path_segment(opt, cur);
@@ -3806,15 +3848,28 @@ static bool sc_is_untyped(const sc_ctx_t* ctx, ast_t* ast)
     ((pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) < PASS_EXPR);
 }
 
-// Whether a query treats the untyped `ast` as code that can skip a part: the
+static bool sc_is_value_query(sc_query_t query)
+{
+  return (query == SC_QUERY_NO_VALUE) ||
+    (query == SC_QUERY_MAY_HAVE_NO_VALUE);
+}
+
+// Whether a query treats an untyped `ast` as code that can skip a part: the
 // right operand of an `and` or `or`, or every case of a match without an else
-// clause. The query for an assignment and the one for whether `this` stays
-// incomplete don't, because that could reject a valid program. The other
-// queries do.
+// clause. Outside `untyped_scope`, the assignment and stays-incomplete queries
+// return false so untyped code does not reject a valid program; inside
+// `untyped_scope`, untyped nodes always count as skippable so only untyped
+// code outside `untyped_scope` varies between walks.
 static bool sc_untyped_can_skip(const sc_ctx_t* ctx, ast_t* ast)
 {
+  if(!sc_is_untyped(ctx, ast))
+    return false;
+
+  if(ctx->in_untyped_scope)
+    return true;
+
   return (ctx->query != SC_QUERY_NO_VALUE) &&
-    (ctx->query != SC_QUERY_STAYS_INCOMPLETE) && sc_is_untyped(ctx, ast);
+    (ctx->query != SC_QUERY_STAYS_INCOMPLETE);
 }
 
 // Whether `target`, or a target in it, is the key (def, path).
@@ -3830,6 +3885,7 @@ static bool sc_is_target(pass_opt_t* opt, ast_t* target, ast_t* def,
     case TK_VARREF:
       return (path == NULL) && ((ast_t*)ast_data(target) == def);
 
+    case TK_DOT:
     case TK_FVARREF:
     case TK_FLETREF:
     case TK_EMBEDREF:
@@ -3868,10 +3924,12 @@ static void sc_keep_query_keys(sc_ctx_t* ctx, sc_state_t* s)
 {
   size_t kept = 0;
 
+  bool is_value_query = sc_is_value_query(ctx->query);
+
   for(size_t i = 0; i < s->count; i++)
   {
     ast_t* def = s->entries[i].def;
-    bool keep = (ctx->query == SC_QUERY_NO_VALUE) ?
+    bool keep = is_value_query ?
       sc_is_target(ctx->opt, ast_child(ctx->query_node), def,
         s->entries[i].path) :
       ((def == NULL) || ((ast_id(ctx->query_node) != TK_THIS) &&
@@ -3891,7 +3949,12 @@ static void sc_query_target(sc_ctx_t* ctx, ast_t* assign,
 {
   if((assign == ctx->query_node) && !ctx->in_dead_code &&
     (sc_state_get(state, def, path) != SC_DEFINED))
+  {
     ctx->query_found = true;
+
+    if(ctx->query_state != NULL)
+      sc_state_set(ctx->query_state, def, path, SC_UNDEFINED);
+  }
 }
 
 // Walk `node`, a target or a tuple of targets of `assign`.
@@ -3914,8 +3977,18 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
       ast_t* object = ast_child(node);
       sc_walk(ctx, object, state);
 
-      if(!state->jumps_away && (ast_id(object) == TK_THIS))
-        sc_state_set(state, NULL, ast_name(ast_sibling(object)), SC_DEFINED);
+      if(!state->jumps_away)
+      {
+        ast_t* root_def = NULL;
+        const char* path = NULL;
+
+        if(sc_field_key(ctx->opt, node, &root_def, &path))
+        {
+          sc_query_target(ctx, assign, state, root_def, path);
+          sc_state_set(state, root_def, path, SC_DEFINED);
+          sc_state_reset_subfields(state, root_def, path);
+        }
+      }
 
       return true;
     }
@@ -5346,8 +5419,8 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   // Bool's `and` and `or` can skip their right operand. This call may have no
   // type yet.
-  if(is_infix && (ast_id(lhs) == TK_DOT) && sc_untyped_can_skip(ctx, ast))
-    is_short_circuit = can_short_circuit(ast_name(ast_childidx(lhs, 1)));
+  if(sc_untyped_can_skip(ctx, ast) && flow_is_untyped_skippable(ctx->opt, ast))
+    is_short_circuit = true;
 
   // In a query, the expression that is called may not be a method reference.
   ast_t* unqualified = is_method_ref(lhs) ?
@@ -5645,9 +5718,12 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       }
     }
 
-    // An untyped match without an else clause may not be exhaustive.
+    // An untyped match without an else clause may not be exhaustive, unless
+    // its typed operand and unguarded case patterns cover the operand type.
     bool has_else = sc_is_untyped(ctx, ast) ?
-      ((ast_id(else_clause) != TK_NONE) || sc_untyped_can_skip(ctx, ast)) :
+      ((ast_id(else_clause) != TK_NONE) ||
+        (sc_untyped_can_skip(ctx, ast) &&
+          flow_is_untyped_skippable(ctx->opt, ast))) :
       match_has_else_path(ast);
 
     if(has_else)
@@ -5696,6 +5772,30 @@ static void sc_leave_query_region(sc_ctx_t* ctx, ast_t* region)
 // there.
 static void sc_meet_query_node(sc_ctx_t* ctx, sc_state_t* state, bool found)
 {
+  if(ctx->query_state != NULL)
+  {
+    if(!ctx->in_dead_code)
+    {
+      ctx->query_state->reachable = true;
+
+      if(!sc_is_value_query(ctx->query))
+      {
+        for(size_t i = 0; i < ctx->field_count; i++)
+        {
+          if(sc_state_get(state, NULL, ctx->field_names[i]) != SC_DEFINED)
+            sc_state_set(ctx->query_state, NULL, ctx->field_names[i],
+              SC_UNDEFINED);
+        }
+      }
+    }
+
+    if(ctx->query_region == NULL)
+      ctx->query_done = true;
+
+    state->jumps_away = true;
+    return;
+  }
+
   if(found && !ctx->in_dead_code)
     ctx->query_found = true;
 
@@ -6609,6 +6709,8 @@ static void sc_walk_unlowered(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   }
 }
 
+static bool sc_walk_node(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state);
+
 static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 {
   if(ctx->query_done)
@@ -6617,11 +6719,27 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   if((ast == NULL) || state->jumps_away)
     return true;
 
+  bool entered_scope = (ctx->untyped_scope != NULL) &&
+    (ast == ctx->untyped_scope) && !ctx->in_untyped_scope;
+
+  if(entered_scope)
+    ctx->in_untyped_scope = true;
+
+  bool ok = sc_walk_node(ctx, ast, state);
+
+  if(entered_scope)
+    ctx->in_untyped_scope = false;
+
+  return ok;
+}
+
+static bool sc_walk_node(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
   if((ast != ctx->query_root) &&
     ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, ctx->opt->strtab))
     return true;
 
-  if((ast == ctx->query_node) && (ctx->query != SC_QUERY_NO_VALUE))
+  if((ast == ctx->query_node) && !sc_is_value_query(ctx->query))
   {
     sc_meet_query_node(ctx, state, sc_query_node_found(ctx, state));
     return true;
@@ -6727,9 +6845,14 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       {
         sc_walk(ctx, term, state);
 
-        if(!state->jumps_away && (ast_id(ast_child(term)) == TK_THIS))
-          sc_consume_key(ctx, state, NULL, ast_name(ast_childidx(term, 1)),
-            ast);
+        if(!state->jumps_away)
+        {
+          ast_t* root_def = NULL;
+          const char* path = NULL;
+
+          if(sc_field_key(ctx->opt, term, &root_def, &path))
+            sc_consume_key(ctx, state, root_def, path, ast);
+        }
 
         return true;
       }
@@ -7122,10 +7245,16 @@ static bool sc_is_walk_root(pass_opt_t* opt, ast_t* ast)
   }
 }
 
-// Walk the code that runs before `node`, and return whether `query` finds what
-// it checks for on some way to `node`. False where nothing can run `node`.
-static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
+// Walk the code that runs before `node` (treating untyped nodes inside
+// `untyped_scope`, if non-NULL, as always skippable). When `out_found` is
+// non-NULL, writes whether `query` finds what it checks for on some way to
+// `node` (false where nothing can run `node`). When `out_state` is non-NULL,
+// records reachability and the queried keys that are not SC_DEFINED at `node`
+// in `*out_state`.
+static void sc_run_query_walk(pass_opt_t* opt, ast_t* node, sc_query_t query,
+  ast_t* untyped_scope, bool* out_found, sc_state_t* out_state)
 {
+  pony_assert((out_found != NULL) != (out_state != NULL));
   ast_t* root = node;
   // The child of `root` that holds `node`, or `root` itself.
   ast_t* statement = node;
@@ -7160,6 +7289,13 @@ static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
   ctx.query_root = root;
   ctx.query_region = region;
   ctx.quiet = true;
+  ctx.untyped_scope = untyped_scope;
+
+  if(out_state != NULL)
+  {
+    *out_state = sc_state_empty(false);
+    ctx.query_state = out_state;
+  }
 
   if((query == SC_QUERY_INCOMPLETE) || (query == SC_QUERY_STAYS_INCOMPLETE))
   {
@@ -7171,12 +7307,15 @@ static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
     for(ast_t* child = ast_child(root); child != statement;
       child = ast_sibling(child))
     {
-      while((defined < ctx.field_count) && (sc_state_get(&state, NULL,
-        ctx.field_names[defined]) == SC_DEFINED))
-        defined++;
+      if(ctx.query_state == NULL)
+      {
+        while((defined < ctx.field_count) && (sc_state_get(&state, NULL,
+          ctx.field_names[defined]) == SC_DEFINED))
+          defined++;
 
-      if(defined == ctx.field_count)
-        break;
+        if(defined == ctx.field_count)
+          break;
+      }
 
       sc_walk(&ctx, child, &state);
       sc_keep_query_keys(&ctx, &state);
@@ -7190,10 +7329,42 @@ static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
     sc_walk(&ctx, root, &state);
   }
 
-  bool found = ctx.query_found;
+  if(out_found != NULL)
+    *out_found = ctx.query_found;
+
   sc_ctx_free(&ctx);
   sc_state_free(&state);
+}
+
+static bool sc_query_states_differ(const sc_state_t* a, const sc_state_t* b)
+{
+  if((a->reachable != b->reachable) || (a->count != b->count))
+    return true;
+
+  for(size_t i = 0; i < a->count; i++)
+  {
+    if(sc_key_cmp(a->entries[i].def, a->entries[i].path,
+      b->entries[i].def, b->entries[i].path) != 0)
+      return true;
+  }
+
+  return false;
+}
+
+static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
+{
+  bool found = false;
+  sc_run_query_walk(opt, node, query, NULL, &found, NULL);
   return found;
+}
+
+static sc_state_t sc_run_query_state(pass_opt_t* opt, ast_t* node,
+  sc_query_t query, ast_t* untyped_scope)
+{
+  pony_assert(untyped_scope != NULL);
+  sc_state_t captured;
+  sc_run_query_walk(opt, node, query, untyped_scope, NULL, &captured);
+  return captured;
 }
 
 bool flow_this_incomplete(pass_opt_t* opt, ast_t* this_node)
@@ -7210,6 +7381,25 @@ bool flow_this_may_be_complete(pass_opt_t* opt, ast_t* this_node)
 
   return (ast_id(opt->check.frame->method) != TK_NEW) ||
     !sc_run_query(opt, this_node, SC_QUERY_STAYS_INCOMPLETE);
+}
+
+bool flow_this_completeness_may_change(pass_opt_t* opt, ast_t* this_node,
+  ast_t* scope)
+{
+  pony_assert(ast_id(this_node) == TK_THIS);
+  pony_assert(scope != NULL);
+
+  if(ast_id(opt->check.frame->method) != TK_NEW)
+    return false;
+
+  sc_state_t skip_state = sc_run_query_state(opt, this_node,
+    SC_QUERY_INCOMPLETE, scope);
+  sc_state_t noskip_state = sc_run_query_state(opt, this_node,
+    SC_QUERY_STAYS_INCOMPLETE, scope);
+  bool differs = sc_query_states_differ(&skip_state, &noskip_state);
+  sc_state_free(&skip_state);
+  sc_state_free(&noskip_state);
+  return differs;
 }
 
 bool flow_maybe_consumed(pass_opt_t* opt, ast_t* ref)
@@ -7374,6 +7564,7 @@ static bool sc_clearly_has_value(pass_opt_t* opt, ast_t* assign, ast_t* target)
         sc_assigned_before(opt, assign, def, NULL);
     }
 
+    case TK_DOT:
     case TK_FVARREF:
     case TK_FLETREF:
     case TK_EMBEDREF:
@@ -7382,7 +7573,7 @@ static bool sc_clearly_has_value(pass_opt_t* opt, ast_t* assign, ast_t* target)
       const char* path = NULL;
 
       if(!sc_field_key(opt, target, &def, &path))
-        return true;
+        return ast_id(target) != TK_DOT;
 
       ast_t* method = opt->check.frame->method;
 
@@ -7411,6 +7602,46 @@ bool flow_has_previous_value(pass_opt_t* opt, ast_t* assign)
   // quadratic.
   return sc_clearly_has_value(opt, assign, left) ||
     !sc_run_query(opt, assign, SC_QUERY_NO_VALUE);
+}
+
+bool flow_previous_value_may_change(pass_opt_t* opt, ast_t* assign,
+  ast_t* scope)
+{
+  pony_assert(ast_id(assign) == TK_ASSIGN);
+  pony_assert(scope != NULL);
+  ast_t* left = ast_child(assign);
+
+  if(sc_declares_target(left) || sc_clearly_has_value(opt, assign, left))
+    return false;
+
+  sc_state_t skip_state = sc_run_query_state(opt, assign,
+    SC_QUERY_MAY_HAVE_NO_VALUE, scope);
+  sc_state_t noskip_state = sc_run_query_state(opt, assign, SC_QUERY_NO_VALUE,
+    scope);
+  bool differs = sc_query_states_differ(&skip_state, &noskip_state);
+  sc_state_free(&skip_state);
+  sc_state_free(&noskip_state);
+  return differs;
+}
+
+bool flow_is_untyped_skippable(pass_opt_t* opt, ast_t* ast)
+{
+  if((pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) >= PASS_EXPR)
+    return false;
+
+  if(ast_id(ast) == TK_MATCH)
+    return (ast_id(ast_childidx(ast, 2)) == TK_NONE) &&
+      !match_is_exhaustive_query(opt, ast);
+
+  if((ast_id(ast) == TK_CALL) &&
+    ast_has_annotation(ast, INFIX_BINOP_ANNOTATION, opt->strtab))
+  {
+    ast_t* lhs = ast_child(ast);
+    return (ast_id(lhs) == TK_DOT) &&
+      can_short_circuit(ast_name(ast_childidx(lhs, 1)));
+  }
+
+  return false;
 }
 
 bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)

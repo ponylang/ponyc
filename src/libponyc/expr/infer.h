@@ -2,6 +2,7 @@
 #define EXPR_INFER_H
 
 #include <platform.h>
+#include "call.h"
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 
@@ -37,6 +38,8 @@ typedef struct infer_names_t
 // other_typeparams: the callee's OTHER still-open type parameters, or NULL.
 // params: the callee's parameter list (TK_PARAMS).
 // positional: the positional arguments after normalisation (TK_POSITIONALARGS).
+// namedargs: the call's named arguments node (TK_ARGORDER after normalisation
+// when arguments are out of parameter order, TK_NONE, or NULL).
 // error_at: the node that anchors error messages (the call or TYPEREF).
 // names: how the call is written. The messages use it, and method_typeargs
 // says whether the call writes the type arguments for other_typeparams.
@@ -50,7 +53,8 @@ typedef struct infer_names_t
 // least one error has been reported.
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
-  ast_t* error_at, const infer_names_t* names, bool visit_args);
+  ast_t* namedargs, ast_t* error_at, const infer_names_t* names,
+  bool visit_args);
 
 // True when a parameter at this position is bindable: the type mentions at
 // least one type parameter from the given list in a direct or nested position.
@@ -77,12 +81,30 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams);
 // that value isn't used if the loop's body always leaves the loop.
 bool infer_needs_antecedent_type(ast_t* arg);
 
-// Visits `*value`, an argument or the right side of an assignment, in the expr
-// pass, before the parameter or the left side that it's for has a type. Stops
-// at the first part that may take a type from there, and sets `stopped`. A
-// later visit of `*value` does the rest. Returns false if the expr pass must
-// stop.
+// Whether `ast` in a constructor (`TK_NEW`) can be visited early after an
+// earlier sibling stopped. Returns true only when `ast` assigns a field of
+// `this`, contains no `this` whose completeness depends on untyped code
+// outside `ast`, and contains no unvisited discarded assignment whose
+// flow_has_previous_value result can change when untyped code outside `ast`
+// finishes the expr pass.
+bool infer_should_visit_after_stop(pass_opt_t* opt, ast_t* ast);
+
+// Visits `*value`, an argument or the right side of an assignment in a
+// constructor (`TK_NEW`), in the expr pass before the parameter or the left
+// side that it's for has a type. Leaves expressions that may take a type from
+// there unvisited and sets `stopped`, while still visiting sibling control
+// branches and later parts that satisfy infer_should_visit_after_stop. A later
+// visit of `*value` does the rest. Returns false if the expr pass must stop.
 bool infer_visit_before_type(pass_opt_t* opt, ast_t** value, bool* stopped);
+
+// Visits unvisited arguments in `ao->arg_nodes` at indices `ao->order[0..step)`
+// in a constructor (`TK_NEW`) before their parameter types are known. Leaves
+// parameter-dependent expressions unvisited, and after a stop skips arguments
+// that do not assign a field of `this` or whose early typing could mistype
+// `this` or a discarded assignment. Updates `ao->arg_nodes` entries in place.
+// Returns false on AST_FATAL.
+bool infer_visit_earlier_args_before_type(pass_opt_t* opt,
+  call_arg_order_t* ao, size_t step);
 
 PONY_EXTERN_C_END
 
