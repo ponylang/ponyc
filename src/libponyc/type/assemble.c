@@ -246,12 +246,32 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
   ast_append(ast, ast_dup(append));
 }
 
-// Adds `append` to `ast`, a union or an intersection. Sets `*conflict`, if it
-// isn't NULL, when `append` has a tuple that is equivalent to one in `ast` and
-// can't be joined with it. The one in `ast` stays then.
+// Adds `append` to `ast`, a union or an intersection. If `conflict` isn't NULL,
+// this is for type_join: a member goes if another one is more specific (see
+// guard_type_is_more_specific). `*conflict` is set when `append` has a tuple
+// that is equivalent to one in `ast` and can't be joined with it. The one in
+// `ast` stays then.
 static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
   bool is_union, bool* conflict)
 {
+  if(conflict != NULL)
+  {
+    ast_t* child = ast_child(ast);
+
+    while(child != NULL)
+    {
+      if(guard_type_is_more_specific(child, append, opt))
+        return;
+
+      ast_t* next = ast_sibling(child);
+
+      if(guard_type_is_more_specific(append, child, opt))
+        ast_remove(child);
+
+      child = next;
+    }
+  }
+
   if(is_union)
     append_one_to_union(opt, ast, append, conflict);
   else
@@ -647,8 +667,11 @@ ast_t* type_join(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
 {
   pony_assert((t == TK_UNIONTYPE) || (t == TK_ISECTTYPE));
 
-  if(type_same_tree(a, b))
+  if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, opt))
     return ast_dup(a);
+
+  if(guard_type_is_more_specific(b, a, opt))
+    return ast_dup(b);
 
   ast_t* a_type = (ast_id(a) == TK_TYPEALIASREF) ? typealias_unfold(a) : a;
   ast_t* b_type = (ast_id(b) == TK_TYPEALIASREF) ? typealias_unfold(b) : b;
