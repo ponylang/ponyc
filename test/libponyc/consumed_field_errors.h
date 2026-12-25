@@ -20,6 +20,9 @@
   CANT_TAKE_ADDRESS(method, field) \
   ", because the compiler can't tell which method '" method "' is here"
 
+#define CANT_PASS_TO_C(field) \
+  "can't pass this bare lambda to C while '" field "' is consumed"
+
 #define CANT_ITERATE(field) \
   "can't iterate here while '" field "' is consumed"
 #define CANT_ITERATE_UNKNOWN(field) \

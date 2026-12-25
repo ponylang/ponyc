@@ -423,6 +423,12 @@ ast_t* concrete_type(ast_t* type);
 
 bool is_bare(ast_t* type, pass_opt_t* opt);
 
+// The name of the method of the bare lambda with the type `type`. NULL if
+// `type` isn't bare, or if it's only a bare lambda type, which doesn't say
+// which lambda it is. The method can have another name than `apply`, such as in
+// `@{foo() => None}`.
+const char* bare_lambda_method(ast_t* type, pass_opt_t* opt);
+
 // On the interface that the sugar pass makes for the type of `addressof r.m`.
 #define ADDRESSOF_TYPE_ANNOTATION "ponyint_addressof_type"
 

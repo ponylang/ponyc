@@ -9178,6 +9178,26 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
   return ok;
 }
 
+const char* bare_lambda_method(ast_t* type, pass_opt_t* opt)
+{
+  if(!is_known(type) || !is_bare(type, opt))
+    return NULL;
+
+  ast_t* run_type = concrete_type(type);
+  ast_t* members = ast_childidx((ast_t*)ast_data(run_type), 4);
+  ast_free_unattached(run_type);
+
+  for(ast_t* member = ast_child(members); member != NULL;
+    member = ast_sibling(member))
+  {
+    if((ast_id(member) == TK_FUN) && (ast_id(ast_child(member)) == TK_AT))
+      return ast_name(ast_childidx(member, 1));
+  }
+
+  pony_assert(0);
+  return NULL;
+}
+
 union_member_t type_union_member(ast_t* type, pass_opt_t* opt)
 {
   switch(ast_id(type))

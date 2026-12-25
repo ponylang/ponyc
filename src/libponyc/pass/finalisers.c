@@ -333,29 +333,6 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   return r;
 }
 
-// The name of the method of the bare lambda with the type `type`, or NULL if
-// the type doesn't say which lambda it is. The method can have another name
-// than `apply`, such as in `@{foo() => None}`.
-static const char* bare_lambda_method(pass_opt_t* opt, ast_t* type)
-{
-  if(!is_known(type) || !is_bare(type, opt))
-    return NULL;
-
-  ast_t* run_type = concrete_type(type);
-  ast_t* members = ast_childidx((ast_t*)ast_data(run_type), 4);
-  ast_free_unattached(run_type);
-
-  for(ast_t* member = ast_child(members); member != NULL;
-    member = ast_sibling(member))
-  {
-    if((ast_id(member) == TK_FUN) && (ast_id(ast_child(member)) == TK_AT))
-      return ast_name(ast_childidx(member, 1));
-  }
-
-  pony_assert(0);
-  return NULL;
-}
-
 // C can call a bare lambda that is an argument of `ast`, an FFI call. An
 // argument whose type is only a bare lambda type is allowed: an actor's _final
 // can pass a stored callback to a C function that unregisters it.
@@ -368,7 +345,7 @@ static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
     ast_t* type = ast_type(arg);
-    const char* name = bare_lambda_method(opt, type);
+    const char* name = bare_lambda_method(type, opt);
 
     if(name != NULL)
       r |= check_named_method_send(opt, type, name, NULL, check);

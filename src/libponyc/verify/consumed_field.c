@@ -74,8 +74,8 @@ typedef enum checked_status_t
 } checked_status_t;
 
 // The result for a method, a method reference, a default argument, an argument
-// that a call omits or that a partial application's lambda passes on, or an
-// iftype.
+// that a call omits or that a partial application's lambda passes on, an
+// argument of an FFI call, or an iftype.
 typedef struct checked_t
 {
   ast_t* ast;
@@ -756,8 +756,10 @@ static bool check_method_instances(consumed_field_t* f, pass_opt_t* opt,
       typeargs, param);
 }
 
-// Checks the methods that a call of `method_ref` on `type` can run, with the
-// method type arguments `typeargs` or NULL. `param` is as for check_method.
+// Checks the methods that a call of `name` on `type` can run, with the method
+// type arguments `typeargs` or NULL. `method_ref` is the node for an error that
+// isn't in one of those methods. If C makes the call, it's the argument of the
+// FFI call. `param` is as for check_method.
 static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* method_ref, ast_t* receiver, ast_t* type,
   const char* name, ast_t* typeargs, size_t param)
@@ -876,6 +878,34 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
   }
 }
 
+// Checks the methods that a call of `name` on `type` can run, with the method
+// type arguments `typeargs` or NULL. The types are as they're written in the
+// code that `in` is for. The other parameters are as for check_call_on_type.
+static bool check_call_as_written(consumed_field_t* f, pass_opt_t* opt,
+  instance_t* in, ast_t* method_ref, ast_t* receiver, ast_t* type,
+  const char* name, ast_t* typeargs, size_t param)
+{
+  // What is true of the types as they're written is true for all type
+  // arguments. Those types can also say more than the ones with the type
+  // arguments, because an iftype narrows type parameters. This comes first
+  // because type arguments can keep growing in a recursive method.
+  if(check_call_on_type(f, opt, in, method_ref, receiver, type, name, typeargs,
+    param))
+    return true;
+
+  if((in == NULL) || (in->reify == NULL))
+    return false;
+
+  ast_t* r_type = deferred_reify(in->reify, type, opt);
+  ast_t* r_typeargs = (typeargs != NULL) ?
+    deferred_reify(in->reify, typeargs, opt) : NULL;
+  bool ok = check_call_on_type(f, opt, in, method_ref, receiver, r_type, name,
+    r_typeargs, param);
+  ast_free_unattached(r_type);
+  ast_free_unattached(r_typeargs);
+  return ok;
+}
+
 // Checks the methods that `method_ref` can refer to. `param` is as for
 // check_method.
 static bool check_method_ref(consumed_field_t* f, pass_opt_t* opt,
@@ -886,31 +916,33 @@ static bool check_method_ref(consumed_field_t* f, pass_opt_t* opt,
   ast_t* type = ast_type(receiver);
   ast_t* effective_type = method_ref_effective_receiver_type(method_ref, type,
     opt);
-  const char* name = ast_name(method);
-  ast_t* typeargs = method_ref_typeargs(method_ref);
-
-  // What is true of the types as they're written is true for all type
-  // arguments. Those types can also say more than the ones with the type
-  // arguments, because an iftype narrows type parameters. This comes first
-  // because type arguments can keep growing in a recursive method.
-  bool ok = check_call_on_type(f, opt, in, method_ref, receiver, effective_type,
-    name, typeargs, param);
-
-  if(!ok && (in != NULL) && (in->reify != NULL))
-  {
-    ast_t* r_type = deferred_reify(in->reify, effective_type, opt);
-    ast_t* r_typeargs = (typeargs != NULL) ?
-      deferred_reify(in->reify, typeargs, opt) : NULL;
-    ok = check_call_on_type(f, opt, in, method_ref, receiver, r_type, name,
-      r_typeargs, param);
-    ast_free_unattached(r_type);
-    ast_free_unattached(r_typeargs);
-  }
+  bool ok = check_call_as_written(f, opt, in, method_ref, receiver,
+    effective_type, ast_name(method), method_ref_typeargs(method_ref), param);
 
   if(effective_type != type)
     ast_free_unattached(effective_type);
 
   return ok;
+}
+
+static bool check_method_ref_body(consumed_field_t* f, pass_opt_t* opt,
+  instance_t* in, ast_t* method_ref)
+{
+  return check_method_ref(f, opt, in, method_ref, METHOD_BODY);
+}
+
+// Checks the body of the bare lambda that `arg`, an argument of an FFI call,
+// passes to C, if the type says which lambda it is. An error is at `arg` itself
+// only if the second run stops at a limit. Then has_error returns the first
+// run's error instead.
+static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
+  ast_t* arg)
+{
+  ast_t* type = ast_type(arg);
+  const char* name = bare_lambda_method(type, opt);
+
+  return (name == NULL) || check_call_as_written(f, opt, in, arg, arg, type,
+    name, NULL, METHOD_BODY);
 }
 
 // Checks the default arguments that `arg` stands for. `arg` is an argument that
@@ -1099,7 +1131,7 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
 {
   // The rest of a method reference is names and types.
   if(is_method_ref(ast))
-    return check_method_ref(f, opt, in, ast, METHOD_BODY) &&
+    return check_method_ref_body(f, opt, in, ast) &&
       check_callee_code(f, opt, in, ast_child(method_ref_unqualified(ast)));
 
   switch(ast_id(ast))
@@ -1140,11 +1172,20 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
   if(ast_id(ast) == TK_ASSIGN)
     return check_callee_targets(f, ast_child(ast));
 
+  if(ast_id(ast) == TK_FFICALL)
+  {
+    for(ast_t* arg = ast_child(ast_childidx(ast, 2)); arg != NULL;
+      arg = ast_sibling(arg))
+    {
+      if(!check_ffi_arg(f, opt, in, arg))
+        return false;
+    }
+  }
+
   return true;
 }
 
-// Checks `ast`, a method reference when `is_call` and otherwise a default
-// argument copied into a call, once for `in`, and returns whether it's safe. If
+// Checks `ast` with `check`, once for `in`, and returns whether it's safe. If
 // not, f->error is the error.
 //
 // A pass can end without an error although a method that it assumed safe has
@@ -1153,7 +1194,7 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
 // that error known. The number of methods, default arguments and iftypes, and
 // of their instances in the second run, limits the number of passes.
 static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
-  ast_t* ast, bool is_call)
+  ast_t* ast, check_fn_t check)
 {
   checked_t* c = get_checked(f, in, ast);
 
@@ -1166,8 +1207,7 @@ static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
       f->pass++;
       f->assumed = NULL;
       f->wrong_assumption = false;
-      ok = is_call ? check_method_ref(f, opt, in, ast, METHOD_BODY) :
-        check_copied_default(f, opt, in, ast);
+      ok = check(f, opt, in, ast);
     } while(ok && f->wrong_assumption);
 
     if(ok)
@@ -1191,15 +1231,15 @@ static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   return c->status == CHECKED_SAFE;
 }
 
-// Whether both runs find an error in `ast`. `is_call` is as for check_run. Sets
-// `error` to the second run's, because the first run's can be in code that the
-// type arguments exclude. If the second run couldn't read a method, it's the
-// first run's. That happens at a limit, or in a copied default argument whose
-// types make no sense with the type arguments.
+// Whether both runs of `check` find an error in `ast`. Sets `error` to the
+// second run's, because the first run's can be in code that the type arguments
+// exclude. If the second run couldn't read a method, it's the first run's. That
+// happens at a limit, or in a copied default argument whose types make no sense
+// with the type arguments.
 static bool has_error(consumed_field_t* f, pass_opt_t* opt, ast_t* ast,
-  bool is_call, consumed_field_error_t* error)
+  check_fn_t check, consumed_field_error_t* error)
 {
-  if(check_run(f, opt, NULL, ast, is_call))
+  if(check_run(f, opt, NULL, ast, check))
     return false;
 
   consumed_field_error_t first = f->error;
@@ -1208,7 +1248,7 @@ static bool has_error(consumed_field_t* f, pass_opt_t* opt, ast_t* ast,
   // the calls before it.
   free_instances(f);
 
-  if(check_run(f, opt, &f->start, ast, is_call))
+  if(check_run(f, opt, &f->start, ast, check))
     return false;
 
   *error = (f->error.kind == CONSUMED_FIELD_UNRESOLVED_METHOD) ? first :
@@ -1219,11 +1259,17 @@ static bool has_error(consumed_field_t* f, pass_opt_t* opt, ast_t* ast,
 bool consumed_field_call_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, consumed_field_error_t* error)
 {
-  return has_error(f, opt, method_ref, true, error);
+  return has_error(f, opt, method_ref, check_method_ref_body, error);
 }
 
 bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error)
 {
-  return has_error(f, opt, arg, false, error);
+  return has_error(f, opt, arg, check_copied_default, error);
+}
+
+bool consumed_field_ffi_arg_error(consumed_field_t* f, pass_opt_t* opt,
+  ast_t* arg, consumed_field_error_t* error)
+{
+  return has_error(f, opt, arg, check_ffi_arg, error);
 }

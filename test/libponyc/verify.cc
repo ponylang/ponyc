@@ -43049,6 +43049,176 @@ TEST_F(VerifyTest, AddressOfMethodFollowsCallRules)
   DO(check_nth_info(0, 1, "'a' is consumed here", 9, 15));
 }
 
+// The start of a program that passes bare lambdas to C. A test adds the end of
+// `C.run`.
+static const char* const ffi_while_consumed_prefix =
+  "use @cb[None](...)\n"
+  "use @cb_typed[None](f: @{(C): None})\n"
+  "class iso K\n"
+  "primitive Sink\n"
+  "  fun apply(k: K iso) => None\n"
+  "trait T\n"
+  "  fun t(c: C)\n"
+  "actor A\n"
+  "  be go(c: C tag) => None\n"
+  "class Other\n"
+  "  var a: U8 = 0\n"
+  "primitive P\n"
+  "  fun @bare_uses(c: C) => c.a\n"
+  "  fun @bare_none(c: C) => None\n"
+  "  fun @bare_default(x: None = P.uses(C)) => None\n"
+  "  fun uses(c: C) => c.a\n"
+  "  fun register() => @cb(None, @{(c: C) => c.a})\n"
+  "  fun register_none() => @cb(@{(c: C) => None})\n"
+  "  fun register_itself() => @cb(@{() => P.register_itself()})\n"
+  "  fun register_param(f: @{(C): None}) => @cb(f)\n"
+  "  fun default(x: None = @cb(@{(c: C) => c.a})) => None\n"
+  "  fun not_run() =>\n"
+  "    repeat return until @cb(@{(c: C) => c.a}); true end\n"
+  "class Init\n"
+  "  let x: None = @cb(@{(c: C) => c.a})\n"
+  "  new create() => None\n"
+  "primitive G[X: Any #any]\n"
+  "  fun register() => @cb(@{(c: C) => iftype X <: K then c.a end})\n"
+  "  fun grow() =>\n"
+  "    @cb(@{(c: C) => iftype X <: K then c.a end; G[G[X]].grow()})\n"
+  "class C\n"
+  "  var a: K iso = K\n"
+  "  var b: K iso = K\n"
+  "  var parent: C = C\n"
+  "  let p: P = P\n"
+  "  let stored: @{(C): None} = @{(c: C) => None}\n"
+  "  var n: U8 = 0\n"
+  "  fun ref run[Y: Any #any](o: C) =>\n"
+  "    let f = @{(c: C) => c.a}\n"
+  "    let g = @{(c: C) => None}\n"
+  "    ";
+
+TEST_F(VerifyTest, BareLambdaAsFFIArgumentWhileConsumedRejected)
+{
+  const char* pass = CANT_PASS_TO_C("a");
+  const char* uses = INFO_USES_FIELD("a");
+
+  struct {const char* use; const char* error; const char* info;} const cases[] =
+  {
+    {"a = (Sink(consume a); @cb(@{(c: C) => c.a}); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(@{name(c: C) => c.a}); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(@{_name(c: C) => c.a}); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(n, @{(c: C) => c.a = K}); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(P~bare_uses()); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(p~bare_uses()); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(f); K)", pass, uses},
+    {"a = (Sink(consume a); @cb_typed(f); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(f~apply()); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(if n == 0 then f else f end); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(recover @{(c: C) => c.a} end); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(iftype Y <: K then f else f end); K)", pass,
+      uses},
+    {"a = (Sink(consume a); try @cb([f](0)?) end; K)", pass, uses},
+    {"o.parent.a = (Sink(consume o.parent.a); @cb(@{(c: C) => c.parent = c}); "
+      "K)", CANT_PASS_TO_C("o.parent.a"), INFO_ASSIGNS_PARENT("o.parent.a")},
+    {"o.parent.a = (Sink(consume o.parent.a); "
+      "@cb(@{(c: C) => c.parent = consume c.parent}); K)",
+      CANT_PASS_TO_C("o.parent.a"), INFO_CONSUMES_PARENT("o.parent.a")},
+    // C runs the lambda after it has all the arguments.
+    {"a = (@cb(f, Sink(consume a)); K)", pass, uses},
+    // Only one path consumes the field.
+    {"a = (if n == 0 then Sink(consume a) end; @cb(f); K)", pass, uses},
+    // The lambda doesn't use the field itself.
+    {"a = (Sink(consume a); @cb(@{(c: C) => P.uses(c)}); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(@{() => @cb(@{(c: C) => c.a})}); K)", pass,
+      uses},
+    {"a = (Sink(consume a); @cb(@{() => @cb(addressof P.uses)}); K)", pass,
+      uses},
+    {"a = (Sink(consume a); @cb(@{() => G[K].register()}); K)", pass, uses},
+    {"a = (Sink(consume a); @cb(@{(t: T, c: C) => t.t(c)}); K)", pass,
+      INFO_UNKNOWN_METHOD("t")},
+    // Called code passes the lambda.
+    {"a = (Sink(consume a); P.register(); K)", CANT_CALL("register", "a"),
+      uses},
+    {"a = (Sink(consume a); P.default(); K)", CANT_CALL("default", "a"), uses},
+    {"a = (Sink(consume a); Init; K)", CANT_CALL("create", "a"), uses},
+    {"a = (Sink(consume a); G[K].register(); K)", CANT_CALL("register", "a"),
+      uses},
+    {"a = (Sink(consume a); G[Y].register(); K)", CANT_CALL("register", "a"),
+      uses},
+    {"a = (Sink(consume a); G[K].grow(); K)", CANT_CALL("grow", "a"), uses}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.use);
+    std::string src = std::string(ffi_while_consumed_prefix) + c.use;
+    DO(test_expected_error_with_frame(src.c_str(), "verify", c.error, c.info));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, BareLambdaAsFFIArgumentWhileConsumedCompiles)
+{
+  const char* uses[] =
+  {
+    "a = (Sink(consume a); @cb(@{(c: C) => None}); K)",
+    "a = (Sink(consume a); @cb(@{(c: C) => c.b}); K)",
+    "a = (Sink(consume a); @cb(@{(c: Other) => c.a}); K)",
+    "a = (Sink(consume a); @cb(@{(x: A, c: C) => x.go(c)}); K)",
+    "a = (Sink(consume a); @cb(P~bare_none()); K)",
+    "a = (Sink(consume a); @cb(g, n, None); K)",
+    // The type arguments of the call exclude the use.
+    "a = (Sink(consume a); @cb(@{() => G[U8].register()}); K)",
+    "a = (Sink(consume a); G[U8].register(); K)",
+    "a = (Sink(consume a); G[U8].grow(); K)",
+    // C passes every argument, so the default never runs.
+    "a = (Sink(consume a); @cb(P~bare_default()); K)",
+    // The field isn't consumed.
+    "a = (@cb(f); Sink(consume a); K)",
+    "b = (Sink(consume b); @cb(f); K)",
+    "@cb(f)",
+    // C doesn't get the lambda.
+    "a = (Sink(consume a); let h = P~bare_uses(); K)",
+    // The type doesn't say which lambda it is.
+    "a = (Sink(consume a); @cb(stored); K)",
+    "a = (Sink(consume a); @cb(stored~apply()); K)",
+    "a = (Sink(consume a); @cb(if n == 0 then f else g end); K)",
+    "a = (Sink(consume a); P.register_param(f); K)",
+    // Called code passes a safe lambda, or doesn't run the FFI call.
+    "a = (Sink(consume a); P.register_none(); K)",
+    "a = (Sink(consume a); P.register_itself(); K)",
+    "a = (Sink(consume a); P.not_run(); K)"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(ffi_while_consumed_prefix) + use;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, BareLambdaAsFFIArgumentWhileConsumedErrorPlaces)
+{
+  // Each lambda that uses the field has its own error.
+  const char* src =
+    "use @cb[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref run() =>\n"
+    "    let f = @{(c: C) => c.a}\n"
+    "    a = (Sink(consume a); @cb(f, None, @{(c: C) => c.a = K}); K)";
+
+  TEST_ERRORS_2(src, CANT_PASS_TO_C("a"), CANT_PASS_TO_C("a"));
+  DO(check_error_info(0, 9, 31, INFO_USES_FIELD("a"), 8, 26));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 9, 15));
+  DO(check_error_info(1, 9, 40, INFO_USES_FIELD("a"), 9, 53));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 9, 15));
+}
+
 TEST_F(VerifyTest, AddressOfFieldFollowsReadRules)
 {
   const char* src =
