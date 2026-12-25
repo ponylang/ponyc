@@ -645,6 +645,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Allow `digestof` on any expression ([PR #7732](https://github.com/ponylang/ponyc/pull/7732))
 - Compile C shims with a stack protector on macOS and OpenBSD ([PR #8528](https://github.com/ponylang/ponyc/pull/8528))
 - Add an `AST` method for the `^` and `!` on a whole viewpoint type ([PR #8588](https://github.com/ponylang/ponyc/pull/8588))
+- Allow a capability set without a type in a type parameter's constraint ([PR #8774](https://github.com/ponylang/ponyc/pull/8774))
 
 ### Changed
 
