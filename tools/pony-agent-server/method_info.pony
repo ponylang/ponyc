@@ -1,3 +1,4 @@
+use "json"
 use "pony_compiler"
 
 class val ParamInfo
@@ -8,20 +9,25 @@ class val ParamInfo
   let name: String val
   let param_type: String val
   let has_default: Bool
+  // `None` if the type can't be read.
+  let type_caps: (TypeCaps | None)
 
   new val create(
     name': String val,
     param_type': String val,
-    has_default': Bool = false)
+    has_default': Bool = false,
+    type_caps': (TypeCaps | None) = None)
   =>
     name = name'
     param_type = param_type'
     has_default = has_default'
+    type_caps = type_caps'
 
 class val MethodInfo
   """
   A method's signature: name, receiver capability, parameters, return
-  type, partiality, kind (fun/be/new), and the type it was defined on.
+  type, partiality, kind (fun/be/new), and the type it was defined on. In the
+  answer to a query about a receiver, also what a call on it needs.
   """
   let name: String val
   let receiver_cap: String val
@@ -30,6 +36,9 @@ class val MethodInfo
   let is_partial: Bool
   let kind: String val
   let source_type: String val
+  // `None` if the type can't be read.
+  let return_caps: (TypeCaps | None)
+  let conditions: (CallConditions | None)
 
   new val create(
     name': String val,
@@ -38,7 +47,9 @@ class val MethodInfo
     return_type': String val,
     is_partial': Bool,
     kind': String val,
-    source_type': String val)
+    source_type': String val,
+    return_caps': (TypeCaps | None) = None,
+    conditions': (CallConditions | None) = None)
   =>
     name = name'
     receiver_cap = receiver_cap'
@@ -47,6 +58,79 @@ class val MethodInfo
     is_partial = is_partial'
     kind = kind'
     source_type = source_type'
+    return_caps = return_caps'
+    conditions = conditions'
+
+  fun val with_receiver_cap(receiver_cap': String val): MethodInfo val =>
+    """
+    This method with another receiver capability.
+    """
+    MethodInfo(
+      name,
+      receiver_cap',
+      params,
+      return_type,
+      is_partial,
+      kind,
+      source_type,
+      return_caps,
+      conditions)
+
+  fun val for_call(
+    conditions': (CallConditions | None),
+    source_type': String val)
+    : MethodInfo val
+  =>
+    """
+    This method with what a call on a receiver of the type `source_type'` needs.
+    """
+    MethodInfo(
+      name,
+      receiver_cap,
+      params,
+      return_type,
+      is_partial,
+      kind,
+      source_type',
+      return_caps,
+      conditions')
+
+  fun to_json(): JSONObject =>
+    """
+    The method as it is in an answer of the server.
+    """
+    var params_arr = JSONArray
+    for (i, param) in params.pairs() do
+      var param_obj =
+        JSONObject
+          .update("name", param.name)
+          .update("type", param.param_type)
+      if param.has_default then
+        param_obj = param_obj.update("has_default", true)
+      end
+      match try (conditions as CallConditions).argument_caps(i)? end
+      | let caps: Array[String val] val =>
+        var caps_arr = JSONArray
+        for cap in caps.values() do caps_arr = caps_arr.push(cap) end
+        param_obj = param_obj.update("argument_caps", caps_arr)
+      end
+      params_arr = params_arr.push(param_obj)
+    end
+
+    let result =
+      JSONObject
+        .update("name", name)
+        .update("receiver", receiver_cap)
+        .update("params", params_arr)
+        .update("return", return_type)
+        .update("partial", is_partial)
+        .update("kind", kind)
+        .update("source_type", source_type)
+    match try (conditions as CallConditions).return_usable end
+    | let usable: String val => result.update("return_usable", usable)
+    else
+      result
+    end
 
 primitive MethodEnumerator
   """
@@ -78,14 +162,16 @@ primitive MethodEnumerator
 
   fun callable_at(
     all_methods: Array[MethodInfo val] val,
-    cap: (String val | None))
+    cap: (String val | None),
+    is_ephemeral: Bool = false)
     : (Array[MethodInfo val] val, Array[(MethodInfo val, String val)] val)
   =>
     """
     Split methods into callable and not-callable for a receiver with
     the given capability, or with `None` if it's behind a viewpoint that you
-    can't read through. Constructors are excluded — they are always
-    callable regardless of receiver cap.
+    can't read through. `is_ephemeral` says if the receiver's type has a `^`.
+    Constructors are excluded — they are always callable regardless of receiver
+    cap.
     """
     let callable = recover iso Array[MethodInfo val] end
     let not_callable = recover iso Array[(MethodInfo val, String val)] end
@@ -101,11 +187,11 @@ primitive MethodEnumerator
 
       match \exhaustive\ cap
       | let cap': String val =>
-        if CapSubtyping.is_sub(cap', m.receiver_cap) then
-          callable.push(m)
-        else
-          not_callable.push(
-            (m, cap' + " is not a subtype of " + m.receiver_cap))
+        match \exhaustive\
+          call_conditions([Receiver(cap', is_ephemeral)], m)
+        | CantCall => not_callable.push((m, _reason(cap', is_ephemeral, m)))
+        | let conditions: (CallConditions | None) =>
+          callable.push(m.for_call(conditions, m.source_type))
         end
       | None =>
         not_callable.push((m, "the left side of the viewpoint can be a tag"))
@@ -113,6 +199,33 @@ primitive MethodEnumerator
     end
 
     (consume callable, consume not_callable)
+
+  fun call_conditions(
+    receivers: Array[Receiver] box,
+    method: MethodInfo val)
+    : (CallConditions | None | CantCall)
+  =>
+    """
+    What a call of `method` needs. A union has a receiver for each member.
+    """
+    let params = Array[(TypeCaps | None)]
+    for param in method.params.values() do params.push(param.type_caps) end
+    ReceiverRecovery(
+      receivers, method.receiver_cap, params, method.return_caps)
+
+  fun _reason(cap: String val, is_ephemeral: Bool, m: MethodInfo val)
+    : String val
+  =>
+    if
+      not is_ephemeral and
+      ReceiverRecovery.calls_directly(Receiver(cap, true), m.receiver_cap)
+    then
+      "a call on a variable uses an alias of the " + cap +
+        ", and the alias is not a subtype of " + m.receiver_cap +
+        "; you can call the method on a consumed value"
+    else
+      cap + " is not a subtype of " + m.receiver_cap
+    end
 
   fun _own_methods(type_ast: AST box, type_name: String val)
     : Array[MethodInfo val]
@@ -164,6 +277,12 @@ primitive MethodEnumerator
       let params_node = method_ast(3)?
       let params = _extract_params(params_node)
 
+      let return_caps =
+        try
+          let rt = method_ast(4)?
+          if rt.id() != TokenIds.tk_none() then ReadTypeCaps(rt) end
+        end
+
       let return_type: String val =
         if kind == "be" then
           "None val"
@@ -193,7 +312,8 @@ primitive MethodEnumerator
         return_type,
         is_partial,
         kind,
-        type_name)
+        type_name,
+        return_caps)
     end
 
   fun _extract_params(params_node: AST box): Array[ParamInfo val] val =>
@@ -234,7 +354,12 @@ primitive MethodEnumerator
                 else
                   false
                 end
-              result.push(ParamInfo(name, param_type, has_default))
+              let type_caps =
+                if param(1)?.id() != TokenIds.tk_none() then
+                  ReadTypeCaps(param(1)?)
+                end
+              result.push(
+                ParamInfo(name, param_type, has_default, type_caps))
             end
           end
           child = param.sibling()

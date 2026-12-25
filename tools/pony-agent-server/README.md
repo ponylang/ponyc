@@ -118,7 +118,18 @@ Response fields:
 | `constructors` | array | Available constructors |
 | `traits` | array | Traits and interfaces the type provides |
 
-Each method object has: `name`, `receiver` (capability), `params` (array of `{name, type, has_default}`), `return`, `partial` (boolean), `kind` (`"fun"`, `"be"`, or `"new"`), and `source_type` (the type that defined the method).
+Each method object has: `name`, `receiver` (capability), `params` (array of `{name, type, has_default}`, and `argument_caps` if there is a condition), `return`, `partial` (boolean), `kind` (`"fun"`, `"be"`, or `"new"`), `source_type` (the type that defined the method), and `return_usable` if there is a condition.
+
+#### Methods on an `iso` or a `trn`
+
+You can call a `fun ref` on an `iso` or a `trn`, and a `fun box` on an `iso`, if nothing mutable goes in or out with the call. Such a method is in `callable`, and two fields give the conditions. If a field isn't there, that condition doesn't exist.
+
+- `argument_caps`, in a parameter: the capabilities that the argument can have. For example, `["iso^", "val"]` for `x: Foo box` means that you can pass a `consume y` with a `y: Foo iso`, or a `Foo val`, but not a `Foo ref`. The argument also has to fit the type: for `(Foo ref, String)`, the `val` is for the `String`. A primitive, such as `U8` or `None`, always works. `recover Foo end` works like an `iso^`.
+- `return_usable`, in the method: `"no"` if you can only call the method as a statement or with `.>`, or `"depends"` if the answer depends on a type argument, or if the type has a generic type alias or a changed one, such as `Alias box`. Then you can use the result if it's an `iso`, a `val` or a `tag`. For a `trn`, a `box` also works.
+
+A call on a union has to meet the conditions of every member. `receiver` is the capability that works for the method of every member. If the members have different parameters or results for a method, `receiver`, `params` and `return` are empty. If a member is also an `iso` or a `trn` that needs these conditions, the method isn't in `callable`.
+
+With `"cap":"iso"` or `"cap":"trn"`, the answer is for a variable with that capability. A call uses an alias of the variable, so a `fun iso`, a `fun trn` and a `fun val` are in `not_callable`. At the position of a value that isn't aliased, such as the `consume` in `consume x`, you get the methods of an `iso^` or a `trn^`. The last expression of a method can also have such a type, even if it's only a variable.
 
 ### check
 

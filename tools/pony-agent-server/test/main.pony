@@ -1,5 +1,6 @@
 use "pony_test"
 use "files"
+use "json"
 use "pony_compiler"
 use ".."
 
@@ -53,6 +54,11 @@ actor \nodoc\ Main is TestList
     test(_TypeAPIViewpointTest)
     test(_TypeAPIViewpointPositionTest)
     test(_TypeAPIEphemeralTest)
+    test(_TypeAPIRecoveryTest)
+    test(_TypeAPIRecoveryByNameTest)
+    test(_TypeAPIRecoveryUnionTest)
+    test(_TypeAPIUnionReceiverTest)
+    test(_TypeAPIRecoveryJSONTest)
     test(_TypeAPIGenericTest)
     test(_TypeAPIErrorTest)
     test(_CheckCompatibleTest)
@@ -1631,6 +1637,289 @@ class \nodoc\ iso _TypeAPIEphemeralTest is UnitTest
         "String iso should have callable methods")
     | let err: String val =>
       h.fail("type_api ephemeral from_position failed: " + err)
+    end
+
+    session.dispose()
+
+primitive \nodoc\ _RecoveryHelper
+  fun conditions(methods: Array[MethodInfo val] val): String =>
+    """
+    One line for each method, in order: its name, then the capabilities that its
+    arguments can have, and if you can use its result, where there is a
+    condition.
+    """
+    let lines = Array[String]
+    for m in methods.values() do
+      let line = String .> append(m.name)
+      for (i, param) in m.params.pairs() do
+        match try (m.conditions as CallConditions).argument_caps(i)? end
+        | let caps: Array[String val] val =>
+          line .> append(" ") .> append(param.name) .> append(":")
+            .> append(",".join(caps.values()))
+        end
+      end
+      match try (m.conditions as CallConditions).return_usable end
+      | let usable: String val =>
+        line .> append(" result:") .> append(usable)
+      end
+      lines.push(line.clone())
+    end
+    "\n".join(lines.values())
+
+  fun names(methods: Array[(MethodInfo val, String val)] val): String =>
+    let result = Array[String]
+    for (m, _) in methods.values() do result.push(m.name) end
+    " ".join(result.values())
+
+class \nodoc\ iso _TypeAPIRecoveryTest is UnitTest
+  """
+  A call on an `iso` or a `trn` can recover the receiver.
+  """
+  fun name(): String => "type_api/recovery"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+    let file = _FixtureHelper.fixture_path(h)
+
+    let on_iso =
+      """
+      no_condition
+      takes_ref x:iso^
+      takes_val x:iso^,val
+      takes_tag x:iso^,iso,val,tag
+      takes_iso
+      takes_alias x:iso^
+      takes_tuple x:iso^,val
+      returns_ref result:no
+      returns_box result:no
+      returns_alias result:no
+      returns_view result:no
+      box_takes_ref x:iso^
+      tag_takes_ref
+      bare"""
+    let on_trn =
+      """
+      no_condition
+      takes_ref x:iso^,trn^
+      takes_val
+      takes_tag x:iso^,trn^,iso,val,tag
+      takes_iso
+      takes_alias x:iso^,trn^
+      takes_tuple x:iso^,trn^,val
+      returns_ref result:no
+      returns_box
+      returns_alias result:no
+      returns_view
+      box_takes_ref
+      tag_takes_ref
+      bare"""
+    let without_conditions =
+      """
+      no_condition
+      takes_ref
+      takes_val
+      takes_tag
+      takes_iso
+      takes_alias
+      takes_tuple
+      returns_ref
+      returns_box
+      returns_alias
+      returns_view
+      box_takes_ref
+      tag_takes_ref
+      bare"""
+    let on_ephemeral_iso: String val =
+      without_conditions + "\nonly_iso\nonly_trn\nonly_val"
+    let on_generic =
+      """
+      takes_a x:iso^,iso,val,tag
+      returns_a x:iso^,val result:depends
+      returns_b x:iso^,val"""
+
+    for
+      (what, line, column, callable, not_callable) in
+        [ as (String, USize, USize, String, String):
+          ("an_iso", 603, 5, on_iso, "only_iso only_trn only_val")
+          ("a_trn", 603, 13, on_trn, "only_iso only_trn only_val")
+          ( "a_ref", 603, 20, without_conditions,
+            "only_iso only_trn only_val" )
+          ("make_iso()", 604, 13, on_ephemeral_iso, "")
+          ("a_generic", 603, 27, on_generic, "")
+        ].values()
+    do
+      match \exhaustive\ TypeAPIQuery.from_position(session, file, line, column)
+      | let result: TypeAPIResult val =>
+        h.assert_eq[String](
+          callable, _RecoveryHelper.conditions(result.callable), what)
+        h.assert_eq[String](
+          not_callable, _RecoveryHelper.names(result.not_callable), what)
+      | let err: String val => h.fail(what + ": " + err)
+      end
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _TypeAPIRecoveryByNameTest is UnitTest
+  """
+  By name, the answer is for a variable with the capability.
+  """
+  fun name(): String => "type_api/recovery_by_name"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+    let file = _FixtureHelper.fixture_path(h)
+
+    for (cap, column) in [as (String, USize): ("iso", 5); ("trn", 13)]
+      .values()
+    do
+      match
+        ( TypeAPIQuery.from_type(session, "Recovered", cap),
+          TypeAPIQuery.from_position(session, file, 603, column) )
+      | (let by_name: TypeAPIResult val, let by_position: TypeAPIResult val) =>
+        h.assert_eq[String](
+          _RecoveryHelper.conditions(by_position.callable),
+          _RecoveryHelper.conditions(by_name.callable),
+          cap)
+        h.assert_eq[String](
+          _RecoveryHelper.names(by_position.not_callable),
+          _RecoveryHelper.names(by_name.not_callable),
+          cap)
+        for (method, reason) in by_name.not_callable.values() do
+          // A consumed trn is still not an iso.
+          h.assert_eq[Bool](
+            (cap == "iso") or (method.name != "only_iso"),
+            reason.contains("on a consumed value"),
+            cap + " " + method.name)
+        end
+      else
+        h.fail("no answer for " + cap)
+      end
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _TypeAPIRecoveryUnionTest is UnitTest
+  """
+  The compiler recovers all members of a union or none. A `box` can't recover,
+  so nothing can go in or out. The members have different signatures for
+  `takes_tag`, and it isn't listed if the call has to recover.
+  """
+  fun name(): String => "type_api/recovery_union"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    for
+      (what, column, callable) in
+        [ as (String, USize, String):
+          ( "with_ref", 38,
+            "takes_ref x:iso^\nreturns_ref result:no\nbox_takes_ref x:iso^\n" +
+              "tag_takes_ref" )
+          ( "with_trn", 48,
+            "takes_ref x:iso^\nreturns_ref result:no\nbox_takes_ref x:iso^\n" +
+              "tag_takes_ref" )
+          ("with_box", 58, "tag_takes_ref")
+        ].values()
+    do
+      match \exhaustive\
+        TypeAPIQuery.from_position(
+          session, _FixtureHelper.fixture_path(h), 603, column)
+      | let result: TypeAPIResult val =>
+        h.assert_eq[String](
+          callable, _RecoveryHelper.conditions(result.callable), what)
+      | let err: String val => h.fail(what + ": " + err)
+      end
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _TypeAPIUnionReceiverTest is UnitTest
+  """
+  The methods of the members need different receiver capabilities. The call
+  needs the one that works for all of them. There is none for `ref` and `val`.
+  """
+  fun name(): String => "type_api/union_receiver"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    for
+      (what, column, receiver) in
+        [ as (String, USize, (String | None)):
+          ("ref_and_box", 5, "ref")
+          ("box_is_box", 18, None)
+          ("ref_and_val", 30, None)
+        ].values()
+    do
+      match \exhaustive\
+        TypeAPIQuery.from_position(
+          session, _FixtureHelper.fixture_path(h), 613, column)
+      | let result: TypeAPIResult val =>
+        match
+          (receiver, _FixtureHelper.find_method(result.callable, "different"))
+        | (let expected: String, let method: MethodInfo val) =>
+          h.assert_eq[String](expected, method.receiver_cap, what)
+          h.assert_eq[USize](1, method.params.size(), what)
+        | (None, None) => None
+        else
+          h.fail(what)
+        end
+      | let err: String val => h.fail(what + ": " + err)
+      end
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _TypeAPIRecoveryJSONTest is UnitTest
+  fun name(): String => "type_api/recovery_json"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    match \exhaustive\ TypeAPIQuery.from_type(session, "Recovered", "iso")
+    | let result: TypeAPIResult val =>
+      try
+        let takes =
+          JSONNav(
+            (_FixtureHelper.find_method(result.callable, "takes_val")
+              as MethodInfo val).to_json())
+        let caps = takes("params")(USize(0))("argument_caps")
+        h.assert_eq[String]("iso^", caps(USize(0)).as_string()?)
+        h.assert_eq[String]("val", caps(USize(1)).as_string()?)
+        h.assert_false(takes("return_usable").found())
+
+        let returns =
+          JSONNav(
+            (_FixtureHelper.find_method(result.callable, "returns_ref")
+              as MethodInfo val).to_json())
+        h.assert_eq[String]("no", returns("return_usable").as_string()?)
+
+        let without =
+          JSONNav(
+            (_FixtureHelper.find_method(result.callable, "no_condition")
+              as MethodInfo val).to_json())
+        h.assert_false(without("params")(USize(0))("argument_caps").found())
+        h.assert_false(without("return_usable").found())
+      else
+        h.fail("a method or a field is missing")
+      end
+    | let err: String val => h.fail(err)
     end
 
     session.dispose()
