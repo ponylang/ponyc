@@ -9994,7 +9994,7 @@ class G[X: Any #any, Y: Any #any, Z: (Real[Z] val & Number)]
     let a: X->Y->Z = 2
 ```
 
-It now reports an error, because the literal's type isn't a subtype of `X->Y->Z`.
+It now reports an error, because the literal's type isn't a subtype of `X->Y->Z`. If a number type fits the viewpoint, the literal gets that type.
 
 ## Fix definite assignment for uninitialised var locals in scopes with no normal exit
 

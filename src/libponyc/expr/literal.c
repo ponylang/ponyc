@@ -8,6 +8,7 @@
 #include "../type/reify.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/viewpoint.h"
 #include "control.h"
 #include "../ast/token.h"
 #include "../ast/stringtab.h"
@@ -396,24 +397,20 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
       return uifset_intersect(opt, type, chain);
 
     case TK_ARROW:
-      // Since we don't care about capabilities we can just use the rhs
-      {
-        ast_t* rhs = ast_childidx(type, 1);
-        switch(ast_id(rhs))
-        {
-          case TK_NOMINAL:
-          case TK_TYPEPARAMREF:
-          case TK_TYPEALIASREF:
-          case TK_ARROW:
-            return uifset(opt, rhs, chain);
+    {
+      // A number fits a viewpoint if it fits the lower bound. Without one, no
+      // number fits, but a literal that's compared with the value by `is` still
+      // needs a type, so use the right side. Where the number has to fit, the
+      // subtype check reports the viewpoint.
+      ast_t* lower = viewpoint_lower(type, opt);
 
-          default:
-            ast_error(opt->check.errors, rhs,
-              "Internal error: uif type, node %d", ast_id(rhs));
-            pony_assert(0);
-            return UIF_ERROR;
-        }
-      }
+      if(lower == NULL)
+        return uifset(opt, ast_childidx(type, 1), chain);
+
+      int r = uifset(opt, lower, chain);
+      ast_free_unattached(lower);
+      return r;
+    }
 
     case TK_TYPEPARAMREF:
       if(chain->cardinality != CHAIN_CARD_BASE) // Incorrect cardinality

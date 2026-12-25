@@ -1057,6 +1057,66 @@ TEST_F(LiteralTest, Let_NestedViewpoint)
   DO(test_expected_errors(src, "expr", errs));
 }
 
+// The left side of a viewpoint can change the capability of an interface, and
+// that decides which numbers fit.
+static std::string viewpoint_param(const char* type, const char* arg)
+{
+  return std::string("type R is Real[U8] ref\n"
+    "interface I[S: Any #read]\n"
+    "  fun f(x: ") + type + ")\n"
+    "class Foo10\n"
+    "  fun test[S: Any #read](i: I[S] val) =>\n"
+    "    i.f(" + arg + ")\n";
+}
+
+TEST_F(LiteralTest, Argument_InterfaceInNestedViewpoint)
+{
+  for(const char* type : {"this->S->Real[U8] ref", "this->S->R",
+    "(this->S->Real[U8] ref | None)", "this->S->(Real[U8] ref & Any ref)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+
+    std::string src = viewpoint_param(type, "79");
+    TEST_COMPILE(src.c_str());
+    DO(check_type("U8", TK_NOMINAL, numeric_literal(79)));
+  }
+
+  TearDown();
+  SetUp();
+
+  std::string src = viewpoint_param("(String, this->S->Real[U8] ref)",
+    "(\"\", 79)");
+  TEST_COMPILE(src.c_str());
+  DO(check_type("U8", TK_NOMINAL, numeric_literal(79)));
+}
+
+TEST_F(LiteralTest, Is_ViewpointWithoutLowerBound)
+{
+  // S can be a tag, so no number fits S->U8. The literal still gets a type.
+  const char* src =
+    "class Foo10\n"
+    "  fun test[S: Any #any](x: S->U8): Bool => x is 79\n";
+
+  TEST_COMPILE(src);
+
+  DO(check_type("U8", TK_NOMINAL, numeric_literal(79)));
+}
+
+TEST_F(LiteralTest, Argument_AmbiguousInterfaceInNestedViewpoint)
+{
+  for(const char* type : {"this->S->Any ref", "(U16 | this->S->Any ref)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+
+    TEST_ERRORS_1(viewpoint_param(type, "1").c_str(),
+      "Multiple possible types for literal");
+  }
+}
+
 // Each % in these is a branch, and the 2 is a literal in another one. The
 // result isn't used.
 static const char* const discarded_branches[] = {
