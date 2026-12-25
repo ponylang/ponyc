@@ -46,9 +46,9 @@ typedef enum
  * provides the operand: then the capabilities alone decide.
  *
  * Each pass, code generation included, applies the same rule. When errorf
- * isn't NULL and a denial rests on a pair that the subtype checks don't
- * relate, a note says that the compiler can't rule out a match, or that the
- * check stopped before it decided.
+ * isn't NULL and neither of two types is a subtype of the other, the errors can
+ * include a note that the compiler can't rule out a match, or that the check
+ * stopped before it decided.
  */
 matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt);
@@ -101,11 +101,13 @@ void match_indet_clear(match_indet_t* indet);
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
-// TODO(#8616): remove with the subtype checks that exist only for a match.
+// TODO(#8086): remove with the code generation that needs it.
 /**
- * The result of is_extractable() with the subtype checks alone, without
- * could_overlap: two nominal types that the subtype checks don't relate give
- * REJECT.
+ * The result of is_extractable() with subtype checks instead of could_overlap.
+ * Two nominal types that aren't both traits or interfaces give REJECT when
+ * neither is a subtype of the other, ignoring their own capabilities. There is
+ * one exception: when only the pattern is an interface, they don't give REJECT
+ * if only the `^` of an iso or trn type argument keeps them apart.
  */
 matchtype_t is_extractable_subtype_only(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt);
@@ -180,15 +182,6 @@ matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
 matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
-// TODO(#8616): remove with the subtype checks that exist only for a match.
-/**
- * The result of is_matchtype() with the subtype checks alone, without
- * could_overlap: two nominal types that the subtype checks don't relate give
- * REJECT. Reports no errors.
- */
-matchtype_t is_matchtype_subtype_only(ast_t* operand, ast_t* pattern,
-  pass_opt_t* opt);
-
 // What a check that stopped before it decided was for. The advice in its error
 // depends on this.
 typedef enum
@@ -213,25 +206,6 @@ void matchtype_note_stopped(errorframe_t* frame, ast_t* at,
  */
 void matchtype_note_indet(errorframe_t* frame, ast_t* at,
   match_indet_t* indet, pass_opt_t* opt);
-
-#ifndef PONY_NDEBUG
-// TODO(#8616): remove the log with the subtype checks that it compares.
-/**
- * Whether the environment variable PONY_OVERLAP_LOG is set. When it is, the
- * match checks print a line to stderr for each pair of types on which
- * could_overlap and the subtype checks disagree.
- */
-bool matchtype_log_enabled(void);
-
-/**
- * Prints a line for a pair of types on which could_overlap and the subtype
- * checks disagree: the check (`site`), the kind of disagreement, the check's
- * result (`outcome`), whether the check runs where an `iftype` narrows a type
- * parameter, the position of `pattern`, and both types.
- */
-void matchtype_log_overlap(const char* site, const char* kind,
-  const char* outcome, ast_t* operand, ast_t* pattern, pass_opt_t* opt);
-#endif
 
 /**
  * Returns the number of union-pattern matches that this thread has computed

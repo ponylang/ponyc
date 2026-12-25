@@ -1,0 +1,1 @@
+main.pony:13:21: (None val | Array[J] ref) is a union type, so it can't be a member of an intersection type: only traits and interfaces can

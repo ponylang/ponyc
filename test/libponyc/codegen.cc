@@ -8934,9 +8934,8 @@ TEST_F(CodegenTest, TraceBoxThroughTupleAliasMember)
 // G[String iso] and G[String iso^] are one type at run time, but the subtype
 // checks treat them as unrelated types. In a program with such types, every
 // holder is traced by testing each member in turn, with the strongest mode
-// that a probe with the subtype checks alone or one with could_overlap too
-// gives:
-// - HoldSame and HoldOnlyI: the subtype checks alone take a G out as box
+// that a probe with subtype checks or one with could_overlap gives:
+// - HoldSame and HoldOnlyI: the subtype checks take a G out as box
 //   through the G[String iso^] ref member (HoldSame) or the I ref member
 //   (HoldOnlyI), so G gets the mutable trace. Only G provides I, so a switch
 //   on the type id would give G the opaque trace of the G[String iso] tag
@@ -9003,6 +9002,44 @@ TEST_F(CodegenTest, TraceHolderWithDifferingTypeArgsTestsEachMember)
   auto foo_modes = trace_modes(foo);
   EXPECT_NE(std::find(foo_modes.begin(), foo_modes.end(),
     (uint64_t)PONY_TRACE_OPAQUE), foo_modes.end());
+}
+
+// A K fits S[X iso^], and at run time also S[X iso]. The holder has it only as a
+// tag, so its trace must not read the K, which another actor can change.
+TEST_F(CodegenTest, TraceOfTagDoesNotUseOtherMemberThroughEphemeral)
+{
+  for(const char* first : {"X iso^", "X iso"})
+  {
+    SCOPED_TRACE(first);
+    std::string src = std::string("class X\n"
+      "class G[A]\n"
+      "interface S[A]\n"
+      "  fun f(): G[A] val\n"
+      "class K\n"
+      "  var s: String ref = String\n"
+      "  fun f(): G[X iso^] val => recover G[X iso^] end\n"
+      "class First\n"
+      "  var x: (S[") + first + "] val | None) = None\n"
+      "class Hold\n"
+      "  var x: (S[X iso] val | K tag)\n"
+      "  new create(x': K tag) => x = x'\n"
+      "actor Main\n"
+      "  let _first: First = First\n"
+      "  new create(env: Env) => Hold(K)";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+
+    auto* fn = only_holder_trace(*llvm::unwrap(compile->module),
+      "Hold$Trace");
+    ASSERT_NE(fn, nullptr);
+    auto modes = trace_modes(fn);
+    EXPECT_NE(std::find(modes.begin(), modes.end(),
+      (uint64_t)PONY_TRACE_OPAQUE), modes.end());
+    EXPECT_EQ(std::find(modes.begin(), modes.end(),
+      (uint64_t)PONY_TRACE_IMMUTABLE), modes.end());
+  }
 }
 
 TEST_F(CodegenTest, TraceUsesEveryFormOfATypeUnlessTheyConflict)

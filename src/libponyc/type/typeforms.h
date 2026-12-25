@@ -26,11 +26,13 @@ PONY_EXTERN_C_BEGIN
  * descriptors, remove typeforms.c and typeforms.h, and what needs them:
  * - overlap.c: other_form_sub, clear_own_eph, closed_shared and the keys that
  *   closed_sub makes for it, blind_query, BLIND_BUDGET, settle_closed_parts,
- *   overlap_any_form, overlap_any_form_sub, and the `is_closed` and `results`
+ *   overlap_any_form, overlap_any_form_sub, never_subtype_as_written,
+ *   unify_as_written, the `as_written` field, and the `is_closed` and `results`
  *   parameters of run_query.
  * - matchtype.c: deny_eph_apart, deny_concrete_eph_apart, deny_isect_operand,
- *   deny_isect_pattern, matchtype_denied_by_eph, MODE_EPH_NOT_APART, and the
- *   functions that only these use.
+ *   deny_isect_pattern, matchtype_denied_by_eph, MODE_EPH_NOT_APART, the step
+ *   of is_entity_match_trait for MODE_SUBTYPE_ONLY, and the functions that only
+ *   these use.
  * - cap.c: cap_descriptor_ignores_eph.
  * - gentrace.c: deciding_form, which lists forms of its own.
  */

@@ -1,0 +1,3 @@
+main.pony:11:7: this capture is unsound: the capture type can grant capabilities that require an ephemeral match operand
+    main.pony:11:7: capture type: T[String iso] iso
+    main.pony:10:11: match type: A iso !
