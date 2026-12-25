@@ -1,3 +1,63 @@
+## Fix calls on unions and intersections that depend on the order of the types
+
+Two different types are equivalent if each is a subtype of the other, such as two interfaces with the same methods. They can still name parameters differently. If the types in a union or an intersection had the same method with equivalent signatures, a call took its result type and its parameter types from only one of them. So the order of the types could change what a named argument meant. In this example, `shape.area` got `(2, 3)`. With `(Array[HeightFirst] | Array[WidthFirst])`, it got `(3, 2)`:
+
+```pony
+interface val WidthFirst
+  fun area(width: U32, height: U32): U32
+
+interface val HeightFirst
+  fun area(height: U32, width: U32): U32
+
+primitive Areas
+  fun total(shapes: (Array[WidthFirst] | Array[HeightFirst])): U32 =>
+    var sum: U32 = 0
+    for shape in shapes.values() do
+      sum = sum + shape.area(where width = 2, height = 3)
+    end
+    sum
+```
+
+Now `shape` is a `(WidthFirst | HeightFirst)`, and passing `width` by name is an error. Pass the arguments by position, or give `shape` the type that you mean:
+
+```pony
+    for shape in shapes.values() do
+      let s: WidthFirst = shape
+      sum = sum + s.area(where width = 2, height = 3)
+    end
+```
+
+The order also mattered for the parameter types of a lambda that you pass to such a call, for the result of a partial application, and for the value of an `if`, a `match` or an array literal with equivalent tuples. They have the types of all members now too.
+
+## Reject calls on unions and intersections whose types can't be combined
+
+The result of a call on a union is the union of what the members' methods return. On an intersection, it's the intersection. Some types can't be combined like that: a union can't have a struct, a pointer or a bare lambda as a member, and an intersection can't have those or a class, an actor or a primitive. If the methods returned equivalent types of these kinds, the call took the first one. Now it's an error:
+
+```pony
+primitive P
+  fun f(a: (Array[WidthFirst] | Array[HeightFirst])) =>
+    a.cpointer()
+```
+
+Give the receiver the type of one member first. If it's a union of types that aren't equivalent, use a `match` with a case for each:
+
+```pony
+primitive P
+  fun f(a: (Array[WidthFirst] | Array[HeightFirst])) =>
+    let w: Array[WidthFirst] = a
+    w.cpointer()
+```
+
+The types of a parameter are combined the other way around: the intersection on a union, and the union on an intersection. If there's no such type, these are errors now:
+
+- a partial application that leaves the parameter out, and an `addressof`
+- a lambda argument that gets its types from the parameter, also in an array literal
+- on an intersection, any argument for it
+
+If the methods return one class with different type arguments, such as `C[WidthFirst]` and `C[HeightFirst]`, a call on a union now gives `(C[WidthFirst] | C[HeightFirst])`. You can't read a field of a union, so give the result one of the types first: `let c: C[WidthFirst] = x.f()`. The same goes for an element of the tuple that an `if`, a `match` or an array literal gives for two equivalent tuples.
+
+`ponyc` can't infer `A` for a parameter such as `Iterator[A]` from a union of two equivalent types. So `Iter(shapes.values())` needs its type argument now, if `shapes` is an `(Array[WidthFirst] | Array[HeightFirst])`: `Iter[WidthFirst](shapes.values())`.
+
 ## Fix wrong memory access with unions of tuples
 
 If one tuple in a union includes all the others, the union is the same type as that tuple. In `((I2, U32) | (I1, U32))` below, every `I2` is an `I1`, so an `Array[(I1, U32)]` is also an `Array[((I2, U32) | (I1, U32))]`. But `ponyc` stored a tuple in place and a union as a pointer. This program wrote a pointer into the array where a tuple belongs, and printed `0`:
