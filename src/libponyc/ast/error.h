@@ -35,6 +35,27 @@ PONY_EXTERN_C_BEGIN
 
 typedef struct errors_t errors_t;
 
+/// Whether the compiler copied the code that an error is in to several places.
+/// An error in such code that repeats one in another copy isn't reported.
+typedef enum
+{
+  /// The code isn't copied.
+  COPY_NONE,
+
+  /// Two errors at the same position with the same text are one mistake, even
+  /// if the lines after the first differ. In a field initialiser, those can
+  /// differ when a constructor's guard narrows a type parameter.
+  COPY_SAME,
+
+  /// A variable can have another type in each copy, as in the body of
+  /// `| let a: U8 | let a: String =>`, and then each type can be a mistake of
+  /// its own. So an error repeats another only if the lines that it has when
+  /// it is reported are also the same as the first lines of the other, with the
+  /// same positions. Lines that are added later, such as with error_continue,
+  /// aren't compared.
+  COPY_RETYPED
+} copy_kind_t;
+
 // _ErrorMsg (tools/lib/ponylang/pony_compiler/pony_compiler/errors.pony)
 // copies this layout field for field. If the two differ, the Pony tools read
 // the wrong fields of each error.
@@ -47,7 +68,7 @@ typedef struct errormsg_t
   const char* source;
   struct errormsg_t* frame;
   struct errormsg_t* next;
-  bool in_copy; // From code that the compiler copied. See errorv_in_copy.
+  uint8_t copy_kind; // A copy_kind_t.
 } errormsg_t;
 
 typedef errormsg_t* errorframe_t;
@@ -72,7 +93,8 @@ size_t errors_get_count(errors_t* errors);
 void errors_set_immediate(errors_t* errors, bool immediate);
 
 /// Until errors_release, don't print the errors that are reported, so that the
-/// caller can add to them. Holds don't nest.
+/// caller can add to them. Until then, an error can only repeat one that was
+/// reported since errors_hold. Holds don't nest.
 void errors_hold(errors_t* errors);
 
 /// Whether an error has been stored since errors_hold. One that repeats an
@@ -93,12 +115,12 @@ void errors_print(errors_t* errors);
 void errorv(errors_t* errors, source_t* source, size_t line, size_t pos,
   const char* fmt, va_list ap);
 
-/// As errorv, for an error in code that the compiler copied to several places,
-/// such as a field initialiser. If such code already had the same error, at the
-/// same position and with the same text, it isn't stored or printed again, and
-/// neither are the lines that continue it.
-void errorv_in_copy(errors_t* errors, source_t* source, size_t line,
-  size_t pos, const char* fmt, va_list ap);
+/// As errorv, for code that the compiler may have copied to several places. If
+/// another copy already had the same error, as `copy_kind` defines it (see
+/// copy_kind_t), it isn't stored or printed again, and neither are the lines
+/// that continue it.
+void errorv_in_copy(errors_t* errors, copy_kind_t copy_kind, source_t* source,
+  size_t line, size_t pos, const char* fmt, va_list ap);
 
 /// Emit a new error with a location and printf-style var args.
 void error(errors_t* errors, source_t* source, size_t line, size_t pos,
@@ -108,6 +130,12 @@ void error(errors_t* errors, source_t* source, size_t line, size_t pos,
 void errorv_continue(errors_t* errors, source_t* source, size_t line,
   size_t pos, const char* fmt, va_list ap);
 
+/// As errorv_continue, for a location in code that the compiler may have copied
+/// to several places. If another copy already added the same text for the same
+/// position to the latest error, it isn't added again.
+void errorv_continue_in_copy(errors_t* errors, copy_kind_t copy_kind,
+  source_t* source, size_t line, size_t pos, const char* fmt, va_list ap);
+
 /// Add to the latest error with a new location and printf-style var args.
 void error_continue(errors_t* errors, source_t* source, size_t line, size_t pos,
   const char* fmt, ...) __attribute__((format(printf, 5, 6)));
@@ -116,10 +144,10 @@ void error_continue(errors_t* errors, source_t* source, size_t line, size_t pos,
 void errorframev(errorframe_t* frame, source_t* source, size_t line,
   size_t pos, const char* fmt, va_list ap);
 
-/// As errorframev, for a location in code that the compiler copied to several
-/// places. See errorv_in_copy.
-void errorframev_in_copy(errorframe_t* frame, source_t* source, size_t line,
-  size_t pos, const char* fmt, va_list ap);
+/// As errorframev, for a location in code that the compiler may have copied to
+/// several places. See errorv_in_copy.
+void errorframev_in_copy(errorframe_t* frame, copy_kind_t copy_kind,
+  source_t* source, size_t line, size_t pos, const char* fmt, va_list ap);
 
 /// Create or add to the given frame a new location and printf-style va_list.
 void errorframe(errorframe_t* frame, source_t* source, size_t line, size_t pos,

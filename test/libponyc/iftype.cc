@@ -6738,6 +6738,21 @@ TEST_F(IftypeTest, ErrorInTypeOfConditionIsReportedOnce)
     TEST_ERROR(src.c_str(), test.err);
   }
 
+  // The constraint of A isn't the same in each copy, so the lines after the
+  // first differ.
+  TearDown();
+  SetUp();
+  TEST_ERROR(
+    "interface val I1\n"
+    "  fun one(): U8\n"
+    "interface val I2\n"
+    "  fun two(): U8\n"
+    "class val G[T: I2]\n"
+    "class val H[T: Any val]\n"
+    "primitive P\n"
+    "  fun f[A: H[G[A]]]() =>\n"
+    "    iftype A <: I1 then None end\n", arg);
+
   // Two errors in one type are still two.
   TearDown();
   SetUp();

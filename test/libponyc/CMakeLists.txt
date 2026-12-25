@@ -58,6 +58,7 @@ add_executable(libponyc.tests
     local_no_value.cc
     match_fallthrough.cc
     match_left.cc
+    match_shared_body.cc
     matchtype.cc
     named_args.cc
     nixenv.cc
