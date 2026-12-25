@@ -3251,6 +3251,48 @@ TEST_F(ReachTest, RecursiveUnionOfManyOrdersOfTypeArguments)
 }
 
 
+TEST_F(ReachTest, PrimitiveMethodIsReachedForRefIfACallNeedsIt)
+{
+  // The match gives a P ref, and only calls one method on it. The versions of a
+  // fun tag share one function, so on_tag has a ref version without a call that
+  // needs it.
+  const char* src =
+    "trait T\n"
+
+    "primitive P is T\n"
+    "  fun called() => None\n"
+    "  fun not_called() => None\n"
+    "  fun tag on_tag() => None\n"
+
+    "class C is T\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T ref = C\n"
+    "    match t\n"
+    "    | let p: P ref => p.called()\n"
+    "    end\n"
+    "    P.called()\n"
+    "    P.not_called()\n"
+    "    P.on_tag()";
+
+  TEST_COMPILE(src, "ir");
+
+  reach_type_t* p = reach_type_name(compile->reach, "P", &opt);
+  ASSERT_NE((void*)NULL, p);
+
+  const char* called = stringtab(opt.strtab, "called");
+  const char* not_called = stringtab(opt.strtab, "not_called");
+  const char* on_tag = stringtab(opt.strtab, "on_tag");
+
+  ASSERT_NE((void*)NULL, reach_method(p, TK_REF, called, NULL, &opt));
+  ASSERT_NE((void*)NULL, reach_method(p, TK_VAL, called, NULL, &opt));
+  ASSERT_EQ((void*)NULL, reach_method(p, TK_REF, not_called, NULL, &opt));
+  ASSERT_NE((void*)NULL, reach_method(p, TK_VAL, not_called, NULL, &opt));
+  ASSERT_NE((void*)NULL, reach_method(p, TK_REF, on_tag, NULL, &opt));
+}
+
+
 TEST_F(ReachTest, UnreachedRepeatConditionIsSkipped)
 {
   const char* src =
@@ -3387,8 +3429,9 @@ TEST_F(ReachTest, UndecidedCheckInUnreachedRepeatConditionIsSkipped)
 
 TEST_F(ReachTest, PrimitiveInitAndFinalAreReachedForValOnly)
 {
-  // Only the runtime calls the _init and the _final of a primitive, and the
-  // receiver is a val. It calls the _final of a class with a box one.
+  // The runtime calls the _init and the _final of a primitive with a val
+  // receiver, and nothing else calls them here. It calls the _final of a class
+  // with a box one.
   const char* src =
     "trait T\n"
     "  fun _final() => None\n"
@@ -3414,6 +3457,7 @@ TEST_F(ReachTest, PrimitiveInitAndFinalAreReachedForValOnly)
     const char* method = stringtab(opt.strtab, name);
     ASSERT_NE((void*)NULL, reach_method(p, TK_VAL, method, NULL, &opt));
     ASSERT_EQ((void*)NULL, reach_method(p, TK_BOX, method, NULL, &opt));
+    ASSERT_EQ((void*)NULL, reach_method(p, TK_REF, method, NULL, &opt));
   }
 
   reach_type_t* c = reach_type_name(compile->reach, "C", &opt);

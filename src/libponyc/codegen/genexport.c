@@ -233,24 +233,6 @@ static bool has_c_type(deferred_reification_t* fun, ast_t* type,
   return (id != TK_TUPLETYPE) && (id != TK_ARROW) && !bare;
 }
 
-// Whether a method with the capability `cap` can have a receiver of the type
-// that `def` defines. Without the FFI, a reference to a primitive is never iso,
-// trn or ref, and a reference to an actor is never iso, trn or val.
-static bool can_have_receiver(ast_t* def, token_id cap)
-{
-  switch(ast_id(def))
-  {
-    case TK_PRIMITIVE:
-      return (cap == TK_VAL) || (cap == TK_BOX) || (cap == TK_TAG);
-
-    case TK_ACTOR:
-      return (cap == TK_REF) || (cap == TK_BOX) || (cap == TK_TAG);
-
-    default:
-      return true;
-  }
-}
-
 // Whether C could call `fun`, the selected specialization of a method, if each
 // type in its signature has a C type. C can't call a partial method, and a
 // compile_intrinsic method has no function to call.
@@ -320,7 +302,7 @@ static deferred_reification_t* select_method(ast_t* type, ast_t* member,
   ast_t* def = (ast_t*)ast_data(type);
   ast_t* first = public_method(member);
 
-  if((first == NULL) || !can_have_receiver(def, ast_id(ast_child(first))))
+  if((first == NULL) || !reach_can_have_receiver(def, ast_id(ast_child(first))))
     return NULL;
 
   AST_GET_CHILDREN(first, cap_ast, id);
@@ -601,7 +583,7 @@ static void explain_capabilities(ast_t* type, pass_opt_t* opt)
 
     AST_GET_CHILDREN(method, cap, id);
 
-    if(can_have_receiver(def, ast_id(cap)))
+    if(reach_can_have_receiver(def, ast_id(cap)))
       continue;
 
     deferred_reification_t* fun = reach_selected_method(type, ast_id(cap),

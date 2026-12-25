@@ -663,6 +663,59 @@ For the `A` in `let text: A`, it was all the code from `A: Stringable val` to `S
 
 The same is fixed for a method with an `iftype` guard, and for "go to type definition", for example on `text`. For a type parameter in a lambda, the range left out the default, such as the `= None` in `D: Any val = None`. That is fixed too.
 
+## Fix the capability of `this` in a method that a primitive inherits
+
+In a method that a primitive inherits from a trait, `this` was always a `val`, even if you called the method on a `box`. So a method that it called had the wrong `this->`, and an `iftype` could choose the wrong branch:
+
+```pony
+primitive Probe
+  fun check[A: Any #read](): String =>
+    iftype A <: String val then "val" else "box" end
+
+trait T
+  fun inherited(): String => this.which()
+  fun which(): String
+
+primitive P is T
+  fun which(): String => Probe.check[this->String ref]()
+
+actor Main
+  new create(env: Env) =>
+    let p: P box = P
+    env.out.print(p.which())
+    env.out.print(p.inherited())
+```
+
+This printed "box" and then "val". Now it prints "box" twice. In an inherited `fun box`, `this` has the capability of the receiver, as it does in a class.
+
+Nothing changes for a method that's written in the primitive. A call on `this` there always has a `val` receiver. As `which` shows, its `this->` still has the capability of the method's own receiver.
+
+## Fix compiler crash on calling a method on a primitive with a mutable receiver
+
+Without the FFI, a primitive is never an `iso`, a `trn` or a `ref` when your program runs. But you can write code with such a type, for example in a `match`:
+
+```pony
+trait T
+
+primitive P is T
+  fun name(): String => "P"
+
+class C is T
+
+actor Main
+  new create(env: Env) =>
+    let t: T ref = C
+    match t
+    | let p: P ref => env.out.print(p.name())
+    else
+      env.out.print("not P")
+    end
+```
+
+`ponyc` crashed on the call of `name`. Now the program compiles, and it prints "not P".
+
+An optimized build could also reject a `\noalloc\` method of a primitive because of code that only runs for such a receiver. The same could happen for a method of an actor because of code that only runs for a `val`. Without the FFI, that code can't run, so `ponyc` skips it now.
+
 ## Fix `AST.get` in `pony_compiler` never finding a name
 
 `AST.get` always returned `None`. It now returns the definition that the compiler finds for the name.

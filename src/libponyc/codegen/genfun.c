@@ -277,9 +277,21 @@ static void make_function_debug(compile_t* c, reach_type_t* t,
   ponyint_pool_free_size(md_size, md);
 }
 
-static void set_inline_policy(compile_t* c, reach_method_t* m,
+static void set_inline_policy(compile_t* c, reach_type_t* t, reach_method_t* m,
   LLVMValueRef func)
 {
+  if(reach_method_needs_ffi(t, m))
+  {
+    // See PONY_ATTR_NEEDS_FFI. This overrides an annotation.
+    LLVM_DECLARE_ATTRIBUTEREF(noinline_attr, noinline, 0);
+    LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, noinline_attr);
+
+    LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+      PONY_ATTR_NEEDS_FFI, sizeof(PONY_ATTR_NEEDS_FFI) - 1, "", 0);
+    LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, attr);
+    return;
+  }
+
   if(ast_id(m->fun->ast) == TK_FUN)
   {
     lexint_t* inline_val = NULL;
@@ -424,7 +436,7 @@ static void make_prototype(compile_t* c, reach_type_t* t,
     ponyint_pool_free_size(buf_size, tparams);
   }
 
-  set_inline_policy(c, m, c_m->func);
+  set_inline_policy(c, t, m, c_m->func);
 
   // For a behaviour or actor constructor, \noalloc\ covers the handler, not
   // the sender, which allocates and sends a message. A forwarding wrapper
@@ -770,7 +782,7 @@ LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
       LLVMAddAttributeAtIndex(cm->gc_func, LLVMAttributeFunctionIndex,
         needs_poll);
     }
-    set_inline_policy(c, m, cm->gc_func);
+    set_inline_policy(c, t, m, cm->gc_func);
     cm->gc_owner = t;
     cm->gc_method = m;
     cm->gc_next = c->gc_pending;
@@ -1726,8 +1738,8 @@ static void primitive_call(compile_t* c, const char* method)
     if(t->underlying != TK_PRIMITIVE)
       continue;
 
-    // The receiver of a primitive's _init and _final is a val.
-    // reachable_method in reach/reach.c adds only that version.
+    // The runtime calls a primitive's _init and _final on a val.
+    // reachable_method in reach/reach.c always adds that version.
     reach_method_t* m = reach_method(t, TK_VAL, method, NULL, c->opt);
     pony_assert((m != NULL) || (reach_method_name(t, method) == NULL));
 

@@ -3130,7 +3130,17 @@ static void add_special(reach_t* r, reach_type_t* t, ast_t* type,
         // create the value that the runtime calls the method on, and
         // genprim_reachable_init reaches these methods of a primitive.
         bool used = t->used;
-        reachable_method(r, NULL, t->ast, special, NULL, opt);
+
+        // t->ast is a ref. The runtime calls these methods of a primitive on a
+        // val.
+        ast_t* receiver = (t->underlying == TK_PRIMITIVE) ?
+          replace_cap_and_ephemeral(t->ast, TK_VAL, TK_NONE) : t->ast;
+
+        reachable_method(r, NULL, receiver, special, NULL, opt);
+
+        if(receiver != t->ast)
+          ast_free_unattached(receiver);
+
         t->used = used;
         break;
       }
@@ -4861,10 +4871,7 @@ static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
 {
   ast_t* r_type = (reify != NULL) ? deferred_reify(reify, type, opt) : type;
   reach_type_t* t = add_type(r, r_type, opt);
-  token_id cap = TK_NONE;
-
-  if(can_lack_method(t))
-    cap = cap_dispatch(r_type);
+  token_id cap = cap_dispatch(r_type);
 
   if(r_type != type)
     ast_free_unattached(r_type);
@@ -4874,14 +4881,19 @@ static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
   if(n == NULL)
     return t;
 
-  // Only the runtime calls the _init and the _final of a primitive, and the
-  // receiver is a val. primitive_call in codegen/genfun.c looks up this
-  // version.
+  // The runtime calls the _init and the _final of a primitive, and the receiver
+  // is a val. primitive_call in codegen/genfun.c looks up this version. A trait
+  // can have a `fun ref _init`. If an inherited method calls it, the receiver
+  // is a ref.
   if((t->underlying == TK_PRIMITIVE) &&
     ((name == stringtab(opt->strtab, "_init")) ||
     (name == stringtab(opt->strtab, "_final"))))
   {
     add_rmethod(r, t, n, TK_VAL, typeargs, opt, false);
+
+    if(method_entry_cap(n, cap) == TK_REF)
+      add_rmethod(r, t, n, TK_REF, typeargs, opt, false);
+
     return t;
   }
 
@@ -4911,7 +4923,13 @@ static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
       reach_ct_cap_variant_batches_box++;
 #endif
 
-    if(t->underlying != TK_PRIMITIVE)
+    // Without the FFI, no primitive is a ref when the program runs. But a call
+    // with such a receiver still has to compile, so add the ref version if this
+    // call uses it. Always add it for a fun tag. Its versions share one
+    // function through a list that each call of reachable_method builds again,
+    // and a version that is left out of the list gets no function.
+    if((t->underlying != TK_PRIMITIVE) || subordinate ||
+      (method_entry_cap(n, cap) == TK_REF))
     {
       m2 = add_rmethod(r, t, n, TK_REF, typeargs, opt, false);
 
@@ -4931,7 +4949,7 @@ static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
     }
   }
 
-  if((cap != TK_NONE) && !r->limit_exceeded &&
+  if(can_lack_method(t) && (cap != TK_NONE) && !r->limit_exceeded &&
     (reach_method(t, cap, name, typeargs, opt) == NULL))
     incompatible_method_error(t, name, opt);
 
@@ -5487,6 +5505,28 @@ bool reach_method_is_partial(reach_method_t* m)
   pony_assert(m->fun != NULL);
   pony_assert(!m->partial || (m->cap != TK_AT));
   return m->partial;
+}
+
+bool reach_can_have_receiver(ast_t* def, token_id cap)
+{
+  switch(ast_id(def))
+  {
+    case TK_PRIMITIVE:
+      return (cap == TK_VAL) || (cap == TK_BOX) || (cap == TK_TAG);
+
+    case TK_ACTOR:
+      return (cap == TK_REF) || (cap == TK_BOX) || (cap == TK_TAG);
+
+    default:
+      return true;
+  }
+}
+
+bool reach_method_needs_ffi(reach_type_t* t, reach_method_t* m)
+{
+  // A bare method has no receiver.
+  return (ast_id(t->ast) == TK_NOMINAL) && (m->cap != TK_AT) &&
+    !reach_can_have_receiver((ast_t*)ast_data(t->ast), m->cap);
 }
 
 reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,

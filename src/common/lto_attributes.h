@@ -15,11 +15,17 @@
 // ponyint_gc_finish in src/libponyrt/gc/marklocal.c give the contract.
 #define PONY_ATTR_GC_FINISH_ROOTS "pony.gc.finish_roots"
 
-// Marks a function that NoAllocCheck checks: one that the Pony source annotates
-// with \noalloc\, or a method of DoNotOptimise. On a call, it says that
-// NoAllocCheck can skip the call: each function that the call can run can't
-// allocate or has this attribute too, and so gets its own check.
+// Marks a function that NoAllocCheck checks, unless it has PONY_ATTR_NEEDS_FFI:
+// one that the Pony source annotates with \noalloc\, or a method of
+// DoNotOptimise. On a call, it says that NoAllocCheck can skip the call: each
+// function that the call can run can't allocate or has this attribute too.
 #define PONY_ATTR_NOALLOC "pony.noalloc"
+
+// Marks a method that only a program with the FFI can run, such as the one that
+// a primitive has for a ref receiver. NoAllocCheck skips it, and each call to
+// it. The function also has noinline, so that its code can't get into a
+// function that NoAllocCheck checks.
+#define PONY_ATTR_NEEDS_FFI "pony.needs_ffi"
 
 // Marks a call to a recursive collecting copy, or to a dispatch that calls at
 // least one, whose caller doesn't poll after the call, because the copy or the
