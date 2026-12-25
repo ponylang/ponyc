@@ -615,6 +615,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix matches that could give two `iso` references to one object ([PR #8729](https://github.com/ponylang/ponyc/pull/8729))
 - Report an error in a shared `match` case body only once ([PR #8737](https://github.com/ponylang/ponyc/pull/8737))
 - Fix a `match` with a type parameter not being exhaustive ([PR #8730](https://github.com/ponylang/ponyc/pull/8730))
+- Fix rejection of a `_final` that calls a generic method which can't send a message ([PR #8740](https://github.com/ponylang/ponyc/pull/8740))
 
 ### Added
 
