@@ -627,39 +627,104 @@ bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph)
   return (eph == TK_ALIASED) && ((cap == TK_ISO) || (cap == TK_TRN));
 }
 
-int cap_set_members(token_id cap, token_id* out)
+// The capability that each bit of a capset_t stands for.
+static const cap_member_t capset_bits[CAP_MEMBERS_MAX] = {
+  {TK_ISO, TK_NONE},
+  {TK_TRN, TK_NONE},
+  {TK_REF, TK_NONE},
+  {TK_VAL, TK_NONE},
+  {TK_BOX, TK_NONE},
+  {TK_TAG, TK_NONE},
+  {TK_ISO, TK_EPHEMERAL},
+  {TK_TRN, TK_EPHEMERAL}
+};
+
+// The set that `cap` stands for when it has no ephemerality.
+static capset_t capset_of_token(token_id cap)
 {
   switch(cap)
   {
-    case TK_CAP_READ:
-      out[0] = TK_REF; out[1] = TK_VAL; out[2] = TK_BOX;
-      return 3;
-
-    case TK_CAP_SEND:
-      out[0] = TK_ISO; out[1] = TK_VAL; out[2] = TK_TAG;
-      return 3;
-
-    case TK_CAP_SHARE:
-      out[0] = TK_VAL; out[1] = TK_TAG;
-      return 2;
-
-    case TK_CAP_ALIAS:
-      out[0] = TK_REF; out[1] = TK_VAL; out[2] = TK_BOX; out[3] = TK_TAG;
-      return 4;
-
-    case TK_CAP_ANY:
-      out[0] = TK_ISO; out[1] = TK_TRN; out[2] = TK_REF; out[3] = TK_VAL;
-      out[4] = TK_BOX; out[5] = TK_TAG;
-      return 6;
-
-    case TK_NONE:
-      return 0;
-
+    case TK_NONE: return CAPSET_NONE;
+    case TK_ISO: return CAPSET_ISO;
+    case TK_TRN: return CAPSET_TRN;
+    case TK_REF: return CAPSET_REF;
+    case TK_VAL: return CAPSET_VAL;
+    case TK_BOX: return CAPSET_BOX;
+    case TK_TAG: return CAPSET_TAG;
+    case TK_CAP_READ: return CAPSET_READ;
+    case TK_CAP_SEND: return CAPSET_SEND;
+    case TK_CAP_SHARE: return CAPSET_SHARE;
+    case TK_CAP_ALIAS: return CAPSET_ALIAS;
+    case TK_CAP_ANY: return CAPSET_ANY;
     default: {}
   }
 
-  out[0] = cap;
-  return 1;
+  pony_assert(0);
+  return CAPSET_NONE;
+}
+
+int cap_members(token_id cap, token_id eph, cap_member_t* out)
+{
+  int count = capset_members(capset_of_token(cap), out);
+
+  for(int i = 0; i < count; i++)
+    out[i].eph = eph;
+
+  return count;
+}
+
+int capset_members(capset_t set, cap_member_t* out)
+{
+  int count = 0;
+
+  for(int i = 0; i < CAP_MEMBERS_MAX; i++)
+  {
+    if((set & (1 << i)) != 0)
+      out[count++] = capset_bits[i];
+  }
+
+  return count;
+}
+
+capset_t capset_of(token_id cap, token_id eph)
+{
+  cap_aliasing(&cap, &eph);
+  capset_t set = capset_of_token(cap);
+
+  if(eph != TK_EPHEMERAL)
+    return set;
+
+  capset_t ephemeral = (capset_t)(set & ~(CAPSET_ISO | CAPSET_TRN));
+
+  if((set & CAPSET_ISO) != 0)
+    ephemeral |= CAPSET_ISO_EPH;
+
+  if((set & CAPSET_TRN) != 0)
+    ephemeral |= CAPSET_TRN_EPH;
+
+  return ephemeral;
+}
+
+bool capset_name(capset_t set, token_id* cap, token_id* eph)
+{
+  static const token_id caps[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX,
+    TK_TAG, TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS, TK_CAP_ANY};
+  static const token_id ephs[] = {TK_NONE, TK_EPHEMERAL};
+
+  for(size_t e = 0; e < (sizeof(ephs) / sizeof(ephs[0])); e++)
+  {
+    for(size_t c = 0; c < (sizeof(caps) / sizeof(caps[0])); c++)
+    {
+      if(capset_of(caps[c], ephs[e]) == set)
+      {
+        *cap = caps[c];
+        *eph = ephs[e];
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 const char* cap_print(token_id id)
@@ -1056,8 +1121,8 @@ bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
   // view summaries (such as iso^->#read collapsing to val).
   if(saw_set && (last_view != CAPENTRY_START) && (seen_eph || (view_count > 1)))
   {
-    token_id members[6];
-    int count = cap_set_members(start, members);
+    cap_member_t members[CAP_MEMBERS_MAX];
+    int count = cap_members(start, start_eph, members);
     token_id all_caps[CAP_SPLIT_MAX];
     token_id all_ephs[CAP_SPLIT_MAX];
     int all_count = 0;
@@ -1069,8 +1134,7 @@ bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
       token_id s_ephs[CAP_SPLIT_MAX];
       int s_count = 0;
 
-      if(!cap_series_replay_split(type, members[i], start_eph, s_caps, s_ephs,
-        &s_count))
+      if(!cap_series_replay_split(type, members[i], s_caps, s_ephs, &s_count))
         return false;
 
       for(int j = 0; j < s_count; j++)
@@ -1118,39 +1182,42 @@ bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
   return true;
 }
 
-bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
+bool cap_series_replay_split(ast_t* type, cap_member_t start,
   token_id* caps, token_id* ephs, int* count)
 {
+  pony_assert(!is_cap_set(start.cap));
+
+  if(start.cap == TK_NONE)
+    return false;
+
   // Each state is one capability the value can have so far, with its
   // ephemerality. A conversion gives every state the same result. A view
   // whose viewing capability is a set gives each state one result per member
   // of the set, and a member that gives no result is left out.
   token_id s_cap[CAP_SPLIT_MAX];
   token_id s_eph[CAP_SPLIT_MAX];
-  int n = cap_set_members(start, s_cap);
-
-  if(n == 0)
-    return false;
-
+  s_cap[0] = start.cap;
+  s_eph[0] = start.eph;
+  int n = 1;
   bool after_conv = false;
-
-  for(int i = 0; i < n; i++)
-    s_eph[i] = start_eph;
 
   for(ast_t* entry = cap_first_change(type); entry != NULL;
     entry = ast_sibling(entry))
   {
     if(cap_entry_is_conversion(entry))
     {
-      n = cap_set_members(cap_entry_token(entry, CAP_ENTRY_RESULT), s_cap);
+      cap_member_t results[CAP_MEMBERS_MAX];
+      n = cap_members(cap_entry_token(entry, CAP_ENTRY_RESULT), type_eph(type),
+        results);
 
       if(n == 0)
         return false;
 
-      token_id conv_eph = type_eph(type);
-
       for(int i = 0; i < n; i++)
-        s_eph[i] = conv_eph;
+      {
+        s_cap[i] = results[i].cap;
+        s_eph[i] = results[i].eph;
+      }
 
       after_conv = true;
       continue;
@@ -1183,10 +1250,9 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
       continue;
     }
 
-    token_id k_members[6];
-    int k_count = cap_set_members(cap_entry_token(entry, CAP_ENTRY_OP1),
-      k_members);
-    token_id k_eph = cap_entry_token(entry, CAP_ENTRY_OP2);
+    cap_member_t k_members[CAP_MEMBERS_MAX];
+    int k_count = cap_members(cap_entry_token(entry, CAP_ENTRY_OP1),
+      cap_entry_token(entry, CAP_ENTRY_OP2), k_members);
     token_id n_cap[CAP_SPLIT_MAX];
     token_id n_eph[CAP_SPLIT_MAX];
     int m = 0;
@@ -1201,9 +1267,11 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
         bool ok;
 
         if(cap_entry_kind(entry) == CAPENTRY_VIEW_UPPER)
-          ok = cap_view_upper(k_members[j], k_eph, &r_cap, &r_eph);
+          ok = cap_view_upper(k_members[j].cap, k_members[j].eph, &r_cap,
+            &r_eph);
         else
-          ok = cap_view_lower(k_members[j], k_eph, &r_cap, &r_eph);
+          ok = cap_view_lower(k_members[j].cap, k_members[j].eph, &r_cap,
+            &r_eph);
 
         if(!ok)
           continue;
@@ -1237,22 +1305,23 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
 }
 
 // The capabilities that the starts of two references to the same type
-// parameter both allow, written into `out`, which has room for six.
+// parameter both allow, written into `out`, which has room for CAP_MEMBERS_MAX.
+// Compares capabilities only, because each reference has its own ephemerality.
 static int cap_series_shared_starts(ast_t* a, ast_t* b, token_id* out)
 {
-  token_id a_caps[6];
-  token_id b_caps[6];
-  int a_count = cap_set_members(type_start_cap(a), a_caps);
-  int b_count = cap_set_members(type_start_cap(b), b_caps);
+  cap_member_t a_caps[CAP_MEMBERS_MAX];
+  cap_member_t b_caps[CAP_MEMBERS_MAX];
+  int a_count = cap_members(type_start_cap(a), TK_NONE, a_caps);
+  int b_count = cap_members(type_start_cap(b), TK_NONE, b_caps);
   int count = 0;
 
   for(int i = 0; i < a_count; i++)
   {
     for(int j = 0; j < b_count; j++)
     {
-      if(a_caps[i] == b_caps[j])
+      if(a_caps[i].cap == b_caps[j].cap)
       {
-        out[count++] = a_caps[i];
+        out[count++] = a_caps[i].cap;
         break;
       }
     }
@@ -1269,9 +1338,8 @@ bool cap_series_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   if(start_cap == TK_NONE)
     return false;
 
-  token_id start_eph = type_start_eph(type);
-  token_id starts[6];
-  int n = cap_set_members(start_cap, starts);
+  cap_member_t starts[CAP_MEMBERS_MAX];
+  int n = cap_members(start_cap, type_start_eph(type), starts);
 
   for(int i = 0; i < n; i++)
   {
@@ -1279,8 +1347,7 @@ bool cap_series_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
     token_id s_ephs[CAP_SPLIT_MAX];
     int s_count = 0;
 
-    if(!cap_series_replay_split(type, starts[i], start_eph, s_caps, s_ephs,
-      &s_count))
+    if(!cap_series_replay_split(type, starts[i], s_caps, s_ephs, &s_count))
     {
       if(!allow_partial)
         return false;
@@ -1416,7 +1483,7 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   pony_assert(ast_id(sub) == TK_TYPEPARAMREF);
   pony_assert(ast_id(super) == TK_TYPEPARAMREF);
 
-  token_id caps[6];
+  token_id caps[CAP_MEMBERS_MAX];
   int count = cap_series_shared_starts(sub, super, caps);
   token_id sub_eph = type_start_eph(sub);
   token_id super_eph = type_start_eph(super);
@@ -1451,7 +1518,7 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   bool match_operand, cap_series_failure_t* fail)
 {
-  token_id caps[6];
+  token_id caps[CAP_MEMBERS_MAX];
   int count = cap_series_shared_starts(sub, super, caps);
 
   fail->k = TK_NONE;

@@ -1249,8 +1249,8 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
       if(!cap_series_empty(bound))
         break;
 
-      token_id members[6];
-      int n = cap_set_members(type_cap(bound), members);
+      cap_member_t members[CAP_MEMBERS_MAX];
+      int n = cap_members(type_cap(bound), TK_NONE, members);
 
       if(n == 0)
         break;
@@ -1259,7 +1259,7 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
 
       for(int i = 0; i < n; i++)
       {
-        if(!cap_sendable(members[i]))
+        if(!cap_sendable(members[i].cap))
           all_sendable = false;
       }
 
@@ -3834,7 +3834,7 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
   bool with_mods, token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
-  token_id members[6];
+  cap_member_t members[CAP_MEMBERS_MAX];
 
   switch(ast_id(type))
   {
@@ -3848,11 +3848,11 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
 
     case TK_THISTYPE:
     {
-      int n = cap_set_members(this_cap, members);
+      int n = cap_members(this_cap, TK_NONE, members);
 
       for(int i = 0; i < n; i++)
       {
-        if(!add_cap_pair(members[i], TK_NONE, caps, ephs, count))
+        if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
           return false;
       }
 
@@ -3865,14 +3865,14 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       if(cap_series_ends_in_view(type))
         return cap_series_possible_caps(type, caps, ephs, count, false);
 
-      int n = cap_set_members(type_cap(type), members);
+      int n = cap_members(type_cap(type), type_eph(type), members);
 
       for(int i = 0; i < n; i++)
       {
-        if((members[i] == TK_REF) && is_this_never_ref(type))
+        if((members[i].cap == TK_REF) && is_this_never_ref(type))
           continue;
 
-        if(!add_cap_pair(members[i], type_eph(type), caps, ephs, count))
+        if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
           return false;
       }
 

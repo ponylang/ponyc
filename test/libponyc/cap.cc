@@ -1469,31 +1469,31 @@ TEST_F(CapTest, EphemeralIsolatedViewNotAboveVal)
   {
     for(token_id right : rights)
     {
-      token_id members[6];
-      int n = cap_set_members(right, members);
+      cap_member_t members[CAP_MEMBERS_MAX];
+      int n = cap_members(right, TK_NONE, members);
 
       for(int i = 0; i < n; i++)
       {
         for(token_id r_eph : r_ephs)
         {
-          token_id l_cap = members[i];
+          token_id l_cap = members[i].cap;
           token_id l_e = r_eph;
-          token_id v_cap = members[i];
+          token_id v_cap = members[i].cap;
           token_id v_e = r_eph;
           ASSERT_TRUE(cap_view_upper(left, TK_EPHEMERAL, &l_cap, &l_e));
           ASSERT_TRUE(cap_view_upper(TK_VAL, TK_NONE, &v_cap, &v_e));
           EXPECT_TRUE(is_cap_sub_cap_bound(l_cap, l_e, v_cap, v_e))
-            << token_id_desc(left) << "^->" << token_id_desc(members[i])
+            << token_id_desc(left) << "^->" << token_id_desc(members[i].cap)
             << " upper";
 
-          l_cap = members[i];
+          l_cap = members[i].cap;
           l_e = r_eph;
-          v_cap = members[i];
+          v_cap = members[i].cap;
           v_e = r_eph;
           ASSERT_TRUE(cap_view_lower(left, TK_EPHEMERAL, &l_cap, &l_e));
           ASSERT_TRUE(cap_view_lower(TK_VAL, TK_NONE, &v_cap, &v_e));
           EXPECT_TRUE(is_cap_sub_cap_bound(l_cap, l_e, v_cap, v_e))
-            << token_id_desc(left) << "^->" << token_id_desc(members[i])
+            << token_id_desc(left) << "^->" << token_id_desc(members[i].cap)
             << " lower";
         }
       }

@@ -9,6 +9,44 @@
 PONY_EXTERN_C_BEGIN
 
 /**
+ * A single capability and its ephemerality: TK_NONE, TK_EPHEMERAL or
+ * TK_ALIASED.
+ */
+typedef struct cap_member_t
+{
+  token_id cap;
+  token_id eph;
+} cap_member_t;
+
+// The most members that a capability set can have.
+#define CAP_MEMBERS_MAX 8
+
+/**
+ * A set of the capabilities that a type argument can have, each with its
+ * ephemerality.
+ */
+typedef uint8_t capset_t;
+
+enum
+{
+  CAPSET_NONE = 0,
+  CAPSET_ISO = 1 << 0,
+  CAPSET_TRN = 1 << 1,
+  CAPSET_REF = 1 << 2,
+  CAPSET_VAL = 1 << 3,
+  CAPSET_BOX = 1 << 4,
+  CAPSET_TAG = 1 << 5,
+  CAPSET_ISO_EPH = 1 << 6,
+  CAPSET_TRN_EPH = 1 << 7,
+
+  CAPSET_READ = CAPSET_REF | CAPSET_VAL | CAPSET_BOX,
+  CAPSET_SEND = CAPSET_ISO | CAPSET_VAL | CAPSET_TAG,
+  CAPSET_SHARE = CAPSET_VAL | CAPSET_TAG,
+  CAPSET_ALIAS = CAPSET_READ | CAPSET_TAG,
+  CAPSET_ANY = CAPSET_ISO | CAPSET_TRN | CAPSET_ALIAS
+};
+
+/**
  * Normalizes the capability and alias modifier to apply aliasing
  * and remove unnecessary ephemeral modifiers.
  */
@@ -271,14 +309,15 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 #define CAP_SPLIT_MAX 18
 
 /**
- * Replay a type's recorded changes from `(start, start_eph)`, splitting a
- * view whose viewing capability is a set into one result per member of the
- * set and applying CAPENTRY_EPH steps across all active states. Writes each
- * capability the value can have, with its ephemerality, into `caps` and
- * `ephs`, which have room for CAP_SPLIT_MAX, and their number into `count`.
+ * Replay a type's recorded changes from `start`, a single capability with its
+ * ephemerality, splitting a view whose viewing capability is a set into one
+ * result per member of the set and applying CAPENTRY_EPH steps across all
+ * active states. Writes each capability the value can have, with its
+ * ephemerality, into `caps` and `ephs`, which have room for CAP_SPLIT_MAX, and
+ * their number into `count`.
  * Returns false if no member gives a result for some view.
  */
-bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
+bool cap_series_replay_split(ast_t* type, cap_member_t start,
   token_id* caps, token_id* ephs, int* count);
 
 /**
@@ -428,11 +467,32 @@ void arrow_mods_fingerprint(ast_t* arrow, void (*append)(uint32_t));
 bool is_cap_set(token_id cap);
 
 /**
- * Write the single capabilities that `cap` can stand for into `out`, which
- * has room for six, and return how many there are. A single capability
- * stands for itself.
+ * Write the single capabilities that `cap` can stand for into `out`, which has
+ * room for CAP_MEMBERS_MAX, and return how many there are. A single capability
+ * stands for itself, and TK_NONE for nothing. Each member gets the ephemerality
+ * `eph` as it is, so `iso!` stays an aliased iso. Use capset_of for the set
+ * after `!` and `^` are applied.
  */
-int cap_set_members(token_id cap, token_id* out);
+int cap_members(token_id cap, token_id eph, cap_member_t* out);
+
+/**
+ * The set that `cap` stands for once `eph` is applied: `iso!` gives `{tag}`,
+ * and `#send^` gives `{iso^, val, tag}`.
+ */
+capset_t capset_of(token_id cap, token_id eph);
+
+/**
+ * Write the members of `set` into `out`, which has room for CAP_MEMBERS_MAX,
+ * and return how many there are. The ephemeral ones come last.
+ */
+int capset_members(capset_t set, cap_member_t* out);
+
+/**
+ * Set `cap` and `eph` to the capability, with its ephemerality, that is exactly
+ * `set`. Returns false if there is none, as for the empty set and for
+ * `{iso^, tag}`.
+ */
+bool capset_name(capset_t set, token_id* cap, token_id* eph);
 
 /**
  * Write a recorded change into `buf` as the AST printer shows it, and return

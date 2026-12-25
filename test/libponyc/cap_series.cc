@@ -2762,7 +2762,8 @@ TEST_F(CapSeriesTest, ReplaySplitHonorsIntermediateEphemerality)
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  ASSERT_TRUE(cap_series_replay_split(t, TK_TRN, TK_NONE, caps, ephs, &count));
+  ASSERT_TRUE(cap_series_replay_split(t, {TK_TRN, TK_NONE}, caps, ephs,
+    &count));
   ASSERT_EQ(1, count);
   ASSERT_EQ(TK_VAL, caps[0]);
   ASSERT_EQ(TK_NONE, ephs[0]);
@@ -3870,7 +3871,7 @@ TEST_F(CapSeriesTest, CapSetReplayAliasedReadUnderIsoAndTrnViews)
     token_id caps[CAP_SPLIT_MAX];
     token_id ephs[CAP_SPLIT_MAX];
     int count = 0;
-    ASSERT_TRUE(cap_series_replay_split(n, TK_REF, TK_NONE, caps, ephs,
+    ASSERT_TRUE(cap_series_replay_split(n, {TK_REF, TK_NONE}, caps, ephs,
       &count));
     ASSERT_EQ(2, count);
     ASSERT_EQ(TK_TAG, type_cap(n));
@@ -6157,7 +6158,7 @@ TEST_F(CapSeriesTest, TrailingViewTypeParamRefInAliasedUnion)
   token_id r_caps[CAP_SPLIT_MAX];
   token_id r_ephs[CAP_SPLIT_MAX];
   int r_count = 0;
-  ASSERT_TRUE(cap_series_replay_split(ast_child(upper), TK_REF, TK_NONE,
+  ASSERT_TRUE(cap_series_replay_split(ast_child(upper), {TK_REF, TK_NONE},
     r_caps, r_ephs, &r_count));
   ASSERT_EQ(1, r_count);
   ASSERT_EQ(TK_ISO, r_caps[0]);
@@ -7623,10 +7624,10 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
           }
 
           // What each instantiation gives, worked out here.
-          token_id members[6];
-          int m = cap_set_members(type_cap(left), members);
-          token_id r_members[6];
-          int rm = cap_set_members(type_cap(type_of(r)), r_members);
+          cap_member_t members[CAP_MEMBERS_MAX];
+          int m = cap_members(type_cap(left), TK_NONE, members);
+          cap_member_t r_members[CAP_MEMBERS_MAX];
+          int rm = cap_members(type_cap(type_of(r)), TK_NONE, r_members);
           std::vector<std::pair<token_id, token_id>> expect;
           bool readable = true;
 
@@ -7634,10 +7635,10 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
           {
             for(int j = 0; j < rm; j++)
             {
-              token_id cap = r_members[j];
+              token_id cap = r_members[j].cap;
               token_id eph = type_eph(type_of(r));
 
-              if(!cap_view_upper(members[i], type_eph(left), &cap, &eph))
+              if(!cap_view_upper(members[i].cap, type_eph(left), &cap, &eph))
               {
                 readable = false;
                 break;
