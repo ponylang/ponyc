@@ -620,6 +620,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a `match` with a type parameter not being exhaustive ([PR #8730](https://github.com/ponylang/ponyc/pull/8730))
 - Fix rejection of a `_final` that calls a generic method which can't send a message ([PR #8740](https://github.com/ponylang/ponyc/pull/8740))
 - Fix wrong subtype answers for types with `iftype` specializations ([PR #8721](https://github.com/ponylang/ponyc/pull/8721))
+- Fix `ponyc` rejecting some functions that return `None` ([PR #8751](https://github.com/ponylang/ponyc/pull/8751))
 
 ### Added
 
