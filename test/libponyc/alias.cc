@@ -2795,6 +2795,122 @@ TEST_F(AliasTest, AliasesRepeatedInUnionsOfInheritedGuardInBoundedTime)
   DO(test_compile(src.c_str(), "verify"));
 }
 
+// Aliases with a type parameter. `first` declares the first one, and `step` the
+// ones of each level, with # for the level and @ for the level before it.
+static std::string generic_alias_chain(int depth, const char* step,
+  const char* first = "type X0[W] is (C[W] ref | E[W] ref)\n")
+{
+  std::string src = std::string(
+    "class C[Q]\n"
+    "class E[Q]\n") + first;
+
+  for(int i = 1; i <= depth; i++)
+  {
+    for(const char* c = step; *c != '\0'; c++)
+    {
+      if(*c == '#')
+        src += std::to_string(i);
+      else if(*c == '@')
+        src += std::to_string(i - 1);
+      else
+        src += *c;
+    }
+  }
+
+  return src;
+}
+
+
+TEST_F(AliasTest, GenericAliasesRepeatedInDeclarationsInBoundedTime)
+{
+  std::string src = generic_alias_chain(40,
+    "type X#[W] is (X@[W] & (X@[W] | E[W] ref))\n");
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(AliasTest, GenericAliasesRepeatedAboveARecursiveOneInBoundedTime)
+{
+  std::string src = generic_alias_chain(40,
+    "type X#[W] is (X@[W] & (X@[W] | E[W] ref))\n",
+    "type X0[W] is (C[W] ref | E[W] ref | E[X0[W]] ref)\n");
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(AliasTest, GenericAliasesThatMeetAgainInDeclarationsInBoundedTime)
+{
+  // Two aliases of each level name the same one of the level before.
+  std::string src = generic_alias_chain(30,
+    "type Y#[W] is (X@[W] | E[W] ref)\n"
+    "type Z#[W] is (X@[W] | C[W] ref)\n"
+    "type X#[W] is (Y#[W] & (Z#[W] | E[W] ref))\n");
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(AliasTest, AliasAsArgumentOfARenamingAliasIsNotALoop)
+{
+  // With `A[X]` as the type argument of A, the renaming alias Id stands for
+  // another A inside the first one. The two guards are for the same type.
+  const char* aliases =
+    "class C[Q]\n"
+    "class D[Q]\n"
+    "class E[Q]\n"
+    "type Id[T] is T\n"
+    "type L[W] is (Id[W] | C[W] ref)\n"
+    "type A[T] is (L[T] | D[T] ref)\n"
+    "type B[T] is (A[T] | E[T] ref)\n"
+    "trait S1\n"
+    "  fun g[X: Any #any, Z: Any #any](): U8 => 0\n";
+
+  const char* guards[][2] =
+  {
+    {"A[A[Z]]", "(A[Z] | C[A[Z]] ref | D[A[Z]] ref)"},
+    {"A[B[Z]]", "(B[Z] | C[B[Z]] ref | D[B[Z]] ref)"}
+  };
+
+  for(auto& guard : guards)
+  {
+    SCOPED_TRACE(guard[0]);
+    std::string src = std::string(aliases) +
+      "  fun g[X: Any #any, Z: Any #any](): U8 iftype X <: " + guard[0] +
+      " => 1\n"
+      "trait S2\n"
+      "  fun g[X: Any #any, Z: Any #any](): U8\n"
+      "  fun g[X: Any #any, Z: Any #any](): U8 iftype X <: " + guard[1] + "\n"
+      "class K is (S1 & S2)\n";
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
+}
+
+
+TEST_F(AliasTest, RecursiveAliasInGuardStaysClosedEachTime)
+{
+  // P and DD lead to each other through a type argument of F. So each of them
+  // can be opened inside of one alias, and not inside of another.
+  const char* src =
+    "class C[Q]\n"
+    "class E[Q]\n"
+    "type F[Q] is (C[Q] ref | E[C[Q]] ref)\n"
+    "type P[X] is (F[DD[U8, X]] | E[X] ref)\n"
+    "type DD[X, Y] is (F[P[X]] | C[Y] ref)\n"
+    "type S[W] is (P[W] | DD[W, W])\n"
+    "trait S1\n"
+    "  fun g[X: Any #any, Z: Any #any](): U8 => 0\n"
+    "  fun g[X: Any #any, Z: Any #any](): U8 iftype X <: S[Z] => 1\n"
+    "trait S2\n"
+    "  fun g[X: Any #any, Z: Any #any](): U8\n"
+    "  fun g[X: Any #any, Z: Any #any](): U8\n"
+    "    iftype X <: (P[Z] | DD[Z, Z])\n"
+    "class K is (S1 & S2)\n";
+
+  TEST_ERRORS_1(src, "provided types have different iftype specializations");
+}
+
+
 TEST_F(AliasTest, AliasInItsOwnTypeArgumentIsNotALoop)
 {
   // Nothing is a D and also a C or a T1. The C or T1 comes from an Or inside
