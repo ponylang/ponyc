@@ -515,25 +515,101 @@ static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
   return true;
 }
 
-// Remove what an iftype condition or a guard with a `!` or a `^` on its subject
-// adds to the constraint of `def`, where that doesn't say what the type
-// parameter is. No later check finds the removed supertype, so this reports a
-// tuple or an arrow in it.
-static bool drop_modified_narrowings(pass_opt_t* opt, ast_t* def)
+// Report a capability that isn't allowed on the type alias reference `ast`, or
+// in the alias's definition. `in_constraint` is whether `ast` is in a
+// constraint or a condition, `in_iftype` whether that's the condition of an
+// iftype or a guard, and `in_guard` whether that's a guard.
+static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
+  bool in_constraint, bool in_iftype, bool in_guard)
 {
-  bool ok = true;
-  ast_t* narrowing = typeparam_modified_narrowing(def);
+  ast_t* typeargs = ast_childidx(ast, 1);
+  ast_t* cap = ast_childidx(ast, 2);
 
-  while(narrowing != NULL)
+  // An alias body names only the alias's own type parameters, so in a
+  // constraint only type arguments with a type parameter need checking.
+  if((ast_id(cap) != TK_NONE) ||
+    (in_constraint && type_has_typeparamref(typeargs)))
   {
-    AST_GET_CHILDREN(narrowing, current, supertype);
+    ast_t* unfolded = typealias_unfold(ast);
 
-    if(!check_forbidden_constraint(opt, supertype, false))
-      ok = false;
+    if(unfolded != NULL)
+    {
+      if((ast_id(cap) != TK_NONE) && (ast_id(unfolded) == TK_TUPLETYPE))
+      {
+        ast_error(opt->check.errors, cap,
+          "can't apply a capability to a tuple type alias");
+        ast_error_continue(opt->check.errors, ast,
+          "a tuple has no capability of its own; put capabilities on its "
+          "elements");
+        ast_free_unattached(unfolded);
+        return AST_ERROR;
+      }
 
-    ast_replace(&narrowing, ast_dup(current));
-    narrowing = typeparam_modified_narrowing(def);
+      const char* typeparam = (ast_id(cap) != TK_NONE) ?
+        typealias_cap_typeparam_name(unfolded) : NULL;
+      const char* converted = in_constraint ?
+        converted_typeparam_name(unfolded) : NULL;
+      ast_free_unattached(unfolded);
+
+      // A capability on an alias to a type parameter changes the value's
+      // capability, and the change is recorded. A capability set is not
+      // a change to one capability, so it has no meaning there.
+      if((typeparam != NULL) && is_cap_set(ast_id(cap)))
+      {
+        ast_error(opt->check.errors, cap,
+          "can't specify a capability for an alias to a type parameter");
+        ast_error_continue(opt->check.errors, ast,
+          "the capability would apply to type parameter '%s', and a "
+          "capability set can't change a type parameter's capability",
+          typeparam);
+        return AST_ERROR;
+      }
+
+      // A constraint states what a type argument can be. A change to the
+      // value's capability can't appear there.
+      if(converted != NULL)
+      {
+        ast_t* at = (ast_id(cap) != TK_NONE) ? cap : ast;
+
+        if(in_iftype)
+          ast_error(opt->check.errors, at,
+            "can't specify a capability for an alias to a type parameter "
+            "in an iftype %s", in_guard ? "guard" : "condition");
+        else
+          ast_error(opt->check.errors, at,
+            "can't specify a capability for an alias to a type parameter "
+            "in a constraint");
+        if(ast_id(cap) != TK_NONE)
+          ast_error_continue(opt->check.errors, ast,
+            "the capability would apply to type parameter '%s'",
+            converted);
+        else
+          ast_error_continue(opt->check.errors, ast,
+            "the alias's definition gives type parameter '%s' a "
+            "capability", converted);
+
+        return AST_ERROR;
+      }
+    }
   }
+
+  return AST_OK;
+}
+
+// check_typealiasref for each reference in the right side of a guard's clause.
+// A type argument isn't a constraint.
+static bool check_guard_right(pass_opt_t* opt, ast_t* type, bool in_constraint)
+{
+  bool ok = (ast_id(type) != TK_TYPEALIASREF) ||
+    (check_typealiasref(opt, type, in_constraint, in_constraint,
+      in_constraint) == AST_OK);
+
+  if(ast_id(type) == TK_TYPEARGS)
+    in_constraint = false;
+
+  for(ast_t* child = ast_child(type); ok && (child != NULL);
+    child = ast_sibling(child))
+    ok = check_guard_right(opt, child, in_constraint);
 
   return ok;
 }
@@ -658,6 +734,30 @@ static bool constraint_reaches_root(ast_t* root, ast_t* type,
   }
 }
 
+// Report the type parameter `def` if it's in its own constraint.
+static bool check_own_constraint(pass_opt_t* opt, ast_t* def,
+  ast_t* constraint)
+{
+  if(constraint == NULL)
+    return true;
+
+  astlist_t* visited = NULL;
+  bool reaches = constraint_reaches_root(def, constraint, &visited);
+
+  // The list never owns the AST nodes it points at (the astlist free fn is
+  // NULL), so this frees the cells only.
+  astlist_free(visited);
+
+  if(!reaches)
+    return true;
+
+  ast_error(opt->check.errors, def, "type parameter '%s' can't appear "
+    "directly in its own constraint", ast_name(ast_child(def)));
+  ast_error_continue(opt->check.errors, ast_childidx(def, 1),
+    "constraint is here");
+  return false;
+}
+
 static ast_result_t flatten_typeparam(pass_opt_t* opt, ast_t* ast)
 {
   // A constraint the compiler builds, such as an iftype's narrowing, can hold
@@ -669,40 +769,154 @@ static ast_result_t flatten_typeparam(pass_opt_t* opt, ast_t* ast)
     !check_forbidden_constraint(opt, declared, true))
     return AST_ERROR;
 
-  ast_t* constraint = effective_constraint(ast);
+  return check_own_constraint(opt, ast, effective_constraint(ast)) ?
+    AST_OK : AST_ERROR;
+}
 
-  if(constraint == NULL)
-    return AST_OK;
+// A copy of `constraint`, the constraint of the narrowing `def`, with only the
+// right side of a condition where `def` has no other constraint.
+static ast_t* written_constraint(ast_t* constraint, ast_t* def)
+{
+  if(ast_id(constraint) != TK_ISECTTYPE)
+    return ast_dup(constraint);
 
-  astlist_t* visited = NULL;
-  bool reaches = constraint_reaches_root(ast, constraint, &visited);
+  ast_t* child = ast_child(constraint);
+  ast_t* first = written_constraint(child, def);
+  child = ast_sibling(child);
 
-  // The list never owns the AST nodes it points at (the astlist free fn is
-  // NULL), so this frees the cells only.
-  astlist_free(visited);
-
-  if(reaches)
+  if((child != NULL) && (ast_sibling(child) == NULL) &&
+    is_own_constraint(first, def))
   {
-    ast_t* id = ast_child(ast);
-
-    ast_error(opt->check.errors, ast, "type parameter '%s' can't appear "
-      "directly in its own constraint", ast_name(id));
-    ast_error_continue(opt->check.errors, ast_childidx(ast, 1),
-      "constraint is here");
-    return AST_ERROR;
+    ast_free_unattached(first);
+    return ast_dup(child);
   }
 
-  return AST_OK;
+  ast_t* r = ast_from(constraint, TK_ISECTTYPE);
+  ast_append(r, first);
+
+  for(; child != NULL; child = ast_sibling(child))
+    ast_append(r, ast_dup(child));
+
+  return r;
+}
+
+// The narrowing after `def` that `ast`, an iftype or a guard, makes, or the
+// first if `def` is NULL.
+static ast_t* next_narrowing(ast_t* ast, ast_t* def)
+{
+  token_id id = ast_id(ast);
+  bool clauses = (id == TK_IFTYPEGUARD_AND) || (id == TK_IFTYPEGUARD_OR);
+  ast_t* clause = clauses ? ast_child(ast) : ast;
+
+  if(def != NULL)
+  {
+    clause = typeparam_origin(def);
+    def = ast_sibling(def);
+  } else {
+    def = ast_child(typeparam_narrowing_store(clause));
+  }
+
+  while((def == NULL) && clauses && ((clause = ast_sibling(clause)) != NULL))
+    def = ast_child(typeparam_narrowing_store(clause));
+
+  return def;
+}
+
+// Report each narrowing that `ast`, an iftype or a guard, makes and each of
+// `typeparams` that is in its own constraint. `typeparams` are the type
+// parameters of a guard's method, whose constraints can name the narrowings.
+// finish_narrowing can replace a type parameter with its constraint, so this
+// has to come first.
+static bool check_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
+{
+  bool modified = false;
+
+  for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+    def = next_narrowing(ast, def))
+    modified = modified || (typeparam_modified_narrowing(def) != NULL);
+
+  // flatten_typeparam finds the error if no narrowing changes.
+  if(!modified)
+    return true;
+
+  // One narrowing can lead to another, so change all of them for the check.
+  ast_t* constraints = ast_from(ast, TK_NONE);
+
+  for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+    def = next_narrowing(ast, def))
+  {
+    ast_t* constraint = ast_childidx(def, 1);
+    ast_swap(constraint, written_constraint(constraint, def));
+    ast_append(constraints, constraint);
+  }
+
+  bool ok = true;
+
+  for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+    def = next_narrowing(ast, def))
+    ok = check_own_constraint(opt, def, effective_constraint(def)) && ok;
+
+  if(typeparams != NULL)
+    for(ast_t* def = ast_child(typeparams); def != NULL; def = ast_sibling(def))
+      ok = check_own_constraint(opt, def, effective_constraint(def)) && ok;
+
+  for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+    def = next_narrowing(ast, def))
+  {
+    ast_t* written = ast_childidx(def, 1);
+    ast_swap(written, ast_pop(constraints));
+    ast_free_unattached(written);
+  }
+
+  ast_free_unattached(constraints);
+  return ok;
+}
+
+// Finish the constraint of `def`, if it's a narrowing whose subject has a `!`
+// or a `^`. This can remove or replace the right side of the condition, so it
+// first reports what can't be there. For an iftype, the right side is also
+// checked where it's written. If `use_right` is false, an error in the
+// condition has been reported.
+static bool finish_narrowing(pass_opt_t* opt, ast_t* def, bool use_right)
+{
+  bool ok = true;
+  ast_t* narrowing = typeparam_modified_narrowing(def);
+
+  while(narrowing != NULL)
+  {
+    // Leave out a right side that has an error, so no later check reports the
+    // error again.
+    ast_t* right = ast_childidx(narrowing, 1);
+    ast_t* origin = typeparam_origin(def);
+    bool right_ok = use_right &&
+      check_forbidden_constraint(opt, right, false) &&
+      ((origin == NULL) || (ast_id(origin) != TK_IFTYPEGUARD) ||
+      check_guard_right(opt, right, true));
+    typeparam_finish_narrowing(def, narrowing, right_ok);
+    ok = right_ok && ok;
+    narrowing = typeparam_modified_narrowing(def);
+  }
+
+  return ok;
+}
+
+// Check and finish the narrowings that `ast`, an iftype or a guard, makes.
+// `typeparams` are as in check_narrowings.
+static bool finish_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
+{
+  bool use_right = check_narrowings(opt, ast, typeparams);
+  bool ok = use_right;
+
+  for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
+    def = next_narrowing(ast, def))
+    ok = finish_narrowing(opt, def, use_right) && ok;
+
+  return ok;
 }
 
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 {
   token_id cap = type_start_cap(ast);
-
-  // An iftype's narrowing comes after its then branch in the tree.
-  if((ast_data(ast) != NULL) &&
-    !drop_modified_narrowings(opt, (ast_t*)ast_data(ast)))
-    return AST_ERROR;
 
   // flatten_typeparam reports a tuple or an arrow in a written constraint at
   // the type parameter, so this reports one only in a compiler-built
@@ -1225,11 +1439,34 @@ static ast_result_t flatten_provides_list(pass_opt_t* opt, ast_t* provider,
 
 ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
 {
-  if((ast_id(*astp) == TK_TYPEPARAM) &&
-    !drop_modified_narrowings(options, *astp))
-    return AST_ERROR;
+  ast_t* ast = *astp;
+  bool ok = true;
 
-  return AST_OK;
+  // An iftype's narrowings come after its then branch in the tree, and a
+  // guard's come after the method's type parameters. The branch and the type
+  // parameters can name the narrowings, so finish those first.
+  switch(ast_id(ast))
+  {
+    case TK_IFTYPE:
+      ok = finish_narrowings(options, ast, NULL);
+      break;
+
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    {
+      ast_t* guard = ast_childidx(ast, 5);
+
+      if(ast_id(guard) != TK_NONE)
+        ok = finish_narrowings(options, guard, ast_childidx(ast, 2));
+
+      break;
+    }
+
+    default: {}
+  }
+
+  return ok ? AST_OK : AST_ERROR;
 }
 
 ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
@@ -1283,7 +1520,6 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
       if(is_addressof_type(options->check.frame->type, options))
         break;
 
-      AST_GET_CHILDREN(ast, id, typeargs, cap, eph);
       bool in_constraint = (options->check.frame->constraint != NULL) ||
         (options->check.frame->iftype_constraint != NULL);
 
@@ -1291,7 +1527,8 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
       // type parameter's constraint. The written supertype is checked where
       // it is written, so skip the copy and report each error once. A method
       // guard's supertype is visited only as the narrowed constraint copied
-      // from it, so it is checked there.
+      // from it, so it is checked there, or in finish_narrowing if the subject
+      // has a `!` or a `^`.
       ast_t* constraint = options->check.frame->constraint;
       bool in_iftype = options->check.frame->iftype_constraint != NULL;
       bool in_guard = false;
@@ -1310,75 +1547,8 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
         }
       }
 
-      // An alias body names only the alias's own type parameters, so in a
-      // constraint only type arguments with a type parameter need checking.
-      if((ast_id(cap) != TK_NONE) ||
-        (in_constraint && type_has_typeparamref(typeargs)))
-      {
-        ast_t* unfolded = typealias_unfold(ast);
-
-        if(unfolded != NULL)
-        {
-          if((ast_id(cap) != TK_NONE) && (ast_id(unfolded) == TK_TUPLETYPE))
-          {
-            ast_error(options->check.errors, cap,
-              "can't apply a capability to a tuple type alias");
-            ast_error_continue(options->check.errors, ast,
-              "a tuple has no capability of its own; put capabilities on its "
-              "elements");
-            ast_free_unattached(unfolded);
-            return AST_ERROR;
-          }
-
-          const char* typeparam = (ast_id(cap) != TK_NONE) ?
-            typealias_cap_typeparam_name(unfolded) : NULL;
-          const char* converted = in_constraint ?
-            converted_typeparam_name(unfolded) : NULL;
-          ast_free_unattached(unfolded);
-
-          // A capability on an alias to a type parameter changes the value's
-          // capability, and the change is recorded. A capability set is not
-          // a change to one capability, so it has no meaning there.
-          if((typeparam != NULL) && is_cap_set(ast_id(cap)))
-          {
-            ast_error(options->check.errors, cap,
-              "can't specify a capability for an alias to a type parameter");
-            ast_error_continue(options->check.errors, ast,
-              "the capability would apply to type parameter '%s', and a "
-              "capability set can't change a type parameter's capability",
-              typeparam);
-            return AST_ERROR;
-          }
-
-          // A constraint states what a type argument can be. A change to the
-          // value's capability can't appear there.
-          if(converted != NULL)
-          {
-            ast_t* at = (ast_id(cap) != TK_NONE) ? cap : ast;
-
-            if(in_iftype)
-              ast_error(options->check.errors, at,
-                "can't specify a capability for an alias to a type parameter "
-                "in an iftype %s", in_guard ? "guard" : "condition");
-            else
-              ast_error(options->check.errors, at,
-                "can't specify a capability for an alias to a type parameter "
-                "in a constraint");
-            if(ast_id(cap) != TK_NONE)
-              ast_error_continue(options->check.errors, ast,
-                "the capability would apply to type parameter '%s'",
-                converted);
-            else
-              ast_error_continue(options->check.errors, ast,
-                "the alias's definition gives type parameter '%s' a "
-                "capability", converted);
-
-            return AST_ERROR;
-          }
-        }
-      }
-
-      break;
+      return check_typealiasref(options, ast, in_constraint, in_iftype,
+        in_guard);
     }
 
     case TK_EMBED:

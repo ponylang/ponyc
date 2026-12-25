@@ -3,8 +3,7 @@
 // In InTrait and the specialization methods, a literal uses a type parameter
 // whose constraint names A.
 //
-// In InClass, no_capability and guarded, a C trn meets the condition, which
-// leaves no capability for A. A keeps its trn.
+// In InClass, no_capability and guarded, only a C trn meets the condition.
 trait T
 
 class C is T

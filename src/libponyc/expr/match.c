@@ -129,8 +129,8 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
   if(eq == NULL)
     return false;
 
-  // Don't leave out a specialization with AST_FLAG_NEVER_HOLDS. A type argument
-  // that an iftype narrowed wrongly (ponylang/ponyc#8008) can select it.
+  // TODO(#8743): leave out a specialization with AST_FLAG_NEVER_HOLDS. No type
+  // arguments select it.
   astlist_t* methods = lookup_reachable_methods(opt, eq, NULL);
   bool r = true;
 

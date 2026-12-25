@@ -773,8 +773,8 @@ static ast_t* typeparam_wider(ast_t* def)
 
 // The capabilities that a type argument for `def` can have. If the constraint
 // of a type parameter leaves none, these are the ones of its typeparam_wider,
-// if it has one. A C trn meets `A! <: (C box & T #read)`, but no capability is
-// in both `C trn` and `T #read`.
+// if it has one. No type argument for `A: C trn` meets
+// `A <: (C box & T #read)`, but the branch still has to compile.
 static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
   constraint_mask_memo_t* memo, visited_node_t* visited,
   size_t* min_cycle_depth)
@@ -932,6 +932,11 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       ast_t* child = ast_child(type);
       cap_eph_mask_t mask = cap_constraint_mask_walk(child, memo, visited,
         min_cycle_depth);
+
+      // The other child doesn't say what the type parameter is.
+      if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+        return mask;
+
       child = ast_sibling(child);
 
       while(child != NULL)
@@ -2714,17 +2719,310 @@ static ast_t* guard_narrowing_of(ast_t* guard, ast_t* root, ast_t* stop)
 ast_t* typeparam_modified_narrowing(ast_t* def)
 {
   ast_t* constraint = ast_childidx(def, 1);
+  ast_t* found = NULL;
 
   // A narrowing inside another one starts with a copy of that one's constraint.
   while(ast_id(constraint) == TK_ISECTTYPE)
   {
     if(ast_checkflag(constraint, AST_FLAG_MODIFIED_SUBJECT))
-      return root_has_star(def) ? constraint : NULL;
+      found = constraint;
 
     constraint = ast_child(constraint);
   }
 
-  return NULL;
+  return found;
+}
+
+uint32_t typeparam_subject_flags(token_id eph)
+{
+  switch(eph)
+  {
+    case TK_NONE: return 0;
+    case TK_ALIASED:
+      return AST_FLAG_MODIFIED_SUBJECT | AST_FLAG_ALIASED_SUBJECT;
+    default: return AST_FLAG_MODIFIED_SUBJECT;
+  }
+}
+
+uint32_t typeparam_or_clause_flags(token_id eph)
+{
+  return typeparam_subject_flags(eph) & ~(uint32_t)AST_FLAG_ALIASED_SUBJECT;
+}
+
+ast_t* typeparam_or_clause_right(ast_t* right, token_id eph)
+{
+  uint32_t aliased = typeparam_subject_flags(eph) & AST_FLAG_ALIASED_SUBJECT;
+
+  if(aliased == 0)
+    return ast_dup(right);
+
+  BUILD(marked, right, NODE(TK_ISECTTYPE, TREE(ast_dup(right))));
+  ast_setflag(marked, aliased);
+  return marked;
+}
+
+// The capabilities in `added` whose alias is in `caps`.
+static capset_t caps_with_alias_in(capset_t caps, capset_t added)
+{
+  capset_t r = CAPSET_NONE;
+
+  if((caps & CAPSET_TAG) != 0)
+    r |= added & CAPSET_ISO;
+
+  if((caps & CAPSET_BOX) != 0)
+    r |= added & CAPSET_TRN;
+
+  return r;
+}
+
+static ast_t* with_cap(ast_t* nominal, token_id cap)
+{
+  ast_t* r = ast_dup(nominal);
+  ast_setid(ast_childidx(r, 3), cap);
+  ast_setid(ast_childidx(r, 4), TK_NONE);
+  return r;
+}
+
+// Join `type` to `types`, a union or an intersection with the id `id`. Either
+// can be NULL.
+static ast_t* join_types(token_id id, ast_t* types, ast_t* type)
+{
+  if((types == NULL) || (type == NULL))
+    return (types != NULL) ? types : type;
+
+  BUILD(joined, types, NODE(id, TREE(types) TREE(type)));
+  return joined;
+}
+
+// Aliases that repeat others can stand for a type of exponential size, and
+// unmodified_bound writes the type out.
+#define UNMODIFIED_BOUND_MAX_TYPES 1000
+
+typedef struct unmodified_t
+{
+  // The capabilities, out of iso and trn, that the type argument can have.
+  capset_t movable;
+
+  // The same, or none where the subject has no `!`.
+  capset_t added;
+
+  // The type parameters replaced with their constraints around this place, and
+  // the narrowed one if it has no declared constraint.
+  astlist_t* expanded;
+
+  // How many more types to look at.
+  size_t left;
+} unmodified_t;
+
+// What a type argument T has to meet if T! or T^ meets `type` after `chain`, or
+// NULL if that can be any type. Also NULL for a type that is too large, which
+// can only allow more type arguments than necessary.
+static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
+  unmodified_t* search)
+{
+  if(search->left == 0)
+    return NULL;
+
+  search->left--;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      // A narrowing that isn't finished yet, in the constraint of another type
+      // parameter. Only its first child says what that one is.
+      if((ast_id(type) == TK_ISECTTYPE) &&
+        ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+        return unmodified_bound(ast_child(type), chain, search);
+
+      token_id id = ast_id(type);
+      ast_t* r = NULL;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* c = unmodified_bound(child, chain, search);
+
+        if((c == NULL) && (id == TK_UNIONTYPE))
+        {
+          ast_free_unattached(r);
+          return NULL;
+        }
+
+        r = join_types(id, r, c);
+      }
+
+      return r;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      break;
+
+    default:
+      // Only an inherited guard can have a tuple or an arrow here, from a type
+      // argument for its trait.
+      return NULL;
+  }
+
+  // A type parameter in its own constraint doesn't restrict it.
+  if((ast_id(type) == TK_TYPEPARAMREF) && (astlist_find(search->expanded,
+    typeparam_root((ast_t*)ast_data(type))) != NULL))
+    return NULL;
+
+  capset_t caps = cap_eph_mask_to_capset(
+    cap_eph_mask_apply_chain(cap_constraint_mask(type), chain));
+  capset_t more = caps_with_alias_in(caps, search->added);
+  bool same = ((caps & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) == 0) &&
+    eph_map_is_identity(chain);
+
+  // A type parameter stands for one of its capabilities. With `iftype A! <: B`
+  // and `B: C #any`, A can be a C iso and B a C tag. So it doesn't matter
+  // whether B can also be a C iso.
+  if(ast_id(type) == TK_NOMINAL)
+    more = (capset_t)(more & ~caps);
+
+  if(same && (more == CAPSET_NONE))
+    return ast_dup(type);
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    ast_t* r = unmodified_bound(unfolded, chain, search);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    eph_map_t inner = eph_map_compose(chain,
+      eph_map_from_token(type_eph(type)));
+    search->expanded = astlist_push(search->expanded, typeparam_root(def));
+    ast_t* r = unmodified_bound(ast_childidx(def, 1), inner, search);
+    ast_t* popped;
+    search->expanded = astlist_pop(search->expanded, &popped);
+    return r;
+  }
+
+  if((caps & CAPSET_ISO_EPH) != 0)
+    caps |= CAPSET_ISO;
+
+  if((caps & CAPSET_TRN_EPH) != 0)
+    caps |= CAPSET_TRN;
+
+  caps = (capset_t)((caps & CAPSET_ANY) | more);
+  token_id cap;
+  token_id eph;
+
+  if(capset_name(caps, &cap, &eph))
+    return with_cap(type, cap);
+
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = capset_members(caps, members);
+  ast_t* r = NULL;
+
+  for(int i = 0; i < count; i++)
+    r = join_types(TK_UNIONTYPE, r, with_cap(type, members[i].cap));
+
+  return r;
+}
+
+// unmodified_bound for R in the constraint of a narrowing. For an `or` guard, R
+// is a union that marks the clauses with a `!` on the subject.
+static ast_t* narrowing_bound(ast_t* type, unmodified_t* search)
+{
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    ast_checkflag(type, AST_FLAG_ALIASED_SUBJECT))
+  {
+    search->added = search->movable;
+    ast_t* r = unmodified_bound(ast_child(type), eph_map_identity(), search);
+    search->added = CAPSET_NONE;
+    return r;
+  }
+
+  if((ast_id(type) != TK_UNIONTYPE) || (search->added != CAPSET_NONE))
+    return unmodified_bound(type, eph_map_identity(), search);
+
+  ast_t* r = NULL;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* c = narrowing_bound(child, search);
+
+    if(c == NULL)
+    {
+      ast_free_unattached(r);
+      return NULL;
+    }
+
+    r = join_types(TK_UNIONTYPE, r, c);
+  }
+
+  return r;
+}
+
+void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
+{
+  pony_assert(ast_checkflag(narrowing, AST_FLAG_MODIFIED_SUBJECT));
+  AST_GET_CHILDREN(narrowing, current, right);
+
+  // A type parameter without a declared constraint has itself as its
+  // constraint.
+  bool any = is_own_constraint(current, def);
+  ast_t* bound = NULL;
+
+  if(use_right && !root_has_star(def))
+  {
+    capset_t movable = CAPSET_ISO | CAPSET_TRN;
+
+    if(!any)
+      movable &= cap_eph_mask_to_plain_capset(cap_constraint_mask(current));
+
+    unmodified_t search = {movable, CAPSET_NONE, NULL,
+      UNMODIFIED_BOUND_MAX_TYPES};
+
+    if(ast_checkflag(narrowing, AST_FLAG_ALIASED_SUBJECT))
+      search.added = movable;
+
+    if(any)
+      search.expanded = astlist_push(NULL, typeparam_root(def));
+
+    bound = narrowing_bound(right, &search);
+    astlist_free(search.expanded);
+  }
+
+  if(bound == NULL)
+  {
+    // The type parameter itself can't be in an intersection. `narrowing` is in
+    // one if a condition without a `!` or a `^` narrows the type parameter once
+    // more.
+    ast_t* parent = ast_parent(narrowing);
+
+    if(any && (ast_id(parent) == TK_ISECTTYPE) &&
+      !ast_checkflag(parent, AST_FLAG_MODIFIED_SUBJECT))
+    {
+      narrowing = parent;
+      bound = ast_dup(ast_childidx(parent, 1));
+    } else {
+      bound = ast_dup(current);
+    }
+  } else if(!any) {
+    // An error in the constraint is reported at the condition.
+    BUILD(both, narrowing, NODE(TK_ISECTTYPE,
+      TREE(ast_dup(current)) TREE(bound)));
+    bound = both;
+  }
+
+  ast_setflag_tree(bound, AST_FLAG_SYNTHESIZED);
+  ast_replace(&narrowing, bound);
 }
 
 ast_t* typeparam_parent(ast_t* def)

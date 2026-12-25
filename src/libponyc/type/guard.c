@@ -3886,10 +3886,16 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
         if(store0 != NULL)
         {
           ast_t* union_super = NULL;
+          uint32_t flags = 0;
 
           for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
           {
-            ast_t* sup = ast_dup(ast_childidx(c, 1));
+            // The type argument for a trait's type parameter can be any type.
+            ast_t* sub = ast_child(c);
+            token_id eph = (ast_id(sub) == TK_TYPEPARAMREF) ?
+              type_eph(sub) : TK_NONE;
+            ast_t* sup = typeparam_or_clause_right(ast_childidx(c, 1), eph);
+            flags |= typeparam_or_clause_flags(eph);
 
             if(union_super == NULL)
             {
@@ -3913,18 +3919,13 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
               if(parent_tp != NULL)
               {
                 ast_t* parent_c = ast_childidx(parent_tp, 1);
-                bool is_self = (parent_c == NULL) ||
-                  (ast_id(parent_c) == TK_NONE) ||
-                  ((ast_id(parent_c) == TK_TYPEPARAMREF) &&
-                    (ast_data(parent_c) != NULL) &&
-                    (typeparam_root((ast_t*)ast_data(parent_c)) ==
-                      typeparam_root(parent_tp)));
 
-                if(!is_self)
+                if(!is_own_constraint(parent_c, parent_tp) || (flags != 0))
                 {
                   ast_t* isect = ast_from(new_constraint, TK_ISECTTYPE);
                   ast_append(isect, ast_dup(parent_c));
                   ast_append(isect, new_constraint);
+                  ast_setflag(isect, flags);
                   new_constraint = isect;
                 }
               }
@@ -3932,6 +3933,10 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
               ast_setflag_tree(new_constraint, AST_FLAG_SYNTHESIZED);
               ast_t* old_constraint = ast_childidx(narrowed, 1);
               ast_replace(&old_constraint, new_constraint);
+              ast_t* narrowing = typeparam_modified_narrowing(narrowed);
+
+              if(narrowing != NULL)
+                typeparam_finish_narrowing(narrowed, narrowing, true);
 
               if(ast_type(method) != NULL)
                 guard_replace_typeparam(ast_type(method), narrowed, narrowed);
@@ -4910,8 +4915,8 @@ static ast_t* declared_typeparam(ast_t* ref)
 {
   ast_t* def = (ast_t*)ast_data(ref);
 
-  // The constraint of a narrowing can't be used as a bound. For a clause on M!,
-  // it has the bound on M!, which isn't a bound on M (ponylang/ponyc#8008).
+  // The clause of a narrowing is a separate bound. For a clause on M!, the
+  // constraint of the narrowing can allow more than the clause.
   for(ast_t* parent = typeparam_parent(def); parent != NULL;
     parent = typeparam_parent(def))
     def = parent;
@@ -5017,8 +5022,7 @@ static void collect_related_typeparams(ast_vec_t* params)
 
 // Whether `type` is a reference to a type parameter, without a `!` or `^` that
 // can change the capability. If M is a val, M! is the same as M. That goes by
-// the declared constraint: M! <: C box narrows M to a box, but M can still be a
-// C trn, and M! isn't the same as M then.
+// the declared constraint.
 static bool is_plain_ref(ast_t* type, pass_opt_t* opt)
 {
   if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_empty(type))
@@ -5281,41 +5285,6 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   return res;
 }
 
-// Whether each clause `subs[i] <: sups[i]` has a type parameter on the left,
-// without a `!` or `^` that can change the capability. An iftype or a guard
-// with any other clause narrows the type parameter to a bound that can be wrong
-// (ponylang/ponyc#8008).
-static bool narrows_correctly(ast_t** subs, size_t count, pass_opt_t* opt)
-{
-  for(size_t i = 0; i < count; i++)
-  {
-    if(!is_plain_ref(subs[i], opt))
-      return false;
-  }
-
-  return true;
-}
-
-static bool guard_narrows_correctly(ast_t* guard, pass_opt_t* opt)
-{
-  bool ok = true;
-
-  for(size_t i = 0; ok && (i < guard_alt_count(guard)); i++)
-  {
-    ast_t* alt = guard_alt(guard, i);
-
-    if(alt == NULL)
-      continue;
-
-    guard_parts_t parts;
-    guard_alt_parts(alt, NULL, NULL, NULL, &parts, opt);
-    ok = narrows_correctly(parts.subs.items, parts.subs.count, opt);
-    guard_parts_free(&parts);
-  }
-
-  return ok;
-}
-
 // Whether, for every alternative of `guard`, its clauses and the `count`
 // clauses can't all hold. `owner` is as in guard_alt_parts, and `tps` as in
 // parts_rule_each_other_out. `related` says whether to use
@@ -5357,30 +5326,13 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
   ast_t* method = opt->check.frame->method;
   ast_t* tps = NULL;
 
-  // The types here can name what an enclosing iftype or the method's guard
-  // narrows, and the compiler can have reduced them by it. So the check is only
-  // right if all of those narrow correctly. The type parameters of an object
-  // literal or a lambda can have a narrowing as their declared constraint.
+  // The type parameters of an object literal or a lambda can have a narrowing
+  // as their declared constraint.
   bool related = !ast_checkflag(opt->check.frame->type,
     AST_FLAG_OBJECT_LITERAL);
 
   if(method != NULL)
-  {
     tps = ast_childidx(method, 2);
-    related = related && guard_narrows_correctly(ast_childidx(method, 5), opt);
-  }
-
-  if(related && (count > 0))
-  {
-    guard_parts_t parts;
-    guard_parts_init(&parts);
-
-    for(size_t i = 0; i < count; i++)
-      guard_split_clause(ast_dup(subs[i]), ast_dup(sups[i]), &parts, opt);
-
-    related = narrows_correctly(parts.subs.items, parts.subs.count, opt);
-    guard_parts_free(&parts);
-  }
 
   return clauses_never_hold(guard, NULL, subs, sups, count, tps, related, opt);
 }
@@ -8802,15 +8754,25 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
   guard_rebind_method_typeparams(d_params_cmp, d_tps, s_tps);
   guard_rebind_method_typeparams(d_result_cmp, d_tps, s_tps);
 
+  // As for the constraints, a reference in an inherited method can still have
+  // the capability from the trait's own constraint.
+  ast_t* s_params_cmp = ast_dup(s_params);
+  ast_t* s_result_cmp = ast_dup(s_result);
+  guard_rebind_method_typeparams(s_params_cmp, s_tps, s_tps);
+  guard_rebind_method_typeparams(s_result_cmp, s_tps, s_tps);
+
   if(ast_id(s_guard) != TK_NONE)
   {
     guard_narrow_type(d_params_cmp, s_guard);
     guard_narrow_type(d_result_cmp, s_guard);
+    guard_narrow_type(s_params_cmp, s_guard);
+    guard_narrow_type(s_result_cmp, s_guard);
   }
 
   ast_t* dp = ast_child(d_params_cmp);
   ast_t* dp_orig = ast_child(d_params);
-  ast_t* sp = ast_child(s_params);
+  ast_t* sp = ast_child(s_params_cmp);
+  ast_t* sp_orig = ast_child(s_params);
 
   while(dp != NULL)
   {
@@ -8823,7 +8785,7 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
     {
       if(report_errors)
       {
-        ast_error(opt->check.errors, spt,
+        ast_error(opt->check.errors, ast_childidx(sp_orig, 1),
           "specialization parameter type does not match the default");
         ast_error_continue(opt->check.errors, ast_childidx(dp_orig, 1),
           "default parameter type is defined here");
@@ -8831,6 +8793,8 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
       ast_free_unattached(d_params_cmp);
       ast_free_unattached(d_result_cmp);
+      ast_free_unattached(s_params_cmp);
+      ast_free_unattached(s_result_cmp);
       opt->check.comparing_methods = saved_comparing;
       return r;
     }
@@ -8842,7 +8806,7 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
     // default's parameters and can run the specialization. A parameter of a
     // lambda type's method has a name that no call can use.
     ast_t* dp_id = ast_child(dp_orig);
-    ast_t* sp_id = ast_child(sp);
+    ast_t* sp_id = ast_child(sp_orig);
 
     if((ast_name(dp_id) != ast_name(sp_id)) &&
       !is_name_internal_test(ast_name(dp_id)))
@@ -8857,6 +8821,8 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
       ast_free_unattached(d_params_cmp);
       ast_free_unattached(d_result_cmp);
+      ast_free_unattached(s_params_cmp);
+      ast_free_unattached(s_result_cmp);
       opt->check.comparing_methods = saved_comparing;
       return SPEC_COMPAT_NO;
     }
@@ -8864,12 +8830,15 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
     dp = ast_sibling(dp);
     dp_orig = ast_sibling(dp_orig);
     sp = ast_sibling(sp);
+    sp_orig = ast_sibling(sp_orig);
   }
 
   bool g = false;
-  bool res_ok = is_subtype_noting_guard(s_result, d_result_cmp, &g, opt);
+  bool res_ok = is_subtype_noting_guard(s_result_cmp, d_result_cmp, &g, opt);
   ast_free_unattached(d_params_cmp);
   ast_free_unattached(d_result_cmp);
+  ast_free_unattached(s_params_cmp);
+  ast_free_unattached(s_result_cmp);
   opt->check.comparing_methods = saved_comparing;
 
   if(!res_ok)

@@ -105,10 +105,6 @@ enum
   // doesn't write this type argument, and the type is the type parameter's
   // default. A copy of the type keeps the flag, so read it only there.
   AST_FLAG_DEFAULT_TYPEARG = AST_FLAG_MAY_BREAK,
-  // On the TK_ISECTTYPE of a narrowed type parameter's constraint only
-  // (disjoint from loop parts and type arguments): the subject of the iftype or
-  // the method guard has a `!` or a `^`. See typeparam_modified_narrowing.
-  AST_FLAG_MODIFIED_SUBJECT = AST_FLAG_MAY_BREAK,
   // On TK_ARROW only: the flatten pass accepts this arrow's left side when it
   // is a TK_ARROW, a TK_NOMINAL, or an alias that stands for either, which a
   // program can't write there. Set it only through ast_arrow_mark_provenance,
@@ -119,10 +115,22 @@ enum
   // argument that a partial application's lambda passes on: every method that
   // the call can run is the one that the default was copied from, with the type
   // arguments that the copy has.
+  // On a TK_ISECTTYPE, the bit is AST_FLAG_MODIFIED_SUBJECT.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
+  // On the TK_ISECTTYPE of a narrowed type parameter's constraint only
+  // (disjoint from arguments): the subject of the iftype or of a clause of the
+  // method guard has a `!` or a `^`. The flatten pass replaces the type. See
+  // typeparam_modified_narrowing. A type argument can be in a constraint, so
+  // this can't be a bit that a type argument has.
+  AST_FLAG_MODIFIED_SUBJECT = AST_FLAG_ONLY_DEFAULT,
   // Loop part has a reachable value break.
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
+  // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
+  // On a TK_ISECTTYPE: the subject has a `!`. It's on the TK_ISECTTYPE with
+  // AST_FLAG_MODIFIED_SUBJECT or, for an `or` guard, on one around the right
+  // side of each clause whose subject has a `!`.
+  AST_FLAG_ALIASED_SUBJECT = AST_FLAG_MAY_BREAK_VALUE,
   // On an inherited specialization in a TK_METHODGROUP only (disjoint from loop
   // parts): no type satisfies its guard, but only guard_never_holds finds that.
   // It stays, because without it the type could be a subtype of fewer types. It

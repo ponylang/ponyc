@@ -359,10 +359,8 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
  * Unlike guard_conjunction_unsatisfiable, also uses the constraints of the type
  * parameters, and what a clause on one type parameter says about another one:
  * with `X: P`, `P <: U8` and `X <: String` can't both hold. It doesn't do that
- * in an object literal or a lambda, or if one of the iftypes or the method's
- * guard has a clause on `X!` or `X^` that can narrow X to a wrong bound
- * (ponylang/ponyc#8008). False doesn't show that the clauses can all hold.
- * False when there are no clauses at all.
+ * in an object literal or a lambda. False doesn't show that the clauses can all
+ * hold. False when there are no clauses at all.
  *
  * This is about the method that is being checked. guard_conj_never_holds is for
  * two methods that are compared.
