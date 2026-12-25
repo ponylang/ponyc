@@ -1,0 +1,7 @@
+words 5
+numbers 3
+pairs 4
+literal 7
+box 4
+alias 5
+either 8

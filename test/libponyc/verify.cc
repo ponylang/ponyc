@@ -11485,6 +11485,22 @@ TEST_F(VerifyTest, MethodGroupTypeParamCapabilitySetMismatch)
   }
 }
 
+TEST_F(VerifyTest, MethodGroupConstraintFromTypeArgumentWithTuples)
+{
+  // Each value of the second tuple type is one of the first. Both methods still
+  // have the same constraint.
+  const char* src =
+    "class C\n"
+    "trait T[P1, X]\n"
+    "  fun f[A: P1](a: A): U8 => 0\n"
+    "  fun f[A: P1](a: A): U8 iftype A! <: X => 1\n"
+    "class K is T[((C box, C box) | (C trn, C trn) | U8), (C box, C box)]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(VerifyTest, MethodGroupUnconstrainedTypeParamGuards)
 {
   // Whether A <: B holds isn't known, so it doesn't cover the later guard.
@@ -18320,8 +18336,9 @@ TEST_F(VerifyTest, CalledMethodUnsafeWithTheTypeArgumentsOfTheCall)
       "    end\n",
       "() => None", CANT_CALL("m", "c.a")},
 
-    // The code that runs can have another `^` or another union in its type
-    // arguments than the call.
+    // The code that runs can have another `^` in its type arguments than the
+    // call. So the check doesn't rely on a comparison of capabilities or type
+    // arguments.
     {"condition that a `^` decides",
       "primitive E\n"
       "  fun f[A: Any #any](): U8 =>\n"
@@ -18330,20 +18347,18 @@ TEST_F(VerifyTest, CalledMethodUnsafeWithTheTypeArgumentsOfTheCall)
     {"condition that fails only by a capability",
       "class E[A]\n"
       "  fun f(): U8 => iftype A <: S box then Reset(C) else 0 end\n",
-      "(e: E[S box]) =>\n"
-      "    let u: (E[(S val | S box)] | Other) = e\n"
-      "    a = (Sink(consume a); u.f(); K)",
+      "(e: (E[(S val | S box)] | Other)) =>\n"
+      "    a = (Sink(consume a); e.f(); K)",
       CANT_CALL("f", "a")},
     {"guard that fails only by a capability",
       "class E[A]\n"
       "  fun f(): U8 => 0\n"
       "  fun f(): U8 iftype A <: S box => Reset(C)\n"
       "primitive G\n"
-      "  fun g[A](e: E[S box]): U8 =>\n"
-      "    let u: (E[(S val | S box)] | Other) = e\n"
+      "  fun g[A](e: (E[(S val | S box)] | Other)): U8 =>\n"
       "    iftype A <: String val then Reset(C) else 0 end\n"
-      "    u.f()\n",
-      "(e: E[S box]) => a = (Sink(consume a); G.g[U8](e); K)",
+      "    e.f()\n",
+      "(e: E[(S val | S box)]) => a = (Sink(consume a); G.g[U8](e); K)",
       CANT_CALL("g", "a")},
     {"condition on a structural type",
       "interface I\n"

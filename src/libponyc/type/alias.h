@@ -49,6 +49,9 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
  * trn^, an intersection containing iso^, trn^, #send^, or #any^, or an arrow
  * that can be iso^ or trn^. When allow_ephemeral is true, preserves
  * already-ephemeral capabilities.
+ * Without allow_ephemeral, the type has to hold a value, so members of a union
+ * that a value doesn't need (see folds_as_value) don't make it NULL. A
+ * `(C iso^ | C iso)` is a `C iso`.
  * The members of a union nested in a union become members of the outer union.
  * If the nested union is written as an alias and the same alias repeats, its
  * members are added once. If different aliases add the same member, at most two
@@ -68,8 +71,9 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
  * Consume a type as consume_type with no capability and allow_ephemeral
  * false does, and also return NULL for a type that is `iso^` or `trn^` for
  * some type arguments or receiver, or for a union, intersection or tuple with
- * such a member, such as `A^` or `(A^ | None)` for `A: #send`. Use for
- * positions that can't hold an ephemeral type.
+ * such a member, such as `A^` or `(A^ | None)` for `A: #send`. Members of a
+ * union that a value doesn't need still don't count. Use for positions that
+ * can't hold an ephemeral type.
  */
 ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt);
 
@@ -128,6 +132,10 @@ ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
  */
 ast_t* strip_ephemeral(ast_t* type);
 
+/**
+ * Whether every value of `type` can be sent to another actor. A value of
+ * `(C ref | C tag)` is a `C tag`, so it can.
+ */
 bool sendable(ast_t* type, pass_opt_t* opt);
 
 PONY_EXTERN_C_END

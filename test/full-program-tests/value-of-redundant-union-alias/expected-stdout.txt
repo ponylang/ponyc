@@ -1,0 +1,8 @@
+sum 9
+map 6
+call 3
+same 4
+through 4
+second 3
+split 7
+literal 3

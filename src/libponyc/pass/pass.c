@@ -351,113 +351,42 @@ static alias_t** find_aliases(ast_t* ast, alias_t** end)
 }
 
 
-static int compare_alias_names(const void* a, const void* b)
+// Set AST_FLAG_FOLDS_AS_VALUE on the aliases that need it. The flag on one
+// alias can change the answer for another one that names it, or that has a
+// member with a method that takes it. So go on until no alias gets the flag.
+static void mark_value_folds(alias_t* aliases, pass_opt_t* options)
 {
-  ast_t* def_a = (*(alias_t* const*)a)->def;
-  ast_t* def_b = (*(alias_t* const*)b)->def;
-  ast_t* module_a = ast_nearest(def_a, TK_MODULE);
-  ast_t* module_b = ast_nearest(def_b, TK_MODULE);
-  int order = strcmp(module_qualified_name(module_a),
-    module_qualified_name(module_b));
+  bool changed = true;
 
-  // Different paths can give two packages the same qualified name.
-  if(order == 0)
-    order = strcmp(module_path(module_a), module_path(module_b));
-
-  if(order != 0)
-    return order;
-
-  return strcmp(ast_name(ast_child(def_a)), ast_name(ast_child(def_b)));
-}
-
-
-static size_t count_union_members(ast_t* type)
-{
-  size_t count = (ast_id(type) == TK_UNIONTYPE) ? ast_childcount(type) : 0;
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-    count += count_union_members(child);
-
-  return count;
-}
-
-
-// Fold the unions in the bodies of the aliases. Whether a member is redundant
-// can depend on the body of any alias that its type or its methods name, so
-// fold what was written again until no body changes. Then each fold agrees with
-// the bodies that the rest of the compiler sees.
-//
-// Two members, also of different aliases, can depend on each other so that
-// either one is redundant, but not both. The first one that is folded goes, and
-// the first round removes members one at a time so that the other one stays. Go
-// through the aliases by name, so that the order of their declarations doesn't
-// decide which one that is.
-static bool fold_aliases(alias_t* aliases, pass_opt_t* options)
-{
-  size_t count = 0;
-  size_t max_rounds = 1;
-
-  for(alias_t* a = aliases; a != NULL; a = a->next)
+  while(changed)
   {
-    count++;
-    max_rounds += count_union_members(typealias_body(a->written));
-  }
+    changed = false;
 
-  if(count == 0)
-    return true;
-
-  size_t size = count * sizeof(alias_t*);
-  alias_t** by_name = (alias_t**)ponyint_pool_alloc_size(size);
-  alias_t** end = by_name;
-
-  for(alias_t* a = aliases; a != NULL; a = a->next)
-    *end++ = a;
-
-  qsort(by_name, count, sizeof(alias_t*), compare_alias_names);
-  ast_t* changed = NULL;
-
-  for(size_t i = 0; i < count; i++)
-  {
-    ast_t* body = typealias_body(by_name[i]->def);
-    fold_unions(&body, options);
-
-    if(!type_same_tree(body, typealias_body(by_name[i]->written)))
-      changed = by_name[i]->def;
-  }
-
-  // If the members depend on each other in a chain, each round settles at least
-  // one more of them, and the last round changes nothing.
-  for(size_t round = 0; (changed != NULL) && (round < max_rounds); round++)
-  {
-    changed = NULL;
-
-    for(size_t i = 0; i < count; i++)
+    for(alias_t* a = aliases; a != NULL; a = a->next)
     {
-      ast_t* body = typealias_body(by_name[i]->def);
-      ast_t* folded = ast_dup(typealias_body(by_name[i]->written));
-      fold_unions(&folded, options);
-
-      if(type_same_tree(body, folded))
+      if(!ast_checkflag(a->def, AST_FLAG_FOLDS_AS_VALUE) &&
+        folds_as_value(typealias_body(a->def), options))
       {
-        ast_free_unattached(folded);
-      } else {
-        ast_replace(&body, folded);
-        changed = by_name[i]->def;
+        ast_setflag(a->def, AST_FLAG_FOLDS_AS_VALUE);
+        changed = true;
       }
     }
   }
+}
 
-  ponyint_pool_free_size(size, by_name);
 
-  if(changed == NULL)
-    return true;
+// Fold the unions in the bodies of the aliases. This only removes a member if
+// another one admits every type that it does, so it doesn't change what an
+// alias admits, and the order of the aliases doesn't matter.
+static void fold_aliases(alias_t* aliases, pass_opt_t* options)
+{
+  for(alias_t* a = aliases; a != NULL; a = a->next)
+  {
+    ast_t* body = typealias_body(a->def);
+    fold_unions(&body, options);
+  }
 
-  // Any other error could come from a body that isn't settled.
-  ast_error(options->check.errors, changed,
-    "can't decide which members of the unions in type alias '%s' are "
-    "redundant: the answer depends on itself", ast_name(ast_child(changed)));
-  options->check.expr_fatal = true;
-  return false;
+  mark_value_folds(aliases, options);
 }
 
 
@@ -476,7 +405,9 @@ static bool check_aliases(ast_t* program, pass_opt_t* options)
 {
   alias_t* aliases = NULL;
   find_aliases(program, &aliases);
-  bool ok = fold_aliases(aliases, options);
+  fold_aliases(aliases, options);
+
+  bool ok = true;
 
   while(aliases != NULL)
   {
@@ -505,6 +436,182 @@ static bool check_aliases(ast_t* program, pass_opt_t* options)
   return ok;
 }
 
+
+// Fold the unions in the signature of `method`, which its type gets from a
+// trait or interface. The types aren't checked here, because they're checked
+// there.
+static void fold_provided_signature(ast_t* method, pass_opt_t* options)
+{
+  for(ast_t* typeparam = ast_child(ast_childidx(method, 2)); typeparam != NULL;
+    typeparam = ast_sibling(typeparam))
+  {
+    ast_t* constraint = ast_childidx(typeparam, 1);
+    fold_unions(&constraint, options);
+    ast_t* defarg = ast_childidx(typeparam, 2);
+    fold_unions(&defarg, options);
+  }
+
+  for(ast_t* param = ast_child(ast_childidx(method, 3)); param != NULL;
+    param = ast_sibling(param))
+  {
+    ast_t* type = ast_childidx(param, 1);
+    fold_signature_type(&type, options);
+    ast_settype(param, type);
+  }
+
+  ast_t* result = ast_childidx(method, 4);
+
+  if(ast_id(result) != TK_NONE)
+    fold_signature_type(&result, options);
+}
+
+// Check the types in the signatures and fields under `ast`. This folds the
+// unions in them.
+static bool check_signature_types(ast_t* ast, pass_opt_t* options)
+{
+  ast_t* last = NULL;
+  bool ok = true;
+
+  switch(ast_id(ast))
+  {
+    case TK_NOMINAL:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      return ast_visit(&ast, pass_pre_expr, pass_expr, options, PASS_EXPR) ==
+        AST_OK;
+
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      if(is_provided_method(ast, options))
+      {
+        fold_provided_signature(ast, options);
+        return true;
+      }
+
+      last = ast_childidx(ast, 6);
+      break;
+
+    case TK_PARAM:
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      last = ast_childidx(ast, 2);
+      break;
+
+    case TK_PROGRAM:
+    case TK_MODULE:
+    case TK_FILE:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+    case TK_MEMBERS:
+    case TK_METHODGROUP:
+    case TK_TYPEPARAMS:
+    case TK_TYPEPARAM:
+    case TK_PARAMS:
+      break;
+
+    default:
+      return true;
+  }
+
+  bool pop = frame_push(&options->check, ast);
+  ast_t* next;
+
+  for(ast_t* child = ast_child(ast); child != last; child = next)
+  {
+    next = ast_sibling(child);
+
+    if(!check_signature_types(child, options))
+      ok = false;
+  }
+
+  if(pop)
+    frame_pop(&options->check);
+
+  return ok;
+}
+
+
+// Whether `ast` is an entity that the expr pass hasn't visited.
+static bool is_unchecked_entity(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      return (pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) < PASS_EXPR;
+
+    default:
+      return false;
+  }
+}
+
+
+// Fold the type of a field, a parameter or a method's result.
+static void fold_declared_type(ast_t* type, ast_t* typed, pass_opt_t* options)
+{
+  if((ast_id(type) != TK_NONE) && fold_value(&type, options) &&
+    (typed != NULL) && (ast_type(typed) != NULL))
+    ast_settype(typed, type);
+}
+
+// Fold the declared types of the fields, the parameters and the results under
+// `ast` as types of values, so that code generation uses the same types for
+// them as for expressions.
+static void fold_declared_types(ast_t* ast, pass_opt_t* options)
+{
+  switch(ast_id(ast))
+  {
+    case TK_PROGRAM:
+    case TK_MODULE:
+    case TK_FILE:
+    case TK_MEMBERS:
+    case TK_METHODGROUP:
+    case TK_PARAMS:
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+        fold_declared_types(child, options);
+      break;
+
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      fold_declared_types(ast_childidx(ast, 4), options);
+      break;
+
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      fold_declared_types(ast_childidx(ast, 3), options);
+      fold_declared_type(ast_childidx(ast, 4), NULL, options);
+      break;
+
+    case TK_PARAM:
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      fold_declared_type(ast_childidx(ast, 1), ast, options);
+      break;
+
+    default: {}
+  }
+}
 
 // Peform the AST passes on the given AST up to the specified last pass
 static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
@@ -578,6 +685,7 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
     plugin_visit_ast(*astp, options, PASS_REFER);
 
   bool aliases_ok = true;
+  bool signatures_ok = true;
 
   if(is_program && (last >= PASS_EXPR) && (options->limit >= PASS_EXPR))
   {
@@ -587,7 +695,21 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
 
     if(options->check.expr_fatal)
       return false;
+
+    pass_timers_start(options->timers, PASS_TIMERS_PROGRAM_MOD, "signatures");
+    signatures_ok = check_signature_types(*astp, options);
+
+    pass_timers_stop(options->timers, PASS_TIMERS_PROGRAM_MOD, "signatures");
+
+    if(options->check.expr_fatal)
+      return false;
   }
+
+  // The expr pass of the program makes the class of an object literal, so the
+  // step above didn't see it.
+  if(is_unchecked_entity(*astp) && (last >= PASS_EXPR) &&
+    (options->limit >= PASS_EXPR))
+    signatures_ok = check_signature_types(*astp, options);
 
   bool deferred_ok = (last < PASS_EXPR) || (options->limit < PASS_EXPR) ||
     flatten_check_deferred_types(options);
@@ -595,7 +717,7 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(!visit_pass(astp, options, last, &r, PASS_EXPR, pass_pre_expr, pass_expr))
     return r && deferred_ok;
 
-  if(!aliases_ok)
+  if(!aliases_ok || !signatures_ok)
     return false;
 
   if(!deferred_ok)
@@ -673,6 +795,10 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(!check_limit(astp, options, PASS_REACH, last))
     return true;
 
+  // The tools look up the names that the source has, so the aliases in declared
+  // types stay until here.
+  fold_declared_types(*astp, options);
+
   if(options->check_tree)
     check_tree(*astp, options);
 
@@ -744,6 +870,24 @@ bool ast_passes_program(ast_t* ast, pass_opt_t* options)
 }
 
 
+// Push the frames that `entity`, which isn't being visited, needs around it.
+static void push_entity_frames(ast_t* entity, pass_opt_t* options)
+{
+  ast_t* file = ast_parent(entity);
+  ast_t* module = ast_parent(file);
+
+  frame_push(&options->check, NULL);
+  frame_push(&options->check, module);
+  frame_push(&options->check, file);
+}
+
+static void pop_entity_frames(pass_opt_t* options)
+{
+  frame_pop(&options->check);
+  frame_pop(&options->check);
+  frame_pop(&options->check);
+}
+
 bool ast_passes_type(ast_t** astp, pass_opt_t* options, pass_id last_pass)
 {
   ast_t* ast = *astp;
@@ -752,21 +896,17 @@ bool ast_passes_type(ast_t** astp, pass_opt_t* options, pass_id last_pass)
     ast_id(ast) == TK_STRUCT || ast_id(ast) == TK_PRIMITIVE ||
     ast_id(ast) == TK_TRAIT || ast_id(ast) == TK_INTERFACE);
 
-  // We don't have the right frame stack for an entity, set up appropriate
-  // frames
-  ast_t* file = ast_parent(ast);
-  ast_t* module = ast_parent(file);
-
-  frame_push(&options->check, NULL);
-  frame_push(&options->check, module);
-  frame_push(&options->check, file);
-
+  push_entity_frames(ast, options);
   bool ok = ast_passes(astp, options, last_pass);
+  pop_entity_frames(options);
+  return ok;
+}
 
-  frame_pop(&options->check);
-  frame_pop(&options->check);
-  frame_pop(&options->check);
-
+bool ast_check_signatures(ast_t* entity, pass_opt_t* options)
+{
+  push_entity_frames(entity, options);
+  bool ok = check_signature_types(entity, options);
+  pop_entity_frames(options);
   return ok;
 }
 

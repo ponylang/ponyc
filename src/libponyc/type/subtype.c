@@ -394,6 +394,18 @@ static bool parts_check_add(parts_check_t* check, bool ok)
   return true;
 }
 
+// Say why `a` and `b`, which is_eqtype_exact is false for, aren't the same type
+// argument.
+static void explain_different_typeargs(ast_t* a, ast_t* b,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(is_eqtype(a, b, errorf, opt))
+    ast_error_frame(errorf, a,
+      "the capabilities in %s and %s aren't the same, though each is a subtype "
+      "of the other",
+      ast_print_type(a, opt->strtab), ast_print_type(b, opt->strtab));
+}
+
 static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
   pass_opt_t* opt)
 {
@@ -414,9 +426,12 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
     size_t elem_exp = expansive_guard_stops;
     size_t elem_nm = non_monotone_guard_stops;
 
-    if(!is_eqtype(a_arg, b_arg, errorf, opt))
+    if(!is_eqtype_exact(a_arg, b_arg, NULL, opt))
     {
       ret = false;
+
+      if(errorf != NULL)
+        explain_different_typeargs(a_arg, b_arg, errorf, opt);
 
       if((expansive_guard_stops == elem_exp) &&
         (non_monotone_guard_stops == elem_nm))
@@ -496,9 +511,54 @@ static ast_t* counted_reify_method_def(ast_t* ast, ast_t* typeparams,
     opt));
 }
 
+// The unfolds that the check in progress has made of alias references without
+// type parameters. A chain of aliases of redundant unions has as many members
+// as the chain is long, and comparing two of those unfolds each alias again for
+// every pair of members. A reference with a type parameter isn't kept, because
+// its unfold can depend on the constraint, and a check can free the type
+// parameter and make another one at the same address.
+static __pony_thread_local alias_memo_t* check_unfolds;
+static __pony_thread_local astlist_t* check_unfolded;
+
+// How many checks are in progress: one, and any that run inside it as checks of
+// their own.
+static __pony_thread_local size_t check_unfold_users = 0;
+
 static ast_t* counted_unfold(ast_t* type)
 {
-  return count_built(typealias_unfold(type));
+  if((check_unfold_users == 0) || type_has_typeparamref(type))
+    return count_built(typealias_unfold(type));
+
+  const void* known = NULL;
+
+  if(!alias_memo_get(check_unfolds, type, &known))
+  {
+    ast_t* unfolded = count_built(typealias_unfold(type));
+
+    if(unfolded == NULL)
+      return NULL;
+
+    check_unfolded = astlist_push(check_unfolded, unfolded);
+    alias_memo_add(&check_unfolds, type, unfolded);
+    known = unfolded;
+  }
+
+  return ast_dup((ast_t*)known);
+}
+
+// The end of a check. The last one frees the unfolds.
+static void check_unfolds_done()
+{
+  if(--check_unfold_users > 0)
+    return;
+
+  for(astlist_t* m = check_unfolded; m != NULL; m = astlist_next(m))
+    ast_free_unattached(astlist_data(m));
+
+  astlist_free(check_unfolded);
+  check_unfolded = NULL;
+  alias_memo_free(check_unfolds);
+  check_unfolds = NULL;
 }
 
 // Reported at the declaration of a type parameter that isn't constructable.
@@ -7439,6 +7499,7 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   stops_t before = stops_now();
   top_level_active = true;
+  check_unfold_users++;
   bool second = short_checks;
   bool ok = run_check(sub, super, check_cap, second, NULL, opt);
   size_t parts = run_parts;
@@ -7468,6 +7529,7 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     subtype_kept_add(sub, super, tag, kept);
   }
 
+  check_unfolds_done();
   top_level_active = false;
   return ok;
 }
@@ -8111,6 +8173,11 @@ bool is_subtype_constraint_noting_guard(ast_t* sub, ast_t* super,
   return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_EQ, guard_stopped, opt);
 }
 
+bool is_subtype_constraint_exact_eph(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  return is_x_sub_x(sub, super, CHECK_CAP_EQ_EXACT_EPH, NULL, opt);
+}
+
 bool is_subtype_constraint_exact_eph_noting_stops(ast_t* sub, ast_t* super,
   bool* expansive_stopped, bool* non_monotone_stopped, pass_opt_t* opt)
 {
@@ -8177,7 +8244,10 @@ bool is_eqtype_short(ast_t* a, ast_t* b, pass_opt_t* opt)
   return ok;
 }
 
-bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
+// Whether each of two types is a subtype of the other with the capability rule
+// `check_cap`.
+static bool is_x_eq_x(ast_t* a, ast_t* b, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
 {
   // A type is the same type as itself. The subtype checks below compare type
   // arguments level by level, and the recursion-divergence guard can stop them
@@ -8189,7 +8259,7 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
 
-  bool ab = is_subtype(a, b, errorf, opt);
+  bool ab = is_x_sub_x(a, b, check_cap, errorf, opt);
 
   if(!ab && (expansive_guard_stops == saved_exp) &&
     (non_monotone_guard_stops == saved_nm))
@@ -8197,7 +8267,7 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 
   // When both sides name the same non-interface, non-trait nominal definition
   // and `ab` failed only on a guard stop inside `is_eq_typeargs`, checking
-  // `is_subtype(b, a)` would re-enter the same symmetric type-argument check
+  // `b` against `a` would re-enter the same symmetric type-argument check
   // (2^depth blowup on deeply nested generic types). Only the reverse
   // capability check can produce a new definite failure.
   if(!ab && (ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
@@ -8207,7 +8277,7 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 
     if((def_id != TK_INTERFACE) && (def_id != TK_TRAIT))
     {
-      if(!is_sub_cap_and_eph(b, a, CHECK_CAP_SUB, NULL, opt))
+      if(!is_sub_cap_and_eph(b, a, check_cap, NULL, opt))
       {
         expansive_guard_stops = saved_exp;
         non_monotone_guard_stops = saved_nm;
@@ -8220,7 +8290,7 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 
   size_t mid_exp = expansive_guard_stops;
   size_t mid_nm = non_monotone_guard_stops;
-  bool ba = is_subtype(b, a, ab ? errorf : NULL, opt);
+  bool ba = is_x_sub_x(b, a, check_cap, ab ? errorf : NULL, opt);
 
   if(!ba && (expansive_guard_stops == mid_exp) &&
     (non_monotone_guard_stops == mid_nm))
@@ -8234,11 +8304,21 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
   return ab && ba;
 }
 
-bool is_eqtype_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
+bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
+{
+  return is_x_eq_x(a, b, CHECK_CAP_SUB, errorf, opt);
+}
+
+bool is_eqtype_exact(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
+{
+  return is_x_eq_x(a, b, CHECK_CAP_EQ_EXACT_EPH, errorf, opt);
+}
+
+bool is_eqtype_exact_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
   pass_opt_t* opt)
 {
   stops_t before = stops_now();
-  bool ok = is_eqtype(a, b, NULL, opt);
+  bool ok = is_eqtype_exact(a, b, NULL, opt);
   *guard_stopped = !ok && stopped_since(before);
   stops_restore(before);
   return ok;

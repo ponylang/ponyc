@@ -113,6 +113,11 @@ bool subtype_never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
 bool is_subtype_constraint_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt);
 
+/** Whether everything that `sub` admits as a constraint, `super` admits too.
+ * Unlike is_subtype_constraint, this doesn't take `C iso^` for `C iso`.
+ */
+bool is_subtype_constraint_exact_eph(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
 /**
  * Like is_subtype_constraint_noting_guard, requiring exact ephemerality on
  * capabilities that include iso or trn. Sets the two flags apart when the
@@ -312,6 +317,12 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt);
 
+/** Whether two types are equivalent as type arguments. Each has to fit the
+ * other with the same capabilities, so `(C val | C box)` and `C box` aren't
+ * equivalent here, though is_eqtype says they are.
+ */
+bool is_eqtype_exact(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt);
+
 /** The same as is_eqtype, but a check stops once it's inside
  * SUBTYPE_GROWTH_LIMIT others with the same definitions, whether the types grow
  * or not. For a caller that treats a stop as "no" and doesn't lose anything by
@@ -320,9 +331,10 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt);
 bool is_eqtype_short(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
- * Like is_eqtype, but `*guard_stopped` is set as in is_subtype_noting_guard.
+ * Like is_eqtype_exact, but `*guard_stopped` is set as in
+ * is_subtype_noting_guard.
  */
-bool is_eqtype_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
+bool is_eqtype_exact_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
   pass_opt_t* opt);
 
 bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,

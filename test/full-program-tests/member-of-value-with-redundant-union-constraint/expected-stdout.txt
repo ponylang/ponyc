@@ -1,0 +1,6 @@
+direct 14
+through 7
+view 14
+narrowed val 7
+narrowed box 7
+narrowed ref 0

@@ -3922,7 +3922,8 @@ TEST_F(TypeParamsTest, UnionConstraintKeepsMemberThatIsNotSubtype)
 TEST_F(TypeParamsTest, UnionInTypeArgumentThroughAliasIsNotAConstraint)
 {
   // W has its type parameter in a type argument of G, so the union isn't a
-  // constraint, and is `C box`.
+  // constraint. `G[C box]` doesn't fit, because type arguments have to be
+  // equal.
   const char* src =
     "type W[X: Any #read] is G[X] ref\n"
     "class C\n"
@@ -3946,9 +3947,9 @@ TEST_F(TypeParamsTest, UnionInTypeArgumentThroughAliasIsNotAConstraint)
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
-TEST_F(TypeParamsTest, UnionInTypeArgumentOfConstraintIsNotAConstraint)
+TEST_F(TypeParamsTest, UnionInTypeArgumentOfConstraintAdmitsEachMember)
 {
-  // G's type argument is `C box`, which doesn't admit `C ref`.
+  // G's type argument has both members, so `Y` can be a `C ref`.
   const char* src =
     "class C\n"
     "class G[X: Any #read]\n"
@@ -3956,7 +3957,7 @@ TEST_F(TypeParamsTest, UnionInTypeArgumentOfConstraintIsNotAConstraint)
     "primitive P[A: G[(C ref | C box)] ref]\n"
     "  fun f(x: A, c: C ref): C ref => x.get[C ref](c)\n";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_COMPILE(src);
 }
 
 TEST_F(TypeParamsTest, UnionConstraintOfMethodInUnionAlias)
@@ -7809,17 +7810,20 @@ TEST_F(TypeParamsTest, RecursiveSpecializationsCompileInBoundedTime)
 
 TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
 {
-  // The type of the parameter of f, the results of T's and N's f, and another
-  // method of the interface. The first guard of f names the interface.
-  const char* methods[][4] =
+  // The type parameters of f, the type of its parameter, the results of T's and
+  // N's f, another method of the interface, and what the first guard bounds X
+  // by. SELF is the interface.
+  const char* methods[][6] =
   {
-    {"X", "U8", "U8", "fun p(): A"},
-    {"X", "(U8 | None)", "U8", "fun p(): A"},
-    {"X", "Get[X]", "Box1[X]", "fun p(): A"},
-    {"Many[A] val", "U8", "U8", "fun p(): A"},
-    {"Get[X]", "U8", "U8", "fun p(): A"},
-    {"{(X): U8} val", "U8", "U8", "fun p(): A"},
-    {"X", "U8", "U8", ""},
+    {"X: Any val", "X", "U8", "U8", "fun p(): A", "SELF[X]"},
+    {"X: Any val", "X", "(U8 | None)", "U8", "fun p(): A", "SELF[X]"},
+    {"X: Any val", "X", "Get[X]", "Box1[X]", "fun p(): A", "SELF[X]"},
+    {"X: Any val", "Many[A] val", "U8", "U8", "fun p(): A", "SELF[X]"},
+    {"X: Any val", "Get[X]", "U8", "U8", "fun p(): A", "SELF[X]"},
+    {"X: Any val", "{(X): U8} val", "U8", "U8", "fun p(): A", "SELF[X]"},
+    {"X: Any val", "X", "U8", "U8", "", "SELF[X]"},
+    {"X: Any val, Y: X", "X", "U8", "U8", "fun p(): A", "SELF[Y]"},
+    {"X: Any val, Y: X", "X", "(U8 | None)", "U8", "fun p(): A", "SELF[Y]"},
   };
 
   for(size_t i = 0; i < (sizeof(methods) / sizeof(methods[0])); i++)
@@ -7848,11 +7852,11 @@ TEST_F(TypeParamsTest, GuardsThatNameTheirInterfaceCompileInBoundedTime)
     for(int is_n = 0; is_n < 2; is_n++)
     {
       std::string name = (is_n == 0) ? "T" : "N";
-      std::string f = std::string("  fun f[X: Any val](x: ") + m[0] + "): " +
-        m[1 + is_n];
+      std::string f = std::string("  fun f[") + m[0] + "](x: " + m[1] +
+        "): " + m[2 + is_n];
       std::string def = "interface val " + name + "[A: Any val]\n"
-        "  " + m[3] + "\n" +
-        f + " iftype X <: " + name + "[X]\n" +
+        "  " + m[4] + "\n" +
+        f + " iftype X <: " + name + (m[5] + 4) + "\n" +
         f + " iftype X <: S1\n" +
         f + " iftype X <: S2\n" +
         f + "\n";

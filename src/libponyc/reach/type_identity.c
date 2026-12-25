@@ -644,7 +644,7 @@ static same_t compare_elements(ast_t* a, ast_t* b, pass_opt_t* opt)
   {
     bool stopped = false;
 
-    if(!is_eqtype_noting_guard(ac, bc, &stopped, opt))
+    if(!is_eqtype_exact_noting_guard(ac, bc, &stopped, opt))
     {
       if(!stopped)
         return SAME_NO;

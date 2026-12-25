@@ -19,14 +19,14 @@ PONY_EXTERN_C_BEGIN
  * - one has X iso! or X trn! in its type arguments or elements where the other
  *   has X tag or X box. `match` and tracing treat those differently until
  *   #7012 is fixed.
- * - one is a union with a member that another member includes, such as
- *   (C ref | C box) and C box. They're one type only if the other member is a
- *   trait, interface or intersection that the first matches with its exact
- *   capability: with class C is T, (C ref | T ref) and T ref are one type, and
- *   (C ref | T box) and T box aren't. The same goes for a tuple, for each of
- *   its elements: ((C ref, U8) | (T ref, U8)) and (T ref, U8) are one type, and
- *   ((C ref, U8) | (C box, U8)) and (C box, U8) aren't. #8212 is about unions
- *   like these.
+ * - one has an element that is a union with a member that another member
+ *   includes, such as (C ref | C box), where the other has C box. They're one
+ *   type only if the other member is a trait, interface or intersection that
+ *   the first matches with its exact capability: with class C is T,
+ *   (C ref | T ref) and T ref are one type, and (C ref | T box) and T box
+ *   aren't. The same goes for a tuple, for each of its elements:
+ *   ((C ref, U8) | (T ref, U8)) and (T ref, U8) are one type, and
+ *   ((C ref, U8) | (C box, U8)) and (C box, U8) aren't.
  * - they're traits, interfaces or intersections that are equivalent only by
  *   their methods, and a member or type argument of either is X iso! or X trn!.
  *

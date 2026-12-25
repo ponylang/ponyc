@@ -1,4 +1,5 @@
 #include "isect.h"
+#include "../pass/expr.h"
 #include "cap.h"
 #include "reify.h"
 #include "subtype.h"
@@ -186,7 +187,8 @@ static const char* forbidden_kind(ast_t* member)
 
 // Appends the members of `isect` to `members`, with the members of nested
 // intersections and of aliases to intersections in place of them.
-static void collect_members(ast_t* isect, ast_t* members, alias_memo_t* seen)
+static void collect_members(ast_t* isect, ast_t* members, alias_memo_t* seen,
+  pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(isect); child != NULL;
     child = ast_sibling(child))
@@ -207,8 +209,22 @@ static void collect_members(ast_t* isect, ast_t* members, alias_memo_t* seen)
         continue;
     }
 
+    // A member is a value, so `(C ref | C box)` is `C box` here.
+    if(ast_id(member) == TK_UNIONTYPE)
+    {
+      ast_t* folded = fold_as_value(member, opt);
+
+      if(folded != member)
+      {
+        if(member != child)
+          ast_free_unattached(member);
+
+        member = folded;
+      }
+    }
+
     if(ast_id(member) == TK_ISECTTYPE)
-      collect_members(member, members, seen);
+      collect_members(member, members, seen, opt);
     else
       ast_append(members, member);
 
@@ -243,7 +259,7 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
   pass_opt_t* opt = check->opt;
   ast_t* members = ast_from(isect, TK_ISECTTYPE);
   alias_memo_t* seen = alias_memo_create();
-  collect_members(isect, members, seen);
+  collect_members(isect, members, seen, opt);
   alias_memo_free(seen);
 
   bool ok = true;

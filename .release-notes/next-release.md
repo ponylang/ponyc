@@ -11950,7 +11950,7 @@ You can also get the error if you list a trait next to a trait that already prov
 
 ## Fix wrong code when a type alias is declared after code that depends on it
 
-`ponyc` reduces `type ReadC is (C ref | C box)` to `C box`, because `C ref` is a subtype of `C box`. When such an alias was declared after code that depended on it, `ponyc` could treat it as the longer union in some places and as `C box` in others. A program that compiled could then crash, use a wrong value, or modify a `val`:
+`ponyc` reduced `type ReadC is (C ref | C box)` to `C box`, because `C ref` is a subtype of `C box`. When such an alias was declared after code that depended on it, `ponyc` could treat it as the longer union in some places and as `C box` in others. A program that compiled could then crash, use a wrong value, or modify a `val`:
 
 ```pony
 class C
@@ -11971,38 +11971,6 @@ primitive P[A: ReadC]
 ```
 
 Where you declare an alias like `ReadC` no longer changes what a program means. Some programs that `ponyc` rejected because of where an alias was declared now compile.
-
-Other programs no longer compile. With `ReadC` as a constraint or in the `iftype` guard of a method, `ponyc` could accept `C ref` if the alias was declared late. A constraint or guard of `C box` doesn't accept `C ref`, even though `C ref` is a subtype of `C box`, so `C ref` now never fits. A type argument that doesn't fit a constraint is an error, and a call uses the method without the guard if the guard doesn't match. To accept both in a constraint, use a capability set such as `C #read`, which also accepts `C val`:
-
-```pony
-// Before
-primitive P[A: ReadC]
-
-// After
-primitive P[A: C #read]
-```
-
-To accept both in a guard, name both:
-
-```pony
-// Before
-fun f(): String iftype A <: ReadC => "read"
-
-// After
-fun f(): String iftype A <: C ref or A <: C box => "read"
-```
-
-It is also an error now if `ponyc` can't decide whether a member of a type alias is redundant, because the answer depends on the alias itself, directly or through other aliases. For example, `C` is an `I` only if `A` has the member `C ref`, and then that member is redundant:
-
-```pony
-interface I
-  fun f[X: C ref](x: X): None
-
-class C
-  fun f[X: A](x: X): None => None
-
-type A is (C ref | I box)
-```
 
 ## Fix `iftype` method specializations in object literals
 
@@ -12279,7 +12247,7 @@ actor Main
     env.out.print(P[C ref]())
 ```
 
-`ponyc` now keeps each member that admits a type the others don't. The members don't need written capabilities: a `U8` now takes the `then` branch of `iftype A <: (Stringable | U8)`. This only applies to a union that you write out in the constraint, condition or guard. A type alias of `(C ref | C box)` is still `C box`, also as a constraint.
+`ponyc` now keeps each member that admits a type the others don't. The members don't need written capabilities: a `U8` now takes the `then` branch of `iftype A <: (Stringable | U8)`.
 
 This also fixes a soundness bug. In a method with a guard such as `iftype A <: C ref or A <: C box`, `ponyc` treated `A` as `C box` alone, and a program could use that to modify a `val`.
 
@@ -13581,7 +13549,7 @@ class Stream[A]
 
 It's now an error, as it already was with `Array[A]` in place of `Batch[A]`. A type argument that doesn't grow can also reach the limits now, if it has 32 or more generic aliases nested inside each other, or 10 or more of an alias like `type OrArray[X] is (X | Array[X])` that uses its type parameter twice. Fewer are enough if there are other generic types around or inside them, or if the alias uses its type parameter more often.
 
-Some types that the type checker accepts for each other are still separate in the running program, and a `match` between them can still take the wrong branch. The main ones are a type argument with `X iso!` where the other type has `X tag`, `X trn!` where the other has `X box`, and a union that gets a redundant member through a type alias or a type argument. With `type OrBox[X] is (X | C box)`, `Box[OrBox[C ref]]` is still separate from `Box[C box]`. The reverse is still true of types that differ only in a `^`: `Box[String iso]` and `Box[String iso^]` are one type in the running program.
+Some types that the type checker accepts for each other are still separate in the running program, and a `match` between them can still take the wrong branch. The main ones are a type argument with `X iso!` where the other type has `X tag`, and one with `X trn!` where the other has `X box`. The reverse is still true of types that differ only in a `^`: `Box[String iso]` and `Box[String iso^]` are one type in the running program.
 
 ## Fix `--sysroot` builds linking the build machine's file when the sysroot lacks one
 

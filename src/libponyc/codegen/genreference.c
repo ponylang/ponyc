@@ -96,20 +96,16 @@ LLVMValueRef gen_fieldptr(compile_t* c, ast_t* ast, reach_field_t** field)
 
   ast_t* l_type = deferred_reify(c->frame->reify, ast_type(left), c->opt);
 
-  // deferred_reify reifies typeparams against typeargs but doesn't
-  // unfold typealiasrefs. For an alias-typed receiver (whether a
-  // direct alias like `AliasInner is Inner` or a chain), l_type
-  // arrives as TK_TYPEALIASREF and make_fieldptr's TK_NOMINAL
-  // assertion fires. Unfold to the concrete head before passing in.
-  ast_t* unfolded = NULL;
-  if(ast_id(l_type) == TK_TYPEALIASREF)
+  // The type that has the field can be behind an alias. A type parameter of the
+  // receiver can also stand for a union of that type with several capabilities,
+  // such as `(C ref | C box)`, and any member of it has the same fields.
+  while((ast_id(l_type) == TK_TYPEALIASREF) || (ast_id(l_type) == TK_UNIONTYPE))
   {
-    unfolded = typealias_unfold(l_type);
-    if(unfolded != NULL)
-    {
-      ast_free_unattached(l_type);
-      l_type = unfolded;
-    }
+    ast_t* next = (ast_id(l_type) == TK_UNIONTYPE) ?
+      ast_dup(ast_child(l_type)) : typealias_unfold(l_type);
+    pony_assert(next != NULL);
+    ast_free_unattached(l_type);
+    l_type = next;
   }
 
   LLVMValueRef ret = make_fieldptr(c, l_value, l_type, ast_name(right),

@@ -57,6 +57,7 @@ enum
   // On a TK_SEQ, the bit is AST_FLAG_TYPE_FIELD_INIT.
   // On a TK_TYPEPARAM, the bit is AST_FLAG_THIS_NEVER_REF.
   // On a TK_THISTYPE, the bit is AST_FLAG_ENCLOSING_THIS.
+  // On a TK_TYPE, the bit is AST_FLAG_FOLDS_AS_VALUE.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -97,6 +98,9 @@ enum
   // can't be a bit that ast_setflag_tree sets, because that can reach a `this`
   // of the literal's own.
   AST_FLAG_ENCLOSING_THIS = AST_FLAG_IMPORT,
+  // On a TK_TYPE only (disjoint from the nodes above): folds_as_value is true
+  // for the alias's body.
+  AST_FLAG_FOLDS_AS_VALUE = AST_FLAG_IMPORT,
   // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
   AST_FLAG_MAY_BREAK    = 0x800000,

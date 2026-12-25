@@ -1,0 +1,5 @@
+class union
+class with alias union
+method union
+written out union
+only a box box

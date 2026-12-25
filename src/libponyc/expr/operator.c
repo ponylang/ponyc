@@ -299,8 +299,7 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
 
       // Variable type is the alias of the inferred type
       ast_t* a_type = alias(infer_type, opt);
-      ast_settype(left, a_type);
-      ast_settype(ast_child(left), a_type);
+      set_local_type(opt, left, a_type);
 
       // Store the inferred type in the type child, and flag the local so that
       // later checks can tell that the source gives no type for it.
@@ -1716,6 +1715,7 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
   if(jumps_away_no_value(opt, expr, "a cast operand"))
     return false;
 
+  fold_value(&type, opt);
   ast_t* expr_type = ast_type(expr);
   if(is_typecheck_error(expr_type))
     return false;

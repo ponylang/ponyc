@@ -2760,7 +2760,7 @@ static bool typeargs_differ(ast_t* a, ast_t* b, pass_opt_t* opt)
 
   while((a_arg != NULL) && (b_arg != NULL))
   {
-    if(!is_eqtype(a_arg, b_arg, NULL, opt))
+    if(!is_eqtype_exact(a_arg, b_arg, NULL, opt))
       return true;
 
     a_arg = ast_sibling(a_arg);

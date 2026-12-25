@@ -6516,7 +6516,7 @@ static overlap_t unify_as_written(query_t* q, ast_t* a, ast_t* b, overlap_t r)
 
   bool stopped = false;
 
-  if(is_eqtype_noting_guard(a, b, &stopped, q->opt))
+  if(is_eqtype_exact_noting_guard(a, b, &stopped, q->opt))
     return r;
 
   return stopped ? OVERLAP_INDETERMINATE : OVERLAP_NO;
