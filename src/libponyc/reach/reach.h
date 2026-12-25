@@ -466,6 +466,20 @@ uint32_t reach_vtable_index(reach_type_t* t, const char* name, pass_opt_t* opt);
  */
 bool reach_method_is_partial(reach_method_t* m);
 
+/** Return whether a method with the capability `cap` can have a receiver of the
+ * type that `def` defines.
+ *
+ * Without the FFI, a reference to a primitive is never iso, trn or ref, and a
+ * reference to an actor is never iso, trn or val.
+ */
+bool reach_can_have_receiver(ast_t* def, token_id cap);
+
+/** Return whether only a program that uses the FFI can run method m of type t.
+ *
+ * t can have such a method because a call on the receiver has to compile.
+ */
+bool reach_method_needs_ffi(reach_type_t* t, reach_method_t* m);
+
 /** Return the method in type t that has the same mangled name as m, or NULL.
  *
  * m is a method called `name` of a supertype of t. The result is the method

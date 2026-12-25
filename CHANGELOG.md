@@ -14,6 +14,8 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when a primitive's `eq` doesn't take the primitive ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
 - Fix wrong `pony-agent-server` answers in field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Fix wrong names, kinds, and reasons in the `scope` query of `pony-agent-server` ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
+- Fix the capability of `this` in a method that a primitive inherits ([PR #8723](https://github.com/ponylang/ponyc/pull/8723))
+- Fix compiler crash on calling a method on a primitive with a mutable receiver ([PR #8723](https://github.com/ponylang/ponyc/pull/8723))
 - Fix the `inspect` query of `pony-agent-server` for loop variables and array literals ([PR #8714](https://github.com/ponylang/ponyc/pull/8714))
 - Fix missing hover in `pony-lsp` on type names and loop variables ([PR #8714](https://github.com/ponylang/ponyc/pull/8714))
 - Fix missing hover in `pony-lsp` on `match` variables and type parameters ([PR #8714](https://github.com/ponylang/ponyc/pull/8714))

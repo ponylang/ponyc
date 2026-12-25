@@ -3500,9 +3500,8 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 }
 
 // `type`, the trait's type that `this` has in a provided body, with the
-// trait replaced by `entity` and the capability, ephemerality and arrow kept;
-// in a primitive, `this` is always val. NULL when `type` is not the type of a
-// value of the trait.
+// trait replaced by `entity` and the capability, ephemerality and arrow kept.
+// NULL when `type` is not the type of a value of the trait.
 static ast_t* entity_typed(ast_t* type, ast_t* entity, ast_t* at,
   pass_opt_t* opt)
 {
@@ -3513,9 +3512,6 @@ static ast_t* entity_typed(ast_t* type, ast_t* entity, ast_t* at,
 
   if(ast_id(nominal) != TK_NOMINAL)
     return NULL;
-
-  if(ast_id(entity) == TK_PRIMITIVE)
-    return type_for_class(opt, entity, at, TK_VAL, TK_NONE, true);
 
   ast_t* concrete = type_for_class(opt, entity, at,
     type_cap(nominal), type_eph(nominal), true);

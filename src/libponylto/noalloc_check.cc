@@ -209,7 +209,8 @@ static bool check_function(Function &F,
       if(CB == nullptr)
         continue;
 
-      if(CB->hasFnAttr(PONY_ATTR_NOALLOC))
+      if(CB->hasFnAttr(PONY_ATTR_NOALLOC) ||
+        CB->hasFnAttr(PONY_ATTR_NEEDS_FFI))
         continue;
 
       Function *callee = called_function(*CB);
@@ -400,6 +401,10 @@ PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &MAM)
       continue;
 
     checked = true;
+
+    if(F.hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+      continue;
+
     AllocInfo found = {};
 
     if(check_function(F, cache, found))

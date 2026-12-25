@@ -3719,6 +3719,36 @@ TEST_F(NoAllocIRTest, KeptCCallIsAnFFICall)
   EXPECT_NE(std::string::npos, errors[0].find("an FFI call")) << errors[0];
 }
 
+TEST_F(NoAllocIRTest, FunctionThatNeedsTheFFIPasses)
+{
+  // Its caller passes too, also if the function isn't \noalloc\.
+  const std::string ir =
+    "declare ptr @pony_alloc(ptr, i64)\n"
+    "define ptr @needs_ffi(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc(ptr %ctx, i64 32)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define ptr @caller(ptr %ctx) #1 {\n"
+    "  %p = call ptr @needs_ffi(ptr %ctx)\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "attributes #1 = { \"pony.noalloc\" \"pony.generated\" }\n";
+
+  for(const char* noalloc : {"\"pony.noalloc\"", ""})
+  {
+    parse((ir + "attributes #0 = { noinline " + noalloc +
+      " \"pony.needs_ffi\" \"pony.generated\" }\n").c_str());
+    run<pony::NoAllocCheck>();
+    EXPECT_TRUE(errors.empty()) << errors[0];
+  }
+
+  parse((ir + "attributes #0 = { noinline \"pony.noalloc\" "
+    "\"pony.generated\" }\n").c_str());
+  run<pony::NoAllocCheck>();
+  ASSERT_EQ(1u, errors.size());
+  EXPECT_NE(std::string::npos, errors[0].find("needs_ffi")) << errors[0];
+}
+
 TEST_F(NoAllocIRTest, CallThatCodegenMarkedPasses)
 {
   parse(

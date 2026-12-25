@@ -1135,7 +1135,8 @@ static void look_at_target(reach_type_t* sub, reach_method_t* m,
 
 // Tells NoAllocCheck (src/libponylto/noalloc_check.cc) about `call`, which
 // calls method m of a t through the vtable of its receiver. The check can't
-// follow such a call, but it checks each function that has PONY_ATTR_NOALLOC.
+// follow such a call, but it checks each function that has PONY_ATTR_NOALLOC,
+// unless only a program with the FFI can run it.
 // So if every function that the call can run has that attribute, the check can
 // skip the call. The function that sends a behaviour's message never has it.
 static void mark_virtual_call(compile_t* c, reach_type_t* t,
