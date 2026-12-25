@@ -63,3 +63,5 @@ primitive Text
   fun read[M: String val, N: Any val](): U8
     iftype N <: Sink[M] val and N <: PutsAny val => 0
 ```
+
+It's also an error if a class has a method of its own and `ponyc` can't decide the guard of an inherited specialization of that method. Some of those classes ran the wrong method before. To fix it, write the method without a guard and all of its specializations in the class, so it doesn't inherit any of them.

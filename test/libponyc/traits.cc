@@ -3089,7 +3089,8 @@ TEST_F(TraitsTest, GuardsThatDependOnEachOtherCantBeDecided)
 
   DO(test_expected_error_with_frame(src, "expr",
     "function body isn't the result type",
-    "cannot decide iftype specialization guard for method 'f'"));
+    "ponyc can't tell whether this method 'f' and the supertype's method below "
+    "are ever chosen for the same types"));
 }
 
 TEST_F(TraitsTest, GuardsOfTwoMethodsUseTheTypeArgumentsInConstraints)
@@ -9710,6 +9711,631 @@ TEST_F(TraitsTest, GuardWithAConstraintThatNamesItselfCanBeCompared)
     SetUp();
     DO(test_expected_errors(src.c_str(), "verify", errs));
   }
+}
+
+// A Step is a Guarded, because no type is both a NoG and a GivesG. ponyc
+// doesn't find that, and it finds no type arguments that show the opposite. So
+// it can't tell whether a Step is a Guarded.
+#define UNSHOWN_TYPES \
+  "class NoG\n" \
+  "interface HasG\n" \
+  "  fun box g(): Any val\n" \
+  "interface GivesG[X: Any val]\n" \
+  "  fun box g(): X\n" \
+  "interface Guarded\n" \
+  "  fun box m[M: Any val, G: Any val](): (U8 | String)\n" \
+  "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n" \
+  "class Step\n" \
+  "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n" \
+  "  fun box m[M: Any val, G: Any val](): (U8 | String)\n" \
+  "    iftype M <: NoG val => \"\"\n" \
+  "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
+
+// A check that compares an I1 with an I2 never ends, so it stops.
+#define STOPPING_TYPES \
+  "interface I1[X: Any #any]\n" \
+  "  fun box get(): X\n" \
+  "  fun box next(): I1[Array[X] ref] val\n" \
+  "interface I2[X: Any #any]\n" \
+  "  fun box get(): X\n" \
+  "  fun box next(): I2[Array[X] ref] val\n"
+
+// The type arguments decide each of these guards, so the specialization stays,
+// and there is no error.
+TEST_F(TraitsTest, InheritedGuardWithoutAProofIsUndecided)
+{
+  const char* traits[][2] = {
+    {"iftype A <: Step val", "A: Guarded val"},
+    {"iftype A <: Step val and A <: Guarded val", "A: Any #any"},
+    {"iftype A <: (Step val & Guarded val)", "A: Any #any"}};
+
+  for(auto& t : traits)
+  {
+    std::string src = std::string(UNSHOWN_TYPES) +
+      "trait T[A]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 " + t[0] + " => 1\n"
+      "class K[" + t[1] + "] is T[A]\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+
+    ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+    ASSERT_ID(TK_METHODGROUP, f);
+    ASSERT_EQ(ast_childcount(f), 2u);
+  }
+}
+
+// The check of NoProof only lacks a proof, but the one of GivesUp stops.
+TEST_F(TraitsTest, InheritedGuardWithoutAProofThatAlsoStopsIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES STOPPING_TYPES) +
+    "interface R\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
+    "  fun box next(): I1[Array[U8] ref] val\n"
+    "class NoProof\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: NoG val => \"\"\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
+    "  fun box next(): I1[Array[U8] ref] val => next()\n"
+    "class GivesUp\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val => 1\n"
+    "  fun box next(): I2[Array[U8] ref] val => next()\n"
+    "trait T[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: R val => 1\n"
+    "class K[A: (NoProof val | GivesUp val)] is T[A]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// ponyc finds no proof that the first guard shadows the second one, or that it
+// doesn't, so both specializations stay.
+TEST_F(TraitsTest, ShadowingWithoutAProofIsNoError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "primitive P[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "  fun f(): U8 iftype A <: Step val => 2\n"
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "  fun f(): U8 iftype A <: Step val => 2\n"
+    "class K[A: Any val] is T[A]\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  for(const char* name : {"P", "K"})
+  {
+    ast_t* f = ast_get(lookup_type(name), stringtab(opt.strtab, "f"));
+    ASSERT_ID(TK_METHODGROUP, f);
+    ASSERT_EQ(ast_childcount(f), 3u);
+  }
+}
+
+// The comparison of the last guard with the first one only lacks a proof, but
+// the one with the second guard stops.
+TEST_F(TraitsTest, ShadowingWithoutAProofThatAlsoStopsIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES STOPPING_TYPES) +
+    "class Both\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: NoG val => \"\"\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
+    "  fun box get(): U8 => 0\n"
+    "  fun box next(): I2[Array[U8] ref] val => next()\n"
+    "primitive Q[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "  fun f(): U8 iftype A <: I1[U8] val => 2\n"
+    "  fun f(): U8 iftype A <: Both val => 3\n";
+
+  const char* errs[] = {
+    "cannot decide whether a previous guard shadows this specialization",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// If Y is a Step val, the two guards differ. B's constraint allows that only if
+// a Step can be a Guarded. ponyc treats it as possible, because it can't rule
+// it out. So K's method goes in front of the inherited ones and replaces none.
+TEST_F(TraitsTest, OwnGuardThatDiffersOnlyIfAConstraintHoldsIsNoError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "trait T[A, D, P]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype D <: None => 1\n"
+    "  fun f(): U8 iftype A <: P => 2\n"
+    "class K[Y: Step #share, Z: (Guarded val | Step tag),\n"
+    "  B: ((Y | None) & Z), A: Any #any, D: Any #any]\n"
+    "  is T[A, D, Step tag]\n"
+    "  fun f(): U8 iftype A <: Y => 4\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+  ASSERT_ID(TK_METHODGROUP, f);
+  ASSERT_EQ(ast_childcount(f), 4u);
+}
+
+// The two guards hold for the same types if a Step is a Guarded. K's method
+// then takes the place of the inherited one, behind the one for D. If not, it
+// goes in front of both. Which one runs for a None as D depends on that.
+TEST_F(TraitsTest, OwnGuardThatMatchesOnlyWithAProofIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "trait T[A, D, P]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype D <: None => 1\n"
+    "  fun f(): U8 iftype A <: P => 2\n"
+    "class K[A: Any #any, D: Any #any]\n"
+    "  is T[A, D, (Step val | Guarded val)]\n"
+    "  fun f(): U8 iftype A <: Guarded val => 4\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// S is a Super if M's guard always holds for a Step, and that lacks a proof. A
+// no would silently select the wrong method.
+TEST_F(TraitsTest, GuardWithoutAProofInAComparisonGivesNoAnswer)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface Super\n"
+    "  fun box f[M: Step val](): U8\n"
+    "class S\n"
+    "  fun box f[M: Any val](): (U8 | String) => \"\"\n"
+    "  fun box f[M: Any val](): U8 iftype M <: Guarded val => 1\n"
+    "class Pick[A: Any val]\n"
+    "  fun box apply(): String => \"not a Super\"\n"
+    "  fun box apply(): String iftype A <: Super val => \"Super\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Pick[S val].apply()\n";
+
+  const char* errs[] = {
+    "cannot decide whether S val is a subtype of Super val in this iftype "
+      "condition",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "reach", errs));
+}
+
+// The two groups of methods agree whatever the guards turn out to be.
+TEST_F(TraitsTest, ConversionWithTheSameUnprovenGuardsOnBothSidesCompiles)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface Target\n"
+    "  fun box a[M: Guarded val](): (U8 | String)\n"
+    "  fun box a[M: Guarded val](): U8 iftype M <: Step val\n"
+    "class Impl\n"
+    "  fun box a[M: Guarded val](): (U8 | String) => 0\n"
+    "  fun box a[M: Guarded val](): U8 iftype M <: Step val => 1\n"
+    "primitive Use\n"
+    "  fun apply(i: Impl val): Target val => i\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+// The check of the guard on A in T is the first to need the methods of D. The
+// answer for the guard that D inherits from S must not depend on that check: it
+// stays an error, and D doesn't silently lose the specialization.
+TEST_F(TraitsTest, GuardOfAClassFirstUsedInAComparisonIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface HasF\n"
+    "  fun box f(): U8\n"
+    "interface Want\n"
+    "  fun box g(): (HasF val | None)\n"
+    "class Xx[E: Any val]\n"
+    "  fun box g(): (D val | None) => None\n"
+    "  fun box g(): None iftype E <: Guarded val => None\n"
+    "  fun box g(): (D val | None) iftype E <: Step val => None\n"
+    "trait T[A]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: Xx[Step val] val => 1\n"
+    "class K[A: Want val] is T[A]\n"
+    "trait S[B: Any val]\n"
+    "  fun box f(): U8 => 0\n"
+    "  fun box f(): U8 iftype B <: Guarded val => 1\n"
+    "class D is S[Step val]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    "cannot decide iftype specialization guard for inherited method 'k'",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// K's guard matches the second one of T. If the first one shadows that, K's
+// method goes in front of both, and if not, it takes the second one's place. C
+// satisfies both guards, so which one runs depends on that.
+TEST_F(TraitsTest, OwnGuardThatMatchesAMaybeShadowedOneIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface IStep\n"
+    "  fun box extra(): U8\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "class C\n"
+    "  fun box extra(): U8 => 0\n"
+    "  fun box m[M: Any val, G: Any val](): U8 => 5\n"
+    "trait T[A: Any val, P]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "  fun f(): U8 iftype A <: P => 2\n"
+    "class K[A: Any val] is T[A, IStep val]\n"
+    "  fun f(): U8 iftype A <: IStep val => 4\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// The check of m lacks a proof, and the one of next stops. The two are in one
+// class, so the missing proof hides the stop. The specialization stays, and its
+// guard is evaluated again when A's type argument is known.
+TEST_F(TraitsTest, InheritedGuardWithoutAProofInAClassThatStopsIsUndecided)
+{
+  std::string src = std::string(UNSHOWN_TYPES STOPPING_TYPES) +
+    "interface R\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
+    "  fun box next(): I1[Array[U8] ref] val\n"
+    "class B\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) => 0\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: NoG val => \"\"\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val => 1\n"
+    "  fun box next(): I2[Array[U8] ref] val => next()\n"
+    "trait T[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: R val => 1\n"
+    "class K[A: B val] is T[A]\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+  ASSERT_ID(TK_METHODGROUP, f);
+  ASSERT_EQ(ast_childcount(f), 2u);
+}
+
+// The check for shadowing in P ignores the missing proof, but Pick's guard
+// needs it.
+TEST_F(TraitsTest, GuardOnKnownTypesWithoutAProofAfterShadowingIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "primitive P[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "  fun f(): U8 iftype A <: Step val => 2\n"
+    "class Pick[A: Any val]\n"
+    "  fun box apply(): String => \"not a Guarded\"\n"
+    "  fun box apply(): String iftype A <: Guarded val => \"Guarded\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Pick[Step val].apply()\n";
+
+  const char* errs[] = {
+    "cannot decide whether Step val is a subtype of Guarded val in this "
+      "iftype condition",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "reach", errs));
+}
+
+// The message says that ponyc can't tell, not that the methods never match.
+TEST_F(TraitsTest, ConversionWithoutAProofSaysThatPonycCannotTell)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "primitive Use\n"
+    "  fun apply(s: Step val): Guarded val => s\n";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "Step val^ is not a subtype of Guarded val: ponyc can't tell whether this "
+    "method 'm' and the supertype's method below are ever chosen for the same "
+    "types"));
+}
+
+// For a Super[U8], the last f stands in for the unguarded one. S doesn't match
+// it, but the one before it is always chosen if a Step is a Guarded.
+TEST_F(TraitsTest, SupertypeGuardWithoutAProofInAComparisonGivesNoAnswer)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface Super[X: Any val]\n"
+    "  fun box f[M: Step val](): (U8 | String)\n"
+    "  fun box f[M: Step val](): String iftype M <: Guarded val\n"
+    "  fun box f[M: Step val](): U8 iftype X <: U8\n"
+    "class S\n"
+    "  fun box f[M: Step val](): String => \"\"\n"
+    "class Pick[A: Any val]\n"
+    "  fun box apply(): String => \"not a Super\"\n"
+    "  fun box apply(): String iftype A <: Super[U8] val => \"Super\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Pick[S val].apply()\n";
+
+  const char* errs[] = {
+    "cannot decide whether S val is a subtype of Super[U8 val] val in this "
+      "iftype condition",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "reach", errs));
+}
+
+// ponyc can't tell whether the first guard covers the first alternative of the
+// second one, but it doesn't cover the other. So the first guard doesn't shadow
+// the second one.
+TEST_F(TraitsTest, OwnGuardThatMatchesOneThatIsPartlyUnshadowedReplacesIt)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "  fun f(): U8 iftype A <: Step val or A <: U8 => 2\n"
+    "class K[A: Any val] is T[A]\n"
+    "  fun f(): U8 iftype A <: Step val or A <: U8 => 4\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+  ASSERT_ID(TK_METHODGROUP, f);
+  ASSERT_EQ(ast_childcount(f), 3u);
+}
+
+// An own method with no guard overrides an inherited one whose guard always
+// holds. An IStep is a Guarded, but ponyc finds no proof.
+TEST_F(TraitsTest, OwnUnguardedMethodAndAGuardThatMayAlwaysHoldIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface IStep\n"
+    "  fun box extra(): U8\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "class C\n"
+    "  fun box extra(): U8 => 0\n"
+    "  fun box m[M: Any val, G: Any val](): U8 => 5\n"
+    "trait T[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "class K[A: IStep val] is T[A]\n"
+    "  fun f(): U8 => 2\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// Not every Guarded has the method extra, so the inherited specialization stays
+// in front of the own method.
+TEST_F(TraitsTest, OwnUnguardedMethodAndAGuardThatCanFailIsNoError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface IStep\n"
+    "  fun box extra(): U8\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "class C\n"
+    "  fun box extra(): U8 => 0\n"
+    "  fun box m[M: Any val, G: Any val](): U8 => 5\n"
+    "trait T[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: IStep val => 1\n"
+    "class K[A: Guarded val] is T[A]\n"
+    "  fun f(): U8 => 2\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+  ASSERT_ID(TK_METHODGROUP, f);
+  ASSERT_EQ(ast_childcount(f), 2u);
+}
+
+// An IStep is a Guarded, but ponyc finds no proof. If the last inherited guard
+// always holds, its method stands in for the unguarded one, and K's method goes
+// in front of the one for D. If not, K's method takes the last one's place.
+TEST_F(TraitsTest, OwnGuardThatEqualsOneThatMayAlwaysHoldIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "\n"
+    "interface IStep\n"
+    "  fun box extra(): U8\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "class C\n"
+    "  fun box extra(): U8 => 0\n"
+    "  fun box m[M: Any val, G: Any val](): U8 => 5\n"
+    "trait T[A, D]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype D <: None => 1\n"
+    "  fun f(): U8 iftype A <: Guarded val => 2\n"
+    "class K[A: IStep val, D: Any #any] is T[A, D]\n"
+    "  fun f(): U8 iftype A <: Guarded val => 4\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// With an own method, ponyc has to know about every inherited guard. This one
+// would be safe to accept.
+TEST_F(TraitsTest, OwnGuardNextToOneWithoutAProofIsAnError)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "\n"
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Step val and A <: Guarded val => 1\n"
+    "class K[A: Any val] is T[A]\n"
+    "  fun f(): U8 iftype A <: U8 => 2\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+// A Mid is a Guarded, so T2 has T1's guarded method as its unguarded one. ponyc
+// finds no proof that a Step is a Guarded, but K gets the method from T2.
+TEST_F(TraitsTest, GuardProvenByTheTraitBetweenNeedsNoProofInTheClass)
+{
+  std::string src = std::string(UNSHOWN_TYPES) +
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "\n"
+    "interface Mid\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "trait T1[A]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded val => 1\n"
+    "trait T2[B: Mid val] is T1[B]\n"
+    "class K[E: Step val] is T2[E]\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+  ASSERT_ID(TK_FUN, f);
+  ASSERT_ID(TK_NONE, ast_childidx(f, 5));
+}
+
+// With S's own constraint on M, ponyc finds no proof that a Wide isn't a
+// Guarded. With Super's, it finds one for a Narrow: a WithG is no GivesG[Foo].
+// Only that one counts, so S is definitely not a Super.
+TEST_F(TraitsTest, GuardThatHasAProofOnlyForTheSupertypesConstraintsIsDecided)
+{
+  std::string src =
+    "class val Foo\n"
+    "class WithG\n"
+    "  fun box g(): Foo val => Foo\n"
+    "  fun box s(x: Foo val) => None\n"
+    "interface HasG\n"
+    "  fun box g(): Any val\n"
+    "interface GivesG[X: Any val]\n"
+    "  fun box g(): X\n"
+    "  fun box s(x: X)\n"
+    "interface Guarded\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
+    "interface Wide\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: WithG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "interface Narrow\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "    iftype M <: WithG val and M <: GivesG[Foo val] val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "interface Super\n"
+    "  fun box f[M: Narrow val](): U8\n"
+    "class S\n"
+    "  fun box f[M: Wide val](): (U8 | String) => \"\"\n"
+    "  fun box f[M: Wide val](): U8 iftype M <: Guarded val => 1\n"
+    "class Pick[A: Any val]\n"
+    "  fun box apply(): String => \"not a Super\"\n"
+    "  fun box apply(): String iftype A <: Super val => \"Super\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Pick[S val].apply()\n";
+
+  DO(test_compile(src.c_str(), "reach"));
+}
+
+// The alternative with a Guarded never holds, because a Step isn't a HasG. So
+// its missing proof doesn't count, and S is definitely not a Super.
+TEST_F(TraitsTest, AlternativeThatNeverHoldsNeedsNoProof)
+{
+  const char* guards[] = {
+    "M <: (Guarded val & HasG val) or M <: N",
+    "M <: N or M <: (Guarded val & HasG val)"};
+
+  for(const char* guard : guards)
+  {
+    std::string src = std::string(UNSHOWN_TYPES) +
+      "interface Super\n"
+      "  fun box f[M: Step val, N: Any val](): U8\n"
+      "class S\n"
+      "  fun box f[M: Any val, N: Any val](): (U8 | String) => \"\"\n"
+      "  fun box f[M: Any val, N: Any val](): U8\n"
+      "    iftype " + guard + " => 1\n"
+      "class Pick[A: Any val]\n"
+      "  fun box apply(): String => \"not a Super\"\n"
+      "  fun box apply(): String iftype A <: Super val => \"Super\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => Pick[S val].apply()\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "reach"));
+  }
+}
+
+// A U8 shows that Never isn't a Shower: it's an Adds[U8] and a Muls[U8]. The
+// two methods name no type that shows it.
+TEST_F(TraitsTest, GuardOnATypeParameterInItsOwnConstraintIsDecided)
+{
+  const char* src =
+    "interface val Adds[A]\n"
+    "  fun add(a: A): A\n"
+    "interface val Muls[A]\n"
+    "  fun mul(a: A): A\n"
+    "interface val Shower\n"
+    "  fun show[A: Adds[A] val](a: A): (String | None)\n"
+    "  fun show[A: Adds[A] val](a: A): String iftype A <: Muls[A] val\n"
+    "primitive Never\n"
+    "  fun show[A: Adds[A] val](a: A): (String | None) => None\n"
+    "class Pick[A: Any val]\n"
+    "  fun box apply(): String => \"not a Shower\"\n"
+    "  fun box apply(): String iftype A <: Shower => \"a Shower\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Pick[Never].apply()\n";
+
+  DO(test_compile(src, "reach"));
 }
 
 // Each type parameter names the one before it twice, so X12's exact type has

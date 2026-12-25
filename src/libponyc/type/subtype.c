@@ -53,11 +53,23 @@ static cap_compare_t* constraint_cap_compare(check_cap_t check_cap)
 static __pony_thread_local size_t expansive_guard_stops = 0;
 static __pony_thread_local size_t non_monotone_guard_stops = 0;
 
+// See subtype_set_unshown_is_no.
+static __pony_thread_local bool unshown_is_no = false;
+
+// See subtype_unshown_count.
+static __pony_thread_local size_t unshown_count = 0;
+
+// The number of comparisons of two types' methods in progress for which
+// subtype_can_recheck can be true, or SIZE_MAX if it's never true. And how many
+// times the result of a second check was used (see subtype_can_recheck).
+static __pony_thread_local size_t recheck_depth = 0;
+static __pony_thread_local size_t rechecks = 0;
+
 // How many times a check has stopped because of the checks in progress around
 // it or before it. The same check can have an answer elsewhere. A check without
 // an answer that didn't change this count, and that rests on no check in
-// progress, has none anywhere. Unlike the two counts above, nothing restores
-// it.
+// progress, has none anywhere. Unlike expansive_guard_stops
+// and non_monotone_guard_stops, nothing restores it.
 static __pony_thread_local size_t context_stops = 0;
 
 // How many comparisons of one type's methods with another's are in progress;
@@ -134,6 +146,10 @@ typedef struct simplified_methodgroup_t
   size_t spec_cap;
   size_t first_unresolved_spec_idx;
   bool indeterminate;
+
+  // Whether a guard is undecided because ponyc finds no proof. If that guard
+  // always holds, the unguarded method is never chosen.
+  bool unshown_guard;
 } simplified_methodgroup_t;
 
 static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
@@ -2796,6 +2812,9 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
   bool identity_sub = (super_canonical_tps != NULL) &&
     is_identity_reification(typeparams, typeargs);
+  size_t saved_depth = recheck_depth;
+  size_t saved_rechecks = rechecks;
+  recheck_depth = method_comparisons;
 
   for(ast_t* m = first_spec; m != NULL; m = ast_sibling(m))
   {
@@ -2804,8 +2823,12 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
     ast_t* r_spec_tps = guard_dup_rebound_typeparams(ast_childidx(r_spec, 2));
     iftype_eval_t e = IFTYPE_INDETERMINATE;
+    rechecks = 0;
     ast_t* simp_guard = guard_simplify_copy(ast_childidx(r_spec, 5), m,
       r_spec_tps, super_canonical_tps, &e, opt);
+
+    if((e == IFTYPE_UNDECIDED) && (rechecks > 0))
+      out->unshown_guard = true;
 
     ast_t* effective_tps =
       ((super_canonical_tps != NULL) &&
@@ -2882,7 +2905,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       continue;
     }
 
-    // A specialization whose reachability isn't decided is left out, and it
+    // A specialization is left out if the check of its reachability stopped. It
     // isn't one of the earlier guards that can shadow a later one. The group
     // is indeterminate, so no subtype check that uses it succeeds.
     if(shadow_indet)
@@ -2923,6 +2946,9 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     out->spec_tps[idx] = effective_tps;
     out->owned_spec_tps[idx] = r_spec_tps;
   }
+
+  recheck_depth = saved_depth;
+  rechecks = saved_rechecks;
 }
 
 // Enforce method-level structural requirements when either side's effective
@@ -3440,13 +3466,17 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
         ok = guard_rel_or(ok, cov);
       }
 
-      // A definite no needs type arguments that show it. The checks above can
-      // miss that there are none.
-      if((ok == GUARD_REL_NO) && !group_pair_fails_for_typeargs(sub_g, j,
-        super_g, i, conj, dst_tps, opt))
+      bool differ = (ok == GUARD_REL_NO);
+
+      // A definite no needs type arguments that show it, unless unshown_is_no
+      // is set. The checks above can miss that there are none.
+      if((ok == GUARD_REL_NO) && !unshown_is_no &&
+        !group_pair_fails_for_typeargs(sub_g, j, super_g, i, conj, dst_tps,
+          opt))
       {
         ok = GUARD_REL_INDETERMINATE;
         undecided = true;
+        unshown_count++;
       }
 
       if(ok == GUARD_REL_INDETERMINATE)
@@ -3458,8 +3488,8 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
       }
 
       // Say why the subtype's method doesn't override the supertype's for the
-      // types that satisfy both guards.
-      if((ok == GUARD_REL_NO) && (errorf != NULL) && (bounds != NULL))
+      // types that satisfy both guards, even if ponyc finds no such types.
+      if(differ && (errorf != NULL) && (bounds != NULL))
         fun_overrides_under_bounds(&s, &t, bounds, &expansive, errorf, opt);
 
       if(bounds != NULL)
@@ -3517,6 +3547,8 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
     }
 
     bool sig_stopped = sig_exp || sig_nm;
+    bool unshown = !sig_stopped &&
+      (sub_g->unshown_guard || super_g->unshown_guard);
 
     if(!sig_ok || bare_differs)
     {
@@ -3537,6 +3569,16 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
             ast_print_type(sub, opt->strtab),
             ast_print_type(super, opt->strtab));
         }
+        else if(unshown)
+        {
+          ast_error_frame(errorf, sub_g->effective_default_src,
+            "%s is not a subtype of %s: this method '%s' doesn't match the "
+            "supertype's, and ponyc can't tell whether the two are ever "
+            "chosen for the same types",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab),
+            ast_name(super_member_id));
+        }
         else if(!sig_stopped)
         {
           ast_error_frame(errorf, sub_g->effective_default_src,
@@ -3549,11 +3591,27 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
       }
 
       if(sig_nm)
+      {
         *indet_fail = true;
+      }
       else if(sig_exp)
+      {
         *exp_fail = true;
+      }
+      else if(unshown)
+      {
+        // This is a definite no only if it doesn't depend on the guards, such
+        // as for a different number of parameters.
+        check_method_structural_requirements(sub_g->effective_default,
+          super_g->effective_default, true, definite_fail, indet_fail, NULL,
+          opt);
+        *indet_fail = true;
+        unshown_count++;
+      }
       else
+      {
         *definite_fail = true;
+      }
     }
   }
 
@@ -3599,9 +3657,25 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
       if((rel == GUARD_REL_INDETERMINATE) || incomplete)
       {
         if((rel == GUARD_REL_INDETERMINATE) && expansive_only)
+        {
           *exp_fail = true;
-        else
-          *indet_fail = true;
+          continue;
+        }
+
+        *indet_fail = true;
+
+        if((errorf != NULL) && !incomplete)
+        {
+          group_method_t s = group_method(sub_g, j);
+          group_method_t t = group_method(super_g, i);
+          ast_error_frame(errorf, s.src,
+            "%s is not a subtype of %s: ponyc can't tell whether this method "
+            "'%s' and the supertype's method below are ever chosen for the "
+            "same types",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab), ast_name(super_member_id));
+          ast_error_frame(errorf, t.src, "the supertype's method");
+        }
 
         continue;
       }
@@ -5712,6 +5786,46 @@ void subtype_non_monotone_end(subtype_non_monotone_state_t saved)
   dontcare_exact = saved.dontcare_exact;
 }
 
+bool subtype_set_unshown_is_no(bool set)
+{
+  bool saved = unshown_is_no;
+  unshown_is_no = set;
+  return saved;
+}
+
+bool subtype_unshown_is_no(void)
+{
+  return unshown_is_no;
+}
+
+size_t subtype_unshown_count(void)
+{
+  return unshown_count;
+}
+
+bool subtype_can_recheck(size_t unshown)
+{
+  return !unshown_is_no && (method_comparisons == recheck_depth) &&
+    (unshown_count != unshown);
+}
+
+bool subtype_allow_recheck(bool allow)
+{
+  bool saved = (recheck_depth != SIZE_MAX);
+  recheck_depth = allow ? method_comparisons : SIZE_MAX;
+  return saved;
+}
+
+size_t subtype_rechecks(void)
+{
+  return rechecks;
+}
+
+void subtype_set_rechecks(size_t count)
+{
+  rechecks = count;
+}
+
 subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
 {
   subtype_isolated_state_t saved;
@@ -5726,6 +5840,10 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.subtree_poisoned = subtype_cache_subtree_poisoned_get();
   saved.dontcare_exact = dontcare_exact;
   saved.ignore_eph = cap_set_ignore_eph(false);
+  saved.unshown_is_no = subtype_set_unshown_is_no(false);
+  saved.unshown_count = unshown_count;
+  saved.recheck_depth = recheck_depth;
+  saved.rechecks = rechecks;
   saved.in_provides_retry = in_provides_retry;
   saved.top_level_active = top_level_active;
   saved.second_run = second_run;
@@ -5743,6 +5861,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   non_monotone_guard_stops = 0;
   subtype_pushes = 0;
   method_comparisons = 0;
+  recheck_depth = 0;
   temp_typeparam_depth = 0;
   subtype_cache_min_match_idx_set(INT_MAX);
   subtype_cache_subtree_poisoned_set(false);
@@ -5770,6 +5889,10 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   subtype_cache_subtree_poisoned_set(saved.subtree_poisoned);
   dontcare_exact = saved.dontcare_exact;
   cap_set_ignore_eph(saved.ignore_eph);
+  subtype_set_unshown_is_no(saved.unshown_is_no);
+  unshown_count = saved.unshown_count;
+  recheck_depth = saved.recheck_depth;
+  rechecks = saved.rechecks;
   in_provides_retry = saved.in_provides_retry;
   top_level_active = saved.top_level_active;
   second_run = saved.second_run;
@@ -5886,12 +6009,14 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
   return false;
 }
 
-// The bits of is_part_sub_part's cache mode: the check kind, whether `this` can
-// be ref, and whether is_subtype_exact_dontcare is running. The cache mode is
-// also the tag of each subtype assumption, apart from the structure assumptions
+// The bits of is_part_sub_part's cache mode: the check kind, whether
+// ephemerality is ignored, whether unshown_is_no is set, whether `this` can be
+// ref, and whether is_subtype_exact_dontcare is running. The cache mode is also
+// the tag of each subtype assumption, apart from the structure assumptions
 // below.
 #define CACHE_MODE_CHECK_CAP 0x0f
 #define CACHE_MODE_IGNORE_EPH 0x10
+#define CACHE_MODE_UNSHOWN_IS_NO 0x20
 #define CACHE_MODE_THIS_CAN_BE_REF 0x40
 #define CACHE_MODE_DONTCARE_EXACT 0x80
 
@@ -5924,6 +6049,7 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
   return (uint8_t)((uint8_t)check_cap |
     (cap_ignores_eph() ? CACHE_MODE_IGNORE_EPH : 0) |
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
+    (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
     (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
 }
 
@@ -6288,7 +6414,11 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       subtype_record_expansive_stop();
 
     if(kept.other)
+    {
+      // It isn't kept whether a proof was missing or a check stopped.
+      unshown_count++;
       subtype_record_guard_stop();
+    }
 
     return kept.ok;
   }
@@ -6525,7 +6655,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
         (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT |
-          CACHE_MODE_IGNORE_EPH))) :
+          CACHE_MODE_IGNORE_EPH | CACHE_MODE_UNSHOWN_IS_NO))) :
       cache_mode;
 
     // A call that mentions temporary type parameters doesn't use refuted pairs.
@@ -6550,9 +6680,14 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
           ast_print_type(super, opt->strtab));
 
         if(expansive)
+        {
           subtype_record_expansive_stop();
+        }
         else if(stopped)
+        {
+          unshown_count++;
           subtype_record_guard_stop();
+        }
 
         return false;
       }
@@ -6561,6 +6696,8 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     if(use_refuted && type_assume_refuted(TYPE_ASSUME_SUBTYPE, sub, super,
       cache_mode | REFUTED_TAG_STOPPED))
     {
+      // The tag doesn't say why the pair has no answer.
+      unshown_count++;
       subtype_record_no_answer(false);
       return false;
     }

@@ -2575,6 +2575,8 @@ static iftype_eval_t guard_eval_types(ast_t* l, ast_t* r, pass_opt_t* opt)
   return res;
 }
 
+static iftype_eval_t guard_eval_inhabited(ast_t* l, ast_t* r, pass_opt_t* opt);
+
 // guard_eval_types, for types that guard_flat_copy made.
 static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
   pass_opt_t* opt)
@@ -2585,6 +2587,13 @@ static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
   if(guard_type_has_unsatisfiable_isect(l, NULL, opt))
     return IFTYPE_INDETERMINATE;
 
+  return guard_eval_inhabited(l, r, opt);
+}
+
+// guard_eval_flat_types, for an `l` that has no unsatisfiable intersection.
+static iftype_eval_t guard_eval_inhabited(ast_t* l, ast_t* r, pass_opt_t* opt)
+{
+  size_t unshown = subtype_unshown_count();
   bool closed = is_type_closed(l, opt) && is_type_closed(r, opt);
   bool prov_indet = false;
 
@@ -2600,7 +2609,23 @@ static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
     exact_typeparam_fails(l, r, &ref_indet, opt))
     return IFTYPE_FALSE;
 
-  return (prov_indet || ref_indet) ? IFTYPE_INDETERMINATE : IFTYPE_UNDECIDED;
+  if(!prov_indet && !ref_indet)
+    return IFTYPE_UNDECIDED;
+
+  if(!subtype_can_recheck(unshown))
+    return IFTYPE_INDETERMINATE;
+
+  // Once the type arguments are known, a later evaluation decides the clause.
+  // So it can stay undecided if all that is missing is a proof.
+  subtype_set_unshown_is_no(true);
+  iftype_eval_t again = guard_eval_inhabited(l, r, opt);
+  subtype_set_unshown_is_no(false);
+
+  if(again == IFTYPE_INDETERMINATE)
+    return again;
+
+  subtype_set_rechecks(subtype_rechecks() + 1);
+  return IFTYPE_UNDECIDED;
 }
 
 // The clauses that one written clause `L <: R` splits into. All of them must
@@ -2754,6 +2779,48 @@ static void guard_clause_parts(ast_t* clause, ast_t* narrowing_owner,
 static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt);
 
+// For a check without an answer when all that could be missing is a proof (see
+// subtype_set_unshown_is_no). `res` is the result of the check, and `unshown`
+// is subtype_unshown_count from before it. If recheck_begin returns true, the
+// caller runs the check again and gives the result to recheck_end. The final
+// result is indeterminate if a check stopped again, and a no otherwise. A yes
+// also becomes a no, because it can rest on a no without a proof. Use these
+// only where a no means that ponyc can't show a yes.
+static bool recheck_begin(guard_rel_t res, size_t unshown)
+{
+  if((res != GUARD_REL_INDETERMINATE) || !subtype_can_recheck(unshown))
+    return false;
+
+  subtype_set_unshown_is_no(true);
+  return true;
+}
+
+static guard_rel_t recheck_end(guard_rel_t second)
+{
+  subtype_set_unshown_is_no(false);
+
+  if(second == GUARD_REL_INDETERMINATE)
+    return second;
+
+  subtype_set_rechecks(subtype_rechecks() + 1);
+  return GUARD_REL_NO;
+}
+
+// Whether ponyc can show that the clauses can't all hold.
+static guard_rel_t guard_parts_shown_unsatisfiable(guard_parts_t* parts,
+  pass_opt_t* opt)
+{
+  size_t unshown = subtype_unshown_count();
+  guard_rel_t res = guard_parts_unsatisfiable(parts->subs.items,
+    parts->sups.items, parts->subs.count, opt);
+
+  if(recheck_begin(res, unshown))
+    res = recheck_end(guard_parts_unsatisfiable(parts->subs.items,
+      parts->sups.items, parts->subs.count, opt));
+
+  return res;
+}
+
 // Evaluate the parts, which must all hold. They are those of one written
 // clause, or of all the clauses of an `and` guard. Parts that can each hold
 // are also checked together: `A <: U8` and `A <: String` can't both hold.
@@ -2761,10 +2828,8 @@ static iftype_eval_t guard_eval_parts(guard_parts_t* parts, pass_opt_t* opt)
 {
   bool any_indet = parts->cut_off;
   bool any_undec = false;
-  ast_vec_t subs;
-  ast_vec_t sups;
-  ast_vec_init(&subs);
-  ast_vec_init(&sups);
+  guard_parts_t open;
+  guard_parts_init(&open);
   iftype_eval_t res = IFTYPE_TRUE;
 
   for(size_t i = 0; (i < parts->subs.count) && (res != IFTYPE_FALSE); i++)
@@ -2781,15 +2846,14 @@ static iftype_eval_t guard_eval_parts(guard_parts_t* parts, pass_opt_t* opt)
 
     if(e != IFTYPE_TRUE)
     {
-      ast_vec_push(&subs, parts->subs.items[i]);
-      ast_vec_push(&sups, parts->sups.items[i]);
+      ast_vec_push(&open.subs, parts->subs.items[i]);
+      ast_vec_push(&open.sups, parts->sups.items[i]);
     }
   }
 
-  if((res != IFTYPE_FALSE) && (subs.count > 1))
+  if((res != IFTYPE_FALSE) && (open.subs.count > 1))
   {
-    guard_rel_t unsat = guard_parts_unsatisfiable(subs.items, sups.items,
-      subs.count, opt);
+    guard_rel_t unsat = guard_parts_shown_unsatisfiable(&open, opt);
 
     if(unsat == GUARD_REL_YES)
       res = IFTYPE_FALSE;
@@ -2797,8 +2861,9 @@ static iftype_eval_t guard_eval_parts(guard_parts_t* parts, pass_opt_t* opt)
       any_indet = true;
   }
 
-  ast_vec_free(&subs);
-  ast_vec_free(&sups);
+  // guard_parts_free would free the types too, and those belong to `parts`.
+  ast_vec_free(&open.subs);
+  ast_vec_free(&open.sups);
 
   if(res == IFTYPE_FALSE)
     return res;
@@ -3367,20 +3432,37 @@ static ast_t* make_clean_clause_copy(ast_t* clause, ast_t* narrowing_owner,
   return copy;
 }
 
+// Evaluates the guard `test`, which names the type parameters of the subtype's
+// method. With `can_reeval`, evaluates it again with those of the supertype's
+// method if that can give more, and gives only that result. Changes `test`.
+static iftype_eval_t eval_for_copy(ast_t* test, ast_t* sub_method_tps,
+  ast_t* super_method_tps, bool can_reeval, pass_opt_t* opt)
+{
+  size_t rechecks = subtype_rechecks();
+  iftype_eval_t e = guard_eval(test, NULL, opt);
+
+  if(can_reeval && ((e == IFTYPE_UNDECIDED) || (e == IFTYPE_INDETERMINATE)))
+  {
+    subtype_set_rechecks(rechecks);
+    guard_rebind_method_typeparams(test, sub_method_tps, super_method_tps);
+    e = guard_eval(test, NULL, opt);
+  }
+
+  // A result that is decided doesn't depend on a missing proof.
+  if(e != IFTYPE_UNDECIDED)
+    subtype_set_rechecks(rechecks);
+
+  return e;
+}
+
 static iftype_eval_t eval_clause_for_copy(ast_t* clause,
   ast_t* narrowing_owner, ast_t* sub_method_tps, ast_t* super_method_tps,
   bool can_reeval, pass_opt_t* opt)
 {
   ast_t* test = make_clean_clause_copy(clause, narrowing_owner, sub_method_tps,
     sub_method_tps);
-  iftype_eval_t e = guard_eval(test, NULL, opt);
-
-  if(can_reeval && ((e == IFTYPE_UNDECIDED) || (e == IFTYPE_INDETERMINATE)))
-  {
-    guard_rebind_method_typeparams(test, sub_method_tps, super_method_tps);
-    e = guard_eval(test, NULL, opt);
-  }
-
+  iftype_eval_t e = eval_for_copy(test, sub_method_tps, super_method_tps,
+    can_reeval, opt);
   ast_free_unattached(test);
   return e;
 }
@@ -3466,16 +3548,8 @@ ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
         ast_append(whole, make_clean_clause_copy(c, narrowing_owner,
           sub_method_tps, sub_method_tps));
 
-      iftype_eval_t together = guard_eval(whole, NULL, opt);
-
-      if(can_reeval && ((together == IFTYPE_UNDECIDED) ||
-        (together == IFTYPE_INDETERMINATE)))
-      {
-        guard_rebind_method_typeparams(whole, sub_method_tps,
-          super_method_tps);
-        together = guard_eval(whole, NULL, opt);
-      }
-
+      iftype_eval_t together = eval_for_copy(whole, sub_method_tps,
+        super_method_tps, can_reeval, opt);
       ast_free_unattached(whole);
       note_joint_eval(together, &any_false, &any_indet);
     }
@@ -5228,8 +5302,7 @@ static guard_rel_t guard_parts_cover_clauses(guard_parts_t* e,
   if(l->subs.count == 0)
     return GUARD_REL_NO;
 
-  guard_rel_t unsat = guard_parts_unsatisfiable(l->subs.items, l->sups.items,
-    l->subs.count, opt);
+  guard_rel_t unsat = guard_parts_shown_unsatisfiable(l, opt);
 
   if(unsat == GUARD_REL_YES)
     return GUARD_REL_NO;
@@ -6133,6 +6206,19 @@ static bool case_lost_bound(guard_parts_t* parts, guard_parts_t* exact,
   return false;
 }
 
+// Whether the current combination of capabilities is excluded: no types with
+// those capabilities satisfy the clauses `l`, or none satisfy the constraints.
+static guard_rel_t case_combination_excluded(guard_parts_t* l,
+  guard_parts_t* constraints, pass_opt_t* opt)
+{
+  guard_rel_t excluded = case_excluded(l, opt);
+
+  if(excluded == GUARD_REL_YES)
+    return excluded;
+
+  return guard_rel_or(excluded, case_never_holds(constraints, opt));
+}
+
 // Whether the clauses `e` cover the clauses `l` for the current combination of
 // capabilities. `params` and `args` are from case_exact_types. Sets `excluded`
 // to a yes if it finds that no type arguments give the combination, or that
@@ -6163,11 +6249,15 @@ static guard_rel_t case_compare(case_typeparam_t* list, ast_t* defs,
   case_refresh(defs, &exact_e, &exact_l);
   case_parts_update_caps(&exact_constraints);
 
-  *excluded = case_excluded(&exact_l, opt);
+  // A combination counts unless ponyc can show that it's excluded. It's unknown
+  // whether it counts if a check stops.
+  size_t unshown = subtype_unshown_count();
+  *excluded = case_combination_excluded(&exact_l, &exact_constraints,
+    opt);
 
-  if(*excluded != GUARD_REL_YES)
-    *excluded = guard_rel_or(*excluded,
-      case_never_holds(&exact_constraints, opt));
+  if(recheck_begin(*excluded, unshown))
+    *excluded = recheck_end(case_combination_excluded(&exact_l,
+      &exact_constraints, opt));
 
   size_t count = e->subs.count;
   size_t size = count * sizeof(guard_rel_t);
@@ -6641,18 +6731,62 @@ static void typearg_add_members(ast_t* type, ast_t* root, ast_vec_t* tries)
     typearg_add_members(child, root, tries);
 }
 
-// The type `name` of the builtin package, or NULL if there's none that `root`
-// can use without type arguments.
-static ast_t* typearg_builtin(const char* name, ast_t* root, pass_opt_t* opt)
+// The definition of a type that `type` names, or NULL if it names none.
+static ast_t* named_definition(ast_t* type)
 {
-  ast_t* def = ast_get(root, stringtab(opt->strtab, name));
+  if(ast_id(type) == TK_NOMINAL)
+    return (ast_t*)ast_data(type);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* def = named_definition(child);
+
+    if(def != NULL)
+      return def;
+  }
+
+  return NULL;
+}
+
+// A place in the program to look up the types of the builtin package from. The
+// type parameter `tp` and its root can be copies that are outside of the
+// program. Then this is where a type is defined that its constraint or a clause
+// names. NULL if there's none.
+static ast_t* typearg_scope(guard_parts_t* parts, ast_t* tp)
+{
+  ast_t* file = ast_nearest(typeparam_root(tp), TK_FILE);
+
+  if(file != NULL)
+    return file;
+
+  ast_t* def = named_definition(ast_childidx(tp, 1));
+
+  for(size_t i = 0; (def == NULL) && (i < parts->subs.count); i++)
+  {
+    def = named_definition(parts->sups.items[i]);
+
+    if(def == NULL)
+      def = named_definition(parts->subs.items[i]);
+  }
+
+  return (def != NULL) ? ast_nearest(def, TK_FILE) : NULL;
+}
+
+// The type `name` of the builtin package, or NULL if there's none that `scope`
+// can use without type arguments. `scope` can be NULL.
+static ast_t* typearg_builtin(const char* name, ast_t* scope, pass_opt_t* opt)
+{
+  if(scope == NULL)
+    return NULL;
+
+  ast_t* def = ast_get(scope, stringtab(opt->strtab, name));
 
   if((def == NULL) || ((ast_id(def) != TK_INTERFACE) &&
     (ast_id(def) != TK_CLASS) && (ast_id(def) != TK_PRIMITIVE)) ||
     (ast_id(ast_childidx(def, 1)) != TK_NONE))
     return NULL;
 
-  return type_builtin(opt, root, name);
+  return type_builtin(opt, scope, name);
 }
 
 // Add the type arguments in `type`, and those in them, to the types to try for
@@ -6743,6 +6877,7 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
   bool in_clause = parts_name_root(search->parts, root);
   bool has_bound = false;
   bool self_naming = names_root(constraint, root);
+  ast_t* scope = typearg_scope(search->parts, tp);
   ast_t* all = ast_from(tp, TK_ISECTTYPE);
 
   for(size_t i = 0; i < search->parts->subs.count; i++)
@@ -6787,7 +6922,7 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
     // type fits.
     if(self_naming)
     {
-      ast_t* any = typearg_builtin("Any", root, opt);
+      ast_t* any = typearg_builtin("Any", scope, opt);
 
       if(any != NULL)
       {
@@ -6801,7 +6936,7 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
     // of the constraint's type doesn't fit one of the type parameter's type.
     for(size_t i = 0; i < (sizeof(interfaces) / sizeof(interfaces[0])); i++)
     {
-      ast_t* member = typearg_builtin(interfaces[i], root, opt);
+      ast_t* member = typearg_builtin(interfaces[i], scope, opt);
 
       if(member == NULL)
         continue;
@@ -6824,7 +6959,7 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
 
     for(size_t i = 0; i < (sizeof(builtins) / sizeof(builtins[0])); i++)
     {
-      ast_t* builtin = typearg_builtin(builtins[i], root, opt);
+      ast_t* builtin = typearg_builtin(builtins[i], scope, opt);
 
       if(builtin == NULL)
         continue;
@@ -7336,6 +7471,7 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   size_t covers = SIZE_MAX;
   size_t undecided = SIZE_MAX;
   bool several = false;
+  size_t unshown = subtype_unshown_count();
 
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
@@ -7400,6 +7536,17 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
 
   subtype_non_monotone_end(saved_nm);
   opt->check.comparing_methods = saved_comparing;
+
+  if(recheck_begin(res, unshown))
+  {
+    size_t stopped = SIZE_MAX;
+    res = recheck_end(guard_set_shadows_3val(earlier, earlier_owners,
+      earlier_tps, count, later, later_owner, later_tps, typeargs, &stopped,
+      NULL, opt));
+
+    if(res == GUARD_REL_INDETERMINATE)
+      undecided = stopped;
+  }
 
   if(which != NULL)
   {

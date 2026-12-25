@@ -3528,7 +3528,8 @@ TEST_F(ReachTest, SearchInAProvidesCheckHasALimit)
 
   DO(test_expected_error_with_frame(src.c_str(), "reach",
     "type does not implement its provides list",
-    "cannot decide iftype specialization guard for method 'f'"));
+    "ponyc can't tell whether this method 'f' and the supertype's method below "
+    "are ever chosen for the same types"));
 }
 
 TEST_F(ReachTest, SearchTriesTypesForUnnamedTypeParametersLast)

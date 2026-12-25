@@ -27,7 +27,7 @@ interface val Scales
 
 primitive ScalesF64
   fun f[A: (Real[A] val & Number)](a: A): (A | None) => None
-  fun f[A: (Real[A] val & Number)](a: A): A iftype A <: F64 => a + a
+  fun f[A: (Real[A] val & Number)](a: A): A iftype A <: F64 => a
 
 primitive ScalesNone
   fun f[A: (Real[A] val & Number)](a: A): (A | None) => None
@@ -296,7 +296,7 @@ actor Main
     let checks = [ as (Bool | None):
       compares.f[U8](3).string() == "5"
       compares.f[U16](3).string() == "g"
-      match scales.f[F64](2) | let r: F64 => r == 4 else false end
+      match scales.f[F64](2) | let r: F64 => r == 2 else false end
     ]
     let subtypes = [ as (Bool | None):
       Is[Compares](ComparesU8)

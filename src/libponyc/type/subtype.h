@@ -135,6 +135,48 @@ subtype_non_monotone_state_t subtype_non_monotone_begin(void);
  */
 void subtype_non_monotone_end(subtype_non_monotone_state_t saved);
 
+/**
+ * Sets whether two guarded methods that don't match count as a definite no even
+ * if ponyc finds no type arguments that show it. If this isn't set, a check
+ * that depends on such a pair has no answer (see is_subtype_noting_guard). If
+ * it is set, a check has no answer only for the other reasons listed there, and
+ * a no isn't a proof. Such a no can also hide a stop in another part of the
+ * check. Returns the old setting, which the caller must restore. The type
+ * arguments are the proof of the no: other comments say that a proof is missing
+ * if ponyc finds none.
+ */
+bool subtype_set_unshown_is_no(bool set);
+
+bool subtype_unshown_is_no(void);
+
+/**
+ * Counts the checks without an answer where the reason can be a missing proof.
+ * If it is the same after a check as before, subtype_set_unshown_is_no makes no
+ * difference to that check.
+ */
+size_t subtype_unshown_count(void);
+
+/**
+ * Whether a check without an answer can be made again with
+ * subtype_set_unshown_is_no, to find out whether all that is missing is a
+ * proof. `unshown` is subtype_unshown_count from before the check. A caller
+ * that uses the second result adds one to subtype_rechecks. While the methods
+ * of two types are compared, only the simplification of their own guards can do
+ * this, because it takes into account that such a guard may always hold.
+ */
+bool subtype_can_recheck(size_t unshown);
+
+size_t subtype_rechecks(void);
+
+void subtype_set_rechecks(size_t count);
+
+/**
+ * Sets whether subtype_can_recheck can be true where it's called now. A
+ * comparison of two types' methods decides that for itself. Returns the old
+ * setting.
+ */
+bool subtype_allow_recheck(bool allow);
+
 // The work of the searches of guard_conj_find_typeargs.
 typedef struct
 {
@@ -159,6 +201,10 @@ typedef struct subtype_isolated_state_t
   bool subtree_poisoned;
   bool dontcare_exact;
   bool ignore_eph;
+  bool unshown_is_no;
+  size_t unshown_count;
+  size_t recheck_depth;
+  size_t rechecks;
   bool in_provides_retry;
   bool top_level_active;
   bool second_run;

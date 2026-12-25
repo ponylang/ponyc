@@ -249,8 +249,9 @@ typedef enum guard_typeargs_t
  * many pairs of clauses to compare over all the combinations of capabilities.
  * `which` is then the index of an earlier guard that couldn't be compared with
  * an alternative that nothing covers. `typeargs` says what the comparison uses
- * about type arguments. `which` and `together` can be NULL. Establishes a fresh
- * non-monotone boundary.
+ * about type arguments. `which` and `together` can be NULL. If all that is
+ * missing is a proof (see subtype_set_unshown_is_no), the result is
+ * GUARD_REL_NO. Establishes a fresh non-monotone boundary.
  */
 guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   ast_t** earlier_tps, size_t count, ast_t* later, ast_t* later_owner,
