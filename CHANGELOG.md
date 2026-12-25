@@ -595,6 +595,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix crashes and rejected programs from wrong subtype checks ([PR #8674](https://github.com/ponylang/ponyc/pull/8674))
 - Fix slow compilation of default arguments that call methods with default arguments ([PR #8672](https://github.com/ponylang/ponyc/pull/8672))
 - Fix slow compilation of type arguments when type aliases repeat ([PR #8689](https://github.com/ponylang/ponyc/pull/8689))
+- Fix errors and extra code for a `repeat` condition that can't be reached ([PR #8699](https://github.com/ponylang/ponyc/pull/8699))
 
 ### Added
 
