@@ -3,6 +3,7 @@
 #include "../expr/control.h"
 #include "../pass/traits.h"
 #include "../reach/reach.h"
+#include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
@@ -13,10 +14,11 @@
 #include "ponyassert.h"
 #include <string.h>
 
-// The check of a call can run twice. The first run reads each method as it is
+// The check of a call has two runs. The first run reads each method as it is
 // written, where a type parameter can be any type. If that finds an error, the
 // second run reads each method with the type arguments that it's called with.
-// If either run finds no error, the call is safe.
+// If both find an error, both run again and leave out types that no value can
+// have (only_possible). If any run finds no error, the call is safe.
 //
 // An instance is a method that the second run reads, with its type arguments.
 // The code that the second run starts in has one as well, without a method or
@@ -57,10 +59,17 @@ DECLARE_HASHMAP(instance_map, instance_map_t, instance_t);
 DEFINE_HASHMAP(instance_map, instance_map_t, instance_t, instance_hash,
   instance_cmp, instance_free);
 
-// The most instances that the second run reads for a call. This doesn't count
-// those that have only type parameters as type arguments, or none. A program
-// has a limited number of those, however its methods call each other.
+// The most instances that one second run reads. This doesn't count those that
+// have only type parameters as type arguments, or none. A program has a limited
+// number of those, however its methods call each other.
 #define MAX_INSTANCES 500
+
+// How many steps check_isect_call can take. A step is a type to check, or a
+// comparison of two types. The number can grow exponentially with the number of
+// unions in an intersection. This limits all calls in one second run together,
+// because that run can check a call again for each instance. In the first run,
+// it limits each call.
+#define MAX_ISECT_STEPS 1000
 
 typedef enum checked_status_t
 {
@@ -123,13 +132,20 @@ struct consumed_field_t
   // The reference to a local, a parameter or `this` that the path starts at.
   ast_t* root;
 
+  // Whether to leave out types that no value can have. A call that is an error
+  // without this can be safe with it.
+  bool only_possible;
+  // The first run's results without and with `only_possible`.
   checked_map_t checked;
+  checked_map_t checked_possible;
   // The second run's results for a call, and the instances that they are for.
   checked_map_t checked_instances;
   instance_map_t instances;
   instance_t start;
   // How many of the instances count for MAX_INSTANCES.
   size_t instance_count;
+  // How many steps the second run has taken, for MAX_ISECT_STEPS.
+  size_t instance_steps;
   size_t pass;
   checked_t* assumed;
   // The current pass relied on a method being safe that has an error.
@@ -200,11 +216,13 @@ static void free_instances(consumed_field_t* f)
   instance_map_destroy(&f->instances);
   memset(&f->instances, 0, sizeof(instance_map_t));
   f->instance_count = 0;
+  f->instance_steps = 0;
 }
 
 void consumed_field_free(consumed_field_t* f)
 {
   checked_map_destroy(&f->checked);
+  checked_map_destroy(&f->checked_possible);
   free_instances(f);
   POOL_FREE(consumed_field_t, f);
 }
@@ -467,8 +485,8 @@ static bool condition_never_holds(pass_opt_t* opt,
   return r;
 }
 
-static bool guard_never_holds(pass_opt_t* opt, deferred_reification_t* reify,
-  ast_t* guard)
+static bool specialization_never_runs(pass_opt_t* opt,
+  deferred_reification_t* reify, ast_t* guard)
 {
   switch(ast_id(guard))
   {
@@ -481,7 +499,7 @@ static bool guard_never_holds(pass_opt_t* opt, deferred_reification_t* reify,
     case TK_IFTYPEGUARD_AND:
       for(ast_t* g = ast_child(guard); g != NULL; g = ast_sibling(g))
       {
-        if(guard_never_holds(opt, reify, g))
+        if(specialization_never_runs(opt, reify, g))
           return true;
       }
       return false;
@@ -489,7 +507,7 @@ static bool guard_never_holds(pass_opt_t* opt, deferred_reification_t* reify,
     case TK_IFTYPEGUARD_OR:
       for(ast_t* g = ast_child(guard); g != NULL; g = ast_sibling(g))
       {
-        if(!guard_never_holds(opt, reify, g))
+        if(!specialization_never_runs(opt, reify, g))
           return false;
       }
       return true;
@@ -501,7 +519,11 @@ static bool guard_never_holds(pass_opt_t* opt, deferred_reification_t* reify,
 
 static checked_t* get_checked(consumed_field_t* f, instance_t* in, ast_t* ast)
 {
-  checked_map_t* map = (in == NULL) ? &f->checked : &f->checked_instances;
+  checked_map_t* map = &f->checked_instances;
+
+  if(in == NULL)
+    map = f->only_possible ? &f->checked_possible : &f->checked;
+
   checked_t key;
   key.ast = ast;
   key.instance = in;
@@ -695,7 +717,7 @@ static bool check_method_instance(consumed_field_t* f, pass_opt_t* opt,
   deferred_reification_t* reify = deferred_reify_dup_for(found,
     ast_childidx(method, 2), typeargs, opt);
 
-  if((guard != NULL) && guard_never_holds(opt, reify, guard))
+  if((guard != NULL) && specialization_never_runs(opt, reify, guard))
   {
     deferred_reify_free(reify);
     return true;
@@ -709,9 +731,12 @@ static bool check_method_instance(consumed_field_t* f, pass_opt_t* opt,
   return check_method(f, opt, in, method_ref, method, param);
 }
 
-// Replaces each viewpoint in `*astp` by its right side. A viewpoint only
-// changes capabilities, and nothing in the second run depends on those. In a
-// recursive method, a viewpoint in a type argument could keep growing.
+// Replaces each viewpoint in `*astp` by its right side. In a recursive method,
+// a viewpoint in a type argument could keep growing. A viewpoint only changes
+// capabilities, and only check_isect_call compares those. Dropping a viewpoint
+// is safe there, because the language allows only traits and interfaces with
+// the same capability in an intersection that isn't a constraint, and those
+// don't rule each other out. A constraint is compared as it's written.
 static void drop_viewpoints(ast_t** astp)
 {
   while(ast_id(*astp) == TK_ARROW)
@@ -878,6 +903,177 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
   }
 }
 
+typedef struct type_list_t
+{
+  ast_t* type;
+  struct type_list_t* next;
+} type_list_t;
+
+// The call that check_isect_call checks. `steps` counts for MAX_ISECT_STEPS.
+// The other fields are as for check_call_on_type.
+typedef struct isect_call_t
+{
+  instance_t* in;
+  ast_t* method_ref;
+  ast_t* receiver;
+  const char* name;
+  ast_t* typeargs;
+  size_t param;
+  size_t* steps;
+} isect_call_t;
+
+// Checks a call on a value whose type satisfies all types in `members` and in
+// `todo`. Such a type satisfies at least one member of each union, so this
+// checks each way to take one member of each. The call is safe if every way is.
+// A way is safe if one of its types is safe to call, or if the compiler can
+// tell that no type satisfies two of its types together. `members` has the
+// named types taken so far. Each of them is unsafe to call or doesn't have the
+// method. `error` is the first error for a type that was taken, or NULL.
+static bool check_isect_call(consumed_field_t* f, pass_opt_t* opt,
+  isect_call_t* call, type_list_t* todo, type_list_t* members,
+  const consumed_field_error_t* error)
+{
+  if(todo == NULL)
+  {
+    if(error == NULL)
+      return unresolved_method(f, call->method_ref);
+
+    f->error = *error;
+    return false;
+  }
+
+  if(++*call->steps > MAX_ISECT_STEPS)
+    return unresolved_method(f, call->method_ref);
+
+  ast_t* type = todo->type;
+  type_list_t* rest = todo->next;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        type_list_t next = {m, rest};
+
+        if(!check_isect_call(f, opt, call, &next, members, error))
+          return false;
+      }
+
+      return true;
+
+    case TK_ISECTTYPE:
+    {
+      size_t size = ast_childcount(type) * sizeof(type_list_t);
+      type_list_t* list = (type_list_t*)ponyint_pool_alloc_size(size);
+      type_list_t* next = list;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m), next++)
+      {
+        next->type = m;
+        next->next = (ast_sibling(m) != NULL) ? next + 1 : rest;
+      }
+
+      bool ok = check_isect_call(f, opt, call, list, members, error);
+      ponyint_pool_free_size(size, list);
+      return ok;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return unresolved_method(f, call->method_ref);
+
+      type_list_t next = {unfolded, rest};
+      bool ok = check_isect_call(f, opt, call, &next, members, error);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      // A viewpoint changes only the capability. So comparing its right side
+      // with other types can be wrong, for the same reason as for B! below.
+      if((rest != NULL) || (members != NULL))
+        break;
+
+      type_list_t next = {ast_childidx(type, 1), NULL};
+      return check_isect_call(f, opt, call, &next, NULL, error);
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      // If B is a C iso, B! is a C tag. So the constraint of B doesn't have the
+      // capability of a B!, and comparing it with other types can be wrong. If
+      // there are no other types, B's constraint is only compared with itself.
+      // B! refers to the same objects as B, so the result holds for B! too.
+      // This takes one constraint at a time, because typeparam_constraint goes
+      // past a B! in the constraint of another type parameter.
+      bool alone = (rest == NULL) && (members == NULL);
+
+      if((typeparam_constraint(type) != NULL) &&
+        (alone || is_plain_typeparamref(type)))
+      {
+        type_list_t next = {ast_childidx((ast_t*)ast_data(type), 1), rest};
+        return check_isect_call(f, opt, call, &next, members, error);
+      }
+
+      break;
+    }
+
+    default: {}
+  }
+
+  consumed_field_error_t type_error;
+
+  if(lookup_has_method(type, call->name))
+  {
+    if(check_call_on_type(f, opt, call->in, call->method_ref, call->receiver,
+      type, call->name, call->typeargs, call->param))
+      return true;
+
+    if(error == NULL)
+    {
+      type_error = f->error;
+      error = &type_error;
+    }
+  }
+
+  if(ast_id(type) != TK_NOMINAL)
+    return check_isect_call(f, opt, call, rest, members, error);
+
+  for(type_list_t* m = members; m != NULL; m = m->next)
+  {
+    if(++*call->steps > MAX_ISECT_STEPS)
+      return unresolved_method(f, call->method_ref);
+
+    if(guard_conjunction_unsatisfiable(&m->type, &type, 1, opt) ==
+      GUARD_REL_YES)
+      return true;
+  }
+
+  type_list_t taken = {type, members};
+  return check_isect_call(f, opt, call, rest, &taken, error);
+}
+
+// Checks the methods that a call of `name` on `type` can run, like
+// check_call_on_type. But for an intersection with unions in it, it leaves out
+// each way to take one member of each union in which the compiler can tell that
+// no type satisfies two of the types together.
+static bool check_possible_types(consumed_field_t* f, pass_opt_t* opt,
+  instance_t* in, ast_t* method_ref, ast_t* receiver, ast_t* type,
+  const char* name, ast_t* typeargs, size_t param)
+{
+  // The first run keeps its results for the next calls. So a result can't
+  // depend on how many steps other calls took.
+  size_t steps = 0;
+  isect_call_t call = {in, method_ref, receiver, name, typeargs, param,
+    (in == NULL) ? &steps : &f->instance_steps};
+  type_list_t todo = {type, NULL};
+  return check_isect_call(f, opt, &call, &todo, NULL, NULL);
+}
+
 // Checks the methods that a call of `name` on `type` can run, with the method
 // type arguments `typeargs` or NULL. The types are as they're written in the
 // code that `in` is for. The other parameters are as for check_call_on_type.
@@ -893,14 +1089,31 @@ static bool check_call_as_written(consumed_field_t* f, pass_opt_t* opt,
     param))
     return true;
 
-  if((in == NULL) || (in->reify == NULL))
-    return false;
+  ast_t* r_type = NULL;
+  ast_t* r_typeargs = NULL;
+  bool ok = false;
 
-  ast_t* r_type = deferred_reify(in->reify, type, opt);
-  ast_t* r_typeargs = (typeargs != NULL) ?
-    deferred_reify(in->reify, typeargs, opt) : NULL;
-  bool ok = check_call_on_type(f, opt, in, method_ref, receiver, r_type, name,
-    r_typeargs, param);
+  if((in != NULL) && (in->reify != NULL))
+  {
+    r_type = deferred_reify(in->reify, type, opt);
+
+    if(typeargs != NULL)
+      r_typeargs = deferred_reify(in->reify, typeargs, opt);
+
+    ok = check_call_on_type(f, opt, in, method_ref, receiver, r_type, name,
+      r_typeargs, param);
+  }
+
+  // This comes last because it can check many more methods, and MAX_INSTANCES
+  // counts them.
+  if(!ok && f->only_possible)
+  {
+    ok = check_possible_types(f, opt, in, method_ref, receiver, type, name,
+      typeargs, param) ||
+      ((r_type != NULL) && check_possible_types(f, opt, in, method_ref,
+        receiver, r_type, name, r_typeargs, param));
+  }
+
   ast_free_unattached(r_type);
   ast_free_unattached(r_typeargs);
   return ok;
@@ -1189,10 +1402,11 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
 // not, f->error is the error.
 //
 // A pass can end without an error although a method that it assumed safe has
-// one, because an intersection type needs only one safe member. Then the
-// assumption can have hidden an error, so another pass runs, which starts with
-// that error known. The number of methods, default arguments and iftypes, and
-// of their instances in the second run, limits the number of passes.
+// one, because an intersection type needs only one safe member, or because no
+// type satisfies the member with the error together with another member. Then
+// the assumption can have hidden an error, so another pass runs, which starts
+// with that error known. The number of methods, default arguments and iftypes,
+// and of their instances in the second run, limits the number of passes.
 static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* ast, check_fn_t check)
 {
@@ -1236,24 +1450,45 @@ static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
 // exclude. If the second run couldn't read a method, it's the first run's. That
 // happens at a limit, or in a copied default argument whose types make no sense
 // with the type arguments.
-static bool has_error(consumed_field_t* f, pass_opt_t* opt, ast_t* ast,
-  check_fn_t check, consumed_field_error_t* error)
+static bool both_runs_have_error(consumed_field_t* f, pass_opt_t* opt,
+  ast_t* ast, check_fn_t check, consumed_field_error_t* error)
 {
   if(check_run(f, opt, NULL, ast, check))
     return false;
 
-  consumed_field_error_t first = f->error;
+  *error = f->error;
 
-  // The limit is for each call, so that the result for a call doesn't depend on
-  // the calls before it.
+  // Each second run counts its instances from zero, so that the result for a
+  // call doesn't depend on the calls before it.
   free_instances(f);
 
   if(check_run(f, opt, &f->start, ast, check))
     return false;
 
-  *error = (f->error.kind == CONSUMED_FIELD_UNRESOLVED_METHOD) ? first :
-    f->error;
+  if(f->error.kind != CONSUMED_FIELD_UNRESOLVED_METHOD)
+    *error = f->error;
+
   return true;
+}
+
+// Whether `check` finds an error in `ast`. Sets `error` to it.
+static bool has_error(consumed_field_t* f, pass_opt_t* opt, ast_t* ast,
+  check_fn_t check, consumed_field_error_t* error)
+{
+  // Check without only_possible first. With it, the check reads more code, so
+  // it can reach a limit in a call that is safe without it.
+  if(!both_runs_have_error(f, opt, ast, check, error))
+    return false;
+
+  consumed_field_error_t possible;
+  f->only_possible = true;
+  bool r = both_runs_have_error(f, opt, ast, check, &possible);
+  f->only_possible = false;
+
+  if(r && (possible.kind != CONSUMED_FIELD_UNRESOLVED_METHOD))
+    *error = possible;
+
+  return r;
 }
 
 bool consumed_field_call_error(consumed_field_t* f, pass_opt_t* opt,

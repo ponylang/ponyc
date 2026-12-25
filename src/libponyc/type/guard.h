@@ -345,7 +345,9 @@ void guard_bounds_free(guard_bounds_t* bounds);
  * `A <: String` can each hold, and can't both hold. Left sides that are
  * written differently, such as `A` and `A!`, are checked apart, so the answer
  * can be GUARD_REL_NO for clauses that can't all hold. GUARD_REL_YES is
- * always right. Establishes a fresh non-monotone boundary.
+ * always right. A left side that isn't a reference to a type parameter, such
+ * as `C val`, stands for every type that satisfies it as a constraint.
+ * Establishes a fresh non-monotone boundary.
  */
 guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt);

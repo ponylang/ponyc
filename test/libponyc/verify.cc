@@ -40793,18 +40793,19 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
 {
   // The default that should run is the one of the receiver's own method. The one
   // that does run is the copy in the call, which can be another method's (issue
-  // #7243). So every default of a union has to be valid. An intersection needs,
-  // for each omitted argument, a valid copy and one member whose default for it
-  // is valid. That can be another member for each argument. In
+  // #7243). So every default of a union has to be valid. For each omitted
+  // argument, an intersection needs a valid copy. Each type that satisfies the
+  // intersection also needs a member whose default for that argument is valid.
+  // It doesn't have to be the same member for each type or each argument. In
   // `intersection_copy`, `copied_default` and `trait_copy`, only the copy breaks
   // the rule. A trait's default says nothing about the receiver's.
   const char* src =
     "class iso K\n"
     "primitive W\n"
     "  fun w(c: C): U8 => c.a = K; 1\n"
-    "class Safe\n"
+    "class Safe is SafeTrait\n"
     "  fun f(x: U8 = 0, y: U8 = 0) => None\n"
-    "class Bad\n"
+    "class Bad is SafeTrait\n"
     "  fun f(x: U8 = 0, y: U8 = W.w(C)) => None\n"
     "class Other\n"
     "  fun f(x: U8 = 1, y: U8 = 1) => None\n"
@@ -42318,12 +42319,12 @@ TEST_F(VerifyTest, ArrayLiteralInCopiedDefaultRejected)
   DO(check_nth_info(2, 1, "'a' is consumed here", 23, 15));
 }
 
-TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodRejected)
+TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodCompiles)
 {
-  // These programs are valid. Each class has a field with the name of the
-  // method, so it isn't a `HasF`, and the then branch can't run. The iftype's
-  // condition still names the type parameter `B`, so the compiler checks both
-  // branches.
+  // Each class has a field with the name of the method, so it isn't a `HasF`,
+  // and the then branch can't run. The iftype's condition still names the type
+  // parameter `B`, so the compiler checks both branches. In the then branch, no
+  // type satisfies the constraint of `A`.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -42359,21 +42360,13 @@ TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodRejected)
     "  fun ref embed_field[B: Any val](d: TakenEmbed[B]) =>\n"
     "    a = (Sink(consume a); d.g(); K)";
 
-  DO(check_all_errors(src, {
-    {28, 28, CANT_CALL("g", "a"),
-      {{20, 59, INFO_UNKNOWN_METHOD("f")},
-        {28, 15, "'a' is consumed here"}}},
-    {30, 28, CANT_CALL("g", "a"),
-      {{20, 59, INFO_UNKNOWN_METHOD("f")},
-        {30, 15, "'a' is consumed here"}}},
-    {32, 28, CANT_CALL("g", "a"),
-      {{20, 59, INFO_UNKNOWN_METHOD("f")},
-        {32, 15, "'a' is consumed here"}}}}));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(VerifyTest, FieldWithMethodNameBehindViewpointOrAliasRejected)
 {
-  // As FieldWithMethodNameInProvidedMethodRejected, but the object is behind a
+  // These programs are valid too. They are as in
+  // FieldWithMethodNameInProvidedMethodCompiles, but the object is behind a
   // viewpoint or an alias. There the type loses what the iftype narrowed it to.
   // It is the class, which has a field with the name of the method.
   const char* src =
@@ -42949,10 +42942,585 @@ TEST_F(VerifyTest, RecursiveCallsAfterConsumeFindError)
   DO(check_nth_info(1, 1, "'a' is consumed here", 11, 15));
 }
 
+static const char* const isect_prefix =
+  "class iso K\n"
+  "primitive Sink\n"
+  "  fun apply(k: K iso) => None\n"
+  "trait Named\n"
+  "  fun name(c: C)\n"
+  "trait Named2\n"
+  "  fun name(c: C)\n"
+  "class Safe is (Named & Named2)\n"
+  "  fun name(c: C) => None\n"
+  "class Safe2 is Named\n"
+  "  fun name(c: C) => None\n"
+  "class Bad is Named\n"
+  "  fun name(c: C) => c.f = K\n"
+  "class Bad2 is Named2\n"
+  "  fun name(c: C) => c.f = K\n"
+  "class NoName\n"
+  "class SafeTag is Named\n"
+  "  fun tag name(c: C) => None\n"
+  "class BadTag is Named\n"
+  "  fun tag name(c: C) => c.f = K\n"
+  "class BadG[X] is Named\n"
+  "  fun name(c: C) => c.f = K\n"
+  "type SafeOrBad is (Safe | Bad)\n"
+  "class C\n"
+  "  var f: K iso\n"
+  "  new create() => f = K\n";
+
+// The program with a method that has the type parameters `typeparams` and calls
+// `a.name(this)` while `f` is consumed. The call is in an iftype with the
+// condition `condition`, if that isn't NULL.
+static std::string isect_program(const char* typeparams, const char* condition)
+{
+  std::string call = "a.name(this)";
+
+  if(condition != NULL)
+    call = std::string("iftype ") + condition + " then " + call + " end";
+
+  return std::string(isect_prefix) + "  fun ref go[" + typeparams +
+    "](a: A) =>\n"
+    "    f = (Sink(consume f); " + call + "; K)";
+}
+
+TEST_F(VerifyTest, CallOnConstraintWhoseTypesAreSafeCompiles)
+{
+  const char* cases[][2] =
+  {
+    {"A: (Named & Safe)", NULL},
+    {"A: (Named & (Safe | Safe2))", NULL},
+    {"A: ((Bad | Named) & Safe)", NULL},
+    // A type can't be two classes, so A is a Safe.
+    {"A: ((Safe | Bad) & (Safe | Safe2))", NULL},
+    {"A: ((Safe | Bad) & (Safe | Bad2))", NULL},
+    {"A: ((Safe | Bad) & (Safe | Bad2) & (Bad2 | Safe | Bad))", NULL},
+    {"A: (SafeOrBad & (Safe | Bad2))", NULL},
+    {"B: (Safe | Bad), A: (B & (Safe | Bad2))", NULL},
+    {"A: ((Safe | NoName) & Named)", NULL},
+    // Bad isn't a Named2.
+    {"A: ((Safe | Bad) & (Safe | Named2))", NULL},
+    {"A: (Safe | Bad)", "A <: Safe"},
+    {"A: (Safe | Bad)", "A <: (Safe | Bad2)"},
+    // Only the capability rules Bad out.
+    {"A: ((Bad ref | Safe val) & Named #share)", NULL},
+    {"A: (Safe val | Bad ref)", "A <: Named #share"},
+    {"A: (Safe val | Bad ref)", "A! <: Named #share"},
+    // A type can be a Named ref or a Named2 val, but not both.
+    {"A: ((Named ref | Safe val) & (Safe ref | Named2 val))", NULL},
+    {"A: ((Safe | BadG[U8]) & (Safe | BadG[String]))", NULL},
+    // B is a Safe, so B! is one too.
+    {"B: ((Safe | Bad) & (Safe | Bad2)), A: B!", NULL},
+    // B has no constraint, so it says nothing about the method.
+    {"B, A: (B & (Safe | Bad) & (Safe | Bad2))", NULL},
+    {"B, A: (B & Safe)", NULL},
+    {"B, A: ((B | Named ref) & Safe)", NULL},
+    {"B, A: Named ref", "A <: (B & Safe)"},
+    {"X: Y, Y: X, A: (X & Safe)", NULL},
+    // No type satisfies these.
+    {"A: Safe", "A <: Bad"},
+    {"A: Bad", "A <: Bad2"},
+    // An iso can be used as a val, but `iso^` doesn't satisfy a val constraint.
+    {"A: (SafeTag val | BadTag iso)", "A^ <: Named val"},
+    {"A: (SafeTag val | BadTag trn)", "A^ <: Named #share"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c[0]) + ((c[1] != NULL) ? c[1] : ""));
+    DO(test_compile(isect_program(c[0], c[1]).c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithManyUnions)
+{
+  // There are 5^20 ways to take a member of each union. Only the one that takes
+  // Safe every time is possible.
+  std::string constraint = "A: (Named";
+  std::string types;
+
+  for(int i = 0; i < 20; i++)
+  {
+    constraint += " & (";
+
+    for(int j = 0; j < 4; j++)
+    {
+      std::string name = "K" + std::to_string((i * 4) + j);
+      types += "\nclass " + name + " is Named\n  fun name(c: C) => c.f = K";
+      constraint += name + " | ";
+    }
+
+    constraint += "Safe)";
+  }
+
+  constraint += ")";
+  DO(test_compile((isect_program(constraint.c_str(), NULL) + types).c_str(),
+    "verify"));
+
+  // Safe, Safe2, Bad and Bad2 are each an I0 and an I1, so all the ways to take
+  // those are possible. The call is safe, because A can't be a Bad. With 20
+  // such unions, the compiler reaches MAX_ISECT_STEPS before it has checked all
+  // the ways. The last program doesn't need that check, because Safe and Safe2
+  // are both safe.
+  types = "\ninterface I0\ninterface I1";
+
+  struct { int count; const char* last; bool compiles; } cases[] =
+  {
+    {3, "(Safe | Bad) & (Safe | Bad2)", true},
+    {20, "(Safe | Bad) & (Safe | Bad2)", false},
+    {20, "(Safe | Safe2)", true}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::to_string(c.count) + c.last);
+    TearDown();
+    SetUp();
+    constraint = "A: (";
+
+    for(int i = 0; i < c.count; i++)
+      constraint += "(I0 | I1) & ";
+
+    constraint += std::string(c.last) + ")";
+    std::string src = isect_program(constraint.c_str(), NULL) + types;
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+    }
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithUnsafeTypeRejected)
+{
+  // The last column says whether the error is about a method whose code the
+  // compiler doesn't know.
+  struct case_t
+  {
+    const char* typeparams;
+    const char* condition;
+    bool unknown;
+  };
+
+  case_t cases[] =
+  {
+    {"A: (Named & (Safe | Bad))", NULL, true},
+    {"A: ((Bad | Named) & Named2)", NULL, true},
+    {"A: ((Safe | Bad) & (Safe2 | Bad))", NULL, false},
+    {"A: ((Safe | Bad) & (Safe | Bad2 | Bad))", NULL, false},
+    {"A: (SafeOrBad & (Safe2 | Bad))", NULL, false},
+    {"B: (Safe | Bad), A: (B & (Safe2 | Bad))", NULL, false},
+    // Another class can be a Named and a Named2, and its method can be unsafe.
+    {"A: ((Safe | Named) & (Safe | Named2))", NULL, true},
+    {"A: ((Bad ref | Safe val) & Named #read)", NULL, false},
+    {"A: (Safe | Bad)", "A <: (Safe2 | Bad)", false},
+    {"B, A: ((Safe | Bad) & B)", NULL, false},
+    // X can be U8.
+    {"X: Any val, A: ((Safe | BadG[X]) & (Safe | BadG[U8]))", NULL, false},
+    // B! can have another capability than B: `iso!` is a tag, and `trn!` is a
+    // box.
+    {"B: (BadTag iso | SafeTag tag), A: (B! & Named tag)", NULL, false},
+    {"B: BadTag iso, A: ((B! | SafeTag tag) & Named tag)", NULL, false},
+    {"B: (BadTag iso | SafeTag tag), X: B!, A: (X & Named tag)", NULL, false},
+    {"B: (BadTag iso | SafeTag tag), X: B!, A: (X! & Named tag)", NULL, false},
+    {"B: BadTag iso, X: B!, A: (Named tag & X)", NULL, true},
+    {"B: (BadTag trn | SafeTag box), A: (B! & Named box)", NULL, false},
+    {"B: (BadTag iso | SafeTag tag), A: B!", "A <: Named tag", false},
+    {"B: Named iso, A: (SafeTag iso | BadTag tag)", "A <: B!", false},
+    // An iso or a trn can be the A here: `iso!` is a tag, and `trn!` is a box.
+    {"A: (SafeTag tag | BadTag iso)", "A! <: Named tag", false},
+    {"A: (SafeTag tag | BadTag iso)", "A! <: (Named tag & Any tag)", false},
+    {"A: (SafeTag val | BadTag trn)", "A! <: Named box", false},
+    {"A: (SafeTag box | BadTag trn)", "A! <: Named box", false},
+    {"A: (SafeTag box | BadTag trn)", "A! <: Named #read", false}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.typeparams) +
+      ((c.condition != NULL) ? c.condition : ""));
+    std::string src = isect_program(c.typeparams, c.condition);
+    const char* error =
+      c.unknown ? CANT_CALL_UNKNOWN("name", "f") : CANT_CALL("name", "f");
+    TEST_ERRORS_1(src.c_str(), error);
+    // CANT_CALL is the start of CANT_CALL_UNKNOWN.
+    ASSERT_STREQ(error, errors_get_first(opt.check.errors)->msg);
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithManyInterfaces)
+{
+  // A is always a Safe. The compiler compares each two interfaces. With 60, the
+  // comparisons reach MAX_ISECT_STEPS.
+  struct { int count; bool compiles; } cases[] = {{30, true}, {60, false}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.count);
+    std::string constraint = "A: (";
+    std::string types;
+
+    for(int i = 0; i < c.count; i++)
+    {
+      std::string name = "J" + std::to_string(i);
+      types += "\ninterface " + name;
+      constraint += name + " & ";
+    }
+
+    constraint += "(Safe | Bad) & (Safe | Bad2))";
+    std::string src = isect_program(constraint.c_str(), NULL) + types;
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithManyUnionsOfTypeParametersRejected)
+{
+  // An X says nothing about the other types, so there's nothing to compare it
+  // with. The ways to take an X or a Y still have to count for MAX_ISECT_STEPS.
+  // A can only be a Safe, but the compiler stops before it has checked all.
+  std::string constraint = "X, Y, A: ((";
+
+  for(int i = 0; i < 20; i++)
+    constraint += "(X | Y) & ";
+
+  constraint += "Safe) | (Bad & Bad2))";
+  std::string src = isect_program(constraint.c_str(), NULL);
+  TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+}
+
+TEST_F(VerifyTest, CallOnFieldWithConstraintBehindViewpoint)
+{
+  // The type of `h.d` is a viewpoint. If the field's type is a union, each
+  // member is one. In the second constraint, A can be a Bad.
+  struct { const char* constraint; const char* field; bool compiles; } cases[] =
+  {
+    {"((Safe | Bad) & (Safe | Bad2))", "A", true},
+    {"((Safe | Bad) & (Safe2 | Bad))", "A", false},
+    {"((Safe | Bad) & (Safe | Bad2))", "(A | Safe2)", true},
+    {"((Safe | Bad) & (Safe2 | Bad))", "(A | Safe2)", false}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.constraint) + " " + c.field);
+    std::string typeparams = std::string("[A: ") + c.constraint + "]";
+    std::string src = std::string(isect_prefix) +
+      "  fun ref go" + typeparams + "(h: Holder[A] box) =>\n"
+      "    f = (Sink(consume f); h.d.name(this); K)\n"
+      "class Holder" + typeparams + "\n"
+      "  let d: " + c.field + "\n"
+      "  new create(d': " + c.field + ") => d = d'";
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {CANT_CALL("name", "f"), NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithManyInstancesCompiles)
+{
+  // Grow.name reaches methods with more than MAX_INSTANCES instances. So the
+  // compiler can check those methods only as they're written. S.name is safe
+  // only with the type arguments that it passes, so it has to be checked before
+  // Grow.name.
+
+  struct { const char* members; const char* call; } cases[] =
+  {
+    // A is always an S.
+    {
+      "  fun ref go[B: ((Bad | Grow | S) & (Bad2 | Grow | S)), A: (B & S)]\n"
+      "    (a: A) =>\n"
+      "    f = (Sink(consume f); a.name(this); K)\n",
+      "    c.go[S, S](S)"
+    },
+    // S is a type argument.
+    {
+      "  fun ref call_s[A: ((Bad | Grow | S) & (Bad2 | Grow | S))](a: A) =>\n"
+      "    a.name(this)\n"
+      "  fun ref go(s: S) =>\n"
+      "    f = (Sink(consume f); call_s[S](s); K)\n",
+      "    None"
+    },
+    // The call of Grow.name is in another method.
+    {
+      "  fun ref inner[B: ((Bad | Grow | BadBoth) & (Bad2 | Grow | BadBoth))]\n"
+      "    (b: B) =>\n"
+      "    b.name(this)\n"
+      "  fun ref go[A: ((CallInner | S) & S)](a: A) =>\n"
+      "    f = (Sink(consume f); a.name(this); K)\n",
+      "    c.go[S](S)"
+    },
+    // As the second one, and the call is only safe because A can't be a Bad.
+    {
+      "  fun ref call_s[A: ((Bad | Grow | S) & (Bad2 | Grow | S))](a: A) =>\n"
+      "    a.name(this)\n"
+      "  fun ref both[X: Named ref](x: X, s: S) =>\n"
+      "    x.name(this)\n"
+      "    call_s[S](s)\n"
+      "  fun ref go[A: ((Safe | Bad) & (Safe | Bad2))](a: A, s: S) =>\n"
+      "    f = (Sink(consume f); both[A](a, s); K)\n",
+      "    None"
+    }
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.members);
+    std::string types;
+
+    for(int i = 0; i < 9; i++)
+    {
+      std::string next = "g" + std::to_string(i + 1);
+      types += "  fun ref g" + std::to_string(i) +
+        "[X: Any #any, Y: Named ref](y: Y) =>\n"
+        "    " + next + "[Box1[X], Y](y)\n"
+        "    " + next + "[Box2[X], Y](y)\n"
+        "    y.name(this)\n";
+    }
+
+    types +=
+      "  fun ref g9[X: Any #any, Y: Named ref](y: Y) => y.name(this)\n"
+      "class Box1[X: Any #any]\n"
+      "class Box2[X: Any #any]\n"
+      "class Grow is (Named & Named2)\n"
+      "  fun name(c: C) => c.g0[U8, Safe](Safe)\n"
+      "class S is (Named & Named2)\n"
+      "  fun name(c: C) => c.call_name[Safe](Safe)\n"
+      "class CallInner is Named\n"
+      "  fun name(c: C) => c.inner[BadBoth](BadBoth)\n"
+      "class BadBoth is (Named & Named2)\n"
+      "  fun name(c: C) => c.f = K\n"
+      "primitive Run\n"
+      "  fun apply(c: C) =>\n";
+
+    std::string src = std::string(isect_prefix) +
+      "  fun ref call_name[T: Named ref](t: T) => t.name(this)\n" + c.members;
+
+    if(strstr(c.members, "inner") == NULL)
+      src += "  fun ref inner[B: Named ref](b: B) => None\n";
+
+    src += types + c.call;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintBehindTooManyInstancesCompiles)
+{
+  // `many` calls more than MAX_INSTANCES instances of `call_name`. So the
+  // compiler can check `call_name` only as it's written. That is enough,
+  // because A can't be a Bad.
+  std::string calls;
+  std::string types;
+
+  for(int i = 0; i < 501; i++)
+  {
+    std::string t = "T" + std::to_string(i);
+    calls += "    call_name[" + t + ", Safe](s)\n";
+    types += "primitive " + t + "\n";
+  }
+
+  std::string src = std::string(isect_prefix) +
+    "  fun ref call_name[X: Any #any, A: ((Safe | Bad) & (Safe | Bad2))]\n"
+    "    (a: A) =>\n"
+    "    a.name(this)\n"
+    "  fun ref go(s: Safe) => f = (Sink(consume f); many(s); K)\n"
+    "  fun ref many(s: Safe) =>\n" + calls + types;
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(VerifyTest, CallOnConstraintInManyInstances)
+{
+  // Only the type arguments of `call_name` say that the object can't be a Bad.
+  // So the compiler checks the call in each instance. With 200 instances, it
+  // reaches MAX_ISECT_STEPS. The limit is for each call of `many`.
+  struct { int count; int calls; bool compiles; } cases[] =
+  {
+    {20, 1, true},
+    {20, 10, true},
+    {200, 1, false}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::to_string(c.count) + " " + std::to_string(c.calls));
+    std::string many;
+    std::string calls;
+    std::string types;
+
+    for(int i = 0; i < c.calls; i++)
+      many += "many[A](a); ";
+
+    for(int i = 0; i < c.count; i++)
+    {
+      std::string t = "T" + std::to_string(i);
+      calls += "    call_name[" + t + ", A](a)\n";
+      types += "primitive " + t + "\n";
+    }
+
+    std::string src = std::string(isect_prefix) +
+      "  fun ref call_name[X: Any #any, Y: Named ref](y: Y) => y.name(this)\n"
+      "  fun ref go[A: ((Safe | Bad) & (Safe | Bad2) & Named)](a: A) =>\n"
+      "    f = (Sink(consume f); " + many + "K)\n"
+      "  fun ref many[A: Named ref](a: A) =>\n" + calls + types;
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), CANT_CALL("many", "f"));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintErrorIsForPossibleType)
+{
+  // U can't be an M1, so the error is about `M2.m`.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class M1\n"
+    "  fun m() => C.a = K\n"
+    "class M2\n"
+    "  fun m() => C.a = K\n"
+    "class M3\n"
+    "  fun m() => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref n[U: ((M1 | M2) & (M3 | M2))](u: U) =>\n"
+    "    a = (Sink(consume a); u.m(); K)";
+
+  TEST_ERRORS_1(src, CANT_CALL("m", "a"));
+  DO(check_error_info(0, 14, 28, INFO_USES_FIELD("a"), 7, 15));
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithTypeArgumentsOrDefaults)
+{
+  // In the first program of each pair, no unsafe method or default can run. In
+  // the second one, an unsafe one can. In the first pair, the constraint of `T`
+  // allows any Named, so only the type argument shows whether `T` can be a Bad.
+  struct { const char* members; bool compiles; } cases[] =
+  {
+    {
+      "  fun ref call_name[T: Named ref](t: T) => t.name(this)\n"
+      "  fun ref go[B: ((Safe | Bad) & (Safe | Bad2) & Named)](b: B) =>\n"
+      "    f = (Sink(consume f); call_name[B](b); K)\n",
+      true
+    },
+    {
+      "  fun ref call_name[T: Named ref](t: T) => t.name(this)\n"
+      "  fun ref go[B: ((Safe | Bad) & (Safe2 | Bad) & Named)](b: B) =>\n"
+      "    f = (Sink(consume f); call_name[B](b); K)\n",
+      false
+    },
+    {
+      "  fun ref go[A: ((G | GB) & (G | GB2))](a: A, s: Safe) =>\n"
+      "    f = (Sink(consume f); a.m[Safe](this, s); K)\n",
+      true
+    },
+    {
+      "  fun ref go[A: ((G | GB) & (G | GB2))](a: A, b: Bad) =>\n"
+      "    f = (Sink(consume f); a.m[Bad](this, b); K)\n",
+      false
+    },
+    {
+      "  fun ref go[A: ((D | DB) & (D | DB2))](a: A) =>\n"
+      "    f = (Sink(consume f); a.d(); K)\n",
+      true
+    },
+    {
+      "  fun ref go[A: ((D | DB) & (DB | DB2))](a: A) =>\n"
+      "    f = (Sink(consume f); a.d(); K)\n",
+      false
+    }
+  };
+
+  const char* types =
+    "class G\n"
+    "  fun m[T: Named ref](c: C, t: T) => t.name(c)\n"
+    "class GB\n"
+    "  fun m[T: Named ref](c: C, t: T) => c.f = K\n"
+    "class GB2\n"
+    "  fun m[T: Named ref](c: C, t: T) => c.f = K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.f = K; 1\n"
+    "class D\n"
+    "  fun d(x: U8 = 0) => None\n"
+    "class DB\n"
+    "  fun d(x: U8 = W.w(C)) => None\n"
+    "class DB2\n"
+    "  fun d(x: U8 = W.w(C)) => None";
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.members);
+    std::string src = std::string(isect_prefix) + c.members + types;
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      DO(test_error(src.c_str(), "verify"));
+      ASSERT_EQ((size_t)1, errors_get_count(opt.check.errors));
+      ASSERT_TRUE(strstr(errors_get_first(opt.check.errors)->msg,
+        "is consumed") != NULL);
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithUndecidedTypeRejected)
+{
+  // The compiler can't decide whether Flip is a FlipI, so the call has to be
+  // safe for a Flip too.
+  std::string src = isect_program("A: ((Safe | Flip) & (Safe | FlipI))", NULL) +
+    "\ninterface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip is Named\n"
+    "  fun name(c: C) => c.f = K\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"";
+
+  TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+}
+
 TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMember)
 {
   // `M1.m` writes the field. `M2.m` reaches that write through `G.g`, which
-  // `M1.m` also calls. So neither member is safe.
+  // `M1.m` also calls. So neither one is safe. In `n`, U can't be an M1, but it
+  // can be an M2.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -42968,7 +43536,7 @@ TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMember)
     "class C\n"
     "  var a: K iso\n"
     "  new create() => a = K\n"
-    "  fun ref n[U: ((M1 | M3) & (M2 | M3))](u: U) =>\n"
+    "  fun ref n[U: ((M1 | M2) & (M3 | M2))](u: U) =>\n"
     "    a = (Sink(consume a); u.m(); K)\n"
     "  fun ref safe[U: ((M1 | M3) & (M4 | M3))](u: U) =>\n"
     "    a = (Sink(consume a); u.m(); K)\n"
@@ -43000,7 +43568,7 @@ TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMemberDefaultArg)
     "class C\n"
     "  var a: K iso\n"
     "  new create() => a = K\n"
-    "  fun ref n[U: ((M3 | M1) & (M3 | M2))](u: U) =>\n"
+    "  fun ref n[U: ((M1 | M2) & (M3 | M2))](u: U) =>\n"
     "    a = (Sink(consume a); u.f(); K)";
 
   TEST_ERRORS_1(src, CANT_CALL("f", "a"));
