@@ -4734,6 +4734,17 @@ static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
   if(n == NULL)
     return t;
 
+  // Only the runtime calls the _init and the _final of a primitive, and the
+  // receiver is a val. primitive_call in codegen/genfun.c looks up this
+  // version.
+  if((t->underlying == TK_PRIMITIVE) &&
+    ((name == stringtab(opt->strtab, "_init")) ||
+    (name == stringtab(opt->strtab, "_final"))))
+  {
+    add_rmethod(r, t, n, TK_VAL, typeargs, opt, false);
+    return t;
+  }
+
   reach_method_t* m = add_rmethod(r, t, n, n->cap, typeargs, opt, false);
 
   if((n->id == TK_FUN) && ((n->cap == TK_BOX) || (n->cap == TK_TAG)))
