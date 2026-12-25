@@ -410,22 +410,27 @@ uint64_t type_assume_hash(ast_t* type, type_assume_hash_ref_t* hash_ref,
 }
 
 
-static uint64_t hash_ref_by_source(ast_t* ref, void* arg)
+static uint64_t hash_ref_by_method(ast_t* ref, void* arg)
 {
   (void)arg;
   ast_t* def = (ast_t*)ast_data(ref);
-  return (def != NULL) ? (uintptr_t)typeparam_source(def) : 0;
+
+  if(def == NULL)
+    return 0;
+
+  typeparam_place_t place = typeparam_place(def);
+  return add_key((uintptr_t)place.owner, (uintptr_t)place.method);
 }
 
 
 // A number that is equal for two types that are the same for type_assume_same,
-// with or without capabilities. It's also equal if they name other copies of
-// the same type parameters, because an assumption can answer such a query
+// with or without capabilities. It's also equal if they name other type
+// parameters of the same methods, because an assumption can answer such a query
 // (is_assumption_instance in subtype.c). Comparing the keys first saves most of
 // the comparisons with the pairs in the stacks.
 static uint64_t type_key(ast_t* type)
 {
-  return type_key_with(type, hash_ref_by_source, NULL);
+  return type_key_with(type, hash_ref_by_method, NULL);
 }
 
 
@@ -464,8 +469,8 @@ static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b,
 
 // Whether `entry` answers the query '(a, b)' made under `tag`. An assumption
 // that `implies` accepts has the same types as the query, apart from their
-// capabilities and from which copies of a type parameter they name, so its keys
-// are equal too.
+// capabilities and from which type parameters of a method they name, so its
+// keys are equal too.
 static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
   uint64_t a_key, uint64_t b_key, int tag, type_assume_implies_t implies)
 {

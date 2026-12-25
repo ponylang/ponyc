@@ -855,14 +855,19 @@ static bool mentions_any(ast_t* type, ast_t* roots)
   return r;
 }
 
-// Whether `type` refers to a copy of a type parameter, other than to one of
-// `own`.
+// Whether `type` refers to a copy of a method's type parameter, other than to
+// one of `own`.
 static bool mentions_other_copy(ast_t* type, ast_t* own)
 {
-  if((ast_id(type) == TK_TYPEPARAMREF) &&
-    (program_alpha_origin(typeparam_root((ast_t*)ast_data(type))) != NULL) &&
-    (typeparam_root_index(own, typeparam_root((ast_t*)ast_data(type))) < 0))
-    return true;
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(type));
+    ast_t* origin = program_alpha_origin(root);
+
+    if((origin != NULL) && (typeparam_method(origin) != NULL) &&
+      (typeparam_root_index(own, root) < 0))
+      return true;
+  }
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
   {
@@ -873,13 +878,39 @@ static bool mentions_other_copy(ast_t* type, ast_t* own)
   return false;
 }
 
-// Whether the constraints in `typeparams` are the ones in the source.
+// Whether `type` names a narrowing of one of `own`. In
+// `fun f[X: Any val, Y: X]() iftype X <: A`, the constraint of `Y` does.
+static bool names_own_narrowing(ast_t* type, ast_t* own)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* root = typeparam_root(def);
+
+    if((def != root) && (ast_parent(def) != own) &&
+      (typeparam_root_index(own, root) >= 0))
+      return true;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(names_own_narrowing(c, own))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the constraints in `typeparams` are the ones in the source after
+// substitution. One that names a narrowing isn't: substitution doesn't change
+// the narrowing's constraint, which can name a type parameter of the type.
 static bool has_source_constraints(ast_t* typeparams)
 {
   for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
   {
-    if(!type_assume_same(ast_childidx(tp, 1),
-      ast_childidx(typeparam_root(tp), 1), true))
+    if(names_own_narrowing(ast_childidx(tp, 1), typeparams) ||
+      !type_assume_same(ast_childidx(tp, 1),
+        ast_childidx(typeparam_root(tp), 1), true))
       return false;
   }
 

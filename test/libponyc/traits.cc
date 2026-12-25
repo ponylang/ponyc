@@ -3070,18 +3070,47 @@ TEST_F(TraitsTest, TypeParamConstraintIsComparedUnderBothGuards)
   DO(test_compile(src, "expr"));
 }
 
+TEST_F(TraitsTest, GuardUsesWhatAnotherClauseSaysAboutATypeArgument)
+{
+  const char* start =
+    "interface val T1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C\n"
+    "  fun f[M: Any val, N: Any val](): String\n"
+    "    iftype M <: ";
+  const char* rest =
+    " and N <: Array[M] val => \"s\"\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val => 1\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n"
+    "primitive P\n"
+    "  fun apply(): T1 => C\n";
+
+  // No type satisfies C's first guard and T1's guard: N would be an
+  // Array[M] val and an Array[U16] val, and M a U8.
+  std::string never = std::string(start) + "U8" + rest;
+  DO(test_compile(never.c_str(), "expr"));
+
+  TearDown();
+  SetUp();
+
+  // Here an M that is a U16 satisfies both.
+  std::string possible = std::string(start) + "U16" + rest;
+  TEST_ERRORS_1(possible.c_str(), "function body isn't the result type");
+}
+
 TEST_F(TraitsTest, GuardsThatDependOnEachOtherCantBeDecided)
 {
-  // No type satisfies C's first guard and T1's guard: N would be an
-  // Array[M] val and an Array[U16] val, and M a U8. ponyc doesn't use what one
-  // clause says about M in the other clauses, so it can't show that.
+  // No type satisfies C's first guard and T1's guard: M would be a U16 and an
+  // Array[N] val. ponyc doesn't use a bound that names a type parameter to
+  // check another clause, so it can't show that.
   const char* src =
     "interface val T1\n"
     "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val\n"
     "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
     "primitive C\n"
     "  fun f[M: Any val, N: Any val](): String\n"
-    "    iftype M <: U8 and N <: Array[M] val => \"s\"\n"
+    "    iftype M <: Array[N] val and N <: Array[M] val => \"s\"\n"
     "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val => 1\n"
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n"
     "primitive P\n"

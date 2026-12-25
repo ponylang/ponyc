@@ -6219,3 +6219,788 @@ TEST_F(TypeParamsTest, RecursiveMethodWithAGuardOnItsBoundedTypeParameter)
 
   DO(test_compile(src, "expr"));
 }
+
+TEST_F(TypeParamsTest, GuardNarrowsTheBoundOfAnotherTypeParameter)
+{
+  // The guard also bounds Y, because Y's constraint names X.
+  const char* start =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): String iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | String)\n";
+  const char* accepted[] =
+  {
+    // An override in a type that inherits the method.
+    "interface val N[A: Any val] is T[A]\n"
+    "  fun f[X: A, Y: X](y: Y): Y iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | String)\n",
+
+    // A conversion, with a type parameter and with a type.
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): Y iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | String)\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n"
+    "  fun h(n: N[String]): T[String] => n\n",
+  };
+
+  for(size_t i = 0; i < (sizeof(accepted) / sizeof(accepted[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string src = std::string(start) + accepted[i];
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  TearDown();
+  SetUp();
+
+  std::string conversion = std::string(start) +
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | U8) iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | String)\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  TEST_ERRORS_1(conversion.c_str(), "function body isn't the result type");
+
+  TearDown();
+  SetUp();
+
+  std::string override = std::string(start) +
+    "interface val N[A: Any val] is T[A]\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | U8) iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | String)\n";
+  TEST_ERRORS_1(override.c_str(), "type does not implement its provides list");
+}
+
+TEST_F(TypeParamsTest, GuardDoesntNarrowTheBoundInTheMethodWithoutAGuard)
+{
+  const char* src =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): String iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): String\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): Y iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): Y\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, ClausesOfAGuardNarrowABoundTogether)
+{
+  // Z is an S1 because of X, and an S2 because of Y.
+  const char* start =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "trait val S2\n"
+    "  fun s2(): U8\n"
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X, Z: Y](z: Z): (S1 & S2) iftype X <: S1 and Y <: S2\n"
+    "  fun f[X: A, Y: X, Z: Y](z: Z): Any val\n";
+  const char* methods =
+    "  fun f[X: A, Y: X, Z: Y](z: Z): Z iftype X <: S1 and Y <: S2\n"
+    "  fun f[X: A, Y: X, Z: Y](z: Z): Any val\n";
+
+  std::string override = std::string(start) +
+    "interface val N[A: Any val] is T[A]\n" + methods;
+  DO(test_compile(override.c_str(), "expr"));
+
+  TearDown();
+  SetUp();
+
+  std::string conversion = std::string(start) +
+    "interface val N[A: Any val]\n" + methods +
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  DO(test_compile(conversion.c_str(), "expr"));
+}
+
+TEST_F(TypeParamsTest, GuardThatNamesTheTypeParameterThatItNarrows)
+{
+  const char* guards[][2] =
+  {
+    {"Eq2[X]", "X <: Eq2[X]"},
+    {"(Eq2[X] & Eq2[Y])", "X <: Eq2[Y] and Y <: Eq2[X]"},
+  };
+
+  for(size_t i = 0; i < (sizeof(guards) / sizeof(guards[0])); i++)
+  {
+    std::string start = std::string(
+      "interface val Eq2[Q: Any val]\n"
+      "  fun same(q: Q): Bool\n"
+      "interface val T[A: Any val]\n"
+      "  fun f[X: A, Y: X](y: Y): ") + guards[i][0] + " iftype " +
+      guards[i][1] + "\n"
+      "  fun f[X: A, Y: X](y: Y): Any val\n";
+    std::string methods = std::string(
+      "  fun f[X: A, Y: X](y: Y): Y iftype ") + guards[i][1] + "\n"
+      "  fun f[X: A, Y: X](y: Y): Any val\n";
+
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string override = start + "interface val N[A: Any val] is T[A]\n" +
+      methods;
+    DO(test_compile(override.c_str(), "expr"));
+
+    TearDown();
+    SetUp();
+
+    std::string conversion = start + "interface val N[A: Any val]\n" +
+      methods +
+      "primitive P\n"
+      "  fun g[A: Any val](n: N[A]): T[A] => n\n"
+      "  fun h(n: N[String]): T[String] => n\n";
+    DO(test_compile(conversion.c_str(), "expr"));
+  }
+}
+
+TEST_F(TypeParamsTest, GuardNarrowsABoundThroughOtherTypeParameters)
+{
+  const char* src =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X, Z: Y](z: Z): String iftype X <: String\n"
+    "  fun f[X: A, Y: X, Z: Y](z: Z): Any val\n"
+    "  fun g[X: A, Y: (X | None)](y: Y): (String | None) iftype X <: String\n"
+    "  fun g[X: A, Y: (X | None)](y: Y): Any val\n"
+    "interface val N[A: Any val] is T[A]\n"
+    "  fun f[X: A, Y: X, Z: Y](z: Z): Z iftype X <: String\n"
+    "  fun f[X: A, Y: X, Z: Y](z: Z): Any val\n"
+    "  fun g[X: A, Y: (X | None)](y: Y): Y iftype X <: String\n"
+    "  fun g[X: A, Y: (X | None)](y: Y): Any val\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TypeParamsTest, GuardNarrowsTheBoundInARecursiveConversion)
+{
+  const char* src =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): String iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | String)\n"
+    "  fun next[B: Any val](): T[B]\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): Y iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (Y | String)\n"
+    "  fun next[B: Any val](): N[B]\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n"
+    "  fun h(n: N[String]): T[String] => n\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TypeParamsTest, GuardNarrowsTheBoundThatAMethodUsesAsATypeArgument)
+{
+  // Each step of the check compares f for a Y from the step before.
+  const char* src =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): T[Y] iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (T[Y] | None)\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): N[Y] iftype X <: String\n"
+    "  fun f[X: A, Y: X](y: Y): (N[Y] | None)\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n"
+    "  fun h(n: N[String]): T[String] => n\n"
+    "  fun k[A: Any val](n: N[N[A]]): T[N[A]] => n\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TypeParamsTest, GuardedBoundUsesTheTypeArgumentOfTheInterface)
+{
+  // The guard alone doesn't make Y a U8. The type argument of N does.
+  const char* accepted[] =
+  {
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): A iftype X <: (U8 | None)\n"
+    "  fun f[X: A, Y: X](y: Y): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): Y iftype X <: (U8 | None)\n"
+    "  fun f[X: A, Y: X](y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g(n: N[U8]): T[U8] => n\n"
+    "  fun h[A: Any val](n: N[A]): T[A] => n\n",
+
+    // The override's type parameters are bounded by the type argument.
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): A iftype X <: (U8 | None)\n"
+    "  fun f[X: A, Y: X](y: Y): Any val\n"
+    "interface val N is T[U8]\n"
+    "  fun f[X: U8, Y: X](y: Y): Y iftype X <: (U8 | None)\n"
+    "  fun f[X: U8, Y: X](y: Y): Any val\n",
+
+    // Only the guard names A.
+    "interface val T[A: Any val]\n"
+    "  fun f[X: Any val, Y: X](y: Y): A iftype X <: A\n"
+    "  fun f[X: Any val, Y: X](y: Y): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: Any val, Y: X](y: Y): Y iftype X <: A\n"
+    "  fun f[X: Any val, Y: X](y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g(n: N[U8]): T[U8] => n\n",
+  };
+
+  // N's f returns a U8 where conv promises one that returns an A. The A of N
+  // isn't the A of conv.
+  const char* rejected[] =
+  {
+    "interface val T[A: Any val, R: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): R iftype X <: (U8 | None)\n"
+    "  fun f[X: A, Y: X](y: Y): Any val\n"
+    "  fun conv(n: N[U8]): T[U8, A] => n\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](y: Y): Y iftype X <: (U8 | None)\n"
+    "  fun f[X: A, Y: X](y: Y): Any val\n"
+    "  fun conv(n: N[U8]): T[U8, A]\n",
+
+    "interface val T[A: Any val, R: Any val]\n"
+    "  fun f[X: Any val, Y: X](y: Y): R iftype X <: A\n"
+    "  fun f[X: Any val, Y: X](y: Y): Any val\n"
+    "  fun conv(n: N[U8]): T[U8, A] => n\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: Any val, Y: X](y: Y): Y iftype X <: A\n"
+    "  fun f[X: Any val, Y: X](y: Y): Any val\n"
+    "  fun conv(n: N[U8]): T[U8, A]\n",
+  };
+
+  for(size_t i = 0; i < (sizeof(accepted) / sizeof(accepted[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    DO(test_compile(accepted[i], "expr"));
+  }
+
+  for(size_t i = 0; i < (sizeof(rejected) / sizeof(rejected[0])); i++)
+  {
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(rejected[i], "function body isn't the result type");
+  }
+}
+
+TEST_F(TypeParamsTest, ClausesOnABoundRuleASpecializationOut)
+{
+  // Y is an X, so it can't be a U8 if X is a String. No type arguments satisfy
+  // the guard, so the method without a guard doesn't have to return a String.
+  const char* start =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](): String iftype Y <: U8 and X <: String\n"
+    "  fun f[X: A, Y: X](): (U8 | String)\n";
+  const char* rest[] =
+  {
+    "interface val N[A: Any val] is T[A]\n",
+
+    "interface val N[A: Any val] is T[A]\n"
+    "interface val M is (T[String] & N[String])\n",
+
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](): (U8 | String)\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n",
+  };
+
+  for(size_t i = 0; i < (sizeof(rest) / sizeof(rest[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string src = std::string(start) + rest[i];
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  TearDown();
+  SetUp();
+
+  // Here X and Y can both be a U8.
+  const char* possible =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](): String iftype Y <: U8 and X <: (U8 | String)\n"
+    "  fun f[X: A, Y: X](): (U8 | String)\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](): (U8 | String)\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  TEST_ERRORS_1(possible, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, ClauseOnTheInterfacesTypeParameterNarrowsABound)
+{
+  const char* accepted[] =
+  {
+    "interface val T[A: Any val]\n"
+    "  fun f[Y: A](y: Y): String iftype A <: String\n"
+    "  fun f[Y: A](y: Y): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[Y: A](y: Y): Y iftype A <: String\n"
+    "  fun f[Y: A](y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n",
+
+    "interface val T[A: Any val]\n"
+    "  fun f[X: Any val, Y: X](y: Y): String iftype X <: A and A <: String\n"
+    "  fun f[X: Any val, Y: X](y: Y): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: Any val, Y: X](y: Y): Y iftype X <: A and A <: String\n"
+    "  fun f[X: Any val, Y: X](y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n",
+
+    "interface val T[A: Any val]\n"
+    "  fun f[Y: A](y: Y): String iftype A <: String\n"
+    "  fun f[Y: A](y: Y): Any val\n"
+    "interface val N[A: Any val] is T[A]\n"
+    "  fun f[Y: A](y: Y): Y iftype A <: String\n"
+    "  fun f[Y: A](y: Y): Any val\n",
+  };
+
+  for(size_t i = 0; i < (sizeof(accepted) / sizeof(accepted[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    DO(test_compile(accepted[i], "expr"));
+  }
+
+  TearDown();
+  SetUp();
+
+  const char* rejected =
+    "interface val T[A: Any val]\n"
+    "  fun f[Y: A](y: Y): String iftype A <: (String | U8)\n"
+    "  fun f[Y: A](y: Y): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[Y: A](y: Y): Y iftype A <: (String | U8)\n"
+    "  fun f[Y: A](y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  TEST_ERRORS_1(rejected, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, GuardsOfBothMethodsNarrowABound)
+{
+  // Where N's first f and T's first f are both chosen, X is an S1 and an S2. So
+  // Y is an S1 because of N's guard, and T's f returns one.
+  const char* start =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "trait val S2\n"
+    "  fun s2(): U8\n"
+    "trait val S3\n"
+    "  fun s3(): U8\n"
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): S1 iftype X <: S2\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): Any val\n"
+    "interface val N[A: Any val]\n";
+  const char* rest =
+    "  fun f[X: A, Y: X](x: X, y: Y): S1 iftype X <: S2\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  std::string accepted = std::string(start) +
+    "  fun f[X: A, Y: X](x: X, y: Y): Y iftype X <: S1\n" + rest;
+  DO(test_compile(accepted.c_str(), "expr"));
+
+  TearDown();
+  SetUp();
+
+  std::string rejected = std::string(start) +
+    "  fun f[X: A, Y: X](x: X, y: Y): Y iftype X <: S3\n" + rest;
+  TEST_ERRORS_1(rejected.c_str(), "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, ClausesCoverAGuardThroughABound)
+{
+  // Y is a String because X is one, so N's second f is never chosen where T's
+  // first one is.
+  const char* src =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): U8 iftype X <: String\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): U8 iftype Y <: String and X <: String\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  DO(test_compile(src, "expr"));
+
+  TearDown();
+  SetUp();
+
+  // Here N's guard needs more than T's.
+  const char* rejected =
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): U8 iftype Y <: String\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): U8 iftype Y <: String and X <: String\n"
+    "  fun f[X: A, Y: X](x: X, y: Y): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  TEST_ERRORS_1(rejected, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, ClausesNarrowABoundInAnyOrder)
+{
+  const char* start =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "trait val S2\n"
+    "  fun s2(): U8\n"
+    "interface val F[Q: Any val]\n"
+    "  fun p(): Q\n";
+  const char* end =
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  // The type parameters, the guards of T's and N's f, and what those return.
+  const char* accepted[][5] =
+  {
+    // N's clause on Y comes before T's clause on X.
+    {"X: A, Y: X", "X <: S1", "S1", "Y <: S2", "Y"},
+    {"X: Any val, Y: X", "X <: S1", "S1", "Y <: S2", "Y"},
+    {"Y: A", "A <: S1", "S1", "Y <: S2", "Y"},
+    {"X: A, Y: X", "Y <: S2 and X <: S1", "S1", "Y <: S2 and X <: S1", "Y"},
+
+    // Z is a Y, and Y is an X.
+    {"X: A, Y: X, Z: A", "X <: S1 and Z <: Y", "S1", "X <: S1 and Z <: Y",
+      "Z"},
+    {"X: Any val, Y: X, Z: Any val", "X <: S1 and Z <: Y", "S1",
+      "X <: S1 and Z <: Y", "Z"},
+    {"X: A, Y: X, Z: A", "Z <: Y and X <: S1", "S1", "Z <: Y and X <: S1",
+      "Z"},
+    {"X: A, Y: X, Z: Any val", "X <: S1 and Z <: F[Y]", "F[S1]",
+      "X <: S1 and Z <: F[Y]", "Z"},
+  };
+  const char* rejected[][5] =
+  {
+    {"X: A, Y: X", "X <: S1", "S2", "Y <: S1", "Y"},
+    {"X: A, Y: X, Z: A", "X <: S1 and Z <: Y", "S2", "X <: S1 and Z <: Y",
+      "Z"},
+
+    // Here Y is a Z.
+    {"X: A, Y: X, Z: A", "X <: S1 and Y <: Z", "S1", "X <: S1 and Y <: Z",
+      "Z"},
+
+    // Together the two clauses make each one a bound of the other.
+    {"X: A, Y: A", "X <: Y", "S1", "Y <: X", "Y"},
+  };
+
+  auto make = [&](const char* const* c) -> std::string
+  {
+    std::string def = std::string("  fun f[") + c[0] + "](): Any val\n";
+    return std::string(start) + "interface val T[A: Any val]\n"
+      "  fun f[" + c[0] + "](): " + c[2] + " iftype " + c[1] + "\n" + def +
+      "interface val N[A: Any val]\n"
+      "  fun f[" + c[0] + "](): " + c[4] + " iftype " + c[3] + "\n"
+      "  fun f[" + c[0] + "](): (" + c[4] + " | " + c[2] + ")\n" + end;
+  };
+
+  for(size_t i = 0; i < (sizeof(accepted) / sizeof(accepted[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string src = make(accepted[i]);
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  for(size_t i = 0; i < (sizeof(rejected) / sizeof(rejected[0])); i++)
+  {
+    TearDown();
+    SetUp();
+    std::string src = make(rejected[i]);
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(TypeParamsTest, GuardedMethodNeedsTheBoundInATypeArgument)
+{
+  // Y is an S1 where the guards of f hold, so G[Y] is an F[Y] and neither
+  // check needs g's second specialization. That one grows without end.
+  const char* src =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "interface val F[Q: Any val]\n"
+    "  fun g(): Any val iftype Q <: S1\n"
+    "  fun g(): F[Array[Q] val] iftype Q <: Any val\n"
+    "  fun g(): Any val\n"
+    "interface val G[Q: Any val]\n"
+    "  fun g(): Any val iftype Q <: S1\n"
+    "  fun g(): G[Array[Array[Q] val] val] iftype Q <: Any val\n"
+    "  fun g(): Any val\n"
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](): F[Y] iftype X <: S1\n"
+    "  fun f[X: A, Y: X](): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, Y: X](): G[Y] iftype X <: S1\n"
+    "  fun f[X: A, Y: X](): Any val\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TypeParamsTest, RecursiveMethodWithABoundThatAGuardNarrows)
+{
+  const char* start =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "trait val S2\n"
+    "  fun s2(): U8\n"
+    "interface val F[Q: Any val]\n"
+    "  fun p(): Q\n";
+  const char* end =
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+  const char* types[] =
+  {
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A](): T[X] iftype X <: F[A]\n"
+    "  fun f[X: A](): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A](): N[X] iftype X <: F[A]\n"
+    "  fun f[X: A](): Any val\n",
+
+    "interface val T[A: Any val]\n"
+    "  fun f[X: Any val, Y: X](): T[Y] iftype X <: F[A]\n"
+    "  fun f[X: Any val, Y: X](): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: Any val, Y: X](): N[Y] iftype X <: F[A]\n"
+    "  fun f[X: Any val, Y: X](): Any val\n",
+
+    // The guard has to narrow Y outside the type arguments only.
+    "interface val T[A: Any val]\n"
+    "  fun f[X: F[A], Y: X](y: Y): (S2, T[Y]) iftype X <: S2\n"
+    "  fun f[X: F[A], Y: X](y: Y): (Any val, T[Y])\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: F[A], Y: X](y: Y): (Y, N[Y]) iftype X <: S2\n"
+    "  fun f[X: F[A], Y: X](y: Y): (Any val, N[Y])\n",
+
+    // The constraint of k's X makes Y an S1, and so does the guard of f.
+    "interface val T[A: Any val]\n"
+    "  fun k[X: (A & S1), Y: X](): T[Y]\n"
+    "  fun f[X: A, Y: X](): S1 iftype X <: S1\n"
+    "  fun f[X: A, Y: X](): Any val\n"
+    "interface val N[A: Any val]\n"
+    "  fun k[X: (A & S1), Y: X](): N[Y]\n"
+    "  fun f[X: A, Y: X](): Y iftype X <: S1\n"
+    "  fun f[X: A, Y: X](): Any val\n",
+  };
+
+  for(size_t i = 0; i < (sizeof(types) / sizeof(types[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string src = std::string(start) + types[i] + end;
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(TypeParamsTest, RecursiveMethodNeedsTheBoundsOfAnEarlierCheck)
+{
+  // N[A] is a T[A] only if A is an S1. X or Y takes the place of A in the
+  // methods' results.
+  const char* start =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "interface val T[A: Any val]\n"
+    "  fun g(): S1\n";
+  const char* middle =
+    "interface val N[A: Any val]\n"
+    "  fun g(): A\n";
+  const char* end =
+    "primitive P\n"
+    "  fun h[A: S1](n: N[A]): T[A] => n\n";
+  const char* accepted[][2] =
+  {
+    {"  fun f[X: Any val, Y: S1](): (T[Y], None)\n",
+      "  fun f[X: Any val, Y: S1](): (N[Y], None)\n"},
+    {"  fun f[X: Any val](): T[X] iftype X <: S1\n"
+      "  fun f[X: Any val](): Any val\n",
+      "  fun f[X: Any val](): N[X] iftype X <: S1\n"
+      "  fun f[X: Any val](): Any val\n"},
+  };
+  const char* rejected[][2] =
+  {
+    // X is at another place than Y, and has a weaker bound.
+    {"  fun f[X: Any val, Y: S1](): (T[Y], T[X])\n",
+      "  fun f[X: Any val, Y: S1](): (N[Y], N[X])\n"},
+
+    // Only the guard makes X an S1.
+    {"  fun f[X: Any val](): T[X] iftype X <: S1\n"
+      "  fun f[X: Any val](): T[X]\n",
+      "  fun f[X: Any val](): N[X] iftype X <: S1\n"
+      "  fun f[X: Any val](): N[X]\n"},
+  };
+
+  for(size_t i = 0; i < (sizeof(accepted) / sizeof(accepted[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string src = std::string(start) + accepted[i][0] + middle +
+      accepted[i][1] + end;
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  for(size_t i = 0; i < (sizeof(rejected) / sizeof(rejected[0])); i++)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(start) + rejected[i][0] + middle +
+      rejected[i][1] + end;
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(TypeParamsTest, RecursiveMethodKeepsWhichTypeParametersAreTheSame)
+{
+  // The guard X <: S1 narrows X, and Y's bound is X. So in the third f, the
+  // first two type arguments of T and N have the bound of one type parameter. In
+  // the first f, they don't: B isn't bounded by A.
+  const char* src =
+    "trait val S1\n"
+    "  fun s1(): U8\n"
+    "primitive M0\n"
+    "primitive M1\n"
+    "primitive M2\n"
+    "interface val T[A: Any val, B: Any val, D: Any val, E: Any val,\n"
+    "  M: Any val]\n"
+    "  fun m(): B\n"
+    "  fun f[X: (E & D), Y: X](): T[Y, B, S1, E, M1] iftype M <: M2\n"
+    "  fun f[X: (E & D), Y: X](): T[Y, X, S1, E, M2] iftype M <: M1\n"
+    "  fun f[X: (E & D), Y: X](): T[Y, X, S1, E, M1] iftype X <: S1\n"
+    "  fun f[X: (E & D), Y: X](): Any val\n"
+    "interface val N[A: Any val, B: Any val, D: Any val, E: Any val,\n"
+    "  M: Any val]\n"
+    "  fun m(): A\n"
+    "  fun f[X: (E & D), Y: X](): N[Y, B, S1, E, M1] iftype M <: M2\n"
+    "  fun f[X: (E & D), Y: X](): N[Y, X, S1, E, M2] iftype M <: M1\n"
+    "  fun f[X: (E & D), Y: X](): N[Y, X, S1, E, M1] iftype X <: S1\n"
+    "  fun f[X: (E & D), Y: X](): Any val\n"
+    "primitive P\n"
+    "  fun g[E: Any val](n: N[E, E, E, E, M0]): T[E, E, E, E, M0] => n\n";
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// An interface with a method that has a specialization for each trait. Each one
+// returns the interface with Y as its type argument.
+static std::string recursive_specializations(const char* name, size_t count)
+{
+  std::string src = std::string("interface val ") + name + "[A: Any val]\n"
+    "  fun tagged(): U8\n";
+
+  for(size_t i = 0; i < count; i++)
+  {
+    src += std::string("  fun f[X: A, Y: X](y: Y): ") + name +
+      "[Y] iftype X <: S" + std::to_string(i) + "\n";
+  }
+
+  return src + "  fun f[X: A, Y: X](y: Y): (" + name + "[Y] | None)\n";
+}
+
+TEST_F(TypeParamsTest, RecursiveSpecializationsCompileInBoundedTime)
+{
+  const size_t count = 12;
+  std::string src;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "trait val S" + n + "\n  fun s" + n + "(): U8\n";
+  }
+
+  src += recursive_specializations("T", count) +
+    recursive_specializations("N", count) +
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TypeParamsTest, RecursiveMethodWithTypeParametersOfOneBoundCompilesInBoundedTime)
+{
+  const char* src =
+    "trait val S\n"
+    "  fun s(): U8\n"
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, B: X, C: X, D: X, E: X](e: E): (T[B] | T[C] | T[D] | T[E])\n"
+    "    iftype X <: S\n"
+    "  fun f[X: A, B: X, C: X, D: X, E: X](e: E): Any val\n"
+    "  fun tagged(): U8\n"
+    "interface val N[A: Any val]\n"
+    "  fun f[X: A, B: X, C: X, D: X, E: X](e: E): (N[B] | N[C] | N[D] | N[E])\n"
+    "    iftype X <: S\n"
+    "  fun f[X: A, B: X, C: X, D: X, E: X](e: E): Any val\n"
+    "  fun tagged(): U8\n"
+    "primitive P\n"
+    "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TypeParamsTest, ChainOfGuardedMethodsWithoutAnAnswerCompilesInBoundedTime)
+{
+  // The check of the last two interfaces can't end. Each guarded method is
+  // compared a second time with more bounds.
+  const size_t count = 16;
+  std::string src =
+    "interface val F[Q: Any val]\n"
+    "  fun p(): Q\n";
+
+  for(size_t i = 0; i <= count; i++)
+  {
+    for(const char* name : {"T", "N"})
+    {
+      std::string next = name + std::to_string(i + 1);
+      src += std::string("interface val ") + name + std::to_string(i) +
+        "[A: Any val]\n";
+
+      if(i < count)
+        src += "  fun f[X: A, Y: X](y: F[Y]): " + next +
+          "[A] iftype X <: String\n"
+          "  fun f[X: A, Y: X](y: F[Y]): Any val\n";
+      else
+        src += std::string("  fun f[Z: Any val](): ") + name +
+          std::to_string(i) + "[Z] iftype Z <: F[A]\n"
+          "  fun f[Z: Any val](): Any val\n";
+    }
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun g[A: Any val](n: N0[A]): (T0[A] | N0[A]) => n\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}

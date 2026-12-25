@@ -3655,6 +3655,118 @@ ast_t* typeparam_source(ast_t* def)
   return (origin != NULL) ? origin : root;
 }
 
+ast_t* typeparam_method(ast_t* def)
+{
+  ast_t* typeparams = ast_parent(def);
+  ast_t* parent = (typeparams != NULL) ? ast_parent(typeparams) : NULL;
+
+  return ((parent != NULL) && is_method(parent)) ? parent : NULL;
+}
+
+typeparam_place_t typeparam_place(ast_t* def)
+{
+  ast_t* source = typeparam_source(def);
+  typeparam_place_t place = {source, NULL, 0};
+  ast_t* method = typeparam_method(source);
+
+  if((method != NULL) && (ast_parent(method) != NULL))
+  {
+    place.owner = ast_parent(method);
+    place.method = ast_name(ast_childidx(method, 1));
+    place.index = ast_index(source);
+  }
+
+  return place;
+}
+
+bool typeparam_same_place(ast_t* a, ast_t* b)
+{
+  typeparam_place_t pa = typeparam_place(a);
+  typeparam_place_t pb = typeparam_place(b);
+
+  return (pa.owner == pb.owner) && (pa.method == pb.method) &&
+    (pa.index == pb.index);
+}
+
+// Whether two written constraints are the same if a type parameter counts as the
+// one at the same place in another specialization.
+static bool written_alike(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_ID:
+      return ast_name(a) == ast_name(b);
+
+    case TK_TYPEPARAMREF:
+      if((ast_data(a) != ast_data(b)) &&
+        ((ast_data(a) == NULL) || (ast_data(b) == NULL) ||
+          !typeparam_same_place((ast_t*)ast_data(a), (ast_t*)ast_data(b))))
+        return false;
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+      if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    default: {}
+  }
+
+  ast_t* ca = ast_child(a);
+  ast_t* cb = ast_child(b);
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!written_alike(ca, cb))
+      return false;
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  return (ca == NULL) && (cb == NULL);
+}
+
+bool typeparam_declared_alike(ast_t* a, ast_t* b)
+{
+  a = typeparam_source(a);
+  b = typeparam_source(b);
+
+  if(a == b)
+    return true;
+
+  typeparam_place_t pa = typeparam_place(a);
+  typeparam_place_t pb = typeparam_place(b);
+
+  if((pa.method == NULL) || (pa.owner != pb.owner) ||
+    (pa.method != pb.method) ||
+    !written_alike(ast_childidx(a, 1), ast_childidx(b, 1)))
+    return false;
+
+  if(ast_parent(a) == ast_parent(b))
+    return true;
+
+  // The constraints can name the other type parameters of the two
+  // specializations.
+  ast_t* ta = ast_childidx(ast_parent(a), 0);
+  ast_t* tb = ast_childidx(ast_parent(b), 0);
+
+  while((ta != NULL) && (tb != NULL))
+  {
+    if(!written_alike(ast_childidx(ta, 1), ast_childidx(tb, 1)))
+      return false;
+
+    ta = ast_sibling(ta);
+    tb = ast_sibling(tb);
+  }
+
+  return (ta == NULL) && (tb == NULL);
+}
+
 bool typeparam_is_temporary(ast_t* def)
 {
   ast_t* top = def;

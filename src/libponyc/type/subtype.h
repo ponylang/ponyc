@@ -35,6 +35,12 @@ PONY_EXTERN_C_BEGIN
 #define SUBTYPE_SIZE_LIMIT 2000
 #define SUBTYPE_DEPTH_LIMIT 500
 
+// A check compares two guarded methods a second time if that uses more bounds
+// (see fun_overrides_under_bounds). This is how often one check can do that
+// after a comparison that the guard stopped. Without a limit, a chain of
+// interfaces that ends at such a stop takes twice as long for each interface.
+#define SUBTYPE_SECOND_COMPARISONS 8
+
 // The note that a capability check adds when the value would fit if it were
 // ephemeral.
 #define EPHEMERAL_CAP_HINT \
@@ -211,6 +217,7 @@ typedef struct subtype_isolated_state_t
   bool short_checks;
   bool needs_too_much;
   size_t extra_checks;
+  size_t second_comparisons;
   bool stopped_a_part;
   bool comparing_methods;
   guard_typeargs_limit_t typeargs_limit;

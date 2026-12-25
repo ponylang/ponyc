@@ -256,8 +256,26 @@ struct guard_bounds_t
   // it has one. typeparam_parent finds an earlier narrowing of the same type
   // parameter through this shape, as it does in a written `and` guard.
   ast_t* guard;
+
+  // The narrowings of type parameters whose constraints lead to a narrowed one,
+  // in the store of a clause that isn't in `guard`.
+  ast_t* dependent;
   bool omits_clause;
 };
+
+// The last narrowing of `root` in `store`.
+static ast_t* narrowing_in(ast_t* store, ast_t* root)
+{
+  ast_t* found = NULL;
+
+  for(ast_t* tp = ast_child(store); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(typeparam_root(tp) == root)
+      found = tp;
+  }
+
+  return found;
+}
 
 // The narrowing of `root` in the last clause of `guard` that has one.
 static ast_t* bounds_last_narrowing(ast_t* guard, ast_t* root)
@@ -267,12 +285,10 @@ static ast_t* bounds_last_narrowing(ast_t* guard, ast_t* root)
   for(ast_t* clause = ast_child(guard); clause != NULL;
     clause = ast_sibling(clause))
   {
-    for(ast_t* tp = ast_child(ast_childidx(clause, 2)); tp != NULL;
-      tp = ast_sibling(tp))
-    {
-      if(typeparam_root(tp) == root)
-        found = tp;
-    }
+    ast_t* n = narrowing_in(ast_childidx(clause, 2), root);
+
+    if(n != NULL)
+      found = n;
   }
 
   return found;
@@ -292,9 +308,10 @@ static void bounds_narrow(ast_t* guard, ast_t* type)
 
 static ast_t* guard_flat_copy(ast_t* type);
 
-// bounds_reach, where `seen` holds the definitions already followed.
-static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
-  astlist_t** seen)
+// bounds_reach, where `seen` holds the definitions already followed. With
+// `follow_all`, the constraint of each type parameter counts.
+static bool bounds_reach_within(ast_t* within, bool follow_all, ast_t* root,
+  ast_t* type, astlist_t** seen)
 {
   bool reaches = false;
 
@@ -305,12 +322,13 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
     if(typeparam_root(def) == root)
       return true;
 
-    if((within == NULL) || (ast_parent(def) != within) ||
+    if((!follow_all && ((within == NULL) || (ast_parent(def) != within))) ||
       (astlist_find(*seen, def) != NULL))
       return false;
 
     *seen = astlist_push(*seen, def);
-    return bounds_reach_within(within, root, ast_childidx(def, 1), seen);
+    return bounds_reach_within(within, follow_all, root, ast_childidx(def, 1),
+      seen);
   }
 
   ast_t* flat = (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
@@ -323,7 +341,7 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
   {
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
-      reaches = bounds_reach_within(within, root, flat, seen);
+      reaches = bounds_reach_within(within, follow_all, root, flat, seen);
       break;
 
     case TK_UNIONTYPE:
@@ -331,11 +349,12 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
     case TK_TUPLETYPE:
       for(ast_t* child = ast_child(flat); (child != NULL) && !reaches;
         child = ast_sibling(child))
-        reaches = bounds_reach_within(within, root, child, seen);
+        reaches = bounds_reach_within(within, follow_all, root, child, seen);
       break;
 
     case TK_ARROW:
-      reaches = bounds_reach_within(within, root, ast_childidx(flat, 1), seen);
+      reaches = bounds_reach_within(within, follow_all, root,
+        ast_childidx(flat, 1), seen);
       break;
 
     default: {}
@@ -352,9 +371,19 @@ static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
 static bool bounds_reach(ast_t* within, ast_t* root, ast_t* type)
 {
   astlist_t* seen = NULL;
-  bool reaches = bounds_reach_within(within, root, type, &seen);
+  bool reaches = bounds_reach_within(within, false, root, type, &seen);
   astlist_free(seen);
   return reaches;
+}
+
+// Whether `type` names the type parameter `root` outside type arguments, itself
+// or through the constraints of others.
+static bool bounds_lead_to(ast_t* root, ast_t* type)
+{
+  astlist_t* seen = NULL;
+  bool leads = bounds_reach_within(NULL, true, root, type, &seen);
+  astlist_free(seen);
+  return leads;
 }
 
 // Whether the type parameter that `ref` names would have no constraint if its
@@ -396,6 +425,7 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
   guard_bounds_t* bounds = POOL_ALLOC(guard_bounds_t);
   bounds->omits_clause = false;
   bounds->guard = NULL;
+  bounds->dependent = NULL;
 
   for(size_t i = 0; i < count; i++)
   {
@@ -403,7 +433,11 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
     ast_t* sup = sups[i];
 
     if(bounds->guard == NULL)
+    {
       bounds->guard = ast_from(sub, TK_IFTYPEGUARD_AND);
+      BUILD(clause, sub, NODE(TK_IFTYPEGUARD, NONE NONE NODE(TK_TYPEPARAMS)));
+      bounds->dependent = ast_childidx(clause, 2);
+    }
 
     ast_t* store = NULL;
 
@@ -478,6 +512,177 @@ bool guard_bounds_omits_clause(guard_bounds_t* bounds)
   return bounds->omits_clause;
 }
 
+// Add to `found` each type parameter that `bounds` doesn't narrow but whose
+// constraint leads to one that it does. Follows the type parameters in `type`
+// and in their constraints. Returns whether `type` leads to a narrowed one.
+// `seen` has the type parameters whose constraints the search has followed.
+static bool bounds_find_dependent(guard_bounds_t* bounds, ast_t* type,
+  astlist_t** seen, astlist_t** found)
+{
+  bool leads = false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* root = typeparam_root(def);
+
+    if((bounds_last_narrowing(bounds->guard, root) != NULL) ||
+      (narrowing_in(bounds->dependent, root) != NULL) ||
+      astlist_find(*found, def))
+    {
+      leads = true;
+    } else if(!astlist_find(*seen, def)) {
+      *seen = astlist_push(*seen, def);
+
+      if(bounds_find_dependent(bounds, ast_childidx(def, 1), seen, found))
+      {
+        *found = astlist_push(*found, def);
+        leads = true;
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(bounds_find_dependent(bounds, child, seen, found))
+      leads = true;
+  }
+
+  return leads;
+}
+
+// Make the references in `type` name the last narrowing of their type
+// parameter, but not in type arguments unless `in_typeargs`. Returns whether
+// `type` changed.
+//
+// If `type` is the constraint of a narrowing of `root`, a reference that would
+// make `root` bound itself stays as it is. Otherwise `root` is NULL.
+static bool bounds_narrow_all(guard_bounds_t* bounds, ast_t* type, ast_t* root,
+  bool in_typeargs)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* def_root = typeparam_root(def);
+    ast_t* n = narrowing_in(bounds->dependent, def_root);
+
+    if(n == NULL)
+      n = bounds_last_narrowing(bounds->guard, def_root);
+
+    if((n == NULL) || (n == def) || (def_root == root) ||
+      ((root != NULL) && bounds_lead_to(root, ast_childidx(n, 1))))
+      return false;
+
+    ast_setdata(type, n);
+    typeparam_set_cap(type);
+    return true;
+  }
+
+  if(ast_id(type) == TK_TYPEARGS)
+  {
+    if(!in_typeargs)
+      return false;
+
+    // In a type argument, `root` doesn't bound itself.
+    root = NULL;
+  }
+
+  bool changed = false;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(bounds_narrow_all(bounds, child, root, in_typeargs))
+      changed = true;
+  }
+
+  return changed;
+}
+
+// Add each type parameter that `type` or a clause of the guard names, and whose
+// constraint leads to a narrowed one, to `bounds->dependent`.
+static void bounds_add_dependent(guard_bounds_t* bounds, ast_t* type)
+{
+  astlist_t* found = NULL;
+  size_t count;
+
+  // A search stops at a constraint that leads back to a type parameter it
+  // followed before, so it can miss some.
+  do
+  {
+    count = astlist_length(found);
+    astlist_t* seen = NULL;
+    bounds_find_dependent(bounds, type, &seen, &found);
+
+    for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
+      clause = ast_sibling(clause))
+      bounds_find_dependent(bounds, ast_childidx(clause, 2), &seen, &found);
+
+    astlist_free(seen);
+  } while(astlist_length(found) > count);
+
+  for(astlist_t* f = found; f != NULL; f = astlist_next(f))
+  {
+    ast_t* def = astlist_data(f);
+
+    // One type parameter can have two definitions here.
+    if(narrowing_in(bounds->dependent, typeparam_root(def)) != NULL)
+      continue;
+
+    BUILD(typeparam, def,
+      NODE(TK_TYPEPARAM,
+        TREE(ast_child(def))
+        TREE(ast_childidx(def, 1))
+        NONE));
+
+    ast_setdata(typeparam, typeparam_root(def));
+    ast_append(bounds->dependent, typeparam);
+  }
+
+  astlist_free(found);
+}
+
+bool guard_bounds_apply_dependent(guard_bounds_t* bounds, ast_t* type,
+  bool in_typeargs)
+{
+  if(bounds->guard == NULL)
+    return false;
+
+  bounds_add_dependent(bounds, type);
+  bool changed = false;
+
+  // The capability of a reference comes from the constraints behind it. So set
+  // it again once all of them name the narrowings.
+  for(int i = 0; i < 2; i++)
+  {
+    for(ast_t* tp = ast_child(bounds->dependent); tp != NULL;
+      tp = ast_sibling(tp))
+    {
+      bounds_narrow(bounds->guard, ast_childidx(tp, 1));
+      typeparam_narrow(ast_childidx(tp, 1), bounds->dependent);
+    }
+
+    // guard_bounds_make uses the clauses in the order in which they come. With
+    // `Y: X`, the clauses `Y <: Stringable and X <: String` also make `Y` a
+    // `String`, and with `Z <: Y`, `Z` too.
+    for(ast_t* clause = ast_child(bounds->guard); clause != NULL;
+      clause = ast_sibling(clause))
+    {
+      for(ast_t* tp = ast_child(ast_childidx(clause, 2)); tp != NULL;
+        tp = ast_sibling(tp))
+      {
+        ast_t* constraint = ast_childidx(tp, 1);
+
+        if(bounds_narrow_all(bounds, constraint, typeparam_root(tp),
+          in_typeargs))
+          changed = true;
+      }
+    }
+  }
+
+  bounds_narrow(bounds->guard, type);
+  return bounds_narrow_all(bounds, type, NULL, in_typeargs) || changed;
+}
+
 void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type)
 {
   if(bounds->guard != NULL)
@@ -487,6 +692,10 @@ void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type)
 void guard_bounds_free(guard_bounds_t* bounds)
 {
   ast_free_unattached(bounds->guard);
+
+  if(bounds->dependent != NULL)
+    ast_free(ast_parent(bounds->dependent));
+
   POOL_FREE(guard_bounds_t, bounds);
 }
 
@@ -2778,6 +2987,11 @@ typedef struct guard_parts_t
 
   // Splitting stopped early, so the parts say less than the written clause.
   bool cut_off;
+
+  // Whether these clauses also bound a type parameter whose constraint leads
+  // to one that they narrow, in a check that other clauses cover them. That
+  // takes a second check, and only the clauses of two compared methods need it.
+  bool bounds_dependent;
 } guard_parts_t;
 
 // The most parts that one guard splits into.
@@ -2872,6 +3086,7 @@ static void guard_parts_init(guard_parts_t* parts)
   ast_vec_init(&parts->subs);
   ast_vec_init(&parts->sups);
   parts->cut_off = false;
+  parts->bounds_dependent = false;
 }
 
 static void guard_parts_free(guard_parts_t* parts)
@@ -5684,6 +5899,16 @@ static guard_rel_t guard_parts_cover_clauses(guard_parts_t* e,
       guard_bounds_apply(bounds, n_sub);
       guard_bounds_apply(bounds, n_sup);
       rel = guard_rel_or(rel, guard_constraint_subtype(n_sub, n_sup, opt));
+
+      if((rel != GUARD_REL_YES) && l->bounds_dependent)
+      {
+        bool more = guard_bounds_apply_dependent(bounds, n_sub, true);
+        more = guard_bounds_apply_dependent(bounds, n_sup, true) || more;
+
+        if(more)
+          rel = guard_rel_or(rel, guard_constraint_subtype(n_sub, n_sup, opt));
+      }
+
       ast_free_unattached(n_sub);
       ast_free_unattached(n_sup);
     }
@@ -6883,6 +7108,7 @@ guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
 {
   guard_conj_t* conj = POOL_ALLOC(guard_conj_t);
   guard_parts_init(&conj->parts);
+  conj->parts.bounds_dependent = true;
   guard_conj_add(conj, h_alt, h_tps, dst_tps, opt);
   guard_conj_add(conj, g_alt, g_tps, dst_tps, opt);
   return conj;
@@ -7740,6 +7966,12 @@ guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt)
 
   return guard_conjunction_unsatisfiable(conj->parts.subs.items,
     conj->parts.sups.items, conj->parts.subs.count, opt);
+}
+
+bool guard_conj_never_holds(guard_conj_t* conj, pass_opt_t* opt)
+{
+  return parts_rule_each_other_out(conj->parts.subs.items,
+    conj->parts.sups.items, conj->parts.subs.count, NULL, opt);
 }
 
 guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
