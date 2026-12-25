@@ -32,6 +32,18 @@ PONY_API int32_t ponyint_child_dup_std_fds(uint32_t in_fd, uint32_t out_fd,
 
 #ifdef PLATFORM_IS_LINUX
 
+#if defined(USE_THREAD_SANITIZER) || defined(__SANITIZE_THREAD__)
+#  define PONY_TSAN_ENABLED 1
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define PONY_TSAN_ENABLED 1
+#  endif
+#endif
+
+PONY_API bool ponyint_clone3_supported();
+
+PONY_API int32_t ponyint_child_fork_pidfd(int32_t* pidfd);
+
 PONY_API int32_t ponyint_pidfd_open(int32_t pid);
 
 PONY_API int32_t ponyint_child_pidfd_open(int32_t pid);

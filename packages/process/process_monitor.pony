@@ -2,7 +2,6 @@ use "backpressure"
 use "collections"
 use "files"
 use "promises"
-use @getpid[I32]() if linux
 
 primitive StartProcess
   """
@@ -20,13 +19,39 @@ primitive StartProcess
   ```
 
   On a `ProcessError` return, no process was started and none of the notifier's
-  callbacks will fire. One exception is a `ForkError` on Linux when the kernel
-  reaped the child before `StartProcess` could monitor it: the child ran. See
+  callbacks will fire. One exception is a `ForkError` on Linux on the fallback
+  path (when the build lacks `clone3`, the system rejects `clone3` with an
+  error other than `EFAULT`, or ThreadSanitizer disables `clone3`). On that
+  path, the child may have run before the kernel reaped it, may still be
+  running if `pidfd_open` itself returned `ESRCH`, or may have run before
+  `StartProcess` killed and reaped it after failing to open its handle (a
+  pidfd). See
   [Exit statuses and SIGCHLD](process--index.md#exit-statuses-and-sigchld).
 
   On Linux, starting a process requires kernel 5.3 or newer; on an older
   kernel, `StartProcess` returns an `UnsupportedKernel` error.
   """
+  fun _check_linux_pidfd(probe: _LinuxPidfdProbe = _RealLinuxPidfdProbe)
+    : (ProcessError | None)
+  =>
+    // Ignore non-ENOSYS errors here so pipe or child creation surfaces them.
+    ifdef linux then
+      if not probe.clone3_supported() then
+        (let fd, let err) = probe.pidfd_open_self()
+        if fd < 0 then
+          if err == _ENOSYS() then
+            return ProcessError(
+              UnsupportedKernel,
+              "pidfd support is unavailable (needs Linux >= 5.3 with " +
+                "clone3 or pidfd_open).")
+          end
+        else
+          probe.close_fd(fd.u32())
+        end
+      end
+    end
+    None
+
   fun apply(
     auth: StartProcessAuth,
     backpressure_auth: ApplyReleaseBackpressureAuth,
@@ -58,20 +83,9 @@ primitive StartProcess
         path.path + " does not exist or is a directory.")
     end
 
-    // On Linux, exit detection uses a pidfd, which needs kernel >= 5.3. Probe
-    // on our own pid: ENOSYS means the kernel is too old. Any other probe
-    // failure (e.g. out of file descriptors) is left for the child's own
-    // pidfd_open to surface as a start failure.
     ifdef linux then
-      let probe = @ponyint_pidfd_open(@getpid())
-      if probe < 0 then
-        if @pony_os_errno() == _ENOSYS() then
-          return ProcessError(
-            UnsupportedKernel,
-            "the kernel does not support pidfd_open (needs Linux >= 5.3).")
-        end
-      else
-        @close(probe.u32())
+      match _check_linux_pidfd()
+      | let err: ProcessError => return err
       end
     end
 

@@ -263,32 +263,8 @@ static bool has_handler(const struct sigaction* action)
   return (action->sa_handler != SIG_DFL) && (action->sa_handler != SIG_IGN);
 }
 
-/**
- * Forks with every blockable signal blocked. The parent gets its mask
- * back and the child's pid, or -1. The child, with signals still blocked, puts
- * back what the runtime changed: each subscribed signal's disposition from
- * before the runtime subscribed, and SIGPIPE's from before the runtime ignored
- * it. It sets SIG_DFL for every other signal that has a handler. It then gets
- * the parent's mask back and returns 0. A signal sent to the child before then
- * stays pending until the mask comes back and then takes the restored
- * disposition; no runtime handler runs in the child. The child's part must
- * stay async-signal-safe.
- */
-PONY_API int32_t ponyint_child_fork()
+static void child_reset_signals(const sigset_t* old)
 {
-  sigset_t all;
-  sigset_t old;
-  sigfillset(&all);
-  pthread_sigmask(SIG_SETMASK, &all, &old);
-
-  pid_t pid = fork();
-
-  if(pid != 0)
-  {
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
-    return (int32_t)pid;
-  }
-
   asio_backend_t* b = ponyint_asio_get_backend();
 
   // The backend reset goes first: for a subscribed SIGPIPE it puts back the
@@ -312,7 +288,38 @@ PONY_API int32_t ponyint_child_fork()
     }
   }
 
-  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  pthread_sigmask(SIG_SETMASK, old, NULL);
+}
+
+/**
+ * Forks with every blockable signal blocked. The parent gets its mask
+ * back and the child's pid, or -1. The child, with signals still blocked, puts
+ * back what the runtime changed: each subscribed signal's disposition from
+ * before the runtime subscribed, and SIGPIPE's from before the runtime ignored
+ * it. It sets SIG_DFL for every other signal that has a handler. It then gets
+ * the parent's mask back and returns 0. A signal sent to the child before then
+ * stays pending until the mask comes back and then takes the restored
+ * disposition; no runtime handler runs in the child. The child's part must
+ * stay async-signal-safe.
+ */
+PONY_API int32_t ponyint_child_fork()
+{
+  sigset_t all;
+  sigset_t old;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &old);
+
+  pid_t pid = fork();
+
+  if(pid != 0)
+  {
+    int err = errno;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = err;
+    return (int32_t)pid;
+  }
+
+  child_reset_signals(&old);
   return 0;
 }
 
@@ -443,6 +450,200 @@ PONY_API int32_t ponyint_child_pidfd_open(int32_t pid) {
 
   errno = err;
   return fd;
+}
+
+#if !defined(SYS_clone3) && defined(__NR_clone3)
+#  define SYS_clone3 __NR_clone3
+#endif
+
+#if defined(SYS_clone3) && !defined(PONY_TSAN_ENABLED)
+// Defined locally so builds against headers with __NR_clone3 but without
+// CLONE_PIDFD or struct clone_args compile. Matches Linux 5.3's
+// CLONE_ARGS_SIZE_VER0 (64 bytes).
+#  define PONY_CLONE_PIDFD 0x00001000ULL
+
+struct pony_clone_args
+{
+  uint64_t __attribute__((aligned(8))) flags;
+  uint64_t __attribute__((aligned(8))) pidfd;
+  uint64_t __attribute__((aligned(8))) child_tid;
+  uint64_t __attribute__((aligned(8))) parent_tid;
+  uint64_t __attribute__((aligned(8))) exit_signal;
+  uint64_t __attribute__((aligned(8))) stack;
+  uint64_t __attribute__((aligned(8))) stack_size;
+  uint64_t __attribute__((aligned(8))) tls;
+};
+
+pony_static_assert(sizeof(struct pony_clone_args) == 64,
+  "pony_clone_args must match Linux CLONE_ARGS_SIZE_VER0");
+#endif
+
+static void kill_and_wait(pid_t pid)
+{
+  kill(pid, SIGKILL);
+  int wstatus = 0;
+
+  while((waitpid(pid, &wstatus, 0) < 0) && (errno == EINTR))
+  {}
+}
+
+/**
+ * Reports whether clone3 appears usable in this build and on this host.
+ * Returns false when neither SYS_clone3 nor __NR_clone3 is defined, when
+ * compiled under ThreadSanitizer, or when clone3 does not fail with EFAULT for
+ * an invalid pointer and CLONE_ARGS_SIZE_VER0 (for example, on an older kernel
+ * or under an errno-returning seccomp filter). A filter that returns EFAULT is
+ * indistinguishable from the kernel rejecting the invalid pointer and makes
+ * this function return true. Seccomp policies that trap (SECCOMP_RET_TRAP) or
+ * kill (SECCOMP_RET_KILL) do not return an errno and are not detected as
+ * unsupported here.
+ */
+PONY_API bool ponyint_clone3_supported()
+{
+#if defined(SYS_clone3) && !defined(PONY_TSAN_ENABLED)
+  // Pass an address outside user space with CLONE_ARGS_SIZE_VER0 so the kernel
+  // returns EFAULT before creating a process, even if page 0 is mapped.
+  // Coupled with probe_addr in reject_clone3_valid_args in
+  // test/libponyrt/lang/process.cc: both must use (uintptr_t)-1, or that
+  // filter rejects the probe with err instead of letting it reach the kernel
+  // for EFAULT.
+  return (syscall(SYS_clone3, (void*)(uintptr_t)-1,
+    sizeof(struct pony_clone_args)) < 0) && (errno == EFAULT);
+#else
+  return false;
+#endif
+}
+
+/**
+ * Forks with every blockable signal blocked, restores the parent's and child's
+ * signal masks, resets signal dispositions in the child like
+ * ponyint_child_fork, and writes a close-on-exec pidfd for the child to
+ * *pidfd.
+ *
+ * When clone3 is used, the kernel creates the child and its pidfd atomically,
+ * closing the pid-reuse window and ensuring an out-of-fd failure creates no
+ * child. Raw clone3 bypasses pthread_atfork handlers, LD_PRELOAD fork
+ * interceptors, and glibc's child TID update, so the child must make only
+ * async-signal-safe calls and then execve or _exit. If a non-conforming clone3
+ * returns pid > 0 with fd < 0, this function checks whether pid is still a
+ * child of this process, restores the signal mask, kills and waits on the
+ * child if it was still a child (if the kernel reaps it after the check, kill
+ * can reach whatever process took the pid), and returns -1 with EBADF.
+ *
+ * Falls back to fork() + ponyint_child_pidfd_open() when neither SYS_clone3
+ * nor __NR_clone3 is defined, when disabled under ThreadSanitizer (raw clone3
+ * bypasses TSan's fork interceptor and can deadlock the child), when clone3
+ * fails with ENOSYS, or when clone3 fails and ponyint_clone3_supported()
+ * returns false. Under a seccomp policy that traps (SECCOMP_RET_TRAP) or kills
+ * (SECCOMP_RET_KILL) the process, this function does not fall back. On the
+ * fallback path, if ponyint_child_pidfd_open fails with ESRCH, this function
+ * returns -1 without signaling the child (the child may have already run and
+ * exited, or the child may still be running if pidfd_open itself returned
+ * ESRCH). On any other error from ponyint_child_pidfd_open, this function
+ * sends SIGKILL and blocks in waitpid before returning -1.
+ *
+ * Returns 0 in the child (*pidfd == -1), the child's pid (> 0) in the parent
+ * (*pidfd >= 0), or -1 with errno set on failure (EINVAL if pidfd is NULL;
+ * otherwise *pidfd == -1).
+ */
+PONY_API int32_t ponyint_child_fork_pidfd(int32_t* pidfd)
+{
+  if(pidfd == NULL)
+  {
+    errno = EINVAL;
+    return -1;
+  }
+
+  *pidfd = -1;
+
+  sigset_t all;
+  sigset_t old;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &old);
+
+#if defined(SYS_clone3) && !defined(PONY_TSAN_ENABLED)
+  int fd = -1;
+  struct pony_clone_args args;
+  memset(&args, 0, sizeof(args));
+  args.flags = PONY_CLONE_PIDFD;
+  args.pidfd = (uint64_t)(uintptr_t)&fd;
+  args.exit_signal = SIGCHLD;
+
+  long r = syscall(SYS_clone3, &args, sizeof(args));
+
+  if(r == 0)
+  {
+    child_reset_signals(&old);
+    return 0;
+  }
+
+  if(r > 0)
+  {
+    pid_t pid = (pid_t)r;
+
+    if(fd < 0)
+    {
+      bool is_child = pid_is_child((int32_t)pid);
+      pthread_sigmask(SIG_SETMASK, &old, NULL);
+
+      if(is_child)
+        kill_and_wait(pid);
+
+      errno = EBADF;
+      return -1;
+    }
+
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    *pidfd = (int32_t)fd;
+    return (int32_t)pid;
+  }
+
+  int err = errno;
+
+  if((err != ENOSYS) && ponyint_clone3_supported())
+  {
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = err;
+    return -1;
+  }
+#endif
+
+  pid_t pid = fork();
+
+  if(pid == 0)
+  {
+    child_reset_signals(&old);
+    return 0;
+  }
+
+  if(pid < 0)
+  {
+    int fork_err = errno;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = fork_err;
+    return -1;
+  }
+
+  int32_t opened = ponyint_child_pidfd_open((int32_t)pid);
+  int open_err = errno;
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+
+  if(opened < 0)
+  {
+    // ESRCH means the pid is no longer our child, or pidfd_open itself
+    // returned ESRCH for a live child (see ponyint_child_pidfd_open).
+    // Otherwise send SIGKILL because a child can ignore SIGTERM and waitpid
+    // blocks. If the kernel reaps the child after ponyint_child_pidfd_open
+    // returns, kill can reach whatever process took the pid.
+    if(open_err != ESRCH)
+      kill_and_wait(pid);
+
+    errno = open_err;
+    return -1;
+  }
+
+  *pidfd = opened;
+  return (int32_t)pid;
 }
 
 // The kernel's idtype for waitid on a pidfd. Older C library headers don't

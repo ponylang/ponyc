@@ -65,8 +65,10 @@ primitive ExecutableNotFound
 
 primitive UnsupportedKernel
   """
-  The platform cannot report a child's exit. On Linux this means the kernel is
-  older than 5.3 and lacks `pidfd_open`.
+  The platform cannot report a child's exit. On Linux, `StartProcess` returns
+  this when `pidfd_open` fails with `ENOSYS` (as on kernels older than 5.3) and
+  `clone3` is unavailable, disabled under ThreadSanitizer, or rejected with an
+  error other than `EFAULT`.
   """
   fun string(): String => "UnsupportedKernel"
 
@@ -79,11 +81,18 @@ primitive PipeError
 
 primitive ForkError
   """
-  The child process could not be created (`fork` on posix, `CreateProcess` on
-  Windows). Returned by `StartProcess`.
+  The child process could not be created (`clone3` or `fork` on Linux, `fork`
+  on macOS and the BSDs, `CreateProcess` on Windows). Returned by
+  `StartProcess`.
 
-  On Linux, `StartProcess` also returns it when the kernel reaped the child
-  before `StartProcess` could monitor it. In that case the child ran. See
+  On Linux, `StartProcess` also returns `ForkError` on the fallback path (when
+  the build lacks `clone3`, the system rejects `clone3` with an error other
+  than `EFAULT`, or ThreadSanitizer disables `clone3`) if the kernel reaps the
+  child before `StartProcess` opens its handle (a pidfd), if `pidfd_open`
+  itself returns `ESRCH` (leaving the child running), or if opening the handle
+  fails with another error and `StartProcess` kills and reaps the child. In
+  those cases, the child may have run before the kernel or `StartProcess`
+  reaped it, or may still be running. See
   [Exit statuses and SIGCHLD](process--index.md#exit-statuses-and-sigchld).
   """
   fun string(): String => "ForkError"
