@@ -7,6 +7,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Fixed
 
 - Fix calls on unions and intersections that depend on the order of the types ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))
+- Fix `iftype` results for methods with an `iso^` or `trn^` type argument ([PR #8736](https://github.com/ponylang/ponyc/pull/8736))
 - Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))
 - Fix matches that bind a tuple as a narrower type ([PR #8694](https://github.com/ponylang/ponyc/pull/8694))
 - Fix wrong memory access with unions of tuples ([PR #8694](https://github.com/ponylang/ponyc/pull/8694))
@@ -617,6 +618,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Add the capability sets `#send*` and `#any*` ([PR #8736](https://github.com/ponylang/ponyc/pull/8736))
 - Add an `AST` method to identify copied field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Add a scope to `CompileSession.is_sendable` in `pony_compiler` ([PR #8681](https://github.com/ponylang/ponyc/pull/8681))
 - Add `CompileSession.receiver_cap` to `pony_compiler` ([PR #8668](https://github.com/ponylang/ponyc/pull/8668))
