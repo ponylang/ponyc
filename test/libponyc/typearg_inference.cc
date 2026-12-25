@@ -3,6 +3,9 @@
 
 #include "util.h"
 
+#include <string>
+#include <vector>
+
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_COMPILE_IR(src) DO(test_compile(src, "ir"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
@@ -4260,10 +4263,10 @@ TEST_F(TypeArgInferenceTest, InheritedMethod_ConflictErrorUsesSourceName)
   const char* errs[] = {
     "the arguments give conflicting types for type parameter 'R'", NULL};
   const char* frame0[] = {
-    "this argument gives U8 val^ for 'R'",
+    "this argument gives U8 val for 'R'",
     "this argument gives String val for 'R'",
     "the types must be the same",
-    "when one is a subtype of the other",
+    "the type that every argument fits is used",
     "write the type argument to choose between them",
     NULL
   };
@@ -4583,10 +4586,10 @@ TEST_F(TypeArgInferenceTest, ConstructorConflict_HintNamesType)
   const char* errs[] = {
     "the arguments give conflicting types for type parameter 'A'", NULL};
   const char* frame0[] = {
-    "this argument gives U8 val^ for 'A'",
+    "this argument gives U8 val for 'A'",
     "this argument gives String val for 'A'",
     "the types must be the same",
-    "when one is a subtype of the other",
+    "the type that every argument fits is used",
     "write the type argument to choose between them, as in 'Foo[T](...)'",
     NULL
   };
@@ -4871,10 +4874,10 @@ TEST_F(TypeArgInferenceTest, ConstructorConflict_ConstructorWithoutTypeParams)
   const char* errs[] = {
     "the arguments give conflicting types for type parameter 'A'", NULL};
   const char* frame0[] = {
-    "this argument gives U8 val^ for 'A'",
+    "this argument gives U8 val for 'A'",
     "this argument gives String val for 'A'",
     "the types must be the same",
-    "when one is a subtype of the other",
+    "the type that every argument fits is used",
     "write the type argument to choose between them, as in "
       "'Foo[T].create(...)'",
     NULL
@@ -6381,5 +6384,419 @@ TEST_F(TypeArgInferenceTest, ErrorInArgumentWithATypeFailsTheExprPass)
       "    ") + body;
 
     TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  }
+}
+
+
+// W and H are subtypes of each other, and so are Get[W] and Get[H].
+static const char* const evidence_types =
+  "interface val W\n"
+  "  fun area(width: U8, height: U8): U8\n"
+  "interface val H\n"
+  "  fun area(height: U8, width: U8): U8\n"
+  "interface val Get[T: Any #any]\n"
+  "  fun get(): T\n"
+  "trait val From[T: Any val]\n"
+  "  fun from(): T\n"
+  "primitive P is (W & H)\n"
+  "  fun area(a: U8, b: U8): U8 => a\n"
+  "primitive FromWH is (From[W] & From[H])\n"
+  "  fun from(): P => P\n"
+  "primitive FromHW is (From[H] & From[W])\n"
+  "  fun from(): P => P\n"
+  "trait val Animal\n"
+  "primitive Cat is Animal\n"
+  "primitive Dog is Animal\n"
+  "trait val Zoo is From[Animal]\n"
+  "primitive FromCatAnimal is (From[Cat] & From[Animal])\n"
+  "  fun from(): Cat => Cat\n"
+  "primitive FromCatZoo is (From[Cat] & Zoo)\n"
+  "  fun from(): Cat => Cat\n"
+  "interface Phantom[T: Any #any]\n"
+  "  fun phantom()\n"
+  "class C\n"
+  "type Rec[X] is (None | (X, Array[Rec[X]]))\n"
+  "type Rec2[X] is (None | (X, Array[Rec2[X]]))\n"
+  "type Either is (Cat | Dog)\n"
+  "type Id[X] is X\n"
+  "primitive F\n"
+  "  fun one[T: Any val](g: Get[T]): T => g.get()\n"
+  "  fun from[T: Any val](g: From[T]): T => g.from()\n"
+  "  fun default[T: Any val = W](a: T, b: T) => None\n"
+  "  fun two[T: Any #any](a: T, b: T) => None\n"
+  "  fun three[T: Any #any](a: T, b: T, c: T) => None\n"
+  "  fun nested[T: Any #any](a: Get[T], b: Get[T]) => None\n"
+  "  fun last[T: Any #any](a: T, b: T, c: Get[T]) => None\n"
+  "  fun first[T: Any #any](c: Get[T], a: T, b: T) => None\n";
+
+
+TEST_F(TypeArgInferenceTest, EquivalentTypesConflict)
+{
+  // Neither type is narrower than the other, and they aren't the same type.
+  struct { const char* params; const char* call; } cases[] =
+  {
+    {"x: (Get[W] & Get[H])", "one(x)"},
+    {"x: (Get[H] & Get[W])", "one(x)"},
+    {"x: None", "from(FromWH)"},
+    {"x: None", "from(FromHW)"},
+    {"x: W, y: H", "two(x, y)"},
+    {"x: Get[W], y: Get[H]", "nested(x, y)"},
+    {"x: Get[W], y: Get[H]", "two(x, y)"},
+    {"x: (U8, W), y: (U8, H)", "two(x, y)"},
+    {"x: {(W)} val, y: {(H)} val", "two(x, y)"},
+
+    // Every type that a provides list has for the trait counts.
+    {"x: None", "from(FromCatAnimal)"},
+    {"x: None", "from(FromCatZoo)"},
+
+    // A default doesn't settle it.
+    {"x: W, y: H", "default(x, y)"},
+
+    // A call of the first one can infer X, but not a call of the second one.
+    {"x: {[X: Any val](X)} val, y: {[X: Any val](Id[X])} val", "two(x, y)"},
+
+    {"x: {[X: Any val, Y: Any val](X, Y)} val, "
+      "y: {[X: Any val, Y: Any val](X, Id[Y])} val", "two(x, y)"},
+
+    // A call of the first one can leave out the type argument.
+    {"x: {[X: Any val = U8](): X} val, y: {[X: Any val](): X} val",
+      "two(x, y)"},
+
+    // The type parameter of Phantom isn't in its methods.
+    {"x: Phantom[C ref], y: Phantom[this->C ref]", "two(x, y)"},
+    {"x: Phantom[C val], y: Phantom[C ref]", "two(x, y)"},
+    {"x: Phantom[A], y: Phantom[A!]", "two(x, y)"},
+
+    // A recursive alias isn't the same type as what it names.
+    {"x: Rec[U8], y: (None | (U8, Array[Rec[U8]]))", "two(x, y)"},
+    {"x: Rec[U8], y: Rec2[U8]", "two(x, y)"},
+    {"x: Get[Rec[U8]], y: Get[(None | (U8, Array[Rec[U8]]))]", "nested(x, y)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string call = c.call;
+    size_t args = call.find("(x, y)");
+
+    for(bool swap : {false, true})
+    {
+      if(swap)
+      {
+        if(args == std::string::npos)
+          break;
+
+        call.replace(args, 6, "(y, x)");
+      }
+
+      SCOPED_TRACE(std::string(c.params) + " F." + call);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(evidence_types) +
+        "class Q[A: Any #any]\n  fun q(" + c.params + ") =>\n    F." + call +
+        "\n";
+      TEST_ERRORS_1(src.c_str(), "conflicting types for type parameter 'T'");
+    }
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, TypeParameterAndItsConstraintConflict)
+{
+  // S can only be a String val, but it isn't the same type.
+  for(const char* call : {"two(x, y)", "two(y, x)"})
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive F\n"
+      "  fun two[T: Any val](a: T, b: T) => None\n"
+      "primitive P\n"
+      "  fun p[S: String val](x: S, y: String val) => F.") + call + "\n";
+
+    TEST_ERRORS_1(src.c_str(), "conflicting types for type parameter 'T'");
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, EquivalentInIftypeConflict)
+{
+  // In the branch, A is a U8, but it isn't the same type.
+  const char* src =
+    "primitive F\n"
+    "  fun two[T: Any val](a: T, b: T) => None\n"
+    "primitive P\n"
+    "  fun p[A: Any val](x: A) =>\n"
+    "    iftype A <: U8 then F.two(x, U8(1)) end\n";
+
+  TEST_ERRORS_1(src, "conflicting types for type parameter 'T'");
+}
+
+
+TEST_F(TypeArgInferenceTest, SameTypeWrittenDifferentlyMerges)
+{
+  struct { const char* typeparams; const char* a; const char* b; } cases[] =
+  {
+    {"", "Either", "(Dog | Cat)"},
+    {"", "Id[W]", "W"},
+    {"", "(W & Animal)", "(Animal & W)"},
+    {"", "{(U8): U8} val", "{(U8): U8} val"},
+    {"", "{[X: Any val](X): X} val", "{[Y: Any val](Y): Y} val"},
+    {"", "{[X: Any val, Y: Any val]((Id[X], Y))} val",
+      "{[X: Any val, Y: Any val]((X, Y))} val"},
+    {"[S: Any #read]", "{[X: Any #read](X, S): S->X} val",
+      "{[X: Any #read](X, S): S->X} val"},
+    {"", "Rec[U8]", "Rec[Id[U8]]"},
+    {"", "Id[Rec[U8]]", "Rec[U8]"},
+
+    // The viewpoints don't make the two types different.
+    {"[S: Any val, T: Any val]", "S->T", "T"},
+    {"[T: Any val]", "this->T", "T"},
+    {"[T: Any #share]", "this->T", "T"},
+    {"[S: Any val, U: Any val, T: Any #read]", "S->T", "U->T"},
+    {"[S: Any val, T: Any val]", "(S->T | None)", "(None | T)"},
+    {"[S: Any val, T: Any val]", "(U8, S->T)", "(U8, T)"},
+    {"[S: Any val, T: Any val]", "Array[S->T] val", "Array[T] val"},
+
+    // The ! or the ^ doesn't change the type.
+    {"[T: Any val]", "T!", "T"},
+    {"[T: Any val]", "T^", "T"},
+    {"[T: Any #read]", "T!", "T"},
+    {"[T: Any tag]", "(T! | None)", "(None | T)"},
+
+    // The viewpoint makes the ! or the ^ irrelevant.
+    {"[T: Any #any]", "box->T!", "box->T"},
+    {"[T: Any #any]", "box->T^", "box->T"},
+    {"[T: Any #send]", "box->T!", "box->T"},
+    {"[T: Any #any]", "(box->T! | None)", "(None | box->T)"},
+    {"[S: Any val, T: Any #any]", "S->T^", "S->T"},
+    {"[S: Any val]", "S->C iso^", "S->C iso"},
+    {"[S: Any #read]", "S->C trn!", "S->C box"},
+
+    // The same for the type parameter of a lambda type.
+    {"[S: Any val]", "{[X: Any val](X): S->X} val", "{[X: Any val](X): X} val"},
+    {"", "{[X: Any val](X): X!} val", "{[X: Any val](X): X} val"},
+    {"", "{[X: Any val](X!)} val", "{[Y: Any val](Y)} val"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool swap : {false, true})
+    {
+      const char* a = swap ? c.b : c.a;
+      const char* b = swap ? c.a : c.b;
+      SCOPED_TRACE(std::string(c.typeparams) + " " + a + " and " + b);
+
+      for(const char* call : {"two", "nested"})
+      {
+        TearDown();
+        SetUp();
+
+        bool nested = call[0] == 'n';
+        std::string src = std::string(evidence_types) + "class Q" +
+          c.typeparams + "\n  fun q(x: " + (nested ? "Get[" : "") + a +
+          (nested ? "]" : "") + ", y: " + (nested ? "Get[" : "") + b +
+          (nested ? "]" : "") + ") =>\n    F." + call + "(x, y)\n";
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, OrderOfArgumentsDoesNotMatter)
+{
+  // The arguments, and the type argument that every order of them gives.
+  struct { const char* call; const char* typearg; } cases[] =
+  {
+    {"three%(Cat, Dog, x)", "Animal"},
+    {"three%(Cat, x, Dog)", "Animal"},
+    {"three%(x, Cat, Dog)", "Animal"},
+    {"three%(Cat, Dog, y)", "Either"},
+    {"three%(y, Dog, Cat)", "Either"},
+
+    // Some of the arguments are subtypes of each other.
+    {"three%(x, Cat, y)", "Animal"},
+    {"three%(y, x, Cat)", "Animal"},
+
+    // The exact type from a part of a parameter's type wins.
+    {"last%(Cat, Dog, z)", "Animal"},
+    {"first%(z, Cat, Dog)", "Animal"},
+    {"last%(Cat, Cat, z)", "Animal"},
+    {"first%(z, Cat, Cat)", "Animal"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.call);
+    TearDown();
+    SetUp();
+
+    std::string call = c.call;
+    size_t at = call.find('%');
+    std::string src = std::string(evidence_types) +
+      "class Q\n  fun q(x: Animal, y: Either, z: Get[Animal]) =>\n    F.";
+    std::string inferred = src + call.substr(0, at) + call.substr(at + 1) +
+      "\n";
+    std::string written = src + call.substr(0, at) + "[" + c.typearg + "]" +
+      call.substr(at + 1) + "\n";
+    TEST_EQUIV(inferred.c_str(), written.c_str());
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, NarrowestTypeThatFitsWins)
+{
+  // h.t gives val->A!, which is wider than val->A. Both arguments fit both.
+  const char* src =
+    "class Hold[X: Any #any]\n"
+    "  let t: X\n"
+    "  new create(a: X) => t = consume a\n"
+    "primitive F\n"
+    "  fun pick[T: Any #any](a: T, b: T): T => consume a\n"
+    "class Q[A: Any #any]\n"
+    "  fun q1(y: val->A, h: Hold[A] val): val->A =>\n"
+    "    F.pick(h.t, y)\n"
+    "  fun q2(y: val->A, h: Hold[A] val): val->A =>\n"
+    "    F.pick(y, h.t)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(TypeArgInferenceTest, ElementsOfAnArray)
+{
+  for(const char* cap : {"", ": Any #any", ": Any #send", ": Any #read"})
+  {
+    for(const char* call : {"Same(x, xs(1)?)", "Same(xs(1)?, x)",
+      "Same(x, consume y)", "Same(consume y, x)", "Same(xs(0)?, xs(1)?)",
+      "Same(if b then x else None end, try xs(1)? else None end)"})
+    {
+      SCOPED_TRACE(std::string("[A") + cap + "] " + call);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string("primitive Same\n"
+        "  fun apply[T](a: T, b: T) => None\n"
+        "class Q\n  fun q[A") + cap + "](xs: Array[A] box, x: box->A, "
+        "y: box->A, b: Bool) ? =>\n    xs(2)?\n    " + call + "\n";
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, ConsumedAndUnconsumedArgument)
+{
+  // The unconsumed argument can't be passed as an iso or a trn, so its alias
+  // is the type argument.
+  for(const char* cap : {"iso", "trn"})
+  {
+    for(const char* call : {
+      "two(consume x, y)", "two(y, consume x)",
+      "three(consume x, consume z, y)", "three(y, consume x, consume z)",
+      "two((consume x, U8(1)), (y, U8(1)))",
+      "two(if b then consume x else None end, if b then y else None end)",
+      "read(consume x, y)", "read(y, consume x)",
+      "two(consume x, consume z)", "Pair(consume x, y)", "Pair(y, consume x)"})
+    {
+      // Nothing that a #read constraint allows takes an iso that isn't
+      // consumed.
+      if((cap[0] == 'i') && (call[0] == 'r'))
+        continue;
+
+      SCOPED_TRACE(std::string(cap) + " " + call);
+      TearDown();
+      SetUp();
+
+      bool pair = call[0] == 'P';
+      std::string src = std::string(evidence_types) +
+        "class Pair[T]\n  new create(a: T, b: T) => None\n"
+        "primitive R\n  fun read[T: C #read](a: T, b: T) => None\n"
+        "class Q\n  fun q(x: C " + cap + ", y: C " + cap + ", z: C " + cap +
+        ", b: Bool) =>\n    " + (pair ? "" : (call[0] == 'r') ? "R." : "F.") +
+        call + "\n";
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, LargeUnionMergesWithItself)
+{
+  // With more members than this, comparing each with each takes more than
+  // GUARD_WORK_LIMIT.
+  std::string src = evidence_types;
+  std::string type = "(";
+
+  for(int i = 0; i < 460; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    src += "primitive " + name + "\n";
+    type += (i > 0 ? " | " : "") + name;
+  }
+
+  src += "type Big is " + type + ")\n"
+    "class Q\n  fun q(x: Big, y: Get[Big], z: Get[" + type + ")]) =>\n"
+    "    F.two(x, x)\n    F.nested(y, y)\n    F.nested(y, z)\n";
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(TypeArgInferenceTest, ConflictErrorNamesBothTypes)
+{
+  struct
+  {
+    const char* call;
+    const char* a;
+    const char* b;
+    const char* why;
+  } cases[] =
+  {
+    {"one(x)",
+      "this argument gives W val for 'T', from (Get[W val] val & Get[H val] ",
+      "this argument gives H val for 'T', from (Get[W val] val & Get[H val] ",
+      "each type is a subtype of the other, but they aren't the same type"},
+    {"two(w, h)",
+      "this argument gives W val for 'T'",
+      "this argument gives H val for 'T'",
+      "every argument fits both types, but they aren't the same type"},
+
+    // Cat fits Animal, so the error names Cat and W.
+    {"three(Cat, an, w)",
+      "this argument gives Cat val for 'T'",
+      "this argument gives W val for 'T'",
+      "the types must be the same, or one a subtype of the other"},
+
+    // Without the viewpoint they would be the same.
+    {"nested(v, r)",
+      "this argument gives this->C ref for 'T', from Get[",
+      "this argument gives C ref for 'T', from Get[",
+      "the types must be exactly the same, because 'T' is only a part of"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.call);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(evidence_types) +
+      "class Q\n  fun q(x: (Get[W] & Get[H]), w: W, h: H, an: Animal, "
+      "v: Get[this->C ref], r: Get[C ref]) =>\n    F." +
+      c.call + "\n";
+    const char* errs[] = {
+      "the arguments give conflicting types for type parameter 'T'", NULL};
+    std::vector<const char*> frame = {c.a, c.b, c.why};
+
+    if(c.call[1] == 'h')
+      frame.push_back("the type that every argument fits is used");
+
+    frame.push_back("write the type argument to choose between them");
+    frame.push_back(NULL);
+    const char** frames[] = {frame.data(), NULL};
+
+    DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
   }
 }
