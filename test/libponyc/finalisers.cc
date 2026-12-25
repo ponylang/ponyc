@@ -447,6 +447,49 @@ TEST_F(FinalisersTest, FinalCannotCallUndecidedSpecializationThatSends)
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
 
+TEST_F(FinalisersTest, FinalCannotSendIfAGuardCannotBeDecided)
+{
+  // The compiler can't tell whether J2 is a subtype of Target, so either method
+  // and either branch can run.
+  const char* types =
+    "interface HasG\n"
+    "  fun box g(): Any val\n"
+    "interface GivesG[X: Any val]\n"
+    "  fun box g(): X\n"
+    "class NoG\n"
+    "interface Target\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
+    "interface J2\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "actor Other\n"
+    "  be go() => None\n";
+
+  const char* uses[] = {
+    "primitive P\n"
+    "  fun f[X: Any val]() => None\n"
+    "  fun f[X: Any val]() iftype X <: Target val => Other.go()\n"
+    "class C\n"
+    "  fun _final() => P.f[J2 val]()\n",
+    "trait GT[X: Any val]\n"
+    "  fun tag h() =>\n"
+    "    iftype X <: Target val then Other.go() else None end\n"
+    "class C is GT[J2 val]\n"
+    "  fun _final() => h()\n"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string src = std::string(types) + use;
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+  }
+}
+
 // A default argument that creates an actor. `call` is the body of `_final`.
 
 #define FINAL_DEFAULT_CREATES_ACTOR(call) \

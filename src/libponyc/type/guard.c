@@ -2,6 +2,7 @@
 #include "alias.h"
 #include "assemble.h"
 #include "cap.h"
+#include "isect.h"
 #include "lookup.h"
 #include "reify.h"
 #include "subtype.h"
@@ -2192,8 +2193,6 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     if(cap_mode == REFUTE_CAP_SUB)
       return never_related(l, r, is_subtype_noting_guard, indet, opt);
 
-    // `l` is the type itself here, not a bound on it, so it doesn't matter
-    // whether a related type is in constraint `r`.
     bool stopped = false;
     bool ok = is_subtype_constraint_noting_guard(l, r, &stopped, opt);
 
@@ -2505,9 +2504,8 @@ static bool has_no_equivalent(ast_t* type, const alias_visit_t* visit)
 }
 
 // Whether each type that satisfies the bound `upper` fails against `r`, where
-// `upper` is one type that has_no_equivalent accepts, or a union of them. No
-// type between `upper` and `r` matters then, so a failed check is enough (see
-// subtype_never_related). Sets `indet` when a stop decides the result.
+// `upper` is one type that has_no_equivalent accepts, or a union of them. Sets
+// `indet` when a stop decides the result.
 static bool exact_bound_fails(ast_t* upper, ast_t* r, bool* indet,
   pass_opt_t* opt)
 {
@@ -4155,6 +4153,15 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
       if(!guard_same_tree(subs[i], subs[j], NULL))
         continue;
 
+      // type_isect leaves out the C tag of a C val and a C tag. But a guard
+      // needs the exact capability, so nothing fits both.
+      for(size_t k = i; (k < j) && (res != GUARD_REL_YES); k++)
+      {
+        if(guard_same_tree(subs[i], subs[k], NULL) &&
+          caps_intersection_empty(sups[k], sups[j], opt))
+          res = GUARD_REL_YES;
+      }
+
       ast_t* isect = type_isect(opt, all, sups[j]);
 
       if((isect != all) && (isect != sups[j]))
@@ -4165,8 +4172,8 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
 
     bool indet = false;
 
-    if(refute_by_conjunction(subs[i], all, REFUTE_CAP_CONSTRAINT, &indet,
-      NULL, opt))
+    if((res != GUARD_REL_YES) && refute_by_conjunction(subs[i], all,
+      REFUTE_CAP_CONSTRAINT, &indet, NULL, opt))
       res = GUARD_REL_YES;
     else if(indet)
       res = GUARD_REL_INDETERMINATE;
@@ -4231,6 +4238,25 @@ static void collect_typeparams(ast_t* type, ast_vec_t* params)
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
     collect_typeparams(child, params);
+}
+
+// Add the type parameters in the list `tps`, which can be NULL, and those that
+// their constraints lead to. In a reified method, a constraint can name the
+// original of a type parameter in the list. Add the whole list first, so that
+// `params` gets the one in the list and not the original.
+static void collect_method_typeparams(ast_t* tps, ast_vec_t* params)
+{
+  size_t first = params->count;
+
+  for(ast_t* tp = (tps != NULL) ? ast_child(tps) : NULL; tp != NULL;
+    tp = ast_sibling(tp))
+  {
+    if(!has_typeparam(params, tp))
+      ast_vec_push(params, tp);
+  }
+
+  for(size_t i = first, end = params->count; i < end; i++)
+    collect_typeparams(ast_childidx(params->items[i], 1), params);
 }
 
 // Whether `type` names one of `params`.
@@ -4409,16 +4435,7 @@ static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
 {
   ast_vec_t params;
   ast_vec_init(&params);
-
-  for(ast_t* tp = (tps != NULL) ? ast_child(tps) : NULL; tp != NULL;
-    tp = ast_sibling(tp))
-  {
-    if(!has_typeparam(&params, tp))
-    {
-      ast_vec_push(&params, tp);
-      collect_typeparams(ast_childidx(tp, 1), &params);
-    }
-  }
+  collect_method_typeparams(tps, &params);
 
   for(size_t i = 0; i < count; i++)
   {
@@ -6432,47 +6449,804 @@ guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
   return conj;
 }
 
-// Whether `type` names the type parameter `name`.
-static bool guard_type_names_typeparam(ast_t* type, const char* name)
+// The most types that the searches of guard_conj_find_typeargs try, and
+// conditions that they check, before the next guard_typeargs_limit_reset. To
+// check a condition can take a comparison of methods that searches again.
+#define TYPEARGS_CHECK_LIMIT 2048
+
+// The most nodes of a type argument. One can have another several times, and
+// that one can have a third one several times.
+#define TYPEARG_NODE_LIMIT 4096
+
+// How far to look for type arguments inside the right side of a clause. Each
+// type and each alias on the way is one level.
+#define TYPEARG_NESTED_DEPTH 6
+
+static __pony_thread_local guard_typeargs_limit_t typeargs_limit = {0, 0};
+
+// The search for type arguments of guard_conj_find_typeargs. It chooses them
+// one after the other. A condition is a constraint, a clause or an earlier
+// conjunction. The search checks it as soon as all the type arguments that it
+// names are chosen.
+typedef struct typeargs_search_t
 {
-  if((ast_id(type) == TK_TYPEPARAMREF) && (ast_name(ast_child(type)) == name))
+  guard_parts_t* parts;
+  guard_conj_t** earlier;
+  size_t earlier_count;
+  guard_typeargs_fn accept;
+  void* context;
+
+  // Copies of the type parameters, and for each the types to try.
+  ast_t* tps;
+  size_t tp_count;
+  ast_vec_t* tries;
+
+  // The type argument for each type parameter, or NULL if there's none yet.
+  ast_t** chosen;
+
+  // For each condition, 1 more than the index of the search step at which it
+  // held, or 0 if it isn't known to hold.
+  size_t* held_at;
+  size_t condition_count;
+
+  // Whether type arguments met all the conditions, but `accept` said no.
+  bool not_accepted;
+  pass_opt_t* opt;
+} typeargs_search_t;
+
+// Whether `type` names the type parameter `root`.
+static bool names_root(ast_t* type, ast_t* root)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(type)) == root))
     return true;
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(guard_type_names_typeparam(child, name))
+    if(names_root(child, root))
       return true;
   }
 
   return false;
 }
 
-bool guard_conj_dependent(guard_conj_t* conj)
+// Whether a clause names the type parameter `root`.
+static bool parts_name_root(guard_parts_t* parts, ast_t* root)
 {
-  guard_parts_t* parts = &conj->parts;
-
   for(size_t i = 0; i < parts->subs.count; i++)
   {
-    ast_t* sub = parts->subs.items[i];
-
-    if(ast_id(sub) != TK_TYPEPARAMREF)
-      continue;
-
-    const char* name = ast_name(ast_child(sub));
-
-    for(size_t j = 0; j < parts->subs.count; j++)
-    {
-      ast_t* other = parts->subs.items[j];
-
-      if(guard_type_names_typeparam(parts->sups.items[j], name) ||
-        ((ast_id(other) != TK_TYPEPARAMREF) &&
-          guard_type_names_typeparam(other, name)))
-        return true;
-    }
+    if(names_root(parts->subs.items[i], root) ||
+      names_root(parts->sups.items[i], root))
+      return true;
   }
 
   return false;
+}
+
+// Whether `type` names no type parameter but `root`.
+static bool names_only_root(ast_t* type, ast_t* root)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(type)) != root))
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!names_only_root(child, root))
+      return false;
+  }
+
+  return true;
+}
+
+// Give each member of `type` that has a capability set the capability `cap`.
+// Sets `any_set` if there is one. Returns false if a set doesn't have `cap`.
+static bool typearg_set_cap(ast_t* type, token_id cap, bool* any_set)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(ast_id(child) == TK_TYPEALIASREF)
+        {
+          ast_t* unfolded = typealias_unfold(child);
+
+          if(unfolded == NULL)
+            return false;
+
+          ast_replace(&child, unfolded);
+        }
+
+        if(!typearg_set_cap(child, cap, any_set))
+          return false;
+      }
+
+      return true;
+
+    case TK_NOMINAL:
+    {
+      ast_t* type_cap = ast_childidx(type, 3);
+
+      if(!is_cap_set(ast_id(type_cap)))
+        return true;
+
+      *any_set = true;
+
+      if((capset_of(ast_id(type_cap), TK_NONE) & capset_of(cap, TK_NONE)) == 0)
+        return false;
+
+      ast_setid(type_cap, cap);
+      return true;
+    }
+
+    default:
+      return true;
+  }
+}
+
+// Add `type` to the types to try. A type argument has no capability set, so if
+// `type` has any, add it once with each capability that all its sets have.
+static void typearg_add(ast_t* type, ast_vec_t* tries)
+{
+  static const token_id caps[] = {TK_VAL, TK_REF, TK_ISO, TK_TAG, TK_BOX,
+    TK_TRN};
+  bool any_set = true;
+
+  for(size_t i = 0; any_set && (i < (sizeof(caps) / sizeof(caps[0]))); i++)
+  {
+    ast_t* one = ast_dup(type);
+    any_set = false;
+
+    bool add = typearg_set_cap(one, caps[i], &any_set);
+
+    for(size_t t = 0; add && (t < tries->count); t++)
+      add = !type_assume_same(tries->items[t], one, true);
+
+    if(add)
+      ast_vec_push(tries, one);
+    else
+      ast_free_unattached(one);
+  }
+}
+
+// Add `type` and the members that it has as a union or an intersection, but no
+// type that names the type parameter `root`, which they are for.
+static void typearg_add_members(ast_t* type, ast_t* root, ast_vec_t* tries)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+      typearg_add_members(unfolded, root, tries);
+
+    ast_free_unattached(unfolded);
+    return;
+  }
+
+  if(!names_root(type, root))
+    typearg_add(type, tries);
+
+  if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE))
+    return;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    typearg_add_members(child, root, tries);
+}
+
+// The type `name` of the builtin package, or NULL if there's none that `root`
+// can use without type arguments.
+static ast_t* typearg_builtin(const char* name, ast_t* root, pass_opt_t* opt)
+{
+  ast_t* def = ast_get(root, stringtab(opt->strtab, name));
+
+  if((def == NULL) || ((ast_id(def) != TK_INTERFACE) &&
+    (ast_id(def) != TK_CLASS) && (ast_id(def) != TK_PRIMITIVE)) ||
+    (ast_id(ast_childidx(def, 1)) != TK_NONE))
+    return NULL;
+
+  return type_builtin(opt, root, name);
+}
+
+// Add the type arguments in `type`, and those in them, to the types to try for
+// the type parameter `root`. Goes `depth` levels down, because a recursive
+// alias has no end.
+static void typearg_add_nested(ast_t* type, ast_t* root, int depth,
+  ast_vec_t* tries)
+{
+  if(depth == 0)
+    return;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+      typearg_add_nested(unfolded, root, depth - 1, tries);
+
+    ast_free_unattached(unfolded);
+    return;
+  }
+
+  bool nominal = ast_id(type) == TK_NOMINAL;
+  ast_t* parts = nominal ? ast_childidx(type, 2) : type;
+
+  if(!nominal && (ast_id(type) != TK_UNIONTYPE) &&
+    (ast_id(type) != TK_ISECTTYPE) && (ast_id(type) != TK_TUPLETYPE))
+    return;
+
+  for(ast_t* part = ast_child(parts); part != NULL; part = ast_sibling(part))
+  {
+    if(nominal)
+      typearg_add_members(part, root, tries);
+
+    typearg_add_nested(part, root, depth - 1, tries);
+  }
+}
+
+// Whether `type` is a trait or an interface, or an intersection of those.
+static bool only_traits(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool ok = (unfolded != NULL) && only_traits(unfolded);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      return (ast_id(def) == TK_TRAIT) || (ast_id(def) == TK_INTERFACE);
+    }
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!only_traits(child))
+          return false;
+      }
+
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Find the types to try for `tp`: the ones that the clauses say it fits, and
+// its constraint. With `more`, also types that only make a difference to
+// `accept`.
+static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
+  bool more, ast_vec_t* tries)
+{
+  // Between them, these fit most constraints that name their type parameter,
+  // such as Integer[A], FloatingPoint[A], Comparable[A] and Stringable.
+  static const char* const builtins[] = {"U8", "String", "F64", "None"};
+
+  // Two interfaces, in case the constraint is a subtype of one of them.
+  static const char* const interfaces[] = {"Stringable", "InputNotify"};
+  pass_opt_t* opt = search->opt;
+  ast_t* root = typeparam_root(tp);
+  ast_t* constraint = ast_childidx(tp, 1);
+  bool in_clause = parts_name_root(search->parts, root);
+  bool has_bound = false;
+  bool self_naming = names_root(constraint, root);
+  ast_t* all = ast_from(tp, TK_ISECTTYPE);
+
+  for(size_t i = 0; i < search->parts->subs.count; i++)
+  {
+    ast_t* sub = search->parts->subs.items[i];
+    ast_t* sup = search->parts->sups.items[i];
+
+    if((ast_id(sub) == TK_TYPEPARAMREF) &&
+      (typeparam_root((ast_t*)ast_data(sub)) == root))
+    {
+      has_bound = true;
+      typearg_add_members(sup, root, tries);
+
+      if(!names_root(sup, root))
+        ast_append(all, ast_dup(sup));
+    }
+  }
+
+  typearg_add_members(constraint, root, tries);
+
+  // With `[T, S: Seq[T]]` and `S <: Array[U8]`, T is the U8.
+  if(!has_bound)
+  {
+    for(size_t i = 0; i < search->parts->sups.count; i++)
+      typearg_add_nested(search->parts->sups.items[i], root,
+        TYPEARG_NESTED_DEPTH, tries);
+  }
+
+  if(!self_naming && (ast_child(all) != NULL))
+    ast_append(all, ast_dup(constraint));
+
+  // Two interfaces can both fit, and then their intersection is a type
+  // argument.
+  if(ast_childcount(all) > 1)
+    typearg_add(all, tries);
+
+  ast_free_unattached(all);
+
+  if(ast_id(constraint) == TK_TYPEPARAMREF)
+  {
+    // A type parameter without a constraint has itself as its constraint. Every
+    // type fits.
+    if(self_naming)
+    {
+      ast_t* any = typearg_builtin("Any", root, opt);
+
+      if(any != NULL)
+      {
+        ast_setid(ast_childidx(any, 3), TK_CAP_ANY);
+        typearg_add(any, tries);
+        ast_free_unattached(any);
+      }
+    }
+  } else if(more && (ast_id(constraint) == TK_NOMINAL) && !self_naming) {
+    // A smaller type than the constraint. It shows that a result or a parameter
+    // of the constraint's type doesn't fit one of the type parameter's type.
+    for(size_t i = 0; i < (sizeof(interfaces) / sizeof(interfaces[0])); i++)
+    {
+      ast_t* member = typearg_builtin(interfaces[i], root, opt);
+
+      if(member == NULL)
+        continue;
+
+      ast_t* smaller = ast_from(tp, TK_ISECTTYPE);
+      ast_setid(ast_childidx(member, 3), ast_id(ast_childidx(constraint, 3)));
+      ast_append(smaller, ast_dup(constraint));
+      ast_append(smaller, member);
+      typearg_add(smaller, tries);
+      ast_free_unattached(smaller);
+    }
+  }
+
+  // A type fits a constraint such as Comparable[A] only if its own methods take
+  // or return that type.
+  if(more || (self_naming && (ast_id(constraint) != TK_TYPEPARAMREF)))
+  {
+    token_id cap = (ast_id(constraint) == TK_NOMINAL) ?
+      ast_id(ast_childidx(constraint, 3)) : TK_NONE;
+
+    for(size_t i = 0; i < (sizeof(builtins) / sizeof(builtins[0])); i++)
+    {
+      ast_t* builtin = typearg_builtin(builtins[i], root, opt);
+
+      if(builtin == NULL)
+        continue;
+
+      // Only a class can have another capability than val.
+      if(cap != TK_NONE && (ast_id((ast_t*)ast_data(builtin)) == TK_CLASS))
+        ast_setid(ast_childidx(builtin, 3), cap);
+
+      typearg_add(builtin, tries);
+      ast_free_unattached(builtin);
+    }
+  }
+
+  // If the clauses say nothing about it, any type that fits will do. A program
+  // can always have a class that fits one trait or interface. An intersection
+  // of them fits itself, unless the type argument has to be a class. No class
+  // fits some of them.
+  if(!in_clause && names_only_root(constraint, root) &&
+    only_traits(constraint) && !is_bare(constraint, opt) &&
+    isect_types_valid(constraint, opt) &&
+    ((ast_id(constraint) == TK_NOMINAL) || !is_constructable(tp)) &&
+    !guard_type_has_unsatisfiable_isect(constraint, NULL, opt))
+    ast_vec_push(tries, case_ref_make(tp, opt));
+}
+
+// The type arguments chosen so far, or a reference to the type parameter for
+// one that isn't chosen. A type argument can name another type parameter, whose
+// type argument takes its place. One that leads back to itself, or that gets
+// too large, keeps its type parameters.
+static ast_t* typeargs_search_filled(typeargs_search_t* search)
+{
+  pass_opt_t* opt = search->opt;
+  size_t size = (search->tp_count + 1) * sizeof(bool);
+  bool* closed = (bool*)ponyint_pool_alloc_size(size);
+  memset(closed, 0, size);
+  ast_t* args = ast_from(search->tps, TK_TYPEARGS);
+  size_t index = 0;
+
+  for(ast_t* tp = ast_child(search->tps); tp != NULL; tp = ast_sibling(tp))
+  {
+    ast_t* chosen = search->chosen[index++];
+    ast_append(args, (chosen != NULL) ? ast_dup(chosen) :
+      case_ref_make(tp, opt));
+  }
+
+  // Each round closes a type argument that names only closed ones.
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    index = 0;
+
+    for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
+    {
+      size_t i = index++;
+
+      if(closed[i])
+        continue;
+
+      bool ready = true;
+      size_t other = 0;
+
+      for(ast_t* tp = ast_child(search->tps); ready && (tp != NULL);
+        tp = ast_sibling(tp))
+      {
+        ready = closed[other] || !names_root(arg, typeparam_root(tp));
+        other++;
+      }
+
+      if(!ready)
+        continue;
+
+      ast_t* filled = reify(arg, search->tps, args, opt, true);
+
+      if(ast_nodecount(filled) > TYPEARG_NODE_LIMIT)
+      {
+        ast_free_unattached(filled);
+        continue;
+      }
+
+      ast_replace(&arg, filled);
+      closed[i] = true;
+      changed = true;
+    }
+  }
+
+  ponyint_pool_free_size(size, closed);
+  return args;
+}
+
+// GUARD_REL_YES if `args` satisfy a clause, GUARD_REL_NO if they fail it for
+// sure, and otherwise GUARD_REL_INDETERMINATE. Sets `open` if the clause still
+// names a type parameter.
+static guard_rel_t typeargs_satisfy_clause(typeargs_search_t* search,
+  guard_parts_t* parts, size_t index, ast_t* args, bool* open)
+{
+  pass_opt_t* opt = search->opt;
+  ast_t* sub = reify(parts->subs.items[index], search->tps, args, opt, true);
+  ast_t* sup = reify(parts->sups.items[index], search->tps, args, opt, true);
+  guard_rel_t res = GUARD_REL_INDETERMINATE;
+
+  if(type_has_typeparamref(sub) || type_has_typeparamref(sup))
+  {
+    *open = true;
+  } else {
+    bool stopped = false;
+    typeargs_limit.checks++;
+
+    if(is_subtype_constraint_noting_guard(sub, sup, &stopped, opt))
+      res = GUARD_REL_YES;
+    else if(!stopped)
+      res = GUARD_REL_NO;
+  }
+
+  ast_free_unattached(sub);
+  ast_free_unattached(sup);
+  return res;
+}
+
+// Whether the condition at `index` holds for `args`. Sets `open` if that isn't
+// known yet, because it still names a type parameter.
+static bool typeargs_condition_holds(typeargs_search_t* search, size_t index,
+  ast_t* args, bool* open)
+{
+  pass_opt_t* opt = search->opt;
+
+  if(index < search->tp_count)
+  {
+    ast_t* tp = ast_childidx(search->tps, index);
+    ast_t* arg = ast_childidx(args, index);
+    ast_t* chosen = search->chosen[index];
+
+    // The type parameter itself, which was chosen as its own type argument. See
+    // typeargs_search_add_tries.
+    if((chosen != NULL) && (ast_id(chosen) == TK_TYPEPARAMREF) &&
+      (typeparam_root((ast_t*)ast_data(chosen)) == typeparam_root(tp)))
+      return true;
+
+    ast_t* bound = reify(ast_childidx(tp, 1), search->tps, args, opt, true);
+    bool holds = false;
+
+    if(type_has_typeparamref(arg) || type_has_typeparamref(bound))
+    {
+      *open = true;
+    } else {
+      typeargs_limit.checks++;
+      holds =
+        (typearg_fault(tp, arg, search->tps, args, NULL, opt) == TYPEARG_OK) &&
+        isect_types_valid(arg, opt) &&
+        !guard_type_has_unsatisfiable_isect(arg, bound, opt);
+    }
+
+    ast_free_unattached(bound);
+    return holds;
+  }
+
+  index -= search->tp_count;
+
+  if(index < search->parts->subs.count)
+    return typeargs_satisfy_clause(search, search->parts, index, args, open) ==
+      GUARD_REL_YES;
+
+  // An earlier conjunction has to fail for sure.
+  guard_parts_t* earlier =
+    &search->earlier[index - search->parts->subs.count]->parts;
+  bool any_open = false;
+
+  for(size_t i = 0; i < earlier->subs.count; i++)
+  {
+    if(typeargs_satisfy_clause(search, earlier, i, args, &any_open) ==
+      GUARD_REL_NO)
+      return true;
+  }
+
+  *open = any_open;
+  return false;
+}
+
+// Choose the type arguments from the one at `index` on. The ones before it are
+// chosen.
+static bool typeargs_search_from(typeargs_search_t* search, size_t index)
+{
+  bool last = index == search->tp_count;
+  size_t count = last ? 1 : search->tries[index].count;
+  bool found = false;
+
+  for(size_t t = 0; !found && (t < count); t++)
+  {
+    if(typeargs_limit.checks >= TYPEARGS_CHECK_LIMIT)
+    {
+      // The searches before this one count too, so it can get further in
+      // another check.
+      subtype_note_context_stop();
+      break;
+    }
+
+    typeargs_limit.checks++;
+
+    if(!last)
+      search->chosen[index] = search->tries[index].items[t];
+
+    ast_t* args = typeargs_search_filled(search);
+    bool fits = true;
+
+    for(size_t c = 0; fits && (c < search->condition_count); c++)
+    {
+      // Skip a condition that already holds, and a constraint whose type
+      // argument isn't chosen yet.
+      if((search->held_at[c] != 0) || (!last && (c > index) &&
+        (c < search->tp_count)))
+        continue;
+
+      bool open = false;
+
+      if(typeargs_condition_holds(search, c, args, &open))
+        search->held_at[c] = index + 1;
+      else
+        fits = open && !last;
+    }
+
+    if(fits && last)
+    {
+      typeargs_limit.checks++;
+      found = (search->accept == NULL) ||
+        search->accept(search->context, search->tps, args, search->opt);
+      search->not_accepted = search->not_accepted || !found;
+    } else if(fits) {
+      found = typeargs_search_from(search, index + 1);
+    }
+
+    for(size_t c = 0; c < search->condition_count; c++)
+    {
+      if(search->held_at[c] == (index + 1))
+        search->held_at[c] = 0;
+    }
+
+    ast_free_unattached(args);
+  }
+
+  if(!last)
+    search->chosen[index] = NULL;
+
+  return found;
+}
+
+// Put the type parameters that the clauses name first, and then the ones whose
+// constraints name one of those. If none of the types to try for them fits, the
+// others make no difference.
+static void typeparams_named_first(guard_parts_t* parts, ast_vec_t* params)
+{
+  size_t named = 0;
+  size_t in_clause = 0;
+
+  for(int round = 0; round < 2; round++)
+  {
+    for(size_t i = named; i < params->count; i++)
+    {
+      ast_t* def = params->items[i];
+      bool first = false;
+
+      if(round == 0)
+      {
+        first = parts_name_root(parts, typeparam_root(def));
+      } else {
+        for(size_t n = 0; !first && (n < in_clause); n++)
+          first = names_root(ast_childidx(def, 1),
+            typeparam_root(params->items[n]));
+      }
+
+      if(!first)
+        continue;
+
+      for(size_t j = i; j > named; j--)
+        params->items[j] = params->items[j - 1];
+
+      params->items[named++] = def;
+    }
+
+    if(round == 0)
+      in_clause = named;
+  }
+}
+
+void guard_typeargs_limit_reset(void)
+{
+  // The checks that a search makes count for that search.
+  if(typeargs_limit.searches == 0)
+    typeargs_limit.checks = 0;
+}
+
+guard_typeargs_limit_t guard_typeargs_limit_swap(guard_typeargs_limit_t limit)
+{
+  guard_typeargs_limit_t old = typeargs_limit;
+  typeargs_limit = limit;
+  return old;
+}
+
+// Whether a clause has a `this` viewpoint. Then the types that satisfy it
+// depend on the capability of the receiver.
+static bool parts_name_this(guard_parts_t* parts)
+{
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    if(type_contains_thistype(parts->subs.items[i]) ||
+      type_contains_thistype(parts->sups.items[i]))
+      return true;
+  }
+
+  return false;
+}
+
+bool guard_conj_find_typeargs(guard_conj_t* conj, guard_conj_t** earlier,
+  size_t earlier_count, ast_t* method_tps, guard_typeargs_fn accept,
+  void* context, pass_opt_t* opt)
+{
+  if(conj->parts.cut_off || parts_name_this(&conj->parts))
+    return false;
+
+  if(typeargs_limit.checks >= TYPEARGS_CHECK_LIMIT)
+  {
+    subtype_note_context_stop();
+    return false;
+  }
+
+  for(size_t i = 0; i < earlier_count; i++)
+  {
+    if(parts_name_this(&earlier[i]->parts))
+      return false;
+  }
+
+  ast_vec_t params;
+  ast_vec_init(&params);
+  collect_method_typeparams(method_tps, &params);
+
+  for(size_t i = 0; i <= earlier_count; i++)
+  {
+    guard_parts_t* parts = (i < earlier_count) ? &earlier[i]->parts :
+      &conj->parts;
+
+    for(size_t c = 0; c < parts->subs.count; c++)
+    {
+      collect_typeparams(parts->subs.items[c], &params);
+      collect_typeparams(parts->sups.items[c], &params);
+    }
+  }
+
+  collect_related_typeparams(&params);
+  typeparams_named_first(&conj->parts, &params);
+
+  typeargs_search_t search;
+  search.parts = &conj->parts;
+  search.earlier = earlier;
+  search.earlier_count = earlier_count;
+  search.accept = accept;
+  search.context = context;
+  search.tps = ast_blank(TK_TYPEPARAMS);
+  search.tp_count = params.count;
+  search.condition_count = params.count + conj->parts.subs.count +
+    earlier_count;
+  search.opt = opt;
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
+
+  size_t tries_size = (params.count + 1) * sizeof(ast_vec_t);
+  size_t chosen_size = (params.count + 1) * sizeof(ast_t*);
+  size_t held_size = (search.condition_count + 1) * sizeof(size_t);
+  search.tries = (ast_vec_t*)ponyint_pool_alloc_size(tries_size);
+  search.chosen = (ast_t**)ponyint_pool_alloc_size(chosen_size);
+  search.held_at = (size_t*)ponyint_pool_alloc_size(held_size);
+  memset(search.held_at, 0, held_size);
+
+  for(size_t i = 0; i < params.count; i++)
+  {
+    ast_t* def = params.items[i];
+
+    BUILD(copy, def,
+      NODE(TK_TYPEPARAM,
+        ID(ast_name(ast_child(def)))
+        TREE(ast_dup(ast_childidx(def, 1)))
+        NONE));
+
+    ast_setdata(copy, typeparam_root(def));
+    ast_append(search.tps, copy);
+    search.chosen[i] = NULL;
+  }
+
+  bool found = false;
+  search.not_accepted = true;
+  typeargs_limit.searches++;
+
+  for(int more = 0; !found && search.not_accepted && (more < 2); more++)
+  {
+    search.not_accepted = false;
+
+    for(size_t i = 0; i < params.count; i++)
+    {
+      ast_vec_init(&search.tries[i]);
+      typeargs_search_add_tries(&search, params.items[i], more != 0,
+        &search.tries[i]);
+    }
+
+    found = typeargs_search_from(&search, 0);
+
+    for(size_t i = 0; i < params.count; i++)
+    {
+      for(size_t t = 0; t < search.tries[i].count; t++)
+        ast_free_unattached(search.tries[i].items[t]);
+
+      ast_vec_free(&search.tries[i]);
+    }
+  }
+
+  typeargs_limit.searches--;
+  ponyint_pool_free_size(tries_size, search.tries);
+  ponyint_pool_free_size(chosen_size, search.chosen);
+  ponyint_pool_free_size(held_size, search.held_at);
+  ast_free_unattached(search.tps);
+  ast_vec_free(&params);
+  subtype_non_monotone_end(saved_nm);
+  opt->check.comparing_methods = saved_comparing;
+  return found;
 }
 
 guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt)

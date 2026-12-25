@@ -1,2 +1,2 @@
 main.pony:8:35: cannot decide whether object literal[None val] is a subtype of I[None val], and the program uses both
-    main.pony:15:12: I[None val] is here. The comparison never ends, takes too many steps, or depends on its own result
+    main.pony:15:12: I[None val] is here. The comparison never ends, takes too many steps, or depends on its own result, or ponyc can't tell whether a method of the one and a method of the other are ever chosen for the same types

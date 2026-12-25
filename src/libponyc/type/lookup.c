@@ -673,8 +673,8 @@ static bool guard_type_open_this(ast_t* type)
 }
 
 // Evaluate a guard before full instantiation: a test whose types are still
-// open is undecided, and `and` and `or` combine results with three-valued
-// logic.
+// open, or whose check has no answer, is undecided, and `and` and `or` combine
+// results with three-valued logic.
 static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
   ast_t* guard, pass_opt_t* opt)
 {
@@ -692,14 +692,15 @@ static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
       ast_t* r_sub = deferred_reify_keep_isects(fun, subtype, opt);
       ast_t* r_super = deferred_reify_keep_isects(fun, supertype, opt);
       guard_result_t result;
+      bool stopped = false;
 
       if(guard_type_open(r_super) ||
         (guard_type_open(r_sub) && !cap_decides_guard(r_sub, r_super, opt)))
         result = GUARD_UNDECIDED;
-      else if(is_subtype_constraint(r_sub, r_super, NULL, opt))
+      else if(is_subtype_constraint_noting_guard(r_sub, r_super, &stopped, opt))
         result = GUARD_TRUE;
       else
-        result = GUARD_FALSE;
+        result = stopped ? GUARD_UNDECIDED : GUARD_FALSE;
 
       ast_free_unattached(r_sub);
       ast_free_unattached(r_super);

@@ -2886,6 +2886,926 @@ TEST_F(ReachTest, UndecidedSubtypeForAnEphemeralTypeArgumentIsAnError)
   DO(test_expected_errors(src, "reach", errs));
 }
 
+static const char* undecided_guard_types =
+  "interface HasG\n"
+  "  fun box g(): Any val\n"
+  "interface GivesG[X: Any val]\n"
+  "  fun box g(): X\n"
+  "interface GetsG\n"
+  "  fun box get(): HasG val\n"
+  "interface Lacks\n"
+  "  fun box other(): U8\n"
+  "class NoG\n"
+  "class Box[T: Any val]\n"
+  "  let _t: T\n"
+  "  new create(t: T) => _t = t\n"
+  "  fun box get(): T => _t\n"
+  "class val HG\n"
+  "  new val create() => None\n"
+  "  fun box g(): U8 => 1\n";
+
+// The constraint of G, Target's guard, J1's guard, and the guard of a method
+// that returns the wrong type for Target. The compiler can't tell whether any
+// type satisfies both that last guard and Target's.
+static const char* const undecided_guards[][4] =
+{
+  {"Any val", "GivesG[G] val", "HasG val", "NoG val"},
+  {"HasG val", "G", "HasG val", "NoG val"},
+  {"HasG val", "Box[G] val", "GetsG val", "Box[Lacks val] val"},
+  {"Any val", "Box[GivesG[G] val] val", "GetsG val", "Box[Lacks val] val"}
+};
+
+static std::string undecided_guard_method(const char* const* guards,
+  const char* result, const char* guard, const char* body)
+{
+  return std::string("  fun box m[M: Any val, G: ") + guards[0] + "](): " +
+    result + ((guard != NULL) ? (std::string(" iftype M <: ") + guard) : "") +
+    body + "\n";
+}
+
+static std::string undecided_guard_program(const char* const* guards)
+{
+  return std::string(undecided_guard_types) +
+    "interface Target\n" +
+    undecided_guard_method(guards, "(U8 | String)", NULL, "") +
+    undecided_guard_method(guards, "U8", guards[1], "") +
+    "interface J1\n" +
+    undecided_guard_method(guards, "(U8 | String)", NULL, "") +
+    undecided_guard_method(guards, "U8", guards[2], "");
+}
+
+TEST_F(ReachTest, UndecidedGuardsOfTwoUsedTypesAreAnError)
+{
+  // Impl is a J1 and J1 is a Target, so the program can use an Impl as a
+  // Target. If the compiler took Impl not to be a Target, the call would find
+  // no method in Impl's descriptor.
+  for(const char* const* guards : undecided_guards)
+  {
+    SCOPED_TRACE(guards[1]);
+    std::string src = undecided_guard_program(guards) +
+      "class val Impl\n"
+      "  new val create() => None\n" +
+      undecided_guard_method(guards, "(U8 | String)", NULL, " => 0") +
+      undecided_guard_method(guards, "(U8 | String)", guards[3], " => 1") +
+      undecided_guard_method(guards, "U8", guards[2], " => 7") +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: J1 val = Impl\n"
+      "    let b: Target val = a\n"
+      "    b.m[Box[HG] val, HG]()\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"cannot decide whether Impl is a subtype of Target, "
+      "and the program uses both", NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+TEST_F(ReachTest, UndecidedGuardsInAnIftypeGuardAreAnError)
+{
+  // J1 and J2 are subtypes of each other, so Get[J2] is a Get[J1]. If J2
+  // weren't a Target, C could be a Get[J2] and give a String where Get[J1]
+  // gives a U8.
+  for(const char* const* guards : undecided_guards)
+  {
+    SCOPED_TRACE(guards[1]);
+    std::string src = undecided_guard_program(guards) +
+      "interface J2\n" +
+      undecided_guard_method(guards, "(U8 | String)", NULL, "") +
+      undecided_guard_method(guards, "(U8 | String)", guards[3], "") +
+      undecided_guard_method(guards, "U8", guards[2], "") +
+      "interface Get[X: Any val]\n"
+      "  fun box h(): (U8 | String)\n"
+      "  fun box h(): U8 iftype X <: Target val\n"
+      "class C\n"
+      "  fun box h(): (U8 | String) => \"text\"\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: Get[J2 val] val = recover val C end\n"
+      "    let b: Get[J1 val] val = a\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    const char* frame0[] = {
+      "C val^ is not a subtype of Get[J2 val] val^: cannot decide iftype "
+        "specialization guard for method 'h'",
+      NULL
+    };
+    const char** frames[] = {frame0, NULL};
+    DO(test_expected_error_frames(src.c_str(), "reach", errs, frames));
+  }
+}
+
+TEST_F(ReachTest, UndecidedInheritedGuardIsAnError)
+{
+  for(const char* const* guards : undecided_guards)
+  {
+    SCOPED_TRACE(guards[1]);
+    std::string src = undecided_guard_program(guards) +
+      "interface J2\n" +
+      undecided_guard_method(guards, "(U8 | String)", NULL, "") +
+      undecided_guard_method(guards, "(U8 | String)", guards[3], "") +
+      undecided_guard_method(guards, "U8", guards[2], "") +
+      "trait val GetT[X: Any val]\n"
+      "  fun box h(): (U8 | String)\n"
+      "  fun box h(): U8 iftype X <: Target val\n"
+      "class val C is GetT[J2 val]\n"
+      "  fun box h(): (U8 | String) => \"text\"\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: GetT[J1 val] = C\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"cannot decide iftype specialization guard for "
+      "inherited method 'h'", NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+// Each Impl is a J and each J is a Target. Impl is a Target too, because there
+// are no type arguments for which its method doesn't override Target's. The
+// compiler can't show that.
+static const char* const undecided_impls[][2] =
+{
+  // X is a U8, because it fits M.
+  {
+    "interface val Target\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): Any val\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): U8 iftype N <: U8\n"
+    "interface val J\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): Any val\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): U8 iftype M <: U8 and N <: "
+      "U8\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): U8 iftype N <: U8\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): Any val => x\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): X iftype M <: U8 => x\n"
+    "  fun f[M: Any val, X: M, N: Any val](x: X): U8 iftype N <: U8 => 1\n",
+    "Target"
+  },
+  // The constraint of Target's G comes from the type argument.
+  {
+    "interface val HasG\n"
+    "  fun box g(): Any val\n"
+    "class val NoG\n"
+    "  new val create() => None\n"
+    "class val HG\n"
+    "  new val create() => None\n"
+    "  fun box g(): U8 => 1\n"
+    "interface val J\n"
+    "  fun box m[M: Any val, G: HasG](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: HasG](): U8 iftype M <: HasG\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "  fun box m[M: Any val, G: HasG](): (U8 | String) => 0\n"
+    "  fun box m[M: Any val, G: HasG](): (U8 | String) iftype M <: NoG => 1\n"
+    "  fun box m[M: Any val, G: HasG](): U8 iftype M <: HasG => 7\n"
+    "interface val Target[X: Any val]\n"
+    "  fun box m[M: Any val, G: X](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: X](): U8 iftype M <: G\n",
+    "Target[HasG]"
+  },
+  // X would be a D and an E.
+  {
+    "class val D\n"
+    "  new val create() => None\n"
+    "class val E\n"
+    "  new val create() => None\n"
+    "interface val Target\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): (U8 | String)\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8 iftype M <: D or M <: "
+      "E\n"
+    "interface val J\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): (U8 | String)\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8 iftype M <: D\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8 iftype M <: E\n"
+    "class val Impl\n"
+    "  new val create() => None\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): (U8 | String) => "
+      "\"default\"\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8 iftype M <: E => 8\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): String iftype N <: E and "
+      "X <: E => \"e\"\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8 iftype M <: D => 7\n",
+    "Target"
+  }
+};
+
+TEST_F(ReachTest, UndecidedSubtypeWithoutAConflictingCallIsAnError)
+{
+  // If the compiler took Impl not to be a Target, a call through b would crash.
+  for(const char* const* program : undecided_impls)
+  {
+    SCOPED_TRACE(program[0]);
+    std::string src = std::string(program[0]) +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: J = Impl\n"
+      "    let b: " + program[1] + " = a\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"cannot decide whether Impl is a subtype of Target",
+      NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+// Each C is a subtype of the type next to it: the methods that don't seem to
+// fit are never chosen for the same types, or they do fit for the types that
+// satisfy both guards. The compiler doesn't show that.
+static const char* const undecided_subtypes[][2] =
+{
+  // X would be a D and an E.
+  {
+    "class val D\n"
+    "class val E\n"
+    "interface val T\n"
+    "  fun f[M: Any val, X: (M & E val)](): (U8 | String)\n"
+    "  fun f[M: Any val, X: (M & E val)](): U8 iftype M <: D\n"
+    "primitive C\n"
+    "  fun f[M: Any val, X: (M & E val)](): (U8 | String) => 0\n",
+    "T"
+  },
+  // The same with a second type parameter.
+  {
+    "trait val I\n"
+    "class val D is I\n"
+    "class val E is I\n"
+    "interface val T\n"
+    "  fun f[M: Any val, N: Any val, X: (M & E val)](): U8 iftype M <: D and "
+      "N <: Array[D] val\n"
+    "  fun f[M: Any val, N: Any val, X: (M & E val)](): (U8 | String)\n"
+    "primitive C\n"
+    "  fun f[M: Any val, N: Any val, X: (M & E val)](): String\n"
+    "    iftype M <: D and N <: Array[M] val\n"
+    "  =>\n"
+    "    \"s\"\n"
+    "  fun f[M: Any val, N: Any val, X: (M & E val)](): U8 iftype N <: "
+      "Array[D] val => 1\n"
+    "  fun f[M: Any val, N: Any val, X: (M & E val)](): (U8 | String) => 0\n",
+    "T"
+  },
+  // M is a Dog, and a Sink[Dog] isn't a PutsAny.
+  {
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "class val Dog\n"
+    "  new val create() => None\n"
+    "  fun name(): U8 => 1\n"
+    "interface val PutsAny\n"
+    "  fun box put(t: Named val)\n"
+    "class val Sink[X: Named val]\n"
+    "  fun box put(t: X) => None\n"
+    "interface val T[P: Named val]\n"
+    "  fun f[M: P, N: Any val](): (U8 | String)\n"
+    "  fun f[M: P, N: Any val](): U8 iftype N <: Sink[M] val and N <: "
+      "PutsAny val\n"
+    "primitive C\n"
+    "  fun f[M: Dog val, N: Any val](): (U8 | String) => \"s\"\n",
+    "T[Dog val]"
+  },
+  // No type is a K and a Tr[X], so nobody can call f.
+  {
+    "class val K\n"
+    "trait val Tr[X]\n"
+    "interface val T\n"
+    "  fun f[X: (K & Tr[X] val), M: Any val](): (U8 | String)\n"
+    "  fun f[X: (K & Tr[X] val), M: Any val](): U8 iftype M <: U8\n"
+    "primitive C\n"
+    "  fun f[X: (K & Tr[X] val), M: Any val](): (U8 | String) => 0\n",
+    "T"
+  },
+  // C's guards have the types of T's guard for each capability of `this`.
+  {
+    "class Foo\n"
+    "interface T\n"
+    "  fun f[A: Any ref](): (U8 | String)\n"
+    "  fun f[A: Any ref](): U8 iftype A <: Array[this->Foo]\n"
+    "primitive C\n"
+    "  fun f[A: Any ref](): (U8 | String) => 0\n"
+    "  fun f[A: Any ref](): U8 iftype A <: Array[Foo ref] => 1\n"
+    "  fun f[A: Any ref](): U8 iftype A <: Array[Foo val] => 2\n"
+    "  fun f[A: Any ref](): U8 iftype A <: Array[Foo box] => 3\n",
+    "T"
+  },
+  // Only a struct fits, and a struct can't be a type argument.
+  {
+    "struct S\n"
+    "interface val T\n"
+    "  fun f[A](): (U8 | String)\n"
+    "  fun f[A](): U8 iftype A <: S ref\n"
+    "primitive C\n"
+    "  fun f[A](): (U8 | String) => 0\n",
+    "T"
+  },
+  // Only a bare type fits, and it can't be a type argument.
+  {
+    "interface val T\n"
+    "  fun f[A, M: Any val](): (U8 | String)\n"
+    "  fun f[A, M: Any val](): U8 iftype A <: @{(M): U8} val and M <: U8\n"
+    "primitive C\n"
+    "  fun f[A, M: Any val](): (U8 | String) => 0\n",
+    "T"
+  },
+  // Only an intersection with two capabilities fits, and no type can be one.
+  {
+    "interface I1\n"
+    "  fun box a(): U8\n"
+    "interface I2\n"
+    "  fun box b(): U8\n"
+    "interface val T\n"
+    "  fun f[A: (I1 #share & I2 box), M: Any val](): (U8 | String)\n"
+    "  fun f[A: (I1 #share & I2 box), M: Any val](): U8 iftype M <: U8\n"
+    "primitive C\n"
+    "  fun f[A: (I1 #share & I2 box), M: Any val](): (U8 | String) => 0\n",
+    "T"
+  },
+  // Only a struct fits the constraint of A.
+  {
+    "struct S\n"
+    "interface val T\n"
+    "  fun f[A: S, M: Any val](): (U8 | String)\n"
+    "  fun f[A: S, M: Any val](): U8 iftype M <: U8\n"
+    "primitive C\n"
+    "  fun f[A: S, M: Any val](): (U8 | String) => 0\n",
+    "T"
+  },
+  // Only a bare type fits the constraint of A.
+  {
+    "interface val T\n"
+    "  fun f[A: @{(): U8} val, M: Any val](): (U8 | String)\n"
+    "  fun f[A: @{(): U8} val, M: Any val](): U8 iftype M <: U8\n"
+    "primitive C\n"
+    "  fun f[A: @{(): U8} val, M: Any val](): (U8 | String) => 0\n",
+    "T"
+  },
+  // The compiler can't tell whether an Array[J2 val] fits C's guard.
+  {
+    "interface HasG\n"
+    "  fun box g(): Any val\n"
+    "interface GivesG[X: Any val]\n"
+    "  fun box g(): X\n"
+    "class NoG\n"
+    "interface Target\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
+    "interface J2\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "interface val T\n"
+    "  fun f[B: J2 val, A: Array[B] val, N: Any val](): (U8 | String)\n"
+    "  fun f[B: J2 val, A: Array[B] val, N: Any val](): U8 iftype N <: U8\n"
+    "primitive C\n"
+    "  fun f[B: J2 val, A: Array[B] val, N: Any val](): U8 iftype A <: "
+      "Array[Target val] val => 1\n"
+    "  fun f[B: J2 val, A: Array[B] val, N: Any val](): (U8 | String) => "
+      "\"no\"\n",
+    "T"
+  },
+  // N is a Named val, because Array[N] is an Array[Named val].
+  {
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "class val Dog\n"
+    "  new val create() => None\n"
+    "  fun name(): U8 => 1\n"
+    "interface T\n"
+    "  fun m[M: Any val, N: Named val](a: M, b: N): Any val\n"
+    "  fun m[M: Any val, N: Named val](a: M, b: N): N\n"
+    "    iftype M <: Array[N] val and M <: Array[Named val] val\n"
+    "primitive C\n"
+    "  fun m[M: Any val, N: Named val](a: M, b: N): Any val => a\n"
+    "  fun m[M: Any val, N: Named val](a: M, b: N): Named val\n"
+    "    iftype M <: Array[N] val and M <: Array[Named val] val => Dog\n",
+    "T"
+  },
+  // C's method without a guard is never chosen, because each M fits the union.
+  {
+    "interface I\n"
+    "  fun i(): U8\n"
+    "interface T\n"
+    "  fun m[M: (I #read | None), N: Any val](): (U8 | String)\n"
+    "  fun m[M: (I #read | None), N: Any val](): U8 iftype N <: U8\n"
+    "primitive C\n"
+    "  fun m[M: (I #read | None), N: Any val](): (U8 | String) => 0\n"
+    "  fun m[M: (I #read | None), N: Any val](): U8 iftype M <: (I ref | I "
+      "val | I box | None) => 1\n",
+    "T"
+  },
+  // The compiler can't tell whether a J2 satisfies C's first guard.
+  {
+    "interface HasG\n"
+    "  fun box g(): Any val\n"
+    "interface GivesG[X: Any val]\n"
+    "  fun box g(): X\n"
+    "class NoG\n"
+    "interface Target\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
+    "interface J2\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, G: Any val](): (U8 | String) iftype M <: NoG val\n"
+    "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+    "actor Other\n"
+    "  be go() => None\n"
+    "interface val T\n"
+    "  fun f[A: J2 val, N: Any val](): (U8 | String)\n"
+    "  fun f[A: J2 val, N: Any val](): U8 iftype N <: U8\n"
+    "primitive C\n"
+    "  fun f[A: J2 val, N: Any val](): U8 iftype A <: Target val => 1\n"
+    "  fun f[A: J2 val, N: Any val](): (U8 | String) => \"no\"\n",
+    "T"
+  }
+};
+
+TEST_F(ReachTest, UndecidedIftypeConditionWithoutAConflictingCallIsAnError)
+{
+  for(const char* const* program : undecided_subtypes)
+  {
+    SCOPED_TRACE(program[0]);
+    std::string src = std::string(program[0]) +
+      "primitive Q\n"
+      "  fun g[Z: Any val](): U8 => iftype Z <: " + program[1] +
+      " val then 1 else 2 end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Q.g[C val]()\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"cannot decide whether C val is a subtype of T",
+      NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+// A program that needs to know whether `sub` is a subtype of `super`.
+static std::string subtype_question(const std::string& types, const char* sub,
+  const char* super)
+{
+  return types +
+    "primitive Q\n"
+    "  fun g[Z: Any val](): U8 => iftype Z <: " + super +
+    " then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.g[" + sub + "]()\n";
+}
+
+TEST_F(ReachTest, TypeParametersThatNameEachOtherHaveNoAnswer)
+{
+  // No type arguments for A and B are found, so there's no answer, and the
+  // search doesn't put one into the other without end.
+  const char* src =
+    "interface val P[X: Any val, Y: Any val]\n"
+    "  fun p(): (X | Y)\n"
+    "interface val T\n"
+    "  fun f[A: P[B, B], B: P[A, A], C: Any val, D: Any val, E: Any val,\n"
+    "    F: Any val, G: Any val, H: Any val](): (U8 | String)\n"
+    "  fun f[A: P[B, B], B: P[A, A], C: Any val, D: Any val, E: Any val,\n"
+    "    F: Any val, G: Any val, H: Any val](): U8 iftype C <: U8\n"
+    "primitive K\n"
+    "  fun f[A: P[B, B], B: P[A, A], C: Any val, D: Any val, E: Any val,\n"
+    "    F: Any val, G: Any val, H: Any val](): (U8 | String) => 0\n"
+    "primitive Q\n"
+    "  fun g[Z: Any val](): U8 => iftype Z <: T then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.g[K]()\n";
+
+  const char* errs[] = {"cannot decide whether K val is a subtype of T val",
+    NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+TEST_F(ReachTest, OrderOfMethodsMakesNoDifferenceForASearch)
+{
+  // The search for method a finds nothing and takes all the work that it can.
+  // K's b definitely doesn't override T's.
+  std::string tps;
+
+  for(int n = 0; n < 6; n++)
+    tps += "P" + std::to_string(n) + ": Any #any, ";
+
+  std::string m = "  fun a[N: Any val, " + tps + "X: (K1 & Str val)](): ";
+  std::string a = m + "(U8 | String)\n" + m + "U8 iftype N <: U8\n";
+  std::string b =
+    "  fun b[M: Any val](): (U8 | String)\n"
+    "  fun b[M: Any val](): U8 iftype M <: U8\n";
+
+  for(bool swap : {false, true})
+  {
+    SCOPED_TRACE(swap);
+    std::string src =
+      "interface val Str\n"
+      "  fun str(): U8\n"
+      "class val K1\n"
+      "interface val T\n" + (swap ? b + a : a + b) +
+      "primitive K\n" +
+      m + "(U8 | String) => 0\n"
+      "  fun b[M: Any val](): (U8 | String) => 0\n"
+      "primitive Q\n"
+      "  fun g[Z: Any val](): U8 => iftype Z <: T then 1 else 2 end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Q.g[K]()\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "reach"));
+
+    // The same for an intersection.
+    std::string members =
+      "interface val Ia\n" + m + "(U8 | String)\n"
+      "interface val Ib\n"
+      "  fun b[M: Any val](): (U8 | String)\n";
+    size_t question = src.find("Q.g[K]");
+    src.replace(question, 6, "Q.g[(Ia & Ib)]");
+    src = members + src;
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "reach"));
+  }
+}
+
+TEST_F(ReachTest, SearchLeavesOutVeryLargeTypeArguments)
+{
+  // The type argument for each X has the one for the next X four times. With one
+  // more level, the type arguments would be too large to work with.
+  std::string tps;
+  std::string guard;
+  const int count = 5;
+
+  for(int n = 0; n < count; n++)
+  {
+    std::string next = "X" + std::to_string(n + 1);
+    tps += "X" + std::to_string(n) + ": Any val, ";
+    guard += "X" + std::to_string(n) + " <: P[" + next + ", " + next + ", " +
+      next + ", " + next + "] and ";
+  }
+
+  std::string last = "X" + std::to_string(count);
+  std::string m = "  fun f[" + tps + last + ": Any val](): ";
+  std::string types =
+    "class val P[A: Any val, B: Any val, C: Any val, D: Any val]\n"
+    "interface val T\n" +
+    m + "(U8 | String)\n" +
+    m + "U8 iftype " + guard + last + " <: U8\n"
+    "primitive K\n" +
+    m + "(U8 | String) => 0\n";
+
+  const char* errs[] = {"cannot decide whether K val is a subtype of T val",
+    NULL};
+  DO(test_expected_errors(subtype_question(types, "K", "T").c_str(), "reach",
+    errs));
+}
+
+TEST_F(ReachTest, SearchGoesIntoAliasesWithoutAnEnd)
+{
+  // T isn't in the guard, so the type arguments inside Json are types to try
+  // for it.
+  std::string recursive =
+    "type Json is (String | None | Array[Json] val)\n"
+    "interface val E\n"
+    "  fun f[T: Any val, S: Any val](): (U8 | String)\n"
+    "  fun f[T: Any val, S: Any val](): U8 iftype S <: Json\n"
+    "primitive K\n"
+    "  fun f[T: Any val, S: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(subtype_question(recursive, "K", "E").c_str(), "reach"));
+
+  // Each alias has the one before it twice.
+  std::string doubling =
+    "class val Box[X: Any val]\n"
+    "type P0 is U8\n";
+
+  for(int n = 1; n <= 30; n++)
+  {
+    std::string before = "P" + std::to_string(n - 1);
+    doubling += "type P" + std::to_string(n) + " is Array[(" + before +
+      " | Box[" + before + "] val)] val\n";
+  }
+
+  doubling +=
+    "interface val E\n"
+    "  fun f[T: Any val, S: Any val](): (U8 | String)\n"
+    "  fun f[T: Any val, S: Any val](): U8 iftype S <: P30\n"
+    "primitive K\n"
+    "  fun f[T: Any val, S: Any val](): (U8 | String) => 0\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(subtype_question(doubling, "K", "E").c_str(), "reach"));
+}
+
+TEST_F(ReachTest, SearchInAProvidesCheckHasALimit)
+{
+  // Each P has six capabilities, and no type fits X.
+  std::string tps;
+
+  for(int n = 0; n < 9; n++)
+    tps += "P" + std::to_string(n) + ": Any #any, ";
+
+  std::string m = "  fun f[N: Any val, " + tps + "X: (K1 & Str val)](): ";
+  std::string src =
+    "interface val Str\n"
+    "  fun str(): U8\n"
+    "class val K1\n"
+    "trait val T\n" +
+    m + "(U8 | String)\n" +
+    m + "U8 iftype N <: U8\n"
+    "primitive K is T\n" +
+    m + "(U8 | String) => 0\n" +
+    m + "U8 iftype N <: U8 and N <: Str val => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src.c_str(), "reach",
+    "type does not implement its provides list",
+    "cannot decide iftype specialization guard for method 'f'"));
+}
+
+TEST_F(ReachTest, SearchTriesTypesForUnnamedTypeParametersLast)
+{
+  // No type fits N in the first specialization, so K isn't a T because of the
+  // second one. With each of the six capabilities for each A first, the search
+  // for the first one would take all the work that it can.
+  std::string tps;
+
+  for(int n = 0; n < 8; n++)
+    tps += "A" + std::to_string(n) + ": Any #any, ";
+
+  std::string m = "  fun f[" + tps + "M: ";
+  std::string types =
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "class val Dog\n"
+    "  new val create() => None\n"
+    "  fun name(): U8 => 1\n"
+    "interface val PutsAny\n"
+    "  fun box put(t: Named val)\n"
+    "class val Sink[X: Named val]\n"
+    "  fun box put(t: X) => None\n"
+    "interface val T[P: Named val]\n" +
+    m + "P, N: Any val](): (U8 | String)\n" +
+    m + "P, N: Any val](): U8 iftype N <: Sink[M] val and N <: PutsAny val\n" +
+    m + "P, N: Any val](): U8 iftype N <: U8\n"
+    "primitive K\n" +
+    m + "Dog val, N: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(subtype_question(types, "K", "T[Dog val]").c_str(),
+    "reach"));
+}
+
+TEST_F(ReachTest, SearchTriesTypesForAConstraintOnANamedTypeParameterEarly)
+{
+  // X rules out D for M, and the second specialization holds for E.
+  std::string tps;
+
+  for(int n = 0; n < 8; n++)
+    tps += "A" + std::to_string(n) + ": Any #any, ";
+
+  std::string m = "  fun f[" + tps + "M: Any val, X: (M & E val)](): ";
+  std::string types =
+    "class val D\n"
+    "class val E\n"
+    "interface val T\n" +
+    m + "(U8 | String)\n" +
+    m + "U8 iftype M <: D\n" +
+    m + "U8 iftype M <: E\n"
+    "primitive K\n" +
+    m + "(U8 | String) => 0\n";
+
+  DO(test_compile(subtype_question(types, "K", "T").c_str(), "reach"));
+}
+
+TEST_F(ReachTest, SearchForTypeArgumentsHasALimit)
+{
+  // Each A fits K's guard with each of its six capabilities, so no type
+  // arguments fail it.
+  std::string tps;
+  std::string all;
+  std::string caps;
+
+  for(int n = 0; n < 12; n++)
+  {
+    std::string a = "A" + std::to_string(n);
+    tps += a + ": F #any, ";
+    all += ((n > 0) ? ", " : "") + a;
+    caps += (n > 0) ? ", " : "";
+    caps += "(F val | F ref | F iso | F tag | F box | F trn)";
+  }
+
+  std::string m = "  fun f[" + tps + "M: Any val](): ";
+  std::string types =
+    "class F\n"
+    "interface val T\n" +
+    m + "(U8 | String)\n" +
+    m + "U8 iftype M <: U8\n"
+    "primitive K\n" +
+    m + "(U8 | String) => 0\n" +
+    m + "U8 iftype (" + all + ") <: (" + caps + ") => 1\n";
+
+  const char* errs[] = {"cannot decide whether K val is a subtype of T val",
+    NULL};
+  DO(test_expected_errors(subtype_question(types, "K", "T").c_str(), "reach",
+    errs));
+}
+
+// The compiler can't tell whether C0 is a subtype of J0.
+static const char* undecided_base =
+  "class val D\n"
+  "class val E\n"
+  "interface J0\n"
+  "  fun box m[M: Any val, X: (M & E val)](): (U8 | String)\n"
+  "  fun box m[M: Any val, X: (M & E val)](): U8 iftype M <: D val\n"
+  "class C0\n"
+  "  fun box m[M: Any val, X: (M & E val)](): (U8 | String) => 0\n";
+
+TEST_F(ReachTest, UndecidedChainOfInterfacesTakesLittleWork)
+{
+  // The guard of each m names the interface and the class one level below.
+  // Twice as many levels take less than four times the work.
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    int levels = 6 * (i + 1);
+    std::string types = undecided_base;
+
+    for(int n = 1; n <= levels; n++)
+    {
+      std::string to = std::to_string(n);
+      std::string from = std::to_string(n - 1);
+      std::string m = "  fun box m[M: J" + from + " val](): ";
+      std::string guard = " iftype M <: C" + from + " val";
+      types += "interface J" + to + "\n" +
+        m + "(U8 | String)\n" +
+        m + "U8" + guard + "\n" +
+        "class C" + to + "\n" +
+        m + "(U8 | String) => 0\n" +
+        m + "(U8 | String)" + guard + " => 0\n";
+    }
+
+    std::string last = std::to_string(levels);
+    std::string src = subtype_question(types, ("C" + last + " val").c_str(),
+      ("J" + last + " val").c_str());
+    TearDown();
+    SetUp();
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    const char* errs[] = {"cannot decide whether C", NULL};
+    test_expected_errors(src.c_str(), "reach", errs);
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    ASSERT_FALSE(HasFatalFailure());
+  }
+
+  ASSERT_LT(work[1], work[0] * 4);
+}
+
+TEST_F(ReachTest, NoAnswerInOnePlaceIsNotReusedInAnother)
+{
+  const char* programs[] =
+  {
+    // The search for a takes all the work that it can, so it has no answer for
+    // C2 and Inner. The search for b has one.
+    "interface val Str\n"
+    "  fun str(): U8\n"
+    "class val K1\n"
+    "class val C2\n"
+    "  fun m[M: Any val](): (U8 | String) => 0\n"
+    "interface val Inner\n"
+    "  fun m[M: Any val](): (U8 | String)\n"
+    "  fun m[M: Any val](): U8 iftype M <: U8\n"
+    "interface val T\n"
+    "  fun a[N: Any val, A: Any val, P0: Any #any, P1: Any #any, P2: Any "
+      "#any, P3: Any #any, P4: Any #any, P5: Any #any, P6: Any #any, P7: Any "
+      "#any, X: (K1 & Str val)](): (U8 | String)\n"
+    "  fun a[N: Any val, A: Any val, P0: Any #any, P1: Any #any, P2: Any "
+      "#any, P3: Any #any, P4: Any #any, P5: Any #any, P6: Any #any, P7: Any "
+      "#any, X: (K1 & Str val)](): U8 iftype N <: U8\n"
+    "  fun a[N: Any val, A: Any val, P0: Any #any, P1: Any #any, P2: Any "
+      "#any, P3: Any #any, P4: Any #any, P5: Any #any, P6: Any #any, P7: Any "
+      "#any, X: (K1 & Str val)](): U8 iftype A <: C2\n"
+    "  fun b[A: Any val](): (U8 | String)\n"
+    "  fun b[A: Any val](): U8 iftype A <: C2\n"
+    "primitive K\n"
+    "  fun a[N: Any val, A: Any val, P0: Any #any, P1: Any #any, P2: Any "
+      "#any, P3: Any #any, P4: Any #any, P5: Any #any, P6: Any #any, P7: Any "
+      "#any, X: (K1 & Str val)](): U8 iftype A <: Inner => 1\n"
+    "  fun a[N: Any val, A: Any val, P0: Any #any, P1: Any #any, P2: Any "
+      "#any, P3: Any #any, P4: Any #any, P5: Any #any, P6: Any #any, P7: Any "
+      "#any, X: (K1 & Str val)](): (U8 | String) => 0\n"
+    "  fun b[A: Any val](): U8 iftype A <: Inner => 1\n"
+    "  fun b[A: Any val](): (U8 | String) => 0\n"
+    "primitive Q\n"
+    "  fun g[Z: Any val](): U8 => iftype Z <: T then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.g[K]()\n",
+
+    // While X is compared with Y, U and V have no answer, because the answer
+    // for u1 depends on X and Y, and u2 definitely doesn't fit.
+    "class val D\n"
+    "class val E\n"
+    "class val U\n"
+    "  fun u1(): X => X\n"
+    "  fun u2(): String => \"\"\n"
+    "interface val V\n"
+    "  fun u1(): Y\n"
+    "  fun u2(): U8\n"
+    "class val X\n"
+    "  new val create() => None\n"
+    "  fun p1[M: Any val, Z: (M & E val)](): (U8 | String) => 0\n"
+    "  fun p2(): U => U\n"
+    "interface val Y\n"
+    "  fun p1[M: Any val, Z: (M & E val)](): (U8 | String)\n"
+    "  fun p1[M: Any val, Z: (M & E val)](): U8 iftype M <: D val\n"
+    "  fun p2(): V\n"
+    "interface val T\n"
+    "  fun a[A: Any val](): (U8 | String)\n"
+    "  fun a[A: Any val](): U8 iftype A <: V\n"
+    "  fun b[B: Any val](): (Y | None)\n"
+    "  fun b[B: Any val](): Y iftype B <: U8\n"
+    "primitive K\n"
+    "  fun a[A: Any val](): U8 iftype A <: U => 0\n"
+    "  fun a[A: Any val](): U8 => 0\n"
+    "  fun b[B: Any val](): (X | None) => None\n"
+    "  fun b[B: Any val](): X iftype B <: U8 => X\n"
+    "primitive Q\n"
+    "  fun g[Z: Any val](): U8 => iftype Z <: T then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.g[K]()\n",
+
+    // The limit starts again for the second member of the union.
+    "interface val Str\n"
+    "  fun str(): U8\n"
+    "class val K1\n"
+    "interface val TA\n"
+    "  fun a[N: Any val, P0: Any #any, P1: Any #any, P2: Any #any, P3: Any "
+      "#any, P4: Any #any, P5: Any #any, X: (K1 & Str val)](): (U8 | String)\n"
+    "  fun a[N: Any val, P0: Any #any, P1: Any #any, P2: Any #any, P3: Any "
+      "#any, P4: Any #any, P5: Any #any, X: (K1 & Str val)](): U8 iftype N "
+      "<: U8\n"
+    "  fun c(): U8\n"
+    "interface val TB\n"
+    "  fun b[M: Any val](): (U8 | String)\n"
+    "  fun b[M: Any val](): U8 iftype M <: U8\n"
+    "interface val HasA\n"
+    "  fun a[N: Any val, P0: Any #any, P1: Any #any, P2: Any #any, P3: Any "
+      "#any, P4: Any #any, P5: Any #any, X: (K1 & Str val)](): (U8 | String)\n"
+    "  fun c(): String\n"
+    "interface val HasB\n"
+    "  fun b[M: Any val](): (U8 | String)\n"
+    "primitive Q\n"
+    "  fun g[Z: Any val](): U8 => iftype Z <: (TA | TB) then 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.g[(HasA & HasB)]()\n"
+  };
+
+  for(const char* src : programs)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "reach"));
+  }
+}
+
+TEST_F(ReachTest, OneMethodThatFailsDecidesASubtypeCheck)
+{
+  // f has no answer, but g definitely doesn't fit.
+  std::string types = std::string(undecided_base) +
+    "interface val T\n"
+    "  fun box m[M: Any val, X: (M & E val)](): (U8 | String)\n"
+    "  fun box m[M: Any val, X: (M & E val)](): U8 iftype M <: D val\n"
+    "  fun g(): U8\n"
+    "primitive K\n"
+    "  fun box m[M: Any val, X: (M & E val)](): (U8 | String) => 0\n"
+    "  fun g(): String => \"\"\n"
+    "interface val P1\n"
+    "  fun box m[M: Any val, X: (M & E val)](): (U8 | String)\n"
+    "interface val P2\n"
+    "  fun g(): String\n";
+
+  for(const char* sub : {"K", "(P1 & P2)"})
+  {
+    SCOPED_TRACE(sub);
+    TearDown();
+    SetUp();
+    DO(test_compile(subtype_question(types, sub, "T").c_str(), "reach"));
+  }
+}
+
 // The type argument of each of the two interfaces grows each time that one is
 // compared with the other, so whether they're the same type has no answer.
 static const char* undecided_identity_types =

@@ -2129,6 +2129,31 @@ void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
   explain_not_concrete(typearg, opt);
 }
 
+typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(is_bare(typearg, opt))
+    return TYPEARG_BARE;
+
+  // A type parameter can be a member of a union type, so a type argument
+  // can't be a struct.
+  if(type_union_member(typearg, opt) == UNION_MEMBER_STRUCT)
+    return TYPEARG_STRUCT;
+
+  if((ast_id(typearg) == TK_TYPEPARAMREF) &&
+    ((ast_t*)ast_data(typearg) == typeparam))
+    return TYPEARG_OK;
+
+  if(!typearg_meets_constraint(typeparam, typearg, typeparams, typeargs,
+    errorf, opt))
+    return TYPEARG_OUTSIDE_CONSTRAINT;
+
+  if(!typearg_concrete_if_required(typeparam, typearg, opt))
+    return TYPEARG_NOT_CONCRETE;
+
+  return TYPEARG_OK;
+}
+
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt)
 {
@@ -2137,7 +2162,11 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
 
   while(typeparam != NULL)
   {
-    if(is_bare(typearg, opt))
+    errorframe_t info = NULL;
+    typearg_fault_t fault = typearg_fault(typeparam, typearg, typeparams,
+      typeargs, report_errors ? &info : NULL, opt);
+
+    if(fault == TYPEARG_BARE)
     {
       if(report_errors)
       {
@@ -2148,9 +2177,7 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    // A type parameter can be a member of a union type, so a type argument
-    // can't be a struct.
-    if(type_union_member(typearg, opt) == UNION_MEMBER_STRUCT)
+    if(fault == TYPEARG_STRUCT)
     {
       if(report_errors)
       {
@@ -2185,30 +2212,16 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
             "specializations", ast_print_type(typearg, opt->strtab));
         }
 
+        errorframe_discard(&info);
         return false;
       }
     }
 
-    if(ast_id(typearg) == TK_TYPEPARAMREF)
-    {
-      ast_t* def = (ast_t*)ast_data(typearg);
-
-      if(def == typeparam)
-      {
-        typeparam = ast_sibling(typeparam);
-        typearg = ast_sibling(typearg);
-        continue;
-      }
-    }
-
-    ast_t* constraint = ast_childidx(typeparam, 1);
-    errorframe_t info = NULL;
-
-    if(!typearg_meets_constraint(typeparam, typearg, typeparams, typeargs,
-      report_errors ? &info : NULL, opt))
+    if(fault == TYPEARG_OUTSIDE_CONSTRAINT)
     {
       if(report_errors)
       {
+        ast_t* constraint = ast_childidx(typeparam, 1);
         ast_t* r_constraint = reify(constraint, typeparams, typeargs, opt,
           true);
         errorframe_t frame = NULL;
@@ -2226,7 +2239,7 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    if(!typearg_concrete_if_required(typeparam, typearg, opt))
+    if(fault == TYPEARG_NOT_CONCRETE)
     {
       if(report_errors)
         report_typearg_not_concrete(orig, typeparam, typearg, opt);

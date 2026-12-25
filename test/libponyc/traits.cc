@@ -9456,16 +9456,19 @@ TEST_F(TraitsTest, GuardThatOneClassInAConstraintPassesIsDecided)
   }
 }
 
-// The guard of each m names the interface and the class one level below. Twice
-// as many levels take less than four times the work. The compiler doesn't show
-// that K's guard never holds, so K keeps both of T's methods.
+// The guard of each m names the interface and the class one level below. C0
+// isn't a J0. From there on, each C is a J if the C one level below isn't a J,
+// because then no type satisfies the guards of m. So K's guard can hold for an
+// odd number of levels, and never holds for an even one. Twice as many levels
+// take less than four times the work.
 TEST_F(TraitsTest, GuardsOnAChainOfInterfacesTakeLittleWork)
 {
-  size_t work[2];
+  const int counts[] = {3, 4, 8};
+  size_t work[3];
 
-  for(int i = 0; i < 2; i++)
+  for(int i = 0; i < 3; i++)
   {
-    int levels = 3 * (i + 1);
+    int levels = counts[i];
     std::string src =
       "interface J0\n"
       "  fun box m[M: Any val](): (U8 | String)\n"
@@ -9505,11 +9508,17 @@ TEST_F(TraitsTest, GuardsOnAChainOfInterfacesTakeLittleWork)
     ASSERT_FALSE(HasFatalFailure());
 
     ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
-    ASSERT_ID(TK_METHODGROUP, f);
-    ASSERT_EQ(ast_childcount(f), 2u);
+
+    if((levels % 2) == 1)
+    {
+      ASSERT_ID(TK_METHODGROUP, f);
+      ASSERT_EQ(ast_childcount(f), 2u);
+    } else {
+      ASSERT_ID(TK_FUN, f);
+    }
   }
 
-  ASSERT_LT(work[1], work[0] * 4);
+  ASSERT_LT(work[2], work[1] * 4);
 }
 
 // The guards match whether Z's type argument is a D val or a D ref. So it

@@ -1,2 +1,2 @@
 main.pony:21:27: cannot decide whether K[Feed[U8 val] ref] and K[Source[U8 val] ref] are the same type, and the program uses both
-    main.pony:18:14: K[Source[U8 val] ref] is here. The comparison never ends, takes too many steps, or depends on its own result
+    main.pony:18:14: K[Source[U8 val] ref] is here. The comparison never ends, takes too many steps, or depends on its own result, or ponyc can't tell whether a method of the one and a method of the other are ever chosen for the same types

@@ -212,7 +212,11 @@ LLVMValueRef gen_iftype(compile_t* c, ast_t* ast)
   ast_t* r_sub = deferred_reify_keep_isects(reify, subtype, c->opt);
   ast_t* r_super = deferred_reify_keep_isects(reify, supertype, c->opt);
 
-  bool is_sub = iftype_condition_holds(c->opt, r_sub, r_super);
+  // Reach reports an error for a condition without an answer, so none gets
+  // here.
+  bool stopped = false;
+  bool is_sub = iftype_condition_holds(c->opt, r_sub, r_super, &stopped);
+  pony_assert(is_sub || !stopped);
 
   ast_free_unattached(r_sub);
   ast_free_unattached(r_super);
