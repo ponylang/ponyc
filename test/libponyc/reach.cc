@@ -3384,3 +3384,42 @@ TEST_F(ReachTest, UndecidedCheckInUnreachedRepeatConditionIsSkipped)
     }
   }
 }
+
+TEST_F(ReachTest, PrimitiveInitAndFinalAreReachedForValOnly)
+{
+  // Only the runtime calls the _init and the _final of a primitive, and the
+  // receiver is a val. It calls the _final of a class with a box one.
+  const char* src =
+    "trait T\n"
+    "  fun _final() => None\n"
+
+    "primitive P is T\n"
+    "  fun _init() => None\n"
+
+    "class C\n"
+    "  fun _final() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C";
+
+  TEST_COMPILE(src, "ir");
+
+  reach_type_t* p = reach_type_name(compile->reach, "P", &opt);
+  ASSERT_NE((void*)NULL, p);
+
+  for(const char* name : {"_init", "_final"})
+  {
+    SCOPED_TRACE(name);
+    const char* method = stringtab(opt.strtab, name);
+    ASSERT_NE((void*)NULL, reach_method(p, TK_VAL, method, NULL, &opt));
+    ASSERT_EQ((void*)NULL, reach_method(p, TK_BOX, method, NULL, &opt));
+  }
+
+  reach_type_t* c = reach_type_name(compile->reach, "C", &opt);
+  ASSERT_NE((void*)NULL, c);
+  const char* finaliser = stringtab(opt.strtab, "_final");
+  ASSERT_NE((void*)NULL, reach_method(c, TK_BOX, finaliser, NULL, &opt));
+  ASSERT_EQ((void*)NULL, reach_method(c, TK_VAL, finaliser, NULL, &opt));
+  ASSERT_EQ((void*)NULL, reach_method(c, TK_REF, finaliser, NULL, &opt));
+}

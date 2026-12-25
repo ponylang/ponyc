@@ -1665,7 +1665,10 @@ static void primitive_call(compile_t* c, const char* method)
     if(t->underlying != TK_PRIMITIVE)
       continue;
 
-    reach_method_t* m = reach_method(t, TK_NONE, method, NULL, c->opt);
+    // The receiver of a primitive's _init and _final is a val.
+    // reachable_method in reach/reach.c adds only that version.
+    reach_method_t* m = reach_method(t, TK_VAL, method, NULL, c->opt);
+    pony_assert((m != NULL) || (reach_method_name(t, method) == NULL));
 
     if((m == NULL) || ifdef_excludes_method(m->fun->ast, c->opt))
       continue;
