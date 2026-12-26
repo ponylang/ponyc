@@ -3265,26 +3265,26 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
       return false;
     }
 
-    // The guard can be IFTYPE_FALSE here. simplify_per_trait_member drops a
-    // specialization with a false guard, but it evaluates the guard before the
-    // method has the trait's checked constraints, and can get IFTYPE_UNDECIDED.
-    // No call selects the specialization, so it can stay.
+    // A specialization that isn't in the place of the unguarded method can keep
+    // an IFTYPE_FALSE guard. simplify_per_trait_member drops a specialization
+    // with a false guard, but it evaluates the guard before the method has the
+    // trait's checked constraints, and can get IFTYPE_UNDECIDED. No call
+    // selects the specialization, so it can stay.
 
     // A method in the place of the unguarded method, on its own or first in
     // a group, has a guard here only if it is a specialization that replaced
-    // the unguarded method because its guard always holds. Its guard must
-    // still hold: the subtype checks read the method as unguarded.
+    // the unguarded method because its guard always holds. The subtype checks
+    // read the method as unguarded, so it can't keep the guard.
     ast_t* parent = ast_parent(method);
     bool is_unguarded = (parent == NULL) ||
       (ast_id(parent) != TK_METHODGROUP) || (ast_child(parent) == method);
 
-    // A trait between can have the proof, for its own constraint, although
-    // ponyc finds none for the constraint of this type.
-    if(is_unguarded && (e == IFTYPE_UNDECIDED))
+    // The guard is IFTYPE_UNDECIDED if a trait between has the proof, for its
+    // own constraint, but ponyc finds none for the constraint of this type. It
+    // is IFTYPE_FALSE only if no type argument fits the method's type
+    // parameters here. Then nothing can call the method.
+    if(is_unguarded && (e != IFTYPE_TRUE))
       guard_clear_on_method(method, opt);
-
-    pony_assert(!is_unguarded || (e == IFTYPE_TRUE) ||
-      (e == IFTYPE_UNDECIDED));
   }
 
   return true;
