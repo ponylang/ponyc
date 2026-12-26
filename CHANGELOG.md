@@ -722,6 +722,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Highlight `this` in `pony-lsp` ([PR #9033](https://github.com/ponylang/ponyc/pull/9033))
 - Fix false errors for inherited methods with a viewpoint in the signature ([PR #9028](https://github.com/ponylang/ponyc/pull/9028))
 - Fix `RedirectFollower` losing a timer when it moves to a new connection ([PR #9032](https://github.com/ponylang/ponyc/pull/9032))
+- Fix DTLS sessions ending after a damaged record with LibreSSL ([PR #9026](https://github.com/ponylang/ponyc/pull/9026))
 
 ### Added
 
