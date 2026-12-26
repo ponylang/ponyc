@@ -19180,3 +19180,7 @@ With `VariableSize` in `binary_codec`, the size field can say that the body is s
 
 `decode` now returns `MalformedData`, and `FrameDecoder` reports it with `frame_error`. `Many` also returns `MalformedData` if one of its elements is like this. Before, it returned the elements in front of it and ignored the rest.
 
+## Fix `pony_bench` reporting a wrong median
+
+If a benchmark had an even number of samples, and 20 is the default, `pony_bench` took the median from the wrong two samples. The reported median could be wrong. With two samples, `pony_bench` used 0 as the median.
+
