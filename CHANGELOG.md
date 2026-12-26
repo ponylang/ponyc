@@ -707,6 +707,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix type aliases being rejected in the subject of an `iftype` ([PR #8977](https://github.com/ponylang/ponyc/pull/8977))
 - Accept more uses of objects that a `recover` block makes ([PR #8940](https://github.com/ponylang/ponyc/pull/8940))
 - Follow virtual calls in the check for `\noalloc\` methods ([PR #8987](https://github.com/ponylang/ponyc/pull/8987))
+- Infer the capability of a lambda from a viewpoint-adapted type ([PR #8986](https://github.com/ponylang/ponyc/pull/8986))
 
 ### Added
 
