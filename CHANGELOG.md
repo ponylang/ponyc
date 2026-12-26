@@ -671,6 +671,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong results when copying a `String` or an `Array` into itself ([PR #8892](https://github.com/ponylang/ponyc/pull/8892))
 - Fix a rejected `struct` that inherits a method with `this` at the end of a sequence ([PR #8896](https://github.com/ponylang/ponyc/pull/8896))
 - Fix an error for an object literal that provides a trait through an alias with a viewpoint ([PR #8897](https://github.com/ponylang/ponyc/pull/8897))
+- Show which code can leave a variable undefined ([PR #8901](https://github.com/ponylang/ponyc/pull/8901))
 
 ### Added
 
