@@ -18495,3 +18495,9 @@ In `((@{(): None}, C ref) | (@{(U8): None}, C tag))`, it treated every `C` as a 
 
 Both are fixed. A bare lambda can be held as a `Pointer[None]`, so in the first union the garbage collector can't tell a tuple with a real `Pointer[None]` from one with a bare lambda. It now treats the `C` in both as a `C tag`. So `_final` of an object in a field of a `C ref` in that union can now run while the program still holds the `C`. Before, it ran later. The program can't read that object, because a `match` can't take a `C ref` out of such a union.
 
+## Fix a crash when actors use the same program with `pony_compiler`
+
+With `pony_compiler`, several actors can have the same `Program`. They couldn't read it at the same time, though. Your program could crash if they looked up names that the program doesn't have, with `AST.find_in_scope`, `AST.get`, or `Program.apply`. The same goes for `AST.has_annotation`, which `AST.visit` uses, and for `AST.type_string`, `AST.ast_type_string` and `AST.get_print`.
+
+Actors can now do all of these at the same time.
+
