@@ -701,6 +701,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `cli` rejecting help and options after a subcommand ([PR #8954](https://github.com/ponylang/ponyc/pull/8954))
 - Fix `match` patterns whose type has a bare `eq` ([PR #8966](https://github.com/ponylang/ponyc/pull/8966))
 - Check `\noalloc\` calls against the one type that a constraint leaves ([PR #8969](https://github.com/ponylang/ponyc/pull/8969))
+- Fix a closing TCP connection ignoring its idle timeout or using a full CPU ([PR #8883](https://github.com/ponylang/ponyc/pull/8883))
 
 ### Added
 
