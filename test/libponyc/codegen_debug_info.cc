@@ -147,15 +147,15 @@ static bool ends_with(const std::string& s, const char* suffix)
 
 TEST_F(CodegenDebugInfoTest, InheritedBodyNamesTheBodysFileAndLine)
 {
-  // Sig, in sig.pony, gives get's signature; Donor, in donor.pony, gives its
-  // body, declared at line 10 with its statements at lines 11 and 12.
+  // Sig, in sig.pony, declares get without a body. Donor, in donor.pony,
+  // provides Sig and gives get a body, declared at line 10 with its statements
+  // at lines 11 and 12.
   add_module_path("sig", FIXTURE("sig"));
   add_module_path("donor", FIXTURE("donor"));
 
   const char* src =
-    "use s = \"sig\"\n"
     "use d = \"donor\"\n"
-    "class C is (s.Sig & d.Donor)\n"
+    "class C is d.Donor\n"
     "  new create() => None\n"
 
     "actor Main\n"

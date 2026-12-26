@@ -21,15 +21,15 @@ interface I
 trait J
   fun \noalloc\ calls_own(n: USize): USize
 
-trait T
+trait T is J
   fun \noalloc\ calls_own(n: USize): USize => this.own(n)
   fun \noalloc\ own(n: USize): USize => n + 10
 
-primitive P is (T & J)
+primitive P is T
   fun \noalloc, inline\ own(n: USize): USize =>
     AllocatesIf.is_ref[this->X ref](n)
 
-class C is (T & J)
+class C is T
 
 trait U
   fun calls_own(n: USize): USize => this.own(n)

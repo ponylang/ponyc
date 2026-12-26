@@ -418,7 +418,15 @@ TEST_F(DefaultLiteralTest,
         "  fun f(x: Any val = " + c.b + ") => None\n" +
         provider + " is (A & B)";
       SCOPED_TRACE(src);
-      TEST_COMPILE(src.c_str());
+
+      if(std::string(provider) != "class C")
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        // Defaults that don't match are a clash instead.
+        TEST_ERRORS_1(src.c_str(),
+          "method 'f' is provided both with and without a body");
+      }
     }
   }
 }
@@ -799,9 +807,9 @@ TEST_F(DefaultLiteralTest, LiteralDefaultNamesNarrowedMethodTypeParamMatch)
 
   const char* rest[] =
   {
-    "class C is (T1[Any val] & T2[Any val])",
-    "class C is (T2[Any val] & T1[Any val])",
-    "trait T3 is (T1[Any val] & T2[Any val])\nclass C is T3"
+    "trait C is (T1[Any val] & T2[Any val])",
+    "trait C is (T2[Any val] & T1[Any val])",
+    "trait T3 is (T1[Any val] & T2[Any val])\ntrait C is T3"
   };
 
   for(const char* constraint : {"Any val", "B"})
@@ -960,8 +968,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithEphemeralityOfStarTypeParamMatch)
 
       src += "trait " + b.substr(0, split_b) + "\n  fun " +
         b.substr(split_b + 1) + params + "\n"
-        "class C[Z: Any #send*] is (" + c.provides + ")\n"
-        "  new create() => None\n";
+        "trait C[Z: Any #send*] is (" + c.provides + ")\n";
       SCOPED_TRACE(src);
       DO(check_traits_and_interfaces(src.c_str()));
     }
@@ -1579,8 +1586,7 @@ TEST_F(DefaultLiteralTest, PrivateNameInDefaultForGuardThatNeverHolds)
     "trait T1[P: Any val, Q: Any val]\n"
     "  fun f[X: P](x: U32 = _P.n()): U8 => 0\n"
     "  fun f[X: P](x: U32 = _P.n()): U8 iftype P <: U8 and X <: Q => 1\n"
-    "trait T2[P: Any val, Q: Any val]\n"
-    "  fun f[X: P](x: U32 = _P.n()): U8\n"
+    "trait T2[P: Any val, Q: Any val] is T1[P, Q]\n"
     "  fun f[X: P](x: U32 = _P.n()): U8 iftype P <: U8 and X <: Q => 2\n";
   const char* programs[] = {
     "use lib = \"lib\"\n"

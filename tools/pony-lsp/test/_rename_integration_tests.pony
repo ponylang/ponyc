@@ -888,7 +888,7 @@ class \nodoc\ iso _RenameOverridesTest is UnitTest
         ("overrides.pony", 31, 12, 31, 17)
         ("overrides.pony", 33, 10, 33, 15)
         ("overrides.pony", 33, 44, 33, 49)
-        ("overrides.pony", 33, 64, 33, 69) ]
+        ("overrides.pony", 33, 58, 33, 63) ]
     _RunLspChecks(
       h,
       _server,
@@ -899,7 +899,7 @@ class \nodoc\ iso _RenameOverridesTest is UnitTest
         _RenameChecker(14, 6, "label", all)
         _RenameChecker(19, 6, "label", all)
         _RenameChecker(31, 12, "label", all)
-        _RenameChecker(33, 64, "label", all)
+        _RenameChecker(33, 58, "label", all)
         _RenameChecker(
           22,
           6,

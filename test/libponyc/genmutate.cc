@@ -1838,22 +1838,22 @@ TEST_F(GenMutateCodegenTest, NomutateOnInheritedDefaultSuppressesMutation)
     "trait Signature\n"
     "  fun \\nomutate\\ calculate(x: U64 = U64(5) + 1): U64\n"
     "\n"
-    "trait Suppressed\n"
+    "trait Suppressed is Signature\n"
     "  fun \\nomutate\\ calculate(x: U64 = U64(5) + 1): U64 =>\n"
     "    x + 1\n"
     "\n"
-    "trait Unsuppressed\n"
+    "trait Unsuppressed is PlainSignature\n"
     "  fun calculate(x: U64 = U64(5) + 1): U64 =>\n"
     "    x + 1\n"
     "\n"
     "primitive Direct is Suppressed\n"
-    "primitive Mixed is (Signature & Suppressed)\n"
-    "primitive Reversed is (Suppressed & Signature)\n"
-    "trait Combined is (Signature & Suppressed)\n"
+    "primitive Mixed is (Combined & Suppressed)\n"
+    "primitive Reversed is (Suppressed & Combined)\n"
+    "trait Combined is Suppressed\n"
     "primitive Chained is Combined\n"
     "trait PlainSignature\n"
     "  fun calculate(x: U64 = U64(5) + 1): U64\n"
-    "primitive Plain is (PlainSignature & Unsuppressed)\n";
+    "primitive Plain is Unsuppressed\n";
 
   opt.mutate = true;
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_RVR;
@@ -1870,17 +1870,17 @@ TEST_F(GenMutateCodegenTest, NomutateOnInheritedDefaultSuppressesMutation)
 }
 
 
-// The lambdas in Donor's method keep their mutants when a type also provides
-// Signature.
-TEST_F(GenMutateCodegenTest, BodyBesideSignatureKeepsTraitLambdas)
+// The lambdas in Donor's method keep their mutants when a type gets the method
+// through two traits.
+TEST_F(GenMutateCodegenTest, BodyThroughTwoTraitsKeepsTraitLambdas)
 {
   const char* src =
     "interface val Inner\n"
     "  fun apply(x: U64): Bool\n"
     "interface val Outer\n"
     "  fun apply(): Inner\n"
-    "trait Signature\n"
-    "  fun get(): Outer\n"
+    "trait Left is Donor\n"
+    "trait Right is Donor\n"
     "trait Donor\n"
     "  fun get(): Outer =>\n"
     "    {(): Inner => {(x: U64): Bool =>\n"
@@ -1890,11 +1890,11 @@ TEST_F(GenMutateCodegenTest, BodyBesideSignatureKeepsTraitLambdas)
     "    }}\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    with_signature()\n"
+    "    through_both()\n"
     "    let plain = {(x: U64): Bool => (x + 1) > 5}\n"
     "    plain(8)\n"
-    "  fun with_signature() =>\n"
-    "    let obj = object is (Signature & Donor) end\n"
+    "  fun through_both() =>\n"
+    "    let obj = object is (Left & Right) end\n"
     "    let outer = obj.get()\n"
     "    let inner = outer()\n"
     "    inner(8)\n";
@@ -1911,9 +1911,9 @@ TEST_F(GenMutateCodegenTest, BodyBesideSignatureKeepsTraitLambdas)
 }
 
 
-// An object literal in Maker's method provides Signature and Maker. The lambda
+// An object literal in Maker's method provides Left and Maker. The lambda
 // in the method keeps its mutants.
-TEST_F(GenMutateCodegenTest, BodyBesideSignatureKeepsRecursiveLambda)
+TEST_F(GenMutateCodegenTest, BodyThroughTwoTraitsKeepsRecursiveLambda)
 {
   const char* src =
     "trait Maker\n"
@@ -1921,10 +1921,9 @@ TEST_F(GenMutateCodegenTest, BodyBesideSignatureKeepsRecursiveLambda)
     "    if rounds == 0 then\n"
     "      {(x: U64): U64 => x + 1}(rounds)\n"
     "    else\n"
-    "      object is (Signature & Maker) end\n"
+    "      object is (Left & Maker) end\n"
     "    end\n"
-    "trait Signature\n"
-    "  fun make(rounds: U64): (Maker val | U64)\n"
+    "trait Left is Maker\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let initial = object is Maker end\n"
@@ -7310,14 +7309,14 @@ TEST_F(GenMutateCodegenTest, MutationSelectorFollowsInheritedBody)
     "trait Signature\n"
     "  fun \\mutate_only(ror)\\ check("
     "x: U64 = if (U64(5) + 1) > 2 then 6 else 7 end): Bool\n"
-    "trait Donor\n"
+    "trait Donor is Signature\n"
     "  fun \\mutate_only(ror)\\ check("
     "x: U64 = if (U64(5) + 1) > 2 then 6 else 7 end): Bool =>\n"
     "    (x + 1) > 5\n"
     "primitive \\nomutate\\ Direct is Donor\n"
-    "primitive Mixed is (Signature & Donor)\n"
-    "primitive \\nomutate\\ Reversed is (Donor & Signature)\n"
-    "trait Combined is (Signature & Donor)\n"
+    "primitive Mixed is (Combined & Donor)\n"
+    "primitive \\nomutate\\ Reversed is (Donor & Combined)\n"
+    "trait Combined is Donor\n"
     "primitive \\nomutate\\ Chained is Combined\n"
     "primitive \\mutate_only(aor)\\ Override is Donor\n"
     "  fun check(x: U64 = U64(5) + 1): Bool => (x + 1) > 5\n"
@@ -7515,14 +7514,14 @@ TEST_F(GenMutateCodegenTest, MutationSelectorKeepsSignatureDefaultsSeparate)
   const char* src =
     "trait SelectedSignature\n"
     "  fun \\mutate_only(aor)\\ apply(x: U64 = U64(5) + 1): U64\n"
-    "trait Selected\n"
+    "trait Selected is SelectedSignature\n"
     "  fun \\mutate_only(aor)\\ apply(x: U64 = U64(5) + 1): U64 => x + 1\n"
-    "trait Bare\n"
+    "trait Bare is BareSignature\n"
     "  fun apply(x: U64 = U64(5) + 1): U64 => x + 1\n"
     "trait BareSignature\n"
     "  fun apply(x: U64 = U64(5) + 1): U64\n"
-    "primitive SelectedBody is (SelectedSignature & Selected)\n"
-    "primitive BareBody is (BareSignature & Bare)\n"
+    "primitive SelectedBody is Selected\n"
+    "primitive BareBody is Bare\n"
     "actor Main\n"
     "  new create(env: Env) => SelectedBody(); BareBody(); BareBody(7)\n";
 

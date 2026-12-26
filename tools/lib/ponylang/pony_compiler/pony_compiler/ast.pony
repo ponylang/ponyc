@@ -215,7 +215,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     Whether this node is a method a type inherited from a trait or interface,
     written there and not in the type that holds it: its body, or, if it has no
-    body or two bodies conflict, its signature.
+    body or an ambiguous one, its signature.
     """
     match id()
     | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() =>
@@ -245,7 +245,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     Returns true if this node is a method a type gets from a trait or interface
     it provides, and that is written there: its body, or, if it has no body or
-    two bodies conflict, its signature. It is checked in the trait or interface
+    an ambiguous one, its signature. It is checked in the trait or interface
     where it is written. The method gets the checked body or signature only when
     compiling goes past the expr pass, to `PassFlow` or later, and the passes
     before it reported no errors.

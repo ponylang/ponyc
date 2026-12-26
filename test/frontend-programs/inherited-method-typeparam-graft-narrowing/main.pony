@@ -1,5 +1,5 @@
-// A method's signature comes from one trait and its body from another, and
-// the body narrows one of the method's type parameters with an iftype and
+// One trait declares a method and its subtrait provides the body, and the body
+// narrows one of the method's type parameters with an iftype and
 // uses a method only the narrowed type has. Both a class and an object literal
 // inherit `show`, and a second class names its own type parameter T like the
 // method's; `pair` narrows its second type parameter.
@@ -8,7 +8,7 @@ use @pony_exitcode[None](code: I32)
 trait Declares[X: Stringable val]
   fun show[T: Stringable val](t: T, x: X): String
 
-trait Defines[Y: Stringable val]
+trait Defines[Y: Stringable val] is Declares[Y]
   fun show[T: Stringable val](t: T, x: Y): String =>
     iftype T <: U8 then
       let u: T = t
@@ -20,7 +20,7 @@ trait Defines[Y: Stringable val]
 trait DeclaresPair
   fun pair[S: Stringable val, T: Stringable val](s: S, t: T): String
 
-trait DefinesPair
+trait DefinesPair is DeclaresPair
   fun pair[S: Stringable val, T: Stringable val](s: S, t: T): String =>
     iftype T <: U8 then
       let u: T = t
@@ -29,14 +29,13 @@ trait DefinesPair
       s.string() + t.string()
     end
 
-class C[Z: Stringable val] is
-  (Declares[Z] & Defines[Z] & DeclaresPair & DefinesPair)
+class C[Z: Stringable val] is (Defines[Z] & DefinesPair)
 
-class D[T: Stringable val] is (Declares[T] & Defines[T])
+class D[T: Stringable val] is Defines[T]
 
 primitive Make[Z: Stringable val]
   fun apply(): Declares[Z] val =>
-    object val is (Declares[Z] & Defines[Z]) end
+    object val is Defines[Z] end
 
 actor Main
   new create(env: Env) =>

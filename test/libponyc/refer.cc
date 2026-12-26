@@ -982,14 +982,14 @@ TEST_F(ReferTest, TraitDefaultBodyWithAbstractTraitParam)
 {
   // From issue #5833
   const char* src =
-    "trait Concrete\n"
+    "trait Concrete is Abstract1\n"
       "fun hello(env: Env) =>\n"
         "env.out.print(\"hello\")\n"
 
     "trait Abstract1\n"
       "fun hello(env: Env)\n"
 
-    "actor Main is (Abstract1 & Concrete)\n"
+    "actor Main is Concrete\n"
       "new create(env: Env) =>\n"
         "hello(env)";
 

@@ -12376,7 +12376,7 @@ primitive D is (B & A)
 
 `ponyc` now reports an error for both. This applies to `\noalloc\`, `\inline\`, `\noinline\`, `\nomutate\`, `\mutate_only\`, `\mutate_except\` and to annotations of your own. The order in which you list annotations or mutation categories doesn't matter.
 
-To fix the error, give both declarations the same annotations, or declare the method in the type itself:
+To fix the error, declare the method in the type itself:
 
 ```pony
 primitive C is (A & B)
@@ -12772,7 +12772,7 @@ primitive P[A: Any val] is (Left[A] & Right[A])
   fun f(): U8 iftype A <: (U8 | U16) => 2
 ```
 
-A trait or interface that only declares the method, without a body or specializations, still combines with one that has specializations.
+The same goes for a trait or interface that only declares the method, without a body or specializations, if it's next to one that has specializations.
 
 ## Fix `iftype` method specializations when another type parameter's constraint mentions the guarded one
 
@@ -16590,39 +16590,6 @@ actor Main
     env.out.print("done")
 ```
 
-## Change the default argument of some methods that a type takes from two traits
-
-A type can take a method from two traits that write the same default argument, but with a different value, because the default depends on a type argument. The type gets one of the two defaults. For some types that is now the other one, so a call that leaves out the argument can give a different result. This can happen when one of the declarations has an `iftype` guard that is always true for the type arguments in the provides list.
-
-```pony
-trait val Size
-  new val create()
-  fun bytes(): U32
-
-primitive Small is Size
-  fun bytes(): U32 => 8
-
-primitive Large is Size
-  fun bytes(): U32 => 16
-
-trait Reader[A: Size val]
-  fun read(count: U32 = A.create().bytes()): U32 => count
-
-trait SmallReader[A: Size val] is Reader[A]
-  fun read(count: U32 = A.create().bytes()): U32 iftype A <: Small
-
-trait Both is (SmallReader[Small] & Reader[Large])
-```
-
-For a class that takes `read` from `Both`, `read()` used the default from `SmallReader[Small]`, which is 8. It now uses the default from `Reader[Large]`, which is 16.
-
-To choose the default yourself, declare the method in the trait, with its body:
-
-```pony
-trait Both is (SmallReader[Small] & Reader[Large])
-  fun read(count: U32 = Small.bytes()): U32 => count
-```
-
 ## Fix pony-lsp selection steps that end in the middle of an expression
 
 When you expanded the selection, some steps ended in the middle of an expression, and others were missing:
@@ -17624,12 +17591,15 @@ A type can take one method from two traits if the signatures are the same. `pony
 
 ```pony
 trait val T1[B: Any val]
-  fun f[A: B](x: (A | None) = None): U8 => 1
+  fun f[A: B](x: (A | None) = None): U8
 
 trait val T2[B: Any #any]
   fun f[A: B](x: (A | None) = None): U8
 
-primitive C is (T1[U8] & T2[U8])
+trait val T is (T1[U8] & T2[U8])
+
+primitive C is T
+  fun f[A: U8](x: (A | None) = None): U8 => 1
 
 actor Main
   new create(env: Env) =>
@@ -18221,12 +18191,12 @@ Before:
 type Id[A: Any #any] is A
 
 trait T1[A: Any #any]
-  fun f(x: box->(Id[A] ref)) => None
+  fun f(x: box->(Id[A] ref))
 
 trait T2[A: Any #any]
   fun f(x: box->(Id[A] val))
 
-class C[A: Any #any] is (T1[A] & T2[A])
+trait T[A: Any #any] is (T1[A] & T2[A])
 ```
 
 After:
@@ -18235,12 +18205,12 @@ After:
 type Id[A: Any #any] is A
 
 trait T1[A: Any #any]
-  fun f(x: box->(Id[A] val)) => None
+  fun f(x: box->(Id[A] val))
 
 trait T2[A: Any #any]
   fun f(x: box->(Id[A] val))
 
-class C[A: Any #any] is (T1[A] & T2[A])
+trait T[A: Any #any] is (T1[A] & T2[A])
 ```
 
 An inheriting type still compiles without a clash when two traits' methods have differing capability changes that produce the same capability and ephemerality for every capability the type parameter's constraint permits. For example, `box->(Id[A] val)` matches `box->A` when `A: Any val` (including when instantiated with a concrete type such as `String val`), and `A^` and `A!` match `A` on `A: Any val` and `A: Any ref`. A constraint that permits `iso` also accepts `iso^`, and one that permits `trn` also accepts `trn^`. A constraint that permits `box` also accepts `trn` and `trn!`, and one that permits `tag` also accepts `iso` and `iso!`. As a result, `box->(Id[A] box)` clashes with `box->A` when `A: Any box`, `box->(Id[A] tag)` clashes with `box->A` when `A: Any tag`, and `A!` clashes with `A` when `A: Any #read`.

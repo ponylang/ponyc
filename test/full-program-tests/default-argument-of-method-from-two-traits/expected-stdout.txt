@@ -1,20 +1,18 @@
-guarded first 16
-plain first 16
-guarded last 16
-plain last 16
-guarded same 8
-plain same 8
+guarded first 0
+plain first 0
+guarded last 0
+plain last 0
+guarded same 0
+plain same 0
 two sets 0
-covered 8
-plain covered 8
-covered two sets 8
-covered last 8
+covered 0
+plain covered 0
+covered two sets 0
+covered last 0
 direct 0
 plain direct 0
 through 0
 plain through 0
-far 8
-far class 8
-plain far 8
-plain far class 8
+far 0
+plain far 0
 last no body 0

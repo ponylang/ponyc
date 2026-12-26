@@ -1,13 +1,10 @@
 // A trait takes a method from two traits, or from one trait under two sets of
 // type arguments. The default argument has the same text in both, but can have
-// another value. The call goes through the trait, and runs the default argument
-// of the object's own method.
-//
-// _TwoSetsC and _OwnG have methods of their own, with the default 0. Their
-// lines show only that the traits can be combined. The other classes take the
-// method and its default. There, a specialization whose guard always holds must
-// behave like an unguarded method: each line has the value of its "plain" line,
-// if it has one.
+// another value. No type can take a body from such a trait, so _OwnF and _OwnG
+// write the methods again, with the default 0. The call goes through the trait,
+// and runs the default argument of the object's own method, so each line has a
+// 0. A specialization whose guard always holds must behave like an unguarded
+// method. The traits whose names start with _Plain have the unguarded method.
 
 trait val Num
   new val create()
@@ -49,25 +46,9 @@ trait _Abstract[A: Num val]
 
 trait _TwoSets is (_Abstract[P8] & _Abstract[P16])
 
-class _GuardedFirstC is _GuardedFirst
-  new create() => None
-
-class _PlainFirstC is _PlainFirst
-  new create() => None
-
-class _GuardedLastC is _GuardedLast
-  new create() => None
-
-class _PlainLastC is _PlainLast
-  new create() => None
-
-class _GuardedSameC is _GuardedSame
-  new create() => None
-
-class _PlainSameC is _PlainSame
-  new create() => None
-
-class _TwoSetsC is _TwoSets
+class _OwnF is
+  (_GuardedFirst & _PlainFirst & _GuardedLast & _PlainLast & _GuardedSame &
+  _PlainSame & _TwoSets)
   new create() => None
   fun f(x: U32 = 0): U32 => x
 
@@ -125,7 +106,7 @@ trait _Through is (_HasBodyN[U8, P8] & _HasBody[U8, U8, P16])
 trait _PlainThrough is (_OtherN[U8, P8] & _Other[U8, U8, P16])
 
 // The unguarded g has no body in _Between, and its default comes from the first
-// trait there. _Far's class takes that default with _Between's g.
+// trait there.
 trait _Always[P: Any #share, Q: Any #share, A: Num val]
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) => None
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) iftype Q <: X => x
@@ -150,38 +131,22 @@ trait _SecondNoBody is (_Third[U8, U8, P16] & _NoBody[U8, U8, P16])
 trait _LastNoBody is (_SecondNoBody & _NoBodyN[U8, P8])
 
 class _OwnG[Z: U8] is
-  (_Direct & _PlainDirect & _Through & _PlainThrough & _LastNoBody)
+  (_CoveredFirst & _PlainCoveredFirst & _CoveredTwoSets & _CoveredLast &
+  _Direct & _PlainDirect & _Through & _PlainThrough & _Far & _PlainFar &
+  _LastNoBody)
   new create() => None
   fun g[X: U8](x: U32 = 0): (U32 | None) => None
   fun g[X: U8](x: U32 = 0): (U32 | None) iftype Z <: X => x
 
-class _CoveredC is _CoveredFirst
-  new create() => None
-
-class _PlainCoveredC is _PlainCoveredFirst
-  new create() => None
-
-class _CoveredTwoSetsC is _CoveredTwoSets
-  new create() => None
-
-class _CoveredLastC is _CoveredLast
-  new create() => None
-
-class _FarC is _Far
-  new create() => None
-
-class _PlainFarC is _PlainFar
-  new create() => None
-
 actor Main
   new create(env: Env) =>
-    let guarded_first: _GuardedFirst = _GuardedFirstC
-    let plain_first: _PlainFirst = _PlainFirstC
-    let guarded_last: _GuardedLast = _GuardedLastC
-    let plain_last: _PlainLast = _PlainLastC
-    let guarded_same: _GuardedSame = _GuardedSameC
-    let plain_same: _PlainSame = _PlainSameC
-    let two_sets: _TwoSets = _TwoSetsC
+    let guarded_first: _GuardedFirst = _OwnF
+    let plain_first: _PlainFirst = _OwnF
+    let guarded_last: _GuardedLast = _OwnF
+    let plain_last: _PlainLast = _OwnF
+    let guarded_same: _GuardedSame = _OwnF
+    let plain_same: _PlainSame = _OwnF
+    let two_sets: _TwoSets = _OwnF
     env.out.print("guarded first " + guarded_first.f().string())
     env.out.print("plain first " + plain_first.f().string())
     env.out.print("guarded last " + guarded_last.f().string())
@@ -190,15 +155,15 @@ actor Main
     env.out.print("plain same " + plain_same.f().string())
     env.out.print("two sets " + two_sets.f().string())
 
-    let covered: _CoveredFirst = _CoveredC
-    let plain_covered: _PlainCoveredFirst = _PlainCoveredC
+    let covered: _CoveredFirst = _OwnG[U8]
+    let plain_covered: _PlainCoveredFirst = _OwnG[U8]
     env.out.print("covered " + covered.g[U8]().string())
     env.out.print("plain covered " + plain_covered.g[U8]().string())
 
-    let covered_two_sets: _CoveredTwoSets = _CoveredTwoSetsC
+    let covered_two_sets: _CoveredTwoSets = _OwnG[U8]
     env.out.print("covered two sets " + covered_two_sets.g[U8]().string())
 
-    let covered_last: _CoveredLast = _CoveredLastC
+    let covered_last: _CoveredLast = _OwnG[U8]
     env.out.print("covered last " + covered_last.g[U8]().string())
 
     let direct: _Direct = _OwnG[U8]
@@ -210,14 +175,10 @@ actor Main
     env.out.print("through " + through.g[U8]().string())
     env.out.print("plain through " + plain_through.g[U8]().string())
 
-    let far_class = _FarC
-    let far: _Far = far_class
-    let plain_far_class = _PlainFarC
-    let plain_far: _PlainFar = plain_far_class
+    let far: _Far = _OwnG[U8]
+    let plain_far: _PlainFar = _OwnG[U8]
     env.out.print("far " + far.g[U8]().string())
-    env.out.print("far class " + far_class.g[U8]().string())
     env.out.print("plain far " + plain_far.g[U8]().string())
-    env.out.print("plain far class " + plain_far_class.g[U8]().string())
 
     let last_no_body: _LastNoBody = _OwnG[U8]
     env.out.print("last no body " + last_no_body.g[U8]().string())

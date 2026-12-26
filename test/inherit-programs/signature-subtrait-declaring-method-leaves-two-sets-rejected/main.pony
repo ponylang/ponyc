@@ -1,5 +1,6 @@
 // S declares m itself, so it takes no body from T, but C still takes T's m
-// as both T[U8] and T[U32]. Expects the error.
+// as both T[U8] and T[U32]. S's declaration without a body conflicts with that
+// m. Expects only the error about this conflict.
 trait T[A: Any val]
   fun m(): String => "t"
 

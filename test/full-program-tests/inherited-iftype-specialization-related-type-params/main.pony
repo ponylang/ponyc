@@ -6,9 +6,11 @@ use @pony_exitcode[None](code: I32)
 // redundant. _TTwice's guard always holds when both type arguments are String.
 // _NTwoSets and _NTwiceTwoSets provide one trait under two sets of type
 // arguments. _NTwoSets gets the specialization with a body from both sets, with
-// different guards. _NTwiceTwoSets gets it from only one set. Calls through
-// _TBetween, _TwiceBetween, _NTwiceDefault and _NParameter go through a trait
-// that inherits the specialization too.
+// different guards. _NTwiceTwoSets gets it from only one set. For each guard,
+// the other set gives a declaration without a body, so the types that provide
+// _NTwoSets and _NTwiceTwoSets write the method themselves. Calls through those
+// two, _TBetween, _TwiceBetween, _NTwiceDefault and _NParameter go through a
+// trait that inherits the specialization too.
 
 trait val _TImplied[P: Any val]
   fun f[X: P](): U8 => 0
@@ -61,6 +63,8 @@ trait val _NTwiceTwoSets[P: Any #any] is
   fun f[X: P, Y: X](): U8 => 3
 
 primitive _CTwiceTwoSets is _NTwiceTwoSets[String]
+  fun f[X: String, Y: X](): U8 => 3
+  fun f[X: String, Y: X](): U8 iftype X <: String => 1
 
 primitive _IsU8
   fun apply[Z: Any val](): U8 => iftype Z <: U8 then 1 else 2 end
@@ -109,6 +113,9 @@ trait val _NTwoSets[P: Any val] is
   fun f[X: P](): U8 => 3
 
 primitive _CTwoSets[P: Any val] is _NTwoSets[P]
+  fun f[X: P](): U8 => 3
+  fun f[X: P](): U8 iftype P <: U8 and X <: U8 => 1
+  fun f[X: P](): U8 iftype P <: String and X <: String => 2
 
 class val _NotStringable
 
@@ -129,6 +136,10 @@ actor Main
     let parameter: _NParameter[U8] = _CParameter[U8]
     let parameter_u8: _NParameter[U8] = _CParameterU8
     let parameter_u16: _NParameter[U16] = _CParameter[U16]
+    let twice_two_sets: _NTwiceTwoSets[String] = _CTwiceTwoSets
+    let two_sets_u8: _NTwoSets[U8] = _CTwoSets[U8]
+    let two_sets_string: _NTwoSets[String] = _CTwoSets[String]
+    let two_sets_u16: _NTwoSets[U16] = _CTwoSets[U16]
 
     let results = [as Bool:
       _CImplied[U8].f[U8]() == 1
@@ -151,7 +162,7 @@ actor Main
       _CTwice.f[String, String]() == 1
       twice.f[String, String]() == 1
       twice_between.f[String, String]() == 1
-      _CTwiceTwoSets.f[String, String]() == 1
+      twice_two_sets.f[String, String]() == 1
       _CTwiceDefaultU8.f[String, String]() == 1
       _CTwiceDefaultU16.f[String, String]() == 2
       default_u8.f[String, String]() == 1
@@ -164,9 +175,9 @@ actor Main
       _CRedundant[U16].f[String]() == 0
       _CDefault[U8].f[U8]() == 8
       _CDefault[U16].f[U16]() == 7
-      _CTwoSets[U8].f[U8]() == 1
-      _CTwoSets[String].f[String]() == 2
-      _CTwoSets[U16].f[U16]() == 3
+      two_sets_u8.f[U8]() == 1
+      two_sets_string.f[String]() == 2
+      two_sets_u16.f[U16]() == 3
     ]
 
     for (i, ok) in results.pairs() do
