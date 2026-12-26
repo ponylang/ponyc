@@ -55,6 +55,7 @@ actor \nodoc\ Main is TestList
     test.property(_PropertyDotSegmentsNoDots)
     test.property(_PropertyDotSegmentsPreservesAbsolute)
     test(_TestRemoveDotSegmentsKnownGood)
+    test(_TestRemoveDotSegmentsLongPath)
 
     // ResolveURI tests
     test.property(_PropertyResolveResultAbsolute)

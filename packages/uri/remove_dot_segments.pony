@@ -23,38 +23,39 @@ primitive RemoveDotSegments
       return path
     end
 
-    let input: String ref = path.clone()
+    // The rest of the path. Trimming doesn't copy it.
+    var input = path
     let output = String(path.size())
 
     while input.size() > 0 do
       if _starts_with(input, "../") then
         // A: strip leading "../"
-        input.delete(0, 3)
+        input = input.trim(3)
       elseif _starts_with(input, "./") then
         // A: strip leading "./"
-        input.delete(0, 2)
+        input = input.trim(2)
       elseif _starts_with(input, "/./") then
         // B: replace leading "/./" with "/"
-        input.delete(0, 2)
+        input = input.trim(2)
       elseif input == "/." then
         // B: replace "/." with "/"
-        input.clear()
-        input.append("/")
+        input = "/"
       elseif _starts_with(input, "/../") then
         // C: replace leading "/../" with "/" and pop last output segment
-        input.delete(0, 3)
+        input = input.trim(3)
         _remove_last_segment(output)
       elseif input == "/.." then
         // C: replace "/.." with "/" and pop last output segment
-        input.clear()
-        input.append("/")
+        input = "/"
         _remove_last_segment(output)
       elseif (input == ".") or (input == "..") then
         // D: remove bare "." or ".."
-        input.clear()
+        input = ""
       else
         // E: move first path segment from input to output
-        _move_segment(input, output)
+        let segment = _first_segment(input)
+        output.append(segment)
+        input = input.trim(segment.size())
       end
     end
 
@@ -84,10 +85,9 @@ primitive RemoveDotSegments
     // No "/" found — clear everything
     output.clear()
 
-  fun _move_segment(input: String ref, output: String ref) =>
+  fun _first_segment(input: String): String =>
     """
-    Move the first path segment (including initial "/" if any) from the
-    input buffer to the output buffer.
+    The first path segment, including the initial "/" if there is one.
     """
     var end_pos: USize = 0
     try
@@ -105,5 +105,4 @@ primitive RemoveDotSegments
     else
       _Unreachable()
     end
-    output.append(input.substring(0, end_pos.isize()))
-    input.delete(0, end_pos)
+    input.trim(0, end_pos)
