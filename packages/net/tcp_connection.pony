@@ -627,6 +627,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
     Closing before the connection is established abandons the attempt and
     delivers `_on_connection_failure`.
+
+    If the actor opens another connection before `_on_closed()` arrives for this
+    one, the old socket is closed as soon as something happens on it. Data that
+    wasn't delivered by then is lost.
     """
     if _muted then
       hard_close()
@@ -1902,6 +1906,12 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   fun _has_inflight_events(): Bool =>
     _inflight_events.size() > 0
 
+  fun _is_inflight_event(event: AsioEventID): Bool =>
+    """
+    Whether `event` is of one of this connection's own connection attempts.
+    """
+    _inflight_events.contains(event)
+
   fun ref _establish_connection(event: AsioEventID, fd: U32) =>
     """
     Called by _ClientConnecting when a Happy Eyeballs connection succeeds.
@@ -1971,6 +1981,14 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       _tcp_ops().close(fd)
     end
 
+  fun _close_event_fd_of_placeholder(event: AsioEventID) =>
+    """
+    Like `_close_event_fd`, without a backend.
+    """
+    ifdef not windows then
+      @pony_os_socket_close(_PonyAsio.event_fd(event))
+    end
+
   fun ref _connecting_event_failed(event: AsioEventID, fd: U32) =>
     """
     Called by _ClientConnecting when a Happy Eyeballs connection attempt
@@ -1985,9 +2003,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   fun ref _straggler_cleanup(event: AsioEventID) =>
     """
     Clean up a Happy Eyeballs attempt that isn't wanted any more, because
-    another one connected or because of a `close()` during connecting.
-    Unsubscribes the event and closes the fd. Does nothing if the attempt was
-    already cancelled.
+    another one connected or because of a `close()` during connecting. Also
+    cleans up the socket of a connection that this one replaced. Unsubscribes
+    the event and closes the fd. Does nothing if the attempt was already
+    cancelled.
     """
     _remove_inflight_event(event)
     _asio_ops().unsubscribe(event)
@@ -2062,14 +2081,23 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
           // unsubscribe sends a disposable notification of its own, and that
           // one frees the struct.
           None
+        elseif (flags and AsioEvent.timer()) != 0 then
+          // A timer of a connection that this one replaced.
+          asio.unsubscribe(event)
         else
           _state.foreign_event(this, event, flags)
         end
       | None =>
-        // A `none()` placeholder has no backend. It destroys an event on its
-        // last notification, as the UDP sockets do.
+        // A `none()` placeholder has no backend. It cleans up what is left of
+        // the connection that it replaced.
         if AsioEvent.disposable(flags) then
           _PonyAsio.destroy(event)
+        elseif not _PonyAsio.get_disposable(event) then
+          _PonyAsio.unsubscribe(event)
+
+          if (flags and AsioEvent.timer()) == 0 then
+            _close_event_fd_of_placeholder(event)
+          end
         end
       end
     end

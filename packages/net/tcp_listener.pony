@@ -132,6 +132,10 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _event_notify(event: AsioEventID, flags: U32) =>
     if event isnt _event then
+      // The event of a listener that this one replaced.
+      if AsioEvent.disposable(flags) then
+        _PonyAsio.destroy(event)
+      end
       return
     end
 

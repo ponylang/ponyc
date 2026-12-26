@@ -220,6 +220,14 @@ actor \nodoc\ Main is TestList
     test(_TestListenerToldOfEarlyDispose)
     test(_TestListenerCloseInOnAccept)
     ifdef posix then test(_TestStaleForeignEventDropped) end
+    ifdef posix then
+      test(_TestReplacedConnectionEvents("before_connecting"))
+      test(_TestReplacedConnectionEvents("while_connecting"))
+      test(_TestReplacedByPlaceholder)
+    end
+    test(_TestReplacedListener)
+    test(_TestReplacedUDPSocketReadsAgain)
+    test(_TestReplaceClosingConnection)
     ifdef posix then test(_TestBackpressureDrain) end
     ifdef posix then test(_TestWriteOnlyEventReadRecovery) end
     ifdef posix then test(_TestSendPerTokenCompletion) end

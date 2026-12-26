@@ -59,7 +59,8 @@ class _UDPNone[UDP: UDPBackend ref] is _UDPSocketState[UDP]
     sock._set_state(_UDPClosed[UDP])
 
   fun ref read_again(sock: UDPSocket[UDP] ref) =>
-    _Unreachable()
+    // A socket that this one replaces can have sent the message.
+    None
 
   fun getsockopt(sock: UDPSocket[UDP] box,
     level: I32,
