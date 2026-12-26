@@ -104,9 +104,9 @@ jobs:
   # Divides the ci-core tests over parallel jobs. The first row runs each test
   # that its -E doesn't name, so a new test needs no change here.
   #
-  # No check fails when these rows leave a test out. Each name in the first
-  # row's -E has to be in another row's -R, and the `shard` rows have to be all
-  # the parts from 1/N to N/N.
+  # A test that the first row's -E names runs only if another row's -R names it,
+  # and the `shard` rows have to be all the parts from 1/N to N/N.
+  # .ci-scripts/pr_test_jobs_test.py checks both.
   ponyc-x86_64-linux-glibc:
     needs: [changes, maybe-build-ubuntu]
     if: >-
