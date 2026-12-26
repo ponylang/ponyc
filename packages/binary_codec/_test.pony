@@ -58,6 +58,8 @@ actor \nodoc\ Main is TestList
     test(_TestVariableSizeTrailingMany)
     test(_TestVariableSizeTrailingFixedBody)
     test(_TestVariableSizePartialBody)
+    test(_TestVariableSizeShortBody)
+    test(_TestVariableSizeShortBodyFrames)
     test(_TestVariableSizeFrameDecoderMultiple)
     test(_TestVariableSizeFrameDecoderPartial)
     test(_TestVariableSizeUnalignedTrailing)

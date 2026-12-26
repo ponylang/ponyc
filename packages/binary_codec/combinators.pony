@@ -151,7 +151,13 @@ class val VariableSize[A: Any val, L: UnsignedInteger[L] val] is Codec[A]
         else
           (v, cs + cb)
         end
-      | let e: DecodeError => e
+      | InsufficientData =>
+        // All bytes of the body are here, so more input doesn't help.
+        MalformedData(
+          "VariableSize body doesn't fit in " + expected_bits.string() +
+            " bits",
+          body_start)
+      | let e: MalformedData => e
       end
     | let e: DecodeError => e
     end
