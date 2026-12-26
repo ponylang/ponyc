@@ -413,7 +413,95 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "    end\n",
     "this capture violates capabilities, because the match would need to "
     "differentiate by capability at runtime instead of matching on type "
-    "alone"}),
+    "alone"},
+  star_program_t{"CaptureOfAnAliasedFieldThroughBoxAny",
+    "class K[A: Any #any*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() => match a | let y: A! => None end\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"CaptureOfAnAliasedFieldThroughValAny",
+    "class K[A: Any #any*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun val f() => match a | let y: A! => None end\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"ValuePatternOnAnAliasedFieldThroughBoxAny",
+    "primitive V[A: Any #any*]\n"
+    "  fun eq(that: A!): Bool => true\n"
+    "class K[A: Any #any*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() => match a | V[A] => None end\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"AsOnAnAliasedFieldThroughBoxAny",
+    "class K[A: Any #any*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f(): A! ? => a as A!\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"ConsumeValOfAnInferredViewAny",
+    "primitive Id\n"
+    "  fun apply[T: Any tag](t: T): T^ => consume t\n"
+    "class K[A: Any #any*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() =>\n"
+    "    let x = Id(a)\n"
+    "    let y = consume val x\n",
+    "can't consume to this capability"},
+  star_program_t{"CaptureOfAnAliasedFieldThroughBoxSend",
+    "class K[A: Any #send*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() => match a | let y: A! => None end\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"CaptureOfAnAliasedFieldThroughValSend",
+    "class K[A: Any #send*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun val f() => match a | let y: A! => None end\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"ValuePatternOnAnAliasedFieldThroughBoxSend",
+    "primitive V[A: Any #send*]\n"
+    "  fun eq(that: A!): Bool => true\n"
+    "class K[A: Any #send*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() => match a | V[A] => None end\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"AsOnAnAliasedFieldThroughBoxSend",
+    "class K[A: Any #send*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f(): A! ? => a as A!\n",
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
+  star_program_t{"ConsumeValOfAnInferredViewSend",
+    "primitive Id\n"
+    "  fun apply[T: Any tag](t: T): T^ => consume t\n"
+    "class K[A: Any #send*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() =>\n"
+    "    let x = Id(a)\n"
+    "    let y = consume val x\n",
+    "can't consume to this capability"}),
   program_name);
 
 INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
@@ -581,6 +669,46 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
   star_program_t{"AsTheTypeParam",
     "primitive P\n"
     "  fun f[A: Foo #send*](p: {(): (A | None)} val): A ? => p() as A\n",
+    NULL},
+  star_program_t{"ConsumeOfAnInferredViewAny",
+    "primitive Id\n"
+    "  fun apply[T: Any tag](t: T): T^ => consume t\n"
+    "class K[A: Any #any*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() =>\n"
+    "    let x = Id(a)\n"
+    "    let y = consume x\n",
+    NULL},
+  star_program_t{"ConsumeTagOfAnInferredViewAny",
+    "primitive Id\n"
+    "  fun apply[T: Any tag](t: T): T^ => consume t\n"
+    "class K[A: Any #any*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() =>\n"
+    "    let x = Id(a)\n"
+    "    let y = consume tag x\n",
+    NULL},
+  star_program_t{"ConsumeOfAnInferredViewSend",
+    "primitive Id\n"
+    "  fun apply[T: Any tag](t: T): T^ => consume t\n"
+    "class K[A: Any #send*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() =>\n"
+    "    let x = Id(a)\n"
+    "    let y = consume x\n",
+    NULL},
+  star_program_t{"ConsumeTagOfAnInferredViewSend",
+    "primitive Id\n"
+    "  fun apply[T: Any tag](t: T): T^ => consume t\n"
+    "class K[A: Any #send*]\n"
+    "  let a: A!\n"
+    "  new create(a': A!) => a = consume a'\n"
+    "  fun f() =>\n"
+    "    let x = Id(a)\n"
+    "    let y = consume tag x\n",
     NULL},
   star_program_t{"AsOnAnAliasedOperand",
     "primitive P\n"

@@ -235,10 +235,12 @@ typedef enum
 
 // Make `type` ephemeral, before a `consume` with a capability converts it.
 // Unlike type_change_eph, this keeps a `!` in type_eph, and it doesn't record a
-// change after a view.
+// change after a view, unless the type starts as #send* or #any*: then a `^`
+// can only be a recorded change.
 static void consume_before_convert(ast_t* type, ast_t* pos)
 {
-  if(cap_series_owns_eph(type) && !cap_series_ends_in_view(type))
+  if(cap_series_owns_eph(type) &&
+    (!cap_series_ends_in_view(type) || is_cap_star(type_start_cap(type))))
     type_apply_eph(type, CAP_EPH_CONSUME, (pos != NULL) ? pos : type);
   else if(type_eph(type) == TK_NONE)
     type_set_eph(type, TK_EPHEMERAL);
@@ -306,8 +308,11 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
       return type;
     }
 
-    // An `A!` that can only be a tag, for example, stays one.
-    if(cap_series_eph_only(type))
+    // A `^` changes none of the capabilities that this type can have. If it has
+    // only `!` and `^` changes, or starts as #send* or #any*, it stays as it
+    // is: type_set_eph can't give it a `^`.
+    if(cap_series_eph_only(type) ||
+      (cap_series_owns_eph(type) && is_cap_star(type_start_cap(type))))
       return type;
 
     if(teph == TK_NONE)
