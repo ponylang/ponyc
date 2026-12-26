@@ -1594,6 +1594,17 @@ class \nodoc\ iso _TestPathRel is UnitTest
     h.assert_eq[String](Path.rel("//h/s", "//h/s/")?, ".")
     h.assert_eq[String](Path.rel("//h/s/", "//h/s")?, ".")
 
+    // An absolute and a relative path have nothing in common to start from.
+    ifdef not windows then
+      for (to, target) in
+        [ ("a", "/b"); ("/a", "b"); ("a/b", "/"); ("/", "a"); ("/", "")
+          ("/a", "."); ("a", "/a"); ("/a", "a"); ("..", "/a"); ("/a", "..")
+        ].values()
+      do
+        h.assert_error({()? => Path.rel(to, target)? }, to + " " + target)
+      end
+    end
+
     h.assert_eq[String](Path.rel("/", "/a")?, "a")
     h.assert_eq[String](Path.rel("/", "/")?, ".")
 
