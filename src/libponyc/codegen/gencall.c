@@ -2555,8 +2555,8 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
 
   // Static or virtual dispatch.
   token_id cap = cap_dispatch(pattern_type);
-  reach_method_t* m = reach_method(t, cap, c->str_eq, NULL, c->opt);
-  pony_assert(!m->bare_isect_anchor);
+  reach_method_t* m = reach_pattern_eq_method(c->reach, t, cap,
+    c->frame->reify, pattern, c->opt);
 
   if(m->conflict)
   {
@@ -2584,9 +2584,17 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   args[1] = gen_assign_cast(c,
     ((compile_type_t*)m->params[0].type->c_type)->use_type, r_value, r_type);
 
+  // A bare eq takes only the operand and has the C calling convention.
+  bool bare = m->cap == TK_AT;
+
   codegen_debugloc(c, pattern);
-  LLVMValueRef result = codegen_call(c, func_type, func, args, 2, true);
+  LLVMValueRef result = codegen_call(c, func_type, func,
+    bare ? &args[1] : args, bare ? 1 : 2, !bare);
   mark_virtual_call(c, t, m, c->str_eq, func, result);
+
+  if(bare)
+    extend_c_arg(c, result, 0, m->params[0].type->ast);
+
   codegen_debugloc(c, NULL);
 
   return result;

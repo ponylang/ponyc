@@ -164,6 +164,24 @@ TEST_F(BareTest, BareMethod_AbstractCall)
 }
 
 
+TEST_F(BareTest, BareMethod_EqInMatchPatternIsNotExhaustive)
+{
+  const char* src =
+    "primitive A\n"
+    "  fun @eq(that: Any tag): Bool => true\n"
+    "primitive B\n"
+
+    "class Foo\n"
+    "  fun apply(x: (A | B)) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | A => None\n"
+    "    | B => None\n"
+    "    end";
+
+  TEST_ERROR(src, "match marked \\exhaustive\\ is not exhaustive");
+}
+
+
 TEST_F(BareTest, BareMethod_PartialApplicationYieldsBareLambda)
 {
   const char* src =

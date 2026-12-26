@@ -5480,12 +5480,20 @@ static void reachable_value_pattern(reach_t* r, reach_method_t* m,
   if(ast_id(type) != TK_DONTCARETYPE)
   {
     // type will be reified in reachable_method
-    reachable_method(r, m->fun, type, stringtab(opt->strtab, "eq"), NULL, opt);
+    reach_type_t* t = reachable_method(r, m->fun, type,
+      stringtab(opt->strtab, "eq"), NULL, opt);
 
     // Codegen tests the operand for this type.
     ast_t* eq_type = reach_pattern_eq_type(m->fun, ast, opt);
     add_type(r, eq_type, opt);
     ast_free_unattached(eq_type);
+
+    if(!r->limit_exceeded)
+    {
+      ast_t* r_type = deferred_reify(m->fun, type, opt);
+      reach_pattern_eq_method(r, t, cap_dispatch(r_type), m->fun, ast, opt);
+      ast_free_unattached(r_type);
+    }
 
     reachable_expr(r, m, ast, opt);
   }
@@ -7770,10 +7778,11 @@ static bool share_result(reach_t* r, reach_method_t* existing,
   return false;
 }
 
-// A method of t, not partial, for one call or one `addressof` of m. `param` is
-// the first of its `count` parameters. `args` is the TK_POSITIONALARGS of a
-// call (in which case `m->bare_isect_anchor` must be true), or NULL for
-// `addressof` (whose C ABI uses exact checked types). When `args != NULL`,
+// A method of t, not partial, for one call, one value pattern or one `addressof`
+// of m. `param` is the first of its `count` parameters. `args` is the
+// TK_POSITIONALARGS of a call (in which case `m->bare_isect_anchor` must be
+// true), or NULL for a value pattern and for `addressof` (whose C ABI uses exact
+// checked types). When `args != NULL`,
 // each parameter narrows symmetrically across eligible bare members of
 // `t->ast` when doing so changes storage representation (keeping the call's
 // checked type otherwise), and the result keeps the narrowed type. Reach adds
@@ -8084,6 +8093,31 @@ reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
 
   reach_mangled_free(f);
   return existing;
+}
+
+reach_method_t* reach_pattern_eq_method(reach_t* r, reach_type_t* t,
+  token_id cap, deferred_reification_t* reify, ast_t* pattern, pass_opt_t* opt)
+{
+  reach_method_t* m = reach_method(t, cap, stringtab(opt->strtab, "eq"), NULL,
+    opt);
+
+  if((m == NULL) || !m->bare_isect_anchor)
+    return m;
+
+  // The members of the intersection can have different types for the parameter.
+  // The pattern was checked with this one.
+  BUILD(params, pattern,
+    NODE(TK_PARAMS,
+      NODE(TK_PARAM,
+        ID("that")
+        TREE(reach_pattern_eq_type(reify, pattern, opt))
+        NONE)));
+  ast_t* result = type_builtin(opt, pattern, "Bool");
+  reach_method_t* f = method_with_types(r, t, m, reify, NULL,
+    ast_child(params), 1, result, opt);
+  ast_free_unattached(result);
+  ast_free_unattached(params);
+  return f;
 }
 
 reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
