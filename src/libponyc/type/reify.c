@@ -1975,6 +1975,20 @@ bool type_storage_undecided(ast_t* type, pass_opt_t* opt)
   return undecided;
 }
 
+void type_storage_undecided_error(errorframe_t* frame, ast_t* at, ast_t* type,
+  pass_opt_t* opt)
+{
+  ast_error_frame(frame, at,
+    "can't compile this type: the compiler can't decide whether one of the "
+    "tuples in the union includes all the others, and that decides how a "
+    "value is stored");
+  ast_error_frame(frame, at, "the type is %s",
+    ast_print_type(type, opt->strtab));
+  ast_error_frame(frame, at, "if a type in one tuple has to fit an interface "
+    "in the other, it can help to list the interface after 'is' in the type's "
+    "definition. Otherwise, use a class in place of one of the tuples");
+}
+
 ast_t* type_union_members(ast_t* type)
 {
   ast_t* members = ast_from(type, TK_UNIONTYPE);

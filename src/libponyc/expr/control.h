@@ -106,8 +106,9 @@ typedef enum
  * IFTYPE_FIT_BARE, a branch that is a constructor call can fit once it is
  * recovered (recovered_newref_type). IFTYPE_FIT_BARE also uses the bare-call
  * `Pointer[None]` rule (value_type_fits). IFTYPE_FIT_FFI uses the FFI
- * `Pointer[None]` rule (ffi_void_star_param), rejects tuple branches
- * (ffi_is_tuple), and does not recover constructor calls.
+ * `Pointer[None]` rule (ffi_void_star_param), rejects a branch that ffi_type_ok
+ * rejects, does not recover constructor calls, and on success sets
+ * AST_FLAG_FFI_BRANCHES on the iftype.
  */
 bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   iftype_fit_t fit, errorframe_t* errorf);

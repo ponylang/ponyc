@@ -817,13 +817,18 @@ static ast_t* iftype_of_value(ast_t* value)
 }
 
 // Sets the type of `value`, the iftype `iftype_set` in it, and each sequence
-// between them to `target`, so the taken branch's value is converted to it.
-static void retype_path(ast_t* value, ast_t* iftype_set, ast_t* target)
+// between them to `target`, so the taken branch's value is converted to it. For
+// IFTYPE_FIT_FFI, also sets AST_FLAG_FFI_BRANCHES on `iftype_set`.
+static void retype_path(ast_t* value, ast_t* iftype_set, ast_t* target,
+  iftype_fit_t fit)
 {
   for(ast_t* v = value; v != iftype_set; v = ast_childlast(v))
     ast_settype(v, ast_dup(target));
 
   ast_settype(iftype_set, ast_dup(target));
+
+  if(fit == IFTYPE_FIT_FFI)
+    ast_setflag(iftype_set, AST_FLAG_FFI_BRANCHES);
 }
 
 // Whether a branch, the then or else body of an iftype, fits `target`. If
@@ -842,11 +847,9 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   ast_t* value = branch_value(branch);
 
-  if((fit == IFTYPE_FIT_FFI) && ffi_is_tuple(branch_type, opt))
-  {
-    ast_error_frame(errorf, value, "cannot pass tuples as FFI arguments");
+  if((fit == IFTYPE_FIT_FFI) && !ffi_type_ok(errorf, value, branch_type,
+    "cannot pass tuples as FFI arguments", opt))
     return false;
-  }
 
   ast_t* recovered = (fit != IFTYPE_FIT_FFI) ?
     recovered_newref_type(target, value, opt) : NULL;
@@ -877,7 +880,7 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
   if(!branches_retype_to_fit(opt, inner, target, fit, errorf))
     return false;
 
-  retype_path(branch, inner, target);
+  retype_path(branch, inner, target, fit);
   return true;
 }
 
@@ -929,7 +932,7 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   if(errorf != NULL)
     errorframe_discard(errorf);
 
-  retype_path(value, iftype_set, target);
+  retype_path(value, iftype_set, target, fit);
   return true;
 }
 

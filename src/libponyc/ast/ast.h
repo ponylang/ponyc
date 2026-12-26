@@ -115,7 +115,13 @@ enum
   // program can't write there. Set it only through ast_arrow_mark_provenance,
   // which says when that is allowed, and call that after replacing an arrow's
   // left side. ast_dup and ast_from_arrow copy it.
+  // On a TK_IFTYPE_SET, the bit is AST_FLAG_FFI_BRANCHES.
   AST_FLAG_ARROW_BUILT = 0x1000000,
+  // On TK_IFTYPE_SET only (disjoint from types): an argument of an FFI call, or
+  // an iftype at the end of a branch of one. Each branch fits the parameter,
+  // but the type of the branches together doesn't, or isn't valid. The node has
+  // the parameter's type, so only the branch's own type shows a tuple.
+  AST_FLAG_FFI_BRANCHES = AST_FLAG_ARROW_BUILT,
   // On an argument's TK_SEQ only, a default argument copied into a call or the
   // argument that a partial application's lambda passes on: every method that
   // the call can run is the one that the default was copied from, with the type

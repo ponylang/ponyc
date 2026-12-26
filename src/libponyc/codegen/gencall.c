@@ -2715,6 +2715,19 @@ bool gencall_ffi_types_match(compile_t* c, ast_t* ast, LLVMTypeRef type,
   return false;
 }
 
+bool gencall_ffi_arg_ok(compile_t* c, ast_t* arg, ast_t* type)
+{
+  reach_type_t* t = reach_type(c->reach, type, c->opt);
+
+  if((t == NULL) || (t->underlying != TK_TUPLETYPE))
+    return true;
+
+  ast_error(c->opt->check.errors, arg, "cannot pass tuples as FFI arguments");
+  ast_error_continue(c->opt->check.errors, arg, "argument type is %s",
+    ast_print_type(type, c->opt->strtab));
+  return false;
+}
+
 // Generates an argument of an FFI call and converts it to the parameter's type.
 // d_param is the declared parameter: NULL or TK_ELLIPSIS for an argument after
 // the declared ones. param is the parameter's LLVM type: NULL if the LLVM
@@ -2731,6 +2744,13 @@ static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
 
   deferred_reification_t* reify = c->frame->reify;
   bool declared = (d_param != NULL) && (ast_id(d_param) != TK_ELLIPSIS);
+  ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
+
+  if(!gencall_ffi_arg_ok(c, arg, arg_type))
+  {
+    ast_free_unattached(arg_type);
+    return NULL;
+  }
 
   if(declared)
   {
@@ -2742,34 +2762,16 @@ static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
     // box.
     if(!is_pointer(pt->ast))
     {
-      ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
       value = gen_assign_cast(c, ((compile_type_t*)pt->c_type)->use_type, value,
         arg_type);
-      ast_free_unattached(arg_type);
     }
 
     ast_free_unattached(p_type);
-  } else {
-    ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
-    reach_type_t* at = reach_type(c->reach, arg_type, c->opt);
-
-    // The expr pass doesn't see a tuple that is the type argument for a type
-    // parameter.
-    if((at != NULL) && (at->underlying == TK_TUPLETYPE))
-    {
-      ast_error(c->opt->check.errors, arg,
-        "cannot pass tuples as FFI arguments");
-      ast_error_continue(c->opt->check.errors, arg, "argument type is %s",
-        ast_print_type(arg_type, c->opt->strtab));
-      ast_free_unattached(arg_type);
-      return NULL;
-    }
-
-    if((param == NULL) && !intrinsic)
-      value = promote_c_arg(c, value, arg_type);
-
-    ast_free_unattached(arg_type);
+  } else if((param == NULL) && !intrinsic) {
+    value = promote_c_arg(c, value, arg_type);
   }
+
+  ast_free_unattached(arg_type);
 
   if(param == NULL)
     return value;

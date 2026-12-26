@@ -14,6 +14,13 @@ struct Point
 primitive Give[A: Any val]
   fun apply(x: A): Any val => @boxed_any(x)
 
+// A call can't pass a tuple to C, but it can pass a value of a wider type that
+// holds one.
+primitive GiveWider[A: Any val]
+  fun apply(x: A): Any val =>
+    let wider: Any val = x
+    @boxed_any(wider)
+
 // When the parameter's type is an interface or a union, C must get the value
 // that Pony uses for that type. C returns it, and Pony checks that it's still
 // the same number or tuple. The exit code is 1 if every check passes.
@@ -35,7 +42,7 @@ actor Main
     check(9, is_i64(@boxed_by_value(point, I64(-5))))
     check(10, is_i64(Give[I64](-5)))
     check(11,
-      match Give[(I64, U8)]((-5, 5))
+      match GiveWider[(I64, U8)]((-5, 5))
       | (let a: I64, let b: U8) => (a == -5) and (b == 5)
       else false
       end)
