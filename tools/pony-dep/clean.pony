@@ -40,8 +40,12 @@ primitive Clean
   file is not consulted. A directory placed manually survives if
   referenced and is cleaned if not.
 
-  Reachability is transitive: if src references A and A references B,
-  both are live.
+  Every package in the source directory counts, however deep it is, apart from
+  those in `ext`. Reachability is transitive: if src references A and any
+  package of A references B, both are live.
+
+  If a package below the source directory, or one of a dependency, doesn't
+  parse, every `ext:` in its text counts as a reference.
   """
   fun apply(
     auth: FileAuth,
@@ -74,15 +78,23 @@ primitive Clean
       return CleanExtNotDirectory
     end
 
+    let ext_canonical = _canonical(ext_path)
+    let src_canonical = _canonical(src_path)
+    if
+      (src_canonical == ext_canonical) or
+        src_canonical.at(ext_canonical + "/")
+    then
+      return CleanFailed("the source directory is in the ext directory")
+    end
+
     let reachable = HashSet[String, HashEq[String]]
     let queue = Array[String val]
 
     let src_refs =
-      match \exhaustive\ _collect_ext_refs(src_path, module_paths)
+      match \exhaustive\
+        _collect_all_ext_refs(src_path, module_paths, ext_canonical, true)
       | let refs: HashSet[String, HashEq[String]] => refs
-      | None =>
-        return CleanFailed(
-          "cannot parse source directory: " + src_dir)
+      | let failed: CleanFailed => return failed
       end
     for ref_name in src_refs.values() do
       if not reachable.contains(ref_name) then
@@ -98,7 +110,7 @@ primitive Clean
         if
           try FileInfo(pkg_path)?.directory else false end
         then
-          match _collect_ext_refs(pkg_path, module_paths)
+          match \exhaustive\ _collect_all_ext_refs(pkg_path, module_paths)
           | let pkg_refs: HashSet[String, HashEq[String]] =>
             for ref_name in pkg_refs.values() do
               if not reachable.contains(ref_name) then
@@ -106,6 +118,7 @@ primitive Clean
                 queue.push(ref_name)
               end
             end
+          | let failed: CleanFailed => return failed
           end
         end
       else
@@ -148,6 +161,114 @@ primitive Clean
     end
     consume removed
 
+  fun _collect_all_ext_refs(
+    root: FilePath,
+    module_paths: (String box | ReadSeq[String val] box),
+    except: String = "",
+    root_must_parse: Bool = false)
+    : (HashSet[String, HashEq[String]] | CleanFailed)
+  =>
+    """
+    Collects the `use "ext:..."` identifiers of every package in `root`, apart
+    from those in the directory with the canonical path `except`.
+    """
+    let dirs =
+      match \exhaustive\ _package_dirs(root, except)
+      | let d: Array[FilePath] => d
+      | let failed: CleanFailed => return failed
+      end
+
+    let all = HashSet[String, HashEq[String]]
+    if root_must_parse and (dirs.size() == 0) then
+      return CleanFailed("no Pony source in directory: " + root.path)
+    end
+
+    for dir in dirs.values() do
+      match \exhaustive\ _collect_ext_refs(dir, module_paths)
+      | let refs: HashSet[String, HashEq[String]] => all.union(refs.values())
+      | None =>
+        if root_must_parse and (dir.path == root.path) then
+          return CleanFailed("cannot parse source directory: " + root.path)
+        end
+
+        try _collect_ext_text(dir, all)?
+        else return CleanFailed("cannot read directory: " + dir.path)
+        end
+      end
+    end
+    all
+
+  fun _package_dirs(root: FilePath, except: String)
+    : (Array[FilePath] | CleanFailed)
+  =>
+    """
+    Every directory in `root`, itself included, that has Pony source in it.
+    Follows symbolic links, as the compiler does.
+    """
+    let found = Array[FilePath]
+    let visited = HashSet[String, HashEq[String]]
+    let to_visit = Array[FilePath] .> push(root)
+
+    while to_visit.size() > 0 do
+      let dir = try to_visit.pop()? else _Unreachable(); return found end
+      let canonical = _canonical(dir)
+      if (canonical == except) or visited.contains(canonical) then continue end
+      visited.set(canonical)
+
+      try
+        var has_source = false
+        let entries = with d = Directory(dir)? do d.entries()? end
+        for entry in (consume entries).values() do
+          let path = dir.join(entry)?
+          // A link that leads nowhere has nothing to read.
+          let target = try path.canonical()? else continue end
+          if FileInfo(target)?.directory then
+            to_visit.push(path)
+          elseif _is_source(entry) then
+            has_source = true
+          end
+        end
+
+        if has_source then found.push(dir) end
+      else
+        return CleanFailed("cannot read directory: " + dir.path)
+      end
+    end
+    found
+
+  fun _is_source(name: String): Bool =>
+    """
+    Whether the compiler reads the file `name` as a part of a package.
+    """
+    (Path.ext(name) == "pony") and not name.at(".")
+
+  fun _collect_ext_text(dir: FilePath, refs: HashSet[String, HashEq[String]]) ?
+  =>
+    """
+    Adds what comes after each `ext:` in the text of the package in `dir`.
+    """
+    let entries = with d = Directory(dir)? do d.entries()? end
+    for entry in (consume entries).values() do
+      if not _is_source(entry) then continue end
+
+      with file = OpenFile(dir.join(entry)?) as File do
+        let text: String val = file.read_string(file.size())
+        if text.size() != file.size() then error end
+        for part in text.split_by("ext:").slice(1).values() do
+          _refs_add(refs, try part.split("\"\n\r", 2)(0)? else part end)
+        end
+      end
+    end
+
+  fun _refs_add(refs: HashSet[String, HashEq[String]], path: String) =>
+    """
+    Adds the directory in `ext` that `path`, the part after `ext:`, is in.
+    """
+    refs.set(try path.split_by("/", 2)(0)? else path end)
+
+  fun _canonical(path: FilePath): String =>
+    try path.canonical()?.path else path.path end
+
   fun _collect_ext_refs(
     dir: FilePath,
     module_paths: (String box | ReadSeq[String val] box))
@@ -177,7 +298,8 @@ primitive Clean
 class ref _ExtRefCollector is ast.ASTVisitor
   """
   AST visitor that collects identifiers from `use "ext:..."` statements.
-  The identifier is the part after `ext:` — the directory name in `ext`.
+  The identifier is the directory name in `ext`: the part after `ext:`, up to
+  the first `/`.
   """
   let _refs: HashSet[String, HashEq[String]]
 
@@ -201,5 +323,5 @@ class ref _ExtRefCollector is ast.ASTVisitor
   fun ref _try_add_ext_ref(uri_node: ast.AST box) =>
     match uri_node.token_value()
     | let uri: String val if uri.at("ext:") =>
-      _refs.set(uri.substring(4))
+      Clean._refs_add(_refs, uri.substring(4))
     end
