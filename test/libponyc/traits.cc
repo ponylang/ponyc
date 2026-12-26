@@ -3053,6 +3053,49 @@ TEST_F(TraitsTest, PromotedSpecializationReachedWhileItsGuardIsSimplifiedAgain)
   ASSERT_NE(TK_NONE, ast_id(ast_childidx(f, 7)));
 }
 
+TEST_F(TraitsTest, PromotedSpecializationWithFalseGuardForUnusableTypeParam)
+{
+  // The guard always holds in N, so the specialization replaces N's unguarded
+  // `f`. In C and D, `Z` has to be both a U8 and a String. No type is, so the
+  // guard is false.
+  for(const char* guard : {"Z <: String val and Z <: String val",
+    "Z <: String val and Z <: Any val"})
+  {
+    SCOPED_TRACE(guard);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "primitive Size\n"
+      "  fun apply(s: String): USize => 0\n"
+      "trait val T[B: Any val]\n"
+      "  fun f[Z: (B & String val)](z: Z): USize\n"
+      "    iftype ") + guard + " => Size(z)\n"
+      "  fun f[Z: (B & String val)](z: Z): (USize | String) => z\n"
+      "trait val N[B: Any val] is T[B]\n"
+      "class val C is N[U8 val]\n"
+      "class val D[W: Any val] is N[U8 val]\n"
+      "  fun f[Z: (U8 & String val)](z: Z): USize iftype W <: U8 => 3\n"
+      "primitive P\n"
+      "  fun as_t(c: C): T[U8 val] => c\n"
+      "  fun as_n(c: C): N[U8 val] => c\n";
+
+    DO(test_compile(src.c_str(), "verify"));
+
+    ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
+    ASSERT_EQ(TK_FUN, ast_id(f));
+    ASSERT_EQ(TK_NONE, ast_id(ast_childidx(f, 5)));
+    ASSERT_NE(TK_NONE, ast_id(ast_childidx(f, 7)));
+
+    // D has a specialization of its own, so the inherited one is first in a
+    // group.
+    ast_t* group = ast_get(lookup_type("D"), stringtab(opt.strtab, "f"));
+    ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+    ASSERT_EQ(TK_NONE, ast_id(ast_childidx(ast_child(group), 5)));
+    ASSERT_NE(TK_NONE, ast_id(ast_childidx(ast_child(group), 7)));
+  }
+}
+
 TEST_F(TraitsTest, TypeParamConstraintIsComparedUnderBothGuards)
 {
   // Where both specializations are chosen, A is a U8, so I's constraint A on
