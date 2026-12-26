@@ -1,5 +1,6 @@
 // use "debug"
 use "assert"
+use "collections"
 use "itertools"
 use @is_bare_cap_set[Bool](type_node: Pointer[_AST] box)
 
@@ -30,38 +31,30 @@ primitive DefinitionResolver
       [AST(ptr, ast.strtab)]
     end
 
-  fun _find_in_type(
-    ttype: AST,
-    name: String box,
-    result: Array[AST])
-    : Array[AST] ?
-  =>
-    match ttype.id()
-    | TokenIds.tk_nominal() =>
-        let receiver_def = _data_ast(ttype)(0)?
-        // Debug("searching inside definition: "
-        // + receiver_def.debug())
-        let found =
-          receiver_def.find_in_scope(name) as AST
-        // Debug("FOUND: " + found.debug())
-        result.push(found)
-        result
-    | TokenIds.tk_thistype() =>
-        // TODO
-        result
-    | TokenIds.tk_uniontype()
-    | TokenIds.tk_isecttype() =>
-      // recurse into type members
-      var iter_result = result
-      for type_member in ttype.children() do
-        iter_result =
-          _find_in_type(
-            type_member, name, iter_result)?
+  fun _enclosing_entity(ast: AST box): (AST | None) =>
+    """
+    The class, trait or other entity that `ast` is in.
+    """
+    // this is a cheap brute force-trick, just
+    // iterating upwards the AST
+    var parent = ast.parent()
+    while true do
+      match \exhaustive\ parent
+      | let p: AST if TokenIds.is_entity(p.id()) => return p
+      | let p: AST => parent = p.parent()
+      | None => return None
       end
-      iter_result
-    else
-      result
     end
+    None
+
+  fun _find_in_type(ttype: AST, name: String, site: AST box): Array[AST] =>
+    """
+    The definitions of the member `name` that a value of type `ttype` can have.
+    `site` is where the value is used.
+    """
+    let search = _MemberSearch(name, site)
+    search.find_in(ttype)
+    search.found
 
   fun resolve(ast: AST box): Array[AST] =>
     """
@@ -93,10 +86,17 @@ primitive DefinitionResolver
       try
         let receiver = ast.child() as AST
         // Debug("RECEIVER " + receiver.debug() )
-        if receiver.id() == TokenIds.tk_this() then
-          // the definition is set in function
-          // refer_this_dot in libponyc
-          _data_ast(ast)
+        // the definition is set in function
+        // refer_this_dot in libponyc, but not
+        // for a chain on `this`
+        let own =
+          if receiver.id() == TokenIds.tk_this() then
+            _data_ast(ast)
+          else
+            Array[AST]
+          end
+        if own.size() > 0 then
+          own
         else
           let method = receiver.sibling() as AST
           // Debug("METHOD " + method.debug() )
@@ -107,7 +107,7 @@ primitive DefinitionResolver
           // Debug("RECEIVER TYPE "
           // + receiver_type.debug())
           _find_in_type(
-            receiver_type, method_name, [])?
+            receiver_type, method_name, ast)
         end
       else
         []
@@ -133,39 +133,21 @@ primitive DefinitionResolver
               rhs.id().string())?
           let rhs_id =
             rhs.token_value() as String
-          _find_in_type(lhs_type, rhs_id, [])?
+          _find_in_type(lhs_type, rhs_id, ast)
         else
           // Debug("Error resolving field definiton")
           []
         end
       end
     | TokenIds.tk_this() =>
-      try
-        // this is a cheap brute force-trick, just
-        // iterating upwards the AST to see what the
-        // entity (class etc.) is that we are in.
-        var this_parent = ast.parent() as AST
-        // Debug("THIS PARENT: "
-        // + this_parent.debug())
-        while
-          not TokenIds.is_entity(this_parent.id())
-        do
-          this_parent =
-            this_parent.parent() as AST
-          // Debug("THIS PARENT: "
-          // + this_parent.debug())
-        end
-        [this_parent]
+      match _enclosing_entity(ast)
+      | let entity: AST => [entity]
       else
         []
       end
     | TokenIds.tk_typeref() =>
       // typerefs have their definition set in their
       // data field
-      _data_ast(ast)
-    | TokenIds.tk_typealiasref() =>
-      // type alias refs have their definition set in
-      // their data field
       _data_ast(ast)
     | TokenIds.tk_typeparamref() =>
       // type param refs have their definition set in
@@ -207,4 +189,78 @@ primitive DefinitionResolver
       // "Dunno how to resolve definition for "
       // + ast.debug())
       []
+    end
+
+class _MemberSearch
+  """
+  Looks for a member in every part of a type that can have it.
+  """
+  let _name: String
+  let _site: AST box
+  // The type arguments of the aliases that this has looked into, with the type
+  // parameters that they're for.
+  embed _arguments: Array[(AST, AST)] = Array[(AST, AST)]
+  embed found: Array[AST] = Array[AST]
+
+  new create(name: String, site: AST box) =>
+    _name = name
+    _site = site
+
+  fun ref find_in(ttype: AST, depth: USize = 0) =>
+    // An alias or a type parameter that leads back to itself is an error, but a
+    // program with errors can still have one.
+    if depth > 100 then return end
+
+    match ttype.id()
+    | TokenIds.tk_nominal() => _find_in_definition(ttype)
+    | TokenIds.tk_thistype() =>
+      match DefinitionResolver._enclosing_entity(_site)
+      | let entity: AST => _add(entity)
+      end
+    | TokenIds.tk_uniontype() | TokenIds.tk_isecttype() =>
+      // In an intersection, not every member needs to have it.
+      for member in ttype.children() do find_in(member, depth + 1) end
+    | TokenIds.tk_arrow() =>
+      try find_in(ttype(1)?, depth + 1) end
+    | TokenIds.tk_typealiasref() =>
+      try
+        let alias = DefinitionResolver._data_ast(ttype)(0)?
+        let params = alias(1)?
+        let arguments = ttype(1)?
+        if params.id() == TokenIds.tk_typeparams() then
+          for i in Range[USize].till(0, params.num_children()) do
+            _arguments.push((params(i)?, arguments(i)?))
+          end
+        end
+        find_in(alias(3)?(0)?, depth + 1)
+      end
+    | TokenIds.tk_typeparamref() =>
+      try
+        let param = DefinitionResolver._data_ast(ttype)(0)?
+        match \exhaustive\ _argument_for(param)
+        | let argument: AST => find_in(argument, depth + 1)
+        | None => find_in(param(1)?, depth + 1)
+        end
+      end
+    end
+
+  fun _argument_for(param: AST): (AST | None) =>
+    var i = _arguments.size()
+    while i > 0 do
+      i = i - 1
+      try
+        (let p, let argument) = _arguments(i)?
+        if p == param then return argument end
+      end
+    end
+
+  fun ref _find_in_definition(nominal: AST) =>
+    try _add(DefinitionResolver._data_ast(nominal)(0)?) end
+
+  fun ref _add(entity: AST) =>
+    match entity.find_in_scope(_name)
+    | let member: AST =>
+      if not found.contains(member, {(a, b) => a == b }) then
+        found.push(member)
+      end
     end

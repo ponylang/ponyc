@@ -530,9 +530,10 @@ class \nodoc\ iso _DocHighlightNoneTest is UnitTest
 class \nodoc\ iso _DocHighlightInnerXFieldTest is UnitTest
   """
   Highlights the `x` fvar field of _Inner from its declaration.
-  Expects 2 occurrences:
-    line 49 col 6  (var x: U32 = 0 — Write, has inline initialiser)
-    line 52 col 4  (x = 0 assignment in create — Write)
+  Expects 3 occurrences:
+    line 49 col 6    (var x: U32 = 0 — Write, has inline initialiser)
+    line 52 col 4    (x = 0 assignment in create — Write)
+    line 114 col 11  (_inner.x in inner_x() — Read)
   """
   let _server: _LspTestServer
   let _fixture: String val
@@ -553,7 +554,8 @@ class \nodoc\ iso _DocHighlightInnerXFieldTest is UnitTest
           49,
           6,
           [ (49, 6, 49, 7, DocumentHighlightKind.write())
-            (52, 4, 52, 5, DocumentHighlightKind.write())])])
+            (52, 4, 52, 5, DocumentHighlightKind.write())
+            (114, 11, 114, 12, DocumentHighlightKind.read())])])
 
 class \nodoc\ iso _DocHighlightValFieldTest is UnitTest
   """

@@ -379,6 +379,33 @@ class \nodoc\ _DefinitionTest is UnitTest
         [Position(147, 13)], TokenIds.tk_param())
       (Position(149, 22),
         [Position(150, 35)], TokenIds.tk_param())
+      // function on a field in a box method
+      (Position(170, 12),
+        [Position(7, 3)], TokenIds.tk_fun())
+      // field of a field in a box method
+      (Position(170, 25),
+        [Position(2, 3)], TokenIds.tk_flet())
+      // function on an alias of an alias with a type argument
+      (Position(173, 7),
+        [Position(7, 3)], TokenIds.tk_fun())
+      // function on a type parameter
+      (Position(176, 7),
+        [Position(158, 3)], TokenIds.tk_fun())
+      // function on a type parameter that another one constrains
+      (Position(176, 22),
+        [Position(158, 3)], TokenIds.tk_fun())
+      // function that one member of an intersection has
+      (Position(179, 7),
+        [Position(158, 3)], TokenIds.tk_fun())
+      // function that the other member has
+      (Position(179, 29),
+        [Position(161, 3)], TokenIds.tk_fun())
+      // chain on this
+      (Position(182, 11),
+        [Position(167, 3)], TokenIds.tk_fun())
+      // function on a variable that a lambda captures
+      (Position(186, 28),
+        [Position(7, 3)], TokenIds.tk_fun())
     ]
 
   fun name(): String => "definition/test"

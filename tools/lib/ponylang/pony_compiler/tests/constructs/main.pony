@@ -151,3 +151,36 @@ primitive ActorLiteralConsumeDefs
       be go() => None
     end
     o.go()
+
+type Same[T: Any #any] is T
+
+trait Describable
+  fun describe(): String => ""
+
+trait Steppable
+  fun step(): USize => 0
+
+class ReceiverTypes
+  var _items: Greeter = Greeter.create("Hi")
+  var _count: USize = 0
+
+  fun size(): USize => _count
+
+  fun viewpoint(): String =>
+    _items.greet(_items.greeting)
+
+  fun alias(g: Same[Same[Greeter]]): String =>
+    g.greet("alias")
+
+  fun type_param[A: Describable box, B: A](a: A, b: B): String =>
+    a.describe() + b.describe()
+
+  fun isect(x: (Describable & Steppable)): USize =>
+    x.describe().size() + x.step()
+
+  fun ref chain() =>
+    this.>size()
+
+  fun ref captured(): {ref(): String} ref =>
+    let g: Greeter = _items
+    {ref()(g): String => g.greet("captured") } ref

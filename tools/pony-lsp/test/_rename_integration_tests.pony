@@ -1087,7 +1087,8 @@ class \nodoc\ iso _RenameUnnamedCallsTest is UnitTest
           3,
           6,
           "plus",
-          [ ("unnamed_calls.pony", 3, 6, 3, 9) ])
+          [ ("unnamed_calls.pony", 3, 6, 3, 9)
+            ("unnamed_calls.pony", 27, 20, 27, 23) ])
         _RenameChecker(
           4,
           6,
@@ -1199,9 +1200,13 @@ class \nodoc\ iso _RenameUnnamedCallsTest is UnitTest
           20,
           26,
           [ ("unnamed_calls.pony", 20, 26, 20, 28) ])
-        // pony-lsp doesn't find the declaration for the partial application of
-        // a method of an object. So a rename of the declaration misses it too.
-        _RenameErrorChecker(27, 20, "plus", ErrorCodes.request_failed())
+        // The partial application of a method of an object.
+        _RenameChecker(
+          27,
+          20,
+          "plus",
+          [ ("unnamed_calls.pony", 3, 6, 3, 9)
+            ("unnamed_calls.pony", 27, 20, 27, 23) ])
         // There is no name at an operator or a bracket.
         _RenameErrorChecker(23, 10, "plus", ErrorCodes.request_failed())
         _PrepareRenameErrorChecker(23, 10, ErrorCodes.request_failed())
@@ -1221,7 +1226,8 @@ class \nodoc\ iso _RenameUnnamedCallsTest is UnitTest
           3,
           6,
           [ ("unnamed_calls.pony", 3, 6, 3, 9)
-            ("unnamed_calls.pony", 23, 10, 23, 11) ])
+            ("unnamed_calls.pony", 23, 10, 23, 11)
+            ("unnamed_calls.pony", 27, 20, 27, 23) ])
         _RefsChecker(
           4,
           6,
@@ -1262,7 +1268,8 @@ class \nodoc\ iso _RenameUnnamedCallsTest is UnitTest
           3,
           6,
           [ (3, 6, 3, 9, 1)
-            (23, 10, 23, 11, 2) ])
+            (23, 10, 23, 11, 2)
+            (27, 20, 27, 23, 2) ])
         _DocHighlightChecker(
           37,
           10,

@@ -39,18 +39,32 @@ primitive _NameRange
       // `with dispose = a do`, it calls `dispose` on the variable, at the
       // position of the variable. In `for x in next.values() do`, it calls
       // `next` on a variable of its own, at the position of the other `next`.
+      // The call that it makes for `a~foo()` is also on a variable of its own,
+      // but `foo` is written there.
       try
         let receiver = ast(0)?
         if
           (receiver.id() != TokenIds.tk_this()) and
           ((receiver.position() == node.position()) or
-            _is_generated(ASTIdentifier.identifier_node(receiver)))
+            (_is_generated(ASTIdentifier.identifier_node(receiver)) and
+              not _is_in_partial_application(ast)))
         then
           return false
         end
       end
     end
     _is_name_at(node)
+
+  fun _is_in_partial_application(ast: AST box): Bool =>
+    try
+      var parent = ast.parent() as AST
+      while not TokenIds.is_entity(parent.id()) do
+        parent = parent.parent() as AST
+      end
+      Literals.is_partial_application(parent)
+    else
+      false
+    end
 
   fun node_at(node: AST box, cursor: Position): AST box =>
     """
