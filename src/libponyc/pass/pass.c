@@ -627,6 +627,21 @@ static void fold_declared_types(ast_t* ast, pass_opt_t* options)
   }
 }
 
+static void record_pass_done(ast_t* program, pass_id pass)
+{
+  if(pass > program_last_pass_done(program))
+    program_set_last_pass_done(program, pass);
+}
+
+// Give the program to the plugins after `pass`, and record that the pass
+// succeeded.
+static void program_pass_succeeded(ast_t* program, pass_opt_t* options,
+  pass_id pass)
+{
+  plugin_visit_ast(program, options, pass);
+  record_pass_done(program, pass);
+}
+
 // Peform the AST passes on the given AST up to the specified last pass
 static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
 {
@@ -634,6 +649,16 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   bool r;
   bool is_program = ast_id(*astp) == TK_PROGRAM;
   size_t errors_before = errors_get_count(options->check.errors);
+
+  // file_passes ran the syntax pass on each file, unless the limit was lower
+  // when the program was loaded.
+  if(is_program && (options->limit >= PASS_SYNTAX))
+  {
+    if(ast_visit(astp, pass_syntax, NULL, options, PASS_SYNTAX) != AST_OK)
+      return false;
+
+    record_pass_done(*astp, PASS_SYNTAX);
+  }
 
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_SYNTAX);
@@ -643,7 +668,7 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
     return r;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_SUGAR);
+    program_pass_succeeded(*astp, options, PASS_SUGAR);
 
   if(options->check_tree)
     check_tree(*astp, options);
@@ -652,34 +677,34 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
     return r;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_SCOPE);
+    program_pass_succeeded(*astp, options, PASS_SCOPE);
 
   if(!visit_pass(astp, options, last, &r, PASS_IMPORT, pass_import, NULL))
     return r;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_IMPORT);
+    program_pass_succeeded(*astp, options, PASS_IMPORT);
 
   if(!visit_pass(astp, options, last, &r, PASS_NAME_RESOLUTION,
     pre_pass_names, pass_names))
     return r;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_NAME_RESOLUTION);
+    program_pass_succeeded(*astp, options, PASS_NAME_RESOLUTION);
 
   if(!visit_pass(astp, options, last, &r, PASS_TYPEALIAS_RECURSION,
     pass_typealias_recursion, NULL))
     return r;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_TYPEALIAS_RECURSION);
+    program_pass_succeeded(*astp, options, PASS_TYPEALIAS_RECURSION);
 
   if(!visit_pass(astp, options, last, &r, PASS_FLATTEN, pre_pass_flatten,
     pass_flatten))
     return r;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_FLATTEN);
+    program_pass_succeeded(*astp, options, PASS_FLATTEN);
 
   if(!visit_pass(astp, options, last, &r, PASS_TRAITS, pass_traits, NULL))
     return r;
@@ -689,14 +714,14 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
     return false;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_TRAITS);
+    program_pass_succeeded(*astp, options, PASS_TRAITS);
 
   if(!visit_pass(astp, options, last, &r, PASS_REFER, pass_pre_refer,
     pass_refer))
     return r;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_REFER);
+    program_pass_succeeded(*astp, options, PASS_REFER);
 
   bool aliases_ok = true;
   bool signatures_ok = true;
@@ -743,8 +768,13 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   // An error in an argument that a call visits early (expr_pre_call), or in a
   // right side that an assignment does (expr_pre_assign), doesn't always fail
   // the visit, so check the error count.
-  if(is_program && (errors_get_count(options->check.errors) > errors_before))
-    return false;
+  if(is_program)
+  {
+    if(errors_get_count(options->check.errors) > errors_before)
+      return false;
+
+    record_pass_done(*astp, PASS_EXPR);
+  }
 
   // Provided methods have no checked bodies or signatures until this step
   // attaches them, so no later pass can run without it.
@@ -760,39 +790,31 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
       return false;
   }
 
-  size_t errors_before_flow = errors_get_count(options->check.errors);
-
   if(!visit_pass(astp, options, last, &r, PASS_FLOW, pass_pre_flow,
     pass_flow))
     return r;
 
   // An error that the flow pass records doesn't fail its visit
-  // (pass_flow), so verify still runs on the same code. Record the
-  // failure on the program: a later run skips the nodes this run visited.
-  bool flow_failed = false;
-
+  // (pass_flow), so verify still runs on the same code.
   if(is_program)
   {
-    if(errors_get_count(options->check.errors) > errors_before_flow)
-      program_set_flow_failed(*astp);
-
-    flow_failed = program_flow_failed(*astp);
     plugin_visit_ast(*astp, options, PASS_FLOW);
+
+    if(errors_get_count(options->check.errors) == errors_before)
+      record_pass_done(*astp, PASS_FLOW);
   }
 
   if(!visit_pass(astp, options, last, &r, PASS_VERIFY, pass_pre_verify,
     pass_verify))
-    return r && !flow_failed &&
-      (errors_get_count(options->check.errors) == errors_before);
+    return r && (errors_get_count(options->check.errors) == errors_before);
 
-  // An error that verify reports in a provided method doesn't fail the visit
-  // (pass_pre_verify), so check the error count, or the flow failure
-  // recorded above, instead.
-  if(flow_failed || (errors_get_count(options->check.errors) > errors_before))
+  // An error in the flow pass, or one that verify reports in a provided method
+  // (pass_pre_verify), doesn't fail the visit, so check the error count.
+  if(errors_get_count(options->check.errors) > errors_before)
     return false;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_VERIFY);
+    program_pass_succeeded(*astp, options, PASS_VERIFY);
 
   if(!check_limit(astp, options, PASS_FINALISER, last))
     return true;
@@ -801,7 +823,7 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
     return false;
 
   if(is_program)
-    plugin_visit_ast(*astp, options, PASS_FINALISER);
+    program_pass_succeeded(*astp, options, PASS_FINALISER);
 
   // Freezing the AST is the last step of the AST passes. Tools that limit
   // compilation to the finaliser pass inspect and mutate the AST afterwards,
@@ -842,6 +864,9 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   else if((pass_id)ast_checkflag(*astp, AST_FLAG_PASS_MASK) < PASS_FLATTEN)
     flatten_discard_deferred_types(options);
 
+  bool is_program = ast_id(*astp) == TK_PROGRAM;
+  pass_id done_before = is_program ? program_last_pass_done(*astp) : PASS_PARSE;
+
   options->pass_run_depth++;
   bool r = ast_passes_run(astp, options, last);
   options->pass_run_depth--;
@@ -853,32 +878,46 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
     // A nested run that stopped early can hand back types after this run's
     // check.
     if(!flatten_check_deferred_types(options))
+    {
       r = false;
+
+      // These checks come before the expr pass, so this run didn't get past the
+      // refer pass.
+      if(is_program)
+        program_set_last_pass_done(*astp,
+          (done_before > PASS_REFER) ? done_before : PASS_REFER);
+    }
   }
 
   return r;
 }
 
 
+// Generate the C headers and compile the C code of the packages.
+//
+// PASS_C is not an AST pass: it compiles each module's C shim sources
+// with the embedded clang, recording the objects on the program for the
+// link. It runs here, on the shared side of the REACH boundary, so both
+// real builds and the test harness reach it through ast_passes_program,
+// and so clang errors fail the build before codegen starts.
+// Front-end tools stop at limit <= PASS_FINALISER and never invoke clang.
+static bool c_pass(ast_t* program, pass_opt_t* options)
+{
+  return (options->limit < PASS_C) ||
+    (genexport_header(program, options) && gencshim(program, options));
+}
+
+
 bool ast_passes_program(ast_t* ast, pass_opt_t* options)
 {
-  if(!ast_passes(&ast, options, PASS_ALL))
-    return false;
+  if(program_passes_failed(ast))
+    return options->limit <= program_last_pass_done(ast);
 
-  if(options->limit >= PASS_C)
+  if(!ast_passes(&ast, options, PASS_ALL) || !c_pass(ast, options))
   {
-    if(!genexport_header(ast, options))
-      return false;
+    program_set_passes_failed(ast);
+    return false;
   }
-
-  // PASS_C is not an AST pass: it compiles each module's C shim sources
-  // with the embedded clang, recording the objects on the program for the
-  // link. It runs here, on the shared side of the REACH boundary, so both
-  // real builds and the test harness reach it through this single call
-  // site, and so clang errors fail the build before codegen starts.
-  // Front-end tools stop at limit <= PASS_FINALISER and never invoke clang.
-  if(options->limit >= PASS_C)
-    return gencshim(ast, options);
 
   return true;
 }

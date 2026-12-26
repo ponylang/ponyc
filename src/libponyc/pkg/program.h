@@ -127,11 +127,19 @@ typedef enum
 attach_state_t program_attach_state(ast_t* ast);
 void program_set_attach_state(ast_t* ast, attach_state_t state);
 
-/** Whether the flow pass reported an error on the program, in this
- * run or an earlier one.
+/** The last pass up to PASS_FINALISER that succeeded on the whole program, or
+ * PASS_PARSE if there's none after it.
  */
-bool program_flow_failed(ast_t* ast);
-void program_set_flow_failed(ast_t* ast);
+pass_id program_last_pass_done(ast_t* ast);
+void program_set_last_pass_done(ast_t* ast, pass_id pass);
+
+/** Whether a pass of ast_passes_program failed on the program. The program
+ * can't go past program_last_pass_done then: some nodes count as done although
+ * they have an error, and others miss what the failed pass should have given
+ * them.
+ */
+bool program_passes_failed(ast_t* ast);
+void program_set_passes_failed(ast_t* ast);
 
 /** Templates of trait and interface methods: closed copies taken when a
  * trait's methods are complete, before any check, with the names in their
