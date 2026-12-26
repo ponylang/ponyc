@@ -37,20 +37,17 @@ primitive MkDocsBackend is Backend
     let source_pages = Map[String, String]
     for mod in program.modules.values() do
       let sanitized_mod =
-        PathSanitize.replace_path_separator(mod.qualified_name)
+        PathSanitize.replace_path_separator(mod.page_name)
       for sf in mod.source_files.values() do
         source_pages(sf.file_path) =
           _source_doc_path(sanitized_mod, sf.filename)
       end
     end
 
-    // Track already-written source files to avoid duplicates
-    let written_sources = Array[String]
-
     for mod in program.modules.values() do
-      let mod_tqfn = TQFN(mod.qualified_name, "-index")
+      let mod_tqfn = TQFN(mod.page_name, "-index")
       let sanitized_mod =
-        PathSanitize.replace_path_separator(mod.qualified_name)
+        PathSanitize.replace_path_separator(mod.page_name)
 
       // Nav: module group header and module index entry
       nav.append("- module ")
@@ -130,26 +127,13 @@ primitive MkDocsBackend is Backend
 
       // Write source files
       for sf in mod.source_files.values() do
-        let source_key: String val = sanitized_mod + "/" + sf.filename
-        // Check for duplicates
-        var already_written = false
-        for written in written_sources.values() do
-          if written == source_key then
-            already_written = true
-            break
-          end
-        end
-        if not already_written then
-          written_sources.push(source_key)
+        let mod_src_dir = src_dir.join(sanitized_mod)?
+        mod_src_dir.mkdir()
+        _write_source_page(src_dir, sanitized_mod, sf)?
 
-          let mod_src_dir = src_dir.join(sanitized_mod)?
-          mod_src_dir.mkdir()
-          _write_source_page(src_dir, sanitized_mod, sf)?
-
-          source_entries.push(
-            "  - " + sf.filename + " : \"" +
-              _source_doc_path(sanitized_mod, sf.filename) + "\" \n")
-        end
+        source_entries.push(
+          "  - " + sf.filename + " : \"" +
+            _source_doc_path(sanitized_mod, sf.filename) + "\" \n")
       end
     end
 

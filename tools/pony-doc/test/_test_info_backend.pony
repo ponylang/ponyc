@@ -241,6 +241,7 @@ class \nodoc\ _TestInfoBackendPrivateExcluded is UnitTest
     let mod =
       doc.DocModule(
         "mypkg",
+        "mypkg",
         None,
         recover val [as doc.DocEntity: public_entity] end,
         recover val [as doc.DocEntity: private_entity] end,
@@ -284,6 +285,7 @@ class \nodoc\ _TestInfoBackendPrivateIncluded is UnitTest
 
     let mod =
       doc.DocModule(
+        "mypkg",
         "mypkg",
         None,
         recover val [as doc.DocEntity: public_entity] end,
@@ -445,6 +447,7 @@ class \nodoc\ _TestInfoBackendTypeIndexPrivate is UnitTest
 
     let mod =
       doc.DocModule(
+        "mypkg",
         "mypkg",
         None,
         recover val [as doc.DocEntity: pub_entity] end,
@@ -652,12 +655,14 @@ class \nodoc\ _TestInfoBackendMultiplePackages is UnitTest
     let mod1 =
       doc.DocModule(
         "pkg1",
+        "pkg1",
         "Package one.",
         recover val [as doc.DocEntity: entity1] end,
         recover val Array[doc.DocEntity] end,
         recover val Array[doc.DocSourceFile] end)
     let mod2 =
       doc.DocModule(
+        "pkg2",
         "pkg2",
         "Package two.",
         recover val [as doc.DocEntity: entity2] end,
@@ -990,6 +995,7 @@ class \nodoc\ _TestInfoBackendPkgNodeSlash is UnitTest
     let mod =
       doc.DocModule(
         "a/b",
+        "a/b",
         "Slashed path.",
         recover val [as doc.DocEntity: entity] end,
         recover val Array[doc.DocEntity] end,
@@ -1217,6 +1223,7 @@ primitive \nodoc\ _InfoTestHelper
   =>
     let mod =
       doc.DocModule(
+        pkg_name,
         pkg_name,
         None,
         entities,

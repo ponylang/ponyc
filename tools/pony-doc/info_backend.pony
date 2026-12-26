@@ -28,7 +28,7 @@ primitive InfoBackend is Backend
     top_body.append(_underline(program.name))
     top_body.append("\n\n* Menu:\n\n")
     for mod in program.modules.values() do
-      let pkg_name = _pkg_node_name(mod.qualified_name)
+      let pkg_name = _pkg_node_name(mod.page_name)
       top_body.append("* ")
       top_body.append(pkg_name)
       top_body.append("::")
@@ -38,7 +38,7 @@ primitive InfoBackend is Backend
 
     // Package + entity nodes
     for mod in program.modules.values() do
-      let pkg_name = _pkg_node_name(mod.qualified_name)
+      let pkg_name = _pkg_node_name(mod.page_name)
 
       let pkg_body = recover iso String(2048) end
       match mod.doc_string
@@ -203,14 +203,14 @@ primitive InfoBackend is Backend
       error
     end
 
-  fun _pkg_node_name(qualified_name: String): String =>
+  fun _pkg_node_name(page_name: String): String =>
     """
-    Produce a node name for a package from its qualified module name.
+    Produce a node name for a package from its page name.
     Replaces `/` with `-` and appends `--index` so that a package node
     name can never collide with an entity TQFN.
     """
-    let result = recover iso String(qualified_name.size() + 7) end
-    for byte in qualified_name.values() do
+    let result = recover iso String(page_name.size() + 7) end
+    for byte in page_name.values() do
       if byte == '/' then
         result.push('-')
       else
@@ -574,18 +574,18 @@ primitive InfoBackend is Backend
       let node_name = nodes(idx)?._1
       // Check if this is a package node
       for mod in program.modules.values() do
-        if _pkg_node_name(mod.qualified_name) == node_name then
+        if _pkg_node_name(mod.page_name) == node_name then
           return "Top"
         end
         // Check if this is an entity under this module
         for entity in mod.public_types.values() do
           if entity.tqfn == node_name then
-            return _pkg_node_name(mod.qualified_name)
+            return _pkg_node_name(mod.page_name)
           end
         end
         for entity in mod.private_types.values() do
           if entity.tqfn == node_name then
-            return _pkg_node_name(mod.qualified_name)
+            return _pkg_node_name(mod.page_name)
           end
         end
       end

@@ -7,7 +7,7 @@ primitive _TypeExtractor
   Converts an AST type node into a `DocType` IR value.
 
   The `module_map` parameter maps module AST pointer addresses to
-  qualified names, used for resolving nominal type TQFNs via
+  page names, used for resolving nominal type TQFNs via
   `definitions()`.
   """
   fun apply(
@@ -276,7 +276,7 @@ primitive _TypeExtractor
     """
     Resolves the TQFN for a nominal type by finding its definition,
     walking up to the containing TK_MODULE, and looking up the
-    module's qualified name in the map.
+    module's page name in the map.
     """
     try
       let defs = type_ast.definitions()

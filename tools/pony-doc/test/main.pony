@@ -27,6 +27,10 @@ actor \nodoc\ Main is TestList
     test(_TestPathSanitizeSlash)
     test(_TestPathSanitizeMixed)
 
+    // PageNames tests
+    test(_TestPageNamesUnique)
+    test(_TestPagesOfSimilarPackages)
+
     // EntityKind tests
     test(_TestEntityKindStrings)
     test(_TestMethodKindStrings)
