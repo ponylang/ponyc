@@ -108,7 +108,9 @@ trait ServerTCPConnectionNotify
   fun ref on_idle_timeout(conn: ServerTCPConnection ref) =>
     """
     Called when no data has been sent or received for the duration configured
-    by `conn.idle_timeout()`. The timer re-arms automatically.
+    by `conn.idle_timeout()`. The timer re-arms automatically. If the connection
+    is closing, it hard closes after this instead, unless you call
+    `conn.idle_timeout()` here.
     """
     None
 
