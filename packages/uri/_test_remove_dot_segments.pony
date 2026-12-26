@@ -1,3 +1,4 @@
+use "collections"
 use "pony_test"
 
 class \nodoc\ iso _PropertyDotSegmentsIdempotent is Property[String val]
@@ -145,6 +146,31 @@ class \nodoc\ iso _TestRemoveDotSegmentsKnownGood is UnitTest
       expected,
       RemoveDotSegments(input),
       "RemoveDotSegments(" + input + ")")
+
+class \nodoc\ iso _TestRemoveDotSegmentsLongPath is UnitTest
+  """
+  The time has to be linear in the length of the path, or this takes minutes.
+  """
+  fun name(): String => "uri/remove_dot_segments/long_path"
+
+  fun apply(h: TestHelper) =>
+    let count: USize = 1_000_000
+    let up =
+      recover val
+        let path = String(count * 5)
+        for i in Range[USize].till(0, count) do path.append("/a") end
+        for i in Range[USize].till(0, count) do path.append("/..") end
+        path
+      end
+    h.assert_eq[String]("/", RemoveDotSegments(up))
+
+    let here =
+      recover val
+        let path = String(count * 2)
+        for i in Range[USize].till(0, count) do path.append("/.") end
+        path
+      end
+    h.assert_eq[String]("/", RemoveDotSegments(here))
 
 // -- Generators --
 primitive \nodoc\ _DotPathGenerator
