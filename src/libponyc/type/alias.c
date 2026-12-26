@@ -1492,12 +1492,16 @@ ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt)
 
 // What a chain does to a receiver: `cap` and `eph` are the least capability
 // that covers everything the receiver can be afterwards. `weakened` is false
-// when the chain keeps the receiver's type.
+// when no method weakens a receiver that is an iso^ or a trn^. `aliased` is
+// true when a method can move a receiver that is an iso or a trn out of where
+// the call read it. If `weakened` is true, `cap` covers an alias of that
+// receiver too.
 typedef struct chain_result_t
 {
   token_id cap;
   token_id eph;
   bool weakened;
+  bool aliased;
 } chain_result_t;
 
 // Add one capability that the receiver can have before the chain, and the
@@ -1508,8 +1512,7 @@ static void chain_result_add(chain_result_t* result, token_id cap,
   cap_aliasing(&cap, &eph);
   cap_lub(&result->cap, &result->eph, cap, eph);
 
-  // A chain gives back its receiver. A receiver that isn't ephemeral wasn't
-  // consumed, so the chain gives the type that the receiver already had.
+  // A receiver that isn't ephemeral wasn't consumed, so no method weakens it.
   if((eph != TK_EPHEMERAL) || ((cap != TK_ISO) && (cap != TK_TRN)))
     return;
 
@@ -1560,13 +1563,24 @@ static void chain_result_add(chain_result_t* result, token_id cap,
   }
 }
 
+// Whether a method can move a receiver with this capability out of where the
+// call read it.
+static bool chain_can_move(token_id cap, token_id eph, chain_keep_t keep)
+{
+  cap_aliasing(&cap, &eph);
+
+  // An ephemeral receiver isn't there any more.
+  return (eph != TK_EPHEMERAL) &&
+    (((cap == TK_ISO) && !keep.iso) || ((cap == TK_TRN) && !keep.trn));
+}
+
 // Add every capability that a receiver of type `type` can have. Every member of
 // an intersection is a type of the same object, so what the chain does to one
 // member's capability holds for all of them. That includes a member without the
 // method. A valid intersection has one capability for all of its members, so
 // adding that member doesn't change the result.
 static void chain_result_add_type(chain_result_t* result, ast_t* type,
-  const token_id* fun_caps, int fun_count, bool keep_unique, pass_opt_t* opt)
+  const token_id* fun_caps, int fun_count, chain_keep_t keep, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
@@ -1578,8 +1592,7 @@ static void chain_result_add_type(chain_result_t* result, ast_t* type,
     case TK_ISECTTYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        chain_result_add_type(result, child, fun_caps, fun_count, keep_unique,
-          opt);
+        chain_result_add_type(result, child, fun_caps, fun_count, keep, opt);
 
       return;
 
@@ -1587,8 +1600,7 @@ static void chain_result_add_type(chain_result_t* result, ast_t* type,
     {
       ast_t* unfolded = typealias_unfold(type);
       pony_assert(unfolded != NULL);
-      chain_result_add_type(result, unfolded, fun_caps, fun_count, keep_unique,
-        opt);
+      chain_result_add_type(result, unfolded, fun_caps, fun_count, keep, opt);
       ast_free_unattached(unfolded);
       return;
     }
@@ -1615,11 +1627,14 @@ static void chain_result_add_type(chain_result_t* result, ast_t* type,
         (count == 0))
       {
         // The arrow's capabilities can't be listed, so assume that it can be
-        // an iso^. A tag method accepts any receiver, so with one of those,
-        // assume that it can be a tag too.
+        // an iso^, or an iso that a method can move. A tag method accepts any
+        // receiver, so with one of those, assume that it can be a tag too.
         caps[0] = TK_ISO;
         ephs[0] = TK_EPHEMERAL;
         count = 1;
+
+        if(!keep.iso)
+          result->aliased = true;
 
         for(int i = 0; i < fun_count; i++)
         {
@@ -1648,7 +1663,30 @@ static void chain_result_add_type(chain_result_t* result, ast_t* type,
 
   for(int i = 0; i < count; i++)
     chain_result_add(result, caps[i], ephs[i], fun_caps, fun_count,
-      keep_unique);
+      keep.unique);
+
+  if(keep.iso && keep.trn)
+    return;
+
+  // A constraint such as (X trn | X ref), or an iftype, can allow fewer
+  // capabilities than the set that a type parameter reference has.
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    token_id p_caps[CAP_SPLIT_MAX];
+    token_id p_ephs[CAP_SPLIT_MAX];
+    int p_count = 0;
+
+    if(typeparamref_possible_caps(type, p_caps, p_ephs, &p_count))
+    {
+      for(int i = 0; i < p_count; i++)
+        result->aliased |= chain_can_move(p_caps[i], p_ephs[i], keep);
+
+      return;
+    }
+  }
+
+  for(int i = 0; i < count; i++)
+    result->aliased |= chain_can_move(caps[i], ephs[i], keep);
 }
 
 // `type` with the capability `cap` for every member.
@@ -1701,14 +1739,26 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
 }
 
 ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
-  bool keep_unique, ast_t* pos, pass_opt_t* opt)
+  chain_keep_t keep, ast_t* pos, pass_opt_t* opt)
 {
   // Every capability covers an iso^.
-  chain_result_t result = {TK_ISO, TK_EPHEMERAL, false};
-  chain_result_add_type(&result, type, fun_caps, fun_count, keep_unique, opt);
+  chain_result_t result = {TK_ISO, TK_EPHEMERAL, false, false};
+  chain_result_add_type(&result, type, fun_caps, fun_count, keep, opt);
 
   if(!result.weakened)
-    return ast_dup(type);
+  {
+    ast_t* c_type = ast_dup(type);
+
+    if(!result.aliased)
+      return c_type;
+
+    ast_t* aliased = alias_keep_ephemeral(c_type, opt);
+
+    if(aliased != c_type)
+      ast_free_unattached(c_type);
+
+    return aliased;
+  }
 
   return chain_convert(type, result.cap, pos);
 }

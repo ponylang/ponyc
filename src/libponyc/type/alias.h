@@ -107,18 +107,35 @@ void note_star_typeparam(errorframe_t* frame, ast_t* pos, ast_t* type);
 ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt);
 
 /**
+ * What a `.>` call can't do to its receiver.
+ *
+ * `unique` is true when a call to a ref or box method leaves no alias outside
+ * the isolation boundary of an iso^ or trn^ receiver: each argument is safe to
+ * write into every member of the receiver type.
+ *
+ * `iso` and `trn` are true when the method can't move a receiver that is an iso
+ * or a trn out of where the call read it, because that is a variable of the
+ * caller, or because each argument is safe to write into an iso or a trn.
+ */
+typedef struct chain_keep_t
+{
+  bool unique;
+  bool iso;
+  bool trn;
+} chain_keep_t;
+
+/**
  * The type of a receiver after a `.>` call, as a new unattached type that the
- * caller owns: a copy of `type` when the chain keeps it, or `type` with one
- * capability for all of its members and each arrow replaced by its target. Call
- * chain_type once for each member of a union, unless the union is nested in an
- * intersection. `fun_caps` holds the `fun_count` capabilities from
- * lookup_method_caps, none of them TK_AT. `keep_unique` is true when a call to
- * a ref or box method leaves no alias outside the receiver's isolation
- * boundary: each argument is safe to write into every member of the receiver
- * type. `pos` is the `.>` call, and the recorded change keeps its position.
+ * caller owns: a copy of `type` when the chain keeps it, an alias of `type`
+ * when the method can move the receiver, or `type` with one capability for all
+ * of its members and each arrow replaced by its target. Call chain_type once
+ * for each member of a union, unless the union is nested in an intersection.
+ * `fun_caps` holds the `fun_count` capabilities from lookup_method_caps, none
+ * of them TK_AT. `pos` is the `.>` call, and the recorded change keeps its
+ * position.
  */
 ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
-  bool keep_unique, ast_t* pos, pass_opt_t* opt);
+  chain_keep_t keep, ast_t* pos, pass_opt_t* opt);
 
 /**
  * A new copy of `type`, which the caller owns, without the `^` of an iso, trn

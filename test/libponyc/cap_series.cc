@@ -59,7 +59,7 @@ static const char* const class_a =
 static ast_t* chain_one(ast_t* type, token_id fun_cap, bool keep_unique,
   ast_t* pos, pass_opt_t* opt)
 {
-  return chain_type(type, &fun_cap, 1, keep_unique, pos, opt);
+  return chain_type(type, &fun_cap, 1, {keep_unique, true, true}, pos, opt);
 }
 
 
@@ -4467,9 +4467,22 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     ast_free_unattached(c_ref);
 
     token_id both[] = {TK_REF, TK_TAG};
-    ast_t* c_both = chain_type(arrow, both, 2, false, arrow, &opt);
+    ast_t* c_both = chain_type(arrow, both, 2, {false, true, true}, arrow,
+      &opt);
     ASSERT_EQ(TK_TAG, type_cap(c_both));
     ast_free_unattached(c_both);
+
+    // It can be an iso that the method moves, too.
+    token_id tag = TK_TAG;
+    ast_t* c_kept = chain_type(arrow, &tag, 1, {false, true, true}, arrow,
+      &opt);
+    ASSERT_TRUE(is_eqtype(arrow, c_kept, NULL, &opt));
+    ast_free_unattached(c_kept);
+
+    ast_t* c_moved = chain_type(arrow, &tag, 1, {false, false, true}, arrow,
+      &opt);
+    ASSERT_FALSE(is_eqtype(arrow, c_moved, NULL, &opt));
+    ast_free_unattached(c_moved);
     ast_free_unattached(arrow);
   }
 

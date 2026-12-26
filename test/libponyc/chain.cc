@@ -1446,6 +1446,218 @@ TEST_F(ChainTest, Chain_AliasedReceiverIsNotUnique)
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
+// `O` has an X as a field. A method of X that gets the O can move the X out of
+// the field. `set` needs an X that is mutable.
+static const char* const owner_prelude =
+  "class X\n"
+  "  fun ref set() => None\n"
+  "  fun ref ref_method(v: U8 = 0) => None\n"
+  "  fun box box_method(v: U8 = 0) => None\n"
+  "  fun tag tag_method(v: U8 = 0) => None\n"
+  "  fun tag take(o: O ref) => o.move()\n"
+  "  fun box box_take(o: O ref) => o.move()\n"
+  "  fun tag take_pair(p: (O ref, U8)) => p._1.move()\n"
+  "  fun tag take_object(f: Mover ref) => f.move()\n"
+  "  fun tag take_generic[A: Mover ref](a: A) => a.move()\n"
+  "  fun tag take_trn(x: X trn) => None\n"
+  "  fun box box_take_trn(x: X trn) => None\n"
+  "  fun tag take_default(o: (O ref | None) = None) => None\n"
+  "interface Mover\n"
+  "  fun ref move()\n"
+  "trait I\n"
+  "  fun ref set() => None\n"
+  "  fun tag tag_method(v: U8 = 0) => None\n"
+  "  fun tag take(o: O ref) => o.move()\n"
+  "trait J\n"
+  "class IJ is (I & J)\n"
+  "class O\n"
+  "  var i: X iso = X\n"
+  "  var t: X trn = X\n"
+  "  var u: (X iso | X trn) = recover iso X end\n"
+  "  var pair: (X iso, U8) = (recover iso X end, 1)\n"
+  "  var j: (I iso & J iso) = recover iso IJ end\n"
+  "  var v: (X val | None) = None\n"
+  "  fun ref move() => v = (i = X); v = (t = X)\n"
+  "  fun ref me(): O ref => this\n";
+
+// The method can move the object out of the field while the chain runs, so the
+// chain gives an alias.
+TEST_F(ChainTest, Chain_FieldIsAliasedIfAnArgumentCanReachIt)
+{
+  std::vector<rejected_t> cases;
+  std::string src = owner_prelude;
+
+  for(const char* c : {
+    "i.>take(this)",
+    "i.>take(where o = this)",
+    "i.>take_pair((this, 1))",
+    "i.>take_object(this)",
+    "i.>take_generic[O ref](this)",
+    "i.>take_object(object ref let o: O ref = me() fun ref move() => o.move() "
+      "end)",
+    "i.>take_default(this)",
+    "i.>take_trn(recover trn X end)",
+    "(i).>take(this)",
+    "i.>take(this).>tag_method()",
+    "i.>tag_method().>take(this)",
+    "me().i.>take(this)",
+    "t.>take(this)",
+    "t.>box_take(this)",
+    "t.>box_method().>box_take(this)",
+    "u.>take(this)",
+    "u.>take_trn(recover trn X end)",
+    "pair._1.>take(this)",
+    "j.>take(this)"})
+  {
+    cases.push_back({c, wrong_receiver});
+    src += "  fun ref c" + std::to_string(cases.size()) + "() => " + c +
+      ".set()\n";
+  }
+
+  DO(every_case_is_an_error(owner_prelude, src, cases));
+}
+
+// The chain keeps the receiver's type if no argument can reach the field, or if
+// the receiver isn't a field.
+TEST_F(ChainTest, Chain_NonEphemeralReceiverIsKeptIfItCannotBeMoved)
+{
+  std::string src = owner_prelude;
+  size_t count = 0;
+
+  for(const char* c : {
+    "i.>ref_method().set()",
+    "i.>ref_method(1).>ref_method(2).set()",
+    "i.>box_method(1).set()",
+    "i.>tag_method(1).set()",
+    "i.>take_default().set()",
+    "i.>take_default(None).set()",
+    "t.>ref_method(1).set()",
+    "t.>box_method(1).set()",
+    "t.>tag_method(1).set()",
+    "t.>box_take_trn(recover trn X end).set()",
+    "u.>tag_method(1).set()",
+    "pair._1.>tag_method(1).set()",
+    "j.>tag_method(1).set()",
+    "let l: (X tag | X trn) = u.>take_trn(recover trn X end)",
+    "let l: X iso = X; l.>take(this).set()",
+    "let l: X iso = X; (l.>take(this)).>take(this).set()",
+    "var l: X trn = X; l.>box_take(this).>ref_method().set()"})
+    src += "  fun ref c" + std::to_string(++count) + "() => " + c + "\n";
+
+  src +=
+    "  fun ref p1(p: X iso) => p.>take(this).set()\n"
+    "  fun ref p2(p: X trn) => (p).>box_take(this).set()\n"
+    "class Y\n"
+    "  fun ref set() => None\n"
+    "  fun tag take(o: O ref) => None\n"
+    "  fun trn this_trn(o: O ref) => this.>take(o).set()\n"
+    "  fun iso this_iso(o: O ref) => this.>take(o).set()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// Only an iso or a trn that the receiver can be needs safe arguments. The other
+// capabilities don't matter.
+TEST_F(ChainTest, Chain_FieldThatCanHaveOtherCapabilities)
+{
+  std::string prelude = std::string(owner_prelude) +
+    "class G[A: X #any, S: X #send, T: X trn]\n"
+    "  var a: A\n"
+    "  var s: S\n"
+    "  var t: T\n"
+    "  var i: X iso = X\n"
+    "  var u: X trn = X\n"
+    "  new create(a': A, s': S, t': T) =>\n"
+    "    a = consume a'; s = consume s'; t = consume t'\n";
+
+  TEST_COMPILE((prelude +
+    "  fun ref a1(): A => a.>tag_method(1)\n"
+    "  fun ref a2(o: O ref): A! => a.>take(o)\n"
+    "  fun ref a3(): A! => a.>take_trn(recover trn X end)\n"
+    "  fun ref s1(): S => s.>tag_method(1)\n"
+    "  fun ref s2(o: O ref): S! => s.>take(o)\n"
+    "  fun ref t1(): T => t.>take_trn(recover trn X end)\n"
+    "  fun ref t2(o: O ref): T! => t.>box_take(o)\n"
+    "  fun i1(): this->X iso => i.>tag_method(1)\n"
+    "  fun i2(o: O ref): X tag => i.>take(o)\n"
+    "  fun u1(): this->X trn => u.>take_trn(recover trn X end)\n"
+    "  fun u2(o: O ref): X box => u.>box_take(o)\n").c_str());
+
+  TearDown();
+  SetUp();
+  std::vector<rejected_t> cases;
+  std::string src = prelude;
+
+  for(const char* c : {
+    "ref a2(o: O ref): A => a.>take(o)",
+    "ref a3(): A => a.>take_trn(recover trn X end)",
+    "ref s2(o: O ref): S => s.>take(o)",
+    "ref t2(o: O ref): T => t.>box_take(o)",
+    "i2(o: O ref): this->X iso => i.>take(o)",
+    "i3(): this->X iso => i.>take_trn(recover trn X end)",
+    "u2(o: O ref): this->X trn => u.>box_take(o)"})
+  {
+    cases.push_back({c, wrong_result});
+    src += std::string("  fun ") + c + "\n";
+  }
+
+  DO(every_case_is_an_error(prelude, src, cases));
+}
+
+// Only the capabilities that the constraint, or an enclosing iftype, allows for
+// the type argument count.
+TEST_F(ChainTest, Chain_TypeParamThatCannotHaveEveryCapability)
+{
+  std::string prelude = std::string(owner_prelude) +
+    "class G[A: (X trn | X ref), B: X #any, C: X #any*]\n"
+    "  var a: A\n"
+    "  var b: B\n"
+    "  var c: C!\n"
+    "  new create(a': A, b': B, g: G[A, B, C]) =>\n"
+    "    a = consume a'; b = consume b'; c = g.give()\n"
+    "  fun ref give(): C => give()\n";
+
+  TEST_COMPILE((prelude +
+    "  fun ref a1(): A => a.>take_trn(recover trn X end)\n"
+    "  fun ref b1(): B =>\n"
+    "    iftype B <: (X trn | X ref)\n"
+    "    then b.>take_trn(recover trn X end)\n"
+    "    else b\n"
+    "    end\n"
+    "  fun ref c1(): C! =>\n"
+    "    iftype C <: X trn then c.>take_trn(recover trn X end) else c end\n"
+    "  fun ref c2(): C =>\n"
+    "    iftype C <: X trn^\n"
+    "    then give().>take_trn(recover trn X end)\n"
+    "    else give()\n"
+    "    end\n"
+    "  fun ref c3(o: O ref): C =>\n"
+    "    iftype C <: X trn^ then give().>take(o) else give() end\n"
+    "  fun ref c4(o: O ref): C =>\n"
+    "    iftype C <: X iso^ then give().>take(o) else give() end\n").c_str());
+
+  TearDown();
+  SetUp();
+  std::vector<rejected_t> cases;
+  std::string src = prelude;
+
+  // With C as a trn^ or an iso^, `C!` is a trn or an iso that is in a field.
+  for(const char* c : {
+    "a1(o: O ref): A => a.>take(o)",
+    "b1(o: O ref): B => iftype B <: (X trn | X ref) then b.>take(o) else b end",
+    "c0(o: O ref): C! => c.>take(o)",
+    "c1(o: O ref): C! => iftype C <: X trn^ then c.>take(o) else c end",
+    "c2(o: O ref): C! => iftype C <: X iso^ then c.>take(o) else c end",
+    "c3(o: O ref): C =>"
+      " iftype C <: X trn then give().>take(o) else give() end"})
+  {
+    cases.push_back({c, wrong_result});
+    src += std::string("  fun ref ") + c + "\n";
+  }
+
+  DO(every_case_is_an_error(prelude, src, cases));
+}
+
 // A trn can call a box method and a ref can call a ref method without recovery,
 // so `r` doesn't have to be safe to write into the receiver. The chain keeps
 // every member of the intersection.

@@ -2498,6 +2498,19 @@ static capset_t constraint_named_caps(ast_t* type, alias_memo_t* memo)
   return all;
 }
 
+bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
+  token_id* ephs, int* count)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  constraint_mask_memo_ensure(&memo);
+  bool ok = cap_view_possible_caps(typeparamref, &memo, NULL, NULL, caps, ephs,
+    count, false);
+  constraint_mask_memo_destroy(&memo);
+  return ok && (*count > 0);
+}
+
 capset_t typeparam_capset(ast_t* typeparam)
 {
   pony_assert(ast_id(typeparam) == TK_TYPEPARAM);

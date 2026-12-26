@@ -1498,6 +1498,18 @@ static bool safe_to_write_receiver(ast_t* receiver_type, ast_t* type,
   return safe_to_autorecover(receiver_type, type, WRITE, true, opt);
 }
 
+static bool safe_to_write_iso(ast_t* context, ast_t* type, pass_opt_t* opt)
+{
+  (void)context;
+  return safe_to_write_cap(TK_ISO, type, opt);
+}
+
+static bool safe_to_write_trn(ast_t* context, ast_t* type, pass_opt_t* opt)
+{
+  (void)context;
+  return safe_to_write_cap(TK_TRN, type, opt);
+}
+
 static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
   pass_opt_t* opt)
 {
@@ -2103,7 +2115,7 @@ static bool subtree_modifies_infix_target(pass_opt_t* opt, ast_t* node,
   return false;
 }
 
-bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
+bool receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
   ast_t* positional)
 {
   receiver = unwrap_single_seq_expr(receiver);
@@ -4424,13 +4436,29 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   return ok;
 }
 
+// Whether `receiver` is a local variable, a parameter or `this`, or a chain on
+// one. A chained method can't move the object out of those.
+static bool chain_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver)
+{
+  receiver = unwrap_single_seq_expr(receiver);
+
+  while((receiver != NULL) && (ast_id(receiver) == TK_CALL) &&
+    (chain_receiver(receiver) != NULL))
+    receiver = unwrap_single_seq_expr(chain_receiver(receiver));
+
+  // The arguments run before the receiver is read, so they can't change what
+  // the chain gives.
+  return receiver_stays_unaliased(opt, receiver, NULL);
+}
+
 // The type that a receiver of type `type` has after the `.>` call `ast`. Each
 // member of a union chains by its own methods, unless the union is nested in an
 // intersection, which chains as a whole. Returns NULL after reporting an error
 // when a method is bare. Also returns NULL when an alias can't be unfolded.
-// `this_cap` is what lookup_this_cap gives for the whole receiver.
+// `this_cap` is what lookup_this_cap gives for the whole receiver. `keep` is
+// for the whole receiver too, except `unique`, which this sets for each member.
 static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
-  token_id this_cap)
+  token_id this_cap, chain_keep_t keep)
 {
   AST_GET_CHILDREN(ast, lhs, positional);
 
@@ -4441,7 +4469,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
     if(unfolded == NULL)
       return NULL;
 
-    ast_t* c_type = chain_receiver_type(opt, ast, unfolded, this_cap);
+    ast_t* c_type = chain_receiver_type(opt, ast, unfolded, this_cap, keep);
     ast_free_unattached(unfolded);
     return c_type;
   }
@@ -4453,7 +4481,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
     {
-      ast_t* c_child = chain_receiver_type(opt, ast, child, this_cap);
+      ast_t* c_child = chain_receiver_type(opt, ast, child, this_cap, keep);
 
       if(c_child == NULL)
       {
@@ -4486,8 +4514,8 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
     }
   }
 
-  return chain_type(type, caps, count,
-    args_safe_to_recover(opt, positional, type, true), ast, opt);
+  keep.unique = args_safe_to_recover(opt, positional, type, true);
+  return chain_type(type, caps, count, keep, ast, opt);
 }
 
 static bool method_chain(pass_opt_t* opt, ast_t* ast)
@@ -4517,8 +4545,18 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     (!check_receiver_cap(opt, ast) || !check_nonsendable_recover(opt, ast)))
     return false;
 
+  // The method can only reach what the receiver was read from through one of
+  // its arguments.
+  bool stays = chain_receiver_stays_unaliased(opt, method_receiver(lhs));
+  chain_keep_t keep =
+  {
+    false,
+    stays || args_type_safe(opt, positional, safe_to_write_iso, NULL, true),
+    stays || args_type_safe(opt, positional, safe_to_write_trn, NULL, true)
+  };
+
   ast_t* c_type = chain_receiver_type(opt, ast, r_type,
-    lookup_this_cap(r_type));
+    lookup_this_cap(r_type), keep);
 
   if(c_type == NULL)
     return false;
