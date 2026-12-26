@@ -5,7 +5,6 @@ type _RegexNode is
   | _Alternation
   | _Concatenation
   | _Quantified
-  | _Group
   | _EmptyMatch )
 
 class val _Literal
@@ -74,15 +73,6 @@ class val _Quantified
     expr = expr'
     min_count = min_count'
     max_count = max_count'
-
-class val _Group
-  """
-  Grouping wrapper (no capture semantics).
-  """
-  let expr: _RegexNode
-
-  new val create(expr': _RegexNode) =>
-    expr = expr'
 
 primitive _EmptyMatch
   """

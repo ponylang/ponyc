@@ -1,3 +1,5 @@
+use "collections"
+
 // Unicode General Category range tables.
 // Generated from Unicode Character Database 16.0.
 // Source: https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt
@@ -4261,36 +4263,23 @@ primitive _RangeOps
     """
     if input.size() == 0 then return input end
     recover val
-      // Copy into mutable array for sorting
-      let arr = Array[(U32, U32)](input.size())
-      for r in input.values() do arr.push(r) end
-      // Sort by start codepoint (insertion sort — range arrays are small)
-      var i: USize = 1
-      while i < arr.size() do
-        var j = i
-        while j > 0 do
-          try
-            (let a_start, _) = arr(j - 1)?
-            (let b_start, _) = arr(j)?
-            if a_start > b_start then
-              let tmp = arr(j - 1)?
-              arr(j - 1)? = arr(j)?
-              arr(j)? = tmp
-            else
-              break
-            end
-          end
-          j = j - 1
-        end
-        i = i + 1
+      // The start in the high half and the end in the low half, to sort by the
+      // start.
+      let sorted = Array[U64](input.size())
+      for (first, last) in input.values() do
+        sorted.push((first.u64() << 32) or last.u64())
       end
+      Sort[Array[U64], U64](sorted)
+
       // Merge overlapping/adjacent
       let result = Array[(U32, U32)]
       try
-        (var cur_start, var cur_end) = arr(0)?
+        var cur_start = (sorted(0)? >> 32).u32()
+        var cur_end = sorted(0)?.u32()
         var k: USize = 1
-        while k < arr.size() do
-          (let next_start, let next_end) = arr(k)?
+        while k < sorted.size() do
+          let next_start = (sorted(k)? >> 32).u32()
+          let next_end = sorted(k)?.u32()
           if next_start <= (cur_end + 1) then
             cur_end = cur_end.max(next_end)
           else
