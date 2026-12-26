@@ -1,5 +1,6 @@
 #include "genprim.h"
 #include "gencall.h"
+#include "gencontrol.h"
 #include "genexpr.h"
 #include "genfun.h"
 #include "gengc.h"
@@ -84,6 +85,44 @@ static void pointer_create(compile_t* c, reach_type_t* t)
   codegen_finishfun(c);
 }
 
+// The number of bytes that `count` elements of `size` bytes need. If that's
+// more than a size can hold, it's the largest size. The runtime can't allocate
+// that much, so it stops the program.
+static LLVMValueRef alloc_size(compile_t* c, LLVMValueRef count, size_t size)
+{
+  LLVMValueRef bytes = LLVMBuildMul(c->builder, count,
+    LLVMConstInt(c->intptr, size, false), "");
+
+  if(size <= 1)
+    return bytes;
+
+  uint64_t max_size = UINT64_MAX >> (64 - LLVMGetIntTypeWidth(c->intptr));
+  LLVMValueRef too_large = LLVMBuildICmp(c->builder, LLVMIntUGT, count,
+    LLVMConstInt(c->intptr, max_size / size, false), "");
+
+  // Arrays are allocated often, and a branch that is never taken costs less
+  // than a select.
+  LLVMBasicBlockRef from_block = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef large_block = codegen_block(c, "too_large");
+  LLVMBasicBlockRef alloc_block = codegen_block(c, "alloc");
+  LLVMValueRef br = LLVMBuildCondBr(c->builder, too_large, large_block,
+    alloc_block);
+
+  unsigned int weights[2] = {PONY_BRANCHWEIGHT_UNLIKELY,
+    PONY_BRANCHWEIGHT_LIKELY};
+  attach_branchweights_metadata(c->context, br, weights, 2);
+
+  LLVMPositionBuilderAtEnd(c->builder, large_block);
+  LLVMBuildBr(c->builder, alloc_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, alloc_block);
+  LLVMValueRef result = LLVMBuildPhi(c->builder, c->intptr, "");
+  LLVMValueRef max_value = LLVMConstInt(c->intptr, max_size, false);
+  LLVMAddIncoming(result, &bytes, &from_block, 1);
+  LLVMAddIncoming(result, &max_value, &large_block, 1);
+  return result;
+}
+
 static void pointer_alloc(compile_t* c, reach_type_t* t,
   compile_type_t* t_elem)
 {
@@ -94,9 +133,7 @@ static void pointer_alloc(compile_t* c, reach_type_t* t,
   params[1] = c->intptr;
   start_function(c, t, m, c_t->use_type, params, 2);
 
-  // Set up a constant integer for the allocation size.
   size_t size = (size_t)LLVMABISizeOfType(c->target_data, t_elem->mem_type);
-  LLVMValueRef l_size = LLVMConstInt(c->intptr, size, false);
 
   LLVM_DECLARE_ATTRIBUTEREF(noalias_attr, noalias, 0);
   LLVM_DECLARE_ATTRIBUTEREF(deref_attr, dereferenceable_or_null, size);
@@ -109,7 +146,7 @@ static void pointer_alloc(compile_t* c, reach_type_t* t,
   LLVMValueRef len = LLVMGetParam(c_m->func, 1);
   LLVMValueRef args[2];
   args[0] = codegen_ctx(c);
-  args[1] = LLVMBuildMul(c->builder, len, l_size, "");
+  args[1] = alloc_size(c, len, size);
 
   LLVMValueRef result = gencall_runtime(c, "pony_alloc", args, 2, "");
   genfun_build_ret(c, result);
@@ -127,9 +164,7 @@ static void pointer_realloc(compile_t* c, reach_type_t* t,
   params[2] = c->intptr;
   start_function(c, t, m, c_t->use_type, params, 3);
 
-  // Set up a constant integer for the allocation size.
   size_t size = (size_t)LLVMABISizeOfType(c->target_data, t_elem->mem_type);
-  LLVMValueRef l_size = LLVMConstInt(c->intptr, size, false);
 
   LLVM_DECLARE_ATTRIBUTEREF(noalias_attr, noalias, 0);
   LLVM_DECLARE_ATTRIBUTEREF(deref_attr, dereferenceable_or_null, size);
@@ -144,10 +179,11 @@ static void pointer_realloc(compile_t* c, reach_type_t* t,
   args[1] = LLVMGetParam(c_m->func, 0);
 
   LLVMValueRef len = LLVMGetParam(c_m->func, 1);
-  args[2] = LLVMBuildMul(c->builder, len, l_size, "");
+  args[2] = alloc_size(c, len, size);
 
   LLVMValueRef copy = LLVMGetParam(c_m->func, 2);
-  args[3] = LLVMBuildMul(c->builder, copy, l_size, "");
+  args[3] = LLVMBuildMul(c->builder, copy,
+    LLVMConstInt(c->intptr, size, false), "");
 
   LLVMValueRef result = gencall_runtime(c, "pony_realloc", args, 4, "");
   genfun_build_ret(c, result);
