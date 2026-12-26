@@ -2675,9 +2675,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       return false;
   }
 
-  ast_t* expr_type = ast_type(expr);
-
-  if(is_typecheck_error(expr_type))
+  if(is_typecheck_error(ast_type(expr)))
     return false;
 
   ast_t* type = NULL;
@@ -2765,7 +2763,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
           addressof_part_type(ast_type(receiver), opt));
       }
 
-      BUILD_NO_DECL(type, expr_type,
+      BUILD_NO_DECL(type, ast_type(expr),
         NODE(TK_BARELAMBDATYPE,
           NONE // receiver cap
           NONE // id
@@ -2794,7 +2792,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 
     default:
       // Set the type to Pointer[ast_type(expr)].
-      type = type_pointer_to(opt, expr_type);
+      type = type_pointer_to(opt, ast_type(expr));
       break;
   }
 

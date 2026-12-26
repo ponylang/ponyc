@@ -1506,3 +1506,26 @@ TEST_F(AddressofTest, SpecializationWithTheSameResult)
       "  new create(env: Env) => G.g[U8](B[U8])\n")));
   }
 }
+
+
+TEST_F(AddressofTest, DefaultTypeArgumentsOfIntersectionsInAUnion)
+{
+  // The type argument for x.f comes from the members' methods, which replaces
+  // the type of `x.f`.
+  DO(compiles(program(
+    "interface val W\n"
+    "  fun w()\n"
+    "interface val I1\n"
+    "  fun a()\n"
+    "  fun f[Z: Any val = U8](x: Z)\n"
+    "interface val I2\n"
+    "  fun b()\n"
+    "  fun f[Z: W](x: Z)\n"
+    "interface val I3\n"
+    "  fun d()\n"
+    "  fun f[Z: Any val = U8](x: Z)\n"
+    "primitive P\n"
+    "  fun q(x: ((I3 & I2) | (I1 & I2))) => @sink(addressof x.f)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n")));
+}

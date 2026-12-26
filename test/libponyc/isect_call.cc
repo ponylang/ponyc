@@ -398,6 +398,22 @@ TEST_F(IsectCallTest, CallOnRepeatedAliases)
   }
 }
 
+TEST_F(IsectCallTest, TypeArgumentOnRepeatedTypesWithDifferentConstraints)
+{
+  // Each level has the level below twice, and the time goes up fast with the
+  // depth if the call uses the methods of both.
+  for(const char* step : {"((S ref & %) | %)", "((% & S ref) | %)",
+    "(% | (S ref & %))", "((S ref | %) & %)", "((% | S ref) & %)",
+    "(% & (% | S ref))"})
+  {
+    TEST_COMPILE(("interface val Other\n  fun other()\n"
+      "interface A\n  fun f[Z: Any val]()\n"
+      "interface S\n  fun f[Z: Other]()\n" +
+      repeated_types("type ", " is ", "\n", "A ref", step, 16) +
+      "\nprimitive P\n  fun f[X: T16](x: X) => x.f[U8]()\n").c_str());
+  }
+}
+
 TEST_F(IsectCallTest, CallOnRepeatedTypeParameters)
 {
   for(const char* call : repeated_calls)

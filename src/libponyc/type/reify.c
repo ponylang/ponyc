@@ -3259,9 +3259,11 @@ void deferred_reify_changed(deferred_reification_t* deferred)
 }
 
 // Whether a type parameter of the method `other` has another constraint or
-// another default than the one of `signature` at the same position. The methods
-// have as many type parameters.
-static bool typeparams_differ(ast_t* signature, ast_t* other, pass_opt_t* opt)
+// another default than the one of `signature` at the same position. With
+// `only_defaults`, the constraints don't count. The methods have as many type
+// parameters.
+static bool typeparams_differ(ast_t* signature, ast_t* other,
+  bool only_defaults, pass_opt_t* opt)
 {
   if(ast_id(ast_childidx(signature, 2)) == TK_NONE)
     return false;
@@ -3273,9 +3275,10 @@ static bool typeparams_differ(ast_t* signature, ast_t* other, pass_opt_t* opt)
 
   while(!differ && (a != NULL) && (b != NULL))
   {
-    differ = !type_same_tree(ast_childidx(a, 1), ast_childidx(b, 1)) ||
-      !type_same_tree(ast_childidx(a, 2), ast_childidx(b, 2)) ||
-      (is_constructable(a) != is_constructable(b));
+    differ = !type_same_tree(ast_childidx(a, 2), ast_childidx(b, 2)) ||
+      (!only_defaults &&
+      (!type_same_tree(ast_childidx(a, 1), ast_childidx(b, 1)) ||
+      (is_constructable(a) != is_constructable(b))));
     a = ast_sibling(a);
     b = ast_sibling(b);
   }
@@ -3404,19 +3407,28 @@ static bool takes_typeargs_of(joined_part_t b, joined_part_t a, size_t* budget,
 
   ast_t* a_def = deferred_reify_own_def(a.method, NULL, opt);
   ast_t* b_def = deferred_reify_own_def(b.method, NULL, opt);
-  bool same = !typeparams_differ(a_def, b_def, opt);
+  bool same = !typeparams_differ(a_def, b_def, false, opt);
   ast_free_unattached(a_def);
   ast_free_unattached(b_def);
   return same;
 }
 
 // Whether a call on a member of a union or an intersection with the method
-// `other` can take other type arguments than `deferred` says.
+// `other` can take other type arguments than `deferred` says, or gets other
+// default type arguments.
 static bool other_changes_typeargs(deferred_reification_t* deferred,
-  deferred_reification_t* other, token_id members_of, pass_opt_t* opt)
+  ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
+  token_id members_of, pass_opt_t* opt)
 {
-  if((ast_id(ast_childidx(deferred->ast, 2)) == TK_NONE) ||
-    ((deferred->others == NULL) && (other->others == NULL)))
+  if(ast_id(ast_childidx(deferred->ast, 2)) == TK_NONE)
+    return false;
+
+  bool joined = (deferred->others != NULL) || (other->others != NULL);
+
+  if(typeparams_differ(signature, other_signature, joined, opt))
+    return true;
+
+  if(!joined)
     return false;
 
   size_t budget = TYPEARGS_WALK_BUDGET;
@@ -3428,55 +3440,147 @@ static bool other_changes_typeargs(deferred_reification_t* deferred,
     !takes_typeargs_of(a, b, &budget, opt);
 }
 
-void deferred_reify_add_other(deferred_reification_t* deferred,
+static bool are_same_joined(deferred_reification_t* a,
+  deferred_reification_t* b)
+{
+  if(!deferred_reify_is_same_method(a, b))
+    return false;
+
+  deferred_other_t* oa = a->others;
+  deferred_other_t* ob = b->others;
+
+  while((oa != NULL) && (ob != NULL))
+  {
+    if((oa->members_of != ob->members_of) ||
+      !are_same_joined(oa->method, ob->method))
+      return false;
+
+    oa = oa->next;
+    ob = ob->next;
+  }
+
+  return oa == ob;
+}
+
+// Whether `other`, of a member of an intersection with `deferred`, has a method
+// of a class that `deferred` doesn't have. A class can tell which type
+// arguments another member has, see branches_cover.
+static bool adds_class_method(deferred_reification_t* deferred,
+  deferred_reification_t* other)
+{
+  if(other->ast != deferred->ast)
+    return has_class_method(other);
+
+  for(deferred_other_t* o = other->others; o != NULL; o = o->next)
+  {
+    if((o->members_of != TK_ISECTTYPE) || !has_class_method(o->method))
+      continue;
+
+    deferred_other_t* has = deferred->others;
+
+    while((has != NULL) && ((has->members_of != TK_ISECTTYPE) ||
+      !are_same_joined(has->method, o->method)))
+      has = has->next;
+
+    if(has == NULL)
+      return true;
+  }
+
+  return false;
+}
+
+// Joins the types of `other` into `signature`, which has those of `deferred`.
+// Returns whether that changed any. Sets `conflict` if two types don't join.
+static bool join_other(deferred_reification_t* deferred, ast_t* signature,
+  deferred_reification_t* other, ast_t* other_signature, token_id members_of,
+  bool* conflict, pass_opt_t* opt)
+{
+  join_others(other, opt);
+  size_t count = type_count(signature);
+  token_id* conflicts = conflicts_alloc(count);
+  ast_t* before = ast_dup(signature);
+  join_source_t sources[] =
+  {
+    {deferred, NULL, before, NULL},
+    {other, NULL, other_signature, other->conflicts}
+  };
+  bool changed = join_types(signature, conflicts, sources, 2, members_of, opt);
+  ast_free_unattached(before);
+
+  for(size_t i = 0; i < count; i++)
+    *conflict = *conflict || (conflicts[i] != TK_NONE);
+
+  conflicts_free(conflicts, count);
+  return changed;
+}
+
+// Whether `other` can matter next to `deferred` even if it doesn't change the
+// types in the signature.
+static bool other_matters(deferred_reification_t* deferred, ast_t* signature,
+  deferred_reification_t* other, ast_t* other_signature, token_id members_of,
+  pass_opt_t* opt)
+{
+  // The caller can still change what `this` is in the types of both.
+  return ((members_of == TK_ISECTTYPE) && adds_class_method(deferred, other)) ||
+    (ast_id(deferred_reify_can_error(other)) !=
+    ast_id(deferred_reify_can_error(deferred))) ||
+    other_changes_typeargs(deferred, signature, other, other_signature,
+    members_of, opt) ||
+    (((other->others != NULL) ||
+    !deferred_reify_is_same_method(other, deferred)) &&
+    (signature_mentions_this(other) || signature_mentions_this(deferred)));
+}
+
+// Whether `other` alone gives what `deferred` and `other` give together, like
+// for `A` after `(A & B)` in a union. Only if they have the same method, so
+// that it doesn't change which one stays.
+static bool other_is_enough(deferred_reification_t* deferred, ast_t* signature,
+  deferred_reification_t* other, ast_t* other_signature, token_id members_of,
+  pass_opt_t* opt)
+{
+  if((deferred->others == NULL) ||
+    !deferred_reify_is_same_method(deferred, other) ||
+    other_matters(other, other_signature, deferred, signature, members_of, opt))
+    return false;
+
+  bool conflict = false;
+  ast_t* joined = ast_dup(other_signature);
+  bool changed = join_other(other, joined, deferred, signature, members_of,
+    &conflict, opt);
+  ast_free_unattached(joined);
+  return !changed && !conflict;
+}
+
+bool deferred_reify_add_other(deferred_reification_t* deferred,
   ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
   token_id members_of, pass_opt_t* opt)
 {
-  bool differ = false;
-
   // `signature` doesn't have the types of all the methods after a conflict, so
   // it can't tell whether a later one adds anything.
   deferred->had_conflict = deferred->had_conflict || other->had_conflict;
+  bool differ = false;
+  bool enough = !deferred->had_conflict && other_is_enough(deferred, signature,
+    other, other_signature, members_of, opt);
 
   if(!deferred->had_conflict)
-  {
-    join_others(other, opt);
-    size_t count = type_count(signature);
-    token_id* conflicts = conflicts_alloc(count);
-    ast_t* before = ast_dup(signature);
-    join_source_t sources[] =
-    {
-      {deferred, NULL, before, NULL},
-      {other, NULL, other_signature, other->conflicts}
-    };
-    differ = join_types(signature, conflicts, sources, 2, members_of, opt);
-    ast_free_unattached(before);
+    differ = join_other(deferred, signature, other, other_signature, members_of,
+      &deferred->had_conflict, opt);
 
-    for(size_t i = 0; i < count; i++)
-      deferred->had_conflict = deferred->had_conflict ||
-        (conflicts[i] != TK_NONE);
-
-    conflicts_free(conflicts, count);
-  }
-
-  // A class can also tell which type arguments a later member has, see
-  // branches_cover. The caller can still change what `this` is in the types of
-  // both.
-  if(deferred->had_conflict || ((members_of == TK_ISECTTYPE) &&
-    (other->ast != deferred->ast) && has_class_method(other)) ||
-    (ast_id(deferred_reify_can_error(other)) !=
-    ast_id(deferred_reify_can_error(deferred))) ||
-    typeparams_differ(signature, other_signature, opt) ||
-    other_changes_typeargs(deferred, other, members_of, opt) ||
-    (((other->others != NULL) ||
-    !deferred_reify_is_same_method(other, deferred)) &&
-    (signature_mentions_this(other) || signature_mentions_this(deferred))))
-    differ = true;
-
-  if(!differ)
+  if(!deferred->had_conflict && !differ &&
+    !other_matters(deferred, signature, other, other_signature, members_of,
+    opt))
   {
     deferred_reify_free(other);
-    return;
+    return false;
+  }
+
+  if(enough)
+  {
+    deferred_reification_t last = *deferred;
+    *deferred = *other;
+    *other = last;
+    deferred_reify_free(other);
+    return true;
   }
 
   deferred_reify_changed(deferred);
@@ -3496,7 +3600,7 @@ void deferred_reify_add_other(deferred_reification_t* deferred,
   for(deferred_other_t* o = other->others; o != NULL; o = o->next)
   {
     if(o->members_of != members_of)
-      return;
+      return false;
   }
 
   if(other->others != NULL)
@@ -3505,6 +3609,8 @@ void deferred_reify_add_other(deferred_reification_t* deferred,
     (*last)->next = other->others;
     other->others = NULL;
   }
+
+  return false;
 }
 
 ast_t* deferred_reify_own_def(deferred_reification_t* deferred, ast_t* other,

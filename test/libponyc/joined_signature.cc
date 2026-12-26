@@ -1292,3 +1292,94 @@ TEST_F(JoinedSignatureTest, UnionWithAnIntersectionThatRejectsATypeArgument)
     "(Two | One | (FewTag & Few))"}, "x.f[U8](1)",
     "type argument is outside its constraint");
 }
+
+TEST_F(JoinedSignatureTest, TypeArgumentThatAMemberOfANestedUnionRejects)
+{
+  // P is a W, but it isn't an Other, so TakesOther's method doesn't take it.
+  // Both unions have TakesW first, with the same constraint.
+  const std::string decls =
+    "interface val Other\n"
+    "  fun other()\n"
+    "interface val TakesOther\n"
+    "  fun f[Z: Other](x: Z): None\n"
+    "interface val TakesW\n"
+    "  fun f[Z: W](x: Z): None\n"
+    "interface val TakesAny\n"
+    "  fun f[Z: Any val](x: Z): None\n"
+    "type WAny is (TakesW | TakesAny)\n"
+    "type WOther is (TakesW | TakesOther)\n";
+
+  for(const char* body : {"x.f(P)", "x.f[P](P)", "x.>f(P)", "x~f(P)",
+    "x.f(where x = P)"})
+  {
+    check_types(decls, {"(WAny | WOther)", "(WOther | WAny)"}, body,
+      "type argument is outside its constraint");
+    check_types(decls, {"WAny", "(WAny | WAny)", "(WAny | TakesW)"}, body,
+      NULL);
+  }
+}
+
+TEST_F(JoinedSignatureTest, TypeArgumentThatAMemberOfANestedIntersectionTakes)
+{
+  const std::string decls =
+    "interface val Other\n"
+    "  fun other()\n"
+    "interface val TakesOther\n"
+    "  fun f[Z: Other](x: Z): None\n"
+    "interface val TakesW\n"
+    "  fun f[Z: W](x: Z): None\n"
+    "type Both is (TakesOther & TakesW)\n";
+
+  for(const char* body : {"x.f(P)", "x.f[P](P)", "x~f(P)"})
+    check_types(decls, {"(TakesOther & Both)", "(Both & TakesOther)",
+      "(TakesW & Both)", "(Both & TakesW)"}, body, NULL);
+}
+
+TEST_F(JoinedSignatureTest, ClassInAnIntersectionNextToTheSameMethod)
+{
+  // Only K tells that T is a U8, which the type that x.f() has to have needs.
+  // The intersection that K is in starts with a method that's there already.
+  const std::string decls =
+    "interface val A\n"
+    "  fun f(): U8\n"
+    "trait val D[T: Any val]\n"
+    "  fun f(): T\n"
+    "class val K is D[U8]\n"
+    "  fun f(): U8 => 1\n"
+    "type AK is (A & K)\n"
+    "type KA is (K & A)\n";
+
+  for(const char* constraint : {"(A & AK & D[T])", "(AK & A & D[T])",
+    "(A & KA & D[T])", "(KA & A & D[T])", "(D[T] & A & AK)", "(A & K & D[T])",
+    "(A & AK & AK & D[T])"})
+    check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[T: Any val, X: " + constraint + "](x: X) =>\n"
+      "    let y: T = x.f()\n", NULL);
+}
+
+TEST_F(JoinedSignatureTest, ClassesInAUnionBeforeTheMethodThatStays)
+{
+  // The receiver can't call R's method. A's method has a type of its own, so it
+  // stays, but the classes still have to tell that T is a U8.
+  const std::string decls =
+    "trait val D[T: Any val]\n"
+    "  fun f(x: U8): T\n"
+    "interface val A\n"
+    "  fun f(x: (U8 | None)): U8\n"
+    "interface val B\n"
+    "  fun f(x: U8): None\n"
+    "interface val R\n"
+    "  fun ref f(x: U8): U8 ?\n"
+    "class val K is D[U8]\n"
+    "  fun f(x: U8): U8 => x\n"
+    "class val K1 is D[U8]\n"
+    "  fun f(x: (U8 | None)): U8 => 1\n"
+    "type AB is (A | B)\n"
+    "type KK is (K1 | K)\n";
+
+  for(const char* constraint : {"(AB & KK & A & D[T] & R)",
+    "(A & AB & KK & D[T] & R)", "(AB & KK & A & D[T])", "(R & A & KK & D[T])"})
+    check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[T: Any val, X: " + constraint + "](x: X) =>\n"
+      "    let y: T = x.f(1)\n", NULL);
+}

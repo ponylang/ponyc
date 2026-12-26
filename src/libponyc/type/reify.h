@@ -255,8 +255,11 @@ ast_t* deferred_reify_method_def_apart(deferred_reification_t* deferred,
  * have to have the same number of type parameters and of parameters.
  * `signature` and `other_signature` are those of the two methods, and this
  * updates `signature`. Takes ownership of `other`.
+ *
+ * Returns true if `deferred` is now what `other` was, because the other methods
+ * in it added nothing to that.
  */
-void deferred_reify_add_other(deferred_reification_t* deferred,
+bool deferred_reify_add_other(deferred_reification_t* deferred,
   ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
   token_id members_of, pass_opt_t* opt);
 

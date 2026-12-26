@@ -1973,11 +1973,16 @@ static bool join_method(joined_method_t* joined, deferred_reification_t* method,
     next = last;
   }
 
-  if(joins)
-    deferred_reify_add_other(joined->method, joined->signature, next.method,
-      next.signature, ast_id(whole), opt);
-  else
+  if(!joins)
+  {
     deferred_reify_free(next.method);
+  } else if(deferred_reify_add_other(joined->method, joined->signature,
+    next.method, next.signature, ast_id(whole), opt)) {
+    ast_free_unattached(joined->own);
+    joined->own = next.own;
+    joined->is_mixed = next.is_mixed;
+    next.own = NULL;
+  }
 
   joined_method_free_signatures(&next);
   return joins;
