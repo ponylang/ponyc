@@ -1,0 +1,8 @@
+main.pony:20:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:20:7: type to trace: ((Three, Any trn) | (Three, (C val, D ref)) | (Two, (C val, D ref)) | None val)
+    main.pony:20:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:20:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:20:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, (C, D))
+    main.pony:20:7: the tuples of the union give different capabilities to the value of this type in that tuple: C
+    main.pony:20:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+    main.pony:20:7: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types

@@ -56,6 +56,8 @@ void gentrace_send(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
 /** Emits the bodies of the generated trace functions: the holder trace
  * functions, the functions that trace a value with one mode, the walks over a
  * tuple's elements, and the tests of whether a tuple matches a tuple type.
+ * Also holds a compile error for each traced type in which an undecided check
+ * of two bare types changes how an object is traced (see codegen_hold_report).
  * Runs once, after the last call to gentrace or gentrace_send.
  */
 void gentrace_holder_bodies(compile_t* c);

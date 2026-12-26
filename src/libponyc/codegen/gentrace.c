@@ -54,12 +54,12 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 // (probed_object_mode) and not from the capabilities of its members.
 //
 // TODO(#8086): when the cause above is gone, remove takes_fallback,
-// probed_holder_t, the functions that take one, and mode_mask. Then remove what
-// only those use, here and in matchtype.c, and compile_t's traced_type. Also
-// remove shared_types and what uses it, overlap_any_cap_sub in overlap.c,
-// members_conflict, shared_code_forms, has_typeargs and the check in
-// bare_types_related that uses it, and compile_t's trace_owner, trace_written,
-// shared_holder and shared_forms.
+// probed_holder_t, the functions that take one apart from member_mask, and
+// mode_mask. From member_mask, remove `probe` and match_shared. Then remove
+// what only those use, here and in matchtype.c, and compile_t's traced_type.
+// Also remove shared_types and what uses it, overlap_any_cap_sub in overlap.c,
+// members_conflict, shared_code_forms, and compile_t's trace_owner,
+// trace_written, shared_holder and shared_forms.
 static bool takes_fallback(compile_t* c)
 {
   return c->reach->any_typeargs_differ;
@@ -2584,6 +2584,16 @@ static uint8_t caps_mask(const trace_caps_t* caps)
     (caps->unique ? MASK_UNIQUE : 0));
 }
 
+static trace_caps_t mask_caps(uint8_t mask)
+{
+  trace_caps_t caps;
+  caps.tag = (mask & MASK_TAG) != 0;
+  caps.local = (mask & MASK_LOCAL) != 0;
+  caps.val = (mask & MASK_VAL) != 0;
+  caps.unique = (mask & MASK_UNIQUE) != 0;
+  return caps;
+}
+
 // The mask for an object with the trace mode `mode` through a member with these
 // capabilities: the capabilities if they give that mode, and otherwise a
 // capability that does.
@@ -2741,11 +2751,7 @@ static LLVMValueRef mask_mode(compile_t* c, LLVMValueRef mask)
 
   for(int m = 1; m < 16; m++)
   {
-    trace_caps_t caps;
-    caps.tag = (m & MASK_TAG) != 0;
-    caps.local = (m & MASK_LOCAL) != 0;
-    caps.val = (m & MASK_VAL) != 0;
-    caps.unique = (m & MASK_UNIQUE) != 0;
+    trace_caps_t caps = mask_caps((uint8_t)m);
     table |= (uint32_t)trace_caps_mode(&caps) << (2 * m);
   }
 
@@ -2965,36 +2971,82 @@ static bare_element_t bare_element(compile_t* c, ast_t* type)
   return BARE_NEVER;
 }
 
-// Whether `type`, a bare type, has type arguments. The type of a lambda type or
-// a lambda has one for each type parameter of the code around it that it
-// mentions. For a lambda, that includes its body. A lambda type also has one
-// for `this->`.
-static bool has_typeargs(ast_t* type)
+typedef enum
 {
-  return ast_child(ast_childidx(type, 2)) != NULL;
+  BARE_UNRELATED,
+  BARE_RELATED,
+
+  // A check stopped before it decided. The trace takes the types as related,
+  // because a tuple that matches no member of its holder can't be traced safely
+  // (see box_level_body). check_undecided_bare reports an error if the answer
+  // changes how an object is traced.
+  BARE_UNDECIDED
+} bare_relation_t;
+
+// Two types for which bare_types_related is BARE_UNDECIDED.
+typedef struct undecided_bare_t
+{
+  ast_t* value;
+  ast_t* member;
+  struct undecided_bare_t* next;
+} undecided_bare_t;
+
+// Whether two types, each a bare type or a pointer, are the same type. The
+// capability of the type itself doesn't count, because the type in a value has
+// none.
+static bool same_bare_type(ast_t* a, ast_t* b)
+{
+  return (ast_data(a) == ast_data(b)) &&
+    holder_type_same(ast_childidx(a, 2), ast_childidx(b, 2), false);
 }
 
-// Whether one of two types is a subtype of the other. One is a bare type, and
-// the other one is a bare type or a pointer.
-static bool bare_types_related(compile_t* c, ast_t* a, ast_t* b)
+static bare_relation_t compare_bare_types(compile_t* c, ast_t* value,
+  ast_t* member)
 {
-  bool no_answer = false;
+  bool stopped;
 
-  // If a check stops without an answer, take the types as related. A tuple that
-  // matches no member of its holder can't be traced safely (see
-  // box_level_body).
-  if(type_includes(a, b, &no_answer, c->opt) || no_answer ||
-    type_includes(b, a, &no_answer, c->opt) || no_answer)
-    return true;
+  if(type_includes(member, value, &stopped, c->opt))
+    return BARE_RELATED;
 
-  // If a G[X iso] and a G[X iso^] shared their code, it would have the types of
-  // only one of them. Inside G[A], a bare type that names A! is another type
-  // for each. The check below ignores all capabilities, so it also takes two
-  // types as related that differ only in a capability.
-  return takes_fallback(c) && is_bare(a, c->opt) && is_bare(b, c->opt) &&
-    (has_typeargs(a) || has_typeargs(b)) &&
-    ((overlap_any_cap_sub(a, b, c->opt) != OVERLAP_NO) ||
-    (overlap_any_cap_sub(b, a, c->opt) != OVERLAP_NO));
+  // The check the other way around compares the same signatures, so it can
+  // stop too, and a check that stops is slow. It can still succeed if the check
+  // above reached its limit on steps or depth. Then the result is undecided for
+  // two related types, and the program can get an error that it doesn't need.
+  if(stopped)
+    return BARE_UNDECIDED;
+
+  if(type_includes(value, member, &stopped, c->opt))
+    return BARE_RELATED;
+
+  return stopped ? BARE_UNDECIDED : BARE_UNRELATED;
+}
+
+// Whether the type of a bare element or a pointer in a value, and the type that
+// a member of the holder has for this element, are related: one of the two is a
+// subtype of the other. At least one of them is a bare type.
+static bare_relation_t bare_types_related(compile_t* c, ast_t* value,
+  ast_t* member)
+{
+  // A comparison that stops is slow, and check_undecided_bare can need the same
+  // one many times.
+  for(undecided_bare_t* u = c->undecided_bare; u != NULL; u = u->next)
+  {
+    if(same_bare_type(u->value, value) && same_bare_type(u->member, member))
+      return BARE_UNDECIDED;
+  }
+
+  bare_relation_t result = compare_bare_types(c, value, member);
+
+  if(result == BARE_UNDECIDED)
+  {
+    undecided_bare_t* u = POOL_ALLOC(undecided_bare_t);
+    u->value = ast_dup(value);
+    u->member = ast_dup(member);
+    u->next = c->undecided_bare;
+    c->undecided_bare = u;
+  }
+
+  return result;
 }
 
 // Whether element `index` of a tuple that has the descriptor of `tuple` can be
@@ -3019,16 +3071,25 @@ static bool bare_types_related(compile_t* c, ast_t* a, ast_t* b)
 // type, and it can't capture the C on its own as a C ref, because the C can be
 // a C tag. If the first of these changes (#7715), a match must still not take
 // the C out of such a union as ref.
-static bool may_be_held_as_bare(compile_t* c, reach_type_t* tuple,
-  size_t index, ast_t* type)
+//
+// If the result is BARE_UNDECIDED and `stopped` isn't NULL, `stopped` gets a
+// copy of each type for which the comparison with `type` is undecided. The bare
+// type `type` can hold the element if any one of them is related to it.
+static bare_relation_t may_be_held_as_bare(compile_t* c, reach_type_t* tuple,
+  size_t index, ast_t* type, ast_t* stopped)
 {
   reach_type_t* t = tuple->fields[index].type;
 
   if((t->bare_method == NULL) && !is_pointer(t->ast))
-    return false;
+    return BARE_UNRELATED;
 
-  if(bare_types_related(c, t->ast, type))
-    return true;
+  bare_relation_t result = bare_types_related(c, t->ast, type);
+
+  if(result == BARE_RELATED)
+    return result;
+
+  if((result == BARE_UNDECIDED) && (stopped != NULL))
+    ast_append(stopped, ast_dup(t->ast));
 
   for(reach_stored_tuple_t* s = c->reach->stored_tuples; s != NULL;
     s = s->next)
@@ -3040,18 +3101,26 @@ static bool may_be_held_as_bare(compile_t* c, reach_type_t* tuple,
     {
       ast_t* unfolded;
       ast_t* elem = unfold_alias(ast_childidx(m, index), &unfolded);
-      bool related = (bare_element(c, elem) == BARE_BY_TYPE) &&
-        bare_types_related(c, elem, type);
+      bare_relation_t related = (bare_element(c, elem) == BARE_BY_TYPE) ?
+        bare_types_related(c, elem, type) : BARE_UNRELATED;
+
+      if(related == BARE_UNDECIDED)
+      {
+        result = related;
+
+        if(stopped != NULL)
+          ast_append(stopped, ast_dup(elem));
+      }
 
       if(unfolded != NULL)
         ast_free_unattached(unfolded);
 
-      if(related)
-        return true;
+      if(related == BARE_RELATED)
+        return related;
     }
   }
 
-  return false;
+  return result;
 }
 
 // Whether element `index` of a tuple of `arity` elements, whose descriptor is
@@ -3071,9 +3140,16 @@ static LLVMValueRef bare_match(compile_t* c, LLVMValueRef desc, size_t arity,
 
     compile_type_t* c_t = (compile_type_t*)t->c_type;
 
-    if((c_t->desc != NULL) && may_be_held_as_bare(c, t, index, type))
-      result = box_or(c, result, LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
-        codegen_resolve_global(c, c_t->desc), ""));
+    if(c_t->desc == NULL)
+      continue;
+
+    bare_relation_t related = may_be_held_as_bare(c, t, index, type, NULL);
+
+    if(related == BARE_UNRELATED)
+      continue;
+
+    result = box_or(c, result, LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
+      codegen_resolve_global(c, c_t->desc), ""));
   }
 
   return (result != NULL) ? result : LLVMConstInt(c->i1, 0, false);
@@ -3134,6 +3210,9 @@ static LLVMValueRef tuple_elements_match(box_gen_t* g, LLVMValueRef fields,
     tuple_matcher(c, tuple, g->match_shared), args, 2, true);
 }
 
+// At compile time, check_undecided_bare finds the tuples that this accepts
+// without match_shared. If the two differ, it misses an error or reports one
+// for a valid program.
 static void tuple_matcher_body(compile_t* c, tuple_matcher_t* m)
 {
   codegen_startfun(c, m->fun, NULL, NULL, NULL, false);
@@ -3349,7 +3428,10 @@ static LLVMValueRef nominal_match(box_gen_t* g, LLVMValueRef fields,
 }
 
 // Whether the value of a field matches type, ignoring capabilities: a union
-// if any member matches, an intersection if every part does.
+// if any member matches, an intersection if every part does. Apart from tuple
+// types and shared types, type_holds does the same at compile time. If the two
+// differ, check_undecided_bare misses an error or reports one for a valid
+// program.
 static LLVMValueRef value_match(box_gen_t* g, LLVMValueRef fields,
   LLVMValueRef info, LLVMValueRef field_desc, ast_t* type)
 {
@@ -3532,6 +3614,24 @@ static int compare_box_cases(const void* a, const void* b)
   return (l < r) ? -1 : ((l > r) ? 1 : 0);
 }
 
+// The capabilities, as a mask, that a member of a holder gives an object of the
+// type k that it holds, or 0 if it doesn't hold it. `probe` is NULL for a type
+// that isn't probed. With match_shared, the member also holds its shared types.
+static uint8_t member_mask(compile_t* c, object_type_t* type, reach_type_t* k,
+  bool match_shared, probed_holder_t* probe)
+{
+  trace_caps_t caps = {false, false, false, false};
+  add_object_caps(c, &caps, type, k, false);
+
+  if(match_shared && (caps_mask(&caps) == 0))
+    add_object_caps(c, &caps, type, k, true);
+
+  if((probe == NULL) || (caps_mask(&caps) == 0))
+    return caps_mask(&caps);
+
+  return mode_mask(&caps, probed_object_mode(c, probe, k));
+}
+
 // Traces an object element, whose descriptor is desc, with the mode for the
 // live members of its holder that can hold its run-time type.
 static void box_object_element(box_gen_t* g, LLVMValueRef object,
@@ -3599,17 +3699,9 @@ static void box_object_element(box_gen_t* g, LLVMValueRef object,
 
     for(size_t m = 0; m < count; m++)
     {
-      trace_caps_t caps = {false, false, false, false};
-      add_object_caps(c, &caps, &types[m], k, false);
-
-      if((g->match_shared || !held) && (caps_mask(&caps) == 0))
-        add_object_caps(c, &caps, &types[m], k, true);
-
-      cases[ncases].masks[m] = caps_mask(&caps);
-
-      if((probed != NULL) && probed[m] && (caps_mask(&caps) != 0))
-        cases[ncases].masks[m] =
-          mode_mask(&caps, probed_object_mode(c, &probes[m], k));
+      cases[ncases].masks[m] = member_mask(c, &types[m], k,
+        g->match_shared || !held,
+        ((probed != NULL) && probed[m]) ? &probes[m] : NULL);
     }
 
     ncases++;
@@ -4212,8 +4304,9 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
   // with val elements can be live for the same value. So while such a member
   // is live, every immutable leaf below it is traced as mutable, which also
   // reaches every field an immutable trace reaches.
-  // trace_unique_tuple_modes in tracemode.c states this rule for the unit
-  // tests; if the two differ, those tests pin a rule this doesn't emit.
+  // trace_unique_tuple_modes in tracemode.c states the same rule. If the two
+  // differ, check_undecided_bare misses an error or reports one for a valid
+  // program.
   box_gen_t trace = *g;
 
   for(size_t m = 0; m < ifaces.count; m++)
@@ -4889,6 +4982,1128 @@ static bool needs_body(LLVMValueRef fun)
   return (fun != NULL) && (LLVMCountBasicBlocks(fun) == 0);
 }
 
+// check_undecided_bare compares each tuple type that a value can have with each
+// traced type, one element at a time. A slot is an element of the value. A row
+// is one way in which the traced type can still hold the value: a tuple or an
+// empty interface of it, with the undecided pairs that this needs. Its cells
+// are the types in it for the slots that aren't compared yet. The check
+// follows one object of the value at a time and compares the trace modes that
+// the rows give it.
+//
+// The check continues only once from each list of rows at a slot (see
+// seen_rows). But the number of lists can double with each abstract element of
+// the value, if each of them rules out a different tuple of the union. Rows
+// with equivalent lambda types that are written in different places also stay
+// apart, so the check gets slow if deeply nested unions write them out at each
+// level.
+
+typedef struct check_block_t
+{
+  struct check_block_t* next;
+  size_t size;
+} check_block_t;
+
+// A bare type in an undecided pair. Two types that are subtypes of each other
+// get the same id, such as one lambda type that is written in two places.
+typedef struct check_bare_t
+{
+  ast_t* type;
+  size_t id;
+  struct check_bare_t* next;
+} check_bare_t;
+
+// A set of pairs of bare types. A set with the same ids can exist twice, if two
+// pairs have one id. Then the check only does some work again.
+typedef struct check_pairs_t
+{
+  struct check_pair_t* pair;
+  struct check_pairs_t* rest;
+  struct check_pairs_t* next;
+} check_pairs_t;
+
+// Two bare types for which bare_types_related is BARE_UNDECIDED. Pairs with the
+// same id have the same answer.
+typedef struct check_pair_t
+{
+  check_bare_t* value;
+  check_bare_t* member;
+  size_t id;
+
+  // The sets that start with this pair.
+  check_pairs_t* sets;
+  struct check_pair_t* next;
+} check_pair_t;
+
+// The run-time types that a value of the type t can have, sorted by name.
+typedef struct check_types_t
+{
+  reach_type_t* t;
+  reach_type_t** types;
+  size_t count;
+  struct check_types_t* next;
+} check_types_t;
+
+// Whether a cell can hold a value of one run-time type.
+typedef struct check_hold_t
+{
+  bool known;
+
+  // The type is a tuple type, and the cell has a tuple type of that size. So
+  // the elements are compared one by one.
+  bool open;
+
+  // If `open` is set, this covers only the empty interfaces in the cell.
+  bool holds;
+  trace_leaf_t leaf;
+} check_hold_t;
+
+// The type in a row that holds one element of the value.
+typedef struct check_cell_t
+{
+  // NULL for an element of a tuple that an empty interface with the capability
+  // `cap` holds.
+  ast_t* type;
+  token_id cap;
+
+  // Whether the type has a tuple type with a bare element.
+  bool bare;
+
+  // One for each type of the slot. NULL until the first is needed.
+  check_hold_t* holds;
+
+  // The cell of the next slot in the same row.
+  struct check_cell_t* next;
+
+  // The next cell in the slot's list.
+  struct check_cell_t* down;
+} check_cell_t;
+
+typedef struct check_row_t
+{
+  // One for each slot that isn't compared yet, in the order of the slots.
+  check_cell_t* cells;
+
+  // The pairs that have to be related for this row to hold the value.
+  check_pairs_t* pairs;
+
+  // The capabilities that the row gives the object that the check follows.
+  trace_leaf_t leaf;
+  struct check_row_t* next;
+} check_row_t;
+
+// The rows that the check has already had at one slot.
+typedef struct check_seen_t
+{
+  check_row_t* rows;
+  struct check_seen_t* next;
+} check_seen_t;
+
+// An element of the value that isn't compared yet: the tuple type and the index
+// that it's at.
+typedef struct check_slot_t
+{
+  reach_type_t* tuple;
+  size_t index;
+
+  // NULL for a bare value or a pointer, which line_up_bare compares.
+  check_types_t* types;
+  check_cell_t* cells;
+  check_seen_t* seen;
+
+  // The memory that lives as long as the slot.
+  check_block_t** blocks;
+  struct check_slot_t* next;
+} check_slot_t;
+
+typedef struct check_t
+{
+  compile_t* c;
+  ast_t* holder;
+
+  // The tuple type of the value.
+  reach_type_t* value;
+  check_block_t* blocks;
+  check_pair_t* pairs;
+  size_t pair_count;
+  check_bare_t* bare_types;
+  check_types_t* types;
+} check_t;
+
+static void* check_alloc(check_block_t** blocks, size_t size)
+{
+  size += sizeof(check_block_t);
+  check_block_t* block = (check_block_t*)ponyint_pool_alloc_size(size);
+  memset(block, 0, size);
+  block->next = *blocks;
+  block->size = size;
+  *blocks = block;
+  return block + 1;
+}
+
+static void check_free(check_block_t* blocks)
+{
+  while(blocks != NULL)
+  {
+    check_block_t* block = blocks;
+    blocks = block->next;
+    ponyint_pool_free_size(block->size, block);
+  }
+}
+
+// Reports an error that names `pair`, one of the undecided pairs that decide
+// which tuples of the union match the value. That decides the trace mode of an
+// object of the type `object`.
+static void report_undecided_bare(check_t* k, check_pair_t* pair,
+  reach_type_t* object)
+{
+  compile_t* c = k->c;
+  ast_t* a = pair->value->type;
+  ast_t* b = pair->member->type;
+  codegen_order_types(c, &a, &b);
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, k->holder,
+    "the compiler can't decide how to trace a value of this type for garbage "
+    "collection. The compiled program compares the type of a bare lambda in "
+    "a tuple to find which tuple of a union the value matches, and a check "
+    "of two bare lambda types stopped before it decided");
+  ast_error_frame(&frame, k->holder, "type to trace: %s",
+    ast_print_type(k->holder, c->opt->strtab));
+
+  ast_error_frame(&frame, k->holder, "the compiler compared this type: %s",
+    ast_print_type_no_cap(a, c->opt->strtab));
+  ast_error_frame(&frame, k->holder, "with this type: %s",
+    ast_print_type_no_cap(b, c->opt->strtab));
+  ast_error_frame(&frame, k->holder,
+    "the program uses this tuple type, which a value here can have: %s",
+    ast_print_type_no_cap(k->value->ast, c->opt->strtab));
+  ast_error_frame(&frame, k->holder,
+    "the tuples of the union give different capabilities to the value of this "
+    "type in that tuple: %s",
+    ast_print_type_no_cap(object->ast, c->opt->strtab));
+  ast_error_frame(&frame, k->holder,
+    "if each tuple gives that value the same capability, the compiler doesn't "
+    "need to know which tuple matches");
+
+  matchtype_note_stopped(&frame, k->holder, STOPPED_COMPARE, NULL, NULL,
+    c->opt);
+  codegen_hold_report(c, REPORT_TRACE, k->holder, NULL, NULL, &frame);
+}
+
+static check_bare_t* find_check_bare(check_t* k, ast_t* type)
+{
+  compile_t* c = k->c;
+  size_t id = 0;
+
+  for(check_bare_t* b = k->bare_types; b != NULL; b = b->next)
+  {
+    if(same_bare_type(b->type, type))
+      return b;
+
+    id++;
+  }
+
+  for(check_bare_t* b = k->bare_types; b != NULL; b = b->next)
+  {
+    bool stopped;
+
+    if(type_includes(b->type, type, &stopped, c->opt) &&
+      type_includes(type, b->type, &stopped, c->opt))
+    {
+      id = b->id;
+      break;
+    }
+  }
+
+  check_bare_t* b = (check_bare_t*)check_alloc(&k->blocks,
+    sizeof(check_bare_t));
+  b->type = ast_dup(type);
+  b->id = id;
+  b->next = k->bare_types;
+  k->bare_types = b;
+  return b;
+}
+
+// The pair of `value`, the type of a bare element in a value, and `member`, the
+// type in a row. Two pairs get the same id if they have the same two types, in
+// either order. Types that are subtypes of each other count as the same.
+static check_pair_t* find_check_pair(check_t* k, ast_t* value, ast_t* member)
+{
+  check_bare_t* a = find_check_bare(k, value);
+  check_bare_t* b = find_check_bare(k, member);
+  size_t id = k->pair_count;
+
+  for(check_pair_t* p = k->pairs; p != NULL; p = p->next)
+  {
+    if(((p->value == a) && (p->member == b)) ||
+      ((p->value == b) && (p->member == a)))
+      return p;
+
+    if(((p->value->id == a->id) && (p->member->id == b->id)) ||
+      ((p->value->id == b->id) && (p->member->id == a->id)))
+      id = p->id;
+  }
+
+  check_pair_t* p = (check_pair_t*)check_alloc(&k->blocks,
+    sizeof(check_pair_t));
+  p->value = a;
+  p->member = b;
+  p->id = id;
+  p->next = k->pairs;
+  k->pairs = p;
+  k->pair_count++;
+  return p;
+}
+
+static bool has_pair(check_pairs_t* pairs, check_pair_t* pair)
+{
+  for(; pairs != NULL; pairs = pairs->rest)
+  {
+    if(pairs->pair->id == pair->id)
+      return true;
+  }
+
+  return false;
+}
+
+static check_pairs_t* make_check_pairs(check_t* k, check_pair_t* pair,
+  check_pairs_t* rest)
+{
+  for(check_pairs_t* p = pair->sets; p != NULL; p = p->next)
+  {
+    if(p->rest == rest)
+      return p;
+  }
+
+  check_pairs_t* p = (check_pairs_t*)check_alloc(&k->blocks,
+    sizeof(check_pairs_t));
+  p->pair = pair;
+  p->rest = rest;
+  p->next = pair->sets;
+  pair->sets = p;
+  return p;
+}
+
+// The set with `pair` added. The pairs in a set have different ids, and the
+// highest id is first.
+static check_pairs_t* add_check_pair(check_t* k, check_pairs_t* pairs,
+  check_pair_t* pair)
+{
+  if((pairs == NULL) || (pairs->pair->id < pair->id))
+    return make_check_pairs(k, pair, pairs);
+
+  if(pairs->pair->id == pair->id)
+    return pairs;
+
+  return make_check_pairs(k, pairs->pair,
+    add_check_pair(k, pairs->rest, pair));
+}
+
+// Whether `type`, an empty interface or an intersection of them, can hold the
+// tuple type t.
+static bool iface_holds(compile_t* c, ast_t* type, reach_type_t* t)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
+    {
+      if(!iface_holds(c, p, t))
+        return false;
+    }
+
+    return true;
+  }
+
+  // As in iface_match, an interface that reach doesn't have counts as a match.
+  reach_type_t* iface = reach_type(c->reach, type, c->opt);
+  pony_assert(iface != NULL);
+  return (iface == NULL) || reach_has_subtype(iface, t);
+}
+
+// A tuple type that has_object has looked into.
+typedef struct check_looked_t
+{
+  reach_type_t* tuple;
+  struct check_looked_t* next;
+} check_looked_t;
+
+// Whether a value of the type t can have an object whose trace depends on a
+// capability.
+static bool has_object(compile_t* c, reach_type_t* t, check_looked_t** looked,
+  check_block_t** blocks)
+{
+  if(t->is_trait)
+  {
+    size_t i = HASHMAP_BEGIN;
+    reach_type_t* sub;
+
+    while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+    {
+      if(sub->used && has_object(c, sub, looked, blocks))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(t->underlying != TK_TUPLETYPE)
+    return object_mode_matters(t);
+
+  // A tuple type can hold itself, such as (Any val, U8).
+  for(check_looked_t* p = *looked; p != NULL; p = p->next)
+  {
+    if(p->tuple == t)
+      return false;
+  }
+
+  check_looked_t* p = (check_looked_t*)check_alloc(blocks,
+    sizeof(check_looked_t));
+  p->tuple = t;
+  p->next = *looked;
+  *looked = p;
+
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(has_object(c, t->fields[i].type, looked, blocks))
+      return true;
+  }
+
+  return false;
+}
+
+// Adds the capability `cap` of an empty interface to `leaf`, if a value of the
+// type t has an object whose trace depends on it. The interface holds the
+// value, or a tuple that the value is in.
+static void add_iface_cap(compile_t* c, trace_leaf_t* leaf, token_id cap,
+  reach_type_t* t)
+{
+  check_looked_t* looked = NULL;
+  check_block_t* blocks = NULL;
+  bool found = has_object(c, t, &looked, &blocks);
+  check_free(blocks);
+
+  if(!found)
+    return;
+
+  trace_caps_add(&leaf->caps, cap);
+
+  if((cap == TK_ISO) || (cap == TK_TRN))
+    leaf->unique_tuple = true;
+}
+
+// Whether the element type `type` can hold a value of the concrete type t,
+// ignoring capabilities. If t is a tuple type, this covers only the empty
+// interfaces in `type`, and the caller compares t with the tuple types in it.
+// Adds the capabilities that `type` gives the value to `leaf`. The caller
+// passes an empty leaf, or NULL if it doesn't need them. Apart from tuple
+// types, this is value_match at compile time, for a type that isn't bare. It
+// leaves out shared types (see shared_types), because a value needs them only
+// in code that two types share.
+static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
+  trace_leaf_t* leaf)
+{
+  if(t->underlying == TK_TUPLETYPE)
+  {
+    ast_t* tuples;
+    ast_t* ifaces;
+    trace_holder_split(type, &tuples, &ifaces, c->opt);
+    bool holds = false;
+
+    for(ast_t* x = ast_child(ifaces); x != NULL; x = ast_sibling(x))
+    {
+      if(iface_holds(c, x, t))
+      {
+        if(leaf != NULL)
+          add_iface_cap(c, leaf, trace_member_cap(x), t);
+
+        holds = true;
+      }
+    }
+
+    ast_free_unattached(tuples);
+    ast_free_unattached(ifaces);
+    return holds;
+  }
+
+  if(t->underlying == TK_STRUCT)
+  {
+    ast_t* unfolded;
+    ast_t* nominal = unfold_alias(type, &unfolded);
+    bool holds = is_struct_type(nominal) && same_nominal(c, t, nominal);
+
+    if(unfolded != NULL)
+      ast_free_unattached(unfolded);
+
+    if(holds && (leaf != NULL))
+    {
+      reach_type_t* target;
+      token_id cap = struct_target(c, type, &target);
+
+      if((target != NULL) && !is_pointer(target->ast))
+        trace_caps_add(&leaf->caps, cap);
+    }
+
+    return holds;
+  }
+
+  object_type_t object;
+  object_type_init(c, &object, type);
+  bool probed = (leaf != NULL) && takes_fallback(c) && object_mode_matters(t) &&
+    (trace_type(type, c) == TRACE_DYNAMIC);
+  probed_holder_t probe;
+
+  if(probed)
+    probed_holder_init(c, &probe, &object, type);
+
+  uint8_t mask = member_mask(c, &object, t, false, probed ? &probe : NULL);
+
+  if(probed)
+    probed_holder_destroy(&probe);
+
+  object_type_destroy(&object);
+
+  if((leaf != NULL) && object_mode_matters(t))
+    leaf->caps = mask_caps(mask);
+
+  return mask != 0;
+}
+
+// Whether `type` has a tuple type of n elements (see trace_holder_split).
+static bool has_tuple(compile_t* c, ast_t* type, size_t n)
+{
+  ast_t* tuples;
+  ast_t* ifaces;
+  trace_holder_split(type, &tuples, &ifaces, c->opt);
+  bool found = false;
+
+  for(ast_t* x = ast_child(tuples); (x != NULL) && !found; x = ast_sibling(x))
+    found = ast_childcount(x) == n;
+
+  ast_free_unattached(tuples);
+  ast_free_unattached(ifaces);
+  return found;
+}
+
+// Whether `type` has a tuple type with an element of a bare type, at any depth.
+static bool has_bare_element(compile_t* c, ast_t* type)
+{
+  ast_t* tuples;
+  ast_t* ifaces;
+  trace_holder_split(type, &tuples, &ifaces, c->opt);
+  bool found = false;
+
+  for(ast_t* x = ast_child(tuples); (x != NULL) && !found; x = ast_sibling(x))
+  {
+    for(ast_t* e = ast_child(x); (e != NULL) && !found; e = ast_sibling(e))
+    {
+      ast_t* unfolded;
+      ast_t* elem = unfold_alias(e, &unfolded);
+      found = (bare_element(c, elem) == BARE_BY_TYPE) ||
+        has_bare_element(c, elem);
+
+      if(unfolded != NULL)
+        ast_free_unattached(unfolded);
+    }
+  }
+
+  ast_free_unattached(tuples);
+  ast_free_unattached(ifaces);
+  return found;
+}
+
+// Whether the element type `type` can hold element `index` of a tuple that has
+// the descriptor of `tuple`. The element is a concrete value and not a tuple.
+// This is what tuple_matcher_body does for such an element, at compile time.
+// See may_be_held_as_bare for `stopped`.
+static bare_relation_t element_held(compile_t* c, reach_type_t* tuple,
+  size_t index, ast_t* type, ast_t* stopped)
+{
+  reach_type_t* t = tuple->fields[index].type;
+  bare_element_t bare = bare_element(c, type);
+
+  if(bare == BARE_BY_TYPE)
+    return may_be_held_as_bare(c, tuple, index, type, stopped);
+
+  bool holds = (t->bare_method != NULL) ? (bare == BARE_ALWAYS) :
+    type_holds(c, type, t, NULL);
+  return holds ? BARE_RELATED : BARE_UNRELATED;
+}
+
+static int compare_type_names(const void* a, const void* b)
+{
+  return strcmp((*(reach_type_t* const*)a)->name,
+    (*(reach_type_t* const*)b)->name);
+}
+
+// The run-time types that a value of the type t can have. They are in the order
+// of their names, so the error doesn't depend on the order of a hash map.
+static check_types_t* find_check_types(check_t* k, reach_type_t* t)
+{
+  for(check_types_t* p = k->types; p != NULL; p = p->next)
+  {
+    if(p->t == t)
+      return p;
+  }
+
+  check_types_t* p = (check_types_t*)check_alloc(&k->blocks,
+    sizeof(check_types_t));
+  p->t = t;
+  p->next = k->types;
+  k->types = p;
+
+  if(!t->is_trait)
+  {
+    p->types = (reach_type_t**)check_alloc(&k->blocks, sizeof(reach_type_t*));
+    p->types[p->count++] = t;
+    return p;
+  }
+
+  p->types = (reach_type_t**)check_alloc(&k->blocks,
+    reach_type_cache_size(&t->subtypes) * sizeof(reach_type_t*));
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    if(sub->used)
+      p->types[p->count++] = sub;
+  }
+
+  qsort(p->types, p->count, sizeof(reach_type_t*), compare_type_names);
+  return p;
+}
+
+// Whether the cell can hold a value of the type slot->types->types[index].
+static check_hold_t* cell_holds(check_t* k, check_slot_t* slot,
+  check_cell_t* cell, size_t index)
+{
+  if(cell->holds == NULL)
+    cell->holds = (check_hold_t*)check_alloc(slot->blocks,
+      slot->types->count * sizeof(check_hold_t));
+
+  check_hold_t* h = &cell->holds[index];
+
+  if(h->known)
+    return h;
+
+  reach_type_t* t = slot->types->types[index];
+  h->known = true;
+
+  if(cell->type == NULL)
+  {
+    h->holds = true;
+    add_iface_cap(k->c, &h->leaf, cell->cap, t);
+    return h;
+  }
+
+  h->open = (t->underlying == TK_TUPLETYPE) &&
+    has_tuple(k->c, cell->type, t->field_count);
+  h->holds = type_holds(k->c, cell->type, t, &h->leaf);
+  return h;
+}
+
+static bool leaf_same(const trace_leaf_t* a, const trace_leaf_t* b)
+{
+  return (caps_mask(&a->caps) == caps_mask(&b->caps)) &&
+    (a->unique_tuple == b->unique_tuple);
+}
+
+static bool row_same_but_pairs(const check_row_t* a, const check_row_t* b)
+{
+  return (a->cells == b->cells) && leaf_same(&a->leaf, &b->leaf);
+}
+
+static bool rows_same(const check_row_t* a, const check_row_t* b)
+{
+  while((a != NULL) && (b != NULL))
+  {
+    if((a->pairs != b->pairs) || !row_same_but_pairs(a, b))
+      return false;
+
+    a = a->next;
+    b = b->next;
+  }
+
+  return a == b;
+}
+
+// Adds a copy of `from` with the given cells to the end of the list at `*tail`.
+static check_row_t* add_check_row(check_block_t** blocks, check_row_t*** tail,
+  check_row_t* from, check_cell_t* cells)
+{
+  check_row_t* row = (check_row_t*)check_alloc(blocks, sizeof(check_row_t));
+  *row = *from;
+  row->cells = cells;
+  row->next = NULL;
+  **tail = row;
+  *tail = &row->next;
+  return row;
+}
+
+static bool has_pairs(check_pairs_t* pairs, check_pairs_t* others)
+{
+  for(; others != NULL; others = others->rest)
+  {
+    if(!has_pair(pairs, others->pair))
+      return false;
+  }
+
+  return true;
+}
+
+// Adds a copy of `row` to the end of the list. If two rows differ only in their
+// pairs, and one has all pairs of the other, the list keeps only the other.
+// That row holds the value whenever the one with more pairs does, and both give
+// the object the same capabilities. Without this, each level of unions in
+// tuples could double the number of rows.
+static void merge_check_row(check_block_t** blocks, check_row_t** list,
+  check_row_t* row)
+{
+  while(*list != NULL)
+  {
+    check_row_t* other = *list;
+
+    if(row_same_but_pairs(other, row))
+    {
+      if(has_pairs(row->pairs, other->pairs))
+        return;
+
+      if(has_pairs(other->pairs, row->pairs))
+      {
+        *list = other->next;
+        continue;
+      }
+    }
+
+    list = &other->next;
+  }
+
+  add_check_row(blocks, &list, row, row->cells);
+}
+
+// Whether the check already continued from these rows at this slot. If so, the
+// slots after it would give the same result again. If not, adds the rows.
+static bool seen_rows(check_slot_t* slot, check_row_t* rows)
+{
+  for(check_seen_t* s = slot->seen; s != NULL; s = s->next)
+  {
+    if(rows_same(s->rows, rows))
+      return true;
+  }
+
+  check_seen_t* s = (check_seen_t*)check_alloc(slot->blocks,
+    sizeof(check_seen_t));
+  check_row_t** tail = &s->rows;
+
+  for(check_row_t* row = rows; row != NULL; row = row->next)
+    add_check_row(slot->blocks, &tail, row, row->cells);
+
+  s->next = slot->seen;
+  slot->seen = s;
+  return false;
+}
+
+// The rows that can hold the value of `slot`, a bare value or a pointer.
+static check_row_t* line_up_bare(check_t* k, check_block_t** blocks,
+  check_slot_t* slot, check_row_t* rows)
+{
+  compile_t* c = k->c;
+  check_row_t* result = NULL;
+
+  for(check_row_t* row = rows; row != NULL; row = row->next)
+  {
+    // An empty interface can't hold a tuple with a bare element or a pointer.
+    if(row->cells->type == NULL)
+      continue;
+
+    ast_t* unfolded;
+    ast_t* type = unfold_alias(row->cells->type, &unfolded);
+    check_row_t next = *row;
+    next.cells = row->cells->next;
+    ast_t* stopped = ast_from(type, TK_UNIONTYPE);
+    bare_relation_t related = element_held(c, slot->tuple, slot->index, type,
+      stopped);
+
+    if(related == BARE_RELATED)
+      merge_check_row(blocks, &result, &next);
+
+    // The row holds the value if any one of the types is related, so each of
+    // them gets a row.
+    for(ast_t* x = ast_child(stopped);
+      (related == BARE_UNDECIDED) && (x != NULL); x = ast_sibling(x))
+    {
+      next.pairs = add_check_pair(k, row->pairs, find_check_pair(k, x, type));
+      merge_check_row(blocks, &result, &next);
+    }
+
+    ast_free_unattached(stopped);
+
+    if(unfolded != NULL)
+      ast_free_unattached(unfolded);
+  }
+
+  return result;
+}
+
+// The rows that can hold a value of the type slot->types->types[index]. With
+// `follow`, each row gets the capabilities for that value.
+static check_row_t* line_up_value(check_t* k, check_block_t** blocks,
+  check_slot_t* slot, size_t index, check_row_t* rows, bool follow)
+{
+  check_row_t* result = NULL;
+
+  for(check_row_t* row = rows; row != NULL; row = row->next)
+  {
+    check_hold_t* h = cell_holds(k, slot, row->cells, index);
+
+    if(!h->holds)
+      continue;
+
+    check_row_t next = *row;
+    next.cells = row->cells->next;
+
+    if(follow)
+      next.leaf = h->leaf;
+
+    merge_check_row(blocks, &result, &next);
+  }
+
+  return result;
+}
+
+// Whether the rest of the slots can still lead to a conflict. They can only
+// remove a row, or replace it with rows for the types in one of its cells.
+static bool can_conflict(check_slot_t* slots, check_row_t* rows,
+  reach_type_t* object)
+{
+  // Without an object to follow yet, a later slot can give one.
+  bool leaves = (object == NULL) && (slots != NULL);
+  bool pairs = false;
+
+  for(check_row_t* row = rows; row != NULL; row = row->next)
+  {
+    leaves |= !leaf_same(&row->leaf, &rows->leaf);
+
+    // If all rows need the same pairs, all of them match or none does.
+    pairs |= row->pairs != rows->pairs;
+
+    for(check_cell_t* cell = row->cells; cell != NULL; cell = cell->next)
+      pairs |= cell->bare;
+  }
+
+  return leaves && pairs;
+}
+
+// The order in which to compare the elements of a tuple. The bare ones go
+// first, because without an undecided pair the others often need no work. The
+// abstract ones go last, because each type that can be there is compared
+// separately.
+static int slot_order(reach_type_t* t)
+{
+  if((t->bare_method != NULL) || is_pointer(t->ast))
+    return 0;
+
+  if(t->is_trait)
+    return 3;
+
+  return (t->underlying == TK_TUPLETYPE) ? 2 : 1;
+}
+
+static void line_up(check_t* k, check_slot_t* slots, check_row_t* rows,
+  reach_type_t* object);
+
+// Adds a cell for the slot to the front of the row's cells: element
+// `slot->index` of `tuple`, or, if `tuple` is NULL, an element of a tuple that
+// an empty interface with the capability `cap` holds. Rows with the same types
+// from this slot on share their cells, so merge_check_row can compare pointers.
+static void add_check_cell(check_t* k, check_slot_t* slot, check_row_t* row,
+  ast_t* tuple, token_id cap)
+{
+  ast_t* type = (tuple != NULL) ? ast_childidx(tuple, slot->index) : NULL;
+
+  for(check_cell_t* x = slot->cells; x != NULL; x = x->down)
+  {
+    if((x->next == row->cells) && (x->cap == cap) &&
+      ((x->type == type) || ((x->type != NULL) && (type != NULL) &&
+      holder_type_same(x->type, type, keys_unordered(k->c)))))
+    {
+      row->cells = x;
+      return;
+    }
+  }
+
+  check_cell_t* cell = (check_cell_t*)check_alloc(slot->blocks,
+    sizeof(check_cell_t));
+
+  if(type != NULL)
+  {
+    cell->type = type;
+    cell->bare = has_bare_element(k->c, type);
+  }
+
+  cell->cap = cap;
+  cell->next = row->cells;
+  cell->down = slot->cells;
+  slot->cells = cell;
+  row->cells = cell;
+}
+
+// Compares a value of the tuple type t in the slot before `rest`. Each of its
+// elements gets a slot, and each tuple type or empty interface that may hold it
+// gets a row.
+static void line_up_tuple(check_t* k, reach_type_t* t, check_slot_t* rest,
+  check_row_t* rows, reach_type_t* object)
+{
+  compile_t* c = k->c;
+  check_block_t* blocks = NULL;
+  size_t n = t->field_count;
+  check_slot_t* all = (check_slot_t*)check_alloc(&blocks,
+    n * sizeof(check_slot_t));
+  check_slot_t* slots = rest;
+  size_t count = 0;
+
+  for(int o = 3; o >= 0; o--)
+  {
+    for(size_t i = 0; i < n; i++)
+    {
+      if(slot_order(t->fields[i].type) != o)
+        continue;
+
+      check_slot_t* slot = &all[count++];
+      slot->tuple = t;
+      slot->index = i;
+      slot->types = (o != 0) ? find_check_types(k, t->fields[i].type) : NULL;
+      slot->blocks = &blocks;
+      slot->next = slots;
+      slots = slot;
+    }
+  }
+
+  pony_assert(count == n);
+
+  // Owns the types that the new cells point to.
+  ast_t* owner = ast_from(k->holder, TK_UNIONTYPE);
+  check_row_t* result = NULL;
+  check_row_t** tail = &result;
+
+  for(check_row_t* row = rows; row != NULL; row = row->next)
+  {
+    check_cell_t* cell = row->cells;
+
+    if(cell->type == NULL)
+    {
+      check_row_t* next = add_check_row(&blocks, &tail, row, cell->next);
+
+      for(size_t i = 0; i < n; i++)
+        add_check_cell(k, &all[i], next, NULL, cell->cap);
+
+      continue;
+    }
+
+    ast_t* tuples;
+    ast_t* ifaces;
+    trace_holder_split(cell->type, &tuples, &ifaces, c->opt);
+    ast_append(owner, tuples);
+    ast_append(owner, ifaces);
+
+    for(ast_t* x = ast_child(tuples); x != NULL; x = ast_sibling(x))
+    {
+      if(ast_childcount(x) != n)
+        continue;
+
+      check_row_t* next = add_check_row(&blocks, &tail, row, cell->next);
+
+      for(size_t i = 0; i < n; i++)
+        add_check_cell(k, &all[i], next, x, TK_NONE);
+    }
+
+    for(ast_t* x = ast_child(ifaces); x != NULL; x = ast_sibling(x))
+    {
+      if(!iface_holds(c, x, t))
+        continue;
+
+      check_row_t* next = add_check_row(&blocks, &tail, row, cell->next);
+
+      for(size_t i = 0; i < n; i++)
+        add_check_cell(k, &all[i], next, NULL, trace_member_cap(x));
+    }
+  }
+
+  line_up(k, slots, result, object);
+  ast_free_unattached(owner);
+  check_free(blocks);
+}
+
+// Reports an error for each two rows between which an undecided pair decides,
+// if that changes the trace mode of `object`. All slots have been compared.
+static void check_rows(check_t* k, check_block_t** blocks, check_row_t* rows,
+  reach_type_t* object)
+{
+  size_t count = 0;
+  size_t pair_count = 0;
+
+  for(check_row_t* row = rows; row != NULL; row = row->next)
+  {
+    count++;
+
+    for(check_pairs_t* p = row->pairs; p != NULL; p = p->rest)
+      pair_count++;
+  }
+
+  trace_row_t* modes = (trace_row_t*)check_alloc(blocks,
+    count * sizeof(trace_row_t));
+  size_t* checks = (size_t*)check_alloc(blocks, pair_count * sizeof(size_t));
+  size_t i = 0;
+
+  for(check_row_t* row = rows; row != NULL; row = row->next, i++)
+  {
+    modes[i].leaf = row->leaf;
+    modes[i].checks = checks;
+
+    for(check_pairs_t* p = row->pairs; p != NULL; p = p->rest)
+      modes[i].checks[modes[i].check_count++] = p->pair->id;
+
+    checks += modes[i].check_count;
+  }
+
+  i = 0;
+
+  // codegen_hold_report keeps one of the reports for each traced type.
+  for(check_row_t* row = rows; row != NULL; row = row->next, i++)
+  {
+    size_t j = 0;
+
+    for(check_row_t* other = rows; other != NULL; other = other->next, j++)
+    {
+      if(!trace_row_changes(modes, count, i, j))
+        continue;
+
+      for(check_pairs_t* p = other->pairs; p != NULL; p = p->rest)
+      {
+        if(!has_pair(row->pairs, p->pair))
+          report_undecided_bare(k, p->pair, object);
+      }
+    }
+  }
+}
+
+// Compares the values of the slots with the rows. `object` is the type of the
+// object that the check follows, or NULL if it doesn't follow one yet.
+static void line_up(check_t* k, check_slot_t* slots, check_row_t* rows,
+  reach_type_t* object)
+{
+  check_block_t* blocks = NULL;
+
+  while((slots != NULL) && (rows != NULL) && (slots->types == NULL))
+  {
+    rows = line_up_bare(k, &blocks, slots, rows);
+    slots = slots->next;
+  }
+
+  if((rows == NULL) || !can_conflict(slots, rows, object))
+  {
+    check_free(blocks);
+    return;
+  }
+
+  if(slots == NULL)
+  {
+    check_rows(k, &blocks, rows, object);
+    check_free(blocks);
+    return;
+  }
+
+  if(seen_rows(slots, rows))
+  {
+    check_free(blocks);
+    return;
+  }
+
+  for(size_t i = 0; i < slots->types->count; i++)
+  {
+    // A tuple is compared element by element only if a row has a tuple type for
+    // it. So each time, the types of the rows lose one level of tuples, and
+    // this ends even when a tuple type can hold itself.
+    reach_type_t* t = slots->types->types[i];
+    bool open = false;
+
+    for(check_row_t* row = rows; (row != NULL) && !open; row = row->next)
+      open = cell_holds(k, slots, row->cells, i)->open;
+
+    if(open)
+    {
+      line_up_tuple(k, t, slots->next, rows, object);
+      continue;
+    }
+
+    // The object to follow can be this value or a value in a later slot.
+    if(object == NULL)
+      line_up(k, slots->next, line_up_value(k, &blocks, slots, i, rows, true),
+        t);
+
+    line_up(k, slots->next, line_up_value(k, &blocks, slots, i, rows, false),
+      object);
+  }
+
+  check_free(blocks);
+}
+
+// Reports an error for each traced type in which an undecided check of two bare
+// types changes the trace mode of an object. The trace takes the types as
+// related. So without the error, the collector could free objects that the
+// program can still reach through an object in the value.
+//
+// The check covers each tuple type that the program uses. For a union that is
+// stored in place, it covers only the tuple type that the union is stored as.
+// may_be_held_as_bare compares the bare elements of its other tuples.
+static void check_undecided_bare(compile_t* c)
+{
+  reach_use_parts(c->reach, c->opt);
+  check_t k;
+  memset(&k, 0, sizeof(check_t));
+  k.c = c;
+
+  for(holder_trace_t* h = c->holder_trace_first; h != NULL; h = h->next)
+  {
+    if(!has_bare_element(c, h->type))
+      continue;
+
+    k.holder = h->type;
+    check_cell_t cell;
+    memset(&cell, 0, sizeof(check_cell_t));
+    cell.type = h->type;
+    check_row_t row;
+    memset(&row, 0, sizeof(check_row_t));
+    row.cells = &cell;
+    ast_t* stored = type_with_storage(h->type, c->opt);
+
+    // As in stored_union_trace_body, each value has the descriptor of the type
+    // that the union is stored as.
+    if((stored != NULL) && (type_stored_union(stored) != NULL))
+    {
+      k.value = reach_type(c->reach, stored, c->opt);
+      pony_assert(k.value != NULL);
+      line_up_tuple(&k, k.value, NULL, &row, NULL);
+      ast_free_unattached(stored);
+      continue;
+    }
+
+    ast_free_unattached(stored);
+    size_t i = HASHMAP_BEGIN;
+
+    while((k.value = reach_types_next(&c->reach->types, &i)) != NULL)
+    {
+      if(k.value->used && (k.value->underlying == TK_TUPLETYPE))
+        line_up_tuple(&k, k.value, NULL, &row, NULL);
+    }
+  }
+
+  for(check_bare_t* b = k.bare_types; b != NULL; b = b->next)
+    ast_free_unattached(b->type);
+
+  check_free(k.blocks);
+}
+
 void gentrace_holder_bodies(compile_t* c)
 {
   pony_assert(!c->holder_traces_done);
@@ -4971,6 +6186,18 @@ void gentrace_holder_bodies(compile_t* c)
         emitted = true;
       }
     }
+  }
+
+  if(c->undecided_bare != NULL)
+    check_undecided_bare(c);
+
+  while(c->undecided_bare != NULL)
+  {
+    undecided_bare_t* u = c->undecided_bare;
+    c->undecided_bare = u->next;
+    ast_free_unattached(u->value);
+    ast_free_unattached(u->member);
+    POOL_FREE(undecided_bare_t, u);
   }
 
   while(c->shared_types != NULL)

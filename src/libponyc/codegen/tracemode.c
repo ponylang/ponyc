@@ -422,3 +422,76 @@ void trace_holder_split(ast_t* holder, ast_t** tuples, ast_t** ifaces,
 
   ast_free_unattached(members);
 }
+
+static bool has_check(const trace_row_t* row, size_t check)
+{
+  for(size_t i = 0; i < row->check_count; i++)
+  {
+    if(row->checks[i] == check)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the row matches when only the checks of `a` and `b` hold.
+static bool matches_with(const trace_row_t* row, const trace_row_t* a,
+  const trace_row_t* b)
+{
+  for(size_t i = 0; i < row->check_count; i++)
+  {
+    if(!has_check(a, row->checks[i]) && !has_check(b, row->checks[i]))
+      return false;
+  }
+
+  return true;
+}
+
+static void add_leaf(trace_leaf_t* to, const trace_leaf_t* from)
+{
+  to->caps.tag |= from->caps.tag;
+  to->caps.local |= from->caps.local;
+  to->caps.val |= from->caps.val;
+  to->caps.unique |= from->caps.unique;
+  to->unique_tuple |= from->unique_tuple;
+}
+
+// The trace mode of the object when only the checks of `a` and `b` hold.
+static int matching_mode(const trace_row_t* rows, size_t count,
+  const trace_row_t* a, const trace_row_t* b)
+{
+  trace_leaf_t sum = {{false, false, false, false}, false};
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(matches_with(&rows[i], a, b))
+      add_leaf(&sum, &rows[i].leaf);
+  }
+
+  int mode = trace_caps_mode(&sum.caps);
+
+  if(sum.unique_tuple)
+    trace_unique_tuple_modes(&mode, 1);
+
+  return mode;
+}
+
+// Why it's enough to compare two rows at a time: if some answers give the
+// object another mode than it has if all checks hold, this function returns
+// true for some two rows.
+//
+// For a set of answers, one of the rows that match decides the mode: the first
+// that has `tag`, then `ref`, `box` or `unique_tuple`, then `val`, then `iso`
+// or `trn`. If only that row's checks hold, fewer rows match, but it still
+// does, so the mode stays the same.
+//
+// Let A be the row that decides for the given answers, and B the row that
+// decides if all checks hold. With only A's checks, the mode is that of the
+// given answers. With the checks of A and B, it's that of all checks. The two
+// modes differ, so the function returns true for A and B.
+bool trace_row_changes(const trace_row_t* rows, size_t count, size_t index,
+  size_t other)
+{
+  return matching_mode(rows, count, &rows[index], &rows[index]) !=
+    matching_mode(rows, count, &rows[index], &rows[other]);
+}

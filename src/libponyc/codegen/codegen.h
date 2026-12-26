@@ -383,6 +383,10 @@ typedef struct compile_t
   struct tuple_matcher_t* tuple_matchers;
   size_t tuple_matcher_count;
 
+  // The pairs of types for which bare_types_related in gentrace.c is
+  // BARE_UNDECIDED. gentrace_holder_bodies frees the list.
+  struct undecided_bare_t* undecided_bare;
+
   // The results of shared_types in gentrace.c, one for each type.
   // gentrace_holder_bodies frees the list.
   struct shared_types_t* shared_types;
@@ -445,8 +449,10 @@ void codegen_cleanup(compile_t* c);
  * struct that it is compared with. Of the errors for one of these, the one that
  * codegen_report_held would report first stays.
  *
- * For a struct, the caller first puts the two types in order with
- * codegen_order_types, so that a pair is reported once.
+ * If the order of the two types in an error has no meaning, the caller puts
+ * them in order with codegen_order_types before it makes the frame. Then the
+ * text doesn't depend on which type came first, and a pair of structs is
+ * reported once.
  *
  * `other_type` and `method` can be NULL. See held_report_t.
  */

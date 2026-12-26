@@ -1377,7 +1377,7 @@ class val Grow[X] is HasNext
   fun next(): Grow[Wrap[X]] => Grow[Wrap[X]]
 ```
 
-There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two only come up when a generic type is used with type arguments that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match.
+There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two come up when a generic type is used with type arguments that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match. The last one also comes up for some unions of tuples with bare lambdas. For those, give the object beside the lambda the same capability in each tuple, or use simpler types in the lambdas.
 
 ## Reject some matches on a union of one generic type with different capabilities
 

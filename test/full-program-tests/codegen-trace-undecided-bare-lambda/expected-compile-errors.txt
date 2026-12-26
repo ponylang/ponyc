@@ -1,0 +1,140 @@
+main.pony:87:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:87:7: type to trace: ((Two, C1 ref) | (Three, C1 tag) | None val)
+    main.pony:87:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:87:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:87:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, C1)
+    main.pony:87:7: the tuples of the union give different capabilities to the value of this type in that tuple: C1
+    main.pony:87:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+    main.pony:87:7: this can happen with very large types, with long chains of constraints or type aliases, with more than 8 iso or trn types in the type arguments of the two types together, with a recursive type alias that holds an iso or trn type, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, simplify the types
+main.pony:91:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:91:7: type to trace: ((Two, C2 ref) | (Three, C2 val) | None val)
+    main.pony:91:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:91:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:91:7: the program uses this tuple type, which a value here can have: (@{(GrowThree[U8]): None}, C2)
+    main.pony:91:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:94:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:94:7: type to trace: (((Two, U8 val), C3 ref) | ((Three, U8 val), C3 tag) | None val)
+    main.pony:94:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:94:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:94:7: the program uses this tuple type, which a value here can have: ((@{(GrowTwo[U8]): None}, U8), C3)
+    main.pony:94:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:96:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:96:7: type to trace: ((Two, (C4 ref, U8 val)) | (Three, (C4 tag, U8 val)) | None val)
+    main.pony:96:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:96:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:96:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, ((Any, U8) | (C14, U8) | None))
+    main.pony:96:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:99:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:99:7: type to trace: ((Two, S1 ref) | (Three, S1 tag) | None val)
+    main.pony:99:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:99:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:99:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, S1)
+    main.pony:99:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:100:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:100:7: type to trace: ((Two, NullablePointer[S2 ref] ref) | (Three, NullablePointer[S2 ref] tag) | None val)
+    main.pony:100:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:100:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:100:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, NullablePointer[S2 ref])
+    main.pony:100:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:104:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:104:7: type to trace: ((Two, (S3 ref, U8 val)) | (Three, (S3 tag, U8 val)) | None val)
+    main.pony:104:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:104:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:104:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, (S3, U8))
+    main.pony:104:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:109:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:109:7: type to trace: ((Two, C13 ref) | (Three, C13 val) | (U8 val, C13 tag) | None val)
+    main.pony:109:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:109:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:109:7: the program uses this tuple type, which a value here can have: (@{(GrowThree[U8]): None}, C13)
+    main.pony:109:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:114:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:114:7: type to trace: ((Two, (String val | U8 val), I ref) | (Three, (String val | U8 val), J tag) | None val)
+    main.pony:114:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:114:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:114:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, (String | U8), I)
+    main.pony:114:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:118:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:118:7: type to trace: ((Two, (C5 ref | String val)) | (Three, (C5 tag | String val)) | None val)
+    main.pony:118:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:118:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:118:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, (C5 | String))
+    main.pony:118:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:122:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:122:7: type to trace: ((U8 val, ((Two, C6 ref) | (Three, C6 tag) | None val)) | None val)
+    main.pony:122:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:122:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:122:7: the program uses this tuple type, which a value here can have: (U8, ((@{(GrowTwo[U8]): None}, C6) | (@{(GrowThree[U8]): None}, C6) | None))
+    main.pony:122:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:127:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:127:7: type to trace: ((Pointer[None val] tag, C7 ref) | (Three, C7 tag) | None val)
+    main.pony:127:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:127:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:127:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, C7)
+    main.pony:127:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:133:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:133:7: type to trace: ((Pointer[None val] tag, Two, C9 ref) | (@{(): None} val, Three, C9 tag) | None val)
+    main.pony:133:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:133:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:133:7: the program uses this tuple type, which a value here can have: (Pointer[None val], @{(GrowTwo[U8]): None}, C9)
+    main.pony:133:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:140:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:140:7: type to trace: ((Three, @{(String ref): None} val, C10 ref) | (Four, @{(String val): None} val, C10 tag) | None val)
+    main.pony:140:7: the compiler compared this type: @{(GrowFour[U8]): None}
+    main.pony:140:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:140:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, Pointer[None val], C10)
+    main.pony:140:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:148:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:148:7: type to trace: ((Three, C11 ref) | (Two, C11 tag) | (Four, C11 ref) | None val)
+    main.pony:148:7: the compiler compared this type: @{(GrowFour[U8]): None}
+    main.pony:148:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:148:7: the program uses this tuple type, which a value here can have: (@{(GrowFour[U8]): None}, C11)
+    main.pony:148:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:153:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:153:7: type to trace: ((Two, ((Any ref, U8 val) | (C14 tag, U8 val) | None val)) | (Three, ((Any ref, U8 val) | None val)) | None val)
+    main.pony:153:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:153:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:153:7: the program uses this tuple type, which a value here can have: (@{(GrowThree[U8]): None}, ((Any, U8) | None))
+    main.pony:153:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:160:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:160:7: type to trace: ((Two, (C15 ref | String val), (C16 ref | C17 ref)) | (Three, (C15 ref | String val), C16 ref) | (Three, (C15 tag | String val), C17 ref) | None val)
+    main.pony:160:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:160:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:160:7: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, (C15 | String), (C16 | C17))
+    main.pony:160:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:167:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:167:7: type to trace: ((@{(Gives1): None} val, C18 ref) | (@{(GivesOther): None} val, C18 tag) | None val)
+    main.pony:167:7: the compiler compared this type: @{(Gives1): None}
+    main.pony:167:7: with this type: @{(GivesOther): None}
+    main.pony:167:7: the program uses this tuple type, which a value here can have: (@{(Gives1): None}, C18)
+    main.pony:167:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:170:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:170:7: type to trace: ((@{(Gives2): None} val, C19 ref) | (@{(GivesOther): None} val, C19 tag) | None val)
+    main.pony:170:7: the compiler compared this type: @{(Gives2): None}
+    main.pony:170:7: with this type: @{(GivesOther): None}
+    main.pony:170:7: the program uses this tuple type, which a value here can have: (@{(Gives2): None}, C19)
+    main.pony:170:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:178:5: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:178:5: type to trace: ((Pointer[None val] tag, C20 ref, ((Two, C21 ref) | (Three, C21 tag) | None val)) | (Two, C20 tag, ((Two, C21 ref) | (Three, C21 tag) | None val)))
+    main.pony:178:5: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:178:5: with this type: @{(GrowTwo[U8]): None}
+    main.pony:178:5: the program uses this tuple type, which a value here can have: (Pointer[None val], (C20 | C20), ((@{(GrowTwo[U8]): None}, C21) | (@{(GrowThree[U8]): None}, C21) | None))
+    main.pony:178:5: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:182:56: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:182:56: type to trace: ((Two, C22 ref) | (Three, C22 tag) | None val)
+    main.pony:182:56: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:182:56: with this type: @{(GrowTwo[U8]): None}
+    main.pony:182:56: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, C22)
+    main.pony:182:56: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:189:7: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:189:7: type to trace: (((C23 ref | String val), ((Pointer[None val] tag, (C24 ref | I64 val)) | (Pointer[None val] tag, (String val | I32 val)) | None val)) | ((C23 tag | String val), ((Two, (C24 ref | I64 val)) | (Three, C24 ref) | (Three, String val) | None val)) | ((C23 ref | I16 val), ((Three, C24 ref) | (Three, String val) | None val)) | None val)
+    main.pony:189:7: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:189:7: with this type: @{(GrowTwo[U8]): None}
+    main.pony:189:7: the program uses this tuple type, which a value here can have: ((C23 | String), ((Pointer[None val], (C24 | I64)) | (Pointer[None val], (String | I32)) | None))
+    main.pony:189:7: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
+main.pony:223:50: the compiler can't decide how to trace a value of this type for garbage collection. The compiled program compares the type of a bare lambda in a tuple to find which tuple of a union the value matches, and a check of two bare lambda types stopped before it decided
+    main.pony:223:50: type to trace: ((Two, C8 val) | (Three, C8 tag) | String val)
+    main.pony:223:50: the compiler compared this type: @{(GrowThree[U8]): None}
+    main.pony:223:50: with this type: @{(GrowTwo[U8]): None}
+    main.pony:223:50: the program uses this tuple type, which a value here can have: (@{(GrowTwo[U8]): None}, C8)
+    main.pony:223:50: if each tuple gives that value the same capability, the compiler doesn't need to know which tuple matches
