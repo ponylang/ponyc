@@ -1311,6 +1311,45 @@ TEST_F(CodegenFFITest, ErrorInUnusedMatchCaseIsReportedOnce)
   TEST_ERRORS_1(src, "cannot pass tuples as FFI arguments");
 }
 
+TEST_F(CodegenFFITest, ErrorWithAJumpIsReportedOnce)
+{
+  // The clause is generated for the jump, and again for the normal way out. An
+  // error for the jump has to stop the code around it as well.
+  for(const char* body : {
+    "try if c then return end; x()? then @take(a) end",
+    "while c do try if c then break end; x()? then @take(a) end end",
+    "while c do try if c then break None end; x()? then @take(a) end end",
+    "while c do try if c then continue end; x()? then @take(a) end end",
+    // The value of each of these is the result of f, so the part with the jump
+    // needs a type, and it has none.
+    "try return 1 then @take(a) end",
+    "try x()?; 2 else return 1 then @take(a) end",
+    "try with d = D do return 1 end then @take(a) end",
+    "try with d = D do x()?; 2 end else return 1 then @take(a) end",
+    // Here, the error is in the value of the return.
+    "try return (@take(a); x()?; 1) else 2 end"})
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(
+      "use @take[None](...)\n"
+      "class D\n"
+      "  new ref create() => None\n"
+      "  fun ref dispose() => None\n"
+      "primitive P\n"
+      "  fun x() ? => error\n"
+      "  fun f[A: Any val](a: A, c: Bool): (U32 | None) =>\n"
+      "    ") + body + "\n"
+
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[(U32, U32)]((1, 2), true)";
+
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "cannot pass tuples as FFI arguments");
+  }
+}
+
 
 TEST_F(CodegenFFITest, TupleInIftypeBranchErrorIsAtTheValue)
 {
