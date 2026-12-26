@@ -11,6 +11,7 @@
 
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InstIterator.h>
 
 #include <llvm/IR/PassManager.h>
 #include <llvm/Analysis/AliasAnalysis.h>
@@ -644,6 +645,58 @@ static void prepare_noalloc_check(Module &module)
   appendToCompilerUsed(module, {table});
 }
 
+// On a call that hold_noalloc_calls changed.
+static const char* const held_call = "pony.held_call";
+
+// KeepNoAllocCalls (libponylto) decides at link time where ThinLTO can inline a
+// \noalloc\ function. If a function that nothing checks had the code of the
+// \noalloc\ function already, there would be no call to decide about. So mark
+// such calls noinline until ponyc's own passes have run. An indirect call can
+// become one of them on the way.
+static void hold_noalloc_calls(Module &module)
+{
+  for(Function &function : module)
+  {
+    if(function.hasFnAttribute(PONY_ATTR_NOALLOC))
+      continue;
+
+    for(Instruction &inst : instructions(function))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+
+      if((call == nullptr) || call->isNoInline())
+        continue;
+
+      auto* callee =
+        dyn_cast<Function>(call->getCalledOperand()->stripPointerCasts());
+
+      if((callee != nullptr) ? !callee->hasFnAttribute(PONY_ATTR_NOALLOC) :
+        !call->isIndirectCall())
+        continue;
+
+      call->setIsNoInline();
+      call->addFnAttr(Attribute::get(call->getContext(), held_call));
+    }
+  }
+}
+
+static void release_noalloc_calls(Module &module)
+{
+  for(Function &function : module)
+  {
+    for(Instruction &inst : instructions(function))
+    {
+      auto* call = dyn_cast<CallBase>(&inst);
+
+      if((call == nullptr) || !call->getAttributes().hasFnAttr(held_call))
+        continue;
+
+      call->removeFnAttr(Attribute::NoInline);
+      call->removeFnAttr(held_call);
+    }
+  }
+}
+
 static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
   LLVMDIBuilderRef di)
 {
@@ -667,6 +720,10 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
     PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 
     ModulePassManager MPM;
+    bool hold_calls = c->opt->release && c->has_noalloc && !c->opt->fat_lto;
+
+    if(hold_calls)
+      hold_noalloc_calls(*unwrap(module));
 
     if(c->opt->release)
     {
@@ -701,6 +758,9 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
       MPM.addPass(createModuleToFunctionPassAdaptor(LintPass(false)));
 
     MPM.run(*unwrap(module), MAM);
+
+    if(hold_calls)
+      release_noalloc_calls(*unwrap(module));
   }
 
   if(c->opt->verify)

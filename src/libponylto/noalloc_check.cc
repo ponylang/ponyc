@@ -502,6 +502,56 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
     }
   }
 
+  // The module of a \noalloc\ function checks it, with what LTO finds out about
+  // the functions that it calls there. Inlined into this module, it can call
+  // other versions of them, and need an allocation that the check didn't see.
+  // That's fine in a function that this module checks. Everywhere else, keep
+  // the call, unless there's nothing to find.
+  Checker checker(M);
+  SmallPtrSet<Function*, 8> to_keep;
+
+  for(auto &F : M)
+  {
+    AllocInfo found = {};
+
+    if(F.hasAvailableExternallyLinkage() &&
+      F.hasFnAttribute(PONY_ATTR_NOALLOC) && checker.check(F, found))
+      to_keep.insert(&F);
+  }
+
+  if(to_keep.empty())
+    return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+
+  for(auto &F : M)
+  {
+    if(F.isDeclaration() || (!F.isDeclarationForLinker() && has_own_check(F)))
+      continue;
+
+    for(auto &I : instructions(F))
+    {
+      auto *CB = dyn_cast<CallBase>(&I);
+
+      if((CB == nullptr) || CB->isNoInline())
+        continue;
+
+      Function *callee = called_function(*CB);
+      bool keep = (callee != nullptr) && to_keep.contains(callee);
+
+      // LTO can still find the function that an indirect call runs.
+      if((callee == nullptr) && CB->isIndirectCall())
+        keep = any_of(to_keep, [&](Function* target) {
+          return can_be_target(CB->getFunctionType(),
+            target->getFunctionType(), M.getDataLayout()); });
+
+      if(keep)
+      {
+        CB->removeFnAttr(Attribute::AlwaysInline);
+        CB->setIsNoInline();
+        changed = true;
+      }
+    }
+  }
+
   return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 
