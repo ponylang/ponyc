@@ -642,6 +642,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix unsound types in an `iftype` on `A!` or `A^` ([PR #8809](https://github.com/ponylang/ponyc/pull/8809))
 - Fix rejection of `this` in a constructor when call arguments set the last field ([PR #8813](https://github.com/ponylang/ponyc/pull/8813))
 - Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters ([PR #8816](https://github.com/ponylang/ponyc/pull/8816))
+- Fix release builds rejecting classes that implement a `\noalloc\` trait behaviour ([PR #8819](https://github.com/ponylang/ponyc/pull/8819))
 
 ### Added
 
