@@ -3337,16 +3337,17 @@ static ast_t* chain_call(ast_t* chain)
 // `node`, has the type `node` had; give it `node`'s new type, and so on up.
 // Code generation converts a value by the type of the expression that holds
 // it, so a wrapper with the trait's type would box or cast as the trait.
-// A local bound to `this` keeps the trait's type: a `var` can be assigned
-// any value of the trait, and a `let` has the type a `var` would.
-static void retype_holders(ast_t* node)
+// A local that the source binds to `this` keeps the trait's type: a `var` can
+// be assigned any value of the trait, and a `let` has the type a `var` would.
+// Returns the outermost of these expressions, or `node` if there's none.
+static ast_t* retype_holders(ast_t* node)
 {
   for(;;)
   {
     ast_t* parent = ast_parent(node);
 
     if(parent == NULL)
-      return;
+      return node;
 
     ast_t* holder = NULL;
 
@@ -3364,11 +3365,53 @@ static void retype_holders(ast_t* node)
     }
 
     if(holder == NULL)
-      return;
+      return node;
 
     ast_settype(holder, ast_dup(ast_type(node)));
     node = holder;
   }
+}
+
+static void set_entity_type(ast_t* ast, ast_t* entity, pass_opt_t* opt)
+{
+  ast_t* retyped = entity_typed(ast_type(ast), entity, ast, opt);
+
+  if(retyped != NULL)
+    ast_settype(ast, retyped);
+}
+
+static void retype_local_refs(ast_t* ast, const char* name, ast_t* entity,
+  pass_opt_t* opt)
+{
+  if((ast_id(ast) == TK_LETREF) && (ast_name(ast_child(ast)) == name))
+    set_entity_type(ast, entity, opt);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    retype_local_refs(child, name, entity, opt);
+}
+
+// If `value`, whose value is `this`, is the iterator of a for loop, give the
+// local that holds it the type of `entity` too. The source has no such local,
+// so the calls of has_next and next are calls on `this`.
+static void retype_for_iterator(ast_t* value, ast_t* entity, pass_opt_t* opt)
+{
+  ast_t* assign = ast_parent(value);
+
+  if((assign == NULL) || (ast_id(assign) != TK_ASSIGN))
+    return;
+
+  AST_GET_CHILDREN(assign, local, right);
+
+  if((right != value) || (ast_id(local) != TK_LET) ||
+    !ast_has_annotation(local, FOR_ITERATOR_ANNOTATION, opt->strtab))
+    return;
+
+  ast_t* id = ast_child(local);
+  set_entity_type(local, entity, opt);
+  set_entity_type(id, entity, opt);
+
+  for(ast_t* ast = ast_sibling(assign); ast != NULL; ast = ast_sibling(ast))
+    retype_local_refs(ast, ast_name(id), entity, opt);
 }
 
 // A provided body was checked with `this` typed as the trait it is written in.
@@ -3384,7 +3427,7 @@ static void retype_this(ast_t* ast, ast_t* entity, pass_opt_t* opt)
     if(retyped != NULL)
     {
       ast_settype(ast, retyped);
-      retype_holders(ast);
+      retype_for_iterator(retype_holders(ast), entity, opt);
     }
   }
 

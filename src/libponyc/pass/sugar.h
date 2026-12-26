@@ -39,6 +39,11 @@ void sugar_fun_body(ast_t* ast, pass_opt_t* opt);
 // last token in pony-lsp.
 #define ADDED_NONE_ANNOTATION "ponyint_added_none"
 
+// The internal annotation on the TK_LET that sugar_for makes for each iterator
+// of a for loop. The source can't name that local, so it has the type of the
+// iterator expression, also when that's `this` in a method that a type inherits.
+#define FOR_ITERATOR_ANNOTATION "ponyint_for_iterator"
+
 // The internal annotation on a TK_CALL desugared from an infix binary operator.
 #define INFIX_BINOP_ANNOTATION "ponyint_infix_binop"
 
