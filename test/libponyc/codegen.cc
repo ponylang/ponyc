@@ -11799,8 +11799,9 @@ TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
   }
 }
 
-// In `reg[U8]`, `addressof b.id[A]` is the sender of `id[U8]`, and in
-// `reg[U16]` it is the sender of `id[U16]`.
+// In `reg[U8]`, `addressof b.id[A]` is a function without a result that calls
+// the sender of `id[U8]`, and in `reg[U16]` one that calls the sender of
+// `id[U16]`.
 TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
 {
   const char* src =
@@ -11845,8 +11846,8 @@ TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
     ASSERT_EQ(pointers.size(), 1u);
     EXPECT_TRUE(llvm::StringRef(pointers[0]).starts_with(
       "Act$tag_id__" + arg + "_val")) << pointers[0];
-    EXPECT_TRUE(llvm::StringRef(pointers[0]).ends_with("__send"))
-      << pointers[0];
+    EXPECT_TRUE(llvm::StringRef(pointers[0]).ends_with(
+      "__send_.c_void_callback")) << pointers[0];
   }
 }
 

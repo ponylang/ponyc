@@ -1563,6 +1563,9 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* address)
   reach_method_t* m = reach_method(t, cap, ref.name, ref.typeargs, c->opt);
   m = reach_funptr_method(c->reach, t, m, c->frame->reify, address, c->opt);
   LLVMValueRef funptr;
+  bool returns_none = is_none(m->result->ast);
+  uint32_t callback_index = returns_none ?
+    m->void_callback_index : m->c_callback_index;
 
   // make_vtable does this for the methods of a trait's subtypes.
   if(!t->is_trait && (t->bare_method != m))
@@ -1570,15 +1573,15 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* address)
       m->result->ast);
 
   if(t->is_trait && (t->bare_method != m) &&
-    (m->c_callback_index != UINT32_MAX))
+    (callback_index != UINT32_MAX))
   {
     LLVMValueRef desc = gentagged_fetch_desc_or_heap(c, value, t, "dispatch");
-    funptr = gendesc_vtable(c, desc, m->c_callback_index);
+    funptr = gendesc_vtable(c, desc, callback_index);
   }
   else if(!t->is_trait && (t->bare_method != m))
   {
     compile_method_t* c_m = (compile_method_t*)m->c_method;
-    funptr = codegen_c_callback(c, c_m->func);
+    funptr = codegen_c_callback(c, c_m->func, returns_none);
   }
   else
   {

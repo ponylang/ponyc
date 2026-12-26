@@ -65,6 +65,7 @@ DEFINE_HASHMAP(compile_locals, compile_locals_t, compile_local_t,
 struct callback_entry_t
 {
   LLVMValueRef method;
+  bool returns_none;
   LLVMValueRef wrapper;
 };
 
@@ -75,7 +76,7 @@ static size_t callback_hash(callback_entry_t* entry)
 
 static bool callback_cmp(callback_entry_t* a, callback_entry_t* b)
 {
-  return a->method == b->method;
+  return (a->method == b->method) && (a->returns_none == b->returns_none);
 }
 
 static void callback_free(callback_entry_t* entry)
@@ -2151,7 +2152,8 @@ void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call)
   LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
 }
 
-LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
+LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun,
+  bool returns_none)
 {
   LLVMAttributeRef ret = NULL;
 
@@ -2161,27 +2163,44 @@ LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
     ret = LLVMGetEnumAttributeAtIndex(fun, LLVMAttributeReturnIndex, inreg);
   }
 
+  // A constructor's or a finaliser's function returns void already.
+  LLVMTypeRef type = LLVMGlobalGetValueType(fun);
+  bool drops_none = returns_none &&
+    (LLVMGetReturnType(type) != c->void_type);
+
   // On RISC-V, fastcc has more argument registers than C, and it chooses float
   // registers by the CPU's features, where C goes by the ABI. reachable_fun in
-  // reach.c gives a trait's methods a slot for the wrapper on the same targets.
+  // reach.c gives a trait's methods a slot for the wrapper in the same cases.
   // Without the slot, C gets the method itself.
   bool riscv_fast = (LLVMGetFunctionCallConv(fun) == LLVMFastCallConv) &&
     target_is_riscv(c->opt->triple);
 
-  if((ret == NULL) && !riscv_fast)
+  if((ret == NULL) && !riscv_fast && !drops_none)
     return codegen_resolve_function(c, fun);
 
-  callback_entry_t key = { .method = fun };
+  callback_entry_t key = { .method = fun, .returns_none = drops_none };
   size_t index = HASHMAP_UNKNOWN;
   callback_entry_t* callback = callback_map_get(&c->c_callbacks, &key, &index);
   if(callback != NULL)
     return codegen_resolve_function(c, callback->wrapper);
 
   LLVMModuleRef module = LLVMGetGlobalParent(fun);
-  const char* name = genname_program_fn(LLVMGetValueName(fun), ".c_callback",
-    c->opt->strtab);
-  LLVMTypeRef type = LLVMGlobalGetValueType(fun);
-  LLVMValueRef wrapper = LLVMAddFunction(module, name, type);
+  const char* name = genname_program_fn(LLVMGetValueName(fun),
+    drops_none ? ".c_void_callback" : ".c_callback", c->opt->strtab);
+  unsigned count = LLVMCountParams(fun);
+  size_t size = count * sizeof(LLVMValueRef);
+  LLVMTypeRef wrapper_type = type;
+
+  if(drops_none)
+  {
+    size_t params_size = count * sizeof(LLVMTypeRef);
+    LLVMTypeRef* params = (LLVMTypeRef*)ponyint_pool_alloc_size(params_size);
+    LLVMGetParamTypes(type, params);
+    wrapper_type = LLVMFunctionType(c->void_type, params, count, false);
+    ponyint_pool_free_size(params_size, params);
+  }
+
+  LLVMValueRef wrapper = LLVMAddFunction(module, name, wrapper_type);
   LLVMSetVisibility(wrapper, LLVMHiddenVisibility);
   LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
   LLVMSetMetadataStr(wrapper, PONY_MD_ABI, md);
@@ -2191,8 +2210,6 @@ LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
   LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(c->context, wrapper,
     "entry");
   LLVMPositionBuilderAtEnd(builder, entry);
-  unsigned count = LLVMCountParams(wrapper);
-  size_t size = count * sizeof(LLVMValueRef);
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(size);
   LLVMGetParams(wrapper, args);
   LLVMValueRef result = LLVMBuildCall2(builder, type, fun, args, count, "");
@@ -2219,7 +2236,7 @@ LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
     }
   }
 
-  if(LLVMGetTypeKind(LLVMGetReturnType(type)) == LLVMVoidTypeKind)
+  if(LLVMGetReturnType(wrapper_type) == c->void_type)
     LLVMBuildRetVoid(builder);
   else
     LLVMBuildRet(builder, result);
@@ -2229,6 +2246,7 @@ LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
 
   callback = POOL_ALLOC(callback_entry_t);
   callback->method = fun;
+  callback->returns_none = drops_none;
   callback->wrapper = wrapper;
   callback_map_putindex(&c->c_callbacks, callback, index);
 

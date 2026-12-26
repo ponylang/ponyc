@@ -81,7 +81,9 @@ typedef struct name_record_t
   size_t typemap_size;    // Size of our type bitmap in uint64_ts
   uint64_t* type_map;     // Bitmap of types using this name
   uint32_t callback_colour;
+  uint32_t void_callback_colour;
   bool needs_c_callback;
+  bool needs_void_callback;
   bool address_taken;
 } name_record_t;
 
@@ -192,7 +194,9 @@ static name_record_t* add_name(painter_t* painter, const char* name)
   n->name = name;
   n->colour = UNASSIGNED_COLOUR;
   n->callback_colour = UNASSIGNED_COLOUR;
+  n->void_callback_colour = UNASSIGNED_COLOUR;
   n->needs_c_callback = false;
+  n->needs_void_callback = false;
   n->address_taken = false;
   n->typemap_size = painter->typemap_size;
   n->type_map = (uint64_t*)ponyint_pool_alloc_size(map_byte_count);
@@ -305,6 +309,7 @@ static void find_names_types_use(painter_t* painter, reach_types_t* types)
         // Mark this name as using the current type
         name_rec->type_map[typemap_index] |= typemap_mask;
         name_rec->needs_c_callback |= m->needs_c_callback;
+        name_rec->needs_void_callback |= m->needs_void_callback;
         name_rec->address_taken |= m->address_taken;
       }
     }
@@ -332,6 +337,14 @@ static colour_record_t* choose_colour(painter_t* painter, name_record_t* name)
   return add_colour(painter);
 }
 
+// Returns the colour of a second slot in every vtable that has `name`.
+static uint32_t assign_callback_colour(painter_t* painter, name_record_t* name)
+{
+  name_record_t callback = *name;
+  assign_name_to_colour(choose_colour(painter, &callback), &callback);
+  return callback.colour;
+}
+
 // Step 3
 static void assign_colours_to_names(painter_t* painter)
 {
@@ -346,11 +359,10 @@ static void assign_colours_to_names(painter_t* painter)
   while((name = name_records_next(&painter->names, &i)) != NULL)
   {
     if(name->needs_c_callback)
-    {
-      name_record_t callback = *name;
-      assign_name_to_colour(choose_colour(painter, &callback), &callback);
-      name->callback_colour = callback.colour;
-    }
+      name->callback_colour = assign_callback_colour(painter, name);
+
+    if(name->needs_void_callback)
+      name->void_callback_colour = assign_callback_colour(painter, name);
   }
 }
 
@@ -393,6 +405,7 @@ static void distribute_info(painter_t* painter, reach_types_t* types)
         uint32_t colour = name_rec->colour;
         m->vtable_index = colour;
         m->c_callback_index = name_rec->callback_colour;
+        m->void_callback_index = name_rec->void_callback_colour;
         m->address_taken = name_rec->address_taken;
 
         if(colour > max_colour)
@@ -402,6 +415,12 @@ static void distribute_info(painter_t* painter, reach_types_t* types)
           (m->c_callback_index > max_colour))
         {
           max_colour = m->c_callback_index;
+        }
+
+        if((m->void_callback_index != UNASSIGNED_COLOUR) &&
+          (m->void_callback_index > max_colour))
+        {
+          max_colour = m->void_callback_index;
         }
       }
     }

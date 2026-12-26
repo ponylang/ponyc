@@ -166,8 +166,15 @@ struct reach_method_t
   reach_callee_t* gc_callees;
 
   compile_opaque_t* c_method;
+
+  // The vtable slots of the functions that codegen_c_callback gives to C, or
+  // UINT32_MAX: one for a method whose type at the `addressof` returns None, and
+  // one for any other type. A method that returns None and one that returns an
+  // Any have the same mangled name, so one slot isn't enough.
   uint32_t c_callback_index;
+  uint32_t void_callback_index;
   bool needs_c_callback;
+  bool needs_void_callback;
 
   // An `addressof` can take the method's address from the vtable and give it to
   // C. After painting, this is true for every method with the same mangled name.
