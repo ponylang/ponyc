@@ -3260,9 +3260,6 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   {
     if(errorf != NULL)
     {
-      // Direct `this->X` always has an upper bound.
-      pony_assert(ast_id(ast_child(operand)) != TK_THISTYPE);
-
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities: "
         "the match type has no %s",

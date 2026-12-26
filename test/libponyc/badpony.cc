@@ -2984,7 +2984,7 @@ TEST_F(BadPonyTest, MatchGenericCaptureWithoutConsume)
     "    | let t: this->T => t\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchViewpointIsoCaptureNoReturn)
@@ -3152,7 +3152,7 @@ TEST_F(BadPonyTest, MatchUnionGenericIsoCaptureWithoutConsume)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchGenericCaptureFromAliasedUnion)
@@ -3502,7 +3502,7 @@ TEST_F(BadPonyTest, MatchArrowEphValCaptureNonEphLeftRejected)
     "    end\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchArrowEphemeralIsoLeftRefParamIsoCaptureAllowed)
@@ -3751,14 +3751,14 @@ TEST_F(BadPonyTest, MatchSingleConsumedNonIsolatedThisArrowIsoRejected)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture violates capabilities",
     NULL
   };
@@ -3854,19 +3854,19 @@ TEST_F(BadPonyTest, MatchIsectMixedEphemeralAndNonEphemeralRejected)
     ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
     ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
     ISECT_KIND_ERROR("(I2 iso, I3 iso)", "a tuple type"),
+    "this capture violates capabilities",
     "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture is unsound",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
 
-  // Each error after the ones for the members has the hint.
+  // A consume helps unless a member can be a val, as a T1 #send can.
   errormsg_t* e = errors_get_first(opt.check.errors);
 
   for(int i = 0; i < 8; i++)
@@ -3879,7 +3879,7 @@ TEST_F(BadPonyTest, MatchIsectMixedEphemeralAndNonEphemeralRejected)
     for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
       has_hint |= strstr(ef->msg, "consume the match expression") != NULL;
 
-    ASSERT_TRUE(has_hint);
+    ASSERT_EQ(has_hint, strstr(e->msg, "is unsound") != NULL);
   }
 }
 
@@ -4036,10 +4036,10 @@ TEST_F(BadPonyTest, MatchTypeparamAliasedAndStandaloneNonTrackingRejected)
     "this capture violates capabilities",
     "this capture violates capabilities",
     "this capture violates capabilities",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture violates capabilities",
     NULL
   };
@@ -4067,7 +4067,7 @@ TEST_F(BadPonyTest, MatchTypeparamStandaloneAsCastRejected)
     "    x as T^\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchDontcareCaptureWithoutConsumeRejected)
@@ -4481,18 +4481,18 @@ TEST_F(BadPonyTest, MatchTypeparamConsumedNonIsoNominalRejected)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -4517,12 +4517,12 @@ TEST_F(BadPonyTest, MatchConsumedTagTypeparamIsoTrnCaptureRejected)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -4560,12 +4560,12 @@ TEST_F(BadPonyTest, MatchEmptyInterfaceValTupleTypeparamCaptureSoundness)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
@@ -4594,7 +4594,7 @@ TEST_F(BadPonyTest, MatchTypeparamConsumedAsCastRejected)
     "    (consume v) as T^\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchTypeparamUnconsumedNoneWithEphemeralArmAllowed)
@@ -4937,7 +4937,7 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
     "this capture violates capabilities",
     "this capture violates capabilities",
     "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
     "this capture violates capabilities",
@@ -5026,7 +5026,7 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionSoundness)
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
@@ -5230,9 +5230,9 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersRejected)
     "this capture is unsound",
     "this capture violates capabilities",
     "this capture violates capabilities",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
@@ -5337,6 +5337,10 @@ TEST_F(BadPonyTest, MatchValuePatternEqEphemeralSoundness)
     "    match x\n"
     "    | (None; s) => None\n"
     "    end\n"
+    "  fun bad_val[A](x: Inner val, s: Steal[A]) =>\n"
+    "    match x\n"
+    "    | s => None\n"
+    "    end\n"
     "  new create(env: Env) => None";
 
   const char* errs[] = {
@@ -5344,6 +5348,7 @@ TEST_F(BadPonyTest, MatchValuePatternEqEphemeralSoundness)
     "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
@@ -5474,10 +5479,10 @@ TEST_F(BadPonyTest, MatchSentinelPrimitiveAndTrailingViewCarveoutSoundness)
   // `Eph[ref->T]` is `iso^` for `T = Inner iso`, so the compiler rejects that
   // pattern before it checks the capture.
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this pattern can never match",
     NULL
   };
@@ -5686,8 +5691,142 @@ TEST_F(BadPonyTest, MatchDisjointIsoArmDoesNotSuggestConsume)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
   ASSERT_FALSE(error_frame_has(&opt, "consume the match expression"));
+}
+
+// The error tells you to consume the operand only when that makes the capture
+// valid, in whatever order the members of the operand are.
+TEST_F(BadPonyTest, MatchCaptureSuggestsConsumeOnlyIfItHelps)
+{
+  const char* no_consume_helps[] = {
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: (Inner iso | Inner val)) =>\n"
+    "    match x\n"
+    "    | let y: this->Inner iso => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: (Inner val | Inner iso)) =>\n"
+    "    match x\n"
+    "    | let y: this->Inner iso => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: (Inner iso | Inner val)) =>\n"
+    "    match consume x\n"
+    "    | let y: A => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: (Inner val, Inner iso)) =>\n"
+    "    match x\n"
+    "    | let y: ((this->Inner iso, this->Inner iso) | None) => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: val->A) =>\n"
+    "    match (x, U32(1))\n"
+    "    | (let y: Inner iso, let z: U32) => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: ((Inner iso, U8) | (Inner val, U8))) =>\n"
+    "    match x\n"
+    "    | (let y: this->Inner iso, let n: U8) => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: ((Inner val, U8) | (Inner iso, U8))) =>\n"
+    "    match x\n"
+    "    | (let y: this->Inner iso, let n: U8) => None\n"
+    "    end",
+
+    "interface J\n"
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[B: Any #read](x: (B->J ref & B->Any ref)) =>\n"
+    "    match consume x\n"
+    "    | (let y: this->Inner iso, let z: Inner tag) => None\n"
+    "    end",
+    NULL
+  };
+
+  for(size_t i = 0; no_consume_helps[i] != NULL; i++)
+  {
+    SCOPED_TRACE(no_consume_helps[i]);
+    TEST_ERRORS_1(no_consume_helps[i], "this capture violates capabilities");
+    ASSERT_FALSE(error_frame_has(&opt, "consume the match expression"));
+    TearDown();
+    SetUp();
+  }
+
+  // The type doesn't show whether a consume helps.
+  const char* not_known[] = {
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad(x: Inner iso) =>\n"
+    "    match (x, U32(1))\n"
+    "    | (let y: this->Inner iso, let z: U32) => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad(x: Inner iso!) =>\n"
+    "    match consume x\n"
+    "    | let y: this->Inner iso => None\n"
+    "    end",
+    NULL
+  };
+
+  for(size_t i = 0; not_known[i] != NULL; i++)
+  {
+    SCOPED_TRACE(not_known[i]);
+    TEST_ERRORS_1(not_known[i], "this capture is unsound");
+    ASSERT_FALSE(error_frame_has(&opt, "consume the match expression"));
+    TearDown();
+    SetUp();
+  }
+
+  const char* consume_helps[] = {
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: Inner iso) =>\n"
+    "    match x\n"
+    "    | let y: this->Inner iso => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: (Inner iso | None)) =>\n"
+    "    match x\n"
+    "    | let y: this->Inner iso => None\n"
+    "    end",
+
+    "class Inner\n"
+    "class Holder\n"
+    "  fun box bad[A](x: (Inner iso, Inner iso)) =>\n"
+    "    match x\n"
+    "    | let y: ((this->Inner iso, this->Inner iso) | None) => None\n"
+    "    end",
+    NULL
+  };
+
+  for(size_t i = 0; consume_helps[i] != NULL; i++)
+  {
+    SCOPED_TRACE(consume_helps[i]);
+    TEST_ERRORS_1(consume_helps[i], "this capture is unsound");
+    ASSERT_TRUE(error_frame_has(&opt, "consume the match expression"));
+    TearDown();
+    SetUp();
+  }
 }
 
 TEST_F(BadPonyTest, MatchDontcareValidAndIsectAliasEphemeralSoundness)
@@ -5727,7 +5866,7 @@ TEST_F(BadPonyTest, MatchDontcareValidAndIsectAliasEphemeralSoundness)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(bad_src, "this capture is unsound");
+  TEST_ERRORS_1(bad_src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, IfLiteralBranchWithTypecheckError)

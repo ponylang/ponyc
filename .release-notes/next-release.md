@@ -10993,7 +10993,7 @@ A `return` that runs a `then` clause or a `dispose()` call inside the assignment
 
 Previously, the compiler accepted unsound `match` captures when a capture (such as `iso`, `trn`, viewpoint-adapted `iso`/`trn`, or a type parameter) required an ephemeral operand. Programs with these captures could violate reference capability isolation, or an exhaustive `match` could execute the wrong case and crash with a segmentation fault at run time.
 
-The compiler now rejects these unsound forms with `this capture is unsound`:
+The compiler now rejects these unsound forms with `this capture is unsound` or `this capture violates capabilities`:
 
 - Matching a union containing an ephemeral member (or a consumed `val`, `ref`, `box`, or `tag` member) alongside a non-ephemeral `iso` or `trn` member that can match the capture.
 - Matching a `val`, `ref`, `box`, or `tag` operand (consumed or unconsumed) against a viewpoint-adapted `iso` or `trn` capture or a type-parameter capture, except for existing `(A^ | None)`-style unions with `None` or a stateless sentinel primitive alongside an ephemeral member for the same unconstrained type parameter `A`.
@@ -11001,9 +11001,7 @@ The compiler now rejects these unsound forms with `this capture is unsound`:
 - Using an explicit ephemeral capture (`let y: A^`), a parenthesized capture (`(let y: ...)`), a whole-tuple capture (`let t: (iso->A, U32)`), a typed don't-care capture (`let _: ...`), or a value pattern whose `eq` parameter requires an ephemeral value on a non-ephemeral operand.
 - Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral, other than the empty-interface `val` operands described below.
 
-Some of these forms with a viewpoint capture, such as `iso->A`, fail with `this capture violates capabilities` instead.
-
-The compiler also rejects two forms with `this capture is unsound` that never broke isolation at run time, because it can't prove the capture safe for every type argument:
+The compiler also rejects two forms with `this capture violates capabilities` that never broke isolation at run time, because it can't prove the capture safe for every type argument:
 
 - Matching `consume tag x`, where `x` has an unconstrained type-parameter type such as `A`, against an `iso` or `trn` capture such as `let y: Foo iso`. This case never matched at run time, so remove it.
 - Matching a `val` operand whose type is an interface with no methods (such as `Any val`), or a union or intersection that contains one, against a tuple pattern with a capture whose type is an unconstrained type parameter, such as `(let x: A, let y: U32)`. This case matched only when the type argument was `val`, `box`, or `tag`. Constrain the type parameter so that every capability it allows can hold a `val` value, for example `A: Any val` or `A: Any #share`.
