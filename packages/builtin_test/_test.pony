@@ -1153,12 +1153,13 @@ class \nodoc\ iso _TestStringCount is UnitTest
     h.assert_eq[USize]("tttt".count("tt"), 2)
     h.assert_eq[USize]("".count(""), 0)
 
-    // The offset counts, also if the strings are equal.
+    // The offset applies even when the strings are equal.
     h.assert_eq[USize]("abc".count("abc", 0), 1)
     h.assert_eq[USize]("abc".count("abc", 1), 0)
     h.assert_eq[USize]("abc".count("abc", 3), 0)
     h.assert_eq[USize]("abc".count("abc", -2), 0)
     h.assert_eq[USize]("abc".count("abc", -3), 1)
+    h.assert_eq[USize]("abc".count("abc", -4), 0)
     h.assert_eq[USize]("abcabc".count("abc", 1), 1)
 
     // Needle must not read past _size.
@@ -1216,7 +1217,8 @@ class \nodoc\ iso _TestStringCompare is UnitTest
     h.assert_eq[Compare](
       Equal, "AB".compare_sub("AB", 2 where ignore_case = true))
 
-    // Without the case, letters that differ have the order of the lower case.
+    // With `ignore_case`, letters are ordered by their lower case.
+    h.assert_eq[Compare](Equal, "foo".compare_sub("bar", 2, -4, -4))
     for (a, b, order) in
       [ ("a", "B", Less); ("B", "a", Greater); ("A", "b", Less)
         ("b", "A", Greater); ("aB", "Aa", Greater); ("Z", "_", Greater)

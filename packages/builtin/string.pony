@@ -736,7 +736,9 @@ actor Main
 
   fun count(s: String box, offset: ISize = 0): USize =>
     """
-    Counts the non-overlapping occurrences of s in the string.
+    Counts the non-overlapping occurrences of s in the string, starting at
+    `offset`. A negative offset counts from the end of the string. If it's
+    before the start of the string, or if s is empty, this returns 0.
     """
     let j: ISize = (_size - s.size()).isize()
     var i: USize = 0
@@ -1353,15 +1355,16 @@ actor Main
     """
     Lexically compare at most `n` bytes of the substring of `this` starting at
     `offset` with the substring of `that` starting at `that_offset`. The
-    comparison is case sensitive unless `ignore_case` is `true`. Then the
-    letters `A` to `Z` count as `a` to `z`.
+    comparison is case sensitive by default. If `ignore_case` is `true`, the
+    letters `A` to `Z` are compared as `a` to `z`.
 
     If the substring of `this` is a proper prefix of the substring of `that`,
     then `this` is `Less` than `that`. Likewise, if `that` is a proper prefix of
     `this`, then `this` is `Greater` than `that`.
 
     Both `offset` and `that_offset` can be negative, in which case the offsets
-    are computed from the end of the string.
+    are computed from the end of the string. An offset outside the string gives
+    an empty substring.
 
     If `n + offset` is greater than the length of `this`, or `n + that_offset`
     is greater than the length of `that`, then the number of positions compared
@@ -1371,7 +1374,7 @@ actor Main
     """
     var j: USize = offset_to_index(offset)
     var k: USize = that.offset_to_index(that_offset)
-    // An offset past the end leaves an empty substring.
+    // The index of an offset before the start is larger than the size too.
     let this_size = if j < _size then _size - j else 0 end
     let that_size = if k < that._size then that._size - k else 0 end
     var i = n.min(this_size.max(that_size))
