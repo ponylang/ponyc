@@ -18973,3 +18973,23 @@ It prints `got recovered` now. If the returned promise is rejected, the next one
 
 `pony-dep` couldn't download from a URL with an IPv6 address, such as `http://[::1]:8000/foo.par`. It reported "DNS resolution failed". Now it connects to the address.
 
+## Fix a rejected `for` loop over `this` in an inherited method
+
+If a trait has a default method with `for x in this`, `ponyc` checked the calls of `has_next` and `next` as calls on the trait, even in a class that inherits the method. So it rejected some uses of the method: in `_final`, and while a field is consumed. This is an example:
+
+```pony
+trait Drains
+  fun ref has_next(): Bool => false
+  fun ref next(): U8 ? => error
+  fun ref drain() =>
+    for x in this do None end
+
+class Queue is Drains
+
+actor Main
+  new create(env: Env) => None
+  fun _final() => Queue.drain()
+```
+
+`ponyc` said "_final cannot create actors or send messages". It now looks at the methods of `Queue`, as it already did for `this.next()`. A `struct` still can't inherit such a method.
+
