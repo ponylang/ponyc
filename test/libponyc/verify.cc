@@ -44415,9 +44415,9 @@ TEST_F(VerifyTest, CallOnConstraintWithManyUnions)
 
   // Safe, Safe2, Bad and Bad2 are each an I0 and an I1, so all the ways to take
   // those are possible. The call is safe, because A can't be a Bad. With 20
-  // such unions, the compiler reaches MAX_ISECT_STEPS before it has checked all
-  // the ways. The last program doesn't need that check, because Safe and Safe2
-  // are both safe.
+  // such unions, the compiler reaches GUARD_POSSIBLE_LIMIT before it has
+  // checked all the ways. The last program doesn't need that check, because
+  // Safe and Safe2 are both safe.
   types = "\ninterface I0\ninterface I1";
 
   struct { int count; const char* last; bool compiles; } cases[] =
@@ -44511,7 +44511,7 @@ TEST_F(VerifyTest, CallOnConstraintWithUnsafeTypeRejected)
 TEST_F(VerifyTest, CallOnConstraintWithManyInterfaces)
 {
   // A is always a Safe. The compiler compares each two interfaces. With 60, the
-  // comparisons reach MAX_ISECT_STEPS.
+  // comparisons reach GUARD_POSSIBLE_LIMIT.
   struct { int count; bool compiles; } cases[] = {{30, true}, {60, false}};
 
   for(auto& c : cases)
@@ -44545,8 +44545,9 @@ TEST_F(VerifyTest, CallOnConstraintWithManyInterfaces)
 TEST_F(VerifyTest, CallOnConstraintWithManyUnionsOfTypeParametersRejected)
 {
   // An X says nothing about the other types, so there's nothing to compare it
-  // with. The ways to take an X or a Y still have to count for MAX_ISECT_STEPS.
-  // A can only be a Safe, but the compiler stops before it has checked all.
+  // with. The ways to take an X or a Y still have to count for
+  // GUARD_POSSIBLE_LIMIT. A can only be a Safe, but the compiler stops before
+  // it has checked all.
   std::string constraint = "X, Y, A: ((";
 
   for(int i = 0; i < 20; i++)
@@ -44711,7 +44712,7 @@ TEST_F(VerifyTest, CallOnConstraintInManyInstances)
 {
   // Only the type arguments of `call_name` say that the object can't be a Bad.
   // So the compiler checks the call in each instance. With 200 instances, it
-  // reaches MAX_ISECT_STEPS. The limit is for each call of `many`.
+  // reaches GUARD_POSSIBLE_LIMIT. The limit is for each call of `many`.
   struct { int count; int calls; bool compiles; } cases[] =
   {
     {20, 1, true},

@@ -352,6 +352,74 @@ void guard_bounds_free(guard_bounds_t* bounds);
 guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt);
 
+typedef enum guard_property_t
+{
+  /// The property holds for every value of the type.
+  GUARD_PROPERTY_HOLDS,
+  /// A value of the type doesn't have the property, unless another of its types
+  /// says that it does.
+  GUARD_PROPERTY_FAILS,
+  /// The type says nothing about the property.
+  GUARD_PROPERTY_UNKNOWN
+} guard_property_t;
+
+/**
+ * A type that a value can have, for guard_check_possible_types. The types are
+ * only valid during the call that gets this.
+ */
+typedef struct guard_possible_type_t
+{
+  ast_t* type;
+  /// What `this` is in a method of `type`. That's the closest member of a union
+  /// or an intersection around `type`, or the whole type if there is none. If
+  /// `type` comes from the constraint of a type parameter, it's the same as for
+  /// the outermost of those type parameters.
+  ast_t* self;
+} guard_possible_type_t;
+
+/**
+ * A property to check with guard_check_possible_types.
+ */
+typedef struct guard_possible_check_t
+{
+  /// Whether the property holds for every value of `type`.
+  guard_property_t (*check)(const guard_possible_type_t* type, void* arg,
+    pass_opt_t* opt);
+  /// Called once before the result is GUARD_PROPERTY_FAILS. `type` is a type
+  /// for which `check` gave that, and that a value can have as far as the
+  /// compiler can tell.
+  void (*failed)(const guard_possible_type_t* type, void* arg,
+    pass_opt_t* opt);
+  void* arg;
+  /// How many steps the check has taken. A step is a type to check, or a
+  /// comparison of two types. Their number can grow exponentially with the
+  /// number of unions in an intersection, so there is a limit. The caller sets
+  /// `*steps` to 0 first. Several checks can count together, and then share the
+  /// limit.
+  size_t* steps;
+} guard_possible_check_t;
+
+/**
+ * Whether a property holds for every value whose type satisfies `type`. The
+ * property has to be one that holds for a value if it holds for any one type
+ * that the value has, like a guarantee about a method.
+ *
+ * A type that satisfies an intersection satisfies at least one member of each
+ * union in it. So this goes through each way to take one member of each. It
+ * leaves out a way if the compiler can tell that no type satisfies two of its
+ * types together. This compares capabilities as a constraint does. `type`
+ * can be the type of a value too, because the members of an intersection that
+ * isn't a constraint are traits and interfaces with the same capability, and
+ * those don't rule each other out.
+ *
+ * The result is for the first way for which the property doesn't hold. It's
+ * GUARD_PROPERTY_FAILS if `check` gave that for one of its types, and
+ * GUARD_PROPERTY_UNKNOWN if not. It's also GUARD_PROPERTY_UNKNOWN if the check
+ * reaches its limit.
+ */
+guard_property_t guard_check_possible_types(
+  const guard_possible_check_t* check, ast_t* type, pass_opt_t* opt);
+
 /**
  * Whether, for every alternative of `guard` (NULL or TK_NONE for no guard), the
  * alternative's clauses and the `count` clauses `subs[i] <: sups[i]` can't all

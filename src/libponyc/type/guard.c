@@ -5285,6 +5285,179 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   return res;
 }
 
+// The most steps that the calls of guard_check_possible_types with the same
+// `steps` counter can take together.
+#define GUARD_POSSIBLE_LIMIT 1000
+
+typedef struct possible_list_t
+{
+  guard_possible_type_t t;
+  // Whether `t.type` comes from the constraint of a type parameter.
+  bool in_constraint;
+  struct possible_list_t* next;
+} possible_list_t;
+
+// A copy of the entry `list` with the type `type`. The entries after it stay.
+static possible_list_t in_place_of(possible_list_t* list, ast_t* type)
+{
+  possible_list_t r = *list;
+  r.t.type = type;
+  return r;
+}
+
+// As in_place_of, for a member of a union or an intersection.
+static possible_list_t member_in_place_of(possible_list_t* list, ast_t* member)
+{
+  possible_list_t r = in_place_of(list, member);
+
+  if(!r.in_constraint)
+    r.t.self = member;
+
+  return r;
+}
+
+// Checks a value whose type satisfies all types in `taken` and in `todo`.
+// `taken` has the named types taken so far. `check` gave GUARD_PROPERTY_FAILS
+// or GUARD_PROPERTY_UNKNOWN for each. `failed` is the first type for which it
+// gave GUARD_PROPERTY_FAILS, or NULL.
+static guard_property_t check_possible(const guard_possible_check_t* check,
+  possible_list_t* todo, possible_list_t* taken,
+  const guard_possible_type_t* failed, pass_opt_t* opt)
+{
+  if(todo == NULL)
+  {
+    if(failed == NULL)
+      return GUARD_PROPERTY_UNKNOWN;
+
+    check->failed(failed, check->arg, opt);
+    return GUARD_PROPERTY_FAILS;
+  }
+
+  if(++*check->steps > GUARD_POSSIBLE_LIMIT)
+    return GUARD_PROPERTY_UNKNOWN;
+
+  ast_t* type = todo->t.type;
+  possible_list_t* rest = todo->next;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        possible_list_t next = member_in_place_of(todo, m);
+        guard_property_t r = check_possible(check, &next, taken, failed, opt);
+
+        if(r != GUARD_PROPERTY_HOLDS)
+          return r;
+      }
+
+      return GUARD_PROPERTY_HOLDS;
+
+    case TK_ISECTTYPE:
+    {
+      size_t size = ast_childcount(type) * sizeof(possible_list_t);
+      possible_list_t* list = (possible_list_t*)ponyint_pool_alloc_size(size);
+      possible_list_t* next = list;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m), next++)
+      {
+        *next = member_in_place_of(todo, m);
+
+        if(ast_sibling(m) != NULL)
+          next->next = next + 1;
+      }
+
+      guard_property_t r = check_possible(check, list, taken, failed, opt);
+      ponyint_pool_free_size(size, list);
+      return r;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return GUARD_PROPERTY_UNKNOWN;
+
+      possible_list_t next = in_place_of(todo, unfolded);
+      guard_property_t r = check_possible(check, &next, taken, failed, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_ARROW:
+    {
+      // A viewpoint changes only the capability. So comparing its right side
+      // with other types can be wrong, for the same reason as for B! below.
+      if((rest != NULL) || (taken != NULL))
+        break;
+
+      possible_list_t next = in_place_of(todo, ast_childidx(type, 1));
+      return check_possible(check, &next, NULL, failed, opt);
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      // If B is a C iso, B! is a C tag. So the constraint of B doesn't have the
+      // capability of a B!, and comparing it with other types can be wrong. If
+      // there are no other types, B's constraint is only compared with itself.
+      // B! refers to the same objects as B, so the result holds for B! too.
+      // This takes one constraint at a time, because typeparam_constraint goes
+      // past a B! in the constraint of another type parameter.
+      bool alone = (rest == NULL) && (taken == NULL);
+
+      if((typeparam_constraint(type) != NULL) &&
+        (alone || is_plain_typeparamref(type)))
+      {
+        possible_list_t next = in_place_of(todo,
+          ast_childidx((ast_t*)ast_data(type), 1));
+        next.in_constraint = true;
+        return check_possible(check, &next, taken, failed, opt);
+      }
+
+      break;
+    }
+
+    default: {}
+  }
+
+  switch(check->check(&todo->t, check->arg, opt))
+  {
+    case GUARD_PROPERTY_HOLDS:
+      return GUARD_PROPERTY_HOLDS;
+
+    case GUARD_PROPERTY_FAILS:
+      if(failed == NULL)
+        failed = &todo->t;
+      break;
+
+    case GUARD_PROPERTY_UNKNOWN: {}
+  }
+
+  if(ast_id(type) != TK_NOMINAL)
+    return check_possible(check, rest, taken, failed, opt);
+
+  for(possible_list_t* t = taken; t != NULL; t = t->next)
+  {
+    if(++*check->steps > GUARD_POSSIBLE_LIMIT)
+      return GUARD_PROPERTY_UNKNOWN;
+
+    if(guard_conjunction_unsatisfiable(&t->t.type, &type, 1, opt) ==
+      GUARD_REL_YES)
+      return GUARD_PROPERTY_HOLDS;
+  }
+
+  possible_list_t next_taken = {todo->t, todo->in_constraint, taken};
+  return check_possible(check, rest, &next_taken, failed, opt);
+}
+
+guard_property_t guard_check_possible_types(
+  const guard_possible_check_t* check, ast_t* type, pass_opt_t* opt)
+{
+  possible_list_t todo = {{type, type}, false, NULL};
+  return check_possible(check, &todo, NULL, NULL, opt);
+}
+
 // Whether, for every alternative of `guard`, its clauses and the `count`
 // clauses can't all hold. `owner` is as in guard_alt_parts, and `tps` as in
 // parts_rule_each_other_out. `related` says whether to use

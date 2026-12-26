@@ -23,6 +23,7 @@
 
 #include "llvm_config_end.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -1325,6 +1326,310 @@ TEST_F(NoAllocVirtualCallTest,
   TEST_COMPILE(src);
 }
 
+// A program with the call `body` in a noalloc method that has the type
+// parameters `typeparams` and the parameter `a: type`. `name` is noalloc in
+// Safe, SafeTag, SafeTrait and SafeAct.
+static std::string noalloc_call_program(const char* typeparams,
+  const char* type, const char* body)
+{
+  return std::string(
+    "class Safe\n"
+    "  fun \\noalloc\\ tag name() => None\n"
+    "  fun \\noalloc\\ tag arg[T: Any val]() => None\n"
+    "class SafeTag is SafeTrait\n"
+    "  fun \\noalloc\\ tag name() => None\n"
+    "trait tag SafeTrait\n"
+    "  fun \\noalloc\\ tag name()\n"
+    "class Bad\n"
+    "  fun tag name() => None\n"
+    "  fun tag arg[T: Any val]() => None\n"
+    "class Bad2\n"
+    "  fun tag name() => None\n"
+    "  fun tag arg[T: Any val]() => None\n"
+    "class Bad3 is Named\n"
+    "  fun tag name() => None\n"
+    "trait tag Named\n"
+    "  fun tag name()\n"
+    "class NoName\n"
+    "actor Act\n"
+    "  be name() => None\n"
+    "actor Act2\n"
+    "  be name() => None\n"
+    "actor SafeAct is (SafeTrait & BeNamed)\n"
+    "  be \\noalloc\\ name() => None\n"
+    "trait tag BeNamed\n"
+    "  be name()\n"
+    "class val P\n"
+    "trait ArgP\n"
+    "  fun \\noalloc\\ box arg[T: P](): U32\n"
+    "trait ArgAny\n"
+    "  fun box arg[T: Any val](): (U32 | None)\n"
+    "type SafeOrBad is (Safe | Bad)\n"
+    "type SafeOrBad2 is (Safe | Bad2)\n"
+    "type OnlySafe is (SafeOrBad & SafeOrBad2)\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run[") + typeparams + "](a: " + type + ") =>\n" +
+    "    " + body + "\n" +
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintThatRulesOutTypes)
+{
+  // Each constraint has a type with a `name` or an `arg` that isn't noalloc or
+  // that is a behaviour, but the object can't have that type where the call is.
+  struct { const char* typeparams; const char* type; const char* body; }
+    cases[] =
+  {
+    {"A: ((Safe | Bad) & (Safe | Bad2))", "A", "a.name()"},
+    {"A: ((Bad | Safe) & (Bad2 | Safe))", "A", "a.name()"},
+    {"A: ((Safe | Bad) & (Safe | Bad2))", "A", "a.>name()"},
+    {"A: ((Safe | Bad) & (Safe | Bad2))", "A", "a.arg[U8]()"},
+    {"A: ((Safe | Bad) & (Safe | Bad2) & (Safe | Bad3))", "A", "a.name()"},
+    {"A: ((Safe | Bad) & (Safe | NoName))", "A", "a.name()"},
+    {"A: ((Safe | Bad) & (Safe | Named ref))", "A", "a.name()"},
+    {"A: ((Safe val | Bad ref) & (Safe val | Bad val))", "A", "a.name()"},
+    {"A: (SafeOrBad & SafeOrBad2)", "A", "a.name()"},
+    {"A: OnlySafe", "A", "a.name()"},
+    {"B: ((Safe | Bad) & (Safe | Bad2)), A: B", "A", "a.name()"},
+    {"B: (Safe | Bad), A: (B & (Safe | Bad2))", "A", "a.name()"},
+    {"A: ((Safe | Bad) & (Safe | Bad2))", "A!", "a.name()"},
+    {"A: ((Safe | Bad) & (Safe | Bad2))", "(A | Safe)", "a.name()"},
+    {"B: Any #read, A: ((Safe | Bad) & (Safe | Bad2))", "B->A", "a.name()"},
+    {"A: (Safe | Bad)", "A",
+      "iftype A <: (Safe | Bad2) then a.name() end"},
+    // A can only be a Bad2 here, so the check of the generated code decides.
+    {"A: ((Act tag | Bad2 tag) & Bad2 tag)", "A", "a.name()"},
+    {"A: ((Bad2 tag | Act tag) & Bad2 tag)", "A", "a.name()"},
+    {"A: (Bad2 tag & (Act tag | Bad2 tag))", "A", "a.>name()"},
+    // A can't have any type.
+    {"A: (Act tag & Safe tag)", "A", "a.name()"},
+    {"A: (Safe tag & Act tag)", "A", "a.name()"},
+    {"A: Act tag", "A", "iftype A <: Safe tag then a.name() end"},
+    // lookup gives one of the behaviours for these.
+    {"A: ((Act tag | Safe tag) & (Act2 tag | Safe tag))", "A", "a.name()"},
+    {"A: ((Safe tag | Act tag) & (Safe tag | Act2 tag))", "A", "a.name()"},
+    {"A: ((Act tag | Safe tag) & (Bad2 tag | Safe tag))", "A", "a.name()"},
+    {"A: ((Act tag | Safe tag) & (Act2 tag | Safe tag))", "A", "a.>name()"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.typeparams) + " " + c.type + " " + c.body);
+    DO(test_compile(noalloc_call_program(c.typeparams, c.type, c.body).c_str(),
+      "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintThatAllowsTypesError)
+{
+  const char* not_noalloc =
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method";
+  const char* behaviour =
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message";
+
+  struct { const char* typeparams; const char* type; const char* body;
+    const char* error; } cases[] =
+  {
+    {"A: ((Safe | Bad) & (Safe | Bad))", "A", "a.name()", not_noalloc},
+    {"A: ((Safe | Bad3) & (Safe | Named ref))", "A", "a.name()", not_noalloc},
+    {"A: ((Safe | Bad) & (Safe | Bad2 | Bad))", "A", "a.name()", not_noalloc},
+    {"A: ((Safe val | Bad ref) & (Safe val | Bad #any))", "A", "a.name()",
+      not_noalloc},
+    // B! is a Bad tag if B is a Bad iso, although no type is both a Bad iso and
+    // a Bad tag.
+    {"B: (Bad iso | Safe val), A: ((Bad tag | Safe val) & B!)", "A",
+      "a.name()", not_noalloc},
+    {"A: ((Act tag | Safe tag) & (Act tag | Safe tag))", "A", "a.name()",
+      behaviour},
+    {"A: ((Act tag | Safe tag) & (Act tag | Safe tag))", "A", "a.>name()",
+      behaviour},
+    {"A: Act tag", "A", "a.name()", behaviour},
+    {"A: (SafeTrait | Act tag)", "A", "a.name()", behaviour},
+    {"A: (Act tag | SafeTrait)", "A", "a.name()", behaviour},
+    // SafeAct's behaviour implements SafeTrait's function.
+    {"A: ((SafeAct tag | SafeTag tag) & SafeTrait)", "A", "a.name()",
+      behaviour},
+    {"A: ((SafeAct tag | Bad tag) & (SafeTrait | Bad2 tag))", "A", "a.name()",
+      behaviour},
+    {"A: ((SafeTrait | Bad tag) & (SafeTrait | Bad2 tag))", "A", "a.name()",
+      not_noalloc},
+    {"A: ((Act tag | SafeTrait) & (Act2 tag | SafeTrait))", "A", "a.name()",
+      behaviour},
+    {"A: ((SafeTrait | Bad2 tag) & (SafeAct tag | Bad tag))", "A", "a.>name()",
+      behaviour},
+    {"A: (SafeAct tag & SafeTrait)", "A", "a.name()", behaviour},
+    // lookup gives SafeTrait's function for B, but B is always a SafeAct.
+    {"B: (SafeTrait & SafeAct tag), A: ((B! | Bad tag) & (B! | Bad2 tag))", "A",
+      "a.name()", behaviour},
+    {"B: (SafeTrait & SafeAct tag), A: ((B! | Act tag) & (B! | Act2 tag))", "A",
+      "a.name()", behaviour},
+    {"B: (SafeTrait & SafeAct tag), A: ((Act tag | B!) & (Act2 tag | B!))", "A",
+      "a.>name()", behaviour}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.typeparams) + " " + c.type + " " + c.body);
+    const char* errs[] = {c.error, NULL};
+    DO(test_expected_errors(
+      noalloc_call_program(c.typeparams, c.type, c.body).c_str(), "expr",
+      errs));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintWithOtherTypeArgError)
+{
+  // An object can be an ArgP and an ArgAny. ArgP's method doesn't accept U8.
+  DO(test_expected_error_with_frame(noalloc_call_program(
+    "A: ((ArgP | Bad) & (ArgAny | Bad2))", "A", "a.arg[U8]()").c_str(), "expr",
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method",
+    "this method doesn't accept the type arguments of the call"));
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintErrorNamesPossibleType)
+{
+  // A can be a Bad3, but not a Bad or a Bad2.
+  std::string src = noalloc_call_program(
+    "A: ((Bad | Named tag) & (Bad2 | Named tag))", "A", "a.name()");
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method",
+    "this method is not marked 'noalloc'"));
+
+  size_t named = src.find("  fun tag name()\n", src.find("trait tag Named"));
+  size_t line = std::count(src.begin(), src.begin() + named, '\n') + 1;
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e->frame);
+  ASSERT_EQ(line, e->frame->line);
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintWithActorItCannotRun)
+{
+  // The constraints name an actor with a behaviour, but the object can't be
+  // that actor where the call is.
+  struct { const char* typeparams; const char* body; } cases[] =
+  {
+    {"A: (SafeTrait & (SafeAct tag | SafeTag tag))",
+      "iftype A <: SafeAct tag then None else a.name() end"},
+    {"B: SafeTag tag, A: ((Act tag | B!) & (Safe tag | B!))", "a.name()"},
+    {"X: U8, A: (SafeG[X] & (ActG tag | ClassG tag))", "a.name()"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.typeparams) + " " + c.body);
+    std::string src = noalloc_call_program(c.typeparams, "A", c.body) +
+      "\ntrait tag SafeG[T]\n"
+      "  fun \\noalloc\\ tag name()\n"
+      "actor ActG is SafeG[U16]\n"
+      "  be \\noalloc\\ name() => None\n"
+      "class ClassG is SafeG[U8]\n"
+      "  fun \\noalloc\\ tag name() => None";
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintWithManyUnions)
+{
+  // Every type is an I0 and an I1, so there are 2^count ways to take one of
+  // those. With a count of 12, that's more than GUARD_POSSIBLE_LIMIT. At the
+  // limit, the call is an error, also if A can only be a Safe. In the row with
+  // SafeAct, A can be an actor, and lookup gives a behaviour. In the last row,
+  // Bad2 is a member and lookup gives a function, so the compiler doesn't check
+  // the possible types.
+  const char* not_noalloc =
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method";
+  const char* behaviour =
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message";
+
+  struct { const char* first; int count; const char* rest; const char* error; }
+    cases[] =
+  {
+    {"", 3, "(Safe tag | Bad tag) & (Safe tag | Bad2 tag)", NULL},
+    {"", 12, "(Safe tag | Bad tag) & (Safe tag | Bad2 tag)", not_noalloc},
+    {"", 3, "(Act tag | Safe tag) & (Act2 tag | Safe tag)", NULL},
+    {"", 12, "(Act tag | Safe tag) & (Act2 tag | Safe tag)", behaviour},
+    {"(Act tag | SafeAct tag) & ", 12,
+      "(SafeAct tag | SafeTag tag) & SafeTrait", behaviour},
+    {"", 12, "Bad2 tag", NULL}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.first + std::to_string(c.count) + " " + c.rest);
+    std::string constraint = std::string("A: (") + c.first;
+
+    for(int i = 0; i < c.count; i++)
+      constraint += "(I0 | I1) & ";
+
+    std::string src = noalloc_call_program((constraint + c.rest + ")").c_str(),
+      "A", "a.name()") + "\ninterface tag I0\ninterface tag I1";
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintThatRulesOutTypesWithThis)
+{
+  // `this` in the constraint of T is a val in both calls. In `run`, it's
+  // `this->A`. In `run_union`, it's the member of the union that has the
+  // method. So T has to make a C val, and a MakeC does.
+  const char* src =
+    "class C\n"
+    "\n"
+    "interface Make[T]\n"
+    "  fun make(): T\n"
+    "\n"
+    "class MakeC\n"
+    "  let c: C val = C\n"
+    "  fun make(): C val => c\n"
+    "\n"
+    "class Safe\n"
+    "  fun \\noalloc\\ box f[T: Make[this->C ref] ref](): None => None\n"
+    "\n"
+    "class Safe2\n"
+    "  fun \\noalloc\\ box f[T: Make[this->C ref] ref](): None => None\n"
+    "\n"
+    "class Bad\n"
+    "  fun box f[T: Make[this->C ref] ref](): None => None\n"
+    "\n"
+    "class Bad2\n"
+    "  fun box f[T: Make[this->C ref] ref](): None => None\n"
+    "\n"
+    "class Caller[A: ((Safe | Bad) & (Safe | Bad2))]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = consume a'\n"
+    "  fun \\noalloc\\ val run(): None => a.f[MakeC ref]()\n"
+    "\n"
+    "primitive UnionCaller\n"
+    "  fun \\noalloc\\ run_union[A: ((Safe val | Bad val) &\n"
+    "    (Safe val | Bad2 val))](x: (A | Safe2 val)): None => x.f[MakeC ref]()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionWhoseMembersRunNoAllocSpecializations)
 {
   // work[U8] runs a noalloc specialization on each member.
@@ -2426,6 +2731,38 @@ TEST_F(NoAllocLTOTest, NoAllocCallThroughIntersectionPassingObjectsPasses)
       "\n"
       "  fun \\noalloc\\ f(x: " + std::string(type) + "): U32 =>\n"
       "    x.m((1, \"a\"))";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocCallOnConstraintThatRulesOutTypesPasses)
+{
+  // A is a Fast, whose method doesn't allocate.
+  for(const char* slow : {"class Slow\n  fun tag name(): U32 => 1\n",
+    "actor Slow\n  be name() => None\n"})
+  {
+    SCOPED_TRACE(slow);
+    std::string src = std::string(slow) +
+      "\n"
+      "class Slower\n"
+      "  fun tag name(): U32 => 2\n"
+      "\n"
+      "class Fast\n"
+      "  new tag create() => None\n"
+      "  fun \\noalloc\\ tag name(): U32 => 3\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    f[Fast tag](Fast)\n"
+      "\n"
+      "  fun \\noalloc\\ f[\n"
+      "    A: ((Slow tag | Fast tag) & (Slower tag | Fast tag))](a: A): U32\n"
+      "  =>\n"
+      "    a.name()\n"
+      "    4";
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
