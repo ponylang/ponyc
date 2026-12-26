@@ -37,6 +37,10 @@ trait ref HTTPClientLifecycleEventReceiver
     """
     Called when the response status line and all headers have been parsed.
 
+    A server can respond before it has read all of the request, for example to
+    reject a large upload. So this can be called before the whole request is
+    sent.
+
     For responses with a body, `on_body_chunk()` calls follow. For responses
     without a body (HEAD, 204, 304), `on_response_complete()` is called
     immediately after.
@@ -56,8 +60,10 @@ trait ref HTTPClientLifecycleEventReceiver
     """
     Called when the entire response (including any body) has been received.
 
-    After this call, the connection is ready for another `send_request()`
-    (connection reuse / keep-alive).
+    From this call on, the connection is ready for another `send_request()`
+    (connection reuse / keep-alive). If the previous request isn't sent
+    completely yet, the next one waits for it. If the server ended the response
+    by closing the connection, `send_request()` returns `ConnectionClosed`.
     """
     None
 
@@ -84,7 +90,8 @@ trait ref HTTPClientLifecycleEventReceiver
     """
     Called when backpressure is applied on the connection.
 
-    The TCP send buffer is full — avoid sending more requests until
+    The TCP send buffer is full. The connection still reads, so a response can
+    arrive now. A request that you send after that response waits until
     `on_unthrottled()` is called.
     """
     None
@@ -93,7 +100,8 @@ trait ref HTTPClientLifecycleEventReceiver
     """
     Called when backpressure is released on the connection.
 
-    The TCP send buffer has drained — request sending may resume.
+    The TCP connection can send again. Part of the previous request can still
+    be unsent.
     """
     None
 

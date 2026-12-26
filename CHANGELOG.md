@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `http_client` missing a response to a request that is still being sent ([PR #8863](https://github.com/ponylang/ponyc/pull/8863))
 - Fix calls that ran the wrong default argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Fix valid calls rejected because of an omitted argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Fix valid matches and garbage collection traces rejected due to disjoint intersection members ([PR #8895](https://github.com/ponylang/ponyc/pull/8895))
@@ -717,6 +718,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Add `SendRequestQueued` to the results of `send_request()` in `http_client` ([PR #8863](https://github.com/ponylang/ponyc/pull/8863))
 - Require matching default arguments in subtypes ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Check every member's default argument when a call on a union or an intersection omits one ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Check the default arguments that can run in `_final` and `\noalloc\` methods ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
