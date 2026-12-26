@@ -3,6 +3,7 @@
 #include <platform.h>
 
 #include <codegen/codegen.h>
+#include <codegen/genopt.h>
 #include <codegen/genmutate.h>
 #include <../libponyrt/mem/pool.h>
 
@@ -596,7 +597,7 @@ protected:
     auto methods = functions;
     for(auto& f : *llvm::unwrap(compile->module))
     {
-      auto original = f.getFnAttribute("pony-gc-original");
+      auto original = f.getFnAttribute(PONY_ATTR_GC_ORIGINAL);
       if(!original.isValid())
         continue;
       auto method = original.getValueAsString().str();

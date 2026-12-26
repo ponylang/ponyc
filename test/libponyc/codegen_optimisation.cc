@@ -5492,9 +5492,9 @@ TEST_F(CodegenOptimisationTest, CollectingCopyAddsOnlyTheParentFrame)
   for(auto* copy : copies)
   {
     SCOPED_TRACE(copy->getName().str());
-    ASSERT_TRUE(copy->hasFnAttribute("pony-gc-original"));
+    ASSERT_TRUE(copy->hasFnAttribute(PONY_ATTR_GC_ORIGINAL));
     auto* ordinary = module->getFunction(
-      copy->getFnAttribute("pony-gc-original").getValueAsString());
+      copy->getFnAttribute(PONY_ATTR_GC_ORIGINAL).getValueAsString());
     ASSERT_NE(nullptr, ordinary);
     EXPECT_EQ(ordinary->arg_size() + 1, copy->arg_size());
     llvm::Argument* parent = copy->getArg(copy->arg_size() - 1);

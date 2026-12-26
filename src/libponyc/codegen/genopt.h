@@ -4,6 +4,16 @@
 #include <platform.h>
 #include "codegen.h"
 
+// Names that codegen writes and genopt.cc reads. Those that libponylto's passes
+// read are in src/common/lto_metadata.h and src/common/lto_attributes.h.
+
+// Call metadata. Marks the calls that belong to a message send.
+#define PONY_MD_MSGSEND "pony.msgsend"
+
+// Function attribute. Marks a collecting copy of a method. The value is the
+// name of the method.
+#define PONY_ATTR_GC_ORIGINAL "pony-gc-original"
+
 PONY_EXTERN_C_BEGIN
 
 // True if func is an LLVM intrinsic whose arguments and result are all

@@ -1631,7 +1631,7 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
   msg_args[1] = LLVMConstInt(c->i32, m->vtable_index, false);
   LLVMValueRef msg = gencall_runtime(c, "pony_alloc_msg", msg_args, 2, "");
   LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
-  LLVMSetMetadataStr(msg, "pony.msgsend", md);
+  LLVMSetMetadataStr(msg, PONY_MD_MSGSEND, md);
 
   for(unsigned int i = 0; i < m->param_count; i++)
   {
@@ -1653,7 +1653,7 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
     gc_args[0] = ctx;
     gc_args[1] = args[0];
     LLVMValueRef gc = gencall_runtime(c, "pony_gc_send", gc_args, 2, "");
-    LLVMSetMetadataStr(gc, "pony.msgsend", md);
+    LLVMSetMetadataStr(gc, PONY_MD_MSGSEND, md);
 
     for(size_t i = 0; i < m->param_count; i++)
     {
@@ -1661,7 +1661,7 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
     }
 
     gc = gencall_runtime(c, "pony_send_done", &ctx, 1, "");
-    LLVMSetMetadataStr(gc, "pony.msgsend", md);
+    LLVMSetMetadataStr(gc, PONY_MD_MSGSEND, md);
   }
 
   // Send the message.
@@ -1677,7 +1677,7 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
   else
     send = gencall_runtime(c, "pony_sendv", msg_args, 5, "");
 
-  LLVMSetMetadataStr(send, "pony.msgsend", md);
+  LLVMSetMetadataStr(send, PONY_MD_MSGSEND, md);
 
   ponyint_pool_free_size(params_buf_size, param_types);
   ponyint_pool_free_size(args_buf_size, cast_args);
