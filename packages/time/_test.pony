@@ -11,6 +11,7 @@ actor \nodoc\ Main is TestList
     test(_TestPosixDateClamping)
     test.property[(I64, I64)](_TestPosixDateFieldsInRange)
     test(_TestPosixDateFormatLength)
+    test(_TestTimerFire)
 
 class \nodoc\ iso _TestNanos is UnitTest
   fun name(): String => "time/Nanos"
