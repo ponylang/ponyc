@@ -174,6 +174,11 @@ actor \nodoc\ Main is TestList
     test(_TestConfigPathNetwork)
     test(_TestConfigPathWindows)
 
+    // Fetch tests
+    test(_TestFetchClosedWithoutResponse)
+    test(_TestFetchClosedInResponse)
+    test(_TestFetchReportsOneResult)
+
     // Add tests
     test(_TestAddUnsupportedType)
     test(_TestAddInvalidName)
