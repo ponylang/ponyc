@@ -1005,6 +1005,104 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsSelectedNoAllocSpecialization)
   DO(test_compile(src, "verify"));
 }
 
+// Receivers for a call of `f` in a 'noalloc' method, with a behaviour and a
+// function in an intersection. The most specific of the two decides whether the
+// call sends a message. If they are as specific as each other, the first one
+// does.
+static std::string isect_with_behaviour(const char* constraint,
+  const char* body)
+{
+  return std::string(
+    "interface tag Fn\n"
+    "  fun tag f()\n"
+    "interface tag Beh\n"
+    "  be f()\n"
+    "trait tag NoAllocF\n"
+    "  fun \\noalloc\\ tag f()\n"
+    "trait tag NoAllocBeh\n"
+    "  be \\noalloc\\ f()\n"
+    "trait tag Narrow\n"
+    "  be \\noalloc\\ g[Z: Stringable val]()\n"
+    "trait tag Wide\n"
+    "  fun \\noalloc\\ tag g[Z: Any val]()\n"
+    "interface val Stringable\n"
+    "  fun string(): String iso^\n"
+    "primitive NS\n"
+    "actor Act\n"
+    "  be \\noalloc\\ f() => None\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ call[X: ") + constraint + "](x: X) => " + body + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithMoreSpecificBehaviourError)
+{
+  const char* error =
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message";
+
+  for(const char* constraint : {"(Fn & Act)", "(Act & Fn)",
+    "(NoAllocBeh & Fn)", "(NoAllocBeh & NoAllocF)"})
+  {
+    for(const char* body : {"x.f()", "x.>f()"})
+    {
+      SCOPED_TRACE(std::string(constraint) + " " + body);
+      TearDown();
+      SetUp();
+
+      std::string src = isect_with_behaviour(constraint, body);
+      TEST_ERRORS_1(src.c_str(), error);
+    }
+  }
+
+  TearDown();
+  SetUp();
+
+  std::string narrowed = isect_with_behaviour("Fn",
+    "iftype X <: Act then x.f() end");
+  TEST_ERRORS_1(narrowed.c_str(), error);
+
+  TearDown();
+  SetUp();
+
+  // Fn doesn't say that its method is 'noalloc'.
+  std::string traits = isect_with_behaviour("(Fn & NoAllocBeh)", "x.f()");
+  TEST_ERRORS_1(traits.c_str(),
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithMoreSpecificFunction)
+{
+  for(const char* constraint : {"(Beh & NoAllocF)", "(NoAllocF & Beh)",
+    "(NoAllocF & NoAllocBeh)", "(NoAllocF & Act)"})
+  {
+    for(const char* body : {"x.f()", "x.>f()"})
+    {
+      SCOPED_TRACE(std::string(constraint) + " " + body);
+      TearDown();
+      SetUp();
+
+      std::string src = isect_with_behaviour(constraint, body);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+
+  // Narrow's behaviour can't take NS.
+  for(const char* constraint : {"(Narrow & Wide)", "(Wide & Narrow)"})
+  {
+    for(const char* body : {"x.g[U8]()", "x.g[NS]()"})
+    {
+      SCOPED_TRACE(std::string(constraint) + " " + body);
+      TearDown();
+      SetUp();
+
+      std::string src = isect_with_behaviour(constraint, body);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionWithNonNoAllocMemberError)
 {
   // A's U8 specialization is noalloc, but a B receiver runs B's method.

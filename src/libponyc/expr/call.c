@@ -190,7 +190,7 @@ static deferred_reification_t* method_of_members(pass_opt_t* opt, ast_t* call,
 static bool members_have_bindable_param(pass_opt_t* opt,
   deferred_reification_t* method)
 {
-  ast_t* own = deferred_reify_own_def(method, opt);
+  ast_t* own = deferred_reify_own_def(method, NULL, opt);
   bool bindable = has_bindable_param(ast_childidx(own, 3),
     ast_childidx(own, 2));
   ast_free_unattached(own);
@@ -343,7 +343,7 @@ static ast_t* infer_from_shared(pass_opt_t* opt, ast_t* typeparams,
 static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
   deferred_reification_t* method)
 {
-  ast_t* own = deferred_reify_own_def(method, opt);
+  ast_t* own = deferred_reify_own_def(method, NULL, opt);
   ast_t* typeparams = ast_childidx(own, 2);
   ast_t* params = ast_childidx(own, 3);
   ast_t* typeargs;
@@ -3067,19 +3067,20 @@ static guard_property_t check_runs_function(const guard_possible_type_t* type,
   return behaviour ? GUARD_PROPERTY_FAILS : GUARD_PROPERTY_HOLDS;
 }
 
-// Whether the first method that `call` can run is a behaviour. The type of the
-// call has a function if any of the methods is one. A function of a trait that
-// comes first is enough for a 'noalloc' method, as for a call on that trait. If
-// the object is an actor, the check of the generated code reports the message.
-static bool runs_behaviour_first(pass_opt_t* opt, ast_t* call, ast_t* lhs)
+// Whether the method that `call` finds is a behaviour. The type of the call has
+// a function if any member's method is one. For an intersection, the lookup
+// takes the most specific method. If a trait's 'noalloc' function is as
+// specific as a behaviour, the first of them counts. In a release build, the
+// check of the generated code reports a call that sends a message anyway.
+static bool finds_behaviour(pass_opt_t* opt, ast_t* call, ast_t* lhs)
 {
   if((ast_id(lhs) == TK_BEREF) || (ast_id(lhs) == TK_BECHAIN))
     return true;
 
-  astlist_t* methods = runnable_methods(opt, call, false);
-  bool behaviour = (methods != NULL) &&
-    (ast_id(astlist_data(methods)) == TK_BE);
-  astlist_free(methods);
+  deferred_reification_t* method = method_of_members(opt, call,
+    method_ref_unqualified(lhs), method_ref_typeargs(lhs));
+  bool behaviour = (method != NULL) && (ast_id(method->ast) == TK_BE);
+  deferred_reify_free(method);
   return behaviour;
 }
 
@@ -3093,7 +3094,7 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   if(!in_noalloc_method(opt, ast))
     return true;
 
-  bool behaviour = runs_behaviour_first(opt, ast, lhs);
+  bool behaviour = finds_behaviour(opt, ast, lhs);
 
   switch((r_type != NULL) ? ast_id(r_type) : TK_NONE)
   {
@@ -3121,13 +3122,13 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
   // A trait's 'noalloc' function is enough here, but not in the check of the
   // possible types, which can fail because of another type in the constraint.
-  // So this comes first. If the first method is a behaviour, a trait's function
-  // isn't enough, because that behaviour can implement it.
+  // So this comes first. If lookup gives a behaviour, a trait's function isn't
+  // enough, because that behaviour can implement it.
   if(!behaviour && calls_only_noalloc(opt, ast, lhs, r_type, r_type, false,
     call.this_cap, call.name, call.typeargs))
     return true;
 
-  // The behaviour can be from a type that the object can't have.
+  // lookup can give the behaviour of a type that the object can't have.
   size_t steps = 0;
   guard_possible_check_t check = {
     known ? check_runs_function : check_noalloc_type, noalloc_type_failed,

@@ -1849,7 +1849,139 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   ast_t* call_type, ast_t* type, const char* name, bool errors,
   bool allow_private, found_methods_t* found, lookup_memo_t* memo);
 
-static bool signatures_can_join(ast_t* a, ast_t* b);
+// TODO(#7243): methods with different numbers of parameters can join too, if
+// the parameters that one doesn't have are optional in the other.
+static bool signatures_can_join(ast_t* a, ast_t* b)
+{
+  // A bare method and an ordinary one are called in different ways, and so are
+  // a constructor and a method.
+  if(((ast_id(a) == TK_NEW) != (ast_id(b) == TK_NEW)) ||
+    ((ast_id(ast_child(a)) == TK_AT) != (ast_id(ast_child(b)) == TK_AT)))
+    return false;
+
+  return (ast_childcount(ast_childidx(a, 2)) ==
+    ast_childcount(ast_childidx(b, 2))) &&
+    (ast_childcount(ast_childidx(a, 3)) == ast_childcount(ast_childidx(b, 3)));
+}
+
+// The method of a union or an intersection for the members that a lookup went
+// through so far.
+typedef struct joined_method_t
+{
+  deferred_reification_t* method;
+  // The signature with the types of all of those members' methods, or NULL when
+  // nothing needed it yet. The fields after it are only set with it.
+  ast_t* signature;
+  // The signature of `method` itself. But if `method` is from a union in an
+  // intersection, or the other way around, and no method there has the types of
+  // them all, this is `signature`.
+  ast_t* own;
+  // Whether `own` is `signature` because of that, for a union in an
+  // intersection.
+  bool is_mixed;
+} joined_method_t;
+
+static void joined_method_find_signatures(joined_method_t* joined,
+  ast_t* whole, pass_opt_t* opt)
+{
+  deferred_reification_t* method = joined->method;
+  joined->signature = deferred_reify_method_def_apart(method, method->ast,
+    whole, opt);
+  joined->own = deferred_reify_own_def(method, whole, opt);
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    if(o->members_of == ast_id(whole))
+      continue;
+
+    bool in_isect = o->members_of == TK_UNIONTYPE;
+    ast_t* sub = in_isect ? joined->signature : joined->own;
+    ast_t* super = in_isect ? joined->own : joined->signature;
+
+    if(!is_subtype_fun_for_call(sub, super, NULL, opt))
+    {
+      ast_free_unattached(joined->own);
+      joined->own = ast_dup(joined->signature);
+      joined->is_mixed = in_isect;
+    }
+
+    return;
+  }
+}
+
+static void joined_method_free_signatures(joined_method_t* joined)
+{
+  ast_free_unattached(joined->signature);
+  ast_free_unattached(joined->own);
+  joined->signature = NULL;
+  joined->own = NULL;
+}
+
+// Joins the types of `method`, of a member of `whole`, into `joined`. One of
+// the two methods stays: the more general one for a union, or the more specific
+// one for an intersection. A partial application gets its default arguments
+// from it, and check_noalloc_call looks at whether it's a behaviour. The
+// other members of `whole` don't change which one that is. If it's neither, the
+// first one stays, whichever needs a concrete type argument. But a union in an
+// intersection that is_mixed doesn't have a method for all of its members, so a
+// method of another member stays instead. `preferred` can be NULL. If it's one
+// of the two, that one stays.
+//
+// False if neither method is a subtype of the other and signatures_can_join is
+// false. `joined` has only one of them then. Takes ownership of `method`.
+static bool join_method(joined_method_t* joined, deferred_reification_t* method,
+  deferred_reification_t* preferred, ast_t* whole, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  if(joined->method == NULL)
+  {
+    joined->method = method;
+    return true;
+  }
+
+  if(joined->signature == NULL)
+    joined_method_find_signatures(joined, whole, opt);
+
+  joined_method_t next = {method, NULL, NULL, false};
+  joined_method_find_signatures(&next, whole, opt);
+  bool is_union = ast_id(whole) == TK_UNIONTYPE;
+  ast_t* sub = is_union ? next.own : joined->own;
+  ast_t* super = is_union ? joined->own : next.own;
+  bool stays = is_subtype_fun_for_call(sub, super, errorf, opt);
+  bool goes = !stays &&
+    is_subtype_fun_for_call(super, sub, errorf, opt);
+  bool joins = stays || goes || signatures_can_join(joined->own, next.own);
+
+  if(joins && (errorf != NULL) && (*errorf != NULL))
+    errorframe_discard(errorf);
+
+  if(joined->is_mixed != next.is_mixed)
+    goes = joined->is_mixed;
+
+  if(preferred != NULL)
+  {
+    if(deferred_reify_is_same_method(joined->method, preferred))
+      goes = false;
+    else if(deferred_reify_is_same_method(method, preferred))
+      goes = true;
+  }
+
+  if(goes)
+  {
+    joined_method_t last = *joined;
+    *joined = next;
+    next = last;
+  }
+
+  if(joins)
+    deferred_reify_add_other(joined->method, joined->signature, next.method,
+      next.signature, ast_id(whole), opt);
+  else
+    deferred_reify_free(next.method);
+
+  joined_method_free_signatures(&next);
+  return joins;
+}
 
 // Whether `receiver` is a type parameter with the capability that it's declared
 // with, and can be a member of `type`, a union in its constraint.
@@ -1879,8 +2011,7 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
   bool written_cap = (call_type == orig) &&
     (ast_id(orig) != TK_TYPEPARAMREF) && (ast_id(orig) != TK_ARROW);
   ast_t* child = ast_child(type);
-  deferred_reification_t* result = NULL;
-  ast_t* reified_result = NULL;
+  joined_method_t joined = {NULL, NULL, NULL, false};
   bool ok = true;
   bool need_called_on = (found != NULL) && (found->called_on != NULL);
 
@@ -1957,64 +2088,21 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
           errorframe_t frame = NULL;
           errorframe_t* pframe = errors ? &frame : NULL;
 
-          if(result == NULL)
+          if(!join_method(&joined, r, NULL, type, pframe, opt))
           {
-            // If we don't have a result yet, use this one.
-            result = r;
-          } else {
-            if(reified_result == NULL)
-              reified_result = deferred_reify_method_def_apart(result,
-                result->ast, type, opt);
-
-            ast_t* reified_r = deferred_reify_method_def_apart(r, r->ast, type,
-              opt);
-
-            // The members can disagree on whether they need a concrete type
-            // argument. lookup_check_concrete checks the call against each.
-            if(!is_subtype_fun_for_call(reified_r, reified_result,
-              pframe, opt))
+            if(errors)
             {
-              if(is_subtype_fun_for_call(reified_result, reified_r,
-                pframe, opt))
-              {
-                // Use the supertype function. Require the most specific
-                // arguments and return the least specific result.
-                if(errors)
-                  errorframe_discard(pframe);
-
-                deferred_reify_add_other(r, reified_r, result, reified_result,
-                  TK_UNIONTYPE, opt);
-                ast_free_unattached(reified_result);
-                reified_result = reified_r;
-                result = r;
-              } else if(signatures_can_join(reified_result, reified_r)) {
-                if(errors)
-                  errorframe_discard(pframe);
-
-                deferred_reify_add_other(result, reified_result, r, reified_r,
-                  TK_UNIONTYPE, opt);
-                ast_free_unattached(reified_r);
-              } else {
-                if(errors)
-                {
-                  errorframe_t frame = NULL;
-                  ast_error_frame(&frame, from,
-                    "a member of the union type has an incompatible method "
-                    "signature");
-                  errorframe_append(&frame, pframe);
-                  errorframe_report(&frame, opt->check.errors);
-                }
-
-                ast_free_unattached(reified_r);
-                deferred_reify_free(r);
-                ok = false;
-              }
-            } else {
-              deferred_reify_add_other(result, reified_result, r, reified_r,
-                TK_UNIONTYPE, opt);
-              ast_free_unattached(reified_r);
+              errorframe_t outer = NULL;
+              ast_error_frame(&outer, from,
+                "a member of the union type has an incompatible method "
+                "signature");
+              errorframe_append(&outer, pframe);
+              errorframe_report(&outer, opt->check.errors);
             }
+
+            ok = false;
           }
+
           break;
         }
       }
@@ -2023,16 +2111,15 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
     child = ast_sibling(child);
   }
 
-  if(reified_result != NULL)
-    ast_free_unattached(reified_result);
+  joined_method_free_signatures(&joined);
 
   if(!ok)
   {
-    deferred_reify_free(result);
-    result = NULL;
+    deferred_reify_free(joined.method);
+    return NULL;
   }
 
-  return result;
+  return joined.method;
 }
 
 // A call on a union takes the members' selected specializations when one
@@ -2203,7 +2290,7 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
         return receiver_type_may_call(opt, from, from, receiver,
           ast_id(ast_child(method->ast)), true);
 
-      ast_t* fun = deferred_reify_own_def(method, opt);
+      ast_t* fun = deferred_reify_own_def(method, NULL, opt);
       bool ok = call_may_use_method(opt, memo->call, receiver, fun,
         memo->typeargs);
       ast_free_unattached(fun);
@@ -2254,83 +2341,24 @@ static bool joined_accept_typeargs(deferred_reification_t* method,
   return true;
 }
 
-// TODO(#7243): methods with different numbers of parameters can join too, if
-// the parameters that one doesn't have are optional in the other.
-static bool signatures_can_join(ast_t* a, ast_t* b)
-{
-  // A bare method and an ordinary one are called in different ways, and so are
-  // a constructor and a method.
-  if(((ast_id(a) == TK_NEW) != (ast_id(b) == TK_NEW)) ||
-    ((ast_id(ast_child(a)) == TK_AT) != (ast_id(ast_child(b)) == TK_AT)))
-    return false;
-
-  return (ast_childcount(ast_childidx(a, 2)) ==
-    ast_childcount(ast_childidx(b, 2))) &&
-    (ast_childcount(ast_childidx(a, 3)) == ast_childcount(ast_childidx(b, 3)));
-}
-
-// Replace `*best` with `method` if `*best` is NULL, or if the signature of
-// `method` is a subtype of that of `*best` and not equal to it: it takes the
-// least specific arguments and returns the most specific result. The types of
-// the method that goes are joined into the signature of the one that stays,
-// unless signatures_can_join is false for two methods where neither is a
-// subtype of the other. Takes ownership of `method`.
-// `*signature` is the signature of `*best`, or NULL when nothing needed it yet.
-// The caller frees both. `whole` is the intersection that has the methods.
-static void keep_best_method(pass_opt_t* opt, ast_t* whole,
-  deferred_reification_t** best, ast_t** signature,
-  deferred_reification_t* method)
-{
-  if(*best == NULL)
-  {
-    *best = method;
-    return;
-  }
-
-  if(*signature == NULL)
-    *signature = deferred_reify_method_def_apart(*best, (*best)->ast, whole,
-      opt);
-
-  ast_t* r_method = deferred_reify_method_def_apart(method, method->ast, whole,
-    opt);
-
-  // Only the signatures choose the method. If they are equal, the first one
-  // stays, whichever needs a concrete type argument. Default arguments don't
-  // count here: lookup_omitted_default looks at those of all the members.
-  // TODO(#6992): when neither function is a subtype of the other, the first
-  // member's parameter types decide which arguments fit, a `__loc` included.
-  if(is_subtype_fun_for_call(*signature, r_method, NULL, opt))
-  {
-    deferred_reify_add_other(*best, *signature, method, r_method, TK_ISECTTYPE,
-      opt);
-    ast_free_unattached(r_method);
-  } else if(is_subtype_fun_for_call(r_method, *signature, NULL, opt)) {
-    deferred_reify_add_other(method, r_method, *best, *signature, TK_ISECTTYPE,
-      opt);
-    ast_free_unattached(*signature);
-    *signature = r_method;
-    *best = method;
-  } else if(signatures_can_join(*signature, r_method)) {
-    deferred_reify_add_other(*best, *signature, method, r_method, TK_ISECTTYPE,
-      opt);
-    ast_free_unattached(r_method);
-  } else {
-    ast_free_unattached(r_method);
-    deferred_reify_free(method);
-  }
-}
-
-// The method of an intersection: the first member's, or a later one's when that
-// is a subtype of it. Its signature also has the types of the other members'
-// methods, see keep_best_method. When `receiver` isn't NULL, only methods that
-// it can call count. With `check_typeargs`, only methods that accept the type
-// arguments in `memo` count.
+// The method of an intersection: the one that join_method keeps. Its signature
+// also has the types of the other members' methods. With `check_receiver`, only
+// methods that `receiver` can call count. With `check_typeargs`, only methods
+// that accept the type arguments in `memo` count. `receiver` can be NULL.
+// `preferred` is as in join_method.
 static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
-  ast_t* type, ast_t* receiver, bool check_typeargs, const char* name,
-  bool allow_private, found_methods_t* found, lookup_memo_t* memo)
+  ast_t* type, ast_t* receiver, bool check_receiver, bool check_typeargs,
+  const char* name, bool allow_private, found_methods_t* found,
+  lookup_memo_t* memo, deferred_reification_t* preferred)
 {
-  deferred_reification_t* result = NULL;
-  ast_t* reified_result = NULL;
+  joined_method_t joined = {NULL, NULL, NULL, false};
+  lookup_memo_t inner = {receiver, NULL, memo->skip_defaults, memo->this_cap,
+    memo->typeargs, memo->written, memo->call, memo->typeparam};
+
+  // A member can be a union with another intersection in it, which has to know
+  // the receiver. Results for another receiver can't be shared.
+  if((receiver != NULL) && (memo->receiver != receiver))
+    memo = &inner;
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
@@ -2354,7 +2382,7 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
 
     // Ignore fields, and methods that the receiver can't call.
     if((id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED) ||
-      ((receiver != NULL) &&
+      (check_receiver && (receiver != NULL) &&
         !receiver_may_run_joined(receiver, r, from, memo, opt)) ||
       (check_typeargs && !joined_accept_typeargs(r, memo, from, opt)))
     {
@@ -2362,25 +2390,23 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
       continue;
     }
 
-    keep_best_method(opt, type, &result, &reified_result, r);
+    join_method(&joined, r, preferred, type, NULL, opt);
   }
 
-  ast_free_unattached(reified_result);
-  return result;
+  ref_memo_free(inner.refs);
+  joined_method_free_signatures(&joined);
+  return joined.method;
 }
 
 // isect_pick for the methods that `receiver` and `check_typeargs` leave, or
-// `result` if there are none. Takes ownership of `result`.
+// `result` if there are none. If it's one of them, the method of `result` still
+// gives the default arguments. Takes ownership of `result`.
 static deferred_reification_t* isect_pick_again(pass_opt_t* opt, ast_t* from,
   ast_t* type, ast_t* receiver, bool check_typeargs, const char* name,
   bool allow_private, lookup_memo_t* memo, deferred_reification_t* result)
 {
-  lookup_memo_t inner = {receiver, NULL, memo->skip_defaults, memo->this_cap,
-    memo->typeargs, memo->written, memo->call, memo->typeparam};
-  bool shared = (receiver == NULL) || (memo->receiver == receiver);
-  deferred_reification_t* picked = isect_pick(opt, from, type, receiver,
-    check_typeargs, name, allow_private, NULL, shared ? memo : &inner);
-  ref_memo_free(inner.refs);
+  deferred_reification_t* picked = isect_pick(opt, from, type, receiver, true,
+    check_typeargs, name, allow_private, NULL, memo, result);
 
   if(picked == NULL)
     return result;
@@ -2399,8 +2425,11 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   if(found != NULL)
     found->in_isect = true;
 
-  deferred_reification_t* result = isect_pick(opt, from, type, NULL, false,
-    name, allow_private, found, memo);
+  // Without `from` the lookup isn't for a call in the source, so there's no
+  // receiver to check.
+  ast_t* receiver = (from != NULL) ? call_type : NULL;
+  deferred_reification_t* result = isect_pick(opt, from, type, receiver, false,
+    false, name, allow_private, found, memo, NULL);
 
   if(found != NULL)
   {
@@ -2413,26 +2442,23 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
     if(result != NULL)
     {
       deferred_reify_free(result);
-      result = isect_pick(opt, from, type, NULL, false, name, allow_private,
-        NULL, memo);
+      result = isect_pick(opt, from, type, receiver, false, false, name,
+        allow_private, NULL, memo, NULL);
     }
   }
 
   // If the receiver can't call that method, or one that it has types from, use
-  // only the ones that the receiver can call. Without `from` the lookup isn't
-  // for a call in the source, so there's no receiver to check.
-  ast_t* receiver = (from != NULL) ? call_type : NULL;
-  bool callable = (result == NULL) || (receiver == NULL) ||
-    receiver_may_run_joined(receiver, result, from, memo, opt);
-
-  if(!callable)
+  // only the ones that the receiver can call.
+  if((result != NULL) && (receiver != NULL) &&
+    !receiver_may_run_joined(receiver, result, from, memo, opt))
     result = isect_pick_again(opt, from, type, receiver, false, name,
       allow_private, memo, result);
 
-  // The same for the call's type arguments.
+  // The same for the call's type arguments. `result` doesn't have the methods
+  // that add nothing to it, and the receiver can't always call those.
   if((result != NULL) && !joined_accept_typeargs(result, memo, from, opt))
-    result = isect_pick_again(opt, from, type, callable ? NULL : receiver,
-      true, name, allow_private, memo, result);
+    result = isect_pick_again(opt, from, type, receiver, true, name,
+      allow_private, memo, result);
 
   // Each type was looked up without errors, so only a found method whose
   // default argument doesn't type-check reported anything, and then that is

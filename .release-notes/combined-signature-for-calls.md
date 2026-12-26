@@ -2,7 +2,7 @@
 
 When you called a method on an intersection like `(A & B)`, `ponyc` picked one of the members' methods, and often just the first one. Which calls compiled, and what type they returned, could change when you swapped the members. For a union, one member's method had to fit all the others.
 
-A call now uses the methods of all the members. The order only makes a difference when the members' methods take a different number of parameters, or have different default arguments.
+A call now uses the methods of all the members. The order only makes a difference when the members' methods take a different number of parameters, when a partial application such as `x~f()` leaves out an argument, or when a `\noalloc\` method calls a behaviour through one of them.
 
 On an intersection, an argument has to fit the parameter of at least one member. Both of these calls used to be errors, because each one only looked at the first member:
 
@@ -45,6 +45,8 @@ Some calls that compiled before are errors now:
 - **Bare functions.** The members' methods need the same number of parameters.
 
 Only the methods that the receiver can call count.
+
+A partial application that leaves out an argument can also use another default than before. That happens if a union is in an intersection, or an intersection is in a union, and their members have different default arguments. If none of the methods is more specific than the others, write the argument to be sure which value it passes.
 
 `addressof x.m` gives C a function with the new signature. If `x` is a union or an intersection, check that the C function calls it with those types. With `A` and `B` as above, `addressof x.f` used to take a number. Now it takes a `(U8 | U16)`, which is a pointer to an object in C.
 

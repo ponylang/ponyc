@@ -261,10 +261,17 @@ void deferred_reify_add_other(deferred_reification_t* deferred,
   token_id members_of, pass_opt_t* opt);
 
 /**
- * deferred_reify_method_def for the method itself, without the types of
- * `others`.
+ * Whether `a` and `b` are the same method of the same type. This ignores the
+ * methods that they have types from.
  */
-ast_t* deferred_reify_own_def(deferred_reification_t* deferred,
+bool deferred_reify_is_same_method(deferred_reification_t* a,
+  deferred_reification_t* b);
+
+/**
+ * deferred_reify_method_def_apart for the method itself, without the types of
+ * `others`. `other` can be NULL.
+ */
+ast_t* deferred_reify_own_def(deferred_reification_t* deferred, ast_t* other,
   pass_opt_t* opt);
 
 /**

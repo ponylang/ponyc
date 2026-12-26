@@ -3305,11 +3305,10 @@ static bool signature_mentions_this(deferred_reification_t* method)
   return false;
 }
 
-// Whether `a` and `b` are one method of one type, and `a` isn't joined from
-// others.
-static bool is_same_method(deferred_reification_t* a, deferred_reification_t* b)
+bool deferred_reify_is_same_method(deferred_reification_t* a,
+  deferred_reification_t* b)
 {
-  return (a->ast == b->ast) && (a->others == NULL) &&
+  return (a->ast == b->ast) &&
     ((a->type_typeargs == NULL) == (b->type_typeargs == NULL)) &&
     ((a->type_typeargs == NULL) ||
     type_same_tree(a->type_typeargs, b->type_typeargs));
@@ -3331,6 +3330,102 @@ static bool has_class_method(deferred_reification_t* method)
   }
 
   return false;
+}
+
+// Far more than the members in ordinary code need.
+#define TYPEARGS_WALK_BUDGET 256
+
+// `method`, joined with the first `count` of its others.
+typedef struct joined_part_t
+{
+  deferred_reification_t* method;
+  size_t count;
+} joined_part_t;
+
+static joined_part_t all_parts(deferred_reification_t* method)
+{
+  joined_part_t part = {method, 0};
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+    part.count++;
+
+  return part;
+}
+
+// The last of the others in `part`, or NULL if it has none.
+static deferred_other_t* last_other(joined_part_t part)
+{
+  if(part.count == 0)
+    return NULL;
+
+  deferred_other_t* o = part.method->others;
+
+  for(size_t i = 1; i < part.count; i++)
+    o = o->next;
+
+  return o;
+}
+
+// Whether `b` certainly takes all the type arguments that `a` takes. They have
+// to fit every member of a union, and one member of an intersection.
+//
+// Types that repeat others can have exponentially many members. So this gives
+// up, with false, after `budget` pairs.
+static bool takes_typeargs_of(joined_part_t b, joined_part_t a, size_t* budget,
+  pass_opt_t* opt)
+{
+  if(*budget == 0)
+    return false;
+
+  (*budget)--;
+  deferred_other_t* a_last = last_other(a);
+  deferred_other_t* b_last = last_other(b);
+  joined_part_t a_first = {a.method, a.count - 1};
+  joined_part_t b_first = {b.method, b.count - 1};
+
+  if((a_last != NULL) && (a_last->members_of == TK_ISECTTYPE))
+    return takes_typeargs_of(b, a_first, budget, opt) &&
+      takes_typeargs_of(b, all_parts(a_last->method), budget, opt);
+
+  if((b_last != NULL) && (b_last->members_of == TK_UNIONTYPE))
+    return takes_typeargs_of(b_first, a, budget, opt) &&
+      takes_typeargs_of(all_parts(b_last->method), a, budget, opt);
+
+  if((a_last != NULL) && (takes_typeargs_of(b, a_first, budget, opt) ||
+    takes_typeargs_of(b, all_parts(a_last->method), budget, opt)))
+    return true;
+
+  if((b_last != NULL) && (takes_typeargs_of(b_first, a, budget, opt) ||
+    takes_typeargs_of(all_parts(b_last->method), a, budget, opt)))
+    return true;
+
+  if((a_last != NULL) || (b_last != NULL))
+    return false;
+
+  ast_t* a_def = deferred_reify_own_def(a.method, NULL, opt);
+  ast_t* b_def = deferred_reify_own_def(b.method, NULL, opt);
+  bool same = !typeparams_differ(a_def, b_def, opt);
+  ast_free_unattached(a_def);
+  ast_free_unattached(b_def);
+  return same;
+}
+
+// Whether a call on a member of a union or an intersection with the method
+// `other` can take other type arguments than `deferred` says.
+static bool other_changes_typeargs(deferred_reification_t* deferred,
+  deferred_reification_t* other, token_id members_of, pass_opt_t* opt)
+{
+  if((ast_id(ast_childidx(deferred->ast, 2)) == TK_NONE) ||
+    ((deferred->others == NULL) && (other->others == NULL)))
+    return false;
+
+  size_t budget = TYPEARGS_WALK_BUDGET;
+  joined_part_t a = all_parts(deferred);
+  joined_part_t b = all_parts(other);
+
+  return (members_of == TK_UNIONTYPE) ?
+    !takes_typeargs_of(b, a, &budget, opt) :
+    !takes_typeargs_of(a, b, &budget, opt);
 }
 
 void deferred_reify_add_other(deferred_reification_t* deferred,
@@ -3372,8 +3467,10 @@ void deferred_reify_add_other(deferred_reification_t* deferred,
     (ast_id(deferred_reify_can_error(other)) !=
     ast_id(deferred_reify_can_error(deferred))) ||
     typeparams_differ(signature, other_signature, opt) ||
-    (!is_same_method(other, deferred) && (signature_mentions_this(other) ||
-    signature_mentions_this(deferred))))
+    other_changes_typeargs(deferred, other, members_of, opt) ||
+    (((other->others != NULL) ||
+    !deferred_reify_is_same_method(other, deferred)) &&
+    (signature_mentions_this(other) || signature_mentions_this(deferred))))
     differ = true;
 
   if(!differ)
@@ -3410,10 +3507,10 @@ void deferred_reify_add_other(deferred_reification_t* deferred,
   }
 }
 
-ast_t* deferred_reify_own_def(deferred_reification_t* deferred,
+ast_t* deferred_reify_own_def(deferred_reification_t* deferred, ast_t* other,
   pass_opt_t* opt)
 {
-  return reify_one_method_def(deferred, deferred->ast, NULL, opt);
+  return reify_one_method_def(deferred, deferred->ast, other, opt);
 }
 
 ast_t* deferred_reify_can_error(deferred_reification_t* deferred)
