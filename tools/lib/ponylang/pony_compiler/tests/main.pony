@@ -39,6 +39,7 @@ actor \nodoc\ Main is TestList
     test(_CompileSessionAttachesProvidedBodies)
     test(_CompileSessionKeepsAttachFailure)
     test(_CompileSessionKeepsFlowFailure)
+    test(_CompileSessionStaysFailed)
     test(_PassIdsMatchCompiler)
     test(_CompileSessionFinalKeepsProgram)
     test(_CompileSessionFinalWithProgram)

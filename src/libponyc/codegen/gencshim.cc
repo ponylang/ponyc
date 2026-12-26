@@ -1073,12 +1073,9 @@ bool gencshim(ast_t* program, pass_opt_t* opt)
   // gencshim is not an AST pass with per-node re-entry flags, so guard
   // explicitly: a second ast_passes_program over the same program (a
   // resumable compile session) must not recompile shims and record their
-  // objects a second time. The flag is set up front, so a re-run after a
-  // FAILED run (the orphan-directive error below, or a partial compile) returns
-  // true and proceeds as if the shims succeeded — the orphan error won't
-  // re-fire and an incomplete object set could be linked. That is safe only
-  // because no in-tree caller re-runs after gencshim returns false; a future
-  // resumable-compile embedder must not rely on retrying a failed run.
+  // objects a second time. The flag is set up front, so this returns true for
+  // a program whose shims failed. ast_passes_program doesn't get here again
+  // after a failure.
   if(program_gencshim_done(program))
     return true;
 

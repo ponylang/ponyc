@@ -18,7 +18,8 @@ The passes are split into 3 groups:
 1. File passes.
 
 Run on every Pony source file when it is loaded, regardless of what pass any
-other part of the AST is in.
+other part of the AST is in. If the limit is the parse pass then, the syntax
+pass runs when the program continues to a higher limit.
 Not run on ASTs built directly via the BUILD macros.
 
 2. AST passes.
@@ -522,7 +523,9 @@ strtable_t* pass_opt_take_strtab(pass_opt_t* options);
 bool file_passes(ast_t* module, pass_opt_t* options, source_t* source);
 
 /** Apply the AST passes to the given whole program AST.
- * Returns true on success, false on failure.
+ * Returns true on success, false on failure. You can call it again with a
+ * higher limit to continue. After a pass has failed, it returns false for
+ * that pass and every later one, and reports nothing.
  */
 bool ast_passes_program(ast_t* program, pass_opt_t* options);
 

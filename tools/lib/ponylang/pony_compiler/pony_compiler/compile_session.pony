@@ -108,6 +108,10 @@ class CompileSession
 
     Returns `true` on success, `false` on failure. On failure, call
     `errors()` to retrieve error details.
+
+    You can't continue a program that has an error. After a pass has failed,
+    this returns `false` for that pass and every later one, and `errors()` stays
+    the same.
     """
     if _disposed or _raw.is_null() then return false end
     @pass_opt_set_limit(_pass_opt, limit())
