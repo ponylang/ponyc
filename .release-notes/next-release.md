@@ -18993,3 +18993,7 @@ actor Main
 
 `ponyc` said "_final cannot create actors or send messages". It now looks at the methods of `Queue`, as it already did for `this.next()`. A `struct` still can't inherit such a method.
 
+## Fix `Format` cutting a string off at a null byte
+
+`Format` returned only the part of a string before its first null byte. `Format("a\0b")` returned `"a"`. A fill character of 0 had the same effect: with `AlignRight`, the result was empty as soon as it had any padding. A null byte no longer ends the result.
+
