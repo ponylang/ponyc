@@ -55,6 +55,7 @@ primitive \nodoc\ _DocumentHighlightIntegrationTests is TestList
     test(_DocHighlightGenericPairBTest.create(server, fixture))
     test(_DocHighlightConstrainedGenericTTest.create(server, fixture))
     test(_DocHighlightGenericActorBeTTest.create(server, fixture))
+    test(_DocHighlightThisTest.create(server, fixture))
 
 class \nodoc\ iso _DocHighlightFieldTest
   is UnitTest
@@ -1327,6 +1328,47 @@ class \nodoc\ iso _DocHighlightGenericActorBeTTest is UnitTest
           29,
           [ (258, 29, 258, 30, DocumentHighlightKind.text())
             (266, 12, 266, 13, DocumentHighlightKind.text())])])
+
+class \nodoc\ iso _DocHighlightThisTest is UnitTest
+  """
+  A `this` highlights each one that is written in the same method. The type
+  doesn't highlight any.
+  """
+  let _server: _LspTestServer
+  let _fixture: String val
+
+  new iso create(server: _LspTestServer, fixture: String val) =>
+    _server = server
+    _fixture = fixture
+
+  fun name(): String => "document_highlight/integration/this"
+
+  fun apply(h: TestHelper) =>
+    let next: Array[(I64, I64, I64, I64, I64)] val =
+      [ (282, 12, 282, 16, DocumentHighlightKind.read())
+        (283, 13, 283, 17, DocumentHighlightKind.read())
+        (284, 4, 284, 8, DocumentHighlightKind.read()) ]
+    _RunLspChecks(
+      h,
+      _server,
+      _fixture,
+      [ _DocHighlightChecker(282, 12, next)
+        _DocHighlightChecker(283, 13, next)
+        _DocHighlightChecker(284, 4, next)
+        _DocHighlightChecker(
+          280,
+          33,
+          [ (280, 33, 280, 37, DocumentHighlightKind.read()) ])
+        _DocHighlightChecker(
+          287,
+          12,
+          [ (287, 12, 287, 16, DocumentHighlightKind.read()) ])
+        _DocHighlightChecker(
+          269,
+          6,
+          [ (269, 6, 269, 20, DocumentHighlightKind.text())
+            (274, 14, 274, 28, DocumentHighlightKind.text())
+            (277, 18, 277, 32, DocumentHighlightKind.text()) ]) ])
 
 class val _DocHighlightChecker
   let _line: I64

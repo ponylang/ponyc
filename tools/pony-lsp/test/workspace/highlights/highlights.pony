@@ -266,3 +266,23 @@ actor _HighlightGenericActor[T: Any val]
   """
   be run(x: T) =>
     None
+
+class _HighlightThis
+  """
+  Place the cursor on a `this` to see each one that is the same object: three in
+  `next`, and one in the method of the object literal.
+  """
+  var _next: (_HighlightThis | None) = None
+  var _count: U32 = 0
+
+  fun ref next(): _HighlightThis =>
+    let literal =
+      object
+        fun box me(): Any tag => this
+      end
+    _next = this
+    _count = this._count + tick(literal.me())
+    this
+
+  fun tick(x: Any tag): U32 =>
+    if x is this then 1 else _count end
