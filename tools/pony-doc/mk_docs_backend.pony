@@ -1,3 +1,4 @@
+use "collections"
 use "files"
 
 primitive MkDocsBackend is Backend
@@ -31,6 +32,17 @@ primitive MkDocsBackend is Backend
     let nav = recover iso String(4096) end
     let home_links = recover iso String(1024) end
     let source_entries = Array[String]
+
+    // The page of each source file that gets one
+    let source_pages = Map[String, String]
+    for mod in program.modules.values() do
+      let sanitized_mod =
+        PathSanitize.replace_path_separator(mod.qualified_name)
+      for sf in mod.source_files.values() do
+        source_pages(sf.file_path) =
+          _source_doc_path(sanitized_mod, sf.filename)
+      end
+    end
 
     // Track already-written source files to avoid duplicates
     let written_sources = Array[String]
@@ -79,7 +91,7 @@ primitive MkDocsBackend is Backend
         _write_entity_page(
           docs_dir,
           entity,
-          sanitized_mod,
+          source_pages,
           include_private)?
       end
 
@@ -103,7 +115,7 @@ primitive MkDocsBackend is Backend
         _write_entity_page(
           docs_dir,
           entity,
-          sanitized_mod,
+          source_pages,
           include_private)?
       end
 
@@ -262,7 +274,7 @@ primitive MkDocsBackend is Backend
   fun _write_entity_page(
     docs_dir: FilePath,
     entity: DocEntity box,
-    sanitized_mod: String,
+    source_pages: Map[String, String] box,
     include_private: Bool)
     ?
   =>
@@ -280,7 +292,7 @@ primitive MkDocsBackend is Backend
         MkDocsLinkFormat,
         false,
         include_private))
-    content.append(_source_link(entity.source, sanitized_mod))
+    content.append(_source_link(entity.source, source_pages))
 
     // Docstring
     match entity.doc_string
@@ -343,37 +355,37 @@ primitive MkDocsBackend is Backend
       _render_methods(
         entity.constructors,
         "Constructors",
-        sanitized_mod,
+        source_pages,
         include_private))
     content.append(
       _render_fields(
         entity.public_fields,
         "Public fields",
-        sanitized_mod,
+        source_pages,
         include_private))
     content.append(
       _render_methods(
         entity.public_behaviours,
         "Public Behaviours",
-        sanitized_mod,
+        source_pages,
         include_private))
     content.append(
       _render_methods(
         entity.public_functions,
         "Public Functions",
-        sanitized_mod,
+        source_pages,
         include_private))
     content.append(
       _render_methods(
         entity.private_behaviours,
         "Private Behaviours",
-        sanitized_mod,
+        source_pages,
         include_private))
     content.append(
       _render_methods(
         entity.private_functions,
         "Private Functions",
-        sanitized_mod,
+        source_pages,
         include_private))
 
     let filename: String val = entity.tqfn + ".md"
@@ -382,7 +394,7 @@ primitive MkDocsBackend is Backend
   fun _render_methods(
     methods: Array[DocMethod] val,
     title: String,
-    sanitized_mod: String,
+    source_pages: Map[String, String] box,
     include_private: Bool)
     : String val
   =>
@@ -398,14 +410,14 @@ primitive MkDocsBackend is Backend
 
     for method in methods.values() do
       result.append(
-        _render_method(method, sanitized_mod, include_private))
+        _render_method(method, source_pages, include_private))
     end
 
     consume result
 
   fun _render_method(
     method: DocMethod box,
-    sanitized_mod: String,
+    source_pages: Map[String, String] box,
     include_private: Bool)
     : String val
   =>
@@ -423,7 +435,7 @@ primitive MkDocsBackend is Backend
         MkDocsLinkFormat,
         false,
         include_private))
-    result.append(_source_link(method.source, sanitized_mod))
+    result.append(_source_link(method.source, source_pages))
     result.append("\n\n")
 
     // Docstring
@@ -552,7 +564,7 @@ primitive MkDocsBackend is Backend
   fun _render_fields(
     fields: Array[DocField] val,
     title: String,
-    sanitized_mod: String,
+    source_pages: Map[String, String] box,
     include_private: Bool)
     : String val
   =>
@@ -579,7 +591,7 @@ primitive MkDocsBackend is Backend
           MkDocsLinkFormat,
           false,
           include_private))
-      result.append(_source_link(field.source, sanitized_mod))
+      result.append(_source_link(field.source, source_pages))
       result.append("\n")
 
       match field.doc_string
@@ -621,25 +633,24 @@ primitive MkDocsBackend is Backend
 
   fun _source_link(
     source: (DocSourceLocation | None),
-    sanitized_mod: String)
+    source_pages: Map[String, String] box)
     : String val
   =>
     """
     Build a source code link span.
 
-    Returns `\n\n` when no source information is available.
+    Returns `\n\n` when there is no source information, or no page for the
+    source file. A file gets a page only if it has a type that is documented,
+    but a type can inherit a method from a file that has none.
     """
     match source
     | let loc: DocSourceLocation =>
-      if loc.file_path.size() > 0 then
-        let filename = Path.base(loc.file_path)
-        let filename_no_ext = _remove_ext(filename)
+      try
+        let page = source_pages(loc.file_path)?
         let result = recover iso String(128) end
-        result.append("\n<span class=\"source-link\">[[Source]](src/")
-        result.append(sanitized_mod)
-        result.append("/")
-        result.append(filename_no_ext)
-        result.append(".md#L-0-")
+        result.append("\n<span class=\"source-link\">[[Source]](")
+        result.append(page)
+        result.append("#L-0-")
         result.append(loc.line.string())
         result.append(")</span>\n")
         consume result

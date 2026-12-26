@@ -703,7 +703,7 @@ primitive Extractor
           continue
         end
       let filename = Path.base(f.file)
-      result.push(DocSourceFile(module_name, filename, consume content))
+      result.push(DocSourceFile(module_name, f.file, filename, consume content))
     end
     consume result
 

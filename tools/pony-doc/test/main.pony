@@ -59,6 +59,10 @@ actor \nodoc\ Main is TestList
     test(_TestInheritedMethodLeftNestedArrow)
     test(_TestInheritedMethodWholeArrowModifiers)
 
+    // Source link tests
+    test(_TestSourceLinks)
+    test(_TestSourceLinkWithoutPage)
+
     // Synthesized parameter tests
     test(_TestSynthesizedParamName)
 
