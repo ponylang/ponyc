@@ -53,28 +53,19 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
       return
     end
 
-    let authority =
-      match \exhaustive\ parsed.authority
-      | let a: uri_pkg.URIAuthority => a
-      | None =>
-        _notify.fetch_failed(
-          FetchError(FetchInvalidURL, "URL has no host: " + url))
-        return
-      end
+    if parsed.authority is None then
+      _notify.fetch_failed(
+        FetchError(FetchInvalidURL, "URL has no host: " + url))
+      return
+    end
 
-    let host = authority.host
+    let origin = http.Origin.from_uri(parsed)
+    let host = origin.host
     if host.size() == 0 then
       _notify.fetch_failed(
         FetchError(FetchInvalidURL, "URL has empty host: " + url))
       return
     end
-
-    let secure = scheme == "https"
-    let port =
-      match \exhaustive\ authority.port
-      | let p: U16 => p.string()
-      | None => if secure then "443" else "80" end
-      end
 
     _request_path =
       if parsed.path.size() == 0 then "/" else parsed.path end
@@ -86,21 +77,21 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
     let config = http.ClientConnectionConfig
 
     let conn =
-      if secure then
+      if origin.secure then
         try
           let ssl_ctx =
             recover val
               SSLContext .> set_default_verify_paths()?
             end
           http.HTTPClientConnection.ssl(
-            tcp_auth, ssl_ctx, host, port, this, config)
+            tcp_auth, ssl_ctx, host, origin.port, this, config)
         else
           _notify.fetch_failed(FetchError(
             FetchConnectionFailed, "SSL initialization failed"))
           return
         end
       else
-        http.HTTPClientConnection(tcp_auth, host, port, this, config)
+        http.HTTPClientConnection(tcp_auth, host, origin.port, this, config)
       end
 
     let factory =
@@ -130,8 +121,7 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
       }
 
     _redirect =
-      http.RedirectFollower(
-        conn, this, factory, 5, http.Origin(secure, host, port))
+      http.RedirectFollower(conn, this, factory, 5, origin)
 
   fun ref _http_client_connection(): http.HTTPClientConnection =>
     _redirect.connection()

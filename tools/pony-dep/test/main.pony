@@ -182,3 +182,4 @@ actor \nodoc\ Main is TestList
     test(_TestAddBareConfigFilename)
     test(_TestAddBareConfigNewFile)
     test(_TestAddNestedConfigPath)
+    test(_TestAddFromIPv6Address)
