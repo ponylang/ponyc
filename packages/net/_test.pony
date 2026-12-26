@@ -51,6 +51,18 @@ actor \nodoc\ Main is TestList
     test(_TestIdleTimeout)
     test(_TestIdleTimeoutDisable)
     test(_TestIdleTimeoutRearms)
+    test(_TestIdleTimeoutWhileClosing(_TestIdleClosingEmpty))
+    test(_TestIdleTimeoutWhileClosing(_TestIdleClosingSetLater))
+    test(_TestIdleTimeoutWhileClosing(_TestIdleClosingDisabled))
+    test(_TestIdleTimeoutWhileClosing(_TestIdleClosingExtended))
+    ifdef posix then
+      // Windows loopback takes all of the data, so nothing stays queued.
+      test(_TestIdleTimeoutWhileClosing(_TestIdleClosingQueued))
+      test(_TestIdleTimeoutWhileClosing(_TestIdleClosingCloseNotify))
+    end
+    test(_TestIdleTimerResetWhileClosing)
+    test(_TestIdleTimeoutSlowPeer)
+    test(_TestIdleTimeoutAfterReset)
     test(_TestIdleTimeoutRearmsDuringTLSUpgrade)
     test(_TestSSLIdleTimeout)
     test(_TestSSLIdleTimeoutNotArmedDuringHandshake)

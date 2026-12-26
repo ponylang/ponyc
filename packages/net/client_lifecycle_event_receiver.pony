@@ -164,10 +164,13 @@ trait ClientLifecycleEventReceiver[TCP: TCPBackend ref = RuntimeBackend,
     (`SendErrorNotWriteable`) do not count as activity.
 
     The timer re-arms after each firing while the connection is open. Call
-    `idle_timeout(None)` to disable it; `hard_close()` cancels it. A graceful
-    `close()` does not, so this can still arrive on a closing connection that is
-    moving bytes. The application decides what action to take — close the
-    connection, send a keepalive, log a warning, etc.
+    `idle_timeout(None)` to disable it; `hard_close()` cancels it. The
+    application decides what action to take — close the connection, send a
+    keepalive, log a warning, etc.
+
+    A graceful `close()` does not cancel the timer, so this can still arrive on
+    a closing connection. The connection hard closes after it then, unless you
+    call `idle_timeout()` here.
 
     If the idle timer's ASIO event subscription fails,
     `_on_idle_timer_failure()` is delivered instead of this callback.
