@@ -719,6 +719,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `http_client` using a connection that the server ended, and accepting responses it didn't ask for ([PR #9010](https://github.com/ponylang/ponyc/pull/9010))
 - Fix `\noalloc\` methods that allocate after LTO inlines them into another package ([PR #9011](https://github.com/ponylang/ponyc/pull/9011))
 - Reject `match` patterns whose `eq` breaks a rule for calls ([PR #9012](https://github.com/ponylang/ponyc/pull/9012))
+- Highlight `this` in `pony-lsp` ([PR #9033](https://github.com/ponylang/ponyc/pull/9033))
 
 ### Added
 
