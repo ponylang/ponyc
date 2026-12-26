@@ -419,7 +419,7 @@ class _Open[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref close(conn: TCPConnection[TCP, Asio] ref) =>
     conn._set_state(_Closing[TCP, Asio])
-    conn._cancel_idle_timer()
+    conn._restart_idle_timer()
     conn._mark_close_notify_pending()
     conn._initiate_shutdown()
 
@@ -606,10 +606,17 @@ class _Closing[TCP: TCPBackend ref, Asio: AsioBackend ref]
   fun ref idle_timeout(conn: TCPConnection[TCP, Asio] ref,
     duration: (IdleTimeout | None))
   =>
-    conn._store_idle_timeout(duration)
+    conn._do_idle_timeout(duration)
 
   fun ref fire_idle_timeout(conn: TCPConnection[TCP, Asio] ref) =>
-    conn._dispatch_idle_timeout()
+    if conn._send_more() then return end
+
+    // close() has no effect in this state. If the application doesn't set
+    // another timeout, close here, or a peer that stops reading could keep the
+    // connection for as long as it likes.
+    if not conn._dispatch_idle_timeout_while_closing() then
+      conn.hard_close()
+    end
 
   fun ref set_timer(conn: TCPConnection[TCP, Asio] ref,
     duration: TimerDuration): (TimerToken | SetTimerError)

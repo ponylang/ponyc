@@ -49,6 +49,11 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   // Built-in SSL support
   var _ssl: _TLSState = _NoTLS
   var _close_notify_pending: Bool = false
+  // Whether the TLS session has no more data for us, because one of the sides
+  // has sent close_notify.
+  var _tls_reads_done: Bool = false
+  // Set by every call to `idle_timeout()` on an established connection.
+  var _idle_timeout_set: Bool = false
   // Set when connect returned a non-empty array, meaning at least one TCP
   // connection attempt was made. Used by the failure callback to distinguish
   // DNS failure (no attempts) from TCP failure (all attempts failed).
@@ -384,7 +389,14 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     is `None`, the idle timeout is disabled.
 
     The timer re-arms after each firing while the connection is open.
-    Both `hard_close()` and `close()` cancel it.
+    `hard_close()` cancels it, and `close()` doesn't. If it fires after
+    `close()`, when the connection still has data to send or waits for the peer
+    to close its side, you get `_on_idle_timeout()`, and then the connection
+    hard closes. To let it wait, call `idle_timeout()` in the callback, with
+    another duration or with `None`.
+
+    Everything that is sent or received resets the timer, also after `close()`.
+    So a peer that keeps sending something can keep the connection open.
 
     Can be called before the connection is established — the value is
     stored and the timer starts when the connection is ready.
@@ -606,7 +618,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   fun ref close() =>
     """
     Gracefully close the connection. Data already handed to an accepted
-    `send()` is delivered before the connection closes.
+    `send()` is delivered before the connection closes, unless the connection
+    has an idle timeout and it fires first. See `idle_timeout()`.
 
     On a muted connection this is a hard close instead: it shuts down at once
     and drops undelivered data — both held reads and queued writes (the writes
@@ -1070,6 +1083,12 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     _shutdown = true
     _tcp_ops().shutdown(_fd)
 
+    if _tls_reads_done then
+      // Only the peer's FIN is left to wait for.
+      _set_unreadable()
+      _asio_ops().resubscribe_read(_event)
+    end
+
   fun ref _enqueue(data: ByteSeq) =>
     """
     Add a buffer to the pending write queue, without flushing. Enqueue and
@@ -1347,11 +1366,17 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
               // forever. Tear down the socket.
               hard_close()
             else
+              // Don't wait for reads until our own FIN is sent. After the
+              // peer's FIN, the socket is readable all the time, so that would
+              // loop while we have data to send.
+              _tls_reads_done = true
               close()
               _state.read_stopped(this)
-              if not _asio_ops().get_disposable(_event) then
-                _set_unreadable()
-                _asio_ops().resubscribe_read(_event)
+              ifdef not bsd then
+                // The read event dropped the write interest.
+                if not _asio_ops().get_disposable(_event) then
+                  _asio_ops().resubscribe_write(_event)
+                end
               end
             end
             return
@@ -1512,6 +1537,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     end
 
   fun ref _do_idle_timeout(duration: (IdleTimeout | None)) =>
+    _idle_timeout_set = true
     match \exhaustive\ duration
     | let t: IdleTimeout =>
       _idle_timeout_nsec = t() * 1_000_000
@@ -1590,6 +1616,44 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     | None =>
       _Unreachable()
     end
+
+  fun ref _restart_idle_timer() =>
+    """
+    Replace the idle timer, if there is one. If the old one has fired already
+    and that event is still to come, it has no effect.
+    """
+    if not _timer_event.is_null() then
+      let nsec = _idle_timeout_nsec
+      _cancel_idle_timer()
+      _idle_timeout_nsec = nsec
+      _arm_idle_timer()
+    end
+
+  fun ref _send_more(): Bool =>
+    """
+    Try to send queued data without an event that says that the socket is
+    writeable. The operating system can wait with the event until much of its
+    buffer is free, so a peer that reads slowly can have made room without one.
+    Return whether that sent something, or ended `_Closing` because it failed.
+    """
+    let before = _pending.total()
+    if before == 0 then return false end
+    _set_writeable()
+    _send_pending_writes()
+
+    match _state
+    | let _: _Closing[TCP, Asio] => _pending.total() != before
+    else
+      true
+    end
+
+  fun ref _dispatch_idle_timeout_while_closing(): Bool =>
+    """
+    Whether the application called `idle_timeout()` in the callback.
+    """
+    _idle_timeout_set = false
+    _dispatch_idle_timeout()
+    _idle_timeout_set
 
   fun ref _rearm_idle_timer_if_configured() =>
     if _idle_timeout_nsec > 0 then
