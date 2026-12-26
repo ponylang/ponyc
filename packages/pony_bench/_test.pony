@@ -6,6 +6,7 @@ actor \nodoc\ Main is TestList
 
   fun tag tests(test: PonyTest) =>
     test(_TestResultsMedian)
+    test(_TestSampleTime)
 
 class \nodoc\ iso _TestResultsMedian is UnitTest
   """
