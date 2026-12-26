@@ -308,6 +308,12 @@ The timer resets on every successful `send()` and every received data event.
 It automatically re-arms after each firing — the application decides what to
 do (close, send a keepalive, log, etc.). Call `idle_timeout(None)` to disable.
 
+The timer keeps running after `close()`. The connection can still have data to
+send then, or wait for the peer to close its side. If nothing happens for the
+configured duration, `_on_idle_timeout()` fires once more and the connection
+hard closes, so a peer that has stopped can't keep it open. To let it wait, call
+`idle_timeout()` in the callback, with another duration or with `None`.
+
 If the idle timer's ASIO event subscription fails (e.g. under kernel memory
 pressure), the timer is cancelled and `_on_idle_timer_failure()` fires instead
 of `_on_idle_timeout()`. Override it to log, close, or retry
