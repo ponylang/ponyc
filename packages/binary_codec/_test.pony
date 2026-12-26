@@ -62,6 +62,8 @@ actor \nodoc\ Main is TestList
     test(_TestVariableSizeShortBodyFrames)
     test(_TestVariableSizeFrameDecoderMultiple)
     test(_TestVariableSizeFrameDecoderPartial)
+    test(_TestVariableSizeUnalignedMany)
+    test(_TestVariableSizeUnalignedErrorOffset)
     test(_TestVariableSizeUnalignedTrailing)
     test(_TestVariableSizeZeroBody)
     test(_TestFrameDecoder)
