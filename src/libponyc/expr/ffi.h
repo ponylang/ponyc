@@ -9,11 +9,12 @@ PONY_EXTERN_C_BEGIN
 
 /**
  * Whether `param_type` is `Pointer[None]` and `arg_type` is `Pointer[A]`,
- * `NullablePointer[A]`, or `USize`. Unfolds type aliases on both types,
- * strips viewpoint arrows (`->`) on `arg_type`, and ignores capabilities.
- * Bare lambdas pass via subtyping, not this predicate.
+ * `NullablePointer[A]`, or `USize`, or a type parameter whose constraint or
+ * narrowing makes it one of those. Unfolds type aliases on both types, strips
+ * viewpoint arrows (`->`) on `arg_type`, and ignores capabilities. Bare lambdas
+ * pass via subtyping, not this predicate.
  */
-bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type);
+bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt);
 
 /**
  * Checks `type` where an FFI call can't have a tuple. Returns false and adds an

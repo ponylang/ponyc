@@ -1442,6 +1442,68 @@ TEST_F(CodegenFFITest, TupleTypeArgumentAsResult)
 }
 
 
+TEST_F(CodegenFFITest, USizeTypeParamToPointerNone)
+{
+  // Values from @get_u() keep LLVM from folding inttoptr on a constant.
+  const char* src =
+    "use @get_u[USize]()\n"
+    "use @take_direct[None](p: Pointer[None] tag)\n"
+    "use @take_isect[None](p: Pointer[None] tag)\n"
+    "use @take_first[None](p: Pointer[None] tag)\n"
+    "use @take_guard[None](p: Pointer[None] tag)\n"
+    "use @take_alias[None](p: Pointer[None] tag)\n"
+    "use @take_through[None](p: Pointer[None] tag)\n"
+    "use @take_narrowed[None](p: Pointer[None] tag)\n"
+    "use @take_branch[None](p: Pointer[None] tag)\n"
+    "use @take_field[None](p: Pointer[None] tag)\n"
+    "type Address is USize\n"
+    "primitive P\n"
+    "  fun direct[A: USize](a: A) => @take_direct(a)\n"
+    "  fun isect[A: (Any val & USize)](a: A) => @take_isect(a)\n"
+    "  fun first[A: (USize & Any val)](a: A) => @take_first(a)\n"
+    "  fun guard[A: Any val](a: A) iftype A <: USize => @take_guard(a)\n"
+    "  fun guard[A: Any val](a: A) => None\n"
+    "  fun alias[A: Address](a: A) => @take_alias(a)\n"
+    "  fun through[A: USize, B: A](b: B) => @take_through(b)\n"
+    "  fun narrowed[A: Any #any](a: A) =>\n"
+    "    iftype A <: USize then @take_narrowed(a) end\n"
+    "  fun branch[A: Any #any](a: A) =>\n"
+    "    @take_branch(iftype A <: USize then a else Pointer[U8] end)\n"
+    "class C[A: USize]\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = a\n"
+    "  fun f() => @take_field(_a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u = @get_u()\n"
+    "    P.direct[USize](u)\n"
+    "    P.isect[USize](u)\n"
+    "    P.first[USize](u)\n"
+    "    P.guard[USize](u)\n"
+    "    P.guard[String](\"\")\n"
+    "    P.alias[USize](u)\n"
+    "    P.through[USize, USize](u)\n"
+    "    P.narrowed[USize](u)\n"
+    "    P.narrowed[String](\"\")\n"
+    "    P.branch[USize](u)\n"
+    "    C[USize](u).f()";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"take_direct", "take_isect", "take_first",
+    "take_guard", "take_alias", "take_through", "take_narrowed", "take_branch", "take_field"})
+  {
+    SCOPED_TRACE(name);
+    for_calls(name, 1, [&](LLVMValueRef call) {
+      LLVMValueRef arg = LLVMGetArgOperand(call, 0);
+      ASSERT_NE(LLVMIsAInstruction(arg), nullptr);
+      EXPECT_EQ(LLVMGetInstructionOpcode(arg), LLVMIntToPtr);
+      EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(arg, 0)), compile->intptr);
+    });
+  }
+}
+
+
 TEST_F(CodegenFFITest, IftypeUSizeToPointerNoneUsesIntToPtr)
 {
   // Values from @get_u() keep LLVM from folding inttoptr on a constant.

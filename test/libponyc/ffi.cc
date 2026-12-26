@@ -218,6 +218,35 @@ TEST_F(FFITest, DeclarationPointerAliasOtherElement)
 }
 
 
+TEST_F(FFITest, TypeParamThatIsNotAnAddress)
+{
+  for(const char* method : {
+    "fun f[A: U64](a: A) => @take(a)",
+    "fun f[A: (USize | U64)](a: A) => @take(a)",
+    "fun f[A: Any val](a: A) => @take(a)",
+    "fun f[A](a: A) => @take(a)",
+    "fun f[A: (Any val & U64)](a: A) => @take(a)",
+    "fun f[A: Any val](a: A) => iftype A <: U64 then @take(a) end",
+    "fun f[A: Any val](a: A) iftype A <: USize or A <: U64 => @take(a)\n"
+    "  fun f[A: Any val](a: A) => None",
+    "fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: USize then None else @take(a) end"})
+  {
+    std::string src = std::string(
+      "use @take[None](p: Pointer[None] tag)\n"
+      "primitive P\n"
+      "  ") + method + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "argument not a assignable to parameter");
+  }
+}
+
+
 TEST_F(FFITest, TupleAliasArgument)
 {
   const char* src =
