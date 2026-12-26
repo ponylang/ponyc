@@ -1986,6 +1986,51 @@ static ast_t* strip_type(ast_t* type, const strip_link_t* links, size_t depth)
   return NULL;
 }
 
+// A copy of `type` after consume_type with `cap`. consume_type gives NULL for an
+// intersection that no value can have, such as `(A iso & A ref)`. This changes
+// the members of one too.
+static ast_t* consume_each(ast_t* type, token_id cap, pass_opt_t* opt)
+{
+  ast_t* consumed = consume_type(type, cap, true, NULL, opt);
+
+  if(consumed == type)
+    return ast_dup(type);
+
+  if(consumed != NULL)
+    return consumed;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* r_type = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        ast_append(r_type, consume_each(child, cap, opt));
+
+      return r_type;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return ast_dup(type);
+
+      ast_t* r_type = consume_each(unfolded, cap, opt);
+      ast_free_unattached(unfolded);
+      return r_type;
+    }
+
+    default:
+      return ast_dup(type);
+  }
+}
+
 ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
 {
   cap_eph_op_t ops[CAP_EPH_OPS_MAX];
@@ -2007,11 +2052,11 @@ ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
         break;
 
       case CAP_EPH_CONSUME:
-        next = consume_type(result, TK_NONE, true, NULL, opt);
+        next = consume_each(result, TK_NONE, opt);
         break;
 
       case CAP_EPH_UNALIAS:
-        next = consume_type(result, TK_ALIASED, true, NULL, opt);
+        next = consume_each(result, TK_ALIASED, opt);
         break;
 
       case CAP_EPH_STRIP:
@@ -2019,8 +2064,7 @@ ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
         break;
     }
 
-    // consume_type gives NULL for a type that the operation doesn't change, as
-    // it does for a tag that an aliased iso became.
+    // NULL is for a type alias that can't be unfolded, or that nests too deep.
     if((next != NULL) && (next != result))
     {
       ast_free_unattached(result);

@@ -1402,14 +1402,6 @@ static bool is_bare_pointer_exception(ast_t* a, ast_t* b, pass_opt_t* opt)
     (type_may_be_bare(b, opt) && is_pointer_none_or_open(a, opt));
 }
 
-// How a capability is compared with that of `member`, a constraint or a member
-// of one. See check_cap_for_super in subtype.c, which has the same rule.
-static cap_compare_t* constraint_member_compare(ast_t* member)
-{
-  (void)member;
-  return is_cap_sub_cap_constraint_exact_eph;
-}
-
 static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   pass_opt_t* opt)
 {
@@ -1428,7 +1420,7 @@ static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     return false;
 
   cap_compare_t* cmp = (cap_mode == REFUTE_CAP_SUB) ?
-    is_cap_sub_cap : constraint_member_compare(r);
+    is_cap_sub_cap : is_cap_sub_cap_constraint;
 
   for(int i = 0; i < l_count; i++)
   {
@@ -1467,8 +1459,6 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
     TK_EPHEMERAL, TK_NONE, TK_EPHEMERAL, TK_NONE,
     TK_NONE, TK_NONE, TK_NONE, TK_NONE
   };
-  cap_compare_t* in_member_a = constraint_member_compare(a);
-  cap_compare_t* in_member_b = constraint_member_compare(b);
 
   for(int k = 0; k < 8; k++)
   {
@@ -1476,13 +1466,15 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
     bool in_b = false;
 
     for(int i = 0; !in_a && (i < a_count); i++)
-      in_a = in_member_a(all_caps[k], all_ephs[k], a_caps[i], a_ephs[i]);
+      in_a = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k], a_caps[i],
+        a_ephs[i]);
 
     if(!in_a)
       continue;
 
     for(int j = 0; !in_b && (j < b_count); j++)
-      in_b = in_member_b(all_caps[k], all_ephs[k], b_caps[j], b_ephs[j]);
+      in_b = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k], b_caps[j],
+        b_ephs[j]);
 
     if(in_b)
       return false;
@@ -2453,7 +2445,7 @@ static ast_t* extract_constraint_upper(ast_t* type,
     *owned = true;
     ast_t* upper = typeparam_upper(type, opt);
 
-    // An aliased type parameter `B!` whose constraint permits iso or trn can
+    // An aliased type parameter `B!` whose constraint permits iso^ or trn^ can
     // be instantiated with an ephemeral value (`(iso^)! = iso`, `(trn^)! =
     // trn`), whereas `typeparam_upper(B!)` produces a nominal carrying `!`
     // that aliases iso->tag and trn->box. Union with the unaliased upper bound
@@ -5726,9 +5718,9 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
       ast_t* def_b = (ast_t*)ast_data(b);
 
       if((def_a == NULL) || (def_b == NULL) ||
-        !is_cap_sub_cap_constraint_exact_eph(type_cap(a), type_eph(a),
+        !is_cap_sub_cap_constraint(type_cap(a), type_eph(a),
           type_cap(b), type_eph(b)) ||
-        !is_cap_sub_cap_constraint_exact_eph(type_cap(b), type_eph(b),
+        !is_cap_sub_cap_constraint(type_cap(b), type_eph(b),
           type_cap(a), type_eph(a)))
         return GUARD_REL_NO;
 
@@ -5956,7 +5948,7 @@ static guard_rel_t guard_constraint_subtype(ast_t* sub, ast_t* super,
   ast_t* flat_super = guard_flat_copy(super);
   bool expansive = false;
   bool non_monotone = false;
-  bool ok = is_subtype_constraint_exact_eph_noting_stops(flat_sub, flat_super,
+  bool ok = is_subtype_constraint_noting_stops(flat_sub, flat_super,
     &expansive, &non_monotone, opt);
   ast_free_unattached(flat_sub);
   ast_free_unattached(flat_super);
@@ -6377,8 +6369,9 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
 }
 
 // Keep the capabilities in `t` that the member `m` of its constraint allows. A
-// type argument for C iso! has the capability tag. An iso^ is a type argument
-// for C iso too (#1931).
+// type argument for C iso! has the capability tag. The comparison ignores `^`,
+// so it can keep an iso^ for C iso, which adds a combination that no type
+// argument has.
 static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
 {
   cap_member_t members[CAP_MEMBERS_MAX];
@@ -6436,7 +6429,7 @@ static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
   }
 
   // An iftype can tell an iso^ from an iso, but without #send* or #any*, no
-  // type argument should be an iso^ or a trn^.
+  // type argument is an iso^ or a trn^.
   t->cap_count = cap_members(has_star ? TK_CAP_ANY_STAR : TK_CAP_ANY, TK_NONE,
     t->caps);
 
@@ -8919,8 +8912,8 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
 
       for(int ci = 0; !in_constraint && (ci < c_count); ci++)
       {
-        in_constraint = constraint_member_compare(constraint)(all_caps[k],
-          all_ephs[k], c_caps[ci], c_ephs[ci]);
+        in_constraint = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k],
+          c_caps[ci], c_ephs[ci]);
       }
 
       if(!in_constraint)

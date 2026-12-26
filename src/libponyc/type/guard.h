@@ -248,10 +248,9 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
  * class, and Y: Z, it finds that Y <: C val and Z <: C val hold for the same
  * types, and that C val <: Z holds only when Z's type argument is a C val.
  *
- * GUARD_TYPEARGS_SHARED can be wrong for two kinds of type argument that the
- * compiler accepts: one that isn't concrete for a constructable constraint
- * (ponylang/ponyc#8126), and C iso^ for C iso
- * (ponylang/ponyc#1931). So when a value can convert because of the result, use
+ * GUARD_TYPEARGS_SHARED can be wrong for a type argument that isn't concrete for
+ * a constructable constraint, which the compiler accepts (ponylang/ponyc#8126).
+ * So when a value can convert because of the result, use
  * GUARD_TYPEARGS_SEPARATE.
  */
 typedef enum guard_typeargs_t
@@ -372,8 +371,7 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
  * Whether no type satisfies the guard of `method`, a specialization of a type's
  * method. Always uses the constraints and what a clause says about another
  * type parameter, so it can be true for a guard that guard_eval finds
- * undecided. A type argument that ponyc accepts although it shouldn't
- * (ponylang/ponyc#1931) can still select the specialization.
+ * undecided.
  */
 bool guard_never_holds(ast_t* method, pass_opt_t* opt);
 

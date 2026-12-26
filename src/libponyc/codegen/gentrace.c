@@ -47,14 +47,13 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 
 // Whether the program takes the fallback: reach->any_typeargs_differ is set
 // when two types are one type at run time and the type checker doesn't treat
-// them as equivalent. They differ in a ^, such as G[String iso] and
-// G[String iso^] (#8005), or comparing them takes the type checker too many
-// steps. Such a program keeps tuple trace functions, and traces intersections
+// them as equivalent, because comparing them takes too many steps. Such a
+// program keeps tuple trace functions, and traces intersections
 // by parts. The trace mode of a class held through a union or an intersection,
 // in a tuple element too, comes from what code can match out of that type
 // (probed_object_mode) and not from the capabilities of its members.
 //
-// TODO(#8086): when neither cause above exists, remove takes_fallback,
+// TODO(#8086): when the cause above is gone, remove takes_fallback,
 // probed_holder_t, the functions that take one, and mode_mask. Then remove what
 // only those use, here and in matchtype.c, and compile_t's traced_type. Also
 // remove shared_types and what uses it, overlap_any_cap_sub in overlap.c,
@@ -727,10 +726,9 @@ static void report_undecided_trace(compile_t* c, match_indet_t* indet)
     ast_print_type(type, c->opt->strtab));
   matchtype_note_indet(&frame, type, indet, c->opt);
   ast_error_frame(&frame, type,
-    "the compiler makes this check only in some programs: when a generic type "
-    "is used with type arguments that differ only in ^, such as G[C iso] and "
-    "G[C iso^], and when it can't decide whether two type arguments are the "
-    "same. Using the same type argument in each place avoids the check");
+    "the compiler makes this check only in some programs: when it can't decide "
+    "whether two type arguments of a generic type are the same. Using the same "
+    "type argument in each place avoids the check");
   matchtype_note_stopped(&frame, type, STOPPED_COMPARE, indet->operand,
     indet->pattern, c->opt);
   codegen_hold_report(c, REPORT_TRACE, type, NULL, NULL, &frame);

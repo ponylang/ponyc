@@ -10418,9 +10418,9 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
     type_of("k"), &opt));
 }
 
-// The same holder as a field of a class sent to another actor. G's type
-// arguments differ only in `^`, so the program takes the fallback in tracing,
-// which runs the probes. Under a work limit in code generation, the probe of
+// The same holder as a field of a class sent to another actor. ponyc can't
+// compare all of G's type arguments, so the program takes the fallback in
+// tracing, which runs the probes. Under a work limit in code generation, the probe of
 // the Other tag member stops, so the trace mode rests on a stopped check: the
 // compiler reports an error at the holder's type and writes nothing.
 //
@@ -10430,7 +10430,7 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
 TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
 {
   std::string src = std::string(trace_src) +
-    "struct G[X: #any*]\n"
+    "struct G[X]\n"
     "  new create() => None\n"
     "class Holder\n"
     "  let s: W[U8] = W[U8]\n"
@@ -10446,8 +10446,10 @@ TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
     "      Holder(i)\n"
     "    end\n"
     "    Receiver.take(consume holder)\n"
-    "    G[W[U8] iso]\n"
-    "    G[W[U8] iso^]\n";
+    "    G[Two]\n"
+    "    G[Mid]\n"
+    "    G[Three]\n" +
+    uncompared_types;
 
   DO(test_compile(src.c_str(), "final"));
   overlap_set_work_limit(1);
@@ -10466,7 +10468,7 @@ TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
   EXPECT_TRUE(frames_hold(e->frame,
     "declare that one type provides the other with `is`"));
   EXPECT_TRUE(frames_hold(e->frame,
-    "type arguments that differ only in ^"));
+    "whether two type arguments of a generic type are the same"));
 }
 
 // Programs that the compiler rejects although the language design accepts

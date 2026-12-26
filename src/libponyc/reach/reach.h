@@ -217,8 +217,9 @@ struct reach_type_t
   bool is_trait;
 
   // Whether the program has nominal types with this reach type whose type
-  // arguments the type checker treats as not equivalent, such as
-  // G[String iso] and G[String iso^]. Code generation reads only
+  // arguments the type checker treats as not equivalent. Types that differ in a
+  // ^ don't share a reach type, so nothing should set this
+  // (ponylang/ponyc#8005). Code generation reads only
   // reach_t.any_typeargs_differ; this field saves repeating the check.
   bool typeargs_differ;
 

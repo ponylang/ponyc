@@ -221,4 +221,10 @@ private:
 };
 
 
+// Two and Three are one type at run time, and Mid is the same type too. The type
+// checker takes too many steps to compare Two with Three, so a program that has
+// a G[Two], a G[Mid] and a G[Three] takes the fallback (gentrace.c,
+// takes_fallback).
+extern const char* const uncompared_types;
+
 #endif

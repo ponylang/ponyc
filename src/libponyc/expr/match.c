@@ -89,116 +89,6 @@ static bool eq_compares_identity(deferred_reification_t* eq, ast_t* method,
   return r;
 }
 
-// Whether `type`, from a constraint or a guard, is made only of type
-// parameters, concrete types without type arguments, and interfaces without
-// methods, such as Any.
-static bool names_only_concrete_types(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!names_only_concrete_types(child))
-          return false;
-      }
-
-      return true;
-
-    case TK_NOMINAL:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if((def == NULL) || (ast_id(ast_childidx(type, 2)) != TK_NONE))
-        return false;
-
-      switch(ast_id(def))
-      {
-        case TK_PRIMITIVE:
-        case TK_STRUCT:
-        case TK_CLASS:
-        case TK_ACTOR:
-          return true;
-
-        case TK_INTERFACE:
-          return ast_child(ast_childidx(def, 4)) == NULL;
-
-        default:
-          return false;
-      }
-    }
-
-    case TK_TYPEPARAMREF:
-      return true;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = names_only_concrete_types(unfolded);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool guard_names_only_concrete_types(ast_t* guard)
-{
-  if(ast_id(guard) == TK_IFTYPEGUARD)
-    return names_only_concrete_types(ast_child(guard)) &&
-      names_only_concrete_types(ast_childidx(guard, 1));
-
-  for(ast_t* clause = ast_child(guard); clause != NULL;
-    clause = ast_sibling(clause))
-  {
-    if(!guard_names_only_concrete_types(clause))
-      return false;
-  }
-
-  return true;
-}
-
-// Whether no type arguments for the type `def` select `method`, a
-// specialization of one of its methods. False when that isn't certain.
-//
-// A constraint can accept a type argument that it shouldn't. `iso` accepts an
-// `iso^`, and `box` accepts an `A!` that is a `trn`. Where `Z` is a `Foo iso`,
-// generic code takes a `G[Z]` for a `G[Foo iso]`, and a class for a subtype of
-// `G[Z]`, although `Z` can be a `Foo iso^`. Such a type argument can select a
-// specialization whose guard never holds for the others.
-//
-// So this is true only if each type argument is a `ref` or a `val`, and
-// names_only_concrete_types accepts the constraints and the guard. A clause
-// with a concrete type then holds only for a type argument that is that type.
-// An interface without methods rules out a type only by its capability.
-// TODO(#1931): guard_never_holds is enough when a constraint accepts only what
-// it says.
-static bool is_never_selected(ast_t* def, ast_t* method, pass_opt_t* opt)
-{
-  ast_t* guard = ast_childidx(method, 5);
-
-  if((ast_id(guard) == TK_NONE) || !guard_names_only_concrete_types(guard))
-    return false;
-
-  for(ast_t* typeparam = ast_child(ast_childidx(def, 1)); typeparam != NULL;
-    typeparam = ast_sibling(typeparam))
-  {
-    if(((typeparam_capset(typeparam) & ~(CAPSET_REF | CAPSET_VAL)) != 0) ||
-      !names_only_concrete_types(ast_childidx(typeparam, 1)))
-      return false;
-  }
-
-  return guard_never_holds(method, opt);
-}
-
 // Whether a match on a value of `type` is a match on its type alone, because
 // `type` is a primitive, or a union of equivalent ones.
 static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
@@ -248,7 +138,7 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
 
   for(astlist_t* m = methods; r && (m != NULL); m = astlist_next(m))
     r = eq_compares_identity(eq, astlist_data(m), type, opt) ||
-      is_never_selected(def, astlist_data(m), opt);
+      guard_never_holds(astlist_data(m), opt);
 
   astlist_free(methods);
   deferred_reify_free(eq);

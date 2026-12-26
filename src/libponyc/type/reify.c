@@ -2789,11 +2789,10 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   // of box, but trn! is box, not trn. So the check is is_subtype_constraint
   // alone, which requires a concrete constraint capability to match exactly.
   //
-  // is_subtype_constraint accepts an iso^ for an iso (#1931). When `typearg` is
-  // a type parameter with #send* or #any*, it can be an iso^ without the
-  // program naming one, and generic code for a plain iso can give one iso two
-  // names. So `typeparam` has to allow each iso^ and trn^ that such a `typearg`
-  // can be.
+  // A type parameter without a constraint has itself as the constraint, which
+  // says nothing about an iso^ or a trn^. Generic code for a plain type
+  // parameter can give one iso two names. So `typeparam` has to allow each iso^
+  // and trn^ that `typearg` can be.
   capset_t which = 0;
   ast_t* ephemeral = disallowed_ephemeral(typearg, typeparam_capset(typeparam),
     &which, opt);
@@ -3082,6 +3081,25 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   return true;
 }
 
+// Reports an error if the type argument of `ast`, a type with one plain type
+// parameter, can be an iso^ or a trn^.
+static bool check_no_ephemeral_typearg(ast_t* ast, pass_opt_t* opt)
+{
+  ast_t* typearg = ast_child(ast_childidx(ast, 2));
+  capset_t which = 0;
+  ast_t* ephemeral = (typearg != NULL) ?
+    disallowed_ephemeral(typearg, CAPSET_ANY, &which, opt) : NULL;
+
+  if(ephemeral == NULL)
+    return true;
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, ast, "type argument is outside its constraint");
+  disallowed_ephemeral_frame(ephemeral, which, &frame, opt);
+  errorframe_report(&frame, opt->check.errors);
+  return false;
+}
+
 bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_NOMINAL);
@@ -3105,21 +3123,7 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
   // the builtin package could have one, can_become_bare in pass/finalisers.c
   // would miss it, and a _final could send a message.
   if(is_pointer(ast) || is_literal(ast, "Array"))
-  {
-    ast_t* typearg = ast_child(ast_childidx(ast, 2));
-    capset_t which = 0;
-    ast_t* ephemeral = (typearg != NULL) ?
-      disallowed_ephemeral(typearg, CAPSET_ANY, &which, opt) : NULL;
-
-    if(ephemeral == NULL)
-      return true;
-
-    errorframe_t frame = NULL;
-    ast_error_frame(&frame, ast, "type argument is outside its constraint");
-    disallowed_ephemeral_frame(ephemeral, which, &frame, opt);
-    errorframe_report(&frame, opt->check.errors);
-    return false;
-  }
+    return check_no_ephemeral_typearg(ast, opt);
 
   ast_t* typeparams = ast_childidx(def, 1);
   ast_t* typeargs = ast_childidx(ast, 2);
@@ -3183,7 +3187,7 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
       return false;
     }
 
-    return true;
+    return check_no_ephemeral_typearg(ast, opt);
   }
 
   return check_constraints(typeargs, typeparams, typeargs, true, opt);

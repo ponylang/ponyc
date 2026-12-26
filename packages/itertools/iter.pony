@@ -133,7 +133,7 @@ class Iter[A: #any*] is Iterator[A]
       consume default
     end
 
-  fun ref map_stateful[B](f: {ref(A!): B ?}): Iter[B]^ =>
+  fun ref map_stateful[B: #any*](f: {ref(A!): B ?}): Iter[B]^ =>
     """
     Allows stateful transformation of each element from the iterator, similar
     to `map`.
@@ -196,14 +196,16 @@ class Iter[A: #any*] is Iterator[A]
           end
       end)
 
-  fun ref filter_map_stateful[B](f: {ref(A!): (B^ | None) ?}): Iter[B]^ =>
+  fun ref filter_map_stateful[B: #any*](f: {ref(A!): (B^ | None) ?})
+    : Iter[B]^
+  =>
     """
     Allows stateful modification to the stream of elements from an iterator,
     similar to `filter_map`.
     """
     Iter[B](
       object is Iterator[B]
-        var _next: (B | _None) = _None
+        var _next: (_Alias[B^] | _None) = _None
 
         fun ref _find_next() =>
           match _next
@@ -211,7 +213,7 @@ class Iter[A: #any*] is Iterator[A]
             try
               while _iter.has_next() do
                 match \exhaustive\ f(_iter.next()?)?
-                | let b: B =>
+                | let b: _Alias[B^] =>
                   _next = consume b
                   return
                 | None => None
@@ -235,7 +237,7 @@ class Iter[A: #any*] is Iterator[A]
 
         fun ref next(): B ? =>
           match _next = _None
-          | let b: B =>
+          | let b: _Alias[B^] =>
             consume b
           else
             if _iter.has_next() then
@@ -522,7 +524,7 @@ class Iter[A: #any*] is Iterator[A]
     end
     error
 
-  fun ref filter_map[B](f: {(A!): (B^ | None) ?} box): Iter[B]^ =>
+  fun ref filter_map[B: #any*](f: {(A!): (B^ | None) ?} box): Iter[B]^ =>
     """
     Return an iterator which applies `f` to each element. If `None` is
     returned, then the iterator will try again by applying `f` to the next
@@ -539,7 +541,7 @@ class Iter[A: #any*] is Iterator[A]
     """
     filter_map_stateful[B]({(a: A!): (B^ | None) ? => f(consume a)? })
 
-  fun ref flat_map[B](f: {(A!): Iterator[B] ?} box): Iter[B]^ =>
+  fun ref flat_map[B: #any*](f: {(A!): Iterator[B] ?} box): Iter[B]^ =>
     """
     Return an iterator over the values of the iterators produced from the
     application of the given function.
@@ -740,7 +742,7 @@ class Iter[A: #any*] is Iterator[A]
     else error
     end
 
-  fun ref map[B](f: {(A!): B ?} box): Iter[B]^ =>
+  fun ref map[B: #any*](f: {(A!): B ?} box): Iter[B]^ =>
     """
     Return an iterator where each item's value is the application of the given
     function to the value in the original iterator.
@@ -1062,7 +1064,7 @@ class Iter[A: #any*] is Iterator[A]
           end
       end)
 
-  fun ref zip[B](i2: Iterator[B]): Iter[(A, B)]^ =>
+  fun ref zip[B: #any*](i2: Iterator[B]): Iter[(A, B)]^ =>
     """
     Zip two iterators together so that each call to next() results in
     a tuple with the next value of the first iterator and the next value
@@ -1089,7 +1091,9 @@ class Iter[A: #any*] is Iterator[A]
           (_i1.next()?, _i2.next()?)
       end)
 
-  fun ref zip2[B, C](i2: Iterator[B], i3: Iterator[C]): Iter[(A, B, C)]^ =>
+  fun ref zip2[B: #any*, C: #any*](i2: Iterator[B], i3: Iterator[C])
+    : Iter[(A, B, C)]^
+  =>
     """
     Zip three iterators together so that each call to next() results in
     a tuple with the next value of the first iterator, the next value
@@ -1110,7 +1114,10 @@ class Iter[A: #any*] is Iterator[A]
           (_i1.next()?, _i2.next()?, _i3.next()?)
       end)
 
-  fun ref zip3[B, C, D](i2: Iterator[B], i3: Iterator[C], i4: Iterator[D])
+  fun ref zip3[B: #any*, C: #any*, D: #any*](
+    i2: Iterator[B],
+    i3: Iterator[C],
+    i4: Iterator[D])
     : Iter[(A, B, C, D)]^
   =>
     """
@@ -1136,7 +1143,7 @@ class Iter[A: #any*] is Iterator[A]
           (_i1.next()?, _i2.next()?, _i3.next()?, _i4.next()?)
       end)
 
-  fun ref zip4[B, C, D, E](
+  fun ref zip4[B: #any*, C: #any*, D: #any*, E: #any*](
     i2: Iterator[B],
     i3: Iterator[C],
     i4: Iterator[D],
@@ -1170,6 +1177,6 @@ class Iter[A: #any*] is Iterator[A]
 
 primitive _None
 
-class _EmptyIter[A]
+class _EmptyIter[A: #any*]
   fun ref has_next(): Bool => false
   fun ref next(): A ? => error

@@ -252,19 +252,14 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
  * The capabilities that a type argument for `typeparam`, a TK_TYPEPARAM, can
  * have. For a narrowing, these include each one for which its condition holds.
  * TODO(#7382): an intersection can give more than it allows.
- * TODO(#1931): this leaves out an iso^ or trn^ that ponyc accepts for an iso or
- * trn.
  */
 capset_t typeparam_capset(ast_t* typeparam);
 
 /**
  * Returns the capabilities that a type argument for `typeparam` (a
  * TK_TYPEPARAM) can have from its declared constraints, ignoring `iftype` and
- * guard narrowings. Adds `iso^` whenever `iso` is permitted (and vice versa),
- * and `trn^` whenever `trn` is permitted (and vice versa), under #1931.
- * Callers that also account for `iso`/`iso!` on `tag` and `trn`/`trn!` on
- * `box` under #1931 and #7012 expand the result with
- * `capset_permitted_members`. Returns CAPSET_NONE for an unsatisfiable
+ * guard narrowings. Callers that also account for `iso!` on `tag` and `trn!`
+ * on `box` under #7012 expand the result with `capset_permitted_members`. Returns CAPSET_NONE for an unsatisfiable
  * intersection constraint.
  */
 capset_t typeparam_permitted_capset(ast_t* typeparam);

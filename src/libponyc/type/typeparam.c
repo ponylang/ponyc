@@ -526,15 +526,10 @@ static bool cap_eph_has_non_eph(cap_eph_mask_t mask)
   return (mask & CAP_EPH_NON_EPH_MASK) != 0;
 }
 
-// Whether the state at `index` is the iso^ or trn^ of #send* or #any* in
-// `mask`, and so there next to the plain set.
-static bool is_star_eph(cap_eph_mask_t mask, int index)
-{
-  return (cap_eph_states[index].eph == TK_EPHEMERAL) &&
-    ((mask & ((1u << CAP_EPH_IDX_SEND) | (1u << CAP_EPH_IDX_ANY))) != 0);
-}
-
-static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b)
+// What `a` and `b` have in common. An iso^ or a trn^ in one is in the other only
+// if that has it too. When `any_eph` is true, it also matches an iso or a trn.
+static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b,
+  bool any_eph)
 {
   cap_eph_mask_t out = 0;
 
@@ -548,82 +543,21 @@ static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b)
       if((b & (1u << j)) == 0)
         continue;
 
+      bool is_eph = cap_eph_states[i].eph == TK_EPHEMERAL;
+      bool other_eph = cap_eph_states[j].eph == TK_EPHEMERAL;
+
+      if(!any_eph && (is_eph != other_eph))
+        continue;
+
       token_id c = cap_isect_constraint(cap_eph_states[i].cap,
         cap_eph_states[j].cap);
 
-      if(c == TK_NONE)
-        continue;
-
-      // cap_isect_constraint keeps an iso for a tag, and a trn for a box. For
-      // #send* and #any*, the plain set does that, and an iso^ or a trn^ as the
-      // type argument meets neither tag nor box.
-      if((is_star_eph(a, i) && !cap_tracks_eph(cap_eph_states[j].cap)) ||
-        (is_star_eph(b, j) && !cap_tracks_eph(cap_eph_states[i].cap)))
-        continue;
-
-      bool is_eph = (cap_eph_states[i].eph == TK_EPHEMERAL) ||
-        (cap_eph_states[j].eph == TK_EPHEMERAL);
-      pony_assert(!is_eph || cap_tracks_eph(c));
-
-      out |= cap_eph_bit(c, is_eph ? TK_EPHEMERAL : TK_NONE);
+      if(c != TK_NONE)
+        out |= cap_eph_bit(c, (is_eph || other_eph) ? TK_EPHEMERAL : TK_NONE);
     }
   }
 
   return out;
-}
-
-// Whether a capability set without a type keeps each iso^ and trn^ out of
-// `type`. Such a set accepts one only if it's #send* or #any*, or if it has a ^.
-// The other members of a union can't accept one either. An iso^ or a trn^ is
-// never a C ref, C val, C box or C tag.
-static bool cap_set_excludes_eph(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      return is_bare_cap_set(type) && !is_cap_star(type_cap(type)) &&
-        (type_eph(type) != TK_EPHEMERAL);
-
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(cap_set_excludes_eph(child))
-          return true;
-      }
-
-      return false;
-
-    case TK_UNIONTYPE:
-    {
-      bool has_set = false;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(cap_set_excludes_eph(child))
-          has_set = true;
-        else if((ast_id(child) != TK_NOMINAL) ||
-          cap_tracks_eph(type_cap(child)))
-          return false;
-      }
-
-      return has_set;
-    }
-
-    default: {}
-  }
-
-  return false;
-}
-
-// The part of `mask` that a type argument can have, where `mask` is what the
-// members of the intersection `isect` have in common. A member such as `C iso`
-// accepts an iso^ (ponylang/ponyc#1931), so cap_eph_mask_isect keeps that of
-// another member.
-static cap_eph_mask_t cap_eph_mask_exact(cap_eph_mask_t mask, ast_t* isect)
-{
-  return cap_set_excludes_eph(isect) ? (mask & ~CAP_EPH_EPH_MASK) : mask;
 }
 
 static cap_eph_mask_t cap_eph_mask_apply_chain(cap_eph_mask_t mask,
@@ -974,17 +908,22 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
         return mask;
 
+      // No type argument for `A: C iso` meets `A <: C iso^`, but the branch
+      // still has to compile (ponylang/ponyc#8002). `A` is a `C iso^` there.
+      cap_eph_mask_t any_mask = mask;
+
       child = ast_sibling(child);
 
       while(child != NULL)
       {
         cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
           min_cycle_depth);
-        mask = cap_eph_mask_isect(mask, c_mask);
+        mask = cap_eph_mask_isect(mask, c_mask, false);
+        any_mask = cap_eph_mask_isect(any_mask, c_mask, true);
         child = ast_sibling(child);
       }
 
-      return cap_eph_mask_exact(mask, type);
+      return (mask != 0) ? mask : any_mask;
     }
 
     case TK_NOMINAL:
@@ -1108,7 +1047,7 @@ bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt)
 
   // could_overlap ignores capabilities.
   return (cap_eph_mask_isect(cap_constraint_mask(constraint),
-    cap_constraint_mask(member)) != 0) &&
+    cap_constraint_mask(member), false) != 0) &&
     (could_overlap(member, constraint, opt) != OVERLAP_NO);
 }
 
@@ -1195,8 +1134,62 @@ static token_id cap_from_constraint(ast_t* type, eph_map_t chain_map,
   return cap_from_mask(cap_eph_mask_apply_chain(mask, chain_map), def);
 }
 
-static bool lower_bound_view_is_exact(ast_t* type,
-  constraint_mask_memo_t* memo, visited_node_t* visited)
+// Stores in `caps` and `ephs` what `ref`, a type parameter with recorded
+// changes, can be: the changes made to each capability that a type argument can
+// have. When the record doesn't say whether a result has a `^`, it does.
+// False if one of them has no result.
+static bool replayed_caps(ast_t* ref, constraint_mask_memo_t* memo,
+  token_id* caps, token_id* ephs, int* count)
+{
+  cap_eph_mask_t mask = cap_mask_narrow_by_cap(cap_constraint_mask_for_tp_def(
+    (ast_t*)ast_data(ref), memo, NULL, NULL), type_start_cap(ref));
+  cap_member_t starts[CAP_MEMBERS_MAX];
+  int start_count = capset_members(cap_eph_mask_to_capset(mask), starts);
+  *count = 0;
+
+  bool keeps_eph = cap_series_conversion_keeps_eph(ref);
+  bool in_view = cap_series_ends_in_view(ref);
+  token_id if_eph, if_none, if_aliased;
+  cap_series_eph_triple(ref, NULL, &if_eph, &if_none, &if_aliased);
+  bool aliased = (if_none == TK_ALIASED) || (type_start_eph(ref) == TK_ALIASED);
+  bool consumed = (if_none == TK_EPHEMERAL) ||
+    (type_start_eph(ref) == TK_EPHEMERAL);
+
+  for(int i = 0; i < start_count; i++)
+  {
+    token_id r_caps[CAP_SPLIT_MAX];
+    token_id r_ephs[CAP_SPLIT_MAX];
+    int r_count = 0;
+
+    if(!cap_param_replay_split(ref, starts[i], r_caps, r_ephs, &r_count))
+      return false;
+
+    // A conversion to iso keeps the `!` of an iso or a trn. Another capability
+    // has none to keep, but the record is the same for each. A `^` can be in the
+    // type argument or in the record.
+    bool recorded = !keeps_eph || (!consumed && (cap_tracks_eph(starts[i].cap) ?
+      (starts[i].eph == TK_NONE) : !aliased));
+
+    if(!recorded && in_view &&
+      !cap_view_add_pair(TK_ISO, TK_EPHEMERAL, caps, ephs, count))
+      return false;
+
+    for(int j = 0; j < r_count; j++)
+    {
+      bool tracks = (r_caps[j] == TK_ISO) || (r_caps[j] == TK_TRN);
+
+      if(!cap_view_add_pair(r_caps[j],
+        (!recorded && tracks) ? TK_EPHEMERAL : r_ephs[j], caps, ephs, count))
+        return false;
+    }
+  }
+
+  return *count > 0;
+}
+
+// Whether what fits `type`, a lower bound, fits each of the capabilities.
+static bool lower_bound_fits_caps(ast_t* type, const token_id* caps,
+  const token_id* ephs, int count)
 {
   switch(ast_id(type))
   {
@@ -1205,7 +1198,7 @@ static bool lower_bound_view_is_exact(ast_t* type,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!lower_bound_view_is_exact(child, memo, visited))
+        if(!lower_bound_fits_caps(child, caps, ephs, count))
           return false;
       }
 
@@ -1214,36 +1207,11 @@ static bool lower_bound_view_is_exact(ast_t* type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(!cap_series_ends_in_view(type))
-        return true;
-
       token_id t_cap = type_cap(type);
       token_id t_eph = type_eph(type);
 
       if(t_cap == TK_NONE)
         return false;
-
-      bool non_conv_tp = (ast_id(type) == TK_TYPEPARAMREF) &&
-        !cap_series_has_conversion(type);
-
-      if(non_conv_tp && (type_start_eph(type) == TK_ALIASED) &&
-        cap_tracks_eph(type_start_cap(type)))
-        return false;
-
-      token_id caps[CAP_SPLIT_MAX];
-      token_id ephs[CAP_SPLIT_MAX];
-      int count = 0;
-
-      if(!cap_view_possible_caps(type, memo, visited, NULL, caps, ephs,
-        &count, false) || (count == 0))
-        return false;
-
-      for(int i = 0; i < count; i++)
-      {
-        if((caps[i] == TK_NONE) ||
-          (non_conv_tp && (ephs[i] == TK_ALIASED) && cap_tracks_eph(caps[i])))
-          return false;
-      }
 
       static const cap_member_t concrete_states[8] = {
         { TK_ISO, TK_EPHEMERAL }, { TK_TRN, TK_EPHEMERAL },
@@ -1271,156 +1239,6 @@ static bool lower_bound_view_is_exact(ast_t* type,
 
     default:
       return false;
-  }
-}
-
-static bool lower_bound_view_check_and_tighten(ast_t* pre_type,
-  ast_t* post_type, ast_t* typeparamref, constraint_mask_memo_t* memo,
-  pass_opt_t* opt)
-{
-  switch(ast_id(pre_type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      if(ast_id(post_type) != ast_id(pre_type))
-        return false;
-
-      ast_t* pre_child = ast_child(pre_type);
-      ast_t* post_child = ast_child(post_type);
-
-      while((pre_child != NULL) && (post_child != NULL))
-      {
-        if(!lower_bound_view_check_and_tighten(pre_child, post_child,
-          typeparamref, memo, opt))
-          return false;
-
-        pre_child = ast_sibling(pre_child);
-        post_child = ast_sibling(post_child);
-      }
-
-      return (pre_child == NULL) && (post_child == NULL);
-    }
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    {
-      if((ast_id(post_type) != TK_NOMINAL) &&
-        (ast_id(post_type) != TK_TYPEPARAMREF))
-        return false;
-
-      if(!lower_bound_view_is_exact(post_type, memo, NULL))
-        return false;
-
-      // A non-ephemeral capability that tracks ephemerality can be
-      // instantiated ephemerally, so the view must yield the same post-aliasing
-      // capability from both non-ephemeral and ephemeral starts.
-      // #send* and #any* have the ephemeral ones as members.
-      if(is_cap_star(type_start_cap(pre_type)))
-        return true;
-
-      bool can_be_eph = false;
-
-      if(cap_series_empty(pre_type))
-      {
-        can_be_eph = (type_eph(pre_type) == TK_NONE) &&
-          cap_tracks_eph(type_start_cap(pre_type));
-      } else if(cap_series_ends_in_view(pre_type)) {
-        token_id caps[CAP_SPLIT_MAX];
-        token_id ephs[CAP_SPLIT_MAX];
-        int count = 0;
-
-        if(!cap_view_possible_caps(pre_type, memo, NULL, NULL, caps, ephs,
-          &count, false) || (count == 0))
-          return false;
-
-        for(int i = 0; i < count; i++)
-        {
-          if((ephs[i] == TK_NONE) && cap_tracks_eph(caps[i]))
-          {
-            can_be_eph = true;
-            break;
-          }
-        }
-      } else {
-        can_be_eph = (type_eph(pre_type) == TK_NONE) &&
-          cap_tracks_eph(type_cap(pre_type));
-      }
-
-      if(!can_be_eph)
-        return true;
-
-      if(cap_series_has_conversion(typeparamref))
-        return false;
-
-      ast_t* eph_pre = ast_dup(pre_type);
-
-      type_change_eph(eph_pre, CAP_EPH_CONSUME, eph_pre);
-
-      ast_t* eph_post = typeparam_apply_series(eph_pre, typeparamref, opt);
-      bool ok = false;
-
-      if(((ast_id(eph_post) == TK_NOMINAL) ||
-        (ast_id(eph_post) == TK_TYPEPARAMREF)) &&
-        lower_bound_view_is_exact(eph_post, memo, NULL))
-      {
-        token_id post_c = type_cap(post_type);
-        token_id post_e = type_eph(post_type);
-        cap_aliasing(&post_c, &post_e);
-
-        token_id eph_c = type_cap(eph_post);
-        token_id eph_e = type_eph(eph_post);
-        cap_aliasing(&eph_c, &eph_e);
-
-        if(post_c == eph_c)
-        {
-          if(post_e == eph_e)
-          {
-            ok = true;
-          } else if((post_e == TK_NONE) && (eph_e == TK_EPHEMERAL)) {
-            type_change_eph(post_type, CAP_EPH_CONSUME, post_type);
-
-            ok = true;
-          }
-        }
-      }
-
-      ast_free_unattached(eph_pre);
-      ast_free_unattached(eph_post);
-      return ok;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool type_has_tracking_cap(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(type_has_tracking_cap(child))
-          return true;
-      }
-
-      return false;
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-      return cap_tracks_eph(type_cap(type));
-
-    case TK_ARROW:
-      return type_has_tracking_cap(ast_childidx(type, 1));
-
-    default:
-      pony_assert(0);
-      return true;
   }
 }
 
@@ -1466,30 +1284,6 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
   {
     if(cap_series_ends_in_view(type))
     {
-      if(is_lower)
-      {
-        token_id pre_caps[CAP_SPLIT_MAX];
-        token_id pre_ephs[CAP_SPLIT_MAX];
-        int pre_count = 0;
-
-        if(!cap_view_possible_caps(type, memo, visited, NULL, pre_caps,
-          pre_ephs, &pre_count, false) || (pre_count == 0))
-          return false;
-
-        eph_map_t eff_chain = (outer_eph != TK_NONE) ?
-          eph_map_compose(eph_map_from_token(outer_eph), chain_map) : chain_map;
-        bool non_conv_tp = (ast_id(type) == TK_TYPEPARAMREF) &&
-          !cap_series_has_conversion(type);
-
-        for(int i = 0; i < pre_count; i++)
-        {
-          if((non_conv_tp || (pre_ephs[i] != TK_ALIASED)) &&
-            cap_tracks_eph(pre_caps[i]) &&
-            (eph_map_apply(pre_caps[i], pre_ephs[i], eff_chain) == TK_ALIASED))
-            return false;
-        }
-      }
-
       eph_map_apply_to_view(type, chain_map);
 
       token_id caps[CAP_SPLIT_MAX];
@@ -1517,11 +1311,14 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
       if((outer_eph == TK_ALIASED) || (outer_eph == TK_EPHEMERAL))
         type_apply_eph(type, cap_eph_op(outer_eph), type);
 
-      if(is_lower && ((narrowed_bits != eff_bits) ||
-        !lower_bound_view_is_exact(type, memo, visited)))
-        return false;
+      if(!is_lower)
+        return true;
 
-      return true;
+      count = 0;
+      return (narrowed_bits == eff_bits) &&
+        cap_view_possible_caps(type, memo, visited, NULL, caps, ephs, &count,
+          false) && (count > 0) &&
+        lower_bound_fits_caps(type, caps, ephs, count);
     }
 
     pony_assert((ast_id(type) == TK_TYPEPARAMREF) &&
@@ -1544,10 +1341,6 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
     else if(outer_eph == TK_EPHEMERAL)
       final_eph = cap_apply_eph(cur_cap, final_eph, CAP_EPH_CONSUME);
 
-    if(is_lower && (cur_eph != TK_ALIASED) && cap_tracks_eph(cur_cap) &&
-      ((post_chain_eph == TK_ALIASED) || (final_eph == TK_ALIASED)))
-      return false;
-
     type_set_eph(type, final_eph);
     return true;
   }
@@ -1568,13 +1361,6 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
   token_id narrowed = cap_set_isect(eff_cap, tcap);
 
   if(narrowed == TK_NONE)
-    return false;
-
-  bool reject_alias = (ast_id(type) == TK_TYPEPARAMREF) ||
-    (orig_eph != TK_ALIASED);
-
-  if(is_lower && reject_alias && (post_chain_eph == TK_ALIASED) &&
-    cap_tracks_eph(orig_cap))
     return false;
 
   if(is_cap_star(orig_cap))
@@ -1600,8 +1386,6 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
       ((nm & CAPSET_BOX) ? CAPSET_TRN : 0)) & capset_of(orig_cap, TK_NONE));
     token_id pre_cap = capset_cover(pre_mask);
 
-    pony_assert(!is_lower);
-
     final_cap = pre_cap;
     final_eph = TK_ALIASED;
   }
@@ -1613,9 +1397,6 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
     final_eph = cap_apply_eph(final_cap, final_eph, CAP_EPH_ALIAS);
   else if(outer_eph == TK_EPHEMERAL)
     final_eph = cap_apply_eph(final_cap, final_eph, CAP_EPH_CONSUME);
-
-  if(is_lower && reject_alias && (final_eph == TK_ALIASED))
-    return false;
 
   type_set_start_cap(type, final_cap);
   type_set_eph(type, final_eph);
@@ -1664,6 +1445,7 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
   }
 
   cap_eph_mask_t isect_mask = 0;
+  cap_eph_mask_t any_mask = 0;
   int eph_count = 0;
   ast_t* only_eph_child = NULL;
   bool first = true;
@@ -1680,11 +1462,14 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
       only_eph_child = child;
     }
 
-    isect_mask = first ? c_mask : cap_eph_mask_isect(isect_mask, c_mask);
+    isect_mask = first ? c_mask : cap_eph_mask_isect(isect_mask, c_mask, false);
+    any_mask = first ? c_mask : cap_eph_mask_isect(any_mask, c_mask, true);
     first = false;
   }
 
-  isect_mask = cap_eph_mask_exact(isect_mask, type);
+  // As in cap_constraint_mask_walk.
+  if(isect_mask == 0)
+    isect_mask = any_mask;
 
   eph_map_t eph_chain = eph_map_compose(chain_map,
     eph_map_from_token(TK_EPHEMERAL));
@@ -2100,6 +1885,52 @@ static void apply_post_conv_eph(ast_t* type, token_id eph)
   }
 }
 
+// Gives each type in `type`, a lower bound, the greatest capability that fits
+// each of the capabilities. False if a type can't have one.
+static bool set_lower_bound_cap(ast_t* type, const token_id* caps,
+  const token_id* ephs, int count)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!set_lower_bound_cap(child, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+
+    case TK_NOMINAL:
+    {
+      static const cap_member_t from_greatest[8] = {
+        { TK_TAG, TK_NONE }, { TK_BOX, TK_NONE },
+        { TK_VAL, TK_NONE }, { TK_REF, TK_NONE },
+        { TK_TRN, TK_NONE }, { TK_ISO, TK_NONE },
+        { TK_TRN, TK_EPHEMERAL }, { TK_ISO, TK_EPHEMERAL }
+      };
+
+      type_clear_changes(type);
+
+      for(int i = 0; i < 8; i++)
+      {
+        type_set_start_cap(type, from_greatest[i].cap);
+        type_set_eph(type, from_greatest[i].eph);
+
+        if(lower_bound_fits_caps(type, caps, ephs, count))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return lower_bound_fits_caps(type, caps, ephs, count);
+  }
+}
+
 static ast_t* constraint_cap(ast_t* typeparamref,
   bool is_lower, pass_opt_t* opt)
 {
@@ -2116,6 +1947,7 @@ static ast_t* constraint_cap(ast_t* typeparamref,
     return NULL;
 
   bool has_series = !cap_series_empty(typeparamref);
+
   // On a recorded cap series, type_eph is post-series ephemerality, not
   // pre-series.
   token_id outer_eph = has_series ? TK_NONE : type_eph(typeparamref);
@@ -2151,27 +1983,20 @@ static ast_t* constraint_cap(ast_t* typeparamref,
   {
     ast_t* converted = typeparam_apply_series(r_constraint, typeparamref, opt);
 
-    if(cap_series_owns_eph(typeparamref))
-    {
-      if(is_lower && !lower_bound_view_check_and_tighten(r_constraint,
-        converted, typeparamref, &memo, opt))
-      {
-        constraint_mask_memo_destroy(&memo);
-        ast_free_unattached(r_constraint);
-        ast_free_unattached(converted);
-        return NULL;
-      }
-    } else {
-      if(is_lower && (type_eph(typeparamref) == TK_ALIASED) &&
-        type_has_tracking_cap(converted))
-      {
-        constraint_mask_memo_destroy(&memo);
-        ast_free_unattached(r_constraint);
-        ast_free_unattached(converted);
-        return NULL;
-      }
-
+    if(!cap_series_owns_eph(typeparamref))
       apply_post_conv_eph(converted, type_eph(typeparamref));
+
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int count = 0;
+
+    if(is_lower && (!replayed_caps(typeparamref, &memo, caps, ephs, &count) ||
+      !set_lower_bound_cap(converted, caps, ephs, count)))
+    {
+      constraint_mask_memo_destroy(&memo);
+      ast_free_unattached(r_constraint);
+      ast_free_unattached(converted);
+      return NULL;
     }
 
     ast_free_unattached(r_constraint);
@@ -2486,10 +2311,9 @@ ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt)
 
 // The capabilities that a type argument for this constraint can have, with `^`
 // ignored. A type with `!` or a type parameter counts as every capability,
-// because its own capability doesn't say what the type argument has.
-// cap_constraint_mask can't be used for this. It gives the capability that a
-// value has, and for `X!` with X: C iso that's tag, but the type argument
-// C iso^ makes it an iso (ponylang/ponyc#1931).
+// because its own capability doesn't say what the type argument has: a C iso! is
+// a type argument for C tag too (ponylang/ponyc#7012). So cap_constraint_mask,
+// which gives the capability that a value has, can't be used for this.
 static capset_t constraint_named_caps(ast_t* type, alias_memo_t* memo)
 {
   const capset_t all = capset_of(TK_CAP_ANY, TK_NONE);
@@ -2661,15 +2485,6 @@ static constraint_lower_t constraint_lower_kind(ast_t* type, bool in_union,
 
       return kind;
     }
-
-    case TK_NOMINAL:
-      // C iso! accepts the type argument X! with X: C iso, and for X = C iso^
-      // that's a C iso (ponylang/ponyc#1931). The lower bounds only show it as
-      // a C tag. The same goes for C trn!, which they show as a C box.
-      if(in_union && (type_eph(type) == TK_ALIASED) &&
-        cap_constraint_accepts_ephemeral(type_cap(type)))
-        return LOWER_NONE;
-      break;
 
     default: {}
   }
@@ -4265,25 +4080,11 @@ static ast_t* unwrap_narrowed_typeparam(ast_t* def)
   return root;
 }
 
-static capset_t capset_expand_eph_1931(capset_t set)
-{
-  capset_t out = set;
-
-  if((set & (CAPSET_ISO | CAPSET_ISO_EPH)) != 0)
-    out |= CAPSET_ISO | CAPSET_ISO_EPH;
-
-  if((set & (CAPSET_TRN | CAPSET_TRN_EPH)) != 0)
-    out |= CAPSET_TRN | CAPSET_TRN_EPH;
-
-  return out;
-}
-
 static capset_t capset_apply_eph_map(capset_t set, eph_map_t chain)
 {
   if(eph_map_is_identity(chain))
     return set;
 
-  set = capset_expand_eph_1931(set);
   cap_member_t members[CAP_PERMITTED_MEMBERS_MAX];
   int count = capset_permitted_members(set, members);
   capset_t out = CAPSET_NONE;
@@ -4375,7 +4176,7 @@ static capset_t permitted_capset_for_tp_def(ast_t* def,
 
   capset_t set = ((constraint != NULL) && (ast_id(constraint) != TK_NONE)) ?
     permitted_capset_walk(constraint, memo, &node, &sub_cycle) :
-    CAPSET_ANY_STAR;
+    CAPSET_ANY;
 
   if((visited != NULL) && (sub_cycle > my_depth))
   {
@@ -4435,8 +4236,7 @@ static capset_t permitted_capset_walk(ast_t* type,
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        acc &= capset_expand_eph_1931(
-          permitted_capset_walk(child, memo, visited, min_cycle_depth));
+        acc &= permitted_capset_walk(child, memo, visited, min_cycle_depth);
 
       return acc;
     }
@@ -4467,7 +4267,7 @@ static capset_t permitted_capset_walk(ast_t* type,
       if(cap_series_empty(type) || cap_series_eph_only(type))
         return capset_apply_eph_map(chained, eph_map_from_series(type));
 
-      capset_t r_set = capset_expand_eph_1931(chained);
+      capset_t r_set = chained;
 
       if(r_set == CAPSET_NONE)
       {
@@ -4545,7 +4345,7 @@ capset_t typeparam_permitted_capset(ast_t* typeparam)
   permitted_capset_memo_init(&memo);
   capset_t set = permitted_capset_for_tp_def(typeparam, &memo, NULL, NULL);
   permitted_capset_memo_destroy(&memo);
-  return capset_expand_eph_1931(set);
+  return set;
 }
 
 // The position of `def` in its method's type parameter list, or -1 if `def`

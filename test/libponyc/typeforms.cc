@@ -244,7 +244,7 @@ TEST_F(TypeFormsTest, SubtypeInAnyForm)
     "class G[X: #any*]\n"
     "trait T[X: #any*]\n"
     "class K is T[C iso^]\n"
-    "class Many[A: #any*, B: #any*, D, E, F]\n"
+    "class Many[A: #any*, B: #any*, D: #any*, E: #any*, F: #any*]\n"
     "interface Two[X, Y: #any*]\n"
     "  fun two(): (G[X] | G[Y])\n"
     "type Nine[X: #any*] is (X, X, X, X, X, X, X, X, X)\n"

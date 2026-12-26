@@ -1725,9 +1725,8 @@ TEST_F(ExportNamesTest, UnionsOfClassesThatCannotBeDecided)
 }
 
 
-// The two unions share a reach type, because its name leaves out each ^. So
-// both are stored as a tuple, although neither tuple in the second union is a
-// subtype of the other one.
+// A union of one tuple type is stored as a tuple. The second union is a pointer
+// in C, because its two tuples are different types.
 TEST_F(ExportNamesTest, UnionsOfTuplesThatDifferInEphemerality)
 {
   const char* src =
@@ -1743,7 +1742,7 @@ TEST_F(ExportNamesTest, UnionsOfTuplesThatDifferInEphemerality)
     "  new create(env: Env) => None";
 
   TEST_COMPILE(src);
-  EXPECT_EQ((std::set<std::string>{"Same_other", "Differ_other"}),
+  EXPECT_EQ((std::set<std::string>{"Same_other", "Differ_other", "Differ_take"}),
     functions_in("prog_export.h"));
 }
 

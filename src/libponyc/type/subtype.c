@@ -26,24 +26,9 @@ typedef enum
 {
   CHECK_CAP_SUB,
   CHECK_CAP_EQ,
-  CHECK_CAP_EQ_EXACT_EPH,
   CHECK_CAP_BOUND,
   CHECK_CAP_IGNORE
 } check_cap_t;
-
-static bool is_check_cap_constraint(check_cap_t check_cap)
-{
-  return (check_cap == CHECK_CAP_EQ) ||
-    (check_cap == CHECK_CAP_EQ_EXACT_EPH);
-}
-
-static cap_compare_t* constraint_cap_compare(check_cap_t check_cap)
-{
-  pony_assert(is_check_cap_constraint(check_cap));
-  return (check_cap == CHECK_CAP_EQ) ?
-    is_cap_sub_cap_constraint : is_cap_sub_cap_constraint_exact_eph;
-}
-
 
 // Counts of stops that cut short a subtype check: expansive_guard_stops tracks
 // pure recursion-divergence stops (#1216); non_monotone_guard_stops tracks
@@ -201,15 +186,6 @@ static void cap_not_in_constraint_frame(ast_t* sub, ast_t* super,
     cap_print(type_cap(super)), cap_print(type_eph(super)));
 }
 
-// How to compare a capability with that of `super`. A constraint with a type
-// accepts an iso^ for an iso (ponylang/ponyc#1931). A capability set without a
-// type doesn't. constraint_member_compare in guard.c has the same rule.
-static check_cap_t check_cap_for_super(ast_t* super, check_cap_t check_cap)
-{
-  (void)super;
-  return (check_cap == CHECK_CAP_EQ) ? CHECK_CAP_EQ_EXACT_EPH : check_cap;
-}
-
 static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -219,7 +195,6 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
   token_id sub_eph = type_eph(sub);
   token_id super_cap = type_cap(super);
   token_id super_eph = type_eph(super);
-  check_cap = check_cap_for_super(super, check_cap);
 
   switch(check_cap)
   {
@@ -267,9 +242,8 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
     }
 
     case CHECK_CAP_EQ:
-    case CHECK_CAP_EQ_EXACT_EPH:
     {
-      if(constraint_cap_compare(check_cap)(sub_cap, sub_eph, super_cap,
+      if(is_cap_sub_cap_constraint(sub_cap, sub_eph, super_cap,
         super_eph))
         return true;
 
@@ -1508,7 +1482,7 @@ static ast_t* isect_look_through(ast_t* type, check_cap_t check_cap,
     return counted_unfold(type);
   }
 
-  if((ast_id(type) == TK_ARROW) && is_check_cap_constraint(check_cap))
+  if((ast_id(type) == TK_ARROW) && (check_cap == CHECK_CAP_EQ))
     return NULL;
 
   if(ast_id(type) == TK_TYPEPARAMREF)
@@ -1906,8 +1880,7 @@ static bool isect_cap_passes(token_id cap, token_id eph, token_id super_cap,
       return is_cap_sub_cap(cap, eph, super_cap, super_eph);
 
     case CHECK_CAP_EQ:
-    case CHECK_CAP_EQ_EXACT_EPH:
-      return constraint_cap_compare(check_cap)(cap, eph, super_cap, super_eph);
+      return is_cap_sub_cap_constraint(cap, eph, super_cap, super_eph);
 
     case CHECK_CAP_BOUND:
       return is_cap_sub_cap_bound(cap, eph, super_cap, super_eph);
@@ -2219,7 +2192,6 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
 {
   stops_t before = stops_now();
   *missing_method = false;
-  check_cap = check_cap_for_super(super, check_cap);
 
   ast_t* super_def = (ast_t*)ast_data(super);
   pony_assert(ast_id(super_def) == TK_INTERFACE);
@@ -4563,9 +4535,9 @@ static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
         bool n1 = false;
         bool e2 = false;
         bool n2 = false;
-        bool ab = is_x_sub_x_noting_stops(a, b, CHECK_CAP_EQ_EXACT_EPH,
+        bool ab = is_x_sub_x_noting_stops(a, b, CHECK_CAP_EQ,
           &e1, &n1, opt);
-        bool ba = is_x_sub_x_noting_stops(b, a, CHECK_CAP_EQ_EXACT_EPH,
+        bool ba = is_x_sub_x_noting_stops(b, a, CHECK_CAP_EQ,
           &e2, &n2, opt);
 
         if((!ab && !e1 && !n1) || (!ba && !e2 && !n2))
@@ -4978,23 +4950,12 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
   if(!is_known(lower) || (ast_id(lower) == TK_TYPEPARAMREF))
     return false;
 
-  ast_t* tested = lower;
-
-  // The type argument can be an iso^ or a trn^. A value that has other aliases
-  // doesn't fit that.
-  if((ast_id(lower) == TK_NOMINAL) && (type_eph(lower) == TK_NONE) &&
-    cap_constraint_accepts_ephemeral(type_cap(lower)))
-  {
-    tested = ast_dup(lower);
-    type_set_eph(tested, TK_EPHEMERAL);
-  }
-
-  bool ok = is_x_sub_x(sub, tested, check_cap, NULL, opt);
+  bool ok = is_x_sub_x(sub, lower, check_cap, NULL, opt);
 
   if(!ok && (failure != NULL) && ((failure->type == NULL) ||
     ((failure->element == NULL) && (element != NULL))))
   {
-    failure->type = ast_print_type(tested, opt->strtab);
+    failure->type = ast_print_type(lower, opt->strtab);
 
     // A check can filter a union down to one element.
     if((element != NULL) && (ast_childcount(union_type) > 1))
@@ -5003,9 +4964,6 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
       failure->union_type = ast_print_type(union_type, opt->strtab);
     }
   }
-
-  if(tested != lower)
-    ast_free_unattached(tested);
 
   return ok;
 }
@@ -5030,8 +4988,8 @@ static void lower_failure_error(ast_t* sub, ast_t* super,
       sub_name, super_name, failure->type, failure->union_type);
   } else {
     ast_error_frame(errorf, sub,
-      "%s is not a subtype of %s: it isn't a subtype of %s, which the element "
-      "%s of %s can be",
+      "%s is not a subtype of %s: it isn't a subtype of %s, a member of %s, "
+      "an element of %s",
       sub_name, super_name, failure->type, failure->element,
       failure->union_type);
   }
@@ -5073,10 +5031,10 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // N k <: A k'
   ast_t* super_lower = typeparam_lower(super, opt);
 
-  // In a constraint check, a union alone gives no bound. A constraint accepts
-  // iso^ for iso and trn^ for trn (ponylang/ponyc#1931), so a sub such as B!
-  // can have a capability that its type doesn't show.
-  if((super_lower != NULL) && is_check_cap_constraint(check_cap) &&
+  // In a constraint check, a union alone gives no bound. The check below
+  // accepts a sub that fits one element, and the type argument can be another
+  // one.
+  if((super_lower != NULL) && (check_cap == CHECK_CAP_EQ) &&
     !is_known(super_lower))
   {
     ast_free_unattached(super_lower);
@@ -5085,40 +5043,6 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
 
   if(super_lower == NULL)
   {
-    // N k <: A^
-    // ---
-    // N k <: A!
-    //
-    // A! has no lower bound when A can be iso or trn. A! is a tag or a box
-    // then, but when the type argument is iso^ or trn^, A! is an iso or a trn.
-    // A variable of that type needs a value that has no other aliases, so it
-    // isn't enough that N k fits A. This is only for an A! without recorded
-    // changes, where the `!` is the only difference from A^.
-    if(!is_check_cap_constraint(check_cap) && cap_series_empty(super) &&
-      (type_eph(super) == TK_ALIASED))
-    {
-      ast_t* ephemeral = ast_dup(super);
-      type_set_eph(ephemeral, TK_EPHEMERAL);
-      ast_t* ephemeral_lower = typeparam_lower(ephemeral, opt);
-      bool has_lower = ephemeral_lower != NULL;
-      ast_free_unattached(ephemeral_lower);
-      bool ok = has_lower &&
-        is_x_sub_typeparam(sub, ephemeral, check_cap, errorf, opt);
-
-      if(has_lower && !ok && (errorf != NULL))
-      {
-        ast_error_frame(errorf, sub,
-          "%s is not a subtype of %s: it isn't a subtype of %s",
-          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_print_type(ephemeral, opt->strtab));
-      }
-
-      ast_free_unattached(ephemeral);
-
-      if(has_lower)
-        return ok;
-    }
-
     if(errorf != NULL)
     {
       ast_error_frame(errorf, sub,
@@ -5129,16 +5053,15 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
     return false;
   }
 
-  if(!is_check_cap_constraint(check_cap) && lower_has_union(super_lower))
+  if((check_cap != CHECK_CAP_EQ) && lower_has_union(super_lower))
   {
     lower_failure_t failure = {NULL, NULL, NULL};
     bool ok = is_x_sub_lower(sub, super_lower, check_cap, NULL, NULL,
       (errorf != NULL) ? &failure : NULL, opt);
 
-    // A constraint C trn accepts a C trn that has other aliases. A constraint
-    // that's a type parameter accepts a value that fits that type parameter.
-    // Both still hold when the constraint is an intersection that also has a
-    // union, if the value fits the union.
+    // A constraint that's a type parameter accepts a value that fits that type
+    // parameter. That still holds when the constraint is an intersection that
+    // also has a union, if the value fits the union.
     if(!ok && is_known(super_lower))
       ok = is_x_sub_x(sub, super_lower, check_cap,
         (failure.type == NULL) ? errorf : NULL, opt);
@@ -5162,7 +5085,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // type argument can have: with Z: A #read, iftype Z <: (A ref | A tag)
   // still gives Z #read. It also rejects Z in constraint Y with Y: Z, where Y's
   // type argument can only be Z's (see is_typeparam_sub_typeparam).
-  if(is_check_cap_constraint(check_cap) && is_cap_set(type_start_cap(super)) &&
+  if((check_cap == CHECK_CAP_EQ) && is_cap_set(type_start_cap(super)) &&
     !cap_series_has_conversion(super) &&
     is_x_sub_x(sub, super_lower, check_cap, NULL, opt))
   {
@@ -5278,7 +5201,7 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   if(fails_without_caps(sub, ast_childidx(super, 1), errorf, opt))
     return false;
 
-  if(is_check_cap_constraint(check_cap))
+  if(check_cap == CHECK_CAP_EQ)
   {
     bool split;
     bool ok = is_x_sub_each_arrow_instance(sub, super, check_cap, errorf, opt,
@@ -5488,7 +5411,7 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   // Both have the same type argument, so an iso^ in #send* never has to be a
   // subtype of the iso in it. is_sub_cap_and_eph compares each with each.
   if(cap_series_empty(sub) && cap_series_empty(super) &&
-    (!star || is_check_cap_constraint(check_cap)))
+    (!star || (check_cap == CHECK_CAP_EQ)))
   {
     if((check_cap == CHECK_CAP_BOUND) &&
       same_typeparam_caps_fit(sub, super, is_cap_sub_cap_bound, NULL, NULL))
@@ -5499,9 +5422,9 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 
     // Comparing the two capability sets on their own would put X! in
     // constraint X, as #alias is in #any, but iso! isn't in constraint iso.
-    if(is_check_cap_constraint(check_cap))
+    if(check_cap == CHECK_CAP_EQ)
     {
-      if(same_typeparam_caps_fit(sub, super, constraint_cap_compare(check_cap),
+      if(same_typeparam_caps_fit(sub, super, is_cap_sub_cap_constraint,
         &k, &missing))
         return true;
 
@@ -5536,8 +5459,7 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   switch(check_cap)
   {
     case CHECK_CAP_EQ:
-    case CHECK_CAP_EQ_EXACT_EPH:
-      cmp = constraint_cap_compare(check_cap);
+      cmp = is_cap_sub_cap_constraint;
       break;
     case CHECK_CAP_BOUND: cmp = is_cap_sub_cap_bound; break;
     default: cmp = is_cap_sub_cap; break;
@@ -5749,7 +5671,7 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
   ast_free_unattached(r_sub);
   ast_free_unattached(r_super);
 
-  if(is_check_cap_constraint(check_cap))
+  if(check_cap == CHECK_CAP_EQ)
   {
     bool split;
     bool ok = is_x_sub_each_arrow_instance(sub, super, check_cap, errorf, opt,
@@ -5883,14 +5805,8 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // concrete: K->String trn with K #read is String trn, String val or
 // String box.
 static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
-  token_id super_eph, check_cap_t check_cap, pass_opt_t* opt)
+  token_id super_eph, pass_opt_t* opt)
 {
-  cap_aliasing(&super_cap, &super_eph);
-
-  if((check_cap == CHECK_CAP_EQ) && (super_cap == TK_CAP_ANY) &&
-    (super_eph == TK_NONE))
-    return true;
-
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
@@ -5898,11 +5814,9 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
   if(!viewpoint_possible_caps(arrow, caps, ephs, &count, opt))
     return false;
 
-  cap_compare_t* cmp = constraint_cap_compare(check_cap);
-
   for(int i = 0; i < count; i++)
   {
-    if(!cmp(caps[i], ephs[i], super_cap, super_eph))
+    if(!is_cap_sub_cap_constraint(caps[i], ephs[i], super_cap, super_eph))
       return false;
   }
 
@@ -5941,9 +5855,9 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
   if(owned)
     ast_free_unattached(sub_upper);
 
-  if(go_on && is_check_cap_constraint(check_cap) &&
+  if(go_on && (check_cap == CHECK_CAP_EQ) &&
     !arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super),
-      check_cap_for_super(super, check_cap), opt))
+      opt))
   {
     parts_check_add(&check, false);
 
@@ -6033,7 +5947,7 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     return ok;
   }
 
-  if(is_check_cap_constraint(check_cap))
+  if(check_cap == CHECK_CAP_EQ)
   {
     bool split;
     bool ok = is_x_sub_each_arrow_instance(sub, super, check_cap, errorf, opt,
@@ -6158,7 +6072,7 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
       // Replacing a type parameter by its upper bound proves no exact
       // capability, so a constraint check doesn't do it.
       bool use_upper = (check_cap != CHECK_CAP_IGNORE) &&
-        !is_check_cap_constraint(check_cap) &&
+        (check_cap != CHECK_CAP_EQ) &&
         (ast_id(ast_childidx(sub, 1)) != TK_NOMINAL);
 
       // this->T with T: (A ref | None) is a this->A or a None. Which one
@@ -8190,15 +8104,10 @@ bool is_subtype_constraint_noting_guard(ast_t* sub, ast_t* super,
   return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_EQ, guard_stopped, opt);
 }
 
-bool is_subtype_constraint_exact_eph(ast_t* sub, ast_t* super, pass_opt_t* opt)
-{
-  return is_x_sub_x(sub, super, CHECK_CAP_EQ_EXACT_EPH, NULL, opt);
-}
-
-bool is_subtype_constraint_exact_eph_noting_stops(ast_t* sub, ast_t* super,
+bool is_subtype_constraint_noting_stops(ast_t* sub, ast_t* super,
   bool* expansive_stopped, bool* non_monotone_stopped, pass_opt_t* opt)
 {
-  return is_x_sub_x_noting_stops(sub, super, CHECK_CAP_EQ_EXACT_EPH,
+  return is_x_sub_x_noting_stops(sub, super, CHECK_CAP_EQ,
     expansive_stopped, non_monotone_stopped, opt);
 }
 
@@ -8328,7 +8237,7 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 
 bool is_eqtype_exact(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 {
-  return is_x_eq_x(a, b, CHECK_CAP_EQ_EXACT_EPH, errorf, opt);
+  return is_x_eq_x(a, b, CHECK_CAP_EQ, errorf, opt);
 }
 
 bool is_eqtype_exact_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,

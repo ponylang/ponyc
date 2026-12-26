@@ -4151,11 +4151,31 @@ TEST_F(TypeParamsTest, ValueThatFitsEveryElementOfAUnionConstraint)
     "fun f[A: (C ref | C val)](s: C val): box->A => s",
     "fun f[A: (C trn | C box)](s: {ref(): C trn} ref): box->A => s()",
     "fun f[A: C iso](c: C iso) => let y: A! = consume c",
-    // An iso^ or trn^ that fits A also fits A!, which can be iso or trn.
+    // A! is a C tag for C iso, and a C box for C trn.
     "fun f[A: (C trn | C box)](s: {(): C trn^}): A! => s()",
     "fun f[A: C iso](s: {(): C iso^}): A! => s()",
     "fun f[A: C #send](s: {(): C iso^}): A! => s()",
+    "fun f[A: C iso](c: C iso) => let y: A! = c",
+    "fun f[A: C trn](c: C trn) => let y: A! = c",
+    "fun f[A: C iso](c: C iso, g: {(A!)}) => g(c)",
+    "fun f[A: C iso, B: A](c: A) => let y: B! = c",
+    "fun f[A: C #any](c: C iso) =>\n"
+    "    iftype A <: C iso then let y: A! = c end",
+    "fun f[A: (C trn & (C trn | C box))](c: C trn) => let y: A! = c",
+    "fun f[A: C #send](s: C val): A! => s",
+    "fun f[A: (C trn | C box)](s: {ref(): C ref} ref): A! => s()",
+    "fun f[A: (C iso | C tag)](s: {ref(): C iso} ref): A => s()",
+    // C iso! is a C tag, and C trn! is a C box.
+    "fun f[A: (C iso! | C box)](s: C box): A => s",
+    "fun f[A: (C trn! | C ref)](s: C ref): A => s",
+    "fun f[A: (Alias[C iso] | C box)](s: C box): A => s",
+    "fun f[A: ((C iso! | C ref) & T #any)](s: C ref): A => s",
+    "fun f[A: (C trn! | C ref), B: A](s: C ref): B => s",
     // The union doesn't change what a plain type beside it accepts.
+    "fun f[A: Any #any, B: (C trn & (A | D box))](\n"
+    "    s: {ref(): C trn} ref): B => s()",
+    "fun f[A: C trn, X: (C trn | C box), B: (A & (X | None))](\n"
+    "    s: {ref(): C trn} ref): B => s()",
     "fun f[A: C trn, B: (A & (C trn | C box))](s: {ref(): C trn} ref): B =>\n"
     "    s()",
     "fun f[A: C iso](): None =>\n"
@@ -4198,17 +4218,9 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
     {"fun f[A: (C ref | C val)](s: C ref): box->A => s", body},
     // The type argument can be C trn^ or C iso^, and the value can have other
     // aliases.
-    {"fun f[A: (C iso | C tag)](s: {ref(): C iso} ref): A => s()", body},
-    {"fun f[A: Any #any, B: (C trn & (A | D box))](\n"
+    {"fun f[A: (C #send* | C tag)](s: {ref(): C iso} ref): A => s()", body},
+    {"fun f[A: Any #any, B: (C #any* & (A | D box))](\n"
       "    s: {ref(): C trn} ref): B => s()", body},
-    {"fun f[A: C trn, X: (C trn | C box), B: (A & (X | None))](\n"
-      "    s: {ref(): C trn} ref): B => s()", body},
-    // With X: C iso, the type argument can be X!, which is a C iso for C iso^.
-    {"fun f[A: (C iso! | C box)](s: C box): A => s", body},
-    {"fun f[A: (C trn! | C ref)](s: C ref): A => s", body},
-    {"fun f[A: (Alias[C iso] | C box)](s: C box): A => s", body},
-    {"fun f[A: ((C iso! | C ref) & T #any)](s: C ref): A => s", body},
-    {"fun f[A: (C trn! | C ref), B: A](s: C ref): B => s", body},
     // A value can't be checked against a type parameter in a union, also when a
     // class is beside it.
     {"fun f[A: C ref, B: (A | C box)](s: C ref): B => s", body},
@@ -4218,14 +4230,14 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
     {"fun f[A: C iso, B: ((A & C iso) | C tag)](s: {ref(): C iso} ref): B =>\n"
       "    s()", body},
     // A! can be C iso or C trn, and c still has another alias.
-    {"fun f[A: C iso](c: C iso) => let y: A! = c", assign},
-    {"fun f[A: C trn](c: C trn) => let y: A! = c", assign},
-    {"fun f[A: C iso](c: C iso, g: {(A!)}) => g(c)",
+    {"fun f[A: C #send*](c: C iso) => let y: A! = c", assign},
+    {"fun f[A: C #any*](c: C trn) => let y: A! = c", assign},
+    {"fun f[A: C #send*](c: C iso, g: {(A!)}) => g(c)",
       "argument not assignable to parameter"},
-    {"fun f[A: C iso, B: A](c: A) => let y: B! = c", assign},
-    {"fun f[A: C #any](c: C iso) =>\n"
-      "    iftype A <: C iso then let y: A! = c end", assign},
-    {"fun f[A: (C trn & (C trn | C box))](c: C trn) => let y: A! = c",
+    {"fun f[A: C #send*, B: A](c: A!) => let y: B! = c", assign},
+    {"fun f[A: C #any*](c: C iso) =>\n"
+      "    iftype A <: C iso^ then let y: A! = c end", assign},
+    {"fun f[A: (C #any* & (C #any* | C box))](c: C trn) => let y: A! = c",
       assign},
     // For C ref, iso->A is a tag.
     {"fun f[A: (C trn | C ref)](s: iso->A) =>\n"
@@ -4233,15 +4245,15 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
       "this capture violates capabilities"},
     // A constraint check compares exactly, and A! can be a C tag.
     {"fun f[A: C iso]() => let h: (H[A!, C iso^] | None) = None", outside},
-    {"fun f[A: C #send](s: C val): A! => s", body},
+    {"fun f[A: C #send*](s: C val): A! => s", body},
     // A! can be C trn, which a C ref isn't.
-    {"fun f[A: (C trn | C box)](s: {ref(): C ref} ref): A! => s()", body},
+    {"fun f[A: (C #any* | C box)](s: {ref(): C ref} ref): A! => s()", body},
     {"fun f[A: C #any](s: C ref): None =>\n"
       "    iftype A <: (C ref | C box) then None else let a: A = s end",
       assign},
     {"fun f[A: (C ref | C iso | C tag)](s: C val): None =>\n"
       "    iftype A <: (C #send | C tag) then let a: A = s end", assign},
-    // B can be C trn^, and then B! is a C trn and not a C box.
+    // B can't be a C trn here, but ponyc doesn't know that.
     {"fun f[A: (C trn | C ref), B: A!](): None =>\n"
       "    iftype B <: C trn then\n"
       "      let h: (H[box->A!, B!] | None) = None\n"
@@ -4272,9 +4284,10 @@ TEST_F(TypeParamsTest, UnionConstraintErrorNamesTheElement)
     {"fun f[A: (C ref | C val)](s: C box): A => s",
       "C box^ is not a subtype of A #read: it isn't a subtype of C ref, an "
       "element of (C ref | C val)"},
-    {"fun f[A: (C trn | C box)](s: {ref(): C trn} ref): A => s()",
-      "C trn is not a subtype of A #any: it isn't a subtype of C trn^, which "
-      "the element C trn of (C trn | C box) can be"},
+    // D ref is in one element of the union.
+    {"fun f[A: ((D ref & T ref) | C ref)](s: C ref): A => s",
+      "C ref^ is not a subtype of A ref: it isn't a subtype of D ref, a member "
+      "of (D ref & T ref), an element of ((D ref & T ref) | C ref)"},
     // The C val fits the intersection in the union, so D ref is the reason.
     {"fun f[A: (((C ref | C val) & C val) | D ref)](s: C val): A => s",
       "it isn't a subtype of D ref, an element of"},
@@ -4304,7 +4317,7 @@ TEST_F(TypeParamsTest, UnionConstraintErrorWithOneElementLeft)
 {
   // In this branch, the only element left of the union is C iso.
   std::string src = std::string(union_constraint_types) +
-    "  fun f[A: (C iso | C tag)](s: {ref(): C iso} ref): None =>\n"
+    "  fun f[A: (C iso | C tag)](s: {ref(): C tag} ref): None =>\n"
     "    iftype A <: C iso then let a: A = s() end\n";
 
   DO(test_error(src.c_str(), "expr"));
@@ -4387,18 +4400,17 @@ TEST_F(TypeParamsTest, UnionConstraintReceiverErrorNamesAPermittedCapability)
 
 TEST_F(TypeParamsTest, UnionConstraintWithAnEphemeralTypeArgument)
 {
-  // A constraint C iso accepts the type argument C iso^. Then A! is a C iso and
-  // box->A is a C tag.
+  // When A is C iso^, A! is a C iso and box->A is a C tag.
   const char* assign = "right side must be a subtype of left side";
   const char* tests[][2] = {
-    {"fun f[A: (C iso | C val | C box), B: A!](s: box->B) =>\n"
+    {"fun f[A: (C #send* | C box), B: A!](s: box->B) =>\n"
       "    let y: (B | E ref) = s", assign},
-    {"fun f[A: (C trn | C val | C box), B: A!](s: box->B) =>\n"
+    {"fun f[A: (C #any* | C val), B: A!](s: box->B) =>\n"
       "    let y: (B | E ref) = s", assign},
-    {"fun f[A: (C iso | C val | C box)](s: box->A) =>\n"
+    {"fun f[A: (C #send* | C box)](s: box->A) =>\n"
       "    let y: (A! | E ref) = s", assign},
     // B! is a C box when A is C trn^ and B is C trn, but trn->A! is a C trn.
-    {"fun f[A: (C trn | C box), B: A!](s: {(): B!}): trn->A! => s()",
+    {"fun f[A: (C #any* | C box), B: A!](s: {(): B!}): trn->A! => s()",
       "function body isn't the result type"}
   };
 

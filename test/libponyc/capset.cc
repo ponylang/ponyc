@@ -236,12 +236,9 @@ TEST_F(CapSetTest, PermittedMembersOfEachSet)
     capset_t set = (capset_t)i;
     bool has_tag = (set & CAPSET_TAG) != 0;
     bool has_box = (set & CAPSET_BOX) != 0;
-    capset_t expanded = set |
-      (has_tag ? CAPSET_ISO : CAPSET_NONE) |
-      (has_box ? CAPSET_TRN : CAPSET_NONE);
 
     cap_member_t expected[CAP_PERMITTED_MEMBERS_MAX];
-    int expected_count = capset_members(expanded, expected);
+    int expected_count = capset_members(set, expected);
 
     if(has_tag)
     {
@@ -328,7 +325,7 @@ TEST_F(CapSetTest, ContainmentIsTheExactConstraintRelation)
           capset_t a = capset_of(sub, sub_eph);
           capset_t b = capset_of(super, super_eph);
           EXPECT_EQ((a & ~b) == 0,
-            is_cap_sub_cap_constraint_exact_eph(sub, sub_eph, super,
+            is_cap_sub_cap_constraint(sub, sub_eph, super,
               super_eph)) << cap_print(sub) << cap_print(sub_eph) << " in " <<
             cap_print(super) << cap_print(super_eph);
         }
@@ -416,7 +413,7 @@ TEST_F(CapSetTest, StarConstraints)
   const std::string send = " iso^ iso val tag #send^ #send #share ";
 
   for(cap_compare_t* test : {is_cap_sub_cap_constraint,
-    is_cap_sub_cap_constraint_exact_eph})
+    is_cap_sub_cap_constraint})
   {
     for(const cap_eph_t& p : plain)
     {
@@ -905,7 +902,7 @@ TEST_F(CapSetTest, StarHasNoEphemeralityOfItsOwn)
 // typeparam_capset has to have each capability that a type argument for the
 // type parameter can have. In an iftype, those are the ones for which the
 // condition holds. `missing` is what ponyc accepts and the set doesn't have,
-// which is unsound, so a fix of the issues in `cause` has to make it empty.
+// which is unsound.
 // `extra` is what the set has and ponyc doesn't accept. That's safe.
 TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
 {
@@ -926,21 +923,20 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     // The issues that make up the difference.
     const char* cause;
   } const rows[] = {
-    {"A: Foo iso", NULL, false, 0, "iso", "iso^", "", "#1931"},
-    {"A: Foo trn", NULL, false, 0, "trn", "trn^", "", "#1931"},
+    {"A: Foo iso", NULL, false, 0, "iso", "", "", ""},
+    {"A: Foo trn", NULL, false, 0, "trn", "", "", ""},
     {"A: Foo ref", NULL, false, 0, "ref", "", "", ""},
     {"A: Foo val", NULL, false, 0, "val", "", "", ""},
     {"A: Foo box", NULL, false, 0, "box", "", "", ""},
     {"A: Foo tag", NULL, false, 0, "tag", "", "", ""},
     {"A: Foo #read", NULL, false, 0, "ref val box", "", "", ""},
-    {"A: Foo #send", NULL, false, 0, "iso val tag", "iso^", "", "#1931"},
+    {"A: Foo #send", NULL, false, 0, "iso val tag", "", "", ""},
     {"A: Foo #share", NULL, false, 0, "val tag", "", "", ""},
     {"A: Foo #alias", NULL, false, 0, "ref val box tag", "", "", ""},
-    {"A: Foo #any", NULL, false, 0, "iso trn ref val box tag", "iso^ trn^", "",
-      "#1931"},
-    {"A", NULL, false, 0, "iso trn ref val box tag", "iso^ trn^", "", "#1931"},
+    {"A: Foo #any", NULL, false, 0, "iso trn ref val box tag", "", "", ""},
+    {"A", NULL, false, 0, "iso trn ref val box tag", "", "", ""},
     {"A: Any #read", NULL, false, 0, "ref val box", "", "", ""},
-    {"A: (Foo iso | Foo tag)", NULL, false, 0, "iso tag", "iso^", "", "#1931"},
+    {"A: (Foo iso | Foo tag)", NULL, false, 0, "iso tag", "", "", ""},
     {"A: (Foo ref | Foo val)", NULL, false, 0, "ref val", "", "", ""},
     {"A: (Foo #read & T1 #share)", NULL, false, 0, "val", "", "", ""},
     {"A: (T1 tag & T2 #send)", NULL, false, 0, "iso val tag", "", "iso val",
@@ -948,30 +944,28 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     {"A: (T1 #send & T2 #read)", NULL, false, 0, "val", "", "", ""},
     {"A: (T1 #any & T2 val)", NULL, false, 0, "val", "", "", ""},
     {"A: Foo #any, B: A", NULL, false, 1, "iso trn ref val box tag",
-      "iso^ trn^", "", "#1931"},
-    {"A: Foo #any, B: A!", NULL, false, 1, "ref val box tag",
-      "iso^ iso trn^ trn", "", "#1931"},
-    {"A: Foo #send, B: A", NULL, false, 1, "iso val tag", "iso^", "", "#1931"},
-    {"A: Foo #send, B: A!", NULL, false, 1, "val tag", "iso^ iso", "", "#1931"},
-    {"A: Foo iso, B: A", NULL, false, 1, "iso", "iso^", "", "#1931"},
-    {"A: Foo iso, B: A!", NULL, false, 1, "tag", "iso^ iso", "", "#1931"},
-    {"A: Foo trn, B: A", NULL, false, 1, "trn", "trn^", "", "#1931"},
-    {"A: Foo trn, B: A!", NULL, false, 1, "box", "trn^ trn", "", "#1931"},
+      "", "", ""},
+    {"A: Foo #any, B: A!", NULL, false, 1, "ref val box tag", "", "", ""},
+    {"A: Foo #send, B: A", NULL, false, 1, "iso val tag", "", "", ""},
+    {"A: Foo #send, B: A!", NULL, false, 1, "val tag", "", "", ""},
+    {"A: Foo iso, B: A", NULL, false, 1, "iso", "", "", ""},
+    {"A: Foo iso, B: A!", NULL, false, 1, "tag", "", "", ""},
+    {"A: Foo trn, B: A", NULL, false, 1, "trn", "", "", ""},
+    {"A: Foo trn, B: A!", NULL, false, 1, "box", "", "", ""},
     {"A: Foo #any, B: A!, C: B!", NULL, false, 2, "ref val box tag",
-      "iso^ iso trn^ trn", "", "#1931"},
+      "", "", ""},
     {"A: Foo #any", "A <: Foo #share", false, 0, "val tag", "", "", ""},
-    {"A: Foo #any", "A <: Foo #send", false, 0, "iso val tag", "iso^", "",
-      "#1931"},
+    {"A: Foo #any", "A <: Foo #send", false, 0, "iso val tag", "", "", ""},
     {"A: Foo #any", "A <: Foo val", false, 0, "val", "", "", ""},
-    {"A: Foo #any", "A <: Foo iso", false, 0, "iso", "iso^", "", "#1931"},
+    {"A: Foo #any", "A <: Foo iso", false, 0, "iso", "", "", ""},
     {"A: Foo #any", "A <: Foo tag", false, 0, "tag", "", "", ""},
     {"A: Foo #any", "A <: Foo #read", false, 0, "ref val box", "", "", ""},
-    {"A: Foo #any", "A <: (Foo iso | Foo val)", false, 0, "iso val", "iso^", "",
-      "#1931"},
+    {"A: Foo #any", "A <: (Foo iso | Foo val)", false, 0, "iso val", "", "",
+      ""},
     {"A: Foo #any, B: Foo #any", "A <: B", false, 0, "iso trn ref val box tag",
-      "iso^ trn^", "", "#1931"},
+      "", "", ""},
     {"A: Foo #any, B: Foo #any", "A <: B!", false, 0, "ref val box tag",
-      "iso^ iso trn^ trn", "", "#1931"},
+      "", "", ""},
     {"A: Foo #any", "A! <: Foo tag", false, 0, "iso tag", "", "", ""},
     {"A: Foo #any", "A! <: Foo #share", false, 0, "iso val tag", "", "", ""},
     {"A: Foo #any", "A! <: Foo box", false, 0, "trn box", "", "", ""},
@@ -986,46 +980,45 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     {"A: Foo #any", "A! <: S2", false, 0, "trn val box", "", "", ""},
     {"A: Foo #any", "A^ <: S2", false, 0, "val box", "", "", ""},
     {"A: Foo #any, B: Foo tag", "A! <: B", false, 0, "iso tag", "", "", ""},
-    {"A: Foo #any, B: Foo trn", "A! <: B!", false, 0, "trn box", "trn^",
-      "", "#1931"},
+    {"A: Foo #any, B: Foo trn", "A! <: B!", false, 0, "trn box", "", "", ""},
     {"A: Foo #any, B: Foo val", "A! <: B", false, 0, "val", "", "", ""},
     {"A: Foo #read, B: Foo trn", "A! <: B!", false, 0, "box", "", "", ""},
     {"A: (Foo iso | Foo box), B: (Foo iso | Foo trn)", "A! <: B!", false, 0,
-      "iso box", "iso^", "", "#1931"},
+      "iso box", "", "", ""},
     {"A: Foo #any, B: #read", "A! <: B", false, 0, "trn ref val box", "", "",
       ""},
     {"A: Foo #any, B: #share", "A! <: B", false, 0, "iso val tag", "", "", ""},
     {"A: Foo #any, B: Foo #any", "(A!, B) <: (Foo tag, Foo box)", false, 0,
       "iso tag", "", "", ""},
-    // With #1931, an iso^ takes the branch, and it's an iso for ponyc.
-    {"A: Foo #any", "A! <: Foo iso", false, 0, "iso", "iso^", "iso", "#1931"},
-    {"A: Foo #any", "A! <: Foo #send", false, 0, "iso val tag", "iso^", "",
-      "#1931"},
-    {"A: Foo #any", "A^ <: Foo iso^", false, 0, "iso", "iso^", "", "#1931"},
-    {"A: Foo #any", "A^ <: Foo trn^", false, 0, "trn", "trn^", "", "#1931"},
+    // No type argument takes the branch, but it has to compile
+    // (ponylang/ponyc#8002).
+    {"A: Foo #any", "A! <: Foo iso", false, 0, "iso", "", "iso", "#8002"},
+    {"A: Foo #any", "A! <: Foo #send", false, 0, "iso val tag", "", "", ""},
+    {"A: Foo #any", "A^ <: Foo iso^", false, 0, "iso", "", "", ""},
+    {"A: Foo #any", "A^ <: Foo trn^", false, 0, "trn", "", "", ""},
     {"A: Foo #any", "A^ <: Foo tag", false, 0, "tag", "", "", ""},
-    {"A: Foo #any", "A^ <: Foo iso", false, 0, "iso", "iso^", "", "#1931"},
-    {"A: Foo #any", "A^ <: Foo #send", false, 0, "iso val tag", "iso^", "",
-      "#1931"},
+    {"A: Foo #any", "A^ <: Foo iso", false, 0, "iso", "", "iso", "#8002"},
+    {"A: Foo #any", "A^ <: Foo #send", false, 0, "iso val tag", "", "iso",
+      "#8002"},
     {"A: Foo #any", "A^ <: Foo val", false, 0, "val", "", "", ""},
     {"A: Foo #any", "A <: Foo val", true, 0, "val", "", "", ""},
     {"A: Foo #any", "A! <: Foo tag", true, 0, "iso tag", "", "", ""},
     {"A: Foo #any, B: Foo #any", "(A!, B) <: (Foo tag, Foo box)", true, 0,
       "iso tag", "", "", ""},
-    {"A: Foo #any", "A <: Foo iso", true, 0, "iso", "iso^", "", "#1931"},
+    {"A: Foo #any", "A <: Foo iso", true, 0, "iso", "", "", ""},
     {"A: Foo #send", "A! <: Foo tag", false, 0, "iso val tag", "", "val",
       "#7382"},
     {"A: (Foo trn | Foo val)", "A! <: (Foo box & T1 #read)", false, 0,
       "trn val", "", "val", "#7382"},
-    {"A: Foo #any, B: A!", "B! <: Foo tag", false, 1, "ref val box tag", "iso",
-      "ref val box", "#1931, #7382"},
-    {"A: Foo #any", "A <: Foo #send^", false, 0, "iso^ val tag", "", "", ""},
-    {"A: Foo #any", "A <: Foo #any^", false, 0, "iso^ trn^ ref val box tag", "",
-      "", ""},
+    {"A: Foo #any, B: A!", "B! <: Foo tag", false, 1, "ref val box tag", "",
+      "ref val box", "#7382"},
+    {"A: Foo #any", "A <: Foo #send^", false, 0, "val tag", "", "", ""},
+    {"A: Foo #any", "A <: Foo #any^", false, 0, "ref val box tag", "", "",
+      ""},
     {"A: (T1 tag & T2 #read)", NULL, false, 0, "ref val box", "", "ref val box",
       "#7382"},
     {"A: Foo iso", "A <: Foo tag", false, 0, "iso", "", "iso", "#7382, #8002"},
-    {"A: S", NULL, false, 0, "iso val", "iso^", "", "#1931"},
+    {"A: S", NULL, false, 0, "iso val", "", "", ""},
     {"A: Foo #any, B: Foo #any", "(A, B) <: (Foo val, Foo tag)", false, 0,
       "val", "", "", ""},
   };
@@ -1264,14 +1257,14 @@ TEST_F(CapSetTest, PermittedCapsetCoversConstraintForms)
       "class C is T[Foo ref]\n",
       "C", "f", 0, ""
     },
-    // Intersecting iso^ with iso stays satisfiable under #1931.
+    // No capability is both an iso^ and an iso.
     {
       "trait Foo\n"
       "trait Bar\n"
       "trait T[X: Any #send*]\n"
       "  fun f[A: (X & Bar iso)]() => None\n"
       "class C is T[Foo iso^]\n",
-      "C", "f", 0, "iso^ iso"
+      "C", "f", 0, ""
     },
     // Conversion on an unsatisfiable type parameter keeps its output cap.
     {
@@ -1327,7 +1320,7 @@ TEST_F(CapSetTest, PermittedCapsetCoversConstraintForms)
       "trait T[X: Any #any*]\n"
       "  fun f[M: X]() => None\n"
       "class C[B: Any #any*] is T[Id[B!] iso]\n",
-      "C", "f", 0, "iso^ iso tag"
+      "C", "f", 0, "iso tag"
     },
     // Reified nominal with trailing view.
     {
@@ -1366,18 +1359,18 @@ TEST_F(CapSetTest, PermittedCapsetCoversConstraintForms)
       "class C[X: Any val] is T[X]\n",
       "C", "f", 0, "val"
     },
-    // Consumed `X^` on `tag`/`box` exposes iso/trn pre-images under #1931.
+    // An `X^` is a tag or a box when X is.
     {
       "trait T[Y: Any #any*]\n"
       "  fun f[A: Y]() => None\n"
       "class C[X: Any tag] is T[X^]\n",
-      "C", "f", 0, "iso^ iso tag"
+      "C", "f", 0, "tag"
     },
     {
       "trait T[Y: Any #any*]\n"
       "  fun f[A: Y]() => None\n"
       "class C[X: Any box] is T[X^]\n",
-      "C", "f", 0, "trn^ trn box"
+      "C", "f", 0, "box"
     },
   };
 
@@ -1480,8 +1473,7 @@ TEST_F(CapSetTest, PermittedCapsetCycleMemoAndUnsatView)
     TK_NONE, ref_b);
   EXPECT_EQ(CAPSET_NONE, typeparam_permitted_capset(tp_a2));
 
-  // A view on a satisfiable `tag`/`box` type parameter constraint replays
-  // permitted pre-images (iso/iso! on tag, trn/trn! on box).
+  // A view of a tag through ref is a tag, and one of a box is a box.
   struct ViewedConstraintCase
   {
     const char* constraint;
@@ -1489,8 +1481,8 @@ TEST_F(CapSetTest, PermittedCapsetCycleMemoAndUnsatView)
   };
 
   const ViewedConstraintCase viewed_cases[] = {
-    {"Any tag", "iso^ iso tag"},
-    {"Any box", "trn^ trn box"},
+    {"Any tag", "tag"},
+    {"Any box", "box"},
   };
 
   for(const auto& vc : viewed_cases)

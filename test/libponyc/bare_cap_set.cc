@@ -483,7 +483,7 @@ INSTANTIATE_TEST_SUITE_P(Accepted, BareCapSetTest, testing::Values(
   bare_set_program_t{"AnyInParentheses",
     "class G[A: (#any)]\n"
     "primitive P\n"
-    "  fun f(x: G[X iso^]) => None\n",
+    "  fun f(x: G[X iso]) => None\n",
     NULL},
   bare_set_program_t{"AnyOverridesNoConstraint",
     "trait H\n"
@@ -499,7 +499,7 @@ INSTANTIATE_TEST_SUITE_P(Accepted, BareCapSetTest, testing::Values(
     NULL},
   bare_set_program_t{"AnyAcceptsWhatNoConstraintAccepts",
     "primitive P\n"
-    "  fun f(x: AnyCap[X iso^], y: Plain[X iso^]) => None\n",
+    "  fun f(x: AnyCap[X iso], y: Plain[X iso]) => None\n",
     NULL},
   bare_set_program_t{"AnyMatchedWithNone",
     "primitive P\n"
@@ -812,11 +812,6 @@ TEST_P(BareCapSetMembersTest, TypeArguments)
       bool in_set =
         members.find(std::string(" ") + cap.counts_as + " ") !=
         std::string::npos;
-
-      // [A: #any] is [A], which accepts an iso^ or a trn^
-      // (ponylang/ponyc#1931).
-      if((constraint == "#any") && (cap.cap[strlen(cap.cap) - 1] == '^'))
-        in_set = true;
 
       TearDown();
       SetUp();

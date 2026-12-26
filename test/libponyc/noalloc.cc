@@ -9267,8 +9267,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       << "Expected boxed C$m_o_v for " << pair;
   }
 
-  // Reach-merged `T[String iso^]`/`T[String iso]` with a default method
-  // returning `Box[A!]` (no `iftype` guard) must not narrow `(U32, Any val)`
+  // A program that has a `T[String iso^]` too, and a default method returning
+  // `Box[A!]` (no `iftype` guard) must not narrow `(U32, Any val)`
   // to `(U32, Box[String iso] val)` for a `T[String iso]` receiver returning
   // `(U32, Box[String tag] val)`.
   for(const char* pair : {"(U & T[String iso])", "(T[String iso] & U)"})
@@ -9282,7 +9282,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       "  new val create() => None\n"
       "trait U\n"
       "  fun @m(): (U32, Any val)\n"
-      "trait T[A]\n"
+      "trait T[A: #any*]\n"
       "  fun @m(): (U32, (Box[A!] val | None))\n"
       "class SeedImpl is (U & T[String iso^])\n"
       "  new create() => None\n"
@@ -9366,7 +9366,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
   {
     SCOPED_TRACE("codegen-time method_with_types refinement guard");
     const char* src =
-      "class Box[X]\n"
+      "class Box[X: #any*]\n"
       "  new val create() => None\n"
       "primitive A1\n"
       "primitive A2\n"

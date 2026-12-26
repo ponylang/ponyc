@@ -454,12 +454,15 @@ TEST_F(ArrayTest, AutoRecoverExplainsLoweredCapability)
 TEST_F(ArrayTest, InferElementTypeDropsUnconsumableCandidate)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "class A\n"
     "class B\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[(A | B)] | Array[String iso^]) = [A; B]";
+    "    let a: (Array[(A | B)] | I[String iso^]) = [A; B]";
 
   TEST_COMPILE(src);
 }
@@ -468,12 +471,15 @@ TEST_F(ArrayTest, InferElementTypeDropsUnconsumableCandidate)
 TEST_F(ArrayTest, InferElementTypeDropsUnconsumableUnionCandidate)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "class A\n"
     "class B\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[(A | B)] | Array[(String iso^ | None)]) = [A; B]";
+    "    let a: (Array[(A | B)] | I[(String iso^ | None)]) = [A; B]";
 
   TEST_COMPILE(src);
 }
@@ -482,9 +488,12 @@ TEST_F(ArrayTest, InferElementTypeDropsUnconsumableUnionCandidate)
 TEST_F(ArrayTest, InferElementTypeDropsUnconsumableBeforeSupertypeElimination)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[String ref] | Array[String iso^]) =\n"
+    "    let a: (Array[String ref] | I[String iso^]) =\n"
     "      [recover iso String end]";
 
   TEST_COMPILE(src);
@@ -494,9 +503,12 @@ TEST_F(ArrayTest, InferElementTypeDropsUnconsumableBeforeSupertypeElimination)
 TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWithLiteralElementsAutoRecover)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[U8] val | Array[String iso^]) = [1; 2]";
+    "    let a: (Array[U8] val | I[String iso^]) = [1; 2]";
 
   TEST_COMPILE(src);
 }
@@ -505,12 +517,15 @@ TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWithLiteralElementsAutoRecove
 TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWithMultipleRemaining)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "class A\n"
     "class B\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[(A | B)] | Array[U8] | Array[String iso^]) = [A; B]";
+    "    let a: (Array[(A | B)] | Array[U8] | I[String iso^]) = [A; B]";
 
   TEST_COMPILE(src);
 }
@@ -519,11 +534,14 @@ TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWithMultipleRemaining)
 TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWhenRemainingDoesNotMatch)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "class A\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[U8] | Array[String iso^]) = [A]";
+    "    let a: (Array[U8] | I[String iso^]) = [A]";
 
   TEST_ERRORS_1(src, "array element not a subtype of specified array type");
 }
@@ -532,23 +550,29 @@ TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWhenRemainingDoesNotMatch)
 TEST_F(ArrayTest, InferElementTypeAllCandidatesUnconsumable)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "class A\n"
     "class B\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[A iso^] | Array[(A iso^ | B iso^)]) = [A]";
+    "    let a: (I[A iso^] | I[(A iso^ | B iso^)]) = [A]";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  TEST_ERRORS_1(src, "invalid specified array element type: (A iso^ | B iso^)");
 }
 
 
 TEST_F(ArrayTest, InferElementTypeEmptyArrayWithUnconsumableCandidateRemainsAmbiguous)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[U8] | Array[String iso^]) = []";
+    "    let a: (Array[U8] | I[String iso^]) = []";
 
   TEST_ERRORS_1(src,
     "an empty array literal must specify the element type or it must be "
@@ -559,9 +583,12 @@ TEST_F(ArrayTest, InferElementTypeEmptyArrayWithUnconsumableCandidateRemainsAmbi
 TEST_F(ArrayTest, InferElementTypeSingleUnconsumableCandidateReportsInvalid)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: Array[String iso^] = [recover iso String end]";
+    "    let a: I[String iso^] = [recover iso String end]";
 
   TEST_ERRORS_1(src, "invalid specified array element type");
 }
@@ -570,23 +597,29 @@ TEST_F(ArrayTest, InferElementTypeSingleUnconsumableCandidateReportsInvalid)
 TEST_F(ArrayTest, InferElementTypeDuplicateUnconsumableCandidatesReportInvalid)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[String iso^] | Array[String iso^]) =\n"
+    "    let a: (I[String iso^] | I[String iso^]) =\n"
     "      [recover iso String end]";
 
   TEST_ERRORS_1(src, "invalid specified array element type");
 }
 
 
-TEST_F(ArrayTest, InferElementTypeEmptyArraySingleUnconsumableCompiles)
+TEST_F(ArrayTest, InferElementTypeEmptyArraySingleUnconsumableIsRejected)
 {
   const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: Array[String iso^] = []";
+    "    let a: I[String iso^] = []";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
 
@@ -597,7 +630,7 @@ TEST_F(ArrayTest, InferElementTypeUnionInForwardTypeAlias)
     "  new create(env: Env) =>\n"
     "    let a: (Arr | Array[U8]) = [recover iso String end]\n"
 
-    "type Arr is Array[(String iso | String iso^)]";
+    "type Arr is Array[(String iso | String iso)]";
 
   TEST_COMPILE(src);
 }
@@ -611,7 +644,7 @@ TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericApplyInterface)
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (I[String iso^] | Array[U8]) = [recover iso String end]";
+    "    let a: (I[String iso] | Array[U8]) = [recover iso String end]";
 
   TEST_COMPILE(src);
 }
@@ -620,12 +653,12 @@ TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericApplyInterface)
 TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericValuesInterface)
 {
   const char* src =
-    "interface V[T: #any*]\n"
+    "interface V[T: #any]\n"
     "  fun values(): Iterator[this->(String iso | T)]\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (V[String iso^] | Array[U8]) = [recover iso String end]";
+    "    let a: (V[String iso] | Array[U8]) = [recover iso String end]";
 
   TEST_COMPILE(src);
 }

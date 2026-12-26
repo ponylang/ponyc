@@ -2861,13 +2861,14 @@ TEST_F(CapSafetyTest, EphemeralIsoArrowToBoxParamAllowed)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, RefArrowToAnyEphemeralParamAllowed)
+TEST_F(CapSafetyTest, RefArrowToAnyEphemeralParamRejected)
 {
   const char* src =
     "class C\n"
-    "  fun ok[T: Any #any](x: ref->T^) => None\n";
+    "  fun bad[T: Any #any](x: ref->T^) => None\n";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(CapSafetyTest, PrimitiveThisArrowToAnyEphemeralParamAllowed)
@@ -8260,13 +8261,13 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTwoGuardedSpecializationsVerify)
   const char* src =
     "class Pair\n"
     "class Arr[X: #any*]\n"
-    "type W1[T: Pair #any] is Arr[T^->(String ref, String ref)] ref\n"
-    "type W2[T: Pair #any] is Arr[(T^->String ref, T^->String ref)] ref\n"
-    "class Direct[X, T: Pair #any]\n"
+    "type W1[T: Pair trn] is Arr[T^->(String ref, String ref)] ref\n"
+    "type W2[T: Pair trn] is Arr[(T^->String ref, T^->String ref)] ref\n"
+    "class Direct[X, T: Pair trn]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype X <: Arr[T^->(String ref, String ref)] ref => 1\n"
     "  fun f(): U8 iftype X <: Arr[(T^->String ref, T^->String ref)] ref => 2\n"
-    "class Aliased[X, T: Pair #any]\n"
+    "class Aliased[X, T: Pair trn]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype X <: W1[T] => 1\n"
     "  fun f(): U8 iftype X <: W2[T] => 2\n";
@@ -8304,7 +8305,11 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowGuardInterfaceSubtypingRejected)
     "    Check[X].check(Make.flagged[T->Inner[E] trn, E]()?,\n"
     "      Check[X].mk_sub(Make.unflagged[T->Inner[E] trn, E]()?))\n";
 
-  const char* errs[] = {"argument not assignable to parameter", NULL};
+  // L can be a tag, which can't view an E. Each call has an L that can.
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "argument not assignable to parameter", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 

@@ -1736,8 +1736,7 @@ static bool declared_types(ast_t* type, through_typeparam_t* through,
       // #any* have ephemeral ones.
       token_id cap = cap_single(type);
       cap_member_t members[CAP_MEMBERS_MAX];
-      int count = cap_members(is_cap_star(cap) ? TK_CAP_ANY_STAR : TK_CAP_ANY,
-        TK_NONE, members);
+      int count = cap_members(TK_CAP_ANY_STAR, TK_NONE, members);
 
       for(int i = 0; i < count; i++)
       {

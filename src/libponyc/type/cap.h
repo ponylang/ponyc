@@ -90,18 +90,11 @@ bool cap_has_iso_or_trn(token_id cap);
 
 /**
  * Every possible instantiation of sub is a member of the set of every possible
- * instantiation of super.
+ * instantiation of super. An iso^ is a member of #send* and #any*, but not of
+ * iso, #send or #any. The same goes for a trn^.
  */
 bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   token_id supalias);
-
-/**
- * Like is_cap_sub_cap_constraint, except that when `sub` is iso, trn, or a
- * capability set that includes either, ephemerality must match exactly (iso^
- * does not match iso, #send, or #any).
- */
-bool is_cap_sub_cap_constraint_exact_eph(token_id sub, token_id subalias,
-  token_id super, token_id supalias);
 
 /**
  * Check subtyping when matching type params.
@@ -314,13 +307,6 @@ typedef struct cap_series_failure_t
 token_id cap_match_operand_eph(token_id eph);
 
 /**
- * Whether a constraint with capability `cap` and no `^` also accepts that
- * capability with `^` as a type argument, where the `^` makes a difference.
- * True for iso and trn (ponylang/ponyc#1931).
- */
-bool cap_constraint_accepts_ephemeral(token_id cap);
-
-/**
  * Compare two references to the same type parameter. For each capability
  * that both starts allow, replay both sides' recorded changes from it and
  * compare the results with `cmp`. Pass `match_operand` as true when `sub` is a
@@ -390,6 +376,12 @@ bool cap_series_empty(ast_t* type);
  * nor a CAPENTRY_EPH step).
  */
 bool cap_series_has_conversion(ast_t* type);
+
+/**
+ * Whether a type has a recorded conversion to a capability that keeps the `^`
+ * or the `!` before it, such as iso.
+ */
+bool cap_series_conversion_keeps_eph(ast_t* type);
 
 /**
  * Whether a type's recorded changes contain a view after its last conversion
@@ -482,9 +474,9 @@ bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
  * Whether two TK_TYPEPARAMREF nodes for a matched type parameter produce the
  * same capability and ephemerality across every capability either constraint
  * permits, or all CAPSET_ANY_STAR capabilities if either constraint is
- * unsatisfiable. Under #1931 and #7012, also tests `iso` and `iso!` when `tag`
- * is permitted and `trn` and `trn!` when `box` is permitted, and keeps `iso!`
- * distinct from `tag` and `trn!` distinct from `box`. Treats equivalent
+ * unsatisfiable. Under #7012, also tests `iso!` when `tag` is permitted and
+ * `trn!` when `box` is permitted, and keeps `iso!` distinct from `tag` and
+ * `trn!` distinct from `box`. Treats equivalent
  * recorded and unrecorded `!` or `^` changes as equal.
  */
 bool cap_param_equal(ast_t* a, ast_t* b);
@@ -611,9 +603,8 @@ int capset_members(capset_t set, cap_member_t* out);
 
 /**
  * Write the members of `set` into `out`, which has room for
- * CAP_PERMITTED_MEMBERS_MAX. Includes `iso` (#1931) and `iso!` (#7012) when
- * CAPSET_TAG is in `set`, and `trn` (#1931) and `trn!` (#7012) when CAPSET_BOX
- * is in `set`. Returns the number written.
+ * CAP_PERMITTED_MEMBERS_MAX. Includes `iso!` when CAPSET_TAG is in `set`, and
+ * `trn!` when CAPSET_BOX is in `set` (#7012). Returns the number written.
  */
 int capset_permitted_members(capset_t set, cap_member_t* out);
 

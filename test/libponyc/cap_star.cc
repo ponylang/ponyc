@@ -198,16 +198,6 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "  fun f[A: Foo #any*](y: A!): X trn =>\n"
     "    iftype A <: X trn then consume y else recover trn X end end\n",
     "function body isn't the result type"},
-  star_program_t{"LocalNarrowedToSend",
-    "primitive P\n"
-    "  fun f[A: Foo #any*](p: Producer[A]) ? =>\n"
-    "    iftype A <: Foo #send then let x: A = p.next()? end\n",
-    "Invalid type for field of assignment: A #send*"},
-  star_program_t{"NarrowedArgument",
-    "primitive P\n"
-    "  fun g[B: Any #send]() => None\n"
-    "  fun f[A: Any #any*]() => iftype A <: Any #send then g[A]() end\n",
-    "type argument is outside its constraint"},
   star_program_t{"IftypeOnAnAlias",
     "primitive P\n"
     "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
@@ -217,13 +207,6 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
     "    iftype A^ <: Foo #share then let x: A = p.next()? end\n",
-    "Invalid type for field of assignment: A #send*"},
-  star_program_t{"IftypeOnAnAliasAroundAnother",
-    "primitive P\n"
-    "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
-    "    iftype A! <: Foo #share then\n"
-    "      iftype A <: X #send then let x: A = p.next()? end\n"
-    "    end\n",
     "Invalid type for field of assignment: A #send*"},
   star_program_t{"IftypeOnAnAliasOfAConstrainedTypeParam",
     "type Al[Z: Any #any*] is Z\n"
@@ -346,9 +329,13 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Foo #send*, B: (A | None)](x: B) => None\n",
     "illegal type for parameter"},
+  star_program_t{"PlainSetWithAnEphemeralParameter",
+    "primitive P\n"
+    "  fun f[B: Foo #send](x: B^) => None\n",
+    "illegal type for parameter"},
   star_program_t{"ConstrainedByAnIntersection",
     "primitive P\n"
-    "  fun f[A: Foo #send*, B: (A & Foo #any)](x: B) => None\n",
+    "  fun f[A: Foo #send*, B: (A & Foo #any*)](x: B) => None\n",
     "illegal type for parameter"},
   star_program_t{"MutableWithAnyInARecoveredTuple",
     "class R\n"
@@ -518,9 +505,26 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Any #send*](p: Producer[A]): Array[A!] ? => [p.next()?]\n",
     NULL},
-  star_program_t{"PlainSetWithAnEphemeralParameter",
+  star_program_t{"ConstrainedByAnIntersectionWithAPlainSet",
     "primitive P\n"
-    "  fun f[B: Foo #send](x: B^) => None\n",
+    "  fun f[A: Foo #send*, B: (A & Foo #any)](x: B) => None\n",
+    NULL},
+  star_program_t{"LocalNarrowedToAPlainSet",
+    "primitive P\n"
+    "  fun f[A: Foo #any*](p: {(): A^} ref) =>\n"
+    "    iftype A <: Foo #send then let x: A = p() end\n",
+    NULL},
+  star_program_t{"NarrowedArgument",
+    "primitive P\n"
+    "  fun g[B: Any #send]() => None\n"
+    "  fun f[A: Any #any*]() => iftype A <: Any #send then g[A]() end\n",
+    NULL},
+  star_program_t{"IftypeOnAnAliasAroundAnother",
+    "primitive P\n"
+    "  fun f[A: Foo #send*](p: {(): A^} ref) =>\n"
+    "    iftype A! <: Foo #share then\n"
+    "      iftype A <: X #send then let x: A = p() end\n"
+    "    end\n",
     NULL},
   star_program_t{"GuardOnTheTypeParam",
     "primitive P\n"

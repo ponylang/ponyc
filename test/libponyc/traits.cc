@@ -5871,27 +5871,27 @@ TEST_F(TraitsTest, InheritedIftypeOpenEphemeralAndExactEphMatching)
     TK_EPHEMERAL));
   ASSERT_FALSE(is_cap_sub_cap_constraint(TK_TRN, TK_NONE, TK_CAP_ANY,
     TK_EPHEMERAL));
-  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_EPHEMERAL,
+  ASSERT_FALSE(is_cap_sub_cap_constraint(TK_ISO, TK_EPHEMERAL,
     TK_ISO, TK_NONE));
-  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_NONE,
+  ASSERT_FALSE(is_cap_sub_cap_constraint(TK_ISO, TK_NONE,
     TK_ISO, TK_EPHEMERAL));
-  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_EPHEMERAL,
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_ISO, TK_EPHEMERAL,
     TK_ISO, TK_EPHEMERAL));
-  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_TRN, TK_EPHEMERAL,
+  ASSERT_FALSE(is_cap_sub_cap_constraint(TK_TRN, TK_EPHEMERAL,
     TK_TRN, TK_NONE));
-  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_TRN, TK_EPHEMERAL,
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_TRN, TK_EPHEMERAL,
     TK_TRN, TK_EPHEMERAL));
-  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_VAL, TK_NONE,
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_VAL, TK_NONE,
     TK_VAL, TK_NONE));
-  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_VAL, TK_NONE,
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_VAL, TK_NONE,
     TK_CAP_SEND, TK_EPHEMERAL));
-  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_NONE,
+  ASSERT_FALSE(is_cap_sub_cap_constraint(TK_ISO, TK_NONE,
     TK_CAP_SEND, TK_EPHEMERAL));
-  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_EPHEMERAL,
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_ISO, TK_EPHEMERAL,
     TK_CAP_SEND, TK_EPHEMERAL));
-  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_CAP_ANY, TK_EPHEMERAL,
+  ASSERT_FALSE(is_cap_sub_cap_constraint(TK_CAP_ANY, TK_EPHEMERAL,
     TK_CAP_ANY, TK_NONE));
-  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_CAP_ANY, TK_EPHEMERAL,
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_CAP_ANY, TK_EPHEMERAL,
     TK_CAP_ANY, TK_EPHEMERAL));
 
   // Open `A <: Any iso^` and `ViewFooEph[X] <: Foo iso^` remain undecided,
@@ -6430,7 +6430,7 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
     "  fun f(): U8 iftype A <: Any val => 1\n"
 
     "class CKeepCapSeriesEph[Y: Any #any] is TFooIsoEph[Id[Y] iso^]\n"
-    "class CKeepCapSeriesConvIsoEph[Y: Any #any] is TFooIsoEph[Id[Y] iso]\n"
+    "class CDropCapSeriesConvIsoEph[Y: Any #any] is TFooIsoEph[Id[Y] iso]\n"
     "class CKeepCapSeriesAliasedIso[Y: Any #any] is TFooIso[Id[Y] iso!]\n"
     "class CDropCapSeriesAliasedEph[Y: Any #any] is TFooIsoEph[Id[Y] iso!]\n"
     "class CKeepArrowEphVal[Y: Any #any] is TVal[box->Y^]\n"
@@ -6441,8 +6441,8 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesEph"),
     stringtab(opt.strtab, "f"))), TK_METHODGROUP);
-  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesConvIsoEph"),
-    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropCapSeriesConvIsoEph"),
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesAliasedIso"),
     stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropCapSeriesAliasedEph"),
@@ -6451,8 +6451,10 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
     stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropArrowDistTuple"),
     stringtab(opt.strtab, "f"))), TK_FUN);
+
+  // An aliased Y^ is never a Foo iso^.
   ASSERT_EQ(ast_id(ast_get(lookup_type("CReifyEphArg"),
-    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeRefuteBareLambdaAndPointerAlias)
@@ -10716,28 +10718,17 @@ TEST_F(TraitsTest, OwnGuardIsNotComparedWithACoveredInheritedOne)
 }
 
 // The guard for P covers the inherited method for Q, which has no body or two.
-// C iso^ as Y's type argument when Z's is C iso (ponylang/ponyc#1931) selects
-// it. U has both guards, because the types that K lists must have the same
-// ones.
-TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
+// C iso^ as Y's type argument when Z's is C iso would select it.
+TEST_F(TraitsTest, TypeArgumentThatSelectsInheritedMethodWithoutBodyIsRejected)
 {
   const char* provides[][2] = {
     {"", "T[A, Y, Z]"},
     {" => 1", "(T[A, Y, Z] & U[A, Y, Z])"},
     {NULL, NULL}};
-  const char* errs[] = {
-    "the type arguments of K[(C ref | C val), C ref, C val] ref select this "
-      "specialization of 'f', but its provides list gives this "
-      "specialization no body, or more than one",
-    NULL};
-  const char* frame[] = {
-    "giving K its own 'f' with the guard of that specialization resolves this",
-    NULL};
-  const char** frames[] = {frame, NULL};
 
   for(size_t i = 0; provides[i][0] != NULL; i++)
   {
-    std::string src = std::string(
+    std::string prefix = std::string(
       "class C\n"
       "trait T[A: Any #any, P: Any #any, Q: Any #any]\n"
       "  fun f(): U8 => 0\n"
@@ -10749,42 +10740,45 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
       "  fun f(): U8 iftype A <: Q => 5\n"
       "class K[Z: C #any, Y: Z, A: Any #any] is " + provides[i][1] + "\n"
       "actor Main\n"
-      "  new create(env: Env) => K[(C ref | C val), C ref, C val].f()\n";
-    SCOPED_TRACE(src);
+      "  new create(env: Env) => ";
+    SCOPED_TRACE(prefix);
     TearDown();
     SetUp();
-    DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+    TEST_ERRORS_1((prefix + "K[C iso, C iso^, C iso].f()\n").c_str(),
+      "type argument is outside its constraint");
+    TearDown();
+    SetUp();
+    DO(test_compile((prefix + "K[C iso, C iso, C iso].f()\n").c_str(), "ir"));
   }
 }
 
 // The guard P <: Q and A <: P covers the next one in U, where P is Y and Q is
-// Z, because P <: Q gives both the same type argument. It doesn't in K. The
-// compiler takes C iso^ <: C iso to hold (ponylang/ponyc#1931), but a C iso
-// isn't in constraint C iso^. K then has two bodies for A <: C iso, in either
-// order.
+// Z, because P <: Q gives both the same type argument. In K it's false, because
+// a C iso^ isn't in constraint C iso. So K has no specialization from U.
 TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
 {
   const char* provides[] = {
-    "(V[A, C ref] & U[(C ref | C val), C ref, A])",
-    "(U[(C ref | C val), C ref, A] & V[A, C ref])",
+    "(V[A, C iso^] & U[C iso, C iso^, A])",
+    "(U[C iso, C iso^, A] & V[A, C iso^])",
     NULL};
   const char* errs[] = {
-    "multiple possible bodies for method f, local disambiguation required",
+    "provided types have different iftype specializations of method 'f', local "
+      "unguarded method and specialization required",
     NULL};
 
   for(size_t i = 0; provides[i] != NULL; i++)
   {
     std::string src = std::string(
       "class C\n"
-      "trait V[A: Any #any, P: Any #any]\n"
+      "trait V[A: Any #any, P: Any #any*]\n"
       "  fun f(): U8\n"
       "  fun f(): U8 iftype A <: P\n"
-      "  fun f(): U8 iftype A <: C val => 7\n"
-      "trait T[A: Any #any, P: Any #any, Q: C #any]\n"
+      "  fun f(): U8 iftype A <: C iso => 7\n"
+      "trait T[A: Any #any, P: Any #any*, Q: C #any]\n"
       "  fun f(): U8 => 0\n"
       "  fun f(): U8 iftype P <: Q and A <: P => 2\n"
       "  fun f(): U8 iftype P <: Q and A <: Q => 1\n"
-      "trait U[Z: C #any, Y: Any #any, A: Any #any] is T[A, Y, Z]\n"
+      "trait U[Z: C #any, Y: Any #any*, A: Any #any] is T[A, Y, Z]\n"
       "class K[A: Any #any] is ") + provides[i] + "\n";
     SCOPED_TRACE(src);
     TearDown();
@@ -11917,7 +11911,7 @@ static std::string match_on_primitive(const char* types, const char* params)
   std::string args = (strstr(params, "C:") != NULL) ? "Q[A, B, C]" :
     ((strstr(params, "B:") != NULL) ? "Q[A, B]" : "Q[A]");
   return std::string("class Foo\n"
-    "class Box[X: Foo #any]\n"
+    "class Box[X: Foo #any*]\n"
     "  fun ref get(): (X | None) => None\n"
     "interface GetIso\n"
     "  fun ref get(): (Foo iso^ | None)\n"
@@ -11994,10 +11988,8 @@ TEST_F(TraitsTest, MatchOnObjectLiteralIgnoresEqThatNeverRuns)
   TEST_COMPILE(src);
 }
 
-TEST_F(TraitsTest, MatchOnObjectLiteralCountsEqThatATypeArgumentCanSelect)
+TEST_F(TraitsTest, MatchOnObjectLiteralIgnoresEqThatOnlyAnotherCapabilitySelects)
 {
-  // TODO(#1931): this must compile. See
-  // MatchOnPrimitiveCountsEqThatATypeArgumentCanSelect.
   const char* src =
     "class Foo\n"
     "class val N\n"
@@ -12015,17 +12007,25 @@ TEST_F(TraitsTest, MatchOnObjectLiteralCountsEqThatATypeArgumentCanSelect)
     "    | o => 1\n"
     "    end";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(TraitsTest, MatchOnPrimitiveCountsEqThatATypeArgumentCanSelect)
 {
-  const char* programs[][2] = {
-    {"A: Any val, B: A", "A <: U8 and B <: U8"},
+  std::string src = match_on_primitive(
+    "primitive Q[A: Any val, B: A]\n"
+    "  fun eq(that: Any tag): Bool => this is that\n"
+    "  fun eq(that: Any tag): Bool iftype A <: U8 and B <: U8 => false\n",
+    "A: Any val, B: A");
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
 
-    // TODO(#1931): the rest must compile. Their constraints accept a type
-    // argument that they shouldn't, and it can select the specialization: a
-    // Foo iso^, a Foo trn^, an X! for one of those, or a Box of one.
+TEST_F(TraitsTest, MatchOnPrimitiveIgnoresEqThatOnlyAnotherCapabilitySelects)
+{
+  // Only a type argument outside the constraints has the capability that the
+  // guard needs, such as an iso^ for iso. An N isn't a GetFoo, because its get
+  // gives a Foo iso, and not a Foo iso^.
+  const char* programs[][2] = {
     {"A: Foo iso", "A <: Foo iso^"},
     {"A: Foo trn", "A <: Foo trn^"},
     {"A: Foo box", "A <: Foo trn"},
@@ -12037,9 +12037,6 @@ TEST_F(TraitsTest, MatchOnPrimitiveCountsEqThatATypeArgumentCanSelect)
     {"A: Box[Foo iso] ref", "A <: GetIso ref"},
     {"A: BoxIso", "A <: GetIso ref"},
     {"A: (Foo val | Box[Foo iso] ref)", "A <: GetIso ref"},
-
-    // Generic code accepts N for a B that is an interface G[Z], where Z is a
-    // Foo iso, and Z can be a Foo iso^.
     {"A: Any val, B: A", "A <: GetFoo and B <: N"},
     {"A: Any val, B: A", "A <: InheritsGetFoo and B <: N"},
     {"A: GetFoo", "A <: N"},
@@ -12055,7 +12052,7 @@ TEST_F(TraitsTest, MatchOnPrimitiveCountsEqThatATypeArgumentCanSelect)
       "  fun eq(that: Any tag): Bool iftype " + program[1] + " => false\n";
     std::string src = match_on_primitive(q.c_str(), program[0]);
     SCOPED_TRACE(src);
-    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    DO(test_compile(src.c_str(), "verify"));
   }
 }
 
@@ -13893,6 +13890,43 @@ TEST_F(TraitsTest, UnionsInResultsWithoutAnAnswerCompileInBoundedTime)
   DO(test_compile(src.c_str(), "verify"));
 }
 
+TEST_F(TraitsTest, InheritedEphemeralResultThatIsTheSameType)
+{
+  // A^ is A for a type parameter that can't be an iso or a trn, and so is A!.
+  const char* params[] = {"Any box", "Any tag", "Any #read", "Foo iso!",
+    "Foo trn!"};
+
+  for(const char* param : params)
+  {
+    std::string decls[] = {
+      std::string("trait T1[A: ") + param + "]\n"
+        "  fun f(x: A): (A^, A^)\n"
+        "trait T2[A: " + param + "]\n"
+        "  fun f(x: A): (A, A) => (x, x)\n"
+        "class C[A: " + param + "] is ",
+      std::string("trait T1\n"
+        "  fun f[A: ") + param + "](): A! ? => error\n"
+        "trait T2\n"
+        "  fun f[B: " + param + "](): B ?\n"
+        "class C is "
+    };
+
+    for(int i = 0; i < 4; i++)
+    {
+      TearDown();
+      SetUp();
+      std::string args = (i < 2) ? "[A]" : "";
+      std::string one = "T1" + args;
+      std::string two = "T2" + args;
+      std::string src = "class Foo\n" + decls[i / 2] + "(" +
+        (((i % 2) == 0) ? one : two) + " & " +
+        (((i % 2) == 0) ? two : one) + ")\n";
+      SCOPED_TRACE(src);
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
 TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
 {
   // Issue #8738: a type alias can override a type parameter's capability while
@@ -14029,7 +14063,7 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "class C[X: (Foo ref & Bar box)]", "T1[X]", "T2[X]"
     },
     // Constraints with iso/trn/box/tag, aliased chains, and reified ephemeral
-    // chains under #1931 and #7012.
+    // chains under #7012.
     {
       "type Id[A: Any #any] is A\n"
       "trait T1[X: Any iso, A: X!]\n"
@@ -14064,55 +14098,55 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
     },
     {
       "trait T1\n"
-      "  fun f[A: Any #read](): A! ? => error\n"
+      "  fun f[A: Any #any](): A! ? => error\n"
       "trait T2\n"
-      "  fun f[B: Any #read](): B ?\n",
+      "  fun f[B: Any #any](): B ?\n",
       "class C", "T1", "T2"
     },
     {
-      "trait T1[A: Any box]\n"
+      "trait T1[A: Any trn]\n"
       "  fun f(x: A): (A^, A^)\n"
-      "trait T2[A: Any box]\n"
+      "trait T2[A: Any trn]\n"
       "  fun f(x: A): (A, A) => (x, x)\n",
-      "class C[A: Any box]", "T1[A]", "T2[A]"
+      "class C[A: Any trn]", "T1[A]", "T2[A]"
     },
     {
-      "trait T1[A: Any tag]\n"
+      "trait T1[A: Any iso]\n"
       "  fun f(x: A): (A^, A^)\n"
-      "trait T2[A: Any tag]\n"
+      "trait T2[A: Any iso]\n"
       "  fun f(x: A): (A, A) => (x, x)\n",
-      "class C[A: Any tag]", "T1[A]", "T2[A]"
+      "class C[A: Any iso]", "T1[A]", "T2[A]"
     },
     {
       "class Foo\n"
-      "trait T1[A: Foo iso!]\n"
+      "trait T1[A: Foo iso]\n"
       "  fun f(x: A): (A^, A^)\n"
-      "trait T2[A: Foo iso!]\n"
+      "trait T2[A: Foo iso]\n"
       "  fun f(x: A): (A, A) => (x, x)\n",
-      "class C[A: Foo iso!]", "T1[A]", "T2[A]"
+      "class C[A: Foo iso]", "T1[A]", "T2[A]"
     },
     {
       "class Foo\n"
       "trait T1\n"
-      "  fun f[A: Foo iso!](): A! ? => error\n"
+      "  fun f[A: Foo iso](): A! ? => error\n"
       "trait T2\n"
-      "  fun f[B: Foo iso!](): B ?\n",
+      "  fun f[B: Foo iso](): B ?\n",
       "class C", "T1", "T2"
     },
     {
       "class Foo\n"
-      "trait T1[A: Foo trn!]\n"
+      "trait T1[A: Foo trn]\n"
       "  fun f(x: A): (A^, A^)\n"
-      "trait T2[A: Foo trn!]\n"
+      "trait T2[A: Foo trn]\n"
       "  fun f(x: A): (A, A) => (x, x)\n",
-      "class C[A: Foo trn!]", "T1[A]", "T2[A]"
+      "class C[A: Foo trn]", "T1[A]", "T2[A]"
     },
     {
       "class Foo\n"
       "trait T1\n"
-      "  fun f[A: Foo trn!](): A! ? => error\n"
+      "  fun f[A: Foo trn](): A! ? => error\n"
       "trait T2\n"
-      "  fun f[B: Foo trn!](): B ?\n",
+      "  fun f[B: Foo trn](): B ?\n",
       "class C", "T1", "T2"
     },
     {
@@ -14120,7 +14154,7 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f[A: X](): A ? => error\n"
       "trait T2[X: Any #send*]\n"
       "  fun f[A: X](): A^ ?\n",
-      "class C[X: Any iso]", "T1[X^]", "T2[X^]"
+      "class C[X: Any #send*]", "T1[X]", "T2[X]"
     },
     {
       "type Id[X: Any #any*] is X\n"
@@ -14223,7 +14257,7 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "trait T2[B: Any #any*]\n"
       "  fun f[M: B](x: ref->(DoubleAliased[M])):\n"
       "    ref->(DoubleAliased[M]) => x\n",
-      "class C[B: Any iso]", "T1[B]", "T2[B]"
+      "class C[B: Any #send*]", "T1[B]", "T2[B]"
     },
     {
       "type Id[A: Any #any*] is A\n"
@@ -14233,7 +14267,7 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f[M: B](): ref->(Id[M] iso) ?\n"
       "trait T2[B: Any #any*]\n"
       "  fun f[M: B](): ref->(Stripped[M]) ? => error\n",
-      "class C[B: Any iso]", "T1[B]", "T2[B]"
+      "class C[B: Any #send*]", "T1[B]", "T2[B]"
     },
     {
       "type Id[A: Any #any*] is A\n"
