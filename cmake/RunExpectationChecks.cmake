@@ -1,8 +1,9 @@
-# ctest wrapper: check that the full-program runner compares a test's
-# expected-stdout.txt and expected-compile-errors.txt correctly. Each case is a
-# generated test directory run on its own; the case passes when the runner's
-# exit status is the one expected and, for a run that must fail, its output
-# names the reason. Give each comparison a case where it must fail.
+# ctest wrapper: check how the full-program runner compares a test's
+# expected-stdout.txt and expected-compile-errors.txt, and how --only and
+# --shard select tests. Each case is one run of the runner over generated test
+# directories; the case passes when the runner's exit status is the one expected
+# and, for a run that must fail, its output names the reason. Give each
+# comparison a case where it must fail.
 #
 # Fixtures are generated here rather than checked in, so programs whose
 # expectations are wrong on purpose never sit in a tree a real suite scans.
@@ -23,7 +24,8 @@ function(_put path content)
 endfunction()
 
 # Run the runner over TESTS_DIR with the given compiler and extra arguments.
-# EXPECT is PASS or FAIL; for FAIL, PHRASE must appear in the runner's output.
+# EXPECT is PASS or FAIL. PHRASE must appear in the runner's output; it can be
+# empty for PASS.
 function(_check name tests_dir compiler expect phrase)
     set(_args ${ARGN})
     execute_process(
@@ -38,6 +40,8 @@ function(_check name tests_dir compiler expect phrase)
     if(expect STREQUAL "PASS")
         if(NOT _rc EQUAL 0)
             set(_failures "${_failures}\n${name}: expected the run to pass; exit ${_rc}\n${_output}" PARENT_SCOPE)
+        elseif(NOT phrase STREQUAL "" AND NOT _output MATCHES "${phrase}")
+            set(_failures "${_failures}\n${name}: the run passed without '${phrase}'\n${_output}" PARENT_SCOPE)
         endif()
     else()
         if(_rc EQUAL 0)
@@ -188,6 +192,29 @@ _check(compiler-crash "${_t}" "${FAKE_COMPILER}" FAIL "compiler crashed"
     --only=compiler-crash)
 _check(only-unmatched "${_t}" "${COMPILER}" FAIL "--only names no test"
     --only=no-such-test)
+
+# `b` and `d` fail and `a` and `c` pass, so a run of two tests that all pass is
+# `a` and `c`, and one with two failures is `b` and `d`. The directories are
+# created out of order because some filesystems list them in that order.
+set(_s "${_fixture}/shards")
+foreach(_test b d a c)
+    _put("${_s}/${_test}/main.pony" "${_print_two}")
+endforeach()
+foreach(_test a c)
+    _put("${_s}/${_test}/expected-stdout.txt" "hello\nworld\n")
+endforeach()
+foreach(_test b d)
+    _put("${_s}/${_test}/expected-stdout.txt" "hello\n")
+endforeach()
+_check(shard-first-of-two "${_s}" "${COMPILER}" PASS "Running 2 tests" --shard=1/2)
+_check(shard-second-of-two "${_s}" "${COMPILER}" FAIL "2 test.s., listed below"
+    --shard=2/2)
+_check(shard-malformed "${_s}" "${COMPILER}" FAIL "must be I/N" --shard=2)
+_check(shard-zero "${_s}" "${COMPILER}" FAIL "doesn't exist" --shard=0/2)
+_check(shard-too-high "${_s}" "${COMPILER}" FAIL "doesn't exist" --shard=3/2)
+_check(shard-empty "${_s}" "${COMPILER}" FAIL "without tests" --shard=5/5)
+_check(shard-with-only "${_s}" "${COMPILER}" FAIL "can't be used together"
+    --shard=1/2 --only=a)
 
 # Directories that are not valid tests fail the whole run at discovery.
 

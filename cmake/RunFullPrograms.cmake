@@ -16,6 +16,8 @@
 #   PONY_FULL_PROGRAM_PARALLEL number of programs built and run at once, for
 #                              the entries that pass PARALLEL_FROM_ENV
 #                              (default: MAX_PARALLEL)
+#   PONY_FULL_PROGRAM_SHARD    I/N, to run only the I-th of N parts of the
+#                              programs (default: all of them)
 #   PONY_TEST_DEBUGGER         debugger command the runner runs each program under
 #                              (default: none)
 
@@ -58,6 +60,9 @@ if(DEFINED ENV{PONY_THIN_LTO} AND "$ENV{PONY_THIN_LTO}" STREQUAL "1")
 endif()
 if(CHECKTREE OR (DEFINED ENV{PONY_CHECKTREE} AND "$ENV{PONY_CHECKTREE}" STREQUAL "1"))
     list(APPEND _run --checktree)
+endif()
+if(DEFINED ENV{PONY_FULL_PROGRAM_SHARD} AND NOT "$ENV{PONY_FULL_PROGRAM_SHARD}" STREQUAL "")
+    list(APPEND _run "--shard=$ENV{PONY_FULL_PROGRAM_SHARD}")
 endif()
 list(APPEND _run "${TESTS}")
 

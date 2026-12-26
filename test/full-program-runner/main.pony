@@ -23,7 +23,19 @@ actor Main
         // A misspelled --only name would otherwise give a run of fewer tests
         // that still exits 0.
         let unmatched = _unmatched_only_names(options, test_definitions)
-        if unmatched.size() == 0 then
+        if (options.shard != "") and (options.only.size() > 0) then
+          env.err.print(
+            _Colors.err("--shard and --only can't be used together"))
+          exit_code = 1
+        elseif options.shard != "" then
+          match \exhaustive\ _Shard(test_definitions, options.shard)
+          | let picked: Array[_TestDefinition] val =>
+            _Coordinator(env, options, picked)
+          | let reason: String =>
+            env.err.print(_Colors.err(reason))
+            exit_code = 1
+          end
+        elseif unmatched.size() == 0 then
           _Coordinator(env, options, test_definitions)
         else
           for name in unmatched.values() do

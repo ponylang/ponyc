@@ -15,6 +15,7 @@ class val _Options
   let verbose: Bool
   let max_parallel: USize
   let only: Set[String] val
+  let shard: String
   let exclude: Set[String] val
 
   new create(command: Command) =>
@@ -42,6 +43,7 @@ class val _Options
         end
         only'
       end
+    shard = command.option(_CliOptions._str_shard()).string()
     exclude =
       recover
         let exclude' = Set[String]
@@ -64,6 +66,7 @@ primitive _CliOptions
   fun _str_verbose(): String => "verbose"
   fun _str_max_parallel(): String => "max_parallel"
   fun _str_only(): String => "only"
+  fun _str_shard(): String => "shard"
   fun _str_exclude(): String => "exclude"
 
   fun apply(env: Env): _Options ? =>
@@ -122,6 +125,11 @@ primitive _CliOptions
               "Comma-separated list of test names to run; a name that " +
                 "matches no test fails the run"
               where short' = 'O', default' = "")?
+            OptionSpec.string(
+              _str_shard(),
+              "I/N, to run only the I-th of N parts of the tests; can't be " +
+                "used with --only"
+              where default' = "")?
             OptionSpec.string(
               _str_exclude(),
               "Comma-separated list of directories to exclude"

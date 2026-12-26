@@ -101,6 +101,12 @@ jobs:
 
   # ----- ponyc suite -----
 
+  # Divides the ci-core tests over parallel jobs. The first row runs each test
+  # that its -E doesn't name, so a new test needs no change here.
+  #
+  # No check fails when these rows leave a test out. Each name in the first
+  # row's -E has to be in another row's -R, and the `shard` rows have to be all
+  # the parts from 1/N to N/N.
   ponyc-x86_64-linux-glibc:
     needs: [changes, maybe-build-ubuntu]
     if: >-
@@ -109,7 +115,22 @@ jobs:
       (needs.maybe-build-ubuntu.result == 'success' ||
        needs.maybe-build-ubuntu.result == 'skipped')
     runs-on: ubuntu-latest
-    name: 'ponyc: x86-64 Linux glibc'
+    name: 'ponyc: x86-64 Linux glibc (${{ matrix.tests }})'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tests: other core tests and stress engines
+            select: -E ^(full-programs|frontend-programs|stdlib)$
+            stress-engines: true
+          - tests: full programs 1/2
+            select: -R ^full-programs$
+            shard: 1/2
+          - tests: full programs 2/2
+            select: -R ^full-programs$
+            shard: 2/2
+          - tests: frontend programs and stdlib
+            select: -R ^(frontend-programs|stdlib)$
     container:
       image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
       options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
@@ -130,13 +151,21 @@ jobs:
           cmake --preset x86-64-debug
           cmake --build --preset x86-64-debug
       - name: Test with Debug Runtime
+        env:
+          PONY_FULL_PROGRAM_SHARD: ${{ matrix.shard }}
+          TEST_SELECT: ${{ matrix.select }}
+        # TEST_SELECT is an option and its regular expression. It is unquoted so
+        # that it becomes two arguments. `set -f` stops file name expansion.
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          set -f
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core $TEST_SELECT
       - name: Compile generative stress engine
+        if: matrix.stress-engines
         run: PONYPATH=packages build/debug/ponyc -d --pic -b generative -o build/debug test/rt-stress/generative/
       - name: Read SSL flag from CMake cache
+        if: matrix.stress-engines
         run: |
           flag=$(sed -n 's/^PONY_SSL_FLAG:[A-Z]*=//p' build/build_x86-64-debug/CMakeCache.txt)
           if [ -z "$flag" ]; then
@@ -145,12 +174,16 @@ jobs:
           fi
           echo "PONY_SSL_FLAG=$flag" >> "$GITHUB_ENV"
       - name: Compile tcp-swarm stress engine
+        if: matrix.stress-engines
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b tcp-swarm -o build/debug test/rt-stress/tcp-swarm/
       - name: Compile udp-swarm stress engine
+        if: matrix.stress-engines
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b udp-swarm -o build/debug test/rt-stress/udp-swarm/
       - name: Compile suspend-drain stress test
+        if: matrix.stress-engines
         run: PONYPATH=packages build/debug/ponyc -d --pic -b suspend-drain -o build/debug test/rt-stress/suspend-drain/
       - name: Compile and run reask-activation check
+        if: matrix.stress-engines
         timeout-minutes: 5
         run: |
           PONYPATH=packages build/debug/ponyc -d --pic -b reask-activation -o build/debug test/rt-stress/reask-activation/

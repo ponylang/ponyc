@@ -1215,7 +1215,8 @@ else()
     # to run under (PONY_TEST_DEBUGGER), the full-program timeout
     # (PONY_FULL_PROGRAM_TIMEOUT), the tree checker for full programs
     # (PONY_CHECKTREE), the number of inherit-programs built at once
-    # (PONY_FULL_PROGRAM_PARALLEL), the stdlib excludes
+    # (PONY_FULL_PROGRAM_PARALLEL), the part of the programs to run
+    # (PONY_FULL_PROGRAM_SHARD), the stdlib excludes
     # (PONY_STDLIB_TEST_EXCLUDES).
     # Those are CI/environment concerns, set at run time with defaults in the
     # wrappers, not baked in at configure.
