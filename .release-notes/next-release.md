@@ -19576,3 +19576,9 @@ A rename of a method now also changes its partial applications, such as `one~add
 
 A call on a union can run a method of each member. If you rename one of these methods, `pony-lsp` now renames all of them. Before, it only renamed one, and the program didn't compile any more.
 
+## Fix `pony_bench` printing `nan` for the standard deviation and warming up for too long
+
+`pony_bench` could print `nan` as the relative standard deviation of a benchmark. That happened with long samples that were close together, because of rounding errors.
+
+The warmup could also run more iterations than `max_iterations` in the `BenchConfig`. With a limit of 5, it could run 100. Only the samples after the warmup kept to the limit.
+
