@@ -98,8 +98,9 @@ enum
   // can't be a bit that ast_setflag_tree sets, because that can reach a `this`
   // of the literal's own.
   AST_FLAG_ENCLOSING_THIS = AST_FLAG_IMPORT,
-  // On a TK_TYPE only (disjoint from the nodes above): folds_as_value is true
-  // for the alias's body.
+  // On a TK_TYPE only (disjoint from the nodes above). The alias has no type
+  // parameters, and folds_as_value is true for what a reference to it without a
+  // capability unfolds to.
   AST_FLAG_FOLDS_AS_VALUE = AST_FLAG_IMPORT,
   // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
