@@ -318,6 +318,7 @@ class Readline is ANSINotify
     """
     if _edit.size() > 0 then
       let line: String = _edit = recover String end
+      _cur_pos = 0
       _stash.clear()
       _edits.clear()
       _cur_line = _history.size()
@@ -342,7 +343,6 @@ class Readline is ANSINotify
       recover term~dispose() end)
 
     _notify(line, promise)
-    _cur_pos = 0
     _blocked = true
 
   fun ref _refresh_line() =>
@@ -386,23 +386,41 @@ class Readline is ANSINotify
 
   fun ref _add_history(line: String) =>
     """
-    Add a line to the history, trimming an earlier line if necessary.
+    Add a line to the history, trimming an earlier line if necessary. If the
+    user is looking at a line of the history, that stays the current one.
     """
     try
       if (_history.size() > 0) and (_history(_history.size() - 1)? == line) then
-        _cur_line = _history.size()
         return
       end
     end
 
+    let in_history = _cur_line < _history.size()
+
     if (_maxlen > 0) and (_history.size() >= _maxlen) then
       try
         _history.shift()?
+        _forget_first_edit()
+        if _cur_line > 0 then _cur_line = _cur_line - 1 end
       end
     end
 
     _history.push(line)
-    _cur_line = _history.size()
+    if not in_history then _cur_line = _history.size() end
+
+  fun ref _forget_first_edit() =>
+    """
+    The first line of the history is gone, so every other line moved up.
+    """
+    let edits = Array[(USize, String)]
+    for (index, text) in _edits.pairs() do
+      if index > 0 then edits.push((index - 1, text)) end
+    end
+
+    _edits.clear()
+    for (index, text) in edits.values() do
+      _edits(index) = text
+    end
 
   fun ref _load_history() =>
     """

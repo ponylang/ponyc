@@ -46,6 +46,11 @@ actor \nodoc\ Main is TestList
     test(_TestReadlineEmptyLineCursor)
     test(_TestReadlineUTF8Editing)
     test(_TestReadlineBlockedQueue)
+    for (name, maxlen, inputs, lines) in
+      _TestReadlineTypedBeforePromptCases().values()
+    do
+      test(_TestReadlineTypedBeforePrompt(name, maxlen, inputs, lines))
+    end
     test(_TestReadlineCtrlDEmptyDisposes)
     test(_TestReadlineRejectDisposes)
     test(_TestReadlineHistoryNavigation)
@@ -933,11 +938,7 @@ class \nodoc\ _MatchNotify is ReadlineNotify
 actor \nodoc\ _ReadlineDriver
   """
   Feeds a Readline (through an ANSITerm) one scripted line at a time, sending
-  the next line only after the previous one has dispatched. Serialising this
-  way keeps each line's editing on a fresh cursor: every line dispatches while
-  unblocked, so `_handle_line` resets the cursor to 0 before the next line
-  begins. (Front-loading all lines would queue the later ones while blocked,
-  where `_dispatch` resets the edit buffer but not the cursor position.)
+  the next line only after the previous one has dispatched.
   """
   let _h: TestHelper
   let _steps: Array[(String, String)] val
@@ -995,8 +996,7 @@ class \nodoc\ _DriverNotify is ReadlineNotify
 class \nodoc\ _ScriptNotify is ReadlineNotify
   """
   Asserts dispatched lines against an expected list, fulfilling each promise to
-  drain the next queued line. Safe only for plain typing (a queued line keeps
-  the prior line's cursor position); used for the blocked-queue ordering test.
+  drain the next queued line.
   """
   let _h: TestHelper
   let _expected: Array[String] val
@@ -1022,6 +1022,28 @@ class \nodoc\ _ScriptNotify is ReadlineNotify
     else
       prompt("")
     end
+
+class \nodoc\ _LinesNotify is ReadlineNotify
+  """
+  Asserts dispatched lines against an expected list. Leaves the prompts to the
+  test.
+  """
+  let _h: TestHelper
+  let _expected: Array[String] val
+  var _idx: USize = 0
+
+  new iso create(h: TestHelper, expected: Array[String] val) =>
+    _h = h
+    _expected = expected
+
+  fun ref apply(line: String, prompt: Promise[String]) =>
+    try
+      _h.assert_eq[String](_expected(_idx)?, line)
+    else
+      _h.fail("unexpected extra dispatched line: " + line)
+    end
+    _idx = _idx + 1
+    if _idx == _expected.size() then _h.complete(true) end
 
 class \nodoc\ _LineNotify is ReadlineNotify
   """
@@ -1272,6 +1294,76 @@ class \nodoc\ iso _TestReadlineBlockedQueue is UnitTest
     term.apply(_Bytes("two\n"))
     // The first prompt drains "one"; the notifier re-prompts to drain "two".
     term.prompt("")
+
+primitive \nodoc\ _TestReadlineTypedBeforePromptCases
+  """
+  The name, the length of the history, the input after each prompt, and the
+  lines that the program gets.
+  """
+  fun apply(): Array[(String, USize, Array[String] val, Array[String] val)] =>
+    [ // The start of a line that is typed before the prompt keeps its cursor.
+      ( "plain", 0,
+        ["one\nsecond\nthr"; ""; "ee\n"], ["one"; "second"; "three"])
+      ( "backspace", 0,
+        ["one\nsecond\nthx\x7Fr"; ""; "ee\n"], ["one"; "second"; "three"])
+      ( "home", 0,
+        ["one\nsecond\nee\x01th"; ""; "r\n"], ["one"; "second"; "three"])
+      ( "left", 0,
+        ["one\nsecond\ntee"; ""; "\x02\x02hr\n"], ["one"; "second"; "three"])
+      // While the user looks at a line of the history, the prompt comes and
+      // adds a line to it. What was typed before is still at its end.
+      ( "history", 0,
+        ["one\nsecond\nthr\x10"; ""; "\x0E\x0Eee\n"],
+        ["one"; "second"; "three"])
+      ( "history-full", 1,
+        ["one\nsecond\nthr\x10"; ""; "\x0Eee\n"], ["one"; "second"; "three"])
+      // The user changes the second line of the history. Then the first line
+      // drops out of it.
+      ( "history-edit", 2,
+        ["a\n"; "b\nc\n\x10x\x10\x0E\x0E"; ""; "\x10\x10\n"],
+        ["a"; "b"; "c"; "bx"]) ]
+
+class \nodoc\ iso _TestReadlineTypedBeforePrompt is UnitTest
+  """
+  The user types more while the program still handles a line. The first input
+  comes after the first prompt, and so on. Each prompt delivers a line if there
+  is one waiting.
+  """
+  let _name: String
+  let _maxlen: USize
+  let _inputs: Array[String] val
+  let _lines: Array[String] val
+
+  new iso create(
+    name': String,
+    maxlen: USize,
+    inputs: Array[String] val,
+    lines: Array[String] val)
+  =>
+    _name = name'
+    _maxlen = maxlen
+    _inputs = inputs
+    _lines = lines
+
+  fun name(): String => "term/Readline.typed-before-prompt/" + _name
+
+  fun ref apply(h: TestHelper) =>
+    let timers = Timers
+    let term =
+      ANSITerm(
+        SignalAuth(h.env.root),
+        TerminalAuth(h.env.root),
+        Readline(_LinesNotify(h, _lines), _NullOut where maxlen = _maxlen),
+        _NullSource,
+        timers)
+    h.dispose_when_done(term)
+    h.dispose_when_done(timers)
+    h.long_test(5_000_000_000)
+
+    for input in _inputs.values() do
+      term.prompt("")
+      term.apply(_Bytes(input))
+    end
 
 class \nodoc\ iso _TestReadlineCtrlDEmptyDisposes is UnitTest
   """
