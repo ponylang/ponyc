@@ -2290,6 +2290,149 @@ TEST_F(AliasTest, UnionAliasReportsErrorOnceInMemberThatFoldKeeps)
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
+TEST_F(AliasTest, UnionAliasComparesAViewpointOfATupleOrAUnion)
+{
+  // The second type of each case has the viewpoint on each single type instead,
+  // and is the same type.
+  const char* const cases[][2] = {
+    {"(val->(T1 ref | T2 ref) | T1 val)",
+      "((val->T1 ref | val->T2 ref) | T1 val)"},
+    {"(T1 box | box->(T1 ref & T2 ref))",
+      "(T1 box | (box->T1 ref & box->T2 ref))"},
+    {"(box->(T1 ref, U8) | val->(T1 ref, U8))",
+      "((box->T1 ref, box->U8) | (val->T1 ref, val->U8))"},
+    {"(box->(val->(T1 ref, U8)) | (T1 val, U8))",
+      "((box->val->T1 ref, U8) | (T1 val, U8))"},
+    {"(ref->(box->(T1 ref | U8)) | T1 box)",
+      "((ref->box->T1 ref | U8) | T1 box)"}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string("trait T1\ntrait T2\n"
+      "type A is ") + c[0] + "\ntype B is " + c[1] + "\n"
+      "class K\n"
+      "  fun f(x: A): B => x\n"
+      "  fun g(x: B): A => x\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_VERIFY(src.c_str());
+  }
+}
+
+TEST_F(AliasTest, UnionAliasComparesATagViewpointOfATuple)
+{
+  // The tuple isn't a subtype of its own `tag` viewpoint, so the union keeps
+  // both members.
+  for(const char* type : {"(tag->(T1, U8) | (T1, U8))",
+    "((T1, U8) | tag->(T1, U8))"})
+  {
+    std::string src = std::string("trait T1\ntype A is ") + type + "\n"
+      "class K\n  fun g(x: A) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_VERIFY(src.c_str());
+  }
+}
+
+TEST_F(AliasTest, ValueOfAUnionAliasWithAViewpointOfATupleIsATuple)
+{
+  // A value of each type is a `(T1 box, U8)`, so code can use its elements.
+  for(const char* type : {"(val->(T1 ref, U8) | (T1 box, U8))",
+    "((T1 box, U8) | val->(T1 ref, U8))",
+    "(val->T | (T1 box, U8))",
+    "(box->(box->(T1 ref, U8)) | (T1 val, U8))",
+    "(box->box->(T1 ref, U8) | (T1 val, U8))",
+    "box->((T1 ref, U8) | (T1 val, U8))",
+    "(val->(T1 ref, U8) | box->((T1 ref, U8) | (T1 val, U8)))"})
+  {
+    std::string src = std::string("trait T1\ntype T is (T1 ref, U8)\n"
+      "type A is ") + type + "\n"
+      "class K\n  fun f(x: A): T1 box => x._1\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_VERIFY(src.c_str());
+  }
+}
+
+TEST_F(AliasTest, ValueOfAGenericUnionAliasWithAViewpointOfATupleIsATuple)
+{
+  const char* src =
+    "trait T1\n"
+    "type A[X: T1 #read] is (X->(T1 ref, U8) | (T1 box, U8))\n"
+    "type D[X: Any #any = (val->(T1 ref, U8) | (T1 box, U8))] is X\n"
+    "class K\n"
+    "  fun f(x: A[T1 val]): T1 box => x._1\n"
+    "  fun g(x: D): T1 box => x._1\n";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ValueOfAUnionAliasDropsOneMemberOfAViewpoint)
+{
+  // `C tag` makes `C box` redundant, but not `D val`. An iso receiver only
+  // recovers with a result that is sendable, so `C box` can't stay.
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "type A is (box->(C ref | D val) | C tag)\n"
+    "class K\n"
+    "  fun ref get(): A => C\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: K iso = recover K end\n"
+    "    let a = k.get()\n";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, CapabilityOnAUnionAliasAppliesUnderTheViewpoint)
+{
+  // `A ref` is `(T1 val | T2 val | T1 ref)`, so the alias has to keep the
+  // `T1 val` that `val->T1 ref` is the same as.
+  for(const char* type : {"(val->(T1 ref | T2 ref) | T1 val)",
+    "(T1 val | val->(T1 ref | T2 ref))",
+    "((val->T1 ref | val->T2 ref) | T1 val)"})
+  {
+    std::string src = std::string("trait T1\ntrait T2\ntype A is ") + type +
+      "\nclass K\n  fun f(x: T1 ref): A ref => x\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_VERIFY(src.c_str());
+  }
+}
+
+TEST_F(AliasTest, UnionAliasKeepsAViewpointOfATupleThatIsWider)
+{
+  const char* src =
+    "trait T1\n"
+    "type A is (box->(T1 ref, U8) | (T1 val, U8))\n"
+    "class K\n"
+    "  fun f(x: A): (T1 val, U8) => x\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(AliasTest, ValueComparesAliasesWithAViewpointOfAUnion)
+{
+  // The body of N20 has a viewpoint of N10, an alias for a union that folds.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type L0[X: Any #any] is box->X\n"
+    "type N01[X: Any #any] is (T2 | T2 trn | L0[X])\n"
+    "type N10[X: Any #any] is N01[X] tag\n"
+    "type N20[X: Any #any] is (box->N10[X] | N10[X] ref)\n"
+    "class K\n"
+    "  fun g(x: N20[T1]) =>\n"
+    "    let y: N20[T1] = x\n";
+
+  TEST_VERIFY(src);
+}
+
 
 // Aliases where each one combines both aliases of the level below with `op`,
 // with `bottom_a` as the body of A0 and `bottom_b` as the body of B0: 2^depth

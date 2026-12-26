@@ -904,6 +904,35 @@ static bool is_compared_exactly(ast_t* ast)
   return false;
 }
 
+// Whether `type` has an arrow with a tuple, a union or an intersection written
+// directly on its right side. Only the definition of an alias can: any other
+// type has an arrow to each member instead.
+static bool has_viewpoint_of_members(ast_t* type)
+{
+  bool viewed = false;
+
+  while(ast_id(type) == TK_ARROW)
+  {
+    viewed = true;
+    type = ast_childidx(type, 1);
+  }
+
+  if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE) &&
+    (ast_id(type) != TK_TUPLETYPE))
+    return false;
+
+  if(viewed)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(has_viewpoint_of_members(child))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether a union that has `other` doesn't need `member`. In a constraint or a
 // type argument, which `exact` says, `other` also has to admit every type that
 // `member` does: `C box` doesn't admit `C ref`, though `C ref` is a subtype of
@@ -911,6 +940,12 @@ static bool is_compared_exactly(ast_t* ast)
 static bool is_redundant(ast_t* member, ast_t* other, bool exact,
   pass_opt_t* opt)
 {
+  // The subtype check can't compare such an arrow. Moving it to the members
+  // first would compare other types than a reference like `A ref` gives, where
+  // the capability applies to the members before the viewpoint does.
+  if(has_viewpoint_of_members(member) || has_viewpoint_of_members(other))
+    return false;
+
   return typeexpr_drops_member(TK_UNIONTYPE, member, other, opt) &&
     (!exact || is_subtype_constraint_exact_eph(member, other, opt));
 }

@@ -24,6 +24,7 @@
 #include "../pkg/program.h"
 #include "../pkg/buildflagset.h"
 #include "../plugin/plugin.h"
+#include "../type/reify.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -364,12 +365,25 @@ static void mark_value_folds(alias_t* aliases, pass_opt_t* options)
 
     for(alias_t* a = aliases; a != NULL; a = a->next)
     {
-      if(!ast_checkflag(a->def, AST_FLAG_FOLDS_AS_VALUE) &&
-        folds_as_value(typealias_body(a->def), options))
+      // With type parameters, the answer depends on the type arguments.
+      ast_t* typeparams = ast_childidx(a->def, 1);
+
+      if(ast_checkflag(a->def, AST_FLAG_FOLDS_AS_VALUE) ||
+        (ast_id(typeparams) != TK_NONE))
+        continue;
+
+      // A value has the type that a reference to the alias unfolds to. That has
+      // no viewpoint of a whole tuple or union, which the body can have.
+      ast_t* type = reify(typealias_body(a->def), typeparams, typeparams,
+        options, true);
+
+      if(folds_as_value(type, options))
       {
         ast_setflag(a->def, AST_FLAG_FOLDS_AS_VALUE);
         changed = true;
       }
+
+      ast_free_unattached(type);
     }
   }
 }
