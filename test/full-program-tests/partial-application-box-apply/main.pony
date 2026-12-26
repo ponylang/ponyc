@@ -87,10 +87,11 @@ primitive P
       false
     end
 
-  // The default is the one that x.second(1) uses.
+  // The call runs the default argument of Pair. The lambda still has a copy of
+  // First's (ponylang/ponyc#4088).
   fun default[X: First ref](x: X): Bool =>
     iftype X <: Second ref then
-      ((x~second(1))() == x.second(1)) and ((x~second(1))() == 7)
+      ((x~second(1))() == 7) and (x.second(1) == 3)
     else
       false
     end

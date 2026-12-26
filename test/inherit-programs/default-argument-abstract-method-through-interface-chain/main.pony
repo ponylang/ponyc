@@ -1,6 +1,7 @@
-// h is abstract in lib's I0, and its default uses lib's private _Priv. I1 and
-// I2 take h from I0. E matches them structurally, with its own default 9. A
-// call through I1 or I2 that uses the default gets I0's, 8. Expects 8 8.
+// h is abstract in lib's I0, and its default uses lib's private _Priv, so it is
+// checked in lib. I1 and I2 take h from I0. E matches them structurally, with
+// its own default 9. A call through I1 or I2 that omits the argument runs E's
+// default. Expects 9 9.
 use l = "lib"
 
 interface I1 is l.I0

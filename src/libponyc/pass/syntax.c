@@ -961,8 +961,8 @@ static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
     ast_t* part;
     ast_t* lambda = lambda_literal_around(ast, method, &part);
 
-    // A default argument is evaluated by the caller, so a `return` in one would
-    // return from the caller.
+    // A default argument isn't part of a method's body, so there is nothing
+    // that a `return` in one could return from.
     if((lambda != NULL) ? (ast_id(part) == TK_PARAMS) :
       (opt->check.frame->method_body == NULL))
     {

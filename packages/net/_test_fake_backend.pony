@@ -26,7 +26,7 @@ class \nodoc\ _FBSendOkRecvRetry is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -40,7 +40,7 @@ class \nodoc\ _FBSendOkRecvRetry is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -68,7 +68,7 @@ class \nodoc\ _FBSendOkRecvRetry is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -90,7 +90,7 @@ class \nodoc\ _FBSendErrorRecvRetry is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -104,7 +104,7 @@ class \nodoc\ _FBSendErrorRecvRetry is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -132,7 +132,7 @@ class \nodoc\ _FBSendErrorRecvRetry is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     (SocketResultError, 0)
@@ -149,7 +149,7 @@ class \nodoc\ _FBSendStepRecvRetryFailed is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -163,7 +163,7 @@ class \nodoc\ _FBSendStepRecvRetryFailed is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -191,7 +191,7 @@ class \nodoc\ _FBSendStepRecvRetryFailed is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     let step = _step
@@ -223,7 +223,7 @@ class \nodoc\ _FBSendOkRecvHello is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -237,7 +237,7 @@ class \nodoc\ _FBSendOkRecvHello is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -274,7 +274,7 @@ class \nodoc\ _FBSendOkRecvHello is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -299,7 +299,7 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -313,7 +313,7 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -350,7 +350,7 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -375,7 +375,7 @@ class \nodoc\ _FBSendOkRecvSplit is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -389,7 +389,7 @@ class \nodoc\ _FBSendOkRecvSplit is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -431,7 +431,7 @@ class \nodoc\ _FBSendOkRecvSplit is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -456,7 +456,7 @@ class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -470,7 +470,7 @@ class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -507,7 +507,7 @@ class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -534,7 +534,7 @@ class \nodoc\ _FBSendOkRecvFillBuffer is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -548,7 +548,7 @@ class \nodoc\ _FBSendOkRecvFillBuffer is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -585,7 +585,7 @@ class \nodoc\ _FBSendOkRecvFillBuffer is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -610,7 +610,7 @@ class \nodoc\ _FBSendOkRecv10Yield is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -624,7 +624,7 @@ class \nodoc\ _FBSendOkRecv10Yield is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -661,7 +661,7 @@ class \nodoc\ _FBSendOkRecv10Yield is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -683,7 +683,7 @@ class \nodoc\ _FBSendOkRecvError is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -697,7 +697,7 @@ class \nodoc\ _FBSendOkRecvError is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -725,7 +725,7 @@ class \nodoc\ _FBSendOkRecvError is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     var total: USize = 0
@@ -752,7 +752,7 @@ class \nodoc\ _FBConnect0 is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -766,7 +766,7 @@ class \nodoc\ _FBConnect0 is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -794,7 +794,7 @@ class \nodoc\ _FBConnect0 is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     (SocketResultRetry, 0)
@@ -808,7 +808,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -822,7 +822,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     let events = Array[AsioEventID](1)
@@ -855,7 +855,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     (SocketResultRetry, 0)
@@ -869,7 +869,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -883,7 +883,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     let events = Array[AsioEventID](2)
@@ -920,7 +920,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     (SocketResultRetry, 0)
@@ -937,7 +937,7 @@ class \nodoc\ _FBListenFail is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -951,7 +951,7 @@ class \nodoc\ _FBListenFail is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -979,7 +979,7 @@ class \nodoc\ _FBListenFail is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     (SocketResultRetry, 0)
@@ -996,7 +996,7 @@ class \nodoc\ _FBListenOk is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
@@ -1019,7 +1019,7 @@ class \nodoc\ _FBListenOk is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -1047,7 +1047,7 @@ class \nodoc\ _FBListenOk is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     (SocketResultRetry, 0)
@@ -1062,7 +1062,7 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
@@ -1079,7 +1079,7 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -1107,7 +1107,7 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     (SocketResultRetry, 0)

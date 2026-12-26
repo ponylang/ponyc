@@ -42,8 +42,8 @@ class Another
   fun @update(o: U32, value: U32): U32 => value
 
 primitive Check
-  // The default argument is the one of the method that the call is checked
-  // against.
+  // The default argument is the object's own, whichever method the call is
+  // checked against.
   fun default_wide[X: Wide ref](x: X): String => Str(x.m())
   fun default_narrow[X: Narrow ref](x: X): String => Str(x.m())
 

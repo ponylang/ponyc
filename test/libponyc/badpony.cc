@@ -9565,10 +9565,11 @@ TEST_F(BadPonyTest, CallOnUnionWithoutIntersectionUsesFirstMethods)
 
 TEST_F(BadPonyTest, CallOnUnionChecksDefaultArgOfMethodBehindSpecialization)
 {
-  // The object runs the specialization, and the call uses the default argument
-  // of the method without a guard. That's the only error, although A's method
-  // can't take the type argument. Main comes first, so that the call checks the
-  // default argument before the compiler gets to B.
+  // The object runs the specialization and its default argument. The call still
+  // checks the default argument of the method without a guard. The error in
+  // that one is the only error, although A's method can't take the type
+  // argument. Main comes first, so that the call checks the default argument
+  // before the compiler gets to B.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => None\n"

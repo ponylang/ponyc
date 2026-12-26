@@ -645,6 +645,157 @@ TEST_F(FinalisersTest, FinalCanCallMethodInDefaultArgumentOfPartialApplication)
   TEST_COMPILE(src);
 }
 
+// `_final` makes `call`, which calls `f` without its argument. The default of
+// `Trait`'s f is `trait_default`, and that of the f that runs is `own_default`.
+static std::string final_omitted_program(const char* trait_default,
+  const char* own_default, const char* call)
+{
+  return std::string("actor A\n"
+    "  new create() => None\n"
+    "trait val Trait\n"
+    "  fun f(a: (A | None) = ") + trait_default + "): U8\n"
+    "primitive Own is Trait\n"
+    "  fun f(a: (A | None) = " + own_default + "): U8 => 0\n"
+    "trait val Body\n"
+    "  fun f(a: (A | None) = " + own_default + "): U8 => 0\n"
+    "primitive Inherits is Body\n"
+    "primitive Call\n"
+    "  fun param[X: Own val](x: X): U8 => x.f()\n"
+    "  fun isect[X: (Trait val & Own val)](x: X): U8 => x.f()\n"
+    "class C\n"
+    "  fun _final() => " + call + "\n";
+}
+
+static const char* const final_omitted_calls[] = {"Own.f()", "Inherits.f()",
+  "Call.param[Own](Own)", "Call.isect[Own](Own)"};
+
+TEST_F(FinalisersTest, FinalCannotCreateActorInOmittedDefaultThatRuns)
+{
+  for(const char* call : final_omitted_calls)
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    std::string src = final_omitted_program("None", "A", call);
+    TEST_ERRORS_1(src.c_str(),
+      "_final cannot create actors or send messages");
+  }
+}
+
+TEST_F(FinalisersTest, FinalCanOmitArgumentWhoseTraitDefaultCreatesActor)
+{
+  // The default of the trait never runs for this receiver.
+  for(const char* call : final_omitted_calls)
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    std::string src = final_omitted_program("A", "None", call);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(FinalisersTest, FinalChecksTheDefaultsThatTheCallOmits)
+{
+  // The default of b creates an actor, and that of a doesn't.
+  struct { const char* args; bool ok; } cases[] = {
+    {"", false}, {"None", false}, {"where b = None", true},
+    {"None, None", true}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.args);
+    TearDown();
+    SetUp();
+    std::string src =
+      "actor A\n"
+      "  new create() => None\n"
+      "trait val Trait\n"
+      "  fun f(a: (A | None) = None, b: (A | None) = None): U8\n"
+      "primitive Own is Trait\n"
+      "  fun f(a: (A | None) = None, b: (A | None) = A): U8 => 0\n"
+      "primitive Call\n"
+      "  fun isect[X: (Trait val & Own val)](x: X): U8 => x.f(" +
+      std::string(c.args) + ")\n"
+      "class C\n"
+      "  fun _final() => Call.isect[Own](Own)\n";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "_final cannot create actors or send messages");
+    }
+  }
+}
+
+TEST_F(FinalisersTest, FinalErrorNamesTheDefaultArgument)
+{
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "primitive P[X: Any val]\n"
+    "  fun f(a: (A | None) = A): U8 iftype X <: U8 => 0\n"
+    "  fun f(a: (A | None) = None): U8 => 0\n"
+    "class C\n"
+    "  fun _final() => P[U8].f()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+  EXPECT_TRUE(has_info("a message can be sent here, or in a default argument "
+    "that this call runs"));
+}
+
+TEST_F(FinalisersTest, FinalChecksOmittedDefaultWithTheTypeArguments)
+{
+  // The default calls a method on the type parameter.
+  for(bool sends : {false, true})
+  {
+    SCOPED_TRACE(sends);
+    TearDown();
+    SetUp();
+    std::string src =
+      "actor A\n"
+      "  new create() => None\n"
+      "interface val Maker\n"
+      "  new val create()\n"
+      "  fun make(): (A | None)\n"
+      "primitive Loud\n"
+      "  fun make(): (A | None) => A\n"
+      "primitive Quiet\n"
+      "  fun make(): (A | None) => None\n"
+      "primitive P[M: Maker, X: Any val]\n"
+      "  fun f(a: (A | None) = M.make()): U8 iftype X <: U8 => 0\n"
+      "  fun f(a: (A | None) = None): U8 => 0\n"
+      "class C\n"
+      "  fun _final() => P[" + std::string(sends ? "Loud" : "Quiet") +
+      ", U8].f()\n";
+
+    if(sends)
+    {
+      TEST_ERRORS_1(src.c_str(),
+        "_final cannot create actors or send messages");
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(FinalisersTest, FinalCanOmitArgumentWhoseUnguardedDefaultCreatesActor)
+{
+  // The type argument selects the method without that default argument.
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "primitive P[X: Any val]\n"
+    "  fun f(a: (A | None) = None): U8 iftype X <: U8 => 0\n"
+    "  fun f(a: (A | None) = A): U8 => 0\n"
+    "class C\n"
+    "  fun _final() => P[U8].f()\n";
+
+  TEST_COMPILE(src);
+}
+
 // A default argument that calls a method on an interface value, so the method
 // that runs is not known. `call` is the body of `_final`.
 

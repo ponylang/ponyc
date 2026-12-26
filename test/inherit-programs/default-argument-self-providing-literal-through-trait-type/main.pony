@@ -1,5 +1,5 @@
-// T.m's default is a literal that provides T. Calling m without an
-// argument on a T val holding C must use T's default and print lit.
+// T.m's default is a literal that provides T. C inherits m with that default.
+// Calling m without an argument on a T val holding C must run it and print lit.
 actor Main
   new create(env: Env) =>
     let t: T val = C

@@ -280,6 +280,7 @@ typedef enum token_id
   TK_VIEWSEG,
   TK_VIEWSIBS,
   TK_VIEWFORCED,
+  TK_OMITTEDARG,
 
   // Pseudo tokens that never actually exist
   TK_NEWLINE,  // Used by parser macros

@@ -1913,10 +1913,10 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
 
             // The members can disagree on whether they need a concrete type
             // argument. lookup_check_concrete checks the call against each.
-            if(!is_subtype_fun_ignore_concrete(reified_r, reified_result,
+            if(!is_subtype_fun_for_call(reified_r, reified_result,
               pframe, opt))
             {
-              if(is_subtype_fun_ignore_concrete(reified_result, reified_r,
+              if(is_subtype_fun_for_call(reified_result, reified_r,
                 pframe, opt))
               {
                 // Use the supertype function. Require the most specific
@@ -2162,15 +2162,16 @@ static void keep_best_method(pass_opt_t* opt, ast_t* whole,
     opt);
 
   // Only the signatures choose the method. If they are equal, the first one
-  // stays, whichever needs a concrete type argument.
-  // TODO(#6992): combine the members' default arguments, also when neither
-  // function is a subtype of the other.
-  if(is_subtype_fun_ignore_concrete(*signature, r_method, NULL, opt))
+  // stays, whichever needs a concrete type argument. Default arguments don't
+  // count here: lookup_omitted_default looks at those of all the members.
+  // TODO(#6992): when neither function is a subtype of the other, the first
+  // member's parameter types decide which arguments fit, a `__loc` included.
+  if(is_subtype_fun_for_call(*signature, r_method, NULL, opt))
   {
     deferred_reify_add_other(*best, *signature, method, r_method, TK_ISECTTYPE,
       opt);
     ast_free_unattached(r_method);
-  } else if(is_subtype_fun_ignore_concrete(r_method, *signature, NULL, opt)) {
+  } else if(is_subtype_fun_for_call(r_method, *signature, NULL, opt)) {
     deferred_reify_add_other(method, r_method, *best, *signature, TK_ISECTTYPE,
       opt);
     ast_free_unattached(*signature);
@@ -3081,7 +3082,7 @@ static bool any_method_is_subtype(pass_opt_t* opt, candidate_t* list,
 {
   for(candidate_t* c = list; c != NULL; c = c->next)
   {
-    if(is_subtype_fun_ignore_concrete(c->signature, signature, NULL, opt))
+    if(is_subtype_fun_for_call(c->signature, signature, NULL, opt))
       return true;
   }
 
@@ -3092,8 +3093,8 @@ static bool signatures_are_equal(candidate_t* a, candidate_t* b,
   pass_opt_t* opt)
 {
   return
-    is_subtype_fun_ignore_concrete(a->signature, b->signature, NULL, opt) &&
-    is_subtype_fun_ignore_concrete(b->signature, a->signature, NULL, opt);
+    is_subtype_fun_for_call(a->signature, b->signature, NULL, opt) &&
+    is_subtype_fun_for_call(b->signature, a->signature, NULL, opt);
 }
 
 // Whether one of the candidates before `c`, which is in `members[i]`, has an
@@ -3149,7 +3150,7 @@ static void join_members(candidate_t* c, candidate_t** members, size_t count,
   {
     candidate_t* d = (j != i) ? members[j] : NULL;
 
-    while((d != NULL) && !is_subtype_fun_ignore_concrete(d->signature,
+    while((d != NULL) && !is_subtype_fun_for_call(d->signature,
       c->signature, NULL, opt))
       d = d->next;
 
@@ -3817,6 +3818,303 @@ bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
 {
   return (typeargs == NULL) || accepts_typeargs(method, receiver, this_cap,
     typeargs, ast_childcount(typeargs), true, false, from, opt);
+}
+
+// How a call can get an argument that it omits.
+typedef struct omitted_result_t
+{
+  omitted_default_t kind;
+  // With OMITTED_NONE, a parameter that has no default argument, or NULL.
+  ast_t* missing;
+} omitted_result_t;
+
+typedef struct omitted_query_t
+{
+  pass_opt_t* opt;
+  ast_t* from;
+  const char* name;
+  size_t index;
+  // All the method type arguments of the call, or NULL, and what
+  // lookup_this_cap gives for the type that the call is on.
+  ast_t* typeargs;
+  token_id this_cap;
+  // Whether a member of an intersection counts only if the call can use its
+  // method.
+  bool only_usable;
+  // The type whose capability decides that: a member of a union, or the whole
+  // type. `fixed` is true in an intersection, an arrow or the constraint of a
+  // type parameter, where a union doesn't change it.
+  ast_t* receiver;
+  bool fixed;
+  bool in_isect;
+  // What `this` stands for in the constraints of a method's type parameters:
+  // the outermost type parameter that the method comes through, or the arrow
+  // around it. NULL if there is none. Then it's the arrow around the type that
+  // has the method, or that type.
+  ast_t* self;
+  // The arrow right around the current type, or NULL. Nothing reads it if
+  // `self` isn't NULL.
+  ast_t* arrow;
+  // The results for aliases and type parameters, outside of an intersection and
+  // in one. They depend on `receiver` once `fixed` is true, and on `self`.
+  // Without them, the time doubles with each alias or type parameter that uses
+  // the one before it twice.
+  alias_memo_t* memo[2];
+} omitted_query_t;
+
+static omitted_result_t omitted_default_of(omitted_query_t* q, ast_t* type);
+
+// The result for `type` in an intersection, an arrow or a type parameter. From
+// here on, the receiver stays the same.
+static omitted_result_t omitted_default_fixed(omitted_query_t* q, ast_t* type,
+  ast_t* arrow, ast_t* self)
+{
+  if(q->fixed && (q->self == self))
+  {
+    ast_t* outer = q->arrow;
+    q->arrow = arrow;
+    omitted_result_t result = omitted_default_of(q, type);
+    q->arrow = outer;
+    return result;
+  }
+
+  omitted_query_t inner = *q;
+  inner.fixed = true;
+  inner.arrow = arrow;
+  inner.self = self;
+  inner.memo[0] = NULL;
+  inner.memo[1] = NULL;
+  omitted_result_t result = omitted_default_of(&inner, type);
+  alias_memo_free(inner.memo[0]);
+  alias_memo_free(inner.memo[1]);
+  return result;
+}
+
+static omitted_result_t omitted_default_of_union(omitted_query_t* q,
+  ast_t* type)
+{
+  omitted_result_t all = {OMITTED_NONE, NULL};
+  q->arrow = NULL;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* receiver = q->receiver;
+
+    if(!q->fixed)
+      q->receiver = child;
+
+    omitted_result_t member = omitted_default_of(q, child);
+    q->receiver = receiver;
+
+    // A member that needs the argument rules out a call without it, whatever
+    // the others have. In an intersection, this hides that another member of
+    // the union has another kind of default argument than the rest of the
+    // intersection. No object can be both of those.
+    if(member.kind == OMITTED_NONE)
+      return member;
+
+    if((all.kind != OMITTED_NONE) && (all.kind != member.kind))
+      all.kind = OMITTED_MIXED;
+    else
+      all.kind = member.kind;
+  }
+
+  return all;
+}
+
+static omitted_result_t omitted_default_of_isect(omitted_query_t* q,
+  ast_t* type)
+{
+  omitted_result_t all = {OMITTED_NONE, NULL};
+  bool outer = q->in_isect;
+  q->in_isect = true;
+  q->arrow = NULL;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    omitted_result_t member = omitted_default_of(q, child);
+
+    if(member.kind == OMITTED_NONE)
+    {
+      if(all.missing == NULL)
+        all.missing = member.missing;
+    }
+    else if((all.kind != OMITTED_NONE) && (all.kind != member.kind))
+    {
+      all.kind = OMITTED_MIXED;
+    }
+    else
+    {
+      all.kind = member.kind;
+    }
+  }
+
+  q->in_isect = outer;
+  return all;
+}
+
+static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
+  ast_t* type)
+{
+  omitted_result_t result = {OMITTED_NONE, NULL};
+
+  if(!lookup_has_method(type, q->name))
+    return result;
+
+  // This gives the specialization that the type arguments select, or the
+  // unguarded method while a guard is undecided. Each specialization has a
+  // default argument of the same kind wherever the unguarded method has one
+  // (guard_spec_compat_with_default).
+  deferred_reification_t* method = lookup_nominal(q->opt, q->from, type, type,
+    q->name, false, false, false);
+
+  if(method == NULL)
+    return result;
+
+  ast_t* param = ast_childidx(ast_childidx(method->ast, 3), q->index);
+  ast_t* self = (q->self != NULL) ? q->self :
+    ((q->arrow != NULL) ? q->arrow : type);
+
+  if((param != NULL) && (!q->in_isect || !q->only_usable ||
+    (receiver_may_run(q->receiver, method, q->from, q->opt) &&
+    accepts_typeargs(method, self, q->this_cap, q->typeargs,
+      (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0, true, true,
+      q->from, q->opt))))
+  {
+    switch(param_default_kind(param))
+    {
+      case DEFAULT_NONE: result.missing = param; break;
+      case DEFAULT_CALLEE: result.kind = OMITTED_CALLEE; break;
+      case DEFAULT_LOC: result.kind = OMITTED_LOC; break;
+    }
+  }
+
+  deferred_reify_free(method);
+  return result;
+}
+
+static omitted_result_t omitted_default_of(omitted_query_t* q, ast_t* type)
+{
+  static const omitted_result_t none = {OMITTED_NONE, NULL};
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      return omitted_default_of_union(q, type);
+
+    case TK_ISECTTYPE:
+      return q->fixed ? omitted_default_of_isect(q, type) :
+        omitted_default_fixed(q, type, NULL, q->self);
+
+    case TK_ARROW:
+      return omitted_default_fixed(q, ast_childidx(type, 1),
+        (q->arrow != NULL) ? q->arrow : type, q->self);
+
+    case TK_NOMINAL:
+      return omitted_default_of_nominal(q, type);
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      break;
+
+    default:
+      return none;
+  }
+
+  // A memo keeps pointers. With OMITTED_NONE, that's `missing`, and otherwise
+  // one of these.
+  static const omitted_result_t found[] = {
+    {OMITTED_CALLEE, NULL}, {OMITTED_LOC, NULL}, {OMITTED_MIXED, NULL}};
+  const size_t count = sizeof(found) / sizeof(found[0]);
+  alias_memo_t** memo = &q->memo[q->in_isect ? 1 : 0];
+  const void* known = NULL;
+  bool is_alias = ast_id(type) == TK_TYPEALIASREF;
+  ast_t* inner = is_alias ? typealias_unfold(type) : typeparam_constraint(type);
+
+  // An arrow isn't right around the members of a union or an intersection.
+  if(is_alias && (inner != NULL) && ((ast_id(inner) == TK_UNIONTYPE) ||
+    (ast_id(inner) == TK_ISECTTYPE)))
+    q->arrow = NULL;
+
+  // With an arrow, the result isn't the one for the type alone.
+  bool shared = (q->arrow == NULL) || (q->self != NULL);
+
+  if(shared && alias_memo_get(*memo, type, &known))
+  {
+    if(is_alias)
+      ast_free_unattached(inner);
+
+    for(size_t i = 0; i < count; i++)
+    {
+      if(known == &found[i])
+        return found[i];
+    }
+
+    omitted_result_t result = {OMITTED_NONE, (ast_t*)known};
+    return result;
+  }
+
+  omitted_result_t result = none;
+
+  if(inner != NULL)
+  {
+    if(is_alias)
+      result = omitted_default_of(q, inner);
+    else
+      result = omitted_default_fixed(q, inner, NULL, (q->self != NULL) ?
+        q->self : ((q->arrow != NULL) ? q->arrow : type));
+  }
+
+  if(is_alias)
+    ast_free_unattached(inner);
+
+  if(!shared)
+    return result;
+
+  known = result.missing;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(result.kind == found[i].kind)
+      known = &found[i];
+  }
+
+  alias_memo_add(memo, type, known);
+  return result;
+}
+
+omitted_default_t lookup_omitted_default(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, size_t index,
+  ast_t** missing)
+{
+  omitted_query_t q;
+  memset(&q, 0, sizeof(q));
+  q.opt = opt;
+  q.from = from;
+  q.name = name;
+  q.index = index;
+  q.typeargs = typeargs;
+  q.this_cap = lookup_this_cap(type);
+  q.only_usable = true;
+  q.receiver = type;
+  omitted_result_t result = omitted_default_of(&q, type);
+  alias_memo_free(q.memo[0]);
+  alias_memo_free(q.memo[1]);
+
+  if((result.kind == OMITTED_NONE) && (result.missing == NULL))
+  {
+    // The call can't use the method of any member of an intersection. That is
+    // another error, so don't blame a default argument for it.
+    q.only_usable = false;
+    q.memo[0] = NULL;
+    q.memo[1] = NULL;
+    result = omitted_default_of(&q, type);
+    alias_memo_free(q.memo[0]);
+    alias_memo_free(q.memo[1]);
+  }
+
+  *missing = result.missing;
+  return result.kind;
 }
 
 bool lookup_has_member(ast_t* type, const char* name)

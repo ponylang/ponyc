@@ -1705,7 +1705,7 @@ TEST_F(OverlapTest, SelfReferentialConstraints)
 
 // A sub method with an extra trailing parameter that has a default. The
 // language design allows it, but subtype.c rejects it until
-// ponylang/ponyc#7243 is fixed. The engine gives MAYBE on purpose.
+// ponylang/ponyc#4073 is fixed. The engine gives MAYBE on purpose.
 TEST_F(OverlapTest, TrailingDefaultParameter)
 {
   const char* src =
@@ -7748,9 +7748,41 @@ TEST_F(OverlapTest, OccursRefusalCanReachTheGuard)
   DO(check_one_result(OVERLAP_NO, srcs, "k", "j", 1));
 }
 
-// The engine compares a method's signature, not its default arguments,
-// which are expressions that a later pass can change. Two methods that
-// differ only in a default argument, and one method before and after the
+// A class can be an interface only if its method has a default argument of the
+// same kind wherever the interface's method has one.
+TEST_F(OverlapTest, DefaultArgumentsOfAnotherKind)
+{
+  struct { const char* own; const char* needed; overlap_t expect; }
+    cases[] = {
+      {"", " = __loc", OVERLAP_NO}, {"", " = L.loc()", OVERLAP_NO},
+      {" = L.loc()", " = __loc", OVERLAP_NO},
+      {" = __loc", " = L.loc()", OVERLAP_NO},
+      {" = L.loc()", "", OVERLAP_MAYBE}, {" = __loc", "", OVERLAP_MAYBE},
+      {" = L.loc()", " = L.loc()", OVERLAP_MAYBE}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string("own") + c.own + ", needed" + c.needed);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    std::string src =
+      "primitive L\n"
+      "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+      "class C[T]\n"
+      "  fun f(l: SourceLoc" + std::string(c.own) + "): T ? => error\n"
+      "interface I\n"
+      "  fun f(l: SourceLoc" + std::string(c.needed) + "): String ?\n"
+      "interface Test\n"
+      "  fun z[A](a: C[A], b: I)\n";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(c.expect, run_overlap(type_of("a"), type_of("b"), &opt).result);
+  }
+}
+
+// The engine compares only the kinds of default arguments, not their
+// expressions, which a later pass can change. Two methods whose default
+// arguments differ only in the expression, and one method before and after the
 // expression pass, give the same counts.
 TEST_F(OverlapTest, DefaultArgumentsNotCounted)
 {

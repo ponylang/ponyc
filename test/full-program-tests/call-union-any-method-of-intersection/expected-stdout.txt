@@ -20,7 +20,7 @@ apply: 41 51
 capability: 6 TextD
 capability in constraint: 5 15
 specialized: 7 None
-default argument: 7 8
+default argument: 1 2
 concrete type argument: 8 18
 concrete type argument, swapped: 8 18
 concrete type argument, last: 8 18

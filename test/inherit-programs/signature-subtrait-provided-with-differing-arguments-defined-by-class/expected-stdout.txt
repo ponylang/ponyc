@@ -1,4 +1,4 @@
-class4 class3 class3 class3
+class4 class4 class4 class4
 class8 class
 middle5 middle8
 object6

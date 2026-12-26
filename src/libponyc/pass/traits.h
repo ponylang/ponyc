@@ -54,12 +54,18 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 #define PROVIDED_ANNOTATION "ponyint_provided"
 
 /** The internal annotation on a default argument copied into a call.
- * Matched by `AST._is_copied_default` in
+ * Matched by `AST._is_omitted_argument` in
  * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony` and by
  * `SignatureHelp._is_default` in
  * `tools/pony-lsp/workspace/signature_help.pony`.
  */
 #define COPIED_DEFAULT_ANNOTATION "ponyint_copied_default"
+
+/** Whether a call evaluates a default argument for its argument `arg`: a copy
+ * of one, or a TK_OMITTEDARG when more than one method can run or the method is
+ * in a TK_METHODGROUP. An expanded `__loc` isn't one.
+ */
+bool arg_is_omitted(ast_t* arg, strtable_t* strtab);
 
 /** Whether a method is marked as provided (PROVIDED_ANNOTATION): it is
  * checked where it is written, and any body is attached later. A type whose

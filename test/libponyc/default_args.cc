@@ -7,6 +7,11 @@
 
 #include <string>
 
+#define TEST_COMPILE(src) DO(test_compile(src, "verify"))
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
 class DefaultArgsTest : public PassTest
 {
 protected:
@@ -119,4 +124,837 @@ TEST_F(DefaultArgsTest, NestedDefaultArgumentsDoNotDoubleInSize)
   DO(check_size("actor A\n",
     "  be f#(x: (A | None) = A.>f+()) => None\n",
     "  be f#(x: U8 = 0) => None\n", "A.f0()"));
+}
+
+
+// A supertype and a subtype whose method has one parameter, with these default
+// arguments.
+static std::string override_program(const char* super, const char* sub,
+  const char* provides)
+{
+  return std::string("trait T\n") +
+    "  fun f(l: SourceLoc" + super + "): None\n"
+    "class C" + provides + "\n"
+    "  fun f(l: SourceLoc" + sub + "): None => None\n"
+    "primitive P\n"
+    "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+    "interface I\n"
+    "  fun f(l: SourceLoc" + super + "): None\n"
+    "primitive Use\n"
+    "  fun apply(c: C): I => c";
+}
+
+TEST_F(DefaultArgsTest, SubtypeKeepsTheKindOfDefaultArgument)
+{
+  // No default, one that the called method evaluates, and the caller's
+  // location.
+  const char* kinds[] = {"", " = P.loc()", " = __loc"};
+
+  for(int super = 0; super < 3; super++)
+  {
+    for(int sub = 0; sub < 3; sub++)
+    {
+      SCOPED_TRACE(std::string("super") + kinds[super] + ", sub" + kinds[sub]);
+      TearDown();
+      SetUp();
+      set_builtin(NULL);
+      std::string src = override_program(kinds[super], kinds[sub], "");
+
+      // A supertype without a default lets no call omit the argument.
+      if((super == 0) || (super == sub))
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "function body isn't the result type");
+      }
+
+      TearDown();
+      SetUp();
+      set_builtin(NULL);
+      src = override_program(kinds[super], kinds[sub], " is T");
+
+      if((super == 0) || (super == sub))
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        const char* errs[] = {"type does not implement its provides list",
+          "function body isn't the result type", NULL};
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, LambdaAndPartialApplicationKeepTheDefaultArgument)
+{
+  struct { const char* expr; bool ok; } cases[] = {
+    {"{(a, b) => a}", false}, {"{(a, b = 2) => a}", true},
+    {"M~without()", false}, {"M~with_default()", true}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.expr);
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface val I\n"
+      "  fun apply(a: U8, b: U8 = 1): U8\n"
+      "primitive M\n"
+      "  fun without(a: U8, b: U8): U8 => a\n"
+      "  fun with_default(a: U8, b: U8 = 3): U8 => a\n"
+      "primitive P\n"
+      "  fun apply(): I => " + std::string(c.expr);
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, SubtypeErrorNamesTheParameterAndTheDefault)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(a: U8, b: U8 = 1): None\n"
+    "class C is T\n"
+    "  fun f(a: U8, b: U8): None => None";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+  DO(check_nth_info(0, 0, "parameter b needs a default argument", 4, 16));
+  DO(check_nth_info(0, 1, "to match this parameter", 2, 16));
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentThroughUnionNeedsDefaultInEachMember)
+{
+  const char* members[] = {"(A | B)", "(B | A)", "((A | A) | B)", "Alias"};
+
+  for(const char* type : members)
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "class A\n"
+      "  fun f(x: U8 = 1): U8 => x\n"
+      "class B\n"
+      "  fun f(x: U8): U8 => x\n"
+      "type Alias is (A | B)\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f()";
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+    // In every order, this is the parameter of B's method.
+    DO(check_nth_info(0, 0, "definition is here", 4, 9));
+  }
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentThroughTypeParameterOfUnion)
+{
+  const char* src =
+    "class A\n"
+    "  fun f(x: U8 = 1): U8 => x\n"
+    "class B\n"
+    "  fun f(x: U8): U8 => x\n"
+    "primitive P\n"
+    "  fun apply[T: (A | B)](u: T) => u.f()";
+
+  TEST_ERRORS_1(src, "not enough arguments");
+}
+
+TEST_F(DefaultArgsTest, WrittenArgumentsThroughUnionNeedNoDefault)
+{
+  // Neither method is a subtype of the other because of the default arguments,
+  // but this call uses none.
+  const char* src =
+    "class A\n"
+    "  fun f(x: U8 = 1, y: U8): U8 => x\n"
+    "class B\n"
+    "  fun f(x: U8, y: U8 = 2): U8 => y\n"
+    "trait T\n"
+    "  fun f(x: U8 = 1, y: U8): U8\n"
+    "trait V\n"
+    "  fun f(x: U8, y: U8 = 2): U8\n"
+    "primitive P\n"
+    "  fun union(u: (A | B)) => u.f(1, 2)\n"
+    "  fun isect(u: (T & V)) => u.f(1, 2)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentThroughIntersectionNeedsOneDefault)
+{
+  // An object satisfies both members, so its method has the default argument.
+  const char* src =
+    "trait T\n"
+    "  fun f(x: U8 = 1): U8\n"
+    "trait V\n"
+    "  fun f(x: U8): U8\n"
+    "primitive P\n"
+    "  fun a(u: (T & V)) => u.f()\n"
+    "  fun b(u: (V & T)) => u.f()\n"
+    "  fun c[A: (T & V)](u: A) => u.f()\n"
+    "  fun d[A: (V & T)](u: A) => u.f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentThroughIntersectionWithoutDefault)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(x: U8): U8\n"
+    "trait V\n"
+    "  fun f(x: U8): U8\n"
+    "primitive P\n"
+    "  fun apply(u: (T & V)) => u.f()";
+
+  TEST_ERRORS_1(src, "not enough arguments");
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentWithTwoKindsOfDefault)
+{
+  const char* types[] = {"(A | B)", "(B | A)", "(T & V)", "(V & T)",
+    "Union", "Isect", "(Union | A)"};
+
+  for(const char* type : types)
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    std::string src =
+      "primitive L\n"
+      "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+      "class A\n"
+      "  fun f(l: SourceLoc = __loc): None => None\n"
+      "class B\n"
+      "  fun f(l: SourceLoc = L.loc()): None => None\n"
+      "trait T\n"
+      "  fun f(l: SourceLoc = __loc): None\n"
+      "trait V\n"
+      "  fun f(l: SourceLoc = L.loc()): None\n"
+      "type Union is (A | B)\n"
+      "type Isect is (T & V)\n"
+      "primitive P\n"
+      "  fun apply[X: " + std::string(type) + "](u: X) => u.f()";
+    TEST_ERRORS_1(src.c_str(),
+      "can't omit this argument: its default is __loc in some members of the "
+      "receiver's type, and a different default in others");
+    EXPECT_TRUE(has_info("the parameter of one of them is here"));
+  }
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentThroughUnionWithEachKind)
+{
+  // The member without a default argument decides, whatever the order.
+  for(const char* type : {"(A | B | C)", "(C | A | B)", "(A | C | B)",
+    "(B | A | C)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    std::string src =
+      "primitive L\n"
+      "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+      "class A\n"
+      "  fun f(l: SourceLoc = __loc): None => None\n"
+      "class B\n"
+      "  fun f(l: SourceLoc = L.loc()): None => None\n"
+      "class C\n"
+      "  fun f(l: SourceLoc): None => None\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f()";
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+  }
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentIgnoresMemberThatTheReceiverRulesOut)
+{
+  // A call on a box can't use T's method, so only V's counts.
+  for(const char* type : {"(T box & V box)", "(V box & T box)", "Alias"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait T\n"
+      "  fun ref f(x: U8 = 1): U8\n"
+      "trait V\n"
+      "  fun f(x: U8): U8\n"
+      "type Alias is (T box & V box)\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f()";
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+    DO(check_nth_info(0, 0, "definition is here", 4, 9));
+  }
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentOnReceiverThatCanUseEachMember)
+{
+  const char* src =
+    "trait T\n"
+    "  fun ref f(x: U8 = 1): U8\n"
+    "trait V\n"
+    "  fun f(x: U8): U8\n"
+    "primitive P\n"
+    "  fun a(u: (T ref & V ref)) => u.f()\n"
+    "  fun b(u: (V ref & T ref)) => u.f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentOnUnionWithAnIntersection)
+{
+  // Each member of the union is a receiver of its own. C val can't use T's
+  // method, and doesn't have to.
+  for(const char* type : {"(C val | (T ref & V ref))",
+    "((V ref & T ref) | C val)", "(C val | Alias)", "(Alias | C val)",
+    "(Alias | (C val | Alias))"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait T\n"
+      "  fun ref f(x: U8 = 1): U8\n"
+      "trait V\n"
+      "  fun f(x: U8): U8\n"
+      "class C\n"
+      "  fun f(x: U8 = 3): U8 => x\n"
+      "type Alias is (T ref & V ref)\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f()";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(DefaultArgsTest, IntersectionsWithOtherReceiversInUnion)
+{
+  // T's method counts only in the intersection of ref types. A box can't use
+  // it, so the other member of the union has no default argument.
+  for(const char* type : {"((T ref & V ref) | (T box & V box))",
+    "((T box & V box) | (T ref & V ref))"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait T\n"
+      "  fun ref f(x: U8 = 1): U8\n"
+      "trait V\n"
+      "  fun f(x: U8): U8\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f()";
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+  }
+}
+
+TEST_F(DefaultArgsTest, ReceiverThatRulesOutEveryMemberIsTheError)
+{
+  const char* src =
+    "trait T\n"
+    "  fun ref f(x: U8 = 1): U8\n"
+    "trait V\n"
+    "  fun ref f(x: U8 = 1): U8\n"
+    "primitive P\n"
+    "  fun apply(u: (T box & V box)): U8 => u.f()";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(DefaultArgsTest, ConstraintThatUsesThisDoesNotRuleOutAMember)
+{
+  // In the constraint of I1's B, `this` is the receiver A, or what a field of
+  // type A is seen as through `this`. It isn't I1.
+  for(const char* type : {"(I1 #read & I2 #read)", "(I2 #read & I1 #read)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "class Z\n"
+      "interface I1\n"
+      "  fun box n[B: Array[this->Z ref] #read](x: U8 = 1): U8\n"
+      "interface I2\n"
+      "  fun box n[B: Any #any](x: U8): (U8 | None)\n"
+      "primitive P\n"
+      "  fun f[A: " + std::string(type) + "](a: A) =>\n"
+      "    a.n[Array[A->Z ref] ref]()\n"
+      "class C[A: " + type + "]\n"
+      "  let a: A\n"
+      "  new create(a': A) => a = consume a'\n"
+      "  fun f() => a.n[Array[this->A->Z ref] ref]()";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(DefaultArgsTest, ConstraintThatUsesThisOfAFieldDoesNotRuleOutAMember)
+{
+  // In a `fun box`, a field of type (I1 ref & I2 ref) is a
+  // (this->I1 ref & this->I2 ref).
+  for(const char* type : {"(I1 ref & I2 ref)", "(I2 ref & I1 ref)", "Alias"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "class Z\n"
+      "interface I1\n"
+      "  fun box n[B: Array[this->Z ref] #read](x: U8 = 1): U8\n"
+      "interface I2\n"
+      "  fun box n[B: Any #any](x: U8): (U8 | None)\n"
+      "type Alias is (I1 ref & I2 ref)\n"
+      "class C\n"
+      "  let a: " + std::string(type) + "\n"
+      "  new create(a': " + type + ") => a = a'\n"
+      "  fun f() => a.n[Array[this->Z ref] ref]()";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(DefaultArgsTest, MissingDefaultBehindRepeatedTypeParameters)
+{
+  // Without a memo, the time doubles with each level.
+  std::string params = "A0: C, B0: D";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string last = std::to_string(i - 1);
+    std::string both = ": (A" + last + " | B" + last + ")";
+    params += ", A" + std::to_string(i) + both + ", B" + std::to_string(i) +
+      both;
+  }
+
+  std::string src =
+    "class C\n"
+    "  fun a(x: U8, y: U8 = 1): U8 => x\n"
+    "class D\n"
+    "  fun a(x: U8, y: U8): U8 => x\n"
+    "primitive P\n"
+    "  fun f[" + params + "](x: A40): U8 => x.a(1)";
+  TEST_ERRORS_1(src.c_str(), "not enough arguments");
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentIgnoresPrivateMethodOfOtherPackage)
+{
+  for(const char* type : {"(B & A)", "(A & B)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    add_module("lib",
+      "trait A\n"
+      "  fun _f(x: U8 = 1): U8");
+    std::string src =
+      "use \"lib\"\n"
+      "trait B\n"
+      "  fun _f(x: U8): U8\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + "): U8 => u._f()";
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+  }
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentIgnoresMemberThatNeedsAConcreteType)
+{
+  // T's method needs a type argument with a constructor that it can call, and J
+  // is an interface.
+  for(const char* type : {"(T & V)", "(V & T)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface val K\n"
+      "  new val create()\n"
+      "interface val J\n"
+      "  new val create()\n"
+      "trait T\n"
+      "  fun f[A: K](x: U8 = 1): U8\n"
+      "trait V\n"
+      "  fun f[A: Any val](x: U8): U8\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f[J]()";
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+  }
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentThroughRepeatedAliases)
+{
+  // Without a memo, the time doubles with each alias.
+  std::string src =
+    "class A\n"
+    "  fun f(x: U8 = 1): U8 => x\n"
+    "class B\n"
+    "  fun f(x: U8): U8 => x\n"
+    "type A0 is (A | A)\n"
+    "type B0 is (A | B)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    for(const char* name : {"A", "B"})
+    {
+      std::string last = name + std::to_string(i - 1);
+      src += "type " + (name + std::to_string(i)) + " is (" + last + " | " +
+        last + ")\n";
+    }
+  }
+
+  std::string good = src + "primitive P\n  fun apply(u: A40): U8 => u.f()";
+  TEST_COMPILE(good.c_str());
+  TearDown();
+  SetUp();
+  std::string bad = src + "primitive P\n  fun apply(u: B40): U8 => u.f()";
+  TEST_ERRORS_1(bad.c_str(), "not enough arguments");
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentIgnoresMemberThatTypeArgumentsRuleOut)
+{
+  for(const char* type : {"(T & V)", "(V & T)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait val Bar\n"
+      "trait T\n"
+      "  fun f[A: Bar](x: U8 = 1): U8\n"
+      "trait V\n"
+      "  fun f[A: Any val](x: U8): U8\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f[U8]()";
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+  }
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentIgnoresGenericMemberWithoutTypeArguments)
+{
+  // A's method can't take a call without type arguments.
+  std::pair<const char*, const char*> cases[] = {
+    {"(B & A)", "not enough arguments"},
+    {"(A & B)", "not enough type arguments"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.first);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait A\n"
+      "  fun f[X: Any val](x: U8 = 1): U8\n"
+      "trait B\n"
+      "  fun f(x: U8): U8\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(c.first) + ") => u.f()";
+    TEST_ERRORS_1(src.c_str(), c.second);
+  }
+}
+
+TEST_F(DefaultArgsTest, KindOfMemberThatTheReceiverRulesOutDoesNotCount)
+{
+  // The two kinds would be an error if a box could use T's method.
+  for(const char* type : {"(T box & V box)", "(V box & T box)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    std::string src =
+      "primitive L\n"
+      "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+      "trait T\n"
+      "  fun ref f(l: SourceLoc = __loc): None\n"
+      "trait V\n"
+      "  fun f(l: SourceLoc = L.loc()): None\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(type) + ") => u.f()";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(DefaultArgsTest, SpecializationKeepsTheKindOfDefaultArgument)
+{
+  const char* src =
+    "trait val Bar\n"
+    "class C[A: Any val]\n"
+    "  fun f(x: U8): U8 iftype A <: Bar => x\n"
+    "  fun f(x: U8 = 7): U8 => x";
+
+  TEST_ERRORS_1(src, "this iftype specialization of 'f' needs the same kinds "
+    "of default arguments as the 'f' without a guard");
+  DO(check_nth_info(0, 0, "parameter x needs a default argument", 3, 9));
+}
+
+TEST_F(DefaultArgsTest, SpecializationWithAnotherKindOfDefaultArgument)
+{
+  for(bool loc : {false, true})
+  {
+    SCOPED_TRACE(loc);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    std::string one = loc ? "__loc" : "L.loc()";
+    std::string other = loc ? "L.loc()" : "__loc";
+    std::string src =
+      "trait val Bar\n"
+      "primitive L\n"
+      "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+      "class C[A: Any val]\n"
+      "  fun f(l: SourceLoc = " + one + "): None iftype A <: Bar => None\n"
+      "  fun f(l: SourceLoc = " + other + "): None => None";
+    TEST_ERRORS_1(src.c_str(), "this iftype specialization of 'f' needs the "
+      "same kinds of default arguments as the 'f' without a guard");
+  }
+}
+
+TEST_F(DefaultArgsTest, SpecializationOfInheritedMethodKeepsTheKindOfDefault)
+{
+  // The unguarded method comes from the trait. T has no error of its own.
+  const char* src =
+    "trait val Bar\n"
+    "trait T[A: Any val]\n"
+    "  fun f(x: U8 = 7): U8 => x\n"
+    "class C[A: Any val] is T[A]\n"
+    "  fun f(x: U8): U8 iftype A <: Bar => x";
+
+  TEST_ERRORS_1(src, "this iftype specialization of 'f' needs the same kinds "
+    "of default arguments as the 'f' without a guard");
+}
+
+TEST_F(DefaultArgsTest, SpecializationOfSupertypeKeepsItsKindOfDefault)
+{
+  // I's guard is undecided for A. With a B, a call on an I can omit the
+  // argument, so the methods of C that can run then need the default argument.
+  struct { const char* methods; bool ok; } cases[] = {
+    {"  fun f(l: SourceLoc): None => None\n", false},
+    {"  fun f(l: SourceLoc): None iftype A <: Bar => None\n"
+      "  fun f(l: SourceLoc): None => None\n", false},
+    {"  fun f(l: SourceLoc = __loc): None => None\n", false},
+    {"  fun f(l: SourceLoc = L.loc()): None => None\n", true},
+    {"  fun f(l: SourceLoc = L.loc()): None iftype A <: Bar => None\n"
+      "  fun f(l: SourceLoc): None => None\n", true}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.methods);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    std::string src =
+      "trait val Bar\n"
+      "primitive L\n"
+      "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+      "interface I[A: Any val]\n"
+      "  fun f(l: SourceLoc = L.loc()): None iftype A <: Bar\n"
+      "  fun f(l: SourceLoc): None\n"
+      "class C[A: Any val]\n"
+      "  new create() => None\n" + std::string(c.methods) +
+      "primitive P\n"
+      "  fun apply[A: Any val](): I[A] => C[A]";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, InheritedSpecializationThatIsNotKeptNeedsNoDefault)
+{
+  // With U8, T's guard is false. With B, it always holds. Either way, C has
+  // only its own f.
+  for(const char* arg : {"U8", "B"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait val Bar\n"
+      "primitive B is Bar\n"
+      "trait T[A: Any val]\n"
+      "  fun f(x: U8): U8 iftype A <: Bar => x\n"
+      "  fun f(x: U8): U8 => x\n"
+      "class C is T[" + std::string(arg) + "]\n"
+      "  fun f(x: U8 = 7): U8 => x\n"
+      "primitive P\n"
+      "  fun apply(c: C): U8 => c.f()";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(DefaultArgsTest, SpecializationWhoseGuardHoldsDoesNotHideAMissingDefault)
+{
+  // In S[A] and D[A], the guard of the second f always holds. The first one can
+  // still run, and it has no default argument.
+  for(const char* call : {"(s: S[A]) => s.f()", "() => D[A].f()"})
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait val Bar\n"
+      "trait val Baz\n"
+      "primitive Z is Baz\n"
+      "trait T[A: Any val, X: Any val]\n"
+      "  fun f(x: U8): U8 iftype A <: Bar => x\n"
+      "  fun f(x: U8 = 5): U8 iftype X <: Baz => x\n"
+      "  fun f(x: U8): U8 => x\n"
+      "trait S[A: Any val] is T[A, Z]\n"
+      "class D[A: Any val] is T[A, Z]\n"
+      "  new create() => None\n"
+      "primitive P[A: Any val]\n"
+      "  fun apply" + std::string(call);
+    TEST_ERRORS_1(src.c_str(), "not enough arguments");
+  }
+}
+
+TEST_F(DefaultArgsTest, SpecializationWhoseGuardHoldsWithAnotherKindOfDefault)
+{
+  const char* src =
+    "trait val Bar\n"
+    "trait val Baz\n"
+    "primitive Z is Baz\n"
+    "trait T[A: Any val, X: Any val]\n"
+    "  fun f(l: SourceLoc = __loc): None iftype A <: Bar => None\n"
+    "  fun f(l: SourceLoc = L.loc()): None iftype X <: Baz => None\n"
+    "  fun f(l: SourceLoc): None => None\n"
+    "primitive L\n"
+    "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+    "trait S[A: Any val] is T[A, Z]\n"
+    "primitive P[A: Any val]\n"
+    "  fun apply(s: S[A]) => s.f()";
+
+  set_builtin(NULL);
+  TEST_ERRORS_1(src, "not enough arguments");
+}
+
+TEST_F(DefaultArgsTest, DefaultArgumentThatOnlyASpecializationHas)
+{
+  // The type arguments select the specialization, so the call can omit the
+  // argument.
+  const char* src =
+    "trait val Bar\n"
+    "primitive B is Bar\n"
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(x: U8 = 7): U8 iftype A <: Bar => x\n"
+    "  fun f(x: U8): U8 => x\n"
+    "primitive P\n"
+    "  fun apply(): U8 => C[B].f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(DefaultArgsTest, UndecidedSpecializationCannotOmitItsOwnDefault)
+{
+  const char* src =
+    "trait val Bar\n"
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(x: U8 = 7): U8 iftype A <: Bar => x\n"
+    "  fun f(x: U8): U8 => x\n"
+    "primitive P[A: Any val]\n"
+    "  fun apply(): U8 => C[A].f()";
+
+  TEST_ERRORS_1(src, "not enough arguments");
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentDoesNotStopRecovery)
+{
+  // The default argument is a ref, but it has no alias in the caller.
+  const char* src =
+    "interface I\n"
+    "  fun ref f(x: Array[U8] = Array[U8])\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun ref f(x: Array[U8] = Array[U8]) => None\n"
+    "primitive P\n"
+    "  fun on_class(c: C iso) => c.f()\n"
+    "  fun on_interface(c: I iso) => c.f()\n"
+    "  fun on_union(c: (C iso | C iso)) => c.f()\n"
+    "  fun in_recover(): C iso^ => recover C.>f() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentDoesNotStopConstructorRecovery)
+{
+  const char* src =
+    "class C\n"
+    "  new create(x: Array[U8] = Array[U8]) => None\n"
+    "  fun ref f(x: Array[U8] = Array[U8]) => None\n"
+    "class D\n"
+    "  let c: C iso\n"
+    "  let d: C trn\n"
+    "  let e: C val\n"
+    "  new create() => c = C; d = C; e = C\n"
+    "primitive P\n"
+    "  fun on_trn(c: C trn) => c.f()\n"
+    "  fun chain(c: C iso): C iso^ => (consume c).>f()\n"
+    "  fun outer(c: C ref): C iso^ => recover c.f(); C end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(DefaultArgsTest, WrittenArgumentStopsRecovery)
+{
+  const char* src =
+    "class C\n"
+    "  fun ref f(x: Array[U8] = Array[U8]) => None\n"
+    "primitive P\n"
+    "  fun apply(c: C iso, x: Array[U8]) => c.f(x)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(DefaultArgsTest, WrittenArgumentBesideAnOmittedOneStopsRecovery)
+{
+  const char* src =
+    "interface I\n"
+    "  fun ref f(x: Array[U8], y: Array[U8] = Array[U8])\n"
+    "primitive P\n"
+    "  fun apply(c: I iso, x: Array[U8]) => c.f(x)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(DefaultArgsTest, ResultStopsRecoveryWithAnOmittedArgument)
+{
+  // The result is an alias of an object that the receiver can reach.
+  const char* src =
+    "interface I\n"
+    "  fun ref f(x: Array[U8] = Array[U8]): Array[U8]\n"
+    "primitive P\n"
+    "  fun apply(c: I iso): Array[U8] => c.f()";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(DefaultArgsTest, OmittedArgumentInTheTree)
+{
+  // A call that can run only one method has a copy of its default argument. In
+  // any other call, the argument is left to the method that runs.
+  const char* src =
+    "trait T\n"
+    "  fun f(x: U8 = 1): U8\n"
+    "class C is T\n"
+    "  fun f(x: U8 = 2): U8 => x\n"
+    "class D\n"
+    "  fun known(c: C): U8 => c.f()\n"
+    "  fun unknown(t: T): U8 => t.f()";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"known", "unknown"})
+  {
+    ast_t* body = ast_childidx(lookup_member("D", name), 7);
+    ast_t* arg = ast_child(ast_childidx(ast_child(body), 1));
+    ASSERT_ID((name[0] == 'k') ? TK_SEQ : TK_OMITTEDARG, arg);
+  }
 }

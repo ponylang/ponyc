@@ -2589,6 +2589,10 @@ ast_t* method_entity(ast_t* method)
 {
   ast_t* members = ast_parent(method);
 
+  // Reach makes a method from a default argument. It has a scope and no parent.
+  if(members == NULL)
+    members = ast_scope_parent(method);
+
   if((members != NULL) && (ast_id(members) == TK_METHODGROUP))
     members = ast_parent(members);
 
@@ -3973,6 +3977,12 @@ static ast_result_t add_comparable(ast_t* ast, pass_opt_t* opt)
     AST_ERROR : AST_OK;
 }
 
+
+bool arg_is_omitted(ast_t* arg, strtable_t* strtab)
+{
+  return (ast_id(arg) == TK_OMITTEDARG) ||
+    ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION, strtab);
+}
 
 ast_result_t pass_traits(ast_t** astp, pass_opt_t* options)
 {

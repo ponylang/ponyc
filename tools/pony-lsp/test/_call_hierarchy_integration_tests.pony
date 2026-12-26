@@ -1133,7 +1133,7 @@ class \nodoc\ iso _OutgoingCallsFromConstructorTest is UnitTest
 
 class \nodoc\ iso _CallsInDefaultValueTest is UnitTest
   """
-  The compiler copies the default value of a parameter into each call that
+  The compiler can copy the default value of a parameter into a call that
   leaves out the argument. A call in the default value is only in the method
   that declares the parameter. The range of the method with the copy doesn't
   include the declaration.

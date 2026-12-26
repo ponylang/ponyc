@@ -149,11 +149,11 @@ foreach(program rejected rejected-virtual rejected-recursive rejected-runtime)
 endforeach()
 
 string(CONCAT _virtual_calls
-    "area 2, checked 7, chained 7, is a square false\n"
-    "area 4, checked 7, chained 14, is a square true\n"
-    "area 6, checked 7, chained 21, is a square false\n"
-    "area 8, checked 99, chained 28, is a square false\n"
-    "area 10, checked 7, chained 35, is a square false\n"
+    "area 2, checked 7, chained 7, moved 14, is a square false\n"
+    "area 4, checked 7, chained 14, moved 12, is a square true\n"
+    "area 6, checked 7, chained 21, moved 12, is a square false\n"
+    "area 8, checked 99, chained 28, moved 12, is a square false\n"
+    "area 10, checked 7, chained 35, moved 12, is a square false\n"
     "in union 12\n"
     "in intersection 12\nin intersection 13\nin intersection 14\n"
     "in intersection 15\nin intersection 16\n"

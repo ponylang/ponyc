@@ -1,8 +1,8 @@
 // g is an abstract method group in lib's T0. Each specialization has its own
-// default, using lib's private _Priv: 2 for the one guarded by A <: U8, 1 for
-// the other. S1 and S2 take the group from T0. A call through either one gets
-// the default of the specialization the call selects. C's own defaults are 10
-// and 20. Expects 2 1 2.
+// default, using lib's private _Priv. S1 and S2 take the group from T0, and
+// those defaults are checked in lib. A call through S1 or S2 runs the default
+// of the specialization that C's type argument selects: C's own are 20 for the
+// one guarded by A <: U8, and 10 for the other. Expects 20 10 20.
 use l = "lib"
 
 trait S1[A] is l.T0[A]

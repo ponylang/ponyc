@@ -240,8 +240,11 @@ static void make_function_debug(compile_t* c, reach_type_t* t,
   ast_t* body_method = body_donor_method(m->fun->ast);
   unsigned line = (unsigned)ast_line(m->fun->ast);
 
-  if(body_method != NULL)
+  if(m->is_default_arg)
   {
+    // A default argument can be inherited from another file too.
+    c_m->di_file = codegen_difile_of(c, ast_source(m->fun->ast));
+  } else if(body_method != NULL) {
     c_m->di_file = codegen_difile_of(c, ast_source(body_method));
     line = (unsigned)ast_line(body_method);
   } else {
@@ -288,6 +291,18 @@ static void set_inline_policy(compile_t* c, reach_type_t* t, reach_method_t* m,
     LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
       PONY_ATTR_NEEDS_FFI, sizeof(PONY_ATTR_NEEDS_FFI) - 1, "", 0);
     LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, attr);
+    return;
+  }
+
+  // Inline this into its callers, so that the inline policy of the method that
+  // it is for decides at the call, as in a call with all the arguments. The
+  // methods that evaluate the default arguments aren't always inlined: a
+  // default argument can call methods with default arguments, and each level of
+  // that would multiply the size of the code.
+  if(m->omits && c->opt->release)
+  {
+    LLVM_DECLARE_ATTRIBUTEREF(inline_attr, alwaysinline, 0);
+    LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, inline_attr);
     return;
   }
 
@@ -468,6 +483,13 @@ static void make_prototype(compile_t* c, reach_type_t* t,
   {
     c->has_noalloc = true;
     codegen_mark_noalloc_fun(c, target);
+
+    if(m->omits)
+    {
+      LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+        PONY_ATTR_FILLS_DEFAULTS, sizeof(PONY_ATTR_FILLS_DEFAULTS) - 1, "", 0);
+      LLVMAddAttributeAtIndex(target, LLVMAttributeFunctionIndex, attr);
+    }
   }
 
   compile_type_t* c_t = (compile_type_t*)t->c_type;
@@ -1219,14 +1241,21 @@ static bool can_forward_value(reach_type_t* from, reach_type_t* to)
   return true;
 }
 
+// The index of m's parameter i in the method that m forwards to.
+static size_t forward_index(reach_method_t* m, size_t i)
+{
+  return m->omits ? m->present[i] : i;
+}
+
 // Whether genfun_forward can make a method of t with the signature of m that
 // calls m2, t's own method. m2 is NULL when t's own method takes another number
 // of type arguments, or when reach left it out because it can't take m's.
 static bool can_forward(reach_type_t* t, reach_method_t* m,
-  reach_method_t* m2)
+  reach_method_t* m2, pass_opt_t* opt)
 {
-  if((m2 == NULL) || (m->param_count != m2->param_count) ||
-    ((m->cap == TK_AT) != (m2->cap == TK_AT)))
+  if((m2 == NULL) || ((m->cap == TK_AT) != (m2->cap == TK_AT)) ||
+    (m->omits ? !reach_has_omitted_defaults(m2, m, opt) :
+    (m->param_count != m2->param_count)))
     return false;
 
   if(reach_method_is_partial(m2) && !reach_method_is_partial(m))
@@ -1238,7 +1267,8 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
 
   for(size_t i = 0; i < m->param_count; i++)
   {
-    if(!can_forward_value(m->params[i].type, m2->params[i].type))
+    if(!can_forward_value(m->params[i].type,
+      m2->params[forward_index(m, i)].type))
       return false;
   }
 
@@ -1248,7 +1278,7 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
 static bool forwarding_traps(compile_t* c, reach_type_t* t,
   reach_method_t* m, reach_method_t* m2)
 {
-  return !can_forward(t, m, m2) ||
+  return !can_forward(t, m, m2, c->opt) ||
     ((m2->fun != NULL) && ifdef_excludes_method(m2->fun->ast, c->opt));
 }
 
@@ -1284,24 +1314,34 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
 
   // A bare method has no receiver.
   size_t offset = (m->cap == TK_AT) ? 0 : 1;
-  size_t count = m->param_count + offset;
-  pony_assert(count == LLVMCountParams(c_m->func));
+  size_t count = m2->param_count + offset;
+  pony_assert((m->param_count + offset) == LLVMCountParams(c_m->func));
   size_t buf_size = count * sizeof(LLVMValueRef);
 
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
+
+  memset(args, 0, buf_size);
 
   if(offset != 0)
     args[0] = LLVMGetParam(c_m->func, 0);
 
   for(size_t i = 0; i < m->param_count; i++)
   {
-    reach_type_t* param = m2->params[i].type;
-    args[i + offset] = forward_value(c,
+    size_t index = forward_index(m, i);
+    reach_type_t* param = m2->params[index].type;
+    args[index + offset] = forward_value(c,
       ((compile_type_t*)param->c_type)->use_type, param,
       LLVMGetParam(c_m->func, (unsigned)(i + offset)), m->params[i].type);
   }
 
   codegen_debugloc(c, m2->fun->ast);
+
+  for(size_t i = 0; i < m2->param_count; i++)
+  {
+    if(args[i + offset] == NULL)
+      args[i + offset] = gencall_default_arg(c, t, m2, i);
+  }
+
   LLVMValueRef fwd_fn = codegen_resolve_function(c, c_m2->func);
   LLVMValueRef ret = codegen_call(c, LLVMGlobalGetValueType(fwd_fn),
     fwd_fn, args, (int)count, m->cap != TK_AT);
@@ -1390,7 +1430,10 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   // actor_handles_message must reject a send that has no case here, which
   // would be undefined behavior, and a send from a method with this mangled
   // name whose parameters trace differently from m's.
-  if(t->underlying == TK_ACTOR)
+  //
+  // No send goes to a method that omits arguments. Its sender fills them in and
+  // calls the actor's own sender.
+  if((t->underlying == TK_ACTOR) && !m->omits)
   {
     token_id fun_id = ast_id(m->fun->ast);
     token_id fun_id2 = ast_id(m2->fun->ast);
@@ -1480,6 +1523,10 @@ static void genfun_param_deref_attr(compile_t* c, LLVMValueRef fun,
 void genfun_param_attrs(compile_t* c, reach_type_t* t, reach_method_t* m,
   LLVMValueRef fun)
 {
+  // Its receiver can be null.
+  if(m->is_default_arg)
+    return;
+
   LLVM_DECLARE_ATTRIBUTEREF(noalias_attr, noalias, 0);
 
   LLVMValueRef param = LLVMGetFirstParam(fun);

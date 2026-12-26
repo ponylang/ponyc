@@ -1,7 +1,6 @@
-// m is abstract in lib's G0, and its default depends on G0's type argument.
-// G1 takes m from G0[U16], and G2 takes it from G1. A call through G1 or G2
-// that uses the default gets G0's under U16, U16's maximum. F's own default is
-// 9. Expects 65535 65535.
+// m is abstract in lib's G0, and its default depends on G0's type argument. G1
+// takes m from G0[U16], and G2 takes it from G1. A call through G1 or G2 that
+// omits the argument runs F's own default, 9. Expects 9 9.
 use l = "lib"
 
 trait G1 is l.G0[U16]

@@ -268,17 +268,25 @@ primitive TokenIds
   fun tk_viewsibs(): I32 => 222
   fun tk_viewforced(): I32 => 223
 
+  fun tk_omittedarg(): I32 =>
+    """
+    An argument that a call leaves out and that the method that runs fills in
+    with its own default argument. The node has no children and no type. If only
+    one method can run, the call has a copy of its default argument instead.
+    """
+    224
+
   // Pseudo tokens that never actually exist
-  fun tk_newline(): I32 => 224  // Used by parser macros
-  fun tk_flatten(): I32 => 225  // Used by parser macros for tree building
+  fun tk_newline(): I32 => 225  // Used by parser macros
+  fun tk_flatten(): I32 => 226  // Used by parser macros for tree building
 
   // Token types for testing
-  fun tk_test_no_seq(): I32 => 226
-  fun tk_test_seq_scope(): I32 => 227
-  fun tk_test_try_no_check(): I32 => 228
-  fun tk_test_aliased(): I32 => 229
-  fun tk_test_updatearg(): I32 => 230
-  fun tk_test_extra(): I32 => 231
+  fun tk_test_no_seq(): I32 => 227
+  fun tk_test_seq_scope(): I32 => 228
+  fun tk_test_try_no_check(): I32 => 229
+  fun tk_test_aliased(): I32 => 230
+  fun tk_test_updatearg(): I32 => 231
+  fun tk_test_extra(): I32 => 232
 
   fun string(token_id: TokenId): String val =>
     match token_id
@@ -506,14 +514,15 @@ primitive TokenIds
     | 221 => "TK_VIEWSEG"
     | 222 => "TK_VIEWSIBS"
     | 223 => "TK_VIEWFORCED"
-    | 224 => "TK_NEWLINE"  // Used by parser macros
-    | 225 => "TK_FLATTEN"  // Used by parser macros for tree building
-    | 226 => "TK_TEST_NO_SEQ"
-    | 227 => "TK_TEST_SEQ_SCOPE"
-    | 228 => "TK_TEST_TRY_NO_CHECK"
-    | 229 => "TK_TEST_ALIASED"
-    | 230 => "TK_TEST_UPDATEARG"
-    | 231 => "TK_TEST_EXTRA"
+    | 224 => "TK_OMITTEDARG"
+    | 225 => "TK_NEWLINE"  // Used by parser macros
+    | 226 => "TK_FLATTEN"  // Used by parser macros for tree building
+    | 227 => "TK_TEST_NO_SEQ"
+    | 228 => "TK_TEST_SEQ_SCOPE"
+    | 229 => "TK_TEST_TRY_NO_CHECK"
+    | 230 => "TK_TEST_ALIASED"
+    | 231 => "TK_TEST_UPDATEARG"
+    | 232 => "TK_TEST_EXTRA"
     else
       "TK_UNKNOWN"
     end

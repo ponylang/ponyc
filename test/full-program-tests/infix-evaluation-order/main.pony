@@ -72,7 +72,10 @@ interface _DefaultAdd
   fun add(x: U64 = 99): U64
 
 interface val _SideDefaultAdd
-  fun box add(x: U64 = _Log.u("sdef.u64.D", 9)): U64
+  fun box add(x: U64 = _Log.u("sdef.trait.D", 5)): U64
+
+primitive _SideDefaultVal
+  fun add(x: U64 = _Log.u("sdef.val.D", 9)): U64 => x + 1
 
 class _SideDefaultNum
   let _env: Env
@@ -384,9 +387,9 @@ actor Main
     let s1 = (_Log(_env, "sdef.in.L"); _SideDefaultNum(_env)) +
       _u("sdef.in.R", 1)
 
-    // Generic _SideDefaultAdd instantiated with U64 evaluates receiver before
-    // omitted default.
-    let s2 = _gen_side_def_add[U64]({(): U64 => _Log(env, "sdef.u64.L"); 1 })
+    // Generic _SideDefaultAdd evaluates receiver before omitted default.
+    let s2 = _gen_side_def_add[_SideDefaultVal](
+      {(): _SideDefaultVal => _Log(env, "sdef.val.L"); _SideDefaultVal })
     _Log(_env, s1.string() + "," + s2.string())
 
     // Generic iftype jumping operands in + and short-circuit and.

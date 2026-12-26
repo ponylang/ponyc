@@ -854,11 +854,12 @@ class \nodoc\ iso _SigHelpObjectAndLambdaTest is UnitTest
 
 class \nodoc\ iso _SigHelpDefaultValueTest is UnitTest
   """
-  A call that leaves out its arguments has default values as arguments. On its
-  callee, help shows the called method, as it does for a method without
-  parameters, unless the compiler added the call, as in `String` for
-  `String.create()`. On a default value in a declaration, help doesn't show the
-  declared method, even if a call above it uses that default value.
+  A call that leaves out its arguments has default values as arguments, or,
+  through a trait, nodes without a value. On its callee, help shows the called
+  method, as it does for a method without parameters, unless the compiler added
+  the call, as in `String` for `String.create()`. On a default value in a
+  declaration, help doesn't show the declared method, even if a call above it
+  uses that default value.
   """
   let _server: _LspTestServer
 
@@ -881,6 +882,15 @@ class \nodoc\ iso _SigHelpDefaultValueTest is UnitTest
           0
           where expected_full_label' =
             "fun box with_default(n: U32 val = U32(16)): None val")
+        _SigHelpChecker(
+          83,
+          6,
+          "with_default",
+          0
+          where expected_full_label' =
+            "fun box with_default(n: U32 val = 24): None val")
+        _SigHelpChecker(84, 6, None)
+        _SigHelpChecker(84, 22, "fun box after(", 1)
         _SigHelpChecker(38, 4, "new ref create(n: U32", 0)
         _SigHelpChecker(53, 4, "fun box apply(", 0)
         _SigHelpChecker(36, 13, "fun box string(", 0)

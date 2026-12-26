@@ -279,9 +279,10 @@ bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
 
 /**
  * Like is_subtype_fun, but `sub` can need a concrete type argument where
- * `super` doesn't. For a caller that checks a call's type arguments separately.
+ * `super` doesn't, and their default arguments don't matter. For a caller that
+ * checks the type arguments and the omitted arguments of a call separately.
  */
-bool is_subtype_fun_ignore_concrete(ast_t* sub, ast_t* super,
+bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt);
 
 /**
@@ -314,6 +315,28 @@ void subtype_count_work(bool on);
  */
 bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
   errorframe_t* errorf);
+
+/** How a call gets the argument for a parameter that it omits. */
+typedef enum
+{
+  // It can't omit the argument.
+  DEFAULT_NONE,
+  // The method that runs evaluates its own default argument.
+  DEFAULT_CALLEE,
+  // The caller passes its own location (`= __loc`).
+  DEFAULT_LOC
+} default_kind_t;
+
+default_kind_t param_default_kind(ast_t* param);
+
+/**
+ * Whether a call that is checked against `super` can omit the arguments that
+ * `super` allows it to when `sub` runs. Each parameter for which `super` has a
+ * default argument needs one of the same kind in `sub`. Looks only at the
+ * parameters that both have. Adds a frame to `errorf` for the first one that
+ * fails.
+ */
+bool method_defaults_compatible(ast_t* sub, ast_t* super, errorframe_t* errorf);
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt);
 

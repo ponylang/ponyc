@@ -1,2 +1,2 @@
-C:    iface default
-G[Hi]: iface default
+C:    Hi default
+G[Hi]: Hi default

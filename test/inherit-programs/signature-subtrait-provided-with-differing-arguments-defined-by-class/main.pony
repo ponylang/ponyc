@@ -1,7 +1,7 @@
 // Sub gets Gen's methods under two sets of type arguments and defines neither.
 // Resolved defines both, and TakesMiddle gets both from Middle. Expects those
-// methods, also in calls through Sub, Gen[U8] and Gen[String]. A call through
-// a trait uses that trait's default argument.
+// methods, also in calls through Sub, Gen[U8] and Gen[String], with their own
+// default arguments.
 trait Gen[A: Any val]
   fun label(x: U8 = 3): String => "gen" + x.string()
   fun grouped[T: Any val](): String => "gen"

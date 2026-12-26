@@ -1,3 +1,228 @@
+## Fix calls that ran the wrong default argument
+
+A call that leaves out an argument now runs the default argument of the method that runs. Before, it ran the default argument of the receiver's static type. For a union or an intersection, that was the first member that fit, so the order of the members could change the result.
+
+```pony
+trait T
+  fun foo(x: String = "trait"): String
+  fun bar(): String => foo()
+
+class C is T
+  new create() => None
+  fun foo(x: String = "class"): String => x
+
+class D
+  fun foo(x: String = "other"): String => x
+
+actor Main
+  new create(env: Env) =>
+    let t: T = C
+    let u: (D | C) = C
+    env.out.print(t.foo() + " " + C.bar() + " " + u.foo())
+```
+
+This printed `trait class other`. It now prints `class class class`.
+
+The same goes for a call on a type parameter, for a behavior or a constructor that is called through a trait, and for a call in generic code to a method with `iftype` specializations. That call ran the body of a specialization with the default argument of the method without a guard. It now runs the default argument of the specialization.
+
+A partial application that leaves out the argument, such as `t~foo()`, still uses the default argument of the receiver's static type.
+
+## Fix valid calls rejected because of an omitted argument
+
+A call that leaves out an argument was rejected in these cases, although the default argument can't cause a problem:
+
+- The default argument isn't sendable, and the receiver is an `iso` or a `trn`, or comes from outside of the `recover` block that the call is in. A default argument can't use anything of the caller's, so the call is safe. The same goes for a constructor call whose result has to become an `iso`, `trn` or `val`.
+- The call is made while a field is consumed. The default argument of the receiver's static type uses that field, but no default argument that can run does.
+- The call is in a `_final` method. The default argument of the receiver's static type sends a message, but no default argument that can run does.
+- The call is in a `\noalloc\` method. The default argument of the receiver's static type allocates, but no default argument that can run does.
+
+In a `_final` method, or while a field is consumed, `ponyc` has to know which types the receiver can have. If it only knows a trait or an interface, the call is still an error.
+
+This program compiles now:
+
+```pony
+class C
+  new create() => None
+  fun ref fill(from: Array[U8] = Array[U8]) => None
+
+primitive P
+  fun apply(c: C iso): C iso^ =>
+    c.fill()
+    consume c
+```
+
+## Require matching default arguments in subtypes
+
+If a method of a trait or an interface has a default argument for a parameter, a type that provides the trait or interface, or is used as one, must now have a default argument for that parameter in its own method. The values can differ. Without this rule, a call could leave out an argument for which the method that runs has no default. A `= __loc` default only matches another `= __loc`.
+
+```pony
+use "random"
+
+// Before
+class Counter is Random
+  var _n: U64
+  new create(x: U64, y: U64) => _n = x + y
+  fun ref next(): U64 => _n = _n + 1; _n
+
+// After
+class Counter is Random
+  var _n: U64
+  new create(x: U64 = 5489, y: U64 = 0) => _n = x + y
+  fun ref next(): U64 => _n = _n + 1; _n
+```
+
+The same goes for a lambda and for a partial application that is used as such an interface. A partial application takes its default arguments from the method that it applies.
+
+```pony
+interface val Handler
+  fun apply(req: String, status: U16 = 200): String
+
+primitive Replies
+  // Before
+  fun reply(req: String, status: U16): String => req + status.string()
+
+  // After
+  fun reply(req: String, status: U16 = 200): String => req + status.string()
+
+primitive Handlers
+  fun partial(): Handler => Replies~reply()
+
+  // Before
+  fun lambda(): Handler => {(req, status) => req + status.string()}
+
+  // After
+  fun lambda(): Handler => {(req, status = 200) => req + status.string()}
+```
+
+In the standard library, this affects your own implementations of these types:
+
+- `Random`: `create`
+- `ResizableSeq`: `create`, `append` and `concat`
+- `InputStream`: `apply`
+- `TCPBackend`: `listen`, `connect` and `sendv`
+- `UDPBackend`: `bind`
+- `ConnectedUDPBackend`: `bind` and `connect`
+
+A `match`, an `as` or an `iftype` can also give another result, without an error. A type that lacks a default argument that an interface has isn't that interface anymore:
+
+```pony
+interface Greeter
+  fun greet(name: String = "you"): String
+
+class Hello
+  new create() => None
+  fun greet(name: String): String => "Hello, " + name
+
+actor Main
+  new create(env: Env) =>
+    let x: Any ref = Hello
+    match x
+    | let g: Greeter => env.out.print(g.greet("me"))
+    else env.out.print("not a Greeter")
+    end
+```
+
+This printed `Hello, me`. It now prints `not a Greeter`, until `Hello.greet` has a default argument.
+
+An `iftype` specialization must have a default argument wherever the method without a guard has one. The rule for `= __loc` is the same.
+
+```pony
+// Before
+class C[A: Any val]
+  fun f(x: USize): USize iftype A <: U8 => x
+  fun f(x: USize = 7): USize => x
+
+// After
+class C[A: Any val]
+  fun f(x: USize = 7): USize iftype A <: U8 => x
+  fun f(x: USize = 7): USize => x
+```
+
+A specialization can still have a default argument that the method without a guard doesn't have. If the type arguments select it, a call can leave out the argument. That is now an error if the program also uses the type with a type argument that differs only in a `^`, such as `Cell[String iso]` and `Cell[String iso^]`, and only one of the two selects that specialization. `ponyc` compiles one method for both types. Before, such a call could run the wrong specialization. To fix the error, use the same type argument in both places.
+
+## Check every member's default argument when a call on a union or an intersection omits one
+
+A call on a union can only leave out an argument if the method of every member has a default argument for it. Before, some of these calls compiled in one order of the members, and passed the default argument of one member to the method of another.
+
+```pony
+class Foo
+  fun string(x: String = "foo"): String => x
+
+class Bar
+  fun string(x: String): String => x
+
+primitive P
+  // Before
+  fun apply(x: (Foo | Bar)): String => x.string()
+
+  // After
+  fun apply(x: (Foo | Bar)): String => x.string("foo")
+```
+
+A call on an intersection can leave out an argument if the method of at least one member has a default argument for it. In both cases, the call is an error if some of the default arguments are `= __loc` and others aren't.
+
+A partial application, such as `x~string()`, doesn't follow these rules yet.
+
+## Check the default arguments that can run in `_final` and `\noalloc\` methods
+
+In a `_final` method, a call that leaves out an argument is now an error if the default argument that runs can send a message or create an actor. Before, `ponyc` checked the default argument of the receiver's static type.
+
+In a release build, a call in a `\noalloc\` method that goes through a trait, an interface, a union or an intersection and leaves out an argument is now an error if a default argument that can run allocates.
+
+The same goes for such a call in a method without `\noalloc\` that a `\noalloc\` method calls. There, `ponyc` accepts only these default arguments: a number literal such as `5`, `true` or `false`, a string literal, a primitive without a constructor of its own, a constructor call on a number type such as `U64(5)`, or an operator on any of the numbers or `Bool`s in this list. The default argument is also rejected if its conversion to the parameter's type allocates. For example, a `U64` that becomes a `(U64 | None)` allocates.
+
+To fix the error, write the argument in the call:
+
+```pony
+actor Log
+  new create() => None
+
+interface val Cleaner
+  fun clean(log: (Log | None) = None)
+
+primitive Loud
+  fun clean(log: (Log | None) = Log) => None
+
+primitive Use[A: Cleaner]
+  // Before
+  fun apply(a: A) => a.clean()
+
+  // After
+  fun apply(a: A) => a.clean(None)
+
+class File
+  fun _final() => Use[Loud](Loud)
+```
+
+## Add `TokenIds.tk_omittedarg` to `pony_compiler`
+
+`TokenIds.tk_omittedarg()` is the ID of the node for an argument that a call leaves out and that the method that runs fills in.
+
+```pony
+fun describe(arg: AST box): String =>
+  if arg.id() == TokenIds.tk_omittedarg() then
+    "the default argument of the method that runs"
+  else
+    TokenIds.string(arg.id())
+  end
+```
+
+## Change how `pony_compiler` represents an argument that a call leaves out
+
+When a call leaves out an argument, the argument in the AST can now be a node with the ID `TokenIds.tk_omittedarg()`. It has no children and no type. Before, it was a copy of a default argument. It is still a copy if the receiver's type is one class, actor, primitive or struct and the method has no `iftype` specializations. For `= __loc`, it is still the caller's location. `AST.visit` and `PositionIndex` skip the new node and the copies.
+
+```pony
+// Before
+let value = arg.child() as AST box
+
+// After
+if arg.id() != TokenIds.tk_omittedarg() then
+  let value = arg.child() as AST box
+end
+```
+
+The values of the tokens after `tk_omittedarg` in `TokenIds`, such as `tk_newline`, change. Use the methods of `TokenIds` and not the numbers.
+
 ## Fix writes to a `val` through the value of a `try`, `with`, or loop
 
 Some code runs after the value of an expression has been evaluated: the `then` clause of a `try`, the `dispose` calls of a `with` block, and the condition of a loop, which includes `has_next` in a `for` loop. That code could move an `iso` or a `trn` object into a `val`, while the value of the expression was still an `iso` or a `trn`. The program could then change the `val`. This one printed `5`:
@@ -551,7 +776,7 @@ let l = {() =>
 
 ## Reject `return` in a default argument of a lambda or an object literal's method
 
-The caller evaluates a default argument. `ponyc` rejected a `return` in one for the methods of a type, but not for a lambda or for a method of an object literal. There, the `return` returned from the caller, and nothing compared its value with the result type of the caller. This program compiled and crashed when it ran, because `go` returned a `U8` where a `String` was expected:
+A default argument isn't part of a method's body, so a `return` in one has nothing to return from. `ponyc` rejected a `return` in one for the methods of a type, but not for a lambda or for a method of an object literal. There, the `return` returned from the caller, and nothing compared its value with the result type of the caller. This program compiled and crashed when it ran, because `go` returned a `U8` where a `String` was expected:
 
 ```pony
 class C
@@ -2608,8 +2833,8 @@ After:
 
 ```pony
 class MyBackend is TCPBackend
-  fun ref listen(host: String, port: String, ip_version: IPVersion)
-    : AsioEventID
+  fun ref listen(host: String, port: String,
+    ip_version: IPVersion = DualStack): AsioEventID
   =>
     // ...
 ```
@@ -5063,36 +5288,6 @@ struct S is T
 
 A default method that uses `this` only to call methods on it, directly or through a chain such as `this.>g().h()`, or that compares it with `is`, `isnt`, or `digestof`, still works in a struct. The other uses of `this` as a value, such as returning it, storing it in a field, or passing it as an argument, were already errors in a struct on 0.78.2. They are now reported at `this` in the trait's method, with the message `a struct can't inherit a method that uses 'this' as a value` and a note naming the struct, once for each struct that takes the method.
 
-## Calls in a trait's default methods use the trait's default arguments
-
-Inside a trait's default method, a call that leaves out an argument now uses the default argument the trait declares, even in a class that overrides the called method with a different default. A call through a value typed as the trait already used the trait's default on 0.78.2.
-
-```pony
-trait T
-  fun foo(x: String = "trait"): String
-  fun bar(): String => foo()
-
-class C is T
-  new create() => None
-  fun foo(x: String = "class"): String => x
-
-actor Main
-  new create(env: Env) =>
-    let t: T = C
-    env.out.print(t.foo() + " " + C.bar())
-```
-
-This printed `trait class`. It now prints `trait trait`. To keep the class's default, pass the argument, or override the calling method in the class:
-
-```pony
-class C is T
-  new create() => None
-  fun foo(x: String = "class"): String => x
-  fun bar(): String => foo()
-```
-
-This prints `trait class`.
-
 ## Reject inheriting a default method from a trait provided with two sets of type arguments
 
 A class, actor, struct, primitive or object literal that provides one trait twice with different type arguments, and takes a default method from that trait without defining the method itself, is now rejected. On 0.78.2 it compiled, and when the method's body used the type arguments, which ones it used depended on the order of the provides list:
@@ -5769,7 +5964,7 @@ use l = "lib"
 trait S1 is l.T0
 ```
 
-This program failed with "can't lookup fields or methods on private types from other modules". It now compiles. ponyc checks the default once, where it is written, and a call through `S1` uses that default. The same now holds for a method that a trait takes from two others that each give it a body.
+This program failed with "can't lookup fields or methods on private types from other modules". It now compiles. ponyc checks the default once, where it is written. The same now holds for a method that a trait takes from two others that each give it a body.
 
 ## Fix compiler crash on uninitialized var in while conditions, tuple destructuring, and tuple matches
 
@@ -12424,8 +12619,6 @@ primitive Q[A: C #read]
 
 Test `C ref` before `(C ref | C box)`. A `C ref` now takes the first of two `iftype` branches that test them, without an error. As guards of a method, the second one is an error, because it can't be reached.
 
-If the members' methods have different default arguments, a call that leaves out the argument uses the default of the first member. For `(K ref | I box)`, that was `I`'s default and is now `K`'s. There is no error for this.
-
 ## Reject conflicting `iftype` specializations from two provided types
 
 When a type lists two traits or interfaces that have the same method, their `iftype` specializations of it must now have the same guards, in the same order. Otherwise, the type must have its own unguarded method and at least one specialization. A specialization doesn't count if its guard always holds or never holds for the type arguments. Before, `ponyc` accepted some types where the specializations differ.
@@ -16291,9 +16484,9 @@ actor Main
     env.out.print("done")
 ```
 
-## Change the default argument used by some calls through a trait
+## Change the default argument of some methods that a type takes from two traits
 
-A trait can inherit a method from two traits that write the same default argument, but with a different value, because the default depends on a type argument. If you call the method through the trait that inherits it and leave out the argument, `ponyc` uses one of the two defaults. For some traits it now uses the other one, so the call can give a different result. This can happen when one of the declarations has an `iftype` guard that is always true for the type arguments in the provides list.
+A type can take a method from two traits that write the same default argument, but with a different value, because the default depends on a type argument. The type gets one of the two defaults. For some types that is now the other one, so a call that leaves out the argument can give a different result. This can happen when one of the declarations has an `iftype` guard that is always true for the type arguments in the provides list.
 
 ```pony
 trait val Size
@@ -16315,7 +16508,7 @@ trait SmallReader[A: Size val] is Reader[A]
 trait Both is (SmallReader[Small] & Reader[Large])
 ```
 
-For a `Both`, `read()` used the default from `SmallReader[Small]`, which is 8. It now uses the default from `Reader[Large]`, which is 16.
+For a class that takes `read` from `Both`, `read()` used the default from `SmallReader[Small]`, which is 8. It now uses the default from `Reader[Large]`, which is 16.
 
 To choose the default yourself, declare the method in the trait, with its body:
 

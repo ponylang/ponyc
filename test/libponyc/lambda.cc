@@ -16854,8 +16854,8 @@ TEST_F(LambdaTest, ReturnFromLambdaInFieldInitialiserOrDefaultArgument)
 
 TEST_F(LambdaTest, ReturnInDefaultArgumentOfLiteral)
 {
-  // The caller evaluates the default argument, so the `return` would return
-  // from the caller.
+  // A default argument isn't part of a method's body, so there is nothing to
+  // return from.
   for(const char* value : {
     "{(p: U8 = (if true then return U8(2) end; 3)): U8 => p}",
     "@{(p: U8 = (if true then return U8(2) end; 3)): U8 => p}",

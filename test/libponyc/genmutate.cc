@@ -7545,9 +7545,9 @@ TEST_F(GenMutateCodegenTest, MutationSelectorKeepsSignatureDefaultsSeparate)
 }
 
 
-// A mutation annotation on a method without a body applies to that
-// signature's own default argument, which a call through the trait or
-// interface type uses. Line 8 is the unannotated control.
+// A call through a trait or an interface runs the default argument of the
+// object's own method. So the default arguments of methods without a body have
+// no mutations, whatever their annotations select.
 TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureDefaults)
 {
   const char* src =
@@ -7577,21 +7577,41 @@ TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureDefaults)
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
   DO(test_compile(src, "ir"));
 
-  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
-  EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
-  EXPECT_EQ(count_category_at_file("", 4, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 4, "uoi"), 0u);
-  EXPECT_EQ(count_category_at_file("", 6, "aor"), 0u);
-  EXPECT_EQ(count_category_at_file("", 6, "uoi"), 0u);
-  EXPECT_GT(count_category_at_file("", 8, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 8, "uoi"), 0u);
-  EXPECT_EQ(count_category_at_file("", 10, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 10, "uoi"), 0u);
+  for(size_t line : {2, 4, 6, 8, 10})
+  {
+    SCOPED_TRACE(line);
+    EXPECT_EQ(count_category_at_file("", line, "aor"), 0u);
+    EXPECT_EQ(count_category_at_file("", line, "uoi"), 0u);
+  }
+
   // Impl's own default and body.
   EXPECT_GT(count_category_at_file("", 12, "aor"), 0u);
   EXPECT_GT(count_category_at_file("", 12, "uoi"), 0u);
   EXPECT_GT(count_category_at_file("", 13, "aor"), 0u);
   EXPECT_GT(count_category_at_file("", 13, "uoi"), 0u);
+}
+
+
+// A partial application still copies the default argument of the receiver's
+// static type (ponylang/ponyc#4088), with the annotation of that method.
+TEST_F(GenMutateCodegenTest, MutationSelectorOnDefaultOfPartialApplication)
+{
+  const char* src =
+    "trait OnlyT\n"
+    "  fun \\mutate_only(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "primitive Impl is OnlyT\n"
+    "  fun f(x: U64 = 0): U64 => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: OnlyT val = Impl\n"
+    "    a~f()()\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
 }
 
 
@@ -7603,7 +7623,7 @@ TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessBehaviorDefault)
     "interface tag Plain\n"
     "  be go(x: U64 = U64(5) + 1)\n"
     "actor Impl\n"
-    "  be go(x: U64 = 0) => None\n"
+    "  be \\mutate_only(aor)\\ go(x: U64 = U64(5) + 1) => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let r: Recv = Impl; r.go()\n"
@@ -7613,26 +7633,72 @@ TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessBehaviorDefault)
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
   DO(test_compile(src, "ir"));
 
-  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
-  EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
-  EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 4, "uoi"), 0u);
+  // Each call runs the default argument of Impl's go.
+  for(size_t line : {2, 4})
+  {
+    SCOPED_TRACE(line);
+    EXPECT_EQ(count_category_at_file("", line, "aor"), 0u);
+    EXPECT_EQ(count_category_at_file("", line, "uoi"), 0u);
+  }
+
+  EXPECT_GT(count_category_at_file("", 6, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 6, "uoi"), 0u);
 }
 
 
-// A trait that provides Sig without redeclaring f keeps Sig's selector on
-// Sig's default, for a call through that trait.
-TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureThroughSubtrait)
+// The default argument that a call through a trait runs keeps the annotation of
+// the method that it was inherited with. The method that the compiler makes to
+// evaluate it has no mutations of its own.
+TEST_F(GenMutateCodegenTest, MutationSelectorOnInheritedDefaultByAnnotation)
+{
+  struct { const char* annotation; bool aor; bool uoi; } cases[] = {
+    {"", true, true}, {"\\mutate_only(aor)\\ ", true, false},
+    {"\\mutate_only(uoi)\\ ", false, true},
+    {"\\mutate_except(aor)\\ ", false, true},
+    {"\\nomutate\\ ", false, false}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.annotation);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait Sig\n"
+      "  fun " + std::string(c.annotation) + "f(\n"
+      "    x: U64 = U64(5) + 1): U64\n"
+      "  =>\n"
+      "    x\n"
+      "primitive Impl is Sig\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let s: Sig val = Impl; s.f()\n";
+
+    opt.mutate = true;
+    opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI | MUTATE_OP_RVR;
+    DO(test_compile(src.c_str(), "ir"));
+
+    EXPECT_EQ(count_category_at_file("", 3, "aor") > 0, c.aor);
+    EXPECT_EQ(count_category_at_file("", 3, "uoi") > 0, c.uoi);
+    EXPECT_EQ(count_category_at_file("", 3, "rvr"), 0u);
+  }
+}
+
+
+// A type that inherits f through a trait which doesn't redeclare it keeps Sig's
+// selector on Sig's default, for a call through that trait. The other methods
+// of the type don't have it.
+TEST_F(GenMutateCodegenTest, MutationSelectorOnInheritedDefaultThroughSubtrait)
 {
   const char* src =
     "trait Sig\n"
-    "  fun \\mutate_only(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "  fun \\mutate_only(aor)\\ f(x: U64 = U64(5) + 1): U64 => x\n"
     "trait Sub is Sig\n"
+    "  fun g(x: U64 = 0): U64\n"
     "primitive Impl is Sub\n"
-    "  fun f(x: U64 = 0): U64 => x\n"
+    "  fun g(x: U64 = U64(5) + 1): U64 => x\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let s: Sub val = Impl; s.f()\n";
+    "    let s: Sub val = Impl; s.f(); s.g()\n";
 
   opt.mutate = true;
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
@@ -7640,6 +7706,8 @@ TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureThroughSubtrait)
 
   EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
+  EXPECT_GT(count_category_at_file("", 6, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 6, "uoi"), 0u);
 }
 
 

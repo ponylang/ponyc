@@ -13,7 +13,7 @@ class \nodoc\ _FBPartialThenPartial is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     AsioEvent.none()
@@ -30,7 +30,7 @@ class \nodoc\ _FBPartialThenPartial is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     Array[AsioEventID]
@@ -55,7 +55,7 @@ class \nodoc\ _FBPartialThenPartial is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize)
   =>
     let step = _step

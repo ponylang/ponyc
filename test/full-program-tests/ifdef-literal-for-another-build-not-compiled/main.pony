@@ -101,11 +101,22 @@ interface val HasG
 class val G is HasG
   fun g(): USize => 1
 
-// A call on the union uses the default argument of the first literal, although
-// no value of that literal exists. So the literals in the default argument are
-// needed, except for the one that an ifdef in it leaves out.
+// The type of x is a union of two literals, and a call on it can omit the
+// argument because both have a default argument. No value of the first literal
+// exists, so its default argument isn't compiled.
 primitive Defaults
   fun apply(): I32 =>
+    let x =
+      ifdef "never" then
+        object fun f(g: I32 = @missing()): I32 => @missing() + g end
+      else
+        object fun f(g: I32 = 20): I32 => g + 1 end
+      end
+    x.f()
+
+  // A partial application still uses the default argument of the first literal,
+  // with the literals in it (ponylang/ponyc#4088).
+  fun partially(): I32 =>
     let x =
       ifdef "never" then
         object
@@ -125,7 +136,35 @@ primitive Defaults
           fun f(g: {(): I32} val = {(): I32 => 20}): I32 => g() + 1
         end
       end
-    x.f()
+    x~f()()
+
+  // In this function and the next one, x never has a value in this build. So
+  // the default argument of its literal isn't compiled. The call is on a type
+  // parameter here, and through an interface in the next one.
+  fun on_type_parameter(): I32 =>
+    let x =
+      ifdef "never" then
+        object fun f(y: I32 = @missing()): I32 => y end
+      else
+        return 2
+      end
+    _call(x)
+
+  fun through_interface(): I32 =>
+    let x =
+      ifdef "never" then
+        object fun f(y: I32 = @missing()): I32 => y end
+      else
+        return 2
+      end
+    _call_any(x)
+
+  fun _call[A: HasDefault #read](a: A): I32 => a.f()
+
+  fun _call_any(a: HasDefault box): I32 => a.f()
+
+interface HasDefault
+  fun f(y: I32 = 1): I32
 
 actor Traced
   be apply(size: USize) =>
@@ -199,8 +238,12 @@ actor Main
       @pony_exitcode(6)
     elseif (P.default() != 3) or (P.default(HasF) != 9) then
       @pony_exitcode(10)
-    elseif Defaults() != 11 then
+    elseif (Defaults() != 21) or (Defaults.partially() != 11) then
       @pony_exitcode(11)
+    elseif (Defaults.on_type_parameter() != 2) or
+      (Defaults.through_interface() != 2)
+    then
+      @pony_exitcode(12)
     elseif P.arrays(HasF) != 10 then
       @pony_exitcode(7)
     else

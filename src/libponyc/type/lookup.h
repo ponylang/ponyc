@@ -198,6 +198,29 @@ bool lookup_mixes_kinds(ast_t* type, const char* name);
 bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
   token_id this_cap, deferred_reification_t* method, ast_t* typeargs);
 
+// How a call can get an argument that it omits.
+typedef enum
+{
+  OMITTED_NONE,   // it can't: a default argument is missing
+  OMITTED_CALLEE, // the method that runs evaluates its default argument
+  OMITTED_LOC,    // `__loc`, the location of the call
+  OMITTED_MIXED   // it can't: some methods have `__loc`, others don't
+} omitted_default_t;
+
+// How a call of `name` on `type` at `from` can get the argument that it omits
+// for the parameter at `index`. Every member of a union needs a default
+// argument there. In an intersection, one member is enough, because an object
+// satisfies all of them. `typeargs` is all the method type arguments of the
+// call, or NULL. A member of an intersection doesn't count if the receiver or
+// `typeargs` can't be used with its method. If that is true for every member,
+// they all count. This assumes that the arguments allow receiver recovery. The
+// order of the members doesn't matter. With OMITTED_NONE, sets `*missing` to a
+// parameter without a default argument, or to NULL if there is none. Reports no
+// errors.
+omitted_default_t lookup_omitted_default(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, size_t index,
+  ast_t** missing);
+
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When
 // `lookup` returns NULL for a type that has the member, it has already

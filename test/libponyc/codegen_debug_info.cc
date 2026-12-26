@@ -401,6 +401,55 @@ TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
     << local_variable_file(module, "y", 23);
 }
 
+TEST_F(CodegenDebugInfoTest, InheritedDefaultArgumentNamesItsFile)
+{
+  // C takes h from the trait of defaulted.pony, with the default at line 10.
+  // The call runs a method that the compiler makes from that default.
+  add_module_path("defaulted", FIXTURE("defaulted"));
+
+  const char* src =
+    "use d = \"defaulted\"\n"
+    "class C is d.Defaulted\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: d.Defaulted = C\n"
+    "    t.h()";
+
+  TEST_COMPILE(src);
+
+  std::vector<LLVMModuleRef> modules;
+  modules.push_back(compile->module);
+  for(size_t i = 0; i < compile->per_module_count; i++)
+    if(compile->per_module_states[i].module != compile->module)
+      modules.push_back(compile->per_module_states[i].module);
+
+  size_t found = 0;
+  for(LLVMModuleRef module : modules)
+  {
+    for(LLVMValueRef f = LLVMGetFirstFunction(module); f != NULL;
+      f = LLVMGetNextFunction(f))
+    {
+      size_t len = 0;
+      std::string name(LLVMGetValueName2(f, &len), len);
+      LLVMMetadataRef sp = LLVMGetSubprogram(f);
+      if((LLVMGetFirstBasicBlock(f) == NULL) || (sp == NULL) ||
+        (name.find("h$$d0") == std::string::npos))
+        continue;
+
+      found++;
+      ASSERT_TRUE(ends_with(file_of(sp), "/defaulted.pony")) << file_of(sp);
+      ASSERT_EQ(10u, LLVMDISubprogramGetLine(sp));
+
+      for(auto& loc : body_locations(f))
+      {
+        ASSERT_TRUE(ends_with(loc.first, "/defaulted.pony")) << loc.first;
+        ASSERT_EQ(10u, loc.second);
+      }
+    }
+  }
+  ASSERT_GT(found, 0u);
+}
+
 // LLVM discards a module's debug info when the module doesn't give its
 // version.
 TEST_F(CodegenDebugInfoTest, EachModuleGivesTheDebugInfoVersion)

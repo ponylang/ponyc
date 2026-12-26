@@ -558,8 +558,9 @@ class DefaultD
   fun box three() => None
 
 primitive DefaultArgument
-  // The default argument is that of the method without a guard, and it uses
-  // a private type of the other package.
+  // The call can omit the argument because each method that it can run has a
+  // default argument. The one of the interface in the other package uses a
+  // private type there. The object's own default argument runs.
   fun apply(x: ((NeedsMadeSpecialized & Specialization[U8]) |
     TakesAnySpecialized)): (U8 | None)
   =>

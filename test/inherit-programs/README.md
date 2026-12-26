@@ -55,8 +55,8 @@ literals.
 - `literal-identity-`: when two literals are the same type: `is`, `digestof`,
   shared classes, and the type parameters a literal takes (#6736).
 - `default-argument-`: default arguments of inherited methods: where they are
-  checked (once, in the trait that declares them), which trait's default a
-  call uses, and defaults that depend on themselves.
+  checked (once, in the trait that declares them), which method's default a
+  call runs, and defaults that depend on themselves.
 - `source-location-`: `__loc` in inherited code and in anonymous classes.
 - `mutation-`: inherited methods whose signatures carry mutation-testing
   annotations such as `\nomutate\`. The programs compile without `--mutate`,

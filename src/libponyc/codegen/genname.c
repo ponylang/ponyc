@@ -550,6 +550,8 @@ const char* genname_export(ast_t* module, const char* type, const char* name,
   //
   // A bare method named c_api has the symbol pkg$Type$c_api, or
   // pkg$Type$c_api__Arg if it's generic. Neither has a '$' right after c_api.
+  // The methods that reach makes for a call that omits its arguments have '$$'
+  // there, and no method's name starts with a '$'.
   printbuf_t* buf = printbuf_new();
   package_append(buf, module, type);
   printbuf(buf, "%s$c_api$%s", type, name);

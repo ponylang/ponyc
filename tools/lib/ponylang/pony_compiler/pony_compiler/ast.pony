@@ -506,12 +506,12 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     Visit all child nodes of this node, not this node itself. Skips nodes for
     which `is_inherited_code()` is true (their text is visited in the trait or
-    interface where it is written), default arguments that the compiler copied
-    into a call (their text is visited in the parameter), as well as synthetic
-    bindings and wrapper assignments generated when lowering object literal
-    fields and lambda captures (the anonymous type holds the declared `TK_FLET`/
-    `TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser expressions are
-    still visited).
+    interface where it is written), the arguments that a call omits, except for
+    `= __loc` (the text of the default argument is visited in the parameter), as
+    well as synthetic bindings and wrapper assignments generated when lowering
+    object literal fields and lambda captures (the anonymous type holds the
+    declared `TK_FLET`/`TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser
+    expressions are still visited).
 
     Skips a node that is from another file than its parent, with everything
     below it. The exception is a `TK_METHODGROUP`: it can have the position of a
@@ -553,7 +553,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     for child' in children() do
       if child'._from_same_source(source') and
         not child'.is_inherited_code() and
-        not child'._is_copied_default() and
+        not child'._is_omitted_argument() and
         not child'._is_synthetic_literal_field_node()
       then
         if filter_none and (child'.id() == TokenIds.tk_none()) then
@@ -633,13 +633,15 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun _is_literal_field_wrapper_assign(child': AST box): Bool =>
     (child'.id() == TokenIds.tk_assign()) and _is_literal_fields_seq()
 
-  fun _is_copied_default(): Bool =>
+  fun _is_omitted_argument(): Bool =>
     """
-    Whether the compiler copied this node, an argument of a call, from the
-    default value of the parameter.
+    Whether this node stands for an argument that a call omits: a copy of the
+    default argument, or a `TK_OMITTEDARG` if the method that runs evaluates its
+    own. Returns `false` for `= __loc`.
     """
-    // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`.
-    has_annotation("ponyint_copied_default")
+    (id() == TokenIds.tk_omittedarg()) or
+      // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`.
+      has_annotation("ponyint_copied_default")
 
   fun _is_inferred_local_type(): Bool =>
     """

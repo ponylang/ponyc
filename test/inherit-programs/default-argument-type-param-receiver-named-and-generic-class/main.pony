@@ -1,6 +1,5 @@
 // T.run calls a.greet() with no argument, where a's type A is bounded by
-// Greeter. The call is written in T, so both C, which is T[Hi], and G[Hi] use
-// Greeter's default.
+// Greeter. Both C, which is T[Hi], and G[Hi] run Hi's own default.
 interface val Greeter
   fun greet(x: String = "iface default"): String
 

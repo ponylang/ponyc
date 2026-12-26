@@ -609,7 +609,8 @@ static bool check_body(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
     (ast_id(method_entity(method)) == TK_ACTOR)))
     return true;
 
-  // The caller evaluates the default arguments, so only the body runs here.
+  // The default arguments that a call uses are checked at the call
+  // (check_default_arg), so this checks only the body.
   return check_once(f, opt, in, method, check_callee_code,
     ast_childidx(method, 7));
 }
@@ -801,9 +802,6 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
     {
       // Any runtime receiver of an intersection satisfies every member, so one
       // safe member suffices. If none is safe, the error is the first one's.
-      // That is enough for the default argument that the language runs, but not
-      // for the one that codegen evaluates because of ponylang/ponyc#7243. The
-      // callers check that one too (check_omitted_arg).
       consumed_field_error_t first = {NULL, CONSUMED_FIELD_NO_ERROR};
       bool found = false;
 
@@ -1073,14 +1071,12 @@ static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
 }
 
 // Checks the default arguments that `arg` stands for. `arg` is an argument that
-// a call omits, or that a partial application's lambda passes on. The language
-// runs the default of the receiver's own method, so this checks the default of
-// each method that the call can run. In an intersection, one member whose
-// default for this parameter is safe suffices. It can be another member for
-// each argument. Codegen evaluates the copy in the call, which can be another
-// method's default, until ponylang/ponyc#7243 is fixed. So the callers have to
-// check the copy as well, unless it's the default that runs
-// (AST_FLAG_ONLY_DEFAULT).
+// a call omits, or that a partial application's lambda passes on. The default
+// of the receiver's own method runs, so this checks the default of each method
+// that the call can run. In an intersection, one member whose default for this
+// parameter is safe suffices. It can be another member for each argument. An
+// argument with AST_FLAG_ONLY_DEFAULT stands for one default only: a copy in a
+// call, or the one that the lambda passes on.
 static bool check_omitted_arg(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* arg)
 {
@@ -1100,26 +1096,26 @@ static bool check_omitted_arg(consumed_field_t* f, pass_opt_t* opt,
     ast_index(arg));
 }
 
-// Checks `arg`, a default argument copied into a call, and the defaults that it
-// stands for.
-static bool check_copied_default(consumed_field_t* f, pass_opt_t* opt,
+// Checks the default arguments that run for `arg`: a default argument copied
+// into a call, or a TK_OMITTEDARG.
+static bool check_default_arg(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* arg)
 {
-  // If the default that runs is the copy, the second run checks it as it's
-  // written, for the method that's called. The copy has lost the types that an
-  // iftype narrows its expressions to.
-  if(((in == NULL) || !ast_checkflag(arg, AST_FLAG_ONLY_DEFAULT)) &&
+  // In the second run, a copy is checked as it's written, for the method that's
+  // called. The copy has lost the types that an iftype narrows its expressions
+  // to.
+  if((ast_id(arg) != TK_OMITTEDARG) && (in == NULL) &&
     !check_callee_code(f, opt, in, arg))
     return false;
 
   return check_omitted_arg(f, opt, in, arg);
 }
 
-static bool is_copied_default(pass_opt_t* opt, ast_t* ast)
+static bool is_omitted_arg(pass_opt_t* opt, ast_t* ast)
 {
   return (ast_parent(ast) != NULL) &&
     (ast_id(ast_parent(ast)) == TK_POSITIONALARGS) &&
-    ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, opt->strtab);
+    arg_is_omitted(ast, opt->strtab);
 }
 
 // The iftype in `ast` that is written at the same place as `iftype`, or NULL.
@@ -1134,7 +1130,7 @@ static ast_t* find_iftype_at(pass_opt_t* opt, ast_t* ast, ast_t* iftype)
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(is_copied_default(opt, child))
+    if(is_omitted_arg(opt, child))
       continue;
 
     ast_t* found = find_iftype_at(opt, child, iftype);
@@ -1148,16 +1144,16 @@ static ast_t* find_iftype_at(pass_opt_t* opt, ast_t* ast, ast_t* iftype)
 
 // The iftype that `iftype` is a copy of, or `iftype` itself if it isn't in a
 // copied default argument. A default argument is copied into a call that omits
-// the argument, and into the lambda of a partial application. The copy has type
-// arguments in place of the type parameters, and its expressions no longer have
-// the types that an iftype narrows them to. The result can be a copy too.
-// Returns NULL if the default argument that was copied has no iftype at that
-// place.
+// the argument and can run only one method, and into the lambda of a partial
+// application. The copy has type arguments in place of the type parameters, and
+// its expressions no longer have the types that an iftype narrows them to. The
+// result can be a copy too. Returns NULL if the default argument that was
+// copied has no iftype at that place.
 static ast_t* written_iftype(pass_opt_t* opt, ast_t* iftype)
 {
   ast_t* def_arg = iftype;
 
-  while(!is_copied_default(opt, def_arg) &&
+  while(!is_omitted_arg(opt, def_arg) &&
     (ast_id(ast_parent(def_arg)) != TK_PARAM))
   {
     def_arg = ast_parent(def_arg);
@@ -1169,7 +1165,7 @@ static ast_t* written_iftype(pass_opt_t* opt, ast_t* iftype)
 
   ast_t* arg = def_arg;
 
-  if(!is_copied_default(opt, def_arg))
+  if(!is_omitted_arg(opt, def_arg))
   {
     // A method that a type takes from a trait is a copy too, but there is no
     // link to the trait's method. Where the type arguments don't decide the
@@ -1288,8 +1284,7 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
     if(repeat_in_unreached_cond(ast, child))
       continue;
 
-    if(is_copied_default(opt, child) ?
-      !check_copied_default(f, opt, in, child) :
+    if(is_omitted_arg(opt, child) ? !check_default_arg(f, opt, in, child) :
       !check_callee_code(f, opt, in, child))
       return false;
   }
@@ -1414,7 +1409,7 @@ bool consumed_field_call_error(consumed_field_t* f, pass_opt_t* opt,
 bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error)
 {
-  return has_error(f, opt, arg, check_copied_default, error);
+  return has_error(f, opt, arg, check_default_arg, error);
 }
 
 bool consumed_field_ffi_arg_error(consumed_field_t* f, pass_opt_t* opt,

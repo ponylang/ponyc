@@ -1141,7 +1141,8 @@ static bool runs_only(ast_t* receiver_type, ast_t* method)
 }
 
 // Records on `arg` the method that `param`'s default argument is from. `arg` is
-// the argument that a call on `receiver_type` omits.
+// the argument that a partial application's lambda passes on, in its call on
+// `receiver_type`.
 static void record_default_source(ast_t* arg, ast_t* param,
   ast_t* receiver_type)
 {
@@ -1154,61 +1155,90 @@ static void record_default_source(ast_t* arg, ast_t* param,
     ast_setflag(arg, AST_FLAG_ONLY_DEFAULT);
 }
 
-static bool apply_default_arg(pass_opt_t* opt, ast_t* receiver_type,
-  ast_t* param, ast_t** argp)
+// Fills in `*argp`, the argument that the call through the method reference
+// `lhs` omits for `param`.
+static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
+  ast_t** argp)
 {
-  // Pick up a default argument.
-  AST_GET_CHILDREN(param, id, type, def_arg);
+  ast_t* receiver_type = method_receiver_type(lhs);
+  ast_t* def_arg = ast_childidx(param, 2);
+  ast_t* missing = NULL;
+  bool copy = (param_default_kind(param) == DEFAULT_CALLEE) &&
+    runs_only(receiver_type, (ast_t*)ast_data(def_arg));
+  omitted_default_t kind = OMITTED_CALLEE;
 
-  if(ast_id(def_arg) == TK_NONE)
+  if(!copy)
   {
-    ast_error(opt->check.errors, *argp, "not enough arguments");
-    ast_error_continue(opt->check.errors, param, "definition is here");
-    return false;
+    ast_t* effective = method_ref_effective_receiver_type(lhs, receiver_type,
+      opt);
+
+    if(effective == NULL)
+      return false;
+
+    kind = lookup_omitted_default(opt, lhs, effective,
+      ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
+      method_ref_typeargs(lhs), ast_index(param), &missing);
+
+    if(effective != receiver_type)
+      ast_free_unattached(effective);
   }
 
-  pony_assert(ast_id(def_arg) == TK_SEQ);
+  switch(kind)
+  {
+    case OMITTED_NONE:
+      // In a union, `param` can have a default argument that another member's
+      // method doesn't have.
+      ast_error(opt->check.errors, *argp, "not enough arguments");
+      ast_error_continue(opt->check.errors,
+        (missing != NULL) ? missing : param, "definition is here");
+      return false;
 
-  if(ast_id(ast_child(def_arg)) == TK_LOCATION)
-  {
-    // Default argument is __loc. Expand call location. The omitted argument can
-    // have been through the expr pass already, and then the pass skips it.
-    ast_t* arg = ast_from(*argp, TK_SEQ);
-    ast_add(arg, expand_location(*argp, opt));
-    ast_exclude_mutations(arg, ast_mutation_exclusions(def_arg));
-    ast_replace(argp, arg);
-  }
-  else
-  {
-    // Just use default argument. Its errors are reported where it is
-    // written; verify only records its flags here (pass_pre_verify).
-    ast_replace(argp, ast_dup_closed(def_arg));
-    // partial_application sets AST_FLAG_PRESERVE on the default it copies
-    // into its lambda's parameter, and ast_visit skips a flagged subtree. This
-    // copy is evaluated, so the passes after expr must visit it.
-    ast_clearflag(*argp, AST_FLAG_PRESERVE);
-    record_default_source(*argp, param, receiver_type);
+    case OMITTED_MIXED:
+      ast_error(opt->check.errors, *argp,
+        "can't omit this argument: its default is __loc in some members of "
+        "the receiver's type, and a different default in others");
+      ast_error_continue(opt->check.errors, param,
+        "the parameter of one of them is here");
+      return false;
+
+    case OMITTED_LOC:
+    {
+      // Expand the call's location. The omitted argument can have been through
+      // the expr pass already, and then the pass skips it.
+      ast_t* arg = ast_from(*argp, TK_SEQ);
+      ast_add(arg, expand_location(*argp, opt));
+      ast_exclude_mutations(arg, ast_mutation_exclusions(def_arg));
+      ast_replace(argp, arg);
+      break;
+    }
+
+    case OMITTED_CALLEE:
+      if(!copy)
+      {
+        // Another method can run, with its own default argument.
+        ast_replace(argp, ast_from(*argp, TK_OMITTEDARG));
+        return true;
+      }
+
+      // The method that runs is known, so its default argument is too. Its
+      // errors are reported where it is written; verify only records its flags
+      // here (pass_pre_verify).
+      ast_replace(argp, ast_dup_closed(def_arg));
+      // partial_application sets AST_FLAG_PRESERVE on the default it copies
+      // into its lambda's parameter, and ast_visit skips a flagged subtree.
+      // This copy is evaluated, so the passes after expr must visit it.
+      ast_clearflag(*argp, AST_FLAG_PRESERVE);
+      ast_setdata(*argp, ast_data(def_arg));
+      ast_setflag(*argp, AST_FLAG_ONLY_DEFAULT);
 #ifndef PONY_NDEBUG
-    assert_default_arg_closed(*argp, *argp);
+      assert_default_arg_closed(*argp, *argp);
 #endif
-    ast_add_internal_annotation(*argp, COPIED_DEFAULT_ANNOTATION,
-      opt->strtab);
+      ast_add_internal_annotation(*argp, COPIED_DEFAULT_ANNOTATION,
+        opt->strtab);
+      break;
   }
 
-  if(!ast_passes_subtree(argp, opt, PASS_EXPR))
-    return false;
-
-  return true;
-}
-
-// Whether `arg`, an argument of a call, passes `check`. Constructor calls in
-// the iftype branches of a default argument are recovered before the call.
-static bool arg_type_safe(pass_opt_t* opt, ast_t* arg,
-  value_type_check_t check, ast_t* context)
-{
-  bool is_default = ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION,
-    opt->strtab);
-  return value_type_safe(opt, arg, ast_type(arg), is_default, check, context);
+  return ast_passes_subtree(argp, opt, PASS_EXPR);
 }
 
 // Whether every argument in `positional` passes `check`. Without `all`, only
@@ -1218,12 +1248,14 @@ static bool args_type_safe(pass_opt_t* opt, ast_t* positional,
 {
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
-    if((ast_id(arg) == TK_NONE) ||
+    // A default argument can't use anything of the caller's, so its value has
+    // no alias there, whatever its type is.
+    if((ast_id(arg) == TK_NONE) || arg_is_omitted(arg, opt->strtab) ||
       (!all && !arg_has_own_type(opt, arg)))
       continue;
 
     if(is_typecheck_error(ast_type(arg)) ||
-      !arg_type_safe(opt, arg, check, context))
+      !value_type_safe(opt, arg, ast_type(arg), false, check, context))
       return false;
   }
 
@@ -1264,7 +1296,8 @@ static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
     return true;
   }
 
-  return arg_type_safe(opt, arg, safe_to_write_receiver, dest_type);
+  return value_type_safe(opt, arg, ast_type(arg), false,
+    safe_to_write_receiver, dest_type);
 }
 
 static bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast,
@@ -1312,7 +1345,8 @@ static bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast,
   ast_t* arg = ast_child(positional);
   while (arg != NULL)
   {
-    if (!arg_safe_to_autorecover(dest_type, arg, opt))
+    if(!arg_is_omitted(arg, opt->strtab) &&
+      !arg_safe_to_autorecover(dest_type, arg, opt))
       return false;
 
     arg = ast_sibling(arg);
@@ -1429,8 +1463,8 @@ bool value_type_fits(ast_t* type, ast_t* target, bool bare_arg,
   return ok;
 }
 
-static bool check_arg_types(pass_opt_t* opt, ast_t* receiver_type,
-  ast_t* params, ast_t* positional, bool partial, bool is_bare)
+static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
+  ast_t* positional, bool partial, bool is_bare)
 {
   // Check positional args vs params.
   ast_t* param = ast_child(params);
@@ -1448,8 +1482,15 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* receiver_type,
         continue;
       } else {
         // Pick up a default argument if we can.
-        if(!apply_default_arg(opt, receiver_type, param, &arg))
+        if(!apply_default_arg(opt, lhs, param, &arg))
           return false;
+
+        if(ast_id(arg) == TK_OMITTEDARG)
+        {
+          arg = ast_sibling(arg);
+          param = ast_sibling(param);
+          continue;
+        }
       }
     }
 
@@ -2269,8 +2310,8 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
     rule_out_by_literals(opt, ast, &found);
   }
 
-  if(!check_arg_types(opt, method_receiver_type(lhs), params, positional,
-    partial, bare) || !check_disputed_names(opt, ast, namedargs, found))
+  if(!check_arg_types(opt, lhs, params, positional, partial, bare) ||
+    !check_disputed_names(opt, ast, namedargs, found))
   {
     found_method_free(found);
     return false;

@@ -17,6 +17,14 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* address);
 bool gencall_is_inline(pass_opt_t* opt, deferred_reification_t* reify,
   ast_t* call);
 
+// True if call creates a primitive with a constructor that does nothing.
+bool gencall_creates_primitive(pass_opt_t* opt, ast_t* call);
+
+// The value of the default argument for parameter `index` of `m`, a method of
+// the concrete type `t`. Reach has to have added the method that evaluates it.
+LLVMValueRef gencall_default_arg(compile_t* c, reach_type_t* t,
+  reach_method_t* m, size_t index);
+
 // True if this call, which resolves to method m on a receiver of type t, is
 // of a kind gen_call can route to a collecting copy or a collecting dispatch.
 // Doesn't exclude calls gen_call compiles inline; see gencall_is_inline.

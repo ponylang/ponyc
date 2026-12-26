@@ -1,12 +1,13 @@
 // A trait takes a method from two traits, or from one trait under two sets of
 // type arguments. The default argument has the same text in both, but can have
-// another value. The call goes through the trait, so it uses the trait's
-// default.
+// another value. The call goes through the trait, and runs the default argument
+// of the object's own method.
 //
-// By the language design, the call uses the default of the object's own method,
-// so none of these values is final. #7243 and #6992 are about that. Until then,
-// a specialization whose guard always holds must behave like an unguarded
-// method: each line has the value of its "plain" line, if it has one.
+// _TwoSetsC and _OwnG have methods of their own, with the default 0. Their
+// lines show only that the traits can be combined. The other classes take the
+// method and its default. There, a specialization whose guard always holds must
+// behave like an unguarded method: each line has the value of its "plain" line,
+// if it has one.
 
 trait val Num
   new val create()
@@ -48,14 +49,30 @@ trait _Abstract[A: Num val]
 
 trait _TwoSets is (_Abstract[P8] & _Abstract[P16])
 
-class _C is (_GuardedFirst & _PlainFirst & _GuardedLast & _PlainLast &
-  _GuardedSame & _PlainSame & _TwoSets)
+class _GuardedFirstC is _GuardedFirst
+  new create() => None
+
+class _PlainFirstC is _PlainFirst
+  new create() => None
+
+class _GuardedLastC is _GuardedLast
+  new create() => None
+
+class _PlainLastC is _PlainLast
+  new create() => None
+
+class _GuardedSameC is _GuardedSame
+  new create() => None
+
+class _PlainSameC is _PlainSame
+  new create() => None
+
+class _TwoSetsC is _TwoSets
   new create() => None
   fun f(x: U32 = 0): U32 => x
 
 // In _CoveredN the last guard always holds, so the unguarded g can't run. In
-// _CoveredFirst the guard before it covers it. The unguarded g still can't run,
-// but it takes _Other's default.
+// _CoveredFirst the guard before it covers it. The unguarded g still can't run.
 trait _Covered[P: Any #share, Q: Any #share, A: Num val]
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) => None
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) iftype Q <: X => x
@@ -74,12 +91,10 @@ trait _Other[P: Any #share, Q: Any #share, A: Num val]
 trait _CoveredFirst is (_CoveredN[U8, P8] & _Other[U8, U8, P16])
 trait _PlainCoveredFirst is (_PlainCovered[U8, U8, P8] & _Other[U8, U8, P16])
 
-// This takes _Other's g under two sets of type arguments. The default is the
-// one of the first in the list.
+// This takes _Other's g under two sets of type arguments.
 trait _CoveredTwoSets is (_Other[U8, U8, P8] & _CoveredFirst)
 
-// The unguarded g has no body in _CoveredLast, and has the default of the trait
-// whose last guard always holds.
+// The unguarded g has no body in _CoveredLast.
 trait _Third[P: Any #share, Q: Any #share, A: Num val]
   fun g[X: P](x: U32 = A.create().n()): (U32 | None)
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) iftype Q <: X
@@ -88,8 +103,7 @@ trait _CoveredLast is (_Third[U8, U8, P16] & _CoveredN[U8, P8])
 
 // Each of these takes one trait directly and through another trait. In _NoBodyN
 // and _HasBodyN the last guard always holds, so the unguarded g has no body
-// there. The plain ones leave that specialization out. The default is the one
-// of the first in the list, with or without a body.
+// there. The plain ones leave that specialization out.
 trait _NoBody[P: Any #share, Q: Any #share, A: Num val]
   fun g[X: P](x: U32 = A.create().n()): (U32 | None)
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) iftype Q <: X
@@ -111,7 +125,7 @@ trait _Through is (_HasBodyN[U8, P8] & _HasBody[U8, U8, P16])
 trait _PlainThrough is (_OtherN[U8, P8] & _Other[U8, U8, P16])
 
 // The unguarded g has no body in _Between, and its default comes from the first
-// trait there. _Far and its class take that default with _Between's g.
+// trait there. _Far's class takes that default with _Between's g.
 trait _Always[P: Any #share, Q: Any #share, A: Num val]
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) => None
   fun g[X: P](x: U32 = A.create().n()): (U32 | None) iftype Q <: X => x
@@ -161,13 +175,13 @@ class _PlainFarC is _PlainFar
 
 actor Main
   new create(env: Env) =>
-    let guarded_first: _GuardedFirst = _C
-    let plain_first: _PlainFirst = _C
-    let guarded_last: _GuardedLast = _C
-    let plain_last: _PlainLast = _C
-    let guarded_same: _GuardedSame = _C
-    let plain_same: _PlainSame = _C
-    let two_sets: _TwoSets = _C
+    let guarded_first: _GuardedFirst = _GuardedFirstC
+    let plain_first: _PlainFirst = _PlainFirstC
+    let guarded_last: _GuardedLast = _GuardedLastC
+    let plain_last: _PlainLast = _PlainLastC
+    let guarded_same: _GuardedSame = _GuardedSameC
+    let plain_same: _PlainSame = _PlainSameC
+    let two_sets: _TwoSets = _TwoSetsC
     env.out.print("guarded first " + guarded_first.f().string())
     env.out.print("plain first " + plain_first.f().string())
     env.out.print("guarded last " + guarded_last.f().string())

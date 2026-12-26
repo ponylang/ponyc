@@ -1,0 +1,3 @@
+both 2
+only 3
+only 3

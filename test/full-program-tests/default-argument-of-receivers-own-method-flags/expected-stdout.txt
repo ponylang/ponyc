@@ -1,0 +1,5 @@
+disposed 1
+then 2
+disposed 1
+then 2
+disposed 3

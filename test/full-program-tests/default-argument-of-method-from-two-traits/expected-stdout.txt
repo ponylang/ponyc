@@ -4,17 +4,17 @@ guarded last 16
 plain last 16
 guarded same 8
 plain same 8
-two sets 8
-covered 16
-plain covered 16
+two sets 0
+covered 8
+plain covered 8
 covered two sets 8
 covered last 8
-direct 16
-plain direct 16
-through 8
-plain through 8
+direct 0
+plain direct 0
+through 0
+plain through 0
 far 8
 far class 8
 plain far 8
 plain far class 8
-last no body 8
+last no body 0
