@@ -185,6 +185,7 @@ class _ConnectionNone[TCP: TCPBackend ref, Asio: AsioBackend ref]
     conn._set_state(_Closed[TCP, Asio])
     conn._close_raw_fd()
     conn._dispose_tls()
+    conn._spawner_notification()
 
   fun ref start_tls(conn: TCPConnection[TCP, Asio] ref,
     ssl_ctx: SSLContext val,

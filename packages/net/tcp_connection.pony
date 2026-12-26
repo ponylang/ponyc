@@ -2093,6 +2093,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       _fd = -1
       _state = _Closed[TCP, Asio]
       s._on_start_failure(StartFailedSSL)
+      _spawner_notification()
       return
     end
 

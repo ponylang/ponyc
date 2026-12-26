@@ -204,6 +204,8 @@ actor \nodoc\ Main is TestList
     test(_TestListenFailure)
     test(_TestAccept)
     test(_TestConnectionLimit)
+    test(_TestConnectionLimitAfterStartFailure)
+    test(_TestListenerToldOfEarlyDispose)
     test(_TestListenerCloseInOnAccept)
     ifdef posix then test(_TestStaleForeignEventDropped) end
     ifdef posix then test(_TestBackpressureDrain) end
