@@ -687,8 +687,56 @@ static void rebind_ast_data_many(ast_t* ast, const ast_rebind_pair_t* pairs,
 }
 
 
+// The capability that a lambda needs for a value of type `expected`, which has a
+// viewpoint-adapted type such as `this->Fn` in it. `fn` is the interface in
+// that one. Of the capabilities that a new object can have to be an `expected`,
+// this is the one that all the others are subtypes of. Returns `cap`, the
+// capability that `fn` has itself, if there is no such capability.
+static token_id viewed_lambda_cap(ast_t* expected, ast_t* fn, token_id cap,
+  pass_opt_t* opt)
+{
+  static const token_id caps[] =
+    {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
+  const size_t count = sizeof(caps) / sizeof(caps[0]);
+  bool fits[sizeof(caps) / sizeof(caps[0])];
+
+  ast_t* object = ast_dup(fn);
+  type_clear_changes(object);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* type = set_start_cap_and_ephemeral(object, caps[i], TK_EPHEMERAL);
+    fits[i] = is_subtype(type, expected, NULL, opt);
+    ast_free_unattached(type);
+  }
+
+  ast_free_unattached(object);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    bool weakest = fits[i];
+
+    for(size_t j = 0; weakest && (j < count); j++)
+    {
+      weakest = !fits[j] ||
+        is_cap_sub_cap(caps[j], TK_EPHEMERAL, caps[i], TK_EPHEMERAL);
+    }
+
+    if(weakest)
+      return caps[i];
+  }
+
+  return cap;
+}
+
+
+// Adds each method that a lambda for a value of type `expected` could implement
+// to `fun_defs`, and the capability that the lambda needs for it to `obj_caps`.
+// `ast` is the part of `expected` to look in. `viewed` is whether it's in a
+// viewpoint-adapted type. If `expected` is NULL, the capabilities are the ones
+// that the interfaces have themselves.
 static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
-  astlist_t** fun_defs, astlist_t** obj_caps)
+  ast_t* expected, bool viewed, astlist_t** fun_defs, astlist_t** obj_caps)
 {
   switch(ast_id(ast))
   {
@@ -728,7 +776,12 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 
       // Return the object's capability after its recorded changes, as a new
       // node outside any tree, and the method definition.
-      ast_t* obj_cap = ast_from(type_cap_pos(ast), type_cap(ast));
+      token_id cap = type_cap(ast);
+
+      if(viewed && (expected != NULL))
+        cap = viewed_lambda_cap(expected, ast, cap, opt);
+
+      ast_t* obj_cap = ast_from(type_cap_pos(ast), cap);
       ast_set_scope(obj_cap, NULL);
       *obj_caps = astlist_push(*obj_caps, obj_cap);
       *fun_defs = astlist_push(*fun_defs, fun_def);
@@ -736,7 +789,8 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
     }
 
     case TK_ARROW:
-      find_possible_fun_defs(opt, ast_childidx(ast, 1), fun_defs, obj_caps);
+      find_possible_fun_defs(opt, ast_childidx(ast, 1), expected, true,
+        fun_defs, obj_caps);
       break;
 
     case TK_TYPEPARAMREF:
@@ -744,7 +798,8 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
       ast_t* constraint = typeparam_constraint(ast);
 
       if(constraint != NULL)
-        find_possible_fun_defs(opt, constraint, fun_defs, obj_caps);
+        find_possible_fun_defs(opt, constraint, expected, viewed, fun_defs,
+          obj_caps);
 
       break;
     }
@@ -761,7 +816,8 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
         // freshly allocated by reify_method_def.
         astlist_t* local_fun_defs = NULL;
         astlist_t* local_obj_caps = NULL;
-        find_possible_fun_defs(opt, unfolded, &local_fun_defs,
+        find_possible_fun_defs(opt, unfolded, expected, viewed,
+          &local_fun_defs,
           &local_obj_caps);
 
         astlist_t* fd = local_fun_defs;
@@ -788,7 +844,7 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
     case TK_ISECTTYPE:
     {
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-        find_possible_fun_defs(opt, c, fun_defs, obj_caps);
+        find_possible_fun_defs(opt, c, expected, viewed, fun_defs, obj_caps);
       break;
     }
 
@@ -981,7 +1037,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   astlist_t* possible_fun_defs = NULL;
   astlist_t* possible_obj_caps = NULL;
   if(!is_typecheck_error(antecedent_type))
-    find_possible_fun_defs(opt, antecedent_type, &possible_fun_defs,
+    find_possible_fun_defs(opt, antecedent_type,
+      (ast_id(obj_cap) == TK_NONE) ? antecedent_type : NULL, false,
+      &possible_fun_defs,
       &possible_obj_caps);
 
   size_t t_param_count = ast_childcount(t_params);

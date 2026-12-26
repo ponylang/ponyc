@@ -2,6 +2,9 @@
 #include "consumed_field_errors.h"
 #include "util.h"
 
+#include <type/cap.h>
+
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <tuple>
@@ -38,6 +41,23 @@ protected:
     ASSERT_NE((void*)NULL, e);
     EXPECT_EQ(line, e->line);
     EXPECT_EQ(pos, e->pos);
+  }
+
+  // The first node with this id in `ast`, or NULL.
+  static ast_t* find_node(ast_t* ast, token_id id)
+  {
+    if(ast_id(ast) == id)
+      return ast;
+
+    for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+    {
+      ast_t* found = find_node(c, id);
+
+      if(found != NULL)
+        return found;
+    }
+
+    return NULL;
   }
 
   // As above, compiling src to expr.
@@ -350,6 +370,99 @@ TEST_F(LambdaTest, InferFromAssignType)
     "    let f7: Fn = {(_, _) => Z }";
 
   TEST_COMPILE(src);
+}
+
+
+TEST_F(LambdaTest, InferCapabilityFromViewpointAdaptedType)
+{
+  // Without a written capability, a lambda gets the most general one that fits
+  // the expected type. Each value captures something, because a lambda without a
+  // capture is a primitive. `method` is what `f` is declared with.
+  struct
+  {
+    const char* entity;
+    const char* method;
+    const char* type;
+    token_id cap;
+  } const cases[] = {
+    {"class", "fun ref", "val->({(U8): U8} ref)", TK_VAL},
+    {"class", "fun ref", "val->({(U8): U8} iso)", TK_VAL},
+    {"class", "fun ref", "val->({(U8): U8} tag)", TK_TAG},
+    {"class", "fun ref", "box->({(U8): U8} ref)", TK_BOX},
+    {"class", "fun ref", "box->({(U8): U8} val)", TK_VAL},
+    {"class", "fun ref", "ref->({(U8): U8} trn)", TK_TRN},
+    {"class", "fun ref", "ref->({(U8): U8} ref)", TK_REF},
+    {"class", "fun ref", "val->box->({(U8): U8} ref)", TK_VAL},
+    {"class", "fun ref", "val->Fn", TK_VAL},
+    {"class", "fun ref", "ViewedFn", TK_VAL},
+    {"class", "fun ref", "val->({(U8): U8} ref | None)", TK_VAL},
+    {"class", "fun ref", "val->({(U8): U8} ref | {(U8, U8): U8} ref)", TK_VAL},
+    {"class", "fun box", "this->({(U8): U8} iso)", TK_ISO},
+    {"class", "fun box", "this->({(U8): U8} ref)", TK_TRN},
+    {"class", "fun box", "this->Fn", TK_TRN},
+    {"class", "fun box", "this->({(U8): U8} ref | None)", TK_TRN},
+    {"class", "fun box", "(this->Fn | None)", TK_TRN},
+    {"class", "fun box", "(this->Fn | Fn)", TK_REF},
+    {"class", "fun box", "(Fn | this->Fn)", TK_REF},
+    {"class", "fun box", "(this->Fn | {(U8, U8): U8} box)", TK_TRN},
+    {"class[A: Any #read]", "fun box", "A->Fn", TK_TRN},
+    {"class[A: Any #read]", "fun box", "A->({(U8): U8} box)", TK_VAL},
+    {"class[A: Any #read]", "fun box", "(A->Fn | Fn)", TK_REF},
+    {"class", "fun box", "this->({(U8): U8} box)", TK_VAL},
+    {"class", "fun box", "this->({(U8): U8} val)", TK_VAL},
+    {"class", "fun box", "this->({(U8): U8} tag)", TK_TAG},
+    {"primitive", "fun box", "this->({(U8): U8} box)", TK_VAL},
+    {"primitive", "fun box", "this->({(U8): U8} val)", TK_VAL},
+    {"primitive", "fun box", "this->({(U8): U8} tag)", TK_TAG}};
+
+  for(auto& c : cases)
+  {
+    std::string entity = c.entity;
+    size_t bracket = std::min(entity.find('['), entity.size());
+
+    for(const char* value : {"{(x)(y = U8(1)) => x + y}", "c~id()"})
+    {
+      std::string src = std::string(
+        "class C\n"
+        "  fun tag id(x: U8): U8 => x\n"
+        "type Fn is {(U8): U8} ref\n"
+        "type ViewedFn is val->Fn\n") +
+        entity.substr(0, bracket) + " Test" + entity.substr(bracket) + "\n"
+        "  " + c.method + " f(c: C tag) =>\n"
+        "    let l: " + c.type + " = " + value + "\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      ast_t* assign = find_node(module, TK_ASSIGN);
+      ASSERT_NE(nullptr, assign);
+      ast_t* type = ast_type(ast_childidx(assign, 1));
+      ASSERT_NE(nullptr, type);
+      ASSERT_EQ(TK_NOMINAL, ast_id(type));
+      EXPECT_STREQ(token_id_desc(c.cap), token_id_desc(type_cap(type)));
+    }
+  }
+}
+
+
+TEST_F(LambdaTest, WrittenCapabilityStaysWithViewpointAdaptedType)
+{
+  // A lambda with a written capability only gets its types from the context.
+  for(const char* cap : {"trn", "val"})
+  {
+    for(const char* origin : {"this", "A"})
+    {
+      std::string src = std::string("class T[A: Any #read]\n  fun f(): ") +
+        origin + "->({(U8): U8} box | {(U8, U8): U8} box) =>\n"
+        "    {(x) => x} " + cap + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
 }
 
 
