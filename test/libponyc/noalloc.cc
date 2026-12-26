@@ -1799,6 +1799,56 @@ static void noalloc_diag_handler(const llvm::DiagnosticInfo *DI, void *context)
   static_cast<std::vector<std::string>*>(context)->push_back(message);
 }
 
+TEST_F(NoAllocVirtualCallTest, EqOfPattern)
+{
+  // A match runs the eq method of a value in a pattern, so the rule for a call
+  // counts.
+  struct { const char* pattern; bool accepted; } cases[] = {
+    {"i", false}, {"(i)", false}, {"(U8(1), i)", false}, {"u", false},
+    {"n", true}, {"c", true}, {"5", true}, {"let x: I if false", true}};
+
+  for(auto& c : cases)
+  {
+    std::string pattern = c.pattern;
+    std::string operand = (pattern == "5") ? "U8(5)" :
+      (pattern[0] == '(') && (pattern[1] == 'U') ? "(U8(1), i)" :
+      (pattern == "n") ? "n" : (pattern == "c") ? "c" :
+      (pattern == "u") ? "u" : "i";
+    std::string src = std::string(
+      "interface val I\n"
+      "  fun eq(that: I): Bool\n"
+      "trait val N\n"
+      "  fun \\noalloc\\ eq(that: N): Bool\n"
+      "class val C\n"
+      "  new val create() => None\n"
+      "  fun eq(that: C): Bool => true\n"
+      "class val D\n"
+      "  new val create() => None\n"
+      "  fun eq(that: (C | D)): Bool => true\n"
+      "class val E\n"
+      "  new val create() => None\n"
+      "  fun eq(that: (D | E)): Bool => true\n"
+      "type U is (D | E)\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(i: I, n: N, c: C, u: U): Bool =>\n"
+      "    match ") + operand + "\n"
+      "    | " + pattern + " => true\n"
+      "    else false end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.accepted)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+        "method");
+    }
+  }
+}
+
 class NoAllocLTOTest : public PassTest
 {
 protected:

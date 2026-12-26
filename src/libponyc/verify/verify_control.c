@@ -1,5 +1,6 @@
 #include "verify_control.h"
 #include "../expr/control.h"
+#include "../expr/match.h"
 #include "ponyassert.h"
 
 // Sets this node's error and send flags before any check that can fail.
@@ -65,4 +66,19 @@ bool verify_disposing_block(ast_t* ast)
     ast_setmightsend(ast);
 
   return true;
+}
+
+static bool matches_type_alone(ast_t* pattern, void* arg)
+{
+  return case_expr_matches_type_alone((pass_opt_t*)arg, pattern);
+}
+
+void verify_case(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_CASE);
+  ast_inheritflags(ast);
+
+  // The eq method of a value that matches on its type alone doesn't send.
+  if(!visit_value_patterns(ast_child(ast), matches_type_alone, opt))
+    ast_setmightsend(ast);
 }

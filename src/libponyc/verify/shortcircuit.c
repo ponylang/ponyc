@@ -276,6 +276,7 @@ typedef enum sc_field_use_t
   SC_USE_WRITE,
   SC_USE_CONSUME,
   SC_USE_CALL,
+  SC_USE_PATTERN,
   SC_USE_DEFAULT_ARG,
   SC_USE_FFI_ARG
 } sc_field_use_t;
@@ -293,6 +294,8 @@ typedef enum sc_use_group_t
   SC_REPORT_METHOD,
   // The calls that a `for` makes on one iterator.
   SC_REPORT_ITERATOR,
+  // The eq method that a match runs on a pattern.
+  SC_REPORT_PATTERN,
   // A bare lambda that C gets.
   SC_REPORT_BARE_LAMBDA,
   SC_REPORT_INTERNAL_ERROR
@@ -4282,6 +4285,19 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
   }
 }
 
+// The match gets the value of `pattern` and then runs the eq method on it.
+static bool sc_walk_value_pattern(sc_ctx_t* ctx, ast_t* pattern,
+  sc_state_t* state)
+{
+  bool ok = sc_walk(ctx, pattern, state);
+
+  if(!state->jumps_away && !sc_check_field_use(ctx, SC_USE_PATTERN,
+    pattern_unwrap_seq(pattern), state))
+    ok = false;
+
+  return ok;
+}
+
 static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
 {
   if(pattern == NULL)
@@ -4336,11 +4352,11 @@ static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
         }
       }
 
-      return sc_walk(ctx, pattern, state);
+      return sc_walk_value_pattern(ctx, pattern, state);
     }
 
     default:
-      return sc_walk(ctx, pattern, state);
+      return sc_walk_value_pattern(ctx, pattern, state);
   }
 }
 
@@ -4974,6 +4990,7 @@ static ast_t* sc_used_code(sc_field_use_t use, ast_t* node)
   switch(use)
   {
     case SC_USE_CALL:
+    case SC_USE_PATTERN:
     case SC_USE_FFI_ARG:
       return node;
 
@@ -4986,9 +5003,25 @@ static ast_t* sc_used_code(sc_field_use_t use, ast_t* node)
   }
 }
 
-static const char* sc_method_ref_name(ast_t* method_ref)
+// Whether `ast` is a pattern of a case or a part of one.
+static bool sc_is_pattern(ast_t* ast)
 {
-  return ast_name(ast_childidx(method_ref_unqualified(method_ref), 1));
+  ast_t* parent = ast_parent(ast);
+
+  while((ast_id(parent) == TK_SEQ) || (ast_id(parent) == TK_TUPLE))
+  {
+    ast = parent;
+    parent = ast_parent(ast);
+  }
+
+  return (ast_id(parent) == TK_CASE) && (ast_child(parent) == ast);
+}
+
+// The name of the method that `code` refers to, or that a match calls on it.
+static const char* sc_method_ref_name(ast_t* code)
+{
+  return sc_is_pattern(code) ? "eq" :
+    ast_name(ast_childidx(method_ref_unqualified(code), 1));
 }
 
 // The error to report for `error`. `code` is what sc_used_code returns for the
@@ -5020,7 +5053,8 @@ static sc_use_report_t sc_use_report(const consumed_field_error_t* error,
     }
     else
     {
-      r.group = is_method_ref(code) ? SC_REPORT_METHOD : SC_REPORT_BARE_LAMBDA;
+      r.group = sc_is_pattern(code) ? SC_REPORT_PATTERN :
+        is_method_ref(code) ? SC_REPORT_METHOD : SC_REPORT_BARE_LAMBDA;
       r.at = code;
     }
 
@@ -5223,6 +5257,14 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
       sc_add_method_use(&frame, report->at, code, unknown, name);
       break;
 
+    case SC_REPORT_PATTERN:
+      in_callee = true;
+      ast_error_frame(&frame, report->at,
+        "can't compare with the eq method of this pattern while '%s' is "
+        "consumed%s", name, unknown ?
+          ", because the compiler can't tell which method runs" : "");
+      break;
+
     case SC_REPORT_BARE_LAMBDA:
       in_callee = true;
       ast_error_frame(&frame, report->at,
@@ -5331,6 +5373,9 @@ static bool sc_field_use_error(sc_ctx_t* ctx, const sc_owned_t* k,
     case SC_USE_CALL:
       return is_method_ref(node) &&
         consumed_field_call_error(k->field, ctx->opt, node, error);
+
+    case SC_USE_PATTERN:
+      return consumed_field_pattern_error(k->field, ctx->opt, node, error);
 
     case SC_USE_DEFAULT_ARG:
       return consumed_field_default_arg_error(k->field, ctx->opt, node, error);

@@ -83,6 +83,11 @@ bool consumed_field_consume_error(const consumed_field_t* f, ast_t* consume,
 bool consumed_field_call_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, consumed_field_error_t* error);
 
+// As consumed_field_call_error, for the eq method of `pattern`, a part of a
+// pattern that visit_value_patterns gives.
+bool consumed_field_pattern_error(consumed_field_t* f, pass_opt_t* opt,
+  ast_t* pattern, consumed_field_error_t* error);
+
 // As consumed_field_call_error, for the default arguments that can run for
 // `arg`, which stands for an argument that a call omits: a default argument
 // copied into the call, or a TK_OMITTEDARG. For an intersection, one member

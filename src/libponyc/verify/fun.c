@@ -2,6 +2,7 @@
 #include "verify_call.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
+#include "../expr/match.h"
 #include "../pass/traits.h"
 #include "../pkg/program.h"
 #include "../type/alias.h"
@@ -136,10 +137,32 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
   return ok;
 }
 
+typedef struct override_eq_ctx_t
+{
+  pass_opt_t* opt;
+  astlist_t** visited;
+} override_eq_ctx_t;
+
+static bool verify_runtime_override_eq(ast_t* pattern, void* arg)
+{
+  override_eq_ctx_t* c = (override_eq_ctx_t*)arg;
+  return verify_runtime_override_receiver(c->opt, pattern, ast_type(pattern),
+    stringtab(c->opt->strtab, "eq"), NULL, c->visited);
+}
+
 static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
   astlist_t** visited)
 {
   token_id tk = ast_id(ast);
+
+  if(tk == TK_CASE)
+  {
+    override_eq_ctx_t ctx = {opt, visited};
+
+    if(!visit_value_patterns(ast_child(ast), verify_runtime_override_eq, &ctx))
+      return false;
+  }
+
   ast_t* parent = ast_parent(ast);
 
   // The reference inside a qualified one is checked with the qualified one,

@@ -1,6 +1,7 @@
 #include "consumed_field.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
+#include "../expr/match.h"
 #include "../pass/traits.h"
 #include "../reach/reach.h"
 #include "../type/guard.h"
@@ -1019,6 +1020,27 @@ static bool check_method_ref_body(consumed_field_t* f, pass_opt_t* opt,
   return check_method_ref(f, opt, in, method_ref, METHOD_BODY);
 }
 
+// Checks the eq method that a match runs on the value of `pattern`.
+static bool check_pattern_eq(consumed_field_t* f, pass_opt_t* opt,
+  instance_t* in, ast_t* pattern)
+{
+  return check_call_as_written(f, opt, in, pattern, pattern, ast_type(pattern),
+    stringtab(opt->strtab, "eq"), NULL, METHOD_BODY);
+}
+
+typedef struct callee_ctx_t
+{
+  consumed_field_t* f;
+  pass_opt_t* opt;
+  instance_t* in;
+} callee_ctx_t;
+
+static bool check_callee_pattern(ast_t* pattern, void* arg)
+{
+  callee_ctx_t* c = (callee_ctx_t*)arg;
+  return check_pattern_eq(c->f, c->opt, c->in, pattern);
+}
+
 typedef struct ffi_arg_ctx_t
 {
   consumed_field_t* f;
@@ -1287,6 +1309,12 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
       return false;
   }
 
+  if(ast_id(ast) == TK_CASE)
+  {
+    callee_ctx_t ctx = {f, opt, in};
+    return visit_value_patterns(ast_child(ast), check_callee_pattern, &ctx);
+  }
+
   // Check assignment targets after children so `parent = consume parent`
   // fails with the parent-consume error instead of the reassignment error.
   if(ast_id(ast) == TK_ASSIGN)
@@ -1402,6 +1430,12 @@ bool consumed_field_call_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, consumed_field_error_t* error)
 {
   return has_error(f, opt, method_ref, check_method_ref_body, error);
+}
+
+bool consumed_field_pattern_error(consumed_field_t* f, pass_opt_t* opt,
+  ast_t* pattern, consumed_field_error_t* error)
+{
+  return has_error(f, opt, pattern, check_pattern_eq, error);
 }
 
 bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,

@@ -46394,3 +46394,74 @@ TEST_F(VerifyTest, UndefinedFieldShowsWhereItIsNotAssigned)
   DO(check_error_info(1, 7, 13, ONE_PATH, 6, 5));
   DO(check_error_info(2, 11, 14, ONE_PATH, 10, 5));
 }
+
+TEST_F(VerifyTest, EqOfPatternWhileFieldIsConsumed)
+{
+  // A match runs the eq method of a value in a pattern after it has the value.
+  struct { const char* text; const char* error; } cases[] = {
+    // The eq method of this class uses `c`.
+    {"c = match (consume c, this) | (let x: Cell iso, this) => consume x"
+      " else recover iso Cell end end",
+      CANT_COMPARE("c")},
+    {"c = match (consume c, (U8(1), this)) | (let x: Cell iso, (1, this)) =>"
+      " consume x else recover iso Cell end end", CANT_COMPARE("c")},
+    {"c = match (consume c, uses) | (let x: Cell iso, uses) => consume x"
+      " else recover iso Cell end end",
+      CANT_COMPARE("c")},
+    // In a method that a guard or an operand calls.
+    {"c = match (consume c, compares()) | (let x: Cell iso, true) => consume x"
+      " else recover iso Cell end end",
+      CANT_CALL("compares", "c")},
+    {"c = match (consume c, U8(1)) | (let x: Cell iso, 1)"
+      " if match this | this => true else false end => consume x"
+      " else recover iso Cell end end",
+      CANT_COMPARE("c")},
+    // In an earlier target of the assignment that has the consume.
+    {"(Make(match this | this => true else false end).n, c) ="
+      " (U8(1), consume c)", CANT_COMPARE("c")},
+    // Any class can be an Eq.
+    {"c = match (consume c, any) | (let x: Cell iso, any) => consume x"
+      " else recover iso Cell end end",
+      CANT_COMPARE_UNKNOWN("c")},
+    // These use nothing of this class.
+    {"c = match (consume c, U8(1)) | (let x: Cell iso, 1) => consume x"
+      " else recover iso Cell end end", NULL},
+    {"c = match (consume c, pure) | (let x: Cell iso, pure) => consume x"
+      " else recover iso Cell end end", NULL}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(
+      "class Cell\n"
+      "interface Eq\n"
+      "  fun eq(that: Eq box): Bool\n"
+      "class Pure\n"
+      "  new create() => None\n"
+      "  fun eq(that: Pure box): Bool => true\n"
+      "class Uses\n"
+      "  let h: Holder\n"
+      "  new create(h': Holder) => h = h'\n"
+      "  fun eq(that: Uses box): Bool => h.c is h.c\n"
+      "class Num\n"
+      "  var n: U8 = 0\n"
+      "primitive Make\n"
+      "  fun apply(b: Bool): Num => Num\n"
+      "class Holder\n"
+      "  var c: Cell iso = recover iso Cell end\n"
+      "  fun eq(that: Holder box): Bool => c is that.c\n"
+      "  fun compares(): Bool => match this | this => true else false end\n"
+      "  fun ref f(any: Eq, uses: Uses, pure: Pure) =>\n"
+      "    ") + c.text + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}

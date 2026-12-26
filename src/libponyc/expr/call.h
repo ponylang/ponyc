@@ -39,6 +39,11 @@ bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs);
 
 bool method_check_type_params(pass_opt_t* opt, ast_t** astp);
 
+// In a 'noalloc' method, checks that a match can compare a value with
+// `pattern`, a part of a pattern that visit_value_patterns gives. The rule for
+// the eq method is the one for a call of it.
+bool check_noalloc_eq(pass_opt_t* opt, ast_t* pattern);
+
 // Whether `ast` is a reference to a method, with or without type arguments. The
 // references of partial applications, such as TK_FUNAPP, don't count.
 bool is_method_ref(ast_t* ast);
