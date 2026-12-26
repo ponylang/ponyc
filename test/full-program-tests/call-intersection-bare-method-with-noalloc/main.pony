@@ -34,7 +34,7 @@ primitive Results
 
 // The first element of the tuple fits both methods, and only I's boxes it.
 trait ArgumentT
-  fun \noalloc\ @m(a: (U64, String)): U32
+  fun \noalloc\ @m(a: (U64, Bytes)): U32
 
 interface ArgumentI
   fun @m(a: ((U64 | None), Bytes)): U32
