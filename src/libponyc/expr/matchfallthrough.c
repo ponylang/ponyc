@@ -347,19 +347,57 @@ static bool ignores_rest(ast_t* pattern, path_t* path)
   return true;
 }
 
-// Whether a case without a guard always runs once it has passed the value to
-// the eq() of `access`. That's so for a primitive whose eq() compares the
-// identity, if its parameter only takes that primitive and the case ignores
-// everything after it. A Bool isn't such a primitive.
+// Whether a case without a guard always runs once it has passed a value that
+// matches the type of `access`, a value pattern, to its eq(). That's so for a
+// primitive whose eq() compares the identity, if the type is that primitive and
+// the case ignores everything after it. A Bool isn't such a primitive.
 static bool always_matches(access_t* access, ast_t* pattern, pass_opt_t* opt)
 {
+  pony_assert(access->kind == ACCESS_VALUE);
   token_id literal;
 
-  return (access->kind == ACCESS_VALUE) &&
-    !is_bool_literal(access->node, &literal) &&
+  return !is_bool_literal(access->node, &literal) &&
     case_expr_matches_type_alone(opt, access->node) &&
     is_subtype_ignore_cap(access->type, ast_type(access->node), NULL, opt) &&
     ignores_rest(pattern, &access->reach_path);
+}
+
+// Drop the exposures of a case without a guard that the case can't fall through
+// after. A value pattern exposes the captures that it names to every value that
+// it's compared with. So that ends only if the case always runs for each
+// alternative of what the eq() takes.
+static void drop_final_exposures(access_list_t* list, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  for(size_t i = 0; i < list->count; i++)
+  {
+    access_t* access = &list->items[i];
+
+    if(access->kind != ACCESS_VALUE_CAPTURE)
+      continue;
+
+    bool always = true;
+
+    for(size_t j = 0; always && (j < list->count); j++)
+    {
+      access_t* value = &list->items[j];
+
+      if((value->kind == ACCESS_VALUE) &&
+        (value->reach_path.len == access->reach_path.len) &&
+        path_is_prefix(&value->reach_path, &access->reach_path))
+        always = always_matches(value, pattern, opt);
+    }
+
+    access->exposed = !always;
+  }
+
+  for(size_t i = 0; i < list->count; i++)
+  {
+    access_t* access = &list->items[i];
+
+    if((access->kind == ACCESS_VALUE) && always_matches(access, pattern, opt))
+      access->exposed = false;
+  }
 }
 
 static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned,
@@ -372,12 +410,7 @@ static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned,
 
   if(ast_id(guard) == TK_NONE)
   {
-    for(size_t i = 0; i < list->count; i++)
-    {
-      if(always_matches(&list->items[i], pattern, opt))
-        list->items[i].exposed = false;
-    }
-
+    drop_final_exposures(list, pattern, opt);
     return;
   }
 
