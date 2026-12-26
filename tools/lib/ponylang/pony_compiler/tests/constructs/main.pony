@@ -151,3 +151,55 @@ primitive ActorLiteralConsumeDefs
       be go() => None
     end
     o.go()
+
+type Same[T: Any #any] is T
+
+type AnyOf[A, B] is (A | B)
+
+type AllOf[A, B] is (A & B)
+
+class Round
+  fun area(): U32 => 3
+
+class Flat
+  fun area(): U32 => 0
+
+class Cubic
+  fun area(): U32 => 6
+
+trait Describable
+  fun describe(): String => ""
+
+trait Steppable
+  fun step(): USize => 0
+
+class ReceiverTypes
+  var _items: Greeter = Greeter.create("Hi")
+  var _count: USize = 0
+
+  fun size(): USize => _count
+
+  fun viewpoint(): String =>
+    _items.greet(_items.greeting)
+
+  fun alias(g: Same[Same[Greeter]]): String =>
+    g.greet("alias")
+
+  fun any_of(solid: AnyOf[AnyOf[Round, Flat], Cubic]): U32 =>
+    solid.area()
+
+  fun all_of(both: AllOf[AllOf[Describable, Describable], Steppable]): USize =>
+    both.step()
+
+  fun type_param[A: Describable box, B: A](a: A, b: B): String =>
+    a.describe() + b.describe()
+
+  fun isect(x: (Describable & Steppable)): USize =>
+    x.describe().size() + x.step()
+
+  fun ref chain() =>
+    this.>size()
+
+  fun ref captured(): {ref(): String} ref =>
+    let g: Greeter = _items
+    {ref()(g): String => g.greet("captured") } ref

@@ -93,7 +93,7 @@ class ref _ReferenceTarget
   """
   The definition that references are collected for. A specialized method has all
   of its versions as its declarations. For a rename, the methods that have to
-  have the same name are declarations too. See `join_overrides`.
+  have the same name are declarations too. See `join_same_named`.
   """
   let declarations: Array[AST] = Array[AST]
 
@@ -181,17 +181,18 @@ class ref _ReferenceTarget
       visit(_VersionJoiner(this))
     end
 
-  fun ref join_overrides(modules: Map[String, ModuleState] box) =>
+  fun ref join_same_named(modules: Map[String, ModuleState] box) =>
     """
-    Add the methods that have to have the same name because of an `is`: those
-    that override the method, those that it overrides, and the other versions of
-    each. If a type gets a method from two traits, the methods of both have to
-    have the same name, even if neither overrides the other. `modules` are the
-    packages to look in.
+    Add the methods that have to have the same name. Because of an `is`, those
+    are the methods that override the method, those that it overrides, and the
+    other versions of each. If a type gets a method from two traits, the methods
+    of both have to have the same name, even if neither overrides the other. The
+    methods that one call can run have to have the same name too, such as those
+    of the members of a union. `modules` are the packages to look in.
     """
     if not _is_method() then return end
     // Each group has the methods with the name that one type writes, or gets
-    // from a type that it provides.
+    // from a type that it provides, or those that one call can run.
     let groups = Array[Array[AST]]
     try
       let name = _name(declarations(0)?)
@@ -208,6 +209,7 @@ class ref _ReferenceTarget
           end
         end
       end
+      _WorkspaceWalk(modules, _SharedCallCollector(this, name, groups))
     end
     var count: USize = 0
     while count < declarations.size() do
@@ -297,6 +299,40 @@ class ref _ReferenceTarget
       if _is_copy(ast, declaration) then return true end
     end
     false
+
+class ref _SharedCallCollector is ASTVisitor
+  """
+  Collects the methods named `name` that one reference can stand for, for each
+  reference with more than one.
+  """
+  let _target: _ReferenceTarget
+  let _name: String
+  let _groups: Array[Array[AST]]
+
+  new ref create(
+    target: _ReferenceTarget,
+    name: String,
+    groups: Array[Array[AST]])
+  =>
+    _target = target
+    _name = name
+    _groups = groups
+
+  fun ref visit(ast: AST box): VisitResult =>
+    if
+      _ResolveASTTarget._is_reference(ast.id()) and
+      (_target._name(ast) == _name)
+    then
+      let definitions = Members.definitions(ast)
+      if definitions.size() > 1 then
+        let group = Array[AST]
+        for definition in definitions.values() do
+          group.push(_target._written(definition))
+        end
+        _groups.push(group)
+      end
+    end
+    Continue
 
 class ref _VersionJoiner is ASTVisitor
   """

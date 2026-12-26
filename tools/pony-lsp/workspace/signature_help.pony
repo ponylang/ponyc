@@ -286,43 +286,11 @@ primitive SignatureHelp
     for arg in applied(1)?.children() do
       if _is_field(arg.child() as AST box, field) then
         return
-          try (_applied_definition(entity, applied)?, param) else None end
+          try (_definition(applied(0)?)?, param) else None end
       end
       param = param + 1
     end
     error
-
-  fun _applied_definition(entity: AST box, applied: AST box): AST box ? =>
-    """
-    Returns the definition of the method that `applied`, a call in `entity`,
-    calls.
-    """
-    let callee = _unqualified(applied(0)?)
-    let receiver = callee(0)?
-    if receiver.id() == TokenIds.tk_fvarref() then
-      // In a `box` `apply`, the field has a viewpoint type, which definitions()
-      // doesn't resolve. Use the type that the field is declared with.
-      let field = receiver(1)?.token_value() as String
-      let method = callee(1)?.token_value() as String
-      _method_of_type(_member(entity, field)?(1)?, method)?
-    else
-      callee.definitions()(0)?
-    end
-
-  fun _method_of_type(receiver_type: AST box, name: String): AST box ? =>
-    """
-    Returns the definition of the method `name` of `receiver_type`. In a union
-    or an intersection, that's the one of the first type that has it.
-    """
-    match receiver_type.id()
-    | TokenIds.tk_uniontype() | TokenIds.tk_isecttype() =>
-      for member in receiver_type.children() do
-        try return _method_of_type(member, name)? end
-      end
-      error
-    else
-      receiver_type.definitions()(0)?.find_in_scope(name) as AST box
-    end
 
   fun _assigned_field(constructor: AST box, idx: USize): String ? =>
     """

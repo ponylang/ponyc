@@ -66,3 +66,22 @@ class RenameAliased is RenameBoth
   new ref make(a: U32) => None
   fun pick(a: U32): U32 => a + 1
   fun length(): U32 => 2
+
+class RenameCircle
+  fun area(): U32 => 3
+
+class RenameSquare
+  fun area(): U32 => 4
+
+class RenameTriangle
+  fun area(): U32 => 1
+  fun size(): USize => 3
+
+type RenameShape is (RenameCircle | RenameSquare)
+
+class RenameShapes
+  let _shape: RenameShape = RenameCircle
+
+  fun area(): U32 => _shape.area()
+
+  fun corners(x: (RenameTriangle | Array[U8])): USize => x.size()

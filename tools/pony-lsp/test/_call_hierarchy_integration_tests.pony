@@ -1627,7 +1627,17 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 file,
                 (76, 24, 76, 29),
                 (76, 24, 76, 27)),
-              [(77, 5, 77, 10)]) ])
+              [(77, 5, 77, 10)])
+            _CHierExpected(
+              _CHierItem(
+                "applied",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (72, 6, 72, 13),
+                (72, 2, 73, 9)),
+              [(76, 17, 76, 24)]) ])
         // A lambda in the default value of a method applies the same method.
         _CHierCallsChecker(
           Methods.call_hierarchy().outgoing_calls(),

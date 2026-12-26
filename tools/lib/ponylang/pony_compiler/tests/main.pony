@@ -379,6 +379,41 @@ class \nodoc\ _DefinitionTest is UnitTest
         [Position(147, 13)], TokenIds.tk_param())
       (Position(149, 22),
         [Position(150, 35)], TokenIds.tk_param())
+      // function on a field in a box method
+      (Position(183, 12),
+        [Position(7, 3)], TokenIds.tk_fun())
+      // field of a field in a box method
+      (Position(183, 25),
+        [Position(2, 3)], TokenIds.tk_flet())
+      // function on an alias of an alias with a type argument
+      (Position(186, 7),
+        [Position(7, 3)], TokenIds.tk_fun())
+      // function on an alias whose argument is another use of it
+      (Position(189, 11),
+        [ Position(162, 3)
+          Position(165, 3)
+          Position(168, 3)], TokenIds.tk_fun())
+      // the same for an alias of an intersection
+      (Position(192, 10),
+        [Position(174, 3)], TokenIds.tk_fun())
+      // function on a type parameter
+      (Position(195, 7),
+        [Position(171, 3)], TokenIds.tk_fun())
+      // function on a type parameter that another one constrains
+      (Position(195, 22),
+        [Position(171, 3)], TokenIds.tk_fun())
+      // function that one member of an intersection has
+      (Position(198, 7),
+        [Position(171, 3)], TokenIds.tk_fun())
+      // function that the other member has
+      (Position(198, 29),
+        [Position(174, 3)], TokenIds.tk_fun())
+      // chain on this
+      (Position(201, 11),
+        [Position(180, 3)], TokenIds.tk_fun())
+      // function on a variable that a lambda captures
+      (Position(205, 28),
+        [Position(7, 3)], TokenIds.tk_fun())
     ]
 
   fun name(): String => "definition/test"
