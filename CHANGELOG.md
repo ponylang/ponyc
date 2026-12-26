@@ -677,6 +677,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix escape sequences missing from redirected output on Windows ([PR #8909](https://github.com/ponylang/ponyc/pull/8909))
 - Fix `pony-dep clean` removing dependencies that only a subpackage uses ([PR #8911](https://github.com/ponylang/ponyc/pull/8911))
 - Fix wrong results of `String.compare_sub` and `String.count` ([PR #8913](https://github.com/ponylang/ponyc/pull/8913))
+- Fix a compiler crash for a struct type that a program never makes ([PR #8914](https://github.com/ponylang/ponyc/pull/8914))
 
 ### Added
 
