@@ -410,7 +410,8 @@ static std::string repeated_unions(const char* a, const char* b, int depth)
 TEST_F(IsectCallTest, CallOnRepeatedUnions)
 {
   // I1 isn't a concrete type argument, so x.t[I1]() has to check every method.
-  for(const char* call : {"x.m()", "x.t[I1]()"})
+  // x.a(1) omits an argument, so every method needs a default argument for it.
+  for(const char* call : {"x.m()", "x.t[I1]()", "x.a(1)"})
   {
     TEST_COMPILE((std::string(repeated_members) + "primitive P\n  fun f[" +
       repeated_unions("C ref", "D ref", 40) + "](x: A40) => " + call +

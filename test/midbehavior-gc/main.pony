@@ -40,6 +40,9 @@ actor \nodoc\ Main
         .> build(1_000_000)
         .> after_another_call(1_000_000)
         .> dispatch(1_000_000)
+        .> dispatch_with_default(1_000_000)
+        .> dispatch_with_more_defaults(1_000_000)
+        .> inherited_with_default(1_000_000)
         .> return_call(1_000_000)
         .> return_call_then_read(1_000_000)
         .> return_loop_then_read(1_000_000)
@@ -72,6 +75,7 @@ actor \nodoc\ Main
     | "reassigned-field" => _ReassignedField
     | "nested-stack-objects" => _NestedStackObjects
     | "allocating-loop" => _AllocatingLoop
+    | "omitted-argument" => _OmittedArgument
     | "struct-own-heap" => _OwnHeapStruct
     | "struct-actor-embed" => _ActorEmbedStruct
     | "struct-actor-embed-class" => _ActorEmbedClassStruct

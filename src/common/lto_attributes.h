@@ -22,6 +22,10 @@
 // PONY_ATTR_NEEDS_FFI, or has this attribute too.
 #define PONY_ATTR_NOALLOC "pony.noalloc"
 
+// Marks a method that evaluates default arguments and calls the method that
+// they are for. It only selects the text of NoAllocCheck's error.
+#define PONY_ATTR_FILLS_DEFAULTS "pony.fills_defaults"
+
 // Marks a method that only a program with the FFI can run, such as the one that
 // a primitive has for a ref receiver. NoAllocCheck skips it, and each call to
 // it. The function also has noinline, so that its code can't get into a

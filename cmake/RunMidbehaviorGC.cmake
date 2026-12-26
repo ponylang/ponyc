@@ -231,6 +231,15 @@ foreach(mode debug release)
     file(REMOVE "${trace}")
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            omitted-argument --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    set(behaviors _run _keep_defaults)
+    check_behavior_sweeps("${trace}" _OmittedArgument "${behaviors}" TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
             struct-own-heap --ponymaxthreads=1 --ponynoscale
             --ponytracingcategories=actor_behavior,actor_gc
         WORKING_DIRECTORY "${dir}"
@@ -386,7 +395,10 @@ foreach(mode debug release)
                 --ponytracingcategories=actor_behavior,actor_gc
             WORKING_DIRECTORY "${dir}"
             COMMAND_ERROR_IS_FATAL ANY)
+        # dispatch_with_default isn't here: it doesn't collect on a target that
+        # passes fewer than six arguments in registers.
         set(behaviors count return_nothing build after_another_call dispatch
+            inherited_with_default
             return_call return_call_then_read return_loop_then_read
             return_this return_parameter keep_an_object return_none_in_turns
             maybe_return_none maybe_return_none_deep return_this_often

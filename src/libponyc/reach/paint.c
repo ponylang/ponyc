@@ -293,6 +293,9 @@ static void find_names_types_use(painter_t* painter, reach_types_t* types)
 
       while((m = reach_mangled_next(&n->r_mangled, &k)) != NULL)
       {
+        if(m->is_default_arg)
+          continue;
+
         const char* name = m->mangled_name;
         name_record_t* name_rec = find_name(painter, name);
 
@@ -379,6 +382,9 @@ static void distribute_info(painter_t* painter, reach_types_t* types)
 
       while((m = reach_mangled_next(&n->r_mangled, &k)) != NULL)
       {
+        if(m->is_default_arg)
+          continue;
+
         // Store colour assigned to name in reachable types set
         const char* name = m->mangled_name;
         name_record_t* name_rec = find_name(painter, name);

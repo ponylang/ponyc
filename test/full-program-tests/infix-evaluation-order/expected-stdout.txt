@@ -105,8 +105,8 @@ sdef.in.L
 sdef.in.R
 sdef.in.D
 sdef.body:1+7
-sdef.u64.L
-sdef.u64.D
+sdef.val.L
+sdef.val.D
 8,10
 99,11,true,false,false
 spec=42

@@ -1,7 +1,8 @@
 // `Both` gets a body for each method from two traits, so it has none and takes
 // only the signatures. For `U8`, the specialization in `Special` replaces the
-// unguarded method, so a call through `Both` uses the default argument of the
-// specialization. Expects 2 for each call.
+// unguarded method, and a call through `Both` can omit the argument because the
+// specialization has a default argument. The one that runs is C's own. Expects
+// 7 for each call.
 trait val Value
   fun value(): U32
 

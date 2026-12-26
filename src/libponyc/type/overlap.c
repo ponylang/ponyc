@@ -1299,8 +1299,8 @@ static ast_t* keep(query_t* q, ast_t* ast)
 }
 
 // The nodes of a copy of a method, counting each parameter's default argument
-// as one node. The engine compares only the signature, and a default argument
-// is an expression whose tree an earlier pass can change.
+// as one node. The engine compares only the kind of a default argument. Its
+// expression is a tree that an earlier pass can change.
 static size_t signature_nodes(ast_t* method)
 {
   size_t n = 1;
@@ -4362,27 +4362,22 @@ static void add_opaque(query_t* q, ast_t* root)
   q->opaque[q->opaque_len++] = root;
 }
 
-static bool callee_default(ast_t* param)
-{
-  ast_t* value = ast_childidx(param, 2);
-  return (ast_id(value) != TK_NONE) &&
-    (ast_id(ast_child(value)) != TK_LOCATION);
-}
-
 // Whether method `sub` can satisfy method `super` by these checks, which
-// compare no types: method_shape_compatible's, the number of parameters and
-// partiality. A `fun` and a `be` differ only in receiver capability, which
-// the engine ignores. `\noalloc\` isn't compared: leaving out a check can
-// only turn a NO into a MAYBE. Reifying a method doesn't change the result.
+// compare no types: method_shape_compatible's, method_defaults_compatible's,
+// the number of parameters and partiality. A `fun` and a `be` differ only in
+// receiver capability, which the engine ignores. `\noalloc\` isn't compared:
+// leaving out a check can only turn a NO into a MAYBE. Reifying a method
+// doesn't change the result.
 //
 // A sub method can have more parameters than a non-bare interface method when
 // each extra trailing parameter has a default other than `__loc`. The
 // language design allows that, but subtype.c rejects it until
-// ponylang/ponyc#7243 is fixed. The engine accepts it on purpose: a MAYBE
+// ponylang/ponyc#4073 is fixed. The engine accepts it on purpose: a MAYBE
 // where subtype.c gives NO is sound, and stays right after that fix.
 static bool method_shape_ok(ast_t* sub, ast_t* super)
 {
-  if(!method_shape_compatible(sub, super, false, NULL))
+  if(!method_shape_compatible(sub, super, false, NULL) ||
+    !method_defaults_compatible(sub, super, NULL))
     return false;
 
   ast_t* sub_params = ast_childidx(sub, 3);
@@ -4400,7 +4395,7 @@ static bool method_shape_ok(ast_t* sub, ast_t* super)
     for(ast_t* p = ast_childidx(sub_params, super_count); p != NULL;
       p = ast_sibling(p))
     {
-      if(!callee_default(p))
+      if(param_default_kind(p) != DEFAULT_CALLEE)
         return false;
     }
   }

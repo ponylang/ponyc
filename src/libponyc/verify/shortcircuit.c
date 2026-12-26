@@ -5396,7 +5396,7 @@ static bool sc_walk_positional_args(sc_ctx_t* ctx, ast_t* positional,
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
-    if(ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION, ctx->opt->strtab))
+    if(arg_is_omitted(arg, ctx->opt->strtab))
       continue;
 
     if(!sc_walk(ctx, arg, state))
@@ -5565,8 +5565,7 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     // are written, but the code they run can still use a consumed field.
     for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
     {
-      if(ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION,
-        ctx->opt->strtab) &&
+      if(arg_is_omitted(arg, ctx->opt->strtab) &&
         !sc_check_field_use(ctx, SC_USE_DEFAULT_ARG, arg, state))
         ok = false;
     }

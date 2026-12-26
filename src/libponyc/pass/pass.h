@@ -207,8 +207,9 @@ Does not mutate the structure of the AST, but may set and use flags. On an
 attached body, it records the flags and runs only the checks that depend on
 the providing type: those on Main's constructor and runtime options, a
 primitive's _init, and _final.
-On a default argument copied into a call, it only records the flags. The rest
-of that code was checked where it is written.
+On a default argument that is copied into a call or into the lambda of a
+partial application, and on one of a method that a type takes from a trait, it
+only records the flags. The rest of that code was checked where it is written.
 
 
 * Finaliser pass (AST)
@@ -434,9 +435,10 @@ typedef struct pass_opt_t
   // link while one is pending is an internal error.
   bool defer_link;
   link_job_t* pending_link;
-  // Set while verify records on a provided method's body, or on a default
-  // argument copied into a call, whether each expression can raise an error
-  // or send a message, reporting nothing (see pass_pre_verify).
+  // Set while verify only records whether each expression can raise an error or
+  // send a message, and reports nothing (see pass_pre_verify): on the body and
+  // the default arguments of a provided method, and on a default argument
+  // copied into a call or into the lambda of a partial application.
   bool verify_flags_only;
 } pass_opt_t;
 

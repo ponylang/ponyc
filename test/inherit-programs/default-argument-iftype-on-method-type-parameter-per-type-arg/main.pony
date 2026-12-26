@@ -3,7 +3,7 @@
 // argument selects, as it does for a method written in the type itself.
 // Expects 10 for a Bar type argument and 30 for a U8 from: a primitive's own
 // method, a trait, an interface, a trait reached through another trait, a call
-// through the trait type (which uses the trait's own default), a generic
+// through the trait type (which runs the inherited default), a generic
 // class, a partial application, and a tuple subject with (Bar, Bar) then
 // (Bar, U8). Nested iftypes with an elseif expect 11 10 20 30 for a Bar & Qux,
 // a Bar, a U8 and a String. A later parameter's default that tests a generic

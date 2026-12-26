@@ -45,6 +45,25 @@ actor \nodoc\ _DeepRecursion
     let last = _StepAgain.step(depth, _StepAgain, _StepLast)
     if last != 42 then @pony_exitcode(112) end
 
+  be dispatch_with_default(depth: USize) =>
+    // Each class's own default argument runs.
+    let last = _OmitsAgain.few(depth, _OmitsAgain, _OmitsLast)
+    if last != 42 then @pony_exitcode(134) end
+
+  be dispatch_with_more_defaults(depth: USize) =>
+    // On x86-64, the arguments that the call has are all in registers, and with
+    // the default arguments they aren't.
+    let last = _OmitsAgain.many(depth, _OmitsAgain, _OmitsLast)
+    if last != 42 then @pony_exitcode(135) end
+
+  be inherited_with_default(depth: USize) =>
+    // The trait's methods call themselves on the class, whose own default
+    // arguments run.
+    let walked = _Inherits.walk(depth)
+    if walked != 42 then @pony_exitcode(139) end
+    let counted = _Inherits.counted(depth)
+    if counted != depth then @pony_exitcode(140) end
+
   be return_call(depth: USize) =>
     let counter = _ReturnsCalls
     let total = counter.count(depth, 0)
@@ -446,6 +465,65 @@ primitive \nodoc\ _StepAgain
     else
       again.step(n - 1, again, last)
     end
+
+primitive \nodoc\ _Opaque
+  """
+  Returns `n`, but the optimizer can't tell that. It can remove a parameter that
+  always has the same constant.
+  """
+  fun \noinline\ apply(n: USize): USize => DoNotOptimise[USize](n); n
+
+primitive \nodoc\ _OmitsAgain
+  fun few(
+    n: USize,
+    again: _Omits,
+    last: _Omits,
+    a: USize = _Opaque(2))
+    : USize
+  =>
+    let buffer = Array[U8].init(0, (n % 8) + 62 + a)
+    if buffer.size() == 0 then return 0 end
+    if n == 0 then
+      last.few(n, again, last)
+    else
+      again.few(n - 1, again, last)
+    end
+
+  fun many(
+    n: USize,
+    again: _Omits,
+    last: _Omits,
+    a: USize = _Opaque(2),
+    b: USize = _Opaque(3),
+    c: USize = _Opaque(4),
+    d: USize = _Opaque(5))
+    : USize
+  =>
+    let buffer = Array[U8].init(0, (n % 8) + 50 + a + b + c + d)
+    if buffer.size() == 0 then return 0 end
+    if n == 0 then
+      last.many(n, again, last)
+    else
+      again.many(n - 1, again, last)
+    end
+
+primitive \nodoc\ _OmitsLast
+  fun few(n: USize, again: _Omits, last: _Omits, a: USize = 42): USize => a
+
+  fun many(
+    n: USize,
+    again: _Omits,
+    last: _Omits,
+    a: USize = 30,
+    b: USize = 7,
+    c: USize = 4,
+    d: USize = 1)
+    : USize
+  =>
+    a + b + c + d
+
+primitive \nodoc\ _Inherits is _Recurses
+  fun last(a: USize = 42): USize => a
 
 primitive \nodoc\ _StepLast
   fun step(n: USize, again: _Step, last: _Step): USize => 42

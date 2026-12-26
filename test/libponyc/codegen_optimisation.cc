@@ -6004,6 +6004,116 @@ TEST_F(CodegenOptimisationTest, ReorderedWhereFirstArgCollects)
   EXPECT_TRUE(behavior_calls_a_copy);
 }
 
+// A program with `levels` default arguments that each make a call through a
+// trait, which runs the next one.
+static std::string nested_defaults_program(int levels)
+{
+  std::string pick = "primitive Pick\n";
+  std::string types;
+
+  for(int i = 0; i <= levels; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = (i < levels) ?
+      "Pick.t" + std::to_string(i + 1) + "(1).f()" : "1";
+    pick += "  fun \\noinline\\ t" + n + "(n: I32): T" + n + " =>\n"
+      "    if @pony_get_exitcode() == n then A" + n + " else B" + n + " end\n";
+    types += "trait val T" + n + "\n  fun f(x: U64 = 0): U64\n";
+
+    for(const char* name : {"A", "B"})
+    {
+      types += "primitive " + (name + n) + " is T" + n + "\n"
+        "  fun f(x: U64 = " + next + "): U64 => x + 3\n";
+    }
+  }
+
+  return "use @pony_get_exitcode[I32]()\n" + pick + types +
+    "actor Main\n"
+    "  var _x: U64 = 0\n"
+    "  new create(env: Env) => _x = Pick.t0(1).f()\n";
+}
+
+TEST_F(CodegenOptimisationTest, NestedOmittedDefaultsDoNotMultiplyTheCode)
+{
+  size_t sizes[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src = nested_defaults_program((i == 0) ? 4 : 8);
+    TEST_COMPILE(src.c_str());
+    optimise();
+    sizes[i] = llvm::unwrap(compile->module)->getInstructionCount();
+  }
+
+  // If each level had a copy of the next one for each class, this would be a
+  // factor of 16.
+  EXPECT_LT(sizes[1], 3 * sizes[0]) << sizes[0];
+}
+
+TEST_F(CodegenOptimisationTest, OmittedDefaultArgOfDispatchedCallDoesNotCollect)
+{
+  // The method that runs is known only at run time, and its default argument
+  // runs after the receiver and the written arguments. They are live and aren't
+  // roots, so nothing that runs the default can call a `.gc` copy for it. The
+  // `.gc` copy of the method itself runs last.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "trait Sink\n"
+    "  fun ref sink(a: Array[U64], b: U64 = 0): U64\n"
+    "class One is Sink\n"
+    "  fun ref sink(a: Array[U64], b: U64 = Helper.poll()): U64 =>\n"
+    "    Helper.poll() + b\n"
+    "class Two is Sink\n"
+    "  fun ref sink(a: Array[U64], b: U64 = Helper.poll() + 1): U64 =>\n"
+    "    Helper.poll() + b\n"
+    "actor Main\n"
+    "  var _sink: Sink = One\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => _sink = Two; Helper.poll()\n"
+    "  be go() => let x = _sink.sink(Array[U64])";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+
+  size_t defaults = 0;
+  for(auto* fn : functions_named("", ""))
+  {
+    std::string name = fn->getName().str();
+    if(fn->isDeclaration() || ((name.find("$$d1") == std::string::npos) &&
+      (name.find("$$p0$") == std::string::npos)))
+      continue;
+
+    if(name.find("$$d1") != std::string::npos)
+      defaults++;
+
+    for(auto& block : *fn)
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if((call == nullptr) || (call->getCalledFunction() == nullptr))
+          continue;
+
+        std::string callee = call->getCalledFunction()->getName().str();
+        EXPECT_FALSE((callee.find("_poll_") != std::string::npos) &&
+          llvm::StringRef(callee).ends_with(".gc")) << name << " calls " <<
+          callee;
+      }
+    }
+  }
+
+  EXPECT_EQ(2u, defaults);
+}
+
 TEST_F(CodegenOptimisationTest, OmittedDefaultArgDoesNotCollect)
 {
   // Omitted default arguments run after the receiver and any provided

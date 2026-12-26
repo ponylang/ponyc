@@ -12,7 +12,7 @@ class \nodoc\ _WrappingTCPBackend is TCPBackend
   fun ref listen(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     _real.listen(host, port, ip_version)
@@ -26,7 +26,7 @@ class \nodoc\ _WrappingTCPBackend is TCPBackend
     port: String,
     from: String,
     asio_flags: U32,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Array[AsioEventID]
   =>
     _real.connect(host, port, from, asio_flags, ip_version)
@@ -52,7 +52,7 @@ class \nodoc\ _WrappingTCPBackend is TCPBackend
     data: Array[ByteSeq] box,
     from: USize,
     count: USize,
-    first_buffer_byte_offset: USize)
+    first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
   =>
     _real.sendv(event, data, from, count, first_buffer_byte_offset)?
@@ -73,7 +73,7 @@ class \nodoc\ _WrappingUDPBackend is UDPBackend
   fun ref bind(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     _real.bind(host, port, ip_version)
@@ -109,7 +109,7 @@ class \nodoc\ _WrappingConnectedUDPBackend is ConnectedUDPBackend
   fun ref bind(
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : AsioEventID
   =>
     _real.bind(host, port, ip_version)
@@ -117,7 +117,7 @@ class \nodoc\ _WrappingConnectedUDPBackend is ConnectedUDPBackend
   fun ref connect(fd: U32,
     host: String,
     port: String,
-    ip_version: IPVersion)
+    ip_version: IPVersion = DualStack)
     : Bool
   =>
     _real.connect(fd, host, port, ip_version)

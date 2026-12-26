@@ -26,6 +26,7 @@ class \nodoc\ iso _TokenIdsMatchCompiler is UnitTest
     _check(h, TokenIds.tk_viewseg(), "viewseg")
     _check(h, TokenIds.tk_viewsibs(), "viewsibs")
     _check(h, TokenIds.tk_viewforced(), "viewforced")
+    _check(h, TokenIds.tk_omittedarg(), "omittedarg")
     _check(h, TokenIds.tk_newline(), "\\n")
     _check(h, TokenIds.tk_test_extra(), "$extra")
     h.assert_eq[String](
@@ -36,6 +37,8 @@ class \nodoc\ iso _TokenIdsMatchCompiler is UnitTest
     h.assert_eq[String]("TK_VIEWSIBS", TokenIds.string(TokenIds.tk_viewsibs()))
     h.assert_eq[String](
       "TK_VIEWFORCED", TokenIds.string(TokenIds.tk_viewforced()))
+    h.assert_eq[String](
+      "TK_OMITTEDARG", TokenIds.string(TokenIds.tk_omittedarg()))
     h.assert_eq[String]("TK_NEWLINE", TokenIds.string(TokenIds.tk_newline()))
     h.assert_eq[String](
       "TK_TEST_EXTRA", TokenIds.string(TokenIds.tk_test_extra()))

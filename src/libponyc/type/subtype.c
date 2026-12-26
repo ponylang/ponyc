@@ -131,7 +131,7 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
-  bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
+  bool defaults, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
 
 typedef struct simplified_methodgroup_t
 {
@@ -946,10 +946,54 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
   return true;
 }
 
-static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool check_concrete,
-  errorframe_t* errorf, pass_opt_t* opt)
+default_kind_t param_default_kind(ast_t* param)
 {
-  if(!method_shape_compatible(sub, super, true, errorf))
+  ast_t* def_arg = ast_childidx(param, 2);
+
+  if(ast_id(def_arg) == TK_NONE)
+    return DEFAULT_NONE;
+
+  return (ast_id(ast_child(def_arg)) == TK_LOCATION) ? DEFAULT_LOC :
+    DEFAULT_CALLEE;
+}
+
+bool method_defaults_compatible(ast_t* sub, ast_t* super, errorframe_t* errorf)
+{
+  ast_t* sub_param = ast_child(ast_childidx(sub, 3));
+  ast_t* super_param = ast_child(ast_childidx(super, 3));
+
+  for(; (sub_param != NULL) && (super_param != NULL);
+    sub_param = ast_sibling(sub_param), super_param = ast_sibling(super_param))
+  {
+    default_kind_t kind = param_default_kind(super_param);
+
+    if((kind == DEFAULT_NONE) || (kind == param_default_kind(sub_param)))
+      continue;
+
+    if(errorf != NULL)
+    {
+      const char* name = ast_nice_name(ast_child(sub_param));
+      const char* needed = (kind == DEFAULT_LOC) ? " __loc" :
+        ((param_default_kind(sub_param) == DEFAULT_LOC) ?
+        " other than __loc" : "");
+      ast_error_frame(errorf, sub_param,
+        "parameter %s needs a default argument%s", name, needed);
+      ast_error_frame(errorf, super_param, "to match this parameter");
+    }
+
+    return false;
+  }
+
+  return true;
+}
+
+// Without `concrete`, `sub` can need a concrete type argument where `super`
+// doesn't. Without `defaults`, default arguments don't matter.
+static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
+  bool defaults, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(!method_shape_compatible(sub, super, true, errorf) ||
+    (defaults && !method_defaults_compatible(sub, super, errorf)))
     return false;
 
   // `this` in these signatures can belong to the compared types' methods, or
@@ -963,7 +1007,7 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool check_concrete,
   // The signature of `super` can have capabilities from before a type argument
   // changed a constraint. Reify gives both the ones that the constraints have.
   ast_t* r_super = reify_with_super_typeparams(super, super, opt);
-  bool ok = is_reified_fun_sub_fun(r_sub, r_super, check_concrete, errorf, opt);
+  bool ok = is_reified_fun_sub_fun(r_sub, r_super, concrete, errorf, opt);
 
   opt->check.comparing_methods = saved_comparing;
 
@@ -3245,6 +3289,10 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
 
     *definite_fail = true;
   }
+  else if(!method_defaults_compatible(sub_m, super_m, errorf))
+  {
+    *definite_fail = true;
+  }
 
   bool sub_bare = (ast_id(sub_cap) == TK_AT);
   bool super_bare = (ast_id(super_cap) == TK_AT);
@@ -4029,11 +4077,12 @@ static void check_group_defaults(ast_t* sub, ast_t* super,
     bool sig_exp = false;
     bool sig_nm = false;
     bool sig_ok = is_fun_sub_fun_noting_guard(sub_g->effective_default,
-      super_g->effective_default, &sig_exp, &sig_nm, opt);
+      super_g->effective_default, true, &sig_exp, &sig_nm, opt);
 
     // A value of a bare type is a C function pointer. Nothing can convert the
     // arguments or the result of a call to it, so each signature has to be a
-    // subtype of the other.
+    // subtype of the other. The supertype can leave out default arguments: a
+    // call through it has all the arguments then.
     bool bare_differs = false;
 
     if((sig_ok || sig_exp || sig_nm) && is_bare(super, opt))
@@ -4041,7 +4090,7 @@ static void check_group_defaults(ast_t* sub, ast_t* super,
       bool back_exp = false;
       bool back_nm = false;
       bool back_ok = is_fun_sub_fun_noting_guard(super_g->effective_default,
-        sub_g->effective_default, &back_exp, &back_nm, opt);
+        sub_g->effective_default, false, &back_exp, &back_nm, opt);
 
       // A definite failure here is the answer, also if the first check has
       // none.
@@ -4063,10 +4112,10 @@ static void check_group_defaults(ast_t* sub, ast_t* super,
       {
         if(bare_differs)
           is_fun_sub_fun(super_g->effective_default,
-            sub_g->effective_default, true, errorf, opt);
+            sub_g->effective_default, true, false, errorf, opt);
         else
           is_fun_sub_fun(sub_g->effective_default,
-            super_g->effective_default, true, errorf, opt);
+            super_g->effective_default, true, true, errorf, opt);
 
         if(!sig_stopped && bare_differs)
         {
@@ -8143,12 +8192,12 @@ static bool is_x_sub_x_noting_guard(ast_t* sub, ast_t* super,
 }
 
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
-  bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt)
+  bool defaults, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt)
 {
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
-  bool ok = is_fun_sub_fun(sub, super, true, NULL, opt);
+  bool ok = is_fun_sub_fun(sub, super, true, defaults, NULL, opt);
   *exp_stopped = !ok && (expansive_guard_stops != saved_exp);
   *nm_stopped = !ok && (non_monotone_guard_stops != saved_nm);
   expansive_guard_stops = saved_exp;
@@ -8230,13 +8279,13 @@ bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_fun_sub_fun(sub, super, true, errorf, opt);
+  return is_fun_sub_fun(sub, super, true, true, errorf, opt);
 }
 
-bool is_subtype_fun_ignore_concrete(ast_t* sub, ast_t* super,
+bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  return is_fun_sub_fun(sub, super, false, errorf, opt);
+  return is_fun_sub_fun(sub, super, false, false, errorf, opt);
 }
 
 bool is_eqtype_short(ast_t* a, ast_t* b, pass_opt_t* opt)

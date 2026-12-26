@@ -1,0 +1,7 @@
+take X X0,X1,X2
+take none
+fun Z
+take X X0,X1,X2
+take given
+made X made X0,made X1,made X2
+take X X0,X1,X2

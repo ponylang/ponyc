@@ -1,0 +1,20 @@
+sum: 112
+sum with c: 108
+sum with b: None
+pair: 2
+pair: 7
+part: error
+sum: 206
+sum with c: 208
+sum with b: 1000
+pair: 2
+pair: b
+part: 2
+both: 42
+both: 42
+narrow: 42
+wide: 42
+narrow first: 43
+wide first, a String: 43
+after: 43
+after: 43

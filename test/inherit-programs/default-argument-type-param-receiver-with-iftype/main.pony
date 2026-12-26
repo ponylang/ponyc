@@ -1,7 +1,6 @@
 // T.plain calls a.greet() with no argument; T.narrowed makes the same call
-// inside iftype A <: Hi. Both calls are written in T, where A is bounded by
-// Greeter, so C, which is T[Hi], and G[Hi] use Greeter's default in both
-// methods, as a generic class's narrowed call does.
+// inside iftype A <: Hi. C, which is T[Hi], and G[Hi] run Hi's own default in
+// both methods, as a generic class's narrowed call does.
 interface val Greeter
   fun greet(x: String = "iface default"): String
 

@@ -275,7 +275,12 @@ RULE(ffi_call,
   CHILD(question, none),
   TK_FFICALL);
 
-RULE(positional_args, ZERO_OR_MORE(seq_or_rawseq), TK_POSITIONALARGS);
+RULE(positional_args, ZERO_OR_MORE(seq_or_rawseq, omitted_arg),
+  TK_POSITIONALARGS);
+
+// An argument that a checked call omits. The method that runs evaluates its own
+// default argument for it.
+RULE(omitted_arg, LEAF, TK_OMITTEDARG);
 
 RULE(named_args, ONE_OR_MORE(named_arg), TK_NAMEDARGS);
 

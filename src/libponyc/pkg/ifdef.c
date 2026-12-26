@@ -1,4 +1,5 @@
 #include "ifdef.h"
+#include "../pass/traits.h"
 #include "buildflagset.h"
 #include "../ast/ast.h"
 #include "../ast/astbuild.h"
@@ -706,15 +707,7 @@ bool ifdef_excludes_literal(ast_t* def, pass_opt_t* opt)
 
 bool ifdef_excludes_method(ast_t* method, pass_opt_t* opt)
 {
-  ast_t* def = ast_parent(method);
-
-  if((def != NULL) && (ast_id(def) == TK_METHODGROUP))
-    def = ast_parent(def);
-
-  if((def != NULL) && (ast_id(def) == TK_MEMBERS))
-    def = ast_parent(def);
-
-  return ifdef_excludes_literal(def, opt);
+  return ifdef_excludes_literal(method_entity(method), opt);
 }
 
 

@@ -802,33 +802,6 @@ static bool reads_result(ast_t* ast, ast_t* result)
     (result != NULL) && ((ast_t*)ast_data(ast) == result);
 }
 
-// True if call creates a primitive with a constructor that does nothing.
-static bool creates_primitive(compile_t* c, ast_t* call)
-{
-  AST_GET_CHILDREN(call, postfix, positional, named, question);
-  // The receiver must be a type name. Any other receiver is an expression that
-  // runs before the constructor.
-  ast_t* type = ast_type(call);
-  if((ast_id(postfix) != TK_NEWREF) ||
-    (ast_id(ast_child(postfix)) != TK_TYPEREF) ||
-    (ast_id(positional) != TK_NONE) || (ast_id(named) != TK_NONE) ||
-    (type == NULL) || (ast_id(type) != TK_NOMINAL))
-    return false;
-
-  ast_t* def = (ast_t*)ast_data(type);
-  if((ast_id(def) != TK_PRIMITIVE) ||
-    (ast_name(ast_childidx(postfix, 1)) != c->str_create))
-    return false;
-
-  ast_t* create = ast_get(def, c->str_create);
-  if((create == NULL) || (ast_id(create) != TK_NEW))
-    return false;
-
-  // The default constructor that sugar adds has the body `true`.
-  ast_t* body = ast_childidx(create, 7);
-  return (ast_childcount(body) == 1) && (ast_id(ast_child(body)) == TK_TRUE);
-}
-
 // In place of the name of one parameter: every parameter and local, and `this`.
 static const char any_name[] = "*";
 
@@ -941,6 +914,24 @@ static ast_t* only_child(ast_t* ast)
   return ast;
 }
 
+// The method that call runs, if it's the only one that it can run and it is
+// written in Pony. Otherwise NULL.
+static reach_method_t* known_method(compile_t* c, ast_t* call)
+{
+  ast_t* postfix = ast_child(call);
+  if(ast_id(postfix) != TK_FUNREF)
+    return NULL;
+
+  deferred_reification_t* reify = c->frame->reify;
+  reach_method_ref_t ref = reach_method_ref(reify, postfix, c->opt);
+  reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
+  reach_method_t* m = (t == NULL) ? NULL : reach_method(t,
+    cap_dispatch(ref.receiver_type), ref.name, ref.typeargs, c->opt);
+  reach_method_ref_free(&ref);
+  return ((m != NULL) && gencall_is_concrete(t) && !m->intrinsic &&
+    (m->fun != NULL)) ? m : NULL;
+}
+
 // The method that call runs, if it only computes with values that it gets, and
 // its receiver is `this` or isn't an object. Otherwise NULL. LLVM inlines such
 // a method.
@@ -952,17 +943,12 @@ static reach_method_t* small_method(compile_t* c, ast_t* call)
     !needs_no_frame(c, ast_child(postfix), NULL, c->str_this))
     return NULL;
 
-  deferred_reification_t* reify = c->frame->reify;
-  reach_method_ref_t ref = reach_method_ref(reify, postfix, c->opt);
-  reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
-  reach_method_t* m = (t == NULL) ? NULL : reach_method(t,
-    cap_dispatch(ref.receiver_type), ref.name, ref.typeargs, c->opt);
-  reach_method_ref_free(&ref);
-  if((m == NULL) || !gencall_is_concrete(t) || m->intrinsic ||
-    (m->fun == NULL) || (ast_id(m->fun->ast) != TK_FUN) ||
+  reach_method_t* m = known_method(c, call);
+  if((m == NULL) || (ast_id(m->fun->ast) != TK_FUN) ||
     ast_has_annotation(m->fun->ast, "noinline", c->opt->strtab))
     return NULL;
 
+  deferred_reification_t* reify = c->frame->reify;
   c->frame->reify = m->fun;
   bool small = needs_no_frame(c, ast_childidx(m->fun->ast, 7), NULL,
     any_name_in_callee);
@@ -1049,7 +1035,7 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
     case TK_CALL:
     {
       AST_GET_CHILDREN(ast, postfix, positional, named, question);
-      if(creates_primitive(c, ast))
+      if(gencall_creates_primitive(c->opt, ast))
         return true;
 
       if((readable == any_name) && (small_method(c, ast) != NULL))
@@ -1059,6 +1045,25 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
         (ast_id(question) != TK_QUESTION) && (ast_id(named) == TK_NONE) &&
         needs_no_frame(c, ast_child(postfix), result, readable) &&
         needs_no_frame(c, positional, result, readable);
+    }
+
+    case TK_OMITTEDARG:
+    {
+      // The call runs the method that evaluates the default argument.
+      reach_method_t* m = known_method(c, ast_parent(ast_parent(ast)));
+      if((m == NULL) || (m->default_args == NULL))
+        return false;
+
+      reach_method_t* default_arg = m->default_args[ast_index(ast)];
+      if(default_arg == NULL)
+        return false;
+
+      deferred_reification_t* reify = c->frame->reify;
+      c->frame->reify = default_arg->fun;
+      bool ok = needs_no_frame(c, ast_childidx(default_arg->fun->ast, 7), NULL,
+        c->str_this);
+      c->frame->reify = reify;
+      return ok;
     }
 
     case TK_IF:
@@ -1659,6 +1664,8 @@ static bool allocating_expr(ast_t* expr)
     }
     case TK_WHILE:
     case TK_REPEAT:
+    // Its default argument can be any expression.
+    case TK_OMITTEDARG:
       return true;
     default: {}
   }
@@ -2038,6 +2045,34 @@ static bool arguments_allow_jump(compile_t* c, LLVMValueRef* args, unsigned n)
   return fits || (registers + 1 <= register_count(c));
 }
 
+// `m` omits arguments. True if every collecting copy that a call to m can run
+// gets all its arguments in registers. A copy takes more arguments than the
+// dispatch that calls it. So on every target, it can need more space on the
+// stack than its caller has, and then LLVM makes no jump. In that case, the
+// recursion doesn't collect. With more subtypes than GUARDED_DEVIRT_MAX, each
+// level of the recursion also keeps a frame.
+static bool defaults_fit_registers(compile_t* c, reach_type_t* t,
+  reach_method_t* m)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    reach_method_t* own = gencall_gc_concrete(c, sub, m);
+    if(own == NULL)
+      continue;
+
+    // The receiver and the parent frame.
+    size_t registers = 2;
+    for(size_t p = 0; p < own->param_count; p++)
+      registers += argument_registers(c,
+        ((compile_type_t*)own->params[p].type->c_type)->use_type);
+    if(registers > register_count(c))
+      return false;
+  }
+  return true;
+}
+
 // True if LLVM turns a collecting call to m, in tail position, into a loop or a
 // jump.
 static bool can_jump(compile_t* c, ast_t* site, reach_type_t* t,
@@ -2058,6 +2093,9 @@ static bool can_jump(compile_t* c, ast_t* site, reach_type_t* t,
     ((compile_method_t*)m->c_method)->func_type);
   size_t limit = (LLVMGetTypeKind(result) == LLVMStructTypeKind) ? 2 : 4;
   if((result != c->void_type) && (argument_registers(c, result) > limit))
+    return false;
+
+  if(m->omits && !defaults_fit_registers(c, t, m))
     return false;
 
   // After a copy that returns nothing, a dispatch that returns a value would

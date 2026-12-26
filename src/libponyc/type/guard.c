@@ -8725,9 +8725,7 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
     d_guard, d_can_error);
   AST_GET_CHILDREN(spec, s_cap, s_id, s_tps, s_params, s_result, s_guard,
     s_can_error);
-  (void)d_id;
   (void)d_guard;
-  (void)s_id;
 
   if((ast_id(d_can_error) != TK_QUESTION) &&
     (ast_id(s_can_error) == TK_QUESTION))
@@ -8916,6 +8914,28 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
         "specialization has a different number of parameters than the default");
       ast_error_continue(opt->check.errors, d_params,
         "default parameters are defined here");
+    }
+
+    opt->check.comparing_methods = saved_comparing;
+    return SPEC_COMPAT_NO;
+  }
+
+  // While a guard is undecided, a call that omits an argument is checked
+  // against the unguarded method, and can run the specialization.
+  errorframe_t info = NULL;
+
+  if(!method_defaults_compatible(spec, default_method,
+    report_errors ? &info : NULL))
+  {
+    if(report_errors)
+    {
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, spec,
+        "this iftype specialization of '%s' needs the same kinds of default "
+        "arguments as the '%s' without a guard", ast_name(s_id),
+        ast_name(d_id));
+      errorframe_append(&frame, &info);
+      errorframe_report(&frame, opt->check.errors);
     }
 
     opt->check.comparing_methods = saved_comparing;

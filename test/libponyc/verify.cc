@@ -17494,6 +17494,24 @@ TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInPartialMethod)
   TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
 }
 
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorReportedOnce)
+{
+  // The lambda of the partial application has a copy of the default.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a\n"
+    "primitive R\n"
+    "  fun apply(): U8 =>\n"
+    "    let h = P~f()\n"
+    "    h()";
+
+  // The body of R's apply, which the copy runs in, has an error of its own.
+  const char* errs[] = {DEFAULT_CANT_RAISE,
+    "function signature is not marked as partial but the function body can "
+    "raise an error", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
 TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInConstructor)
 {
   std::string src = std::string(partial_default_hdr) +
@@ -42167,28 +42185,32 @@ TEST_F(VerifyTest, DefaultArgAfterConsumeRejected)
 
 TEST_F(VerifyTest, DefaultArgAndCallErrorsReportedOnce)
 {
-  // The default writes the field, and the compiler can't tell which `f` runs.
-  // The default is checked first, so its error is the one that is reported.
+  // The default of `D` writes the field, and the compiler can't tell which `f`
+  // runs for an `I`. The default is checked first, so its error is the one that
+  // is reported.
   const char* src =
     "class iso K\n"
     "primitive W\n"
     "  fun w(c: C): U8 => c.a = K; 1\n"
+    "class D\n"
+    "  fun f(x: U8 = W.w(C)) => None\n"
     "interface I\n"
-    "  fun f(x: U8 = W.w(C))\n"
+    "  fun f(x: U8 = 0)\n"
+    "  fun g()\n"
     "primitive Sink\n"
     "  fun apply(k: K iso) => None\n"
     "class C\n"
     "  var a: K iso\n"
     "  new create() => a = K\n"
-    "  fun ref m(i: I) =>\n"
+    "  fun ref m(i: (D | I)) =>\n"
     "    a = (Sink(consume a); i.f(); K)";
 
   const char* errs[] = {
     CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 12, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(0, 1, "'a' is consumed here", 12, 15));
+  DO(check_error_info(0, 15, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 15, 15));
   DO(check_info_count(0, 2));
 }
 
@@ -42218,14 +42240,11 @@ TEST_F(VerifyTest, DefaultArgBeforeConsumeOrNotUsedCompiles)
 
 TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
 {
-  // The default that should run is the one of the receiver's own method. The one
-  // that does run is the copy in the call, which can be another method's (issue
-  // #7243). So every default of a union has to be valid. For each omitted
-  // argument, an intersection needs a valid copy. Each type that satisfies the
-  // intersection also needs a member whose default for that argument is valid.
-  // It doesn't have to be the same member for each type or each argument. In
-  // `intersection_copy`, `copied_default` and `trait_copy`, only the copy breaks
-  // the rule. A trait's default says nothing about the receiver's.
+  // The default that runs is the one of the receiver's own method. So every
+  // default of a union has to be valid. For each omitted argument, each type
+  // that satisfies an intersection needs a member whose default is valid. It
+  // can be another member for each type and each argument. A trait's default
+  // says nothing about the receiver's.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -42239,14 +42258,9 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
     "class Group\n"
     "  fun f[T: Any val](x: U8 = 0) => None\n"
     "  fun f[T: Any val](x: U8 = W.w(C)) iftype T <: U8 => None\n"
-    "class CopiedDefault\n"
-    "  fun f[T: Any val](x: U8 = W.w(C)) => None\n"
-    "  fun f[T: Any val](x: U8 = 0) iftype T <: U8 => None\n"
     "type Alias is (Safe | Bad)\n"
     "trait SafeTrait\n"
     "  fun f(x: U8 = 0, y: U8 = 0)\n"
-    "trait BadTrait\n"
-    "  fun f(x: U8 = 0, y: U8 = W.w(C))\n"
     "primitive Sink\n"
     "  fun apply(k: K iso) => None\n"
     "primitive Call\n"
@@ -42266,9 +42280,6 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
     "    a = (Sink(consume a); d.f(); K)\n"
     "  fun ref intersection[T: ((Safe | Bad) & (Other | Bad))](d: T) =>\n"
     "    a = (Sink(consume a); d.f(); K)\n"
-    "  fun ref intersection_copy"
-    "[T: ((Bad | Other) & (Safe | Other))](d: T) =>\n"
-    "    a = (Sink(consume a); d.f(); K)\n"
     "  fun ref partial_application(d: (Safe | Bad)) =>\n"
     "    a = (Sink(consume a); let g = d~f(1); g(); K)\n"
     "  fun ref nested_partial_application(d: (Safe | Bad)) =>\n"
@@ -42277,10 +42288,6 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
     "    a = (Sink(consume a); Call.omitted(d); K)\n"
     "  fun ref specialization(d: Group) =>\n"
     "    a = (Sink(consume a); d.f[U8](); K)\n"
-    "  fun ref copied_default(d: CopiedDefault) =>\n"
-    "    a = (Sink(consume a); d.f[U8](); K)\n"
-    "  fun ref trait_copy[T: (BadTrait & Safe)](d: T) =>\n"
-    "    a = (Sink(consume a); d.f(); K)\n"
     "  fun ref trait_default[T: (SafeTrait & (Safe | Bad))](d: T) =>\n"
     "    a = (Sink(consume a); d.f(); K)";
 
@@ -42291,43 +42298,34 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
     CANT_CALL("f", "a"),
     CANT_CALL("f", "a"),
     CANT_CALL("f", "a"),
-    CANT_CALL("f", "a"),
     CANT_CALL("apply", "a"),
     CANT_CALL("apply", "a"),
     CANT_CALL("omitted", "a"),
     CANT_CALL("f", "a"),
-    CANT_CALL("f", "a"),
-    CANT_CALL("f", "a"),
     CANT_CALL_UNKNOWN("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 29, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(0, 1, "'a' is consumed here", 29, 15));
-  DO(check_error_info(1, 31, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(1, 1, "'a' is consumed here", 31, 15));
-  DO(check_error_info(2, 33, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(2, 1, "'a' is consumed here", 33, 15));
-  DO(check_error_info(3, 35, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(3, 1, "'a' is consumed here", 35, 15));
-  DO(check_error_info(4, 37, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(4, 1, "'a' is consumed here", 37, 15));
-  DO(check_error_info(5, 39, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(5, 1, "'a' is consumed here", 39, 15));
-  DO(check_error_info(6, 41, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(6, 1, "'a' is consumed here", 41, 15));
-  DO(check_error_info(7, 43, 44, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(7, 1, "'a' is consumed here", 43, 15));
-  DO(check_error_info(8, 45, 63, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(8, 1, "'a' is consumed here", 45, 15));
-  DO(check_error_info(9, 47, 31, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(9, 1, "'a' is consumed here", 47, 15));
-  DO(check_error_info(10, 49, 30, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(10, 1, "'a' is consumed here", 49, 15));
-  DO(check_error_info(11, 51, 30, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(11, 1, "'a' is consumed here", 51, 15));
-  DO(check_error_info(12, 53, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(12, 1, "'a' is consumed here", 53, 15));
-  DO(check_error_info(13, 55, 28, "'a' is consumed here", 55, 15));
+  DO(check_error_info(0, 24, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 24, 15));
+  DO(check_error_info(1, 26, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 26, 15));
+  DO(check_error_info(2, 28, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 28, 15));
+  DO(check_error_info(3, 30, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 30, 15));
+  DO(check_error_info(4, 32, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 32, 15));
+  DO(check_error_info(5, 34, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(5, 1, "'a' is consumed here", 34, 15));
+  DO(check_error_info(6, 36, 44, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(6, 1, "'a' is consumed here", 36, 15));
+  DO(check_error_info(7, 38, 63, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(7, 1, "'a' is consumed here", 38, 15));
+  DO(check_error_info(8, 40, 31, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(8, 1, "'a' is consumed here", 40, 15));
+  DO(check_error_info(9, 42, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(9, 1, "'a' is consumed here", 42, 15));
+  DO(check_error_info(10, 44, 28, "'a' is consumed here", 44, 15));
 }
 
 TEST_F(VerifyTest, DefaultArgThatNoCallRunsCompiles)
@@ -42354,6 +42352,9 @@ TEST_F(VerifyTest, DefaultArgThatNoCallRunsCompiles)
     "class Group\n"
     "  fun f[T: Any val](x: U8 = 0) => None\n"
     "  fun f[T: Any val](x: U8 = W.w(C)) iftype T <: U8 => None\n"
+    "class OtherDefault\n"
+    "  fun f[T: Any val](x: U8 = W.w(C)) => None\n"
+    "  fun f[T: Any val](x: U8 = 0) iftype T <: U8 => None\n"
     "primitive Sink\n"
     "  fun apply(k: K iso) => None\n"
     "primitive Call\n"
@@ -42376,6 +42377,13 @@ TEST_F(VerifyTest, DefaultArgThatNoCallRunsCompiles)
     "    a = (Sink(consume a); Call.omitted[T](d); K)\n"
     "  fun ref intersection_given[T: ((Bad | Other) & (Safe | Other))](d: T) =>\n"
     "    a = (Sink(consume a); d.f(1, 1); K)\n"
+    "  fun ref intersection_in_other_order"
+    "[T: ((Bad | Other) & (Safe | Other))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref default_of_specialization(d: OtherDefault) =>\n"
+    "    a = (Sink(consume a); d.f[U8](); K)\n"
+    "  fun ref trait_then_safe_default[T: (BadTrait & Safe)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
     "  fun ref member_for_each_argument"
     "[T: ((Safe | Bad) & (Safe | BadFirst))](d: T) =>\n"
     "    a = (Sink(consume a); d.f(); K)\n"
@@ -42610,8 +42618,8 @@ TEST_F(VerifyTest, IftypeElseBranchThatTypeArgsAllowRejected)
 
 TEST_F(VerifyTest, IftypeInDefaultOfUnionCheckedForEachMember)
 {
-  // The copy in the call has the type argument of one member. The default that
-  // should run is the one of the receiver's own type.
+  // The default that runs is the one of the receiver's own type, so the check
+  // has to look at it with the type arguments of each member.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -42668,8 +42676,8 @@ TEST_F(VerifyTest, IftypeInCopiedDefaultCheckedAsWritten)
   // not the copy in the call. In `narrowed`, only the written default has the
   // narrowed type, a class with a constructor. `known` is valid, because `A` is
   // `Good` in the call. `not_known` is an error, because `A` is an interface in
-  // the call too. The call in `later_member` has a copy of the default of `S1`.
-  // As it is written, that default is safe, and so is the default of `S2`.
+  // the call too. The call in `later_member` can run the default of `S1` or
+  // that of `S2`. As they are written, both are safe.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -42789,13 +42797,55 @@ TEST_F(VerifyTest, IftypeThatDependsOnThisViewpointWithSafeBranchesCompiles)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeRejected)
+TEST_F(VerifyTest, IftypeInDefaultOfPartiallyAppliedMethodRejected)
 {
-  // The type arguments replace the receiver's type by `K2`. The copied default
-  // is still from the method that the call found before that, with `B` for `X`.
-  // The iftype's condition still names the type parameter `B`, so the compiler
-  // checks both branches. The then branch writes the field, and in the default
-  // of `K2` it can't run.
+  // The type arguments replace the receiver's type by `K2`. The lambda of the
+  // partial application has a copy of the default of the method that was found
+  // before that, with `B` for `X`. The iftype's condition still names the type
+  // parameter `B`, so the compiler checks both branches. The then branch writes
+  // the field.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "primitive Make\n"
+    "  fun apply[A: Any val](): A => apply[A]()\n"
+    "interface val T[X: New val]\n"
+    "  fun f(y: U8 = iftype X <: Evil val then W.w(C) else 0 end)\n"
+    "    : U8 => y\n"
+    "class val K1[X: New val] is T[X]\n"
+    "  new val create() => None\n"
+    "class val K2 is T[Good]\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun in_partial_application[B: New val, A: (K1[B] val | K2 val)]\n"
+    "    (z: U8 = (let l = Make[A]()~f(); l())): U8 => z\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref in_partial_application[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_partial_application[B, K2](); K)";
+
+  const char* errs[] = {
+    CANT_CALL("in_partial_application", "a"),
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 28, 51, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 28, 15));
+}
+
+TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeCompiles)
+{
+  // The type arguments replace the receiver's type by `K2`, so the default of
+  // `K2` runs. In it, the branch that writes the field can't run.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -42824,8 +42874,6 @@ TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeRejected)
     "    (z: U8 = Make[A]().f()): U8 => z\n"
     "  fun in_intersection[B: New val, A: (T[B] val & (K1[B] val | K2 val))]\n"
     "    (z: U8 = Make[A]().f()): U8 => z\n"
-    "  fun in_partial_application[B: New val, A: (K1[B] val | K2 val)]\n"
-    "    (z: U8 = (let l = Make[A]()~f(); l())): U8 => z\n"
     "trait Provided[B: New val, A: T[B] val]\n"
     "  fun f(): U8 => Make[A]().f()\n"
     "class Taken[B: New val] is Provided[B, K2]\n"
@@ -42838,32 +42886,13 @@ TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeRejected)
     "    a = (Sink(consume a); D.in_interface[B, K2](); K)\n"
     "  fun ref in_intersection[B: New val]() =>\n"
     "    a = (Sink(consume a); D.in_intersection[B, K2](); K)\n"
-    "  fun ref in_partial_application[B: New val]() =>\n"
-    "    a = (Sink(consume a); D.in_partial_application[B, K2](); K)\n"
     "  fun ref in_provided_method[B: New val](d: Taken[B]) =>\n"
     "    a = (Sink(consume a); d.f(); K)";
 
-  const char* errs[] = {
-    CANT_CALL("in_union", "a"),
-    CANT_CALL("in_interface", "a"),
-    CANT_CALL("in_intersection", "a"),
-    CANT_CALL("in_partial_application", "a"),
-    CANT_CALL("f", "a"),
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 37, 37, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(0, 1, "'a' is consumed here", 37, 15));
-  DO(check_error_info(1, 39, 41, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(1, 1, "'a' is consumed here", 39, 15));
-  DO(check_error_info(2, 41, 44, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(2, 1, "'a' is consumed here", 41, 15));
-  DO(check_error_info(3, 43, 51, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(3, 1, "'a' is consumed here", 43, 15));
-  DO(check_error_info(4, 45, 28, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(4, 1, "'a' is consumed here", 45, 15));
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeCompiles)
+TEST_F(VerifyTest, IftypeWithSafeBranchesInDefaultCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -42917,9 +42946,9 @@ TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeCompiles)
 
 TEST_F(VerifyTest, DefaultArgOfReplacedReceiverTypeRejected)
 {
-  // The type arguments replace the receiver's type. The default in the call is
-  // from the method that the call found before that. The one that should run is
-  // the receiver's own (issue #7243).
+  // The type arguments replace the receiver's type. The default that runs is
+  // the one of the type that replaces it, and not that of the method that the
+  // call found before that.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -42991,8 +43020,8 @@ TEST_F(VerifyTest, DefaultArgOfReplacedReceiverTypeRejected)
 
 TEST_F(VerifyTest, DefaultArgOfRecursiveProvidedMethod)
 {
-  // The call in `f` has a copy of the default of `f`, the method that contains
-  // it. Each class takes both from the trait.
+  // The call in `f` omits the argument for `y`, so it runs the default of the
+  // `f` that contains it. Each class takes both from the trait.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -43304,8 +43333,8 @@ TEST_F(VerifyTest, SecondIftypeInCopiedDefaultRejected)
 
 TEST_F(VerifyTest, DefaultArgOfOverridingMethodRejected)
 {
-  // The default in the call is the trait's, and it is safe. The receiver's own
-  // default writes the field.
+  // The trait's default is safe. The one that runs is the receiver's own, and
+  // it writes the field.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -43442,11 +43471,15 @@ TEST_F(VerifyTest, DefaultArgOfReceiverWithOneMethodCompiles)
 TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
 {
   // The union has no signature that both its members fit, and `NeedsNew`
-  // doesn't accept the type argument `B`. So each call has a copy of the
+  // doesn't accept the type argument `B`. So each call is checked with the
+  // method of an interface. The members of the union are safe, and so is each
+  // default that runs. The lambda of the partial application has a copy of the
   // default of `TakesAny`. Only the default as it is written has the narrowed
-  // type, a class with the method `g`. The members of the union are safe.
+  // type, a class with the method `g`.
   const char* src =
     "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
     "primitive Sink\n"
     "  fun apply(k: K iso) => None\n"
     "interface val New\n"
@@ -43463,6 +43496,10 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
     "    (x: U8, z: U8,\n"
     "      y: U8 = iftype A <: Good val then Make[A]().g() else 0 end)\n"
     "    : (U8 | String)\n"
+    "interface Writes\n"
+    "  fun f[A: Any val]\n"
+    "    (x: U8, z: U8, y: U8 = iftype A <: Good val then W.w(C) else 0 end)\n"
+    "    : (U8 | String)\n"
     "class S1\n"
     "  fun f[A: Any val](x: U8, z: (U8 | None), y: U8 = 0): U8 => x\n"
     "class S2\n"
@@ -43472,6 +43509,10 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
     "  new create() => a = K\n"
     "  fun ref call[B: Any val, X: (NeedsNew & TakesAny & (S1 | S2))](x: X)"
     " =>\n"
+    "    a = (Sink(consume a); x.f[B](1, 2); K)\n"
+    "  fun ref default_of_interface\n"
+    "    [B: Any val, X: (NeedsNew & Writes & (S1 | S2))](x: X)\n"
+    "  =>\n"
     "    a = (Sink(consume a); x.f[B](1, 2); K)\n"
     "  fun ref partial_application\n"
     "    [B: Any val, X: (NeedsNew & TakesAny & (S1 | S2))](x: X)\n"
@@ -43483,8 +43524,9 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
 
 TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
 {
-  // As IntersectionWithUnionWithoutCommonSignatureCompiles. The copied default,
-  // or the default or the body of a member of the union, writes the field.
+  // As IntersectionWithUnionWithoutCommonSignatureCompiles. The default that
+  // the partial application copies, or the default or the body of a member of
+  // the union, writes the field.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -43514,10 +43556,6 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
     "class C\n"
     "  var a: K iso\n"
     "  new create() => a = K\n"
-    "  fun ref copied_default\n"
-    "    [B: Any val, X: (NeedsNew & CopyWrites & (S1 | S2))](x: X)\n"
-    "  =>\n"
-    "    a = (Sink(consume a); x.f[B](1, 2); K)\n"
     "  fun ref partial_application\n"
     "    [B: Any val, X: (NeedsNew & CopyWrites & (S1 | S2))](x: X)\n"
     "  =>\n"
@@ -43532,20 +43570,17 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
     "    a = (Sink(consume a); x.f[B](1, 2); K)";
 
   const char* errs[] = {
-    CANT_CALL("f", "a"),
     CANT_CALL("apply", "a"),
     CANT_CALL("f", "a"),
     CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 32, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_error_info(0, 32, 50, INFO_USES_FIELD("a"), 3, 23));
   DO(check_nth_info(0, 1, "'a' is consumed here", 32, 15));
-  DO(check_error_info(1, 36, 50, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_error_info(1, 36, 30, INFO_USES_FIELD("a"), 3, 23));
   DO(check_nth_info(1, 1, "'a' is consumed here", 36, 15));
   DO(check_error_info(2, 40, 30, INFO_USES_FIELD("a"), 3, 23));
   DO(check_nth_info(2, 1, "'a' is consumed here", 40, 15));
-  DO(check_error_info(3, 44, 30, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(3, 1, "'a' is consumed here", 44, 15));
 }
 
 TEST_F(VerifyTest, IftypeInDefaultOfBareMethodCompiles)

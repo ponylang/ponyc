@@ -68,6 +68,34 @@ struct reach_method_t
   // Mark as true if the method is a forwarding method.
   bool forwarding;
 
+  // A call that omits arguments uses this method of an abstract type, or a
+  // concrete type's forwarding method for it, and `m->fun` is the whole method.
+  // The parameters are the ones that the call has arguments for, and
+  // `present[i]` is the position in the whole method of parameter i, or
+  // `present` is NULL if there are none. A concrete type's version evaluates
+  // its own method's default arguments for the others. An abstract type has the
+  // method under the whole method's name, not under `name`.
+  bool omits;
+  size_t* present;
+
+  // A `\noalloc\` method makes a call that omits arguments and uses this
+  // method. The call can also be in a default argument that runs for a
+  // `\noalloc\` method. A concrete type's version is `noalloc` then, if the
+  // type's own method is, and the check when linking reports a default argument
+  // that allocates. With `is_default_arg`, a `\noalloc\` method makes a call
+  // that runs the default argument. Always false for any other method.
+  bool called_from_noalloc;
+
+  // The method evaluates one default argument of a concrete type's method. It
+  // has no parameters. No vtable has it, and it doesn't read its receiver,
+  // which can be null.
+  bool is_default_arg;
+
+  // For a concrete type's own method, the method that evaluates each
+  // parameter's default argument, or NULL if no call needs that one. NULL if
+  // no call needs any.
+  reach_method_t** default_args;
+
   // Placeholder in r_methods for a non-conflict bare method on an intersection
   // (or a union containing one). Stored only in r_methods with NULL
   // mangled_name, params, and result and false noalloc; call and `addressof`
@@ -84,7 +112,10 @@ struct reach_method_t
   // allocate. A forwarding method is `noalloc` if it comes from a supertype
   // whose own or call-specific method is `noalloc` (not through an individual
   // member of an intersection), or if the type's own method is `noalloc` and
-  // conversions between the two do not allocate.
+  // conversions between the two do not allocate. With `omits`, the default
+  // arguments that the method evaluates must not allocate either. Reach doesn't
+  // check the conversions or the default arguments if `called_from_noalloc` is
+  // true. The check when linking does.
   //
   // make_prototype in codegen/genfun.c omits the LLVM attribute on a
   // forwarding method that sends a message and on any method that only traps.
@@ -111,7 +142,8 @@ struct reach_method_t
 
   // The type `result` was made from, for a method of a union or an intersection
   // whose signature combines its members' methods or is that of one call or one
-  // `addressof`. NULL for any other method. A method that forwards for such a
+  // `addressof`. Also set for a method with `omits` that a call on an abstract
+  // type uses. NULL for any other method. A method that forwards for such a
   // method has NULL too, until a call or an `addressof` on its own type shares
   // it. Use type_use_storage for how a value of it is stored.
   ast_t* combined_result;
@@ -256,6 +288,13 @@ typedef struct reach_stored_tuple_t
   struct reach_stored_tuple_t* next;
 } reach_stored_tuple_t;
 
+typedef struct reach_default_arg_ast_t
+{
+  ast_t* def_arg;
+  ast_t* method;
+  struct reach_default_arg_ast_t* next;
+} reach_default_arg_ast_t;
+
 typedef struct reach_t
 {
   reach_types_t types;
@@ -299,6 +338,10 @@ typedef struct reach_t
   // Each union of tuples that is stored in place, including those that are an
   // element of another one. Two that only differ in a ^ are both in the list.
   reach_stored_tuple_t* stored_tuples;
+
+  // The methods made from default arguments. Their ASTs aren't in the program,
+  // and each belongs to one written default argument.
+  reach_default_arg_ast_t* default_arg_asts;
 
   // The pairs of a concrete type and an abstract type that aren't subtypes by
   // the check of their ASTs. In reach_finish they can get an edge, or an error
@@ -491,6 +534,44 @@ typedef struct reach_method_ref_t
   // The reified method type arguments, or NULL if the reference has none.
   ast_t* typeargs;
 } reach_method_ref_t;
+
+/**
+ * The method that a call with the arguments `positional` uses. `m` is the one
+ * that a call with all the arguments uses, and isn't a bare_isect_anchor.
+ *
+ * The result is another method than `m` only if `t` is abstract, the call has a
+ * TK_OMITTEDARG, and `m` isn't a `conflict`, which no call can run. Reach adds
+ * that method, and code generation finds it again.
+ *
+ * For a concrete `t`, reach also adds the methods that evaluate the omitted
+ * default arguments of `m`. So reach has to call this for every call.
+ */
+reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
+  reach_method_t* m, ast_t* positional, pass_opt_t* opt);
+
+/**
+ * Whether `own`, a concrete type's own method or NULL, can run for `m`, which
+ * omits arguments. It has to have each parameter that `m` has, and a default
+ * argument other than `__loc` for each other one. False if `own` is NULL or a
+ * bare_isect_anchor, or if an ifdef excludes it from this build.
+ */
+bool reach_fills_omitted(reach_method_t* own, reach_method_t* m,
+  pass_opt_t* opt);
+
+/**
+ * Whether reach_fills_omitted holds, and reach added the method for each
+ * default argument that `own` needs to run for `m`.
+ */
+bool reach_has_omitted_defaults(reach_method_t* own, reach_method_t* m,
+  pass_opt_t* opt);
+
+#define REACH_OMITTED ((size_t)-1)
+
+/**
+ * The index in the parameters of `m`, which omits arguments, of the parameter
+ * at `index` of the whole method. REACH_OMITTED if `m` doesn't have it.
+ */
+size_t reach_present_index(reach_method_t* m, size_t index);
 
 reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
   ast_t* method_ref, pass_opt_t* opt);

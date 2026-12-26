@@ -1,5 +1,5 @@
-// Calls on (A | B) and (B | A) receivers use the default of the union's
-// first member, while the object's own f runs. Expects 11 2.
+// Calls on (A | B) and (B | A) receivers run the default of the object's own f,
+// whatever the order of the union's members is. Expects 12 1.
 class A
   fun f(x: U64 = 1): U64 => x
 class B

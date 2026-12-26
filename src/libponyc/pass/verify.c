@@ -8,6 +8,7 @@
 #include "../type/typeparam.h"
 #include "../verify/verify_call.h"
 #include "../verify/verify_control.h"
+#include "../expr/call.h"
 #include "../expr/control.h"
 #include "../verify/fun.h"
 #include "../verify/type.h"
@@ -430,7 +431,33 @@ ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
     // errors are the trait's, reported where the body is written.
     ast_t* body = ast_childidx(*astp, 7);
     verify_recording_flags(&body, options);
+
+    // The same goes for its default arguments, which run with this type.
+    for(ast_t* p = ast_child(ast_childidx(*astp, 3)); p != NULL;
+      p = ast_sibling(p))
+    {
+      ast_t* def_arg = ast_childidx(p, 2);
+
+      if(ast_id(def_arg) != TK_NONE)
+        verify_recording_flags(&def_arg, options);
+    }
+
     return AST_IGNORE;
+  }
+
+  // ast_visit skips the default argument that a partial application copied into
+  // its lambda. It runs when a call of the lambda omits the argument, and it
+  // was checked where it is written.
+  if((ast_id(*astp) == TK_PARAM) && !options->verify_flags_only)
+  {
+    ast_t* def_arg = ast_childidx(*astp, 2);
+
+    if((ast_id(def_arg) != TK_NONE) && is_partial_application_default(def_arg))
+    {
+      ast_clearflag(def_arg, AST_FLAG_PRESERVE);
+      verify_recording_flags(&def_arg, options);
+      ast_setflag(def_arg, AST_FLAG_PRESERVE);
+    }
   }
 
   // A default argument copied into a call was verified where it is written.

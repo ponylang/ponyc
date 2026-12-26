@@ -1,7 +1,7 @@
 // f's default argument has an iftype branch that calls A.special(), which only
-// a P has. Main calls f through a Foo[Q], so the default is copied into the
-// call with A as Q and that branch can't run. The program must compile and
-// print "other".
+// a P has. Main calls f through a Foo[Q]. Bar inherits f from Foo[Q], so its
+// default argument has A as Q and that branch can't run. The program must
+// compile and print "other".
 interface val Make
   new val create()
 

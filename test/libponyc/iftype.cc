@@ -2973,8 +2973,6 @@ TEST_F(IftypeTest, GuardNarrowsDefaultInLiteralText)
 TEST_F(IftypeTest, MethodTypeParameterGuardNarrowsIftypeInDefault)
 {
   // A guard on a method type parameter narrows an iftype in a default too.
-  // The test only compiles the program: until #7209 is fixed, a call to f
-  // uses the unguarded method's defaults.
   const char* src =
     "trait val Bar\n"
     "trait val Qux\n"
@@ -6890,7 +6888,7 @@ TEST_F(IftypeTest, ConstructorBranchArgumentAfterReceiverRecovery)
     "    take((consume b).>pointer_box(q))\n"
     "    take((consume c).>pointer_box(iftype A <: U8 then p else q end))\n"));
 
-  // A default argument is recovered before the call.
+  // A default argument has no alias in the caller.
   TEST_COMPILE(RECOVER_RECEIVER("iso", "    b.default()\n"));
 
   // A trn^ constructor call is safe to write into a trn receiver.

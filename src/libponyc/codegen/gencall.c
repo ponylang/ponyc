@@ -243,6 +243,46 @@ bool gencall_is_inline(pass_opt_t* opt, deferred_reification_t* reify,
   return inline_call(opt, reify, call) != INLINE_NONE;
 }
 
+bool gencall_creates_primitive(pass_opt_t* opt, ast_t* call)
+{
+  AST_GET_CHILDREN(call, postfix, positional, named, question);
+  // The receiver must be a type name. Any other receiver is an expression that
+  // runs before the constructor.
+  ast_t* type = ast_type(call);
+  if((ast_id(postfix) != TK_NEWREF) ||
+    (ast_id(ast_child(postfix)) != TK_TYPEREF) ||
+    (ast_id(positional) != TK_NONE) || (ast_id(named) != TK_NONE) ||
+    (type == NULL) || (ast_id(type) != TK_NOMINAL))
+    return false;
+
+  const char* name = stringtab(opt->strtab, "create");
+  ast_t* def = (ast_t*)ast_data(type);
+  if((ast_id(def) != TK_PRIMITIVE) ||
+    (ast_name(ast_childidx(postfix, 1)) != name))
+    return false;
+
+  ast_t* create = ast_get(def, name);
+  if((create == NULL) || (ast_id(create) != TK_NEW))
+    return false;
+
+  // The default constructor that sugar adds has the body `true`.
+  ast_t* body = ast_childidx(create, 7);
+  return (ast_childcount(body) == 1) && (ast_id(ast_child(body)) == TK_TRUE);
+}
+
+LLVMValueRef gencall_default_arg(compile_t* c, reach_type_t* t,
+  reach_method_t* m, size_t index)
+{
+  pony_assert((m->default_args != NULL) && (m->default_args[index] != NULL));
+  compile_method_t* c_m = (compile_method_t*)m->default_args[index]->c_method;
+
+  // A default argument can't read the receiver. A constructor has no receiver
+  // yet, and a bare method never has one.
+  LLVMValueRef receiver = LLVMConstNull(((compile_type_t*)t->c_type)->use_type);
+  return codegen_call(c, c_m->func_type,
+    codegen_resolve_function(c, c_m->func), &receiver, 1, true);
+}
+
 bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
   pass_opt_t* opt)
 {
@@ -364,13 +404,12 @@ static LLVMValueRef special_case_operator(compile_t* c, ast_t* ast,
   ast_t* right = ast_child(positional);
   // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
   // gen_call_maybe_narrow below: infix binary operators evaluate left before
-  // right; explicit calls evaluate provided right before left, and receiver
-  // before an omitted callee default. If these disagree, codegen can read a
-  // variable before it is assigned or after it is consumed.
+  // right; explicit calls evaluate provided right before left. If these
+  // disagree, codegen can read a variable before it is assigned or after it is
+  // consumed. No operator that is inlined has a default argument.
+  pony_assert((right == NULL) || !arg_is_omitted(right, c->opt->strtab));
   bool left_first = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
-    c->opt->strtab) ||
-    ((right != NULL) &&
-      ast_has_annotation(right, COPIED_DEFAULT_ANNOTATION, c->opt->strtab));
+    c->opt->strtab);
   LLVMValueRef value = NULL;
 
   codegen_debugloc(c, ast);
@@ -623,6 +662,29 @@ static bool special_case_call(compile_t* c, ast_t* ast, LLVMValueRef* value,
 
 static bool contains_boxable(ast_t* type);
 
+static bool is_boxed_mismatch(reach_type_t* param, reach_type_t* sub_param)
+{
+  if(!param->can_be_boxed)
+    return false;
+
+  if(!sub_param->can_be_boxed)
+    return true;
+
+  if(param->underlying == TK_TUPLETYPE)
+  {
+    ast_t* child = ast_child(param->ast);
+    while(child != NULL)
+    {
+      if(contains_boxable(child))
+        return true;
+
+      child = ast_sibling(child);
+    }
+  }
+
+  return false;
+}
+
 static bool has_boxed_param_mismatch(reach_method_t* m,
   reach_method_t* m_sub)
 {
@@ -630,26 +692,8 @@ static bool has_boxed_param_mismatch(reach_method_t* m,
 
   for(size_t i = 0; i < m->param_count; i++)
   {
-    reach_type_t* param = m->params[i].type;
-    reach_type_t* sub_param = m_sub->params[i].type;
-
-    if(param->can_be_boxed)
-    {
-      if(!sub_param->can_be_boxed)
-        return true;
-
-      if(param->underlying == TK_TUPLETYPE)
-      {
-        ast_t* child = ast_child(param->ast);
-        while(child != NULL)
-        {
-          if(contains_boxable(child))
-            return true;
-
-          child = ast_sibling(child);
-        }
-      }
-    }
+    if(is_boxed_mismatch(m->params[i].type, m_sub->params[i].type))
+      return true;
   }
 
   return false;
@@ -689,6 +733,17 @@ static reach_method_t* devirt_candidate_method(compile_t* c,
 static LLVMValueRef devirt_candidate_func(compile_t* c, reach_type_t* sub,
   reach_method_t* m, const char* method_name)
 {
+  // The function in the vtable fills in the omitted arguments. The vtable of a
+  // boxed value has a wrapper instead, which unboxes the receiver.
+  if(m->omits)
+  {
+    reach_method_t* slot = sub->can_be_boxed ? NULL :
+      reach_method_for_slot(sub, method_name, m);
+
+    return (slot != NULL) ? codegen_resolve_function(c,
+      ((compile_method_t*)slot->c_method)->func) : NULL;
+  }
+
   reach_method_t* m_sub = devirt_candidate_method(c, sub, m, method_name);
 
   if(m_sub != NULL)
@@ -746,12 +801,45 @@ bool gencall_is_concrete(reach_type_t* t)
     (t->underlying == TK_PRIMITIVE);
 }
 
+// Whether a function with m's signature, which omits arguments, can call `own`,
+// sub's own method, without converting an argument or the result.
+static bool same_present_types(reach_method_t* m, reach_method_t* own)
+{
+  compile_method_t* c_m = (compile_method_t*)m->c_method;
+  compile_method_t* c_own = (compile_method_t*)own->c_method;
+
+  if((c_m->is_partial != c_own->is_partial) ||
+    (LLVMGetReturnType(c_m->func_type) != LLVMGetReturnType(c_own->func_type)))
+    return false;
+
+  for(size_t i = 0; i < m->param_count; i++)
+  {
+    reach_type_t* from = m->params[i].type;
+    reach_type_t* to = own->params[m->present[i]].type;
+
+    if((((compile_type_t*)from->c_type)->use_type !=
+      ((compile_type_t*)to->c_type)->use_type) || is_boxed_mismatch(from, to))
+      return false;
+  }
+
+  return true;
+}
+
 reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   reach_method_t* m)
 {
   if(!gencall_is_concrete(sub))
     return NULL;
   const char* method_name = ast_name(ast_childidx(m->fun->ast, 1));
+
+  if(m->omits)
+  {
+    reach_method_t* own = sub->can_be_boxed ? NULL :
+      reach_method(sub, m->cap, method_name, m->typeargs, c->opt);
+    return ((own != NULL) && reach_has_omitted_defaults(own, m, c->opt) &&
+      same_present_types(m, own)) ? own : NULL;
+  }
+
   reach_method_t* concrete = devirt_candidate_method(c, sub, m, method_name);
   if(concrete == NULL ||
     ((compile_method_t*)concrete->c_method)->func_type !=
@@ -763,6 +851,33 @@ reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
 static void mark_virtual_call(compile_t* c, reach_type_t* t,
   reach_method_t* m, const char* method_name, LLVMValueRef func,
   LLVMValueRef call);
+
+// Calls `target`, the collecting copy of `own`, sub's own method, from a
+// function with m's signature, which omits arguments, and a last parameter for
+// the parent frame. `args` is that function's parameters. Nothing collects
+// between here and the copy, which keeps its arguments alive itself.
+static LLVMValueRef call_with_defaults(compile_t* c, reach_type_t* sub,
+  reach_method_t* own, reach_method_t* m, LLVMTypeRef type, LLVMValueRef target,
+  LLVMValueRef* args)
+{
+  size_t count = own->param_count + 2;
+  pony_assert(count == LLVMCountParamTypes(type));
+  size_t size = count * sizeof(LLVMValueRef);
+  LLVMValueRef* values = (LLVMValueRef*)ponyint_pool_alloc_size(size);
+  values[0] = args[0];
+
+  for(size_t i = 0; i < own->param_count; i++)
+  {
+    size_t index = reach_present_index(m, i);
+    values[i + 1] = (index != REACH_OMITTED) ? args[index + 1] :
+      gencall_default_arg(c, sub, own, i);
+  }
+
+  values[count - 1] = args[m->param_count + 1];
+  LLVMValueRef call = codegen_call(c, type, target, values, count, true);
+  ponyint_pool_free_size(size, values);
+  return call;
+}
 
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   reach_method_t* m, bool loop_polls, bool tail)
@@ -794,12 +909,13 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
       continue;
     LLVMValueRef target = genfun_gc_target(c, sub, concrete);
     LLVMTypeRef type = LLVMGlobalGetValueType(target);
-    pony_assert(LLVMCountParamTypes(type) == n + 1);
+    pony_assert(m->omits || (LLVMCountParamTypes(type) == n + 1));
     if(fun == NULL)
     {
       args = (LLVMValueRef*)ponyint_pool_alloc_size(bytes);
       LLVMTypeRef* params = (LLVMTypeRef*)args;
-      LLVMGetParamTypes(type, params);
+      LLVMGetParamTypes(ordinary, params);
+      params[n] = c->ptr;
       LLVMTypeRef result = genfun_gc_returns_nothing(m) ? c->void_type :
         LLVMGetReturnType(ordinary);
       fun = codegen_addfun(c, name,
@@ -825,7 +941,9 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
     LLVMBasicBlockRef branch = codegen_block(c, "collecting");
     LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
     LLVMPositionBuilderAtEnd(c->builder, branch);
-    LLVMValueRef call = codegen_call(c, type, target, args, n + 1, true);
+    LLVMValueRef call = m->omits ?
+      call_with_defaults(c, sub, concrete, m, type, target, args) :
+      codegen_call(c, type, target, args, n + 1, true);
     if(tail && gengc_method_recursive(concrete))
     {
       // If the dispatch is inlined, this becomes the caller's tail call.
@@ -1495,7 +1613,10 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
 
   for(size_t i = 0; i < m->param_count; i++)
   {
-    arg_types[i] = deferred_reify(reify, ast_type(arg_ast), c->opt);
+    // An omitted argument's value has the parameter's type.
+    arg_types[i] = (ast_id(arg_ast) == TK_OMITTEDARG) ?
+      ast_dup(m->params[i].ast) :
+      deferred_reify(reify, ast_type(arg_ast), c->opt);
     cast_args[i+1] = gen_assign_cast(c, param_types[i+3], args[i+1],
       arg_types[i]);
     arg_ast = ast_sibling(arg_ast);
@@ -1755,8 +1876,7 @@ static call_eval_t gen_call_provided_args(compile_t* c, ast_t* ast,
   // has no observable side effects or allocations.
   for(size_t idx = 0; idx < param_count; idx++)
   {
-    if(ast_has_annotation(arg_nodes[idx], COPIED_DEFAULT_ANNOTATION,
-      c->opt->strtab))
+    if(arg_is_omitted(arg_nodes[idx], c->opt->strtab))
       continue;
 
     LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], is_first_arg);
@@ -1893,6 +2013,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   reach_method_t* m = reach_method(t, cap, method_name, ref.typeargs, c->opt);
   pony_assert(m != NULL);
   m = reach_bare_call_method(c->reach, t, m, reify, ast, c->opt);
+  m = reach_call_method(c->reach, t, m, positional, c->opt);
 
   reach_method_ref_free(&ref);
 
@@ -1931,7 +2052,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   }
 
   size_t param_count = ast_childcount(positional);
-  pony_assert(m->conflict || (param_count == m->param_count));
+  pony_assert(m->conflict || m->omits || (param_count == m->param_count));
 
   size_t count = param_count + 1;
   size_t buf_size = count * sizeof(void*);
@@ -1998,8 +2119,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
         size_t idx = (size_t)ast_int(ord)->low;
         pony_assert(idx < param_count);
         pony_assert(args[idx + 1] == NULL);
-        pony_assert(!ast_has_annotation(arg_nodes[idx],
-          COPIED_DEFAULT_ANNOTATION, c->opt->strtab));
+        pony_assert(!arg_is_omitted(arg_nodes[idx], c->opt->strtab));
 
         LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], is_first_arg);
         is_first_arg = false;
@@ -2065,6 +2185,19 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     if(args[idx + 1] != NULL)
       continue;
 
+    if(ast_id(arg_nodes[idx]) == TK_OMITTEDARG)
+    {
+      // Without a known method, the one that runs evaluates it.
+      if(!m->omits)
+      {
+        codegen_debugloc(c, ast);
+        args[idx + 1] = gencall_default_arg(c, t, m, idx);
+        codegen_debugloc(c, NULL);
+      }
+
+      continue;
+    }
+
     LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], false);
 
     if(value == NULL)
@@ -2080,6 +2213,12 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     }
 
     args[idx + 1] = value;
+  }
+
+  if(m->omits)
+  {
+    for(size_t i = 0; i < m->param_count; i++)
+      args[i + 1] = args[m->present[i] + 1];
   }
 
   if(arg_nodes != NULL)
@@ -2119,9 +2258,10 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   // function that provides the behavior. That happens in a generic body, in a
   // default body from an interface or a trait, or when another member of a
   // union or an intersection has the behavior. A function has no message.
-  if((ast_id(postfix) == TK_NEWBEREF) ||
+  // A call that omits arguments has the sender in the vtable fill them in.
+  if(!m->omits && ((ast_id(postfix) == TK_NEWBEREF) ||
     (((ast_id(postfix) == TK_BEREF) || (ast_id(postfix) == TK_BECHAIN)) &&
-      (ast_id(m->fun->ast) == TK_BE)))
+      (ast_id(m->fun->ast) == TK_BE))))
   {
     switch(t->underlying)
     {
@@ -2177,6 +2317,14 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
     while(arg != NULL)
     {
+      if(ast_id(arg) == TK_OMITTEDARG)
+      {
+        // Its value has the parameter's type, or the method that runs makes it.
+        arg = ast_sibling(arg);
+        i += m->omits ? 0 : 1;
+        continue;
+      }
+
       ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
       args[i] = gen_assign_cast(c, params[i], args[i], arg_type);
       ast_free_unattached(arg_type);
@@ -2838,7 +2986,8 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
       ast_has_annotation(ret_ann, "by_value", c->opt->strtab);
 
     // The module of the declaration's package isn't always the active one: a
-    // default argument is generated in the module of the method's caller.
+    // default argument copied into a call is generated in the module of the
+    // caller.
     size_t index = codegen_module_index_for_module(c,
       ast_nearest(decl, TK_MODULE));
     LLVMValueRef thunk_func = LLVMGetNamedFunction(

@@ -1,0 +1,10 @@
+union: B B
+alias: B
+parameter: A B B
+intersection: A A
+body: A B S
+field: B
+generic: U8 String
+gap: aBz aBc
+trait: A B C D E F
+given: x y

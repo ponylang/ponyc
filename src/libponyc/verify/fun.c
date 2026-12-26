@@ -861,8 +861,9 @@ bool verify_param(pass_opt_t* opt, ast_t* ast)
   ast_t* def_arg = ast_childidx(ast, 2);
 
   // A call that leaves the argument out has no mark for an error the default
-  // raises.
-  if(ast_canerror(def_arg))
+  // raises. The error for the default that a partial application copied is
+  // reported where it is written.
+  if(ast_canerror(def_arg) && !is_partial_application_default(def_arg))
   {
     ast_error(opt->check.errors, def_arg,
       "a default argument can't raise an error");

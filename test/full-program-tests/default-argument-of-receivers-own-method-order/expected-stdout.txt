@@ -1,0 +1,11 @@
+receiver a b c | a b c
+given c given a receiver b | given a b given c
+given a receiver b c | given a b c
+receiver a b c | a b c
+given c given a receiver b | given a b given c
+2 3 4 5 6 
+receiver given c given a b | given a b given c
+a b c | a b c
+same
+index value receiver o | index o value
+updated

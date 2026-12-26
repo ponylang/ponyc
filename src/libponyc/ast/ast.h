@@ -177,10 +177,11 @@ enum
   // To test for either of the two flags of a specialization that isn't expected
   // to run.
   AST_FLAG_CANT_RUN = AST_FLAG_COVERED_SHARED | AST_FLAG_NEVER_HOLDS,
-  // Compiler-generated: an add_comparable eq/ne method, or a type that the
-  // compiler writes from types the program wrote. Read this flag only on
-  // methods and types: on the else clause of a repeat loop or a try the same
-  // bit is AST_FLAG_IMPLICIT_ELSE, and on an expression in a method body it's
+  // Compiler-generated: an add_comparable eq/ne method, the method that reach
+  // makes from a default argument, or a type that the compiler writes from
+  // types the program wrote. Read this flag only on methods and types: on the
+  // else clause of a repeat loop or a try the same bit is
+  // AST_FLAG_IMPLICIT_ELSE, and on an expression in a method body it's
   // AST_FLAG_APPENDED_NONE.
   AST_FLAG_SYNTHESIZED  = 0x20000000,
   // On the else None that the sugar pass writes for a repeat loop, or a try

@@ -1,7 +1,8 @@
 // With Z filled in, First's and Second's methods take the same types. Only
 // First's needs a concrete type argument, but that doesn't make Second's the
-// better match: the calls use the defaults of the first member.
-// Expects 1, 1 and "P1".
+// better match: type_name gets the default type argument of the first member.
+// The default argument that runs is that of Both, whichever member has one.
+// Expects 3, 3 and "P1".
 interface val Make
   new val create()
   fun name(): String

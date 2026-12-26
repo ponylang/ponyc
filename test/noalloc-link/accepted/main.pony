@@ -59,8 +59,12 @@ trait val Shape
     if scale == 0 then error end
     area(scale)
 
+  fun \noalloc\ moved(by: U64 = U64(5) + 1): U64 => by
+
 class val Triangle is Shape
   fun \noalloc\ area(scale: U64): U64 => 1 * scale
+
+  fun \noalloc\ moved(by: U64 = U64(7)): U64 => by
 
 class val Square is Shape
   fun \noalloc\ area(scale: U64): U64 => 2 * scale
@@ -123,6 +127,13 @@ primitive Shapes
 
   fun \noalloc\ chained(s: Shape): U64 =>
     s.>area(1).area(7)
+
+  fun \noalloc\ moved(s: Shape): U64 =>
+    s.moved() + _moved(s)
+
+  // This isn't \noalloc\, and the method above calls it.
+  fun _moved(s: Shape): U64 =>
+    s.moved()
 
   fun \noalloc\ matches(s: Shape, pattern: Shape): Bool =>
     match s
@@ -266,6 +277,7 @@ actor Main
         "area " + Shapes.area(shape).string() +
         ", checked " + Shapes.checked(shape).string() +
         ", chained " + Shapes.chained(shape).string() +
+        ", moved " + Shapes.moved(shape).string() +
         ", is a square " + Shapes.matches(shape, Square).string())
     end
     env.out.print("in union " + Shapes.in_union(sized).string())

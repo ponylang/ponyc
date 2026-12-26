@@ -1,2 +1,2 @@
-Waver default / Greeter default
-Waver default / Greeter default
+Hi default / Hi default
+Hi default / Hi default

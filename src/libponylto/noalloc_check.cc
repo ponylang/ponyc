@@ -415,6 +415,12 @@ PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &MAM)
       msg += "' is marked \\noalloc\\ but performs ";
       msg += found.description;
 
+      if(F.hasFnAttribute(PONY_ATTR_FILLS_DEFAULTS))
+        msg += ". For a call in a \\noalloc\\ method that omits arguments, it "
+          "runs the default arguments and converts the other arguments and the "
+          "result. None of that is allowed to allocate. If a default argument "
+          "allocates, write the argument in the call";
+
       Twine twine(msg);
       DiagnosticInfoGeneric diag(found.call, twine, DS_Error);
       F.getContext().diagnose(diag);

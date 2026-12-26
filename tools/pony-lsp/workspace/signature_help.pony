@@ -226,9 +226,11 @@ primitive SignatureHelp
     This is true for a written `__loc` too, because it becomes the same object
     as a default one.
     """
-    // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`. If
-    // this string drifts, there's no help for calls without written arguments.
-    arg.has_annotation("ponyint_copied_default") or
+    (arg.id() == TokenIds.tk_omittedarg()) or
+      // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`. If
+      // this string drifts, a call without written arguments has no help when
+      // the compiler knows which method runs.
+      arg.has_annotation("ponyint_copied_default") or
       try
         Literals.is_location(_constructed_type(arg.child() as AST box)?)
       else
@@ -366,9 +368,13 @@ primitive SignatureHelp
     Returns a position to compare with the cursor: a cursor on the same line
     and left of it is before the written arguments of `call`. This is the start
     of the first written argument, or of a default value if that is earlier.
-    Errors if the call has no arguments.
+    Errors if the call has no arguments. Also errors if its first argument is a
+    `TK_OMITTEDARG` and none of its arguments are written.
     """
     let first_seq = call(1)?.child() as AST box
+    if first_seq.id() == TokenIds.tk_omittedarg() then
+      return _first_written_position(call)?
+    end
     let first_arg = first_seq.child() as AST box
     // AST.span() starts at the operator for `x is y`, `x as T` and `x = y`.
     let start =
@@ -378,13 +384,20 @@ primitive SignatureHelp
       | (let s: Position, _) => s
       | None => first_arg.position()
       end
-    // The arguments are in parameter order and include default values. If the
-    // written ones don't fill the first parameters in order, the call has a
-    // tk_argorder. Its first child is at the name of the first written
-    // argument, or at `where` if that argument is positional.
-    let named = call(2)?
-    if named.id() == TokenIds.tk_argorder() then
-      let written = (named.child() as AST box).position()
+    // `start` can be the position of a default value. Then the first written
+    // argument can be before it.
+    try
+      let written = _first_written_position(call)?
       if written < start then return written end
     end
     start
+
+  fun _first_written_position(call: AST box): Position ? =>
+    """
+    Returns the position of the name of the first written argument, or of
+    `where` if that argument is positional. Errors if the written arguments fill
+    the first parameters in order, or if there are none.
+    """
+    let named = call(2)?
+    if named.id() != TokenIds.tk_argorder() then error end
+    (named.child() as AST box).position()

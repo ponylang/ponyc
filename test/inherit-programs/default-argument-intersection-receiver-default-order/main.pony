@@ -1,8 +1,7 @@
-// x.greet() omits its argument. x is typed (Waver & Greeter) in r1 and
-// (Greeter & Waver) in r2, and as a type parameter bounded by the same
-// intersections in r3 and r4. Each call must use the default of the first
-// member that is written, not Hi's: the program prints
-// Waver default / Greeter default, twice.
+// x.greet() omits its argument. x is typed (Waver & Greeter) in r1 and (Greeter
+// & Waver) in r2, and as a type parameter bounded by the same intersections in
+// r3 and r4. The order of the members doesn't matter: each call runs Hi's own
+// default. The program prints Hi default / Hi default, twice.
 interface val Greeter
   fun greet(x: String = "Greeter default"): String
 interface val Waver

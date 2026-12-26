@@ -4,8 +4,9 @@ use "../pony_compiler"
 
 class \nodoc\ iso _PositionIndexCopiedDefault is UnitTest
   """
-  The compiler copies a default argument into each call that leaves it out. At
-  its position, the index finds the one in the parameter.
+  The compiler copies a default argument into a call that leaves it out, if the
+  receiver's type is one concrete type and the method has no `iftype`
+  specializations. At its position, the index finds the one in the parameter.
   """
   fun name(): String => "position_index/copied_default"
 
@@ -31,8 +32,10 @@ class \nodoc\ iso _PositionIndexCopiedDefault is UnitTest
 
 class \nodoc\ iso _VisitSkipsCopiedDefault is UnitTest
   """
-  The compiler copies a default argument into each call that leaves it out.
-  A visit of the method with the call only gets the written argument. A visit of
+  The compiler copies a default argument into a call that leaves it out, if the
+  receiver's type is one concrete type and the method has no `iftype`
+  specializations. Otherwise, the call has a node without a value for it. A
+  visit of the method with the call only gets the written argument. A visit of
   the file also gets the one in the parameter, once.
   """
   fun name(): String => "ast/visit_skips_copied_default"
@@ -54,7 +57,18 @@ class \nodoc\ iso _VisitSkipsCopiedDefault is UnitTest
       h.assert_array_eq[USize]([3], in_method.lines)
       let in_file: _IntLines ref = _IntLines
       file.ast.visit(in_file)
-      h.assert_array_eq[USize]([3; 5], in_file.lines)
+      h.assert_array_eq[USize]([3; 5; 8; 11], in_file.lines)
+
+      let through_trait = PositionIndex(file).find_node_at(8, 24) as AST box
+      var caller = through_trait.parent() as AST box
+      while caller.id() != TokenIds.tk_fun() do
+        caller = caller.parent() as AST box
+      end
+      let nodes: _NodeIds ref = _NodeIds
+      caller.visit(nodes)
+      h.assert_false(nodes.ids.contains(TokenIds.tk_omittedarg()))
+      let on_callee = PositionIndex(file).find_node_at(8, 7) as AST box
+      h.assert_ne[TokenId](TokenIds.tk_omittedarg(), on_callee.id())
     | let errors: Array[Error] val =>
       h.fail("The fixture didn't compile: " + errors(0)?.msg)
     end
@@ -67,4 +81,14 @@ class \nodoc\ ref _IntLines is ASTVisitor
 
   fun ref visit(ast: AST box): VisitResult =>
     if ast.id() == TokenIds.tk_int() then lines.push(ast.line()) end
+    Continue
+
+class \nodoc\ ref _NodeIds is ASTVisitor
+  """
+  Collects the ID of each node.
+  """
+  let ids: Array[TokenId] = Array[TokenId]
+
+  fun ref visit(ast: AST box): VisitResult =>
+    ids.push(ast.id())
     Continue

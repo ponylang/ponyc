@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix calls that ran the wrong default argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Fix valid calls rejected because of an omitted argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Fix writes to a `val` through the value of a `try`, `with`, or loop ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Fix union-typed array literals bypassing implicit `recover iso` capability checks ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
 - Fix type argument inference with an array literal that isn't the value of an argument ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
@@ -670,6 +672,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Add `TokenIds.tk_omittedarg` to `pony_compiler` ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Add the capability sets `#send*` and `#any*` ([PR #8736](https://github.com/ponylang/ponyc/pull/8736))
 - Add an `AST` method to identify copied field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Add a scope to `CompileSession.is_sendable` in `pony_compiler` ([PR #8681](https://github.com/ponylang/ponyc/pull/8681))
@@ -689,6 +692,10 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Require matching default arguments in subtypes ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Check every member's default argument when a call on a union or an intersection omits one ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Check the default arguments that can run in `_final` and `\noalloc\` methods ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Change how `pony_compiler` represents an argument that a call leaves out ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Alias the value of a `try`, `with`, or loop when other code runs before its use ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Change the result type of `Iter.last` to `A!` ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Do not implicitly recover omitted-element-type array literals for mixed-capability unions ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
@@ -758,7 +765,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Calls on `this` in a trait's default methods use the trait's declared types ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Reject a trait's default `_final` that calls a sending method through a local, `if`, or tuple holding `this` ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - A struct can no longer take a trait's default method that binds `this` to a local or partially applies a method on it ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
-- Calls in a trait's default methods use the trait's default arguments ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Reject inheriting a default method from a trait provided with two sets of type arguments ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - `use` aliases in a trait's file no longer leak into inheriting types' files ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Object literals and lambdas in trait methods that capture nothing are one type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
@@ -813,7 +819,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Give each package its own C headers for `\c_api\` types ([PR #8574](https://github.com/ponylang/ponyc/pull/8574))
 - Report an error when a C function has the same name as a `\c_api\` method ([PR #8585](https://github.com/ponylang/ponyc/pull/8585))
 - Stop exporting `\c_api\` methods that Pony can't call, and fix `this` in C calls to primitives ([PR #8620](https://github.com/ponylang/ponyc/pull/8620))
-- Change the default argument used by some calls through a trait ([PR #8608](https://github.com/ponylang/ponyc/pull/8608))
+- Change the default argument of some methods that a type takes from two traits ([PR #8608](https://github.com/ponylang/ponyc/pull/8608))
 - Make the C header for `\c_api\` types match the compiled functions ([PR #8638](https://github.com/ponylang/ponyc/pull/8638))
 - Remove `AST.source`, `AST.module_data`, `SymStatus` and `SymStati` from `pony_compiler` ([PR #8663](https://github.com/ponylang/ponyc/pull/8663))
 - Reject `\c_api\` methods with a 128-bit integer where C has no matching type ([PR #8667](https://github.com/ponylang/ponyc/pull/8667))

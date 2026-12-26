@@ -73,3 +73,13 @@ class val _Other
   fun any(x: Any) => None
 
   fun behave(n: U32) => None
+
+trait _Defaults
+  fun with_default(n: U32 = 24)
+
+  fun after(n: U32 = 25, m: U32)
+
+class _ThroughTrait
+  fun apply(d: _Defaults) =>
+    d.with_default()
+    d.after(where m = 26)

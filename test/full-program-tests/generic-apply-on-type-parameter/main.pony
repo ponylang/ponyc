@@ -6,7 +6,7 @@ trait HasApply
   fun apply[X: Any val](x: X): X => x
 
 trait HasApplyAndArgument
-  new val create(n: U8 = 5)
+  new val create(n: U8 = 50)
   fun apply[X: Any val](x: X): X
 
 class val Same is HasApply

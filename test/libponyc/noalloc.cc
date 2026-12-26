@@ -4018,6 +4018,335 @@ TEST_F(NoAllocLTOTest, SharedStartAllocatorIsAHeapAllocation)
   }
 }
 
+// `T` with a `\noalloc\` method `f`, which each of the classes has with one of
+// these default arguments. `callers` are the primitives that call `f` without
+// the argument.
+static std::string omitted_default_program(const char* type,
+  const char* c_default, const char* d_default, const std::string& callers,
+  const std::string& main)
+{
+  std::string param = std::string("x: ") + type;
+  return "trait T\n"
+    "  fun \\noalloc\\ f(" + param + " = " + c_default + "): U64\n"
+    "class C is T\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ f(" + param + " = " + c_default + "): U64 => 1\n"
+    "class D is T\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ f(" + param + " = " + d_default + "): U64 => 2\n"
+    "class Object\n"
+    "  let a: U64\n"
+    "  new create(a': U64) => a = a'\n"
+    // Not inlined, so that the object can't go on the stack.
+    "primitive Make\n"
+    "  fun \\noinline\\ apply(): Object => Object(1)\n"
+    // This check looks at one module, and None is in another one.
+    "primitive Nothing\n" + callers +
+    "actor Main\n"
+    "  new create(env: Env) =>\n" + main;
+}
+
+// A `\noalloc\` method that makes the call itself, and a method without
+// `\noalloc\` that does.
+static const char* const quiet_caller =
+  "primitive Quiet\n"
+  "  fun \\noalloc\\ apply(t: T box): U64 => t.f()\n";
+static const char* const other_caller =
+  "primitive Other\n"
+  "  fun apply(t: T box): U64 => t.f()\n";
+
+static const char* const fills_defaults_error =
+  "a heap allocation. For a call in a \\noalloc\\ method that omits arguments, "
+  "it runs the default arguments and converts the other arguments and the "
+  "result. None of that is allowed to allocate. If a default argument "
+  "allocates, write the argument in the call";
+
+// Calls through T, and not directly, because T has more classes than the
+// compiler makes direct calls for.
+static const char* const more_classes_main =
+  "    Quiet(C)\n    Quiet(D)\n    Quiet(E1)\n    Quiet(E2)\n    Quiet(E3)\n";
+
+static std::string more_classes(const char* type, const char* def)
+{
+  std::string src;
+
+  for(const char* name : {"E1", "E2", "E3"})
+  {
+    src += "class " + std::string(name) + " is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ f(x: " + type + " = " + def + "): U64 => 3\n";
+  }
+
+  return src;
+}
+
+// A `\noalloc\` method that calls another method, which makes the call.
+static const char* const indirect_caller =
+  "primitive Quiet\n"
+  "  fun \\noalloc\\ apply(t: T box): U64 => Inner(t)\n"
+  "primitive Inner\n"
+  "  fun apply(t: T box): U64 => t.f()\n";
+
+TEST_F(NoAllocLTOTest, OmittedDefaultThatDoesNotAllocate)
+{
+  std::pair<const char*, const char*> cases[] = {
+    {"U64", "7"}, {"F64", "1.5"}, {"Bool", "false"}, {"String", "\"x\""},
+    {"(Nothing | U64)", "Nothing"}, {"U64", "(5 + 1)"}};
+
+  for(auto& c : cases)
+  {
+    for(const char* caller : {quiet_caller, indirect_caller})
+    {
+      SCOPED_TRACE(std::string(c.first) + " = " + c.second + "\n" + caller);
+      TearDown();
+      SetUp();
+      opt.release = true;
+      std::string src = omitted_default_program(c.first, c.second, c.second,
+        caller + more_classes(c.first, c.second), more_classes_main);
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultThatReachCannotDecide)
+{
+  // Reach doesn't look into an `if` or a constructor that the program writes.
+  // The check when linking finds that they don't allocate, but it can only do
+  // that for a method that is marked for it. The order in which the program
+  // reaches the callers doesn't matter.
+  const char* other = "    Other(D)\n";
+
+  for(const char* def : {"(if true then 3 else 4 end)", "Made.u()"})
+  {
+    for(bool first : {false, true})
+    {
+      SCOPED_TRACE(std::string(def) + (first ? ", other first" : ""));
+      TearDown();
+      SetUp();
+      opt.release = true;
+      std::string src = omitted_default_program("U64", def, def,
+        std::string(quiet_caller) + other_caller + more_classes("U64", def) +
+          "primitive Made\n"
+          "  new create() => u()\n"
+          "  fun u(): U64 => 5\n",
+        first ? (std::string(other) + more_classes_main).c_str() :
+          (std::string(more_classes_main) + other).c_str());
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultThatNeedsABox)
+{
+  // A box for a U8 isn't on the heap on a 64-bit target.
+  opt.release = true;
+  std::string src = omitted_default_program("(U8 | Nothing)", "3", "3",
+    quiet_caller + more_classes("(U8 | Nothing)", "3"), more_classes_main);
+  TEST_COMPILE(src.c_str());
+  DO(check_small_number_in_object(fills_defaults_error));
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultThatAnIndirectCallCannotUse)
+{
+  // In a call that isn't in the `\noalloc\` method itself, reach has to know
+  // that the default argument doesn't allocate.
+  std::pair<const char*, const char*> cases[] = {{"Any", "Make()"},
+    {"U64", "(if true then 3 else 4 end)"}, {"(U64 | Nothing)", "U64(3)"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.first) + " = " + c.second);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src = omitted_default_program(c.first, c.second, c.second,
+      indirect_caller + more_classes(c.first, c.second), more_classes_main);
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+      errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, OmittedArgumentBesideValueThatNeedsABox)
+{
+  // No `\noalloc\` method makes the call, so converting the default argument,
+  // the other argument or the result can allocate.
+  for(const char* signature : {
+    "f(y: U64, x: (U64 | Nothing) = U64(3)): (U64 | Nothing)",
+    "f(y: (U64 | Nothing), x: (U64 | Nothing) = Nothing): (U64 | Nothing)",
+    "f(y: U64, x: (U64 | Nothing) = Nothing): U64"})
+  {
+    SCOPED_TRACE(signature);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src =
+      "trait T\n"
+      "  fun f(y: U64, x: (U64 | Nothing) = Nothing): (U64 | Nothing)\n"
+      "primitive Nothing\n";
+    std::string main;
+
+    for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+    {
+      src += "class " + std::string(name) + " is T\n"
+        "  new create() => None\n"
+        // Not inlined, so that an unused box stays.
+        "  fun \\noalloc, noinline\\ " + signature + " => " +
+        ((strstr(signature, "): U64") != NULL) ? "9" : "Nothing") + "\n";
+      main += "    Other(" + std::string(name) + ")\n";
+    }
+
+    src += "primitive Other\n"
+      "  fun apply(t: T box) => t.f(9)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + main;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultThatOmitsAnArgument)
+{
+  // Reach doesn't look into the `if` in the default argument that the inner
+  // call runs. So the check when linking has to find that it doesn't allocate.
+
+  // On a type parameter, the call runs D's method and no other.
+  static const char* const on_type_parameter =
+    "primitive Quiet\n"
+    "  fun \\noalloc\\ apply[A: T #read](t: A): U64 => t.f()\n";
+  std::string inner;
+
+  for(const char* name : {"G1", "G2", "G3", "G4", "G5"})
+  {
+    inner += "primitive " + std::string(name) + " is G\n"
+      "  fun \\noalloc\\ g(y: U64 = (if true then 3 else 4 end)): U64 => y\n";
+  }
+
+  for(bool generic : {false, true})
+  {
+    SCOPED_TRACE(generic);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src = omitted_default_program("U64", "0", "Pick(2).g()",
+      std::string(generic ? on_type_parameter : quiet_caller) +
+        "trait val G\n"
+        "  fun \\noalloc\\ g(y: U64 = 0): U64\n"
+        "primitive Pick\n"
+        "  fun \\noalloc, noinline\\ apply(n: U64): G =>\n"
+        "    if n == 0 then G1 elseif n == 1 then G2 elseif n == 2 then G3\n"
+        "    elseif n == 3 then G4 else G5 end\n" + inner +
+        more_classes("U64", "0"),
+      generic ? "    Quiet[D](D)" : more_classes_main);
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultThatAllocates)
+{
+  // The order in which the program reaches the callers doesn't matter.
+  std::string other = "    Other(D)\n";
+
+  for(bool first : {false, true})
+  {
+    SCOPED_TRACE(first);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string main = first ? other + more_classes_main :
+      more_classes_main + other;
+    std::string src = omitted_default_program("Any", "Nothing", "Make()",
+      std::string(quiet_caller) + other_caller +
+        more_classes("Any", "Nothing"), main.c_str());
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report(fills_defaults_error)) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultInMethodOfTrait)
+{
+  // T's `caller` calls f. It runs only in a class that inherits it, so D's
+  // default argument can allocate if D has a `caller` of its own.
+  for(bool inherits : {false, true})
+  {
+    SCOPED_TRACE(inherits);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src =
+      "primitive Nothing\n"
+      "class Object\n"
+      "  let a: U64\n"
+      "  new create(a': U64) => a = a'\n"
+      "primitive Make\n"
+      "  fun \\noinline\\ apply(): Object => Object(1)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ caller(): U64 => f()\n"
+      "  fun \\noalloc\\ f(x: Any = Nothing): U64 => 1\n"
+      "class D is T\n"
+      "  new create() => None\n" + std::string(inherits ? "" :
+        "  fun \\noalloc\\ caller(): U64 => 2\n") +
+      "  fun \\noalloc\\ f(x: Any = Make()): U64 => 2\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let t: T = D\n"
+      "    t.caller()";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(inherits, run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultThatAllocatesForOtherCallers)
+{
+  // No `\noalloc\` method makes the call, so the default can allocate.
+  opt.release = true;
+  std::string src = omitted_default_program("Any", "Nothing", "Make()",
+    other_caller,
+    "    Other(C)\n    Other(D)");
+  TEST_COMPILE(src.c_str());
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, OmittedDefaultOfTypeThatHasOnlyOneMember)
+{
+  // Only `Both` can be the receiver. `One` has the method of only one member of
+  // the intersection, and its default argument allocates.
+  const char* src =
+    "trait T1\n"
+    "  fun \\noalloc\\ f(x: Any = Nothing): U64\n"
+    "trait T2\n"
+    "  fun \\noalloc\\ f(x: Any = Nothing): U64\n"
+    "class Both is (T1 & T2)\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ f(x: Any = Nothing): U64 => 1\n"
+    "primitive Nothing\n"
+    "class Object\n"
+    "  let a: U64\n"
+    "  new create(a': U64) => a = a'\n"
+    // Not inlined, so that the object can't go on the stack.
+    "primitive Make\n"
+    "  fun \\noinline\\ apply(): Object => Object(1)\n"
+    "class One is T1\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ f(x: Any = Make()): U64 => 2\n"
+    "primitive P\n"
+    "  fun \\noalloc\\ apply(t: (T1 & T2)): U64 => t.f()\n"
+    "  fun one(t: T1): U64 => t.f()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P(Both)\n"
+    "    P.one(One)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
 // The passes run on IR that LTO can produce, with the definition of a runtime
 // function in the module.
 class NoAllocIRTest : public testing::Test
@@ -10102,6 +10431,57 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     }
     EXPECT_TRUE(found_refined_tuple)
       << "Expected refined (U8, (One & Two)) tuple type in module for " << type;
+  }
+
+  // The same for calls that omit an argument, whichever call reach finds first.
+  // The method for such a call has a result type of its own.
+  for(const char* calls : {
+    "    P.f1[Members](C)\n    P.f2[(U8, Two), Members](C)",
+    "    P.f2[(U8, Two), Members](C)\n    P.f1[Members](C)"})
+  {
+    SCOPED_TRACE(std::string("refined result, omitted argument ") + calls);
+    std::string src =
+      "interface Wrap[X]\n"
+      "  fun get(): X!\n"
+      "interface val One\n"
+      "  fun one(): U8\n"
+      "interface val Two\n"
+      "  fun two(): U8\n"
+      "class val Both is (One & Two)\n"
+      "  new val create() => None\n"
+      "  fun one(): U8 => 1\n"
+      "  fun two(): U8 => 2\n"
+      "interface T1\n"
+      "  fun @m[Z](x: U8 = 1): (U8, One)\n"
+      "interface T2[R]\n"
+      "  fun @m[Z](x: U8 = 2): R\n"
+      "type Members is (T1 & T2[(U8, Two)])\n"
+      "class C\n"
+      "  new create() => None\n"
+      "  fun @m[Z](x: U8 = 3): (U8, Both) => (x, Both)\n"
+      "primitive P\n"
+      "  fun f1[X: T1 ref](x: X): (U8, One) => x.m[Wrap[String iso]]()\n"
+      "  fun f2[R, X: T2[R] ref](x: X): U8 =>\n"
+      "    match x.m[Wrap[String iso]]()\n"
+      "    | let p: ((U8, Both) | None) => 1\n"
+      "    else\n"
+      "      0\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + std::string(calls);
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    bool found_refined_tuple = false;
+
+    for(auto *st : llvm::unwrap(compile->module)->getIdentifiedStructTypes())
+    {
+      if(st->hasName() && st->getName().contains("U8_val") &&
+        st->getName().contains("One_val") && st->getName().contains("Two_val"))
+        found_refined_tuple = true;
+    }
+
+    EXPECT_TRUE(found_refined_tuple);
   }
 
   // `r_mangled` collision ABI guards: when colliding `m_o_v` calls meet to a

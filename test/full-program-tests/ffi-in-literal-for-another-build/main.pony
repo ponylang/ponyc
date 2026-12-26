@@ -74,7 +74,7 @@ actor Main
         None
       end
 
-    // The call uses the default argument of the first literal.
+    // The call runs the default argument of the literal in this build.
     let default =
       ifdef "other_build" then
         object

@@ -781,7 +781,7 @@ TEST_F(NamedArgsTest, ReceiverFromOutsideARecoverExpression)
       "fun apply(x: ($A & $B), v: Note val) =>\n    recover $C; None end",
       "ref"));
 
-  // I2's default is sendable.
+  // Neither default stops the receiver from recovering.
   const named_arg_case_t defaults = {
     "fun tag f(a: U8, b: U8, n: Note box = Shared.old())",
     "fun ref f(b: U8, a: U8, n: Note box = Shared.fresh())",
@@ -800,8 +800,8 @@ TEST_F(NamedArgsTest, ReceiverFromOutsideARecoverExpression)
     "    recover x.f(where a = 1, b = 2, n = v); None end\n", NULL));
 }
 
-// A default argument comes from the method that the call resolves to. Another
-// member's default can be sendable, so that member's method still counts.
+// A default argument doesn't stop the receiver from recovering, whichever
+// member's it is, so both members' methods count.
 TEST_F(NamedArgsTest, DefaultArgumentDoesNotRuleOutRecovery)
 {
   const char* m1 = "fun box f(a: U8, b: U8, n: Note box = Shared.note())";
@@ -1510,27 +1510,40 @@ TEST_F(NamedArgsTest, ArgumentsDoNotRuleOutAUnionMember)
       "    x.f(C where a = 1, b = 2)\n", disagree));
 }
 
-// Another method has its own default, so a default `__loc` says nothing about
-// it.
+// The location that the call passes for I1's default argument isn't a String.
+// That doesn't rule out I2, because the program doesn't write the argument. In
+// the other order, the location itself is an error.
 TEST_F(NamedArgsTest, DefaultLocationDoesNotRuleOutAMember)
 {
-  for(const char* type : {"(I1 & I2)", "(I2 & I1)"})
-  {
-    TearDown();
-    SetUp();
-    set_builtin(NULL);
-    std::string src = std::string(
-      "interface I1\n  fun one()\n"
-      "  fun f(a: U8, b: U8, l: SourceLoc = __loc)\n"
-      "interface I2\n  fun two()\n"
-      "  fun f(b: U8, a: U8, l: String = \"\")\n"
-      "primitive P\n  fun apply(x: ") + type +
-      ") => x.f(where a = 1, b = 2)\n";
-    DO(test_error(src.c_str(), "expr"));
-    errormsg_t* e = errors_get_first(opt.check.errors);
-    ASSERT_NE((void*)NULL, e);
-    ASSERT_NE((void*)NULL, strstr(e->msg, disagree)) << e->msg;
-  }
+  const char* src =
+    "interface I1\n  fun one()\n"
+    "  fun f(a: U8, b: U8, l: SourceLoc = __loc)\n"
+    "interface I2\n  fun two()\n"
+    "  fun f(b: U8, a: U8, l: String)\n"
+    "primitive P\n  fun apply(x: (I1 & I2)) => x.f(where a = 1, b = 2)\n";
+
+  set_builtin(NULL);
+  DO(test_error(src, "expr"));
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, strstr(e->msg, disagree)) << e->msg;
+}
+
+// TODO(#6992): the order of the members decides which error this is.
+TEST_F(NamedArgsTest, DefaultLocationForMemberWithAnotherType)
+{
+  const char* src =
+    "interface I1\n  fun one()\n"
+    "  fun f(a: U8, b: U8, l: SourceLoc = __loc)\n"
+    "interface I2\n  fun two()\n"
+    "  fun f(b: U8, a: U8, l: String)\n"
+    "primitive P\n  fun apply(x: (I2 & I1)) => x.f(where a = 1, b = 2)\n";
+
+  set_builtin(NULL);
+  DO(test_error(src, "expr"));
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_STREQ("argument not assignable to parameter", e->msg);
 }
 
 // An iso or trn receiver can't recover when the result isn't safe to take out

@@ -83,11 +83,10 @@ bool consumed_field_consume_error(const consumed_field_t* f, ast_t* consume,
 bool consumed_field_call_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, consumed_field_error_t* error);
 
-// As consumed_field_call_error, for `arg`, a default argument copied into a
-// call that has no argument for the parameter. Codegen evaluates the copy, but
-// the language runs the default of the receiver's own method
-// (ponylang/ponyc#7243). So both have to be safe. For an intersection, one
-// member with a safe default is enough.
+// As consumed_field_call_error, for the default arguments that can run for
+// `arg`, which stands for an argument that a call omits: a default argument
+// copied into the call, or a TK_OMITTEDARG. For an intersection, one member
+// with a safe default is enough.
 bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error);
 

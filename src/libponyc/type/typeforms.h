@@ -36,7 +36,8 @@ PONY_EXTERN_C_BEGIN
  *   matchtype_denied_by_eph, MODE_EPH_NOT_APART, and the functions that only
  *   these use.
  * - cap.c: cap_descriptor_ignores_eph.
- * - reach.c: is_subtype_in_any_form and what needs it, and EDGE_CALLS.
+ * - reach.c: is_subtype_in_any_form and what needs it, EDGE_CALLS,
+ *   report_shared_default and check_shared_defaults.
  * - gentrace.c: takes_fallback and what its TODO names, if nothing else sets
  *   any_typeargs_differ in reach_t. Also the loop in iface_match, and
  *   reach_has_subtype in object_leaf_live, which becomes reach_matches.
