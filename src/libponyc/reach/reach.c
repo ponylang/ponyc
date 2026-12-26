@@ -3051,6 +3051,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     if(!m->bare_isect_anchor)
     {
       m->noalloc = (t->underlying != TK_ISECTTYPE) &&
+        (!is_abstract(t) || (ast_id(fun->ast) == TK_FUN)) &&
         ast_has_annotation(fun->ast, "noalloc", opt->strtab);
       set_method_types(r, t, m, opt);
     }

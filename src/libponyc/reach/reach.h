@@ -74,14 +74,17 @@ struct reach_method_t
   // methods are created separately in r_mangled.
   bool bare_isect_anchor;
 
-  // True if the method has the annotation `noalloc`. Always false for a
-  // non-bare method of an intersection. For a union or a bare method of an
-  // intersection, true only if members that cover every object of the type
-  // declare `noalloc` and converting between their signatures and this method's
-  // cannot allocate. A forwarding method is `noalloc` if it comes from a
-  // supertype whose own or call-specific method is `noalloc` (not through an
-  // individual member of an intersection), or if the type's own method is
-  // `noalloc` and conversions between the two do not allocate.
+  // For a concrete type's own method, true if the method has `noalloc`
+  // (covering the handler for a `be` or actor `new`). For a trait's own
+  // method, true only for a `fun` with `noalloc` (not `be` or `new`). Always
+  // false for an interface's own method or a non-bare method of an
+  // intersection. For a union or a bare method of an intersection, true only
+  // if members that cover every object of the type declare a `noalloc` `fun`
+  // and converting between their signatures and this method's cannot
+  // allocate. A forwarding method is `noalloc` if it comes from a supertype
+  // whose own or call-specific method is `noalloc` (not through an individual
+  // member of an intersection), or if the type's own method is `noalloc` and
+  // conversions between the two do not allocate.
   //
   // make_prototype in codegen/genfun.c omits the LLVM attribute on a
   // forwarding method that sends a message and on any method that only traps.
