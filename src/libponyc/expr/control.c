@@ -900,19 +900,64 @@ static ast_t* iftype_of_value(ast_t* value)
   return ((value != NULL) && (ast_id(value) == TK_IFTYPE_SET)) ? value : NULL;
 }
 
-// Sets the type of `value`, the iftype `iftype_set` in it, and each sequence
-// between them to `target`, so the taken branch's value is converted to it. For
-// IFTYPE_FIT_FFI, also sets AST_FLAG_FFI_BRANCHES on `iftype_set`.
-static void retype_path(ast_t* value, ast_t* iftype_set, ast_t* target,
-  iftype_fit_t fit)
+// A copy of `target` in which each `_` element of a tuple is the type that the
+// element has in `type`. The caller frees it.
+static ast_t* fill_dontcare(pass_opt_t* opt, ast_t* target, ast_t* type)
 {
-  for(ast_t* v = value; v != iftype_set; v = ast_childlast(v))
-    ast_settype(v, ast_dup(target));
+  if(ast_id(target) == TK_DONTCARETYPE)
+    return ast_dup(type);
 
-  ast_settype(iftype_set, ast_dup(target));
+  if((ast_id(target) != TK_TUPLETYPE) ||
+    (type_destructure_check(type, ast_childcount(target)) != TK_TUPLETYPE))
+    return ast_dup(target);
+
+  ast_t* filled = ast_from(target, TK_TUPLETYPE);
+  size_t i = 0;
+
+  for(ast_t* elem = ast_child(target); elem != NULL; elem = ast_sibling(elem))
+  {
+    ast_t* elem_type = type_destructure_elem(opt, type, i);
+    ast_append(filled, fill_dontcare(opt, elem, elem_type));
+    ast_free_unattached(elem_type);
+    i++;
+  }
+
+  return filled;
+}
+
+// Sets the type of `value`, the iftype `iftype_set` in it, and each sequence
+// between them to `target`, so the taken branch's value is converted to it. An
+// element that `target` has a `_` for keeps its type. For IFTYPE_FIT_FFI, also
+// sets AST_FLAG_FFI_BRANCHES on `iftype_set`.
+static void retype_path(pass_opt_t* opt, ast_t* value, ast_t* iftype_set,
+  ast_t* target, iftype_fit_t fit)
+{
+  ast_t* type = fill_dontcare(opt, target, ast_type(iftype_set));
+
+  for(ast_t* v = value; v != iftype_set; v = ast_childlast(v))
+    ast_settype(v, ast_dup(type));
+
+  ast_settype(iftype_set, type);
 
   if(fit == IFTYPE_FIT_FFI)
     ast_setflag(iftype_set, AST_FLAG_FFI_BRANCHES);
+}
+
+// Whether `value`, a branch's value of type `type`, fits `target`. `value` is
+// NULL for a part of a branch's value.
+static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
+  ast_t* target, iftype_fit_t fit, errorframe_t* errorf)
+{
+  if(fit == IFTYPE_FIT_FFI)
+    return ffi_void_star_param(target, type, opt) ||
+      value_type_fits(type, target, false, errorf, opt);
+
+  ast_t* recovered = (value != NULL) ?
+    recovered_newref_type(target, value, opt) : NULL;
+  bool fits = value_type_fits((recovered != NULL) ? recovered : type, target,
+    fit == IFTYPE_FIT_BARE, errorf, opt);
+  ast_free_unattached(recovered);
+  return fits;
 }
 
 // Whether a branch, the then or else body of an iftype, fits `target`. If
@@ -935,16 +980,9 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
     "cannot pass tuples as FFI arguments", opt))
     return false;
 
-  ast_t* recovered = (fit != IFTYPE_FIT_FFI) ?
-    recovered_newref_type(target, value, opt) : NULL;
   errorframe_t info = NULL;
-  bool fits = ((fit == IFTYPE_FIT_FFI) &&
-    ffi_void_star_param(target, branch_type, opt)) ||
-    value_type_fits((recovered != NULL) ? recovered : branch_type,
-      target, fit == IFTYPE_FIT_BARE, &info, opt);
-  ast_free_unattached(recovered);
 
-  if(fits)
+  if(branch_value_fits(opt, value, branch_type, target, fit, &info))
     return true;
 
   ast_t* inner = iftype_of_value(branch);
@@ -964,7 +1002,7 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
   if(!branches_retype_to_fit(opt, inner, target, fit, errorf))
     return false;
 
-  retype_path(branch, inner, target, fit);
+  retype_path(opt, branch, inner, target, fit);
   return true;
 }
 
@@ -1016,7 +1054,7 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   if(errorf != NULL)
     errorframe_discard(errorf);
 
-  retype_path(value, iftype_set, target, fit);
+  retype_path(opt, value, iftype_set, target, fit);
   return true;
 }
 
@@ -1092,10 +1130,10 @@ static void narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop)
 }
 
 // Whether `type`, the type of an assignment's target, is still to be inferred
-// from the value, or is a tuple with an element that is.
-static bool is_type_inferred_from_value(ast_t* type)
+// from the value, is a `_`, or is a tuple with an element that is.
+static bool has_undeclared_part(ast_t* type)
 {
-  if(ast_id(type) == TK_INFERTYPE)
+  if((ast_id(type) == TK_INFERTYPE) || (ast_id(type) == TK_DONTCARETYPE))
     return true;
 
   if(ast_id(type) != TK_TUPLETYPE)
@@ -1103,11 +1141,44 @@ static bool is_type_inferred_from_value(ast_t* type)
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
-    if(is_type_inferred_from_value(child))
+    if(has_undeclared_part(child))
       return true;
   }
 
   return false;
+}
+
+// `declared`, the type of an assignment's target, as a value for it must have
+// it. Each part without a declared type becomes a `_`. The caller frees it.
+// NULL if a part can't be consumed.
+static ast_t* consume_assign_target(pass_opt_t* opt, ast_t* declared)
+{
+  if((ast_id(declared) == TK_INFERTYPE) ||
+    (ast_id(declared) == TK_DONTCARETYPE))
+    return ast_from(declared, TK_DONTCARETYPE);
+
+  if((ast_id(declared) != TK_TUPLETYPE) || !has_undeclared_part(declared))
+  {
+    ast_t* consumed = consume_binding_type(declared, opt);
+    return (consumed == declared) ? ast_dup(declared) : consumed;
+  }
+
+  ast_t* target = ast_from(declared, TK_TUPLETYPE);
+
+  for(ast_t* elem = ast_child(declared); elem != NULL; elem = ast_sibling(elem))
+  {
+    ast_t* consumed = consume_assign_target(opt, elem);
+
+    if(consumed == NULL)
+    {
+      ast_free_unattached(target);
+      return NULL;
+    }
+
+    ast_append(target, consumed);
+  }
+
+  return target;
 }
 
 // The type that the taker of the value of `iftype_set` checks it against, when
@@ -1116,12 +1187,14 @@ static bool is_type_inferred_from_value(ast_t* type)
 // Sets `*call` to the call (TK_CALL or TK_FFICALL) that the value is an
 // argument of, or to NULL if it isn't an argument. Returns NULL if the value
 // doesn't go directly to a declared type, if it is an FFI argument without a
-// declared fixed positional parameter, if the declared type is still to be
-// inferred from the value, or if the taker (an assignment, parameter default,
-// or call argument) consumes the declared type and the declared type can't be
-// consumed. The caller frees the result.
+// declared fixed positional parameter, or if the taker (an assignment,
+// parameter default, lambda capture, or call argument) consumes the declared
+// type and the declared type can't be consumed. When the taker is a tuple
+// pattern with an element that has no declared type, that element of the result
+// is a `_` with `partial`, and the result is NULL without it. The caller frees
+// the result.
 static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
-  ast_t** call)
+  bool partial, ast_t** call)
 {
   *call = NULL;
   ast_t* value = iftype_set;
@@ -1143,6 +1216,7 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
   {
     case TK_ASSIGN:
     case TK_PARAM:
+    case TK_LAMBDACAPTURE:
       break;
 
     case TK_POSITIONALARGS:
@@ -1179,8 +1253,8 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
     find_antecedent_type_with_ffi(opt, iftype_set, &owner);
 
   if((declared == NULL) || is_typecheck_error(declared) ||
-    is_type_inferred_from_value(declared) ||
-    (ast_id(declared) == TK_DONTCARETYPE))
+    ((ast_id(declared) != TK_TUPLETYPE || !partial) &&
+      has_undeclared_part(declared)))
   {
     ast_free_unattached(owner);
     return NULL;
@@ -1191,7 +1265,7 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
   if(!consumed)
     target = ast_dup(declared);
   else if(ast_id(taker) == TK_ASSIGN)
-    target = consume_binding_type(declared, opt);
+    target = consume_assign_target(opt, declared);
   else
     target = consume_type(declared, TK_NONE, false, NULL, opt);
 
@@ -1208,6 +1282,19 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
     narrow_by_enclosing_iftypes(target, iftype_set, stop);
 
   return target;
+}
+
+// How a value must fit the declared type of its taker. `call` is as
+// iftype_declared_target sets it.
+static iftype_fit_t fit_for_taker(pass_opt_t* opt, ast_t* call)
+{
+  if(call == NULL)
+    return IFTYPE_FIT_NORMAL;
+
+  if(ast_id(call) == TK_FFICALL)
+    return IFTYPE_FIT_FFI;
+
+  return is_bare_call(opt, call) ? IFTYPE_FIT_BARE : IFTYPE_FIT_NORMAL;
 }
 
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
@@ -1228,23 +1315,14 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     return control_type_members_ok(opt, control, type, true);
 
   ast_t* call;
-  ast_t* target = iftype_declared_target(opt, control, &call);
+  ast_t* target = iftype_declared_target(opt, control, false, &call);
 
   if(target == NULL)
     return control_type_members_ok(opt, control, type, true);
 
   errorframe_t why = NULL;
-  iftype_fit_t fit = IFTYPE_FIT_NORMAL;
-
-  if(call != NULL)
-  {
-    if(ast_id(call) == TK_FFICALL)
-      fit = IFTYPE_FIT_FFI;
-    else if(is_bare_call(opt, call))
-      fit = IFTYPE_FIT_BARE;
-  }
-
-  bool ok = iftype_retype_to_fit(opt, control, target, fit, &why);
+  bool ok = iftype_retype_to_fit(opt, control, target, fit_for_taker(opt, call),
+    &why);
   ast_free_unattached(target);
 
   if(!ok)
@@ -1257,6 +1335,118 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   return ok;
 }
 
+// `type`, the type of `value` in the then branch of the iftype `owner`, written
+// for use outside the branch. A part that has no type outside becomes the
+// matching part of `target`, if it fits that in the branch. `value` is NULL for
+// a part of the branch's value. The caller frees the result. NULL if a part has
+// no type and doesn't fit, and then `errorf` says why.
+static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
+  ast_t* value, ast_t* target, iftype_fit_t fit, errorframe_t* errorf)
+{
+  ast_t* written = typeparam_write_outside(type, owner, opt);
+
+  if((written != NULL) || (ast_id(target) == TK_DONTCARETYPE))
+    return written;
+
+  if(ast_id(target) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(target);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    written = write_as_declared(opt, type, owner, value, unfolded, fit, errorf);
+    ast_free_unattached(unfolded);
+    return written;
+  }
+
+  // Only for a tuple, so that two recursive aliases aren't unfolded forever.
+  if((ast_id(type) == TK_TYPEALIASREF) && (ast_id(target) == TK_TUPLETYPE))
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    written = write_as_declared(opt, unfolded, owner, value, target, fit,
+      errorf);
+    ast_free_unattached(unfolded);
+    return written;
+  }
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      ast_t* part = write_as_declared(opt, child, owner, NULL, target, fit,
+        errorf);
+
+      if(part == NULL)
+      {
+        ast_free_unattached(written);
+        return NULL;
+      }
+
+      written = type_union_owned(opt, written, part);
+    }
+
+    return written;
+  }
+
+  if((ast_id(type) == TK_TUPLETYPE) && (ast_id(target) == TK_UNIONTYPE))
+  {
+    for(ast_t* child = ast_child(target); child != NULL;
+      child = ast_sibling(child))
+    {
+      written = write_as_declared(opt, type, owner, value, child, fit, NULL);
+
+      if(written != NULL)
+        return written;
+    }
+  }
+
+  if((ast_id(type) == TK_TUPLETYPE) && (ast_id(target) == TK_TUPLETYPE) &&
+    (ast_childcount(type) == ast_childcount(target)))
+  {
+    written = ast_from(type, TK_TUPLETYPE);
+    ast_t* elem_target = ast_child(target);
+
+    for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
+    {
+      ast_t* part = write_as_declared(opt, elem, owner, NULL, elem_target, fit,
+        errorf);
+
+      if(part == NULL)
+      {
+        ast_free_unattached(written);
+        return NULL;
+      }
+
+      ast_append(written, part);
+      elem_target = ast_sibling(elem_target);
+    }
+
+    return written;
+  }
+
+  if(has_undeclared_part(target))
+    return NULL;
+
+  // The condition holds in the branch, so the target has its narrowings there.
+  ast_t* store = typeparam_narrowing_store(owner);
+  ast_t* narrowed = ast_dup(target);
+
+  if(ast_id(store) != TK_NONE)
+    typeparam_narrow(narrowed, store);
+
+  if(branch_value_fits(opt, value, type, narrowed, fit, errorf))
+    written = ast_dup(target);
+
+  ast_free_unattached(narrowed);
+  return written;
+}
+
 ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
   ast_t* owner, ast_t* value, ast_t* result, bool report)
 {
@@ -1265,12 +1455,24 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
   if(written != NULL)
     return written;
 
-  written = typeparam_write_parents(type, owner);
-
   if(!is_result_needed(result, opt))
-    return written;
+    return typeparam_write_parents(type, owner);
 
-  ast_free_unattached(written);
+  // A `break` value goes to a loop, not to where the iftype's value goes.
+  errorframe_t why = NULL;
+  ast_t* call = NULL;
+  ast_t* target = (ast_id(result) == TK_IFTYPE_SET) ?
+    iftype_declared_target(opt, ast_parent(owner), true, &call) : NULL;
+
+  if(target != NULL)
+  {
+    written = write_as_declared(opt, type, owner, branch_value(value), target,
+      fit_for_taker(opt, call), report ? &why : NULL);
+    ast_free_unattached(target);
+
+    if(written != NULL)
+      return written;
+  }
 
   if(!report)
     return NULL;
@@ -1286,6 +1488,7 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
     "its constraint", ast_print_type(written, opt->strtab));
   ast_error_frame(&frame, owner, "the type is valid in the branch because "
     "of this condition");
+  errorframe_append(&frame, &why);
   errorframe_report(&frame, opt->check.errors);
   ast_free_unattached(written);
   return NULL;

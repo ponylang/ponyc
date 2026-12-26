@@ -139,10 +139,12 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
  * `type`, the type of `value` in the then branch of the iftype `owner`,
  * written for use outside the branch (typeparam_write_outside). `result` is
  * the expression outside the branch that takes the value, such as the iftype,
- * a loop, or another control structure. When no type outside the branch
- * describes the value and the result is used, returns NULL, and reports an
- * error if `report` is set. An unused result can't carry the value anywhere,
- * so then the type is written with each narrowing as its parent.
+ * a loop, or another control structure. If `result` is an iftype, a part of the
+ * value that no type outside the branch describes gets the declared type that
+ * it goes directly to, if it fits that in the branch. When there is no such
+ * type and the result is used, returns NULL, and reports an error if `report`
+ * is set. An unused result can't carry the value anywhere, so then the type is
+ * written with each narrowing as its parent.
  */
 ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
   ast_t* owner, ast_t* value, ast_t* result, bool report);

@@ -3499,7 +3499,8 @@ TEST_F(IftypeTest, UsedResultWhoseClassProvidesNothingIsRejected)
   std::string src = std::string(inc_src) +
     "primitive P\n"
     "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
-    "    iftype B <: U8 then Inc[B](b) else None end\n" +
+    "    let w = iftype B <: U8 then Inc[B](b) else None end\n"
+    "    w\n" +
     inc_main_src;
 
   TEST_ERROR(src.c_str(),
@@ -3533,11 +3534,13 @@ TEST_F(IftypeTest, UsedResultWithAConstraintBreakingTypeArgumentIsRejected)
 
     "primitive P\n"
     "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
-    "    iftype B <: U8 then\n"
-    "      recover val Array[Inc[B]] end\n"
-    "    else\n"
-    "      None\n"
-    "    end\n" +
+    "    let w =\n"
+    "      iftype B <: U8 then\n"
+    "        recover val Array[Inc[B]] end\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    w\n" +
     std::string(inc_main_src);
 
   TEST_ERROR(src.c_str(),
@@ -3726,6 +3729,260 @@ TEST_F(IftypeTest, ProvidedTypeThatBreaksAConstraintIsWrittenAsWhatItProvides)
     "    let w = iftype B <: U8 then Inc[B](b) else Other end\n"
     "    w\n" +
     show_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+static const char* struct_with_trait_src =
+  "trait Show\n"
+  "  fun show(): None => None\n"
+
+  "struct Inc[B: (U8 | None)] is Show\n"
+  "  var x: U32 = 5\n"
+  "  new create() => None\n"
+
+  "primitive Other is Show\n"
+
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    try P.make[U8]()? end\n"
+  "    try P.make[U16]()? end\n";
+
+TEST_F(IftypeTest, UsedStructThatBreaksItsConstraintIsRejected)
+{
+  // Inc provides Show, but a struct isn't a subtype of a trait. So Inc[B] has
+  // no type outside the branch, not even as an element of a tuple.
+  const char* bodies[] =
+  {
+    "    let w = iftype B <: U8 then P.inc[B]() else Other end\n"
+    "    w.show()\n",
+
+    "    P.take(iftype B <: U8 then P.inc[B]() else error end)\n",
+
+    "    let w = iftype B <: U8 then (P.inc[B](), U8(1)) else error end\n"
+    "    w._1.show()\n"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(struct_with_trait_src) +
+      "primitive P\n"
+      "  fun inc[B: (U8 | None)](): Inc[B] => Inc[B]\n"
+      "  fun take(s: Show) => s.show()\n"
+      "  fun make[B: (U8 | U16)]() ? =>\n"
+      "    if false then error end\n" + body;
+
+    TEST_ERROR(src.c_str(),
+      "this value is used outside the iftype, but its type is valid only "
+      "where the iftype's condition holds");
+  }
+}
+
+TEST_F(IftypeTest, ClassOrStructThatBreaksItsConstraintFitsADeclaredType)
+{
+  // Inc[B] has no type outside the branch, but it's an Inc[U8] in it.
+  const char* uses[] =
+  {
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    let w: Inc[U8] = iftype B <: U8 then P.inc[B]() else Inc[U8] end\n",
+
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    var w: Inc[U8] = Inc[U8]\n"
+    "    w = (iftype B <: U8 then P.inc[B]() else Inc[U8] end)\n",
+
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    P.take(iftype B <: U8 then P.inc[B]() else Inc[U8] end)\n",
+
+    "  fun make[B: (U8 | U16)](): Inc[U8] =>\n"
+    "    iftype B <: U8 then P.inc[B]() else Inc[U8] end\n",
+
+    "  fun make[B: (U8 | U16)](): Inc[U8] =>\n"
+    "    if true then\n"
+    "      return iftype B <: U8 then P.inc[B]() else Inc[U8] end\n"
+    "    end\n"
+    "    Inc[U8]\n",
+
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    let w: (Inc[U8], U8) =\n"
+    "      iftype B <: U8 then (P.inc[B](), 1) else (Inc[U8], 2) end\n",
+
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    let w: (Inc[U8], U8) =\n"
+    "      iftype B <: U8 then (P.inc[B](), U8(1)) else (Inc[U8], 2) end\n",
+
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    let w: Inc[U8] =\n"
+    "      iftype B <: (U8 | U16) then\n"
+    "        iftype B <: U8 then P.inc[B]() else Inc[U8] end\n"
+    "      else\n"
+    "        Inc[U8]\n"
+    "      end\n",
+
+    // An else literal that only the then branch gives a type.
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    let w: (Inc[U8], (U8 | U16)) =\n"
+    "      iftype B <: U8 then (P.inc[B](), U8(1)) else (Inc[U8], 2) end\n",
+
+    // A then branch with a literal in one of its own branches.
+    "  fun make[B: (U8 | U16)](c: Bool = true) =>\n"
+    "    let w: ((Inc[U8], U8) | U8) =\n"
+    "      iftype B <: U8 then\n"
+    "        if c then (P.inc[B](), U8(1)) else 3 end\n"
+    "      else\n"
+    "        (Inc[U8], U8(2))\n"
+    "      end\n",
+
+    // Only a part of the target has a declared type.
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    (let w: Inc[U8], _) =\n"
+    "      iftype B <: U8 then (P.inc[B](), U8(1)) else (Inc[U8], U8(2)) end\n",
+
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    (let w: Inc[U8], let n) =\n"
+    "      iftype B <: U8 then (P.inc[B](), U8(1)) else (Inc[U8], U8(2)) end\n",
+
+    // The value's type is an alias of a tuple.
+    "  fun pair[B: (U8 | None)](): Pair[B] => (Inc[B], 1)\n"
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    (let w: Inc[U8], _) =\n"
+    "      iftype B <: U8 then P.pair[B]() else (Inc[U8], U8(2)) end\n",
+
+    "  fun pair[B: (U8 | None)](): Pair[B] => (Inc[B], 1)\n"
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    (let w: Inc[U8], let n) =\n"
+    "      iftype B <: U8 then P.pair[B]() else (Inc[U8], U8(2)) end\n"
+    "    let m: U8 = n\n",
+
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    {()(w: Inc[U8] = iftype B <: U8 then P.inc[B]() else Inc[U8] end) =>\n"
+    "      None } ref\n"
+  };
+
+  const char* kinds[][2] =
+    {{"class", ""}, {"struct", ""}, {"struct", " is Show"}};
+
+  for(auto& kind : kinds)
+  {
+    for(const char* use : uses)
+    {
+      SCOPED_TRACE(kind[0]);
+      SCOPED_TRACE(kind[1]);
+      SCOPED_TRACE(use);
+
+      std::string src = std::string("trait Show\n") + kind[0] +
+        " Inc[B: (U8 | None)]" + kind[1] + "\n"
+        "  new create() => None\n"
+
+        "type Pair[B: (U8 | None)] is (Inc[B], U8)\n"
+
+        "primitive P\n"
+        "  fun inc[B: (U8 | None)](): Inc[B] => Inc[B]\n"
+        "  fun take(i: Inc[U8]) => None\n" +
+        use +
+
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.make[U8]()\n"
+        "    P.make[U16]()\n";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IftypeTest, BreakInABranchDoesNotTakeTheTypeDeclaredForTheIftype)
+{
+  // The Inc[B] goes to the loop, and not to `z`.
+  const char* src =
+    "class Inc[B: (U8 | None)]\n"
+    "  new create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => P.make[U16]()\n"
+
+    "primitive P\n"
+    "  fun inc[B: (U8 | None)](): Inc[B] => Inc[B]\n"
+    "  fun make[B: (U8 | U16)]() =>\n"
+    "    let w =\n"
+    "      while true do\n"
+    "        let z: Inc[U8] =\n"
+    "          iftype B <: U8 then break P.inc[B]() else Inc[U8] end\n"
+    "        break z\n"
+    "      else\n"
+    "        Inc[U8]\n"
+    "      end";
+
+  TEST_ERROR(src,
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, ElseThatDoesNotFitTheDeclaredTypeIsReported)
+{
+  // The then branches fit, so only the else branches are at fault.
+  const char* bodies[] =
+  {
+    "    let w: Inc[U8] = iftype B <: U8 then P.inc[B]() else None end\n",
+
+    "    let w: (Inc[U8], Inc[U8]) =\n"
+    "      iftype B <: U8 then\n"
+    "        iftype C <: U8 then\n"
+    "          (P.inc[B](), P.inc[C]())\n"
+    "        else\n"
+    "          (P.inc[B](), Inc[U8])\n"
+    "        end\n"
+    "      else\n"
+    "        (Inc[U8], None)\n"
+    "      end\n"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class Inc[B: (U8 | None)]\n"
+      "  new create() => None\n"
+
+      "actor Main\n"
+      "  new create(env: Env) => P.make[U16, U8]()\n"
+
+      "primitive P\n"
+      "  fun inc[B: (U8 | None)](): Inc[B] => Inc[B]\n"
+      "  fun make[B: (U8 | U16), C: (U8 | U16)]() =>\n") + body;
+
+    TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+  }
+}
+
+TEST_F(IftypeTest, ClassThatBreaksItsConstraintAndDoesNotFitADeclaredType)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): (U8 | None) =>\n"
+    "    iftype B <: U8 then Inc[B](b) else None end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, StructThatBreaksItsConstraintIsAcceptedInTheBranch)
+{
+  // Nothing uses the struct outside the branch.
+  std::string src = std::string(struct_with_trait_src) +
+    "primitive P\n"
+    "  fun inc[B: (U8 | None)](): Inc[B] => Inc[B]\n"
+    "  fun make[B: (U8 | U16)]() ? =>\n"
+    "    iftype B <: U8 then P.inc[B]() else Other end\n"
+    "    let x = iftype B <: U8 then P.inc[B]().x else error end\n";
 
   TEST_COMPILE(src.c_str());
 }
@@ -4459,7 +4716,9 @@ TEST_F(IftypeTest, LiteralTypedThenBranchErrorIsReportedOnce)
   std::string src = std::string(inc_src) +
     "primitive P\n"
     "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
-    "    iftype B <: U8 then (Inc[B](b), 7) else (None, U8(1)) end\n" +
+    "    let w =\n"
+    "      iftype B <: U8 then (Inc[B](b), 7) else (None, U8(1)) end\n"
+    "    w\n" +
     inc_main_src;
 
   TEST_ERROR(src.c_str(),
