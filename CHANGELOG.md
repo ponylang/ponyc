@@ -693,6 +693,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `Timers` keeping timers that have finished ([PR #8950](https://github.com/ponylang/ponyc/pull/8950))
 - Fix `Promise.add` not waiting for both promises if a type is `Any` ([PR #8955](https://github.com/ponylang/ponyc/pull/8955))
 - Fix compiler crash on an error inside a parenthesised `match` pattern ([PR #8965](https://github.com/ponylang/ponyc/pull/8965))
+- Fix `Iter` returning elements that don't exist if their type is `Any` ([PR #8960](https://github.com/ponylang/ponyc/pull/8960))
 
 ### Added
 
