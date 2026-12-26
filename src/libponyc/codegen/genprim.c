@@ -1623,9 +1623,14 @@ static void make_cpuid(compile_t* c)
     LLVMValueRef fun = codegen_addfun(c, "internal.x86.cpuid", f_type, false);
     LLVMSetFunctionCallConv(fun, LLVMCCallConv);
     codegen_startfun(c, fun, NULL, NULL, NULL, false);
-    LLVMValueRef cpuid = LLVMGetInlineAsm(f_type, "cpuid", 5,
-      "={ax},={bx},={cx},={dx},{ax}", 28, false, false, LLVMInlineAsmDialectATT,
-      false);
+
+    // cpuid finishes all earlier instructions, and perf_begin and perf_end run
+    // it only for that. Without the side effects flag, LLVM removes it when its
+    // results aren't used. The memory clobber keeps loads and stores on their
+    // side of it.
+    const char* constraints = "={ax},={bx},={cx},={dx},{ax},~{memory}";
+    LLVMValueRef cpuid = LLVMGetInlineAsm(f_type, "cpuid", 5, constraints,
+      strlen(constraints), true, false, LLVMInlineAsmDialectATT, false);
     LLVMValueRef arg = LLVMGetParam(fun, 0);
 
     LLVMValueRef result = LLVMBuildCall2(c->builder, f_type, cpuid, &arg, 1,
