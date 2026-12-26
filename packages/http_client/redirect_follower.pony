@@ -14,7 +14,10 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
 
   Same-origin redirects reuse the existing TCP connection. Cross-origin
   redirects hard-close the old connection and use a
-  RedirectConnectionFactory to create a new one.
+  RedirectConnectionFactory to create a new one. So do same-origin redirects
+  that arrive while the connection is throttled, because the server may never
+  read the rest of the request. A timer that you set on the old connection ends
+  with it.
 
   Use `none()` as the field default so that `this` is `ref` in the actor
   constructor body, then replace with `create()`:
@@ -59,7 +62,12 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
   var _remaining: USize
   var _origin: Origin
   var _last_request: (HTTPRequest val | None) = None
+  // What the response that is arriving is: a redirect to follow, one that was
+  // refused, or a response for the receiver.
   var _pending: (Redirect | _Suppressing | None) = None
+  // The redirect to follow when the new connection is ready.
+  var _next: (Redirect | None) = None
+  var _receiver_throttled: Bool = false
 
   new create(
     conn: HTTPClientConnection,
@@ -73,7 +81,7 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
 
     Inserts itself into the connection's callback path so redirect responses
     are handled internally. Non-redirect responses forward to `receiver`.
-    Cross-origin redirects use `factory` to create a new connection.
+    Redirects that need a new connection use `factory` to create it.
     `max_redirects` is how many hops to follow before refusing with
     TooManyRedirects. `origin` is the scheme, host, and port of the initial
     connection — used to detect cross-origin hops.
@@ -121,25 +129,33 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
 
   fun ref connection(): HTTPClientConnection =>
     """
-    The current underlying connection, which changes after a cross-origin
-    redirect.
+    The current underlying connection, which changes after a redirect that
+    needs a new one.
     """
     _conn
 
   fun ref send_request(request: HTTPRequest val): SendRequestResult =>
     """
-    Send a request and remember it for redirect decisions.
+    Send a request and remember it for redirect decisions. While the follower
+    opens a new connection for a redirect, this returns `ResponsePending`.
     """
-    _last_request = request
-    _conn.send_request(request)
+    if _next isnt None then return ResponsePending end
+
+    let previous = _last_request = request
+    let result = _conn.send_request(request)
+    if result is ResponsePending then _last_request = previous end
+    result
 
   fun ref on_connected() =>
-    match _pending = None
+    match _next = None
     | let r: Redirect =>
       _last_request = r.request()
-      match _conn.send_request(r.request())
+      match \exhaustive\ _conn.send_request(r.request())
+      | SendRequestOK =>
+        // The connection that this one replaced can have been throttled.
+        if not _conn._is_throttled() then on_unthrottled() end
       | ResponsePending => _Unreachable()
-      | ConnectionClosed => None // OS send failure; on_closed already fired
+      | ConnectionClosed => None // on_closed() reports it
       end
     else
       _receiver.on_connected()
@@ -172,15 +188,15 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
     | _Suppressing => return
     | let r: Redirect =>
       let target_origin = Origin.from_uri(r.target())
-      if _origin == target_origin then
+      if (_origin == target_origin) and not _conn._is_throttled() then
         _remaining = r.remaining()
         _last_request = r.request()
         match _conn.send_request(r.request())
         | ResponsePending => _Unreachable()
-        | ConnectionClosed => None // OS send failure; on_closed already fired
+        | ConnectionClosed => None // on_closed() reports it
         end
       else
-        _pending = r
+        _next = r
         _origin = target_origin
         _remaining = r.remaining()
         _conn._hard_close()
@@ -192,23 +208,31 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
     end
 
   fun ref on_closed() =>
-    match _pending
-    | let _: Redirect => None
-    else
+    // While `_next` is set, this is the connection that the new one replaces.
+    if _next is None then
+      _pending = None
+      _receiver_throttled = false
       _receiver.on_closed()
     end
 
   fun ref on_connection_failure(reason: ConnectionFailureReason) =>
+    _next = None
     _receiver.on_connection_failure(reason)
 
   fun ref on_parse_error(err: ParseError) =>
     _receiver.on_parse_error(err)
 
   fun ref on_throttled() =>
-    _receiver.on_throttled()
+    if not _receiver_throttled then
+      _receiver_throttled = true
+      _receiver.on_throttled()
+    end
 
   fun ref on_unthrottled() =>
-    _receiver.on_unthrottled()
+    if _receiver_throttled then
+      _receiver_throttled = false
+      _receiver.on_unthrottled()
+    end
 
   fun ref on_timer(token: TimerToken) =>
     _receiver.on_timer(token)

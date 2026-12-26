@@ -1482,7 +1482,9 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     | let s: EitherLifecycleEventReceiver[TCP, Asio] ref =>
       s._on_send_failed(token)
     | None =>
-      _Unreachable()
+      // The actor has replaced the connection that this send was on, and the
+      // new one is a `none()` placeholder.
+      None
     end
 
   fun ref _do_idle_timeout(duration: (IdleTimeout | None)) =>

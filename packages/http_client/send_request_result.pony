@@ -1,6 +1,7 @@
 primitive SendRequestOK
   """
-  Request was serialized and sent successfully.
+  The request was accepted, but it can still be unsent. If the connection closes
+  before the whole request is sent, `on_closed()` is called.
   """
 
 primitive ConnectionClosed

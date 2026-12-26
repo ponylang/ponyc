@@ -89,6 +89,12 @@ class _ResponseParser
       _failed = true
     end
 
+  fun stopped(): Bool =>
+    """
+    Whether the parser failed, or `stop()` was called.
+    """
+    _failed
+
   fun ref stop() =>
     """
     Stop the parser. All subsequent `parse()` calls become no-ops.

@@ -271,6 +271,10 @@ class _ExpectHeaders is _ParserState
             (_headers = recover iso Headers end)
           p.handler.response_received(_status, _reason, _version, headers)
 
+          // The handler can stop the parser, for example to close the
+          // connection.
+          if p.stopped() then return _ParseContinue end
+
           // Body determination per RFC 9112 §6.3:
           // HEAD responses and 204/304 have no body regardless of headers
           if (p.method is HEAD) or (_status == 204) or (_status == 304) then
@@ -521,6 +525,7 @@ class _ExpectFixedBody is _ParserState
       let chunk: Array[U8] val =
         p.extract_bytes(p.pos, p.pos + available)
       p.handler.body_chunk(chunk)
+      if p.stopped() then return _ParseContinue end
       p.pos = p.pos + available
       _remaining = _remaining - available
     end
@@ -654,6 +659,7 @@ class _ExpectChunkData is _ParserState
         let chunk: Array[U8] val =
           p.extract_bytes(p.pos, p.pos + available)
         p.handler.body_chunk(chunk)
+        if p.stopped() then return _ParseContinue end
         p.pos = p.pos + available
         _remaining = _remaining - available
         _total_body_received = _total_body_received + available
