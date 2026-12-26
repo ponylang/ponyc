@@ -8,6 +8,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 - Fix calls that ran the wrong default argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Fix valid calls rejected because of an omitted argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Fix valid matches and garbage collection traces rejected due to disjoint intersection members ([PR #8895](https://github.com/ponylang/ponyc/pull/8895))
 - Fix writes to a `val` through the value of a `try`, `with`, or loop ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Fix union-typed array literals bypassing implicit `recover iso` capability checks ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
 - Fix type argument inference with an array literal that isn't the value of an argument ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
@@ -706,6 +707,8 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check every member's default argument when a call on a union or an intersection omits one ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Check the default arguments that can run in `_final` and `\noalloc\` methods ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Change how `pony_compiler` represents an argument that a call leaves out ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Reject impossible matches of a union against an intersection pattern ([PR #8895](https://github.com/ponylang/ponyc/pull/8895))
+- Report undecided match and trace checks when a capability-denying intersection member sits beside a stopped member ([PR #8895](https://github.com/ponylang/ponyc/pull/8895))
 - Alias the value of a `try`, `with`, or loop when other code runs before its use ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Change the result type of `Iter.last` to `A!` ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Do not implicitly recover omitted-element-type array literals for mixed-capability unions ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
