@@ -6,11 +6,11 @@ on:
     # The UNION of the four suites' path rules. It MUST trigger the workflow
     # for any file that triggers any suite in `.ci-scripts/pr_changed_suites.py`;
     # otherwise that PR never starts the workflow and the suite silently never
-    # runs. `ssl_backends` is a subset of `ponyc`, and `ponyc` is a subset of
-    # `tools`, so the union is `tools` plus `pony_compiler` plus this workflow
-    # file. The re-includes below add back the pony_compiler paths (which have
-    # no doc/yaml exclusion), this file, and the stress workloads' Pony source
-    # (compiled in the ponyc suite to catch breaks at PR time).
+    # runs. `ssl_backends` is a subset of `ponyc`, and `ponyc` and
+    # `pony_compiler` are subsets of `tools`, so the union is `tools` plus this
+    # workflow file. The re-includes below add back this file and the stress
+    # workloads' Pony source (compiled in the ponyc suite to catch breaks at PR
+    # time).
     paths:
       - '**'
       - '!**/*.md'
@@ -33,8 +33,6 @@ on:
       - 'test/rt-stress/udp-swarm/**/*.pony'
       - 'test/rt-stress/reask-activation/**/*.pony'
       - 'test/rt-stress/suspend-drain/**/*.pony'
-      - 'src/libponyc/**'
-      - 'tools/lib/ponylang/pony_compiler/**'
       - '.github/workflows/pr.yml'
 
 concurrency:
@@ -51,7 +49,7 @@ permissions:
 
 jobs:
   # Home-grown paths-filter: classify the PR's changed files into the suites
-  # that must run, so a PR touching only one suite does not queue all four.
+  # that must run, so a PR doesn't queue jobs for suites that it doesn't touch.
   # Draft gating lives here only: when this job is skipped every downstream
   # output is empty, so the `== 'true'` checks all fail and every job skips.
   changes:
@@ -82,7 +80,6 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.changes.outputs.ponyc == 'true' ||
-       needs.changes.outputs.pony_compiler == 'true' ||
        needs.changes.outputs.tools == 'true')
     runs-on: ubuntu-latest
     name: maybe-build libs (x86-64 Linux glibc)
@@ -175,40 +172,6 @@ jobs:
           echo "::error::reask-activation skipped its check on every attempt"
           exit 1
 
-  # ----- pony-compiler suite -----
-
-  pony-compiler-linux:
-    needs: [changes, maybe-build-ubuntu]
-    if: >-
-      !cancelled() &&
-      needs.changes.outputs.pony_compiler == 'true' &&
-      (needs.maybe-build-ubuntu.result == 'success' ||
-       needs.maybe-build-ubuntu.result == 'skipped')
-    runs-on: ubuntu-latest
-    name: 'pony-compiler: Linux'
-    container:
-      image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
-      options: --user pony
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-      - name: Build libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_IMAGE: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
-          LIBS_TAG: ${{ hashFiles('lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # Referenced UNQUOTED below so an empty value (fork) vanishes instead of
-          # passing as an empty arg (argparse would see it and exit 2).
-          LIBS_BRANCH_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}
-        run: python3 .ci-scripts/libs-cache/pr_libs_cache.py $LIBS_BRANCH_CACHE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
-      - name: Build
-        run: |
-          cmake --preset debug
-          cmake --build --preset debug
-          cmake --build --preset debug --target pony-compiler-tests
-      - name: Test pony-compiler
-        run: ctest --preset debug -R pony-compiler-tests
-
   # ----- tools suite -----
 
   tools-linux:
@@ -271,6 +234,11 @@ jobs:
       - name: Test pony-doc
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset debug -R pony-doc-tests
+      - name: Test pony-compiler
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.changes.outputs.pony_compiler == 'true' }}
+        run: |
+          cmake --build --preset debug --target pony-compiler-tests
+          ctest --preset debug -R pony-compiler-tests
       - name: Test pony-lint
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset debug -R pony-lint-tests

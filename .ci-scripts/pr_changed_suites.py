@@ -6,10 +6,11 @@ The merged `pr.yml` workflow runs four suites -- `ponyc`, `pony_compiler`,
 home-grown paths-filter the `changes` job uses to decide which suites to start:
 it reads the PR's changed paths on stdin (one per line) and writes
 `<suite>=true|false` for each suite to stdout in `$GITHUB_OUTPUT`
-(`name=value`) format.
+(`name=value`) format. `pony_compiler` has no job of its own: it turns on one
+step of the `tools` job, so it must be a subset of `tools`.
 
 The rules are the suites' original `paths:` blocks, transcribed as plain
-prefix/suffix/exact tests -- no glob engine -- plus two deliberate departures
+prefix/suffix/exact tests -- no glob engine -- plus three deliberate departures
 from those blocks. First, `test/rt-stress/` and `test/rt-systematic/` are
 excluded from every suite -- with one exception: the `.pony` source of the
 generative, tcp-swarm, udp-swarm, reask-activation and suspend-drain workloads
@@ -29,15 +30,16 @@ Second, the shared CMake build system -- the top-level `CMakeLists.txt`,
 `cmake/PonyBinary.cmake`) defines and `cmake --build --preset debug --target
 pony-compiler-tests` compiles, so a build-system change can break its build.
 `ponyc` and `tools` already match these files through their broad rules; only
-`pony_compiler`'s allowlist would otherwise skip them. Build-system doc and yaml
-files stay excluded, so this stays in sync with the union filter (below) without
-a re-include.
+`pony_compiler`'s allowlist would otherwise skip them.
+
+Third, `pony_compiler` skips the files that `excluded()` matches, which its
+original block didn't. Without that, it wouldn't be a subset of `tools`.
 
 The rules must stay in sync with the union `paths:` filter at the top of
 `pr.yml`: a file that triggers any suite here must also match the workflow-level
 filter, or the workflow never starts and that suite silently never runs.
-(`ssl_backends` is a subset of `ponyc`, and `ponyc` is a subset of `tools`, so
-the union is exactly `tools` plus `pony_compiler`.)
+(`ssl_backends` is a subset of `ponyc`, and `ponyc` and `pony_compiler` are
+subsets of `tools`, so the union is exactly `tools`.)
 
 Editing `pr.yml` itself re-triggers every suite: each suite's original filter
 re-included its own workflow file, and now there is one shared file.
@@ -77,17 +79,17 @@ def matches_ponyc(path):
 
 
 def matches_build_system(path):
-    return not excluded(path) and (
-        path == 'CMakeLists.txt'
-        or path == 'CMakePresets.json'
-        or path.startswith('cmake/'))
+    return (path == 'CMakeLists.txt'
+            or path == 'CMakePresets.json'
+            or path.startswith('cmake/'))
 
 
 def matches_pony_compiler(path):
-    return (path.startswith('src/libponyc/')
-            or path.startswith('tools/lib/ponylang/pony_compiler/')
-            or matches_build_system(path)
-            or path == WORKFLOW_FILE)
+    return (not excluded(path)
+            and (path.startswith('src/libponyc/')
+                 or path.startswith('tools/lib/ponylang/pony_compiler/')
+                 or matches_build_system(path))) \
+        or path == WORKFLOW_FILE
 
 
 def matches_ssl_backends(path):

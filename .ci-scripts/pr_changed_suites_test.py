@@ -25,10 +25,11 @@ SINGLE_PATH_TABLE = [
     ('src/libponyrt/foo.c', (True, False, True, False)),
     # libponyc source triggers ponyc, pony_compiler, and tools.
     ('src/libponyc/foo.c', (True, True, True, False)),
-    # THE GOTCHA: a libponyc doc/yaml is excluded from ponyc and tools (doc/yaml
-    # filtered) but still triggers pony_compiler (its filter has no exclusions).
-    ('src/libponyc/README.md', (False, True, False, False)),
-    ('src/libponyc/notes.yml', (False, True, False, False)),
+    # a doc or yaml in the pony_compiler paths is excluded from everything.
+    ('src/libponyc/README.md', (False, False, False, False)),
+    ('src/libponyc/notes.yml', (False, False, False, False)),
+    ('tools/lib/ponylang/pony_compiler/README.md', (False, False, False,
+                                                    False)),
     # tools code that is NOT the pony_compiler library: tools only.
     ('tools/pony-lint/config.pony', (False, False, True, False)),
     # the pony_compiler library lives under tools/, so ponyc (no tools/) skips
@@ -93,7 +94,7 @@ SINGLE_PATH_TABLE = [
     # silently drop a suite with the table still green.
     ('test/libponyc/array.cc', (True, False, True, False)),
     ('test/rt-stress-foo/bar.pony', (True, False, True, False)),
-    # excluded files trigger nothing (and are not pony_compiler paths).
+    # excluded files trigger nothing.
     ('README.md', (False, False, False, False)),
     ('config.yaml.yml', (False, False, False, False)),
     ('.dockerfiles/x86-64-unknown-linux/Dockerfile', (False, False,
@@ -141,18 +142,20 @@ def test_empty_changeset():
            'ssl_backends': False})
 
 
-def test_ponyc_subset_of_tools():
-    # ponyc must be a subset of tools, so the workflow-level union (tools plus
-    # pony_compiler) never skips a ponyc-triggering file.
+def test_subsets_of_tools():
+    # ponyc and pony_compiler must be subsets of tools, so the workflow-level
+    # union (tools) never skips a file that triggers one of them. The tools job
+    # also runs the pony_compiler step.
     for path, _ in SINGLE_PATH_TABLE:
         r = c.classify([path])
-        if r['ponyc']:
-            check(f"{path!r} ponyc=>tools", r['tools'], True)
+        for suite in ('ponyc', 'pony_compiler'):
+            if r[suite]:
+                check(f"{path!r} {suite}=>tools", r['tools'], True)
 
 
 def test_ssl_backends_subset_of_ponyc():
-    # ssl_backends must be a subset of ponyc, so the union (tools plus
-    # pony_compiler) covers it transitively.
+    # ssl_backends must be a subset of ponyc, so the union (tools) covers it
+    # transitively.
     for path, _ in SINGLE_PATH_TABLE:
         r = c.classify([path])
         if r['ssl_backends']:
@@ -187,9 +190,9 @@ ALL_TRUE = ("ponyc=true\npony_compiler=true\ntools=true\nssl_backends=true\n")
 
 
 def test_main_integration():
-    out, _ = run_main("src/libponyc/README.md\n")
-    check("main gotcha", out,
-          "ponyc=false\npony_compiler=true\ntools=false\nssl_backends=false\n")
+    out, _ = run_main("tools/lib/ponylang/pony_compiler/pass.pony\n")
+    check("main one path", out,
+          "ponyc=false\npony_compiler=true\ntools=true\nssl_backends=false\n")
 
 
 def test_main_empty_runs_all():
@@ -215,7 +218,7 @@ def test_main_truncation_runs_all():
 
 
 TESTS = [test_single_path_table, test_or_aggregation, test_empty_changeset,
-         test_ponyc_subset_of_tools, test_ssl_backends_subset_of_ponyc,
+         test_subsets_of_tools, test_ssl_backends_subset_of_ponyc,
          test_render_format, test_truncation_constant, test_main_integration,
          test_main_empty_runs_all, test_main_truncation_runs_all]
 
