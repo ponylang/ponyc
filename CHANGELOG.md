@@ -793,6 +793,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Rename the completeness pass to flow ([PR #8650](https://github.com/ponylang/ponyc/pull/8650))
 - Use one capability for `this` when calling a method on a union ([PR #8726](https://github.com/ponylang/ponyc/pull/8726))
 - Reject calls on an intersection with different kinds of methods ([PR #8764](https://github.com/ponylang/ponyc/pull/8764))
+- Require type arguments to have the same capabilities ([PR #8800](https://github.com/ponylang/ponyc/pull/8800))
 
 ## [0.78.2] - 2026-11-12
 
