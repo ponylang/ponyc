@@ -676,6 +676,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `Readline` losing or misplacing what you type before the prompt ([PR #8907](https://github.com/ponylang/ponyc/pull/8907))
 - Fix escape sequences missing from redirected output on Windows ([PR #8909](https://github.com/ponylang/ponyc/pull/8909))
 - Fix `pony-dep clean` removing dependencies that only a subpackage uses ([PR #8911](https://github.com/ponylang/ponyc/pull/8911))
+- Fix wrong results of `String.compare_sub` and `String.count` ([PR #8913](https://github.com/ponylang/ponyc/pull/8913))
 
 ### Added
 
