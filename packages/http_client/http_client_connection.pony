@@ -40,7 +40,9 @@ class HTTPClientConnection is
   let _secure: Bool
   var _tcp_connection: TCPConnection = TCPConnection.none()
   var _state: _ConnectionState = _Active
-  var _request_state: (_Idle | _AwaitingResponse) = _Idle
+  // The array is an accepted request that waits until the connection can send.
+  var _request_state: (_Idle | Array[U8] val | _AwaitingResponse) = _Idle
+  var _throttled: Bool = false
   var _parser: (_ResponseParser | None) = None
 
   new none() =>
@@ -136,9 +138,15 @@ class HTTPClientConnection is
     """
     Serialize and send an HTTP request.
 
-    Returns `SendRequestOK` on success, `ConnectionClosed` if the connection
-    is not open, or `ResponsePending` if a response to a previous request
-    is still in progress.
+    Returns `SendRequestOK` if the request is accepted, `ConnectionClosed` if
+    the connection is not open, or `ResponsePending` if a response to a previous
+    request is still in progress.
+
+    A server can respond before it has read all of a request. If the connection
+    is throttled then (`on_throttled()` was called, and `on_unthrottled()`
+    wasn't yet), this accepts the next request and sends it after
+    `on_unthrottled()`. If the connection closes first, the request isn't sent
+    and `on_closed()` is called.
 
     Auto-sets `Host` and `Content-Length` headers during serialization if
     they are not already present in the request. `Content-Length` is
@@ -149,26 +157,47 @@ class HTTPClientConnection is
     end
 
     match _request_state
-    | let _: _AwaitingResponse => return ResponsePending
+    | _Idle => None
+    else
+      return ResponsePending
     end
 
     match _parser
     | let p: _ResponseParser => p.expect_response(request.method)
     end
 
-    let serialized = _RequestSerializer(request, _host, _port, _secure)
-    match _tcp_connection.send(consume serialized)
-    | let _: SendError =>
-      _close_connection()
-      return ConnectionClosed
+    let serialized: Array[U8] val =
+      _RequestSerializer(request, _host, _port, _secure)
+
+    if _throttled and not _tcp_connection.is_closed() then
+      _request_state = serialized
+      SendRequestOK
+    else
+      _send(serialized)
     end
 
+  fun ref _send(serialized: Array[U8] val): SendRequestResult =>
+    // Sending can call on_throttled(), and the application can call
+    // send_request() there, so set the state first.
     _request_state = _AwaitingResponse
-    SendRequestOK
+    match _tcp_connection.send(serialized)
+    | let _: SendError =>
+      _close_connection()
+      ConnectionClosed
+    else
+      SendRequestOK
+    end
+
+  fun _is_throttled(): Bool =>
+    _throttled
 
   fun ref close() =>
     """
     Close the connection.
+
+    If the connection is throttled (`on_throttled()` was called, and
+    `on_unthrottled()` wasn't yet), it closes at once and drops what isn't sent
+    of its requests, even if the server still reads.
 
     Safe to call at any time; idempotent due to the `_Active` state guard
     in `_close_connection()`.
@@ -259,6 +288,13 @@ class HTTPClientConnection is
     version: Version,
     headers: Headers val)
   =>
+    match _request_state
+    | let _: Array[U8] val =>
+      // The request that waits isn't sent yet, so this isn't its response.
+      _close_connection()
+      return
+    end
+
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref =>
       r.on_response(Response(version, status, reason, headers))
@@ -271,7 +307,8 @@ class HTTPClientConnection is
     end
 
   fun ref response_complete() =>
-    _request_state = _Idle
+    // A request that waits stays, because this isn't its response.
+    if _request_state is _AwaitingResponse then _request_state = _Idle end
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref =>
       r.on_response_complete()
@@ -296,6 +333,8 @@ class HTTPClientConnection is
     For close-delimited bodies, `parser.connection_closed()` completes the
     response. For all other states, this just cleans up.
     """
+    _state = _Closed
+    if _request_state isnt _AwaitingResponse then _request_state = _Idle end
     match _parser
     | let p: _ResponseParser =>
       p.connection_closed()
@@ -304,24 +343,31 @@ class HTTPClientConnection is
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref => r.on_closed()
     end
-    _state = _Closed
 
   fun ref _handle_throttled() =>
     """
-    Apply backpressure: mute the TCP connection and notify the receiver.
+    Record that the send buffer is full, and notify the receiver. Reading goes
+    on, because a server can respond before it has read the whole request.
     """
-    _tcp_connection.mute()
+    _throttled = true
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref => r.on_throttled()
     end
 
   fun ref _handle_unthrottled() =>
     """
-    Release backpressure: unmute the TCP connection and notify.
+    Notify the receiver that the connection can send again, and then send the
+    request that waits, if there is one. Sending it can fill the send buffer
+    again, so the receiver has to get `on_unthrottled()` first. Until it
+    returns, the connection counts as throttled: net calls this before it sends
+    what is left in its queue, and a graceful close would wait for that.
     """
-    _tcp_connection.unmute()
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref => r.on_unthrottled()
+    end
+    _throttled = false
+    match (_state, _request_state)
+    | (let _: _Active, let serialized: Array[U8] val) => _send(serialized)
     end
 
   fun ref _handle_idle_timeout() =>
@@ -367,14 +413,21 @@ class HTTPClientConnection is
     """
     match _state
     | let _: _Active =>
+      _state = _Closed
+      _request_state = _Idle
       match _parser
       | let p: _ResponseParser => p.stop()
       end
       match _lifecycle_event_receiver
       | let r: HTTPClientLifecycleEventReceiver ref => r.on_closed()
       end
-      _state = _Closed
-      _tcp_connection.close()
+      // A graceful close waits until the queued bytes are sent. If the server
+      // has stopped reading, that can take forever.
+      if _throttled then
+        _tcp_connection.hard_close()
+      else
+        _tcp_connection.close()
+      end
     end
 
   fun ref _hard_close() =>
@@ -386,12 +439,13 @@ class HTTPClientConnection is
     """
     match _state
     | let _: _Active =>
+      _state = _Closed
+      _request_state = _Idle
       match _parser
       | let p: _ResponseParser => p.stop()
       end
       match _lifecycle_event_receiver
       | let r: HTTPClientLifecycleEventReceiver ref => r.on_closed()
       end
-      _state = _Closed
       _tcp_connection.hard_close()
     end

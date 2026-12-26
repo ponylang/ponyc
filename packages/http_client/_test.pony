@@ -228,3 +228,19 @@ actor \nodoc\ Main is TestList
 
     // Cross-origin redirect integration tests
     test(_TestCrossOriginRedirectHTTP)
+
+    // Early response tests
+    test(_TestRequestAfterRemoteClose)
+    test(_TestCloseInCallbacks)
+    test(_TestFollowerRefusedRequest)
+    test(_TestFollowerStillThrottled)
+    ifdef posix then test(_TestEarlyResponseWhileServerStalls) end
+    ifdef posix then test(_TestCloseWhileThrottled) end
+    ifdef posix then test(_TestCloseInOnUnthrottled) end
+    ifdef posix then test(_TestNextRequestWaitsForUpload) end
+    ifdef posix then test(_TestWaitingUploadThrottlesAgain) end
+    ifdef posix then test(_TestResponseWhileRequestWaits("late")) end
+    ifdef posix then test(_TestResponseWhileRequestWaits("")) end
+    ifdef posix then test(_TestRemoteCloseWhileRequestWaits) end
+    ifdef posix then test(_TestEarlyRedirect(true)) end
+    ifdef posix then test(_TestEarlyRedirect(false)) end
