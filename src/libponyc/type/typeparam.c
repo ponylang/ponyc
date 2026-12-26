@@ -3725,12 +3725,13 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
 // its definition's constraints: the intersection of the types its
 // definition provides, with the value's capability. A provided type that
 // breaks a constraint is replaced by what it provides in turn, and is left
-// out if nothing valid remains. NULL if nothing valid remains at all.
+// out if nothing valid remains. NULL if nothing valid remains at all, or if
+// `type` is a struct, which isn't a subtype of what it provides.
 static ast_t* provided_type(ast_t* type, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(type);
 
-  if(def == NULL)
+  if((def == NULL) || (ast_id(def) == TK_STRUCT))
     return NULL;
 
   ast_t* provides = ast_childidx(def, 3);
@@ -3952,7 +3953,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 
       // The type arguments meet the constraints only where the condition
       // holds. A value of the type exists only where the branch ran, so it
-      // can be written as what its type provides.
+      // can be written as what its type provides, if it is a subtype of that.
       ast_t* provided = (top && ctx->provide) ?
         provided_type(ast, ctx->opt) : NULL;
 
