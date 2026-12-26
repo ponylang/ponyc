@@ -529,9 +529,6 @@ class _Closing[TCP: TCPBackend ref, Asio: AsioBackend ref]
     // Happy Eyeballs straggler — clean up
     conn._straggler_cleanup(event)
 
-    // Inflight drained — try to advance the shutdown sequence
-    conn._initiate_shutdown()
-
   fun ref send(conn: TCPConnection[TCP, Asio] ref,
     data: (ByteSeq | ByteSeqIter)): SendResult
   =>

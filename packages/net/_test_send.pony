@@ -1808,11 +1808,6 @@ class \nodoc\ iso _TestSendCloseFromAccepted is UnitTest
   that follows empties the queue and the FIN goes out on that drain. Without
   it the connection sits in `_Closing` with its write side never shut, and the
   peer waits for a close that never comes.
-
-  Connects to a literal address rather than `localhost`, which resolves to more
-  than one. A second Happy Eyeballs attempt leaves inflight events in the
-  array, which defers the FIN on its own, and the straggler's cleanup then
-  sends it -- so the test would pass whether or not the drain does.
   """
   fun name(): String => "net/SendCloseFromAccepted"
 
@@ -1941,8 +1936,6 @@ class \nodoc\ iso _TestSendCloseFromSent is UnitTest
   is still full when `close()` runs; this one guards the path that does not go
   through `_Closing.drained`, so a change to when the FIN goes out cannot break
   it unnoticed.
-
-  Connects to a literal address for the same reason as `SendCloseFromAccepted`.
   """
   fun name(): String => "net/SendCloseFromSent"
 
