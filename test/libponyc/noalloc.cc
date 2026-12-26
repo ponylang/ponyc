@@ -3578,10 +3578,12 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentThatTraitRejects)
 TEST_F(NoAllocLTOTest, NoAllocOfTypesFoundInAnyOrder)
 {
   // The method for the call boxes the U128 like the one that has the trait's
-  // types, which is \noalloc\. The compiler finds D before or after the call on
-  // C, depending on the order in create. A hash of the names gives the order in
-  // which D gets methods from the trait and from the intersection, so try
-  // several names. This needs a U32 that isn't boxed, so not a 32-bit target.
+  // types, which is \noalloc\, and the call's U32 argument fits the trait's
+  // (Named val | U32) parameter. The compiler finds D before or after the call
+  // on C, depending on the order in create. A hash of the names gives the
+  // order in which D gets methods from the trait and from the intersection, so
+  // try several names. This needs a U32 that isn't boxed, so not a 32-bit
+  // target.
   for(const char* name : {"Ta", "Tb", "Tc", "Td", "Te", "Tf", "Tg", "Th"})
   {
     std::string trait(name);
@@ -3592,15 +3594,11 @@ TEST_F(NoAllocLTOTest, NoAllocOfTypesFoundInAnyOrder)
       "interface Named\n"
       "  fun name(): String\n"
       "\n"
-      "class val Bob\n"
-      "  new val create() => None\n"
-      "  fun name(): String => \"bob\"\n"
-      "\n"
       "trait " + trait + "\n"
-      "  fun \\noalloc\\ @m(a: U128, b: U32): U32\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (Named val | U32)): U32\n"
       "\n"
       "interface I\n"
-      "  fun @m(a: U128, b: Named val): U32\n"
+      "  fun @m(a: U128, b: U32): U32\n"
       "\n";
 
     for(const char* c : {"C", "D"})
@@ -3616,17 +3614,17 @@ TEST_F(NoAllocLTOTest, NoAllocOfTypesFoundInAnyOrder)
 
     types +=
       "primitive P\n"
-      "  fun \\noalloc\\ f(x: " + type + ", b: Named val): U32 =>\n"
+      "  fun \\noalloc\\ f(x: " + type + ", b: U32): U32 =>\n"
       "    g[" + type + "](x, b)\n"
-      "  fun g[X: I ref](x: X, b: Named val): U32 => x.m(3, b)\n"
+      "  fun g[X: I ref](x: X, b: U32): U32 => x.m(3, b)\n"
       "\n"
       "actor Main\n"
-      "  fun later() => P.f(D, Bob)\n"
+      "  fun later() => P.f(D, 4)\n"
       "\n"
       "  new create(env: Env) =>\n";
 
-    for(const char* calls : {"    later()\n    P.f(C, Bob)",
-      "    P.f(C, Bob)\n    later()"})
+    for(const char* calls : {"    later()\n    P.f(C, 4)",
+      "    P.f(C, 4)\n    later()"})
     {
       SCOPED_TRACE(calls);
       std::string src = types + calls;
@@ -9558,8 +9556,14 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       EXPECT_EQ(mod->getFunction("C$m_2TQW_v"), nullptr)
         << "Top arm was wrongly dropped to narrow to (U128, U64) for "
         << variant << " " << type;
-      EXPECT_NE(mod->getFunction("C$m_2Too_v"), nullptr)
-        << "Expected pointer-element tuple wrapper C$m_2Too_v for "
+      EXPECT_EQ(mod->getFunction("C$m_2Too_v"), nullptr)
+        << "Uncalled interface wrapper C$m_2Too_v should not be generated for "
+        << variant << " " << type;
+      EXPECT_EQ(mod->getFunction("C$m_o_v"), nullptr)
+        << "Uncalled trait wrapper C$m_o_v should not be generated for "
+        << variant << " " << type;
+      EXPECT_NE(mod->getFunction("C$m_2ToW_v"), nullptr)
+        << "Expected non-U128 element-0 tuple method C$m_2ToW_v for "
         << variant << " " << type;
     }
   }
@@ -11197,5 +11201,3381 @@ TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
     ASSERT_NE(fn, nullptr);
     EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIntersectionBareNarrowerParam)
+{
+  {
+    SCOPED_TRACE("bare wide call (I & T)");
+    const char* src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+      "    match b\n"
+      "    | let _: U32 => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$m_Qoo_v");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare mixed narrow and wide call (I & T)");
+    const char* src =
+      "interface I\n"
+      "  fun @m(a: U128, b: (U32 | None)): (U32 | None)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): (U32 | None)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None), b: (U32 | None)):\n"
+      "    (U32 | None)\n"
+      "  =>\n"
+      "    b\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ good(x: (I & T)): (U32 | None) =>\n"
+      "    x.m(1, 2)\n"
+      "  fun wide(x: (I & T)): (U32 | None) =>\n"
+      "    x.m(1, None)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.good(C)\n"
+      "    P.wide(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_good = mod->getFunction("C$m_QIo_v");
+    auto fn_wide = mod->getFunction("C$m_Qoo_v");
+    ASSERT_NE(fn_good, nullptr);
+    ASSERT_NE(fn_wide, nullptr);
+    EXPECT_TRUE(fn_good->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_wide->hasFnAttribute(PONY_ATTR_NOALLOC));
+    check_small_number_in_object();
+  }
+
+  {
+    SCOPED_TRACE("bare addressof wider (I & T)");
+    const char* src =
+      "use @ext[None](fn: @{(U128, (U32 | Z)): (U128 | Z)})\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+      "    match b\n"
+      "    | let _: U32 => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$m_Qoo_v");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare same-representation escaping (I & T)");
+    const char* src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: (String | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: String): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n"
+      "    match b\n"
+      "    | let _: String => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$m_Qoo_v");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare addressof Pointer[U8] does not match Pointer[None]");
+    const char* src =
+      "use @ext[None](fn: @{(U128, Pointer[U8] box): (U128 | Z)})\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, p: Pointer[U8] box): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, p: Pointer[None] box): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ @m(a: U128, p: Pointer[U8] box): (U128 | Z)\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), p: Pointer[U8] box):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f(x: ((I & T) | U)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("D$m_Qoo_v");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool wide : {true, false})
+  {
+    SCOPED_TRACE(std::string("bare 9-param (I & T) ") +
+      (wide ? "wide" : "narrow"));
+    std::string c_body = wide
+      ? "    match b\n"
+        "    | let _: U32 => Z\n"
+        "    | Z => a\n"
+        "    end\n"
+      : "    Z\n";
+    std::string caller = wide
+      ? "  fun f(x: (I & T)): (U128 | Z) =>\n"
+        "    x.m(1, 2, 3, 4, 5, 6, 7, 8, Z)\n"
+      : "  fun \\noalloc\\ f(x: (I & T)): (U128 | Z) =>\n"
+        "    x.m(1, 2, 3, 4, 5, 6, 7, 8, 9)\n";
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, p2: U32, p3: U32, p4: U32, p5: U32, p6: U32,\n"
+      "    p7: U32, p8: U32, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, p2: U32, p3: U32, p4: U32, p5: U32,\n"
+      "    p6: U32, p7: U32, p8: U32, b: U32): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), p2: U32, p3: U32, p4: U32,\n"
+      "    p5: U32, p6: U32, p7: U32, p8: U32, b: (U32 | Z)): (U128 | Z)\n"
+      "  =>\n" + c_body +
+      "primitive P\n" + caller +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction(wide
+      ? "C$m_QIIIIIIIoo_v" : "C$m_QIIIIIIIIo_v");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_EQ(fn->hasFnAttribute(PONY_ATTR_NOALLOC), !wide);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(int mode = 0; mode < 6; mode++)
+  {
+    SCOPED_TRACE(std::string("same-repr promotion (I & T) mode=") +
+      std::to_string(mode));
+    std::string body;
+
+    switch(mode)
+    {
+      case 0:
+        body = "    P.wide(C)\n    P.good(C)\n";
+        break;
+      case 1:
+        body = "    P.good(C)\n    P.wide(C)\n";
+        break;
+      case 2:
+        body = "    P.addr_wide(C)\n    P.good(C)\n";
+        break;
+      case 3:
+        body = "    P.good(C)\n    P.addr_wide(C)\n";
+        break;
+      case 4:
+        body = "    P.wide(C)\n    P.addr_narrow(C)\n";
+        break;
+      default:
+        body = "    P.addr_narrow(C)\n    P.wide(C)\n";
+        break;
+    }
+
+    std::string src =
+      "use @ext_wide[None](fn: @{(U128, (String | Z)): (String | Z)})\n"
+      "use @ext_narrow[None](fn: @{(U128, String): (String | Z)})\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: (String | Z)): (String | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: String): (String | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: (String | Z)): (String | Z) =>\n"
+      "    b\n"
+      "primitive P\n"
+      "  fun wide(x: (I & T)): (String | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "  fun \\noalloc\\ good(x: (I & T)): (String | Z) =>\n"
+      "    x.m(1, \"hi\")\n"
+      "  fun addr_wide(x: (I & T)) =>\n"
+      "    @ext_wide(addressof x.m)\n"
+      "  fun addr_narrow(x: (T & I)) =>\n"
+      "    @ext_narrow(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + body;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$m_Qoo_v");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("tuple-stored union parameter (I & T)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "  new tag make_tag() => None\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: ((U8 | Z), (Holder ref | Holder tag))):\n"
+      "    (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128,\n"
+      "    b: (((U8 | Z), Holder ref) | (U8, Holder tag))): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z),\n"
+      "    b: ((U8 | Z), (Holder ref | Holder tag))): (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f(x: (I & T), h: Holder tag): (U128 | Z) =>\n"
+      "    x.m(1, (Z, h))\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Holder.make_tag())";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("capability-erased numeric union addressof");
+    const char* src =
+      "use @ext[None](fn: @{(U128, (U8 tag | U8 val)): (U128 | Z)})\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: (U8 tag | U8 val)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U8 val): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: (U8 tag | U8 val)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("bare union-of-isect negative ((I & T) | U)");
+    const char* src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: (String | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: String): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (String | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n"
+      "    a\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (String | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: ((I & T) | U)): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* recv : {"((I & T) | U)", "((T & I) | U)"})
+  {
+    SCOPED_TRACE(std::string("bare union-of-isect positive ") + recv);
+    std::string src =
+      "interface I\n"
+      "  fun @m(a: U128, b: (String | None)): (String | None)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, b: String): (String | None)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (String | None)): (String | None)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None), b: (String | None)):\n"
+      "    (String | None)\n"
+      "  =>\n"
+      "    b\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128, b: (String | None)): (String | None) =>\n"
+      "    b\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(recv) + "): (String | None) =>\n"
+      "    x.m(1, \"hi\")\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIntersectionNonBareNarrowerParam)
+{
+  for(const char* narrow_b : {"U32", "String"})
+  {
+    std::string b_ty(narrow_b);
+    std::string wide_b = "(" + b_ty + " | Z)";
+    SCOPED_TRACE("non-bare wide call (I & T) " + b_ty);
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: " + wide_b + "): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: " + b_ty + "): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: " + wide_b + "):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    match b\n"
+      "    | let _: " + b_ty + " => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* narrow_b : {"U32", "String"})
+  {
+    std::string b_ty(narrow_b);
+    std::string wide_b = "(" + b_ty + " | Z)";
+    SCOPED_TRACE("non-bare addressof wider (I & T) " + b_ty);
+    std::string src =
+      "use @ext[None](fn: @{((I & T), U128, " + wide_b + "): (U128 | Z)})\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: " + wide_b + "): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: " + b_ty + "): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: " + wide_b + "):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    match b\n"
+      "    | let _: " + b_ty + " => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_box = mod->getFunction("C$box_m_Qoo");
+    auto fn_ref = mod->getFunction("C$ref_m_Qoo");
+    ASSERT_NE(fn_box, nullptr);
+    ASSERT_NE(fn_ref, nullptr);
+    EXPECT_FALSE(fn_box->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_ref->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("non-bare addressof forwarding wider ((I2 & T) | U)");
+    const char* src =
+      "use @ext[None](\n"
+      "  fn: @{(((I2 & T) | U), U128, U32, (String | Z)): (U128 | Z)})\n"
+      "primitive Z\n"
+      "interface I2\n"
+      "  fun box m(k: U128, a: U32, b: (String | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(k: U128, a: (U32 | Z), b: String): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(k: U128, a: (U32 | Z),\n"
+      "    b: (String | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(k: (U128 | Z), a: (U32 | Z),\n"
+      "    b: (String | Z)): (U128 | Z)\n"
+      "  =>\n"
+      "    match b\n"
+      "    | let _: String => Z\n"
+      "    | Z => k\n"
+      "    end\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(k: U128, a: (U32 | Z),\n"
+      "    b: (String | Z)): (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: ((I2 & T) | U)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_m = mod->getFunction("C$ref_m_Qooo");
+    auto fn_fp = mod->getFunction("C$ref_m_QIoo");
+    ASSERT_NE(fn_m, nullptr);
+    ASSERT_NE(fn_fp, nullptr);
+    EXPECT_FALSE(fn_m->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_fp->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("type alias member inside intersection (I & AliasT)");
+    const char* src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (String | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: String): (U128 | Z)\n"
+      "type AliasT is T\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n"
+      "    match b\n"
+      "    | let _: String => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "primitive P\n"
+      "  fun f(x: (I & AliasT)): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* recv : {"(I & ParentT)", "(I & SubT)"})
+  {
+    SCOPED_TRACE(std::string("non-bare sub-trait wide call ") + recv);
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (String | Z)): (U128 | Z)\n"
+      "trait ParentT\n"
+      "  fun \\noalloc\\ box m(a: U128, b: String): (U128 | Z)\n"
+      "trait SubT is ParentT\n"
+      "class C is SubT\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n"
+      "    match b\n"
+      "    | let _: String => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "primitive P\n"
+      "  fun f(x: " + std::string(recv) + "): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool bare : {false, true})
+  {
+    for(int mode = 0; mode < 4; mode++)
+    {
+      SCOPED_TRACE(std::string("wide call and direct trait call ") +
+        (bare ? "bare " : "non-bare ") + "mode=" + std::to_string(mode));
+      std::string at = bare ? "@" : "box ";
+      std::string ext_sig = bare
+        ? "@{(U128, (String | Z)): (String | Z)}"
+        : "@{((I & T), U128, (String | Z)): (String | Z)}";
+      std::string calls;
+
+      switch(mode)
+      {
+        case 0:
+          calls = "    P.wide(C)\n    P.direct(C)\n";
+          break;
+        case 1:
+          calls = "    P.direct(C)\n    P.wide(C)\n";
+          break;
+        case 2:
+          calls = "    P.addr_wide(C)\n    P.direct(C)\n";
+          break;
+        default:
+          calls = "    P.direct(C)\n    P.addr_wide(C)\n";
+          break;
+      }
+
+      std::string src =
+        "use @ext[None](fn: " + ext_sig + ")\n"
+        "primitive Z\n"
+        "interface I\n"
+        "  fun " + at + "m(a: U128, b: (String | Z)): (String | Z)\n"
+        "trait T\n"
+        "  fun \\noalloc\\ " + at + "m(a: U128, b: String): (String | Z)\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ " + at +
+          "m(a: (U128 | Z), b: (String | Z)): (String | Z) =>\n"
+        "    b\n"
+        "primitive P\n"
+        "  fun wide(x: (I & T)): (String | Z) =>\n"
+        "    x.m(1, Z)\n"
+        "  fun addr_wide(x: (I & T)) =>\n"
+        "    @ext(addressof x.m)\n"
+        "  fun \\noalloc\\ direct(x: T): (String | Z) =>\n"
+        "    x.m(1, \"hi\")\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n" + calls;
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      auto mod = llvm::unwrap(compile->module);
+      auto fn = mod->getFunction(bare ? "C$m_Qoo_v" : "C$box_m_Qoo");
+      ASSERT_NE(fn, nullptr);
+      EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  for(const char* type : {"((I & T) | U)", "(U | (I & T))"})
+  {
+    SCOPED_TRACE(std::string("capability-erased numeric union ") + type);
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun m(a: U128, b: (U8 tag | U8 val)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128, b: U8 val): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m(a: U128, b: (U8 tag | U8 val)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | Z), b: (U8 tag | U8 val)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, b: (U8 tag | U8 val)): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: " + std::string(type) + ", b: (U8 tag | U8 val)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    x.m(1, b)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let b: (U8 tag | U8 val) = U8(1)\n"
+      "    P.f(C, b)\n"
+      "    P.f(D, b)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* type : {"((I & T) | U)", "(U | (I & T))"})
+  {
+    SCOPED_TRACE(std::string("ordinary union with isect ") + type);
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128, b: U32): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+      "    match b\n"
+      "    | let _: U32 => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, b: (U32 | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: " + std::string(type) + "): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* recv : {"(T & I)", "((T & I) | U)", "(U | (T & I))"})
+  {
+    SCOPED_TRACE(std::string("non-bare reverse-order narrow call ") + recv);
+    bool is_union = std::string(recv) != "(T & I)";
+    std::string main_calls = is_union ? "    P.f(C)\n    P.f(D)" : "    P.f(C)";
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: U32): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+      "    match b\n"
+      "    | let _: U32 => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: " + std::string(recv) + "): (U128 | Z) =>\n"
+      "    x.m(1, 2)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + main_calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* recv : {"(TagOnly & T)", "(T & TagOnly)", "(I & T)",
+    "(T & I)"})
+  {
+    SCOPED_TRACE(std::string("standalone non-bare positive ") + recv);
+    std::string src =
+      "interface TagOnly\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: U32): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: U32): U32\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | None), b: U32): U32 => 1\n"
+      "class D is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | None), b: U32): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(recv) + "): U32 =>\n"
+      "    x.m(1, 2)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("non-bare addressof positive promotion on ((T & I) | U)");
+    const char* src =
+      "use @ext[None](fn: @{(((T & I) | U), U128, U32): (U128 | Z)})\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: U32): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: ((T & I) | U)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_m = mod->getFunction("C$ref_m_Qoo");
+    auto fn_fp = mod->getFunction("C$ref_m_QIo");
+    ASSERT_NE(fn_m, nullptr);
+    ASSERT_NE(fn_fp, nullptr);
+    EXPECT_FALSE(fn_m->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_EQ(fn_fp->hasFnAttribute(PONY_ATTR_NOALLOC),
+      !target_is_ilp32(opt.triple));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("non-bare addressof positive promotion String (T & I)");
+    const char* src =
+      "use @ext[None](fn: @{((T & I), U128, U128, String): U32})\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(k: U128, a: (U128 | Z), b: (String | Z)): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(k: U128, a: U128, b: String): U32\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(k: (U128 | Z), a: (U128 | Z),\n"
+      "    b: (String | Z)): U32\n"
+      "  =>\n"
+      "    1\n"
+      "primitive P\n"
+      "  fun f(x: (T & I)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_m = mod->getFunction("C$ref_m_QooI");
+    auto fn_fp = mod->getFunction("C$ref_m_QQoI");
+    ASSERT_NE(fn_m, nullptr);
+    ASSERT_NE(fn_fp, nullptr);
+    EXPECT_FALSE(fn_m->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_TRUE(fn_fp->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIntersectionViewpointAndCapVariants)
+{
+  {
+    SCOPED_TRACE("ordinary union with I fun ref / trn / iso / box / be");
+    for(const char* recv : {
+      "((I ref & T ref) | U ref)",
+      "((I ref & T ref) | U val)",
+      "((I box & T box) | U box)"})
+    {
+      SCOPED_TRACE(std::string("I fun ref on ") + recv);
+      std::string src =
+        "primitive Z\n"
+        "interface I\n"
+        "  fun ref m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "trait T\n"
+        "  fun \\noalloc\\ box m(a: U128, b: U32): (U128 | Z)\n"
+        "trait U\n"
+        "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "class C is T\n"
+        "  new ref create() => None\n"
+        "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+        "    match b\n"
+        "    | let _: U32 => Z\n"
+        "    | Z => a\n"
+        "    end\n"
+        "class D is U\n"
+        "  new val create() => None\n"
+        "  new ref make_ref() => None\n"
+        "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z) =>\n"
+        "    Z\n"
+        "primitive P\n"
+        "  fun f(x: " + std::string(recv) + "): (U128 | Z) =>\n"
+        "    x.m(1, 2)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let c: C ref = C\n"
+        "    let d: D ref = D.make_ref()\n"
+        "    let dv: D val = D\n"
+        "    P.f(c)\n";
+
+      if(std::string(recv) == "((I ref & T ref) | U val)")
+        src += "    P.f(dv)\n";
+      else
+        src += "    P.f(d)\n";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      auto mod = llvm::unwrap(compile->module);
+      auto fn = mod->getFunction("C$box_m_Qoo");
+      ASSERT_NE(fn, nullptr);
+      EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+
+    for(const char* i_cap : {"trn", "ref"})
+    {
+      SCOPED_TRACE(std::string("trn union with I fun ") + i_cap);
+      std::string call = (std::string(i_cap) == "trn")
+        ? "(consume x).m(1, Z)" : "x.m(1, 2)";
+      std::string src =
+        "primitive Z\n"
+        "interface I\n"
+        "  fun " + std::string(i_cap) +
+          " m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "trait T\n"
+        "  fun \\noalloc\\ box m(a: U128, b: U32): (U128 | Z)\n"
+        "trait U\n"
+        "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "class C is T\n"
+        "  new trn create() => None\n"
+        "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+        "    match b\n"
+        "    | let _: U32 => Z\n"
+        "    | Z => a\n"
+        "    end\n"
+        "class D is U\n"
+        "  new trn create() => None\n"
+        "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z) =>\n"
+        "    Z\n"
+        "primitive P\n"
+        "  fun f(x: ((I trn & T trn) | U trn)): (U128 | Z) =>\n"
+        "    " + call + "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C)\n"
+        "    P.f(D)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      auto mod = llvm::unwrap(compile->module);
+      auto fn = mod->getFunction(
+        (std::string(i_cap) == "trn") ? "C$ref_m_Qoo" : "C$box_m_Qoo");
+      ASSERT_NE(fn, nullptr);
+      EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+
+    for(const char* i_cap : {"box", "ref"})
+    {
+      SCOPED_TRACE(std::string("iso union with I fun ") + i_cap);
+      std::string src =
+        "primitive Z\n"
+        "interface I\n"
+        "  fun " + std::string(i_cap) +
+          " m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "trait T\n"
+        "  fun \\noalloc\\ box m(a: U128, b: U32): (U128 | Z)\n"
+        "trait U\n"
+        "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "class C is T\n"
+        "  new iso create() => None\n"
+        "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+        "    match b\n"
+        "    | let _: U32 => Z\n"
+        "    | Z => a\n"
+        "    end\n"
+        "class D is U\n"
+        "  new iso create() => None\n"
+        "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z)): (U128 | Z) =>\n"
+        "    Z\n"
+        "primitive P\n"
+        "  fun f(x: ((I iso & T iso) | U iso)): (U128 | Z) =>\n"
+        "    x.m(1, 2)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C)\n"
+        "    P.f(D)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      auto mod = llvm::unwrap(compile->module);
+      auto fn = mod->getFunction("C$box_m_Qoo");
+      ASSERT_NE(fn, nullptr);
+      EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+
+    {
+      SCOPED_TRACE("iso union ((I iso & T iso) | U iso) I fun iso T fun tag");
+      const char* src =
+        "primitive Z\n"
+        "interface I\n"
+        "  fun iso m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "trait T\n"
+        "  fun \\noalloc\\ tag m(a: U128, b: U32): (U128 | Z)\n"
+        "trait U\n"
+        "  fun \\noalloc\\ iso m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+        "class C is T\n"
+        "  new iso create() => None\n"
+        "  fun \\noalloc\\ tag m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+        "    a\n"
+        "class D is U\n"
+        "  new iso create() => None\n"
+        "  fun \\noalloc\\ iso m(a: U128, b: (U32 | Z)): (U128 | Z) =>\n"
+        "    Z\n"
+        "primitive P\n"
+        "  fun f(x: ((I iso & T iso) | U iso)): (U128 | Z) =>\n"
+        "    (consume x).m(1, Z)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C)\n"
+        "    P.f(D)";
+
+      opt.release = true;
+      TEST_COMPILE(src);
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+
+    {
+      SCOPED_TRACE("ordinary union with I declaring be m");
+      const char* src =
+        "primitive Z\n"
+        "class Holder\n"
+        "  var v: (U128 | None) = None\n"
+        "  new iso create() => None\n"
+        "interface I\n"
+        "  be m(a: U128, b: (U32 | None), h: Holder iso)\n"
+        "trait T\n"
+        "  fun \\noalloc\\ tag m(a: U128, b: U32, h: Holder iso): None\n"
+        "trait U\n"
+        "  fun \\noalloc\\ tag m(a: U128, b: (U32 | None),\n"
+        "    h: Holder iso): None\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ tag m(a: (U128 | None), b: (U32 | None),\n"
+        "    h: Holder iso): None\n"
+        "  =>\n"
+        "    while true do h.v = a end\n"
+        "class D is U\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ tag m(a: U128, b: (U32 | None),\n"
+        "    h: Holder iso): None\n"
+        "  =>\n"
+        "    while true do Z end\n"
+        "primitive P\n"
+        "  fun f(x: ((I tag & T tag) | U tag), h: Holder iso) =>\n"
+        "    x.m(1, None, consume h)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C, Holder)\n"
+        "    P.f(D, Holder)";
+
+      opt.release = true;
+      TEST_COMPILE(src);
+      auto mod = llvm::unwrap(compile->module);
+      auto fn = mod->getFunction("C$tag_m_pQppomoo__send");
+      ASSERT_NE(fn, nullptr);
+      EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  {
+    SCOPED_TRACE("this-> negative case on ((I ref & T ref) | U ref)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "  new val make_val() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, h: this->Holder ref): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, h: Holder val): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, h: Holder box): (U128 | Z)\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), h: Holder box): (U128 | Z) =>\n"
+      "    a\n"
+      "class D is U\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, h: Holder box): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: ((I ref & T ref) | U ref), h: Holder ref): (U128 | Z) =>\n"
+      "    x.m(1, h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Holder)\n"
+      "    P.f(D, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("this-> open-union generic negative ((I ref & T ref) | Y)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface Consumer[A: Holder #any]\n"
+      "  fun box take(h: A)\n"
+      "class TakeVal\n"
+      "  new box create() => None\n"
+      "  fun box take(h: Holder val) => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, c: Consumer[Holder val] box): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, c: Consumer[this->Holder ref] box):\n"
+      "    (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, c: Consumer[Holder val] box):\n"
+      "    (U128 | Z)\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z),\n"
+      "    c: (Consumer[this->Holder ref] box | Consumer[Holder val] box)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "class D is U\n"
+      "  new val create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, c: Consumer[Holder val] box):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f[Y: U #read](x: ((I ref & T ref) | Y),\n"
+      "    c: Consumer[Holder val] box): (U128 | Z)\n"
+      "  =>\n"
+      "    x.m(1, c)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let tv: TakeVal box = TakeVal\n"
+      "    P.f[U val](C, tv)\n"
+      "    P.f[U val](D, tv)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("this-> per-leaf cap check on ((I ref & T ref) | U val)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new val create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, h: Holder box): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, h: this->Holder ref): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, h: this->Holder ref): (U128 | Z)\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), h: Holder box): (U128 | Z) =>\n"
+      "    a\n"
+      "class D is U\n"
+      "  new val create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, h: Holder box): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: ((I ref & T ref) | U val), h: Holder val): (U128 | Z) =>\n"
+      "    x.m(1, h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let hv: Holder val = Holder\n"
+      "    P.f(C, hv)\n"
+      "    P.f(D, hv)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* recv :
+    {"((TagOnly ref & T ref) | U ref)", "((I ref & T ref) | U ref)"})
+  {
+    for(const char* u_param : {"Holder box", "this->Holder ref"})
+    {
+      SCOPED_TRACE(std::string("this-> positive ") + recv + " u=" + u_param);
+      std::string src =
+        "class Holder\n"
+        "  new ref create() => None\n"
+        "interface TagOnly\n"
+        "interface I\n"
+        "  fun box m(a: U128, h: this->Holder ref): U32\n"
+        "trait T\n"
+        "  fun \\noalloc\\ box m(a: U128, h: this->Holder ref): U32\n"
+        "trait U\n"
+        "  fun \\noalloc\\ box m(a: U128, h: " + std::string(u_param) +
+          "): U32\n"
+        "class C is T\n"
+        "  new ref create() => None\n"
+        "  fun \\noalloc\\ box m(a: (U128 | None), h: Holder box): U32 => 1\n"
+        "class D is U\n"
+        "  new ref create() => None\n"
+        "  fun \\noalloc\\ box m(a: U128, h: Holder box): U32 => 2\n"
+        "primitive P\n"
+        "  fun \\noalloc\\ f(x: " + std::string(recv) +
+          ", h: Holder ref): U32 =>\n"
+        "    x.m(1, h)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C, Holder)\n"
+        "    P.f(D, Holder)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  for(const char* recv : {"((TagOnly & T) | U)", "(U | (TagOnly & T))"})
+  {
+    SCOPED_TRACE(std::string("interface intersection param ") + recv);
+    std::string src =
+      "interface TagOnly\n"
+      "interface IArg1\n"
+      "  fun a1(): U32\n"
+      "interface IArg2\n"
+      "  fun a2(): U32\n"
+      "class Arg\n"
+      "  new create() => None\n"
+      "  fun a1(): U32 => 1\n"
+      "  fun a2(): U32 => 2\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128, b: IArg1): U32\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m(a: U128, b: (IArg1 & IArg2)): U32\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | None), b: IArg1): U32 => 1\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, b: (IArg1 & IArg2)): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(recv) + ", b: Arg): U32 =>\n"
+      "    x.m(1, b)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Arg)\n"
+      "    P.f(D, Arg)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* recv : {"((TagOnly & T) | U)", "(U | (TagOnly & T))"})
+  {
+    for(const char* t_cap : {"ref", "iso"})
+    {
+      SCOPED_TRACE(std::string("capability subtype ") + recv + " T=" + t_cap);
+      std::string src =
+        "interface TagOnly\n"
+        "class Holder\n"
+        "  new ref create() => None\n"
+        "trait T\n"
+        "  fun \\noalloc\\ m(a: U128, h: Holder " + std::string(t_cap) +
+          "): U32\n"
+        "trait U\n"
+        "  fun \\noalloc\\ m(a: U128, h: Holder iso): U32\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ m(a: (U128 | None), h: Holder " +
+          std::string(t_cap) + "): U32 => 1\n"
+        "class D is U\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ m(a: U128, h: Holder iso): U32 => 2\n"
+        "primitive P\n"
+        "  fun \\noalloc\\ f(x: " + std::string(recv) +
+          ", h: Holder iso): U32 =>\n"
+        "    x.m(1, consume h)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C, recover iso Holder end)\n"
+        "    P.f(D, recover iso Holder end)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  for(const char* recv : {"((I & T) | U)", "(U | (I & T))"})
+  {
+    SCOPED_TRACE(std::string("union arm rescues wider isect member ") + recv);
+    std::string src =
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun m(a: U128, h: Holder box): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128, h: Holder ref): U32\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m(a: U128, h: Holder iso): U32\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | None), h: Holder box): U32 => 1\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, h: Holder iso): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + std::string(recv) +
+        ", h: Holder iso): U32 =>\n"
+      "    x.m(1, consume h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, recover iso Holder end)\n"
+      "    P.f(D, recover iso Holder end)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* recv : {"(IT | U)", "(U | IT)"})
+  {
+    for(bool wide : {true, false})
+    {
+      SCOPED_TRACE(std::string("type alias in union ") + recv +
+        (wide ? " wide" : " narrow"));
+      std::string i_b = wide ? "(String | Z)" : "String";
+      std::string c_body = wide
+        ? "    match b\n"
+          "    | let _: String => Z\n"
+          "    | Z => a\n"
+          "    end\n"
+        : "    Z\n";
+      std::string caller = wide
+        ? "  fun f(x: " + std::string(recv) + "): (U128 | Z) =>\n"
+          "    x.m(1, Z)\n"
+        : "  fun \\noalloc\\ f(x: " + std::string(recv) + "): (U128 | Z) =>\n"
+          "    x.m(1, \"hi\")\n";
+      std::string src =
+        "primitive Z\n"
+        "interface I\n"
+        "  fun m(a: U128, b: " + i_b + "): (U128 | Z)\n"
+        "trait T\n"
+        "  fun \\noalloc\\ m(a: U128, b: String): (U128 | Z)\n"
+        "trait U\n"
+        "  fun \\noalloc\\ m(a: U128, b: (String | Z)): (U128 | Z)\n"
+        "type IT is (I & T)\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n" +
+          c_body +
+        "class D is U\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ m(a: U128, b: (String | Z)): (U128 | Z) =>\n"
+        "    Z\n"
+        "primitive P\n" + caller +
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C)\n"
+        "    P.f(D)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  for(bool wide : {true, false})
+  {
+    SCOPED_TRACE(std::string("iftype in ((I[A] & T[String]) | U) ") +
+      (wide ? "wide" : "narrow"));
+    std::string c_body = wide
+      ? "    match b\n"
+        "    | let _: String => Z\n"
+        "    | Z => a\n"
+        "    end\n"
+      : "    Z\n";
+    std::string caller = wide
+      ? "  fun f(x: ((I[Z] & T[String]) | U)): (U128 | Z) =>\n"
+        "    x.m(1, Z)\n"
+      : "  fun \\noalloc\\ f(x: ((I[String] & T[String]) | U)): (U128 | Z) =>\n"
+        "    x.m(1, \"hi\")\n";
+    std::string src =
+      "primitive Z\n"
+      "interface I[A: Any val]\n"
+      "  fun m(a: U128, b: String): (U128 | Z) iftype A <: String\n"
+      "  fun m(a: U128, b: (String | A)): (U128 | Z)\n"
+      "trait T[A: Any val]\n"
+      "  fun \\noalloc\\ m(a: U128, b: String): (U128 | Z) iftype A <: String\n"
+      "  fun m(a: U128, b: (String | A)): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m(a: U128, b: (String | Z)): (U128 | Z)\n"
+      "class C is T[String]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n" +
+        c_body +
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, b: (String | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n" + caller +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_EQ(fn->hasFnAttribute(PONY_ATTR_NOALLOC), !wide);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool three_member : {false, true})
+  {
+    SCOPED_TRACE(std::string(
+      "generic method typearg rejected by wider I three_member=") +
+      (three_member ? "true" : "false"));
+    std::string recv = three_member ? "((I & J & T) | U)" : "((I & T) | U)";
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun m[A: U8](a: U128, b: (String | Z)): (U128 | Z)\n"
+      "interface J\n"
+      "  fun m[A: Any val](a: U128, b: String): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m[A: Any val](a: U128, b: String): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m[A: Any val](a: U128, b: (String | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m[A: Any val](a: (U128 | Z), b: (String | Z)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m[A: Any val](a: U128, b: (String | Z)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + recv + "): (U128 | Z) =>\n"
+      "    x.m[U32](1, \"hi\")\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m__U32_val_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool three_member : {false, true})
+  {
+    SCOPED_TRACE(std::string(
+      "wider I typearg-count mismatch three_member=") +
+      (three_member ? "true" : "false"));
+    std::string recv = three_member ? "((I & J & T) | U)" : "((I & T) | U)";
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun m[A: Any val, B: Any val](a: U128, b: (String | Z)): (U128 | Z)\n"
+      "interface J\n"
+      "  fun m[A: Any val](a: U128, b: String): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m[A: Any val](a: U128, b: String): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m[A: Any val](a: U128, b: (String | Z)): (U128 | Z)\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m[A: Any val](a: (U128 | Z), b: (String | Z)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "class E is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m[A: Any val](a: (U128 | Z), b: (String | Z)):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + recv + "): (U128 | Z) =>\n"
+      "    x.m[U32](1, \"hi\")\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(D)\n"
+      "    P.f(E)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("D$box_m__U32_val_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool fewer : {false, true})
+  for(bool three_member : {false, true})
+  {
+    std::string recv = three_member ? "((I & J & T) | U)" : "((I & T) | U)";
+    SCOPED_TRACE("wider I param-count mismatch in " + recv + " " +
+      (fewer ? "fewer" : "more"));
+    std::string i_sig = fewer
+      ? "  fun m(a: U128): (U128 | Z)\n"
+      : "  fun m(a: U128, b: (String | Z), c: U32): (U128 | Z)\n";
+    std::string j_decl = three_member
+      ? "interface J\n  fun box tag_j(): U32\n"
+        "  fun m(a: U128, b: String): (U128 | Z)\n"
+      : "";
+    std::string src =
+      "primitive Z\n"
+      "interface I\n" + i_sig +
+      j_decl +
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128, b: String): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m(a: U128, b: (String | Z)): (U128 | Z)\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "class E is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | Z), b: (String | Z)): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + recv + "): (U128 | Z) =>\n"
+      "    x.m(1, \"hi\")\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(D)\n"
+      "    P.f(E)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("D$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("non-bare addressof this-> on ((T ref & I ref) | U val)");
+    const char* src =
+      "use @ext[None](fn:\n"
+      "  @{(((T ref & I ref) | U val), U128, U32, Holder box): (U128 | Z)})\n"
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (U32 | Z), h: Holder box): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: U32, h: this->Holder ref):\n"
+      "    (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z), h: Holder box):\n"
+      "    (U128 | Z)\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z), h: Holder box):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "class D is U\n"
+      "  new val create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (U32 | Z), h: Holder box):\n"
+      "    (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: ((T ref & I ref) | U val)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let r1: ((T ref & I ref) | U val) = C\n"
+      "    let r2: ((T ref & I ref) | U val) = D\n"
+      "    P.f(r1)\n"
+      "    P.f(r2)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_QIoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE(
+      "non-bare addressof positive this-> on ((T ref & I ref) | U val)");
+    const char* src =
+      "use @ext[None](fn:\n"
+      "  @{(((T ref & I ref) | U val), U128, U32, Holder box): U32})\n"
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun box m(k: U128, a: (U32 | Z), h: Holder box): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(k: U128, a: U32, h: this->Holder box): U32\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(k: U128, a: (U32 | Z), h: Holder box): U32\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(k: (U128 | Z), a: (U32 | Z),\n"
+      "    h: Holder box): U32\n"
+      "  =>\n"
+      "    1\n"
+      "class D is U\n"
+      "  new val create() => None\n"
+      "  fun \\noalloc\\ box m(k: U128, a: (U32 | Z), h: Holder box): U32 =>\n"
+      "    2\n"
+      "primitive P\n"
+      "  fun f(x: ((T ref & I ref) | U val)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let r1: ((T ref & I ref) | U val) = C\n"
+      "    let r2: ((T ref & I ref) | U val) = D\n"
+      "    P.f(r1)\n"
+      "    P.f(r2)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_m = mod->getFunction("C$box_m_QooI");
+    auto fn_fp = mod->getFunction("C$box_m_QIoI");
+    ASSERT_NE(fn_m, nullptr);
+    ASSERT_NE(fn_fp, nullptr);
+    EXPECT_FALSE(fn_m->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_EQ(fn_fp->hasFnAttribute(PONY_ATTR_NOALLOC),
+      !target_is_ilp32(opt.triple));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("uncallable fun val on (I box & T box)");
+    const char* src =
+      "primitive Z\n"
+      "class Mut\n"
+      "  var n: U32 = 0\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ val m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  let _mut: Mut ref\n"
+      "  new ref create(mut': Mut ref) => _mut = mut'\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f(x: (I box & T box)): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C(Mut))";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$val_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* cap : {"trn", "iso"})
+  {
+    SCOPED_TRACE(std::string("uncallable fun val on (I ") + cap + " & T " +
+      cap + ")");
+    std::string c(cap);
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ val m(a: U128, b: (U32 | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new " + c + " create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (U32 | Z)): (U128 | Z) =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f(x: (I " + c + " & T " + c + ")): (U128 | Z) =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$val_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("this-> val entry of fun box on (I box & T box)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, h: Holder ref): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, h: this->Holder ref): (U128 | Z)\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), h: Holder box): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: (I box & T box), h: Holder ref): (U128 | Z) =>\n"
+      "    x.m(1, h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_box = mod->getFunction("C$box_m_Qoo");
+    auto fn_ref = mod->getFunction("C$ref_m_Qoo");
+    auto fn_val = mod->getFunction("C$val_m_Qoo");
+    ASSERT_NE(fn_box, nullptr);
+    ASSERT_NE(fn_ref, nullptr);
+    ASSERT_NE(fn_val, nullptr);
+    EXPECT_TRUE(fn_box->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_TRUE(fn_ref->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_val->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(int mode = 0; mode < 4; mode++)
+  {
+    std::string recv_cap = (mode == 2) ? "trn" : "iso";
+    std::string m_cap = ((mode == 1) || (mode == 2)) ? "ref" : "box";
+    std::string left =
+      (mode == 3) ? ("I " + recv_cap) : ("TagOnly " + recv_cap);
+    SCOPED_TRACE(std::string("positive iso/trn union-of-isect mode=") +
+      std::to_string(mode));
+    std::string src =
+      "interface TagOnly\n"
+      "interface I\n"
+      "  fun box m(a: U128): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ " + m_cap + " m(a: U128): U32\n"
+      "trait U\n"
+      "  fun \\noalloc\\ " + m_cap + " m(a: U128): U32\n"
+      "class C is T\n"
+      "  new " + recv_cap + " create() => None\n"
+      "  fun \\noalloc\\ " + m_cap + " m(a: (U128 | None)): U32 => 1\n"
+      "class D is U\n"
+      "  new " + recv_cap + " create() => None\n"
+      "  fun \\noalloc\\ " + m_cap + " m(a: U128): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: ((" + left + " & T " + recv_cap + ") | U " +
+        recv_cap + ")): U32 =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool is_iso : {true, false})
+  {
+    std::string recv_cap = is_iso ? "iso" : "trn";
+    std::string i_cap = is_iso ? "tag" : "box";
+    SCOPED_TRACE(std::string("uncallable fun ") + recv_cap +
+      " bypassed by I fun " + i_cap);
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun " + i_cap + " m(a: U128): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ " + recv_cap + " m(a: U128): (U128 | Z)\n"
+      "class C is T\n"
+      "  new " + recv_cap + " create() => None\n"
+      "  fun \\noalloc\\ " + i_cap + " m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: (I " + recv_cap + " & T " + recv_cap + ")): (U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction(is_iso ? "C$tag_m_Qo" : "C$box_m_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("partial noalloc member bypassed by non-partial I");
+    const char* src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128): (U128 | Z) ?\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)): (U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("positive partial noalloc intersection (I & T)");
+    const char* src =
+      "interface I\n"
+      "  fun box m(a: U128): U32 ?\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128): U32 ?\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | None)): U32 => 1\n"
+      "class D is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | None)): U32 => 2\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)): U32 =>\n"
+      "    try x.m(1)? else 0 end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_QI_p");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(int mode = 0; mode < 3; mode++)
+  {
+    std::string recv_cap = (mode == 2) ? "trn" : "iso";
+    std::string m_cap = (mode == 0) ? "box" : "ref";
+    SCOPED_TRACE(std::string("auto-recover non-sendable result mode=") +
+      std::to_string(mode));
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun " + m_cap + " m(a: U128): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ " + m_cap + " m(a: U128): (U128 | Z | Holder ref)\n"
+      "class C is T\n"
+      "  new " + recv_cap + " create() => None\n"
+      "  fun \\noalloc\\ " + m_cap + " m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: (I " + recv_cap + " & T " + recv_cap + ")): (U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction(
+      (mode == 0) ? "C$box_m_Qo" : "C$ref_m_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("nested aliased intersection (AliasI & AliasT)");
+    const char* src =
+      "primitive Z\n"
+      "interface TagOnly\n"
+      "interface I\n"
+      "  fun box m(a: U128): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ val m(a: U128): (U128 | Z)\n"
+      "type AliasI is I iso\n"
+      "type AliasT is (TagOnly iso & T iso)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: (AliasI & AliasT)): (U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_box = mod->getFunction("C$box_m_Qo");
+    auto fn_val = mod->getFunction("C$val_m_Qo");
+    ASSERT_NE(fn_box, nullptr);
+    ASSERT_NE(fn_val, nullptr);
+    EXPECT_FALSE(fn_box->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_val->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool zero_param : {false, true})
+  {
+    SCOPED_TRACE(std::string("this-> iftype guard on fun box zero_param=") +
+      (zero_param ? "true" : "false"));
+    std::string sig_i = zero_param
+      ? "fun box m(): (U128 | Z)"
+      : "fun box m(a: U128): (U128 | Z)";
+    std::string sig_t_spec = zero_param
+      ? "fun \\noalloc\\ box m(): (U128 | Z)\n"
+        "    iftype A <: Cell[this->Foo ref] box"
+      : "fun \\noalloc\\ box m(a: U128): (U128 | Z)\n"
+        "    iftype A <: Cell[this->Foo ref] box";
+    std::string sig_c_spec = zero_param
+      ? "fun \\noalloc\\ box m(): U128\n"
+        "    iftype A <: Cell[this->Foo ref] box\n"
+        "  =>\n"
+        "    1"
+      : "fun \\noalloc\\ box m(a: (U128 | Z)): (U128 | Z)\n"
+        "    iftype A <: Cell[this->Foo ref] box\n"
+        "  =>\n"
+        "    a";
+    std::string sig_c_def = zero_param
+      ? "fun box m(): U128 => 1"
+      : "fun box m(a: (U128 | Z)): (U128 | Z) => a";
+    std::string call_expr = zero_param ? "x.m()" : "x.m(1)";
+    std::string src =
+      "primitive Z\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "interface Cell[X: Foo #any]\n"
+      "  fun box get(): X\n"
+      "interface I\n"
+      "  " + sig_i + "\n"
+      "trait T[A: Any #any]\n"
+      "  " + sig_t_spec + "\n"
+      "  " + sig_i + "\n"
+      "class C[A: Any #any] is T[A]\n"
+      "  new ref create() => None\n"
+      "  " + sig_c_spec + "\n"
+      "  " + sig_c_def + "\n"
+      "primitive P\n"
+      "  fun f(x: (I ref & T[Cell[Foo box] box] ref)): (U128 | Z) =>\n"
+      "    " + call_expr + "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C[Cell[Foo box] box])";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction(
+      zero_param ? "C_Cell_Foo_box_box$box_m_o"
+        : "C_Cell_Foo_box_box$box_m_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(int mode = 0; mode < 2; mode++)
+  {
+    SCOPED_TRACE(std::string("positive ref union this-> mode=") +
+      std::to_string(mode));
+    std::string iu_sig = (mode == 0)
+      ? "fun box m(a: U128, h: this->Holder ref): U32"
+      : "fun ref m(a: U128, h: Holder ref): U32";
+    std::string u_sig = (mode == 0)
+      ? "fun \\noalloc\\ box m(a: U128, h: this->Holder ref): U32"
+      : "fun \\noalloc\\ ref m(a: U128, h: Holder ref): U32";
+    std::string t_sig = (mode == 0)
+      ? "fun \\noalloc\\ ref m(a: U128, h: Holder ref): U32"
+      : "fun \\noalloc\\ box m(a: U128, h: this->Holder ref): U32";
+    std::string src =
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  " + iu_sig + "\n"
+      "trait T\n"
+      "  " + t_sig + "\n"
+      "trait U\n"
+      "  " + u_sig + "\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | None), h: Holder box): U32 => 1\n"
+      "class D is U\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, h: Holder box): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: ((I ref & T ref) | U ref),\n"
+      "    h: Holder ref): U32\n"
+      "  =>\n"
+      "    x.m(1, h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Holder)\n"
+      "    P.f(D, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool three_member : {false, true})
+  {
+    SCOPED_TRACE(std::string("iso arity-mismatched sibling three_member=") +
+      (three_member ? "true" : "false"));
+    std::string recv = three_member
+      ? "((I iso & J iso & T iso) | U iso)"
+      : "((I iso & T iso) | U iso)";
+    std::string src =
+      "interface I\n"
+      "  fun tag m(): U32\n"
+      "interface J\n"
+      "  fun ref m(a: U128): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(a: U128): U32\n"
+      "trait U\n"
+      "  fun \\noalloc\\ ref m(a: U128): U32\n"
+      "class D is U\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | None)): U32 => 1\n"
+      "class E is U\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | None)): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + recv + "): U32 =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(D)\n"
+      "    P.f(E)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE(
+      "fun box this-> result auto-recover bypass on (I iso & T iso)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128): (U128 | Z | this->Holder ref)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: (I iso & T iso)): (U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_box = mod->getFunction("C$box_m_Qo");
+    auto fn_ref = mod->getFunction("C$ref_m_Qo");
+    auto fn_val = mod->getFunction("C$val_m_Qo");
+    ASSERT_NE(fn_box, nullptr);
+    ASSERT_NE(fn_ref, nullptr);
+    ASSERT_NE(fn_val, nullptr);
+    EXPECT_FALSE(fn_box->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_ref->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_val->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("iso union both members non-sendable result ((T & T2) | U)");
+    const char* src =
+      "class Box\n"
+      "  new ref create() => None\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(a: U128): Box ref\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ ref m(a: U128): Box ref\n"
+      "trait U\n"
+      "  fun \\noalloc\\ ref m(a: U128): Box ref\n"
+      "class C is (T & T2)\n"
+      "  let _b: Box = Box\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | None)): Box ref => _b\n"
+      "class D is U\n"
+      "  let _b: Box = Box\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | None)): Box ref => _b\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: ((T iso & T2 iso) | U iso)): Box ref =>\n"
+      "    (consume x).m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("positive direct call on ((I iso & T iso) | U iso) WRITE");
+    const char* src =
+      "class Holder\n"
+      "  new val create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, h: Holder val): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, h: (Holder val | Holder ref)): U32\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, h: Holder val): U32\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | None),\n"
+      "    h: (Holder val | Holder ref)): U32\n"
+      "  =>\n"
+      "    1\n"
+      "class D is U\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | None), h: Holder val): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: ((I iso & T iso) | U iso),\n"
+      "    h: Holder val): U32\n"
+      "  =>\n"
+      "    x.m(1, h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Holder)\n"
+      "    P.f(D, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("forwarding addressof WRITE auto-recover bypass on iso");
+    const char* src =
+      "use @ext[None](\n"
+      "  fn: @{((I iso & J iso & T iso), U128, U32): (U128 | Z)})\n"
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: U32): (U128 | Z)\n"
+      "interface J\n"
+      "  fun box m(a: (U128 | Z), b: Holder ref): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128,\n"
+      "    b: (U32 | Holder ref)): (U128 | Z | String)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z),\n"
+      "    b: (U32 | Holder ref)): (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f(x: (I iso & J iso & T iso)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_fp = mod->getFunction("C$ref_m_QIo");
+    ASSERT_NE(fn_fp, nullptr);
+    EXPECT_FALSE(fn_fp->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE(
+      "forwarding addressof WRITE bypass with same-conversion tuple param");
+    const char* src =
+      "use @ext[None](\n"
+      "  fn: @{((I iso & T iso), U128, (SubBoxed val, U32)): (U128 | Z)})\n"
+      "primitive Z\n"
+      "interface Boxed\n"
+      "  fun box id(): U32\n"
+      "class SubBoxed\n"
+      "  new val create() => None\n"
+      "  fun box id(): U32 => 1\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (SubBoxed val, U32)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128,\n"
+      "    b: (Boxed box, U32)): (U128 | Z | String)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z),\n"
+      "    b: (Boxed box, U32)): (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: (I iso & T iso)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_m =
+      mod->getFunction("C$ref_m_Q2ToIo.t2_Boxed_box_U32_val.");
+    auto fn_fp =
+      mod->getFunction("C$ref_m_Q2ToIo.t2_SubBoxed_val_U32_val.");
+    ASSERT_NE(fn_m, nullptr);
+    ASSERT_NE(fn_fp, nullptr);
+    EXPECT_TRUE(fn_m->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_fp->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  if(!target_is_ilp32(opt.triple))
+  {
+    SCOPED_TRACE(
+      "forwarding addressof WRITE bypass with same-conversion U32 param");
+    const char* src =
+      "use @ext[None](fn: @{((I iso & T iso), U128, U32): (U128 | Z)})\n"
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: U32): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128,\n"
+      "    b: (U32 | Holder ref)): (U128 | Z | String)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z),\n"
+      "    b: (U32 | Holder ref)): (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: (I iso & T iso)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_m = mod->getFunction("C$ref_m_Qoo");
+    auto fn_fp = mod->getFunction("C$ref_m_QIo");
+    ASSERT_NE(fn_m, nullptr);
+    ASSERT_NE(fn_fp, nullptr);
+    EXPECT_TRUE(fn_m->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_fp->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE(
+      "auto-recover bypass on mixed-cap union ((I trn & T trn) | U iso)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new val create() => None\n"
+      "interface I\n"
+      "  fun ref m(a: U128): (Holder tag | U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(a: U128): (Holder box | U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ ref m(a: U128): (Holder tag | U128 | Z)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | Z)): (Holder val | U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: ((I trn & T trn) | U iso)): (Holder tag | U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$ref_m_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE(
+      "positive consume on ((I trn & T trn) | U iso) both box result");
+    const char* src =
+      "class Holder\n"
+      "  new val create() => None\n"
+      "interface I\n"
+      "  fun ref m(a: U128): Holder box\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(a: U128): Holder box\n"
+      "trait U\n"
+      "  fun \\noalloc\\ ref m(a: U128): Holder box\n"
+      "class C is T\n"
+      "  let _h: Holder val = Holder\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | None)): Holder box => _h\n"
+      "class D is U\n"
+      "  let _h: Holder val = Holder\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | None)): Holder box => _h\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: ((I trn & T trn) | U iso)): Holder box =>\n"
+      "    (consume x).m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE(
+      "positive non-recoverable fun iso sibling in ((I iso & T iso) | U iso)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface I\n"
+      "  fun iso m(a: U128): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(a: U128): (Holder ref | U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ ref m(a: U128): (Holder ref | U128 | Z)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ tag m(a: (U128 | Z)): (U128 | Z) => Z\n"
+      "class D is U\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | Z)): (Holder ref | U128 | Z) => Z\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: ((I iso & T iso) | U iso)):\n"
+      "    (Holder ref | U128 | Z)\n"
+      "  =>\n"
+      "    (consume x).m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("fun box sibling leaf-cap iftype auto-recover bypass on iso");
+    const char* src =
+      "primitive Z\n"
+      "class Foo\n"
+      "  new ref create() => None\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface Cell[X: Foo #any]\n"
+      "  fun box get(): X\n"
+      "interface I[A: Any #any]\n"
+      "  fun box m(a: U128): (U128 | Z)\n"
+      "    iftype A <: Cell[this->Foo ref] box\n"
+      "  fun box m(a: U128): (Holder ref | U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128): (Holder ref | U128 | Z)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: (I[Cell[Foo ref] box] iso & T iso)):\n"
+      "    (Holder ref | U128 | Z)\n"
+      "  =>\n"
+      "    (consume x).m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn_box = mod->getFunction("C$box_m_Qo");
+    auto fn_ref = mod->getFunction("C$ref_m_Qo");
+    auto fn_val = mod->getFunction("C$val_m_Qo");
+    ASSERT_NE(fn_box, nullptr);
+    ASSERT_NE(fn_ref, nullptr);
+    ASSERT_NE(fn_val, nullptr);
+    EXPECT_FALSE(fn_box->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_ref->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(fn_val->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE(
+      "fun box leaf-cap typearg constraint on ((I ref & T ref) | U val)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new ref create() => None\n"
+      "interface Cell[X: Holder #any]\n"
+      "  fun box get(): X\n"
+      "interface I\n"
+      "  fun box m[A: Cell[this->Holder ref] box](a: U128,\n"
+      "    b: (String | Z)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m[A: Any #any](a: U128, b: String): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m[A: Any #any](a: U128,\n"
+      "    b: (String | Z)): (U128 | Z)\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "  fun \\noalloc\\ box m[A: Any #any](a: (U128 | Z),\n"
+      "    b: (String | Z)): (U128 | Z)\n"
+      "  =>\n"
+      "    match b\n"
+      "    | let _: String => Z\n"
+      "    | Z => a\n"
+      "    end\n"
+      "class D is U\n"
+      "  new val create() => None\n"
+      "  fun \\noalloc\\ box m[A: Any #any](a: U128,\n"
+      "    b: (String | Z)): (U128 | Z)\n"
+      "  =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f(x: ((I ref & T ref) | U val)): (U128 | Z) =>\n"
+      "    x.m[Cell[Holder ref] box](1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let r1: ((I ref & T ref) | U val) = C\n"
+      "    let r2: ((I ref & T ref) | U val) = D\n"
+      "    P.f(r1)\n"
+      "    P.f(r2)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool bare : {false, true})
+  {
+    SCOPED_TRACE(std::string("constructable typeparam bypass ") +
+      (bare ? "bare" : "non-bare"));
+    std::string at = bare ? "@" : "box ";
+    std::string src =
+      "interface Mk\n"
+      "  new create()\n"
+      "primitive Z\n"
+      "interface I\n"
+      "  fun " + at + "m[A: (Mk | Mk)](a: U128): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ " + at + "m[A: Mk](a: U128): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ " + at +
+        "m[A: (Mk | Mk)](a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)): (U128 | Z) =>\n"
+      "    x.m[Mk](1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction(
+      bare ? "C$m__Mk_ref_Qo_v" : "C$box_m__Mk_ref_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("positive constructable concrete typearg on (I & T)");
+    const char* src =
+      "interface Mk\n"
+      "  new create()\n"
+      "class Impl\n"
+      "  new create() => None\n"
+      "interface I\n"
+      "  fun box m[A: (Mk | Mk)](a: U128): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m[A: Mk](a: U128): U32\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m[A: (Mk | Mk)](a: (U128 | None)): U32 => 1\n"
+      "class D is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m[A: (Mk | Mk)](a: (U128 | None)): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (I & T)): U32 =>\n"
+      "    x.m[Impl](1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIntersectionRecoveryAndEphemerality)
+{
+  {
+    SCOPED_TRACE("pure union interface subtype");
+    const char* src =
+      "interface I1\n"
+      "  fun a1(): U32\n"
+      "interface I2\n"
+      "  fun a2(): U32\n"
+      "class Arg\n"
+      "  new create() => None\n"
+      "  fun a1(): U32 => 1\n"
+      "  fun a2(): U32 => 2\n"
+      "trait T1\n"
+      "  fun \\noalloc\\ m(a: U128, b: I1): U32\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ m(a: U128, b: (I1 & I2)): U32\n"
+      "class C1 is T1\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | None), b: I1): U32 => 1\n"
+      "class C2 is T2\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, b: (I1 & I2)): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T1 | T2), b: Arg): U32 =>\n"
+      "    x.m(1, b)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C1, Arg)\n"
+      "    P.f(C2, Arg)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("pure union parameterized with iso typearg");
+    const char* src =
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "trait T1[A: Any #any]\n"
+      "  fun \\noalloc\\ m(a: U128, h: A!): U32\n"
+      "trait T2[A: Any #any]\n"
+      "  fun \\noalloc\\ m(a: U128, h: A!): U32\n"
+      "class C1 is T1[Holder iso]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | None), h: Holder tag): U32 => 1\n"
+      "class C2 is T2[Holder iso]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, h: Holder tag): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T1[Holder iso] | T2[Holder iso]),\n"
+      "    h: Holder tag): U32\n"
+      "  =>\n"
+      "    x.m(1, h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let h: Holder iso = Holder\n"
+      "    let t: Holder tag = h\n"
+      "    P.f(C1, t)\n"
+      "    P.f(C2, t)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("pure bare union");
+    const char* src =
+      "trait T1\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): U32\n"
+      "trait T2\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): U32\n"
+      "class C1 is T1\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None), b: U32): U32 => 1\n"
+      "class C2 is T2\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128, b: U32): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T1 | T2)): U32 =>\n"
+      "    x.m(1, 2)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C1)\n"
+      "    P.f(C2)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("addressof iso parameter fits val trait parameter");
+    const char* src =
+      "use @ext[None](fn: @{(U128, Holder iso): U32})\n"
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "interface I\n"
+      "  fun @m(a: U128, h: Holder iso): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, h: Holder val): (U32 | None)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None), h: Holder box): U32 => 1\n"
+      "primitive P\n"
+      "  fun f(x: (I & T)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$m_QoI_v");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(const char* type : {"(I & T)", "(T & I)"})
+  {
+    for(const char* elem : {"U8", "None"})
+    {
+      SCOPED_TRACE(std::string("recovered Pointer ") + type + " " + elem);
+      std::string src =
+        "interface I\n"
+        "  fun @m(a: U128, p: Pointer[" + std::string(elem) + "] box): U32\n"
+        "trait T\n"
+        "  fun \\noalloc\\ @m(a: U128, p: Pointer[" + std::string(elem) +
+          "] val): U32\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), p: Pointer[" +
+          std::string(elem) + "] box): U32 => 1\n"
+        "class D is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), p: Pointer[" +
+          std::string(elem) + "] box): U32 => 2\n"
+        "primitive P\n"
+        "  fun \\noalloc\\ f(x: " + std::string(type) + "): U32 =>\n"
+        "    x.m(1, Pointer[U8])\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C)\n"
+        "    P.f(D)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+
+    for(bool to_none : {false, true})
+    {
+      std::string recv = to_none ? std::string(type)
+        : (std::string(type) == "(I & T)" ? "(I[A] & T[A])" : "(T[A] & I[A])");
+      std::string targ = to_none ? "" : "[A: Any val]";
+      std::string p_elem = to_none ? "None" : "A";
+      std::string c_trait = to_none ? "T" : "T[U8]";
+      std::string c_elem = to_none ? "None" : "U8";
+      SCOPED_TRACE(std::string("generic recovered Pointer ") + recv +
+        (to_none ? " None" : " A"));
+      std::string src =
+        "interface I" + targ + "\n"
+        "  fun @m(a: U128, p: Pointer[" + p_elem + "] box): U32\n"
+        "trait T" + targ + "\n"
+        "  fun \\noalloc\\ @m(a: U128, p: Pointer[" + p_elem + "] val): U32\n"
+        "class C is " + c_trait + "\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), p: Pointer[" + c_elem +
+          "] box): U32 => 1\n"
+        "class D is " + c_trait + "\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), p: Pointer[" + c_elem +
+          "] box): U32 => 2\n"
+        "primitive P\n"
+        "  fun \\noalloc\\ f[A: Any val](x: " + recv + "): U32 =>\n"
+        "    x.m(1, Pointer[A])\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f[U8](C)\n"
+        "    P.f[U8](D)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+
+    {
+      SCOPED_TRACE(std::string("bare Pointer[U8] val arg to Pointer[None] ") +
+        type);
+      std::string src =
+        "interface I\n"
+        "  fun @m(a: U128, p: Pointer[None] box): U32\n"
+        "trait T\n"
+        "  fun \\noalloc\\ @m(a: U128, p: Pointer[None] val): U32\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), p: Pointer[None] box): U32 =>\n"
+        "    1\n"
+        "class D is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), p: Pointer[None] box): U32 =>\n"
+        "    2\n"
+        "primitive P\n"
+        "  fun \\noalloc\\ f(x: " + std::string(type) +
+          ", p: Pointer[U8] val): U32 =>\n"
+        "    x.m(1, p)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let p: Pointer[U8] val = Pointer[U8]\n"
+        "    P.f(C, p)\n"
+        "    P.f(D, p)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+
+    {
+      SCOPED_TRACE(std::string("recovered Holder ") + type);
+      std::string src =
+        "class Holder\n"
+        "  let n: U32\n"
+        "  new ref create() => n = 0\n"
+        "interface I\n"
+        "  fun @m(a: U128, h: Holder box): U32\n"
+        "trait T\n"
+        "  fun \\noalloc\\ @m(a: U128, h: Holder val): U32\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), h: Holder box): U32 => 1\n"
+        "class D is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ @m(a: (U128 | None), h: Holder box): U32 => 2\n"
+        "primitive P\n"
+        "  fun f(x: " + std::string(type) + "): U32 =>\n"
+        "    x.m(1, Holder)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C)\n"
+        "    P.f(D)";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      auto mod = llvm::unwrap(compile->module);
+      auto fn = mod->getFunction("C$m_QoI_v");
+      ASSERT_NE(fn, nullptr);
+      EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+
+  {
+    SCOPED_TRACE("non-recovered box variable (I & T)");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new box create() => None\n"
+      "interface I\n"
+      "  fun @m(a: U128, h: Holder box): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, h: Holder val): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), h: Holder box): (U128 | Z) =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f(x: (I & T), h: Holder box): (U128 | Z) =>\n"
+      "    x.m(1, h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("non-ephemeral Holder iso rejected against T Holder iso");
+    const char* src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "interface I\n"
+      "  fun @m(a: U128, h: Holder tag): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: U128, h: Holder iso): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), h: Holder tag): (U128 | Z) =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun make_iso(): Holder iso => Holder\n"
+      "  fun f(x: (I & T)): (U128 | Z) =>\n"
+      "    x.m(1, make_iso())\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {false, true})
+  {
+    SCOPED_TRACE(std::string("merged iso/iso^ bare ") +
+      (eph_first ? "eph_first" : "noneph_first"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C2)\n    P.f_noneph(C1)\n"
+      : "    P.f_noneph(C1)\n    P.f_eph(C2)\n";
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "  new tag make_tag() => None\n"
+      "interface I\n"
+      "  fun @m(a: U128, b: Holder tag): (U128 | Z)\n"
+      "trait T[A: Any #any]\n"
+      "  fun \\noalloc\\ @m(a: U128, b: A!): (U128 | Z)\n"
+      "class C1 is T[Holder iso]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: Holder tag): (U128 | Z) =>\n"
+      "    a\n"
+      "class C2 is T[Holder iso^]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | Z), b: Holder tag): (U128 | Z) =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f_noneph(x: (I & T[Holder iso])): (U128 | Z) =>\n"
+      "    x.m(1, Holder.make_tag())\n"
+      "  fun f_eph(x: (I & T[Holder iso^])): (U128 | Z) =>\n"
+      "    x.m(1, Holder.make_tag())\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {false, true})
+  {
+    SCOPED_TRACE(std::string("merged iso/iso^ union ") +
+      (eph_first ? "eph_first" : "noneph_first"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C)\n    P.f_eph(D)\n"
+        "    P.f_noneph(C)\n    P.f_noneph(D)\n"
+      : "    P.f_noneph(C)\n    P.f_noneph(D)\n"
+        "    P.f_eph(C)\n    P.f_eph(D)\n";
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "  new tag make_tag() => None\n"
+      "interface I[A: Any #any]\n"
+      "  fun m(a: U128, b: A!): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128, b: Holder iso): (U128 | Z)\n"
+      "trait U\n"
+      "  fun \\noalloc\\ m(a: U128, b: Holder tag): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | Z), b: Holder tag): (U128 | Z) =>\n"
+      "    a\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: U128, b: Holder tag): (U128 | Z) =>\n"
+      "    Z\n"
+      "primitive P\n"
+      "  fun f_eph(x: ((I[Holder iso^] & T) | U)): (U128 | Z) =>\n"
+      "    x.m(1, Holder)\n"
+      "  fun f_noneph(x: ((I[Holder iso] & T) | U)): (U128 | Z) =>\n"
+      "    x.m(1, Holder.make_tag())\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool bare : {true, false})
+  {
+    SCOPED_TRACE(std::string("monomorphic param on (I & T[Holder iso]) ") +
+      (bare ? "bare" : "non-bare"));
+    std::string at = bare ? "@" : "box ";
+    std::string src =
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "interface I\n"
+      "  fun box tag_i(): U32\n"
+      "  fun " + at + "m(a: U128, b: U32): U32\n"
+      "trait T[A: Any #any]\n"
+      "  fun \\noalloc\\ " + at + "m(a: U128, b: U32): U32\n"
+      "class C is T[Holder iso]\n"
+      "  new create() => None\n"
+      "  fun box tag_i(): U32 => 1\n"
+      "  fun \\noalloc\\ " + at + "m(a: (U128 | None), b: U32): U32 => 1\n"
+      "class D is T[Holder iso]\n"
+      "  new create() => None\n"
+      "  fun box tag_i(): U32 => 2\n"
+      "  fun \\noalloc\\ " + at + "m(a: (U128 | None), b: U32): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (I & T[Holder iso])): U32 =>\n"
+      "    x.m(1, 2)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(int mode = 0; mode < 3; mode++)
+  {
+    bool bare = (mode < 2);
+    std::string recv = (mode == 0) ? "(TagOnly & T[Holder iso])"
+      : ((mode == 1) ? "(TagOnly & AliasT)"
+        : "((TagOnly & T[Holder iso]) | U)");
+    SCOPED_TRACE(std::string("single-declarer T[Holder iso] param A mode=") +
+      std::to_string(mode));
+    std::string at = bare ? "@" : "box ";
+    std::string d_trait = (mode == 2) ? "U" : "T[Holder iso]";
+    std::string src =
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "interface TagOnly\n"
+      "trait T[A: Any #any]\n"
+      "  fun \\noalloc\\ " + at + "m(a: U128, h: A): U32\n"
+      "type AliasT is T[Holder iso]\n"
+      "trait U\n"
+      "  fun \\noalloc\\ " + at + "m(a: U128, h: Holder iso): U32\n"
+      "class C is T[Holder iso]\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ " + at +
+        "m(a: (U128 | None), h: Holder iso): U32 => 1\n"
+      "class D is " + d_trait + "\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ " + at +
+        "m(a: (U128 | None), h: Holder iso): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + recv + ", h: Holder iso): U32 =>\n"
+      "    x.m(1, consume h)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C, Holder)\n"
+      "    P.f(D, Holder)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {true, false})
+  {
+    SCOPED_TRACE(std::string(
+      "merged trn/trn^ ephemeral auto-recover result A! eph_first=") +
+      (eph_first ? "true" : "false"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C2)\n    P.f_trn(C)\n"
+      : "    P.f_trn(C)\n    P.f_eph(C2)\n";
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new trn create() => None\n"
+      "interface I\n"
+      "  fun ref m(a: U128): (U128 | Z)\n"
+      "trait T[A: Any #any]\n"
+      "  fun \\noalloc\\ ref m(a: U128): (U128 | Z | A!)\n"
+      "class C is T[Holder trn]\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "class C2 is T[Holder trn^]\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f_trn(x: (I trn & T[Holder trn] trn)): (U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "  fun f_eph(x: (I trn & T[Holder trn^] trn)): (U128 | Z) =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$ref_m_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {true, false})
+  {
+    SCOPED_TRACE(std::string(
+      "merged trn/trn^ sibling ephemeral auto-recover result A! eph_first=") +
+      (eph_first ? "true" : "false"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C)\n    P.f_trn(C2)\n"
+      : "    P.f_trn(C2)\n    P.f_eph(C)\n";
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new trn create() => None\n"
+      "interface I[A: Any #any]\n"
+      "  fun ref m(a: U128): (U128 | Z | A!)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(a: U128): (U128 | Z | Holder ref | String)\n"
+      "class C is T\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "class C2 is T\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ ref m(a: (U128 | Z)): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f_eph(x: (I[Holder trn^] trn & T trn)):\n"
+      "    (U128 | Z | Holder trn)\n"
+      "  =>\n"
+      "    (consume x).m(1)\n"
+      "  fun f_trn(x: (I[Holder trn] trn & T trn)):\n"
+      "    (U128 | Z | Holder box)\n"
+      "  =>\n"
+      "    x.m(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C2$ref_m_Qo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool param_first : {true, false})
+  {
+    SCOPED_TRACE(std::string(
+      "sibling ephemeral param before/after unsafe WRITE param on addressof ") +
+      (param_first ? "first" : "second"));
+    std::string i_params = param_first
+      ? "a: A!, b: Holder ref, c: (U128 | Z)"
+      : "b: Holder ref, a: A!, c: (U128 | Z)";
+    std::string src =
+      "use @ext[None](fn: @{((T[Holder trn] trn & I[Holder trn] trn),\n"
+      "  Holder val, Holder val, U128): (U128 | Holder box)})\n"
+      "primitive Z\n"
+      "class Holder\n"
+      "  new val create() => None\n"
+      "  new trn make_trn() => None\n"
+      "interface I[A: Any #any]\n"
+      "  fun ref m(" + i_params + "): (U128 | Holder box)\n"
+      "trait T[A: Any #any]\n"
+      "  fun \\noalloc\\ ref m(a: Holder val, b: Holder val,\n"
+      "    c: U128): (U128 | A!)\n"
+      "class C is T[Holder trn]\n"
+      "  let _h: Holder val = Holder\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ ref m(a: Holder box, b: Holder box,\n"
+      "    c: (U128 | Z)): (U128 | Holder box)\n"
+      "  =>\n"
+      "    _h\n"
+      "primitive P\n"
+      "  fun f(x: (T[Holder trn] trn & I[Holder trn] trn)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$ref_m_ooQo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {true, false})
+  {
+    SCOPED_TRACE(std::string(
+      "merged trn/trn^ sibling ephemeral WRITE param A! on addressof ") +
+      (eph_first ? "eph_first=true" : "eph_first=false"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C2)\n    P.f_noneph(C, Holder)\n"
+      : "    P.f_noneph(C, Holder)\n    P.f_eph(C2)\n";
+    std::string src =
+      "use @ext[None](fn: @{((I[Holder trn^] trn & J trn & T trn),\n"
+      "  Holder trn, U128): (U128 | Z)})\n"
+      "primitive Z\n"
+      "class Holder\n"
+      "  new val create() => None\n"
+      "interface I[A: Any #any]\n"
+      "  fun ref m(a: A!, b: U128): (U128 | Z)\n"
+      "interface J\n"
+      "  fun ref m(a: Holder box, b: (U128 | Z)): (U128 | Z | Holder ref)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(a: Holder box, b: U128):\n"
+      "    (U128 | Z | Holder ref)\n"
+      "class C is T\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ ref m(a: Holder box, b: (U128 | Z)): (U128 | Z) => b\n"
+      "class C2 is T\n"
+      "  new trn create() => None\n"
+      "  fun \\noalloc\\ ref m(a: Holder box, b: (U128 | Z)): (U128 | Z) => b\n"
+      "primitive P\n"
+      "  fun f_noneph(x: (I[Holder trn] trn & J trn & T trn),\n"
+      "    h: Holder box): (U128 | Z)\n"
+      "  =>\n"
+      "    (consume x).m(h, 1)\n"
+      "  fun f_eph(x: (I[Holder trn^] trn & J trn & T trn)) =>\n"
+      "    @ext(addressof x.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C2$ref_m_oQo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {true, false})
+  {
+    SCOPED_TRACE(std::string(
+      "merged iso/iso^ sibling ephemeral methodgroup auto-recover eph_first=") +
+      (eph_first ? "true" : "false"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C2)\n    P.f_noneph(C)\n"
+      : "    P.f_noneph(C)\n    P.f_eph(C2)\n";
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "interface I[A: Any #any]\n"
+      "  fun ref m(): (U128 | Z) iftype A <: Holder iso^\n"
+      "  fun ref m(): (U128 | Z | Holder ref)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ ref m(): (U128 | Z | Holder ref | String)\n"
+      "class C is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(): U128 => 1\n"
+      "class C2 is T\n"
+      "  new iso create() => None\n"
+      "  fun \\noalloc\\ ref m(): U128 => 1\n"
+      "primitive P\n"
+      "  fun f_noneph(x: (I[Holder iso] iso & T iso)):\n"
+      "    (U128 | Z | Holder ref)\n"
+      "  =>\n"
+      "    (consume x).m()\n"
+      "  fun f_eph(x: (I[Holder iso^] iso & T iso)): (U128 | Z) =>\n"
+      "    x.m()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C2$ref_m_o");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {true, false})
+  {
+    SCOPED_TRACE(std::string("merged iso/iso^ methodgroup guard eph_first=") +
+      (eph_first ? "true" : "false"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C, Holder)\n    P.f_noneph(C, Holder.make_tag())\n"
+      : "    P.f_noneph(C, Holder.make_tag())\n    P.f_eph(C, Holder)\n";
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "  new tag make_tag() => None\n"
+      "interface I[A: Any #any]\n"
+      "  fun m(a: U128, b: Holder iso): (U128 | Z) iftype A <: Holder iso^\n"
+      "  fun m(a: U128, b: (Holder iso | A!)): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m(a: U128, b: Holder iso): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m(a: (U128 | Z), b: Holder tag): (U128 | Z) => a\n"
+      "primitive P\n"
+      "  fun f_eph(x: (I[Holder iso^] & T), b: Holder iso): (U128 | Z) =>\n"
+      "    x.m(1, consume b)\n"
+      "  fun f_noneph(x: (I[Holder iso] & T), b: Holder tag): (U128 | Z) =>\n"
+      "    x.m(1, b)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    auto mod = llvm::unwrap(compile->module);
+    auto fn = mod->getFunction("C$box_m_Qoo");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  for(bool eph_first : {true, false})
+  {
+    SCOPED_TRACE(std::string(
+      "merged iso/iso^ non-top method typeparam constraint eph_first=") +
+      (eph_first ? "true" : "false"));
+    std::string calls = eph_first
+      ? "    P.f_eph(C, Holder.make_tag())\n    P.f_noneph(C, Holder)\n"
+      : "    P.f_noneph(C, Holder)\n    P.f_eph(C, Holder.make_tag())\n";
+    std::string src =
+      "primitive Z\n"
+      "class Holder\n"
+      "  new iso create() => None\n"
+      "  new tag make_tag() => None\n"
+      "class val Wrap[X: Any #any]\n"
+      "  new val create() => None\n"
+      "interface I\n"
+      "  fun m[A: Wrap[Holder iso^] val](a: U128, b: Holder tag): (U128 | Z)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ m[A: Any #any](a: U128, b: Holder iso): (U128 | Z)\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ m[A: Any #any](a: (U128 | Z),\n"
+      "    b: Holder tag): (U128 | Z)\n"
+      "  =>\n"
+      "    a\n"
+      "primitive P\n"
+      "  fun f_eph(x: (I & T), b: Holder tag): (U128 | Z) =>\n"
+      "    x.m[Wrap[Holder iso^]](1, b)\n"
+      "  fun f_noneph(x: (I & T), b: Holder iso): (U128 | Z) =>\n"
+      "    x.m[Wrap[Holder iso]](1, consume b)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocIntersectionCallerRejection)
+{
+  for(bool bare : {true, false})
+  {
+    SCOPED_TRACE(std::string("noalloc caller wide (I & T) ") +
+      (bare ? "bare" : "non-bare"));
+    std::string at = bare ? "@" : "box ";
+    std::string src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun " + at + "m(a: U128, b: (U32 | Z)): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ " + at + "m(a: U128, b: U32): U32\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ " + at + "m(a: (U128 | Z), b: (U32 | Z)): U32 => 1\n"
+      "class D is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ " + at + "m(a: (U128 | Z), b: (U32 | Z)): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (I & T)): U32 =>\n"
+      "    x.m(1, Z)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate"))
+      << errors_text();
+  }
+
+  {
+    SCOPED_TRACE("noalloc caller non-bare narrow arg on ((I & T) | U)");
+    const char* src =
+      "primitive Z\n"
+      "interface I\n"
+      "  fun box m(a: U128, b: (String | Z)): U32\n"
+      "trait T\n"
+      "  fun \\noalloc\\ box m(a: U128, b: String): U32\n"
+      "trait U\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (String | Z)): U32\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: (U128 | Z), b: (String | Z)): U32 => 1\n"
+      "class D is U\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ box m(a: U128, b: (String | Z)): U32 => 2\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: ((I & T) | U)): U32 =>\n"
+      "    x.m(1, \"hi\")\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.f(D)";
+
+    opt.release = true;
+    TEST_COMPILE(src);
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a virtual call that can allocate"))
+      << errors_text();
   }
 }
