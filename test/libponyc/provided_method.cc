@@ -818,6 +818,53 @@ TEST_F(ProvidedMethodTest, NoteShowsTypeThatGivesMethodWhenGuardDiffers)
   ASSERT_EQ((size_t)7, e->frame->line);
 }
 
+TEST_F(ProvidedMethodTest, StructThisAsValueOfSequence)
+{
+  // The value of a sequence is that of its last expression. So `this` there is
+  // used in the way that the sequence is.
+  struct
+  {
+    const char* body;
+    bool accepted;
+  } const cases[] = {
+    {"(noop(); this).m()", true},
+    {"((noop(); (noop(); this))).m()", true},
+    {"(noop(); this).>noop().m()", true},
+    {"(noop(); this).>m(); 1", true},
+    {"if (noop(); this) is None then 1 else 2 end", true},
+    {"let x = (noop(); this); 1", false},
+    {"let x = (noop(); this).>m(); 1", false},
+    {"Eat((noop(); this))", false},
+    {"(noop(); this)~m(); 1", false},
+    {"match (noop(); this) | let x: T box => 1 end", false},
+    {"(if true then noop(); this else this end).m()", false}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    std::string src = std::string(
+      "primitive Eat\n"
+      "  fun apply(x: Any tag): U8 => 1\n"
+      "trait T\n"
+      "  fun box noop(): U8 => 1\n"
+      "  fun box m(): U8 => 2\n"
+      "  fun box f(): U8 => ") + c.body + "\n"
+      "struct S is T\n";
+
+    TearDown();
+    SetUp();
+
+    if(c.accepted)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {
+        "a struct can't inherit a method that uses 'this' as a value", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
 TEST_F(ProvidedMethodTest, DefaultArgumentFromTraitWhenGuardDiffers)
 {
   // T's specialization always holds in T[String, String], so a type that
