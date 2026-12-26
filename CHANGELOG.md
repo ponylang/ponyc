@@ -664,6 +664,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a `CompileSession` that succeeds for a program with an error ([PR #8881](https://github.com/ponylang/ponyc/pull/8881))
 - Fix losing data that a peer sent before it reset a TCP connection ([PR #8889](https://github.com/ponylang/ponyc/pull/8889))
 - Fix a compiler crash and a repeated error for a `try` with a jump in it ([PR #8886](https://github.com/ponylang/ponyc/pull/8886))
+- Fix `RemoveDotSegments` taking very long for a long path ([PR #8888](https://github.com/ponylang/ponyc/pull/8888))
 
 ### Added
 
