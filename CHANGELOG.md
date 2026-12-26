@@ -691,6 +691,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a TCP listener with a limit that stops accepting after TLS sessions can't start ([PR #8939](https://github.com/ponylang/ponyc/pull/8939))
 - Fix a `DTLS` session being unusable after a write of more than 16 KiB ([PR #8941](https://github.com/ponylang/ponyc/pull/8941))
 - Fix `Timers` keeping timers that have finished ([PR #8950](https://github.com/ponylang/ponyc/pull/8950))
+- Fix `Promise.add` not waiting for both promises if a type is `Any` ([PR #8955](https://github.com/ponylang/ponyc/pull/8955))
 
 ### Added
 
