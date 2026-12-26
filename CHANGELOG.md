@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix union-typed array literals bypassing implicit `recover iso` capability checks ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
 - Fix type argument inference with an array literal that isn't the value of an argument ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
 - Fix the types in the error for conflicting type arguments ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Fix inferred type arguments that depend on the order of the arguments ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
@@ -670,6 +671,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Do not implicitly recover omitted-element-type array literals for mixed-capability unions ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
 - Reject calls that only compiled because of an unrelated array literal ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
 - Reject inferred type arguments that depend on the order of types ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Reject calls on unions and intersections whose types can't be combined ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))

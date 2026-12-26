@@ -104,7 +104,8 @@ static ast_t* detect_apply_element_type(pass_opt_t* opt, ast_t* ast, ast_t* def)
 
   ast_t* param = ast_child(params);
   ast_t* param_type = ast_childidx(param, 1);
-  if(ast_name(ast_childidx(param_type, 1)) != stringtab(opt->strtab, "USize"))
+  if((ast_id(param_type) != TK_NOMINAL) ||
+    (ast_name(ast_childidx(param_type, 1)) != stringtab(opt->strtab, "USize")))
     return NULL;
 
   // Based on the return type we try to figure out the element type.
@@ -385,9 +386,106 @@ bool is_receiver_of_values(ast_t* array)
     (strcmp(ast_name(rhs), "values") == 0);
 }
 
-static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
-  ast_t** type_spec_p, ast_t* antecedent_type)
+typedef enum
 {
+  ARRAY_RECOVER_NO,
+  ARRAY_RECOVER_YES,
+  ARRAY_RECOVER_INDETERMINATE
+} array_recover_t;
+
+typedef enum
+{
+  ARRAY_INFER_RECOVER_NONE,
+  ARRAY_INFER_RECOVER_WRAP,
+  ARRAY_INFER_RECOVER_VISITED_OUTSIDE
+} array_infer_recover_t;
+
+static array_recover_t array_needs_recover(pass_opt_t* opt, ast_t* ast,
+  ast_t* elem_type, ast_t* antecedent_type)
+{
+  ast_t* array_type = build_array_type(opt, ast, elem_type, TK_REF, TK_NONE);
+  bool sub_stopped = false;
+  bool is_sub = is_subtype_noting_guard(array_type, antecedent_type,
+    &sub_stopped, opt);
+
+  if(is_sub)
+  {
+    ast_free_unattached(array_type);
+    return ARRAY_RECOVER_NO;
+  }
+
+  bool ignore_stopped = false;
+  bool is_sub_ignore = is_subtype_ignore_cap_noting_guard(array_type,
+    antecedent_type, &ignore_stopped, opt);
+  ast_free_unattached(array_type);
+
+  // If the capability-ignored check fails without stopping, recovery cannot
+  // satisfy the antecedent even when is_sub stopped.
+  if(!is_sub_ignore && !ignore_stopped)
+    return ARRAY_RECOVER_NO;
+
+  if(sub_stopped || ignore_stopped)
+    return ARRAY_RECOVER_INDETERMINATE;
+
+  return ARRAY_RECOVER_YES;
+}
+
+static ast_result_t wrap_array_in_recover(pass_opt_t* opt, ast_t** astp)
+{
+  ast_t* ast = *astp;
+
+  // An array literal whose elements were visited early contains a direct
+  // assignment to a field of `this` in a constructor, where `this` is `ref`
+  // and cannot be mutated inside `recover iso`.
+  if(ast_has_annotation(ast, EARLY_VISITED_ARRAY_ANNOTATION, opt->strtab))
+  {
+    pony_assert((opt->check.frame->method != NULL) &&
+      (ast_id(opt->check.frame->method) == TK_NEW));
+
+    ast_t* target = find_this_field_assignment(ast);
+
+    if(target == NULL)
+      target = ast;
+
+    bool already_errored =
+      ((pass_id)ast_checkflag(target, AST_FLAG_PASS_MASK) >= PASS_EXPR) &&
+      is_typecheck_error(ast_type(target));
+
+    if(!already_errored)
+    {
+      ast_error(opt->check.errors, target,
+        "can't assign to field of non-sendable object inside of a recover "
+        "expression");
+    }
+
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return AST_IGNORE;
+  }
+
+  BUILD(recover, ast,
+    NODE(TK_RECOVER,
+      NODE(TK_ISO)
+      NODE(TK_SEQ, AST_SCOPE)));
+
+  // Move, not copy: see ast_take.
+  ast_swap(ast, recover);
+  ast_add(ast_childidx(recover, 1), ast);
+  *astp = recover;
+
+  // Run the expr pass on this recover block.
+  ast_result_t res = ast_visit(astp, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+  if(res != AST_OK)
+    return res;
+
+  // We've already processed the expr pass for the array, so ignore it now.
+  return AST_IGNORE;
+}
+
+static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
+  ast_t** type_spec_p, ast_t* antecedent_type, bool is_recovered,
+  array_infer_recover_t* out_recover)
+{
+  *out_recover = ARRAY_INFER_RECOVER_NONE;
   astlist_t* possible_element_types = NULL;
   ast_t* dot_owner = NULL;
 
@@ -401,9 +499,9 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
     if(is_receiver_of_values(ast))
     {
       ast_t* dot = ast_parent(ast);
-      antecedent_type = find_antecedent_type(opt, dot, NULL, &dot_owner);
-      if (antecedent_type != NULL)
-        find_possible_iterator_element_types(opt, antecedent_type,
+      ast_t* dot_antecedent = find_antecedent_type(opt, dot, NULL, &dot_owner);
+      if(dot_antecedent != NULL)
+        find_possible_iterator_element_types(opt, dot_antecedent,
           &possible_element_types);
     }
   }
@@ -456,12 +554,12 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
     for(; super_cursor != NULL; super_cursor = astlist_next(super_cursor))
     {
       bool supertype_of_any = false;
+      ast_t* super = astlist_data(super_cursor);
 
       astlist_t* sub_cursor = possible_element_types;
       for(; sub_cursor != NULL; sub_cursor = astlist_next(sub_cursor))
       {
         ast_t* sub = astlist_data(sub_cursor);
-        ast_t* super = astlist_data(super_cursor);
 
         if((sub_cursor != super_cursor) && is_subtype(sub, super, NULL, opt) &&
           !is_subtype(super, sub, NULL, opt))
@@ -469,7 +567,7 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
       }
 
       if(!supertype_of_any)
-        new_list = astlist_push(new_list, astlist_data(super_cursor));
+        new_list = astlist_push(new_list, super);
     }
 
     astlist_free(possible_element_types);
@@ -480,6 +578,31 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   // creating a new list containing only the possibilities that are supertypes.
   if((astlist_length(possible_element_types) > 1) && has_elements)
   {
+    // If the antecedent requires recovery, wrap before visiting elements so
+    // recover-block capability rules apply when PASS_EXPR checks them.
+    if((antecedent_type != NULL) && !is_recovered)
+    {
+      ast_t* array_def = ast_get(ast, stringtab(opt->strtab, "Array"));
+
+      if((array_def != NULL) && (ast_id(array_def) == TK_CLASS))
+      {
+        class_antecedent_caps_t caps = classify_class_antecedent_caps(opt,
+          array_def, antecedent_type);
+
+        if(!caps.can_accept_ref && caps.can_accept_iso_eph)
+        {
+          *out_recover = ARRAY_INFER_RECOVER_WRAP;
+          pony_assert(dot_owner == NULL);
+          astlist_free(possible_element_types);
+          free_unions(unions);
+          return AST_OK;
+        }
+      }
+    }
+
+    if(!is_recovered)
+      *out_recover = ARRAY_INFER_RECOVER_VISITED_OUTSIDE;
+
     astlist_t* new_list = NULL;
 
     astlist_t* cursor = possible_element_types;
@@ -496,7 +619,9 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
       for(; elem != NULL; elem = ast_sibling(elem))
       {
         // Catch up the elem to the expr pass, so we can get its type.
-        if(ast_visit(&elem, pass_pre_expr, pass_expr, opt, PASS_EXPR) != AST_OK)
+        ast_result_t elem_res = ast_visit(&elem, pass_pre_expr, pass_expr, opt,
+          PASS_EXPR);
+        if(elem_res != AST_OK)
         {
           if(cursor_type != candidate)
             ast_free_unattached(cursor_type);
@@ -505,7 +630,7 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
           free_unions(unions);
           if(dot_owner != NULL)
             ast_free_unattached(dot_owner);
-          return false;
+          return elem_res;
         }
 
         ast_t* elem_type = ast_type(elem);
@@ -540,7 +665,16 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   if(dot_owner != NULL)
     ast_free_unattached(dot_owner);
 
-  return true;
+  return AST_OK;
+}
+
+static ast_result_t report_indeterminate_recover(pass_opt_t* opt, ast_t* ast)
+{
+  ast_error(opt->check.errors, ast,
+    "can't determine whether this array literal requires recovery: "
+    "a check of its types stopped before it decided");
+  ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+  return AST_IGNORE;
 }
 
 ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
@@ -557,14 +691,34 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   ast_t* antecedent_type =
     find_antecedent_type(opt, ast, &is_recovered, &antecedent_owner);
 
+  if(antecedent_type != NULL)
+  {
+    ast_t* narrowed = typeparam_current(opt, antecedent_type, ast);
+
+    if(narrowed != antecedent_type)
+    {
+      ast_free_unattached(antecedent_owner);
+      antecedent_owner = narrowed;
+      antecedent_type = narrowed;
+    }
+  }
+
   // If we don't have an explicit element type, try to infer it.
+  array_infer_recover_t infer_recover = ARRAY_INFER_RECOVER_NONE;
   if(ast_id(type_spec) == TK_NONE)
   {
-    if(!infer_element_type(opt, ast, &type_spec, antecedent_type))
+    ast_result_t infer_res = infer_element_type(opt, ast, &type_spec,
+      antecedent_type, is_recovered, &infer_recover);
+    if(infer_res != AST_OK)
     {
-      if(antecedent_owner != NULL)
-        ast_free_unattached(antecedent_owner);
-      return AST_ERROR;
+      ast_free_unattached(antecedent_owner);
+      return infer_res;
+    }
+
+    if(infer_recover == ARRAY_INFER_RECOVER_WRAP)
+    {
+      ast_free_unattached(antecedent_owner);
+      return wrap_array_in_recover(opt, astp);
     }
 
     if(ast_id(type_spec) != TK_NONE)
@@ -574,8 +728,7 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   // If we still don't have an element type, bail out.
   if(ast_id(type_spec) == TK_NONE)
   {
-    if(antecedent_owner != NULL)
-      ast_free_unattached(antecedent_owner);
+    ast_free_unattached(antecedent_owner);
 
     // Searching for the antecedent reported an error, such as a default
     // argument that doesn't type-check on the method this is passed to. An
@@ -591,67 +744,29 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
     return AST_OK;
   }
 
-  // If there is no recover statement between the antecedent type and here,
-  // and if the array literal is not a subtype of the antecedent type,
-  // but would be if the object cap were ignored, then recover it.
-  ast_t* array_type = build_array_type(opt, ast, type_spec, TK_REF, TK_NONE);
-  if((antecedent_type != NULL) && !is_recovered &&
-    !is_subtype(array_type, antecedent_type, NULL, opt) &&
-    is_subtype_ignore_cap(array_type, antecedent_type, NULL, opt))
+  // Do not wrap the array after visiting its elements outside `recover`:
+  // `PASS_EXPR` does not revisit those elements to enforce recover-block rules.
+  array_recover_t rec =
+    ((antecedent_type != NULL) && !is_recovered &&
+      (infer_recover != ARRAY_INFER_RECOVER_VISITED_OUTSIDE)) ?
+    array_needs_recover(opt, ast, type_spec, antecedent_type) :
+    ARRAY_RECOVER_NO;
+
+  ast_free_unattached(antecedent_owner);
+
+  switch(rec)
   {
-    if(antecedent_owner != NULL)
-      ast_free_unattached(antecedent_owner);
-    ast_free_unattached(array_type);
+    case ARRAY_RECOVER_INDETERMINATE:
+      return report_indeterminate_recover(opt, ast);
 
-    // An array literal whose elements were visited early contains a direct
-    // assignment to a field of `this` in a constructor, where `this` is `ref`
-    // and cannot be mutated inside `recover iso`.
-    if(ast_has_annotation(ast, EARLY_VISITED_ARRAY_ANNOTATION, opt->strtab))
-    {
-      pony_assert((opt->check.frame->method != NULL) &&
-        (ast_id(opt->check.frame->method) == TK_NEW));
+    case ARRAY_RECOVER_YES:
+      return wrap_array_in_recover(opt, astp);
 
-      ast_t* target = find_this_field_assignment(ast);
-
-      if(target == NULL)
-        target = ast;
-
-      bool already_errored =
-        ((pass_id)ast_checkflag(target, AST_FLAG_PASS_MASK) >= PASS_EXPR) &&
-        is_typecheck_error(ast_type(target));
-
-      if(!already_errored)
-      {
-        ast_error(opt->check.errors, target,
-          "can't assign to field of non-sendable object inside of a recover "
-          "expression");
-      }
-
-      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
-      return AST_IGNORE;
-    }
-
-    BUILD(recover, ast,
-      NODE(TK_RECOVER,
-        NODE(TK_ISO)
-        NODE(TK_SEQ, AST_SCOPE)));
-
-    // Move, not copy: see ast_take.
-    ast_swap(ast, recover);
-    ast_add(ast_childidx(recover, 1), ast);
-    *astp = recover;
-
-    // Run the expr pass on this recover block.
-    if(ast_visit(astp, pass_pre_expr, pass_expr, opt, PASS_EXPR) != AST_OK)
-      return AST_ERROR;
-
-    // We've already processed the expr pass for the array, so ignore it now.
-    return AST_IGNORE;
+    case ARRAY_RECOVER_NO:
+      return AST_OK;
   }
 
-  if(antecedent_owner != NULL)
-    ast_free_unattached(antecedent_owner);
-  ast_free_unattached(array_type);
+  pony_assert(0);
   return AST_OK;
 }
 

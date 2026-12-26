@@ -512,6 +512,19 @@ bool is_entity(ast_t* type, token_id entity);
 
 bool contains_dontcare(ast_t* ast);
 
+typedef struct
+{
+  bool can_accept_ref;
+  bool can_accept_iso_eph;
+} class_antecedent_caps_t;
+
+/**
+ * Returns whether an instance of `class_def` with capability `ref` or `iso^`
+ * can fit `type` for some choice of `class_def`'s type arguments.
+ */
+class_antecedent_caps_t classify_class_antecedent_caps(pass_opt_t* opt,
+  ast_t* class_def, ast_t* type);
+
 PONY_EXTERN_C_END
 
 #endif

@@ -1,3 +1,50 @@
+## Fix union-typed array literals bypassing implicit `recover iso` capability checks
+
+When an array literal without an explicit element type had a union expected type with multiple candidate element types, `ponyc` checked the elements before applying implicit `recover iso`. As a result, recover-block capability checks did not run on those elements. A caller could place a mutable `ref` local into an `iso`, `val`, or `trn` array, send it to another actor, and continue mutating the same object locally, causing a data race:
+
+```pony
+class Holder
+  var n: U8 = 0
+
+actor Other
+  be steal(xs: (Array[Holder ref] iso | Array[U32] iso)) => None
+
+actor Main
+  new create(env: Env) =>
+    let h: Holder ref = Holder
+    Other.steal([h]) // now rejected
+    h.n = 42
+```
+
+When every `Array`-compatible branch of the expected type requires recovery, `ponyc` now wraps the literal in `recover iso` before checking its elements, so non-sendable references and mutations are rejected.
+
+## Do not implicitly recover omitted-element-type array literals for mixed-capability unions
+
+When an expected union type can accept an unrecovered `Array` (such as `Array[Holder ref] ref` or `Array[T] box`) alongside a recovered branch (such as `Array[U32] iso` or `Array[U32] val`), `ponyc` checks elements of an array literal without an explicit element type outside `recover` and no longer wraps the literal in `recover iso` afterward.
+
+Before:
+
+```pony
+class Holder
+  var n: U8 = 0
+
+actor Main
+  new create(env: Env) =>
+    let a: (Array[Holder ref] ref | Array[U32] iso) = [U32(1)]
+```
+
+After (wrap the literal in `recover iso` or write the element type with `as`):
+
+```pony
+class Holder
+  var n: U8 = 0
+
+actor Main
+  new create(env: Env) =>
+    let a: (Array[Holder ref] ref | Array[U32] iso) = recover iso [U32(1)] end
+    let b: (Array[Holder ref] ref | Array[U32] iso) = [as U32: U32(1)]
+```
+
 ## Fix type argument inference with an array literal that isn't the value of an argument
 
 An array literal in an argument could keep `ponyc` from using the argument to infer a type argument, even if the literal wasn't its value. In this program, the first call compiled, and the second one was an error. Only the condition is different:
