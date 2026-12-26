@@ -1,4 +1,5 @@
 #include "names.h"
+#include "typealias_recursion.h"
 #include "scope.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
@@ -82,10 +83,124 @@ static bool names_typeargs(pass_opt_t* opt, ast_t* typeargs)
   return true;
 }
 
-// Resolve each name in `type`, a part of an alias's body, that is one of the
-// alias's own type parameters.
-static bool resolve_alias_typeparams(pass_opt_t* opt, ast_t* type,
-  ast_t* typeparams)
+// The definition that bind_names found for the name of `nominal`, or NULL.
+static ast_t* bound_def(ast_t* nominal)
+{
+  return (ast_t*)ast_data(ast_child(nominal));
+}
+
+static bool is_complete_alias(ast_t* def, size_t* steps);
+
+// How many names is_complete looks at for one alias.
+#define COMPLETE_SEARCH_STEPS 1024
+
+// Whether each name in `type`, a part of an alias's body, has all of its type
+// arguments and isn't part of a recursive alias. So resolving those names
+// doesn't fill in a default type argument and doesn't need this alias again.
+// `steps` limits the search, which would never end for a recursive alias.
+static bool is_complete(ast_t* type, size_t* steps)
+{
+  ast_t* def = NULL;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+      {
+        AST_GET_CHILDREN(type, package, id);
+
+        // Leave the error about a private type for the names pass.
+        if((ast_id(package) != TK_NONE) && is_name_private(ast_name(id)))
+          return false;
+
+        def = names_def(type);
+      }
+      break;
+
+    case TK_TYPEALIASREF:
+      def = (ast_t*)ast_data(type);
+      break;
+
+    default: {}
+  }
+
+  if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF))
+  {
+    if((def == NULL) || (*steps == 0))
+      return false;
+
+    (*steps)--;
+
+    switch(ast_id(def))
+    {
+      case TK_TYPEPARAM:
+        break;
+
+      case TK_TYPE:
+        if(!is_complete_alias(def, steps))
+          return false;
+        // fallthrough
+
+      case TK_INTERFACE:
+      case TK_TRAIT:
+      case TK_PRIMITIVE:
+      case TK_STRUCT:
+      case TK_CLASS:
+      case TK_ACTOR:
+      {
+        size_t index = (ast_id(type) == TK_NOMINAL) ? 2 : 1;
+
+        if(ast_childcount(ast_childidx(type, index)) !=
+          ast_childcount(ast_childidx(def, 1)))
+          return false;
+
+        break;
+      }
+
+      default:
+        return false;
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!is_complete(child, steps))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether is_complete holds for the body of the alias `def`.
+static bool is_complete_alias(ast_t* def, size_t* steps)
+{
+  if(ast_checkflag(def, AST_FLAG_BODY_COMPLETE))
+    return true;
+
+  if(ast_checkflag(def, AST_FLAG_BODY_BOUND) ||
+    !is_complete(ast_childidx(def, 3), steps))
+    return false;
+
+  ast_setflag(def, AST_FLAG_BODY_COMPLETE);
+  return true;
+}
+
+// Make each name in `type`, a part of an alias's body, mean the same type in a
+// copy of it in another place.
+//
+// If `complete`, which is the result of is_complete for the body, this resolves
+// the names. A viewpoint, `!` or `^` on the copy needs the capabilities that
+// this adds.
+//
+// Otherwise, this resolves only the names of the alias's own type parameters.
+// For the others, it records the definition on the node of the package: every
+// nominal type has that node, and nothing else uses its data. The definition
+// stays there until the names pass resolves the name, or for good in a copy
+// that the pass doesn't visit.
+static bool bind_names(pass_opt_t* opt, ast_t* type, bool complete)
 {
   ast_t* child = ast_child(type);
 
@@ -94,24 +209,74 @@ static bool resolve_alias_typeparams(pass_opt_t* opt, ast_t* type,
     // Resolving a name replaces the node.
     ast_t* next = ast_sibling(child);
 
-    if(!resolve_alias_typeparams(opt, child, typeparams))
+    if(!bind_names(opt, child, complete))
       return false;
 
     child = next;
   }
 
-  if((ast_id(type) != TK_NOMINAL) || (ast_id(ast_child(type)) != TK_NONE))
+  if((ast_id(type) != TK_NOMINAL) || (ast_data(type) != NULL))
     return true;
 
-  const char* name = ast_name(ast_childidx(type, 1));
+  AST_GET_CHILDREN(type, package, id);
 
-  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  // Leave the error about a private type for the names pass.
+  if((ast_id(package) != TK_NONE) && is_name_private(ast_name(id)))
+    return true;
+
+  ast_t* def = names_def(type);
+
+  if(def == NULL)
+    return true;
+
+  if(complete || (ast_id(def) == TK_TYPEPARAM))
+    return names_nominal(opt, type, &type, false);
+
+  switch(ast_id(def))
   {
-    if(ast_name(ast_child(tp)) == name)
-      return names_nominal(opt, type, &type, false);
+    case TK_TYPE:
+    case TK_INTERFACE:
+    case TK_TRAIT:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+      ast_setdata(package, def);
+      return true;
+
+    default:
+      return true;
+  }
+}
+
+// Fill in the default type arguments that `typeargs` doesn't have.
+static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs)
+{
+  ast_t* missing = ast_childidx(typeparams, ast_childcount(typeargs));
+
+  if(missing == NULL)
+    return reify_defaults(typeparams, typeargs, true, opt);
+
+  // Filling in a default can unfold an alias, and that might not end if the
+  // alias is illegal. The recursion pass rejects the program, so then any type
+  // will do here.
+  ast_t* illegal = find_illegal_alias(opt, typeargs);
+
+  for(ast_t* tp = missing; (tp != NULL) && (illegal == NULL);
+    tp = ast_sibling(tp))
+    illegal = find_illegal_alias(opt, ast_childidx(tp, 2));
+
+  if(illegal != NULL)
+  {
+    ast_setid(typeargs, TK_TYPEARGS);
+
+    for(ast_t* tp = missing;
+      (tp != NULL) && (ast_id(ast_childidx(tp, 2)) != TK_NONE);
+      tp = ast_sibling(tp))
+      ast_append(typeargs, ast_dup(illegal));
   }
 
-  return true;
+  return reify_defaults(typeparams, typeargs, true, opt);
 }
 
 static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
@@ -125,20 +290,26 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   AST_GET_CHILDREN(def, alias_id, typeparams, def_cap, provides);
 
   // Filling in a default type argument can unfold this reference before that
-  // walk gets to the alias. In the copy of the body, the name of a type
-  // parameter would find nothing, or a different type with the same name.
-  if((ast_id(typeparams) != TK_NONE) &&
-    ((pass_id)ast_checkflag(provides, AST_FLAG_PASS_MASK) <
-      PASS_NAME_RESOLUTION) &&
-    !resolve_alias_typeparams(opt, provides, typeparams))
-    return false;
+  // walk gets to the alias. In the copy of the body, a name would find nothing,
+  // or a different type with the same name, if it's a type parameter of the
+  // alias or if the alias is in another package.
+  if(((pass_id)ast_checkflag(provides, AST_FLAG_PASS_MASK) <
+      PASS_NAME_RESOLUTION) && !ast_checkflag(def, AST_FLAG_BODY_BOUND))
+  {
+    size_t steps = COMPLETE_SEARCH_STEPS;
+    bool complete = is_complete_alias(def, &steps);
+    ast_setflag(def, AST_FLAG_BODY_BOUND);
+
+    if(!bind_names(opt, provides, complete))
+      return false;
+  }
 
   if(!resolve_default_typeargs(opt, typeparams, typeargs, ast))
     return false;
 
   size_t written_args = ast_childcount(typeargs);
 
-  if(!reify_defaults(typeparams, typeargs, true, opt))
+  if(!fill_defaults(opt, typeparams, typeargs))
     return false;
 
   if(!names_typeargs(opt, typeargs))
@@ -282,8 +453,16 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
 
   set_default_cap(ast, def);
 
-  // We keep the actual module id for printing out in errors, etc.
-  ast_append(ast, mod_id);
+  // We keep the actual module id for printing out in errors, etc. An alias that
+  // unfolded to this type before it had a definition has left a place for it.
+  ast_setdata(mod_id, NULL);
+  ast_t* original_id = ast_childidx(ast, 5);
+
+  if(original_id != NULL)
+    ast_replace(&original_id, mod_id);
+  else
+    ast_append(ast, mod_id);
+
   ast_replace(&mod_id, module_id(def, opt));
 
   // Store our definition for later use.
@@ -294,7 +473,7 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
 
   size_t written = ast_childcount(typeargs);
 
-  if(!reify_defaults(typeparams, typeargs, true, opt))
+  if(!fill_defaults(opt, typeparams, typeargs))
     return false;
 
   if(!names_typeargs(opt, typeargs))
@@ -347,6 +526,11 @@ static ast_t* get_module_scope(pass_opt_t* opt, ast_t* scope, ast_t* ast)
 ast_t* names_def(ast_t* ast)
 {
   ast_t* def = (ast_t*)ast_data(ast);
+
+  if(def != NULL)
+    return def;
+
+  def = bound_def(ast);
 
   if(def != NULL)
     return def;
@@ -428,6 +612,11 @@ bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr)
 
   if(ast_id(cap) == TK_NONE)
     opt->check.stats.default_caps_count++;
+
+  ast_t* bound = bound_def(ast);
+
+  if(bound != NULL)
+    return names_nominal_def(opt, astp, bound, expr);
 
   ast_t* r_scope = get_module_scope(opt, scope, ast);
 

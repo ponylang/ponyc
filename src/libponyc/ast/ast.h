@@ -38,10 +38,19 @@ enum
   AST_FLAG_PRESERVE     = 0x2000, // Do not process
   AST_FLAG_RECURSE_1    = 0x4000,
   AST_FLAG_DONE_1       = 0x8000,
+  // On a TK_TYPE only. The recursion check of type aliases accepts the alias
+  // and each alias it refers to.
+  AST_FLAG_RECURSION_CHECKED = AST_FLAG_DONE_1,
   AST_FLAG_ERROR_1      = 0x10000,
   AST_FLAG_RECURSE_2    = 0x20000,
   AST_FLAG_DONE_2       = 0x40000,
+  // On a TK_TYPE only. The names in the alias's body mean the same types in a
+  // copy of the body.
+  AST_FLAG_BODY_BOUND = AST_FLAG_DONE_2,
   AST_FLAG_ERROR_2      = 0x80000,
+  // On a TK_TYPE only. Resolving the names in the alias's body needs neither a
+  // default type argument nor the alias itself.
+  AST_FLAG_BODY_COMPLETE = AST_FLAG_ERROR_2,
   AST_FLAG_JUMPS_AWAY   = 0x100000, // Jumps away (control flow) without a value.
   // On a type: some field may be unset.
   // On a TK_THIS, the bit is AST_FLAG_ASSUMED_COMPLETE.
