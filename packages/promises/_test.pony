@@ -10,6 +10,8 @@ actor \nodoc\ Main is TestList
     test(_TestFlattenNextFirstHasFulfillError)
     test(_TestFlattenNextHappyPath)
     test(_TestFlattenNextRejectFirst)
+    test(_TestFlattenNextRejectReturnsFulfilled)
+    test(_TestFlattenNextRejectReturnsRejected)
     test(_TestFlattenNextSecondHasFulfillError)
     test(_TestPromise)
     test(_TestPromiseAdd)
@@ -279,6 +281,48 @@ class \nodoc\ iso _TestFlattenNextRejectFirst is UnitTest
       _FlattenNextSecondPromise~fail_if_fulfill_is_called(h),
       _FlattenNextSecondPromise~reject_expected(h, second_reject)
     )
+
+    start.reject()
+
+class \nodoc\ iso _TestFlattenNextRejectReturnsFulfilled is UnitTest
+  """
+  The reject function of `flatten_next` can recover: if it returns a promise
+  that is fulfilled, so is the next promise.
+  """
+  fun name(): String =>
+    "promises/Promise.flatten_next_reject_returns_fulfilled"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(2_000_000_000)
+    let start = Promise[String]
+    start
+      .flatten_next[String](
+        _FlattenNextFirstPromise~fail_if_fulfill_is_called(h),
+        {(): Promise[String] => Promise[String] .> apply("recovered") })
+      .next[None](
+        _FlattenNextSecondPromise~successful_fulfill(h, "recovered"),
+        _FlattenNextSecondPromise~fail_if_reject_is_called(h))
+
+    start.reject()
+
+class \nodoc\ iso _TestFlattenNextRejectReturnsRejected is UnitTest
+  """
+  If the reject function of `flatten_next` returns a promise that is rejected,
+  so is the next promise.
+  """
+  fun name(): String =>
+    "promises/Promise.flatten_next_reject_returns_rejected"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(2_000_000_000)
+    let start = Promise[String]
+    start
+      .flatten_next[String](
+        _FlattenNextFirstPromise~fail_if_fulfill_is_called(h),
+        {(): Promise[String] => Promise[String] .> reject() })
+      .next[None](
+        _FlattenNextSecondPromise~fail_if_fulfill_is_called(h),
+        _FlattenNextSecondPromise~reject_expected(h, "rejected"))
 
     start.reject()
 
