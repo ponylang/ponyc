@@ -29,7 +29,7 @@ main.pony:49:15: this capture violates capabilities, because the match would nee
     main.pony:49:15: pattern type: (I[C iso] ref & TB ref)
     main.pony:49:23: only a ^ in a type argument keeps (TA[C iso^] ref & TB ref) and I[C iso] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
     main.pony:49:23: matching (TA[C iso^] ref & TB ref) with I[C iso] ref^ could violate capabilities
-    main.pony:49:23: matching ((TA[C iso^] ref & TB ref) | None val) with I[C iso] ref^ could violate capabilities
+    main.pony:49:36: matching (TA[C iso^] ref & TB ref) with (I[C iso] ref^ & TB ref^) could violate capabilities
     main.pony:49:36: matching ((TA[C iso^] ref & TB ref) | None val) with (I[C iso] ref^ & TB ref^) could violate capabilities
     main.pony:49:11: the match expression with the inadequate capability is here
 main.pony:52:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
