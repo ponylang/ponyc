@@ -11790,6 +11790,271 @@ TEST_F(MatchTypeTest, UnionOperandSplitBeforePatternIntersection)
   }
 }
 
+// A union can only be a member of an intersection through a type parameter: in
+// its constraint, or in what an iftype adds to it. #8899.
+static const char* const nested_union_types =
+  "trait T1\n"
+  "trait T2\n"
+  "trait T3\n"
+  "class A is (T1 & T3)\n"
+  "class B is (T2 & T3)\n"
+  "class C is (T1 & T2 & T3)\n"
+  "trait T4\n"
+  "class D is (T1 & T4)\n"
+  "interface HasF\n"
+  "  fun f()\n"
+  "interface HasG\n"
+  "  fun g()\n"
+  "interface HasFG\n"
+  "  fun f()\n"
+  "  fun g()\n"
+  "primitive P\n";
+
+TEST_F(MatchTypeTest, UnionInIntersectionOperandCanNeverMatch)
+{
+  const char* cases[] = {
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n",
+
+    "  fun f[X: (A ref | B ref), W: (T3 ref & X)](w: W) =>\n"
+    "    match w | let y: (T2 ref & T1 ref) => None end\n",
+
+    "  fun f[X: (A ref | B ref)](x: X) =>\n"
+    "    iftype X <: T3 ref then\n"
+    "      match x | let y: (T1 ref & T2 ref) => None end\n"
+    "    end\n",
+
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref)](w: this->W) =>\n"
+    "    match w | let y: (T1 box & T2 box) => None end\n",
+
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref), V: (W & T3 ref)](v: V) =>\n"
+    "    match v | let y: (T1 ref & T2 ref) => None end\n",
+
+    // Each of the four pairs of a class and a trait is ruled out.
+    "  fun f[X: (A ref | B ref), Y: (T1 ref | T2 ref), W: (X & Y)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n",
+
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref)](w: (W, U8)) =>\n"
+    "    match w | (let y: (T1 ref & T2 ref), let n: U8) => None end\n",
+
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref)](w: (W | None)) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n",
+
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref)](w: W) ? =>\n"
+    "    let y = w as (T1 ref & T2 ref)\n",
+
+    // C has both traits of the pattern, but it isn't a T4, so W is a D.
+    "  fun f[X: (C ref | D ref), W: (X & T4 ref)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n",
+
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref), Y: (T1 ref & T2 ref)](\n"
+    "    w: W)\n"
+    "  =>\n"
+    "    match w | let y: Y => None end\n",
+
+    // C isn't a T4, so Y is only a B.
+    "  fun f[Z: (C ref & T4 ref), Y: (B ref | Z), W: (Y & T3 ref)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n",
+
+    // No value can match, so the capability doesn't matter.
+    "  fun f[X: (A val | B val), W: (X & T3 val)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n"};
+
+  for(const char* c : cases)
+  {
+    std::string src = std::string(nested_union_types) + c;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "this pattern can never match");
+  }
+}
+
+TEST_F(MatchTypeTest, UnionInIntersectionOperandCanMatch)
+{
+  const char* cases[] = {
+    "  fun f[X: (A ref | C ref), W: (X & T3 ref)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n",
+
+    "  fun f[X: (A ref | T1 ref), W: (X & T3 ref)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n",
+
+    "  fun f[X: (A ref | C ref)](x: X) =>\n"
+    "    iftype X <: T3 ref then\n"
+    "      match x | let y: (T1 ref & T2 ref) => None end\n"
+    "    end\n",
+
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T3 ref) => None end\n",
+
+    // An object can have the methods of both interfaces.
+    "  fun f[X: (HasF ref | B ref), W: (X & HasG ref)](w: W) =>\n"
+    "    match w | let y: (HasFG ref & T1 ref) => None end\n"};
+
+  for(const char* c : cases)
+  {
+    std::string src = std::string(nested_union_types) + c;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(MatchTypeTest, UnionInIntersectionOperandCapabilityStaysDenied)
+{
+  std::string src = std::string(nested_union_types) +
+    "  fun f[X: (A val | C val), W: (X & T3 val)](w: W) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n";
+
+  TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+}
+
+// #8996: T3 #any alone could be a val, but only a C can match, and a C is a
+// ref.
+TEST_F(MatchTypeTest, CapabilitySetBesideUnionInOperandCompiles)
+{
+  const char* cases[][2] = {
+    {"[X: (B val | C ref), W: (X & T3 #any)]", "T1 ref"},
+    {"[X: (B val | C ref), W: (T3 #any & X)]", "T1 ref"},
+    {"[X: (B val | C ref), W: (X & T3 #read)]", "T1 ref"},
+    {"[X: (B val | C ref), W: (X & T3 #any)]", "C ref"},
+    {"[X: (A val | C ref), W: (X & T3 #any)]", "(T1 ref & T2 ref)"},
+    {"[X: (B val | C ref), W: (X & T3 #any)]", "(T1 ref | U8)"}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(nested_union_types) +
+      "  fun f" + c[0] + "(w: W) =>\n"
+      "    match w | let y: " + c[1] + " => None end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(MatchTypeTest, CapabilitySetBesideUnionInOperandStaysDenied)
+{
+  const char* cases[][2] = {
+    // A B can match, and it is a val.
+    {"[X: (B val | C ref), W: (X & T3 #any)]", "T2 ref"},
+    {"[X: (C val | C ref), W: (X & T3 #any)]", "T1 ref"},
+    {"[X: (B val | C ref), W: (X & T3 #any)]", "T1 val"},
+    // The T1 can be any class.
+    {"[X: (B val | T1 #read), W: (X & T3 #any)]", "T2 ref"},
+    // w is a tag if W is a C iso.
+    {"[X: (B val | C iso), W: (X & T3 #any)]", "T1 ref"},
+    {"[X: (A val | C box), W: (X & T3 #any)]", "(T1 ref & T2 ref)"}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(nested_union_types) +
+      "  fun f" + c[0] + "(w: W) =>\n"
+      "    match w | let y: " + c[1] + " => None end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+  }
+}
+
+// The result for a union in the pattern is recorded, and must be the same
+// inside an intersection and outside of it.
+TEST_F(MatchTypeTest, UnionInIntersectionPatternAndOperandCanNeverMatch)
+{
+  std::string src = std::string("trait T5\ntrait T6\n"
+    "type E is ((T1 ref & T2 ref) | T4 ref)\n") + nested_union_types +
+    "  fun f[X: (A ref | B ref), W: (X & T3 ref), V: (E & T6 ref)](w: W) =>\n"
+    "    match w | let y: (V | T5 ref) => None end\n";
+
+  TEST_ERRORS_1(src.c_str(), "this pattern can never match");
+}
+
+// The union has a member that can match, and one that can't.
+TEST_F(MatchTypeTest, UnionInIntersectionOperandLeavesOtherMembers)
+{
+  std::string src = std::string(nested_union_types) +
+    "  fun f[X: (A val | B val), W: (X & T3 val)](w: (W | C ref)) =>\n"
+    "    match w | let y: (T1 ref & T2 ref) => None end\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// Each type parameter adds a union, so the choices double with each one. Past
+// the limit, the match is accepted. Only the last union rules a choice out.
+TEST_F(MatchTypeTest, ManyUnionsInIntersectionOperandAreBounded)
+{
+  for(int unions : {4, 40})
+  {
+    std::string traits;
+    std::string all;
+    std::string params;
+    std::string members;
+
+    for(int i = 0; i < unions; i++)
+    {
+      std::string n = std::to_string(i);
+      traits += "trait UU" + n + "\ntrait VV" + n + "\n";
+      all += " & UU" + n + " & VV" + n;
+      params += "X" + n + ": (UU" + n + " ref | VV" + n + " ref), ";
+      members += "X" + n + " & ";
+    }
+
+    std::string src = traits +
+      "trait T1\n"
+      "trait T2\n"
+      "class A is (T1" + all + ")\n"
+      "class B is (T2" + all + ")\n"
+      "primitive P\n"
+      "  fun f[" + params + "Z: (A ref | B ref), W: (" + members + "Z)](\n"
+      "    w: W)\n"
+      "  =>\n"
+      "    match w | let y: (T1 ref & T2 ref) => None end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(unions == 4)
+    {
+      TEST_ERRORS_1(src.c_str(), "this pattern can never match");
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// Each constraint names the two before it, so the paths to T3 double with each
+// one.
+TEST_F(MatchTypeTest, DoublingConstraintsInMatchOperandAreBounded)
+{
+  std::string params = "VV0: T3 ref, UU0: T3 ref, ";
+
+  for(int i = 1; i <= 12; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string before = std::to_string(i - 1);
+    std::string both = ": (VV" + before + " & UU" + before + "), ";
+    params += "VV" + n + both + "UU" + n + both;
+  }
+
+  const char* cases[][2] = {
+    {"X: (A ref | C ref), W: (X & VV12)", "(T1 ref & T2 ref)"},
+    {"X: (A ref | C ref), Q: (VV12 & T1 ref & T2 ref), W: (X & T3 ref)",
+      "Q"}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(nested_union_types) +
+      "  fun f[" + params + c[0] + "](w: W) =>\n"
+      "    match w | let y: " + c[1] + " => None end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
 TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
 {
   const char* valid_src =

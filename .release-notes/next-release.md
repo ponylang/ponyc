@@ -303,7 +303,7 @@ primitive P
     end
 ```
 
-Neither `A` nor `B` provides both `T1` and `T2`, so the case could never match at runtime. `ponyc` now rejects these cases at compile time with `"this pattern can never match"`. Remove unreachable intersection cases, or include a concrete type in the union that provides every member of the intersection:
+Neither `A` nor `B` provides both `T1` and `T2`, so the case could never match at runtime. `ponyc` now rejects these cases at compile time with `"this pattern can never match"`. It does the same for a type parameter whose constraint combines a union with another type, such as `W: (X & T3)` where `X` is `(A | B)`, and for one that an `iftype` narrows that way. Remove unreachable intersection cases, or include a concrete type in the union that provides every member of the intersection:
 
 Before:
 
