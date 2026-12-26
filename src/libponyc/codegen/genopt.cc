@@ -196,7 +196,7 @@ public:
     // are never chained, so the makeMsgChains invariant still holds.) If we find
     // a marker, we bail out without modifying the block.
     // This match is by function name and deliberately does NOT go through
-    // findCallTo: findCallTo only considers calls tagged with "pony.msgsend"
+    // findCallTo: findCallTo only considers calls tagged with PONY_MD_MSGSEND
     // metadata, and the pony_chain calls makeMsgChains creates carry no such
     // metadata. A metadata-filtered check therefore misses chain-only output
     // and lets the pass re-run on an already-merged block.
@@ -328,7 +328,7 @@ public:
   {
     for(auto iter = start; iter != end; ++iter)
     {
-      if(iter->getMetadata("pony.msgsend") != NULL)
+      if(iter->getMetadata(PONY_MD_MSGSEND) != NULL)
       {
         auto call_base = dyn_cast<CallBase>(&*iter);
         if (!call_base)
@@ -368,7 +368,7 @@ public:
         auto prev = std::prev(src);
         src->moveBefore(dst);
 
-        if(prev->getMetadata("pony.msgsend") == NULL)
+        if(prev->getMetadata(PONY_MD_MSGSEND) == NULL)
           break;
 
         auto call_base = dyn_cast<CallBase>(&*prev);
@@ -565,7 +565,7 @@ static void keep_gc_entry_pairs(Module &module)
   SmallVector<Constant*, 32> entries;
   for(Function &collecting : module)
   {
-    Attribute attr = collecting.getFnAttribute("pony-gc-original");
+    Attribute attr = collecting.getFnAttribute(PONY_ATTR_GC_ORIGINAL);
     if(!attr.isValid() || collecting.isDeclaration())
       continue;
     if(Function* ordinary = module.getFunction(attr.getValueAsString()))
@@ -573,7 +573,7 @@ static void keep_gc_entry_pairs(Module &module)
       entries.push_back(ordinary);
       entries.push_back(&collecting);
     }
-    collecting.removeFnAttr("pony-gc-original");
+    collecting.removeFnAttr(PONY_ATTR_GC_ORIGINAL);
   }
   if(entries.empty())
     return;

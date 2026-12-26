@@ -8,6 +8,7 @@
 #include "gendesc.h"
 #include "genexpr.h"
 #include "gengc.h"
+#include "genopt.h"
 #include "genreference.h"
 #include "gentype.h"
 #include "../pass/names.h"
@@ -796,7 +797,7 @@ LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
     cm->gc_func = codegen_addfun(c, name, type, true);
     LLVMSetVisibility(cm->gc_func, LLVMHiddenVisibility);
     LLVMAttributeRef original = LLVMCreateStringAttribute(c->context,
-      "pony-gc-original", sizeof("pony-gc-original") - 1, m->full_name,
+      PONY_ATTR_GC_ORIGINAL, sizeof(PONY_ATTR_GC_ORIGINAL) - 1, m->full_name,
       (unsigned)strlen(m->full_name));
     LLVMAddAttributeAtIndex(cm->gc_func, LLVMAttributeFunctionIndex, original);
     if(gengc_method_recursive(m))
