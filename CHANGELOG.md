@@ -659,6 +659,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a large count making `Count` stop the program or write outside of its memory ([PR #8873](https://github.com/ponylang/ponyc/pull/8873))
 - Fix `Array` using memory that it doesn't have after a very large length ([PR #8872](https://github.com/ponylang/ponyc/pull/8872))
 - Fix broken source links for inherited methods in `pony-doc` ([PR #8879](https://github.com/ponylang/ponyc/pull/8879))
+- Fix garbage collection of objects beside a bare lambda in a union of tuples ([PR #8878](https://github.com/ponylang/ponyc/pull/8878))
 
 ### Added
 
