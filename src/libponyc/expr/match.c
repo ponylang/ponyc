@@ -1767,17 +1767,23 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
     ok = false;
   }
 
-  ast_t* r_type = convert_cap_and_ephemeral(pattern_type, ast_id(cap),
-    TK_EPHEMERAL, CAPENTRY_NEED, pattern);
-  errorframe_t info = NULL;
-
-  if(!is_subtype(pattern_type, r_type, &info, opt))
+  // A bare eq has no receiver.
+  if(ast_id(cap) != TK_AT)
   {
-    errorframe_t frame = NULL;
-    ast_error_frame(&frame, pattern, "eq cannot be called on this pattern");
-    errorframe_append(&frame, &info);
-    errorframe_report(&frame, opt->check.errors);
-    ok = false;
+    ast_t* r_type = convert_cap_and_ephemeral(pattern_type, ast_id(cap),
+      TK_EPHEMERAL, CAPENTRY_NEED, pattern);
+    errorframe_t info = NULL;
+
+    if(!is_subtype(pattern_type, r_type, &info, opt))
+    {
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, pattern, "eq cannot be called on this pattern");
+      errorframe_append(&frame, &info);
+      errorframe_report(&frame, opt->check.errors);
+      ok = false;
+    }
+
+    ast_free_unattached(r_type);
   }
 
   ast_t* param = ast_child(params);
@@ -1798,7 +1804,6 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
     pattern_type = NULL;
   }
 
-  ast_free_unattached(r_type);
   ast_free_unattached(r_fun);
   deferred_reify_free(fun);
 

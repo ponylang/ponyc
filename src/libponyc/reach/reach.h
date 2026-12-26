@@ -98,8 +98,8 @@ struct reach_method_t
 
   // Placeholder in r_methods for a non-conflict bare method on an intersection
   // (or a union containing one). Stored only in r_methods with NULL
-  // mangled_name, params, and result and false noalloc; call and `addressof`
-  // methods are created separately in r_mangled.
+  // mangled_name, params, and result and false noalloc; call, value pattern and
+  // `addressof` methods are created separately in r_mangled.
   bool bare_isect_anchor;
 
   // For a concrete type's own method, true if the method has `noalloc`
@@ -490,8 +490,8 @@ deferred_reification_t* reach_selected_method(ast_t* type, token_id cap,
  * entry has `cap == TK_AT`) on an intersection or a union containing one, the
  * returned entry is a `bare_isect_anchor` placeholder (`mangled_name`,
  * `params`, and `result` are NULL); callers must resolve it with
- * `reach_bare_call_method` or `reach_funptr_method` before reading signature
- * or codegen fields.
+ * `reach_bare_call_method`, `reach_pattern_eq_method` or `reach_funptr_method`
+ * before reading signature or codegen fields.
  */
 reach_method_t* reach_method(reach_type_t* t, token_id cap,
   const char* name, ast_t* typeargs, pass_opt_t* opt);
@@ -520,6 +520,16 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
  */
 reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* call,
+  pass_opt_t* opt);
+
+/**
+ * The eq method that a match calls for the value pattern `pattern`, whose
+ * reified type has the reach type `t` and dispatches with `cap`. If the method
+ * is a `bare_isect_anchor`, returns a method in `r_mangled` with the parameter
+ * type that the pattern was checked with, which reach adds the first time.
+ */
+reach_method_t* reach_pattern_eq_method(reach_t* r, reach_type_t* t,
+  token_id cap, deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt);
 
 reach_method_name_t* reach_method_name(reach_type_t* t,
