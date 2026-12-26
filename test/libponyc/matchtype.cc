@@ -8685,20 +8685,20 @@ TEST_F(MatchTypeTest, AsDenialNotesStoppedOverlapCheck)
 // Capture checks. A capture that needs an ephemeral operand fails on a
 // non-ephemeral operand that can match it. Where the check of whether the
 // two can share a value stopped before it decided, the failure isn't
-// definite, so the error says the capture may be unsound.
+// definite, so the error says the capture may be unsound. These tests use
+// viewpoint-adapted `this->` captures inside `fun box` so the match capability
+// check accepts them and the capture soundness check decides them.
 
 static const char* const may_be_unsound = "this capture may be unsound";
 static const char* const is_unsound = "this capture is unsound";
-static const char* const layout_error =
-  "the compiler can't yet match a whole tuple";
 
 TEST_F(MatchTypeTest, CaptureOnStoppedOverlapMayBeUnsound)
 {
   std::string src = with_stop_prelude(
-    "primitive Q\n"
-    "  fun f(x: (GrowBare[P1] iso | None)) =>\n"
+    "class Q\n"
+    "  fun box f(x: (GrowBare[P1] iso | None)) =>\n"
     "    match x\n"
-    "    | let t: LoopI iso => None\n"
+    "    | let t: this->LoopI iso => None\n"
     "    end");
 
   DO(test_expected_error_with_frame(src.c_str(), "expr", may_be_unsound,
@@ -8708,10 +8708,10 @@ TEST_F(MatchTypeTest, CaptureOnStoppedOverlapMayBeUnsound)
 TEST_F(MatchTypeTest, CaptureOnStoppedOverlapOfConsumedOperand)
 {
   std::string src = with_stop_prelude(
-    "primitive Q\n"
-    "  fun f(x: (GrowBare[P1] iso | None)) =>\n"
+    "class Q\n"
+    "  fun box f(x: (GrowBare[P1] iso | None)) =>\n"
     "    match consume x\n"
-    "    | let t: LoopI iso => None\n"
+    "    | let t: this->LoopI iso => None\n"
     "    end");
 
   TEST_COMPILE(src.c_str());
@@ -8723,10 +8723,10 @@ TEST_F(MatchTypeTest, CaptureOnStoppedOverlapOfConsumedOperand)
 static std::string union_arms_src(const char* operand)
 {
   return with_stop_prelude((std::string(
-    "primitive Q\n"
-    "  fun f(x: ") + operand + ") =>\n"
+    "class Q\n"
+    "  fun box f(x: ") + operand + ") =>\n"
     "    match x\n"
-    "    | (let a: LoopI iso, let b: U8) => None\n"
+    "    | (let a: this->LoopI iso, let b: U8) => None\n"
     "    end").c_str());
 }
 
@@ -8746,32 +8746,31 @@ TEST_F(MatchTypeTest, CaptureUnionArmDefiniteFailureWinsReversed)
 
 // A capture of a tuple type. Position 0 can't be proved disjoint from its
 // operand element, because that check stops, so it can't exempt position 1,
-// whose definite failure becomes one that isn't definite. The subtype check
-// of the whole tuple against T stops too, so the capture also gets the layout
-// error. With a position 0 that can't match, position 1 is exempt, and the
-// union's other member matches the case.
+// whose definite failure becomes one that isn't definite. With a position 0
+// that can't match, position 1 is exempt, and the union's other member matches
+// the case.
 TEST_F(MatchTypeTest, TupleCaptureEarlierStoppedPositionMarksLater)
 {
   std::string src = with_stop_prelude(
-    "type T is (LoopI box, LoopI iso)\n"
-    "primitive Q\n"
-    "  fun f(x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "type T[A] is (LoopI box, A)\n"
+    "class Q\n"
+    "  fun box f(x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
     "    match x\n"
-    "    | let t: T => None\n"
+    "    | let t: T[this->LoopI iso] => None\n"
     "    end");
 
-  const char* errs[] = {may_be_unsound, layout_error, NULL};
+  const char* errs[] = {may_be_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, TupleCaptureEarlierDisjointPositionExemptsLater)
 {
   std::string src = with_stop_prelude(
-    "type T is (LoopI box, LoopI iso)\n"
-    "primitive Q\n"
-    "  fun f(x: ((D box, C iso) | (C box, C iso^))) =>\n"
+    "type T[A] is (LoopI box, A)\n"
+    "class Q\n"
+    "  fun box f(x: ((D box, C iso) | (C box, C iso^))) =>\n"
     "    match x\n"
-    "    | let t: T => None\n"
+    "    | let t: T[this->LoopI iso] => None\n"
     "    end");
 
   TEST_COMPILE(src.c_str());
@@ -8781,10 +8780,10 @@ TEST_F(MatchTypeTest, TupleCaptureEarlierDisjointPositionExemptsLater)
 TEST_F(MatchTypeTest, TuplePatternEarlierStoppedPositionMarksLater)
 {
   std::string src = with_stop_prelude(
-    "primitive Q\n"
-    "  fun f(x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "class Q\n"
+    "  fun box f(x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
     "    match x\n"
-    "    | (let a: LoopI box, let b: LoopI iso) => None\n"
+    "    | (let a: LoopI box, let b: this->LoopI iso) => None\n"
     "    end");
 
   const char* errs[] = {may_be_unsound, NULL};
@@ -8803,19 +8802,20 @@ TEST_F(MatchTypeTest, TuplePatternStoppedPositionMarksLaterPatterns)
     const char* error;
   } shapes[] = {
     {"((GrowBare[P1] box, C iso) | (C box, C iso^))",
-      "(let a: LoopI box, V)", may_be_unsound},
+      "(let a: LoopI box, V[this->LoopI iso])", may_be_unsound},
     {"((GrowBare[P1] box, (C iso, U8)) | (C box, (C iso^, U8)))",
-      "(let a: LoopI box, (let b: LoopI iso, let c: U8))", may_be_unsound},
-    {"((C box, C iso) | (C box, C iso^))", "(let a: LoopI box, V)",
-      is_unsound}};
+      "(let a: LoopI box, (let b: this->LoopI iso, let c: U8))",
+      may_be_unsound},
+    {"((C box, C iso) | (C box, C iso^))",
+      "(let a: LoopI box, V[this->LoopI iso])", is_unsound}};
 
   for(auto& shape : shapes)
   {
     std::string src = with_stop_prelude((std::string(
-      "class V\n"
-      "  fun eq(that: LoopI iso): Bool => false\n"
-      "primitive Q\n"
-      "  fun f(x: ") + shape.operand + ") =>\n"
+      "class V[A]\n"
+      "  fun eq(that: A): Bool => false\n"
+      "class Q\n"
+      "  fun box f(x: ") + shape.operand + ") =>\n"
       "    match x\n"
       "    | " + shape.pattern + " => None\n"
       "    end").c_str());
@@ -8833,13 +8833,13 @@ TEST_F(MatchTypeTest, TuplePatternStoppedPositionMarksLaterPatterns)
 // no error says that a capture is unsound.
 TEST_F(MatchTypeTest, UndecidedPositionMarksLaterPositions)
 {
-  for(const char* pattern : {"let t: T",
-    "((let a: LoopI iso, let b: U8), let c: LoopI iso)"})
+  for(const char* pattern : {"let t: T[this->LoopI iso]",
+    "((let a: this->LoopI iso, let b: U8), let c: this->LoopI iso)"})
   {
     std::string src = with_stop_prelude((std::string(
-      "type T is ((LoopI iso, U8), LoopI iso)\n"
-      "primitive Q\n"
-      "  fun f(x: ((GrowBare[P1] iso, U8), C iso)) =>\n"
+      "type T[A] is ((A, U8), A)\n"
+      "class Q\n"
+      "  fun box f(x: ((GrowBare[P1] iso, U8), C iso)) =>\n"
       "    match x\n"
       "    | ") + pattern + " => None\n"
       "    end").c_str());
@@ -8862,10 +8862,10 @@ TEST_F(MatchTypeTest, UndecidedPositionMarksLaterPositions)
 TEST_F(MatchTypeTest, TuplePatternEarlierDisjointPositionExemptsLater)
 {
   std::string src = with_stop_prelude(
-    "primitive Q\n"
-    "  fun f(x: ((D box, C iso) | (C box, C iso^))) =>\n"
+    "class Q\n"
+    "  fun box f(x: ((D box, C iso) | (C box, C iso^))) =>\n"
     "    match x\n"
-    "    | (let a: LoopI box, let b: LoopI iso) => None\n"
+    "    | (let a: LoopI box, let b: this->LoopI iso) => None\n"
     "    end");
 
   TEST_COMPILE(src.c_str());
@@ -8894,11 +8894,11 @@ static std::string constraint_chain(size_t links, const char* cap,
 static std::string constraint_chain_src(size_t links)
 {
   return with_stop_prelude((
-    "primitive Q\n"
-    "  fun f[" + constraint_chain(links, "#send", "iso") +
+    "class Q\n"
+    "  fun box f[" + constraint_chain(links, "#send", "iso") +
     "](x: (A1 | None)) =>\n"
     "    match x\n"
-    "    | (let a: LoopI iso, let b: Any tag) => None\n"
+    "    | (let a: this->LoopI iso, let b: Any tag) => None\n"
     "    else None\n"
     "    end").c_str());
 }
@@ -8926,9 +8926,9 @@ static std::string isect_tuple_src(const std::string& params,
   return with_stop_prelude((std::string(
     "interface E\n"
     "class \\nosupertype\\ N\n"
-    "type T[A] is ") + tuple_type + "\n"
-    "primitive Q\n"
-    "  fun f[" + params + "](x: ((Any iso & E iso) | " + other + ")) =>\n"
+    "type T[A, B] is ") + tuple_type + "\n"
+    "class Q\n"
+    "  fun box f[" + params + "](x: ((Any iso & E iso) | " + other + ")) =>\n"
     "    match x\n"
     "    | " + pattern + " => None\n"
     "    else None\n"
@@ -8944,48 +8944,48 @@ static std::string isect_tuple_src(const std::string& params,
 static std::string isect_own_src(size_t links, const char* pattern)
 {
   return isect_tuple_src(constraint_chain(links, "#send", "iso"),
-    "(A, Any tag)", "(C iso^, U8)", pattern);
+    "(A, B)", "(C iso^, U8)", pattern);
 }
 
 TEST_F(MatchTypeTest, IsectProjectionStoppedOwnPositionNotDefinite)
 {
-  std::string src = isect_own_src(16, "(let a: A1, let b: Any tag)");
+  std::string src = isect_own_src(16, "(let a: this->A1, let b: Any tag)");
   const char* errs[] = {may_be_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefinite)
 {
-  std::string src = isect_own_src(15, "(let a: A1, let b: Any tag)");
+  std::string src = isect_own_src(15, "(let a: this->A1, let b: Any tag)");
   const char* errs[] = {is_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionStoppedOwnPositionNotDefiniteCapture)
 {
-  std::string src = isect_own_src(16, "let t: T[A1]");
+  std::string src = isect_own_src(16, "let t: T[this->A1, Any tag]");
   const char* errs[] = {may_be_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefiniteCapture)
 {
-  std::string src = isect_own_src(15, "let t: T[A1]");
+  std::string src = isect_own_src(15, "let t: T[this->A1, Any tag]");
   const char* errs[] = {is_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExempt)
 {
-  std::string src = isect_tuple_src("X", "(A, Any tag)", "(N iso^, U8)",
-    "(let a: N iso, let b: Any tag)");
+  std::string src = isect_tuple_src("X", "(A, B)", "(N iso^, U8)",
+    "(let a: this->N iso, let b: Any tag)");
   TEST_COMPILE(src.c_str());
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExemptCapture)
 {
-  std::string src = isect_tuple_src("X", "(A, Any tag)", "(N iso^, U8)",
-    "let t: T[N iso]");
+  std::string src = isect_tuple_src("X", "(A, B)", "(N iso^, U8)",
+    "let t: T[this->N iso, Any tag]");
   TEST_COMPILE(src.c_str());
 }
 
@@ -8995,33 +8995,35 @@ TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExemptCapture)
 static std::string isect_later_src(size_t links, const char* pattern)
 {
   return isect_tuple_src(constraint_chain(links, "#any", "tag"),
-    "(A, LoopI iso)", "(C tag, C iso^)", pattern);
+    "(A, B)", "(C tag, C iso^)", pattern);
 }
 
 TEST_F(MatchTypeTest, IsectProjectionStoppedEarlierPositionMarksLater)
 {
-  std::string src = isect_later_src(16, "(let a: A1, let b: LoopI iso)");
+  std::string src = isect_later_src(16,
+    "(let a: A1, let b: this->LoopI iso)");
   const char* errs[] = {may_be_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDecidedEarlierPositionLeavesLaterDefinite)
 {
-  std::string src = isect_later_src(15, "(let a: A1, let b: LoopI iso)");
+  std::string src = isect_later_src(15,
+    "(let a: A1, let b: this->LoopI iso)");
   const char* errs[] = {is_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDisjointEarlierPositionExemptsLater)
 {
-  std::string src = isect_tuple_src("X", "(A, LoopI iso)", "(N tag, C iso^)",
-    "(let a: N tag, let b: LoopI iso)");
+  std::string src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
+    "(let a: N tag, let b: this->LoopI iso)");
   TEST_COMPILE(src.c_str());
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedEarlierPositionMarksLater)
 {
-  std::string src = isect_later_src(16, "let t: T[A1]");
+  std::string src = isect_later_src(16, "let t: T[A1, this->LoopI iso]");
   const char* errs[] = {may_be_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
@@ -9029,15 +9031,15 @@ TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedEarlierPositionMarksLater)
 TEST_F(MatchTypeTest,
   IsectProjectionCaptureDecidedEarlierPositionLeavesLaterDefinite)
 {
-  std::string src = isect_later_src(15, "let t: T[A1]");
+  std::string src = isect_later_src(15, "let t: T[A1, this->LoopI iso]");
   const char* errs[] = {is_unsound, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureDisjointEarlierPositionExemptsLater)
 {
-  std::string src = isect_tuple_src("X", "(A, LoopI iso)", "(N tag, C iso^)",
-    "let t: T[N tag]");
+  std::string src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
+    "let t: T[N tag, this->LoopI iso]");
   TEST_COMPILE(src.c_str());
 }
 
@@ -9046,11 +9048,11 @@ TEST_F(MatchTypeTest, IsectProjectionCaptureDisjointEarlierPositionExemptsLater)
 TEST_F(MatchTypeTest, TupleCaptureFailsAfterPositionThatMayMatch)
 {
   std::string src = with_stop_prelude(
-    "type T is (LoopI box, LoopI iso)\n"
-    "primitive Q\n"
-    "  fun f(x: ((C box, C iso) | (C box, C iso^))) =>\n"
+    "type T[A] is (LoopI box, A)\n"
+    "class Q\n"
+    "  fun box f(x: ((C box, C iso) | (C box, C iso^))) =>\n"
     "    match x\n"
-    "    | let t: T => None\n"
+    "    | let t: T[this->LoopI iso] => None\n"
     "    end");
 
   const char* errs[] = {is_unsound, NULL};
@@ -9062,10 +9064,10 @@ TEST_F(MatchTypeTest, TupleCaptureFailsAfterPositionThatMayMatch)
 TEST_F(MatchTypeTest, TuplePatternExemptsMemberThatIsNoTuple)
 {
   std::string src = with_stop_prelude(
-    "primitive Q\n"
-    "  fun f(x: (C iso | (C box, C iso^))) =>\n"
+    "class Q\n"
+    "  fun box f(x: (C iso | (C box, C iso^))) =>\n"
     "    match x\n"
-    "    | (let a: LoopI box, let b: LoopI iso) => None\n"
+    "    | (let a: LoopI box, let b: this->LoopI iso) => None\n"
     "    else None\n"
     "    end");
 
@@ -9111,10 +9113,10 @@ TEST_F(MatchTypeTest, WholeTupleLayoutWaitsForReceiver)
 TEST_F(MatchTypeTest, IsectCaptureOnStoppedOverlapMayBeUnsound)
 {
   std::string src = with_stop_prelude(
-    "primitive Q\n"
-    "  fun f(x: GrowBare[P1] iso) =>\n"
+    "class Q\n"
+    "  fun box f(x: GrowBare[P1] iso) =>\n"
     "    match x\n"
-    "    | let t: (Any iso & LoopI iso) => None\n"
+    "    | let t: (this->Any iso & this->LoopI iso) => None\n"
     "    end");
 
   const char* errs[] = {may_be_unsound, NULL};
@@ -9125,11 +9127,11 @@ TEST_F(MatchTypeTest, IsectCaptureWithAliasOnStoppedOverlapMayBeUnsound)
 {
   std::string src = with_stop_prelude(
     "interface E\n"
-    "type Tops is (Any iso & E iso)\n"
-    "primitive Q\n"
-    "  fun f(x: GrowBare[P1] iso) =>\n"
+    "type Tops[A, B] is (A & B)\n"
+    "class Q\n"
+    "  fun box f(x: GrowBare[P1] iso) =>\n"
     "    match x\n"
-    "    | let t: (Tops & LoopI iso) => None\n"
+    "    | let t: (Tops[this->Any iso, this->E iso] & this->LoopI iso) => None\n"
     "    end");
 
   const char* errs[] = {may_be_unsound, NULL};
@@ -9139,10 +9141,10 @@ TEST_F(MatchTypeTest, IsectCaptureWithAliasOnStoppedOverlapMayBeUnsound)
 TEST_F(MatchTypeTest, IsectCaptureOnDisjointMemberCompiles)
 {
   std::string src = with_stop_prelude(
-    "primitive Q\n"
-    "  fun f(x: (D iso | C iso^)) =>\n"
+    "class Q\n"
+    "  fun box f(x: (D iso | C iso^)) =>\n"
     "    match x\n"
-    "    | let t: (Any iso & LoopI iso) => None\n"
+    "    | let t: (this->Any iso & this->LoopI iso) => None\n"
     "    end");
 
   TEST_COMPILE(src.c_str());
@@ -10953,30 +10955,11 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
     "  fun f[T](x: A val): T^ ? =>\n"
     "    x as T^\n",
 
-    "trait Tr\n"
-    "class A is Tr\n"
-    "primitive P\n"
-    "  fun f(x: (A iso | None)): Tr iso^ ? =>\n"
-    "    x as Tr iso^\n",
-
-    "trait Tr\n"
-    "class A is Tr\n"
-    "primitive P\n"
-    "  fun f(x: (A trn | None)): Tr trn^ ? =>\n"
-    "    x as Tr trn^\n",
-
     "class A\n"
     "type Eph[X: Any #any] is X^\n"
     "class C\n"
     "  fun box f(x: (this->A iso | None)): Eph[this->A iso] ? =>\n"
     "    x as Eph[this->A iso]\n",
-
-    "trait I1\n"
-    "trait I2\n"
-    "class A is (I1 & I2)\n"
-    "primitive P\n"
-    "  fun f(x: (A iso | None)): (I1 iso^ & I2 iso^) ? =>\n"
-    "    x as (I1 iso^ & I2 iso^)\n",
 
     "interface I1\n"
     "interface I2\n"
@@ -10995,6 +10978,25 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
 
   // Rejected earlier by is_matchtype ("this capture violates capabilities").
   const char* cap_cases[] = {
+    "trait Tr\n"
+    "class A is Tr\n"
+    "primitive P\n"
+    "  fun f(x: (A iso | None)): Tr iso^ ? =>\n"
+    "    x as Tr iso^\n",
+
+    "trait Tr\n"
+    "class A is Tr\n"
+    "primitive P\n"
+    "  fun f(x: (A trn | None)): Tr trn^ ? =>\n"
+    "    x as Tr trn^\n",
+
+    "trait I1\n"
+    "trait I2\n"
+    "class A is (I1 & I2)\n"
+    "primitive P\n"
+    "  fun f(x: (A iso | None)): (I1 iso^ & I2 iso^) ? =>\n"
+    "    x as (I1 iso^ & I2 iso^)\n",
+
     "class A\n"
     "primitive P\n"
     "  fun f[T: A #send*](x: (T! | None)): T ? =>\n"
@@ -11179,4 +11181,193 @@ TEST_F(MatchTypeTest, TypeArgumentsThatDifferInAUnionMemberNeverMatch)
       DO(test_expected_errors(src.c_str(), "expr", errs));
     }
   }
+}
+
+TEST_F(MatchTypeTest, MatchNonEphemeralOperandAgainstTraitAndInterfaceRejected)
+{
+  const char* prelude =
+    "trait T\n"
+    "trait U\n"
+    "interface I\n"
+    "interface J\n"
+    "class A is T\n";
+
+  // Each rejected case uses a non-ephemeral iso or trn operand against a trait
+  // or interface pattern that requires an ephemeral capability. All must fail
+  // with a capability error and the consume hint.
+  const char* rejected_with_hint[] = {
+    "primitive P\n  fun f(x: A iso) => match x | let y: T val => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: T ref => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: T box => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: T iso => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: T trn => None end\n",
+    "primitive P\n  fun f(x: A trn) => match x | let y: T val => None end\n",
+    "primitive P\n  fun f(x: A trn) => match x | let y: T ref => None end\n",
+    "primitive P\n  fun f(x: A trn) => match x | let y: T trn => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: I val => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: I ref => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: I box => None end\n",
+    "primitive P\n  fun f(x: A iso) => match x | let y: I iso => None end\n",
+    "primitive P\n  fun f(x: A trn) => match x | let y: I val => None end\n",
+    "primitive P\n  fun f(x: A trn) => match x | let y: I ref => None end\n",
+    "primitive P\n  fun f(x: A trn) => match x | let y: I trn => None end\n",
+    "primitive P\n  fun f(x: T iso) => match x | let y: U val => None end\n",
+    "primitive P\n  fun f(x: T iso) => match x | let y: U ref => None end\n",
+    "primitive P\n  fun f(x: T iso) => match x | let y: U box => None end\n",
+    "primitive P\n  fun f(x: T iso) => match x | let y: U iso => None end\n",
+    "primitive P\n  fun f(x: T trn) => match x | let y: U val => None end\n",
+    "primitive P\n  fun f(x: T trn) => match x | let y: U ref => None end\n",
+    "primitive P\n  fun f(x: T trn) => match x | let y: U trn => None end\n",
+    "primitive P\n  fun f(x: I iso) => match x | let y: J val => None end\n",
+    "primitive P\n  fun f(x: I iso) => match x | let y: J ref => None end\n",
+    "primitive P\n  fun f(x: I iso) => match x | let y: J box => None end\n",
+    "primitive P\n  fun f(x: I iso) => match x | let y: J iso => None end\n",
+    "primitive P\n  fun f(x: I trn) => match x | let y: J val => None end\n",
+    "primitive P\n  fun f(x: I trn) => match x | let y: J ref => None end\n",
+    "primitive P\n  fun f(x: I trn) => match x | let y: J trn => None end\n",
+    "primitive P\n  fun f(x: A iso): T val ? => x as T val\n",
+    "primitive P\n  fun f(x: A iso): T ref ? => x as T ref\n",
+    "primitive P\n  fun f(x: A iso): T iso^ ? => x as T iso^\n",
+    "primitive P\n  fun f(x: A trn): T val ? => x as T val\n",
+    "primitive P\n  fun f(x: T iso): U val ? => x as U val\n",
+    "primitive P\n  fun f(x: I iso): J val ? => x as J val\n",
+  };
+
+  for(const char* body : rejected_with_hint)
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(prelude) + body;
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "this capture violates capabilities",
+      "Perhaps you meant to consume this variable"));
+    TearDown();
+    SetUp();
+  }
+
+  // Consumed operands and non-upgrading capability matches compile.
+  std::string ok_src = std::string(prelude) +
+    "primitive P\n"
+    "  fun ok1(x: A iso) => match consume x | let y: T val => None end\n"
+    "  fun ok2(x: A iso) => match consume x | let y: T ref => None end\n"
+    "  fun ok3(x: A iso) => match consume x | let y: T box => None end\n"
+    "  fun ok4(x: A iso) => match consume x | let y: T iso => None end\n"
+    "  fun ok5(x: A trn) => match consume x | let y: T val => None end\n"
+    "  fun ok6(x: A trn) => match consume x | let y: T ref => None end\n"
+    "  fun ok7(x: A trn) => match consume x | let y: T trn => None end\n"
+    "  fun ok8(x: A iso) => match consume x | let y: I val => None end\n"
+    "  fun ok9(x: T iso) => match consume x | let y: U val => None end\n"
+    "  fun ok10(x: T trn) => match consume x | let y: U val => None end\n"
+    "  fun ok11(x: I iso) => match consume x | let y: J val => None end\n"
+    "  fun ok12(x: (A iso | None)): T val ? => (consume x) as T val\n"
+    "  fun ok13(x: (A iso | None)): T iso^ ? => (consume x) as T iso^\n"
+    "  fun ok14(x: A iso) => match x | let y: T tag => None end\n"
+    "  fun ok15(x: A trn) => match x | let y: T box => None end\n"
+    "  fun ok16(x: A trn) => match x | let y: T tag => None end\n";
+
+  TEST_COMPILE(ok_src.c_str());
+}
+
+TEST_F(MatchTypeTest, MatchNonEphemeralTypeParamAgainstSameTypeParamRejected)
+{
+  const char* prelude =
+    "class Foo\n"
+    "class Holder[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n";
+
+  // Plain and cap-series non-ephemeral typeparam matches against the same
+  // typeparam fail with the consume hint.
+  const char* rejected_with_hint[] = {
+    "primitive P\n"
+    "  fun f[A: Any #send](x: A) => match x | let y: A => None end\n",
+    "primitive P\n"
+    "  fun f[A: Foo iso](x: A) => match x | let y: A => None end\n",
+    "primitive P\n"
+    "  fun f[A: Foo trn](x: A) => match x | let y: A => None end\n",
+    "primitive P\n"
+    "  fun f[A: Foo #send](h: Holder[A] ref) =>\n"
+    "    match h.item | let y: A => None end\n",
+    "primitive P\n"
+    "  fun f[A: Foo #any](x: A): A^ ? => x as A^\n",
+    "primitive P\n"
+    "  fun f[A: Foo #any*](x: A!) => match x | let y: A! => None end\n",
+  };
+
+  for(const char* body : rejected_with_hint)
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(prelude) + body;
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "this capture violates capabilities",
+      "Perhaps you meant to consume this variable"));
+    TearDown();
+    SetUp();
+  }
+
+  // Operands where consuming does not recover the required capability (such as
+  // non-ephemeral trn matched against iso, or already-aliased operands) must
+  // not emit the consume hint.
+  const char* rejected_no_hint[] = {
+    "trait T\n"
+    "class C is T\n"
+    "primitive P\n"
+    "  fun f(x: C trn) => match x | let y: T iso => None end\n",
+    "trait T\n"
+    "trait U\n"
+    "primitive P\n"
+    "  fun f(x: T iso!) => match x | let y: U val => None end\n",
+    "trait T\n"
+    "trait U\n"
+    "primitive P\n"
+    "  fun f(x: T trn!) => match x | let y: U val => None end\n",
+    "primitive P\n"
+    "  fun f[A: Foo #send](x: A!) => match x | let y: A => None end\n",
+    "type Al[Z: Any #any*] is Z!\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any*](x: Al[A!]) => match x | let y: A! => None end\n",
+  };
+
+  for(const char* body : rejected_no_hint)
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(prelude) + body;
+    TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      {
+        ASSERT_EQ(nullptr, strstr(f->msg, "Perhaps you meant to consume"))
+          << body;
+      }
+    }
+
+    TearDown();
+    SetUp();
+  }
+
+  // Consumed typeparam operands compile.
+  std::string ok_src = std::string(prelude) +
+    "primitive P\n"
+    "  fun ok1[A: Any #send](x: A) => match consume x | let y: A => None end\n"
+    "  fun ok2[A: Foo iso](x: A) => match consume x | let y: A => None end\n"
+    "  fun ok3[A: Foo trn](x: A) => match consume x | let y: A => None end\n"
+    "  fun ok4[A: Foo #any](x: (A | None)): A^ ? => (consume x) as A^\n"
+    "  fun ok5[A: Foo #any*](x: A!) => match consume x | let y: A! => None end\n";
+
+  TEST_COMPILE(ok_src.c_str());
+}
+
+TEST_F(MatchTypeTest, MatchEntityIsoAgainstTraitStoppedOverlapViolatesCap)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | None)) =>\n"
+    "    match x\n"
+    "    | let t: LoopI iso => None\n"
+    "    end");
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this capture violates capabilities", stopped_note));
 }

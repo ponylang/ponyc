@@ -242,8 +242,9 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Foo #any*](y: (A! | None)) =>\n"
     "    match y | let x: A! => None end\n",
-    "this capture is unsound: the capture type can grant capabilities that "
-    "require an ephemeral match operand"},
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
   star_program_t{"MatchOnAnotherTypeParam",
     "interface Maybe[A: Foo #any*]\n"
     "  fun ref next(): (A | None)\n"
@@ -317,8 +318,9 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "type Moved[Z: Any #any*] is Z^\n"
     "primitive P\n"
     "  fun f[A: X #any*](y: (A! | None)): Moved[A!] ? => y as Moved[A!]\n",
-    "this capture is unsound: the capture type can grant capabilities that "
-    "require an ephemeral match operand"},
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"},
   star_program_t{"ViewpointOfAConstrainedAlias",
     "primitive P\n"
     "  fun f[A: X #send*, B: A!](p: {(): val->B!} box): val->A! => p()\n",

@@ -376,7 +376,7 @@ TEST_F(ViewpointWholeTypeTest, AliasOfViewTypeArgumentRejected)
 TEST_F(ViewpointWholeTypeTest, MatchOfAliasOfConsumedReadRejected)
 {
   // Matching the alias of a read through a consumed iso can't capture an
-  // iso->A: the capture check applies the record to each capability.
+  // iso->A: the match check applies the record to each capability.
   const char* src =
     "class Counter\n"
     "  var n: U64 = 0\n"
@@ -394,7 +394,7 @@ TEST_F(ViewpointWholeTypeTest, MatchOfAliasOfConsumedReadRejected)
     "    end";
 
   DO(expect_errors_at(src, {
-    {13, "this capture is unsound: the capture type can grant capabilities that require an ephemeral match operand"}}));
+    {13, "this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, MatchOfNestedAliasAsRefRejected)

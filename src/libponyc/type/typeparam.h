@@ -254,8 +254,8 @@ capset_t typeparam_capset(ast_t* typeparam);
  * TK_TYPEPARAM) can have from its declared constraints, ignoring `iftype` and
  * guard narrowings. Adds `iso^` whenever `iso` is permitted (and vice versa),
  * and `trn^` whenever `trn` is permitted (and vice versa), under #1931.
- * Callers that also account for `iso`/`iso!` on `tag` and `trn`/`trn!` on
- * `box` under #1931 and #7012 expand the result with
+ * Callers that also account for `iso` (#1931) and `iso!` on `tag`, and `trn`
+ * (#1931) and `trn!` on `box`, expand the result with
  * `capset_permitted_members`. Returns CAPSET_NONE for an unsatisfiable
  * intersection constraint.
  */

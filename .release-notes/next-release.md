@@ -17697,8 +17697,6 @@ end
 
 Matching or casting a union containing `Any trn!` against a tuple pattern (such as `(Any trn! | (Foo box, NoSup iso))` matched against `(Foo box, NoSup iso)`) now treats `Any trn!` as `box` rather than `trn`, accepting valid tuple matches that previously failed.
 
-Casting or matching a non-ephemeral `iso` or `trn` operand against a trait or interface `val`, `ref`, or `box` target remains tracked in [ponylang/ponyc#7012](https://github.com/ponylang/ponyc/issues/7012).
-
 ## Fix release builds rejecting bare `\noalloc\` calls on intersections
 
 Release builds could reject a valid `\noalloc\` call to a bare method on an intersection when a member with wider parameter or result types appeared before a narrower member, such as `(I & T)` instead of `(T & I)`. In the example below, `P.f` allocated a heap box for `y` to match `I`'s `(U128 | None)` parameter even though `X` is constrained to `T`, whose `@m` takes `U128`:

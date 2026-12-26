@@ -1736,11 +1736,6 @@ int cap_series_eph_ops(ast_t* type, cap_eph_op_t out[CAP_EPH_OPS_MAX])
   return count;
 }
 
-token_id cap_match_operand_eph(token_id eph)
-{
-  return (eph == TK_ALIASED) ? TK_ALIASED : TK_EPHEMERAL;
-}
-
 bool cap_constraint_accepts_ephemeral(token_id cap)
 {
   return (cap == TK_ISO) || (cap == TK_TRN);
@@ -1763,7 +1758,7 @@ bool cap_series_has_view(ast_t* type)
 // Sets `fail` when it returns false.
 static bool cap_series_compare_start(ast_t* sub, ast_t* super, cap_member_t k,
   token_id sub_eph, token_id super_eph, cap_compare_t* cmp,
-  bool match_operand, cap_series_failure_t* fail)
+  cap_series_failure_t* fail)
 {
   token_id sc, se, pc, pe;
 
@@ -1783,9 +1778,6 @@ static bool cap_series_compare_start(ast_t* sub, ast_t* super, cap_member_t k,
     fail->super_eph = type_eph(super);
     return false;
   }
-
-  if(match_operand)
-    se = cap_match_operand_eph(se);
 
   if(!cmp(sc, se, pc, pe))
   {
@@ -1823,8 +1815,7 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   {
     cap_member_t k = caps[i];
 
-    if(!cap_series_compare_start(sub, super, k, sub_eph, super_eph, cmp, false,
-      fail))
+    if(!cap_series_compare_start(sub, super, k, sub_eph, super_eph, cmp, fail))
       return false;
 
     if((k.eph != TK_NONE) || !cap_constraint_accepts_ephemeral(k.cap))
@@ -1837,7 +1828,7 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 
     if(!cap_series_compare_start(sub, super, k,
       (sub_eph == TK_ALIASED) ? TK_ALIASED : TK_EPHEMERAL,
-      (super_eph == TK_ALIASED) ? TK_NONE : TK_EPHEMERAL, cmp, false, &ignore))
+      (super_eph == TK_ALIASED) ? TK_NONE : TK_EPHEMERAL, cmp, &ignore))
       return false;
   }
 
@@ -1845,7 +1836,7 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 }
 
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
-  bool match_operand, cap_series_failure_t* fail)
+  cap_series_failure_t* fail)
 {
   cap_member_t caps[CAP_MEMBERS_MAX];
   int count = cap_series_shared_starts(sub, super, caps);
@@ -1862,7 +1853,7 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   for(int i = 0; i < count; i++)
   {
     if(!cap_series_compare_start(sub, super, caps[i], sub_eph, super_eph, cmp,
-      match_operand, fail))
+      fail))
       return false;
   }
 
