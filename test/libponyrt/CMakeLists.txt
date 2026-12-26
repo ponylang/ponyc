@@ -18,6 +18,7 @@ add_executable(libponyrt.tests
     gc/unowned.cc
     lang/process.cc
     lang/socket.cc
+    lang/stdfd.cc
     mem/alloc.cc
     mem/heap.cc
     mem/pagemap.cc
