@@ -547,9 +547,7 @@ static bool repeats_earlier_subject(ast_t* sub, const char* name)
 }
 
 // The type parameter that `sub`, a subject in an iftype condition or guard
-// in `scope`, names, or NULL if it doesn't name one. Type parameters are
-// scoped before any condition or guard that names them, so a name that doesn't
-// resolve here, such as a builtin type, isn't a type parameter.
+// in `scope`, names, or NULL if it doesn't name one.
 static ast_t* subject_typeparam(ast_t* scope, ast_t* sub)
 {
   if((ast_id(sub) != TK_NOMINAL) || names_package(sub))
@@ -646,41 +644,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_IFTYPE);
 
   AST_GET_CHILDREN(ast, subtype, supertype, body, typeparam_store);
-  // When the iftype occurs inside an object literal (or lambda), this pass
-  // runs again during the "catch up" that processes the anonymous type. We've
-  // already built the synthetic narrowed type parameters on the first run and
-  // parked them in typeparam_store, so we don't rebuild them. But the catch up
-  // empties this node's symbol table (capture_from_type clears every symtab in
-  // the subtree via ast_clear), which drops the scope binding set_scope
-  // established on the first run. Without it, references to the narrowed type
-  // parameter in the supertype and body bind back to the original, un-narrowed
-  // parameter, so a narrowing condition — including a valid F-bounded one such
-  // as `iftype A <: T[A]` against `trait T[X: T[X]]` — fails to type-check.
-  // Re-install the stored parameters so name resolution finds them again,
-  // exactly as at method scope.
-  if(ast_id(typeparam_store) != TK_NONE)
-  {
-    for(ast_t* typeparam = ast_child(typeparam_store); typeparam != NULL;
-      typeparam = ast_sibling(typeparam))
-    {
-      // Re-install the stored node itself, never a copy: set_scope runs on
-      // these nodes again when the descent below visits typeparam_store, and
-      // a copy is a different node, which it reports as a name clash.
-      if(!set_scope(opt, ast, ast_child(typeparam), typeparam, true))
-        return AST_ERROR;
-    }
-
-    // Return AST_OK, not AST_IGNORE, so the scope pass still descends into
-    // the children on the catch up, exactly as the first run does. This
-    // matters for a nested iftype in the then branch: its own scope_iftype
-    // must run here to re-install its narrowed parameter. AST_IGNORE would
-    // skip the descent, so the inner condition would never be re-scoped and
-    // its references would bind to the un-narrowed parameter — the same bug
-    // this fix addresses, one level in. It also leaves the then branch's own
-    // local bindings unscoped, which crashes a later pass (see #5441).
-    return AST_OK;
-  }
-
+  pony_assert(ast_id(typeparam_store) == TK_NONE);
   ast_t* typeparams = ast_from(ast, TK_TYPEPARAMS);
 
   switch(ast_id(subtype))
@@ -759,10 +723,6 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
       return AST_ERROR;
   }
 
-  // We don't want the scope pass to run on typeparams. The compiler would think
-  // that type parameters are declared twice.
-  ast_pass_record(typeparams, PASS_SCOPE);
-  pony_assert(ast_id(typeparam_store) == TK_NONE);
   ast_replace(&typeparam_store, typeparams);
   return AST_OK;
 }
@@ -819,29 +779,13 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_IFTYPEGUARD);
 
   AST_GET_CHILDREN(ast, subtype, supertype, typeparam_store);
-  ast_t* parent = ast_parent(ast);
-
-  // Disjunction children are handled by scope_iftype_guard_or.
-  if(ast_id(parent) == TK_IFTYPEGUARD_OR)
-    return AST_OK;
 
   // Walk past compound guard nodes to find the method.
-  ast_t* method = parent;
+  ast_t* method = ast_parent(ast);
   if(ast_id(method) == TK_IFTYPEGUARD_AND)
     method = ast_parent(method);
 
-  if(ast_id(typeparam_store) != TK_NONE)
-  {
-    for(ast_t* typeparam = ast_child(typeparam_store); typeparam != NULL;
-      typeparam = ast_sibling(typeparam))
-    {
-      if(!set_scope_guard(opt, method, typeparam))
-        return AST_ERROR;
-    }
-
-    return AST_OK;
-  }
-
+  pony_assert(ast_id(typeparam_store) == TK_NONE);
   ast_t* typeparams = ast_from(ast, TK_TYPEPARAMS);
 
   switch(ast_id(subtype))
@@ -952,17 +896,7 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
 
   AST_GET_CHILDREN(first, first_sub, first_super, first_store);
 
-  if(ast_id(first_store) != TK_NONE)
-  {
-    // Already processed. Set scope from stored typeparams on first child only.
-    for(ast_t* tp = ast_child(first_store); tp != NULL;
-      tp = ast_sibling(tp))
-    {
-      if(!set_scope_guard(opt, method, tp))
-        return AST_ERROR;
-    }
-    return AST_OK;
-  }
+  pony_assert(ast_id(first_store) == TK_NONE);
 
   if(!or_guard_subject_ok(opt, method, first_sub))
     return AST_ERROR;
@@ -1473,6 +1407,95 @@ bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast)
       ast_is_type_field_init(ast));
 }
 
+// Bind each reference to a type parameter in `ast`, the narrowings of an iftype
+// condition or a guard, to the type parameter's narrowing in `scope`. A
+// narrowing's constraint has a copy of the constraint of the type parameter
+// that it narrows, in which names can be resolved already. With `A: T[A]`, the
+// narrowing of A is a T of the narrowing.
+static void rebind_typeparamrefs(ast_t* ast, ast_t* scope)
+{
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = ast_get(scope, ast_name(ast_child(ast)));
+
+    if((def != NULL) && (ast_id(def) == TK_TYPEPARAM) &&
+      (typeparam_root(def) == typeparam_root((ast_t*)ast_data(ast))))
+      ast_setdata(ast, def);
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    rebind_typeparamrefs(child, scope);
+}
+
+// A written subject in the guard keeps its references, as the narrowings don't
+// apply to it.
+static void rebind_guard(ast_t* guard, ast_t* method)
+{
+  if(ast_id(guard) == TK_IFTYPEGUARD)
+  {
+    rebind_typeparamrefs(ast_childidx(guard, 2), method);
+    return;
+  }
+
+  for(ast_t* clause = ast_child(guard); clause != NULL;
+    clause = ast_sibling(clause))
+    rebind_guard(clause, method);
+}
+
+static ast_result_t narrow_guard(pass_opt_t* opt, ast_t* guard)
+{
+  switch(ast_id(guard))
+  {
+    case TK_IFTYPEGUARD:
+      return scope_iftype_guard(opt, guard);
+
+    case TK_IFTYPEGUARD_OR:
+      return scope_iftype_guard_or(opt, guard);
+
+    case TK_IFTYPEGUARD_AND:
+      for(ast_t* p = ast_child(guard); p != NULL; p = ast_sibling(p))
+      {
+        ast_result_t r = scope_iftype_guard(opt, p);
+
+        if(r != AST_OK)
+          return r;
+      }
+      return AST_OK;
+
+    default:
+      return AST_OK;
+  }
+}
+
+ast_result_t scope_narrowings(pass_opt_t* opt, ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_IFTYPE:
+      if(scope_iftype(opt, ast) != AST_OK)
+        return AST_FATAL;
+
+      rebind_typeparamrefs(ast_childidx(ast, 3), ast);
+      return AST_OK;
+
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    {
+      ast_t* guard = ast_childidx(ast, 5);
+
+      if(narrow_guard(opt, guard) != AST_OK)
+        return AST_FATAL;
+
+      rebind_guard(guard, ast);
+      return AST_OK;
+    }
+
+    default:
+      return AST_OK;
+  }
+}
+
 ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
@@ -1512,39 +1535,11 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
         ast_setdata(ast, ast);
       break;
 
-    case TK_FUN:
-    case TK_BE:
-    case TK_NEW:
-    {
-      // Scope a guard before the parameters, after the type parameters it can
-      // narrow, so an iftype in a default argument narrows the guard's
-      // narrowing. A guarded method's defaults are used only where its guard
-      // holds.
-      AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard);
-
-      if(has_guard(ast))
-      {
-        if(!ast_passes_subtree(&typeparams, options, PASS_SCOPE) ||
-          !ast_passes_subtree(&guard, options, PASS_SCOPE))
-          return AST_ERROR;
-      }
-      break;
-    }
-
-    case TK_IFTYPE:
-      return scope_iftype(options, ast);
-
     case TK_OBJECT:
       return scope_object(options, ast);
 
     case TK_LAMBDA:
       return scope_lambda(options, ast);
-
-    case TK_IFTYPEGUARD:
-      return scope_iftype_guard(options, ast);
-
-    case TK_IFTYPEGUARD_OR:
-      return scope_iftype_guard_or(options, ast);
 
     case TK_ASSIGN:
       if(!scope_assign(options, ast))

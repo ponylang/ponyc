@@ -33,6 +33,7 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_PrepareRenameLiteralTest.create(server))
     test(_PrepareRenameStdlibTest.create(server))
     test(_RenameTypeParamInNarrowedLiteralTest.create(server))
+    test(_RenameIftypeAliasSubjectTest.create(server))
     test(_RenameSpecializedMethodTest.create(server))
     test(_RenameReplacedVersionTest.create(server))
     test(_RenameSplitVersionsTest.create(server))
@@ -631,6 +632,66 @@ class \nodoc\ iso _RenameTypeParamInNarrowedLiteralTest is UnitTest
         _RenameChecker(14, 20, "Item", inherited)
         _DefinitionChecker(
           14, 20, [("narrowed.pony", (11, 26), (11, 43))]) ])
+
+class \nodoc\ iso _RenameIftypeAliasSubjectTest is UnitTest
+  """
+  The compiler replaces a type alias in the subject of an `iftype` with the type
+  parameter that it stands for. That one isn't in the source.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/type_alias_in_iftype_subject"
+
+  fun apply(h: TestHelper) =>
+    let file = "iftype_alias.pony"
+    let param: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 2, 24, 2, 25)
+        (file, 3, 19, 3, 20)
+        (file, 4, 26, 4, 27)
+        (file, 8, 20, 8, 21)
+        (file, 8, 45, 8, 46)
+        (file, 11, 20, 11, 21) ]
+    let type_alias: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 0, 5, 0, 19)
+        (file, 4, 11, 4, 25)
+        (file, 8, 30, 8, 44) ]
+    let second: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 16, 36, 16, 37)
+        (file, 17, 19, 17, 20)
+        (file, 18, 31, 18, 32)
+        (file, 22, 20, 22, 21)
+        (file, 22, 50, 22, 51)
+        (file, 25, 20, 25, 21) ]
+    let pair_alias: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 14, 5, 14, 21)
+        (file, 18, 11, 18, 27)
+        (file, 22, 30, 22, 46) ]
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/iftype_alias.pony",
+      [ _RenameChecker(2, 24, "Item", param)
+        _RenameChecker(4, 26, "Item", param)
+        _RenameChecker(8, 45, "Item", param)
+        _RenameChecker(0, 5, "Other", type_alias)
+        _RenameChecker(4, 11, "Other", type_alias)
+        _RenameChecker(8, 30, "Other", type_alias)
+        _DefinitionChecker(4, 11, [(file, (0, 0), (0, 37))])
+        _DefinitionChecker(8, 30, [(file, (0, 0), (0, 37))])
+        _DefinitionChecker(4, 26, [(file, (2, 24), (2, 34))])
+        _DefinitionChecker(8, 45, [(file, (2, 24), (2, 34))])
+        _HoverChecker(8, 6, ["iftype RenameIftypeId[A] <: String val"])
+        _RenameChecker(18, 31, "Item", second)
+        _RenameChecker(22, 50, "Item", second)
+        _RenameChecker(18, 11, "Other", pair_alias)
+        _RenameChecker(22, 30, "Other", pair_alias)
+        _HoverChecker(
+          22,
+          6,
+          ["iftype RenameIftypePair[A, B] <: (U8 val, String val)"]) ])
 
 class \nodoc\ iso _RenameSpecializedMethodTest is UnitTest
   """

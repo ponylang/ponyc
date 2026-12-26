@@ -322,22 +322,24 @@ TEST_F(ScopeTest, IftypeSpecDuplicateDefault)
 TEST_F(ScopeTest, IftypeSpecOnTrait)
 {
   const char* src =
+    "interface Stringable\n"
     "trait Foo[A: Any val]\n"
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype A <: Stringable val => None";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 }
 
 
 TEST_F(ScopeTest, IftypeSpecOnInterface)
 {
   const char* src =
+    "interface Stringable\n"
     "interface Foo[A: Any val]\n"
     "  fun foo(): None\n"
     "  fun foo(): None iftype A <: Stringable val";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 }
 
 
@@ -372,7 +374,10 @@ TEST_F(ScopeTest, IftypeGuardSubtypeNotTypeParam)
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype String <: Stringable val => None";
 
-  TEST_ERROR(src);
+  const char* errs[] =
+    {"the subtype in an iftype guard must be a type parameter or a tuple of "
+      "type parameters", NULL};
+  DO(test_expected_errors(src, "name", errs));
 }
 
 
@@ -383,7 +388,10 @@ TEST_F(ScopeTest, IftypeGuardTupleSubNonTupleSuper)
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype (A, B) <: Stringable val => None";
 
-  TEST_ERROR(src);
+  const char* errs[] =
+    {"the subtype in an iftype guard is a tuple but the supertype is not",
+      NULL};
+  DO(test_expected_errors(src, "name", errs));
 }
 
 
@@ -394,7 +402,10 @@ TEST_F(ScopeTest, IftypeGuardTupleCardinalityMismatch)
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype (A, B) <: (Stringable val, Hashable val, Any val) => None";
 
-  TEST_ERROR(src);
+  const char* errs[] =
+    {"the subtype and the supertype in an iftype guard must have the same "
+      "cardinality", NULL};
+  DO(test_expected_errors(src, "name", errs));
 }
 
 
@@ -405,42 +416,49 @@ TEST_F(ScopeTest, IftypeGuardNonNominalSubtype)
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype (A | None) <: Stringable val => None";
 
-  TEST_ERROR(src);
+  const char* errs[] =
+    {"the subtype in an iftype guard must be a type parameter or a tuple of "
+      "type parameters", NULL};
+  DO(test_expected_errors(src, "name", errs));
 }
 
 
 TEST_F(ScopeTest, IftypeSpecCompiles)
 {
   const char* src =
+    "interface Stringable\n"
     "class Foo[A: Any val]\n"
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype A <: Stringable val => None";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 }
 
 
 TEST_F(ScopeTest, IftypeSpecConjunctionGuard)
 {
   const char* src =
+    "interface Stringable\n"
     "class Foo[A: Any val, B: Any val]\n"
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype A <: Stringable val and B <: Stringable val"
     " => None";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 }
 
 
 TEST_F(ScopeTest, IftypeSpecDisjunctionGuard)
 {
   const char* src =
+    "interface Stringable\n"
+    "interface Hashable\n"
     "class Foo[A: Any val]\n"
     "  fun foo(): None => None\n"
     "  fun foo(): None iftype A <: Stringable val or A <: Hashable val"
     " => None";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 }
 
 
@@ -457,7 +475,7 @@ TEST_F(ScopeTest, IftypeSpecDisjunctionGuardMethodTypeParam)
     "  fun mixed_case[Item: Any val](a: Item): U8"
     " iftype Item <: U32 val or Item <: U8 val => 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 }
 
 
@@ -469,20 +487,24 @@ TEST_F(ScopeTest, IftypeSpecDisjunctionDifferentParams)
     "  fun foo(): None iftype A <: Stringable val or B <: Stringable val"
     " => None";
 
-  TEST_ERROR(src);
+  const char* errs[] =
+    {"all branches of an 'or' guard must constrain the same type parameter",
+      NULL};
+  DO(test_expected_errors(src, "name", errs));
 }
 
 
 TEST_F(ScopeTest, IftypeSpecTraitProvidesGroup)
 {
   const char* src =
+    "interface Stringable\n"
     "trait Bar[A: Any val]\n"
     "  fun bar(): None => None\n"
     "  fun bar(): None iftype A <: Stringable val => None\n"
     "\n"
     "class Foo[A: Any val] is Bar[A]";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 }
 
 
@@ -494,7 +516,7 @@ TEST_F(ScopeTest, IftypeSpecTwoGuardsBeforeDefault)
     "  fun f(): U8 iftype A <: U16 => 2\n"
     "  fun f(): U8 => 0";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "name"));
 
   ast_t* group = lookup_member("C", "f");
   ASSERT_NE((void*)NULL, group);

@@ -2064,7 +2064,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointRejected)
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 3, 13));
 }
 
-// The scope pass copies an iftype's supertype into a narrowed type
+// The names pass copies an iftype's supertype into a narrowed type
 // parameter's constraint. Flatten checks both, and the error at the written
 // position is reported once.
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgRejected)
@@ -2901,7 +2901,7 @@ TEST_F(FlattenTest, WrittenForbiddenTypeArgInDefaultReportedOnce)
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 29));
 }
 
-// The scope pass copies a written supertype, in an iftype condition or a
+// The names pass copies a written supertype, in an iftype condition or a
 // method guard, into a narrowed constraint. Flatten checks the original and
 // the copy, and the error at the written position is reported once.
 TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeTypeArgRejected)

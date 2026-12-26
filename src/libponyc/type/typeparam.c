@@ -3104,7 +3104,7 @@ ast_t* typeparam_parent(ast_t* def)
         return n;
     }
 
-    // pass_scope scopes a guarded method's guard before its parameters and
+    // scope_narrowings narrows for a method's guard before its parameters and
     // body, so make_iftype_typeparam builds a narrowing in a default or the
     // body from the guard's narrowing.
     if(is_method(p))

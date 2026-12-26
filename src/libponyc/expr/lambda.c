@@ -2231,10 +2231,9 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
   // Reset the scope. This empties every symtab in the subtree, so the scope
   // pass re-runs over it during the catch up. Passes that establish scope
   // bindings must therefore be idempotent on re-entry and must re-establish
-  // those bindings here — see scope_iftype, which re-installs the narrowed
-  // type parameters its first run parked in typeparam_store, and
-  // scope_field_init, which runs the scope pass again on a nested literal's
-  // field initialisers and a nested lambda's capture values.
+  // those bindings here — see scope_field_init, which runs the scope pass again
+  // on a nested literal's field initialisers and a nested lambda's capture
+  // values.
   ast_clear(*def);
   return ok;
 }

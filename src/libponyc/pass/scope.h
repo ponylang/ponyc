@@ -41,12 +41,21 @@ PONY_EXTERN_C_BEGIN
 #define CAPTURE_VALUE_ANNOTATION "ponyint_capture_value"
 
 /**
- * Inserts entries in scopes. When this is complete, all scopes are fully
- * populated, including module imports, type names, type parameters in types,
- * field names, method names, type parameters in methods, parameters in methods,
- * and local variables.
+ * Inserts entries in scopes: type names, type parameters, field names, method
+ * names, parameters and local variables. The import pass adds the names from
+ * modules that are used without an alias, and the names pass adds the narrowed
+ * type parameters of iftype conditions and guards.
  */
 ast_result_t pass_scope(ast_t** astp, pass_opt_t* options);
+
+/**
+ * Make the narrowed type parameters of `ast`, if it is an iftype condition or a
+ * method with a guard, and put them in scope. The subjects must be type
+ * parameters or tuples of them, with their type aliases expanded. Call this
+ * before the names that can be a narrowing are resolved. Returns AST_FATAL
+ * after reporting an error for a subject or guard that isn't valid.
+ */
+ast_result_t scope_narrowings(pass_opt_t* opt, ast_t* ast);
 
 /**
  * Whether ast is the scope that the scope pass makes for a sub-expression, a

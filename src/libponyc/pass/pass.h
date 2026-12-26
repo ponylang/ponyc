@@ -88,10 +88,10 @@ using module until the import pass.
 Gives a sub-expression that declares a local its own scope: the seq keeps its
 place in the AST and gets a symbol table.
 
-Other than use commands, method groups, iftype type parameters, the seq that
-gives a field initialiser or a lambda capture value its own scope, and the
-annotation on a sub-expression seq that becomes a scope, does not change the
-AST itself, only its symbol table entries.
+Other than use commands, method groups, the seq that gives a field initialiser
+or a lambda capture value its own scope, and the annotation on a sub-expression
+seq that becomes a scope, does not change the AST itself, only its symbol table
+entries.
 
 
 * Import pass (AST)
@@ -105,7 +105,9 @@ Does not change the AST itself, only file symbol table entries.
 
 * Name resolution pass (AST)
 
-TODO
+Resolves the names of types to their definitions. Replaces the type aliases in
+the subjects of iftype conditions and guards by the type parameters they stand
+for, and makes the narrowed type parameters of the conditions and guards.
 
 
 * Flatten pass (AST)

@@ -130,7 +130,7 @@ static bool declares_typeparam_without_case(ast_t* ast, const char* no_case,
       no_case))
     return true;
 
-  // An iftype keeps the narrowed type parameters it rebinds in its last
+  // An iftype keeps the narrowed type parameters it rebinds in its fourth
   // child, and a guard in its third. A narrowing declares no new name.
   ast_t* store = NULL;
 

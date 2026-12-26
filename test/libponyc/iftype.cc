@@ -157,6 +157,421 @@ TEST_F(IftypeTest, Cond_InvalidType)
 }
 
 
+TEST_F(IftypeTest, AliasSubject)
+{
+  // Each condition and guard narrows A to a String and B to a U8.
+  const char* decls =
+    "type Late[X] is Id[Id[X]]\n"
+    "type Id[X] is X\n"
+    "type Second[X, Y] is Y\n"
+    "type Defaulted[X, Y = X] is Y\n"
+    "type Pair[X, Y] is (X, Y)\n"
+    "type Swapped[X, Y] is (Id[Y], X)\n";
+
+  for(const char* subject : {"(Id[A], B)", "(A, Id[B])", "(Late[A], Id[B])",
+    "(Second[Array[U8], A], B)", "(Defaulted[A], B)", "Pair[A, B]",
+    "Swapped[B, A]", "Pair[Id[A], B]"})
+  {
+    SCOPED_TRACE(subject);
+    TearDown();
+    SetUp();
+
+    std::string cond = std::string(subject) + " <: (String val, U8)";
+    std::string src = std::string(decls) +
+      "primitive S\n"
+      "  fun apply(s: String, n: U8): U8 => n\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+      "    iftype " + cond + " then S(a, b) else 0 end\n"
+      "  fun g[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
+      "  fun g[A: Any val, B: Any val](a: A, b: B): U8\n"
+      "    iftype " + cond + " => S(a, b)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[String, U8](\"a\", 1)\n"
+      "    P.g[String, U8](\"a\", 1)\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSubjectOfOneTypeParameter)
+{
+  const char* decls =
+    "type Id[X] is X\n"
+    "type Aliased[X] is X!\n"
+    "type Ephemeral[X] is X^\n"
+    "type TwiceEphemeral[X] is Ephemeral[X]^\n";
+
+  for(const char* subject : {"Id[A]", "Aliased[A]", "Id[A]!", "Id[A!]",
+    "Ephemeral[A]", "Id[A]^", "TwiceEphemeral[A]"})
+  {
+    SCOPED_TRACE(subject);
+    TearDown();
+    SetUp();
+
+    std::string cond = std::string(subject) + " <: C";
+    std::string src = std::string(decls) +
+      "class val C\n"
+      "  fun c(): U8 => 1\n"
+      "primitive P\n"
+      "  fun f[A: Any val](a: A): U8 =>\n"
+      "    iftype " + cond + " then a.c() else 0 end\n"
+      "  fun g[A: Any val](a: A): U8 => 0\n"
+      "  fun g[A: Any val](a: A): U8 iftype " + cond + " => a.c()\n"
+      "  fun h[A: Any val](a: A): U8 => 0\n"
+      "  fun h[A: Any val](a: A): U8\n"
+      "    iftype " + cond + " or " + cond + " => a.c()\n"
+      "  fun i[A: Any val](a: A): U8 => 0\n"
+      "  fun i[A: Any val](a: A): U8\n"
+      "    iftype " + cond + " and A <: Any val => a.c()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[C](C) + P.g[C](C) + P.h[C](C) + P.i[C](C)\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSubjectFromAnotherPackage)
+{
+  for(const char* use : {"use \"pkg\"\n", "use p = \"pkg\"\n"})
+  {
+    SCOPED_TRACE(use);
+    TearDown();
+    SetUp();
+    add_module("pkg", "type Id[X] is _Id[X]\ntype _Id[X] is X");
+
+    std::string src = std::string(use) +
+      "class val C\n"
+      "  fun c(): U8 => 1\n"
+      "primitive P\n"
+      "  fun f[A: Any val](a: A): U8 =>\n"
+      "    iftype " + (strchr(use, '=') ? "p." : "") + "Id[A] <: C\n"
+      "    then a.c() else 0 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[C](C)\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSubjectKeepsAnEnclosingNarrowing)
+{
+  // The inner branches and the guarded method need both narrowings, and the
+  // bodies of the lambda and the object literal need the one around them.
+  const char* src =
+    "type Id[X] is X\n"
+    "trait val T\n"
+    "  fun t(): U8 => 1\n"
+    "trait val R\n"
+    "  fun r(): U8 => 2\n"
+    "class val C is (T & R)\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U8 =>\n"
+    "    iftype Id[A] <: T then\n"
+    "      iftype A <: R then a.t() + a.r() else a.t() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun g[A: Any val](a: A): U8 =>\n"
+    "    iftype A <: T then\n"
+    "      iftype Id[A] <: R then a.t() + a.r() else a.t() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun h[A: Any val](a: A): U8 => 0\n"
+    "  fun h[A: Any val](a: A): U8 iftype Id[A] <: T and A <: R =>\n"
+    "    a.t() + a.r()\n"
+    "  fun i[A: Any val](a: A): U8 =>\n"
+    "    iftype Id[A] <: T then\n"
+    "      {(): U8 => a.t()}() + object val fun o(): U8 => a.t() end.o()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C](C) + P.g[C](C) + P.h[C](C) + P.i[C](C)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, SelfReferentialConstraintWithSubjectNarrowed)
+{
+  // The narrowed A is an E of the narrowed A, so a.get() has the methods of T.
+  // The guard narrows a type parameter of the class.
+  const char* decls =
+    "type Id[X] is X\n"
+    "interface val E[X: E[X] val]\n"
+    "  fun get(): X\n"
+    "interface val T\n"
+    "  fun t(): I32\n"
+    "class val C is (E[C] & T)\n"
+    "  fun get(): C => C\n"
+    "  fun t(): I32 => 7\n";
+
+  for(std::string subject : {"A", "Id[A]"})
+  {
+    for(std::string rest : {"", " and A <: Any val", " or A <: T"})
+    {
+      std::string guard = subject + " <: T" + rest;
+      SCOPED_TRACE(guard);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(decls) +
+        "class val P[A: E[A] val]\n"
+        "  fun f(a: A): I32 => 0\n"
+        "  fun f(a: A): I32 iftype " + guard + " => a.get().t()\n"
+        "  fun g(a: A): I32 =>\n"
+        "    iftype " + subject + " <: T then a.get().t() else 0 end\n"
+        "actor Main\n"
+        "  new create(env: Env) => P[C].f(C); P[C].g(C)\n";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSubjectWithDeepAliases)
+{
+  // Following every use of an alias takes 2^40 steps.
+  std::string src =
+    "class val C\n"
+    "  fun c(): USize => 1\n"
+    "type A0[X] is X\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string prev = "A" + std::to_string(i - 1);
+    src += "type A" + std::to_string(i) + "[X] is " + prev + "[" + prev +
+      "[X]]\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): USize =>\n"
+    "    iftype A40[A] <: C then a.c() else 0 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[C](C)\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(IftypeTest, AliasSubjectLeavesOtherElementsAlone)
+{
+  // An element without an alias gives the same result as in a subject without
+  // one.
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](): Bool =>\n"
+    "    iftype (Id[A], B val) <: (U8, U8) then true else false end\n"
+    "  fun g[A: Any val, B: Any val](): Bool =>\n"
+    "    iftype (A, B val) <: (U8, U8) then true else false end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[U8, U8]() and P.g[U8, U8]()\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, AliasSubjectChecksTypeArguments)
+{
+  // A type argument is checked with the constraint that the type parameter has
+  // outside the condition, also if the alias doesn't use it.
+  const char* decls =
+    "type OfU8[X: U8] is X\n"
+    "type First[X, Y: U8] is X\n"
+    "class Box[X: U8]\n"
+    "type Any1[X, Y] is X\n";
+
+  for(const char* subject : {"OfU8[A]", "First[A, String]", "First[A, A]",
+    "Any1[A, Box[A]]"})
+  {
+    for(const char* form : {"cond", "guard", "and"})
+    {
+      SCOPED_TRACE(subject);
+      SCOPED_TRACE(form);
+      TearDown();
+      SetUp();
+
+      std::string cond = std::string(subject) + " <: U8";
+
+      if(form[0] == 'a')
+        cond = "A <: U8 and " + cond;
+
+      std::string src = std::string(decls) + "primitive P\n" +
+        ((form[0] == 'c') ?
+          "  fun f[A: Any val]() => iftype " + cond + " then None end\n" :
+          "  fun f[A: Any val]() => None\n"
+          "  fun f[A: Any val]() iftype " + cond + " => None\n");
+
+      TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSubjectIsNotATypeParameter)
+{
+  const char* decls =
+    "type S is String\n"
+    "type Id[X] is X\n"
+    "type Pair[X, Y] is (X, Y)\n"
+    "type Val[X: Any val] is X val\n"
+    "type Loop[X] is Loop[X]\n"
+    "type M[X] is N[X]\n"
+    "type N[X] is M[X]\n"
+    "type Rec[X] is (X | Array[Rec[X]])\n";
+
+  // Each %s is "condition" or "guard".
+  const char* not_param = "the subtype in an iftype %s must be a type "
+    "parameter or a tuple of type parameters";
+  const char* modifiers = "ponyc can't check an iftype %s whose subtype has "
+    "more than one '!' or '^' after expanding its type aliases";
+  const char* capability = "the subtype in an iftype %s can't have a "
+    "capability";
+  const char* repeated = "the subtype in an iftype %s names the type parameter "
+    "'A' more than once";
+
+  const char* cases[][3] = {
+    {"S", "String val", not_param},
+    {"Id[String]", "String val", not_param},
+    {"Loop[A]", "String val", not_param},
+    {"M[A]", "String val", not_param},
+    {"Rec[A]", "String val", not_param},
+    {"Pair[Pair[A, B], B]", "(Any val, U8)", not_param},
+    {"(Pair[A, B], B)", "(Any val, U8)", not_param},
+    {"Pair[A, A]", "(U8, U8)", repeated},
+    {"(A, Id[A])", "(U8, U8)", repeated},
+    {"Id[A] val", "String val", capability},
+    {"Val[A]", "String val", capability},
+    {"Id[A val]", "String val", capability},
+    {"Nope[A]", "String val", "can't find definition of 'Nope'"},
+    {"Id[A!]^", "String val", modifiers},
+    {"Id[A!]!", "String val", modifiers},
+    {"Id[A^]!", "String val", modifiers}};
+
+  for(auto& c : cases)
+  {
+    for(std::string form : {"condition", "guard"})
+    {
+      SCOPED_TRACE(c[0]);
+      SCOPED_TRACE(form);
+      TearDown();
+      SetUp();
+
+      std::string error = c[2];
+      size_t what = error.find("%s");
+
+      if(what != std::string::npos)
+        error.replace(what, 2, form);
+
+      std::string iftype = std::string("iftype ") + c[0] + " <: " + c[1];
+      std::string src = std::string(decls) + "primitive P\n" +
+        ((form == "condition") ?
+          "  fun f[A: Any val, B: Any val]() =>\n"
+          "    " + iftype + " then None end\n" :
+          "  fun f[A: Any val, B: Any val]() => None\n"
+          "  fun f[A: Any val, B: Any val]() " + iftype + " => None\n");
+
+      TEST_ERROR(src.c_str(), error.c_str());
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSubjectErrorsSayWhatIsWrong)
+{
+  const char* cases[][3] = {
+    {"Str[A]", "the subtype in an iftype condition must be a type parameter or "
+      "a tuple of type parameters",
+      "this type alias stands for something else"},
+    {"Val[A]", "the subtype in an iftype condition can't have a capability",
+      "the capability is here"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "type Str[X] is String\n"
+      "type Val[X: Any val] is X val\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() => iftype ") + c[0] + " <: U8 then None end\n";
+
+    DO(test_expected_error_with_frame(src.c_str(), "name", c[1], c[2]));
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSubjectInALiteralIsNotATypeParameter)
+{
+  // The body of an object literal goes through the passes after the alias. The
+  // alias's body then has its capabilities filled in and its unions folded.
+  const char* cases[][2] = {
+    {"X val", "the subtype in an iftype condition can't have a capability"},
+    {"(X | X)", "the subtype in an iftype condition must be a type parameter "
+      "or a tuple of type parameters"},
+    {"Id[(X | X)]", "the subtype in an iftype condition must be a type "
+      "parameter or a tuple of type parameters"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "type Id[X: Any val] is X\n"
+      "type Alias[X: Any val] is ") + c[0] + "\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    object val\n"
+      "      fun g() => iftype Alias[A] <: String val then None end\n"
+      "    end\n";
+
+    TEST_ERROR(src.c_str(), c[1]);
+  }
+}
+
+
+TEST_F(IftypeTest, NarrowedConstraintOfAnotherTypeParameterInALiteral)
+{
+  // B's constraint is A, so B is sendable where A is narrowed to a val.
+  const char* src =
+    "actor Z\n"
+    "  be z[X: Any #send](x: X) => None\n"
+    "primitive P[A: Any #any, B: A]\n"
+    "  fun f(b: B, c: B) =>\n"
+    "    let o =\n"
+    "      object\n"
+    "        fun condition(b': B) =>\n"
+    "          iftype A <: Any val then\n"
+    "            iftype B <: Any #any then Z.z[B](consume b') end\n"
+    "          end\n"
+    "        fun guard(b': B) => None\n"
+    "        fun guard(b': B) iftype A <: Any val =>\n"
+    "          iftype B <: Any #any then Z.z[B](consume b') end\n"
+    "      end\n"
+    "    o.condition(consume b)\n"
+    "    o.guard(consume c)\n"
+    "actor Main\n"
+    "  new create(env: Env) => P[String val, String val].f(\"\", \"\")\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(IftypeTest, Cond_PackageQualifiedSubtype)
 {
   // `p.A` names the package's interface, not the type parameter `A`.
@@ -274,8 +689,7 @@ TEST_F(IftypeTest, Guard_ValueSubtype)
 
 TEST_F(IftypeTest, Guard_TypeSubtype)
 {
-  // D is declared after the method, so it isn't in scope by name when the
-  // guard is scoped.
+  // D is declared after the method.
   const char* src =
     "class C[A: Any val]\n"
     "  fun f(): U8 => 0\n"
@@ -289,7 +703,6 @@ TEST_F(IftypeTest, Guard_TypeSubtype)
 
 TEST_F(IftypeTest, TupleGuard_BuiltinSubtype)
 {
-  // A builtin type isn't in scope by name when the guard is scoped.
   const char* src =
     "class C[A: Any val]\n"
     "  fun f(): U8 => 0\n"
@@ -385,14 +798,31 @@ TEST_F(IftypeTest, OrGuard_LaterBranchBuiltinSubtype)
 
 TEST_F(IftypeTest, TupleGuard_UndefinedSubtype)
 {
-  // The guard narrows `A` before it fails on `Q`; a later iftype on `A` must
-  // not read a freed node (#6789).
   const char* src =
     "trait Foo\n"
     "trait Bar\n"
 
     "class G[A: Any val, B: Any val]\n"
     "  fun check(a: A, b: B): U64 iftype (A, Q) <: (Foo val, Bar val) =>\n"
+    "    iftype A <: Foo val then 1 else 2 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "can't find definition of 'Q'");
+}
+
+
+TEST_F(IftypeTest, TupleGuard_NarrowsBeforeAnInvalidSubtype)
+{
+  // The guard narrows `A` before it fails on `U8`; a later iftype on `A` must
+  // not read a freed node (#6789).
+  const char* src =
+    "trait Foo\n"
+    "trait Bar\n"
+
+    "class G[A: Any val, B: Any val]\n"
+    "  fun check(a: A, b: B): U64 iftype (A, U8) <: (Foo val, Bar val) =>\n"
     "    iftype A <: Foo val then 1 else 2 end\n"
 
     "actor Main\n"
@@ -578,7 +1008,7 @@ TEST_F(IftypeTest, RecursiveConstraintInLambda)
   // The RecursiveConstraint case (a valid F-bounded iftype condition) inside a
   // lambda. The lambda's body is processed through the object-literal "catch
   // up" path, which empties the iftype node's scope; the narrowed type
-  // parameter must be re-installed so the condition's `T[A]` and the narrowed
+  // parameter must be made there so the condition's `T[A]` and the narrowed
   // `x.m()` call both resolve, exactly as at method scope. This compiled at
   // method scope but was wrongly rejected here (ponylang/ponyc#5422).
   const char* src =
@@ -630,7 +1060,7 @@ TEST_F(IftypeTest, RecursiveConstraintInObjectLiteral)
 TEST_F(IftypeTest, RecursiveConstraintInNestedLambda)
 {
   // The valid F-bounded condition is two catch-up copies deep: a lambda nested
-  // inside another lambda. The narrowed parameter must be re-installed at each
+  // inside another lambda. The narrowed parameter must be made at each
   // level (ponylang/ponyc#5422).
   const char* src =
     "trait T[X: T[X] #any]\n"
@@ -657,9 +1087,9 @@ TEST_F(IftypeTest, RecursiveConstraintInNestedLambda)
 TEST_F(IftypeTest, RecursiveConstraintTupleInLambda)
 {
   // A valid F-bounded tuple condition inside a lambda. The catch-up must
-  // re-install both narrowed parameters (ponylang/ponyc#5422). The then branch
+  // make both narrowed parameters (ponylang/ponyc#5422). The then branch
   // calls the narrowed method on both `x` (A) and `y` (B), so a fix that
-  // re-installed only the first parameter would fail to resolve `y.m()`.
+  // made only the first parameter would fail to resolve `y.m()`.
   const char* src =
     "trait T[X: T[X] #any]\n"
     "  fun tag m(): X\n"
@@ -688,8 +1118,7 @@ TEST_F(IftypeTest, RecursiveConstraintNestedIftypeInLambda)
   // The catch-up must descend into the outer then branch so the inner iftype's
   // own narrowing is re-established; otherwise the inner `T[B]` reference binds
   // to the un-narrowed `B` and fails its constraint check (ponylang/ponyc
-  // #5422). This is the case that requires scope_iftype to return AST_OK rather
-  // than AST_IGNORE on the catch-up.
+  // #5422).
   const char* src =
     "trait T[X: T[X] #any]\n"
     "  fun tag m(): X\n"
@@ -719,7 +1148,7 @@ TEST_F(IftypeTest, NarrowedTypeparamUsedInLambdaBody)
   // The fix is not specific to F-bounded constraints: any narrowing condition
   // whose narrowed parameter is used in the then branch was rejected inside a
   // lambda and compiles at method scope. Here `hello()` only resolves once `A`
-  // is narrowed to `Speak`, so this exercises the same re-install path with a
+  // is narrowed to `Speak`, so this exercises the same path with a
   // plain (non-recursive) constraint (ponylang/ponyc#5422).
   const char* src =
     "trait Speak\n"
@@ -742,10 +1171,9 @@ TEST_F(IftypeTest, NarrowedTypeparamUsedInLambdaBody)
 
 TEST_F(IftypeTest, LocalBindingInLambdaIftypeThenBranch)
 {
-  // A local binding in the then branch of an iftype inside a lambda. Before
-  // the catch-up re-scoped the branch, the binding's symbol status was never
-  // set and a later pass asserted on it. Returning AST_OK so the scope pass
-  // descends into the branch fixes this (ponylang/ponyc#5441).
+  // A local binding in the then branch of an iftype inside a lambda. The scope
+  // pass has to go into the branch, or the binding has no symbol status and a
+  // later pass asserts on it (ponylang/ponyc#5441).
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -762,7 +1190,7 @@ TEST_F(IftypeTest, LocalBindingInLambdaIftypeThenBranch)
 
 TEST_F(IftypeTest, ElseClause_NoTypeConstraintInLambda)
 {
-  // The re-installed narrowing must not leak into the else branch: in the
+  // The narrowing must not leak into the else branch: in the
   // else clause `A` is not narrowed, so the narrowed method does not resolve.
   // Mirrors ElseClause_NoTypeConstraint on the lambda catch-up path
   // (ponylang/ponyc#5422).
@@ -868,7 +1296,7 @@ TEST_F(IftypeTest, SelfReferentialSubtypeConstraintIntersectionInLambda)
   // #5404).
   //
   // This produces the same diagnostic as the equivalent method-scope condition
-  // (parity restored by ponylang/ponyc#5422, which re-installs the narrowed
+  // (parity restored by ponylang/ponyc#5422, which makes the narrowed
   // parameter on the lambda catch-up path).
   const char* src =
     "trait Tr\n"
