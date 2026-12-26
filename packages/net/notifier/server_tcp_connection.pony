@@ -27,9 +27,11 @@ actor ServerTCPConnection is
   """
   var _tcp_connection: net.TCPConnection = net.TCPConnection.none()
   var _notify: ServerTCPConnectionNotify ref
+  let _listener: TCPListener
 
   new _create(auth: net.TCPServerAuth,
     fd: U32,
+    listener: TCPListener,
     notify: ServerTCPConnectionNotify iso,
     read_buffer_size: net.ReadBufferSize = net.DefaultReadBufferSize())
   =>
@@ -37,6 +39,7 @@ actor ServerTCPConnection is
     Create a plaintext server connection from an accepted socket.
     """
     _notify = consume notify
+    _listener = listener
     _tcp_connection =
       net.TCPConnection.server(
         auth, fd, this, this, read_buffer_size)
@@ -44,6 +47,7 @@ actor ServerTCPConnection is
   new _ssl_create(auth: net.TCPServerAuth,
     ctx: net.SSLContext val,
     fd: U32,
+    listener: TCPListener,
     notify: ServerTCPConnectionNotify iso,
     read_buffer_size: net.ReadBufferSize = net.DefaultReadBufferSize())
   =>
@@ -51,6 +55,7 @@ actor ServerTCPConnection is
     Create an SSL server connection from an accepted socket.
     """
     _notify = consume notify
+    _listener = listener
     _tcp_connection =
       net.TCPConnection.ssl_server(
         auth, ctx, fd, this, this, read_buffer_size)
@@ -261,9 +266,11 @@ actor ServerTCPConnection is
     _notify.on_unthrottled(this)
 
   fun ref _on_closed() =>
+    _listener._server_ended(this)
     _notify.on_closed(this)
 
   fun ref _on_start_failure(reason: net.StartFailureReason) =>
+    _listener._server_ended(this)
     _notify.on_start_failure(this, reason)
 
   fun ref _on_tls_ready() =>
