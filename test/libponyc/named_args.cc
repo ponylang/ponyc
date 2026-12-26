@@ -12,12 +12,8 @@ static const char* const disagree = "don't agree on which parameter has that "
 static const char* const not_by_name = "can't be passed by name to this "
   "method";
 static const char* const ambiguous = "Multiple possible types for literal";
-static const char* const no_literal_type = "could not infer literal type, no "
-  "valid types found";
 static const char* const no_lambda_type = "a lambda parameter must specify a "
   "type or be inferable from context";
-static const char* const no_param_type = "take types for parameter 1 that "
-  "can't be combined into one type";
 static const char* const other_typeargs = "need different type arguments";
 static const char* const other_count = "don't have the same number of";
 static const char* const disagree_update = "don't agree on which parameter is "
