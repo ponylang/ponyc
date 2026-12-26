@@ -661,6 +661,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix broken source links for inherited methods in `pony-doc` ([PR #8879](https://github.com/ponylang/ponyc/pull/8879))
 - Fix garbage collection of objects beside a bare lambda in a union of tuples ([PR #8878](https://github.com/ponylang/ponyc/pull/8878))
 - Fix a crash when actors use the same program with `pony_compiler` ([PR #8882](https://github.com/ponylang/ponyc/pull/8882))
+- Fix a `CompileSession` that succeeds for a program with an error ([PR #8881](https://github.com/ponylang/ponyc/pull/8881))
 
 ### Added
 
