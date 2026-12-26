@@ -4954,6 +4954,36 @@ TEST_F(LambdaTest, TypedCaptureOfAliasOfConsumedTypeParamIsAliased)
   DO(test_errors_at(src, errs, 7, 40));
 }
 
+TEST_F(LambdaTest, ViewpointAliasGivesInheritedMethodNames)
+{
+  // In each literal, foo is the method that it gets from T, and not the local.
+  for(const char* provides : {
+    "Box",
+    "Outer",
+    "Of[T]",
+    "(U & Box)"})
+  {
+    SCOPED_TRACE(provides);
+    std::string src = std::string(
+      "trait T\n"
+      "  fun foo(): U8 => 1\n"
+      "trait U\n"
+      "type Box is box->T\n"
+      "type Outer is val->Box\n"
+      "type Of[A: Any #any] is box->A\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let foo: U8 = 2\n"
+      "    let o = object is ") + provides + "\n"
+      "      fun bar(): U8 => foo()\n"
+      "    end";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
 TEST_F(LambdaTest, TypedCaptureCantAliasTypeArgument)
 {
   const char* src =

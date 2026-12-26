@@ -1444,6 +1444,12 @@ static void add_provided_type_method_names(symtab_t* names, ast_t* type,
         add_provided_type_method_names(names, child, args, depth + 1);
       break;
 
+    // A type alias can be for a viewpoint such as box->T, which is T box.
+    case TK_ARROW:
+      add_provided_type_method_names(names, ast_childidx(type, 1), args,
+        depth + 1);
+      break;
+
     // An alias's own type parameter stands for the type argument the alias
     // was given.
     case TK_TYPEPARAMREF:
