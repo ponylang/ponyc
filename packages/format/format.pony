@@ -89,7 +89,7 @@ primitive Format
         end
       end
 
-      s .> recalc()
+      s
     end
 
   fun int[A: (Int & Integer[A])](
