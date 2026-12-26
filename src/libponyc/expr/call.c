@@ -1875,42 +1875,6 @@ bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
     target_def);
 }
 
-static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
-{
-  switch(ast_id(ast))
-  {
-     case TK_THIS:
-     case TK_FLETREF:
-     case TK_FVARREF:
-     case TK_EMBEDREF:
-     case TK_PARAMREF:
-     case TK_TUPLEELEMREF:
-     {
-       ast_t* type = ast_type(ast);
-       return sendable(type, opt);
-     }
-
-     case TK_CALL:
-       return !is_outer_reference(opt, ast) || sendable(ast_type(ast), opt);
-
-     case TK_LETREF:
-     case TK_VARREF:
-     {
-       ast_t* def = (ast_t*)ast_data(ast);
-       pony_assert(def != NULL);
-       ast_t* def_recover = ast_nearest(def, TK_RECOVER);
-       if(t->frame->recover == def_recover)
-         return true;
-       ast_t* type = ast_type(ast);
-       return sendable(type, opt);
-     }
-
-     default:
-       // Unsafe receivers inside expressions are catched before we get there.
-       return true;
-  }
-}
-
 static bool is_sendable(ast_t* context, ast_t* type, pass_opt_t* opt)
 {
   (void)context;
@@ -1937,7 +1901,7 @@ static bool recover_allows_method(pass_opt_t* opt, ast_t* call, token_id cap,
      (ast_id(receiver) == TK_FUNCHAIN))
     receiver = ast_child(receiver);
 
-  if(is_receiver_safe(&opt->check, receiver, opt))
+  if(!is_outer_reference(opt, receiver) || sendable(ast_type(receiver), opt))
     return true;
 
   return args_type_safe(opt, positional, is_sendable, NULL, all) &&

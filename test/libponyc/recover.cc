@@ -514,7 +514,7 @@ TEST_F(RecoverTest, CantWrite_NonLocalField)
     "      nonlocal.str = String\n"
     "    end";
 
-  TEST_ERRORS_2(src, "can't access a non-sendable local defined outside",
+  TEST_ERRORS_2(src, "can't assign to field of non-sendable object",
     "left side must be something that can be assigned to");
 }
 
@@ -2347,6 +2347,235 @@ TEST_F(RecoverTest, CantChain_MethodThroughParenthesisedThis)
     "  fun ref f(): C iso^ => recover iso (this).>m() end";
 
   TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+// A program with `body` inside a recover expression. The recover makes `c`,
+// `q` and `nest`. The parameters are outside it.
+static std::string recover_with(const char* body)
+{
+  return std::string(
+    "class C\n"
+    "  var n: U8 = 0\n"
+    "  var r: D ref = D\n"
+    "  var i: D iso = recover D end\n"
+    "  var t: (D ref, U8) = (D, 1)\n"
+    "  new ref mk() => None\n"
+    "  fun ref grow(x: C ref) => None\n"
+    "  fun box num(x: U8): U8 => x\n"
+
+    "class D\n"
+    "  var n: U8 = 0\n"
+    "  new ref create() => None\n"
+    "  fun ref add(x: C ref) => None\n"
+
+    "primitive P\n"
+    "  fun same(x: C ref): C ref => x\n"
+    "  fun f(p: C ref, pi: C iso, pt: (C ref, U8), pti: (C iso, U8))\n"
+    "    : C iso^\n"
+    "  =>\n"
+    "    var v: C ref = p\n"
+    "    var vt: (C ref, U8) = pt\n"
+    "    recover iso\n"
+    "      let c = C.mk()\n"
+    "      let q = (C.mk(), U8(1))\n"
+    "      let nest = ((C.mk(), U8(1)), U8(2))\n"
+    "      ") + body + "\n"
+    "      C.mk()\n"
+    "    end";
+}
+
+TEST_F(RecoverTest, CanUse_NonSendableValueFromInside)
+{
+  const char* bodies[] =
+  {
+    // A tuple element.
+    "q._1.n = 1",
+    "let z = q._1.r",
+    "q._1.grow(c)",
+    "nest._1._1.n = 1; nest._1._1.grow(c)",
+    // A field.
+    "c.r.n = 1",
+    "c.r.add(c)",
+    "c.t._1.n = 1; c.t._1.add(c)",
+    "(c.r).add(c)",
+    // The result of a chain.
+    "c.>grow(c).n = 1",
+    "let z = c.>grow(c).r",
+    "c.>grow(c).r.add(c)",
+    // Any other expression.
+    "C.mk().n = 1",
+    "let z = C.mk().r",
+    "P.same(c).n = 1; P.same(c).r.add(c)",
+    "(if true then c else q._1 end).n = 1",
+    "(if true then c else q._1 end).r.add(c)",
+    // The target reads a field from outside, but isn't one.
+    "P.same(if p.n == 0 then c else q._1 end).n = p.n",
+    // A recover inside the recover has its own values.
+    "recover iso\n"
+    "        let d = C.mk()\n"
+    "        d.r.add(d)\n"
+    "        (d, U8(1))._1.grow(d)\n"
+    "        (d, U8(1))._1.n = 1\n"
+    "        d\n"
+    "      end"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TEST_COMPILE(recover_with(body).c_str());
+  }
+}
+
+TEST_F(RecoverTest, CanAssign_FieldOfSendableObjectFromOutside)
+{
+  const char* bodies[] =
+  {
+    "pi.n = 1",
+    "p.i.n = 1",
+    "pti._1.n = 1",
+    "let z: D ref = (pi.i = recover D end); z.add(c)",
+    // A var from outside.
+    "v.i.n = 1",
+    "P.same(if v.n == 0 then c else q._1 end).n = v.n"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TEST_COMPILE(recover_with(body).c_str());
+  }
+}
+
+// In each of these, the receiver is from outside the recover expression, or
+// from outside the inner one if there are two.
+#define CANT_CALL_OUTER(name, body) \
+  TEST_F(RecoverTest, CantCall_WithNonSendableArgOnOuter##name) \
+  { \
+    TEST_ERRORS_1(recover_with(body).c_str(), \
+      "can't call method on non-sendable object inside of a recover " \
+      "expression"); \
+  }
+
+CANT_CALL_OUTER(TupleElement, "pt._1.grow(c)")
+CANT_CALL_OUTER(TupleElementChain, "pt._1.>num(1).grow(c)")
+CANT_CALL_OUTER(LocalOfOuterRecover,
+  "recover iso c.grow(C.mk()); C.mk() end")
+CANT_CALL_OUTER(TupleElementOfOuterRecover,
+  "recover iso q._1.grow(C.mk()); C.mk() end")
+CANT_CALL_OUTER(ChainOfOuterRecover,
+  "recover iso c.>num(1).grow(C.mk()); C.mk() end")
+
+// An iso object is sendable, but it can't take a non-sendable argument.
+#define CANT_CALL_OUTER_ISO(name, body) \
+  TEST_F(RecoverTest, CantCall_WithNonSendableArgOnOuter##name) \
+  { \
+    TEST_ERRORS_1(recover_with(body).c_str(), \
+      "receiver type is not a subtype of target type"); \
+  }
+
+CANT_CALL_OUTER_ISO(Iso, "pi.grow(c)")
+CANT_CALL_OUTER_ISO(IsoTupleElement, "pti._1.grow(c)")
+CANT_CALL_OUTER_ISO(IsoField, "p.i.add(c)")
+CANT_CALL_OUTER_ISO(IsoFieldOfOuterRecover,
+  "recover iso c.i.add(C.mk()); C.mk() end")
+
+#define CANT_READ_OUTER(name, body) \
+  TEST_F(RecoverTest, CantRead_NonSendableFieldOfOuter##name) \
+  { \
+    TEST_ERRORS_1(recover_with(body).c_str(), \
+      "can't access non-sendable field of non-sendable object inside of a " \
+      "recover expression"); \
+  }
+
+CANT_READ_OUTER(TupleElement, "let z = pt._1.r")
+CANT_READ_OUTER(Chain, "let z = p.>num(1).r")
+CANT_READ_OUTER(FieldOfTupleElement, "let z = pt._1.r.n")
+CANT_READ_OUTER(LocalOfOuterRecover,
+  "recover iso let z = c.r; C.mk() end")
+CANT_READ_OUTER(TupleElementOfOuterRecover,
+  "recover iso let z = q._1.r; C.mk() end")
+
+#define CANT_ASSIGN_OUTER(name, body) \
+  TEST_F(RecoverTest, CantAssign_FieldOfOuter##name) \
+  { \
+    TEST_ERRORS_2(recover_with(body).c_str(), \
+      "can't assign to field of non-sendable object inside of a recover " \
+      "expression", \
+      "left side must be something that can be assigned to"); \
+  }
+
+CANT_ASSIGN_OUTER(TupleElement, "pt._1.n = 1")
+CANT_ASSIGN_OUTER(Chain, "p.>num(1).n = 1")
+CANT_ASSIGN_OUTER(Var, "v.n = 1")
+CANT_ASSIGN_OUTER(InTuple, "(p.n, c.n) = (1, 2)")
+CANT_ASSIGN_OUTER(LocalOfOuterRecover, "recover iso c.n = 1; C.mk() end")
+CANT_ASSIGN_OUTER(TupleElementOfOuterRecover,
+  "recover iso q._1.n = 1; C.mk() end")
+
+#define CANT_ASSIGN_OUTER_VAR(name, body) \
+  TEST_F(RecoverTest, CantAssign_OuterVar##name) \
+  { \
+    TEST_ERRORS_2(recover_with(body).c_str(), \
+      "can't access a non-sendable local defined outside of a recover " \
+      "expression from within that recover expression", \
+      "left side must be something that can be assigned to"); \
+  }
+
+CANT_ASSIGN_OUTER_VAR(Alone, "v = c")
+CANT_ASSIGN_OUTER_VAR(InParentheses, "(v) = c")
+CANT_ASSIGN_OUTER_VAR(InTuple, "(v, let z: U8) = (c, 1)")
+
+TEST_F(RecoverTest, CantAssign_TupleElementOfOuterVar)
+{
+  TEST_ERRORS_1(recover_with("vt._1 = c").c_str(),
+    "can't assign to an element of a tuple");
+}
+
+TEST_F(RecoverTest, CantUse_OldRefFieldOfOuterIsoAsRef)
+{
+  TEST_ERRORS_1(recover_with("let z: D ref = (pi.r = recover D end)").c_str(),
+    "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CanAssign_FieldOfIsoThis)
+{
+  const char* src =
+    "class C\n"
+    "  var n: U8 = 0\n"
+    "  fun iso f() =>\n"
+    "    recover this.n = 1; n = 2; None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CantAssign_FieldOfRefThis)
+{
+  const char* src =
+    "class C\n"
+    "  var n: U8 = 0\n"
+    "  fun ref f() =>\n"
+    "    recover this.n = 1; None end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(RecoverTest, CanAssign_FieldOfIsoFieldOfObjectLiteral)
+{
+  const char* src =
+    "class C\n"
+    "  var n: U8 = 0\n"
+    "primitive P\n"
+    "  fun f(): Any =>\n"
+    "    object\n"
+    "      let k: C iso = recover C end\n"
+    "      let m: C iso = recover k.n = 1; C end\n"
+    "    end";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceAssignVal)

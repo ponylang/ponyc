@@ -237,45 +237,6 @@ bool expr_field(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static bool expr_contained_in_recover(ast_t* ast, ast_t* expected_recover)
-{
-  token_id id = ast_id(ast);
-  ast_t* def;
-  ast_t* def_recover = NULL;
-  while(true)
-  {
-    switch (id)
-    {
-      case TK_DOT:
-      case TK_FLETREF:
-      case TK_FVARREF:
-      case TK_EMBEDREF:
-        ast = ast_child(ast);
-        id = ast_id(ast);
-        continue;
-
-      case TK_LETREF:
-      case TK_VARREF:
-      case TK_PARAMREF:
-        def = (ast_t*)ast_data(ast);
-        pony_assert( def != NULL );
-        def_recover = ast_nearest(def, TK_RECOVER);
-        return def_recover == expected_recover;
-
-      case TK_REFERENCE:
-        pony_assert(0);
-        return false;
-
-      case TK_THIS:
-        return false;
-
-      default:
-        return false;
-    }
-  }
-}
-
-
 // Whether a receiver whose type is a viewpoint, written or behind a type
 // alias, can be a tag. A viewpoint whose upper bound can't be computed can be.
 static bool receiver_can_be_tag(pass_opt_t* opt, ast_t* type)
@@ -748,44 +709,25 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
     }
   }
 
-  // In a recover expression, we can access obj.field if field is sendable
-  // and not being assigned to, even if obj isn't sendable.
-
-  ast_t* nearest_recover = opt->check.frame->recover;
-  if(nearest_recover != NULL && !expr_contained_in_recover(left, nearest_recover))
+  // In a recover expression, a field of a non-sendable object from outside can
+  // only be read, and only if the field is sendable.
+  if(is_outer_reference(opt, left) && !sendable(l_type, opt))
   {
+    const char* error = NULL;
+
     if(!sendable(type, opt))
+      error = "can't access non-sendable field of non-sendable object inside "
+        "of a recover expression";
+    else if(assigned_to(ast))
+      error = "can't assign to field of non-sendable object inside of a "
+        "recover expression";
+
+    if(error != NULL)
     {
-      if(!sendable(l_type, opt))
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, ast, "can't access non-sendable field of "
-            "non-sendable object inside of a recover expression");
-        errorframe_report(&frame, opt->check.errors);
-        ast_free_unattached(type);
-        ast_free_unattached(f_type);
-        return false;
-      }
-    }
-    else
-    {
-      ast_t* parent = ast_parent(ast);
-      ast_t* current = ast;
-      while(ast_id(parent) != TK_RECOVER && ast_id(parent) != TK_ASSIGN)
-      {
-        current = parent;
-        parent = ast_parent(parent);
-      }
-      if(ast_id(parent) == TK_ASSIGN && ast_childidx(parent, 1) != current)
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, ast, "can't assign to field of non-sendable "
-            "object inside of a recover expression");
-        errorframe_report(&frame, opt->check.errors);
-        ast_free_unattached(type);
-        ast_free_unattached(f_type);
-        return false;
-      }
+      ast_error(opt->check.errors, ast, "%s", error);
+      ast_free_unattached(type);
+      ast_free_unattached(f_type);
+      return false;
     }
   }
 
@@ -1135,6 +1077,9 @@ bool is_outer_reference(pass_opt_t* opt, ast_t* ast)
   {
     switch(ast_id(ast))
     {
+      case TK_FLETREF:
+      case TK_FVARREF:
+      case TK_EMBEDREF:
       case TK_TUPLEELEMREF:
         ast = ast_child(ast);
         break;
@@ -1427,16 +1372,7 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
           return false;
         }
 
-        ast_t* parent = ast_parent(ast);
-        ast_t* current = ast;
-
-        while((ast_id(parent) != TK_RECOVER) && (ast_id(parent) != TK_ASSIGN))
-        {
-          current = parent;
-          parent = ast_parent(parent);
-        }
-
-        if((ast_id(parent) == TK_ASSIGN) && (ast_childidx(parent, 1) != current))
+        if(assigned_to(ast))
         {
           ast_error(opt->check.errors, ast, "can't assign to field of "
             "non-sendable object inside of a recover expression");
@@ -1446,28 +1382,18 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
       }
       else if(!sendable(type, opt))
       {
-        ast_t* parent = ast_parent(ast);
         if(!is_recover_receiver(ast))
           type = recover_outer_tag(type, ast);
 
-        if(ast_id(ast) == TK_VARREF)
+        if((ast_id(ast) == TK_VARREF) && assigned_to(ast))
         {
-          ast_t* current = ast;
-          while(ast_id(parent) != TK_RECOVER && ast_id(parent) != TK_ASSIGN)
-          {
-            current = parent;
-            parent = ast_parent(parent);
-          }
-          if(ast_id(parent) == TK_ASSIGN && ast_childidx(parent, 1) != current)
-          {
-            ast_error(opt->check.errors, ast, "can't access a non-sendable "
-              "local defined outside of a recover expression from within "
-              "that recover epression");
-            ast_error_continue(opt->check.errors, parent, "this would be "
-              "possible if the local wasn't assigned to");
-            ast_free_unattached(type);
-            return false;
-          }
+          ast_error(opt->check.errors, ast, "can't access a non-sendable "
+            "local defined outside of a recover expression from within "
+            "that recover expression");
+          ast_error_continue(opt->check.errors, ast, "this would be "
+            "possible if the local wasn't assigned to");
+          ast_free_unattached(type);
+          return false;
         }
       }
     }
