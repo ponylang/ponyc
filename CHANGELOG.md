@@ -685,6 +685,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a rejected `for` loop over `this` in an inherited method ([PR #8898](https://github.com/ponylang/ponyc/pull/8898))
 - Fix `Format` cutting a string off at a null byte ([PR #8920](https://github.com/ponylang/ponyc/pull/8920))
 - Fix `http_client` accepting a chunked body larger than `max_body_size` ([PR #8926](https://github.com/ponylang/ponyc/pull/8926))
+- Fix a TCP client using a full CPU core after a dual-stack connect ([PR #8921](https://github.com/ponylang/ponyc/pull/8921))
 
 ### Added
 
