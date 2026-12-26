@@ -710,6 +710,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Infer the capability of a lambda from a viewpoint-adapted type ([PR #8986](https://github.com/ponylang/ponyc/pull/8986))
 - Fix `pony_bench` reporting processor cycles as nanoseconds ([PR #8994](https://github.com/ponylang/ponyc/pull/8994))
 - Fix a new TCP connection taking over the socket of the one it replaces ([PR #8993](https://github.com/ponylang/ponyc/pull/8993))
+- Fix `VariableSize` rejecting some data that isn't aligned to bytes ([PR #8990](https://github.com/ponylang/ponyc/pull/8990))
 
 ### Added
 
