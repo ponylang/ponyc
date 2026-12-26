@@ -109,11 +109,46 @@ int trace_caps_mode(const trace_caps_t* caps);
  * PONY_TRACE_MUTABLE, which also reaches every field an immutable trace
  * reaches. PONY_TRACE_OPAQUE leaves don't change.
  *
- * No trace calls this function: box_level in gentrace.c emits the same rule
- * as run-time values, and this function states it for the unit tests. If the
- * two differ, those tests pin a rule the compiler doesn't emit.
+ * box_level in gentrace.c emits the same rule as run-time values. If the two
+ * differ, check_undecided_bare misses an error or reports one for a valid
+ * program.
  */
 void trace_unique_tuple_modes(int* modes, size_t count);
+
+/** The capabilities that one tuple or empty interface of a holder type gives to
+ * one object in a value.
+ */
+typedef struct trace_leaf_t
+{
+  // No capability is set for a value whose trace doesn't depend on the mode,
+  // such as a number.
+  trace_caps_t caps;
+
+  // Whether an `iso` or `trn` empty interface holds a tuple that the object is
+  // in (see trace_unique_tuple_modes).
+  bool unique_tuple;
+} trace_leaf_t;
+
+/** A tuple or an empty interface of a holder type that can hold a value.
+ * `checks` has the undecided subtype checks, each as a number that identifies
+ * it. It holds the value if all of them succeed.
+ */
+typedef struct trace_row_t
+{
+  size_t* checks;
+  size_t check_count;
+  trace_leaf_t leaf;
+} trace_row_t;
+
+/** Whether the object's trace mode changes if the checks of rows[other] hold in
+ * addition to those of rows[index]. The leaf of each row needs a capability.
+ *
+ * If this is false for every two rows, every combination of answers that
+ * matches a row gives the object the same mode. So a caller doesn't have to try
+ * each combination.
+ */
+bool trace_row_changes(const trace_row_t* rows, size_t count, size_t index,
+  size_t other);
 
 PONY_EXTERN_C_END
 

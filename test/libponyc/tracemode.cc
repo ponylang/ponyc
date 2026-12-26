@@ -95,6 +95,179 @@ TEST_F(TraceModeTest, UniqueTupleLeaves)
   ASSERT_EQ(PONY_TRACE_MUTABLE, opaque_and_val[1]);
 }
 
+static trace_leaf_t row_leaf(token_id cap, bool unique_tuple = false)
+{
+  trace_leaf_t leaf = {{false, false, false, false}, unique_tuple};
+  trace_caps_add(&leaf.caps, cap);
+  return leaf;
+}
+
+// Up to three checks, as the bits of a number.
+struct test_row_t
+{
+  unsigned checks;
+  trace_leaf_t leaf;
+};
+
+static std::vector<size_t> check_list(unsigned checks)
+{
+  std::vector<size_t> list;
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    if((checks & (1u << i)) != 0)
+      list.push_back(i);
+  }
+
+  return list;
+}
+
+// The mode if exactly the checks in `held` hold, or -1 if no row matches.
+static int mode_with(const std::vector<test_row_t>& rows, unsigned held)
+{
+  trace_caps_t caps = {false, false, false, false};
+  bool unique_tuple = false;
+  bool any = false;
+
+  for(const test_row_t& row : rows)
+  {
+    if((row.checks & ~held) != 0)
+      continue;
+
+    any = true;
+    caps.tag |= row.leaf.caps.tag;
+    caps.local |= row.leaf.caps.local;
+    caps.val |= row.leaf.caps.val;
+    caps.unique |= row.leaf.caps.unique;
+    unique_tuple |= row.leaf.unique_tuple;
+  }
+
+  if(!any)
+    return -1;
+
+  int mode = trace_caps_mode(&caps);
+
+  if(unique_tuple)
+    trace_unique_tuple_modes(&mode, 1);
+
+  return mode;
+}
+
+// Compares the result for the rows with the modes for each combination of
+// answers.
+static void compare_rows(const std::vector<test_row_t>& rows)
+{
+  std::set<int> modes;
+
+  for(unsigned held = 0; held < 8; held++)
+  {
+    int mode = mode_with(rows, held);
+
+    if(mode != -1)
+      modes.insert(mode);
+  }
+
+  std::vector<std::vector<size_t>> checks;
+  std::vector<trace_row_t> list;
+
+  for(const test_row_t& row : rows)
+    checks.push_back(check_list(row.checks));
+
+  for(size_t i = 0; i < rows.size(); i++)
+    list.push_back({checks[i].data(), checks[i].size(), rows[i].leaf});
+
+  bool conflict = false;
+
+  for(size_t i = 0; i < rows.size(); i++)
+  {
+    for(size_t j = 0; j < rows.size(); j++)
+    {
+      bool expected = mode_with(rows, rows[i].checks) !=
+        mode_with(rows, rows[i].checks | rows[j].checks);
+      ASSERT_EQ(expected, trace_row_changes(list.data(), list.size(), i, j));
+      conflict |= expected;
+    }
+  }
+
+  ASSERT_EQ(modes.size() > 1, conflict);
+}
+
+// The rows with up to three checks.
+static std::vector<test_row_t> row_kinds()
+{
+  std::vector<test_row_t> kinds;
+
+  for(unsigned checks = 0; checks < 8; checks++)
+  {
+    kinds.push_back({checks, row_leaf(TK_REF)});
+    kinds.push_back({checks, row_leaf(TK_VAL)});
+    kinds.push_back({checks, row_leaf(TK_ISO)});
+    kinds.push_back({checks, row_leaf(TK_TAG)});
+    // An iso empty interface that holds the tuple.
+    kinds.push_back({checks, row_leaf(TK_ISO, true)});
+  }
+
+  return kinds;
+}
+
+// Every set of up to four rows.
+TEST_F(TraceModeTest, RowConflicts)
+{
+  std::vector<test_row_t> kinds = row_kinds();
+  size_t n = kinds.size();
+
+  for(size_t a = 0; a < n; a++)
+  {
+    DO(compare_rows({kinds[a]}));
+
+    for(size_t b = a; b < n; b++)
+    {
+      DO(compare_rows({kinds[a], kinds[b]}));
+
+      for(size_t c = b; c < n; c++)
+      {
+        DO(compare_rows({kinds[a], kinds[b], kinds[c]}));
+
+        for(size_t d = c; d < n; d++)
+          DO(compare_rows({kinds[a], kinds[b], kinds[c], kinds[d]}));
+      }
+    }
+  }
+}
+
+// Every set of up to three rows, some of which give the object more than one
+// capability.
+TEST_F(TraceModeTest, RowConflictsWithTwoCapabilities)
+{
+  std::vector<test_row_t> kinds = row_kinds();
+
+  for(unsigned checks = 0; checks < 8; checks++)
+  {
+    trace_leaf_t tag_val = row_leaf(TK_TAG);
+    trace_caps_add(&tag_val.caps, TK_VAL);
+    trace_leaf_t ref_val = row_leaf(TK_REF);
+    trace_caps_add(&ref_val.caps, TK_VAL);
+    trace_leaf_t iso_val = row_leaf(TK_ISO);
+    trace_caps_add(&iso_val.caps, TK_VAL);
+
+    kinds.push_back({checks, tag_val});
+    kinds.push_back({checks, ref_val});
+    kinds.push_back({checks, iso_val});
+    kinds.push_back({checks, row_leaf(TK_VAL, true)});
+  }
+
+  size_t n = kinds.size();
+
+  for(size_t a = 0; a < n; a++)
+  {
+    for(size_t b = a; b < n; b++)
+    {
+      for(size_t c = b; c < n; c++)
+        DO(compare_rows({kinds[a], kinds[b], kinds[c]}));
+    }
+  }
+}
+
 // Cases from "The mode rule" in Discussion #8014, as holder types in Pony
 // source with every member live.
 TEST_F(TraceModeTest, HolderTypes)

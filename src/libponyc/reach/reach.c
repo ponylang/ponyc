@@ -7926,6 +7926,18 @@ static void use_parts(reach_t* r, reach_type_t* t, pass_opt_t* opt)
     use_tuples(r, t->ast_cap, opt);
 }
 
+void reach_use_parts(reach_t* r, pass_opt_t* opt)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&r->types, &i)) != NULL)
+  {
+    if(t->used)
+      use_parts(r, t, opt);
+  }
+}
+
 // The first two used types, by name, that a check without an answer compares. A
 // program can have many such pairs for one reason, so reach reports only one.
 typedef struct first_pair_t
@@ -7944,14 +7956,7 @@ static void add_undecided(first_pair_t* first, reach_type_t* a,
   if(!first->parts_known)
   {
     first->parts_known = true;
-    size_t i = HASHMAP_BEGIN;
-    reach_type_t* t;
-
-    while((t = reach_types_next(&first->r->types, &i)) != NULL)
-    {
-      if(t->used)
-        use_parts(first->r, t, first->opt);
-    }
+    reach_use_parts(first->r, first->opt);
   }
 
   if(!a->used || !b->used)

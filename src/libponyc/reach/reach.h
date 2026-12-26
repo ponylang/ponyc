@@ -213,9 +213,9 @@ struct reach_type_t
   // Whether code that reach has found uses this type directly. Reach also adds
   // types that aren't: a type argument, the type of a field or an element, a
   // member of a union or an intersection, and a type in the signature of a bare
-  // lambda type. The report of undecided pairs also sets this for the fields
-  // and elements of a used type, and for the tuples in a used union. It sets
-  // parts_used on a type when it has done that.
+  // lambda type. reach_use_parts also sets this for the fields and elements of
+  // a used type, and for the tuples in a used union. It sets parts_used on a
+  // type when it has done that.
   bool used;
   bool parts_used;
 
@@ -639,6 +639,13 @@ bool reach_limit_exceeded(reach_t* r);
  * one of the two types has one there.
  */
 void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt);
+
+/** Sets `used` for the types of the fields of each used type, for the elements
+ * of each used tuple, and for the tuples in each used union. It doesn't set
+ * `used` for the type of an array's elements. Call it after the last call to
+ * reach().
+ */
+void reach_use_parts(reach_t* r, pass_opt_t* opt);
 
 void reach_dump(reach_t* r);
 

@@ -1,0 +1,10 @@
+the same capability: kept
+a ref and a box: kept
+apart by another element: kept
+apart by the class: kept
+apart by the interface: kept
+apart in a union element: kept
+an iso below an Any iso: kept
+a ref below an Any iso: kept
+an Any ref: kept
+always opaque: freed
