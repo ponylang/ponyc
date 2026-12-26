@@ -33,6 +33,8 @@ class Timer
       true
   ```
   """
+  // On the clock of `Time.nanos`, in nanoseconds until `_slop` sets the unit. A
+  // time before that clock started is negative, as an `I64`.
   var _expiration: U64
   var _interval: U64
   let _notify: TimerNotify
@@ -47,7 +49,7 @@ class Timer
     Create a new timer. The expiration time should be a nanosecond count
     until the first expiration. The interval should also be in nanoseconds.
     """
-    _expiration = expiration + Time.nanos()
+    _expiration = _from_now(expiration.i128())
     _interval = interval
     _notify = consume notify
     _node = ListNode[Timer]
@@ -83,7 +85,7 @@ class Timer
     Apply slop bits to the expiration time and interval. This reduces the
     precision by the given number of bits, effectively quantizing time.
     """
-    _expiration = _expiration >> bits.u64()
+    _expiration = (_expiration.i64() >> bits.u64()).u64()
 
     if _interval > 0 then
       _interval = (_interval >> bits.u64()).max(1)
@@ -124,7 +126,19 @@ class Timer
     Converts a wall-clock adjusted system time to absolute expiration time
     """
     let wall_now = Time.now()
-    Time.nanos() +
-      (((wall._1 * 1000000000) + wall._2) -
-      ((wall_now._1 * 1000000000) + wall_now._2)).u64()
+    _from_now(
+      ((wall._1.i128() - wall_now._1.i128()) * 1_000_000_000) +
+        (wall._2.i128() - wall_now._2.i128()))
+
+  fun tag _from_now(nanos: I128): U64 =>
+    """
+    The expiration time that is `nanos` away from now, or the nearest one that
+    a timer can have.
+    """
+    // `_fire` takes an expiration that is 2^63 or more behind the current time
+    // for one in the future. Half of the smallest `I64` stays clear of that.
+    (Time.nanos().i128() + nanos)
+      .max(I64.min_value().i128() / 2)
+      .min(I64.max_value().i128())
+      .u64()
 
