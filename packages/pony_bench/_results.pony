@@ -47,7 +47,7 @@ class val _Results
       if (len % 2) == 1 then
         samples(i)?.f64()
       else
-        (let lo, let hi) = (samples(i)?, samples(i + 1)?)
+        (let lo, let hi) = (samples(i - 1)?, samples(i)?)
         ((lo.f64() + hi.f64()) / 2).round()
       end
     else
