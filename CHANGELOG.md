@@ -713,6 +713,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `VariableSize` rejecting some data that isn't aligned to bytes ([PR #8990](https://github.com/ponylang/ponyc/pull/8990))
 - Fix a `.>` chain on a field allowing a `val` to be changed ([PR #8998](https://github.com/ponylang/ponyc/pull/8998))
 - Fix valid matches rejected when a constraint combines a union with a capability set ([PR #9005](https://github.com/ponylang/ponyc/pull/9005))
+- Fix timers with an interval firing too often ([PR #9003](https://github.com/ponylang/ponyc/pull/9003))
 
 ### Added
 
