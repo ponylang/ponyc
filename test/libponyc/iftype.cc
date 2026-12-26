@@ -6108,6 +6108,729 @@ TEST_F(IftypeTest, TypeParamSupertypeKeepsCapabilitiesOfOtherMembers)
   TEST_ERROR(src, "type argument is outside its constraint");
 }
 
+// Members of primitive P, with the types that the tests of unreachable code
+// use. A `C box` isn't a valid type argument for `[A: C tag]`, so no type
+// argument takes `iftype A <: C box` there.
+static std::string in_unreachable(const char* members,
+  const char* call = "None")
+{
+  return std::string(
+    "trait T\n"
+    "class C is T\n"
+    "class D\n"
+    "class TagArg[X: C tag]\n"
+    "  new create() => None\n"
+    "class BoxArg[X: C box]\n"
+    "  new create() => None\n"
+    "trait Pair[X: C tag, Y: X]\n"
+    "class Of[X: Any #any*]\n"
+    "trait TraitOf[X]\n"
+    "class OfIso is TraitOf[C iso]\n"
+    "interface TakesTag\n"
+    "  fun take(x: C tag)\n"
+    "class TakesIso\n"
+    "  fun take(x: C iso) => None\n"
+    "type Id[X: Any #any*] is X\n"
+    "type Marked[X] is X!\n"
+    "type Tag is C tag\n"
+    "type TagAlias[X: C tag] is TagArg[X]\n"
+    "type OrRef[X: Any #any] is (X | C ref)\n"
+    "type OrT[X: Any #any] is (X | T tag)\n"
+    "type IsoOrTrn is (C iso | C trn)\n"
+    "type Iso is C iso\n"
+    "type MarkedIso is Iso!\n"
+    "trait ValArg[X: T val]\n"
+    "trait RefArg[X: C ref]\n"
+    "primitive P\n"
+    "  fun g[B: C tag](b: B) => None\n"
+    "  fun s[B: C tag](): U8 => 0\n"
+    "  fun s[B: C tag](): U8 iftype B <: C tag => 1\n") + members + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => " + call + "\n";
+}
+
+TEST_F(IftypeTest, TypeArgInUnreachableCodeMeetsAnyConstraint)
+{
+  const char* programs[] =
+  {
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then let x: (TagArg[A] | None) = None end",
+
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then let x = TagArg[A] end",
+
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then P.g[A](a) end",
+
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then P~g[A]() end",
+
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then P.f[A, A](a) end",
+
+    // The specialization that is selected doesn't matter.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then P.s[A]() end",
+
+    // The interface of a lambda type has type parameters too.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then let x: ({(A): A} | None) = None end",
+
+    // The type argument names A, but isn't A.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then let x: (TagArg[TagArg[A]] | None) = None end",
+
+    // The guard is what no type argument meets.
+    "  fun f[A: C tag, B: C tag](a: A): None => None\n"
+    "  fun f[A: C tag, B: C tag](a: A): None iftype A <: C box =>\n"
+    "    let x: (TagArg[A] | None) = None",
+
+    // The types name type parameters that the guard and the iftype narrow.
+    "  fun f[A: C tag, B: C tag](a: A): None => None\n"
+    "  fun f[A: C tag, B: C tag](a: A): None iftype B <: C tag =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (Pair[A, B] | None) = None\n"
+    "      let y: (Pair[B, A] | None) = None end",
+
+    // A type argument for A meets each condition, but none meets both.
+    "  fun f[A: C #any, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      iftype A <: C tag then let x: (TagArg[A] | None) = None end end",
+
+    // Both conditions compare the type argument for A itself.
+    "  fun f[A: C #any, B: C tag](a: A) =>\n"
+    "    iftype A <: C iso then\n"
+    "      iftype A <: C tag then let x: (RefArg[A] | None) = None end end",
+
+    // The type argument doesn't name B, but the constraint of B names A.
+    "  fun f[A: C #any, B: A](a: A) =>\n"
+    "    iftype B <: C box then\n"
+    "      iftype A <: C tag then let x: (BoxArg[A] | None) = None end end",
+
+    // The conditions connect A to B through E and F.
+    "  fun f[A: C tag, B: C tag](a: A) => P.h[C tag, C tag, C tag, C tag]()\n"
+    "  fun h[A: Any #any, B: C tag, E: Any #any, F: Any #any]() =>\n"
+    "    iftype B <: C box then iftype F <: B then\n"
+    "      iftype E <: F then iftype A <: E then\n"
+    "        let x: (ValArg[A] | None) = None end end end end",
+    "  fun f[A: C tag, B: C tag](a: A) => P.h[C tag, C tag, C tag, C tag]()\n"
+    "  fun h[A: Any #any, B: C tag, E: Any #any, F: Any #any]() =>\n"
+    "    iftype B <: C box then iftype E <: F then\n"
+    "      iftype F <: B then iftype A <: E then\n"
+    "        let x: (ValArg[A] | None) = None end end end end",
+
+    // The conditions compare the type argument, and also what is inside it.
+    "  fun f[A: C tag, B: C tag](a: A) => P.h[C tag]()\n"
+    "  fun h[A: Any #any]() =>\n"
+    "    iftype A <: Of[C iso] ref then iftype A <: Of[C tag] ref then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+
+    // Classes conflict by name, also if they provide a trait with type
+    // arguments.
+    "  fun f[A: C tag, B: C tag](a: A) => P.h[OfIso ref]()\n"
+    "  fun h[A: (OfIso ref | D ref)]() =>\n"
+    "    iftype A <: C ref then let x: (ValArg[A] | None) = None end",
+
+    // The order of the conditions doesn't matter.
+    "  fun f[A: C #any, B: A](a: A) =>\n"
+    "    iftype A <: C tag then\n"
+    "      iftype B <: C box then let x: (BoxArg[A] | None) = None end end",
+    "  fun f[A: C #any, B: C #any](a: A) =>\n"
+    "    iftype A <: C tag then iftype B <: A then iftype B <: C iso then\n"
+    "      let x: (ValArg[A] | None) = None end end end",
+    "  fun f[A: C #any, B: C #any](a: A) =>\n"
+    "    iftype B <: C iso then iftype B <: A then iftype A <: C tag then\n"
+    "      let x: (ValArg[A] | None) = None end end end",
+
+    // No condition is on B, but its constraint names A.
+    "  fun f[A: C tag, B: A](a: A) =>\n"
+    "    iftype A <: C box then let x: (BoxArg[B] | None) = None end",
+
+    // An Array and a Pointer take every type argument that isn't ephemeral.
+    "  fun f[A: C #any*, B: (A & C tag)](a: B) =>\n"
+    "    iftype A <: C iso^ then let x: (Array[A] | None) = None end",
+    "  fun f[A: C #any*, B: (A & C tag)](a: B) =>\n"
+    "    iftype A <: C iso^ then let x = Pointer[A] end",
+
+    // Each member of the union is concrete.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (TagArg[(A | C ref)] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (TagArg[OrRef[A]] | None) = None end",
+
+    // The checked type is an alias.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then let x: (TagAlias[A] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (TagArg[(A | C tag)] | None) = None end",
+
+    // The type is valid outside the branch.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    let x = iftype A <: C box then TagArg[A] else None end",
+
+    // No constraint is the same as Any #any.
+    "  fun f[A: C tag, B: C tag](a: A) => P.h[C tag]()\n"
+    "  fun h[A]() =>\n"
+    "    iftype A <: C box then iftype A <: C trn then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+    "  fun f[A: C tag, B: C tag](a: A) => P.h[C tag]()\n"
+    "  fun h[A: #any]() =>\n"
+    "    iftype A <: C box then iftype A <: C trn then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+
+    // A capability set without a type.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: #any* then iftype A <: C box then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+    "  fun f[A: C tag, B: C tag](a: A) => P.h[C tag]()\n"
+    "  fun h[A: #any*]() =>\n"
+    "    iftype A <: C box then iftype A <: C trn then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+
+    // The constraint is an alias.
+    "  fun f[A: Tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then let x: (TagArg[A] | None) = None end",
+
+    // Only the right side of a condition connects B to A.
+    "  fun f[A: Any #any, B: Any #any](a: A) =>\n"
+    "    iftype B <: C box then iftype B <: A then iftype A <: C tag then\n"
+    "      let x: (ValArg[A] | None) = None end end end"
+  };
+
+  for(const char* program : programs)
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(in_unreachable(program, "P.f[C tag, C tag](C)").c_str());
+  }
+}
+
+TEST_F(IftypeTest, TypeLeavesABranchInUnreachableCodeAsInOtherCode)
+{
+  // RefOnly[A] isn't valid outside the inner branch, so x is a Named.
+  const char* src =
+    "class C\n"
+    "trait Named\n"
+    "class RefOnly[X: C ref] is Named\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[A: C tag](n: Named) =>\n"
+    "    iftype A <: C box then\n"
+    "      var x = iftype A <: C ref then RefOnly[A] else n end\n"
+    "      x = n\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, UnreachableCodeInfersTheSameTypeArgsAsOtherCode)
+{
+  // Foo[A] ref doesn't satisfy the constraint of E, so E is Foo[A] box.
+  const char* src =
+    "class C\n"
+    "trait Foo[X: C #any]\n"
+    "class G[X: C #any] is Foo[X]\n"
+    "class Q[Z: C #any]\n"
+    "  fun h[E: Foo[Z] box](e: E): Array[E] => Array[E]\n"
+    "primitive P\n"
+    "  fun f[A: C tag](k: Foo[A] ref) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: Array[Foo[A] box] = Q[A].h(k)\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[C tag](G[C tag])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, UnreachableCodeCallsTheSameMethodAsOtherCode)
+{
+  // Only the m of M1 accepts the type argument.
+  const char* src =
+    "class C\n"
+    "trait Foo[X: C #any]\n"
+    "trait M1[Z: C #any]\n"
+    "  fun m[E: Foo[Z] box](e: E): U8\n"
+    "trait M2[Z: C #any]\n"
+    "  fun m[E: Foo[Z] val](e: E): String\n"
+    "primitive P\n"
+    "  fun f[A: C tag](x: (M2[A] & M1[A]), k: Foo[A] box) =>\n"
+    "    iftype A <: C box then let y: U8 = x.m[Foo[A] box](k) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, ConstraintConnectsConditionsToAClassTypeParam)
+{
+  // The constraint of B, a type parameter of the method, names the A of the
+  // class. So does the constraint of E, another one of the class.
+  const char* methods[] =
+  {
+    "  fun f[B: A]() =>\n"
+    "    iftype B <: C box then iftype A <: C tag then\n"
+    "      let x: (BoxArg[A] | None) = None end end\n",
+
+    "  fun f[B: A]() =>\n"
+    "    iftype A <: C tag then iftype B <: C box then\n"
+    "      let x: (BoxArg[A] | None) = None end end\n",
+
+    "  fun f[B: A]() => None\n"
+    "  fun f[B: A]() iftype B <: C box =>\n"
+    "    iftype A <: C tag then let x: (BoxArg[A] | None) = None end\n",
+
+    "  fun f[B: C tag]() =>\n"
+    "    iftype E <: C box then iftype A <: C tag then\n"
+    "      let x: (BoxArg[A] | None) = None end end\n"
+  };
+
+  for(const char* method : methods)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class BoxArg[X: C box]\n"
+      "class K[A: C #any, E: A]\n") + method +
+      "actor Main\n"
+      "  new create(env: Env) => K[C tag, C tag].f[C tag]()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, TypeArgInABranchThatAConstraintRulesOutMeetsAnyConstraint)
+{
+  const char* programs[] =
+  {
+    // The A! of a C iso is a C tag, and the A! of a C trn is a C box.
+    "  fun f[A: C iso, B: A!](a: A) =>\n"
+    "    iftype B <: C iso then let x: (ValArg[B] | None) = None end",
+    "  fun f[A: C iso, B: (A! & T #any)](a: A) =>\n"
+    "    iftype B <: C iso then let x: (ValArg[B] | None) = None end",
+    "  fun f[A: C iso, B: A!](a: A): None => None\n"
+    "  fun f[A: C iso, B: A!](a: A): None iftype B <: C iso =>\n"
+    "    let x: (ValArg[B] | None) = None",
+    "  fun f[A: C iso, B: E, E: A!](a: A) =>\n"
+    "    iftype B <: C iso then let x: (ValArg[B] | None) = None end",
+    "  fun f[A: C iso, B: C iso, E: A!](a: A) =>\n"
+    "    iftype B <: E then let x: (ValArg[B] | None) = None end",
+    "  fun f[A: C trn, B: Id[A!]](a: A) =>\n"
+    "    iftype B <: C trn then let x: (ValArg[B] | None) = None end",
+    "  fun f[A: C trn, B: A!](a: A) =>\n"
+    "    iftype A <: B then let x: (ValArg[A] | None) = None end",
+    "  fun f[A: C #any, B: C #any](a: A!) =>\n"
+    "    iftype B <: A! then iftype B <: (C trn | D ref) then\n"
+    "      let x: (ValArg[B] | None) = None end end",
+
+    // The constraint of B names a type parameter that the guard narrows.
+    "  fun f[A: T iso, B: (A! | C tag)](a: A): None => None\n"
+    "  fun f[A: T iso, B: (A! | C tag)](a: A): None\n"
+    "    iftype A <: C iso and B <: C iso =>\n"
+    "    let x: (ValArg[B] | None) = None",
+    "  fun f[A: T iso, B: (D ref | A! | C tag)](a: A): None => None\n"
+    "  fun f[A: T iso, B: (D ref | A! | C tag)](a: A): None\n"
+    "    iftype A <: C iso and B <: C iso =>\n"
+    "    let x: (ValArg[B] | None) = None",
+    "  fun f[A: T iso, B: (C tag | A!)](a: A): None => None\n"
+    "  fun f[A: T iso, B: (C tag | A!)](a: A): None\n"
+    "    iftype A <: C iso and B <: C iso =>\n"
+    "    let x: (ValArg[B] | None) = None",
+    "  fun f[A: (C iso | C trn), B: (C iso | C tag)](a: A): None => None\n"
+    "  fun f[A: (C iso | C trn), B: (C iso | C tag)](a: A): None\n"
+    "    iftype A <: C iso and B <: A^ =>\n"
+    "    let x: (ValArg[A] | None) = None",
+
+    // The constraint of A leaves out the capability in the condition.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C iso then let x: (ValArg[A] | None) = None end",
+    "  fun f[A: C box, B: C tag](a: A) =>\n"
+    "    iftype A <: C trn then let x: (ValArg[A] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A): None => None\n"
+    "  fun f[A: C tag, B: C tag](a: A): None iftype A <: C iso =>\n"
+    "    let x: (ValArg[A] | None) = None",
+    "  fun f[A: IsoOrTrn, B: Tag](a: B) =>\n"
+    "    iftype B <: A then let x: (ValArg[B] | None) = None end",
+    "  fun f[A: C iso, B: C tag](a: A) =>\n"
+    "    iftype A <: C tag then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: C trn, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C val then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: C val, B: C tag](a: A) =>\n"
+    "    iftype A <: C tag then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C iso^ then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: C box, B: C tag](a: A) =>\n"
+    "    iftype A <: C trn^ then let x: (RefArg[A] | None) = None end",
+
+    // The type arguments in the condition and in the constraint are different
+    // types.
+    "  fun f[A: Of[C tag] ref, B: C tag](a: A) =>\n"
+    "    iftype A <: Of[C iso] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Of[C iso] ref, B: C tag](a: A) =>\n"
+    "    iftype A <: Of[C iso^] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Of[C iso^] ref, B: C tag](a: A) =>\n"
+    "    iftype A <: Of[C iso] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Of[C trn] ref, B: C tag](a: A) =>\n"
+    "    iftype A <: Of[C trn^] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Of[Of[C iso] ref] ref, B: C tag](a: A) =>\n"
+    "    iftype A <: Of[Of[C iso^] ref] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Of[(C iso, D val)] ref, B: C tag](a: A) =>\n"
+    "    iftype A <: Of[(C iso^, D val)] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Id[Of[C iso] ref], B: C tag](a: A) =>\n"
+    "    iftype A <: Of[C iso^] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) => None\n"
+    "  fun h[A: Any #any, B: A]() =>\n"
+    "    iftype A <: Of[C iso] ref then iftype B <: Of[C iso^] ref then\n"
+    "      let x: (ValArg[B] | None) = None end end",
+    "  fun f[A: C tag, B: C tag](a: A) => None\n"
+    "  fun h[A: Any #any, B: C tag]() =>\n"
+    "    iftype A <: Of[B] ref then iftype A <: Of[C iso] ref then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+    "  fun f[A: (D ref | Of[C iso] ref), B: C tag](a: A) =>\n"
+    "    iftype A <: Of[C iso^] ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Of[C iso] ref, B: Any #any](a: A) =>\n"
+    "    iftype B <: A then iftype A <: Of[C iso^] ref then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+    "  fun f[A: TraitOf[C tag] ref, B: C tag](a: A) =>\n"
+    "    iftype A <: OfIso ref then let x: (ValArg[A] | None) = None end",
+
+    // The parameters of the methods are different.
+    "  fun f[A: TakesTag ref, B: C tag](a: A) =>\n"
+    "    iftype A <: TakesIso ref then\n"
+    "      let x: (ValArg[A] | None) = None end",
+
+    // Only the constraint of B says that A is a C tag.
+    "  fun f[A: C #any, B: (A & C tag)](a: A) =>\n"
+    "    iftype A <: C iso then let x: (ValArg[A] | None) = None end",
+
+    // A capability set without a type.
+    "  fun f[A: #read, B: C tag](a: A) =>\n"
+    "    iftype A <: (C trn | D ref) then iftype A <: C #any then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+    "  fun f[A: C #any, B: A](a: A) =>\n"
+    "    iftype A <: #share then iftype B <: (C iso | D val) then\n"
+    "      let x: (RefArg[B] | None) = None end end",
+
+    // The narrowed A! says something about A.
+    "  fun f[A: C #any, B: C tag](a: A) =>\n"
+    "    iftype A! <: C ref then iftype A <: C tag then\n"
+    "      let x: (ValArg[A] | None) = None end end",
+    "  fun f[A: C #any*, B: C #any](a: A!) =>\n"
+    "    iftype B <: Marked[A!] then iftype B <: (C trn | D ref) then\n"
+    "      let x: (ValArg[B] | None) = None end end",
+
+    // The capability is in what the alias stands for.
+    "  fun f[A: MarkedIso, B: C tag](a: A) =>\n"
+    "    iftype A <: C iso then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: Id[Id[C tag]], B: C tag](a: A) =>\n"
+    "    iftype A <: C iso then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: (Id[D ref] | Id[C tag]), B: C tag](a: A) =>\n"
+    "    iftype A <: C iso then let x: (ValArg[A] | None) = None end",
+    "  fun f[A: Marked[C iso], B: C tag](a: A) =>\n"
+    "    iftype A <: C iso then let x: (RefArg[A] | None) = None end",
+    "  fun f[A: Marked[C trn], B: C tag](a: A) =>\n"
+    "    iftype A <: C trn then let x: (RefArg[A] | None) = None end",
+
+    // The constraint of B connects it to the condition on A.
+    "  fun f[A: C #any, B: A](a: A) =>\n"
+    "    iftype A <: C tag then iftype B <: C iso then\n"
+    "      let x: (RefArg[B] | None) = None end end",
+    "  fun f[A: C #any, B: A](a: A) =>\n"
+    "    iftype A <: C box then iftype B <: C trn then\n"
+    "      let x: (RefArg[B] | None) = None end end",
+
+    // The guard connects B to the constraint of A.
+    "  fun f[A: C tag, B: C #any](a: A): None => None\n"
+    "  fun f[A: C tag, B: C #any](a: A): None iftype B <: A =>\n"
+    "    iftype B <: C iso then let x: (RefArg[B] | None) = None end",
+    "  fun f[A: C tag, B: C #any](a: A): None => None\n"
+    "  fun f[A: C tag, B: C #any](a: A): None\n"
+    "    iftype B <: A or B <: C ref =>\n"
+    "    iftype B <: C iso then let x: (RefArg[B] | None) = None end",
+    "  fun f[A: C tag, B: C #any](a: A): None => None\n"
+    "  fun f[A: C tag, B: C #any](a: A): None iftype B <: C iso =>\n"
+    "    iftype B <: A then let x: (RefArg[B] | None) = None end"
+  };
+
+  for(const char* program : programs)
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(in_unreachable(program).c_str());
+  }
+}
+
+TEST_F(IftypeTest, TypeArgOutsideItsConstraintIsRejectedInReachableCode)
+{
+  const char* outside = "type argument is outside its constraint";
+  const char* programs[][2] =
+  {
+    // A C box takes the branch.
+    {"  fun f[A: C #any, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then let x: (TagArg[A] | None) = None end",
+     outside},
+
+    // Only the inner branch can't run.
+    {"  fun f[A: C #any, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      iftype A <: C tag then None end\n"
+     "      let x: (TagArg[A] | None) = None end", outside},
+
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then None\n"
+     "    else let x: (BoxArg[A] | None) = None end", outside},
+
+    // A C tag meets one alternative of the guard.
+    {"  fun f[A: C tag, B: C tag](a: A): None => None\n"
+     "  fun f[A: C tag, B: C tag](a: A): None\n"
+     "    iftype A <: C box or A <: C tag =>\n"
+     "    let x: (BoxArg[A] | None) = None", outside},
+
+    // A C trn takes the branch, though no capability is left for A in it.
+    {"  fun f[A: C trn, B: C tag](a: A) =>\n"
+     "    iftype A! <: (C box & T #read) then\n"
+     "      let x: (TagArg[A] | None) = None end", outside},
+
+    // Nothing connects the condition on B to A.
+    {"  fun f[A: C tag, B: C tag](a: A) => None\n"
+     "  fun h[A: Any #any, B: C tag, E: Any #any, F: Any #any]() =>\n"
+     "    iftype B <: C box then iftype F <: B then\n"
+     "      iftype A <: E then\n"
+     "        let x: (ValArg[A] | None) = None end end end", outside},
+
+    // A C iso takes each of these, though the narrowed A looks like a C tag.
+    {"  fun f[A: C #any, B: C tag](a: A) =>\n"
+     "    iftype A! <: C tag then iftype A <: (C iso | C ref) then\n"
+     "      let x: (ValArg[A] | None) = None end end", outside},
+    {"  fun f[A: C #any, B: C iso](a: A) =>\n"
+     "    iftype A! <: C tag then iftype B <: A then\n"
+     "      let x: (ValArg[B] | None) = None end end", outside},
+    {"  fun f[A: C #any, B: C tag](a: A): None => None\n"
+     "  fun f[A: C #any, B: C tag](a: A): None\n"
+     "    iftype A! <: C tag and A <: (C iso | C ref) =>\n"
+     "    let x: (ValArg[A] | None) = None", outside},
+    {"  fun f[A: C #any, B: C tag](a: A): None => None\n"
+     "  fun f[A: C #any, B: C tag](a: A): None iftype A! <: C tag =>\n"
+     "    {() => iftype A <: (C iso | C ref) then\n"
+     "      let x: (ValArg[A] | None) = None end }()", outside},
+
+    // A guard on A! or A^ narrows the A in the constraint of B too. The type
+    // arguments in the comments take the branch.
+    // C iso, C iso
+    {"  fun f[A: C #any, B: A](a: A): None => None\n"
+     "  fun f[A: C #any, B: A](a: A): None\n"
+     "    iftype A! <: C tag and B <: C iso =>\n"
+     "    let x: (ValArg[B] | None) = None", outside},
+    {"  fun f[A: C #any, B: A](a: A): None => None\n"
+     "  fun f[A: C #any, B: A](a: A): None iftype A! <: C tag =>\n"
+     "    iftype B <: C iso then let x: (ValArg[B] | None) = None end",
+     outside},
+    {"  fun f[A: C #any, B: A](a: A): None => None\n"
+     "  fun f[A: C #any, B: A](a: A): None iftype A! <: C tag =>\n"
+     "    iftype B <: C iso then let x: (ValArg[A] | None) = None end",
+     outside},
+    // C iso, C iso, C iso
+    {"  fun f[A: C #any, E: B, B: A](a: A): None => None\n"
+     "  fun f[A: C #any, E: B, B: A](a: A): None iftype A! <: C tag =>\n"
+     "    iftype E <: C iso then let x: (ValArg[E] | None) = None end",
+     outside},
+    // With the narrowed A, the compiler drops B from the constraint of E.
+    {"  fun f[A: Any #any, B: (Any tag | A), E: (Any tag | B)](a: A): None =>\n"
+     "    None\n"
+     "  fun f[A: Any #any, B: (Any tag | A), E: (Any tag | B)](a: A): None\n"
+     "    iftype A! <: Any tag =>\n"
+     "    iftype E <: C iso then let x: (ValArg[E] | None) = None end",
+     outside},
+    {"  fun f[A: Any #any, B: (Any tag | A), E: (Any tag | B)](a: A): None =>\n"
+     "    None\n"
+     "  fun f[A: Any #any, B: (Any tag | A), E: (Any tag | B)](a: A): None\n"
+     "    iftype A! <: Any tag =>\n"
+     "    {() => iftype E <: C iso then\n"
+     "      let x: (ValArg[E] | None) = None end }()", outside},
+    // C trn, C trn
+    {"  fun f[A: C #any, B: A](a: A): None => None\n"
+     "  fun f[A: C #any, B: A](a: A): None iftype A^ <: C trn^ =>\n"
+     "    iftype B! <: C box then let x: (ValArg[B] | None) = None end",
+     outside},
+
+    // The members of a union have to be the same type if the code can run.
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    let x: (TagArg[(A | B)] | None) = None",
+     "a constructable constraint can only be fulfilled by a concrete type "
+     "argument"}
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program[0]);
+    TearDown();
+    SetUp();
+    TEST_ERROR(in_unreachable(program[0]).c_str(), program[1]);
+  }
+}
+
+TEST_F(IftypeTest, ThisInUnreachableCodeOfAGenericType)
+{
+  const char* bodies[] =
+  {
+    "  fun f() => iftype A <: C box then g() end\n",
+    "  fun f() => iftype A <: C box then let x: K[A] box = this end\n",
+    "  fun ref f() => iftype A <: C box then this.n = n + 1 end\n",
+    "  fun f() => None\n"
+    "  fun f() iftype A <: C box => g()\n"
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class K[A: C tag]\n"
+      "  var n: U8\n"
+      "  new create(b: Bool = false) =>\n"
+      "    n = 0\n"
+      "    iftype A <: C box then\n"
+      "      while b do g(); let x: K[A] ref = this end\n"
+      "    end\n"
+      "  fun g() => None\n") + body +
+      "actor Act[A: C tag]\n"
+      "  be b() => iftype A <: C box then b() end\n"
+      "trait T[A: C tag]\n"
+      "  fun g() => None\n"
+      "  fun f() => iftype A <: C box then g() end\n"
+      "class TC is T[C tag]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    K[C tag].f()\n"
+      "    Act[C tag].b()\n"
+      "    TC.f()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, BranchOfALambdaThatRunsIsNotUnreachable)
+{
+  // B can be a C box, so the branch runs.
+  const char* src =
+    "trait T\n"
+    "class C is T\n"
+    "primitive U\n"
+    "  fun freeze[X: T val](x: X): T val => x\n"
+    "primitive P\n"
+    "  fun f[A: C #any*, B: (A! | C ref)](b: B): (T val | None) =>\n"
+    "    {(b': B): (T val | None) =>\n"
+    "      iftype B <: C #alias then\n"
+    "        iftype B <: C box then U.freeze(consume b') end\n"
+    "      end\n"
+    "    }(consume b)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C trn = C\n"
+    "    P.f[C trn, C box](c)\n";
+
+  TEST_ERROR(src, "type argument is outside its constraint");
+}
+
+TEST_F(IftypeTest, TypeArgInUnreachableCodeIsRejectedIfOtherChecksFail)
+{
+  const char* outside = "type argument is outside its constraint";
+  const char* concrete = "a constructable constraint can only be fulfilled by a "
+    "concrete type argument";
+  const char* programs[][2] =
+  {
+    // The condition says nothing about B or about a C ref.
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then let x: (BoxArg[B] | None) = None end",
+     outside},
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      iftype B <: C tag then let x: (BoxArg[B] | None) = None end end",
+     outside},
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then let x: (BoxArg[C ref] | None) = None end",
+     outside},
+
+    // A lambda is outside the branch, so the condition isn't used in it.
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      {() => let x: (BoxArg[A] | None) = None }() end", outside},
+
+    // Nor is one in a lambda.
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    {() => iftype A <: C box then\n"
+     "      let x: (TagArg[A] | None) = None end }()", outside},
+
+    // Nor is one in a partial application.
+    {"  fun id[X: C val](x: X): X => x\n"
+     "  fun f[A: C box, B: C tag](a: A) =>\n"
+     "    iftype A <: C tag then let y = P~id[A]() end", outside},
+
+    // An alias behind a viewpoint is checked away from its place in the method.
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      let x: (this->TagAlias[A] | None) = None end", outside},
+
+    // The guard is evaluated to select the method.
+    {"  fun f[A: C tag, B: C tag](a: A) => None\n"
+     "  fun f[A: C tag, B: C tag](a: A) iftype A <: BoxArg[A] ref => None",
+     outside},
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: BoxArg[A] ref then None end", outside},
+
+    // Each member of a union has to be concrete, and unrelated ones have to be
+    // the same type.
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      let x: (TagArg[(A | T tag)] | None) = None end", concrete},
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      let x: (TagArg[OrT[A]] | None) = None end", concrete},
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    iftype A <: C box then\n"
+     "      let x: (TagArg[(C ref | C val)] | None) = None end", outside},
+
+    // The type leaves the branch, and isn't valid outside it.
+    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
+     "    let x = iftype A <: C box then BoxArg[A] else None end",
+     "this value is used outside the iftype, but its type is valid only where "
+     "the iftype's condition holds"},
+
+    // This branch never runs, but the compiler doesn't decide that.
+    {"  fun f[A: C tag, B: C tag](a: A) => None\n"
+     "  fun h[A: Any #any, B: C iso]() =>\n"
+     "    iftype A <: Of[B] ref then iftype A <: Of[C iso^] ref then\n"
+     "      let x: (ValArg[A] | None) = None end end", outside}
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program[0]);
+    TearDown();
+    SetUp();
+    TEST_ERROR(in_unreachable(program[0]).c_str(), program[1]);
+  }
+}
+
 TEST_F(IftypeTest, LambdaParameterThroughAliasedTypeParamSupertype)
 {
   const char* src =
@@ -9282,7 +10005,7 @@ static std::string literal_in_branch(const char* constraint,
     "primitive Q\n"
     "  fun size[X: Any #any](): U8 => 3\n"
     "  fun @bare[X: Any #any](n: U8): U8 => n\n"
-    "  fun g[B: C val](b: B) => None\n") +
+    "  fun g[B: C val](b: B!) => None\n") +
     kind + " P\n"
     "  fun f[A: " + constraint + "](a: A!) =>\n"
     "    iftype " + condition + " then\n"
@@ -9386,23 +10109,104 @@ TEST_F(IftypeTest, LiteralWithConstraintThatNamesANarrowing)
   }
 }
 
+TEST_F(IftypeTest, NarrowedClassTypeParamInTheConstraintOfAMethodTypeParam)
+{
+  // The clause is on a type parameter of the type. The constraint that conflicts
+  // with it is on a type parameter of the method, or on one that leads to it.
+  // No type arguments take the branch, so it compiles. Main.g[C iso^] or
+  // Main.g[C trn^] would take it, through Z! or G[Z], and is an error.
+  struct program_t
+  {
+    const char* members;
+    const char* call;
+    const char* cap;
+  };
+
+  const program_t programs[] =
+  {
+    {"class K[A: C #any]\n"
+     "  fun f[B: (A & C tag)]() =>\n"
+     "    iftype A <: C iso then let x: (V[A] | None) = None end",
+     "K[Z!].f[Z!]()", "iso"},
+    {"class K[A: C #any]\n"
+     "  fun f[B: (A & C box)]() =>\n"
+     "    iftype A <: C trn then let x: (V[A] | None) = None end",
+     "K[Z!].f[Z!]()", "trn"},
+    {"class K[A: C #any]\n"
+     "  fun f[B: (A & C tag)]() => None\n"
+     "  fun f[B: (A & C tag)]() iftype A <: C iso =>\n"
+     "    let x: (V[A] | None) = None",
+     "K[Z!].f[Z!]()", "iso"},
+    {"class K[A: C #any]\n"
+     "  fun f[B: A, E: (B & C tag)]() =>\n"
+     "    iftype A <: C iso then let x: (V[A] | None) = None end",
+     "K[Z!].f[Z!, Z!]()", "iso"},
+    {"class K[A: C #any, E: A]\n"
+     "  fun f[B: (E & C tag)]() =>\n"
+     "    iftype A <: C iso then let x: (V[A] | None) = None end",
+     "K[Z!, Z!].f[Z!]()", "iso"},
+    {"trait R[A: C #any]\n"
+     "  fun f[B: (A & C tag)]() =>\n"
+     "    iftype A <: C iso then let x: (V[A] | None) = None end\n"
+     "class K[A: C #any] is R[A]",
+     "K[Z!].f[Z!]()", "iso"},
+    {"class val K[A: Any val]\n"
+     "  fun f[B: (A & N)]() =>\n"
+     "    iftype A <: I then let x: (V[A] | None) = None end",
+     "K[G[Z]].f[N]()", "iso"}
+  };
+
+  for(const auto& program : programs)
+  {
+    for(bool takes_branch : {false, true})
+    {
+      std::string cap = program.cap;
+      std::string src = std::string(
+        "trait Imp\n"
+        "trait V[X: Imp val]\n"
+        "class C\n"
+        "class val N\n"
+        "  fun get(): (C iso | None) => None\n"
+        "interface val G[Z: C #any*]\n"
+        "  fun get(): (Z | None)\n"
+        "interface val I\n"
+        "  fun get(): (C iso^ | None)\n") + program.members + "\n"
+        "actor Main\n"
+        "  new create(env: Env) => g[C " + cap + (takes_branch ? "^" : "") +
+        "]()\n"
+        "  fun g[Z: C " + (takes_branch ? "#any*" : cap) + "]() => " +
+        program.call + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(takes_branch)
+      {
+        TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+      } else {
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
 TEST_F(IftypeTest, NarrowingOutsideTheConstraintOfAnotherMethod)
 {
-  // The program names these, and they have type parameters of their own. No
-  // capability is left for `A` in the second branch. A C trn takes the last
-  // one.
-  const char* narrowings[][2] =
+  // The program names these, and they have type parameters of their own. The
+  // first two branches never run. A C trn takes the last one.
+  const char* outside = "type argument is outside its constraint";
+  const char* narrowings[][3] =
   {
-    {"C tag", "A <: C box"},
-    {"C trn", "A <: (C box & T #read)"},
-    {"C trn", "A! <: (C box & T #read)"}
+    {"C tag", "A <: C box", NULL},
+    {"C trn", "A <: (C box & T #read)", NULL},
+    {"C trn", "A! <: (C box & T #read)", outside}
   };
 
   const char* bodies[] =
   {
     "Q.g[A](a)",
     "let x: (J[A] | None) = None",
-    "let x = object fun h[B: C val](b: B) => None end\n"
+    "let x = object fun h[B: C val](b: B!) => None end\n"
     "      x.h[A](a)"
   };
 
@@ -9414,7 +10218,13 @@ TEST_F(IftypeTest, NarrowingOutsideTheConstraintOfAnotherMethod)
       SCOPED_TRACE(src);
       TearDown();
       SetUp();
-      TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+
+      if(narrowing[2] != NULL)
+      {
+        TEST_ERROR(src.c_str(), narrowing[2]);
+      } else {
+        TEST_COMPILE(src.c_str());
+      }
     }
   }
 }
@@ -9424,7 +10234,7 @@ TEST_F(IftypeTest, NarrowingOutsideTheConstraintOfAnotherMethodInAMutationRun)
   // A mutation run marks the methods of a literal, as well as its class.
   opt.mutate = true;
 
-  std::string src = literal_in_branch("C tag", "A <: C box",
+  std::string src = literal_in_branch("C trn", "A! <: (C box & T #read)",
     "let x = object fun h[B: C val](b: B) => None end\n"
     "      x.h[A](a)");
   TEST_ERROR(src.c_str(), "type argument is outside its constraint");
@@ -9586,8 +10396,6 @@ TEST_F(IftypeTest, LiteralWithSpecializationInABranchThatNeverRuns)
     "      end"
   };
 
-  const char* unsatisfiable = "unsatisfiable or mixed-capability intersection";
-
   for(const auto& narrowing : narrowings)
   {
     std::string prefix = std::string("trait T\n"
@@ -9621,7 +10429,7 @@ TEST_F(IftypeTest, LiteralWithSpecializationInABranchThatNeverRuns)
     SCOPED_TRACE(named);
     TearDown();
     SetUp();
-    TEST_ERROR(named.c_str(), unsatisfiable);
+    TEST_COMPILE(named.c_str());
   }
 }
 

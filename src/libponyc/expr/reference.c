@@ -2747,7 +2747,8 @@ bool expr_digestof(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// The type of `ast`, a `this`, if every field has a value. NULL after an error.
+// Give `ast`, a `this`, the type that it has if every field has a value, and
+// return that type. NULL after an error.
 static ast_t* complete_this_type(pass_opt_t* opt, ast_t* ast)
 {
   token_id cap = cap_for_this(&opt->check);
@@ -2778,6 +2779,9 @@ static ast_t* complete_this_type(pass_opt_t* opt, ast_t* ast)
     type = arrow;
   }
 
+  // Whether a type argument is valid can depend on where the `this` is.
+  ast_settype(ast, type);
+
   // Get the nominal type, which may be the right side of an arrow type.
   ast_t* nominal;
   bool arrow;
@@ -2799,7 +2803,7 @@ static ast_t* complete_this_type(pass_opt_t* opt, ast_t* ast)
     if(!expr_nominal(opt, &typearg))
     {
       ast_error(opt->check.errors, ast, "couldn't create a type for 'this'");
-      ast_free(type);
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
       return NULL;
     }
 
@@ -2812,14 +2816,14 @@ static ast_t* complete_this_type(pass_opt_t* opt, ast_t* ast)
     !names_nominal_def(opt, &nominal, opt->check.frame->type, true))
   {
     ast_error(opt->check.errors, ast, "couldn't create a type for 'this'");
-    ast_free(type);
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
     return NULL;
   }
 
   if(!expr_nominal(opt, &nominal))
   {
     ast_error(opt->check.errors, ast, "couldn't create a type for 'this'");
-    ast_free(type);
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
     return NULL;
   }
 
@@ -2857,13 +2861,9 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
     ast_t* tag_type = set_start_cap_and_ephemeral(type, TK_TAG, TK_NONE);
     ast_setflag(tag_type, AST_FLAG_INCOMPLETE);
 
-    if(tag_type != type)
-      ast_free_unattached(type);
-
-    type = tag_type;
+    ast_settype(ast, tag_type);
   }
 
-  ast_settype(ast, type);
   return true;
 }
 
@@ -3087,15 +3087,13 @@ bool assume_complete_this(pass_opt_t* opt, ast_t* value)
     !flow_this_may_be_complete(opt, this_node))
     return false;
 
+  // expr_this gave this node a type, so the same checks can't fail here.
   ast_t* type = complete_this_type(opt, this_node);
-
-  if(type == NULL)
-    return false;
+  pony_assert(type != NULL);
 
   for(ast_t* v = value; v != this_node; v = ast_childlast(v))
     ast_settype(v, ast_dup(type));
 
-  ast_settype(this_node, type);
   ast_setflag(this_node, AST_FLAG_ASSUMED_COMPLETE);
   return true;
 }

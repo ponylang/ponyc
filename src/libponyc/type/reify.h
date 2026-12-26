@@ -380,6 +380,16 @@ typedef enum
 typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt);
 
+/**
+ * Whether `typeargs` can be the type arguments for `typeparams`.
+ *
+ * With `report_errors`, the first type argument that isn't valid is reported.
+ * A type argument outside its constraint is accepted if `orig` never runs (see
+ * guard_never_runs).
+ *
+ * Without `report_errors`, it's never accepted. So inference and method lookup
+ * give the same result in code that never runs as in other code.
+ */
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);
 

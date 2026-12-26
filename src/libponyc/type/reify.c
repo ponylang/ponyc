@@ -3950,6 +3950,39 @@ bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
     admits_only_concrete(typearg, opt);
 }
 
+// As typearg_concrete_if_required, for each member if `typearg` is a union.
+static bool members_concrete_if_required(ast_t* typeparam, ast_t* typearg,
+  pass_opt_t* opt)
+{
+  switch(ast_id(typearg))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(typearg); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!members_concrete_if_required(typeparam, child, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(typearg);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = members_concrete_if_required(typeparam, unfolded, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return typearg_concrete_if_required(typeparam, typearg, opt);
+  }
+}
+
 bool explain_not_concrete(ast_t* type, pass_opt_t* opt)
 {
   switch(ast_id(type))
@@ -4128,10 +4161,12 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       ast_t* r_constraint = (ast_id(tp_constraint) != TK_NONE) ?
         reify(tp_constraint, typeparams, typeargs, opt, true) : NULL;
       bool bad_isect = guard_type_has_unsatisfiable_isect(typearg,
-        r_constraint, opt);
+        r_constraint, opt) && guard_owner_involves_iftype_spec(owner, orig) &&
+        !(report_errors &&
+        guard_never_runs(orig, typearg, r_constraint, opt));
       ast_free_unattached(r_constraint);
 
-      if(bad_isect && guard_owner_involves_iftype_spec(owner, orig))
+      if(bad_isect)
       {
         if(report_errors)
         {
@@ -4148,11 +4183,17 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
 
     if(fault == TYPEARG_OUTSIDE_CONSTRAINT)
     {
-      if(report_errors)
+      if(!report_errors)
+        return false;
+
+      ast_t* constraint = ast_childidx(typeparam, 1);
+      ast_t* r_constraint = reify(constraint, typeparams, typeargs, opt, true);
+      bool ok = guard_never_runs(orig, typearg, r_constraint, opt);
+
+      if(ok)
       {
-        ast_t* constraint = ast_childidx(typeparam, 1);
-        ast_t* r_constraint = reify(constraint, typeparams, typeargs, opt,
-          true);
+        errorframe_discard(&info);
+      } else {
         errorframe_t frame = NULL;
         ast_error_frame(&frame, orig,
           "type argument is outside its constraint");
@@ -4170,13 +4211,23 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
 
         errorframe_append(&frame, &info);
         errorframe_report(&frame, opt->check.errors);
-        ast_free_unattached(r_constraint);
       }
 
-      return false;
+      ast_free_unattached(r_constraint);
+
+      if(!ok)
+        return false;
+
+      // typearg_fault stops at the constraint.
+      if(!typearg_concrete_if_required(typeparam, typearg, opt))
+        fault = TYPEARG_NOT_CONCRETE;
     }
 
-    if(fault == TYPEARG_NOT_CONCRETE)
+    // In code that never runs, the members of a union don't have to be the same
+    // type. Each still has to be concrete.
+    if((fault == TYPEARG_NOT_CONCRETE) && !(report_errors &&
+      members_concrete_if_required(typeparam, typearg, opt) &&
+      guard_never_runs(orig, typearg, NULL, opt)))
     {
       if(report_errors)
         report_typearg_not_concrete(orig, typeparam, typearg, opt);
@@ -4194,7 +4245,7 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
 }
 
 // Reports an error if the type argument of `ast`, a type with one plain type
-// parameter, can be an iso^ or a trn^.
+// parameter, can be an iso^ or a trn^ and `ast` isn't in code that never runs.
 static bool check_no_ephemeral_typearg(ast_t* ast, pass_opt_t* opt)
 {
   ast_t* typearg = ast_child(ast_childidx(ast, 2));
@@ -4202,7 +4253,7 @@ static bool check_no_ephemeral_typearg(ast_t* ast, pass_opt_t* opt)
   ast_t* ephemeral = (typearg != NULL) ?
     disallowed_ephemeral(typearg, CAPSET_ANY, &which, opt) : NULL;
 
-  if(ephemeral == NULL)
+  if((ephemeral == NULL) || guard_never_runs(ast, typearg, NULL, opt))
     return true;
 
   errorframe_t frame = NULL;

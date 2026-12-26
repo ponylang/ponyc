@@ -446,6 +446,23 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
   ast_t** sups, size_t count, pass_opt_t* opt);
 
 /**
+ * Whether the code at `at` never runs because no types satisfy the iftypes
+ * around it, the guard of its method, and the constraints. A check of the type
+ * `a` against `b` always holds there. `b` can be NULL.
+ *
+ * Leaves out an iftype or a clause of the guard if nothing connects it to a type
+ * parameter in `a` or `b`. So false for types without type parameters.
+ *
+ * If `at` is in the guard, the guard doesn't count: it's evaluated to select the
+ * method.
+ *
+ * False doesn't show that the code can run. Always false if `at` isn't in a
+ * method, or if it's in a method of an object literal, a lambda or a partial
+ * application.
+ */
+bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
  * Whether no type satisfies the guard of `method`, a specialization of a type's
  * method. Always uses the constraints and what a clause says about another
  * type parameter, so it can be true for a guard that guard_eval finds
