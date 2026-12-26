@@ -699,6 +699,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `VariableSize` waiting for more data if its size is too small ([PR #8953](https://github.com/ponylang/ponyc/pull/8953))
 - Fix `pony_bench` reporting a wrong median ([PR #8963](https://github.com/ponylang/ponyc/pull/8963))
 - Fix `cli` rejecting help and options after a subcommand ([PR #8954](https://github.com/ponylang/ponyc/pull/8954))
+- Fix `match` patterns whose type has a bare `eq` ([PR #8966](https://github.com/ponylang/ponyc/pull/8966))
 
 ### Added
 
