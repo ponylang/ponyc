@@ -1151,6 +1151,15 @@ class \nodoc\ iso _TestStringCount is UnitTest
     h.assert_eq[USize]("atatbat".count("at"), 3)
     h.assert_eq[USize]("atata".count("ata"), 1)
     h.assert_eq[USize]("tttt".count("tt"), 2)
+    h.assert_eq[USize]("".count(""), 0)
+
+    // The offset counts, also if the strings are equal.
+    h.assert_eq[USize]("abc".count("abc", 0), 1)
+    h.assert_eq[USize]("abc".count("abc", 1), 0)
+    h.assert_eq[USize]("abc".count("abc", 3), 0)
+    h.assert_eq[USize]("abc".count("abc", -2), 0)
+    h.assert_eq[USize]("abc".count("abc", -3), 1)
+    h.assert_eq[USize]("abcabc".count("abc", 1), 1)
 
     // Needle must not read past _size.
     let v: String val = "abcd".trim(0, 2)
@@ -1207,7 +1216,25 @@ class \nodoc\ iso _TestStringCompare is UnitTest
     h.assert_eq[Compare](
       Equal, "AB".compare_sub("AB", 2 where ignore_case = true))
 
+    // Without the case, letters that differ have the order of the lower case.
+    for (a, b, order) in
+      [ ("a", "B", Less); ("B", "a", Greater); ("A", "b", Less)
+        ("b", "A", Greater); ("aB", "Aa", Greater); ("Z", "_", Greater)
+        ("_", "z", Less); ("@", "`", Less); ("[", "{", Less)
+        ("a", "", Greater); ("", "A", Less) ].values()
+    do
+      h.assert_eq[Compare](
+        order, a.compare_sub(b, 2 where ignore_case = true), a + " " + b)
+    end
+
     h.assert_eq[Compare](Equal, "foobar".compare_sub("bar", 2, -2, -2))
+
+    // An offset at the end or past it leaves nothing to compare.
+    for offset in [as ISize: 3; 4; 100].values() do
+      h.assert_eq[Compare](Equal, "foo".compare_sub("bar", 2, offset, offset))
+      h.assert_eq[Compare](Less, "foo".compare_sub("bar", 2, offset, 0))
+      h.assert_eq[Compare](Greater, "foo".compare_sub("bar", 2, 0, offset))
+    end
 
     h.assert_eq[Compare](Greater, "one".compare("four"),
       "\"one\" > \"four\"")
