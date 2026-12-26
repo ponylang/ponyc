@@ -2123,3 +2123,650 @@ TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
     SetUp();
   }
 }
+
+TEST_F(FinalisersTest, SingleConcreteTypeUnionAccepted)
+{
+  const char* cases[] =
+  {
+    // Direct capability union (issue #8785 reproducer).
+    "class C\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    x.m()\n",
+
+    // Multi-capability union.
+    "class C\n"
+    "  fun tag m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C iso | C ref | C val | C box | C tag) = recover val C end\n"
+    "    x.m()\n",
+
+    // Generic concrete type with identical type arguments.
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[U8] ref | Box[U8] val) = recover val Box[U8] end\n"
+    "    x.m()\n",
+
+    // Generic concrete type with alias type argument (both orders).
+    "type Byte is U8\n"
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[Byte] ref | Box[U8] val) = recover val Box[U8] end\n"
+    "    let y: (Box[U8] val | Box[Byte] ref) = recover val Box[U8] end\n"
+    "    x.m()\n"
+    "    y.m()\n",
+
+    // Structurally identical interface type arguments (both orders).
+    "interface I1\n"
+    "  fun box f(): U8\n"
+    "interface I2\n"
+    "  fun box f(): U8\n"
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[I1 val] ref | Box[I2 val] val) =\n"
+    "      recover val Box[I1 val] end\n"
+    "    let y: (Box[I2 val] val | Box[I1 val] ref) =\n"
+    "      recover val Box[I2 val] end\n"
+    "    x.m()\n"
+    "    y.m()\n",
+
+    // Reordered union type arguments.
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[(U8 | I32)] ref | Box[(I32 | U8)] val) =\n"
+    "      recover val Box[(U8 | I32)] end\n"
+    "    x.m()\n",
+
+    // Distinct co-inductively equivalent recursive type aliases (both orders).
+    "type Rec1 is (None | Box[Rec1])\n"
+    "type Rec2 is (None | Box[Rec2])\n"
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[Rec1] ref | Box[Rec2] val) = recover val Box[Rec1] end\n"
+    "    let y: (Box[Rec2] val | Box[Rec1] ref) = recover val Box[Rec2] end\n"
+    "    x.m()\n"
+    "    y.m()\n",
+
+    // Actor capability union calling a non-sending fun tag.
+    "actor B\n"
+    "  fun tag ok() => None\n"
+    "  fun _final() =>\n"
+    "    let self: (B ref | B tag) = this\n"
+    "    self.ok()\n",
+
+    // Primitive capability union.
+    "primitive P\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (P val | P box) = P\n"
+    "    x.m()\n",
+
+    // Bare mutually cyclic type parameters intersected with capability union.
+    "class C\n"
+    "  fun tag m() => None\n"
+    "actor A[X: Y, Y: X, V: (X & (C val | C tag))]\n"
+    "  let v: V\n"
+    "  new create(v': V) => v = v'\n"
+    "  fun _final() => v.m()\n",
+
+    // Conflicting arm in a union does not poison an enclosing intersection.
+    "trait Tr\n"
+    "  fun tag m()\n"
+    "class C1 is Tr\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "class C3\n"
+    "  fun tag m() => None\n"
+    "type Bad is (C2 val & C3 val)\n"
+    "actor A[X: ((Tr val | Bad) & C1 val), Y: ((Bad | Tr val) & C1 val)]\n"
+    "  let x: X\n"
+    "  let y: Y\n"
+    "  new create(x': X, y': Y) =>\n"
+    "    x = x'\n"
+    "    y = y'\n"
+    "  fun _final() =>\n"
+    "    x.m()\n"
+    "    y.m()\n",
+
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "class C3\n"
+    "  fun tag m() => None\n"
+    "class C4\n"
+    "  fun tag m() => None\n"
+    "type Bad is (C3 val & C4 val)\n"
+    "actor A[X: ((C1 val | C2 val | Bad) & C1 val),\n"
+    "  Y: ((Bad | C1 val | C2 val) & C1 val)]\n"
+    "  let x: X\n"
+    "  let y: Y\n"
+    "  new create(x': X, y': Y) =>\n"
+    "    x = x'\n"
+    "    y = y'\n"
+    "  fun _final() =>\n"
+    "    x.m()\n"
+    "    y.m()\n",
+
+    // Type alias unfolding to capability union.
+    "class C\n"
+    "  fun box m() => None\n"
+    "type MaybeMutC is (C ref | C val)\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: MaybeMutC = recover val C end\n"
+    "    x.m()\n",
+
+    // Viewpoint-adapted capability union (`this->(C ref | C val)`).
+    "class C\n"
+    "  fun box m() => None\n"
+    "class Holder\n"
+    "  let c: (C ref | C val) = recover val C end\n"
+    "  fun box use_c() => c.m()\n"
+    "actor A\n"
+    "  fun _final() => Holder.use_c()\n",
+
+    // Generic actor type parameter constrained to capability union.
+    "class C\n"
+    "  fun tag m() => None\n"
+    "actor A[X: (C val | C tag)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Intersection with capability union and trait.
+    "trait T\n"
+    "  fun box m()\n"
+    "class C is T\n"
+    "  fun box m() => None\n"
+    "actor A[X: ((C iso | C val) & T box)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = consume x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Capability union with an intersection member.
+    "trait T\n"
+    "  fun tag m()\n"
+    "class C is T\n"
+    "  fun tag m() => None\n"
+    "actor A[X: ((C val & T val) | C tag)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Narrowing a wider union to a single-concrete-type capability union.
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "actor A[X: (C1 val | C1 tag | C2 val)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() =>\n"
+    "    iftype X <: (C1 val | C1 tag) then\n"
+    "      x.m()\n"
+    "    end\n",
+
+    // Narrowing an abstract constraint to a capability union.
+    "class C\n"
+    "  fun tag m() => None\n"
+    "actor A[X: Any #send]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = consume x'\n"
+    "  fun _final() =>\n"
+    "    iftype X <: (C val | C tag) then\n"
+    "      x.m()\n"
+    "    end\n",
+
+    // Class _final with local capability union.
+    "class C\n"
+    "  fun box m() => None\n"
+    "class D\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    x.m()\n",
+
+    // Inherited trait default method called on capability union.
+    "trait T\n"
+    "  fun box helper()\n"
+    "  fun box m() => helper()\n"
+    "class C is T\n"
+    "  fun box helper() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    x.m()\n",
+
+    // Bare function called on capability union.
+    "class C\n"
+    "  fun @m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    x.m()\n",
+
+    // Infix operator on capability union.
+    "class C\n"
+    "  fun box add(other: C box): C val => recover val C end\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    let y = x + x\n",
+
+    // Method addressof on capability union.
+    "use @take[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    @take(addressof x.m)\n",
+
+    // iftype method specialization on generic capability union.
+    "actor Ping\n"
+    "  new create() => None\n"
+    "class Box[T]\n"
+    "  fun box m() iftype T <: U8 => None\n"
+    "  fun box m() => Ping\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[U8] ref | Box[U8] val) = recover val Box[U8] end\n"
+    "    x.m()\n",
+
+    // iftype method specialization on equivalent alias union (both orders).
+    "actor Ping\n"
+    "  new create() => None\n"
+    "type Byte is U8\n"
+    "class Box[T]\n"
+    "  fun box m() iftype T <: U8 => None\n"
+    "  fun box m() => Ping\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[Byte] ref | Box[U8] val) = recover val Box[U8] end\n"
+    "    let y: (Box[U8] val | Box[Byte] ref) = recover val Box[U8] end\n"
+    "    x.m()\n"
+    "    y.m()\n",
+
+    // Growing generic recursion on capability union.
+    "class Tree[T]\n"
+    "  fun box walk(flag: Bool) =>\n"
+    "    if flag then\n"
+    "      let next: (Tree[Tree[T]] ref | Tree[Tree[T]] val) =\n"
+    "        recover val Tree[Tree[T]] end\n"
+    "      next.walk(false)\n"
+    "    end\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let t: (Tree[None] ref | Tree[None] val) =\n"
+    "      recover val Tree[None] end\n"
+    "    t.walk(true)\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, SingleConcreteTypeUnionSendingRejected)
+{
+  const char* cases[] =
+  {
+    // Method creating an actor on a capability union is rejected.
+    "actor Ping\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun box m() => Ping\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    x.m()\n",
+
+    // Behaviour call on capability union of actor.
+    "actor B\n"
+    "  be send() => None\n"
+    "  fun _final() =>\n"
+    "    let self: (B ref | B tag) = this\n"
+    "    self.send()\n",
+
+    // Method addressof on capability union when method creates actor.
+    "use @take[None](p: Pointer[None] tag)\n"
+    "actor Ping\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun box m() => Ping\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | C val) = recover val C end\n"
+    "    @take(addressof x.m)\n",
+
+    // Selected iftype specialization sends on generic capability union.
+    "actor Ping\n"
+    "  new create() => None\n"
+    "class Box[T]\n"
+    "  fun box m() iftype T <: U8 => Ping\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[U8] ref | Box[U8] val) = recover val Box[U8] end\n"
+    "    x.m()\n",
+
+    // Sending iftype specialization on equivalent alias union (both orders).
+    "actor Ping\n"
+    "  new create() => None\n"
+    "type Byte is U8\n"
+    "class Box[T]\n"
+    "  fun box m() iftype T <: U8 => Ping\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[Byte] ref | Box[U8] val) = recover val Box[U8] end\n"
+    "    x.m()\n",
+
+    "actor Ping\n"
+    "  new create() => None\n"
+    "type Byte is U8\n"
+    "class Box[T]\n"
+    "  fun box m() iftype T <: U8 => Ping\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[U8] val | Box[Byte] ref) = recover val Box[U8] end\n"
+    "    x.m()\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src, "final",
+      "_final cannot create actors or send messages",
+      "a message can be sent here"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, NonSingleConcreteTypeUnionAndConflictRejected)
+{
+  const char* cases[] =
+  {
+    // Distinct concrete classes.
+    "class C1\n"
+    "  fun box m() => None\n"
+    "class C2\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C1 ref | C2 val) = recover val C2 end\n"
+    "    x.m()\n",
+
+    // Distinct generic type arguments.
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[U8] ref | Box[U16] val) = recover val Box[U16] end\n"
+    "    x.m()\n",
+
+    // Distinct type-argument capabilities (nominal typeargs are invariant).
+    "class Inner\n"
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[Inner ref] ref | Box[Inner val] val) =\n"
+    "      recover val Box[Inner val] end\n"
+    "    x.m()\n",
+
+    // Union mixing concrete class and trait.
+    "trait T\n"
+    "  fun box m()\n"
+    "class C is T\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C ref | T val) = recover val C end\n"
+    "    x.m()\n",
+
+    // Method addressof on union of distinct concrete classes.
+    "use @take[None](p: Pointer[None] tag)\n"
+    "class C1\n"
+    "  fun box m() => None\n"
+    "class C2\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (C1 ref | C2 val) = recover val C2 end\n"
+    "    @take(addressof x.m)\n",
+
+    // Incompatible concrete intersection members (both orders).
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "actor A[X: (C1 val & C2 val)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "actor A[X: (C2 val & C1 val)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Non-equivalent recursive type aliases in type arguments.
+    "type RecA is (None | Box[RecA])\n"
+    "type RecB is (U8 | Box[RecB])\n"
+    "class Box[T]\n"
+    "  fun box m() => None\n"
+    "actor A\n"
+    "  fun _final() =>\n"
+    "    let x: (Box[RecA] ref | Box[RecB] val) = Box[RecA]\n"
+    "    x.m()\n",
+
+    // Bare mutually cyclic type parameters intersected only with a trait.
+    "trait Tr\n"
+    "  fun tag m()\n"
+    "actor A[X: Y, Y: X, V: (X & Tr val)]\n"
+    "  let v: V\n"
+    "  new create(v': V) => v = v'\n"
+    "  fun _final() => v.m()\n",
+
+    // Incompatible concrete intersection behind a type alias (both orders).
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "type Bad is (C1 val & C2 val)\n"
+    "actor A[X: (Bad & C1 val)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "type Bad is (C1 val & C2 val)\n"
+    "actor A[X: (C1 val & Bad)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Incompatible concrete intersection behind a type parameter (both orders).
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "actor A[B: (C1 val & C2 val), X: (B & C1 val)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "actor A[B: (C1 val & C2 val), X: (C1 val & B)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Standalone union with a conflicting intersection arm (both orders).
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "class C3\n"
+    "  fun tag m() => None\n"
+    "type Bad is (C2 val & C3 val)\n"
+    "actor A[X: (C1 val | Bad)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "class C3\n"
+    "  fun tag m() => None\n"
+    "type Bad is (C2 val & C3 val)\n"
+    "actor A[X: (Bad | C1 val)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n",
+
+    // Cached conflict hit after an earlier union arm memoizes Bad.
+    "class C1\n"
+    "  fun tag m() => None\n"
+    "class C2\n"
+    "  fun tag m() => None\n"
+    "class C3\n"
+    "  fun tag m() => None\n"
+    "type Bad is (C2 val & C3 val)\n"
+    "actor A[X: ((C1 val | Bad) & Bad)]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun _final() => x.m()\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src, "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, SingleConcreteTypeUnionDiamondMemoization)
+{
+  // Depth-20 diamond DAG of type aliases (2^20 paths) for both accepted and
+  // rejected leaf types so memoization is required to finish quickly.
+  auto build_alias_diamond = [](const char* leaf, const char* init)
+  {
+    std::string src =
+      "class C1\n"
+      "  fun tag m() => None\n"
+      "class C2\n"
+      "  fun tag m() => None\n"
+      "type D20 is ";
+    src += leaf;
+    src += "\n";
+    for(int i = 19; i >= 0; i--)
+    {
+      std::string next = "D" + std::to_string(i + 1);
+      std::string a = "A" + std::to_string(i);
+      std::string b = "B" + std::to_string(i);
+      src += "type " + a + " is " + next + "\n";
+      src += "type " + b + " is " + next + "\n";
+      src += "type D" + std::to_string(i) + " is (" + a + " | " + b + ")\n";
+    }
+    src +=
+      "actor A\n"
+      "  fun _final() =>\n"
+      "    let x: D0 = ";
+    src += init;
+    src += "\n    x.m()\n";
+    return src;
+  };
+
+  std::string alias_ok = build_alias_diamond("(C1 val | C1 tag)", "C1");
+  DO(test_compile(alias_ok.c_str(), "final"));
+  TearDown();
+  SetUp();
+
+  std::string alias_none = build_alias_diamond("(C1 val | C2 val)", "C1");
+  DO(test_expected_error_with_frame(alias_none.c_str(), "final",
+    "_final cannot create actors or send messages",
+    "a message might be sent here"));
+  TearDown();
+  SetUp();
+
+  // Depth-8 diamond DAG of distinct type parameters exercising both accepted
+  // and non-concrete (TARGETS_NONE) memoized intersection branches.
+  auto build_tp_diamond = [](const char* leaf_constraint)
+  {
+    std::string src =
+      "class C1\n"
+      "  fun tag m() => None\n"
+      "class C2\n"
+      "  fun tag m() => None\n"
+      "actor A[A8: ";
+    src += leaf_constraint;
+    src += ", B8: ";
+    src += leaf_constraint;
+    for(int i = 7; i >= 0; i--)
+    {
+      std::string a_next = "A" + std::to_string(i + 1);
+      std::string b_next = "B" + std::to_string(i + 1);
+      std::string pair = "(" + a_next + " & " + b_next + ")";
+      src += ", A" + std::to_string(i) + ": " + pair;
+      if(i > 0)
+        src += ", B" + std::to_string(i) + ": " + pair;
+    }
+    src +=
+      "]\n"
+      "  let x: A0\n"
+      "  new create(x': A0) => x = x'\n"
+      "  fun _final() => x.m()\n";
+    return src;
+  };
+
+  std::string tp_ok = build_tp_diamond("(C1 val | C1 tag)");
+  DO(test_compile(tp_ok.c_str(), "final"));
+  TearDown();
+  SetUp();
+
+  std::string tp_none = build_tp_diamond("(C1 val | C2 val)");
+  DO(test_expected_error_with_frame(tp_none.c_str(), "final",
+    "_final cannot create actors or send messages",
+    "a message might be sent here"));
+  TearDown();
+  SetUp();
+}
