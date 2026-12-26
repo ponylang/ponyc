@@ -74,6 +74,13 @@ primitive _BufferScan
     end
     None
 
+  fun partial_line_over(size: USize, limit: USize): Bool =>
+    """
+    Whether the first `size` bytes of a line, without its LF, are more than
+    `limit`. The last byte doesn't count: it can be the CR of the line's CRLF.
+    """
+    (size > 0) and ((size - 1) > limit)
+
   fun sanitize_field_value(s: String iso): String iso^ =>
     """
     Replace bare CR, bare LF, and NUL in an HTTP header field value with SP,
@@ -214,9 +221,10 @@ class _ExpectStatusLine is _ParserState
       _ParseContinue
 
     | None =>
-      // No complete line yet — check size limit.
-      // +1: a trailing \r may be the start of the CRLF, not content.
-      if available > (_config.max_status_line_size + 1) then
+      // No complete line yet — check size limit
+      if
+        _BufferScan.partial_line_over(available, _config.max_status_line_size)
+      then
         TooLarge
       else
         _ParseNeedMore
@@ -398,8 +406,10 @@ class _ExpectHeaders is _ParserState
         p.pos = crlf + 2
       | None =>
         // No complete line yet — check size limit
-        let pending = p.buf.size() - p.pos
-        if (pending + _total_header_bytes) > _config.max_header_size then
+        if
+          _BufferScan.partial_line_over(
+            p.buf.size() - p.pos, _config.max_header_size - _total_header_bytes)
+        then
           return TooLarge
         end
         return _ParseNeedMore
@@ -608,8 +618,9 @@ class _ExpectChunkHeader is _ParserState
         p.state = _ExpectChunkTrailer(0, _config)
         _ParseContinue
       else
-        // Check body size limit
-        if (_total_body_received + chunk_size) > _config.max_body_size then
+        // _total_body_received is never above the limit, so this can't wrap
+        // around. Adding chunk_size to it could.
+        if chunk_size > (_config.max_body_size - _total_body_received) then
           return BodyTooLarge
         end
         p.state =
@@ -618,10 +629,11 @@ class _ExpectChunkHeader is _ParserState
         _ParseContinue
       end
     | None =>
-      // No complete line — check size limit.
-      // +1: a trailing \r may be the start of the CRLF, not content.
-      let pending = p.buf.size() - p.pos
-      if pending > (_config.max_chunk_header_size + 1) then
+      // No complete line — check size limit
+      if
+        _BufferScan.partial_line_over(
+          p.buf.size() - p.pos, _config.max_chunk_header_size)
+      then
         InvalidChunk
       else
         _ParseNeedMore
@@ -717,8 +729,11 @@ class _ExpectChunkTrailer is _ParserState
 
         p.pos = crlf + 2
       | None =>
-        let pending = p.buf.size() - p.pos
-        if (pending + _total_trailer_bytes) > _config.max_header_size then
+        if
+          _BufferScan.partial_line_over(
+            p.buf.size() - p.pos,
+            _config.max_header_size - _total_trailer_bytes)
+        then
           return TooLarge
         end
         return _ParseNeedMore

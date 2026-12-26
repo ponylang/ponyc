@@ -685,6 +685,147 @@ class \nodoc\ iso _TestSizeLimitChunkHeaderAtLimit is UnitTest
         "over-limit split: should be InvalidChunk")
     end
 
+class \nodoc\ iso _TestSizeLimitHugeChunk is UnitTest
+  """
+  A chunk size that would make the total wrap around is over the limit. A chunk
+  that makes the total equal to the limit isn't.
+  """
+  fun name(): String => "parser/size_limit_huge_chunk"
+
+  fun apply(h: TestHelper) =>
+    let config = _ParserConfig(where max_body_size' = 5)
+    let headers: String val =
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+    for (first, size) in
+      [ as (String, USize):
+        ("", USize.max_value()); ("1\r\na\r\n", USize.max_value())
+        ("5\r\nabcde\r\n", USize.max_value())
+        ("5\r\nabcde\r\n", USize.max_value() - 4)
+        ("5\r\nabcde\r\n", 1); ("2\r\nab\r\n", 4) ].values()
+    do
+      let notify: _TestResponseParserNotify ref = _TestResponseParserNotify
+      let parser = _ResponseParser(notify, config)
+      let raw: String val =
+        headers + first + Format.int[USize](size, FormatHexBare) +
+        "\r\n0123456789"
+      parser.parse(recover raw.array().clone() end)
+      h.assert_eq[USize](1, notify.errors.size(), raw)
+      try
+        h.assert_true(notify.errors(0)? is BodyTooLarge, raw)
+      end
+      h.assert_true(notify.collected_body_string().size() <= 5, raw)
+    end
+
+    let notify: _TestResponseParserNotify ref = _TestResponseParserNotify
+    let parser = _ResponseParser(notify, config)
+    let raw: String val = headers + "2\r\nab\r\n3\r\ncde\r\n0\r\n\r\n"
+    parser.parse(recover raw.array().clone() end)
+    h.assert_eq[USize](0, notify.errors.size(), "at the limit: no errors")
+    h.assert_eq[USize](1, notify.completed, "at the limit: 1 completion")
+    h.assert_eq[String]("abcde", notify.collected_body_string())
+
+class \nodoc\ iso _TestSizeLimitHeadersAtLimit is UnitTest
+  """
+  Headers exactly at the limit are accepted, wherever the reads split. One byte
+  more isn't.
+  """
+  fun name(): String => "parser/size_limit_headers_at_limit"
+
+  fun apply(h: TestHelper) =>
+    let status: String val = "HTTP/1.1 200 OK\r\n"
+    let headers: String val = "A: b\r\nContent-Length: 0\r\n"
+    let raw: String val = status + headers + "\r\n"
+
+    for (limit, errors) in
+      [as (USize, USize): (headers.size(), 0); (headers.size() - 1, 1)].values()
+    do
+      for split in raw.array().keys() do
+        let notify: _TestResponseParserNotify ref = _TestResponseParserNotify
+        let parser =
+          _ResponseParser(notify, _ParserConfig(where max_header_size' = limit))
+        parser.parse(raw.substring(0, split.isize()).iso_array())
+        parser.parse(raw.substring(split.isize()).iso_array())
+        h.assert_eq[USize](
+          errors, notify.errors.size(), "split at " + split.string())
+        h.assert_eq[USize](
+          1 - errors, notify.completed, "split at " + split.string())
+      end
+    end
+
+class \nodoc\ iso _TestSizeLimitTrailersAtLimit is UnitTest
+  """
+  Trailers exactly at the limit are accepted, wherever the reads split. One byte
+  more isn't.
+  """
+  fun name(): String => "parser/size_limit_trailers_at_limit"
+
+  fun apply(h: TestHelper) =>
+    let headers: String val = "Transfer-Encoding: chunked\r\n"
+    let start: String val =
+      "HTTP/1.1 200 OK\r\n" + headers + "\r\n1\r\na\r\n0\r\n"
+    let config = _ParserConfig(where max_header_size' = headers.size())
+
+    for (extra, errors) in [as (String, USize): ("", 0); ("x", 1)].values() do
+      let trailer: String val =
+        "T: " + ("v" * (headers.size() - 5)) + extra + "\r\n"
+      let raw: String val = start + trailer + "\r\n"
+      for split in raw.array().keys() do
+        let notify: _TestResponseParserNotify ref = _TestResponseParserNotify
+        let parser = _ResponseParser(notify, config)
+        parser.parse(raw.substring(0, split.isize()).iso_array())
+        parser.parse(raw.substring(split.isize()).iso_array())
+        h.assert_eq[USize](
+          errors, notify.errors.size(), "split at " + split.string())
+        h.assert_eq[USize](
+          1 - errors, notify.completed, "split at " + split.string())
+      end
+    end
+
+class \nodoc\ iso _TestSizeLimitsNone is UnitTest
+  """
+  The largest limits accept a response, wherever the reads split.
+  """
+  fun name(): String => "parser/size_limits_none"
+
+  fun apply(h: TestHelper) =>
+    let max = USize.max_value()
+    let raw: String val =
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" +
+      "2\r\nab\r\n0\r\nT: v\r\n\r\n"
+    for split in raw.array().keys() do
+      let notify: _TestResponseParserNotify ref = _TestResponseParserNotify
+      let parser = _ResponseParser(notify, _ParserConfig(max, max, max, max))
+      parser.parse(raw.substring(0, split.isize()).iso_array())
+      parser.parse(raw.substring(split.isize()).iso_array())
+      h.assert_eq[USize](
+        0, notify.errors.size(), "split at " + split.string())
+      h.assert_eq[USize](1, notify.completed, "split at " + split.string())
+    end
+
+class \nodoc\ iso _TestSizeLimitEndlessLine is UnitTest
+  """
+  A header or a trailer without an end is over the limit before its end arrives.
+  """
+  fun name(): String => "parser/size_limit_endless_line"
+
+  fun apply(h: TestHelper) =>
+    let config = _ParserConfig(where max_header_size' = 40)
+    for start in
+      [ "HTTP/1.1 200 OK\r\nA: b\r\n"
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n"
+      ].values()
+    do
+      let notify: _TestResponseParserNotify ref = _TestResponseParserNotify
+      let parser = _ResponseParser(notify, config)
+      parser.parse(start.clone().iso_array())
+      parser.parse(recover Array[U8].init('x', 42) end)
+      h.assert_eq[USize](1, notify.errors.size(), start)
+      try
+        h.assert_true(notify.errors(0)? is TooLarge, start)
+      end
+    end
+
 class \nodoc\ iso _TestInvalidContentLength is UnitTest
   """Non-numeric Content-Length -> InvalidContentLength."""
   fun name(): String => "parser/invalid_content_length"
