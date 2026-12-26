@@ -64,16 +64,65 @@ class _NFAFragment
     start = start'
     outs = outs'
 
+// The steps that make one fragment out of the last one or two.
+primitive _JoinAlternation
+primitive _JoinConcatenation
+primitive _JoinStar
+primitive _JoinPlus
+primitive _JoinOptional
+
+type _JoinStep is
+  ( _JoinAlternation
+  | _JoinConcatenation
+  | _JoinStar
+  | _JoinPlus
+  | _JoinOptional )
+
+class val _Copies
+  """
+  Copies of `expr` in a row: `required` of them, and then `optional` ones. With
+  `last_repeats`, the last required one can repeat.
+  """
+  let expr: _RegexNode
+  let required: USize
+  let optional: USize
+  let last_repeats: Bool
+  let first: Bool
+
+  new val create(
+    expr': _RegexNode,
+    required': USize,
+    optional': USize,
+    last_repeats': Bool,
+    first': Bool = true)
+  =>
+    expr = expr'
+    required = required'
+    optional = optional'
+    last_repeats = last_repeats'
+    first = first'
+
+  fun next(): (_Copies | None) =>
+    """
+    The copies after the first one.
+    """
+    if required > 1 then
+      _Copies(expr, required - 1, optional, last_repeats, false)
+    elseif (required == 1) and (optional > 0) then
+      _Copies(expr, 0, optional, last_repeats, false)
+    elseif (required == 0) and (optional > 1) then
+      _Copies(expr, 0, optional - 1, last_repeats, false)
+    end
+
 class _NFABuildCtx
   """
   Mutable NFA construction context. Builds parallel arrays of state data.
 
-  build_node() and _build_quantified() are partial: they raise when the NFA
-  exceeds _max_states (10,000). Using partiality rather than a union return
-  type keeps the recursive Thompson construction code concise — every recursive
-  call simply propagates with `?` instead of requiring match/unwrap at each
-  step. The caller (_NFABuilder.build) propagates the error to IRegexpCompiler,
-  which converts it to an IRegexpParseError.
+  build_node() is partial: it raises when the NFA exceeds _max_states (10,000).
+  The caller (_NFABuilder.build) propagates the error to IRegexpCompiler, which
+  converts it to an IRegexpParseError.
+
+  A pattern can be as long as its author likes, so build_node() isn't recursive.
   """
   var _kinds: Array[_NFAStateKind] ref = Array[_NFAStateKind]
   var _out1: Array[USize] ref = Array[USize]
@@ -143,140 +192,124 @@ class _NFABuildCtx
   fun state_count(): USize =>
     _kinds.size()
 
-  fun ref build_node(node: _RegexNode): _NFAFragment ? =>
+  fun ref build_node(root: _RegexNode): _NFAFragment ? =>
     """
     Compile an AST node to an NFA fragment via Thompson construction.
     """
-    if _kinds.size() > _max_states then error end
-    match \exhaustive\ node
-    | let lit: _Literal =>
-      let ranges' = recover val [(lit.codepoint, lit.codepoint)] end
-      let s = _add_char(ranges', false)
-      _NFAFragment(s, [(s, false)])
-    | _Dot =>
-      let s = _add_dot()
-      _NFAFragment(s, [(s, false)])
-    | let cc: _CharClass =>
-      let s = _add_char(cc.ranges, cc.negated)
-      _NFAFragment(s, [(s, false)])
-    | let alt: _Alternation =>
-      let left = build_node(alt.left)?
-      let right = build_node(alt.right)?
-      let s = _add_split(left.start, right.start)
-      let outs = _merge_outs(left.outs, right.outs)
-      _NFAFragment(s, outs)
-    | let cat: _Concatenation =>
-      let left = build_node(cat.left)?
-      let right = build_node(cat.right)?
-      patch(left.outs, right.start)
-      _NFAFragment(left.start, right.outs)
-    | let q: _Quantified =>
-      _build_quantified(q)?
-    | let g: _Group =>
-      build_node(g.expr)?
-    | _EmptyMatch =>
-      // Split state with both outputs dangling — patches to same target
-      let s = _add_split(_none, _none)
-      _NFAFragment(s, [(s, false); (s, true)])
+    // `todo` is what's left to do, with the next step last. A node with other
+    // nodes in it puts them there, and before them the step that joins their
+    // fragments. `done` has the fragments that wait for that.
+    let todo: Array[(_RegexNode | _Copies | _JoinStep)] = [root]
+    let done = Array[_NFAFragment]
+
+    while todo.size() > 0 do
+      if _kinds.size() > _max_states then error end
+
+      match \exhaustive\ try todo.pop()? else _Unreachable(); error end
+      | let lit: _Literal =>
+        let ranges' = recover val [(lit.codepoint, lit.codepoint)] end
+        let s = _add_char(ranges', false)
+        done.push(_NFAFragment(s, [(s, false)]))
+      | _Dot =>
+        let s = _add_dot()
+        done.push(_NFAFragment(s, [(s, false)]))
+      | let cc: _CharClass =>
+        let s = _add_char(cc.ranges, cc.negated)
+        done.push(_NFAFragment(s, [(s, false)]))
+      | _EmptyMatch => done.push(_empty())
+      | let alt: _Alternation =>
+        todo .> push(_JoinAlternation) .> push(alt.right) .> push(alt.left)
+      | let cat: _Concatenation =>
+        todo .> push(_JoinConcatenation) .> push(cat.right) .> push(cat.left)
+      | let q: _Quantified => _add_quantified(q, todo, done)
+      | let c: _Copies => _add_copy(c, todo)
+      | let step: _JoinStep => _join(step, done)?
+      end
     end
 
-  fun ref _build_quantified(q: _Quantified): _NFAFragment ? =>
-    """
-    Build NFA for quantified expression.
-    """
-    let min_count = q.min_count
+    done.pop()?
+
+  fun ref _empty(): _NFAFragment =>
+    // Split state with both outputs dangling — patches to same target
+    let s = _add_split(_none, _none)
+    _NFAFragment(s, [(s, false); (s, true)])
+
+  fun ref _add_quantified(
+    q: _Quantified,
+    todo: Array[(_RegexNode | _Copies | _JoinStep)],
+    done: Array[_NFAFragment])
+  =>
     match \exhaustive\ q.max_count
     | None =>
-      // Unbounded: {min,}
-      if min_count == 0 then
-        // * (zero or more)
-        let e = build_node(q.expr)?
-        let s = _add_split(e.start, _none)
-        patch(e.outs, s) // loop back
-        _NFAFragment(s, [(s, true)])
-      elseif min_count == 1 then
-        // + (one or more)
-        let e = build_node(q.expr)?
-        let s = _add_split(e.start, _none)
-        patch(e.outs, s) // loop back
-        _NFAFragment(e.start, [(s, true)])
+      if q.min_count == 0 then
+        todo .> push(_JoinStar) .> push(q.expr)
       else
-        // {n,} where n >= 2: (n-1) required copies + one + copy
-        var result = build_node(q.expr)?
-        var i: USize = 1
-        while i < (min_count - 1) do
-          let next = build_node(q.expr)?
-          patch(result.outs, next.start)
-          result = _NFAFragment(result.start, next.outs)
-          i = i + 1
-        end
-        // Last copy with + semantics
-        let last = build_node(q.expr)?
-        patch(result.outs, last.start)
-        let s = _add_split(last.start, _none)
-        patch(last.outs, s)
-        _NFAFragment(result.start, [(s, true)])
+        // {n,}: n copies, and the last one can repeat
+        todo.push(_Copies(q.expr, q.min_count, 0, true))
       end
     | let max_count: USize =>
-      if (min_count == 0) and (max_count == 0) then
-        // {0,0} or {0} — match empty string
-        let s = _add_split(_none, _none)
-        _NFAFragment(s, [(s, false); (s, true)])
-      elseif (min_count == 0) and (max_count == 1) then
-        // ? (zero or one)
-        let e = build_node(q.expr)?
-        let s = _add_split(e.start, _none)
-        _NFAFragment(s, _merge_outs(e.outs, [(s, true)]))
+      if max_count == 0 then
+        done.push(_empty())
       else
-        // General {n,m}: n required copies + (m-n) optional copies
-        var result: (_NFAFragment | None) = None
-        var i: USize = 0
-        // Build n required copies
-        while i < min_count do
-          let e = build_node(q.expr)?
-          match \exhaustive\ result
-          | let prev: _NFAFragment =>
-            patch(prev.outs, e.start)
-            result = _NFAFragment(prev.start, e.outs)
-          | None =>
-            result = e
-          end
-          i = i + 1
-        end
-        // Build (max - min) optional copies
-        let opt_count = max_count - min_count
-        i = 0
-        while i < opt_count do
-          let e = build_node(q.expr)?
-          let s = _add_split(e.start, _none)
-          let exit_outs: Array[(USize, Bool)] ref = [(s, true)]
-          match \exhaustive\ result
-          | let prev: _NFAFragment =>
-            patch(prev.outs, s)
-            result = _NFAFragment(prev.start, _merge_outs(e.outs, exit_outs))
-          | None =>
-            result = _NFAFragment(s, _merge_outs(e.outs, exit_outs))
-          end
-          i = i + 1
-        end
-        match result
-        | let r: _NFAFragment => r
-        else
-          // Should not happen (min_count + opt_count > 0)
-          error
-        end
+        // {n,m}: n copies, and then m - n that are optional
+        todo.push(
+          _Copies(q.expr, q.min_count, max_count - q.min_count, false))
       end
     end
 
-  fun ref _merge_outs(
+  fun ref _add_copy(
+    c: _Copies,
+    todo: Array[(_RegexNode | _Copies | _JoinStep)])
+  =>
+    match c.next()
+    | let rest: _Copies => todo.push(rest)
+    end
+    if not c.first then todo.push(_JoinConcatenation) end
+    if c.required == 0 then
+      todo.push(_JoinOptional)
+    elseif c.last_repeats and (c.required == 1) then
+      todo.push(_JoinPlus)
+    end
+    todo.push(c.expr)
+
+  fun ref _join(step: _JoinStep, done: Array[_NFAFragment]) ? =>
+    let last = done.pop()?
+    done.push(
+      match \exhaustive\ step
+      | _JoinAlternation =>
+        let left = done.pop()?
+        let s = _add_split(left.start, last.start)
+        _NFAFragment(s, _merge_outs(left.outs, last.outs))
+      | _JoinConcatenation =>
+        let left = done.pop()?
+        patch(left.outs, last.start)
+        _NFAFragment(left.start, last.outs)
+      | _JoinStar =>
+        let s = _add_split(last.start, _none)
+        patch(last.outs, s) // loop back
+        _NFAFragment(s, [(s, true)])
+      | _JoinPlus =>
+        let s = _add_split(last.start, _none)
+        patch(last.outs, s) // loop back
+        _NFAFragment(last.start, [(s, true)])
+      | _JoinOptional =>
+        let s = _add_split(last.start, _none)
+        _NFAFragment(s, _merge_outs(last.outs, [(s, true)]))
+      end)
+
+  fun _merge_outs(
     a: Array[(USize, Bool)] ref,
     b: Array[(USize, Bool)] ref)
     : Array[(USize, Bool)] ref
   =>
-    let result = Array[(USize, Bool)](a.size() + b.size())
-    for o in a.values() do result.push(o) end
-    for o in b.values() do result.push(o) end
-    result
+    """
+    All the outputs of `a` and `b`, in any order. This changes and returns one
+    of the two. It adds the smaller one to the larger one, so that many nodes in
+    each other don't copy the same outputs again and again.
+    """
+    (let large, let small) = if a.size() < b.size() then (b, a) else (a, b) end
+    large.append(small)
+    large
 
   fun ref to_nfa(start: USize): _NFA =>
     """

@@ -64,8 +64,7 @@ class _IRegexpParser
         _advance(1)
         let frame = try stack.pop()? else _Unreachable(__loc); error end
         let branch = _fold_pieces(frame.pieces)
-        let inner = _fold_alternation(frame.branches, branch)
-        var node: _RegexNode = _Group(inner)
+        var node = _fold_alternation(frame.branches, branch)
         if _at_quantifier() then
           node = _parse_quantifier(node)?
         end
@@ -172,12 +171,23 @@ class _IRegexpParser
           _fail("Range quantifier max less than min")
           error
         end
-        _Quantified(base, min_val, max_val)
+        _repeated(base, min_val, max_val)
       end
     else
       // {n} — exactly n
       _eat('}')?
-      _Quantified(base, min_val, min_val)
+      _repeated(base, min_val, min_val)
+    end
+
+  fun _repeated(base: _RegexNode, min: USize, max: USize): _RegexNode =>
+    """
+    Returns `base` for `{1}`. Otherwise, many of them in each other would add
+    work for each copy of what they are in, without adding states.
+    """
+    if (min == 1) and (max == 1) then
+      base
+    else
+      _Quantified(base, min, max)
     end
 
   fun ref _parse_quant_exact(): USize ? =>

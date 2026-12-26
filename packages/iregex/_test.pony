@@ -21,6 +21,7 @@ actor \nodoc\ Main is TestList
     test(_TestIRegexpIsMatch)
     test(_TestIRegexpNestedErrors)
     test(_TestIRegexpNestedGroups)
+    test(_TestIRegexpLongPattern)
     test(_TestIRegexpParse)
     test(_TestIRegexpSearch)
     test(_TestIRegexpUnicode)
@@ -910,3 +911,100 @@ class \nodoc\ iso _TestIRegexpNestedErrors is UnitTest
     | let _: IRegexp =>
       h.fail("Expected error for '" + pattern + "'")
     end
+
+class \nodoc\ iso _TestIRegexpLongPattern is UnitTest
+  """
+  A pattern of any length either compiles or is too complex. The limit is about
+  10,000 states. There's no check of the time, but some of these would take
+  minutes if it grew with the square of the length.
+  """
+  fun name(): String => "iregex/long-pattern"
+
+  fun apply(h: TestHelper) =>
+    _chain(h, "a", 10_000, _repeat("a", 10_000))
+    _chain(h, "a", 200_000, None)
+    _chain(h, "(a)", 10_000, _repeat("a", 10_000))
+    _chain(h, "(a)", 200_000, None)
+    _chain(h, "|a", 4_000, "a")
+    _chain(h, "|a", 200_000, None)
+
+    // Groups and `{1}` need no states.
+    _nest(h, "", 200_000, "a")
+    _nest(h, "{1}", 200_000, "a")
+    _nest(h, "{1,1}", 200_000, "a")
+    _nest(h, "?", 9_000, "a")
+    _nest(h, "?", 200_000, None)
+    _nest(h, "*", 9_000, "aaa")
+    _nest(h, "*", 200_000, None)
+    _nest(h, "+", 9_000, "aaa")
+    _nest(h, "+", 200_000, None)
+    _nest(h, "{1,2}", 200_000, None)
+
+    // Each one of these needs two states.
+    _alternatives(h, 4_000, "a")
+    _alternatives(h, 6_000, None)
+
+    _compile(h, "a{0,3}", 1, "a{0,3}", "aaa")
+    _compile(h, "a{1,}", 1, "a{1,}", "aaaaa")
+    _compile(h, "a{1,3}", 1, "a{1,3}", "aaa")
+    _compile(h, "(a{0}a){2}", 1, "(a{0}a){2}", "aa")
+
+    // What is repeated is compiled for each copy.
+    let deep: String = _repeat("(", 200_000) + "a" + _repeat(")", 200_000)
+    _compile(h, "parentheses", 5_000, deep + "{5000}", _repeat("a", 5_000))
+    let once: String = _repeat("(", 200_000) + "a" + _repeat("){1}", 200_000)
+    _compile(h, "{1}", 5_000, "(" + once + "){5000}", _repeat("a", 5_000))
+
+    let classes: String = "[" + _repeat("\\p{Lu}", 1_000) + "]"
+    _compile(h, "\\p{Lu}", 1_000, classes, "A")
+
+  fun _alternatives(h: TestHelper, count: USize, matches: (String | None)) =>
+    let pattern: String = _repeat("(a|", count) + "a" + _repeat(")", count)
+    _compile(h, "nested alternatives", count, pattern, matches)
+
+  fun _nest(
+    h: TestHelper,
+    quantifier: String,
+    count: USize,
+    matches: (String | None))
+  =>
+    let pattern: String =
+      _repeat("(", count) + "a" + _repeat(")" + quantifier, count)
+    _compile(h, "nested " + quantifier, count, pattern, matches)
+
+  fun _chain(
+    h: TestHelper,
+    piece: String,
+    count: USize,
+    matches: (String | None))
+  =>
+    _compile(h, piece, count, _repeat(piece, count), matches)
+
+  fun _compile(
+    h: TestHelper,
+    what: String,
+    count: USize,
+    pattern: String,
+    matches: (String | None))
+  =>
+    let context: String = what + ", " + count.string() + " times"
+    match \exhaustive\ (IRegexpCompiler.parse(pattern), matches)
+    | (let r: IRegexp, let input: String) =>
+      h.assert_true(r.is_match(input), context)
+      if input.size() < 10 then h.assert_true(r.search(input), context) end
+      h.assert_false(r.is_match("b"), context)
+    | (let e: IRegexpParseError, None) =>
+      h.assert_true(
+        e.message.contains("too complex"), context + ": " + e.message)
+    | (let _: IRegexp, None) => h.fail(context + " compiled")
+    | (let e: IRegexpParseError, _) => h.fail(context + ": " + e.string())
+    end
+
+  fun _repeat(piece: String, count: USize): String =>
+    let result = recover String(piece.size() * count) end
+    var i: USize = 0
+    while i < count do
+      result.append(piece)
+      i = i + 1
+    end
+    result
