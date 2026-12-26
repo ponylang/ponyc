@@ -19023,3 +19023,7 @@ If you close the listener in `on_connected()`, it now also closes the connection
 
 A `TCPListener` in `net` accepts up to a number of connections at the same time, the `limit` that you give it. If the TLS session of a connection couldn't be created, that connection counted against the limit forever. After enough of these failures, the listener didn't accept anything any more. The same happened with a connection that was disposed before it had started. Now these connections stop counting when they end.
 
+## Fix a `DTLS` session being unusable after a write of more than 16 KiB
+
+A DTLS message can have at most 16,384 bytes, so `write()` on a `DTLS` session in `net` raises an error for a longer one. After that, the session couldn't be used any more, not even for short messages. Now only the message that is too long fails.
+
