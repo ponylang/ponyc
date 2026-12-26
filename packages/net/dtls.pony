@@ -106,8 +106,11 @@ class DTLS
 
   fun ref write(data: ByteSeq) ? =>
     """
-    Encrypt application data for sending. Raises an error when the session
-    is not ready for application data or when encryption fails.
+    Encrypt application data for sending, as one message. Raises an error when
+    the session is not ready for application data, when `data` has more than
+    16,384 bytes, or when encryption fails.
+
+    A message that is too long doesn't change the session.
     """
     _state.write(this, data)?
 
@@ -272,6 +275,10 @@ class DTLS
 
   fun ref _do_write(data: ByteSeq) ? =>
     let total = data.size()
+    // The most that a record can hold. OpenSSL refuses a longer message too,
+    // but with the same kind of error as for a session that is broken.
+    if total > 16384 then error end
+
     if total > 0 then
       let max_chunk = I32.max_value().usize()
       var offset: USize = 0
