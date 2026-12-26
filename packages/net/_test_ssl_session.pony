@@ -5,7 +5,6 @@ use "itertools"
 use @memset[Pointer[None]](dst: Pointer[None], value: I32, n: USize)
 use @pony_ctx[Pointer[None]]()
 use @pony_triggergc[None](ctx: Pointer[None])
-use @ERR_peek_error[ULong]()
 
 class \nodoc\ iso _TestALPNProtocolListEncoding is UnitTest
   """

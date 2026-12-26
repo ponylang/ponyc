@@ -33,6 +33,9 @@ use @SSL_get_error[I32](ssl: Pointer[_SSL], ret: I32)
 use @SSL_get_verify_result[ILong](ssl: Pointer[_SSL] tag)
 use @ERR_clear_error[None]()
 use @ERR_get_error[ULong]()
+use @ERR_peek_error[ULong]()
+use @ERR_peek_last_error[ULong]()
+use @SSL_state[I32](ssl: Pointer[_SSL]) if "libressl"
 use @BIO_ctrl_pending[USize](bio: Pointer[_BIO] tag)
 use @SSL_has_pending[I32](ssl: Pointer[_SSL])
   if "openssl_1.1.x" or "openssl_3.0.x" or "openssl_4.0.x"
