@@ -143,6 +143,51 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
   }
 }
 
+// Whether a union or intersection in `type` is directly in another one of the
+// same kind.
+static bool has_nested_members(ast_t* type)
+{
+  token_id id = ast_id(type);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if((((id == TK_UNIONTYPE) || (id == TK_ISECTTYPE)) &&
+      (ast_id(child) == id)) || has_nested_members(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Puts the members of each union or intersection that is directly in another
+// one of the same kind into the outer one, as the flatten pass does.
+static void merge_nested_members(ast_t* type)
+{
+  token_id id = ast_id(type);
+  bool merges = (id == TK_UNIONTYPE) || (id == TK_ISECTTYPE);
+  ast_t* child = ast_child(type);
+
+  while(child != NULL)
+  {
+    if(!merges || (ast_id(child) != id))
+    {
+      merge_nested_members(child);
+      child = ast_sibling(child);
+      continue;
+    }
+
+    ast_t* first = ast_pop(child);
+    ast_t* last = child;
+    ast_t* member;
+
+    while((member = ast_pop(child)) != NULL)
+      last = ast_add_sibling(last, member);
+
+    // `first` can hold nested members too, so go on with it.
+    ast_replace(&child, first);
+  }
+}
+
 // One step of an unfold. A capability, and a `^` or `!` written with it,
 // apply to the alias body before reification. A type parameter in the body
 // records the capability as a change, and reification replays the change on
@@ -153,6 +198,9 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
 // that isn't an alias. When the body is itself a reference that keeps such a
 // modifier, the capability goes on that reference and its modifier is
 // returned in `kept`, for typealias_unfold to apply in the same way.
+// If the flatten pass hasn't visited the body, (A & B & C) is still
+// ((A & B) & C). The result has one list of members, because a member that is
+// an intersection itself counts as one member, such as an unfolded alias.
 static ast_t* unfold_one(ast_t* typealiasref, token_id* kept,
   bool defer_arrows)
 {
@@ -167,10 +215,23 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept,
   pony_assert(alias_body != NULL);
   *kept = TK_NONE;
 
+  ast_t* merged = NULL;
+
+  if(has_nested_members(alias_body))
+  {
+    merged = ast_dup(alias_body);
+    merge_nested_members(merged);
+    alias_body = merged;
+  }
+
   if(ast_id(cap) == TK_NONE)
-    return defer_arrows ?
+  {
+    ast_t* r_alias = defer_arrows ?
       reify_defer_arrows(alias_body, typeparams, typeargs, NULL, true) :
       reify(alias_body, typeparams, typeargs, NULL, true);
+    ast_free_unattached(merged);
+    return r_alias;
+  }
 
   if((ast_id(eph) == TK_NONE) && (ast_id(alias_body) == TK_TYPEALIASREF))
   {
@@ -184,11 +245,12 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept,
       *kept = ast_id(body_eph);
       type_set_start_cap(r_ref, ast_id(cap));
       type_set_eph(r_ref, TK_NONE);
+      ast_free_unattached(merged);
       return r_ref;
     }
   }
 
-  ast_t* body = ast_dup(alias_body);
+  ast_t* body = (merged != NULL) ? merged : ast_dup(alias_body);
   apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap, typeparams,
     typeargs);
   ast_t* r_alias = defer_arrows ?
