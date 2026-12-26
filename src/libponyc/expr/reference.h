@@ -77,8 +77,9 @@ bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type);
 ast_t* recover_outer_tag(ast_t* type, ast_t* pos);
 
 // Whether `ast` is `this`, a local or parameter defined outside the recover
-// expression that encloses it, or a tuple element or chain result of one.
-// False outside a recover expression.
+// expression that encloses it, or a field, tuple element or chain result of one.
+// Any other expression inside a recover expression has a sendable value or one
+// from inside. False outside a recover expression.
 bool is_outer_reference(pass_opt_t* opt, ast_t* ast);
 
 // The type of `ast`, a tuple element or chain result: `type` as tag when
