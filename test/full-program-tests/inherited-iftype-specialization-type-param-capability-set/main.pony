@@ -101,9 +101,7 @@ trait One[A, P]
 class OwnCoversInherited[Z: C #read, Y: Z, A: Any #any] is One[A, Z]
   fun f(): U8 iftype A <: (Y | None) => 4
 
-trait FirstOrNoneAbstract[A, P, Q]
-  fun f(): U8 => 3
-  fun f(): U8 iftype A <: (P | None) => 1
+trait FirstOrNoneAbstract[A, P, Q] is FirstOrNone[A, P, Q]
   fun f(): U8 iftype A <: Q
 
 // The inherited f for Q can't run, so it doesn't need a body.
@@ -122,44 +120,36 @@ trait Always[P, Q]
 // The guard Y <: Z always holds, and that f still can't run.
 class UnreachedAlways[Z: C #read, Y: Z] is Always[Y, Z]
 
-// The types that a class lists must have the same guards, so this one has
-// FirstOrNone's.
-trait NoDefault[A, P, Q]
-  fun f(): U8
-  fun f(): U8 iftype A <: (P | None)
+// Only the f for Q isn't FirstOrNone's.
+trait OtherForQ[A, P, Q] is FirstOrNone[A, P, Q]
   fun f(): U8 iftype A <: Q => 6
 
 // The f for Z can't run, so its two bodies don't make f ambiguous. The order of
 // the two traits doesn't matter.
 class UnreachedAndAnother[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & NoDefault[A, Y, Z])
+  is (FirstOrNone[A, Y, Z] & OtherForQ[A, Y, Z])
 
 class UnreachedAbstractAndAnother[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNoneAbstract[A, Y, Z] & NoDefault[A, Y, Z])
+  is (FirstOrNoneAbstract[A, Y, Z] & OtherForQ[A, Y, Z])
 
 class AnotherAndUnreached[Z: C #read, Y: Z, A: Any #any]
-  is (NoDefault[A, Y, Z] & FirstOrNone[A, Y, Z])
+  is (OtherForQ[A, Y, Z] & FirstOrNone[A, Y, Z])
 
 class OwnUnreachedAndAnother[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & NoDefault[A, Y, Z])
+  is (FirstOrNone[A, Y, Z] & OtherForQ[A, Y, Z])
   fun f(): U8 iftype A <: Z => 4
 
 class OwnAnotherAndUnreached[Z: C #read, Y: Z, A: Any #any]
-  is (NoDefault[A, Y, Z] & FirstOrNone[A, Y, Z])
+  is (OtherForQ[A, Y, Z] & FirstOrNone[A, Y, Z])
   fun f(): U8 iftype A <: Z => 4
 
-trait AbstractFor[A, P, Q]
-  fun f(): U8
-  fun f(): U8 iftype A <: (P | None)
-  fun f(): U8 iftype A <: Q
-
-// FirstOrNone gives AbstractFor's methods their bodies. The f for Z still can't
-// run.
+// Only FirstOrNone has a body for the f for Z. That f can't run, so this isn't
+// an error.
 class AbstractAndUnreached[Z: C #read, Y: Z, A: Any #any]
-  is (AbstractFor[A, Y, Z] & FirstOrNone[A, Y, Z])
+  is (FirstOrNoneAbstract[A, Y, Z] & FirstOrNone[A, Y, Z])
 
 class UnreachedAndAbstract[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & AbstractFor[A, Y, Z])
+  is (FirstOrNone[A, Y, Z] & FirstOrNoneAbstract[A, Y, Z])
 
 trait AlwaysWithBody[P, Q]
   fun f(): U8
@@ -176,16 +166,19 @@ trait NoDefaultFor[A, P, Q]
   fun f(): U8 iftype A <: P => 1
   fun f(): U8 iftype A <: Q => 2
 
-trait WithExtra[A, P, Q, R]
-  fun f(): U8
-  fun f(): U8 iftype A <: P => 1
+trait Unguarded
+  fun f(): U8 => 3
+
+trait Second[A, Q, R] is Unguarded
   fun f(): U8 iftype A <: Q => 2
 
-trait Three[A, P]
-  fun f(): U8 => 3
+trait WithExtra[A, P, Q, R] is Second[A, Q, R]
+  fun f(): U8 iftype A <: P => 1
+
+trait Three[A, P] is Unguarded
   fun f(): U8 iftype A <: P
 
-// The f for Y can't run, so it isn't an error that it comes from WithExtra with
+// The f for Y can't run, so it isn't an error that it comes from Second with
 // two sets of type arguments.
 class OwnTwoSets[Z: C #read, Y: Z, A: Any #any]
   is (Three[A, Z] & WithExtra[A, Z, Y, U8] & WithExtra[A, Z, Y, U16])
@@ -208,17 +201,6 @@ trait Middle[Z: C #read, Y: Z, A: Any #any] is FirstOrNoneAbstract[A, Y, Z]
 // The f for Z also can't run in a class that inherits it through Middle.
 class UnreachedThroughMiddle[Z: C #read, Y: Z, A: Any #any] is Middle[Z, Y, A]
 
-trait NarrowerNoDefault[A, P, Q]
-  fun f(): U8
-  fun f(): U8 iftype A <: (P | None)
-  fun f(): U8 iftype A <: Q and A <: Empty box => 6
-
-// FirstOrNone's f for Z can't run, so it doesn't make the inherited f after it
-// an error.
-class OwnBeforeNarrower[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & NarrowerNoDefault[A, Y, Z])
-  fun f(): U8 iftype A <: C val => 4
-
 trait Base[A, P, Q]
   fun f(): U8 => 3
 
@@ -238,6 +220,18 @@ trait RightFirst[A, P, Q] is Right[A, P, Q]
 // its two bodies aren't an error.
 class OwnFromTwoTraits[Z: C #read, Y: Z, A: C #read]
   is (LeftFirst[A, Y, Z] & RightFirst[A, Y, Z])
+  fun f(): U8 iftype A <: Y => 4
+
+trait Narrower[A, P, Q] is Base[A, P, Q]
+  fun f(): U8 iftype A <: Q and A <: Empty box => 6
+
+trait NarrowerFirst[A, P, Q] is Narrower[A, P, Q]
+  fun f(): U8 iftype A <: P => 5
+
+// LeftFirst's f for Z can't run, so it doesn't make the inherited f after it an
+// error.
+class OwnBeforeNarrower[Z: C #read, Y: Z, A: C #read]
+  is (LeftFirst[A, Y, Z] & NarrowerFirst[A, Y, Z])
   fun f(): U8 iftype A <: Y => 4
 
 interface Get[X: Any #any]
@@ -624,9 +618,9 @@ actor Main
         OwnThroughMethodParams[C ref, C ref].f[G[Get[C ref] val] ref,
           G[Get[C ref] val] ref, G[Get[C ref] val] ref](), 3)
       ( "own before narrower ref",
-        OwnBeforeNarrower[C ref, C ref, C ref].f(), 1)
+        OwnBeforeNarrower[C ref, C ref, C ref].f(), 4)
       ( "own before narrower val",
-        OwnBeforeNarrower[C val, C val, C val].f(), 4)
+        OwnBeforeNarrower[C ref, C ref, C val].f(), 3)
       ("own from two traits", OwnFromTwoTraits[C ref, C ref, C ref].f(), 4)
       ( "own from two traits default",
         OwnFromTwoTraits[C ref, C ref, C val].f(), 3)

@@ -996,8 +996,8 @@ TEST_F(SugarExprTest, PartialIfTypeReorderedWhere)
 
 TEST_F(SugarExprTest, TraitsCompareNodesWithArgOrderDefault)
 {
-  // Trait methods with matching `where`-reordered default arguments attach and
-  // pass verification on an object literal.
+  // Trait methods with matching `where`-reordered default arguments agree in a
+  // trait that takes both, and an object literal can provide that trait.
   const char* match_src =
     "primitive Helper\n"
     "  fun f(a: U32 = 0, b: U32 = 0, c: U32 = 0): U32 => a\n"
@@ -1008,9 +1008,13 @@ TEST_F(SugarExprTest, TraitsCompareNodesWithArgOrderDefault)
     "trait T2\n"
     "  fun m(x: U32 = Helper.f(where c = 3, a = 1)): U32\n"
 
+    "trait M is (T1 & T2)\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let o = object is (T1 & T2) end\n"
+    "    let o = object is M\n"
+    "      fun m(x: U32 = 1): U32 => x\n"
+    "    end\n"
     "    let _ = o.m()";
 
   DO(test_compile(match_src, "verify"));

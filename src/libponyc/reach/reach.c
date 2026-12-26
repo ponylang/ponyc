@@ -3160,8 +3160,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       {
         ast_error(opt->check.errors, fun->ast,
           "the type arguments of %s select this specialization of '%s', but "
-          "its provides list gives this specialization no body, or more than "
-          "one", ast_print_type(t->ast, opt->strtab), n->name);
+          "its provides list gives this specialization no body, or "
+          "conflicting declarations", ast_print_type(t->ast, opt->strtab), n->name);
         ast_t* def = (ast_t*)ast_data(t->ast);
         ast_error_continue(opt->check.errors, def,
           "giving %s its own '%s' with the guard of that specialization "

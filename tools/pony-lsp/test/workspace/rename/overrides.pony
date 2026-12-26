@@ -14,7 +14,7 @@ class RenameDog is RenameNamed
 class RenameLoudDog is RenameLoud
   fun title(): String => "DOG"
 
-class RenameCat is (RenameNamed & RenameTitled)
+trait RenameCat is (RenameNamed & RenameTitled)
 
 class RenameBook is RenameTitled
   fun title(): String => "book"
@@ -26,12 +26,12 @@ class RenameElsewhere is RenameInOtherPackage
   fun title(): String => "elsewhere"
 
 class RenameOverridesUser
-  fun use_all(named: RenameNamed, other: RenameUnrelated): String =>
+  fun use_all(named: RenameNamed, other: RenameUnrelated, cat: RenameCat): String =>
     let literal =
       object is RenameNamed
         fun title(): String => "literal"
       end
-    named.title() + other.title() + literal.title() + RenameCat.title()
+    named.title() + other.title() + literal.title() + cat.title()
 
   fun elsewhere(other: RenameInOtherPackage): String =>
     other.title()

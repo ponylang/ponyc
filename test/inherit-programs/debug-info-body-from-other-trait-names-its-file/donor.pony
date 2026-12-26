@@ -5,7 +5,7 @@
 // line 5
 // line 6
 // line 7
-trait Donor
+trait Donor is Sig
   fun get(): U64 =>
     let a: U64 = 40
     a + 2

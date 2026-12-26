@@ -2859,7 +2859,7 @@ TEST_F(IftypeTest, InheritedDefaultBodyUpdatesExplicitLocalType)
     "trait Signature[A: Any #any]\n"
     "  fun check(a: A): Bool\n"
 
-    "trait Implementation[A: Any #any]\n"
+    "trait Implementation[A: Any #any] is Signature[A]\n"
     "  fun check(a: A): Bool =>\n"
     "    iftype A <: Cell ref then\n"
     "      let cell: A = a\n"
@@ -2869,7 +2869,7 @@ TEST_F(IftypeTest, InheritedDefaultBodyUpdatesExplicitLocalType)
     "      false\n"
     "    end\n"
 
-    "primitive Combined[B: Any #any] is (Signature[B] & Implementation[B])\n"
+    "primitive Combined[B: Any #any] is Implementation[B]\n"
 
     "actor Main\n"
     "  new create(env: Env) => Combined[Cell ref].check(Cell)\n";

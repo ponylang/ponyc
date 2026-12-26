@@ -3224,7 +3224,7 @@ TEST_F(AliasTest, AliasAsArgumentOfARenamingAliasIsNotALoop)
       "trait S2\n"
       "  fun g[X: Any #any, Z: Any #any](): U8\n"
       "  fun g[X: Any #any, Z: Any #any](): U8 iftype X <: " + guard[1] + "\n"
-      "class K is (S1 & S2)\n";
+      "trait K is (S1 & S2)\n";
     TEST_COMPILE(src.c_str());
     TearDown();
     SetUp();

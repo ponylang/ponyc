@@ -7,15 +7,14 @@
 primitive _IsU8
   fun apply[Z: Any val](): U32 => iftype Z <: U8 then 1 else 2 end
 
-// _BodyN has _Body under two sets of type arguments. Only the one with U8 has a
-// body for the guard.
+// Z <: U8 always holds for the type argument that _BodyN gives, so _BodyN's
+// guard doesn't have that clause.
 trait val _Body[P: Any #any, Q: Any #any, Z: Any val]
   fun f[X: P, Y: X](): U32 => 0
-  fun f[X: P, Y: X](): U32 iftype Z <: String and X <: P and Q <: X
   fun f[X: P, Y: X](): U32 iftype Z <: U8 and X <: P and Q <: X =>
     _IsU8[Z]()
 
-trait val _BodyN[P: Any #any] is (_Body[P, P, String] & _Body[P, P, U8])
+trait val _BodyN[P: Any #any] is _Body[P, P, U8]
   fun f[X: P, Y: X](): U32 => 3
 
 primitive _BodyC is _BodyN[String]

@@ -488,10 +488,22 @@ TEST_F(ProvidedMethodTest, EachTypeGetsTheErrorForTwoSetsInItsTrait)
 
 TEST_F(ProvidedMethodTest, TraitThatDeclaresMethodEndsTwoSetsBelowIt)
 {
-  // M declares f again, without a body, so C doesn't get the f that has two
-  // sets in S. C gets T0's body beside M's declaration, which ponyc should
-  // reject too: https://github.com/ponylang/ponyc/issues/7850
+  // M declares f again, so C doesn't get the f that has two sets in S.
   const char* src =
+    "trait T0[A]\n"
+    "  fun f(): U8 => 1\n"
+
+    "trait S is (T0[U8] & T0[U16])\n"
+    "trait M is S\n"
+    "  fun f(): U8 => 2\n"
+
+    "class C is M\n";
+
+  DO(test_compile(src, "verify"));
+
+  // Without a body in M, C's only conflict is between T0's body and M's
+  // declaration.
+  const char* abstract_src =
     "trait T0[A]\n"
     "  fun f(): U8 => 1\n"
 
@@ -501,7 +513,10 @@ TEST_F(ProvidedMethodTest, TraitThatDeclaresMethodEndsTwoSetsBelowIt)
 
     "class C is (M & T0[U8])\n";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = {
+    "method 'f' is provided both with and without a body, local "
+      "disambiguation required", NULL};
+  DO(test_expected_errors(abstract_src, "verify", errs));
 }
 
 TEST_F(ProvidedMethodTest, TwoSetsInTraitWithGuardThatProviderDecides)
@@ -676,8 +691,8 @@ TEST_F(ProvidedMethodTest, TwoSetsInTraitBesideAbstractMethod)
       "class C is " + std::string(provides) + "\n";
 
     const char* errs[] = {
-      "C can't take T0's method 'f', because S provides it under two sets of "
-      "type arguments", NULL};
+      "method 'f' is provided both with and without a body, local "
+        "disambiguation required", NULL};
 
     errors_free(opt.check.errors);
     opt.check.errors = errors_alloc();
@@ -1087,17 +1102,19 @@ TEST_F(ProvidedMethodTest, DefaultArgumentFromTraitWhenGuardDiffers)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(ProvidedMethodTest, NoteShowsTypeArgumentsThatGiveMethodWhenGuardDiffers)
+TEST_F(ProvidedMethodTest, NoteShowsProvidedTypeThatGivesMethodWhenGuardDiffers)
 {
-  // Only T[P, U8] gives S the specialization with a body.
+  // S's guard isn't the one in T, because Z <: U8 always holds in T[P, U8].
   const char* src =
     "trait T[P: Any val, Z: Any val]\n"
     "  fun f[X: P](): Any tag => None\n"
-    "  fun f[X: P](): Any tag iftype Z <: String and P <: U8 and X <: U8\n"
     "  fun f[X: P](): Any tag iftype Z <: U8 and P <: U8 and X <: U8 => this\n"
 
+    "trait O\n"
+    "  fun g() => None\n"
+
     "struct S[P: Any val] is\n"
-    "  (T[P, String] &\n"
+    "  (O &\n"
     "  T[P, U8])\n"
     "  fun f[X: P](): Any tag => None\n";
 
@@ -1108,5 +1125,5 @@ TEST_F(ProvidedMethodTest, NoteShowsTypeArgumentsThatGiveMethodWhenGuardDiffers)
   errormsg_t* e = errors_get_first(opt.check.errors);
   ASSERT_NE((errormsg_t*)NULL, e->frame);
   ASSERT_STREQ("in method 'f' inherited by S from T", e->frame->msg);
-  ASSERT_EQ((size_t)7, e->frame->line);
+  ASSERT_EQ((size_t)8, e->frame->line);
 }

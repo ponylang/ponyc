@@ -398,7 +398,7 @@ TEST_F(ConstructableTest, DisagreementIsReportedWhereTheGuardIsIndeterminate)
 
 TEST_P(ConstructableMergeTest, ConstructableDeclarationIsRejected)
 {
-  // T2's f needs a concrete type argument for A, and D takes its body.
+  // T2's f needs a concrete type argument for A, so D's f does too.
   // T1[Make val]'s f accepts Make val for A.
   std::string src = std::string(
     MAKE
@@ -406,7 +406,7 @@ TEST_P(ConstructableMergeTest, ConstructableDeclarationIsRejected)
     "  fun f[A: X](a: A): A\n"
     "trait T2\n"
     "  fun f[A: Make val](a: A): A => A.create()\n"
-    "class D is ") + GetParam() + "\n"
+    "trait D is ") + GetParam() + "\n"
     MAIN
     "    None\n";
 
@@ -427,7 +427,7 @@ TEST_P(ConstructableMergeTest, DefaultAndSpecializationAreRejected)
     "trait T2\n"
     "  fun f[A: Make val](a: A): A\n"
     "  fun f[A: Make val](a: A): A iftype A <: HasOther val => A.create()\n"
-    "class D is ") + GetParam() + "\n"
+    "trait D is ") + GetParam() + "\n"
     MAIN
     "    None\n";
 
@@ -451,10 +451,13 @@ TEST_F(ConstructableTest, MergeIsAcceptedWhereBothLeaveOnlyConcrete)
       "trait T1[X: Any val]\n"
       "  fun f[A: X, B: (A & Any val)](a: A, b: B): B\n"
       "trait T2\n"
-      "  fun f[P: U8, Q: (P & Any val)](a: P, b: Q): Q => b\n"
-      "class D is ") + p + "\n"
+      "  fun f[P: U8, Q: (P & Any val)](a: P, b: Q): Q\n"
+      "trait M is ") + p + "\n"
+      "class D is M\n"
+      "  fun f[A: U8, B: (A & Any val)](a: A, b: B): B => b\n"
       MAIN
-      "    D.f[U8, U8](1, 1)\n";
+      "    let m: M = D\n"
+      "    m.f[U8, U8](1, 1)\n";
 
     TEST_COMPILE(src.c_str());
   }
@@ -1145,10 +1148,13 @@ TEST_F(ConstructableTest, MergedMethodConstructsSiblingOfAnotherName)
       "trait T1[X: Any val]\n"
       "  fun f[A: X, B: A](a: A, b: B): B\n"
       "trait T2\n"
-      "  fun f[P: U8, Q: P](a: P, b: Q): Q => Q.create(3)\n"
-      "class D is ") + provides + "\n"
+      "  fun f[P: U8, Q: P](a: P, b: Q): Q\n"
+      "trait M is ") + provides + "\n"
+      "class D is M\n"
+      "  fun f[A: U8, B: A](a: A, b: B): B => B.create(3)\n"
       MAIN
-      "    D.f[U8, U8](1, 2)\n";
+      "    let m: M = D\n"
+      "    m.f[U8, U8](1, 2)\n";
 
     TEST_COMPILE(src.c_str());
   }
@@ -1208,10 +1214,13 @@ TEST_F(ConstructableTest, MergedMethodWithoutConstructorNamesItsOwnParams)
       "trait T1[X: Any val]\n"
       "  fun f[A: X, B: A](b: B): B\n"
       "trait T2\n"
-      "  fun f[P: Any val, Q: P](b: Q): Q => b\n"
-      "class D is ") + provides + "\n"
+      "  fun f[P: Any val, Q: P](b: Q): Q\n"
+      "trait M is ") + provides + "\n"
+      "class D is M\n"
+      "  fun f[A: Any val, B: A](b: B): B => b\n"
       MAIN
-      "    D.f[Any val, U8](1)\n";
+      "    let m: M = D\n"
+      "    m.f[Any val, U8](1)\n";
 
     TEST_COMPILE(src.c_str());
   }
@@ -1225,16 +1234,17 @@ TEST_F(ConstructableTest, RepeatedMergesRecordEachConstraintOnce)
     MAKE
     "type U[X: Any val, Y: Any val = X] is Y\n"
     "trait val P0\n"
-    "  fun f[A: U[Make val]](a: A): A => a\n"
+    "  fun f[A: U[Make val]](a: A): A\n"
     "trait val Q0\n"
     "  fun f[A: U[Make val, Make val]](a: A): A\n"
     "trait val P1 is (P0 & Q0)\n"
     "trait val Q1 is (Q0 & P0)\n"
-    "class val D is (P1 & Q1)\n"
+    "trait val D is (P1 & Q1)\n"
     "interface val I[X: Any val]\n"
     "  fun f[A: X](a: A): A\n"
-    MAIN
-    "    let x: I[Make val] = D\n";
+    "primitive P\n"
+    "  fun g(d: D) =>\n"
+    "    let x: I[Make val] = d\n";
 
   DO(test_expected_error_with_frame(src, "ir",
     "right side must be a subtype of left side",
@@ -1253,7 +1263,7 @@ TEST_P(ConstructableDefaultMergeTest, UnionInADefaultTypeArgumentIsRejected)
     "  fun f[A: U[Make val]](): Any val\n"
     "trait val T2\n"
     "  fun f[A: U[Make val, Make val]](): Any val => A.create()\n"
-    "class val D is ") + GetParam() + "\n"
+    "trait val D is ") + GetParam() + "\n"
     MAIN
     "    None\n";
 
@@ -1329,14 +1339,15 @@ TEST_F(ConstructableTest, MergeOfEqualConstraintsIsReportedAsWritten)
   const char* src =
     MAKE
     "trait T1\n"
-    "  fun f[A: Make val]() => A.create()\n"
+    "  fun f[A: Make val]()\n"
     "trait T2\n"
     "  fun f[A: Make val]()\n"
-    "class D is (T1 & T2)\n"
+    "trait D is (T1 & T2)\n"
     "interface I[X: Any val]\n"
     "  fun f[A: X]()\n"
-    MAIN
-    "    let x: I[Make val] = D\n";
+    "primitive P\n"
+    "  fun g(d: D) =>\n"
+    "    let x: I[Make val] = d\n";
 
   DO(test_expected_error_with_frame(src, "ir",
     "right side must be a subtype of left side",

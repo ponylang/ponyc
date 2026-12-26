@@ -45,8 +45,10 @@
  *    parameter capability and ephemerality changes agreeing across every
  *    capability permitted by the constraint), and the same annotations except
  *    for nodoc.
- *    If exactly one default body is provided for M then T.M uses that.
- *    If multiple default bodies are provided for M then T.M is body ambiguous.
+ *    If all Ms come from the same written method then T.M uses its body, if it
+ *    has one.
+ *    If they come from different ones and any of them has a body then T.M is
+ *    body ambiguous.
  *    If any types in T's provides list are body ambiguous for M then T.M is
  *    body ambiguous.
  *    An iftype specialization with AST_FLAG_CANT_RUN doesn't make one
@@ -126,8 +128,8 @@ static bool is_method(ast_t* ast)
 
 
 // The source that decides which written method `entity`'s inherited `method`
-// is: the first with a body, or else the first that `entity` took. If two
-// bodies conflict, neither counts. NULL if the method has no source.
+// is: the first with a body, or else the first that `entity` took. If the
+// method is body ambiguous, no body counts. NULL if the method has no source.
 static method_source_t* deciding_source(ast_t* entity, ast_t* method)
 {
   method_source_t* first = program_method_sources(entity, method);
@@ -146,7 +148,8 @@ static method_source_t* deciding_source(ast_t* entity, ast_t* method)
 
 
 // The written method that `entity`'s `method` is, or NULL if a method has no
-// source. If two bodies conflict, it's the one that the first source leads to.
+// source. If the method is body ambiguous, it's the one that the first source
+// leads to.
 static ast_t* written_method(ast_t* entity, ast_t* method)
 {
   while(ast_data(method) != entity)
@@ -1414,29 +1417,6 @@ static void rescope_copied_method(ast_t** method, ast_t* entity,
   rescope_copy_narrowings(*method, entity, opt);
 }
 
-// A body taken from another trait's method declares its locals in that
-// method's scope. Declare them in the scope of the method that receives the
-// body.
-static void move_body_symbols(ast_t* from_method, ast_t* body,
-  ast_t* to_method, pass_opt_t* opt)
-{
-  symtab_t* symtab = ast_get_symtab(from_method);
-  if(symtab == NULL)
-    return;
-
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  // Adding a name also adds its case-insensitive entry, which marks the
-  // names it clashes with. Copying that entry itself would make the name look
-  // taken, so it is left to be made again.
-  while((sym = symtab_next(symtab, &i)) != NULL)
-  {
-    if((sym->def != NULL) && ast_is_within(sym->def, body))
-      ast_set(to_method, sym->name, sym->def, sym->status, true, opt->strtab);
-  }
-}
-
 // Remove a method's symbols for the locals a body declares, when the body is
 // dropped from the method.
 static void remove_body_symbols(ast_t* method, ast_t* body)
@@ -1490,34 +1470,6 @@ static void graft_body_typeparams(ast_t* ast, ast_t* body_typeparams,
     graft_body_typeparams(child, body_typeparams, sig_typeparams, opt);
 
   graft_body_typeparams(ast_type(ast), body_typeparams, sig_typeparams, opt);
-}
-
-// A body taken from another method refers to that method's parameters, which
-// are freed with it. Point those references at the parameters in the same
-// position of the method that receives the body.
-static void graft_body_params(ast_t* ast, ast_t* body_params,
-  ast_t* sig_params)
-{
-  if((ast == NULL) || (ast_id(body_params) != TK_PARAMS) ||
-    (ast_id(sig_params) != TK_PARAMS))
-    return;
-
-  token_id id = ast_id(ast);
-  if((id == TK_PARAMREF) || (id == TK_REFERENCE))
-  {
-    ast_t* def = (ast_t*)ast_data(ast);
-
-    if((def != NULL) && (ast_parent(def) == body_params))
-    {
-      ast_t* sig_param = ast_childidx(sig_params, ast_index(def));
-
-      if(sig_param != NULL)
-        ast_setdata(ast, sig_param);
-    }
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    graft_body_params(child, body_params, sig_params);
 }
 
 static bool is_local_methodgroup(ast_t* group)
@@ -1815,16 +1767,17 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
 
   merge_written_constraints(ast_childidx(existing_method, 2), t_params);
 
-  // Resolve bodies, if any.
+  // Resolve bodies, if any. A body and another declaration without one conflict
+  // too, because a trait can leave out the body on purpose.
   ast_t* existing_body = ast_childidx(existing_method, 7);
   bool has_body = ast_id(method_body) != TK_NONE;
-  bool both_have_bodies = has_body && (info->body_donor != NULL);
+  bool any_body = has_body || (info->body_donor != NULL);
 
-  bool same_body_source = both_have_bodies &&
+  bool same_body_source = any_body &&
     (written_method(entity, existing_method) ==
       written_method((ast_t*)ast_data(trait_ref), member));
 
-  bool multiple_bodies = both_have_bodies && !same_body_source;
+  bool multiple_bodies = any_body && !same_body_source;
 
   // This specialization isn't expected to run, so its body isn't a second
   // candidate.
@@ -1853,26 +1806,11 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     return true;
   }
 
-  // No new body to resolve.
-  if(!has_body || same_body_source)
-    return true;
-
-  // Trait provides default body. Use it and patch up symbol tables.
-  pony_assert(ast_id(existing_body) == TK_NONE);
-  // Take the body out of the provided method instead of copying it, so the
-  // symbols that refer to its nodes stay valid.
-  move_body_symbols(method, method_body, existing_method, opt);
-  ast_swap(method_body, ast_from(method_body, TK_NONE));
-  ast_replace(&existing_body, method_body);
-  graft_body_typeparams(existing_body, ast_childidx(method, 2),
-    ast_childidx(existing_method, 2), opt);
-  graft_body_params(existing_body, ast_childidx(method, 3),
-    ast_childidx(existing_method, 3));
-
-  rescope_copied_method(&existing_method, entity, opt);
-
-  info->body_donor = (ast_t*)ast_data(method);
-  info->trait_ref = trait_ref;
+  // They are the same written method. Only an unguarded method that can't run
+  // loses its body.
+  pony_assert((has_body == (info->body_donor != NULL)) ||
+    ast_checkflag(existing_method, AST_FLAG_OVERRIDDEN_DEFAULT) ||
+    ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT));
   return true;
 }
 
@@ -2437,6 +2375,80 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt)
 }
 
 
+// The written methods that an inherited method comes from.
+typedef struct written_methods_t
+{
+  ast_t* body;         // The first one with a body.
+  ast_t* other_body;   // Another one with a body.
+  ast_t* no_body;      // The first one without a body.
+  astlist_t* seen;     // The members already followed.
+} written_methods_t;
+
+static void find_written_methods(ast_t* entity, ast_t* method,
+  written_methods_t* found)
+{
+  for(method_source_t* s = program_method_sources(entity, method); s != NULL;
+    s = s->next)
+  {
+    if(astlist_find(found->seen, s->member) != NULL)
+      continue;
+
+    found->seen = astlist_push(found->seen, s->member);
+    ast_t* trait = (ast_t*)ast_data(s->entry);
+
+    if(ast_data(s->member) != trait)
+      find_written_methods(trait, s->member, found);
+    else if(!s->body)
+      found->no_body = (found->no_body != NULL) ? found->no_body : s->member;
+    else if(found->body == NULL)
+      found->body = s->member;
+    else
+      found->other_body = s->member;
+  }
+}
+
+// Report that the concrete type `entity` has no body for `method`, if so.
+static bool check_concrete_body(ast_t* entity, ast_t* method, pass_opt_t* opt)
+{
+  method_t* info = (method_t*)ast_data(method);
+  pony_assert(info != NULL);
+
+  if(info->failed)
+    return true;
+
+  const char* name = ast_name(ast_childidx(method, 1));
+
+  if(ast_checkflag(method, AST_FLAG_AMBIGUOUS))
+  {
+    written_methods_t found = {NULL, NULL, NULL, NULL};
+    find_written_methods(entity, method, &found);
+    astlist_free(found.seen);
+
+    if((found.body == NULL) || (found.other_body != NULL) ||
+      (found.no_body == NULL))
+    {
+      ast_error(opt->check.errors, entity, "multiple possible bodies for "
+        "method %s, local disambiguation required", name);
+      return false;
+    }
+
+    ast_error(opt->check.errors, entity, "method '%s' is provided both with "
+      "and without a body, local disambiguation required", name);
+    ast_error_continue(opt->check.errors, found.body, "it has a body here");
+    ast_error_continue(opt->check.errors, found.no_body,
+      "and it has none here");
+    return false;
+  }
+
+  if(info->body_donor != NULL)
+    return true;
+
+  pony_assert(info->trait_ref != NULL);
+  ast_error(opt->check.errors, info->trait_ref,
+    "no body found for method '%s'", name);
+  return false;
+}
+
 static bool check_concrete_bodies_member(ast_t* entity, ast_t* p,
   bool defer_guarded, pass_opt_t* opt)
 {
@@ -2450,27 +2462,7 @@ static bool check_concrete_bodies_member(ast_t* entity, ast_t* p,
 
   if(is_method(p))
   {
-    method_t* info = (method_t*)ast_data(p);
-    pony_assert(info != NULL);
-
-    if(!info->failed)
-    {
-      const char* name = ast_name(ast_childidx(p, 1));
-
-      if(ast_checkflag(p, AST_FLAG_AMBIGUOUS))
-      {
-        ast_error(opt->check.errors, entity, "multiple possible bodies for "
-          "method %s, local disambiguation required", name);
-        r = false;
-      }
-      else if(info->body_donor == NULL)
-      {
-        pony_assert(info->trait_ref != NULL);
-        ast_error(opt->check.errors, info->trait_ref,
-          "no body found for method '%s'", name);
-        r = false;
-      }
-    }
+    r = check_concrete_body(entity, p, opt);
   }
   else if(ast_id(p) == TK_METHODGROUP)
   {
@@ -2482,28 +2474,8 @@ static bool check_concrete_bodies_member(ast_t* entity, ast_t* p,
       if(!defer_guarded && can_lack_body(m))
         continue;
 
-      method_t* info = (method_t*)ast_data(m);
-      pony_assert(info != NULL);
-
-      if(!info->failed)
-      {
-        const char* name = ast_name(ast_childidx(m, 1));
-
-        if(ast_checkflag(m, AST_FLAG_AMBIGUOUS))
-        {
-          ast_error(opt->check.errors, entity,
-            "multiple possible bodies for "
-            "method %s, local disambiguation required", name);
-          r = false;
-        }
-        else if(info->body_donor == NULL)
-        {
-          pony_assert(info->trait_ref != NULL);
-          ast_error(opt->check.errors, info->trait_ref,
-            "no body found for method '%s'", name);
-          r = false;
-        }
-      }
+      if(!check_concrete_body(entity, m, opt))
+        r = false;
     }
   }
 
@@ -3063,8 +3035,8 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     return false;
   }
 
-  // The body stays behind if no source has it or two conflict. A method with
-  // AST_FLAG_OVERRIDDEN_DEFAULT can't run, so it needs none.
+  // The body stays behind if no source has it or if it's ambiguous. A method
+  // with AST_FLAG_OVERRIDDEN_DEFAULT can't run, so it needs none.
   bool signature_only = !deciding_source(entity, method)->body ||
     ast_checkflag(method, AST_FLAG_AMBIGUOUS) ||
     ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT);
@@ -3172,10 +3144,8 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     ast_t* from = ast_childidx(reified, taken[i]);
     ast_t* to = ast_childidx(method, taken[i]);
 
-    // When a retained IFTYPE_TRUE specialization inside a TK_METHODGROUP
-    // takes its body from another trait's unguarded default, keep its guard.
-    if((taken[i] == 5) && (ast_id(from) == TK_NONE) && (ast_id(to) != TK_NONE))
-      continue;
+    pony_assert(!((taken[i] == 5) && (ast_id(from) == TK_NONE) &&
+      (ast_id(to) != TK_NONE)));
 
     graft_body_typeparams(from, ast_childidx(reified, 2),
       ast_childidx(method, 2), opt);
@@ -3462,17 +3432,28 @@ static ast_t* provided_source_member(ast_t* method, ast_t** trait_ref,
 
 ast_t* provided_source(ast_t* method, pass_opt_t* opt)
 {
-  // With AST_FLAG_CANT_RUN, conflicting bodies aren't an error. `method` has no
-  // body then, but whether a match on a primitive matches its type alone
-  // depends on what the body of eq compares. So give the source of the
-  // signature, if it has a body. Which body that is depends on the order of the
-  // provides list. If type arguments select the specialization after all,
-  // add_rmethod in reach.c reports an error.
-  if(ast_checkflag(method, AST_FLAG_AMBIGUOUS) &&
-    !ast_checkflag(method, AST_FLAG_CANT_RUN))
-    return NULL;
+  ast_t* source;
 
-  ast_t* source = provided_source_member(method, NULL, opt);
+  if(!ast_checkflag(method, AST_FLAG_AMBIGUOUS))
+  {
+    source = provided_source_member(method, NULL, opt);
+  }
+  else if(ast_checkflag(method, AST_FLAG_CANT_RUN))
+  {
+    // Conflicting declarations aren't an error then. `method` has no body, but
+    // whether a match on a primitive matches its type alone depends on what the
+    // body of eq compares. So give the first body. If there are two, the order
+    // of the provides list decides which one that is. If type arguments select
+    // the specialization after all, add_rmethod in reach.c reports an error.
+    written_methods_t found = {NULL, NULL, NULL, NULL};
+    find_written_methods(method_entity(method), method, &found);
+    astlist_free(found.seen);
+    source = found.body;
+  }
+  else
+  {
+    return NULL;
+  }
 
   if((source == NULL) || (ast_id(ast_childidx(source, 7)) == TK_NONE))
     return NULL;
@@ -4675,36 +4656,24 @@ static ast_t* next_undecided_spec(per_trait_result_t* r, size_t* index,
   return NULL;
 }
 
-// Whether a provided type gives only a signature for the method: no body, no
-// specializations, and no conflict between bodies that it got from its own
-// provided types.
-static bool provides_only_signature(per_trait_result_t* r)
-{
-  return (r->spec_count == 0) &&
-    (ast_id(ast_childidx(r->unguarded.method, 7)) == TK_NONE) &&
-    !ast_checkflag(r->unguarded.method, AST_FLAG_AMBIGUOUS);
-}
-
 // Two provided types that have the same method must have the same undecided
 // specializations of it (see next_undecided_spec), in the same order. The first
 // specialization whose guard holds is the one that runs, so without this rule
 // the order of the provides list would select the body. Only a local unguarded
-// method with a local specialization replaces all of them. A provided type that
-// gives only a signature can't change which body runs. The caller reports
-// guards that can't be compared.
+// method with a local specialization replaces all of them. That goes for a
+// provided type that only declares the method, too. The caller reports guards
+// that can't be compared.
 static bool check_provided_specs_agree(ast_t* entity, const char* name,
   per_trait_result_t* results, size_t count, pass_opt_t* opt)
 {
   for(size_t i = 0; i < count; i++)
   {
-    if((results[i].unguarded.method == NULL) ||
-      provides_only_signature(&results[i]))
+    if(results[i].unguarded.method == NULL)
       continue;
 
     for(size_t j = i + 1; j < count; j++)
     {
-      if((results[j].unguarded.method == NULL) ||
-        provides_only_signature(&results[j]))
+      if(results[j].unguarded.method == NULL)
         continue;
 
       size_t next_a = 0;

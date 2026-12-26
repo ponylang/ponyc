@@ -580,17 +580,15 @@ TEST_F(AnnotationsTest, MutationSelectorRejectsTrailingComma)
 TEST_F(AnnotationsTest, MutationSelectorChecksUnusedMethodsAndDefaults)
 {
   const char* src =
-    "trait Signature\n"
-    "  fun \\mutate_only(ror, aor)\\ check(x: U64): Bool\n"
     "trait Default\n"
     "  fun \\mutate_only(aor, ror)\\ check(x: U64): Bool => (x + 1) > 0\n"
-    "primitive \\mutate_except(ror)\\ Mixed is (Signature & Default)\n"
+    "primitive \\mutate_except(ror)\\ Inherits is Default\n"
     "primitive \\mutate_only(aor)\\ Group[A: Any val]\n"
     "  fun check(x: U64): Bool => (x + 1) > 0\n"
     "  fun \\mutate_only(ror)\\ check(x: U64): Bool iftype A <: U8 => x > 0\n";
 
   const char* errs[] = {
-    "type 'Mixed' excludes mutation category 'ror'",
+    "type 'Inherits' excludes mutation category 'ror'",
     "type 'Group' excludes mutation category 'ror'",
     NULL
   };
@@ -605,9 +603,9 @@ TEST_F(AnnotationsTest, MutationSelectorChecksUnusedMethodsAndDefaults)
 
   errormsg_t* inherited = errors_get_first(opt.check.errors);
   EXPECT_EQ(inherited->line, 2u);
-  EXPECT_EQ(inherited->frame->line, 5u);
-  EXPECT_EQ(inherited->next->line, 8u);
-  EXPECT_EQ(inherited->next->frame->line, 6u);
+  EXPECT_EQ(inherited->frame->line, 3u);
+  EXPECT_EQ(inherited->next->line, 6u);
+  EXPECT_EQ(inherited->next->frame->line, 4u);
 }
 
 TEST_F(AnnotationsTest, MutationSelectorConflictIgnoresCliMask)
