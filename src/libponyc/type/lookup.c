@@ -1026,6 +1026,32 @@ static bool is_published(ast_t* def)
   return result;
 }
 
+// Check the default argument of `param`, a parameter of `method`, unless that
+// was done already. `from` is as for check_default_param.
+static bool check_default(pass_opt_t* opt, ast_t* from, ast_t* method,
+  ast_t* param)
+{
+  ast_t* def_arg = ast_childidx(param, 2);
+
+  if(ast_type(def_arg) != NULL)
+    return true;
+
+  ast_t* child = ast_child(def_arg);
+
+  if(ast_id(child) == TK_CALL)
+    ast_settype(child, ast_from(child, TK_INFERTYPE));
+
+  // A default argument is its own expression: the union lookup flags don't
+  // apply to the calls in it.
+  bool outer_defaults = lookup_member_defaults;
+  bool outer_undecided = lookup_saw_undecided_guard;
+  lookup_member_defaults = false;
+  bool ok = check_default_param(opt, from, method, param);
+  lookup_member_defaults = outer_defaults;
+  lookup_saw_undecided_guard = outer_undecided;
+  return ok;
+}
+
 static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private,
   bool check_defaults)
@@ -1099,27 +1125,27 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
               // A provided method's default is checked once, in the trait
               // that it comes from, and taken from there.
               ast_t* member = provided_signature_source(find, opt);
-              ast_t* checked_in = (member != NULL) ? member : find;
-              ast_t* checked = (member != NULL) ?
-                ast_childidx(ast_childidx(member, 3), ast_index(param)) :
-                param;
-              ast_t* checked_arg = ast_childidx(checked, 2);
 
-              if(ast_type(checked_arg) == NULL)
+              if(member == NULL)
               {
-                ast_t* child = ast_child(checked_arg);
+                if(!check_default(opt, from, find, param))
+                  return NULL;
+              } else {
+                // The type can combine several traits that have this method.
+                // Check the default of each one. Otherwise, the order of the
+                // provides list would decide if there's an error.
+                astlist_t* members = provided_signature_sources(find, opt);
+                bool ok = true;
 
-                if(ast_id(child) == TK_CALL)
-                  ast_settype(child, ast_from(child, TK_INFERTYPE));
+                for(astlist_t* m = members; ok && (m != NULL);
+                  m = astlist_next(m))
+                {
+                  ast_t* params = ast_childidx(astlist_data(m), 3);
+                  ok = check_default(opt, from, astlist_data(m),
+                    ast_childidx(params, ast_index(param)));
+                }
 
-                // A default argument is its own expression: the union
-                // lookup flags don't apply to the calls in it.
-                bool outer_defaults = lookup_member_defaults;
-                bool outer_undecided = lookup_saw_undecided_guard;
-                lookup_member_defaults = false;
-                bool ok = check_default_param(opt, from, checked_in, checked);
-                lookup_member_defaults = outer_defaults;
-                lookup_saw_undecided_guard = outer_undecided;
+                astlist_free(members);
 
                 if(!ok)
                   return NULL;

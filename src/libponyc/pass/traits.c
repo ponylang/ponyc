@@ -45,6 +45,8 @@
  *    parameter capability and ephemerality changes agreeing across every
  *    capability permitted by the constraint), and the same annotations except
  *    for nodoc.
+ *    Default arguments can differ, but not in whether a parameter has one, or
+ *    has `= __loc`.
  *    If all Ms come from the same written method then T.M uses its body, if it
  *    has one.
  *    If they come from different ones and any of them has a body then T.M is
@@ -544,6 +546,19 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
         ast_free_unattached(flat_b);
         return r;
       }
+      break;
+
+    case TK_PARAM:
+      // A call that omits an argument runs the default of the object's own
+      // method, so two inherited defaults can differ. A type that combines
+      // them only needs to know if there is a default, and if it's `__loc`.
+      if(comparison == COMPARE_INHERITED_SIGNATURE)
+        return (param_default_kind(sig_a) == param_default_kind(sig_b)) &&
+          compare_nodes(pairs, ast_child(sig_a), ast_child(sig_b),
+            comparison) &&
+          compare_nodes(pairs, ast_childidx(sig_a, 1), ast_childidx(sig_b, 1),
+            comparison);
+
       break;
 
     case TK_TYPEPARAM:
@@ -2121,35 +2136,12 @@ bool is_written_binding(ast_t* def)
 }
 
 // Binds the names in a template's default argument to their definitions where
-// the default is written. When a type takes a method from two traits, the
-// compiler compares the bound defaults. Types outside literals are already
-// bound.
+// the default is written. Types outside literals are already bound.
 //
-// Type names compare by definition: two types with one name differ, and the
-// names that the traits or their methods give their type parameters don't
-// matter. A type also matches when only one of the two leaves out the default
-// capability or, if its arguments are resolved, a default type argument. Other
-// ways to write one type still differ, such as an alias, a package name on an
-// alias or an unresolved type, the order or the grouping of a union's members,
-// and a default type argument beside an argument that isn't resolved, as in
-// `G[{()}, U8]`.
-//
-// One default can also differ from itself, if it has a viewpoint such as
-// `A->(Foo | None)` and a type takes it both directly and through another
-// generic trait. Outside literals, the flatten pass reduces a viewpoint before
-// any type argument replaces `A`. Here the type arguments reduce it, and the
-// result depends on the type parameters that replace `A` on the way.
-//
-// The names in the type parameter list of a literal or of its method aren't
-// compared, so they matter only where a type uses them. The body and the guard
-// of an object literal's method aren't compared either, so defaults that differ
-// only in those match.
-//
-// Value names compare as written. One that names a type, an alias, a package or
-// a type parameter where the default is written is bound to it, so a type
-// parameter with that name in a type that provides the method can't capture it.
-// Any other name stays unbound. A provider's type parameter can still capture
-// the name of a literal's own type parameter, and then equal defaults clash.
+// A value name that names a type, an alias, a package or a type parameter where
+// the default is written is bound to it, so a type parameter with that name in
+// a type that provides the method can't capture it. Any other name stays
+// unbound.
 //
 // A literal's own type parameter with the name of a type or a type parameter
 // that is in scope where the default is written is bound to that one. The check
@@ -2482,6 +2474,7 @@ typedef struct written_methods_t
   ast_t* body;         // The first one with a body.
   ast_t* other_body;   // Another one with a body.
   ast_t* no_body;      // The first one without a body.
+  astlist_t* all;      // All of them, the last one first.
   astlist_t* seen;     // The members already followed.
 } written_methods_t;
 
@@ -2498,8 +2491,14 @@ static void find_written_methods(ast_t* entity, ast_t* method,
     ast_t* trait = (ast_t*)ast_data(s->entry);
 
     if(ast_data(s->member) != trait)
+    {
       find_written_methods(trait, s->member, found);
-    else if(!s->body)
+      continue;
+    }
+
+    found->all = astlist_push(found->all, s->member);
+
+    if(!s->body)
       found->no_body = (found->no_body != NULL) ? found->no_body : s->member;
     else if(found->body == NULL)
       found->body = s->member;
@@ -2521,9 +2520,10 @@ static bool check_concrete_body(ast_t* entity, ast_t* method, pass_opt_t* opt)
 
   if(ast_checkflag(method, AST_FLAG_AMBIGUOUS))
   {
-    written_methods_t found = {NULL, NULL, NULL, NULL};
+    written_methods_t found = {NULL, NULL, NULL, NULL, NULL};
     find_written_methods(entity, method, &found);
     astlist_free(found.seen);
+    astlist_free(found.all);
 
     if((found.body == NULL) || (found.other_body != NULL) ||
       (found.no_body == NULL))
@@ -3546,9 +3546,10 @@ ast_t* provided_source(ast_t* method, pass_opt_t* opt)
     // body of eq compares. So give the first body. If there are two, the order
     // of the provides list decides which one that is. If type arguments select
     // the specialization after all, add_rmethod in reach.c reports an error.
-    written_methods_t found = {NULL, NULL, NULL, NULL};
+    written_methods_t found = {NULL, NULL, NULL, NULL, NULL};
     find_written_methods(method_entity(method), method, &found);
     astlist_free(found.seen);
+    astlist_free(found.all);
     source = found.body;
   }
   else
@@ -3565,6 +3566,17 @@ ast_t* provided_source(ast_t* method, pass_opt_t* opt)
 ast_t* provided_signature_source(ast_t* method, pass_opt_t* opt)
 {
   return provided_source_member(method, NULL, opt);
+}
+
+astlist_t* provided_signature_sources(ast_t* method, pass_opt_t* opt)
+{
+  if(provided_signature_source(method, opt) == NULL)
+    return NULL;
+
+  written_methods_t found = {NULL, NULL, NULL, NULL, NULL};
+  find_written_methods(method_entity(method), method, &found);
+  astlist_free(found.seen);
+  return found.all;
 }
 
 bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)

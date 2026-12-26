@@ -204,20 +204,77 @@ TEST_F(TraitsTest, MultiInheritNoLocalParamNameFail)
 }
 
 
-TEST_F(TraitsTest, MultiInheritNoLocalParamDefaultValueFail)
+TEST_F(TraitsTest, MultiInheritNoLocalParamDefaultValue)
 {
-  const char* src =
-    "trait T1\n"
-    "  fun f(x: U32 = 1)\n"
+  // Two inherited methods agree if both have a default argument, whatever it
+  // is, or if both have `__loc`, or neither has one.
+  struct { const char* a; const char* b; bool agree; } cases[] = {
+    {"x: U8 = 1", "x: U8 = 2", true},
+    {"x: U8 = 1", "x: U8 = U8(1)", true},
+    {"x: U8 = 1", "x: U8 = P.v()", true},
+    {"y: U8, x: U8 = 1", "y: U8, x: U8 = 2", true},
+    {"l: SourceLoc = __loc", "l: SourceLoc = __loc", true},
+    {"x: U8 = 1", "x: U8", false},
+    {"l: SourceLoc = __loc", "l: SourceLoc", false},
+    {"l: SourceLoc = __loc", "l: SourceLoc = P.l()", false},
+    {"x: U8 = 1", "y: U8 = 1", false},
+    {"x: U8 = 1", "x: U16 = 1", false}};
 
-    "trait T2\n"
-    "  fun f(x: U32 = 2)\n"
+  for(auto& c : cases)
+  {
+    for(const char* provides : {"T1 & T2", "T2 & T1"})
+    {
+      std::string src = std::string(
+        "primitive P\n"
+        "  fun v(): U8 => 1\n"
+        "  fun l(l': SourceLoc = __loc): SourceLoc => l'\n"
+        "trait T1\n"
+        "  fun f(") + c.a + ")\n"
+        "trait T2\n"
+        "  fun f(" + c.b + ")\n"
+        "trait T3 is (" + provides + ")\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      set_builtin(NULL);
 
-    "trait T3 is (T1 & T2)";
-
-  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
+      if(c.agree)
+      {
+        DO(test_compile(src.c_str(), "verify"));
+      } else {
+        const char* errs[] = {
+          "clashing definitions for method 'f' provided", NULL};
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
 }
 
+TEST_F(TraitsTest, DefaultOfEachCombinedTraitIsChecked)
+{
+  // The default in T0 calls f on an S, which needs the default in T0.
+  for(const char* provides : {"T0 & T1", "T1 & T0", "T1 & U0", "U0 & T1"})
+  {
+    std::string src = std::string(
+      "trait val T0\n"
+      "  fun f(x: U8 = P.s().f()): U8\n"
+      "trait val U0 is T0\n"
+      "trait val T1\n"
+      "  fun f(x: U8 = 2): U8\n"
+      "trait val S is (") + provides + ")\n"
+      "primitive C is S\n"
+      "  fun f(x: U8 = 3): U8 => x\n"
+      "primitive P\n"
+      "  fun s(): S => C\n"
+      "  fun g(): U8 => s().f()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "verify"));
+    ASSERT_NE((void*)NULL, strstr(errors_get_first(opt.check.errors)->msg,
+      "uses itself through default arguments"));
+  }
+}
 
 TEST_F(TraitsTest, MultiInheritNoLocalReturnTypeFail)
 {

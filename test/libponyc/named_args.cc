@@ -1042,7 +1042,6 @@ TEST_F(NamedArgsTest, DefaultLocationDoesNotRuleOutAMember)
   ASSERT_NE((void*)NULL, strstr(e->msg, disagree)) << e->msg;
 }
 
-// TODO(#6992): the order of the members decides which error this is.
 TEST_F(NamedArgsTest, DefaultLocationForMemberWithAnotherType)
 {
   // An object of both types has a method that takes a SourceLoc.

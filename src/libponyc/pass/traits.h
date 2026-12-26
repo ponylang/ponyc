@@ -126,6 +126,12 @@ ast_t* provided_source(ast_t* method, pass_opt_t* opt);
  */
 ast_t* provided_signature_source(ast_t* method, pass_opt_t* opt);
 
+/** For a provided method, all methods that its signature comes from, as
+ * written. They can have different default arguments. Free the list with
+ * astlist_free. NULL for the type's own methods.
+ */
+astlist_t* provided_signature_sources(ast_t* method, pass_opt_t* opt);
+
 /** Replace the default argument of a parameter of a provided method with the
  * default of the same parameter in the method that provided_signature_source
  * returns, checked there, reified with the type arguments the provider gives
