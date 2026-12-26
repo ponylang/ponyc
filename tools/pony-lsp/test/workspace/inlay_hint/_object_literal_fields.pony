@@ -18,4 +18,5 @@ class _ObjectLiteralFields
     let f = {()(c = o.get()): U32 val => c }
     let after = f()
     let g = {()(after): U32 val => after }
-    g()
+    let h = {(): U32 val => {(): U32 val => after + g() }() }
+    h()
