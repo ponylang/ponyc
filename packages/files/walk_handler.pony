@@ -210,7 +210,8 @@ class val FilePath
 
     `handler(dir_path, dir_entries)` will be called for each directory
     starting with this one. The handler can control which subdirectories are
-    expanded by removing them from the `dir_entries` list.
+    expanded by removing them from the `dir_entries` list. A directory that
+    can't be listed completely is skipped, without a call of the handler.
     """
     try
       with dir = Directory(this)? do

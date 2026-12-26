@@ -63,13 +63,13 @@ primitive _RemoveTree
       end
 
       // The directory owns fd from here, and closedir closes it.
-      let names = Array[String]
-
-      while true do
-        let entry = @ponyint_unix_readdir(dir)
-        if entry.is_null() then break end
-        names.push(recover String.from_cstring(consume entry) end)
-      end
+      let names: Array[String] =
+        try
+          _DirectoryNames(dir)?
+        else
+          @closedir(dir)
+          return false
+        end
 
       if (names.size() > 0) and (not caps(FileLookup)) then
         @closedir(dir)

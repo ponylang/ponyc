@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #elif defined(PLATFORM_IS_POSIX_BASED)
+#include <errno.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -197,12 +198,15 @@ PONY_API DIR* ponyint_unix_fdopendir(int fd)
   return fdopendir(fd);
 }
 
+// Returns NULL at the end of the directory and if the read fails. errno is 0
+// at the end, and isn't 0 after a failure.
 PONY_API const char* ponyint_unix_readdir(DIR* dir)
 {
   struct dirent* d;
 
   while(true)
   {
+    errno = 0;
     d = readdir(dir);
 
     if(d == NULL)
