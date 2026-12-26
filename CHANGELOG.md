@@ -646,6 +646,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash on a call after a field's `consume` when a constraint rules out a type ([PR #8826](https://github.com/ponylang/ponyc/pull/8826))
 - Alias non-last tuple elements so earlier elements cannot mutate a `val` ([PR #8833](https://github.com/ponylang/ponyc/pull/8833))
 - Fix `_final` rejecting calls on capability unions of one concrete type ([PR #8834](https://github.com/ponylang/ponyc/pull/8834))
+- Fix rejection of `\noalloc\` calls when a constraint rules out a type ([PR #8837](https://github.com/ponylang/ponyc/pull/8837))
 
 ### Added
 
