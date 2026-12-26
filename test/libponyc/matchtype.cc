@@ -11118,3 +11118,49 @@ TEST_F(MatchTypeTest, MatchTypeCodegenDirectVsConsumed)
     type_of("mixed_op"), type_of("iso_pat"), &indet, &opt));
   ASSERT_FALSE(indet.set);
 }
+
+TEST_F(MatchTypeTest, TypeArgumentsThatDifferInAUnionMemberNeverMatch)
+{
+  struct
+  {
+    const char* operand;
+    const char* pattern;
+    bool matches;
+  } cases[] =
+  {
+    {"Box[(C ref | C box)]", "Box[C box]", false},
+    {"Box[Box[(C ref | C box)]]", "Box[Box[C box]]", false},
+    {"Box[((C ref | C box), U8)]", "Box[(C box, U8)]", false},
+    // K's method returns a Box[(C ref | C box)].
+    {"K", "I[C box]", false},
+    {"K", "I[(C ref | C box)]", true},
+    {"Box[(C ref | C box)]", "Box[(C box | C ref)]", true},
+    {"Box[(A | C box)]", "Box[C box]", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class C\n"
+      "class Box[X]\n"
+      "interface val I[X]\n"
+      "  fun f(): Box[X] ref\n"
+      "primitive K\n"
+      "  fun f(): Box[(C ref | C box)] ref => Box[(C ref | C box)]\n"
+      "primitive P\n"
+      "  fun m[A: C #read](x: (") + c.operand + " | None)): U8 =>\n"
+      "    match x\n"
+      "    | let y: " + c.pattern + " => 1\n"
+      "    else 2 end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.matches)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      const char* errs[] = {"this pattern can never match", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}

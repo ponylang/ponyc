@@ -145,8 +145,7 @@ void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast)
     return;
 
   ast_t* exact = ast_dup(tmp_type);
-  ast_settype(left, exact);
-  ast_settype(ast_child(left), exact);
+  set_local_type(opt, left, exact);
   // The local stands for a literal field, and the source gives a type for
   // every field, so the local doesn't get AST_FLAG_INFERRED_TYPE.
   ast_t* speced_type = ast_childidx(left, 1);
@@ -285,6 +284,9 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
         if(f_type == NULL)
           return capture_type_unwritable(opt, capture, ast_type(def));
 
+        // As in expr_fieldref, before the viewpoint changes the members.
+        fold_value(&f_type, opt);
+
         // In a box method, a field is read through `this->` (expr_this).
         BUILD(cap_ast, f_type, NODE((cap == TK_BOX) ? TK_THISTYPE : cap));
         ast_t* adapted = viewpoint_type(cap_ast, f_type, opt);
@@ -328,8 +330,12 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
             return NULL;
           }
 
-          adapted = final_field_read_type(opt, capture, name, ast_type(def),
+          ast_t* own_type = fold_as_value(ast_type(def), opt);
+          adapted = final_field_read_type(opt, capture, name, own_type,
             adapted);
+
+          if(own_type != ast_type(def))
+            ast_free_unattached(own_type);
 
           if(adapted == NULL)
             return NULL;
@@ -362,6 +368,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(written == NULL)
         return capture_type_unwritable(opt, capture, type);
 
+      // The type of a parameter can still name an alias.
+      fold_value(&written, opt);
       ast_t* result = captured_alias(opt, written);
       ast_free_unattached(written);
 
@@ -3606,7 +3614,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   if((ast_visit(astp, pass_syntax, NULL, opt, PASS_SYNTAX) != AST_OK) ||
     !ast_passes_subtree(astp, opt, PASS_REFER) ||
-    !ast_passes_type(&def, opt, defer ? PASS_REFER : PASS_EXPR))
+    !ast_passes_type(&def, opt, defer ? PASS_REFER : PASS_EXPR) ||
+    (defer && !ast_check_signatures(def, opt)))
   {
     ok = false;
     goto cleanup;

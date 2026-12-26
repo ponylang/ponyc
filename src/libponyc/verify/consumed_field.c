@@ -388,11 +388,10 @@ static instance_t* get_instance(consumed_field_t* f, ast_t* method,
 // Whether `sub` can't fit `super` as the two sides of an iftype condition,
 // whatever their type arguments and capabilities are.
 //
-// The code that runs can have type arguments that are spelled differently from
-// these, and that the type checker treats as the same: another `^`
-// (ponylang/ponyc#8005) or another union (ponylang/ponyc#8601). A comparison of
-// capabilities, type arguments or methods can have another result for those. So
-// this only compares which types they are.
+// Two types whose type arguments differ only in `^` are one type in the running
+// program (ponylang/ponyc#8005), so the code that runs can have the other one.
+// The answer for its capabilities, type arguments or methods can differ from
+// the answer for these, so this only compares which types they are.
 static bool never_fits(ast_t* sub, ast_t* super)
 {
   if((ast_id(sub) == TK_TYPEALIASREF) || (ast_id(super) == TK_TYPEALIASREF))

@@ -550,6 +550,13 @@ bool ast_passes_type(ast_t** astp, pass_opt_t* options, pass_id last_pass);
  */
 bool ast_passes_types(ast_t* first, pass_opt_t* options, pass_id last_pass);
 
+/** Do the part of the expr pass that checks the types in the signatures and
+ * fields of `entity`, which has to have done the refer pass. Use this for a
+ * class whose expr pass has to wait, so that other code can already read them.
+ * Returns true on success, false on failure.
+ */
+bool ast_check_signatures(ast_t* entity, pass_opt_t* options);
+
 /** Catch up the given sub-AST to the specified pass.
  * Returns true on success, false on failure.
  *

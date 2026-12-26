@@ -5190,29 +5190,29 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersRejected)
 
   const char* errs[] = {
     ISECT_KIND_ERROR("(Inner iso, Inner iso^)", "a tuple type"),
-    "this capture is unsound",
     ISECT_KIND_ERROR("(U | Other2 ref)", "a union type"),
-    "this capture violates capabilities",
     ISECT_KIND_ERROR(
       "(((Inner iso, U32 val) & (Any iso^, U32 val)) | Other ref)",
       "a union type"),
-    "this capture violates capabilities",
     ISECT_KIND_ERROR("(Inner val, U32 val)", "a tuple type"),
-    "this capture is unsound",
     ISECT_KIND_ERROR("(Inner iso^, U32 val)", "a tuple type"),
-    "this capture is unsound",
-    "this capture is unsound",
     ISECT_KIND_ERROR("T #any", "a type parameter"),
-    "this capture is unsound",
     ISECT_KIND_ERROR("T #any", "a type parameter"),
-    "this capture is unsound",
     ISECT_KIND_ERROR("T #any", "a type parameter"),
-    "this capture is unsound",
     ISECT_KIND_ERROR("(Inner iso^, Inner iso^)", "a tuple type"),
-    "this capture violates capabilities",
     ISECT_KIND_ERROR("(Inner iso^, Inner iso^)", "a tuple type"),
-    "this capture violates capabilities",
     ISECT_KIND_ERROR("((Inner iso, U32 val) | T #any ^)", "a union type"),
+    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture violates capabilities",
     NULL
   };
@@ -8655,8 +8655,8 @@ TEST_F(BadPonyTest, IncompatibleThirdIsectMemberIsRejected)
     "    let r: TQ ref = x\n"
     "    r.set(42)\n";
 
-  TEST_ERRORS_2(src, "argument not assignable to parameter",
-    ISECT_CAPS_ERROR("TQ ref", "TM val"));
+  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
+    "argument not assignable to parameter");
 }
 
 TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMemberIsRejected)
@@ -8682,8 +8682,8 @@ TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMemberIsRejected)
     "    let r: TQ ref = x\n"
     "    r.set(42)\n";
 
-  TEST_ERRORS_2(src, "argument not assignable to parameter",
-    ISECT_CAPS_ERROR("TQ ref", "TM val"));
+  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
+    "argument not assignable to parameter");
 }
 
 TEST_F(BadPonyTest, IncompatibleThirdIsectMemberTypeArgIsRejected)
@@ -11657,9 +11657,9 @@ TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesInParentheses)
 
   const char* errs[] = {
     ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
+    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
     "instead",
-    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
     "instead",
     NULL};

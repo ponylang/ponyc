@@ -693,6 +693,13 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
   AST_GET_CHILDREN(find, id, f_type, init);
 
   f_type = typeparam_current(opt, f_type, ast);
+  ast_t* folded = fold_as_value(f_type, opt);
+
+  if(folded != f_type)
+  {
+    ast_free_unattached(f_type);
+    f_type = folded;
+  }
 
   // Viewpoint adapted type of the field.
   ast_t* type = viewpoint_type(l_type, f_type, opt);
@@ -1077,6 +1084,16 @@ bool expr_dontcare(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+void set_local_type(pass_opt_t* opt, ast_t* local, ast_t* type)
+{
+  ast_t* folded = fold_as_value(type, opt);
+  ast_settype(ast_child(local), folded);
+  ast_settype(local, folded);
+
+  if(folded != type)
+    ast_free_unattached(folded);
+}
+
 bool expr_local(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_type(ast) != NULL);
@@ -1087,6 +1104,13 @@ bool expr_local(pass_opt_t* opt, ast_t* ast)
       "can't use a local declaration without an initialiser as a value");
     return false;
   }
+
+  // The traits pass copied the written type, and the unions in it have been
+  // folded since then (fold_union in expr.c).
+  ast_t* type = ast_childidx(ast, 1);
+
+  if(ast_id(type) != TK_NONE)
+    set_local_type(opt, ast, type);
 
   return true;
 }

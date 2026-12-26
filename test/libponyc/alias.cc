@@ -1800,7 +1800,7 @@ TEST_F(AliasTest, ConsumeToCapThroughIsoOrTrnViewpointParamDowngradesValid)
   TEST_VERIFY(src);
 }
 
-// ReadC is `C box`, and `C ref` doesn't fit that constraint. If it did, f would
+// `C ref` fits ReadC, so a `C box` isn't an A for every A. If it were, f would
 // return a `val` as a `ref`.
 #define ALIASED_CONSTRAINT_RETURNS_BOX(first, middle, last) \
   first \
@@ -1823,7 +1823,7 @@ TEST_F(AliasTest, UnionAliasInConstraintDeclaredFirst)
     "",
     "");
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 TEST_F(AliasTest, UnionAliasInConstraintDeclaredAfterUse)
@@ -1833,7 +1833,7 @@ TEST_F(AliasTest, UnionAliasInConstraintDeclaredAfterUse)
     "type ReadC is (C ref | C box)\n",
     "");
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 TEST_F(AliasTest, UnionAliasInConstraintDeclaredLast)
@@ -1843,7 +1843,7 @@ TEST_F(AliasTest, UnionAliasInConstraintDeclaredLast)
     "",
     "type ReadC is (C ref | C box)\n");
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 TEST_F(AliasTest, UnionAliasInConstraintDeclaredInUsedPackage)
@@ -1862,11 +1862,11 @@ TEST_F(AliasTest, UnionAliasInConstraintDeclaredInUsedPackage)
     "    let v: C val = recover val C end\n"
     "    let w: C ref = P[C ref].f(v)\n";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// The constraint of G names ReadC, and Uses names G. If `C ref` fitted ReadC, f
-// would return a `val` as a `ref`.
+// The constraint of G names ReadC, and Uses names G. `C ref` fits ReadC, so f
+// can't return a `C box`.
 #define ALIAS_NAMES_CLASS_WITH_ALIASED_CONSTRAINT(first, second) \
   "class C\n" \
   "  var n: U32 = 1\n" \
@@ -1887,7 +1887,7 @@ TEST_F(AliasTest, AliasNamesClassWithAliasedConstraintDeclaredBefore)
     "type ReadC is (C ref | C box)\n",
     "type Uses is G[C ref]\n");
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 TEST_F(AliasTest, AliasNamesClassWithAliasedConstraintDeclaredAfter)
@@ -1896,20 +1896,20 @@ TEST_F(AliasTest, AliasNamesClassWithAliasedConstraintDeclaredAfter)
     "type Uses is G[C ref]\n",
     "type ReadC is (C ref | C box)\n");
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// B and A name each other. B fits G's constraint only as
-// `(C box | Array[A] ref)`, because `C ref` doesn't fit it.
-#define RECURSIVE_UNION_ALIASES(first, second) \
+// B and A name each other. B has `C ref`, so G's constraint has to have it too.
+#define RECURSIVE_UNION_ALIASES(constraint, first, second) \
   "class C\n" \
-  "class G[X: (C box | Array[A] ref)]\n" \
+  "class G[X: " constraint "]\n" \
   first \
   second
 
 TEST_F(AliasTest, RecursiveUnionAliasDeclaredFirst)
 {
   const char* src = RECURSIVE_UNION_ALIASES(
+    "(C ref | C box | Array[A] ref)",
     "type B is (C ref | C box | Array[A] ref)\n",
     "type A is (None | G[B] ref)\n");
 
@@ -1919,14 +1919,35 @@ TEST_F(AliasTest, RecursiveUnionAliasDeclaredFirst)
 TEST_F(AliasTest, RecursiveUnionAliasDeclaredLast)
 {
   const char* src = RECURSIVE_UNION_ALIASES(
+    "(C ref | C box | Array[A] ref)",
     "type A is (None | G[B] ref)\n",
     "type B is (C ref | C box | Array[A] ref)\n");
 
   TEST_COMPILE(src);
 }
 
+TEST_F(AliasTest, RecursiveUnionAliasWithNarrowerConstraintDeclaredFirst)
+{
+  const char* src = RECURSIVE_UNION_ALIASES(
+    "(C box | Array[A] ref)",
+    "type B is (C ref | C box | Array[A] ref)\n",
+    "type A is (None | G[B] ref)\n");
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(AliasTest, RecursiveUnionAliasWithNarrowerConstraintDeclaredLast)
+{
+  const char* src = RECURSIVE_UNION_ALIASES(
+    "(C box | Array[A] ref)",
+    "type A is (None | G[B] ref)\n",
+    "type B is (C ref | C box | Array[A] ref)\n");
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
 // K isn't a subtype of I: `C ref` fits the constraint of f in I, and doesn't
-// fit `C box`, which is ReadC, in K. So Either has both, and a K is an Either.
+// fit ReadC in K. So Either has both, and a K is an Either.
 #define UNION_ALIAS_COMPARES_METHODS(first, second) \
   "class C\n" \
   "interface val I\n" \
@@ -1941,7 +1962,7 @@ TEST_F(AliasTest, RecursiveUnionAliasDeclaredLast)
 TEST_F(AliasTest, UnionAliasComparesMethodsWithAliasDeclaredBefore)
 {
   const char* src = UNION_ALIAS_COMPARES_METHODS(
-    "type ReadC is (C ref | C box)\n",
+    "type ReadC is (C box | C tag)\n",
     "type Either is (I | K)\n");
 
   TEST_COMPILE(src);
@@ -1951,7 +1972,7 @@ TEST_F(AliasTest, UnionAliasComparesMethodsWithAliasDeclaredAfter)
 {
   const char* src = UNION_ALIAS_COMPARES_METHODS(
     "type Either is (I | K)\n",
-    "type ReadC is (C ref | C box)\n");
+    "type ReadC is (C box | C tag)\n");
 
   TEST_COMPILE(src);
 }
@@ -1959,7 +1980,7 @@ TEST_F(AliasTest, UnionAliasComparesMethodsWithAliasDeclaredAfter)
 TEST_F(AliasTest, AliasedInterfaceInUnionAliasWithAliasDeclaredBefore)
 {
   const char* src = UNION_ALIAS_COMPARES_METHODS(
-    "type ReadC is (C ref | C box)\n",
+    "type ReadC is (C box | C tag)\n",
     "type J is I\n"
     "type Either is (J | K)\n");
 
@@ -1971,7 +1992,7 @@ TEST_F(AliasTest, AliasedInterfaceInUnionAliasWithAliasDeclaredAfter)
   const char* src = UNION_ALIAS_COMPARES_METHODS(
     "type J is I\n"
     "type Either is (J | K)\n",
-    "type ReadC is (C ref | C box)\n");
+    "type ReadC is (C box | C tag)\n");
 
   TEST_COMPILE(src);
 }
@@ -1997,7 +2018,7 @@ TEST_F(AliasTest, AliasedInterfaceInUnionAliasWithAliasDeclaredAfter)
 TEST_F(AliasTest, UnionAliasComparesMethodsInChainDeclaredInOrder)
 {
   const char* src = UNION_ALIAS_COMPARES_METHODS_IN_CHAIN(
-    "type ReadC is (C ref | C box)\n",
+    "type ReadC is (C box | C tag)\n",
     "type Mid is (I | K)\n",
     "type Top is (J | L)\n");
 
@@ -2009,15 +2030,14 @@ TEST_F(AliasTest, UnionAliasComparesMethodsInChainDeclaredInReverse)
   const char* src = UNION_ALIAS_COMPARES_METHODS_IN_CHAIN(
     "type Top is (J | L)\n",
     "type Mid is (I | K)\n",
-    "type ReadC is (C ref | C box)\n");
+    "type ReadC is (C box | C tag)\n");
 
   TEST_COMPILE(src);
 }
 
-// K is a subtype of I only if B has both members, and L is a subtype of J only
-// if A has both. So one alias loses a member, and then the other one can't. A
-// is first by name, so it loses K, which is an I because B keeps L. If B lost L
-// too, K wouldn't fit A.
+// K is a subtype of I only if B admits `L ref`, and L is a subtype of J only if
+// A admits `K ref`. Both do, whichever is declared first. A keeps `K ref`,
+// because `I box` doesn't admit it.
 #define UNION_ALIASES_IN_CIRCLE(first, second) \
   "interface I\n" \
   "  fun f[X: L ref](x: X): None\n" \
@@ -2029,11 +2049,11 @@ TEST_F(AliasTest, UnionAliasComparesMethodsInChainDeclaredInReverse)
   "  fun g[X: A](x: X): None => None\n" \
   first \
   second \
-  "class IsInterface[X: I box]\n" \
+  "class Admits[X: A]\n" \
   "primitive P\n" \
   "  fun a(): A => K\n" \
   "  fun b(): B => L\n" \
-  "  fun c(x: IsInterface[A]) => None\n"
+  "  fun c(x: Admits[K ref]) => None\n"
 
 TEST_F(AliasTest, UnionAliasesInCircleOneOrder)
 {
@@ -2055,8 +2075,8 @@ TEST_F(AliasTest, UnionAliasesInCircleOtherOrder)
 
 TEST_F(AliasTest, CircleOfMembersInsideUnionAlias)
 {
-  // K is a subtype of I only if A has L, and L is a subtype of J only if A has
-  // K. So only one of them is redundant.
+  // K is a subtype of I only if A admits `L ref`, and L is a subtype of J only
+  // if A admits `K ref`.
   const char* src =
     "interface I\n"
     "  fun f[X: L ref](x: X): None\n"
@@ -2076,8 +2096,8 @@ TEST_F(AliasTest, CircleOfMembersInsideUnionAlias)
 
 TEST_F(AliasTest, LongChainOfMembersInsideUnionAlias)
 {
-  // `Cn ref` is redundant only if A has the C before it. C0 is always there, so
-  // C1 is redundant, C2 isn't, and so on.
+  // `Cn ref` is a subtype of `Sn ref` only if A admits the C before it, as
+  // itself or as a subtype of its S. So all of them but C0 are redundant.
   std::string src = "class C0\n";
   std::string alias = "type A is (C0 ref";
 
@@ -2088,32 +2108,34 @@ TEST_F(AliasTest, LongChainOfMembersInsideUnionAlias)
     src += "interface S" + n + "\n  fun f" + n + "[X: C" + before +
       " ref](x: X): None\n";
     src += "class C" + n + "\n  fun f" + n + "[X: A](x: X): None => None\n";
-    alias += " | S" + n + " box | C" + n + " ref";
+    alias += " | S" + n + " ref | C" + n + " ref";
   }
 
   src += alias + ")\n";
   TEST_COMPILE(src.c_str());
 }
 
-TEST_F(AliasTest, UnionAliasThatContradictsItself)
+TEST_F(AliasTest, UnionAliasWithMemberThatFitsBecauseOfTheAlias)
 {
-  // C is a subtype of I only if A has both members, and then `C ref` is
-  // redundant in A.
+  // C is a subtype of I only if A admits `C ref`. A keeps `C ref`, because
+  // `I box` doesn't admit it.
   const char* src =
     "interface I\n"
     "  fun f[X: C ref](x: X): None\n"
     "class C\n"
     "  fun f[X: A](x: X): None => None\n"
-    "type A is (C ref | I box)\n";
+    "type A is (C ref | I box)\n"
+    "class Admits[X: A]\n"
+    "primitive P\n"
+    "  fun g(x: Admits[C ref]): I box => C\n";
 
-  TEST_ERRORS_1(src, "can't decide which members of the unions in type alias "
-    "'A' are redundant: the answer depends on itself");
+  TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, UnionAliasesInCircleDontChangeOtherAlias)
 {
-  // M isn't a subtype of N, as in UNION_ALIAS_COMPARES_METHODS. That takes more
-  // than one fold to find.
+  // M isn't a subtype of N, as in UNION_ALIAS_COMPARES_METHODS, so Either keeps
+  // it. The aliases A and B, which depend on each other, don't change that.
   const char* src =
     "class C\n"
     "interface val N\n"
@@ -2123,7 +2145,7 @@ TEST_F(AliasTest, UnionAliasesInCircleDontChangeOtherAlias)
     "primitive P\n"
     "  fun p(): Either => M\n"
     "type Either is (N | M)\n"
-    "type ReadC is (C ref | C box)\n"
+    "type ReadC is (C box | C tag)\n"
     "interface I\n"
     "  fun f[X: L ref](x: X): None\n"
     "class K\n"
@@ -2139,9 +2161,9 @@ TEST_F(AliasTest, UnionAliasesInCircleDontChangeOtherAlias)
 }
 
 // Each alias An is `(Sn | Kn)`. K1 isn't a subtype of S1, because `C ref` fits
-// the constraint of f in S1 and doesn't fit ReadC. After that, Kn is a subtype
-// of Sn only if the alias before An lost its K. So each alias settles after the
-// one before it, with both members.
+// the constraint of f in S1 and doesn't fit ReadC. After that, Kn would be a
+// subtype of Sn only if the alias before An had no K. So each alias has both
+// members.
 static std::string union_alias_chain(size_t length)
 {
   std::string src =
@@ -2151,7 +2173,7 @@ static std::string union_alias_chain(size_t length)
     "primitive K1\n"
     "  fun f[X: ReadC](x: X): None => None\n"
     "type A1 is (S1 | K1)\n"
-    "type ReadC is (C ref | C box)\n";
+    "type ReadC is (C box | C tag)\n";
 
   for(size_t i = 2; i <= length; i++)
   {
@@ -2168,14 +2190,14 @@ static std::string union_alias_chain(size_t length)
   return src;
 }
 
-TEST_F(AliasTest, LongUnionAliasChainSettles)
+TEST_F(AliasTest, LongUnionAliasChainKeepsItsMembers)
 {
   std::string src = union_alias_chain(40);
 
   TEST_COMPILE(src.c_str());
 }
 
-TEST_F(AliasTest, LongUnionAliasChainSettlesBesideCircle)
+TEST_F(AliasTest, LongUnionAliasChainKeepsItsMembersBesideCircle)
 {
   std::string src = union_alias_chain(40) +
     "interface I\n"
@@ -2203,7 +2225,19 @@ TEST_F(AliasTest, UnionAliasInTypeBehindViewpoint)
     "class H\n"
     "  fun f(x: this->Only[ReadC]) => None\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+
+  const char* fits =
+    "class C\n"
+    "class G[X]\n"
+    "type ReadC is (C ref | C box)\n"
+    "type Only[X: (C box | C ref)] is G[X]\n"
+    "class H\n"
+    "  fun f(x: this->Only[ReadC]) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(fits);
 }
 
 TEST_F(AliasTest, UnionInsideAliasDeclaredLater)
@@ -2214,15 +2248,14 @@ TEST_F(AliasTest, UnionInsideAliasDeclaredLater)
     "class H[X: G[C box]]\n"
     "primitive P\n"
     "  fun f(h: H[Late]) => None\n"
-    "type Late is G[(C ref | C box)]\n";
+    "type Late is G[(C box | C box)]\n";
 
   TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, AliasNamesUnionAliasDeclaredLater)
 {
-  // `C box` fits the constraint of Only, and an unfolded `(C ref | C box)`
-  // doesn't.
+  // `C ref`, which is in ReadC, doesn't fit the constraint of Only.
   const char* src =
     "class C\n"
     "class G[X]\n"
@@ -2231,7 +2264,7 @@ TEST_F(AliasTest, AliasNamesUnionAliasDeclaredLater)
     "type Only[X: C box] is G[X]\n"
     "type ReadC is (C ref | C box)\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
 TEST_F(AliasTest, UnionAliasReportsErrorInMemberThatFoldRemoves)
@@ -2247,7 +2280,7 @@ TEST_F(AliasTest, UnionAliasReportsErrorInMemberThatFoldRemoves)
 
 TEST_F(AliasTest, UnionAliasReportsErrorOnceInMemberThatFoldKeeps)
 {
-  // A is `(C box | G[D ref] val)`.
+  // A keeps all of its members.
   const char* src =
     "class C\n"
     "class D\n"
@@ -3290,7 +3323,7 @@ TEST_F(AliasTest, AliasInBoundAndInGuardAreCheckedSeparately)
     "class X is Tr\n"
     "  fun g[B: (Ib | I3 tag), A: Any iso](): U8 iftype A <: Any iso => 2\n";
 
-  DO(test_compile(src, "verify"));
+  TEST_VERIFY(src);
 }
 
 TEST_F(AliasTest, RepeatedMemberIsUnsatisfiableWithItself)
@@ -3311,4 +3344,337 @@ TEST_F(AliasTest, RepeatedMemberIsUnsatisfiableWithItself)
     "class X is Tr\n";
 
   DO(test_compile(src, "expr"));
+}
+
+TEST_F(AliasTest, AliasOfUnionOfTuplesDeclaredBeforeTheUnion)
+{
+  // Both members are the same tuple as a value, so `_2` is an element of it.
+  const char* before =
+    "class C\n"
+    "primitive P\n"
+    "  fun second(z: Z): U8 => z._2\n"
+    "type Z is A\n"
+    "type A is ((C ref, U8) | (C box, U8))\n";
+  const char* after =
+    "class C\n"
+    "type A is ((C ref, U8) | (C box, U8))\n"
+    "type Z is A\n"
+    "primitive P\n"
+    "  fun second(z: Z): U8 => z._2\n";
+
+  TEST_COMPILE(before);
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(after);
+}
+
+
+// A `(C iso^ | C val)` can hold a value, because it's a `C val`. That's the
+// same if an alias stands for it.
+TEST_F(AliasTest, AliasWithEphemeralMemberHoldsAValue)
+{
+  const char* src =
+    "class C\n"
+    "  fun u(): U8 => 1\n"
+    "type V is (C iso^ | C val)\n"
+    "type M is (C trn^ | C box)\n"
+    "type R is (C iso^ | C ref)\n"
+
+    "interface I\n"
+    "  fun f(x: V): U8\n"
+
+    "class K is I\n"
+    "  let a: V\n"
+    "  var b: M\n"
+    "  new create(a': V, b': M) => a = a'; b = b'\n"
+    "  fun f(x: V): U8 => x.u() + a.u() + b.u()\n"
+    "  fun ref set(x: M) => b = x\n"
+    "  fun with_default(x: V = recover val C end): U8 => x.u()\n"
+
+    "primitive P\n"
+    "  fun structural(k: K): I => k\n"
+    "  fun generic[A: Any val](x: (A | V)) => None\n"
+    "  fun cast(x: (R | None)): C ref ? => x as R\n"
+    "  fun locals(v: V): V =>\n"
+    "    let x: V = v\n"
+    "    let g = {(y: V): U8 => y.u()}\n"
+    "    g(x)\n"
+    "    x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k = K(recover val C end, C)\n"
+    "    k.f(recover val C end)\n"
+    "    k.set(C)\n"
+    "    P.generic[U8](U8(1))";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasWithEphemeralMemberInFFIDeclaration)
+{
+  const char* src =
+    "use @alias_test_ffi[None](x: V)\n"
+
+    "class C\n"
+    "type V is (C iso^ | C val)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @alias_test_ffi(recover C end)";
+
+  TEST_VERIFY(src);
+}
+
+
+// A value of `(C ref | C tag)` is a `C tag`, so it can leave an iso receiver.
+TEST_F(AliasTest, AliasWithTagMemberLeavesIsoReceiver)
+{
+  const char* src =
+    "class C\n"
+    "type R is (C ref | C tag)\n"
+
+    "class K\n"
+    "  fun ref get(): R => C\n"
+    "  fun ref opt(): (R | None) => C\n"
+    "  fun ref pair(): (R, U8) => (C, 1)\n"
+    "  fun ref take(x: R) => None\n"
+    "  fun ref id[A: Any tag](a: A): (A | R) => a\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: K iso = recover K end\n"
+    "    let a: C tag = k.get()\n"
+    "    let b: (C tag | None) = k.opt()\n"
+    "    let c: (C tag, U8) = k.pair()\n"
+    "    let d: C tag = C\n"
+    "    k.take(d)\n"
+    "    k.id[C tag](d)";
+
+  TEST_VERIFY(src);
+}
+
+
+// Here the value can be a `C ref`.
+TEST_F(AliasTest, AliasWithBoxMemberStaysInIsoReceiver)
+{
+  const char* src =
+    "class C\n"
+    "type R is (C ref | C box)\n"
+
+    "class K\n"
+    "  fun ref get(): R => C\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: K iso = recover K end\n"
+    "    let a: C box = k.get()";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+
+TEST_F(AliasTest, AliasesWithEphemeralMembersInEitherOrder)
+{
+  // Folding U compares K with I, and that compares the types of their
+  // parameters. Those are V, so V has to fold first.
+  const char* v = "type V is (C iso^ | C val)\n";
+  const char* u = "type U is (K iso^ | I val)\n";
+
+  for(const std::string& aliases : {std::string(v) + u, std::string(u) + v})
+  {
+    std::string src = aliases +
+      "class C\n"
+      "interface I\n"
+      "  fun f(x: V): U8\n"
+      "class K\n"
+      "  fun f(x: V): U8 => 1\n"
+
+      "primitive P\n"
+      "  fun g(u: U): U8 => u.f(recover val C end)\n"
+
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.g(recover K end)";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(AliasTest, AliasWithEphemeralMemberInRecover)
+{
+  const char* src =
+    "class C\n"
+    "type T is (C trn^ | C val)\n"
+
+    "primitive P\n"
+    "  fun param(x: T): C val => recover val x end\n"
+    "  fun local(x: T): C val => let y: T = x; recover val y end\n"
+    "  fun capture(x: C val): C val =>\n"
+    "    match x | let y: T => recover val y end end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasWithEphemeralMemberInLambdaCapture)
+{
+  const char* src =
+    "class C\n"
+    "type T is (C trn^ | C val)\n"
+
+    "primitive P\n"
+    "  fun f(x: T): {(): Any tag} val => {()(x): Any tag => x} val\n"
+    "  fun g(x: T): Any val => object val fun h(): Any tag => x end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasWithTagMemberFromCallInRecover)
+{
+  // Only a tag comes out of the call on `q`, which is from outside the recover.
+  const char* src =
+    "class C\n"
+    "type R is (C ref | C tag)\n"
+
+    "class Q\n"
+    "  fun ref get(): R => C\n"
+    "class P\n"
+    "  fun f(q: Q): U8 => recover val let w = q.get(); U8(1) end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasWithEphemeralMemberInFieldCapture)
+{
+  const char* src =
+    "class C\n"
+    "type T is (C trn^ | C val)\n"
+
+    "class K\n"
+    "  let a: T\n"
+    "  new create(x: T) => a = x\n"
+    "  fun ref f(): {(): C val} val => {(): C val => a} val\n"
+    "  fun g(): {(): Any tag} val => {(): Any tag => a} val\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasOfUnionInFieldCaptureInFinal)
+{
+  const char* src =
+    "type N is (None val | None box)\n"
+
+    "class K\n"
+    "  let a: N = None\n"
+    "  fun _final() =>\n"
+    "    let direct = a\n"
+    "    let captured = {(): Any tag => a}\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => K";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, AliasOfSendableUnionInObjectLiteral)
+{
+  const char* src =
+    "class C\n"
+    "type R is (C ref | C tag)\n"
+
+    "primitive P\n"
+    "  fun f(y: R): Any val => {()(x: R = y): Any tag => x} val\n"
+    "  fun g(y: R): Any tag =>\n"
+    "    object val let x: R = y fun h(): Any tag => x end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(src);
+}
+
+
+TEST_F(AliasTest, BehaviourParameterWithNonSendableMember)
+{
+  // Whether one member of these unions includes the other one isn't known yet
+  // when the compiler checks the parameters of a behaviour.
+  for(const char* type : {"(C ref | I box)", "(C ref | C tag)", "R",
+    "Id[(C ref | C tag)]"})
+  {
+    std::string src = std::string("class C\n"
+      "  fun a(): U8 => 1\n"
+      "interface I\n"
+      "  fun a(): U8\n"
+      "type R is (C ref | C tag)\n"
+      "type Id[A] is A\n"
+
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  be f(x: ") + type + ") => None";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "this parameter must be sendable (iso, val or tag)");
+  }
+}
+
+
+TEST_F(AliasTest, UnionInViewpointWithNonSendableMember)
+{
+  // The viewpoint is on a tuple with two elements that aren't sendable.
+  const char* interfaces =
+    "interface I\n"
+    "  fun a(): U8\n"
+    "interface J\n"
+    "  fun a(): U8\n"
+    "class C\n"
+
+    "class K\n"
+    "  fun f[A: Any iso](x: A^->(box->(J ref | I tag), C ref)): None => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_VERIFY(interfaces);
+
+  const char* consumed =
+    "class C\n"
+    "class D\n"
+
+    "class K\n"
+    "  fun f[A: C iso](x: A^->(box->(D ref | D tag), C ref)): U8 =>\n"
+    "    let y = consume x\n"
+    "    0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TearDown();
+  SetUp();
+  TEST_VERIFY(consumed);
 }

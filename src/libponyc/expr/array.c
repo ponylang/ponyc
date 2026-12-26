@@ -302,107 +302,10 @@ static void find_possible_iterator_element_types(pass_opt_t* opt, ast_t* ast,
   }
 }
 
-// Fold any TK_UNIONTYPE nodes in a candidate element type without mutating the
-// input AST. When the returned node differs from `type`, it is a freshly
-// allocated unattached tree.
-static ast_t* fold_candidate_unions(pass_opt_t* opt, ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    {
-      ast_t* folded = NULL;
-
-      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      {
-        ast_t* fc = fold_candidate_unions(opt, c);
-        ast_t* prev = folded;
-        folded = type_union(opt, prev, fc);
-
-        if((folded != prev) && (prev != NULL))
-          ast_free_unattached(prev);
-        if((folded != fc) && (fc != c))
-          ast_free_unattached(fc);
-      }
-
-      if((folded != NULL) && (ast_parent(folded) != NULL))
-        folded = ast_dup(folded);
-
-      return folded;
-    }
-
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      bool changed = false;
-      ast_t* copy = ast_from(type, ast_id(type));
-
-      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      {
-        ast_t* fc = fold_candidate_unions(opt, c);
-
-        if(fc != c)
-          changed = true;
-
-        ast_append(copy, (fc == c) ? ast_dup(c) : fc);
-      }
-
-      if(!changed)
-      {
-        ast_free_unattached(copy);
-        return type;
-      }
-
-      return copy;
-    }
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(type, left, right);
-      ast_t* fr = fold_candidate_unions(opt, right);
-
-      if(fr == right)
-        return type;
-
-      // Folding the right side's unions keeps its capabilities, so the
-      // arrow's whole-type steps still apply to it.
-      if(!arrow_mods_empty(type))
-      {
-        ast_t* copy = ast_dup(type);
-        ast_t* copy_right = ast_childidx(copy, 1);
-        ast_replace(&copy_right, fr);
-        return copy;
-      }
-
-      return ast_from_arrow(type, left, fr);
-    }
-
-    default:
-      return type;
-  }
-}
-
-// Consume a candidate element type as expr_array will after pass_expr has
-// folded any unions in type_spec.
-static ast_t* consume_candidate_type(pass_opt_t* opt, ast_t* candidate)
-{
-  ast_t* folded = fold_candidate_unions(opt, candidate);
-
-  if(folded == NULL)
-    return NULL;
-
-  ast_t* consumed = consume_type(folded, TK_NONE, false, NULL, opt);
-
-  if((folded != candidate) && (consumed != folded))
-    ast_free_unattached(folded);
-
-  return consumed;
-}
-
-// Combines the candidates that are subtypes of each other, so that their order
-// doesn't matter. Those that are one type are replaced by one of them. Others,
-// such as two interfaces that name a parameter differently, are replaced by
-// their union, which is a subtype of each. Equivalent structs or bare types, or
+// Combines the candidates that are equivalent, so that their order doesn't
+// matter. Those that are one type are replaced by one of them. Others, such as
+// two interfaces that name a parameter differently, are replaced by their
+// union, which is a subtype of each. Equivalent structs or bare types, or
 // tuples with those, can't be combined, so they stay as they are. Frees
 // `candidates`, and adds each union to `unions`, which the caller frees.
 static astlist_t* combine_equivalent_types(pass_opt_t* opt,
@@ -424,9 +327,9 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
       if(guard_types_merge(candidate, other, opt))
       {
         same = true;
-      } else {
-        ast_t* joined = types_can_combine(candidate, other, opt) ?
-          type_join(opt, TK_UNIONTYPE, other, candidate) : NULL;
+      } else if(is_eqtype_exact(candidate, other, NULL, opt) &&
+        types_can_combine(candidate, other, opt)) {
+        ast_t* joined = type_join(opt, TK_UNIONTYPE, other, candidate);
 
         if(joined != NULL)
         {
@@ -456,7 +359,7 @@ static bool all_equivalent(pass_opt_t* opt, astlist_t* types)
 
   for(astlist_t* c = astlist_next(types); c != NULL; c = astlist_next(c))
   {
-    if(!is_eqtype(first, astlist_data(c), NULL, opt))
+    if(!is_eqtype_exact(first, astlist_data(c), NULL, opt))
       return false;
   }
 
@@ -527,7 +430,7 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
     for(; cursor != NULL; cursor = astlist_next(cursor))
     {
       ast_t* candidate = astlist_data(cursor);
-      ast_t* cursor_type = consume_candidate_type(opt, candidate);
+      ast_t* cursor_type = consume_type(candidate, TK_NONE, false, NULL, opt);
 
       if(cursor_type != NULL)
       {
@@ -583,7 +486,7 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
     for(; cursor != NULL; cursor = astlist_next(cursor))
     {
       ast_t* candidate = astlist_data(cursor);
-      ast_t* cursor_type = consume_candidate_type(opt, candidate);
+      ast_t* cursor_type = consume_type(candidate, TK_NONE, false, NULL, opt);
 
       if(cursor_type == NULL)
         continue;
@@ -625,8 +528,8 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   }
 
   // If more than one possible type remains, the elements were checked without
-  // one of them as context. So if they are all subtypes of each other, any of
-  // them gives the same program.
+  // one of them as context. So if they are all equivalent, any of them gives
+  // the same program.
   if((possible_element_types != NULL) &&
     all_equivalent(opt, possible_element_types))
     ast_replace(type_spec_p, astlist_data(possible_element_types));

@@ -2625,6 +2625,17 @@ TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
     "  new create(env: Env) =>\n"
     "    let f: @{(): Q[(U32, (U8 | None))]} =\n"
     "      @{(): (U32, (U8 | None)) => (1, None)}\n");
+
+  // Here a type argument makes the result that union.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "primitive K[A: Any val]\n"
+    "  fun f(g: @{(): (A | (U32, None))}): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g = @{(): (U32, (U8 | None)) => (1, None)}\n"
+    "    K[(U32, (U8 | None))].f(g)\n");
 }
 
 

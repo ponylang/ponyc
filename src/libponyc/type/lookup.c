@@ -354,6 +354,15 @@ static bool arrow_can_yield_non_eph_iso_or_trn(ast_t* type, pass_opt_t* opt)
   return false;
 }
 
+// Unfold `alias`, the type of a receiver. A receiver is a value, so this leaves
+// out the members of a union that only a constraint or a type argument needs.
+// Returns NULL if typealias_unfold does. The caller frees the result.
+static ast_t* unfold_receiver(ast_t* alias, pass_opt_t* opt)
+{
+  ast_t* folded = fold_as_value(alias, opt);
+  return (folded != alias) ? folded : typealias_unfold(alias);
+}
+
 // Downcast isolated capabilities on the left side of a TK_ARROW receiver so
 // `this->` in a `fun box` method never adapts through `iso` or `trn` (#1887).
 // When `eph_val` is set, the receiver's ephemeral `iso^`/`trn^` count as
@@ -368,7 +377,7 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
   {
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(left);
+      ast_t* unfolded = unfold_receiver(left, opt);
 
       if(unfolded == NULL)
         return left;
@@ -514,7 +523,7 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(receiver);
+      ast_t* unfolded = unfold_receiver(receiver, opt);
 
       if(unfolded == NULL)
         return receiver;
@@ -2112,7 +2121,7 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(receiver);
+      ast_t* unfolded = unfold_receiver(receiver, opt);
 
       if(unfolded == NULL)
         return false;
@@ -2317,7 +2326,7 @@ static deferred_reification_t* lookup_target(pass_opt_t* opt, ast_t* from,
     return lookup_typeparam(opt, from, orig, call_type, type, name, errors,
       allow_private, found, memo);
 
-  ast_t* unfolded = typealias_unfold(type);
+  ast_t* unfolded = unfold_receiver(type, opt);
 
   if(unfolded == NULL)
     return NULL;
@@ -2943,7 +2952,8 @@ static candidate_t* call_candidates(pass_opt_t* opt, method_call_t* call,
 static candidate_t* target_candidates(pass_opt_t* opt, method_call_t* call,
   ast_t* orig, ast_t* type)
 {
-  ast_t* target = referenced_type(type);
+  ast_t* target = (ast_id(type) == TK_TYPEALIASREF) ?
+    unfold_receiver(type, opt) : referenced_type(type);
 
   if(target == NULL)
     return NULL;

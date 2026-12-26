@@ -1256,7 +1256,7 @@ static void settle_nested(infer_record_t* rec, pass_opt_t* opt)
 
   for(evidence_t* e = first->next; e != NULL; e = e->next)
   {
-    bool equivalent = is_eqtype(first->type, e->type, NULL, opt);
+    bool equivalent = is_eqtype_exact(first->type, e->type, NULL, opt);
 
     if(!equivalent ||
       !guard_equivalent_types_merge_as_written(first->type, e->type, opt))

@@ -3696,7 +3696,6 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
 
 bool expr_match_capture(pass_opt_t* opt, ast_t* ast)
 {
-  (void)opt;
   pony_assert(ast != NULL);
 
   AST_GET_CHILDREN(ast, id, type);
@@ -3707,8 +3706,7 @@ bool expr_match_capture(pass_opt_t* opt, ast_t* ast)
   pony_assert(type != NULL);
 
   // Capture type is as specified.
-  ast_settype(ast, type);
-  ast_settype(ast_child(ast), type);
+  set_local_type(opt, ast, type);
   return true;
 }
 

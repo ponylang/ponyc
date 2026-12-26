@@ -13,6 +13,7 @@
 #include "../expr/array.h"
 #include "../expr/ffi.h"
 #include "../expr/lambda.h"
+#include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/lookup.h"
 #include "../type/subtype.h"
@@ -21,6 +22,7 @@
 #include "../type/isect.h"
 #include "../type/reify.h"
 #include "../type/viewpoint.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
 static bool is_numeric_primitive(const char* name, pass_opt_t* opt)
@@ -867,21 +869,11 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   return NULL;
 }
 
-ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
-  ast_t** out_owner)
-{
-  return antecedent_type(opt, ast, is_recovered, out_owner, false);
-}
-
-ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
-  ast_t** out_owner)
-{
-  return antecedent_type(opt, ast, NULL, out_owner, true);
-}
-
-// Whether `ast`, a written type or a member of one, is a constraint: that of a
-// type parameter, or the right side of an `iftype` condition or guard.
-static bool in_constraint(ast_t* ast)
+// Whether `ast`, a written type or a member of one, is a constraint or a type
+// argument. A constraint is that of a type parameter, or the right side of an
+// `iftype` condition or guard. The default of a type parameter is a type
+// argument, and so is the element type of an array literal, for its Array.
+static bool is_compared_exactly(ast_t* ast)
 {
   ast_t* child = ast;
 
@@ -892,9 +884,14 @@ static bool in_constraint(ast_t* ast)
       case TK_UNIONTYPE:
       case TK_ISECTTYPE:
       case TK_TUPLETYPE:
+      case TK_ARROW:
         break;
 
+      case TK_ARRAY:
+      case TK_TYPEARGS:
       case TK_TYPEPARAM:
+        return true;
+
       case TK_IFTYPE:
       case TK_IFTYPEGUARD:
         return child == ast_childidx(p, 1);
@@ -907,17 +904,18 @@ static bool in_constraint(ast_t* ast)
   return false;
 }
 
-// Whether a union that has `other` doesn't need `member`. In a constraint,
-// `other` also has to admit every type that `member` does: `C box` doesn't
-// admit `C ref`, though `C ref` is a subtype of `C box`.
-static bool is_redundant(ast_t* member, ast_t* other, bool constraint,
+// Whether a union that has `other` doesn't need `member`. In a constraint or a
+// type argument, which `exact` says, `other` also has to admit every type that
+// `member` does: `C box` doesn't admit `C ref`, though `C ref` is a subtype of
+// `C box`.
+static bool is_redundant(ast_t* member, ast_t* other, bool exact,
   pass_opt_t* opt)
 {
   return typeexpr_drops_member(TK_UNIONTYPE, member, other, opt) &&
-    (!constraint || is_subtype_constraint(member, other, NULL, opt));
+    (!exact || is_subtype_constraint_exact_eph(member, other, opt));
 }
 
-static void fold_union(pass_opt_t* opt, ast_t** astp, bool constraint)
+static void fold_union(pass_opt_t* opt, ast_t** astp, bool exact)
 {
   ast_t* ast = *astp;
 
@@ -930,12 +928,12 @@ static void fold_union(pass_opt_t* opt, ast_t** astp, bool constraint)
 
     while(next != NULL)
     {
-      if(is_redundant(next, child, constraint, opt))
+      if(is_redundant(next, child, exact, opt))
       {
         ast_t* tmp = next;
         next = ast_sibling(next);
         ast_remove(tmp);
-      } else if(is_redundant(child, next, constraint, opt)) {
+      } else if(is_redundant(child, next, exact, opt)) {
         remove = true;
         break;
       } else {
@@ -973,7 +971,221 @@ void fold_unions(ast_t** astp, pass_opt_t* opt)
   }
 
   if(ast_id(*astp) == TK_UNIONTYPE)
-    fold_union(opt, astp, false);
+    fold_union(opt, astp, true);
+}
+
+// The folded body of `ref`, a reference to an alias, or NULL if folding doesn't
+// change it.
+typedef struct value_fold_t
+{
+  ast_t* ref;
+  size_t hash;
+  ast_t* folded;
+} value_fold_t;
+
+static size_t value_fold_hash(value_fold_t* f)
+{
+  return f->hash;
+}
+
+static bool value_fold_cmp(value_fold_t* a, value_fold_t* b)
+{
+  return (a->hash == b->hash) && type_same_tree(a->ref, b->ref);
+}
+
+static void value_fold_free(value_fold_t* f)
+{
+  ast_free(f->ref);
+  ast_free_unattached(f->folded);
+  POOL_FREE(value_fold_t, f);
+}
+
+// The aliases that one fold has been through. If each of a chain of aliases
+// names the one below it twice, folding every use would take exponential
+// time.
+DECLARE_HASHMAP(value_folds, value_folds_t, value_fold_t);
+DEFINE_HASHMAP(value_folds, value_folds_t, value_fold_t, value_fold_hash,
+  value_fold_cmp, value_fold_free);
+
+static bool fold_value_alias(ast_t** astp, value_folds_t* folds,
+  pass_opt_t* opt);
+
+// Fold the union in `*astp`, a type of a value, or the unions in the members
+// and elements that it's made of. A value of `(C ref | C box)` is a value of
+// `C box`, so ordinary subtyping decides which members are redundant. Leaves
+// the aliases as they are if `folds` is NULL. Returns whether that changed the
+// type.
+static bool fold_value_type(ast_t** astp, value_folds_t* folds, pass_opt_t* opt)
+{
+  bool changed = false;
+  ast_t* next;
+
+  switch(ast_id(*astp))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(*astp); child != NULL; child = next)
+      {
+        next = ast_sibling(child);
+
+        if(fold_value_type(&child, folds, opt))
+          changed = true;
+      }
+
+      if(ast_id(*astp) == TK_UNIONTYPE)
+      {
+        size_t count = ast_childcount(*astp);
+        ast_t* first = ast_child(*astp);
+        fold_union(opt, astp, false);
+
+        if((ast_id(*astp) != TK_UNIONTYPE) || (*astp == first) ||
+          (ast_childcount(*astp) != count))
+          changed = true;
+      }
+
+      return changed;
+
+    case TK_ARROW:
+    {
+      ast_t* right = ast_childidx(*astp, 1);
+      return fold_value_type(&right, folds, opt);
+    }
+
+    case TK_TYPEALIASREF:
+      return (folds != NULL) && fold_value_alias(astp, folds, opt);
+
+    default:
+      return false;
+  }
+}
+
+// Replace `*astp`, a reference to an alias, by the alias's folded body, if
+// folding changes the body. The alias itself keeps the members that a
+// constraint or a type argument needs. AST_FLAG_FOLDS_AS_VALUE has the answer
+// for an alias without type parameters. For another one it depends on the type
+// arguments: `type Id[A] is A` can stand for any union.
+static bool fold_value_alias(ast_t** astp, value_folds_t* folds,
+  pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(*astp);
+
+  if(ast_id(ast_childidx(def, 1)) == TK_NONE)
+  {
+    if(!ast_checkflag(def, AST_FLAG_FOLDS_AS_VALUE))
+      return false;
+  }
+  else if(ast_id(typealias_body(def)) == TK_NOMINAL)
+  {
+    return false;
+  }
+
+  value_fold_t key = {*astp, type_tree_hash(*astp), NULL};
+  size_t index = HASHMAP_UNKNOWN;
+  value_fold_t* known = value_folds_get(folds, &key, &index);
+
+  if(known == NULL)
+  {
+    ast_t* body = typealias_unfold(*astp);
+
+    if(body == NULL)
+      return false;
+
+    bool folded = fold_value_type(&body, folds, opt);
+    known = POOL_ALLOC(value_fold_t);
+    *known = key;
+    known->ref = ast_dup(*astp);
+
+    if(folded)
+      known->folded = body;
+    else
+      ast_free_unattached(body);
+
+    value_folds_put(folds, known);
+  }
+
+  if(known->folded == NULL)
+    return false;
+
+  ast_replace(astp, ast_dup(known->folded));
+  return true;
+}
+
+bool fold_value(ast_t** astp, pass_opt_t* opt)
+{
+  if((ast_id(*astp) == TK_NOMINAL) || (ast_id(*astp) == TK_TYPEPARAMREF))
+    return false;
+
+  value_folds_t folds;
+  value_folds_init(&folds, 0);
+  bool changed = fold_value_type(astp, &folds, opt);
+  value_folds_destroy(&folds);
+  return changed;
+}
+
+void fold_signature_type(ast_t** astp, pass_opt_t* opt)
+{
+  fold_unions(astp, opt);
+  fold_value_type(astp, NULL, opt);
+}
+
+ast_t* fold_as_value(ast_t* type, pass_opt_t* opt)
+{
+  if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF))
+    return type;
+
+  ast_t* folded = ast_dup(type);
+
+  if(fold_value(&folded, opt))
+    return folded;
+
+  ast_free_unattached(folded);
+  return type;
+}
+
+bool folds_as_value(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* folded = fold_as_value(type, opt);
+
+  if(folded == type)
+    return false;
+
+  ast_free_unattached(folded);
+  return true;
+}
+
+// `type`, from antecedent_type, as the type of a value. It can come from a type
+// argument, which keeps members that a value doesn't need.
+static ast_t* antecedent_of_value(ast_t* type, ast_t** out_owner,
+  pass_opt_t* opt)
+{
+  if(type == NULL)
+    return NULL;
+
+  ast_t* folded = fold_as_value(type, opt);
+
+  if(folded == type)
+    return type;
+
+  if(*out_owner != NULL)
+    ast_free_unattached(*out_owner);
+
+  *out_owner = folded;
+  return folded;
+}
+
+ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
+  ast_t** out_owner)
+{
+  ast_t* type = antecedent_type(opt, ast, is_recovered, out_owner, false);
+  return antecedent_of_value(type, out_owner, opt);
+}
+
+ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
+  ast_t** out_owner)
+{
+  ast_t* type = antecedent_type(opt, ast, NULL, out_owner, true);
+  return antecedent_of_value(type, out_owner, opt);
 }
 
 // pass_pre_expr infers the type arguments of a call before the visit of the
@@ -1215,7 +1427,7 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
       break;
 
     case TK_UNIONTYPE:
-      fold_union(options, astp, in_constraint(ast));
+      fold_union(options, astp, is_compared_exactly(ast));
       break;
 
     case TK_INT:
@@ -1249,10 +1461,24 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
   if(!check_control_value(options, *astp))
     return AST_ERROR;
 
-  // If the ast's type is a union type, we may need to fold it here.
   ast_t* type = ast_type(*astp);
-  if(type && (ast_id(type) == TK_UNIONTYPE))
-    fold_union(options, &type, false);
+
+  if(type != NULL)
+  {
+    switch(ast_id(*astp))
+    {
+      // Keep the aliases as they're written until fold_declared_types.
+      case TK_PARAM:
+      case TK_FLET:
+      case TK_FVAR:
+      case TK_EMBED:
+        fold_value_type(&type, NULL, options);
+        break;
+
+      default:
+        fold_value(&type, options);
+    }
+  }
 
   return AST_OK;
 }

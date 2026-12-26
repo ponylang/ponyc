@@ -33,10 +33,6 @@ actor Main
     let holder: Box[(U64 | U64)] = Box[U64](5)
     words.push(holder.value)
 
-    let readable = Array[U64 box]
-    let mixed: Array[(U64 | U64 box)] = readable
-    mixed.push(6)
-
     let bools = Array[Bool]
     let repeated_bools: Array[(Bool | Bool)] = bools
     repeated_bools.push(true)
@@ -45,8 +41,7 @@ actor Main
     for word in repeated.values() do sum = (sum * 10) + word end
 
     try
-      if (sum == 12345) and (words(1)? == 2) and (readable(0)? == 6) and
-        bools(0)? and
+      if (sum == 12345) and (words(1)? == 2) and bools(0)? and
         (@memcmp(repeated.cpointer(), words.cpointer(), 40) == 0)
       then
         env.exitcode(1)

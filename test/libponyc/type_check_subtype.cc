@@ -7585,3 +7585,226 @@ TEST_F(SubTypeTest, UnionMemberWithoutCapabilityInIntersectionSubInterface)
     DO(test_expected_errors(src.c_str(), "expr", errs));
   }
 }
+
+// A program that converts between two types, in both directions, as the types
+// of parameters and results.
+static std::string converts_both_ways(const char* a, const char* b)
+{
+  return std::string(
+    "type Early is (C ref | C box)\n"
+    "type Two is (Box[LateSame] | Box[C val])\n"
+    "class C\n"
+    "class Box[A]\n"
+    "interface Get[A]\n"
+    "  fun get(): A\n"
+    "trait Prov[A]\n"
+    "type Or[A, B] is (A | B)\n"
+    "primitive P\n"
+    "  fun to[X: C #read, V: C val](x: ") + a + "): " + b + " => x\n"
+    "  fun from[X: C #read, V: C val](x: " + b + "): " + a + " => x\n"
+    "type LateArg is Box[Late]\n"
+    "type Late is (C ref | C box)\n"
+    "type LateSame is (C val | C val)\n";
+}
+
+TEST_F(SubTypeTest, TypeArgumentsThatDifferInAUnionMembersCapability)
+{
+  // Each pair is equivalent as the type of a value, but not as a type argument.
+  const char* pairs[][2] =
+  {
+    {"Box[(C ref | C box)]", "Box[C box]"},
+    {"Box[(C box | C val)]", "Box[C box]"},
+    {"Box[(U8 | U8 box)]", "Box[U8 box]"},
+    {"Box[(C tag | C box)]", "Box[C tag]"},
+    {"Box[Or[C ref, C box]]", "Box[C box]"},
+    {"Box[(C ref | C box)]", "Box[(C val | C box)]"},
+    {"Box[(C ref | C box | None)]", "Box[(C box | None)]"},
+    {"Box[((C ref, U8) | (C box, U8))]", "Box[(C box, U8)]"},
+    {"Box[((C ref | C box), U8)]", "Box[(C box, U8)]"},
+    {"Box[Box[(C ref | C box)]]", "Box[Box[C box]]"},
+    {"Box[(X | C box)]", "Box[C box]"},
+    {"Box[(V | C box)]", "Box[C box]"},
+    {"Box[(C iso^ | C iso)]", "Box[C iso]"},
+    {"Box[Or[C iso, C iso^]]", "Box[C iso]"},
+    {"Box[Late]", "Box[C box]"},
+    {"Box[Early]", "Box[C box]"},
+    {"Box[LateArg]", "Box[Box[C box]]"},
+    {"Prov[(C ref | C box)]", "Prov[C box]"},
+    {"(Box[(C ref | C box)] | None)", "(Box[C box] | None)"},
+    {"(Box[(C ref | C box)], U8)", "(Box[C box], U8)"}
+  };
+
+  for(const auto& pair : pairs)
+  {
+    std::string src = converts_both_ways(pair[0], pair[1]);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"function body isn't the result type",
+      "function body isn't the result type", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(SubTypeTest, TypeArgumentsThatAreOneTypeInTwoForms)
+{
+  const char* pairs[][2] =
+  {
+    {"Box[(C ref | None)]", "Box[(None | C ref)]"},
+    {"Box[(C ref | C ref)]", "Box[C ref]"},
+    {"Box[(C ref | C box)]", "Box[(C box | C ref)]"},
+    {"Box[(C ref | C box)]", "Box[Or[C ref, C box]]"},
+    {"Box[(C ref | C box | C ref)]", "Box[(C ref | C box)]"},
+    {"Box[(U8 | (U8 | None))]", "Box[(None | U8)]"},
+    {"Box[(U8 | Any val)]", "Box[Any val]"},
+    {"Box[(Get[C] val | Any val)]", "Box[Any val]"},
+    {"Box[((U8 | None), U8)]", "Box[((None | U8), U8)]"},
+    {"Box[(X | X)]", "Box[X]"},
+    {"Box[(C iso^ | C iso)]", "Box[(C iso | C iso^)]"},
+    {"Box[Late]", "Box[(C ref | C box)]"},
+    {"Box[Early]", "Box[(C ref | C box)]"},
+    {"Box[LateArg]", "Box[Box[(C ref | C box)]]"},
+    {"(Box[LateSame] | Box[C val])", "Box[C val]"},
+    {"Two", "Box[C val]"},
+    {"Box[(X | C box)]", "Box[(C box | X)]"},
+    {"Box[(V | C val)]", "Box[C val]"},
+    {"Box[box->C]", "Box[C box]"},
+    // An interface compares its methods, and a value's type isn't compared
+    // exactly.
+    {"Get[(C ref | C box)]", "Get[C box]"},
+    {"Box[Get[(C ref | C box)]]", "Box[Get[C box]]"},
+    {"(C ref | C box)", "C box"},
+    {"((C ref | C box), U8)", "(C box, U8)"}
+  };
+
+  for(const auto& pair : pairs)
+  {
+    std::string src = converts_both_ways(pair[0], pair[1]);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(SubTypeTest, NestedArgumentsThatDifferInAUnionMemberConflict)
+{
+  // Neither argument can decide `A` alone, so their order doesn't matter.
+  const char* calls[] = {"P.f(g, h)", "P.f(h, g)"};
+
+  for(const char* call : calls)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class Box[A]\n"
+      "primitive P\n"
+      "  fun f[A](x: Box[A], y: Box[A]) => None\n"
+      "  fun go(g: Box[(C ref | C box)], h: Box[C box]) =>\n"
+      "    ") + call + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "the arguments give conflicting types for type parameter 'A'");
+  }
+}
+
+TEST_F(SubTypeTest, MethodFoundOnAnAliasOfARedundantUnion)
+{
+  // A value of `(C ref | C box)` is a `C box`, also behind an alias, in a
+  // tuple, and as the type that a lambda or an array gets from its context.
+  const char* src =
+    "class C\n"
+    "  let n: U8 = 1\n"
+    "  fun f(): U8 => n\n"
+    "type A is (C ref | C box)\n"
+    "type B is A\n"
+    "type N is (B | None)\n"
+    "class Box[X]\n"
+    "  let v: X\n"
+    "  new create(v': X) => v = consume v'\n"
+    "  fun get(): this->X => v\n"
+    "primitive P\n"
+    "  fun a(x: B): U8 => x.f() + x.n\n"
+    "  fun b(x: (B, U8)): U8 => x._1.f()\n"
+    "  fun c(x: N): U8 => match x | let y: B => y.f() | None => 0 end\n"
+    "  fun d(x: Box[B]): U8 => x.get().f()\n"
+    "  fun e(x: Box[(B, U8)]): U8 => x.get()._1.f()\n"
+    "  fun f(): U8 => g({(x) => x.f() })\n"
+    "  fun g(h: {(B): U8}): U8 => h(C)\n"
+    "  fun i[X: B](x: X): U8 => x.f()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, LocalHasTheSameTypeAsAParameterWithThatType)
+{
+  // The compiler leaves out one of two members that are the same type. If it
+  // did that only for one of these, the array would have two layouts.
+  const char* src =
+    "primitive P\n"
+    "  fun f(p: Array[((U8, None) | (U8, None))]) =>\n"
+    "    let l: Array[((U8, None) | (U8, None))] = p\n"
+    "    var v: Array[((U8, None) | (U8, None))] = p\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  ASSERT_ID(TK_TUPLETYPE, ast_child(ast_childidx(type_of("p"), 2)));
+  ASSERT_ID(TK_TUPLETYPE, ast_child(ast_childidx(type_of("l"), 2)));
+  ASSERT_ID(TK_TUPLETYPE, ast_child(ast_childidx(type_of("v"), 2)));
+}
+
+TEST_F(SubTypeTest, DifferentTypeArgumentsThatAreSubtypesOfEachOtherError)
+{
+  const char* src =
+    "class C\n"
+    "class G[A: Any #any]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(x: G[C box]): G[(C ref | C box)] =>\n"
+    "    x\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* frame1[] = {
+    "function return type: G[(C ref | C box)] ref",
+    "function body type: G[C box] ref",
+    "the capabilities in C box and (C ref | C box) aren't the same, though "
+      "each is a subtype of the other",
+    "has different type arguments than",
+    "this might be possible if",
+    NULL};
+  const char** frames[] = {frame1, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(SubTypeTest, MatchOnTypeArgumentThatDiffersInAUnionMember)
+{
+  // The operand is a G[C box], which is another type than the pattern's.
+  const char* src =
+    "class C\n"
+    "class G[A: Any #any]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(x: (G[C box] | None)): Bool =>\n"
+    "    match x\n"
+    "    | let a: G[(C ref | C box)] => true\n"
+    "    else false end\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(SubTypeTest, TraitProvidedWithTypeArgumentsThatDifferInAUnionMember)
+{
+  // These are two traits, and each has a body for f.
+  const char* src =
+    "class C\n"
+    "trait T[A]\n"
+    "  fun f(): U8 => 1\n"
+    "class K is (T[(C ref | C box)] & T[C box])\n";
+
+  const char* errs[] = {
+    "K can't take T's method 'f' under two sets of type arguments", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}

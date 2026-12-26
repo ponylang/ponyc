@@ -4,6 +4,7 @@
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
+#include "../pass/expr.h"
 #include "ponyassert.h"
 
 static token_id alias_cap(token_id cap, token_id eph)
@@ -194,8 +195,8 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
   return false;
 }
 
-bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
-  bool alias_type, pass_opt_t* opt)
+static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
+  direction direction, bool alias_type, pass_opt_t* opt)
 {
   pony_assert(!alias_type || (direction == WRITE));
 
@@ -207,7 +208,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
       while(child != NULL)
       {
-        if(safe_to_autorecover(child, type, direction, alias_type, opt))
+        if(receiver_allows_move(child, type, direction, alias_type, opt))
           return true;
 
         child = ast_sibling(child);
@@ -222,7 +223,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
       while(child != NULL)
       {
-        if(!safe_to_autorecover(child, type, direction, alias_type, opt))
+        if(!receiver_allows_move(child, type, direction, alias_type, opt))
           return false;
 
         child = ast_sibling(child);
@@ -290,7 +291,8 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
       if(unfolded == NULL)
         return false;
 
-      bool ok = safe_to_autorecover(unfolded, type, direction, alias_type, opt);
+      bool ok = receiver_allows_move(unfolded, type, direction, alias_type,
+        opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -361,4 +363,17 @@ bool safe_to_mutate(ast_t* ast)
 
   pony_assert(0);
   return false;
+}
+
+bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
+  bool alias_type, pass_opt_t* opt)
+{
+  ast_t* folded = fold_as_value(type, opt);
+  bool ok = receiver_allows_move(receiver_type, folded, direction, alias_type,
+    opt);
+
+  if(folded != type)
+    ast_free_unattached(folded);
+
+  return ok;
 }

@@ -5694,7 +5694,7 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   if(with->mode == AGREE_NARROWED)
   {
     if(guard_views_typeparam(a) && !guard_views_typeparam(b) &&
-      !guard_is_compound(b) && is_eqtype(a, b, NULL, opt))
+      !guard_is_compound(b) && is_eqtype_exact(a, b, NULL, opt))
       return GUARD_REL_YES;
 
     // Where A can only be F64, an (A | F64) is one too.

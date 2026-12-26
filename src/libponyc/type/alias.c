@@ -8,6 +8,7 @@
 #include "viewpoint.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
+#include "../pass/expr.h"
 #include "ponyassert.h"
 
 typedef enum recovery_t
@@ -1174,16 +1175,42 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
   return NULL;
 }
 
+// consume_type_rule for a type that has to hold a value.
+static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
+  ast_t* pos, pass_opt_t* opt)
+{
+  // Folding compares every two members of a union, and it's needed only when a
+  // member can't hold a value.
+  ast_t* consumed = consume_type_rule(type, cap, rule, pos, opt);
+
+  if(consumed != NULL)
+    return consumed;
+
+  ast_t* folded = fold_as_value(type, opt);
+
+  if(folded == type)
+    return NULL;
+
+  consumed = consume_type_rule(folded, cap, rule, pos, opt);
+
+  if(consumed != folded)
+    ast_free_unattached(folded);
+
+  return consumed;
+}
+
 ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt)
 {
-  return consume_type_rule(type, cap,
-    allow_ephemeral ? EPH_KEEP : EPH_DENY_UNIQUE, pos, opt);
+  if(allow_ephemeral)
+    return consume_type_rule(type, cap, EPH_KEEP, pos, opt);
+
+  return consume_value_type(type, cap, EPH_DENY_UNIQUE, pos, opt);
 }
 
 ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt)
 {
-  return consume_type_rule(type, TK_NONE, EPH_DENY_MAYBE_UNIQUE, NULL, opt);
+  return consume_value_type(type, TK_NONE, EPH_DENY_MAYBE_UNIQUE, NULL, opt);
 }
 
 static void note_star_typeparam_walk(errorframe_t* frame, ast_t* pos,
@@ -1770,11 +1797,26 @@ static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
   return false;
 }
 
-bool sendable(ast_t* type, pass_opt_t* opt)
+bool is_type_sendable(ast_t* type, pass_opt_t* opt)
 {
   alias_memo_t* seen = NULL;
   bool ok = sendable_walk(type, &seen, opt);
   alias_memo_free(seen);
+  return ok;
+}
+
+bool sendable(ast_t* type, pass_opt_t* opt)
+{
+  if(is_type_sendable(type, opt))
+    return true;
+
+  ast_t* folded = fold_as_value(type, opt);
+
+  if(folded == type)
+    return false;
+
+  bool ok = is_type_sendable(folded, opt);
+  ast_free_unattached(folded);
   return ok;
 }
 

@@ -988,11 +988,15 @@ static ast_result_t flatten_sendable_params(pass_opt_t* opt, ast_t* params)
   ast_t* param = ast_child(params);
   ast_result_t r = AST_OK;
 
+  // The types that a program writes aren't ready for sendable yet. Those of an
+  // object literal are, because its class gets here in the expr pass.
+  bool in_expr = opt->program_pass >= PASS_EXPR;
+
   while(param != NULL)
   {
     AST_GET_CHILDREN(param, id, type, def);
 
-    if(!sendable(type, opt))
+    if(!(in_expr ? sendable(type, opt) : is_type_sendable(type, opt)))
     {
       ast_error(opt->check.errors, param,
         "this parameter must be sendable (iso, val or tag)");

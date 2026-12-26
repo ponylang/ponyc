@@ -1474,11 +1474,11 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
     }
 
     case TK_NOMINAL:
-      return sendable(type, opt) ? 0 : 1;
+      return is_type_sendable(type, opt) ? 0 : 1;
 
     case TK_TYPEPARAMREF:
     {
-      if(sendable(type, opt))
+      if(is_type_sendable(type, opt))
         return 0;
 
       return count_typeparam_non_sendable_leaves(type, opt);
@@ -1503,7 +1503,7 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
         return 2;
 
       if((ast_id(right) == TK_NOMINAL) || (ast_id(right) == TK_TYPEPARAMREF))
-        return sendable(type, opt) ? 0 : 1;
+        return is_type_sendable(type, opt) ? 0 : 1;
 
       // r_count == 1: right has at most one non-sendable leaf, so reducing the
       // inner arrow cannot alias two leaves inside right. Check whether the
@@ -1514,7 +1514,7 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
       if(reduced == NULL)
         return 1;
 
-      bool is_send = sendable(reduced, opt);
+      bool is_send = is_type_sendable(reduced, opt);
       ast_free_unattached(reduced);
       return is_send ? 0 : 1;
     }
