@@ -268,8 +268,8 @@ class _TestDefinitions
         try
           stdin_after = _get_stdin_after(FilePath.from(dir_fp, entry)?)?
         else
-          config_error = "unable to read a line from " +
-            _str_stdin_after_stdout()
+          config_error =
+            "unable to read a line from " + _str_stdin_after_stdout()
         end
       end
 
