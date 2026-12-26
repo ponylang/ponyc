@@ -675,6 +675,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Let nested lambdas and object literals use variables from further out ([PR #8902](https://github.com/ponylang/ponyc/pull/8902))
 - Fix `Readline` losing or misplacing what you type before the prompt ([PR #8907](https://github.com/ponylang/ponyc/pull/8907))
 - Fix escape sequences missing from redirected output on Windows ([PR #8909](https://github.com/ponylang/ponyc/pull/8909))
+- Fix `pony-dep clean` removing dependencies that only a subpackage uses ([PR #8911](https://github.com/ponylang/ponyc/pull/8911))
 
 ### Added
 
