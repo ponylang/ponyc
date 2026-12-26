@@ -24,7 +24,6 @@
 #include "../type/subtype_cache.h"
 #include "../type/typealias.h"
 #include "../type/typeforms.h"
-#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdio.h>
@@ -1900,16 +1899,16 @@ static bool has_abstract_typearg(ast_t* typeargs)
 
 #define TYPE_WALK_BUDGET 256
 
-// False only if a `^` can't change the result of a subtype check of `type` that
-// ignores the capability of `type` itself. A type argument that reach has as
-// `String iso` can be `String iso^` in the call (#8005), and the signatures
-// that the check compares can have a `^` too. So this looks for type arguments
-// that can be iso or trn, not for a `^`.
-//
-// Aliases that use other aliases more than once can stand for a type that is
-// exponentially larger than their definitions. So this gives up, with true,
-// after `budget` types.
-static bool depends_on_ephemeral(ast_t* type, bool is_typearg, size_t* budget)
+typedef struct alias_path_t
+{
+  ast_t* type;
+  bool is_typearg;
+  const struct alias_path_t* outer;
+} alias_path_t;
+
+// See depends_on_ephemeral. `path` has the aliases that this is inside of.
+static bool depends_on_ephemeral_in(ast_t* type, bool is_typearg,
+  const alias_path_t* path, size_t* budget)
 {
   if(*budget == 0)
     return true;
@@ -1934,12 +1933,17 @@ static bool depends_on_ephemeral(ast_t* type, bool is_typearg, size_t* budget)
 
     case TK_TYPEALIASREF:
     {
-      if(typealias_is_recursive((ast_t*)ast_data(type)))
-        return true;
+      // A recursive alias has the same types again inside itself.
+      for(const alias_path_t* p = path; p != NULL; p = p->outer)
+      {
+        if((p->is_typearg == is_typearg) && type_same_tree(p->type, type))
+          return false;
+      }
 
+      alias_path_t inner = {type, is_typearg, path};
       ast_t* unfolded = typealias_unfold(type);
       bool depends = (unfolded == NULL) ||
-        depends_on_ephemeral(unfolded, is_typearg, budget);
+        depends_on_ephemeral_in(unfolded, is_typearg, &inner, budget);
       ast_free_unattached(unfolded);
       return depends;
     }
@@ -1950,11 +1954,25 @@ static bool depends_on_ephemeral(ast_t* type, bool is_typearg, size_t* budget)
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
-    if(depends_on_ephemeral(child, is_typearg, budget))
+    if(depends_on_ephemeral_in(child, is_typearg, path, budget))
       return true;
   }
 
   return false;
+}
+
+// False only if a `^` can't change the result of a subtype check of `type` that
+// ignores the capability of `type` itself. A type argument that reach has as
+// `String iso` can be `String iso^` in the call (#8005), and the signatures
+// that the check compares can have a `^` too. So this looks for type arguments
+// that can be iso or trn, not for a `^`.
+//
+// Aliases that use other aliases more than once can stand for a type that is
+// exponentially larger than their definitions. So this gives up, with true,
+// after `budget` types.
+static bool depends_on_ephemeral(ast_t* type, bool is_typearg, size_t* budget)
+{
+  return depends_on_ephemeral_in(type, is_typearg, NULL, budget);
 }
 
 bool reach_subtype_never_related(ast_t* sub, ast_t* super, pass_opt_t* opt)
@@ -1971,15 +1989,66 @@ bool reach_subtype_never_related(ast_t* sub, ast_t* super, pass_opt_t* opt)
     is_subtype_ignore_cap_noting_guard, &stopped, opt);
 }
 
+// Whether each capability of `type` itself is tag. It ignores those in its type
+// arguments.
+static bool is_all_tag(ast_t* type, size_t* budget)
+{
+  if(*budget == 0)
+    return false;
+
+  (*budget)--;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      break;
+
+    case TK_NOMINAL:
+      return ast_id(ast_childidx(type, 3)) == TK_TAG;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool all = (unfolded != NULL) && is_all_tag(unfolded, budget);
+      ast_free_unattached(unfolded);
+      return all;
+    }
+
+    default:
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(!is_all_tag(child, budget))
+      return false;
+  }
+
+  return true;
+}
+
 // Whether `typearg` certainly doesn't meet `constraint`. This is false when the
-// check can't decide, or when a `^` could change its result. It ignores the
-// capability of `typearg` itself, but not those in its type arguments, because
-// the type checker accepts some type arguments that fail an exact check here,
-// such as `A!` for a `tag` constraint when `A` is an `iso^`.
-static bool fails_constraint(ast_t* typearg, ast_t* constraint,
+// check can't decide. Without `exact`, it's also false when a `^` could change
+// the result.
+//
+// With `exact`, it checks the capability of `typearg` itself too, but only if
+// that is tag. The type checker accepts some others that fail an exact check
+// here. When `A` is an `iso^`, `A!` is an iso here and `val->A!` is a val, but
+// a generic method can use both for a `tag` constraint.
+static bool fails_constraint(ast_t* typearg, ast_t* constraint, bool exact,
   pass_opt_t* opt)
 {
-  return reach_subtype_never_related(typearg, constraint, opt);
+  if(!exact)
+    return reach_subtype_never_related(typearg, constraint, opt);
+
+  size_t budget = TYPE_WALK_BUDGET;
+  bool stopped = false;
+  return subtype_never_related(typearg, constraint,
+    is_all_tag(typearg, &budget) ? is_subtype_constraint_noting_guard :
+    is_subtype_ignore_cap_noting_guard,
+    &stopped, opt);
 }
 
 // The method of `type` with n's name, or NULL if there is none or the name is a
@@ -2001,9 +2070,123 @@ static deferred_reification_t* lookup_method(ast_t* type,
   return NULL;
 }
 
+// The most iso and trn types that rejects_typeargs tries with and without `^`.
+#define EPHEMERAL_CHOICES_MAX 4
+
+// Puts each type in `type` that can be iso or trn in `found`, also those in the
+// type arguments of others. Replaces the aliases that have such types with what
+// they stand for. False if there are too many, or if this can't find them all.
+static bool find_ephemeral_choices(ast_t* type, ast_t** found, size_t* count)
+{
+  // A type without type arguments has a TK_NONE for them.
+  if(ast_id(type) == TK_NONE)
+    return true;
+
+  size_t budget = TYPE_WALK_BUDGET;
+
+  if(!depends_on_ephemeral(type, true, &budget))
+    return true;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_TYPEARGS:
+      break;
+
+    case TK_NOMINAL:
+      if(cap_has_iso_or_trn(ast_id(ast_childidx(type, 3))))
+      {
+        if((*count == EPHEMERAL_CHOICES_MAX) ||
+          (ast_id(ast_childidx(type, 4)) == TK_ALIASED))
+          return false;
+
+        found[(*count)++] = type;
+      }
+
+      type = ast_childidx(type, 2);
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      if(typealias_is_recursive((ast_t*)ast_data(type)))
+        return false;
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      ast_replace(&type, unfolded);
+      return find_ephemeral_choices(type, found, count);
+    }
+
+    default:
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;)
+  {
+    // The call can replace `child`.
+    ast_t* next = ast_sibling(child);
+
+    if(!find_ephemeral_choices(child, found, count))
+      return false;
+
+    child = next;
+  }
+
+  return true;
+}
+
+// Whether `type`, a TK_NOMINAL, certainly has no method with n's name that can
+// take `typeargs`. `exact` is as for fails_constraint.
+static bool nominal_rejects_typeargs(ast_t* type, reach_method_name_t* n,
+  ast_t* typeargs, bool exact, pass_opt_t* opt)
+{
+  deferred_reification_t* fun = lookup_method(type, n, opt);
+
+  if(fun == NULL)
+    return true;
+
+  ast_t* typeparams = ast_childidx(fun->ast, 2);
+  bool rejects = ast_childcount(typeparams) != ast_childcount(typeargs);
+
+  if(!rejects)
+  {
+    deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
+    ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
+    ast_t* typearg = ast_child(typeargs);
+
+    for(ast_t* typeparam = ast_child(r_typeparams);
+      !rejects && (typeparam != NULL); typeparam = ast_sibling(typeparam))
+    {
+      rejects = fails_constraint(typearg, ast_childidx(typeparam, 1), exact,
+        opt);
+      typearg = ast_sibling(typearg);
+    }
+
+    ast_free_unattached(r_typeparams);
+  }
+
+  deferred_reify_free(fun);
+  return rejects;
+}
+
 // Whether `type` certainly has no method with n's name that can take m's type
 // arguments. This is false when it can't be decided, and when m has no type
 // arguments.
+//
+// Reach doesn't keep whether an iso or trn type argument had a `^` in the call
+// (#8005). So if that matters for a constraint, the method has to reject the
+// type arguments with and without it.
+//
+// `this` is a ref here, but in the call it can have another capability. A wrong
+// answer because of that doesn't lose a method that runs. A constraint with
+// `this` is on a box function, and the object's method is also added for the
+// intersection itself, which doesn't ask this. That isn't so for a bare
+// function, but its constraints can't have `this`.
 static bool rejects_typeargs(ast_t* type, reach_method_name_t* n,
   reach_method_t* m, pass_opt_t* opt)
 {
@@ -2025,40 +2208,27 @@ static bool rejects_typeargs(ast_t* type, reach_method_name_t* n,
   if(ast_id(type) != TK_NOMINAL)
     return false;
 
-  deferred_reification_t* fun = lookup_method(type, n, opt);
-
-  if(fun == NULL)
+  if(nominal_rejects_typeargs(type, n, m->typeargs, false, opt))
     return true;
 
-  ast_t* typeparams = ast_childidx(fun->ast, 2);
-  bool rejects = ast_childcount(typeparams) != ast_childcount(m->typeargs);
+  ast_t* r_type = ast_dup(type);
+  ast_t* typeargs = ast_dup(m->typeargs);
+  ast_t* choices[EPHEMERAL_CHOICES_MAX];
+  size_t count = 0;
+  bool rejects = find_ephemeral_choices(ast_childidx(r_type, 2), choices,
+    &count) && find_ephemeral_choices(typeargs, choices, &count);
 
-  if(!rejects)
+  for(size_t set = 0; rejects && (set < ((size_t)1 << count)); set++)
   {
-    deferred_reify_add_method_typeparams(fun, typeparams, m->typeargs, opt);
-    ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
-    ast_t* typeparam = ast_child(typeparams);
-    ast_t* r_typeparam = ast_child(r_typeparams);
-    ast_t* typearg = ast_child(m->typeargs);
+    for(size_t i = 0; i < count; i++)
+      ast_setid(ast_childidx(choices[i], 4),
+        ((set & ((size_t)1 << i)) != 0) ? TK_EPHEMERAL : TK_NONE);
 
-    while(!rejects && (typeparam != NULL))
-    {
-      // `this` is a ref here, because every reach type is, but the receiver of
-      // the call can have another capability. m->cap doesn't always give it
-      // either: that is box when the type argument for a type parameter is a
-      // union of a ref and a val, but the call was checked with the type
-      // parameter as `this`.
-      rejects = !type_contains_thistype(ast_childidx(typeparam, 1)) &&
-        fails_constraint(typearg, ast_childidx(r_typeparam, 1), opt);
-      typeparam = ast_sibling(typeparam);
-      r_typeparam = ast_sibling(r_typeparam);
-      typearg = ast_sibling(typearg);
-    }
-
-    ast_free_unattached(r_typeparams);
+    rejects = nominal_rejects_typeargs(r_type, n, typeargs, true, opt);
   }
 
-  deferred_reify_free(fun);
+  ast_free_unattached(r_type);
+  ast_free_unattached(typeargs);
   return rejects;
 }
 

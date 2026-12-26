@@ -13278,10 +13278,9 @@ actor Main
 
 Some calls like this one can still fail. The cases we know of are:
 
-- The type argument, or the constraint that it doesn't meet, has an `iso` or a `trn` in its own type arguments, such as `Array[String iso]`.
-- The type argument, or the constraint that it doesn't meet, uses a recursive type alias.
-- The constraint that the type argument doesn't meet uses `this->`.
-- Only the capability of the type argument is wrong, such as `Array[U8] tag` for the constraint `Array[U8] #read`.
+- The type arguments of the call, or of the type that the method comes from, have a recursive type alias with an `iso` or a `trn` inside it.
+- The type arguments of the call and of the type that the method comes from have more than four `iso` or `trn` types in total.
+- Only the capability of the type argument is wrong, and it isn't a `tag`, such as `A!` where `A` is an `Array[U8] iso`.
 
 ## Fix pony-lsp losing files and errors when it compiles more than once
 
