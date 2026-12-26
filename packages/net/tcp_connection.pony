@@ -551,6 +551,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
     Held data only survives to an `unmute`. Closing a muted connection drops it,
     because `close` on a muted connection hard closes and `dispose` always does.
+    So does a failed `send`, which closes the connection.
     """
     _muted = true
 
@@ -808,8 +809,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     Hard close for an established connection where the application has been
     notified (i.e., _on_connected/_on_started has already fired). Only
-    reachable from `_Open` and `_Closing` — handshake states have their own
-    hard-close methods. Fires `_on_closed` and notifies the spawner.
+    reachable from `_Open`, `_Closing` and `_SendFailed` — handshake states have
+    their own hard-close methods. Fires `_on_closed` and notifies the spawner.
     """
     _state = _Closed[TCP, Asio]
     _hard_close_cleanup()
@@ -1135,10 +1136,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       else
         // sendv raised or returned SocketResultError — non-graceful shutdown.
         // Fire _on_sent for sends whose bytes already reached the OS in an
-        // earlier batch of this flush first, so hard_close fails only the
+        // earlier batch of this flush first, so that closing fails only the
         // rest.
         _fire_completed_sends()
-        hard_close()
+        _state.send_failed(this)
         return
       end
     end
@@ -1290,6 +1291,29 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
     bytes_read
 
+  fun ref _read_then_close() =>
+    """
+    Close after a failed send, but deliver what's in the socket first. That
+    happens in a later turn, because the application can be in `send()` now.
+    """
+    if _muted then
+      hard_close()
+      return
+    end
+
+    _state = _SendFailed[TCP, Asio]
+    _set_unwriteable()
+    _set_readable()
+    _queue_read()
+
+  fun ref _dispatch_read_event(flags: U32) =>
+    if AsioEvent.errored(flags) then
+      hard_close()
+    elseif AsioEvent.readable(flags) then
+      _set_readable()
+      _read()
+    end
+
   fun ref _read() =>
     _reset_idle_timer()
     match \exhaustive\ _lifecycle_event_receiver
@@ -1303,6 +1327,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
             // output `ssl.read()` queued still goes out; a mute lasts as long
             // as the application likes.
             _ssl_flush_sends()
+            _state.read_stopped(this)
             return
           end
 
@@ -1323,6 +1348,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
               hard_close()
             else
               close()
+              _state.read_stopped(this)
               if not _asio_ops().get_disposable(_event) then
                 _set_unreadable()
                 _asio_ops().resubscribe_read(_event)
@@ -1343,6 +1369,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
             // plaintext connection.
             _ssl_flush_sends()
             if _muted then
+              _state.read_stopped(this)
               return
             end
 
@@ -1355,7 +1382,9 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
             match \exhaustive\ _fill(s)?
             | let n: USize => total_bytes_read = total_bytes_read + n
-            | None => return
+            | None =>
+              _state.read_stopped(this)
+              return
             end
           end
         end
@@ -1404,9 +1433,6 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   fun ref _queue_read() =>
     """
     Schedule reading to resume in a later turn via the `_read_again` behavior.
-    Used when `_on_received` returns `YieldReading`, to yield after a buffer's
-    worth of data, and to (re)start reading after establishing a connection or
-    unmuting.
     """
     match \exhaustive\ _enclosing
     | let e: TCPConnectionActor[TCP, Asio] ref =>

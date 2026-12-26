@@ -55,6 +55,17 @@ trait _ConnectionState[TCP: TCPBackend ref, Asio: AsioBackend ref]
     Resume reading after a yield, if this state still reads.
     """
 
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref)
+    """
+    The socket failed to send, so nothing more can be sent.
+    """
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref)
+    """
+    `_read()` stops: the socket has nothing more now, the peer has closed the
+    TLS session, or the connection is muted.
+    """
+
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
     s: EitherLifecycleEventReceiver[TCP, Asio] ref)
     """
@@ -186,6 +197,12 @@ class _ConnectionNone[TCP: TCPBackend ref, Asio: AsioBackend ref]
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
     _Unreachable()
 
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    _Unreachable()
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
+    None
+
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
     s: EitherLifecycleEventReceiver[TCP, Asio] ref)
   =>
@@ -306,6 +323,12 @@ class _ClientConnecting[TCP: TCPBackend ref, Asio: AsioBackend ref]
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
     None
 
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    _Unreachable()
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
+    None
+
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
     s: EitherLifecycleEventReceiver[TCP, Asio] ref)
   =>
@@ -414,6 +437,12 @@ class _Open[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
     conn._do_read_again()
+
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    conn._read_then_close()
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
+    None
 
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
     s: EitherLifecycleEventReceiver[TCP, Asio] ref)
@@ -529,6 +558,12 @@ class _Closing[TCP: TCPBackend ref, Asio: AsioBackend ref]
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
     conn._do_read_again()
 
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    conn._read_then_close()
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
+    None
+
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
     s: EitherLifecycleEventReceiver[TCP, Asio] ref)
   =>
@@ -575,6 +610,127 @@ class _Closing[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref fire_idle_timeout(conn: TCPConnection[TCP, Asio] ref) =>
     conn._dispatch_idle_timeout()
+
+  fun ref set_timer(conn: TCPConnection[TCP, Asio] ref,
+    duration: TimerDuration): (TimerToken | SetTimerError)
+  =>
+    SetTimerNotOpen
+
+  fun is_closed(): Bool => true
+  fun sends_allowed(): Bool => false
+
+  fun ref receive(conn: TCPConnection[TCP, Asio] ref,
+    event: AsioEventID,
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
+  =>
+    conn._tcp_ops().receive(event, consume buffer, offset)
+
+class _SendFailed[TCP: TCPBackend ref, Asio: AsioBackend ref]
+  is _ConnectionState[TCP, Asio]
+  """
+  A send has failed, usually because the peer has reset the connection. A peer
+  that rejects what we send can answer first, and the answer is still in the
+  socket. So the connection delivers what's there, and then hard closes.
+  """
+  fun ref own_event(conn: TCPConnection[TCP, Asio] ref, flags: U32) =>
+    conn._dispatch_read_event(flags)
+
+  fun ref foreign_event(conn: TCPConnection[TCP, Asio] ref,
+    event: AsioEventID,
+    flags: U32)
+  =>
+    if not (AsioEvent.errored(flags) or AsioEvent.writeable(flags) or
+      AsioEvent.readable(flags))
+    then
+      return
+    end
+
+    // Happy Eyeballs straggler — clean up
+    conn._straggler_cleanup(event)
+
+  fun ref send(conn: TCPConnection[TCP, Asio] ref,
+    data: (ByteSeq | ByteSeqIter)): SendResult
+  =>
+    SendErrorNotConnected
+
+  fun ref drained(conn: TCPConnection[TCP, Asio] ref) =>
+    _Unreachable()
+
+  fun ref close(conn: TCPConnection[TCP, Asio] ref) =>
+    // It closes when it has delivered what's there.
+    None
+
+  fun ref hard_close(conn: TCPConnection[TCP, Asio] ref,
+    cause: _HardCloseCause)
+  =>
+    conn._hard_close_connected()
+
+  fun ref start_tls(conn: TCPConnection[TCP, Asio] ref,
+    ssl_ctx: SSLContext val,
+    host: String)
+    : (None | StartTLSError)
+  =>
+    StartTLSNotConnected
+
+  fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
+    conn._do_read_again()
+
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    // A send in `_on_sent` can fail while an earlier failure is handled.
+    None
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
+    conn.hard_close()
+
+  fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
+    s: EitherLifecycleEventReceiver[TCP, Asio] ref)
+  =>
+    // Already open: the handshake completed on the way in.
+    None
+
+  fun ref keepalive(conn: TCPConnection[TCP, Asio] ref, secs: U32) => None
+
+  fun getsockopt(conn: TCPConnection[TCP, Asio] box,
+    level: I32,
+    option_name: I32,
+    option_max_size: USize)
+    : (U32, Array[U8] iso^)
+  =>
+    (1, recover Array[U8] end)
+
+  fun getsockopt_u32(conn: TCPConnection[TCP, Asio] box,
+    level: I32,
+    option_name: I32)
+    : (U32, U32)
+  =>
+    (1, 0)
+
+  fun setsockopt(conn: TCPConnection[TCP, Asio] box,
+    level: I32,
+    option_name: I32,
+    option: Array[U8])
+    : U32
+  =>
+    1
+
+  fun setsockopt_u32(conn: TCPConnection[TCP, Asio] box,
+    level: I32,
+    option_name: I32,
+    option: U32)
+    : U32
+  =>
+    1
+
+  fun ref idle_timeout(conn: TCPConnection[TCP, Asio] ref,
+    duration: (IdleTimeout | None))
+  =>
+    conn._store_idle_timeout(duration)
+
+  fun ref fire_idle_timeout(conn: TCPConnection[TCP, Asio] ref) =>
+    // The connection closes in a moment anyway.
+    None
 
   fun ref set_timer(conn: TCPConnection[TCP, Asio] ref,
     duration: TimerDuration): (TimerToken | SetTimerError)
@@ -643,6 +799,12 @@ class _UnconnectedClosing[TCP: TCPBackend ref, Asio: AsioBackend ref]
     StartTLSNotConnected
 
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
+    None
+
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    _Unreachable()
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
     None
 
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
@@ -749,6 +911,12 @@ class _Closed[TCP: TCPBackend ref, Asio: AsioBackend ref]
     StartTLSNotConnected
 
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
+    None
+
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    None
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
     None
 
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
@@ -861,6 +1029,12 @@ class _SSLHandshaking[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
     conn._do_read_again()
+
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    conn.hard_close()
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
+    None
 
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
     s: EitherLifecycleEventReceiver[TCP, Asio] ref)
@@ -980,6 +1154,12 @@ class _TLSUpgrading[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
     conn._do_read_again()
+
+  fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
+    conn.hard_close()
+
+  fun ref read_stopped(conn: TCPConnection[TCP, Asio] ref) =>
+    None
 
   fun ref ssl_handshake_complete(conn: TCPConnection[TCP, Asio] ref,
     s: EitherLifecycleEventReceiver[TCP, Asio] ref)
