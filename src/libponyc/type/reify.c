@@ -1523,6 +1523,7 @@ deferred_reification_t* deferred_reify_new(ast_t* ast, ast_t* typeparams,
   deferred->others = NULL;
   deferred->joined = NULL;
   deferred->conflicts = NULL;
+  deferred->had_conflict = false;
 
   return deferred;
 }
@@ -2290,76 +2291,837 @@ static token_id join_kind(token_id members_of, size_t i)
   return (members_of == TK_UNIONTYPE) ? TK_ISECTTYPE : TK_UNIONTYPE;
 }
 
-// Joins the types of `other` into `signature`, for methods of members of a
-// union or an intersection. A union needs an argument that every member takes,
-// and gives a result that any member can give. An intersection is the other way
-// around. If no type joins two types, the one in `signature` stays, and
-// `conflicts` gets `members_of`. `other_conflicts` has the conflicts between
-// the methods that `other` is joined from, or is NULL. Returns whether a type
-// or a conflict changed.
-static bool join_signatures(ast_t* signature, token_id* conflicts, ast_t* other,
-  token_id* other_conflicts, token_id members_of, pass_opt_t* opt)
+// Whether the result `type` includes `other` in a union, or is included in it
+// in an intersection, and not the other way around.
+static bool result_is_enough(ast_t* type, ast_t* other, token_id id,
+  pass_opt_t* opt)
 {
-  size_t count = type_count(signature);
+  ast_t* sub = (id == TK_UNIONTYPE) ? other : type;
+  ast_t* super = (id == TK_UNIONTYPE) ? type : other;
+  return is_subtype(sub, super, NULL, opt) &&
+    !types_are_equivalent(type, other, opt);
+}
 
-  if(type_count(other) != count)
-    return false;
-
-  ast_t* renamed = with_typeparams_of(other, signature, opt);
-  bool differ = false;
-
-  for(size_t i = 0; i < count; i++)
+// Adds `type`, or each of its members if it's an intersection, to `isect`,
+// without the ones that are there already.
+static void append_isect_members(ast_t* isect, ast_t* type)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
   {
-    ast_t* type = type_at(signature, i);
-    ast_t* o_type = type_at(renamed, i);
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      append_isect_members(isect, child);
 
-    if(!is_value_type(type) || !is_value_type(o_type))
-      continue;
+    return;
+  }
 
-    token_id conflict = (other_conflicts != NULL) ? other_conflicts[i] :
-      TK_NONE;
+  for(ast_t* child = ast_child(isect); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(type_same_tree(child, type))
+      return;
+  }
 
-    // If the types aren't equivalent, one of them includes the other. A
-    // conflict between the methods that `other` is joined from doesn't matter
-    // then.
-    if((conflict != TK_NONE) && !types_are_equivalent(type, o_type, opt))
-      conflict = TK_NONE;
+  ast_append(isect, ast_dup(type));
+}
 
-    if((conflict == TK_NONE) && !type_same_tree(type, o_type))
+static ast_t* reify_one_method_def(deferred_reification_t* deferred, ast_t* ast,
+  ast_t* other, pass_opt_t* opt);
+
+static void join_others(deferred_reification_t* deferred, pass_opt_t* opt);
+
+typedef enum
+{
+  // No value has both types.
+  BRANCH_NEVER,
+  BRANCH_AGREES,
+  BRANCH_DIFFERS
+} branch_t;
+
+// Pairs each type parameter that `open` names with the part of `type` in its
+// place. The first pair for a type parameter counts.
+static void bind_typeparams(ast_t* open, ast_t* type, ast_t* typeparams,
+  ast_t* typeargs)
+{
+  if(ast_id(open) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = typeparam_root((ast_t*)ast_data(open));
+
+    for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
     {
-      token_id id = join_kind(members_of, i);
-      ast_t* joined = type_join(opt, id, type, o_type);
-
-      if(joined == NULL)
-      {
-        // This isn't a conflict if the type in `signature` is enough: a result
-        // that includes the other one in a union, and that the other one
-        // includes in an intersection. For a parameter, it's the other way
-        // around, and an argument is consumed.
-        if((i == 0) ? types_are_equivalent(type, o_type, opt) :
-          !((id == TK_ISECTTYPE) ?
-          takes_fewer(type, o_type, opt) : takes_fewer(o_type, type, opt)))
-          conflict = members_of;
-      } else if(type_same_tree(type, joined)) {
-        ast_free_unattached(joined);
-      } else {
-        ast_replace(&type, joined);
-        differ = true;
-      }
+      if(typeparam_root((ast_t*)ast_data(p)) == def)
+        return;
     }
 
-    // One between members of an intersection concerns each argument, and one
-    // between members of a union only some.
-    if((conflict != TK_NONE) && (conflicts[i] != conflict) &&
-      (conflicts[i] != TK_ISECTTYPE))
+    ast_t* param = ast_dup(def);
+    ast_setdata(param, def);
+    ast_append(typeparams, param);
+    ast_append(typeargs, ast_dup(type));
+    return;
+  }
+
+  if((ast_id(open) != ast_id(type)) || ((ast_id(open) != TK_TUPLETYPE) &&
+    ((ast_id(open) != TK_NOMINAL) || (ast_data(open) != ast_data(type)))))
+    return;
+
+  if(ast_id(open) == TK_NOMINAL)
+  {
+    open = ast_childidx(open, 2);
+    type = ast_childidx(type, 2);
+  }
+
+  ast_t* t = ast_child(type);
+
+  for(ast_t* o = ast_child(open); (o != NULL) && (t != NULL);
+    o = ast_sibling(o))
+  {
+    bind_typeparams(o, t, typeparams, typeargs);
+    t = ast_sibling(t);
+  }
+}
+
+static bool is_concrete_nominal(ast_t* type)
+{
+  if(ast_id(type) != TK_NOMINAL)
+    return false;
+
+  token_id id = ast_id((ast_t*)ast_data(type));
+  return (id != TK_TRAIT) && (id != TK_INTERFACE);
+}
+
+// Whether a value can have both a trait with the type arguments `open` and the
+// same trait with `args`, and then whether `type` is a subtype of the result
+// `open_type`.
+// Type arguments are invariant, so the type parameters in `open` can only stand
+// for one type each.
+static branch_t solve_branch(ast_t* open, ast_t* args, ast_t* open_type,
+  ast_t* type, pass_opt_t* opt)
+{
+  ast_t* typeparams = ast_from(open, TK_TYPEPARAMS);
+  ast_t* typeargs = ast_from(open, TK_TYPEARGS);
+  ast_t* arg = ast_child(args);
+
+  for(ast_t* o = ast_child(open); (o != NULL) && (arg != NULL);
+    o = ast_sibling(o))
+  {
+    bind_typeparams(o, arg, typeparams, typeargs);
+    arg = ast_sibling(arg);
+  }
+
+  branch_t result = BRANCH_AGREES;
+  arg = ast_child(args);
+
+  for(ast_t* o = ast_child(open); (o != NULL) && (arg != NULL) &&
+    (result != BRANCH_NEVER); o = ast_sibling(o))
+  {
+    ast_t* r = reify(o, typeparams, typeargs, opt, true);
+
+    if(!is_eqtype_exact(r, arg, NULL, opt))
     {
-      conflicts[i] = conflict;
-      differ = true;
+      result = (is_concrete_nominal(r) && is_concrete_nominal(arg) &&
+        (ast_data(r) != ast_data(arg))) ? BRANCH_NEVER : BRANCH_DIFFERS;
+    }
+
+    ast_free_unattached(r);
+    arg = ast_sibling(arg);
+  }
+
+  if(result == BRANCH_AGREES)
+  {
+    ast_t* r = reify(open_type, typeparams, typeargs, opt, true);
+
+    if(!is_subtype(type, r, NULL, opt))
+      result = BRANCH_DIFFERS;
+
+    ast_free_unattached(r);
+  }
+
+  ast_free_unattached(typeparams);
+  ast_free_unattached(typeargs);
+  return result;
+}
+
+// solve_branch for each way that `def` with `args` provides `trait`.
+static branch_t solve_provided(ast_t* def, ast_t* args, ast_t* trait,
+  ast_t* open, ast_t* open_type, ast_t* type, pass_opt_t* opt)
+{
+  if(def == trait)
+    return solve_branch(open, args, open_type, type, opt);
+
+  branch_t result = BRANCH_NEVER;
+
+  for(ast_t* child = ast_child(ast_childidx(def, 3)); (child != NULL) &&
+    (result != BRANCH_DIFFERS); child = ast_sibling(child))
+  {
+    if(ast_id(child) != TK_NOMINAL)
+      return BRANCH_DIFFERS;
+
+    ast_t* r_child = (ast_id(args) == TK_NONE) ? child :
+      reify(child, ast_childidx(def, 1), args, opt, true);
+    branch_t branch = solve_provided((ast_t*)ast_data(r_child),
+      ast_childidx(r_child, 2), trait, open, open_type, type, opt);
+
+    if(branch != BRANCH_NEVER)
+      result = branch;
+
+    if(r_child != child)
+      ast_free_unattached(r_child);
+  }
+
+  return result;
+}
+
+// Combines the results of two branches of a union.
+static branch_t both_branches(branch_t a, branch_t b)
+{
+  if((a == BRANCH_DIFFERS) || (b == BRANCH_DIFFERS))
+    return BRANCH_DIFFERS;
+
+  return (a == BRANCH_NEVER) ? b : a;
+}
+
+// Like solve_branch, for a method of an interface, when `typeparam` is the type
+// parameter that the call is on. In the branch for the class of `method`, the
+// type parameter stands for that class with the same type arguments, and with
+// each capability that `constraint`, a part of the type parameter's constraint,
+// has it with. A branch where a check has no answer isn't left out.
+static branch_t solve_interface(ast_t* typeparam, ast_t* constraint,
+  deferred_reification_t* open, ast_t* open_type,
+  deferred_reification_t* method, ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(constraint))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      branch_t result = BRANCH_NEVER;
+
+      for(ast_t* child = ast_child(constraint); child != NULL;
+        child = ast_sibling(child))
+        result = both_branches(result, solve_interface(typeparam, child, open,
+          open_type, method, type, opt));
+
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(constraint);
+
+      if(unfolded == NULL)
+        return BRANCH_DIFFERS;
+
+      branch_t result = solve_interface(typeparam, unfolded, open, open_type,
+        method, type, opt);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* upper = typeparam_constraint(constraint);
+      return (upper != NULL) ? solve_interface(typeparam, upper, open,
+        open_type, method, type, opt) : BRANCH_DIFFERS;
+    }
+
+    case TK_NOMINAL:
+      break;
+
+    default:
+      return BRANCH_DIFFERS;
+  }
+
+  if((ast_t*)ast_data(constraint) != method_entity(method->ast))
+    return BRANCH_NEVER;
+
+  ast_t* arg = (method->type_typeargs == NULL) ? NULL :
+    ast_child(method->type_typeargs);
+
+  for(ast_t* c_arg = ast_child(ast_childidx(constraint, 2));
+    (c_arg != NULL) && (arg != NULL); c_arg = ast_sibling(c_arg))
+  {
+    bool stopped;
+
+    if(!is_eqtype_exact_noting_guard(c_arg, arg, &stopped, opt))
+      return stopped ? BRANCH_DIFFERS : BRANCH_NEVER;
+
+    arg = ast_sibling(arg);
+  }
+
+  ast_t* def = (ast_t*)ast_data(typeparam);
+  ast_t* typeparams = ast_from(def, TK_TYPEPARAMS);
+  ast_append(typeparams, ast_dup(def));
+  ast_t* typeargs = ast_from(def, TK_TYPEARGS);
+  ast_append(typeargs, ast_dup(constraint));
+
+  // Without the copies, these would take the types if they have no parent.
+  BUILD(interface, open->ast,
+    NODE(TK_NOMINAL, NONE TREE(ast_dup(ast_child(method_entity(open->ast))))
+      TREE(ast_dup(open->type_typeargs)) NODE(TK_BOX) NONE));
+  ast_setdata(interface, method_entity(open->ast));
+  ast_t* r_interface = reify(interface, typeparams, typeargs, opt, true);
+  branch_t result = BRANCH_NEVER;
+  bool stopped;
+
+  if(!is_subtype_ignore_cap_noting_guard(constraint, r_interface, &stopped,
+    opt))
+  {
+    if(stopped)
+      result = BRANCH_DIFFERS;
+  } else {
+    ast_t* r = reify(open_type, typeparams, typeargs, opt, true);
+    ast_t* r_type = reify(type, typeparams, typeargs, opt, true);
+    result = is_subtype(r_type, r, NULL, opt) ? BRANCH_AGREES :
+      BRANCH_DIFFERS;
+    ast_free_unattached(r);
+    ast_free_unattached(r_type);
+  }
+
+  ast_free_unattached(r_interface);
+  ast_free_unattached(interface);
+  ast_free_unattached(typeparams);
+  ast_free_unattached(typeargs);
+  return result;
+}
+
+// Whether the result of each method that `method` is joined from is a subtype
+// of `open_type`, the result of `open`, a method of a trait or an interface,
+// for a value that has both types. Leaves out `end` and the others after it.
+static branch_t solve_branches(deferred_reification_t* open, ast_t* open_type,
+  deferred_reification_t* method, deferred_other_t* end, ast_t* signature,
+  pass_opt_t* opt)
+{
+  ast_t* def = method_entity(method->ast);
+  branch_t result = BRANCH_DIFFERS;
+
+  if((ast_id(def) != TK_TRAIT) && (ast_id(def) != TK_INTERFACE))
+  {
+    ast_t* none = ast_from(def, TK_NONE);
+    ast_t* own = reify_one_method_def(method, method->ast, NULL, opt);
+    ast_t* renamed = with_typeparams_of(own, signature, opt);
+
+    if(ast_id(method_entity(open->ast)) == TK_TRAIT)
+      result = solve_provided(def,
+        (method->type_typeargs != NULL) ? method->type_typeargs : none,
+        method_entity(open->ast), open->type_typeargs, open_type,
+        ast_childidx(renamed, 4), opt);
+    else if((open->thistype != NULL) &&
+      (ast_id(open->thistype) == TK_TYPEPARAMREF) &&
+      (typeparam_constraint(open->thistype) != NULL))
+      result = solve_interface(open->thistype,
+        typeparam_constraint(open->thistype), open, open_type, method,
+        ast_childidx(renamed, 4), opt);
+
+    ast_free_unattached(renamed);
+    ast_free_unattached(own);
+    ast_free_unattached(none);
+  }
+
+  for(deferred_other_t* o = method->others; (o != end) &&
+    (result != BRANCH_DIFFERS); o = o->next)
+  {
+    result = both_branches(result, solve_branches(open, open_type, o->method,
+      NULL, signature, opt));
+  }
+
+  return result;
+}
+
+// Whether `type`, a result that names type parameters, holds each result of
+// `other` too. `T: (Integer[T] & Int)` has a branch for each type in Int. In
+// the one for U8, only U8 can be the T of Integer[T], so a T result is a U8
+// there.
+//
+// `type` is from a type that every value has, so it's right in a branch that is
+// left out too: P and Q can both be no Boxed[P] and no Boxed[Q], and (P | Q) a
+// Boxed[(P | Q)].
+static bool branches_give(ast_t* type, deferred_reification_t* method,
+  deferred_other_t* end, deferred_reification_t* other,
+  deferred_other_t* other_end, ast_t* signature, pass_opt_t* opt)
+{
+  token_id kind = ast_id(method_entity(method->ast));
+
+  if(((kind == TK_TRAIT) || (kind == TK_INTERFACE)) &&
+    (method->type_typeargs != NULL) &&
+    (ast_id(method->type_typeargs) == TK_TYPEARGS))
+  {
+    ast_t* own = reify_one_method_def(method, method->ast, NULL, opt);
+    ast_t* renamed = with_typeparams_of(own, signature, opt);
+    bool same = type_same_tree(ast_childidx(renamed, 4), type);
+    ast_free_unattached(renamed);
+    ast_free_unattached(own);
+
+    if(same && (solve_branches(method, type, other, other_end, signature,
+      opt) != BRANCH_DIFFERS))
+      return true;
+  }
+
+  for(deferred_other_t* o = method->others; o != end; o = o->next)
+  {
+    if(branches_give(type, o->method, NULL, other, other_end, signature, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// How many capabilities a receiver can't have for a method that needs `cap`.
+static int cap_strictness(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_ISO: return 4;
+    case TK_TRN: return 3;
+    case TK_REF:
+    case TK_VAL: return 2;
+    case TK_BOX: return 1;
+    default: return 0;
+  }
+}
+
+// Joins the kind of `other` and its capability into `signature`.
+// A receiver that satisfies the result satisfies both methods for a union. In
+// an intersection, only methods that the receiver satisfies count, so the
+// result is the capability that is easier to satisfy.
+static bool join_receivers(ast_t* signature, ast_t* other, token_id members_of)
+{
+  bool differ = false;
+
+  if((ast_id(signature) == TK_BE) && (ast_id(other) == TK_FUN))
+  {
+    ast_setid(signature, TK_FUN);
+    differ = true;
+  }
+
+  ast_t* cap = ast_child(signature);
+  token_id from = ast_id(cap);
+  token_id o_cap = ast_id(ast_child(other));
+  bool is_new = ast_id(signature) == TK_NEW;
+
+  if((!is_new && (ast_id(signature) != TK_FUN)) || (from == TK_AT) ||
+    (o_cap == TK_AT) || (from == o_cap))
+    return differ;
+
+  int strict = cap_strictness(from);
+  int o_strict = cap_strictness(o_cap);
+  token_id to = from;
+
+  if(is_new)
+  {
+    // The capability of a constructor is that of its result. No constructor
+    // gives both a ref and a val, but the order of the members can't decide.
+    if(strict == o_strict)
+      to = (members_of == TK_UNIONTYPE) ? TK_BOX : TK_TRN;
+    else if((strict > o_strict) == (members_of == TK_UNIONTYPE))
+      to = o_cap;
+  } else if(strict == o_strict) {
+    // One of them is ref and the other is val. A trn^ satisfies both.
+    if(members_of == TK_UNIONTYPE)
+      to = TK_TRN;
+  } else if((strict < o_strict) == (members_of == TK_UNIONTYPE)) {
+    to = o_cap;
+  }
+
+  if(to == from)
+    return differ;
+
+  ast_setid(cap, to);
+  return true;
+}
+
+// A method whose types join_types joins: `method` without `end` and the others
+// after it.
+typedef struct join_source_t
+{
+  deferred_reification_t* method;
+  deferred_other_t* end;
+
+  // With the type parameters of the signature that gets the types.
+  ast_t* signature;
+
+  // The conflicts between the methods that it is joined from, or NULL.
+  token_id* conflicts;
+} join_source_t;
+
+// A type to join, for one position of a signature.
+typedef struct join_item_t
+{
+  // NULL once the type of another item stands for this one.
+  ast_t* type;
+
+  // The conflict in the source of the type. Such a type doesn't exist.
+  token_id conflict;
+
+  // The item whose type stands for this one. An item that still has its own
+  // type stands for itself.
+  size_t into;
+} join_item_t;
+
+// Whether `open`, a result that names type parameters, holds each result that
+// `b` stands for, or one that is the same as the type of `b`. `a` and `b` are
+// items of `sources`, members of an intersection, and `open` is from `a`.
+static bool branches_cover(join_source_t* sources, join_item_t* items,
+  size_t count, size_t a, size_t b, ast_t* signature, pass_opt_t* opt)
+{
+  ast_t* open = items[a].type;
+
+  if(!type_has_typeparamref(open))
+    return false;
+
+  bool all = true;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    if(items[j].into != b)
+      continue;
+
+    bool covers = false;
+
+    for(size_t i = 0; !covers && (i < count); i++)
+    {
+      covers = (items[i].into == a) &&
+        branches_give(open, sources[i].method, sources[i].end,
+          sources[j].method, sources[j].end, signature, opt);
+    }
+
+    if(!covers)
+      all = false;
+    else if(type_same_tree(type_at(sources[j].signature, 0), items[b].type))
+      return true;
+  }
+
+  return all;
+}
+
+// Whether `a` is enough without `b` for position `i`: a result that includes
+// the other one in a union, and that the other one includes in an intersection.
+// For a parameter, it's the other way around, and an argument is consumed.
+static bool is_enough(ast_t* a, ast_t* b, size_t i, token_id kind,
+  pass_opt_t* opt)
+{
+  if(i == 0)
+    return result_is_enough(a, b, kind, opt);
+
+  return (kind == TK_ISECTTYPE) ? takes_fewer(a, b, opt) :
+    takes_fewer(b, a, opt);
+}
+
+// Joins item `b` into item `a` if some type stands for both.
+static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
+  size_t a, size_t b, size_t i, token_id kind, ast_t* signature,
+  pass_opt_t* opt)
+{
+  ast_t* type = items[a].type;
+  ast_t* other = items[b].type;
+  ast_t* joined;
+
+  if(type_same_tree(type, other))
+  {
+    joined = type;
+  } else {
+    joined = type_join(opt, kind, type, other);
+
+    if(joined == NULL)
+    {
+      bool branches = (i == 0) && (kind == TK_ISECTTYPE);
+
+      if(is_enough(type, other, i, kind, opt) || (branches &&
+        branches_cover(sources, items, count, a, b, signature, opt)))
+        joined = type;
+      else if(is_enough(other, type, i, kind, opt) || (branches &&
+        branches_cover(sources, items, count, b, a, signature, opt)))
+        joined = other;
+      else
+        return false;
     }
   }
 
-  ast_free_unattached(renamed);
-  return differ;
+  if(joined != type)
+    ast_free_unattached(type);
+
+  if(joined != other)
+    ast_free_unattached(other);
+
+  items[a].type = joined;
+  items[b].type = NULL;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    if(items[j].into == b)
+      items[j].into = a;
+  }
+
+  return true;
+}
+
+// Whether `type` is what joining it with `other` gives.
+static bool join_gives(ast_t* type, ast_t* other, token_id kind,
+  pass_opt_t* opt)
+{
+  ast_t* joined = type_join(opt, kind, type, other);
+  bool gives = (joined != NULL) && type_same_tree(joined, type);
+  ast_free_unattached(joined);
+  return gives;
+}
+
+// Whether `type` also stands for the type at position `i` of `source`, whose
+// methods have a conflict there, when a union or an intersection has both. In a
+// union, it has to be another way to write the type of each of those methods,
+// as Two[A, A] is for Two[A, F64] in an `iftype A <: F64`. An intersection
+// needs a result that fits each member of an intersection, and any member of a
+// union.
+static bool solves_conflict(ast_t* type, join_source_t* source,
+  ast_t* signature, size_t i, token_id members_of, pass_opt_t* opt)
+{
+  deferred_reification_t* method = source->method;
+  deferred_other_t* run = NULL;
+
+  for(deferred_other_t* o = method->others; o != source->end; o = o->next)
+  {
+    if((run == NULL) || (run->members_of != o->members_of))
+      run = o;
+  }
+
+  if(run == NULL)
+  {
+    ast_t* own = reify_one_method_def(method, method->ast, NULL, opt);
+
+    // join_types leaves out a method with another number of parameters.
+    bool solves = type_count(own) != type_count(signature);
+
+    if(!solves)
+    {
+      ast_t* renamed = with_typeparams_of(own, signature, opt);
+      ast_t* own_type = type_at(renamed, i);
+
+      if(members_of == TK_UNIONTYPE)
+        solves = join_gives(type, own_type, TK_UNIONTYPE, opt) &&
+          join_gives(type, own_type, TK_ISECTTYPE, opt);
+      else
+        solves = is_subtype_exact_dontcare(type, own_type, opt);
+
+      ast_free_unattached(renamed);
+    }
+
+    ast_free_unattached(own);
+    return solves;
+  }
+
+  bool all = (members_of == TK_UNIONTYPE) || (run->members_of == TK_ISECTTYPE);
+  join_source_t before = {method, run, NULL, NULL};
+  bool solves = solves_conflict(type, &before, signature, i, members_of, opt);
+
+  for(deferred_other_t* o = run; (o != source->end) && (solves == all);
+    o = o->next)
+  {
+    join_source_t other = {o->method, NULL, NULL, NULL};
+    solves = solves_conflict(type, &other, signature, i, members_of, opt);
+  }
+
+  return solves;
+}
+
+// A conflict between members of an intersection concerns each argument, and one
+// between members of a union only some.
+static token_id worst_conflict(token_id a, token_id b)
+{
+  return ((a == TK_ISECTTYPE) || (b == TK_NONE)) ? a : b;
+}
+
+// Makes an item for the type at position `i` of each of `sources`. An item
+// stands for the later ones with the same type. `order` gets the ones that are
+// left, without the types that don't exist. Returns how many there are.
+static size_t make_items(join_source_t* sources, join_item_t* items,
+  size_t* order, size_t count, size_t i)
+{
+  size_t left = 0;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    ast_t* type = type_at(sources[j].signature, i);
+    items[j].type = NULL;
+    items[j].conflict = (sources[j].conflicts != NULL) ?
+      sources[j].conflicts[i] : TK_NONE;
+    items[j].into = j;
+
+    if(!is_value_type(type))
+      continue;
+
+    if(items[j].conflict == TK_NONE)
+    {
+      size_t same = 0;
+
+      while((same < left) && !type_same_tree(items[order[same]].type, type))
+        same++;
+
+      if(same < left)
+      {
+        items[j].into = order[same];
+        continue;
+      }
+
+      order[left++] = j;
+    }
+
+    items[j].type = ast_dup(type);
+  }
+
+  return left;
+}
+
+// Joins the types at position `i` of `sources`, the methods of members of a
+// union or an intersection, and puts the result in `signature`. A union needs
+// an argument that every member takes, and gives a result that any member can
+// give. An intersection is the other way around. If no type stands for all of
+// them, `signature` gets the first one that's left, and this returns the
+// conflict. A parameter of a union's methods gets an intersection of the types
+// then, which has no values, for the checks that need what each member takes.
+//
+// Two types can have no join while a third one makes one of them redundant. So
+// this isn't a conflict before no two of the types that are left join.
+static token_id join_types_at(ast_t* signature, join_source_t* sources,
+  size_t count, size_t i, token_id members_of, bool* changed, pass_opt_t* opt)
+{
+  token_id kind = join_kind(members_of, i);
+  size_t size = count * sizeof(join_item_t);
+  join_item_t* items = (join_item_t*)ponyint_pool_alloc_size(size);
+  size_t* order = (size_t*)ponyint_pool_alloc_size(count * sizeof(size_t));
+  size_t total = make_items(sources, items, order, count, i);
+  size_t left = total;
+  bool again = true;
+
+  while(again && (left > 1))
+  {
+    again = false;
+
+    for(size_t a = 0; a < total; a++)
+    {
+      for(size_t b = a + 1; b < total; b++)
+      {
+        if((items[order[a]].type != NULL) && (items[order[b]].type != NULL) &&
+          join_items(sources, items, count, order[a], order[b], i, kind,
+            signature, opt))
+        {
+          left--;
+          again = true;
+        }
+      }
+    }
+  }
+
+  ponyint_pool_free_size(count * sizeof(size_t), order);
+  token_id conflict = TK_NONE;
+
+  if(left > 1)
+    conflict = members_of;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    if((items[j].type == NULL) || (items[j].conflict == TK_NONE))
+      continue;
+
+    // An intersection takes what any member takes, so the other ones are enough
+    // for a parameter.
+    bool solved = (members_of == TK_ISECTTYPE) && (i != 0) && (left > 0);
+
+    for(size_t a = 0; !solved && (a < count); a++)
+    {
+      solved = (items[a].type != NULL) && (items[a].conflict == TK_NONE) &&
+        solves_conflict(items[a].type, &sources[j], signature, i, members_of,
+          opt);
+    }
+
+    if(!solved)
+      conflict = worst_conflict(conflict, items[j].conflict);
+
+    if(solved || ((left > 0) && (kind == TK_UNIONTYPE)))
+    {
+      ast_free_unattached(items[j].type);
+      items[j].type = NULL;
+    }
+  }
+
+  ast_t* type = type_at(signature, i);
+  ast_t* joined = NULL;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    if(items[j].type == NULL)
+      continue;
+
+    if(joined == NULL)
+    {
+      joined = items[j].type;
+      continue;
+    }
+
+    // Equivalent types can both be structs or bare types, which no
+    // intersection can have. One is enough then.
+    if((i != 0) && (kind == TK_ISECTTYPE) &&
+      !types_are_equivalent(joined, items[j].type, opt))
+    {
+      ast_t* both = ast_from(joined, TK_ISECTTYPE);
+      append_isect_members(both, joined);
+      append_isect_members(both, items[j].type);
+      ast_free_unattached(joined);
+      joined = both;
+    }
+
+    ast_free_unattached(items[j].type);
+  }
+
+  ponyint_pool_free_size(size, items);
+
+  if(type_same_tree(type, joined))
+  {
+    ast_free_unattached(joined);
+  } else {
+    ast_replace(&type, joined);
+    *changed = true;
+  }
+
+  return conflict;
+}
+
+// Joins each of `sources` into `signature`, which has the types of the first
+// one. `conflicts` gets the conflict for each type. Leaves out a method with
+// another number of parameters. Returns whether a type or the receiver changed.
+static bool join_types(ast_t* signature, token_id* conflicts,
+  join_source_t* sources, size_t count, token_id members_of, pass_opt_t* opt)
+{
+  size_t types = type_count(signature);
+  size_t used = 0;
+  bool changed = false;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    if(type_count(sources[j].signature) != types)
+      continue;
+
+    join_source_t source = sources[j];
+    source.signature = with_typeparams_of(source.signature, signature, opt);
+    sources[used++] = source;
+
+    if(j > 0)
+      changed = join_receivers(signature, source.signature, members_of) ||
+        changed;
+  }
+
+  for(size_t i = 0; i < types; i++)
+  {
+    conflicts[i] = TK_NONE;
+
+    // A constructor gives the type parameter that it's called on.
+    if(is_value_type(type_at(signature, i)) &&
+      ((i != 0) || (ast_id(signature) != TK_NEW)))
+      conflicts[i] = join_types_at(signature, sources, used, i, members_of,
+        &changed, opt);
+  }
+
+  for(size_t j = 0; j < used; j++)
+    ast_free_unattached(sources[j].signature);
+
+  return changed;
 }
 
 // deferred_reify_method_def_apart, without the types of `deferred->others`.
@@ -2394,125 +3156,95 @@ static ast_t* reify_one_method_def(deferred_reification_t* deferred, ast_t* ast,
   return r_ast;
 }
 
-static void join_others(deferred_reification_t* deferred, pass_opt_t* opt);
-
-// Whether the type at index `i` of `joined` also stands for the one of
-// `method`, as Two[A, A] does for Two[A, F64] in an `iftype A <: F64`.
-static bool joined_covers(ast_t* joined, size_t i, ast_t* method,
-  token_id members_of, pass_opt_t* opt)
-{
-  // join_signatures leaves out a method like that.
-  if(type_count(method) != type_count(joined))
-    return true;
-
-  ast_t* renamed = with_typeparams_of(method, joined, opt);
-  ast_t* type = type_at(joined, i);
-  ast_t* both = type_join(opt, join_kind(members_of, i), type,
-    type_at(renamed, i));
-  bool covers = (both != NULL) && type_same_tree(both, type);
-  ast_free_unattached(both);
-  ast_free_unattached(renamed);
-  return covers;
-}
-
-// Whether joined_covers holds for each method that `deferred` is joined from.
-// `other` is as in joined_signature.
-static bool joined_covers_all(ast_t* joined, size_t i,
-  deferred_reification_t* deferred, ast_t* other, token_id members_of,
-  pass_opt_t* opt)
-{
-  ast_t* own = reify_one_method_def(deferred, deferred->ast, other, opt);
-  bool covers = joined_covers(joined, i, own, members_of, opt);
-  ast_free_unattached(own);
-
-  for(deferred_other_t* o = deferred->others; covers && (o != NULL);
-    o = o->next)
-    covers = joined_covers_all(joined, i, o->method, other, o->members_of, opt);
-
-  return covers;
-}
-
-static bool same_types(ast_t* a, ast_t* b)
-{
-  size_t count = type_count(a);
-
-  for(size_t i = 0; i < count; i++)
-  {
-    if(!type_same_tree(type_at(a, i), type_at(b, i)))
-      return false;
-  }
-
-  return true;
-}
-
-static bool has_conflict(token_id* conflicts, size_t count)
-{
-  for(size_t i = 0; i < count; i++)
-  {
-    if(conflicts[i] != TK_NONE)
-      return true;
-  }
-
-  return false;
-}
-
 // The signature of `deferred` with the types of its others, for a comparison
 // with a method of the type `other`. The caller frees it and `*conflicts`.
 static ast_t* joined_signature(deferred_reification_t* deferred, ast_t* other,
   token_id** conflicts, pass_opt_t* opt)
 {
-  ast_t* own = reify_one_method_def(deferred, deferred->ast, other, opt);
-  ast_t* joined = ast_dup(own);
-  size_t count = type_count(joined);
-  *conflicts = conflicts_alloc(count);
-  bool again = true;
+  ast_t* joined = reify_one_method_def(deferred, deferred->ast, other, opt);
+  size_t types = type_count(joined);
+  *conflicts = conflicts_alloc(types);
+  deferred_other_t* run = deferred->others;
 
-  // join_signatures compares two members at a time. A conflict between two of
-  // them doesn't matter if a third one has a more specific type than both, so
-  // join them all again with what they gave.
-  while(again)
+  // The others can be members of an intersection and then members of a union
+  // that it's in. Join each run of members of one type.
+  while(run != NULL)
   {
-    ast_t* before = ast_dup(joined);
+    size_t count = 1;
+    deferred_other_t* end = run;
 
-    for(size_t i = 0; i < count; i++)
-      (*conflicts)[i] = TK_NONE;
+    for(; (end != NULL) && (end->members_of == run->members_of);
+      end = end->next)
+      count++;
 
-    join_signatures(joined, *conflicts, own, NULL, deferred->others->members_of,
-      opt);
+    size_t size = count * sizeof(join_source_t);
+    join_source_t* sources = (join_source_t*)ponyint_pool_alloc_size(size);
+    ast_t** signatures = (ast_t**)ponyint_pool_alloc_size(
+      count * sizeof(ast_t*));
+    signatures[0] = ast_dup(joined);
+    join_source_t first = {deferred, run, signatures[0], *conflicts};
+    sources[0] = first;
+    size_t j = 1;
 
-    for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)
+    for(deferred_other_t* o = run; o != end; o = o->next)
     {
       join_others(o->method, opt);
-      ast_t* signature = deferred_reify_method_def_apart(o->method,
+      signatures[j] = deferred_reify_method_def_apart(o->method,
         o->method->ast, other, opt);
-      join_signatures(joined, *conflicts, signature, o->method->conflicts,
-        o->members_of, opt);
-      ast_free_unattached(signature);
+      join_source_t source = {o->method, NULL, signatures[j],
+        o->method->conflicts};
+      sources[j] = source;
+      j++;
     }
 
-    again = has_conflict(*conflicts, count) && !same_types(before, joined);
-    ast_free_unattached(before);
+    token_id* run_conflicts = conflicts_alloc(types);
+    join_types(joined, run_conflicts, sources, count, run->members_of, opt);
+    conflicts_free(*conflicts, types);
+    *conflicts = run_conflicts;
+
+    for(j = 0; j < count; j++)
+      ast_free_unattached(signatures[j]);
+
+    ponyint_pool_free_size(count * sizeof(ast_t*), signatures);
+    ponyint_pool_free_size(size, sources);
+    run = end;
   }
 
-  // The methods that one of the others is joined from can have a conflict that
-  // the type of another member solves.
-  for(size_t i = 0; i < count; i++)
-  {
-    if(((*conflicts)[i] != TK_NONE) &&
-      joined_covers_all(joined, i, deferred, other,
-        deferred->others->members_of, opt))
-      (*conflicts)[i] = TK_NONE;
-  }
-
-  ast_free_unattached(own);
   return joined;
+}
+
+// The receiver of the first of the others of `deferred`, or the receiver's type
+// arguments, that mentions one of `typeparams`. NULL if none does.
+static ast_t* other_that_mentions(deferred_reification_t* deferred,
+  ast_t* typeparams)
+{
+  for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)
+  {
+    if(mentions_any(o->method->thistype, typeparams))
+      return o->method->thistype;
+
+    if(mentions_any(o->method->type_typeargs, typeparams))
+      return o->method->type_typeargs;
+
+    ast_t* found = other_that_mentions(o->method, typeparams);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
 }
 
 static void join_others(deferred_reification_t* deferred, pass_opt_t* opt)
 {
-  if((deferred->others != NULL) && (deferred->joined == NULL))
-    deferred->joined = joined_signature(deferred, NULL, &deferred->conflicts,
-      opt);
+  if((deferred->others == NULL) || (deferred->joined != NULL))
+    return;
+
+  // Inside `fun foo[B](x: B)`, the B in a member J[B] of the receiver isn't the
+  // one that a call to `foo` has a type argument for.
+  ast_t* other = other_that_mentions(deferred, ast_childidx(deferred->ast, 2));
+  deferred->joined = joined_signature(deferred, other, &deferred->conflicts,
+    opt);
 }
 
 void deferred_reify_changed(deferred_reification_t* deferred)
@@ -2526,21 +3258,329 @@ void deferred_reify_changed(deferred_reification_t* deferred)
   deferred->joined = NULL;
 }
 
-void deferred_reify_add_other(deferred_reification_t* deferred,
+// Whether a type parameter of the method `other` has another constraint or
+// another default than the one of `signature` at the same position. With
+// `only_defaults`, the constraints don't count. The methods have as many type
+// parameters.
+static bool typeparams_differ(ast_t* signature, ast_t* other,
+  bool only_defaults, pass_opt_t* opt)
+{
+  if(ast_id(ast_childidx(signature, 2)) == TK_NONE)
+    return false;
+
+  ast_t* renamed = with_typeparams_of(other, signature, opt);
+  ast_t* a = ast_child(ast_childidx(signature, 2));
+  ast_t* b = ast_child(ast_childidx(renamed, 2));
+  bool differ = false;
+
+  while(!differ && (a != NULL) && (b != NULL))
+  {
+    differ = !type_same_tree(ast_childidx(a, 2), ast_childidx(b, 2)) ||
+      (!only_defaults &&
+      (!type_same_tree(ast_childidx(a, 1), ast_childidx(b, 1)) ||
+      (is_constructable(a) != is_constructable(b))));
+    a = ast_sibling(a);
+    b = ast_sibling(b);
+  }
+
+  ast_free_unattached(renamed);
+  return differ;
+}
+
+// Whether the result or the type of a parameter mentions `this` in `method`, or
+// in one that it's joined from.
+static bool signature_mentions_this(deferred_reification_t* method)
+{
+  size_t count = type_count(method->ast);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(type_contains_thistype(type_at(method->ast, i)))
+      return true;
+  }
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    if(signature_mentions_this(o->method))
+      return true;
+  }
+
+  return false;
+}
+
+bool deferred_reify_is_same_method(deferred_reification_t* a,
+  deferred_reification_t* b)
+{
+  return (a->ast == b->ast) &&
+    ((a->type_typeargs == NULL) == (b->type_typeargs == NULL)) &&
+    ((a->type_typeargs == NULL) ||
+    type_same_tree(a->type_typeargs, b->type_typeargs));
+}
+
+// Whether `method`, or one that it's joined from, is not from a trait or an
+// interface.
+static bool has_class_method(deferred_reification_t* method)
+{
+  token_id entity = ast_id(method_entity(method->ast));
+
+  if((entity != TK_TRAIT) && (entity != TK_INTERFACE))
+    return true;
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    if(has_class_method(o->method))
+      return true;
+  }
+
+  return false;
+}
+
+// Far more than the members in ordinary code need.
+#define TYPEARGS_WALK_BUDGET 256
+
+// `method`, joined with the first `count` of its others.
+typedef struct joined_part_t
+{
+  deferred_reification_t* method;
+  size_t count;
+} joined_part_t;
+
+static joined_part_t all_parts(deferred_reification_t* method)
+{
+  joined_part_t part = {method, 0};
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+    part.count++;
+
+  return part;
+}
+
+// The last of the others in `part`, or NULL if it has none.
+static deferred_other_t* last_other(joined_part_t part)
+{
+  if(part.count == 0)
+    return NULL;
+
+  deferred_other_t* o = part.method->others;
+
+  for(size_t i = 1; i < part.count; i++)
+    o = o->next;
+
+  return o;
+}
+
+// Whether `b` certainly takes all the type arguments that `a` takes. They have
+// to fit every member of a union, and one member of an intersection.
+//
+// Types that repeat others can have exponentially many members. So this gives
+// up, with false, after `budget` pairs.
+static bool takes_typeargs_of(joined_part_t b, joined_part_t a, size_t* budget,
+  pass_opt_t* opt)
+{
+  if(*budget == 0)
+    return false;
+
+  (*budget)--;
+  deferred_other_t* a_last = last_other(a);
+  deferred_other_t* b_last = last_other(b);
+  joined_part_t a_first = {a.method, a.count - 1};
+  joined_part_t b_first = {b.method, b.count - 1};
+
+  if((a_last != NULL) && (a_last->members_of == TK_ISECTTYPE))
+    return takes_typeargs_of(b, a_first, budget, opt) &&
+      takes_typeargs_of(b, all_parts(a_last->method), budget, opt);
+
+  if((b_last != NULL) && (b_last->members_of == TK_UNIONTYPE))
+    return takes_typeargs_of(b_first, a, budget, opt) &&
+      takes_typeargs_of(all_parts(b_last->method), a, budget, opt);
+
+  if((a_last != NULL) && (takes_typeargs_of(b, a_first, budget, opt) ||
+    takes_typeargs_of(b, all_parts(a_last->method), budget, opt)))
+    return true;
+
+  if((b_last != NULL) && (takes_typeargs_of(b_first, a, budget, opt) ||
+    takes_typeargs_of(all_parts(b_last->method), a, budget, opt)))
+    return true;
+
+  if((a_last != NULL) || (b_last != NULL))
+    return false;
+
+  ast_t* a_def = deferred_reify_own_def(a.method, NULL, opt);
+  ast_t* b_def = deferred_reify_own_def(b.method, NULL, opt);
+  bool same = !typeparams_differ(a_def, b_def, false, opt);
+  ast_free_unattached(a_def);
+  ast_free_unattached(b_def);
+  return same;
+}
+
+// Whether a call on a member of a union or an intersection with the method
+// `other` can take other type arguments than `deferred` says, or gets other
+// default type arguments.
+static bool other_changes_typeargs(deferred_reification_t* deferred,
   ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
   token_id members_of, pass_opt_t* opt)
+{
+  if(ast_id(ast_childidx(deferred->ast, 2)) == TK_NONE)
+    return false;
+
+  bool joined = (deferred->others != NULL) || (other->others != NULL);
+
+  if(typeparams_differ(signature, other_signature, joined, opt))
+    return true;
+
+  if(!joined)
+    return false;
+
+  size_t budget = TYPEARGS_WALK_BUDGET;
+  joined_part_t a = all_parts(deferred);
+  joined_part_t b = all_parts(other);
+
+  return (members_of == TK_UNIONTYPE) ?
+    !takes_typeargs_of(b, a, &budget, opt) :
+    !takes_typeargs_of(a, b, &budget, opt);
+}
+
+static bool are_same_joined(deferred_reification_t* a,
+  deferred_reification_t* b)
+{
+  if(!deferred_reify_is_same_method(a, b))
+    return false;
+
+  deferred_other_t* oa = a->others;
+  deferred_other_t* ob = b->others;
+
+  while((oa != NULL) && (ob != NULL))
+  {
+    if((oa->members_of != ob->members_of) ||
+      !are_same_joined(oa->method, ob->method))
+      return false;
+
+    oa = oa->next;
+    ob = ob->next;
+  }
+
+  return oa == ob;
+}
+
+// Whether `other`, of a member of an intersection with `deferred`, has a method
+// of a class that `deferred` doesn't have. A class can tell which type
+// arguments another member has, see branches_cover.
+static bool adds_class_method(deferred_reification_t* deferred,
+  deferred_reification_t* other)
+{
+  if(other->ast != deferred->ast)
+    return has_class_method(other);
+
+  for(deferred_other_t* o = other->others; o != NULL; o = o->next)
+  {
+    if((o->members_of != TK_ISECTTYPE) || !has_class_method(o->method))
+      continue;
+
+    deferred_other_t* has = deferred->others;
+
+    while((has != NULL) && ((has->members_of != TK_ISECTTYPE) ||
+      !are_same_joined(has->method, o->method)))
+      has = has->next;
+
+    if(has == NULL)
+      return true;
+  }
+
+  return false;
+}
+
+// Joins the types of `other` into `signature`, which has those of `deferred`.
+// Returns whether that changed any. Sets `conflict` if two types don't join.
+static bool join_other(deferred_reification_t* deferred, ast_t* signature,
+  deferred_reification_t* other, ast_t* other_signature, token_id members_of,
+  bool* conflict, pass_opt_t* opt)
 {
   join_others(other, opt);
   size_t count = type_count(signature);
   token_id* conflicts = conflicts_alloc(count);
-  bool differ = join_signatures(signature, conflicts, other_signature,
-    other->conflicts, members_of, opt);
-  conflicts_free(conflicts, count);
+  ast_t* before = ast_dup(signature);
+  join_source_t sources[] =
+  {
+    {deferred, NULL, before, NULL},
+    {other, NULL, other_signature, other->conflicts}
+  };
+  bool changed = join_types(signature, conflicts, sources, 2, members_of, opt);
+  ast_free_unattached(before);
 
-  if(!differ)
+  for(size_t i = 0; i < count; i++)
+    *conflict = *conflict || (conflicts[i] != TK_NONE);
+
+  conflicts_free(conflicts, count);
+  return changed;
+}
+
+// Whether `other` can matter next to `deferred` even if it doesn't change the
+// types in the signature.
+static bool other_matters(deferred_reification_t* deferred, ast_t* signature,
+  deferred_reification_t* other, ast_t* other_signature, token_id members_of,
+  pass_opt_t* opt)
+{
+  // The caller can still change what `this` is in the types of both.
+  return ((members_of == TK_ISECTTYPE) && adds_class_method(deferred, other)) ||
+    (ast_id(deferred_reify_can_error(other)) !=
+    ast_id(deferred_reify_can_error(deferred))) ||
+    other_changes_typeargs(deferred, signature, other, other_signature,
+    members_of, opt) ||
+    (((other->others != NULL) ||
+    !deferred_reify_is_same_method(other, deferred)) &&
+    (signature_mentions_this(other) || signature_mentions_this(deferred)));
+}
+
+// Whether `other` alone gives what `deferred` and `other` give together, like
+// for `A` after `(A & B)` in a union. Only if they have the same method, so
+// that it doesn't change which one stays.
+static bool other_is_enough(deferred_reification_t* deferred, ast_t* signature,
+  deferred_reification_t* other, ast_t* other_signature, token_id members_of,
+  pass_opt_t* opt)
+{
+  if((deferred->others == NULL) ||
+    !deferred_reify_is_same_method(deferred, other) ||
+    other_matters(other, other_signature, deferred, signature, members_of, opt))
+    return false;
+
+  bool conflict = false;
+  ast_t* joined = ast_dup(other_signature);
+  bool changed = join_other(other, joined, deferred, signature, members_of,
+    &conflict, opt);
+  ast_free_unattached(joined);
+  return !changed && !conflict;
+}
+
+bool deferred_reify_add_other(deferred_reification_t* deferred,
+  ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
+  token_id members_of, pass_opt_t* opt)
+{
+  // `signature` doesn't have the types of all the methods after a conflict, so
+  // it can't tell whether a later one adds anything.
+  deferred->had_conflict = deferred->had_conflict || other->had_conflict;
+  bool differ = false;
+  bool enough = !deferred->had_conflict && other_is_enough(deferred, signature,
+    other, other_signature, members_of, opt);
+
+  if(!deferred->had_conflict)
+    differ = join_other(deferred, signature, other, other_signature, members_of,
+      &deferred->had_conflict, opt);
+
+  if(!deferred->had_conflict && !differ &&
+    !other_matters(deferred, signature, other, other_signature, members_of,
+    opt))
   {
     deferred_reify_free(other);
-    return;
+    return false;
+  }
+
+  if(enough)
+  {
+    deferred_reification_t last = *deferred;
+    *deferred = *other;
+    *other = last;
+    deferred_reify_free(other);
+    return true;
   }
 
   deferred_reify_changed(deferred);
@@ -2553,6 +3593,47 @@ void deferred_reify_add_other(deferred_reification_t* deferred,
   (*last)->method = other;
   (*last)->members_of = members_of;
   (*last)->next = NULL;
+
+  // The members of a union in a union are members of the outer one, and the
+  // same goes for an intersection. A group of them can have a conflict that the
+  // whole type doesn't have.
+  for(deferred_other_t* o = other->others; o != NULL; o = o->next)
+  {
+    if(o->members_of != members_of)
+      return false;
+  }
+
+  if(other->others != NULL)
+  {
+    deferred_reify_changed(other);
+    (*last)->next = other->others;
+    other->others = NULL;
+  }
+
+  return false;
+}
+
+ast_t* deferred_reify_own_def(deferred_reification_t* deferred, ast_t* other,
+  pass_opt_t* opt)
+{
+  return reify_one_method_def(deferred, deferred->ast, other, opt);
+}
+
+ast_t* deferred_reify_can_error(deferred_reification_t* deferred)
+{
+  ast_t* can_error = ast_childidx(deferred->ast, 6);
+
+  for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)
+  {
+    ast_t* other = deferred_reify_can_error(o->method);
+
+    // A value of a union can have the method of any member. One of an
+    // intersection has a single method, which has to follow every member's.
+    if((ast_id(other) == TK_QUESTION) == (o->members_of == TK_UNIONTYPE))
+      can_error = other;
+  }
+
+  return can_error;
 }
 
 bool deferred_reify_result_conflict(deferred_reification_t* deferred,
@@ -2614,6 +3695,7 @@ deferred_reification_t* deferred_reify_dup(deferred_reification_t* deferred)
   copy->others = NULL;
   copy->joined = NULL;
   copy->conflicts = NULL;
+  copy->had_conflict = deferred->had_conflict;
   deferred_other_t** last = &copy->others;
 
   for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)

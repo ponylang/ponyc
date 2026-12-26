@@ -43,6 +43,10 @@ class WideTuple[X: Any val]
   fun box get(): (C val, U64) iftype X <: U8 => (recover val C end, 32)
   fun box get(): ((C box, U64) | None) => None
 
+// A union with this one has a result that isn't a tuple.
+class NoTuple
+  fun box get(): ((C box, U64) | None) => None
+
 interface First[X: Any val]
   fun box get(): U64 iftype X <: String => 1
   fun box get(): U64 => 1
@@ -57,9 +61,9 @@ class Both is (First[String] & Second[String])
 class K
 
 class Holder
-  let f: (Viewed | WideTuple[U8])
+  let f: (Viewed | WideTuple[U8] | NoTuple)
 
-  new create(f': (Viewed | WideTuple[U8])) => f = f'
+  new create(f': (Viewed | WideTuple[U8] | NoTuple)) => f = f'
 
   fun box field(): U64 =>
     Take.number(@addressof_signature_object(f, addressof f.get))
@@ -91,10 +95,12 @@ primitive Take
   fun field(x: Holder val): U64 =>
     x.field()
 
-  fun viewpoint[V: C #read](x: (V->Viewed ref | WideTuple[U8] val)): U64 =>
+  fun viewpoint[V: C #read](
+    x: (V->Viewed ref | WideTuple[U8] val | NoTuple val)): U64
+  =>
     number(@addressof_signature_object(x, addressof x.get))
 
-  fun tuples(x: (Viewed ref | WideTuple[U8] ref)): U64 =>
+  fun tuples(x: (Viewed ref | WideTuple[U8] ref | NoTuple ref)): U64 =>
     number(@addressof_signature_object(x, addressof x.get))
 
   // Both members of each intersection are the same type with these type

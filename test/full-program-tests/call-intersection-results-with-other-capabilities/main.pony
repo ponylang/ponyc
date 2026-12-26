@@ -4,8 +4,8 @@ class R
   new create(n': U8) =>
     n = n'
 
-interface AnyVal
-  fun box get(): Any val
+interface AnyBox
+  fun box get(): Any box
   fun box one() => None
 
 interface RefPair
@@ -77,21 +77,19 @@ primitive Aliases
 
 actor Main
   new create(env: Env) =>
-    env.out.print(any_val(C).string())
-    env.out.print(any_val_swapped(C).string())
+    env.out.print(any_box(C).string())
+    env.out.print(any_box_swapped(C).string())
     env.out.print(pair_or_none(C).string())
     env.out.print(pair_or_none_swapped(C).string())
     env.out.print(Aliases.first(MakesADE).string())
     env.out.print(Aliases.last(MakesADE).string())
 
-  fun any_val(x: (AnyVal ref & RefPair ref)): U8 =>
+  fun any_box(x: (AnyBox ref & RefPair ref)): U8 =>
     match x.get()
-    | (let r: R val, let u: U8) => r.n + u
-    else
-      0
+    | (let r: R ref, let u: U8) => r.n + u
     end
 
-  fun any_val_swapped(x: (RefPair ref & AnyVal ref)): U8 =>
+  fun any_box_swapped(x: (RefPair ref & AnyBox ref)): U8 =>
     match x.get()
     | (let r: R ref, let u: U8) => r.n + u
     end

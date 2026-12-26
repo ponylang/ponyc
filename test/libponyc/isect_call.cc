@@ -3,6 +3,7 @@
 
 #include <pkg/package.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -64,6 +65,35 @@ static std::string repeated_types(const char* before, const char* after,
   }
 
   return src;
+}
+
+// `members` in each order, with `op` between them. For three members, also with
+// two of them in a group.
+static std::vector<std::string> in_each_order(std::vector<std::string> members,
+  const std::string& op)
+{
+  std::vector<std::string> types;
+  std::sort(members.begin(), members.end());
+
+  do
+  {
+    std::string type;
+
+    for(const std::string& member : members)
+      type += (type.empty() ? "" : op) + member;
+
+    types.push_back("(" + type + ")");
+
+    if(members.size() == 3)
+    {
+      types.push_back("((" + members[0] + op + members[1] + ")" + op +
+        members[2] + ")");
+      types.push_back("(" + members[0] + op + "(" + members[1] + op +
+        members[2] + "))");
+    }
+  } while(std::next_permutation(members.begin(), members.end()));
+
+  return types;
 }
 
 static const char* const repeated_members =
@@ -214,21 +244,25 @@ TEST_F(IsectCallTest, AnyMemberATypeParameterCanCall)
   DO(check_every_capability("", "", "fun f[X: $T](x: X) => $X.m()"));
 }
 
-TEST_F(IsectCallTest, FirstCallableMemberDecidesTheParameters)
+TEST_F(IsectCallTest, ArgumentOfAnyCallableMemberIsValid)
 {
-  // The receiver can call both methods, so the call uses I1's, which takes a
-  // U8.
+  // The receiver can call both methods, so its method takes a U8 and a String.
   const char* decls =
     "interface I1\n  fun box m(x: U8): U8\n  fun one()\n"
     "interface I2\n  fun ref m(x: String): (U8 | None)\n  fun two()\n"
     "primitive P\n";
 
   TEST_COMPILE((std::string(decls) +
-    "  fun f(x: (I1 ref & I2 ref)): U8 => x.m(1)").c_str());
+    "  fun f(x: (I1 ref & I2 ref)): U8 => x.m(1)\n"
+    "  fun g(x: (I1 ref & I2 ref)): U8 => x.m(\"\")\n"
+    "  fun h(x: (I2 ref & I1 ref)): U8 => x.m(\"\")").c_str());
 
   // It can't call I2's on a box.
   TEST_COMPILE((std::string(decls) +
     "  fun f(x: (I2 box & I1 box)): U8 => x.m(1)").c_str());
+  const char* errs[] = {"argument not assignable to parameter", NULL};
+  DO(test_expected_errors((std::string(decls) +
+    "  fun f(x: (I2 box & I1 box)): U8 => x.m(\"\")").c_str(), "expr", errs));
 }
 
 TEST_F(IsectCallTest, LaterSubtypeOfTheFirstMemberIsKept)
@@ -364,6 +398,22 @@ TEST_F(IsectCallTest, CallOnRepeatedAliases)
   }
 }
 
+TEST_F(IsectCallTest, TypeArgumentOnRepeatedTypesWithDifferentConstraints)
+{
+  // Each level has the level below twice, and the time goes up fast with the
+  // depth if the call uses the methods of both.
+  for(const char* step : {"((S ref & %) | %)", "((% & S ref) | %)",
+    "(% | (S ref & %))", "((S ref | %) & %)", "((% | S ref) & %)",
+    "(% & (% | S ref))"})
+  {
+    TEST_COMPILE(("interface val Other\n  fun other()\n"
+      "interface A\n  fun f[Z: Any val]()\n"
+      "interface S\n  fun f[Z: Other]()\n" +
+      repeated_types("type ", " is ", "\n", "A ref", step, 16) +
+      "\nprimitive P\n  fun f[X: T16](x: X) => x.f[U8]()\n").c_str());
+  }
+}
+
 TEST_F(IsectCallTest, CallOnRepeatedTypeParameters)
 {
   for(const char* call : repeated_calls)
@@ -471,9 +521,7 @@ TEST_F(IsectCallTest, NameThatMembersOfRepeatedTypesDisagreeOn)
 
 TEST_F(IsectCallTest, MethodOfAMemberAndOfAUnionMember)
 {
-  // T has I1 by itself and in a union. The String parameters rule out I1's
-  // method only where I1 is by itself. It still counts because of the union, so
-  // its note is after the one for J.
+  // T has I1 by itself and in a union. It gets one note.
   const char* src =
     "interface I1\n  fun box a(x: String, y: String)\n  fun one()\n"
     "interface J\n  fun box a(x: U8, y: U8)\n  fun j()\n"
@@ -485,7 +533,7 @@ TEST_F(IsectCallTest, MethodOfAMemberAndOfAUnionMember)
 
   TEST_ERRORS_1(src, "can't pass 'x' by name, the 'a' methods of X ref don't "
     "agree on which parameter has that name");
-  DO(check_note_lines({5, 2, 8}));
+  DO(check_note_lines({2, 5, 8}));
 }
 
 TEST_F(IsectCallTest, UnionMembersWithOneMethodAndTwoCapabilities)
@@ -849,4 +897,1110 @@ TEST_F(IsectCallTest, MissingMethodOnRepeatedUnions)
   // union with one error for each of its two members, and in A0 and B0 there's
   // another one for each class.
   ASSERT_EQ((4 * depth) + 6, errors_get_count(opt.check.errors));
+}
+
+TEST_F(IsectCallTest, OnlyMethodsTheReceiverCanCallTakeTheArgument)
+{
+  // AsString's method takes a String, but only a mutable receiver can call it.
+  const char* decls =
+    "interface AsU8\n"
+    "  fun box f(a: U8)\n"
+    "  fun one()\n"
+    "interface AsU8Too\n"
+    "  fun box f(a: U8)\n"
+    "  fun two()\n"
+    "interface AsString\n"
+    "  fun ref f(a: String)\n"
+    "  fun three()\n"
+    "interface BoxString\n"
+    "  fun box f(a: String)\n"
+    "  fun four()\n";
+
+  const struct
+  {
+    const char* type;
+    bool takes_u8;
+    bool takes_string;
+  } cases[] =
+  {
+    {"(AsU8 val & AsString val)", true, false},
+    {"(AsString val & AsU8 val)", true, false},
+    {"(AsU8 val & AsU8Too val & AsString val)", true, false},
+    {"(AsU8 ref & AsString ref)", true, true},
+    {"(AsString ref & AsU8 ref)", true, true},
+    {"(BoxString val | (AsU8 val & AsString val))", false, false},
+    {"((AsU8 val & AsString val) | BoxString val)", false, false},
+    {"(BoxString val | (AsU8 val & AsU8Too val & AsString val))", false, false},
+    {"((BoxString val & AsU8Too val) | (AsU8 val & AsString val))", true,
+      false},
+    {"(BoxString ref | (AsU8 ref & AsString ref))", false, true}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* arg : {"U8", "String"})
+    {
+      for(bool typeparam : {false, true})
+      {
+        std::string src = std::string(decls) + "primitive P\n  fun g" +
+          (typeparam ? std::string("[X: ") + c.type + "](x: X" :
+          std::string("(x: ") + c.type) + ", a: " + arg + ") => x.f(a)\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if((arg[0] == 'U') ? c.takes_u8 : c.takes_string)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+        }
+      }
+    }
+  }
+}
+
+// Get's type argument is a type parameter that the rest of the constraint
+// narrows to a concrete type, and to another one in each branch.
+static const char* const narrowed_typeparams =
+  "class val A\n"
+  "class val B\n"
+  "interface val Get[X: Any val]\n"
+  "  fun get(): X\n"
+  "  fun both(): (X, Bool)\n"
+  "  fun add(x: X): X\n"
+  "primitive GetA is Get[A]\n"
+  "  fun get(): A => A\n"
+  "  fun both(): (A, Bool) => (A, true)\n"
+  "  fun add(x: A): A => x\n"
+  "primitive GetB is Get[B]\n"
+  "  fun get(): B => B\n"
+  "  fun both(): (B, Bool) => (B, true)\n"
+  "  fun add(x: B): B => x\n"
+  // This isn't a Get, whatever X is.
+  "class val C\n"
+  "  fun get(): A => A\n"
+  "  fun both(): (B, Bool) => (B, true)\n"
+  "  fun add(x: C): C => x\n";
+
+TEST_F(IsectCallTest, TypeParameterNarrowedInEachBranch)
+{
+  // GetA and GetB each decide what U is. T can't be a C.
+  const char* funs[] =
+  {
+    "g[T: ($G), U: Any val](x: T): U => x.get()",
+    "g[T: ($G), U: Any val](x: T): (U, Bool) => x.both()",
+    "g[T: ($G), U: Any val](x: T, y: U): U => x.add(y)",
+    "g[U: Any val, T: ($G)](x: T): U => x.get()"
+  };
+
+  const char* constraints[] =
+  {
+    "Get[U] & (GetA | GetB)", "(GetA | GetB) & Get[U]",
+    "Get[U] & (GetA | C | GetB)", "(C | GetB | GetA) & Get[U]"
+  };
+
+  for(std::string fun : funs)
+  {
+    for(const char* constraint : constraints)
+    {
+      std::string src = fun;
+      src.replace(src.find("$G"), 2, constraint);
+      src = std::string(narrowed_typeparams) + "primitive P\n  fun " + src +
+        "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IsectCallTest, TwoTypeParametersNarrowedToOneType)
+{
+  // U and V are the same type in each branch, but no type in the function's
+  // signature says so. The result can't be both.
+  for(const char* constraint : {"(Get[U] & (GetA | GetB) & Get[V])",
+    "(Get[V] & Get[U] & (GetA | GetB))"})
+  {
+    std::string src = std::string(narrowed_typeparams) +
+      "primitive P\n  fun g[T: " + constraint +
+      ", U: Any val, V: Any val](x: T): U => x.get()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "return types that can't be combined");
+  }
+}
+
+TEST_F(IsectCallTest, LiteralsAndValuesOfANarrowedTypeParameter)
+{
+  // T is one of the numeric types in each branch, so a literal has type T.
+  set_builtin(NULL);
+
+  for(const char* constraint : {"(Integer[T] val & Int)",
+    "(Int & Integer[T] val)"})
+  {
+    for(const char* body : {"x.addc(y)", "x.addc(1)", "(x + y, true)",
+      "(x + 1, true)"})
+    {
+      std::string src = std::string("primitive P\n  fun g[T: ") + constraint +
+        "](x: T, y: T): (T, Bool) => " + body + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      set_builtin(NULL);
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  TearDown();
+  SetUp();
+  set_builtin(NULL);
+  TEST_COMPILE(
+    "primitive P\n"
+    "  fun g[T: (SignedInteger[T, U] val & (I8 | U8 | I16)),\n"
+    "    U: UnsignedInteger[U] val](x: T): U => x.abs()\n");
+}
+
+TEST_F(IsectCallTest, BranchWithoutAnAnswerIsAnError)
+{
+  // T is a K if K is a Grow. To know that, the compiler has to compare `next`.
+  // It can't if the type arguments keep growing.
+  struct { const char* next; bool compiles; } cases[] =
+  {
+    {"X", true},
+    {"Box[X]", false}
+  };
+
+  for(auto& c : cases)
+  {
+    for(const char* constraint : {"(Grow[U8, Box[T] val] & K)",
+      "(K & Grow[U8, Box[T] val])"})
+    {
+      std::string src = std::string("class val Box[A]\n"
+        "interface val Grow[X, R: Any val]\n"
+        "  fun next(): Grow[") + c.next + ", R]\n"
+        "  fun get(): R\n"
+        "interface val Grow2[X]\n"
+        "  fun next(): Grow2[" + c.next + "]\n"
+        "  fun get(): Box[K]\n"
+        "class val K\n"
+        "  fun next(): Grow2[U8] => this.next()\n"
+        "  fun get(): Box[K] => Box[K]\n"
+        "primitive P\n"
+        "  fun f[T: " + constraint + "](x: T): Any tag => x.get()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.compiles)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), "return types that can't be combined");
+      }
+    }
+  }
+}
+
+TEST_F(IsectCallTest, TypeArgumentNeedsThisOfATypeParameter)
+{
+  // View's method takes the type argument only if `this` is X.
+  const char* types =
+    "class Pair[B: Any #read]\n"
+    "interface NeedsNone\n"
+    "  fun box g[A: None](): (U8 | String)\n"
+    "  fun box h[A: None](a: A): (U8 | String)\n"
+    "  fun box one() => None\n"
+    "interface View[B: Any #read]\n"
+    "  fun box g[A: (Pair[this->B] box | None)](): (U8 | None)\n"
+    "  fun box h[A: (Pair[this->B] box | None)](a: A): (U8 | None)\n"
+    "  fun box two() => None\n"
+    "primitive P\n"
+    "  fun f[";
+
+  const char* first = "NeedsNone #read & View[String ref] #read";
+  const char* second = "View[String ref] #read & NeedsNone #read";
+  std::string params[] =
+  {
+    std::string("X: (") + first + ")",
+    std::string("X: (") + second + ")",
+    std::string("X: ((") + first + ") | (" + second + "))",
+    std::string("Y: (") + first + "), X: Y"
+  };
+
+  for(auto& p : params)
+  {
+    for(const char* call : {"x.g[Pair[X->String ref] box]()", "x.h(p)"})
+    {
+      std::string start = std::string(types) + p +
+        "](x: X, p: Pair[X->String ref] box): ";
+      SCOPED_TRACE(start + call);
+      TearDown();
+      SetUp();
+      TEST_COMPILE((start + "(U8 | None) =>\n    " + call + "\n").c_str());
+
+      // NeedsNone's result doesn't count.
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1((start + "U8 =>\n    " + call + "\n").c_str(),
+        "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(IsectCallTest, MembersThatCannotGiveOneSignature)
+{
+  // Both orders of the members, for calls that used one member's method before.
+  struct
+  {
+    const char* a;
+    const char* b;
+    const char* call;
+    const char* error;
+  } cases[] =
+  {
+    {"fun ref m(): U8", "fun ref m(): (U8, U8)", "x.m()",
+      "return types that can't be combined into one type"},
+    {"fun ref m(): (U8, U8)", "fun ref m(): (U8, U8, U8)", "x.m()",
+      "return types that can't be combined into one type"},
+    {"fun ref m(a: S val): U8", "fun ref m(a: U8): U8", "x.m(s)",
+      "that can't be combined into one type"},
+    {"fun ref m[X: Any val](): U8", "fun ref m[X: Any val, Y: Any val](): U8",
+      "x.m[U8]()", "don't have the same number of type parameters"},
+    {"fun ref m[X: Any val](): U8", "fun ref m(): U8", "x.m[U8]()",
+      "don't have the same number of type parameters"},
+    {"fun ref m[X: Any val](a: X): U8",
+      "fun ref m[X: Any val = String](a: Any val): U8", "x.m(U8(1))",
+      "need different type arguments"}
+  };
+
+  for(auto& c : cases)
+  {
+    for(const char* type : {"(A & B)", "(B & A)"})
+    {
+      std::string src = std::string("struct S\n"
+        "interface A\n"
+        "  ") + c.a + "\n"
+        "  fun one() => None\n"
+        "interface B\n"
+        "  " + c.b + "\n"
+        "  fun two() => None\n"
+        "primitive P\n"
+        "  fun f(x: " + type + ", s: S val) => " + c.call + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), c.error);
+    }
+  }
+}
+
+TEST_F(IsectCallTest, QuestionMarkOfACallOnSeveralMembers)
+{
+  // A call on a union can raise an error if a member's method can. A call on an
+  // intersection can't if a member's method can't.
+  const char* yes = "fun f() ?";
+  const char* no = "fun f()";
+  const char* yes_group = "fun f() iftype X <: U8 ?\n  fun f() ?";
+  const char* no_if_u8 = "fun f() iftype X <: U8\n  fun f() ?";
+
+  struct
+  {
+    const char* a;
+    const char* b;
+    bool union_partial;
+    bool isect_partial;
+  } cases[] =
+  {
+    {yes, yes, true, true},
+    {no, no, false, false},
+    {yes, no, true, false},
+    {yes_group, yes, true, true},
+    {no_if_u8, yes, true, false},
+    {no_if_u8, no, false, false}
+  };
+
+  for(auto& c : cases)
+  {
+    for(bool is_union : {true, false})
+    {
+      bool partial = is_union ? c.union_partial : c.isect_partial;
+      std::string op = is_union ? " | " : " & ";
+      std::string ab = "A[U8] box" + op + "B[U8] box";
+      std::string ba = "B[U8] box" + op + "A[U8] box";
+      std::string params[] =
+      {
+        "(x: (" + ab + "))", "(x: (" + ba + "))", "(x: Alias)",
+        "[T: (" + ab + ")](x: T)", "[T: (" + ba + ")](x: T)"
+      };
+
+      for(auto& param : params)
+      {
+        for(bool mark : {true, false})
+        {
+          std::string src = std::string("interface A[X]\n"
+            "  ") + c.a + "\n"
+            "  fun one() => None\n"
+            "interface B[X]\n"
+            "  " + c.b + "\n"
+            "  fun two() => None\n"
+            "type Alias is (" + ab + ")\n"
+            "primitive P\n"
+            "  fun g" + param + (partial ? " ?" : "") + " => x.f()" +
+            (mark ? "?\n" : "\n");
+          SCOPED_TRACE(src);
+          TearDown();
+          SetUp();
+
+          if(mark == partial)
+          {
+            DO(test_compile(src.c_str(), "verify"));
+          } else {
+            const char* errs[] = {mark ? "call is partial but the method is "
+              "not" : "call is not partial but the method is", NULL};
+            DO(test_expected_errors(src.c_str(), "verify", errs));
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(IsectCallTest, TypesOfMembersThatDoNotCountDoNotHaveToCombine)
+{
+  // The types of B's method can't be combined with those of A's. It doesn't
+  // count if x can't recover for the argument `n`, or if U8 is outside the
+  // constraint.
+  struct
+  {
+    const char* a;
+    const char* b;
+    const char* caps;
+    const char* use;
+  } cases[] =
+  {
+    {"fun box f(n: Note ref): (Note val | None)",
+      "fun ref f(n: Note ref): (Note ref | None)", "trn", "x.f(n)"},
+    {"fun box f(n: Note ref): (Note val | None)",
+      "fun ref f(n: Note ref): (Note ref | None)", "trn", "x.f(where n = n)"},
+    {"fun box f[T: Any val](n: Note ref): (Note val | None)",
+      "fun ref f[T: Any val](n: Note ref): (Note ref | None)", "trn",
+      "x.f[U8](n)"},
+    {"fun box f[T: Any val](n: Note ref, t: T): (Note val | None)",
+      "fun ref f[T: Any val](n: Note ref, t: T): (Note ref | None)", "trn",
+      "x.f(n, U8(1))"},
+    {"fun box f[T: Any val](t: T): (Note val | None)",
+      "fun box f[T: String](t: T): (Note ref | None)", "box", "x.f(U8(1))"},
+    {"fun box f[T: Any val](t: T): (Note val | None)",
+      "fun box f[T: String](t: T): (Note ref | None)", "box", "x.f[U8](1)"},
+    {"fun box f[T: Any val](t: T): (Note val | None)",
+      "fun box f[T: String](t: T): (Note ref | None)", "box",
+      "(x~f(U8(1)))()"},
+    {"fun box f[T: Any val](t: T, a: U8): (Note val | None)",
+      "fun box f[T: String](t: T, a: S val): (Note val | None)", "box",
+      "x.f(U8(1), U8(2))"}
+  };
+
+  for(auto& c : cases)
+  {
+    std::string a = std::string("A ") + c.caps;
+    std::string b = std::string("B ") + c.caps;
+
+    for(const std::string& type : {a + " & " + b, b + " & " + a})
+    {
+      for(const char* result : {"(Note val | None)", "(Note ref | None)"})
+      {
+        std::string src = std::string("struct S\n"
+          "class Note\n"
+          "interface A\n"
+          "  ") + c.a + "\n"
+          "  fun one() => None\n"
+          "interface B\n"
+          "  " + c.b + "\n"
+          "  fun two() => None\n"
+          "primitive P\n"
+          "  fun g(x: (" + type + "), n: Note ref): " + result + " =>\n"
+          "    " + c.use + "\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(strstr(result, "val") != NULL)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+        }
+      }
+    }
+  }
+}
+
+TEST_F(IsectCallTest, MemberThatCannotRecoverDoesNotNarrowTheResult)
+{
+  for(const char* method : {"f(n: Note ref)", "f[T: Any val](n: Note ref)",
+    "f[T: Any val](n: Note ref, t: T)"})
+  {
+    const char* use = (strchr(method, '[') == NULL) ? "x.f(n)" :
+      ((strstr(method, "t: T") == NULL) ? "x.f[U8](n)" : "x.f(n, U8(1))");
+
+    for(const char* type : {"(A trn & B trn)", "(B trn & A trn)"})
+    {
+      std::string src = std::string("class Note\n"
+        "interface A\n"
+        "  fun box ") + method + ": (U8 | String)\n"
+        "  fun one() => None\n"
+        "interface B\n"
+        "  fun ref " + method + ": (U8 | None)\n"
+        "  fun two() => None\n"
+        "primitive P\n"
+        "  fun g(x: " + type + ", n: Note ref): U8 => " + use + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+static const char* const no_one_result =
+  "return types that can't be combined into one type";
+static const char* const no_one_param =
+  "that can't be combined into one type";
+static const char* const other_result = "function body isn't the result type";
+
+// `methods` are those of I0, I1 and so on. `use` is the rest of a method of P,
+// where `$T` stands for the type with all of them as members. `error` is what
+// each order gives, or NULL.
+struct members_case_t
+{
+  std::vector<std::string> methods;
+  const char* op;
+  const char* use;
+  const char* error;
+};
+
+TEST_F(IsectCallTest, OrderOfTheMembersDoesNotMatter)
+{
+  const members_case_t cases[] =
+  {
+    // Two of the results have no intersection, but the third one makes one of
+    // them redundant.
+    {{"f(): (C1 tag | None)", "f(): (C1 box | (U8, U8))", "f(): Any box"},
+      " & ", "g(x: $T): C1 box => x.f()", NULL},
+    {{"f(): C1 tag", "f(): T1 val", "f(): (C1 val | C1 trn^ | C2 val)"},
+      " & ", "g(x: $T): C1 val => x.f()", NULL},
+    {{"f(): (T2 val | C1 box | C1 iso^)", "f(): T2 val", "f(): T1 val"},
+      " & ", "g(x: $T): (T1 val & T2 val) => x.f()", NULL},
+    {{"f(): (C1 trn^ | C1 tag)", "f(): Any box", "f(): (C1 box | C2 val)"},
+      " & ", "g(x: $T): C1 box => x.f()", NULL},
+    {{"f(): C1 ref", "f(): (C1 ref | None)", "f(): (C1 val | None)"},
+      " & ", "g(x: $T) => x.f()", no_one_result},
+    // A union can't have a struct as one of several members.
+    {{"f(): Any tag", "f(): S ref"}, " | ", "g(x: $T) => x.f()",
+      no_one_result},
+    {{"f(): (C1 val | Any tag)", "f(): (None | C1 val)", "f(): S box"},
+      " | ", "g(x: $T) => x.f()", no_one_result},
+    {{"f(x: (Any tag | None))", "f(x: S ref)", "f(x: (U8 | C1 val | T1 val))"},
+      " & ", "g(x: $T) => x.f(U8(1))", no_one_param},
+    {{"f(x: None)", "f(x: S tag)", "f(x: U8)"}, " & ",
+      "g(x: $T, s: S) => x.f(s)", no_one_param},
+    // The parameters and the results have a conflict.
+    {{"f(x: None): S", "f(x: S tag): U8", "f(x: S ref): U8"}, " & ",
+      "g(x: $T) => x.f(None)", no_one_result},
+    // The class tells what T is.
+    {{"f(): None", "f(): (T | None)"}, " & ",
+      "g[T: Any val](x: $T): (T | None) => x.f()", NULL}
+  };
+
+  for(const members_case_t& c : cases)
+  {
+    std::string decls = "trait T1\ntrait T2\nclass C1 is T1\nclass C2\n"
+      "struct S\n";
+    std::vector<std::string> members;
+
+    for(const std::string& method : c.methods)
+    {
+      std::string n = std::to_string(members.size());
+      bool open = method.find("(T |") != std::string::npos;
+      decls += "interface I" + n + (open ? "[T: Any val]" : "") +
+        "\n  fun box " + method + "\n  fun box m" + n + "() => None\n";
+      members.push_back("I" + n + (open ? "[T]" : "") + " box");
+    }
+
+    for(const std::string& type : in_each_order(members, c.op))
+    {
+      std::string use = c.use;
+      use.replace(use.find("$T"), 2, type);
+      std::string src = decls + "primitive P\n  fun " + use + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+}
+
+TEST_F(IsectCallTest, ResultThatMentionsThisCountsInEachOrder)
+{
+  // On a box receiver, `this->S ref` is an S box, which a val W must not give
+  // as an S ref.
+  const char* decls =
+    "class S\n"
+    "interface A\n  fun box f(): S ref\n  fun box a()\n"
+    "  fun box p(x: S ref)\n  fun box q[Z: Any #any](x: S ref)\n"
+    "interface B\n  fun box f(): this->S ref\n  fun box b()\n"
+    "  fun box p(x: this->S ref)\n"
+    "  fun box q[Z: Any #any](x: this->S ref)\n"
+    "interface C\n  fun box f(): U8\n  fun box c()\n";
+  struct { std::vector<std::string> members; const char* op; const char* fun;
+    const char* error; } cases[] =
+  {
+    {{"A ref", "B ref"}, " | ", "g(): S ref => x.f()", other_result},
+    {{"A ref", "B ref"}, " | ", "g(): S box => x.f()", NULL},
+    {{"A ref", "B ref", "C ref"}, " | ", "g(): (S ref | U8) => x.f()",
+      other_result},
+    {{"A ref", "B ref", "C ref"}, " | ", "g(): (S box | U8) => x.f()", NULL}
+  };
+
+  for(auto& c : cases)
+  {
+    for(const std::string& type : in_each_order(c.members, c.op))
+    {
+      std::string src = std::string(decls) + "class W[X: " + type + "]\n"
+        "  let x: X\n"
+        "  new create(x': X) => x = consume x'\n"
+        "  fun box " + c.fun + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+
+  for(const char* call : {"x.p(s)", "x.q[U8](s)"})
+  {
+    for(const std::string& type : in_each_order({"A ref", "B ref"}, " | "))
+    {
+      std::string src = std::string(decls) + "primitive P\n"
+        "  fun g[X: " + type + "](x: val->X, s: S ref) => " + call + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+    }
+  }
+}
+
+TEST_F(IsectCallTest, TypeArgumentsDecideWhetherResultsCombine)
+{
+  // A result with the type parameter in it only fits the others for some type
+  // arguments.
+  const char* decls =
+    "primitive P0\nprimitive P1\nprimitive P2\n"
+    "interface A\n  fun f[Z: (P0 | P1 | P2)](x: P0): (Z | P0)\n"
+    "  fun h[T: Any val](x: T): T\n  fun a()\n"
+    "interface B\n  fun f[Z: (P0 | P1 | P2)](x: P0): (P0 | P1)\n"
+    "  fun h[T: Any val](x: T): (U8 | String | None)\n  fun b()\n"
+    "interface C\n  fun f[Z: (P1 | P2)](x: P0): (P0 | P1)\n  fun c()\n"
+    "primitive P\n";
+  const char* uses[] =
+  {
+    "g(x: $T): P0 => x.f[P0](P0)",
+    "g(x: $T): (P0 | P1) => x.f[P1](P0)",
+    "g(x: $T): (P0 | P1) => x.f[P2](P0)",
+    "g(x: $T): (U8 | None) => x.h[U8](3)",
+    "g(x: $T): (U8 | None) => x.h(U8(3))"
+  };
+
+  for(const char* use : uses)
+  {
+    for(const std::string& type : in_each_order({"A box", "B box"}, " & "))
+    {
+      std::string fun = use;
+      fun.replace(fun.find("$T"), 2, type);
+      std::string src = std::string(decls) + "  fun " + fun + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  // C's method can't take P0, but B's can.
+  for(const std::string& type : in_each_order({"(C box | B box)", "B box"},
+    " & "))
+  {
+    std::string src = std::string(decls) + "  fun g[X: " + type +
+      "](x: X): (P0 | P1) => x.f[P0](P0)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IsectCallTest, ClassInAnIntersectionTellsTheTypeArguments)
+{
+  // A and B alone have no result in common, because T isn't None. The class
+  // has no B, so no object has all three types, and any result is right.
+  const char* decls =
+    "trait A\n  fun box f(): None\n  fun box a() => None\n"
+    "trait B[T: Any val]\n  fun box f(): this->T\n  fun box b() => None\n"
+    "class C is A\n  fun box f(): None => None\n  fun box a() => None\n"
+    "primitive P\n  fun g[T: Any val, X: ";
+  const char* use = "](x: X): (T | None) => x.f()\n";
+
+  for(const std::string& type : in_each_order({"A val", "B[T] val", "C val"},
+    " & "))
+  {
+    std::string src = decls + type + use;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  for(const std::string& type : in_each_order({"A val", "B[T] val"}, " & "))
+  {
+    std::string src = decls + type + use;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), no_one_result);
+  }
+}
+
+TEST_F(IsectCallTest, ArgumentThatOnlyOneMemberOfAUnionTakes)
+{
+  // T can be (C1 val | C2 val), and then `y` can be a C2 when `x` is a C1.
+  const char* decls =
+    "interface val Maker[A]\n  fun make(): A\n"
+    "class val C1\n"
+    "  new val create() => None\n"
+    "  fun make(): C1 val => C1\n"
+    "  fun same_with(y: C1 val): U8 => 1\n"
+    "class val C2\n"
+    "  new val create() => None\n"
+    "  fun make(): C2 val => C2\n"
+    "  fun same_with(y: C2 val): U8 => 2\n"
+    "primitive P\n";
+
+  for(const std::string& type : in_each_order({"Maker[T] val",
+    "(C1 val | C2 val)"}, " & "))
+  {
+    std::string src = std::string(decls) + "  fun g[T: " + type +
+      "](x: T, y: T): U8 => x.same_with(y)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  }
+}
+
+TEST_F(IsectCallTest, OtherErrorsInACallOnSeveralMembers)
+{
+  // `a` and `b` are the methods of A and B.
+  struct { const char* a; const char* b; const char* use;
+    std::vector<const char*> errors; } cases[] =
+  {
+    // The argument gets its type from the parameter.
+    {"f(a: {(U8): U8} val): U8", "f(a: {(U16): U16} val): U8",
+      "g(x: $T): U8 => x.f({(y) => y})",
+      {"a lambda parameter must specify a type or be inferable"}},
+    {"f(a: Array[U8] ref): U8", "f(a: Array[U16] ref): U8",
+      "g(x: $T): U8 => x.f([1; 2])",
+      {"Multiple possible types for literal"}},
+    {"eq(x: U8): Bool", "eq(x: U8): String",
+      "g(x: $T): Bool => match U8(1) | x => true else false end",
+      {"the 'eq' methods of $T return types that can't be combined"}},
+    // Only A's method can be called inside the recover.
+    {"box f(n: C val): (Any val | None)", "ref f(n: C val): (C ref | None)",
+      "g(x: $T, n: C val): (Any val | None) => recover x.f(n) end", {}},
+    {"f(t: Pointer[None] ref): (U8 | None)",
+      "f(t: Pointer[None] tag): (U8 | String)",
+      "g(x: $T, c: Bool, k: @{(U8)}, j: @{(U32)}): U8 => "
+        "x.f(if c then k else j end)", {}}
+  };
+
+  for(auto& c : cases)
+  {
+    for(const std::string& type : in_each_order({"A ref", "B ref"}, " & "))
+    {
+      auto with_type = [&](std::string text)
+      {
+        size_t p = text.find("$T");
+        return (p == std::string::npos) ? text : text.replace(p, 2, type);
+      };
+      std::string src = std::string("class C\n"
+        "interface A\n  fun ") + c.a + "\n  fun one()\n"
+        "interface B\n  fun " + c.b + "\n  fun two()\n"
+        "primitive P\n  fun " + with_type(c.use) + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.errors.empty())
+      {
+        TEST_COMPILE(src.c_str());
+        continue;
+      }
+
+      std::vector<std::string> texts;
+      std::vector<const char*> errors;
+
+      for(const char* error : c.errors)
+        texts.push_back(with_type(error));
+
+      for(const std::string& text : texts)
+        errors.push_back(text.c_str());
+
+      errors.push_back(NULL);
+      DO(test_expected_errors(src.c_str(), "expr", errors.data()));
+    }
+  }
+}
+
+TEST_F(IsectCallTest, QuestionMarkWhenOnlyOneMethodIsPartial)
+{
+  // The method of the object can't raise an error, because B's can't.
+  for(const std::string& type : in_each_order({"A box", "B box"}, " & "))
+  {
+    std::string src = "interface A\n  fun f(a: U8): U8 ?\n"
+      "interface B\n  fun f(a: U16): U8\n  fun two()\n"
+      "primitive P\n  fun g(x: " + type + "): U8 ? => x.f(U8(1))?\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"call is partial but the method is not",
+      "function signature is marked as partial", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(IsectCallTest, PatternThatAUnionMemberCompares)
+{
+  for(const std::string& type : in_each_order({"A box", "B box"}, " | "))
+  {
+    std::string src = "interface A\n  fun eq(x: (U8 | String)): Bool\n"
+      "interface B\n  fun eq(x: (U8 | None)): Bool\n  fun two()\n"
+      "primitive P\n"
+      "  fun g(x: " + type + "): Bool =>\n"
+      "    match U8(1) | x => true else false end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IsectCallTest, DefaultArgumentsOfUnionMembersWithOtherTypes)
+{
+  // Each default argument fits only its own method's parameter, and only that
+  // method gets it.
+  for(const char* type : {"(A | B)", "(B | A)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface A\n  fun f(x: (U8 | None) = None): U8\n"
+      "interface B\n  fun f(x: (U8 | String) = \"\"): U8\n"
+      "primitive P\n"
+      "  fun g(x: " + std::string(type) + "): U8 => x.f()";
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(IsectCallTest, ResultThatMentionsThisInAJoinedMethod)
+{
+  // The union of B's and C's result is already joined when E's is added. For a
+  // val receiver, C's method gives an S val, and E's still an S ref.
+  for(const std::string& type : in_each_order({"B ref", "C ref", "E ref"},
+    " | "))
+  {
+    std::string src = "class S\n"
+      "interface B\n  fun f(o: S ref): S val\n  fun b()\n"
+      "interface C\n  fun f(o: S ref): this->S\n  fun c()\n"
+      "interface E\n  fun f(o: S ref): S ref\n  fun e()\n"
+      "class G[X: (" + type + ")]\n"
+      "  fun apply(x: val->X, o: S ref): S val => x.f(o)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+
+  // The members in the alias are joined before the other one.
+  for(const std::string& type : in_each_order({"E ref", "U"}, " | "))
+  {
+    std::string src = "class S\n"
+      "interface B\n  fun f(): S ref\n  fun b()\n"
+      "interface C\n  fun f(): this->S\n"
+      "interface E\n  fun f(): S ref\n  fun e()\n"
+      "type U is (B ref | C ref)\n"
+      "class G[X: (" + type + ")]\n"
+      "  fun apply(x: box->X): S ref => x.f()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+
+  // One interface with two type arguments gives two methods.
+  for(const std::string& type : in_each_order(
+    {"C[None] ref", "B ref", "C[S] ref"}, " | "))
+  {
+    std::string src = "class S\n"
+      "interface B\n  fun f(): S ref\n  fun b()\n"
+      "interface C[T]\n  fun f(): this->T\n  fun c()\n"
+      "class G[X: (" + type + ")]\n"
+      "  fun apply(x: box->X): (S ref | None) => x.f()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(IsectCallTest, UnionNeedsOneKindOfMethod)
+{
+  const char* methods[][2] = {
+    {"fun @f(x: U8)", "fun box f(x: U8)"},
+    {"new ref f(x: U8)", "fun box f(x: U8)"}};
+
+  for(auto& m : methods)
+  {
+    for(const std::string& type : in_each_order({"A ref", "B ref"}, " | "))
+    {
+      std::string src = std::string("interface A\n  ") + m[0] +
+        "\ninterface B\n  " + m[1] + "\n  fun b()\n"
+        "primitive P\n  fun g(x: (" + type + ")) => x.f(1)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(),
+        "a member of the union type has an incompatible method signature");
+    }
+  }
+}
+
+TEST_F(IsectCallTest, UnionTakesTheWeakestCapabilityOfItsConstructors)
+{
+  // B's constructor can keep the ref that it gets for the new object.
+  for(const std::string& type : in_each_order({"A iso", "B iso"}, " | "))
+  {
+    std::string src = "class H\n"
+      "interface A\n  new iso create(h: H tag, y: U8)\n  fun a()\n"
+      "interface B\n  new ref create(h: H ref, y: (U8 | U16))\n  fun b()\n"
+      "interface I\n  new tag create(h: H ref, y: U8)\n"
+      "primitive P[X: (" + type + " & I iso)]\n"
+      "  fun g(h: H ref): X^ => X.create(h, 1)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(IsectCallTest, IntersectionTakesTheStrongestCapabilityOfItsConstructors)
+{
+  for(const std::string& type : in_each_order({"A iso", "B iso"}, " & "))
+  {
+    std::string src =
+      "interface A\n  new iso create(y: U8)\n"
+      "interface B\n  new ref create(y: U16)\n"
+      "primitive P[X: " + type + "]\n"
+      "  fun g(y: U16): X^ => X.create(y)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IsectCallTest, PatternUsesWhetherEachMemberIsPartial)
+{
+  const char* a = "interface A\n  fun eq(x: U8): Bool\n";
+  const char* b = "interface B\n  fun eq(x: (U8 | U16)): Bool ?\n  fun b()\n";
+
+  for(const char* op : {" | ", " & "})
+  {
+    for(const std::string& type : in_each_order({"A box", "B box"}, op))
+    {
+      std::string src = std::string(a) + b + "primitive P\n"
+        "  fun g(p: " + type + ", x: U8): Bool =>\n"
+        "    match x | p => true else false end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(op[1] == '&')
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERRORS_1(src.c_str(),
+          "eq cannot be partial when pattern matching");
+    }
+  }
+}
+
+TEST_F(IsectCallTest, PatternWhoseMembersTakeOtherCapabilities)
+{
+  // Either method can run, and B's can't take an O val.
+  for(const std::string& type : in_each_order({"A box", "B box"}, " & "))
+  {
+    std::string src = "class C\nclass O\n"
+      "interface A\n  fun eq(x: C ref): Bool\n"
+      "interface B\n  fun eq(x: O ref): Bool\n  fun b()\n"
+      "primitive P\n"
+      "  fun g(p: " + type + ", x: (C ref | O val)): Bool =>\n"
+      "    match x | p => true else false end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+  }
+}
+
+TEST_F(IsectCallTest, TupleResultsCombineElementByElement)
+{
+  struct test_case_t
+  {
+    const char* a;
+    const char* b;
+    const char* result;
+  };
+
+  test_case_t cases[] = {
+    {"(U8, (String | None))", "((U8 | None), String)", "(U8, String)"},
+    {"((U8, (String | None)) | (U8, U8, U8))", "((U8 | None), String)",
+      "(U8, String)"},
+    {"((U8, None), (U8 | None))", "((U8, (U16 | None)), U8)",
+      "((U8, None), U8)"},
+    {"(U8, Any val)", "((U8 | None), R ref)", NULL},
+    {"(U8, R val)", "((U8 | None), R ref)", NULL},
+    {"((R box, U8) | U8)", "((R val, U8) | U8)", "((R val, U8) | U8)"},
+    {"((R ref, U8) | U8)", "((R val, U8) | U8)", NULL}};
+
+  for(const test_case_t& c : cases)
+  {
+    for(const std::string& type : in_each_order({"A box", "B box"}, " & "))
+    {
+      std::string src = std::string("class R\n"
+        "interface A\n  fun f(): ") + c.a + "\n"
+        "interface B\n  fun f(): " + c.b + "\n  fun b()\n"
+        "primitive P\n  fun g(x: " + type + "): " +
+        ((c.result != NULL) ? c.result : "Any tag") + " => x.f()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.result != NULL)
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERRORS_1(src.c_str(),
+          "return types that can't be combined into one type");
+    }
+  }
+}
+
+TEST_F(IsectCallTest, DefaultArgumentCanCallItsOwnMethodOnAnIntersection)
+{
+  // The call has an argument, so it doesn't use the default that it's in.
+  for(const char* args : {"1", "where x = 1"})
+  {
+    for(const std::string& type : in_each_order({"T1", "T2"}, " & "))
+    {
+      std::string src = std::string("trait T1\n"
+        "  fun f[A: Any val](x: U8 = P.c().f[U8](") + args + ")): U8\n"
+        "trait T2\n  fun f[A: Any val](x: U8 = 10): U8\n"
+        "class C is (T1 & T2)\n  fun f[A: Any val](x: U8 = 20): U8 => x\n"
+        "primitive P\n  fun c(): " + type + " => C\n"
+        "  fun g(): U8 => c().f[U8]()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IsectCallTest, DisputedNameIsReportedInsteadOfAFailedInference)
+{
+  // With the names of the second interface, a literal would have to tell T.
+  // With U32 in both, the members share one signature.
+  for(const char* other : {"U32", "(U32 | None)"})
+  {
+    for(const char* op : {" | ", " & "})
+    {
+      for(const std::string& type : in_each_order({"A", "B"}, op))
+      {
+        for(const char* arg : {"1", "(s; 2)"})
+        {
+          std::string src = std::string(
+            "interface val A\n  fun f[T: Any val](a: T, b: U32)\n"
+            "  fun aa()\n"
+            "interface val B\n  fun f[T: Any val](b: T, a: ") + other + ")\n"
+            "  fun bb()\n"
+            "primitive P\n  fun g(x: " + type + ", s: String) =>\n"
+            "    x.f(where b = " + arg + ", a = s)\n";
+          SCOPED_TRACE(src);
+          TearDown();
+          SetUp();
+          TEST_ERRORS_1(src.c_str(),
+            "don't agree on which parameter has that name");
+        }
+      }
+    }
+  }
+}
+
+TEST_F(IsectCallTest, NamedArgumentsThatCompleteThisRunInTheWrittenOrder)
+{
+  for(const char* op : {" | ", " & "})
+  {
+    for(const std::string& type : in_each_order({"A", "B"}, op))
+    {
+      for(const char* typeargs : {"", "[K box]"})
+      {
+        for(bool sets_first : {true, false})
+        {
+          std::string args = sets_first ? "b = (n = 5; 1), a = this" :
+            "a = this, b = (n = 5; 1)";
+          std::string src = std::string(
+            "interface val A\n  fun f[T: Any #read](a: T, b: U32)\n"
+            "  fun aa()\n"
+            "interface val B\n  fun f[T: Any #read](a: T, b: U32)\n"
+            "  fun bb()\n"
+            "class K\n  var n: U32\n"
+            "  new create(x: ") + type + ") =>\n"
+            "    x.f" + typeargs + "(where " + args + ")\n";
+          SCOPED_TRACE(src);
+          TearDown();
+          SetUp();
+
+          if(sets_first)
+            TEST_COMPILE(src.c_str());
+          else
+            TEST_ERRORS_1(src.c_str(), (typeargs[0] == '\0') ?
+              "type argument is outside its constraint" :
+              "argument not assignable to parameter");
+        }
+      }
+    }
+  }
 }

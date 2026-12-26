@@ -229,13 +229,18 @@ static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method,
   return true;
 }
 
+// The type in the definition of `method` for its parameter at `index`.
+static ast_t* own_param_type(deferred_reification_t* method, size_t index)
+{
+  return ast_childidx(ast_childidx(ast_childidx(method->ast, 3), index), 1);
+}
+
 // Adds what each method of `method` returns, or takes for the parameter at
 // `*index` if that isn't NULL.
 static void add_joined_info(pass_opt_t* opt, errorframe_t* frame,
   deferred_reification_t* method, size_t* index)
 {
-  ast_t* type = (index != NULL) ?
-    ast_childidx(ast_childidx(ast_childidx(method->ast, 3), *index), 1) :
+  ast_t* type = (index != NULL) ? own_param_type(method, *index) :
     ast_childidx(method->ast, 4);
   ast_t* r_type = deferred_reify_for_check(method, type, opt);
   ast_error_frame(frame, type, "this %s %s",
@@ -267,13 +272,94 @@ static bool takes_lambda_types(ast_t* arg)
   return false;
 }
 
+// Whether `type` fits the parameter at `index` of `method` and of each method
+// that it has types from.
+static bool fits_each_param(pass_opt_t* opt, deferred_reification_t* method,
+  size_t index, ast_t* type)
+{
+  ast_t* p_type = deferred_reify_for_check(method,
+    own_param_type(method, index), opt);
+  bool ok = is_subtype(type, p_type, NULL, opt);
+  ast_free_unattached(p_type);
+
+  for(deferred_other_t* o = method->others; ok && (o != NULL); o = o->next)
+    ok = fits_each_param(opt, o->method, index, type);
+
+  return ok;
+}
+
+// The type of the parameter at `index` of `method`, or of a method that it has
+// types from, that fits each other one of them in `all`. NULL if there is none.
+// The caller frees it.
+static ast_t* narrowest_param(pass_opt_t* opt, deferred_reification_t* all,
+  deferred_reification_t* method, size_t index)
+{
+  ast_t* p_type = deferred_reify_for_check(method,
+    own_param_type(method, index), opt);
+
+  if(fits_each_param(opt, all, index, p_type))
+    return p_type;
+
+  ast_free_unattached(p_type);
+  p_type = NULL;
+
+  for(deferred_other_t* o = method->others; (p_type == NULL) && (o != NULL);
+    o = o->next)
+    p_type = narrowest_param(opt, all, o->method, index);
+
+  return p_type;
+}
+
+bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
+  deferred_reification_t* method, ast_t* r_method)
+{
+  if(method->others == NULL)
+    return true;
+
+  bool result = deferred_reify_result_conflict(method, opt);
+  size_t index = 0;
+
+  if(!result)
+  {
+    ast_t* param = ast_child(ast_childidx(r_method, 3));
+
+    if(param == NULL)
+      return true;
+
+    token_id conflict = deferred_reify_param_conflict(method, index, opt);
+
+    // The object can be any member of a union, so the value has to fit them
+    // all.
+    if(conflict == TK_NONE)
+      return true;
+
+    ast_t* narrowest = (conflict == TK_UNIONTYPE) ?
+      narrowest_param(opt, method, method, index) : NULL;
+
+    if(narrowest != NULL)
+    {
+      ast_t* p_type = ast_childidx(param, 1);
+      ast_replace(&p_type, narrowest);
+      return true;
+    }
+  }
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, pattern, "can't match on this pattern: the 'eq' "
+    "methods of %s %s types that can't be combined into one type",
+    ast_print_type(type, opt->strtab), result ? "return" : "take");
+  add_joined_info(opt, &frame, method, result ? NULL : &index);
+  errorframe_report(&frame, opt->check.errors);
+  return false;
+}
+
 // The argument that `call` has for the parameter `param` at `index`, or NULL.
 static ast_t* arg_for_param(ast_t* call, ast_t* param, size_t index)
 {
   AST_GET_CHILDREN(call, lhs, positional, named);
   ast_t* arg = ast_childidx(positional, index);
 
-  if(arg != NULL)
+  if((arg != NULL) && (ast_id(arg) != TK_NONE))
     return arg;
 
   for(ast_t* n = ast_child(named); n != NULL; n = ast_sibling(n))
@@ -285,21 +371,30 @@ static ast_t* arg_for_param(ast_t* call, ast_t* param, size_t index)
   return NULL;
 }
 
-// Whether each type that `ast`, a reference to `method` on `type`, needs from
-// the signature of `method` exists. The members of a union or an intersection
-// can return or take types that no type joins.
-static bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
-  deferred_reification_t* method)
+bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  deferred_reification_t* method, bool settled)
 {
   if(method->others == NULL)
     return true;
+
+  ast_t* user = ast_parent(ast);
+
+  // A reference with type arguments has the one without them as its child.
+  if((user != NULL) && ((ast_id(user) == TK_QUALIFY) ||
+    (ast_id(user) == ast_id(ast))))
+    user = ast_parent(user);
+
+  // settle_members (call.c) checks a call again when its members are known.
+  settled = settled || (user == NULL) || (ast_id(user) != TK_CALL) ||
+    ((ast_id(ast_childidx(method->ast, 2)) == TK_NONE) &&
+    !args_can_drop_members(opt, type));
 
   ast_t* id = ast_childidx(ast, 1);
   const char* name = ast_name(id);
   const char* type_name = ast_print_type(type, opt->strtab);
   errorframe_t frame = NULL;
 
-  if(deferred_reify_result_conflict(method, opt))
+  if(settled && deferred_reify_result_conflict(method, opt))
   {
     ast_error_frame(&frame, id, "can't use '%s' of %s: the '%s' methods return "
       "types that can't be combined into one type", name, type_name, name);
@@ -308,16 +403,12 @@ static bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
     return false;
   }
 
-  ast_t* user = ast_parent(ast);
-
-  if((user != NULL) && (ast_id(user) == TK_QUALIFY))
-    user = ast_parent(user);
-
   if(user == NULL)
     return true;
 
   bool is_call = ast_id(user) == TK_CALL;
-  bool is_partial = ast_id(ast) == TK_TILDE;
+  bool is_partial = (ast_id(ast) == TK_TILDE) || (ast_id(ast) == TK_NEWAPP) ||
+    (ast_id(ast) == TK_BEAPP) || (ast_id(ast) == TK_FUNAPP);
   bool is_address = ast_id(user) == TK_ADDRESS;
 
   if(!is_call && !is_address)
@@ -337,6 +428,10 @@ static bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
     ast_t* arg = is_call ? arg_for_param(user, param, i) : NULL;
     const char* advice = NULL;
 
+    // A lambda takes its types from the parameter before the members settle.
+    if(!settled && ((arg == NULL) || !takes_lambda_types(arg)))
+      continue;
+
     if(arg == NULL)
     {
       // A call without an argument uses the default one.
@@ -351,7 +446,7 @@ static bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
       advice = "write the types of the lambda's parameters, or give the "
         "receiver one of the types first";
     } else if(conflict == TK_UNIONTYPE) {
-      // An argument that fits what one member takes fits the others.
+      // arg_fits_param checks the argument against what each member takes.
       continue;
     }
 
@@ -696,7 +791,7 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
     case TK_NEW:
     case TK_BE:
     case TK_FUN:
-      ret = check_joined_types(opt, ast, type, find) &&
+      ret = check_joined_types(opt, ast, type, find, false) &&
         method_access(opt, ast, r_find, find->ast);
       break;
 
@@ -746,6 +841,18 @@ bool expr_qualify(pass_opt_t* opt, ast_t** astp)
     {
       // Qualify the function.
       pony_assert(ast_id(type) == TK_FUNTYPE);
+      ast_t* typeargs;
+
+      if(!find_members_typeargs(opt, ast, left, right, NULL, NULL, false,
+        &typeargs))
+        return false;
+
+      if(typeargs != NULL)
+      {
+        type = ast_type(left);
+        ast_replace(&right, typeargs);
+      }
+
       ast_t* typeparams = ast_childidx(type, 1);
 
       if(!add_default_typeargs(opt, typeparams, right))

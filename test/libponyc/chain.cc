@@ -827,9 +827,7 @@ TEST_F(ChainTest, Chain_MemberMethodTheCallCannotUseDoesNotCount)
   TEST_COMPILE(src);
 }
 
-// The design guide makes these calls an error, because the methods don't all
-// have the same number of type parameters.
-TEST_F(ChainTest, Chain_MemberMethodWithOtherTypeParamCountDoesNotCount)
+TEST_F(ChainTest, Chain_MemberMethodWithOtherTypeParamCount)
 {
   const char* src =
     "interface I\n"
@@ -849,7 +847,9 @@ TEST_F(ChainTest, Chain_MemberMethodWithOtherTypeParamCountDoesNotCount)
     "  fun tag g() => None\n"
     "  fun l() => None";
 
-  TEST_COMPILE(src);
+  const char* error = "don't have the same number of type parameters";
+  const char* errs[] = {error, error, error, NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(ChainTest, Chain_MembersWithEveryReceiverCapability)
@@ -1093,10 +1093,9 @@ TEST_F(ChainTest, Chain_UnionInConstraintCountsWithThisInSignature)
   DO(every_case_is_an_error(prelude, invalid, rejected));
 }
 
-TEST_F(ChainTest, Chain_MethodWithMoreTypeParametersDoesNotCount)
+TEST_F(ChainTest, Chain_MethodWithMoreTypeParameters)
 {
-  // The call has one type argument. P's method needs two, and its default for
-  // the second doesn't make it count.
+  // A default type argument doesn't make up for a missing type parameter.
   const char* src =
     "trait Q\n"
     "  fun box m[T: Any val]() => None\n"
@@ -1106,7 +1105,9 @@ TEST_F(ChainTest, Chain_MethodWithMoreTypeParametersDoesNotCount)
     "  fun f(x: (Q iso & P iso)): (Q iso^ & P iso^) =>\n"
     "    (consume x).>m[U8]()";
 
-  TEST_COMPILE(src);
+  const char* error = "don't have the same number of type parameters";
+  const char* errs[] = {error, NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(ChainTest, Chain_DefaultArgumentCanChainItsOwnMethod)

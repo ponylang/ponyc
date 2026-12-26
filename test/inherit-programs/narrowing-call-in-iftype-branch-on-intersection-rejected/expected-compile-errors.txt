@@ -1,4 +1,6 @@
 main.pony:12:39: argument not assignable to parameter
-    main.pony:12:39: argument type is String val
-    main.pony:7:18: parameter type requires U8 val^
-    main.pony:12:39: String val is not a subtype of U8 val^
+    main.pony:12:39: argument type is C ref^
+    main.pony:7:18: parameter type requires (U8 val^ | String val^)
+    main.pony:14:3: C ref^ is not a subtype of U8 val^
+    main.pony:14:3: C ref^ is not a subtype of String val^
+    main.pony:14:3: C ref^ is not a subtype of any element of (U8 val^ | String val^)

@@ -81,12 +81,26 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
     return true;
   }
 
-  // Look up the original method definition for this method call.
   ast_t* recv_type = ast_type(receiver);
+  bool partial;
+
+  // The lookup below joins the signatures of the receiver's members, which
+  // takes long for a type like Int.
+  if((ast_id(ast) != TK_NEWBEREF) && (ast_id(recv_type) != TK_NOMINAL) &&
+    lookup_all_partial_or_none(recv_type, ast_name(method), &partial) &&
+    (partial == (ast_id(call_error) == TK_QUESTION)))
+  {
+    if(partial)
+      ast_seterror(ast);
+
+    return true;
+  }
+
+  // Look up the original method definition for this method call.
   ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
     recv_type, opt);
   ast_t* typeargs = method_ref_typeargs(ast);
-  deferred_reification_t* method_def = lookup_call(opt, receiver,
+  deferred_reification_t* method_def = lookup_called(opt, call, receiver,
     effective_recv_type, ast_name(method), typeargs, false, true);
 
   // The members of a type parameter's constraint can disagree on whether the
@@ -109,19 +123,19 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   }
 
   ast_t* method_ast = method_def->ast;
+  ast_t* method_error = deferred_reify_can_error(method_def);
   deferred_reify_free(method_def);
 
   pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
     ast_id(method_ast) == TK_NEW);
 
   if(total != NULL)
-    method_ast = total;
+    method_error = ast_childidx(total, 6);
 
   bool sugared = is_sugared_receiver(receiver);
 
   // Verify that the call partiality matches that of the method.
   bool r = true;
-  ast_t* method_error = ast_childidx(method_ast, 6);
   bool can_error = (ast_id(ast) == TK_NEWBEREF) ?
     (total == NULL) : (ast_id(method_error) == TK_QUESTION);
 

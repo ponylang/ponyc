@@ -274,7 +274,7 @@ TEST_F(UnionReceiverTest, ConstraintMetOnlyWithTheCapabilityOfOneMember)
       "actor Main\n"
       "  new create(env: Env) => None\n";
 
-    DO(fails(src, SIGNATURE));
+    DO(fails(src, CONSTRAINT));
   }
 }
 
@@ -351,7 +351,13 @@ TEST_F(UnionReceiverTest, IntersectionMemberThatTakesAnInterfaceAsTypeArgument)
   };
 
   DO(compiles(call("box")));
-  DO(fails(call("val"), CONSTRAINT));
+
+  TearDown();
+  SetUp();
+  std::string bad = call("val");
+  const char* errs[] = {CONSTRAINT, "a constructable constraint can only be "
+    "fulfilled by a concrete type argument", NULL};
+  DO(test_expected_errors(bad.c_str(), "expr", errs));
 }
 
 
@@ -377,7 +383,7 @@ TEST_F(UnionReceiverTest, IntersectionMethodThatTheReceiverCantCall)
   };
 
   DO(compiles(call("box")));
-  DO(fails(call("val"), SIGNATURE));
+  DO(fails(call("val"), CONSTRAINT));
 }
 
 

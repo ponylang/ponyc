@@ -32,15 +32,6 @@ bool coerce_literals_to_siblings(ast_t* ast, pass_opt_t* opt);
 bool literal_fits_type(ast_t* literal_expr, ast_t* target_type,
   pass_opt_t* options);
 
-/** Whether the value of `expr` can fit the target type if its literals get
- * suitable types. The literals must not have a type yet. Unlike
- * literal_fits_type, this is also true if the target type allows several types
- * for a literal, so that coerce_literals couldn't choose one. True if this
- * isn't certain. Doesn't check literal ranges, or the parts of `expr` that have
- * a type already. Reports no errors and leaves the AST as it is.
- */
-bool literal_may_fit_type(ast_t* expr, ast_t* target_type, pass_opt_t* options);
-
 /// Handle a member access, possibly involving literals.
 /// On exit all literals will have been removed from the expression or the type
 /// of the expression will have been set.

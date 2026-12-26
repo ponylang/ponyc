@@ -5355,8 +5355,7 @@ TEST_F(LambdaTest, PartialApplicationInIftypeOfConstructorOnValue)
   TEST_COMPILE(src);
 }
 
-// Outside the iftype, `m` is the generic method of J, and the lambda has to
-// infer its type argument.
+// No type can have both methods.
 TEST_F(LambdaTest, PartialApplicationInIftypeOfMethodGenericOutside)
 {
   const char* src =
@@ -5368,7 +5367,8 @@ TEST_F(LambdaTest, PartialApplicationInIftypeOfMethodGenericOutside)
     "  fun f[X: I ref](x: X) =>\n"
     "    iftype X <: J ref then (x~m(1))() end";
 
-  TEST_COMPILE(src);
+  const char* errs[] = {"don't have the same number of type parameters", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(LambdaTest, PartialApplicationBoundThisViewArgumentInIftypeIsBox)
@@ -5443,7 +5443,7 @@ TEST_F(LambdaTest, PartialApplicationInIftypeOfBoundTuple)
   TEST_COMPILE(src);
 }
 
-TEST_F(LambdaTest, PartialApplicationInIftypeUsesDefaultTypeArguments)
+TEST_F(LambdaTest, PartialApplicationInIftypeWithMoreTypeParamsOutside)
 {
   const char* src =
     "interface I\n"
@@ -5456,7 +5456,8 @@ TEST_F(LambdaTest, PartialApplicationInIftypeUsesDefaultTypeArguments)
     "      let a: {box ((U8 | None))} ref = c~w[U8](1)\n"
     "    end";
 
-  TEST_COMPILE(src);
+  const char* errs[] = {"don't have the same number of type parameters", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 // The ref method is total, so apply is too, and a box apply can't call the

@@ -28,7 +28,7 @@ trait Wide[A]
   fun number(): (A | None)
 
 trait Narrow[A]
-  fun number(): (A | String)
+  fun number(): A
 
 class Both is (Wide[OpaqueWord] & Narrow[OpaqueWord])
   fun number(): OpaqueWord => U8(5)

@@ -958,6 +958,15 @@ bool literal_fits_type(ast_t* literal_expr, ast_t* target_type,
   return r;
 }
 
+// Whether the value of `expr` can fit the target type if its literals get
+// suitable types. The literals must not have a type yet. Unlike
+// literal_fits_type, this is also true if the target type allows several types
+// for a literal, so that coerce_literals couldn't choose one. True if this
+// isn't certain. Doesn't check literal ranges, or the parts of `expr` that have
+// a type already. Reports no errors and leaves the AST as it is.
+static bool literal_may_fit_type(ast_t* expr, ast_t* target_type,
+  pass_opt_t* opt);
+
 static bool literal_tuple_may_fit(ast_t* tuple, ast_t* target_type,
   pass_opt_t* opt)
 {
@@ -1054,7 +1063,8 @@ static bool number_may_fit(ast_t* number, ast_t* target_type, pass_opt_t* opt)
   return (r == UIF_ERROR) || ((r & types) != 0);
 }
 
-bool literal_may_fit_type(ast_t* expr, ast_t* target_type, pass_opt_t* opt)
+static bool literal_may_fit_type(ast_t* expr, ast_t* target_type,
+  pass_opt_t* opt)
 {
   ast_t* lit_type = ast_type(expr);
 
