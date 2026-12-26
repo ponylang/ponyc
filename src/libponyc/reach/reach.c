@@ -15,15 +15,18 @@
 #include "../pass/traits.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/package.h"
+#include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
 #include "../type/overlap.h"
 #include "../type/reify.h"
+#include "../type/safeto.h"
 #include "../type/subtype.h"
 #include "../type/subtype_cache.h"
 #include "../type/typealias.h"
 #include "../type/typeforms.h"
+#include "../type/typeparam.h"
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -2530,12 +2533,12 @@ static bool fills_without_allocating(reach_method_t* own, reach_method_t* m,
 static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt);
 
-// See leaves_out_own_method for `member_rejects`. `propagate_noalloc` is false
-// when an intersection gives its method to an individual member and that
-// member's subtypes, which may not implement the intersection's other members.
+// See leaves_out_own_method for `member_rejects`. `real_subtype` is false
+// when forwarding from an intersection to an individual member, whose subtypes
+// may not implement the intersection's other members.
 static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, bool member_rejects,
-  bool propagate_noalloc, pass_opt_t* opt)
+  bool real_subtype, pass_opt_t* opt)
 {
   pony_assert(!m->bare_isect_anchor);
 
@@ -2548,8 +2551,11 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   // Don't return when t's own method is left out, because t still needs the
   // forwarding method below. In a concrete type, that method is a trap. An
   // abstract type passes it on to its subtypes, and one of them can be the
-  // receiver.
-  bool left_out = leaves_out_own_method(t, n, m, member_rejects, opt);
+  // receiver. When forwarding from an intersection to an abstract member
+  // (`!real_subtype`), leave out t's own method so an uncalled `\noalloc\`
+  // member does not propagate `noalloc` to subtypes.
+  bool left_out = (is_abstract(t) && !real_subtype) ||
+    leaves_out_own_method(t, n, m, member_rejects, opt);
 
   reach_method_t* own = NULL;
 
@@ -2560,20 +2566,20 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   // this comes before the check for it.
   if(m->omits)
     add_omitted_defaults(r, t, own, m,
-      propagate_noalloc && m->called_from_noalloc, opt);
+      real_subtype && m->called_from_noalloc, opt);
 
   // Only a supertype's own method or a call-specific method created on it
   // (`combined_result != NULL`) passes `noalloc` along a real subtype edge;
   // a method forwarded from another supertype does not.
-  bool noalloc = propagate_noalloc && m->noalloc &&
+  bool noalloc = real_subtype && m->noalloc &&
     (!m->forwarding || (m->combined_result != NULL));
 
-  // An `addressof` method on a non-anchor method takes `noalloc` from t's
+  // An `addressof` method on a nominal type's method takes `noalloc` from t's
   // method for converts_like when arriving on a real subtype edge.
-  if(propagate_noalloc && (m->converts_like != NULL))
+  if(real_subtype && (m->converts_like != NULL))
   {
     add_rmethod_to_subtype(r, t, n, m->converts_like, member_rejects,
-      propagate_noalloc, opt);
+      real_subtype, opt);
 
     size_t like_index = HASHMAP_UNKNOWN;
     reach_method_t* like = reach_mangled_get(&n2->r_mangled, m->converts_like,
@@ -2594,7 +2600,7 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
     if(!m->omits)
       noalloc = noalloc || forwards_without_box(m, own, opt);
     else if(reach_fills_omitted(own, m, opt))
-      noalloc = (propagate_noalloc && m->called_from_noalloc) ||
+      noalloc = (real_subtype && m->called_from_noalloc) ||
         fills_without_allocating(own, m, opt);
   }
 
@@ -2604,7 +2610,7 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
 
   if(mangled != NULL)
   {
-    if(propagate_noalloc && m->called_from_noalloc)
+    if(real_subtype && m->called_from_noalloc)
       mangled->called_from_noalloc = true;
 
     if(mangled->forwarding && noalloc)
@@ -2622,7 +2628,7 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
 
   copy_params(mangled, m);
   mangled->result = m->result;
-  mangled->called_from_noalloc = propagate_noalloc && m->called_from_noalloc;
+  mangled->called_from_noalloc = real_subtype && m->called_from_noalloc;
 
   // Add to the mangled table only.
   // didn't find it in the map but index is where we can put the
@@ -2691,19 +2697,19 @@ static bool member_rejects_typeargs(reach_type_t* t, reach_method_name_t* n,
   return m->forwarding && rejects_typeargs(t->ast, n, m, opt);
 }
 
-// See leaves_out_own_method for `member_rejects` and add_rmethod_to_subtype
-// for `propagate_noalloc`.
+// See leaves_out_own_method for `member_rejects`.
 static void add_rmethod_to_cached_subtypes(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, bool member_rejects,
-  bool propagate_noalloc, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
+  pony_assert(is_abstract(t));
+
   // add_subtype_edge gives m to each type that this loop adds to t->subtypes.
   size_t count;
   reach_type_t** subtypes = types_in(&t->subtypes, &count);
 
   for(size_t i = 0; i < count; i++)
-    add_rmethod_to_subtype(r, subtypes[i], n, m, member_rejects,
-      propagate_noalloc, opt);
+    add_rmethod_to_subtype(r, subtypes[i], n, m, member_rejects, true, opt);
 
   free_items(subtypes, count);
 }
@@ -2723,20 +2729,21 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
     case TK_INTERFACE:
     case TK_TRAIT:
       add_rmethod_to_cached_subtypes(r, t, n, m,
-        member_rejects_typeargs(t, n, m, opt), true, opt);
+        member_rejects_typeargs(t, n, m, opt), opt);
       break;
 
     case TK_ISECTTYPE:
     {
       add_rmethod_to_cached_subtypes(r, t, n, m,
-        member_rejects_typeargs(t, n, m, opt), true, opt);
+        member_rejects_typeargs(t, n, m, opt), opt);
 
       // A subtype check can fail for a type that satisfies the intersection,
       // such as one with an iso^ type argument that has the same name as one
       // with an iso. So give m to the subtypes of each member too. They include
       // types that don't satisfy the other members, where genfun_forward makes
-      // a trap if it can't forward m; propagate_noalloc is false so those types
-      // do not inherit `noalloc` from a member they do not implement.
+      // a trap if it can't forward m; real_subtype is false so abstract
+      // members leave out their own method and subtypes do not inherit
+      // `noalloc` through an uncalled member.
       for(ast_t* child = ast_child(t->ast_cap); child != NULL;
         child = ast_sibling(child))
       {
@@ -2756,8 +2763,6 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
         reach_type_t* member = add_unused_type(r, child, opt);
         bool member_rejects = rejects_typeargs(member->ast, n, m, opt);
         add_rmethod_to_subtype(r, member, n, m, member_rejects, false, opt);
-        add_rmethod_to_cached_subtypes(r, member, n, m, member_rejects, false,
-          opt);
       }
 
       break;
@@ -3053,24 +3058,53 @@ static bool bind_member_typeargs(deferred_reification_t* fun,
     return true;
 
   ast_t* typeparams = ast_childidx(fun->ast, 2);
-  deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
-  ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
+  ast_t* r_typeparams = deferred_reify_for_check(fun, typeparams, opt);
   bool ok = typeargs_meet_constraints(r_typeparams, typeargs, opt);
+
+  if(ok)
+  {
+    ast_t* tp = ast_child(r_typeparams);
+    ast_t* ta = ast_child(typeargs);
+
+    while((tp != NULL) && (ta != NULL))
+    {
+      if(!typearg_concrete_if_required(tp, ta, opt))
+      {
+        ok = false;
+        break;
+      }
+
+      tp = ast_sibling(tp);
+      ta = ast_sibling(ta);
+    }
+  }
+
   ast_free_unattached(r_typeparams);
+
+  if(ok)
+    deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
+
   return ok;
 }
 
+typedef enum
+{
+  MEMBER_SPEC_BIND_FAILED,
+  MEMBER_SPEC_UNDECIDED,
+  MEMBER_SPEC_OK
+} member_spec_t;
+
 // Fails silently on constraint failure or undecided `iftype` guards so callers
 // can probe intersection members without emitting errors.
-static bool bind_and_specialize_member_fun(deferred_reification_t* fun,
-  ast_t* typeargs, pass_opt_t* opt)
+static member_spec_t bind_and_specialize_member_fun(
+  deferred_reification_t* fun, ast_t* typeargs, pass_opt_t* opt)
 {
   if(!bind_member_typeargs(fun, typeargs, opt))
-    return false;
+    return MEMBER_SPEC_BIND_FAILED;
 
   bool undecided = false;
   use_specialization_ex(fun, false, &undecided, opt);
-  return !undecided;
+  return undecided ? MEMBER_SPEC_UNDECIDED : MEMBER_SPEC_OK;
 }
 
 // Whether `type` or `typeargs` has an inner iso/trn type argument whose
@@ -3107,6 +3141,20 @@ static bool typeparams_have_top_constraints(ast_t* typeparams, pass_opt_t* opt)
   return true;
 }
 
+// Whether reach-merged inner ephemerality makes `fun_ast`'s specializations or
+// type-parameter constraints unsafe to evaluate.
+static bool member_ephem_blocks_specialization(ast_t* fun_ast, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  ast_t* parent = ast_parent(fun_ast);
+
+  if((parent != NULL) && (ast_id(parent) == TK_METHODGROUP))
+    return true;
+
+  return (typeargs != NULL) &&
+    !typeparams_have_top_constraints(ast_childidx(fun_ast, 2), opt);
+}
+
 // Mutates `fun` in place with bound `typeargs`, and selects a specialization
 // when `type` and `typeargs` do not depend on ephemerality.
 static bool member_fun_is_noalloc(ast_t* type, deferred_reification_t* fun,
@@ -3122,45 +3170,938 @@ static bool member_fun_is_noalloc(ast_t* type, deferred_reification_t* fun,
   {
     // A `TK_METHODGROUP` specialization can narrow the default's return type
     // so forwarding wrappers box even when the default is `\noalloc\`.
-    ast_t* parent = ast_parent(fun->ast);
-
-    if(((parent != NULL) && (ast_id(parent) == TK_METHODGROUP)) ||
+    if(member_ephem_blocks_specialization(fun->ast, typeargs, opt) ||
       !ast_has_annotation(fun->ast, "noalloc", opt->strtab))
       return false;
 
-    if((typeargs != NULL) &&
-      (!typeparams_have_top_constraints(ast_childidx(fun->ast, 2), opt) ||
-      !bind_member_typeargs(fun, typeargs, opt)))
-      return false;
-
-    return true;
+    return (typeargs == NULL) || bind_member_typeargs(fun, typeargs, opt);
   }
 
-  if(!bind_and_specialize_member_fun(fun, typeargs, opt))
+  if(bind_and_specialize_member_fun(fun, typeargs, opt) != MEMBER_SPEC_OK)
     return false;
 
   return ast_has_annotation(fun->ast, "noalloc", opt->strtab);
 }
 
-static bool uses_member_noalloc(reach_type_t* t, reach_method_t* m)
+static bool uses_member_noalloc(reach_type_t* t)
 {
-  return (t->underlying == TK_UNIONTYPE) ||
-    ((m->cap == TK_AT) && (t->underlying == TK_ISECTTYPE));
+  return (t->underlying == TK_UNIONTYPE) || (t->underlying == TK_ISECTTYPE);
 }
 
-// Whether every object of `type` implements a `\noalloc\` member `TK_FUN`
-// accepting m's type arguments and converting parameters and result to/from m
-// without boxing.
-static bool members_guarantee_noalloc(ast_t* type, reach_method_t* m,
-  reach_method_name_t* n, pass_opt_t* opt)
+typedef struct noalloc_call_site_t
 {
+  ast_t* const* arg_types;
+  ast_t* const* checked_types;
+  ast_t* args;
+  deferred_reification_t* reify;
+  bool is_call;
+} noalloc_call_site_t;
+
+typedef struct noalloc_query_t
+{
+  ast_t* root_type;
+  reach_method_t* m;
+  reach_method_name_t* n;
+  const noalloc_call_site_t* call;
+  pass_opt_t* opt;
+} noalloc_query_t;
+
+typedef enum
+{
+  PARAM_FIT_NOT_CALLABLE,
+  PARAM_FIT_YES,
+  PARAM_FIT_NO,
+  PARAM_FIT_OVERFLOW
+} param_fit_t;
+
+static ast_t* param_c_type(deferred_reification_t* fun, ast_t* param,
+  pass_opt_t* opt)
+{
+  ast_t* p_type = deferred_reify_for_check(fun, ast_type(param), opt);
+  ast_t* c_param = consume_type(p_type, TK_NONE, false, NULL, opt);
+
+  if(c_param != p_type)
+    ast_free_unattached(p_type);
+
+  return c_param;
+}
+
+static param_fit_t receiver_nominal_cap_fits(const noalloc_query_t* q,
+  ast_t* type, token_id lookup_cap, size_t param_idx, ast_t* c_param)
+{
+  deferred_reification_t* fun = lookup_default_for_cap(type, lookup_cap,
+    q->n->name, q->opt);
+
+  if((fun == NULL) || !takes_typearg_count(fun, q->m->typeargs) ||
+    (ast_childcount(ast_childidx(fun->ast, 3)) != q->m->param_count))
+  {
+    deferred_reify_free(fun);
+    return PARAM_FIT_NOT_CALLABLE;
+  }
+
+  ast_t* params = ast_childidx(fun->ast, 3);
+
+  if(member_depends_on_ephemeral(type, q->m->typeargs) &&
+    (member_ephem_blocks_specialization(fun->ast, q->m->typeargs, q->opt) ||
+      type_has_typeparamref(ast_type(ast_childidx(params, param_idx)))))
+  {
+    deferred_reify_free(fun);
+    return PARAM_FIT_NO;
+  }
+
+  member_spec_t spec = bind_and_specialize_member_fun(fun, q->m->typeargs,
+    q->opt);
+
+  if(spec != MEMBER_SPEC_OK)
+  {
+    deferred_reify_free(fun);
+    return (spec == MEMBER_SPEC_BIND_FAILED) ?
+      PARAM_FIT_NOT_CALLABLE : PARAM_FIT_NO;
+  }
+
+  params = ast_childidx(fun->ast, 3);
+  pony_assert(ast_childcount(params) == q->m->param_count);
+
+  ast_t* c_member = param_c_type(fun, ast_childidx(params, param_idx), q->opt);
+  bool fits = (c_member != NULL) && is_subtype(c_member, c_param, NULL, q->opt);
+
+  ast_free_unattached(c_member);
+  deferred_reify_free(fun);
+  return fits ? PARAM_FIT_YES : PARAM_FIT_NO;
+}
+
+// Checks whether every call that type-checks against `type` for `q->n->name`
+// with `q->m`'s arity and type arguments passes an argument at `param_idx`
+// that fits `c_param`. Evaluates `fun box` and `fun tag` viewpoints at
+// `check_cap`, or at each leaf's capability in `type` when `check_cap` is
+// `TK_NONE`. Returns `PARAM_FIT_NOT_CALLABLE` when `type` cannot be called
+// with `q->m`'s arity and type arguments, `PARAM_FIT_YES` when every callable
+// signature fits `c_param`, `PARAM_FIT_NO` when one may not, or
+// `PARAM_FIT_OVERFLOW` if `budget` runs out.
+static param_fit_t receiver_guarantees_param_fits(const noalloc_query_t* q,
+  ast_t* type, token_id check_cap, size_t param_idx, ast_t* c_param,
+  size_t* budget)
+{
+  pony_assert(q->m->cap != TK_AT);
+
+  if(*budget == 0)
+    return PARAM_FIT_OVERFLOW;
+
+  (*budget)--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return PARAM_FIT_NO;
+
+      param_fit_t r = receiver_guarantees_param_fits(q, unfolded, check_cap,
+        param_idx, c_param, budget);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      bool all_callable = true;
+      bool any_fits = false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        param_fit_t r = receiver_guarantees_param_fits(q, child, check_cap,
+          param_idx, c_param, budget);
+
+        if(r == PARAM_FIT_OVERFLOW)
+          return PARAM_FIT_OVERFLOW;
+
+        if(r == PARAM_FIT_NOT_CALLABLE)
+          all_callable = false;
+        else if(r == PARAM_FIT_YES)
+          any_fits = true;
+      }
+
+      if(!all_callable)
+        return PARAM_FIT_NOT_CALLABLE;
+
+      return any_fits ? PARAM_FIT_YES : PARAM_FIT_NO;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      bool any_callable = false;
+      bool all_fit = true;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        param_fit_t r = receiver_guarantees_param_fits(q, child, check_cap,
+          param_idx, c_param, budget);
+
+        if(r == PARAM_FIT_OVERFLOW)
+          return PARAM_FIT_OVERFLOW;
+
+        if(r != PARAM_FIT_NOT_CALLABLE)
+        {
+          any_callable = true;
+
+          if(r == PARAM_FIT_NO)
+            all_fit = false;
+        }
+      }
+
+      if(!any_callable)
+        return PARAM_FIT_NOT_CALLABLE;
+
+      return all_fit ? PARAM_FIT_YES : PARAM_FIT_NO;
+    }
+
+    case TK_TUPLETYPE:
+      return PARAM_FIT_NOT_CALLABLE;
+
+    case TK_NOMINAL:
+    {
+      // Omit capability filtering to match `callable_methods`, which includes
+      // every non-bare `fun` and `be` when combining `q->m`'s signature.
+      ast_t* member = lookup_member_def((ast_t*)ast_data(type), q->n->name);
+
+      if(member == NULL)
+        return PARAM_FIT_NOT_CALLABLE;
+
+      token_id kind = ast_id(member);
+      token_id member_cap = ast_id(ast_child(member));
+
+      if(!(((kind == TK_FUN) && (member_cap != TK_AT)) || (kind == TK_BE)))
+        return PARAM_FIT_NOT_CALLABLE;
+
+      token_id lookup_cap;
+
+      if(kind == TK_BE)
+      {
+        lookup_cap = TK_TAG;
+      } else {
+        token_id this_cap = (check_cap != TK_NONE) ? check_cap :
+          cap_single(type);
+
+        if(this_cap == TK_NONE)
+          return PARAM_FIT_NO;
+
+        lookup_cap = method_cap_for_entry(TK_FUN, member_cap, this_cap);
+      }
+
+      return receiver_nominal_cap_fits(q, type, lookup_cap, param_idx, c_param);
+    }
+
+    default:
+      return PARAM_FIT_NO;
+  }
+}
+
+static bool isect_param_fits_call(const noalloc_query_t* q, ast_t* arg_node,
+  size_t param_idx, ast_t* c_param)
+{
+  bool bare = q->m->cap == TK_AT;
+  const noalloc_call_site_t* call = q->call;
+
+  if((call->arg_types != NULL) && (call->arg_types[param_idx] != NULL) &&
+    value_type_fits(call->arg_types[param_idx], c_param, bare, NULL, q->opt))
+    return true;
+
+  if((arg_node != NULL) && (ast_id(arg_node) != TK_OMITTEDARG))
+  {
+    ast_t* rec = recovered_newref_type(c_param, arg_node, q->opt);
+
+    if(rec != NULL)
+    {
+      ast_t* r_rec = deferred_reify_for_check(call->reify, rec, q->opt);
+      bool fits = value_type_fits(r_rec, c_param, bare, NULL, q->opt);
+      ast_free_unattached(r_rec);
+      ast_free_unattached(rec);
+
+      if(fits)
+        return true;
+    }
+  }
+
+  ast_t* c_checked = consume_type(call->checked_types[param_idx], TK_NONE,
+    false, NULL, q->opt);
+  // `Pointer[A]`-to-`Pointer[None]` conversion applies to bare calls, not
+  // `addressof`.
+  bool fits = (c_checked != NULL) && value_type_fits(c_checked, c_param,
+    bare && call->is_call, NULL, q->opt);
+
+  if(c_checked != call->checked_types[param_idx])
+    ast_free_unattached(c_checked);
+
+  return fits;
+}
+
+static deferred_reification_t* lookup_noalloc_member_fun(
+  const noalloc_query_t* q, ast_t* type, token_id lookup_cap, bool in_isect)
+{
+  bool bare = q->m->cap == TK_AT;
+  deferred_reification_t* fun = lookup_default_for_cap(type, lookup_cap,
+    q->n->name, q->opt);
+
+  if(!member_fun_is_noalloc(type, fun, bare, q->m->typeargs, q->opt))
+  {
+    deferred_reify_free(fun);
+    return NULL;
+  }
+
+  if((in_isect && !q->m->partial &&
+      (ast_id(ast_childidx(fun->ast, 6)) == TK_QUESTION)) ||
+    (ast_childcount(ast_childidx(fun->ast, 3)) != q->m->param_count))
+  {
+    deferred_reify_free(fun);
+    return NULL;
+  }
+
+  return fun;
+}
+
+// A `fun box` or `fun tag` method can be checked at the vtable entry's
+// dispatch capability (`q->m->cap`) or at each leaf capability of
+// `q->root_type` (`TK_NONE`), so both must fit to cover mixed unions like
+// `((I ref & T ref) | U val)`.
+static bool isect_param_fits_receiver(const noalloc_query_t* q,
+  size_t param_idx, ast_t* c_param, ast_t* t_c_param)
+{
+  pony_assert(q->m->cap != TK_NONE);
+
+  size_t budget = TYPE_WALK_BUDGET;
+
+  if(receiver_guarantees_param_fits(q, q->root_type, q->m->cap, param_idx,
+    c_param, &budget) != PARAM_FIT_YES)
+    return false;
+
+  budget = TYPE_WALK_BUDGET;
+  ast_t* leaf_c_param = (t_c_param != NULL) ? t_c_param : c_param;
+  return receiver_guarantees_param_fits(q, q->root_type, TK_NONE, param_idx,
+    leaf_c_param, &budget) == PARAM_FIT_YES;
+}
+
+static bool member_binds_typeargs_for_cap(const noalloc_query_t* q,
+  ast_t* other, token_id lookup_cap)
+{
+  deferred_reification_t* fun = lookup_default_for_cap(other, lookup_cap,
+    q->n->name, q->opt);
+
+  if(fun == NULL)
+    return true;
+
+  bool ok = bind_member_typeargs(fun, q->m->typeargs, q->opt);
+  deferred_reify_free(fun);
+  return ok;
+}
+
+typedef enum
+{
+  MEMBER_CALL_NONE,
+  MEMBER_CALL_CALLABLE,
+  MEMBER_CALL_UNKNOWN
+} member_call_t;
+
+// Classifies whether nominal member `other` of an intersection declares a
+// callable `TK_FUN` or `TK_BE` matching `q->n->name`, bareness, arity, and
+// `q->m->typeargs`. When returning `MEMBER_CALL_CALLABLE`, stores the looked-up
+// member AST in `*member_out` (if non-NULL). Returns `MEMBER_CALL_UNKNOWN` for
+// a non-method member of the same name so callers can fail closed.
+static member_call_t isect_member_is_callable(const noalloc_query_t* q,
+  ast_t* other, ast_t** member_out)
+{
+  if(member_out != NULL)
+    *member_out = NULL;
+
+  bool bare = q->m->cap == TK_AT;
+  ast_t* member = lookup_member_def((ast_t*)ast_data(other), q->n->name);
+
+  if(member == NULL)
+    return MEMBER_CALL_NONE;
+
+  token_id kind = ast_id(member);
+
+  if((kind != TK_FUN) && (kind != TK_BE))
+    return MEMBER_CALL_UNKNOWN;
+
+  token_id other_cap = (kind == TK_BE) ? TK_TAG : ast_id(ast_child(member));
+
+  if((other_cap == TK_AT) != bare)
+    return MEMBER_CALL_NONE;
+
+  size_t typearg_count = (q->m->typeargs != NULL) ?
+    ast_childcount(q->m->typeargs) : 0;
+
+  if((ast_childcount(ast_childidx(member, 3)) != q->m->param_count) ||
+    (ast_childcount(ast_childidx(member, 2)) != typearg_count))
+    return MEMBER_CALL_NONE;
+
+  if(member_out != NULL)
+    *member_out = member;
+
+  if(q->m->typeargs == NULL)
+    return MEMBER_CALL_CALLABLE;
+
+  if(member_depends_on_ephemeral(other, q->m->typeargs) &&
+    !typeparams_have_top_constraints(ast_childidx(member, 2), q->opt))
+    return MEMBER_CALL_CALLABLE;
+
+  token_id cap1 = (kind == TK_BE) ? TK_TAG :
+    (bare ? TK_BOX : method_cap_for_entry(TK_FUN, other_cap, q->m->cap));
+
+  if(member_binds_typeargs_for_cap(q, other, cap1))
+    return MEMBER_CALL_CALLABLE;
+
+  if(!bare && (kind == TK_FUN) && (other_cap == TK_BOX))
+  {
+    token_id cap2 = cap_box_this(cap_single(other));
+
+    if(cap2 == TK_NONE)
+      return MEMBER_CALL_CALLABLE;
+
+    if((cap2 != cap1) && member_binds_typeargs_for_cap(q, other, cap2))
+      return MEMBER_CALL_CALLABLE;
+  }
+
+  if(member_out != NULL)
+    *member_out = NULL;
+
+  return MEMBER_CALL_NONE;
+}
+
+static bool isect_has_other_callable_member_ex(const noalloc_query_t* q,
+  ast_t* type, ast_t* self, bool* skipped_self, size_t* budget)
+{
+  if(*budget == 0)
+    return true;
+
+  (*budget)--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool found = isect_has_other_callable_member_ex(q, unfolded, self,
+        skipped_self, budget);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(isect_has_other_callable_member_ex(q, child, self, skipped_self,
+          budget))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TUPLETYPE:
+      return false;
+
+    case TK_NOMINAL:
+    {
+      if(!*skipped_self && type_same_tree(type, self))
+      {
+        *skipped_self = true;
+        return false;
+      }
+
+      return isect_member_is_callable(q, type, NULL) != MEMBER_CALL_NONE;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool isect_has_other_callable_member(const noalloc_query_t* q,
+  ast_t* enclosing_isect, ast_t* self)
+{
+  bool skipped_self = false;
+  size_t budget = TYPE_WALK_BUDGET;
+  return isect_has_other_callable_member_ex(q, enclosing_isect, self,
+    &skipped_self, &budget);
+}
+
+// Whether every callable member of `type` for `q->n->name` has a member
+// capability at least as isolated as `t_cap` and a non-bare method receiver
+// capability at least as restrictive as `member_cap`. Requiring both ensures
+// no sibling is callable with a looser method capability (for example, `fun
+// ref` or `fun box` bypassing `fun iso`/`fun trn` via auto-recovery, or `fun
+// tag` bypassing `fun ref`/`fun box` on an unconsumed `iso`/`trn` receiver).
+static bool isect_members_cap_at_least_ex(const noalloc_query_t* q,
+  ast_t* type, token_id t_cap, token_id member_cap, size_t* budget)
+{
+  pony_assert(q->m->cap != TK_AT);
+
+  if(*budget == 0)
+    return false;
+
+  (*budget)--;
+
   switch(ast_id(type))
   {
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
       bool ok = (unfolded != NULL) &&
-        members_guarantee_noalloc(unfolded, m, n, opt);
+        isect_members_cap_at_least_ex(q, unfolded, t_cap, member_cap, budget);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!isect_members_cap_at_least_ex(q, child, t_cap, member_cap, budget))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TUPLETYPE:
+      return true;
+
+    case TK_NOMINAL:
+    {
+      ast_t* member = NULL;
+      member_call_t call = isect_member_is_callable(q, type, &member);
+
+      if(call == MEMBER_CALL_NONE)
+        return true;
+
+      if(call != MEMBER_CALL_CALLABLE)
+        return false;
+
+      token_id kind = ast_id(member);
+      token_id other_cap = (kind == TK_BE) ? TK_TAG : ast_id(ast_child(member));
+      pony_assert(other_cap != TK_AT);
+
+      token_id other_recv_cap = cap_single(type);
+
+      if((other_recv_cap == TK_NONE) ||
+        !is_cap_sub_cap(other_recv_cap, TK_EPHEMERAL, t_cap, TK_EPHEMERAL))
+        return false;
+
+      return is_cap_sub_cap(other_cap, TK_EPHEMERAL, member_cap, TK_EPHEMERAL);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool isect_members_cap_at_least(const noalloc_query_t* q,
+  ast_t* enclosing_isect, token_id t_cap, token_id member_cap)
+{
+  size_t budget = TYPE_WALK_BUDGET;
+  return isect_members_cap_at_least_ex(q, enclosing_isect, t_cap, member_cap,
+    &budget);
+}
+
+typedef enum
+{
+  AUTORECOVER_NO,
+  AUTORECOVER_UNKNOWN,
+  AUTORECOVER_YES
+} autorecover_t;
+
+// Checks whether `fun` on `receiver` passes auto-recovery checks: `EXTRACT` on
+// its result and, when `check_write` is true (for `addressof`), `WRITE` on
+// every parameter. Returns `AUTORECOVER_NO` if any concrete check fails,
+// `AUTORECOVER_UNKNOWN` if none fail but `dep_ephem` holds and a checked type
+// references a type parameter, or `AUTORECOVER_YES` otherwise.
+static autorecover_t fun_autorecovers(ast_t* receiver,
+  deferred_reification_t* fun, bool check_write, bool dep_ephem,
+  pass_opt_t* opt)
+{
+  autorecover_t status = AUTORECOVER_YES;
+  ast_t* result = ast_childidx(fun->ast, 4);
+
+  if(dep_ephem && type_has_typeparamref(result))
+  {
+    status = AUTORECOVER_UNKNOWN;
+  } else {
+    ast_t* r_result = deferred_reify_for_check(fun, result, opt);
+    bool ok = safe_to_autorecover(receiver, r_result, EXTRACT, false, opt);
+    ast_free_unattached(r_result);
+
+    if(!ok)
+      return AUTORECOVER_NO;
+  }
+
+  if(!check_write)
+    return status;
+
+  for(ast_t* param = ast_child(ast_childidx(fun->ast, 3)); param != NULL;
+    param = ast_sibling(param))
+  {
+    if(dep_ephem && type_has_typeparamref(ast_type(param)))
+    {
+      status = AUTORECOVER_UNKNOWN;
+      continue;
+    }
+
+    ast_t* r_param = deferred_reify_for_check(fun, ast_type(param), opt);
+    bool ok = safe_to_autorecover(receiver, r_param, WRITE, false, opt);
+    ast_free_unattached(r_param);
+
+    if(!ok)
+      return AUTORECOVER_NO;
+  }
+
+  return status;
+}
+
+static bool other_cap_may_autorecover(const noalloc_query_t* q, ast_t* other,
+  token_id lookup_cap, bool check_write, bool dep_ephem)
+{
+  deferred_reification_t* fun = lookup_default_for_cap(other, lookup_cap,
+    q->n->name, q->opt);
+
+  if(fun == NULL)
+    return true;
+
+  if(dep_ephem &&
+    member_ephem_blocks_specialization(fun->ast, q->m->typeargs, q->opt))
+  {
+    deferred_reify_free(fun);
+    return true;
+  }
+
+  member_spec_t spec = bind_and_specialize_member_fun(fun, q->m->typeargs,
+    q->opt);
+
+  if(spec != MEMBER_SPEC_OK)
+  {
+    deferred_reify_free(fun);
+    return spec != MEMBER_SPEC_BIND_FAILED;
+  }
+
+  autorecover_t status = fun_autorecovers(q->root_type, fun, check_write,
+    dep_ephem, q->opt);
+  deferred_reify_free(fun);
+  return status != AUTORECOVER_NO;
+}
+
+static bool isect_any_other_autorecovers_ex(const noalloc_query_t* q,
+  ast_t* type, ast_t* self, bool check_write, bool* skipped_self,
+  size_t* budget)
+{
+  if(*budget == 0)
+    return true;
+
+  (*budget)--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool found = isect_any_other_autorecovers_ex(q, unfolded, self,
+        check_write, skipped_self, budget);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(isect_any_other_autorecovers_ex(q, child, self, check_write,
+          skipped_self, budget))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TUPLETYPE:
+      return false;
+
+    case TK_NOMINAL:
+    {
+      if(!*skipped_self && type_same_tree(type, self))
+      {
+        *skipped_self = true;
+        return false;
+      }
+
+      ast_t* member = NULL;
+      member_call_t call = isect_member_is_callable(q, type, &member);
+
+      if(call == MEMBER_CALL_NONE)
+        return false;
+
+      if((call != MEMBER_CALL_CALLABLE) || (ast_id(member) != TK_FUN))
+        return true;
+
+      token_id other_cap = ast_id(ast_child(member));
+
+      if(!cap_can_recover(other_cap))
+        return false;
+
+      token_id lookup_cap = method_cap_for_entry(TK_FUN, other_cap, q->m->cap);
+      bool dep_ephem = member_depends_on_ephemeral(type, q->m->typeargs);
+
+      if(other_cap_may_autorecover(q, type, lookup_cap, check_write, dep_ephem))
+        return true;
+
+      if(other_cap == TK_BOX)
+      {
+        token_id t_box_cap = cap_box_this(cap_single(type));
+
+        if((t_box_cap == TK_NONE) ||
+          ((t_box_cap != lookup_cap) &&
+            other_cap_may_autorecover(q, type, t_box_cap, check_write,
+              dep_ephem)))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool isect_any_other_autorecovers(const noalloc_query_t* q,
+  ast_t* enclosing_isect, ast_t* self, bool check_write)
+{
+  bool skipped_self = false;
+  size_t budget = TYPE_WALK_BUDGET;
+  return isect_any_other_autorecovers_ex(q, enclosing_isect, self, check_write,
+    &skipped_self, &budget);
+}
+
+static bool nominal_params_guarantee_noalloc(const noalloc_query_t* q,
+  deferred_reification_t* fun, deferred_reification_t* t_fun, bool has_other,
+  bool dep_ephem)
+{
+  ast_t* param = ast_child(ast_childidx(fun->ast, 3));
+  ast_t* t_param = (t_fun != NULL) ? ast_child(ast_childidx(t_fun->ast, 3)) :
+    NULL;
+  ast_t* arg_node = ((q->call != NULL) && (q->call->args != NULL)) ?
+    ast_child(q->call->args) : NULL;
+
+  for(size_t i = 0; i < q->m->param_count; i++)
+  {
+    if(dep_ephem && type_has_typeparamref(ast_type(param)))
+      return false;
+
+    ast_t* p_type = deferred_reify_for_check(fun, ast_type(param), q->opt);
+    bool ok = true;
+
+    if(has_other)
+    {
+      ast_t* c_param = consume_type(p_type, TK_NONE, false, NULL, q->opt);
+      ast_t* t_c_param = (t_fun != NULL) ?
+        param_c_type(t_fun, t_param, q->opt) : NULL;
+
+      if((c_param == NULL) || ((t_fun != NULL) && (t_c_param == NULL)))
+      {
+        ok = false;
+      } else if(q->call != NULL) {
+        ok = isect_param_fits_call(q, arg_node, i, c_param) &&
+          ((t_c_param == NULL) ||
+            isect_param_fits_call(q, arg_node, i, t_c_param));
+      } else {
+        pony_assert(q->m->cap != TK_AT);
+        ok = isect_param_fits_receiver(q, i, c_param, t_c_param);
+      }
+
+      if(c_param != p_type)
+        ast_free_unattached(c_param);
+
+      ast_free_unattached(t_c_param);
+    }
+
+    if(ok)
+    {
+      type_use_storage(&p_type, q->opt);
+      const char* p_mangle = make_type_mangle(p_type, q->opt);
+
+      if(!mangle_converts_without_box(q->m->params[i].type->mangle, p_mangle,
+        q->opt))
+        ok = false;
+    }
+
+    ast_free_unattached(p_type);
+
+    if(!ok)
+      return false;
+
+    param = ast_sibling(param);
+
+    if(t_param != NULL)
+      t_param = ast_sibling(t_param);
+
+    if(arg_node != NULL)
+      arg_node = ast_sibling(arg_node);
+  }
+
+  return true;
+}
+
+static bool nominal_guarantees_noalloc(const noalloc_query_t* q, ast_t* type,
+  ast_t* enclosing_isect)
+{
+  bool bare = q->m->cap == TK_AT;
+  bool in_isect = enclosing_isect != NULL;
+  ast_t* member = lookup_member_def((ast_t*)ast_data(type), q->n->name);
+
+  if((member == NULL) || (ast_id(member) != TK_FUN))
+    return false;
+
+  token_id member_cap = ast_id(ast_child(member));
+
+  if(((member_cap == TK_AT) != bare) ||
+    (!bare && !is_cap_sub_cap(q->m->cap, TK_NONE, member_cap, TK_NONE)) ||
+    !method_group_has_noalloc(member, q->opt->strtab))
+    return false;
+
+  bool has_other = in_isect &&
+    isect_has_other_callable_member(q, enclosing_isect, type);
+  bool needs_recovery = false;
+  token_id t_cap = TK_NONE;
+
+  if(in_isect && !bare)
+  {
+    t_cap = cap_single(type);
+    token_id t_eph = ((t_cap == TK_ISO) || (t_cap == TK_TRN)) ?
+      TK_EPHEMERAL : TK_NONE;
+
+    if((t_cap == TK_NONE) ||
+      !is_cap_sub_cap(t_cap, t_eph, member_cap, TK_EPHEMERAL))
+      return false;
+
+    if(has_other && !is_cap_sub_cap(t_cap, TK_NONE, member_cap, TK_EPHEMERAL))
+    {
+      if(!isect_members_cap_at_least(q, enclosing_isect, t_cap, member_cap))
+        return false;
+
+      needs_recovery = cap_can_recover(member_cap);
+    }
+  }
+
+  token_id lookup_cap = bare ? TK_BOX :
+    method_cap_for_entry(TK_FUN, member_cap, q->m->cap);
+  deferred_reification_t* fun = lookup_noalloc_member_fun(q, type, lookup_cap,
+    in_isect);
+
+  if(fun == NULL)
+    return false;
+
+  // `fun` is viewed at the entry's `lookup_cap` for dispatch and mangling. For
+  // `fun box` inside an intersection, also validate `t_fun` at the leaf
+  // capability's `cap_box_this(t_cap)` so `this->` viewpoints and `iftype`
+  // guards match the member's actual receiver capability.
+  deferred_reification_t* t_fun = NULL;
+
+  if(in_isect && !bare && (member_cap == TK_BOX))
+  {
+    token_id t_box_cap = cap_box_this(t_cap);
+    pony_assert(t_box_cap != TK_NONE);
+
+    if(t_box_cap != lookup_cap)
+    {
+      t_fun = lookup_noalloc_member_fun(q, type, t_box_cap, true);
+
+      if(t_fun == NULL)
+      {
+        deferred_reify_free(fun);
+        return false;
+      }
+    }
+  }
+
+  bool dep_ephem = has_other && member_depends_on_ephemeral(type,
+    q->m->typeargs);
+  bool ok = nominal_params_guarantee_noalloc(q, fun, t_fun, has_other,
+    dep_ephem);
+
+  if(ok && needs_recovery)
+  {
+    bool check_write = (q->call != NULL) && !q->call->is_call;
+    bool self_recovers =
+      (fun_autorecovers(q->root_type, fun, check_write, dep_ephem, q->opt) ==
+        AUTORECOVER_YES) &&
+      ((t_fun == NULL) ||
+        (fun_autorecovers(q->root_type, t_fun, check_write, dep_ephem,
+          q->opt) == AUTORECOVER_YES));
+
+    if(!self_recovers &&
+      isect_any_other_autorecovers(q, enclosing_isect, type, check_write))
+      ok = false;
+  }
+
+  if(ok)
+  {
+    ast_t* result = ast_childidx(fun->ast, 4);
+    ast_t* r_result = deferred_reify(fun, result, q->opt);
+    const char* r_mangle = make_type_mangle(r_result, q->opt);
+    ast_free_unattached(r_result);
+
+    if(!mangle_converts_without_box(r_mangle, q->m->result->mangle, q->opt))
+      ok = false;
+  }
+
+  deferred_reify_free(t_fun);
+  deferred_reify_free(fun);
+  return ok;
+}
+
+// Whether every object of `type` implements a `\noalloc\` member `TK_FUN`
+// accepting `q->m`'s type arguments and converting parameters and result
+// to/from `q->m` without boxing. Inside an intersection
+// (`enclosing_isect != NULL`), a non-bare member must also be callable on its
+// capability and compatible with `q->m->partial`. If `enclosing_isect` has
+// another callable sibling, no sibling can bypass a non-bare member on
+// capability or auto-recovery (checking result `EXTRACT`, plus parameter
+// `WRITE` for forwarding `addressof`), and when `q->m->param_count > 0`, the
+// call's arguments or checked parameter types (when `q->call != NULL`) or
+// `q->root_type`'s callable signatures (for a non-bare own method) must fit
+// each parameter of the `\noalloc\` member.
+static bool members_guarantee_noalloc_ex(const noalloc_query_t* q, ast_t* type,
+  ast_t* enclosing_isect, size_t* budget)
+{
+  if(*budget == 0)
+    return false;
+
+  (*budget)--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool ok = (unfolded != NULL) &&
+        members_guarantee_noalloc_ex(q, unfolded, enclosing_isect, budget);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -3170,7 +4111,7 @@ static bool members_guarantee_noalloc(ast_t* type, reach_method_t* m,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!members_guarantee_noalloc(child, m, n, opt))
+        if(!members_guarantee_noalloc_ex(q, child, enclosing_isect, budget))
           return false;
       }
 
@@ -3179,10 +4120,12 @@ static bool members_guarantee_noalloc(ast_t* type, reach_method_t* m,
 
     case TK_ISECTTYPE:
     {
+      ast_t* next_isect = (enclosing_isect != NULL) ? enclosing_isect : type;
+
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(members_guarantee_noalloc(child, m, n, opt))
+        if(members_guarantee_noalloc_ex(q, child, next_isect, budget))
           return true;
       }
 
@@ -3190,66 +4133,19 @@ static bool members_guarantee_noalloc(ast_t* type, reach_method_t* m,
     }
 
     case TK_NOMINAL:
-    {
-      bool bare = m->cap == TK_AT;
-      ast_t* member = lookup_member_def((ast_t*)ast_data(type), n->name);
-
-      if((member == NULL) || (ast_id(member) != TK_FUN))
-        return false;
-
-      token_id member_cap = ast_id(ast_child(member));
-
-      if(((member_cap == TK_AT) != bare) ||
-        (!bare && !is_cap_sub_cap(m->cap, TK_NONE, member_cap, TK_NONE)) ||
-        !method_group_has_noalloc(member, opt->strtab))
-        return false;
-
-      token_id lookup_cap = bare ? TK_BOX :
-        method_cap_for_entry(TK_FUN, member_cap, m->cap);
-      deferred_reification_t* fun = lookup_default_for_cap(type, lookup_cap,
-        n->name, opt);
-
-      if(!member_fun_is_noalloc(type, fun, bare, m->typeargs, opt))
-      {
-        deferred_reify_free(fun);
-        return false;
-      }
-
-      ast_t* params = ast_childidx(fun->ast, 3);
-      ast_t* result = ast_sibling(params);
-      bool ok = ast_childcount(params) == m->param_count;
-      ast_t* param = ast_child(params);
-
-      for(size_t i = 0; ok && (i < m->param_count); i++)
-      {
-        ast_t* p_type = deferred_reify(fun, ast_type(param), opt);
-        const char* p_mangle = make_type_mangle(p_type, opt);
-        ast_free_unattached(p_type);
-
-        if(!mangle_converts_without_box(m->params[i].type->mangle, p_mangle,
-          opt))
-          ok = false;
-
-        param = ast_sibling(param);
-      }
-
-      if(ok)
-      {
-        ast_t* r_result = deferred_reify(fun, result, opt);
-        const char* r_mangle = make_type_mangle(r_result, opt);
-        ast_free_unattached(r_result);
-
-        if(!mangle_converts_without_box(r_mangle, m->result->mangle, opt))
-          ok = false;
-      }
-
-      deferred_reify_free(fun);
-      return ok;
-    }
+      return nominal_guarantees_noalloc(q, type, enclosing_isect);
 
     default:
       return false;
   }
+}
+
+static bool members_guarantee_noalloc(reach_type_t* t, reach_method_t* m,
+  reach_method_name_t* n, const noalloc_call_site_t* call, pass_opt_t* opt)
+{
+  noalloc_query_t q = {t->ast_cap, m, n, call, opt};
+  size_t budget = TYPE_WALK_BUDGET;
+  return members_guarantee_noalloc_ex(&q, t->ast_cap, NULL, &budget);
 }
 
 static void check_typeargs_limit(reach_t* r, ast_t* fun_ast, ast_t* typeargs,
@@ -3342,10 +4238,6 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
           // m->fun can be ordinary, but then no object has m.
           m->partial = false;
         } else {
-          // Leave m->noalloc false for a non-bare intersection because calling
-          // a subtype's method through m can box a value.
-          // add_rmethod_to_subtype computes `noalloc` per subtype, and unions
-          // use members_guarantee_noalloc below.
           set_combined_types(r, m, list, opt);
         }
       }
@@ -3422,9 +4314,10 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     if(!m->bare_isect_anchor)
     {
-      m->noalloc = (t->underlying != TK_ISECTTYPE) &&
-        (!is_abstract(t) || (ast_id(fun->ast) == TK_FUN)) &&
-        ast_has_annotation(fun->ast, "noalloc", opt->strtab);
+      if(!uses_member_noalloc(t))
+        m->noalloc = (!is_abstract(t) || (ast_id(fun->ast) == TK_FUN)) &&
+          ast_has_annotation(fun->ast, "noalloc", opt->strtab);
+
       set_method_types(r, t, m, opt);
     }
   }
@@ -3436,15 +4329,25 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     return m;
   }
 
-  if(!internal && uses_member_noalloc(t, m))
-    m->noalloc = !m->conflict && members_guarantee_noalloc(t->ast, m, n, opt);
+  if(!internal && uses_member_noalloc(t))
+    m->noalloc = !m->conflict &&
+      members_guarantee_noalloc(t, m, n, NULL, opt);
 
   make_mangled_name(m, opt);
   m->full_name = genname_method(t->name, m->mangled_name, opt->strtab);
 
-  // Add to both tables.
+  // An abstract member can already hold a forwarding entry from an intersection
+  // (added by `add_rmethod_to_subtype`) that `t`'s own method replaces.
   reach_methods_put(&n->r_methods, m);
-  reach_mangled_put(&n->r_mangled, m);
+  reach_method_t* prev = reach_mangled_put(&n->r_mangled, m);
+
+  if(prev != NULL)
+  {
+    pony_assert(prev->forwarding && (prev->combined_result == NULL));
+    m->address_taken = m->address_taken || prev->address_taken;
+    m->needs_c_callback = m->needs_c_callback || prev->needs_c_callback;
+    reach_mangled_free(prev);
+  }
 
   if(!internal)
   {
@@ -7598,6 +8501,18 @@ static bool share_result(reach_t* r, reach_method_t* existing,
   return false;
 }
 
+static void free_ast_array(ast_t** arr, ast_t** stack, size_t count)
+{
+  if(arr == NULL)
+    return;
+
+  for(size_t i = 0; i < count; i++)
+    ast_free_unattached(arr[i]);
+
+  if(arr != stack)
+    ponyint_pool_free_size(count * sizeof(ast_t*), arr);
+}
+
 // A method of t, not partial, for one call or one `addressof` of m. `param` is
 // the first of its `count` parameters. `args` is the TK_POSITIONALARGS of a
 // call (in which case `m->bare_isect_anchor` must be true), or NULL for
@@ -7626,7 +8541,25 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     f->params = (reach_param_t*)ponyint_pool_alloc_size(
       count * sizeof(reach_param_t));
 
-  ast_t* arg_node = narrow ? ast_child(args) : NULL;
+  enum { STACK_PARAM_COUNT = 8 };
+  ast_t* stack_args[STACK_PARAM_COUNT];
+  ast_t* stack_checked[STACK_PARAM_COUNT];
+  bool need_noalloc_call = !r->finished && !m->conflict &&
+    uses_member_noalloc(t) && (count > 0);
+  bool need_args = (need_noalloc_call || narrow) && (args != NULL) &&
+    (count > 0);
+  ast_t** arg_types = NULL;
+  ast_t** checked_types = NULL;
+
+  if(need_args)
+    arg_types = (count <= STACK_PARAM_COUNT) ? stack_args :
+      (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+
+  if(need_noalloc_call)
+    checked_types = (count <= STACK_PARAM_COUNT) ? stack_checked :
+      (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+
+  ast_t* arg_node = need_args ? ast_child(args) : NULL;
 
   for(size_t i = 0; i < count; i++)
   {
@@ -7634,16 +8567,23 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
       opt);
     ast_t* type = checked;
 
-    // An omitted argument has no type to narrow the parameter's with.
-    if(narrow && (ast_id(arg_node) == TK_OMITTEDARG))
+    if(arg_types != NULL)
     {
+      pony_assert(arg_node != NULL);
+
+      // An omitted argument has no type to narrow the parameter's with.
+      if(ast_id(arg_node) == TK_OMITTEDARG)
+        arg_types[i] = NULL;
+      else
+        arg_types[i] = deferred_reify_for_check(reify, ast_type(arg_node), opt);
+
       arg_node = ast_sibling(arg_node);
     }
-    else if(narrow)
+
+    if(narrow && (arg_types[i] != NULL))
     {
-      ast_t* arg = deferred_reify_for_check(reify, ast_type(arg_node), opt);
-      ast_t* narrowed = collect_narrowed_type(cache->param_trees[i], arg,
-        checked, opt);
+      ast_t* narrowed = collect_narrowed_type(cache->param_trees[i],
+        arg_types[i], checked, opt);
       type = reconcile_call_param(narrowed, checked, opt);
 
       if(reach_type_over_limit(type))
@@ -7652,10 +8592,14 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
         type = ast_dup(checked);
       }
 
-      ast_free_unattached(arg);
       ast_free_unattached(narrowed);
-      ast_free_unattached(checked);
-      arg_node = ast_sibling(arg_node);
+
+      if(checked_types != NULL)
+        checked_types[i] = checked;
+      else
+        ast_free_unattached(checked);
+    } else if(checked_types != NULL) {
+      checked_types[i] = ast_dup(checked);
     }
 
     f->params[i].name = ast_name(ast_child(param));
@@ -7714,21 +8658,48 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     f = existing;
 
     if(r->finished)
+    {
+      free_ast_array(arg_types, stack_args, count);
+      free_ast_array(checked_types, stack_checked, count);
       return f;
+    }
   }
 
-  if((add || promoted) && f->forwarding)
+  if(f->forwarding)
   {
-    if(!f->noalloc && uses_member_noalloc(t, f))
-      f->noalloc = !m->conflict &&
-        members_guarantee_noalloc(t->ast, f, n, opt);
+    if(!f->noalloc && !m->conflict && uses_member_noalloc(t))
+    {
+      // Re-evaluate `noalloc` for this call site even on an existing
+      // forwarding method (when `!add && !promoted`), since a later call site
+      // with the same mangling can still prove `noalloc`.
+      if(count > 0)
+      {
+        noalloc_call_site_t call = {arg_types, checked_types, args, reify,
+          args != NULL};
+        pony_assert(call.checked_types != NULL);
+        pony_assert(!call.is_call || (call.arg_types != NULL));
+        f->noalloc = members_guarantee_noalloc(t, f, n, &call, opt);
+      } else {
+        f->noalloc = members_guarantee_noalloc(t, f, n, NULL, opt);
+      }
 
-    if(f->noalloc)
+      if(f->noalloc)
+        add = true;
+    } else if(promoted && f->noalloc) {
+      // Setting `combined_result` on an existing forwarding method enables
+      // subtype `noalloc` propagation, so re-walk subtypes.
       add = true;
+    }
   }
 
-  if(f->forwarding && !m->bare_isect_anchor && m->noalloc &&
-    (f->converts_like == NULL) && same_conversions(f, m, opt))
+  free_ast_array(arg_types, stack_args, count);
+  free_ast_array(checked_types, stack_checked, count);
+
+  // Union and intersection forwarding methods compute `f->noalloc` directly
+  // above; skipping `converts_like` keeps `m->noalloc` from overriding a
+  // call-site rejection (such as `addressof` `WRITE` auto-recovery).
+  if(f->forwarding && !m->bare_isect_anchor && !uses_member_noalloc(t) &&
+    m->noalloc && (f->converts_like == NULL) && same_conversions(f, m, opt))
   {
     f->converts_like = m;
     add = true;

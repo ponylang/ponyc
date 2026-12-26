@@ -105,25 +105,33 @@ struct reach_method_t
   // For a concrete type's own method, true if the method has `noalloc`
   // (covering the handler for a `be` or actor `new`). For a trait's own
   // method, true only for a `fun` with `noalloc` (not `be` or `new`). Always
-  // false for an interface's own method or a non-bare method of an
-  // intersection. For a union or a bare method of an intersection, true only
-  // if members that cover every object of the type declare a `noalloc` `fun`
-  // and converting between their signatures and this method's cannot
-  // allocate. A forwarding method is `noalloc` if it comes from a supertype
-  // whose own or call-specific method is `noalloc` (not through an individual
-  // member of an intersection), or if the type's own method is `noalloc` and
-  // conversions between the two do not allocate. With `omits`, the default
-  // arguments that the method evaluates must not allocate either. Reach doesn't
-  // check the conversions or the default arguments if `called_from_noalloc` is
-  // true. The check when linking does.
+  // false for an interface's own method. For a union or intersection, true
+  // only if members that cover every object of the type declare a `noalloc`
+  // `fun` accepting this method's type arguments and converting between their
+  // signatures and this method's cannot allocate. Inside an intersection, a
+  // non-bare member must also be callable on its capability and compatible
+  // with partiality; if the intersection has another callable sibling, no
+  // sibling may bypass a non-bare member on capability or auto-recovery
+  // (checking result safety, plus parameter safety for forwarding `addressof`),
+  // and arguments must fit the `noalloc` member's parameter types (the call's
+  // arguments or checked parameter types for a bare call, the checked
+  // parameter types for `addressof`, or every callable signature on the
+  // receiver type for a non-bare own method). A forwarding method is `noalloc`
+  // if it comes from a supertype whose own or call-specific method is
+  // `noalloc` (not through an individual member of an intersection), or if the
+  // type's own method is `noalloc` and conversions between the two do not
+  // allocate. With `omits`, the default arguments that the method evaluates
+  // must not allocate either. Reach doesn't check the conversions or the
+  // default arguments if `called_from_noalloc` is true. The check when linking
+  // does.
   //
   // make_prototype in codegen/genfun.c omits the LLVM attribute on a
   // forwarding method that sends a message and on any method that only traps.
   bool noalloc;
 
-  // For an `addressof` method on a non-anchor method, the `\noalloc\` method
-  // of the same name whose types it replaces, if converting between the types
-  // of the two can't allocate. For a subtype of this method's type (not
+  // For an `addressof` method on a nominal type's method, the `\noalloc\`
+  // method of the same name whose types it replaces, if converting between the
+  // types of the two can't allocate. For a subtype of this method's type (not
   // through an individual member of an intersection), a type's method that
   // forwards for this one is `noalloc` if the type's method with the mangled
   // name of `converts_like` is. NULL for any other method.
