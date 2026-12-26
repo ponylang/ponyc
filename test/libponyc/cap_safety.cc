@@ -1395,6 +1395,27 @@ TEST_F(CapSafetyTest, RefMethodOnTrnFieldInBoxMethodExplainsViewpoint)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
+TEST_F(CapSafetyTest, EachMemberOfAUnionReceiverRecovers)
+{
+  // An A iso can recover, and a B box doesn't have to.
+  auto src = [](const char* method, const char* result)
+  {
+    return std::string(
+      "class A\n"
+      "  fun box size(): U8 => 1\n"
+      "  fun box me(): this->A => this\n"
+      "class B\n"
+      "  fun box size(): U8 => 2\n"
+      "  fun box me(): this->B => this\n"
+      "primitive P\n"
+      "  fun f(x: (A iso | B box)): ") + result + " => x." + method + "()\n";
+  };
+
+  TEST_COMPILE(src("size", "U8").c_str());
+  const char* errs[] = {"receiver type is not a subtype of target type", NULL};
+  DO(test_expected_errors(src("me", "Any box").c_str(), "expr", errs));
+}
+
 // Each `body` has one call with a receiver that can't call the method. `hint`
 // is the note that names a change that makes the call valid, or NULL if there
 // is no such note. `fixed` is the body after that change.
@@ -1466,8 +1487,6 @@ TEST_F(CapSafetyTest, ReceiverErrorHintNamesAChangeThatWorks)
       "  fun box f() => this.g()~put()", both,
       "fun box g(): this->Box iso^ => recover iso Box end\n"
       "  fun ref f() => this.g()~put_val()"},
-    // Nothing can be moved into or out of a box, so this never recovers.
-    {"fun box f(b: (Box iso | R box)): U8 => b.size()", NULL, NULL},
     // In a recover expression, a receiver from outside needs sendable arguments
     // and a sendable result.
     {"fun box f(): R val => recover val this.get() end", both,

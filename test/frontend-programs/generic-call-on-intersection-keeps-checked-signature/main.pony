@@ -1,7 +1,7 @@
-// The method that lookup selects from an intersection depends on the order and
-// the grouping of its members. The compiler checks a call against that method,
-// and must generate the call for the same one. In every intersection here,
-// another member's method is partial or takes other arguments.
+// A call on an intersection has the types of the methods of all members that
+// can take the type arguments. The compiler must generate the call with the
+// types that it checked. In every intersection here, a member's method is
+// partial or takes other arguments.
 interface val HasName
   fun name(): String
 
@@ -27,9 +27,9 @@ class val Value
 primitive OnlySize
   fun size(): USize => 0
 
-// OnlySize can't be the type argument of NeedsName's methods. Its methods are
-// still where lookup starts, so it selects the methods of Selected and not
-// those of Unrelated.
+// OnlySize can't be the type argument of NeedsName's methods, so the calls only
+// have the types of the other two. Unrelated's are partial, but Selected's
+// aren't, so the calls can't raise an error.
 interface NeedsName
   fun partial[A: HasName val](): Any val
   fun argument[A: HasName val](n: (U8 | String)): Any val
@@ -42,9 +42,8 @@ interface Selected
   fun partial[A: Any val](): HasName val
   fun argument[A: Any val](n: (U8 | String)): HasName val
 
-// The call's X is known only when the program is generated. Then the method of
-// NeedsNameValue replaces the first one, but it can't take OnlySize either. The
-// call was checked against the method of SelectedX.
+// The call's X is known only when the program is generated. The result is an X
+// because of SelectedX. NeedsNameX and NeedsNameValue can't take OnlySize.
 interface NeedsNameX[X: Any val]
   fun known[A: HasName val](): X
 
@@ -52,14 +51,12 @@ interface NeedsNameValue
   fun known[A: HasName val](): Value
 
 interface UnrelatedKnown
-  fun known[A: HasSize val](): HasSize val ?
+  fun known[A: HasSize val](): Any val ?
 
 interface SelectedX[X: Any val]
   fun known[A: Any val](): X
 
-// The same, but the call was checked against the method of PathLast, by way of
-// PathFirst and PathNext. PathNext can't take OnlySize, and without it lookup
-// selects the method of PathOther.
+// The same, but only PathOther and PathLast can take OnlySize.
 interface PathFirst
   fun path[A: HasName val](): Any val ?
 
@@ -75,8 +72,8 @@ interface PathOther
 interface PathLast
   fun path[A: Any val](): HasBoth val
 
-// Every member of (Start & Group) can take the type argument. Lookup selects
-// Last from Group. Without the grouping, it selects Middle.
+// Every member of (Start & Group) can take the type argument. Only Last's
+// method isn't partial, and that is enough.
 interface Start
   fun grouped[A: Any val](): HasName val ?
 

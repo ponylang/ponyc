@@ -473,7 +473,8 @@ TEST_F(JoinedSignatureTest, NestedMembersWithTypesThatCantBeCombined)
     "((A & B) | E | D)", "(D | (A & B))"}, "x.p(S[W])", "can't call 'p' of"));
 }
 
-// The type of Z's method includes the types of the ones in the nested type.
+// No type joins the results of X and Y. The type of Z's method includes both,
+// but that doesn't help.
 TEST_F(JoinedSignatureTest, OneMemberCoversNestedMembers)
 {
   DO(check_types(
@@ -486,7 +487,7 @@ TEST_F(JoinedSignatureTest, OneMemberCoversNestedMembers)
     "interface val Z\n"
     "  fun f(): Pointer[W] tag\n"
     "  fun z()\n",
-    {"((X & Y) | Z)", "((Y & X) | Z)", "(Z | (X & Y))"}, "x.f()", NULL));
+    {"((X & Y) | Z)", "((Y & X) | Z)", "(Z | (X & Y))"}, "x.f()", no_type));
 }
 
 // A partial application without an argument for a parameter, and an addressof,
@@ -594,7 +595,7 @@ TEST_F(JoinedSignatureTest, UnionWithAnIntersectionOfThree)
 {
   DO(check_types(
     "interface val O\n"
-    "  fun f(x: U16): U16\n"
+    "  fun f(x: U16): Any val\n"
     "  fun o()\n"
     "interface val A\n"
     "  fun f(x: U8): W\n"
@@ -775,7 +776,7 @@ TEST_F(JoinedSignatureTest, TypeArgumentIsTheTypeParameterOfTheMethod)
 TEST_F(JoinedSignatureTest, OtherMemberNamesTheTypeParameterOfTheMethod)
 {
   // In A's f, the f of B[X] returns a W of that X, and not of the call's own
-  // type argument. So it doesn't agree with the other two.
+  // type argument. So its area doesn't take a U8.
   const char* src =
     "interface val W[Q: Any val]\n"
     "  fun area(w: Q, h: Q): U8\n"
@@ -792,17 +793,15 @@ TEST_F(JoinedSignatureTest, OtherMemberNamesTheTypeParameterOfTheMethod)
     "trait val B[Y: Any val]\n"
     "  fun f[X: Any val](x: X): W[Y] ?\n";
 
-  DO(check(with(src, "MEMBERS", "((A & C) | B[U8])"),
-    "incompatible method signature"));
-  DO(check(with(src, "MEMBERS", "((A & C) | B[Z])"),
-    "incompatible method signature"));
-  DO(check(with(src, "MEMBERS", "(B[Z] | (A & C))"),
-    "incompatible method signature"));
+  const char* no_fit = "argument not assignable to parameter";
+  DO(check(with(src, "MEMBERS", "((A & C) | B[U8])"), NULL));
+  DO(check(with(src, "MEMBERS", "((A & C) | B[Z])"), no_fit));
+  DO(check(with(src, "MEMBERS", "(B[Z] | (A & C))"), no_fit));
   DO(check(with(src, "MEMBERS", "(A & C)"), NULL));
 }
 
-// If A can only be a C val, T[A] and C have equivalent methods, and so do Has[A]
-// and HasC.
+// If A can only be a C val, T[A] and C have equivalent methods, and so do
+// Has[A] and HasC.
 static const char* const narrowed_types =
   "type Opt[X: Any #any] is (X | None)\n"
   "type Arr[X: Any #any] is Array[X]\n"
@@ -1182,4 +1181,205 @@ TEST_F(JoinedSignatureTest, IntersectionOfTwoTypeParametersThatAreOneType)
       DO(test_expected_errors(src.c_str(), "expr", errs));
     }
   }
+}
+
+TEST_F(JoinedSignatureTest, IntersectionOfUnionAndOneOfItsMembers)
+{
+  // Only Wide's method takes a type argument that isn't a W. A receiver that
+  // can be only a Wide has it, whichever methods the union has.
+  const std::string decls =
+    "class Wide\n"
+    "  fun f[Z: Any val]() => None\n"
+    "class Tag\n"
+    "  fun tag f[Z: W val]() => None\n"
+    "class Box\n"
+    "  fun f[Z: W val]() => None\n";
+
+  for(const char* constraint : {"((Wide | Tag) & Wide)",
+    "((Tag | Wide) & Wide)", "(Wide & (Wide | Tag))", "(Wide & (Tag | Wide))",
+    "((Wide | Box) & Wide)", "((Box | Wide) & Wide)"})
+    check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[X: " + constraint + "](x: X) => x.f[U8]()\n", NULL);
+}
+
+TEST_F(JoinedSignatureTest, UnionOfIntersectionWithOneMethodForATypeArgument)
+{
+  // Of the intersection's methods, only Each's takes a type argument that isn't
+  // a W. It counts wherever it is, also when a more specific method than the
+  // ones before it follows.
+  const std::string decls =
+    "interface Less\n"
+    "  fun tag f[Z: W val](): (U8 | None)\n"
+    "interface More\n"
+    "  fun tag f[Z: W val](): U8\n"
+    "interface Each\n"
+    "  fun ref f[Z: Any val](): (U8 | None)\n";
+
+  for(const char* isect : {"(Less & Each & More)", "(Less & More & Each)",
+    "(Each & Less & More)", "(Each & More & Less)", "(More & Less & Each)",
+    "(More & Each & Less)"})
+  {
+    for(const char* type : {"($I | Each)", "(Each | $I)", "$I"})
+    {
+      std::string receiver = with(type, "$I", isect);
+      check_types(decls, {receiver.c_str()}, "x.f[U8]()", NULL);
+    }
+  }
+}
+
+TEST_F(JoinedSignatureTest, MethodThatTheReceiverCantCallNextToATypeArgument)
+{
+  // Only Text's and Few's methods take a String. A ref can't call the one of
+  // Text, and Few's doesn't take the type argument.
+  const std::string decls =
+    "interface Num\n"
+    "  fun tag f[Z: Any val](x: U8): U8\n"
+    "interface Text\n"
+    "  fun val f[Z: Any val](x: (U8 | String)): U8\n"
+    "interface Few\n"
+    "  fun box f[Z: W val](x: (U8 | String)): U8\n";
+
+  for(const char* receiver : {"(Num ref & Few ref & Text ref)",
+    "(Num ref & Text ref & Few ref)", "(Text ref & Few ref & Num ref)",
+    "(Few ref & Text ref & Num ref)"})
+  {
+    check_types(decls, {receiver}, "x.f[U8](U8(1))", NULL);
+    check_types(decls, {receiver}, "x.f[U8](\"\")",
+      "argument not assignable to parameter");
+  }
+}
+
+TEST_F(JoinedSignatureTest, NestedMethodThatTheReceiverCantCall)
+{
+  // Of Mut and Str, a val can only call Str's method, and that one doesn't
+  // take a U8. Num's method has the same types as Mut's and Str's together.
+  const std::string decls =
+    "interface val Mut\n"
+    "  fun ref f(x: U8): String\n"
+    "interface val Str\n"
+    "  fun f(x: String): String\n"
+    "interface val Num\n"
+    "  fun f(x: U8): (String | None)\n"
+    "interface val Non\n"
+    "  fun f(x: None): (String | None)\n";
+
+  for(const char* constraint : {"(((Mut & Str) | Num) & Non)",
+    "((Num | (Str & Mut)) & Non)", "(Non & ((Mut & Str) | Num))",
+    "(Non & (Num | (Mut & Str)))"})
+  {
+    std::string src = std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[X: " + constraint + "](x: X) => x.f";
+    check(src + "(None)\n", NULL);
+    check(src + "(U8(1))\n", "argument not assignable to parameter");
+  }
+}
+
+TEST_F(JoinedSignatureTest, UnionWithAnIntersectionThatRejectsATypeArgument)
+{
+  // An object can be an intersection of the two whose methods take only a W.
+  const std::string decls =
+    "interface One\n"
+    "  fun f[Z: Any val](x: U8): (U8 | None)\n"
+    "interface Few\n"
+    "  fun f[Z: W val](x: U8): U8\n"
+    "interface FewTag\n"
+    "  fun tag f[Z: W val](x: (U8 | None)): (U8 | None)\n"
+    "interface Two\n"
+    "  fun f[Z: Any val](x: U8): (U8 | U16 | None)\n";
+
+  check_types(decls, {"(One | (Few & FewTag) | Two)",
+    "(One | (FewTag & Few) | Two)", "((Few & FewTag) | One | Two)",
+    "(Two | One | (FewTag & Few))"}, "x.f[U8](1)",
+    "type argument is outside its constraint");
+}
+
+TEST_F(JoinedSignatureTest, TypeArgumentThatAMemberOfANestedUnionRejects)
+{
+  // P is a W, but it isn't an Other, so TakesOther's method doesn't take it.
+  // Both unions have TakesW first, with the same constraint.
+  const std::string decls =
+    "interface val Other\n"
+    "  fun other()\n"
+    "interface val TakesOther\n"
+    "  fun f[Z: Other](x: Z): None\n"
+    "interface val TakesW\n"
+    "  fun f[Z: W](x: Z): None\n"
+    "interface val TakesAny\n"
+    "  fun f[Z: Any val](x: Z): None\n"
+    "type WAny is (TakesW | TakesAny)\n"
+    "type WOther is (TakesW | TakesOther)\n";
+
+  for(const char* body : {"x.f(P)", "x.f[P](P)", "x.>f(P)", "x~f(P)",
+    "x.f(where x = P)"})
+  {
+    check_types(decls, {"(WAny | WOther)", "(WOther | WAny)"}, body,
+      "type argument is outside its constraint");
+    check_types(decls, {"WAny", "(WAny | WAny)", "(WAny | TakesW)"}, body,
+      NULL);
+  }
+}
+
+TEST_F(JoinedSignatureTest, TypeArgumentThatAMemberOfANestedIntersectionTakes)
+{
+  const std::string decls =
+    "interface val Other\n"
+    "  fun other()\n"
+    "interface val TakesOther\n"
+    "  fun f[Z: Other](x: Z): None\n"
+    "interface val TakesW\n"
+    "  fun f[Z: W](x: Z): None\n"
+    "type Both is (TakesOther & TakesW)\n";
+
+  for(const char* body : {"x.f(P)", "x.f[P](P)", "x~f(P)"})
+    check_types(decls, {"(TakesOther & Both)", "(Both & TakesOther)",
+      "(TakesW & Both)", "(Both & TakesW)"}, body, NULL);
+}
+
+TEST_F(JoinedSignatureTest, ClassInAnIntersectionNextToTheSameMethod)
+{
+  // Only K tells that T is a U8, which the type that x.f() has to have needs.
+  // The intersection that K is in starts with a method that's there already.
+  const std::string decls =
+    "interface val A\n"
+    "  fun f(): U8\n"
+    "trait val D[T: Any val]\n"
+    "  fun f(): T\n"
+    "class val K is D[U8]\n"
+    "  fun f(): U8 => 1\n"
+    "type AK is (A & K)\n"
+    "type KA is (K & A)\n";
+
+  for(const char* constraint : {"(A & AK & D[T])", "(AK & A & D[T])",
+    "(A & KA & D[T])", "(KA & A & D[T])", "(D[T] & A & AK)", "(A & K & D[T])",
+    "(A & AK & AK & D[T])"})
+    check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[T: Any val, X: " + constraint + "](x: X) =>\n"
+      "    let y: T = x.f()\n", NULL);
+}
+
+TEST_F(JoinedSignatureTest, ClassesInAUnionBeforeTheMethodThatStays)
+{
+  // The receiver can't call R's method. A's method has a type of its own, so it
+  // stays, but the classes still have to tell that T is a U8.
+  const std::string decls =
+    "trait val D[T: Any val]\n"
+    "  fun f(x: U8): T\n"
+    "interface val A\n"
+    "  fun f(x: (U8 | None)): U8\n"
+    "interface val B\n"
+    "  fun f(x: U8): None\n"
+    "interface val R\n"
+    "  fun ref f(x: U8): U8 ?\n"
+    "class val K is D[U8]\n"
+    "  fun f(x: U8): U8 => x\n"
+    "class val K1 is D[U8]\n"
+    "  fun f(x: (U8 | None)): U8 => 1\n"
+    "type AB is (A | B)\n"
+    "type KK is (K1 | K)\n";
+
+  for(const char* constraint : {"(AB & KK & A & D[T] & R)",
+    "(A & AB & KK & D[T] & R)", "(AB & KK & A & D[T])", "(R & A & KK & D[T])"})
+    check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[T: Any val, X: " + constraint + "](x: X) =>\n"
+      "    let y: T = x.f(1)\n", NULL);
 }

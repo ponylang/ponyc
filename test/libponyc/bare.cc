@@ -1912,9 +1912,6 @@ TEST_F(BareTest, BareReceiver_InsideIftype)
     "iftype A <: C then let p: @{(U8): (U8 | None)} val = A~g[U8]() end",
     "iftype A <: C then let p: @{(U8): U8} val = a~g[U8]() end",
     "iftype A <: C then let p = A~g[A](); p(a) end",
-    "iftype A <: D then let p: @{(): U64} val = A~f() end",
-    "iftype A <: D then let p: @{(U8, U8): U64} val = a~f() end",
-    "iftype A <: F then let p: @{(U8): U8} val = a~f() end",
     "iftype A <: Wide then iftype A <: C then\n"
     "    let p: @{(U8): (U64 | None)} val = A~wider()\n"
     "    let q: @{((U8 | U16)): U64} val = a~wider()\n"
@@ -1990,14 +1987,22 @@ TEST_F(BareTest, BareReceiver_InsideIftypeErrors)
     {"A: Make", "iftype A <: AliasTraits then a~f() end",
       BARE_PARTIAL_ABSTRACT, NOT_CONCRETE_NOTE,
       "a partial application is defined outside the iftype"},
+    // No type can have both methods.
+    {"A: Make", "iftype A <: D then A~f() end",
+      "don't have the same number of parameters", "one method is here",
+      "another method is here"},
+    {"A: Make", "iftype A <: D then a~f() end",
+      "don't have the same number of parameters", "one method is here",
+      "another method is here"},
+    {"A: Make", "iftype A <: F then a~f() end",
+      "don't have the same number of", "one method is here",
+      "another method is here"},
     {"A: Make", "iftype A <: H then a~f() end",
-      "not enough type arguments", "definition is here",
-      "a partial application is defined outside the iftype, where this is "
-      "H val"},
+      "don't have the same number of type parameters", "one method is here",
+      "another method is here"},
     {"A: MakeDefault", "iftype A <: C then a~f() end",
-      "too many type arguments", "definition is here",
-      "a partial application is defined outside the iftype, where this is "
-      "C val"},
+      "don't have the same number of type parameters", "one method is here",
+      "another method is here"},
     {"A: Make", "iftype A <: C then A~only_c() end",
       "couldn't find 'only_c' in 'Make'",
       "a partial application is defined outside the iftype, where this is "
@@ -2338,7 +2343,6 @@ TEST_F(BareTest, BareReceiver_InsideIftypeDefaultTypeArgument)
   std::string src = std::string(
     "trait val Make\n"
     "  new val create()\n"
-    "  fun @f(): U64 => 1\n"
     "class val C is Make\n"
     "  new val create() => None\n"
     "class val Gen[T: Any #share]\n"
@@ -2808,7 +2812,11 @@ TEST_F(BareTest, BareMethod_IntersectionMembersWithOtherConstraints)
     "  fun f(x: (A & B)): U32 =>\n"
     "    x.m[P3](1)";
 
-  TEST_ERROR(bad.c_str(), "type argument is outside its constraint");
+  {
+    const char* errs[] = {"type argument is outside its constraint",
+      "type argument is outside its constraint", NULL};
+    DO(test_expected_errors(bad.c_str(), "ir", errs));
+  }
 }
 
 

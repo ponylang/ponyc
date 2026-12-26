@@ -1,5 +1,10 @@
 #include <stdint.h>
 
+uint8_t call_bare_pointer_to_u8(uint8_t (*fn)(void*), void* x)
+{
+  return fn(x);
+}
+
 void* call_bare_u8_to_pointer(void* (*fn)(uint8_t), uint8_t x)
 {
   return fn(x);

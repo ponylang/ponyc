@@ -2,6 +2,7 @@
 #include "isect.h"
 #include "typealias.h"
 #include "guard.h"
+#include "overlap.h"
 #include "subtype.h"
 #include "cap.h"
 #include "../ast/token.h"
@@ -110,9 +111,9 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt)
     is_subtype_exact_dontcare(b, a, opt);
 }
 
-// type_join for two equivalent tuples: a tuple with the union or the
-// intersection of each two elements. Code can't use an element of a union of
-// tuples.
+// type_join for two tuples with as many elements: a tuple with the union or the
+// intersection of each two elements. For a union, the tuples have to be
+// equivalent. Code can't use an element of a union of tuples.
 static ast_t* join_tuples(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
 {
   ast_t* tuple = ast_from(a, TK_TUPLETYPE);
@@ -556,11 +557,18 @@ static ast_t* intersect_unions(pass_opt_t* opt, ast_t* a, ast_t* b)
   ast_t* result = ast_from(a, TK_UNIONTYPE);
   bool conflict = false;
 
+  // If one type includes the other, two members that aren't equivalent add
+  // nothing.
+  bool related = is_subtype_exact_dontcare(a, b, opt) ||
+    is_subtype_exact_dontcare(b, a, opt);
+
   for(astlist_t* m = a_members; m != NULL; m = astlist_next(m))
   {
     for(astlist_t* o = b_members; o != NULL; o = astlist_next(o))
     {
-      if(!types_are_equivalent(astlist_data(m), astlist_data(o), opt))
+      if(!types_are_equivalent(astlist_data(m), astlist_data(o), opt) &&
+        (related || (could_overlap(astlist_data(m), astlist_data(o), opt) ==
+          OVERLAP_NO)))
         continue;
 
       ast_t* joined = type_join(opt, TK_ISECTTYPE, astlist_data(m),
@@ -579,9 +587,9 @@ static ast_t* intersect_unions(pass_opt_t* opt, ast_t* a, ast_t* b)
 
   add_unmatched(opt, result, a_members, b_members, b);
   add_unmatched(opt, result, b_members, a_members, a);
-  conflict = conflict && ((ast_child(result) == NULL) ||
+  conflict = (ast_child(result) == NULL) || (conflict && (
     !is_subtype_exact_dontcare(a, result, opt) ||
-    !is_subtype_exact_dontcare(b, result, opt));
+    !is_subtype_exact_dontcare(b, result, opt)));
 
   astlist_free(a_members);
   astlist_free(b_members);
@@ -605,6 +613,12 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
 {
   bool is_union = t == TK_UNIONTYPE;
 
+  if(!is_union && (ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE) &&
+    (ast_childcount(a) == ast_childcount(b)) &&
+    !typeexpr_drops_member(t, a, b, opt) &&
+    !typeexpr_drops_member(t, b, a, opt))
+    return join_tuples(opt, t, a, b);
+
   // Two equivalent tuples can become a third one.
   if(!has_tuple(a) || !has_tuple(b))
   {
@@ -613,12 +627,6 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
 
     if(typeexpr_drops_member(t, a, b, opt))
       return ast_dup(b);
-
-    if(is_union && (ast_id(a) != TK_UNIONTYPE) &&
-      (ast_id(b) != TK_UNIONTYPE) &&
-      ((type_union_member(a, opt) != UNION_MEMBER_OK) ||
-      (type_union_member(b, opt) != UNION_MEMBER_OK)))
-      return NULL;
   }
 
   ast_t* joined;
@@ -651,6 +659,13 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
     ast_free_unattached(joined);
     joined = child;
   }
+
+  // A union can't have a struct or a bare type as one of several members.
+  union_member_t kind;
+
+  if(is_union && (ast_id(joined) == TK_UNIONTYPE) &&
+    (typeexpr_forbidden_member(joined, opt, &kind, NULL) != NULL))
+    conflict = true;
 
   // isect_types_valid leaves bare types to the check of written types.
   if(conflict || (!is_union && (!isect_types_valid(joined, opt) ||

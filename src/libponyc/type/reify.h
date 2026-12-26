@@ -32,6 +32,9 @@ typedef struct deferred_reification_t
   // if there is no type that joins those of the methods, the kind of type whose
   // members they are from. `joined` has the type of one of the methods then.
   token_id* conflicts;
+  // Set if two of the methods had types that no type joins when
+  // deferred_reify_add_other added one. Another one can solve that.
+  bool had_conflict;
 } deferred_reification_t;
 
 typedef struct deferred_other_t
@@ -248,14 +251,38 @@ ast_t* deferred_reify_method_def_apart(deferred_reification_t* deferred,
  * Join the types in the signature of `other` to the signature that
  * deferred_reify_method_def gives for `deferred`, when they differ.
  * `members_of` is TK_UNIONTYPE if the two methods are of members of a union,
- * and TK_ISECTTYPE if they are of members of an intersection. The signature of
- * `other` has to be a subtype of the one of `deferred` in a union, and a
- * supertype in an intersection. `signature` and `other_signature` are those of
- * the two methods, and this updates `signature`. Takes ownership of `other`.
+ * and TK_ISECTTYPE if they are of members of an intersection. The two methods
+ * have to have the same number of type parameters and of parameters.
+ * `signature` and `other_signature` are those of the two methods, and this
+ * updates `signature`. Takes ownership of `other`.
+ *
+ * Returns true if `deferred` is now what `other` was, because the other methods
+ * in it added nothing to that.
  */
-void deferred_reify_add_other(deferred_reification_t* deferred,
+bool deferred_reify_add_other(deferred_reification_t* deferred,
   ast_t* signature, deferred_reification_t* other, ast_t* other_signature,
   token_id members_of, pass_opt_t* opt);
+
+/**
+ * Whether `a` and `b` are the same method of the same type. This ignores the
+ * methods that they have types from.
+ */
+bool deferred_reify_is_same_method(deferred_reification_t* a,
+  deferred_reification_t* b);
+
+/**
+ * deferred_reify_method_def_apart for the method itself, without the types of
+ * `others`. `other` can be NULL.
+ */
+ast_t* deferred_reify_own_def(deferred_reification_t* deferred, ast_t* other,
+  pass_opt_t* opt);
+
+/**
+ * The node that says whether a call of `deferred` can raise an error:
+ * TK_QUESTION if it can. A call on a union can if any member's method can. A
+ * call on an intersection can if every member's method can.
+ */
+ast_t* deferred_reify_can_error(deferred_reification_t* deferred);
 
 /**
  * Whether no type joins what the methods of `deferred` return.

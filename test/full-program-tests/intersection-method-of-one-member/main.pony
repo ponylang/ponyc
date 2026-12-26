@@ -432,9 +432,14 @@ primitive StructResult
 
   fun both(x: ((StructResultB & StructResultA) | None)): Bool =>
     match x
-    | let y: (StructResultB & StructResultA) => y.f()._2 == 3
+    | let y: (StructResultB & StructResultA) =>
+      call[(StructResultB & StructResultA)](y)
     else true
     end
+
+  // A call on the intersection itself is an error.
+  fun call[T: StructResultB](x: T): Bool =>
+    x.f()._2 == 3
 
   fun only_a(): Bool =>
     let a: StructResultA = StructResultOnlyA

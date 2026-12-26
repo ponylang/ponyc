@@ -44,7 +44,7 @@ class D11
 primitive P11
   fun f(x: (A11 ref & B11 ref), n: U8): String =>
     try
-      match x.m(n)? | let y: U8 => y.string() | None => "none" end
+      x.m(n)?.string()
     else "error" end
 
 interface A12
@@ -85,7 +85,7 @@ class C13
 // The result is a tuple in a union with a tuple of another size.
 primitive P13
   fun p(x: (A13 ref & B13 ref)): String =>
-    match x.m() | (let a: U8, _) => a.string() else "no" end
+    match x.m() | (let a: U8, _) => a.string() end
   fun q(x: (B13 ref & A13 ref)): String =>
     (let a, let b) = x.m(); a.string() + b
 
@@ -106,7 +106,7 @@ class C14
 // Each element of the tuple is narrower in the other member.
 primitive P14
   fun p(x: (A14 ref & B14 ref)): String =>
-    match x.m() | (let a: U8, _) => a.string() else "no" end
+    match x.m() | (let a: U8, _) => a.string() end
   fun q(x: (B14 ref & A14 ref)): String =>
     (let a, let b) = x.m(); a.string() + b.string()
 
@@ -114,7 +114,7 @@ class R15
   new iso create() => None
 
 interface A15
-  fun ref m(): ((R15 ref, U8) | U8)
+  fun ref m(): ((R15 box, U8) | U8)
   fun box one() => None
 
 interface B15

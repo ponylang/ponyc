@@ -20,6 +20,7 @@
 14
 16 struct
 16 number
+16 takes struct
 17
 18 bare 1
 18 bare 2

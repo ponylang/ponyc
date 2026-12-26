@@ -50,7 +50,7 @@ primitive P4
   fun apply(x: (A4 ref & B4 ref)) => let r = x.m()
 
 interface A5
-  fun ref m(): U8
+  fun val m(): U8
   fun box one() => None
 
 interface B5
@@ -62,7 +62,7 @@ primitive P5
   fun apply(x: (A5 ref & B5 ref)) => let r = x.m()
 
 interface A6
-  fun ref m(): (U8, U8)
+  fun val m(): (U8, U8)
   fun box one() => None
 
 interface B6
@@ -74,7 +74,7 @@ primitive P6
   fun apply(x: (A6 ref & B6 ref)) => let r = x.m()
 
 interface A7
-  fun ref m(): (U8, U8, U8)
+  fun val m(): (U8, U8, U8)
   fun box one() => None
 
 interface B7
@@ -108,13 +108,13 @@ interface A9
   fun box one() => None
 
 interface B9
-  fun ref m[X: Any val, Y: Any val](x: X): U8
+  fun ref m[X: String](x: X): (U8, U8)
   fun box two() => None
 
 primitive P9
   fun get(): (A9 ref & B9 ref) ? => error
   fun f(x: (A9 ref & B9 ref)) => x.m[U8](1)
-  fun g(x: (B9 ref & A9 ref)) => x.m[U8, U8](1)
+  fun g(x: (B9 ref & A9 ref)) => x.m[U8](1)
 
 interface A10
   fun ref m(x: U8, y: U8): U8
@@ -148,7 +148,7 @@ primitive P10
     end
 
 interface B11
-  fun ref add(x: U8): String
+  fun val add(x: U8): String
   fun box two() => None
 
 interface A11
@@ -214,16 +214,26 @@ struct S16
   new create() => None
 
 interface A16
-  fun ref m(x: S16 val): U8
+  fun val m(x: S16 val): U8
   fun box one() => None
 
 interface B16
   fun ref m(x: U8): U8
   fun box two() => None
 
+interface C16
+  fun ref m(x: S16 ref): U8
+  fun box one() => None
+
+interface D16
+  fun val m(x: U8): U8
+  fun box two() => None
+
 primitive P16
   fun get(): (A16 ref & B16 ref) ? => error
-  fun struct_first(x: (A16 ref & B16 ref)): U8 => x.m(recover val S16 end)
+  fun get_struct(): (C16 ref & D16 ref) ? => error
+  fun takes_struct(x: (C16 ref & D16 ref)): U8 => x.m(S16)
+  fun struct_first(x: (A16 ref & B16 ref)): U8 => x.m(1)
   fun number_first(x: (B16 ref & A16 ref)): U8 => x.m(1)
 
 interface A17
@@ -321,6 +331,9 @@ actor Main
     try P14(P14.get()?) else env.out.print("14") end
     try P16.struct_first(P16.get()?) else env.out.print("16 struct") end
     try P16.number_first(P16.get()?) else env.out.print("16 number") end
+    try P16.takes_struct(P16.get_struct()?) else
+      env.out.print("16 takes struct")
+    end
     try P17[(A17 box & B17 box)](P17.get()?) else env.out.print("17") end
     try P18.bare[(A18 & B18)](P18.get()?) else env.out.print("18 bare 1") end
     try P18.bare[(B18 & A18)](P18.get()?) else env.out.print("18 bare 2") end

@@ -5087,7 +5087,7 @@ TEST_F(TypeParamsTest, UnionCallComparesFilledInMethods)
     "  fun box m[Z: A](z: Z): Z => z\n";
 
   TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+    "function body isn't the result type");
 }
 
 TEST_F(TypeParamsTest, RecursiveMethodDoesNotMixUpItsTypeParameters)
@@ -5439,34 +5439,43 @@ TEST_F(TypeParamsTest, IntersectionInRecursionKeepsTheMethodsTypeParameter)
 
 TEST_F(TypeParamsTest, UnionCallKeepsTheTypeArgument)
 {
-  const char* src =
-    "interface val I\n"
-    "  fun box f[A: Any val](a: A): A =>\n"
-    "    let u: (I val | C[A] val) = C[A](a)\n"
-    "    u.f[A](a)\n"
-    "class val C[X: Any val]\n"
-    "  let _x: X\n"
-    "  new val create(x: X) => _x = x\n"
-    "  fun box f[A: Any val](a: A): X => _x\n";
+  // C[A].f returns the A of the call to I.f and not its own A.
+  auto src = [](const char* call)
+  {
+    return std::string(
+      "interface val I\n"
+      "  fun box f[A: Any val](a: A): A =>\n"
+      "    let u: (I val | C[A] val) = C[A](a)\n"
+      "    ") + call + "\n"
+      "class val C[X: Any val]\n"
+      "  let _x: X\n"
+      "  new val create(x: X) => _x = x\n"
+      "  fun box f[A: Any val](a: A): X => _x\n";
+  };
 
-  TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+  TEST_COMPILE(src("u.f[A](a)").c_str());
+  TEST_ERRORS_1(src("let r: U8 = u.f[U8](1); a").c_str(),
+    "right side must be a subtype of left side");
 }
 
 TEST_F(TypeParamsTest, UnionCallKeepsTheTypeArgumentInAnIntersection)
 {
-  const char* src =
-    "interface val C[X: Any val]\n"
-    "  fun box f[A: Any val](a: A): X\n"
-    "interface val H\n"
-    "  fun box h(): None\n"
-    "interface val I\n"
-    "  fun box f[A: Any val](a: A): A =>\n"
-    "    u[A]().f[A](a)\n"
-    "  fun box u[B: Any val](): (I val | (C[B] val & H val))\n";
+  auto src = [](const char* call)
+  {
+    return std::string(
+      "interface val C[X: Any val]\n"
+      "  fun box f[A: Any val](a: A): X\n"
+      "interface val H\n"
+      "  fun box h(): None\n"
+      "interface val I\n"
+      "  fun box f[A: Any val](a: A): A =>\n"
+      "    ") + call + "\n"
+      "  fun box u[B: Any val](): (I val | (C[B] val & H val))\n";
+  };
 
-  TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+  TEST_COMPILE(src("u[A]().f[A](a)").c_str());
+  TEST_ERRORS_1(src("let r: U8 = u[A]().f[U8](1); a").c_str(),
+    "right side must be a subtype of left side");
 }
 
 TEST_F(TypeParamsTest, ConversionInOwnMethodWithBoundedTypeParameter)
@@ -6131,8 +6140,8 @@ TEST_F(TypeParamsTest, RecursiveMethodKeepsTheConstraintOfATypeParameter)
 
 TEST_F(TypeParamsTest, IntersectionCallKeepsTheTypeArgument)
 {
-  // J[A].f returns the A of the call to I.f and not its own A. So neither method
-  // fits the other, and the call uses the first one.
+  // J[A].f returns the A of the call to I.f and not its own A, so no type joins
+  // the two results.
   const char* src =
     "interface val J[X: Any val]\n"
     "  fun box f[A: Any val](a: A): X\n"
@@ -6143,7 +6152,7 @@ TEST_F(TypeParamsTest, IntersectionCallKeepsTheTypeArgument)
     "    let r: (U64 | None) = u.f[U64](1)\n"
     "    None\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "return types that can't be combined into one type");
 }
 
 TEST_F(TypeParamsTest, IntersectionCallComparesMethodsWithTheTypeArgument)
@@ -6172,7 +6181,7 @@ TEST_F(TypeParamsTest, IntersectionCallComparesMethodsWithTheTypeArgument)
 TEST_F(TypeParamsTest, UnionOfIntersectionsCallKeepsTheTypeArgument)
 {
   // L.foo can't take the Array. R.foo takes its own type argument, and the foo
-  // of J[B] takes the B of the call to R.foo, so the two don't agree.
+  // of J[B] takes the B of the call to R.foo, which an Array isn't.
   const char* src =
     "interface val L\n"
     "  fun foo[C: String](x: String, y: String): String\n"
@@ -6191,7 +6200,7 @@ TEST_F(TypeParamsTest, UnionOfIntersectionsCallKeepsTheTypeArgument)
     "primitive Get\n"
     "  fun apply[Z: Any val](): Z ? => error\n";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 TEST_F(TypeParamsTest, RecursiveConversionThatRotatesManyTypeParameters)

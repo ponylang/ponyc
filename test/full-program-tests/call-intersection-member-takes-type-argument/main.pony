@@ -1,5 +1,5 @@
-// A generic call on an intersection uses the method of a member that can take
-// the type arguments. In most of these calls, that isn't the first member.
+// A generic call on an intersection uses the methods of the members that can
+// take the type arguments. In most of these calls, the first member can't.
 use @printf[I32](fmt: Pointer[U8] tag, ...)
 
 interface val Make
@@ -66,7 +66,7 @@ interface Inferred
   fun box one() => None
 
 interface InferredOrDefault
-  fun ref f[T: Any val = String](x: Any val): U8 ?
+  fun ref f[T: Any val = U8](x: Any val): (U8 | String)
   fun box two() => None
 
 class InferredImpl
@@ -76,9 +76,8 @@ class InferredImpl
   fun box two() => None
 
 primitive InferredTypeArgument
-  // The type argument is the one inferred for the first member's method, so
-  // the call uses that method, which can't raise an error. The second one's
-  // default doesn't count.
+  // The argument gives the first member's type argument. The second one's is
+  // its default, which is the same type.
   fun apply(x: (Inferred & InferredOrDefault)): U8 => x.f(U8(1))
 
 class Pool[T: Make val] is Stringable

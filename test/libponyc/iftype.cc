@@ -4380,8 +4380,7 @@ TEST_F(IftypeTest, LambdaWhoseTypeLeavesTheBranchKeepsTheTypeParameter)
 TEST_F(IftypeTest, LambdaOfTheConditionTypeInOneBranch)
 {
   // The lambda in the then branch takes and returns a U8, and the one in the
-  // else branch an A, so the members of `l`'s union type have incompatible
-  // apply methods.
+  // else branch an A, so a call on `l` needs an argument that is both.
   const char* src =
     "primitive P\n"
     "  fun f[A: (U8 | F32)](a: A) =>\n"
@@ -4393,8 +4392,7 @@ TEST_F(IftypeTest, LambdaOfTheConditionTypeInOneBranch)
     "  new create(env: Env) =>\n"
     "    P.f[U8](1)\n";
 
-  TEST_ERROR(src,
-    "a member of the union type has an incompatible method signature");
+  TEST_ERROR(src, "argument not assignable to parameter");
 }
 
 TEST_F(IftypeTest, ShareCapabilitySetIsWrittenAsTag)
@@ -4686,10 +4684,8 @@ TEST_F(IftypeTest, CallAfterDisagreeingUnionKeepsItsSpecialization)
 
 TEST_F(IftypeTest, UnionWithUndecidedMemberTypesCallFromDefaults)
 {
-  // A[X]'s guard is undecided in Call, so the union takes every member's
-  // default, and those don't share a signature. Taking B[U8]'s U16
-  // specialization instead would let Call[U8] run A's U8 specialization and
-  // B's U16 one behind a signature neither shares.
+  // A[X]'s guard is undecided in Call, so the call returns the types of every
+  // member's default, and B's default can return a String.
   const char* src =
     "class A[X: Any val]\n"
     "  new create() => None\n"
@@ -4704,8 +4700,7 @@ TEST_F(IftypeTest, UnionWithUndecidedMemberTypesCallFromDefaults)
     "primitive Call[X: Any val]\n"
     "  fun apply(u: (A[X] | B[U8])): (U8 | U16) => u.g()\n";
 
-  TEST_ERROR(src, "a member of the union type has an incompatible method "
-    "signature");
+  TEST_ERROR(src, "function body isn't the result type");
 }
 
 TEST_F(IftypeTest, DefaultArgumentInUnionMemberKeepsItsSpecialization)

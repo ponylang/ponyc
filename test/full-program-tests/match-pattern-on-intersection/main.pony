@@ -129,9 +129,9 @@ primitive Match
       false
     end
 
-  // OtherEq takes an Other ref, so this operand must not get to it.
-  fun other_is_val(p: (CounterEq box & OtherEq box),
-    v: (Counter ref | Other val)): Bool
+  // The pattern compares what either member takes.
+  fun either_takes(p: (CounterEq box & OtherEq box),
+    v: (Counter ref | Other ref | None)): Bool
   =>
     match v
     | p => true
@@ -157,9 +157,11 @@ actor Main
     show(env, "union", Match.union(Three, 3), Match.union(Never, 3))
 
     let counter: Counter ref = Counter
-    let other: Other val = recover val Other end
-    show(env, "other_is_val", Match.other_is_val(Increment, counter),
-      Match.other_is_val(Increment, other))
+    let other: Other ref = Other
+    show(env, "either_takes", Match.either_takes(Increment, counter),
+      Match.either_takes(Increment, None))
+    show(env, "either_takes", Match.either_takes(Increment, other),
+      Match.either_takes(Increment, None))
     env.out.print(counter.n.string() + " " + other.n.string())
 
   fun show(env: Env, name: String, same: Bool, different: Bool) =>

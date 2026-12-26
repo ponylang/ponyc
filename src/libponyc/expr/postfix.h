@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/reify.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -16,6 +17,20 @@ bool expr_dot(pass_opt_t* opt, ast_t** astp);
 bool expr_implicit_create(pass_opt_t* opt, ast_t** dot);
 bool expr_tilde(pass_opt_t* opt, ast_t** astp);
 bool expr_chain(pass_opt_t* opt, ast_t** astp);
+
+// Whether each type that `ast`, a reference to `method` on `type`, needs from
+// the signature of `method` exists. The members of a union or an intersection
+// can return or take types that no type joins. Without `settled`, `method` can
+// have types from members that turn out not to count for the call that `ast` is
+// in. Then this only checks what the arguments need to get their types.
+bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  deferred_reification_t* method, bool settled);
+
+// Reports an error if the `eq` methods of `type`, a union or an intersection,
+// that `method` is joined from take or return types that can't be combined.
+// `pattern` is the pattern that has the type.
+bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
+  deferred_reification_t* method, ast_t* r_method);
 
 // The type that a constructor with the capability `cap` gives when `ast` calls
 // it on `type`, if `type` is a type parameter, or an alias or viewpoint that

@@ -24,19 +24,11 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 
 // The method or field named `name` that a call at `from` on `type` uses.
 // `typeargs` is the call's method type arguments, or NULL when the call has
-// none or they aren't known yet. The result is that of `lookup`, unless
-// `lookup` finds nothing, or finds a method that the receiver can't call or
-// that can't take `typeargs`. Then it's another method that can take them and
-// that the receiver can call, if there is one:
-//
-// * On an intersection, any member's method.
-// * On a union, a member's method when every member has a subtype of it.
-//
-// The other method is bare if the one that `lookup` finds is. If `lookup` finds
-// nothing, it's bare if lookup_is_bare holds for `type`. There can only be
-// another method when `type`, or the constraint of a type parameter in it, has
-// an intersection. If there's none, the result is that of `lookup`, so the
-// caller still has to check the receiver and the type arguments.
+// none or they aren't known yet. The result is that of `lookup`, with one
+// difference: a method of a member of an intersection only counts if the
+// receiver can call it and it can take `typeargs`. If no member has such a
+// method, they all count, so the caller still has to check the receiver and the
+// type arguments.
 //
 // With `errors`, reports an error when it gives NULL. It also gives NULL when
 // `type` leads to an intersection for which lookup_mixes_kinds holds. Without
@@ -44,6 +36,12 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 // argument of generic code, and it reports only what lookup_try reports.
 deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors, bool allow_private);
+
+// lookup_call for `call`. A member of an intersection only counts if the call's
+// arguments and the member's result allow it (see call_may_use_method).
+deferred_reification_t* lookup_called(pass_opt_t* opt, ast_t* call, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, bool errors,
+  bool allow_private);
 
 // Like lookup_call, but doesn't check the default arguments of the method. Use
 // it only when the call uses none, or when another lookup checks those that it
@@ -91,6 +89,17 @@ typedef struct found_method_t
   astlist_t* called_on;
   struct found_method_t* next;
 } found_method_t;
+
+// Whether the methods named `name` that `type` can have don't all have the same
+// number of type parameters, or are bare functions that don't have the same
+// number of parameters. Counts methods that the receiver can't call too.
+bool lookup_counts_differ(ast_t* type, const char* name);
+
+// Whether the methods named `name` that a lookup on `type` can find are all
+// partial, or all not. Sets `*partial` to which. This is quicker than a lookup.
+// It's false if there is no method, and if a type has a method group, because
+// its methods can differ.
+bool lookup_all_partial_or_none(ast_t* type, const char* name, bool* partial);
 
 // The methods named `name`, constructors included, that a call at `from` on
 // `type` can resolve to, in the order that `type` lists its members. Doesn't

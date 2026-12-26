@@ -4,8 +4,11 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/reify.h"
 
 PONY_EXTERN_C_BEGIN
+
+typedef struct infer_names_t infer_names_t;
 
 // Add the defaults of a method's `typeparams` that `typeargs`, the type
 // arguments that the program writes, leaves out. Each one that this adds has
@@ -16,6 +19,19 @@ bool add_default_typeargs(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs);
 // How many of a method reference's `typeargs` the program writes, or 0 when
 // they are inferred. `typeargs` can be NULL.
 size_t written_typeargs(ast_t* typeargs);
+
+/**
+ * Works out the type arguments of a call on a receiver with several members,
+ * for each member by itself. Sets `*typeargs` to them, or to NULL if a single
+ * method decides them. `written` has the type arguments that the call writes,
+ * or is NULL. `positional` has the arguments to infer the type arguments from,
+ * or is NULL to use the defaults. `names` and `visit_args` are as for
+ * infer_typeargs. Gives `lhs` the signature of the members that take the type
+ * arguments. Returns false after an error.
+ */
+bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
+  ast_t* written, ast_t* positional, const infer_names_t* names,
+  bool visit_args, ast_t** typeargs);
 
 // Whether `typeargs` can be the type arguments of `method`, a reference to a
 // method without type arguments. Reports an error if they can't.
@@ -146,6 +162,23 @@ bool expr_call(pass_opt_t* opt, ast_t** astp);
  * argument, rather than a default argument written in the source.
  */
 bool is_partial_application_default(ast_t* def_arg);
+
+/**
+ * Whether `call` can run `fun`, the definition of a member's method, on a
+ * receiver of type `r_type`. The receiver may have to recover for that, and an
+ * enclosing recover expression can forbid the call. An argument that takes its
+ * type from the parameter doesn't rule out a method. `typeargs` has the method
+ * type arguments that are known, or is NULL. A result that needs others doesn't
+ * rule one out either.
+ */
+bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
+  ast_t* fun, ast_t* typeargs);
+
+/**
+ * Whether the arguments of a call on a receiver of type `type` can rule out the
+ * method of a member of `type` (see call_may_use_method).
+ */
+bool args_can_drop_members(pass_opt_t* opt, ast_t* type);
 
 PONY_EXTERN_C_END
 

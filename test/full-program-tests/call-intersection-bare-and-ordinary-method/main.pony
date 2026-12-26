@@ -47,7 +47,8 @@ primitive Call
 
   fun not_generic(x: ((NotGeneric & Generic) | None)): U8 =>
     match x
-    | let y: (NotGeneric & Generic) => y.g(1)
+    | let y: (NotGeneric & Generic) =>
+      InGeneric.not_generic[(NotGeneric & Generic)](y)
     else
       0
     end
@@ -58,6 +59,7 @@ primitive Call
 primitive InGeneric
   fun bare[X: Bare](x: X): U8 => x.f(1)
   fun ordinary[X: Ordinary](x: X): U8 => x.f(1)
+  fun not_generic[X: NotGeneric](x: X): U8 => x.g(1)
 
 actor Main
   new create(env: Env) =>

@@ -1,3 +1,4 @@
+use @call_bare_pointer_to_u8[U8](fn: Pointer[None] tag, x: Any val)
 use @call_bare_u8_to_pointer[Any val](fn: Pointer[None] tag, x: U8)
 use @call_u8_to_pointer[Any val](self: Any tag, fn: Pointer[None] tag, x: U8)
 use @call_bare_u8_to_u64[U64](fn: Pointer[None] tag, x: U8)
@@ -5,10 +6,9 @@ use @call_u8_to_u64[U64](self: Any tag, fn: Pointer[None] tag, x: U8)
 
 // C calls the functions with the types that the generic method declares.
 //
-// In a call on an (I & J[B]), the method of I takes a U8 and returns an object,
-// and that of J[B] returns a U8. When B is U8, both members' methods fit the
-// call. C has to get a function with the types of the method that the type
-// checker used.
+// The method of I takes a U8 and returns an object, and that of J[B] takes a B
+// and returns a U8. The one of an (I & J[B]) takes both and returns a U8. C has
+// to get a function that takes an object, also when B is U8.
 interface val I
   fun @bare(x: U8): Any val
 
@@ -87,7 +87,7 @@ primitive Pass
     end
 
   fun intersection[B: Any val](b: (I & J[B])): String =>
-    show(@call_bare_u8_to_pointer(addressof b.bare, U8(1)))
+    @call_bare_pointer_to_u8(addressof b.bare, U8(1)).string()
 
   fun specials[A: Any val](a: (Special[A] & I2)): String =>
     show(@call_bare_u8_to_pointer(addressof a.bare, U8(1))) + " " +
