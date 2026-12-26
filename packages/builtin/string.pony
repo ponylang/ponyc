@@ -197,8 +197,8 @@ actor Main
     """
     let encoded = _UTF32Encoder.encode(value)
     let i = _size
+    reserve(_size + encoded._1)
     _size = _size + encoded._1
-    reserve(_size)
     _set(i, encoded._2)
     if encoded._1 > 1 then
       _set(i + 1, encoded._3)
@@ -666,14 +666,20 @@ actor Main
   fun rfind(s: String box, offset: ISize = -1, nth: USize = 0): ISize ? =>
     """
     Return the index of n-th instance of `s` in the string starting from the
-    end. The `offset` represents the highest index to include in the search.
-    Raise an error if there is no n-th occurrence of `s` or `s` is empty.
+    end. The `offset` represents the highest index to include in the search. A
+    negative offset counts from the end of the string.
+    Raise an error if there is no n-th occurrence of `s`, `s` is empty, or the
+    offset is before the start of the string.
     """
     if s._size > _size then error end
-    var i = (offset_to_index(offset) + 1) - s._size
-    let max_i = _size - s._size
+    let last = offset_to_index(offset)
 
-    if i > max_i then i = max_i end
+    // The offset is before the start of the string.
+    if (offset < 0) and (last >= _size) then error end
+
+    let searched = if last < _size then last + 1 else _size end
+    if s._size > searched then error end
+    var i = searched - s._size
 
     var steps = nth + 1
 
@@ -753,11 +759,15 @@ actor Main
 
   fun at(s: String box, offset: ISize = 0): Bool =>
     """
-    Returns true if the substring s is present at the given offset.
+    Returns true if the substring s is present at the given offset. A negative
+    offset counts from the end of the string. If it's before the start of the
+    string, this returns false.
     """
     let i = offset_to_index(offset)
 
-    if (i + s.size()) <= _size then
+    // The index of an offset before the start is larger than _size, and adding
+    // to it can wrap around.
+    if (s._size <= _size) and (i <= (_size - s._size)) then
       @memcmp(_ptr._offset(i), s._ptr, s._size) == 0
     else
       false
@@ -769,7 +779,8 @@ actor Main
     """
     let i = offset_to_index(offset)
 
-    if i < _size then
+    // If there's nothing to delete, there may be no room for a terminator.
+    if (i < _size) and (len > 0) then
       let n = len.min(_size - i)
       _size = _size - n
       _ptr._offset(i)._delete(n, _size - i)
@@ -913,8 +924,9 @@ actor Main
     """
     if _size > 0 then
       let value = _ptr._apply(0)
-      @memmove(_ptr.usize(), _ptr.usize() + 1, _size)
       _size = _size - 1
+      @memmove(_ptr.usize(), _ptr.usize() + 1, _size)
+      _set(_size, 0)
       value
     else
       error
@@ -1572,7 +1584,7 @@ actor Main
     end
 
     // Determine base from prefix
-    if (index + 2) >= _size then
+    if (index >= _size) or ((_size - index) <= 2) then
       // Not enough characters, must be decimal
       return (10, 0)
     end

@@ -84,6 +84,11 @@ actor \nodoc\ Main is TestList
     test(_TestStringCreateMinAlloc)
     test(_TestStringCompare)
     test(_TestStringConcatOffsetLen)
+    test(_TestStringAt)
+    test(_TestStringDeleteNothing)
+    test(_TestStringWithoutRoomForTerminator)
+    test(_TestStringReadIntBeforeStart)
+    test(_TestStringRFindOffset)
     test(_TestStringContains)
     test(_TestStringCount)
     test(_TestStringCut)
@@ -1221,6 +1226,162 @@ class \nodoc\ iso _TestStringCompare is UnitTest
       "\"abc\" == \"abc\"")
     h.assert_eq[Compare](Equal, "abc".compare_sub("babc", 4, 1, 2),
       "\"xbc\" == \"xxbc\"")
+
+class \nodoc\ iso _TestStringAt is UnitTest
+  """
+  Test String.at
+  """
+  fun name(): String => "builtin/String.at"
+
+  fun apply(h: TestHelper) =>
+    h.assert_true("testString".at("test"))
+    h.assert_true("testString".at("String", 4))
+    h.assert_true("testString".at("String", -6))
+    h.assert_true("testString".at("", 10))
+    h.assert_false("testString".at("String", 5))
+    h.assert_false("testString".at("testStrings"))
+    h.assert_false("".at("t"))
+
+    // "cde", with a "b" in front of it and an "f" behind it.
+    let view: String val = "abcdef".trim(2, 5)
+    h.assert_false(view.at("bcde", -4))
+    h.assert_false(view.at("abcd", -5))
+    h.assert_false(view.at("cdef"))
+    h.assert_false(view.at("ef", -1))
+    h.assert_false(view.at("", -4))
+    h.assert_false(view.at("cde", ISize.min_value()))
+    h.assert_false(view.at("cde", ISize.max_value()))
+
+    // Each view of a string with repeated parts, at each offset around it.
+    let whole: String val = "abaab"
+    let views = Array[String]
+    for from in Range[USize].till(0, whole.size() + 1) do
+      for to in Range[USize].till(from, whole.size() + 1) do
+        views.push(whole.trim(from, to))
+      end
+    end
+
+    for string in views.values() do
+      for part in views.values() do
+        for offset in Range[ISize].till(-8, 9) do
+          let start =
+            if offset < 0 then string.size().isize() + offset else offset end
+          let expected =
+            (start >= 0) and
+            ((start.usize() + part.size()) <= string.size()) and
+            (string.substring(start, start + part.size().isize()) == part)
+          h.assert_eq[Bool](
+            expected,
+            string.at(part, offset),
+            "\"" + string + "\".at(\"" + part + "\", " + offset.string() + ")")
+        end
+      end
+    end
+
+class \nodoc\ iso _TestStringDeleteNothing is UnitTest
+  """
+  Deleting no bytes changes neither the string nor the one after it in memory.
+  """
+  fun name(): String => "builtin/String.delete.nothing"
+
+  fun apply(h: TestHelper) =>
+    for offset in Range[ISize].till(-6, 7) do
+      let both: String iso = recover String .> append("leftRIGHT") end
+      (let left: String ref, let right: String val) = (consume both).chop(4)
+      left.delete(offset, 0)
+      h.assert_eq[String]("left", left.clone(), offset.string())
+      h.assert_eq[String]("RIGHT", right, offset.string())
+    end
+
+class \nodoc\ iso _TestStringWithoutRoomForTerminator is UnitTest
+  """
+  String.shift and String.push_utf32 work on the left half of a chopped string,
+  which has no room for a terminator, and leave the right half as it is.
+  """
+  fun name(): String => "builtin/String.chop.shift_and_push"
+
+  fun apply(h: TestHelper) ? =>
+    let both: String iso = recover String .> append("leftRIGHT") end
+    (let left: String ref, let right: String val) = (consume both).chop(4)
+    h.assert_eq[U8]('l', left.shift()?)
+    h.assert_eq[String]("eft", left.clone())
+    h.assert_true(left.is_null_terminated())
+    h.assert_eq[String]("RIGHT", right)
+
+    for value in [as U32: 'x'; 0xE9; 0x20AC; 0x1F600].values() do
+      let text: String iso = recover String .> append("leftRIGHT") end
+      (let start: String ref, let rest: String val) = (consume text).chop(4)
+      start.push_utf32(value)
+      h.assert_eq[String]("left" + String.from_utf32(value), start.clone())
+      h.assert_true(start.is_null_terminated())
+      h.assert_eq[String]("RIGHT", rest)
+    end
+
+class \nodoc\ iso _TestStringReadIntBeforeStart is UnitTest
+  """
+  String.read_int finds nothing at an offset before the start, although the
+  bytes in front of the string look like the prefix of a number.
+  """
+  fun name(): String => "builtin/String.read_int.before_start"
+
+  fun apply(h: TestHelper) ? =>
+    for whole in ["0x12345"; "0b10101"].values() do
+      let digits = whole.trim(2)
+      for offset in Range[ISize].till(-10, -5) do
+        (let value, let used) = digits.read_int[U32](offset)?
+        h.assert_eq[U32](0, value, offset.string())
+        h.assert_eq[USize](0, used, offset.string())
+      end
+    end
+
+    // The last characters are too few for a prefix and a digit.
+    (let value, let used) = "10x".read_int[U32](-2)?
+    h.assert_eq[U32](0, value)
+    h.assert_eq[USize](1, used)
+
+class \nodoc\ iso _TestStringRFindOffset is UnitTest
+  """
+  String.rfind searches up to and including the byte at the offset.
+  """
+  fun name(): String => "builtin/String.rfind.offset"
+
+  fun apply(h: TestHelper) ? =>
+    h.assert_eq[ISize](3, "abcabc".rfind("abc", ISize.max_value())?)
+    h.assert_eq[ISize](0, "abcabc".rfind("abc", 4)?)
+    h.assert_eq[ISize](0, "abcabc".rfind("abc", 5, 1)?)
+    h.assert_error({() ? => "abcabc".rfind("abc", 4, 1)? })
+    h.assert_error({() ? => "abcabc".rfind("abc", ISize.min_value())? })
+    h.assert_error({() ? => "abcabc".rfind("", 2)? })
+    h.assert_error({() ? => "abcabc".rfind("", -9)? })
+
+    let string: String val = "abaab"
+    for from in Range[USize].till(0, string.size()) do
+      for to in Range[USize].through(from + 1, string.size()) do
+        let part = string.trim(from, to)
+        for offset in Range[ISize].till(-8, 9) do
+          let last =
+            if offset < 0 then string.size().isize() + offset else offset end
+          var expected: (ISize | None) = None
+          for start in Range[USize].till(0, string.size()) do
+            let stop = start + part.size()
+            if (stop <= string.size()) and (stop.isize() <= (last + 1)) and
+              (string.substring(start.isize(), stop.isize()) == part)
+            then
+              expected = start.isize()
+            end
+          end
+          let actual = try string.rfind(part, offset)? else None end
+          h.assert_eq[String](
+            _text(expected), _text(actual), part + " " + offset.string())
+        end
+      end
+    end
+
+  fun _text(index: (ISize | None)): String =>
+    match index
+    | let i: ISize => i.string()
+    | None => "none"
+    end
 
 class \nodoc\ iso _TestStringContains is UnitTest
   fun name(): String => "builtin/String.contains"
