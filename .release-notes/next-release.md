@@ -18830,3 +18830,9 @@ If you typed while a program that uses `Readline` still handled an earlier line,
 - A backspace could do nothing in a line that you started before the prompt came.
 - If you looked at an earlier line in the history when a pasted line was handled, you couldn't get back to the text that you were typing.
 
+## Fix escape sequences missing from redirected output on Windows
+
+On Windows, if you redirected the output of a program to a file or a pipe, everything that looked like an ANSI escape sequence was missing from what it wrote with `write` or `writev`. For example, `env.out.write("A\x1b[31mB")` wrote only `AB`. Bytes in binary data can look like an escape sequence too, and they were also missing.
+
+The file or the pipe now gets these bytes. A console still shows escape sequences as colours and cursor movements. A `\n` is still written as `\r\n` on Windows.
+
