@@ -32,6 +32,7 @@
 #include "llvm_config_begin.h"
 
 #include <llvm/IR/GlobalAlias.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstrTypes.h>
@@ -8688,3 +8689,29 @@ TEST_F(CodegenOptimisationTest, DispatchUsesItsOwnContext)
 
   EXPECT_LT(0u, allocations);
 }
+
+#ifdef PLATFORM_IS_X86
+TEST_F(CodegenOptimisationTest, CpuidHasSideEffects)
+{
+  // Time.perf_begin and Time.perf_end run cpuid and don't use its results.
+  // LLVM removes the assembly code if it has no side effects.
+  const char* src =
+    "use @\"internal.x86.cpuid\"[(I32, I32, I32, I32)](eax: I32)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @\"internal.x86.cpuid\"(I32(0))";
+  TEST_COMPILE(src);
+
+  auto fun = llvm::unwrap(compile->module)->getFunction("internal.x86.cpuid");
+  ASSERT_NE(nullptr, fun);
+  llvm::InlineAsm* code = nullptr;
+
+  for(auto& block : *fun)
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        code = llvm::dyn_cast<llvm::InlineAsm>(call->getCalledOperand());
+
+  ASSERT_NE(nullptr, code);
+  EXPECT_TRUE(code->hasSideEffects());
+}
+#endif
