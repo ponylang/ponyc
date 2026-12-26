@@ -320,6 +320,70 @@ TEST_F(MatchFallthroughTest, PrimitiveWithDefaultEqTakesOnlyItself)
   TEST_COMPILE(src.c_str());
 }
 
+TEST_F(MatchFallthroughTest, PrimitiveValueOnAnyOperandNeverFallsThrough)
+{
+  // A value that the eq of Q takes is Q, so it never gets to the next case. A
+  // pattern that can still fail after that is different.
+  struct { const char* operand; const char* pattern; const char* later;
+    bool ok; } cases[] = {
+    {"a", "Q", "let i: Any iso", true},
+    {"a", "(Q)", "let i: Any iso", true},
+    {"a", "G[U8]", "let i: Any iso", true},
+    {"(a, b)", "(Q, _)", "(let i: Any iso, let j: Any iso)", true},
+    {"(a, b)", "(_, Q)", "(let i: Any iso, let j: Any iso)", true},
+    {"(a, (b, U8(1)))", "(_, (Q, _))", "(_, (let i: Any iso, _))", true},
+    {"a", "Q if true", "let i: Any iso", false},
+    {"a", "Wide", "let i: Any iso", false},
+    {"a", "Custom", "let i: Any iso", false},
+    {"a", "true", "let i: Any iso", false},
+    {"(a, b)", "(Q, Q)", "(_, let j: Any iso)", true},
+    {"(a, b)", "(Q, Q)", "(let i: Any iso, _)", false},
+    {"(a, b)", "(Q, let x: C box)", "(let i: Any iso, _)", false},
+    {"(a, (b, U8(1)))", "(_, (Q, 1))", "(_, (let i: Any iso, _))", false}};
+
+  for(auto& c : cases)
+  {
+    std::string src = with_prelude(
+      "primitive Q\n"
+      "primitive G[A]\n"
+      "primitive Wide\n"
+      "  fun eq(that: (Wide | C box)): Bool => this is that\n"
+      "primitive Custom\n"
+      "  fun eq(that: Custom): Bool => false\n"
+      "primitive P\n"
+      "  fun f(a': Any iso, b': Any iso) =>\n"
+      "    var a: Any iso = consume a'\n"
+      "    var b: Any iso = consume b'\n"
+      "    match OPERAND\n"
+      "    | PATTERN => None\n"
+      "    | LATER => None\n"
+      "    end");
+    std::string operand = c.operand;
+
+    for(const char* name : {"a", "b"})
+    {
+      size_t at = operand.find(name);
+
+      if(at != std::string::npos)
+        operand.insert(at, "consume ");
+    }
+
+    src.replace(src.find("OPERAND"), 7, operand);
+    src.replace(src.find("PATTERN"), 7, c.pattern);
+    src.replace(src.find("LATER"), 5, c.later);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), conflict);
+    }
+  }
+}
+
 TEST_F(MatchFallthroughTest, GuardExposesTagThenIsoCapture)
 {
   std::string src = with_prelude(

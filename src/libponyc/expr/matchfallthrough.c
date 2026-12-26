@@ -222,6 +222,7 @@ static bool references_node(ast_t* ast, ast_t* def)
 }
 
 static bool alternatives(ast_t* type, ast_t** out, size_t* count);
+static bool is_bool_literal(ast_t* pattern, token_id* which);
 
 static void push_access(access_list_t* list, path_t* cap_path,
   path_t* reach_path, ast_t* type, ast_t* node, access_kind_t kind,
@@ -322,7 +323,47 @@ static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
   }
 }
 
-static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned)
+// Whether every element of `pattern` after `path` is `_`.
+static bool ignores_rest(ast_t* pattern, path_t* path)
+{
+  // At the path cut, siblings share a path.
+  if(path->len >= PATH_MAX_DEPTH)
+    return false;
+
+  for(size_t i = 0; i < path->len; i++)
+  {
+    pattern = unwrap_pattern(pattern);
+    pony_assert(is_multi_tuple(pattern));
+    pattern = ast_childidx(pattern, path->idx[i]);
+
+    for(ast_t* rest = ast_sibling(pattern); rest != NULL;
+      rest = ast_sibling(rest))
+    {
+      if(ast_id(unwrap_pattern(rest)) != TK_DONTCAREREF)
+        return false;
+    }
+  }
+
+  return true;
+}
+
+// Whether a case without a guard always runs once it has passed the value to
+// the eq() of `access`. That's so for a primitive whose eq() compares the
+// identity, if its parameter only takes that primitive and the case ignores
+// everything after it. A Bool isn't such a primitive.
+static bool always_matches(access_t* access, ast_t* pattern, pass_opt_t* opt)
+{
+  token_id literal;
+
+  return (access->kind == ACCESS_VALUE) &&
+    !is_bool_literal(access->node, &literal) &&
+    case_expr_matches_type_alone(opt, access->node) &&
+    is_subtype_ignore_cap(access->type, ast_type(access->node), NULL, opt) &&
+    ignores_rest(pattern, &access->reach_path);
+}
+
+static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned,
+  pass_opt_t* opt)
 {
   AST_GET_CHILDREN(the_case, pattern, guard, body);
   path_t root;
@@ -330,7 +371,15 @@ static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned)
   collect_accesses(pattern, ast_type(the_case), &root, list, owned);
 
   if(ast_id(guard) == TK_NONE)
+  {
+    for(size_t i = 0; i < list->count; i++)
+    {
+      if(always_matches(&list->items[i], pattern, opt))
+        list->items[i].exposed = false;
+    }
+
     return;
+  }
 
   for(size_t i = 0; i < list->count; i++)
   {
@@ -1581,7 +1630,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
       return true;
     }
 
-    case_accesses(the_case, &accesses[i], owned);
+    case_accesses(the_case, &accesses[i], owned, opt);
 
     if((the_case != ast_childlast(cases)) && any_exposed(&accesses[i]))
       exposed = true;
