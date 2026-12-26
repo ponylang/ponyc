@@ -1,0 +1,10 @@
+each C: kept
+ref, X iso: kept
+ref, X iso^: kept
+tag, X iso: freed
+tag, X iso^: freed
+ref, by capability: kept
+ref, X iso, from generic code: kept
+ref, X iso^, from generic code: kept
+ref, X iso, to generic code: kept
+ref, X iso^, to generic code: kept

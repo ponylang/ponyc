@@ -4740,6 +4740,39 @@ static void add_union_storage(reach_t* r, ast_t* members, bool in_place,
   r->union_storage = u;
 }
 
+// If a union is stored as `type`, adds that union to the reach_t's
+// stored_tuples. Does the same for each tuple type in `type`.
+static void add_stored_tuples(reach_t* r, ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_TUPLETYPE)
+    return;
+
+  ast_t* members = type_stored_union(type);
+
+  if(members != NULL)
+  {
+    const char* tuple_name = genname_type(type, opt->strtab);
+    const char* union_name = genname_written_type(members, opt->strtab);
+
+    for(reach_stored_tuple_t* s = r->stored_tuples; s != NULL; s = s->next)
+    {
+      if((s->tuple_name == tuple_name) && (s->union_name == union_name))
+        return;
+    }
+
+    reach_stored_tuple_t* s = POOL_ALLOC(reach_stored_tuple_t);
+    s->tuple_name = tuple_name;
+    s->union_name = union_name;
+    s->members = ast_dup(members);
+    ast_set_scope(s->members, NULL);
+    s->next = r->stored_tuples;
+    r->stored_tuples = s;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    add_stored_tuples(r, c, opt);
+}
+
 static bool has_only_tuples(ast_t* members)
 {
   for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
@@ -4755,9 +4788,10 @@ static bool has_only_tuples(ast_t* members)
 // unfold them all, because a recursive alias has no last level.
 #define UNION_STORAGE_UNFOLDS 4
 
-// Calls add_union_storage for each union of tuples in `type`. That includes its
-// type arguments, because reach goes through the methods of only one of the
-// types with one name.
+// Calls add_union_storage for each union of tuples in `type`, and
+// add_stored_tuples for each that is stored in place. It also looks in the type
+// arguments of `type`, because reach goes through the methods of only one of
+// the types with one name.
 static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
   pass_opt_t* opt)
 {
@@ -4771,6 +4805,7 @@ static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
       if(type_stored_union(type) != NULL)
       {
         add_union_storage(r, type_stored_union(type), true, opt);
+        add_stored_tuples(r, type, opt);
         type = type_stored_union(type);
       }
       break;
@@ -4782,8 +4817,13 @@ static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
       if(has_only_tuples(members))
       {
         ast_t* stored = type_with_storage(members, opt);
-        add_union_storage(r, members,
-          (stored != NULL) && (type_stored_union(stored) != NULL), opt);
+        bool in_place = (stored != NULL) &&
+          (type_stored_union(stored) != NULL);
+        add_union_storage(r, members, in_place, opt);
+
+        if(in_place)
+          add_stored_tuples(r, stored, opt);
+
         ast_free_unattached(stored);
       }
 
@@ -5535,6 +5575,7 @@ reach_t* reach_new()
   r->limit_exceeded = false;
   r->finished = false;
   r->union_storage = NULL;
+  r->stored_tuples = NULL;
   r->any_typeargs_differ = false;
   r->by_value_ffi = NULL;
   r->identities = type_identities_new();
@@ -5565,6 +5606,14 @@ void reach_free(reach_t* r)
     ast_free_unattached(r->union_storage->type);
     POOL_FREE(reach_union_storage_t, r->union_storage);
     r->union_storage = next;
+  }
+
+  while(r->stored_tuples != NULL)
+  {
+    reach_stored_tuple_t* next = r->stored_tuples->next;
+    ast_free_unattached(r->stored_tuples->members);
+    POOL_FREE(reach_stored_tuple_t, r->stored_tuples);
+    r->stored_tuples = next;
   }
 
   subtype_kept_stop();

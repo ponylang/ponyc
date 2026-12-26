@@ -1,0 +1,11 @@
+each C: kept
+by parameter: ref kept, tag freed
+by result: ref kept, tag freed
+by capability of a parameter: ref kept, tag freed
+in the second element: ref kept, tag freed
+in a nested tuple: ref kept, tag freed
+by the third element: ref kept, tag freed
+by the first element: ref kept, tag freed
+beside a Pointer[U8]: ref kept, tag freed
+a ref beside a Pointer[U8]: ref kept, tag freed
+17 held

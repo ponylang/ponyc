@@ -179,6 +179,15 @@ void type_storage_undecided_error(errorframe_t* frame, ast_t* at, ast_t* type,
   pass_opt_t* opt);
 
 /**
+ * Whether `sub` is a subtype of `super` if the capabilities of the types and of
+ * their tuple elements don't count, with or without each ^. Capabilities in
+ * type arguments and in the signature of a method still count. Sets `no_answer`
+ * to whether the result is false only because a check stopped without an
+ * answer. This can't be used while another check is in progress.
+ */
+bool type_includes(ast_t* super, ast_t* sub, bool* no_answer, pass_opt_t* opt);
+
+/**
  * If type_use_storage replaced a union with the tuple type `type`, that union.
  * Otherwise NULL. Its members are the tuple types as they were, without
  * aliases or unions among them. `type` owns it.

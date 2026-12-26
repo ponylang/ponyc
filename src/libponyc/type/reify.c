@@ -1785,13 +1785,10 @@ static void append_members(ast_t* members, ast_t* type)
   }
 }
 
-// Whether the tuple `sub` is a subtype of the tuple `super` with any
-// capability, and with or without any ^. Ignoring each ^ can select another
-// method of a type with iftype guards, so the plain check has to count too.
-// Sets `no_answer` if it's false only because a check stopped.
-static bool tuple_includes(ast_t* super, ast_t* sub, bool* no_answer,
-  pass_opt_t* opt)
+bool type_includes(ast_t* super, ast_t* sub, bool* no_answer, pass_opt_t* opt)
 {
+  // Ignoring each ^ can select another method of a type with iftype guards, so
+  // the check that keeps each ^ has to count too.
   bool stopped = false;
   bool plain_stopped = false;
   *no_answer = false;
@@ -1828,7 +1825,7 @@ static ast_t* find_widest_tuple(ast_t* members, bool* undecided,
     {
       bool no_answer = false;
 
-      if((c != m) && !tuple_includes(m, c, &no_answer, opt))
+      if((c != m) && !type_includes(m, c, &no_answer, opt))
       {
         widest = no_answer;
         stopped = true;
@@ -1929,7 +1926,7 @@ static ast_t* stored_element(ast_t* members, ast_t* widest, size_t index,
 // All types that share a reach type, and all that are equivalent, have to be
 // stored in the same way. A viewpoint or a `!` can change the capability of an
 // element and make a member a subtype of another one. The name of a reach type
-// leaves out each ^. So neither counts here (see tuple_includes). A ^ can still
+// leaves out each ^. So neither counts here (see type_includes). A ^ can still
 // make a difference, for example through a `!` in the signature of a method.
 // Reach reports an error where it finds two such unions (check_union_storage),
 // but it doesn't see all of them.
