@@ -55,7 +55,7 @@ class _DTLSClosing is _DTLSSessionState
   """
 
   fun ref receive(dtls: DTLS ref, data: ByteSeq): SSLReceiveResult =>
-    dtls._do_receive(data)
+    // Nothing counts after `close_notify`.
     SSLAccepted
 
   fun ref read(dtls: DTLS ref, expect: USize): SSLReadResult =>
