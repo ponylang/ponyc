@@ -280,7 +280,10 @@ primitive Path
     Both arguments are cleaned before comparison, so syntactic
     differences that `clean` removes (trailing slashes, `.` components)
     do not affect the result. Raises an error when no relative path
-    exists (e.g. different volumes).
+    exists (e.g. different volumes). That includes an absolute path and a
+    relative one, except on Windows, where both are made absolute first. If
+    `to` is the current directory (`"."` or `""`), the result is the cleaned
+    `target`, also if that's absolute.
     """
     var to_clean = clean(to)
     var target_clean = clean(target)
@@ -306,6 +309,10 @@ primitive Path
     let target_vol = volume(target_clean)
 
     if to_vol != target_vol then
+      error
+    end
+
+    if is_abs(to_clean) != is_abs(target_clean) then
       error
     end
 
