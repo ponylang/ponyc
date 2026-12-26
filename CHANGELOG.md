@@ -651,6 +651,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix rejection of `\noalloc\` calls when a constraint rules out a type ([PR #8837](https://github.com/ponylang/ponyc/pull/8837))
 - Fix match and as capability checks on non-ephemeral iso and trn operands ([PR #8846](https://github.com/ponylang/ponyc/pull/8846))
 - Fix compiler crash when an object literal provides a type parameter or concrete type ([PR #8843](https://github.com/ponylang/ponyc/pull/8843))
+- Fix `String` methods that read or write memory outside of the string ([PR #8866](https://github.com/ponylang/ponyc/pull/8866))
 
 ### Added
 
