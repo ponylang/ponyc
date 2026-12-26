@@ -4,6 +4,7 @@
 #include "cap.h"
 #include "guard.h"
 #include "matchtype.h"
+#include "overlap.h"
 #include "reify.h"
 #include "subtype_cache.h"
 #include "type_assume.h"
@@ -795,9 +796,10 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     super_param = ast_sibling(super_param);
   }
 
-  // Covariant throws. type/overlap.c's method_shape_ok gives NO by this rule,
-  // so a change to it needs the same change there, or could_overlap can say
-  // that two types never overlap when they do.
+  // Covariant throws. type/overlap.c's method_shape_ok gives NO by this rule
+  // and class_method_matches_iface_header checks the same rule (plus receiver
+  // capability). A change here needs the same change there, or could_overlap
+  // and classify_class_antecedent_caps can wrongly rule out a valid subtype.
   if((ast_id(sub_throws) == TK_QUESTION) &&
     (ast_id(super_throws) != TK_QUESTION))
   {
@@ -4664,9 +4666,10 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
   // Check traits, depth first. type/overlap.c's provided_traits follows the
   // provides lists as this loop does, and its nominal_sub_no gives NO for a
   // type under a trait that the walk doesn't find. codegen/gencall.c's
-  // can_have_type has the same rule, and so has any_form_provided in
-  // type/typeforms.c. A change to which entries of a provides list make a type
-  // a subtype of a trait needs the same change there.
+  // can_have_type, type/typeforms.c's any_form_provided, and
+  // class_provides_trait in this file have the same rule. A change to which
+  // entries of a provides list make a type a subtype of a trait needs the same
+  // change there.
   ast_t* child = ast_child(traits);
 
   while(child != NULL)
@@ -9625,4 +9628,482 @@ bool contains_dontcare(ast_t* ast)
   }
 
   return false;
+}
+
+static bool class_overlap_ruled_out(pass_opt_t* opt, ast_t* class_def,
+  ast_t* class_any, ast_t* type)
+{
+  if(class_any == NULL)
+    return false;
+
+  // `class_any` instantiates `class_def` with its own type parameters as
+  // existential variables. If `type` mentions one of those same parameters
+  // (e.g. code inside `class_def` itself), `could_overlap` would equate them,
+  // so skip pruning conservatively.
+  ast_t* typeparams = ast_childidx(class_def, 1);
+
+  if(ast_id(typeparams) == TK_TYPEPARAMS)
+  {
+    for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+    {
+      if(type_mentions_one_typeparam(type, tp))
+        return false;
+    }
+  }
+
+  return could_overlap(class_any, type, opt) == OVERLAP_NO;
+}
+
+static bool class_method_matches_iface_header(ast_t* class_m, ast_t* iface_m)
+{
+  if(!method_shape_compatible(class_m, iface_m, true, NULL))
+    return false;
+
+  token_id class_cap = ast_id(ast_child(class_m));
+  token_id iface_cap = ast_id(ast_child(iface_m));
+
+  switch(ast_id(class_m))
+  {
+    case TK_NEW:
+      if(!is_cap_sub_cap(class_cap, TK_NONE, iface_cap, TK_NONE))
+        return false;
+      break;
+
+    case TK_FUN:
+    case TK_BE:
+      if((class_cap != TK_AT) &&
+        !is_cap_sub_cap(iface_cap, TK_NONE, class_cap, TK_NONE))
+        return false;
+      break;
+
+    default:
+      return false;
+  }
+
+  if((ast_id(ast_childidx(class_m, 6)) == TK_QUESTION) &&
+    (ast_id(ast_childidx(iface_m, 6)) != TK_QUESTION))
+    return false;
+
+  return true;
+}
+
+static bool class_member_has_matching_method(ast_t* class_member,
+  ast_t* iface_m)
+{
+  if(ast_id(class_member) == TK_METHODGROUP)
+  {
+    for(ast_t* m = ast_child(class_member); m != NULL; m = ast_sibling(m))
+    {
+      if(class_method_matches_iface_header(m, iface_m))
+        return true;
+    }
+
+    return false;
+  }
+
+  return class_method_matches_iface_header(class_member, iface_m);
+}
+
+static bool class_has_interface_methods_cap(pass_opt_t* opt,
+  ast_t* class_def, ast_t* class_any, ast_t* iface_type)
+{
+  ast_t* iface_def = (ast_t*)ast_data(iface_type);
+  ast_t* super_typeargs = ast_childidx(iface_type, 2);
+  ast_t* super_typeparams = ast_childidx(iface_def, 1);
+  ast_t* super_members = ast_childidx(iface_def, 4);
+
+  const char* stack_names[32];
+  size_t name_count = 0;
+  size_t super_alloc = 0;
+  const char** names = snapshot_member_names(super_members, stack_names, 32,
+    &name_count, &super_alloc);
+
+  method_comparisons++;
+  bool ok = true;
+
+  for(size_t i = 0; (i < name_count) && ok; i++)
+  {
+    const char* name = names[i];
+
+    if(method_comparisons == 1)
+      guard_typeargs_limit_reset();
+
+    if(traits_simplify_member_if_needed(iface_def, name, opt) != SIMPLIFY_OK)
+      continue;
+
+    ast_t* super_member = ast_get_own(iface_def, name);
+
+    if(super_member == NULL)
+      continue;
+
+    subtype_temp_typeparam_enter();
+
+    simplified_methodgroup_t super_g;
+    simplify_reified_methodgroup(super_member, super_typeparams,
+      super_typeargs, NULL, class_any, &super_g, opt);
+
+    if(traits_simplify_member_if_needed(class_def, name, opt) != SIMPLIFY_OK)
+    {
+      simplified_methodgroup_free(&super_g);
+      subtype_temp_typeparam_leave();
+      continue;
+    }
+
+    ast_t* sub_raw = ast_get_own(class_def, name);
+    ast_t* sub_first =
+      ((sub_raw != NULL) && (ast_id(sub_raw) == TK_METHODGROUP)) ?
+      ast_child(sub_raw) : sub_raw;
+    bool sub_has_method = (sub_first != NULL) &&
+      ((ast_id(sub_first) == TK_FUN) || (ast_id(sub_first) == TK_BE) ||
+        (ast_id(sub_first) == TK_NEW));
+
+    if(!sub_has_method)
+    {
+      ok = false;
+    }
+    else if((super_g.effective_default != NULL) &&
+      !super_g.effective_default_unresolved)
+    {
+      if(!class_member_has_matching_method(sub_raw, super_g.effective_default))
+        ok = false;
+    }
+
+    simplified_methodgroup_free(&super_g);
+    subtype_temp_typeparam_leave();
+  }
+
+  free_member_names(names, stack_names, super_alloc);
+  method_comparisons--;
+  return ok;
+}
+
+static bool class_provides_trait(ast_t* def, ast_t* target_trait)
+{
+  ast_t* provides = ast_childidx(def, 3);
+
+  for(ast_t* child = ast_child(provides); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(ast_id(child) != TK_NOMINAL)
+      continue;
+
+    ast_t* provided_def = (ast_t*)ast_data(child);
+
+    if((provided_def == NULL) || (ast_id(provided_def) != TK_TRAIT))
+      continue;
+
+    if((provided_def == target_trait) ||
+      class_provides_trait(provided_def, target_trait))
+      return true;
+  }
+
+  return false;
+}
+
+static bool nominal_typeargs_compatible(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  ast_t* a_arg = ast_child(ast_childidx(a, 2));
+  ast_t* b_arg = ast_child(ast_childidx(b, 2));
+
+  while((a_arg != NULL) && (b_arg != NULL))
+  {
+    bool stopped = false;
+
+    if(!is_eqtype_exact_noting_guard(a_arg, b_arg, &stopped, opt) && !stopped)
+      return false;
+
+    a_arg = ast_sibling(a_arg);
+    b_arg = ast_sibling(b_arg);
+  }
+
+  return (a_arg == NULL) && (b_arg == NULL);
+}
+
+static class_antecedent_caps_t class_caps_make(bool can_accept_ref,
+  bool can_accept_iso_eph)
+{
+  class_antecedent_caps_t res = {can_accept_ref, can_accept_iso_eph};
+  return res;
+}
+
+static class_antecedent_caps_t class_caps_none(void)
+{
+  return class_caps_make(false, false);
+}
+
+static void collect_union_lower_class_leaves(ast_t* lower, ast_t* class_def,
+  astlist_t** leaves)
+{
+  switch(ast_id(lower))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(lower); c != NULL; c = ast_sibling(c))
+        collect_union_lower_class_leaves(c, class_def, leaves);
+      return;
+
+    case TK_NOMINAL:
+      if((ast_t*)ast_data(lower) == class_def)
+        *leaves = astlist_push(*leaves, lower);
+      return;
+
+    default:
+      return;
+  }
+}
+
+static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
+  ast_t* class_def, ast_t* class_any, ast_t* type);
+
+// Check a fixed instantiation `target_class` of `class_def` against a type
+// parameter's lower bound containing a union (mirroring is_x_sub_lower). The
+// type argument can be any member of a union, so `target_class` must fit every
+// member. The type argument satisfies every member of an intersection, so
+// fitting one known member suffices. Omitting cap_constraint_accepts_ephemeral
+// (iso -> iso^, trn -> trn^) gives the same result for `ref` and `iso^`.
+static class_antecedent_caps_t classify_class_typeparam_union_lower_for(
+  pass_opt_t* opt, ast_t* class_def, ast_t* class_any, ast_t* lower,
+  ast_t* target_class)
+{
+  switch(ast_id(lower))
+  {
+    case TK_UNIONTYPE:
+    {
+      bool has_child = (ast_child(lower) != NULL);
+      class_antecedent_caps_t res = {has_child, has_child};
+
+      for(ast_t* c = ast_child(lower); c != NULL; c = ast_sibling(c))
+      {
+        class_antecedent_caps_t child =
+          classify_class_typeparam_union_lower_for(opt, class_def, class_any,
+            c, target_class);
+        res.can_accept_ref = res.can_accept_ref && child.can_accept_ref;
+        res.can_accept_iso_eph =
+          res.can_accept_iso_eph && child.can_accept_iso_eph;
+
+        if(!res.can_accept_ref && !res.can_accept_iso_eph)
+          break;
+      }
+
+      return res;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      class_antecedent_caps_t res = {false, false};
+
+      for(ast_t* c = ast_child(lower); c != NULL; c = ast_sibling(c))
+      {
+        class_antecedent_caps_t child =
+          classify_class_typeparam_union_lower_for(opt, class_def, class_any,
+            c, target_class);
+        res.can_accept_ref = res.can_accept_ref || child.can_accept_ref;
+        res.can_accept_iso_eph =
+          res.can_accept_iso_eph || child.can_accept_iso_eph;
+
+        if(res.can_accept_ref && res.can_accept_iso_eph)
+          break;
+      }
+
+      return res;
+    }
+
+    default:
+      break;
+  }
+
+  if(!is_known(lower) || (ast_id(lower) == TK_TYPEPARAMREF))
+    return class_caps_none();
+
+  if((ast_id(lower) == TK_NOMINAL) && ((ast_t*)ast_data(lower) == class_def) &&
+    !nominal_typeargs_compatible(target_class, lower, opt))
+    return class_caps_none();
+
+  return classify_class_caps_impl(opt, class_def, class_any, lower);
+}
+
+static class_antecedent_caps_t classify_class_typeparam_union_lower(
+  pass_opt_t* opt, ast_t* class_def, ast_t* class_any, ast_t* lower)
+{
+  astlist_t* leaves = NULL;
+  collect_union_lower_class_leaves(lower, class_def, &leaves);
+  class_antecedent_caps_t res = {false, false};
+
+  for(astlist_t* c = leaves; c != NULL; c = astlist_next(c))
+  {
+    class_antecedent_caps_t cand = classify_class_typeparam_union_lower_for(
+      opt, class_def, class_any, lower, astlist_data(c));
+    res.can_accept_ref = res.can_accept_ref || cand.can_accept_ref;
+    res.can_accept_iso_eph =
+      res.can_accept_iso_eph || cand.can_accept_iso_eph;
+
+    if(res.can_accept_ref && res.can_accept_iso_eph)
+      break;
+  }
+
+  astlist_free(leaves);
+  return res;
+}
+
+static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
+  ast_t* class_def, ast_t* class_any, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+        return class_caps_none();
+
+      bool fits_def = (def == class_def);
+
+      if(!fits_def && (ast_id(def) == TK_TRAIT))
+      {
+        fits_def = class_provides_trait(class_def, def) &&
+          !class_overlap_ruled_out(opt, class_def, class_any, type);
+      }
+      else if(!fits_def && (ast_id(def) == TK_INTERFACE) && !is_bare(type, opt))
+      {
+        fits_def = !class_overlap_ruled_out(opt, class_def, class_any, type) &&
+          class_has_interface_methods_cap(opt, class_def, class_any, type);
+      }
+
+      if(!fits_def)
+        return class_caps_none();
+
+      token_id cap = type_cap(type);
+      token_id eph = type_eph(type);
+      return class_caps_make(
+        is_cap_sub_cap(TK_REF, TK_NONE, cap, eph),
+        is_cap_sub_cap(TK_ISO, TK_EPHEMERAL, cap, eph));
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* lower = typeparam_lower(type, opt);
+
+      // `A!` has no lower bound when `A` can be `iso` or `trn`; the class
+      // must then fit `A^`.
+      if((lower == NULL) && cap_series_empty(type) &&
+        (type_eph(type) == TK_ALIASED))
+      {
+        ast_t* ephemeral = ast_dup(type);
+        type_set_eph(ephemeral, TK_EPHEMERAL);
+        lower = typeparam_lower(ephemeral, opt);
+        ast_free_unattached(ephemeral);
+      }
+
+      if(lower == NULL)
+        return class_caps_none();
+
+      class_antecedent_caps_t res;
+
+      if(lower_has_union(lower))
+      {
+        res = classify_class_typeparam_union_lower(opt, class_def, class_any,
+          lower);
+
+        if(is_known(lower))
+        {
+          class_antecedent_caps_t whole = classify_class_caps_impl(opt,
+            class_def, class_any, lower);
+          res.can_accept_ref = res.can_accept_ref || whole.can_accept_ref;
+          res.can_accept_iso_eph =
+            res.can_accept_iso_eph || whole.can_accept_iso_eph;
+        }
+      }
+      else
+      {
+        res = classify_class_caps_impl(opt, class_def, class_any, lower);
+      }
+
+      ast_free_unattached(lower);
+      return res;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* lower = viewpoint_lower(type, opt);
+
+      if(lower == NULL)
+        return class_caps_none();
+
+      class_antecedent_caps_t res = classify_class_caps_impl(opt, class_def,
+        class_any, lower);
+      ast_free_unattached(lower);
+      return res;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return class_caps_none();
+
+      class_antecedent_caps_t res = classify_class_caps_impl(opt, class_def,
+        class_any, unfolded);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      class_antecedent_caps_t res = {false, false};
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        class_antecedent_caps_t child = classify_class_caps_impl(opt,
+          class_def, class_any, c);
+        res.can_accept_ref = res.can_accept_ref || child.can_accept_ref;
+        res.can_accept_iso_eph =
+          res.can_accept_iso_eph || child.can_accept_iso_eph;
+
+        if(res.can_accept_ref && res.can_accept_iso_eph)
+          break;
+      }
+
+      return res;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      if(class_overlap_ruled_out(opt, class_def, class_any, type))
+        return class_caps_none();
+
+      bool has_child = (ast_child(type) != NULL);
+      class_antecedent_caps_t res = {has_child, has_child};
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        class_antecedent_caps_t child = classify_class_caps_impl(opt,
+          class_def, class_any, c);
+        res.can_accept_ref = res.can_accept_ref && child.can_accept_ref;
+        res.can_accept_iso_eph =
+          res.can_accept_iso_eph && child.can_accept_iso_eph;
+
+        if(!res.can_accept_ref && !res.can_accept_iso_eph)
+          break;
+      }
+
+      return res;
+    }
+
+    default:
+      return class_caps_none();
+  }
+}
+
+class_antecedent_caps_t classify_class_antecedent_caps(pass_opt_t* opt,
+  ast_t* class_def, ast_t* type)
+{
+  pony_assert(ast_id(class_def) == TK_CLASS);
+  ast_t* class_any = type_for_class(opt, class_def, class_def, TK_REF, TK_NONE,
+    true);
+  class_antecedent_caps_t res = classify_class_caps_impl(opt, class_def,
+    class_any, type);
+  ast_free_unattached(class_any);
+  return res;
 }

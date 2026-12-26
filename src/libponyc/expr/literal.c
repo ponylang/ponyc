@@ -830,8 +830,12 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
     case TK_RECOVER:
     {
       ast_t* expr = ast_childidx(literal_expr, 1);
-      if(!coerce_literal_to_type(&expr, target_type, chain, opt,
-        report_errors))
+      bool pop = frame_push(&opt->check, literal_expr);
+      bool ok = coerce_literal_to_type(&expr, target_type, chain, opt,
+        report_errors);
+      if(pop)
+        frame_pop(&opt->check);
+      if(!ok)
         return false;
 
       break;

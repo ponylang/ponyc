@@ -4715,6 +4715,16 @@ static void typeparam_current_inner(ast_t* type, ast_t* scope,
     case TK_ERRORTYPE:
     case TK_DONTCARETYPE:
     case TK_COMPILE_INTRINSIC:
+    case TK_LITERAL:
+    case TK_LITERALBRANCH:
+    case TK_OPERATORLITERAL:
+    case TK_IF:
+    case TK_CASES:
+    case TK_COMPILE_ERROR:
+    case TK_RETURN:
+    case TK_BREAK:
+    case TK_CONTINUE:
+    case TK_ERROR:
       break;
 
     default:

@@ -835,3 +835,857 @@ TEST_F(ArrayTest, LiteralAsConditionOrPatternGetsNoExpectedType)
       "element type or it must be inferable from context");
   }
 }
+
+TEST_F(ArrayTest, UnionAntecedentEnforcesImplicitRecoverIso)
+{
+  const char* cross_actor_send =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Other\n"
+    "  be steal(xs: (Array[Holder ref] iso | Array[U32] iso)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Other.steal([h])\n"
+    "    h.n = 42";
+  DO(test_expected_error_with_frame(cross_actor_send, "expr",
+    "argument not assignable to parameter",
+    "argument type is Array[Holder tag] iso^"));
+
+  for(const char* cap : {"val", "iso", "trn"})
+  {
+    SCOPED_TRACE(cap);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class Holder\n"
+      "  var n: U8 = 0\n"
+      "primitive Foo\n"
+      "  fun take(xs: (Array[U8] ") + cap + " | Array[U32] " + cap + ")) =>\n"
+      "    None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let h: Holder ref = Holder\n"
+      "    Foo.take([h.n = 1; U8(2)])";
+    TEST_ERRORS_2(src.c_str(),
+      "can't assign to field of non-sendable object inside of a recover "
+      "expression",
+      "left side must be something that can be assigned to");
+  }
+
+  TearDown();
+  SetUp();
+  const char* hetero_mutation =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive Foo\n"
+    "  fun take(xs: (Array[U8] val | Array[U32] iso)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Foo.take([h.n = 1; U8(2)])";
+  TEST_ERRORS_2(hetero_mutation,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+
+  TearDown();
+  SetUp();
+  const char* consume_ref =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Other\n"
+    "  be steal(xs: (Array[Holder ref] iso | Array[U32] iso)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Other.steal([consume h])";
+  TEST_ERRORS_1(consume_ref, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+  const char* consume_iso =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Other\n"
+    "  be steal(xs: (Array[Holder ref] iso | Array[U32] iso)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder iso = recover Holder end\n"
+    "    Other.steal([consume h])";
+  TEST_COMPILE(consume_iso);
+
+  TearDown();
+  SetUp();
+  const char* nested_ref =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Other\n"
+    "  be steal(xs: (Array[Array[Holder ref] ref] iso | Array[U32] iso)) =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Other.steal([[h]])\n"
+    "    h.n = 42";
+  TEST_ERRORS_1(nested_ref, "argument not assignable to parameter");
+
+  // `[h]` still needs an inner `recover iso` for `xs` even though `h` is local
+  // to the outer `recover`.
+  TearDown();
+  SetUp();
+  const char* inner_local_in_recover =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: U8 = recover val\n"
+    "      let h: Holder ref = Holder\n"
+    "      let xs: (Array[Holder ref] iso | Array[U32] iso) = [h]\n"
+    "      h.n = 1\n"
+    "      U8(0)\n"
+    "    end";
+  DO(test_expected_error_with_frame(inner_local_in_recover, "expr",
+    "right side must be a subtype of left side",
+    "Array[Holder tag] iso^"));
+
+  TearDown();
+  SetUp();
+  const char* explicit_recover_local =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let xs: (Array[Holder ref] iso | Array[U32] iso) =\n"
+    "      recover iso let h: Holder ref = Holder; [h] end";
+  TEST_COMPILE(explicit_recover_local);
+
+  TearDown();
+  SetUp();
+  const char* alias_union =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "type U is (Array[Holder ref] iso | Array[U32] iso)\n"
+    "actor Other\n"
+    "  be steal(xs: U) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Other.steal([h])";
+  TEST_ERRORS_1(alias_union, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+  const char* interface_union =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Other\n"
+    "  be steal(xs: (Seq[Holder ref] iso | Seq[U32] iso)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Other.steal([h])";
+  TEST_ERRORS_1(interface_union, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+  const char* valid_recovered_unions =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "interface val Showable\n"
+    "  fun box show(): U8\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[U32] val) = [U8(1); U8(2)]\n"
+    "    let b: (Array[Holder tag] val | Array[U32] val) = [h]\n"
+    "    let c: (Seq[U8] val | Seq[U32] val) = [U8(1)]\n"
+    "    let d: (Array[U8] val | Array[String] val) = [1; 2]\n"
+    "    let e: (Array[U8] val | Array[U32] iso) = [U8(1)]\n"
+    "    let f: (Array[U8] val | (Seq[U32] val & Showable val)) = [U8(1)]";
+  TEST_COMPILE(valid_recovered_unions);
+
+  // Untyped numeric literals inside an implicitly recovered union array
+  // literal compile when nested inside an explicit or implicit outer `recover`.
+  TearDown();
+  SetUp();
+  const char* numeric_array_in_outer_recover =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "  new ref create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let xs: Array[(Array[U8] val | Array[String] val)] val = [[1; 2]]\n"
+    "    let r: U8 = recover val\n"
+    "      let a: (Array[U8] val | Array[String] val) = [1; 2]\n"
+    "      let b: (Array[(U8 | Holder ref)] val | Array[String] val) =\n"
+    "        [1; Holder]\n"
+    "      U8(0)\n"
+    "    end";
+  TEST_COMPILE(numeric_array_in_outer_recover);
+
+  // When every `Array`-compatible branch requires recovery, the compiler
+  // implicitly recovers the literal even when a branch is a `val` interface
+  // without `apply` or `values` (such as `HasPush[U64] val`).
+  TearDown();
+  SetUp();
+  const char* val_interface_union_recovers =
+    "interface val HasPush[A]\n"
+    "  fun ref push(value: A)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[U8] val | Array[U32] val | HasPush[U64] val) = [U8(1)]\n"
+    "    let b: (Array[U8] val | Array[U32] val | HasPush[U64] val) = [U64(1)]";
+  TEST_COMPILE(val_interface_union_recovers);
+
+  TearDown();
+  SetUp();
+  const char* val_interface_union_rejects_mutation =
+    "interface val HasPush[A]\n"
+    "  fun ref push(value: A)\n"
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[U32] val | HasPush[U64] val) =\n"
+    "      [(h.n = 1; U8(2))]";
+  TEST_ERRORS_2(val_interface_union_rejects_mutation,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+
+  // Aliased `iso!` (`tag`) accepts `Array[Holder ref] ref` without recovery,
+  // while ephemeral `iso^` return types require recovery.
+  TearDown();
+  SetUp();
+  const char* aliased_iso_accepts_ref =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive EphemeralCheck\n"
+    "  fun ret_iso_eph(): (Array[U8] iso^ | Array[U32] iso^) => [U8(1)]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[Holder ref] iso! | Array[U32] iso!) = [h]";
+  TEST_COMPILE(aliased_iso_accepts_ref);
+
+  TearDown();
+  SetUp();
+  const char* ephemeral_iso_union_rejects_mutation =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive EphemeralCheck\n"
+    "  fun ret_iso_eph(h: Holder ref): (Array[U8] iso^ | Array[U32] iso^) =>\n"
+    "    [(h.n = 1; U8(2))]";
+  TEST_ERRORS_2(ephemeral_iso_union_rejects_mutation,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+
+  TearDown();
+  SetUp();
+  const char* isect_still_rejects_ref =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "interface val Showable\n"
+    "  fun box show(): U8\n"
+    "actor Other\n"
+    "  be steal(xs: (Array[Holder ref] iso |\n"
+    "    (Seq[U32] val & Showable val))) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Other.steal([h])";
+  DO(test_expected_error_with_frame(isect_still_rejects_ref, "expr",
+    "argument not assignable to parameter",
+    "argument type is Array[Holder tag] iso^"));
+
+  // After a failed deferred literal coercion inside an implicit `recover iso`,
+  // the compiler type-checks following statements in the outer frame.
+  TearDown();
+  SetUp();
+  const char* ambiguous_union =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[U32] val) = [1; 2]\n"
+    "    h.n = 1";
+  TEST_ERRORS_1(ambiguous_union, "Multiple possible types for literal");
+
+  TearDown();
+  SetUp();
+  const char* ctor_early_union =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref mix(xs: (Array[U8] val | Array[U32] val)) => None\n"
+    "primitive Galleries\n"
+    "  fun of(p: Paint ref): Gallery => Gallery\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, other: Paint ref) =>\n"
+    "    Galleries.of(if flag then this else other end)\n"
+    "      .mix([mask and (code = 1; U8(2))])";
+  TEST_ERRORS_1(ctor_early_union,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression");
+}
+
+TEST_F(ArrayTest, MixedCapabilityUnionDoesNotImplicitlyRecover)
+{
+  const char* ref_branch_ok =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[Holder ref] ref | Array[U32] iso) = [h]";
+  TEST_COMPILE(ref_branch_ok);
+
+  // The compiler keeps `[s]` outside `recover` when another union branch
+  // accepts `Array[Super ref] ref`, even though `Sub ref` is more specific
+  // than `Super ref`.
+  TearDown();
+  SetUp();
+  const char* supertype_ref_branch_ok =
+    "trait ref Super\n"
+    "class ref Sub is Super\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Super ref = Sub\n"
+    "    let a: (Array[Sub ref] val | Array[Super ref] ref |\n"
+    "      Array[U32] val) = [s]";
+  TEST_COMPILE(supertype_ref_branch_ok);
+
+  // The compiler keeps `[h]` outside `recover` when the union includes a `ref`
+  // interface compatible with `Array`.
+  TearDown();
+  SetUp();
+  const char* ref_interface_branch_ok =
+    "interface ref HasPush[A]\n"
+    "  fun ref push(value: A)\n"
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[U32] val | HasPush[Holder ref] ref) =\n"
+    "      [h]";
+  TEST_COMPILE(ref_interface_branch_ok);
+
+  TearDown();
+  SetUp();
+  const char* mixed_iso_ref_leak =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive Foo\n"
+    "  fun take(xs: (Array[Holder ref] iso | Array[U32] ref)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Foo.take([h])";
+  TEST_ERRORS_1(mixed_iso_ref_leak, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+  const char* mixed_iso_mutation =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive Foo\n"
+    "  fun take(xs: (Array[U8] ref | Array[U32] iso)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    Foo.take([(h.n = 1; U32(2))])";
+  TEST_ERRORS_1(mixed_iso_mutation, "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+  const char* mixed_iso_unwrapped =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[Holder ref] ref | Array[U32] iso) = [U32(1)]";
+  TEST_ERRORS_1(mixed_iso_unwrapped,
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  const char* mixed_iso_explicit =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[Holder ref] ref | Array[U32] iso) =\n"
+    "      recover iso [U32(1)] end\n"
+    "    let b: (Array[Holder ref] ref | Array[U32] iso) = [as U32: U32(1)]";
+  TEST_COMPILE(mixed_iso_explicit);
+}
+
+TEST_F(ArrayTest, ValuesReceiverUnionDoesNotImplicitlyRecover)
+{
+  // `Array[Holder ref] iso | Array[U32] iso` is on the `.values()` target, not
+  // `[h]`; `ponyc` must not implicitly recover `[h]` for it.
+  const char* values_iterator_union =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let it: (Iterator[Holder ref] | Iterator[U32] |\n"
+    "      Array[Holder ref] iso | Array[U32] iso) = [h].values()";
+  TEST_COMPILE(values_iterator_union);
+}
+
+TEST_F(ArrayTest, UnionAntecedentRecoveryClassification)
+{
+  // Traits, non-`Array` interfaces, and interfaces with incompatible method
+  // arity, type-parameter count, kind, receiver capability, partiality,
+  // parameter/return types, or active `iftype` specializations cannot accept
+  // an `Array`, so the compiler still implicitly recovers the literal for the
+  // `val` branches.
+  const char* non_array_branches_recover =
+    "trait ref MyTrait\n"
+    "interface ref Showable\n"
+    "  fun box show(): U8\n"
+    "interface ref BadPushArity\n"
+    "  fun ref push()\n"
+    "interface ref BadPushTP\n"
+    "  fun ref push[X](value: U8)\n"
+    "interface ref BadPushCap\n"
+    "  fun box push(value: U8)\n"
+    "interface ref BadPushKind\n"
+    "  new ref push(value: U8)\n"
+    "interface ref BadCreateCap\n"
+    "  new iso create(len: USize)\n"
+    "interface ref BadBePush\n"
+    "  be push(value: U8)\n"
+    "interface ref BadBeOther\n"
+    "  be ping()\n"
+    "interface ref BadApplyTotal\n"
+    "  fun box apply(i: USize): U8\n"
+    "interface ref StringLookup\n"
+    "  fun box apply(key: String): U8 ?\n"
+    "interface ref StringPush\n"
+    "  fun ref push(value: U8): String\n"
+    "interface ref MapLike[K, V]\n"
+    "  fun box apply(key: K): this->V ?\n"
+    "interface ref GuardedPushStrict[A]\n"
+    "  fun ref push(value: A)\n"
+    "  fun box push(value: A) iftype A <: U8\n"
+    "interface ref GuardedMethodGroup[A]\n"
+    "  fun box show(): U8\n"
+    "  fun box show(): U8 iftype A <: U8\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[U8] val | Array[U32] val | MyTrait ref) = [U8(1)]\n"
+    "    let b: (Array[U8] val | Array[U32] val | Showable ref) = [U8(1)]\n"
+    "    let c: (Array[U8] val | Array[U32] val | BadPushArity ref) = [U8(1)]\n"
+    "    let d: (Array[U8] val | Array[U32] val | BadPushTP ref) = [U8(1)]\n"
+    "    let e: (Array[U8] val | Array[U32] val | BadPushCap ref) = [U8(1)]\n"
+    "    let f: (Array[U8] val | Array[U32] val | BadPushKind ref) = [U8(1)]\n"
+    "    let g: (Array[U8] val | Array[U32] val | BadCreateCap ref) = [U8(1)]\n"
+    "    let h: (Array[U8] val | Array[U32] val | BadBePush ref) = [U8(1)]\n"
+    "    let i: (Array[U8] val | Array[U32] val | BadBeOther ref) = [U8(1)]\n"
+    "    let j: (Array[U8] val | Array[U32] val | BadApplyTotal ref) =\n"
+    "      [U8(1)]\n"
+    "    let k: (Array[U8] val | Array[U32] val | {(String): U8 ?} ref) =\n"
+    "      [U8(1)]\n"
+    "    let l: (Array[U8] val | Array[U32] val | StringLookup ref) = [U8(1)]\n"
+    "    let m: (Array[U8] val | Array[U32] val | StringPush ref) = [U8(1)]\n"
+    "    let n: (Array[U8] val | Array[U32] val | MapLike[String, U8] ref) =\n"
+    "      [U8(1)]\n"
+    "    let o: (Array[U8] val | Array[U32] val |\n"
+    "      GuardedPushStrict[U8] ref) = [U8(1)]\n"
+    "    let p: (Array[U8] val | Array[U32] val |\n"
+    "      GuardedMethodGroup[String] ref) = [U8(1)]";
+  TEST_COMPILE(non_array_branches_recover);
+
+  // The compiler keeps `[h]` outside `recover` for compatible `ref` interfaces
+  // (contravariant `fun` receiver cap, covariant `new` cap, total `Array`
+  // method matching a partial interface method, and active compatible `iftype`
+  // specializations).
+  TearDown();
+  SetUp();
+  const char* compatible_ref_interfaces =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "interface ref RefApply\n"
+    "  fun ref apply(i: USize): Holder box ?\n"
+    "interface ref PartialPush[A]\n"
+    "  fun ref push(value: A) ?\n"
+    "interface ref BoxCreate\n"
+    "  new box create(len: USize)\n"
+    "interface ref GuardedPushOk[A]\n"
+    "  fun box push(value: A)\n"
+    "  fun ref push(value: A) iftype A <: Holder ref\n"
+    "interface ref GuardedPushGroup[A]\n"
+    "  fun ref push(value: A)\n"
+    "  fun ref push(value: A) iftype A <: U8\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[U32] val | RefApply ref) = [h]\n"
+    "    let b: (Array[U8] val | Array[U32] val |\n"
+    "      PartialPush[Holder ref] ref) = [h]\n"
+    "    let c: (Array[U8] val | Array[U32] val | BoxCreate ref) = [h]\n"
+    "    let d: (Array[U8] val | Array[U32] val |\n"
+    "      GuardedPushOk[Holder ref] ref) = [h]\n"
+    "    let e: (Array[U8] val | Array[U32] val |\n"
+    "      GuardedPushGroup[Holder ref] ref) = [h]";
+  TEST_COMPILE(compatible_ref_interfaces);
+
+  // The compiler skips implicit recovery when every member of an intersection
+  // accepts `Array[...] ref`. It implicitly recovers the literal when an
+  // intersection cannot be satisfied by any `Array` or has only `val` members.
+  TearDown();
+  SetUp();
+  const char* intersection_branches =
+    "interface box ReadSeq[A]\n"
+    "  fun box apply(i: USize): this->A ?\n"
+    "trait ref HasA\n"
+    "trait ref HasB\n"
+    "class ref HasAB is (HasA & HasB)\n"
+    "trait ref MyTrait\n"
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "interface ref HasPush[A]\n"
+    "  fun ref push(value: A)\n"
+    "interface ref EmptyIface\n"
+    "interface ref StringLookup\n"
+    "  fun box apply(key: String): U8 ?\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: HasAB ref = HasAB\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val |\n"
+    "      (ReadSeq[HasA ref] box & ReadSeq[HasB ref] box)) = [ab]\n"
+    "    let b: (Array[U8] val | Array[U32] val |\n"
+    "      (ReadSeq[Any box] ref & HasPush[Holder ref] ref)) = [h]\n"
+    "    let c: (Array[U8] val | Array[U32] val |\n"
+    "      (HasPush[Holder ref] ref & EmptyIface ref)) = [h]\n"
+    "    let d: (Array[U8] val | Array[U32] val |\n"
+    "      (Seq[Holder ref] ref & MyTrait ref)) = [U8(1)]\n"
+    "    let e: (Array[U8] val | (Seq[U32] val & HasPush[U32] val)) =\n"
+    "      [U32(1)]\n"
+    "    let f: (Array[U8] val | Array[U32] val |\n"
+    "      (HasPush[Holder ref] ref & StringLookup ref)) = [U8(1)]";
+  TEST_COMPILE(intersection_branches);
+
+  // A covariant `ref` branch whose element type cannot be consumed still
+  // accepts `Array[Holder ref] ref` without recovery.
+  TearDown();
+  SetUp();
+  const char* unconsumable_covariant_ref_branch =
+    "interface box ReadSeq[A]\n"
+    "  fun box apply(i: USize): this->A ?\n"
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[U32] val |\n"
+    "      ReadSeq[(String iso^ | Holder ref)] ref) = [h]";
+  TEST_COMPILE(unconsumable_covariant_ref_branch);
+
+  // The compiler uses a type parameter branch's lower bound to check
+  // recovery, including union/intersection lower bounds, capability sets, and
+  // aliased `iso`/`trn` type parameters.
+  TearDown();
+  SetUp();
+  const char* typeparam_branches =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "interface ref HasPush[A]\n"
+    "  fun ref push(value: A)\n"
+    "type ArrU8Pair is (Array[U8] ref | Array[U8] box)\n"
+    "type ArrU32Pair is (Array[U32] ref | Array[U32] box)\n"
+    "primitive GenericCheck\n"
+    "  fun unconstrained[T](): (Array[U8] val | Array[U32] val | T) =>\n"
+    "    [U8(1)]\n"
+    "  fun ref_bound[T: Array[Holder ref] ref](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [h]\n"
+    "  fun val_bound[T: Array[U8] val, U: Array[U32] val](): (T | U) =>\n"
+    "    [U8(1)]\n"
+    "  fun mixed_union_bound[T: (Array[Holder ref] ref | String ref)]():\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun union_ref_bound[T: (Array[Holder ref] ref |\n"
+    "    Array[Holder ref] box)](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [h]\n"
+    "  fun union_val_bound[T: (Array[U8] val | Array[U8] iso),\n"
+    "    U: (Array[U32] val | Array[U32] iso)](): (T | U)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun distinct_array_union_bound[T: (Array[U8] ref | Array[U32] ref)]():\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun nested_alias_union_bound[T: (ArrU8Pair | ArrU32Pair)]():\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun union_of_isect_bound[T: ((Array[U8] box & HasPush[U8] ref) |\n"
+    "    (Array[U32] box & HasPush[U32] ref))]():\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun isect_second_member_ref[T: ((Array[U8] ref &\n"
+    "    Array[Holder ref] ref) | (String ref & Array[Holder ref] ref))]\n"
+    "    (h: Holder ref): (T | Array[U8] val)\n"
+    "  =>\n"
+    "    [h]\n"
+    "  fun isect_second_member_val[T: ((Array[U8] val & Array[U32] val) |\n"
+    "    (String val & Array[U32] val))](): T\n"
+    "  =>\n"
+    "    [U32(1)]\n"
+    "  fun iface_in_union_bound[T: (Array[Holder ref] ref |\n"
+    "    Seq[Holder ref] ref)](): (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun tp_in_union_bound[U: Array[Holder ref] ref,\n"
+    "    T: (U | Array[Holder ref] ref)]():\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun isect_union_bound[T: (Array[Holder ref] ref &\n"
+    "    (Seq[Holder ref] ref | String ref))](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [h]\n"
+    "  fun known_isect_fallback[U: Array[Holder ref] ref,\n"
+    "    T: (U & (Seq[Holder ref] ref | String ref))](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [h]\n"
+    "  fun aliased_iso_bound[A: Array[U8] iso, B: Array[U32] iso]():\n"
+    "    (A! | B!)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun aliased_trn_bound[A: Array[U8] trn, B: Array[U32] trn]():\n"
+    "    (A! | B!)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun capset_read[A: Array[U8] #read, B: Array[U32] #read](): (A | B) =>\n"
+    "    [U8(1)]\n"
+    "  fun capset_send[A: Array[U8] #send, B: Array[U32] #send](): (A | B) =>\n"
+    "    [U8(1)]\n"
+    "  fun capset_alias[A: Array[U8] #alias, B: Array[U32] #alias]():\n"
+    "    (A | B)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun capset_any[A: Array[U8] #any, B: Array[U32] #any](): (A | B) =>\n"
+    "    [U8(1)]";
+  TEST_COMPILE(typeparam_branches);
+
+  // The compiler enforces recover-block rules on elements for a
+  // `val`-constrained or `#read`-constrained type parameter union.
+  TearDown();
+  SetUp();
+  const char* typeparam_val_rejects_mutation =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive GenericCheck\n"
+    "  fun val_bound[T: Array[U8] val, U: Array[U32] val](h: Holder ref):\n"
+    "    (T | U)\n"
+    "  =>\n"
+    "    [(h.n = 1; U8(2))]";
+  TEST_ERRORS_2(typeparam_val_rejects_mutation,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+
+  TearDown();
+  SetUp();
+  const char* typeparam_capset_read_rejects_ref =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive GenericCheck\n"
+    "  fun capset_read[A: Array[Holder ref] #read, B: Array[U32] #read]\n"
+    "    (h: Holder ref): (A | B)\n"
+    "  =>\n"
+    "    [h]";
+  DO(test_expected_error_with_frame(typeparam_capset_read_rejects_ref, "expr",
+    "function body isn't the result type",
+    "body type: Array[Holder tag] iso^"));
+
+  // The compiler resolves active `iftype` and method-guard narrowings on the
+  // antecedent before checking recovery.
+  TearDown();
+  SetUp();
+  const char* iftype_narrowed_branches =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive NarrowCheck\n"
+    "  fun early_ret[T](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    iftype T <: Array[Holder ref] ref then\n"
+    "      return [h]\n"
+    "    end\n"
+    "    [U8(1)]\n"
+    "  fun tail_iftype[T](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    iftype T <: Array[Holder ref] ref then\n"
+    "      [h]\n"
+    "    else\n"
+    "      [U8(1)]\n"
+    "    end\n"
+    "  fun guarded[T](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun guarded[T](h: Holder ref):\n"
+    "    (Array[U8] val | Array[U32] val | T)\n"
+    "    iftype T <: Array[Holder ref] ref\n"
+    "  =>\n"
+    "    [h]";
+  TEST_COMPILE(iftype_narrowed_branches);
+
+  // The compiler reports an error for invalid assignment targets inside an
+  // `iftype` body instead of crashing when narrowing the antecedent.
+  TearDown();
+  SetUp();
+  const char* iftype_invalid_lhs_literal =
+    "primitive NarrowInvalidLhs\n"
+    "  fun lit[T]() =>\n"
+    "    iftype T <: U8 then\n"
+    "      1 = [U8(1)]\n"
+    "    end";
+  TEST_ERRORS_1(iftype_invalid_lhs_literal,
+    "left side must be something that can be assigned to");
+
+  TearDown();
+  SetUp();
+  const char* iftype_invalid_lhs_error =
+    "primitive NarrowInvalidErrorLhs\n"
+    "  fun err[T]() ? =>\n"
+    "    iftype T <: U8 then\n"
+    "      (error) = [U8(1)]\n"
+    "    end";
+  TEST_ERRORS_1(iftype_invalid_lhs_error,
+    "left side must be something that can be assigned to");
+
+  // The compiler uses a viewpoint-adapted branch's lower bound.
+  TearDown();
+  SetUp();
+  const char* arrow_branches =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "class Viewer\n"
+    "  fun box box_needs_recover():\n"
+    "    (this->Array[U8] ref | this->Array[U32] ref)\n"
+    "  =>\n"
+    "    [U8(1)]\n"
+    "  fun box tag_accepts_ref(h: Holder ref):\n"
+    "    (Array[U8] val | this->Array[Holder ref] tag)\n"
+    "  =>\n"
+    "    [h]\n"
+    "  fun ref param_arrow_accepts_ref[A: Holder ref](h: Holder ref):\n"
+    "    (A->Array[Holder ref] ref | Array[U32] val)\n"
+    "  =>\n"
+    "    [h]";
+  TEST_COMPILE(arrow_branches);
+
+  // The compiler unfolds type alias branches before checking recovery.
+  TearDown();
+  SetUp();
+  const char* alias_branches =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "type ValPair is (Array[U8] val | Array[U32] val)\n"
+    "type RefHolders is Array[Holder ref] ref\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: ValPair = [U8(1)]\n"
+    "    let b: (ValPair | RefHolders) = [h]";
+  TEST_COMPILE(alias_branches);
+}
+
+TEST_F(ArrayTest, IndeterminateRecoverReportsError)
+{
+  const char* header =
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "interface ref HasPush[A]\n"
+    "  fun ref push(value: A)\n";
+
+  // Report an error for an explicit `as` literal when the recursion-divergence
+  // guard stops the capability-ignored subtype check.
+  std::string explicit_ignore_stopped = std::string(header) +
+    "primitive P\n"
+    "  fun test(g1: Grow1[U8]) =>\n"
+    "    let xs: Seq[Grow2[U8]] val = [as Grow1[U8]: g1]";
+  TEST_ERRORS_1(explicit_ignore_stopped.c_str(),
+    "can't determine whether this array literal requires recovery: "
+    "a check of its types stopped before it decided");
+
+  // Report an error for an explicit `as` literal when the recursion-divergence
+  // guard stops the capability-checked subtype check while the
+  // capability-ignored check succeeds.
+  TearDown();
+  SetUp();
+  std::string explicit_sub_stopped = std::string(header) +
+    "primitive P\n"
+    "  fun test(g1: Grow1[U8]) =>\n"
+    "    let xs: (Array[Grow1[U8]] val | HasPush[Grow2[U8]] ref) =\n"
+    "      [as Grow1[U8]: g1]";
+  TEST_ERRORS_1(explicit_sub_stopped.c_str(),
+    "can't determine whether this array literal requires recovery: "
+    "a check of its types stopped before it decided");
+
+  // When every branch requires recovery, the compiler wraps the literal before
+  // visiting elements even if another branch involves recursive interfaces.
+  for(const char* target : {
+    "((Seq[Grow1[U8]] val & HasPush[Grow2[U8]] val) | Array[U32] val)",
+    "(Array[U32] val | (Seq[Grow1[U8]] val & HasPush[Grow2[U8]] val))"})
+  {
+    SCOPED_TRACE(target);
+    TearDown();
+    SetUp();
+    std::string ok_src = std::string(header) +
+      "primitive P\n"
+      "  fun test() =>\n"
+      "    let xs: " + target + " = [U32(1)]";
+    TEST_COMPILE(ok_src.c_str());
+  }
+
+  // When a `ref` branch exists, the compiler visits elements outside `recover`
+  // regardless of union order: `[U32(1)]` fits the `ref` branch, while
+  // assignment type-checking rejects unrecovered `[g1]`.
+  for(const char* target : {
+    "((Seq[Grow1[U8]] val & HasPush[Grow2[U8]] val) | Array[U32] ref)",
+    "(Array[U32] ref | (Seq[Grow1[U8]] val & HasPush[Grow2[U8]] val))"})
+  {
+    SCOPED_TRACE(target);
+    TearDown();
+    SetUp();
+    std::string ok_src = std::string(header) +
+      "primitive P\n"
+      "  fun test() =>\n"
+      "    let xs: " + target + " = [U32(1)]";
+    TEST_COMPILE(ok_src.c_str());
+
+    TearDown();
+    SetUp();
+    std::string err_src = std::string(header) +
+      "primitive P\n"
+      "  fun test(g1: Grow1[U8]) =>\n"
+      "    let xs: " + target + " = [g1]";
+    TEST_ERRORS_1(err_src.c_str(),
+      "right side must be a subtype of left side");
+  }
+}
