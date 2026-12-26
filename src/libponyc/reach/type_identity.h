@@ -17,8 +17,8 @@ PONY_EXTERN_C_BEGIN
  * Two reach types are the same if the type checker treats their types as
  * equivalent, unless:
  * - one has X iso! or X trn! in its type arguments or elements where the other
- *   has X tag or X box. `match` and tracing treat those differently until
- *   #7012 is fixed.
+ *   has X tag or X box. Shared generic code traces those differently until
+ *   #8005 is fixed.
  * - one has an element that is a union with a member that another member
  *   includes, such as (C ref | C box), where the other has C box. They're one
  *   type only if the other member is a trait, interface or intersection that

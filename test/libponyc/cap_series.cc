@@ -1173,13 +1173,13 @@ TEST_F(CapSeriesTest, MatchViewAgainstSame_Val_Any)
 TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Iso)
 {
   TEST_ERRORS_1(MATCH_VIEW_SRC("iso", "ref"),
-    "this capture is unsound");
+    "this capture violates capabilities");
 }
 
 TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Trn)
 {
   TEST_ERRORS_1(MATCH_VIEW_SRC("trn", "ref"),
-    "this capture is unsound");
+    "this capture violates capabilities");
 }
 
 TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Ref)
@@ -1210,7 +1210,7 @@ TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Read)
 TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Send)
 {
   TEST_ERRORS_1(MATCH_VIEW_SRC("#send", "ref"),
-    "this capture is unsound");
+    "this capture violates capabilities");
 }
 
 TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Share)
@@ -1226,7 +1226,7 @@ TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Alias)
 TEST_F(CapSeriesTest, MatchViewAgainstSame_Ref_Any)
 {
   TEST_ERRORS_1(MATCH_VIEW_SRC("#any", "ref"),
-    "this capture is unsound");
+    "this capture violates capabilities");
 }
 
 // Two references to the same type parameter with different starts: `y` is a
@@ -4525,9 +4525,9 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
   ast_free_unattached(t_iso);
 }
 
-// cap_series_compare keeps TK_ALIASED for a match operand, and match rejects
+// cap_series_compare preserves TK_ALIASED and TK_NONE, and match rejects
 // capturing an aliased trailing-view type as iso.
-TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedForMatchOperand)
+TEST_F(CapSeriesTest, CapSeriesComparePreservesOperandEphemerality)
 {
   const char* base =
     "primitive P\n"
@@ -4543,12 +4543,20 @@ TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedForMatchOperand)
   type_apply_eph(sub, CAP_EPH_ALIAS, sub);
 
   cap_series_failure_t fail;
-  ASSERT_FALSE(cap_series_compare(sub, super, is_cap_sub_cap_bound,
-    true, &fail));
+  ASSERT_FALSE(cap_series_compare(sub, super, is_cap_sub_cap_bound, &fail));
   ASSERT_EQ(TK_REF, fail.k.cap);
   ASSERT_EQ(TK_ISO, fail.sub_cap);
   ASSERT_EQ(TK_ALIASED, fail.sub_eph);
 
+  ast_t* super_eph = ast_dup(super);
+  type_apply_eph(super_eph, CAP_EPH_CONSUME, super_eph);
+  ASSERT_FALSE(cap_series_compare(super, super_eph, is_cap_sub_cap_bound,
+    &fail));
+  ASSERT_EQ(TK_REF, fail.k.cap);
+  ASSERT_EQ(TK_ISO, fail.sub_cap);
+  ASSERT_EQ(TK_NONE, fail.sub_eph);
+
+  ast_free_unattached(super_eph);
   ast_free_unattached(sub);
   ast_free_unattached(super);
 

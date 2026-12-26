@@ -692,7 +692,7 @@ TEST_F(CapSetTest, StarComparesEachTypeArgument)
       ast_t* super = with_changes(a, star, row.super);
       cap_series_failure_t fail;
       EXPECT_EQ(row.fails == NULL, cap_series_compare(sub, super,
-        is_cap_sub_cap, false, &fail));
+        is_cap_sub_cap, &fail));
 
       if(row.fails != NULL)
         EXPECT_EQ(row.fails, name(fail.k.cap, fail.k.eph));
@@ -721,7 +721,7 @@ TEST_F(CapSetTest, StarAndPlainSetShareOnlyThePlainMembers)
     ast_t* sub = with_changes(a, star, twice);
     ast_t* super = with_changes(a, set, once);
     cap_series_failure_t fail;
-    EXPECT_TRUE(cap_series_compare(sub, super, is_cap_sub_cap, false, &fail));
+    EXPECT_TRUE(cap_series_compare(sub, super, is_cap_sub_cap, &fail));
     ast_free_unattached(sub);
     ast_free_unattached(super);
   }

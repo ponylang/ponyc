@@ -14030,7 +14030,7 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "class C[X: (Foo ref & Bar box)]", "T1[X]", "T2[X]"
     },
     // Constraints with iso/trn/box/tag, aliased chains, and reified ephemeral
-    // chains under #1931 and #7012.
+    // chains (including #1931).
     {
       "type Id[A: Any #any] is A\n"
       "trait T1[X: Any iso, A: X!]\n"
@@ -14168,7 +14168,7 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f(): Id[A] trn ?\n",
       "class C[A: Any #any]", "T1[A]", "T2[A]"
     },
-    // #7012 inside a viewpoint: iso! vs tag and trn! vs box.
+    // Aliased iso/trn inside a viewpoint: iso! vs tag and trn! vs box.
     {
       "type Id[A: Any #any] is A\n"
       "trait T1[A: Any #any]\n"

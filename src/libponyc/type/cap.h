@@ -253,7 +253,7 @@ ast_t* type_cap_pos(ast_t* type);
 
 /** Whether a capability is iso! or trn!. In nominal type arguments, the type
  * checker treats those as tag and box, while descriptor naming, type identity,
- * and tracing keep them apart until #7012 is fixed.
+ * and shared-code tracing keep them apart until #8005 is fixed.
  */
 bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph);
 
@@ -305,15 +305,6 @@ typedef struct cap_series_failure_t
 } cap_series_failure_t;
 
 /**
- * Returns the ephemerality that a match checks for an operand with
- * ephemerality `eph`, when the operand and the pattern are the same type
- * parameter or when matching against a trait or interface. An aliased operand
- * stays aliased: with T bound to iso, T! is tag, and a match can't make it a
- * T. Any other operand is checked as ephemeral (ponylang/ponyc#7012).
- */
-token_id cap_match_operand_eph(token_id eph);
-
-/**
  * Whether a constraint with capability `cap` and no `^` also accepts that
  * capability with `^` as a type argument, where the `^` makes a difference.
  * True for iso and trn (ponylang/ponyc#1931).
@@ -323,15 +314,13 @@ bool cap_constraint_accepts_ephemeral(token_id cap);
 /**
  * Compare two references to the same type parameter. For each capability
  * that both starts allow, replay both sides' recorded changes from it and
- * compare the results with `cmp`. Pass `match_operand` as true when `sub` is a
- * match operand. The comparison then uses cap_match_operand_eph of the sub
- * side's replayed ephemerality.
+ * compare the results with `cmp`.
  * Returns true if every comparison passes. Otherwise returns false and sets
  * `fail->k` to the failing capability, or TK_NONE when the starts share none;
  * for a failing capability it also sets what each side gives.
  */
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
-  bool match_operand, cap_series_failure_t* fail);
+  cap_series_failure_t* fail);
 
 /**
  * Compare two references to the same type parameter as cap_series_compare does,
@@ -340,9 +329,6 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
  * with both trn and box is #any. Returns false if the constraint permits none
  * of the capabilities. Both have to be typeparamrefs. Changes `fail` only when
  * the comparison fails for a type argument without `^`.
- *
- * Don't use this for a match. A match checks its operand as ephemeral, which is
- * unsafe for a viewpoint such as iso->A.
  */
 bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   cap_series_failure_t* fail);
@@ -482,10 +468,10 @@ bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
  * Whether two TK_TYPEPARAMREF nodes for a matched type parameter produce the
  * same capability and ephemerality across every capability either constraint
  * permits, or all CAPSET_ANY_STAR capabilities if either constraint is
- * unsatisfiable. Under #1931 and #7012, also tests `iso` and `iso!` when `tag`
- * is permitted and `trn` and `trn!` when `box` is permitted, and keeps `iso!`
- * distinct from `tag` and `trn!` distinct from `box`. Treats equivalent
- * recorded and unrecorded `!` or `^` changes as equal.
+ * unsatisfiable. Also tests `iso` (under #1931) and `iso!` when `tag` is
+ * permitted, and `trn` (under #1931) and `trn!` when `box` is permitted,
+ * keeping `iso!` distinct from `tag` and `trn!` distinct from `box`. Treats
+ * equivalent recorded and unrecorded `!` or `^` changes as equal.
  */
 bool cap_param_equal(ast_t* a, ast_t* b);
 
@@ -606,13 +592,13 @@ capset_t capset_of(token_id cap, token_id eph);
 int capset_members(capset_t set, cap_member_t* out);
 
 // CAP_MEMBERS_MAX plus `iso!` (when tag is in the set) and `trn!` (when box is
-// in the set), which ponyc accepts as type arguments under #7012.
+// in the set), which satisfy `tag` and `box` constraints as type arguments.
 #define CAP_PERMITTED_MEMBERS_MAX (CAP_MEMBERS_MAX + 2)
 
 /**
  * Write the members of `set` into `out`, which has room for
- * CAP_PERMITTED_MEMBERS_MAX. Includes `iso` (#1931) and `iso!` (#7012) when
- * CAPSET_TAG is in `set`, and `trn` (#1931) and `trn!` (#7012) when CAPSET_BOX
+ * CAP_PERMITTED_MEMBERS_MAX. Includes `iso` (#1931) and `iso!` when
+ * CAPSET_TAG is in `set`, and `trn` (#1931) and `trn!` when CAPSET_BOX
  * is in `set`. Returns the number written.
  */
 int capset_permitted_members(capset_t set, cap_member_t* out);

@@ -62,15 +62,9 @@ enum
   // is_extractable for what it changes.
   MODE_EXTRACTABLE = 1 << 3,
 
-  // Set while the elements of a tuple are matched against an empty interface.
-  // Trait and interface capability checks then use the operand's
-  // ephemerality. Without this flag, those checks preserve TK_ALIASED and map
-  // TK_NONE and TK_EPHEMERAL to TK_EPHEMERAL (ponylang/ponyc#7012).
-  MODE_OPERAND_EPH = 1 << 4,
-
   // Set while a match accepts two types that only a `^` in a type argument
   // keeps apart. See deny_eph_apart. TODO(#8005): remove with that function.
-  MODE_EPH_NOT_APART = 1 << 5
+  MODE_EPH_NOT_APART = 1 << 4
 };
 
 static __pony_thread_local int match_mode = 0;
@@ -2373,7 +2367,6 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
 static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  (void)opt;
   ast_t* operand_def = (ast_t*)ast_data(operand);
   ast_t* pattern_def = (ast_t*)ast_data(pattern);
 
@@ -2394,16 +2387,14 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
     if(cap_series_empty(operand) && cap_series_empty(pattern) &&
       !is_cap_star(o_cap) && !is_cap_star(p_cap))
     {
-      token_id check_eph = cap_match_operand_eph(o_eph);
-      r = is_cap_sub_cap_bound(o_cap, check_eph, p_cap, p_eph) ?
+      r = is_cap_sub_cap_bound(o_cap, o_eph, p_cap, p_eph) ?
         MATCHTYPE_ACCEPT : MATCHTYPE_DENY_CAP;
     } else {
       // Both stand for the same type argument. For each capability it can
       // have, replay both sides' recorded changes and compare the results.
       cap_series_failure_t fail;
 
-      if(cap_series_compare(operand, pattern, is_cap_sub_cap_bound, true,
-        &fail))
+      if(cap_series_compare(operand, pattern, is_cap_sub_cap_bound, &fail))
       {
         r = MATCHTYPE_ACCEPT;
       } else {
@@ -2412,12 +2403,13 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
         if(errorf != NULL)
         {
           if(fail.k.cap == TK_NONE)
+          {
             ast_error_frame(errorf, pattern,
               "matching %s with %s could violate capabilities: no type "
               "argument has both capabilities",
               ast_print_type(operand, opt->strtab),
               ast_print_type(pattern, opt->strtab));
-          else
+          } else {
             ast_error_frame(errorf, pattern,
               "matching %s with %s could violate capabilities: when the "
               "type argument is %s%s, %s%s isn't a bound subcap of %s%s",
@@ -2426,6 +2418,22 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
               cap_print(fail.k.eph), cap_print(fail.sub_cap),
               cap_print(fail.sub_eph),
               cap_print(fail.super_cap), cap_print(fail.super_eph));
+
+            ast_t* consumed = consume_type(operand, TK_NONE, true, NULL, opt);
+
+            if(consumed != NULL)
+            {
+              cap_series_failure_t ignore;
+
+              if(cap_series_compare(consumed, pattern, is_cap_sub_cap_bound,
+                &ignore))
+                ast_error_frame(errorf, type_cap_pos(operand),
+                  EPHEMERAL_CAP_HINT);
+
+              if(consumed != operand)
+                ast_free_unattached(consumed);
+            }
+          }
 
           return r;
         }
@@ -2443,6 +2451,10 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
         cap_print(o_cap), cap_print(o_eph), cap_print(p_cap),
         cap_print(p_eph));
+
+      if((o_eph != TK_ALIASED) &&
+        is_cap_sub_cap_bound(o_cap, TK_EPHEMERAL, p_cap, p_eph))
+        ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
     } else if(report_reject) {
       ast_error_frame(errorf, pattern,
         "%s cannot match %s: they are different type parameters",
@@ -2638,15 +2650,16 @@ static bool contains_typeparam(ast_t* ast)
 }
 
 // ACCEPT when the capabilities of two nominal types fit, and DENY_CAP when they
-// don't. `check_eph` is the `^` to use for the operand's capability.
+// don't.
 static matchtype_t check_nominal_cap(ast_t* operand, ast_t* pattern,
-  token_id check_eph, errorframe_t* errorf, pass_opt_t* opt)
+  errorframe_t* errorf, pass_opt_t* opt)
 {
   token_id o_cap = type_cap(operand);
+  token_id o_eph = type_eph(operand);
   token_id p_cap = type_cap(pattern);
   token_id p_eph = type_eph(pattern);
 
-  if(is_cap_sub_cap(o_cap, check_eph, p_cap, p_eph))
+  if(is_cap_sub_cap(o_cap, o_eph, p_cap, p_eph))
     return MATCHTYPE_ACCEPT;
 
   if(errorf != NULL)
@@ -2656,23 +2669,15 @@ static matchtype_t check_nominal_cap(ast_t* operand, ast_t* pattern,
       "%s%s isn't a subcap of %s%s",
       ast_print_type(operand, opt->strtab),
       ast_print_type(pattern, opt->strtab),
-      cap_print(o_cap), cap_print(type_eph(operand)),
+      cap_print(o_cap), cap_print(o_eph),
       cap_print(p_cap), cap_print(p_eph));
 
-    if((type_eph(operand) != TK_ALIASED) &&
+    if((o_eph != TK_ALIASED) &&
       is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
       ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
   }
 
   return MATCHTYPE_DENY_CAP;
-}
-
-// The `^` to use for the capability of `operand` when the pattern is a trait or
-// an interface.
-static token_id trait_check_eph(ast_t* operand)
-{
-  return in_mode(MODE_OPERAND_EPH) ? type_eph(operand) :
-    cap_match_operand_eph(type_eph(operand));
 }
 
 // The result of a match of two nominal types that aren't proved apart. `r` is
@@ -2707,8 +2712,7 @@ static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  matchtype_t r = check_nominal_cap(operand, pattern, type_eph(operand),
-    errorf, opt);
+  matchtype_t r = check_nominal_cap(operand, pattern, errorf, opt);
   return nominal_result(r, overlap, related, operand, pattern, errorf, opt);
 }
 
@@ -2726,8 +2730,7 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  matchtype_t r = check_nominal_cap(operand, pattern, trait_check_eph(operand),
-    errorf, opt);
+  matchtype_t r = check_nominal_cap(operand, pattern, errorf, opt);
   return nominal_result(r, overlap, related, operand, pattern, errorf, opt);
 }
 
@@ -2742,8 +2745,7 @@ static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  matchtype_t r = check_nominal_cap(operand, pattern, trait_check_eph(operand),
-    errorf, opt);
+  matchtype_t r = check_nominal_cap(operand, pattern, errorf, opt);
   return deny_concrete_eph_apart(r, operand, pattern, errorf, opt);
 }
 
@@ -2873,11 +2875,7 @@ static matchtype_t is_tuple_match_nominal(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  int saved = mode_enter(MODE_OPERAND_EPH);
-  matchtype_t r = is_tuple_match_top_type(operand, pattern, errorf,
-    report_reject, opt);
-  match_mode = saved;
-  return r;
+  return is_tuple_match_top_type(operand, pattern, errorf, report_reject, opt);
 }
 
 static matchtype_t is_x_match_nominal(ast_t* operand, ast_t* pattern,
