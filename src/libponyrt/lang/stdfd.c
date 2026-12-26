@@ -686,11 +686,19 @@ PONY_API void pony_os_std_write(FILE* fp, char* buffer, size_t len)
   size_t last = 0;
   size_t pos = 0;
   DWORD n;
+  DWORD mode;
+  bool is_console = false;
 
   while(pos < (len - 1))
   {
     if((buffer[pos] == '\x1B') && (buffer[pos + 1] == '['))
     {
+      // A file or a pipe has no cursor or colours, so it gets the bytes.
+      if(!is_console && !GetConsoleMode(handle, &mode))
+        break;
+
+      is_console = true;
+
       if(pos > last)
       {
         // Write any pending data.
