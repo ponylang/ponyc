@@ -53,6 +53,7 @@ add_executable(libponyc.tests
     isect_call.cc
     joined_signature.cc
     lambda.cc
+    later_code_alias.cc
     lexer.cc
     lexint.cc
     literal_inference.cc
