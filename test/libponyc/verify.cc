@@ -18450,36 +18450,35 @@ TEST_F(VerifyTest, LimitOnTypeArgumentsIsForEachCall)
 
 TEST_F(VerifyTest, LimitOnTypeArgumentsIgnoresOnesThatCannotGrow)
 {
-  // A long chain of methods that have no type parameters, and one of methods
-  // that pass their type parameter on.
-  struct
+  // Many methods that have no type parameters. One method calls all of them,
+  // because a debug compiler runs out of stack on x86-64 Windows when each of
+  // so many methods calls the next one.
+  std::string calls = "primitive E\n  fun f0(): U8 =>\n";
+  std::string methods;
+
+  for(int i = 1; i <= 600; i++)
   {
-    int length;
-    const char* typeparams;
-    const char* typeargs;
-    const char* run;
-  } const cases[] = {
-    {600, "", "", "() => a = (Sink(consume a); E.f0(); K)"},
-    {60, "[A: Any #any]", "[A]",
-      "() => a = (Sink(consume a); E.f0[U8](); K)"}};
-
-  for(auto& c : cases)
-  {
-    SCOPED_TRACE(c.length);
-    std::string types = "primitive E\n";
-
-    for(int i = 0; i < c.length; i++)
-      types += "  fun f" + std::to_string(i) + c.typeparams + "(): U8 => f" +
-        std::to_string(i + 1) + c.typeargs + "()\n";
-
-    types += "  fun f" + std::to_string(c.length) + c.typeparams +
-      "(): U8 => D.f" + ((c.typeargs[0] != '\0') ? c.typeargs : "[U8]") +
-      "()\n";
-    DO(test_compile(call_while_consumed(types.c_str(), c.run).c_str(),
-      "verify"));
-    TearDown();
-    SetUp();
+    std::string name = "f" + std::to_string(i) + "()";
+    calls += "    " + name + "\n";
+    methods += "  fun " + name + ": U8 => " + ((i < 600) ? "0" : "D.f[U8]()") +
+      "\n";
   }
+
+  DO(test_compile(call_while_consumed((calls + methods).c_str(),
+    "() => a = (Sink(consume a); E.f0(); K)").c_str(), "verify"));
+  TearDown();
+  SetUp();
+
+  // A long chain of methods that pass their type parameter on.
+  std::string chain = "primitive E\n";
+
+  for(int i = 0; i < 60; i++)
+    chain += "  fun f" + std::to_string(i) + "[A: Any #any](): U8 => f" +
+      std::to_string(i + 1) + "[A]()\n";
+
+  chain += "  fun f60[A: Any #any](): U8 => D.f[A]()\n";
+  DO(test_compile(call_while_consumed(chain.c_str(),
+    "() => a = (Sink(consume a); E.f0[U8](); K)").c_str(), "verify"));
 }
 
 TEST_F(VerifyTest, CalledMethodErrorIsInCodeThatTheTypeArgumentsAllow)

@@ -1,7 +1,8 @@
 // Hold[X iso] and Hold[X iso^] share their code, and its traces have the types
 // of only one of them. An A! is an X iso! in the first and an X iso in the
 // second. The traces still have to follow the fields of each object that a Hold
-// holds. The number is the set of the bits of the marks that were freed.
+// holds. The number is the sum of the numbers of the marks that were freed. All
+// of them together fit in the 8 bits that an exit code has on some platforms.
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
@@ -10,37 +11,37 @@ use @pony_ctx[Pointer[None]]()
 class X
   let mark: Mark
 
-  new iso create(bit: I32) =>
-    mark = Mark(bit)
+  new iso create(number: I32) =>
+    mark = Mark(number)
 
 class Mark
-  let _bit: I32
+  let _number: I32
 
-  new create(bit: I32) =>
-    _bit = bit
+  new create(number: I32) =>
+    _number = number
 
   fun _final() =>
-    @pony_exitcode(@pony_get_exitcode() or _bit)
+    @pony_exitcode(@pony_get_exitcode() + _number)
 
 trait T[A: Any #any]
 
 class Box[A: Any #any] is T[A]
   let mark: Mark
 
-  new create(bit: I32) =>
-    mark = Mark(bit)
+  new create(number: I32) =>
+    mark = Mark(number)
 
 struct S[A: Any #any]
   let mark: Mark
 
-  new create(bit: I32) =>
-    mark = Mark(bit)
+  new create(number: I32) =>
+    mark = Mark(number)
 
 class val Data
   let mark: Mark
 
-  new val create(bit: I32) =>
-    mark = Mark(bit)
+  new val create(number: I32) =>
+    mark = Mark(number)
 
 class Hold[A: Any #any]
   let known: Array[A!]
@@ -65,8 +66,8 @@ actor Main
   let _env: Env
   let _first: Hold[X iso] = Hold[X iso](Array[X iso!], Box[X iso!](1),
     S[X iso!](2), Box[X iso!](4), Box[X iso!](8), Data(16))
-  let _second: Hold[X iso^] = Hold[X iso^]([X(32)], Box[X iso](64),
-    S[X iso](128), Box[X iso](256), Box[X iso](512), Data(1024))
+  let _second: Hold[X iso^] = Hold[X iso^]([X(32)], Box[X iso](1),
+    S[X iso](2), Box[X iso](4), Box[X iso](8), Data(16))
 
   new create(env: Env) =>
     _env = env
