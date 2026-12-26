@@ -686,6 +686,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `Format` cutting a string off at a null byte ([PR #8920](https://github.com/ponylang/ponyc/pull/8920))
 - Fix `http_client` accepting a chunked body larger than `max_body_size` ([PR #8926](https://github.com/ponylang/ponyc/pull/8926))
 - Fix a TCP client using a full CPU core after a dual-stack connect ([PR #8921](https://github.com/ponylang/ponyc/pull/8921))
+- Fix `TCPListener` in `net/notifier` keeping closed connections in memory ([PR #8936](https://github.com/ponylang/ponyc/pull/8936))
 
 ### Added
 
