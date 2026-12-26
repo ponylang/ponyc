@@ -657,6 +657,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report a `\c_api\` method with a union that can't be compiled ([PR #8875](https://github.com/ponylang/ponyc/pull/8875))
 - Reject bare lambdas that can't run in `runtime_override_defaults` ([PR #8876](https://github.com/ponylang/ponyc/pull/8876))
 - Fix a large count making `Count` stop the program or write outside of its memory ([PR #8873](https://github.com/ponylang/ponyc/pull/8873))
+- Fix `Array` using memory that it doesn't have after a very large length ([PR #8872](https://github.com/ponylang/ponyc/pull/8872))
 
 ### Added
 
