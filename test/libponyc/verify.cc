@@ -11533,6 +11533,39 @@ TEST_F(VerifyTest, MethodGroupUnconstrainedTypeParamGuards)
     "same types");
 }
 
+TEST_F(VerifyTest, MethodGroupGuardsThatOnlyDifferForRefThis)
+{
+  // `this` is never a ref in a primitive. Its guards still count that case, as
+  // the ones of a class do, so that it can have the specializations of a trait.
+  // For a val and a box, the two guards are the same.
+  const char* guards[][2] = {
+    {"this->Bar ref", "this->Bar box"},
+    {"this->Bar box", "this->Bar ref"},
+    {"I^->this->Bar ref", "I^->this->Bar box"}};
+
+  for(auto& g : guards)
+  {
+    std::string sig = "  fun box f[A: Any tag, I: Any iso](): U8";
+    std::string methods = sig + "\n" +
+      sig + " iftype A <: Cell[" + g[0] + "] tag\n" +
+      sig + " iftype A <: Cell[" + g[1] + "] tag\n";
+    std::string bodies = sig + " => 0\n" +
+      sig + " iftype A <: Cell[" + g[0] + "] tag => 1\n" +
+      sig + " iftype A <: Cell[" + g[1] + "] tag => 2\n";
+
+    for(const char* kind : {"primitive", "class"})
+    {
+      std::string src =
+        "class Bar\nclass Cell[A: Any #any*]\ntrait T\n" + methods + kind +
+        " P is T\n" + bodies;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
 TEST_F(VerifyTest, MethodGroupReceiverCapMismatch)
 {
   const char* src =
