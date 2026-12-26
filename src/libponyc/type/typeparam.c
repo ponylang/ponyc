@@ -110,6 +110,13 @@ static eph_map_t eph_map_from_token(token_id op)
   return m;
 }
 
+static eph_map_t eph_map_from_series(ast_t* type)
+{
+  eph_map_t m;
+  cap_series_eph_triple(type, NULL, &m.on_eph, &m.on_none, &m.on_aliased);
+  return m;
+}
+
 static token_id eph_map_apply_raw(eph_map_t m, token_id eph)
 {
   switch(eph)
@@ -3158,10 +3165,13 @@ static void narrowings_to_parents(ast_t** astp, ast_t* owner)
 
 // The element of the condition's supertype, in the iftype `owner`, that
 // matches the subject element naming the narrowed parameter `name`, or NULL.
-static ast_t* condition_super_for(ast_t* owner, const char* name)
+// Stores that subject element in `subject`.
+static ast_t* condition_super_for(ast_t* owner, const char* name,
+  ast_t** subject)
 {
   ast_t* sub = ast_child(owner);
   ast_t* super = ast_sibling(sub);
+  *subject = sub;
 
   if(ast_id(sub) != TK_TUPLETYPE)
     return (ast_name(ast_child(sub)) == name) ? super : NULL;
@@ -3170,10 +3180,31 @@ static ast_t* condition_super_for(ast_t* owner, const char* name)
     (s != NULL) && (t != NULL); s = ast_sibling(s), t = ast_sibling(t))
   {
     if(ast_name(ast_child(s)) == name)
+    {
+      *subject = s;
       return t;
+    }
   }
 
   return NULL;
+}
+
+// Whether a value of `ref` is only known to be a `B!`, not a `B`, when a
+// condition with this `subject` has a type parameter `B` as its supertype.
+// `iftype A^ <: B` says that an `A^` is a `B`. That's true for A = C iso and
+// B = C iso^, but a value of type `A` is then a C iso. That isn't a `B`, but it
+// is a `B!`. It is a `B!` for every `B` that meets the condition: B = C val
+// would be an exception, because a C iso^ is a subtype of C val, but a
+// condition doesn't accept a C iso^ as a C val.
+static bool super_is_aliased_for(ast_t* subject, ast_t* ref)
+{
+  if(eph_map_from_series(subject).on_none != TK_EPHEMERAL)
+    return false;
+
+  // If the `!` and `^` changes that `ref` starts with give the same for an `A`
+  // and an `A^`, as in `A^` itself, the value is a `B` with those changes.
+  eph_map_t changes = eph_map_from_series(ref);
+  return changes.on_eph != changes.on_none;
 }
 
 // The concrete capability a value of a narrowing has, given the narrowing's
@@ -3540,8 +3571,10 @@ static void collect_both(ast_t* super, ast_t* members, bool unfold,
 // values. With `unfold`, a type parameter stands for its constraint. The
 // constraint's own capabilities, and a `!` or `^` on the type parameter, don't
 // matter then: each type in it gets `ref`'s capability.
-// `unfolded` holds the type parameters that already limit the values.
-static values_t values_of(ast_t* super, ast_t* ref, bool unfold,
+// `unfolded` holds the type parameters that already limit the values. With
+// `aliased`, each type parameter `B` in `super` is taken as `B!`. That has no
+// effect with `unfold`, which leaves no type parameter.
+static values_t values_of(ast_t* super, ast_t* ref, bool unfold, bool aliased,
   astlist_t* unfolded, pass_opt_t* opt)
 {
   // Find every type parameter that limits all the values before working out a
@@ -3560,16 +3593,23 @@ static values_t values_of(ast_t* super, ast_t* ref, bool unfold,
     if(ast_id(m) != TK_UNIONTYPE)
     {
       if(is_bare_cap_set(m))
+      {
         member = (values_t){VALUES_ALL, NULL, 1};
-      else
-        member = (values_t){VALUES_OF, write_narrowed_leaf(m, ref, opt), 1};
+      } else {
+        ast_t* leaf = (aliased && (ast_id(m) == TK_TYPEPARAMREF)) ?
+          alias(m, opt) : m;
+        member = (values_t){VALUES_OF, write_narrowed_leaf(leaf, ref, opt), 1};
+
+        if(leaf != m)
+          ast_free_unattached(leaf);
+      }
     } else {
       bool grew = false;
 
       for(ast_t* c = ast_child(m);
         (c != NULL) && (member.kind != VALUES_TOO_MANY); c = ast_sibling(c))
       {
-        values_t part = values_of(c, ref, unfold, limits, opt);
+        values_t part = values_of(c, ref, unfold, aliased, limits, opt);
         grew = grew || (part.size > 1);
         member = values_either(member, part);
       }
@@ -3599,12 +3639,14 @@ static values_t values_of(ast_t* super, ast_t* ref, bool unfold,
 // then branch. An `&` in `super` can combine constraints that no intersection
 // type can, so it is applied to each member of a union in it, a union member
 // that no value can have is left out, and a type parameter is replaced by its
-// constraint where it can't be a member. NULL if no value can have the type, if
-// the condition doesn't limit the values, if there are more than
-// VALUES_SIZE_MAX combinations, or if the result isn't a valid type.
-static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
+// constraint where it can't be a member. `aliased` is as for values_of. NULL if
+// no value can have the type, if the condition doesn't limit the values, if
+// there are more than VALUES_SIZE_MAX combinations, or if the result isn't a
+// valid type.
+static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
+  pass_opt_t* opt)
 {
-  values_t written = values_of(super, ref, false, NULL, opt);
+  values_t written = values_of(super, ref, false, aliased, NULL, opt);
   written.type = merge_members(written.type, opt);
 
   if((written.kind != VALUES_OF) || isect_types_valid(written.type, opt))
@@ -3624,7 +3666,7 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
     {
       member.type = ast_dup(m);
     } else {
-      member = values_of(m, ref, true, NULL, opt);
+      member = values_of(m, ref, true, false, NULL, opt);
       grew = grew || (member.size > 1);
     }
 
@@ -3660,7 +3702,8 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(ref);
-  ast_t* t = condition_super_for(owner, ast_name(ast_child(def)));
+  ast_t* subject;
+  ast_t* t = condition_super_for(owner, ast_name(ast_child(def)), &subject);
   pony_assert(t != NULL);
   ast_t* super = ast_dup(t);
   narrowings_to_parents(&super, owner);
@@ -3672,7 +3715,8 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   }
 
   pony_assert(ast_id(ast_childidx(ref, 1)) != TK_NONE);
-  ast_t* typed = write_narrowed_value(super, ref, opt);
+  ast_t* typed = write_narrowed_value(super, ref,
+    super_is_aliased_for(subject, ref), opt);
   ast_free_unattached(super);
   return typed;
 }
@@ -4239,13 +4283,6 @@ static capset_t capset_apply_eph_map(capset_t set, eph_map_t chain)
   }
 
   return out;
-}
-
-static eph_map_t eph_map_from_series(ast_t* type)
-{
-  eph_map_t m;
-  cap_series_eph_triple(type, NULL, &m.on_eph, &m.on_none, &m.on_aliased);
-  return m;
 }
 
 static capset_t capset_from_possible_caps(ast_t* type)
