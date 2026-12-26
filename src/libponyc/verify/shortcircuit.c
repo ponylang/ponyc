@@ -2107,6 +2107,9 @@ static void sc_define_return_fields(sc_ctx_t* ctx, sc_return_sites_t* returns,
   }
 }
 
+static void sc_add_unassigned_info(sc_ctx_t* ctx, errorframe_t* frame,
+  ast_t* at, ast_t* def, const char* path);
+
 static bool sc_check_constructor_fields(sc_ctx_t* ctx, const sc_state_t* state,
   ast_t* site)
 {
@@ -2121,10 +2124,17 @@ static bool sc_check_constructor_fields(sc_ctx_t* ctx, const sc_state_t* state,
 
     if(st != SC_DEFINED)
     {
-      ast_error(ctx->opt->check.errors, ctx->fields[i],
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, ctx->fields[i],
         "field left undefined in constructor");
-      ast_error_continue(ctx->opt->check.errors, site,
+      ast_error_frame(&frame, site,
         "constructor with undefined fields is here");
+
+      if(!sc_may_be_consumed(st))
+        sc_add_unassigned_info(ctx, &frame, ast_childidx(site, 7), NULL,
+          ctx->field_names[i]);
+
+      errorframe_report(&frame, ctx->opt->check.errors);
       ok = false;
     }
   }
@@ -2532,13 +2542,25 @@ static bool sc_is_uninit_var_sym(const symbol_t* sym)
     !sc_is_assign_left(sym->def);
 }
 
-static void sc_report_undef_var(sc_ctx_t* ctx, ast_t* def, const char* name)
+// `at_end` is whether the local has no value on a path to the end of its scope.
+// If it's false, the path can also leave the scope at another place, such as a
+// jump.
+static void sc_report_undef_var(sc_ctx_t* ctx, ast_t* def, const char* name,
+  bool at_end)
 {
   if(ctx->quiet || !sc_ast_set_insert(&ctx->reported_undef_vars, def))
     return;
 
-  ast_error(ctx->opt->check.errors, def,
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, def,
     "Local variable %s is not assigned a value in all code paths", name);
+
+  ast_t* seq = ast_parent(def);
+
+  if(at_end && (ast_id(seq) == TK_SEQ))
+    sc_add_unassigned_info(ctx, &frame, seq, def, NULL);
+
+  errorframe_report(&frame, ctx->opt->check.errors);
 }
 
 // Locals to report as not assigned in all code paths, from a scan of a
@@ -2573,8 +2595,9 @@ static void sc_undef_vars_push(sc_undef_vars_t* v, symbol_t* sym)
 
 // Reports the locals in `v` in the order of their declarations, and frees
 // `v`. A symbol table's order depends on hashing, so it can't order the
-// errors. Returns whether `v` was empty.
-static bool sc_report_undef_vars(sc_ctx_t* ctx, sc_undef_vars_t* v)
+// errors. For `at_end`, see sc_report_undef_var. Returns whether `v` was empty.
+static bool sc_report_undef_vars(sc_ctx_t* ctx, sc_undef_vars_t* v,
+  bool at_end)
 {
   for(size_t i = 1; i < v->count; i++)
   {
@@ -2591,7 +2614,8 @@ static bool sc_report_undef_vars(sc_ctx_t* ctx, sc_undef_vars_t* v)
   }
 
   for(size_t i = 0; i < v->count; i++)
-    sc_report_undef_var(ctx, v->items[i]->def, v->items[i]->name);
+    sc_report_undef_var(ctx, v->items[i]->def, v->items[i]->name,
+      at_end);
 
   bool ok = v->count == 0;
 
@@ -2656,7 +2680,7 @@ static bool sc_check_scope_vars_defined_within(sc_ctx_t* ctx, ast_t* scope_ast,
       sc_undef_vars_push(&undef, sym);
   }
 
-  return (undef.count == 0) || sc_report_undef_vars(ctx, &undef);
+  return (undef.count == 0) || sc_report_undef_vars(ctx, &undef, true);
 }
 
 static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
@@ -2690,7 +2714,7 @@ static bool sc_check_var_scope_jumps(sc_ctx_t* ctx, ast_t* scope_ast,
       sc_undef_vars_push(&undef, sym);
   }
 
-  return (undef.count == 0) || sc_report_undef_vars(ctx, &undef);
+  return (undef.count == 0) || sc_report_undef_vars(ctx, &undef, false);
 }
 
 static bool sc_check_var_scope_part(sc_ctx_t* ctx, ast_t* scope_ast,
@@ -2802,7 +2826,8 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
       sc_undef_vars_push(&undef_vars, sym);
   }
 
-  return (undef_vars.count == 0) || sc_report_undef_vars(ctx, &undef_vars);
+  return (undef_vars.count == 0) || sc_report_undef_vars(ctx, &undef_vars,
+    false);
 }
 
 static void sc_record_while_value_break(sc_frame_t* f,
@@ -3687,8 +3712,13 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast,
         ast_error(ctx->opt->check.errors, ast,
           "can't capture field \"%s\" before it's initialized", path);
       else
-        ast_error(ctx->opt->check.errors, ast,
+      {
+        errorframe_t frame = NULL;
+        ast_error_frame(&frame, ast,
           "can't use an undefined variable in an expression");
+        sc_add_unassigned_info(ctx, &frame, ast, def, path);
+        errorframe_report(&frame, ctx->opt->check.errors);
+      }
     }
 
     return false;
@@ -3808,8 +3838,11 @@ static bool sc_check_target_value(sc_ctx_t* ctx, ast_t* node,
 
   if(sc_first_report(ctx, &ctx->reported_undef_targets, report_at))
   {
-    ast_error(ctx->opt->check.errors, report_at,
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, report_at,
       "the left side is undefined but its value is used");
+    sc_add_unassigned_info(ctx, &frame, node, def, path);
+    errorframe_report(&frame, ctx->opt->check.errors);
   }
 
   return false;
@@ -3913,6 +3946,149 @@ static bool sc_is_target(pass_opt_t* opt, ast_t* target, ast_t* def,
 
     default:
       return false;
+  }
+}
+
+// The first assignment to the key (def, path) in `ast`, or NULL.
+static ast_t* sc_find_assignment(pass_opt_t* opt, ast_t* ast, ast_t* def,
+  const char* path)
+{
+  if((ast_id(ast) == TK_ASSIGN) &&
+    sc_is_target(opt, ast_child(ast), def, path))
+    return ast;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = sc_find_assignment(opt, child, def, path);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
+// Whether `ast` can run without running all of its parts.
+static bool sc_is_branch_or_loop(pass_opt_t* opt, ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_IF:
+    case TK_IFTYPE_SET:
+    case TK_MATCH:
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    case TK_WHILE:
+    case TK_REPEAT:
+      return true;
+
+    case TK_CALL:
+      // An `and` or an `or` that may not run its right side.
+      return ast_has_annotation(ast, SHORT_CIRCUIT_ANNOTATION, opt->strtab);
+
+    default:
+      return false;
+  }
+}
+
+// The key (def, path) has no value on some path to `at`, which is a read of it,
+// or a sequence if that's a path to the end of the sequence. Finds the last
+// expression before that point, in the sequences around it, that assigns the
+// key, and returns the outermost part of it that is a branch or a loop.
+// Everything after that expression keeps the key as it is, so some path through
+// it doesn't assign the key. Returns NULL if there is no such expression.
+static ast_t* sc_find_partial_assignment(pass_opt_t* opt, ast_t* at,
+  ast_t* def, const char* path)
+{
+  ast_t* end = NULL;
+
+  for(ast_t* ast = at; ast != NULL; end = ast, ast = ast_parent(ast))
+  {
+    switch(ast_id(ast))
+    {
+      case TK_FUN:
+      case TK_NEW:
+      case TK_BE:
+        return NULL;
+
+      case TK_SEQ:
+        break;
+
+      default:
+        continue;
+    }
+
+    ast_t* assign = NULL;
+
+    for(ast_t* child = ast_child(ast); child != end; child = ast_sibling(child))
+    {
+      ast_t* found = sc_find_assignment(opt, child, def, path);
+
+      if(found != NULL)
+        assign = found;
+    }
+
+    if(assign == NULL)
+      continue;
+
+    ast_t* branch = NULL;
+
+    for(ast_t* p = assign; p != ast; p = ast_parent(p))
+    {
+      if(sc_is_branch_or_loop(opt, p))
+        branch = p;
+    }
+
+    return branch;
+  }
+
+  return NULL;
+}
+
+// Adds Info lines that show the branch or loop from sc_find_partial_assignment,
+// if there is one.
+static void sc_add_unassigned_info(sc_ctx_t* ctx, errorframe_t* frame,
+  ast_t* at, ast_t* def, const char* path)
+{
+  pass_opt_t* opt = ctx->opt;
+  ast_t* branch = sc_find_partial_assignment(opt, at, def, path);
+
+  if(branch == NULL)
+    return;
+
+  const char* name = sc_entry_display_name(ctx, def, path);
+  bool has_condition =
+    (ast_id(branch) == TK_IF) || (ast_id(branch) == TK_WHILE);
+  bool false_leaves_unassigned = false;
+
+  if(has_condition)
+  {
+    AST_GET_CHILDREN(branch, cond, body, else_clause);
+    false_leaves_unassigned =
+      (sc_find_assignment(opt, cond, def, path) == NULL) &&
+      (sc_find_assignment(opt, else_clause, def, path) == NULL) &&
+      !ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY);
+  }
+
+  if((ast_id(branch) == TK_WHILE) && false_leaves_unassigned)
+  {
+    ast_error_frame(frame, branch,
+      "'%s' isn't assigned on every path through this loop, because its body "
+      "may not run", name);
+  } else {
+    ast_error_frame(frame, branch,
+      "'%s' isn't assigned on every path through this %s", name,
+      ((ast_id(branch) == TK_WHILE) || (ast_id(branch) == TK_REPEAT)) ?
+        "loop" : "expression");
+  }
+
+  // An ifdef is an if with the constant value of its condition here.
+  if(false_leaves_unassigned &&
+    (ast_id(unwrap_single_seq_expr(ast_child(branch))) == TK_TRUE))
+  {
+    ast_error_frame(frame, ast_child(branch),
+      "ponyc doesn't use the value of a condition here, so it assumes that "
+      "this one can be false");
   }
 }
 
