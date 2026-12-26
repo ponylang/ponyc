@@ -19,7 +19,7 @@ interface box ReadSeq[A]
     iterates over this->A, not A.
     """
 
-interface box ReadElement[A]
+interface box ReadElement[A: #any*]
   """
   Used to show that a ReadSeq can return an element of a specific unmodified
   type.

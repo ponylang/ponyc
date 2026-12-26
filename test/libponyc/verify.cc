@@ -13003,9 +13003,9 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasEphShadowed)
   // Id[A]^ is A^, and a Foo iso^ is an Any iso^.
   const char* src =
     "class Foo\n"
-    "type Id[X] is X\n"
+    "type Id[X: #any*] is X\n"
 
-    "trait T1[P]\n"
+    "trait T1[P: #any*]\n"
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: Foo iso^\n"
 

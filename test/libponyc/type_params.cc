@@ -282,7 +282,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_Ephemeral)
   const char* src =
     "class C\n"
     "  fun f(a: P[Id[U8]]) => None\n"
-    "class P[X, Z = Array[(X^ | None)]]\n"
+    "class P[X: #share, Z = Array[(X^ | None)]]\n"
     "type Id[Y] is (Y | None)\n"
 
     "actor Main\n"
@@ -297,8 +297,8 @@ TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InDefaultOfDefault)
   const char* src =
     "class C\n"
     "  fun f(a: P[Id[U8]]) => None\n"
-    "class P[X, Z = P2[box->X]]\n"
-    "class P2[X, Z = Array[X^]]\n"
+    "class P[X: #share, Z = P2[box->X]]\n"
+    "class P2[X: #share, Z = Array[X^]]\n"
     "type Id[Y] is Y\n"
 
     "actor Main\n"
@@ -1777,7 +1777,7 @@ TEST_F(TypeParamsTest, CapSetTypeParamConstraint_EphemeralConstraint)
   // When Z is A trn, A iso^ isn't in constraint A trn^.
   const char* src =
     "class A\n"
-    "class C[X, Y: X]\n"
+    "class C[X: #any*, Y: X]\n"
     "primitive P\n"
     "  fun f[Z: A #any]() => C[Z^, A iso^]\n"
 

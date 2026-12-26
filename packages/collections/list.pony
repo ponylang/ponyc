@@ -185,7 +185,7 @@ class List[A] is ResizableSeq[A]
     """
     push(consume a)
 
-  new from(seq: Array[A^]) =>
+  new from[B: (A & #alias) = A](seq: Array[B]) =>
     """
     Creates a list equivalent to the provided Array (both
     node number and order are preserved).
@@ -195,7 +195,7 @@ class List[A] is ResizableSeq[A]
     ```
     """
     for value in seq.values() do
-      push(consume value)
+      push(value)
     end
 
   fun ref reserve(len: USize) =>

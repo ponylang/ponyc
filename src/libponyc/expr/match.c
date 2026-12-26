@@ -2937,7 +2937,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
   if((ast_id(capture_type) == TK_TYPEPARAMREF) &&
     !cap_series_ends_in_view(capture_type) &&
     is_safe_sentinel_primitive(match_type, opt) &&
-    (typeparam_constraint(capture_type) == NULL) &&
+    typeparam_bound_allows_any_type(typeparam_constraint(capture_type)) &&
     operand_has_ephemeral_same_typeparam(root_match_type, capture_type, opt))
     return CAPCHECK_PASS;
 

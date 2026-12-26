@@ -1,6 +1,8 @@
 use "collections"
 
-class Iter[A] is Iterator[A]
+type _Alias[A: #any*] is A!
+
+class Iter[A: #any*] is Iterator[A]
   """
   Wrapper class containing methods to modify iterators.
   """
@@ -15,24 +17,20 @@ class Iter[A] is Iterator[A]
   fun ref next(): A ? =>
     _iter.next()?
 
-  new maybe(value: (A | None)) =>
+  new maybe[B: (A & #any) = A](value: (B | None)) =>
     _iter =
       object is Iterator[A]
-        var _value: (A | _None) =
+        var _value: (B | _None) =
           match \exhaustive\ consume value
-          | let a: A => consume a
+          | let b: B => consume b
           | None => _None
           end
 
-        fun ref has_next(): Bool =>
-          match _value
-          | _None => false
-          else true
-          end
+        fun ref has_next(): Bool => _value isnt _None
 
         fun ref next(): A ? =>
           match _value = _None
-          | let a: A => a
+          | let b: B => consume b
           else error
           end
       end
@@ -97,7 +95,7 @@ class Iter[A] is Iterator[A]
           error
       end
 
-  new repeat_value(value: A) =>
+  new repeat_value[B: (A & #alias) = A](value: B) =>
     """
     Create an iterator that returns the given value forever.
 
@@ -110,14 +108,14 @@ class Iter[A] is Iterator[A]
     """
     _iter =
       object
-        let _v: A = consume value
+        let _v: B = value
 
         fun ref has_next(): Bool => true
 
         fun ref next(): A => _v
       end
 
-  fun ref next_or(default: A): A =>
+  fun ref next_or(default: A!): (A | A!) =>
     """
     Return the next value, or the given default.
 
@@ -130,9 +128,9 @@ class Iter[A] is Iterator[A]
     `42`
     """
     if has_next() then
-      try next()? else default end
+      try next()? else consume default end
     else
-      default
+      consume default
     end
 
   fun ref map_stateful[B](f: {ref(A!): B ?}): Iter[B]^ =>
@@ -149,7 +147,7 @@ class Iter[A] is Iterator[A]
           f(_iter.next()?)?
       end)
 
-  fun ref filter_stateful(f: {ref(A!): Bool ?}): Iter[A!]^ =>
+  fun ref filter_stateful(f: {ref(_Alias[A!]): Bool ?}): Iter[A!]^ =>
     """
     Allows filtering of elements based on a stateful adapter, similar to
     `filter`.
@@ -165,7 +163,7 @@ class Iter[A] is Iterator[A]
               while _iter.has_next() do
                 let a = _iter.next()?
                 if try f(a)? else false end then
-                  _next = a
+                  _next = consume a
                   return
                 end
               end
@@ -187,7 +185,7 @@ class Iter[A] is Iterator[A]
 
         fun ref next(): A! ? =>
           match _next = _None
-          | let a: A! => a
+          | let a: A! => consume a
           else
             if _iter.has_next() then
               _find_next()
@@ -270,7 +268,7 @@ class Iter[A] is Iterator[A]
     `false`
     """
     for x in _iter do
-      if not (try f(x)? else false end) then
+      if not (try f(consume x)? else false end) then
         return false
       end
     end
@@ -297,7 +295,7 @@ class Iter[A] is Iterator[A]
     `true`
     """
     for x in _iter do
-      if try f(x)? else false end then
+      if try f(consume x)? else false end then
         return true
       end
     end
@@ -316,7 +314,7 @@ class Iter[A] is Iterator[A]
     `[1, 2, 3]`
     """
     for x in _iter do
-      coll.push(x)
+      coll.push(consume x)
     end
     coll
 
@@ -380,7 +378,7 @@ class Iter[A] is Iterator[A]
           _store_iter.next()?
       end)
 
-  fun ref dedup[H: HashFunction[A] val = HashIs[A]](): Iter[A!]^ =>
+  fun ref dedup[H: HashFunction[A!] val = HashIs[A!]](): Iter[A!]^ =>
     """
     Return an iterator that removes duplicates from consecutive identical
     elements. Equality is determined by the HashFunction `H`.
@@ -395,7 +393,7 @@ class Iter[A] is Iterator[A]
     """
     Iter[A!](
       object is Iterator[A!]
-        var _prev_value: (A! | _None) = _None
+        var _prev_value: (_Alias[A!] | _None) = _None
         var _prev_hash: USize = 0
         var _next: (A! | _None) = _None
 
@@ -407,7 +405,7 @@ class Iter[A] is Iterator[A]
                 let cur_value: A! = _iter.next()?
                 let cur_hash: USize = H.hash(cur_value)
                 match \exhaustive\ _prev_value
-                | let prev_value: A! =>
+                | let prev_value: _Alias[A!] =>
                   if (_prev_hash == cur_hash) and
                     H.eq(prev_value, cur_value)
                   then
@@ -415,13 +413,13 @@ class Iter[A] is Iterator[A]
                   else
                     _prev_value = cur_value
                     _prev_hash = cur_hash
-                    _next = cur_value
+                    _next = consume cur_value
                     return
                   end
                 | _None =>
                   _prev_value = cur_value
                   _prev_hash = cur_hash
-                  _next = cur_value
+                  _next = consume cur_value
                   return
                 end
               end
@@ -443,7 +441,7 @@ class Iter[A] is Iterator[A]
 
         fun ref next(): A! ? =>
           match _next = _None
-          | let a: A! => a
+          | let a: A! => consume a
           else
             if _iter.has_next() then
               _find_next()
@@ -477,7 +475,7 @@ class Iter[A] is Iterator[A]
           (_i = _i + 1, _iter.next()?)
       end)
 
-  fun ref filter(f: {(A!): Bool ?} box): Iter[A!]^ =>
+  fun ref filter(f: {(_Alias[A!]): Bool ?} box): Iter[A!]^ =>
     """
     Return an iterator that only returns items that match the predicate `f`.
 
@@ -489,9 +487,9 @@ class Iter[A] is Iterator[A]
     ```
     `2 4 6`
     """
-    filter_stateful({(a: A!): Bool ? => f(a)? })
+    filter_stateful({(a: _Alias[A!]): Bool ? => f(a)? })
 
-  fun ref find(f: {(A!): Bool ?} box, n: USize = 1): A! ? =>
+  fun ref find(f: {(_Alias[A!]): Bool ?} box, n: USize = 1): A! ? =>
     """
     Return the nth value in the iterator that satisfies the predicate `f`,
     counting from 1. Errors if `n` is 0 or if fewer than `n` values
@@ -539,7 +537,7 @@ class Iter[A] is Iterator[A]
     `1 4 7`
     ```
     """
-    filter_map_stateful[B]({(a: A!): (B^ | None) ? => f(a)? })
+    filter_map_stateful[B]({(a: A!): (B^ | None) ? => f(consume a)? })
 
   fun ref flat_map[B](f: {(A!): Iterator[B] ?} box): Iter[B]^ =>
     """
@@ -598,7 +596,7 @@ class Iter[A] is Iterator[A]
     """
     var acc' = consume acc
     for a in _iter do
-      acc' = f(consume acc', a)
+      acc' = f(consume acc', consume a)
     end
     acc'
 
@@ -608,7 +606,7 @@ class Iter[A] is Iterator[A]
     """
     var acc' = consume acc
     for a in _iter do
-      acc' = f(consume acc', a)?
+      acc' = f(consume acc', consume a)?
     end
     acc'
 
@@ -693,7 +691,9 @@ class Iter[A] is Iterator[A]
           end
       end)
 
-  fun ref intersperse(value: A, n: USize = 1): Iter[A!] =>
+  fun ref intersperse[B: (A! & #alias) = A!](value: B, n: USize = 1)
+    : Iter[A!]
+  =>
     """
     Return an iterator that yields the value after every `n` elements of the
     original iterator. `n == 0` is treated as `n == 1`.
@@ -709,7 +709,7 @@ class Iter[A] is Iterator[A]
       object is Iterator[A!]
         var _count: USize = 0
         let _n: USize = if n == 0 then 1 else n end
-        let _v: A = consume value
+        let _v: B = value
 
         fun ref has_next(): Bool =>
           _iter.has_next()
@@ -753,7 +753,7 @@ class Iter[A] is Iterator[A]
     ```
     `1 4 9`
     """
-    map_stateful[B]({(a: A!): B ? => f(a)? })
+    map_stateful[B]({(a: A!): B ? => f(consume a)? })
 
   fun ref nth(n: USize): A ? =>
     """
@@ -836,7 +836,7 @@ class Iter[A] is Iterator[A]
     end
     this
 
-  fun ref skip_while(f: {(A!): Bool ?} box): Iter[A!]^ =>
+  fun ref skip_while(f: {(_Alias[A!]): Bool ?} box): Iter[A!]^ =>
     """
     Skip values of the iterator while the predicate `f` returns true.
 
@@ -852,7 +852,7 @@ class Iter[A] is Iterator[A]
       object
         var _done: Bool = false
 
-        fun ref apply(a: A!): Bool =>
+        fun ref apply(a: _Alias[A!]): Bool =>
           if _done then return true end
           if try f(a)? else false end then
             false
@@ -911,7 +911,7 @@ class Iter[A] is Iterator[A]
 
         fun ref next(): A! ? =>
           match _next = _None
-          | let a: A! => a
+          | let a: A! => consume a
           else
             if _iter.has_next() then
               _find_next()
@@ -950,7 +950,7 @@ class Iter[A] is Iterator[A]
           end
       end)
 
-  fun ref take_while(f: {(A!): Bool ?} box): Iter[A!]^ =>
+  fun ref take_while(f: {(_Alias[A!]): Bool ?} box): Iter[A!]^ =>
     """
     Return an iterator that returns values while the predicate `f` returns
     true. This iterator short-circuits the first time that `f` returns false or
@@ -977,7 +977,7 @@ class Iter[A] is Iterator[A]
 
         fun ref next(): A! ? =>
           match _next = _None
-          | let a: A! => a
+          | let a: A! => consume a
           else
             if _try_next() then next()? else error end
           end
@@ -995,7 +995,7 @@ class Iter[A] is Iterator[A]
                 return false
               end
             match _next
-            | let a: A! =>
+            | let a: _Alias[A!] =>
               _done = try not f(a)? else true end
             end
             if _done then _next = _None end
@@ -1003,7 +1003,7 @@ class Iter[A] is Iterator[A]
           end
       end)
 
-  fun ref unique[H: HashFunction[A] val = HashIs[A]](): Iter[A!]^ =>
+  fun ref unique[H: HashFunction[A!] val = HashIs[A!]](): Iter[A!]^ =>
     """
     Return an iterator that filters out elements that have already been
     produced. Uniqueness is determined by the HashFunction `H`.
@@ -1018,7 +1018,7 @@ class Iter[A] is Iterator[A]
     """
     Iter[A!](
       object
-        let _set: HashSet[A!, H] = HashSet[A!, H]()
+        let _set: HashSet[_Alias[A!], H] = HashSet[_Alias[A!], H]()
         var _next: (A! | _None) = _None
 
         fun ref _find_next() =>
@@ -1029,7 +1029,7 @@ class Iter[A] is Iterator[A]
                 let v = _iter.next()?
                 if not _set.contains(v) then
                   _set.set(v)
-                  _next = v
+                  _next = consume v
                   return
                 end
               end
@@ -1051,7 +1051,7 @@ class Iter[A] is Iterator[A]
 
         fun ref next(): A! ? =>
           match _next = _None
-          | let a: A! => a
+          | let a: A! => consume a
           else
             if _iter.has_next() then
               _find_next()

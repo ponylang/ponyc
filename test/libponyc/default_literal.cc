@@ -1167,7 +1167,7 @@ TEST_F(DefaultLiteralTest, CallsOfMethodWithLiteralDefault)
   {
     // A default type argument made from a lambda type.
     {"class G[X, Y = X^]\n", "{(y: G[{()}]) => None} val"},
-    {"class H[X]\nclass G[X, Y = H[X^]]\n", "{(y: G[{()}]) => None} val"},
+    {"class H[X: #any*]\nclass G[X, Y = H[X^]]\n", "{(y: G[{()}]) => None} val"},
     {"class G[X, Y = X->Foo ref]\n", "{(y: G[{()}]) => None} val"},
     {"class G[X, Y = box->X]\n",
       "object val let z: (G[{()}] val | None) = None end"},

@@ -1578,7 +1578,7 @@ TEST_F(OverlapTest, PlaceholderMatchesOnlyMethodTypeParameters)
 TEST_F(OverlapTest, EphemeralInTypeArguments)
 {
   const char* src =
-    "class Wrap[X]\n"
+    "class Wrap[X: #any*]\n"
 
     "interface Test\n"
     "  fun z[A](eph: Wrap[String iso^], plain: Wrap[String iso],\n"
@@ -1643,7 +1643,7 @@ TEST_F(OverlapTest, CapabilitiesInTypeArgumentsOnlyWhenClosed)
 TEST_F(OverlapTest, EphemeralAliasReference)
 {
   const char* src =
-    "class Wrap[X]\n"
+    "class Wrap[X: #any*]\n"
     "type S is String\n"
 
     "interface Test\n"
@@ -1663,7 +1663,7 @@ TEST_F(OverlapTest, EphemeralAliasReference)
 TEST_F(OverlapTest, EphemeralInAliasBody)
 {
   const char* src =
-    "class Wrap[X]\n"
+    "class Wrap[X: #any*]\n"
     "class Box[T]\n"
     "type SE is String iso^\n"
     "type WSE is Wrap[SE]\n"
@@ -4609,7 +4609,7 @@ TEST_F(OverlapTest, NoIsSoundForWitnessSubstitutions)
 {
   const char* src =
     "class Box[T]\n"
-    "class Wrap[T]\n"
+    "class Wrap[T: #any*]\n"
     "class Pair[X, Y]\n"
     "class C1\n"
     "class C2\n"
@@ -6121,9 +6121,9 @@ TEST_F(OverlapTest, EphemeralTypeArgumentInADefinition)
   const char* src =
     "class C\n"
     "class D\n"
-    "class G[X]\n"
+    "class G[X: #any*]\n"
     "  new create() => None\n"
-    "trait T[X]\n"
+    "trait T[X: #any*]\n"
     "interface I[X]\n"
     "  fun i(x: G[X])\n"
     "type Iso is C iso^\n"
@@ -6132,12 +6132,12 @@ TEST_F(OverlapTest, EphemeralTypeArgumentInADefinition)
     "class InAlias is T[Iso]\n"
     "class InUnion is T[(C iso^ | U8)]\n"
     "class Nested is T[G[C iso^]]\n"
-    "class Bang[X] is T[X!]\n"
+    "class Bang[X: #any*] is T[X!]\n"
     "trait Sub is T[C iso^]\n"
     "class Deep is Sub\n"
     "class Fits\n"
     "  fun i(x: G[C iso^]) => None\n"
-    "interface Two[X, Y]\n"
+    "interface Two[X, Y: #any*]\n"
     "  fun two(): (G[X] | G[Y])\n"
     "interface Test\n"
     "  fun z(eph: Eph, plain: Plain, in_alias: InAlias, in_union: InUnion,\n"
@@ -6250,11 +6250,11 @@ TEST_F(OverlapTest, OneTypeArgumentKeepsManyFormsApart)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "type Five[X] is (X, X, X, X, X)\n"
-    "type Rec[X] is (X | G[Rec[X]])\n"
-    "class Two[X, Y]\n"
-    "class Three[X, Y, Z]\n"
+    "class G[X: #any*]\n"
+    "type Five[X: #any*] is (X, X, X, X, X)\n"
+    "type Rec[X: #any*] is (X | G[Rec[X]])\n"
+    "class Two[X: #any*, Y]\n"
+    "class Three[X, Y: #any*, Z: #any*]\n"
     "interface Test\n"
     "  fun z[A](before_ref: Two[Five[C iso], C ref],\n"
     "    before_val: Two[Five[C iso], C val],\n"
@@ -6340,13 +6340,13 @@ TEST_F(OverlapTest, TooManyFormsOfTypeArguments)
   const char* src =
     "class C\n"
     "class D\n"
-    "trait T[X]\n"
-    "type Four[X] is (X, X, X, X)\n"
-    "type Nine[X, Y] is (Four[X], Four[X], X, Y)\n"
+    "trait T[X: #any*]\n"
+    "type Four[X: #any*] is (X, X, X, X)\n"
+    "type Nine[X: #any*, Y] is (Four[X], Four[X], X, Y)\n"
     "class Eph is T[Nine[C iso^, None]]\n"
-    "type Rec[X] is (X | W[Rec[X]])\n"
+    "type Rec[X: #any*] is (X | W[Rec[X]])\n"
     "class KRec is T[Rec[C iso^]]\n"
-    "class W[X]\n"
+    "class W[X: #any*]\n"
     "interface Test\n"
     "  fun z(eph: Eph, t: T[Nine[C iso, None]], k_rec: KRec,\n"
     "    t_rec: T[Rec[C iso]],\n"
@@ -6366,10 +6366,10 @@ TEST_F(OverlapTest, SubtypeInAnyFormHasThreeResults)
 {
   const char* src =
     "class C\n"
-    "trait T[X]\n"
-    "type Four[X] is (X, X, X, X)\n"
-    "type Nine[X] is (Four[X], Four[X], X)\n"
-    "type Rec[X] is (X | T[Rec[X]])\n"
+    "trait T[X: #any*]\n"
+    "type Four[X: #any*] is (X, X, X, X)\n"
+    "type Nine[X: #any*] is (Four[X], Four[X], X)\n"
+    "type Rec[X: #any*] is (X | T[Rec[X]])\n"
     "class K is T[C iso^]\n"
     "class KNine is T[Nine[C iso^]]\n"
     "class KRec is T[Rec[C iso^]]\n"
@@ -6394,7 +6394,7 @@ TEST_F(OverlapTest, SubtypeWithAnyCapabilities)
   const char* src =
     "class C\n"
     "class D\n"
-    "class G[X]\n"
+    "class G[X: #any*]\n"
     "class H[X]\n"
     "trait T[X]\n"
     "class K is T[C iso]\n"
@@ -6428,7 +6428,7 @@ TEST_F(OverlapTest, NeverSubtypeAsWrittenIsAProof)
 {
   const char* src =
     "class C\n"
-    "trait T[X, Y]\n"
+    "trait T[X: #any*, Y]\n"
     "class K[X] is T[C iso^, X]\n"
     "interface Test\n"
     "  fun z[A, B: Any #read](k: K[A], t_eph: T[C iso^, A], t: T[C iso, A],\n"

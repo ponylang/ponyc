@@ -975,7 +975,7 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
 
     // Capabilities
     { "String iso", "String iso^", true },
-    { "InArray1[String iso^]", "InArray2[String iso]", false },
+    { "InClass1[String iso^]", "InClass2[String iso]", false },
     { "String iso", "String val", false },
     { "String iso", "String iso!", false },
     { "String iso!", "String tag", false },
@@ -1013,10 +1013,11 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
     "  fun g(x: X)\n"
     "interface G2[X]\n"
     "  fun g(x: X)\n"
-    "interface InArray1[X]\n"
-    "  fun g(x: Array[X])\n"
-    "interface InArray2[X]\n"
-    "  fun g(x: Array[X])\n"
+    "interface InClass1[X: #any*]\n"
+    "  fun g(x: Holds[X])\n"
+    "interface InClass2[X: #any*]\n"
+    "  fun g(x: Holds[X])\n"
+    "class Holds[X: #any*]\n"
     "class C1 is T1\n"
     "class C2\n"
     "type OrT1[X] is (X | T1)\n"
@@ -1032,10 +1033,10 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
     "type StrIso is String iso\n"
     "type StrAlias is String iso!\n"
     "type OrNone is (C1 iso | None)\n"
-    "type Aliased[X] is Array[X!]\n"
+    "type Aliased[X: #any*] is Array[X!]\n"
     "type Maybe[X] is (X! | None)\n"
-    "type Turn[X, Y] is (None | X! | Array[Turn[Y, X]])\n"
-    "class Box[X]\n"
+    "type Turn[X: #any*, Y: #any*] is (None | X! | Array[Turn[Y, X]])\n"
+    "class Box[X: #any*]\n"
     "actor Main\n"
     "  new create(env: Env) =>\n";
 
@@ -1105,12 +1106,12 @@ TEST_F(ReachTest, UnionOfOneMachineWordIsThatMachineWord)
 TEST_F(ReachTest, SameTypeAsOneOfTheTypesThatShareAName)
 {
   const char* src =
-    "class First[X]\n"
-    "class Second[X]\n"
-    "class Third[X]\n"
-    "class Fourth[X]\n"
-    "class Fifth[X]\n"
-    "class Sixth[X]\n"
+    "class First[X: #any*]\n"
+    "class Second[X: #any*]\n"
+    "class Third[X: #any*]\n"
+    "class Fourth[X: #any*]\n"
+    "class Fifth[X: #any*]\n"
+    "class Sixth[X: #any*]\n"
     "actor Main\n"
     "  var _a: ((Sixth[(String iso^ | None)], U8) | None) = None\n"
     "  var _b: ((Sixth[(String iso | None)], U8) | None) = None\n"
@@ -1348,7 +1349,7 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeTypeInAnyOrder)
   static const char* const types[][3] =
   {
     { "G1[Array[U8]]", "G2[Array[U8]]", "G1[Aliased[U8]]" },
-    { "G1[String iso]", "G2[String iso]", "G1[StrEph]" },
+    { "G1[String iso]", "G2[String iso]", "G1[StrIso]" },
     { "(None | U8)", "(U8 | None)", "Opt[U8]" },
     { "G1[(U8 | None)]", "G2[(None | U8)]", "G2[Opt[U8]]" }
   };
@@ -1363,7 +1364,7 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeTypeInAnyOrder)
     "  fun g(x: X)\n"
     "type Opt[X] is (X | None)\n"
     "type Aliased[X] is Array[X!]\n"
-    "type StrEph is String iso^\n";
+    "type StrIso is String iso\n";
   std::string body =
     "actor Main\n"
     "  new create(env: Env) =>\n";
@@ -4511,7 +4512,7 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
       "  fun f(b: U8): U8\n"
       "interface I3\n"
       "  fun g(): U8\n"
-      "interface val Give[A]\n"
+      "interface val Give[A: #any*]\n"
       "  fun give(): A\n"
       "interface val GivePlain\n"
       "  fun give(): C iso\n"
@@ -4524,7 +4525,7 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
       "class C\n"
       "  fun f(a: U8): U8 => a\n"
       "class D\n"
-      "class G[A]\n"
+      "class G[A: #any*]\n"
       "struct S1\n"
       "struct S2\n"
       "type Deep[A] is G[G[G[G[G[G[A]]]]]]\n"

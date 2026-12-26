@@ -57,7 +57,7 @@ TEST_F(TypeFormsTest, EachFormOfAPair)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
+    "class G[X: #any*]\n"
     "interface Test\n"
     "  fun z(iso_arg: G[C iso], trn_arg: G[C trn^])\n";
 
@@ -76,7 +76,7 @@ TEST_F(TypeFormsTest, OnlyIsoAndTrnTypeArgumentsVary)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
+    "class G[X: #any*]\n"
     "interface Test\n"
     "  fun z[A, B: C iso, D: C #read](whole: C iso^, aliased: G[C iso!],\n"
     "    other_caps: G[(C ref, C val, C tag)],\n"
@@ -104,7 +104,7 @@ TEST_F(TypeFormsTest, TypesInAnAliasVary)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
+    "class G[X: #any*]\n"
     "type Iso is C iso^\n"
     "type Again is Iso\n"
     "type Of[X] is G[X]\n"
@@ -209,7 +209,7 @@ TEST_F(TypeFormsTest, RecursiveAliases)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
+    "class G[X: #any*]\n"
     "type Opt[X] is (None | X | G[Opt[X^]])\n"
     "type I0 is C iso\n"
     "type P1 is (C ref | G[P2] | G[I0!])\n"
@@ -241,15 +241,15 @@ TEST_F(TypeFormsTest, SubtypeInAnyForm)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "trait T[X]\n"
+    "class G[X: #any*]\n"
+    "trait T[X: #any*]\n"
     "class K is T[C iso^]\n"
-    "class Many[A, B, D, E, F]\n"
-    "interface Two[X, Y]\n"
+    "class Many[A: #any*, B: #any*, D, E, F]\n"
+    "interface Two[X, Y: #any*]\n"
     "  fun two(): (G[X] | G[Y])\n"
-    "type Nine[X] is (X, X, X, X, X, X, X, X, X)\n"
-    "type Rec[X] is (X | G[Rec[X]])\n"
-    "trait T2[X, Y]\n"
+    "type Nine[X: #any*] is (X, X, X, X, X, X, X, X, X)\n"
+    "type Rec[X: #any*] is (X | G[Rec[X]])\n"
+    "trait T2[X: #any*, Y: #any*]\n"
     "interface Test\n"
     "  fun z(k: K tag, t: T[C iso], tb: T[C iso!], tr: T[C ref],\n"
     "    nine_c: T2[Nine[C iso], C iso], nine_c_eph: T2[Nine[C iso], C iso^],\n"
@@ -321,13 +321,13 @@ TEST_F(TypeFormsTest, SubtypeInAnyFormOfItsMembers)
   const char* src =
     "class C\n"
     "class G[X]\n"
-    "trait T[X]\n"
+    "trait T[X: #any*]\n"
     "trait T2[X]\n"
     "class K is T[C iso^]\n"
     "class L is T[C iso]\n"
     "type Four is (C iso, C iso, C iso, C iso)\n"
     "type Rec is (C iso | G[Rec])\n"
-    "trait P[X, Y]\n"
+    "trait P[X: #any*, Y]\n"
     "class V is P[C iso^, Rec]\n"
     "class VGen[X] is P[X, X]\n"
     "interface I[X, Y, Z]\n"

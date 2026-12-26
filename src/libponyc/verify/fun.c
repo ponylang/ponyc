@@ -879,7 +879,7 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
   for(ast_t* param = ast_child(params); param != NULL; param = ast_sibling(param))
   {
     ast_t* p_type = ast_type(param);
-    ast_t* consumed = consume_type(p_type, TK_NONE, false, NULL, opt);
+    ast_t* consumed = consume_binding_type(p_type, opt);
     // The type of an `addressof` can have an ephemeral parameter type, from a
     // method's type argument.
     if((consumed == NULL) && is_addressof_type(opt->check.frame->type, opt))
@@ -889,6 +889,12 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, p_type, "illegal type for parameter");
+
+      if(is_binding_type_maybe_unique_only(p_type, opt))
+        ast_error_frame(&frame, p_type,
+          "the type, or an element of it, is iso^ or trn^ for some type "
+          "arguments or receiver, and a parameter can't have such a type");
+
       note_star_typeparam(&frame, p_type, p_type);
       errorframe_report(&frame, opt->check.errors);
       return false;

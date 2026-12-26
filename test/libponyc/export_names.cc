@@ -1608,6 +1608,8 @@ TEST_F(ExportNamesTest, UnionsOfTuples)
     "  fun f(x: (A | B)): U8 => 1\n"
     "primitive Second[A: Any #any, B: Any #any]\n"
     "  fun f(x: U8, y: (A | B)): U8 => 1\n"
+    "primitive Give[A: Any #any, B: Any #any*]\n"
+    "  fun f(x: U8): (A | B) => f(x)\n"
     "class Result[A: Any val, B: Any val]\n"
     "  let _a: A\n"
     "  new create(a: A) => _a = a\n"
@@ -1631,7 +1633,8 @@ TEST_F(ExportNamesTest, UnionsOfTuples)
     "  Param[(Array[(Any val, U8)] val, U8), (Array[(String, U8)] val, U8)]\n"
     "type \\c_api\\ Methods is Param[(I1, U8), (I3, U8)]\n"
     "type \\c_api\\ Capability is Param[(String val, U8), (String box, U8)]\n"
-    "type \\c_api\\ Ephemeral is Param[(Foo iso, U8), (Foo iso^, U8)]\n"
+    "type \\c_api\\ Ephemeral is Give[(Foo iso, U8), (Foo iso^, U8)]\n"
+    "type \\c_api\\ GiveSize is Give[(U8, U8), (U8, U8, U8)]\n"
     "type \\c_api\\ Size is Param[(U8, U8), (U8, U8, U8)]\n"
     "type \\c_api\\ TupleOrU8 is Param[(U8, U8), U8]\n"
     "type \\c_api\\ TupleOrAny is Param[(U8, U8), Any val]\n"
@@ -1644,7 +1647,7 @@ TEST_F(ExportNamesTest, UnionsOfTuples)
 
   TEST_COMPILE(src);
   EXPECT_EQ((std::set<std::string>{"Argument_f", "TupleArgument_f",
-    "Methods_f", "Size_f", "TupleOrU8_f", "TupleOrAny_f", "Three_f", "Alias_f",
+    "Methods_f", "GiveSize_f", "Size_f", "TupleOrU8_f", "TupleOrAny_f", "Three_f", "Alias_f",
     "Arrays_f", "OneResult_other"}),
     functions_in("prog_export.h"));
 }
@@ -1728,7 +1731,7 @@ TEST_F(ExportNamesTest, UnionsOfClassesThatCannotBeDecided)
 TEST_F(ExportNamesTest, UnionsOfTuplesThatDifferInEphemerality)
 {
   const char* src =
-    "class Cell[A: Any #any]\n"
+    "class Cell[A: Any #any*]\n"
     "primitive Either[A: Any #any, B: Any #any]\n"
     "  fun take(x: (A | B)): U8 => 1\n"
     "  fun other(x: U8): U8 => 1\n"

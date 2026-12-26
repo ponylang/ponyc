@@ -856,14 +856,11 @@ TEST_F(CapStarNameTest, EphemeralTypeArgument)
     "    star: Star[X iso], star_eph: Star[X iso^],\n"
     "    trn': Star[Y trn], trn_eph: Star[Y trn^],\n"
     "    val': Star[X val], val_eph: Star[X val^],\n"
-    "    plain: Plain[X iso], plain_eph: Plain[X iso^],\n"
-    "    two: Two[X iso, X iso], two_first: Two[X iso^, X iso],\n"
-    "    two_second: Two[X iso, X iso^],\n"
+    "    two: Two[X iso, X iso], two_second: Two[X iso, X iso^],\n"
     "    tuple: Star[(X iso, U8)], tuple_eph: Star[(X iso^, U8)],\n"
     "    union: Star[(X iso | None)], union_eph: Star[(X iso^ | None)],\n"
-    "    inner: Star[Plain[X iso] ref], inner_eph: Star[Plain[X iso^] ref],\n"
     "    outer: Plain[Star[X iso] ref], outer_eph: Plain[Star[X iso^] ref],\n"
-    "    chain: Chain[X iso, X iso], chain_eph: Chain[X iso, X iso^],\n"
+    "    chain: Chain[X iso, X iso], chain_eph: Chain[X iso^, X iso^],\n"
     "    alias': Al, own: Star[X iso] iso, own_eph: Star[X iso] ref)\n"
     "  => None\n";
   DO(test_compile(src.c_str(), "expr"));
@@ -877,12 +874,9 @@ TEST_F(CapStarNameTest, EphemeralTypeArgument)
     {"star", "star_eph", false},
     {"trn'", "trn_eph", false},
     {"val'", "val_eph", true},
-    {"plain", "plain_eph", true},
-    {"two", "two_first", true},
     {"two", "two_second", false},
     {"tuple", "tuple_eph", false},
     {"union", "union_eph", false},
-    {"inner", "inner_eph", true},
     {"outer", "outer_eph", false},
     {"chain", "chain_eph", false},
     {"alias'", "star_eph", true},

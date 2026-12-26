@@ -1983,7 +1983,7 @@ TEST_F(FlattenTest, ConstraintsWithoutEphemeralAfterExpansionCompile)
   // lambda type's signature isn't part of the constraint.
   const char* src =
     "type V is String iso^\n"
-    "interface Producer[X]\n"
+    "interface Producer[X: #any*]\n"
     "  fun ref next(): X ?\n"
     "primitive P\n"
     "  fun a[A: V!]() => None\n"
@@ -2474,7 +2474,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenEphemeralClassTypeArg)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: #any*, B = T->A]\n"
     "  new create() => None\n"
     "primitive P\n"
     "  fun f[A: Any ref]() =>\n"

@@ -4800,8 +4800,9 @@ TEST_F(LambdaTest, CaptureWithEphemeralTypeParamInUnion)
 TEST_F(LambdaTest, CaptureByNameOfEphemeralTypeParamInTypeArgument)
 {
   const char* src =
+    "class G[X: #any*]\n"
     "primitive P\n"
-    "  fun f[X](x: Array[X^] ref) => {()(x) => None}()";
+    "  fun f[X](x: G[X^] ref) => {()(x) => None}()";
 
   TEST_COMPILE(src);
 }

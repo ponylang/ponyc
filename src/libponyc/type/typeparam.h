@@ -15,6 +15,14 @@ PONY_EXTERN_C_BEGIN
 // type parameter it has passed.
 ast_t* typeparam_constraint(ast_t* typeparamref);
 
+/**
+ * Whether `bound`, the constraint or a bound of a type parameter, allows each
+ * type. It does if it's NULL or only limits the capability, as `#send` does.
+ * The body of a generic type or method can't tell whether a match on such a
+ * type is safe. The type arguments decide that, and reach checks it for them.
+ */
+bool typeparam_bound_allows_any_type(ast_t* bound);
+
 // The definition of the nominal type that `type` stands for, or NULL if it is a
 // union, an intersection or another type that isn't one nominal type. Looks
 // through aliases and viewpoints, and at the constraint of a type parameter. A

@@ -5900,13 +5900,13 @@ TEST_F(TraitsTest, InheritedIftypeOpenEphemeralAndExactEphMatching)
     "class Foo\n"
     "type ViewFooEph[X: Any #read] is X->Foo iso^\n"
 
-    "trait T1[A: Any #any]\n"
+    "trait T1[A: Any #any*]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: Any iso^ => 1\n"
 
-    "class C1[X: Any #any] is T1[X]\n"
+    "class C1[X: Any #any*] is T1[X]\n"
 
-    "trait T2[A: Any #any]\n"
+    "trait T2[A: Any #any*]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: Foo iso^ => 1\n"
 
@@ -6413,7 +6413,7 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
     "class Foo\n"
     "type Id[T: Any #any] is T\n"
 
-    "trait TFooIsoEph[A: Any #any]\n"
+    "trait TFooIsoEph[A: Any #any*]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: Foo iso^ => 1\n"
 
@@ -6421,7 +6421,7 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: Foo iso => 1\n"
 
-    "trait TInnerAliased[A: Any #any]\n"
+    "trait TInnerAliased[A: Any #any*]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A! <: Foo iso^ => 1\n"
 
@@ -7474,7 +7474,7 @@ TEST_F(TraitsTest, InheritedIftypeReflexiveSelfGuardIsoEphMismatchRejected)
 {
   const char* src =
     "class Foo\n"
-    "interface GenSelfI[X]\n"
+    "interface GenSelfI[X: #any*]\n"
     "  fun produce(): X\n"
     "  fun f[A: GenSelfI[X]](): U8\n"
     "  fun f[A: GenSelfI[X]](): U8 iftype A <: GenSelfI[X]\n"
@@ -9071,6 +9071,8 @@ TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
       "B3: ((Z | None) & C #any), B4: ((Z | None) & C #any), "
       "B5: ((Z | None) & C #any), B6: ((Z | None) & C #any), "
       "B7: ((Z | None) & C #any)", "C val, Z, Z, C val"},
+    // The second guard never holds, because a C iso^ doesn't fit Z.
+    {"Z: C #any", "C iso^, Z, C iso^, Z"},
     {NULL, NULL}};
   const char* not_covered[][2] = {
     // Nothing relates Z and W.
@@ -9088,9 +9090,6 @@ TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
     {"Z: V #read", "V val, Z, V val, Z"},
     // Z can be a C val or a (C val | V box).
     {"Z: (C val | V box)", "C val, Z, G[Z] val, G[C val] val"},
-    // When Z is C iso, the compiler takes C iso^ <: Z to hold
-    // (ponylang/ponyc#1931), but a C iso isn't in constraint C iso^.
-    {"Z: C #any", "C iso^, Z, C iso^, Z"},
     {NULL, NULL}};
   const char* errs[] = {"no body found for method 'f'", NULL};
 
@@ -9106,7 +9105,7 @@ TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
     "type CV is C val\n"
     "type Id[X: Any #any] is X\n"
     "type CB is C box\n"
-    "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any, "
+    "trait T[A: Any #any, P: Any #any*, Q: Any #any, R: Any #any*, "
       "S: Any #any]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: R => 1\n"
@@ -10727,7 +10726,7 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
     {" => 1", "(T[A, Y, Z] & U[A, Y, Z])"},
     {NULL, NULL}};
   const char* errs[] = {
-    "the type arguments of K[C iso, C iso^, C iso] ref select this "
+    "the type arguments of K[(C ref | C val), C ref, C val] ref select this "
       "specialization of 'f', but its provides list gives this "
       "specialization no body, or more than one",
     NULL};
@@ -10750,7 +10749,7 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
       "  fun f(): U8 iftype A <: Q => 5\n"
       "class K[Z: C #any, Y: Z, A: Any #any] is " + provides[i][1] + "\n"
       "actor Main\n"
-      "  new create(env: Env) => K[C iso, C iso^, C iso].f()\n";
+      "  new create(env: Env) => K[(C ref | C val), C ref, C val].f()\n";
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
@@ -10766,8 +10765,8 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
 TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
 {
   const char* provides[] = {
-    "(V[A, C iso^] & U[C iso, C iso^, A])",
-    "(U[C iso, C iso^, A] & V[A, C iso^])",
+    "(V[A, C ref] & U[(C ref | C val), C ref, A])",
+    "(U[(C ref | C val), C ref, A] & V[A, C ref])",
     NULL};
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
@@ -10780,7 +10779,7 @@ TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
       "trait V[A: Any #any, P: Any #any]\n"
       "  fun f(): U8\n"
       "  fun f(): U8 iftype A <: P\n"
-      "  fun f(): U8 iftype A <: C iso => 7\n"
+      "  fun f(): U8 iftype A <: C val => 7\n"
       "trait T[A: Any #any, P: Any #any, Q: C #any]\n"
       "  fun f(): U8 => 0\n"
       "  fun f(): U8 iftype P <: Q and A <: P => 2\n"

@@ -4247,7 +4247,7 @@ TEST_F(BadPonyTest, MatchCheckCaptureEphemeralTypeAliasUnfolding)
   const char* ok_src =
     "class A\n"
     "class Holder\n"
-    "type Opt[T] is (T | None)\n"
+    "type Opt[T: #any*] is (T | None)\n"
     "type OptEph[T] is (T^ | None)\n"
     "type CapOpt is (A box | Holder iso)\n"
     "type AnyT[T] is T\n"
@@ -5527,11 +5527,11 @@ TEST_F(BadPonyTest, MatchDisjointTypeargSoundness)
   const char* bad_src =
     "class Inner\n"
     "class Other\n"
-    "class Wrap[X]\n"
+    "class Wrap[X: #any*]\n"
     "class Outer[Y]\n"
-    "type Boxed[X] is Wrap[X]\n"
-    "type Aliased[X: Any #any] is X!\n"
-    "type View[L: Any #any, R: Any #any] is L->R\n"
+    "type Boxed[X: #any*] is Wrap[X]\n"
+    "type Aliased[X: Any #any*] is X!\n"
+    "type View[L: Any #any*, R: Any #any] is L->R\n"
     "type Eph[X] is X^\n"
     "type EphInner is Inner iso^\n"
     "type ViewAlias[B: Any #read] is B->Inner ref\n"
@@ -9748,8 +9748,8 @@ TEST_F(BadPonyTest, AddressOfThisViewFits)
 
     // In a primitive, `this` is never ref.
     "class H\n"
-    "  fun put[X: Any #any](x: X) => None\n"
-    "  fun @bput[X: Any #any](x: X) => None\n"
+    "  fun put[X: Any #any*](x: X!) => None\n"
+    "  fun @bput[X: Any #any*](x: X!) => None\n"
     "primitive C\n"
     "  fun m() => None\n"
     "  fun param(x: this->D ref) => @fix_val(addressof x.m)\n"
@@ -12596,10 +12596,10 @@ TEST_F(BadPonyTest, AddressOfTypeIsNotCheckedAgain)
     "actor Main\n"
     "  new create(env: Env) => G[String val].go(H)\n",
 
-    // An ephemeral parameter type, from the method's type argument.
+    // The type argument of the method is ephemeral.
     "class D\n"
     "class H\n"
-    "  fun put[X: Any #any](x: X) => None\n"
+    "  fun put[X: Any #any*](x: X!) => None\n"
     "  fun go(h: H) =>\n"
     "    @sink(addressof h.put[D iso^], addressof this.put[this->D iso^])\n"
     "actor Main\n"

@@ -1448,7 +1448,7 @@ TEST_F(IftypeTest, NestedIftypeThatATypeReachesUnderAliasedClause)
     "    else error end\n",
 
     // C trn, C trn^ and C trn^
-    "  fun f[X: C #any, Y: Any #any, Z: Y](x: D iso): (D iso^, D iso^) ? =>\n"
+    "  fun f[X: C #any, Y: Any #any*, Z: Y](x: D iso): (D iso^, D iso^) ? =>\n"
     "    iftype X! <: C box then\n"
     "      iftype Z <: X^ then\n"
     "        iftype Y <: C trn^ then (x, x) else error end\n"
@@ -2363,10 +2363,10 @@ TEST_F(IftypeTest, InheritedSpecializationWithTypeParameterInTypeArgument)
     TearDown();
     SetUp();
 
-    std::string src = std::string("trait val T[P: Any #any, Q: Any #any]\n"
-      "  fun f(t: P, u: Q): (Q | None) => None\n"
-      "  fun f(t: P, u: Q): (Q | None) iftype P <: U8 => None\n"
-      "  fun f(t: P, u: Q): (Q | None) iftype Q <: U8 => None\n"
+    std::string src = std::string("trait val T[P: Any #any*, Q: Any #any]\n"
+      "  fun f(t: P!, u: Q): (Q | None) => None\n"
+      "  fun f(t: P!, u: Q): (Q | None) iftype P <: U8 => None\n"
+      "  fun f(t: P!, u: Q): (Q | None) iftype Q <: U8 => None\n"
       "primitive C[P: Any #any] is ") + provides + "\n"
       "actor Main\n"
       "  new create(env: Env) => C[U8]; C[None]";

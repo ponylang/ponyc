@@ -27,7 +27,7 @@ class HashMap[K, V, H: HashFunction[K] val]
     """
     let len = (prealloc * 4) / 3
     let n = len.max(8).next_pow2()
-    _array = _array.init(_MapEmpty, n)
+    _array = _array.init[_MapEmpty](_MapEmpty, n)
 
   fun size(): USize =>
     """
@@ -317,7 +317,7 @@ class HashMap[K, V, H: HashFunction[K] val]
     _size = 0
     // Our default prealloc of 6 corresponds to an array alloc size of 8.
     let n: USize = 8
-    _array = _array.init(_MapEmpty, n)
+    _array = _array.init[_MapEmpty](_MapEmpty, n)
 
   fun _search(key: box->K!): (USize, Bool) =>
     """
@@ -454,7 +454,7 @@ class HashMap[K, V, H: HashFunction[K] val]
     let old = _array
     let old_len = old.size()
 
-    _array = _array.init(_MapEmpty, len)
+    _array = _array.init[_MapEmpty](_MapEmpty, len)
     _size = 0
 
     try

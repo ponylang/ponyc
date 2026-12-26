@@ -3583,7 +3583,7 @@ TEST_F(MatchTypeTest, CanCaptureRefcapArrowTypeArgFromEphemeralUnion)
   // The match compares the type arguments Eph[ref->T] and ref->T. See #7934.
   const char* src =
     "class Inner\n"
-    "class Wrap[X]\n"
+    "class Wrap[X: #any*]\n"
     "type Eph[X] is X^\n"
 
     "class Holder\n"
@@ -8154,9 +8154,9 @@ TEST_F(MatchTypeTest, EphemeralTypeParamIsLeftToCodegen)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "class Two[X, Y]\n"
-    "trait TA[X]\n"
+    "class G[X: #any*]\n"
+    "class Two[X: #any*, Y: #any*]\n"
+    "trait TA[X: #any*]\n"
     "trait TB\n"
     "class K[X] is TA[X]\n"
     "interface I[X]\n"
@@ -8209,9 +8209,9 @@ TEST_F(MatchTypeTest, EphemeralTypeArgsThatCanFitAreLeftToCodegen)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "class Two[X, Y]\n"
-    "trait T[X]\n"
+    "class G[X: #any*]\n"
+    "class Two[X: #any*, Y]\n"
+    "trait T[X: #any*]\n"
     "trait T2[X] is T[X]\n"
     "class K[X] is T[X]\n"
     "class Both[X] is (T[C iso^] & T2[X])\n"
@@ -8244,8 +8244,8 @@ TEST_F(MatchTypeTest, EphemeralTypeArgBehindAViewIsLeftToCodegen)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "trait T[X, Y]\n"
+    "class G[X: #any*]\n"
+    "trait T[X: #any*, Y]\n"
     "class K[B: Any #read, Y] is T[G[B->C iso^], Y]\n"
     "type View[B: Any #read] is B->C iso^\n"
     "interface Test\n"
@@ -8280,8 +8280,8 @@ TEST_F(MatchTypeTest, ClassWithoutTypeArgsIsNotDeniedByItsOtherForm)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "interface I[X, Y]\n"
+    "class G[X: #any*]\n"
+    "interface I[X: #any*, Y]\n"
     "  fun f(): G[X] val\n"
     "  fun g(y: Y): U8\n"
     "class Fit\n"
@@ -8530,7 +8530,7 @@ TEST_F(MatchTypeTest, SameStructFollowsTheClassRule)
 {
   const char* src =
     "class C\n"
-    "struct S[A]\n"
+    "struct S[A: #any*]\n"
     "  var x: USize = 0\n"
     "  new create() => None\n"
     "type Eph is C iso^\n"
@@ -10075,7 +10075,7 @@ TEST_F(MatchTypeTest, ExtractableDespiteEphemeralTypeArg)
 {
   const char* src =
     "class X\n"
-    "class G[A]\n"
+    "class G[A: #any*]\n"
     "interface Test\n"
     "  fun z(op: (G[X iso] ref | None), pat: G[X iso^] ref)";
 
@@ -10377,8 +10377,8 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
 {
   const char* src =
     "class X\n"
-    "trait T[A, B]\n"
-    "class G[A]\n"
+    "trait T[A: #any*, B: #any*]\n"
+    "class G[A: #any*]\n"
     "class K is T[X iso^, X iso]\n"
     "class Other\n"
     "interface Test\n"
@@ -10430,7 +10430,7 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
 TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
 {
   std::string src = std::string(trace_src) +
-    "struct G[X]\n"
+    "struct G[X: #any*]\n"
     "  new create() => None\n"
     "class Holder\n"
     "  let s: W[U8] = W[U8]\n"
@@ -10880,7 +10880,7 @@ TEST_F(MatchTypeTest, AsCastEphemeralTypeArgDenialOmitsMultiPossibilityPrefix)
 {
   const char* src =
     "class C\n"
-    "trait T[A]\n"
+    "trait T[A: #any*]\n"
     "class Eph is T[C iso^]\n"
     "primitive P\n"
     "  fun f(x: (Eph iso | None)): T[C iso] iso^ ? =>\n"

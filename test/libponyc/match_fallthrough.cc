@@ -1599,8 +1599,8 @@ TEST_F(MatchFallthroughTest, MissingMethodDecidesForRecursiveAlias)
   for(const char* arg : {"String iso^", "String val"})
   {
     std::string src = std::string(
-      "class W[X]\n"
-      "class Box[X]\n"
+      "class W[X: #any*]\n"
+      "class Box[X: #any*]\n"
       "type R is W[(R | ") + arg + ")]\n"
       "interface I\n"
       "  fun z(): None\n"
@@ -1951,7 +1951,7 @@ TEST_F(MatchFallthroughTest, EphemeralTypeParamKeepsNoTypesApart)
 {
   const char* src =
     "class C\n"
-    "trait T[X]\n"
+    "trait T[X: #any*]\n"
     "class K is T[C iso]\n"
     "class Other\n"
     "primitive P\n"

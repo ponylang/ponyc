@@ -11,6 +11,7 @@
 #include "alias.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
+#include "../pkg/package.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include "cap.h"
@@ -2671,30 +2672,17 @@ void deferred_reify_free(deferred_reification_t* deferred)
   }
 }
 
-// Whether #send* or #any* can make the viewpoint `type` an iso^ or a trn^.
-static bool viewpoint_has_star(ast_t* type)
-{
-  AST_GET_CHILDREN(type, left, right);
-
-  if((ast_id(left) == TK_ARROW) ? viewpoint_has_star(left) :
-    is_ephemeral_star(left))
-    return true;
-
-  if(ast_id(right) == TK_ARROW)
-    return viewpoint_has_star(right);
-
-  return (ast_id(right) == TK_TYPEPARAMREF) &&
-    is_cap_star(type_start_cap(right));
-}
-
-// The ones of iso^ and trn^ that `type` can be, for a type parameter with
-// #send* or #any*, or a viewpoint with one in it.
-static capset_t star_ephemerals(ast_t* type, pass_opt_t* opt)
+// The ones of iso^ and trn^ that `type` can be. `type` is a type with a
+// capability of its own, or a viewpoint.
+static capset_t possible_ephemerals(ast_t* type, pass_opt_t* opt)
 {
   const capset_t both = CAPSET_ISO_EPH | CAPSET_TRN_EPH;
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
+
+  if(ast_id(type) == TK_NOMINAL)
+    return capset_of(type_cap(type), type_eph(type)) & both;
 
   // Without a list, it can be anything.
   if(!viewpoint_readable_caps(type, caps, ephs, &count, opt))
@@ -2752,34 +2740,21 @@ static ast_t* disallowed_ephemeral_walk(ast_t* type, capset_t allowed,
       return (found != NULL) ? type : NULL;
     }
 
-    case TK_ARROW:
-    {
-      // Either side can make it ephemeral. For an iso^ as A, `A->X iso` is an
-      // X iso^.
-      if(!viewpoint_has_star(type))
-        return disallowed_ephemeral_walk(ast_childidx(type, 1), allowed,
-          which, seen, opt);
-
-      break;
-    }
-
+    case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      if(!is_cap_star(type_start_cap(type)))
-        return NULL;
-
+    case TK_ARROW:
       break;
 
     default:
       return NULL;
   }
 
-  *which = star_ephemerals(type, opt) & ~allowed;
+  *which = possible_ephemerals(type, opt) & ~allowed;
   return (*which != 0) ? type : NULL;
 }
 
 // The first part of `type` that can be an iso^ or a trn^ that isn't in
-// `allowed`, or NULL. Sets `which` to the ones that it can be. This looks only
-// at type parameters with #send* or #any*.
+// `allowed`, or NULL. Sets `which` to the ones that it can be.
 static ast_t* disallowed_ephemeral(ast_t* type, capset_t allowed,
   capset_t* which, pass_opt_t* opt)
 {
@@ -2908,16 +2883,36 @@ void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
   explain_not_concrete(typearg, opt);
 }
 
+// Whether `typeparam` is the B of Array.init[B], the type of an element. It
+// takes each type that Array itself does, see check_nominal_constraints.
+static bool is_array_init_typeparam(ast_t* typeparam, pass_opt_t* opt)
+{
+  ast_t* method = typeparam_method(typeparam_source(typeparam));
+
+  if((method == NULL) ||
+    (ast_name(ast_childidx(method, 1)) != stringtab(opt->strtab, "init")))
+    return false;
+
+  ast_t* entity = ast_parent(ast_parent(method));
+
+  return (entity != NULL) && (ast_id(entity) == TK_CLASS) &&
+    (ast_name(ast_child(entity)) == stringtab(opt->strtab, "Array")) &&
+    ast_in_builtin(entity);
+}
+
 typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
 {
-  if(is_bare(typearg, opt))
-    return TYPEARG_BARE;
+  if(!is_array_init_typeparam(typeparam, opt))
+  {
+    if(is_bare(typearg, opt))
+      return TYPEARG_BARE;
 
-  // A type parameter can be a member of a union type, so a type argument
-  // can't be a struct.
-  if(type_union_member(typearg, opt) == UNION_MEMBER_STRUCT)
-    return TYPEARG_STRUCT;
+    // A type parameter can be a member of a union type, so a type argument
+    // can't be a struct.
+    if(type_union_member(typearg, opt) == UNION_MEMBER_STRUCT)
+      return TYPEARG_STRUCT;
+  }
 
   if((ast_id(typearg) == TK_TYPEPARAMREF) &&
     ((ast_t*)ast_data(typearg) == typeparam))

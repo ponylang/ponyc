@@ -2313,6 +2313,63 @@ ast_t* typeparam_constraint(ast_t* typeparamref)
     NULL);
 }
 
+// As typeparam_bound_allows_any_type, with the type parameters around `bound`
+// that this has been to in `seen`.
+static bool bound_allows_any_type(ast_t* bound, astlist_t* seen)
+{
+  if(bound == NULL)
+    return true;
+
+  switch(ast_id(bound))
+  {
+    case TK_NOMINAL:
+      return is_bare_cap_set(bound);
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!bound_allows_any_type(child, seen))
+          return false;
+      }
+
+      return true;
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(bound_allows_any_type(child, seen))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* root = typeparam_root((ast_t*)ast_data(bound));
+
+      if(astlist_find(seen, root) != NULL)
+        return true;
+
+      seen = astlist_push(seen, root);
+      bool any = bound_allows_any_type(typeparam_constraint(bound), seen);
+      ast_t* popped;
+      astlist_pop(seen, &popped);
+      return any;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+bool typeparam_bound_allows_any_type(ast_t* bound)
+{
+  return bound_allows_any_type(bound, NULL);
+}
+
 ast_t* typeparam_nominal_def(ast_t* type)
 {
   if(type == NULL)

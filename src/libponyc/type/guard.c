@@ -1406,8 +1406,8 @@ static bool is_bare_pointer_exception(ast_t* a, ast_t* b, pass_opt_t* opt)
 // of one. See check_cap_for_super in subtype.c, which has the same rule.
 static cap_compare_t* constraint_member_compare(ast_t* member)
 {
-  return is_bare_cap_set(member) ? is_cap_sub_cap_constraint_exact_eph :
-    is_cap_sub_cap_constraint;
+  (void)member;
+  return is_cap_sub_cap_constraint_exact_eph;
 }
 
 static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,

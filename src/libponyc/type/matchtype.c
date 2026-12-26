@@ -2467,9 +2467,12 @@ static matchtype_t is_typeparam_match_x(ast_t* operand, ast_t* pattern,
 
   ast_t* operand_upper = typeparam_upper(operand, opt);
 
-  // An unconstrained typeparam could match anything.
-  if(operand_upper == NULL)
+  // A typeparam whose bound allows any type could match anything.
+  if(typeparam_bound_allows_any_type(operand_upper))
+  {
+    ast_free_unattached(operand_upper);
     return MATCHTYPE_ACCEPT;
+  }
 
   // Check if the constraint can match the pattern.
   matchtype_t ok = is_x_match_x(operand_upper, pattern, errorf, report_reject,
@@ -3009,9 +3012,12 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
 
   ast_t* pattern_upper = typeparam_upper(pattern, opt);
 
-  // An unconstrained typeparam can match anything.
-  if(pattern_upper == NULL)
+  // A typeparam whose bound allows any type can match anything.
+  if(typeparam_bound_allows_any_type(pattern_upper))
+  {
+    ast_free_unattached(pattern_upper);
     return MATCHTYPE_ACCEPT;
+  }
 
   // Otherwise, match the constraint.
   ok = is_x_match_bound(operand, pattern_upper, errorf, report_reject, opt);

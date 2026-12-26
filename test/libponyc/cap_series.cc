@@ -2614,7 +2614,7 @@ TEST_F(CapSeriesTest, StripEphemeralBetweenViewsStaysNonEphemeral)
 {
   const char* ok_src =
     "type Eph[X: Any #any] is X^\n"
-    "type Aliased[X: Any #any] is X!\n"
+    "type Aliased[X: Any #any*] is X!\n"
     "class Outer\n"
     "  var f: Aliased[Eph[iso->String ref]]\n"
     "  new create(s: String iso) => f = consume s\n"
@@ -2647,7 +2647,7 @@ TEST_F(CapSeriesTest, StripEphemeralBetweenViewsStaysNonEphemeral)
 
   const char* bad_src =
     "type Eph[X: Any #any] is X^\n"
-    "type Aliased[X: Any #any] is X!\n"
+    "type Aliased[X: Any #any*] is X!\n"
     "class Outer\n"
     "  var f: Aliased[Eph[iso->String ref]]\n"
     "  new create(s: String iso) => f = consume s\n"

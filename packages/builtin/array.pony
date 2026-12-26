@@ -107,7 +107,7 @@ class Array[A] is ResizableSeq[A]
     end
     _size = 0
 
-  new init(from: A^, len: USize) =>
+  new init[B: (A & #alias) = A](from: B, len: USize) =>
     """
     Create an array of len elements, all initialised to the given value.
     """

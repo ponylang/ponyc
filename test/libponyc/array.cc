@@ -606,7 +606,7 @@ TEST_F(ArrayTest, InferElementTypeUnionInForwardTypeAlias)
 TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericApplyInterface)
 {
   const char* src =
-    "interface I[T]\n"
+    "interface I[T: #any*]\n"
     "  fun apply(i: USize): this->(String iso | T) ?\n"
 
     "actor Main\n"
@@ -620,7 +620,7 @@ TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericApplyInterface)
 TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericValuesInterface)
 {
   const char* src =
-    "interface V[T]\n"
+    "interface V[T: #any*]\n"
     "  fun values(): Iterator[this->(String iso | T)]\n"
 
     "actor Main\n"

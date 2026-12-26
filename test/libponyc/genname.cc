@@ -37,8 +37,8 @@ protected:
       "type Twice[X: Any val] is (X | G1[X])\n"
       "type Swap[X: Any val, Y: Any val] is (X | G1[Swap[Y, X]])\n"
       "type L is (A | G1[M])\ntype M is (B | G1[L])\n"
-      "class G[X]\ntype Aliased[X] is G[X!]\ntype OrNone is (G[A] iso | None)\n"
-      "type Turn[X, Y] is (None | X! | G[Turn[Y, X]])\n"
+      "class G[X: #any*]\ntype Aliased[X: #any*] is G[X!]\ntype OrNone is (G[A] iso | None)\n"
+      "type Turn[X: #any*, Y: #any*] is (None | X! | G[Turn[Y, X]])\n"
       "primitive P\n  fun f(";
 
     for(const auto& type : types)

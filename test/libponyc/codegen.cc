@@ -7957,7 +7957,7 @@ TEST_F(CodegenTest, TraceHolderMemberOrderKeepsSeparateFunctionsInFallback)
     "trait V\n"
     "  fun v(): U8 => 0\n"
     "class C is (T & U & V)\n"
-    "class G[A]\n"
+    "class G[A: #any*]\n"
     "class HoldOrder1\n"
     "  var x: (T iso | U trn | V val)\n"
     "  new create(x': (T iso | U trn | V val)) => x = consume x'\n"
@@ -8976,8 +8976,8 @@ TEST_F(CodegenTest, TraceHolderWithDifferingTypeArgsFollowsWhatAMatchCanRead)
       "interface I\n"
       "  fun only_g(): None\n"
       "trait Foo[A]\n"
-      "trait U[A]\n"
-      "class G[A] is U[A]\n"
+      "trait U[A: #any*]\n"
+      "class G[A: #any*] is U[A]\n"
       "  var s: String ref = String\n"
       "  fun only_g() => None\n"
       "class K[A] is Foo[A]\n"
@@ -9010,8 +9010,8 @@ TEST_F(CodegenTest, TraceOfTagDoesNotUseOtherMemberThroughEphemeral)
   {
     SCOPED_TRACE(first);
     std::string src = std::string("class X\n"
-      "class G[A]\n"
-      "interface S[A]\n"
+      "class G[A: #any*]\n"
+      "interface S[A: #any*]\n"
       "  fun f(): G[A] val\n"
       "class K\n"
       "  var s: String ref = String\n"
@@ -9067,10 +9067,10 @@ TEST_F(CodegenTest, TraceUsesEveryFormUnlessATagMemberCanHoldAnother)
 
     std::string src = std::string(
       "class X\n"
-      "trait T[A]\n"
-      "trait U[A]\n"
+      "trait T[A: #any*]\n"
+      "trait U[A: #any*]\n"
       "class Other\n"
-      "class C[A] is (T[A] & U[A])\n"
+      "class C[A: #any*] is (T[A] & U[A])\n"
       "  var s: String ref = String\n"
       "class First\n"
       "  var c: (") + test.first + " | None) = None\n"
@@ -9121,8 +9121,8 @@ TEST_F(CodegenTest, TraceIsOpaqueWhenATagMemberCanHoldAnotherForm)
   // because C[X iso^] is a T[X iso^]. The trace must not follow its fields.
   const char* src =
     "class X\n"
-    "trait T[A]\n"
-    "class C[A] is T[A]\n"
+    "trait T[A: #any*]\n"
+    "class C[A: #any*] is T[A]\n"
     "  var s: String ref = String\n"
     "class Hold\n"
     "  var c: (C[X iso] tag | T[X iso^] box)\n"
@@ -9173,7 +9173,7 @@ TEST_F(CodegenTest, TraceChecksTheOtherFormsOfAGenericHolder)
       " box)";
     std::string src = std::string(two_traits_source) + test.first +
       "  var h: (Hold[X iso] | None) = None\n"
-      "class Hold[A]\n"
+      "class Hold[A: #any*]\n"
       "  var h: " + holder + "\n"
       "  new create(h': " + holder + ") => h = h'\n"
       "actor Main\n"
@@ -9282,7 +9282,7 @@ TEST_F(CodegenTest, TraceIsoBesideTrnIsMutableInFallback)
     SetUp();
 
     std::string src = std::string(
-      "class G[A]\n"
+      "class G[A: #any*]\n"
       "trait T\n"
       "class K is T\n"
       "  var s: String ref = String\n"
@@ -9322,7 +9322,7 @@ TEST_F(CodegenTest, TraceIsoBesideTrnIsMutableInFallback)
 TEST_F(CodegenTest, TraceEveryHolderDefaultsToOpaqueWhenTypeArgsDiffer)
 {
   const char* src =
-    "class H[A]\n"
+    "class H[A: #any*]\n"
     "class C1\n"
     "  var s: String ref = String\n"
     "class C2\n"
@@ -9368,13 +9368,13 @@ TEST_F(CodegenTest, TraceMarksDifferingTypeArgs)
 {
   const char* src =
     "type SE is String iso^\n"
-    "class G1[A]\n"
-    "class G2[A]\n"
-    "class G3[A]\n"
-    "class G4[A]\n"
+    "class G1[A: #any*]\n"
+    "class G2[A: #any*]\n"
+    "class G3[A: #any*]\n"
+    "class G4[A: #any*]\n"
     "class G5[A]\n"
-    "class G6[A]\n"
-    "class G7[A]\n"
+    "class G6[A: #any*]\n"
+    "class G7[A: #any*]\n"
     "class G8[A]\n"
     "type G6T is G6[String iso] tag\n"
     "class Hold\n"
@@ -9459,9 +9459,9 @@ TEST_F(CodegenTest, TraceUnionOfIntersectionsInlineOrHolderFunction)
 TEST_F(CodegenTest, TraceIntersectionKeepsInlineTraceWhenTypeArgsDiffer)
 {
   const char* src =
-    "trait Tr[A]\n"
-    "trait R2[A]\n"
-    "class K[A] is (Tr[A] & R2[A])\n"
+    "trait Tr[A: #any*]\n"
+    "trait R2[A: #any*]\n"
+    "class K[A: #any*] is (Tr[A] & R2[A])\n"
     "  var s: String ref = String\n"
     "class Hold\n"
     "  var early: (K[String iso^] tag | None) = None\n"
@@ -11723,7 +11723,7 @@ TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
       "class Foo\n"
       "class Bar\n"
       "class Baz\n"
-      "class G[X]\n"
+      "class G[X: #any*]\n"
       "trait tag I\n"
       "  be take(x: (Foo iso | Bar val | Baz iso))\n"
       "actor A is I\n"

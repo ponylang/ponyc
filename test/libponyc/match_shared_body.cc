@@ -211,7 +211,7 @@ TEST_F(MatchSharedBodyTest, ReportsAnErrorForEachTypeArgument)
 {
   const char* src =
     "class X\n"
-    "class G[A]\n"
+    "class G[A: #any*]\n"
     "primitive P\n"
     "  fun f[A](n: U8, x: (G[X iso^] ref | A)): G[X iso^] ref ? =>\n"
     "    match n\n"

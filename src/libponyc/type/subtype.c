@@ -206,8 +206,8 @@ static void cap_not_in_constraint_frame(ast_t* sub, ast_t* super,
 // type doesn't. constraint_member_compare in guard.c has the same rule.
 static check_cap_t check_cap_for_super(ast_t* super, check_cap_t check_cap)
 {
-  return ((check_cap == CHECK_CAP_EQ) && is_bare_cap_set(super)) ?
-    CHECK_CAP_EQ_EXACT_EPH : check_cap;
+  (void)super;
+  return (check_cap == CHECK_CAP_EQ) ? CHECK_CAP_EQ_EXACT_EPH : check_cap;
 }
 
 static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
@@ -5319,6 +5319,18 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   return ok;
 }
 
+static bool isect_has_bare_cap_set(ast_t* isect)
+{
+  for(ast_t* child = ast_child(isect); child != NULL;
+    child = ast_sibling(child))
+  {
+    if((ast_id(child) == TK_NOMINAL) && is_bare_cap_set(child))
+      return true;
+  }
+
+  return false;
+}
+
 static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -5349,6 +5361,11 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     case TK_ISECTTYPE:
     {
       ast_t* def = (ast_t*)ast_data(sub);
+
+      // A capability set without a type doesn't limit the type, so the other
+      // members decide.
+      if(isect_has_bare_cap_set(super))
+        return is_x_sub_isect(sub, super, check_cap, errorf, opt);
 
       if(ast_id(def) == TK_STRUCT)
       {
