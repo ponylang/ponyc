@@ -112,12 +112,6 @@ class CommandParser
           try
             match \exhaustive\ _spec.commands()(token)?
             | let cs: CommandSpec box =>
-              // check args and assign defaults
-              match _check_args(options, args, envsmap, arg_pos)
-              | let se: SyntaxError =>
-                return se
-              end
-
               return CommandParser._sub(cs, this).
                 _parse_command(tokens, options, args, envsmap, opt_stop)
             end
@@ -167,8 +161,14 @@ class CommandParser
       return Help.general(_root_spec())
     end
 
-    // check args and assign defaults
-    match _check_args(options, args, envsmap, arg_pos)
+    // Options of this command and its parents can be anywhere on the command
+    // line. Now that all of it is parsed, assign defaults to the missing ones.
+    match _check_options(options, envsmap)
+    | let se: SyntaxError =>
+      return se
+    end
+
+    match _check_args(args, arg_pos)
     | let se: SyntaxError =>
       return se
     end
@@ -181,14 +181,17 @@ class CommandParser
     // A successfully parsed and populated leaf Command.
     Command._create(_spec, _fullname(), consume options, args)
 
-  fun _check_args(
+  fun _check_options(
     options: Map[String,Option] ref,
-    args: Map[String,Arg] ref,
-    envsmap: Map[String, String] box,
-    arg_pos': USize)
-    : (SyntaxError | USize)
+    envsmap: Map[String, String] box)
+    : (SyntaxError | None)
   =>
-    var arg_pos = arg_pos'
+    match _parent
+    | let p: CommandParser box =>
+      match p._check_options(options, envsmap)
+      | let se: SyntaxError => return se
+      end
+    end
 
     // Fill in option values from env or from coded defaults.
     for os in _spec.options().values() do
@@ -224,6 +227,13 @@ class CommandParser
       end
     end
 
+  fun _check_args(
+    args: Map[String,Arg] ref,
+    arg_pos': USize)
+    : (SyntaxError | None)
+  =>
+    var arg_pos = arg_pos'
+
     // Check for missing args and error if found.
     while arg_pos < _spec.args().size() do
       try
@@ -239,7 +249,7 @@ class CommandParser
       end
       arg_pos = arg_pos + 1
     end
-    arg_pos
+    None
 
   fun _parse_long_option(
     token: String,
