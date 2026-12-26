@@ -16,11 +16,18 @@ PONY_EXTERN_C_BEGIN
 bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type);
 
 /**
- * Whether `type` is a tuple, or a union that is stored as a tuple, directly or
- * through type aliases. If a type argument makes it one, code generation finds
- * it.
+ * Checks `type` where an FFI call can't have a tuple. Returns false and adds an
+ * error at `at` to `frame` if `type` is:
+ * - a tuple, or a union that is stored as one. The error is `tuple_error`.
+ * - a union for which type_storage_undecided is true. The error is the one from
+ *   type_storage_undecided_error.
+ *
+ * Returns true for a type parameter, and for a union for which is_type_closed
+ * is false. After reification, reach reports an undecided union, and code
+ * generation reports a tuple.
  */
-bool ffi_is_tuple(ast_t* type, pass_opt_t* opt);
+bool ffi_type_ok(errorframe_t* frame, ast_t* at, ast_t* type,
+  const char* tuple_error, pass_opt_t* opt);
 
 bool expr_ffi(pass_opt_t* opt, ast_t* ast);
 

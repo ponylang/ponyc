@@ -172,6 +172,13 @@ void type_use_storage(ast_t** astp, pass_opt_t* opt);
 bool type_storage_undecided(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Adds to `frame` the error for `type`, a union for which
+ * type_storage_undecided is true. `at` is where the error goes.
+ */
+void type_storage_undecided_error(errorframe_t* frame, ast_t* at, ast_t* type,
+  pass_opt_t* opt);
+
+/**
  * If type_use_storage replaced a union with the tuple type `type`, that union.
  * Otherwise NULL. Its members are the tuple types as they were, without
  * aliases or unions among them. `type` owns it.

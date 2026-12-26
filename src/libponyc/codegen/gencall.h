@@ -64,6 +64,15 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern,
 LLVMValueRef gen_ffi(compile_t* c, ast_t* ast);
 
 /**
+ * Returns false and reports an error at `arg` if `type` is a tuple, or a union
+ * that is stored as one. `arg` is an argument of an FFI call or the value of an
+ * iftype branch in one, and `type` is its reified type. Before reification,
+ * ffi_type_ok accepts a type parameter and a union for which is_type_closed is
+ * false. This check finds the tuples among them.
+ */
+bool gencall_ffi_arg_ok(compile_t* c, ast_t* arg, ast_t* type);
+
+/**
  * Makes `func`, a Pony function that C can call, extend its result as C expects
  * for the Pony type `type`.
  */

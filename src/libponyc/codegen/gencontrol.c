@@ -239,6 +239,21 @@ LLVMValueRef gen_iftype(compile_t* c, ast_t* ast)
     compile_type_t* c_t = (compile_type_t*)t->c_type;
     ast_t* branch_type = deferred_reify(reify, ast_type(branch), c->opt);
 
+    if(ast_checkflag(ast, AST_FLAG_FFI_BRANCHES))
+    {
+      ast_t* result = branch;
+
+      while(ast_id(result) == TK_SEQ)
+        result = ast_childlast(result);
+
+      if(!gencall_ffi_arg_ok(c, result, branch_type))
+      {
+        ast_free_unattached(branch_type);
+        ast_free_unattached(type);
+        return NULL;
+      }
+    }
+
     if((LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMIntegerTypeKind) &&
       ffi_void_star_param(t->ast, branch_type))
     {

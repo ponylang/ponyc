@@ -1171,6 +1171,214 @@ TEST_F(CodegenFFITest, TupleTypeArgumentAfterEllipsis)
 }
 
 
+TEST_F(CodegenFFITest, TupleTypeArgumentForDeclaredParameter)
+{
+  // The argument is a tuple only after reification.
+  for(const char* arg : {
+    "P.f[(U32, U32)]((1, 2))",
+    "P.f[Pair]((1, 2))",
+    "P.r[((String ref, U32) | (String val, U32))]((String, 2))",
+    "P.u[(U32, U32), (Any val, U32)]((1, 2))",
+    "P.i[(U32, U32)]((1, 2))",
+    "P.s[(U32, U32)]((1, 2))",
+    "P.c[(U32, U32)]((1, 2), true)",
+    "P.v[(U32, U32)]((1, 2))",
+    "P.t[U16, (U32, U32)](Array[U16], (1, 2))",
+    "P.t2[U16, (U32, U32)](Array[U16], (1, 2))",
+    "P.t3[U32, (U32, U32)](Array[U32], (1, 2))",
+    "Q[(U32, U32)]((1, 2)).f()"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("use @foo[None](x: Any val)\n"
+      "use @bar[None](x: Any val, ...)\n"
+      "use @either[None](x: (Array[U8] box | Any val))\n"
+      "use @read[None](x: Any box)\n"
+      "use @\"llvm.donothing\"[None](x: Any val)\n"
+      "type Pair is (U32, U32)\n"
+      "primitive P\n"
+      "  fun f[A: Any val](a: A) => @foo(a)\n"
+      "  fun u[A: Any val, B: Any val](a: A) =>\n"
+      "    let ab: (A | B) = a\n"
+      "    @foo(ab)\n"
+      "  fun i[A: Any val](a: A) => @\"llvm.donothing\"(a)\n"
+      "  fun s[A: Any val](a: A) => @foo((None; a))\n"
+      "  fun c[A: Any val](a: A, b: Bool) => @foo(if b then a else a end)\n"
+      "  fun v[A: Any val](a: A) => @bar(a, U32(1))\n"
+      // The type of both branches together doesn't fit the parameter.
+      "  fun t[A: Any #read, B: Any val](a: Array[A] ref, b: B) =>\n"
+      "    @either(iftype A <: U8 then a else b end)\n"
+      "  fun t2[A: Any #read, B: Any val](a: Array[A] ref, b: B) =>\n"
+      "    @either(iftype A <: U32 then \"\" else\n"
+      "      iftype A <: U8 then a else b end end)\n"
+      "  fun t3[A: Any #read, B: Any val](a: Array[A] ref, b: B) =>\n"
+      "    @either(iftype A <: U32 then b else\n"
+      "      iftype A <: U8 then a else b end end)\n"
+      "  fun r[A: Any #read](a: A) => @read(a)\n"
+      "class Q[A: Any val]\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun f() => @foo(_a)\n"
+      "actor Main\n"
+      "  new create(env: Env) => ") + arg;
+
+    TEST_ERRORS_1(src.c_str(), "cannot pass tuples as FFI arguments");
+  }
+}
+
+
+TEST_F(CodegenFFITest, OpenUnionIsATuple)
+{
+  static const char* const calls[][2] =
+  {
+    {"P.any[U32, Any val]((U32(1), 2))", "cannot pass tuples as FFI arguments"},
+    {"P.rest[U32, Any val]((U32(1), 2))",
+      "cannot pass tuples as FFI arguments"},
+    {"P.result[U32, Any val]()", "an FFI function cannot return a tuple"},
+    {"C.any((\"\", 2))", "cannot pass tuples as FFI arguments"},
+    {"C.rest((\"\", 2))", "cannot pass tuples as FFI arguments"},
+    {"P.branch[U16, U32, Any val](Array[U16], (U32(1), 2))",
+      "cannot pass tuples as FFI arguments"}
+  };
+
+  for(const auto& call : calls)
+  {
+    std::string src = std::string(
+      "use @any[None](x: Any box)\n"
+      "use @rest[None](x: U32, ...)\n"
+      "use @number[U32]()\n"
+      "use @either[None](x: (Array[U8] box | Any val))\n"
+      "type U[A: Any val, B: Any val] is ((A, U32) | (B, U32))\n"
+      "class C\n"
+      "  fun box any(u: ((this->String ref, U32) | (String val, U32))) =>\n"
+      "    @any(u)\n"
+      "  fun box rest(u: ((this->String ref, U32) | (String val, U32))) =>\n"
+      "    @rest(1, u)\n"
+      "primitive P\n"
+      "  fun any[A: Any val, B: Any val](u: U[A, B]) => @any(u)\n"
+      "  fun rest[A: Any val, B: Any val](u: U[A, B]) => @rest(1, u)\n"
+      "  fun result[A: Any val, B: Any val]() => @number[U[A, B]]()\n"
+      "  fun branch[A: Any #read, B: Any val, D: Any val](a: Array[A] ref,\n"
+      "    u: U[B, D]) =>\n"
+      "    @either(iftype A <: U8 then a else u end)\n"
+      "actor Main\n"
+      "  new create(env: Env) => ") + call[0];
+
+    SCOPED_TRACE(call[0]);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), call[1]);
+  }
+}
+
+
+TEST_F(CodegenFFITest, OpenUnionIsNotATuple)
+{
+  // No tuple in the union includes the other, so it's behind a pointer.
+  const char* src =
+    "use @any[None](x: Any val)\n"
+    "use @rest[None](x: U32, ...)\n"
+    "use @number[U32]()\n"
+    "type U[A: Any val, B: Any val] is ((A, U32) | (B, U32))\n"
+    "primitive P\n"
+    "  fun any[A: Any val, B: Any val](u: U[A, B]) => @any(u)\n"
+    "  fun rest[A: Any val, B: Any val](u: U[A, B]) => @rest(1, u)\n"
+    "  fun result[A: Any val, B: Any val]() => @number[U[A, B]]()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.any[U32, None]((U32(1), 2))\n"
+    "    P.rest[U32, None]((U32(1), 2))\n"
+    "    P.result[U32, None]()";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(CodegenFFITest, ErrorInUnusedMatchCaseIsReportedOnce)
+{
+  // The program has a box and a val copy of f, with the same match in each.
+  const char* src =
+    "use @foo[None](x: Any val)\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A, x: (U8 | None)) =>\n"
+    "    match x | let y: U8 => @foo(a) end\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[(U32, U32)]((1, 2), None)";
+
+  TEST_ERRORS_1(src, "cannot pass tuples as FFI arguments");
+}
+
+
+TEST_F(CodegenFFITest, TupleInIftypeBranchErrorIsAtTheValue)
+{
+  const char* src =
+    "use @either[None](x: (Array[U8] box | Any val))\n"
+    "primitive P\n"
+    "  fun t[A: Any #read, B: Any val](a: Array[A] ref, b: B) =>\n"
+    "    @either(iftype A <: U8 then a else\n"
+    "      None\n"
+    "      b end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.t[U16, (U32, U32)](Array[U16], (1, 2))";
+
+  TEST_ERRORS_1(src, "cannot pass tuples as FFI arguments");
+  DO(check_error_info(0, 6, 7, "argument type is (U32 val, U32 val)", 6, 7));
+}
+
+
+TEST_F(CodegenFFITest, TypeParamForDeclaredParameter)
+{
+  // Nothing generates the call in g for a tuple, or the branch with the tuple
+  // in t. The tuples in w and i have a wider type, and the ones in the unions
+  // are behind a pointer. The call in o isn't an FFI call. In c, and in the
+  // inner iftype in n, a branch with a tuple runs, but the type of the branches
+  // together fits the parameter.
+  const char* src =
+    "use @foo[None](x: Any val)\n"
+    "use @either[None](x: (Array[U8] box | Any val))\n"
+    "class val C\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) => @foo(a)\n"
+    "  fun g[A: Any val](a: A) => iftype A <: U32 then @foo(a) end\n"
+    "  fun w[A: Any val](a: A) =>\n"
+    "    let b: Any val = a\n"
+    "    @foo(b)\n"
+    "  fun i[A, B: Any val](a: A, b: B) =>\n"
+    "    @foo(iftype A <: Any val then consume a else b end)\n"
+    "  fun t[A: Any #read, B: Any val](a: Array[A] ref, b: B) =>\n"
+    "    @either(iftype A <: U8 then a else b end)\n"
+    "  fun c[A: Any val, B: Any val](a: A) =>\n"
+    "    @foo(iftype B <: U8 then \"\" else a end)\n"
+    "  fun take(x: (Array[U8] box | Any val)) => None\n"
+    "  fun o[A: Any #read, B: Any val](a: Array[A] ref, b: B) =>\n"
+    "    take(iftype A <: U8 then a else b end)\n"
+    "  fun n[A: Any #read, B: Any val, D: Any val](a: Array[A] ref, b: B) =>\n"
+    "    @either(iftype A <: U8 then a else\n"
+    "      iftype D <: U8 then \"\" else b end end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](1)\n"
+    "    P.f[None](None)\n"
+    "    P.f[C](C)\n"
+    "    P.f[(U32 | None)](1)\n"
+    "    P.f[((U32, U32) | None)]((1, 2))\n"
+    "    P.g[U32](1)\n"
+    "    P.g[(U32, U32)]((1, 2))\n"
+    "    P.w[(U32, U32)]((1, 2))\n"
+    "    P.i[(U32, U32), U8]((1, 2), 3)\n"
+    "    P.t[U8, (U32, U32)](Array[U8], (1, 2))\n"
+    "    P.c[(U32, U32), U16]((1, 2))\n"
+    "    P.o[U16, (U32, U32)](Array[U16], (1, 2))\n"
+    "    P.n[U16, (U32, U32), U16](Array[U16], (1, 2))";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(CodegenFFITest, TypeArgumentMakesUnionATuple)
 {
   static const char* const calls[][2] =

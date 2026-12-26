@@ -1061,7 +1061,7 @@ static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
   }
 }
 
-static bool is_type_closed(ast_t* type, pass_opt_t* opt)
+bool is_type_closed(ast_t* type, pass_opt_t* opt)
 {
   return is_type_closed_rec(type, NULL, opt);
 }

@@ -7,6 +7,7 @@
 #include "../pkg/ifdef.h"
 #include "../pass/expr.h"
 #include "../type/alias.h"
+#include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/viewpoint.h"
@@ -136,31 +137,65 @@ static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
   ast_free_unattached(a_seen);
 }
 
-bool ffi_is_tuple(ast_t* type, pass_opt_t* opt)
+bool ffi_type_ok(errorframe_t* frame, ast_t* at, ast_t* type,
+  const char* tuple_error, pass_opt_t* opt)
 {
-  if(ast_id(type) == TK_TUPLETYPE)
-    return true;
+  bool is_tuple = false;
 
-  ast_t* stored = type_with_storage(type, opt);
-
-  if(stored != NULL)
+  switch(ast_id(type))
   {
-    bool r = ast_id(stored) == TK_TUPLETYPE;
-    ast_free_unattached(stored);
-    return r;
+    case TK_TUPLETYPE:
+      is_tuple = true;
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool r = ffi_type_ok(frame, at, unfolded, tuple_error, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      if(!is_type_closed(type, opt))
+        return true;
+
+      if(type_storage_undecided(type, opt))
+      {
+        type_storage_undecided_error(frame, at, type, opt);
+        return false;
+      }
+
+      ast_t* stored = type_with_storage(type, opt);
+      is_tuple = (stored != NULL) && (ast_id(stored) == TK_TUPLETYPE);
+      ast_free_unattached(stored);
+      break;
+    }
+
+    default: {}
   }
 
-  if(ast_id(type) != TK_TYPEALIASREF)
-    return false;
+  if(is_tuple)
+    ast_error_frame(frame, at, "%s", tuple_error);
 
-  ast_t* unfolded = typealias_unfold(type);
+  return !is_tuple;
+}
 
-  if(unfolded == NULL)
-    return false;
+static bool report_ffi_type_ok(pass_opt_t* opt, ast_t* at, ast_t* type,
+  const char* tuple_error)
+{
+  errorframe_t frame = NULL;
 
-  bool r = ffi_is_tuple(unfolded, opt);
-  ast_free_unattached(unfolded);
-  return r;
+  if(ffi_type_ok(&frame, at, type, tuple_error, opt))
+    return true;
+
+  errorframe_report(&frame, opt->check.errors);
+  return false;
 }
 
 static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
@@ -172,6 +207,11 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
   AST_GET_CHILDREN(call, call_name, call_ret_typeargs, args, named_args, call_error);
   AST_GET_CHILDREN(decl, decl_name, decl_ret_typeargs, params, named_params,
     decl_error);
+
+  static const char* const arg_tuple_error =
+    "cannot pass tuples as FFI arguments";
+  static const char* const ret_tuple_error =
+    "an FFI function cannot return a tuple";
 
   // Check args vs params
   ast_t* param = ast_child(params);
@@ -192,11 +232,9 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     if(is_typecheck_error(arg_type))
       return false;
 
-    if(ffi_is_tuple(arg_type, opt) || ffi_is_tuple(p_type, opt))
-    {
-      ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
+    if(!report_ffi_type_ok(opt, arg, arg_type, arg_tuple_error) ||
+      !report_ffi_type_ok(opt, arg, p_type, arg_tuple_error))
       return false;
-    }
 
     // As for any other call, a value that nothing else refers to, such as a new
     // object, can go to a parameter with a weaker capability.
@@ -289,12 +327,9 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
       return false;
     }
 
-    // If this is a type parameter, code generation checks its type argument.
-    if((a_type != NULL) && ffi_is_tuple(a_type, opt))
-    {
-      ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
+    if((a_type != NULL) &&
+      !report_ffi_type_ok(opt, arg, a_type, arg_tuple_error))
       return false;
-    }
   }
 
   // Check return types
@@ -305,21 +340,14 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
   bool intrinsic = !strncmp(f_name, "llvm.", 5) ||
     !strncmp(f_name, "internal.", 9);
 
-  if(!intrinsic && ffi_is_tuple(decl_ret_type, opt))
-  {
-    ast_error(opt->check.errors, decl_ret_type, "an FFI function cannot return "
-      "a tuple");
+  if(!intrinsic &&
+    !report_ffi_type_ok(opt, decl_ret_type, decl_ret_type, ret_tuple_error))
     return false;
-  }
 
   // The return type at the call site might be different from declaration
-  if(!intrinsic &&
-    (call_ret_type != NULL) && ffi_is_tuple(call_ret_type, opt))
-  {
-    ast_error(opt->check.errors, call_ret_type, "an FFI function cannot return "
-      "a tuple");
+  if(!intrinsic && (call_ret_type != NULL) &&
+    !report_ffi_type_ok(opt, call_ret_type, call_ret_type, ret_tuple_error))
     return false;
-  }
 
   // Return types at the call site completely override any types
   // found at the declaration

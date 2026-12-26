@@ -309,7 +309,7 @@ typedef struct { void* string; uint64_t number; } pair_t;
 uint64_t number(pair_t t) { return t.number; }
 ```
 
-You can't pass such a union to a C function with `@` any more, or get one as the result. `ponyc` reports the same errors as for a tuple: "cannot pass tuples as FFI arguments" and "an FFI function cannot return a tuple". C got a pointer to a boxed tuple before. Pass a class, a `struct` or separate arguments instead:
+You can't pass such a union to a C function with `@` any more, or get one as the result. `ponyc` reports the same errors as for a tuple: "cannot pass tuples as FFI arguments" and "an FFI function cannot return a tuple". In generic code, you get the error if the type arguments make the union a tuple. C got a pointer to a boxed tuple before. Pass a class, a `struct` or separate arguments instead:
 
 ```pony
 // Before
@@ -337,7 +337,7 @@ interface val Grow2[A]
 type Either is ((Grow1[U8], String) | (Grow2[U8], String))
 ```
 
-If the program has a value of the type `Either`, such as a capture in a `match`, you get the error "can't compile this type: the compiler can't decide whether one of the tuples in the union includes all the others, and that decides how a value is stored". To fix it, use the same interface in both tuples, or a class in place of one of the tuples.
+If the program has a value of the type `Either`, such as a capture in a `match`, you get the error "can't compile this type: the compiler can't decide whether one of the tuples in the union includes all the others, and that decides how a value is stored". You also get it for an FFI call with that type, even in a method that the program never calls. To fix it, use the same interface in both tuples, or a class in place of one of the tuples.
 
 You can also get the error "can't compile this type: the program also uses a type that only differs from it in a '^', and that decides how a value is stored". That happens if a program uses a generic class with type arguments that only differ in a `^`, such as `K[String iso]` and `K[String iso^]`, both in tuples of such a union, and only one of the two fits an interface in the union. Such a program could read wrong memory before, but some of them worked. To fix it, use the same type argument in both places.
 

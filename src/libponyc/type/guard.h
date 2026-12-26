@@ -38,6 +38,13 @@ guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b);
 guard_rel_t guard_rel_or(guard_rel_t a, guard_rel_t b);
 
 /**
+ * Whether `type` holds no type parameter and no `this` viewpoint once its
+ * aliases are unfolded. A type argument that an alias doesn't use, and a `this`
+ * viewpoint that simplifies away, don't count.
+ */
+bool is_type_closed(ast_t* type, pass_opt_t* opt);
+
+/**
  * Three-valued compatibility outcome for checking whether an iftype method
  * specialization conforms to a candidate or actual methodgroup default.
  */

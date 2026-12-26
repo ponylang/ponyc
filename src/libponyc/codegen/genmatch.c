@@ -1793,6 +1793,9 @@ static bool case_body(compile_t* c, ast_t* match, bool polls_branches,
   if(body_value == GEN_NOVALUE)
     return true;
 
+  if(body_value == NULL)
+    return false;
+
   bool needed = is_result_needed(body, c->opt);
   if(needed)
   {

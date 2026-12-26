@@ -284,8 +284,9 @@ TEST_F(FFITest, UnionStoredAsTupleArgument)
     // The declaration has the type of the union, or a wider one.
     "@foo(u)",
     "@any(u)",
-    // The argument is a pointer, and the parameter isn't.
     "@foo(w)",
+    // Only the parameter has the type of the union.
+    "@foo(U8(1))",
     "@rest(1, u)",
     "@rest(1, s)",
     NULL
@@ -348,6 +349,136 @@ TEST_F(FFITest, UnionOfTuplesStoredAsPointer)
     "    let n: OrNone = None\n"
     "    @foo(p, n)\n"
     "    @rest(1, p, n)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+// The subtype checks between these two tuples stop without an answer.
+#define UNDECIDED_UNION \
+  "interface Grow1[T]\n" \
+  "  fun f(x: Grow1[Array[T]])\n" \
+  "interface Grow2[T]\n" \
+  "  fun f(x: Grow2[Array[T]])\n" \
+  "type Undecided is ((U8, Array[Grow1[U8]] val) |\n" \
+  "  (U8, Array[Grow2[U8]] val))\n"
+
+static std::string undecided_union_call(const char* call)
+{
+  // Nothing calls the function that has the FFI call.
+  return std::string(
+    "use @param[None](x: Undecided)\n"
+    "use @any[None](x: Any val)\n"
+    "use @either[None](x: (Array[U8] box | Any val))\n"
+    "use @rest[None](x: U32, ...)\n"
+    "use @result[Undecided]()\n"
+    "use @number[U32]()\n"
+    "use @\"llvm.donothing\"[None](x: Any val)\n") +
+    UNDECIDED_UNION
+    "primitive P\n"
+    "  fun f[A: Any #read](a: Array[A] ref, u: Undecided) =>\n"
+    "    " + call + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+}
+
+TEST_F(FFITest, UndecidedUnionOfTuples)
+{
+  for(const char* call : {
+    "@param(u)",
+    "@param(U8(1))",
+    "@any(u)",
+    "@rest(1, u)",
+    "@result()",
+    "@number[Undecided]()",
+    "@\"llvm.donothing\"(u)"})
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(undecided_union_call(call).c_str(), "can't decide whether "
+      "one of the tuples in the union includes all the others");
+  }
+}
+
+
+TEST_F(FFITest, UndecidedUnionOfTuplesInIftypeBranch)
+{
+  TEST_ERROR_FRAME(
+    undecided_union_call("@either(iftype A <: U8 then a else u end)").c_str(),
+    "argument not a assignable to parameter",
+    "can't compile this type: the compiler can't decide whether one of the "
+    "tuples in the union includes all the others, and that decides how a value "
+    "is stored");
+}
+
+
+TEST_F(FFITest, ClosedUnionInAnAlias)
+{
+  // The type parameter isn't in the union once the aliases are unfolded.
+  for(const char* type : {"(P[A] | (C val, U32))",
+    "((R[A], U32) | (C val, U32))"})
+  {
+    std::string src = std::string(
+      "use @number[U32]()\n"
+      "class C\n"
+      "type P[X] is (C ref, U32)\n"
+      "type R[X] is C ref\n"
+      "primitive Q\n"
+      "  fun f[A]() => @number[") + type + "]()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "an FFI function cannot return a tuple");
+  }
+}
+
+
+TEST_F(FFITest, UndecidedUnionBehindPointer)
+{
+  // The union has a member that isn't a tuple, so it's stored as a pointer
+  // whatever the answer is. The result of an intrinsic can be a tuple, so its
+  // type isn't checked.
+  const char* src =
+    "use @rest[None](x: U32, ...)\n"
+    "use @\"llvm.foo\"[Undecided]()\n"
+    UNDECIDED_UNION
+    "primitive P\n"
+    "  fun f(u: (Undecided | None)) => @rest(1, u)\n"
+    "  fun g() => @\"llvm.foo\"()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(FFITest, OpenUnionOfTuples)
+{
+  // Code generation checks these unions, after reification.
+  const char* src =
+    "use @any[None](x: Any box)\n"
+    "use @rest[None](x: U32, ...)\n"
+    "use @number[U32]()\n"
+    UNDECIDED_UNION
+    "type U[A: Any val, B: Any val] is ((A, U32) | (B, U32))\n"
+    "class C\n"
+    "  fun box f(u: ((this->String ref, U32) | (String val, U32))) =>\n"
+    "    @any(u)\n"
+    "    @rest(1, u)\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](u: ((A, U32) | (B, U32)), a: U[A, B]) =>\n"
+    "    @any(u)\n"
+    "    @rest(1, u, a)\n"
+    "    @number[U[A, B]]()\n"
+    "  fun g[A: Any val](u: ((A, Array[Grow1[U8]] val) |\n"
+    "    (A, Array[Grow2[U8]] val))) =>\n"
+    "    @rest(1, u)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
 
   TEST_COMPILE(src);
 }
