@@ -644,6 +644,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters ([PR #8816](https://github.com/ponylang/ponyc/pull/8816))
 - Fix release builds rejecting classes that implement a `\noalloc\` trait behaviour ([PR #8819](https://github.com/ponylang/ponyc/pull/8819))
 - Fix a crash on a call after a field's `consume` when a constraint rules out a type ([PR #8826](https://github.com/ponylang/ponyc/pull/8826))
+- Alias non-last tuple elements so earlier elements cannot mutate a `val` ([PR #8833](https://github.com/ponylang/ponyc/pull/8833))
 
 ### Added
 
@@ -795,6 +796,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Use one capability for `this` when calling a method on a union ([PR #8726](https://github.com/ponylang/ponyc/pull/8726))
 - Reject calls on an intersection with different kinds of methods ([PR #8764](https://github.com/ponylang/ponyc/pull/8764))
 - Require type arguments to have the same capabilities ([PR #8800](https://github.com/ponylang/ponyc/pull/8800))
+- Alias non-last tuple elements so earlier elements cannot mutate a `val` ([PR #8833](https://github.com/ponylang/ponyc/pull/8833))
 
 ## [0.78.2] - 2026-11-12
 
