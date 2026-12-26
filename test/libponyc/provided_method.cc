@@ -17,12 +17,6 @@
 class ProvidedMethodTest : public PassTest
 {
 protected:
-  virtual void SetUp()
-  {
-    PassTest::SetUp();
-    set_builtin(NULL);
-  }
-
   // For each error reported, the provider note it carries, or "" for none.
   std::vector<std::string> provided_notes()
   {
@@ -117,7 +111,7 @@ TEST_F(ProvidedMethodTest, ErrorInTraitLiteralReportedOnce)
     "trait T\n"
     "  fun m(): Any val =>\n"
     "    let v: U8 = 1\n"
-    "    object val fun k(): U8 => v.string() end\n";
+    "    object val fun k(): String => v.add(1) end\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));

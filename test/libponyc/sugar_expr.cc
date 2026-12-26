@@ -3312,26 +3312,29 @@ TEST_F(SugarExprTest, StringConcatChainFoldsForStringReceivers)
   // The test builtin's String has no add method.
   set_builtin(NULL);
 
+  std::string start =
+    "type S is String\n"
+    "interface HasAdd\n"
+    "  fun box add(that: String box): Stringable\n"
+    "class Foo[A: String val, I: (HasAdd val & String val)]\n"
+    "  let field: String = \"\"\n";
+  std::string chains = start;
+  std::string folded = start;
+
   for(const char** receiver = receivers; *receiver != NULL; receiver++)
   {
-    std::string prefix =
-      "type S is String\n"
-      "interface HasAdd\n"
-      "  fun box add(that: String box): Stringable\n"
-      "class Foo[A: String val, I: (HasAdd val & String val)]\n"
-      "  let field: String = \"\"\n"
-      "  fun f(param: String, alias: S, typeparam: A,\n"
+    std::string method = std::string("  fun f_") + *receiver +
+      "(param: String, alias: S, typeparam: A,\n"
       "    caps: (String val | String box), viewpoint: this->String ref,\n"
       "    isect: I)\n"
       "    : String\n"
       "  =>\n"
-      "    ";
-    std::string chain = prefix + *receiver + " + \"a\" + \"b\" + \"c\"\n";
-    std::string folded = prefix + *receiver + " + \"abc\"\n";
-
-    SCOPED_TRACE(*receiver);
-    TEST_EQUIV(chain.c_str(), folded.c_str());
+      "    " + *receiver;
+    chains += method + " + \"a\" + \"b\" + \"c\"\n";
+    folded += method + " + \"abc\"\n";
   }
+
+  TEST_EQUIV(chains.c_str(), folded.c_str());
 }
 
 
