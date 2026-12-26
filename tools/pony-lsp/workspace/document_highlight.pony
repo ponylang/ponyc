@@ -31,7 +31,14 @@ primitive DocumentHighlights
     - **Read (2)**: a reference token (field ref, var ref, param ref,
       function/behaviour/constructor call site, etc.).
     - **Text (1)**: function/method/type declarations and type references.
+
+    For a `this`, the result is each `this` that is written in the same method
+    or field.
     """
+    if node.id() == TokenIds.tk_this() then
+      return _ThisHighlights(node)
+    end
+
     let target =
       match \exhaustive\ _ResolveASTTarget(node)
       | let t: _ReferenceTarget => t
@@ -67,9 +74,9 @@ class ref _HighlightCollector is ASTVisitor
     _seen = Set[String].create()
 
   fun ref visit(ast: AST box): VisitResult =>
-    // Skip synthetic tk_this nodes: their definitions() resolve to the
-    // enclosing class entity, causing all implicit receivers inside a
-    // class to spuriously match when targeting that class.
+    // The definition of `this` is the type, but it doesn't name the type. The
+    // compiler also adds one to each use of a field or a method without a
+    // receiver.
     if ast.id() == TokenIds.tk_this() then
       return Continue
     end
