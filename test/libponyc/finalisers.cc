@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <string.h>
+
 #include <string>
 #include <platform.h>
 
@@ -2920,4 +2922,117 @@ TEST_F(FinalisersTest, SingleConcreteTypeUnionDiamondMemoization)
     "a message might be sent here"));
   TearDown();
   SetUp();
+}
+
+// The parts of a program that a match pattern in a _final can use.
+#define PATTERN_TYPES \
+  "actor A\n" \
+  "  be go() => None\n" \
+  "class Sends\n" \
+  "  let a: A\n" \
+  "  new create(a': A) => a = a'\n" \
+  "  fun eq(that: Sends box): Bool => a.go(); true\n" \
+  "class Creates\n" \
+  "  new create() => None\n" \
+  "  fun eq(that: Creates box): Bool => A; true\n" \
+  "class Calls\n" \
+  "  new create() => None\n" \
+  "  fun eq(that: Calls box): Bool =>\n" \
+  "    match Creates | Creates => true else false end\n" \
+  "class Pure\n" \
+  "  let n: U8\n" \
+  "  new create(n': U8) => n = n'\n" \
+  "  fun eq(that: Pure box): Bool => n == that.n\n" \
+  "interface Eq\n" \
+  "  fun eq(that: Eq box): Bool\n" \
+  "class Impl is Eq\n" \
+  "  new create() => None\n" \
+  "  fun eq(that: Eq box): Bool => true\n" \
+  "primitive Make\n" \
+  "  fun any(): Eq => Impl\n"
+
+TEST_F(FinalisersTest, EqOfPatternInFinalRejected)
+{
+  // A match runs the eq method of a value in a pattern.
+  const char* const bodies[][2] = {
+    {"match Sends(_a) | Sends(_a) => None end", "can"},
+    {"let s = Creates\n    match s | s => None end", "can"},
+    {"match Creates | (Creates) => None end", "can"},
+    {"match (U8(1), Creates) | (1, Creates) => None end", "can"},
+    {"match (U8(1), (Creates, U8(2)))"
+      " | (let x: U8, (Creates, 2)) => None end", "can"},
+    {"match U8(1) | 1 if match Creates | Creates => true else false end"
+      " => None end", "can"},
+    {"match Calls | Calls => None end", "can"},
+    {"match Make.any() | Make.any() => None end", "might"}};
+
+  for(auto& body : bodies)
+  {
+    std::string src = std::string(PATTERN_TYPES
+      "actor Main\n"
+      "  let _a: A = A\n"
+      "  new create(env: Env) => None\n"
+      "  fun _final() =>\n    ") + body[0] + "\n";
+    std::string info = std::string("a message ") + body[1] +
+      " be sent here, in the eq method of this pattern";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    const char* errs[] = {
+      "_final cannot create actors or send messages", NULL};
+    DO(test_expected_errors(src.c_str(), "final", errs));
+
+    bool found = false;
+
+    for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+      f = f->frame)
+      found |= strstr(f->msg, info.c_str()) != NULL;
+
+    ASSERT_TRUE(found);
+  }
+}
+
+TEST_F(FinalisersTest, EqOfTuplePatternInFinalErrorPosition)
+{
+  // The error is at the part of the pattern whose eq method sends.
+  const char* src =
+    PATTERN_TYPES
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun _final() =>\n"
+    "    match (Pure(1), Creates, Pure(1))\n"
+    "    | (Pure(1),\n"
+    "       Creates,\n"
+    "       Pure(1)) => None end\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+
+  errormsg_t* info = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, info);
+  ASSERT_STREQ("       Creates,", info->source);
+  ASSERT_EQ((void*)NULL, info->frame);
+}
+
+TEST_F(FinalisersTest, EqOfPatternInFinalAccepted)
+{
+  // These eq methods send nothing, or nothing runs them.
+  const char* const bodies[] = {
+    "match U8(1) | 1 => None | 2 => None end",
+    "match Pure(1) | Pure(2) => None end",
+    "match (Pure(1), true) | (Pure(2), true) => None | (_, false) => None end",
+    "match Creates | let c: Creates => None end",
+    "match Make | Make => None end"};
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string(PATTERN_TYPES
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun _final() =>\n    ") + body + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
 }

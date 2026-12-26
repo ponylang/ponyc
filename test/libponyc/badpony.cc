@@ -7639,6 +7639,48 @@ TEST_F(BadPonyTest, RuntimeOverrideDefaultsGenericConstructorOnPrimitive)
   TEST_COMPILE(src);
 }
 
+TEST_F(BadPonyTest, EqOfPatternInMainRuntimeOverrideDefaults)
+{
+  // A match runs the eq method of a value in a pattern, so what that calls has
+  // to be on a primitive.
+  const char* bodies[] = {
+    "match P | P => None end",
+    "match (U8(1), P) | (1, P) => None end"};
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "  new create() => None\n"
+      "  fun eq(that: C box): Bool => true\n"
+      "primitive P\n"
+      "  fun eq(that: P): Bool => C == C\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+      "    ") + body + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "the runtime_override_defaults method of the Main actor can only call "
+        "functions on primitives", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+
+  const char* accepted =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    match U8(1)\n"
+    "    | 0 => None\n"
+    "    | U8(3) => None\n"
+    "    end\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(accepted, "verify"));
+}
+
 TEST_F(BadPonyTest, RuntimeOverrideDefaultsGenericCallOnNonPrimitive)
 {
   const char* src =

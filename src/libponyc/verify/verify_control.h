@@ -15,6 +15,11 @@ bool verify_try(pass_opt_t* opt, ast_t* ast);
 void verify_repeat(ast_t* ast);
 bool verify_disposing_block(ast_t* ast);
 
+/** Record the error and send flags of a case. The eq method of a pattern might
+ * send a message.
+ */
+void verify_case(pass_opt_t* opt, ast_t* ast);
+
 PONY_EXTERN_C_END
 
 #endif

@@ -10,6 +10,7 @@
 #include "../type/typeparam.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
+#include "../expr/match.h"
 #include "../reach/reach.h"
 #include "traits.h"
 #include "../../libponyrt/mem/pool.h"
@@ -65,11 +66,11 @@ typedef struct open_visited_t
 } open_visited_t;
 
 // The check of one _final. `stopped` is true once a type is over reach's limit,
-// until the end of the call, addressof or FFI call in the _final that this
-// comes from. Then the type arguments of some method keep growing, and looking
-// at the other methods that it uses could take forever.
+// until the end of the call, addressof, FFI call or case in the _final that
+// this comes from. Then the type arguments of some method keep growing, and
+// looking at the other methods that it uses could take forever.
 //
-// Each call, addressof and FFI call in the _final is checked with
+// Each call, addressof, FFI call and case in the _final is checked with
 // TYPEARGS_OF_TYPE first. If something can send then, there's a second check
 // with TYPEARGS_ALL. The first check is needed because it can accept what the
 // second one can't: with the type arguments in place, a branch that never runs
@@ -91,6 +92,17 @@ typedef struct final_check_t
 
 static int check_body_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
   bool in_final);
+
+// What visit_value_patterns gets for a case. `result` has the FINAL_* flags for
+// the parts of the pattern so far.
+typedef struct case_send_ctx_t
+{
+  pass_opt_t* opt;
+  final_check_t* check;
+  int result;
+} case_send_ctx_t;
+
+static bool show_pattern_send(ast_t* pattern, void* arg);
 
 // Whether `ast` is a call, or an addressof on a method, which C can call.
 static bool runs_method(ast_t* ast)
@@ -115,7 +127,8 @@ static bool runs_method(ast_t* ast)
 // Whether the check decides if `ast` itself sends, and marks it.
 static bool is_checked(ast_t* ast)
 {
-  return runs_method(ast) || (ast_id(ast) == TK_FFICALL);
+  return runs_method(ast) || (ast_id(ast) == TK_FFICALL) ||
+    (ast_id(ast) == TK_CASE);
 }
 
 // A node that is_checked and doesn't send has no mark, and its receiver or an
@@ -140,7 +153,14 @@ static bool omits_argument(ast_t* ast)
   return false;
 }
 
-static void show_send(pass_opt_t* opt, ast_t* ast)
+// Reports the parts of the pattern of `ast`, a case, whose eq method can send.
+static void show_case_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
+{
+  case_send_ctx_t ctx = {opt, check, FINAL_NO_SEND};
+  visit_value_patterns(ast_child(ast), show_pattern_send, &ctx);
+}
+
+static void show_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 {
   // In an iftype whose branch is decided here, only that branch can send.
   if(ast_id(ast) == TK_IFTYPE_SET)
@@ -149,7 +169,7 @@ static void show_send(pass_opt_t* opt, ast_t* ast)
 
     if(taken != NULL)
     {
-      show_send(opt, taken);
+      show_send(opt, taken, check);
       return;
     }
   }
@@ -159,13 +179,16 @@ static void show_send(pass_opt_t* opt, ast_t* ast)
   while(child != NULL)
   {
     if(look_in(child))
-      show_send(opt, child);
+      show_send(opt, child, check);
 
     child = ast_sibling(child);
   }
 
-  if(is_checked(ast))
+  if(ast_id(ast) == TK_CASE)
   {
+    if(ast_cansend(ast) || ast_mightsend(ast))
+      show_case_send(opt, ast, check);
+  } else if(is_checked(ast)) {
     // The default arguments of the method that runs aren't in the call.
     const char* where = omits_argument(ast) ?
       ", or in a default argument that this call runs" : "";
@@ -909,6 +932,76 @@ static target_status_t collect_concrete_targets(target_collect_ctx_t* ctx,
   }
 }
 
+// The FINAL_* flags for running the method `name` with the type arguments
+// `typeargs` on a receiver of type `type`. `positional` is as for
+// check_named_method_send.
+static int check_receiver_send(pass_opt_t* opt, ast_t* type, const char* name,
+  ast_t* typeargs, ast_t* positional, final_check_t* check)
+{
+  target_collect_ctx_t ctx = {opt, NULL, NULL};
+  astlist_t* targets = NULL;
+  size_t min_cycle_depth = SIZE_MAX;
+  target_status_t status = collect_concrete_targets(&ctx, type, &targets, NULL,
+    &min_cycle_depth);
+  target_collect_ctx_free(&ctx);
+
+  // If the receiver does not identify a single concrete type, we can't be
+  // certain of what all implementations of the method do. Leave as might send.
+  if(status != TARGETS_OK)
+    return FINAL_MAY_SEND;
+
+  bool was_stopped = check->stopped;
+  bool any_stopped = was_stopped;
+  int r = FINAL_NO_SEND;
+
+  for(astlist_t* p = targets; p != NULL; p = astlist_next(p))
+  {
+    check->stopped = was_stopped;
+    r |= check_named_method_send(opt, astlist_data(p), name, typeargs,
+      positional, check);
+    any_stopped |= check->stopped;
+  }
+
+  check->stopped = any_stopped;
+  free_concrete_targets(targets);
+  return r;
+}
+
+static bool check_pattern_send(ast_t* pattern, void* arg)
+{
+  case_send_ctx_t* c = (case_send_ctx_t*)arg;
+  c->result |= check_receiver_send(c->opt, ast_type(pattern),
+    stringtab(c->opt->strtab, "eq"), NULL, NULL, c->check);
+  return true;
+}
+
+static bool show_pattern_send(ast_t* pattern, void* arg)
+{
+  // The marks of the case come from a check with TYPEARGS_ALL.
+  case_send_ctx_t* c = (case_send_ctx_t*)arg;
+  c->check->used = TYPEARGS_ALL;
+  c->check->stopped = false;
+  c->result = FINAL_NO_SEND;
+  check_pattern_send(pattern, c);
+
+  if((c->result & FINAL_CAN_SEND) != 0)
+    ast_error_continue(c->opt->check.errors, pattern,
+      "a message can be sent here, in the eq method of this pattern");
+  else if((c->result & FINAL_MAY_SEND) != 0)
+    ast_error_continue(c->opt->check.errors, pattern,
+      "a message might be sent here, in the eq method of this pattern");
+
+  return true;
+}
+
+// The match runs the eq method of each value in the pattern of `ast`, a case.
+static int check_case_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
+{
+  case_send_ctx_t ctx = {opt, check, FINAL_NO_SEND};
+  visit_value_patterns(ast_child(ast), check_pattern_send, &ctx);
+  return ctx.result;
+}
+
 // `ast` is a call or an addressof on a method.
 static int check_call_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 {
@@ -935,37 +1028,13 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 
   ast_t* type = ast_type(receiver);
   ast_t* effective_type = method_ref_effective_receiver_type(lhs, type, opt);
-  target_collect_ctx_t ctx = {opt, NULL, NULL};
-  astlist_t* targets = NULL;
-  size_t min_cycle_depth = SIZE_MAX;
-  target_status_t status = collect_concrete_targets(&ctx, effective_type,
-    &targets, NULL, &min_cycle_depth);
-  target_collect_ctx_free(&ctx);
+  ast_t* positional = (ast_id(ast) == TK_CALL) ? ast_childidx(ast, 1) : NULL;
+  int r = check_receiver_send(opt, effective_type, ast_name(method), typeargs,
+    positional, check);
 
   if(effective_type != type)
     ast_free_unattached(effective_type);
 
-  // If the receiver does not identify a single concrete type, we can't be
-  // certain of what all implementations of the method do. Leave as might send.
-  if(status != TARGETS_OK)
-    return FINAL_MAY_SEND;
-
-  const char* method_name = ast_name(method);
-  ast_t* positional = (ast_id(ast) == TK_CALL) ? ast_childidx(ast, 1) : NULL;
-  bool was_stopped = check->stopped;
-  bool any_stopped = was_stopped;
-  int r = FINAL_NO_SEND;
-
-  for(astlist_t* p = targets; p != NULL; p = astlist_next(p))
-  {
-    check->stopped = was_stopped;
-    r |= check_named_method_send(opt, astlist_data(p), method_name, typeargs,
-      positional, check);
-    any_stopped |= check->stopped;
-  }
-
-  check->stopped = any_stopped;
-  free_concrete_targets(targets);
   return r;
 }
 
@@ -974,7 +1043,8 @@ static int check_run_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
   bool in_final)
 {
   int (*check_send)(pass_opt_t*, ast_t*, final_check_t*) =
-    (ast_id(ast) == TK_FFICALL) ? check_ffi_call_send : check_call_send;
+    (ast_id(ast) == TK_FFICALL) ? check_ffi_call_send :
+    (ast_id(ast) == TK_CASE) ? check_case_send : check_call_send;
   visited_t* of_type = check->of_type;
 
   if(in_final)
@@ -1069,6 +1139,14 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
   final_check_t check = {NULL, NULL, NULL, TYPEARGS_OF_TYPE, false, 0,
     SIZE_MAX};
   int r = check_body_send(opt, body, &check, true);
+  bool ok = (r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0;
+
+  if(!ok)
+  {
+    ast_error(opt->check.errors, fun,
+      "_final cannot create actors or send messages");
+    show_send(opt, body, &check);
+  }
 
   while(check.open != NULL)
   {
@@ -1080,13 +1158,7 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
   visited_free(check.of_type, NULL);
   visited_free(check.all, NULL);
 
-  if((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0)
-    return true;
-
-  ast_error(opt->check.errors, fun,
-    "_final cannot create actors or send messages");
-  show_send(opt, body);
-  return false;
+  return ok;
 }
 
 static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)

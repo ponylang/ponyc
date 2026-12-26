@@ -1,4 +1,5 @@
 #include "match.h"
+#include "call.h"
 #include "matchfallthrough.h"
 #include "literal.h"
 #include "../type/subtype.h"
@@ -46,6 +47,35 @@ ast_t* pattern_value(ast_t* pattern)
     pattern = ast_childlast(pattern);
 
   return pattern;
+}
+
+bool visit_value_patterns(ast_t* pattern, value_pattern_fn_t visit, void* arg)
+{
+  pattern = pattern_unwrap_seq(pattern);
+
+  switch(ast_id(pattern))
+  {
+    case TK_NONE:
+    case TK_DONTCAREREF:
+    case TK_MATCH_CAPTURE:
+    case TK_MATCH_DONTCARE:
+      return true;
+
+    case TK_TUPLE:
+    {
+      for(ast_t* child = ast_child(pattern); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!visit_value_patterns(child, visit, arg))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return visit(pattern, arg);
+  }
 }
 
 // Whether `method`, a definition of eq in the group of `eq`, takes the
@@ -3689,6 +3719,11 @@ static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
   return r;
 }
 
+static bool check_noalloc_value_pattern(ast_t* pattern, void* arg)
+{
+  return check_noalloc_eq((pass_opt_t*)arg, pattern);
+}
+
 bool expr_case(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(opt != NULL);
@@ -3798,6 +3833,9 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
       break;
     }
   }
+
+  if(ok && !visit_value_patterns(pattern, check_noalloc_value_pattern, opt))
+    ok = false;
 
   if(ast_id(guard) != TK_NONE)
   {

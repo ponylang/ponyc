@@ -25,6 +25,19 @@ ast_t* pattern_unwrap_seq(ast_t* pattern);
 ast_t* pattern_value(ast_t* pattern);
 
 /**
+ * `pattern` is a part of a pattern whose value the match compares with the eq
+ * method of that value. Returns whether to go on.
+ */
+typedef bool (*value_pattern_fn_t)(ast_t* pattern, void* arg);
+
+/**
+ * Calls `visit` with each part of `pattern` that is compared with eq, from left
+ * to right, until one returns false. Returns whether none did. The program runs
+ * these eq methods, and no other node stands for those calls.
+ */
+bool visit_value_patterns(ast_t* pattern, value_pattern_fn_t visit, void* arg);
+
+/**
  * Whether a case expression matches on type alone: a capture, `_`, a Bool
  * literal, a qualifying `primitive` value pattern, or a tuple of those.
  */

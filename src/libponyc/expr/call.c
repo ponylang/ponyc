@@ -3085,18 +3085,15 @@ static bool finds_behaviour(pass_opt_t* opt, ast_t* call, ast_t* lhs)
   return behaviour;
 }
 
-// In a 'noalloc' method, checks that a call doesn't run a behaviour, or a
-// method that isn't 'noalloc'. If the receiver can have only one concrete type,
-// only a behaviour is an error here. In a release build, a check of the
-// generated code reports an allocation or anything else that 'noalloc' forbids.
-static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* r_type)
+// In a 'noalloc' method, checks that a call on a receiver of `r_type` doesn't
+// run a behaviour, or a method that isn't 'noalloc'. If the receiver can have
+// only one concrete type, only a behaviour is an error here. In a release
+// build, a check of the generated code reports an allocation or anything else
+// that 'noalloc' forbids. `lhs` is the reference to the method, or the pattern
+// that a match calls eq on. `behaviour` is what finds_behaviour gives.
+static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type, const char* name, ast_t* typeargs, bool behaviour)
 {
-  if(!in_noalloc_method(opt, ast))
-    return true;
-
-  bool behaviour = finds_behaviour(opt, ast, lhs);
-
   switch((r_type != NULL) ? ast_id(r_type) : TK_NONE)
   {
     case TK_UNIONTYPE:
@@ -3112,9 +3109,7 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       return !behaviour || noalloc_behaviour_call_error(opt, ast);
   }
 
-  noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type),
-    ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
-    method_ref_typeargs(lhs)};
+  noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type), name, typeargs};
   ast_t* only = only_concrete_type(r_type, opt);
 
   if(only != NULL)
@@ -3158,6 +3153,20 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false,
           call.this_cap, call.name, call.typeargs);
   }
+}
+
+static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type)
+{
+  return !in_noalloc_method(opt, ast) || check_noalloc_method(opt, ast, lhs,
+    r_type, ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
+    method_ref_typeargs(lhs), finds_behaviour(opt, ast, lhs));
+}
+
+bool check_noalloc_eq(pass_opt_t* opt, ast_t* pattern)
+{
+  return !in_noalloc_method(opt, pattern) || check_noalloc_method(opt, pattern,
+    pattern, ast_type(pattern), stringtab(opt->strtab, "eq"), NULL, false);
 }
 
 bool can_short_circuit(const char* name)
