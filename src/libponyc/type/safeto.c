@@ -377,3 +377,14 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
   return ok;
 }
+
+bool safe_to_write_cap(token_id cap, ast_t* type, pass_opt_t* opt)
+{
+  ast_t* folded = fold_as_value(type, opt);
+  bool ok = safe_field_move(cap, folded, WRITE, true, opt);
+
+  if(folded != type)
+    ast_free_unattached(folded);
+
+  return ok;
+}

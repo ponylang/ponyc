@@ -725,7 +725,7 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
     {
       ast_t* positional = ast_childidx(parent, 1);
 
-      if(!infix_receiver_stays_unaliased(opt, left, positional))
+      if(!receiver_stays_unaliased(opt, left, positional))
       {
         ast_add_internal_annotation(ast, INFIX_ALIASED_RECEIVER_ANNOTATION,
           opt->strtab);

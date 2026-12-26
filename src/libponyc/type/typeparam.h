@@ -272,6 +272,16 @@ int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
   int count);
 
 /**
+ * Write each capability that a value of type `typeparamref` can have, with its
+ * ephemerality, into `caps` and `ephs`, which have room for CAP_SPLIT_MAX, and
+ * their number into `count`, which must be 0. Leaves out the ones that no type
+ * argument gives, going by the constraint and by each enclosing iftype. Returns
+ * false if the capabilities can't be listed or if there are none.
+ */
+bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
+  token_id* ephs, int* count);
+
+/**
  * If a type T is a subtype of the lower bounds of a typeparamref, it is a
  * subtype of the typeparamref, except in these two cases:
  *

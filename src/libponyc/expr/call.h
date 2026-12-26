@@ -133,10 +133,11 @@ bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref);
 bool check_bare_receiver(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   ast_t* type, const char* msg);
 
-// Report whether `receiver` of an infix binary operator can stay unaliased:
-// a local, parameter, or `this` (excluding lowered object-literal fields)
-// that `positional` does not consume, reassign, or pass to `addressof`.
-bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
+// Report whether `receiver` of an infix binary operator or a `.>` call can stay
+// unaliased: a local, parameter, or `this` (excluding lowered object-literal
+// fields) that `positional` does not consume, reassign, or pass to `addressof`.
+// `positional` is NULL if it runs before the receiver is read.
+bool receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
   ast_t* positional);
 
 // Return the receiver type used for method lookup and dispatch on `method_ref`.
