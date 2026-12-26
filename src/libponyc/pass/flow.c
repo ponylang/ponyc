@@ -29,10 +29,10 @@ ast_result_t pass_flow(ast_t** astp, pass_opt_t* options)
 
     case TK_PARAM:
     {
-      // The original default argument is checked where it is written.
+      // A passed-on default has no code from the source to check.
       ast_t* def_arg = ast_childidx(ast, 2);
 
-      if(!is_partial_application_default(def_arg))
+      if(!is_passed_on_default(def_arg))
         ok = verify_short_circuit_param(options, def_arg);
       break;
     }

@@ -12,6 +12,7 @@ class val HasF is T
 // Only the literals for "never" use this.
 primitive Unused
   fun apply(): I32 => 1
+  fun arg(y: I32 = @missing()): I32 => y
 
 class Foo
   var n: I32 = 6
@@ -114,8 +115,8 @@ primitive Defaults
       end
     x.f()
 
-  // A partial application still uses the default argument of the first literal,
-  // with the literals in it (ponylang/ponyc#4088).
+  // The lambda of the partial application omits the argument too, and only the
+  // second literal's default argument is compiled.
   fun partially(): I32 =>
     let x =
       ifdef "never" then
@@ -137,6 +138,24 @@ primitive Defaults
         end
       end
     x~f()()
+
+  // The lambda is a literal for "never" too. The calls that omit its argument
+  // are on the lambda itself, on a type parameter and through an interface.
+  fun lambda(): I32 =>
+    let l = ifdef "never" then Unused~arg() else return 2 end
+    l()
+
+  fun lambda_on_type_parameter(): I32 =>
+    let l = ifdef "never" then Unused~arg() else return 2 end
+    _call_lambda(l)
+
+  fun lambda_through_interface(): I32 =>
+    let l = ifdef "never" then Unused~arg() else return 2 end
+    _call_any_lambda(l)
+
+  fun _call_lambda[A: LambdaDefault #read](a: A): I32 => a()
+
+  fun _call_any_lambda(a: LambdaDefault box): I32 => a()
 
   // In this function and the next one, x never has a value in this build. So
   // the default argument of its literal isn't compiled. The call is on a type
@@ -165,6 +184,9 @@ primitive Defaults
 
 interface HasDefault
   fun f(y: I32 = 1): I32
+
+interface LambdaDefault
+  fun apply(y: I32 = 1): I32
 
 actor Traced
   be apply(size: USize) =>
@@ -238,12 +260,17 @@ actor Main
       @pony_exitcode(6)
     elseif (P.default() != 3) or (P.default(HasF) != 9) then
       @pony_exitcode(10)
-    elseif (Defaults() != 21) or (Defaults.partially() != 11) then
+    elseif (Defaults() != 21) or (Defaults.partially() != 21) then
       @pony_exitcode(11)
     elseif (Defaults.on_type_parameter() != 2) or
       (Defaults.through_interface() != 2)
     then
       @pony_exitcode(12)
+    elseif (Defaults.lambda() != 2) or
+      (Defaults.lambda_on_type_parameter() != 2) or
+      (Defaults.lambda_through_interface() != 2)
+    then
+      @pony_exitcode(13)
     elseif P.arrays(HasF) != 10 then
       @pony_exitcode(7)
     else

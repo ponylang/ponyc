@@ -213,7 +213,9 @@ typedef enum
   OMITTED_NONE,   // it can't: a default argument is missing
   OMITTED_CALLEE, // the method that runs evaluates its default argument
   OMITTED_LOC,    // `__loc`, the location of the call
-  OMITTED_MIXED   // it can't: some methods have `__loc`, others don't
+  // It can't: some methods have `__loc`, and others have another default.
+  OMITTED_MIXED,      // two members of an intersection
+  OMITTED_MIXED_UNION // only members of a union
 } omitted_default_t;
 
 // How a call of `name` on `type` at `from` can get the argument that it omits

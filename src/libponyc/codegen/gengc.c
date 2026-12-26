@@ -1690,7 +1690,7 @@ static bool method_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(m->intrinsic || m->forwarding || m->cap == TK_AT ||
     ast_id(m->fun->ast) != TK_FUN ||
     ast_name(ast_childidx(m->fun->ast, 1)) == c->str__final ||
-    m->noalloc || ifdef_excludes_method(m->fun->ast, c->opt))
+    m->noalloc || reach_never_runs(m, c->opt))
     return false;
   AST_GET_CHILDREN(t->ast, module, id);
   if(ast_name(module) == c->str_builtin &&
@@ -2046,7 +2046,7 @@ static bool arguments_allow_jump(compile_t* c, LLVMValueRef* args, unsigned n)
 }
 
 // `m` omits arguments. True if every collecting copy that a call to m can run
-// gets all its arguments in registers. A copy takes more arguments than the
+// gets all its arguments in registers. A copy can take more arguments than the
 // dispatch that calls it. So on every target, it can need more space on the
 // stack than its caller has, and then LLVM makes no jump. In that case, the
 // recursion doesn't collect. With more subtypes than GUARDED_DEVIRT_MAX, each

@@ -6,6 +6,7 @@
 #include "util.h"
 #include "../libponyc/expr/lambda.h"
 #include "../libponyc/expr/operator.h"
+#include "../libponyc/type/alias.h"
 
 
 // Tests for sugar that is applied during the expr pass
@@ -33,6 +34,9 @@ protected:
   // whereas a user-written lambda lowers its captures through sequential
   // LITERAL_FIELDS_ANNOTATION scopes. Compare the generated anonymous classes
   // and verify the call site passes the same callee and arguments directly.
+  //
+  // The source can't say that a lambda passes an omitted argument on. So a
+  // default argument in expect_src only says that the call can omit it.
   void test_partial_equiv(const char* actual_src, const char* expect_src)
   {
     struct AstGuard
@@ -45,6 +49,25 @@ protected:
     AstGuard expect_guard{program};
     size_t expect_file_count = ast_childcount(file);
     ast_t* expect_anon = ast_childlast(file);
+    ast_t* expect_apply = lookup_in(expect_anon, "apply");
+    ASSERT_NE((void*)NULL, expect_apply);
+
+    for(ast_t* param = ast_child(ast_childidx(expect_apply, 3)); param != NULL;
+      param = ast_sibling(param))
+    {
+      ast_t* def_arg = ast_childidx(param, 2);
+      ast_t* value = ast_child(def_arg);
+
+      if(value == NULL)
+        continue;
+
+      ast_replace(&value, ast_from(value, TK_OMITTEDARG));
+      ast_t* type = consume_type(ast_childidx(param, 1), TK_NONE, false, NULL,
+        &opt);
+      ASSERT_NE((void*)NULL, type);
+      ast_settype(def_arg, type);
+    }
+
     ast_t* expect_f = lookup_member("Foo", "f");
     ASSERT_NE((void*)NULL, expect_f);
     ast_t* expect_body = ast_childidx(expect_f, 7);

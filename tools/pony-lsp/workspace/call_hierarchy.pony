@@ -602,8 +602,7 @@ class ref _OutgoingCallCollector is ASTVisitor
         for member in literal(4)?.children() do
           if member.id() != TokenIds.tk_fun() then continue end
           if Literals.is_partial_application(literal) then
-            // The parameters have copies of the default values of the applied
-            // method.
+            // Only the arguments in the body are written.
             member(7)?.visit(this)
           else
             member.visit(this)

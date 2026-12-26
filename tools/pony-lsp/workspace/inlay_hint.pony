@@ -58,8 +58,8 @@ class ref _InlayHintCollector is ASTVisitor
 
     A field that the compiler adds for a captured variable is excluded, because
     it isn't written. So is all of the type that the compiler makes for a
-    partial application or a `__loc`. It can have a copy of a default argument,
-    with types that are written somewhere else.
+    partial application or a `__loc`. Its types are written somewhere else, if
+    they are written at all.
     """
     if _generated then return Continue end
     match node.id()

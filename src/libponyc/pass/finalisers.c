@@ -65,6 +65,16 @@ typedef struct open_visited_t
   struct open_visited_t* next;
 } open_visited_t;
 
+// The version of the method `fun` of a partial application's lambda that omits
+// the argument for its parameter at `index`.
+typedef struct omitting_t
+{
+  ast_t* fun;
+  size_t index;
+  ast_t* version;
+  struct omitting_t* next;
+} omitting_t;
+
 // The check of one _final. `stopped` is true once a type is over reach's limit,
 // until the end of the call, addressof, FFI call or case in the _final that
 // this comes from. Then the type arguments of some method keep growing, and
@@ -88,6 +98,8 @@ typedef struct final_check_t
   // For check_without_typeargs.
   size_t next_index;
   size_t lowest_index;
+  // The lists above have nodes of these, so free this after them.
+  omitting_t* omitting;
 } final_check_t;
 
 static int check_body_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
@@ -445,6 +457,39 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
   return check_code_send(opt, fun, ast_childidx(fun, 7), type, typeargs, check);
 }
 
+// The body of the version of `fun`, the method of a partial application's
+// lambda, that omits only the argument at `index`. A call that omits more has
+// the flags of a version for each of them. The checks compare the body by
+// address, so each version is made once.
+static ast_t* omitting_body(ast_t* fun, size_t index, final_check_t* check)
+{
+  for(omitting_t* o = check->omitting; o != NULL; o = o->next)
+  {
+    if((o->fun == fun) && (o->index == index))
+      return ast_childidx(o->version, 7);
+  }
+
+  size_t param_count = ast_childcount(ast_childidx(fun, 3));
+  size_t size = param_count * sizeof(size_t);
+  size_t* present = (size_t*)ponyint_pool_alloc_size(size);
+  size_t count = 0;
+
+  for(size_t i = 0; i < param_count; i++)
+  {
+    if(i != index)
+      present[count++] = i;
+  }
+
+  omitting_t* o = POOL_ALLOC(omitting_t);
+  o->fun = fun;
+  o->index = index;
+  o->version = omitting_method_ast(fun, count, present);
+  o->next = check->omitting;
+  check->omitting = o;
+  ponyint_pool_free_size(size, present);
+  return ast_childidx(o->version, 7);
+}
+
 // The FINAL_* flags for running the default arguments of `fun` that a call
 // needs. `positional` is the call's arguments, or NULL if there is no call. The
 // rest is as for check_code_send.
@@ -462,8 +507,14 @@ static int check_omitted_send(pass_opt_t* opt, ast_t* fun, ast_t* positional,
 
     // In a branch that never runs for these type arguments, the method can have
     // no default argument.
-    if((ast_id(arg) == TK_OMITTEDARG) && (ast_id(def_arg) != TK_NONE))
-      r |= check_code_send(opt, fun, def_arg, type, typeargs, check);
+    if((ast_id(arg) != TK_OMITTEDARG) || (ast_id(def_arg) == TK_NONE))
+      continue;
+
+    // The lambda of a partial application passes the omitted argument on to the
+    // call in its body.
+    ast_t* code = is_passed_on_default(def_arg) ?
+      omitting_body(fun, ast_index(param), check) : def_arg;
+    r |= check_code_send(opt, fun, code, type, typeargs, check);
   }
 
   return r;
@@ -1137,7 +1188,7 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
 
   ast_t* body = ast_childidx(fun, 7);
   final_check_t check = {NULL, NULL, NULL, TYPEARGS_OF_TYPE, false, 0,
-    SIZE_MAX};
+    SIZE_MAX, NULL};
   int r = check_body_send(opt, body, &check, true);
   bool ok = (r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0;
 
@@ -1157,6 +1208,14 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
 
   visited_free(check.of_type, NULL);
   visited_free(check.all, NULL);
+
+  while(check.omitting != NULL)
+  {
+    omitting_t* next = check.omitting->next;
+    ast_free(check.omitting->version);
+    POOL_FREE(omitting_t, check.omitting);
+    check.omitting = next;
+  }
 
   return ok;
 }

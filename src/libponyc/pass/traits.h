@@ -62,8 +62,9 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 #define COPIED_DEFAULT_ANNOTATION "ponyint_copied_default"
 
 /** Whether a call evaluates a default argument for its argument `arg`: a copy
- * of one, or a TK_OMITTEDARG when more than one method can run or the method is
- * in a TK_METHODGROUP. An expanded `__loc` isn't one.
+ * of one, or a TK_OMITTEDARG when more than one method can run, the method is
+ * in a TK_METHODGROUP, or it is the method of a partial application's lambda,
+ * which passes the omitted argument on. An expanded `__loc` isn't one.
  */
 bool arg_is_omitted(ast_t* arg, strtable_t* strtab);
 

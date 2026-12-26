@@ -128,10 +128,9 @@ enum
   // but the type of the branches together doesn't, or isn't valid. The node has
   // the parameter's type, so only the branch's own type shows a tuple.
   AST_FLAG_FFI_BRANCHES = AST_FLAG_ARROW_BUILT,
-  // On an argument's TK_SEQ only, a default argument copied into a call or the
-  // argument that a partial application's lambda passes on: every method that
-  // the call can run is the one that the default was copied from, with the type
-  // arguments that the copy has.
+  // On an argument's TK_SEQ only, a default argument copied into a call: every
+  // method that the call can run is the one that the default was copied from,
+  // with the type arguments that the copy has.
   // On a TK_ISECTTYPE, the bit is AST_FLAG_MODIFIED_SUBJECT.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
   // On the TK_ISECTTYPE of a narrowed type parameter's constraint only

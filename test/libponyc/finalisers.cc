@@ -664,12 +664,17 @@ static std::string final_omitted_program(const char* trait_default,
     "primitive Call\n"
     "  fun param[X: Own val](x: X): U8 => x.f()\n"
     "  fun isect[X: (Trait val & Own val)](x: X): U8 => x.f()\n"
+    "  fun partial_isect[X: (Trait val & Own val)](x: X): U8 => (x~f())()\n"
+    "  fun both(): U8 => let l = Own~f(); l(None); l()\n"
     "class C\n"
     "  fun _final() => " + call + "\n";
 }
 
 static const char* const final_omitted_calls[] = {"Own.f()", "Inherits.f()",
-  "Call.param[Own](Own)", "Call.isect[Own](Own)"};
+  "Call.param[Own](Own)", "Call.isect[Own](Own)", "(Own~f())()",
+  "(Inherits~f())()", "Call.partial_isect[Own](Own)", "((Own~f())~apply())()",
+  // The first call finds that f itself sends nothing.
+  "Call.both()", "(let l = Own~f(); l(None); l())"};
 
 TEST_F(FinalisersTest, FinalCannotCreateActorInOmittedDefaultThatRuns)
 {
@@ -706,21 +711,56 @@ TEST_F(FinalisersTest, FinalChecksTheDefaultsThatTheCallOmits)
 
   for(auto& c : cases)
   {
-    SCOPED_TRACE(c.args);
+    for(const char* callee : {"x.f", "(x~f())"})
+    {
+      SCOPED_TRACE(std::string(callee) + "(" + c.args + ")");
+      TearDown();
+      SetUp();
+      std::string src =
+        "actor A\n"
+        "  new create() => None\n"
+        "trait val Trait\n"
+        "  fun f(a: (A | None) = None, b: (A | None) = None): U8\n"
+        "primitive Own is Trait\n"
+        "  fun f(a: (A | None) = None, b: (A | None) = A): U8 => 0\n"
+        "primitive Call\n"
+        "  fun isect[X: (Trait val & Own val)](x: X): U8 => " +
+        std::string(callee) + "(" + c.args + ")\n"
+        "class C\n"
+        "  fun _final() => Call.isect[Own](Own)\n";
+
+      if(c.ok)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "_final cannot create actors or send messages");
+      }
+    }
+  }
+}
+
+TEST_F(FinalisersTest, FinalChecksEachArgumentThatCallsOfALambdaOmit)
+{
+  // The default of b creates an actor, and that of a doesn't. The check of one
+  // call can't stand for the other one.
+  struct { const char* calls; bool ok; } cases[] = {
+    {"l(where b = None)", true}, {"l(None)", false},
+    {"l(where b = None); l(None)", false},
+    {"l(None); l(where b = None)", false}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.calls);
     TearDown();
     SetUp();
     std::string src =
       "actor A\n"
       "  new create() => None\n"
-      "trait val Trait\n"
-      "  fun f(a: (A | None) = None, b: (A | None) = None): U8\n"
-      "primitive Own is Trait\n"
+      "primitive Own\n"
       "  fun f(a: (A | None) = None, b: (A | None) = A): U8 => 0\n"
-      "primitive Call\n"
-      "  fun isect[X: (Trait val & Own val)](x: X): U8 => x.f(" +
-      std::string(c.args) + ")\n"
       "class C\n"
-      "  fun _final() => Call.isect[Own](Own)\n";
+      "  fun _final() => let l = Own~f(); " + std::string(c.calls) + "\n";
 
     if(c.ok)
     {

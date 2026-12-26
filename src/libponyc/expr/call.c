@@ -1352,21 +1352,6 @@ static bool runs_only(ast_t* receiver_type, ast_t* method)
     (typeparam_nominal_def(receiver_type) == entity);
 }
 
-// Records on `arg` the method that `param`'s default argument is from. `arg` is
-// the argument that a partial application's lambda passes on, in its call on
-// `receiver_type`.
-static void record_default_source(ast_t* arg, ast_t* param,
-  ast_t* receiver_type)
-{
-  // type_for_fun set it.
-  ast_t* source = (ast_t*)ast_data(ast_childidx(param, 2));
-  pony_assert(source != NULL);
-  ast_setdata(arg, source);
-
-  if(runs_only(receiver_type, source))
-    ast_setflag(arg, AST_FLAG_ONLY_DEFAULT);
-}
-
 // Fills in `*argp`, the argument that the call through the method reference
 // `lhs` omits for `param`.
 static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
@@ -1375,11 +1360,11 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
   ast_t* receiver_type = method_receiver_type(lhs);
   ast_t* def_arg = ast_childidx(param, 2);
   ast_t* missing = NULL;
-  bool copy = (param_default_kind(param) == DEFAULT_CALLEE) &&
+  bool known = (param_default_kind(param) == DEFAULT_CALLEE) &&
     runs_only(receiver_type, (ast_t*)ast_data(def_arg));
   omitted_default_t kind = OMITTED_CALLEE;
 
-  if(!copy)
+  if(!known)
   {
     ast_t* effective = method_ref_effective_receiver_type(lhs, receiver_type,
       opt);
@@ -1406,6 +1391,7 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
       return false;
 
     case OMITTED_MIXED:
+    case OMITTED_MIXED_UNION:
       ast_error(opt->check.errors, *argp,
         "can't omit this argument: its default is __loc in some members of "
         "the receiver's type, and a different default in others");
@@ -1425,9 +1411,11 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
     }
 
     case OMITTED_CALLEE:
-      if(!copy)
+      if(!known || is_passed_on_default(def_arg))
       {
-        // Another method can run, with its own default argument.
+        // Another method can run, with its own default argument, or the method
+        // is that of a partial application's lambda, which omits the argument
+        // in its own call.
         ast_replace(argp, ast_from(*argp, TK_OMITTEDARG));
         return true;
       }
@@ -1436,10 +1424,6 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
       // errors are reported where it is written; verify only records its flags
       // here (pass_pre_verify).
       ast_replace(argp, ast_dup_closed(def_arg));
-      // partial_application sets AST_FLAG_PRESERVE on the default it copies
-      // into its lambda's parameter, and ast_visit skips a flagged subtree.
-      // This copy is evaluated, so the passes after expr must visit it.
-      ast_clearflag(*argp, AST_FLAG_PRESERVE);
       ast_setdata(*argp, ast_data(def_arg));
       ast_setflag(*argp, AST_FLAG_ONLY_DEFAULT);
 #ifndef PONY_NDEBUG
@@ -2758,7 +2742,8 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
     default: {}
   }
 
-  // partial_application puts the default arguments in the lambda's parameters.
+  // partial_application gives the lambda's parameters default arguments that
+  // depend on these.
   if(!partial)
     drop_default_args(lhs);
 
@@ -3784,11 +3769,12 @@ static void explain_partial_outside(pass_opt_t* opt, ast_t* receiver,
 // The lambda of a partial application is defined outside the iftypes around it.
 // `receiver` has the bare method `name`, and an enclosing iftype narrows the
 // receiver's type or a type argument. Sets `type` to the receiver's type
-// outside the iftypes. Sets `fun` to the method of that type that a call with
-// the method type arguments `type_args` uses. `type_args` is NULL when there
-// are none. Returns false after reporting an error.
+// outside the iftypes, and `outside_args` to the method type arguments
+// `type_args` there. Both of those are NULL when there are none. Sets `fun` to
+// the method of `type` that a call with them uses. The caller frees the
+// results. Returns false after reporting an error.
 static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
-  const char* name, ast_t* type_args, ast_t** type,
+  const char* name, ast_t* type_args, ast_t** type, ast_t** outside_args,
   deferred_reification_t** fun)
 {
   bool is_static = ast_id(receiver) == TK_TYPEREF;
@@ -3813,17 +3799,16 @@ static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   }
 
   deferred_reification_t* def = NULL;
+  ast_t* args = NULL;
 
   // A type parameter is constructable outside if it is inside.
   if(is_static || check_bare_receiver(opt, ast, receiver, outside,
     BARE_PARTIAL_ABSTRACT))
   {
-    ast_t* outside_args = (type_args != NULL) ?
-      typeparam_write_parents_leaving(type_args, ast) : NULL;
-    def = lookup_call(opt, ast, outside, name, outside_args, true, false);
+    if(type_args != NULL)
+      args = typeparam_write_parents_leaving(type_args, ast);
 
-    if(outside_args != NULL)
-      ast_free_unattached(outside_args);
+    def = lookup_call(opt, ast, outside, name, args, true, false);
   }
 
   if((def != NULL) && ((ast_id(def->ast) != TK_FUN) ||
@@ -3842,10 +3827,12 @@ static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   {
     explain_partial_outside(opt, receiver, outside);
     ast_free_unattached(outside);
+    ast_free_unattached(args);
     return false;
   }
 
   *type = outside;
+  *outside_args = args;
   *fun = def;
   return true;
 }
@@ -3890,20 +3877,102 @@ static ast_t* bare_partial_signature(pass_opt_t* opt, ast_t* ast,
   return type;
 }
 
-// Whether the default argument `def_arg` fits in a parameter of type `type`. A
-// default argument with an error of its own fits, so that only its own error is
-// reported.
-static bool default_arg_fits(pass_opt_t* opt, ast_t* def_arg, ast_t* type)
+// The default argument of a parameter of a partial application's lambda, for a
+// call of the lambda that omits the argument. Then the lambda's own call omits
+// it too, and the method that runs evaluates its default argument.
+static ast_t* passed_on_default(ast_t* from)
 {
-  ast_t* arg_type = ast_type(def_arg);
+  // expr_param gives it a type, once the parameter's type is final.
+  ast_t* def_arg = ast_from(from, TK_SEQ);
+  ast_scope(def_arg);
+  ast_add(def_arg, ast_from(from, TK_OMITTEDARG));
+  return def_arg;
+}
 
-  if(is_typecheck_error(arg_type))
-    return true;
+bool is_passed_on_default(ast_t* def_arg)
+{
+  ast_t* child = ast_child(def_arg);
+  return (child != NULL) && (ast_id(child) == TK_OMITTEDARG);
+}
 
-  ast_t* target = consume_type(type, TK_NONE, false, NULL, opt);
-  bool ok = (target != NULL) && is_subtype(arg_type, target, NULL, opt);
-  ast_free_unattached(target);
-  return ok;
+// The default argument of a parameter of type `type` of a partial application's
+// lambda. `target_default` is the default argument of the parameter that it's
+// for, or TK_NONE, and `kind` says how a call can get the omitted argument.
+static ast_t* partial_default(pass_opt_t* opt, ast_t* target_default,
+  omitted_default_t kind, ast_t* type)
+{
+  if(kind == OMITTED_CALLEE)
+    return passed_on_default(target_default);
+
+  if(kind == OMITTED_LOC)
+  {
+    // The parameter's type outside the iftypes, or in another member of an
+    // intersection, can be one that a `SourceLoc` doesn't fit.
+    ast_t* loc_type = type_builtin(opt, target_default, "SourceLoc");
+    ast_t* target = consume_type(type, TK_NONE, false, NULL, opt);
+    bool fits = (loc_type != NULL) && (target != NULL) &&
+      is_subtype(loc_type, target, NULL, opt);
+    ast_free_unattached(target);
+    ast_free_unattached(loc_type);
+
+    if(fits)
+    {
+      ast_t* def_arg = ast_from(target_default, TK_SEQ);
+      ast_scope(def_arg);
+      ast_add(def_arg, ast_from(target_default, TK_LOCATION));
+      ast_exclude_mutations(def_arg, ast_mutation_exclusions(target_default));
+      return def_arg;
+    }
+  }
+
+  return ast_from(target_default, TK_NONE);
+}
+
+// How a call of a partial application's lambda can get an argument that it
+// omits. `missing` is the parameter without a default argument that rules it
+// out. It's NULL if the argument can be omitted, or if the members of a union
+// have two kinds of default argument.
+typedef struct partial_omitted_t
+{
+  omitted_default_t kind;
+  ast_t* missing;
+} partial_omitted_t;
+
+// Sets `omitted[i]` for each parameter i that `positional` has no argument for,
+// in the partial application `ast`. The lambda calls the method `name` of
+// `type`, with the method type arguments `typeargs` or NULL. `params` are the
+// method's parameters. Returns false after reporting an error.
+static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  const char* name, ast_t* typeargs, ast_t* params, ast_t* positional,
+  partial_omitted_t* omitted)
+{
+  ast_t* param = ast_child(params);
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    partial_omitted_t* o = &omitted[ast_index(arg)];
+    o->kind = OMITTED_NONE;
+    o->missing = NULL;
+
+    if(ast_id(arg) == TK_NONE)
+      o->kind = lookup_omitted_default(opt, ast, type, name, typeargs,
+        ast_index(arg), &o->missing);
+
+    if(o->kind == OMITTED_MIXED)
+    {
+      ast_error(opt->check.errors, ast,
+        "can't partially apply '%s' without an argument for '%s': its default "
+        "is __loc in some members of the receiver's type, and a different "
+        "default in others", name, ast_nice_name(ast_child(param)));
+      ast_error_continue(opt->check.errors, param,
+        "the parameter of one of them is here");
+      return false;
+    }
+
+    param = ast_sibling(param);
+  }
+
+  return true;
 }
 
 // Replaces `*astp`, a partial application that method_application accepted,
@@ -3922,8 +3991,11 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
    *
    * Partial call is converted to:
    * ```pony
-   * {(b: B = b_default)($1 = foo, $0 = recv): R => $0.f[T2]($1, consume b) }
+   * {(b: B = omitted)($1 = foo, $0 = recv): R => $0.f[T2]($1, consume b) }
    * ```
+   *
+   * `omitted` is what passed_on_default makes. A call that omits `b` runs a
+   * version of the lambda's method that omits it too.
    */
 
   ast_t* ast = *astp;
@@ -3964,6 +4036,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   bool bare = ast_id(ast_child(type)) == TK_AT;
   ast_t* receiver_type = ast_type(receiver);
   ast_t* outside_type = NULL;
+  ast_t* outside_args = NULL;
 
   if(bare)
   {
@@ -3994,7 +4067,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       deferred_reify_free(method_def);
 
       if(!bare_partial_outside(opt, ast, receiver, ast_name(method),
-        type_args, &outside_type, &method_def))
+        type_args, &outside_type, &outside_args, &method_def))
         return false;
 
       receiver_type = outside_type;
@@ -4006,6 +4079,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       {
         explain_partial_outside(opt, receiver, outside_type);
         ast_free_unattached(outside_type);
+        ast_free_unattached(outside_args);
         deferred_reify_free(method_def);
         return false;
       }
@@ -4102,27 +4176,55 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   // safely.
   deferred_reify_free(method_def);
 
+  size_t param_count = ast_childcount(target_params);
+  size_t omitted_size = param_count * sizeof(partial_omitted_t);
+  partial_omitted_t* omitted = NULL;
+  bool ok = true;
+
+  if(param_count > 0)
+  {
+    omitted = (partial_omitted_t*)ponyint_pool_alloc_size(omitted_size);
+    ast_t* called = called_receiver_type(opt, lhs, receiver_type);
+    ok = partial_omitted_args(opt, ast,
+      (called != NULL) ? called : receiver_type, ast_name(method),
+      (outside_args != NULL) ? outside_args : type_args, target_params,
+      positional, omitted);
+
+    if(called != receiver_type)
+      ast_free_unattached(called);
+  }
+
+  ast_free_unattached(outside_args);
+
   const char* recv_name = module_hygienic_id(t, opt);
 
   // Build lambda expression.
   ast_t* call_receiver = NULL;
-  if(bare || (ast_id(receiver) == TK_TYPEREF))
-  {
-    if(!build_partial_call_receiver(&call_receiver, receiver_type, ast, method,
-      opt))
-    {
-      if(outside_type != NULL)
-      {
-        ast_free_unattached(outside_type);
-        ast_free_unattached(type);
-      }
 
-      ast_free_unattached(sig);
-      ast_free_unattached(written_args);
-      ast_free_unattached(field_types);
-      return false;
+  if(ok && (bare || (ast_id(receiver) == TK_TYPEREF)))
+    ok = build_partial_call_receiver(&call_receiver, receiver_type, ast, method,
+      opt);
+
+  if(!ok)
+  {
+    if(outside_type != NULL)
+    {
+      ast_free_unattached(outside_type);
+      ast_free_unattached(type);
     }
-  } else {
+
+    ast_free_unattached(sig);
+    ast_free_unattached(written_args);
+    ast_free_unattached(field_types);
+
+    if(omitted != NULL)
+      ponyint_pool_free_size(omitted_size, omitted);
+
+    return false;
+  }
+
+  if(call_receiver == NULL)
+  {
     // `$0.f`
     BUILD_NO_DECL(call_receiver, ast,
       NODE(TK_DOT,
@@ -4131,8 +4233,6 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   }
 
   ast_t* captures = ast_from(receiver, TK_NONE);
-
-  size_t param_count = ast_childcount(target_params);
 
   // Whether a call to the lambda can use each parameter's name. It can't when
   // the receiver's methods don't agree on the name. This reads the arguments,
@@ -4209,36 +4309,18 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
         target_p_name = ast_name(p_id);
       }
 
-      // The parameter's type outside the iftypes can be another one.
-      bool has_default = (ast_id(p_default) != TK_NONE) &&
-        default_arg_fits(opt, p_default, p_type);
+      partial_omitted_t* o = &omitted[slot_idx];
+      ast_t* lambda_default = partial_default(opt, p_default, o->kind, p_type);
 
-      ast_t* p_default_copy = has_default ?
-        ast_dup_closed(p_default) : ast_from(p_default, TK_NONE);
+      // An error that says that a call needs the argument points here.
+      ast_t* lambda_param_at = (o->missing != NULL) ? o->missing : target_param;
 
-      // Parameter: `b: B = b_default`
-      BUILD(lambda_param, target_param,
+      // Parameter: `b: B = omitted`
+      BUILD(lambda_param, lambda_param_at,
         NODE(TK_PARAM,
           TREE(p_id)
           TREE(sanitise_type(p_type, opt))
-          TREE(p_default_copy)));
-
-      // ISSUE-2480: the default argument was already typed at the method
-      // definition and is a self-contained expression. Mark it PRESERVE so it
-      // is used as-is rather than re-walked when this synthesized lambda is
-      // lifted to an anonymous class. expr_lambda clears PRESERVE on the params
-      // node, but that clear is non-recursive, so a flag on the default-arg
-      // subtree survives and shields it from expr_object's ast_resetpass +
-      // expr re-walk -- which would otherwise corrupt an already-typed
-      // literal-operator default (e.g. `USize = -1` -> `(1).neg()`).
-      // is_partial_application_default also relies on this mark. Without it,
-      // the flow pass checks the copy again and repeats the default
-      // argument's errors. A call of the lambda while a field is consumed would
-      // also have only the copy checked, and not the defaults of the methods
-      // that the lambda calls (verify/consumed_field.c).
-      ast_t* lambda_default = ast_childidx(lambda_param, 2);
-      if(ast_id(lambda_default) != TK_NONE)
-        ast_setflag(lambda_default, AST_FLAG_PRESERVE);
+          TREE(lambda_default)));
 
       ast_append(lambda_params, lambda_param);
       ast_setid(lambda_params, TK_PARAMS);
@@ -4249,9 +4331,6 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
           NODE(TK_CONSUME,
             NONE
             NODE(TK_REFERENCE, ID(target_p_name)))));
-
-      if(has_default)
-        record_default_source(target_arg, target_param, receiver_type);
 
       ast_append(lambda_call_args, target_arg);
       ast_setid(lambda_call_args, TK_POSITIONALARGS);
@@ -4290,6 +4369,9 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
 
   if(agree != NULL)
     ponyint_pool_free_size(agree_size, agree);
+
+  if(omitted != NULL)
+    ponyint_pool_free_size(omitted_size, omitted);
 
   if(has_arg_order)
   {
@@ -5496,8 +5578,63 @@ bool expr_call(pass_opt_t* opt, ast_t** astp)
   return insert_apply(opt, astp);
 }
 
-bool is_partial_application_default(ast_t* def_arg)
+static ast_t* find_param_ref(ast_t* ast, ast_t* param)
 {
-  // partial_application marks its copy of a default argument PRESERVE.
-  return ast_checkflag(def_arg, AST_FLAG_PRESERVE) != 0;
+  if((ast_id(ast) == TK_PARAMREF) && (ast_data(ast) == param))
+    return ast;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* ref = find_param_ref(child, param);
+
+    if(ref != NULL)
+      return ref;
+  }
+
+  return NULL;
+}
+
+ast_t* passed_on_arg(ast_t* method, ast_t* param)
+{
+  ast_t* arg = find_param_ref(ast_childidx(method, 7), param);
+  pony_assert(arg != NULL);
+
+  while(ast_id(ast_parent(arg)) != TK_POSITIONALARGS)
+    arg = ast_parent(arg);
+
+  return arg;
+}
+
+ast_t* omitting_method_ast(ast_t* method, size_t count, const size_t* present)
+{
+  // The references to the parameters have to point into the copy. Codegen finds
+  // the index of a parameter from them.
+  ast_t* copy = ast_dup_closed(method);
+  ast_t* param = ast_child(ast_childidx(copy, 3));
+  size_t next = 0;
+
+  for(size_t i = 0; param != NULL; i++)
+  {
+    ast_t* following = ast_sibling(param);
+
+    if((next < count) && (present[next] == i))
+    {
+      next++;
+    } else {
+      pony_assert(is_passed_on_default(ast_childidx(param, 2)));
+      ast_t* arg = passed_on_arg(copy, param);
+      ast_replace(&arg, ast_from(arg, TK_OMITTEDARG));
+      ast_remove(param);
+    }
+
+    param = following;
+  }
+
+  pony_assert(next == count);
+
+  // The check of `method` can have found that its body doesn't send a message.
+  // A default argument that the copy leaves to its call can.
+  ast_setmightsend(ast_childidx(copy, 7));
+  ast_set_scope(copy, ast_childidx(method_entity(method), 4));
+  return copy;
 }

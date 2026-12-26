@@ -1,6 +1,5 @@
-// If the method of one member of an intersection takes more arguments than
-// those of the others, or returns a more specific type, a partial application
-// uses its default argument. For a union it's the other way around.
+// Whichever member's method is the most specific one, a partial application uses
+// the default argument of the class.
 interface val A
   fun a()
   fun apply(x: U8 = 1): (String | None)

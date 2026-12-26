@@ -526,13 +526,14 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     Visit all child nodes of this node, not this node itself. Skips nodes for
     which `is_inherited_code()` is true (their text is visited in the trait or
     interface where it is written), the arguments that a call omits, except for
-    `= __loc` (the text of the default argument is visited in the parameter), as
-    well as synthetic bindings and wrapper assignments generated when lowering
-    object literal fields and lambda captures (the anonymous type holds the
-    declared `TK_FLET`/`TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser
-    expressions are still visited). Also skips the subject that the compiler
-    makes for an `iftype` whose written subject has a type alias, but not the
-    written one.
+    `= __loc` (the text of the default argument is visited in the parameter),
+    and the default values that the compiler gives the parameters of a partial
+    application's lambda for such arguments. Also skips the synthetic bindings
+    and wrapper assignments generated when lowering object literal fields and
+    lambda captures (the anonymous type holds the declared
+    `TK_FLET`/`TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser
+    expressions are still visited), and the subject that the compiler makes for
+    an `iftype` whose written subject has a type alias, but not the written one.
 
     Skips a node that is from another file than its parent, with everything
     below it. The exception is a `TK_METHODGROUP`: it can have the position of a
@@ -659,9 +660,14 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     Whether this node stands for an argument that a call omits: a copy of the
     default argument, or a `TK_OMITTEDARG` if the method that runs evaluates its
-    own. Returns `false` for `= __loc`.
+    own. Also returns `true` for a `TK_SEQ` with a `TK_OMITTEDARG` in it, the
+    default value of a parameter of a partial application's lambda. Returns
+    `false` for `= __loc`.
     """
     (id() == TokenIds.tk_omittedarg()) or
+      // Matches `is_passed_on_default` in `src/libponyc/expr/call.c`.
+      ((id() == TokenIds.tk_seq()) and
+        try this(0)?.id() == TokenIds.tk_omittedarg() else false end) or
       // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`.
       has_annotation("ponyint_copied_default")
 

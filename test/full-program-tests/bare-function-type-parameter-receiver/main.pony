@@ -78,7 +78,7 @@ primitive Calls[A: Shape]
   fun default_argument(): U64 =>
     A.offset()
 
-  // The lambda has a copy of Shape's default argument (ponylang/ponyc#4088).
+  // The lambda's call omits the argument too.
   fun default_argument_partial(): U64 =>
     let f = A~offset()
     f()
@@ -122,12 +122,12 @@ actor Main
   new create(env: Env) =>
     _env = env
     // The exit code is the number of the last check that fails.
-    check[Triangle](Triangle, 3, 6, 2, 2, 303, 16, 15)
-    check[Square](Square, 4, 99, 42, 402, 0, 5, 5)
-    check[Plain](Plain, 0, 99, 2, 2, 0, 5, 5)
+    check[Triangle](Triangle, 3, 6, 2, 2, 303, 16)
+    check[Square](Square, 4, 99, 42, 402, 0, 5)
+    check[Plain](Plain, 0, 99, 2, 2, 0, 5)
 
   fun ref check[A: Shape](a: A, sides: U64, scaled: U64, applied: U64,
-    added: U64, in_iftype: U64, offset: U64, offset_partial: U64)
+    added: U64, in_iftype: U64, offset: U64)
   =>
     expect(sides, Calls[A].direct())
     expect(sides, Calls[A].of_type())
@@ -145,7 +145,7 @@ actor Main
     expect(1, Calls[A].evaluated_once(a))
     expect(7, Calls[A].sugar_update())
     expect(offset, Calls[A].default_argument())
-    expect(offset_partial, Calls[A].default_argument_partial())
+    expect(offset, Calls[A].default_argument_partial())
 
   fun ref expect(expected: U64, actual: U64) =>
     _check = _check + 1

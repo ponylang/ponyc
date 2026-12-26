@@ -9,3 +9,8 @@ actor Main
 
 trait Target
   fun target(a: U32 = 7, b: U32)
+
+primitive Partial
+  fun apply(t: Target) =>
+    let f = t~target(where b = 1)
+    f()

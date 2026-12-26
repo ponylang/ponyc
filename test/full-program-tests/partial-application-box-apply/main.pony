@@ -87,11 +87,10 @@ primitive P
       false
     end
 
-  // The call runs the default argument of Pair. The lambda still has a copy of
-  // First's (ponylang/ponyc#4088).
+  // The call runs the default argument of Pair, with or without the lambda.
   fun default[X: First ref](x: X): Bool =>
     iftype X <: Second ref then
-      ((x~second(1))() == 7) and (x.second(1) == 3)
+      ((x~second(1))() == 3) and (x.second(1) == 3)
     else
       false
     end

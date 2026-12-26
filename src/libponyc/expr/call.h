@@ -164,10 +164,30 @@ ast_t* unwrap_single_seq_expr(ast_t* ast);
 bool expr_call(pass_opt_t* opt, ast_t** astp);
 
 /**
- * Whether `def_arg` is a partial application's copy of a method's default
- * argument, rather than a default argument written in the source.
+ * Whether `def_arg`, a parameter's default argument or TK_NONE, is one that
+ * passes the omitted argument on. The parameter is one of a partial
+ * application's lambda. A call that omits the argument makes the lambda's own
+ * call omit it too. `AST._is_omitted_argument` in
+ * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony` tests for the same
+ * nodes. If the two differ, `AST.visit` gives a tool nodes without source text.
  */
-bool is_partial_application_default(ast_t* def_arg);
+bool is_passed_on_default(ast_t* def_arg);
+
+/**
+ * The argument that the call in `method`, the method of a partial application's
+ * lambda, gets from the lambda's parameter `param`.
+ */
+ast_t* passed_on_arg(ast_t* method, ast_t* param);
+
+/**
+ * A version of `method`, the method of a partial application's lambda, that has
+ * only the `count` parameters at the positions `present`, in ascending order.
+ * Each other parameter has a default argument that is_passed_on_default
+ * accepts, and the call in the body omits the argument for it. The version
+ * isn't one of the type's members. They are its scope, and ast_parent gives
+ * NULL for it. The caller frees it.
+ */
+ast_t* omitting_method_ast(ast_t* method, size_t count, const size_t* present);
 
 /**
  * Whether `call` can run `fun`, the definition of a member's method, on a

@@ -8,6 +8,7 @@ actor \nodoc\ _OmittedArgument
     _run(100_000)
     _convert(100_000)
     _keep_defaults(100_000)
+    _apply_partially(100_000)
 
   be _run(n: U64) =>
     // Which method runs is known only when the program runs, and that method
@@ -37,6 +38,21 @@ actor \nodoc\ _OmittedArgument
     if not first then @pony_exitcode(141) end
     let second = _second.keep(n)
     if not second then @pony_exitcode(142) end
+
+  be _apply_partially(n: U64) =>
+    // The calls of the lambdas omit the arguments, and so do the lambdas' own
+    // calls.
+    let count = _first~count()
+    let first = count(_kept, n)
+    let count' = _second~count(where kept = _kept)
+    let second = count'(n)
+    if (first + second) != 0 then @pony_exitcode(144) end
+    let keep = _first~keep()
+    let kept = keep(n)
+    if not kept then @pony_exitcode(145) end
+    let keep' = _second~keep(where a = Array[U64].init(52, 8))
+    let kept' = keep'(n)
+    if not kept' then @pony_exitcode(146) end
 
 primitive \nodoc\ _KeepDefaults
   fun apply(n: U64, a: Array[U64], b: Array[U64], first: U64): Bool =>
