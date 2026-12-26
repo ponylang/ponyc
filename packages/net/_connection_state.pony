@@ -14,8 +14,9 @@ trait _ConnectionState[TCP: TCPBackend ref, Asio: AsioBackend ref]
     event: AsioEventID,
     flags: U32)
     """
-    Handle an ASIO event that is not this connection's socket event (a Happy
-    Eyeballs straggler).
+    Handle an ASIO event that is not this connection's socket event. It belongs
+    to a Happy Eyeballs attempt, or to the socket of an earlier connection that
+    the actor replaced with this one.
     """
 
   fun ref send(conn: TCPConnection[TCP, Asio] ref,
@@ -159,7 +160,11 @@ class _ConnectionNone[TCP: TCPBackend ref, Asio: AsioBackend ref]
     event: AsioEventID,
     flags: U32)
   =>
-    _Unreachable()
+    if AsioEvent.errored(flags) or AsioEvent.writeable(flags) or
+      AsioEvent.readable(flags)
+    then
+      conn._straggler_cleanup(event)
+    end
 
   fun ref send(conn: TCPConnection[TCP, Asio] ref,
     data: (ByteSeq | ByteSeqIter)): SendResult
@@ -196,7 +201,8 @@ class _ConnectionNone[TCP: TCPBackend ref, Asio: AsioBackend ref]
     StartTLSNotConnected
 
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>
-    _Unreachable()
+    // A connection that this one replaces can have sent the message.
+    None
 
   fun ref send_failed(conn: TCPConnection[TCP, Asio] ref) =>
     _Unreachable()
@@ -276,6 +282,15 @@ class _ClientConnecting[TCP: TCPBackend ref, Asio: AsioBackend ref]
     event: AsioEventID,
     flags: U32)
   =>
+    if not conn._is_inflight_event(event) then
+      if AsioEvent.errored(flags) or AsioEvent.writeable(flags) or
+        AsioEvent.readable(flags)
+      then
+        conn._straggler_cleanup(event)
+      end
+      return
+    end
+
     // Check errored before the writeable/readable guard. An errored event
     // must NOT flow into _is_socket_connected — the FD might appear
     // "connected" via getsockopt(SO_ERROR) even though its ASIO subscription
