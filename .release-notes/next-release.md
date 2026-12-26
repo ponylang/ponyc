@@ -18140,3 +18140,9 @@ fun zip_pair[A, B](i1: Iterator[A], i2: Iterator[B]): Iter[(A!, B)]^ =>
 
 Ephemeral tuple elements (`(consume x, 1)`), functions that return a non-ephemeral value in the last element of a tuple (such as `ArrayPairs.next()` and `Iter.enum()`), tuples whose elements are auto-consumed in return position, variables bound to a tuple holding `iso` or `trn` elements (`let t: (X iso, U8) = (consume x, 1); t._1.n = 5`), destructuring assignment targets, `match` patterns, and `as` tuple casts continue to work as before.
 
+## Fix `_final` rejecting calls on capability unions of one concrete type
+
+Previously, `ponyc` rejected calls and method `addressof` expressions inside `_final` when the receiver was a union whose members all had the same concrete type with different capabilities, such as `(C ref | C val)` or `(Box[U8] ref | Box[U8] val)`, even when the target method could not create actors or send messages.
+
+Now `ponyc` accepts non-sending calls and method `addressof` expressions on capability unions of one concrete type (including through type aliases, viewpoints, type-parameter constraints, and `iftype` narrowings). Calls and `addressof` expressions targeting methods that can create actors or send messages, as well as unions with distinct concrete types, distinct type arguments, or abstract members, remain rejected.
+
