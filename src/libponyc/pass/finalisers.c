@@ -864,7 +864,7 @@ static target_status_t collect_concrete_targets(target_collect_ctx_t* ctx,
 
         inner = typeparam_constraint(type);
       } else {
-        inner = typealias_unfold(type);
+        inner = typealias_unfold_nested(type);
       }
 
       if(inner == NULL)

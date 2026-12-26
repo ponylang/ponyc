@@ -1360,11 +1360,12 @@ static bool on_constraint_loop(ast_t* def)
 
 // The type that `ref`, a reference to a type alias or a type parameter, leads
 // to: what the alias unfolds to, or the type parameter's constraint. NULL if
-// there is none. The caller frees it with ast_free_unattached.
+// there is none. The caller frees it with ast_free_unattached. For walks that
+// record their answer for each reference (see typealias_unfold_nested).
 static ast_t* referenced_type(ast_t* ref)
 {
   if(ast_id(ref) == TK_TYPEALIASREF)
-    return typealias_unfold(ref);
+    return typealias_unfold_nested(ref);
 
   ast_t* def = (ast_t*)ast_data(ref);
   return on_constraint_loop(def) ? NULL : ast_childidx(def, 1);
@@ -2515,7 +2516,13 @@ static deferred_reification_t* lookup_target(pass_opt_t* opt, ast_t* from,
     return lookup_typeparam(opt, from, orig, call_type, type, name, errors,
       allow_private, found, memo);
 
-  ast_t* unfolded = unfold_receiver(type, opt);
+  // A receiver is a value, as in unfold_receiver. lookup_ref records the result
+  // for each reference, so keep the aliases in the type. Their groups also
+  // decide which method a partial application uses (#4088).
+  ast_t* unfolded = fold_as_value(type, opt);
+
+  if(unfolded == type)
+    unfolded = typealias_unfold_nested(type);
 
   if(unfolded == NULL)
     return NULL;
@@ -2883,7 +2890,7 @@ static ast_t* total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
 
       if(ast_id(type) == TK_TYPEALIASREF)
       {
-        target = typealias_unfold(type);
+        target = typealias_unfold_nested(type);
 
         if(target == NULL)
           return NULL;
@@ -3852,7 +3859,8 @@ static omitted_result_t omitted_default_of(omitted_query_t* q, ast_t* type)
   alias_memo_t** memo = &q->memo[q->in_isect ? 1 : 0];
   const void* known = NULL;
   bool is_alias = ast_id(type) == TK_TYPEALIASREF;
-  ast_t* inner = is_alias ? typealias_unfold(type) : typeparam_constraint(type);
+  ast_t* inner = is_alias ? typealias_unfold_nested(type) :
+    typeparam_constraint(type);
 
   // An arrow isn't right around the members of a union or an intersection.
   if(is_alias && (inner != NULL) && ((ast_id(inner) == TK_UNIONTYPE) ||

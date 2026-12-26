@@ -206,7 +206,8 @@ typedef struct member_name_t
 // Adds the names of the members of `type` to the end of a list, without
 // repeats. `type` is a union or an intersection, as `id` says, or a member of
 // one. An alias of another union in a union adds that union's members, so that
-// the name is the same as without the alias.
+// the name is the same as without the alias. The names can still differ if a
+// member has a recursive alias in its type arguments.
 static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
   token_id id, eph_names_t names)
 {

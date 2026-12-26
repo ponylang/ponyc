@@ -23,7 +23,7 @@
 // positions this descends into: the flatten pass keeps a viewpoint there
 // unreduced, so that the capability applies under it.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
-  ast_t* pos, ast_t* typeparams, ast_t* typeargs)
+  ast_t* pos, ast_t* typeparams, ast_t* typeargs, bool flat)
 {
   pony_assert(tcap != TK_NONE);
   ast_t* type = *astp;
@@ -33,14 +33,35 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
+      ast_t* r_type = ast_from(type, ast_id(type));
+      ast_t* last = NULL;
+      alias_memo_t* added = NULL;
       ast_t* child = ast_child(type);
 
       while(child != NULL)
       {
         ast_t* next = ast_sibling(child);
-        apply_cap_to_type(&child, tcap, teph, pos, typeparams, typeargs);
+        bool is_ref = ast_id(child) == TK_TYPEALIASREF;
+        apply_cap_to_type(&child, tcap, teph, pos, typeparams, typeargs, flat);
+
+        // Nested expansions would double the size of the type with each level
+        // of aliases that use the level below twice.
+        if(flat && is_ref && (ast_id(child) == ast_id(r_type)))
+        {
+          for(ast_t* m = ast_child(child); m != NULL; m = ast_sibling(m))
+          {
+            if(add_member_copy(&added, m, ast_id(r_type), last))
+              ast_list_append(r_type, &last, m);
+          }
+        } else {
+          ast_list_append(r_type, &last, child);
+        }
+
         child = next;
       }
+
+      alias_memo_free(added);
+      ast_replace(astp, r_type);
       return;
     }
 
@@ -96,7 +117,7 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       // (typeparam_apply_series).
     {
       ast_t* right = ast_childidx(type, 1);
-      apply_cap_to_type(&right, tcap, teph, pos, typeparams, typeargs);
+      apply_cap_to_type(&right, tcap, teph, pos, typeparams, typeargs, flat);
       return;
     }
 
@@ -160,7 +181,7 @@ static void merge_nested_members(ast_t* type)
 // If the flatten pass hasn't visited the body, (A & B & C) is still
 // ((A & B) & C). The result has one list of members, because a member that is
 // an intersection itself counts as one member, such as an unfolded alias.
-static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
+static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows, bool flat)
 {
   ast_t* def = (ast_t*)ast_data(typealiasref);
   pony_assert(def != NULL);
@@ -192,7 +213,7 @@ static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
 
   ast_t* body = (merged != NULL) ? merged : ast_dup(alias_body);
   apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap, typeparams,
-    typeargs);
+    typeargs, flat);
   ast_t* r_alias = defer_arrows ?
     reify_defer_arrows(body, typeparams, typeargs, NULL, true) :
     reify(body, typeparams, typeargs, NULL, true);
@@ -264,6 +285,12 @@ typedef struct same_tree_env_t
   const type_tree_hook_t* hook;
 } same_tree_env_t;
 
+bool type_unresolved_apart(ast_t* a, ast_t* b)
+{
+  return (ast_data(a) == NULL) && (ast_data(b) == NULL) &&
+    (ast_source(a) != ast_source(b));
+}
+
 static bool same_tree_type(ast_t* a, ast_t* b, void* env)
 {
   same_tree_env_t* e = (same_tree_env_t*)env;
@@ -296,6 +323,9 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
     case TK_NOMINAL:
     case TK_TYPEALIASREF:
       if(ast_data(a) != ast_data(b))
+        return false;
+
+      if(type_unresolved_apart(a, b))
         return false;
       break;
 
@@ -455,7 +485,7 @@ size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook)
       size_t ref_hash;
 
       if((hook != NULL) && hook->hash(ast, &ref_hash, hook->env))
-        return h ^ ref_hash;
+        return ref_hash;
 
       h ^= ponyint_hash_ptr(ast_data(ast));
       break;
@@ -465,6 +495,14 @@ size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook)
     case TK_TYPEALIASREF:
       h ^= ponyint_hash_ptr(ast_data(ast));
       break;
+
+    case TK_CAPENTRY:
+    {
+      // cap_entry_same compares this value.
+      lexint_t* change = ast_int(ast);
+      h ^= ponyint_hash_size((size_t)(change->low ^ (change->high * 31)));
+      break;
+    }
 
     default: {}
   }
@@ -480,16 +518,24 @@ size_t type_tree_hash(ast_t* ast)
   return type_tree_hash_hooked(ast, NULL);
 }
 
+// What an unfold leaves as it is.
+typedef enum unfold_mode_t
+{
+  UNFOLD_ALL,
+  UNFOLD_DEFER_ARROWS,
+  UNFOLD_KEEP_RECURSIVE
+} unfold_mode_t;
+
 // The unfolds that the outermost unfold in progress on this thread has
-// produced for non-deferred unfolds (`typealias_unfold`), keyed by reference.
-// A non-deferred unfold's result depends only on the reference: a reification
-// inside it compares a union member whose unfold is in progress as written,
-// and that gives the same answer as comparing its unfold (same_member in
-// reify.c). `typealias_unfold_defer_arrows` bypasses this memo so deferred
-// arrow ASTs are never cached for normal callers.
+// produced, keyed by reference, mode and whether the result is flat. An
+// unfold's result depends only on those: a reification inside it compares a
+// union member whose unfold is in progress as written, and that gives the same
+// answer as comparing its unfold (same_member in reify.c).
 typedef struct unfold_memo_entry_t
 {
   ast_t* ref;
+  unfold_mode_t mode;
+  bool flat;
   size_t hash;
   ast_t* unfolded;
 } unfold_memo_entry_t;
@@ -501,7 +547,8 @@ static size_t unfold_memo_hash(unfold_memo_entry_t* e)
 
 static bool unfold_memo_cmp(unfold_memo_entry_t* a, unfold_memo_entry_t* b)
 {
-  return (a->hash == b->hash) && type_same_tree(a->ref, b->ref);
+  return (a->hash == b->hash) && (a->mode == b->mode) &&
+    (a->flat == b->flat) && type_same_tree(a->ref, b->ref);
 }
 
 static void unfold_memo_free(unfold_memo_entry_t* e)
@@ -519,6 +566,8 @@ DEFINE_HASHMAP(unfold_memo_map, unfold_memo_map_t, unfold_memo_entry_t,
   unfold_memo_hash, unfold_memo_cmp, unfold_memo_free);
 
 static __pony_thread_local unfold_memo_map_t unfold_memo;
+
+static __pony_thread_local size_t unfold_count;
 
 bool is_lambda_type_def(ast_t* def)
 {
@@ -565,6 +614,10 @@ static void reach_defs(ast_t* node, reached_defs_t* reached, astlist_t** work)
 bool typealias_is_recursive(ast_t* def)
 {
   pony_assert(ast_id(def) == TK_TYPE);
+  bool recursive;
+
+  if(program_alias_answer(def, ALIAS_IS_RECURSIVE, &recursive))
+    return recursive;
 
   reached_defs_t reached;
   reached_defs_init(&reached, 8);
@@ -585,9 +638,10 @@ bool typealias_is_recursive(ast_t* def)
   }
 
   index = HASHMAP_UNKNOWN;
-  bool recursive = reached_defs_get(&reached, def, &index) != NULL;
+  recursive = reached_defs_get(&reached, def, &index) != NULL;
   astlist_free(work);
   reached_defs_destroy(&reached);
+  program_set_alias_answer(def, ALIAS_IS_RECURSIVE, recursive);
   return recursive;
 }
 
@@ -614,16 +668,491 @@ static bool modify_ref(ast_t* typealiasref, token_id modifier)
   return true;
 }
 
-static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
-  bool keep_recursive)
+static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
+  bool flat);
+
+// Whether an alias with the definition body `body` can stand for a union or
+// intersection of the kind `kind`.
+static bool may_be_kind(ast_t* body, token_id kind)
+{
+  switch(ast_id(body))
+  {
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+      // The type argument, or what the viewpoint gives, can be any kind of
+      // type.
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      if(ast_id(body) == kind)
+        return true;
+
+      // A union can become an intersection. With `type Twice[X] is (X | X)`
+      // and an intersection `I`, `Twice[I]` is `I`. That happens only if all
+      // the members become the same type, which isn't an intersection if one of
+      // them is a nominal type or a tuple.
+      for(ast_t* child = ast_child(body); child != NULL;
+        child = ast_sibling(child))
+      {
+        if((ast_id(child) == TK_NOMINAL) || (ast_id(child) == TK_TUPLETYPE))
+          return false;
+      }
+
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static ast_t* referenced_body(ast_t* typealiasref)
+{
+  return typealias_body((ast_t*)ast_data(typealiasref));
+}
+
+// Whether the alias `typealiasref` can stand for a union or intersection of the
+// kind `kind`, from the definitions of the aliases it names. Unfolding it can
+// still give another kind. False if the alias is recursive, or if its
+// definition is a recursive alias, directly or through other aliases: a walk
+// that stops when it meets the same recursive alias again has to reach the
+// reference.
+static bool may_unfold_to(ast_t* typealiasref, token_id kind)
+{
+  // The names pass unfolds an alias when it fills in a default type argument.
+  // Before the names are resolved, two members with the same name can be
+  // different types, and an alias can still expand to itself.
+  if(!program_aliases_checked((ast_t*)ast_data(typealiasref)))
+    return false;
+
+  ast_t* body = typealiasref;
+
+  while(ast_id(body) == TK_TYPEALIASREF)
+    body = referenced_body(body);
+
+  if(!may_be_kind(body, kind))
+    return false;
+
+  for(body = typealiasref; ast_id(body) == TK_TYPEALIASREF;
+    body = referenced_body(body))
+  {
+    if(is_recursive_ref(body))
+      return false;
+  }
+
+  return true;
+}
+
+// Unfold `ref`, a member of a union or intersection that an unfold with `mode`
+// gives. Keeps a recursive alias that comes from a type argument as a
+// reference. An unfold that defers viewpoints can't do that.
+static ast_t* unfold_nested_member(ast_t* ref, unfold_mode_t mode)
+{
+  return typealias_unfold_impl(ref, (mode == UNFOLD_DEFER_ARROWS) ?
+    UNFOLD_DEFER_ARROWS : UNFOLD_KEEP_RECURSIVE, false);
+}
+
+// Add the members of the union or intersection `type` to `flat`, which is the
+// same kind of type. A nested type of that kind, or an alias to one, adds its
+// own members instead. `seen` has the aliases whose members were added, which
+// add nothing when they repeat. `added` has the members that those aliases add,
+// for add_member_copy. `in_alias` is whether `type` was reached through one of
+// those aliases. Only then does add_member_copy limit the copies of a member.
+static void add_flat_members(ast_t* flat, ast_t** last, ast_t* type,
+  bool in_alias, alias_memo_t** seen, alias_memo_t** added, unfold_mode_t mode)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* nested = (ast_id(child) == ast_id(flat)) ? child : NULL;
+
+    if(ast_id(child) == TK_TYPEALIASREF)
+    {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, child, &ignored))
+        continue;
+
+      if(may_unfold_to(child, ast_id(flat)))
+        nested = unfold_nested_member(child, mode);
+
+      if((nested != NULL) && (ast_id(nested) == ast_id(flat)))
+      {
+        alias_memo_add(seen, child, NULL);
+      } else {
+        ast_free_unattached(nested);
+        nested = NULL;
+      }
+    }
+
+    if(nested != NULL)
+    {
+      add_flat_members(flat, last, nested, in_alias || (nested != child), seen,
+        added, mode);
+
+      if(nested != child)
+        ast_free_unattached(nested);
+
+      continue;
+    }
+
+    if(!in_alias || add_member_copy(added, child, ast_id(flat), *last))
+      ast_list_append(flat, last, child);
+  }
+}
+
+// Whether `type` is a union or intersection with a member that flatten_aliases
+// can replace.
+static bool has_members_to_flatten(ast_t* type)
+{
+  if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE))
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if((ast_id(child) == ast_id(type)) || (ast_id(child) == TK_TYPEALIASREF))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` is an alias reference or has one as a member.
+static bool alias_in_members(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+    return true;
+
+  if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE))
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(alias_in_members(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool alias_in_typeargs(ast_t* typealiasref)
+{
+  for(ast_t* arg = ast_child(ast_childidx(typealiasref, 1)); arg != NULL;
+    arg = ast_sibling(arg))
+  {
+    if(alias_in_members(arg))
+      return true;
+  }
+
+  return false;
+}
+
+// An unfold makes a type flat if a walk through its aliases comes to more than
+// MAX_REPEATS references, on top of MAX_VISITS_EACH for each different one. In
+// a flat type the members have lost the groups that the aliases gave them.
+// The method that a partial application on an intersection uses can depend on
+// those (#4088), and so can the capabilities of a constraint (#7382) and a call
+// on members with different numbers of parameters (#7243). So a type with few
+// repeats stays as it is written.
+#define MAX_VISITS_EACH 4
+#define MAX_REPEATS 64
+
+// The most different references that a type can have for an unfold to make it
+// flat, because a flat type takes a visit to each of them. Each reference can
+// have other type arguments than all the others, and their number can double
+// with each level of aliases.
+#define MAX_REFERENCES 1024
+
+#define VISITS_UNKNOWN ((size_t)-1)
+
+typedef struct alias_arg_t
+{
+  // As reference_hash gives it.
+  size_t hash;
+  // As count_visits gives it, or VISITS_UNKNOWN. The body can use the parameter
+  // many times, and the argument can use parameters of the scope around it in
+  // the same way. Without a record, the work multiplies with each level.
+  size_t visits;
+} alias_arg_t;
+
+// What the type parameters stand for in the body of the alias that `ref` names.
+typedef struct alias_scope_t
+{
+  ast_t* ref;
+  // One for each type argument of `ref`.
+  alias_arg_t* args;
+  const struct alias_scope_t* outer;
+} alias_scope_t;
+
+static int scope_index(const alias_scope_t* scope, ast_t* typeparamref)
+{
+  if(scope == NULL)
+    return -1;
+
+  return typeparam_root_index(ast_childidx((ast_t*)ast_data(scope->ref), 1),
+    typeparam_root((ast_t*)ast_data(typeparamref)));
+}
+
+static bool scope_hash(ast_t* typeparamref, size_t* hash, void* env)
+{
+  const alias_scope_t* scope = (const alias_scope_t*)env;
+  int index = scope_index(scope, typeparamref);
+
+  if(index < 0)
+    return false;
+
+  *hash = scope->args[index].hash;
+
+  // A `^`, a `!` or a recorded change makes another type of the argument.
+  ast_t* eph = ast_childidx(typeparamref, 2);
+
+  if((ast_id(eph) != TK_NONE) || (ast_sibling(eph) != NULL))
+  {
+    for(ast_t* c = ast_childidx(typeparamref, 1); c != NULL; c = ast_sibling(c))
+      *hash = (*hash * 31) + type_tree_hash(c);
+  }
+
+  return true;
+}
+
+// A hash of `type` in which a reference to a type parameter of the alias counts
+// as the type argument that it stands for.
+static size_t reference_hash(ast_t* type, const alias_scope_t* scope)
+{
+  type_tree_hook_t hook = {NULL, scope_hash, (void*)scope};
+  return type_tree_hash_hooked(type, &hook);
+}
+
+// A reference that a walk came to, by its hash. Two references with the same
+// hash count as one. That can only change whether the type is flat.
+typedef struct reached_ref_t
+{
+  size_t hash;
+  // How many references a walk through it comes to, with the reference itself.
+  size_t visits;
+} reached_ref_t;
+
+static size_t reached_ref_hash(reached_ref_t* r)
+{
+  return r->hash;
+}
+
+static bool reached_ref_cmp(reached_ref_t* a, reached_ref_t* b)
+{
+  return a->hash == b->hash;
+}
+
+static void reached_ref_free(reached_ref_t* r)
+{
+  POOL_FREE(reached_ref_t, r);
+}
+
+DECLARE_HASHMAP(reached_refs, reached_refs_t, reached_ref_t);
+DEFINE_HASHMAP(reached_refs, reached_refs_t, reached_ref_t, reached_ref_hash,
+  reached_ref_cmp, reached_ref_free);
+
+typedef struct repeats_t
+{
+  reached_refs_t reached;
+  // How many different references the walk came to.
+  size_t count;
+  // Whether there are more than MAX_REFERENCES of them.
+  bool too_many;
+} repeats_t;
+
+// More visits than this don't change the answer of needs_flat.
+#define MAX_VISITS ((MAX_VISITS_EACH * MAX_REFERENCES) + MAX_REPEATS + 1)
+
+// How many references a walk through the members of `type`, and through the
+// aliases in it, comes to, up to MAX_VISITS. A reference that repeats counts
+// each time. This goes through it once and records the number, because the
+// number of visits can double with each level of aliases. Members count as
+// they are written, so with `type Both[X] is (X & X)`, `Both[A]` counts `A`
+// twice. A viewpoint isn't followed: the members of the same alias differ
+// after different viewpoints.
+static size_t count_visits(ast_t* type, const alias_scope_t* scope,
+  repeats_t* search)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      size_t visits = 0;
+
+      for(ast_t* child = ast_child(type); (child != NULL) && !search->too_many;
+        child = ast_sibling(child))
+      {
+        visits += count_visits(child, scope, search);
+
+        if(visits > MAX_VISITS)
+          visits = MAX_VISITS;
+      }
+
+      return visits;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      int index = scope_index(scope, type);
+
+      if(index < 0)
+        return 0;
+
+      alias_arg_t* arg = &scope->args[index];
+
+      if(arg->visits == VISITS_UNKNOWN)
+      {
+        arg->visits = count_visits(
+          ast_childidx(ast_childidx(scope->ref, 1), (size_t)index),
+          scope->outer, search);
+      }
+
+      return arg->visits;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      reached_ref_t key = {reference_hash(type, scope), 0};
+      size_t map_index = HASHMAP_UNKNOWN;
+      reached_ref_t* known = reached_refs_get(&search->reached, &key,
+        &map_index);
+
+      if(known != NULL)
+        return known->visits;
+
+      if(search->count == MAX_REFERENCES)
+      {
+        search->too_many = true;
+        return 0;
+      }
+
+      search->count++;
+      ast_t* typeargs = ast_childidx(type, 1);
+      size_t count = ast_childcount(typeargs);
+      alias_scope_t inner = {type, NULL, scope};
+
+      if(count > 0)
+      {
+        inner.args =
+          (alias_arg_t*)ponyint_pool_alloc_size(count * sizeof(alias_arg_t));
+        size_t i = 0;
+
+        for(ast_t* arg = ast_child(typeargs); arg != NULL;
+          arg = ast_sibling(arg))
+        {
+          inner.args[i].hash = reference_hash(arg, scope);
+          inner.args[i++].visits = VISITS_UNKNOWN;
+        }
+      }
+
+      size_t visits = count_visits(referenced_body(type), &inner, search) + 1;
+
+      if(visits > MAX_VISITS)
+        visits = MAX_VISITS;
+
+      if(count > 0)
+        ponyint_pool_free_size(count * sizeof(alias_arg_t), inner.args);
+
+      reached_ref_t* r = POOL_ALLOC(reached_ref_t);
+      r->hash = key.hash;
+      r->visits = visits;
+      reached_refs_put(&search->reached, r);
+      return visits;
+    }
+
+    default:
+      // The type arguments of a class and the elements of a tuple aren't
+      // members.
+      return 0;
+  }
+}
+
+// Whether an unfold of `typealiasref` makes a union or intersection flat.
+// Without that, a walk that goes through the aliases takes twice as long with
+// each level of aliases that use the level below twice.
+static bool needs_flat(ast_t* typealiasref)
+{
+  ast_t* def = (ast_t*)ast_data(typealiasref);
+
+  // As in may_unfold_to, leave the aliases alone in the names pass.
+  if(!program_aliases_checked(def))
+    return false;
+
+  // An alias in a type argument can repeat many times. For any other reference,
+  // look at the body by itself, so that the answer is the same for all of them.
+  // This misses the repeats that come from equal type arguments, so a type that
+  // has very many of those can stay as it is written.
+  bool record = !alias_in_typeargs(typealiasref);
+  bool flat;
+
+  if(record && program_alias_answer(def, ALIAS_REPEATS_OFTEN, &flat))
+    return flat;
+
+  repeats_t search;
+  reached_refs_init(&search.reached, 8);
+  search.count = 0;
+  search.too_many = false;
+  size_t visits = count_visits(record ? typealias_body(def) : typealiasref,
+    NULL, &search);
+  flat = !search.too_many &&
+    (visits > ((MAX_VISITS_EACH * search.count) + MAX_REPEATS));
+  reached_refs_destroy(&search.reached);
+
+  if(record)
+    program_set_alias_answer(def, ALIAS_REPEATS_OFTEN, flat);
+
+  return flat;
+}
+
+static ast_t* flatten_aliases(ast_t* type, unfold_mode_t mode)
+{
+  pony_assert((ast_id(type) == TK_UNIONTYPE) ||
+    (ast_id(type) == TK_ISECTTYPE));
+
+  ast_t* flat = ast_from(type, ast_id(type));
+  ast_t* last = NULL;
+  alias_memo_t* seen = NULL;
+  alias_memo_t* added = NULL;
+  add_flat_members(flat, &last, type, false, &seen, &added, mode);
+  alias_memo_free(seen);
+  alias_memo_free(added);
+  return flat;
+}
+
+size_t typealias_unfold_count(void)
+{
+  return unfold_count;
+}
+
+bool typealias_unfolds_flat(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
-  pony_assert(!defer_arrows || !keep_recursive);
+  return needs_flat(typealiasref);
+}
+
+ast_t* typealias_flatten(ast_t* type)
+{
+  return has_members_to_flatten(type) ?
+    flatten_aliases(type, UNFOLD_ALL) : NULL;
+}
+
+static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
+  bool flat)
+{
+  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+
+  unfold_count++;
+  flat = flat && needs_flat(typealiasref);
 
   // Bare `!`/`^` modifiers must apply to reduced types so arrow viewpoints are
   // resolved before aliasing or consuming.
-  if(defer_arrows && (bare_modifier(typealiasref) != TK_NONE))
-    defer_arrows = false;
+  if((mode == UNFOLD_DEFER_ARROWS) && (bare_modifier(typealiasref) != TK_NONE))
+    mode = UNFOLD_ALL;
+
+  bool defer_arrows = mode == UNFOLD_DEFER_ARROWS;
 
   // A chain that reaches the same definition with the same type arguments
   // twice is a cycle. A nested use of the same alias, as in `Id[Id[A]]`,
@@ -636,31 +1165,27 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
 
   unfold_memo_entry_t key;
   key.ref = typealiasref;
-  key.hash = 0;
-  bool use_memo = !defer_arrows && !keep_recursive;
+  key.mode = mode;
+  key.flat = flat;
+  key.hash = type_tree_hash(typealiasref) + ((size_t)mode * 2) + flat;
+  size_t memo_index = HASHMAP_UNKNOWN;
+  unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
+    &memo_index);
 
-  if(use_memo)
+  if(known != NULL)
   {
-    key.hash = type_tree_hash(typealiasref);
-    size_t memo_index = HASHMAP_UNKNOWN;
-    unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
-      &memo_index);
+    ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
 
-    if(known != NULL)
+    if(unfold_depth == 0)
     {
-      ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
-
-      if(unfold_depth == 0)
-      {
-        unfold_defs_destroy(&unfolding);
-        unfold_memo_map_destroy(&unfold_memo);
-      }
-
-      if(r != NULL)
-        stamp_private_types(r, typealiasref);
-
-      return r;
+      unfold_defs_destroy(&unfolding);
+      unfold_memo_map_destroy(&unfold_memo);
     }
+
+    if(r != NULL)
+      stamp_private_types(r, typealiasref);
+
+    return r;
   }
 
   size_t chain = unfold_depth++;
@@ -682,7 +1207,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
     mod_cap * sizeof(token_id));
   mods[mod_count++] = bare_modifier(typealiasref);
 
-  ast_t* r_alias = unfold_one(typealiasref, defer_arrows);
+  ast_t* r_alias = unfold_one(typealiasref, defer_arrows, flat);
 
   // If the head is itself a TK_TYPEALIASREF (chained alias like
   // `type A is B; type B is (U64, U64)`), unfold transitively until
@@ -692,7 +1217,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
   // itself an alias — so the loop reaches a non-alias head in
   // finitely many steps for any input that passed legality.
   while((r_alias != NULL) && (ast_id(r_alias) == TK_TYPEALIASREF) &&
-    !(keep_recursive && is_recursive_ref(r_alias)))
+    !((mode == UNFOLD_KEEP_RECURSIVE) && is_recursive_ref(r_alias)))
   {
     // Have we seen this reference before on this chain? If so, an alias-
     // only cycle escaped PASS_TYPEALIAS_RECURSION — a compiler bug.
@@ -737,7 +1262,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
 
     mods[mod_count++] = bare_modifier(r_alias);
 
-    ast_t* next = unfold_one(r_alias, defer_arrows);
+    ast_t* next = unfold_one(r_alias, defer_arrows, flat);
     ast_free_unattached(r_alias);
     r_alias = next;
   }
@@ -787,6 +1312,13 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
 
   ponyint_pool_free_size(mod_cap * sizeof(token_id), mods);
 
+  if(flat && (r_alias != NULL) && has_members_to_flatten(r_alias))
+  {
+    ast_t* nested = r_alias;
+    r_alias = flatten_aliases(nested, mode);
+    ast_free_unattached(nested);
+  }
+
   // Each definition's links are a stack: a nested unfold pops its own links
   // before this one does.
   while(count > 0)
@@ -797,11 +1329,14 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
 
   ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
 
-  // Recorded before the position stamps, which belong to this reference.
-  if(use_memo)
+  // Recorded before the position stamps, which belong to this reference. The
+  // memo ends with the outermost unfold, so that one isn't recorded.
+  if(!retry_reduced && (unfold_depth > 1))
   {
     unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
     e->ref = ast_dup(typealiasref);
+    e->mode = mode;
+    e->flat = flat;
     e->hash = key.hash;
     e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
     unfold_memo_map_put(&unfold_memo, e);
@@ -814,7 +1349,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
   }
 
   if(retry_reduced)
-    return typealias_unfold_impl(typealiasref, false, false);
+    return typealias_unfold_impl(typealiasref, UNFOLD_ALL, flat);
 
   if(r_alias != NULL)
     stamp_private_types(r_alias, typealiasref);
@@ -824,13 +1359,24 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
 
 ast_t* typealias_unfold(ast_t* typealiasref)
 {
-  return typealias_unfold_impl(typealiasref, false, false);
+  return typealias_unfold_impl(typealiasref, UNFOLD_ALL, true);
+}
+
+ast_t* typealias_unfold_nested(ast_t* typealiasref)
+{
+  return typealias_unfold_impl(typealiasref, UNFOLD_ALL, false);
 }
 
 ast_t* typealias_unfold_keep_recursive(ast_t* typealiasref)
 {
   pony_assert(!is_recursive_ref(typealiasref));
-  return typealias_unfold_impl(typealiasref, false, true);
+  return typealias_unfold_impl(typealiasref, UNFOLD_KEEP_RECURSIVE, true);
+}
+
+ast_t* typealias_unfold_nested_keep_recursive(ast_t* typealiasref)
+{
+  pony_assert(!is_recursive_ref(typealiasref));
+  return typealias_unfold_impl(typealiasref, UNFOLD_KEEP_RECURSIVE, false);
 }
 
 static __pony_thread_local bool keeping_isects;
@@ -841,7 +1387,7 @@ ast_t* typealias_unfold_keep_isects(ast_t* typealiasref)
   // only member.
   pony_assert(unfold_depth == 0);
   keeping_isects = true;
-  ast_t* unfolded = typealias_unfold(typealiasref);
+  ast_t* unfolded = typealias_unfold_nested(typealiasref);
   keeping_isects = false;
   return unfolded;
 }
@@ -853,7 +1399,7 @@ bool typealias_keeping_isects()
 
 ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref)
 {
-  return typealias_unfold_impl(typealiasref, true, false);
+  return typealias_unfold_impl(typealiasref, UNFOLD_DEFER_ARROWS, true);
 }
 
 ast_t* typealias_nominal_def(ast_t* type)

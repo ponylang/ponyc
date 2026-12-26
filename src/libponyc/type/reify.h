@@ -80,7 +80,8 @@ ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
 /**
  * Whether two types are written the same: same tokens, names and
  * definitions. An ephemeral val, box or tag is the same type as the plain
- * one.
+ * one. Until the names pass has resolved two nominal types, they are the same
+ * only if they are written with the same name in the same file.
  */
 bool type_written_same(ast_t* a, ast_t* b);
 

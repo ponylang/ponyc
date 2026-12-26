@@ -977,7 +977,10 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       if(alias_memo_get(memo->alias_memo, type, &known))
         return (cap_eph_mask_t)(uintptr_t)known;
 
-      ast_t* unfolded = typealias_unfold(type);
+      // Keep the aliases in an intersection apart. cap_isect_constraint gives
+      // another result when their members are in one intersection.
+      // TODO(#7382): use typealias_unfold when the grouping doesn't matter.
+      ast_t* unfolded = typealias_unfold_nested(type);
       cap_eph_mask_t result = 0;
       size_t my_depth = (visited != NULL) ? visited->depth : 0;
       size_t sub_cycle = SIZE_MAX;
@@ -1106,7 +1109,7 @@ static bool constraint_has_star_walk(ast_t* type, alias_memo_t** seen)
   if(is_cap_star(type_cap(type)))
     return true;
 
-  ast_t* unfolded = typealias_unfold(type);
+  ast_t* unfolded = typealias_unfold_nested(type);
 
   if(unfolded == NULL)
     return false;
@@ -2381,7 +2384,7 @@ static capset_t constraint_named_caps(ast_t* type, alias_memo_t* memo)
       if(alias_memo_get(memo, type, &found))
         return (capset_t)(uintptr_t)found;
 
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
       capset_t mask = all;
 
       if(unfolded != NULL)
@@ -4385,7 +4388,7 @@ static capset_t permitted_capset_walk(ast_t* type,
       if(alias_memo_get(memo->alias_memo, type, &known))
         return (capset_t)(uintptr_t)known;
 
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
       capset_t result = CAPSET_ANY_STAR;
       size_t my_depth = (visited != NULL) ? visited->depth : 0;
       size_t sub_cycle = SIZE_MAX;

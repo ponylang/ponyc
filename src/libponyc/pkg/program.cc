@@ -188,6 +188,35 @@ DECLARE_HASHMAP(alias_renames_map, alias_renames_map_t, alias_renames_entry_t);
 DEFINE_HASHMAP(alias_renames_map, alias_renames_map_t, alias_renames_entry_t,
   alias_renames_hash, alias_renames_cmp, alias_renames_free);
 
+// A recorded yes or no about a type alias definition.
+typedef struct alias_answer_entry_t
+{
+  ast_t* def;
+  bool answer;
+} alias_answer_entry_t;
+
+static size_t alias_answer_hash(alias_answer_entry_t* e)
+{
+  return ponyint_hash_ptr(e->def);
+}
+
+static bool alias_answer_cmp(alias_answer_entry_t* a,
+  alias_answer_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void alias_answer_free(alias_answer_entry_t* e)
+{
+  POOL_FREE(alias_answer_entry_t, e);
+}
+
+DECLARE_HASHMAP(alias_answer_map, alias_answer_map_t,
+  alias_answer_entry_t);
+DEFINE_HASHMAP(alias_answer_map, alias_answer_map_t,
+  alias_answer_entry_t, alias_answer_hash, alias_answer_cmp,
+  alias_answer_free);
+
 // A copy of a type parameter, and its position among all the copies.
 typedef struct alpha_typeparam_t
 {
@@ -360,6 +389,9 @@ typedef struct program_t
   bool simplify_failed;
   alias_paths_map_t alias_paths;
   alias_renames_map_t alias_renames;
+  bool aliases_checked;
+  bool recording_alias_answers;
+  alias_answer_map_t alias_answers[ALIAS_QUESTION_COUNT];
 
   // The copies of type parameters (reify.c).
   alpha_typeparam_t* alpha_typeparams;
@@ -431,6 +463,12 @@ program_t* program_create()
   p->simplify_failed = false;
   alias_paths_map_init(&p->alias_paths, 16);
   alias_renames_map_init(&p->alias_renames, 16);
+  p->aliases_checked = false;
+  p->recording_alias_answers = false;
+
+  for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
+    alias_answer_map_init(&p->alias_answers[i], 16);
+
   p->alpha_typeparams = NULL;
   alpha_origin_map_init(&p->alpha_origins, 16);
   typeparam_copies_map_init(&p->typeparam_copies, 16);
@@ -464,6 +502,9 @@ void program_free(program_t* program)
 
   alias_paths_map_destroy(&program->alias_paths);
   alias_renames_map_destroy(&program->alias_renames);
+
+  for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
+    alias_answer_map_destroy(&program->alias_answers[i]);
 
   typeparam_copies_map_destroy(&program->typeparam_copies);
   alpha_origin_map_destroy(&program->alpha_origins);
@@ -1422,6 +1463,68 @@ bool program_alias_renames(ast_t* def, size_t* index)
 
   *index = e->index;
   return true;
+}
+
+
+void program_set_aliases_checked(ast_t* ast)
+{
+  program_of(ast)->aliases_checked = true;
+}
+
+
+bool program_aliases_checked(ast_t* ast)
+{
+  return program_of(ast)->aliases_checked;
+}
+
+
+void program_record_alias_answers(ast_t* program, bool record)
+{
+  ((program_t*)ast_data(program))->recording_alias_answers = record;
+}
+
+
+void program_set_alias_answer(ast_t* def, alias_question_t question,
+  bool answer)
+{
+  program_t* p = program_of(def);
+
+  if(!p->recording_alias_answers)
+    return;
+
+  alias_answer_entry_t* e = POOL_ALLOC(alias_answer_entry_t);
+  e->def = def;
+  e->answer = answer;
+  alias_answer_map_put(&p->alias_answers[question], e);
+}
+
+
+bool program_alias_answer(ast_t* def, alias_question_t question, bool* answer)
+{
+  program_t* p = program_of(def);
+  alias_answer_entry_t key;
+  key.def = def;
+  size_t i = HASHMAP_UNKNOWN;
+  alias_answer_entry_t* e = alias_answer_map_get(&p->alias_answers[question],
+    &key, &i);
+
+  if(e == NULL)
+    return false;
+
+  *answer = e->answer;
+  return true;
+}
+
+
+void program_alias_body_changed(ast_t* def)
+{
+  program_t* p = program_of(def);
+
+  for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
+  {
+    alias_answer_map_destroy(&p->alias_answers[i]);
+    alias_answer_map_init(&p->alias_answers[i], 16);
+  }
 }
 
 

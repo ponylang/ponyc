@@ -398,6 +398,9 @@ static void fold_aliases(alias_t* aliases, pass_opt_t* options)
   {
     ast_t* body = typealias_body(a->def);
     fold_unions(&body, options);
+
+    if(!type_same_tree(typealias_body(a->def), typealias_body(a->written)))
+      program_alias_body_changed(a->def);
   }
 
   mark_value_folds(aliases, options);
@@ -913,13 +916,14 @@ bool ast_passes_program(ast_t* ast, pass_opt_t* options)
   if(program_passes_failed(ast))
     return options->limit <= program_last_pass_done(ast);
 
-  if(!ast_passes(&ast, options, PASS_ALL) || !c_pass(ast, options))
-  {
-    program_set_passes_failed(ast);
-    return false;
-  }
+  program_record_alias_answers(ast, true);
+  bool ok = ast_passes(&ast, options, PASS_ALL) && c_pass(ast, options);
+  program_record_alias_answers(ast, false);
 
-  return true;
+  if(!ok)
+    program_set_passes_failed(ast);
+
+  return ok;
 }
 
 
@@ -1017,7 +1021,10 @@ bool generate_passes(ast_t* program, pass_opt_t* options)
   if(options->limit < PASS_REACH)
     return true;
 
-  return codegen(program, options);
+  program_record_alias_answers(program, true);
+  bool ok = codegen(program, options);
+  program_record_alias_answers(program, false);
+  return ok;
 }
 
 

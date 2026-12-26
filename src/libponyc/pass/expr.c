@@ -1042,7 +1042,15 @@ DECLARE_HASHMAP(value_folds, value_folds_t, value_fold_t);
 DEFINE_HASHMAP(value_folds, value_folds_t, value_fold_t, value_fold_hash,
   value_fold_cmp, value_fold_free);
 
-static bool fold_value_alias(ast_t** astp, value_folds_t* folds,
+typedef struct fold_search_t
+{
+  value_folds_t done;
+  // Whether the fold in progress replaced an alias that typealias_unfold makes
+  // flat.
+  bool replaced_flat;
+} fold_search_t;
+
+static bool fold_value_alias(ast_t** astp, fold_search_t* folds,
   pass_opt_t* opt);
 
 // Fold the union in `*astp`, a type of a value, or the unions in the members
@@ -1050,7 +1058,7 @@ static bool fold_value_alias(ast_t** astp, value_folds_t* folds,
 // `C box`, so ordinary subtyping decides which members are redundant. Leaves
 // the aliases as they are if `folds` is NULL. Returns whether that changed the
 // type.
-static bool fold_value_type(ast_t** astp, value_folds_t* folds, pass_opt_t* opt)
+static bool fold_value_type(ast_t** astp, fold_search_t* folds, pass_opt_t* opt)
 {
   bool changed = false;
   ast_t* next;
@@ -1100,7 +1108,7 @@ static bool fold_value_type(ast_t** astp, value_folds_t* folds, pass_opt_t* opt)
 // constraint or a type argument needs. AST_FLAG_FOLDS_AS_VALUE has the answer
 // for an alias without type parameters. For another one it depends on the type
 // arguments: `type Id[A] is A` can stand for any union.
-static bool fold_value_alias(ast_t** astp, value_folds_t* folds,
+static bool fold_value_alias(ast_t** astp, fold_search_t* folds,
   pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(*astp);
@@ -1117,16 +1125,33 @@ static bool fold_value_alias(ast_t** astp, value_folds_t* folds,
 
   value_fold_t key = {*astp, type_tree_hash(*astp), NULL};
   size_t index = HASHMAP_UNKNOWN;
-  value_fold_t* known = value_folds_get(folds, &key, &index);
+  value_fold_t* known = value_folds_get(&folds->done, &key, &index);
 
   if(known == NULL)
   {
-    ast_t* body = typealias_unfold(*astp);
+    // The method that a partial application uses can depend on how the members
+    // of an intersection are grouped. So can the methods that a call uses, if
+    // they don't all have the same number of parameters. TODO(#4088, #7243): use
+    // typealias_unfold when the groups don't matter.
+    ast_t* body = typealias_unfold_nested(*astp);
 
     if(body == NULL)
       return false;
 
+    bool outer = folds->replaced_flat;
+    folds->replaced_flat = false;
     bool folded = fold_value_type(&body, folds, opt);
+
+    if(folds->replaced_flat)
+    {
+      // The body now has the whole type of an alias in place of its name, and
+      // the size of that could double with each level of aliases.
+      ast_free_unattached(body);
+      body = typealias_unfold(*astp);
+      folded = (body != NULL) && fold_value_type(&body, folds, opt);
+    }
+
+    folds->replaced_flat = outer;
     known = POOL_ALLOC(value_fold_t);
     *known = key;
     known->ref = ast_dup(*astp);
@@ -1136,11 +1161,14 @@ static bool fold_value_alias(ast_t** astp, value_folds_t* folds,
     else
       ast_free_unattached(body);
 
-    value_folds_put(folds, known);
+    value_folds_put(&folds->done, known);
   }
 
   if(known->folded == NULL)
     return false;
+
+  if(typealias_unfolds_flat(*astp))
+    folds->replaced_flat = true;
 
   ast_replace(astp, ast_dup(known->folded));
   return true;
@@ -1151,10 +1179,11 @@ bool fold_value(ast_t** astp, pass_opt_t* opt)
   if((ast_id(*astp) == TK_NOMINAL) || (ast_id(*astp) == TK_TYPEPARAMREF))
     return false;
 
-  value_folds_t folds;
-  value_folds_init(&folds, 0);
+  fold_search_t folds;
+  value_folds_init(&folds.done, 0);
+  folds.replaced_flat = false;
   bool changed = fold_value_type(astp, &folds, opt);
-  value_folds_destroy(&folds);
+  value_folds_destroy(&folds.done);
   return changed;
 }
 

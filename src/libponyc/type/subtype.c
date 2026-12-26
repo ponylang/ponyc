@@ -507,8 +507,9 @@ static __pony_thread_local bool counting_work = false;
 // the check started from: a chain of traits that each provide the next with
 // a type argument that doubles builds trees that double at each step. So the
 // work count adds the nodes of each tree that the code in this file builds
-// this way, and the code in this file calls reify, reify_method_def and
-// typealias_unfold only through the counted versions below.
+// this way, and the code in this file calls reify, reify_method_def,
+// typealias_unfold and typealias_unfold_nested only through count_built and the
+// counted versions below.
 static ast_t* count_built(ast_t* tree)
 {
   if(counting_work && (tree != NULL))
@@ -536,6 +537,9 @@ static ast_t* counted_reify_method_def(ast_t* ast, ast_t* typeparams,
 // every pair of members. A reference with a type parameter isn't kept, because
 // its unfold can depend on the constraint, and a check can free the type
 // parameter and make another one at the same address.
+// The unfolds are nested, because the check records its answers for pairs of
+// aliases. A flat type would give it many more pairs of members to compare. A
+// walk without a record needs the flat type: see typealias_unfold_nested.
 static __pony_thread_local alias_memo_t* check_unfolds;
 static __pony_thread_local astlist_t* check_unfolded;
 
@@ -546,13 +550,13 @@ static __pony_thread_local size_t check_unfold_users = 0;
 static ast_t* counted_unfold(ast_t* type)
 {
   if((check_unfold_users == 0) || type_has_typeparamref(type))
-    return count_built(typealias_unfold(type));
+    return count_built(typealias_unfold_nested(type));
 
   const void* known = NULL;
 
   if(!alias_memo_get(check_unfolds, type, &known))
   {
-    ast_t* unfolded = count_built(typealias_unfold(type));
+    ast_t* unfolded = count_built(typealias_unfold_nested(type));
 
     if(unfolded == NULL)
       return NULL;
@@ -3695,7 +3699,7 @@ static bool names_interface(ast_t* ast, interface_kind_t kind, int aliases)
     if(aliases == 0)
       return true;
 
-    ast_t* unfolded = typealias_unfold(ast);
+    ast_t* unfolded = count_built(typealias_unfold(ast));
     bool found = (unfolded == NULL) ||
       names_interface(unfolded, kind, aliases - 1);
     ast_free_unattached(unfolded);
@@ -7283,7 +7287,9 @@ static void append_provided_as(ast_t* type, ast_t* all, pass_opt_t* opt)
 {
   if(ast_id(type) == TK_TYPEALIASREF)
   {
-    ast_t* unfolded = counted_unfold(type);
+    // This keeps no record of the aliases it has been through, so it can't use
+    // counted_unfold: the unfold has to be flat if the aliases repeat often.
+    ast_t* unfolded = count_built(typealias_unfold(type));
 
     if(unfolded != NULL)
       append_provided_as(unfolded, all, opt);
@@ -9067,7 +9073,7 @@ bool has_isect(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = count_built(typealias_unfold(type));
       bool r = (unfolded != NULL) && has_isect(unfolded);
       ast_free_unattached(unfolded);
       return r;
@@ -9197,7 +9203,7 @@ ast_t* concrete_type(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = count_built(typealias_unfold(type));
       ast_t* r = concrete_type(unfolded);
       ast_free_unattached(unfolded);
       return r;
@@ -9437,7 +9443,7 @@ static bool provides_has_members(ast_t* type, const entity_visit_t* visited)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = counted_unfold(type);
+      ast_t* unfolded = count_built(typealias_unfold(type));
 
       if(unfolded == NULL)
         return false;
@@ -9538,7 +9544,7 @@ bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = counted_unfold(type);
+      ast_t* unfolded = count_built(typealias_unfold(type));
 
       if(unfolded == NULL)
         return false;
@@ -9619,7 +9625,7 @@ bool is_entity(ast_t* type, token_id entity)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = counted_unfold(type);
+      ast_t* unfolded = count_built(typealias_unfold(type));
       if(unfolded == NULL)
         return false;
       bool ok = is_entity(unfolded, entity);
@@ -10053,7 +10059,7 @@ static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = count_built(typealias_unfold(type));
 
       if(unfolded == NULL)
         return class_caps_none();

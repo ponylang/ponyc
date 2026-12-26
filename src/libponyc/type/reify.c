@@ -350,6 +350,15 @@ static bool written_same_type(ast_t* a, ast_t* b, void* env)
   return type_written_same(a, b);
 }
 
+// Whether two nominal types that the names pass hasn't resolved yet are written
+// with the same name in the same file.
+static bool unresolved_same(ast_t* a, ast_t* b)
+{
+  return !type_unresolved_apart(a, b) &&
+    type_written_same(ast_child(a), ast_child(b)) &&
+    type_written_same(ast_childidx(a, 1), ast_childidx(b, 1));
+}
+
 bool type_written_same(ast_t* a, ast_t* b)
 {
   if(ast_id(a) != ast_id(b))
@@ -366,6 +375,7 @@ bool type_written_same(ast_t* a, ast_t* b)
       // its module was named where it was written. An ephemeral val, box or
       // tag is the same type as the plain one.
       if((ast_data(a) != ast_data(b)) ||
+        ((ast_data(a) == NULL) && !unresolved_same(a, b)) ||
         !type_written_same(ast_childidx(a, 2), ast_childidx(b, 2)) ||
         (type_cap(a) != type_cap(b)))
         return false;
@@ -430,28 +440,80 @@ static ast_t* unfold_member(ast_t* member)
   if((ast_id(member) != TK_TYPEALIASREF) || typealias_unfolding(member))
     return NULL;
 
-  return typealias_unfold(member);
+  return typealias_unfold_nested(member);
+}
+
+// A member of a union or intersection that is compared with the others.
+typedef struct member_t
+{
+  ast_t* type;
+  // The type to compare: what unfold_member returns, or `type` if it returns
+  // NULL. This field is NULL until the first comparison.
+  ast_t* compared;
+  // The member as a flat type: the unfold of an alias, or else `compared` made
+  // flat. This field is NULL until a comparison needs it.
+  ast_t* flat;
+  // Whether is_substituted holds for the member.
+  bool subst;
+} member_t;
+
+static ast_t* compared_type(member_t* m)
+{
+  if(m->compared == NULL)
+  {
+    ast_t* unfolded = unfold_member(m->type);
+    m->compared = (unfolded != NULL) ? unfolded : m->type;
+  }
+
+  return m->compared;
+}
+
+static bool is_alias(member_t* m)
+{
+  return ast_id(m->type) == TK_TYPEALIASREF;
+}
+
+static ast_t* flat_type(member_t* m)
+{
+  if(m->flat == NULL)
+  {
+    ast_t* flat = is_alias(m) ? typealias_unfold(m->type) :
+      typealias_flatten(compared_type(m));
+    m->flat = (flat != NULL) ? flat : compared_type(m);
+  }
+
+  return m->flat;
+}
+
+static void free_compared(member_t* m)
+{
+  if((m->flat != NULL) && (m->flat != m->compared))
+    ast_free_unattached(m->flat);
+
+  if(m->compared != m->type)
+    ast_free_unattached(m->compared);
 }
 
 // Whether two members of a union or intersection are the same type, looking
-// through an alias reference on either side. A type written with an alias
-// reaches reify either with the reference still in it or with it unfolded,
-// depending on the path, so a comparison that stopped at the reference would
-// keep a member on one path and drop it on the other.
-static bool same_member(ast_t* a, ast_t* b)
+// through type alias references. The same member of a type parameter's
+// constraint reaches reify either with the reference still in it or with it
+// unfolded, depending on the path, so a comparison that stopped at the
+// reference would keep a member on one path and drop it on the other. The
+// unfold of an alias can be flat, so if one member is such an alias and the
+// other isn't an alias, compare flat types too.
+static bool same_member(member_t* a, member_t* b)
 {
-  ast_t* ua = unfold_member(a);
-  ast_t* ub = unfold_member(b);
+  ast_t* ca = compared_type(a);
+  ast_t* cb = compared_type(b);
 
-  bool same = type_written_same((ua != NULL) ? ua : a, (ub != NULL) ? ub : b);
+  if(type_written_same(ca, cb))
+    return true;
 
-  if(ua != NULL)
-    ast_free_unattached(ua);
-
-  if(ub != NULL)
-    ast_free_unattached(ub);
-
-  return same;
+  return (ast_id(ca) == ast_id(cb)) &&
+    ((ast_id(ca) == TK_UNIONTYPE) || (ast_id(ca) == TK_ISECTTYPE)) &&
+    (is_alias(a) != is_alias(b)) &&
+    typealias_unfolds_flat(is_alias(a) ? a->type : b->type) &&
+    type_written_same(flat_type(a), flat_type(b));
 }
 
 // Whether this reification replaced a member of a union or intersection: a
@@ -465,20 +527,52 @@ static bool is_substituted(ast_t* member, ast_t** before, size_t index,
 }
 
 // Append `m` to `to` unless a member already there is the same type and one
-// of the two is a substituted type argument.
-static void append_member(ast_t* to, ast_t* m, bool m_subst,
-  bool* subst, size_t* count)
+// of the two is a substituted type argument. `kept` has the members of `to`.
+static void append_member(ast_t* to, ast_t* m, bool m_subst, member_t* kept,
+  size_t* count)
 {
-  size_t i = 0;
+  member_t member = {m, NULL, NULL, m_subst};
 
-  for(ast_t* e = ast_child(to); e != NULL; e = ast_sibling(e), i++)
+  for(size_t i = 0; i < *count; i++)
   {
-    if((m_subst || subst[i]) && same_member(m, e))
+    if((m_subst || kept[i].subst) && same_member(&member, &kept[i]))
+    {
+      free_compared(&member);
       return;
+    }
   }
 
   ast_append(to, m);
-  subst[(*count)++] = m_subst;
+  kept[(*count)++] = member;
+}
+
+// Whether two members of `ast` are the same type and one of them is a
+// substituted type argument.
+static bool has_substituted_repeat(ast_t* ast, ast_t** before, size_t count)
+{
+  size_t size = ast_childcount(ast) * sizeof(member_t);
+  member_t* members = (member_t*)ponyint_pool_alloc_size(size);
+  size_t n = 0;
+  bool found = false;
+
+  for(ast_t* m = ast_child(ast); (m != NULL) && !found; m = ast_sibling(m))
+  {
+    member_t member = {m, NULL, NULL,
+      is_substituted(m, before, n, count)};
+    members[n] = member;
+
+    for(size_t i = 0; (i < n) && !found; i++)
+      found = (member.subst || members[i].subst) &&
+        same_member(&members[n], &members[i]);
+
+    n++;
+  }
+
+  for(size_t i = 0; i < n; i++)
+    free_compared(&members[i]);
+
+  ponyint_pool_free_size(size, members);
+  return found;
 }
 
 // A type argument that is a union, put in place of a member of a union, makes
@@ -508,28 +602,7 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count)
     }
   }
 
-  if(!changes)
-  {
-    index = 0;
-
-    for(ast_t* m = ast_child(ast); (m != NULL) && !changes;
-      m = ast_sibling(m), index++)
-    {
-      size_t j = 0;
-
-      for(ast_t* e = ast_child(ast); e != m; e = ast_sibling(e), j++)
-      {
-        if((is_substituted(m, before, index, count) ||
-          is_substituted(e, before, j, count)) && same_member(m, e))
-        {
-          changes = true;
-          break;
-        }
-      }
-    }
-  }
-
-  if(!changes)
+  if(!changes && !has_substituted_repeat(ast, before, count))
     return;
 
   size_t cap = 0;
@@ -543,7 +616,7 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count)
       cap++;
   }
 
-  bool* subst = (bool*)ponyint_pool_alloc_size(cap * sizeof(bool));
+  member_t* kept = (member_t*)ponyint_pool_alloc_size(cap * sizeof(member_t));
   size_t n = 0;
   ast_t* flat = ast_from(ast, ast_id(ast));
   index = 0;
@@ -555,13 +628,16 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count)
     if(m_subst && (ast_id(m) == ast_id(ast)))
     {
       for(ast_t* c = ast_child(m); c != NULL; c = ast_sibling(c))
-        append_member(flat, c, true, subst, &n);
+        append_member(flat, c, true, kept, &n);
     } else {
-      append_member(flat, m, m_subst, subst, &n);
+      append_member(flat, m, m_subst, kept, &n);
     }
   }
 
-  ponyint_pool_free_size(cap * sizeof(bool), subst);
+  for(size_t i = 0; i < n; i++)
+    free_compared(&kept[i]);
+
+  ponyint_pool_free_size(cap * sizeof(member_t), kept);
 
   // Not a parameter, because unfolding an alias can unfold other aliases
   // through functions that don't know why, and they have to keep them too.
@@ -3822,7 +3898,7 @@ static ast_t* disallowed_ephemeral_walk(ast_t* type, capset_t allowed,
         return NULL;
 
       alias_memo_add(seen, type, NULL);
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return NULL;

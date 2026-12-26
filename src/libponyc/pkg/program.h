@@ -227,6 +227,43 @@ const uint16_t* program_alias_param_paths(ast_t* def);
 void program_set_alias_renames(ast_t* def, size_t index);
 bool program_alias_renames(ast_t* def, size_t* index);
 
+/** Whether PASS_TYPEALIAS_RECURSION has accepted the type aliases of the
+ * program that `ast` is in. From then on, the names in every alias body are
+ * resolved, and an alias expands to itself only through the type arguments of
+ * a nominal type, such as a class or a trait.
+ */
+void program_set_aliases_checked(ast_t* ast);
+bool program_aliases_checked(ast_t* ast);
+
+/** What can be recorded about a type alias definition. */
+typedef enum alias_question_t
+{
+  // Whether the alias is recursive, as typealias_is_recursive defines it.
+  ALIAS_IS_RECURSIVE,
+  // Whether aliases repeat so often in the alias's type that an unfold makes it
+  // flat.
+  ALIAS_REPEATS_OFTEN,
+  ALIAS_QUESTION_COUNT
+} alias_question_t;
+
+/** Sets whether program_set_alias_answer records answers. A new program doesn't
+ * record them. Turn this on only while a pass runs: at other times, actors can
+ * share the program through pony_compiler, and nothing may change it.
+ */
+void program_record_alias_answers(ast_t* program, bool record);
+
+/** The answer to `question` for a type alias definition. program_alias_answer
+ * returns false if no answer is recorded.
+ */
+void program_set_alias_answer(ast_t* def, alias_question_t question,
+  bool answer);
+bool program_alias_answer(ast_t* def, alias_question_t question, bool* answer);
+
+/** Removes the recorded answers for the whole program. Call this after a change
+ * to the body of the type alias definition `def`.
+ */
+void program_alias_body_changed(ast_t* def);
+
 /** One set of copies of the type parameters of a method or a type (reify.c).
  * `typeargs` refers to each copy in turn.
  */

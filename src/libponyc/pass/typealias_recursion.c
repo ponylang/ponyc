@@ -3,6 +3,7 @@
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
 #include "../pkg/package.h"
+#include "../pkg/program.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
@@ -1779,6 +1780,9 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
   bool groups_ok = check_groups(opt, &g);
 
   free_graph(&g);
+
+  if(groups_ok)
+    program_set_aliases_checked(*astp);
 
   return groups_ok ? AST_OK : AST_FATAL;
 }

@@ -7,6 +7,8 @@
 #include <type/subtype.h>
 #include <type/typealias.h>
 #include <ast/ast.h>
+#include <expr/match.h>
+#include <pkg/program.h>
 
 #include "util.h"
 
@@ -2433,6 +2435,36 @@ TEST_F(AliasTest, ValueComparesAliasesWithAViewpointOfAUnion)
 }
 
 
+// Aliases <name>0 to <name>9, where <name>0 is `bottom` and each other one uses
+// the one below it twice. That's often enough for an unfold of a type that
+// names <name>9 to make the type flat. `typeparam` and `constraint` give each
+// alias a type parameter.
+static std::string repeat_often(const char* name, const char* op,
+  const char* bottom, const char* typeparam = NULL,
+  const char* constraint = NULL)
+{
+  std::string params;
+  std::string args;
+
+  if(typeparam != NULL)
+  {
+    params = std::string("[") + typeparam + ": " + constraint + "]";
+    args = std::string("[") + typeparam + "]";
+  }
+
+  std::string src = std::string("type ") + name + "0" + params + " is " +
+    bottom + "\n";
+
+  for(int i = 1; i <= 9; i++)
+  {
+    std::string p = name + std::to_string(i - 1) + args;
+    src += "type " + (name + std::to_string(i)) + params + " is (" + p + " " +
+      op + " " + p + ")\n";
+  }
+
+  return src;
+}
+
 // Aliases where each one combines both aliases of the level below with `op`,
 // with `bottom_a` as the body of A0 and `bottom_b` as the body of B0: 2^depth
 // paths from A<depth> to them.
@@ -2501,9 +2533,10 @@ TEST_F(AliasTest, IsectCompatibleOnExpandedRepeats)
 
 TEST_F(AliasTest, ConsumeRepeatedAliasesOnce)
 {
-  // A1 and B1 each add their members once. Both name A0 and B0. Each of those
-  // is an alias to one trait, not to a union or intersection, so it isn't
-  // dropped.
+  // The aliases repeat so often that the unfold is flat. A1 and B1 each add
+  // their members once. Both name A0 and B0. Each of those is an alias to one
+  // trait, not to a union or intersection. An intersection keeps the second
+  // copy of its trait, and a union doesn't.
   for(const char* op : {"|", "&"})
   {
     std::string src = fan_out(op, 40, "T1 val", "T2 val",
@@ -2514,7 +2547,7 @@ TEST_F(AliasTest, ConsumeRepeatedAliasesOnce)
     ast_t* consumed = consume_type(type_of("fan_out"), TK_NONE, true, NULL,
       &opt);
     ASSERT_NE((void*)NULL, consumed);
-    ASSERT_EQ((size_t)4, ast_childcount(consumed));
+    ASSERT_EQ((size_t)((op[0] == '&') ? 4 : 2), ast_childcount(consumed));
 
     const char* names[] = {"T1", "T2", "T2", "T1"};
     size_t i = 0;
@@ -2542,7 +2575,7 @@ TEST_F(AliasTest, AliasRepeatedAliasesOnce)
     DO(test_compile(src.c_str(), "flatten"));
     ast_t* aliased = alias(type_of("fan_out"), &opt);
     ASSERT_NE((void*)NULL, aliased);
-    ASSERT_EQ((size_t)4, ast_childcount(aliased));
+    ASSERT_EQ((size_t)((op[0] == '&') ? 4 : 2), ast_childcount(aliased));
 
     const char* names[] = {"T1", "T2", "T2", "T1"};
     size_t i = 0;
@@ -2746,8 +2779,7 @@ TEST_F(AliasTest, ConsumedNestedAliasesPrintFlat)
 TEST_F(AliasTest, ConsumeKeepsRepeatedMembers)
 {
   // Two members of an intersection must be compatible even if they are the
-  // same, so an alias to a single trait isn't dropped. Unions follow the same
-  // rule.
+  // same. A member written twice stays twice, also as an alias to one trait.
   const char* src =
     "trait T1\n"
     "type M is T1 val\n"
@@ -2891,7 +2923,8 @@ static std::string modified_fan_out(const char* op, const char* odd,
   const char* even, int depth, const char* bottom_a, const char* bottom_b,
   const char* use)
 {
-  std::string src = std::string("trait T1\ntrait T2\n") +
+  std::string src = std::string("trait T1\n  fun m(): U8 => 1\n") +
+    "trait T2\n  fun m(): U8 => 1\n" +
     "type A0 is " + bottom_a + "\ntype B0 is " + bottom_b + "\n";
 
   for(int i = 1; i <= depth; i++)
@@ -2970,8 +3003,8 @@ TEST_F(AliasTest, ModifiedRepeatedAliasesInParameterInBoundedTime)
   {
     for(const char* even : {"^", "!", ""})
     {
-      // Without a modifier on the even levels, only every second level doubles
-      // the type.
+      // Without a limit on copies, each level with a modifier would double the
+      // type.
       int depth = (even[0] == '\0') ? 48 : 24;
       std::string use = "class X\n"
         "  fun f(x: A" + std::to_string(depth) + ") => None\n";
@@ -2983,7 +3016,7 @@ TEST_F(AliasTest, ModifiedRepeatedAliasesInParameterInBoundedTime)
 }
 
 
-TEST_F(AliasTest, ConsumeKeepsTwoOfEachMemberOfModifiedAliases)
+TEST_F(AliasTest, ConsumeLimitsCopiesOfMembersOfModifiedAliases)
 {
   for(const char* op : {"|", "&"})
   {
@@ -3007,8 +3040,34 @@ TEST_F(AliasTest, ConsumeKeepsTwoOfEachMemberOfModifiedAliases)
       (first ? t1 : t2)++;
     }
 
-    ASSERT_EQ((size_t)2, t1);
-    ASSERT_EQ((size_t)2, t2);
+    size_t copies = (op[0] == '&') ? 2 : 1;
+    ASSERT_EQ(copies, t1);
+    ASSERT_EQ(copies, t2);
+    ast_free_unattached(consumed);
+  }
+}
+
+
+TEST_F(AliasTest, ConsumeLimitsCopiesOfMembersOfTwoAliases)
+{
+  // P and Q both have T1. The unfold of U isn't flat, so it still has P and Q.
+  for(const char* op : {"|", "&"})
+  {
+    std::string o = std::string(" ") + op + " ";
+    std::string src =
+      "trait T1\n"
+      "trait T2\n"
+      "trait T3\n"
+      "type P is (T1 iso" + o + "T2 iso)\n"
+      "type Q is (T1 iso" + o + "T3 iso)\n"
+      "type U is (P" + o + "Q)\n"
+      "interface Test\n"
+      "  fun z(x: U)";
+
+    DO(test_compile(src.c_str(), "flatten"));
+    ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+    ASSERT_NE((void*)NULL, consumed);
+    ASSERT_EQ((size_t)((op[0] == '&') ? 4 : 3), ast_childcount(consumed));
     ast_free_unattached(consumed);
   }
 }
@@ -3053,13 +3112,196 @@ TEST_F(AliasTest, IsectOfModifiedRepeatedAliasesIsIncompatibleWithItself)
 }
 
 
+TEST_F(AliasTest, CapabilityOnModifiedRepeatedAliasesInBoundedTime)
+{
+  const char* uses[] = {
+    "actor X\n"
+    "  be f(x: A30 val) => None\n",
+    "class X\n"
+    "  fun f(x: A30 val) => x.m()\n",
+    "class X[Z: A30 val]\n"
+    "  fun f(x: Z) => None\n"};
+
+  for(const char* op : {"|", "&"})
+  {
+    for(const char* modifier : {"^", "!"})
+    {
+      for(const char* use : uses)
+      {
+        // A constraint can't have a `^`.
+        if((modifier[0] == '^') && (strstr(use, "class X[") != NULL))
+          continue;
+
+        SCOPED_TRACE(use);
+        DO(test_compile(modified_fan_out(op, modifier, modifier, 30, "T1", "T2",
+          use).c_str(), "verify"));
+      }
+    }
+  }
+}
+
+
+TEST_F(AliasTest, CapabilityLimitsCopiesOfMembersOfModifiedAliases)
+{
+  // The capability replaces each `^` in the aliases. An intersection has at most
+  // two copies of each member.
+  for(const char* op : {"|", "&"})
+  {
+    std::string src = modified_fan_out(op, "^", "^", 6, "T1", "T2",
+      "interface Test\n"
+      "  fun z(fan_out: A6 iso)");
+    const char* expected = (op[0] == '&') ?
+      "(A0 iso & B0 iso & B0 iso & A0 iso)" : "(A0 iso | B0 iso)";
+
+    DO(test_compile(src.c_str(), "flatten"));
+    ast_t* unfolded = typealias_unfold(type_of("fan_out"));
+    ASSERT_NE((void*)NULL, unfolded);
+    ASSERT_STREQ(expected, ast_print_type(unfolded, opt.strtab));
+    ast_free_unattached(unfolded);
+  }
+}
+
+
+TEST_F(AliasTest, CapabilityKeepsWrittenMembersThatRepeat)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type P is (T1 & T1 & T1)\n"
+    "interface Test\n"
+    "  fun z(x: P val)";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* unfolded = typealias_unfold(type_of("x"));
+  ASSERT_ID(TK_ISECTTYPE, unfolded);
+  ASSERT_EQ((size_t)3, ast_childcount(unfolded));
+  ast_free_unattached(unfolded);
+}
+
+
+TEST_F(AliasTest, CapabilityOnAliasesFoldsARedundantMember)
+{
+  // `T1 trn^` is a subtype of `T1 box`, so the union doesn't need it, and
+  // without it the parameter can be consumed.
+  std::string src = repeat_often("R", "|", "N^") +
+    "trait T1\n"
+    "trait T2\n"
+    "type N is (T1 | T2)\n"
+    "type P is (R9 | box->N ref^)\n"
+    "class X[Y: Any #read]\n"
+    "  fun f(x: Y->P trn) => g(consume x)\n"
+    "  fun g(x: Y->(T1 box | T2 box)) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesUnderViewpointInBoundedTime)
+{
+  for(const char* op : {"|", "&"})
+  {
+    for(const char* view : {"val->", "box->val->", "iso->box->"})
+    {
+      std::string use = "class X\n"
+        "  fun f(x: " + std::string(view) + "A40) => None\n";
+      DO(test_compile(fan_out(op, 40, "T1 val", "T2 val", use.c_str()).c_str(),
+        "verify"));
+    }
+
+    DO(test_compile(fan_out(op, 40, "T1 val", "T2 val",
+      "class X[Y: Any #read]\n"
+      "  fun f(x: Y->A40) => g(x)\n"
+      "  fun g(x: Y->A40) => None\n").c_str(), "verify"));
+  }
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesAsViewpointOriginInBoundedTime)
+{
+  DO(test_compile(fan_out("|", 40, "T1 val", "T2 val",
+    "class C\n"
+    "class K[Y: (T1 val | T2 val)]\n"
+    "  fun f(x: Y->C) => None\n"
+    "class X\n"
+    "  fun f(k: K[A40], c: C val) => k.f(c)\n").c_str(), "verify"));
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesInRecoverInBoundedTime)
+{
+  for(const char* op : {"|", "&"})
+  {
+    DO(test_compile(fan_out(op, 40, "T1 val", "T2 val",
+      "class X\n"
+      "  fun f(x: A40) =>\n"
+      "    let y = recover x end\n"
+      "    let z = recover (x, U8(1)) end\n").c_str(), "verify"));
+  }
+}
+
+
+TEST_F(AliasTest, RecoverTupleWithMutableMemberFromRepeatedAlias)
+{
+  // P names T1 ref twice, and M gets both copies through P. They have to stay
+  // in the intersection, because `recover` allows only one mutable type in a
+  // tuple.
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type P is (T1 ref & T1 ref)\n"
+    "type M is (P & P)\n"
+    "class X\n"
+    "  fun f() =>\n"
+    "    let y = recover\n"
+    "      let x: M = C\n"
+    "      (consume x, U8(1))\n"
+    "    end\n";
+
+  DO(test_expected_errors(src, "expr",
+    (const char*[]){"can't recover to this capability", NULL}));
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesInFieldInBoundedTime)
+{
+  for(const char* op : {"|", "&"})
+  {
+    DO(test_compile(fan_out(op, 40, "T1 val", "T2 val",
+      "class K\n"
+      "  var f: A40\n"
+      "  new create(x: A40) => f = x\n"
+      "class X\n"
+      "  fun f(k: K trn, x: A40) =>\n"
+      "    let y = k.f\n"
+      "    k.f = x\n").c_str(), "verify"));
+  }
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesInFieldWriteWithOneNotSafe)
+{
+  // The member that isn't safe to write comes after the repeated aliases.
+  std::string src = fan_out("|", 40, "T1 val", "T2 val",
+    "trait T4\n"
+    "class K\n"
+    "  var f: (A40 | T4 ref)\n"
+    "  new create(x: (A40 | T4 ref)) => f = x\n"
+    "class X\n"
+    "  fun f(k: K trn, x: (A40 | T4 ref)) =>\n"
+    "    k.f = x\n");
+
+  DO(test_expected_errors(src.c_str(), "expr",
+    (const char*[]){"not safe to write right side to left side", NULL}));
+}
+
+
 TEST_F(AliasTest, RepeatedAliasesInDestructiveRead)
 {
   // Assigning to a field of an iso extracts the old value.
-  std::string src = isect_fan_out(12, "(T1 ref & T2 ref)", "(T2 ref & T1 ref)",
+  std::string src = isect_fan_out(40, "(T1 ref & T2 ref)", "(T2 ref & T1 ref)",
     "class V is (T1 & T2)\n"
     "class K\n"
-    "  var a: A12 = V\n"
+    "  var a: A40 = V\n"
     "  new iso create() => None\n"
     "class X\n"
     "  fun f(k: K iso) =>\n"
@@ -3071,23 +3313,1884 @@ TEST_F(AliasTest, RepeatedAliasesInDestructiveRead)
 
 TEST_F(AliasTest, RepeatedAliasesInTypeParamConstraintInBoundedTime)
 {
-  std::string src = isect_fan_out(13, "(T1 val & T2 val)", "(T2 val & T1 val)",
-    "class X[A: A13]\n");
+  std::string src = isect_fan_out(40, "(T1 val & T2 val)", "(T2 val & T1 val)",
+    "class X[A: A40]\n");
 
   DO(test_compile(src.c_str(), "verify"));
 }
 
 TEST_F(AliasTest, RepeatedAliasesInInheritedGuardInBoundedTime)
 {
-  std::string src = isect_fan_out(12, "(T1 val & T2 val)", "(T2 val & T1 val)",
+  std::string src = isect_fan_out(40, "(T1 val & T2 val)", "(T2 val & T1 val)",
     "trait Tr\n"
     "  fun f[A: T1 val](): None => None\n"
-    "  fun f[A: T1 val](): None iftype A <: A12 => None\n"
+    "  fun f[A: T1 val](): None iftype A <: A40 => None\n"
     "class X is Tr\n");
 
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(AliasTest, MatchOnRepeatedAliasesInBoundedTime)
+{
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "type A0 is (T1 val & T2 val)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type A" + std::to_string(i) + " is (A" + p + " & A" + p + ")\n";
+  }
+
+  src +=
+    "class X\n"
+    "  fun f(x: (A40 | None)) =>\n"
+    "    match x\n"
+    "    | let b: A40 => None\n"
+    "    end\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, CallOnRepeatedInterfaceAliasesInBoundedTime)
+{
+  std::string src =
+    "interface I1\n"
+    "  fun box g(): None\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun box g(): None\n"
+    "  fun i2()\n"
+    "interface I3\n"
+    "  fun box g(): None\n"
+    "  fun i3()\n"
+    "type X0 is (I1 ref & I2 ref)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type X" + std::to_string(i) + " is (X" + p + " & (I3 ref & X" + p +
+      "))\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f(x: X40) => x.g()\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, CallsOnATypeParamWithRepeatedAliasesInBoundedTime)
+{
+  std::string src =
+    "interface I1\n"
+    "  new create()?\n"
+    "  fun val m(): U8\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  new create()?\n"
+    "  fun box m()\n"
+    "  fun i2()\n"
+    "type X0 is (I1 ref & I2 ref)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type X" + std::to_string(i) + " is (X" + p + " & (I1 ref & X" + p +
+      "))\n";
+  }
+
+  std::string method = src +
+    "primitive P\n"
+    "  fun f[A: X40](x: A) => x.m()\n";
+  DO(test_compile(method.c_str(), "verify"));
+
+  std::string constructor = src +
+    "primitive P\n"
+    "  fun f[A: X40]() => try A.create()? end\n";
+  DO(test_compile(constructor.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, CallThroughRepeatedAliasesReachedInBoundedTime)
+{
+  std::string src =
+    "trait T1\n"
+    "  fun f(x: U8): U8 => x\n"
+    "class C is T1\n"
+    "type D0 is (T1 & T1)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type D" + std::to_string(i) + " is (D" + p + " & D" + p + ")\n";
+  }
+
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: D40 = C\n"
+    "    x.f(1)\n";
+
+  DO(test_compile(src.c_str(), "ir"));
+}
+
+// 30 levels of union aliases. Each level is a union of two aliases that both
+// have the level below, and each of them adds a member of its own.
+static std::string union_lattice()
+{
+  std::string src =
+    "trait val A\n"
+    "type P0 is A\n";
+
+  for(int i = 1; i <= 30; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "trait val B" + n + "\n"
+      "trait val C" + n + "\n"
+      "type L" + n + " is (P" + p + " | B" + n + ")\n"
+      "type R" + n + " is (P" + p + " | C" + n + ")\n"
+      "type P" + n + " is (L" + n + " | R" + n + ")\n";
+  }
+
+  return src;
+}
+
+TEST_F(AliasTest, AsOnRepeatedAliasesInBoundedTime)
+{
+  std::string src = union_lattice() +
+    "class X\n"
+    "  fun f(x: P30) ? =>\n"
+    "    x as A\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, MatchOnUnionOfRepeatedAliasesInBoundedTime)
+{
+  std::string src = union_lattice() +
+    "class X\n"
+    "  fun f(x: (P30 | None)) =>\n"
+    "    match x\n"
+    "    | let b: P30 => None\n"
+    "    end\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, CapabilityOnRepeatedGenericAliasesInBoundedTime)
+{
+  std::string src =
+    "class C[X]\n"
+    "type A0[X] is (C[X] | None)\n"
+    "type B0[X] is (None | C[X])\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "type A" + n + "[X] is (A" + p + "[X] | B" + p + "[X])\n"
+      "type B" + n + "[X] is (B" + p + "[X] | A" + p + "[X])\n";
+  }
+
+  src +=
+    "class D[T]\n"
+    "  fun f(x: A40[T] val) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, ReachRepeatedAliasesOfAParameterInBoundedTime)
+{
+  std::string src = union_lattice() +
+    "primitive V is A\n"
+    "primitive Example\n"
+    "  fun f(x: P30) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Example.f(V)\n";
+
+  DO(test_compile(src.c_str(), "reach"));
+}
+
+TEST_F(AliasTest, UnfoldGivesTheMembersOfNestedAliasesOfTheSameKind)
+{
+  std::string src = repeat_often("RU", "|", "(A | B)") +
+    repeat_often("RI", "&", "(A & B)") +
+    "trait val A\n"
+    "trait val B\n"
+    "trait val C\n"
+    "type P is (A | B)\n"
+    "type L is (P | C)\n"
+    "type U is (L | P | (A | L) | RU9)\n"
+    "type I is (A & B)\n"
+    "type J is (I & C & RI9)\n"
+    "type M is (J | P | I | RU9)\n"
+    "type Twice[X] is (X | X)\n"
+    "type N is (Twice[I] & C & RI9)\n"
+    "type Id[X] is X\n"
+    "type V is box->P\n"
+    "type G is (Id[P] | C | RU9)\n"
+    "type H is (V | C | RU9)\n"
+    "type K is (Twice[I] | P | C | RU9)\n"
+    "interface Test\n"
+    "  fun z(u: U, j: J, m: M, n: N, g: G, h: H, k: K)";
+
+  DO(test_compile(src.c_str(), "flatten"));
+
+  ast_t* u = typealias_unfold(type_of("u"));
+  ASSERT_STREQ("(A val | B val | C val | A val)",
+    ast_print_type(u, opt.strtab));
+  ast_free_unattached(u);
+
+  // An intersection keeps a second copy of a member that repeats.
+  ast_t* j = typealias_unfold(type_of("j"));
+  ASSERT_STREQ("(A val & B val & C val & A val & B val)",
+    ast_print_type(j, opt.strtab));
+  ast_free_unattached(j);
+
+  // An alias of the other kind stays as it is.
+  ast_t* m = typealias_unfold(type_of("m"));
+  ASSERT_STREQ("(J | A val | B val | I)", ast_print_type(m, opt.strtab));
+  ast_free_unattached(m);
+
+  // Twice[I] is written as a union, but it is the intersection I.
+  ast_t* n = typealias_unfold(type_of("n"));
+  ASSERT_STREQ("(A val & B val & C val & A val & B val)",
+    ast_print_type(n, opt.strtab));
+  ast_free_unattached(n);
+
+  // The type argument of Id and the viewpoint of V are unions. Twice names a
+  // union, but Twice[I] is an intersection.
+  ast_t* g = typealias_unfold(type_of("g"));
+  ASSERT_STREQ("(A val | B val | C val)", ast_print_type(g, opt.strtab));
+  ast_free_unattached(g);
+
+  ast_t* h = typealias_unfold(type_of("h"));
+  ASSERT_STREQ("(A val | B val | C val)", ast_print_type(h, opt.strtab));
+  ast_free_unattached(h);
+
+  ast_t* k = typealias_unfold(type_of("k"));
+  ASSERT_STREQ("(Twice[I] | A val | B val | C val)",
+    ast_print_type(k, opt.strtab));
+  ast_free_unattached(k);
+}
+
+TEST_F(AliasTest, UnfoldKeepsAliasesThatRepeatAFewTimes)
+{
+  // A check can depend on how the members are grouped, so only a type that a
+  // walk would take long to get through loses its groups.
+  const char* src =
+    "trait val T\n"
+    "trait val A\n"
+    "trait val B\n"
+    "type P is (T | A)\n"
+    "type L is (T | B)\n"
+    "type U is (P | L)\n"
+    "type M is (P | B)\n"
+    "type S is (P | M | P)\n"
+    "type Q is (S | S)\n"
+    "type I is (T & A)\n"
+    "type J is (B & I & I)\n"
+    "type Id[Z] is Z\n"
+    "type Mixed is (P | Array[P])\n"
+    "interface Test\n"
+    "  fun z(u: U, s: S, q: Q, j: J, id: Id[S], cap: S val, mixed: Mixed)";
+
+  DO(test_compile(src, "flatten"));
+
+  for(ast_t* (*unfold)(ast_t*) : {typealias_unfold,
+    typealias_unfold_keep_recursive, typealias_unfold_defer_arrows})
+  {
+    const char* expected[][2] = {{"u", "(P | L)"}, {"s", "(P | M | P)"},
+      {"q", "(S | S)"}, {"j", "(B val & I & I)"}, {"id", "(P | M | P)"},
+      {"cap", "(P val | M val | P val)"},
+      {"mixed", "(P | Array[P] ref)"}};
+
+    for(auto& e : expected)
+    {
+      ast_t* unfolded = unfold(type_of(e[0]));
+      ASSERT_STREQ(e[1], ast_print_type(unfolded, opt.strtab)) << e[0];
+      ast_free_unattached(unfolded);
+    }
+  }
+}
+
+TEST_F(AliasTest, UnfoldMakesATypeWithManyRepeatsInTypeArgumentsFlat)
+{
+  // Mix uses its type argument twice, once through another alias. So each
+  // nested use doubles how often the innermost argument is reached.
+  std::string type = "P";
+
+  for(int i = 0; i < 9; i++)
+    type = "Mix[" + type + "]";
+
+  std::string src = std::string(
+    "trait val T\n"
+    "trait val A\n"
+    "trait val B\n"
+    "type P is (T | A)\n"
+    "type With[Z: Any #any] is (Z | B)\n"
+    "type Mix[Z: Any #any] is (Z | With[Z])\n"
+    "type Named is ") + type + "\n"
+    "interface Test\n"
+    "  fun z(named: Named, written: " + type + ", few: Mix[Mix[P]])";
+
+  DO(test_compile(src.c_str(), "flatten"));
+
+  for(const char* name : {"named", "written"})
+  {
+    ast_t* unfolded = typealias_unfold(type_of(name));
+    ASSERT_STREQ("(T val | A val | B val)",
+      ast_print_type(unfolded, opt.strtab)) << name;
+    ast_free_unattached(unfolded);
+  }
+
+  ast_t* few = typealias_unfold(type_of("few"));
+  ASSERT_STREQ("(Mix[P] | With[Mix[P]])", ast_print_type(few, opt.strtab));
+  ast_free_unattached(few);
+}
+
+TEST_F(AliasTest, RepeatedAliasesInAnEarlierDefaultTypeArgumentInBoundedTime)
+{
+  // The names pass unfolds A40 to fill in Y before the aliases below it are
+  // resolved.
+  std::string src = "class D[X: Any #any, Y: Any #any = (X | A40)]\n"
+    "class E\n"
+    "  fun f(x: D[T1]) => None\n"
+    "class K\n"
+    "  fun f(x: box->A40): (T1 | T2) => x\n"
+    "trait val T1\n"
+    "trait val T2\n"
+    "type A0 is (T1 | T2)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type A" + std::to_string(i) + " is (A" + p + " | A" + p + ")\n";
+  }
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, DefaultTypeArgumentForEachLevelInBoundedTime)
+{
+  // The names pass unfolds each alias to fill in Y, before the ones that the
+  // program declares after it are resolved. The passes after that must not use
+  // answers that the names pass recorded about the aliases.
+  std::string uses;
+  std::string classes;
+  std::string aliases;
+
+  for(int i = 0; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    uses += "  fun d" + n + "(x: D" + n + "[Z]) => None\n";
+    classes += "class D" + n + "[X: Any #any, Y: Any #any = (X | A" + n +
+      ")]\n";
+  }
+
+  for(int i = 40; i >= 1; i--)
+  {
+    std::string p = std::to_string(i - 1);
+    aliases += "type A" + std::to_string(i) + " is (A" + p + " | A" + p +
+      ")\n";
+  }
+
+  std::string src = "class E\n" + uses +
+    "class K\n"
+    "  fun f(x: box->A40): (T1 | T2) => x\n" + classes +
+    "trait val T1\n"
+    "trait val T2\n"
+    "trait val T3\n"
+    "type Z is (T1 | T3)\n" + aliases +
+    "type A0 is (T1 | T2)\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, AliasInConsumedDefaultTypeArgumentInBoundedTime)
+{
+  // For Y, the names pass applies the `^` to what each alias unfolds to, before
+  // the aliases below it are resolved. The passes after that must not use the
+  // answer that no alias repeats in it.
+  std::string uses;
+  std::string aliases;
+
+  for(int i = 40; i >= 1; i--)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    uses += "  fun d" + n + "(x: D[A" + n + "]) => None\n";
+    aliases += "type A" + n + " is (A" + p + " & A" + p + ")\n";
+  }
+
+  std::string src = "class E\n" + uses +
+    "class K\n"
+    "  fun f(x: box->A40): (T1 & T2) => x\n"
+    "class D[X: Any #any, Y: Any #any = X^]\n"
+    "trait val T1\n"
+    "trait val T2\n" + aliases +
+    "type A0 is (T1 & T2)\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, AliasesRepeatedOnlyInViewpointsKeepTheirGroups)
+{
+  // Each way through the viewpoints gives T1 and T2 with other recorded
+  // capability changes, so those are not repeats. `~q` uses the method of the
+  // first member, unless the one of a later member can replace it. M3's can
+  // replace M1's, but not M2's. So Inner uses M2's, and M1 & Inner uses M1's.
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait M1\n"
+    "  fun q(a: U8 = 1): None\n"
+    "trait M2\n"
+    "  fun q(a: String): None\n"
+    "trait M3\n"
+    "  fun q(a: (U8 | None)): None\n"
+    "type Inner is (M2 val & M3 val)\n"
+    "type Outer is (M1 val & Inner & A9)\n"
+    "class F\n"
+    "  let o: Outer\n"
+    "  new create(o': Outer) => o = o'\n"
+    "  fun f() => o~q()()\n"
+    "type A0 is (T1 val & T2 val)\n";
+
+  for(int i = 1; i <= 9; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "type V" + n + " is box->A" + p + "\n"
+      "type W" + n + " is ref->A" + p + "\n"
+      "type A" + n + " is (V" + n + " & W" + n + ")\n";
+  }
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, UnfoldKeepsNestedRecursiveAliases)
+{
+  // A walk that stops when it meets the same recursive alias again has to
+  // reach the reference, also when an alias that isn't recursive names it.
+  std::string src = repeat_often("P", "|", "(T1 | None)") +
+    "trait val T1\n"
+    "class C[X]\n"
+    "type Tree is (None | C[Tree])\n"
+    "type Same is Tree\n"
+    "type Doc is (Tree | P9)\n"
+    "type Docs is (Same | P9)\n"
+    "type Id[Z] is Z\n"
+    "type Named is (Id[Tree] | P9)\n"
+    "interface Test\n"
+    "  fun z(doc: Doc, docs: Docs, tree: Tree, named: Named)";
+
+  DO(test_compile(src.c_str(), "flatten"));
+
+  for(ast_t* (*unfold)(ast_t*) : {typealias_unfold,
+    typealias_unfold_keep_recursive, typealias_unfold_defer_arrows})
+  {
+    ast_t* doc = unfold(type_of("doc"));
+    ASSERT_STREQ("(Tree | T1 val | None val)",
+      ast_print_type(doc, opt.strtab));
+    ast_free_unattached(doc);
+
+    ast_t* docs = unfold(type_of("docs"));
+    ASSERT_STREQ("(Same | T1 val | None val)",
+      ast_print_type(docs, opt.strtab));
+    ast_free_unattached(docs);
+  }
+
+  for(ast_t* (*unfold)(ast_t*) : {typealias_unfold,
+    typealias_unfold_keep_recursive})
+  {
+    ast_t* named = unfold(type_of("named"));
+    ASSERT_STREQ("(Id[Tree] | T1 val | None val)",
+      ast_print_type(named, opt.strtab));
+    ast_free_unattached(named);
+  }
+
+  ast_t* tree = typealias_unfold(type_of("tree"));
+  ASSERT_STREQ("(None val | C[Tree] ref)", ast_print_type(tree, opt.strtab));
+  ast_free_unattached(tree);
+}
+
+TEST_F(AliasTest, UnfoldKeepsANestedAliasThatCannotUnfold)
+{
+  // Unfolding `V^` or `Id[Tree iso]^` without unfolding Tree stops at
+  // `Tree iso`, which can't be written with the `^`. The definition of V names
+  // Tree, and Id gets it as a type argument.
+  std::string src = repeat_often("P", "|", "(T1 | None)") +
+    "trait val T1\n"
+    "class C[X]\n"
+    "type Tree is (None | C[Tree])\n"
+    "type V is Tree iso\n"
+    "type W is (V^ | P9)\n"
+    "type Id[X] is X\n"
+    "type U is (Id[Tree iso]^ | P9)\n"
+    "interface Test\n"
+    "  fun z(w: W, u: U)";
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* w = typealias_unfold_keep_recursive(type_of("w"));
+  ASSERT_ID(TK_UNIONTYPE, w);
+  ASSERT_STREQ("(V^ | T1 val | None val)", ast_print_type(w, opt.strtab));
+  ast_free_unattached(w);
+
+  ast_t* u = typealias_unfold_keep_recursive(type_of("u"));
+  ASSERT_ID(TK_UNIONTYPE, u);
+  ASSERT_STREQ("(Id[Tree iso]^ | T1 val | None val)",
+    ast_print_type(u, opt.strtab));
+  ast_free_unattached(u);
+}
+
+TEST_F(AliasTest, UnfoldIsFlatWithDeferredArrows)
+{
+  std::string src = repeat_often("A", "|", "(box->T1 | T2)") +
+    "trait T1\n"
+    "trait T2\n"
+    "interface Test\n"
+    "  fun z(x: A9)";
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* x = typealias_unfold_defer_arrows(type_of("x"));
+  ASSERT_ID(TK_UNIONTYPE, x);
+  ASSERT_EQ(2u, ast_childcount(x));
+  ASSERT_ID(TK_ARROW, ast_child(x));
+  ASSERT_ID(TK_NOMINAL, ast_childidx(x, 1));
+  ast_free_unattached(x);
+}
+
+TEST_F(AliasTest, UnionAliasesThatBecomeAnIntersectionInBoundedTime)
+{
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "type Twice[X] is (X | X)\n"
+    "type A0 is (T1 val & T2 val)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type A" + std::to_string(i) + " is (Twice[A" + p + "] & Twice[A" +
+      p + "])\n";
+  }
+
+  src +=
+    "class C\n"
+    "  fun f(x: (A40 | None)) =>\n"
+    "    match x\n"
+    "    | let b: A40 => None\n"
+    "    end\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, UnionOfAnAliasAndItsWrittenTypeIsThatType)
+{
+  // J repeats an alias very often, so its unfold can be flat. The union has to
+  // become the intersection that both arguments stand for: a union can't be a
+  // member of an intersection.
+  const char* written[] = {"J", "(P9 & T3)", "(T1 & T2 & T3)"};
+
+  for(const char* w : written)
+  {
+    std::string src = repeat_often("P", "&", "(T1 & T2)") + std::string(
+      "trait T1\n"
+      "trait T2\n"
+      "trait T3\n"
+      "trait T4\n"
+      "type J is (P9 & T3)\n"
+      "type D[X, Y] is (X | Y)\n"
+      "class C\n"
+      "  fun f(x: (D[J, ") + w + "] & T4)) => None";
+
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(AliasTest, UnionOfAnAliasWithEphemeralMembersAndItsUnfoldIsThatType)
+{
+  // The capability of `J val` replaces the `^` of each `P9^`, so D has the same
+  // members twice, once from the alias and once from its unfold.
+  std::string src = repeat_often("P", "&", "(T1 & T2)") +
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "type J is (P9^ & P9^ & P9^ & T3)\n"
+    "type D[X, Y] is (X | Y)\n"
+    "interface Test\n"
+    "  fun z(d: D[J val, box->J val])";
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* d = typealias_unfold(type_of("d"));
+  ASSERT_STREQ("(T1 val & T2 val & T3 val)", ast_print_type(d, opt.strtab));
+  ast_free_unattached(d);
+}
+
+TEST_F(AliasTest, UnfoldKeepsAUnionOfOneTypeAUnion)
+{
+  std::string src = repeat_often("S", "|", "(String | String)") +
+    "interface Test\n"
+    "  fun z(repeated: S9, in_tuple: (S9, U8))";
+
+  DO(test_compile(src.c_str(), "flatten"));
+
+  ast_t* s = typealias_unfold(type_of("repeated"));
+  ASSERT_ID(TK_UNIONTYPE, s);
+  ASSERT_STREQ("(String val | String val)", ast_print_type(s, opt.strtab));
+  ast_free_unattached(s);
+
+  ast_t* element = typealias_unfold(ast_child(type_of("in_tuple")));
+  ASSERT_ID(TK_UNIONTYPE, element);
+  ASSERT_STREQ("(String val | String val)",
+    ast_print_type(element, opt.strtab));
+  ast_free_unattached(element);
+}
+
+TEST_F(AliasTest, AliasCycleInDefaultTypeArgumentIsAnError)
+{
+  // The names pass fills in Y and compares `U8` with `(A & T)`, before the
+  // pass that rejects the cycle.
+  const char* src =
+    "trait T\n"
+    "type A is B\n"
+    "type B is A\n"
+    "class C[X, Y = (X | (A & T))]\n"
+    "primitive P\n"
+    "  fun f(c: C[U8]) => None";
+
   const char* errs[] = {
-    "cannot decide iftype specialization guard for inherited method 'f'", NULL};
+    "type alias 'A' can't be infinitely recursive (cycle: A -> B -> A)",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AliasTest, AliasCycleThroughAUnionInDefaultTypeArgumentIsAnError)
+{
+  // The names pass unfolds the aliases of the cycle to fill in Y.
+  const char* src =
+    "trait S\n"
+    "trait T\n"
+    "type A is (B | T)\n"
+    "type B is (A | S)\n"
+    "class C[X, Y = (X | A)]\n"
+    "primitive P\n"
+    "  fun f(c: C[B]) => None";
+
+  const char* errs[] = {
+    "type alias 'A' can't be infinitely recursive (cycle: A -> B -> A)",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AliasTest, ErrorShowsTheMembersOfAliasesThatRepeatVeryOften)
+{
+  std::string src = repeat_often("A", "&", "(T1 val & T2 val)") +
+    "trait T1\n"
+    "trait T2\n"
+    "class C\n"
+    "  let _a: A8\n"
+    "  new create(a: A8) => _a = a\n"
+    "  fun g(x: U8) => None\n"
+    "  fun f() => g(_a)";
+
+  const char* errs[] = {"argument not assignable to parameter", NULL};
+  const char* frame[] = {
+    "argument type is (T1 val & T2 val)",
+    "parameter type requires U8 val^",
+    "no element of (T1 val & T2 val) is a subtype of U8 val^",
+    NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(AliasTest, AliasCycleInTypeArgumentOfDefaultIsAnError)
+{
+  const char* src =
+    "trait T\n"
+    "type A is B\n"
+    "type B is A\n"
+    "type G[X] is (X^ & T)\n"
+    "class C[X, Y = (X | (G[A] & T))]\n"
+    "primitive P\n"
+    "  fun f(c: C[U8]) => None";
+
+  const char* errs[] = {
+    "type alias 'A' can't be infinitely recursive (cycle: A -> B -> A)",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AliasTest, GrowingAliasInDefaultTypeArgumentIsAnError)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type G[Y] is (T1 & Y)\n"
+    "type T[X] is (X | (G[T[Array[X]]] & T2))\n"
+    "class C[X, Y = (X | T[X])]\n"
+    "primitive P\n"
+    "  fun f(c: C[U8]) => None";
+
+  const char* errs[] = {
+    "type alias 'T' can't be infinitely recursive (cycle: T[X] -> T[X])",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// How the members of an intersection are grouped can change the capabilities
+// of a type parameter that has it as its constraint. An alias groups them.
+TEST_F(AliasTest, AliasGroupsTheCapabilitiesOfAConstraint)
+{
+  // The group can also repeat so often that an unfold makes the type flat.
+  std::string often =
+    repeat_often("Often", "&", "Inner[X]", "X", "T2 #read") +
+    repeat_often("OftenIso", "&", "InnerIso[X]", "X", "T3 #send");
+
+  for(bool repeats : {false, true})
+  {
+    SCOPED_TRACE(repeats);
+    std::string src = often +
+      "trait T1\n"
+      "trait T2\n"
+      "trait T3\n"
+      "class E\n"
+      "class F\n"
+      "class G is (T1 & T2 & T3)\n"
+      // T2 #read gives #read, and `#read & (trn | box)` is box.
+      "type Inner[X: T2 #read] is (X & (E trn | F box))\n"
+      "type Outer[X: T2 #read] is (T1 box & " +
+      (repeats ? "Often9" : "Inner") + "[X])\n"
+      "class C[B: T2 #read, A: Outer[B]]\n"
+      "  fun f(a: A) =>\n"
+      "    let x: A = a\n"
+      // `(box | iso) & #send` is iso, so A is iso.
+      "type InnerIso[X: T3 #send] is ((T2 box | T2 iso) & X)\n"
+      "type OuterIso[X: T3 #send] is ((T1 val | T1 iso) & " +
+      (repeats ? "OftenIso9" : "InnerIso") + "[X])\n"
+      "class D[B: T3 #send, A: OuterIso[B]]\n"
+      "  fun f(a: A) =>\n"
+      "    let x: T1 iso = consume a\n"
+      "class Use\n"
+      "  fun f() =>\n"
+      "    D[G iso, G iso].f(recover G end)";
+
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(AliasTest, DefaultTypeArgumentKeepsMembersNotYetResolved)
+{
+  // The names pass fills in the defaults of C and D before it resolves the
+  // bodies of the aliases.
+  const char* src =
+    "primitive Use\n"
+    "  fun nested(c: C[P]): C[P, (P | (Q & R))] => c\n"
+    "  fun alias(d: D[Q]): D[Q, (Q | R)] => d\n"
+    "class C[X, Y = (X | (Q & R))]\n"
+    "class D[X, Y = (X | R)]\n"
+    "type P is (T1 & T2 & T3 & T4)\n"
+    "type Q is (T5 & T6)\n"
+    "type R is (T7 & T8)\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "trait T4\n"
+    "trait T5\n"
+    "trait T6\n"
+    "trait T7\n"
+    "trait T8";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(AliasTest, DefaultTypeArgumentMergesMembersNotYetResolved)
+{
+  // In the names pass, P and S are the same type before their names are
+  // resolved, so Y is P. The expr pass merges them too, so check before it.
+  const char* src =
+    "primitive Use\n"
+    "  fun z(c: C[P]) => None\n"
+    "class C[X, Y = (X | S)]\n"
+    "type P is (T1 & T2)\n"
+    "type S is (T1 & T2)\n"
+    "trait T1\n"
+    "trait T2";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* args = ast_childidx(type_of("c"), 2);
+  ASSERT_STREQ("P", ast_print_type(ast_childidx(args, 1), opt.strtab));
+}
+
+TEST_F(AliasTest, DefaultTypeArgumentKeepsUnresolvedMembersWithTheSameName)
+{
+  // The names T1 and T2 are other types in package a.
+  add_module("a",
+    "trait T1\n"
+    "trait T2\n"
+    "type S is (T1 & T2)\n");
+
+  const char* src =
+    "use a = \"a\"\n"
+    "primitive Use\n"
+    "  fun z(c: C[P], d: D[P]) => None\n"
+    "class C[X, Y = (X | a.S)]\n"
+    "class D[X, Y = (X | Q)]\n"
+    "type P is (T1 & T2)\n"
+    "type Q is (a.T1 & a.T2)\n"
+    "trait T1\n"
+    "trait T2";
+
+  DO(test_compile(src, "expr"));
+  ast_t* c_args = ast_childidx(type_of("c"), 2);
+  ASSERT_STREQ("(P | S)",
+    ast_print_type(ast_childidx(c_args, 1), opt.strtab));
+  ast_t* d_args = ast_childidx(type_of("d"), 2);
+  ASSERT_STREQ("(P | Q)",
+    ast_print_type(ast_childidx(d_args, 1), opt.strtab));
+}
+
+TEST_F(AliasTest, DefaultTypeArgumentKeepsModifiedUnresolvedMembers)
+{
+  // The name T1 is another type in each package, and a `^` or a capability on
+  // an alias goes through the members of the aliases in it.
+  add_module("a",
+    "trait T1\n"
+    "  fun a()\n"
+    "trait U1\n"
+    "type Q is (T1 | U1)\n");
+  add_module("b",
+    "trait T1\n"
+    "  fun b()\n"
+    "trait U2\n"
+    "trait U3\n"
+    "type R is (T1 | U2 | U3)\n"
+    "type S is (U2 | U3)\n");
+
+  const char* src =
+    "use a = \"a\"\n"
+    "use b = \"b\"\n"
+    "type V is (a.Q | b.S)\n"
+    "type W is (a.Q | b.R)\n"
+    "type VE is (a.Q^ | b.S^)\n"
+    "type WE is (a.Q^ | b.R^)\n"
+    "class D[X, Y = (X | W^)]\n"
+    "  fun get(y: Y) => None\n"
+    "class E[X, Y = (X | WE val)]\n"
+    "  fun get(y: Y) => None\n"
+    "class C\n"
+    "  fun f(d: D[V^], x: b.T1) => d.get(x)\n"
+    "  fun g(e: E[VE val], x: b.T1 val) => e.get(x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(AliasTest, PartialApplicationUsesTheGroupedMethod)
+{
+  // M3 can replace M1, but not M2. So M2 & M3 has the method of M2, and M1 with
+  // that has the method of M1. In M1 & M2 & M3, it is the one of M3. That one
+  // has no default for `a`, so calling the result without `a` is an error.
+  std::string types = repeat_often("Often", "&", "Inner") +
+    "trait M1\n"
+    "  fun q(a: U8 = 1): None\n"
+    "trait M2\n"
+    "  fun q(a: String): None\n"
+    "trait M3\n"
+    "  fun q(a: (U8 | None)): None\n"
+    "type Inner is (M2 & M3)\n"
+    "type Id[Z] is Z\n"
+    "class F\n"
+    "  let o: Outer\n"
+    "  new create(o': Outer) => o = o'\n";
+
+  // How they reach the method: through the type itself, or through a type
+  // that a viewpoint makes from it.
+  const char* direct[] = {
+    "  fun f(x: Outer) => x~q()()",
+    "  fun f(x: Outer val) => x~q()()",
+    "  fun f(x: Id[Outer]) => x~q()()",
+    "  fun f(x: (Outer, U8)) => x._1~q()()",
+    "  fun f[A: Outer](x: A) => x~q()()",
+    "  fun f(x: (Outer | None)) =>\n"
+    "    match x\n"
+    "    | let y: Outer => y~q()()\n"
+    "    end"};
+  const char* viewed[] = {
+    "  fun f(x: box->Outer) => x~q()()",
+    "  fun f(x: this->Outer) => x~q()()",
+    "  fun f() => o~q()()"};
+
+  auto compiles = [&](const char* outer, const char* use)
+  {
+    SCOPED_TRACE(outer);
+    SCOPED_TRACE(use);
+    std::string src = types + use + "\ntype Outer is " + outer;
+    DO(test_compile(src.c_str(), "verify"));
+  };
+
+  for(const char* outer : {"(M1 & Inner)", "(M1 & Inner & Inner)",
+    "(M1 & (Inner & Inner))", "(M1 & Often1)", "(M1 & Often4)"})
+  {
+    for(const char* use : direct)
+      DO(compiles(outer, use));
+
+    for(const char* use : viewed)
+      DO(compiles(outer, use));
+  }
+
+  // With this many repeats, a partial application through a viewpoint can use
+  // the method of M3 (#4088).
+  for(const char* use : direct)
+    DO(compiles("(M1 & Often9)", use));
+
+  // Many aliases that each use the same small ones don't double anything, so
+  // the groups stay for all of them.
+  std::string wide = "(M1 & Inner";
+  std::string small;
+
+  for(int i = 0; i < 8; i++)
+  {
+    std::string n = std::to_string(i);
+    types = "trait S" + n + "\ntrait R" + n + "\n" +
+      "type Small" + n + " is (S" + n + " & R" + n + ")\n" + types;
+    small += "Small" + n + " & ";
+  }
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string n = std::to_string(i);
+    types = "trait T" + n + "\ntype P" + n + " is (" + small + "T" + n + ")\n" +
+      types;
+    wide += " & P" + n;
+  }
+
+  wide += ")";
+
+  for(const char* use : direct)
+    DO(compiles(wide.c_str(), use));
+
+  for(const char* use : viewed)
+    DO(compiles(wide.c_str(), use));
+
+  // The capability of the parameter goes through the aliases before the `^`.
+  for(const char* outer : {"(M1 & Inner^)", "(M1 & Often4^)", "(M1 & Often9^)"})
+    DO(compiles(outer, "  fun f(x: Outer val) => x~q()()"));
+}
+
+TEST_F(AliasTest, GroupsStayWithAMemberThatAValueFolds)
+{
+  // A value of W is a value of `T1 box`, so Outer changes when it is the type
+  // of a value. The groups stay, so x~q uses the method of M1. `~q` uses the
+  // method of the first member, unless the one of a later member can replace
+  // it. M3's can replace M1's, but not M2's. So Inner uses M2's, and M1 & Inner
+  // uses M1's.
+  std::string types = repeat_often("Often", "&", "Inner") +
+    "trait T1\n"
+    "trait M1\n"
+    "  fun q(a: U8 = 1): None\n"
+    "trait M2\n"
+    "  fun q(a: String): None\n"
+    "trait M3\n"
+    "  fun q(a: (U8 | None)): None\n"
+    "type Inner is (M2 box & M3 box)\n"
+    "type W is (T1 ref | T1 box)\n"
+    "primitive P\n";
+
+  for(const char* inner : {"Often1", "Often9"})
+  {
+    SCOPED_TRACE(inner);
+    std::string outer = std::string("type Outer is (M1 box & ") + inner + " & ";
+
+    std::string value = types +
+      "  fun f(x: Outer) => x~q()()\n" + outer + "box->W)";
+    DO(test_compile(value.c_str(), "verify"));
+
+    std::string constraint = types +
+      "  fun f[A: Outer](x: A) => x~q()()\n" + outer + "W)";
+    DO(test_compile(constraint.c_str(), "verify"));
+  }
+}
+
+TEST_F(AliasTest, AliasesThatAValueFoldsInBoundedTime)
+{
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "  fun m(): U8\n"
+    "type A0 is (T2 box & box->(T1 ref | T1 box))\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = "A" + std::to_string(i - 1);
+    src += "type A" + std::to_string(i) + " is (" + p + " & " + p + ")\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f(x: A40): U8 => x.m()";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, AliasesWithManyDifferentTypeArgumentsKeepTheirGroups)
+{
+  // No reference repeats: each has another type argument, or a `^` or `!` in
+  // another place. So the groups stay, and o~q uses the method of M1. `~q` uses
+  // the method of the first member, unless the one of a later member can
+  // replace it. M3's can replace M1's, but not M2's. So Inner uses M2's, and
+  // M1 & Inner uses M1's.
+  std::string traits;
+  std::string wide;
+  std::string modified;
+
+  std::string ids;
+  std::string id_body;
+
+  for(int i = 0; i < 30; i++)
+  {
+    std::string n = "N" + std::to_string(i);
+    traits += "trait " + n + "\n";
+    wide += ((i > 0) ? " & W[" : "W[") + n + "]";
+  }
+
+  for(int i = 0; i < 8; i++)
+  {
+    std::string n = "I" + std::to_string(i);
+    ids += "type " + n + "[Z: Any #any] is Z\n";
+    id_body += ((i > 0) ? " & " : "") + n + "[Z]";
+  }
+
+  const char* mods[] = {"", "!", "^"};
+
+  for(int i = 0; i < 81; i++)
+  {
+    modified += (i > 0) ? " & G[Z" : "G[Z";
+    modified = modified + mods[i % 3] + ", Z" + mods[(i / 3) % 3] + ", Z" +
+      mods[(i / 9) % 3] + ", Z" + mods[(i / 27) % 3] + "]";
+  }
+
+  std::string types =
+    "trait M1\n"
+    "  fun q(a: U8 = 1): None\n"
+    "trait M2\n"
+    "  fun q(a: String): None\n"
+    "trait M3\n"
+    "  fun q(a: (U8 | None)): None\n"
+    "type Inner is (M2 & M3)\n"
+    "class F\n"
+    "  let o: Outer\n"
+    "  new create(o': Outer) => o = o'\n"
+    "  fun f() => o~q()()\n";
+
+  std::string different = types + traits + ids +
+    "type W[Z: Any #any] is (" + id_body + ")\n"
+    "type Wide is (" + wide + ")\n"
+    "type Outer is (M1 & Inner & Wide)";
+  DO(test_compile(different.c_str(), "verify"));
+
+  std::string params =
+    "[A: Any #any*, B: Any #any*, C: Any #any*, D: Any #any*]";
+  std::string by_modifier = types +
+    "class K\n"
+    "trait Tg" + params + "\n"
+    "type G" + params + " is Tg[A, B, C, D]\n"
+    "type Wide[Z: Any #any*] is (" + modified + ")\n"
+    "type Outer is (M1 & Inner & Wide[K])";
+  DO(test_compile(by_modifier.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, AliasesThatCombineTheirTypeArgumentsInBoundedTime)
+{
+  // Each level uses each of its type parameters twice in the type arguments
+  // that it gives to the level below.
+  std::string src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "trait val T3\n"
+    "type Alias is (T1 | T3)\n"
+    "type A0[X, Y] is (X | Y)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    src += "type A" + std::to_string(i) + "[X, Y] is A" +
+      std::to_string(i - 1) + "[(X | Y), (Y | X)]\n";
+  }
+
+  for(const char* arg : {"T1", "Alias"})
+  {
+    SCOPED_TRACE(arg);
+    std::string use = src +
+      "class C\n"
+      "  fun f(x: A40[" + arg + ", T2]) =>\n"
+      "    let y: A40[" + arg + ", T2] = x\n";
+    DO(test_compile(use.c_str(), "verify"));
+  }
+}
+
+TEST_F(AliasTest, ConstraintOfMixedAliasChainTakesLittleWork)
+{
+  // As one flat list, the constraint would have another intersection for each
+  // level, and the check of a type argument would compare each of those with
+  // all the others.
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    int levels = 8 + (2 * i);
+    std::string src =
+      "trait val T1\n"
+      "trait val T2\n"
+      "trait val T3\n"
+      "type A0 is (T1 | T2)\n";
+
+    for(int n = 1; n <= levels; n++)
+    {
+      std::string p = std::to_string(n - 1);
+      src += "type A" + std::to_string(n) + " is (A" + p + " | (A" + p +
+        " & T3))\n";
+    }
+
+    std::string top = "A" + std::to_string(levels);
+    src +=
+      "class K[Y: " + top + "]\n"
+      "primitive P\n"
+      "  fun g[Y: " + top + "](x: Y) => None\n"
+      "  fun f[Z: " + top + "](x: Z, k: K[Z]) => g[Z](x)\n";
+
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    test_compile(src.c_str(), "verify");
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    ASSERT_FALSE(HasFatalFailure());
+  }
+
+  // With a flat list, two more levels take far more than four times the work.
+  ASSERT_LT(work[1], work[0] * 4);
+}
+
+TEST_F(AliasTest, ProvidedTypesOfRepeatedAliasesTakeLittleWork)
+{
+  // The type arguments of J grow at each step, so the check stops, and then
+  // continues with the types that each member of the intersection provides.
+  const char* provides[] = {" is A", "\n  fun o(): U32"};
+
+  for(const char* p : provides)
+  {
+    size_t work[2];
+
+    for(int i = 0; i < 2; i++)
+    {
+      int levels = 8 + (2 * i);
+      std::string src =
+        "class W[X]\n"
+        "interface I\n"
+        "  fun f(): I\n"
+        "  fun o(): U32\n"
+        "trait A\n"
+        "  fun f(): A\n"
+        "  fun o(): U32\n"
+        "trait K1\n"
+        "trait K2 is K3\n"
+        "trait K3\n"
+        "type B0 is (K1 & K2)\n";
+
+      for(int n = 1; n <= levels; n++)
+      {
+        std::string b = std::to_string(n - 1);
+        src += "type B" + std::to_string(n) + " is (B" + b + " & B" + b +
+          ")\n";
+      }
+
+      std::string top = "B" + std::to_string(levels);
+      src += std::string("trait J[X]") + p + "\n"
+        "  fun f(): (J[W[X]] & " + top + ")\n"
+        "primitive P\n"
+        "  fun apply(q: (J[U8] & " + top + ")): I => q\n";
+
+      subtype_count_work(true);
+      size_t before = subtype_work_count();
+
+      if(p == provides[0])
+        test_compile(src.c_str(), "expr");
+      else
+        test_error(src.c_str(), "expr");
+
+      work[i] = subtype_work_count() - before;
+      subtype_count_work(false);
+      ASSERT_FALSE(HasFatalFailure());
+    }
+
+    // Each level would double the work if each use of an alias counted.
+    ASSERT_LT(work[1], work[0] * 2);
+  }
+}
+
+TEST_F(AliasTest, CallOnConstraintOfMixedAliasChainTakesLittleWork)
+{
+  // The compiler compares the members of the union at each level. An
+  // intersection member that names the level below doesn't need the flat type
+  // of that level.
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    int levels = 8 * (i + 1);
+    std::string src =
+      "trait val T1\n"
+      "  fun m(): U32\n"
+      "trait val T2\n"
+      "  fun m(): U32\n"
+      "trait val T3\n"
+      "type A0 is (T1 | T2)\n";
+
+    for(int n = 1; n <= levels; n++)
+    {
+      std::string p = std::to_string(n - 1);
+      src += "type A" + std::to_string(n) + " is (A" + p + " | (A" + p +
+        " & T3))\n";
+    }
+
+    src += "class C\n"
+      "  fun f[Z: A" + std::to_string(levels) + "](x: Z): U32 => x.m()\n";
+
+    size_t before = typealias_unfold_count();
+    DO(test_compile(src.c_str(), "verify"));
+    work[i] = typealias_unfold_count() - before;
+  }
+
+  // With a flat type for each of those members, the work grows by more than
+  // this limit.
+  ASSERT_LT(work[1], work[0] * 35);
+}
+
+TEST_F(AliasTest, UsesOfAliasesWithGrowingTypeArgumentsTakeLittleWork)
+{
+  // The number of different references grows with the square of the number of
+  // levels. For each of these uses, the compiler goes through the members of A.
+  // It must not make a flat type for each level.
+  const char* uses[] = {
+    "actor U\n"
+    "  be f(x: A) => None\n",
+
+    "class U\n"
+    "  fun f[Y: A](x: Y) =>\n"
+    "    iftype Y <: A then None end\n",
+
+    "class U[Y: A]\n"
+    "  fun f(x: Y): this->Y => x\n"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    size_t work[2];
+
+    for(int i = 0; i < 2; i++)
+    {
+      int levels = 7 * (i + 1);
+      std::string src =
+        "trait val T1\n"
+        "trait val T2\n"
+        "class val E is (T1 & T2)\n"
+        "class val Cell[Q: Any #any]\n"
+        "type X0[Q: Any #any] is (T1 & T2)\n";
+
+      for(int n = 1; n <= levels; n++)
+      {
+        std::string p = "X" + std::to_string(n - 1);
+        src += "type X" + std::to_string(n) + "[Q: Any #any] is ((E & " +
+          p + "[Q]) | " + p + "[Q] | " + p + "[Cell[Q]])\n";
+      }
+
+      src += "type A is X" + std::to_string(levels) + "[T1]\n" + use;
+      size_t before = typealias_unfold_count();
+      test_compile(src.c_str(), "verify");
+      work[i] = typealias_unfold_count() - before;
+      ASSERT_FALSE(HasFatalFailure());
+    }
+
+    // With a flat type for each level, the work grows by more than this limit.
+    ASSERT_LT(work[1], work[0] * 4);
+  }
+}
+
+TEST_F(AliasTest, MatchOnTypeParameterWithFewRepeatsTakesLittleWork)
+{
+  // These aliases don't repeat enough for a flat type. To split A4 into its
+  // alternatives, the compiler would have to combine two sides that have 256
+  // each. That is over the limit of 256, so it has to stop before it does.
+  const char* src =
+    "class val C1 is T3\n"
+    "class val C2 is T3\n"
+    "trait val T3\n"
+    "type A0 is ((C1 | C2) & T3)\n"
+    "type A1 is (A0 & A0)\n"
+    "type A2 is (A1 & A1)\n"
+    "type A3 is (A2 & A2)\n"
+    "type A4 is (A3 & A3)\n"
+    "class X\n"
+    "  fun f[A: A4](a: A): Bool =>\n"
+    "    match a | let z: C1 => true else false end\n";
+
+  size_t before = match_combined_count();
+  DO(test_compile(src, "verify"));
+  size_t work = match_combined_count() - before;
+  ASSERT_LT((size_t)0, work);
+  ASSERT_LT(work, (size_t)(256 * 256));
+}
+
+TEST_F(AliasTest, IftypeGuardWithRepeatedAliasesInBoundedTime)
+{
+  // For the call, the compiler checks whether every member of A40 is `Any`.
+  std::string src =
+    "interface val E1\n"
+    "interface val E2\n"
+    "type A0 is (E1 & E2)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type A" + std::to_string(i) + " is (A" + p + " & A" + p + ")\n";
+  }
+
+  src +=
+    "class C[X: Any val]\n"
+    "  fun g(): Bool => D[Array[X] val].f()\n"
+    "class D[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): Bool => false\n"
+    "  fun f(): Bool iftype A <: A40 => true\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, LiteralProvidesAUnionOfOneType)
+{
+  // In f and g, the union is T | T, so `t` is the method of T, and not the
+  // local variable. In h, S is redundant in the union, so the literal doesn't
+  // get its method, and `s` is the local variable.
+  const char* src =
+    "trait T\n"
+    "  fun t(): U32 => 1\n"
+    "trait S is T\n"
+    "  fun s(): U32 => 2\n"
+    "type A[X: Any #any] is (X | T)\n"
+    "type B[X: Any #any] is (A[X] & S)\n"
+    "class K\n"
+    "  fun f() =>\n"
+    "    let t = \"\"\n"
+    "    object is A[T]\n"
+    "      fun a(): U32 => t()\n"
+    "    end\n"
+    "  fun g() =>\n"
+    "    let t = \"\"\n"
+    "    object is B[T]\n"
+    "      fun a(): U32 => t()\n"
+    "    end\n"
+    "  fun h() =>\n"
+    "    let s = \"\"\n"
+    "    object is C\n"
+    "      fun a(): String => s\n"
+    "    end\n"
+    "type C is (S | T)\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(AliasTest, RepeatedAliasesInProvidesInBoundedTime)
+{
+  std::string src =
+    "trait T\n"
+    "  fun t(): U32 => 1\n"
+    "type A0 is (T & T)\n"
+    "type B0[X: Any #any] is (T & X)\n"
+    "type C0[X: Any #any, Y: Any #any] is (X & Y)\n"
+    "type D0[X: Any #any] is (T & X)\n"
+    "type E0[X: Any #any] is (T & X)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "type A" + n + " is (A" + p + " & A" + p + ")\n"
+      "type B" + n + "[X: Any #any] is (B" + p + "[X] & B" + p + "[X])\n"
+      "type C" + n + "[X: Any #any, Y: Any #any] is C" + p +
+      "[(X & Y), (Y & X)]\n"
+      "type D" + n + "[X: Any #any] is (D" + p + "[X] & E" + p + "[X])\n"
+      "type E" + n + "[X: Any #any] is (D" + p + "[X] & E" + p + "[X])\n";
+  }
+
+  // Each default type argument uses the two before it.
+  src += "type F[X0: Any #any, X1: Any #any = (T & X0)";
+
+  for(int i = 2; i <= 60; i++)
+    src += ", X" + std::to_string(i) + ": Any #any = (X" +
+      std::to_string(i - 1) + " & X" + std::to_string(i - 2) + ")";
+
+  src += "] is X60\n";
+
+  // In each literal, `t` and `u` are methods that come from T and U through the
+  // whole chain, so the literal doesn't capture the local variables.
+  src +=
+    "trait U\n"
+    "  fun u(): U32 => 2\n"
+    "class C is A40\n"
+    "class D is B40[U]\n"
+    "class K\n"
+    "  fun f() =>\n"
+    "    let t = \"\"\n"
+    "    object is A40\n"
+    "      fun a(): U32 => t()\n"
+    "    end\n"
+    "  fun g() =>\n"
+    "    let t = \"\"\n"
+    "    let u = \"\"\n"
+    "    object is B40[U]\n"
+    "      fun a(): (U32, U32) => (t(), u())\n"
+    "    end\n"
+    "  fun h() =>\n"
+    "    let t = \"\"\n"
+    "    let u = \"\"\n"
+    "    object is C40[T, U]\n"
+    "      fun a(): (U32, U32) => (t(), u())\n"
+    "    end\n"
+    "  fun i() =>\n"
+    "    let t = \"\"\n"
+    "    let u = \"\"\n"
+    "    object is D40[U]\n"
+    "      fun a(): (U32, U32) => (t(), u())\n"
+    "    end\n"
+    "  fun j() =>\n"
+    "    let t = \"\"\n"
+    "    let u = \"\"\n"
+    "    object is F[U]\n"
+    "      fun a(): (U32, U32) => (t(), u())\n"
+    "    end\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, LiteralProvidesTheEndOfALongAliasChain)
+{
+  std::string src =
+    "trait T\n"
+    "  fun t(): U32 => 1\n"
+    "type A0 is T\n";
+
+  for(int i = 1; i <= 200; i++)
+    src += "type A" + std::to_string(i) + " is A" + std::to_string(i - 1) +
+      "\n";
+
+  // `t` is the method, so the literal doesn't capture the local variable.
+  src +=
+    "class K\n"
+    "  fun f() =>\n"
+    "    let t = \"\"\n"
+    "    object is A200\n"
+    "      fun a(): U32 => t()\n"
+    "    end\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, LiteralProvidesEachTypeArgumentOfAnAlias)
+{
+  // The literals get the methods from both type arguments, so they don't
+  // capture the local variables with those names. First doesn't use its second
+  // one, so the last literal captures `u`.
+  const char* src =
+    "trait U\n"
+    "  fun u(): U32 => 1\n"
+    "trait V\n"
+    "  fun v(): U32 => 2\n"
+    "type Id[X: Any #any] is X\n"
+    "type Both[X: Any #any, Y: Any #any] is (Id[X] & Id[Y])\n"
+    "type Wrap[Z: Any #any] is Id[Z]\n"
+    "type Same[X: Any #any, Y: Any #any = Id[X]] is Y\n"
+    "type First[X: Any #any, Y: Any #any] is Id[X]\n"
+    "class K\n"
+    "  fun f() =>\n"
+    "    let u = \"\"\n"
+    "    let v = \"\"\n"
+    "    object is (Id[U] & Id[V])\n"
+    "      fun a(): (U32, U32) => (u(), v())\n"
+    "    end\n"
+    "  fun g() =>\n"
+    "    let u = \"\"\n"
+    "    let v = \"\"\n"
+    "    object is Both[U, V]\n"
+    "      fun a(): (U32, U32) => (u(), v())\n"
+    "    end\n"
+    "  fun h() =>\n"
+    "    let u = \"\"\n"
+    "    let v = \"\"\n"
+    "    object is (Wrap[U] & Wrap[V])\n"
+    "      fun a(): (U32, U32) => (u(), v())\n"
+    "    end\n"
+    "  fun i() =>\n"
+    "    let u = \"\"\n"
+    "    let v = \"\"\n"
+    "    object is (Same[U] & Same[V])\n"
+    "      fun a(): (U32, U32) => (u(), v())\n"
+    "    end\n"
+    "  fun j() =>\n"
+    "    let u = \"\"\n"
+    "    object is First[V, U]\n"
+    "      fun a(): (U32, String) => (v(), u)\n"
+    "    end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(AliasTest, UnfoldAfterThePassesRecordsNothing)
+{
+  // pony_compiler lets actors that share a program unfold aliases at the same
+  // time, so an unfold must not change the program.
+  const char* src =
+    "class C\n"
+    "type G is (C | None)\n"
+    "class K\n"
+    "  fun f(x: G) => None\n";
+
+  DO(test_compile(src, "verify"));
+  ast_t* type = type_of("x");
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(type));
+  ast_t* def = (ast_t*)ast_data(type);
+  program_alias_body_changed(def);
+
+  ast_free_unattached(typealias_unfold(type));
+  ASSERT_FALSE(typealias_is_recursive(def));
+
+  bool answer;
+  ASSERT_FALSE(program_alias_answer(def, ALIAS_REPEATS_OFTEN, &answer));
+  ASSERT_FALSE(program_alias_answer(def, ALIAS_IS_RECURSIVE, &answer));
+}
+
+TEST_F(AliasTest, LongChainOfRepeatedAliasesTakesLittleWork)
+{
+  // Each level adds a member. A flat type for each level would make the work
+  // grow with the square of their number.
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    std::string src =
+      "trait val T0\n"
+      "type A0 is T0\n";
+
+    for(int n = 1; n <= 100 * (i + 1); n++)
+    {
+      std::string at = std::to_string(n);
+      std::string p = std::to_string(n - 1);
+      src += "trait val T" + at + "\ntype A" + at + " is (T" + at + " & A" + p +
+        " & A" + p + ")\n";
+    }
+
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    test_compile(src.c_str(), "flatten");
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    ASSERT_FALSE(HasFatalFailure());
+  }
+
+  // With flat types, the work would grow with the square of the number of
+  // levels.
+  ASSERT_LT(work[1], work[0] * 3);
+}
+
+TEST_F(AliasTest, AliasesWithGrowingTypeArgumentsTakeLittleWork)
+{
+  // Each level uses the one below with two type arguments, so the number of
+  // different references grows with the square of the number of levels. In the
+  // first program, the compiler compares two members of the union at each
+  // level. In the second, it looks for a tuple in the constraint. Neither can
+  // make a flat type for each level.
+  const char* levels_of[][3] = {
+    {"type X", " is (Id[X", "[Q]] | Opt[X#[Cell[Q] val]])"},
+    {"type X", " is ((E val & X", "[Q]) | X#[Q] | X#[Cell[Q] val])"}
+  };
+  const char* uses[] = {"  fun f(x: A): A => x\n",
+    "  fun f[Y: A](x: Y): Any tag => x\n"};
+
+  for(int program = 0; program < 2; program++)
+  {
+    size_t work[2];
+
+    for(int i = 0; i < 2; i++)
+    {
+      int levels = 10 * (i + 1);
+      std::string src =
+        "trait T1\n"
+        "trait T2\n"
+        "class E is (T1 & T2)\n"
+        "class Cell[Q: Any #any]\n"
+        "type Id[Q: Any #any] is Q\n"
+        "type Opt[Q: Any #any] is (Q | None)\n"
+        "type X0[Q: Any #any] is (T1 val | T2 val)\n";
+
+      for(int n = 1; n <= levels; n++)
+      {
+        std::string below = std::to_string(n - 1);
+        std::string rest = levels_of[program][2];
+
+        for(size_t at = rest.find('#'); at != std::string::npos;
+          at = rest.find('#'))
+          rest.replace(at, 1, below);
+
+        src += levels_of[program][0] + std::to_string(n) +
+          "[Q: Any #any]" + levels_of[program][1] + below + rest + "\n";
+      }
+
+      src += "type A is X" + std::to_string(levels) + "[T1 val]\n"
+        "primitive P\n" + uses[program];
+
+      size_t before = typealias_unfold_count();
+      DO(test_compile(src.c_str(), "verify"));
+      work[i] = typealias_unfold_count() - before;
+    }
+
+    // With a flat type for each level, the work grows by more than this limit.
+    ASSERT_LT(work[1], work[0] * 7);
+  }
+}
+
+TEST_F(AliasTest, AliasesWithGrowingTypeArgumentsInBoundedTime)
+{
+  // Each level doubles the number of different references to the aliases below
+  // it.
+  std::string direct = "type A0[X: Any val] is B[X, X]\n";
+  std::string through =
+    "type V[X: Any val] is (X | P)\n"
+    "type W[X: Any val] is (X | Q)\n"
+    "type C0[X: Any val] is (X | R)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    direct += "type A" + n + "[X: Any val] is (A" + p + "[(X | P)] | A" + p +
+      "[(X | Q)])\n";
+  }
+
+  for(int i = 1; i <= 16; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    through += "type C" + n + "[X: Any val] is (C" + p + "[V[X]] | C" + p +
+      "[W[X]])\n";
+  }
+
+  std::string types =
+    "class val P\n"
+    "class val Q\n"
+    "class val R\n"
+    "class val T\n"
+    "class val B[X: Any val, Y: Any val]\n";
+
+  std::string src = types + direct + "class Use\n  fun f(x: A40[T]) => None";
+  DO(test_compile(src.c_str(), "verify"));
+
+  // C16 has too many different references to count, so it stays as it is
+  // written.
+  src = types + through + "interface Test\n  fun z(x: C16[T])";
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* x = typealias_unfold(type_of("x"));
+  ASSERT_STREQ("(C15[V[T val]] | C15[W[T val]])",
+    ast_print_type(x, opt.strtab));
+  ast_free_unattached(x);
+}
+
+TEST_F(AliasTest, MembersOfAGenericAliasWithOtherGroupsStayApart)
+{
+  // J and K have the same traits. `~q` uses the method of M1 on J, and the one
+  // of M3 on K. So D[J, K] has to keep both types.
+  const char* src =
+    "trait M1\n"
+    "  fun q(a: U8)\n"
+    "trait M2\n"
+    "  fun q(a: String)\n"
+    "trait M3\n"
+    "  fun q(a: (U8 | None) = None)\n"
+    "type Inner is (M2 & M3)\n"
+    "type J is (M1 & Inner)\n"
+    "type K is (M1 & M2 & M3)\n"
+    "type D[X, Y] is (X & Y)\n"
+    "interface Test\n"
+    "  fun z(jk: D[J, K], jj: D[J, J])";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* jk = typealias_unfold(type_of("jk"));
+  ASSERT_STREQ("(J & K)", ast_print_type(jk, opt.strtab));
+  ast_free_unattached(jk);
+  ast_t* jj = typealias_unfold(type_of("jj"));
+  ASSERT_STREQ("(M1 ref & Inner)", ast_print_type(jj, opt.strtab));
+  ast_free_unattached(jj);
+}
+
+TEST_F(AliasTest, GroupsStayWhenARedundantMemberHadTheRepeats)
+{
+  // The compiler removes the redundant members of the unions in the aliases, in
+  // the order that the program declares them. For First, it compares Outer with
+  // the type that Outer stands for, and it unfolds Outer to do that. Then
+  // Repeats still has Often9 in it. After it removes Often9, few aliases repeat
+  // in Outer, so ~q uses the method of M1. `~q` uses the method of the first
+  // member, unless the one of a later member can replace it. M3's can replace
+  // M1's, but not M2's. So Inner uses M2's, and M1 & Inner uses M1's.
+  std::string src = repeat_often("Often", "&", "(T1 & T2)") +
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "trait M1\n"
+    "  fun q(a: U8 = 1): None\n"
+    "trait M2\n"
+    "  fun q(a: String): None\n"
+    "trait M3\n"
+    "  fun q(a: (U8 | None)): None\n"
+    "type Inner is (M2 & M3)\n"
+    "type First is (Outer | (M1 & Inner & Repeats))\n"
+    "type Repeats is (Often9 | T1)\n"
+    "type Outer is (M1 & Inner & Repeats)\n"
+    "class F\n"
+    "  let o: Outer\n"
+    "  new create(o': Outer) => o = o'\n"
+    "  fun f() => o~q()()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(AliasTest, DefaultTypeArgumentKeepsMembersOfConsumedUnresolvedAlias)
+{
+  // The `^` can't be applied to P while the capabilities of its traits aren't
+  // known.
+  const char* src =
+    "primitive Use\n"
+    "  fun z(c: C[P^]): C[P^, (P^ | (Q & R))] => c\n"
+    "class C[X: Any #any*, Y: Any #any* = (X | (Q & R))]\n"
+    "type P is (T1 & T2 & T3 & T4)\n"
+    "type Q is (T1 & T2)\n"
+    "type R is (T3 & T4)\n"
+    "trait iso T1\n"
+    "trait iso T2\n"
+    "trait iso T3\n"
+    "trait iso T4";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(AliasTest, UnresolvedTupleInDefaultTypeArgumentIsAnError)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: C[U8]) => None\n"
+    "class C[X, Y = (X | (Q^ & T4))]\n"
+    "type Q is (T1 & (T2, T3))\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "trait T4";
+
+  const char* err =
+    "(T2 ref^, T3 ref^) is a tuple type, so it can't be a member of an "
+    "intersection type: only traits and interfaces can";
+  const char* errs[] = {err, err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AliasTest, StructInNestedUnionAliases)
+{
+  std::string src = repeat_often("A", "|", "S") +
+    "struct S\n"
+    "primitive P\n"
+    "  fun f(x: A9) => None";
+
+  const char* errs[] = {
+    "A0 is a struct, so it can't be a member of a union type",
+    "A0 is a struct, so it can't be a member of a union type", NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(AliasTest, BareLambdaInNestedUnionAliases)
+{
+  std::string src = repeat_often("A", "|", "@{(): None}") +
+    "primitive P\n"
+    "  fun f(x: A9) => None";
+
+  const char* errs[] = {
+    "A0 is a bare type, so it can't be a member of a union type",
+    "A0 is a bare type, so it can't be a member of a union type", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(AliasTest, UnfoldKeepsNestedAliasesWithOtherModifiersOrArgumentsApart)
+{
+  std::string src = repeat_often("R", "|", "A0[U8]") +
+    "class C[X]\n"
+    "type A0[X] is (C[X] iso | None)\n"
+    "type A1 is (A0[U8] | A0[U8]^ | A0[U8]! | A0[U16] | A0[U8] val | R9)\n"
+    "interface Test\n"
+    "  fun z(x: A1)";
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* x = typealias_unfold(type_of("x"));
+  std::string printed = ast_print_type(x, opt.strtab);
+  ast_free_unattached(x);
+
+  const char* members[] = {"C[U8 val] iso", "C[U8 val] iso^", "C[U8 val] iso!",
+    "C[U16 val] iso", "C[U8 val] val"};
+  printed = " " + printed.substr(1, printed.size() - 2) + " ";
+
+  for(const char* member : members)
+  {
+    std::string want = std::string(" ") + member + " ";
+    size_t at = printed.find(want);
+    ASSERT_NE(std::string::npos, at) << member << " in" << printed;
+    ASSERT_EQ(std::string::npos, printed.find(want, at + 1)) << member
+      << " in" << printed;
+  }
+}
+
+TEST_F(AliasTest, UnfoldMarksPrivateTypesFromNestedAliases)
+{
+  // The mark is the position of the reference that names the private type
+  // through an alias: Inner in the definition of Outer for _P, and the type of
+  // the parameter for _Q.
+  std::string src = repeat_often("R", "|", "Inner") +
+    "class val _P\n"
+    "class val _Q\n"
+    "class val _R\n"
+    "type Inner is (_P | _R)\n"
+    "type Outer is\n"
+    "  (Inner | _Q | R9)\n"
+    "interface Test\n"
+    "  fun z(x:\n"
+    "    Outer)";
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* x = typealias_unfold(type_of("x"));
+  ASSERT_ID(TK_UNIONTYPE, x);
+  ASSERT_EQ(3u, ast_childcount(x));
+  size_t reference = ast_line(type_of("x"));
+  size_t lines[] = {reference - 3, reference - 3, reference};
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    ast_t* member = ast_childidx(x, i);
+    ASSERT_ID(TK_NOMINAL, member);
+    ASSERT_EQ(7u, ast_childcount(member));
+    ASSERT_EQ(lines[i], ast_line(ast_childidx(member, 6))) << i;
+  }
+
+  ast_free_unattached(x);
 }
 
 // Aliases where each one uses the one below it twice, the second time in a

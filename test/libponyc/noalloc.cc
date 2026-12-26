@@ -10538,7 +10538,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     assert_defined_function("P$box_f2");
   }
 
-  // Exponential tuple-alias and intersection-alias DAGs must hit
+  // Exponential tuple-alias DAGs and wide intersections must hit
   // `TYPE_WALK_BUDGET` and fall back to checked types cleanly.
   {
     SCOPED_TRACE("tuple alias DAG budget");
@@ -10576,7 +10576,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
   }
 
   {
-    SCOPED_TRACE("intersection alias DAG budget");
+    SCOPED_TRACE("intersection alias DAG");
     const char* src =
       "interface I1\n"
       "  fun @f(x: (U128 | None)): (U128 | None)\n"
@@ -10603,8 +10603,41 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     opt.release = true;
     TEST_COMPILE(src);
     assert_defined_function("P$box_g");
+    EXPECT_TRUE(has_indirect_call_returning_i128("P$box_g"))
+      << "Expected D4 to have the members of D0";
+  }
+
+  {
+    SCOPED_TRACE("wide intersection budget");
+    std::string wide = "(I1 & I2";
+
+    for(int i = 0; i < 129; i++)
+      wide += " & I1 & I2";
+
+    std::string src =
+      "interface I1\n"
+      "  fun @f(x: (U128 | None)): (U128 | None)\n"
+      "interface I2\n"
+      "  fun @f(x: U128): U128\n"
+      "class C\n"
+      "  new create() => None\n"
+      "  fun @f(x: (U128 | None)): U128 => 1\n"
+      "class D\n"
+      "  new create() => None\n"
+      "  fun @f(x: (U128 | None)): U128 => 2\n"
+      "type D0 is " + wide + ")\n"
+      "primitive P\n"
+      "  fun \\noinline\\ g[X: I1 ref](x: X): (U128 | None) => x.f(1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.g[D0](C)\n"
+      "    P.g[D0](D)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    assert_defined_function("P$box_g");
     EXPECT_TRUE(has_indirect_call_returning_ptr("P$box_g"))
-      << "Expected D4 to hit TYPE_WALK_BUDGET and keep checked ptr ABI";
+      << "Expected D0 to hit TYPE_WALK_BUDGET and keep checked ptr ABI";
   }
 }
 
