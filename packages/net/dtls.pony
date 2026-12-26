@@ -1,3 +1,5 @@
+use "collections"
+
 class DTLS
   """
   A DTLS session manages handshakes, encryption and decryption. It is not tied
@@ -20,6 +22,12 @@ class DTLS
   var _output: Pointer[_BIO] tag = Pointer[_BIO]
   var _state: _DTLSSessionState = _DTLSHandshaking
   var _read_buf: Array[U8] iso = []
+  // What was received and isn't in `_input` yet, and where the next record
+  // starts in the first of these. OpenSSL takes what is in `_input` for one
+  // datagram. If that doesn't fit in its buffer, it goes on in the middle of a
+  // record. So `_input` never has more than one record.
+  embed _received: List[Array[U8] val] = List[Array[U8] val]
+  var _next_record: USize = 0
 
   new _create(
     context: DTLSContext val,
@@ -99,8 +107,14 @@ class DTLS
     no data is available yet, `SSLClosed` when the peer sent `close_notify`,
     or `SSLError` on a protocol or I/O error.
 
+    When `expect` is zero, the bytes are one message, as the peer wrote it. Call
+    `read` until it returns something else, because one call of `receive` can
+    bring more than one message.
+
     When `expect` is non-zero, buffers internally until at least `expect`
-    bytes are available, then returns everything it holds.
+    bytes are available, then returns everything it holds. That ignores where
+    messages end. A later `read` without `expect` starts with what is still
+    buffered.
     """
     _state.read(this, expect)
 
@@ -125,7 +139,8 @@ class DTLS
   fun ref send(): (Array[U8] iso^ | None) =>
     """
     Returns encrypted bytes to be passed to the destination, or `None` when
-    there is nothing to send.
+    there is nothing to send. The bytes can be more than one record, for example
+    after several writes.
     """
     _state.send(this)
 
@@ -143,6 +158,17 @@ class DTLS
   fun ref _set_state(new_state: _DTLSSessionState) =>
     _state = new_state
 
+  fun ref _fail(failed: _DTLSFailedState) =>
+    """
+    The session can't continue. Nothing reads what is left.
+    """
+    _state = failed
+    _drop_received()
+
+  fun ref _drop_received() =>
+    _received.clear()
+    _next_record = 0
+
   fun ref _drain_read_buf(expect: USize): (Array[U8] iso^ | None) =>
     if (expect > 0) and (_read_buf.size() >= expect) then
       return _read_buf = []
@@ -150,20 +176,47 @@ class DTLS
     None
 
   fun ref _do_receive(data: ByteSeq) =>
-    let total = data.size()
-    if total > 0 then
-      let max_chunk = I32.max_value().usize()
-      var offset: USize = 0
-      while offset < total do
-        let chunk = (total - offset).min(max_chunk)
-        let ptr =
-          try data.cpointer_at(offset)? else _InvariantViolation(); return end
-        @BIO_write(_input, ptr, chunk.i32())
-        offset = offset + chunk
+    """
+    Keep `data` until the session has read what came before it.
+    """
+    let bytes =
+      match \exhaustive\ data
+      | let array: Array[U8] val => array
+      | let string: String => string.array()
       end
+    if bytes.size() > 0 then _received.push(bytes) end
+
+  fun ref _feed_record(): Bool =>
+    """
+    Give the session the next record that waits, if it has read everything that
+    it got before. Returns whether it did.
+    """
+    if @BIO_ctrl_pending(_input) > 0 then return false end
+    try
+      let bytes = _received(0)?
+      let size = _DTLSRecord.size(bytes, _next_record)
+      @BIO_write(_input, bytes.cpointer_at(_next_record)?, size.i32())
+      _next_record = _next_record + size
+      if _next_record >= bytes.size() then
+        _received.shift()?
+        _next_record = 0
+      end
+      true
+    else
+      false
     end
 
   fun ref _kick_handshake(): SSLReceiveResult =>
+    """
+    Continue the handshake with all records that wait.
+    """
+    var result = _handshake_step()
+    while (result is SSLAccepted) and _feed_record() do
+      result = _handshake_step()
+    end
+    result
+
+  fun ref _handshake_step(): SSLReceiveResult =>
     @ERR_clear_error()
     let r = @SSL_do_handshake(_ssl)
 
@@ -173,14 +226,14 @@ class DTLS
       match @SSL_get_error(_ssl, r)
       | _SSLErrorCode.ssl() | _SSLErrorCode.syscall() =>
         if _peer_auth_failed() then
-          _state = _DTLSAuthFailed
+          _fail(_DTLSAuthFailed)
           SSLAuthFail
         else
-          _state = _DTLSErrored
+          _fail(_DTLSErrored)
           SSLError
         end
       | _SSLErrorCode.zero_return() =>
-        _state = _DTLSErrored
+        _fail(_DTLSErrored)
         SSLError
       | _SSLErrorCode.want_read() =>
         SSLAccepted
@@ -191,59 +244,47 @@ class DTLS
     end
 
   fun ref _do_read(expect: USize): SSLReadResult =>
+    """
+    Read from what the session has, and then from the records that wait.
+    """
+    while true do
+      match \exhaustive\ _read_step(expect)
+      | let data: Array[U8] iso => return consume data
+      | None => if not _feed_record() then return None end
+      | let other: (SSLClosed | SSLError | InvalidOperation) => return other
+      end
+    end
+    _Unreachable()
+    None
+
+  fun ref _read_step(expect: USize): SSLReadResult =>
     let offset = _read_buf.size()
 
-    var len =
-      if expect > 0 then
-        if offset >= expect then
-          return _read_buf = []
-        end
+    if (expect > 0) and (offset >= expect) then
+      return _read_buf = []
+    end
 
+    var pending = @SSL_pending(_ssl).usize()
+
+    if (expect == 0) and (pending == 0) then
+      // Decrypt the next message without taking it. Then its size is known, and
+      // the read below gets all of it and nothing else.
+      let peeked = _fill_read_buf(1 where peek = true)
+      if peeked <= 0 then return _read_failed(peeked) end
+      pending = @SSL_pending(_ssl).usize()
+    end
+
+    let len =
+      if expect == 0 then
+        pending
+      elseif pending > 0 then
+        (expect - offset).min(pending)
+      else
         expect - offset
-      else
-        1024
       end
 
-    let pending = @SSL_pending(_ssl).usize()
-
-    if pending > 0 then
-      len = if expect > 0 then len.min(pending) else pending end
-    end
-
-    len = len.min(I32.max_value().usize())
-    _read_buf.undefined(offset + len)
-    @ERR_clear_error()
-    let ptr =
-      try
-        _read_buf.cpointer_at(offset)?
-      else
-        _InvariantViolation()
-        return SSLError
-      end
-    let r = @SSL_read(_ssl, ptr, len.i32())
-
-    let filled = if r > 0 then r.usize() else 0 end
-    _read_buf.truncate(offset + filled)
-
-    if r <= 0 then
-      match @SSL_get_error(_ssl, r)
-      | _SSLErrorCode.ssl()
-      | _SSLErrorCode.syscall() =>
-        _state = _DTLSErrored
-        return SSLError
-      | _SSLErrorCode.zero_return() =>
-        _state = _DTLSClosing
-        if _read_buf.size() > 0 then
-          return _read_buf = []
-        end
-        return SSLClosed
-      | _SSLErrorCode.want_read() =>
-        return None
-      else
-        _Unreachable()
-        return None
-      end
-    end
+    let r = _fill_read_buf(len.min(I32.max_value().usize()))
+    if r <= 0 then return _read_failed(r) end
 
     let ready =
       if expect == 0 then
@@ -257,17 +298,61 @@ class DTLS
     else
       ifdef "openssl_1.1.x" or "openssl_3.0.x" or "openssl_4.0.x" then
         if @BIO_ctrl_pending(_input) > 0 then
-          _do_read(expect)
+          _read_step(expect)
         elseif @SSL_has_pending(_ssl) == 1 then
-          _do_read(expect)
+          _read_step(expect)
         end
       elseif "libressl" then
         if @BIO_ctrl_pending(_input) > 0 then
-          _do_read(expect)
+          _read_step(expect)
         end
       else
         compile_error "You must select an SSL version to use."
       end
+    end
+
+  fun ref _fill_read_buf(len: USize, peek: Bool = false): I32 =>
+    """
+    Read up to `len` bytes to the end of `_read_buf`, or, with `peek`, only
+    check that there are some. Returns what OpenSSL returned.
+    """
+    let offset = _read_buf.size()
+    _read_buf.undefined(offset + len)
+    @ERR_clear_error()
+    let ptr =
+      try
+        _read_buf.cpointer_at(offset)?
+      else
+        _InvariantViolation()
+        return -1
+      end
+    let r =
+      if peek then
+        @SSL_peek(_ssl, ptr, len.i32())
+      else
+        @SSL_read(_ssl, ptr, len.i32())
+      end
+    let filled = if (r > 0) and not peek then r.usize() else 0 end
+    _read_buf.truncate(offset + filled)
+    r
+
+  fun ref _read_failed(r: I32): SSLReadResult =>
+    """
+    The result of a read for which OpenSSL returned `r`, which isn't positive.
+    """
+    // SSL_RECEIVED_SHUTDOWN: the peer sent `close_notify` or an alert that ends
+    // the session.
+    let peer_ended = (@SSL_get_shutdown(_ssl) and 2) != 0
+
+    match \exhaustive\ _DTLSReadFailure(@SSL_get_error(_ssl, r), r, peer_ended)
+    | None => None
+    | SSLClosed =>
+      _state = _DTLSClosing
+      _drop_received()
+      if _read_buf.size() > 0 then _read_buf = [] else SSLClosed end
+    | SSLError =>
+      _fail(_DTLSErrored)
+      SSLError
     end
 
   fun ref _do_write(data: ByteSeq) ? =>
@@ -285,7 +370,7 @@ class DTLS
           match @SSL_get_error(_ssl, r)
           | _SSLErrorCode.ssl()
           | _SSLErrorCode.syscall() =>
-            _state = _DTLSErrored
+            _fail(_DTLSErrored)
           | _SSLErrorCode.zero_return() =>
             _state = _DTLSClosing
           | _SSLErrorCode.want_read() =>
@@ -305,7 +390,7 @@ class DTLS
     if r < 0 then
       let err = @SSL_get_error(_ssl, r)
       if (err == _SSLErrorCode.ssl()) or (err == _SSLErrorCode.syscall()) then
-        _state = _DTLSErrored
+        _fail(_DTLSErrored)
         return
       else
         _Unreachable()
@@ -341,6 +426,7 @@ class DTLS
     end
 
   fun ref _do_dispose() =>
+    _drop_received()
     if not _ssl.is_null() then
       @SSL_free(_ssl)
       _ssl = Pointer[_SSL]
@@ -422,7 +508,7 @@ class DTLS
       end
 
       if not ok then
-        _state = _DTLSAuthFailed
+        _fail(_DTLSAuthFailed)
         return SSLAuthFail
       end
     end

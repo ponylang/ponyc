@@ -23,6 +23,8 @@ use @SSL_get0_alpn_selected[None](
   if "openssl_1.1.x" or "openssl_3.0.x" or "openssl_4.0.x" or "libressl"
 use @SSL_pending[I32](ssl: Pointer[_SSL])
 use @SSL_read[I32](ssl: Pointer[_SSL], buf: Pointer[U8] tag, len: I32)
+use @SSL_peek[I32](ssl: Pointer[_SSL], buf: Pointer[U8] tag, len: I32)
+use @SSL_get_shutdown[I32](ssl: Pointer[_SSL])
 use @SSL_write[I32](ssl: Pointer[_SSL], buf: Pointer[U8] tag, len: I32)
 use @BIO_read[I32](bio: Pointer[_BIO] tag, buf: Pointer[U8] tag, len: I32)
 use @BIO_write[I32](bio: Pointer[_BIO] tag, buf: Pointer[U8] tag, len: I32)
