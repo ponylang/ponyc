@@ -36,6 +36,7 @@ actor \nodoc\ Main is TestList
     test(_TestArrayFromCPointer)
     test(_TestArrayCopyFrom)
     test(_TestArrayCopyTo)
+    test(_TestCopyIntoItself)
     test(_TestArrayCPointerAt)
     test(_TestArrayCopyOverflowBounds)
     test(_TestArrayAppendConcatOverflowBounds)
@@ -2646,6 +2647,69 @@ class \nodoc\ iso _TestArrayCopyFrom is UnitTest
     let dst8: Array[U8] = [1; 2; 3]
     dst8.copy_from(src8, 0, 0, 5)
     h.assert_array_eq[U8]([1; 2; 3], dst8)
+
+class \nodoc\ iso _TestCopyIntoItself is UnitTest
+  """
+  The source and the target are in the same object, and can overlap.
+  """
+  fun name(): String => "builtin/CopyIntoItself"
+
+  fun apply(h: TestHelper) ? =>
+    for size in [as USize: 3; 20; 300; 5_000].values() do
+      let text =
+        recover val
+          let t = String(size)
+          for i in Range[USize].till(0, size) do t.push('a' + (i % 26).u8()) end
+          t
+        end
+      for shift in [as USize: 1; 2; 8; 17; 64].values() do
+        if shift >= size then continue end
+        _string(h, text, shift)
+        _array(h, text, shift, 0)?
+        _array(h, text, 0, shift)?
+      end
+    end
+
+  fun _string(h: TestHelper, text: String, offset: USize) =>
+    let at = offset.isize()
+    let s: String ref = text.clone()
+    s.insert_in_place(at, s)
+    let expected: String =
+      text.substring(0, at) + text + text.substring(at)
+    h.assert_true(
+      s == expected,
+      "insert " + text.size().string() + " at " + offset.string())
+
+  fun _array(h: TestHelper, text: String, from: USize, to: USize) ? =>
+    let count = text.size() - from.max(to)
+    let expected = Array[U8] .> append(text)
+    for i in Range[USize].till(0, count) do
+      expected(to + i)? = text(from + i)?
+    end
+    let context: String =
+      text.size().string() + " from " + from.string() + " to " + to.string()
+
+    let a = Array[U8] .> append(text)
+    a.copy_to(a, from, to, count)
+    h.assert_array_eq[U8](expected, a, "copy_to " + context)
+
+    let b = Array[U8] .> append(text)
+    b.copy_from(b, from, to, count)
+    h.assert_array_eq[U8](expected, b, "copy_from " + context)
+
+    // Elements that are larger than a byte.
+    let expected' = Array[(U8, U64)]
+    for c in expected.values() do expected'.push((c, c.u64())) end
+    let d = Array[(U8, U64)]
+    for c in text.values() do d.push((c, c.u64())) end
+    d.copy_to(d, from, to, count)
+    for (i, (x, y)) in expected'.pairs() do
+      (let x', let y') = d(i)?
+      if (x != x') or (y != y') then
+        h.fail("copy_to of tuples, " + context + ", at " + i.string())
+        return
+      end
+    end
 
 class \nodoc\ iso _TestArrayCopyTo is UnitTest
   fun name(): String =>

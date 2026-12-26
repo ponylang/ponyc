@@ -131,7 +131,7 @@ struct Pointer[A]
 
   fun _copy_to(that: Pointer[this->A!], n: USize): this->Pointer[A] =>
     """
-    Copy n elements from this to that.
+    Copy n elements from this to that. The two can overlap.
     """
     compile_intrinsic
 

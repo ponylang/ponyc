@@ -438,9 +438,9 @@ static void pointer_copy_to(compile_t* c, void* data, token_id cap)
   LLVMValueRef n = LLVMGetParam(c_m->func, 2);
   LLVMValueRef elen = LLVMBuildMul(c->builder, n, l_size, "");
 
-  // llvm.memcpy.*(ptr2, ptr, n * sizeof(elem), 1, 0)
+  // A String or an Array can be copied into itself, so the memory can overlap.
   gengc_native_store(c, t_elem->mem_type, ptr2);
-  gencall_memcpy(c, ptr2, ptr, elen);
+  gencall_memmove(c, ptr2, ptr, elen);
 
   genfun_build_ret(c, ptr);
   codegen_finishfun(c);
