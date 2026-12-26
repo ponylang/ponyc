@@ -681,6 +681,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `Path.rel` returning a wrong path for an absolute and a relative path ([PR #8917](https://github.com/ponylang/ponyc/pull/8917))
 - Fix `pony-dep` waiting 60 seconds when a server closes the connection early ([PR #8930](https://github.com/ponylang/ponyc/pull/8930))
 - Fix `Promise.flatten_next` never resolving after its reject function returns a promise ([PR #8934](https://github.com/ponylang/ponyc/pull/8934))
+- Fix `pony-dep` failing for a URL with an IPv6 address ([PR #8931](https://github.com/ponylang/ponyc/pull/8931))
 
 ### Added
 
