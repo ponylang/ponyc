@@ -221,6 +221,7 @@ actor \nodoc\ Main is TestList
     test(_TestPartialWrite)
     test(_TestMockSendFailed)
     test(_TestServerDisconnect)
+    test(_TestConnectCancelsOtherAttempts)
     test(_TestDisconnectDuringBackpressure)
     test(_TestReadBeforeReset(_TestResetSend))
     test(_TestReadBeforeReset(_TestResetWriteEvent))

@@ -2,7 +2,7 @@
 
 ## Architecture
 
-A client connect subscribes one socket per resolved address at once (Happy Eyeballs). Whichever connects first becomes the connection's own event; the rest are stragglers, and each has to be unsubscribed and its fd closed when its event arrives. That is why every state handles `own_event` and `foreign_event` separately, and what `_UnconnectedClosing` drains.
+A client connect subscribes one socket per resolved address at once (Happy Eyeballs). Whichever connects first becomes the connection's own event, and `_establish_connection` cancels the rest: it unsubscribes each one and closes its fd. A message for a cancelled attempt can still arrive, and has no effect. Until one connects, every attempt's event is a `foreign_event`. After a `close()` in that phase, `_UnconnectedClosing` drains the attempts.
 
 ### Connection lifecycle
 
