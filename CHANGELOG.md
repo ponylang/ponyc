@@ -711,6 +711,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `pony_bench` reporting processor cycles as nanoseconds ([PR #8994](https://github.com/ponylang/ponyc/pull/8994))
 - Fix a new TCP connection taking over the socket of the one it replaces ([PR #8993](https://github.com/ponylang/ponyc/pull/8993))
 - Fix `VariableSize` rejecting some data that isn't aligned to bytes ([PR #8990](https://github.com/ponylang/ponyc/pull/8990))
+- Fix a `.>` chain on a field allowing a `val` to be changed ([PR #8998](https://github.com/ponylang/ponyc/pull/8998))
 
 ### Added
 
