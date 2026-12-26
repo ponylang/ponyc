@@ -607,10 +607,18 @@ static bool is_result_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   return type_same_tree(sub, super) || is_subtype(sub, super, errorf, opt);
 }
 
+// Set while is_subtype_ignoring_defaults runs. A default argument that a method
+// lacks doesn't matter then, except in the guards that the check decides.
+static __pony_thread_local bool ignoring_defaults = false;
+
+// Set while is_subtype_ignoring_own_defaults runs. `ignoring_defaults` then
+// doesn't apply to the types in the signatures of the methods.
+static __pony_thread_local bool ignoring_own_only = false;
+
 // `check_concrete` is false when it doesn't matter that `sub` needs a concrete
 // type argument where `super` doesn't. method_pair_fails_for_typeargs has the
 // same rules for the result, `?` and `noalloc`.
-static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
+static bool are_signatures_compatible(ast_t* sub, ast_t* super,
   bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
 {
   parts_check_t check = parts_check_start();
@@ -830,6 +838,16 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   return check.ok;
 }
 
+static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
+  bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
+{
+  bool saved = ignoring_defaults;
+  ignoring_defaults = saved && !ignoring_own_only;
+  bool ok = are_signatures_compatible(sub, super, check_concrete, errorf, opt);
+  ignoring_defaults = saved;
+  return ok;
+}
+
 // Reify a method with the type parameters of another method that has the same
 // number of type parameters, so that the two can be compared. Returns the
 // method itself when the other method has no type parameters.
@@ -993,7 +1011,8 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
   bool defaults, errorframe_t* errorf, pass_opt_t* opt)
 {
   if(!method_shape_compatible(sub, super, true, errorf) ||
-    (defaults && !method_defaults_compatible(sub, super, errorf)))
+    (defaults && !ignoring_defaults &&
+    !method_defaults_compatible(sub, super, errorf)))
     return false;
 
   // `this` in these signatures can belong to the compared types' methods, or
@@ -3289,7 +3308,8 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
 
     *definite_fail = true;
   }
-  else if(!method_defaults_compatible(sub_m, super_m, errorf))
+  else if(!ignoring_defaults &&
+    !method_defaults_compatible(sub_m, super_m, errorf))
   {
     *definite_fail = true;
   }
@@ -6400,9 +6420,11 @@ bool subtype_never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
 
 subtype_non_monotone_state_t subtype_non_monotone_begin(void)
 {
-  subtype_non_monotone_state_t saved = { non_monotone_floor, dontcare_exact };
+  subtype_non_monotone_state_t saved = { non_monotone_floor, dontcare_exact,
+    ignoring_defaults };
   non_monotone_floor = type_assume_depth(TYPE_ASSUME_SUBTYPE);
   dontcare_exact = false;
+  ignoring_defaults = false;
   return saved;
 }
 
@@ -6410,6 +6432,7 @@ void subtype_non_monotone_end(subtype_non_monotone_state_t saved)
 {
   non_monotone_floor = saved.floor;
   dontcare_exact = saved.dontcare_exact;
+  ignoring_defaults = saved.ignoring_defaults;
 }
 
 bool subtype_set_unshown_is_no(bool set)
@@ -6465,6 +6488,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.min_match_idx = subtype_cache_min_match_idx_get();
   saved.subtree_poisoned = subtype_cache_subtree_poisoned_get();
   saved.dontcare_exact = dontcare_exact;
+  saved.ignoring_defaults = ignoring_defaults;
   saved.ignore_eph = cap_set_ignore_eph(false);
   saved.unshown_is_no = subtype_set_unshown_is_no(false);
   saved.unshown_count = unshown_count;
@@ -6493,6 +6517,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   subtype_cache_min_match_idx_set(INT_MAX);
   subtype_cache_subtree_poisoned_set(false);
   dontcare_exact = false;
+  ignoring_defaults = false;
   in_provides_retry = false;
   top_level_active = false;
   second_run = false;
@@ -6515,6 +6540,7 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   subtype_cache_min_match_idx_set(saved.min_match_idx);
   subtype_cache_subtree_poisoned_set(saved.subtree_poisoned);
   dontcare_exact = saved.dontcare_exact;
+  ignoring_defaults = saved.ignoring_defaults;
   cap_set_ignore_eph(saved.ignore_eph);
   subtype_set_unshown_is_no(saved.unshown_is_no);
   unshown_count = saved.unshown_count;
@@ -6638,11 +6664,12 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 }
 
 // The bits of is_part_sub_part's cache mode: the check kind, whether
-// ephemerality is ignored, whether unshown_is_no is set, whether `this` can be
-// ref, and whether is_subtype_exact_dontcare is running. The cache mode is also
-// the tag of each subtype assumption, apart from the structure assumptions
-// below.
-#define CACHE_MODE_CHECK_CAP 0x0f
+// is_subtype_ignoring_defaults is running, whether ephemerality is ignored,
+// whether unshown_is_no is set, whether `this` can be ref, and whether
+// is_subtype_exact_dontcare is running. The cache mode is also the tag of each
+// subtype assumption, apart from the structure assumptions below.
+#define CACHE_MODE_CHECK_CAP 0x07
+#define CACHE_MODE_IGNORE_DEFAULTS 0x08
 #define CACHE_MODE_IGNORE_EPH 0x10
 #define CACHE_MODE_UNSHOWN_IS_NO 0x20
 #define CACHE_MODE_THIS_CAN_BE_REF 0x40
@@ -6675,6 +6702,7 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
   // The cast on the whole expression keeps gcc 10's -Wconversion from reporting
   // the int that | produces.
   return (uint8_t)((uint8_t)check_cap |
+    (ignoring_defaults ? CACHE_MODE_IGNORE_DEFAULTS : 0) |
     (cap_ignores_eph() ? CACHE_MODE_IGNORE_EPH : 0) |
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
     (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
@@ -7526,7 +7554,7 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   }
 
   bool can_keep = subtype_kept_active() && (errorf == NULL) &&
-    (check_depth == 0) && (super != NULL);
+    (check_depth == 0) && (super != NULL) && !ignoring_own_only;
   int tag = get_cache_mode(check_cap, opt) |
     (short_checks ? KEPT_TAG_SHORT : 0);
 
@@ -7793,7 +7821,8 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
         (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT |
-          CACHE_MODE_IGNORE_EPH | CACHE_MODE_UNSHOWN_IS_NO))) :
+          CACHE_MODE_IGNORE_EPH | CACHE_MODE_UNSHOWN_IS_NO |
+          CACHE_MODE_IGNORE_DEFAULTS))) :
       cache_mode;
 
     // A call that mentions temporary type parameters doesn't use refuted pairs.
@@ -8252,6 +8281,28 @@ bool is_subtype_ignore_cap_and_eph_noting_guard(ast_t* sub, ast_t* super,
   bool saved = cap_set_ignore_eph(true);
   bool ok = is_subtype_ignore_cap_noting_guard(sub, super, guard_stopped, opt);
   cap_set_ignore_eph(saved);
+  return ok;
+}
+
+bool is_subtype_ignoring_defaults(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  bool saved = ignoring_defaults;
+  ignoring_defaults = true;
+  bool ok = is_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
+  ignoring_defaults = saved;
+  return ok;
+}
+
+bool is_subtype_ignoring_own_defaults(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  // The cache mode is the one of is_subtype_ignoring_defaults, so the two can't
+  // use each other's answers. check_x_sub_x doesn't keep the ones of this.
+  subtype_isolated_state_t saved = subtype_isolate_begin(opt);
+  ignoring_own_only = true;
+  bool ok = is_subtype_ignoring_defaults(sub, super, opt);
+  ignoring_own_only = false;
+  subtype_isolate_end(saved, opt);
   return ok;
 }
 

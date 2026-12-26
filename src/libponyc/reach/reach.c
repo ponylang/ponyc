@@ -108,6 +108,22 @@ static reach_type_t* add_unused_type(reach_t* r, ast_t* type,
 
 static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt);
 
+// How many type aliases some checks unfold inside each other. A recursive alias
+// has no end.
+#define MAX_UNFOLDS 4
+
+static bool is_concrete_def(void* data);
+
+static bool is_subtype_but_for_defaults(reach_type_t* sub, reach_type_t* super,
+  pass_opt_t* opt);
+
+static bool same_typeargs(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+static deferred_reification_t* lookup_for_cap(ast_t* type, token_id cap,
+  const char* name, pass_opt_t* opt);
+
+static bool takes_typearg_count(deferred_reification_t* fun, ast_t* typeargs);
+
 static const char* make_type_mangle(ast_t* type, pass_opt_t* opt);
 
 static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
@@ -417,6 +433,9 @@ static void reach_mangled_free(reach_method_t* m)
 
   if(m->c_method != NULL)
     m->c_method->free_fn(m->c_method);
+
+  if(m->borrowed_from != NULL)
+    deferred_reify_free(m->borrowed_from);
 
   // If m->fun exists, it owns the typeargs.
   if(m->fun == NULL)
@@ -2106,11 +2125,18 @@ static void copy_params(reach_method_t* f, reach_method_t* m)
   }
 }
 
+// The default argument at `index` of the method `ast`, or NULL if there is none
+// or it's a `__loc`.
+static ast_t* callee_default(ast_t* ast, size_t index)
+{
+  ast_t* param = ast_childidx(ast_childidx(ast, 3), index);
+  return ((param != NULL) && (param_default_kind(param) == DEFAULT_CALLEE)) ?
+    ast_childidx(param, 2) : NULL;
+}
+
 static ast_t* omitted_default(reach_method_t* own, size_t index)
 {
-  ast_t* param = ast_childidx(ast_childidx(own->fun->ast, 3), index);
-  return (param_default_kind(param) == DEFAULT_CALLEE) ?
-    ast_childidx(param, 2) : NULL;
+  return callee_default(own->fun->ast, index);
 }
 
 // The AST of the method that evaluates the default argument at `index` of the
@@ -2185,12 +2211,14 @@ static void report_shared_default(reach_type_t* t, reach_method_t* own,
     "both types to fix it");
 }
 
-// Adds the method that evaluates the default argument at `index` of `own`, the
-// own method of the concrete type `t`.
+// Adds the method that evaluates the default argument at `index` of `from`, for
+// the parameter at `index` of `own`, the own method of the concrete type `t`.
+// `from` is `own`, or the method of an abstract type (add_borrowed_defaults).
 static void add_default_arg_method(reach_t* r, reach_type_t* t,
-  reach_method_t* own, size_t index, pass_opt_t* opt)
+  reach_method_t* own, deferred_reification_t* from, size_t index,
+  pass_opt_t* opt)
 {
-  if(omitted_default(own, index) == NULL)
+  if(callee_default(from->ast, index) == NULL)
   {
     report_shared_default(t, own, index, opt);
     return;
@@ -2212,8 +2240,8 @@ static void add_default_arg_method(reach_t* r, reach_type_t* t,
   m->cap = TK_BOX;
   m->vtable_index = (uint32_t)-1;
   m->c_callback_index = UINT32_MAX;
-  m->fun = deferred_reify_dup(own->fun);
-  m->fun->ast = default_arg_method_ast(r, own->fun->ast, index);
+  m->fun = deferred_reify_dup(from);
+  m->fun->ast = default_arg_method_ast(r, from->ast, index);
   m->typeargs = m->fun->method_typeargs;
   m->result = own->params[index].type;
 
@@ -2262,14 +2290,16 @@ static bool own_can_run(reach_method_t* own, pass_opt_t* opt)
     !ifdef_excludes_method(own->fun->ast, opt);
 }
 
-// The first parameter of `own` that `m` omits and that has no default argument.
-// REACH_OMITTED if there is none.
+// The first parameter of `own` that `m` omits and that has no default argument,
+// neither its own nor one that add_borrowed_defaults gave it. REACH_OMITTED if
+// there is none.
 static size_t missing_default(reach_method_t* own, reach_method_t* m)
 {
   for(size_t i = 0; i < own->param_count; i++)
   {
     if((reach_present_index(m, i) == REACH_OMITTED) &&
-      (omitted_default(own, i) == NULL))
+      (omitted_default(own, i) == NULL) &&
+      ((own->default_args == NULL) || (own->default_args[i] == NULL)))
       return i;
   }
 
@@ -2319,6 +2349,185 @@ static void default_arg_in_noalloc(reach_t* r, reach_method_t* own,
   r->method_stack = reach_method_stack_push(r->method_stack, m);
 }
 
+static bool equal_typeargs(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return (a == b) || ((a != NULL) && (b != NULL) && same_typeargs(a, b, opt));
+}
+
+// Whether the default arguments at `index` of two methods have the same value.
+// False if that isn't certain.
+static bool same_default(deferred_reification_t* a, deferred_reification_t* b,
+  size_t index, pass_opt_t* opt)
+{
+  ast_t* a_param = ast_childidx(ast_childidx(a->ast, 3), index);
+  ast_t* b_param = ast_childidx(ast_childidx(b->ast, 3), index);
+
+  if((a_param == b_param) &&
+    equal_typeargs(a->type_typeargs, b->type_typeargs, opt) &&
+    equal_typeargs(a->method_typeargs, b->method_typeargs, opt))
+    return true;
+
+  ast_t* a_value = ast_child(ast_childidx(a_param, 2));
+  ast_t* b_value = ast_child(ast_childidx(b_param, 2));
+
+  if((ast_sibling(a_value) != NULL) || (ast_sibling(b_value) != NULL) ||
+    (ast_id(a_value) != ast_id(b_value)))
+    return false;
+
+  switch(ast_id(a_value))
+  {
+    case TK_TRUE:
+    case TK_FALSE:
+      break;
+
+    case TK_INT:
+      if(lexint_cmp(ast_int(a_value), ast_int(b_value)) != 0)
+        return false;
+      break;
+
+    case TK_STRING:
+      if(ast_name(a_value) != ast_name(b_value))
+        return false;
+      break;
+
+    case TK_CALL:
+      if(!gencall_creates_primitive(opt, a_value) ||
+        !gencall_creates_primitive(opt, b_value))
+        return false;
+      break;
+
+    default:
+      return false;
+  }
+
+  ast_t* a_type = deferred_reify(a, ast_type(a_value), opt);
+  ast_t* b_type = deferred_reify(b, ast_type(b_value), opt);
+  bool same = is_eqtype(a_type, b_type, NULL, opt);
+  ast_free_unattached(a_type);
+  ast_free_unattached(b_type);
+  return same;
+}
+
+// Reports that calls on two abstract types need different default arguments for
+// the parameter at `index` of `own`, the own method of the concrete type `t`.
+static void report_default_conflict(reach_type_t* t, reach_method_t* own,
+  ast_t* a, ast_t* b, size_t index, pass_opt_t* opt)
+{
+  if(errors_get_count(opt->check.errors) > 0)
+    return;
+
+  ast_t* param = ast_childidx(ast_childidx(own->fun->ast, 3), index);
+  ast_error(opt->check.errors, param, "can't compile calls that omit this "
+    "argument: generic code can use %s as two types with different default "
+    "arguments here", ast_print_type(t->ast, opt->strtab));
+  ast_error_continue(opt->check.errors, a, "one default argument is here");
+  ast_error_continue(opt->check.errors, b, "another one is here");
+  ast_error_continue(opt->check.errors, param, "the code is compiled once for "
+    "two types that differ only in a '^'. Write the argument in the calls to "
+    "fix it");
+}
+
+// Gives `own`, the own method of the concrete type `t`, the default argument at
+// `index` that the method `name` of `type` has. `type` is an abstract type, or
+// a member of one. The calls on two abstract types can use one method of `t`,
+// and it can have only one default argument. So two different ones are an
+// error.
+static void borrow_default(reach_t* r, reach_type_t* t, reach_method_t* own,
+  ast_t* type, const char* name, size_t index, size_t unfolds, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = (unfolds > 0) ? typealias_unfold(type) : NULL;
+
+    if(unfolded != NULL)
+      borrow_default(r, t, own, unfolded, name, index, unfolds - 1, opt);
+
+    ast_free_unattached(unfolded);
+    return;
+  }
+
+  if((ast_id(type) == TK_ISECTTYPE) || (ast_id(type) == TK_UNIONTYPE))
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      borrow_default(r, t, own, child, name, index, unfolds, opt);
+
+    return;
+  }
+
+  if((ast_id(type) != TK_NOMINAL) || is_concrete_def(ast_data(type)) ||
+    !lookup_has_method(type, name))
+    return;
+
+  // In a union, `t` doesn't have to be a subtype of each member.
+  reach_type_t* member = reach_type(r, type, opt);
+
+  if((member != NULL) ? !is_subtype_but_for_defaults(t, member, opt) :
+    !is_subtype_ignoring_defaults(t->ast, type, opt))
+    return;
+
+  deferred_reification_t* fun = lookup_for_cap(type, own->cap, name, opt);
+
+  if(fun == NULL)
+    return;
+
+  if((own->typeargs != NULL) && takes_typearg_count(fun, own->typeargs))
+    deferred_reify_add_method_typeparams(fun, ast_childidx(fun->ast, 2),
+      own->typeargs, opt);
+
+  use_specialization(fun, opt);
+  ast_t* def_arg = callee_default(fun->ast, index);
+
+  if(def_arg != NULL)
+  {
+    reach_method_t* old = (own->default_args != NULL) ?
+      own->default_args[index] : NULL;
+
+    if(old == NULL)
+    {
+      add_default_arg_method(r, t, own, fun, index, opt);
+
+      if((own->default_args != NULL) && (own->default_args[index] != NULL))
+        own->default_args[index]->borrowed_from = deferred_reify_dup(fun);
+    }
+    else if(!same_default(fun, old->borrowed_from, index, opt))
+    {
+      report_default_conflict(t, own,
+        callee_default(old->borrowed_from->ast, index), def_arg, index, opt);
+    }
+  }
+
+  deferred_reify_free(fun);
+}
+
+// For each parameter that `m` omits and for which `own`, the own method of the
+// concrete type `t`, has no default argument, uses the default argument of an
+// abstract type that `t` has a reach_default_edge_t to, and that has calls that
+// use `m`.
+static void add_borrowed_defaults(reach_t* r, reach_type_t* t,
+  reach_method_t* own, reach_method_t* m, pass_opt_t* opt)
+{
+  if((r->default_edges == NULL) || !own_can_run(own, opt))
+    return;
+
+  const char* name = ast_name(ast_childidx(own->fun->ast, 1));
+
+  for(reach_default_edge_t* e = r->default_edges; e != NULL; e = e->next)
+  {
+    if(!reach_same_type(e->concrete, t) ||
+      (reach_method_for_slot(e->abstract, name, m) == NULL))
+      continue;
+
+    for(size_t i = 0; i < own->param_count; i++)
+    {
+      if((reach_present_index(m, i) == REACH_OMITTED) &&
+        (omitted_default(own, i) == NULL))
+        borrow_default(r, t, own, e->abstract->ast, name, i,
+          MAX_UNFOLDS, opt);
+    }
+  }
+}
+
 // Adds the methods that evaluate the default arguments of `own`, the own method
 // of the concrete type `t`, that running it for `m` needs. `noalloc` is whether
 // a `\noalloc\` method makes the call.
@@ -2327,7 +2536,12 @@ static void add_omitted_defaults(reach_t* r, reach_type_t* t,
 {
   // With an intersection, `m` also gets to types that satisfy only one of its
   // members. No call for `m` can have an object of such a type.
-  if(is_abstract(t) || !reach_fills_omitted(own, m, opt))
+  if(is_abstract(t))
+    return;
+
+  add_borrowed_defaults(r, t, own, m, opt);
+
+  if(!reach_fills_omitted(own, m, opt))
     return;
 
   for(size_t i = 0; i < own->param_count; i++)
@@ -2335,7 +2549,8 @@ static void add_omitted_defaults(reach_t* r, reach_type_t* t,
     if(reach_present_index(m, i) != REACH_OMITTED)
       continue;
 
-    add_default_arg_method(r, t, own, i, opt);
+    if((own->default_args == NULL) || (own->default_args[i] == NULL))
+      add_default_arg_method(r, t, own, own->fun, i, opt);
 
     if(noalloc)
       default_arg_in_noalloc(r, own, i);
@@ -2517,8 +2732,9 @@ static bool fills_without_allocating(reach_method_t* own, reach_method_t* m,
       if(!converts_without_box(m->params[index].type, own->params[i].type, opt))
         return false;
     }
-    else if(!cant_allocate(own->fun, omitted_default(own, i),
-      own->params[i].type, opt))
+    else if((omitted_default(own, i) == NULL) ||
+      !cant_allocate(own->fun, omitted_default(own, i), own->params[i].type,
+      opt))
     {
       return false;
     }
@@ -3268,6 +3484,24 @@ static void check_typeargs_limit(reach_t* r, ast_t* fun_ast, ast_t* typeargs,
     report_type_depth_exceeded(r, fun_ast, opt);
 }
 
+static bool may_be_ephemeral(ast_t* type);
+
+// Whether the type checker treats each type in `a` as equivalent to the one in
+// `b` at the same position.
+static bool same_typeargs(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  ast_t* b_arg = ast_child(b);
+
+  for(ast_t* a_arg = ast_child(a); (a_arg != NULL) && (b_arg != NULL);
+    a_arg = ast_sibling(a_arg), b_arg = ast_sibling(b_arg))
+  {
+    if(!is_eqtype(a_arg, b_arg, NULL, opt))
+      return false;
+  }
+
+  return true;
+}
+
 static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, token_id cap, ast_t* typeargs, pass_opt_t* opt,
   bool internal)
@@ -3277,7 +3511,15 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   reach_method_t* m = reach_rmethod(n, name);
 
   if(m != NULL)
+  {
+    if(!r->method_typeargs_differ && (typeargs != NULL) &&
+      (m->typeargs != NULL) && (may_be_ephemeral(typeargs) ||
+      may_be_ephemeral(m->typeargs)) && !same_typeargs(typeargs, m->typeargs,
+      opt))
+      r->method_typeargs_differ = true;
+
     return m;
+  }
 
   m = POOL_ALLOC(reach_method_t);
   memset(m, 0, sizeof(reach_method_t));
@@ -3719,10 +3961,6 @@ static bool is_concrete_def(void* data)
   }
 }
 
-// How many type aliases subtype_apart unfolds inside each other. A recursive alias
-// has no end.
-#define APART_MAX_UNFOLDS 4
-
 static bool subtype_apart(ast_t* sub, ast_t* super, bool caps,
   size_t unfolds);
 
@@ -3826,7 +4064,7 @@ static bool subtype_apart(ast_t* sub, ast_t* super, bool caps, size_t unfolds)
 static bool is_subtype_in_any_form(ast_t* sub, ast_t* super, bool* undecided,
   pass_opt_t* opt)
 {
-  if(subtype_apart(sub, super, false, APART_MAX_UNFOLDS) ||
+  if(subtype_apart(sub, super, false, MAX_UNFOLDS) ||
     (!has_type_forms(sub) && !has_type_forms(super)))
     return false;
 
@@ -4442,8 +4680,6 @@ static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
 
 static void add_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt);
-
-static bool may_be_ephemeral(ast_t* type);
 
 // Whether a type argument of a nominal type inside type, a union, intersection
 // or tuple, can be ephemeral, or a member is an alias, which can name such a
@@ -5996,6 +6232,9 @@ reach_t* reach_new()
   r->stored_tuples = NULL;
   r->default_arg_asts = NULL;
   r->any_typeargs_differ = false;
+  r->method_typeargs_differ = false;
+  r->default_edges = NULL;
+  r->nested_default = false;
   r->by_value_ffi = NULL;
   r->identities = type_identities_new();
   r->pending = NULL;
@@ -6048,6 +6287,13 @@ void reach_free(reach_t* r)
     ast_free(r->default_arg_asts->method);
     POOL_FREE(reach_default_arg_ast_t, r->default_arg_asts);
     r->default_arg_asts = next;
+  }
+
+  while(r->default_edges != NULL)
+  {
+    reach_default_edge_t* next = r->default_edges->next;
+    POOL_FREE(reach_default_edge_t, r->default_edges);
+    r->default_edges = next;
   }
 
   if(r->pending != NULL)
@@ -7855,7 +8101,7 @@ reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
       arg = ast_sibling(arg))
     {
       if((ast_id(arg) == TK_OMITTEDARG) && !r->finished)
-        add_default_arg_method(r, t, m, i, opt);
+        add_default_arg_method(r, t, m, m->fun, i, opt);
 
       i++;
     }
@@ -8160,6 +8406,146 @@ static bool add_pending_edges(reach_t* r, bool matches, pass_opt_t* opt)
   return added;
 }
 
+// Whether a type that the program uses with the reach type `sub` would be a
+// subtype of one that it uses with the reach type `super`, if default arguments
+// didn't matter.
+static bool is_subtype_but_for_defaults(reach_type_t* sub, reach_type_t* super,
+  pass_opt_t* opt)
+{
+  reach_spelling_t sub_first = {sub->ast, NULL, sub->spellings};
+  reach_spelling_t super_first = {super->ast, NULL, super->spellings};
+
+  for(reach_spelling_t* a = &sub_first; a != NULL; a = a->next)
+  {
+    for(reach_spelling_t* b = &super_first; b != NULL; b = b->next)
+    {
+      if(is_subtype_ignoring_defaults(a->ast, b->ast, opt))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+// For a pair that is_subtype_but_for_defaults accepts, whether a default
+// argument is missing in a type inside the two: an element of a tuple, or a
+// type in the signature of a method.
+static bool lacks_nested_default(reach_type_t* sub, reach_type_t* super,
+  pass_opt_t* opt)
+{
+  if(ast_id(sub->ast) == TK_TUPLETYPE)
+    return true;
+
+  reach_spelling_t sub_first = {sub->ast, NULL, sub->spellings};
+  reach_spelling_t super_first = {super->ast, NULL, super->spellings};
+
+  for(reach_spelling_t* a = &sub_first; a != NULL; a = a->next)
+  {
+    for(reach_spelling_t* b = &super_first; b != NULL; b = b->next)
+    {
+      if(is_subtype_ignoring_defaults(a->ast, b->ast, opt) &&
+        !is_subtype_ignoring_own_defaults(a->ast, b->ast, opt))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+// Whether code that is compiled once for two types could use an object of
+// `concrete` as an `abstract`: a supertype of `concrete` is a subtype of
+// `abstract` in one of its forms. Reach doesn't find each form that the program
+// uses (reach_spelling_t), so this doesn't check that it uses that one.
+static bool arrives_in_shared_code(reach_type_t* concrete,
+  reach_type_t* abstract, pass_opt_t* opt)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* super;
+
+  while((super = reach_type_cache_next(&concrete->subtypes, &i)) != NULL)
+  {
+    bool undecided = false;
+
+    if((super != abstract) &&
+      is_subtype_for_calls(super, abstract, &undecided, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the program uses two types that are the same type at run time and
+// that the type checker treats as different types.
+static bool types_differ(reach_t* r)
+{
+  return r->any_typeargs_differ || r->method_typeargs_differ;
+}
+
+// Two types that differ only in a ^, such as T[Cell[String iso]] and
+// T[Cell[String iso^]], share the code of a generic method. If only the first
+// one has a default argument that an interface needs, the code can still use an
+// object of the second one as that interface. This adds an edge for each such
+// pair of a concrete type and an abstract one, if default arguments are all
+// that the concrete type lacks. A call that omits the argument then runs the
+// default argument of the abstract type (add_borrowed_defaults). What the code
+// gets from the object can lack a default argument too, and any type could be
+// that. So then this adds the edge for each type that lacks only default
+// arguments (nested_default). Returns whether it added any.
+static bool add_default_edges(reach_t* r, pass_opt_t* opt)
+{
+  if(!types_differ(r))
+    return false;
+
+  bool added = false;
+  size_t trait_count;
+  size_t concrete_count;
+  reach_type_t** traits = types_in(&r->traits, &trait_count);
+  reach_type_t** concretes = types_in(&r->concretes, &concrete_count);
+
+  for(size_t i = 0; i < trait_count; i++)
+  {
+    reach_type_t* abstract = traits[i];
+    ast_t* def = (ast_id(abstract->ast) == TK_NOMINAL) ?
+      (ast_t*)ast_data(abstract->ast) : NULL;
+
+    for(size_t j = 0; (j < concrete_count) && !r->limit_exceeded; j++)
+    {
+      reach_type_t* concrete = concretes[j];
+
+      bool nominal = ast_id(concrete->ast) == TK_NOMINAL;
+
+      if(reach_matches(abstract, concrete) || (nominal && (def != NULL) &&
+        !has_all_method_names((ast_t*)ast_data(concrete->ast), def)))
+        continue;
+
+      if(!is_subtype_but_for_defaults(concrete, abstract, opt))
+        continue;
+
+      if(arrives_in_shared_code(concrete, abstract, opt))
+      {
+        if(lacks_nested_default(concrete, abstract, opt))
+          r->nested_default = true;
+      }
+      else if(!r->nested_default)
+      {
+        continue;
+      }
+
+      reach_default_edge_t* e = POOL_ALLOC(reach_default_edge_t);
+      e->abstract = abstract;
+      e->concrete = concrete;
+      e->next = r->default_edges;
+      r->default_edges = e;
+      add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
+      added = true;
+    }
+  }
+
+  free_items(traits, trait_count);
+  free_items(concretes, concrete_count);
+  return added;
+}
+
 static void use_parts(reach_t* r, reach_type_t* t, pass_opt_t* opt);
 
 // Calls use_parts for each tuple in `type`, a union with the capabilities of
@@ -8395,10 +8781,10 @@ void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
 {
   pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 
-  // The edges for calls come after everything else that the program reaches
-  // (check_subtype_edge).
+  // The edges for calls and for default arguments come after everything else
+  // that the program reaches (check_subtype_edge, add_default_edges).
   while(!r->limit_exceeded && (add_pending_edges(r, true, opt) ||
-    add_pending_edges(r, false, opt)))
+    add_pending_edges(r, false, opt) || add_default_edges(r, opt)))
     handle_method_stack(r, opt);
 
   if(!r->limit_exceeded)
@@ -8408,8 +8794,7 @@ void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
     size_t i = HASHMAP_BEGIN;
     reach_type_t* t;
 
-    while(r->any_typeargs_differ && ((t = reach_types_next(&r->types, &i)) !=
-      NULL))
+    while(types_differ(r) && ((t = reach_types_next(&r->types, &i)) != NULL))
     {
       if(is_abstract(t))
         check_shared_defaults(t, opt);

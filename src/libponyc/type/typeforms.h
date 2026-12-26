@@ -37,7 +37,11 @@ PONY_EXTERN_C_BEGIN
  *   these use.
  * - cap.c: cap_descriptor_ignores_eph.
  * - reach.c: is_subtype_in_any_form and what needs it, EDGE_CALLS,
- *   report_shared_default and check_shared_defaults.
+ *   report_shared_default, check_shared_defaults, add_default_edges,
+ *   add_borrowed_defaults, reach_default_edge_t, method_typeargs_differ and
+ *   what only these use.
+ * - subtype.c: is_subtype_ignoring_defaults, is_subtype_ignoring_own_defaults,
+ *   ignoring_defaults, ignoring_own_only and CACHE_MODE_IGNORE_DEFAULTS.
  * - gentrace.c: takes_fallback and what its TODO names, if nothing else sets
  *   any_typeargs_differ in reach_t. Also the loop in iface_match, and
  *   reach_has_subtype in object_leaf_live, which becomes reach_matches.

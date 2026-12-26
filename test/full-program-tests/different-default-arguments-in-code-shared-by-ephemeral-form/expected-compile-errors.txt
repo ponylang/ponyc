@@ -1,0 +1,4 @@
+main.pony:25:9: can't compile calls that omit this argument: generic code can use K2 ref as two types with different default arguments here
+    main.pony:10:17: one default argument is here
+    main.pony:7:17: another one is here
+    main.pony:25:9: the code is compiled once for two types that differ only in a '^'. Write the argument in the calls to fix it

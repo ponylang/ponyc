@@ -7808,3 +7808,65 @@ TEST_F(SubTypeTest, TraitProvidedWithTypeArgumentsThatDifferInAUnionMember)
     "K can't take T's method 'f' under two sets of type arguments", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
+
+
+TEST_F(SubTypeTest, IgnoringDefaultsDoesNotChangeOtherChecks)
+{
+  const char* src =
+    "interface R1\n"
+    "  fun r(): U8\n"
+
+    "class R\n"
+    "  fun r(): U8 => 0\n"
+
+    "interface P0\n"
+    "  fun f(x: U8 = 1): R1\n"
+
+    "class Q\n"
+    "  fun f(x: U8): R => R\n"
+
+    "interface I\n"
+    "  fun a(): P0\n"
+    "  fun b(): U8\n"
+
+    "class K[A]\n"
+    "  fun a(): Q => Q\n"
+    "  fun b(): (U8 | None) => None\n"
+    "  fun b(): U8 iftype A <: P0 => 1\n"
+
+    "interface IP\n"
+    "  fun a(): P0\n"
+
+    "class KQ\n"
+    "  fun a(): Q => Q\n"
+
+    "interface Test\n"
+    "  fun z(q: Q, p: P0, k: K[Q], i: I, kq: KQ, ip: IP)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("q"), type_of("p"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_ignoring_defaults(type_of("q"), type_of("p"), &opt));
+
+  // The mode ends with the call.
+  ASSERT_FALSE(is_subtype(type_of("q"), type_of("p"), NULL, &opt));
+
+  // Q lacks a default argument of its own. KQ lacks one only in Q. The two
+  // checks don't use each other's answers, also when reach keeps them.
+  subtype_kept_start(0);
+  bool own = is_subtype_ignoring_own_defaults(type_of("q"), type_of("p"),
+    &opt);
+  bool all = is_subtype_ignoring_defaults(type_of("kq"), type_of("ip"), &opt);
+  bool only_own = is_subtype_ignoring_own_defaults(type_of("kq"),
+    type_of("ip"), &opt);
+  bool all_again = is_subtype_ignoring_defaults(type_of("kq"), type_of("ip"),
+    &opt);
+  subtype_kept_stop();
+  ASSERT_TRUE(own);
+  ASSERT_TRUE(all);
+  ASSERT_FALSE(only_own);
+  ASSERT_TRUE(all_again);
+
+  // Q isn't a P0 in the guard, so b gives a (U8 | None).
+  ASSERT_FALSE(is_subtype_ignoring_defaults(type_of("k"), type_of("i"), &opt));
+}

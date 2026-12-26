@@ -73,8 +73,9 @@ struct reach_method_t
   // The parameters are the ones that the call has arguments for, and
   // `present[i]` is the position in the whole method of parameter i, or
   // `present` is NULL if there are none. A concrete type's version evaluates
-  // its own method's default arguments for the others. An abstract type has the
-  // method under the whole method's name, not under `name`.
+  // the default arguments in its own method's `default_args` for the others. An
+  // abstract type has the method under the whole method's name, not under
+  // `name`.
   bool omits;
   size_t* present;
 
@@ -91,9 +92,14 @@ struct reach_method_t
   // which can be null.
   bool is_default_arg;
 
+  // With `is_default_arg`, the abstract type's method that the default argument
+  // is from. NULL if it's the type's own.
+  deferred_reification_t* borrowed_from;
+
   // For a concrete type's own method, the method that evaluates each
   // parameter's default argument, or NULL if no call needs that one. NULL if
-  // no call needs any.
+  // no call needs any. With a reach_default_edge_t, it can be the default
+  // argument of the abstract type's method.
   reach_method_t** default_args;
 
   // Placeholder in r_methods for a non-conflict bare method on an intersection
@@ -295,6 +301,16 @@ typedef struct reach_stored_tuple_t
   struct reach_stored_tuple_t* next;
 } reach_stored_tuple_t;
 
+// `concrete` has an edge to `abstract` although it lacks a default argument
+// that `abstract` has, in a method or in the type of one. See add_default_edges
+// in reach.c.
+typedef struct reach_default_edge_t
+{
+  reach_type_t* abstract;
+  reach_type_t* concrete;
+  struct reach_default_edge_t* next;
+} reach_default_edge_t;
+
 typedef struct reach_default_arg_ast_t
 {
   ast_t* def_arg;
@@ -325,6 +341,18 @@ typedef struct reach_t
   // Whether any reach type has typeargs_differ set, or the type checker doesn't
   // treat two types that are linked by next_same as equivalent.
   bool any_typeargs_differ;
+
+  // Whether two calls that use one reach method have type arguments that the
+  // type checker doesn't treat as equivalent, such as String iso and
+  // String iso^.
+  bool method_typeargs_differ;
+
+  reach_default_edge_t* default_edges;
+
+  // Whether a pair on `default_edges` lacks a default argument only inside its
+  // types, such as in the type of a method's result. The program can then use
+  // any type that lacks a default argument as the type that needs it.
+  bool nested_default;
 
   // The FFI declarations with `\by_value\` that reachable calls use, in the
   // order that reach finds them.
@@ -558,8 +586,9 @@ reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
 /**
  * Whether `own`, a concrete type's own method or NULL, can run for `m`, which
  * omits arguments. It has to have each parameter that `m` has, and a default
- * argument other than `__loc` for each other one. False if `own` is NULL or a
- * bare_isect_anchor, or if an ifdef excludes it from this build.
+ * argument other than `__loc` for each other one, its own or one in
+ * `default_args`. False if `own` is NULL or a bare_isect_anchor, or if an ifdef
+ * excludes it from this build.
  */
 bool reach_fills_omitted(reach_method_t* own, reach_method_t* m,
   pass_opt_t* opt);

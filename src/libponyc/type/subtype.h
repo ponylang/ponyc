@@ -64,6 +64,21 @@ bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
+ * Whether `sub` is a subtype of `super` if default arguments don't matter,
+ * neither in their methods nor in those of the types that these name. They
+ * still matter in an iftype guard.
+ */
+bool is_subtype_ignoring_defaults(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
+/**
+ * As is_subtype_ignoring_defaults, but default arguments matter in the methods
+ * of the types that the signatures of `sub` and `super` name. This clears the
+ * subtype cache.
+ */
+bool is_subtype_ignoring_own_defaults(ast_t* sub, ast_t* super,
+  pass_opt_t* opt);
+
+/**
  * Whether sub is a subtype of super. Sets *guard_stopped to true when the
  * result is false because the recursion-divergence guard (ponylang/ponyc#1216),
  * a non-monotone check boundary, or an indeterminate iftype specialization
@@ -131,6 +146,7 @@ typedef struct subtype_non_monotone_state_t
 {
   size_t floor;
   bool dontcare_exact;
+  bool ignoring_defaults;
 } subtype_non_monotone_state_t;
 
 /**
@@ -142,8 +158,8 @@ void subtype_note_context_stop(void);
 
 /**
  * Establish a non-monotone check boundary at the current assumption stack
- * depth, saving and clearing exact don't-care matching for checks inside the
- * boundary.
+ * depth, saving and clearing exact don't-care matching and
+ * is_subtype_ignoring_defaults for checks inside the boundary.
  */
 subtype_non_monotone_state_t subtype_non_monotone_begin(void);
 
@@ -218,6 +234,7 @@ typedef struct subtype_isolated_state_t
   int min_match_idx;
   bool subtree_poisoned;
   bool dontcare_exact;
+  bool ignoring_defaults;
   bool ignore_eph;
   bool unshown_is_no;
   size_t unshown_count;
