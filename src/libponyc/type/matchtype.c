@@ -112,7 +112,9 @@ static int mode_enter(int flag)
 // deny_isect_pattern). A pair of a member still counts then, even if the check
 // of the whole denies. This can only add an error.
 //
-// An intersection that isn't settled rests on every member's pair.
+// An intersection that isn't settled rests on every member's pair. An
+// intersection pattern is also settled when each choice from the operand's
+// unions is ruled out (see match_isect_choices).
 static __pony_thread_local match_indet_t match_indet = {false, NULL, NULL};
 
 // Synthetic partial intersection pattern for which deny_isect_pattern returns
@@ -378,6 +380,15 @@ static matchtype_t is_union_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+// The operand of the match_isect_pattern call in progress. That call looks at
+// the unions of the operand against all members of its pattern, also those of
+// nested intersections, so a call for a nested one doesn't look at them again.
+// NULL inside a union pattern: the result for a union is recorded and used
+// again (see union_memo_entry_t), so it can't depend on the pattern around it.
+static __pony_thread_local ast_t* isect_pattern_operand = NULL;
+
+static matchtype_t match_isect_choices(ast_t* operand, ast_t* pattern,
+  matchtype_t ok, pass_opt_t* opt);
 static matchtype_t deny_isect_operand(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, pass_opt_t* opt);
 static matchtype_t deny_isect_pattern(ast_t* operand, ast_t* pattern,
@@ -386,7 +397,21 @@ static matchtype_t deny_isect_pattern(ast_t* operand, ast_t* pattern,
 static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
+  match_indet_t indet;
+  indet_scope_t scope = indet_scope_begin(in_mode(MODE_RECORD));
   matchtype_t ok = match_isect(operand, pattern, true, opt);
+  indet_scope_end(scope, &indet);
+  matchtype_t each = ok;
+
+  // Inside an intersection pattern, match_isect_pattern looks at the choices
+  // for all members of the pattern together.
+  if((ok == MATCHTYPE_DENY_CAP) && (isect_pattern_operand == NULL))
+    ok = match_isect_choices(operand, pattern, ok, opt);
+
+  if(ok != each)
+    match_indet_clear(&indet);
+  else
+    match_indet_move(&match_indet, &indet);
 
   if(ok == MATCHTYPE_ACCEPT)
     return deny_isect_operand(operand, pattern, errorf, opt);
@@ -1337,7 +1362,7 @@ static matchtype_t match_union_members(ast_t* operand, ast_t* pattern,
 // A tuple of many element unions has as many alternatives as the product of
 // their sizes, and nested type aliases can unfold to a tuple of exponential
 // size. walk_alternatives stops past this many alternatives and unfolded
-// aliases together.
+// aliases together. every_choice_settled stops past this many choices.
 #define MAX_OPERAND_SPLIT_STEPS 256
 
 typedef enum
@@ -1772,6 +1797,8 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   // The error report below matches the members again, in the same scope, so
   // it reuses the results of this match.
   bool owner = union_memo_begin(pattern);
+  ast_t* outer_operand = isect_pattern_operand;
+  isect_pattern_operand = NULL;
   ast_t* denied = NULL;
   matchtype_t ok = match_union_pattern(operand, pattern,
     (errorf != NULL) ? &denied : NULL, opt);
@@ -1824,6 +1851,7 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   if(denied != NULL)
     ast_free_unattached(denied);
 
+  isect_pattern_operand = outer_operand;
   union_memo_end(owner);
   return ok;
 }
@@ -1842,13 +1870,23 @@ static ast_t* expand_upper_step(ast_t* type, pass_opt_t* opt)
   }
 }
 
-static bool operand_reaches_union_walk(ast_t* type, alias_memo_t** visited,
-  pass_opt_t* opt)
+static bool operand_reaches_union_walk(ast_t* type, bool in_isect,
+  alias_memo_t** visited, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
       return true;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); in_isect && (child != NULL);
+        child = ast_sibling(child))
+      {
+        if(operand_reaches_union_walk(child, true, visited, opt))
+          return true;
+      }
+
+      return false;
 
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
@@ -1873,7 +1911,7 @@ static bool operand_reaches_union_walk(ast_t* type, alias_memo_t** visited,
       if(next == NULL)
         return false;
 
-      bool r = operand_reaches_union_walk(next, visited, opt);
+      bool r = operand_reaches_union_walk(next, in_isect, visited, opt);
       ast_free_unattached(next);
       return r;
     }
@@ -1886,7 +1924,16 @@ static bool operand_reaches_union_walk(ast_t* type, alias_memo_t** visited,
 static bool operand_reaches_union(ast_t* type, pass_opt_t* opt)
 {
   alias_memo_t* visited = NULL;
-  bool r = operand_reaches_union_walk(type, &visited, opt);
+  bool r = operand_reaches_union_walk(type, false, &visited, opt);
+  alias_memo_free(visited);
+  return r;
+}
+
+// As operand_reaches_union, but also looks at the members of intersections.
+static bool operand_holds_union(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool r = operand_reaches_union_walk(type, true, &visited, opt);
   alias_memo_free(visited);
   return r;
 }
@@ -2061,10 +2108,268 @@ static void note_isect_pattern_error(ast_t* operand, ast_t* pattern,
   }
 }
 
+// Appends the members of the intersection `type` to `members`, each type once.
+// Expands type parameters, type aliases and views, each of them once: a chain
+// of constraints that each name the one before twice has few members, but many
+// paths to them. A union is a member.
+static void collect_isect_members(ast_t* type, ast_t* members,
+  alias_memo_t** visited, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        collect_isect_members(child, members, visited, opt);
+      return;
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    case TK_ARROW:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return;
+
+      alias_memo_add(visited, type, NULL);
+      bool use_upper;
+      ast_t* next = (ast_id(type) == TK_ARROW) ?
+        arrow_match_view(type, &use_upper, opt) : expand_upper_step(type, opt);
+
+      if(next == NULL)
+        break;
+
+      collect_isect_members(next, members, visited, opt);
+      ast_free_unattached(next);
+      return;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(members); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(type_same_tree(child, type))
+      return;
+  }
+
+  ast_append(members, ast_dup(type));
+}
+
+static ast_t* isect_members(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* members = ast_from(type, TK_ISECTTYPE);
+  alias_memo_t* visited = NULL;
+  collect_isect_members(type, members, &visited, opt);
+  alias_memo_free(visited);
+  return members;
+}
+
+// Whether a member of `types` other than `except` rejects `operand`. A
+// rejection that rests on a check that stopped before it decided doesn't count.
+static bool a_member_rejects(ast_t* operand, ast_t* types, ast_t* except,
+  pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(types); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(child == except)
+      continue;
+
+    match_indet_t indet;
+    matchtype_t r = match_with_indet(operand, child, &indet, opt);
+    bool decided = !indet.set;
+    match_indet_clear(&indet);
+
+    if((r == MATCHTYPE_REJECT) && decided)
+      return true;
+  }
+
+  return false;
+}
+
+typedef struct choices_t
+{
+  ast_t* pattern;
+  ast_t* pattern_members;
+  bool denied;    // Whether the operand as a whole is denied.
+  bool accepts;   // Whether `pattern` accepts a choice.
+  size_t budget;  // The choices left to try.
+  pass_opt_t* opt;
+} choices_t;
+
+// If a member of `members` has one capability, gives it to each member with a
+// capability set that contains it. All members describe one value, so in
+// (AB ref & T #any) the T is a ref.
+static void share_one_cap(ast_t* members)
+{
+  capset_t one = 0;
+  token_id one_cap = TK_NONE;
+
+  for(ast_t* child = ast_child(members); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(ast_id(child) != TK_NOMINAL)
+      continue;
+
+    token_id cap = ast_id(ast_childidx(child, 3));
+    capset_t set = capset_of(cap, TK_NONE);
+
+    if((set & (set - 1)) == 0)
+    {
+      one = set;
+      one_cap = cap;
+      break;
+    }
+  }
+
+  if(one == 0)
+    return;
+
+  for(ast_t* child = ast_child(members); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(ast_id(child) != TK_NOMINAL)
+      continue;
+
+    ast_t* cap = ast_childidx(child, 3);
+
+    if((capset_of(ast_id(cap), TK_NONE) & one) != 0)
+      ast_setid(cap, one_cap);
+  }
+}
+
+// Goes through the choices from the unions in `members`: chooses a member of
+// the first union, and goes on with the other unions unless the choice is ruled
+// out. A type of the choice rules it out if it rejects a type in the pattern,
+// or another type that the value must have. Returns whether each choice is
+// ruled out or, when the operand is denied, accepted. Both lists of members are
+// from isect_members.
+static bool every_choice_settled(ast_t* members, choices_t* c)
+{
+  ast_t* choices = ast_child(members);
+
+  while((choices != NULL) && (ast_id(choices) != TK_UNIONTYPE))
+    choices = ast_sibling(choices);
+
+  if(choices == NULL)
+  {
+    if(!c->denied)
+      return false;
+
+    share_one_cap(members);
+    match_indet_t indet;
+    matchtype_t r = match_with_indet(members, c->pattern, &indet, c->opt);
+    bool decided = !indet.set;
+    match_indet_clear(&indet);
+
+    if((r != MATCHTYPE_ACCEPT) || !decided)
+      return false;
+
+    c->accepts = true;
+    return true;
+  }
+
+  for(ast_t* choice = ast_child(choices); choice != NULL;
+    choice = ast_sibling(choice))
+  {
+    if(c->budget == 0)
+      return false;
+
+    c->budget--;
+    ast_t* chosen = isect_members(choice, c->opt);
+    bool settled = false;
+
+    for(ast_t* type = ast_child(chosen); (type != NULL) && !settled;
+      type = ast_sibling(type))
+    {
+      settled = a_member_rejects(type, c->pattern_members, NULL, c->opt) ||
+        a_member_rejects(type, members, choices, c->opt) ||
+        a_member_rejects(type, chosen, type, c->opt);
+    }
+
+    if(!settled)
+    {
+      for(ast_t* child = ast_child(members); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(child != choices)
+          ast_append(chosen, child);
+      }
+
+      settled = every_choice_settled(chosen, c);
+    }
+
+    ast_free_unattached(chosen);
+
+    if(!settled)
+      return false;
+  }
+
+  return true;
+}
+
+// The result of a match of `operand`, an intersection that can hold unions,
+// against `pattern`. `ok` is the result from each member on its own, which
+// isn't a rejection. With X: (A ref | B val), a value of (X & T #any) is an A
+// or a B.
+// - If one member of an intersection pattern rejects only A and another only B,
+//   no value matches both.
+// - A T val can match a pattern that needs a ref, so the T is denied. That
+//   doesn't matter if B can't match, because an A is always a ref.
+static matchtype_t match_isect_choices(ast_t* operand, ast_t* pattern,
+  matchtype_t ok, pass_opt_t* opt)
+{
+  if(!operand_holds_union(operand, opt))
+    return ok;
+
+  ast_t* members = isect_members(operand, opt);
+  choices_t c = {pattern, isect_members(pattern, opt),
+    ok == MATCHTYPE_DENY_CAP, false, MAX_OPERAND_SPLIT_STEPS, opt};
+
+  if(every_choice_settled(members, &c))
+    ok = c.accepts ? MATCHTYPE_ACCEPT : MATCHTYPE_REJECT;
+
+  ast_free_unattached(members);
+  ast_free_unattached(c.pattern_members);
+  return ok;
+}
+
 static matchtype_t match_isect_pattern(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
+  ast_t* outer_operand = isect_pattern_operand;
+  isect_pattern_operand = operand;
+  match_indet_t indet;
+  indet_scope_t scope = indet_scope_begin(in_mode(MODE_RECORD));
   matchtype_t ok = match_isect(operand, pattern, false, opt);
+  indet_scope_end(scope, &indet);
+  isect_pattern_operand = outer_operand;
+
+  matchtype_t each = ok;
+
+  if((ok != MATCHTYPE_REJECT) && (operand != outer_operand))
+    ok = match_isect_choices(operand, pattern, ok, opt);
+
+  if(ok != each)
+    match_indet_clear(&indet);
+  else
+    match_indet_move(&match_indet, &indet);
+
+  if((ok == MATCHTYPE_REJECT) && (each != MATCHTYPE_REJECT))
+  {
+    if((errorf != NULL) && report_reject)
+    {
+      ast_error_frame(errorf, pattern,
+        "no type that %s can have matches every element of %s",
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab));
+    }
+
+    return MATCHTYPE_REJECT;
+  }
 
   if(ok == MATCHTYPE_ACCEPT)
     return deny_isect_pattern(operand, pattern, errorf, opt);
