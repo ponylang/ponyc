@@ -244,6 +244,62 @@ jobs:
 
   # ----- tools suite -----
 
+  lint-pony:
+    needs: [changes, maybe-build-ubuntu]
+    if: >-
+      !cancelled() &&
+      needs.changes.outputs.tools == 'true' &&
+      (needs.maybe-build-ubuntu.result == 'success' ||
+       needs.maybe-build-ubuntu.result == 'skipped')
+    runs-on: ubuntu-latest
+    name: Lint Pony code
+    container:
+      image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+      options: --user pony
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Build libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_IMAGE: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+          LIBS_TAG: ${{ hashFiles('lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+          # Referenced UNQUOTED below so an empty value (fork) vanishes instead of
+          # passing as an empty arg (argparse would see it and exit 2).
+          LIBS_BRANCH_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}
+        run: python3 .ci-scripts/libs-cache/pr_libs_cache.py $LIBS_BRANCH_CACHE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
+      - name: Build pony-lint
+        run: |
+          cmake --preset debug
+          cmake --build --preset debug --target tools.pony-lint
+      # One pony-lint can use more than 4 GB of memory and the runner has 16 GB,
+      # so only two run at a time. Each half takes about as long as the other.
+      - name: Lint
+        working-directory: build/debug
+        shell: bash
+        run: |
+          lint() {
+            if ./pony-lint "../../$1/" > "lint-$1.txt" 2>&1; then
+              echo "$1: no errors"
+            else
+              echo "::error::pony-lint failed on $1/ (exit code $?)"
+              cat "lint-$1.txt"
+              return 1
+            fi
+          }
+          (
+            failed=0
+            lint examples || failed=1
+            lint test || failed=1
+            exit "$failed"
+          ) &
+          other_half=$!
+          failed=0
+          PONYPATH=../../tools/lib/ponylang/pony_compiler lint tools || failed=1
+          lint packages || failed=1
+          wait "$other_half" || failed=1
+          exit "$failed"
+
   tools-linux:
     needs: [changes, maybe-build-ubuntu]
     if: >-
@@ -289,14 +345,6 @@ jobs:
         run: |
           python3 -m pip install --target "$RUNNER_TEMP/mutation-schema" jsonschema==4.26.0
           PYTHONPATH="$RUNNER_TEMP/mutation-schema" python3 test/mutation-reports/check_reports.py --schema --fixture build/debug/mutation-reports/report-fixture --runner build/debug/pony-mutate -v
-      - name: Lint tools
-        run: cd build/debug && PONYPATH=../../tools/lib/ponylang/pony_compiler ./pony-lint ../../tools/
-      - name: Lint examples
-        run: cd build/debug && ./pony-lint ../../examples/
-      - name: Lint test
-        run: cd build/debug && ./pony-lint ../../test/
-      - name: Lint packages
-        run: cd build/debug && ./pony-lint ../../packages/
 
   # ----- ssl-backends suite -----
 
