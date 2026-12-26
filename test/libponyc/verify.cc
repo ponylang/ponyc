@@ -11507,16 +11507,28 @@ TEST_F(VerifyTest, MethodGroupUnconstrainedTypeParamGuards)
   for(const char* params : {"A, B", "B, A", "A, B: Any val", "A, B: A"})
   {
     for(const char* later : {"A <: U8", "A <: Array[U8] ref",
-      "A <: U8 and B <: U16"})
+      "A <: U8 and B <: U16", "A <: Any val"})
     {
+      // B is an A here. If A is a class, B is the same class, and A <: B holds.
+      bool covered = !strcmp(params, "A, B: A") &&
+        (!strcmp(later, "A <: U8") || !strcmp(later, "A <: Array[U8] ref"));
+
       TearDown();
       SetUp();
 
       std::string sig = std::string("  fun f[") + params + "](): None";
       std::string src = "class Foo\n" + sig + " => None\n" + sig +
         " iftype A <: B => None\n" + sig + " iftype " + later + " => None\n";
+      SCOPED_TRACE(src);
 
-      TEST_COMPILE(src.c_str());
+      if(covered)
+      {
+        TEST_ERRORS_1(src.c_str(),
+          "specialization is unreachable because a previous guard matches all "
+          "the same types");
+      } else {
+        TEST_COMPILE(src.c_str());
+      }
     }
   }
 

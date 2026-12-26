@@ -273,15 +273,32 @@ typedef struct typeparam_copies_t
   struct typeparam_copies_t* next;
 } typeparam_copies_t;
 
+/** What a copy of a type parameter is for. */
+typedef enum
+{
+  // To compare two methods or two types. A recursive check can make another one
+  // at each step.
+  TYPEPARAM_COPY_STEP,
+
+  // To compare two guards, in place of a type parameter that is no copy.
+  TYPEPARAM_COPY_GUARD,
+
+  // To compare two guards, in place of a TYPEPARAM_COPY_STEP.
+  TYPEPARAM_COPY_GUARD_STEP
+} typeparam_copy_t;
+
 /** Make a copy of a type parameter: a type parameter of its own, not in any
  * tree, that the program owns.
  */
-ast_t* program_copy_typeparam(ast_t* typeparam);
+ast_t* program_copy_typeparam(ast_t* typeparam, typeparam_copy_t kind);
 
 /** The type parameter that `alpha` is a copy of, or NULL when `alpha` is no
  * such copy.
  */
 ast_t* program_alpha_origin(ast_t* alpha);
+
+/** What `alpha`, which must be a copy, is for. */
+typeparam_copy_t program_alpha_kind(ast_t* alpha);
 
 /** The position of the copy `alpha` in the order in which the copies were
  * made.

@@ -223,6 +223,7 @@ typedef struct alpha_typeparam_t
   ast_t* typeparam;
   ast_t* alpha;
   size_t index;
+  typeparam_copy_t kind;
   struct alpha_typeparam_t* next;
 } alpha_typeparam_t;
 
@@ -1528,7 +1529,7 @@ void program_alias_body_changed(ast_t* def)
 }
 
 
-ast_t* program_copy_typeparam(ast_t* typeparam)
+ast_t* program_copy_typeparam(ast_t* typeparam, typeparam_copy_t kind)
 {
   program_t* p = program_of(typeparam);
   ast_t* alpha = ast_dup(typeparam);
@@ -1540,6 +1541,7 @@ ast_t* program_copy_typeparam(ast_t* typeparam)
   l->alpha = alpha;
   l->index = (p->alpha_typeparams == NULL) ? 0 :
     (p->alpha_typeparams->index + 1);
+  l->kind = kind;
   l->next = p->alpha_typeparams;
   p->alpha_typeparams = l;
   alpha_origin_map_put(&p->alpha_origins, l);
@@ -1617,6 +1619,14 @@ ast_t* program_alpha_origin(ast_t* alpha)
 {
   alpha_typeparam_t* l = alpha_entry(alpha);
   return (l == NULL) ? NULL : l->typeparam;
+}
+
+
+typeparam_copy_t program_alpha_kind(ast_t* alpha)
+{
+  alpha_typeparam_t* l = alpha_entry(alpha);
+  pony_assert(l != NULL);
+  return l->kind;
 }
 
 

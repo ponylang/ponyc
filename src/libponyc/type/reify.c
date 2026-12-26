@@ -935,16 +935,24 @@ static bool mentions_any(ast_t* type, ast_t* roots)
   return r;
 }
 
-// Whether `type` refers to a copy of a method's type parameter, other than to
-// one of `own`.
+// Whether `root` is a copy of a type parameter from a step of a check that can
+// be recursive, or is in place of one in a comparison of guards.
+static bool is_step_copy(ast_t* root)
+{
+  return (program_alpha_origin(root) != NULL) &&
+    (program_alpha_kind(root) != TYPEPARAM_COPY_GUARD);
+}
+
+// Whether `type` refers to a copy of a method's type parameter from a step of a
+// check, other than to one of `own`.
 static bool mentions_other_copy(ast_t* type, ast_t* own)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
     ast_t* root = typeparam_root((ast_t*)ast_data(type));
-    ast_t* origin = program_alpha_origin(root);
 
-    if((origin != NULL) && (typeparam_method(origin) != NULL) &&
+    if(is_step_copy(root) &&
+      (typeparam_method(program_alpha_origin(root)) != NULL) &&
       (typeparam_root_index(own, root) < 0))
       return true;
   }
@@ -1088,7 +1096,7 @@ static ast_t* narrowed_copy(ast_t* def, ast_t* constraint)
     }
   }
 
-  ast_t* kept = program_copy_typeparam(root);
+  ast_t* kept = program_copy_typeparam(root, TYPEPARAM_COPY_STEP);
   ast_setdata(kept, root);
   ast_t* old = ast_childidx(kept, 1);
   ast_replace(&old, constraint);
@@ -1245,7 +1253,7 @@ static bool avoided(ast_t** avoid, ast_t* roots)
 // The type arguments that refer to copies of `own`, the type parameters of a
 // method or a type, with the constraints in `own`. No type in `avoid` mentions
 // the copies.
-static ast_t* typeparam_copies(ast_t* own, ast_t** avoid)
+static ast_t* typeparam_copies(ast_t* own, ast_t** avoid, typeparam_copy_t kind)
 {
   size_t hash = 0;
   lasting_copies_t copies = {NULL, SIZE_MAX};
@@ -1263,6 +1271,7 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid)
     ast_t* typeargs = c->typeargs;
 
     if(!is_narrowed_copy(typeargs) &&
+      (program_alpha_kind((ast_t*)ast_data(ast_child(typeargs))) == kind) &&
       copies_have_constraints(typeargs, own, &copies) &&
       !avoided(avoid, typeargs))
     {
@@ -1279,7 +1288,7 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid)
   {
     ast_t* source = typeparam_source(tp);
     pony_assert(!typeparam_is_temporary(source));
-    ast_t* copy = program_copy_typeparam(source);
+    ast_t* copy = program_copy_typeparam(source, kind);
     typeparam_record_written(copy, typeparam_written_constraint(source));
 
     ast_t* id = ast_child(tp);
@@ -1316,6 +1325,19 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid)
   return typeargs;
 }
 
+ast_t* guard_typeparam_copies(ast_t* typeparams)
+{
+  if((ast_id(typeparams) != TK_TYPEPARAMS) ||
+    typeparam_is_temporary(typeparam_source(ast_child(typeparams))))
+    return NULL;
+
+  ast_t* avoid[AVOID_COUNT] = {NULL, NULL, NULL, NULL, NULL};
+  type_assume_outermost(TYPE_ASSUME_SUBTYPE, &avoid[3], &avoid[4]);
+  return typeparam_copies(typeparams, avoid,
+    is_step_copy(typeparam_root(ast_child(typeparams))) ?
+      TYPEPARAM_COPY_GUARD_STEP : TYPEPARAM_COPY_GUARD);
+}
+
 // Whether a constraint of one of `own` grows at each step of a recursive check.
 // `B[Z]` does, where `Z` is a copy from an earlier step. So does a type
 // parameter with a constraint like that, and `Z^`, because it doesn't have the
@@ -1345,7 +1367,8 @@ static ast_t* bounded_typeargs(ast_t* own, ast_t* typeparams, ast_t* typeargs,
   ast_t** avoid)
 {
   ast_t* bounded = ast_dup(typeargs);
-  ast_t* copy = ast_child(typeparam_copies(typeparams, avoid));
+  ast_t* copy = ast_child(typeparam_copies(typeparams, avoid,
+    TYPEPARAM_COPY_STEP));
   ast_t* arg = ast_child(bounded);
 
   while(arg != NULL)
@@ -1424,7 +1447,7 @@ static ast_t* keep_thistype_apart(ast_t** r_ast, ast_t* typeparams,
     return NULL;
 
   ast_t* avoid[AVOID_COUNT] = {typeargs, thistype, NULL, NULL, NULL};
-  ast_t* copies = typeparam_copies(typeparams, avoid);
+  ast_t* copies = typeparam_copies(typeparams, avoid, TYPEPARAM_COPY_STEP);
   *r_ast = reify(*r_ast, typeparams, copies, opt, false);
 
   ast_t* apart = reify(typeparams, typeparams, copies, opt, true);
@@ -1475,7 +1498,8 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
 
   if(avoided(avoid, own))
   {
-    r_ast = declare_copies(r_ast, typeparam_copies(own, avoid), opt);
+    r_ast = declare_copies(r_ast,
+      typeparam_copies(own, avoid, TYPEPARAM_COPY_STEP), opt);
     *renamed = true;
   }
 
@@ -1508,7 +1532,8 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
         avoid, opt);
 
     r_ast = declare_copies(r_ast,
-      typeparam_copies((bounded != NULL) ? bounded : own, avoid), opt);
+      typeparam_copies((bounded != NULL) ? bounded : own, avoid,
+        TYPEPARAM_COPY_STEP), opt);
     ast_free_unattached(bounded);
     *renamed = true;
   }

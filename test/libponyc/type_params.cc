@@ -7559,16 +7559,119 @@ TEST_F(TypeParamsTest, RecursiveMethodWithGrowingBoundsThatEnds)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TypeParamsTest, SpecializationHiddenThroughABoundAccepted)
+TEST_F(TypeParamsTest, SpecializationHiddenThroughABound)
 {
-  // If X is a String, then Y is one too, and the first f is chosen.
-  const char* src =
-    "interface val T[A: Any val]\n"
-    "  fun f[X: A, Y: X](x: X, y: Y): U8 iftype Y <: String\n"
-    "  fun f[X: A, Y: X](x: X, y: Y): U8 iftype X <: String\n"
-    "  fun f[X: A, Y: X](x: X, y: Y): (U8 | None)\n";
+  // `later` holds only for types that `earlier` holds for, because of the
+  // constraints.
+  const char* groups[][3] =
+  {
+    // If X is a D, then Y is one too.
+    {"X: A, Y: X", "Y <: D", "X <: D"},
+    {"X: A, Y: X", "Y <: D", "Y <: Any val and X <: D"},
+    {"X: A, Y: X", "Y <: D", "X <: D and Y <: Any val"},
+    {"X: A, Y: X, Z: Y", "Z <: D", "X <: D"},
+    {"X: A, Y: (X & S)", "Y <: D", "X <: D"},
+    {"X: A, Y: X", "Y <: D and X <: S", "X <: D"},
 
-  DO(test_compile(src, "verify"));
+    // The type parameter of the interface.
+    {"X: A, Y: X", "Y <: D", "A <: D"},
+
+    // Y has the capability of X.
+    {"X: C #any, Y: X", "Y <: C box", "X <: C box"},
+    {"X: C #any, Y: X!", "Y <: C tag", "X <: C iso"},
+
+    // The type parameter of a generic method in an interface has the bound of
+    // X.
+    {"X: A, Y: Src[X]", "Y <: Dst[X]", "X <: D"},
+    {"X: A, Y: Src[X]", "Y <: Dst[X]", "Y <: Src[X] and X <: D"},
+    {"X: A, V: X, Y: Src[V]", "Y <: Dst[V]", "X <: D"},
+    {"X: A, Y: SrcG[X]", "Y <: DstG[X]", "X <: D"},
+    {"X: A, V: X, Y: SrcG[V]", "Y <: DstG[V]", "X <: D"}
+  };
+
+  for(const auto& group : groups)
+  {
+    std::string sig = std::string("  fun f[") + group[0] + "](): U8";
+    std::string src = "class C\ninterface val S\n  fun s(): U8\n"
+      "class val D is S\n  fun s(): U8 => 0\n"
+      "interface val Src[E: Any val]\n  fun m[Z: E](z: Z): Z\n"
+      "interface val Dst[E: Any val]\n  fun m[Z: E](z: Z): S\n"
+      "interface val G[E: Any val]\n  fun g(): E\n"
+      "interface val GS\n  fun g(): S\n"
+      "interface val SrcG[E: Any val]\n  fun m[Z: G[E]](z: Z): Z\n"
+      "interface val DstG[E: Any val]\n  fun m[Z: G[E]](z: Z): GS\n"
+      "interface val T[A: Any val]\n" +
+      sig + " iftype " + group[1] + "\n" +
+      sig + " iftype " + group[2] + "\n" + sig + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"specialization is unreachable because a previous "
+      "guard matches all the same types", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(TypeParamsTest, SpecializationThatMayBeHiddenThroughABound)
+{
+  // The type that `next` returns grows at each step, so the comparison of I
+  // with J doesn't end.
+  const char* src =
+    "interface val I[E]\n  fun next(): I[Array[E] ref]\n"
+    "interface val J[E]\n  fun next(): J[Array[E] ref]\n"
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: X](): U8 iftype Y <: I[U8] val\n"
+    "  fun f[X: A, Y: X](): U8 iftype X <: J[U8] val\n"
+    "  fun f[X: A, Y: X](): U8\n";
+
+  const char* errs[] = {"cannot decide whether a previous guard shadows this "
+    "specialization", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TypeParamsTest, SpecializationNotHiddenThroughABound)
+{
+  const char* groups[][3] =
+  {
+    // Y can be a D when X isn't one.
+    {"X: A, Y: X", "X <: D", "Y <: D"},
+    {"X: A, Y: (X | U8)", "Y <: D", "X <: D"},
+    {"X: A, Y: A", "Y <: D", "X <: D"},
+
+    // X can be a union of C box and C val.
+    {"X: Any #any, Y: X", "Y <: C box", "X <: (C box | C val)"},
+
+    // The constraint of Y or V leads to X, which `earlier` narrows to a type
+    // that `later` narrows. That doesn't show that `earlier` holds.
+    {"X: A, Y: X, Z: Any val", "X <: Z", "Z <: D and Y <: S"},
+    {"X: A, Y: X, V: Y, Z: Any val", "X <: Z", "Z <: D and V <: S"},
+    {"X: A, Y: X, Z: Any val", "X <: (Z | None)", "Z <: D and Y <: S"},
+    {"X: A, Y: X", "X <: I[Y] val", "Y <: D"},
+    {"X: I[Y] val, Y: I[X] val", "Y <: D", "X <: S"},
+    {"X: A, Y: A, Z: Any val", "A <: Z", "Z <: D and Y <: S"},
+
+    // The clauses of `later` and the constraints make a cycle.
+    {"X, Y: X", "X <: D", "X <: Y"},
+    {"X, Y: X", "X <: D", "X <: Y!"},
+    {"X, Y: X, Z: Y", "Y <: S", "X <: Z"},
+    {"X, Y, Z: Y", "Y <: D", "Y <: X and X <: Z"},
+    {"X, Y: X, Z: Y, V", "Y <: V", "X <: Z"}
+  };
+
+  for(const auto& group : groups)
+  {
+    std::string sig = std::string("  fun f[") + group[0] + "](): U8";
+    std::string src = "class C\ninterface val S\n  fun s(): U8\n"
+      "class val D is S\n  fun s(): U8 => 0\n"
+      "interface val I[E]\n  fun i(e: E)\n"
+      "interface val T[A: Any val]\n" +
+      sig + " iftype " + group[1] + "\n" +
+      sig + " iftype " + group[2] + "\n" + sig + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
 }
 
 TEST_F(TypeParamsTest, RecursiveMethodWithABoundThatAGuardNarrows)
