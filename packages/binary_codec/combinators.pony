@@ -135,10 +135,11 @@ class val VariableSize[A: Any val, L: UnsignedInteger[L] val] is Codec[A]
       end
       let body_start = offset + cs
       let expected_bits = size_usize * 8
-      if (data.size() * 8) < (body_start + expected_bits) then
+      (let body_end, let overflow) = body_start.addc(expected_bits)
+      if overflow or ((data.size() * 8) < body_end) then
         return InsufficientData
       end
-      let end_byte = (body_start + expected_bits + 7) / 8
+      let end_byte = (body_end + 7) / 8
       let scoped = data.trim(0, end_byte)
       match \exhaustive\ _body_codec.decode(scoped, body_start)
       | (let v: A, let cb: USize) =>

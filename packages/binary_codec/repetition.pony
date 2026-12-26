@@ -29,7 +29,8 @@ class val Count[A: Any val, L: UnsignedInteger[L] val] is Codec[Array[A] val]
           offset)
       end
       var consumed: USize = cc
-      let results = recover iso Array[A](n) end
+      // The count is input, so it can be much larger than the data.
+      let results = recover iso Array[A](n.min(data.size())) end
       var i: USize = 0
       while i < n do
         match \exhaustive\ _body_codec.decode(data, offset + consumed)
