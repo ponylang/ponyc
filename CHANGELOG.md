@@ -643,6 +643,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix rejection of `this` in a constructor when call arguments set the last field ([PR #8813](https://github.com/ponylang/ponyc/pull/8813))
 - Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters ([PR #8816](https://github.com/ponylang/ponyc/pull/8816))
 - Fix release builds rejecting classes that implement a `\noalloc\` trait behaviour ([PR #8819](https://github.com/ponylang/ponyc/pull/8819))
+- Fix a crash on a call after a field's `consume` when a constraint rules out a type ([PR #8826](https://github.com/ponylang/ponyc/pull/8826))
 
 ### Added
 
