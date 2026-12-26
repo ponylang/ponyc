@@ -855,7 +855,7 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
     recovered_newref_type(target, value, opt) : NULL;
   errorframe_t info = NULL;
   bool fits = ((fit == IFTYPE_FIT_FFI) &&
-    ffi_void_star_param(target, branch_type)) ||
+    ffi_void_star_param(target, branch_type, opt)) ||
     value_type_fits((recovered != NULL) ? recovered : branch_type,
       target, fit == IFTYPE_FIT_BARE, &info, opt);
   ast_free_unattached(recovered);

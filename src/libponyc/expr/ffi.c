@@ -10,17 +10,18 @@
 #include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
+#include "../type/typeparam.h"
 #include "../type/viewpoint.h"
 #include "call.h"
 #include "ponyassert.h"
 #include <string.h>
 
-static bool ffi_void_star_arg(ast_t* arg_type)
+static bool ffi_void_star_arg(ast_t* arg_type, pass_opt_t* opt)
 {
   switch(ast_id(arg_type))
   {
     case TK_ARROW:
-      return ffi_void_star_arg(ast_childidx(arg_type, 1));
+      return ffi_void_star_arg(ast_childidx(arg_type, 1), opt);
 
     case TK_TYPEALIASREF:
     {
@@ -29,10 +30,32 @@ static bool ffi_void_star_arg(ast_t* arg_type)
       if(unfolded == NULL)
         return false;
 
-      bool r = ffi_void_star_arg(unfolded);
+      bool r = ffi_void_star_arg(unfolded, opt);
       ast_free_unattached(unfolded);
       return r;
     }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* upper = typeparam_upper(arg_type, opt);
+
+      if(upper == NULL)
+        return false;
+
+      bool r = ffi_void_star_arg(upper, opt);
+      ast_free_unattached(upper);
+      return r;
+    }
+
+    case TK_ISECTTYPE:
+      // A value fits each member, so one that is an address is enough.
+      for(ast_t* c = ast_child(arg_type); c != NULL; c = ast_sibling(c))
+      {
+        if(ffi_void_star_arg(c, opt))
+          return true;
+      }
+
+      return false;
 
     default:
       return is_pointer(arg_type) ||
@@ -41,7 +64,7 @@ static bool ffi_void_star_arg(ast_t* arg_type)
   }
 }
 
-bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type)
+bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
 {
   pony_assert(param_type != NULL);
   pony_assert(arg_type != NULL);
@@ -53,7 +76,7 @@ bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type)
     if(unfolded == NULL)
       return false;
 
-    bool r = ffi_void_star_param(unfolded, arg_type);
+    bool r = ffi_void_star_param(unfolded, arg_type, opt);
     ast_free_unattached(unfolded);
     return r;
   }
@@ -66,7 +89,7 @@ bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type)
   if((ast_childcount(type_args) != 1) || !is_none(ast_child(type_args)))
     return false;
 
-  return ffi_void_star_arg(arg_type);
+  return ffi_void_star_arg(arg_type, opt);
 }
 
 // Whether `type` names a private type of another package, which a program can't
@@ -251,7 +274,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     }
 
     errorframe_t info = NULL;
-    bool fits = ffi_void_star_param(p_type, a_type) ||
+    bool fits = ffi_void_star_param(p_type, a_type, opt) ||
       is_subtype(a_type, target, &info, opt);
 
     bool a_type_is_args = (a_type == arg_type);
