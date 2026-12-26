@@ -11,7 +11,9 @@ primitive SendRequestQueued
 
 primitive ConnectionClosed
   """
-  Connection is not open, or a send failed and the connection was closed.
+  The connection is not open, a send failed and the connection was closed, or
+  the last response on the connection has just arrived. In the last case,
+  `on_closed()` comes next.
   """
 
 primitive ResponsePending

@@ -95,6 +95,14 @@ class _ResponseParser
     """
     _failed
 
+  fun ref discard_rest(): Bool =>
+    """
+    Drop the data that isn't parsed yet. Returns whether there was any, other
+    than empty lines.
+    """
+    let from = pos = buf.size()
+    not _BufferScan.only_empty_lines(buf, from)
+
   fun ref stop() =>
     """
     Stop the parser. All subsequent `parse()` calls become no-ops.

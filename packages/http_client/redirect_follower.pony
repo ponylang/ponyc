@@ -16,8 +16,8 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
   redirects hard-close the old connection and use a
   RedirectConnectionFactory to create a new one. So do same-origin redirects
   that arrive while the connection is throttled, because the server may never
-  read the rest of the request. A timer that you set on the old connection ends
-  with it.
+  read the rest of the request, and those whose response is the last one on the
+  connection. A timer that you set on the old connection ends with it.
 
   Use `none()` as the field default so that `this` is `ref` in the actor
   constructor body, then replace with `create()`:
@@ -188,7 +188,7 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
     | _Suppressing => return
     | let r: Redirect =>
       let target_origin = Origin.from_uri(r.target())
-      if (_origin == target_origin) and not _conn._is_throttled() then
+      if (_origin == target_origin) and _conn._is_reusable() then
         _remaining = r.remaining()
         _last_request = r.request()
         match _conn.send_request(r.request())

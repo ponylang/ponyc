@@ -100,9 +100,10 @@ Redirect following is opt-in via `RedirectFollower`, which wraps an
 actor's callback code has no redirect awareness — the follower handles hops
 internally and forwards only the final response.
 
-Same-origin redirects reuse the existing TCP connection. Cross-origin redirects,
-and same-origin redirects that arrive before a large request is sent, use a
-`RedirectConnectionFactory` to create a new one.
+Same-origin redirects reuse the existing TCP connection. A cross-origin redirect
+uses a `RedirectConnectionFactory` to create a new one. So does a same-origin
+redirect that arrives before a large request is sent, or whose response is the
+last one on the connection, for example because of `Connection: close`.
 
 Implement `RedirectFollowerNotify` (which extends
 `HTTPClientLifecycleEventReceiver` with `on_redirect_error`), store a

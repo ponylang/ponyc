@@ -63,7 +63,10 @@ trait ref HTTPClientLifecycleEventReceiver
     From this call on, the connection is ready for another `send_request()`
     (connection reuse / keep-alive). If the previous request isn't sent
     completely yet, the next one waits for it. If the server ended the response
-    by closing the connection, `send_request()` returns `ConnectionClosed`.
+    by closing the connection, `send_request()` returns `ConnectionClosed`. It
+    returns that too if this is the last response on the connection, for example
+    because of `Connection: close`. Then `on_closed()` comes after this call,
+    also if you open another connection here.
     """
     None
 

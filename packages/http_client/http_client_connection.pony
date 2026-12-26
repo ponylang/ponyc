@@ -44,6 +44,11 @@ class HTTPClientConnection is
   var _request_state: (_Idle | Array[U8] val | _AwaitingResponse) = _Idle
   var _throttled: Bool = false
   var _parser: (_ResponseParser | None) = None
+  // Whether the connection takes no more requests. If a response is arriving
+  // then, it's the last one.
+  var _last_response: Bool = false
+  // The headers of the latest request.
+  var _request_headers: Headers val = recover val Headers end
 
   new none() =>
     """
@@ -140,7 +145,10 @@ class HTTPClientConnection is
 
     Returns `SendRequestOK` on success, `ConnectionClosed` if the connection
     is not open, or `ResponsePending` if a response to a previous request
-    is still in progress.
+    is still in progress. A response can be the last one on its connection, for
+    example if it or the request has `Connection: close`. Then this returns
+    `ConnectionClosed` in `on_response_complete()`, and `on_closed()` is called
+    after that.
 
     A server can respond before it has read all of a request. If the connection
     is throttled then (`on_throttled()` was called, and `on_unthrottled()`
@@ -161,6 +169,10 @@ class HTTPClientConnection is
     else
       return ResponsePending
     end
+
+    if _last_response then return ConnectionClosed end
+
+    _request_headers = request.headers
 
     match _parser
     | let p: _ResponseParser => p.expect_response(request.method)
@@ -190,6 +202,13 @@ class HTTPClientConnection is
 
   fun _is_throttled(): Bool =>
     _throttled
+
+  fun _is_reusable(): Bool =>
+    """
+    Whether the next request can go out on this connection right after a
+    response.
+    """
+    not (_throttled or _last_response)
 
   fun ref close() =>
     """
@@ -288,13 +307,7 @@ class HTTPClientConnection is
     version: Version,
     headers: Headers val)
   =>
-    match _request_state
-    | let _: Array[U8] val =>
-      // The request that waits isn't sent yet, so this isn't its response.
-      _close_connection()
-      return
-    end
-
+    _last_response = not _Persistence(_request_headers, version, headers)
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref =>
       r.on_response(Response(version, status, reason, headers))
@@ -307,12 +320,25 @@ class HTTPClientConnection is
     end
 
   fun ref response_complete() =>
-    // A request that waits stays, because this isn't its response.
-    if _request_state is _AwaitingResponse then _request_state = _Idle end
+    """
+    Notify the receiver. Then close the connection if this is its last response,
+    or if the server sent more than the response. What's left arrived before the
+    next request, so it can't be the response to that one, and RFC 9112 section
+    9.2 says to close the connection.
+    """
+    _request_state = _Idle
+
+    match _parser
+    | let p: _ResponseParser =>
+      if p.discard_rest() then _last_response = true end
+    end
+
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref =>
       r.on_response_complete()
     end
+
+    if _last_response then _close_connection() end
 
   fun ref parse_error(err: ParseError) =>
     match _lifecycle_event_receiver
@@ -323,7 +349,17 @@ class HTTPClientConnection is
 
   fun ref _feed_parser(data: Array[U8] iso) =>
     match _parser
-    | let p: _ResponseParser => p.parse(consume data)
+    | let p: _ResponseParser =>
+      if _request_state is _AwaitingResponse then
+        p.parse(consume data)
+      else
+        // No request is sent that this could be a response to. RFC 9112 section
+        // 9.2 says to close the connection, unless it's only empty lines.
+        let unrequested: Array[U8] val = consume data
+        if not _BufferScan.only_empty_lines(unrequested) then
+          _close_connection()
+        end
+      end
     end
 
   fun ref _handle_closed() =>
@@ -334,6 +370,7 @@ class HTTPClientConnection is
     response. For all other states, this just cleans up.
     """
     _state = _Closed
+    _last_response = true
     if _request_state isnt _AwaitingResponse then _request_state = _Idle end
     match _parser
     | let p: _ResponseParser =>

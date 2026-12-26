@@ -69,6 +69,9 @@ actor \nodoc\ _EarlyListener is TCPListenerActor
   be resume() =>
     for server in _servers.values() do server.resume() end
 
+  be say(response: String) =>
+    for server in _servers.values() do server.say(response) end
+
   be hang_up() =>
     for server in _servers.values() do server.dispose() end
 
@@ -116,6 +119,9 @@ actor \nodoc\ _EarlyServer
   fun ref _on_started() =>
     // BSDs need a larger buffer, or the kernel's flow control stalls.
     _tcp_connection.set_so_rcvbuf(ifdef bsd then 16384 else 4096 end)
+
+  be say(response: String) =>
+    _tcp_connection.send(response)
 
   be resume() =>
     // With the small buffer, reading the rest takes many seconds.
@@ -471,14 +477,14 @@ class \nodoc\ iso _TestResponseWhileRequestWaits is UnitTest
 
   fun apply(h: TestHelper) =>
     h.long_test(30_000_000_000)
-    let first = _EarlyResponseKit.response("422 Unprocessable Content", "nope")
     let second = _EarlyResponseKit.response("408 Request Timeout", _body)
     let listener =
       _EarlyListener(
         h,
-        first + second,
-        {(port, listener) =>
-          h.dispose_when_done(_WaitingClient(h, port, None))
+        _EarlyResponseKit.response("422 Unprocessable Content", "nope"),
+        {(port, listener)(second) =>
+          h.dispose_when_done(
+            _WaitingClient(h, port, {() => listener.say(second) }))
         })
     h.dispose_when_done(listener)
 
@@ -496,31 +502,28 @@ class \nodoc\ iso _TestRemoteCloseWhileRequestWaits is UnitTest
         h,
         _EarlyResponseKit.response("422 Unprocessable Content", "nope"),
         {(port, listener) =>
-          h.dispose_when_done(_WaitingClient(h, port, listener))
+          h.dispose_when_done(
+            _WaitingClient(h, port, {() => listener.hang_up() }))
         })
     h.dispose_when_done(listener)
 
 actor \nodoc\ _WaitingClient is _EarlyClient
   """
   Sends a request after an early response, and expects the connection to close
-  while that request waits. If it has a listener, tells it to hang up.
+  while that request waits. `then_do` runs when it waits.
   """
   var _http: HTTPClientConnection = HTTPClientConnection.none()
   let _h: TestHelper
-  let _listener: (_EarlyListener | None)
+  let _then: {()} val
   var _accepted: Bool = false
   var _responses: USize = 0
   var _body: USize = 0
   var _completed: USize = 0
   var _closed: USize = 0
 
-  new create(
-    h': TestHelper,
-    port: String,
-    listener: (_EarlyListener | None))
-  =>
+  new create(h': TestHelper, port: String, then_do: {()} val) =>
     _h = h'
-    _listener = listener
+    _then = then_do
     _http = connect(port)
 
   fun h(): TestHelper => _h
@@ -538,9 +541,7 @@ actor \nodoc\ _WaitingClient is _EarlyClient
       assert_throttled()
       let next = _http.send_request(Request.get("/next").build())
       _accepted = next is SendRequestQueued
-      match _listener
-      | let listener: _EarlyListener => listener.hang_up()
-      end
+      _then()
     end
 
   fun ref on_closed() =>
