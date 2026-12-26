@@ -46194,3 +46194,162 @@ TEST_F(VerifyTest, CaptureOfThisRejectedBeforeAndAllowedAfterFieldsSet)
     TEST_COMPILE(after.c_str());
   }
 }
+
+#define ONE_PATH "'v' isn't assigned on every path through this expression"
+#define LOOP_PATH "'v' isn't assigned on every path through this loop"
+#define LOOP_MAY_NOT_RUN LOOP_PATH ", because its body may not run"
+#define CONDITION_VALUE \
+  "ponyc doesn't use the value of a condition here, so it assumes that this " \
+  "one can be false"
+
+// The branch or loop that assigns `v` on some paths only is at the `if`,
+// `while` and so on in each line, which is at column 5 unless `pos` differs.
+// With no `info`, there's nothing to point at.
+TEST_F(VerifyTest, UndefinedReadShowsWhereItIsNotAssigned)
+{
+  const struct
+  {
+    const char* code;
+    const char* info;
+    const char* second_info;
+    size_t pos;
+  } cases[] = {
+    {"if c then v = 1 end", ONE_PATH, NULL, 5},
+    {"if true then v = 1 end", ONE_PATH, CONDITION_VALUE, 5},
+    {"if true then v = 1 else None end", ONE_PATH, CONDITION_VALUE, 5},
+    {"if true then if c then v = 1 end else v = 2 end", ONE_PATH, NULL, 5},
+    {"if c then v = 1 elseif not c then v = 2 end", ONE_PATH, NULL, 5},
+    {"if c then (v, let w: U8) = (1, 2) end", ONE_PATH, NULL, 5},
+    {"ifdef \"no_such_flag\" then v = 1 end", ONE_PATH, NULL, 5},
+    {"iftype A <: U8 then v = 1 end", ONE_PATH, NULL, 5},
+    {"ifdef not \"no_such_flag\" then v = 1 end", ONE_PATH, CONDITION_VALUE, 5},
+    {"match c | true => v = 1 end", ONE_PATH, NULL, 5},
+    {"c and (v = 1; true)", ONE_PATH, NULL, 7},
+    {"c or (if c then v = 1; true else v = 2; false end)", ONE_PATH, NULL, 7},
+    {"try v = g()? end", ONE_PATH, NULL, 5},
+    {"while c do v = 1 end", LOOP_MAY_NOT_RUN, NULL, 5},
+    {"while true do v = 1; break end", LOOP_MAY_NOT_RUN, CONDITION_VALUE, 5},
+    {"while c do v = 1 else None end", LOOP_MAY_NOT_RUN, NULL, 5},
+    {"while c do if c then v = 1 end else v = 2 end", LOOP_PATH, NULL, 5},
+    {"for i in I do v = i end", LOOP_MAY_NOT_RUN, NULL, 5},
+    {"repeat if c then continue end; v = 1 until c end", LOOP_PATH, NULL, 5},
+    // It can also have no value after the body has run.
+    {"while (if c then v = 1 end; c) do None end", LOOP_PATH, NULL, 5},
+    {"while c do if c then v = 1 end else return 0 end", LOOP_PATH, NULL, 5},
+    // The last one that assigns it counts, and only that.
+    {"if c then v = 1 end; if c then v = 2 end", ONE_PATH, NULL, 26},
+    {"if c then v = 1 end; if c then None end", ONE_PATH, NULL, 5},
+    {"if c then None end", NULL, NULL, 0},
+    {"None", NULL, NULL, 0}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.code);
+    std::string src = std::string(
+      "primitive I\n"
+      "  fun has_next(): Bool => false\n"
+      "  fun next(): U8 ? => error\n"
+      "primitive P[A: (U8 | U16)]\n"
+      "  fun g(): U8 ? => error\n"
+      "  fun f(c: Bool): U8 =>\n"
+      "    var v: U8\n"
+      "    ") + c.code + "\n"
+      "    v\n";
+
+    TearDown();
+    SetUp();
+
+    const char* errs[] = {
+      "can't use an undefined variable in an expression", NULL};
+    const char* infos[] = {c.info, c.second_info, NULL};
+    const char** frames[] = {infos, NULL};
+    DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+    DO(check_error_at(0, 9, 5));
+
+    if(c.info == NULL)
+      continue;
+
+    DO(check_error_info(0, 9, 5, c.info, 8, c.pos));
+
+    if(c.second_info != NULL)
+    {
+      // It's at the condition, after the keyword and a space.
+      std::string code = c.code;
+      size_t condition = c.pos + code.find(' ') + 1;
+      errormsg_t* e = errors_get_first(opt.check.errors)->frame->frame;
+      ASSERT_NE((void*)NULL, e);
+      EXPECT_EQ((size_t)8, e->line);
+      EXPECT_EQ(condition, e->pos);
+    }
+  }
+}
+
+TEST_F(VerifyTest, UndefinedAtEndOfScopeShowsWhereItIsNotAssigned)
+{
+  const struct
+  {
+    const char* code;
+    const char* info;
+  } cases[] = {
+    {"if c then v = 1 end; None", ONE_PATH},
+    {"while c do v = 1 end; None", LOOP_MAY_NOT_RUN},
+    {"None", NULL},
+    // Every path through the last `if` assigns it. The first return doesn't.
+    {"if c then return end; if c then v = 1; error else v = 2; error end",
+      NULL}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.code);
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f(c: Bool): None ? =>\n"
+      "    if c then error end\n"
+      "    var v: U8\n"
+      "    ") + c.code + "\n";
+
+    TearDown();
+    SetUp();
+
+    const char* errs[] = {
+      "Local variable v is not assigned a value in all code paths", NULL};
+    const char* infos[] = {c.info, NULL};
+    const char** frames[] = {infos, NULL};
+    DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+
+    if(c.info != NULL)
+      DO(check_error_info(0, 4, 5, c.info, 5, 5));
+  }
+}
+
+TEST_F(VerifyTest, UndefinedFieldShowsWhereItIsNotAssigned)
+{
+  const char* src =
+    "class C\n"
+    "  var v: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    while c do v = 1 end\n"
+    "  new read(c: Bool) =>\n"
+    "    if true then v = 1 end\n"
+    "    let w = v\n"
+    "    v = w\n"
+    "  new replace(c: Bool) =>\n"
+    "    if c then v = 1 end\n"
+    "    let w = (v = 2)\n"
+    "  new never() => None\n";
+
+  const char* errs[] = {
+    "field left undefined in constructor",
+    "can't use an undefined variable in an expression",
+    "the left side is undefined but its value is used",
+    "field left undefined in constructor", NULL};
+  const char* create[] = {
+    "constructor with undefined fields is here", LOOP_MAY_NOT_RUN, NULL};
+  const char* read[] = {ONE_PATH, CONDITION_VALUE, NULL};
+  const char* replace[] = {ONE_PATH, NULL};
+  const char* never[] = {"constructor with undefined fields is here", NULL};
+  const char** frames[] = {create, read, replace, never, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+  DO(check_error_info(1, 7, 13, ONE_PATH, 6, 5));
+  DO(check_error_info(2, 11, 14, ONE_PATH, 10, 5));
+}
