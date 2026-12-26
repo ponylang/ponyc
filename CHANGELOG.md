@@ -649,6 +649,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `_final` rejecting calls on capability unions of one concrete type ([PR #8834](https://github.com/ponylang/ponyc/pull/8834))
 - Fix rejection of `\noalloc\` calls when a constraint rules out a type ([PR #8837](https://github.com/ponylang/ponyc/pull/8837))
 - Fix match and as capability checks on non-ephemeral iso and trn operands ([PR #8846](https://github.com/ponylang/ponyc/pull/8846))
+- Fix compiler crash when an object literal provides a type parameter or concrete type ([PR #8843](https://github.com/ponylang/ponyc/pull/8843))
 
 ### Added
 
