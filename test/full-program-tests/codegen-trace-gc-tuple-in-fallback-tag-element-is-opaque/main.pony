@@ -4,11 +4,11 @@ use @gc_foreign_has_object[Bool](target: Any tag, addr: USize)
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// G is used with String iso and with String iso^, so the program takes the
-// fallback in tracing (takes_fallback in gentrace.c). Main keeps a C ref and
-// sends it as a C tag to a Holder, which stores it in a tuple. The element
-// beside the C tells that it's in the tuple member that holds a C tag. Main can
-// change the C's field, so the Holder's garbage collector must not read it.
+// G is used with types that ponyc can't compare (Two and Three below), so the
+// program takes the fallback in tracing. Main keeps a C ref and sends it as a C
+// tag to a Holder, which stores it in a tuple. The element beside the C tells
+// that it's in the tuple member that holds a C tag. Main can change the C's
+// field, so the Holder's garbage collector must not read it.
 //
 // The last check is a control: its Holder has a C val that it can read, so the
 // field has to be found.
@@ -87,8 +87,9 @@ actor Main
 
   new create(env: Env) =>
     _env = env
-    G[String iso]
-    G[String iso^]
+    G[Two]
+    G[Mid]
+    G[Three]
     _stores.push(Holder[T0](this, "val beside tag",
       {(c) => (U8(1), c) }))
     _stores.push(Holder[T1](this, "a shared sibling type",
@@ -126,3 +127,22 @@ actor Main
     _env.out.print(name + ": " + if size != 1 then "not stored"
       elseif reads_field then "read" else "not read" end)
     if _next <= _stores.size() then start() end
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

@@ -16,7 +16,7 @@
   "  fun box c(): U64 => 3\n" \
   "class C is (T1 & T2)\n" \
   "class D is T1\n" \
-  "class G[A: Any #any]\n"
+  "class G[A: Any #any*]\n"
 
 #define MAIN \
   "actor Main\n" \

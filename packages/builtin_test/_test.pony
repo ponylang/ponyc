@@ -41,6 +41,7 @@ actor \nodoc\ Main is TestList
     test(_TestArrayCopyOverflowBounds)
     test(_TestArrayAppendConcatOverflowBounds)
     test(_TestArrayMultiByteOverflowBounds)
+    test(_TestArrayInit)
     test(_TestArrayInsert)
     test(_TestArrayReserveMinAlloc)
     test(_TestArraySlice)
@@ -1913,6 +1914,44 @@ class \nodoc\ iso _TestArrayCreateMinAlloc is UnitTest
     h.assert_eq[USize](8, Array[U64](1).space())          // unchanged (4 < 8)
     h.assert_eq[USize](32, Array[U8].init(0, 1).space())  // init floors too
     h.assert_eq[USize](0, Array[U8].space())              // empty: no allocation
+
+struct \nodoc\ _InitStruct
+  var x: U8 = 0
+
+class \nodoc\ _InitClass
+  var x: U8 = 0
+
+class \nodoc\ iso _TestArrayInit is UnitTest
+  """
+  Array.init puts the same value in each place of the array.
+  """
+  fun name(): String => "builtin/Array.init"
+
+  fun apply(h: TestHelper) ? =>
+    h.assert_array_eq[U8]([7; 7; 7], Array[U8].init(7, 3))
+    h.assert_eq[USize](0, Array[U8].init(7, 0).size())
+
+    let objects = Array[_InitClass].init(_InitClass, 2)
+    objects(0)?.x = 5
+    h.assert_eq[U8](5, objects(1)?.x)
+
+    let structs = Array[_InitStruct].init(_InitStruct, 2)
+    structs(0)?.x = 6
+    h.assert_eq[U8](6, structs(1)?.x)
+
+    let tags = Array[_InitClass tag].init(_InitClass, 2)
+    h.assert_is[_InitClass tag](tags(0)?, tags(1)?)
+
+    let functions = Array[@{(): U8}].init(@{(): U8 => 7}, 2)
+    h.assert_eq[U8](7, functions(1)?())
+
+    // An iso can't be in two places, but a None can.
+    let slots = Array[(_InitClass iso | None)].init[None](None, 2)
+    h.assert_eq[USize](2, slots.size())
+    match slots(1)? = recover _InitClass end
+    | let c: _InitClass iso => h.fail("expected None")
+    | None => None
+    end
 
 class \nodoc\ iso _TestStringChop is UnitTest
   """

@@ -1,11 +1,12 @@
-// G[C iso] and G[C iso^] are one type at run time, so a value held through a
-// tag member can be a G[C iso^] of another actor. A capture that would read
-// and write it is an error, whatever other member of the operand accepts the
-// capture, and whether the tag member or the pattern names G or a trait that G
-// provides. An alias can hide the ^ or name the tag member.
+// The compiler doesn't tell a G[C iso] from a G[C iso^] in a match yet
+// (ponylang/ponyc#8005), so a value held through a tag member could be a
+// G[C iso^] of another actor. A capture that would read and write it is an
+// error, whatever other member of the operand accepts the capture, and whether
+// the tag member or the pattern names G or a trait that G provides. An alias
+// can hide the ^ or name the tag member.
 class C
-trait T[A]
-class G[A] is T[A]
+trait T[A: #any*]
+class G[A: #any*] is T[A]
 
 type Eph is C iso^
 type Tagged is G[C iso] tag

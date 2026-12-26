@@ -1,8 +1,10 @@
-// Whether T[A] and T[X iso^] differ only in a ^ depends on A, and so does
-// whether T[(A, X iso)] and T[(A, X iso^)] do. Only the type argument
-// settles that, in code generation, so the generic method compiles.
+// A T[X iso] is never a T[X iso^], and a T[(A, X iso)] is never a
+// T[(A, X iso^)], whatever A is. The compiler rejects such a pattern in code
+// that isn't generic, because it doesn't tell the two apart in a match
+// (ponylang/ponyc#8005). Here that depends on A, so the generic methods
+// compile, and no object reaches the pattern.
 class X
-trait T[A]
+trait T[A: #any*]
 class K[A] is T[A]
 
 primitive P

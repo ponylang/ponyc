@@ -18,7 +18,7 @@ interface Plain[X, Y]
   fun f(): (W[X], W[Y])
 interface Bang[X, Y]
   fun f(): (W[X!], W[Y])
-class Three[X, Y, Z]
+class Three[X, Y, Z: #any*]
 
 trait T0[X, A, B, D, E, F]
 trait T1[X, A, B, D, E, F] is T0[X, A, B, D, E, F]

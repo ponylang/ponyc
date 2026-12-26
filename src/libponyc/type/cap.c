@@ -272,104 +272,8 @@ bool cap_has_iso_or_trn(token_id cap)
 bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   token_id supalias)
 {
-  // Transform the cap based on the aliasing info.
-  compared_cap_aliasing(&sub, &subalias);
-  compared_cap_aliasing(&super, &supalias);
-
-  if(is_cap_star(sub) || is_cap_star(super))
-  {
-    capset_t set = capset_of(sub, subalias);
-    return (set != CAPSET_NONE) && ((set & ~capset_of(super, supalias)) == 0);
-  }
-
-  if((supalias == TK_EPHEMERAL) && cap_has_iso_or_trn(sub))
-  {
-    if(subalias != TK_EPHEMERAL)
-      return false;
-  }
-
-  if((sub == super) || (super == TK_CAP_ANY))
-    return true;
-
-  // Every possible instantiation of sub must be a member of the set of every
-  // possible instantiation of super.
-  switch(super)
-  {
-    case TK_CAP_READ: // {ref, val, box}
-      switch(sub)
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_BOX:
-          return true;
-
-        default: {}
-      }
-      break;
-
-    case TK_CAP_SHARE: // {val, tag}
-      switch(sub)
-      {
-        case TK_VAL:
-        case TK_TAG:
-          return true;
-
-        default: {}
-      }
-      break;
-
-    case TK_CAP_SEND: // {iso, val, tag}
-      switch(sub)
-      {
-        case TK_ISO:
-        case TK_VAL:
-        case TK_TAG:
-        case TK_CAP_SHARE: // {val, tag}
-          return true;
-
-        default: {}
-      }
-      break;
-
-    case TK_CAP_ALIAS: // {ref, val, box, tag}
-      switch(sub)
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_BOX:
-        case TK_TAG:
-        case TK_CAP_READ:  // {ref, val, box}
-        case TK_CAP_SHARE: // {val, tag}
-          return true;
-
-        default: {}
-      }
-      break;
-
-    default: {}
-  }
-
-  return false;
-}
-
-bool is_cap_sub_cap_constraint_exact_eph(token_id sub, token_id subalias,
-  token_id super, token_id supalias)
-{
-  compared_cap_aliasing(&sub, &subalias);
-  compared_cap_aliasing(&super, &supalias);
-
-  if(is_cap_star(sub) || is_cap_star(super))
-    return is_cap_sub_cap_constraint(sub, subalias, super, supalias);
-
-  if(cap_has_iso_or_trn(sub))
-  {
-    if((subalias == TK_EPHEMERAL) != (supalias == TK_EPHEMERAL))
-      return false;
-
-    return is_cap_sub_cap_constraint(sub, subalias, super, supalias);
-  }
-
-  return is_cap_sub_cap_constraint(sub, TK_NONE, super, TK_NONE);
+  capset_t set = capset_of(sub, subalias);
+  return (set != CAPSET_NONE) && ((set & ~capset_of(super, supalias)) == 0);
 }
 
 bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
@@ -583,13 +487,9 @@ bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
   if((left_cap == TK_TAG) || (right_cap == TK_TAG))
     return true;
 
-  // We assume that generic cap constraints came from the same source,
-  // as with is_cap_sub_cap_constraint.
+  // We assume that generic cap constraints came from the same source.
   switch(left_cap)
   {
-    // special-case to keep current behavior
-    // but this is a hack and is part of generic unsoundness
-    // see: https://github.com/ponylang/ponyc/issues/1931
     case TK_CAP_ANY:
       switch(right_cap)
       {
@@ -814,12 +714,6 @@ int capset_members(capset_t set, cap_member_t* out)
 
 int capset_permitted_members(capset_t set, cap_member_t* out)
 {
-  if((set & CAPSET_TAG) != 0)
-    set |= CAPSET_ISO;
-
-  if((set & CAPSET_BOX) != 0)
-    set |= CAPSET_TRN;
-
   int count = capset_members(set, out);
 
   if((set & CAPSET_TAG) != 0)
@@ -1073,6 +967,14 @@ static ast_t* cap_first_change(ast_t* type)
     return ast_sibling(first);
 
   return first;
+}
+
+// Whether the changes of a type start with a capability that was written on an
+// alias. It replaces everything before it, so it's always the first.
+static bool cap_series_is_written(ast_t* type)
+{
+  ast_t* first = cap_first_change(type);
+  return (first != NULL) && (cap_entry_kind(first) == CAPENTRY_ALIAS);
 }
 
 static bool cap_entry_is_view(ast_t* entry)
@@ -1667,6 +1569,22 @@ bool cap_series_has_conversion(ast_t* type)
   return false;
 }
 
+bool cap_series_conversion_keeps_eph(ast_t* type)
+{
+  if(cap_series_is_written(type))
+    return false;
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    if(cap_entry_is_conversion(entry) &&
+      cap_tracks_eph(cap_entry_token(entry, CAP_ENTRY_RESULT)))
+      return true;
+  }
+
+  return false;
+}
+
 bool cap_series_ends_in_view(ast_t* type)
 {
   bool in_view = false;
@@ -1734,11 +1652,6 @@ int cap_series_eph_ops(ast_t* type, cap_eph_op_t out[CAP_EPH_OPS_MAX])
   }
 
   return count;
-}
-
-bool cap_constraint_accepts_ephemeral(token_id cap)
-{
-  return (cap == TK_ISO) || (cap == TK_TRN);
 }
 
 bool cap_series_has_view(ast_t* type)
@@ -1817,19 +1730,6 @@ bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 
     if(!cap_series_compare_start(sub, super, k, sub_eph, super_eph, cmp, fail))
       return false;
-
-    if((k.eph != TK_NONE) || !cap_constraint_accepts_ephemeral(k.cap))
-      continue;
-
-    // For iso^, `A!` is an iso and not a tag. Only the supertype uses that. The
-    // subtype keeps its `!`, because `B!` with B: A! is aliased twice and a
-    // reference records only one `!`.
-    cap_series_failure_t ignore;
-
-    if(!cap_series_compare_start(sub, super, k,
-      (sub_eph == TK_ALIASED) ? TK_ALIASED : TK_EPHEMERAL,
-      (super_eph == TK_ALIASED) ? TK_NONE : TK_EPHEMERAL, cmp, &ignore))
-      return false;
   }
 
   return count > 0;
@@ -1881,6 +1781,12 @@ static bool cap_recompute(ast_t* type)
   pony_assert((start != NULL) && (ast_sibling(start) != NULL));
   token_id start_cap = cap_entry_token(start, CAP_ENTRY_RESULT);
   token_id start_eph = cap_entry_token(start, CAP_ENTRY_RESULT_EPH);
+
+  // A capability that was written on an alias replaces the changes before it,
+  // see cap_series_is_written.
+  for(ast_t* entry = ast_sibling(ast_sibling(start)); entry != NULL;
+    entry = ast_sibling(entry))
+    pony_assert(cap_entry_kind(entry) != CAPENTRY_ALIAS);
 
   // While the start isn't known, as sanitise leaves it until the passes set
   // it again, the capability isn't known either.
@@ -2359,12 +2265,23 @@ static void append_eph_step(ast_t* dst, cap_eph_op_t op, ast_t* pos,
     *eph = cap_apply_eph(type_cap(dst), *eph, op);
 }
 
+// Removes the recorded changes of `type`, and its ephemerality, because a
+// capability that was written on an alias replaces them.
+static void cap_replace_changes(ast_t* type)
+{
+  type_clear_changes(type);
+  type_set_eph_raw(type, TK_NONE);
+}
+
 bool cap_series_append(ast_t* dst, ast_t* src)
 {
   ast_t* change = cap_first_change(src);
 
   if(change == NULL)
     return true;
+
+  if(cap_series_is_written(src))
+    cap_replace_changes(dst);
 
   bool after_conversion = !cap_series_empty(dst) && !cap_series_owns_eph(dst);
   token_id dst_eph = type_eph(dst);
@@ -2620,7 +2537,7 @@ bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
 
   token_id pre_conv_eph = TK_NONE;
 
-  if(cap_tracks_eph(start.cap))
+  if(cap_tracks_eph(start.cap) && !cap_series_is_written(type))
   {
     if(start.eph == TK_EPHEMERAL)
       pre_conv_eph = f_eph;
@@ -2806,6 +2723,9 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   pony_assert(ast_id(type) != TK_TYPEALIASREF);
   pony_assert((kind != CAPENTRY_VIEW_UPPER) && (kind != CAPENTRY_VIEW_LOWER) &&
     (kind != CAPENTRY_EPH) && (kind != CAPENTRY_START));
+
+  if(kind == CAPENTRY_ALIAS)
+    cap_replace_changes(type);
 
   // A change to the capability a type already has changes nothing when there
   // is no trailing view and either the type is concrete or the result is a

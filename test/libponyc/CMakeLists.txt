@@ -34,6 +34,7 @@ add_executable(libponyc.tests
     dontcare.cc
     enclosing_this.cc
     error.cc
+    ephemeral_typeargs.cc
     export_names.cc
     ffi.cc
     field_init.cc

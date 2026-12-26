@@ -1,8 +1,7 @@
-// G is used with String iso and with String iso^, so the program takes the
-// fallback in tracing (takes_fallback in gentrace.c). These unions of tuples
-// are stored in place, and the None beside a C says that code can read the C,
-// so tracing has to follow its fields. The unions are in a field, in an array
-// and in messages.
+// G is used with types that ponyc can't compare (Two and Three below), so the
+// program takes the fallback in tracing. These unions of tuples are stored in
+// place, and the None beside a C says that code can read the C, so tracing has
+// to follow its fields. The unions are in a field, in an array and in messages.
 
 class G[A]
 
@@ -57,8 +56,9 @@ actor Main
   let _cells: Array[Cell] = _cells.create()
 
   new create(env: Env) =>
-    G[String iso]
-    G[String iso^]
+    G[Two]
+    G[Mid]
+    G[Three]
     _env = env
     var i: USize = 0
     while i < 500 do
@@ -103,3 +103,22 @@ actor Main
     // collect, and they would stay in memory whatever Keeper traces.
     Garbage()
     if n > 0 then collect_sent(n - 1) end
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

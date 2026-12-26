@@ -1,12 +1,12 @@
-// Keep[X iso, X iso] and Keep[X iso, X iso^] share their code, and the compiler
+// The program uses Keep[X iso, X iso] and Keep[X iso, X iso^], and the compiler
 // finds the first one first. A Two is a T2[X iso, X iso^], with a ^ in one
-// place and not in the other. The traces of tuple and plain still have to find
-// the member that holds a Two, and follow its fields.
+// place and not in the other. The traces of tuple and plain have to find the
+// member that holds a Two, and follow its fields.
 
 class X
 
-trait T2[A, B]
-trait T1[A, B] is T2[A, B]
+trait T2[A, B: #any*]
+trait T1[A, B: #any*] is T2[A, B]
 
 class One is T1[X iso, X iso]
 
@@ -18,7 +18,7 @@ primitive Text
   fun apply(i: USize): String =>
     recover String.>append("made at ").>append(i.string()) end
 
-class Keep[A, B]
+class Keep[A, B: #any*]
   var tuple: ((U8, T2[A, B]) | (U16, None)) = (U16(1), None)
   var plain: (T2[A, B] | String val | None) = None
 

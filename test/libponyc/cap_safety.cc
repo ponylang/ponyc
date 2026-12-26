@@ -2880,13 +2880,14 @@ TEST_F(CapSafetyTest, EphemeralIsoArrowToBoxParamAllowed)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, RefArrowToAnyEphemeralParamAllowed)
+TEST_F(CapSafetyTest, RefArrowToAnyEphemeralParamRejected)
 {
   const char* src =
     "class C\n"
-    "  fun ok[T: Any #any](x: ref->T^) => None\n";
+    "  fun bad[T: Any #any](x: ref->T^) => None\n";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(CapSafetyTest, PrimitiveThisArrowToAnyEphemeralParamAllowed)
@@ -7505,17 +7506,17 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodCallValid)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTypeAliasMemoRejected)
 {
   const char* src =
-    "type Wrap[X] is X\n"
-    "type Both[X, Y] is ref->(Wrap[X], Wrap[Y])\n"
-    "class Box[A]\n"
+    "type Wrap[X: #any*] is X\n"
+    "type Both[X: #any*, Y: #any*] is ref->(Wrap[X], Wrap[Y])\n"
+    "class Box[A: #any*]\n"
     "  new create() => None\n"
     "class Pair\n"
     "  var pair: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; pair = (s, s)\n"
     "primitive Wrapper\n"
-    "  fun both[X, Y](x: Box[X], y: Box[Y]): Box[Both[X, Y]] =>\n"
+    "  fun both[X: #any*, Y: #any*](x: Box[X], y: Box[Y]): Box[Both[X, Y]] =>\n"
     "    Box[Both[X, Y]]\n"
-    "  fun box_of[X](x: X): Box[X] => Box[X]\n"
+    "  fun box_of[X: #any*](x: X!): Box[X] => Box[X]\n"
     "primitive Helper\n"
     "  fun bad[T: Pair #any](p: T^->(String ref, String ref)):\n"
     "    Box[(String iso^, String iso^)] ? =>\n"
@@ -7574,11 +7575,11 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodGuardMismatchRejected)
     "class Holder\n"
     "  var pair: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; pair = (s, s)\n"
-    "class Box[A]\n"
-    "interface Guarded[X, A]\n"
+    "class Box[A: #any*]\n"
+    "interface Guarded[X, A: #any*]\n"
     "  fun f(): (U8 | None)\n"
     "  fun f(): U8 iftype X <: Box[A] ref\n"
-    "class Impl[X, A]\n"
+    "class Impl[X, A: #any*]\n"
     "  fun f(): (U8 | None) => None\n"
     "  fun f(): U8 iftype X <: Box[A] ref => 1\n"
     "primitive Helper\n"
@@ -8290,13 +8291,14 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTwoGuardedSpecializationsVerify)
 {
   const char* src =
     "class Pair\n"
-    "type W1[T: Pair #any] is Array[T^->(String ref, String ref)] ref\n"
-    "type W2[T: Pair #any] is Array[(T^->String ref, T^->String ref)] ref\n"
-    "class Direct[X, T: Pair #any]\n"
+    "class Arr[X: #any*]\n"
+    "type W1[T: Pair trn] is Arr[T^->(String ref, String ref)] ref\n"
+    "type W2[T: Pair trn] is Arr[(T^->String ref, T^->String ref)] ref\n"
+    "class Direct[X, T: Pair trn]\n"
     "  fun f(): U8 => 0\n"
-    "  fun f(): U8 iftype X <: Array[T^->(String ref, String ref)] ref => 1\n"
-    "  fun f(): U8 iftype X <: Array[(T^->String ref, T^->String ref)] ref => 2\n"
-    "class Aliased[X, T: Pair #any]\n"
+    "  fun f(): U8 iftype X <: Arr[T^->(String ref, String ref)] ref => 1\n"
+    "  fun f(): U8 iftype X <: Arr[(T^->String ref, T^->String ref)] ref => 2\n"
+    "class Aliased[X, T: Pair trn]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype X <: W1[T] => 1\n"
     "  fun f(): U8 iftype X <: W2[T] => 2\n";
@@ -8311,20 +8313,21 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowGuardInterfaceSubtypingRejected)
     "  fun m()\n"
     "class Inner[E: NonTuple ref]\n"
     "class Outer\n"
-    "interface Super[X, A]\n"
+    "class Arr[X: #any*]\n"
+    "interface Super[X, A: #any*]\n"
     "  fun f(): Any\n"
-    "  fun f(): String iftype X <: Array[A] ref\n"
-    "class Sub[X, B]\n"
+    "  fun f(): String iftype X <: Arr[A] ref\n"
+    "class Sub[X, B: #any*]\n"
     "  fun f(): Any => None\n"
-    "  fun f(): String iftype X <: Array[B] ref => \"\"\n"
+    "  fun f(): String iftype X <: Arr[B] ref => \"\"\n"
     "primitive Make\n"
-    "  fun flagged[L: Inner[E] #any, E: NonTuple ref](): Array[L^->(E, E)] ? =>\n"
+    "  fun flagged[L: Inner[E] #any, E: NonTuple ref](): Arr[L^->(E, E)] ? =>\n"
     "    error\n"
     "  fun unflagged[L: Inner[E] #any, E: NonTuple ref]():\n"
-    "    Array[(L^->E, L^->E)] ? => error\n"
+    "    Arr[(L^->E, L^->E)] ? => error\n"
     "primitive Check[X]\n"
-    "  fun mk_sub[B](b: Array[B]): Sub[X, B] => Sub[X, B]\n"
-    "  fun check[A](a: Array[A], s: Super[X, A]) => None\n"
+    "  fun mk_sub[B: #any*](b: Arr[B]): Sub[X, B] => Sub[X, B]\n"
+    "  fun check[A: #any*](a: Arr[A], s: Super[X, A]) => None\n"
     "primitive Helper\n"
     "  fun ok_same[T: Outer #read, E: NonTuple ref, X]() ? =>\n"
     "    Check[X].check(Make.flagged[T->Inner[E] trn, E]()?,\n"
@@ -8333,7 +8336,11 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowGuardInterfaceSubtypingRejected)
     "    Check[X].check(Make.flagged[T->Inner[E] trn, E]()?,\n"
     "      Check[X].mk_sub(Make.unflagged[T->Inner[E] trn, E]()?))\n";
 
-  const char* errs[] = {"argument not assignable to parameter", NULL};
+  // L can be a tag, which can't view an E. Each call has an L that can.
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "argument not assignable to parameter", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 

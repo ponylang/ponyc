@@ -23,6 +23,11 @@ actor \nodoc\ Main is TestList
     test(_TestIterDedupEdgeCases)
     test(_TestIterDedupNoneElement)
     test(_TestIterEnum)
+    test(_TestIterEphemeralCombined)
+    test(_TestIterEphemeralKept)
+    test(_TestIterEphemeralMapped)
+    test(_TestIterEphemeralTrn)
+    test(_TestIterEphemeralUnchanged)
     test(_TestIterFilter)
     test.property(_IterFilterProperty)
     test(_TestIterFilterDeepPath)
@@ -1430,3 +1435,224 @@ class \nodoc\ iso _TestIterMaybeNoneElement is UnitTest
     else h.fail("expected USize(42)")
     end
     h.assert_false(iter2.has_next())
+
+class \nodoc\ _Box
+  var n: USize
+
+  new iso create(n': USize) => n = n'
+
+class \nodoc\ _Boxes is Iterator[_Box iso^]
+  """
+  Makes a new _Box for each number from 1 to `size`.
+  """
+  let _size: USize
+  var _n: USize = 0
+
+  new create(size: USize) => _size = size
+
+  fun ref has_next(): Bool => _n < _size
+
+  fun ref next(): _Box iso^ ? =>
+    if _n == _size then error end
+    _n = _n + 1
+    _Box(_n)
+
+primitive \nodoc\ _SumBoxes
+  fun apply(iter: Iter[_Box iso^]): USize =>
+    iter.fold[USize](0, {(sum: USize, b: _Box iso): USize => sum + b.n })
+
+class \nodoc\ iso _TestIterEphemeralMapped is UnitTest
+  """
+  The function takes each element as an iso, and can return an iso^.
+  """
+  fun name(): String => "itertools/Iter (iso^ elements, mapped)"
+
+  fun apply(h: TestHelper) ? =>
+    h.assert_eq[USize](10, _SumBoxes(_iter()))
+    h.assert_true(_iter().all({(b: _Box iso): Bool => b.n > 0 }))
+    h.assert_false(_iter().any({(b: _Box iso): Bool => b.n > 4 }))
+    h.assert_eq[USize](4, _iter().collect(Array[_Box iso]).size())
+    h.assert_eq[USize](
+      10,
+      _iter().fold_partial[USize](
+        0,
+        {(sum: USize, b: _Box iso): USize ? =>
+          if b.n == 0 then error end
+          sum + b.n
+        })?)
+    h.assert_eq[USize](
+      20,
+      _SumBoxes(_iter().map[_Box iso^]({(b: _Box iso): _Box iso^ =>
+        b.n = b.n * 2
+        consume b
+      })))
+    h.assert_eq[USize](
+      20,
+      _SumBoxes(_iter().map_stateful[_Box iso^](
+        object ref
+          var last: USize = 0
+
+          // Adds the number of the box before to each.
+          fun ref apply(b: _Box iso): _Box iso^ =>
+            last = last + b.n
+            b.n = last
+            consume b
+        end)))
+    h.assert_eq[USize](
+      7,
+      _SumBoxes(_iter().filter_map[_Box iso^]({(b: _Box iso)
+        : (_Box iso^ | None)
+      =>
+        if b.n > 2 then consume b else None end
+      })))
+    h.assert_eq[USize](
+      7,
+      _SumBoxes(_iter().filter_map_stateful[_Box iso^](
+        {ref(b: _Box iso): (_Box iso^ | None) =>
+          if b.n > 2 then consume b else None end
+        })))
+    // 1, then 1 and 2, then 1 to 3, then 1 to 4.
+    h.assert_eq[USize](
+      20,
+      _SumBoxes(_iter().flat_map[_Box iso^]({(b: _Box iso)
+        : Iterator[_Box iso^]
+      =>
+        _Boxes(b.n)
+      })))
+
+  fun _iter(): Iter[_Box iso^] => Iter[_Box iso^](_Boxes(4))
+
+class \nodoc\ iso _TestIterEphemeralKept is UnitTest
+  """
+  These methods show an element to a function, or keep it until the next call.
+  The function can use it only as a tag.
+  """
+  fun name(): String => "itertools/Iter (iso^ elements, kept)"
+
+  fun apply(h: TestHelper) ? =>
+    let always = {(b: _Box tag): Bool => true }
+    let never = {(b: _Box tag): Bool => false }
+
+    h.assert_eq[USize](4, _iter().filter(always).count())
+    h.assert_eq[USize](0, _iter().filter(never).count())
+    h.assert_eq[USize](
+      4, _iter().filter_stateful({ref(b: _Box tag): Bool => true }).count())
+    h.assert_eq[USize](4, _iter().skip_while(never).count())
+    h.assert_eq[USize](0, _iter().skip_while(always).count())
+    h.assert_eq[USize](4, _iter().take_while(always).count())
+    h.assert_eq[USize](0, _iter().take_while(never).count())
+    // Each box is another object.
+    h.assert_eq[USize](4, _iter().dedup().count())
+    h.assert_eq[USize](4, _iter().unique().count())
+    h.assert_error({()? => Iter[_Box iso^](_Boxes(4)).find(never)? })
+    // The second box is the last that `find` takes from the iterator.
+    let rest = _iter()
+    rest.find(always, 2)?
+    h.assert_eq[USize](2, rest.count())
+
+    let unused: _Box iso = _Box(9)
+    let unused': _Box tag = unused
+    h.assert_isnt[_Box tag](unused', _iter().next_or(consume unused))
+    let last: _Box iso = _Box(9)
+    let same: _Box tag = last
+    h.assert_is[_Box tag](
+      same, Iter[_Box iso^](_Boxes(0)).next_or(consume last))
+
+  fun _iter(): Iter[_Box iso^] => Iter[_Box iso^](_Boxes(4))
+
+class \nodoc\ iso _TestIterEphemeralUnchanged is UnitTest
+  """
+  These methods give the elements to the program, and don't use them.
+  """
+  fun name(): String => "itertools/Iter (iso^ elements, unchanged)"
+
+  fun apply(h: TestHelper) ? =>
+    h.assert_eq[USize](7, _SumBoxes(_iter().skip(2)))
+    h.assert_eq[USize](3, _SumBoxes(_iter().take(2)))
+    h.assert_eq[USize](2, _iter().step_by(2).count())
+    let third: _Box iso = _iter().nth(3)?
+    h.assert_eq[USize](3, third.n)
+    h.assert_eq[USize](9, _iter().cycle().take(9).count())
+    h.assert_eq[USize](4, _iter().enum[USize]().count())
+    h.assert_eq[USize](5, _iter().interleave_shortest(_Boxes(2)).count())
+
+  fun _iter(): Iter[_Box iso^] => Iter[_Box iso^](_Boxes(4))
+
+class \nodoc\ _TrnBoxes is Iterator[_Box trn^]
+  """
+  Makes a new _Box for each number from 1 to 4.
+  """
+  let _boxes: _Boxes = _Boxes(4)
+
+  fun ref has_next(): Bool => _boxes.has_next()
+
+  fun ref next(): _Box trn^ ? => _boxes.next()?
+
+class \nodoc\ iso _TestIterEphemeralTrn is UnitTest
+  """
+  A function that gets an element that the iterator still has can read it.
+  """
+  fun name(): String => "itertools/Iter (trn^ elements)"
+
+  fun apply(h: TestHelper) ? =>
+    let small = {(b: _Box box): Bool => b.n < 3 }
+
+    h.assert_eq[USize](2, _iter().filter(small).count())
+    h.assert_eq[USize](2, _iter().skip_while(small).count())
+    h.assert_eq[USize](2, _iter().take_while(small).count())
+    h.assert_eq[USize](2, _iter().find(small, 2)?.n)
+    h.assert_eq[USize](4, _iter().dedup().count())
+    h.assert_eq[USize](4, _iter().unique().count())
+    h.assert_eq[USize](
+      20,
+      _iter()
+        .map[_Box trn^](
+          {(b: _Box trn): _Box trn^ =>
+            b.n = b.n * 2
+            consume b
+          })
+        .fold[USize](0, {(sum: USize, b: _Box trn): USize => sum + b.n }))
+
+  fun _iter(): Iter[_Box trn^] => Iter[_Box trn^](_TrnBoxes)
+
+class \nodoc\ iso _TestIterEphemeralCombined is UnitTest
+  """
+  An element of a zipped iterator is a tuple. Only its last member is an iso^.
+  """
+  fun name(): String => "itertools/Iter (iso^ elements, combined)"
+
+  fun apply(h: TestHelper) =>
+    // Boxes 1 to 3, because the second iterator has three.
+    h.assert_eq[USize](
+      6,
+      _iter().zip[_Box iso^](_Boxes(3))
+        .fold[USize](
+          0,
+          {(sum: USize, p: (_Box tag, _Box iso)): USize =>
+            (let a, let b) = consume p
+            sum + b.n
+          }))
+    h.assert_eq[USize](
+      12,
+      _iter().zip2[USize, _Box iso^]([as USize: 1; 2; 3].values(), _Boxes(3))
+        .fold[USize](
+          0,
+          {(sum: USize, p: (_Box tag, USize, _Box iso)): USize =>
+            (let a, let n, let b) = consume p
+            sum + n + b.n
+          }))
+    h.assert_eq[USize](
+      3,
+      _iter().zip3[_Box iso^, _Box iso^, _Box iso^](
+        _Boxes(3), _Boxes(5), _Boxes(6)).count())
+    h.assert_eq[USize](
+      3,
+      _iter().zip4[_Box iso^, _Box iso^, _Box iso^, _Box iso^](
+        _Boxes(3), _Boxes(5), _Boxes(6), _Boxes(7)).count())
+    h.assert_eq[USize](
+      16,
+      _SumBoxes(Iter[_Box iso^].chain(
+        [as Iterator[_Box iso^]: _Boxes(4); _Boxes(3)].values())))
+    h.assert_eq[USize](7, _iter().interleave(_Boxes(3)).count())
+
+  fun _iter(): Iter[_Box iso^] => Iter[_Box iso^](_Boxes(4))

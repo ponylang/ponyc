@@ -24,8 +24,8 @@ interface Gives[T]
   fun give(): (T | None)
 class Giver[T] is Gives[T]
   fun give(): (T | None) => None
-trait Pair[T, U]
-class KPair[T, U] is Pair[T, U]
+trait Pair[T: #any*, U]
+class KPair[T: #any*, U] is Pair[T, U]
 
 class W[T]
   fun class_as_trait(x: (K[Array[Array[T]]] box | None)): String =>

@@ -1,9 +1,9 @@
 // R's body holds W[R] iso^, and the program uses the same struct type with the
 // alias, with its body and with its body without ^. The pattern must match the
 // struct through each of them.
-class W[A]
+class W[A: #any*]
 
-struct S[A]
+struct S[A: #any*]
   var x: U64 = 7
 
 type R is (U8 | W[R] iso^)

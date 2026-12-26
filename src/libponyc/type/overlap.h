@@ -50,9 +50,9 @@ typedef enum
  *
  * The subtype check ignores the part's own capability, but compares the
  * capabilities inside its type arguments. Types that differ only in the `^`
- * of an iso or trn type argument have one runtime descriptor, so could_overlap
- * gives OVERLAP_NO only when no form of one type overlaps any form of the other
- * (see typeforms.h).
+ * of an iso or trn type argument count as one type until #8005 is fixed, so
+ * could_overlap gives OVERLAP_NO only when no form of one type overlaps any
+ * form of the other (see typeforms.h).
  *
  * Only OVERLAP_NO is a proof: no instantiation lets one value have both
  * types. OVERLAP_MAYBE means the check found no proof. OVERLAP_INDETERMINATE

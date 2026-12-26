@@ -113,18 +113,12 @@ bool subtype_never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
 bool is_subtype_constraint_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt);
 
-/** Whether everything that `sub` admits as a constraint, `super` admits too.
- * Unlike is_subtype_constraint, this doesn't take `C iso^` for `C iso`.
- */
-bool is_subtype_constraint_exact_eph(ast_t* sub, ast_t* super, pass_opt_t* opt);
-
 /**
- * Like is_subtype_constraint_noting_guard, requiring exact ephemerality on
- * capabilities that include iso or trn. Sets the two flags apart when the
+ * Like is_subtype_constraint_noting_guard. Sets the two flags apart when the
  * answer is false because a check stopped: at the limit for expansive
  * recursion, or at a non-monotone check boundary.
  */
-bool is_subtype_constraint_exact_eph_noting_stops(ast_t* sub, ast_t* super,
+bool is_subtype_constraint_noting_stops(ast_t* sub, ast_t* super,
   bool* expansive_stopped, bool* non_monotone_stopped, pass_opt_t* opt);
 
 typedef struct subtype_non_monotone_state_t
@@ -266,10 +260,10 @@ bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
 
 /**
  * Like is_subtype_ignore_cap_noting_guard, but comparing two capabilities
- * ignores each ^, also in type arguments, in what an alias stands for, and in
- * the signatures of methods. A ^ can still make a difference to a `!` or a
- * viewpoint, and to which iftype guard holds. This can't be used while another
- * check is in progress.
+ * ignores each ^, also in what an alias stands for and in the signatures of
+ * methods. A ^ still makes a difference in a type argument or a constraint, to
+ * a `!` or a viewpoint, and to which iftype guard holds. This can't be used
+ * while another check is in progress.
  */
 bool is_subtype_ignore_cap_and_eph_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt);

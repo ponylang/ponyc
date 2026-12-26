@@ -73,58 +73,19 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      // The alias's capability is a change to the type it names.
+      // The alias's capability is a change to the type it names. It replaces a
+      // `!` or a `^` in the body too.
       type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE, type_eph(type),
         pos);
-
-      if(teph != TK_NONE)
-        type_set_eph(type, teph);
-
+      type_set_eph(type, teph);
       return;
 
     case TK_TYPEALIASREF:
-    {
       // An alias reference never holds recorded changes: it is unfolded
       // before any change is made to it. Its capability is where it starts.
-      AST_GET_CHILDREN(type, ref_id, ref_typeargs, ref_cap, ref_eph);
-      token_id kept = ast_id(ref_eph);
-
-      if((teph != TK_NONE) || (ast_id(ref_cap) != TK_NONE) ||
-        (kept == TK_NONE))
-      {
-        type_set_start_cap(type, tcap);
-
-        if(teph != TK_NONE)
-          type_set_eph(type, teph);
-
-        return;
-      }
-
-      // The body keeps a `^` or `!` written without a capability on this
-      // reference. As on a type parameter, the capability applies first, and
-      // the kept modifier then applies to the result (apply_modifier). This
-      // needs the type arguments in place, with arrows reduced before
-      // apply_modifier runs.
-      ast_t* r_ref = reify(type, typeparams, typeargs, NULL, true);
-      type_set_start_cap(r_ref, tcap);
-      type_set_eph(r_ref, TK_NONE);
-      ast_t* unfolded = typealias_unfold(r_ref);
-      ast_free_unattached(r_ref);
-
-      if(unfolded == NULL)
-      {
-        type_set_start_cap(type, tcap);
-        return;
-      }
-
-      ast_t* modified = apply_modifier(unfolded, kept, NULL);
-
-      if(modified != unfolded)
-        ast_free_unattached(unfolded);
-
-      ast_replace(astp, modified);
+      type_set_start_cap(type, tcap);
+      type_set_eph(type, teph);
       return;
-    }
 
     case TK_ARROW:
       // A viewpoint written in the alias body applies on top of the
@@ -195,14 +156,11 @@ static void merge_nested_members(ast_t* type)
 // tuple, as it does for any other change. A `^` or `!` written without a
 // capability applies to the whole expansion (apply_modifier), so this leaves
 // it for typealias_unfold, which applies it once the chain reaches a type
-// that isn't an alias. When the body is itself a reference that keeps such a
-// modifier, the capability goes on that reference and its modifier is
-// returned in `kept`, for typealias_unfold to apply in the same way.
+// that isn't an alias.
 // If the flatten pass hasn't visited the body, (A & B & C) is still
 // ((A & B) & C). The result has one list of members, because a member that is
 // an intersection itself counts as one member, such as an unfolded alias.
-static ast_t* unfold_one(ast_t* typealiasref, token_id* kept,
-  bool defer_arrows)
+static ast_t* unfold_one(ast_t* typealiasref, bool defer_arrows)
 {
   ast_t* def = (ast_t*)ast_data(typealiasref);
   pony_assert(def != NULL);
@@ -213,7 +171,6 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept,
 
   ast_t* alias_body = ast_child(provides);
   pony_assert(alias_body != NULL);
-  *kept = TK_NONE;
 
   ast_t* merged = NULL;
 
@@ -231,23 +188,6 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept,
       reify(alias_body, typeparams, typeargs, NULL, true);
     ast_free_unattached(merged);
     return r_alias;
-  }
-
-  if((ast_id(eph) == TK_NONE) && (ast_id(alias_body) == TK_TYPEALIASREF))
-  {
-    AST_GET_CHILDREN(alias_body, body_id, body_typeargs, body_cap, body_eph);
-
-    if((ast_id(body_cap) == TK_NONE) && (ast_id(body_eph) != TK_NONE))
-    {
-      ast_t* r_ref = defer_arrows ?
-        reify_defer_arrows(alias_body, typeparams, typeargs, NULL, true) :
-        reify(alias_body, typeparams, typeargs, NULL, true);
-      *kept = ast_id(body_eph);
-      type_set_start_cap(r_ref, ast_id(cap));
-      type_set_eph(r_ref, TK_NONE);
-      ast_free_unattached(merged);
-      return r_ref;
-    }
   }
 
   ast_t* body = (merged != NULL) ? merged : ast_dup(alias_body);
@@ -742,8 +682,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
     mod_cap * sizeof(token_id));
   mods[mod_count++] = bare_modifier(typealiasref);
 
-  token_id kept;
-  ast_t* r_alias = unfold_one(typealiasref, &kept, defer_arrows);
+  ast_t* r_alias = unfold_one(typealiasref, defer_arrows);
 
   // If the head is itself a TK_TYPEALIASREF (chained alias like
   // `type A is B; type B is (U64, U64)`), unfold transitively until
@@ -786,7 +725,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
 
     pushed[count++] = unfolding_push(r_alias, chain);
 
-    if(mod_count + 2 > mod_cap)
+    if(mod_count == mod_cap)
     {
       token_id* grown = (token_id*)ponyint_pool_alloc_size(
         mod_cap * 2 * sizeof(token_id));
@@ -796,15 +735,12 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
       mod_cap *= 2;
     }
 
-    mods[mod_count++] = kept;
     mods[mod_count++] = bare_modifier(r_alias);
 
-    ast_t* next = unfold_one(r_alias, &kept, defer_arrows);
+    ast_t* next = unfold_one(r_alias, defer_arrows);
     ast_free_unattached(r_alias);
     r_alias = next;
   }
-
-  mods[mod_count++] = kept;
 
   if((r_alias != NULL) && (ast_id(r_alias) == TK_TYPEALIASREF))
   {

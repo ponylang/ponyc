@@ -346,10 +346,11 @@ actor Main
       Conditions.in_intersection_eph[Text box]()
       Conditions.in_intersection_eph[Text tag]()
     ])
+    // An `[A]` or an `[A: #any]` can't be an `iso^` or a `trn^`.
     show("[A] #send", [
-      Conditions.send_in_plain[Text iso^]()
+      false
       Conditions.send_in_plain[Text iso]()
-      Conditions.send_in_plain[Text trn^]()
+      false
       Conditions.send_in_plain[Text trn]()
       Conditions.send_in_plain[Text ref]()
       Conditions.send_in_plain[Text val]()
@@ -357,9 +358,9 @@ actor Main
       Conditions.send_in_plain[Text tag]()
     ])
     show("[A] #send^", [
-      Conditions.send_eph_in_plain[Text iso^]()
+      false
       Conditions.send_eph_in_plain[Text iso]()
-      Conditions.send_eph_in_plain[Text trn^]()
+      false
       Conditions.send_eph_in_plain[Text trn]()
       Conditions.send_eph_in_plain[Text ref]()
       Conditions.send_eph_in_plain[Text val]()
@@ -367,9 +368,9 @@ actor Main
       Conditions.send_eph_in_plain[Text tag]()
     ])
     show("[A: #any] #any", [
-      Conditions.any_in_any[Text iso^]()
+      false
       Conditions.any_in_any[Text iso]()
-      Conditions.any_in_any[Text trn^]()
+      false
       Conditions.any_in_any[Text trn]()
       Conditions.any_in_any[Text ref]()
       Conditions.any_in_any[Text val]()
@@ -377,7 +378,6 @@ actor Main
       Conditions.any_in_any[Text tag]()
     ])
 
-    line("[A: Text iso] #send iso^", Conditions.send_in_iso[Text iso^]())
     line("[A: Text iso] #send iso", Conditions.send_in_iso[Text iso]())
 
     line("tuple", Conditions.in_tuple[Text val, Text iso]())

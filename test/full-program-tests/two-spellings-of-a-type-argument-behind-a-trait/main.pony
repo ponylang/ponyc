@@ -1,23 +1,22 @@
-// The compiler keeps one entry for two types that differ only in the `^` of a
-// type argument, but a trait can be a supertype of just one of them. The entry
-// must have the methods that a call through each supertype uses, whichever type
-// the compiler reaches first. In each part with a call, the type that it
-// reaches first is not the one that the call needs, so don't reorder the calls
-// in `create`.
-class val Wrap[A]
+// Two types that differ only in the `^` of a type argument are different types,
+// and a trait can be a supertype of just one of them. Each must have the
+// methods that a call through its supertypes uses, whichever type the compiler
+// reaches first. In each part with a call, the type that it reaches first is
+// not the one that the call needs, so don't reorder the calls in `create`.
+class val Wrap[A: #any*]
 
 // The class has both types: `Page[String iso^]` is first.
-trait Text[A]
+trait Text[A: #any*]
   fun text(): String
 
-class Page[A] is Text[A]
+class Page[A: #any*] is Text[A]
   let _text: String = "class"
   fun text(): String => _text
 
 // The trait has both types: `Text2[String iso^]` is first, behind an alias.
 type Moved is String iso^
 
-trait Text2[A]
+trait Text2[A: #any*]
   fun text(): String
 
 class Page2[A] is Text2[A]
@@ -25,7 +24,7 @@ class Page2[A] is Text2[A]
   fun text(): String => _text
 
 // The union has both types: `(Text3[String iso^] | Blank)` is first.
-trait Text3[A]
+trait Text3[A: #any*]
   fun text(): String
 
 class Page3[A] is Text3[A]
@@ -38,19 +37,19 @@ class Blank
 
 // A generic class has both types: `Reader[String iso^]` is first. The program
 // has `Text4[String iso]` only as the type of the parameter `text`.
-trait Text4[A]
+trait Text4[A: #any*]
   fun text(): String
 
 class Page4[A] is Text4[A]
   let _text: String = "parameter"
   fun text(): String => _text
 
-class Reader[A: Any #any]
+class Reader[A: Any #any*]
   fun read(text: Text4[A]): String => text.text()
 
 // The class isn't generic, and its trait has the `^`: `Text5[String iso]` is
 // first.
-trait Text5[A]
+trait Text5[A: #any*]
   fun text(): String
 
 class Page5 is Text5[String iso^]
@@ -58,15 +57,15 @@ class Page5 is Text5[String iso^]
   fun text(): String => _text
 
 // `Right[String iso]` is first, and the interface is `HasWrap[String iso^]`.
-interface val HasWrap[A]
+interface val HasWrap[A: #any*]
   fun wrap(): (Wrap[A] | None)
   fun name(): String
 
-class val Wrong[A]
+class val Wrong[A: #any*]
   fun wrap(): (Wrap[A] | None) => None
   fun name(): String => "wrong"
 
-class val Right[A]
+class val Right[A: #any*]
   fun wrap(): (Wrap[A] | None) => None
   fun name(): String => "right"
   fun hop(): String => "hop"
@@ -105,7 +104,7 @@ primitive P1
 primitive P2
 primitive P3
 
-interface Steps[A]
+interface Steps[A: #any*]
   fun step(): Steps[A]
   fun count(): U32
   fun wrap(): (Wrap[A] | None)

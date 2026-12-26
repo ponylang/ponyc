@@ -14,7 +14,7 @@ class _Both is (_T & _V)
   new create() => None
   fun f(x: U8 = 2): String => "both " + x.string()
 
-class _OnlyV[A: Any #any] is _V
+class _OnlyV[A: Any #any*] is _V
   new create() => None
   fun f(x: U8): String => "only " + x.string()
 

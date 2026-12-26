@@ -3,10 +3,10 @@ use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// K is used with X iso and with X iso^, so the program takes the fallback in
-// tracing (takes_fallback in gentrace.c). The program takes a K out of a From1
-// with a match, and stores it as a To1. If the garbage collector frees the
-// fields of the K while it's in a From1, the trace of a To1 must not follow
+// Main uses Fallback with types that ponyc can't compare (Two and Three below),
+// so the program takes the fallback in tracing. The program takes a K out of a
+// From1 with a match, and stores it as a To1. If the garbage collector frees
+// the fields of the K while it's in a From1, the trace of a To1 must not follow
 // them. Each of the first two checks stores one K as a From1 and one as a To1.
 // Each check prints what the collector did with the fields of its two objects.
 
@@ -17,9 +17,9 @@ class Mark
   new create(bit: I32) => _bit = bit
   fun _final() => @pony_exitcode(@pony_get_exitcode() or _bit)
 
-trait U[A]
+trait U[A: #any*]
 
-class K[A] is U[A]
+class K[A: #any*] is U[A]
   let _mark: Mark
   new create(bit: I32) => _mark = Mark(bit)
 
@@ -50,7 +50,9 @@ actor Main
 
   new create(env: Env) =>
     _env = env
-    K[X iso^](0)
+    Fallback[Two]
+    Fallback[Mid]
+    Fallback[Three]
     _from1.push(K[X iso](1))
     _to1.push(K[X iso](2))
     _from1_in_tuple.push((None, K[X iso](4)))
@@ -100,3 +102,24 @@ actor Main
     _env.out.print(name + ": " +
       if from then "freed" else "kept" end + " and " +
       if to then "freed" else "kept" end)
+
+class Fallback[A]
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

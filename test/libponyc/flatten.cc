@@ -1816,14 +1816,23 @@ TEST_F(FlattenTest, EphemeralAliasBesideItsAliasedFormIsError)
   ASSERT_FIRST_ERROR_AT(2, 18);
 }
 
-TEST_F(FlattenTest, CapabilityOnEphemeralAliasConstraintIsError)
+TEST_F(FlattenTest, CapabilityOnEphemeralAliasConstraint)
 {
-  // `V val` keeps the body's `^`: it expands to `String val^`.
+  // `V val` is `String val`: the capability replaces the body's `^` too.
   const char* src =
     "type V is String iso^\n"
     "class C[A: V val]";
 
-  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  TEST_COMPILE(src);
+
+  TearDown();
+  SetUp();
+  const char* eph =
+    "type V is String iso^\n"
+    "type W is V iso^\n"
+    "class C[A: W]";
+
+  TEST_ERRORS_1(eph, EPH_ALIAS_ERR);
 }
 
 TEST_F(FlattenTest, EphemeralAliasDefaultTypeArgumentConstraintIsError)
@@ -1983,7 +1992,7 @@ TEST_F(FlattenTest, ConstraintsWithoutEphemeralAfterExpansionCompile)
   // lambda type's signature isn't part of the constraint.
   const char* src =
     "type V is String iso^\n"
-    "interface Producer[X]\n"
+    "interface Producer[X: #any*]\n"
     "  fun ref next(): X ?\n"
     "primitive P\n"
     "  fun a[A: V!]() => None\n"
@@ -2474,7 +2483,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenEphemeralClassTypeArg)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: #any*, B = T->A]\n"
     "  new create() => None\n"
     "primitive P\n"
     "  fun f[A: Any ref]() =>\n"

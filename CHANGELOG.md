@@ -742,6 +742,11 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject `iso^` and `trn^` type arguments that a constraint doesn't allow ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
+- Reject generic parameter types that can be `iso^` or `trn^` ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
+- Change `Array.init`, `List.from` and `StatefulContext.create` ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
+- Change the methods of `Iter` that use a value more than once ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
+- Replace `!` and `^` when a type alias has a capability ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
 - Add `SendRequestQueued` to the results of `send_request()` in `http_client` ([PR #8863](https://github.com/ponylang/ponyc/pull/8863))
 - Require matching default arguments in subtypes ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Check every member's default argument when a call on a union or an intersection omits one ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))

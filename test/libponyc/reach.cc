@@ -898,8 +898,7 @@ struct reach_deleter
 };
 
 // Whether Box[A] and Box[B] are one type at run time. type_identity.h lists the
-// equivalent types that stay apart. Types that differ only in a ^ are one type
-// (#8005).
+// equivalent types that stay apart.
 TEST_F(ReachTest, SameTypesAreOneRunTimeType)
 {
   struct pair_t
@@ -974,8 +973,8 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
     { "(U8, U8)", "(U8, U8, U8)", false },
 
     // Capabilities
-    { "String iso", "String iso^", true },
-    { "InArray1[String iso^]", "InArray2[String iso]", false },
+    { "String iso", "String iso^", false },
+    { "InClass1[String iso^]", "InClass2[String iso]", false },
     { "String iso", "String val", false },
     { "String iso", "String iso!", false },
     { "String iso!", "String tag", false },
@@ -1013,10 +1012,11 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
     "  fun g(x: X)\n"
     "interface G2[X]\n"
     "  fun g(x: X)\n"
-    "interface InArray1[X]\n"
-    "  fun g(x: Array[X])\n"
-    "interface InArray2[X]\n"
-    "  fun g(x: Array[X])\n"
+    "interface InClass1[X: #any*]\n"
+    "  fun g(x: Holds[X])\n"
+    "interface InClass2[X: #any*]\n"
+    "  fun g(x: Holds[X])\n"
+    "class Holds[X: #any*]\n"
     "class C1 is T1\n"
     "class C2\n"
     "type OrT1[X] is (X | T1)\n"
@@ -1032,10 +1032,10 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
     "type StrIso is String iso\n"
     "type StrAlias is String iso!\n"
     "type OrNone is (C1 iso | None)\n"
-    "type Aliased[X] is Array[X!]\n"
+    "type Aliased[X: #any*] is Array[X!]\n"
     "type Maybe[X] is (X! | None)\n"
-    "type Turn[X, Y] is (None | X! | Array[Turn[Y, X]])\n"
-    "class Box[X]\n"
+    "type Turn[X: #any*, Y: #any*] is (None | X! | Array[Turn[Y, X]])\n"
+    "class Box[X: #any*]\n"
     "actor Main\n"
     "  new create(env: Env) =>\n";
 
@@ -1098,19 +1098,18 @@ TEST_F(ReachTest, UnionOfOneMachineWordIsThatMachineWord)
     reach_type(compile->reach, type_of("union_in_tuple"), &opt)));
 }
 
-// The type checker treats a type with a ^ in it as different from the one
-// without, and both have one reach type. Whichever reach finds first, the one
-// without has to be the same type as another way of writing it. Reach goes over
-// the local variables from the last to the first.
-TEST_F(ReachTest, SameTypeAsOneOfTheTypesThatShareAName)
+// A type with a ^ in it is a different type from the one without. Whichever
+// reach finds first, the one without has to be the same type as another way of
+// writing it. Reach goes over the local variables from the last to the first.
+TEST_F(ReachTest, TypeWithAnEphemeralMemberIsNotTheSameType)
 {
   const char* src =
-    "class First[X]\n"
-    "class Second[X]\n"
-    "class Third[X]\n"
-    "class Fourth[X]\n"
-    "class Fifth[X]\n"
-    "class Sixth[X]\n"
+    "class First[X: #any*]\n"
+    "class Second[X: #any*]\n"
+    "class Third[X: #any*]\n"
+    "class Fourth[X: #any*]\n"
+    "class Fifth[X: #any*]\n"
+    "class Sixth[X: #any*]\n"
     "actor Main\n"
     "  var _a: ((Sixth[(String iso^ | None)], U8) | None) = None\n"
     "  var _b: ((Sixth[(String iso | None)], U8) | None) = None\n"
@@ -1143,19 +1142,19 @@ TEST_F(ReachTest, SameTypeAsOneOfTheTypesThatShareAName)
     ASSERT_NE(t[i], (void*)NULL) << name;
   }
 
-  EXPECT_EQ(t[0], t[1]);
+  EXPECT_FALSE(reach_same_type(t[0], t[1]));
   EXPECT_TRUE(reach_same_type(t[1], t[2]));
-  EXPECT_EQ(t[4], t[5]);
+  EXPECT_FALSE(reach_same_type(t[4], t[5]));
   EXPECT_TRUE(reach_same_type(t[3], t[5]));
 
   // Tuples
-  EXPECT_EQ(t[6], t[7]);
+  EXPECT_FALSE(reach_same_type(t[6], t[7]));
   EXPECT_TRUE(reach_same_type(t[7], t[8]));
-  EXPECT_EQ(t[10], t[11]);
+  EXPECT_FALSE(reach_same_type(t[10], t[11]));
   EXPECT_TRUE(reach_same_type(t[9], t[11]));
 
   // Tuples in tuples
-  EXPECT_EQ(t[12], t[13]);
+  EXPECT_FALSE(reach_same_type(t[12], t[13]));
   EXPECT_TRUE(reach_same_type(t[13], t[14]));
   EXPECT_TRUE(reach_same_type(t[13]->fields[0].type, t[14]->fields[0].type));
 
@@ -1348,7 +1347,7 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeTypeInAnyOrder)
   static const char* const types[][3] =
   {
     { "G1[Array[U8]]", "G2[Array[U8]]", "G1[Aliased[U8]]" },
-    { "G1[String iso]", "G2[String iso]", "G1[StrEph]" },
+    { "G1[String iso]", "G2[String iso]", "G1[StrIso]" },
     { "(None | U8)", "(U8 | None)", "Opt[U8]" },
     { "G1[(U8 | None)]", "G2[(None | U8)]", "G2[Opt[U8]]" }
   };
@@ -1363,7 +1362,7 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeTypeInAnyOrder)
     "  fun g(x: X)\n"
     "type Opt[X] is (X | None)\n"
     "type Aliased[X] is Array[X!]\n"
-    "type StrEph is String iso^\n";
+    "type StrIso is String iso\n";
   std::string body =
     "actor Main\n"
     "  new create(env: Env) =>\n";
@@ -2861,28 +2860,25 @@ TEST_F(ReachTest, OnlyTheFirstUndecidedSubtypeByNameIsReported)
 
 TEST_F(ReachTest, UndecidedSubtypeForAnEphemeralTypeArgumentIsAnError)
 {
-  // Reach finds LoopE[String iso] first, and Grow[U8, String iso^] is only
-  // compared with LoopE[String iso^], which has the same reach type.
   const char* src =
-    "class val Wrap[X]\n"
+    "class val Wrap[X: #any*]\n"
     "class W[X]\n"
-    "interface LoopE[X]\n"
+    "interface LoopE[X: #any*]\n"
     "  fun f(): LoopE[X]\n"
     "  fun g(): (Wrap[X] | None)\n"
-    "class Grow[A, X]\n"
+    "class Grow[A, X: #any*]\n"
     "  fun f(): Grow[W[A], X] => Grow[W[A], X]\n"
     "  fun g(): (Wrap[X] | None) => None\n"
-    "class Loop[X]\n"
+    "class Loop[X: #any*]\n"
     "  fun f(): LoopE[X] => Loop[X]\n"
     "  fun g(): (Wrap[X] | None) => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    first(None)\n"
-    "    let l: LoopE[String iso] = Loop[String iso]\n"
-    "    let g = Grow[U8, String iso^]\n"
-    "  fun first(x: (LoopE[String iso] | None)) => None\n";
+    "    let l: LoopE[String iso^] = Loop[String iso^]\n"
+    "    let g = Grow[U8, String iso^]\n";
 
-  const char* errs[] = {"cannot decide whether Grow[U8 val, String iso", NULL};
+  const char* errs[] = {"cannot decide whether Grow[U8 val, String iso^] is a "
+    "subtype of LoopE[String iso^]", NULL};
   DO(test_expected_errors(src, "reach", errs));
 }
 
@@ -4462,7 +4458,8 @@ static void test_union_storage(reach_t* reach, pass_opt_t* opt,
 
 // A union of tuples is stored in place if one of the tuples includes all the
 // others. The capabilities of the elements don't count, and neither does a ^ in
-// a type argument, behind an alias or in the signature of a method.
+// the signature of a method. A ^ in a type argument makes another type, also
+// behind an alias.
 TEST_F(ReachTest, StorageOfUnionsOfTuples)
 {
   static const struct { const char* type; bool in_place; } unions[] =
@@ -4474,12 +4471,10 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
     {"((C, U8) | ((C | D), U8))", true},
     {"((C, U8) | (D, U8) | ((I1 | D), U8))", true},
     {"((U8, (C, D)) | (U8, (I1, D)))", true},
-    {"((G[C iso], U8) | (G[C iso^], U8))", true},
-    {"((G[Iso3], U8) | (G[Eph3], U8))", true},
     {"((Give[C iso], U8) | (GivePlain, U8))", true},
     {"((Give[C iso], U8) | (GiveEphemeral, U8))", true},
     {"((GivePlain, U8) | (GiveEphemeral, U8))", true},
-    {"((Give[C iso^], G[C iso], U8) | (GivePlain, G[C iso^], U8))", true},
+    {"((Give[C iso^], G[C iso], U8) | (GivePlain, G[C iso], U8))", true},
     {"((Deep[I1], U8) | (Deep[I2], U8))", true},
     {"((S1 ref, U8) | (S1 val, U8))", true},
 
@@ -4489,6 +4484,9 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
     {"((I1, U8) | (I3, U8))", false},
     {"((G[C], U8) | (G[D], U8))", false},
     {"((G[C ref], U8) | (G[C val], U8))", false},
+    {"((G[C iso], U8) | (G[C iso^], U8))", false},
+    {"((G[Iso3], U8) | (G[Eph3], U8))", false},
+    {"((Give[C iso^], G[C iso], U8) | (GivePlain, G[C iso^], U8))", false},
     {"((Deep[C], U8) | (Deep[D], U8))", false},
     {"((C, I1) | (I1, C))", false},
     {"((C, U8) | (I1, U16))", false},
@@ -4511,7 +4509,7 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
       "  fun f(b: U8): U8\n"
       "interface I3\n"
       "  fun g(): U8\n"
-      "interface val Give[A]\n"
+      "interface val Give[A: #any*]\n"
       "  fun give(): A\n"
       "interface val GivePlain\n"
       "  fun give(): C iso\n"
@@ -4524,7 +4522,7 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
       "class C\n"
       "  fun f(a: U8): U8 => a\n"
       "class D\n"
-      "class G[A]\n"
+      "class G[A: #any*]\n"
       "struct S1\n"
       "struct S2\n"
       "type Deep[A] is G[G[G[G[G[G[A]]]]]]\n"
@@ -4552,37 +4550,56 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
   }
 }
 
-// K[C iso] and K[C iso^] share a reach type, but only one of them is a Need.
-// The two unions below have one name, and one would be stored in place and the
-// other one as a pointer.
-TEST_F(ReachTest, UnionsOfTuplesThatOnlyDifferInEphemeralityStoredInTwoWays)
+// Counts the reach types of the class Hold whose only field has `underlying`.
+static size_t count_holders(reach_t* reach, pass_opt_t* opt,
+  token_id underlying)
+{
+  size_t count = 0;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&reach->types, &i)) != NULL)
+  {
+    if((ast_id(t->ast) == TK_NOMINAL) && (t->field_count == 1) &&
+      (ast_name(ast_childidx(t->ast, 1)) == stringtab(opt->strtab, "Hold")) &&
+      (t->fields[0].type->underlying == underlying))
+      count++;
+  }
+
+  return count;
+}
+
+// Only one of K[C iso] and K[C iso^] is a Need. So one of the two unions below
+// is stored in place, and the other one as a pointer. They need two reach
+// types.
+TEST_F(ReachTest, UnionsOfTuplesThatDifferInEphemeralityAreStoredInTwoWays)
 {
   static const char* const types[] =
   {
     "interface val Need\n"
     "  fun f(): C iso\n"
-    "class val K[A: Any #any]\n"
+    "class val K[A: Any #any*]\n"
     "  fun f(): A! => f()\n",
 
     "trait val T[A: Any #any]\n"
     "  fun f(): A\n"
     "interface val Need\n"
     "  fun f(): C iso\n"
-    "class val K[A: Any #any] is T[A!]\n"
+    "class val K[A: Any #any*] is T[A!]\n"
     "  fun f(): A! => f()\n",
 
     "interface val Need\n"
     "  fun f(): D val ?\n"
-    "class val K[A: Any #any]\n"
+    "class val K[A: Any #any*]\n"
     "  fun f(): A->D box ? => error\n"
   };
 
   static const char* const uses[] =
   {
-    "    First[(K[C iso], U32), (Need, U32)]\n"
-    "    Second[(K[C iso^], U32), (Need, U32)]\n",
-    "    First[(K[C iso^], U32), (Need, U32)]\n"
-    "    Second[(K[C iso], U32), (Need, U32)]\n"
+    "a: (Hold[(K[C iso], U32), (Need, U32)] | None),\n"
+    "    b: (Hold[(K[C iso^], U32), (Need, U32)] | None)",
+    "a: (Hold[(K[C iso^], U32), (Need, U32)] | None),\n"
+    "    b: (Hold[(K[C iso], U32), (Need, U32)] | None)"
   };
 
   for(const char* t : types)
@@ -4592,21 +4609,19 @@ TEST_F(ReachTest, UnionsOfTuplesThatOnlyDifferInEphemeralityStoredInTwoWays)
       std::string src = std::string(
         "class C\n"
         "class D\n") + t +
-        "class Box[A: Any val]\n"
-        "class First[X: Any val, Y: Any val]\n"
-        "  let b: Box[(X | Y)] = Box[(X | Y)]\n"
-        "class Second[X: Any val, Y: Any val]\n"
-        "  let b: Box[(X | Y)] = Box[(X | Y)]\n"
+        "class Hold[X: Any val, Y: Any val]\n"
+        "  let x: (X | Y)\n"
+        "  new create(x': (X | Y)) => x = x'\n"
         "actor Main\n"
-        "  new create(env: Env) =>\n" + u;
+        "  new create(env: Env) => f(None, None)\n"
+        "  fun f(" + u + ") => None\n";
 
       SCOPED_TRACE(src);
       TearDown();
       SetUp();
-      const char* errs[] = {"can't compile this type: the program also uses a "
-        "type that only differs from it in a '^', and that decides how a value "
-        "is stored", NULL};
-      DO(test_expected_errors(src.c_str(), "reach", errs));
+      TEST_COMPILE(src.c_str(), "ir");
+      EXPECT_EQ(count_holders(compile->reach, &opt, TK_TUPLETYPE), 1u);
+      EXPECT_EQ(count_holders(compile->reach, &opt, TK_UNIONTYPE), 1u);
     }
   }
 }

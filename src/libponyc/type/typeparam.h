@@ -15,6 +15,14 @@ PONY_EXTERN_C_BEGIN
 // type parameter it has passed.
 ast_t* typeparam_constraint(ast_t* typeparamref);
 
+/**
+ * Whether `bound`, the constraint or a bound of a type parameter, allows each
+ * type. It does if it's NULL or only limits the capability, as `#send` does.
+ * The body of a generic type or method can't tell whether a match on such a
+ * type is safe. The type arguments decide that, and reach checks it for them.
+ */
+bool typeparam_bound_allows_any_type(ast_t* bound);
+
 // The definition of the nominal type that `type` stands for, or NULL if it is a
 // union, an intersection or another type that isn't one nominal type. Looks
 // through aliases and viewpoints, and at the constraint of a type parameter. A
@@ -246,20 +254,15 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
  * The capabilities that a type argument for `typeparam`, a TK_TYPEPARAM, can
  * have. For a narrowing, these include each one for which its condition holds.
  * TODO(#7382): an intersection can give more than it allows.
- * TODO(#1931): this leaves out an iso^ or trn^ that ponyc accepts for an iso or
- * trn.
  */
 capset_t typeparam_capset(ast_t* typeparam);
 
 /**
  * Returns the capabilities that a type argument for `typeparam` (a
  * TK_TYPEPARAM) can have from its declared constraints, ignoring `iftype` and
- * guard narrowings. Adds `iso^` whenever `iso` is permitted (and vice versa),
- * and `trn^` whenever `trn` is permitted (and vice versa), under #1931.
- * Callers that also account for `iso` (#1931) and `iso!` on `tag`, and `trn`
- * (#1931) and `trn!` on `box`, expand the result with
- * `capset_permitted_members`. Returns CAPSET_NONE for an unsatisfiable
- * intersection constraint.
+ * guard narrowings. Callers that also account for `iso!` on `tag` and `trn!`
+ * on `box` expand the result with `capset_permitted_members`. Returns
+ * CAPSET_NONE for an unsatisfiable intersection constraint.
  */
 capset_t typeparam_permitted_capset(ast_t* typeparam);
 
@@ -287,8 +290,7 @@ bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
  *
  * - The lower bounds contain a union. The type argument can be any one of its
  *   elements, so T has to be a subtype of each of them, where a subtype of a
- *   union needs only one. An iso or trn element stands for iso^ or trn^ too,
- *   because a constraint accepts those as type arguments.
+ *   union needs only one.
  * - In a constraint check, the type parameter's capability is a set and its
  *   recorded changes have no conversion. The lower bounds keep the set, and a
  *   constraint check counts a set as met by any one of its members, so a caller

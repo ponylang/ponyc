@@ -24,9 +24,8 @@ union ^ Text: iso^ val tag
 intersection ^ Name: iso^ val tag
 intersection ^ Text: none
 [A] #send: iso val tag
-[A] #send^: iso^ val tag
+[A] #send^: val tag
 [A: #any] #any: iso trn ref val box tag
-[A: Text iso] #send iso^: false
 [A: Text iso] #send iso: true
 tuple: true
 tuple first: false

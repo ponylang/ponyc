@@ -1,6 +1,7 @@
-// The ^ that E2 has and A2 doesn't is inside three type aliases. Keep[A2, A2]
-// and Keep[A2, E2] share their code. The traces of tuple and plain have to find
-// a Two, which provides only T1[A2, E2], and follow its fields.
+// The ^ that E2 has and A2 doesn't is inside three type aliases, and
+// Keep[A2, A2] and Keep[A2, E2] are different types. The traces of tuple and
+// plain in a Keep[A2, E2] have to find a Two, which provides only T1[A2, E2],
+// and follow its fields.
 
 class X
 type A0 is (X iso, None)
@@ -10,8 +11,8 @@ type E1 is (E0, None)
 type A2 is (A1, None)
 type E2 is (E1, None)
 
-trait T2[A, B]
-trait T1[A, B] is T2[A, B]
+trait T2[A, B: #any*]
+trait T1[A, B: #any*] is T2[A, B]
 
 class One is T1[A2, A2]
 
@@ -23,7 +24,7 @@ primitive Text
   fun apply(i: USize): String =>
     recover String.>append("made at ").>append(i.string()) end
 
-class Keep[A, B]
+class Keep[A, B: #any*]
   var tuple: ((U8, T2[A, B]) | (U16, None)) = (U16(1), None)
   var plain: (T2[A, B] | String val | None) = None
 

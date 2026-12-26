@@ -1,0 +1,10 @@
+main.pony:11:16: type argument is outside its constraint
+    main.pony:11:22: C iso is not in constraint #alias: iso is not in constraint #alias
+main.pony:12:16: type argument is outside its constraint
+    main.pony:12:30: C iso is not in constraint #alias: iso is not in constraint #alias
+main.pony:13:16: type argument is outside its constraint
+    main.pony:13:30: C trn is not in constraint #alias: trn is not in constraint #alias
+main.pony:14:9: type argument is outside its constraint
+    main.pony:14:22: C iso is not in constraint C iso!: iso is not in constraint iso!
+main.pony:15:17: type argument is outside its constraint
+    main.pony:15:10: C iso^ is not in constraint #any: iso^ is not in constraint #any

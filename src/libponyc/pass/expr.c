@@ -947,7 +947,7 @@ static bool is_redundant(ast_t* member, ast_t* other, bool exact,
     return false;
 
   return typeexpr_drops_member(TK_UNIONTYPE, member, other, opt) &&
-    (!exact || is_subtype_constraint_exact_eph(member, other, opt));
+    (!exact || is_subtype_constraint(member, other, NULL, opt));
 }
 
 static void fold_union(pass_opt_t* opt, ast_t** astp, bool exact)

@@ -18,7 +18,7 @@ class val Both is (TakesTag & Sums)
 
 primitive Consumes
   fun apply[A: Array[U8] #any](a: A, both: (TakesTag & Sums)): U8 =>
-    both.f[A^](consume a)
+    both.f[A](consume a)
 
 actor Main
   new create(env: Env) =>

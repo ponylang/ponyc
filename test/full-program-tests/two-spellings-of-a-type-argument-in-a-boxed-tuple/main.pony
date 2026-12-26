@@ -1,10 +1,7 @@
-// A program has one type descriptor for `W[String iso]` and `W[String iso^]`,
-// but neither is a subtype of the other. A forwarding method that unboxes a
-// tuple must accept a tuple with either one. Don't reorder the calls in
-// `create`: the compiler must reach `W[String iso^]` in `Pair` before
-// `W[String iso]` in `ResultC.f`, and `W[String iso]` in `Take` before
-// `W[String iso^]` in `ParamC.f`.
-class val W[A: Any #any]
+// `W[String iso]` and `W[String iso^]` are different types, and this program
+// has both of them in tuples. A forwarding method that unboxes a tuple must
+// accept the tuple that the method behind it takes or returns.
+class val W[A: Any #any*]
 
 trait val Result
   fun f(): (Any val, Any val)

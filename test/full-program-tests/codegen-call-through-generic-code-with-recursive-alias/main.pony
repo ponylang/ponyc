@@ -1,12 +1,12 @@
-// Hold[X iso] and Hold[X iso^] share their code. R is recursive and holds an
-// iso, so the compiler can't list all forms of a T[A, R]. The call of name
-// still has to run the method of a V, and the trace of a Hold has to follow the
-// fields of a V and of the Data next to it.
+// R is recursive and holds an iso. The program uses
+// Hold[X iso] and Hold[X iso^]. The call of name has to run the method of a V,
+// and the trace of a Hold has to follow the fields of a V and of the Data next
+// to it.
 
 class X
 type R is (X iso | Array[R])
 
-trait T[A, B]
+trait T[A: #any*, B]
   fun name(): String
 
 class V is T[X iso^, R]
@@ -27,7 +27,7 @@ primitive Text
   fun apply(i: USize): String =>
     recover String.>append("made at ").>append(i.string()) end
 
-class Hold[A]
+class Hold[A: #any*]
   let t: ((U8, T[A, R], Data) | (U16, None, None))
   let plain: T[A, R]
 

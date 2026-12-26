@@ -1405,12 +1405,12 @@ TEST_F(RecursiveTypeAliasTest, TypeParameterWithCapabilityCirculatesUnchanged)
   // A capability or ^/! on the type parameter doesn't grow the type.
   TEST_COMPILE(
     "type L1[X: Any val] is (None | X | Array[L1[X val]])\n"
-    "type L2[X] is (None | X | Array[L2[X^]])\n"
+    "type L2[X: Any val] is (None | X | Array[L2[X^]])\n"
     "type L3[X] is (None | X | Array[L3[X!]])\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let a: L1[String] = None\n"
-    "    let b: L2[String ref] = None\n"
+    "    let b: L2[String] = None\n"
     "    let c: L3[String ref] = None\n"
     "    match a\n"
     "    | let x: Array[L1[String val]] => x.push(None)\n"

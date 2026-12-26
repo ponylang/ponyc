@@ -4,14 +4,14 @@
 class X
 class Y
 
-trait T[A]
+trait T[A: #any*]
   fun ref name(): String
 
 class IsY is T[Y iso]
   fun ref name(): String => "IsY"
 
 // A recursive alias that holds a ^.
-class B[A]
+class B[A: #any*]
 type Rec is (None | X iso^ | B[Rec])
 
 class IsRec is T[Rec]
@@ -29,7 +29,7 @@ class IsPlain[A] is T[Plain]
 class IsEph is T[Eph]
   fun ref name(): String => "IsEph"
 
-class G[A]
+class G[A: #any*]
 
 interface Pair[A, D]
   fun ref get(): (G[A] | G[D] | None)

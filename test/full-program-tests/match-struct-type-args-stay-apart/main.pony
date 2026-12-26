@@ -1,12 +1,12 @@
-// Each match has two structs that differ only in a type argument, one of them
-// with a ^, which the type descriptors leave out. The structs are different
-// types without the ^ too, so each value must reach its own case.
+// Each match has two structs that differ in a type argument, one of them with a
+// ^. The structs are different types without the ^ too, so each value must
+// reach its own case.
 class C
 class X
 class Y
 class Z
 
-struct S[A]
+struct S[A: #any*]
   var x: U64 = 7
 
 type SXY is S[(Y iso^ | X iso^)]

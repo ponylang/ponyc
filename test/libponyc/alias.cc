@@ -786,7 +786,7 @@ TEST_F(AliasTest, BareAliasedOnEphemeralAliasCombines)
   // S! is String iso, as P[S]! is.
   const char* src =
     "type S is String iso^\n"
-    "type P[T] is T\n"
+    "type P[T: #any*] is T\n"
     "primitive Q\n"
     "  fun f(x: S!): String iso^ => consume x\n"
     "  fun g(x: S!): P[S]! => consume x\n"
@@ -826,7 +826,7 @@ TEST_F(AliasTest, BareAliasedOnTupleAliasCombinesEachElement)
   // E! is (String iso, U8 val), as Q[String iso^]! is.
   const char* src =
     "type E is (String iso^, U8)\n"
-    "type Q[T] is (T, U8)\n"
+    "type Q[T: #any*] is (T, U8)\n"
     "primitive P\n"
     "  fun f(x: E!): Q[String iso^]! => consume x\n"
     "  fun g(x: Q[String iso^]!): E! => consume x";
@@ -866,7 +866,7 @@ TEST_F(AliasTest, CapAndModifierCombineOnNestedTupleElements)
     "type Inner is String iso^\n"
     "type Direct is ((String iso^, U8) | String ref)\n"
     "type Indirect is ((Inner, U8) | String ref)\n"
-    "type Param[X] is ((X, U8) | String ref)\n"
+    "type Param[X: #any*] is ((X, U8) | String ref)\n"
     "primitive P\n"
     "  fun f(x: Direct val!): ((String iso, U8) | String val) => consume x\n"
     "  fun g(x: Indirect val!): ((String iso, U8) | String val) =>\n"
@@ -920,7 +920,7 @@ TEST_F(AliasTest, CapAndModifierCombineAfterSubstitutingTupleElements)
   // The ! applies to each tuple element with the type argument in place:
   // (String iso^)^ is String iso^, and aliasing that gives String iso.
   const char* src =
-    "type P2[X] is ((X^, U8) | String ref)\n"
+    "type P2[X: #any*] is ((X^, U8) | String ref)\n"
     "primitive P\n"
     "  fun f(x: P2[String iso^] val!): ((String iso, U8) | String val) =>\n"
     "    consume x\n"
@@ -969,13 +969,13 @@ TEST_F(AliasTest, BareAliasedTwiceIsAliased)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-TEST_F(AliasTest, CapOnNestedBareModifiedAliasThenCombines)
+TEST_F(AliasTest, CapOnNestedBareModifiedAliasReplaces)
 {
-  // The iso applies to S first, and S's kept ! then aliases the result, as
-  // it does for the type parameter in P[S]!.
+  // The iso replaces the modifiers in the bodies. W iso is
+  // (String iso | Array[U8] iso), as W2 iso is, and G iso is String iso.
   const char* src =
     "type S is String iso^\n"
-    "type P[T] is T\n"
+    "type P[T: #any*] is T\n"
     "type W is (S! | Array[U8] iso)\n"
     "type W2 is (P[S]! | Array[U8] iso)\n"
     "type F is S!\n"
@@ -984,25 +984,25 @@ TEST_F(AliasTest, CapOnNestedBareModifiedAliasThenCombines)
     "  fun a(x: W iso): W2 iso => consume x\n"
     "  fun b(x: W2 iso): W iso => consume x\n"
     "  fun c(x: W iso): (String iso^ | Array[U8] iso^) => consume x\n"
-    "  fun d(): G iso => recover String end\n"
-    "  fun e(): String iso^ => d()";
+    "  fun d(x: G iso): String iso^ => consume x\n"
+    "  fun e(x: String iso): G iso^ => consume x";
 
   TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, CapOnNestedBareModifiedAliasSubstitutesFirst)
 {
-  // X is substituted before S[X] expands: S[String iso^] iso is String iso,
-  // and the kept ^ gives String iso^. V[String val] iso is
+  // W[String iso^] iso is (String iso | Array[U8] iso), because the iso
+  // replaces each modifier. V[String val] iso is
   // (String val | Array[U8] iso), not String iso! viewed through X.
   const char* src =
-    "type S[Y] is Y!\n"
-    "type W[X] is (S[X]^ | Array[U8] iso)\n"
+    "type S[Y: #any*] is Y!\n"
+    "type W[X: #any*] is (S[X]^ | Array[U8] iso)\n"
     "type T[Y] is Y->String iso\n"
     "type V[X] is (T[X]! | Array[U8] iso)\n"
     "primitive Q\n"
-    "  fun a(): W[String iso^] iso => recover String end\n"
-    "  fun a2(): (String iso^ | Array[U8] iso) => a()\n"
+    "  fun a(x: W[String iso^] iso): (String iso^ | Array[U8] iso^) =>\n"
+    "    consume x\n"
     "  fun b(x: V[String val] iso): (String val | Array[U8] iso!) => x";
 
   TEST_COMPILE(src);
@@ -1010,9 +1010,9 @@ TEST_F(AliasTest, CapOnNestedBareModifiedAliasSubstitutesFirst)
 
 TEST_F(AliasTest, CapOnNestedBareModifiedTupleAlias)
 {
-  // The val doesn't reach R's tuple elements, and R's kept ! aliases each.
+  // The val doesn't reach R's tuple elements, but it replaces the ! on R.
   const char* src =
-    "type R is (String iso^, U8)\n"
+    "type R is (String iso, U8)\n"
     "type W is (R! | Array[U8] iso)\n"
     "primitive Q\n"
     "  fun a(x: W val): ((String iso, U8) | Array[U8] val) => consume x\n"
@@ -1037,7 +1037,7 @@ TEST_F(AliasTest, BareModifiersApplyInnermostFirst)
 
 TEST_F(AliasTest, CapAndModifierReplaceOnNestedBareModifiedAlias)
 {
-  // W iso^ writes ^ with the capability, so it replaces S!'s kept !.
+  // W iso^ writes ^ with the capability, so it replaces the ! in S!.
   const char* src =
     "type S is String iso^\n"
     "type W is (S! | Array[U8] iso)\n"
@@ -1050,25 +1050,24 @@ TEST_F(AliasTest, CapAndModifierReplaceOnNestedBareModifiedAlias)
 
 TEST_F(AliasTest, CapOnNestedAliasWithItsOwnCapReplaces)
 {
-  // S val! writes ! with a capability, so the outer iso replaces val and
-  // the ! stays: String iso!.
+  // The outer iso replaces both the val and the !.
   const char* src =
     "type S is String iso^\n"
     "type W is (S val! | Array[U8] iso)\n"
     "primitive Q\n"
-    "  fun a(x: String tag): W iso => x";
+    "  fun a(x: W iso): (String iso^ | Array[U8] iso^) => consume x";
 
   TEST_COMPILE(src);
 }
 
 TEST_F(AliasTest, CapOnNestedBareModifiedAliasOnViewpointRight)
 {
-  // The capability applies under box->, to S, and S's kept ! then aliases
-  // the result: box->String iso is String tag.
+  // The capability applies under box->, to S, and replaces the !:
+  // box->String iso is String tag.
   const char* src =
     "type S is String iso^\n"
     "type W is (box->S! | Array[U8] iso)\n"
-    "type W2[T] is (box->T! | Array[U8] iso)\n"
+    "type W2[T: #any*] is (box->T! | Array[U8] iso)\n"
     "primitive Q\n"
     "  fun a(x: W iso): W2[S] iso => x\n"
     "  fun b(x: W2[S] iso): W iso => x";
@@ -1078,8 +1077,8 @@ TEST_F(AliasTest, CapOnNestedBareModifiedAliasOnViewpointRight)
 
 TEST_F(AliasTest, CapOnNestedBareModifiedAliasUnderTypeParamViewpoint)
 {
-  // The capability applies to R under X->, and R's kept ! then aliases the
-  // result: String ref->String iso! is String iso!.
+  // The capability applies to R under X->, and replaces the !:
+  // String ref->String iso is String iso.
   const char* src =
     "type R is String ref\n"
     "type D[X] is (X->R! | U8)\n"

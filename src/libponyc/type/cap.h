@@ -55,9 +55,10 @@ enum
 void cap_aliasing(token_id* cap, token_id* eph);
 
 /**
- * Whether the functions below that compare two capabilities treat iso and trn,
- * and each capability set that has one of them, as ephemeral on both sides, so
- * a ^ makes no difference. Returns the earlier value. This is only for
+ * Whether is_cap_sub_cap and is_cap_sub_cap_bound treat iso and trn, and each
+ * capability set that has one of them, as ephemeral on both sides, so a ^ makes
+ * no difference. It makes one to is_cap_sub_cap_constraint, which also compares
+ * type arguments. Returns the earlier value. This is only for
  * is_subtype_ignore_cap_and_eph_noting_guard.
  */
 bool cap_set_ignore_eph(bool ignore);
@@ -90,18 +91,11 @@ bool cap_has_iso_or_trn(token_id cap);
 
 /**
  * Every possible instantiation of sub is a member of the set of every possible
- * instantiation of super.
+ * instantiation of super. An iso^ is a member of #send* and #any*, but not of
+ * iso, #send or #any. The same goes for a trn^.
  */
 bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   token_id supalias);
-
-/**
- * Like is_cap_sub_cap_constraint, except that when `sub` is iso, trn, or a
- * capability set that includes either, ephemerality must match exactly (iso^
- * does not match iso, #send, or #any).
- */
-bool is_cap_sub_cap_constraint_exact_eph(token_id sub, token_id subalias,
-  token_id super, token_id supalias);
 
 /**
  * Check subtyping when matching type params.
@@ -257,11 +251,11 @@ ast_t* type_cap_pos(ast_t* type);
  */
 bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph);
 
-/** Whether a nominal type with this capability has, as a type argument, the
- * same runtime descriptor with a `^` and without one. That holds for iso and
- * trn, but not for iso! and trn!.
+/** Whether the compiler doesn't tell a nominal type with this capability as a
+ * type argument from the same type with a `^` in a match. That holds for iso
+ * and trn, but not for iso! and trn!.
  *
- * TODO(#8005): remove this when the descriptors differ.
+ * TODO(#8005): remove this when it does.
  */
 bool cap_descriptor_ignores_eph(token_id cap, token_id eph);
 
@@ -305,13 +299,6 @@ typedef struct cap_series_failure_t
 } cap_series_failure_t;
 
 /**
- * Whether a constraint with capability `cap` and no `^` also accepts that
- * capability with `^` as a type argument, where the `^` makes a difference.
- * True for iso and trn (ponylang/ponyc#1931).
- */
-bool cap_constraint_accepts_ephemeral(token_id cap);
-
-/**
  * Compare two references to the same type parameter. For each capability
  * that both starts allow, replay both sides' recorded changes from it and
  * compare the results with `cmp`.
@@ -324,11 +311,10 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 
 /**
  * Compare two references to the same type parameter as cap_series_compare does,
- * but only for the capabilities that its constraint permits, and for an iso^ or
- * trn^ type argument too. The starts can hold more: the smallest capability set
- * with both trn and box is #any. Returns false if the constraint permits none
- * of the capabilities. Both have to be typeparamrefs. Changes `fail` only when
- * the comparison fails for a type argument without `^`.
+ * but only for the capabilities that its constraint permits. The starts can
+ * hold more: the smallest capability set with both trn and box is #any. Returns
+ * false if the constraint permits none of the capabilities. Both have to be
+ * typeparamrefs.
  */
 bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   cap_series_failure_t* fail);
@@ -378,6 +364,13 @@ bool cap_series_empty(ast_t* type);
 bool cap_series_has_conversion(ast_t* type);
 
 /**
+ * Whether a type has a recorded conversion to a capability that keeps the `^`
+ * or the `!` before it, such as iso. A capability that was written on an alias
+ * (CAPENTRY_ALIAS) replaces them.
+ */
+bool cap_series_conversion_keeps_eph(ast_t* type);
+
+/**
  * Whether a type's recorded changes contain a view after its last conversion
  * (including when CAPENTRY_EPH entries follow that view).
  */
@@ -424,8 +417,9 @@ bool cap_series_has_view(ast_t* type);
 /**
  * Append copies of the recorded changes of `src` to `dst`, which the caller
  * owns, carrying over `src`'s starting ephemerality before any leading views
- * or ephemerality steps. Returns true when `src` has no changes or replaying
- * `dst` after appending succeeds, and false otherwise.
+ * or ephemerality steps. The changes of `src` replace those of `dst` if they
+ * start with a CAPENTRY_ALIAS. Returns true when `src` has no changes or
+ * replaying `dst` after appending succeeds, and false otherwise.
  */
 bool cap_series_append(ast_t* dst, ast_t* src);
 
@@ -468,10 +462,10 @@ bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
  * Whether two TK_TYPEPARAMREF nodes for a matched type parameter produce the
  * same capability and ephemerality across every capability either constraint
  * permits, or all CAPSET_ANY_STAR capabilities if either constraint is
- * unsatisfiable. Also tests `iso` (under #1931) and `iso!` when `tag` is
- * permitted, and `trn` (under #1931) and `trn!` when `box` is permitted,
- * keeping `iso!` distinct from `tag` and `trn!` distinct from `box`. Treats
- * equivalent recorded and unrecorded `!` or `^` changes as equal.
+ * unsatisfiable. Also tests `iso!` when `tag` is permitted and `trn!` when
+ * `box` is permitted, keeping `iso!` distinct from `tag` and `trn!` distinct
+ * from `box`. Treats equivalent recorded and unrecorded `!` or `^` changes as
+ * equal.
  */
 bool cap_param_equal(ast_t* a, ast_t* b);
 
@@ -597,9 +591,8 @@ int capset_members(capset_t set, cap_member_t* out);
 
 /**
  * Write the members of `set` into `out`, which has room for
- * CAP_PERMITTED_MEMBERS_MAX. Includes `iso` (#1931) and `iso!` when
- * CAPSET_TAG is in `set`, and `trn` (#1931) and `trn!` when CAPSET_BOX
- * is in `set`. Returns the number written.
+ * CAP_PERMITTED_MEMBERS_MAX. Includes `iso!` when CAPSET_TAG is in `set`, and
+ * `trn!` when CAPSET_BOX is in `set`. Returns the number written.
  */
 int capset_permitted_members(capset_t set, cap_member_t* out);
 
@@ -659,6 +652,8 @@ void type_set_eph(ast_t* type, token_id eph);
  * expression that makes the change. Nothing is recorded when the change
  * gives a concrete type without a trailing view the capability it already has,
  * or when `result` is a capability set equal to the type's capability.
+ * CAPENTRY_ALIAS also removes the earlier changes and the ephemerality, because
+ * a capability that was written on an alias replaces them.
  */
 void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   token_id op1, token_id op2, token_id in_eph, ast_t* pos);

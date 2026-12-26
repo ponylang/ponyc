@@ -66,54 +66,54 @@ class val Plain4 is Plain
 class val Plain5 is Plain
   fun plain(n: USize): USize => Array[U8].init(0, n).size()
 
-// Face[String iso] and Face[String iso^] have the same name. Face1 and Face2
-// are subtypes of only one of them, but ponyc records both primitives. So the
-// call through Face is a direct call to each of them, and the error is about
-// what they do.
-class val Wrap[X]
+// Face[String iso] and Face[String iso^] are two types. reach_first names the
+// first, but only the second has subtypes here, a Face1 and a Face2. The call
+// through Face is a direct call to each of them, and the error is about what
+// they do.
+class val Wrap[X: #any*]
 
-interface val Face[X]
+interface val Face[X: #any*]
   fun face(): USize
   fun g(): (Wrap[X] | None)
 
-primitive Face1[X]
+primitive Face1[X: #any*]
   fun face(): USize => Keep(Array[U8].init(0, 100))
   fun g(): (Wrap[X] | None) => None
 
-primitive Face2[X]
+primitive Face2[X: #any*]
   fun face(): USize => Keep(Array[U8].init(0, 200))
   fun g(): (Wrap[X] | None) => None
 
 // The same with a trait that they list through another trait.
-trait val TraitFace[X]
+trait val TraitFace[X: #any*]
   fun trait_face(): USize
   fun h(): (Wrap[X] | None)
 
-trait val SubTraitFace[X] is TraitFace[X]
+trait val SubTraitFace[X: #any*] is TraitFace[X]
 
-primitive TraitFace1[X] is SubTraitFace[X]
+primitive TraitFace1[X: #any*] is SubTraitFace[X]
   fun trait_face(): USize => Keep(Array[U8].init(0, 100))
   fun h(): (Wrap[X] | None) => None
 
-primitive TraitFace2[X] is SubTraitFace[X]
+primitive TraitFace2[X: #any*] is SubTraitFace[X]
   fun trait_face(): USize => Keep(Array[U8].init(0, 200))
   fun h(): (Wrap[X] | None) => None
 
 // The same with an intersection.
 
-interface val HiddenA[X]
+interface val HiddenA[X: #any*]
   fun hidden(x: U8, y: (U8 | None)): USize
   fun g(): (Wrap[X] | None)
 
 interface val HiddenB
   fun hidden(x: (U8 | None), y: U8): USize
 
-primitive Hidden1[X]
+primitive Hidden1[X: #any*]
   fun hidden(x: (U8 | None), y: (U8 | None)): USize =>
     Keep(Array[U8].init(0, 100))
   fun g(): (Wrap[X] | None) => None
 
-primitive Hidden2[X]
+primitive Hidden2[X: #any*]
   fun hidden(x: (U8 | None), y: (U8 | None)): USize =>
     Keep(Array[U8].init(0, 200))
   fun g(): (Wrap[X] | None) => None

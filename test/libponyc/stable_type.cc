@@ -238,7 +238,7 @@ TEST_F(StableTypeTest, IncompatibleIsectParameter)
 TEST_F(StableTypeTest, DoubleEphemeralInstantiation)
 {
   const char* src =
-    "class Generic[T]\n"
+    "class Generic[T: #any*]\n"
     "  fun get(f: {(): T^}): T =>\n"
     "    f()\n"
     "class A\n"
@@ -253,7 +253,7 @@ TEST_F(StableTypeTest, EphemeralInstantiationRespectsEphemeralUnions)
 {
   const char* src =
     "type Arg is (A iso | None)\n"
-    "class Generic[T]\n"
+    "class Generic[T: #any*]\n"
     "  fun get(f: {(): T^}): T =>\n"
     "    f()\n"
     "class A\n"
@@ -267,7 +267,7 @@ TEST_F(StableTypeTest, EphemeralInstantiationRespectsUnionsOfEphemerals)
 {
   const char* src =
     "type Arg is (A iso^ | None)\n"
-    "class Generic[T]\n"
+    "class Generic[T: #any*]\n"
     "  fun get(f: {(): T^}): T =>\n"
     "    f()\n"
     "class A\n"
@@ -1085,7 +1085,7 @@ TEST_F(StableTypeTest, GenericCallUnconsumableUnionParam)
 {
   const char* src =
     "primitive P\n"
-    "  fun g[A: Any #any](x: (U8 | A)) =>\n"
+    "  fun g[A: Any #any*](x: (U8 | A)) =>\n"
     "    None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -1098,7 +1098,7 @@ TEST_F(StableTypeTest, GenericCallUnconsumableUnionParam)
 TEST_F(StableTypeTest, SubtypeContravariantUnconsumableUnionParam)
 {
   const char* src =
-    "interface I[A: Any #any]\n"
+    "interface I[A: Any #any*]\n"
     "  fun apply(x: (U8 | A))\n"
     "class C\n"
     "  fun apply(x: U8) =>\n"
@@ -1211,7 +1211,7 @@ TEST_F(StableTypeTest, ReifyEphemeralIsectShouldCompile)
     "trait D\n"
     "type EphAB is (A iso^ & B iso^)\n"
     "primitive P\n"
-    "  fun make[T: Any #any](): T^ ? =>\n"
+    "  fun make[T: Any #any*](): T^ ? =>\n"
     "    error\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -1592,7 +1592,7 @@ TEST_F(StableTypeTest, CompatibleArrowIsectShouldCompile)
 TEST_F(StableTypeTest, ArrowOverReceiverWithModifiedTypeArgShouldCompile)
 {
   const char* src =
-    "class C[Dummy: Any #send, T: Any #send]\n"
+    "class C[Dummy: Any #send*, T: Any #send]\n"
     "  fun box check(v: this->T) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
@@ -2129,16 +2129,20 @@ TEST_F(StableTypeTest, GenericEphemeralTypeArgumentFieldAssignRejected)
 {
   const char* src =
     "class Inner\n"
-    "class Foo[A: Any #send]\n"
+    "class Foo[A: Any #send*]\n"
     "  var f: (A | None) = None\n"
     "primitive P\n"
     "  fun f[T: Inner #send](x: T) =>\n"
     "    let foo = Foo[T^]\n"
     "    foo.f = consume x\n";
 
-  const char* errs[] = {"Invalid type for field of assignment", NULL};
-  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
-  const char** frames[] = {frame, NULL};
+  const char* errs[] = {
+    "Invalid type for field of assignment: (A #send* | None val)",
+    "Invalid type for field of assignment: (T #send ^ | None val)", NULL};
+  const char* frame1[] = {"A has the capability #send*, so it can be "
+    "ephemeral. Use A! in place of A", NULL};
+  const char* frame2[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame1, frame2, NULL};
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 

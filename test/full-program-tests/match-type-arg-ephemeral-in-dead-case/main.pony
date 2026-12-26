@@ -1,20 +1,20 @@
-// The pattern type A is C iso^ here, which a pattern can't have, but no value
-// that reaches that case has the type. In all, the earlier cases take every
-// value. In rest, only a None reaches the case.
+// A can be an iso^, which a pattern can't have, so the last pattern has the
+// type A!. No value that reaches that case has the type. In all, the earlier
+// cases take every value. In rest, only a None reaches the case.
 class C
 
 primitive P
-  fun all[A](make: {(): (A^ | None)} val): String =>
+  fun all[A: #any*](make: {(): (A^ | None)} val): String =>
     match \exhaustive\ make()
     | let c: C tag => "C"
     | let n: None => "none"
-    | let a: A => "A"
+    | let a: A! => "A"
     end
 
-  fun rest[A](make: {(): (A^ | None)} val): String =>
+  fun rest[A: #any*](make: {(): (A^ | None)} val): String =>
     match make()
     | let c: C tag => "C"
-    | let a: A => "A"
+    | let a: A! => "A"
     else
       "else"
     end

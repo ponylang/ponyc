@@ -30,7 +30,7 @@ class ref StatefulContext[S, M]
   var sut: S
   var model: M
 
-  new ref create(sut': S^, model': M^) =>
+  new ref create(sut': S, model': M) =>
     sut = consume sut'
     model = consume model'
 

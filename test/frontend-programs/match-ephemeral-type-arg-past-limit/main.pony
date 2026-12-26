@@ -3,11 +3,11 @@
 // each type argument by itself. It needs no list if they differ only in a ^.
 class C
 class W[X]
-trait T[X]
+trait T[X: #any*]
 
-type Two[X] is (X, X)
-type Four[X] is (Two[X], Two[X])
-type Eight[X] is (Four[X], Four[X])
+type Two[X: #any*] is (X, X)
+type Four[X: #any*] is (Two[X], Two[X])
+type Eight[X: #any*] is (Four[X], Four[X])
 
 class Provides is T[(Eight[C iso], C iso, C ref)]
 class ProvidesAll[X] is T[(Eight[C iso^], C iso)]

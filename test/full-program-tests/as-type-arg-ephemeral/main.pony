@@ -5,7 +5,7 @@ class C
   var n: U64 = 0
 
 primitive P
-  fun f[A](make: {(): (A^ | None)} val): A^ ? =>
+  fun f[A: #any*](make: {(): (A^ | None)} val): A^ ? =>
     make() as A^
 
 actor Main

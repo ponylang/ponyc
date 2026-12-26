@@ -3,13 +3,13 @@ use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// Each union is stored in place as one tuple type. The first element of that
-// has the type from one of the union's tuple types, so a tuple of the other
-// type is recorded with a first element that isn't its own. Here the other type
-// has a C tag, and the recorded first element is the one beside the C ref.
-// Another actor could own a C tag and change it, so the garbage collector must
-// not follow its fields. Main prints which objects lost their fields to the
-// garbage collector while Main held them.
+// Most of these unions are stored in place as one tuple type. The first element
+// of that has the type from one of the union's tuple types, so a tuple of the
+// other type is recorded with a first element that isn't its own. Here the
+// other type has a C tag, and the recorded first element is the one beside the
+// C ref. Another actor could own a C tag and change it, so the garbage
+// collector must not follow its fields. Main prints which objects lost their
+// fields to the garbage collector while Main held them.
 //
 // Three objects are different. The tuple of the one "boxed as a bare type" is
 // boxed before it's in the union, so its own type is recorded. The two "beside
@@ -35,7 +35,7 @@ class C
 
 class X
 
-interface Alias[A]
+interface Alias[A: #any*]
   fun f(a: A!)
 
 interface TakesIso
@@ -55,21 +55,21 @@ type ByEphemeral is ((Ephemeral, C ref) | (Aliased, C tag))
 // A bare type is a subtype of Pointer[None].
 type AsPointer is ((Pointer[None] tag, C ref) | (Plain, C tag))
 
-// Alias[X iso^] has the same method as TakesIso, but Alias[X iso] doesn't. If
-// the ^ doesn't count, OfAlias and OfAliasEphemeral are the same. So a Moved
-// tuple can be recorded as an OfAlias, be held as an OfAliasEphemeral, and move
-// from there to an OfTakesIso.
+// Alias[X iso^] has the same method as TakesIso, but Alias[X iso] doesn't. So
+// OfAliasEphemeral and OfTakesIso are the same type, and OfAlias is another
+// one. A Moved and a MovedOn are boxed, and a tuple can move from one to the
+// other.
 type OfAlias is @{(Alias[X iso]): None}
 type OfAliasEphemeral is @{(Alias[X iso^]): None}
 type OfTakesIso is @{(TakesIso): None}
 type Moved is ((OfAlias, C ref) | (OfAliasEphemeral, C tag))
 type MovedOn is ((OfAlias, C ref) | (OfTakesIso, C tag))
 
-// This is stored as the same tuple type as a Moved. Main names it first, so the
-// compiler sees it before it sees a Moved.
-type StoredAsMoved is ((OfAlias, C ref) | (OfAlias, C tag))
+// Main names this first, so the compiler sees (OfAlias, C ref) before it sees a
+// Moved.
+type StoredInPlace is ((OfAlias, C ref) | (OfAlias, C tag))
 
-// The inner tuples have a U8, so no other union is stored as one of them.
+// The inner tuples have a U8, so they are no other union's tuples.
 type Nested is
   ((U8, (OfAlias, C ref, U8)) | (U8, (OfAliasEphemeral, C tag, U8)))
 type NestedMovedOn is
@@ -77,8 +77,8 @@ type NestedMovedOn is
 
 actor Main
   let _env: Env
-  let _stored_as_moved: Array[(StoredAsMoved | None)] =
-    _stored_as_moved.create()
+  let _stored_in_place: Array[(StoredInPlace | None)] =
+    _stored_in_place.create()
   let _by_ephemeral: Array[(ByEphemeral | None)] = _by_ephemeral.create()
   let _as_pointer: Array[(AsPointer | None)] = _as_pointer.create()
   let _of_literal: Array[Holder] = _of_literal.create()
@@ -100,9 +100,9 @@ actor Main
     let pointer_in_place: AsPointer = (Pointer[None], C(64))
     _as_pointer.push(pointer_in_place)
 
-    let stored_as_moved: StoredAsMoved =
+    let stored_in_place: StoredInPlace =
       (@{(a: Alias[X iso]) => None}, C(512))
-    _stored_as_moved.push(stored_as_moved)
+    _stored_in_place.push(stored_in_place)
 
     let of_takes_iso: OfTakesIso = @{(t: TakesIso) => None}
     let moved: Moved = (of_takes_iso, C(128))
@@ -144,11 +144,11 @@ actor Main
     print("beside a pointer", freed, 32)
     print("beside a pointer, stored in place", freed, 64)
     print("recorded as another bare type than the lambda's own", freed, 16)
-    print("moved from the union that it's recorded for", freed, 128)
+    print("moved to an equivalent union", freed, 128)
     print("the same in a nested tuple", freed, 256)
     let held = _by_ephemeral.size() + _as_pointer.size() + _of_literal.size() +
       _moved_on.size() + _nested.size() + _unused.size() +
-      _stored_as_moved.size()
+      _stored_in_place.size()
     _env.out.print(held.string() + " held")
 
   fun print(name: String, freed: I32, bit: I32) =>

@@ -150,11 +150,12 @@ ast_t* type_one_word_or_none(ast_t* type);
  * - One that has a type_one_word_or_none, by that word.
  * - One with a tuple that includes all other members, by a tuple. A member
  *   includes another one if that's a subtype of it, whatever the capabilities
- *   of the elements are, and whether a ^ is anywhere in the types or not. Each
- *   element is the union of what the members have there: ((C ref, U8) |
- *   (C val, U8)) is stored as ((C ref | C val), U8). A struct and a bare type
- *   can't be in a union, so where a member has one, the element has the type
- *   from the tuple that includes the others.
+ *   of the elements are, and whether they have a ^ or not. A ^ in a type
+ *   argument counts, because it makes another type. Each element is the union
+ *   of what the members have there: ((C ref, U8) | (C val, U8)) is stored as
+ *   ((C ref | C val), U8). A struct and a bare type can't be in a union, so
+ *   where a member has one, the element has the type from the tuple that
+ *   includes the others.
  *
  * A union that stays a pointer keeps its members. If one of them is a union
  * that would be a tuple by itself, or for which that's undecided, its members

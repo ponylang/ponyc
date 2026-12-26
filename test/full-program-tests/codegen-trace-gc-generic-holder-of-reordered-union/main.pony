@@ -1,11 +1,10 @@
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()
 
-// Hold[X iso] and Hold[X iso^] share their code, and its traces have the types
-// of only one of them. Hold[X iso] holds a Box[(X iso | None)], and
-// Hold[X iso^] a Box[(None | X iso^)]. The traces still have to follow the
-// fields of each Box, plain and in a tuple. A match on the tuple's element can
-// miss a Box of one of the two, so the test uses the finalizer of Mark.
+// Hold[X iso] holds a Box[(X iso | None)], and Hold[X iso^] a
+// Box[(None | X iso^)]. The trace of each has to follow the fields of each Box,
+// plain and in a tuple. The test uses the finalizer of Mark to find a Box that
+// was freed.
 
 class X
 
@@ -14,7 +13,7 @@ class X
 class Mark
   fun _final() => @pony_exitcode(1)
 
-class Box[A: Any #any]
+class Box[A: Any #any*]
   let mark: Mark = Mark
   let s: String
   new create(i: USize) => s = Text(i)
@@ -27,7 +26,7 @@ primitive Text
   fun apply(i: USize): String =>
     recover String.>append("made at ").>append(i.string()) end
 
-class Hold[A: Any #any]
+class Hold[A: Any #any*]
   let plain: (Box[(A | None)] | Other)
   let tuple: ((None, (Box[(A | None)] | Other)) | None)
 

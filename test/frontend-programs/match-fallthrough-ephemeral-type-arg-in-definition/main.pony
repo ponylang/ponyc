@@ -3,14 +3,14 @@
 // that isn't unique. The ^ that decides whether the two types match comes from
 // a definition.
 class C
-class G[X]
+class G[X: #any*]
 
-trait T[X]
+trait T[X: #any*]
   fun ref me(): Any ref
 
 type Iso is C iso^
 
-trait T2[X] is T[X]
+trait T2[X: #any*] is T[X]
 
 class Eph is T[C iso^]
   fun ref me(): Any ref => this
@@ -24,16 +24,16 @@ class Deep is T2[Iso]
 class Generic[X] is T2[(Iso | X)]
   fun ref me(): Any ref => this
 
-class Bang[X] is T[X!]
+class Bang[X: #any*] is T[X!]
   fun ref me(): Any ref => this
 
-class NestedBang[X, Y] is T[(G[X!], Y)]
+class NestedBang[X: #any*, Y] is T[(G[X!], Y)]
   fun ref me(): Any ref => this
 
 interface WithEph
   fun g(): G[C iso^]
 
-interface WithArg[X]
+interface WithArg[X: #any*]
   fun g(): G[X]
 
 class InInterface is T[WithEph]

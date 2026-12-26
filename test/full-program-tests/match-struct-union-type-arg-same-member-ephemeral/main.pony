@@ -1,14 +1,14 @@
-// T is an I, so S[(T iso | I iso)] and S[I iso] are the same type. Holder
-// makes the compiler meet S[(T iso^ | I iso^)] first, which has the same type
-// descriptor as S[(T iso | I iso)]. The pattern must match that struct:
-// without it, the value would go to the case for S[String] and be read as one.
+// T is an I, so S[(T iso | I iso)] and S[I iso] are the same type. Holder makes
+// the compiler meet S[(T iso^ | I iso^)] first, which is another type. The
+// pattern must match the struct without the ^: otherwise, the value would go to
+// the case for S[String] and be read as one.
 trait I
 class T is I
   let n: U64 = 0x4141414141
 
-struct S[A]
-  var v: A
-  new create(v': A) => v = consume v'
+struct S[A: #any*]
+  var v: A!
+  new create(v': A!) => v = consume v'
 
 class Holder[A: Any #any]
   let arr: Array[S[(A^ | I iso^)]] = Array[S[(A^ | I iso^)]]

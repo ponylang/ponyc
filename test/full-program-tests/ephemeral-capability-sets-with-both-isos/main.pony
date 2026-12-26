@@ -58,12 +58,12 @@ class Box[A: Item #any*]
 
 // Each reification of a method has its own code, for the other sets too.
 primitive IsEphemeralPlain
-  fun apply[A: Item #any](): Bool =>
+  fun apply[A: Item #any*](): Bool =>
     iftype A <: Item iso^ then true else false end
 
 // So does the type of a lambda in it.
 primitive IsEphemeralInALambda
-  fun apply[A: Item #any](): Bool =>
+  fun apply[A: Item #any*](): Bool =>
     {(): Bool => iftype A <: Item iso^ then true else false end}()
 
 class Label[A: Item #any*]

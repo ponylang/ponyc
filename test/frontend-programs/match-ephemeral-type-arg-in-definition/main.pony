@@ -1,18 +1,19 @@
 // Except in the last two matches of P, only a ^ in a type argument keeps the
-// operand from providing the pattern. A match can't tell a T[C iso] from a
-// T[C iso^], so it could take an object as a type that it doesn't have.
+// operand from providing the pattern. The compiler doesn't tell a T[C iso] from
+// a T[C iso^] in a match, so it could take an object as a type that it doesn't
+// have.
 class C
 
-class G[X]
+class G[X: #any*]
   new create() => None
 
-trait T[X]
+trait T[X: #any*]
 
 interface I[X]
   fun i(x: G[X])
 
 type Iso is C iso^
-type Aliased[X] is X!
+type Aliased[X: #any*] is X!
 
 class Eph is T[C iso^]
 class Plain is T[C iso]
@@ -21,7 +22,7 @@ class InAlias is T[Iso]
 class InUnion is T[(C iso^ | U8)]
 class InTuple is T[(C iso^, U8)]
 class Nested is T[G[C iso^]]
-class Bang[X] is T[X!]
+class Bang[X: #any*] is T[X!]
 class Same[X] is T[X]
 
 trait Sub is T[C iso^]
@@ -30,13 +31,13 @@ class Deep is Sub
 class Fits
   fun i(x: G[C iso^]) => None
 
-trait WithConstraint[X]
+trait WithConstraint[X: #any*]
   fun m[Y: G[X]]()
 
 class Constrained is WithConstraint[C iso^]
   fun m[Y: G[C iso^]]() => None
 
-interface Two[X, Y]
+interface Two[X, Y: #any*]
   fun two(): (G[X] | G[Y])
 
 primitive P
@@ -68,8 +69,8 @@ primitive P
   fun aliased_arg(x: (Bang[C iso^] | None)) =>
     match x | let y: T[C iso^] => None end
 
-  // Bang[C iso] and Bang[C iso^] are one type at run time, and Bang[C iso^]
-  // provides T[C iso].
+  // The compiler doesn't tell Bang[C iso] from Bang[C iso^] in a match, and
+  // Bang[C iso^] provides T[C iso].
   fun aliased_plain_arg(x: (Bang[C iso] | None)) =>
     match x | let y: T[C iso] => None end
 

@@ -3,9 +3,9 @@
 class X
 class Y
 
-struct S[A]
-  var v: A
-  new create(v': A) => v = consume v'
+struct S[A: #any*]
+  var v: A!
+  new create(v': A!) => v = consume v'
 
 primitive P
   fun f(x: ((S[(Y iso | X iso)] ref, U8) | (S[String] ref, U8))): String =>

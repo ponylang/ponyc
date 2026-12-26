@@ -1,22 +1,23 @@
-// A C iso^ and a C iso in a type argument have one type descriptor, so a match
-// can't tell a G[C iso] from a G[C iso^]. With a pattern that takes one as the
-// other, a program can get two iso references to one object.
+// The compiler doesn't tell a G[C iso] from a G[C iso^] in a match yet
+// (ponylang/ponyc#8005).
+// With a pattern that takes one as the other, a program could get two iso
+// references to one object.
 class C
 
-class G[X]
+class G[X: #any*]
   new create() => None
 
-actor A[X]
+actor A[X: #any*]
   new create() => None
 
-primitive R[X]
+primitive R[X: #any*]
 
-trait T[X]
+trait T[X: #any*]
 
-class K[X] is T[X]
+class K[X: #any*] is T[X]
   new create() => None
 
-interface J[X]
+interface J[X: #any*]
   fun j(x: G[X]): None
 
 class M[X]

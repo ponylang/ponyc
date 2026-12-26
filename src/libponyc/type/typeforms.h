@@ -17,14 +17,16 @@ PONY_EXTERN_C_BEGIN
 
 /**
  * The forms of a pair of types. A form of a type has or doesn't have a `^` on
- * each iso or trn type inside its type arguments. All forms of a type have one
- * runtime descriptor (ponylang/ponyc#8005), so a match can't tell them apart.
+ * each iso or trn type inside its type arguments. Each form has its own runtime
+ * descriptor, but the compiler doesn't tell them apart in a match yet
+ * (ponylang/ponyc#8005).
  *
- * An `iso!` or a `trn!` stays as it is, because its descriptor is another one.
+ * An `iso!` or a `trn!` stays as it is, because the compiler does tell it from
+ * the others in a match.
  * A type parameter in a type argument varies only if it is written with a `^`.
  *
- * TODO(#8005): when types that differ only in such a `^` have different
- * descriptors, remove typeforms.c and typeforms.h, and what needs them:
+ * TODO(#8005): let a match tell the forms apart. Then remove typeforms.c and
+ * typeforms.h, and what needs them:
  * - type_form_key, but gentrace.c needs it as long as it has shared_types.
  * - overlap.c: other_form_sub, clear_own_eph, closed_shared and the keys that
  *   closed_sub makes for it, blind_query, BLIND_BUDGET, settle_closed_parts,
@@ -38,9 +40,16 @@ PONY_EXTERN_C_BEGIN
  *   deny_concrete_eph_apart, deny_isect_operand, deny_isect_pattern,
  *   matchtype_denied_by_eph, MODE_EPH_NOT_APART, and the functions that only
  *   these use.
- * - cap.c: cap_descriptor_ignores_eph.
- * - reach.c: is_subtype_in_any_form and what needs it, EDGE_CALLS,
- *   report_shared_default and check_shared_defaults.
+ * - cap.c: cap_descriptor_ignores_eph. Also check if union_stored_as_tuple in
+ *   reify.c still needs cap_set_ignore_eph.
+ * - reach.c: is_subtype_in_any_form and what needs it, and EDGE_CALLS. Then
+ *   the reach_matches check in bare_lambda_forms_match in genfun.c.
+ * - The errors for two types that have one name and differ in a ^, which
+ *   nothing gets now: add_union_storage, check_union_storage,
+ *   report_shared_default and check_shared_defaults in reach.c, the comparison
+ *   in reach_export in genexe.cc, and report_conflicting_trace in gentrace.c.
+ *   MATCHTYPE_DENY_EPH in genmatch.c, if a pattern's type is always checked
+ *   before.
  * - gentrace.c: takes_fallback and what its TODO names, if nothing else sets
  *   any_typeargs_differ in reach_t. Also the loop in iface_match, and
  *   reach_has_subtype in object_leaf_live, which becomes reach_matches.

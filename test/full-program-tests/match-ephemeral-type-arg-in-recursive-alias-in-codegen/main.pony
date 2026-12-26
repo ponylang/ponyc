@@ -2,8 +2,9 @@
 // with and without a ^. The capabilities fit, so the error comes only when the
 // compiler generates the match.
 class X
-type Rec[A] is (A | Array[Rec[A]])
-trait T[A]
+class Many[A: #any*]
+type Rec[A: #any*] is (A | Many[Rec[A]])
+trait T[A: #any*]
 
 class K is T[Rec[X iso^]]
 

@@ -1,11 +1,11 @@
 // A member of each intersection is an alias for another intersection, and the
-// methods of both of its members reject the type argument. ponyc records the
-// receiver as a subtype of only one type, HasName, SendHasName or
-// RecursiveHasName, which is in the inner intersection. In Names and Send, the
-// types with iso and iso^ as type arguments have the same name. In Recursive,
-// the check goes through six pairs of types before it gets back to the first
-// one. The receiver's method has to run.
-class val Wrap[X]
+// methods of both of its members reject the type argument. The receiver's
+// method has to run. In Recursive, ponyc records the receiver as a subtype of
+// only RecursiveHasName, which is in the inner intersection, because the check
+// goes through six pairs of types before it gets back to the first one. In
+// Names and Send, the program uses each generic type with an iso and with an
+// iso^ as the type argument.
+class val Wrap[X: #any*]
   new val create() => None
 
 interface val Named
@@ -15,17 +15,17 @@ interface val HasName
   fun k[T: Named](t: T): String
   fun g(): U32
 
-interface val HasNameAndWrap[X]
+interface val HasNameAndWrap[X: #any*]
   fun k[T: Named](t: T): String
   fun h(): (Wrap[X] | None)
 
-interface val TakesAny[X]
+interface val TakesAny[X: #any*]
   fun k[T: Any val](t: T): String
   fun i(): (Wrap[X] | None)
 
-type NeedsName[X] is (HasName & HasNameAndWrap[X])
+type NeedsName[X: #any*] is (HasName & HasNameAndWrap[X])
 
-class val Receiver[X]
+class val Receiver[X: #any*]
   new val create() => None
   fun k[T: Any val](t: T): String => "ran"
   fun g(): U32 => 1
@@ -48,17 +48,17 @@ interface tag SendHasName
   be k[T: Named](t: T)
   fun tag g(): U32
 
-interface tag SendHasNameAndWrap[X]
+interface tag SendHasNameAndWrap[X: #any*]
   be k[T: Named](t: T)
   fun tag h(): (Wrap[X] | None)
 
-interface tag SendTakesAny[X]
+interface tag SendTakesAny[X: #any*]
   be k[T: Any val](t: T)
   fun tag i(): (Wrap[X] | None)
 
-type SendNeedsName[X] is (SendHasName & SendHasNameAndWrap[X])
+type SendNeedsName[X: #any*] is (SendHasName & SendHasNameAndWrap[X])
 
-actor SendReceiver[X]
+actor SendReceiver[X: #any*]
   let _out: OutStream
 
   new create(out: OutStream) =>

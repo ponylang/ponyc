@@ -3,10 +3,10 @@ use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// K provides T[C iso^], and T[C iso^] and T[C iso] are one type at run time. An
-// Item holds a K only as a tag, and an L as a val. The send and the receive have
-// to agree on that, so that no actor frees a K, or the field of an L, that is
-// still in use. If one does, the finaliser changes the exit code.
+// K provides T[C iso^], which is another type than T[C iso]. An Item holds a K
+// only as a tag, and an L as a val. The send and the receive have to agree on
+// that, so that no actor frees a K, or the field of an L, that is still in use.
+// If one does, the finaliser changes the exit code.
 class C
 
 primitive Freed
@@ -18,7 +18,7 @@ primitive Freed
 class val Watched
   fun _final() => Freed()
 
-trait T[A]
+trait T[A: #any*]
 
 class K is T[C iso^]
   fun _final() => Freed()
@@ -42,7 +42,7 @@ actor Holder
 
 actor Main
   let _holder: Holder = Holder
-  // Both types are in the program, so they share a descriptor.
+  // With a T[C iso^] in the program too, a K still isn't a T[C iso].
   let _eph: (T[C iso^] | None) = None
   let _items: Array[Item] = Array[Item]
 

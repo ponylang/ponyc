@@ -3,12 +3,11 @@ use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// G is used with X iso and with X iso^, so the program takes the fallback in
-// tracing (takes_fallback in gentrace.c), and both use the same code for its
-// methods. Box[A!] is another type in each: A! is X tag in G[X iso] and X iso
-// in G[X iso^]. So the tuple that one of them makes has a bare type of the
-// other one. The garbage collector still has to find the member that the tuple
-// is held as, keep the fields of a C ref, and not follow those of a C tag. Main
+// Box is used with types that ponyc can't compare (Two and Three below), so the
+// program takes the fallback in tracing. Box[A!] is another type in G[X iso]
+// than in G[X iso^]: A! is X tag in the first and X iso in the second. The
+// garbage collector has to find the member that a tuple with a bare lambda is
+// held as, keep the fields of a C ref, and not follow those of a C tag. Main
 // prints which objects lost their fields to the garbage collector while Main
 // held them.
 
@@ -30,12 +29,13 @@ class C
 
 class X
 
-class Box[A]
-  var a: (A | None) = None
+class Box[A: #any*]
+  var a: (A! | None) = None
 
-type Bare[A] is @{(Box[A!]): None}
-type AsRef[A] is ((Bare[A], C ref) | (@{(U8, U8): None}, C tag))
-type AsTag[A] is ((@{(Box[A!]): None}, C tag) | (@{(U8, U8): None}, C ref))
+type Bare[A: #any*] is @{(Box[A!]): None}
+type AsRef[A: #any*] is ((Bare[A], C ref) | (@{(U8, U8): None}, C tag))
+type AsTag[A: #any*] is
+  ((@{(Box[A!]): None}, C tag) | (@{(U8, U8): None}, C ref))
 
 // The types of an AsRef[X iso] and an AsRef[X iso^], written outside of generic
 // code.
@@ -47,7 +47,7 @@ type OfEphemeral is
 type ByCapability is
   ((@{(X iso): None}, C ref) | (@{(X ref): None}, C tag))
 
-class G[A]
+class G[A: #any*]
   var held: (AsRef[A] | None) = None
 
   fun as_ref(bit: I32): AsRef[A] => (@{(x: Box[A!]) => None}, C(bit))
@@ -67,6 +67,9 @@ actor Main
 
   new create(env: Env) =>
     _env = env
+    Box[Two]
+    Box[Mid]
+    Box[Three]
     @pony_exitcode(0x100000)
     _ref_iso = G[X iso].as_ref(1)
     _ref_ephemeral = G[X iso^].as_ref(2)
@@ -110,3 +113,22 @@ actor Main
   fun print(name: String, freed: I32, bit: I32) =>
     _env.out.print(name + ": " +
       if (freed and bit) == 0 then "kept" else "freed" end)
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

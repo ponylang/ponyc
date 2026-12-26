@@ -1,6 +1,5 @@
-// The type arguments of the calls are checked as an X tag. When A is an X iso^,
-// they are an X val for the methods that `ponyc` compiles, which isn't in the
-// constraint. The method still has to be compiled.
+// The type arguments of the calls are a view of an alias of A, which is an
+// X tag. The bare method has to be compiled for them.
 class X
 
 trait TakesTag
@@ -23,5 +22,5 @@ class Calls
 actor Main
   new create(env: Env) =>
     let calls: Calls val = recover Calls end
-    env.out.print(calls.val_view[X iso^](Both).string())
-    env.out.print(calls.this_view[X iso^](Both).string())
+    env.out.print(calls.val_view[X iso](Both).string())
+    env.out.print(calls.this_view[X iso](Both).string())

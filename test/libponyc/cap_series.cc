@@ -45,6 +45,19 @@ protected:
     const char* const* fns);
   void ephemeral_error_frames(const char* src, const char* err,
     const char** eph_frames, const char** no_eph_frames);
+
+  // The lower bound of `typeparamref` as ponyc prints it, or "none".
+  std::string lower_bound(ast_t* typeparamref)
+  {
+    ast_t* lower = typeparam_lower(typeparamref, &opt);
+
+    if(lower == NULL)
+      return "none";
+
+    std::string printed = ast_print_type(lower, opt.strtab);
+    ast_free_unattached(lower);
+    return printed;
+  }
 };
 
 
@@ -2596,7 +2609,7 @@ TEST_F(CapSeriesTest, ConcreteSameCapConversionTerminatesTrailingView)
   ASSERT_TRUE(cap_series_ends_in_view(s_type));
   ASSERT_EQ(TK_ISO, type_cap(s_type));
 
-  type_convert(s_type, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
+  type_convert(s_type, CAPENTRY_CONSUME, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
     s_type);
   ASSERT_FALSE(cap_series_ends_in_view(s_type));
   ASSERT_EQ(TK_ISO, type_cap(s_type));
@@ -2614,7 +2627,7 @@ TEST_F(CapSeriesTest, StripEphemeralBetweenViewsStaysNonEphemeral)
 {
   const char* ok_src =
     "type Eph[X: Any #any] is X^\n"
-    "type Aliased[X: Any #any] is X!\n"
+    "type Aliased[X: Any #any*] is X!\n"
     "class Outer\n"
     "  var f: Aliased[Eph[iso->String ref]]\n"
     "  new create(s: String iso) => f = consume s\n"
@@ -2647,7 +2660,7 @@ TEST_F(CapSeriesTest, StripEphemeralBetweenViewsStaysNonEphemeral)
 
   const char* bad_src =
     "type Eph[X: Any #any] is X^\n"
-    "type Aliased[X: Any #any] is X!\n"
+    "type Aliased[X: Any #any*] is X!\n"
     "class Outer\n"
     "  var f: Aliased[Eph[iso->String ref]]\n"
     "  new create(s: String iso) => f = consume s\n"
@@ -4640,172 +4653,221 @@ TEST_F(CapSeriesTest, MultiHopAliasedUnionConstraintConsumeRejected)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-TEST_F(CapSeriesTest, AliasedChainLowerBoundIsoRejected)
+TEST_F(CapSeriesTest, AliasedLowerBoundValid)
 {
-  const char* src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T: A iso, U: T!](a: A tag): U => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, AliasedChainLowerBoundTrnRejected)
-{
-  const char* src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T: A trn, U: T!](a: A box): U => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, AliasedChainLowerBoundIsectRejected)
-{
-  const char* src =
+  // T's type argument can't be an iso^ or a trn^, so T! can't be an iso or a
+  // trn. The first four are the programs of ponylang/ponyc#7932.
+  const char* prelude =
     "interface I\n"
     "class A is I\n"
-    "primitive P\n"
-    "  fun bad[T: (A iso & I #any), U: T!](a: A tag): U => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, DirectAliasedLowerBoundIsoRejected)
-{
-  const char* src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T: A iso](a: A tag): T! => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, DirectAliasedLowerBoundTrnRejected)
-{
-  const char* src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T: A trn](a: A box): T! => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, DirectAliasedLowerBoundSendRejected)
-{
-  const char* src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T: A #send](a: A val): T! => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, DirectAliasedLowerBoundAnyRejected)
-{
-  const char* src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T: A #any](a: A trn): T! => consume a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, AliasWrappedChainLowerBoundRejected)
-{
-  const char* src =
-    "class A\n"
     "type Aliased[X: Any #any] is X!\n"
-    "primitive P\n"
-    "  fun bad[T: A iso, U: Aliased[T]](a: A tag): U => a\n";
+    "primitive P\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  const char* fns[] = {
+    "  fun f[T: A iso](a: A iso): T! => consume a\n",
+    "  fun f[T: A trn](a: A trn): T! => consume a\n",
+    "  fun f[T: A #send](a: A iso): T! => consume a\n",
+    "  fun f[T: A iso](a: A iso): ref->(T!) => consume a\n",
+    "  fun f[T: A iso](a: A tag): T! => a\n",
+    "  fun f[T: A iso](a: A ref): T! => a\n",
+    "  fun f[T: A trn](a: A box): T! => a\n",
+    "  fun f[T: A #send](a: A val): T! => a\n",
+    "  fun f[T: A #any](a: A trn): T! => consume a\n",
+    "  fun f[T: A iso, U: T!](a: A tag): U => a\n",
+    "  fun f[T: A trn, U: T!](a: A box): U => a\n",
+    "  fun f[T: (A iso & I #any), U: T!](a: A tag): U => a\n",
+    "  fun f[T: A iso, U: Aliased[T]](a: A tag): U => a\n",
+    "  fun f[T: A iso, U: (T! & I #any)](a: A tag): U => a\n"
+  };
+
+  for(const char* fn : fns)
+  {
+    SCOPED_TRACE(fn);
+    TearDown();
+    SetUp();
+    std::string src = std::string(prelude) + fn;
+    TEST_COMPILE(src.c_str());
+  }
 }
 
-TEST_F(CapSeriesTest, AliasedChainIsectLowerBoundRejected)
+TEST_F(CapSeriesTest, AliasedLowerBoundWithAViewOrAConversion)
 {
-  const char* src =
+  // Each is the A tag that an aliased A iso is, or the A box that an aliased
+  // A trn is. A view of an A iso through ref is an A iso, not an A iso^.
+  const char* fns[] = {
+    "fun f[T: A iso](a: A tag): Id[T] iso ! => a",
+    "fun f[T: (A iso & I #any)](a: A tag): Id[T] iso ! => a",
+    "fun f[T: A iso](a: A tag): ref->(T!) => a",
+    "fun f[T: A iso](a: A tag): Aliased[ref->T] => a",
+    "fun f[T: A #any](a: A tag): ref->(Id[T] iso !) => a",
+    "fun f[T: A trn](a: A val): ref->(T!) => a",
+    "fun f[T: A trn](a: A trn): ref->(T!) => consume a",
+    "fun f[T: A iso](g: {(): A iso}): ref->T => g()",
+    "fun f[T: A trn](g: {(): A trn}): ref->T => g()",
+    "fun f[T, U](a: A tag): (U! | None) =>\n"
+      "    iftype (T, U) <: (A iso^, T!) then a else None end"
+  };
+
+  for(const char* fn : fns)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "interface I\n"
+      "class A is I\n"
+      "type Id[X: Any #any] is X\n"
+      "type Aliased[X: Any #any] is X!\n"
+      "primitive P\n"
+      "  ") + fn + "\n";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+
+  // An aliased A iso^ is an A iso, and the A tag can be another alias of it.
+  // An A iso isn't the A iso^ that ref->T is for one.
+  const char* star_fns[] = {
+    "fun f[T: A #send*](a: A tag): ref->(T!) => a",
+    "fun f[T: A #any*](a: A box): ref->(T!) => a",
+    "fun f[T: A #send*](g: {(): A iso}): ref->T => g()",
+    "fun f[T, U: #any*](a: A tag): (U! | None) =>\n"
+      "    iftype (T, U) <: (A iso, (A iso^ | T!)) then a else None end"
+  };
+
+  for(const char* fn : star_fns)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class A\n"
+      "primitive P\n"
+      "  ") + fn + "\n";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(CapSeriesTest, LowerBoundOfAWrittenCapability)
+{
+  // The written capability replaces the one that T has, and its modifier, so
+  // Aliased[T] iso and Id[T] iso are an iso for each T.
+  const struct
+  {
+    const char* param;
+    const char* value;
+    const char* type;
+    bool ok;
+  } tests[] = {
+    {"T: A iso", "A ref", "Aliased[T] iso", false},
+    {"T: A iso", "A iso", "Aliased[T] iso", true},
+    {"T: A trn", "A ref", "Aliased[T] trn", false},
+    {"T: A trn", "A trn", "Aliased[T] trn", true},
+    {"T: A val", "A ref", "Aliased[T] iso", false},
+    {"T: A #send", "A ref", "Aliased[T] iso", false},
+    {"T: A #send", "A trn^", "Aliased[T] iso", false},
+    {"T: A #send", "A iso^", "Aliased[T] iso", true},
+    {"T: (A iso | A tag)", "A ref", "Aliased[T] iso", false},
+    {"T: (A iso | A tag)", "A iso^", "Aliased[T] iso", true},
+    {"T: (A ref | A val)", "A tag", "Aliased[T] iso", false},
+    {"T: A #any", "A iso", "Id[T] iso", true},
+    {"T: A #any", "A trn^", "Id[T] iso", false},
+    {"T: A #send*", "A iso", "Id[T] iso", true},
+    {"T: A #send*", "A trn", "Id[T] trn", true},
+    {"T: A #send*", "A iso", "Aliased[T] iso", true},
+    {"T: A #send*", "A tag", "Aliased[T] iso", false},
+    {"T: A #send*", "A iso", "Id[T] iso^", false},
+    {"T: A #send*", "A iso^", "Id[T] iso^", true},
+    {"T: A #any", "A tag", "Id[T] iso!", true},
+    {"T: A #any*", "A tag", "Id[T] iso!", true}
+  };
+
+  for(const auto& test : tests)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class A\n"
+      "type Aliased[X: #any*] is X!\n"
+      "type Id[X: #any*] is X\n"
+      "primitive P\n"
+      "  fun f[") + test.param + "](x: {(): " + test.value + "} val): " +
+      test.type + " => x()\n";
+    SCOPED_TRACE(src);
+
+    if(test.ok)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(CapSeriesTest, EphemeralLowerBoundOfAStarSetNarrowedToAUnion)
+{
+  // T can be an A iso, or an A trn in the second one. T^ is an A iso^ or an
+  // A trn^ then.
+  const char* fns[][2] = {
+    {"A iso", "(A iso | A tag)"},
+    {"A trn", "(A trn | A box)"}
+  };
+
+  for(auto fn : fns)
+  {
+    for(int eph = 0; eph < 2; eph++)
+    {
+      TearDown();
+      SetUp();
+      std::string src = std::string(
+        "class A\n"
+        "primitive P\n"
+        "  fun f[T: A #any*](x: {(): ") + fn[0] + (eph ? "^" : "") +
+        "} val): T^ ? =>\n"
+        "    iftype T <: " + fn[1] + " then x() else error end\n";
+      SCOPED_TRACE(src);
+
+      if(eph)
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+TEST_F(CapSeriesTest, AliasedLowerBoundOfAStarSet)
+{
+  // T's type argument can be an A iso^ or an A trn^, which makes T! an A iso or
+  // an A trn.
+  const char* prelude =
     "interface I\n"
     "class A is I\n"
-    "primitive P\n"
-    "  fun bad[T: A iso, U: (T! & I #any)](a: A tag): U => a\n";
+    "type Aliased[X: Any #any*] is X!\n"
+    "primitive P\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
+  const char* rejected[] = {
+    "  fun f[T: A #send*](a: A tag): T! => a\n",
+    "  fun f[T: A #any*](a: A box): T! => a\n",
+    "  fun f[T: A #send*](a: A val): T! => a\n",
+    "  fun f[T: A #any*](a: A trn): T! => consume a\n",
+    "  fun f[T: A #send*, U: T!](a: A tag): U => a\n",
+    "  fun f[T: A #any*, U: T!](a: A box): U => a\n",
+    "  fun f[T: (A #send* & I #any*), U: T!](a: A tag): U => a\n",
+    "  fun f[T: A #send*, U: Aliased[T]](a: A tag): U => a\n",
+    "  fun f[T: A #send*, U: (T! & I #any)](a: A tag): U => a\n"
+  };
 
-TEST_F(CapSeriesTest, TrailingViewBeforeAliasedLowerBoundRejected)
-{
-  const char* src =
-    "class A\n"
-    "class Holder[T: A iso]\n"
-    "  fun ref bad(a: A tag): ref->T! => a\n";
+  for(const char* fn : rejected)
+  {
+    SCOPED_TRACE(fn);
+    TearDown();
+    SetUp();
+    std::string src = std::string(prelude) + fn;
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, TrailingViewAfterAliasedLowerBoundRejected)
-{
-  const char* src =
-    "class A\n"
-    "type Aliased[X: Any #any] is X!\n"
-    "class Holder[T: A iso]\n"
-    "  fun ref bad(a: A tag): Aliased[ref->T] => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, ConversionEndingAliasedLowerBoundRejected)
-{
-  const char* src =
-    "class A\n"
-    "type Id[X: Any #any] is X\n"
-    "primitive P\n"
-    "  fun bad[T: A iso](a: A tag): Id[T] iso ! => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, ConversionEndingAliasedIsectLowerBoundRejected)
-{
-  const char* src =
-    "interface I\n"
-    "class A is I\n"
-    "type Id[X: Any #any] is X\n"
-    "primitive P\n"
-    "  fun bad[T: (A iso & I #any)](a: A tag): Id[T] iso ! => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, TrailingViewAfterConversionAliasedAnyRejected)
-{
-  const char* src =
-    "class A\n"
-    "type Id[X: Any #any] is X\n"
-    "class HolderAny[T: A #any]\n"
-    "  fun ref bad(a: A tag): ref->(Id[T] iso !) => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, TrailingViewLowerBoundTightensToEphemeralTrn)
-{
-  const char* src =
-    "class A\n"
-    "class Holder[T: A trn]\n"
-    "  fun ref bad(g: {(): A trn}): ref->T => g()\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, TrailingViewLowerBoundTightensToEphemeralIso)
-{
-  const char* src =
-    "class A\n"
-    "class Holder[T: A iso]\n"
-    "  fun ref bad(g: {(): A iso}): ref->T => g()\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TearDown();
+  SetUp();
+  std::string src = std::string(prelude) +
+    "  fun f[T: A #send*](a: A iso): T! => consume a\n"
+    "  fun g[T: A #any*](a: A iso): T! => consume a\n";
+  TEST_COMPILE(src.c_str());
 }
 
 TEST_F(CapSeriesTest, TrailingViewCapSetLowerBoundRejectsNonEphemeral)
@@ -4822,13 +4884,16 @@ TEST_F(CapSeriesTest, TrailingViewCapSetLowerBoundRejectsNonEphemeral)
     "function body isn't the result type");
 }
 
-TEST_F(CapSeriesTest, ThisViewAliasedTrnLowerBoundDoesNotCrash)
+// this->T! is an A box, or an A val when the receiver is a val.
+TEST_F(CapSeriesTest, ThisViewAliasedTrnLowerBound)
 {
   const char* src =
     "class A\n"
     "class Holder[T: A trn]\n"
-    "  fun bad_val(a: A val): this->T! => a\n"
-    "  fun bad_trn(a: A trn): this->T! => consume a\n";
+    "  fun ok_val(a: A val): this->T! => a\n"
+    "  fun ok_trn(a: A trn): this->T! => consume a\n"
+    "  fun bad_box(a: A box): this->T! => a\n"
+    "  fun bad_ref(a: A ref): this->T! => a\n";
 
   TEST_ERRORS_2(src,
     "function body isn't the result type",
@@ -4902,8 +4967,8 @@ TEST_F(CapSeriesTest, EphemeralNarrowingGivesLowerBound)
 
   DO(test_expected_error_frames(no_iftype_src, "expr", errs, frames));
 
-  // With the iftype but without its `^`, T is an A iso or an A iso^. T! is then
-  // an A tag or an A iso, and `consume a` fits both.
+  // With the iftype but without its `^`, T is an A iso. T! is then an A tag,
+  // and `consume a` fits that.
   TearDown();
   SetUp();
   const char* no_eph_src =
@@ -4915,7 +4980,7 @@ TEST_F(CapSeriesTest, EphemeralNarrowingGivesLowerBound)
   TEST_COMPILE(no_eph_src);
 
   // A constraint check compares exactly. With the `^`, T! is an A iso there.
-  // Without it, T! can also be an A tag.
+  // Without it, T! is an A tag.
   TearDown();
   SetUp();
   const char* constraint_src =
@@ -4928,25 +4993,6 @@ TEST_F(CapSeriesTest, EphemeralNarrowingGivesLowerBound)
     "    iftype T <: A iso then let h: (H[T!, A iso] | None) = None end\n";
 
   TEST_ERRORS_1(constraint_src, "type argument is outside its constraint");
-
-  // A ref isn't an A iso, which T! can be.
-  TearDown();
-  SetUp();
-  const char* ref_src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T: A iso](a: A ref): T! => a\n";
-
-  const char* ref_frame0[] = {
-    "function return type:",
-    "function body type:",
-    "A ref^ is not a subtype of A iso",
-    "A ref^ is not a subtype of T iso !: it isn't a subtype of T iso ^",
-    NULL
-  };
-  const char** ref_frames[] = {ref_frame0, NULL};
-
-  DO(test_expected_error_frames(ref_src, "expr", errs, ref_frames));
 }
 
 TEST_F(CapSeriesTest, AliasedUnionAndSingleConstraintsValid)
@@ -5297,7 +5343,7 @@ TEST_F(CapSeriesTest, MixedEphemeralIntersectionNotUnsoundShare)
     "primitive P\n"
     "  fun need_share[Z: I #share](z: Z) => None\n"
     "  fun bad[T, U](u: U) =>\n"
-    "    iftype (T, U) <: (((A iso{^} | B iso) & I #any), T!) then\n"
+    "    iftype (T, U) <: (((A iso{^} | B iso) & I #any*), T!) then\n"
     "      need_share[U](consume u)\n"
     "    end\n";
 
@@ -5316,7 +5362,7 @@ TEST_F(CapSeriesTest, MixedEphemeralTrnIntersectionNotUnsoundAlias)
     "primitive P\n"
     "  fun need_alias[Z: I #alias](z: Z) => None\n"
     "  fun bad[T, U](u: U) =>\n"
-    "    iftype (T, U) <: (((A trn{^} | B ref) & I #any), T!) then\n"
+    "    iftype (T, U) <: (((A trn{^} | B ref) & I #any*), T!) then\n"
     "      need_alias[U](consume u)\n"
     "    end\n";
 
@@ -5434,7 +5480,8 @@ TEST_F(CapSeriesTest, PartialNarrowEphemeralTypeParamRefRejectsDroppedMember)
 
 // Compiles `src` with each `{^}` replaced by `^`, then with each `{^}`
 // removed. Each run gives the one error `err`, with the info frames
-// `eph_frames` or `no_eph_frames`.
+// `eph_frames` or `no_eph_frames`. When `no_eph_frames` is NULL, `src`
+// is valid without the `^`.
 void CapSeriesTest::ephemeral_error_frames(const char* src, const char* err,
   const char** eph_frames, const char** no_eph_frames)
 {
@@ -5446,6 +5493,13 @@ void CapSeriesTest::ephemeral_error_frames(const char* src, const char* err,
   // The expected error count is the total for the fixture, so start a new one.
   TearDown();
   SetUp();
+
+  if(no_eph_frames == NULL)
+  {
+    TEST_COMPILE(eph_variant(src, false).c_str());
+    return;
+  }
+
   const char** no_eph[] = {no_eph_frames, NULL};
   DO(test_expected_error_frames(eph_variant(src, false).c_str(), "expr", errs,
     no_eph));
@@ -5530,46 +5584,11 @@ TEST_F(CapSeriesTest, EphemeralUnionUnderAliasedChainNotDropped)
     eph_frames, no_eph_frames));
 }
 
-TEST_F(CapSeriesTest, DoubleAliasedOuterLowerBoundRejected)
-{
-  // With the `^`, `U!` is `U iso !`, and a value has to fit `U^`, which is an
-  // A iso^. Without it, `U!` is `U tag !`, and U has no lower bound.
-  const char* src =
-    "class A\n"
-    "primitive P\n"
-    "  fun bad[T, U](a: A tag): (U! | None) =>\n"
-    "    iftype (T, U) <: (A iso{^}, T!) then a else None end\n";
-
-  const char* eph_frames[] = {
-    "function return type:",
-    "function body type:",
-    "which isn't a subtype of (U iso ! | None val)",
-    "A tag^ is not a subtype of A iso^: tag^ is not a subcap of iso^",
-    "A tag^ is not a subtype of U iso !: it isn't a subtype of U iso ^",
-    "A tag^ is not a subtype of None val",
-    "A tag^ is not a subtype of any element of (U iso ! | None val)",
-    NULL
-  };
-  const char* no_eph_frames[] = {
-    "function return type:",
-    "function body type:",
-    "which isn't a subtype of (U tag ! | None val)",
-    "A tag^ is not a subtype of U tag !: the type parameter has no lower "
-      "bounds",
-    "A tag^ is not a subtype of None val",
-    "A tag^ is not a subtype of any element of (U tag ! | None val)",
-    NULL
-  };
-
-  DO(ephemeral_error_frames(src, "function body isn't the result type",
-    eph_frames, no_eph_frames));
-}
-
 TEST_F(CapSeriesTest, MixedEphemeralIntersectionAliasedLowerBoundRejected)
 {
   // With the `^`, LE1 narrows to an intersection of an ephemeral and a
-  // non-ephemeral member, and LE2 starts as iso. Without it, LE2 starts as
-  // tag. Either way, LE2 has no lower bound.
+  // non-ephemeral member, LE2 starts as iso, and it has no lower bound.
+  // Without it, LE2 is an A tag.
   const char* src =
     "class A\n"
     "primitive P\n"
@@ -5590,26 +5609,15 @@ TEST_F(CapSeriesTest, MixedEphemeralIntersectionAliasedLowerBoundRejected)
     "A iso^ is not a subtype of any element of (LE2 iso | None val)",
     NULL
   };
-  const char* no_eph_frames[] = {
-    "function return type:",
-    "function body type:",
-    "which isn't a subtype of (LE2 tag | None val)",
-    "A iso^ is not a subtype of LE2 tag: the type parameter has no lower "
-      "bounds",
-    "A iso^ is not a subtype of None val",
-    "A iso^ is not a subtype of any element of (LE2 tag | None val)",
-    NULL
-  };
 
   DO(ephemeral_error_frames(src, "function body isn't the result type",
-    eph_frames, no_eph_frames));
+    eph_frames, NULL));
 }
 
 TEST_F(CapSeriesTest, AliasedEphemeralStepInIntersectionLowerBoundRejected)
 {
   // With the `^`, EL narrows to `(ER! & A #any)` where ER is `A iso^`, and EL
-  // starts as iso. Without it, EL starts as tag. Either way, EL has no lower
-  // bound.
+  // starts as iso and has no lower bound. Without it, EL is an A tag.
   const char* src =
     "class A\n"
     "primitive P\n"
@@ -5630,19 +5638,9 @@ TEST_F(CapSeriesTest, AliasedEphemeralStepInIntersectionLowerBoundRejected)
     "A iso^ is not a subtype of any element of (EL iso | None val)",
     NULL
   };
-  const char* no_eph_frames[] = {
-    "function return type:",
-    "function body type:",
-    "which isn't a subtype of (EL tag | None val)",
-    "A iso^ is not a subtype of EL tag: the type parameter has no lower "
-      "bounds",
-    "A iso^ is not a subtype of None val",
-    "A iso^ is not a subtype of any element of (EL tag | None val)",
-    NULL
-  };
 
   DO(ephemeral_error_frames(src, "function body isn't the result type",
-    eph_frames, no_eph_frames));
+    eph_frames, NULL));
 }
 
 TEST_F(CapSeriesTest, ConsumeAfterAliasChainDoesNotUncancelAliasedMember)
@@ -5962,13 +5960,6 @@ TEST_F(CapSeriesTest, EphemeralNarrowedChainsValid)
     "      None\n"
     "    end\n",
 
-    "  fun ok_eph_isect_lower[T, U](a: A iso): (U | None) =>\n"
-    "    iftype (T, U) <: ((A iso{^} & I #any), T!) then\n"
-    "      consume a\n"
-    "    else\n"
-    "      None\n"
-    "    end\n",
-
     "  fun ok_send_consume_iso[R: A #send, T, U](u: U): (A iso | None) =>\n"
     "    iftype (T, U) <: ((R{^} & A iso), T!) then consume u else None end\n",
 
@@ -5982,6 +5973,22 @@ TEST_F(CapSeriesTest, EphemeralNarrowedChainsValid)
   };
 
   DO(ephemeral_narrowings_valid(prelude, fns));
+
+  // This one is valid with and without the `^`.
+  std::string lower = std::string(prelude) +
+    "  fun ok_eph_isect_lower[T, U](a: A iso): (U | None) =>\n"
+    "    iftype (T, U) <: ((A iso{^} & I #any), T!) then\n"
+    "      consume a\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  for(bool eph : {true, false})
+  {
+    TearDown();
+    SetUp();
+    TEST_COMPILE(eph_variant(lower.c_str(), eph).c_str());
+  }
 }
 
 TEST_F(CapSeriesTest, EphemeralTypeParamRefNarrowingsValid)
@@ -6519,7 +6526,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     "    L6: (L4 & I tag), L7: (L4 & I #alias),\n"
     "    LA: A #any, LT: A trn, LR: A ref, LIso: A iso,\n"
     "    LI1: (A #any & I #any), LI2: (A ref & I ref),\n"
-    "    LM1: ((A iso | B iso) & A #any), LM2: LM1!,\n"
+    "    LM1: ((A iso | B iso) & A #any*), LM2: LM1!,\n"
     "    LU1: (A iso & A tag), LU2: LU1!, LU3: LU2!,\n"
     "    LV1: ((A iso | A ref) & A #any), LV2: LV1!,\n"
     "    UA: Aliased[LIso], UI: (LIso! & I #any), UR: Aliased[LR],\n"
@@ -6587,7 +6594,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ASSERT_NE((void*)NULL, v1_type);
   ASSERT_NE((void*)NULL, v2_type);
 
-  // LM1: ((A iso^ | B iso) & A #any)
+  // LM1: ((A iso^ | B iso) & A #any*)
   ast_t* lm1_con = ast_childidx((ast_t*)ast_data(lm1_type), 1);
   make_ephemeral(ast_child(ast_child(lm1_con)));
 
@@ -6604,14 +6611,14 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   typeparam_set_cap(lem_eph);
   ASSERT_EQ(TK_ISO, type_start_cap(lem_eph));
 
-  ASSERT_EQ((void*)NULL, typeparam_lower(l2_type, &opt));
-  ASSERT_EQ((void*)NULL, typeparam_lower(l3_type, &opt));
-  ASSERT_EQ((void*)NULL, typeparam_lower(lm2_eph, &opt));
+  EXPECT_EQ("(L1 #any ! & I box)", lower_bound(l2_type));
+  EXPECT_EQ("none", lower_bound(l3_type));
+  EXPECT_EQ("none", lower_bound(lm2_eph));
   ast_free_unattached(lm2_eph);
-  ASSERT_EQ((void*)NULL, typeparam_lower(lu3_type, &opt));
-  ASSERT_EQ((void*)NULL, typeparam_lower(lv2_type, &opt));
-  ASSERT_EQ((void*)NULL, typeparam_lower(ua_type, &opt));
-  ASSERT_EQ((void*)NULL, typeparam_lower(ui_type, &opt));
+  EXPECT_EQ("(A tag & A tag)", lower_bound(lu3_type));
+  EXPECT_EQ("((A tag | A ref) & A #alias)", lower_bound(lv2_type));
+  EXPECT_EQ("LIso iso !", lower_bound(ua_type));
+  EXPECT_EQ("(LIso iso ! & I tag)", lower_bound(ui_type));
   ast_t* lower_ur = typeparam_lower(ur_type, &opt);
   ASSERT_NE((void*)NULL, lower_ur);
   ASSERT_EQ(TK_REF, type_cap(lower_ur));
@@ -6633,7 +6640,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     ast_t* con = ast_childidx(l_defs[i], 1);
     ast_t* first = ast_child(con);
     ast_replace(&first, box_l4);
-    ASSERT_EQ((void*)NULL, typeparam_lower(l_types[i], &opt));
+    EXPECT_EQ("none", lower_bound(l_types[i]));
   }
 
   ast_t* v1_def = (ast_t*)ast_data(v1_type);
@@ -6644,7 +6651,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     TK_NONE, box_any);
   ast_t* v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, box_any);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type, &opt));
+  EXPECT_EQ("none", lower_bound(v1_type));
 
   ast_t* iso_read = ast_dup(a_ref);
   type_set_start_cap(iso_read, TK_CAP_READ);
@@ -6652,7 +6659,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     TK_EPHEMERAL, TK_NONE, iso_read);
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, iso_read);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type, &opt));
+  EXPECT_EQ("none", lower_bound(v1_type));
 
   ast_t* ref_any = ast_dup(a_ref);
   type_set_start_cap(ref_any, TK_CAP_ANY);
@@ -6662,7 +6669,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, ref_any);
   ast_t* v1_aliased = ast_dup(v1_type);
   type_set_eph(v1_aliased, TK_ALIASED);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_aliased, &opt));
+  EXPECT_EQ("A #any!", lower_bound(v1_aliased));
   ast_free_unattached(v1_aliased);
 
   ast_t* iso_v = ast_dup(a_ref);
@@ -6670,11 +6677,11 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     TK_NONE, iso_v);
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, iso_v);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type, &opt));
+  EXPECT_EQ("A iso!", lower_bound(v2_type));
   ast_t* v1_outer_alias = ast_dup(v1_type);
   type_set_start_cap(v1_outer_alias, TK_ISO);
   type_set_eph(v1_outer_alias, TK_ALIASED);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_outer_alias, &opt));
+  EXPECT_EQ("A iso!", lower_bound(v1_outer_alias));
   ast_free_unattached(v1_outer_alias);
 
   ast_t* v1_iso_ok = ast_dup(v1_type);
@@ -6691,7 +6698,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   type_set_eph(ref_v1_tv, TK_ALIASED);
   type_view(ref_v1_tv, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
     TK_NONE, TK_ALIASED, ref_v1_tv);
-  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_tv, &opt));
+  EXPECT_EQ("A tag", lower_bound(ref_v1_tv));
   ast_free_unattached(ref_v1_tv);
 
   ast_t* box_v1_tv = ast_dup(v1_type);
@@ -6713,7 +6720,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, ref_liso_alias);
   ast_t* v1_tag_r = ast_dup(v1_type);
   type_set_start_cap(v1_tag_r, TK_TAG);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_r, &opt));
+  EXPECT_EQ("LIso tag", lower_bound(v1_tag_r));
   ast_free_unattached(v1_tag_r);
 
   ast_t* aliased_ref_liso = ast_dup(liso_type);
@@ -6724,7 +6731,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, aliased_ref_liso);
   ast_t* v1_tag_a = ast_dup(v1_type);
   type_set_start_cap(v1_tag_a, TK_TAG);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_a, &opt));
+  EXPECT_EQ("LIso iso !", lower_bound(v1_tag_a));
   ast_free_unattached(v1_tag_a);
 
   ast_t* iso_lm1 = ast_dup(lm1_type);
@@ -6734,7 +6741,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, iso_lm1);
   ast_t* v1_iso_lm1 = ast_dup(v1_type);
   type_set_start_cap(v1_iso_lm1, TK_ISO);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_iso_lm1, &opt));
+  EXPECT_EQ("none", lower_bound(v1_iso_lm1));
   ast_free_unattached(v1_iso_lm1);
 
   ast_t* conv_nom_read = ast_dup(a_ref);
@@ -6758,7 +6765,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ASSERT_FALSE(cap_series_empty(conv_nom_iso));
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, conv_nom_iso);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type, &opt));
+  EXPECT_EQ("A tag", lower_bound(v2_type));
 
   ast_t* conv_read = ast_dup(l1_type);
   type_convert(conv_read, CAPENTRY_ALIAS, TK_CAP_READ, TK_CAP_READ, TK_NONE,
@@ -6767,7 +6774,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, conv_read);
   ast_t* v1_val = ast_dup(v1_type);
   type_set_start_cap(v1_val, TK_VAL);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_val, &opt));
+  EXPECT_EQ("none", lower_bound(v1_val));
   ast_free_unattached(v1_val);
 
   ast_t* conv_iso = ast_dup(r_type);
@@ -6775,11 +6782,11 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     conv_iso);
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, conv_iso);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type, &opt));
+  EXPECT_EQ("R iso !", lower_bound(v2_type));
   ast_t* v1_conv_alias = ast_dup(v1_type);
   type_set_start_cap(v1_conv_alias, TK_ISO);
   type_set_eph(v1_conv_alias, TK_ALIASED);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_conv_alias, &opt));
+  EXPECT_EQ("R iso !", lower_bound(v1_conv_alias));
   ast_free_unattached(v1_conv_alias);
 
   ast_t* v1_conv_ok = ast_dup(v1_type);
@@ -6796,7 +6803,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   type_set_eph(ref_v1_alias, TK_ALIASED);
   type_view(ref_v1_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
     TK_NONE, TK_ALIASED, ref_v1_alias);
-  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_alias, &opt));
+  EXPECT_EQ("R tag", lower_bound(ref_v1_alias));
   ast_free_unattached(ref_v1_alias);
 
   ast_t* box_v1_alias = ast_dup(v1_type);
@@ -6817,7 +6824,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_t* lem_con = ast_childidx(lem_def, 1);
   ast_t* lem_first = ast_child(lem_con);
   ast_replace(&lem_first, iso_em);
-  ASSERT_EQ((void*)NULL, typeparam_lower(lem_eph, &opt));
+  EXPECT_EQ("none", lower_bound(lem_eph));
   ast_free_unattached(lem_eph);
 
   ast_t* conv_iso_alias = ast_dup(r_type);
@@ -6854,19 +6861,19 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_t* box_la = ast_dup(la_type);
   type_view(box_la, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
     TK_NONE, box_la);
-  ASSERT_EQ((void*)NULL, typeparam_lower(box_la, &opt));
+  EXPECT_EQ("A val", lower_bound(box_la));
   ast_free_unattached(box_la);
 
   ast_t* read_lt = ast_dup(lt_type);
   type_view(read_lt, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_CAP_READ,
     TK_NONE, TK_NONE, read_lt);
-  ASSERT_EQ((void*)NULL, typeparam_lower(read_lt, &opt));
+  EXPECT_EQ("A trn^", lower_bound(read_lt));
   ast_free_unattached(read_lt);
 
   ast_t* box_li1 = ast_dup(li1_type);
   type_view(box_li1, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
     TK_NONE, box_li1);
-  ASSERT_EQ((void*)NULL, typeparam_lower(box_li1, &opt));
+  EXPECT_EQ("(A val & I val)", lower_bound(box_li1));
   ast_free_unattached(box_li1);
 
   ast_t* box_lr = ast_dup(lr_type);
@@ -6951,11 +6958,11 @@ TEST_F(CapSeriesTest, ConversionEndingConstraintAliasing)
   ast_free_unattached(upper_x_eph);
   ast_free_unattached(x_eph);
 
-  // typeparam_upper preserves pre-conversion TK_ALIASED when a conversion
-  // series ends with TK_NONE.
+  // typeparam_upper keeps the TK_ALIASED before a conversion that isn't
+  // written on an alias.
   ast_t* y_conv = ast_dup(y_type);
   typeparam_set_cap(y_conv);
-  type_convert(y_conv, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
+  type_convert(y_conv, CAPENTRY_CONSUME, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
     y_conv);
   type_set_eph(y_conv, TK_NONE);
   ast_t* upper_conv = typeparam_upper(y_conv, &opt);

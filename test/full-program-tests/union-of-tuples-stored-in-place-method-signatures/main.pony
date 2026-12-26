@@ -1,12 +1,12 @@
-// Types can be equivalent or share a reach type, and differ in where a ^ is
-// written: in a type argument or in the signature of a method. A union of tuples
-// with one of them has to be stored like a union with the other.
+// Types can be equivalent and differ in where a ^ is written: in a type
+// argument or in the signature of a method. A union of tuples with one of them
+// has to be stored like a union with the other.
 
 class C
 
-class G[A]
+class G[A: #any*]
 
-interface val Give[A]
+interface val Give[A: #any*]
   fun give(): A
   fun extra(): U8
 
@@ -29,7 +29,7 @@ class val Both
   fun take(a: String iso): U8 => a.size().u8()
   fun give(): String iso^ => recover String.>append("abc") end
 
-interface val Boxes[A, B]
+interface val Boxes[A, B: #any*]
   fun first(): G[A] box
   fun second(): G[B] box
   fun number(): U8
@@ -46,7 +46,7 @@ interface val HasNumber
   fun number(): U8
 
 // The guard of the first method holds for C iso^ and not for C iso.
-class val Guarded[A: C iso]
+class val Guarded[A: C #send*]
   new val create() => None
   fun number(): String iftype A <: C iso^ => "a"
   fun number(): U8 iftype A <: C iso => 6

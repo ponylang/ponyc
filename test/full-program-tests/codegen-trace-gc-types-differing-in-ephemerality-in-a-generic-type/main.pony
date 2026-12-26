@@ -1,7 +1,7 @@
-// Holder[X iso] and Holder[X iso^] are one type at run time, and the program
-// uses Holder[X iso] first. So the trace of its field is built for a
-// U[X iso] box. Every C in the program is a C[X iso^], which isn't one. The
-// trace still has to find what it references.
+// Holder[X iso] and Holder[X iso^] each have a trace of their own, and the
+// program uses Holder[X iso] first. Every C in the program is a C[X iso^],
+// which isn't a U[X iso]. The trace of a Holder[X iso^] has to find what it
+// references.
 
 use @pony_exitcode[None](code: I32)
 use @pony_triggergc[None](ctx: Pointer[None])
@@ -11,10 +11,10 @@ class X
 
 trait T
 
-trait U[A]
+trait U[A: #any*]
   fun text(): String box
 
-class C[A] is U[A]
+class C[A: #any*] is U[A]
   let s: String
   new create(i: USize) => s = Text(i)
   fun text(): String box => s
@@ -23,11 +23,11 @@ primitive Text
   fun apply(i: USize): String =>
     recover String .> append("text ") .> append(i.string()) end
 
-class Holder[A]
+class Holder[A: #any*]
   let c: (T tag | U[A] box)
   new create(c': (T tag | U[A] box)) => c = c'
 
-actor Keeper[A]
+actor Keeper[A: #any*]
   let _kept: Array[(T tag | U[A] val)] = _kept.create()
 
   be keep(c: (T tag | U[A] val)) => _kept.push(c)

@@ -1,13 +1,13 @@
-// Hold[P] and Hold[E] share their code. Rec refers to itself, so the compiler
-// can't check every form of the types with and without a ^. It can't decide
-// whether a V can be the T in Hold, and that is an error.
+// Rec refers to itself, so the compiler can't decide whether P and E differ
+// only in a ^, or whether a T[P] can be a T[E] in Hold. That is an error.
 class X
+class Many[A: #any*]
 
-type Rec[A] is (A | Array[Rec[A]])
+type Rec[A: #any*] is (A | Many[Rec[A]])
 type P is Rec[X iso]
 type E is Rec[X iso^]
 
-trait T[A]
+trait T[A: #any*]
   fun name(): String
 
 class V is T[E]
@@ -19,7 +19,7 @@ class R is T[P]
 trait Get
   fun ref get(): String
 
-class Hold[A] is Get
+class Hold[A: #any*] is Get
   let t: T[A] ref
   new create(t': T[A] ref) => t = t'
   fun ref get(): String => t.name()

@@ -4,13 +4,13 @@ use @gc_local[Pointer[None]](target: Main)
 use @objectmap_has_object[Bool](map: Pointer[None], address: USize)
 use @objectmap_is_immutable[Bool](map: Pointer[None], address: USize)
 
-// The program uses G with type arguments that differ only in ephemerality, so
-// it takes the fallback in tracing (takes_fallback in gentrace.c). Main sends a
-// Hold iso whose field holds a (C ref, U8) as a ((Foo tag, U8) | Any box | Bar
-// tag). Only the Any box member holds that tuple, and the field's trace walks
-// its elements as mutable, so Main's object map holds the C, as not immutable,
-// and the D in the C's field. Main also sends a (E val, U64) as a plain Any
-// val, whose send walks the box, so Main's object map holds the E as immutable.
+// G is used with types that ponyc can't compare (Two and Three below), so the
+// program takes the fallback in tracing. Main sends a Hold iso whose field
+// holds a (C ref, U8) as a ((Foo tag, U8) | Any box | Bar tag). Only the Any
+// box member holds that tuple, and the field's trace walks its elements as
+// mutable, so Main's object map holds the C, as not immutable, and the D in the
+// C's field. Main also sends a (E val, U64) as a plain Any val, whose send
+// walks the box, so Main's object map holds the E as immutable.
 
 class G[A]
 
@@ -42,8 +42,9 @@ actor Recv
 
 actor Main
   new create(env: Env) =>
-    G[String iso]
-    G[String iso^]
+    G[Two]
+    G[Mid]
+    G[Three]
     let h: Hold iso = recover iso Hold end
     let c = h.c
     let d = h.d
@@ -61,3 +62,22 @@ actor Main
     then
       env.exitcode(1)
     end
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

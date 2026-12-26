@@ -13003,9 +13003,9 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasEphShadowed)
   // Id[A]^ is A^, and a Foo iso^ is an Any iso^.
   const char* src =
     "class Foo\n"
-    "type Id[X] is X\n"
+    "type Id[X: #any*] is X\n"
 
-    "trait T1[P]\n"
+    "trait T1[P: #any*]\n"
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: Foo iso^\n"
 
@@ -18359,7 +18359,7 @@ TEST_F(VerifyTest, CalledMethodUnsafeWithTheTypeArgumentsOfTheCall)
     // arguments.
     {"condition that a `^` decides",
       "primitive E\n"
-      "  fun f[A: Any #any](): U8 =>\n"
+      "  fun f[A: Any #any*](): U8 =>\n"
       "    iftype A <: K iso^ then 0 else Reset(C) end\n",
       "() => a = (Sink(consume a); E.f[K iso^](); K)", CANT_CALL("f", "a")},
     {"condition that fails only by a capability",
@@ -18389,7 +18389,7 @@ TEST_F(VerifyTest, CalledMethodUnsafeWithTheTypeArgumentsOfTheCall)
       CANT_CALL("f", "a")},
     {"condition on a type argument behind an alias",
       "type Al is K iso^\n"
-      "class W[X: Any #any]\n"
+      "class W[X: Any #any*]\n"
       "class E[A]\n"
       "  fun f(): U8 => iftype A <: W[K iso] ref then Reset(C) else 0 end\n",
       "(e: E[W[Al] ref]) => a = (Sink(consume a); e.f(); K)",

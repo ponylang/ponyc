@@ -14,7 +14,7 @@ type Two is GrowTwo[U8]
 type Three is GrowThree[U8]
 
 class X
-class G[T, U]
+class G[T, U: #any*]
 
 primitive P
   fun f(x: (G[Two, X iso] ref | None)): String =>

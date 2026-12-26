@@ -95,6 +95,15 @@ class \nodoc\ iso _TestListsFrom is UnitTest
     let b = List[U32].from(Array[U32])
     h.assert_eq[USize](b.size(), 0)
 
+    // The array keeps its elements, and its type can be one of several that the
+    // list holds.
+    let strings = ["x"; "y"]
+    let c = List[(String | None)].from[String](strings)
+    c.push(None)
+    h.assert_eq[USize](3, c.size())
+    h.assert_eq[String]("y", c(1)? as String)
+    h.assert_array_eq[String](["x"; "y"], strings)
+
 class \nodoc\ iso _TestMap is UnitTest
   fun name(): String => "collections/Map"
 

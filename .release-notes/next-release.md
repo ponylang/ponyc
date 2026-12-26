@@ -1,3 +1,242 @@
+## Reject `iso^` and `trn^` type arguments that a constraint doesn't allow
+
+`ponyc` accepted an `iso^` type argument for each type parameter that allows an `iso`, and a `trn^` for each one that allows a `trn`. But it checked the generic code only for `iso` and `trn`. With an `iso`, `A!` is a `tag`, so the code can use an `A!` twice. With an `iso^`, `A!` is an `iso`. This program compiled, and both calls of `f` got the same `Counter iso`:
+
+```pony
+class Counter
+  var n: U8 = 0
+
+primitive Twice
+  fun apply[A: Counter #any](make: {(): A} val, f: {(A!)} val) =>
+    let a: A! = make()
+    f(a)
+    f(a)
+
+actor Main
+  new create(env: Env) =>
+    Twice[Counter iso^](
+      {() => recover Counter end},
+      {(c: Counter iso) => None})
+```
+
+It's now an error: "type argument is outside its constraint". Only the new capability sets `#send*` and `#any*` allow an `iso^`, and only `#any*` allows a `trn^`. See "Add the capability sets `#send*` and `#any*`". A type parameter without a constraint, as in `[A]`, allows neither. The same goes for the type arguments of `Array`, `Pointer` and `NullablePointer`.
+
+If your code has a type argument with a `^`, you can usually remove the `^`. Where the generic code returns an `A`, change that to `A^`, so that the caller can still use it as an `iso`:
+
+Before:
+
+```pony
+class Holder[A]
+  var _value: (A | None) = None
+
+  fun ref put(value: A) => _value = consume value
+  fun ref take(): (A | None) => _value = None
+
+actor Main
+  new create(env: Env) =>
+    let holder = Holder[String iso^]
+    holder.put("text".clone())
+
+    match holder.take()
+    | let text: String iso => env.out.print(consume text)
+    end
+```
+
+After:
+
+```pony
+class Holder[A]
+  var _value: (A | None) = None
+
+  fun ref put(value: A) => _value = consume value
+  fun ref take(): (A^ | None) => _value = None
+
+actor Main
+  new create(env: Env) =>
+    let holder = Holder[String iso]
+    holder.put("text".clone())
+
+    match holder.take()
+    | let text: String iso => env.out.print(consume text)
+    end
+```
+
+An iterator that makes new `iso` objects needs the `^`, because without it `next` can't give you an `iso`. `Iterator` and `Iter` have the constraint `#any*` now, so `Iterator[String iso^]` and `Iter[String iso^]` still compile. If you have generic code that takes such an iterator, change its type parameter to `[A: #any*]`. In that code, a variable, a field or a parameter can't have the type `A`. Use `A!`:
+
+Before:
+
+```pony
+primitive Collect
+  fun apply[A](from: Iterator[A]): Array[A!] =>
+    let all = Array[A!]
+    for item in from do
+      all.push(item)
+    end
+    all
+```
+
+After:
+
+```pony
+primitive Collect
+  fun apply[A: #any*](from: Iterator[A]): Array[A!] =>
+    let all = Array[A!]
+    for item in from do
+      all.push(consume item)
+    end
+    all
+```
+
+An `iftype` condition follows the same rule. `iftype A^ <: String iso` was true when `A` is a `String iso`. Now it's false, because `A^` is a `String iso^`. `ponyc` doesn't give you an error for that, and the `else` branch runs. Write `iftype A <: String iso` or `iftype A^ <: String iso^`.
+
+## Reject generic parameter types that can be `iso^` or `trn^`
+
+A parameter can't have the type `String iso^`. But `ponyc` accepted a parameter with the type `A^`, which is an `iso^` when `A` is an `iso`. Now that's an error, "illegal type for parameter", in methods and in lambda types. Remove the `^`. You can still consume the parameter to get an `A^`:
+
+Before:
+
+```pony
+primitive Same
+  fun apply[A: String #any](a: A^): A^ => consume a
+```
+
+After:
+
+```pony
+primitive Same
+  fun apply[A: String #any](a: A): A^ => consume a
+```
+
+If `A` can't be an `iso` or a `trn`, as with `[A: String #share]`, a parameter can still have the type `A^`.
+
+## Change `Array.init`, `List.from` and `StatefulContext.create`
+
+`Array.init` puts the same value in each place of the array, and `List.from` copies the values of an array. Neither is safe for an `iso` or a `trn`. Both now have a type parameter for the type of the value, and it doesn't allow an `iso` or a `trn`:
+
+```pony
+new init[B: (A & #alias) = A](from: B, len: USize)
+
+new from[B: (A & #alias) = A](seq: Array[B])
+```
+
+You don't have to change calls such as `Array[U8].init(0, 10)` or `List[String].from(["a"; "b"])`. `Array[A].init` and `List[A].from` in generic code are errors if `A` can be an `iso` or a `trn`. Constrain `A` to types that have no `iso` or `trn`:
+
+Before:
+
+```pony
+class Grid[A]
+  let _cells: Array[A]
+
+  new create(from: A, size: USize) =>
+    _cells = Array[A].init(consume from, size)
+```
+
+After:
+
+```pony
+class Grid[A: #alias]
+  let _cells: Array[A]
+
+  new create(from: A, size: USize) =>
+    _cells = Array[A].init(from, size)
+```
+
+An `Array[U8]` no longer fits an interface that has `new ref init(from: U8, len: USize)`.
+
+`StatefulContext.create` in `pony_test` has parameters of the types `S` and `M`, where it had `S^` and `M^`. Your calls don't have to change.
+
+## Change the methods of `Iter` that use a value more than once
+
+An `Iter[String iso^]` gives you a new `String iso` each time. Some methods of `Iter` kept a value and also gave it to your code, so you could get two `iso` references to one object.
+
+`filter`, `filter_stateful`, `find`, `skip_while` and `take_while` now call your function with a `String tag` for such an iterator. A `tag` can't be read. If you don't need the values as `iso`, create an `Iter[String]` from the same iterator:
+
+Before:
+
+```pony
+let short = Iter[String iso^](names)
+  .filter({(s: String iso): Bool => s.size() < 4})
+```
+
+After:
+
+```pony
+let short = Iter[String](names)
+  .filter({(s: String): Bool => s.size() < 4})
+```
+
+If you already have an `Iter[String iso^]`, make the values `val` with `map` first: `.map[String val]({(s: String iso): String val => consume s})`.
+
+You can also use the values that you get back from these methods only as a `tag`, as before.
+
+`dedup` and `unique` now take a `HashFunction[A!]`, where it was a `HashFunction[A]`. `maybe`, `repeat_value` and `intersperse` have a type parameter for the type of the value. `repeat_value` and `intersperse` don't accept an `iso` or a `trn`, because they give you the same value more than once. `maybe` still can't create an `Iter` of an `iso^` or a `trn^`. The parameter of `next_or` has the type `A!`, and the method returns an `(A | A!)`. You can use that result only as a `tag` if the iterator gives you `iso^` values.
+
+Nothing changes for an `Iter` of a `ref`, `val`, `box` or `tag`. But generic code that calls these methods has to work for each type argument that it allows. If `A` can be an `iso` or a `trn`, `repeat_value` and `intersperse` are errors, and `next_or` doesn't return an `A`. Constrain `A` to types that have no `iso` or `trn`:
+
+Before:
+
+```pony
+use "itertools"
+
+primitive Values
+  fun forever[A](a: A): Iter[A] => Iter[A].repeat_value(consume a)
+  fun first[A](i: Iter[A], a: A): A => i.next_or(consume a)
+```
+
+After:
+
+```pony
+use "itertools"
+
+primitive Values
+  fun forever[A: #alias](a: A): Iter[A] => Iter[A].repeat_value(a)
+  fun first[A: #alias](i: Iter[A], a: A): A => i.next_or(a)
+```
+
+## Replace `!` and `^` when a type alias has a capability
+
+You can write a capability where you use a type alias, such as `Aliased[C] iso`. It replaced the capability of the type that the alias names, but it kept a `!` or a `^` on that type. With `type Aliased[X: #any*] is X!`, an `Aliased[C iso] iso` was a `C iso!`, which is a `tag`. In generic code, `ponyc` checked it as an `iso`. So this program changed a `val`, and it printed `0` and then `9`:
+
+```pony
+class C
+  var n: U8 = 0
+  fun ref set() => n = 9
+
+type Aliased[X: #any*] is X!
+
+primitive P
+  fun apply[X: C #any*](x: Aliased[X] iso): C iso^ => consume x
+
+actor Main
+  new create(env: Env) =>
+    let v: C val = recover val C end
+    env.out.print(v.n.string())
+    P[C iso](v).set()
+    env.out.print(v.n.string())
+```
+
+A capability on a type alias now replaces the `!` or the `^` too, so `Aliased[C iso] iso` is a `C iso`. The call in this program is an error, because a `val` isn't an `iso`.
+
+If your code needs the `!` or the `^`, write it after the capability.
+
+Before:
+
+```pony
+type Unique[X] is X^
+
+primitive P
+  fun apply(): Unique[String] iso => recover String end
+```
+
+After:
+
+```pony
+type Unique[X] is X^
+
+primitive P
+  fun apply(): Unique[String] iso^ => recover String end
+```
+
 ## Fix `http_client` missing a response to a request that is still being sent
 
 A server can respond before it has read all of a request, for example to reject a large upload. If it then stopped reading, `http_client` didn't deliver the response. The client waited for the server to read the rest of the request, and a program with a deadline saw a timeout instead of the server's answer.
@@ -764,8 +1003,6 @@ type Either is ((Grow1[U8], String) | (Grow2[U8], String))
 
 If the program has a value of the type `Either`, such as a capture in a `match`, you get the error "can't compile this type: the compiler can't decide whether one of the tuples in the union includes all the others, and that decides how a value is stored". You also get it for an FFI call with that type, even in a method that the program never calls. To fix it, use the same interface in both tuples, or a class in place of one of the tuples.
 
-You can also get the error "can't compile this type: the program also uses a type that only differs from it in a '^', and that decides how a value is stored". That happens if a program uses a generic class with type arguments that only differ in a `^`, such as `K[String iso]` and `K[String iso^]`, both in tuples of such a union, and only one of the two fits an interface in the union. Such a program could read wrong memory before, but some of them worked. To fix it, use the same type argument in both places.
-
 ## Fix false constraint errors for lambdas and object literals in an `iftype`
 
 `ponyc` rejected a lambda, an object literal or a partial application in an `iftype` branch if the condition changed the capability of a type parameter, and the literal used another one whose constraint names it:
@@ -1097,7 +1334,7 @@ primitive P
     end
 ```
 
-You can also use another type argument. The same rule holds for `as`, and for a pattern type that depends on the receiver, such as `this->A`. You also get an error when a type argument such as `C iso^` makes the pattern's type `iso^` or `trn^`, because a pattern can't have such a type. Those cases never matched before.
+You can also use another type argument. The same rule holds for `as`, and for a pattern type that depends on the receiver, such as `this->A`.
 
 To find out whether a value can reach the case, `ponyc` works out what the earlier cases leave. For a `match` on a large tuple where many cases each test other elements, that can be too much work. You then get the error even if no value can reach the case, and it says that the match has too many combinations of types. Split the `match` into smaller ones.
 
@@ -1140,7 +1377,7 @@ class val Grow[X] is HasNext
   fun next(): Grow[Wrap[X]] => Grow[Wrap[X]]
 ```
 
-There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two only come up when a generic type is used with type arguments that differ only in a `^`, or that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match.
+There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two only come up when a generic type is used with type arguments that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match.
 
 ## Reject some matches on a union of one generic type with different capabilities
 
@@ -6014,7 +6251,7 @@ ponyc now reports each scoping or capture error in a lambda or object literal on
 
 ## Fix array literal element type inference with unconsumable candidates
 
-Previously, non-empty array literals failed to compile when inferred from a union containing an array with an unconsumable element type (such as `Array[String iso^]` or `Array[(String iso^ | None)]`). For example, `let a: (Array[(A | B)] | Array[String iso^]) = [A; B]` and `let a: (Array[String iso] | Array[String iso^]) = [recover iso String end]` both failed to compile.
+Previously, non-empty array literals failed to compile when inferred from a union containing an array with an unconsumable element type (such as `String iso^` or `(String iso^ | None)`). For example, `let a: (Array[(A | B)] | Values[String iso^]) = [A; B]` failed to compile for an interface `Values[T: #any*]` that has `fun apply(i: USize): this->T ?`.
 
 `ponyc` now excludes unconsumable element type candidates when inferring the element type of a non-empty array literal from multiple possible array types.
 
@@ -7606,7 +7843,7 @@ A value of type `A` can be ephemeral here, so a variable, a field, a parameter o
 
 You can use `A` as a type argument only for a type parameter that allows every capability that `A` can have. `Array[A]` is an error, and `Array[A!]` isn't.
 
-An `iftype` expression can have the new sets on its right side, as in `iftype A <: Any #send* then`. If no capability that the condition leaves can be ephemeral, as in `iftype A <: Any val then` or `iftype A <: Any #share then`, a variable can have the type `A` in that branch. After `iftype A <: Any iso then`, `A` can still be an `iso^`. A condition on `A!` or `A^` doesn't change what `A` can be in the branch.
+An `iftype` expression can have the new sets on its right side, as in `iftype A <: Any #send* then`. If no capability that the condition leaves can be ephemeral, as in `iftype A <: Any val then` or `iftype A <: Any iso then`, a variable can have the type `A` in that branch. A condition on `A!` or `A^` doesn't change what `A` can be in the branch.
 
 There can't be a space before the `*`.
 
@@ -7620,7 +7857,7 @@ primitive P
     iftype A <: String iso^ then true else false end
 ```
 
-`P.is_ephemeral[String iso]()` and `P.is_ephemeral[String iso^]()` were both `true` or both `false`. The one that the compiler reached first decided which. Now the first is `false` and the second is `true`. This is only for the type parameters of a method. An `iftype` on a type parameter of a class still gives one result for both, unless the constraint has `#send*` or `#any*`.
+`P.is_ephemeral[String iso]()` and `P.is_ephemeral[String iso^]()` were both `true` or both `false`. The one that the compiler reached first decided which. The second call is an error now, because `#any` doesn't allow an `iso^`. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `[A: String #any*]`, both calls compile. Then the first is `false` and the second is `true`. The same goes for the type parameters of a class.
 
 ## Fix `F64.i128()` and `F64.u128()` for NaN on 32-bit and Windows targets
 
@@ -8964,7 +9201,7 @@ type B is (box->String ref | U8)
 // Now: B iso is (String tag | U8 iso), because box->String iso is String tag.
 ```
 
-The same type written through a type parameter, such as `type B2[T] is (box->T | U8)` with `B2[String ref] iso`, already gave `(String tag | U8 iso)`. The two forms now agree. The same applies when the right side of `->` is an alias written with `!` or `^`, such as `box->S!`: the capability applies to `S`, and then the `!` applies to the result.
+The same type written through a type parameter, such as `type B2[T] is (box->T | U8)` with `B2[String ref] iso`, already gave `(String tag | U8 iso)`. The two forms now agree. The same applies when the right side of `->` is an alias written with `!` or `^`, such as `box->S!`: the capability applies to `S`, and it replaces the `!`. See "Replace `!` and `^` when a type alias has a capability".
 
 Because the viewpoint now applies, some capabilities are weaker than before, and code that relied on the old result no longer compiles. For example, `B ref` is now `(String box | U8 ref)`, so it is no longer a subtype of `(String ref | U8 ref)`. To keep the old type, write it without the viewpoint:
 
@@ -10411,8 +10648,6 @@ actor Main
 
 This printed `iso`. It now prints `iso!`.
 
-A program that passes an `iso^` or `trn^` type argument to a generic type or method can now take the wrong case of a `match`, if the generic code uses `A!` inside another type argument, such as `G[A!]`. The case then reads the value as another type. Passing `iso^` and `trn^` type arguments was already unsound, and we plan to make the compiler reject them unless a type parameter allows them. Until then, use `iso` and `trn` type arguments in such code.
-
 ## Fix soundness bug in ephemeral tuple viewpoint adaptation
 
 Previously, the compiler distributed an ephemeral `iso^` or `trn^` origin (and generic ephemeral origins `T^` that could instantiate to `iso^` or `trn^`) independently across each element of a tuple. When a tuple contained two or more potentially non-sendable elements (such as `(String ref, String ref)` or `(String ref, String box)`), reading the tuple through a consumed `iso` or `trn` receiver could produce a `val` alias alongside a mutable `ref` (or duplicate `iso` aliases) to the same object. The same unsound aliasing occurred when an intersection or a generic type parameter could instantiate to such a tuple.
@@ -10678,9 +10913,9 @@ This was an error, "a lambda parameter must specify a type or be inferable from 
 
 ## Fix aliasing and capability checks on type parameter constraints
 
-The compiler had several bugs when checking type parameter constraints containing unions, intersections, type aliases, capability sets, or viewpoint-adapted types. Given `type Aliased[X: Any #any] is X!` and `type IsoA is A iso`, the compiler could drop aliasing (`!`) for `T: (Aliased[A iso] | B val)`, and for `X: (A iso | B ref)` or `X: (IsoA | B ref)` when aliased as `X!`. For union constraints such as `T: (A #send | B ref)`, the compiler could drop `A #send` from the constraint and accept returning `x: T` as `B ref`. It could also allow returning or assigning a concrete value to an aliased or viewpoint-adapted type parameter that can instantiate to `iso` or `trn`, such as `fun bad[T: A iso](a: A tag): T! => a`. As a result, a program could mutate a `val` object or treat a value of one class as another class. The compiler also gave valid aliased union constraints such as `X: (A trn | B box), Y: X!` capability `#alias` instead of `box`, rejecting programs where `box` or `#read` was required.
+The compiler had several bugs when checking type parameter constraints containing unions, intersections, type aliases, capability sets, or viewpoint-adapted types. Given `type Aliased[X: Any #any] is X!` and `type IsoA is A iso`, the compiler could drop aliasing (`!`) for `T: (Aliased[A iso] | B val)`, and for `X: (A iso | B ref)` or `X: (IsoA | B ref)` when aliased as `X!`. For union constraints such as `T: (A #send | B ref)`, the compiler could drop `A #send` from the constraint and accept returning `x: T` as `B ref`. It could also allow returning or assigning a concrete value to an aliased or viewpoint-adapted type parameter that the value doesn't fit for some type arguments. As a result, a program could mutate a `val` object or treat a value of one class as another class. The compiler also gave valid aliased union constraints such as `X: (A trn | B box), Y: X!` capability `#alias` instead of `box`, rejecting programs where `box` or `#read` was required.
 
-The compiler now preserves aliasing across constraint chains, type aliases, and `consume`, checks every member of a union constraint, rejects a concrete value for an aliased type parameter that can instantiate to `iso` or `trn` unless the value has no other aliases and fits the type parameter, and rejects concrete values for viewpoint-adapted type parameters unless the value's capability is a subtype of every valid instantiation of the adapted type. For valid aliased constraints such as `X: (A trn | B box), Y: X!`, the compiler now gives `Y` capability `box` so programs requiring `box` or `#read` compile. Programs that relied on those unsound checks, or that use a value with other aliases, or one that doesn't fit the type parameter, as an aliased type parameter whose constraint permits `iso` or `trn`, now fail to compile.
+The compiler now preserves aliasing across constraint chains, type aliases, and `consume`, checks every member of a union constraint, rejects a concrete value for an aliased type parameter unless the value fits it for every type argument that the constraint permits, and rejects concrete values for viewpoint-adapted type parameters unless the value's capability is a subtype of every valid instantiation of the adapted type. For valid aliased constraints such as `X: (A trn | B box), Y: X!`, the compiler now gives `Y` capability `box` so programs requiring `box` or `#read` compile. Programs that relied on those unsound checks now fail to compile.
 
 ## Fix type argument inference for a call with an untyped lambda as a `break` value
 
@@ -10868,7 +11103,7 @@ Now the compiler rejects the capture with `this pattern can never match`, as it 
     end
 ```
 
-A value pattern whose `eq` method takes a `^` type parameter that can be `iso` or `trn`, such as `fun eq(that: A^): Bool` for `A: Inner #send`, had a related bug. When `A` was `Inner iso`, the case never matched, and the `match` took its `else` branch. Now the compiler rejects that pattern with the same error. Declare the parameter without the `^`, as `fun eq(that: A): Bool`.
+A value pattern whose `eq` method takes a `^` type parameter that can be `iso` or `trn`, such as `fun eq(that: A^): Bool` for `A: Inner #send`, had a related bug. When `A` was `Inner iso`, the case never matched, and the `match` took its `else` branch. Now the compiler rejects such a parameter. Declare the parameter without the `^`, as `fun eq(that: A): Bool`.
 
 ## Fix matching a type parameter's alias as the type parameter
 
@@ -11486,7 +11721,7 @@ class C3[A: (Eph[String iso] | String val)]   // now an error
 class C4[A: {()} iso^]                        // now an error
 ```
 
-For a type alias, the error reads "can't use an ephemeral (^) type in a type parameter constraint, including through a type alias". For a lambda type, it's the existing "can't specify ephemeral (^) in a type parameter constraint". A capability applied to such an alias keeps the `^`, so `[A: Ephem val]` is rejected too. Write the constraint without the `^`:
+For a type alias, the error reads "can't use an ephemeral (^) type in a type parameter constraint, including through a type alias". For a lambda type, it's the existing "can't specify ephemeral (^) in a type parameter constraint". Write the constraint without the `^`:
 
 ```pony
 class C1[A: String iso]
@@ -11502,7 +11737,7 @@ fun f[T: Ephem](a: String iso): T! => consume a
 fun f(a: String iso): String iso^ => consume a
 ```
 
-`^` stays valid where it was valid before: on an `iftype` right side (`iftype A <: Ephem`), inside a type argument (`[A: Producer[String iso^]]`), and in a lambda type's return type. An alias with `!` applied, such as `[A: Ephem!]`, is also still valid, because `(String iso^)!` is `String iso`.
+`^` stays valid where it was valid before: on an `iftype` right side (`iftype A <: Ephem`), inside a type argument that can be an `iso^` (`[A: Producer[String iso^]]` with `interface Producer[T: #any*]`), and in a lambda type's return type. An alias with `!` applied, such as `[A: Ephem!]`, is also still valid, because `(String iso^)!` is `String iso`.
 
 The compiler also now reports a tuple or an arrow that reaches a constraint through a type alias even when nothing uses the type parameter. Before, `fun f[A: TT]()` with `type TT is (U8, U8)` compiled, and only a use of `A` produced the error. The error now comes once, from the type parameter's definition, instead of once for each use outside an `iftype` that narrows the type parameter.
 
@@ -13985,7 +14220,7 @@ class Stream[A]
 
 It's now an error, as it already was with `Array[A]` in place of `Batch[A]`. A type argument that doesn't grow can also reach the limits now, if it has 32 or more generic aliases nested inside each other, or 10 or more of an alias like `type OrArray[X] is (X | Array[X])` that uses its type parameter twice. Fewer are enough if there are other generic types around or inside them, or if the alias uses its type parameter more often.
 
-Some types that the type checker accepts for each other are still separate in the running program, and a `match` between them can still take the wrong branch. The main ones are a type argument with `X iso!` where the other type has `X tag`, and one with `X trn!` where the other has `X box`. The reverse is still true of types that differ only in a `^`: `Box[String iso]` and `Box[String iso^]` are one type in the running program.
+Some types that the type checker accepts for each other are still separate in the running program, and a `match` between them can still take the wrong branch. The main ones are a type argument with `X iso!` where the other type has `X tag`, and one with `X trn!` where the other has `X box`.
 
 ## Fix `--sysroot` builds linking the build machine's file when the sysroot lacks one
 
@@ -14552,7 +14787,7 @@ actor Main
     env.out.print(t.text())
 ```
 
-The program prints `text` now. A tuple with such a class in it could cause the same crash when it was converted from a union.
+This program is an error now, because `[A]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `[A: #any*]` in place of each `[A]`, it prints `text`. A tuple with such a class in it could cause the same crash when it was converted from a union.
 
 ## Fix pony-lsp rename overwriting code and missing methods
 
@@ -15432,18 +15667,6 @@ A capture can't be declared as `X^` when `X` can be `iso` or `trn`, on its own o
 
 // After
 {()(y: X = consume x) => None}
-```
-
-An object literal with a behaviour can't use a parameter declared as `X^`, or as a type alias for it, as an `X` in one field initialiser and then consume it in another. That gave the same `iso` to both:
-
-```pony
-primitive P
-  fun f[X: Any #send](x: X^): Any tag =>
-    object
-      let a: X = x
-      let b: Any tag = consume x
-      be go() => None
-    end
 ```
 
 ## Compile C shims with a stack protector on macOS and OpenBSD
@@ -16466,7 +16689,7 @@ primitive \c_api\ Example
 
 If a `fun box` method of a `\c_api\` primitive has specializations with `this->` in an `iftype` guard, C code now gets the specialization for `val`. If its signature is different from the one that C code got before, the function in the generated header is different too. A method that wasn't exported, because the old specialization was partial or had a tuple in its signature, can now be exported. One that was exported can now be missing, for the same reasons.
 
-The types of a function in the header could also differ from the ones in the program, and C code then got a wrong value. This could happen if the program also used the exported type with type arguments that only differed in a `^`, such as `String iso^` instead of `String iso`, and the guard selected a different specialization for that. `ponyc` now reports an error when the types differ.
+The types of a function in the header could also differ from the ones in the program, and C code then got a wrong value. This could happen if the program also used the exported type with type arguments that only differed in a `^`, such as `String iso^` instead of `String iso`, and the guard selected a different specialization for that. The header now always has the types of the type that you export.
 
 `ponyc` also exported methods with a receiver capability that a primitive or an actor never has in Pony code, unless the reference to it comes from an FFI call. It no longer exports the `fun iso`, `fun trn` and `fun ref` methods of a primitive, or the `fun iso`, `fun trn` and `fun val` methods of an actor. If a type has no other methods that C can call, `ponyc` now reports that it has no exportable methods.
 
@@ -16661,13 +16884,11 @@ int64_t add_six(int64_t x)
 
 If a type has no other methods that C can call, `ponyc` now reports that it has no exportable methods. This includes a type alias for a `NullablePointer`.
 
-`ponyc` also reports an error for a method of a `\c_api\` type if the program uses the type with type arguments that only differ in a `^`, and C can't call the method in the same way for both. That happens if the `^` decides which specialization of the method is used. If you get this error, export a type of your own instead, with a method that has other types in its signature and calls the original method.
-
 ## Fix wrong matches and freed memory with types that differ only in a `^`
 
 If a program used a generic type with `iso` and with `iso^` in its type arguments, such as `K[String iso]` and `K[String iso^]`, `ponyc` could lose track of which traits, interfaces and unions those types belong to. What went wrong depended on which one it saw first.
 
-A `match` could skip an object that it should accept. This printed `none`, and prints `K` now:
+A `match` could skip an object that it should accept. This printed `none`:
 
 ```pony
 class X
@@ -16690,9 +16911,11 @@ actor Main
     end
 ```
 
+This program is an error now, because `[A]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `[A: #any*]` in place of each `[A]`, it prints `K`.
+
 The garbage collector could also free what an object references while the program still used it. That happened if a field held the object as a trait in a union, such as `(T1 tag | T2[String iso^] box)`.
 
-Not every case is fixed. The garbage collector can still free what an object in a tuple references. And if a field can hold a `K[String iso] tag` and a `K[String iso^] box`, it can't tell the two apart. It can free what the second one references, or crash because another actor changes the first one at the same time. A `match` can't tell them apart either, and accepts a `K[String iso^]` where the pattern is a `K[String iso]`, or a trait or interface of that type, such as `T[String iso]`. A `match` in a method that the program uses with both types can still go wrong too.
+`ponyc` still rejects some matches that have to tell a `K[String iso]` from a `K[String iso^]`. For example, a pattern `K[String iso]` is an error if the matched value is a `(K[String iso] | K[String iso^])`.
 
 ## Fix value patterns in inherited methods that take more values than they should
 
@@ -17199,7 +17422,7 @@ You can still pass a value whose type is a bare lambda type, such as a field `le
 
 ## Fix matches that could give two `iso` references to one object
 
-A match can't tell a `Source[C iso]` from a `Source[C iso^]`, because a `^` in a type argument doesn't exist at run time. `ponyc` treated the two as different types when the `^` was in a definition, such as the trait that a class provides or the parameter of a method:
+A match couldn't tell a `Source[C iso]` from a `Source[C iso^]`. But `ponyc` treated the two as different types when the `^` was in a definition, such as the trait that a class provides or the parameter of a method:
 
 ```pony
 class C
@@ -17224,7 +17447,7 @@ primitive Example
 
 A `Cell` isn't a `Source[C iso]`, so it had to go to the `else`. It did, until some other part of the program used a `Source[C iso^]`. Then the first case took it. With a method that takes or returns an `A`, a match like that could give you two `iso` references to one object.
 
-You now get the error "this capture violates capabilities" for such a match or `as`. To fix it, write the type argument the same way in the definition and in the match. Both classes are then a `Source[C iso]`, so the `else` has to go too:
+`Source[C iso^]` is an error now, because `[A]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `trait Source[A: #any*]`, you get the error "this capture violates capabilities" for such a match or `as`. To fix it, write the type argument the same way in the definition and in the match. Both classes are then a `Source[C iso]`, so the `else` has to go too:
 
 ```pony
 class Cell is Source[C iso]
@@ -17241,7 +17464,7 @@ You can also keep the definitions and match on `Cell` and `Tank` instead of `Sou
 
 It's also an error now when a guarded case can keep a reference to an object that a later case takes as `iso` or `trn`, and a `^` in a definition hid that both cases can take the object. If the guard only reads the object, move its test to an `if` in one case body.
 
-In a generic method, `ponyc` can leave out an unsafe case instead of giving an error, when that case couldn't take any other value. The value then goes to the next case or to the `else`. Calls whose type arguments differ only in a `^` share one copy of the method, so the case is left out for all of them, also for a call where it is safe. Such a program still compiles, but can take another case than before.
+In a generic method, `ponyc` can leave out an unsafe case instead of giving an error, when that case couldn't take any other value. The value then goes to the next case or to the `else`. Such a program still compiles, but can take another case than before.
 
 `ponyc` can't always compare two types with and without each `^` when their type arguments have more than 8 `iso` or `trn` types together, or a recursive type alias that holds one. You can then get an error for a match that's safe, or for a value that the garbage collector has to trace, even if your code has no `^`. Use simpler types there.
 
@@ -17687,12 +17910,12 @@ You also get this error for three other kinds of patterns:
 * An interface that a class would fit if a type argument in a method's signature had another capability. For example, a `fun f(): Array[String ref] ref` never fits a `fun f(): Array[String box] ref`.
 * A generic type whose type arguments can never be the ones of the matched value. For example, a `Box[(Named & Aged)]` is never a `Box[Both[A]]` for a class `Both`.
 
-ponyc also finds more unsafe matches where you define a generic method. In this program, only the `^` in `K` keeps a `K[A]` from being an `I[C iso]`, and that `^` doesn't exist at run time:
+ponyc also finds more unsafe matches where you define a generic method. In this program, only the `^` in `K` keeps a `K[A]` from being an `I[C iso]`, and `ponyc` doesn't accept a match that depends on that:
 
 ```pony
 class C
-class G[X]
-interface I[X]
+class G[X: #any*]
+interface I[X: #any*]
   fun f(): G[X] val
 class K[A]
   fun f(): G[C iso^] val => recover val G[C iso^] end
@@ -17704,7 +17927,7 @@ primitive R
     end
 ```
 
-Before, this compiled, and the case with `I[C iso]` never ran. Now it's an error. Write the type argument the same way in both places:
+Before, such a program compiled with plain type parameters `[X]`, and the case with `I[C iso]` never ran. Now it's an error. Write the type argument the same way in both places:
 
 ```pony
 class K[A]
@@ -17805,7 +18028,7 @@ You can also combine a set with a type or with other sets. `[A: (Stringable #rea
 
 When the constraint is only a set, as in `[A: #send]`, it says nothing about the type. So `A` has no methods in the body, and it isn't a subtype of `Any`.
 
-A capability set without a type doesn't accept an `iso^` or a `trn^` type argument, except for `#send*`, which accepts an `iso^`, and `#any*`, which accepts both. `[A: #any]` means the same as `[A]`, so it still accepts both.
+A capability set without a type doesn't accept an `iso^` or a `trn^` type argument, except for `#send*`, which accepts an `iso^`, and `#any*`, which accepts both. `[A: #any]` means the same as `[A]`.
 
 A method whose type parameter has no constraint can now override one whose type parameter has a constraint, because it accepts every type argument that the other one does. That was an error before. It's still an error if the constraint has `#send*` or `#any*`.
 
@@ -17893,12 +18116,12 @@ The collector could also read the fields of an object that the program holds onl
 
 A method call in a generic class could run the method of another class. This could happen if the program used the generic class with both types, such as `Hold[String iso]` and `Hold[String iso^]`.
 
-The collector now keeps the objects that the program can read, and doesn't read the fields of the ones held only as `tag`. The calls run the right method, with one exception. If a generic class with a type parameter `A` calls a method on a type made from `A!`, such as `T[A!]`, the call can still run the method of another class. To avoid that, use the generic class with only one of the two types.
+The program with `Box` is an error now, because `[A]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `[A: #any*]`, both types are allowed. The collector then keeps the objects that the program can read, and doesn't read the fields of the ones held only as `tag`. The calls run the right method.
 
 Some programs that compiled before now give an error. Before, such a program could run the wrong method, read freed memory, or read the fields of an object while another actor changed them.
 
 * "cannot decide whether V is a subtype of T[P], and the program uses both". You get this if a type argument is a recursive type alias that holds an `iso` or `trn` type. You also get it if the type arguments of the two types together hold more than 8 `iso` or `trn` types and differ in more than a `^`. To fix it, put some of those types in a class, and use that class in the type argument. You can also get the error if the comparison of a class and an interface never ends. To fix that, declare that the class provides the interface with `is`.
-* "the compiler can't decide how to trace a value of this type for garbage collection". You get this in a generic class that uses both `A` and `A!` in one union, such as `(Box[A] val | Box[A!] tag)`, if the program uses the class with two types that differ only in a `^`. To fix it, use the class with only one of the two types.
+* "the compiler can't decide how to trace a value of this type for garbage collection". You can get this if comparing two type arguments of a generic type takes too many steps, so that the compiler can't decide whether they are the same type. To fix it, write the type argument the same way in each place.
 
 ## Fix wrong type parameter bounds in generic methods
 
@@ -18208,7 +18431,7 @@ trait T2[A: Any #any]
 trait T[A: Any #any] is (T1[A] & T2[A])
 ```
 
-An inheriting type still compiles without a clash when two traits' methods have differing capability changes that produce the same capability and ephemerality for every capability the type parameter's constraint permits. For example, `box->(Id[A] val)` matches `box->A` when `A: Any val` (including when instantiated with a concrete type such as `String val`), and `A^` and `A!` match `A` on `A: Any val` and `A: Any ref`. A constraint that permits `iso` also accepts `iso^`, and one that permits `trn` also accepts `trn^`. A constraint that permits `box` also accepts `trn` and `trn!`, and one that permits `tag` also accepts `iso` and `iso!`. As a result, `box->(Id[A] box)` clashes with `box->A` when `A: Any box`, `box->(Id[A] tag)` clashes with `box->A` when `A: Any tag`, and `A!` clashes with `A` when `A: Any #read`.
+An inheriting type still compiles without a clash when two traits' methods have differing capability changes that produce the same capability and ephemerality for every capability the type parameter's constraint permits. For example, `box->(Id[A] val)` matches `box->A` when `A: Any val` (including when instantiated with a concrete type such as `String val`), and `A^` and `A!` match `A` on `A: Any val` and `A: Any ref`. A constraint that permits `box` also accepts `trn!`, and one that permits `tag` also accepts `iso!`. As a result, `box->(Id[A] box)` clashes with `box->A` when `A: Any box`, and `box->(Id[A] tag)` clashes with `box->A` when `A: Any tag`.
 
 ## Fix unsound types in an `iftype` on `A!` or `A^`
 
@@ -18332,10 +18555,6 @@ Two actors can have the same `val` or `tag`, so `Broadcast` sends it to both mai
 You can combine a set with a type or with other sets, as in `iftype A <: (Stringable #read & #share)`, and use one for each element of a tuple, as in `iftype (A, B) <: (#send, #share)`.
 
 With a `^`, a set has `iso^` in place of `iso`, and `trn^` in place of `trn`. `iftype A <: #send^` is true for `iso^`, `val` and `tag`. `iftype A <: #send` is true for `iso`, `val` and `tag`. `iftype A <: #send*` is true for all four. A `^` changes nothing for `#read`, `#share` and `#alias`.
-
-If you remove the `Any` from `Any #send` or `Any #any`, the result can change. `Any #send` is also true for an `iso^`, and `Any #any` for an `iso^` or a `trn^`. `#send` and `#any` are false for these. So in a method with `[A: #any]`, `iftype A <: #any` is false when `A` is an `iso^`, although the constraint accepts it. To include `iso^` and `trn^`, use `#send*` or `#any*`.
-
-This is only for the type parameters of a method. An `iftype` on a type parameter of a class gives one result for both `iso` and `iso^`, and one for both `trn` and `trn^`, unless the constraint has `#send*` or `#any*`. So `#send` can be false for an `iso` if the program also uses the class with an `iso^`.
 
 A set says nothing about the type. So if a value of any type can meet the condition, as with `#share` or `(String val | #share)`, a value from the `then` branch has the type `A` after the `iftype`, and not a narrower one.
 

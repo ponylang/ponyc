@@ -3,15 +3,12 @@ use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// G[String iso] and G[String iso^] are one type at run time. _a and _b each
-// hold a ref object of the one type beside a tag member of the other. No match
-// can take the object out as anything but a tag, because the tag member can
-// hold another actor's object. So the trace must not follow the object's
-// fields, and garbage collection frees what they hold. In _c, the tag member
-// can't hold a G, so the trace has to follow the fields. The finaliser of each
-// Watched sets a bit, so the output says which ones were freed: 1 for _a, 2 for
-// _b, 4 for _c. That last finaliser runs when the program ends, so the exit
-// code is 4.
+// G[String iso] and G[String iso^] are different types. _a and _b each hold a
+// ref object of the one type beside a tag member of the other. The tag member
+// can't hold the object, so the trace has to follow the object's fields, as in
+// _c. The finaliser of each Watched sets a bit, so the output says which ones
+// were freed before the program ended. That's none, and the exit code is 7
+// because the last finalisers run when the program ends.
 
 class Watched
   let _code: I32
@@ -22,7 +19,7 @@ class Watched
   fun _final() =>
     @pony_exitcode(@pony_get_exitcode() or _code)
 
-class G[A]
+class G[A: #any*]
   let watched: Watched
   new create(code: I32) => watched = Watched(code)
 

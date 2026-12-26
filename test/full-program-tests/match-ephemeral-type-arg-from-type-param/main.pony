@@ -3,23 +3,23 @@ use @pony_exitcode[None](code: I32)
 // With these type arguments, each object has the pattern's type as it is
 // written. With others, the two would differ in a ^.
 class iso C
-class G[X: Any #any]
-trait T[X: Any #any]
+class G[X: Any #any*]
+trait T[X: Any #any*]
 trait T2[X: Any #any] is T[X]
-class K[X: Any #any] is T[X]
+class K[X: Any #any*] is T[X]
 class Both[X: Any #any] is (T[C iso^] & T2[X])
 class D
-class Two[X: Any #any, Y: Any #any]
+class Two[X: Any #any*, Y: Any #any]
 class H[X: Any #any]
   fun f(x: (Two[C iso^, D box] | Two[C iso, X])): None => None
 interface I[X: Any #any]
   fun f(x: Two[X, D box]): None
 
 primitive P
-  fun class_arg[A: C iso](x: (G[A] ref | None)): Bool =>
+  fun class_arg[A: C #send*](x: (G[A] ref | None)): Bool =>
     match x | let y: G[C iso^] ref => true else false end
 
-  fun trait_arg[A: C iso](x: (K[A] ref | None)): Bool =>
+  fun trait_arg[A: C #send*](x: (K[A] ref | None)): Bool =>
     match x | let y: T[C iso^] ref => true else false end
 
   // Both[C iso] provides T[C iso] through T2.

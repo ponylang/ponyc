@@ -4,11 +4,9 @@ use @pony_exitcode[None](code: I32)
 // a concrete type that provides each member. G[(String val | None)] and
 // G[(None | String val)] are the same type, so their values can be the same
 // object too. So are G[String iso!] and G[String tag], and G[One], G[Two] and
-// G[Three]. An E[(C iso | None)] isn't an Eph[(None | C iso^)] for the type
-// checker. But it is an E[(None | C iso)], which has the same name in reach as
-// an E[(None | C iso^)], so one can become the other through that.
-// Capabilities don't change identity either: C box and Any ref can be the same
-// object, and U32 box and Any val can be the same value.
+// G[Three], and E[(C iso | None)] and E[(None | C iso)]. An E[(None | C iso^)]
+// is another type. Capabilities don't change identity: C box and Any ref can be
+// the same object, and U32 box and Any val can be the same value.
 
 trait TC
 class C is TC
@@ -31,8 +29,8 @@ interface I2
 trait Tr
 class D is Tr
 
-trait Eph[A]
-class E[A] is Eph[A]
+trait TE[A: #any*]
+class E[A: #any*] is TE[A]
 
 type CA is (TC & Any ref)
 
@@ -169,11 +167,14 @@ actor Main
     let with_eph: Any ref = E[(None | C iso^)]
     if (connect is e) or (with_eph is e) then return 39 end
     match (e, e)
-    | (let known: E[(C iso | None)] ref, let eph: Eph[(None | C iso^)] ref) =>
-      if not (known is eph) then return 40 end
-      if not (eph is known) then return 41 end
+    | (let known: E[(C iso | None)] ref, let other': TE[(None | C iso)] ref) =>
+      if not (known is other') then return 40 end
+      if not (other' is known) then return 41 end
     else
       return 42
+    end
+    match e
+    | let _: TE[(None | C iso^)] ref => return 43
     end
 
     0

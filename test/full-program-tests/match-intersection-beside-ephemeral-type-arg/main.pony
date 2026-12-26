@@ -2,7 +2,7 @@
 // written, or when its members have no type arguments.
 class C
 
-trait T[X]
+trait T[X: #any*]
 
 trait HasOther
   fun other(): None

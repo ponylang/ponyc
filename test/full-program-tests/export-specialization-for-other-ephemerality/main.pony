@@ -3,10 +3,10 @@ use @call_same_specialization[U64]()
 use @call_same_types[U64]()
 use @call_nothing[None]()
 
-// The program uses Selected with String iso and with String iso^. The compiled
-// program has one method for both, and the function in C has the same types for
-// both. So the methods can be exported.
-class Cell[A: Any #any]
+// The program uses Selected with String iso and with String iso^. Those are
+// different types with their own methods, so the methods of the exported one
+// can be called from C.
+class Cell[A: Any #any*]
 
 primitive Selected[A: Any #any, B: Any #any]
   fun box same_specialization(): Any val => None

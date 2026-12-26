@@ -15,10 +15,10 @@ class D
 struct S2[A: Any #any]
   let d: (D | None) = None
 
-struct S5[A: Any #any]
+struct S5[A: Any #any*]
   let d: D = D
 
-class Hold[A: Any #any]
+class Hold[A: Any #any*]
   let p: ((U8, NullablePointer[S5[X tag]] val) |
     (U8, NullablePointer[S5[A!]] tag))
   let s: ((U8, S5[X tag] val) | (U8, S5[A!] tag))

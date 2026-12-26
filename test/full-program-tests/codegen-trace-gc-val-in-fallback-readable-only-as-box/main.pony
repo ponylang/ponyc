@@ -1,13 +1,14 @@
-// G is used with X iso and with X iso^, so the program takes the fallback in
-// tracing (takes_fallback in gentrace.c). No match takes a V out of these types
-// as val, because the T box member can hold a V too. A match can take it as
-// box, so the trace has to follow its fields.
+// G is used with types that ponyc can't compare (Two and Three below), so the
+// program takes the fallback in tracing. No match takes a V out of these types
+// as val, because the T box member differs from one of V's types only in a ^,
+// and the compiler doesn't tell those apart in a match (ponylang/ponyc#8005). A
+// match can take it as box, so the trace has to follow its fields.
 
 class X
 
 class G[A]
 
-trait T[A, B]
+trait T[A: #any*, B: #any*]
 
 trait U[A, B]
 
@@ -31,8 +32,9 @@ actor Main
 
   new create(env: Env) =>
     _env = env
-    G[X iso]
-    G[X iso^]
+    G[Two]
+    G[Mid]
+    G[Three]
     _plain.push(Other)
     var i: USize = 0
     while i < 100 do
@@ -67,3 +69,22 @@ actor Main
       end
     end
     _env.out.print("in a tuple " + good.string())
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]
