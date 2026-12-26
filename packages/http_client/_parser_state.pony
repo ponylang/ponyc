@@ -81,6 +81,22 @@ primitive _BufferScan
     """
     (size > 0) and ((size - 1) > limit)
 
+  fun only_empty_lines(buf: Array[U8] box, from: USize = 0): Bool =>
+    """
+    Whether buf[from, size) has only CR and LF bytes, or no bytes.
+    """
+    var i = from
+    try
+      while i < buf.size() do
+        let c = buf(i)?
+        if (c != '\r') and (c != '\n') then return false end
+        i = i + 1
+      end
+    else
+      _Unreachable()
+    end
+    true
+
   fun sanitize_field_value(s: String iso): String iso^ =>
     """
     Replace bare CR, bare LF, and NUL in an HTTP header field value with SP,

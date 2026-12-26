@@ -234,6 +234,27 @@ actor \nodoc\ Main is TestList
     // Cross-origin redirect integration tests
     test(_TestCrossOriginRedirectHTTP)
 
+    // Last response and unrequested data tests
+    test(_TestUnrequestedWithResponse)
+    test(_TestUnrequestedWhileIdle)
+    test(_TestUnrequestedEmptyLines)
+    test(_TestPersistence)
+    test(_TestLastResponse("HTTP/1.1 200 OK\r\nConnection: close\r\n"))
+    test(_TestLastResponse("HTTP/1.0 200 OK\r\n"))
+    test(_TestKeepAliveOfHTTP10)
+    test(_TestCloseInRequest)
+    test(_TestReconnectAfterLastResponse)
+    ifdef posix then test(_TestEarlyLastResponse) end
+    test(
+      _TestLastResponseIsRedirect(
+        "with_length",
+        "HTTP/1.1 302 Found\r\nLocation: /target\r\nConnection: close\r\n" +
+          "Content-Length: 5\r\n\r\nmoved"))
+    test(
+      _TestLastResponseIsRedirect(
+        "until_close",
+        "HTTP/1.1 302 Found\r\nLocation: /target\r\n\r\nmoved"))
+
     // Early response tests
     test(_TestRequestAfterRemoteClose)
     test(_TestCloseInCallbacks)
