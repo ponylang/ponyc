@@ -663,6 +663,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when actors use the same program with `pony_compiler` ([PR #8882](https://github.com/ponylang/ponyc/pull/8882))
 - Fix a `CompileSession` that succeeds for a program with an error ([PR #8881](https://github.com/ponylang/ponyc/pull/8881))
 - Fix losing data that a peer sent before it reset a TCP connection ([PR #8889](https://github.com/ponylang/ponyc/pull/8889))
+- Fix a compiler crash and a repeated error for a `try` with a jump in it ([PR #8886](https://github.com/ponylang/ponyc/pull/8886))
 
 ### Added
 
