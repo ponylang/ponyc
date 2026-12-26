@@ -1,3 +1,4 @@
+use "collections"
 use net = ".."
 
 actor TCPListener is net.TCPListenerActor
@@ -13,7 +14,9 @@ actor TCPListener is net.TCPListenerActor
   var _notify: TCPListenNotify ref
   let _server_auth: net.TCPServerAuth
   let _ssl_ctx: (net.SSLContext val | None)
-  let _servers: Array[ServerTCPConnection] = Array[ServerTCPConnection]
+  // The connections that haven't ended yet.
+  let _servers: SetIs[ServerTCPConnection] = SetIs[ServerTCPConnection]
+  var _closed: Bool = false
 
   new create(auth: net.TCPListenAuth,
     notify: TCPListenNotify iso,
@@ -60,12 +63,27 @@ actor TCPListener is net.TCPListenerActor
     let server =
       match _ssl_ctx
       | let ctx: net.SSLContext val =>
-        ServerTCPConnection._ssl_create(_server_auth, ctx, fd, consume notify)
+        ServerTCPConnection._ssl_create(
+          _server_auth, ctx, fd, this, consume notify)
       else
-        ServerTCPConnection._create(_server_auth, fd, consume notify)
+        ServerTCPConnection._create(_server_auth, fd, this, consume notify)
       end
-    _servers.push(server)
+
+    // The notifier can close the listener in `on_connected`.
+    if _closed then server.dispose() else _servers.set(server) end
     server
+
+  be _server_ended(server: ServerTCPConnection) =>
+    """
+    Forget a connection that closed or failed to start.
+    """
+    _servers.unset(server)
+
+  be _count_servers(f: {(USize)} val) =>
+    """
+    Call `f` with the number of connections that haven't ended yet. For tests.
+    """
+    f(_servers.size())
 
   fun ref _on_listening() =>
     _notify.on_listening(this)
@@ -74,6 +92,7 @@ actor TCPListener is net.TCPListenerActor
     _notify.on_not_listening(this)
 
   fun ref _on_closed() =>
+    _closed = true
     for server in _servers.values() do
       server.dispose()
     end
