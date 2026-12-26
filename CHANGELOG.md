@@ -669,6 +669,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `RemoveDotSegments` taking very long for a long path ([PR #8888](https://github.com/ponylang/ponyc/pull/8888))
 - Fix a crash and very long times when compiling an I-Regexp pattern ([PR #8891](https://github.com/ponylang/ponyc/pull/8891))
 - Fix wrong results when copying a `String` or an `Array` into itself ([PR #8892](https://github.com/ponylang/ponyc/pull/8892))
+- Fix a rejected `struct` that inherits a method with `this` at the end of a sequence ([PR #8896](https://github.com/ponylang/ponyc/pull/8896))
 
 ### Added
 
