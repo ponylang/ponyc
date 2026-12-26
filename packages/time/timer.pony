@@ -106,9 +106,12 @@ class Timer
         _notify.cancel(this)
         return false
       end
-    end
 
-    (_interval > 0) or ((_expiration - current) < (1 << 63))
+      // Without an interval, a timer fires only once.
+      _interval > 0
+    else
+      true
+    end
 
   fun _next(): U64 =>
     """
