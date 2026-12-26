@@ -195,7 +195,7 @@ static const char* const _builtin =
   "  fun apply(index: USize): this->A ? => error\n"
   "  fun values(): Iterator[this->A]^ =>\n"
   "    ArrayValues[this->A]\n"
-  "interface Iterator[A]\n"
+  "interface Iterator[A: #any*]\n"
   "  fun ref has_next(): Bool\n"
   "  fun ref next(): A ?\n"
   "primitive DoNotOptimise\n"

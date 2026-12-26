@@ -711,7 +711,7 @@ static bool subtree_may_take_type(pass_opt_t* opt, ast_t* node, ast_t* argument)
   return false;
 }
 
-static bool has_scope_decl(ast_t* node)
+bool infer_has_scope_decl(ast_t* node)
 {
   if((node == NULL) || ast_has_scope(node))
     return false;
@@ -735,7 +735,7 @@ static bool has_scope_decl(ast_t* node)
 
   for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
   {
-    if(has_scope_decl(child))
+    if(infer_has_scope_decl(child))
       return true;
   }
 
@@ -835,7 +835,7 @@ static bool visit_siblings_before_type(pass_opt_t* opt, ast_t* first,
 
     if(prev_stopped && !infer_should_visit_after_stop(opt, child))
     {
-      if(check_scope_decl && has_scope_decl(child))
+      if(check_scope_decl && infer_has_scope_decl(child))
         break;
 
       continue;
@@ -849,7 +849,7 @@ static bool visit_siblings_before_type(pass_opt_t* opt, ast_t* first,
       *stopped = true;
       prev_stopped = true;
 
-      if(check_scope_decl && has_scope_decl(child))
+      if(check_scope_decl && infer_has_scope_decl(child))
         break;
     }
   }
