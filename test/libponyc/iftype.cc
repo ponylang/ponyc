@@ -7953,6 +7953,149 @@ TEST_F(IftypeTest, ModifiedSubjectStillNarrows)
   }
 }
 
+// A program with `f` in a primitive, where `item` gives a value of type `A`, or
+// a view of one, that isn't consumed. `method` is the rest of `f` after its
+// name.
+static std::string leaves_ephemeral_subject(const char* method)
+{
+  return std::string(
+    "class K\n"
+    "type Id[X: Any #any*] is X\n"
+    "interface Get[A: Any #any*]\n"
+    "  fun item(): A\n"
+    "class Cell[A]\n"
+    "  let item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun f") + method + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+}
+
+TEST_F(IftypeTest, ValueLeavingEphemeralSubjectIsOnlyAliasOfSupertype)
+{
+  // For A = K iso and B = K iso^, or `B^` with B = K iso, `g.item()` is a K iso
+  // and the result a K iso^, although nothing consumed the value.
+  const char* methods[] =
+  {
+    "[A: K #any, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    iftype A^ <: B then g.item() else None end",
+    "[A: K #any, B: K #any](g: Get[A]): (B^ | None) =>\n"
+    "    iftype A^ <: B^ then g.item() else None end",
+    "[A, B](g: {(): A}): (B^ | None) =>\n"
+    "    iftype A^ <: B^ then g() else None end",
+    "[A: K #any, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    iftype A^ <: Id[B] then g.item() else None end",
+    "[A: K #any, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    iftype A^ <: (B & Any #any*) then g.item() else None end",
+    "[A: K #any, B: K #any*, C: K #any*](g: Get[A]): (B | C | None) =>\n"
+    "    iftype A^ <: (B | C) then g.item() else None end",
+    "[A: K #any, B: K #any*, C](g: Get[A]): (B | None) =>\n"
+    "    iftype (C, A^) <: (Any val, B) then g.item() else None end",
+    "[A: K #any, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    iftype A^ <: B then (if true then g.item() else None end)\n"
+    "    else None end",
+    "[A: K #any, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    while true do iftype A^ <: B then break g.item() end\n"
+    "    else None end",
+    "[A: K #any, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    iftype A^ <: B then {(): A => g.item()}() else None end",
+
+    // An element of a tuple is an alias of the value, so for A = K iso it's a
+    // K tag.
+    "[A: K #any, B: K #any*](g: Get[A]): ((B!, U8) | None) =>\n"
+    "    iftype A^ <: B then (g.item(), U8(1)) else None end",
+
+    // For A = K trn and B = K trn^, the result would be a K trn^.
+    "[A: K trn, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    iftype A^ <: B then g.item() else None end",
+
+    // A `recover` doesn't make the value unique.
+    "[A: K iso, B: K iso](g: Get[A] val): (B^ | None) =>\n"
+    "    if true then\n"
+    "      iftype A^ <: B^ then recover g.item() end else None end\n"
+    "    else None end",
+
+    // The value is read through a view.
+    "[A: K #any, B: K #any*, C: Cell[A] #read](c: C): (C->B | None) =>\n"
+    "    iftype A^ <: B then c.item else None end",
+
+    // `x` is a K tag for A = K iso, also when it's consumed.
+    "[A: K #any, B: K #any*](g: Get[A]): (B! | None) =>\n"
+    "    iftype A^ <: B then (let x = g.item(); consume x) else None end",
+
+    // The `then` clause runs before the value is used, so the value is an
+    // alias.
+    "[A: K #any, B: K #any*](g: Get[A]): (B! | None) =>\n"
+    "    iftype A^ <: B then (try g.item() then None end) else None end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERROR(leaves_ephemeral_subject(method).c_str(),
+      "function body isn't the result type");
+  }
+}
+
+TEST_F(IftypeTest, ValueLeavingEphemeralSubjectKeepsSupertype)
+{
+  const char* methods[] =
+  {
+    // The value isn't consumed, and the alias of an iso^ is an iso. The `if`
+    // makes the type written for the value count, not a check of each branch.
+    "[A: K #any, B: K #any*](g: Get[A]): (B! | None) =>\n"
+    "    if true then iftype A^ <: B then g.item() else None end\n"
+    "    else None end",
+    "[A: K #any, B: K #any](g: Get[A]): (B | None) =>\n"
+    "    if true then iftype A^ <: B^ then g.item() else None end\n"
+    "    else None end",
+    "[A: K #any, B: K #any*](g: Get[A]): (B! | None) =>\n"
+    "    if true then\n"
+    "      iftype A^ <: (B & Any #any*) then g.item() else None end\n"
+    "    else None end",
+    "[A: K #any, B: K val](g: Get[A]): (B | None) =>\n"
+    "    if true then iftype A^ <: B then g.item() else None end\n"
+    "    else None end",
+
+    // For A = K iso, a `box` view of the value and of a `B` is a K tag.
+    "[A: K #any, B: K #any*](c: Cell[A] box): (box->B | None) =>\n"
+    "    iftype A^ <: B then c.item else None end",
+
+    // The value is consumed. The result of a method is too.
+    "[A: K #any, B: K #any*](a: A): (B | None) =>\n"
+    "    iftype A^ <: B then consume a else None end",
+    "[A: K #any, B: K #any*](a: A): (B | None) =>\n"
+    "    iftype A^ <: B then a else None end",
+    "[A: K #any, B: K #any](a: A): (B^ | None) =>\n"
+    "    iftype A^ <: B^ then consume a else None end",
+    "[A: K #any, B: K #any*](a: A): (B | None) =>\n"
+    "    let r = iftype A^ <: B then consume a else None end\n"
+    "    consume r",
+
+    "[A: K iso, B: K #any*](a: A): (K val | None) =>\n"
+    "    iftype A^ <: B then (consume val a) else None end",
+
+    // The condition is about an `A` or an `A!`, so it also holds for the value.
+    "[A: K #any*, B: K #any*](g: Get[A]): (B | None) =>\n"
+    "    if true then iftype A <: B then g.item() else None end\n"
+    "    else None end",
+    "[A: K #any, B: K #any](g: Get[A]): (B | None) =>\n"
+    "    if true then iftype A! <: B then g.item() else None end\n"
+    "    else None end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(leaves_ephemeral_subject(method).c_str());
+  }
+}
+
 TEST_F(IftypeTest, InheritedDefaultArgumentUsesNarrowedTypeParameter)
 {
   // The guard, or the clause of it about f's type parameter, always holds, so
