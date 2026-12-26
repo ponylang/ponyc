@@ -1806,8 +1806,11 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     return true;
   }
 
-  // Either neither has a body, or both have the same one.
-  pony_assert(has_body == (info->body_donor != NULL));
+  // They are the same written method. Only an unguarded method that can't run
+  // loses its body.
+  pony_assert((has_body == (info->body_donor != NULL)) ||
+    ast_checkflag(existing_method, AST_FLAG_OVERRIDDEN_DEFAULT) ||
+    ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT));
   return true;
 }
 

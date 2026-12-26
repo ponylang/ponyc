@@ -932,7 +932,8 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithEphemeralityOfStarTypeParamMatch)
   };
 
   // The declaration of f in T1 and in T2, the guard of a specialization in T1,
-  // and the provides list. `Any tag` as B makes the guard always hold.
+  // and the provides list. T2 has that specialization too, with `Any tag`
+  // instead of B.
   const struct { const char* a; const char* b; const char* guard;
     const char* provides; } cases[] =
   {
@@ -966,9 +967,17 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithEphemeralityOfStarTypeParamMatch)
       if(c.guard[0] != '\0')
         src += fun_a + " iftype " + c.guard + " => 2\n";
 
-      src += "trait " + b.substr(0, split_b) + "\n  fun " +
-        b.substr(split_b + 1) + params + "\n"
-        "trait C[Z: Any #send*] is (" + c.provides + ")\n";
+      std::string fun_b = "  fun " + b.substr(split_b + 1) + params;
+      src += "trait " + b.substr(0, split_b) + "\n" + fun_b + "\n";
+
+      if(c.guard[0] != '\0')
+      {
+        std::string guard = c.guard;
+        guard.replace(guard.rfind('B'), 1, "Any tag");
+        src += fun_b + " iftype " + guard + "\n";
+      }
+
+      src += std::string("trait C[Z: Any #send*] is (") + c.provides + ")\n";
       SCOPED_TRACE(src);
       DO(check_traits_and_interfaces(src.c_str()));
     }
