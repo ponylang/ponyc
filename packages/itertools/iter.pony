@@ -724,9 +724,13 @@ class Iter[A] is Iterator[A]
           end
       end)
 
-  fun ref last(): A ? =>
+  fun ref last(): A! ? =>
     """
     Return the last value of the iterator.
+
+    The value's type is aliased (`A!`), because the iterator can move the
+    object into a `val` before `last` returns. For `iso` values the result is a
+    `tag`, and for `trn` values it is a `box`.
 
     #### Example
 

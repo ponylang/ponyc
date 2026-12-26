@@ -194,6 +194,15 @@ bool is_error_point(ast_t* ast);
  */
 bool try_has_else(ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);
+
+/**
+ * `value` is a branch of a control structure, or the value of a break or a
+ * return. Aliases its type if other code runs after it is evaluated and before
+ * it is used, such as the then clause of a try. That code can move an iso or a
+ * trn into a val. An ephemeral type stays ephemeral. False if the type can't be
+ * aliased.
+ */
+bool alias_if_code_follows(pass_opt_t* opt, ast_t* value);
 bool expr_disposing_block(pass_opt_t* opt, ast_t* ast);
 bool expr_recover(pass_opt_t* opt, ast_t* ast);
 bool expr_break(pass_opt_t* opt, ast_t* ast);

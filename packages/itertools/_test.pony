@@ -41,6 +41,7 @@ actor \nodoc\ Main is TestList
     test(_TestIterIntersperse)
     test(_TestIterIntersperseZero)
     test(_TestIterLast)
+    test(_TestIterLastIsoAndTrn)
     test(_TestIterMaybeNoneElement)
     test(_TestIterMap)
     test(_TestIterNextOr)
@@ -461,6 +462,20 @@ class \nodoc\ iso _TestIterLast is UnitTest
     h.assert_eq[I64](
       3,
       Iter[I64](input4.values()).last()?)
+
+class \nodoc\ iso _TestIterLastIsoAndTrn is UnitTest
+  fun name(): String => "itertools/Iter.last with iso and trn values"
+
+  fun apply(h: TestHelper) ? =>
+    let a1: Array[_MutBox iso] ref =
+      [recover iso _MutBox(1) end; recover iso _MutBox(2) end]
+    let last_iso: _MutBox tag = Iter[_MutBox iso](a1.values()).last()?
+    h.assert_true(last_iso is a1(1)?)
+
+    let a2: Array[_MutBox trn] ref =
+      [recover trn _MutBox(3) end; recover trn _MutBox(4) end]
+    let last_trn: _MutBox box = Iter[_MutBox trn](a2.values()).last()?
+    h.assert_eq[U64](4, last_trn.n)
 
 class \nodoc\ iso _TestIterMap is UnitTest
   fun name(): String => "itertools/Iter.map"
@@ -890,7 +905,7 @@ class \nodoc\ iso _TestIterZip is UnitTest
     h.assert_array_eq[I32](expected4, actual4)
     h.assert_array_eq[USize](expected5, actual5)
 
-class \nodoc\ _ZipMutBox
+class \nodoc\ _MutBox
   var n: U64
 
   new create(n': U64) =>
@@ -900,33 +915,32 @@ class \nodoc\ iso _TestIterZipCapabilities is UnitTest
   fun name(): String => "itertools/Iter.zip capabilities"
 
   fun apply(h: TestHelper) ? =>
-    let a1: Array[_ZipMutBox iso] ref = [recover iso _ZipMutBox(1) end]
-    let a2: Array[_ZipMutBox trn] ref = [recover trn _ZipMutBox(2) end]
-    let a3: Array[_ZipMutBox iso] ref = [recover iso _ZipMutBox(3) end]
-    let a4: Array[_ZipMutBox trn] ref = [recover trn _ZipMutBox(4) end]
-    let a5: Array[_ZipMutBox iso] ref = [recover iso _ZipMutBox(5) end]
+    let a1: Array[_MutBox iso] ref = [recover iso _MutBox(1) end]
+    let a2: Array[_MutBox trn] ref = [recover trn _MutBox(2) end]
+    let a3: Array[_MutBox iso] ref = [recover iso _MutBox(3) end]
+    let a4: Array[_MutBox trn] ref = [recover trn _MutBox(4) end]
+    let a5: Array[_MutBox iso] ref = [recover iso _MutBox(5) end]
 
-    let z1: Iter[(_ZipMutBox tag, _ZipMutBox trn)] =
-      Iter[_ZipMutBox iso](a1.values()).zip[_ZipMutBox trn](a2.values())
+    let z1: Iter[(_MutBox tag, _MutBox trn)] =
+      Iter[_MutBox iso](a1.values()).zip[_MutBox trn](a2.values())
     let p1 = z1.next()?
-    let p1_first: _ZipMutBox tag = p1._1
+    let p1_first: _MutBox tag = p1._1
     h.assert_true(p1_first is a1(0)?)
 
-    let z1_mut: Iter[(_ZipMutBox tag, _ZipMutBox trn)] =
-      Iter[_ZipMutBox iso](a1.values()).zip[_ZipMutBox trn](a2.values())
+    let z1_mut: Iter[(_MutBox tag, _MutBox trn)] =
+      Iter[_MutBox iso](a1.values()).zip[_MutBox trn](a2.values())
     (z1_mut.next()?._2).n = 20
     h.assert_eq[U64](20, a2(0)?.n)
 
-    let z2: Iter[(_ZipMutBox tag, _ZipMutBox box, _ZipMutBox iso)] =
-      Iter[_ZipMutBox iso](a1.values())
-        .zip2[_ZipMutBox trn, _ZipMutBox iso](a2.values(), a3.values())
+    let z2: Iter[(_MutBox tag, _MutBox box, _MutBox iso)] =
+      Iter[_MutBox iso](a1.values())
+        .zip2[_MutBox trn, _MutBox iso](a2.values(), a3.values())
     (z2.next()?._3).n = 30
     h.assert_eq[U64](30, a3(0)?.n)
 
-    let z3: Iter[
-      (_ZipMutBox tag, _ZipMutBox box, _ZipMutBox tag, _ZipMutBox trn)] =
-      Iter[_ZipMutBox iso](a1.values())
-        .zip3[_ZipMutBox trn, _ZipMutBox iso, _ZipMutBox trn](
+    let z3: Iter[(_MutBox tag, _MutBox box, _MutBox tag, _MutBox trn)] =
+      Iter[_MutBox iso](a1.values())
+        .zip3[_MutBox trn, _MutBox iso, _MutBox trn](
           a2.values(),
           a3.values(),
           a4.values())
@@ -934,10 +948,9 @@ class \nodoc\ iso _TestIterZipCapabilities is UnitTest
     h.assert_eq[U64](40, a4(0)?.n)
 
     let z4: Iter[
-      (_ZipMutBox tag, _ZipMutBox box, _ZipMutBox tag, _ZipMutBox box,
-        _ZipMutBox iso)] =
-      Iter[_ZipMutBox iso](a1.values())
-        .zip4[_ZipMutBox trn, _ZipMutBox iso, _ZipMutBox trn, _ZipMutBox iso](
+      (_MutBox tag, _MutBox box, _MutBox tag, _MutBox box, _MutBox iso)] =
+      Iter[_MutBox iso](a1.values())
+        .zip4[_MutBox trn, _MutBox iso, _MutBox trn, _MutBox iso](
           a2.values(),
           a3.values(),
           a4.values(),

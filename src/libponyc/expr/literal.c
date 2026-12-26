@@ -675,8 +675,9 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
     ast_t* branch = (ast_t*)ast_data(p);
     pony_assert(branch != NULL);
 
+    // The branch had no type to alias before its literals got theirs.
     if(!coerce_literal_to_type(&branch, target_type, chain, opt,
-      report_errors))
+      report_errors) || !alias_if_code_follows(opt, branch))
     {
       ast_free_unattached(block_type);
       return false;

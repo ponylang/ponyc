@@ -9,6 +9,7 @@
 #include "../ast/token.h"
 #include "../pass/pass.h"
 #include "../pass/expr.h"
+#include "../pass/sugar.h"
 #include "../pkg/ifdef.h"
 #include "../type/assemble.h"
 #include "../type/lookup.h"
@@ -257,6 +258,89 @@ static bool may_have_no_value(ast_t* type)
   }
 
   return false;
+}
+
+static bool has_then_clause(pass_opt_t* opt, ast_t* try_expr)
+{
+  return !ast_has_annotation(ast_childidx(try_expr, 2), ADDED_NONE_ANNOTATION,
+    opt->strtab);
+}
+
+// Whether other code runs after `value` is evaluated and before it is used: the
+// then clause of a try, the dispose calls of a with block, or the condition of
+// a loop. `value` is a branch of a control structure, or the value of a break
+// or a return.
+static bool code_runs_after(pass_opt_t* opt, ast_t* value)
+{
+  ast_t* parent = ast_parent(value);
+
+  switch(ast_id(parent))
+  {
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      return (ast_index(value) != 2) && has_then_clause(opt, parent);
+
+    case TK_DISPOSING_BLOCK:
+    case TK_REPEAT:
+      return ast_index(value) == 0;
+
+    case TK_WHILE:
+      return ast_index(value) == 1;
+
+    case TK_BREAK:
+    case TK_RETURN:
+      for(ast_t* block = ast_jump_next_cleanup(parent, parent); block != NULL;
+        block = ast_jump_next_cleanup(parent, block))
+      {
+        if((ast_id(block) == TK_DISPOSING_BLOCK) ||
+          has_then_clause(opt, block))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// Aliases the type of `value` with alias_keep_ephemeral. False if that fails.
+// An iftype whose own type doesn't fit is accepted if each of its branches does
+// (iftype_retype_to_fit), so the types of the branches are aliased too.
+static bool alias_value(pass_opt_t* opt, ast_t* value)
+{
+  ast_t* type = ast_type(value);
+
+  // A value with a literal in it gets its type when the literal does, and
+  // coerce_control_block aliases that type.
+  if((type != NULL) && !is_typecheck_error(type) && !is_type_literal(type))
+  {
+    ast_t* aliased = alias_keep_ephemeral(type, opt);
+
+    if(aliased == NULL)
+      return false;
+
+    if(aliased != type)
+      ast_settype(value, aliased);
+  }
+
+  switch(ast_id(value))
+  {
+    case TK_SEQ:
+      return alias_value(opt, ast_childlast(value));
+
+    case TK_IFTYPE_SET:
+      return alias_value(opt, ast_childidx(ast_child(value), 2)) &&
+        alias_value(opt, ast_childidx(value, 1));
+
+    default:
+      return true;
+  }
+}
+
+bool alias_if_code_follows(pass_opt_t* opt, ast_t* value)
+{
+  return !code_runs_after(opt, value) || alias_value(opt, value);
 }
 
 bool expr_seq(pass_opt_t* opt, ast_t* ast)
@@ -1322,7 +1406,8 @@ bool expr_while(pass_opt_t* opt, ast_t* ast)
 
   if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
   {
-    if(is_typecheck_error(ast_type(body)))
+    if(is_typecheck_error(ast_type(body)) ||
+      !alias_if_code_follows(opt, body))
       return false;
 
     ast_t* prev_type = type;
@@ -1419,7 +1504,8 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
 
   if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
   {
-    if(is_typecheck_error(ast_type(body)))
+    if(is_typecheck_error(ast_type(body)) ||
+      !alias_if_code_follows(opt, body))
       return false;
 
     ast_t* prev_type = type;
@@ -1473,7 +1559,8 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
 
   if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
   {
-    if(is_typecheck_error(ast_type(body)))
+    if(is_typecheck_error(ast_type(body)) ||
+      !alias_if_code_follows(opt, body))
       return false;
 
     type = control_type_add_branch(opt, type, body);
@@ -1481,7 +1568,8 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
 
   if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) && try_has_else(ast))
   {
-    if(is_typecheck_error(ast_type(else_clause)))
+    if(is_typecheck_error(ast_type(else_clause)) ||
+      !alias_if_code_follows(opt, else_clause))
     {
       ast_free_unattached(type);
       return false;
@@ -1525,7 +1613,8 @@ bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
 
   if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
   {
-    if(is_typecheck_error(ast_type(body)))
+    if(is_typecheck_error(ast_type(body)) ||
+      !alias_if_code_follows(opt, body))
       return false;
 
     type = control_type_add_branch(opt, type, body);
@@ -1622,6 +1711,9 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
 
       return true;
     }
+
+    if(!alias_if_code_follows(opt, body))
+      return false;
 
     ast_t* loop_type = ast_type(loop);
 
@@ -1729,11 +1821,10 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
   if(!coerce_literals(&body, type, opt))
     return false;
 
-  ast_t* body_type = ast_type(body);
-
-  if(is_typecheck_error(body_type))
+  if(is_typecheck_error(ast_type(body)) || !alias_if_code_follows(opt, body))
     return false;
 
+  ast_t* body_type = ast_type(body);
   bool ok = true;
 
   switch(ast_id(opt->check.frame->method))
