@@ -299,6 +299,7 @@ actor Main
       env.out.print("step " + Steps.any(step, n).string())
     end
     env.out.print("opaque " + Opaque(n).string())
+    env.out.print("inlined " + (Inlined(n) + CallsInlined(n)).string())
     VirtualTargets.print(env.out, n.u128() + 6)
     NeedsFFI(env.out)
 

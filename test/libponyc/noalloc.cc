@@ -10,6 +10,7 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/IR/Verifier.h>
 #include <llvm/IR/Module.h>
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/Support/SourceMgr.h>
@@ -24,6 +25,7 @@
 #include "llvm_config_end.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -2061,6 +2063,61 @@ TEST_F(NoAllocLTOTest, NoAllocWithAllocationFails)
   TEST_COMPILE(src);
   ASSERT_TRUE(run_noalloc_check());
   ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, KeepsCallsInUncheckedMethodsForThinLTO)
+{
+  // KeepNoAllocCalls needs to see these calls when LTO imports `calls`.
+  const char* src =
+    "primitive P\n"
+    "  fun \\noalloc\\ marked(n: U64): U64 => n * 3\n"
+    "  fun \\noalloc, inline\\ always(n: U64): U64 => n * 5\n"
+    "  fun unmarked(n: U64): U64 => n * 7\n"
+    "  fun calls(n: U64): U64 => marked(n) + always(n) + unmarked(n)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.calls(3)";
+
+  for(bool fat_lto : {false, true})
+  {
+    SCOPED_TRACE(fat_lto);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    opt.fat_lto = fat_lto;
+    TEST_COMPILE(src);
+    ASSERT_FALSE(run_noalloc_check()) << errors_text();
+
+    std::set<std::string> called;
+
+    for(auto& fn : *llvm::unwrap(compile->module))
+    {
+      if(!fn.getName().contains("_calls_") || fn.isDeclaration())
+        continue;
+
+      for(auto& block : fn)
+      {
+        for(auto& inst : block)
+        {
+          auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+          if((call == nullptr) || (call->getCalledFunction() == nullptr))
+            continue;
+
+          EXPECT_FALSE(call->isNoInline());
+          llvm::StringRef name = call->getCalledFunction()->getName();
+
+          for(const char* method : {"marked", "always", "unmarked"})
+            if(name.contains(std::string("_") + method + "_"))
+              called.insert(method);
+        }
+      }
+    }
+
+    EXPECT_EQ(fat_lto ? std::set<std::string>{} :
+      (std::set<std::string>{"always", "marked"}), called);
+  }
 }
 
 TEST_F(NoAllocLTOTest, NoAllocCallingBareMethodPasses)
@@ -5006,6 +5063,82 @@ TEST_F(NoAllocIRTest, ChecksAVirtualTargetInItsOwnModule)
   ASSERT_EQ(1u, errors.size());
   EXPECT_EQ("function 'other' is marked \\noalloc\\ but performs "
     "a heap allocation in 'written', which a virtual call can run", errors[0]);
+}
+
+TEST_F(NoAllocIRTest, KeepsUncheckedCallsToImportedMethods)
+{
+  // @allocates can lose its allocation in its own module, but not here. @method
+  // is checked here, with everything that is inlined into it. @helper isn't,
+  // because @unchecked can call it too.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @unknown() #1\n"
+    "define available_externally void @allocates() unnamed_addr #0 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @calls_unknown() unnamed_addr #0 {\n"
+    "  call void @unknown()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @harmless() unnamed_addr #0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @not_marked() unnamed_addr #1 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method() #0 {\n"
+    "  call void @allocates() #2\n"
+    "  call void @calls_unknown() #2\n"
+    "  call void @harmless() #2\n"
+    "  call void @helper()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @helper() #1 {\n"
+    "  call void @allocates() #3\n"
+    "  call void @harmless() #3\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect(ptr %fn) #1 {\n"
+    "  call void %fn()\n"
+    "  call void %fn(i32 1)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unchecked() #1 {\n"
+    "  call void @allocates() #2\n"
+    "  call void @calls_unknown() #2\n"
+    "  call void @harmless() #2\n"
+    "  call void @not_marked()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.noalloc\" }\n"
+    "attributes #3 = { alwaysinline \"pony.noalloc\" }\n");
+  run<pony::KeepNoAllocCalls>();
+
+  auto kept_calls = [&](const char* caller)
+  {
+    std::set<std::string> kept;
+
+    for(auto& block : *module->getFunction(caller))
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->isNoInline())
+            kept.insert(call->isIndirectCall() ?
+              std::to_string(call->arg_size()) :
+              call->getCalledFunction()->getName().str());
+
+    return kept;
+  };
+
+  EXPECT_EQ(std::set<std::string>{}, kept_calls("method"));
+  EXPECT_EQ((std::set<std::string>{"allocates", "calls_unknown"}),
+    kept_calls("unchecked"));
+  EXPECT_EQ(std::set<std::string>{"allocates"}, kept_calls("helper"));
+  EXPECT_EQ(std::set<std::string>{"0"}, kept_calls("indirect"));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 }
 
 TEST_F(NoAllocIRTest, CallToNoAllocFunctionInAnotherModulePasses)

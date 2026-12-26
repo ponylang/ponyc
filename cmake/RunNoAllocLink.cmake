@@ -169,6 +169,7 @@ string(CONCAT _virtual_calls
     "in intersection 15\nin intersection 16\n"
     "plot 4\ncheck 5\nbare 24\npair 5\nunused 3\n"
     "first step 13 13\nstep 13\nstep 14\nstep 15\nstep 16\nstep 17\nopaque 4\n"
+    "inlined 9\n"
     "converted 11 12 13 14 15\n"
     "defaults 8 3 0 0 5\n"
     "wider 1 2 1 2 1\n"
