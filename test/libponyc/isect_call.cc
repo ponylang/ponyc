@@ -398,6 +398,31 @@ TEST_F(IsectCallTest, CallOnRepeatedAliases)
   }
 }
 
+TEST_F(IsectCallTest, CallOnManyMembersOfAnAliasThatIsDeclaredLater)
+{
+  // The use comes before the alias, so the intersection in it still has its
+  // members in nested pairs. A lookup that starts again for each pair takes
+  // almost two minutes here, and this one takes less than a second.
+  std::string traits =
+    "trait M1\n  fun q(a: U8): None\n"
+    "trait M2\n  fun q(a: None): None\n"
+    "trait M3\n  fun q(a: (U8 | None)): None\n"
+    "type Inner is (M2 & M3)\n"
+    "trait S1\ntrait S2\ntype Small is (S1 & S2)\n";
+  std::string outer = "type Outer is (M1 & Inner";
+
+  for(int i = 0; i < 100; i++)
+  {
+    std::string n = std::to_string(i);
+    traits += "trait T" + n + "\ntype P" + n + " is (Small & T" + n + ")\n";
+    outer += " & P" + n;
+  }
+
+  TEST_COMPILE((traits +
+    "primitive F\n  fun f(x: box->Outer) => x~q()\n" + outer +
+    ")\n").c_str());
+}
+
 TEST_F(IsectCallTest, TypeArgumentOnRepeatedTypesWithDifferentConstraints)
 {
   // Each level has the level below twice, and the time goes up fast with the
