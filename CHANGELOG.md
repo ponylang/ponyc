@@ -703,6 +703,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check `\noalloc\` calls against the one type that a constraint leaves ([PR #8969](https://github.com/ponylang/ponyc/pull/8969))
 - Fix a closing TCP connection ignoring its idle timeout or using a full CPU ([PR #8883](https://github.com/ponylang/ponyc/pull/8883))
 - Fix `Timer.abs` never firing for some times in the past ([PR #8952](https://github.com/ponylang/ponyc/pull/8952))
+- Fix `Time.perf_begin` and `Time.perf_end` letting other code into the measured block in release builds ([PR #8985](https://github.com/ponylang/ponyc/pull/8985))
 
 ### Added
 
