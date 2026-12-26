@@ -2052,6 +2052,7 @@ static reach_method_t* new_forwarding_method(reach_method_t* m)
   reach_method_t* f = POOL_ALLOC(reach_method_t);
   memset(f, 0, sizeof(reach_method_t));
   f->c_callback_index = UINT32_MAX;
+  f->void_callback_index = UINT32_MAX;
   f->name = m->name;
   f->cap = m->cap;
   f->partial = m->partial;
@@ -2914,6 +2915,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   m->cap = cap;
   m->vtable_index = (uint32_t)-1;
   m->c_callback_index = UINT32_MAX;
+  m->void_callback_index = UINT32_MAX;
   m->internal = internal;
   m->intrinsic = internal;
 
@@ -5028,10 +5030,14 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
     // the method itself.
     bool ilp32 = target_is_ilp32(opt->triple);
 
-    if((m->cap != TK_AT) &&
-      ((ilp32 && target_is_x86(opt->triple) && is_float(m->result->ast)) ||
-      (!ilp32 && target_is_riscv(opt->triple))))
-      m->needs_c_callback = true;
+    if(m->cap != TK_AT)
+    {
+      if(is_none(m->result->ast))
+        m->needs_void_callback = true;
+      else if((ilp32 && target_is_x86(opt->triple) &&
+        is_float(m->result->ast)) || (!ilp32 && target_is_riscv(opt->triple)))
+        m->needs_c_callback = true;
+    }
   }
 
   if(callee != NULL)

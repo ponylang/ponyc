@@ -332,7 +332,13 @@ static LLVMValueRef make_vtable(compile_t* c, reach_type_t* t)
       if(m->c_callback_index != UINT32_MAX)
       {
         pony_assert(vtable[m->c_callback_index] == NULL);
-        vtable[m->c_callback_index] = codegen_c_callback(c, func);
+        vtable[m->c_callback_index] = codegen_c_callback(c, func, false);
+      }
+
+      if(m->void_callback_index != UINT32_MAX)
+      {
+        pony_assert(vtable[m->void_callback_index] == NULL);
+        vtable[m->void_callback_index] = codegen_c_callback(c, func, true);
       }
     }
   }
