@@ -59,6 +59,7 @@ enum
   // On a TK_TYPEPARAM, the bit is AST_FLAG_THIS_NEVER_REF.
   // On a TK_THISTYPE, the bit is AST_FLAG_ENCLOSING_THIS.
   // On a TK_TYPE, the bit is AST_FLAG_FOLDS_AS_VALUE.
+  // On the capability of a TK_TYPEPARAMREF, the bit is AST_FLAG_WRITTEN_CAP.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -103,6 +104,10 @@ enum
   // parameters, and folds_as_value is true for what a reference to it without a
   // capability unfolds to.
   AST_FLAG_FOLDS_AS_VALUE = AST_FLAG_IMPORT,
+
+  // Set on the capability of a TK_TYPEPARAMREF if it is written. The flatten
+  // pass gives one without a written capability that of its constraint.
+  AST_FLAG_WRITTEN_CAP = AST_FLAG_IMPORT,
   // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
   AST_FLAG_MAY_BREAK    = 0x800000,

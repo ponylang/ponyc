@@ -63,7 +63,7 @@ TEST_F(FieldInitTest, CantUseAConstructorsTypeParameterInAnExpression)
     "class C\n"
     "  let x: U64 = iftype B <: U64 then 1 else 2 end\n"
     "  new create[B: Any val]() => None\n",
-    {"the subtype in an iftype condition must be a type parameter"}));
+    {"can't find definition of 'B'"}));
   DO(rejects(
     "interface val Maker\n"
     "  new val create()\n"

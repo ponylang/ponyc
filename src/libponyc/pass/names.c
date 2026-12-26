@@ -1,4 +1,5 @@
 #include "names.h"
+#include "scope.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../type/subtype.h"
@@ -6,7 +7,10 @@
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typeparam.h"
+#include "../type/typealias.h"
 #include "../pkg/package.h"
+#include "../../libponyrt/ds/hash.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
 // A default that needs itself while it is being resolved, directly or through
@@ -205,6 +209,9 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
 
   // Change to a typeparamref.
   bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
+
+  if(ast_id(cap) != TK_NONE)
+    ast_setflag(cap, AST_FLAG_WRITTEN_CAP);
 
   REPLACE(astp,
     NODE(TK_TYPEPARAMREF,
@@ -529,6 +536,396 @@ static bool names_typeparam_def(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// What a type alias stands for in the subject of an iftype condition or guard:
+// one of its own type parameters, or a tuple of them. `params` is NULL until
+// that is known.
+typedef struct alias_params_t
+{
+  ast_t* def;
+  ast_t* params;
+} alias_params_t;
+
+static size_t alias_params_hash(alias_params_t* a)
+{
+  return ponyint_hash_ptr(a->def);
+}
+
+static bool alias_params_cmp(alias_params_t* a, alias_params_t* b)
+{
+  return a->def == b->def;
+}
+
+static void alias_params_free(alias_params_t* a)
+{
+  ast_free_unattached(a->params);
+  POOL_FREE(alias_params_t, a);
+}
+
+DECLARE_HASHMAP(alias_params_map, alias_params_map_t, alias_params_t);
+DEFINE_HASHMAP(alias_params_map, alias_params_map_t, alias_params_t,
+  alias_params_hash, alias_params_cmp, alias_params_free);
+
+// The expansion of `written`, a subject or an element of one. `what` is
+// "condition" or "guard".
+typedef struct expansion_t
+{
+  pass_opt_t* opt;
+  ast_t* written;
+  const char* what;
+  alias_params_map_t aliases;
+} expansion_t;
+
+static ast_t* expand_type(expansion_t* e, ast_t* type);
+
+static void subject_error(expansion_t* e)
+{
+  errors_t* errors = e->opt->check.errors;
+  ast_error(errors, e->written, "the subtype in an iftype %s must be a type "
+    "parameter or a tuple of type parameters", e->what);
+
+  if(ast_id(e->written) == TK_TYPEALIASREF)
+    ast_error_continue(errors, e->written, "this type alias stands for "
+      "something else");
+}
+
+// The `!` or `^` written on `type`, a type parameter or a type alias. In an
+// object literal or a lambda, `type` can be in an alias that has been through
+// the flatten pass. For #send* and #any*, that pass records the `!` or `^` as a
+// change of the capability.
+static token_id written_eph(ast_t* type)
+{
+  if(!cap_series_eph_only(type))
+    return type_eph(type);
+
+  cap_eph_op_t ops[CAP_EPH_OPS_MAX];
+  int count = cap_series_eph_ops(type, ops);
+  pony_assert(count == 1);
+  (void)count;
+
+  return (ops[0] == CAP_EPH_CONSUME) ? TK_EPHEMERAL : TK_ALIASED;
+}
+
+// Apply `eph`, a `!`, a `^` or TK_NONE, to `params`, a type parameter or a
+// tuple of them.
+static bool apply_eph(expansion_t* e, ast_t* params, token_id eph)
+{
+  if(eph == TK_NONE)
+    return true;
+
+  if(ast_id(params) == TK_TUPLETYPE)
+  {
+    for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+    {
+      if(!apply_eph(e, p, eph))
+        return false;
+    }
+
+    return true;
+  }
+
+  ast_t* param_eph = ast_childidx(params, 2);
+
+  if(ast_id(param_eph) == TK_NONE)
+  {
+    ast_setid(param_eph, eph);
+    return true;
+  }
+
+  if((eph == TK_EPHEMERAL) && (ast_id(param_eph) == TK_EPHEMERAL))
+    return true;
+
+  // `(A!)^`, `(A!)!` and `(A^)!` are each different from `A`, `A!` and `A^` for
+  // an A that can be an iso^.
+  ast_error(e->opt->check.errors, e->written, "ponyc can't check an iftype %s "
+    "whose subtype has more than one '!' or '^' after expanding its type "
+    "aliases", e->what);
+  return false;
+}
+
+// What `def`, a type alias, stands for. The result belongs to `e`. Returns NULL
+// after reporting an error.
+static ast_t* expand_alias(expansion_t* e, ast_t* def)
+{
+  alias_params_t key = {def, NULL};
+  size_t index = HASHMAP_UNKNOWN;
+  alias_params_t* found = alias_params_map_get(&e->aliases, &key, &index);
+
+  if(found != NULL)
+  {
+    // An alias that is still being expanded is part of its own body.
+    if(found->params == NULL)
+      subject_error(e);
+
+    return found->params;
+  }
+
+  // The walk may not have reached the alias yet.
+  if(ast_visit_scope(&def, pre_pass_names, pass_names, e->opt,
+    PASS_NAME_RESOLUTION) != AST_OK)
+    return NULL;
+
+  alias_params_t* entry = POOL_ALLOC(alias_params_t);
+  entry->def = def;
+  entry->params = NULL;
+  alias_params_map_put(&e->aliases, entry);
+
+  entry->params = expand_type(e, typealias_body(def));
+  return entry->params;
+}
+
+// The type that `param`, a type parameter that `alias` stands for, is in
+// `alias`, a reference to that type alias.
+static ast_t* expand_argument(expansion_t* e, ast_t* alias, ast_t* param)
+{
+  size_t index = typealias_typeparam_index(
+    ast_childidx((ast_t*)ast_data(alias), 1), param);
+  pony_assert(index != SIZE_MAX);
+
+  ast_t* arg = expand_type(e, ast_childidx(ast_childidx(alias, 1), index));
+
+  if((arg != NULL) && !apply_eph(e, arg, ast_id(ast_childidx(param, 2))))
+  {
+    ast_free_unattached(arg);
+    return NULL;
+  }
+
+  return arg;
+}
+
+// Add `element` to `tuple`. Returns NULL after freeing both if `element` can't
+// be in a tuple of type parameters.
+static ast_t* add_element(expansion_t* e, ast_t* tuple, ast_t* element)
+{
+  if((element != NULL) && (ast_id(element) != TK_TUPLETYPE))
+  {
+    ast_append(tuple, element);
+    return tuple;
+  }
+
+  if(element != NULL)
+    subject_error(e);
+
+  ast_free_unattached(element);
+  ast_free_unattached(tuple);
+  return NULL;
+}
+
+// The type parameter or the tuple of type parameters that `type` stands for,
+// with any `!` or `^` on them. Returns NULL after reporting an error.
+static ast_t* expand_type(expansion_t* e, ast_t* type)
+{
+  // In an object literal or a lambda, `type` can be in an alias whose unions
+  // are folded already. A written union isn't a type parameter.
+  if(ast_checkflag(type, AST_FLAG_WRITTEN_AS_UNION))
+  {
+    subject_error(e);
+    return NULL;
+  }
+
+  bool is_param = ast_id(type) == TK_TYPEPARAMREF;
+
+  if(ast_id(type) == TK_TUPLETYPE)
+  {
+    ast_t* tuple = ast_from(type, TK_TUPLETYPE);
+
+    for(ast_t* p = ast_child(type); (p != NULL) && (tuple != NULL);
+      p = ast_sibling(p))
+      tuple = add_element(e, tuple, expand_type(e, p));
+
+    return tuple;
+  }
+
+  if(!is_param && (ast_id(type) != TK_TYPEALIASREF))
+  {
+    subject_error(e);
+    return NULL;
+  }
+
+  ast_t* cap = ast_childidx(type, is_param ? 1 : 2);
+
+  if(is_param ? (ast_checkflag(cap, AST_FLAG_WRITTEN_CAP) != 0) :
+    (ast_id(cap) != TK_NONE))
+  {
+    ast_error(e->opt->check.errors, e->written, "the subtype in an iftype %s "
+      "can't have a capability", e->what);
+    ast_error_continue(e->opt->check.errors, cap, "the capability is here");
+    return NULL;
+  }
+
+  if(is_param)
+  {
+    pass_opt_t* opt = e->opt;
+    BUILD(param, type,
+      NODE(TK_TYPEPARAMREF,
+        ID(ast_name(ast_child(type)))
+        NONE
+        NODE(written_eph(type))));
+    ast_setdata(param, ast_data(type));
+    return param;
+  }
+
+  ast_t* params = expand_alias(e, (ast_t*)ast_data(type));
+
+  if(params == NULL)
+    return NULL;
+
+  ast_t* result;
+
+  if(ast_id(params) == TK_TUPLETYPE)
+  {
+    result = ast_from(type, TK_TUPLETYPE);
+
+    for(ast_t* p = ast_child(params); (p != NULL) && (result != NULL);
+      p = ast_sibling(p))
+      result = add_element(e, result, expand_argument(e, type, p));
+  } else {
+    result = expand_argument(e, type, params);
+  }
+
+  if((result != NULL) && !apply_eph(e, result, written_eph(type)))
+  {
+    ast_free_unattached(result);
+    return NULL;
+  }
+
+  return result;
+}
+
+// The reference to a type parameter `param` as it is before its name is
+// resolved, at the position of `written`.
+static ast_t* unresolved_param(pass_opt_t* opt, ast_t* written, ast_t* param)
+{
+  AST_GET_CHILDREN(param, id, cap, eph);
+  BUILD(subject, written,
+    NODE(TK_NOMINAL,
+      NONE
+      ID(ast_name(id))
+      NONE
+      NODE(ast_id(cap))
+      NODE(ast_id(eph))));
+  return subject;
+}
+
+// The subject that `written`, a subject or an element of one, stands for.
+// Returns NULL after reporting an error.
+static ast_t* expand_written(expansion_t* e, ast_t* written)
+{
+  if(ast_id(written) == TK_TYPEPARAMREF)
+    return unresolved_param(e->opt, written, written);
+
+  e->written = written;
+  ast_t* params = expand_type(e, written);
+
+  if(params == NULL)
+    return NULL;
+
+  ast_t* subject;
+
+  if(ast_id(params) == TK_TUPLETYPE)
+  {
+    subject = ast_from(written, TK_TUPLETYPE);
+
+    for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+      ast_append(subject, unresolved_param(e->opt, written, p));
+  } else {
+    subject = unresolved_param(e->opt, written, params);
+  }
+
+  ast_free_unattached(params);
+  return subject;
+}
+
+// Whether `type`, written as a subject or as an element of one, is a type alias
+// or a name that nothing defines, which resolving it reports.
+static bool needs_expanding(ast_t* type)
+{
+  if((ast_id(type) != TK_NOMINAL) || (ast_data(type) != NULL))
+    return false;
+
+  ast_t* def = names_def(type);
+  return (def == NULL) || (ast_id(def) == TK_TYPE);
+}
+
+// Replace the subject of `ast`, an iftype condition or a clause of a guard, by
+// the type parameters that its type aliases stand for. The written subject
+// becomes the last child of `ast`, so the later passes check it.
+static bool expand_subject_aliases(pass_opt_t* opt, ast_t* ast,
+  const char* what)
+{
+  ast_t* written = ast_child(ast);
+  bool expand = needs_expanding(written);
+
+  if(ast_id(written) == TK_TUPLETYPE)
+  {
+    for(ast_t* p = ast_child(written); p != NULL; p = ast_sibling(p))
+      expand = expand || needs_expanding(p);
+  }
+
+  if(!expand)
+    return true;
+
+  if(ast_visit_scope(&written, NULL, pass_names, opt,
+    PASS_NAME_RESOLUTION) != AST_OK)
+    return false;
+
+  expansion_t e;
+  e.opt = opt;
+  e.written = written;
+  e.what = what;
+  alias_params_map_init(&e.aliases, 8);
+  ast_t* subject;
+
+  if(ast_id(written) == TK_TUPLETYPE)
+  {
+    subject = ast_from(written, TK_TUPLETYPE);
+
+    for(ast_t* p = ast_child(written); (p != NULL) && (subject != NULL);
+      p = ast_sibling(p))
+      subject = add_element(&e, subject, expand_written(&e, p));
+  } else {
+    subject = expand_written(&e, written);
+  }
+
+  alias_params_map_destroy(&e.aliases);
+
+  if(subject == NULL)
+    return false;
+
+  ast_setflag_tree(subject, AST_FLAG_SYNTHESIZED);
+  ast_swap(written, subject);
+  ast_append(ast, written);
+  return true;
+}
+
+static bool expand_iftype_subjects(pass_opt_t* opt, ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_IFTYPE:
+      return expand_subject_aliases(opt, ast, "condition");
+
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return expand_iftype_subjects(opt, ast_childidx(ast, 5));
+
+    case TK_IFTYPEGUARD:
+      return expand_subject_aliases(opt, ast, "guard");
+
+    case TK_IFTYPEGUARD_AND:
+    case TK_IFTYPEGUARD_OR:
+      for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
+      {
+        if(!expand_iftype_subjects(opt, p))
+          return false;
+      }
+      return true;
+
+    default:
+      return true;
+  }
+}
+
 ast_result_t pre_pass_names(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
@@ -540,7 +937,12 @@ ast_result_t pre_pass_names(ast_t** astp, pass_opt_t* options)
     !resolve_default_typearg(options, ast, NULL))
     return AST_FATAL;
 
-  return AST_OK;
+  // Expand every subject before the narrowings are in scope, as the type
+  // arguments of an alias are outside the condition or guard.
+  if(!expand_iftype_subjects(options, ast))
+    return AST_FATAL;
+
+  return scope_narrowings(options, ast);
 }
 
 ast_result_t pass_names(ast_t** astp, pass_opt_t* options)

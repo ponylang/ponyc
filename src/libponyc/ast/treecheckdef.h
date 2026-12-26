@@ -317,7 +317,8 @@ RULE(ifdef_flag,
 RULE(iftypeguard,
   CHILD(type) // Subtype
   CHILD(type) // Supertype
-  CHILD(type_params, none), // Narrowed type parameters
+  CHILD(type_params, none) // Narrowed type parameters
+  OPTIONAL(type), // Subtype as written, if it has a type alias
   TK_IFTYPEGUARD);
 
 RULE(iftypeguard_and,
@@ -341,7 +342,8 @@ RULE(iftype,
   CHILD(type) // Subtype
   CHILD(type) // Supertype
   CHILD(seq) // Then body
-  CHILD(type_params, none),
+  CHILD(type_params, none) // Narrowed type parameters
+  OPTIONAL(type), // Subtype as written, if it has a type alias
   TK_IFTYPE);
 
 RULE(if_expr,

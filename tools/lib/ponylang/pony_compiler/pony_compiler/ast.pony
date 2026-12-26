@@ -530,7 +530,9 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     well as synthetic bindings and wrapper assignments generated when lowering
     object literal fields and lambda captures (the anonymous type holds the
     declared `TK_FLET`/`TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser
-    expressions are still visited).
+    expressions are still visited). Also skips the subject that the compiler
+    makes for an `iftype` whose written subject has a type alias, but not the
+    written one.
 
     Skips a node that is from another file than its parent, with everything
     below it. The exception is a `TK_METHODGROUP`: it can have the position of a
@@ -573,7 +575,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       if child'._from_same_source(source') and
         not child'.is_inherited_code() and
         not child'._is_omitted_argument() and
-        not child'._is_synthetic_literal_field_node()
+        not child'._is_synthetic_literal_field_node() and
+        not child'._is_expanded_iftype_subject()
       then
         if filter_none and (child'.id() == TokenIds.tk_none()) then
           // filtered out
@@ -724,6 +727,24 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     // `src/libponyc/expr/lambda.h`; if this string drifts, this method always
     // returns false.
     has_annotation("ponyint_literal_field_binding")
+
+  fun _is_expanded_iftype_subject(): Bool =>
+    // The compiler replaces a subject that has a type alias. The written
+    // subject is then the last child, which other conditions and guards don't
+    // have.
+    match parent()
+    | let parent': AST =>
+      let written: USize =
+        match parent'.id()
+        | TokenIds.tk_iftype() => 4
+        | TokenIds.tk_iftypeguard() => 3
+        else
+          return false
+        end
+      (sibling_idx() == 0) and (try parent'(written)?; true else false end)
+    else
+      false
+    end
 
   fun _is_as_match(): Bool =>
     // Matches `SYNTHETIC_AS_MATCH_ANNOTATION` in
