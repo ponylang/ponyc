@@ -6,7 +6,7 @@ A server can respond before it has read all of a request, for example to reject 
 
 - If you close the connection then, the unsent part of the request is dropped. That's also the case if the server responds early but still wants the rest.
 - If you send the next request on the same connection, `send_request()` returns the new `SendRequestQueued`. The request is sent after the rest of the first one. If the connection closes before that, it isn't sent and `on_closed()` is called.
-- `RedirectFollower` follows such an early redirect on a new connection. A timer that you set with `set_timer()` ends with the old connection.
+- `RedirectFollower` follows such an early redirect on a new connection.
 
 This also fixes some calls that `http_client` made in the wrong order or too often:
 
@@ -4681,7 +4681,7 @@ CommandParser(cs).parse(["app"; "--ratio=1024.0"])    // 1024.0
 
 ## Fix http_client crashing or misrouting on cross-origin redirects
 
-Cross-origin HTTP redirects through `RedirectFollower` crashed over HTTPS and silently sent the follow-up request on the wrong connection over HTTP. The old connection is now closed immediately before the new one is created, so late events from the old socket cannot reach the new connection.
+Cross-origin HTTP redirects through `RedirectFollower` crashed over HTTPS and silently sent the follow-up request on the wrong connection over HTTP. The old connection is now closed immediately when the new one is created, so late events from the old socket cannot reach the new connection.
 
 ## Fix cli `OptionSpec` and `ArgSpec` accepting unvalidated names
 

@@ -233,6 +233,11 @@ actor \nodoc\ Main is TestList
 
     // Cross-origin redirect integration tests
     test(_TestCrossOriginRedirectHTTP)
+    test(_TestRedirectKeepsTimer("fires"))
+    test(_TestRedirectKeepsTimer("cancel"))
+    test(_TestRedirectKeepsTimer("cancel_in_factory"))
+    test(_TestTimerOfTCPConnection)
+    test(_TestRedirectFactoryClosesAndGivesUp)
 
     // Last response and unrequested data tests
     test(_TestUnrequestedWithResponse)
