@@ -4419,13 +4419,10 @@ TEST_F(BadPonyTest, MatchThisInTypeargDisjointAllowed)
   DO(test_compile(src, "expr"));
 }
 
-// Wrap[Inner iso] can't be an A, whose constraint is Wrap[this->Inner ref],
-// but could_overlap ignores the capability of a type argument at an
-// invariant position, so it finds no proof, and the capability check of the
-// non-ephemeral member fails.
-// TODO(#8615): enable when the overlap check compares type-argument
-// capabilities at invariant positions.
-TEST_F(BadPonyTest, DISABLED_MatchThisInTypeargCapConstraintDisjointAllowed)
+// A Wrap[Inner iso] can't be an A, whose constraint is Wrap[this->Inner ref]:
+// an Inner ref seen through a box receiver's `this` is never an iso. So it
+// doesn't matter that the Wrap[Inner iso] isn't ephemeral.
+TEST_F(BadPonyTest, MatchThisInTypeargCapConstraintDisjointAllowed)
 {
   const char* src =
     "class Inner\n"

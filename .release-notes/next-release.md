@@ -1144,14 +1144,14 @@ There are three similar errors. One is for a single case, when the compiler can'
 
 ## Reject some matches on a union of one generic type with different capabilities
 
-Some valid matches don't compile for now. When a union has two members of the same generic type and one of them uses a type parameter, `ponyc` no longer takes into account that their other type arguments differ only in capability. Give both members the same capability:
+A `match` in generic code could take a `ref` out of a `val`. This happened when a union has two members of the same generic type, one of them uses a type parameter, and another type argument is an `iso` in one member and a `tag` in the other. The same could happen for a `val` and a `tag`, and for a `trn` and a `box`. Those two types can look the same when the program runs, so `ponyc` now gives an error. Give both members the same capability:
 
 ```pony
 class Pair[X, Y]
 
 primitive P
   // Before
-  fun f[A](x: (Pair[A, String val] val | Pair[U8, String iso] ref)): String =>
+  fun f[A](x: (Pair[A, String tag] val | Pair[U8, String iso] ref)): String =>
     match x
     | let p: Pair[U8, String iso] ref => "iso"
     else
@@ -1159,15 +1159,13 @@ primitive P
     end
 
   // After
-  fun g[A](x: (Pair[A, String val] val | Pair[U8, String iso] val)): String =>
+  fun g[A](x: (Pair[A, String tag] val | Pair[U8, String iso] val)): String =>
     match x
     | let p: Pair[U8, String iso] val => "iso"
     else
       "else"
     end
 ```
-
-The same can happen in an `iftype` branch, where `ponyc` doesn't use the narrowed type for this check. We plan to accept these programs again. See [#8615](https://github.com/ponylang/ponyc/issues/8615).
 
 ## Fix wrong `pony-agent-server` answers in field initialisers
 
@@ -17718,7 +17716,7 @@ primitive Q
 
 You also get this error for three other kinds of patterns:
 
-* An interface that a class would fit if one of its methods had another receiver capability, such as `fun ref f()` in the class and `fun f()` in the interface. If the class or the interface has a type parameter in its type arguments, ponyc still accepts such a pattern.
+* An interface that a class would fit if one of its methods had another receiver capability, such as `fun ref f()` in the class and `fun f()` in the interface.
 * An interface that a class would fit if a type argument in a method's signature had another capability. For example, a `fun f(): Array[String ref] ref` never fits a `fun f(): Array[String box] ref`.
 * A generic type whose type arguments can never be the ones of the matched value. For example, a `Box[(Named & Aged)]` is never a `Box[Both[A]]` for a class `Both`.
 

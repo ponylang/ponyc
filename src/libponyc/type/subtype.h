@@ -316,6 +316,14 @@ void subtype_count_work(bool on);
 bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
   errorframe_t* errorf);
 
+/**
+ * Whether the capability of the method `sub` lets it be used in place of the
+ * method `super`, for two methods whose shapes match (see
+ * method_shape_compatible). For a constructor, this is the capability of the
+ * object that it makes.
+ */
+bool method_receiver_compatible(ast_t* sub, ast_t* super);
+
 /** How a call gets the argument for a parameter that it omits. */
 typedef enum
 {

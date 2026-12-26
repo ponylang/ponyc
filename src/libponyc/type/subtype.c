@@ -607,6 +607,22 @@ static bool is_result_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   return type_same_tree(sub, super) || is_subtype(sub, super, errorf, opt);
 }
 
+bool method_receiver_compatible(ast_t* sub, ast_t* super)
+{
+  token_id sub_cap = ast_id(ast_child(sub));
+  token_id super_cap = ast_id(ast_child(super));
+
+  // Covariant receiver.
+  if(ast_id(sub) == TK_NEW)
+    return is_cap_sub_cap(sub_cap, TK_NONE, super_cap, TK_NONE);
+
+  pony_assert((sub_cap == TK_AT) == (super_cap == TK_AT));
+
+  // Contravariant receiver. A bare method has none.
+  return (sub_cap == TK_AT) ||
+    is_cap_sub_cap(super_cap, TK_NONE, sub_cap, TK_NONE);
+}
+
 // `check_concrete` is false when it doesn't matter that `sub` needs a concrete
 // type argument where `super` doesn't. method_pair_fails_for_typeargs has the
 // same rules for the result, `?` and `noalloc`.
@@ -625,8 +641,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   {
     case TK_NEW:
     {
-      // Covariant receiver.
-      if(!is_cap_sub_cap(ast_id(sub_cap), TK_NONE, ast_id(super_cap), TK_NONE))
+      if(!method_receiver_compatible(sub, super))
       {
         if(errorf != NULL)
         {
@@ -659,12 +674,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     case TK_FUN:
     case TK_BE:
     {
-      bool sub_bare = ast_id(sub_cap) == TK_AT;
-      pony_assert(sub_bare == (ast_id(super_cap) == TK_AT));
-
-      // Contravariant receiver.
-      if(!sub_bare &&
-        !is_cap_sub_cap(ast_id(super_cap), TK_NONE, ast_id(sub_cap), TK_NONE))
+      if(!method_receiver_compatible(sub, super))
       {
         if(errorf != NULL)
         {
@@ -1063,10 +1073,10 @@ static bool has_unsettled_caps(ast_t* type)
 }
 
 // Replaces the capability changes that viewpoints recorded on the nominal types
-// in `type` with the capability that they lead to, and a view of a view with one
-// view. Without that, a type argument with a viewpoint in a recursive interface
-// gets another change or view at each step, and no step is the same as an
-// earlier one.
+// in `type` with the capability that they lead to, and a view of a view with
+// one view. Without that, a type argument with a viewpoint in a recursive
+// interface gets another change or view at each step, and no step is the same
+// as an earlier one.
 static void settle_caps(ast_t* type)
 {
   if(can_settle_cap(type))
@@ -1163,9 +1173,9 @@ static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
 // type parameter binds to the receiver of the method where it's written, not to
 // the receiver of the compared methods, so the two vary independently. Check
 // each capability that `this` can have, replaced the same way on both sides.
-// Keep ref even in a primitive's method: the assumption stack matches any `this`
-// with any other, so a nested check where `this` can be ref can match the
-// assumption for this check.
+// Keep ref even in a primitive's method: the assumption stack matches any
+// `this` with any other, so a nested check where `this` can be ref can match
+// the assumption for this check.
 //
 // `missing_method` is NULL if `sub` is a nominal type, and otherwise it's for
 // is_isect_sub_interface.
@@ -3518,10 +3528,11 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
 
   // First compare without the bounds of dependent type parameters in type
-  // arguments. A method that returns its own interface for such a type parameter
-  // would get narrower type arguments each time, and a check of that never ends
-  // at a pair it has seen. check_x_sub_x ignores the result of a check with
-  // `errorf`, so that one only makes the messages of the full comparison.
+  // arguments. A method that returns its own interface for such a type
+  // parameter would get narrower type arguments each time, and a check of that
+  // never ends at a pair it has seen. check_x_sub_x ignores the result of a
+  // check with `errorf`, so that one only makes the messages of the full
+  // comparison.
   bool ok = (errorf == NULL) &&
     is_reified_fun_sub_fun(n_sub, n_super, true, NULL, opt);
 
@@ -6799,12 +6810,12 @@ static bool find_renaming(ast_t* query, ast_t* stored, renaming_t* r)
 }
 
 // Whether the renaming gives the type parameters that it names, or copies of
-// them, in another order. The design guide allows that. But reach makes the same
-// check with types, and those can't be renamed. Quad[B, C, D, A] is
+// them, in another order. The design guide allows that. But reach makes the
+// same check with types, and those can't be renamed. Quad[B, C, D, A] is
 // Quad[A, B, C, D] after a renaming, and with four types those two and all the
 // orders between them are different. The type checker would accept a conversion
-// that reach then has too many orders to compare for. So this can reject a valid
-// program.
+// that reach then has too many orders to compare for. So this can reject a
+// valid program.
 static bool reorders(renaming_t* r)
 {
   for(size_t i = 0; i < r->count; i++)
@@ -9301,8 +9312,9 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
 {
   // opt must be non-NULL: is_bare_rec interns "ponyint_bare" into
   // opt->strtab. Lookup paths that deliberately pass opt == NULL to skip
-  // access-control checks must pass from == NULL instead (see genmatch.c), which
-  // keeps the checks off without starving the subtype machinery of a table.
+  // access-control checks must pass from == NULL instead (see genmatch.c),
+  // which keeps the checks off without starving the subtype machinery of a
+  // table.
   pony_assert(opt != NULL);
 
   alias_memo_t* seen = NULL;
@@ -9709,26 +9721,8 @@ static bool class_method_matches_iface_header(ast_t* class_m, ast_t* iface_m)
   if(!method_shape_compatible(class_m, iface_m, true, NULL))
     return false;
 
-  token_id class_cap = ast_id(ast_child(class_m));
-  token_id iface_cap = ast_id(ast_child(iface_m));
-
-  switch(ast_id(class_m))
-  {
-    case TK_NEW:
-      if(!is_cap_sub_cap(class_cap, TK_NONE, iface_cap, TK_NONE))
-        return false;
-      break;
-
-    case TK_FUN:
-    case TK_BE:
-      if((class_cap != TK_AT) &&
-        !is_cap_sub_cap(iface_cap, TK_NONE, class_cap, TK_NONE))
-        return false;
-      break;
-
-    default:
-      return false;
-  }
+  if(!method_receiver_compatible(class_m, iface_m))
+    return false;
 
   if((ast_id(ast_childidx(class_m, 6)) == TK_QUESTION) &&
     (ast_id(ast_childidx(iface_m, 6)) != TK_QUESTION))
