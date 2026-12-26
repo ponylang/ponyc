@@ -1690,6 +1690,108 @@ static const char* unmatched_annotation(ast_t* method, ast_t* other)
 }
 
 
+// Reduce the viewpoints in `*astp`, a copy of a part of a signature. A trait
+// keeps a viewpoint that depends on one of its type parameters. With a type
+// argument in its place, it can be a simpler type. `in_view` is whether `*astp`
+// is what a viewpoint applies to. A viewpoint there is a part of that one.
+static void reduce_viewpoints(ast_t** astp, bool in_view, pass_opt_t* opt)
+{
+  if((ast_id(*astp) == TK_ARROW) && !in_view &&
+    viewpoint_can_reduce_arrow(*astp))
+  {
+    AST_GET_CHILDREN(*astp, left, right);
+    bool alias = ast_id(left) == TK_TYPEALIASREF;
+    ast_t* origin = alias ? typealias_unfold(left) : left;
+    ast_t* reduced = viewpoint_rebuild_arrow(*astp, origin, right,
+      VIEWPOINT_REBUILD_KEEP, opt);
+
+    if(alias)
+      ast_free_unattached(origin);
+
+    if(reduced != NULL)
+      ast_replace(astp, reduced);
+  }
+
+  ast_t* child = ast_child(*astp);
+
+  switch(ast_id(*astp))
+  {
+    case TK_ARROW:
+      child = ast_sibling(child);
+      in_view = true;
+      break;
+
+    case TK_PARAM:
+      // The default argument isn't a type.
+      child = ast_childidx(*astp, 1);
+      reduce_viewpoints(&child, false, opt);
+      return;
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+      // A viewpoint doesn't change the type arguments.
+      in_view = false;
+      break;
+
+    default: {}
+  }
+
+  while(child != NULL)
+  {
+    reduce_viewpoints(&child, in_view, opt);
+    child = ast_sibling(child);
+  }
+}
+
+// Whether two inherited methods have the same signature.
+static bool same_inherited_signature(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(compare_signature_nodes(a, b, COMPARE_INHERITED_SIGNATURE))
+    return true;
+
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  // One of them can have a viewpoint that the trait of the other could reduce.
+  // Compare the same parts as compare_nodes does for a method.
+  for(size_t i = 0; i < 7; i++)
+  {
+    ast_t* part_a = ast_childidx(a, i);
+    ast_t* part_b = ast_childidx(b, i);
+
+    if((i == 5) || compare_signature_nodes(part_a, part_b,
+      COMPARE_INHERITED_SIGNATURE))
+      continue;
+
+    // The type parameters, the parameters and the result.
+    if((i < 2) || (i > 4))
+      return false;
+
+    ast_t* parts = ast_from(a, TK_FUN);
+    ast_append(parts, ast_dup(part_a));
+    ast_append(parts, ast_dup(part_b));
+    part_a = ast_child(parts);
+    part_b = ast_sibling(part_a);
+
+    // This gives each reference to a type parameter the capability from its
+    // constraint, which has the type arguments of the trait now.
+    ast_t* tps_a = ast_childidx(a, 2);
+    ast_t* tps_b = ast_childidx(b, 2);
+    guard_rebind_method_typeparams(part_a, tps_a, tps_a);
+    guard_rebind_method_typeparams(part_b, tps_b, tps_b);
+    reduce_viewpoints(&part_a, false, opt);
+    reduce_viewpoints(&part_b, false, opt);
+    bool same = compare_signature_nodes(part_a, part_b,
+      COMPARE_INHERITED_SIGNATURE);
+    ast_free_unattached(parts);
+
+    if(!same)
+      return false;
+  }
+
+  return true;
+}
+
 // The provided method must already be reified. `member` is the trait's method
 // that it's a copy of.
 static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
@@ -1715,8 +1817,7 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   if(info->local_define)
     return true;
 
-  bool same_signature = compare_signature_nodes(existing_method, method,
-    COMPARE_INHERITED_SIGNATURE);
+  bool same_signature = same_inherited_signature(existing_method, method, opt);
   const char* annotation = unmatched_annotation(existing_method, method);
 
   if(annotation == NULL)

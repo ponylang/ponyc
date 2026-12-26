@@ -8045,9 +8045,46 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return result;
 }
 
+static bool is_typeparam_without_cap(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEPARAMREF) && (type_cap(type) == TK_NONE);
+}
+
+static ast_t* viewed_type(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  return type;
+}
+
+// Whether a side of the viewpoint `type` is a type parameter without a
+// capability, because its constraint leaves none.
+static bool is_view_without_cap(ast_t* type)
+{
+  if(ast_id(type) != TK_ARROW)
+    return false;
+
+  for(; ast_id(type) == TK_ARROW; type = ast_childidx(type, 1))
+  {
+    if(is_typeparam_without_cap(ast_child(type)))
+      return true;
+  }
+
+  return is_typeparam_without_cap(type);
+}
+
 static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
+  // A check on a viewpoint of a type parameter has to hold for each capability
+  // that the type argument can have. Here there are none. The type arguments of
+  // a trait can lead to that, and then nothing can call the method. So only
+  // compare what the viewpoints apply to, without capabilities.
+  if(is_view_without_cap(sub) || is_view_without_cap(super))
+    return is_x_sub_x(viewed_type(sub), viewed_type(super), CHECK_CAP_IGNORE,
+      errorf, opt);
+
   if(ast_id(super) == TK_DONTCARETYPE)
   {
     if(!dontcare_exact || (ast_id(sub) == TK_DONTCARETYPE))

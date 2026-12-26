@@ -15505,3 +15505,151 @@ TEST_F(TraitsTest, InheritedCapChangesMatch)
     DO(test_expected_errors(src.c_str(), "verify", errs));
   }
 }
+
+TEST_F(TraitsTest, InheritedViewpointThatOneTraitReduces)
+{
+  // In T1, D can only be a val, so its viewpoints are gone before U8 takes the
+  // place of B. In T2 they are still there.
+  const char* typeparams = "[D: B, E: Any #read]";
+  struct { const char* a; const char* b; bool same; } cases[] = {
+    {"(x: D->Foo): U8", nullptr, true},
+    {"(x: Holder[D->Foo]): U8", nullptr, true},
+    {"(x: (D->Foo | None)): U8", nullptr, true},
+    {"(x: D->Holder[D->Foo]): U8", nullptr, true},
+    {"(x: E->Holder[D->Foo]): U8", nullptr, true},
+    {"(x: this->(Holder[D->Foo] | None)): U8", nullptr, true},
+    {"(x: D->E->Foo): U8", nullptr, true},
+    {"(x: U8): D->Foo", nullptr, true},
+    {"[D: B, X: Holder[D->Foo] val](x: X): U8", nullptr, true},
+    // These differ in something else.
+    {"(x: E->Foo): U8", "(x: Foo val): U8", false},
+    {"(x: D->Foo): U8", "(x: Foo box): U8", false},
+    {"(x: D->Foo): U8", "(x: E->Foo): U8", false},
+    {"(x: D->Foo): U8", "(x: D->Foo): U8 ?", false},
+    {"(x: D->Foo): U8", "(x: D->Foo): U16", false}};
+
+  for(auto& c : cases)
+  {
+    for(bool swap : {false, true})
+    {
+      auto method = [&](const char* text) {
+        return std::string("  fun f") + ((text[0] == '(') ? typeparams : "") +
+          text + "\n";
+      };
+      std::string src =
+        "class Foo\n"
+        "class Holder[A]\n"
+        "trait T1[B: Any val]\n" + method(c.a) +
+        "trait T2[B: Any #read]\n" + method(c.same ? c.a : c.b) +
+        "trait C is " + (swap ? "(T2[U8] & T1[U8])" : "(T1[U8] & T2[U8])") +
+        "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.same)
+      {
+        DO(test_compile(src.c_str(), "verify"));
+      } else {
+        const char* errs[] = {
+          "clashing definitions for method 'f' provided, local disambiguation "
+            "required", NULL};
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedViewpointOfTypeParamWithoutCapability)
+{
+  // No type argument for A fits in C, so nothing can call f there. That isn't
+  // an error, with or without a specialization.
+  struct { const char* sig; const char* spec_sig; } cases[] = {
+    {"(x: A): U8", nullptr},
+    {"(x: box->A): U8", nullptr},
+    {"(x: A->A): U8", nullptr},
+    {"(x: Holder[box->A]): U8", nullptr},
+    {"(x: this->A): U8", nullptr},
+    {"(x: A->Foo): U8", nullptr},
+    {"(x: U8): box->A", nullptr},
+    {"(x: U8): A->A", nullptr},
+    {"(x: U8): (this->A | U8)", nullptr},
+    {"(x: U8): (A->A | None)", "(x: U8): A->A"},
+    {"(x: (box->A | None)): U8", "(x: (None | box->A)): U8"}};
+
+  for(auto& c : cases)
+  {
+    for(const char* guard : {"", "A <: Any val", "A <: Foo box"})
+    {
+      std::string start = "  fun f[A: (B & Any val)]";
+      std::string src = std::string(
+        "class Foo\n"
+        "class Holder[A]\n"
+        "trait T[B: Any #any]\n") + start + c.sig + "\n";
+
+      if(guard[0] != '\0')
+        src += start + ((c.spec_sig != nullptr) ? c.spec_sig : c.sig) +
+          " iftype " + guard + "\n";
+
+      src += "trait C is T[Foo ref]\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(TraitsTest, OverrideOfViewpointOfTypeParamWithoutCapability)
+{
+  // Nothing can call f, but an override still needs a parameter that can take
+  // what the trait's method takes.
+  struct { const char* view; const char* type; bool ok; } cases[] = {
+    {"box->A", "Any tag", true},
+    {"box->A", "box->A", true},
+    {"box->A", "Foo", false},
+    {"A->Foo", "Foo box", true},
+    {"A->Foo", "Bar box", false}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(
+      "class Foo\n"
+      "class Bar\n"
+      "trait T[B: Any #any]\n"
+      "  fun f[A: (B & Any val)](x: ") + c.view + ")\n"
+      "class C is T[Bar ref]\n"
+      "  fun f[A: Any val](x: " + c.type + ") => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.ok)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {"type does not implement its provides list", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+TEST_F(TraitsTest, SubtypeWithViewpointOfTypeParamWithoutCapability)
+{
+  // The same for a type that doesn't inherit the method.
+  for(const char* view : {"A->A", "box->A", "this->A"})
+  {
+    std::string src = std::string(
+      "class Foo\n"
+      "interface I[B: Any #any]\n"
+      "  fun f[A: (B & Any val)](x: U8): (") + view + " | None)\n"
+      "interface T[B: Any #any]\n"
+      "  fun f[A: (B & Any val)](x: U8): " + view + "\n"
+      "primitive P\n"
+      "  fun g(t: T[Foo ref]): I[Foo ref] => t\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
