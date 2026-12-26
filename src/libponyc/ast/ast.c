@@ -1155,6 +1155,12 @@ void ast_resetpass(ast_t* ast, uint32_t flag)
     ast_resetpass(p, flag);
 }
 
+const char* ast_get_print_to(ast_t* ast, char* buffer)
+{
+  pony_assert(ast != NULL);
+  return token_print_to(ast->t, buffer);
+}
+
 const char* ast_get_print(ast_t* ast)
 {
   pony_assert(ast != NULL);
@@ -1446,7 +1452,11 @@ bool ast_has_annotation(ast_t* ast, const char* name, strtable_t* strtab)
 
   if((annotation != NULL) && (ast_id(annotation) == TK_ANNOTATION))
   {
-    const char* strtab_name = stringtab(strtab, name);
+    const char* strtab_name = stringtab_find(strtab, name, strlen(name));
+
+    if(strtab_name == NULL)
+      return false;
+
     ast_t* elem = ast_child(annotation);
     while(elem != NULL)
     {
@@ -2625,6 +2635,11 @@ const char* ast_print_lambda(ast_t* lambda, strtable_t* strtab)
   printbuf_free(buffer);
 
   return s;
+}
+
+void ast_print_type_to(printbuf_t* buffer, ast_t* type)
+{
+  print_type(buffer, type, true);
 }
 
 const char* ast_print_type(ast_t* type, strtable_t* strtab)

@@ -72,7 +72,7 @@ void token_free(token_t* token)
     return;
 
   if(token->printed != NULL)
-    ponyint_pool_free_size(64, token->printed);
+    ponyint_pool_free_size(TOKEN_PRINT_SIZE, token->printed);
 
   POOL_FREE(token_t, token);
 }
@@ -156,7 +156,7 @@ lexint_t* token_int(token_t* token)
 }
 
 
-const char* token_print(token_t* token)
+const char* token_print_to(token_t* token, char* buffer)
 {
   pony_assert(token != NULL);
 
@@ -171,24 +171,18 @@ const char* token_print(token_t* token)
 
     case TK_INT:
     case TK_ARGINDEX:
-      if (token->printed == NULL)
-        token->printed = (char*)ponyint_pool_alloc_size(64);
-
-      snprintf(token->printed, 64, "%llu",
+      snprintf(buffer, TOKEN_PRINT_SIZE, "%llu",
         (unsigned long long)token->integer.low);
-      return token->printed;
+      return buffer;
 
     case TK_FLOAT:
     {
-      if(token->printed == NULL)
-        token->printed = (char*)ponyint_pool_alloc_size(64);
+      int r = snprintf(buffer, TOKEN_PRINT_SIZE, "%g", token->real);
 
-      int r = snprintf(token->printed, 64, "%g", token->real);
+      if(strcspn(buffer, ".e") == (size_t)r)
+        snprintf(buffer + r, TOKEN_PRINT_SIZE - r, ".0");
 
-      if(strcspn(token->printed, ".e") == (size_t)r)
-        snprintf(token->printed + r, 64 - r, ".0");
-
-      return token->printed;
+      return buffer;
     }
 
     case TK_LEX_ERROR:
@@ -202,10 +196,22 @@ const char* token_print(token_t* token)
   if(p != NULL)
     return p;
 
-  if(token->printed == NULL)
-    token->printed = (char*)ponyint_pool_alloc_size(64);
+  snprintf(buffer, TOKEN_PRINT_SIZE, "Unknown_token_%d", token->id);
+  return buffer;
+}
 
-  snprintf(token->printed, 64, "Unknown_token_%d", token->id);
+const char* token_print(token_t* token)
+{
+  char buffer[TOKEN_PRINT_SIZE];
+  const char* text = token_print_to(token, buffer);
+
+  if(text != buffer)
+    return text;
+
+  if(token->printed == NULL)
+    token->printed = (char*)ponyint_pool_alloc_size(TOKEN_PRINT_SIZE);
+
+  strcpy(token->printed, buffer);
   return token->printed;
 }
 

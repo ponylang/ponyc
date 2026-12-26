@@ -91,6 +91,14 @@ const char* stringtab_len(strtable_t* table, const char* string, size_t len)
   return n->str;
 }
 
+const char* stringtab_find(strtable_t* table, const char* string, size_t len)
+{
+  stringtab_entry_t key = {string, len, 0};
+  size_t index = HASHMAP_UNKNOWN;
+  stringtab_entry_t* n = strtable_get(table, &key, &index);
+  return (n != NULL) ? n->str : NULL;
+}
+
 const char* stringtab_consume(strtable_t* table, const char* string,
   size_t buf_size)
 {
