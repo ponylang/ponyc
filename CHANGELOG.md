@@ -720,6 +720,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `\noalloc\` methods that allocate after LTO inlines them into another package ([PR #9011](https://github.com/ponylang/ponyc/pull/9011))
 - Reject `match` patterns whose `eq` breaks a rule for calls ([PR #9012](https://github.com/ponylang/ponyc/pull/9012))
 - Highlight `this` in `pony-lsp` ([PR #9033](https://github.com/ponylang/ponyc/pull/9033))
+- Fix false errors for inherited methods with a viewpoint in the signature ([PR #9028](https://github.com/ponylang/ponyc/pull/9028))
 
 ### Added
 
