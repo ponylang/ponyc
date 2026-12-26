@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix calls that ran the wrong default argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Fix valid calls rejected because of an omitted argument ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Fix writes to a `val` through the value of a `try`, `with`, or loop ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Fix union-typed array literals bypassing implicit `recover iso` capability checks ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
 - Fix type argument inference with an array literal that isn't the value of an argument ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
@@ -663,6 +665,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Add `TokenIds.tk_omittedarg` to `pony_compiler` ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Add the capability sets `#send*` and `#any*` ([PR #8736](https://github.com/ponylang/ponyc/pull/8736))
 - Add an `AST` method to identify copied field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Add a scope to `CompileSession.is_sendable` in `pony_compiler` ([PR #8681](https://github.com/ponylang/ponyc/pull/8681))
@@ -682,6 +685,10 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Require matching default arguments in subtypes ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Check every member's default argument when a call on a union or an intersection omits one ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Check the default arguments that can run in `_final` and `\noalloc\` methods ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
+- Change how `pony_compiler` represents an argument that a call leaves out ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Alias the value of a `try`, `with`, or loop when other code runs before its use ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Change the result type of `Iter.last` to `A!` ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Do not implicitly recover omitted-element-type array literals for mixed-capability unions ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
