@@ -1,12 +1,12 @@
-// The type checker treats C[Give[X iso]] and C[Hold[X iso]] as two types,
-// because only Give has a ^ in it. So each provides the trait with its own type
-// argument and not the other. A value has to match the trait that its type
-// provides, and calls through a trait or a union have to find the method. The
-// same goes for an object that a generic class makes. The program uses the two
-// versions of D and F in the opposite order from those of C and E.
+// C[Give[X iso]] and C[Hold[X iso]] are different types, because only Give has
+// a ^ in it. So each provides the trait with its own type argument and not the
+// other. A value has to match the trait that its type provides, and calls
+// through a trait or a union have to find the method. The same goes for an
+// object that a generic class makes. The program uses the two versions of D and
+// F in the opposite order from those of C and E.
 
 class X
-class I[A]
+class I[A: #any*]
 
 type Give[A] is (I[A^] | None)
 type Hold[A] is (None | I[A])

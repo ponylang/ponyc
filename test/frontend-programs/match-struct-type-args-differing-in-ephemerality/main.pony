@@ -1,9 +1,10 @@
-// S[C iso] and S[C iso^] have one type descriptor, so a match can't tell
-// them apart, also inside a tuple. Each capture below could write through a
-// tag that another actor shares. An alias can hide the ^.
+// The compiler doesn't tell an S[C iso] from an S[C iso^] in a match yet, also
+// inside a tuple
+// (ponylang/ponyc#8005). Each capture below could write through a tag that
+// another actor shares. An alias can hide the ^.
 class C
 
-struct S[A]
+struct S[A: #any*]
   var x: U64 = 7
 
 type Tagged is (S[C iso] tag, U8)

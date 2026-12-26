@@ -9,7 +9,7 @@ use @pony_ctx[Pointer[None]]()
 // second, the GC frees the text of each B, and the Strings that churn
 // allocates reuse that memory.
 
-type Turn[X, Y] is (None | X! | Array[Turn[Y, X]])
+type Turn[X: #any*, Y: #any*] is (None | X! | Array[Turn[Y, X]])
 
 class B
   let text: String

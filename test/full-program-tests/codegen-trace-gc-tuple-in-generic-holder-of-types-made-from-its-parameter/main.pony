@@ -1,11 +1,11 @@
-// Hold[X iso] and Hold[X iso^] share their code, and its traces have the types
-// of only one of them. In a Hold[X iso], `reordered` holds an
-// Array[(X iso | None)] and `borrowed` an Array[X iso!]. In a Hold[X iso^],
-// they hold an Array[(None | X iso^)] and an Array[X iso]. The traces still
-// have to find the tuple member that holds the value, and follow the fields of
-// the Data in it.
+// In a Hold[X iso], `reordered` holds a Box[(X iso | None)] and `borrowed` a
+// Box[X iso!]. In a Hold[X iso^], they hold a Box[(None | X iso^)] and a
+// Box[X iso]. The traces have to find the tuple member that holds the value,
+// and follow the fields of the Data in it.
 
 class X
+
+class Box[A: #any*]
 
 class Data
   let s: String
@@ -17,12 +17,12 @@ primitive Text
 
 type InTuple[T] is ((U8, T, Data) | (U16, None, None))
 
-class Hold[A: Any #any]
-  let reordered: InTuple[Array[(A | None)]]
-  let borrowed: InTuple[Array[A!]]
+class Hold[A: Any #any*]
+  let reordered: InTuple[Box[(A | None)]]
+  let borrowed: InTuple[Box[A!]]
 
-  new create(reordered': InTuple[Array[(A | None)]],
-    borrowed': InTuple[Array[A!]])
+  new create(reordered': InTuple[Box[(A | None)]],
+    borrowed': InTuple[Box[A!]])
   =>
     reordered = reordered'
     borrowed = borrowed'
@@ -47,11 +47,11 @@ actor Main
     _env = env
     var i: USize = 0
     while i < 500 do
-      _first.push(Hold[X iso]((U8(1), Array[(X iso | None)], Data(i)),
-        (U8(1), Array[X iso!], Data(i))))
+      _first.push(Hold[X iso]((U8(1), Box[(X iso | None)], Data(i)),
+        (U8(1), Box[X iso!], Data(i))))
       _second.push(Hold[X iso^](
-        (U8(1), Array[(None | X iso^)], Data(i)),
-        (U8(1), Array[X iso], Data(i))))
+        (U8(1), Box[(None | X iso^)], Data(i)),
+        (U8(1), Box[X iso], Data(i))))
       i = i + 1
     end
     churn(20)

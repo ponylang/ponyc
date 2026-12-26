@@ -1,8 +1,8 @@
-// A match can't tell a G[X iso] from a G[X iso^], whether the pattern takes the
-// tuple's elements or the whole tuple. For the whole tuple, this error comes
-// before the one about the tuple's layout.
+// The compiler doesn't tell a G[X iso] from a G[X iso^] in a match, whether the
+// pattern takes the tuple's elements or the whole tuple. For the whole tuple,
+// this error comes before the one about the tuple's layout.
 class X
-class G[A]
+class G[A: #any*]
 
 type T is (G[X iso^] ref, U8)
 

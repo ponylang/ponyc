@@ -24,6 +24,8 @@ class val OnlyNamed is TakesNamed
 class val Both is (TakesNamed & TakesAny)
   fun f[A: Any #any](): String => "both"
 
+class Holder[A: #any*]
+
 type Strings is Array[String iso]
 
 actor Main
@@ -31,7 +33,7 @@ actor Main
     let only: TakesNamed = OnlyNamed(None)
     let both: (TakesNamed & TakesAny) = Both
     env.out.print(both.f[Array[String iso] val]())
-    env.out.print(both.f[Array[String iso^] val]())
+    env.out.print(both.f[Holder[String iso^] val]())
     env.out.print(both.f[Array[String trn] val]())
     env.out.print(both.f[Array[Array[String iso] iso] val]())
     env.out.print(both.f[Strings val]())

@@ -41,14 +41,13 @@ type Nested is
   | ((Pointer[String] tag, U8), U8)
   | None )
 
-// A type argument X iso^ isn't in the name of a type, so Two[X tag, X iso] and
-// Two[X tag, X iso^] have one descriptor. Two[X iso!, X iso^] has another name,
-// and is the same type as the second one only. Which type the compiler sees
+// Two[X iso!, X iso^] is the same type as Two[X tag, X iso^], and has another
+// name. Two[X tag, X iso] is a different type. Which type the compiler sees
 // first depends on the order of the calls, so Pair has the other order.
-struct Two[T, U]
+struct Two[T, U: #any*]
   let x: U64 = 1
 
-struct Pair[T, U]
+struct Pair[T, U: #any*]
   let x: U64 = 1
 
 primitive UsesOtherTwo
@@ -57,7 +56,7 @@ primitive UsesOtherTwo
 primitive UsesOtherPair
   fun apply(x: Pair[X tag, X iso] tag): USize => digestof x
 
-primitive SharedName
+primitive BesideEphemeral
   fun two(x: Two[X tag, X iso^] tag): Bool =>
     let x': Two[X iso!, X iso^] tag = x
     let t: ((Two[X tag, X iso^] tag, U8) | None) = (x, 1)
@@ -159,11 +158,11 @@ actor Main
     check(Same.aliased[X iso]((gx, 1), (gx, 1)))
     check(not Same.aliased[X iso]((gx, 1), (Generic[X tag], 1)))
 
-    // Types that share a name.
-    check(SharedName.two(Two[X tag, X iso^]))
+    // Types beside one that differs only in a ^.
+    check(BesideEphemeral.two(Two[X tag, X iso^]))
     UsesOtherTwo(Two[X tag, X iso])
     UsesOtherPair(Pair[X tag, X iso])
-    check(SharedName.pair(Pair[X tag, X iso^]))
+    check(BesideEphemeral.pair(Pair[X tag, X iso^]))
 
     // Recursive aliases of one type with different numbers of levels.
     let holder: Holder = Holder

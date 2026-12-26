@@ -3,7 +3,7 @@
 // then no case takes the value. The match has no else, so without the errors a
 // value would have no case to run.
 class X
-class G[A]
+class G[A: #any*]
 
 primitive P
   fun f[A](x: (G[X iso^] ref | A), b: Bool): String =>

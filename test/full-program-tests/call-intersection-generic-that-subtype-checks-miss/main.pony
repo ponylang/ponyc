@@ -1,17 +1,16 @@
 // The receiver of each call satisfies the intersection. OnlyI2 implements only
-// I2. In Names, Constraints, Reversed and Members, a subtype check that ponyc
-// makes after type checking fails for the member whose method accepts the type
-// argument, because the types with iso and iso^ as type arguments have the same
-// name. A check of the type argument against the constraint of the class's own
-// method can fail for the same reason. In Recursive and SendRecursive, the
-// check goes through six pairs of types before it gets back to the first one.
-class val Wrap[X]
+// I2. In Recursive and SendRecursive, a subtype check that ponyc makes after
+// type checking fails, because it goes through six pairs of types before it
+// gets back to the first one. In the others, the program uses each generic type
+// with an iso and with an iso^ as the type argument, and the call has to use
+// the one that it names.
+class val Wrap[X: #any*]
   new val create() => None
 
 interface val Named
   fun name(): String
 
-interface val NamesTakesAny[X]
+interface val NamesTakesAny[X: #any*]
   fun k[T: Any val](t: T): U32
   fun g(): (Wrap[X] | None)
 
@@ -19,7 +18,7 @@ interface val NamesNeedsName
   fun k[T: Named](t: T): U32
   fun h(): U32
 
-class val NamesBoth[X]
+class val NamesBoth[X: #any*]
   fun k[T: Any val](t: T): U32 => 7
   fun g(): (Wrap[X] | None) => None
   fun h(): U32 => 8
@@ -36,7 +35,7 @@ primitive Names
       NamesBoth[String iso^]
     i.k[U8](1)
 
-interface val ConstraintsTakesWrap[X]
+interface val ConstraintsTakesWrap[X: #any*]
   fun k[T: Wrap[X] val](t: T): U32
   fun g(): (Wrap[X] | None)
 
@@ -44,7 +43,7 @@ interface val ConstraintsNeedsName
   fun k[T: Named](t: T): U32
   fun i(): U32
 
-class val ConstraintsBoth[X]
+class val ConstraintsBoth[X: #any*]
   new val create() => None
   fun k[T: (Wrap[X] val | Named)](t: T): U32 => 8
   fun g(): (Wrap[X] | None) => None
@@ -62,7 +61,7 @@ primitive Constraints
       ConstraintsBoth[String iso^]
     i.k[Wrap[String iso^]](Wrap[String iso^])
 
-class val ReversedWrap[X]
+class val ReversedWrap[X: #any*]
   new val create() => None
 
 interface val ReversedTakesReversedWrap[X]
@@ -73,7 +72,7 @@ interface val ReversedNeedsName
   fun k[T: Named](t: T): U32
   fun i(): U32
 
-class val ReversedBoth[X]
+class val ReversedBoth[X: #any*]
   new val create() => None
   fun k[T: (ReversedWrap[X] val | Named)](t: T): U32 => 8
   fun g(): (ReversedWrap[X] | None) => None
@@ -91,11 +90,11 @@ primitive Reversed
       ReversedBoth[String iso]
     i.k[ReversedWrap[String iso]](ReversedWrap[String iso])
 
-interface MembersSource[X]
+interface MembersSource[X: #any*]
   fun ref get(): String iso^
   fun wrap(): Wrap[X]
 
-class MembersArgument[X]
+class MembersArgument[X: #any*]
   let _x: {(): X} val
 
   new create(x: {(): X} val) =>
@@ -104,7 +103,7 @@ class MembersArgument[X]
   fun ref get(): X => _x()
   fun wrap(): Wrap[X] => Wrap[X]
 
-interface val MembersTakesSource[X]
+interface val MembersTakesSource[X: #any*]
   fun k[T: MembersSource[X] ref](t: T): String
   fun g(): (Wrap[X] | None)
 
@@ -112,7 +111,7 @@ interface val MembersNeedsName
   fun k[T: Named](t: T): String
   fun j(): U32
 
-class val MembersBoth[X]
+class val MembersBoth[X: #any*]
   new val create() => None
   fun k[T: (MembersSource[X] ref | Named)](t: T): String => "MembersBoth"
   fun g(): (Wrap[X] | None) => None

@@ -1,20 +1,17 @@
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()
 
-// `Named[String iso]` and `Named[String iso^]` are one type at run time, so a
-// `Data` can also be the `Named[String iso] tag` of an `Unreadable`. No match
-// can take it out as anything but a tag, so Holder's trace must not follow its
-// field, and garbage collection frees what the field holds. The tag member of a
-// `Readable` can't hold a `Data`, so there the trace has to follow the field.
+// `Named[String iso]` and `Named[String iso^]` are different types, but the
+// compiler doesn't tell them apart in a match yet (ponylang/ponyc#8005). So no
+// match can take a `Data` out of an `Unreadable` as anything but a tag.
+// Holder's trace must not follow its field, and garbage collection frees what
+// the field holds. The tag member of a `Readable` can't hold a `Data`, so there
+// the trace has to follow the field.
 //
 // The finaliser of each `Watched` sets a bit, so the output says which ones
 // were freed: 1 for `Unreadable`, 2 for `Readable`. The finalisers for
 // `Readable` run when the program ends, so the exit code is 2.
-//
-// Use `Named[String iso^]` only after `is` in `Data`. A field or a variable of
-// that type would make the program take the fallback in tracing
-// (takes_fallback in gentrace.c).
-trait Named[A]
+trait Named[A: #any*]
   fun name(): String
 
 class val Watched

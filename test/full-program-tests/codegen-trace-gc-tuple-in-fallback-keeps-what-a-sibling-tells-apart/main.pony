@@ -1,8 +1,8 @@
-// G is used with String iso and with String iso^, so the program takes the
-// fallback in tracing (takes_fallback in gentrace.c). Each type holds a C that
-// code can read in one tuple member, and a C tag in another. The elements
-// beside the C tell which member a value has. Tracing has to follow the fields
-// of each C that code can read.
+// G is used with types that ponyc can't compare (Two and Three below), so the
+// program takes the fallback in tracing. Each type holds a C that code can read
+// in one tuple member, and a C tag in another. The elements beside the C tell
+// which member a value has. Tracing has to follow the fields of each C that
+// code can read.
 
 class G[A]
 
@@ -70,8 +70,9 @@ actor Main
 
   new create(env: Env) =>
     _out = env.out
-    G[String iso]
-    G[String iso^]
+    G[Two]
+    G[Mid]
+    G[Three]
     _checks = [
       Values[Issue]("a number or None beside the C", {(i) => (None, C(i)) },
         {(t, i) =>
@@ -130,3 +131,22 @@ actor Main
     else
       for check in _checks.values() do check.print(_out) end
     end
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

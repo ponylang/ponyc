@@ -1599,8 +1599,8 @@ TEST_F(MatchFallthroughTest, MissingMethodDecidesForRecursiveAlias)
   for(const char* arg : {"String iso^", "String val"})
   {
     std::string src = std::string(
-      "class W[X]\n"
-      "class Box[X]\n"
+      "class W[X: #any*]\n"
+      "class Box[X: #any*]\n"
       "type R is W[(R | ") + arg + ")]\n"
       "interface I\n"
       "  fun z(): None\n"
@@ -1945,13 +1945,13 @@ TEST_F(MatchFallthroughTest, FallthroughCheckSameInEveryUseOrder)
 }
 
 // The type T[A^] is never a T[C iso] as it is written, but for A = C iso the
-// two are one type at run time. So the first case can take a K, and the second
-// one takes the same K as an iso.
+// compiler doesn't tell the two apart in a match yet (#8005). So the first case
+// could take a K, and the second one the same K as an iso.
 TEST_F(MatchFallthroughTest, EphemeralTypeParamKeepsNoTypesApart)
 {
   const char* src =
     "class C\n"
-    "trait T[X]\n"
+    "trait T[X: #any*]\n"
     "class K is T[C iso]\n"
     "class Other\n"
     "primitive P\n"

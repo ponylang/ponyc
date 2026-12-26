@@ -2,19 +2,19 @@
 // a ^ in a type argument keeps them from providing it as it is written. In P,
 // the match could take an object as a type that it doesn't have.
 class C
-class G[X]
+class G[X: #any*]
 
-trait TA[A]
+trait TA[A: #any*]
   fun ref take(g: G[A] ref): C iso^
 
 trait TB
   fun ref other(): None
 
-interface I[A]
+interface I[A: #any*]
   fun ref take(g: G[A] ref): C iso^
   fun ref other(): None
 
-trait T[X]
+trait T[X: #any*]
 trait TE is (TA[C iso^] & T[C iso^])
 
 type Both is (TE ref & TB ref)

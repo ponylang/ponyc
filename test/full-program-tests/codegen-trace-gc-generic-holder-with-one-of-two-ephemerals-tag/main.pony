@@ -2,7 +2,7 @@ use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()
-// Keep[X iso, X iso] and Keep[X iso, X iso^] share their code, and the compiler
+// The program uses Keep[X iso, X iso] and Keep[X iso, X iso^], and the compiler
 // finds the first one first. A Two is a T2[X iso, X iso^], with a ^ in one
 // place and not in the other. Each tuple holds a Two that the T2 tag member can
 // hold too, so code can't read it, and it could be another actor's. The trace
@@ -13,16 +13,16 @@ class X
 class W
   fun _final() => @pony_exitcode(@pony_get_exitcode() + 1)
 
-trait T2[A, B]
+trait T2[A, B: #any*]
 
-trait T1[A, B] is T2[A, B]
+trait T1[A, B: #any*] is T2[A, B]
 
 class One is T1[X iso, X iso]
 
 class Two is T1[X iso, X iso^]
   let w: W = W
 
-class Keep[A, B]
+class Keep[A, B: #any*]
   var t: ((U8, T2[A, B] tag) | ((U8 | None), Two ref) | (U16, None)) =
     (U16(1), None)
 

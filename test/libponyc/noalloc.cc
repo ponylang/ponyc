@@ -9076,10 +9076,10 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallMeetEdgeCases)
     std::string with_eph(pair);
     with_eph.replace(with_eph.find("X"), 1, "String iso^");
     std::string src =
-      "class val Wrap[X]\n"
+      "class val Wrap[X: #any*]\n"
       "  new val create() => None\n"
       "\n"
-      "interface T1[X]\n"
+      "interface T1[X: #any*]\n"
       "  fun @m(): (U128 | Wrap[X])\n"
       "\n"
       "interface T2\n"
@@ -9953,7 +9953,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     SCOPED_TRACE(std::string("iso^ iftype seed ") + pair);
     std::string x(pair);
     std::string src =
-      "trait T[X]\n"
+      "trait T[X: #any*]\n"
       "  fun @m(): U128 iftype X! <: Any iso\n"
       "  fun @m(): (U128 | None)\n"
       "interface I\n"
@@ -9962,7 +9962,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       "  new create() => None\n"
       "  fun @m(): U128 iftype X! <: Any iso => 1\n"
       "  fun @m(): (U128 | None) => None\n"
-      "class D[X] is T[X]\n"
+      "class D[X: #any*] is T[X]\n"
       "  new create() => None\n"
       "  fun @m(): U128 iftype X! <: Any iso => 2\n"
       "  fun @m(): (U128 | None) => None\n"
@@ -10000,7 +10000,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       "class val Boxed\n"
       "  let n: U64 = 1\n"
       "  new val create() => None\n"
-      "trait T[X]\n"
+      "trait T[X: #any*]\n"
       "  fun \\noalloc\\ @m(a: (U8, Any val)): Any val iftype X! <: Any iso\n"
       "  fun @m(a: (U8, Any val)): Any val\n"
       "interface I\n"
@@ -10010,7 +10010,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       "  fun \\noalloc\\ @m(a: (U8, Any val)): Any val\n"
       "    iftype X! <: Any iso => Ok\n"
       "  fun @m(a: (U8, Any val)): Any val => Boxed\n"
-      "class D[X] is T[X]\n"
+      "class D[X: #any*] is T[X]\n"
       "  new create() => None\n"
       "  fun \\noalloc\\ @m(a: (U8, Any val)): Any val\n"
       "    iftype X! <: Any iso => Ok\n"
@@ -10042,7 +10042,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     std::string src =
       "interface HasIso\n"
       "  fun get(): String iso\n"
-      "interface Wrap[X]\n"
+      "interface Wrap[X: #any*]\n"
       "  fun get(): X!\n"
       "trait T\n"
       "  fun @m[Z](): U128 iftype Z <: HasIso\n"
@@ -10093,7 +10093,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       "  new val create() => None\n"
       "interface HasIso\n"
       "  fun get(): String iso\n"
-      "interface Wrap[X]\n"
+      "interface Wrap[X: #any*]\n"
       "  fun get(): X!\n"
       "trait T\n"
       "  fun \\noalloc\\ @m[Z](a: (U8, Any val)): Any val iftype Z <: HasIso\n"
@@ -10198,7 +10198,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       "  new val create() => None\n"
       "interface HasIso\n"
       "  fun get(): String iso\n"
-      "interface Wrap[X]\n"
+      "interface Wrap[X: #any*]\n"
       "  fun get(): X!\n"
       "trait T\n"
       "  fun \\noalloc\\ @m[Z: HasIso](a: (U8, Any val)): Any val\n"
@@ -10239,7 +10239,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     SCOPED_TRACE(std::string("machine word vs iso^ iftype interface ") + pair);
     std::string x(pair);
     std::string src =
-      "interface val Iface[X]\n"
+      "interface val Iface[X: #any*]\n"
       "  fun box eq(y: U128): U8 iftype X! <: Any iso\n"
       "  fun box eq(y: U128): (Bool | U8)\n"
       "trait T1\n"
@@ -10271,10 +10271,10 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       << "Expected boxed C$m_o_v for " << pair;
   }
 
-  // Reach-merged `T[String iso^]`/`T[String iso]` with a default method
-  // returning `Box[A!]` (no `iftype` guard) must not narrow `(U32, Any val)`
-  // to `(U32, Box[String iso] val)` for a `T[String iso]` receiver returning
-  // `(U32, Box[String tag] val)`.
+  // In a program that also has a `T[String iso^]`, a default method that
+  // returns `Box[A!]` (no `iftype` guard) must not make ponyc narrow
+  // `(U32, Any val)` to `(U32, Box[String iso] val)` for a `T[String iso]`
+  // receiver returning `(U32, Box[String tag] val)`.
   for(const char* pair : {"(U & T[String iso])", "(T[String iso] & U)"})
   {
     std::string seed_pair = (pair[1] == 'U') ?
@@ -10286,7 +10286,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       "  new val create() => None\n"
       "trait U\n"
       "  fun @m(): (U32, Any val)\n"
-      "trait T[A]\n"
+      "trait T[A: #any*]\n"
       "  fun @m(): (U32, (Box[A!] val | None))\n"
       "class SeedImpl is (U & T[String iso^])\n"
       "  new create() => None\n"
@@ -10370,7 +10370,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
   {
     SCOPED_TRACE("codegen-time method_with_types refinement guard");
     const char* src =
-      "class Box[X]\n"
+      "class Box[X: #any*]\n"
       "  new val create() => None\n"
       "primitive A1\n"
       "primitive A2\n"

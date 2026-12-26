@@ -1,4 +1,4 @@
-interface Iterator[A]
+interface Iterator[A: #any*]
   """
 
   Iterators generate a series of values, one value at a time on each call to `next()`.

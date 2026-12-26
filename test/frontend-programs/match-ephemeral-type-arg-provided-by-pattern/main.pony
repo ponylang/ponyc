@@ -8,23 +8,23 @@
 // That includes GenericClass[U8], which has no other form.
 class C
 
-class G[X]
+class G[X: #any*]
   new create() => None
 
-trait T[X]
+trait T[X: #any*]
 
-interface I[X]
+interface I[X: #any*]
   fun tag i(x: G[X])
 
 class ClassEph is T[C iso^]
 class ClassPlain is T[C iso]
-trait Pair[X, Y]
+trait Pair[X: #any*, Y]
 class ClassPair is Pair[C iso^, U8]
 trait TraitEph is T[C iso^]
 class ClassFits
   fun tag i(x: G[C iso^]) => None
 
-class GenericClass[X] is T[C iso^]
+class GenericClass[X: #any*] is T[C iso^]
 trait GenericTrait[X] is T[C iso^]
 class GenericFits[X]
   fun tag i(x: G[C iso^]) => None

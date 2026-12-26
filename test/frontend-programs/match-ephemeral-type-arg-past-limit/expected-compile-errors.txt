@@ -17,6 +17,6 @@ main.pony:38:15: this capture violates capabilities, because the match would nee
 main.pony:41:15: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
     main.pony:40:53: match type: (T[(Eight[C iso], C iso)] ref | None val)
     main.pony:41:15: pattern type: ProvidesAll[U8 val] ref
-    main.pony:41:22: only a ^ in a type argument keeps T[(Eight[C iso], C iso)] ref and ProvidesAll[U8 val] ref^ from matching, and a ^ doesn't exist at run time. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
+    main.pony:41:22: only a ^ in a type argument keeps T[(Eight[C iso], C iso)] ref and ProvidesAll[U8 val] ref^ from matching, and the compiler doesn't accept a match that depends on that. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
     main.pony:41:22: matching (T[(Eight[C iso], C iso)] ref | None val) with ProvidesAll[U8 val] ref^ could violate capabilities
     main.pony:41:11: the match expression with the inadequate capability is here

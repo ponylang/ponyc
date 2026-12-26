@@ -4155,7 +4155,7 @@ TEST_F(SubTypeTest, ViewpointReifyEphemeralTypeArgDoesNotSmear)
   // Instantiating Dummy with T^ places T^ ahead of T in AST order; reification
   // must not apply ^ to the unaliased RHS T in C[T^, T] trn->T.
   const char* src =
-    "class C[Dummy: Any #send, T: Any #send]\n"
+    "class C[Dummy: Any #send*, T: Any #send]\n"
     "  fun box get(): this->T ? => error\n"
     "primitive P\n"
     "  fun bad[T: Any #send](c: C[T^, T] trn): T^ ? =>\n"
@@ -5381,10 +5381,10 @@ TEST_F(SubTypeTest, ExactConstraintBetweenTypeParamsWithCapabilitySets)
     TEST_COMPILE(src.c_str());
     bool exp = false;
     bool nm = false;
-    EXPECT_EQ(c.a_in_b, is_subtype_constraint_exact_eph_noting_stops(
+    EXPECT_EQ(c.a_in_b, is_subtype_constraint_noting_stops(
       type_of("a"), type_of("b"), &exp, &nm, &opt));
     ASSERT_FALSE(exp || nm);
-    EXPECT_EQ(c.b_in_a, is_subtype_constraint_exact_eph_noting_stops(
+    EXPECT_EQ(c.b_in_a, is_subtype_constraint_noting_stops(
       type_of("b"), type_of("a"), &exp, &nm, &opt));
     ASSERT_FALSE(exp || nm);
   }
@@ -6246,9 +6246,9 @@ TEST_F(SubTypeTest, CapabilityChangeOfAViewpointIsNoGrowth)
     TearDown();
     SetUp();
     std::string src =
-      "class C[A, B, C1, D, E]\n"
+      "class C[A: #any*, B: #any*, C1: #any*, D: #any*, E: #any*]\n"
       "  fun rot(): C[B" + std::string(mark) + ", C1, D, E, A] => rot()\n"
-      "interface I[A, B, C1, D, E]\n"
+      "interface I[A: #any*, B: #any*, C1: #any*, D: #any*, E: #any*]\n"
       "  fun rot(): I[B" + std::string(mark) + ", C1, D, E, A]\n"
       "interface Test\n"
       "  fun z[V: Any iso, T: Any #any](\n"
@@ -7473,10 +7473,10 @@ TEST_F(SubTypeTest, RecursiveInterfaceWithViewpointInTypeArgument)
     "  fun box again(): BA[box->T] box\n"
     "interface BB[T: Any #any]\n"
     "  fun box again(): BB[box->T] box\n"
-    "interface EA[T: Any #any]\n"
+    "interface EA[T: Any #any*]\n"
     "  fun box item(): this->T\n"
     "  fun box again(): EA[this->T^] box\n"
-    "interface EB[T: Any #any]\n"
+    "interface EB[T: Any #any*]\n"
     "  fun box item(): this->T\n"
     "  fun box again(): EB[this->T^] box\n"
     "class C\n";
@@ -7594,11 +7594,11 @@ static std::string converts_both_ways(const char* a, const char* b)
     "type Early is (C ref | C box)\n"
     "type Two is (Box[LateSame] | Box[C val])\n"
     "class C\n"
-    "class Box[A]\n"
+    "class Box[A: #any*]\n"
     "interface Get[A]\n"
     "  fun get(): A\n"
     "trait Prov[A]\n"
-    "type Or[A, B] is (A | B)\n"
+    "type Or[A: #any*, B: #any*] is (A | B)\n"
     "primitive P\n"
     "  fun to[X: C #read, V: C val](x: ") + a + "): " + b + " => x\n"
     "  fun from[X: C #read, V: C val](x: " + b + "): " + a + " => x\n"

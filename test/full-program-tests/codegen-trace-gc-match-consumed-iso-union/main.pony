@@ -1,14 +1,13 @@
 // Matching a consumed union of an iso class and a val trait (and vice versa)
 // keeps all reachable fields alive across GC cycles while held in union fields
-// and after matching, including under the shared-code fallback.
+// and after matching. The three Fallback make the program take the fallback in
+// tracing, because ponyc can't compare Two with Three (below).
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-class X
-
-class Fallback[Z: Any #any]
+class Fallback[Z]
 
 class Mark
   fun _final() =>
@@ -111,8 +110,9 @@ actor Receiver
 actor Main
   let _env: Env
   let _r: Receiver
-  let _f1: Fallback[X iso] = Fallback[X iso]
-  let _f2: Fallback[X iso^] = Fallback[X iso^]
+  let _f1: Fallback[Two] = Fallback[Two]
+  let _f2: Fallback[Mid] = Fallback[Mid]
+  let _f3: Fallback[Three] = Fallback[Three]
 
   new create(env: Env) =>
     _env = env
@@ -152,3 +152,22 @@ actor Main
         @pony_get_exitcode().string())
       @pony_exitcode(0)
     end
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

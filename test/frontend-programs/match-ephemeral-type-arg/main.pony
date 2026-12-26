@@ -1,6 +1,6 @@
-// Wrap[String iso^] and Wrap[String iso] have one type descriptor, so a match
-// can't tell them apart.
-class Wrap[X]
+// The compiler doesn't tell a Wrap[String iso^] from a Wrap[String iso] in a
+// match yet (ponylang/ponyc#8005).
+class Wrap[X: #any*]
   new create() => None
 
 primitive P

@@ -1,17 +1,18 @@
-// The classes satisfy the intersections. In Tuples and Arguments, a subtype
-// check that ponyc makes after type checking doesn't show it, because the types
-// with iso and iso^ as type arguments have the same name. In Recursive, the
-// check goes through six pairs of types before it gets back to the first one.
-class val Wrap[X]
+// The classes satisfy the intersections. In Recursive, a subtype check that
+// ponyc makes after type checking doesn't show it, because it goes through six
+// pairs of types before it gets back to the first one. In Tuples and Arguments,
+// the program uses each generic type with an iso and with an iso^ as the type
+// argument, and the call has to use the one that it names.
+class val Wrap[X: #any*]
 
 interface val TupleA
   fun o(x: (U8, U8)): U32
 
-interface val TupleB[X]
+interface val TupleB[X: #any*]
   fun o(x: ((U8, U8) | (U8, U16))): U32
   fun g(): (Wrap[X] | None)
 
-class val TupleC[X]
+class val TupleC[X: #any*]
   fun o(x: (U8, (U8 | U16))): U32 => x._1.u32() + 6
   fun g(): (Wrap[X] | None) => None
 
@@ -26,7 +27,7 @@ primitive Tuples
     let i: (TupleB[String iso^] & TupleA) = TupleC[String iso^]
     i.o((U8(1), U8(2)))
 
-interface val ArgumentA[X]
+interface val ArgumentA[X: #any*]
   fun f(): I32
   fun k(x: U8, y: (U8 | None), z: U8): U8
   fun g(): (Wrap[X] | None)
@@ -35,7 +36,7 @@ interface val ArgumentB
   fun h(): I32
   fun k(x: (U8 | None), y: U8, z: U8): U8
 
-class val ArgumentC[X]
+class val ArgumentC[X: #any*]
   fun f(): I32 => 7
   fun g(): (Wrap[X] | None) => None
   fun h(): I32 => 8

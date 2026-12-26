@@ -3,7 +3,7 @@
 // a subcap of `iso^`.
 trait T[Z]
 
-class C[Q: Any #any] is T[Q!]
+class C[Q: Any #any*] is T[Q!]
   new iso create() => None
 
 primitive P

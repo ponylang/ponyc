@@ -9,7 +9,7 @@ class X
   let s: String
   new iso create(i: USize) => s = "payload " + i.string()
 
-trait S[T]
+trait S[T: #any*]
 class K is S[X iso^]
   let x: X
   new create(x': X iso) => x = consume x'

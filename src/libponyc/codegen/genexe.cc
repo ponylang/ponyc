@@ -3584,10 +3584,12 @@ static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
   reach_t* r = (reach_t*)arg;
   reach(r, method->type, method->method_name, NULL, opt);
 
-  // Types that only differ in a `^` in their type arguments share a reach type.
-  // Its method is the one for the first of them that was reached. The header
-  // has the one that the guards select for the exported type, which can be a
-  // different one.
+  // The method of the reach type is the one for the first type with its name
+  // that was reached. The header has the one that the guards select for the
+  // exported type.
+  //
+  // TODO(#8005): types that differ in a `^` have different names, so nothing
+  // should get this error.
   reach_type_t* t = reach_type(r, method->type, opt);
   reach_method_t* m = (t != NULL) ?
     reach_method(t, method->cap, method->method_name, NULL, opt) : NULL;

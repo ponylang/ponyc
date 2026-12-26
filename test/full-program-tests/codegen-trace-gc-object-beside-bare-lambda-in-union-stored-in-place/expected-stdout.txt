@@ -5,6 +5,6 @@ boxed as a bare type: freed
 beside a pointer: freed
 beside a pointer, stored in place: freed
 recorded as another bare type than the lambda's own: freed
-moved from the union that it's recorded for: freed
+moved to an equivalent union: freed
 the same in a nested tuple: freed
 10 held

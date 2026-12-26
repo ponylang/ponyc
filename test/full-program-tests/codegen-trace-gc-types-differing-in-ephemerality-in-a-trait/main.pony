@@ -1,7 +1,7 @@
-// C[String iso] and C[String iso^] are one type at run time, and the program
-// uses C[String iso] first. Only C[String iso^] is a U[String iso^]. The trace
-// of a field with that trait in its type has to find it, or a garbage
-// collection frees what the object references.
+// C[String iso] and C[String iso^] are different types, and the program uses
+// C[String iso] first. Only C[String iso^] is a U[String iso^]. The trace of a
+// field with that trait in its type has to find it, or a garbage collection
+// frees what the object references.
 
 use @pony_exitcode[None](code: I32)
 use @pony_triggergc[None](ctx: Pointer[None])
@@ -9,10 +9,10 @@ use @pony_ctx[Pointer[None]]()
 
 trait T
 
-trait U[A]
+trait U[A: #any*]
   fun text(): String box
 
-class C[A] is U[A]
+class C[A: #any*] is U[A]
   var s: String ref = String
   fun text(): String box => s
 

@@ -107,10 +107,15 @@ class Array[A] is ResizableSeq[A]
     end
     _size = 0
 
-  new init(from: A^, len: USize) =>
+  new init[B: (A & #alias) = A](from: B, len: USize) =>
     """
     Create an array of len elements, all initialised to the given value.
+
+    Each element is the same value. So its type `B` can't be `iso` or `trn`.
     """
+    // ponyc lets B be a struct or a bare type, although its constraint doesn't
+    // allow that (is_array_init_typeparam in reify.c). So don't match on
+    // `from`, and don't use it as part of a union or as another type than `A`.
     _size = len
 
     if len > 0 then

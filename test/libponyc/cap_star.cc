@@ -198,16 +198,6 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "  fun f[A: Foo #any*](y: A!): X trn =>\n"
     "    iftype A <: X trn then consume y else recover trn X end end\n",
     "function body isn't the result type"},
-  star_program_t{"LocalNarrowedToSend",
-    "primitive P\n"
-    "  fun f[A: Foo #any*](p: Producer[A]) ? =>\n"
-    "    iftype A <: Foo #send then let x: A = p.next()? end\n",
-    "Invalid type for field of assignment: A #send*"},
-  star_program_t{"NarrowedArgument",
-    "primitive P\n"
-    "  fun g[B: Any #send]() => None\n"
-    "  fun f[A: Any #any*]() => iftype A <: Any #send then g[A]() end\n",
-    "type argument is outside its constraint"},
   star_program_t{"IftypeOnAnAlias",
     "primitive P\n"
     "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
@@ -217,13 +207,6 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
     "    iftype A^ <: Foo #share then let x: A = p.next()? end\n",
-    "Invalid type for field of assignment: A #send*"},
-  star_program_t{"IftypeOnAnAliasAroundAnother",
-    "primitive P\n"
-    "  fun f[A: Foo #send*](p: Producer[A]) ? =>\n"
-    "    iftype A! <: Foo #share then\n"
-    "      iftype A <: X #send then let x: A = p.next()? end\n"
-    "    end\n",
     "Invalid type for field of assignment: A #send*"},
   star_program_t{"IftypeOnAnAliasOfAConstrainedTypeParam",
     "type Al[Z: Any #any*] is Z\n"
@@ -348,9 +331,13 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Foo #send*, B: (A | None)](x: B) => None\n",
     "illegal type for parameter"},
+  star_program_t{"PlainSetWithAnEphemeralParameter",
+    "primitive P\n"
+    "  fun f[B: Foo #send](x: B^) => None\n",
+    "illegal type for parameter"},
   star_program_t{"ConstrainedByAnIntersection",
     "primitive P\n"
-    "  fun f[A: Foo #send*, B: (A & Foo #any)](x: B) => None\n",
+    "  fun f[A: Foo #send*, B: (A & Foo #any*)](x: B) => None\n",
     "illegal type for parameter"},
   star_program_t{"MutableWithAnyInARecoveredTuple",
     "class R\n"
@@ -520,9 +507,26 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f[A: Any #send*](p: Producer[A]): Array[A!] ? => [p.next()?]\n",
     NULL},
-  star_program_t{"PlainSetWithAnEphemeralParameter",
+  star_program_t{"ConstrainedByAnIntersectionWithAPlainSet",
     "primitive P\n"
-    "  fun f[B: Foo #send](x: B^) => None\n",
+    "  fun f[A: Foo #send*, B: (A & Foo #any)](x: B) => None\n",
+    NULL},
+  star_program_t{"LocalNarrowedToAPlainSet",
+    "primitive P\n"
+    "  fun f[A: Foo #any*](p: {(): A^} ref) =>\n"
+    "    iftype A <: Foo #send then let x: A = p() end\n",
+    NULL},
+  star_program_t{"NarrowedArgument",
+    "primitive P\n"
+    "  fun g[B: Any #send]() => None\n"
+    "  fun f[A: Any #any*]() => iftype A <: Any #send then g[A]() end\n",
+    NULL},
+  star_program_t{"IftypeOnAnAliasAroundAnother",
+    "primitive P\n"
+    "  fun f[A: Foo #send*](p: {(): A^} ref) =>\n"
+    "    iftype A! <: Foo #share then\n"
+    "      iftype A <: X #send then let x: A = p() end\n"
+    "    end\n",
     NULL},
   star_program_t{"GuardOnTheTypeParam",
     "primitive P\n"
@@ -858,14 +862,11 @@ TEST_F(CapStarNameTest, EphemeralTypeArgument)
     "    star: Star[X iso], star_eph: Star[X iso^],\n"
     "    trn': Star[Y trn], trn_eph: Star[Y trn^],\n"
     "    val': Star[X val], val_eph: Star[X val^],\n"
-    "    plain: Plain[X iso], plain_eph: Plain[X iso^],\n"
-    "    two: Two[X iso, X iso], two_first: Two[X iso^, X iso],\n"
-    "    two_second: Two[X iso, X iso^],\n"
+    "    two: Two[X iso, X iso], two_second: Two[X iso, X iso^],\n"
     "    tuple: Star[(X iso, U8)], tuple_eph: Star[(X iso^, U8)],\n"
     "    union: Star[(X iso | None)], union_eph: Star[(X iso^ | None)],\n"
-    "    inner: Star[Plain[X iso] ref], inner_eph: Star[Plain[X iso^] ref],\n"
     "    outer: Plain[Star[X iso] ref], outer_eph: Plain[Star[X iso^] ref],\n"
-    "    chain: Chain[X iso, X iso], chain_eph: Chain[X iso, X iso^],\n"
+    "    chain: Chain[X iso, X iso], chain_eph: Chain[X iso^, X iso^],\n"
     "    alias': Al, own: Star[X iso] iso, own_eph: Star[X iso] ref)\n"
     "  => None\n";
   DO(test_compile(src.c_str(), "expr"));
@@ -879,12 +880,9 @@ TEST_F(CapStarNameTest, EphemeralTypeArgument)
     {"star", "star_eph", false},
     {"trn'", "trn_eph", false},
     {"val'", "val_eph", true},
-    {"plain", "plain_eph", true},
-    {"two", "two_first", true},
     {"two", "two_second", false},
     {"tuple", "tuple_eph", false},
     {"union", "union_eph", false},
-    {"inner", "inner_eph", true},
     {"outer", "outer_eph", false},
     {"chain", "chain_eph", false},
     {"alias'", "star_eph", true},

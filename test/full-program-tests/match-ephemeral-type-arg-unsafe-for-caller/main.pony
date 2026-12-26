@@ -2,7 +2,7 @@
 // It can also take an L, so the compiler can't leave the case out.
 class X
 
-trait T[A: Any #any]
+trait T[A: Any #any*]
   fun ref bump()
 
 class K is T[X iso^]

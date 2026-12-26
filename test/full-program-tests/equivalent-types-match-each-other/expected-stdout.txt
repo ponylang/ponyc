@@ -8,9 +8,9 @@ unused type argument: true true
 interfaces: true true
 trait and empty interface: true true
 lambda types: true true
-iso and iso^: true true
 different members: false false
 different nested alias: false false
 different interfaces: false false
 different traits: false false
 different capabilities: false false
+iso and iso^: false false

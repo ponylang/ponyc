@@ -606,9 +606,9 @@ static overlap_t nominal_overlap(ast_t* sub, ast_t* super, bool* related,
 
   if(in_mode(MODE_SUBTYPE_ONLY))
   {
-    // TODO(#8005): return OVERLAP_NO. Types that differ only in a ^ share a
-    // descriptor, so a trace has to count two types as related if any form of
-    // one is a subtype of a form of the other.
+    // TODO(#8005): return OVERLAP_NO. Types that differ only in a ^ have
+    // different descriptors, so a trace doesn't have to count two types as
+    // related when only another form of one is a subtype of the other.
     if(!has_type_forms(sub) && !has_type_forms(super))
       return OVERLAP_NO;
 
@@ -709,7 +709,7 @@ static matchtype_t deny_forms_apart(ast_t* operand, ast_t* pattern,
       // Code generation checks this pair again, so this denies two nominal
       // types only when code generation would, whatever the type arguments are.
       // Some type argument can make one type a subtype of the other as it is
-      // written, such as G[A^] and G[A], or G[A] and G[C iso^] with `A: C iso`.
+      // written, such as G[A^] and G[A].
       // For an intersection pattern, this can deny a pair that code generation
       // accepts, because isect_takes_as_written can depend on a type argument
       // of the operand. When the check of the types as they are written
@@ -735,10 +735,10 @@ static matchtype_t deny_forms_apart(ast_t* operand, ast_t* pattern,
     note_no_proof(errorf, operand, pattern, OVERLAP_INDETERMINATE, opt);
   } else if(apart && (errorf != NULL)) {
     ast_error_frame(errorf, pattern,
-      "only a ^ in a type argument keeps %s and %s from matching, and a ^ "
-      "doesn't exist at run time. Write that type argument the same way "
-      "everywhere, with or without the ^, also in definitions such as "
-      "`class K is T[C iso^]`",
+      "only a ^ in a type argument keeps %s and %s from matching, and the "
+      "compiler doesn't accept a match that depends on that. Write that type "
+      "argument the same way everywhere, with or without the ^, also in "
+      "definitions such as `class K is T[C iso^]`",
       ast_print_type(operand, opt->strtab),
       ast_print_type(pattern, opt->strtab));
   }
@@ -749,22 +749,15 @@ static matchtype_t deny_forms_apart(ast_t* operand, ast_t* pattern,
 // Returns `r`, the result for two nominal types whose capabilities a match
 // checks, or a denial when `r` accepts and only the `^` of an iso^ or a trn^
 // keeps the types apart, in their type arguments or in the definitions that
-// they use. T[C iso] and T[C iso^] have one runtime descriptor (see
-// typeforms.h), so the match would take an object of a class that provides
-// T[C iso^] as a T[C iso], and code could then get a second reference to an
-// iso. One such pair is accepted: when `pattern` provides `operand` and every
-// object that it takes has that type as it is written, the capability check is
-// enough. When a check stops before it decides that, the denial rests on this
-// pair (see match_indet).
-//
-// This accepts a pair where one type provides the other as it is written. So it
-// doesn't stop every match that a missing `^` in a descriptor makes unsound.
+// they use (see typeforms.h). One such pair is accepted: when `pattern`
+// provides `operand` and every object that it takes has that type as it is
+// written, the capability check is enough. When a check stops before it decides
+// that, the denial rests on this pair (see match_indet).
 //
 // is_extractable doesn't use this: code can hold the object by the type it was
 // made with, so the garbage collector must trace it.
 //
-// TODO(#8005): remove this check when types that differ only in such a `^`
-// have different descriptors.
+// TODO(#8005): remove this check. The descriptors keep these types apart.
 static matchtype_t deny_eph_apart(matchtype_t r, ast_t* operand,
   ast_t* pattern, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3206,9 +3199,12 @@ static matchtype_t is_typeparam_match_x(ast_t* operand, ast_t* pattern,
 
   ast_t* operand_upper = typeparam_upper(operand, opt);
 
-  // An unconstrained typeparam could match anything.
-  if(operand_upper == NULL)
+  // A typeparam whose bound allows any type could match anything.
+  if(typeparam_bound_allows_any_type(operand_upper))
+  {
+    ast_free_unattached(operand_upper);
     return MATCHTYPE_ACCEPT;
+  }
 
   // Check if the constraint can match the pattern.
   matchtype_t ok = is_x_match_x(operand_upper, pattern, errorf, report_reject,
@@ -3739,9 +3735,12 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
 
   ast_t* pattern_upper = typeparam_upper(pattern, opt);
 
-  // An unconstrained typeparam can match anything.
-  if(pattern_upper == NULL)
+  // A typeparam whose bound allows any type can match anything.
+  if(typeparam_bound_allows_any_type(pattern_upper))
+  {
+    ast_free_unattached(pattern_upper);
     return MATCHTYPE_ACCEPT;
+  }
 
   // Otherwise, match the constraint.
   ok = is_x_match_bound(operand, pattern_upper, errorf, report_reject, opt);

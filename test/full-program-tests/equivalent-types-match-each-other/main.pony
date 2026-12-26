@@ -1,7 +1,6 @@
 // One type can be written in many ways. A Box[A] matches a Box[B] when A and B
 // are the same type, however they're written, and doesn't when they're
-// different. The exception is a ^: String iso and String iso^ are different
-// types that match each other (#8005).
+// different.
 
 interface I1
   fun f(): U32
@@ -24,11 +23,11 @@ type List is (None | Array[List])
 type Ignores[X] is (None | Array[Ignores[X]])
 type Nest[X] is (X | Array[Nest[X]])
 
-class Box[X]
+class Box[X: #any*]
   let n: USize = 42
 
 primitive Same
-  fun apply[A, B](): Bool =>
+  fun apply[A: #any*, B: #any*](): Bool =>
     let x: Any ref = Box[A]
     match x
     | let b: Box[B] => b.n == 42
@@ -37,7 +36,7 @@ primitive Same
     end
 
 primitive Both
-  fun apply[A, B](env: Env, name: String) =>
+  fun apply[A, B: #any*](env: Env, name: String) =>
     env.out.print(name + ": " + Same.apply[A, B]().string() + " " +
       Same.apply[B, A]().string())
 
@@ -54,10 +53,10 @@ actor Main
     Both.apply[I1, I2](env, "interfaces")
     Both.apply[T1, (T1 & Empty)](env, "trait and empty interface")
     Both.apply[{(U8): U8}, {(U8): U8}](env, "lambda types")
-    Both.apply[String iso, String iso^](env, "iso and iso^")
 
     Both.apply[(U8 | None), (U16 | None)](env, "different members")
     Both.apply[Nest[Nest[U8]], Nest[Nest[U16]]](env, "different nested alias")
     Both.apply[I1, I3](env, "different interfaces")
     Both.apply[T1, T2](env, "different traits")
     Both.apply[String iso, String val](env, "different capabilities")
+    Both.apply[String iso, String iso^](env, "iso and iso^")

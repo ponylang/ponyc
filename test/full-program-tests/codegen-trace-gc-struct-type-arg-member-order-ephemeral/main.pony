@@ -1,9 +1,8 @@
 // S[(X iso | Y iso)] and S[(Y iso | X iso)] are the same type with descriptors
-// of their own, and a type argument with ^ shares the descriptor of the one
-// without it. The program also uses S[(Y iso^ | X iso^)], so one of those
-// descriptors can come from a type argument with ^. The Main actor's GC must
-// still find the struct in _held by either descriptor. If it doesn't, it frees
-// the String in it, and the Strings that churn allocates reuse the memory.
+// of their own. The program also uses S[(Y iso^ | X iso^)], which is another
+// type. The Main actor's GC must find the struct in _held by either of the
+// first two descriptors. If it doesn't, it frees the String in it, and the
+// Strings that churn allocates reuse the memory.
 class X
 class Y
 
@@ -11,7 +10,7 @@ primitive Exp
   fun apply(): String val =>
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
 
-struct S[A]
+struct S[A: #any*]
   var s: String ref = String .> append(Exp())
 
 actor Main

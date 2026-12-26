@@ -1,37 +1,37 @@
-// K[X iso] and K[X iso^] are one type at run time, and so are two traits,
-// unions or tuples that differ in the same way. The program uses the form with
-// `X iso` of one and the form with `X iso^` of the other first. Each object
-// still has to match the types that it's a subtype of.
+// K[X iso] and K[X iso^] are different types, and so are two traits, unions or
+// tuples that differ in the same way. The program uses the form with `X iso` of
+// one and the form with `X iso^` of the other first. Each object still has to
+// match the types that it's a subtype of.
 
 use @pony_exitcode[None](code: I32)
 
 class X
 
-trait Named[A]
+trait Named[A: #any*]
   fun name(): String
 
-class K[A] is Named[A]
+class K[A: #any*] is Named[A]
   fun name(): String => "K"
 
-class L[A] is Named[A]
+class L[A: #any*] is Named[A]
   fun name(): String => "L"
 
-actor Act[A] is Named[A]
+actor Act[A: #any*] is Named[A]
   fun name(): String => "Act"
   be run() => None
 
-primitive P[A] is Named[A]
+primitive P[A: #any*] is Named[A]
   fun name(): String => "P"
 
-struct S[A]
+struct S[A: #any*]
   var x: U8 = 0
 
-class M[A]
+class M[A: #any*]
 
-interface HasSize[A]
+interface HasSize[A: #any*]
   fun size(x: M[A] box): USize
 
-class Q[A]
+class Q[A: #any*]
   fun size(x: M[A] box): USize => 7
 
 // Reach adds the types of these fields before any other type below.

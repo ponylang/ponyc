@@ -1,5 +1,5 @@
-// S[X iso, Three] and S[X iso^, Three] have one reach type. Only the second is
-// the type that the compiler can't tell from S[X iso^, Two].
+// The compiler can't tell S[X iso^, Three] from S[X iso^, Two]. S[X iso, Three]
+// is another type than both.
 class W[A]
 
 interface GrowTwo[A]
@@ -13,7 +13,7 @@ type Three is GrowThree[U8]
 
 class X
 
-struct S[T, U]
+struct S[T: #any*, U]
   var n: U8 = 7
 
 class HasThree

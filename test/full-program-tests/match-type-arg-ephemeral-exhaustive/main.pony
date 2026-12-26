@@ -1,10 +1,9 @@
 // A pattern can't have the type C iso^ or C trn^, because the value in the
-// match operand would then have two references. The compiler accepts let a: A
-// for an unconstrained A, and these type arguments give it such a type.
-// Without the error, no case would take a C, and the match has no else.
+// match operand would then have two references. A is one of those for some type
+// arguments, so the pattern is an error where the method is defined.
 class C
 
-class Src[A]
+class Src[A: #any*]
   let _make: {(): A^} val
   var _n: USize = 0
 
@@ -14,7 +13,7 @@ class Src[A]
     _n = _n + 1
     if (_n % 2) == 1 then _make() else None end
 
-primitive P[A]
+primitive P[A: #any*]
   fun f(x: Src[A] ref): String =>
     match \exhaustive\ x.next()
     | let n: None => "none"

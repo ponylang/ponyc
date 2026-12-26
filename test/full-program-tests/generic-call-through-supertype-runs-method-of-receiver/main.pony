@@ -2,13 +2,13 @@
 // the type argument against the constraint of the receiver's method after type
 // checking. The check would fail for some of them. The receiver's method has to
 // run.
-class val Wrap[X]
+class val Wrap[X: #any*]
   new val create() => None
 
 interface Source
   fun ref get(): String iso^
 
-class Maker[X]
+class Maker[X: #any*]
   let _make: {(): X} val
 
   new create(make: {(): X} val) =>
@@ -51,7 +51,7 @@ class val TagReceiver
   fun f[A: Any tag](): String => "ran"
 
 primitive AliasedIso
-  fun apply(): String => call[String iso^](TagReceiver)
+  fun apply(): String => call[String iso](TagReceiver)
   fun call[A: Any iso](t: TakesTag): String => t.f[A!]()
 
 class Holder[A]
@@ -85,7 +85,7 @@ primitive UnionReceiver
 interface val HasWrap
   fun wrap(): Wrap[String iso^]
 
-class val Wrapped[X]
+class val Wrapped[X: #any*]
   new val create() => None
   fun wrap(): Wrap[X] => Wrap[X]
 

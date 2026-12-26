@@ -5,7 +5,7 @@
 class X
 trait Unequal
   fun eq(that: Any tag): Bool => false
-class G[A] is Unequal
+class G[A: #any*] is Unequal
 
 primitive P
   fun f[A](x: (G[X iso^] ref | A), other: Unequal box): String =>

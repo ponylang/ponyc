@@ -41,9 +41,9 @@ typedef enum
  *
  * TODO(#8005): DENY_CAP also comes from a pair of types that the capabilities
  * allow and that only a `^` in a type argument keeps apart, such as G[C iso]
- * and G[C iso^]. A runtime check can't tell these types apart. A pattern
- * without type arguments that isn't an interface is the exception when it
- * provides the operand: then the capabilities alone decide.
+ * and G[C iso^]. The compiler doesn't tell these types apart in a match yet. A
+ * pattern without type arguments that isn't an interface is the exception when
+ * it provides the operand: then the capabilities alone decide.
  *
  * Each pass, code generation included, applies the same rule. When errorf
  * isn't NULL and neither of two types is a subtype of the other, the errors can

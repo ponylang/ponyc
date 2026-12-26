@@ -3,8 +3,8 @@
 // code uses these methods.
 class C
 
-class G[X, Y]
-trait T[X]
+class G[X: #any*, Y]
+trait T[X: #any*]
 class K[X] is T[C iso]
 trait Pair[X, Y]
 class Bang[X, Y] is Pair[G[X!, U8], Y]

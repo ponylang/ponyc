@@ -6,8 +6,8 @@
 // Aliased[String iso] is Array[String iso!].
 
 type Id[X] is X
-type Aliased[X] is Array[X!]
-type Turn[X, Y] is (None | X! | Array[Turn[Y, X]])
+type Aliased[X: #any*] is Array[X!]
+type Turn[X: #any*, Y: #any*] is (None | X! | Array[Turn[Y, X]])
 type Swap[X, Y] is (X | Array[Swap[Y, X]])
 type Nest[X] is (None | X | Array[Nest[X]] val)
 

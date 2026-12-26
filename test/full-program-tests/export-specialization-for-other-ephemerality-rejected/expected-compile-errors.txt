@@ -1,6 +1,0 @@
-main.pony:9:3: can't export this method of 'ExportedVal' to C: the program also uses ForVal[Cell[String iso^, String val] ref], which only differs from ForVal[Cell[String iso, String val] ref] in a '^', and C can't call the methods of both in the same way
-    main.pony:8:3: the other specialization is here
-main.pony:13:3: can't export this method of 'ExportedBox' to C: the program also uses ForBox[Cell[String iso^, String box] ref], which only differs from ForBox[Cell[String iso, String box] ref] in a '^', and C can't call the methods of both in the same way
-    main.pony:12:3: the other specialization is here
-main.pony:17:3: can't export this method of 'ExportedPartial' to C: the program also uses Partial[Cell[String iso^, String val] ref], which only differs from Partial[Cell[String iso, String val] ref] in a '^', and C can't call the methods of both in the same way
-    main.pony:16:3: the other specialization is here

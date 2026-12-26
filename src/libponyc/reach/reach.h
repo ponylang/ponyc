@@ -207,9 +207,7 @@ struct reach_type_t
 
   // For a concrete type, the types in `subtypes` that a match accepts its
   // objects as. The others are supertypes for calls and traces, and not for a
-  // match. They are there because a type that differs in ^ from this one, or
-  // from the supertype, has the same reach type, and reach didn't find that
-  // type.
+  // match (see is_subtype_for_calls in reach.c).
   reach_type_cache_t match_supertypes;
 
   // Whether code that reach has found uses this type directly. Reach also adds
@@ -227,8 +225,9 @@ struct reach_type_t
   bool is_trait;
 
   // Whether the program has nominal types with this reach type whose type
-  // arguments the type checker treats as not equivalent, such as
-  // G[String iso] and G[String iso^]. Code generation reads only
+  // arguments the type checker treats as not equivalent. Types that differ in a
+  // ^ don't share a reach type, so this is only for types that the type checker
+  // can't compare. Code generation reads only
   // reach_t.any_typeargs_differ; this field saves repeating the check.
   bool typeargs_differ;
 
@@ -385,8 +384,8 @@ bool reach_typeargs_over_limit(ast_t* typeargs);
  * arguments, such as S[String iso!] and S[String tag]. Those can have separate
  * reach types and descriptors.
  *
- * One reach type can stand for several types, such as S[X iso] and S[X iso^].
- * Then it's enough if one of them is the same type.
+ * One reach type can stand for several types that have one name. Then it's
+ * enough if one of them is the same type.
  */
 bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt);
 

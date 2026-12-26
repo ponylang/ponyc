@@ -140,8 +140,7 @@ ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
 /**
  * A new copy of `type`, which the caller owns, without the `^` of an iso, trn
  * or type parameter, in its type arguments and in the type aliases it names
- * too. Two types that differ only in such a `^` have the same runtime
- * descriptor. An alias with nothing to remove stays as it is.
+ * too. An alias with nothing to remove stays as it is.
  *
  * Returns NULL when that can't be done: a recursive alias holds such a `^`, the
  * types nest too deeply, or an alias doesn't unfold. A caller must not take

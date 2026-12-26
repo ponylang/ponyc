@@ -3584,7 +3584,7 @@ TEST_F(MatchTypeTest, CanCaptureRefcapArrowTypeArgFromEphemeralUnion)
   // The match compares the type arguments Eph[ref->T] and ref->T. See #7934.
   const char* src =
     "class Inner\n"
-    "class Wrap[X]\n"
+    "class Wrap[X: #any*]\n"
     "type Eph[X] is X^\n"
 
     "class Holder\n"
@@ -8228,9 +8228,9 @@ TEST_F(MatchTypeTest, EphemeralTypeParamIsLeftToCodegen)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "class Two[X, Y]\n"
-    "trait TA[X]\n"
+    "class G[X: #any*]\n"
+    "class Two[X: #any*, Y: #any*]\n"
+    "trait TA[X: #any*]\n"
     "trait TB\n"
     "class K[X] is TA[X]\n"
     "interface I[X]\n"
@@ -8283,9 +8283,9 @@ TEST_F(MatchTypeTest, EphemeralTypeArgsThatCanFitAreLeftToCodegen)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "class Two[X, Y]\n"
-    "trait T[X]\n"
+    "class G[X: #any*]\n"
+    "class Two[X: #any*, Y]\n"
+    "trait T[X: #any*]\n"
     "trait T2[X] is T[X]\n"
     "class K[X] is T[X]\n"
     "class Both[X] is (T[C iso^] & T2[X])\n"
@@ -8318,8 +8318,8 @@ TEST_F(MatchTypeTest, EphemeralTypeArgBehindAViewIsLeftToCodegen)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "trait T[X, Y]\n"
+    "class G[X: #any*]\n"
+    "trait T[X: #any*, Y]\n"
     "class K[B: Any #read, Y] is T[G[B->C iso^], Y]\n"
     "type View[B: Any #read] is B->C iso^\n"
     "interface Test\n"
@@ -8354,8 +8354,8 @@ TEST_F(MatchTypeTest, ClassWithoutTypeArgsIsNotDeniedByItsOtherForm)
 {
   const char* src =
     "class C\n"
-    "class G[X]\n"
-    "interface I[X, Y]\n"
+    "class G[X: #any*]\n"
+    "interface I[X: #any*, Y]\n"
     "  fun f(): G[X] val\n"
     "  fun g(y: Y): U8\n"
     "class Fit\n"
@@ -8596,15 +8596,15 @@ TEST_F(MatchTypeTest, DistinctConcreteDefinitionsRejectWhenOverlapStops)
 }
 
 // Two instances of one struct follow the rule for two instances of one class.
-// With a proof that they differ, the pair is a REJECT. S[C iso] and S[C iso^]
-// share a descriptor, so a test can't tell them apart, and the pair is a
-// denial. When the check stops before it decides, the capabilities decide, and
-// code generation gets the pair to report.
+// With a proof that they differ, the pair is a REJECT. The compiler
+// doesn't tell an S[C iso] from an S[C iso^] in a match yet (#8005), and the
+// pair is a denial. When the check stops before it decides, the capabilities
+// decide, and code generation gets the pair to report.
 TEST_F(MatchTypeTest, SameStructFollowsTheClassRule)
 {
   const char* src =
     "class C\n"
-    "struct S[A]\n"
+    "struct S[A: #any*]\n"
     "  var x: USize = 0\n"
     "  new create() => None\n"
     "type Eph is C iso^\n"
@@ -10319,14 +10319,14 @@ TEST_F(MatchTypeTest, CodegenUnsafeCaseInMethodOfTraitWithoutTypeParams)
     "this type inherits the method"));
 }
 
-// A match can't tell G[X iso] from G[X iso^], so it doesn't take one as the
-// other. A trace has to treat an object of the one as an object of the other,
-// because the two have one runtime descriptor.
+// The compiler doesn't tell G[X iso] from G[X iso^] in a match, so it doesn't
+// take one as the other. A trace has to treat an object of the one as an object
+// of the other, because the two have one runtime descriptor.
 TEST_F(MatchTypeTest, ExtractableDespiteEphemeralTypeArg)
 {
   const char* src =
     "class X\n"
-    "class G[A]\n"
+    "class G[A: #any*]\n"
     "interface Test\n"
     "  fun z(op: (G[X iso] ref | None), pat: G[X iso^] ref)";
 
@@ -10628,8 +10628,8 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
 {
   const char* src =
     "class X\n"
-    "trait T[A, B]\n"
-    "class G[A]\n"
+    "trait T[A: #any*, B: #any*]\n"
+    "class G[A: #any*]\n"
     "class K is T[X iso^, X iso]\n"
     "class Other\n"
     "interface Test\n"
@@ -10669,11 +10669,11 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
     type_of("k"), &opt));
 }
 
-// The same holder as a field of a class sent to another actor. G's type
-// arguments differ only in `^`, so the program takes the fallback in tracing,
-// which runs the probes. Under a work limit in code generation, the probe of
-// the Other tag member stops, so the trace mode rests on a stopped check: the
-// compiler reports an error at the holder's type and writes nothing.
+// The same holder as a field of a class sent to another actor. ponyc can't
+// compare all of G's type arguments, so the program takes the fallback in
+// tracing, which runs the probes. Under a work limit in code generation, the
+// probe of the Other tag member stops, so the trace mode rests on a stopped
+// check: the compiler reports an error at the holder's type and writes nothing.
 //
 // G is a struct, because a struct is never a subtype of a trait. For a class,
 // the work limit would also stop reach's check of whether a G is an A, and that
@@ -10697,8 +10697,10 @@ TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
     "      Holder(i)\n"
     "    end\n"
     "    Receiver.take(consume holder)\n"
-    "    G[W[U8] iso]\n"
-    "    G[W[U8] iso^]\n";
+    "    G[Two]\n"
+    "    G[Mid]\n"
+    "    G[Three]\n" +
+    uncompared_types;
 
   DO(test_compile(src.c_str(), "final"));
   overlap_set_work_limit(1);
@@ -10717,7 +10719,7 @@ TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
   EXPECT_TRUE(frames_hold(e->frame,
     "declare that one type provides the other with `is`"));
   EXPECT_TRUE(frames_hold(e->frame,
-    "type arguments that differ only in ^"));
+    "whether two type arguments of a generic type are the same"));
 }
 
 // Pair[A, String val] and Pair[U8, String iso] share no value, whatever A is,
@@ -11255,7 +11257,7 @@ TEST_F(MatchTypeTest, AsCastEphemeralTypeArgDenialOmitsMultiPossibilityPrefix)
 {
   const char* src =
     "class C\n"
-    "trait T[A]\n"
+    "trait T[A: #any*]\n"
     "class Eph is T[C iso^]\n"
     "primitive P\n"
     "  fun f(x: (Eph iso | None)): T[C iso] iso^ ? =>\n"
@@ -12247,7 +12249,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "class D is T3\n"
     "class Foo\n"
     "class E2\n"
-    "interface I2[E]\n"
+    "interface I2[E: #any*]\n"
     "  fun a(): E\n"
     "  fun b()\n"
     "trait T1a\n"
@@ -12631,7 +12633,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   const char* deny_whole_eph_src =
     "class Foo\n"
     "class D\n"
-    "interface I2[E]\n"
+    "interface I2[E: #any*]\n"
     "  fun a(): E\n"
     "  fun b()\n"
     "trait T1a\n"

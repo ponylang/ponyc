@@ -1,9 +1,9 @@
 // R is a recursive alias that holds a ^. S[R] and S[(U8 | W[R] iso^)] are one
 // type, so the first case takes the first value. S[U8] is another type, so it
 // doesn't take the second.
-class W[A]
+class W[A: #any*]
 
-struct S[A]
+struct S[A: #any*]
   var x: U64 = 7
 
 type R is (U8 | W[R] iso^)

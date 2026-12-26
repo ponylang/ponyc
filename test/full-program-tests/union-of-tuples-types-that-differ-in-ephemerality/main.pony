@@ -1,7 +1,6 @@
-// Types that differ only in a ^ inside a type argument share a reach type, and
-// (X | Y) and (X | Z) are such types. In (X | Y), Y includes X, so it's stored
-// in place. X isn't a subtype of Z, but (X | Z) has to be stored in the same
-// way. This uses both in arrays, through garbage collections, and as the
+// (X | Y) and (X | Z) differ only in a ^ inside a type argument. In (X | Y), Y
+// includes X, so it's stored in place. X isn't a subtype of Z, so (X | Z) is
+// boxed. This uses both in arrays, through garbage collections, and as the
 // parameter of a bare lambda.
 
 use @pony_triggergc[None](ctx: Pointer[None])
@@ -25,7 +24,7 @@ class Cell[A: Any #any]
   fun num(): U32 => n
 
 // The ^ is behind several aliases.
-class G[A: Any #any]
+class G[A: Any #any*]
 type Iso1 is G[String iso]
 type Iso2 is G[Iso1]
 type Iso3 is G[Iso2]

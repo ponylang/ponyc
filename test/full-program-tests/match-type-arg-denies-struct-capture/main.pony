@@ -1,8 +1,9 @@
 // The type argument makes the operand a union of two tuples whose structs
-// have one type descriptor, so no test at run time can tell the two apart.
+// differ only in a ^. The compiler doesn't tell the two apart in a match yet
+// (ponylang/ponyc#8005).
 class C
 
-struct S[A]
+struct S[A: #any*]
   var x: U64 = 7
 
 primitive P

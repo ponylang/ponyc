@@ -140,10 +140,9 @@ static void package_append(printbuf_t* buf, ast_t* module, const char* name)
 // Whether a name has the ^ of X iso^ or X trn^.
 //
 // G[X iso^] and G[X iso] are different types. For [A: Any #any*], a field of
-// type A! is an iso in the first and a tag in the second. They have different
-// names only if G's type parameter has #send* or #any*. For any other type
-// parameter, generic code can still use one for the other (#1931), so they
-// share a name (#8005).
+// type A! is an iso in the first and a tag in the second. Only a type parameter
+// with #send* or #any* accepts an iso^ or a trn^, so for any other one there is
+// nothing to tell apart (#8005).
 static bool names_eph(token_id cap, eph_names_t names)
 {
   if(names.written)

@@ -3,7 +3,7 @@
 // call uses. The body of that method names `Message[String iso^]`. If the
 // compiler reached it before `Message[String iso]`, the match in `Find`
 // wouldn't take `Kept`, so don't reorder the calls in `create`.
-trait val Message[A]
+trait val Message[A: #any*]
   fun text(): String
 
 class val Kept is Message[String iso]
@@ -14,7 +14,7 @@ class val Other
   new val create(text': String) => _text = text'
   fun text(): String => _text
 
-trait Task[A]
+trait Task[A: #any*]
   fun run(): String
 
 class Mover is Task[String iso^]

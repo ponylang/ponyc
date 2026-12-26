@@ -1,9 +1,9 @@
-// Each pattern provides the operand except for a ^ in a type argument. The
-// objects get there through a match on Any, which can't tell a T[X iso] from a
-// T[X iso^]. A pattern takes only the objects of its own type.
+// Each pattern provides the operand except for a ^ in a type argument, so no
+// object can have both types. A T[X iso] and a T[X iso^] are different types at
+// run time, and a match on Any tells them apart.
 class X
 
-trait T[A]
+trait T[A: #any*]
   fun name(): String
 
 trait Q

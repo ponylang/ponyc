@@ -1,8 +1,5 @@
-// With A as C iso^, the second pattern of each match has a type that no pattern
-// can have. The first case takes every value of it, so it is never tested.
-//
-// TODO(#3956): make these errors where the method is defined. A capture can't
-// have a type that can be iso^ or trn^.
+// With A as C iso^, the second pattern of each match has the type C iso. The
+// first case takes every value of it, so it is never tested.
 trait Tr
 class C is Tr
 class D is Tr
@@ -13,34 +10,34 @@ primitive K is Same
 primitive L is Same
 
 primitive P
-  fun alone[A](make: {(): A^} val): String =>
+  fun alone[A: #any*](make: {(): A^} val): String =>
     match make()
     | let c: C tag => "C"
-    | let r: A => "A"
+    | let r: A! => "A"
     end
 
-  fun in_tuple[A](make: {(): (A^, Bool)} val): String =>
+  fun in_tuple[A: #any*](make: {(): (A^, Bool)} val): String =>
     match make()
     | (let c: C tag, true) => "C"
-    | (let r: A, true) => "A"
+    | (let r: A!, true) => "A"
     else
       "else"
     end
 
   // A value that is left can be a C as far as its type says.
-  fun beside_trait[A, B](make: {(): (A^ | B^)} val): String =>
+  fun beside_trait[A: #any*, B](make: {(): (A^ | B^)} val): String =>
     match make()
     | let c: C tag => "C"
-    | let r: A => "A"
+    | let r: A! => "A"
     else
       "else"
     end
 
   // The eq of K takes any value, but K matches only K.
-  fun beside_primitive[A](make: {(): (A^, (K | L))} val): String =>
+  fun beside_primitive[A: #any*](make: {(): (A^, (K | L))} val): String =>
     match make()
     | (let c: C tag, K) => "C K"
-    | (let r: A, K) => "A K"
+    | (let r: A!, K) => "A K"
     else
       "else"
     end

@@ -1962,10 +1962,9 @@ static bool depends_on_ephemeral_in(ast_t* type, bool is_typearg,
 }
 
 // False only if a `^` can't change the result of a subtype check of `type` that
-// ignores the capability of `type` itself. A type argument that reach has as
-// `String iso` can be `String iso^` in the call (#8005), and the signatures
-// that the check compares can have a `^` too. So this looks for type arguments
-// that can be iso or trn, not for a `^`.
+// ignores the capability of `type` itself. The signatures that the check
+// compares can have a `^` too. So this looks for type arguments that can be iso
+// or trn, not for a `^`.
 //
 // Aliases that use other aliases more than once can stand for a type that is
 // exponentially larger than their definitions. So this gives up, with true,
@@ -2178,9 +2177,9 @@ static bool nominal_rejects_typeargs(ast_t* type, reach_method_name_t* n,
 // arguments. This is false when it can't be decided, and when m has no type
 // arguments.
 //
-// Reach doesn't keep whether an iso or trn type argument had a `^` in the call
-// (#8005). So if that matters for a constraint, the method has to reject the
-// type arguments with and without it.
+// If a `^` matters for a constraint, the method has to reject the type arguments
+// with and without it.
+// TODO(#8005): check them only as they are, because reach keeps the `^`.
 //
 // `this` is a ref here, but in the call it can have another capability. A wrong
 // answer because of that doesn't lose a method that runs. A constraint with
@@ -2333,12 +2332,14 @@ static ast_t* default_arg_method_ast(reach_t* r, ast_t* ast, size_t index)
 }
 
 // Reports that a call omits the argument at `index` of `own`, the method that
-// runs, and `own` has no default argument for it. That happens when the program
-// uses `t`, the receiver's type or a supertype of it, and another type that
-// differs from `t` only in a '^' in a type argument. They have one reach type,
-// but the type checker can select another specialization for each. Reach can
-// come to one method many times, so this reports nothing if there is an error
-// already. TODO(#8005): remove this when the two have a descriptor each.
+// runs, and `own` has no default argument for it. `t` is the receiver's type or
+// a supertype of it. Reach can come to one method many times, so this reports
+// nothing if there is an error already.
+//
+// TODO(#8005): remove this. It was for two types that differ only in a ^ and
+// had one reach type, although the type checker can select another
+// specialization for each. They have a reach type each now, so nothing gets
+// this error.
 static void report_shared_default(reach_type_t* t, reach_method_t* own,
   size_t index, pass_opt_t* opt)
 {
@@ -3145,10 +3146,9 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       m->typeargs = fun->method_typeargs;
 
       // In a concrete type, only a specialization with AST_FLAG_CANT_RUN
-      // can lack a body. Only a type argument that isn't concrete, or one such
-      // as C iso^ (ponylang/ponyc#1931), selects one with
-      // AST_FLAG_COVERED_SHARED. Nothing should select one with
-      // AST_FLAG_NEVER_HOLDS.
+      // can lack a body. Only a type argument that isn't concrete
+      // (ponylang/ponyc#8126) selects one with AST_FLAG_COVERED_SHARED. Nothing
+      // should select one with AST_FLAG_NEVER_HOLDS.
       bool concrete = (t->underlying == TK_PRIMITIVE) ||
         (t->underlying == TK_STRUCT) || (t->underlying == TK_CLASS) ||
         (t->underlying == TK_ACTOR);
@@ -3584,11 +3584,10 @@ static bool is_subtype_in_any_form(ast_t* sub, ast_t* super, bool* undecided,
 }
 
 // Whether a type with the reach type `sub` is a subtype of one with the reach
-// type `super` in some form, as is_subtype_in_any_form checks it. Each reach
-// type stands for all types that differ only in a ^ inside them, such as
-// G[String iso] and G[String iso^]. A trait can be a supertype of only one of
-// those, and the program can use that one after reach checks the ASTs of the
-// two reach types.
+// type `super` in some form, as is_subtype_in_any_form checks it.
+//
+// TODO(#8005): remove this. G[String iso] and G[String iso^] have their own
+// reach types.
 static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
   bool* undecided, pass_opt_t* opt)
 {
@@ -3596,9 +3595,9 @@ static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
 }
 
 // Whether a type that the program uses with the reach type `sub` is a subtype
-// of one that it uses with the reach type `super`. They share a descriptor with
-// the others of the same reach type, so the answer is for all of them. If the
-// result is false because a check has no answer, `*undecided` is set to true.
+// of one that it uses with the reach type `super`. All types with one reach
+// type share a descriptor, so the answer is for all of them. If the result is
+// false because a check has no answer, `*undecided` is set to true.
 static bool is_subtype_as_used(reach_type_t* sub, reach_type_t* super,
   bool* undecided, pass_opt_t* opt)
 {
@@ -4223,9 +4222,9 @@ static bool members_may_be_ephemeral(ast_t* type)
 }
 
 // Adds each nominal type and tuple inside type, a union, intersection or tuple,
-// to its reach type, unfolding aliases. A reach type's name can leave out a ^,
-// so when type's reach type already exists, the types inside type can differ
-// from those in that reach type's AST.
+// to its reach type, unfolding aliases. When type's reach type already exists,
+// the types inside type can be written in another way than those in that reach
+// type's AST.
 static void add_members_to_reach_types(reach_t* r, ast_t* type,
   pass_opt_t* opt)
 {
@@ -4612,7 +4611,7 @@ static void add_spelling_edges(reach_t* r, reach_type_t* t, pass_opt_t* opt)
 }
 
 // Records that the program uses type, which has the reach type t. Type can
-// differ from t->ast only in ephemerality.
+// be written in another way than t->ast.
 static void add_spelling(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt)
 {
@@ -4638,8 +4637,8 @@ static void add_spelling(reach_t* r, reach_type_t* t, ast_t* type,
 }
 
 // Records type, and links t with the reach types that are the same as type if t
-// is a concrete type. Type has the same name as t->ast and can differ from it
-// in ephemerality. The type checker can treat a third type as equivalent to
+// is a concrete type. Type has the same name as t->ast and can be written in
+// another way. The type checker can treat a third type as equivalent to
 // type and not to t->ast.
 static void add_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt)
@@ -4654,9 +4653,10 @@ static void add_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
   ast_free_unattached(normalized);
 }
 
-// Adds type to the types that have t as their reach type. They have one name,
-// so their type arguments can differ only in ephemerality, which an alias can
-// hide.
+// Adds type to the types that have t as their reach type.
+//
+// TODO(#8005): a name has every ^ in it, so types with one name don't differ in
+// a ^. Remove this if nothing else needs it.
 static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt)
 {
@@ -4820,9 +4820,11 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 }
 
 // Records whether the union of tuples `members` is stored in place, and reports
-// an error if one with the same name isn't stored like it. They differ in a ^.
-// Reach goes through a method once for all types with one name, so it doesn't
-// see each union in the signature of the method.
+// an error if one with the same name isn't stored like it. Reach goes through a
+// method once for all types with one name, so it doesn't see each union in the
+// signature of the method.
+//
+// TODO(#8005): a name has every ^ in it, so nothing should get this error.
 static void add_union_storage(reach_t* r, ast_t* members, bool in_place,
   pass_opt_t* opt)
 {
@@ -5856,8 +5858,8 @@ bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
   if(ast_data(a) != ast_data(b))
     return false;
 
-  // Types with the same name share a reach type, even when is_eqtype says
-  // they differ, such as G[String iso] and G[String iso^].
+  // Types with the same name share a reach type, even when is_eqtype can't tell
+  // that they are the same.
   if(genname_type(a, opt->strtab) == genname_type(b, opt->strtab))
     return true;
 

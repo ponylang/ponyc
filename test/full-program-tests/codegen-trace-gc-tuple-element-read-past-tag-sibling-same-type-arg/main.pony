@@ -3,15 +3,15 @@ use @pony_ctx[Pointer[None]]()
 
 // The first elements tell the two members of a message apart, so code can read
 // a G iso out of the second member although the first holds the same G as a
-// tag. The receiver must then trace the G's fields. Elsewhere in the program,
-// the type arguments of G differ only in ^, so the program takes the fallback
-// in tracing (takes_fallback in gentrace.c).
+// tag. The receiver must then trace the G's fields. The program uses Fallback
+// with types that ponyc can't compare (Two and Three below), so it takes the
+// fallback in tracing.
 
 class X
   let s: String
   new iso create(i: USize) => s = "payload " + i.string()
 
-class G[A]
+class G[A: #any*]
   let x: X
   new create(x': X iso) => x = consume x'
 
@@ -46,7 +46,9 @@ actor Sink
 
 actor Main
   new create(env: Env) =>
-    other(recover val G[X iso^](X(0)) end)
+    Fallback[Two]
+    Fallback[Mid]
+    Fallback[Three]
     let sink = Sink(env.out)
 
     var i: USize = 0
@@ -58,4 +60,23 @@ actor Main
 
     sink.collect()
 
-  be other(g: G[X iso^] val) => None
+class Fallback[A]
+
+// Two and Three are one type, but comparing them takes ponyc too many steps. It
+// can compare each with Mid. A generic type with all three as its type argument
+// makes the program take the fallback in tracing (takes_fallback in
+// gentrace.c).
+interface Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type Two is R5[U8, U16, U32, U64, U128]
+type Three is R3[U8, U16, U32]

@@ -47,14 +47,13 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 
 // Whether the program takes the fallback: reach->any_typeargs_differ is set
 // when two types are one type at run time and the type checker doesn't treat
-// them as equivalent. They differ in a ^, such as G[String iso] and
-// G[String iso^] (#8005), or comparing them takes the type checker too many
-// steps. Such a program keeps tuple trace functions, and traces intersections
+// them as equivalent, because comparing them takes too many steps. Such a
+// program keeps tuple trace functions, and traces intersections
 // by parts. The trace mode of a class held through a union or an intersection,
 // in a tuple element too, comes from what code can match out of that type
 // (probed_object_mode) and not from the capabilities of its members.
 //
-// TODO(#8086): when neither cause above exists, remove takes_fallback,
+// TODO(#8086): when the cause above is gone, remove takes_fallback,
 // probed_holder_t, the functions that take one, and mode_mask. Then remove what
 // only those use, here and in matchtype.c, and compile_t's traced_type. Also
 // remove shared_types and what uses it, overlap_any_cap_sub in overlap.c,
@@ -728,10 +727,9 @@ static void report_undecided_trace(compile_t* c, match_indet_t* indet)
     ast_print_type(type, c->opt->strtab));
   matchtype_note_indet(&frame, type, indet, c->opt);
   ast_error_frame(&frame, type,
-    "the compiler makes this check only in some programs: when a generic type "
-    "is used with type arguments that differ only in ^, such as G[C iso] and "
-    "G[C iso^], and when it can't decide whether two type arguments are the "
-    "same. Using the same type argument in each place avoids the check");
+    "the compiler makes this check only in some programs: when it can't decide "
+    "whether two type arguments of a generic type are the same. Using the same "
+    "type argument in each place avoids the check");
   matchtype_note_stopped(&frame, type, STOPPED_COMPARE, indet->operand,
     indet->pattern, c->opt);
   codegen_hold_report(c, REPORT_TRACE, type, NULL, NULL, &frame);
@@ -1425,6 +1423,9 @@ static bool writes_aliased_param(ast_t* ast)
   return false;
 }
 
+// TODO(#8086): types whose type arguments differ in a ^ don't share code, so
+// nothing should need this, shared_types or members_conflict.
+//
 // Whether the code being generated is shared by types whose type arguments
 // differ only in a ^, or can be shared by such methods. The result is 0 if not,
 // or if nothing in the code is made from an A!. Otherwise it is the set of
@@ -1579,10 +1580,10 @@ struct object_type_t
 // For a nominal type `type` of a holder, the run-time types that `type` doesn't
 // match, but that a holder that shares its code can hold as this member.
 //
-// A G[X iso] and a G[X iso^] share their code, which has the types of only one
-// of the two. Inside G[A], a Box[(A | None)] or a Box[A!] is another type for
-// each of them. The two types differ only in the ^ and the ! of their iso and
-// trn type arguments, and in the order of a union.
+// If a G[X iso] and a G[X iso^] shared their code, it would have the types of
+// only one of the two. Inside G[A], a Box[(A | None)] or a Box[A!] is another
+// type for each of them. The two types differ only in the ^ and the ! of their
+// iso and trn type arguments, and in the order of a union.
 //
 // Such a type can also be one that no holder has as this member. So a trace
 // uses these types only for a value that no member matches.
@@ -2250,12 +2251,12 @@ static bool other_tag_member(compile_t* c, object_type_t* n, reach_type_t* k)
 // the class k that is held through one of the `count` types in members.
 //
 // In a G[X iso^], a (Box[A] val | Box[A!] tag) is a
-// (Box[X iso^] val | Box[X iso] tag). A Box has one descriptor for both, so
-// code can't match one out, and the trace must leave out its fields: another
-// actor can change those of the tag member. In a G[X iso], the second member is
-// a Box[X iso!], which has another descriptor. So code can match out the first,
-// and the trace must follow its fields. Nothing at run time tells which of the
-// two G a value is from.
+// (Box[X iso^] val | Box[X iso] tag). The compiler doesn't tell the
+// two apart in a match (ponylang/ponyc#8005), and the trace must leave out the
+// fields: another actor can change those of the tag member. In a G[X iso], the
+// second member is a Box[X iso!], which has another descriptor. So code can
+// match out the first, and the trace must follow its fields. If the two G
+// shared their code, one trace would have to do both.
 //
 // The members are those of the type that the code was generated with. If that
 // is the G[X iso^], the tag member made from the A! has no ^. If it is the
@@ -2900,15 +2901,8 @@ static LLVMValueRef value_match(box_gen_t* g, LLVMValueRef fields,
 // members are types the program writes, so reach has a type for each; when
 // ponyc is built without assertions, a missing one counts as a match.
 //
-// Types that differ only in a ^ share a descriptor (#8005), so the value can
-// match a member that can't hold it. If that's a tag member, the value's trace
-// is opaque, and no match can take the value out through another member either
-// (deny_eph_apart in matchtype.c).
-//
-// They also share the code of a generic type. In a G[A] that holds a T[A],
-// reach finds the T[String iso] of a G[String iso] and can miss the
-// T[String iso^] of a G[String iso^]. A class that provides only T[String iso^]
-// then has no bit for that member, and only reach's record says that it fits.
+// TODO(#8005): remove the loop. It's for types that differ only in a ^, and
+// those have their own descriptors and code.
 static LLVMValueRef iface_match(compile_t* c, LLVMValueRef desc, ast_t* type)
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
@@ -2993,10 +2987,10 @@ static bool bare_types_related(compile_t* c, ast_t* a, ast_t* b)
     type_includes(b, a, &no_answer, c->opt) || no_answer)
     return true;
 
-  // Code that a G[X iso] and a G[X iso^] share has the types of only one of
-  // them. Inside G[A], a bare type that names A! is another type for each.
-  // The check below ignores all capabilities, so it also takes two types as
-  // related that differ only in a capability.
+  // If a G[X iso] and a G[X iso^] shared their code, it would have the types of
+  // only one of them. Inside G[A], a bare type that names A! is another type
+  // for each. The check below ignores all capabilities, so it also takes two
+  // types as related that differ only in a capability.
   return takes_fallback(c) && is_bare(a, c->opt) && is_bare(b, c->opt) &&
     (has_typeargs(a) || has_typeargs(b)) &&
     ((overlap_any_cap_sub(a, b, c->opt) != OVERLAP_NO) ||

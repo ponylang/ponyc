@@ -1,8 +1,7 @@
-// Hold[X iso] and Hold[X iso^] share their code, and its traces have the types
-// of only one of them. An A! is an X iso! in the first and an X iso in the
-// second. The traces still have to follow the fields of each object that a Hold
-// holds. The number is the sum of the numbers of the marks that were freed. All
-// of them together fit in the 8 bits that an exit code has on some platforms.
+// An A! is an X iso! in a Hold[X iso] and an X iso in a Hold[X iso^]. The trace
+// of each has to follow the fields of each object that a Hold holds. The number
+// is the sum of the numbers of the marks that were freed. All of them together
+// fit in the 8 bits that an exit code has on some platforms.
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
@@ -43,7 +42,7 @@ class val Data
   new val create(number: I32) =>
     mark = Mark(number)
 
-class Hold[A: Any #any]
+class Hold[A: Any #any*]
   let known: Array[A!]
   let abstract: (T[A!] | None)
   let struct_in_tuple: ((U8, S[A!]) | (U16, None))

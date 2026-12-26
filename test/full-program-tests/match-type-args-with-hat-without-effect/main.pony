@@ -3,7 +3,7 @@
 // iso and iso^ takes every value of them.
 class C
 
-class G[X]
+class G[X: #any*]
   new create() => None
 
 trait T[X]

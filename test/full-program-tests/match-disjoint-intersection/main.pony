@@ -11,7 +11,7 @@ use @pony_exitcode[None](code: I32)
 // Shared iso (which provides T1 & T2) opaque in
 // ((T1 tag & T2 tag) | Shared iso).
 
-class G[A]
+class G[A: #any*]
 
 interface LoopI
   fun ref next(): LoopI
