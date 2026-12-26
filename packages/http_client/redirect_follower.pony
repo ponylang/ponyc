@@ -136,8 +136,11 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
 
   fun ref send_request(request: HTTPRequest val): SendRequestResult =>
     """
-    Send a request and remember it for redirect decisions.
+    Send a request and remember it for redirect decisions. While the follower
+    opens a new connection for a redirect, this returns `ResponsePending`.
     """
+    if _next isnt None then return ResponsePending end
+
     let previous = _last_request = request
     let result = _conn.send_request(request)
     if result is ResponsePending then _last_request = previous end

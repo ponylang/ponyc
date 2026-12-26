@@ -692,6 +692,62 @@ class \nodoc\ iso _TestEarlyRedirect is UnitTest
         {(port, listener) => h.dispose_when_done(_RedirectClient(h, port)) })
     h.dispose_when_done(listener)
 
+class \nodoc\ iso _TestEarlyRedirectToPlaceholder is UnitTest
+  """
+  A redirect factory can return `HTTPClientConnection.none()`. What is left to
+  report about the old connection's upload then goes nowhere, and the program
+  goes on.
+  """
+  fun name(): String => "early_response/redirect/placeholder"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(30_000_000_000)
+    let listener =
+      _EarlyListener(
+        h,
+        _EarlyResponseKit.response(
+          "303 See Other", "", "Location: http://other.example/\r\n"),
+        {(port, listener) => h.dispose_when_done(_PlaceholderClient(h, port)) })
+    h.dispose_when_done(listener)
+
+actor \nodoc\ _PlaceholderClient is (_EarlyClient & RedirectFollowerNotify)
+  var _http: RedirectFollower = RedirectFollower.none()
+  let _h: TestHelper
+
+  new create(h': TestHelper, port: String) =>
+    _h = h'
+    _http =
+      RedirectFollower(
+        connect(port),
+        this,
+        {ref(target: uri.URI val)(client = this): HTTPClientConnection =>
+          client.replaced()
+          HTTPClientConnection.none()
+        },
+        5,
+        Origin(false, _EarlyResponseKit.host(), port))
+
+  fun h(): TestHelper => _h
+
+  fun ref _http_client_connection(): HTTPClientConnection =>
+    _http.connection()
+
+  fun ref on_connected() =>
+    _http.connection()._connection().set_so_sndbuf(16384)
+    _http.send_request(_EarlyResponseKit.upload())
+
+  be replaced() =>
+    // The messages about the old connection are in front of this one.
+    _h.complete(true)
+
+  fun ref on_connection_failure(reason: ConnectionFailureReason) =>
+    _h.fail("connection failed")
+    _h.complete(false)
+
+  fun ref on_parse_error(err: ParseError) =>
+    _h.fail("parse error")
+    _h.complete(false)
+
 actor \nodoc\ _RedirectClient is (_EarlyClient & RedirectFollowerNotify)
   var _http: RedirectFollower = RedirectFollower.none()
   let _h: TestHelper
@@ -860,7 +916,8 @@ class \nodoc\ iso _TestFollowerRefusedRequest is UnitTest
 class \nodoc\ iso _TestFollowerStillThrottled is UnitTest
   """
   If the connection that replaces a throttled one is throttled too, the receiver
-  gets no `on_unthrottled()` until that one can send.
+  gets no `on_unthrottled()` until that one can send. Until it is connected, the
+  follower accepts no other request.
   """
   fun name(): String => "redirect_follower/still_throttled"
 
@@ -880,6 +937,8 @@ class \nodoc\ iso _TestFollowerStillThrottled is UnitTest
     follower.on_response(
       _RedirectTestKit.response(303, "http://other.example/target"))
     follower.on_response_complete()
+    let early = follower.send_request(Request.get("/early").build())
+    h.assert_true(early is ResponsePending, "the redirect goes first")
     factory.connection._handle_throttled()
     follower.on_connected()
     h.assert_eq[USize](1, receiver.throttled)

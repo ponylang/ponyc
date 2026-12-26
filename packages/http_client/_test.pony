@@ -244,3 +244,4 @@ actor \nodoc\ Main is TestList
     ifdef posix then test(_TestRemoteCloseWhileRequestWaits) end
     ifdef posix then test(_TestEarlyRedirect(true)) end
     ifdef posix then test(_TestEarlyRedirect(false)) end
+    ifdef posix then test(_TestEarlyRedirectToPlaceholder) end
