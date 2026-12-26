@@ -57,23 +57,21 @@ typedef struct access_t
   // Exposed by a guard that references it, or by passing it to eq(), while
   // the case can still fall through.
   bool exposed;
-  // access_reach's result for the operand alternative that is being checked,
-  // when `reach_known` is true.
+  // The type a value must have for the case to make this access: see
+  // required_type.
+  ast_t* required;
+  // Whether a value of the operand alternative that is being checked can have
+  // that type, when `reach_known` is true.
   bool reach_known;
   overlap_t reach;
 } access_t;
 
-// Whether the patterns of an exposure in one case and a use in a later case
-// can share a value. This doesn't depend on the operand.
+// Whether one value can reach an exposure in one case and a use in a later
+// case. This doesn't depend on the operand.
 typedef struct pair_overlap_t
 {
-  // False until the other fields are computed.
+  // False until `overlap` is computed.
   bool known;
-
-  // The two patterns must be compared with the operand together: see
-  // reachable_overlap.
-  bool joint;
-
   overlap_t overlap;
 } pair_overlap_t;
 
@@ -143,7 +141,7 @@ static path_t path_child(path_t* path, size_t idx)
   path_t child = *path;
 
   // A deeper path is cut at the maximum depth. Siblings below the cut share a
-  // path, so reachable_overlap() treats every cut position as reachable.
+  // path, so required_type() requires nothing of a value at a cut position.
   if(child.len < PATH_MAX_DEPTH)
     child.idx[child.len++] = idx;
 
@@ -234,6 +232,7 @@ static void push_access(access_list_t* list, path_t* cap_path,
   access.node = node;
   access.kind = kind;
   access.exposed = exposed;
+  access.required = NULL;
   access_push(list, &access);
 }
 
@@ -809,7 +808,7 @@ static overlap_t overlap_all(overlap_t acc, overlap_t r)
 // later element must not exempt an earlier binding), and so does a top-type
 // `operand` against a tuple `pattern`.
 static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
-  pass_opt_t* opt, size_t depth, overlap_mode_t mode)
+  pass_opt_t* opt, int depth, overlap_mode_t mode)
 {
   if((operand == NULL) || (pattern == NULL) ||
     (ast_id(operand) == TK_DONTCARETYPE) ||
@@ -993,6 +992,13 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
     return r;
   }
 
+  // Of the types that are left, only a top type can hold a tuple, and that is
+  // handled above. check_unguarded_declarations (traits.c) makes is_top_type
+  // exact for an interface. If that rule is relaxed, this answer is wrong for
+  // an interface whose methods can all be missing.
+  if((ast_id(operand) == TK_TUPLETYPE) != (ast_id(pattern) == TK_TUPLETYPE))
+    return OVERLAP_NO;
+
   if(is_distinct_concrete_nominal(operand, pattern))
     return OVERLAP_NO;
 
@@ -1025,26 +1031,41 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
   return could_overlap(operand, pattern, opt);
 }
 
+// How many tuples enclose the most deeply nested element of a tuple type,
+// through directly nested tuples only.
+static int tuple_nesting(ast_t* type)
+{
+  if((type == NULL) || (ast_id(type) != TK_TUPLETYPE))
+    return 0;
+
+  int deepest = 0;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    int nesting = tuple_nesting(child);
+
+    if(nesting > deepest)
+      deepest = nesting;
+  }
+
+  return deepest + 1;
+}
+
+// Directly nested tuples don't count toward the depth limit, so the type of an
+// element can be as deep as it can outside a tuple.
 static overlap_t match_types_overlap_sym(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  return types_overlap_depth(a, b, opt, 0, OVERLAP_REACHABILITY);
+  int a_nesting = tuple_nesting(a);
+  int b_nesting = tuple_nesting(b);
+  int nesting = (a_nesting > b_nesting) ? a_nesting : b_nesting;
+  return types_overlap_depth(a, b, opt, -nesting, OVERLAP_REACHABILITY);
 }
 
 overlap_t match_types_overlap(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
 {
   return types_overlap_depth(operand, pattern, opt, 0, OVERLAP_CAPTURE);
 }
-
-typedef struct side_t
-{
-  // Reachability stops at this position when `limited`.
-  bool limited;
-  path_t limit;
-  // The access's own type at its position: one member when the pattern's
-  // type there is a union.
-  path_t at;
-  ast_t* type;
-} side_t;
 
 typedef enum
 {
@@ -1054,20 +1075,22 @@ typedef enum
   CONSTRAINT_FULL
 } constraint_t;
 
-static constraint_t side_constraint(side_t* side, path_t* path)
+// What a value at `path` must satisfy in a pattern for the case to make
+// `access`.
+static constraint_t access_constraint(access_t* access, path_t* path)
 {
-  if(!side->limited)
+  if(access->kind == ACCESS_CAPTURE)
     return CONSTRAINT_FULL;
 
-  if(path_is_prefix(path, &side->limit))
+  if(path_is_prefix(path, &access->reach_path))
   {
-    if(path->len == side->limit.len)
+    if(path->len == access->reach_path.len)
       return CONSTRAINT_VALUE_TYPE;
 
     return CONSTRAINT_STRUCTURE;
   }
 
-  if(path_is_before(path, &side->limit))
+  if(path_is_before(path, &access->reach_path))
     return CONSTRAINT_FULL;
 
   return CONSTRAINT_NONE;
@@ -1091,169 +1114,86 @@ static ast_t* leaf_requirement(ast_t* pattern, ast_t* type,
   return type;
 }
 
-// Whether one value can satisfy two patterns, each limited as its side says,
-// in two parts that the caller combines with overlap_all: without `operand`,
-// whether the patterns can share a value, and with it, whether a value of the
-// operand alternative `operand` can satisfy each pattern, without comparing
-// the patterns with each other. Every constraint must hold, so one OVERLAP_NO
-// proves that no value can, and otherwise one OVERLAP_INDETERMINATE leaves it
-// undecided. A NULL pattern doesn't constrain the value.
-//
-// The part with `operand` is the overlap_all of the parts for each pattern
-// alone, except where a tuple pattern meets a pattern that isn't a tuple but
-// has a tuple type: the tuple pattern decides how the other is compared. Sets
-// `*joint`, when it isn't NULL, where that happens.
-static overlap_t reachable_overlap(ast_t* operand, ast_t* p1, ast_t* t1,
-  side_t* s1, ast_t* p2, ast_t* t2, side_t* s2, path_t* path, bool* joint,
-  pass_opt_t* opt)
+// The type a value must have for the case to make `access`: the type of
+// `pattern`, with a `_` for each part that the case doesn't test first.
+// `pattern` and `type` are the part of the case's pattern at `path` and its
+// type. Returns a new tree.
+static ast_t* required_type(access_t* access, ast_t* pattern, ast_t* type,
+  path_t* path, pass_opt_t* opt)
 {
-  bool patterns = operand == NULL;
+  constraint_t constraint = (path->len < PATH_MAX_DEPTH) ?
+    access_constraint(access, path) : CONSTRAINT_NONE;
 
-  // Below the path cut, siblings share a path, so nothing can be ruled out.
-  if(path->len >= PATH_MAX_DEPTH)
-    return OVERLAP_MAYBE;
+  if(constraint != CONSTRAINT_NONE)
+    pattern = unwrap_pattern(pattern);
 
-  constraint_t c1 = (p1 == NULL) ? CONSTRAINT_NONE : side_constraint(s1, path);
-  constraint_t c2 = (p2 == NULL) ? CONSTRAINT_NONE : side_constraint(s2, path);
+  if((constraint == CONSTRAINT_NONE) || (ast_id(pattern) == TK_DONTCAREREF) ||
+    (ast_id(pattern) == TK_NONE))
+    return ast_from(pattern, TK_DONTCARETYPE);
 
-  if(c1 != CONSTRAINT_NONE)
-    p1 = unwrap_pattern(p1);
+  // The access can be for one member of the pattern's type here: see
+  // add_access.
+  if((path->len == access->cap_path.len) &&
+    path_is_prefix(path, &access->cap_path))
+    type = access->type;
 
-  if(c2 != CONSTRAINT_NONE)
-    p2 = unwrap_pattern(p2);
+  if(!is_multi_tuple(pattern))
+    return ast_dup(leaf_requirement(pattern, type, constraint, opt));
 
-  if((c1 != CONSTRAINT_NONE) && ((ast_id(p1) == TK_DONTCAREREF) ||
-    (ast_id(p1) == TK_NONE)))
-    c1 = CONSTRAINT_NONE;
+  ast_t* tuple = ast_from(pattern, TK_TUPLETYPE);
+  ast_t* p_child = ast_child(pattern);
+  ast_t* t_child = ast_child(type);
 
-  if((c2 != CONSTRAINT_NONE) && ((ast_id(p2) == TK_DONTCAREREF) ||
-    (ast_id(p2) == TK_NONE)))
-    c2 = CONSTRAINT_NONE;
-
-  if((c1 == CONSTRAINT_NONE) && (c2 == CONSTRAINT_NONE))
-    return OVERLAP_MAYBE;
-
-  if((c1 != CONSTRAINT_NONE) && (path->len == s1->at.len) &&
-    path_is_prefix(path, &s1->at))
-    t1 = s1->type;
-
-  if((c2 != CONSTRAINT_NONE) && (path->len == s2->at.len) &&
-    path_is_prefix(path, &s2->at))
-    t2 = s2->type;
-
-  bool tuple1 = (c1 != CONSTRAINT_NONE) && is_multi_tuple(p1);
-  bool tuple2 = (c2 != CONSTRAINT_NONE) && is_multi_tuple(p2);
-  overlap_t acc = OVERLAP_MAYBE;
-
-  if(tuple1 || tuple2)
+  for(size_t i = 0; p_child != NULL; i++)
   {
-    size_t arity = tuple1 ? ast_childcount(p1) : ast_childcount(p2);
+    path_t child = path_child(path, i);
+    ast_append(tuple, required_type(access, p_child, t_child, &child, opt));
+    p_child = ast_sibling(p_child);
+    t_child = ast_sibling(t_child);
+  }
 
-    if(tuple1 && tuple2 && (ast_childcount(p2) != arity))
-      return OVERLAP_NO;
+  return tuple;
+}
 
-    if((operand != NULL) && (ast_id(operand) == TK_TUPLETYPE) &&
-      (ast_childcount(operand) != arity))
-      return OVERLAP_NO;
+// Whether two cases test one value for `true` and for `false` before they make
+// their accesses.
+static bool bool_literals_differ(access_t* a1, ast_t* p1, access_t* a2,
+  ast_t* p2, path_t* path)
+{
+  if((path->len >= PATH_MAX_DEPTH) ||
+    (access_constraint(a1, path) == CONSTRAINT_NONE) ||
+    (access_constraint(a2, path) == CONSTRAINT_NONE))
+    return false;
 
-    // A non-tuple pattern whose type is a tuple type constrains each element
-    // by that type's element type, and stays the pattern node for the
-    // elements.
-    bool leaf1 = !tuple1 && (c1 != CONSTRAINT_NONE) &&
-      (ast_id(t1) == TK_TUPLETYPE);
-    bool leaf2 = !tuple2 && (c2 != CONSTRAINT_NONE) &&
-      (ast_id(t2) == TK_TUPLETYPE);
+  p1 = unwrap_pattern(p1);
+  p2 = unwrap_pattern(p2);
 
-    if((leaf1 && (ast_childcount(t1) != arity)) ||
-      (leaf2 && (ast_childcount(t2) != arity)))
-      return OVERLAP_NO;
+  if(is_multi_tuple(p1) && is_multi_tuple(p2))
+  {
+    ast_t* c1 = ast_child(p1);
+    ast_t* c2 = ast_child(p2);
 
-    if((joint != NULL) && ((tuple1 && leaf2) || (tuple2 && leaf1)))
-      *joint = true;
-
-    // A pattern of any other type must still share a runtime type with the
-    // operand here.
-    if(!tuple1 && !leaf1 && (c1 != CONSTRAINT_NONE))
-    {
-      acc = overlap_all(acc, match_types_overlap_sym(operand,
-        leaf_requirement(p1, t1, c1, opt), opt));
-
-      if(acc == OVERLAP_NO)
-        return acc;
-    }
-
-    if(!tuple2 && !leaf2 && (c2 != CONSTRAINT_NONE))
-    {
-      acc = overlap_all(acc, match_types_overlap_sym(operand,
-        leaf_requirement(p2, t2, c2, opt), opt));
-
-      if(acc == OVERLAP_NO)
-        return acc;
-    }
-
-    ast_t* o_child = ((operand != NULL) && (ast_id(operand) == TK_TUPLETYPE))
-      ? ast_child(operand) : NULL;
-    ast_t* p1_child = tuple1 ? ast_child(p1) : (leaf1 ? p1 : NULL);
-    ast_t* t1_child = (tuple1 || leaf1) ? ast_child(t1) : NULL;
-    ast_t* p2_child = tuple2 ? ast_child(p2) : (leaf2 ? p2 : NULL);
-    ast_t* t2_child = (tuple2 || leaf2) ? ast_child(t2) : NULL;
-
-    // Elements of an operand that isn't a tuple have no type to compare.
-    if(!patterns && (o_child == NULL))
-      return acc;
-
-    for(size_t i = 0; i < arity; i++)
+    for(size_t i = 0; (c1 != NULL) && (c2 != NULL); i++)
     {
       path_t child = path_child(path, i);
 
-      acc = overlap_all(acc, reachable_overlap(o_child, p1_child, t1_child, s1,
-        p2_child, t2_child, s2, &child, joint, opt));
+      if(bool_literals_differ(a1, c1, a2, c2, &child))
+        return true;
 
-      if(acc == OVERLAP_NO)
-        return acc;
-
-      if(o_child != NULL)
-        o_child = ast_sibling(o_child);
-
-      if(tuple1)
-        p1_child = ast_sibling(p1_child);
-
-      if(tuple2)
-        p2_child = ast_sibling(p2_child);
-
-      if(t1_child != NULL)
-        t1_child = ast_sibling(t1_child);
-
-      if(t2_child != NULL)
-        t2_child = ast_sibling(t2_child);
+      c1 = ast_sibling(c1);
+      c2 = ast_sibling(c2);
     }
 
-    return acc;
+    return false;
   }
 
-  // Two leaves, or one leaf and no constraint.
   token_id b1;
   token_id b2;
 
-  if((c1 != CONSTRAINT_NONE) && (c2 != CONSTRAINT_NONE) &&
-    (c1 != CONSTRAINT_VALUE_TYPE) && (c2 != CONSTRAINT_VALUE_TYPE) &&
-    is_bool_literal(p1, &b1) && is_bool_literal(p2, &b2) && (b1 != b2))
-    return OVERLAP_NO;
-
-  ast_t* r1 = (c1 == CONSTRAINT_NONE) ? NULL :
-    leaf_requirement(p1, t1, c1, opt);
-  ast_t* r2 = (c2 == CONSTRAINT_NONE) ? NULL :
-    leaf_requirement(p2, t2, c2, opt);
-
-  if(patterns)
-    return match_types_overlap_sym(r1, r2, opt);
-
-  acc = overlap_all(acc, match_types_overlap_sym(operand, r1, opt));
-
-  if(acc == OVERLAP_NO)
-    return acc;
-
-  return overlap_all(acc, match_types_overlap_sym(operand, r2, opt));
+  // At a value pattern that makes the access, the literal isn't tested yet.
+  return (access_constraint(a1, path) == CONSTRAINT_FULL) &&
+    (access_constraint(a2, path) == CONSTRAINT_FULL) &&
+    is_bool_literal(p1, &b1) && is_bool_literal(p2, &b2) && (b1 != b2);
 }
 
 // The error for a conflict between what `exposure` exposes and what `use`
@@ -1401,46 +1341,33 @@ static errorframe_t check_pair(leaf_list_t* positions, access_t* exposure,
   return frame;
 }
 
-static void access_side(access_t* access, side_t* side)
-{
-  side->limited = access->kind != ACCESS_CAPTURE;
-  side->limit = access->reach_path;
-  side->at = access->cap_path;
-  side->type = access->type;
-}
-
-// Whether a value of the operand alternative `operand` can satisfy the pattern
-// of `the_case` as far as `access` needs. Every pair of cases needs this result
-// for the same access, so it is kept in the access.
-static overlap_t access_reach(ast_t* operand, ast_t* the_case,
-  access_t* access, pass_opt_t* opt)
+// Whether a value of the operand alternative `operand` can have the type that
+// `access` requires. Every pair of cases needs this result for the same access,
+// so it is kept in the access.
+static overlap_t access_reach(ast_t* operand, access_t* access,
+  pass_opt_t* opt)
 {
   if(!access->reach_known)
   {
-    path_t root;
-    root.len = 0;
-    side_t side;
-    access_side(access, &side);
-    access->reach = reachable_overlap(operand, ast_child(the_case),
-      ast_type(the_case), &side, NULL, NULL, NULL, &root, NULL, opt);
+    access->reach = match_types_overlap_sym(operand, access->required, opt);
     access->reach_known = true;
   }
 
   return access->reach;
 }
 
-// Whether the pattern of `c1`, limited as `s1` says, and the pattern of `c2`,
-// limited as `s2` says, can share a value, whatever the operand is. Computes
-// `pair` on the first call for it.
-static overlap_t patterns_overlap(pair_overlap_t* pair, ast_t* c1, side_t* s1,
-  ast_t* c2, side_t* s2, pass_opt_t* opt)
+// Whether one value can reach access `a1` of `c1` and access `a2` of `c2`,
+// whatever the operand is. Computes `pair` on the first call for it.
+static overlap_t accesses_overlap(pair_overlap_t* pair, ast_t* c1,
+  access_t* a1, ast_t* c2, access_t* a2, pass_opt_t* opt)
 {
   if(!pair->known)
   {
     path_t root;
     root.len = 0;
-    pair->overlap = reachable_overlap(NULL, ast_child(c1), ast_type(c1), s1,
-      ast_child(c2), ast_type(c2), s2, &root, &pair->joint, opt);
+    pair->overlap = bool_literals_differ(a1, ast_child(c1), a2, ast_child(c2),
+      &root) ? OVERLAP_NO :
+      match_types_overlap_sym(a1->required, a2->required, opt);
     pair->known = true;
   }
 
@@ -1458,13 +1385,6 @@ static bool check_cases(ast_t* operand, leaf_list_t* positions, ast_t* c1,
   access_list_t* a1, ast_t* c2, access_list_t* a2, pair_overlap_t* shared,
   errorframe_t* pending, pass_opt_t* opt)
 {
-  path_t root;
-  root.len = 0;
-  ast_t* p1 = ast_child(c1);
-  ast_t* p2 = ast_child(c2);
-  ast_t* t1 = ast_type(c1);
-  ast_t* t2 = ast_type(c2);
-
   for(size_t i = 0; i < a1->count; i++)
   {
     access_t* exposure = &a1->items[i];
@@ -1472,29 +1392,17 @@ static bool check_cases(ast_t* operand, leaf_list_t* positions, ast_t* c1,
     if(!exposure->exposed)
       continue;
 
-    side_t s1;
-    access_side(exposure, &s1);
-
     for(size_t j = 0; j < a2->count; j++)
     {
       access_t* use = &a2->items[j];
-      side_t s2;
-      access_side(use, &s2);
+      overlap_t reach = accesses_overlap(&shared[(i * a2->count) + j], c1,
+        exposure, c2, use, opt);
 
-      pair_overlap_t* pair = &shared[(i * a2->count) + j];
-      overlap_t reach = patterns_overlap(pair, c1, &s1, c2, &s2, opt);
+      if(reach != OVERLAP_NO)
+        reach = overlap_all(reach, access_reach(operand, exposure, opt));
 
-      if((reach != OVERLAP_NO) && pair->joint)
-      {
-        reach = overlap_all(reach, reachable_overlap(operand, p1, t1, &s1, p2,
-          t2, &s2, &root, NULL, opt));
-      } else {
-        if(reach != OVERLAP_NO)
-          reach = overlap_all(reach, access_reach(operand, c1, exposure, opt));
-
-        if(reach != OVERLAP_NO)
-          reach = overlap_all(reach, access_reach(operand, c2, use, opt));
-      }
+      if(reach != OVERLAP_NO)
+        reach = overlap_all(reach, access_reach(operand, use, opt));
 
       if(reach == OVERLAP_NO)
         continue;
@@ -1598,7 +1506,8 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
 
     // Too many alternatives: the operand type as one alternative is
     // conservative. Its ephemeral positions sit at or above every ephemeral
-    // element, and no alternative is ruled out.
+    // element, and an access is ruled out only when no value of the whole
+    // operand type can reach it.
     if(!alternatives(operand_type, alts, &alt_count))
     {
       for(size_t a = 0; a < alt_count; a++)
@@ -1610,6 +1519,19 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
 
     path_t root;
     root.len = 0;
+    i = 0;
+
+    for(ast_t* the_case = ast_child(cases); the_case != NULL;
+      the_case = ast_sibling(the_case), i++)
+    {
+      for(size_t j = 0; j < accesses[i].count; j++)
+      {
+        access_t* access = &accesses[i].items[j];
+        access->required = required_type(access, ast_child(the_case),
+          ast_type(the_case), &root, opt);
+        ast_append(owned, access->required);
+      }
+    }
 
     // A definite conflict ends the check. A conflict that rests on a check
     // that stopped before it decided is reported only when the check finds
