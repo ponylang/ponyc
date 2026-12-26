@@ -717,6 +717,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Find the definition of members on more kinds of receivers in `pony-lsp` ([PR #9002](https://github.com/ponylang/ponyc/pull/9002))
 - Fix `pony_bench` printing `nan` for the standard deviation and warming up for too long ([PR #9009](https://github.com/ponylang/ponyc/pull/9009))
 - Fix `http_client` using a connection that the server ended, and accepting responses it didn't ask for ([PR #9010](https://github.com/ponylang/ponyc/pull/9010))
+- Fix `\noalloc\` methods that allocate after LTO inlines them into another package ([PR #9011](https://github.com/ponylang/ponyc/pull/9011))
 
 ### Added
 
