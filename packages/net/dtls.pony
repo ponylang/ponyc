@@ -226,6 +226,13 @@ class DTLS
     if r > 0 then
       _verify_hostname()
     else
+      ifdef "libressl" then
+        // LibreSSL drops a record that it can't decrypt and waits for the next
+        // one, but libcrypto's error stays on the queue. SSL_get_error would
+        // report that. A real failure is still one without it.
+        if not _LibSSLError() then @ERR_clear_error() end
+      end
+
       match @SSL_get_error(_ssl, r)
       | _SSLErrorCode.ssl() | _SSLErrorCode.syscall() =>
         if _peer_auth_failed() then
@@ -346,8 +353,9 @@ class DTLS
     // SSL_RECEIVED_SHUTDOWN: the peer sent `close_notify` or an alert that ends
     // the session.
     let peer_ended = (@SSL_get_shutdown(_ssl) and 2) != 0
+    let code = @SSL_get_error(_ssl, r)
 
-    match \exhaustive\ _DTLSReadFailure(@SSL_get_error(_ssl, r), r, peer_ended)
+    match \exhaustive\ _DTLSReadFailure(code, r, peer_ended, _dropped_record())
     | None => None
     | SSLClosed =>
       _state = _DTLSClosing
@@ -356,6 +364,24 @@ class DTLS
     | SSLError =>
       _fail(_DTLSErrored)
       SSLError
+    end
+
+  fun ref _dropped_record(): Bool =>
+    """
+    Whether a read that failed only dropped a damaged record. LibreSSL then goes
+    on with the type of the record before it. If that was the last one of the
+    handshake, it takes the dropped record for an empty handshake message.
+
+    A read can also fail without an error of libssl if a handshake message is
+    broken. LibreSSL keeps that message, so the next read doesn't take the next
+    record, and that ends the session. A new handshake can fail in more ways.
+    """
+    ifdef "libressl" then
+      let ssl_st_ok: I32 = 3
+      (not _LibSSLError()) and (@BIO_ctrl_pending(_input) == 0) and
+        (@SSL_state(_ssl) == ssl_st_ok)
+    else
+      false
     end
 
   fun ref _do_write(data: ByteSeq) ? =>

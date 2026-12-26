@@ -1,3 +1,4 @@
+use "collections"
 use "files"
 use "pony_test"
 
@@ -11,24 +12,29 @@ class \nodoc\ iso _TestDTLSReadFailure is UnitTest
   fun apply(h: TestHelper) =>
     let ssl = _SSLErrorCode.ssl()
     let syscall = _SSLErrorCode.syscall()
-    for (code, r, peer_ended, expected) in
-      [ as (I32, I32, Bool, (None | SSLClosed | SSLError)):
-        (_SSLErrorCode.want_read(), -1, false, None)
-        (_SSLErrorCode.zero_return(), 0, true, SSLClosed)
-        (ssl, 0, false, None)
-        (ssl, 0, true, SSLError)
-        (ssl, -1, false, SSLError)
-        (ssl, -1, true, SSLError)
-        (syscall, 0, false, None)
-        (syscall, 0, true, SSLError)
-        (syscall, -1, false, SSLError)
-        (syscall, -1, true, SSLError)
+    for (code, r, peer_ended, dropped, expected) in
+      [ as (I32, I32, Bool, Bool, (None | SSLClosed | SSLError)):
+        (_SSLErrorCode.want_read(), -1, false, false, None)
+        (_SSLErrorCode.zero_return(), 0, true, false, SSLClosed)
+        (ssl, 0, false, false, None)
+        (ssl, 0, true, false, SSLError)
+        (ssl, -1, false, false, SSLError)
+        (ssl, -1, true, false, SSLError)
+        (ssl, -1, false, true, None)
+        (ssl, -1, true, true, SSLError)
+        (syscall, 0, false, false, None)
+        (syscall, 0, true, false, SSLError)
+        (syscall, -1, false, false, SSLError)
+        (syscall, -1, true, false, SSLError)
+        (syscall, -1, false, true, None)
+        (syscall, -1, true, true, SSLError)
       ].values()
     do
       h.assert_true(
-        _DTLSReadFailure(code, r, peer_ended) is expected,
+        _DTLSReadFailure(code, r, peer_ended, dropped) is expected,
         "code " + code.string() + ", result " + r.string() +
-          ", peer ended " + peer_ended.string())
+          ", peer ended " + peer_ended.string() +
+          ", dropped " + dropped.string())
     end
 
 class \nodoc\ iso _TestDTLSRecordSize is UnitTest
@@ -212,33 +218,141 @@ class \nodoc\ iso _TestDTLSMessageAfterGarbage is UnitTest
 
 class \nodoc\ iso _TestDTLSMessageAfterDamagedOne is UnitTest
   """
-  A record that was changed on its way is dropped. The next message arrives.
+  A record that was changed on its way is dropped, also if it's the first one
+  after the handshake. The next message arrives.
   """
-  fun name(): String => "net/dtls/message_after_damaged_one"
+  let _which: String
+
+  new iso create(which: String) =>
+    _which = which
+
+  fun name(): String => "net/dtls/message_after_damaged_one/" + _which
 
   fun apply(h: TestHelper) ? =>
     (let client, let server) = _TestDTLSSessionPair(h)?
-    client.write("good")?
-    _TestDTLSTransfer(client, server)
-    h.assert_false(server.read() is None, "the first message is missing")
-    client.write("damaged")?
-    match client.send()
-    | let data: Array[U8] iso =>
-      let last = data.size() - 1
-      data(last)? = not data(last)?
-      server.receive(consume data)
-    else
-      h.fail("nothing to send")
+    _check(h, client, server)?
+    _check(h, server, client)?
+    client.dispose()
+    server.dispose()
+
+  fun _check(h: TestHelper, sender: DTLS, receiver: DTLS) ? =>
+    if _which == "later" then
+      sender.write("good")?
+      _TestDTLSTransfer(sender, receiver)
+      h.assert_false(receiver.read() is None, "the first message is missing")
     end
-    h.assert_true(server.read() is None, "the damaged message was read")
-    client.write("hello")?
-    _TestDTLSTransfer(client, server)
-    match server.read()
+
+    for i in Range[USize].till(0, 3) do
+      sender.write("damaged")?
+      match sender.send()
+      | let data: Array[U8] iso =>
+        let last = data.size() - 1
+        data(last)? = not data(last)?
+        receiver.receive(consume data)
+      else
+        h.fail("nothing to send")
+      end
+      h.assert_true(receiver.read() is None, "the damaged message was read")
+    end
+
+    sender.write("hello")?
+    _TestDTLSTransfer(sender, receiver)
+    match receiver.read()
     | let data: Array[U8] iso =>
       h.assert_eq[String]("hello", String.from_iso_array(consume data))
     else
       h.fail("the message is missing")
     end
+
+class \nodoc\ iso _TestDTLSHandshakeWithForgedRecords is UnitTest
+  """
+  A handshake completes if a forged record arrives before each encrypted one.
+  """
+  fun name(): String => "net/dtls/handshake_with_forged_records"
+
+  fun apply(h: TestHelper) ? =>
+    (let client, let server) = _TestDTLSSessionPair.fresh(h)?
+    var client_ready = false
+    var server_ready = false
+    var forged: USize = 0
+    var rounds: USize = 0
+    while not (client_ready and server_ready) and (rounds < 20) do
+      rounds = rounds + 1
+      (let s, let from_client) = _pieces(h, client, server)?
+      (let c, let from_server) = _pieces(h, server, client)?
+      server_ready = server_ready or s
+      client_ready = client_ready or c
+      forged = forged + from_client + from_server
+    end
+    h.assert_true(client_ready and server_ready, "the handshake didn't finish")
+    h.assert_true(forged >= 2, "nothing was forged")
+    client.dispose()
+    server.dispose()
+
+  fun _pieces(h: TestHelper, sender: DTLS, receiver: DTLS): (Bool, USize) ? =>
+    """
+    Whether the receiver is ready, and how many forged records it got.
+    """
+    var ready = false
+    var forged: USize = 0
+    while true do
+      match \exhaustive\ sender.send()
+      | let sent: Array[U8] iso =>
+        let data: Array[U8] val = consume sent
+        var from: USize = 0
+        while from < data.size() do
+          let record = data.trim(from, from + _DTLSRecord.size(data, from))
+          if _is_encrypted(record)? then
+            forged = forged + 1
+            h.assert_false(
+              receiver.receive(_forge(record)?) is SSLError,
+              "a forged record ended the handshake")
+          end
+          if receiver.receive(record) is SSLReady then ready = true end
+          from = from + record.size()
+        end
+      | None => break
+      end
+    end
+    (ready, forged)
+
+  fun _forge(record: Array[U8] val): Array[U8] iso^ ? =>
+    let copy = record.clone()
+    let last = copy.size() - 1
+    copy(last)? = not copy(last)?
+
+    // Give it another sequence number. LibreSSL ignores a second record with
+    // the same one, even if it couldn't decrypt the first. In DTLS 1.3, the
+    // sequence number is encrypted.
+    if record(0)? < 0x20 then copy(10)? = copy(10)? + 9 end
+    copy
+
+  fun _is_encrypted(record: Array[U8] val): Bool ? =>
+    // DTLS 1.3 has another kind of header for encrypted records. In DTLS 1.2,
+    // they have an epoch that isn't 0.
+    ((record(0)? >= 0x20) and (record(0)? < 0x40)) or (record(4)? != 0)
+
+class \nodoc\ iso _TestDTLSBrokenHandshakeMessage is UnitTest
+  """
+  A handshake message that ends too early ends the session. LibreSSL reports no
+  error for this one, and it can't go on after it: with the message after it,
+  the program would crash.
+  """
+  fun name(): String => "net/dtls/broken_handshake_message"
+
+  fun apply(h: TestHelper) ? =>
+    (let client, let server) = _TestDTLSSessionPair.fresh(h)?
+    client.send()
+    // Two records of the handshake in DTLS 1.2. The first one has a
+    // HelloVerifyRequest and the second one a Certificate, each with one byte.
+    let request: Array[U8] val =
+      [ as U8: 22; 0xFE; 0xFD; 0; 0; 0; 0; 0; 0; 0; 1; 0; 13
+        3; 0; 0; 1; 0; 0; 0; 0; 0; 0; 0; 1; 0xFE ]
+    let certificate: Array[U8] val =
+      [ as U8: 22; 0xFE; 0xFD; 0; 0; 0; 0; 0; 0; 0; 2; 0; 13
+        11; 0; 0; 1; 0; 1; 0; 0; 0; 0; 0; 1; 0 ]
+    h.assert_true(client.receive(request) is SSLError)
+    h.assert_true(client.receive(certificate) is SSLError)
     client.dispose()
     server.dispose()
 
