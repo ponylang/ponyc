@@ -751,7 +751,8 @@ TEST_F(WithTest, InitialiserThatCanBeIsoOrTrnRejected)
     "  let a: A\n"
     "  let i: R iso = R.make_iso()\n"
     "  new create(a': A) => a = consume a'\n"
-    "  fun f(p: A, s: S, x: R iso, y: Alias, r: R ref, u: (R iso | None)) =>\n"
+    "  fun f(p: A, s: S, x: R iso, y: Alias, r: R ref, v: R val, "
+    "u: (R iso | None), cond: Bool) =>\n"
     "    ";
 
   for(const char* block : {
@@ -766,7 +767,37 @@ TEST_F(WithTest, InitialiserThatCanBeIsoOrTrnRejected)
     "with z = i do None end",
     "with z = u do None end",
     "with (z, w) = (r, consume x) do z.dispose(); w.dispose() end",
-    "with (z, (w, v)) = (r, (r, x)) do {() => w.dispose()}() end",
+    "with (z, w) = (x, r) do z.dispose(); w.dispose() end",
+    "with z = (x, r) do None end",
+    "with (z, (w, d)) = (r, (r, x)) do {() => w.dispose()}() end",
+    "with (z, (w, d)) = (r, (x, r)) do None end",
+    "with (z, w) = (if cond then (x, r) else (r, r) end) do None end",
+    "with (z, w) = (if cond then (r, r) else (x, r) end) do None end",
+    "with (z, w) = (try (x, r) else (r, r) end) do None end",
+    "with (z, w) = (try if cond then error end; (r, r) else (x, r) end) "
+      "do None end",
+    "with (z, w) = (match cond | true => (x, r) else (r, r) end) do None end",
+    "with (z, w) = (match cond | true => (r, r) else (x, r) end) do None end",
+    "with (z, w) = (with d = r do (x, r) end) do None end",
+    "with (z, w) = recover (x, v) end do None end",
+    "with (z, w) = (while cond do (x, r) else (r, r) end) do None end",
+    "with (z, w) = (while cond do (r, r) else (x, r) end) do None end",
+    "with (z, w) = (while cond do break (x, r) else (r, r) end) do None end",
+    "with (z, w) = (while if cond then break (x, r) else true end do (r, r) "
+      "else (r, r) end) do None end",
+    "with (z, w) = (while cond do "
+      "break (if cond then break (x, r) end; (r, r)) "
+      "else (r, r) end) do None end",
+    "with (z, w) = (repeat (x, r) until true end) do None end",
+    "with (z, w) = (repeat break (x, r) until true end) do None end",
+    "with (z, w) = (repeat (r, r) until if cond then break (x, r) else true "
+      "end end) do None end",
+    "with (z, w) = (repeat if cond then break end; (r, r) until true "
+      "else (x, r) end) do None end",
+    "with (z, w) = (iftype A <: R #send then (p, r) else (r, r) end) "
+      "do None end",
+    "with (z, w) = (iftype A <: R #share then (r, r) else (x, r) end) "
+      "do None end",
     "with z = r, w = x do w.dispose() end",
     "iftype A <: R #send then with z = p do None end end"})
   {
@@ -793,7 +824,8 @@ TEST_F(WithTest, InitialiserThatCantBeIsoOrTrnAllowed)
     "  let a: A\n"
     "  embed r': R = R\n"
     "  new create(a': A) => a = consume a'\n"
-    "  fun f(p: A!, s: S, x: R iso, t: R tag, r: R ref, i: I, n: A) =>\n"
+    "  fun f(p: A!, s: S, x: R iso, t: R tag, r: R ref, v: R val, i: I, "
+    "n: A) =>\n"
     "    ";
 
   for(const char* block : {
@@ -805,12 +837,20 @@ TEST_F(WithTest, InitialiserThatCantBeIsoOrTrnAllowed)
     "with z = s do None end",
     "with z = consume ref x do None end",
     "with z = (let q = x; q) do None end",
+    "with (z, w) = ((let q = x; q), r) do None end",
     "with (z, w) = (r, t) do None end",
+    "with (z, w) = recover tag (x, v) end do None end",
+    "with (z, w) = (while false do (while true do break (x, r) end); (r, r) "
+      "else (r, r) end) do None end",
+    "with (z, w) = (repeat break (r, r) until if true then break (x, r) "
+      "else true end end) do None end",
     "with z = if true then r else t end do None end",
     "let b: this->A! = a; with z = b do None end",
     "iftype A <: R #share then with z = n do None end end",
     // No type is both, so nothing runs this.
-    "iftype I <: Q iso then with z = i do None end end"})
+    "iftype I <: Q iso then with z = i do None end end",
+    "with (z, w) = (iftype I <: Q iso then (i, r) else (r, r) end) "
+      "do None end"})
   {
     SCOPED_TRACE(block);
     TearDown();

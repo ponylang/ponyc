@@ -62,6 +62,7 @@ actor \nodoc\ Main is TestList
     test(_TestIterUniqueDeepPath)
     test(_TestIterUniqueEdgeCases)
     test(_TestIterZip)
+    test(_TestIterZipCapabilities)
 
 class \nodoc\ iso _TestIterChain is UnitTest
   fun name(): String => "itertools/Iter.chain"
@@ -888,6 +889,61 @@ class \nodoc\ iso _TestIterZip is UnitTest
     h.assert_array_eq[F32](expected3, actual3)
     h.assert_array_eq[I32](expected4, actual4)
     h.assert_array_eq[USize](expected5, actual5)
+
+class \nodoc\ _ZipMutBox
+  var n: U64
+
+  new create(n': U64) =>
+    n = n'
+
+class \nodoc\ iso _TestIterZipCapabilities is UnitTest
+  fun name(): String => "itertools/Iter.zip capabilities"
+
+  fun apply(h: TestHelper) ? =>
+    let a1: Array[_ZipMutBox iso] ref = [recover iso _ZipMutBox(1) end]
+    let a2: Array[_ZipMutBox trn] ref = [recover trn _ZipMutBox(2) end]
+    let a3: Array[_ZipMutBox iso] ref = [recover iso _ZipMutBox(3) end]
+    let a4: Array[_ZipMutBox trn] ref = [recover trn _ZipMutBox(4) end]
+    let a5: Array[_ZipMutBox iso] ref = [recover iso _ZipMutBox(5) end]
+
+    let z1: Iter[(_ZipMutBox tag, _ZipMutBox trn)] =
+      Iter[_ZipMutBox iso](a1.values()).zip[_ZipMutBox trn](a2.values())
+    let p1 = z1.next()?
+    let p1_first: _ZipMutBox tag = p1._1
+    h.assert_true(p1_first is a1(0)?)
+
+    let z1_mut: Iter[(_ZipMutBox tag, _ZipMutBox trn)] =
+      Iter[_ZipMutBox iso](a1.values()).zip[_ZipMutBox trn](a2.values())
+    (z1_mut.next()?._2).n = 20
+    h.assert_eq[U64](20, a2(0)?.n)
+
+    let z2: Iter[(_ZipMutBox tag, _ZipMutBox box, _ZipMutBox iso)] =
+      Iter[_ZipMutBox iso](a1.values())
+        .zip2[_ZipMutBox trn, _ZipMutBox iso](a2.values(), a3.values())
+    (z2.next()?._3).n = 30
+    h.assert_eq[U64](30, a3(0)?.n)
+
+    let z3: Iter[
+      (_ZipMutBox tag, _ZipMutBox box, _ZipMutBox tag, _ZipMutBox trn)] =
+      Iter[_ZipMutBox iso](a1.values())
+        .zip3[_ZipMutBox trn, _ZipMutBox iso, _ZipMutBox trn](
+          a2.values(),
+          a3.values(),
+          a4.values())
+    (z3.next()?._4).n = 40
+    h.assert_eq[U64](40, a4(0)?.n)
+
+    let z4: Iter[
+      (_ZipMutBox tag, _ZipMutBox box, _ZipMutBox tag, _ZipMutBox box,
+        _ZipMutBox iso)] =
+      Iter[_ZipMutBox iso](a1.values())
+        .zip4[_ZipMutBox trn, _ZipMutBox iso, _ZipMutBox trn, _ZipMutBox iso](
+          a2.values(),
+          a3.values(),
+          a4.values(),
+          a5.values())
+    (z4.next()?._5).n = 50
+    h.assert_eq[U64](50, a5(0)?.n)
 
 class \nodoc\ iso _IterChainProperty is Property[Array[USize]]
   fun name(): String => "itertools/Iter.chain (property)"

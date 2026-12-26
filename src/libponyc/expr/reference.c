@@ -3,6 +3,7 @@
 #include "../pass/traits.h"
 #include "literal.h"
 #include "control.h"
+#include "operator.h"
 #include "postfix.h"
 #include "call.h"
 #include "../pass/expr.h"
@@ -3176,6 +3177,45 @@ bool assume_complete_this(pass_opt_t* opt, ast_t* value)
   return true;
 }
 
+// Assignment targets, match patterns, and synthetic `as`-cast result tuples
+// do not evaluate user expressions left to right into a new tuple value.
+static bool tuple_is_value_expr(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* child = ast;
+  ast_t* p = ast_parent(child);
+
+  while((p != NULL) && ((ast_id(p) == TK_TUPLE) ||
+    ((ast_id(p) == TK_SEQ) && (ast_childcount(p) == 1))))
+  {
+    child = p;
+    p = ast_parent(child);
+  }
+
+  if(p == NULL)
+    return true;
+
+  if((ast_id(p) == TK_ASSIGN) && (ast_child(p) == child))
+    return false;
+
+  if(ast_id(p) == TK_CASE)
+  {
+    if(ast_child(p) == child)
+      return false;
+
+    if(ast_childidx(p, 2) == child)
+    {
+      ast_t* cases = ast_parent(p);
+      ast_t* match = (cases != NULL) ? ast_parent(cases) : NULL;
+
+      if((match != NULL) && (ast_id(match) == TK_MATCH) &&
+        ast_has_annotation(match, SYNTHETIC_AS_MATCH_ANNOTATION, opt->strtab))
+        return false;
+    }
+  }
+
+  return true;
+}
+
 bool expr_tuple(pass_opt_t* opt, ast_t* ast)
 {
   ast_t* child = ast_child(ast);
@@ -3185,8 +3225,6 @@ bool expr_tuple(pass_opt_t* opt, ast_t* ast)
   {
     type = ast_type(child);
   } else {
-    type = ast_from(ast, TK_TUPLETYPE);
-
     // A tuple can't contain an expression that jumps away with no value. Check
     // every child up front: the literal short-circuit below returns before the
     // type-building loop visits later children, so an earlier literal element
@@ -3201,12 +3239,18 @@ bool expr_tuple(pass_opt_t* opt, ast_t* ast)
       }
     }
 
+    bool alias_elems = tuple_is_value_expr(opt, ast);
+    type = ast_from(ast, TK_TUPLETYPE);
+
     while(child != NULL)
     {
       ast_t* c_type = ast_type(child);
 
       if((c_type == NULL) || (ast_id(c_type) == TK_ERRORTYPE))
+      {
+        ast_free(type);
         return false;
+      }
 
       if(is_type_literal(c_type))
       {
@@ -3216,7 +3260,16 @@ bool expr_tuple(pass_opt_t* opt, ast_t* ast)
         return true;
       }
 
-      ast_append(type, c_type);
+      ast_t* elem_type = (alias_elems && (ast_sibling(child) != NULL)) ?
+        alias_keep_ephemeral(c_type, opt) : c_type;
+
+      if(elem_type == NULL)
+      {
+        ast_free(type);
+        return false;
+      }
+
+      ast_append(type, elem_type);
       child = ast_sibling(child);
     }
   }

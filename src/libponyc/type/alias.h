@@ -18,8 +18,8 @@ PONY_EXTERN_C_BEGIN
 ast_t* alias(ast_t* type, pass_opt_t* opt);
 
 // Alias non-ephemeral components of a type while keeping ephemeral components
-// ephemeral, as for an infix binary operator receiver. Same return ownership,
-// NULL contract and treatment of nested types as `alias`.
+// ephemeral. Same return ownership, NULL contract and treatment of nested
+// types as `alias`.
 ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt);
 
 /**

@@ -6850,7 +6850,7 @@ TEST_F(MatchTypeTest, CantCaptureAliasedIsoTupleDirectlyAsAnyVal)
     "class Foo\n"
     "primitive P\n"
     "  fun f(a: Foo iso) =>\n"
-    "    match (a, true)\n"
+    "    match (true, a)\n"
     "    | let x: Any val => None\n"
     "    end";
 
@@ -6870,13 +6870,36 @@ TEST_F(MatchTypeTest, CantCaptureAliasedIsoTupleDirectlyAsAnyVal)
   ASSERT_TRUE(saw_eph_hint);
 }
 
+TEST_F(MatchTypeTest, CantCaptureNonLastIsoTupleElementAsAnyValHasNoEphHint)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(a: Foo iso) =>\n"
+    "    match (a, true)\n"
+    "    | let x: Any val => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    ASSERT_EQ(strstr(f->msg, "subcap were more ephemeral"), nullptr)
+      << f->msg;
+  }
+}
+
 TEST_F(MatchTypeTest, CantCastAliasedIsoTupleDirectlyAsAnyVal)
 {
   const char* src =
     "class Foo\n"
     "primitive P\n"
     "  fun f(a: Foo iso): Any val ? =>\n"
-    "    (a, true) as Any val";
+    "    (true, a) as Any val";
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
@@ -6889,7 +6912,7 @@ TEST_F(MatchTypeTest, CantValueMatchAliasedIsoTupleDirectlyAsAnyVal)
     "  fun eq(that: Any val): Bool => true\n"
     "primitive P\n"
     "  fun f(a: Foo iso) =>\n"
-    "    match (a, true)\n"
+    "    match (true, a)\n"
     "    | CheckAnyVal => None\n"
     "    end";
 
@@ -6903,7 +6926,7 @@ TEST_F(MatchTypeTest, CantCaptureMixedEphemeralIsoTupleAsAnyIso)
     "class Bar\n"
     "primitive P\n"
     "  fun f(a: Foo iso, b: Bar iso) =>\n"
-    "    match (a, consume b)\n"
+    "    match (consume b, a)\n"
     "    | let x: Any iso => None\n"
     "    end";
 
@@ -6917,7 +6940,7 @@ TEST_F(MatchTypeTest, CantCaptureMixedEphemeralTrnTupleAsAnyTrn)
     "class Bar\n"
     "primitive P\n"
     "  fun f(a: Foo trn, b: Bar trn) =>\n"
-    "    match (a, consume b)\n"
+    "    match (consume b, a)\n"
     "    | let x: Any trn => None\n"
     "    end";
 
@@ -6931,7 +6954,7 @@ TEST_F(MatchTypeTest, CantCaptureMixedEphemeralIsoTupleInUnionAsAnyIso)
     "class Bar\n"
     "primitive P\n"
     "  fun f(cond: Bool, a: Foo iso, b: Bar iso, c: Foo iso) =>\n"
-    "    match if cond then (a, consume b) else consume c end\n"
+    "    match if cond then (consume b, a) else consume c end\n"
     "    | let x: Any iso => None\n"
     "    end";
 
@@ -7252,7 +7275,7 @@ TEST_F(MatchTypeTest, CantCaptureNonEphemeralTraitTupleAsAnyVal)
     "  fun m()\n"
     "primitive P\n"
     "  fun f(a: SomeTrait iso) =>\n"
-    "    match (a, true)\n"
+    "    match (true, a)\n"
     "    | let x: Any val => None\n"
     "    end";
 
@@ -7307,7 +7330,7 @@ TEST_F(MatchTypeTest, CantCaptureMixedEphemeralTraitIsoTupleAsAnyIso)
     "  fun m()\n"
     "primitive P\n"
     "  fun f(a: SomeTrait iso, b: SomeTrait iso) =>\n"
-    "    match (a, consume b)\n"
+    "    match (consume b, a)\n"
     "    | let x: Any iso => None\n"
     "    end";
 
@@ -7400,24 +7423,17 @@ TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyIso)
     "    | let x: this->Any iso => consume x\n"
     "    end\n"
     "  fun box steal_iso(a: Foo iso, b: Bar iso): (this->Any iso^ | None) =>\n"
-    "    match (a, consume b)\n"
-    "    | let x: this->Any iso => consume x\n"
-    "    end\n"
-    "  fun box steal_slot1(a: Foo iso, b: Bar iso)\n"
-    "    : (this->Any iso^ | None)\n"
-    "  =>\n"
-    "    match (consume a, b)\n"
+    "    match (consume b, a)\n"
     "    | let x: this->Any iso => consume x\n"
     "    end\n"
     "  fun box steal_nested(a: Foo iso, b: Bar iso, c: Bar iso)\n"
     "    : (this->Any iso^ | None)\n"
     "  =>\n"
-    "    match ((a, consume b), consume c)\n"
+    "    match (consume c, (consume b, a))\n"
     "    | let x: this->Any iso => consume x\n"
     "    end";
 
   const char* errs[] = {
-    "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
@@ -7433,7 +7449,7 @@ TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyTrn)
     "class Bar\n"
     "class Box\n"
     "  fun box steal(a: Foo trn, b: Bar trn): (this->Any trn^ | None) =>\n"
-    "    match (a, consume b)\n"
+    "    match (consume b, a)\n"
     "    | let x: this->Any trn => consume x\n"
     "    end";
 

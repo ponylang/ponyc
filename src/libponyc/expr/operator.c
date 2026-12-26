@@ -773,7 +773,8 @@ ast_t* unwrap_tuple_seq(ast_t* expr)
 }
 
 static bool coerce_tuple_to_target_impl(pass_opt_t* opt, ast_t* expr,
-  ast_t* target_type, bool widen_unions, const partial_widen_ctx_t* partial)
+  ast_t* elem_type_override, ast_t* target_type, bool widen_unions,
+  const partial_widen_ctx_t* partial)
 {
   // When a tuple literal is used where a union-of-tuples type is expected,
   // the literal's bottom-up type may be narrower than the target variant.
@@ -793,7 +794,8 @@ static bool coerce_tuple_to_target_impl(pass_opt_t* opt, ast_t* expr,
   if((expr == NULL) || (ast_id(expr) != TK_TUPLE))
     return false;
 
-  ast_t* expr_type = ast_type(expr);
+  ast_t* expr_type = (elem_type_override != NULL) ?
+    elem_type_override : ast_type(expr);
 
   if((expr_type == NULL) || (ast_id(expr_type) != TK_TUPLETYPE))
     return false;
@@ -811,72 +813,61 @@ static bool coerce_tuple_to_target_impl(pass_opt_t* opt, ast_t* expr,
     return false;
   }
 
-  // Recurse into inner tuple elements before rebuilding this tuple's type so
-  // any widened child types propagate upward through enclosing tuples.
-  bool child_changed = false;
-  ast_t* child_expr = ast_child(expr);
-  ast_t* child_target = ast_child(target);
+  // Recurse into inner tuple elements passing `tc` as the starting type so
+  // nested tuple widening preserves non-last element aliasing from enclosing
+  // `expr_tuple` calls without re-aliasing newly widened union types.
+  ast_t* new_type = NULL;
+  ast_t* ce = ast_child(expr);
+  ast_t* tc = ast_child(expr_type);
+  ast_t* vc = ast_child(target);
 
-  while((child_expr != NULL) && (child_target != NULL))
+  while((ce != NULL) && (tc != NULL) && (vc != NULL))
   {
-    if(coerce_tuple_to_target_impl(opt, child_expr, child_target,
-      widen_unions, partial))
-      child_changed = true;
+    bool elem_changed = coerce_tuple_to_target_impl(opt, ce, tc, vc,
+      widen_unions, partial);
+    ast_t* elem_type = elem_changed ? ast_type(ce) : tc;
 
-    child_expr = ast_sibling(child_expr);
-    child_target = ast_sibling(child_target);
+    if(elem_type == NULL)
+      elem_type = tc;
+
+    ast_t* widened = widen_unions ?
+      widen_tuple_element_type(opt, elem_type, vc, partial) : NULL;
+
+    if((new_type == NULL) && (elem_changed || (widened != NULL)))
+    {
+      new_type = ast_from(expr, TK_TUPLETYPE);
+
+      for(ast_t* prev = ast_child(expr_type); prev != tc;
+        prev = ast_sibling(prev))
+        ast_append(new_type, ast_dup(prev));
+    }
+
+    if(new_type != NULL)
+    {
+      if(widened != NULL)
+        ast_append(new_type, widened);
+      else
+        ast_append(new_type, ast_dup(elem_type));
+    }
+
+    ce = ast_sibling(ce);
+    tc = ast_sibling(tc);
+    vc = ast_sibling(vc);
   }
 
-  bool changed = child_changed;
+  bool changed = (new_type != NULL);
 
-  if(changed || widen_unions)
+  if(changed)
   {
-    ast_t* new_type = ast_from(expr, TK_TUPLETYPE);
-    ast_t* ce = ast_child(expr);
-    ast_t* tc = ast_child(expr_type);
-    ast_t* vc = ast_child(target);
+    ast_settype(expr, new_type);
 
-    while((ce != NULL) && (tc != NULL) && (vc != NULL))
+    ast_t* seq = original_expr;
+
+    while(seq != expr)
     {
-      ast_t* elem_type = ast_type(ce);
-
-      if(elem_type == NULL)
-        elem_type = tc;
-
-      ast_t* widened = widen_unions ?
-        widen_tuple_element_type(opt, elem_type, vc, partial) : NULL;
-
-      if(widened != NULL)
-      {
-        ast_append(new_type, widened);
-        changed = true;
-      }
-      else
-      {
-        ast_append(new_type, ast_dup(elem_type));
-      }
-
-      ce = ast_sibling(ce);
-      tc = ast_sibling(tc);
-      vc = ast_sibling(vc);
-    }
-
-    if(changed)
-    {
-      ast_settype(expr, new_type);
-
-      ast_t* seq = original_expr;
-
-      while(seq != expr)
-      {
-        pony_assert(ast_id(seq) == TK_SEQ);
-        ast_settype(seq, new_type);
-        seq = ast_childlast(seq);
-      }
-    }
-    else
-    {
-      ast_free_unattached(new_type);
+      pony_assert(ast_id(seq) == TK_SEQ);
+      ast_settype(seq, new_type);
+      seq = ast_childlast(seq);
     }
   }
 
@@ -887,7 +878,7 @@ static bool coerce_tuple_to_target_impl(pass_opt_t* opt, ast_t* expr,
 void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
   ast_t* target_type)
 {
-  coerce_tuple_to_target_impl(opt, expr, target_type, false, NULL);
+  coerce_tuple_to_target_impl(opt, expr, NULL, target_type, false, NULL);
 }
 
 void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
@@ -913,7 +904,7 @@ void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
     ast_free_unattached(val_type);
   }
 
-  coerce_tuple_to_target_impl(opt, expr, target_type, false, &partial);
+  coerce_tuple_to_target_impl(opt, expr, NULL, target_type, false, &partial);
 }
 
 // Check whether viewpoint adaptation actually changed the type. For fields,
@@ -1366,6 +1357,124 @@ ast_result_t expr_pre_assign(pass_opt_t* opt, ast_t* ast)
   return AST_OK;
 }
 
+static bool with_initialiser_loses_cap(pass_opt_t* opt, ast_t* expr,
+  ast_t** offending);
+
+static bool with_loop_breaks_lose_cap(pass_opt_t* opt, ast_t* loop,
+  ast_t* node, ast_t** offending)
+{
+  if(node == NULL)
+    return false;
+
+  if((ast_id(node) == TK_BREAK) && (break_value_loop(node) == loop) &&
+    with_initialiser_loses_cap(opt, ast_child(node), offending))
+    return true;
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(with_loop_breaks_lose_cap(opt, loop, child, offending))
+      return true;
+  }
+
+  return false;
+}
+
+// `expr_tuple` aliases non-last elements in a tuple's type, so descend through
+// value-producing branches and `TK_TUPLE` children to check each element's own
+// type.
+static bool with_initialiser_loses_cap(pass_opt_t* opt, ast_t* expr,
+  ast_t** offending)
+{
+  if((expr == NULL) || (ast_id(expr) == TK_NONE) ||
+    ast_checkflag(expr, AST_FLAG_JUMPS_AWAY) ||
+    in_unsatisfiable_specialization(opt, expr))
+    return false;
+
+  ast_t* expr_type = ast_type(expr);
+
+  if((expr_type != NULL) && !is_typecheck_error(expr_type) &&
+    loses_cap_when_aliased(opt, expr_type))
+  {
+    *offending = expr;
+    return true;
+  }
+
+  switch(ast_id(expr))
+  {
+    case TK_SEQ:
+      return with_initialiser_loses_cap(opt, ast_childlast(expr), offending);
+
+    case TK_TUPLE:
+      for(ast_t* c = ast_child(expr); c != NULL; c = ast_sibling(c))
+      {
+        if(with_initialiser_loses_cap(opt, c, offending))
+          return true;
+      }
+      return false;
+
+    case TK_IF:
+      return with_initialiser_loses_cap(opt, ast_childidx(expr, 1),
+          offending) ||
+        with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending);
+
+    case TK_IFTYPE_SET:
+    {
+      AST_GET_CHILDREN(expr, left_control, right);
+      return with_initialiser_loses_cap(opt, ast_childidx(left_control, 2),
+          offending) ||
+        with_initialiser_loses_cap(opt, right, offending);
+    }
+
+    case TK_MATCH:
+    {
+      ast_t* cases = ast_childidx(expr, 1);
+
+      if(ast_id(cases) != TK_NONE)
+      {
+        for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+        {
+          if(with_initialiser_loses_cap(opt, ast_childidx(c, 2), offending))
+            return true;
+        }
+      }
+
+      return with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending);
+    }
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      return with_initialiser_loses_cap(opt, ast_child(expr), offending) ||
+        (try_has_else(expr) &&
+          with_initialiser_loses_cap(opt, ast_childidx(expr, 1), offending));
+
+    case TK_DISPOSING_BLOCK:
+      return with_initialiser_loses_cap(opt, ast_child(expr), offending);
+
+    case TK_RECOVER:
+      return (ast_id(ast_child(expr)) == TK_NONE) &&
+        with_initialiser_loses_cap(opt, ast_childidx(expr, 1), offending);
+
+    case TK_WHILE:
+      return with_initialiser_loses_cap(opt, ast_childidx(expr, 1),
+          offending) ||
+        with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending) ||
+        with_loop_breaks_lose_cap(opt, expr, ast_child(expr), offending) ||
+        with_loop_breaks_lose_cap(opt, expr, ast_childidx(expr, 1), offending);
+
+    case TK_REPEAT:
+      return with_initialiser_loses_cap(opt, ast_child(expr), offending) ||
+        (repeat_has_else(expr) &&
+          with_initialiser_loses_cap(opt, ast_childidx(expr, 2), offending)) ||
+        with_loop_breaks_lose_cap(opt, expr, ast_child(expr), offending) ||
+        (repeat_cond_reached(expr) &&
+          with_loop_breaks_lose_cap(opt, expr, ast_childidx(expr, 1),
+            offending));
+
+    default:
+      return false;
+  }
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_ASSIGN);
@@ -1410,14 +1519,17 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   // The with block calls dispose() on an alias of this value.
+  ast_t* with_bad = NULL;
+
   if(ast_has_annotation(right, WITH_INITIALISER_ANNOTATION, opt->strtab) &&
-    loses_cap_when_aliased(opt, r_type) &&
-    !in_unsatisfiable_specialization(opt, right))
+    with_initialiser_loses_cap(opt, right, &with_bad))
   {
     ast_error(opt->check.errors, right,
       "the initialiser of a with block can't be iso or trn");
-    ast_error_continue(opt->check.errors, right, "initialiser type: %s",
-      ast_print_type(r_type, opt->strtab));
+    ast_error_continue(opt->check.errors, with_bad,
+      (with_bad == right) ? "initialiser type: %s" :
+        "initialiser element type: %s",
+      ast_print_type(ast_type(with_bad), opt->strtab));
     set_uninferred_locals_error(left);
     return false;
   }
