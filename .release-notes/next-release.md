@@ -169,7 +169,7 @@ In a `_final` method, a call that leaves out an argument is now an error if the 
 
 In a release build, a call in a `\noalloc\` method that goes through a trait, an interface, a union or an intersection and leaves out an argument is now an error if a default argument that can run allocates.
 
-The same goes for such a call in a method without `\noalloc\` that a `\noalloc\` method calls. There, `ponyc` accepts only these default arguments: a number literal such as `5`, `true` or `false`, a string literal, a primitive without a constructor of its own, a constructor call on a number type such as `U64(5)`, or an operator on any of the numbers or `Bool`s in this list. The default argument is also rejected if its conversion to the parameter's type allocates. For example, a `U64` that becomes a `(U64 | None)` allocates.
+The same goes for such a call in a method without `\noalloc\` that a `\noalloc\` method calls. It's also an error if the default argument needs a box to become the parameter's type, such as a `U64` that becomes a `(U64 | None)`, and the optimizer can't remove the box.
 
 To fix the error, write the argument in the call:
 
@@ -12519,7 +12519,7 @@ class C is (T1 & T2)
     1
 ```
 
-A call to `f` on a `C` through `T2` allocates memory, because the `U128` has to be boxed to become an `Any val`. Whether `ponyc` reported that in a release build depended on the order of the calls in the program. The order doesn't matter anymore.
+A call to `f` on a `C` through `T2` allocates memory, because the `U128` has to be boxed to become an `Any val`. So a `\noalloc\` method can't make that call. Whether `ponyc` reported that in a release build depended on the order of the calls in the program. The order doesn't matter anymore.
 
 Some programs that compiled before are now rejected because of this. To fix one, change the class's own method so that its parameters and result don't have to be boxed for a call through the trait. In the example, `C.f` can take a `U128`, and `last` can be a `U128` too, so that storing it doesn't allocate either.
 
@@ -14113,7 +14113,7 @@ primitive P
 
 The error said `function 'P_box_call_oW' is marked \noalloc\ but performs an indirect call (bare lambda)`, although the program has no bare lambda. It could also happen with fewer types, for example when the method was a bare method or had a tuple of numbers as a parameter. These programs now compile.
 
-A `\noalloc\` method can also call a method that isn't `\noalloc\`, if that method doesn't allocate. When such a method makes a call through a trait, an interface, a union or an intersection, release builds still reject it if the call can run a method that isn't `\noalloc\`. The error for that no longer mentions a bare lambda. It says `performs a virtual call that can allocate`, or `performs a message send` when `ponyc` finds a behaviour that the call can run.
+A `\noalloc\` method can also call a method that isn't `\noalloc\`, if that method doesn't allocate. If such a method makes a call through a trait, an interface, a union or an intersection, release builds look into each method that the call can run. If one of them allocates, the error no longer mentions a bare lambda. It names that method, as in `performs a heap allocation in 'C$box_m_Qo', which a virtual call can run`.
 
 ## Check a trait's default `_final` in the trait
 
@@ -17473,14 +17473,11 @@ actor Main
 
 These programs now compile.
 
-The reverse bug also occurred: release builds could accept a `\noalloc\` method that called a non-`\noalloc\` bare method through an interface (via a non-`\noalloc\` helper) when the program also contained an unrelated call on `(T & I)`. Release builds now reject those calls whether or not an unrelated `(T & I)` call exists.
+The reverse bug also occurred: release builds could accept a `\noalloc\` method that called a non-`\noalloc\` bare method through an interface (via a non-`\noalloc\` helper) when the program also contained an unrelated call on `(T & I)`. Release builds now reject those calls if a method that they can run allocates, whether or not an unrelated `(T & I)` call exists.
 
 Release builds also no longer reject valid `\noalloc\` calls on generic trait intersections such as `(T[U8] & I)` when another type in the program implements `T` with different type arguments (such as `T[U128]`). Valid `\noalloc\` calls also compile in any call order when an unselected `ifdef` branch contains an object literal.
 
-Release builds now reject two cases consistently:
-
-- A `\noalloc\` call through a non-`\noalloc\` generic helper on `(A & B)` where the type argument fails `A`'s `\noalloc\` bare method constraint, `B`'s method is not `\noalloc\`, and forwarding to a subtype's method boxes an argument or result (or a concrete subtype's own method is not `\noalloc\`). Previously this compiled only when `A` came before `B`; release builds now reject both orders. If you need this call to be `\noalloc\`, widen `A`'s constraint so `A`'s `\noalloc\` method accepts the type argument, or mark `B`'s method `\noalloc\`.
-- A `\noalloc\` virtual call on a union such as `(T | U)` where calling through the union boxes a parameter into a member's signature (even if the callee does not store or return it) or boxes a member's result into the union's signature. To keep the call `\noalloc\`, give the union members matching unboxed parameter and result types, or match on the union before calling the method.
+Release builds now consistently reject a `\noalloc\` virtual call on a union such as `(T | U)` if calling through the union boxes a parameter into a member's signature or a member's result into the union's signature, and the optimizer can't remove the box. To keep the call `\noalloc\`, give the union members matching unboxed parameter and result types, or match on the union before calling the method.
 
 ## Fix compiler crash with a lambda or an object literal in an inherited method
 
@@ -18304,7 +18301,7 @@ actor Main
     P.f(C1, Holder)
 ```
 
-These programs now compile. A `\noalloc\` function that calls the trait behaviour through a non-`\noalloc\` helper still fails the `\noalloc\` check when a subtype boxes an argument.
+These programs now compile. A `\noalloc\` function that calls the trait behaviour through a non-`\noalloc\` helper still fails the `\noalloc\` check when a subtype boxes an argument and the optimizer can't remove the box.
 
 ## Require type arguments to have the same capabilities
 

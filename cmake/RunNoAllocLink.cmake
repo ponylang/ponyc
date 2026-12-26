@@ -60,7 +60,10 @@ endfunction()
 
 # The \noalloc\ methods in each program that must fail, and the description each
 # one's diagnostic must give. The names are matched without the capability and
-# the mangled suffix, which differ between reifications.
+# the mangled suffix, which differ between reifications. If a virtual call can
+# run the function that does it, the description names that one, without the
+# suffix. A method can have two descriptions: LTO can find out what a virtual
+# call runs, and with ThinLTO, that function is checked by itself too.
 set(_methods_rejected
     "__make_|a heap allocation"
     "__one_|a heap allocation"
@@ -71,12 +74,16 @@ set(_methods_rejected
     "__ffi_|an FFI call")
 set(_methods_rejected-virtual
     "Allocator[$][a-z]+_made_|a heap allocation"
-    "Callers[$][a-z]+_call_notify_|a message send"
-    "Callers[$][a-z]+_call_put_|a message send"
-    "Callers[$][a-z]+_call_plain_|a virtual call that can allocate"
+    "Callers[$][a-z]+_call_notify_|a message send in Sender.notify"
+    "Callers[$][a-z]+_call_put_|a message send in Sender.put"
+    "Callers[$][a-z]+_call_plain_|a heap allocation in Plain5.plain"
     "Callers[$][a-z]+_call_hidden_|a heap allocation"
     "Callers[$][a-z]+_call_face_|a heap allocation"
     "Callers[$][a-z]+_call_trait_face_|a heap allocation")
+set(_methods_rejected-virtual-import
+    "Caller[$][a-z]+_call_|a heap allocation in lib$Stores.put")
+set(_methods_rejected-virtual-copy
+    "Run[$][a-z]+_apply_|a heap allocation|a heap allocation in lib$Stores.put")
 set(_methods_rejected-recursive
     "Callers[$][a-z]+_call_|a heap allocation")
 set(_methods_rejected-runtime
@@ -84,11 +91,12 @@ set(_methods_rejected-runtime
     "_prim_create_|an actor creation"
     "_prim_send_|a message send"
     "_prim_realloc_|a heap allocation"
-    "_prim_unknown_|an FFI call"
+    "_prim_unknown_|an FFI call|an FFI call in Gauge.read"
     "_record_make_|a heap allocation"
     "_grow_|a heap allocation")
 
-foreach(program rejected rejected-virtual rejected-recursive rejected-runtime)
+foreach(program rejected rejected-virtual rejected-virtual-import
+    rejected-virtual-copy rejected-recursive rejected-runtime)
     foreach(mode full thin)
         compile(${program} ${mode})
         if(rc EQUAL 0)
@@ -106,7 +114,9 @@ foreach(program rejected rejected-virtual rejected-recursive rejected-runtime)
                     "${program} (${mode}): unexpected diagnostic: ${line}")
             endif()
             set(name "${CMAKE_MATCH_1}")
-            set(description "${CMAKE_MATCH_2}")
+            string(REGEX REPLACE
+                " in '([^'_]+)[$][a-z]+_([^'_]+)_[^']*', which a virtual call can run$"
+                " in \\1.\\2" description "${CMAKE_MATCH_2}")
             if(line IN_LIST seen)
                 message(FATAL_ERROR "${program} (${mode}): reported twice: ${line}")
             endif()
@@ -116,10 +126,10 @@ foreach(program rejected rejected-virtual rejected-recursive rejected-runtime)
             foreach(entry IN LISTS _methods_${program})
                 string(REPLACE "|" ";" entry "${entry}")
                 list(GET entry 0 pattern)
-                list(GET entry 1 expected)
+                list(SUBLIST entry 1 -1 expected)
                 if(name MATCHES "${pattern}")
                     set(known TRUE)
-                    if(NOT description STREQUAL expected)
+                    if(NOT description IN_LIST expected)
                         message(FATAL_ERROR
                             "${program} (${mode}): ${name} performs '${description}',"
                             " expected '${expected}'")
@@ -158,7 +168,12 @@ string(CONCAT _virtual_calls
     "in intersection 12\nin intersection 13\nin intersection 14\n"
     "in intersection 15\nin intersection 16\n"
     "plot 4\ncheck 5\nbare 24\npair 5\nunused 3\n"
-    "first step 13 13\nstep 13\nstep 14\nstep 15\nstep 16\nstep 17\nopaque 4\n")
+    "first step 13 13\nstep 13\nstep 14\nstep 15\nstep 16\nstep 17\nopaque 4\n"
+    "converted 11 12 13 14 15\n"
+    "defaults 8 3 0 0 5\n"
+    "wider 1 2 1 2 1\n"
+    "recovered 9\n"
+    "fixed true\nstep 2 6\n")
 
 foreach(mode full thin debug)
     compile(accepted ${mode})

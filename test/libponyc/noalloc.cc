@@ -1767,6 +1767,9 @@ static void noalloc_diag_handler(const llvm::DiagnosticInfo *DI, void *context)
 class NoAllocLTOTest : public PassTest
 {
 protected:
+  static constexpr const char* virtual_call_text =
+    "', which a virtual call can run";
+
   // The messages of the allocation violations the last run_noalloc_check
   // diagnosed.
   std::vector<std::string> errors;
@@ -1853,16 +1856,36 @@ protected:
   }
 
   // True when at least one violation was diagnosed and every message ends
-  // with "performs <description>".
+  // with "performs <description>". This ignores the name of a function that a
+  // virtual call can run.
   bool all_errors_report(const char* description)
   {
     std::string suffix = std::string("performs ") + description;
 
-    for(auto &message : errors)
+    for(std::string message : errors)
     {
+      size_t end = message.find(virtual_call_text);
+
+      if(end != std::string::npos)
+        message.erase(message.rfind(" in '", end),
+          end + strlen(virtual_call_text) - message.rfind(" in '", end));
+
       if((message.size() < suffix.size()) ||
         (message.compare(message.size() - suffix.size(), suffix.size(),
           suffix) != 0))
+        return false;
+    }
+
+    return !errors.empty();
+  }
+
+  // True when at least one violation was diagnosed and each one is in a
+  // function that a virtual call can run.
+  bool all_errors_are_behind_virtual_calls()
+  {
+    for(auto &message : errors)
+    {
+      if(message.find(virtual_call_text) == std::string::npos)
         return false;
     }
 
@@ -2044,8 +2067,8 @@ TEST_F(NoAllocLTOTest, NoAllocCallingAllocatingBareMethodFails)
 TEST_F(NoAllocLTOTest, NoAllocForwardingMethodOfTwoTraitsFails)
 {
   // C has one forwarding method for T1.f and T2.f, because the two take the
-  // same types. It boxes the U128, and only T2.f is \noalloc\. The boxing must
-  // be reported whichever of the two ponyc finds first.
+  // same types. It boxes the U128. Only the call in `two` can't allocate. That
+  // must be reported whichever of the two ponyc finds first.
   const char* traits =
     "trait T1\n"
     "  fun ref f(n: U128): U64\n"
@@ -2065,7 +2088,7 @@ TEST_F(NoAllocLTOTest, NoAllocForwardingMethodOfTwoTraitsFails)
   const char* calls =
     "\n"
     "  fun one(t: T1, n: U128): U64 => t.f(n)\n"
-    "  fun two(t: T2, n: U128): U64 => t.f(n)";
+    "  fun \\noalloc\\ two(t: T2, n: U128): U64 => t.f(n)";
 
   for(const char* order : {"    one(C, n)\n    two(C, n)\n",
     "    two(C, n)\n    one(C, n)\n"})
@@ -2079,7 +2102,7 @@ TEST_F(NoAllocLTOTest, NoAllocForwardingMethodOfTwoTraitsFails)
     EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
   }
 
-  // Without a call through T2, the allocation is allowed.
+  // Without the call in `two`, the allocation is allowed.
   std::string src = std::string(traits) + "    one(C, n)\n" + calls;
   TEST_COMPILE(src.c_str());
   EXPECT_FALSE(run_noalloc_check()) << errors_text();
@@ -2172,7 +2195,7 @@ TEST_F(NoAllocLTOTest, NoAllocOfAnotherMemberOnSharedMethodPasses)
 
 TEST_F(NoAllocLTOTest, NoAllocCallThroughIntersectionFails)
 {
-  // C implements both members, so the \noalloc\ of T2.f applies to it.
+  // T2.f is \noalloc\, but C's method for this call boxes the U128.
   const char* src =
     "trait T1\n"
     "  fun ref f(n: U128): U64\n"
@@ -2190,7 +2213,7 @@ TEST_F(NoAllocLTOTest, NoAllocCallThroughIntersectionFails)
     "  new create(env: Env) =>\n"
     "    f(C, 3)\n"
     "\n"
-    "  fun f(x: (T1 & T2), n: U128): U64 => x.f(n)";
+    "  fun \\noalloc\\ f(x: (T1 & T2), n: U128): U64 => x.f(n)";
 
   opt.release = true;
   TEST_COMPILE(src);
@@ -2551,8 +2574,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentOfOtherMember)
     bool violations = run_noalloc_check();
 
     if(target_is_ilp32(opt.triple))
-      EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-        errors_text();
+      EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
     else
       EXPECT_FALSE(violations) << errors_text();
   }
@@ -3379,7 +3401,7 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodInTupleNotForTypeWithoutTrait)
 
 TEST_F(NoAllocLTOTest, NoAllocBareMethodOfTraitThatBoxesResultFails)
 {
-  // C implements the \noalloc\ method, and a call through T boxes its result.
+  // C implements the \noalloc\ method, and the call through T boxes its result.
   const char* src =
     "trait T\n"
     "  fun \\noalloc\\ @m(a: U32): (String | U128)\n"
@@ -3389,7 +3411,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareMethodOfTraitThatBoxesResultFails)
     "  fun \\noalloc\\ @m(a: U32): U128 => 1\n"
     "\n"
     "primitive P\n"
-    "  fun f(x: T): (String | U128) => x.m(1)\n"
+    "  fun \\noalloc\\ f(x: T): (String | U128) => x.m(1)\n"
     "\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -3403,8 +3425,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareMethodOfTraitThatBoxesResultFails)
 
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForTypeThatReturnsAnObject)
 {
-  // f can call N's method, which isn't \noalloc\. An unrelated call on (T & I)
-  // must not mark N's method \noalloc\ (ponylang/ponyc#8695).
+  // f can call N's method. It isn't \noalloc\, but it doesn't allocate. An
+  // unrelated call on (T & I) doesn't change that (ponylang/ponyc#8695).
   for(bool with_both : {true, false})
   {
     SCOPED_TRACE(with_both ? "with both" : "without both");
@@ -3438,17 +3460,15 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForTypeThatReturnsAnObject)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
 #ifndef PLATFORM_IS_ILP32
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatReturnsNumberInPointer)
 {
-  // f can call N's method, which isn't \noalloc\. An unrelated call on (T & I)
-  // must not mark N's method \noalloc\ (ponylang/ponyc#8695).
+  // f can call N's method. It isn't \noalloc\, but it doesn't allocate. An
+  // unrelated call on (T & I) doesn't change that (ponylang/ponyc#8695).
   for(bool with_both : {true, false})
   {
     SCOPED_TRACE(with_both ? "with both" : "without both");
@@ -3480,9 +3500,7 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatReturnsNumberInPointer)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
@@ -3524,8 +3542,8 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodForOtherTypeArguments)
 
 TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatReturnsObject)
 {
-  // f can call N's method, which isn't \noalloc\. An unrelated call on (T & I)
-  // must not mark N's method \noalloc\ (ponylang/ponyc#8695).
+  // f can call N's method. It isn't \noalloc\, but it doesn't allocate. An
+  // unrelated call on (T & I) doesn't change that (ponylang/ponyc#8695).
   for(bool with_both : {true, false})
   {
     SCOPED_TRACE(with_both ? "with both" : "without both");
@@ -3557,9 +3575,7 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodThatReturnsObject)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
@@ -3624,9 +3640,9 @@ TEST_F(NoAllocLTOTest, NoAllocMethodWithBoxedTupleResultPasses)
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentThatTraitRejects)
 {
-  // K2 does not meet A's constraint, and B's method is not \noalloc\. Neither
-  // member guarantees \noalloc\ for K2, so the intersection method is not
-  // marked \noalloc\ in either member order.
+  // K2 does not meet A's constraint, and B's method is not \noalloc\. But the
+  // optimizer removes the box that C and D make for the argument, so nothing
+  // that the call can run allocates.
   for(const char* type : {"(A & B)", "(B & A)"})
   {
     SCOPED_TRACE(type);
@@ -3667,9 +3683,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentThatTraitRejects)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
@@ -4155,10 +4169,10 @@ static const char* const other_caller =
   "  fun apply(t: T box): U64 => t.f()\n";
 
 static const char* const fills_defaults_error =
-  "a heap allocation. For a call in a \\noalloc\\ method that omits arguments, "
-  "it runs the default arguments and converts the other arguments and the "
-  "result. None of that is allowed to allocate. If a default argument "
-  "allocates, write the argument in the call";
+  "a heap allocation. A call that omits arguments runs the default arguments, "
+  "and converts the other arguments and the result. None of that is allowed to "
+  "allocate here. If a default argument allocates, write the argument in the "
+  "call";
 
 // Calls through T, and not directly, because T has more classes than the
 // compiler makes direct calls for.
@@ -4247,25 +4261,27 @@ TEST_F(NoAllocLTOTest, OmittedDefaultThatNeedsABox)
   DO(check_small_number_in_object(fills_defaults_error));
 }
 
-TEST_F(NoAllocLTOTest, OmittedDefaultThatAnIndirectCallCannotUse)
+TEST_F(NoAllocLTOTest, OmittedDefaultBehindAnIndirectCall)
 {
-  // In a call that isn't in the `\noalloc\` method itself, reach has to know
-  // that the default argument doesn't allocate.
-  std::pair<const char*, const char*> cases[] = {{"Any", "Make()"},
-    {"U64", "(if true then 3 else 4 end)"}, {"(U64 | Nothing)", "U64(3)"}};
+  // The call isn't in the `\noalloc\` method itself, so the check finds the
+  // default argument only through the methods that the call can run.
+  struct { const char* type; const char* def; bool allocates; } cases[] = {
+    {"Any", "Make()", true}, {"(U64 | Nothing)", "U64(3)", true},
+    {"U64", "(if true then 3 else 4 end)", false}};
 
   for(auto& c : cases)
   {
-    SCOPED_TRACE(std::string(c.first) + " = " + c.second);
+    SCOPED_TRACE(std::string(c.type) + " = " + c.def);
     TearDown();
     SetUp();
     opt.release = true;
-    std::string src = omitted_default_program(c.first, c.second, c.second,
-      indirect_caller + more_classes(c.first, c.second), more_classes_main);
+    std::string src = omitted_default_program(c.type, c.def, c.def,
+      indirect_caller + more_classes(c.type, c.def), more_classes_main);
     TEST_COMPILE(src.c_str());
-    EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_EQ(c.allocates, run_noalloc_check()) << errors_text();
+
+    if(c.allocates)
+      EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 }
 
@@ -4792,6 +4808,173 @@ TEST_F(NoAllocIRTest, CallThatCodegenMarkedPasses)
   EXPECT_TRUE(errors.empty()) << errors[0];
 }
 
+TEST_F(NoAllocIRTest, FollowsVirtualCallsToTheirTargets)
+{
+  // The two tables with the name "m" are from two modules. @method calls it
+  // through a function that isn't checked.
+  const char* start =
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@a = private constant [2 x ptr] [ptr @good, ptr @marked], "
+      "!pony.virtual.targets !0\n"
+    "@b = private constant [1 x ptr] [ptr @second], "
+      "!pony.virtual.targets !2\n"
+    "@c = private constant [1 x ptr] [ptr @bad], !pony.virtual.targets !1\n"
+    "define void @good(ptr %this) #1 { ret void }\n"
+    "define void @marked(ptr %this) #0 { ret void }\n"
+    "define void @bad(ptr %this) #1 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @helper(ptr %fn) #1 {\n"
+    "  call void %fn(ptr null) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void @helper(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "!0 = !{!\"m\", !\"good\", !\"marked\"}\n"
+    "!1 = !{!\"n\", !\"bad\"}\n"
+    "!2 = !{!\"m\", !\"second\"}\n";
+  const char* prefix =
+    "function 'method' is marked \\noalloc\\ but performs ";
+
+  struct { const char* name; const char* second; const char* error; } cases[] = {
+    {"m", "{ ret void }", nullptr},
+    {"m", "{\n  call void @bad(ptr null)\n  ret void\n}",
+      "a heap allocation in 'second', which a virtual call can run"},
+    {"n", "{ ret void }",
+      "a heap allocation in 'bad', which a virtual call can run"},
+    // No table has this name.
+    {"o", "{ ret void }", "a virtual call that can allocate"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.name) + " " + c.second);
+    std::string ir = std::string(start) +
+      "define void @second(ptr %this) #1 " + c.second + "\n"
+      "attributes #2 = { \"pony.virtual_call\"=\"" + c.name + "\" }\n";
+    parse(ir.c_str());
+    run<pony::NoAllocCheck>();
+
+    if(c.error == nullptr)
+    {
+      EXPECT_TRUE(errors.empty()) << errors[0];
+    } else {
+      ASSERT_EQ(1u, errors.size());
+      EXPECT_EQ(std::string(prefix) + c.error, errors[0]);
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, CannotFollowVirtualCallToAnotherModule)
+{
+  parse(
+    "@table = private constant [1 x ptr] [ptr @other], "
+      "!pony.virtual.targets !0\n"
+    "declare void @other(ptr) #1\n"
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void %fn(ptr null) #2\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_call\"=\"m\" }\n"
+    "!0 = !{!\"m\", !\"other\"}\n");
+  run<pony::NoAllocCheck>();
+  ASSERT_EQ(1u, errors.size());
+  EXPECT_EQ("function 'method' is marked \\noalloc\\ but performs "
+    "a virtual call that can allocate", errors[0]);
+}
+
+TEST_F(NoAllocIRTest, ErrorHasTheNameThatCodegenGaveTheTarget)
+{
+  // LLVM merged the function of the table with an equal one.
+  parse(
+    "@table = private constant [1 x ptr] [ptr @equal], "
+      "!pony.virtual.targets !0\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @equal(ptr %this) #1 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void %fn(ptr null) #2\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_call\"=\"m\" }\n"
+    "!0 = !{!\"m\", !\"target\"}\n");
+  run<pony::NoAllocCheck>();
+  ASSERT_EQ(1u, errors.size());
+  EXPECT_EQ("function 'method' is marked \\noalloc\\ but performs "
+    "a heap allocation in 'target', which a virtual call can run", errors[0]);
+}
+
+TEST_F(NoAllocIRTest, ReportsEachMethodThatReachesARecursiveCycle)
+{
+  // @a and @b call each other, and @b allocates after its call to @a.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @a() #1 {\n"
+    "  call void @b()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @b() #1 {\n"
+    "  call void @a()\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @calls_b() #0 {\n"
+    "  call void @b()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @calls_a() #0 {\n"
+    "  call void @a()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::NoAllocCheck>();
+  ASSERT_EQ(2u, errors.size());
+  EXPECT_NE(std::string::npos, errors[0].find("function 'calls_b' "));
+  EXPECT_NE(std::string::npos, errors[1].find("function 'calls_a' "));
+}
+
+TEST_F(NoAllocIRTest, ChecksAVirtualTargetInItsOwnModule)
+{
+  // With ThinLTO, the \noalloc\ method is in another module. The error has its
+  // name. An imported copy of a target has no error of its own.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @target() #0 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imported() unnamed_addr #0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @method() #1 {\n"
+    "  call void @imported()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.virtual_target\"=\"other written\" "
+      "\"pony.generated\" }\n"
+    "attributes #1 = { \"pony.noalloc\" \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  auto imported = module->getFunction("imported");
+  EXPECT_TRUE(imported->hasInternalLinkage());
+  EXPECT_FALSE(imported->hasFnAttribute("pony.virtual_target"));
+
+  run<pony::NoAllocCheck>();
+  ASSERT_EQ(1u, errors.size());
+  EXPECT_EQ("function 'other' is marked \\noalloc\\ but performs "
+    "a heap allocation in 'written', which a virtual call can run", errors[0]);
+}
+
 TEST_F(NoAllocIRTest, CallToNoAllocFunctionInAnotherModulePasses)
 {
   parse(
@@ -4808,10 +4991,13 @@ TEST_F(NoAllocIRTest, CallToNoAllocFunctionInAnotherModulePasses)
 TEST_F(NoAllocIRTest, CheckDropsTheFunctionsThatCodegenKept)
 {
   parse(
-    "@llvm.compiler.used = appending global [2 x ptr] "
-      "[ptr @table, ptr @kept], section \"llvm.metadata\"\n"
+    "@llvm.compiler.used = appending global [3 x ptr] "
+      "[ptr @table, ptr @targets, ptr @kept], section \"llvm.metadata\"\n"
     "@table = private constant [1 x ptr] [ptr @method], "
       "!pony.noalloc.methods !0\n"
+    "@targets = private constant [1 x ptr] [ptr @target], "
+      "!pony.virtual.targets !1\n"
+    "define internal void @target() #1 { ret void }\n"
     "@kept = internal global i32 0\n"
     "define internal void @method() #0 {\n"
     "  call void @helper()\n"
@@ -4820,9 +5006,12 @@ TEST_F(NoAllocIRTest, CheckDropsTheFunctionsThatCodegenKept)
     "define internal void @helper() #1 { ret void }\n"
     "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
     "attributes #1 = { \"pony.generated\" }\n"
-    "!0 = !{}\n");
+    "!0 = !{}\n"
+    "!1 = !{!\"m\", !\"target\"}\n");
   run<pony::NoAllocCheck>();
   EXPECT_TRUE(errors.empty());
+  EXPECT_EQ(nullptr, module->getFunction("target"));
+  EXPECT_EQ(nullptr, module->getNamedGlobal("targets"));
   EXPECT_EQ(nullptr, module->getFunction("method"));
   EXPECT_EQ(nullptr, module->getFunction("helper"));
   EXPECT_EQ(nullptr, module->getNamedGlobal("table"));
@@ -4961,8 +5150,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareIntersectionDoesNotMarkUnrelatedSubtype)
     opt.release = true;
     TEST_COMPILE(bad.c_str());
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 
   // Escaping parameter box in NotT.@m (cannot be stack-promoted).
@@ -5074,9 +5262,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareIntersectionDoesNotMarkUnrelatedSubtype)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // A call-specific method on (T & I) must not mark an unrelated NotT's
-  // forwarding method \noalloc\ even when NotT implements another \noalloc\
-  // trait Key sharing the same base signature.
+  // NotT implements the \noalloc\ trait Key, which has the signature of T. Its
+  // methods for other callers can allocate.
   for(const char* type : {"(T & I)", "(I & T)"})
   {
     SCOPED_TRACE(std::string("converts-like-leak ") + type);
@@ -5119,27 +5306,6 @@ TEST_F(NoAllocLTOTest, NoAllocBareIntersectionDoesNotMarkUnrelatedSubtype)
     opt.release = true;
     TEST_COMPILE(src.c_str());
 
-    auto module = llvm::unwrap(compile->module);
-    llvm::Function* key_fn = nullptr;
-    llvm::Function* i_fn = nullptr;
-
-    for(auto& fn : *module)
-    {
-      auto name = fn.getName();
-
-      if(!name.starts_with("NotT$m_Q"))
-        continue;
-
-      if(name.contains("Array"))
-        i_fn = &fn;
-      else if(name.contains("String"))
-        key_fn = &fn;
-    }
-
-    ASSERT_NE(nullptr, key_fn);
-    ASSERT_NE(nullptr, i_fn);
-    EXPECT_TRUE(key_fn->hasFnAttribute(PONY_ATTR_NOALLOC));
-    EXPECT_FALSE(i_fn->hasFnAttribute(PONY_ATTR_NOALLOC));
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
@@ -5177,8 +5343,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareIntersectionDoesNotMarkUnrelatedSubtype)
     opt.release = true;
     TEST_COMPILE(src);
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 }
 
@@ -5404,8 +5569,7 @@ TEST_F(NoAllocLTOTest, NoAllocUnionWithOneNoAllocMemberDoesNotMarkOther)
     opt.release = true;
     TEST_COMPILE(bad_noalloc.c_str());
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 
   // Regular (non-bare) method on (T | I) where I is not \noalloc\. NotT1..4
@@ -5460,8 +5624,7 @@ TEST_F(NoAllocLTOTest, NoAllocUnionWithOneNoAllocMemberDoesNotMarkOther)
     opt.release = true;
     TEST_COMPILE(bad.c_str());
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 
   // An undecided iftype guard on a union or intersection member must not emit
@@ -5559,9 +5722,9 @@ TEST_F(NoAllocLTOTest, NoAllocUnionWithOneNoAllocMemberDoesNotMarkOther)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // When an undecided iftype guard precedes a \noalloc\ specialization and the
-  // guarded specialization is not \noalloc\, the union call must not be marked
-  // \noalloc\.
+  // An undecided iftype guard precedes a \noalloc\ specialization, and the
+  // guarded specialization isn't \noalloc\. No type implements U, so the call
+  // only runs methods that don't allocate.
   {
     SCOPED_TRACE("undecided non-noalloc spec before noalloc spec");
     std::string utypes =
@@ -5602,9 +5765,7 @@ TEST_F(NoAllocLTOTest, NoAllocUnionWithOneNoAllocMemberDoesNotMarkOther)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }
 
@@ -5943,8 +6104,7 @@ TEST_F(NoAllocLTOTest, NoAllocUnionOfIntersections)
     opt.release = true;
     TEST_COMPILE(bad.c_str());
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 }
 
@@ -6269,8 +6429,7 @@ TEST_F(NoAllocLTOTest, NoAllocForwardingBeSlotOnNonActorClass)
   // A class implementing `fun \noalloc\ tag m(a: (U32 | None)): Any tag`
   // satisfies ITag and gets a non-trapping forwarding wrapper for `tag_m_Io`
   // on 64-bit targets (where U32 -> (U32 | None) uses a tagged pointer) when
-  // (IBe & IBox) also participates. That wrapper must carry PONY_ATTR_NOALLOC
-  // so a \noalloc\ vtable call on ITag passes.
+  // (IBe & IBox) also participates. A \noalloc\ vtable call on ITag passes.
   std::string types =
     "interface IBe\n"
     "  be m(a: U32)\n"
@@ -6324,11 +6483,7 @@ TEST_F(NoAllocLTOTest, NoAllocForwardingBeSlotOnNonActorClass)
       continue;
 
     if(fn.getName().starts_with("OnlyTag$tag_m_Io"))
-    {
       found_fwd = true;
-      EXPECT_TRUE(fn.hasFnAttribute(PONY_ATTR_NOALLOC))
-        << fn.getName().str() << " missing PONY_ATTR_NOALLOC";
-    }
   }
 
   EXPECT_TRUE(found_fwd);
@@ -6394,8 +6549,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnGenericTraitIsectIgnoresOtherArg)
     opt.release = true;
     TEST_COMPILE(src.c_str());
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 
   // Bad[Box iso] provides T[Box tag] rather than T[Box iso], while
@@ -6442,8 +6596,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnGenericTraitIsectIgnoresOtherArg)
     opt.release = true;
     TEST_COMPILE(src.c_str());
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 
   // Generic concrete class in a union: C[U128] cannot be a target of a call on
@@ -6482,6 +6635,60 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnGenericTraitIsectIgnoresOtherArg)
     opt.release = true;
     TEST_COMPILE(src.c_str());
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, TakesTupleOutOfObjectBehindVirtualCall)
+{
+  // The method that the call runs takes a tuple out of an object. If a tuple in
+  // the program has a U128 where the result has an Any val, that can need a
+  // box.
+  for(bool box : {false, true})
+  {
+    SCOPED_TRACE(box);
+    TearDown();
+    SetUp();
+    std::string types =
+      "trait T\n"
+      "  fun \\noalloc\\ m(b: U32): (U32, Any val)\n"
+      "interface I\n"
+      "  fun m(b: (U32 | None)): (U32, Any val)\n";
+    std::string calls;
+
+    for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+    {
+      types += std::string("class ") + name + " is T\n"
+        "  let _x: ((U32, String) | (U32, Env))\n"
+        "  new create() => _x = (7, \"seven\")\n"
+        "  fun \\noalloc\\ m(b: (U32 | None)): "
+          "((U32, String) | (U32, Env)) => _x\n";
+      calls += std::string("    P.f(") + name + ")\n";
+    }
+
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: (T & I)): U32 => x.m(1)._1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + calls;
+
+    if(box)
+    {
+      // This class has the same method, with a tuple that needs the box.
+      src +=
+        "    P.f(D)\n"
+        "class D is T\n"
+        "  let _x: ((U32, String) | (U32, U128))\n"
+        "  new create() => _x = (7, U128(8))\n"
+        "  fun \\noalloc\\ m(b: (U32 | None)): "
+          "((U32, String) | (U32, U128)) => _x\n";
+    }
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(box, run_noalloc_check()) << errors_text();
+
+    if(box)
+      EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 }
 
@@ -7301,8 +7508,7 @@ TEST_F(NoAllocLTOTest, NoAllocVirtualCallSkipsIncompatibleBareTargets)
     opt.release = true;
     TEST_COMPILE(src);
     EXPECT_TRUE(run_noalloc_check());
-    EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
-      errors_text();
+    EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 }
 
@@ -7414,7 +7620,6 @@ TEST_F(NoAllocLTOTest, NoAllocConvertsLikeRequiresBaseNoAlloc)
     {
       found_ij_wrapper = true;
       EXPECT_FALSE(fn.hasFnAttribute(PONY_ATTR_NOALLOC))
-        << "non-\\noalloc\\ (I & J) inherited \\noalloc\\ via converts_like on "
         << fname.str();
     }
   }
@@ -9750,7 +9955,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
   // a non-`\noalloc\` call forwarding method on `C[String iso]` as `\noalloc\`.
   // `T`/`C`/`D` take `(U8, Any val)` while `I` takes `(U8, String)` — same
   // storage mangle (`2TCo`) on both 32-bit and 64-bit, but distinct mangled
-  // names so `C`'s forwarding wrapper is driven by `members_guarantee_noalloc`.
+  // names, so `C` has a forwarding wrapper.
   for(const char* pair : {"(I & T[String iso])", "(T[String iso] & I)"})
   {
     std::string seed_pair = (pair[1] == 'I') ?
@@ -9840,7 +10045,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       << "Method typearg iso^ seed poisoned narrowing to i128 for " << type;
   }
 
-  // Method-typearg ephemerality in `members_guarantee_noalloc`: seeding
+  // Method-typearg ephemerality: seeding
   // `x.m[Wrap[String iso^]]((1, "ok"))` on `(I & T)` while `C`'s own method is
   // reached with `Wrap[String iso]` (allocating `Boxed`) must not falsely mark
   // `C`'s forwarding method as `\noalloc\`.
@@ -11069,10 +11274,6 @@ TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
 
     opt.release = true;
     TEST_COMPILE(src);
-    auto mod = llvm::unwrap(compile->module);
-    auto fn = mod->getFunction("C0$tag_m_pQmoo__send");
-    ASSERT_NE(fn, nullptr);
-    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
@@ -11101,10 +11302,6 @@ TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
 
     opt.release = true;
     TEST_COMPILE(src);
-    auto mod = llvm::unwrap(compile->module);
-    auto fn = mod->getFunction("C0$tag_m_pQmoo__send");
-    ASSERT_NE(fn, nullptr);
-    EXPECT_TRUE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
@@ -11141,7 +11338,7 @@ TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
     if(boxing)
     {
       EXPECT_TRUE(run_noalloc_check());
-      EXPECT_TRUE(all_errors_report("a virtual call that can allocate"))
+      EXPECT_TRUE(all_errors_are_behind_virtual_calls())
         << errors_text();
     }
     else
@@ -11289,10 +11486,6 @@ TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    auto mod = llvm::unwrap(compile->module);
-    auto fn = mod->getFunction("C0$tag_m_pQmoo__send");
-    ASSERT_NE(fn, nullptr);
-    EXPECT_FALSE(fn->hasFnAttribute(PONY_ATTR_NOALLOC));
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 }

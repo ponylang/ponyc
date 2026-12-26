@@ -455,23 +455,17 @@ static void make_prototype(compile_t* c, reach_type_t* t,
   set_inline_policy(c, t, m, c_m->func);
 
   // For a behaviour or actor constructor, \noalloc\ covers the handler, not
-  // the sender, which allocates and sends a message. A non-trap forwarding
-  // wrapper for one calls its sender and gets no attribute. For trapping
-  // wrappers and `ifdef`-excluded methods (except `_final`, which runs
-  // embedded finalisers before the body), set `traps_only` instead of
-  // attaching PONY_ATTR_NOALLOC: virtual-call analysis skips `traps_only`
-  // methods, and omitting the attribute keeps unselected `ifdef` branches
-  // from activating the LTO \noalloc\ pass.
+  // the sender, which allocates and sends a message. An `ifdef`-excluded method
+  // (except `_final`, which runs embedded finalisers before the body) and some
+  // forwarding wrappers only trap. mark_virtual_call skips them, and they don't
+  // get PONY_ATTR_NOALLOC, so that an unselected `ifdef` branch doesn't
+  // activate the check when linking.
   LLVMValueRef target = NULL;
 
   if(m->forwarding)
   {
     c_m->forward_target = reach_method(t, m->cap, n->name, m->typeargs, c->opt);
     c_m->traps_only = forwarding_traps(c, t, m, c_m->forward_target);
-
-    if(!c_m->traps_only && (n->id != TK_BE) &&
-      !((n->id == TK_NEW) && (t->underlying == TK_ACTOR)))
-      target = c_m->func;
   } else if((m->fun != NULL) && (n->name != c->str__final) &&
     ifdef_excludes_method(m->fun->ast, c->opt)) {
     c_m->traps_only = true;
@@ -483,13 +477,6 @@ static void make_prototype(compile_t* c, reach_type_t* t,
   {
     c->has_noalloc = true;
     codegen_mark_noalloc_fun(c, target);
-
-    if(m->omits)
-    {
-      LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-        PONY_ATTR_FILLS_DEFAULTS, sizeof(PONY_ATTR_FILLS_DEFAULTS) - 1, "", 0);
-      LLVMAddAttributeAtIndex(target, LLVMAttributeFunctionIndex, attr);
-    }
   }
 
   compile_type_t* c_t = (compile_type_t*)t->c_type;
@@ -1158,9 +1145,7 @@ static bool genfun_allocator(compile_t* c, reach_type_t* t)
 }
 
 // Cast an argument or the result of a forwarding method from the type `from` to
-// l_type, the type of `to`. mangle_converts_without_box in reach/reach.c lists
-// the conversions that can't allocate. If one of them starts to allocate, a
-// release build rejects valid programs.
+// l_type, the type of `to`.
 //
 // Methods of several supertypes can share the forwarding method, and it has the
 // types of one of them. So a boxed value can be one that the forwarding
@@ -1308,6 +1293,13 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
     codegen_debugloc(c, NULL);
     codegen_finishfun(c);
     return true;
+  }
+
+  if(m->omits && c->has_noalloc)
+  {
+    LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+      PONY_ATTR_FILLS_DEFAULTS, sizeof(PONY_ATTR_FILLS_DEFAULTS) - 1, "", 0);
+    LLVMAddAttributeAtIndex(c_m->func, LLVMAttributeFunctionIndex, attr);
   }
 
   compile_method_t* c_m2 = (compile_method_t*)m2->c_method;

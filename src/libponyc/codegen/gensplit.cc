@@ -6,9 +6,11 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/ADT/MapVector.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringMap.h>
+#include <llvm/IR/Constants.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/Module.h>
@@ -17,6 +19,7 @@
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/Utils/AssignGUID.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include "../../common/call_targets.h"
 
@@ -25,6 +28,8 @@
 #include "../../libponyrt/mem/pool.h"
 #include "../../common/create_file.h"
 #include "../../common/lto_attributes.h"
+#include "../../common/lto_metadata.h"
+#include "ponyassert.h"
 
 #include <errno.h>
 #include <string.h>
@@ -41,20 +46,54 @@ using namespace llvm;
 
 typedef SmallPtrSet<Function*, 16> function_set_t;
 
-// The functions that the \noalloc\ methods of one module can reach in another
-// one. A ThinLTO link checks each module by itself, so it needs the body of
-// every such function in the module of the method. That includes the functions
-// behind an indirect call that only runs \noalloc\ functions.
-static function_set_t find_noalloc_imports(compile_t* c)
+// The tables that mark_virtual_call in gencall.c made for a module, by name.
+typedef StringMap<GlobalVariable*> target_tables_t;
+
+// What NoAllocCheck looks into when it checks one module.
+struct NoAllocModule
+{
+  target_tables_t tables;
+  function_set_t seen;
+  SmallPtrSet<FunctionType*, 8> types;
+
+  // The functions left to look at, each with a \noalloc\ method that can reach
+  // it.
+  SmallVector<std::pair<Function*, Function*>, 16> work;
+
+  void add(Function* f, Function* root)
+  {
+    if(f->hasFnAttribute(PONY_ATTR_GENERATED) &&
+      !f->hasFnAttribute(PONY_ATTR_NEEDS_FFI) && seen.insert(f).second)
+      work.push_back({f, root});
+  }
+};
+
+// Prepares the modules for a ThinLTO link, which checks each of them by itself,
+// and returns the functions that need an import. The check of a \noalloc\
+// method needs the body of every function that the method can reach through
+// direct calls. A function that it can run through a vtable gets
+// PONY_ATTR_VIRTUAL_TARGET, and its own module checks it.
+//
+// This looks at the calls before the link. If the link can remove a virtual
+// call, or find out which of the functions it runs, all of them are still
+// checked (#8988).
+static function_set_t prepare_noalloc_modules(compile_t* c)
 {
   StringMap<Function*> definitions;
-  SmallVector<Module*, 8> checked;
   SmallVector<Function*, 16> noalloc_functions;
+  MapVector<Module*, NoAllocModule> modules;
 
   for(size_t i = 0; i < c->per_module_count; i++)
   {
     Module& mod = *unwrap(c->per_module_states[i].module);
-    bool has_noalloc = false;
+    NoAllocModule& state = modules[&mod];
+
+    for(GlobalVariable& global : mod.globals())
+    {
+      if(MDNode* node = global.getMetadata(PONY_MD_VIRTUAL_TARGETS))
+        state.tables[cast<MDString>(node->getOperand(0))->getString()] =
+          &global;
+    }
 
     for(Function& f : mod)
     {
@@ -63,76 +102,132 @@ static function_set_t find_noalloc_imports(compile_t* c)
 
       if(f.hasFnAttribute(PONY_ATTR_NOALLOC))
       {
-        has_noalloc = true;
         noalloc_functions.push_back(&f);
+        state.add(&f, &f);
       }
 
       if(!f.hasLocalLinkage())
         definitions[f.getName()] = &f;
     }
-
-    if(has_noalloc)
-      checked.push_back(&mod);
   }
 
   function_set_t imports;
+  SmallPtrSet<CallBase*, 16> virtual_calls;
 
-  for(Module* mod : checked)
+  auto look_at = [&](Module* mod, NoAllocModule& state, Function* f,
+    Function* root)
   {
-    function_set_t seen;
-    SmallPtrSet<FunctionType*, 8> types;
-    SmallVector<Function*, 16> work;
-
-    for(Function& f : *mod)
+    for(Instruction& inst : instructions(*f))
     {
-      if(!f.isDeclaration() && f.hasFnAttribute(PONY_ATTR_NOALLOC) &&
-        seen.insert(&f).second)
-        work.push_back(&f);
-    }
+      auto* call = dyn_cast<CallBase>(&inst);
 
-    while(!work.empty())
-    {
-      Function* f = work.pop_back_val();
+      if(call == nullptr)
+        continue;
 
-      for(Instruction& inst : instructions(*f))
+      auto* callee = dyn_cast<Function>(call->getCalledOperand());
+
+      if((callee != nullptr) && callee->isDeclaration())
+        callee = definitions.lookup(callee->getName());
+
+      if(callee != nullptr)
       {
-        auto* call = dyn_cast<CallBase>(&inst);
-        Function* callee = (call == nullptr) ? nullptr :
-          dyn_cast<Function>(call->getCalledOperand());
-
-        if((callee != nullptr) && callee->isDeclaration())
-          callee = definitions.lookup(callee->getName());
-
-        // LTO can find out what this call runs, and inline it here. Each
-        // function that it can run has the attribute too, has
-        // PONY_ATTR_NEEDS_FFI, only traps, or is one that codegen made for
-        // `is` or `digestof`, none of which needs an import.
-        if((call != nullptr) && call->isIndirectCall() &&
-          call->hasFnAttr(PONY_ATTR_NOALLOC) &&
-          types.insert(call->getFunctionType()).second)
-        {
-          for(Function* target : noalloc_functions)
-          {
-            if(pony::can_be_target(call->getFunctionType(),
-              target->getFunctionType(), mod->getDataLayout()) &&
-              seen.insert(target).second)
-              work.push_back(target);
-          }
-        }
-
-        if((callee == nullptr) || !callee->hasFnAttribute(PONY_ATTR_GENERATED)
-          || !seen.insert(callee).second)
-          continue;
-
         // A \noalloc\ function is checked in its own module. If it's inlined
         // here, what it calls is checked here too.
         if((callee->getParent() != mod) &&
+          callee->hasFnAttribute(PONY_ATTR_GENERATED) &&
           !callee->hasFnAttribute(PONY_ATTR_NOALLOC))
           imports.insert(callee);
 
-        work.push_back(callee);
+        state.add(callee, root);
+        continue;
+      }
+
+      // LTO can find out what this call runs, and inline it here. Each
+      // function that it can run has the attribute too, has
+      // PONY_ATTR_NEEDS_FFI, only traps, or is one that codegen made for
+      // `is` or `digestof`, none of which needs an import.
+      if(call->isIndirectCall() && call->hasFnAttr(PONY_ATTR_NOALLOC) &&
+        state.types.insert(call->getFunctionType()).second)
+      {
+        for(Function* target : noalloc_functions)
+        {
+          if(pony::can_be_target(call->getFunctionType(),
+            target->getFunctionType(), mod->getDataLayout()))
+            state.add(target, root);
+        }
+      }
+
+      if(!call->hasFnAttr(PONY_ATTR_VIRTUAL_CALL))
+        continue;
+
+      GlobalVariable* table = modules[f->getParent()].tables.lookup(
+        call->getFnAttr(PONY_ATTR_VIRTUAL_CALL).getValueAsString());
+      pony_assert(table != nullptr);
+      virtual_calls.insert(call);
+
+      MDNode* names = table->getMetadata(PONY_MD_VIRTUAL_TARGETS);
+
+      for(Use& use : table->getInitializer()->operands())
+      {
+        auto* target = cast<Function>(use.get());
+
+        if(target->isDeclaration())
+          target = definitions.lookup(target->getName());
+
+        pony_assert(target != nullptr);
+
+        if(!target->hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET))
+        {
+          auto* name = cast<MDString>(
+            names->getOperand(use.getOperandNo() + 1));
+          target->addFnAttr(PONY_ATTR_VIRTUAL_TARGET,
+            (root->getName() + " " + name->getString()).str());
+        }
+
+        modules[target->getParent()].add(target, root);
+
+        // LTO can inline this one here too.
+        state.add(target, root);
       }
     }
+  };
+
+  // A module can add a function to another one.
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+
+    for(auto& entry : modules)
+    {
+      while(!entry.second.work.empty())
+      {
+        auto item = entry.second.work.pop_back_val();
+        look_at(entry.first, entry.second, item.first, item.second);
+        changed = true;
+      }
+    }
+  }
+
+  // Every function that one of these calls can run has a check of its own now.
+  for(CallBase* call : virtual_calls)
+  {
+    call->removeFnAttr(PONY_ATTR_VIRTUAL_CALL);
+    call->addFnAttr(Attribute::get(call->getContext(), PONY_ATTR_NOALLOC));
+  }
+
+  for(auto& entry : modules)
+  {
+    SmallPtrSet<Constant*, 8> tables;
+
+    for(auto& table : entry.second.tables)
+      tables.insert(table.second);
+
+    removeFromUsedLists(*entry.first, [&](Constant* value) {
+      return tables.contains(value);
+    });
+
+    for(auto& table : entry.second.tables)
+      table.second->eraseFromParent();
   }
 
   return imports;
@@ -249,7 +344,7 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
   function_set_t imports;
 
   if(!c->opt->fat_lto && c->has_noalloc)
-    imports = find_noalloc_imports(c);
+    imports = prepare_noalloc_modules(c);
 
   for(size_t i = 0; i < count; i++)
   {

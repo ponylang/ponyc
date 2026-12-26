@@ -19,9 +19,10 @@ typedef enum
 typedef enum
 {
   VIRTUAL_CALL_UNCHECKED = 0,
+  // NoAllocCheck has nothing to look into for this call.
   VIRTUAL_CALL_NOALLOC,
-  VIRTUAL_CALL_ALLOC,
-  VIRTUAL_CALL_CAN_SEND
+  // NoAllocCheck looks into the functions that the call can run.
+  VIRTUAL_CALL_LISTED
 } virtual_call_kind_t;
 
 typedef struct compile_method_t
