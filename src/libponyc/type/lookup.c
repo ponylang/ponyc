@@ -2346,30 +2346,6 @@ static bool joined_accept_typeargs(deferred_reification_t* method,
   return true;
 }
 
-// The first member of `type` that isn't an intersection itself.
-static ast_t* first_isect_member(ast_t* type)
-{
-  while(ast_id(type) == TK_ISECTTYPE)
-    type = ast_child(type);
-
-  return type;
-}
-
-// The member of the intersection `type` after `member`, or NULL. An
-// intersection that the flatten pass hasn't visited has its members in nested
-// pairs. They count as members of `type`, so that each lookup checks the
-// receiver only once.
-static ast_t* next_isect_member(ast_t* type, ast_t* member)
-{
-  for(ast_t* m = member; m != type; m = ast_parent(m))
-  {
-    if(ast_sibling(m) != NULL)
-      return first_isect_member(ast_sibling(m));
-  }
-
-  return NULL;
-}
-
 // The method of an intersection: the one that join_method keeps. Its signature
 // also has the types of the other members' methods. With `check_receiver`, only
 // methods that `receiver` can call count. With `check_typeargs`, only methods
@@ -2389,8 +2365,7 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
   if((receiver != NULL) && (memo->receiver != receiver))
     memo = &inner;
 
-  for(ast_t* child = first_isect_member(type); child != NULL;
-    child = next_isect_member(type, child))
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
     found_method_t* found_first = (found != NULL) ? found->first : NULL;
     deferred_reification_t* r = lookup_base(opt, from, child, receiver, child,
