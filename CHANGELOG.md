@@ -708,6 +708,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept more uses of objects that a `recover` block makes ([PR #8940](https://github.com/ponylang/ponyc/pull/8940))
 - Follow virtual calls in the check for `\noalloc\` methods ([PR #8987](https://github.com/ponylang/ponyc/pull/8987))
 - Infer the capability of a lambda from a viewpoint-adapted type ([PR #8986](https://github.com/ponylang/ponyc/pull/8986))
+- Fix `pony_bench` reporting processor cycles as nanoseconds ([PR #8994](https://github.com/ponylang/ponyc/pull/8994))
 
 ### Added
 
