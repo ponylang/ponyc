@@ -4678,63 +4678,24 @@ static bool visit_args_before_receiver(pass_opt_t* opt, ast_t* call)
   return true;
 }
 
-ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
+static ast_result_t infer_call_typeargs(pass_opt_t* opt, ast_t* ast,
+  ast_t* lhs)
 {
-  ast_t* ast = *astp;
-  ast_t* lhs = ast_child(ast);
-
-  if(ast_has_annotation(ast, PRE_VISITED_PARTIAL_APP_ANNOTATION, opt->strtab))
-    return (((ast_type(ast) != NULL) && is_typecheck_error(ast_type(ast))) ||
-      is_typecheck_error(ast_type(lhs))) ? AST_ERROR : AST_OK;
-
-  // Constructor-path shapes: the LHS is rooted at an unqualified TYPEREF.
-  infer_names_t ctor_names = {0};
-  ast_t* typeref = constructor_path_typeref(lhs, &ctor_names);
-
-  if(typeref != NULL)
-  {
-    ast_result_t cr = constructor_path_infer(opt, ast, typeref, &ctor_names);
-
-    if(cr != AST_OK)
-      return cr;
-  }
-
-  // The arguments run before the receiver, except those of an infix operator.
-  if(!ast_has_annotation(ast, INFIX_BINOP_ANNOTATION, opt->strtab) &&
-    (this_may_become_complete(opt, lhs, ast_childidx(ast, 1)) ||
-    this_may_become_complete(opt, lhs, ast_childidx(ast, 2))) &&
-    !visit_args_before_receiver(opt, ast))
-    return AST_FATAL;
-
-  // Type the LHS.
-  ast_result_t r = ast_visit(&lhs, pass_pre_expr, pass_expr, opt, PASS_EXPR);
-
-  // Re-read in case expr_dot/expr_tilde replaced the child.
-  lhs = ast_child(ast);
-
-  if(r == AST_FATAL)
-    return AST_FATAL;
-
-  if(r == AST_ERROR || is_typecheck_error(ast_type(lhs)))
-    return AST_ERROR;
-
   ast_t* type = ast_type(lhs);
 
-  mark_args_with_own_type(opt, ast);
-
   if(type == NULL || ast_id(type) != TK_FUNTYPE)
-    goto finish_ok;
+    return AST_OK;
 
   ast_t* typeparams = ast_childidx(type, 1);
 
   if(ast_id(typeparams) != TK_TYPEPARAMS)
-    goto finish_ok;
+    return AST_OK;
 
   // Check that at least one parameter mentions a type parameter.
   ast_t* params = ast_childidx(type, 2);
 
   if(!has_bindable_param(params, typeparams))
-    goto finish_ok;
+    return AST_OK;
 
   // Normalise arguments.
   ast_t* positional = ast_childidx(ast, 1);
@@ -4777,7 +4738,56 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
     return AST_ERROR;
   }
 
-finish_ok:
+  return AST_OK;
+}
+
+ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
+{
+  ast_t* ast = *astp;
+  ast_t* lhs = ast_child(ast);
+
+  if(ast_has_annotation(ast, PRE_VISITED_PARTIAL_APP_ANNOTATION, opt->strtab))
+    return (((ast_type(ast) != NULL) && is_typecheck_error(ast_type(ast))) ||
+      is_typecheck_error(ast_type(lhs))) ? AST_ERROR : AST_OK;
+
+  // Constructor-path shapes: the LHS is rooted at an unqualified TYPEREF.
+  infer_names_t ctor_names = {0};
+  ast_t* typeref = constructor_path_typeref(lhs, &ctor_names);
+
+  if(typeref != NULL)
+  {
+    ast_result_t cr = constructor_path_infer(opt, ast, typeref, &ctor_names);
+
+    if(cr != AST_OK)
+      return cr;
+  }
+
+  // The arguments run before the receiver, except those of an infix operator.
+  if(!ast_has_annotation(ast, INFIX_BINOP_ANNOTATION, opt->strtab) &&
+    (this_may_become_complete(opt, lhs, ast_childidx(ast, 1)) ||
+    this_may_become_complete(opt, lhs, ast_childidx(ast, 2))) &&
+    !visit_args_before_receiver(opt, ast))
+    return AST_FATAL;
+
+  // Type the LHS.
+  ast_result_t r = ast_visit(&lhs, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+
+  // Re-read in case expr_dot/expr_tilde replaced the child.
+  lhs = ast_child(ast);
+
+  if(r == AST_FATAL)
+    return AST_FATAL;
+
+  if(r == AST_ERROR || is_typecheck_error(ast_type(lhs)))
+    return AST_ERROR;
+
+  mark_args_with_own_type(opt, ast);
+
+  ast_result_t ir = infer_call_typeargs(opt, ast, lhs);
+
+  if(ir != AST_OK)
+    return ir;
+
   // If arguments were reordered into parameter order during normalisation,
   // visit any remaining arguments in written evaluation order before ast_visit
   // traverses `positional` in parameter order.
