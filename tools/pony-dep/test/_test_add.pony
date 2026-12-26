@@ -268,6 +268,7 @@ actor \nodoc\ _TestArchiveListener is TCPListenerActor
   let _expected_hash: String val
   let _config_path: String val
   let _dep_name: String val
+  let _url_host: String val
   embed _servers: Array[_TestArchiveServer] = Array[_TestArchiveServer]
 
   new create(
@@ -276,7 +277,9 @@ actor \nodoc\ _TestArchiveListener is TCPListenerActor
     archive: Array[U8] val,
     expected_hash: String val,
     config_path: String val,
-    dep_name: String val)
+    dep_name: String val,
+    host: String val = "127.0.0.1",
+    url_host: String val = "127.0.0.1")
   =>
     _h = h
     _auth = auth
@@ -284,8 +287,8 @@ actor \nodoc\ _TestArchiveListener is TCPListenerActor
     _expected_hash = expected_hash
     _config_path = config_path
     _dep_name = dep_name
-    _tcp_listener =
-      TCPListener(TCPListenAuth(h.env.root), "127.0.0.1", "0", this)
+    _url_host = url_host
+    _tcp_listener = TCPListener(TCPListenAuth(h.env.root), host, "0", this)
 
   fun ref _listener(): TCPListener =>
     _tcp_listener
@@ -297,7 +300,7 @@ actor \nodoc\ _TestArchiveListener is TCPListenerActor
 
   fun ref _on_listening() =>
     let port = _tcp_listener.local_address().port().string()
-    let url: String val = "http://127.0.0.1:" + port + "/pkg.par"
+    let url: String val = "http://" + _url_host + ":" + port + "/pkg.par"
     let work_dir = dep.ConfigPath.dir(_config_path)
     dep.Add.from_config_path(
       _h.env,
@@ -391,4 +394,34 @@ class \nodoc\ iso _TestAddNestedConfigPath is UnitTest
     let listener =
       _TestArchiveListener(
         h, auth, archive, expected_hash, config_path, dep_name)
+    h.dispose_when_done(listener)
+
+class \nodoc\ iso _TestAddFromIPv6Address is UnitTest
+  fun name(): String => "Add succeeds with an IPv6 address in the URL"
+
+  fun apply(h: TestHelper) ? =>
+    if DNS.ip6(DNSAuth(h.env.root), "::1", "0").size() == 0 then
+      h.log("no IPv6 on this machine")
+      return
+    end
+
+    let auth = FileAuth(h.env.root)
+    let tmp = _TestHelper.tmp_dir(h)?
+    h.dispose_when_done(_TestPathCleanup(recover val [tmp.path] end))
+
+    (let archive, let expected_hash) =
+      _TestArchiveBuilder.build(auth, tmp.path)?
+    let config_path: String val = Path.join(tmp.path.path, "dep.conf")
+
+    h.long_test(10_000_000_000)
+    let listener =
+      _TestArchiveListener(
+        h,
+        auth,
+        archive,
+        expected_hash,
+        config_path,
+        "ipv6-dep",
+        "::1",
+        "[::1]")
     h.dispose_when_done(listener)
