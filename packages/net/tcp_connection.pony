@@ -669,20 +669,17 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _hard_close_cleanup() =>
     """
-    Common teardown for hard-closing an established connection. Cancels any
-    remaining Happy Eyeballs straggler events, gives every pending token its
-    terminal callback, clears pending buffers, cancels all timers,
-    unsubscribes the event, releases the fd (see `_close_event_fd` — closed
-    here on POSIX, deferred to the unsubscribe REMOVE on Windows), and
-    disposes SSL. Order is load-bearing: inflight cancel before own-event
-    unsubscribe, timer cancel before event unsubscribe, SSL dispose after the
-    fd is released.
+    Common teardown for hard-closing an established connection. Gives every
+    pending token its terminal callback, clears pending buffers, cancels all
+    timers, unsubscribes the event, releases the fd (see `_close_event_fd` —
+    closed here on POSIX, deferred to the unsubscribe REMOVE on Windows), and
+    disposes SSL. Order is load-bearing: timer cancel before event unsubscribe,
+    SSL dispose after the fd is released.
 
     Runs with `_state` already `_Closed`: the `_hard_close_*` methods set it
     before calling this, so the callbacks this fires (and any re-entrant call
     the application makes from them) see a closed connection.
     """
-    _cancel_inflight_events()
     // Split the queue on the same completion test `_fire_completed_sends`
     // uses. A hard close can land partway through that method's reporting
     // loop -- it fires `_on_sent` for one token, and the application closes
@@ -1046,18 +1043,15 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   fun ref _initiate_shutdown() =>
     """
     Send FIN to the peer, but only once there is nothing left to send ahead of
-    it: no inflight connection attempts, no queued writes, and no pending TLS
-    close_notify. Idempotent — sends FIN at most once. `hard_close()` is the
-    non-graceful path and still drops queued writes.
+    it: no queued writes, and no pending TLS close_notify. Idempotent — sends
+    FIN at most once. `hard_close()` is the non-graceful path and still drops
+    queued writes.
 
     The TLS guard blocks FIN until close_notify has been sent.
     `_close_notify_then_shutdown()` sends the alert when the write queue
     drains, then calls back into this method for FIN.
     """
-    if _shutdown or
-      _has_inflight_events() or
-      _has_pending_writes()
-    then
+    if _shutdown or _has_pending_writes() then
       return
     end
 
@@ -1845,10 +1839,13 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   fun ref _establish_connection(event: AsioEventID, fd: U32) =>
     """
     Called by _ClientConnecting when a Happy Eyeballs connection succeeds.
-    Promotes the event to the connection's own event, transitions to the
-    appropriate state, and sets up the connection for I/O.
+    Promotes the event to the connection's own event, cancels the other
+    attempts, transitions to the appropriate state, and sets up the connection
+    for I/O.
     """
     _remove_inflight_event(event)
+    // An attempt to an address that doesn't answer lasts for minutes.
+    _cancel_inflight_events()
     _event = event
     _fd = fd
     _set_writeable()
@@ -1921,8 +1918,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _straggler_cleanup(event: AsioEventID) =>
     """
-    Clean up a Happy Eyeballs straggler event after the winner has been
-    chosen. Unsubscribes the event and closes the fd.
+    Clean up a Happy Eyeballs attempt that isn't wanted any more, because
+    another one connected or because of a `close()` during connecting.
+    Unsubscribes the event and closes the fd. Does nothing if the attempt was
+    already cancelled.
     """
     _remove_inflight_event(event)
     _asio_ops().unsubscribe(event)
@@ -1930,9 +1929,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _cancel_inflight_events() =>
     """
-    Unsubscribe and close all tracked inflight connecting events. Called
-    during hard close to cancel pending OS connect attempts whose ASIO
-    events have not yet delivered a message to this actor.
+    Unsubscribe and close all tracked inflight connecting events. Called when
+    one attempt has connected, and during hard close, to cancel pending OS
+    connect attempts. A readiness message that is already on its way for one of
+    them has no effect.
     """
     for ev in _inflight_events.values() do
       if not ev.is_null() then
