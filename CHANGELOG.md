@@ -724,6 +724,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add an `AST` method for the `^` and `!` on a whole viewpoint type ([PR #8588](https://github.com/ponylang/ponyc/pull/8588))
 - Allow a capability set without a type in a type parameter's constraint ([PR #8774](https://github.com/ponylang/ponyc/pull/8774))
 - Allow a capability set without a type in an iftype condition ([PR #8805](https://github.com/ponylang/ponyc/pull/8805))
+- Allow FFI calls in the default methods of traits and interfaces ([PR #8982](https://github.com/ponylang/ponyc/pull/8982))
 
 ### Changed
 
