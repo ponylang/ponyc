@@ -31,6 +31,7 @@ actor \nodoc\ Main is TestList
     test(_TestArrayCompactMinAlloc)
     test(_TestArrayCreateMinAlloc)
     test(_TestArrayConcat)
+    test(_TestArrayConcatIteratorChangesArray)
     test(_TestArrayFind)
     test(_TestArrayFromCPointer)
     test(_TestArrayCopyFrom)
@@ -2038,6 +2039,72 @@ class \nodoc\ iso _TestArrayConcat is UnitTest
     h.assert_eq[String]("two", a(1)?)
     h.assert_eq[String]("three", a(2)?)
     h.assert_eq[String]("five", a(3)?)
+
+class \nodoc\ iso _TestArrayConcatIteratorChangesArray is UnitTest
+  """
+  An iterator can change the array that Array.concat adds its elements to.
+  """
+  fun name(): String => "builtin/Array.concat.iterator_changes_array"
+
+  fun apply(h: TestHelper) =>
+    let compacting = _concat(h, {(a, n) => if n == 0 then a.compact() end })
+    h.assert_array_eq[U8](Array[U8].init('X', 64), compacting, "compact")
+
+    let growing = _concat(h, {(a, n) => if n < 64 then a.push('P') end })
+    h.assert_eq[USize](128, growing.size(), "push")
+    h.assert_eq[USize](64, _count(growing, 'X'), "push")
+    h.assert_eq[USize](64, _count(growing, 'P'), "push")
+
+    let shrinking =
+      _concat(h, {(a, n) => if n == 32 then a.clear(); a.compact() end })
+    h.assert_array_eq[U8](Array[U8].init('X', 32), shrinking, "clear")
+
+    // The array's own iterator doesn't end while the array grows.
+    let own: Array[U8] = [1; 2; 3]
+    own.concat(own.values(), 0, 5)
+    h.assert_array_eq[U8]([1; 2; 3; 1; 2; 3; 1; 2], own, "own values")
+
+  fun _concat(
+    h: TestHelper,
+    change: {(Array[U8], USize)} val)
+    : Array[U8]
+  =>
+    let array = Array[U8]
+    let iterator = _ArrayChangingIterator(array, change)
+    array.concat(iterator, 0, 64)
+    for other in iterator.others.values() do
+      h.assert_eq[USize](other.size(), _count(other, 'N'), "another array")
+    end
+    array
+
+  fun _count(array: Array[U8], value: U8): USize =>
+    var count: USize = 0
+    for element in array.values() do
+      if element == value then count = count + 1 end
+    end
+    count
+
+class \nodoc\ _ArrayChangingIterator is Iterator[U8]
+  """
+  Calls `change` with the array and the index before it returns each element,
+  and then makes other arrays, which can get memory that the array gave up.
+  """
+  let _array: Array[U8]
+  let _change: {(Array[U8], USize)} val
+  let others: Array[Array[U8]] = Array[Array[U8]]
+  var _index: USize = 0
+
+  new create(array: Array[U8], change: {(Array[U8], USize)} val) =>
+    _array = array
+    _change = change
+
+  fun ref has_next(): Bool =>
+    true
+
+  fun ref next(): U8 =>
+    _change(_array, _index = _index + 1)
+    others.push(Array[U8].init('N', 32))
+    'X'
 
 class \nodoc\ iso _TestArraySlice is UnitTest
   """
