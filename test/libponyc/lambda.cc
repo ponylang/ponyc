@@ -15567,7 +15567,7 @@ TEST_F(LambdaTest, EqAndNeNamesDontClashWithCompilerMadePrimitives)
 TEST_F(LambdaTest, AliasesDontClashWithNamesTheCompilerMade)
 {
   // A trait, because a type with a `create` can't be in a file that has an
-  // alias with that name. The test builtin has no SourceLoc.
+  // alias with that name.
   for(const char* alias : {"create", "cREATE", "file", "line", "pos",
     "type_name", "method_name", "mETHOD_NAME"})
   {
@@ -15576,7 +15576,7 @@ TEST_F(LambdaTest, AliasesDontClashWithNamesTheCompilerMade)
     {
       TearDown();
       SetUp();
-      set_builtin(NULL);
+      add_source_loc_to_builtin();
       std::string src = std::string("use ") + alias + " = \"builtin\"\n"
         "trait T\n"
         "  fun f(loc: SourceLoc = __loc) => None\n"
@@ -17306,8 +17306,8 @@ TEST_F(LambdaTest, NestedLiteralCallsItsOwnEqBesideAnEqMethodOutside)
       "{(): Bool => (x == 1) and object fun g(): Bool => %(this) end.g()}()",
       "{(): Bool => (x == 1) and {(): Bool => %(this)}()}()",
       "{()(x): Bool => {(): Bool => %(this)}()}()",
-      "object let y: U8 = x be g() => {(): Bool => %(this)}() end; true",
-      "{(): Bool => object let y: U8 = 1 fun g(): Bool => "
+      "object let y: U64 = x be g() => {(): Bool => %(this)}() end; true",
+      "{(): Bool => object let y: U64 = 1 fun g(): Bool => "
         "{(): Bool => %(this)}() end.g()}()"})
     {
       for(const char* name : {"eq", "ne"})
@@ -17317,12 +17317,11 @@ TEST_F(LambdaTest, NestedLiteralCallsItsOwnEqBesideAnEqMethodOutside)
         SCOPED_TRACE(type + code);
 
         std::string src = std::string(type) +
-          "  fun f(x: U8): Bool =>\n"
+          "  fun f(x: U64): Bool =>\n"
           "    " + code + "\n";
 
         TearDown();
         SetUp();
-        set_builtin(NULL);
         DO(test_compile(src.c_str(), "verify"));
       }
     }

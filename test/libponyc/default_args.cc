@@ -157,7 +157,7 @@ TEST_F(DefaultArgsTest, SubtypeKeepsTheKindOfDefaultArgument)
       SCOPED_TRACE(std::string("super") + kinds[super] + ", sub" + kinds[sub]);
       TearDown();
       SetUp();
-      set_builtin(NULL);
+      add_source_loc_to_builtin();
       std::string src = override_program(kinds[super], kinds[sub], "");
 
       // A supertype without a default lets no call omit the argument.
@@ -171,7 +171,7 @@ TEST_F(DefaultArgsTest, SubtypeKeepsTheKindOfDefaultArgument)
 
       TearDown();
       SetUp();
-      set_builtin(NULL);
+      add_source_loc_to_builtin();
       src = override_program(kinds[super], kinds[sub], " is T");
 
       if((super == 0) || (super == sub))
@@ -324,7 +324,7 @@ TEST_F(DefaultArgsTest, OmittedArgumentWithTwoKindsOfDefault)
     SCOPED_TRACE(type);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     std::string src =
       "primitive L\n"
       "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
@@ -356,7 +356,7 @@ TEST_F(DefaultArgsTest, OmittedArgumentThroughUnionWithEachKind)
     SCOPED_TRACE(type);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     std::string src =
       "primitive L\n"
       "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
@@ -662,7 +662,7 @@ TEST_F(DefaultArgsTest, KindOfMemberThatTheReceiverRulesOutDoesNotCount)
     SCOPED_TRACE(type);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     std::string src =
       "primitive L\n"
       "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
@@ -696,7 +696,7 @@ TEST_F(DefaultArgsTest, SpecializationWithAnotherKindOfDefaultArgument)
     SCOPED_TRACE(loc);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     std::string one = loc ? "__loc" : "L.loc()";
     std::string other = loc ? "L.loc()" : "__loc";
     std::string src =
@@ -743,7 +743,7 @@ TEST_F(DefaultArgsTest, SpecializationOfSupertypeKeepsItsKindOfDefault)
     SCOPED_TRACE(c.methods);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     std::string src =
       "trait val Bar\n"
       "primitive L\n"
@@ -830,7 +830,7 @@ TEST_F(DefaultArgsTest, SpecializationWhoseGuardHoldsWithAnotherKindOfDefault)
     "primitive P[A: Any val]\n"
     "  fun apply(s: S[A]) => s.f()";
 
-  set_builtin(NULL);
+  add_source_loc_to_builtin();
   TEST_ERRORS_1(src, "not enough arguments");
 }
 

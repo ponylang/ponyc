@@ -7765,7 +7765,7 @@ TEST_F(OverlapTest, DefaultArgumentsOfAnotherKind)
     SCOPED_TRACE(std::string("own") + c.own + ", needed" + c.needed);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     std::string src =
       "primitive L\n"
       "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"

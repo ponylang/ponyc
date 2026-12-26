@@ -1061,31 +1061,24 @@ TEST_F(IsectCallTest, TwoTypeParametersNarrowedToOneType)
 TEST_F(IsectCallTest, LiteralsAndValuesOfANarrowedTypeParameter)
 {
   // T is one of the numeric types in each branch, so a literal has type T.
-  set_builtin(NULL);
+  std::string src = "primitive P\n";
+  int count = 0;
 
   for(const char* constraint : {"(Integer[T] val & Int)",
     "(Int & Integer[T] val)"})
   {
     for(const char* body : {"x.addc(y)", "x.addc(1)", "(x + y, true)",
       "(x + 1, true)"})
-    {
-      std::string src = std::string("primitive P\n  fun g[T: ") + constraint +
+      src += "  fun g" + std::to_string(count++) + "[T: " + constraint +
         "](x: T, y: T): (T, Bool) => " + body + "\n";
-      SCOPED_TRACE(src);
-      TearDown();
-      SetUp();
-      set_builtin(NULL);
-      TEST_COMPILE(src.c_str());
-    }
   }
 
-  TearDown();
-  SetUp();
+  src += "  fun abs[T: (SignedInteger[T, U] val & (I8 | U8 | I16)),\n"
+    "    U: UnsignedInteger[U] val](x: T): U => x.abs()\n";
+
+  // The test builtin has no Integer or SignedInteger.
   set_builtin(NULL);
-  TEST_COMPILE(
-    "primitive P\n"
-    "  fun g[T: (SignedInteger[T, U] val & (I8 | U8 | I16)),\n"
-    "    U: UnsignedInteger[U] val](x: T): U => x.abs()\n");
+  TEST_COMPILE(src.c_str());
 }
 
 TEST_F(IsectCallTest, BranchWithoutAnAnswerIsAnError)

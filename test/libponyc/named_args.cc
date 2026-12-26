@@ -1039,7 +1039,7 @@ TEST_F(NamedArgsTest, DefaultLocationDoesNotRuleOutAMember)
     "  fun f(b: U8, a: U8, l: String)\n"
     "primitive P\n  fun apply(x: (I1 & I2)) => x.f(where a = 1, b = 2)\n";
 
-  set_builtin(NULL);
+  add_source_loc_to_builtin();
   DO(test_error(src, "expr"));
   errormsg_t* e = errors_get_first(opt.check.errors);
   ASSERT_NE((void*)NULL, e);
@@ -1062,7 +1062,7 @@ TEST_F(NamedArgsTest, DefaultLocationForMemberWithAnotherType)
       "primitive P\n  fun apply(x: " + std::string(type) +
       ") => x.f(where b = 1, a = 2)\n";
 
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     DO(test_compile(src.c_str(), "expr"));
   }
 }

@@ -54,6 +54,11 @@ protected:
   // used
   void set_builtin(const char* src);
 
+  // Adds SourceLoc, the type of `__loc`, to the default builtin source. Use
+  // this for a test that needs nothing else from the real builtin module,
+  // which takes much longer to compile.
+  void add_source_loc_to_builtin();
+
   // The builtin package source the tests use by default.
   static const char* default_builtin();
 
@@ -199,6 +204,7 @@ protected:
 
 private:
   const char* _builtin_src;
+  std::string _extended_builtin;
   const char* _first_pkg_path;
   std::vector<ast_t*> _typeexprs;
 

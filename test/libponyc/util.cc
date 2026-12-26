@@ -420,6 +420,18 @@ void PassTest::set_builtin(const char* src)
   _builtin_src = src;
 }
 
+void PassTest::add_source_loc_to_builtin()
+{
+  _extended_builtin = std::string(_builtin) +
+    "interface val SourceLoc\n"
+    "  fun file(): String\n"
+    "  fun type_name(): String\n"
+    "  fun method_name(): String\n"
+    "  fun line(): USize\n"
+    "  fun pos(): USize\n";
+  _builtin_src = _extended_builtin.c_str();
+}
+
 
 void PassTest::add_module(const char* path, const char* src)
 {
