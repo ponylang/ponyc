@@ -50,7 +50,7 @@ class ref _Aggregator
         else max_t / nspi
         end
       itrs' = (itrs' + (itrs' / 5)).min(iterations * 100).max(iterations + 1)
-      _round_up(itrs')
+      _round_up(itrs').min(max_i)
     else
       iterations = iterations.min(max_i)
       None
@@ -58,7 +58,7 @@ class ref _Aggregator
 
   fun _round_up(x: U64): U64 =>
     """
-    Round x up to a number of the form [1^x, 2^x, 3^x, 5^x].
+    Round x up to 1, 2, 3 or 5 times a power of 10.
     """
     let base = _round_down_10(x)
     if x <= base then
