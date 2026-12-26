@@ -31,6 +31,7 @@ class Iter[A] is Iterator[A]
           end
 
         fun ref next(): A ? =>
+          if not has_next() then error end
           match _value = _None
           | let a: A => a
           else error
@@ -186,15 +187,10 @@ class Iter[A] is Iterator[A]
           end
 
         fun ref next(): A! ? =>
+          if not has_next() then error end
           match _next = _None
           | let a: A! => a
-          else
-            if _iter.has_next() then
-              _find_next()
-              next()?
-            else
-              error
-            end
+          else error
           end
       end)
 
@@ -236,16 +232,10 @@ class Iter[A] is Iterator[A]
           end
 
         fun ref next(): B ? =>
+          if not has_next() then error end
           match _next = _None
-          | let b: B =>
-            consume b
-          else
-            if _iter.has_next() then
-              _find_next()
-              next()?
-            else
-              error
-            end
+          | let b: B => consume b
+          else error
           end
       end)
 
@@ -407,6 +397,11 @@ class Iter[A] is Iterator[A]
                 let cur_value: A! = _iter.next()?
                 let cur_hash: USize = H.hash(cur_value)
                 match \exhaustive\ _prev_value
+                | _None =>
+                  _prev_value = cur_value
+                  _prev_hash = cur_hash
+                  _next = cur_value
+                  return
                 | let prev_value: A! =>
                   if (_prev_hash == cur_hash) and
                     H.eq(prev_value, cur_value)
@@ -418,11 +413,6 @@ class Iter[A] is Iterator[A]
                     _next = cur_value
                     return
                   end
-                | _None =>
-                  _prev_value = cur_value
-                  _prev_hash = cur_hash
-                  _next = cur_value
-                  return
                 end
               end
             end
@@ -442,15 +432,10 @@ class Iter[A] is Iterator[A]
           end
 
         fun ref next(): A! ? =>
+          if not has_next() then error end
           match _next = _None
           | let a: A! => a
-          else
-            if _iter.has_next() then
-              _find_next()
-              next()?
-            else
-              error
-            end
+          else error
           end
       end)
 
@@ -914,15 +899,10 @@ class Iter[A] is Iterator[A]
           end
 
         fun ref next(): A! ? =>
+          if not has_next() then error end
           match _next = _None
           | let a: A! => a
-          else
-            if _iter.has_next() then
-              _find_next()
-              next()?
-            else
-              error
-            end
+          else error
           end
       end)
 
@@ -980,10 +960,10 @@ class Iter[A] is Iterator[A]
           end
 
         fun ref next(): A! ? =>
+          if not has_next() then error end
           match _next = _None
           | let a: A! => a
-          else
-            if _try_next() then next()? else error end
+          else error
           end
 
         fun ref _try_next(): Bool =>
@@ -1054,15 +1034,10 @@ class Iter[A] is Iterator[A]
           end
 
         fun ref next(): A! ? =>
+          if not has_next() then error end
           match _next = _None
           | let a: A! => a
-          else
-            if _iter.has_next() then
-              _find_next()
-              next()?
-            else
-              error
-            end
+          else error
           end
       end)
 

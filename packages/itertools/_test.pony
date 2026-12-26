@@ -62,6 +62,7 @@ actor \nodoc\ Main is TestList
     test.property(_IterUniqueProperty)
     test(_TestIterUniqueDeepPath)
     test(_TestIterUniqueEdgeCases)
+    test(_TestIterAnyElement)
     test(_TestIterZip)
     test(_TestIterZipCapabilities)
 
