@@ -31,6 +31,19 @@ primitive \nodoc\ _CleanTestHelper
       .> print(content)
       .dispose()
 
+  fun write_packages(
+    auth: FileAuth,
+    packages: Array[(String, String)])
+    ?
+  =>
+    """
+    Writes a package with one file for each directory and source.
+    """
+    for (dir, source) in packages.values() do
+      make_dir(auth, dir)?
+      write_pony_file(auth, dir, source)?
+    end
+
   fun make_dir(auth: FileAuth, path: String) ? =>
     let fp = FilePath(auth, path)
     if not fp.mkdir() then error end
@@ -384,6 +397,219 @@ class \nodoc\ _TestCleanUnparseableSourceFails is UnitTest
       h.assert_true(e.message.contains("cannot parse"))
     else
       h.fail("expected CleanFailed")
+    end
+    tmp.dispose()
+
+class \nodoc\ _TestCleanSubpackageRefsKept is UnitTest
+  """
+  A package below src, and one below a placed dependency, keep what they
+  reference. A path into a dependency keeps the dependency.
+  """
+
+  fun name(): String => "Clean keeps directories that subpackages reference"
+
+  fun apply(h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    let tmp = _TestHelper.tmp_dir(h)?
+    let src = Path.join(tmp.path.path, "src")
+    let ext = Path.join(tmp.path.path, "ext")
+
+    _CleanTestHelper.write_packages(
+      auth,
+      [ (Path.join(src, "a"), "primitive Placeholder")
+        (Path.join(src, "a/b"), "use \"ext:one\"\nprimitive Placeholder")
+        (Path.join(ext, "one"), "primitive Placeholder")
+        (Path.join(ext, "one/c"), "use \"ext:two/d\"\nprimitive Placeholder")
+        (Path.join(ext, "two"), "primitive Placeholder")
+        (Path.join(ext, "two/d"), "primitive Placeholder")
+        (Path.join(ext, "stale"), "use \"ext:stale2\"\nprimitive Placeholder")
+        (Path.join(ext, "stale2"), "primitive Placeholder") ])?
+
+    match dep.Clean(auth, src, ext, _CleanTestHelper.packages_path(h))
+    | let removed: Array[String val] val =>
+      h.assert_array_eq_unordered[String](["stale"; "stale2"], removed)
+    | let e: dep.CleanFailed => h.fail(e.message)
+    else
+      h.fail("expected success")
+    end
+    tmp.dispose()
+
+class \nodoc\ _TestCleanFollowsLinksInSource is UnitTest
+  """
+  The compiler reads a source file and a package through a link, so what they
+  reference is live. A link back to src doesn't keep clean from ending.
+  """
+
+  fun name(): String => "Clean follows links in the source directory"
+
+  fun apply(h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    let tmp = _TestHelper.tmp_dir(h)?
+    let src = Path.join(tmp.path.path, "src")
+    let ext = Path.join(tmp.path.path, "ext")
+    let file = Path.join(tmp.path.path, "file")
+    let package = Path.join(tmp.path.path, "package")
+
+    _CleanTestHelper.write_packages(
+      auth,
+      [ (Path.join(src, "sub"), "primitive Placeholder")
+        (file, "use \"ext:one\"\nprimitive Placeholder")
+        (package, "use \"ext:two\"\nprimitive Placeholder")
+        (Path.join(ext, "one"), "primitive Placeholder")
+        (Path.join(ext, "two"), "primitive Placeholder")
+        (Path.join(ext, "stale"), "primitive Placeholder") ])?
+
+    // Creating a link needs extra rights on Windows.
+    ifdef not windows then
+      for (target, link) in
+        [ (Path.join(file, "main.pony"), Path.join(src, "link.pony"))
+          (package, Path.join(src, "package"))
+          (src, Path.join(src, "again"))
+          (Path.join(tmp.path.path, "nothing"), Path.join(src, "gone"))
+        ].values()
+      do
+        h.assert_true(FilePath(auth, target).symlink(FilePath(auth, link)))
+      end
+
+      match dep.Clean(auth, src, ext, _CleanTestHelper.packages_path(h))
+      | let removed: Array[String val] val =>
+        h.assert_array_eq_unordered[String](["stale"], removed)
+      | let e: dep.CleanFailed => h.fail(e.message)
+      else
+        h.fail("expected success")
+      end
+    end
+    tmp.dispose()
+
+class \nodoc\ _TestCleanIgnoresUnreachableExtInSource is UnitTest
+  """
+  With ext below src, what an unreferenced dependency references isn't live.
+  """
+
+  fun name(): String => "Clean doesn't count ext as source"
+
+  fun apply(h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    let tmp = _TestHelper.tmp_dir(h)?
+    let src = Path.join(tmp.path.path, "src")
+    let ext = Path.join(src, "ext")
+
+    _CleanTestHelper.write_packages(
+      auth,
+      [ (src, "use \"ext:live\"\nprimitive Placeholder")
+        (Path.join(ext, "live"), "primitive Placeholder")
+        (Path.join(ext, "stale"), "use \"ext:stale2\"\nprimitive Placeholder")
+        (Path.join(ext, "stale2"), "primitive Placeholder") ])?
+
+    match dep.Clean(auth, src, ext, _CleanTestHelper.packages_path(h))
+    | let removed: Array[String val] val =>
+      h.assert_array_eq_unordered[String](["stale"; "stale2"], removed)
+    | let e: dep.CleanFailed => h.fail(e.message)
+    else
+      h.fail("expected success")
+    end
+    tmp.dispose()
+
+class \nodoc\ _TestCleanUnparseableSubpackageRefsKept is UnitTest
+  """
+  If a package below src or one of a dependency doesn't parse, what it names
+  after `ext:` is kept.
+  """
+
+  fun name(): String => "Clean keeps what unparseable packages name"
+
+  fun apply(h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    let tmp = _TestHelper.tmp_dir(h)?
+    let src = Path.join(tmp.path.path, "src")
+    let ext = Path.join(tmp.path.path, "ext")
+
+    _CleanTestHelper.write_packages(
+      auth,
+      [ (src, "primitive Placeholder")
+        (Path.join(src, "bad"), "use \"ext:one/x\" this is not valid pony")
+        (Path.join(ext, "one/bad"), "use \"ext:two/x\" this is not valid pony")
+        (Path.join(ext, "two"), "primitive Placeholder")
+        (Path.join(ext, "stale"), "primitive Placeholder") ])?
+
+    match dep.Clean(auth, src, ext, _CleanTestHelper.packages_path(h))
+    | let removed: Array[String val] val =>
+      h.assert_array_eq_unordered[String](["stale"], removed)
+    | let e: dep.CleanFailed => h.fail(e.message)
+    else
+      h.fail("expected success")
+    end
+    tmp.dispose()
+
+class \nodoc\ _TestCleanUnreadableDirectoryFails is UnitTest
+  """
+  Nothing says what a package that can't be read references, so nothing is
+  removed.
+  """
+
+  fun name(): String => "Clean fails when a source subpackage can't be read"
+
+  fun apply(h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    let tmp = _TestHelper.tmp_dir(h)?
+    let src = Path.join(tmp.path.path, "src")
+    let ext = Path.join(tmp.path.path, "ext")
+
+    _CleanTestHelper.write_packages(
+      auth,
+      [ (src, "primitive Placeholder")
+        (Path.join(src, "sub"), "use \"ext:one\"\nprimitive Placeholder")
+        (Path.join(ext, "one"), "primitive Placeholder") ])?
+
+    let mode: FileMode ref = FileMode .> private()
+    mode.owner_read = false
+    mode.owner_write = false
+    mode.owner_exec = false
+    let sub = FilePath(auth, Path.join(src, "sub"))
+    sub.chmod(mode)
+
+    // Windows doesn't have these rights, and root can read everything.
+    if try Directory(sub)?.dispose(); false else true end then
+      match dep.Clean(auth, src, ext, _CleanTestHelper.packages_path(h))
+      | let e: dep.CleanFailed =>
+        h.assert_true(e.message.contains("cannot read"), e.message)
+      else
+        h.fail("expected CleanFailed")
+      end
+      h.assert_true(FilePath(auth, Path.join(ext, "one")).exists())
+    end
+
+    mode.owner_read = true
+    mode.owner_write = true
+    mode.owner_exec = true
+    sub.chmod(mode)
+    tmp.dispose()
+
+class \nodoc\ _TestCleanSourceInExtFails is UnitTest
+  """
+  Clean could remove the source itself.
+  """
+
+  fun name(): String => "Clean fails when the source directory is in ext"
+
+  fun apply(h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    let tmp = _TestHelper.tmp_dir(h)?
+    let src = Path.join(tmp.path.path, "src")
+    let ext = Path.join(tmp.path.path, "ext")
+
+    _CleanTestHelper.write_packages(
+      auth,
+      [ (src, "primitive Placeholder") ])?
+
+    for bad_ext in [src; tmp.path.path].values() do
+      match dep.Clean(auth, src, bad_ext, _CleanTestHelper.packages_path(h))
+      | let e: dep.CleanFailed =>
+        h.assert_true(e.message.contains("in the ext directory"), e.message)
+      else
+        h.fail("expected CleanFailed")
+      end
+      h.assert_true(FilePath(auth, src).exists())
     end
     tmp.dispose()
 
