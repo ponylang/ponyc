@@ -38,19 +38,9 @@ actor _RunSync is _Runner
     else
       try
         _bench.before_iteration()?
-        let s =
-          ifdef x86 then
-            Time.perf_begin()
-          else
-            Time.nanos()
-          end
+        let s = Time.nanos()
         _bench()?
-        let e =
-          ifdef x86 then
-            Time.perf_end()
-          else
-            Time.nanos()
-          end
+        let e = Time.nanos()
         _bench.after_iteration()?
         _run_iteration(n + 1, a + (e - s))
       else
