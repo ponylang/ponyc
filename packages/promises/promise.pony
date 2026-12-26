@@ -224,7 +224,11 @@ actor Promise[A: Any #share]
           let rejected' = r = RejectAlways[Promise[B]]
 
           try
-            (consume rejected').apply()?
+            let inner = (consume rejected').apply()?
+
+            inner.next[None](
+              {(fulfilled: B) => p(fulfilled) },
+              {()? => p.reject(); error })
           else
             p.reject()
           end
