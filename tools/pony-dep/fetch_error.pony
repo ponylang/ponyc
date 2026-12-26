@@ -6,8 +6,8 @@ primitive FetchInvalidURL
 
 primitive FetchConnectionFailed
   """
-  A network-level failure: DNS, TCP, SSL, timeout, redirect error, or
-  HTTP parse error.
+  A network-level failure: DNS, TCP, SSL, timeout, a connection that closed
+  before the download finished, redirect error, or HTTP parse error.
   """
 
 primitive FetchHTTPError
