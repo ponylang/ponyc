@@ -197,9 +197,7 @@ protected:
   virtual void SetUp()
   {
     original = std::filesystem::current_path();
-    dir = original / "builtin_path_test";
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directory(dir);
+    dir = make_test_dir((original / "builtin_path_test").string());
 
     // The search paths depend on where the test executable is, so find them
     // before the current directory changes.

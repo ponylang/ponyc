@@ -5,6 +5,7 @@
 #include <platform.h>
 
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 #include <ast/ast.h>
@@ -31,6 +32,10 @@
 extern "C" {
 void Main_runtime_override_defaults_oo(void* opt);
 }
+
+/// Creates a directory with a name that starts with `prefix`, and returns its
+/// path. No other test has it, also not one in another process.
+std::string make_test_dir(const std::string& prefix);
 
 class PassTest : public testing::Test
 {

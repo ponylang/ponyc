@@ -59,10 +59,7 @@ protected:
   virtual void SetUp()
   {
     PassTest::SetUp();
-    dir = testing::TempDir() + "ponyc_export_names_" +
-      testing::UnitTest::GetInstance()->current_test_info()->name();
-    remove_dir();
-    ASSERT_TRUE(std::filesystem::create_directory(dir));
+    dir = make_test_dir(testing::TempDir() + "ponyc_export_names");
     ASSERT_TRUE(std::filesystem::create_directory(dir + "/out"));
     output = dir + "/out";
     opt.output = output.c_str();
@@ -71,11 +68,7 @@ protected:
   virtual void TearDown()
   {
     PassTest::TearDown();
-    remove_dir();
-  }
 
-  void remove_dir()
-  {
     std::error_code error;
     std::filesystem::remove_all(dir, error);
     EXPECT_FALSE(error) << error.message();
