@@ -10,8 +10,9 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
 
   Supports both HTTP and HTTPS with automatic redirect following. The archive
   is buffered in memory, decoded, and extracted to the output directory.
-  Reports success or failure through a `FetchNotify`. Fails if no data
-  arrives for 60 seconds during an active download.
+  Reports success or failure through a `FetchNotify`, once. Fails if the
+  connection closes too early, or if no data arrives for 60 seconds during an
+  active download.
   """
   let _env: Env
   let _notify: FetchNotify
@@ -21,7 +22,7 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
   var _collector: http.ResponseCollector = http.ResponseCollector
   var _request_path: String val = "/"
   var _timeout_timer: (Timer tag | None) = None
-  var _timed_out: Bool = false
+  var _reported: Bool = false
 
   new create(env: Env, notify: FetchNotify, url: String, output_dir: String) =>
     _env = env
@@ -83,7 +84,8 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
     end
 
     let tcp_auth = TCPConnectAuth(env.root)
-    let config = http.ClientConnectionConfig
+    // The connection's own idle timeout would only close it, without a reason.
+    let config = http.ClientConnectionConfig(where idle_timeout' = None)
 
     let conn =
       if secure then
@@ -121,6 +123,7 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
             http.HTTPClientConnection.ssl(
               tcp_auth, ssl_ctx, o.host, o.port, client, config)
           else
+            client._fail(FetchConnectionFailed, "SSL initialization failed")
             http.HTTPClientConnection.none()
           end
         else
@@ -149,14 +152,28 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
     end
     _timeout_timer = None
 
-  be _idle_timeout() =>
-    if _timed_out then return end
-    _timed_out = true
+  fun ref _fail(kind: FetchErrorKind, message: String val) =>
+    """
+    Report a failure, unless there's a result already, and close the connection.
+    """
+    if _finish() then
+      _notify.fetch_failed(FetchError(kind, message))
+    end
+
+  fun ref _finish(): Bool =>
+    """
+    Stop the download. Returns false if it was stopped before, because then its
+    result is reported already.
+    """
+    if _reported then return false end
+    _reported = true
     _cancel_idle_timer()
-    _notify.fetch_failed(FetchError(
-      FetchIdleTimeout, "no data received for 60 seconds"))
-    _redirect.connection().close()
     _timers.dispose()
+    _redirect.connection().close()
+    true
+
+  be _idle_timeout() =>
+    _fail(FetchIdleTimeout, "no data received for 60 seconds")
 
   fun ref on_connected() =>
     let request = http.Request.get(_request_path).build()
@@ -164,9 +181,7 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
     | http.SendRequestOK =>
       _start_idle_timer()
     | http.ConnectionClosed =>
-      _notify.fetch_failed(FetchError(
-        FetchConnectionFailed,
-        "connection closed before request sent"))
+      _fail(FetchConnectionFailed, "connection closed before request sent")
     | http.ResponsePending =>
       _Unreachable()
     end
@@ -181,17 +196,13 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
     _collector.add_chunk(data)
 
   fun ref on_response_complete() =>
-    _cancel_idle_timer()
-    _timers.dispose()
-
     try
       let response = _collector.build()?
 
       if (response.status < 200) or (response.status >= 300) then
-        _notify.fetch_failed(FetchError(
+        _fail(
           FetchHTTPError,
-          "HTTP " + response.status.string() + " " + response.reason))
-        _redirect.connection().close()
+          "HTTP " + response.status.string() + " " + response.reason)
         return
       end
 
@@ -200,17 +211,15 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
       if not dir_path.mkdir() then
         try
           if not FileInfo(dir_path)?.directory then
-            _notify.fetch_failed(FetchError(
+            _fail(
               FetchExtractionFailed,
-              "output path is not a directory: " + _output_dir))
-            _redirect.connection().close()
+              "output path is not a directory: " + _output_dir)
             return
           end
         else
-          _notify.fetch_failed(FetchError(
+          _fail(
             FetchExtractionFailed,
-            "cannot create output directory: " + _output_dir))
-          _redirect.connection().close()
+            "cannot create output directory: " + _output_dir)
           return
         end
       end
@@ -219,24 +228,20 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
         try
           Directory(dir_path)?
         else
-          _notify.fetch_failed(FetchError(
+          _fail(
             FetchExtractionFailed,
-            "cannot open output directory: " + _output_dir))
-          _redirect.connection().close()
+            "cannot open output directory: " + _output_dir)
           return
         end
 
       try
         ArchiveDecoder.from_bytes(response.body, dir)?
       else
-        _notify.fetch_failed(
-          FetchError(FetchExtractionFailed, "archive extraction failed"))
-        _redirect.connection().close()
+        _fail(FetchExtractionFailed, "archive extraction failed")
         return
       end
 
-      _notify.fetch_succeeded()
-      _redirect.connection().close()
+      if _finish() then _notify.fetch_succeeded() end
     else
       _Unreachable()
     end
@@ -246,8 +251,6 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
     Maps the connection failure reason to a human-readable message and
     reports it through the notify.
     """
-    _cancel_idle_timer()
-    _timers.dispose()
     let msg =
       match \exhaustive\ reason
       | ConnectionFailedDNS => "DNS resolution failed"
@@ -256,15 +259,13 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
       | ConnectionFailedTimeout => "connection timed out"
       | ConnectionFailedTimerError => "connection timer error"
       end
-    _notify.fetch_failed(FetchError(FetchConnectionFailed, msg))
+    _fail(FetchConnectionFailed, msg)
 
   fun ref on_redirect_error(err: http.RedirectError) =>
     """
     Maps the redirect error to a human-readable message and reports it
     through the notify.
     """
-    _cancel_idle_timer()
-    _timers.dispose()
     let msg =
       match \exhaustive\ err
       | http.TooManyRedirects => "too many redirects"
@@ -272,14 +273,14 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
       | http.InvalidLocation => "redirect has invalid Location"
       | http.InsecureRedirect => "HTTPS to HTTP redirect refused"
       end
-    _notify.fetch_failed(FetchError(FetchConnectionFailed, msg))
-    _redirect.connection().close()
+    _fail(FetchConnectionFailed, msg)
 
   fun ref on_parse_error(err: http.ParseError) =>
-    _cancel_idle_timer()
-    _timers.dispose()
-    _notify.fetch_failed(
-      FetchError(FetchConnectionFailed, "HTTP parse error"))
+    _fail(FetchConnectionFailed, "HTTP parse error")
+
+  fun ref on_closed() =>
+    _fail(
+      FetchConnectionFailed, "connection closed before the download finished")
 
 class iso _FetchTimeoutNotify is TimerNotify
   let _fetch: Fetch
