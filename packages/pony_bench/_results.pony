@@ -57,17 +57,12 @@ class val _Results
   fun std_dev(): F64 =>
     // sample standard deviation
     if samples.size() < 2 then return 0 end
-    try
-      var sum_squares: F64 = 0
-      for i in Range[USize].till(0, samples.size()) do
-        let n = samples(i)?.f64()
-        sum_squares = sum_squares + (n * n)
-      end
-      let avg_squares = sum_squares / samples.size().f64()
-      let mean' = mean()
-      let mean_sq = mean' * mean'
-      let len = samples.size().f64()
-      ((len / (len - 1)) * (avg_squares - mean_sq)).sqrt()
-    else
-      0
+    let mean' = mean()
+    var sum_squares: F64 = 0
+
+    for sample in samples.values() do
+      let difference = sample.f64() - mean'
+      sum_squares = sum_squares + (difference * difference)
     end
+
+    (sum_squares / (samples.size() - 1).f64()).sqrt()
