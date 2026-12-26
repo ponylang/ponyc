@@ -3475,10 +3475,10 @@ bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
 // in those ways.
 static bool struct_value_ok(ast_t* node, pass_opt_t* opt)
 {
-  // Parentheses around a value make a sequence holding only it.
+  // Parentheses make a sequence. Its value is that of the last expression.
   ast_t* parent = ast_parent(node);
 
-  while((ast_id(parent) == TK_SEQ) && (ast_childcount(parent) == 1) &&
+  while((ast_id(parent) == TK_SEQ) && (ast_childlast(parent) == node) &&
     (ast_id(ast_parent(parent)) != TK_FUN) &&
     (ast_id(ast_parent(parent)) != TK_BE) &&
     (ast_id(ast_parent(parent)) != TK_NEW))
