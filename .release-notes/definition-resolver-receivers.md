@@ -24,3 +24,5 @@ class Example
 They work for all of these now. For an intersection, they also work if only some of its members have the method. The same goes for the queries of `pony-agent-server` that show a definition.
 
 A rename of a method now also changes its partial applications, such as `one~add`. Before, they kept the old name.
+
+A call on a union can run a method of each member. If you rename one of these methods, `pony-lsp` now renames all of them. Before, it only renamed one, and the program didn't compile any more.

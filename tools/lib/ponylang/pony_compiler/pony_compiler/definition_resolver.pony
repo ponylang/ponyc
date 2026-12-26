@@ -197,18 +197,22 @@ class _MemberSearch
   """
   let _name: String
   let _site: AST box
-  // The type arguments of the aliases that this has looked into, with the type
-  // parameters that they're for.
-  embed _arguments: Array[(AST, AST)] = Array[(AST, AST)]
   embed found: Array[AST] = Array[AST]
 
   new create(name: String, site: AST box) =>
     _name = name
     _site = site
 
-  fun ref find_in(ttype: AST, depth: USize = 0) =>
-    // An alias or a type parameter that leads back to itself is an error, but a
-    // program with errors can still have one.
+  fun ref find_in(
+    ttype: AST,
+    depth: USize = 0,
+    alias_use: (_AliasUse | None) = None)
+  =>
+    """
+    Look in `ttype`. `alias_use` is the use of the type alias that `ttype` is
+    written in, if there is one.
+    """
+    // An alias or a type parameter that leads back to itself has no end.
     if depth > 100 then return end
 
     match ttype.id()
@@ -219,38 +223,28 @@ class _MemberSearch
       end
     | TokenIds.tk_uniontype() | TokenIds.tk_isecttype() =>
       // In an intersection, not every member needs to have it.
-      for member in ttype.children() do find_in(member, depth + 1) end
+      for member in ttype.children() do
+        find_in(member, depth + 1, alias_use)
+      end
     | TokenIds.tk_arrow() =>
-      try find_in(ttype(1)?, depth + 1) end
+      try find_in(ttype(1)?, depth + 1, alias_use) end
     | TokenIds.tk_typealiasref() =>
       try
         let alias = DefinitionResolver._data_ast(ttype)(0)?
-        let params = alias(1)?
-        let arguments = ttype(1)?
-        if params.id() == TokenIds.tk_typeparams() then
-          for i in Range[USize].till(0, params.num_children()) do
-            _arguments.push((params(i)?, arguments(i)?))
-          end
-        end
-        find_in(alias(3)?(0)?, depth + 1)
+        find_in(
+          alias(3)?(0)?,
+          depth + 1,
+          _AliasUse(alias(1)?, ttype(1)?, alias_use))
       end
     | TokenIds.tk_typeparamref() =>
       try
         let param = DefinitionResolver._data_ast(ttype)(0)?
-        match \exhaustive\ _argument_for(param)
-        | let argument: AST => find_in(argument, depth + 1)
-        | None => find_in(param(1)?, depth + 1)
+        try
+          let use' = alias_use as _AliasUse
+          find_in(use'.argument_for(param)?, depth + 1, use'.outer)
+        else
+          find_in(param(1)?, depth + 1, alias_use)
         end
-      end
-    end
-
-  fun _argument_for(param: AST): (AST | None) =>
-    var i = _arguments.size()
-    while i > 0 do
-      i = i - 1
-      try
-        (let p, let argument) = _arguments(i)?
-        if p == param then return argument end
       end
     end
 
@@ -264,3 +258,26 @@ class _MemberSearch
         found.push(member)
       end
     end
+
+class _AliasUse
+  """
+  A use of a type alias.
+  """
+  let _params: AST
+  let _arguments: AST
+  // The use of the alias that the arguments are written in, if there is one.
+  let outer: (_AliasUse | None)
+
+  new create(params: AST, arguments: AST, outer': (_AliasUse | None)) =>
+    _params = params
+    _arguments = arguments
+    outer = outer'
+
+  fun argument_for(param: AST): AST ? =>
+    """
+    Return the argument for `param`. Raises an error if that isn't a type
+    parameter of the alias.
+    """
+    var i: USize = 0
+    while _params(i)? != param do i = i + 1 end
+    _arguments(i)?

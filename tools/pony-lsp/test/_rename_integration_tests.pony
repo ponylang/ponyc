@@ -40,6 +40,7 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_RenameOverridingKindsTest.create(server))
     test(_RenameOverridesInOtherPackageTest.create(server))
     test(_RenameOverridesErrorTest.create(server))
+    test(_RenameSharedCallTest.create(server))
     test(_RenameNextToCompilerCodeTest.create(server))
     test(_RenameUnnamedCallsTest.create(server))
 
@@ -1003,6 +1004,40 @@ class \nodoc\ iso _RenameOverridesInOtherPackageTest is UnitTest
       [ _RenameChecker(25, 6, "label", all)
         _RenameChecker(36, 10, "label", all) ])
 
+class \nodoc\ iso _RenameSharedCallTest is UnitTest
+  """
+  A call on a union can run a method of each member, so they are renamed
+  together. That's an error if one of them is outside the workspace. A method
+  with the same name in another class stays as it is.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/shared_call"
+
+  fun apply(h: TestHelper) =>
+    let all: Array[(String, I64, I64, I64, I64)] val =
+      [ ("overrides.pony", 70, 6, 70, 10)
+        ("overrides.pony", 73, 6, 73, 10)
+        ("overrides.pony", 84, 28, 84, 32) ]
+    let outside =
+      "a method that has to have the same name is outside the workspace"
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/overrides.pony",
+      [ _RenameChecker(70, 6, "label", all)
+        _RenameChecker(73, 6, "label", all)
+        _RenameChecker(84, 28, "label", all)
+        _RenameErrorChecker(
+          77,
+          6,
+          "label",
+          ErrorCodes.request_failed(),
+          outside) ])
+
 class \nodoc\ iso _RenameOverridesErrorTest is UnitTest
   """
   Nothing is renamed if one of the methods can't be: `string` overrides one in
@@ -1017,8 +1052,10 @@ class \nodoc\ iso _RenameOverridesErrorTest is UnitTest
 
   fun apply(h: TestHelper) =>
     let failed = ErrorCodes.request_failed()
-    let outside = "or that it overrides, is outside the workspace"
-    let added = "the compiler added a method that overrides this one"
+    let outside =
+      "a method that has to have the same name is outside the workspace"
+    let added =
+      "the compiler added a method that has to have the same name"
     _RunLspChecks(
       h,
       _server,

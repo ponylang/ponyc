@@ -71,8 +71,8 @@ primitive Rename
     Return the symbol at `node` with all of its declarations, or an error
     message if it cannot be renamed: if there is no name at `node`, if the
     declaration can't be found, or if a declaration has no name in the source or
-    is outside the workspace. For a method, the methods that override it and
-    those that it overrides are declarations too.
+    is outside the workspace. For a method, the methods that have to have the
+    same name are declarations too.
     """
     if not _NameRange.is_written(node) then
       return "Cannot rename: there is no name at this position"
@@ -88,7 +88,7 @@ primitive Rename
     // The declarations after these are of methods that have to have the same
     // name.
     let own = target.declarations.size()
-    target.join_overrides(modules)
+    target.join_same_named(modules)
     // Reject renames of symbols that aren't in the source of the workspace.
     for (i, declaration) in target.declarations.pairs() do
       let file: String val =
@@ -102,8 +102,8 @@ primitive Rename
           if i < own then
             "Cannot rename: symbol is defined outside the workspace"
           else
-            "Cannot rename: a method that overrides this one, or that it " +
-              "overrides, is outside the workspace"
+            "Cannot rename: a method that has to have the same name is " +
+              "outside the workspace"
           end
       end
       if not _NameRange.is_written(declaration) then
@@ -111,7 +111,8 @@ primitive Rename
           if i < own then
             "Cannot rename: the compiler added this symbol"
           else
-            "Cannot rename: the compiler added a method that overrides this one"
+            "Cannot rename: the compiler added a method that has to have the " +
+              "same name"
           end
       end
     end

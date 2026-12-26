@@ -154,6 +154,19 @@ primitive ActorLiteralConsumeDefs
 
 type Same[T: Any #any] is T
 
+type AnyOf[A, B] is (A | B)
+
+type AllOf[A, B] is (A & B)
+
+class Round
+  fun area(): U32 => 3
+
+class Flat
+  fun area(): U32 => 0
+
+class Cubic
+  fun area(): U32 => 6
+
 trait Describable
   fun describe(): String => ""
 
@@ -171,6 +184,12 @@ class ReceiverTypes
 
   fun alias(g: Same[Same[Greeter]]): String =>
     g.greet("alias")
+
+  fun any_of(solid: AnyOf[AnyOf[Round, Flat], Cubic]): U32 =>
+    solid.area()
+
+  fun all_of(both: AllOf[AllOf[Describable, Describable], Steppable]): USize =>
+    both.step()
 
   fun type_param[A: Describable box, B: A](a: A, b: B): String =>
     a.describe() + b.describe()
