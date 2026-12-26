@@ -29,8 +29,11 @@ PONY_EXTERN_C_BEGIN
  * - overlap.c: other_form_sub, clear_own_eph, closed_shared and the keys that
  *   closed_sub makes for it, blind_query, BLIND_BUDGET, settle_closed_parts,
  *   overlap_any_form, overlap_any_form_sub, overlap_any_cap_sub,
- *   never_subtype_as_written, unify_as_written, the `as_written` field, and the
- *   `is_closed` and `results` parameters of run_query.
+ *   never_subtype_as_written, the `as_written` field and what unify_caps does
+ *   for it, can_share_descriptor, caps_share_descriptor, written_caps, and the
+ *   `is_closed` and `results` parameters of run_query. unify_caps then compares
+ *   closed types with is_eqtype_exact_noting_guard.
+ * - is_same_typearg_any_form, and the check function of any_form_holds.
  * - matchtype.c: either_form_sub and its use in nominal_overlap, deny_eph_apart,
  *   deny_concrete_eph_apart, deny_isect_operand, deny_isect_pattern,
  *   matchtype_denied_by_eph, MODE_EPH_NOT_APART, and the functions that only
@@ -123,6 +126,18 @@ const char* type_form_key(ast_t* type, type_key_t ignores, strtable_t* strtab);
  * overlap_any_form_sub can decide more pairs.
  */
 bool is_subtype_ignore_cap_any_form(ast_t* sub, ast_t* super, bool* stopped,
+  pass_opt_t* opt);
+
+/**
+ * Whether some form of the type argument `a` is the same type as some form of
+ * the type argument `b`, capabilities included. A `^` on the type arguments
+ * themselves varies too.
+ *
+ * If the result is false because a check stopped before it decided, or because
+ * the forms can't all be listed, *stopped is set to true, and otherwise to
+ * false.
+ */
+bool is_same_typearg_any_form(ast_t* a, ast_t* b, bool* stopped,
   pass_opt_t* opt);
 
 PONY_EXTERN_C_END

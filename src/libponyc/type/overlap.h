@@ -24,10 +24,23 @@ typedef enum
  * must have passed PASS_TRAITS, which adds the methods that a definition
  * inherits.
  *
- * could_overlap compares most parts of the two types itself, and ignores
- * their capabilities, including the capability of a type argument at an
- * invariant position. It gives a part to the subtype check instead when all
- * of these hold:
+ * could_overlap ignores the capabilities of the two types themselves. It
+ * compares most parts of them itself, and of two type arguments also the
+ * capabilities. For that, it takes what each of the two can have:
+ *
+ * - A type parameter, a view through one, and what it compares with a type
+ *   parameter's binding can have any capability.
+ * - A view through `this` can have those that a ref, val or box `this` gives.
+ * - An iso or a val can be a tag, and a trn a box, and the other way around,
+ *   because the two types can share a descriptor until ponylang/ponyc#8005 is
+ *   done.
+ *
+ * It compares the capabilities of the members of a union or an intersection in
+ * a type argument only if the type argument holds no type parameter, and if it
+ * didn't reach the type argument through a type parameter's binding or
+ * constraint.
+ * It gives a part to the subtype check instead when all of these
+ * hold:
  *
  * - The part holds no type parameter and no arrow.
  * - The rules that compare no types don't decide it.
@@ -56,9 +69,9 @@ typedef enum
  * capabilities, which have a limit of their own. When the check must compare
  * the two types in each of their forms, each form has the whole budget.
  *
- * Inside an `iftype`, the check reads a type parameter's constraint as it is
- * written, not as the `iftype` narrows it, so a NO that only the narrowed
- * constraint shows is a MAYBE.
+ * An `iftype` or a guard narrows a type parameter. If one of the two types
+ * names the narrowed type parameter, its constraint holds for the type
+ * parameter wherever it is in the two types.
  *
  * Neither the order of the arguments nor the order of the declarations, of a
  * type's methods, or of the members of a union, an intersection or a
@@ -136,10 +149,12 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
 overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
- * Whether `sub` can be a subtype of `super` when all capabilities are ignored,
- * also those inside type arguments. OVERLAP_NO means that it can't be with any
- * capabilities. The other results prove nothing. It has a lower limit than
- * could_overlap, and gives OVERLAP_INDETERMINATE when it stops there.
+ * Whether `sub` can be a subtype of `super` when all capabilities of types are
+ * ignored, also those inside type arguments. The capability that a method
+ * needs for its receiver counts, because it belongs to the definition.
+ * OVERLAP_NO means that it can't be with any capabilities. The other results
+ * prove nothing. It has a lower limit than could_overlap, and gives
+ * OVERLAP_INDETERMINATE when it stops there.
  *
  * TODO(#8086): remove this with takes_fallback in gentrace.c.
  */
@@ -147,11 +162,11 @@ overlap_t overlap_any_cap_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
  * Whether `sub` isn't a subtype of `super` under any instantiation of their
- * type parameters, ignoring the capabilities of the two types themselves. Types
- * that differ in the capability or the `^` of a type argument count as
- * different types, as they do in the type system. True is a proof. False isn't:
- * the check may have found none, or stopped. It counts as a could_overlap call
- * for the limits and the counts below.
+ * type parameters, ignoring the capabilities of the two types themselves.
+ * Types that differ in the `^` of a type argument count as different types, as
+ * they do in the type system, if the type argument holds no type parameter.
+ * True is a proof. False isn't: the check may have found none, or stopped. It
+ * counts as a could_overlap call for the limits and the counts below.
  *
  * TODO(#8005): remove this with the forms (see type_forms_t).
  */

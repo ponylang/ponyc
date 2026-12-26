@@ -1113,7 +1113,7 @@ bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt)
   if(ast_id(constraint) == TK_NONE)
     return true;
 
-  // could_overlap ignores capabilities.
+  // could_overlap ignores the types' own capabilities.
   return (cap_eph_mask_isect(cap_constraint_mask(constraint),
     cap_constraint_mask(member)) != 0) &&
     (could_overlap(member, constraint, opt) != OVERLAP_NO);

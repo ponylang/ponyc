@@ -525,17 +525,21 @@ void type_forms_get(type_forms_t* forms, size_t index, ast_t** a, ast_t** b)
   *b = ast_childidx(forms->pair, 1);
 }
 
-// Whether the first type of the pair is a subtype of the second in some form.
-// Sets *stopped to true if the result is false but a check stopped or the forms
+typedef bool (*form_check_fn)(ast_t* a, ast_t* b, bool* stopped,
+  pass_opt_t* opt);
+
+// Whether `check` holds for the two types of the pair in some form. Sets
+// *stopped to true if the result is false but a check stopped or the forms
 // can't all be listed, and otherwise to false.
-static bool any_form_holds(type_forms_t* forms, bool* stopped, pass_opt_t* opt)
+static bool any_form_holds(type_forms_t* forms, form_check_fn check,
+  bool* stopped, pass_opt_t* opt)
 {
   if(forms->incomplete)
   {
     // The types as they are written can still decide.
     bool ignored;
-    *stopped = !is_subtype_ignore_cap_noting_guard(ast_child(forms->pair),
-      ast_childidx(forms->pair, 1), &ignored, opt);
+    *stopped = !check(ast_child(forms->pair), ast_childidx(forms->pair, 1),
+      &ignored, opt);
     return !*stopped;
   }
 
@@ -549,7 +553,7 @@ static bool any_form_holds(type_forms_t* forms, bool* stopped, pass_opt_t* opt)
     bool this_stopped = false;
     type_forms_get(forms, i, &a, &b);
 
-    if(is_subtype_ignore_cap_noting_guard(a, b, &this_stopped, opt))
+    if(check(a, b, &this_stopped, opt))
     {
       *stopped = false;
       return true;
@@ -596,7 +600,8 @@ static bool any_form_same_def(ast_t* sub, ast_t* super, bool* stopped,
     find_varying(&forms, super_arg, true, NULL, 0);
 
     bool arg_stopped;
-    bool arg_ok = any_form_holds(&forms, &arg_stopped, opt);
+    bool arg_ok = any_form_holds(&forms, is_subtype_ignore_cap_noting_guard,
+      &arg_stopped, opt);
     type_forms_done(&forms);
 
     if(!arg_ok)
@@ -810,7 +815,8 @@ static bool any_form(ast_t* sub, ast_t* super, size_t depth, bool* stopped,
   type_forms_t forms;
   type_forms_init(&forms, sub, super);
   bool listed = !forms.incomplete;
-  bool ok = listed && any_form_holds(&forms, stopped, opt);
+  bool ok = listed && any_form_holds(&forms,
+    is_subtype_ignore_cap_noting_guard, stopped, opt);
   type_forms_done(&forms);
 
   if(listed)
@@ -830,4 +836,16 @@ bool is_subtype_ignore_cap_any_form(ast_t* sub, ast_t* super, bool* stopped,
   pass_opt_t* opt)
 {
   return any_form(sub, super, 0, stopped, opt);
+}
+
+bool is_same_typearg_any_form(ast_t* a, ast_t* b, bool* stopped,
+  pass_opt_t* opt)
+{
+  type_forms_t forms;
+  forms_begin(&forms, a, b);
+  find_varying(&forms, ast_child(forms.pair), true, NULL, 0);
+  find_varying(&forms, ast_childidx(forms.pair, 1), true, NULL, 0);
+  bool ok = any_form_holds(&forms, is_eqtype_exact_noting_guard, stopped, opt);
+  type_forms_done(&forms);
+  return ok;
 }

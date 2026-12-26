@@ -14,11 +14,14 @@
 #include <string.h>
 
 /*
- * The engine relates two types with three relations that share one
+ * The engine relates two types with four relations that share one
  * substitution per top-level query:
  *
  * - REL_UNIFY: can the two types become the same type (an invariant position,
  *   such as a type argument)?
+ * - REL_BIND: the same for a type parameter's binding and another type that the
+ *   type parameter must be. The capability of these two themselves isn't known,
+ *   because each use of a type parameter can change it, as `A!` does.
  * - REL_SUB: can the first type become a subtype of the second?
  * - REL_OVERLAP: can one runtime value have both types?
  *
@@ -26,11 +29,11 @@
  * the method comparisons in progress (see method_check). The substitution is
  * a union-find over the type parameters' root definitions, with a set of
  * bindings and a set of constraints for each class (see the Bindings
- * comment). Only REL_UNIFY binds or links, and only where every solution of
- * the conjuncts checked so far must bind or link the same way, so a binding
- * never removes a solution. That is what makes OVERLAP_NO a proof: each rule
- * that returns it shows that no instantiation consistent with the forced
- * bindings satisfies the relation.
+ * comment). Only REL_UNIFY and REL_BIND bind or link, and only where every
+ * solution of the conjuncts checked so far must bind or link the same way, so
+ * a binding never removes a solution. That is what makes OVERLAP_NO a proof:
+ * each rule that returns it shows that no instantiation consistent with the
+ * forced bindings satisfies the relation.
  *
  * A disjunction of two or more alternatives tries each one from the same state
  * and restores the state after each one, even after one that succeeds,
@@ -49,9 +52,15 @@
 typedef enum
 {
   REL_UNIFY,
+  REL_BIND,
   REL_SUB,
   REL_OVERLAP
 } rel_t;
+
+static bool is_unify(rel_t rel)
+{
+  return (rel == REL_UNIFY) || (rel == REL_BIND);
+}
 
 // The most operations that one query counts before the call stops with
 // OVERLAP_INDETERMINATE. A call that needs a query for each form of two types
@@ -467,7 +476,7 @@ DECLARE_HASHMAP(overlap_memo, overlap_memo_t, memo_entry_t);
 // first. A type's head is what head_of gives: the definition of a nominal
 // type, the root definition of a type parameter, one value each for unions,
 // intersections and tuples, and one value for every other kind of type. For
-// REL_UNIFY the pair of heads has no order.
+// REL_UNIFY and REL_BIND the pair of heads has no order.
 typedef struct bucket_t
 {
   rel_t rel;
@@ -487,7 +496,7 @@ static size_t bucket_hash(bucket_t* b)
   // `ha ^ hb` alone would give every pair of equal heads the same hash.
   size_t rel = ((size_t)b->rel * 2) + (b->derived ? 1 : 0);
 
-  if(b->rel == REL_UNIFY)
+  if(is_unify(b->rel))
     return ponyint_hash_size((ha + hb) ^ (ha * hb) ^ rel);
 
   return ponyint_hash_size(ha ^ (hb * 31) ^ rel);
@@ -501,7 +510,7 @@ static bool bucket_cmp(bucket_t* a, bucket_t* b)
   if((a->head_a == b->head_a) && (a->head_b == b->head_b))
     return true;
 
-  return (a->rel == REL_UNIFY) && (a->head_a == b->head_b) &&
+  return is_unify(a->rel) && (a->head_a == b->head_b) &&
     (a->head_b == b->head_a);
 }
 
@@ -923,6 +932,11 @@ struct query_t
   size_t opaque_len;
   size_t opaque_cap;
 
+  // The narrowings that the two types of the query name (see note_narrowings).
+  ast_t** narrowings;
+  size_t narrowings_len;
+  size_t narrowings_cap;
+
   // Trees that stay until the query ends: the inputs, the constraints of the
   // union-find nodes, and the trees of frames that finished with bindings that
   // point into them.
@@ -949,9 +963,12 @@ struct query_t
   bool closed_shared;
 
   // Whether the query compares the types only as they are written: closed_sub
-  // leaves out their other forms, and unify_as_written compares the capability
-  // and the `^` of type arguments too.
+  // leaves out their other forms, and unify_caps compares the `^` of type
+  // arguments too.
   bool as_written;
+
+  // Whether the query ignores all capabilities of types (see blind_query).
+  bool blind;
 
   // The calls of relate, open_walk, occurs_walk and flatten_isect in
   // progress (see OVERLAP_MAX_DEPTH).
@@ -1103,7 +1120,7 @@ static ast_t* key_copy(query_t* q, ast_t* t)
   return copy;
 }
 
-// REL_UNIFY is symmetric, so both orders of a pair share one key.
+// REL_UNIFY and REL_BIND are symmetric, so both orders of a pair share one key.
 static size_t pair_hash(query_t* q, rel_t rel, bool derived, ast_t* a,
   ast_t* b)
 {
@@ -1111,7 +1128,7 @@ static size_t pair_hash(query_t* q, rel_t rel, bool derived, ast_t* a,
   size_t hb = key_hash(q, b);
   size_t r = ((size_t)rel * 2) + (derived ? 1 : 0);
 
-  if(rel == REL_UNIFY)
+  if(is_unify(rel))
     return ponyint_hash_size((ha ^ hb) + (ha * hb) + r);
 
   return ponyint_hash_size((ha * 31) ^ (hb * 7) ^ r);
@@ -1144,7 +1161,7 @@ static bool memo_cmp(memo_entry_t* probe, memo_entry_t* stored)
   if(key_same(q, stored->a, probe->a) && key_same(q, stored->b, probe->b))
     return true;
 
-  return (probe->rel == REL_UNIFY) && key_same(q, stored->a, probe->b) &&
+  return is_unify(probe->rel) && key_same(q, stored->a, probe->b) &&
     key_same(q, stored->b, probe->a);
 }
 
@@ -1253,6 +1270,9 @@ static void query_free(query_t* q)
 
   if(q->opaque != NULL)
     ponyint_pool_free_size(q->opaque_cap * sizeof(ast_t*), q->opaque);
+
+  if(q->narrowings != NULL)
+    ponyint_pool_free_size(q->narrowings_cap * sizeof(ast_t*), q->narrowings);
 
   keys_free(q->keys);
 
@@ -2559,13 +2579,79 @@ static void read_node(ctx_t* ctx, node_t* n)
 // results are sound: a refused binding or link only leaves out the pairs
 // that later steps would relate with it.
 
+// Adds each narrowing that `type`, one of the two types of a query, names, or
+// that the constraint of such a narrowing names. A narrowing is the type
+// parameter that an `iftype` or a guard makes, with a tighter constraint. A
+// value has a type that names one only where the condition holds, so each type
+// parameter satisfies its narrowings' constraints throughout the query. A query
+// needs them all before it starts, because a class's constraints can't change.
+//
+// This leaves out a narrowing that isn't finished (see
+// typeparam_modified_narrowing): until then, a part of its constraint is one
+// for the type parameter with a `!`, and not for the type parameter itself.
+static void note_narrowings(query_t* q, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if((typeparam_origin(def) == NULL) ||
+      (typeparam_modified_narrowing(def) != NULL))
+      return;
+
+    for(size_t i = 0; i < q->narrowings_len; i++)
+    {
+      if(q->narrowings[i] == def)
+        return;
+    }
+
+    q->narrowings = (ast_t**)grow(q->narrowings, &q->narrowings_cap,
+      q->narrowings_len, sizeof(ast_t*));
+    q->narrowings[q->narrowings_len++] = def;
+    note_narrowings(q, ast_childidx(def, 1));
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    note_narrowings(q, child);
+}
+
+// Adds `constraint` to the constraints of `n`, a class of one type parameter.
+static void add_cons(query_t* q, node_t* n, ast_t* constraint)
+{
+  // The node lives until the query ends, and so must its constraint.
+  ast_t* canon = counted_canon(q, constraint);
+  size_t at = 0;
+
+  while(at < n->cons_len)
+  {
+    tick_n(&node_count, type_size(canon) + type_size(n->cons[at]));
+    int c = cmp_type(query_keys(q), canon, n->cons[at]);
+
+    if(c == 0)
+      return;
+
+    if(c < 0)
+      break;
+
+    at++;
+  }
+
+  n->cons = (ast_t**)grow(n->cons, &n->cons_cap, n->cons_len, sizeof(ast_t*));
+
+  for(size_t i = n->cons_len; i > at; i--)
+    n->cons[i] = n->cons[i - 1];
+
+  n->cons[at] = canon;
+  n->cons_len++;
+}
+
 // The union-find node of the type parameter that ref refers to, or NULL if
 // ref has no definition or is a method type parameter in progress.
 //
-// The node is keyed by the type parameter's root definition and uses the
-// root's constraint. Inside an `iftype`, a reference can refer to a narrowed
-// copy whose constraint is narrower; the root's constraint admits every type
-// the narrowed one does, so using it can only turn a NO into a MAYBE.
+// The node is keyed by the type parameter's root definition. Its constraints
+// are the root's and those of the query's narrowings of it (see
+// note_narrowings).
 static node_t* node_of(query_t* q, ast_t* ref)
 {
   ast_t* def = (ast_t*)ast_data(ref);
@@ -2605,11 +2691,13 @@ static node_t* node_of(query_t* q, ast_t* ref)
 
   if((ast_id(constraint) != TK_NONE) && !self)
   {
-    // The node lives until the query ends, and so must its constraint.
-    ast_t* canon = counted_canon(q, constraint);
+    add_cons(q, n, constraint);
+  }
 
-    n->cons = (ast_t**)grow(n->cons, &n->cons_cap, 0, sizeof(ast_t*));
-    n->cons[n->cons_len++] = canon;
+  for(size_t i = 0; i < q->narrowings_len; i++)
+  {
+    if(typeparam_root(q->narrowings[i]) == def)
+      add_cons(q, n, ast_childidx(q->narrowings[i], 1));
   }
 
   return n;
@@ -3446,8 +3534,8 @@ static overlap_t closed_unify(query_t* q, ast_t* a, ast_t* b)
 
 // The pairs as conjuncts, each with a type parameter's binding or constraint in
 // place of the type parameter. No pair at or below them goes to subtype.c: the
-// engine relates them with its own rules, which ignore the capabilities inside
-// type arguments, as they do for every pair that holds a type parameter.
+// engine relates them with its own rules, which don't compare the capabilities
+// of the members of a union or an intersection inside a type argument.
 // subtype.c compares those capabilities, so one of these pairs could give NO in
 // subtype.c where the type parameter's own pair gives MAYBE, and which of these
 // pairs a query meets depends on the bindings it has made so far. q->derived
@@ -3943,7 +4031,7 @@ typedef struct class_use_entry_t
 static const class_use_entry_t class_uses[] =
 {
   // USE_UNIFY
-  {{true, REL_UNIFY, true}, {true, REL_SUB, false}},
+  {{true, REL_BIND, true}, {true, REL_SUB, false}},
   // USE_SUB_LEFT
   {{true, REL_SUB, true}, PART_UNUSED},
   // USE_SUB_RIGHT
@@ -4274,7 +4362,7 @@ static overlap_t tuple_elementwise(query_t* q, rel_t rel, ast_t* a, ast_t* b)
 // settle_closed_parts splits a pair into the same parts as this does for two
 // tuples and for two types with one definition. If it split a pair that can be
 // the same type in another way too, could_overlap could give a false NO.
-static overlap_t unify_step(query_t* q, ast_t* a, ast_t* b)
+static overlap_t unify_step(query_t* q, rel_t rel, ast_t* a, ast_t* b)
 {
   node_t* ra;
   node_t* rb;
@@ -4309,7 +4397,7 @@ static overlap_t unify_step(query_t* q, ast_t* a, ast_t* b)
     return mutual_sub(q, a, b);
 
   if((ia == TK_TUPLETYPE) && (ib == TK_TUPLETYPE))
-    return tuple_elementwise(q, REL_UNIFY, a, b);
+    return tuple_elementwise(q, rel, a, b);
 
   if((ia == TK_TUPLETYPE) || (ib == TK_TUPLETYPE))
     return mutual_sub(q, a, b);
@@ -4364,10 +4452,9 @@ static void add_opaque(query_t* q, ast_t* root)
 
 // Whether method `sub` can satisfy method `super` by these checks, which
 // compare no types: method_shape_compatible's, method_defaults_compatible's,
-// the number of parameters and partiality. A `fun` and a `be` differ only in
-// receiver capability, which the engine ignores. `\noalloc\` isn't compared:
-// leaving out a check can only turn a NO into a MAYBE. Reifying a method
-// doesn't change the result.
+// method_receiver_compatible's, the number of parameters and partiality.
+// `\noalloc\` isn't compared: leaving out a check can only turn a NO into a
+// MAYBE. Reifying a method doesn't change the result.
 //
 // A sub method can have more parameters than a non-bare interface method when
 // each extra trailing parameter has a default other than `__loc`. The
@@ -4377,7 +4464,8 @@ static void add_opaque(query_t* q, ast_t* root)
 static bool method_shape_ok(ast_t* sub, ast_t* super)
 {
   if(!method_shape_compatible(sub, super, false, NULL) ||
-    !method_defaults_compatible(sub, super, NULL))
+    !method_defaults_compatible(sub, super, NULL) ||
+    !method_receiver_compatible(sub, super))
     return false;
 
   ast_t* sub_params = ast_childidx(sub, 3);
@@ -4789,7 +4877,7 @@ static overlap_t run_method(query_t* q, void* env, size_t i)
 }
 
 // Whether the providers' methods together can satisfy every method of the
-// interface `super`. Receiver capabilities don't count.
+// interface `super`.
 static overlap_t structural(query_t* q, ast_t** providers, size_t count,
   ast_t* super)
 {
@@ -5992,7 +6080,8 @@ static overlap_t dispatch(query_t* q, rel_t rel, ast_t* a, ast_t* b)
   switch(rel)
   {
     case REL_UNIFY:
-      return unify_step(q, a, b);
+    case REL_BIND:
+      return unify_step(q, rel, a, b);
 
     case REL_SUB:
       return sub_step(q, a, b);
@@ -6494,27 +6583,229 @@ static bool same_pair(rel_t rel, bool derived, frame_t* f, ast_t* a,
   if(type_same_tree(f->a, a) && type_same_tree(f->b, b))
     return true;
 
-  return (rel == REL_UNIFY) && type_same_tree(f->a, b) &&
+  return is_unify(rel) && type_same_tree(f->a, b) &&
     type_same_tree(f->b, a);
 }
 
-// `r` is the result of unifying `a` and `b`, which ignores their own
-// capabilities. A query with `as_written` set compares those too, because an
-// iso^ and an iso are different type arguments as they are written. `a` and `b`
-// must be the types as they were before norm, which drops the arrow of a
-// B->C iso: that type's capability depends on B, so this doesn't compare it.
-static overlap_t unify_as_written(query_t* q, ast_t* a, ast_t* b, overlap_t r)
+// The type with the aliases at its head unfolded, or NULL if an unfold fails.
+// Unlike norm, this keeps an arrow, whose capability depends on its left side.
+static ast_t* unfold_head(query_t* q, ast_t* t)
 {
-  if(!q->as_written || q->derived || (r == OVERLAP_NO) || !closed(q, a) ||
-    !closed(q, b))
+  while((t != NULL) && (ast_id(t) == TK_TYPEALIASREF))
+    t = unfold(q, t, NULL);
+
+  return t;
+}
+
+// Adds each capability in the closed type `t` to `set`, with its aliases
+// unfolded. At a limit, it adds all.
+static void written_caps(query_t* q, ast_t* t, unfold_set_t* seen,
+  capset_t* set)
+{
+  if(!depth_enter(q))
+  {
+    *set |= CAPSET_ANY;
+    return;
+  }
+
+  if(!tick(&node_count))
+  {
+    *set |= CAPSET_ANY;
+  } else {
+    switch(ast_id(t))
+    {
+      case TK_NOMINAL:
+      {
+        token_id cap = type_cap(t);
+        token_id eph = type_eph(t);
+        *set |= (cap == TK_NONE) ? CAPSET_ANY :
+          capset_of(cap, (eph == TK_EPHEMERAL) ? TK_NONE : eph);
+
+        ast_t* typeargs = ast_childidx(t, 2);
+
+        for(ast_t* c = ast_child(typeargs); c != NULL; c = ast_sibling(c))
+          written_caps(q, c, seen, set);
+
+        break;
+      }
+
+      case TK_TYPEALIASREF:
+      {
+        size_t index = 0;
+        ast_t* body = unfold(q, t, &index);
+
+        if((body == NULL) || limit_hit)
+          *set |= CAPSET_ANY;
+        else if(unfold_set_add(seen, index))
+          written_caps(q, body, seen, set);
+
+        break;
+      }
+
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
+          written_caps(q, c, seen, set);
+
+        break;
+
+      default:
+        *set |= CAPSET_ANY;
+    }
+  }
+
+  q->depth--;
+}
+
+// Whether the closed types `a` and `b` have two different capabilities in them
+// that can have one runtime descriptor (see can_share_descriptor).
+static bool caps_share_descriptor(query_t* q, ast_t* a, ast_t* b)
+{
+  unfold_set_t seen;
+  memset(&seen, 0, sizeof(unfold_set_t));
+  capset_t set = 0;
+  written_caps(q, a, &seen, &set);
+  written_caps(q, b, &seen, &set);
+  unfold_set_free(&seen);
+
+  return ((set & (CAPSET_ISO | CAPSET_VAL)) && (set & CAPSET_TAG)) ||
+    ((set & CAPSET_TRN) && (set & CAPSET_BOX));
+}
+
+static bool both_nominal(query_t* q, ast_t* a, ast_t* b)
+{
+  a = unfold_head(q, a);
+  b = unfold_head(q, b);
+  return (a != NULL) && (b != NULL) && (ast_id(a) == TK_NOMINAL) &&
+    (ast_id(b) == TK_NOMINAL);
+}
+
+// Whether a type argument with a capability in `a` can have the runtime
+// descriptor of one with a capability in `b`. In a class G[X], X! is a tag for
+// G[C iso] and an iso for G[C iso^], and the two share their code, so the
+// descriptor of a Box[X!] made there can be that of a Box[C tag] or of a
+// Box[C iso]. Through a val, this->X! is a tag for the one and a val for the
+// other. A trn and a box are the same for G[C trn] and G[C trn^]. No other two
+// capabilities come from one type in code that is shared.
+//
+// TODO(#8005): when C iso and C iso^ have different descriptors, this is only
+// (a & b) != 0.
+static bool can_share_descriptor(capset_t a, capset_t b)
+{
+  capset_t others = 0;
+
+  if((a & (CAPSET_ISO | CAPSET_VAL)) != 0)
+    others |= CAPSET_TAG;
+
+  if((a & CAPSET_TAG) != 0)
+    others |= CAPSET_ISO | CAPSET_VAL;
+
+  if((a & CAPSET_TRN) != 0)
+    others |= CAPSET_BOX;
+
+  if((a & CAPSET_BOX) != 0)
+    others |= CAPSET_TRN;
+
+  return ((a | others) & b) != 0;
+}
+
+// The capabilities that `t` can have, without a `^`, or CAPSET_ANY if they
+// aren't known.
+static capset_t known_caps(query_t* q, ast_t* t)
+{
+  t = unfold_head(q, t);
+
+  if(t == NULL)
+    return CAPSET_ANY;
+
+  if(ast_id(t) == TK_NOMINAL)
+  {
+    token_id cap = type_cap(t);
+    token_id eph = type_eph(t);
+
+    if((cap == TK_NONE) || is_cap_set(cap))
+      return CAPSET_ANY;
+
+    return capset_of(cap, (eph == TK_EPHEMERAL) ? TK_NONE : eph);
+  }
+
+  // Only a `fun box` can have `this` in a view, and its `this` is one of these.
+  if((ast_id(t) != TK_ARROW) || (ast_id(ast_child(t)) != TK_THISTYPE))
+    return CAPSET_ANY;
+
+  capset_t right = known_caps(q, ast_childidx(t, 1));
+
+  if(right == CAPSET_ANY)
+    return CAPSET_ANY;
+
+  static const token_id views[] = {TK_REF, TK_VAL, TK_BOX};
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = capset_members(right, members);
+  capset_t result = 0;
+
+  for(size_t i = 0; i < (sizeof(views) / sizeof(views[0])); i++)
+  {
+    for(int k = 0; k < count; k++)
+    {
+      token_id cap = members[k].cap;
+      token_id eph = members[k].eph;
+
+      if(!cap_view_upper(views[i], TK_NONE, &cap, &eph))
+        return CAPSET_ANY;
+
+      result |= capset_of(cap, (eph == TK_EPHEMERAL) ? TK_NONE : eph);
+    }
+  }
+
+  return result;
+}
+
+// `r` is the result of unifying the type arguments `a` and `b`, which ignores
+// their own capabilities. This compares those too: two type arguments are the
+// same type only if their capabilities are the same. In a query with
+// `as_written` set, an iso^ and an iso differ too if both types are closed. `a`
+// and `b` must be the types as they were before norm, which drops the arrow of
+// a B->C iso: that type's capability depends on B.
+static overlap_t unify_caps(query_t* q, ast_t* a, ast_t* b, overlap_t r)
+{
+  if(q->blind || (r == OVERLAP_NO))
     return r;
+
+  if(!can_share_descriptor(known_caps(q, a), known_caps(q, b)))
+    return OVERLAP_NO;
+
+  // The rest of two nominal types is compared already, in all forms.
+  if(!q->as_written && both_nominal(q, a, b))
+    return r;
+
+  if(q->derived)
+    return r;
+
+  if(type_same_tree(a, b) || !closed(q, a) || !closed(q, b))
+    return r;
+
+  if(!tick_n(&step_count, CLOSED_PAIR_COST))
+    return OVERLAP_INDETERMINATE;
 
   bool stopped = false;
 
-  if(is_eqtype_exact_noting_guard(a, b, &stopped, q->opt))
+  if(q->as_written)
+  {
+    if(is_eqtype_exact_noting_guard(a, b, &stopped, q->opt))
+      return r;
+
+    return stopped ? OVERLAP_INDETERMINATE : OVERLAP_NO;
+  }
+
+  if(caps_share_descriptor(q, a, b))
+    return limit_hit ? OVERLAP_INDETERMINATE : r;
+
+  // Without an answer, `r` stands: it has no proof that they differ.
+  if(is_same_typearg_any_form(a, b, &stopped, q->opt) || stopped)
     return r;
 
-  return stopped ? OVERLAP_INDETERMINATE : OVERLAP_NO;
+  return OVERLAP_NO;
 }
 
 static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
@@ -6642,7 +6933,7 @@ static overlap_t relate(query_t* q, rel_t rel, ast_t* a, ast_t* b)
     r = dispatch(q, rel, na, nb);
 
   if(rel == REL_UNIFY)
-    r = unify_as_written(q, a, b, r);
+    r = unify_caps(q, a, b, r);
 
   stack_pop(q, hash, r);
   q->depth--;
@@ -6662,10 +6953,11 @@ static void query_begin(void)
 }
 
 // One query on `a` and `b` as they are. Sets *is_closed to whether subtype.c
-// can decide each of them alone (see closed). When `results` isn't NULL, the
-// query uses the results of closed_sub in it and adds its own.
-static overlap_t run_query(ast_t* a, ast_t* b, bool* is_closed,
-  overlap_closed_t** results, pass_opt_t* opt)
+// can decide each of them alone (see closed). `named_a` and `named_b` are the
+// types that name the query's narrowings (see note_narrowings). When `results`
+// isn't NULL, the query uses the results of closed_sub in it and adds its own.
+static overlap_t run_query(ast_t* a, ast_t* b, ast_t* named_a, ast_t* named_b,
+  bool* is_closed, overlap_closed_t** results, pass_opt_t* opt)
 {
   query_t q;
   memset(&q, 0, sizeof(query_t));
@@ -6677,6 +6969,8 @@ static overlap_t run_query(ast_t* a, ast_t* b, bool* is_closed,
     q.closed_results = *results;
   }
 
+  note_narrowings(&q, named_a);
+  note_narrowings(&q, named_b);
   ast_t* sa = counted_canon(&q, a);
   ast_t* sb = counted_canon(&q, b);
 
@@ -6709,11 +7003,11 @@ static overlap_t run_query(ast_t* a, ast_t* b, bool* is_closed,
   return r;
 }
 
-// A query that gives nothing to subtype.c. The engine's own rules ignore all
-// capabilities, so a NO holds for every form of the two types. `depth` is the
-// depth of the query that needs this one, whose calls are in progress too. Any
-// other result decides nothing, so this query has its own limit, and a stop
-// doesn't stop the query that needs it.
+// A query that gives nothing to subtype.c. The engine's own rules then ignore
+// all capabilities of types, so a NO holds for every form of the two types.
+// `depth` is the depth of the query that needs this one, whose calls are in
+// progress too. Any other result decides nothing, so this query has its own
+// limit, and a stop doesn't stop the query that needs it.
 static overlap_t blind_query(rel_t rel, ast_t* a, ast_t* b, size_t depth,
   pass_opt_t* opt)
 {
@@ -6729,9 +7023,12 @@ static overlap_t blind_query(rel_t rel, ast_t* a, ast_t* b, size_t depth,
   memset(&q, 0, sizeof(query_t));
   q.opt = opt;
   q.derived = true;
+  q.blind = true;
   q.depth = depth;
   pairs_t p;
   pairs_init(&p);
+  note_narrowings(&q, a);
+  note_narrowings(&q, b);
   pairs_add(&p, rel, counted_canon(&q, a), counted_canon(&q, b));
   overlap_t r = all_pairs(&q, &p);
 
@@ -6755,7 +7052,7 @@ static bool settle_closed_parts(query_t* q, ast_t* a, ast_t* b, bool* stopped)
 {
   if(closed(q, a) && closed(q, b))
   {
-    overlap_t r = closed_unify(q, a, b);
+    overlap_t r = unify_caps(q, a, b, closed_unify(q, a, b));
 
     if(r == OVERLAP_INDETERMINATE)
       *stopped = true;
@@ -6806,6 +7103,11 @@ static bool settle_closed_parts(query_t* q, ast_t* a, ast_t* b, bool* stopped)
 // TODO(#8005): remove this with the forms (see type_forms_t).
 static overlap_t overlap_any_form(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
+  // The forms don't name the narrowings, because canon replaces each one with
+  // the root definition.
+  ast_t* named_a = a;
+  ast_t* named_b = b;
+
   // settle_closed_parts replaces parts of the two types, so they need a parent.
   ast_t* pair = ast_from(a, TK_TUPLETYPE);
   bool stopped = false;
@@ -6865,7 +7167,7 @@ static overlap_t overlap_any_form(ast_t* a, ast_t* b, pass_opt_t* opt)
     bool ignored;
     type_forms_get(&forms, i, &form_a, &form_b);
     active_limit = counts_total() + limit;
-    r = run_query(form_a, form_b, &ignored, &results, opt);
+    r = run_query(form_a, form_b, named_a, named_b, &ignored, &results, opt);
   }
 
   type_forms_done(&forms);
@@ -6877,7 +7179,7 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   query_begin();
   bool is_closed = false;
-  overlap_t r = run_query(a, b, &is_closed, NULL, opt);
+  overlap_t r = run_query(a, b, a, b, &is_closed, NULL, opt);
 
   // When subtype.c can decide both types, closed_sub has tried the forms of
   // each pair.
@@ -6927,6 +7229,8 @@ bool never_subtype_as_written(ast_t* sub, ast_t* super, pass_opt_t* opt)
   q.as_written = true;
   pairs_t p;
   pairs_init(&p);
+  note_narrowings(&q, sub);
+  note_narrowings(&q, super);
   pairs_add(&p, REL_SUB, counted_canon(&q, sub), counted_canon(&q, super));
   overlap_t r = all_pairs(&q, &p);
   bool never = (r == OVERLAP_NO) && !limit_hit;

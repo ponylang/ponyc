@@ -8348,8 +8348,8 @@ TEST_F(MatchTypeTest, EphemeralTypeArgBehindAViewIsLeftToCodegen)
 
 
 // A Fit pattern takes only a Fit, and a Fit is an I[C iso, A] for every A. So
-// the operand is an I[C iso^, A] that can't hold a Fit as it is written, and the
-// capability check is enough. #8005.
+// the operand is an I[C iso^, A] that can't hold a Fit as it is written, and
+// the capability check is enough. #8005.
 TEST_F(MatchTypeTest, ClassWithoutTypeArgsIsNotDeniedByItsOtherForm)
 {
   const char* src =
@@ -10720,14 +10720,11 @@ TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
     "type arguments that differ only in ^"));
 }
 
-// Programs that the compiler rejects although the language design accepts
-// them. could_overlap ignores the capability of a type argument at an
-// invariant position, so it finds no proof that Pair[A, String val] and
-// Pair[U8, String iso] share no value, and the capability check decides.
-// TODO(#8615): enable when the overlap check compares type-argument
-// capabilities at invariant positions.
+// Pair[A, String val] and Pair[U8, String iso] share no value, whatever A is,
+// so the capability of a member with the one doesn't matter for a pattern with
+// the other.
 
-TEST_F(MatchTypeTest, DISABLED_UnionMemberWithOtherTypeArgCapCompiles)
+TEST_F(MatchTypeTest, UnionMemberWithOtherTypeArgCapCompiles)
 {
   const char* src =
     "class Pair[X, Y]\n"
@@ -10742,7 +10739,85 @@ TEST_F(MatchTypeTest, DISABLED_UnionMemberWithOtherTypeArgCapCompiles)
   TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, DISABLED_UnionPatternMemberWithOtherTypeArgCapCompiles)
+// An object made as a Pair[U8, X!] in a G[String iso] can have the descriptor
+// of a Pair[U8, String iso] (ponylang/ponyc#8005). The same is true for a trn
+// and a box, and through this->X! for a val and a tag. A match that lets such
+// an object through can take a ref out of a val.
+TEST_F(MatchTypeTest, UnionMemberWithSharedDescriptorIsRejected)
+{
+  const char* pairs[][2] = {{"String tag", "String iso"},
+    {"String box", "String trn"}, {"String val", "String tag"},
+    {"String tag", "String val"}, {"(String val, U8)", "(String tag, U8)"},
+    {"(String tag | None)", "(String iso | None)"},
+    {"(String box, U8)", "(String trn, U8)"}};
+
+  for(auto& args : pairs)
+  {
+    std::string src = std::string("class Pair[X, Y]\n"
+      "primitive P\n"
+      "  fun f[A](x: (Pair[A, ") + args[0] + "] val |\n"
+      "    Pair[U8, " + args[1] + "] ref))\n"
+      "  =>\n"
+      "    match x\n"
+      "    | let p: Pair[U8, " + args[1] + "] ref => None\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "this capture violates capabilities, because "
+      "the match would need to differentiate by capability at runtime instead "
+      "of matching on type alone");
+  }
+}
+
+// No instantiation gives a value that the pattern matches.
+TEST_F(MatchTypeTest, GenericPatternWithOtherCapabilityCanNeverMatch)
+{
+  const char* receiver =
+    "interface HasF[X]\n"
+    "  fun f(x: X)\n"
+    "class C[X]\n"
+    "  fun ref f(x: X) => None\n"
+    "primitive P\n"
+    "  fun g[A](c: C[A]) =>\n"
+    "    match c\n"
+    "    | let i: HasF[A] box => None\n"
+    "    end";
+
+  TEST_ERRORS_1(receiver, "this pattern can never match");
+
+  TearDown();
+  SetUp();
+
+  const char* type_argument =
+    "class Box[X]\n"
+    "class Pair[X, Y]\n"
+    "primitive P\n"
+    "  fun f[A](p: Pair[A, Box[A] iso]) =>\n"
+    "    match p\n"
+    "    | let q: Pair[U8, Box[U8] val] => None\n"
+    "    end";
+
+  TEST_ERRORS_1(type_argument, "this pattern can never match");
+}
+
+// A use of an iftype's type parameter in the branch has the narrowed type.
+TEST_F(MatchTypeTest, IftypeNarrowedPatternCanNeverMatch)
+{
+  const char* src =
+    "class Box[X]\n"
+    "primitive P\n"
+    "  fun f[A: (U8 | String val)](x: Box[A]) =>\n"
+    "    iftype A <: U8 then\n"
+    "      match x\n"
+    "      | let b: Box[String val] => None\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, UnionPatternMemberWithOtherTypeArgCapCompiles)
 {
   const char* src =
     "class Pair[X, Y]\n"
@@ -10756,7 +10831,7 @@ TEST_F(MatchTypeTest, DISABLED_UnionPatternMemberWithOtherTypeArgCapCompiles)
   TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, DISABLED_UnionTupleMemberEarlierDenyHidesLaterNoCompiles)
+TEST_F(MatchTypeTest, UnionTupleMemberEarlierDenyHidesLaterNoCompiles)
 {
   const char* src =
     "class Pair[X, Y]\n"
@@ -10772,7 +10847,7 @@ TEST_F(MatchTypeTest, DISABLED_UnionTupleMemberEarlierDenyHidesLaterNoCompiles)
   TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, DISABLED_UnionTupleMemberLaterElementCapCompiles)
+TEST_F(MatchTypeTest, UnionTupleMemberLaterElementCapCompiles)
 {
   const char* src =
     "class Pair[X, Y]\n"
@@ -10789,7 +10864,7 @@ TEST_F(MatchTypeTest, DISABLED_UnionTupleMemberLaterElementCapCompiles)
 }
 
 TEST_F(MatchTypeTest,
-  DISABLED_UnionMemberTupleLayoutWithOtherTypeArgCapCompiles)
+  UnionMemberTupleLayoutWithOtherTypeArgCapCompiles)
 {
   const char* src =
     "class Pair[X, Y]\n"
@@ -10806,12 +10881,9 @@ TEST_F(MatchTypeTest,
   TEST_COMPILE(src);
 }
 
-// Inside the iftype, A is a U8, so no Box[A] is a Box[String val]. But
-// could_overlap reads A's constraint as written, (U8 | String val), so it
-// finds no proof, and the capability check of the first member decides.
-// TODO(#8615): enable when the overlap check reads the constraint that an
-// iftype narrows.
-TEST_F(MatchTypeTest, DISABLED_IftypeNarrowedUnionMemberCompiles)
+// Inside the iftype, A is a U8, so no Box[A] is a Box[String val], and the
+// capability of the first member doesn't matter.
+TEST_F(MatchTypeTest, IftypeNarrowedUnionMemberCompiles)
 {
   const char* src =
     "class Box[X]\n"
@@ -10824,6 +10896,58 @@ TEST_F(MatchTypeTest, DISABLED_IftypeNarrowedUnionMemberCompiles)
     "    end";
 
   TEST_COMPILE(src);
+}
+
+// A String iso in a type argument has a form with a `^`, and the narrowed
+// constraint holds for each form.
+TEST_F(MatchTypeTest, IftypeNarrowedMemberWithFormsCompiles)
+{
+  const char* src =
+    "class Box[X]\n"
+    "class Pair[X, Y]\n"
+    "primitive P\n"
+    "  fun f[A: (Box[String val] | Box[String ref]), B](\n"
+    "    x: (Pair[A, (B | String iso)] val |\n"
+    "      Pair[Box[String ref], (U8 | String iso)] ref))\n"
+    "  =>\n"
+    "    iftype A <: Box[String val] then\n"
+    "      match x\n"
+    "      | let p: Pair[Box[String ref], (U8 | String iso)] ref => None\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// The narrowing holds in each kind of branch and in a method with a guard.
+TEST_F(MatchTypeTest, NarrowedPatternCanNeverMatchInEachPlace)
+{
+  const char* places[] = {
+    "  fun f[A: (U8 | U16 | String val)](x: Box[A]) =>\n"
+    "    iftype A <: U16 then None\n"
+    "    elseif A <: U8 then\n"
+    "      match x | let b: Box[String val] => None end\n"
+    "    end",
+
+    "  fun f[A: (U8 | U16 | String val)](x: Box[A]) =>\n"
+    "    iftype A <: (U8 | String val) then\n"
+    "      iftype A <: (U8 | U16) then\n"
+    "        match x | let b: Box[String val] => None end\n"
+    "      end\n"
+    "    end",
+
+    "  fun f[A: (U8 | String val)](x: Box[A]) => None\n"
+    "  fun f[A: (U8 | String val)](x: Box[A]) iftype A <: U8 =>\n"
+    "    match x | let b: Box[String val] => None end"};
+
+  for(const char* place : places)
+  {
+    std::string src = std::string("class Box[X]\nprimitive P\n") + place;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "this pattern can never match");
+  }
 }
 
 // The work of the last could_overlap call on this thread, as the work limit

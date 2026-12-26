@@ -1613,29 +1613,198 @@ TEST_F(OverlapTest, AliasedCapabilityInTypeArguments)
   OVERLAP_BOTH(MAYBE, "trn_alias", "box_plain");
 }
 
-// subtype.c decides each part of the two types that holds no type parameter,
-// capabilities inside its type arguments included, so `Pair[U8, String iso]`
-// and `Pair[U8, String val]` never match, alone or inside a pair that holds
-// one. The engine ignores the capability of each type it compares itself,
-// including a type argument at an invariant position: with A in the same
-// type arguments, it compares `String iso` with `String val`.
-TEST_F(OverlapTest, CapabilitiesInTypeArgumentsOnlyWhenClosed)
+// Two type arguments with different capabilities are different types, also
+// beside a type parameter, inside a tuple or a union, or with a type parameter
+// inside.
+TEST_F(OverlapTest, CapabilitiesInTypeArguments)
 {
   const char* src =
     "class Pair[X, Y]\n"
+    "class Wrap[X]\n"
+    "type S is String\n"
 
     "interface Test\n"
-    "  fun z[A](pair_a_iso: Pair[A, String iso],\n"
+    "  fun z[A, B](pair_a_iso: Pair[A, String iso],\n"
     "    pair_u8_val: Pair[U8, String val],\n"
     "    pair_u8_iso: Pair[U8, String iso],\n"
+    "    pair_alias: Pair[A, S iso],\n"
     "    tuple_a_iso: (A, Pair[U8, String iso]),\n"
-    "    tuple_u8_val: (U8, Pair[U8, String val]))";
+    "    tuple_u8_val: (U8, Pair[U8, String val]),\n"
+    "    in_tuple_iso: Pair[A, (String iso, U8)],\n"
+    "    in_tuple_val: Pair[U8, (String val, U8)],\n"
+    "    in_open_tuple_iso: Pair[A, (String iso, B)],\n"
+    "    in_union_iso: Pair[A, (String iso | None)],\n"
+    "    in_union_val: Pair[U8, (String val | None)],\n"
+    "    nested_iso: Pair[A, Wrap[String iso]],\n"
+    "    nested_val: Pair[U8, Wrap[String val]],\n"
+    "    open_iso: Pair[A, Wrap[B] iso],\n"
+    "    open_val: Pair[U8, Wrap[U8] val])";
 
   TEST_COMPILE(src);
 
   OVERLAP_BOTH(NO, "pair_u8_iso", "pair_u8_val");
   OVERLAP_BOTH(NO, "tuple_a_iso", "tuple_u8_val");
-  OVERLAP_BOTH(MAYBE, "pair_a_iso", "pair_u8_val");
+  OVERLAP_BOTH(NO, "pair_a_iso", "pair_u8_val");
+  OVERLAP_BOTH(NO, "pair_alias", "pair_u8_val");
+  OVERLAP_BOTH(NO, "in_tuple_iso", "in_tuple_val");
+  OVERLAP_BOTH(NO, "in_open_tuple_iso", "in_tuple_val");
+  OVERLAP_BOTH(NO, "in_union_iso", "in_union_val");
+  OVERLAP_BOTH(NO, "nested_iso", "nested_val");
+  OVERLAP_BOTH(NO, "open_iso", "open_val");
+
+  OVERLAP_BOTH(MAYBE, "pair_a_iso", "pair_u8_iso");
+  OVERLAP_BOTH(MAYBE, "pair_alias", "pair_u8_iso");
+}
+
+// A binding can name the type parameter with another capability than the type
+// parameter itself has: A! is a tag if A is an iso.
+TEST_F(OverlapTest, CapabilitiesOfABinding)
+{
+  const char* src =
+    "class C\n"
+    "class Pair[X, Y]\n"
+    "class Wrap[X]\n"
+
+    "interface Test\n"
+    "  fun z[A](a: Pair[A, A!], aliased: Pair[C iso, C tag],\n"
+    "    in_wrap: Pair[Wrap[A], Wrap[A!]],\n"
+    "    wrap_aliased: Pair[Wrap[C trn], Wrap[C box]],\n"
+    "    below: Pair[A, A], differs: Pair[Wrap[C ref], Wrap[C val]])";
+
+  TEST_COMPILE(src);
+
+  OVERLAP_BOTH(MAYBE, "a", "aliased");
+  OVERLAP_BOTH(MAYBE, "in_wrap", "wrap_aliased");
+  OVERLAP_BOTH(NO, "below", "differs");
+}
+
+// The capability of these type arguments isn't known, or differs only in a way
+// that the runtime descriptor or the type checker doesn't show.
+TEST_F(OverlapTest, CapabilitiesInTypeArgumentsThatCanBeTheSame)
+{
+  const char* src =
+    "class Pair[X, Y]\n"
+    "type SE is String iso^\n"
+
+    "interface Test\n"
+    "  fun z[A, B: Any #read](iso_eph: Pair[A, String iso^],\n"
+    "    u8_iso: Pair[U8, String iso],\n"
+    "    alias_eph: Pair[A, SE],\n"
+    "    in_tuple_eph: Pair[A, (String iso^, U8)],\n"
+    "    in_tuple: Pair[U8, (String iso, U8)],\n"
+    "    in_union_eph: Pair[A, (SE | None)],\n"
+    "    in_union: Pair[U8, (String iso | None)],\n"
+    "    iso_aliased: Pair[A, String iso!], u8_tag: Pair[U8, String tag],\n"
+    "    view: Pair[A, B->String ref], u8_val: Pair[U8, String val],\n"
+    "    param: Pair[A, B])";
+
+  TEST_COMPILE(src);
+
+  OVERLAP_BOTH(MAYBE, "iso_eph", "u8_iso");
+  OVERLAP_BOTH(MAYBE, "alias_eph", "u8_iso");
+  OVERLAP_BOTH(MAYBE, "in_tuple_eph", "in_tuple");
+  OVERLAP_BOTH(MAYBE, "in_union_eph", "in_union");
+  OVERLAP_BOTH(MAYBE, "iso_aliased", "u8_tag");
+  OVERLAP_BOTH(MAYBE, "view", "u8_val");
+  OVERLAP_BOTH(MAYBE, "param", "u8_iso");
+  OVERLAP_BOTH(MAYBE, "param", "u8_val");
+}
+
+// An object made as a Pair[U8, X!] in a G[String iso] can have the descriptor
+// of the one made in a G[String iso^], whose X! is an iso instead of a tag
+// (ponylang/ponyc#8005). Seen through a val, that iso is a val. The same is
+// true for a trn and a box. A Pair[U8, Wrap[X!]] has the same problem, but
+// there could_overlap still gives NO, because subtype.c compares the two Wrap
+// types.
+TEST_F(OverlapTest, CapabilitiesThatCanShareADescriptor)
+{
+  const char* pairs[][2] = {{"iso", "tag"}, {"val", "tag"}, {"trn", "box"},
+    {"iso!", "iso"}, {"iso!", "val"}, {"trn!", "trn"}};
+  const char* args[] = {"C %", "S %", "(C % | None)", "(C %, U8)",
+    "(I % & J %)", "Opt[C %]"};
+
+  for(auto& caps : pairs)
+  {
+    for(const char* arg : args)
+    {
+      std::string types[2];
+
+      for(size_t i = 0; i < 2; i++)
+      {
+        types[i] = arg;
+        size_t at;
+
+        while((at = types[i].find('%')) != std::string::npos)
+          types[i].replace(at, 1, caps[i]);
+      }
+
+      std::string src = "class C\n"
+        "interface I\n"
+        "  fun i()\n"
+        "interface J\n"
+        "  fun j()\n"
+        "type S is C\n"
+        "type Opt[X] is (X | None)\n"
+        "class Pair[X, Y]\n"
+
+        "interface Test\n"
+        "  fun z[A](a: Pair[A, " + types[0] + "], b: Pair[U8, " + types[1] +
+        "])\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+      OVERLAP_BOTH(MAYBE, "a", "b");
+    }
+  }
+}
+
+// `this` in a `fun box` is a ref, a val or a box, so a view through it can
+// have only some capabilities. A trn can share the descriptor of a box, and a
+// tag that of a val.
+TEST_F(OverlapTest, CapabilitiesOfViewsInTypeArguments)
+{
+  const char* src =
+    "class Inner\n"
+    "class Pair[X, Y]\n"
+
+    "interface Test\n"
+    "  fun z[A, B: Any #read](\n"
+    "    this_ref: Pair[A, this->Inner ref],\n"
+    "    this_iso: Pair[A, this->Inner iso],\n"
+    "    this_val: Pair[A, this->Inner val],\n"
+    "    is_iso: Pair[U8, Inner iso], is_trn: Pair[U8, Inner trn],\n"
+    "    is_ref: Pair[U8, Inner ref], is_val: Pair[U8, Inner val],\n"
+    "    is_box: Pair[U8, Inner box], is_tag: Pair[U8, Inner tag],\n"
+    "    param_ref: Pair[A, B->Inner ref])";
+
+  TEST_COMPILE(src);
+
+  struct
+  {
+    const char* view;
+    overlap_t expected[6];
+  } tests[] = {
+    // iso, trn, ref, val, box, tag
+    {"this_ref", {OVERLAP_NO, OVERLAP_MAYBE, OVERLAP_MAYBE, OVERLAP_MAYBE,
+      OVERLAP_MAYBE, OVERLAP_MAYBE}},
+    {"this_iso", {OVERLAP_MAYBE, OVERLAP_NO, OVERLAP_NO, OVERLAP_MAYBE,
+      OVERLAP_NO, OVERLAP_MAYBE}},
+    {"this_val", {OVERLAP_NO, OVERLAP_NO, OVERLAP_NO, OVERLAP_MAYBE,
+      OVERLAP_NO, OVERLAP_MAYBE}},
+    {"param_ref", {OVERLAP_MAYBE, OVERLAP_MAYBE, OVERLAP_MAYBE, OVERLAP_MAYBE,
+      OVERLAP_MAYBE, OVERLAP_MAYBE}}};
+  const char* others[] = {"is_iso", "is_trn", "is_ref", "is_val", "is_box",
+    "is_tag"};
+
+  for(auto& test : tests)
+  {
+    for(size_t i = 0; i < 6; i++)
+    {
+      SCOPED_TRACE(std::string(test.view) + " " + others[i]);
+      EXPECT_TRUE(both_orders(test.expected[i], test.view, others[i]));
+    }
+  }
 }
 
 // An alias reference's own `^` doesn't keep two types apart, like a nominal
@@ -1840,7 +2009,7 @@ TEST_F(OverlapTest, InterfaceMethodGroups)
 // with that specialization when its guard holds. A sub type's method that
 // fails against the default can satisfy the specialization, so the result
 // isn't NO. The specialization differs from the default in its result, its
-// partiality, or its number of parameters.
+// partiality, its number of parameters, or its receiver capability.
 TEST_F(OverlapTest, InterfaceSpecializationUnlikeDefault)
 {
   const char* src =
@@ -1862,16 +2031,24 @@ TEST_F(OverlapTest, InterfaceSpecializationUnlikeDefault)
     "class DP[X]\n"
     "  fun f(x: U8): U8 => x\n"
 
+    "interface IC[A]\n"
+    "  fun f(): U8\n"
+    "  fun ref f(): U8 iftype A <: U8\n"
+    "class DC[X]\n"
+    "  fun ref f(): U8 => 0\n"
+
     "interface Test\n"
     "  fun z[X, B](dr: DR[X], ir_u8: IR[U8], ir_b: IR[B], de: DE[X],\n"
-    "    ie_u8: IE[U8], ie_b: IE[B], dp: DP[X], ip_u8: IP[U8], ip_b: IP[B])";
+    "    ie_u8: IE[U8], ie_b: IE[B], dp: DP[X], ip_u8: IP[U8], ip_b: IP[B],\n"
+    "    dc: DC[X], ic_u8: IC[U8], ic_b: IC[B])";
 
   TEST_COMPILE(src);
 
   const char* pairs[][3] = {
     {"dr", "ir_u8", "ir_b"},
     {"de", "ie_u8", "ie_b"},
-    {"dp", "ip_u8", "ip_b"}
+    {"dp", "ip_u8", "ip_b"},
+    {"dc", "ic_u8", "ic_b"}
   };
 
   for(auto& p : pairs)
@@ -1883,8 +2060,89 @@ TEST_F(OverlapTest, InterfaceSpecializationUnlikeDefault)
   }
 }
 
-// A `fun` and a `be` can satisfy each other: they differ only in receiver
-// capability.
+// A method can't be used in place of an interface's method if it needs a
+// receiver that the interface's method doesn't. The type arguments don't
+// matter.
+TEST_F(OverlapTest, ReceiverCapabilities)
+{
+  const char* caps[] = {"ref", "box", "val", "tag"};
+
+  // One row for each capability of C's method, and one column for each of the
+  // interface's.
+  bool fits[4][4] = {
+    {true, false, false, false},
+    {true, true, true, false},
+    {false, false, true, false},
+    {true, true, true, true}};
+
+  for(size_t i = 0; i < 4; i++)
+  {
+    for(size_t j = 0; j < 4; j++)
+    {
+      std::string src = std::string("interface HasF[X]\n"
+        "  fun ") + caps[j] + " f(x: X)\n"
+        "class C[X]\n"
+        "  fun " + caps[i] + " f(x: X) => None\n"
+        "trait Other\n"
+
+        "interface Test\n"
+        "  fun z[A](c: C[A], i: HasF[A], both: (HasF[A] & Other))\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      if(fits[i][j])
+        OVERLAP_BOTH(MAYBE, "c", "i");
+      else
+        OVERLAP_BOTH(NO, "c", "i");
+
+      // C doesn't provide Other.
+      OVERLAP_BOTH(NO, "c", "both");
+    }
+  }
+}
+
+// A constructor can be used in place of an interface's constructor if the
+// object it makes has a capability that the interface's constructor allows.
+TEST_F(OverlapTest, ConstructorCapabilities)
+{
+  const char* caps[] = {"iso", "ref", "val", "tag"};
+
+  // One row for each capability of C's constructor, and one column for each of
+  // the interface's.
+  bool fits[4][4] = {
+    {true, false, false, true},
+    {false, true, false, true},
+    {false, false, true, true},
+    {false, false, false, true}};
+
+  for(size_t i = 0; i < 4; i++)
+  {
+    for(size_t j = 0; j < 4; j++)
+    {
+      std::string src = std::string("interface HasNew[X]\n"
+        "  new ") + caps[j] + " make(x: Array[X] tag)\n"
+        "class C[X]\n"
+        "  new " + caps[i] + " make(x: Array[X] tag) => None\n"
+
+        "interface Test\n"
+        "  fun z[A](c: C[A], i: HasNew[A])\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      if(fits[i][j])
+        OVERLAP_BOTH(MAYBE, "c", "i");
+      else
+        OVERLAP_BOTH(NO, "c", "i");
+    }
+  }
+}
+
+// A `fun box` method can't be used in place of a behaviour, whose receiver is a
+// tag, but a behaviour can be used in place of it.
 TEST_F(OverlapTest, FunAndBehaviour)
 {
   const char* src =
@@ -1892,6 +2150,8 @@ TEST_F(OverlapTest, FunAndBehaviour)
     "  be f()\n"
     "class CTag[A]\n"
     "  fun tag f() => None\n"
+    "class CBox[A]\n"
+    "  fun box f() => None\n"
     "interface IFun\n"
     "  fun box f()\n"
     "actor ABe[X]\n"
@@ -1899,12 +2159,13 @@ TEST_F(OverlapTest, FunAndBehaviour)
 
     "interface Test\n"
     "  fun z[A](i_be: IBe tag, c_tag: CTag[A], i_fun: IFun tag,\n"
-    "    a_be: ABe[A])";
+    "    a_be: ABe[A], c_box: CBox[A])";
 
   TEST_COMPILE(src);
 
   OVERLAP_BOTH(MAYBE, "c_tag", "i_be");
   OVERLAP_BOTH(MAYBE, "a_be", "i_fun");
+  OVERLAP_BOTH(NO, "c_box", "i_be");
 }
 
 // A tuple is a subtype of an interface with no methods when each element is.
@@ -2483,20 +2744,35 @@ TEST_F(OverlapTest, OrderIndependence)
     ASSERT_EQ(OVERLAP_NO, r.result);
 }
 
-// The engine relates a pair that it reaches through a type parameter's
-// binding with its own rules, which ignore the capabilities inside type
-// arguments, so bindings that differ only in those capabilities give no NO.
+// Type arguments for a Box that differ in capability. The engine compares the
+// capabilities of two nominal types, but not those of the members of a union:
+// only subtype.c compares those. So a pair of two Boxes with the unions gives a
+// NO in subtype.c and a MAYBE in the engine.
+struct BoxedTypes
+{
+  const char* aliases;
+  overlap_t in_engine;
+};
+
+static const BoxedTypes boxed_types[] = {
+  {"type Val is String val\ntype Ref is String ref\n"
+    "type Iso is String iso\n",
+    OVERLAP_NO},
+  {"type Val is (String val | None)\ntype Ref is (String ref | None)\n"
+    "type Iso is (String iso | None)\n", OVERLAP_MAYBE}};
+
+// The engine relates a pair that it reaches through a type parameter's binding
+// with its own rules, whether the bindings differ in a way that those rules see
+// or in one that only subtype.c sees (see boxed_types).
 //
-// K's methods force A to be `Box[String val]`, `Box[D]` and
-// `Box[String ref]`. The engine compares J's methods in the order of their
-// names. K2 and J2 differ from K and J only in a name, which makes the method
-// that binds A to `Box[D]` come first.
+// K's methods force A to be `Box[Val]`, `Box[D]` and `Box[Ref]`. The engine
+// compares J's methods in the order of their names. K2 and J2 differ from K and
+// J only in a name, which makes the method that binds A to `Box[D]` come first.
 //
-// The intersections that constrain L and R force A to be `Box[String val]` and
-// `Box[D]`, and the second elements need `Wrap[A]` to be
-// `Wrap[Box[String ref]]`.
+// The intersections that constrain L and R force A to be `Box[Val]` and
+// `Box[D]`, and the second elements need `Wrap[A]` to be `Wrap[Box[Ref]]`.
 //
-// Each query gives MAYBE in every order of the methods and of the members.
+// Each query gives one result in every order of the methods and of the members.
 TEST_F(OverlapTest, CapabilityCheckIndependentOfFirstBinding)
 {
   const char* src =
@@ -2508,30 +2784,36 @@ TEST_F(OverlapTest, CapabilityCheckIndependentOfFirstBinding)
     "  fun q(x: Wrap[X]) => None\n"
     "  fun r(x: Wrap[X]) => None\n"
     "interface J[D]\n"
-    "  fun p(x: Wrap[Box[String val]])\n"
+    "  fun p(x: Wrap[Box[Val]])\n"
     "  fun q(x: Wrap[Box[D]])\n"
-    "  fun r(x: Wrap[Box[String ref]])\n"
+    "  fun r(x: Wrap[Box[Ref]])\n"
     "class K2[X]\n"
     "  fun p(x: Wrap[X]) => None\n"
     "  fun a(x: Wrap[X]) => None\n"
     "  fun r(x: Wrap[X]) => None\n"
     "interface J2[D]\n"
-    "  fun p(x: Wrap[Box[String val]])\n"
+    "  fun p(x: Wrap[Box[Val]])\n"
     "  fun a(x: Wrap[Box[D]])\n"
-    "  fun r(x: Wrap[Box[String ref]])\n"
+    "  fun r(x: Wrap[Box[Ref]])\n"
     "interface Test\n"
     "  fun z[A, D, F1, F2, G, L: <<&Pair[A, F1];Pair[F2, A]>>,\n"
-    "    R: <<&Pair[G, Box[String val]];Pair[Box[D], Box[D]]>>](\n"
+    "    R: <<&Pair[G, Box[Val]];Pair[Box[D], Box[D]]>>](\n"
     "    k: K[A], j: J[D], k2: K2[A], j2: J2[D],\n"
-    "    left: (L, Wrap[A]), right: (R, Wrap[Box[String ref]]))\n";
+    "    left: (L, Wrap[A]), right: (R, Wrap[Box[Ref]]))\n";
 
-  std::vector<OverlapRun> first;
-  DO(check_every_order(src, {{"k", "j"}, {"k2", "j2"}, {"left", "right"}},
-    12, {}, &first));
+  for(const BoxedTypes& types : boxed_types)
+  {
+    SCOPED_TRACE(types.aliases);
+    std::string full = std::string(types.aliases) + src;
+    std::vector<OverlapRun> first;
+    DO(check_every_order(full.c_str(),
+      {{"k", "j"}, {"k2", "j2"}, {"left", "right"}},
+      12, {}, &first));
 
-  ASSERT_EQ(OVERLAP_MAYBE, first[0].result);
-  ASSERT_EQ(OVERLAP_MAYBE, first[1].result);
-  ASSERT_EQ(OVERLAP_MAYBE, first[2].result);
+    ASSERT_EQ(types.in_engine, first[0].result);
+    ASSERT_EQ(types.in_engine, first[1].result);
+    ASSERT_EQ(types.in_engine, first[2].result);
+  }
 }
 
 // Every order of the members gives one result. The order of two lambda
@@ -2539,12 +2821,10 @@ TEST_F(OverlapTest, CapabilityCheckIndependentOfFirstBinding)
 // decides the order in which the engine meets the pairs that bind a type
 // parameter. A type parameter keeps every binding, and the engine relates
 // every pair it reaches through a binding, or through a type parameter's
-// constraint, with its own rules, which ignore the capabilities inside type
-// arguments. In `k` against `i`, K's method forces A to be `Box[String val]`,
-// `Box[D]` and `Box[String ref]`. In `left` against `right`, G gets the
-// bindings `Box[String val]` and `Box[D]`. In `kc` against `ic`,
-// `Box[String iso]` must be a subtype of B's binding `Box[String ref]` and of
-// B's constraint.
+// constraint, with its own rules (see boxed_types). In `k` against `i`, K's
+// method forces A to be `Box[Val]`, `Box[D]` and `Box[Ref]`. In `left` against
+// `right`, G gets the bindings `Box[Val]` and `Box[D]`. In `kc` against `ic`,
+// `Box[Iso]` must be a subtype of B's binding `Box[Ref]` and of B's constraint.
 TEST_F(OverlapTest, BindingOrderKeepsTheResult)
 {
   const char* src =
@@ -2556,39 +2836,45 @@ TEST_F(OverlapTest, BindingOrderKeepsTheResult)
     "class KC[X]\n"
     "  fun apply(x: Wrap[X], y: X) => None\n"
     "interface Test\n"
-    "  fun z[A, B: Box[String val], D, F1, F2, G, H1, H2,\n"
+    "  fun z[A, B: Box[Val], D, F1, F2, G, H1, H2,\n"
     "    L: (Tri[H1, A, F1] & Tri[H2, F2, A]),\n"
-    "    R: <<&Tri[{(U8): U8}, G, Box[String val]];"
+    "    R: <<&Tri[{(U8): U8}, G, Box[Val]];"
     "Tri[{(U8): U8}, Box[D], Box[D]]>>](k: K[A],\n"
-    "    i: <<&{(Wrap[Box[String val]])};{(Wrap[Box[D]])};"
-    "{(Wrap[Box[String ref]])}>>,\n"
-    "    left: (L, Wrap[A]), right: (R, Wrap[Box[String ref]]),\n"
+    "    i: <<&{(Wrap[Box[Val]])};{(Wrap[Box[D]])};"
+    "{(Wrap[Box[Ref]])}>>,\n"
+    "    left: (L, Wrap[A]), right: (R, Wrap[Box[Ref]]),\n"
     "    kc: KC[B],\n"
-    "    ic: <<&{(Wrap[Box[String ref]], Box[String ref])};"
-    "{(Wrap[B], Box[String iso])}>>)\n";
+    "    ic: <<&{(Wrap[Box[Ref]], Box[Ref])};"
+    "{(Wrap[B], Box[Iso])}>>)\n";
 
   const char* pairs[][2] = {{"k", "i"}, {"left", "right"}, {"kc", "ic"}};
-  std::vector<overlap_t> results[3];
 
-  for(size_t v = 0; v < 6; v++)
+  for(const BoxedTypes& types : boxed_types)
   {
-    std::string vs = variant_source(src, v);
-    TEST_COMPILE(vs.c_str());
+    SCOPED_TRACE(types.aliases);
+    std::string full = std::string(types.aliases) + src;
+    std::vector<overlap_t> results[3];
+
+    for(size_t v = 0; v < 6; v++)
+    {
+      std::string vs = variant_source(full.c_str(), v);
+      TEST_COMPILE(vs.c_str());
+
+      for(size_t i = 0; i < 3; i++)
+      {
+        results[i].push_back(could_overlap(type_of(pairs[i][0]),
+          type_of(pairs[i][1]), &opt));
+        results[i].push_back(could_overlap(type_of(pairs[i][1]),
+          type_of(pairs[i][0]), &opt));
+      }
+    }
 
     for(size_t i = 0; i < 3; i++)
     {
-      results[i].push_back(could_overlap(type_of(pairs[i][0]),
-        type_of(pairs[i][1]), &opt));
-      results[i].push_back(could_overlap(type_of(pairs[i][1]),
-        type_of(pairs[i][0]), &opt));
+      for(size_t r = 0; r < results[i].size(); r++)
+        ASSERT_EQ(types.in_engine, results[i][r]) << pairs[i][0] << ", variant "
+          << (r / 2) << ((r % 2) ? ", reversed" : "");
     }
-  }
-
-  for(size_t i = 0; i < 3; i++)
-  {
-    for(size_t r = 0; r < results[i].size(); r++)
-      ASSERT_EQ(OVERLAP_MAYBE, results[i][r]) << pairs[i][0] << ", variant "
-        << (r / 2) << ((r % 2) ? ", reversed" : "");
   }
 }
 
@@ -2981,9 +3267,9 @@ TEST_F(OverlapTest, DISABLED_RecursiveUnionInEveryNaming)
 }
 
 // No pair that the engine reaches through a type parameter's binding or
-// constraint goes to subtype.c, which compares the capabilities inside type
-// arguments: the engine relates such pairs with its own rules, which ignore
-// them. Each query would give NO if one of its pairs went to subtype.c:
+// constraint goes to subtype.c. With the union aliases of boxed_types, only
+// subtype.c gives NO for such a pair, so each query would give NO if one of its
+// pairs went there. With the others, the engine's own rules give NO too:
 //
 // - `link_left`: linking A's and B's classes relates their bindings.
 // - `value_left`: the tuple's second element is a value of A's binding.
@@ -2996,8 +3282,8 @@ TEST_F(OverlapTest, DISABLED_RecursiveUnionInEveryNaming)
 // - `same_left` and `same2_left`: Array links D with E, before or after the
 //   step that relates a value of both, which relates their constraints.
 //
-// In `keyed_left` and `keyed2_left`, the pair `Box[String val]` against
-// `Box[String ref]` comes once through A's binding and once directly, which
+// In `keyed_left` and `keyed2_left`, the pair `Box[Val]` against `Box[Ref]`
+// comes once through A's binding and once directly, which
 // goes to subtype.c and gives NO. A remembered result of one way doesn't
 // stand for the other. The two queries put the direct pair in either order,
 // so one of them meets it in the order of the pair through the binding.
@@ -3011,7 +3297,7 @@ TEST_F(OverlapTest, BindingPairsStayInEngine)
     "interface IF[X]\n"
     "  fun f(): X\n"
     "interface J\n"
-    "  fun f(): Box[String ref]\n"
+    "  fun f(): Box[Ref]\n"
     "class H[T]\n"
     "  fun get(): (IF[T] & IX) ? => error\n"
     "interface HJ\n"
@@ -3019,39 +3305,49 @@ TEST_F(OverlapTest, BindingPairsStayInEngine)
     "class KR[X]\n"
     "  fun f(): X ? => error\n"
     "interface JR\n"
-    "  fun f(): Box[String ref] ?\n"
+    "  fun f(): Box[Ref] ?\n"
     "interface Test\n"
-    "  fun z[A, B, C: Box[String val], D: Box[String val],\n"
-    "    E: Box[String ref]](\n"
+    "  fun z[A, B, C: Box[Val], D: Box[Val],\n"
+    "    E: Box[Ref]](\n"
     "    link_left: Tri[A, B, A],\n"
-    "    link_right: Tri[Box[String val], Box[String ref], B],\n"
+    "    link_right: Tri[Box[Val], Box[Ref], B],\n"
     "    value_left: (Wrap[A], A),\n"
-    "    value_right: (Wrap[Box[String val]], Box[String ref]),\n"
-    "    cons_left: C, cons_right: Box[String ref],\n"
+    "    value_right: (Wrap[Box[Val]], Box[Ref]),\n"
+    "    cons_left: C, cons_right: Box[Ref],\n"
     "    sub_left: (Wrap[A], KR[A]),\n"
-    "    sub_right: (Wrap[Box[String val]], JR),\n"
+    "    sub_right: (Wrap[Box[Val]], JR),\n"
     "    isect_left: (Wrap[A], H[A]),\n"
-    "    isect_right: (Wrap[Box[String val]], HJ),\n"
-    "    keyed_left: (Wrap[A], A, Box[String val]),\n"
+    "    isect_right: (Wrap[Box[Val]], HJ),\n"
+    "    keyed_left: (Wrap[A], A, Box[Val]),\n"
     "    keyed_right:\n"
-    "      (Wrap[Box[String val]], Box[String ref], Box[String ref]),\n"
-    "    keyed2_left: (Wrap[A], A, Box[String ref]),\n"
+    "      (Wrap[Box[Val]], Box[Ref], Box[Ref]),\n"
+    "    keyed2_left: (Wrap[A], A, Box[Ref]),\n"
     "    keyed2_right:\n"
-    "      (Wrap[Box[String val]], Box[String ref], Box[String val]),\n"
+    "      (Wrap[Box[Val]], Box[Ref], Box[Val]),\n"
     "    same_left: (D, Array[D]), same_right: (E, Array[E]),\n"
     "    same2_left: (Array[D], D), same2_right: (Array[E], E))\n";
 
-  TEST_COMPILE(src);
+  for(const BoxedTypes& types : boxed_types)
+  {
+    SCOPED_TRACE(types.aliases);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(types.aliases) + src).c_str());
 
-  OVERLAP_BOTH(MAYBE, "link_left", "link_right");
-  OVERLAP_BOTH(MAYBE, "value_left", "value_right");
-  OVERLAP_BOTH(MAYBE, "cons_left", "cons_right");
-  OVERLAP_BOTH(MAYBE, "sub_left", "sub_right");
-  OVERLAP_BOTH(MAYBE, "isect_left", "isect_right");
-  OVERLAP_BOTH(NO, "keyed_left", "keyed_right");
-  OVERLAP_BOTH(NO, "keyed2_left", "keyed2_right");
-  OVERLAP_BOTH(MAYBE, "same_left", "same_right");
-  OVERLAP_BOTH(MAYBE, "same2_left", "same2_right");
+    const char* bound[][2] = {{"link_left", "link_right"},
+      {"value_left", "value_right"}, {"cons_left", "cons_right"},
+      {"sub_left", "sub_right"}, {"isect_left", "isect_right"},
+      {"same_left", "same_right"}, {"same2_left", "same2_right"}};
+
+    for(auto& pair : bound)
+    {
+      SCOPED_TRACE(pair[0]);
+      ASSERT_TRUE(both_orders(types.in_engine, pair[0], pair[1]));
+    }
+
+    OVERLAP_BOTH(NO, "keyed_left", "keyed_right");
+    OVERLAP_BOTH(NO, "keyed2_left", "keyed2_right");
+  }
 }
 
 // The type arguments of a chain of n type parameters, each bound to a type
@@ -5797,12 +6093,11 @@ TEST_F(OverlapTest, BindingsInEveryDirectoryName)
   DO(check_one_result(OVERLAP_NO, srcs, "k", "i", 1));
 }
 
-// Inside an `iftype`, a reference to a type parameter can refer to the
-// narrowed copy of its definition. The engine reads only the root
-// definition's constraint, so it treats both references as one type
-// parameter: a tuple of the two gives the same result as a tuple of two
-// references to the root, in both argument orders and with the same work,
-// and a union of the two gives the same result and work as the root alone.
+// Inside an `iftype`, a reference to a type parameter can refer to the narrowed
+// copy of its definition. The engine treats both references as one type
+// parameter, and the narrowed constraint holds for it wherever it is in the two
+// types: a tuple of the two references gives the same result as a tuple of two
+// narrowed ones, in both argument orders, and so does a union of the two.
 TEST_F(OverlapTest, NarrowedTypeParameterReferences)
 {
   const char* src =
@@ -5840,21 +6135,24 @@ TEST_F(OverlapTest, NarrowedTypeParameterReferences)
   OverlapRun mixed_ba = run_overlap(pair, mixed, &opt);
   OverlapRun roots_ab = run_overlap(roots, pair, &opt);
   OverlapRun either_ab = run_overlap(either, u16, &opt);
+  OverlapRun either_ba = run_overlap(u16, either, &opt);
   OverlapRun outer_ab = run_overlap(outer, u16, &opt);
+  OverlapRun narrowed_ab = run_overlap(narrowed, u16, &opt);
 
   ast_free_unattached(mixed);
   ast_free_unattached(roots);
   ast_free_unattached(either);
 
   ASSERT_EQ(OVERLAP_MAYBE, roots_ab.result);
-  ASSERT_EQ(roots_ab.result, mixed_ab.result);
+  ASSERT_EQ(OVERLAP_NO, mixed_ab.result);
   ASSERT_TRUE(mixed_ab == mixed_ba) << mixed_ab.describe() << ", reversed "
     << mixed_ba.describe();
 
-  // A union of the two references is one type parameter in canonical form.
   ASSERT_EQ(OVERLAP_MAYBE, outer_ab.result);
-  ASSERT_TRUE(either_ab == outer_ab) << either_ab.describe() << ", outer "
-    << outer_ab.describe();
+  ASSERT_EQ(OVERLAP_NO, narrowed_ab.result);
+  ASSERT_EQ(OVERLAP_NO, either_ab.result);
+  ASSERT_TRUE(either_ab == either_ba) << either_ab.describe() << ", reversed "
+    << either_ba.describe();
 }
 
 // The engine's work doesn't depend on where in memory the compiler puts the
@@ -7589,32 +7887,37 @@ TEST_F(OverlapTest, SharedValueStopsCleanly)
   }
 }
 
-// A type that a value step reaches both as a part of its own types and
-// through a constraint is related as a part of its own types, so the
-// constraint doesn't change how the step relates it. Here the intersection's
-// `Box[String val]` against `Box[String ref]` goes to subtype.c, which
-// compares the capabilities inside type arguments and gives NO. In `x`, the
-// step reaches A's constraint before the intersection's own
-// `Box[String val]`, and in `y` after it: both give NO.
+// A type that a value step reaches both as a part of its own types and through
+// a constraint is related as a part of its own types, so the constraint doesn't
+// change how the step relates it. Here the intersection's `Box[Val]` against
+// `Box[Ref]` goes to subtype.c, which gives NO for both kinds of boxed_types.
+// In `x`, the step reaches A's constraint before the intersection's own
+// `Box[Val]`, and in `y` after it: both give NO.
 TEST_F(OverlapTest, SharedValueKeepsDirectPairs)
 {
   const char* src =
     "class Box[T]\n"
     "interface Test\n"
-    "  fun z[A: Box[String val], X: (Box[String val] & A),\n"
-    "    Y: (A & Box[String val])](x: X, y: Y, r: Box[String ref], a: A)\n";
+    "  fun z[A: Box[Val], X: (Box[Val] & A), Y: (A & Box[Val])](\n"
+    "    x: X, y: Y, r: Box[Ref], a: A)\n";
 
-  TEST_COMPILE(src);
-  ast_t* r = type_of("r");
-
-  for(ast_t* l : {constraint_of("x"), constraint_of("y")})
+  for(const BoxedTypes& types : boxed_types)
   {
-    ASSERT_EQ(OVERLAP_NO, could_overlap(l, r, &opt));
-    ASSERT_EQ(OVERLAP_NO, could_overlap(r, l, &opt));
-  }
+    SCOPED_TRACE(types.aliases);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(types.aliases) + src).c_str());
+    ast_t* r = type_of("r");
 
-  // The constraint alone is related with the engine's own rules.
-  OVERLAP_BOTH(MAYBE, "a", "r");
+    for(ast_t* l : {constraint_of("x"), constraint_of("y")})
+    {
+      ASSERT_EQ(OVERLAP_NO, could_overlap(l, r, &opt));
+      ASSERT_EQ(OVERLAP_NO, could_overlap(r, l, &opt));
+    }
+
+    // The constraint alone is related with the engine's own rules.
+    ASSERT_TRUE(both_orders(types.in_engine, "a", "r"));
+  }
 }
 
 // One value of X, constrained by `(A & N1)`, and of Y, constrained by
@@ -8278,20 +8581,25 @@ TEST_F(OverlapTest, UnionRowReadsEveryOtherUnion)
 
 // As BindingPairsStayInEngine's value_left, with the type that came through
 // a binding sorting before the step's own type in the set of the value's
-// types: the pair of the two Box types still stays in the engine, which
-// ignores the capabilities inside type arguments.
+// types: the pair of the two Box types still stays in the engine.
 TEST_F(OverlapTest, BindingFirstPairStaysInEngine)
 {
   const char* src =
     "class Box[T]\n"
     "class Wrap[T]\n"
     "interface Test\n"
-    "  fun z[A](l: (Wrap[A], A), r: (Wrap[Box[String ref]], Box[String val]),\n"
-    "    l2: (Wrap[A], A), r2: (Wrap[Box[String val]], Box[String ref]))\n";
+    "  fun z[A](l: (Wrap[A], A), r: (Wrap[Box[Ref]], Box[Val]),\n"
+    "    l2: (Wrap[A], A), r2: (Wrap[Box[Val]], Box[Ref]))\n";
 
-  TEST_COMPILE(src);
-  OVERLAP_BOTH(MAYBE, "l", "r");
-  OVERLAP_BOTH(MAYBE, "l2", "r2");
+  for(const BoxedTypes& types : boxed_types)
+  {
+    SCOPED_TRACE(types.aliases);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(types.aliases) + src).c_str());
+    ASSERT_TRUE(both_orders(types.in_engine, "l", "r"));
+    ASSERT_TRUE(both_orders(types.in_engine, "l2", "r2"));
+  }
 }
 
 // A value of a type parameter constrained by an intersection of n type
