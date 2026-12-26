@@ -653,6 +653,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash when an object literal provides a type parameter or concrete type ([PR #8843](https://github.com/ponylang/ponyc/pull/8843))
 - Fix `String` methods that read or write memory outside of the string ([PR #8866](https://github.com/ponylang/ponyc/pull/8866))
 - Fix `Array.concat` writing outside of the array ([PR #8869](https://github.com/ponylang/ponyc/pull/8869))
+- Accept `USize` type parameters for `Pointer[None]` in FFI calls ([PR #8870](https://github.com/ponylang/ponyc/pull/8870))
 
 ### Added
 
