@@ -246,3 +246,157 @@ TEST_F(ObjectTest, ErrorInLiteralStopsOnlyItsOwnProgram)
   DO(test_error(other, "expr"));
   ASSERT_EQ(2U, errors_get_count(opt.check.errors));
 }
+
+TEST_F(ObjectTest, ObjectProvidesTypeParameterRejectedWithoutCrash)
+{
+  const char* cases[] = {
+    "primitive P\n"
+    "  fun f[A](x: A) => object is A end\n",
+
+    "class C[A]\n"
+    "  fun f() => object is A end\n",
+
+    "trait T\n"
+    "primitive P\n"
+    "  fun f[A](x: A) => object is (A & T) end\n",
+
+    "trait T\n"
+    "type Al[A] is (A & T)\n"
+    "primitive P\n"
+    "  fun f[A]() => object is Al[A] end\n",
+
+    "type Id[A] is A\n"
+    "primitive P\n"
+    "  fun f[A]() => object is Id[A] end\n",
+
+    "primitive P\n"
+    "  fun f[A](x: Any = object is A end) => None\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src, "expr",
+      "invalid provides type. Can only be interfaces, traits and intersects "
+      "of those.",
+      "invalid type here"));
+  }
+}
+
+TEST_F(ObjectTest, ObjectProvidesConcreteTypeRejectedWithoutCrash)
+{
+  const char* cases[] = {
+    "class C\n"
+    "  fun f() => object is C end\n",
+
+    "actor A\n"
+    "  fun f() => object is A end\n",
+
+    "primitive P\n"
+    "  fun f() => object is P end\n",
+
+    "struct S\n"
+    "  fun f() => object is S end\n",
+
+    "type Self is C\n"
+    "class C\n"
+    "  fun f() => object is Self end\n",
+
+    "class A\n"
+    "  fun f() => object is B end\n"
+    "class B\n"
+    "  fun g() => object is A end\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src, "expr",
+      "invalid provides type. Can only be interfaces, traits and intersects "
+      "of those.",
+      "invalid type here"));
+  }
+}
+
+TEST_F(ObjectTest, ObjectProvidesAliasNonTraitRejectedWithoutCrash)
+{
+  const char* cases[] = {
+    "trait T\n"
+    "type View[A] is A->T\n"
+    "primitive P\n"
+    "  fun f[A]() => object is View[A] end\n",
+
+    "trait T\n"
+    "type U is (T | None)\n"
+    "primitive P\n"
+    "  fun f() => object is U end\n",
+
+    "trait T\n"
+    "type Tup is (T, T)\n"
+    "primitive P\n"
+    "  fun f() => object is Tup end\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src, "expr",
+      "invalid provides type. Can only be interfaces, traits and intersects "
+      "of those.",
+      "invalid type here"));
+  }
+}
+
+TEST_F(ObjectTest, ObjectProvidesTraitWithExprErrorPropagates)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() => object is (Good & Bad) end\n"
+    "trait Good\n"
+    "  fun ok(): U8 => 1\n"
+    "trait Bad\n"
+    "  fun broken(): U8 => None\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ObjectTest, ObjectProvidesForwardDeclaredTraitsInterfacesAndAliases)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun direct_trait(): U8 => (object is TDirect end).m()\n"
+    "  fun direct_iface(): U8 => (object is IDirect end).m()\n"
+    "  fun isect(): U8 => (object is (TIsect & IIsect) end).n()\n"
+    "  fun alias_isect(): U8 => (object is A2 end).m()\n"
+    "  fun generic_alias(): U8 => (object is Wrap[IWrap] end).m()\n"
+    "  fun default_arg(x: TDefault val = object is TDefault end): U8 =>\n"
+    "    x.m()\n"
+    "type A1 is (TAlias & IAlias)\n"
+    "type A2 is A1\n"
+    "type Wrap[X] is X\n"
+    "trait TDirect\n"
+    "  fun m(): U8 => 1\n"
+    "interface IDirect\n"
+    "  fun m(): U8 => 2\n"
+    "trait TIsect\n"
+    "  fun m(): U8 => 3\n"
+    "interface IIsect\n"
+    "  fun n(): U8 => 4\n"
+    "trait TAlias\n"
+    "  fun m(): U8 => 5\n"
+    "interface IAlias\n"
+    "  fun n(): U8 => 6\n"
+    "interface IWrap\n"
+    "  fun m(): U8 => 7\n"
+    "trait TDefault\n"
+    "  fun m(): U8 => P.default_arg()\n";
+
+  TEST_COMPILE(src);
+}

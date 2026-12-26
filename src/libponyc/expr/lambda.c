@@ -2391,62 +2391,60 @@ static ast_t* add_field_to_object(pass_opt_t* opt, ast_t* field,
 }
 
 
-static ast_t* provided_def(ast_t* type, ast_t** unfolded)
-{
-  *unfolded = NULL;
-  ast_t* def = (ast_t*)ast_data(type);
-
-  // For type aliases, unfold to get the definition they name. ast_data on a
-  // TK_TYPEALIASREF points to the TK_TYPE, not a trait.
-  if((def != NULL) && (ast_id(type) == TK_TYPEALIASREF))
-  {
-    *unfolded = typealias_unfold(type);
-
-    if((*unfolded != NULL) && (ast_id(*unfolded) == TK_NOMINAL))
-      def = (ast_t*)ast_data(*unfolded);
-    else
-      def = NULL;
-  }
-
-  return def;
-}
-
 // Bring each trait or interface a literal provides directly to the expr pass,
 // so the signatures of the methods it provides are typed. Intersections and
 // aliases are flattened; the parents of the provided traits are not walked. A
 // trait whose check is running, such as the one the literal is written in,
-// is not entered again.
+// is not entered again. Other types are skipped here and rejected in the
+// flatten pass.
 static bool catch_up_provided(pass_opt_t* opt, ast_t* type)
 {
-  if(ast_id(type) == TK_ISECTTYPE)
+  switch(ast_id(type))
   {
-    for(ast_t* child = ast_child(type); child != NULL;
-      child = ast_sibling(child))
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!catch_up_provided(opt, child))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
     {
-      if(!catch_up_provided(opt, child))
-        return false;
+      if(ast_data(type) == NULL)
+        return true;
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool ok = catch_up_provided(opt, unfolded);
+      ast_free_unattached(unfolded);
+      return ok;
     }
 
-    return true;
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || ((ast_id(def) != TK_TRAIT) &&
+        (ast_id(def) != TK_INTERFACE)) ||
+        program_trait_check_in_progress(def))
+        return true;
+
+      // While a default argument is checked, no trait check is started: a
+      // trait check could need that same default. The trait is brought to the
+      // refer pass, and its check waits for the class's drain.
+      return ast_passes_type(&def, opt,
+        program_any_default_check(def) ? PASS_REFER : PASS_EXPR);
+    }
+
+    default:
+      return true;
   }
-
-  ast_t* unfolded = NULL;
-  ast_t* def = provided_def(type, &unfolded);
-  bool ok = true;
-
-  // While a default argument is checked, no trait check is started: a trait
-  // check could need that same default. The trait is brought to the refer
-  // pass, and its check waits for the class's drain.
-  if((unfolded != NULL) && (ast_id(unfolded) == TK_ISECTTYPE))
-    ok = catch_up_provided(opt, unfolded);
-  else if((def != NULL) && !program_trait_check_in_progress(def))
-    ok = ast_passes_type(&def, opt,
-      program_any_default_check(def) ? PASS_REFER : PASS_EXPR);
-
-  if(unfolded != NULL)
-    ast_free_unattached(unfolded);
-
-  return ok;
 }
 
 static bool catch_up_provides(pass_opt_t* opt, ast_t* provides)
