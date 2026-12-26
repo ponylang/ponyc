@@ -15,6 +15,7 @@ actor \nodoc\ Main is TestList
     test(_TestFlattenNextSecondHasFulfillError)
     test(_TestPromise)
     test(_TestPromiseAdd)
+    test(_TestPromiseAddAny)
     test(_TestPromiseSelect)
     test(_TestPromisesJoin)
     test(_TestPromisesJoinThenReject)

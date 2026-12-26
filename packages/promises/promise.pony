@@ -250,15 +250,18 @@ actor Promise[A: Any #share]
         var _b: (B | _None) = _None
 
         be fulfill_a(a: A) =>
-          match _b
-          | let b: B => p'((a, b))
-          else _a = a
+          // The type of a value can be `Any`, which `_None` matches too.
+          if _b is _None then
+            _a = a
+          else
+            try p'((a, _b as B)) end
           end
 
         be fulfill_b(b: B) =>
-          match _a
-          | let a: A => p'((a, b))
-          else _b = b
+          if _a is _None then
+            _b = b
+          else
+            try p'((_a as A, b)) end
           end
       end
 
