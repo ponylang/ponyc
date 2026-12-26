@@ -139,10 +139,10 @@ stages; keep each image in exactly one of the three.
 
 ### Consumers that never cold-build
 
-The stress-test workflows (`stress-test-*.yml`), `ponyc-tier2.yml`, and
-`ponyc-tier3.yml` choose their mode by whether the code under test is main. The
-step's branch check is `github.event_name == 'workflow_dispatch' && <ref> != 'main'`,
-where `<ref>` is the dispatch input: `inputs.ref` for tier2 and tier3,
+The stress-test workflows (`stress-test-*.yml`), `ponyc-daily-checks.yml`,
+`ponyc-tier2.yml`, and `ponyc-tier3.yml` choose their mode by whether the code
+under test is main. The step's branch check is `github.event_name == 'workflow_dispatch' && <ref> != 'main'`,
+where `<ref>` is the dispatch input: `inputs.ref` for daily, tier2, and tier3,
 `github.event.inputs.sha` for stress. Both default to `main`, and a scheduled run
 has neither, so it counts as on-main.
 
@@ -150,7 +150,7 @@ has neither, so it counts as on-main.
 `--require-cache-hit --skip-on-miss` and never cold-build. A miss writes the
 `.libs-cache-miss` marker and exits 0. The build and test steps skip when the
 marker is present. The job passes without a Zulip failure alert. This is
-deliberate: the warmer owns main, and the continuous stress loop runs at
+deliberate: the warmer owns main, and the stress tests run at
 staggered times that overlap an empty or refilling cache, so a scheduled miss is
 expected rather than a coverage bug.
 
@@ -182,7 +182,7 @@ surfaced loudly by these jobs on main, since a scheduled miss just skips. For
 x86-64 Linux glibc, PR jobs still show a gap: they cold-build LLVM on every run
 until the warmer fills the cache. Every other platform's remaining consumers
 either skip on a miss or cold-build without failing, so a gap there shows only
-as skipped steps or slower scheduled builds. tier2's and tier3's `Send alert on
+as skipped steps or slower scheduled builds. The daily, tier2, and tier3 `Send alert on
 failure or cancellation` steps fire on `failure()` for any run. A job that hits
 its time limit ends cancelled, not failed, so the steps also fire on
 `cancelled()`, but only for a scheduled run. An on-main skip never fails, so it
@@ -322,7 +322,7 @@ rebuilding.
 
 **Writers**: PR jobs (`pr_libs_cache.py`, non-fork only) and the weekly checks'
 jobs (`resolve_libs_cache.py --branch-cache`), except `i386_gcc`, always push it.
-tier2, tier3, and stress push it too, but only off main — a manual
+daily, tier2, tier3, and stress push it too, but only off main — a manual
 `workflow_dispatch` of a branch. Those workflows have no `pull_request` trigger,
 so the pusher is always repo-authorized.
 

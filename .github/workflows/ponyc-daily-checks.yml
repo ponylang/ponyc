@@ -1,0 +1,97 @@
+name: ponyc Daily Checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to check out and test (branch, tag, or SHA)"
+        required: false
+        default: "main"
+  schedule:
+    - cron: "0 5 * * *"
+
+concurrency:
+  # Key on the workflow ref and the ref under test: dispatches that test
+  # different refs don't cancel each other, and a run of another branch's
+  # workflow file doesn't cancel the scheduled run.
+  group: ponyc-daily-checks-${{ github.ref }}:${{ inputs.ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  packages: write
+
+# Checks that give the same result on every platform, and that are too slow for
+# each PR. Checks that depend on the platform go in Tier 2 or Tier 3.
+jobs:
+  check-for-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      has-changes: ${{ steps.check.outputs.has-changes }}
+      # Pin the run to one commit: a dispatched branch can gain commits while
+      # later jobs wait.
+      sha: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+      - name: Check for recent commits
+        id: check
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+          elif git log --since="24 hours ago" --oneline | head -1 | grep -q .; then
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  x86_64-linux:
+    needs: check-for-changes
+    if: needs.check-for-changes.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+
+    name: x86-64 Linux glibc ubuntu26.04
+    container:
+      image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+      options: --user pony
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ needs.check-for-changes.outputs.sha }}
+      - name: Restore libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_IMAGE: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+          LIBS_TAG: ${{ hashFiles('lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
+          # and push what we build. On main (a scheduled run, or a dispatch left on
+          # main): if it isn't cached, skip -- we don't build LLVM on main.
+          LIBS_MODE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '--branch-cache') || '--require-cache-hit --skip-on-miss' }}
+          LIBS_BUILD: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '-- cmake -DJOBS=4 -P lib/build-libs.cmake') || '' }}
+        run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py $LIBS_MODE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" $LIBS_BUILD
+      - name: Build Debug Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          cmake --preset x86-64-debug
+          cmake --build --preset x86-64-debug
+      - name: Test inherit-programs
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: PONY_DEBUG=1 ctest --preset x86-64-debug -R '^inherit-programs$'
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
+        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
+        with:
+          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
+          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
+          organization-url: 'https://ponylang.zulipchat.com/'
+          to: notifications
+          type: stream
+          topic: ${{ github.repository }} scheduled job failure
+          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.

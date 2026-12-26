@@ -2,8 +2,7 @@ name: "Stress Test: Linux Glibc TCP Swarm"
 
 on:
   schedule:
-    - cron: "0 6 * * *"
-    - cron: "0 12 * * *"
+    - cron: "0 6 */2 * *"
   workflow_dispatch:
     inputs:
       sha:
