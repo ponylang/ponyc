@@ -1479,6 +1479,17 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, cases);
   }
 
+  // A pattern that failed to type check has reported why, and says nothing about
+  // what the match covers.
+  for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+  {
+    if(is_typecheck_error(ast_type(ast_child(c))))
+    {
+      ast_free_unattached(type);
+      return false;
+    }
+  }
+
   // analyze exhaustiveness
   ast_t* exhaustive_at = is_match_exhaustive(opt, expr_type, cases);
 

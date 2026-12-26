@@ -12890,3 +12890,39 @@ TEST_F(BadPonyTest, PrivateTypeThatRepeatedPublicAliasesDoNotName)
   TEST_ERRORS_1(src, "can't lookup fields or methods on private types from "
     "other modules");
 }
+
+TEST_F(BadPonyTest, ErrorInMatchPatternThatEndsWithTrue)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(b: Bool, x: Foo) =>\n"
+    "    match b\n"
+    "    | (x.oot(); true) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'oot' in 'Foo'");
+}
+
+TEST_F(BadPonyTest, ErrorInMatchPatternThatEndsWithNone)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(b: (Bool | None), x: Foo) =>\n"
+    "    match b\n"
+    "    | (x.oot(); None) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'oot' in 'Foo'");
+}
+
+TEST_F(BadPonyTest, ErrorInExhaustiveMatchPatternIsTheOnlyError)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(b: Bool, x: Foo) =>\n"
+    "    match \\exhaustive\\ (b, b)\n"
+    "    | ((x.oot(); true), _) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'oot' in 'Foo'");
+}
