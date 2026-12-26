@@ -57,9 +57,22 @@ class \nodoc\ iso _TestApply is UnitTest
     h.assert_eq[String](
       "hi",
       Format("hi" where prec = 10))
+
     h.assert_eq[String](
       "hello",
       Format("hello" where prec = 5))
+
+    // A null byte in the string or as the fill doesn't end the result.
+    h.assert_eq[String]("a\0b", Format("a\0b"))
+    h.assert_eq[String]("a\0b  ", Format("a\0b" where width = 5))
+    h.assert_eq[String]("a\0", Format("a\0b" where prec = 2))
+    for (align, expected) in
+      [ (AlignLeft, "ab\0\0\0"); (AlignRight, "\0\0\0ab")
+        (AlignCenter, "\0ab\0\0") ].values()
+    do
+      h.assert_eq[String](
+        expected, Format("ab" where width = 5, align = align, fill = 0))
+    end
 
     // Multi-byte UTF-8 fill (U+00E9 'é' is 2 bytes).
     h.assert_eq[String](
