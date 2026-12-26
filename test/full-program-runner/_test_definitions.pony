@@ -4,7 +4,7 @@ use "files"
 primitive _StdinClose
   """
   Close the program's stdin as soon as it starts. What a test gets when it has
-  neither a stdin.txt nor a stdin-delay-seconds.txt.
+  neither a stdin.txt nor a stdin-after-stdout.txt.
   """
 
 class val _StdinWrite
@@ -18,27 +18,25 @@ class val _StdinWrite
   new val create(data': String val) =>
     data = data'
 
-class val _StdinDelay
+class val _StdinAfterStdout
   """
-  Hold the program's stdin open, writing nothing to it, for the number of
-  seconds in the test's stdin-delay-seconds.txt; then write the contents of its
-  stdin.txt, which are empty when it has none, and close.
+  Hold the program's stdin open, writing nothing to it, until the program prints
+  the line in the test's stdin-after-stdout.txt; then write the contents of its
+  stdin.txt, which are empty when it has none, and close stdin.
 
   This is how a test is given a stdin that is open with no input on it, which is
-  what a program blocked on a read of stdin is waiting on.
-
-  A program cannot be given a stdin that stays open for its whole life: a
-  ProcessMonitor does not reap a child until it has closed the child's stdin, so
-  a test whose stdin never closed would never report an exit code.
+  what a program blocked on a read of stdin is waiting on. The program's own
+  output ends the wait, so the test does not depend on how fast the machine is.
+  A test fails if its program exits without printing the line.
   """
-  let seconds: U64
+  let line: String val
   let data: String val
 
-  new val create(seconds': U64, data': String val) =>
-    seconds = seconds'
+  new val create(line': String val, data': String val) =>
+    line = line'
     data = data'
 
-type _Stdin is (_StdinClose | _StdinWrite | _StdinDelay)
+type _Stdin is (_StdinClose | _StdinWrite | _StdinAfterStdout)
 
 class val _Runs
   """
@@ -108,7 +106,7 @@ class _TestDefinitions
   fun _str_pony_extension(): String => ".pony"
   fun _str_expected_exit_code(): String => "expected-exit-code.txt"
   fun _str_stdin(): String => "stdin.txt"
-  fun _str_stdin_delay_seconds(): String => "stdin-delay-seconds.txt"
+  fun _str_stdin_after_stdout(): String => "stdin-after-stdout.txt"
   fun _str_program_args(): String => "program-args.txt"
   fun _str_expected_stdout(): String => "expected-stdout.txt"
 
@@ -228,7 +226,7 @@ class _TestDefinitions
     var has_pony_sources = false
     var expected_exit_code = I32(0)
     var stdin_data: (String val | None) = None
-    var delay_seconds: (U64 | None) = None
+    var stdin_after: (String val | None) = None
     var program_args = recover val Array[String] end
     var has_exit_code = false
     var expected_stdout: (String val | None) = None
@@ -266,11 +264,12 @@ class _TestDefinitions
         end
       end
 
-      if entry_lower == _str_stdin_delay_seconds() then
+      if entry_lower == _str_stdin_after_stdout() then
         try
-          delay_seconds = _get_delay_seconds(FilePath.from(dir_fp, entry)?)?
+          stdin_after = _get_stdin_after(FilePath.from(dir_fp, entry)?)?
         else
-          config_error = "unable to read " + _str_stdin_delay_seconds()
+          config_error =
+            "unable to read a line from " + _str_stdin_after_stdout()
         end
       end
 
@@ -319,9 +318,9 @@ class _TestDefinitions
       end
 
     let stdin: _Stdin =
-      match (delay_seconds, stdin_data)
-      | (let s: U64, let d: String val) => _StdinDelay(s, d)
-      | (let s: U64, None) => _StdinDelay(s, "")
+      match (stdin_after, stdin_data)
+      | (let l: String val, let d: String val) => _StdinAfterStdout(l, d)
+      | (let l: String val, None) => _StdinAfterStdout(l, "")
       | (None, let d: String val) => _StdinWrite(d)
       else
         _StdinClose
@@ -374,8 +373,16 @@ class _TestDefinitions
     """
     _LineEnds.normalize(_read_all(fp)?)
 
-  fun _get_delay_seconds(fp: FilePath): U64 ? =>
-    _first_line(_read_all(fp)?)?.u64()?
+  fun _get_stdin_after(fp: FilePath): String val ? =>
+    """
+    The line in a test's stdin-after-stdout.txt, without its line end; an error
+    if the file doesn't have exactly one line or if the line is empty.
+    """
+    let text = _LineEnds.normalize(_read_all(fp)?)
+    let line: String val =
+      if text.at("\n", -1) then text.trim(0, text.size() - 1) else text end
+    if (line.size() == 0) or line.contains("\n") then error end
+    line
 
   fun _get_program_args(fp: FilePath): Array[String] val ? =>
     let lines: Array[String] val = _read_all(fp)?.split_by("\n")

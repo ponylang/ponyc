@@ -1,5 +1,5 @@
-// Each of A2..A32 and B2..B32 provides both traits of the level below, so
-// A32 reaches T0 through 2^31 paths. Making Top's literal of A32 walks those
+// Each of A2..A42 and B2..B42 provides both traits of the level below, so
+// A42 reaches T0 through 2^41 paths. Making Top's literal of A42 walks those
 // traits; the test expects it to finish within the runner's time limit and
 // print T0's f, 0.
 trait T0
@@ -68,8 +68,28 @@ trait A31 is (A30 & B30)
 trait B31 is (A30 & B30)
 trait A32 is (A31 & B31)
 trait B32 is (A31 & B31)
+trait A33 is (A32 & B32)
+trait B33 is (A32 & B32)
+trait A34 is (A33 & B33)
+trait B34 is (A33 & B33)
+trait A35 is (A34 & B34)
+trait B35 is (A34 & B34)
+trait A36 is (A35 & B35)
+trait B36 is (A35 & B35)
+trait A37 is (A36 & B36)
+trait B37 is (A36 & B36)
+trait A38 is (A37 & B37)
+trait B38 is (A37 & B37)
+trait A39 is (A38 & B38)
+trait B39 is (A38 & B38)
+trait A40 is (A39 & B39)
+trait B40 is (A39 & B39)
+trait A41 is (A40 & B40)
+trait B41 is (A40 & B40)
+trait A42 is (A41 & B41)
+trait B42 is (A41 & B41)
 trait Top
-  fun make(): A32 val => object val is A32 end
+  fun make(): A42 val => object val is A42 end
 class C is Top
   new create() => None
 actor Main

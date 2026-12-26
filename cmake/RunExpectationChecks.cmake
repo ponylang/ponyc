@@ -1,6 +1,6 @@
 # ctest wrapper: check how the full-program runner compares a test's
-# expected-stdout.txt and expected-compile-errors.txt, and how --only and
-# --shard select tests. Each case is one run of the runner over generated test
+# expected-stdout.txt and expected-compile-errors.txt, how it waits for the line
+# in stdin-after-stdout.txt, and how --only and --shard select tests. Each case is one run of the runner over generated test
 # directories; the case passes when the runner's exit status is the one expected
 # and, for a run that must fail, its output names the reason. Give each
 # comparison a case where it must fail.
@@ -65,6 +65,20 @@ _put("${_t}/stdout-crlf-file/expected-stdout.txt" "hello\r\nworld\r\n")
 _put("${_t}/stdout-crlf-program/main.pony"
     "actor Main\n  new create(env: Env) =>\n    env.out.write(\"hello\\r\\nworld\\r\\n\")\n")
 _put("${_t}/stdout-crlf-program/expected-stdout.txt" "hello\nworld\n")
+
+function(_stdin_after name code)
+    _put("${_t}/${name}/main.pony"
+        "actor Main\n  new create(env: Env) =>\n    ${code}\n")
+    _put("${_t}/${name}/stdin-after-stdout.txt" "ready\n")
+endfunction()
+
+_stdin_after(stdin-after-never "env.out.print(\"other\")")
+_stdin_after(stdin-after-part-of-a-line
+    "env.out.print(\"already\\nready now\")")
+_stdin_after(stdin-after-crlf "env.out.write(\"first\\r\\nready\\r\\n\")")
+# This program ends only when its stdin ends.
+_stdin_after(stdin-after-waits
+    "env.input(object iso is InputNotify end)\n    env.out.>print(\"ready\").flush()")
 
 set(_undefined "actor Main\n  new create(env: Env) =>\n    foo()\n")
 set(_undefined_error "main.pony:3:5: can't find declaration of 'foo'")
@@ -161,6 +175,12 @@ _check(stdout-right "${_t}" "${COMPILER}" PASS "" --only=stdout-right)
 _check(stdout-wrong "${_t}" "${COMPILER}" FAIL "stdout differs" --only=stdout-wrong)
 _check(stdout-crlf-file "${_t}" "${COMPILER}" PASS "" --only=stdout-crlf-file)
 _check(stdout-crlf-program "${_t}" "${COMPILER}" PASS "" --only=stdout-crlf-program)
+_check(stdin-after-never "${_t}" "${COMPILER}" FAIL "exited without printing the line"
+    --only=stdin-after-never)
+_check(stdin-after-part-of-a-line "${_t}" "${COMPILER}" FAIL
+    "exited without printing the line" --only=stdin-after-part-of-a-line)
+_check(stdin-after-crlf "${_t}" "${COMPILER}" PASS "" --only=stdin-after-crlf)
+_check(stdin-after-waits "${_t}" "${COMPILER}" PASS "" --only=stdin-after-waits)
 _check(errors-right "${_t}" "${COMPILER}" PASS "" --only=errors-right)
 _check(errors-crlf-file "${_t}" "${COMPILER}" PASS "" --only=errors-crlf-file)
 _check(errors-wrong-headline "${_t}" "${COMPILER}" FAIL "headline differs"
@@ -223,6 +243,14 @@ _put("${_fixture}/broken-both/t/expected-stdout.txt" "hello\nworld\n")
 _put("${_fixture}/broken-both/t/expected-compile-errors.txt" "${_undefined_error}\n")
 _check(broken-stdout-and-errors "${_fixture}/broken-both" "${COMPILER}" FAIL
     "could not be configured")
+_put("${_fixture}/broken-stdin-after/t/main.pony" "${_print_two}")
+_put("${_fixture}/broken-stdin-after/t/stdin-after-stdout.txt" "\n")
+_check(broken-stdin-after-blank "${_fixture}/broken-stdin-after" "${COMPILER}"
+    FAIL "unable to read a line from")
+_put("${_fixture}/broken-stdin-after-two/t/main.pony" "${_print_two}")
+_put("${_fixture}/broken-stdin-after-two/t/stdin-after-stdout.txt" "hello\nworld\n")
+_check(broken-stdin-after-two-lines "${_fixture}/broken-stdin-after-two"
+    "${COMPILER}" FAIL "unable to read a line from")
 _put("${_fixture}/broken-exit/t/main.pony" "${_undefined}")
 _put("${_fixture}/broken-exit/t/expected-exit-code.txt" "0\n")
 _put("${_fixture}/broken-exit/t/expected-compile-errors.txt" "${_undefined_error}\n")

@@ -6,11 +6,11 @@ use @pony_ctx[Pointer[None]]()
 use @pony_exitcode[None](code: I32)
 
 // Each level of a tree is a boxed tuple whose two elements are the same box
-// one level down, so 30 levels are 30 boxes but 2^30 paths. Main sends the
+// one level down, so 40 levels are 40 boxes but 2^40 paths. Main sends the
 // tree as an Any val and as an Any tag, and keeps a tree built from ref
 // elements in a Keeper field of type Any ref across a garbage collection.
 // The work of a trace grows with the number of boxes. A trace that followed
-// every path would make 2^30 visits.
+// every path would make 2^40 visits and run into the tester's time limit.
 
 class E
   let text: String = "leaf"
@@ -30,7 +30,7 @@ actor Main
     var v: Any val = recover val E end
     var r: Any ref = E
     var i: USize = 0
-    while i < 30 do
+    while i < 40 do
       v = (v, v)
       r = (r, r)
       i = i + 1
@@ -60,7 +60,7 @@ actor Main
     end
     match x
     | let e: E =>
-      if gc_ran and (depth == 30) and (e.text == "leaf") then
+      if gc_ran and (depth == 40) and (e.text == "leaf") then
         @pony_exitcode(1)
       end
     end

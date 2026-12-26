@@ -55,7 +55,7 @@ in common.stdenv.mkDerivation {
     export LOCALE_ARCHIVE=${common.localeArchive}
     for setting in ''${!GTEST_@}; do unset "$setting"; done
     for suite in libponyc libponyrt; do
-      timeout 1800 ctest --preset x86-64-release -V -R "^$suite[.]tests$" \
+      timeout 1800 ctest --preset x86-64-release -V -R "^$suite[.]tests(-[0-9]+)?$" \
         --no-tests=error --output-on-failure 2>&1 | tee "$TMPDIR/$suite.log"
       python3 -B - "$TMPDIR/$suite.log" <<'PY'
     from pathlib import Path
@@ -68,14 +68,18 @@ in common.stdenv.mkDerivation {
         r"\[==========\] ([1-9][0-9]*) tests? from .* ran\.",
         r"\[  PASSED  \] ([1-9][0-9]*) tests?\.",
     ]
+    # Each CTest test is one GTest run, which matches each pattern once.
+    runs = re.findall(r"tests failed out of ([1-9][0-9]*)$", output, re.M)
+    if len(runs) != 1:
+        sys.exit(f"{sys.argv[1]}: missing CTest summary")
     counts = [re.findall(pattern, output) for pattern in patterns]
-    if not all(len(count) == 1 for count in counts):
+    if not all(len(count) == int(runs[0]) for count in counts):
         sys.exit(f"{sys.argv[1]}: missing nonzero GTest completion counts")
-    listed, ran, passed = (int(count[0]) for count in counts)
+    listed, ran, passed = (sum(map(int, count)) for count in counts)
     skipped = re.findall(r"\[  SKIPPED \] (\S+) tests?,", output)
-    if len(skipped) > 1 or (skipped and not skipped[0].isdigit()):
+    if len(skipped) > int(runs[0]) or not all(map(str.isdigit, skipped)):
         sys.exit(f"{sys.argv[1]}: invalid GTest skipped summary")
-    skipped = int(skipped[0]) if skipped else 0
+    skipped = sum(map(int, skipped))
     if listed != ran or passed + skipped != ran:
         sys.exit(f"{sys.argv[1]}: GTest completion counts disagree")
     PY

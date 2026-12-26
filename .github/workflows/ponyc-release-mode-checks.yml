@@ -142,8 +142,6 @@ jobs:
     if: needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: macos-15-intel
     name: x86-64 Apple Darwin
-    env:
-      PONY_FULL_PROGRAM_TIMEOUT: "180"
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2

@@ -1,5 +1,5 @@
-// C provides D34[U8], a diamond 34 levels deep, and then T[U8]. Finding T
-// in C's provides list passes through the diamond, which has 2^34 paths;
+// C provides D44[U8], a diamond 44 levels deep, and then T[U8]. Finding T
+// in C's provides list passes through the diamond, which has 2^44 paths;
 // each trait is searched once. Expects 3, printed by T's m3().
 trait D0[X: Any val]
 trait A1[X: Any val] is D0[X]
@@ -104,6 +104,36 @@ trait D33[X: Any val] is (A33[X] & B33[X])
 trait A34[X: Any val] is D33[X]
 trait B34[X: Any val] is D33[X]
 trait D34[X: Any val] is (A34[X] & B34[X])
+trait A35[X: Any val] is D34[X]
+trait B35[X: Any val] is D34[X]
+trait D35[X: Any val] is (A35[X] & B35[X])
+trait A36[X: Any val] is D35[X]
+trait B36[X: Any val] is D35[X]
+trait D36[X: Any val] is (A36[X] & B36[X])
+trait A37[X: Any val] is D36[X]
+trait B37[X: Any val] is D36[X]
+trait D37[X: Any val] is (A37[X] & B37[X])
+trait A38[X: Any val] is D37[X]
+trait B38[X: Any val] is D37[X]
+trait D38[X: Any val] is (A38[X] & B38[X])
+trait A39[X: Any val] is D38[X]
+trait B39[X: Any val] is D38[X]
+trait D39[X: Any val] is (A39[X] & B39[X])
+trait A40[X: Any val] is D39[X]
+trait B40[X: Any val] is D39[X]
+trait D40[X: Any val] is (A40[X] & B40[X])
+trait A41[X: Any val] is D40[X]
+trait B41[X: Any val] is D40[X]
+trait D41[X: Any val] is (A41[X] & B41[X])
+trait A42[X: Any val] is D41[X]
+trait B42[X: Any val] is D41[X]
+trait D42[X: Any val] is (A42[X] & B42[X])
+trait A43[X: Any val] is D42[X]
+trait B43[X: Any val] is D42[X]
+trait D43[X: Any val] is (A43[X] & B43[X])
+trait A44[X: Any val] is D43[X]
+trait B44[X: Any val] is D43[X]
+trait D44[X: Any val] is (A44[X] & B44[X])
 
 trait T[X: Any val]
   fun m0(): U8 => 0
@@ -127,7 +157,7 @@ trait T[X: Any val]
   fun m18(): U8 => 18
   fun m19(): U8 => 19
 
-class C is (D34[U8] & T[U8])
+class C is (D44[U8] & T[U8])
   new create() => None
 
 actor Main

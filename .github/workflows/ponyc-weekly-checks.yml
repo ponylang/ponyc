@@ -104,7 +104,6 @@ jobs:
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
           export PONY_TEST_DEBUGGER
-          export PONY_FULL_PROGRAM_TIMEOUT=120
           PONY_DEBUG=1 ctest --preset x86-64-debug -L "ci-core|ci-weekly" -LE frontend
       - name: Build Release Runtime
         run: |
@@ -342,7 +341,6 @@ jobs:
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
           export PONY_TEST_DEBUGGER
-          export PONY_FULL_PROGRAM_TIMEOUT=120
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
@@ -468,7 +466,6 @@ jobs:
           echo "ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer" >> "$GITHUB_ENV"
           echo "UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer" >> "$GITHUB_ENV"
           echo "TSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer:suppressions=$PWD/.ci-scripts/tsan-suppressions.txt" >> "$GITHUB_ENV"
-          echo "PONY_FULL_PROGRAM_TIMEOUT=300" >> "$GITHUB_ENV"
       - name: Build
         id: build
         run: |

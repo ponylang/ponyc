@@ -92,8 +92,8 @@ a Pony program. Run the tests in step 7.
 ctest --preset release -L ci-core
 ```
 
-The `ci-core` label covers `libponyc.tests`, where the codegen assertions live,
-along with the full-program, stdlib, and examples tests.
+The `ci-core` label covers the `libponyc.tests-*` tests, where the codegen
+assertions live, along with the full-program, stdlib, and examples tests.
 
 A failure that only shows up in one config, or on one platform, will not appear
 here, and most configs and platforms are not in PR CI. Before merge, dispatch

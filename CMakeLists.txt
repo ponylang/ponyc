@@ -1074,20 +1074,37 @@ else()
             -DARGS=--gtest_shuffle -DGTEST=ON
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -P ${CMAKE_SOURCE_DIR}/cmake/RunTest.cmake)
-    add_test(NAME libponyc.tests
-        COMMAND ${CMAKE_COMMAND} -DBIN=$<TARGET_FILE:libponyc.tests>
-            -DARGS=--gtest_shuffle -DGTEST=ON
-            -DWORKDIR=${PONY_OUTPUT_DIR}
-            -P ${CMAKE_SOURCE_DIR}/cmake/RunTest.cmake)
-    set_tests_properties(check-version libponyrt.tests libponyc.tests
+    set_tests_properties(check-version libponyrt.tests
         PROPERTIES LABELS ci-core)
+
+    # gtest divides libponyc's tests over these entries, which `ctest -j` can run
+    # at the same time. Each entry has its own working directory because some
+    # tests create files and directories with fixed names there.
+    set(_libponyc_shards 4)
+    set(_libponyc_tests "")
+    foreach(_shard RANGE 1 ${_libponyc_shards})
+        set(_name libponyc.tests-${_shard})
+        set(_dir ${CMAKE_BINARY_DIR}/libponyc-tests/${_shard})
+        file(MAKE_DIRECTORY ${_dir})
+        math(EXPR _index "${_shard} - 1")
+        add_test(NAME ${_name}
+            COMMAND ${CMAKE_COMMAND} -DBIN=$<TARGET_FILE:libponyc.tests>
+                -DARGS=--gtest_shuffle -DGTEST=ON
+                -DWORKDIR=${_dir}
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunTest.cmake)
+        set_tests_properties(${_name} PROPERTIES
+            LABELS ci-core
+            ENVIRONMENT
+                "GTEST_TOTAL_SHARDS=${_libponyc_shards};GTEST_SHARD_INDEX=${_index}")
+        list(APPEND _libponyc_tests ${_name})
+    endforeach()
     # Some libponyc tests guard against type checks whose cost grows
     # exponentially. With such a bug, their compile runs for hours or never
     # ends, and this timeout turns that into a failure. The tests' input sizes
-    # rely on the timeout staying far below that cost. 7200 s is several times
-    # the suite's time under AddressSanitizer. gtest prints each test's name
-    # before it runs, so the log shows the test that was running.
-    set_tests_properties(libponyc.tests PROPERTIES TIMEOUT 7200)
+    # rely on the timeout staying far below that cost. 7200 s for one entry is
+    # several times the whole suite's time under AddressSanitizer. gtest prints
+    # each test's name before it runs, so the log shows the test that was running.
+    set_tests_properties(${_libponyc_tests} PROPERTIES TIMEOUT 7200)
 
     if(TARGET libponyrt.noscript)
         add_test(NAME libponyrt.noscript
@@ -1214,7 +1231,7 @@ else()
     # which also read the run-time test knobs from the environment -- the debugger
     # to run under (PONY_TEST_DEBUGGER), the full-program timeout
     # (PONY_FULL_PROGRAM_TIMEOUT), the tree checker for full programs
-    # (PONY_CHECKTREE), the number of inherit-programs built at once
+    # (PONY_CHECKTREE), the number of full programs built and run at once
     # (PONY_FULL_PROGRAM_PARALLEL), the part of the programs to run
     # (PONY_FULL_PROGRAM_SHARD), the stdlib excludes
     # (PONY_STDLIB_TEST_EXCLUDES).
@@ -1265,8 +1282,6 @@ else()
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
             -DDB_NAME=inherit-programs
-            -DMAX_PARALLEL=4
-            -DPARALLEL_FROM_ENV=ON
             -DCHECKTREE=ON
             -P ${CMAKE_SOURCE_DIR}/cmake/RunFullPrograms.cmake)
 
@@ -1567,6 +1582,13 @@ else()
         set_property(TEST ${_pony_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION
             "ASAN_OPTIONS=string_prepend:${PONY_ASAN_DEFAULT_OPTIONS}:")
     endif()
+
+    # With `ctest -j`, only libponyc's tests overlap. Many of the others start
+    # several programs at once, measure time, or share files, so they all run
+    # alone.
+    get_property(_serial_tests DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM _serial_tests ${_libponyc_tests})
+    set_tests_properties(${_serial_tests} PROPERTIES RUN_SERIAL TRUE)
 
     # Binaries. ponyc, ponyc-compiler and ponylink are executable targets and
     # must be installed together: ponyc starts ponyc-compiler from its own
