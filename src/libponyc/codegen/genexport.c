@@ -689,6 +689,63 @@ static bool check_int128(ast_t* decl, ast_t* type, pass_opt_t* opt)
   return false;
 }
 
+// Whether it's decided how a value of `type`, from the signature of `fun`, is
+// stored. Reports an error if it isn't.
+static bool check_storage(deferred_reification_t* fun, ast_t* type,
+  pass_opt_t* opt)
+{
+  ast_t* r_type = reify_signature_type(fun, type, opt);
+  bool ok = !type_storage_undecided(r_type, opt);
+
+  if(!ok)
+  {
+    errorframe_t frame = NULL;
+    type_storage_undecided_error(&frame, type, r_type, opt);
+    errorframe_report(&frame, opt->check.errors);
+  }
+
+  ast_free_unattached(r_type);
+  return ok;
+}
+
+// check_storage for each type in the signatures of the methods that C could
+// call if every type had a C type. Whether a method is exported can depend on
+// it, so this includes the ones that aren't, and reach doesn't see those.
+static bool check_signatures(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  bool ok = true;
+
+  for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
+    member = ast_sibling(member))
+  {
+    token_id cap = TK_NONE;
+    deferred_reification_t* fun = select_method(type, member, &cap, opt);
+
+    if(fun == NULL)
+      continue;
+
+    if(is_callable(fun->ast))
+    {
+      AST_GET_CHILDREN(fun->ast, f_cap, id, typeparams, params, result);
+
+      for(ast_t* param = ast_child(params); param != NULL;
+        param = ast_sibling(param))
+      {
+        if(!check_storage(fun, ast_childidx(param, 1), opt))
+          ok = false;
+      }
+
+      if(!check_storage(fun, result, opt))
+        ok = false;
+    }
+
+    deferred_reify_free(fun);
+  }
+
+  return ok;
+}
+
 // Whether the \c_api\ declaration `decl` in `module` can be exported. Reports
 // an error if it can't.
 static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
@@ -717,7 +774,7 @@ static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
     return false;
   }
 
-  if(!check_int128(decl, type, opt))
+  if(!check_signatures(type, opt) || !check_int128(decl, type, opt))
   {
     ast_free_unattached(type);
     return false;

@@ -1217,6 +1217,78 @@ TEST_F(ExportNamesTest, CFileDeclaresExportWithOtherType)
 }
 
 
+TEST_F(ExportNamesTest, UndecidedUnionInSignature)
+{
+  struct
+  {
+    const char* type;
+    int errors;
+  } const cases[] = {
+    // Nothing exports the methods with a tuple, because C has no type for it.
+    {"primitive \\c_api\\ Exported\n"
+      "  fun skipped(x: Undecided, y: (U8, U8)): U8 => 1\n", 1},
+    {"primitive \\c_api\\ Exported\n"
+      "  fun exported(x: Undecided): U8 => 1\n", 1},
+    {"primitive \\c_api\\ Exported\n"
+      "  fun twice(y: (U8, U8), x: Undecided): Undecided => x\n", 2},
+    {"type \\c_api\\ Exported is Generic[U8]\n"
+      "primitive Generic[T: Any val]\n"
+      "  fun skipped(x: ((T, Array[Grow1[U8]]) | (U8, Array[Grow2[U8]])),\n"
+      "    y: (U8, U8)): U8 => 1\n", 1}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(
+      "interface Grow1[T]\n"
+      "  fun f(x: Grow1[Array[T]])\n"
+      "interface Grow2[T]\n"
+      "  fun f(x: Grow2[Array[T]])\n"
+      "type Undecided is ((U8, Array[Grow1[U8]]) | (U8, Array[Grow2[U8]]))\n")
+      + c.type +
+      "  fun ok(): U8 => 1\n"
+
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    const char* err =
+      "can't decide whether one of the tuples in the union includes all the";
+    const char* errs[] = {err, (c.errors == 2) ? err : NULL, NULL};
+
+    SCOPED_TRACE(c.type);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+  }
+}
+
+
+TEST_F(ExportNamesTest, UndecidedUnionThatIsAllowed)
+{
+  // In `wide`, the union is a pointer, because one of its members isn't a
+  // tuple. C can't call the other methods with the union, whatever their types
+  // are.
+  const char* src =
+    "interface Grow1[T]\n"
+    "  fun f(x: Grow1[Array[T]])\n"
+    "interface Grow2[T]\n"
+    "  fun f(x: Grow2[Array[T]])\n"
+    "type Undecided is ((U8, Array[Grow1[U8]]) | (U8, Array[Grow2[U8]]))\n"
+
+    "primitive \\c_api\\ Exported\n"
+    "  fun ok(): U8 => 1\n"
+    "  fun wide(x: (Undecided | None)): U8 => 1\n"
+    "  fun ref mutable(x: Undecided): U8 => 1\n"
+    "  fun partial(x: Undecided): U8 ? => error\n"
+    "  fun generic[A](x: Undecided): U8 => 1\n"
+    "  fun _private(x: Undecided): U8 => 1\n"
+    "  fun @bare(x: Undecided): U8 => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(ExportNamesTest, DeclarationInPackageUsedTwice)
 {
   add_module("lib",

@@ -59,11 +59,12 @@ bool genexport_same_c_function(const c_export_t* method,
  * package with exports. The program's own exports also get a header in the
  * output directory, for C code that ponyc doesn't compile.
  *
- * Reports an error and returns false if a declaration can't be exported, if an
- * export has the same name as a C function that the program declares, if names
- * in the headers of one package clash, or if a header can't be written. In the
- * first two cases it writes no headers, and headers from an earlier compile
- * stay.
+ * Reports an error and returns false if a declaration can't be exported, if the
+ * compiler can't decide how a type in the signature of one of its methods is
+ * stored (type_storage_undecided), if an export has the same name as a C
+ * function that the program declares, if names in the headers of one package
+ * clash, or if a header can't be written. In the first three cases it writes no
+ * headers, and headers from an earlier compile stay.
  */
 bool genexport_header(ast_t* program, pass_opt_t* opt);
 
