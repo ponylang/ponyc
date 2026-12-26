@@ -2446,6 +2446,12 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   {
     args.push_back("--mllvm=-use-registers-for-deopt-values");
     args.push_back("--mllvm=-fixup-allow-gcptr-in-csr");
+    // A collecting call can have more roots than there are registers that keep
+    // their value across a call. The others go on the stack. Without this
+    // option, LLVM can compute a root such as the address of a literal again
+    // before the call instead. That needs one of those registers, and LLVM
+    // reports an error if none is left.
+    args.push_back("--mllvm=-restrict-statepoint-remat");
   }
 
   // Bitcode partition files.
