@@ -40,6 +40,8 @@ actor \nodoc\ Main is TestList
     test(_TestCountOverflow)
     test(_TestCountU32)
     test(_TestCountDecodeOverflow)
+    test(_TestCountDecodeLargeCount)
+    test(_TestCountDecodeSmallElements)
     test(_TestConditional)
     test(_TestConditionalEncode)
     test(_TestSkipBits)
@@ -51,6 +53,7 @@ actor \nodoc\ Main is TestList
     test(_TestVariableSizeOverflow)
     test(_TestVariableSizeU32)
     test(_TestVariableSizeDecodeOverflow)
+    test(_TestVariableSizeDecodeLargeSize)
     test(_TestVariableSizeTrailing)
     test(_TestVariableSizeTrailingMany)
     test(_TestVariableSizeTrailingFixedBody)
@@ -694,6 +697,61 @@ class \nodoc\ iso _TestCountDecodeOverflow is UnitTest
     | InsufficientData => h.fail("expected MalformedData, got InsufficientData")
     end
 
+class \nodoc\ iso _TestCountDecodeLargeCount is UnitTest
+  """
+  Counts that the data is too short for. Memory for that many elements can't be
+  allocated for the large ones. In bytes, the size of the array is more than a
+  USize can hold for some of them.
+  """
+  fun name(): String => "binary_codec/Count/decode_large_count"
+
+  fun apply(h: TestHelper) =>
+    let max = USize.max_value().u64()
+    let counts =
+      [
+        U64(5)
+        max / 256
+        (max / 8) + 1
+        (max / 2) + 2
+        max - 1
+      ]
+    for count in counts.values() do
+      _decode[U8](h, count, U8Codec)
+      _decode[U64](h, count, U64BE)
+    end
+
+  fun _decode[A: Any val](h: TestHelper, count: U64, element: Codec[A]) =>
+    let count_be = ifdef bigendian then count else count.bswap() end
+    let size: USize = iftype A <: U8 then 4 else 32 end
+    let elements: Array[U8] val = recover val Array[U8].init(1, size) end
+    let data: Array[U8] val =
+      recover val Array[U8] .> push_u64(count_be) .> append(elements) end
+    match Count[A, U64](U64BE, element).decode(data, 0)
+    | InsufficientData => None
+    | let m: MalformedData => h.fail(count.string() + ": " + m.string())
+    else
+      h.fail(count.string() + " was decoded")
+    end
+
+class \nodoc\ iso _TestCountDecodeSmallElements is UnitTest
+  """
+  More elements than there are bytes, because each one is a single bit.
+  """
+  fun name(): String => "binary_codec/Count/decode_small_elements"
+
+  fun apply(h: TestHelper) =>
+    let codec = Count[U8, U8](U8Codec, BitsU8(1))
+    match codec.decode([40; 0xAA; 0xAA; 0xAA; 0xAA; 0xAA], 0)
+    | (let a: Array[U8] val, let consumed: USize) =>
+      h.assert_eq[USize](40, a.size())
+      h.assert_eq[USize](48, consumed)
+      for (i, bit) in a.pairs() do
+        h.assert_eq[U8](if (i % 2) == 0 then 1 else 0 end, bit)
+      end
+    else
+      h.fail("decode failed")
+    end
+
 class \nodoc\ iso _TestConditional is UnitTest
   fun name(): String => "binary_codec/Conditional"
 
@@ -918,6 +976,38 @@ class \nodoc\ iso _TestVariableSizeDecodeOverflow is UnitTest
       h.fail("expected MalformedData for size exceeding USize")
     | let _: MalformedData => None
     | InsufficientData => h.fail("expected MalformedData, got InsufficientData")
+    end
+
+class \nodoc\ iso _TestVariableSizeDecodeLargeSize is UnitTest
+  """
+  Sizes that the data is too short for. In bits, the end of the body is more
+  than a USize can hold for some of them.
+  """
+  fun name(): String => "binary_codec/VariableSize/decode_large_size"
+
+  fun apply(h: TestHelper) =>
+    let codec = VariableSize[Array[U8] val, U64](U64BE, BytesRest)
+    let max = USize.max_value().u64()
+    let sizes =
+      [
+        U64(3)
+        max / 16
+        (max / 8) - 8
+        (max / 8) - 7
+        max / 8
+        (max / 8) + 1
+        max - 1
+      ]
+    for size in sizes.values() do
+      let size_be = ifdef bigendian then size else size.bswap() end
+      let data: Array[U8] val =
+        recover val Array[U8] .> push_u64(size_be) .> push(1) .> push(2) end
+      match codec.decode(data, 0)
+      | InsufficientData => None
+      | let m: MalformedData => h.fail(size.string() + ": " + m.string())
+      else
+        h.fail(size.string() + " was decoded")
+      end
     end
 
 class \nodoc\ iso _TestVariableSizeTrailing is UnitTest
