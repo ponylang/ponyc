@@ -369,10 +369,11 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
   ast_t** sups, size_t count, pass_opt_t* opt);
 
 /**
- * Whether no type satisfies the guard of `method`, a specialization that a type
- * inherits. Always uses the constraints and what a clause says about another
+ * Whether no type satisfies the guard of `method`, a specialization of a type's
+ * method. Always uses the constraints and what a clause says about another
  * type parameter, so it can be true for a guard that guard_eval finds
- * undecided.
+ * undecided. A type argument that ponyc accepts although it shouldn't
+ * (ponylang/ponyc#1931) can still select the specialization.
  */
 bool guard_never_holds(ast_t* method, pass_opt_t* opt);
 
