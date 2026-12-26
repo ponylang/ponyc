@@ -865,6 +865,138 @@ TEST_F(ProvidedMethodTest, StructThisAsValueOfSequence)
   }
 }
 
+// The bodies of a method that C gets from T. In all but the last one, has_next
+// and next are called on `this`, so they can only be those of C.
+static const struct
+{
+  const char* body;
+  bool on_this;
+} loops_over_this[] = {
+  {"for x in this do None end", true},
+  {"for x in (noop(); this) do None end", true},
+  {"for x in this.>noop() do None end", true},
+  {"for (x, y) in (this, this) do None end", true},
+  {"for (x, y) in (this.>noop(), (noop(); this)) do None end", true},
+  {"for x in this do for y in this do None end end", true},
+  {"let i = this; while i.has_next() do try i.next()? end end", false}};
+
+#define ITERATOR_TRAIT(body) \
+  "trait T\n" \
+  "  fun ref has_next(): Bool => false\n" \
+  "  fun ref next(): U8 ? => error\n" \
+  "  fun ref noop(): None => None\n" \
+  "  fun ref drain(): None => " + (body) + "\n"
+
+TEST_F(ProvidedMethodTest, ForLoopOverThisInFinal)
+{
+  for(auto& loop : loops_over_this)
+  {
+    SCOPED_TRACE(loop.body);
+    std::string src = std::string(ITERATOR_TRAIT(std::string(loop.body))
+      "class C is T\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun _final() => C.drain()\n");
+
+    TearDown();
+    SetUp();
+
+    if(loop.on_this)
+    {
+      DO(test_compile(src.c_str(), "final"));
+    } else {
+      const char* errs[] = {
+        "_final cannot create actors or send messages", NULL};
+      DO(test_expected_errors(src.c_str(), "final", errs));
+    }
+  }
+}
+
+TEST_F(ProvidedMethodTest, ForLoopOverThisWhileFieldIsConsumed)
+{
+  for(auto& loop : loops_over_this)
+  {
+    SCOPED_TRACE(loop.body);
+    std::string src = std::string(ITERATOR_TRAIT(std::string(loop.body))
+      "class Boxed\n"
+      "primitive Sink\n"
+      "  fun apply(b: Boxed iso) => None\n"
+      "class C is T\n"
+      "  var b: Boxed iso = recover Boxed end\n"
+      "  fun ref f() =>\n"
+      "    b = (Sink(consume b); drain(); recover Boxed end)\n");
+
+    TearDown();
+    SetUp();
+
+    if(loop.on_this)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {"can't call 'drain' while 'b' is consumed", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+// C has its own next, which does what the caller doesn't allow. The errors show
+// that a loop over `this` is checked with that next.
+TEST_F(ProvidedMethodTest, ForLoopOverThisChecksOverridingNext)
+{
+  for(auto& loop : loops_over_this)
+  {
+    SCOPED_TRACE(loop.body);
+    std::string t = ITERATOR_TRAIT(std::string(loop.body));
+
+    TearDown();
+    SetUp();
+
+    std::string sends = t +
+      "actor A\n"
+      "class C is T\n"
+      "  fun ref next(): U8 ? => A; error\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun _final() => C.drain()\n";
+    const char* final_errs[] = {
+      "_final cannot create actors or send messages", NULL};
+    DO(test_expected_errors(sends.c_str(), "final", final_errs));
+
+    TearDown();
+    SetUp();
+
+    std::string uses_b = t +
+      "class Boxed\n"
+      "  fun size(): U8 => 0\n"
+      "primitive Sink\n"
+      "  fun apply(b: Boxed iso) => None\n"
+      "class C is T\n"
+      "  var b: Boxed iso = recover Boxed end\n"
+      "  fun ref next(): U8 ? => b.size(); error\n"
+      "  fun ref f() =>\n"
+      "    b = (Sink(consume b); drain(); recover Boxed end)\n";
+    const char* field_errs[] = {
+      "can't call 'drain' while 'b' is consumed", NULL};
+    DO(test_expected_errors(uses_b.c_str(), "verify", field_errs));
+  }
+}
+
+TEST_F(ProvidedMethodTest, StructCantInheritForLoopOverThis)
+{
+  for(auto& loop : loops_over_this)
+  {
+    SCOPED_TRACE(loop.body);
+    std::string src = std::string(ITERATOR_TRAIT(std::string(loop.body))
+      "struct S is T\n");
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "a struct can't inherit a method that uses 'this' as a value", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
 TEST_F(ProvidedMethodTest, DefaultArgumentFromTraitWhenGuardDiffers)
 {
   // T's specialization always holds in T[String, String], so a type that

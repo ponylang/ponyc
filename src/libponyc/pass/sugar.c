@@ -689,6 +689,8 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
           NODE(TK_LET, NICE_ID(iter_names[i], "for loop iterator") NONE)
           TREE(iter_expr)));
 
+      ast_add_internal_annotation(ast_child(assign), FOR_ITERATOR_ANNOTATION,
+        opt->strtab);
       ast_append(outer_seq, assign);
       iter_expr = ast_sibling(iter_expr);
     }
@@ -812,6 +814,9 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
               TREE(try_next))
             TREE(for_body))
           TREE(for_else))));
+
+    ast_add_internal_annotation(ast_child(ast_child(*astp)),
+      FOR_ITERATOR_ANNOTATION, opt->strtab);
   }
 
   return AST_OK;
