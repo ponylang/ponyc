@@ -674,6 +674,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Show which code can leave a variable undefined ([PR #8901](https://github.com/ponylang/ponyc/pull/8901))
 - Let nested lambdas and object literals use variables from further out ([PR #8902](https://github.com/ponylang/ponyc/pull/8902))
 - Fix `Readline` losing or misplacing what you type before the prompt ([PR #8907](https://github.com/ponylang/ponyc/pull/8907))
+- Fix escape sequences missing from redirected output on Windows ([PR #8909](https://github.com/ponylang/ponyc/pull/8909))
 
 ### Added
 
