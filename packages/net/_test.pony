@@ -344,6 +344,7 @@ actor \nodoc\ Main is TestList
     test(_TestDTLSContextALPNSetResolverAfterDispose)
     test(_TestDTLSContextALPNSetClientProtocolsAfterDispose)
     test(_TestDTLSWriteAfterDispose)
+    test(_TestDTLSWriteTooLong)
     test(_TestDTLSSendAfterDisposeReturnsNone)
     test(_TestDTLSReadAfterDisposeWithBufferedFrame)
     test(_TestDTLSReadOnAuthFail)
