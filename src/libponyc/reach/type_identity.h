@@ -72,14 +72,15 @@ bool equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt);
 bool type_identities_equivalent(type_identities_t* ids, reach_type_t* t,
   ast_t* type, pass_opt_t* opt);
 
-/** a->ast and b->ast are nominal types with one definition. Returns false if
- * the type arguments of each type that has a as its reach type are known to
- * differ from those of each one that has b. The recursion-divergence guard can
- * stop a comparison, and then it isn't known.
+/** *a_type and *b_type are nominal types with one definition, and a and b are
+ * their reach types, or NULL for one that has no reach type. Returns false if
+ * the type arguments of each type that has a as its reach type, or of *a_type
+ * if a is NULL, are known to differ from those of each one that has b, or of
+ * *b_type if b is NULL. The recursion-divergence guard can stop a comparison,
+ * and then it isn't known.
  *
- * The caller sets *a_type to a type that has a as its reach type, and *b_type
- * to one that has b. When this returns true, they are the first two such types
- * that may be equivalent.
+ * When this returns true, it sets *a_type and *b_type to the first two such
+ * types that may be equivalent.
  */
 bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
   reach_type_t* b, ast_t** a_type, ast_t** b_type, pass_opt_t* opt);

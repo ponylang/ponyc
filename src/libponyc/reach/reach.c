@@ -5687,13 +5687,12 @@ static bool same_nominal(reach_t* r, reach_type_t* a_type, ast_t* a,
 }
 
 // reach_may_be_same_nominal for `a` and `b`, which have one definition. a_type
-// and b_type are their reach types. Sets `undecided` as
+// and b_type are their reach types, or NULL. Sets `undecided` as
 // reach_next_may_be_same_nominal does.
 static bool may_be_same_nominal(reach_t* r, reach_type_t* a_type, ast_t* a,
   reach_type_t* b_type, ast_t* b, reach_undecided_t* undecided,
   pass_opt_t* opt)
 {
-  pony_assert((a_type != NULL) && (b_type != NULL));
   undecided->set = false;
 
   if(same_nominal(r, a_type, a, b_type, b, opt))
@@ -5701,9 +5700,8 @@ static bool may_be_same_nominal(reach_t* r, reach_type_t* a_type, ast_t* a,
 
   undecided->a = a;
   undecided->b = b;
-  undecided->set = (a_type == NULL) || (b_type == NULL) ||
-    type_identities_may_be_equivalent(r->identities, a_type, b_type,
-      &undecided->a, &undecided->b, opt);
+  undecided->set = type_identities_may_be_equivalent(r->identities, a_type,
+    b_type, &undecided->a, &undecided->b, opt);
   return undecided->set;
 }
 
@@ -5730,6 +5728,10 @@ bool reach_may_be_same_nominal(reach_t* r, ast_t* a, ast_t* b,
 
   if(ast_data(a) != ast_data(b))
     return false;
+
+  // As in reach_same_nominal.
+  if(genname_type(a, opt->strtab) == genname_type(b, opt->strtab))
+    return true;
 
   reach_undecided_t undecided;
   return may_be_same_nominal(r, reach_type(r, a, opt), a,

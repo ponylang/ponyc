@@ -809,19 +809,28 @@ bool type_identities_equivalent(type_identities_t* ids, reach_type_t* t,
 bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
   reach_type_t* b, ast_t** a_type, ast_t** b_type, pass_opt_t* opt)
 {
-  for(added_type_t* in_a = first_of_type(ids, a); in_a != NULL;
-    in_a = in_a->next_of_type)
+  // A type with no reach type is only itself.
+  added_type_t only_a = {0};
+  only_a.ast = *a_type;
+  added_type_t only_b = {0};
+  only_b.ast = *b_type;
+
+  for(added_type_t* in_a = (a != NULL) ? first_of_type(ids, a) : &only_a;
+    in_a != NULL; in_a = in_a->next_of_type)
   {
-    for(added_type_t* in_b = first_of_type(ids, b); in_b != NULL;
+    for(added_type_t* in_b = (b != NULL) ? first_of_type(ids, b) : &only_b;
+      in_b != NULL;
       in_b = in_b->next_of_type)
     {
       if(compare_elements(in_a->ast, in_b->ast, opt) != SAME_NO)
       {
         // Keep the caller's node for the same type: errors use its place.
-        if(genname_written_type(*a_type, opt->strtab) != in_a->written_name)
+        if((in_a != &only_a) &&
+          (genname_written_type(*a_type, opt->strtab) != in_a->written_name))
           *a_type = in_a->ast;
 
-        if(genname_written_type(*b_type, opt->strtab) != in_b->written_name)
+        if((in_b != &only_b) &&
+          (genname_written_type(*b_type, opt->strtab) != in_b->written_name))
           *b_type = in_b->ast;
 
         return true;

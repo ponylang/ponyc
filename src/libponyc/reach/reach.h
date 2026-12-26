@@ -371,8 +371,7 @@ bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /** As reach_same_nominal, but also true if it isn't known: the
  * recursion-divergence guard can stop the comparison of the type arguments. Use
- * this where a wrong false is worse than a wrong true. Two types with one
- * definition must both have a reach type.
+ * this where a wrong false is worse than a wrong true.
  */
 bool reach_may_be_same_nominal(reach_t* r, ast_t* a, ast_t* b,
   pass_opt_t* opt);
@@ -397,7 +396,7 @@ typedef struct reach_undecided_t
  * (reach_may_be_same_nominal). For such a type, `undecided` is set and has the
  * two types that the comparison stopped on. They can differ from `type` and
  * from the returned type's ast, because one reach type can stand for several
- * types. `type` must have a reach type.
+ * types.
  */
 reach_type_t* reach_next_may_be_same_nominal(reach_t* r, ast_t* type,
   size_t* i, reach_undecided_t* undecided, pass_opt_t* opt);
