@@ -41,6 +41,7 @@
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
@@ -81,6 +82,43 @@ protected:
   }
 };
 
+
+TEST_F(CodegenTest, PointerCopyToAllowsOverlap)
+{
+  // A test that copies an array into itself passes without this if the C
+  // library's memcpy happens to allow it.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Array[U8]\n"
+    "    a.copy_to(a, 0, 1, 1)";
+
+  // The standard library's, because the one for tests has no copy_to.
+  set_builtin(NULL);
+  TEST_COMPILE(src);
+
+  size_t moves = 0;
+
+  for(size_t i = 0; i < compile->per_module_count; i++)
+  {
+    for(auto& function : *llvm::unwrap(compile->per_module_states[i].module))
+    {
+      if(!function.getName().starts_with("Pointer_") ||
+        !function.getName().contains("_copy_to"))
+        continue;
+
+      for(auto& inst : llvm::instructions(function))
+      {
+        EXPECT_FALSE(llvm::isa<llvm::MemCpyInst>(inst));
+
+        if(llvm::isa<llvm::MemMoveInst>(inst))
+          moves++;
+      }
+    }
+  }
+
+  EXPECT_GT(moves, 0u);
+}
 
 TEST_F(CodegenTest, PackedStructIsPacked)
 {
