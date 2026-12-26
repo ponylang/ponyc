@@ -1888,17 +1888,18 @@ static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// The part of the field initialiser `init` that holds every place where the
-// local `decl` is visible: the nearest node around `decl` that has a scope in
-// the parser's tree, or a `for` or `with`. For a local in the body of a `match` case
-// that an earlier case shares, the part is the cases of the `match`, because
-// sugar_case (pass/sugar.c) copies the shared body into each earlier case that
-// has none. This function sees an actor literal's field initialisers before
-// sugar and the scope pass run on them. Those passes may make the local's scope
-// smaller than this part, but sugar_for, sugar_with, sugar_match_capture,
-// sugar_case (pass/sugar.c) and scope_subexpr (pass/scope.c) keep it inside.
-// If a local were visible outside this part, a use of it there would become a
-// capture of the outer variable of that name.
+// The part of `init`, a field initialiser or the body of a method or a lambda,
+// that holds every place where the local `decl` is visible: the nearest node
+// around `decl` that has a scope in the parser's tree, or a `for` or `with`.
+// For a local in the body of a `match` case that an earlier case shares, the
+// part is the cases of the `match`, because sugar_case (pass/sugar.c) copies
+// the shared body into each earlier case that has none. This function sees an
+// actor literal's field initialisers, and the bodies in a nested literal,
+// before sugar and the scope pass run on them. Those passes may make the
+// local's scope smaller than this part, but sugar_for, sugar_with,
+// sugar_match_capture, sugar_case (pass/sugar.c) and scope_subexpr
+// (pass/scope.c) keep it inside. If a local were visible outside this part, a
+// use of it there would become a capture of the outer variable of that name.
 static ast_t* local_region(ast_t* init, ast_t* decl)
 {
   for(ast_t* p = ast_parent(decl); p != init; p = ast_parent(p))
@@ -1928,9 +1929,9 @@ static ast_t* local_region(ast_t* init, ast_t* decl)
   return init;
 }
 
-// Whether `ast`, in the field initialiser `init`, declares a local or a lambda
-// capture called `name` that may be visible at `site`. A local may be
-// visible anywhere in its local_region. A lambda capture is visible in the
+// Whether `ast`, in the field initialiser or the body `init`, declares a local
+// or a lambda capture called `name` that may be visible at `site`. A local may
+// be visible anywhere in its local_region. A lambda capture is visible in the
 // values of the lambda's later captures. Doesn't look in a nested object
 // literal, or in a lambda apart from its captures.
 static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
@@ -1985,14 +1986,12 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
   return false;
 }
 
-// Whether `name`, used at `site` in the initialiser of `field` of the object
-// literal `literal`, may be something the literal declares: an earlier field, a
-// local or lambda capture of the initialiser that may be visible at `site` or,
-// in an actor literal, a method that the literal declares or inherits.
-static bool literal_field_init_declares(ast_t* literal, ast_t* field,
-  ast_t* site, const char* name)
+// Whether the object literal `literal` has a member called `name`: a field
+// written before the field `end`, or any field if `end` is NULL, or a method if
+// `methods` is true.
+static bool literal_member_declares(ast_t* literal, ast_t* end, bool methods,
+  const char* name)
 {
-  bool is_actor = object_literal_is_actor(literal);
   bool earlier = true;
 
   for(ast_t* m = ast_child(ast_childidx(literal, 2)); m != NULL;
@@ -2003,7 +2002,7 @@ static bool literal_field_init_declares(ast_t* literal, ast_t* field,
       case TK_FVAR:
       case TK_FLET:
       case TK_EMBED:
-        if(m == field)
+        if(m == end)
           earlier = false;
         else if(earlier && (ast_name(ast_child(m)) == name))
           return true;
@@ -2013,7 +2012,7 @@ static bool literal_field_init_declares(ast_t* literal, ast_t* field,
       case TK_NEW:
       case TK_BE:
       case TK_FUN:
-        if(is_actor && (ast_name(ast_childidx(m, 1)) == name))
+        if(methods && (ast_name(ast_childidx(m, 1)) == name))
           return true;
 
         break;
@@ -2022,15 +2021,11 @@ static bool literal_field_init_declares(ast_t* literal, ast_t* field,
     }
   }
 
-  ast_t* init = ast_childidx(field, 2);
+  return false;
+}
 
-  if(declares_local_at(init, init, site, name))
-    return true;
-
-  if(!is_actor)
-    return false;
-
-  // An inherited method is visible in the initialiser, as a declared one is.
+static bool literal_inherits_method(ast_t* literal, const char* name)
+{
   symtab_t* provided = symtab_new();
   literal_add_provided_method_names(provided, ast_childidx(literal, 1));
   sym_status_t inherited;
@@ -2039,12 +2034,104 @@ static bool literal_field_init_declares(ast_t* literal, ast_t* field,
   return inherited != SYM_NONE;
 }
 
+// Whether `name`, used at `site` in the initialiser of `field` of the object
+// literal `literal`, may be something the literal declares: an earlier field, a
+// local or lambda capture of the initialiser that may be visible at `site` or,
+// in an actor literal, a method that the literal declares or inherits.
+static bool literal_field_init_declares(ast_t* literal, ast_t* field,
+  ast_t* site, const char* name)
+{
+  bool is_actor = object_literal_is_actor(literal);
+
+  if(literal_member_declares(literal, field, is_actor, name))
+    return true;
+
+  ast_t* init = ast_childidx(field, 2);
+
+  if(declares_local_at(init, init, site, name))
+    return true;
+
+  // An inherited method is visible in the initialiser, as a declared one is.
+  return is_actor && literal_inherits_method(literal, name);
+}
+
+static bool params_declare(ast_t* params, const char* name)
+{
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+  {
+    if((ast_id(p) == TK_PARAM) && (ast_name(ast_child(p)) == name))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `name`, used at `site` in the body of `method` of the object literal
+// `literal`, may be something the literal declares: a field, a method that it
+// declares or inherits, a parameter, or a local that may be visible at `site`.
+static bool literal_method_declares(ast_t* literal, ast_t* method,
+  ast_t* site, const char* name)
+{
+  ast_t* body = ast_childidx(method, 7);
+  return params_declare(ast_childidx(method, 3), name) ||
+    literal_member_declares(literal, NULL, true, name) ||
+    declares_local_at(body, body, site, name) ||
+    literal_inherits_method(literal, name);
+}
+
+// Whether `name`, used at `site` in the body of `lambda`, may be something the
+// lambda declares: its method, a parameter, a capture, or a local that may be
+// visible at `site`.
+static bool lambda_body_declares(ast_t* lambda, ast_t* site, const char* name)
+{
+  AST_GET_CHILDREN(lambda, cap, method_id, t_params, params, captures, ret,
+    raises, body);
+
+  const char* method_name =
+    (ast_id(method_id) == TK_ID) ? ast_name(method_id) : "apply";
+
+  if((strcmp(method_name, name) == 0) || params_declare(params, name))
+    return true;
+
+  for(ast_t* c = ast_child(captures); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_name(ast_child(c)) == name)
+      return true;
+  }
+
+  return declares_local_at(body, body, site, name);
+}
+
 bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name)
 {
-  for(ast_t* p = site; (p != NULL) && (p != outermost); p = ast_parent(p))
+  ast_t* child = NULL;
+
+  for(ast_t* p = site; (p != NULL) && (p != outermost);
+    child = p, p = ast_parent(p))
   {
     switch(ast_id(p))
     {
+      case TK_FUN:
+      case TK_BE:
+      {
+        // The literal is still a TK_OBJECT. ast_get finds what the method of
+        // one that the expr pass has turned into a class declares.
+        ast_t* literal = ast_parent(ast_parent(p));
+
+        if((ast_id(literal) == TK_OBJECT) && (child == ast_childidx(p, 7)) &&
+          literal_method_declares(literal, p, site, name))
+          return true;
+
+        break;
+      }
+
+      case TK_LAMBDA:
+        if((child == ast_childidx(p, 7)) &&
+          lambda_body_declares(p, site, name))
+          return true;
+
+        break;
+
       case TK_FVAR:
       case TK_FLET:
       case TK_EMBED:

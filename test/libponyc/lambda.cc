@@ -12435,7 +12435,8 @@ TEST_F(LambdaTest, ActorObjectLiteralNestedLiteralMethodCantConsumeOuterLocal)
     "    end";
 
   const char* errs[] = {
-    "cannot capture \"x\", variable not defined",
+    "consuming a field is only allowed if it is reassigned in the same "
+    "expression",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
@@ -12734,7 +12735,7 @@ TEST_F(LambdaTest,
 }
 
 TEST_F(LambdaTest,
-  ActorObjectLiteralFieldInitLambdaCantImplicitlyCaptureOuterLocal)
+  ActorObjectLiteralFieldInitLambdaCapturesOuterLocal)
 {
   const char* src =
     "actor Main\n"
@@ -12745,10 +12746,7 @@ TEST_F(LambdaTest,
     "      be go() => None\n"
     "    end";
 
-  const char* errs[] = {
-    "cannot capture \"n\", variable not defined",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 // A capture is an alias, and an alias of an iso can't be read.
@@ -13414,24 +13412,20 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitUsesMethodTypeParameter)
   DO(test_compile(src, "verify"));
 }
 
-// A lambda in a field initialiser can't implicitly capture a variable from
-// outside the literal, so a bare eq in it that names an outer variable is an
-// error, not the lambda's own eq.
-TEST_F(LambdaTest, ActorObjectLiteralFieldInitLambdaBareEqIsRejected)
+// A bare eq in a lambda in a field initialiser that names an outer variable
+// calls that, not the lambda's own eq.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitLambdaCallsOuterEq)
 {
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let eq = {(x: Any tag): Bool => false}\n"
+    "    let eq = {(x: Any tag): U8 => 7}\n"
     "    let a = object\n"
-    "      let p: {(): Bool} val = {(): Bool => eq(this)}\n"
+    "      let p: {(): U8} val = {(): U8 => eq(this)}\n"
     "      be show() => None\n"
     "    end";
 
-  const char* errs[] = {
-    "cannot capture \"eq\", variable not defined",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitLocalCantShareFieldName)
@@ -13499,7 +13493,8 @@ TEST_F(LambdaTest, CopiedDefaultArgWithMixedCaseLocalRemapsNocaseDef)
   DO(test_compile(src, "ir"));
 }
 
-TEST_F(LambdaTest, LambdaBodyNestedObjectMethodCapturesFromTwoLevelsOutRejected)
+TEST_F(LambdaTest,
+  LambdaBodyNestedObjectMethodCapturesUnsetFieldFromTwoLevelsOutRejected)
 {
   const char* src =
     "class Foo\n"
@@ -13512,7 +13507,8 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodCapturesFromTwoLevelsOutRejected)
     "    }\n"
     "    x = 1";
 
-  const char* errs[] = {"cannot capture \"x\", variable not defined", NULL};
+  const char* errs[] = {
+    "can't capture field \"x\" before it's initialized", NULL};
   DO(test_errors_at(src, "verify", errs, 6, 26));
 }
 
@@ -13759,8 +13755,8 @@ TEST_F(LambdaTest, LambdaBodyForIteratorReadsFieldNamedLikeForNameRejected)
 
 TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadsFieldNamedLikeFieldInitLocalRejected)
 {
-  // The local belongs to the field initialiser, so get does not use it. A
-  // method of a nested object cannot read a field of the enclosing class.
+  // The local belongs to the field initialiser, so get does not use it. The
+  // lambda captures the field, so a local in the lambda can't have that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13773,7 +13769,7 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadsFieldNamedLikeFieldInitLocal
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "cannot capture \"x\", variable not defined");
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
 }
 
 TEST_F(LambdaTest, LambdaBodyFieldReadAfterMatchCaptureScopeEndsRejected)
@@ -13848,7 +13844,7 @@ TEST_F(LambdaTest, LambdaBodyFieldAssignedAfterLocalScopeEndsRejected)
 
 TEST_F(LambdaTest, LambdaBodyNestedLambdaBodyReadAfterLocalScopeEndsRejected)
 {
-  // The body of a nested lambda cannot read a field of the enclosing class.
+  // The outer lambda captures the field, so its own local can't have that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13860,12 +13856,12 @@ TEST_F(LambdaTest, LambdaBodyNestedLambdaBodyReadAfterLocalScopeEndsRejected)
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "cannot capture \"x\", variable not defined");
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadAfterLocalScopeEndsRejected)
 {
-  // A method of a nested object cannot read a field of the enclosing class.
+  // The outer lambda captures the field, so its own local can't have that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13876,7 +13872,7 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadAfterLocalScopeEndsRejected)
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "cannot capture \"x\", variable not defined");
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedObjectLaterFieldInitReadsFieldNamedLikeLocalRejected)
@@ -14569,54 +14565,52 @@ TEST_F(LambdaTest, ObjectLiteralBareEqErrorsReportedOnce)
     "cannot capture \"ne\", variable not defined");
 }
 
-TEST_F(LambdaTest, PrimitiveObjectLiteralInPrimitiveLiteralOuterEqIsRejected)
+TEST_F(LambdaTest, PrimitiveObjectLiteralInPrimitiveLiteralCallsOuterEq)
 {
-  // The outer variable is two literals away. A literal doesn't capture
-  // through another literal's method body yet (#1708), so this is rejected.
+  // The outer variable is two literals away. Both literals capture it, so
+  // neither of them is a primitive with an eq of its own.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let eq = {(a: Any box): Bool => false} val\n"
+    "    let eq = {(a: Any box): U8 => 7} val\n"
     "    let o = object val\n"
-    "      fun g(): Bool =>\n"
-    "        (object val fun f(): Bool => eq(this) end).f()\n"
+    "      fun g(): U8 =>\n"
+    "        (object val fun f(): U8 => eq(this) end).f()\n"
     "    end\n"
     "    o.g()";
 
-  TEST_ERRORS_1(src,
-    "cannot capture \"eq\", can only capture fields, parameters and "
-    "local variables");
+  TEST_COMPILE(src);
 }
 
-TEST_F(LambdaTest, PrimitiveObjectLiteralInClassLiteralOuterEqIsRejected)
+TEST_F(LambdaTest, PrimitiveObjectLiteralInClassLiteralCallsOuterEq)
 {
-  // As above, for an enclosing literal that doesn't synthesize eq (#1708).
+  // As above, for an enclosing literal that doesn't synthesize eq.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let eq = {(a: Any box): Bool => false} val\n"
+    "    let eq = {(a: Any box): U8 => 7} val\n"
     "    let o = object ref\n"
-    "      fun g(): Bool =>\n"
-    "        (object val fun f(): Bool => eq(this) end).f()\n"
+    "      fun g(): U8 =>\n"
+    "        (object val fun f(): U8 => eq(this) end).f()\n"
     "    end\n"
     "    o.g()";
 
-  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+  TEST_COMPILE(src);
 }
 
-TEST_F(LambdaTest, PrimitiveObjectLiteralInCapturingLambdaOuterEqIsRejected)
+TEST_F(LambdaTest, PrimitiveObjectLiteralInCapturingLambdaCallsOuterEq)
 {
-  // As above, for an enclosing lambda that captures (#1708).
+  // As above, for an enclosing lambda that captures.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let eq = {(a: Any box): Bool => false} val\n"
+    "    let eq = {(a: Any box): U8 => 7} val\n"
     "    let x: U8 = 1\n"
-    "    let l = {(): Bool =>\n"
-    "      (x == 1) and (object val fun f(): Bool => eq(this) end).f()}\n"
+    "    let l = {(): U8 =>\n"
+    "      x + (object val fun f(): U8 => eq(this) end).f()}\n"
     "    l()";
 
-  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+  TEST_COMPILE(src);
 }
 
 TEST_F(LambdaTest, PrimitiveObjectLiteralInClassLiteralBareEq)
@@ -14643,20 +14637,20 @@ TEST_F(LambdaTest, PrimitiveObjectLiteralInClassLiteralBareEq)
   }
 }
 
-TEST_F(LambdaTest, ObjectLiteralInClassLiteralOuterNeIsRejected)
+TEST_F(LambdaTest, ObjectLiteralInClassLiteralCallsOuterNe)
 {
-  // As above, for ne (#1708).
+  // As above, for ne.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let ne = {(a: Any box): Bool => false} val\n"
+    "    let ne = {(a: Any box): U8 => 7} val\n"
     "    let o = object ref\n"
-    "      fun g(): Bool =>\n"
-    "        (object val fun f(): Bool => ne(this) end).f()\n"
+    "      fun g(): U8 =>\n"
+    "        (object val fun f(): U8 => ne(this) end).f()\n"
     "    end\n"
     "    o.g()";
 
-  TEST_ERRORS_1(src, "cannot capture \"ne\", variable not defined");
+  TEST_COMPILE(src);
 }
 
 TEST_F(LambdaTest, PrimitiveObjectLiteralInNonCapturingCodeSkipsOuterEq)
@@ -16993,4 +16987,200 @@ TEST_F(LambdaTest, ViewedAliasInLambdaTypeOfLiteralReportedOnce)
     "    end\n";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(LambdaTest, NestedLiteralDoesntCaptureNamesItDeclares)
+{
+  // Each `n` means something that the nested literal declares. The outer `n`
+  // has no value, so a capture of it would be an error.
+  const char* literals[] = {
+    "{() => let n: U8 = 1; n}",
+    "{() => (let n, let m) = (U8(1), U8(2)); n}",
+    "{(n: U8) => n}",
+    "{()(n = U8(1)) => n}",
+    "{()(n = U8(1), m = n) => m}",
+    "{() => for n in I do n end}",
+    "{() => with n = D do n.f() end}",
+    "{() => match U8(1) | let n: U8 => n end}",
+    "{() => if true then let n: U8 = 1; n end}",
+    "{() => {() => let n: U8 = 1; n}}",
+    "{(n: U8) => {() => n}}",
+    "{() => let n: U8 = 1; {() => n}}",
+    "{() => ifdef \"n\" then None end}",
+    "{n(m: U8): None => n(m)}",
+    "@{() => let n: U8 = 1; n}",
+    "object let n: U8 = 1 fun f(): U8 => n end",
+    "object var n: U8 = 1 fun f(): U8 => n end",
+    "object fun f(n: U8): U8 => n end",
+    "object be f(n: U8) => n end",
+    "object fun f() => let n: U8 = 1; n end",
+    "object fun f(): U8 => n() fun n(): U8 => 1 end",
+    "object fun f() => n() be n() => None end",
+    "object new n() => None fun f(): U8 => 1 end",
+    "object embed n: Q = Q be f() => n.f() end",
+    "object is N fun f(): U8 => n() end",
+    "object is (N & M) fun f(): U8 => {(): U8 => 1}() + n() end",
+    "object let g: U8 = (let n: U8 = 1; n) fun f(): U8 => g end"};
+
+  for(const char* literal : literals)
+  {
+    for(const char* outer : {"{() => %; None}", "object fun g() => %; None end",
+      "object be g() => %; None end"})
+    {
+      std::string code = outer;
+      code.replace(code.find('%'), 1, literal);
+      SCOPED_TRACE(code);
+
+      std::string src = std::string(
+        "primitive I\n"
+        "  fun has_next(): Bool => false\n"
+        "  fun next(): U8 => 0\n"
+        "primitive D\n"
+        "  fun f() => None\n"
+        "  fun dispose() => None\n"
+        "class Q\n"
+        "  new create() => None\n"
+        "  fun f() => None\n"
+        "trait N\n"
+        "  fun n(): U8 => 1\n"
+        "trait M\n"
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    var n: U8\n"
+        "    let l = ") + code + "\n"
+        "    n = 1\n"
+        "    None\n";
+
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(LambdaTest, NestedLiteralCaptureIsCheckedLikeOneInTheOuterLiteral)
+{
+  const struct
+  {
+    const char* code;
+    const char* error;
+  } cases[] = {
+    {"var n: U8; let l = %; n = 1",
+      "can't use an undefined variable in an expression"},
+    {"let n: B iso = recover B end; let m: B iso = consume n; let l = %",
+      "can't use a consumed local or field in an expression"},
+    {"let l = %; let n: U8 = 1", "declaration of 'n' appears after use"},
+    {"if true then let n: U8 = 1 end; let l = %",
+      "cannot capture \"n\", variable not defined"},
+    {"let l = %", "cannot capture \"n\", variable not defined"}};
+
+  for(auto& c : cases)
+  {
+    for(const char* literal : {"{() => {() => n; None}; None}",
+      "{() => {() => {() => n; None}; None}; None}",
+      "{() => object fun f() => n; None end; None}",
+      "object fun apply() => {() => n; None}; None end",
+      "object fun apply() => object fun f() => n; None end; None end"})
+    {
+      std::string code = c.code;
+      code.replace(code.find('%'), 1, literal);
+      SCOPED_TRACE(code);
+
+      std::string src = std::string(
+        "class B\n"
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    ") + code + "\n"
+        "    None\n";
+
+      TearDown();
+      SetUp();
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+TEST_F(LambdaTest, NestedLiteralCantCaptureThroughCodeThatDoesntCapture)
+{
+  // The outer `n` is after the literal, so a capture of it would be reported as
+  // a use before its declaration.
+  const struct
+  {
+    const char* literal;
+    const char* error;
+  } cases[] = {
+    {"{() => @{() => n; None}; None}", "can't find declaration of 'n'"},
+    {"@{() => {() => n; None}; None}",
+      "cannot capture \"n\", variable not defined"},
+    {"object fun @f() => {() => n; None}; None end",
+      "cannot capture \"n\", variable not defined"},
+    {"{() => object fun @f() => n; None end; None}",
+      "can't find declaration of 'n'"},
+    {"{() => object new make() => n; None end; None}",
+      "can't find declaration of 'n'"},
+    {"{() => {(m: U8 = n) => m}; None}", "can't find declaration of 'n'"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.literal);
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let l = ") + c.literal + "\n"
+      "    let n: U8 = 1\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {c.error, NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(LambdaTest, NestedLiteralCantCaptureMethodOfEnclosingClass)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l = {() => {() => g(); None}; None}\n"
+    "  fun g() => None\n";
+
+  TEST_ERRORS_1(src,
+    "cannot capture \"g\", can only capture fields, parameters and local "
+    "variables");
+}
+
+TEST_F(LambdaTest, NestedLiteralCallsItsOwnEqBesideAnEqMethodOutside)
+{
+  // The inner literal gets an eq and a ne of its own. The type around it has
+  // methods with these names too, written or not. They aren't variables, so
+  // the outer literal, which has a field, has nothing to capture.
+  for(const char* type : {"class T\n  fun eq(that: T box): Bool => true\n",
+    "primitive T\n"})
+  {
+    for(const char* literal : {
+      "{(): Bool => (x == 1) and object fun g(): Bool => %(this) end.g()}()",
+      "{(): Bool => (x == 1) and {(): Bool => %(this)}()}()",
+      "{()(x): Bool => {(): Bool => %(this)}()}()",
+      "object let y: U8 = x be g() => {(): Bool => %(this)}() end; true",
+      "{(): Bool => object let y: U8 = 1 fun g(): Bool => "
+        "{(): Bool => %(this)}() end.g()}()"})
+    {
+      for(const char* name : {"eq", "ne"})
+      {
+        std::string code = literal;
+        code.replace(code.find('%'), 1, name);
+        SCOPED_TRACE(type + code);
+
+        std::string src = std::string(type) +
+          "  fun f(x: U8): Bool =>\n"
+          "    " + code + "\n";
+
+        TearDown();
+        SetUp();
+        set_builtin(NULL);
+        DO(test_compile(src.c_str(), "verify"));
+      }
+    }
+  }
 }

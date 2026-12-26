@@ -1083,5 +1083,6 @@ class \nodoc\ iso _InlayHintObjectLiteralFieldsTest is UnitTest
             (17, 17, ": U32 val")    // inferred type for capture `c`
             (18, 13, ": U32 val")    // inferred type for `let after`
             (19, 9, ": ")            // inferred type for `let g`
-            (19, 21, ": U32 val") ]  // inferred type for bare capture `after`
+            (19, 21, ": U32 val")    // inferred type for bare capture `after`
+            (20, 9, ": ") ]          // inferred type for `let h`
           ) ])

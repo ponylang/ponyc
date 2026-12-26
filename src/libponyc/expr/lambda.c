@@ -1552,9 +1552,9 @@ typedef struct capture_scan_t
   // captures are among them (CONSUMING_CAPTURE_ANNOTATION).
   ast_t* create_params;
 
-  // Whether the scan is in a field initialiser of an object literal nested in
-  // the literal. ast_get doesn't find the nested literal's fields and methods,
-  // or, if it is an actor, the locals in its field initialisers.
+  // Whether the scan is in a field initialiser or a method of an object literal
+  // nested in the literal, or in the body of a nested lambda. ast_get doesn't
+  // find what they declare.
   bool in_nested_literal;
 } capture_scan_t;
 
@@ -1745,6 +1745,20 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   if(is_name_dontcare(name))
     return true;
 
+  bool comparable = reference && is_comparable_name(opt, name);
+  ast_t* ctx = scan->ctx;
+  ast_t* inits = scan->inits;
+  ast_t* refdef = ast_get(ctx, name);
+
+  // There's no variable to capture. The passes that run on the nested literal
+  // report the name if it means nothing there. A bare eq or ne can be the one
+  // that the nested literal synthesizes, also when it is a method where the
+  // outer literal is written. This is before literal_defines because that
+  // searches the whole body of a nested literal.
+  if(scan->in_nested_literal && ((refdef == NULL) ||
+    (comparable && !is_comparable_variable(opt, ctx, refdef, name))))
+    return true;
+
   bool renamed;
 
   if(literal_defines(scan, ast, name, &renamed))
@@ -1774,14 +1788,8 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
     return false;
   }
 
-  bool comparable = reference && is_comparable_name(opt, name);
-
   if(scan->reporting_comparable && !comparable)
     return true;
-
-  ast_t* ctx = scan->ctx;
-  ast_t* inits = scan->inits;
-  ast_t* refdef = ast_get(ctx, name);
 
   // With no outer variable to capture, a bare eq or ne calls the literal's
   // own synthesized method, if the literal becomes a primitive.
@@ -1800,10 +1808,6 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   if(refdef == NULL)
   {
-    // The passes that run on the nested literal report the name.
-    if(scan->in_nested_literal)
-      return true;
-
     ast_error(opt->check.errors, ast,
       "cannot capture \"%s\", variable not defined", name);
     // Look in the method that uses the name, then in the literal's own field
@@ -1922,6 +1926,30 @@ static bool capture_from_reference(pass_opt_t* opt, capture_scan_t* scan,
 
 
 static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
+  ast_t* ast, ast_t* capture, ast_t** last_capture);
+
+// Scan the body of a nested lambda or of a method of a nested object literal.
+// When the nested one becomes a class, it captures from the literal, not from
+// where the literal is written, so the literal captures what the body names.
+static bool capture_from_nested_body(pass_opt_t* opt, capture_scan_t* scan,
+  ast_t* body, ast_t* capture, ast_t** last_capture)
+{
+  bool in_nested_literal = scan->in_nested_literal;
+  scan->in_nested_literal = true;
+  bool ok = true;
+
+  // The body itself can be preserved (AST_FLAG_PRESERVE).
+  for(ast_t* p = ast_child(body); p != NULL; p = ast_sibling(p))
+  {
+    if(!capture_from_expr(opt, scan, p, capture, last_capture))
+      ok = false;
+  }
+
+  scan->in_nested_literal = in_nested_literal;
+  return ok;
+}
+
+static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* ast, ast_t* capture, ast_t** last_capture)
 {
   // Skip preserved ASTs.
@@ -1992,12 +2020,16 @@ static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
 
     if(scoped)
       ast_unscope(cap_list);
+
+    if(!capture_from_nested_body(opt, scan, ast_childidx(ast, 7), capture,
+      last_capture))
+      ok = false;
   }
   else if(ast_id(ast) == TK_OBJECT)
   {
     // A nested literal that isn't an actor has its field initialisers run
     // where it is written. One that is an actor captures the variables that its
-    // field initialisers name there.
+    // field initialisers name there. A bare method can't capture.
     bool in_nested_literal = scan->in_nested_literal;
     scan->in_nested_literal = true;
 
@@ -2015,6 +2047,15 @@ static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
 
           break;
 
+        case TK_FUN:
+        case TK_BE:
+          if((ast_id(ast_child(m)) != TK_AT) &&
+            !capture_from_nested_body(opt, scan, ast_childidx(m, 7), capture,
+              last_capture))
+            ok = false;
+
+          break;
+
         default: {}
       }
     }
@@ -2023,8 +2064,8 @@ static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
   }
   else if(ast_id(ast) == TK_IFDEF)
   {
-    // The names in the condition are build flags. In a nested actor literal
-    // they are still references, because sugar hasn't run on it.
+    // The names in the condition are build flags. In a nested literal they can
+    // still be references, because sugar hasn't run on all of it.
     for(ast_t* p = ast_childidx(ast, 1); p != NULL; p = ast_sibling(p))
     {
       if(!capture_from_expr(opt, scan, p, capture, last_capture))
