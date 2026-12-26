@@ -688,6 +688,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a TCP client using a full CPU core after a dual-stack connect ([PR #8921](https://github.com/ponylang/ponyc/pull/8921))
 - Fix `TCPListener` in `net/notifier` keeping closed connections in memory ([PR #8936](https://github.com/ponylang/ponyc/pull/8936))
 - Fix a TCP listener with a limit that stops accepting after TLS sessions can't start ([PR #8939](https://github.com/ponylang/ponyc/pull/8939))
+- Fix a `DTLS` session being unusable after a write of more than 16 KiB ([PR #8941](https://github.com/ponylang/ponyc/pull/8941))
 
 ### Added
 
