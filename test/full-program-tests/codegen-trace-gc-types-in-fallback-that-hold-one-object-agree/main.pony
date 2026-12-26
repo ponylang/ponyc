@@ -26,12 +26,12 @@ class K[A] is U[A]
 type To1 is (K[X iso^] ref | K[X iso] box | U[X iso] tag)
 type From1 is (K[X iso] tag | U[X iso] box)
 
-// An L is an A1, and the compiler rejects a match that takes an L out of a Held
-// as box, although no L is an A2. So no code can read the fields of the L.
+// An L is both A1 and A2, so the compiler rejects a match that takes an L out
+// of a Held as box. So no code can read the fields of the L.
 trait A1
 trait A2
 
-class L is A1
+class L is (A1 & A2)
   let _mark: Mark
   new create(bit: I32) => _mark = Mark(bit)
 

@@ -92,11 +92,13 @@ static int mode_enter(int flag)
 //   The runtime test of any member can go wrong, even when another member
 //   accepts. A pair whose stop left a denied member uncovered counts too (see
 //   union_member_covered).
-// - Intersection whose members must all accept (match_every_member): a member
-//   that gives the whole's rejection or denial and rests on no pair settles
-//   it.
-// - Intersection of which any member may accept (match_any_member): a member
-//   that accepts and rests on no pair settles it.
+// - Intersection (isect_acc_add): a member that rejects and rests on no pair
+//   settles it. No other result stops the loop, because a stopped member might
+//   have proved a rejection. For an intersection operand in MODE_EXTRACTABLE,
+//   when no member rejects, an unstopped accepting member also clears stopped
+//   pairs at isect_acc_finish: a runtime value of the intersection has that
+//   member's type, and if the intersection cannot hold the probed class then
+//   the value came from another union arm whose DENY_CAP or ACCEPT dominates.
 // - Tuple against a tuple: it rests on the pairs of the elements up to the
 //   first one that doesn't accept, the last that code generation tests.
 // - Empty interface against a tuple (is_nominal_match_tuple): it rests on every
@@ -110,10 +112,15 @@ static int mode_enter(int flag)
 // deny_isect_pattern). A pair of a member still counts then, even if the check
 // of the whole denies. This can only add an error.
 //
-// An intersection that isn't settled rests on every member's pair. So while a
-// record is kept, a match visits members after the one that gives the result,
-// but they don't change the result.
+// An intersection that isn't settled rests on every member's pair.
 static __pony_thread_local match_indet_t match_indet = {false, NULL, NULL};
+
+// Synthetic partial intersection pattern for which deny_isect_pattern returns
+// MATCHTYPE_ACCEPT. The caller runs deny_isect_pattern on the full pattern
+// instead. Pointer equality matches only this unattached node, which never
+// appears inside a union pattern cached by union_memo.
+// TODO(#8005): remove with deny_isect_pattern.
+static __pony_thread_local ast_t* skip_deny_isect_pattern = NULL;
 
 void match_indet_clear(match_indet_t* indet)
 {
@@ -249,18 +256,22 @@ static matchtype_t match_union(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-// Which member's result is the result of an intersection whose members must
-// all accept: the one with the highest rank. `split_operand` is as
-// match_every_member takes it.
-static int every_member_rank(matchtype_t r, bool split_operand)
+#define ISECT_RANK_REJECT 2
+
+// Which member's result is the result of an intersection: the one with the
+// highest rank. A rejection always wins because a value of an intersection
+// has every member's type, so one disjoint member proves no value can match.
+// `split_operand` is as match_isect takes it.
+static int isect_rank(matchtype_t r, bool split_operand)
 {
-  bool some = in_mode(MODE_SOME_VALUE) && split_operand;
+  bool any_accept = (in_mode(MODE_SOME_VALUE) || in_mode(MODE_EXTRACTABLE)) &&
+    split_operand;
 
   switch(r)
   {
-    case MATCHTYPE_DENY_CAP: return some ? 0 : 2;
-    case MATCHTYPE_REJECT: return some ? 2 : 1;
-    case MATCHTYPE_ACCEPT: return some ? 1 : 0;
+    case MATCHTYPE_REJECT: return ISECT_RANK_REJECT;
+    case MATCHTYPE_DENY_CAP: return any_accept ? 0 : 1;
+    case MATCHTYPE_ACCEPT: return any_accept ? 1 : 0;
     case MATCHTYPE_DENY_EPH: break;
   }
 
@@ -268,78 +279,74 @@ static int every_member_rank(matchtype_t r, bool split_operand)
   return 0;
 }
 
+typedef struct isect_acc_t
+{
+  matchtype_t ok;
+  int ok_rank;
+  match_indet_t pair;
+  bool settled;
+  bool extract_accepted;
+} isect_acc_t;
+
+static isect_acc_t isect_acc_init(void)
+{
+  isect_acc_t acc = {MATCHTYPE_ACCEPT, -1, {false, NULL, NULL}, false, false};
+  return acc;
+}
+
+static void isect_acc_add(isect_acc_t* acc, matchtype_t r,
+  match_indet_t* indet, bool split_operand)
+{
+  int rank = isect_rank(r, split_operand);
+
+  if(rank > acc->ok_rank)
+  {
+    acc->ok = r;
+    acc->ok_rank = rank;
+  }
+
+  if(!indet->set)
+  {
+    if(rank == ISECT_RANK_REJECT)
+      acc->settled = true;
+    else if(split_operand && in_mode(MODE_EXTRACTABLE) &&
+      (r == MATCHTYPE_ACCEPT))
+      acc->extract_accepted = true;
+  }
+
+  match_indet_move(&acc->pair, indet);
+}
+
+static matchtype_t isect_acc_finish(isect_acc_t* acc)
+{
+  if(acc->settled || ((acc->ok == MATCHTYPE_ACCEPT) && acc->extract_accepted))
+    match_indet_clear(&acc->pair);
+  else
+    match_indet_move(&match_indet, &acc->pair);
+
+  return acc->ok;
+}
+
 // Matches each member of an intersection, which is `operand` if
-// `split_operand` and `pattern` otherwise, against the other type. Every
-// member must accept: a denial is the result, and without one a member that
-// rejects makes the result a rejection. See MODE_SOME_VALUE for the
-// exception.
-static matchtype_t match_every_member(ast_t* operand, ast_t* pattern,
+// `split_operand` and `pattern` otherwise, against the other type. A member
+// that rejects makes the result a rejection. Otherwise every member must
+// accept, except for an intersection operand in MODE_SOME_VALUE or
+// MODE_EXTRACTABLE where any accepting member suffices.
+static matchtype_t match_isect(ast_t* operand, ast_t* pattern,
   bool split_operand, pass_opt_t* opt)
 {
-  matchtype_t ok = MATCHTYPE_ACCEPT;
-  int ok_rank = -1;
-  match_indet_t pair = {false, NULL, NULL};
-  bool settled = false;
+  isect_acc_t acc = isect_acc_init();
 
   for(ast_t* child = ast_child(split_operand ? operand : pattern);
-    (child != NULL) && !(settled && (ok_rank == 2));
-    child = ast_sibling(child))
+    (child != NULL) && !acc.settled; child = ast_sibling(child))
   {
     match_indet_t indet;
     matchtype_t r = match_with_indet(split_operand ? child : operand,
       split_operand ? pattern : child, &indet, opt);
-    int rank = every_member_rank(r, split_operand);
-
-    if(rank > ok_rank)
-    {
-      ok = r;
-      ok_rank = rank;
-      settled = false;
-    }
-
-    if(!indet.set && (rank == ok_rank) && (r != MATCHTYPE_ACCEPT))
-      settled = true;
-
-    match_indet_move(&pair, &indet);
+    isect_acc_add(&acc, r, &indet, split_operand);
   }
 
-  if(settled)
-    match_indet_clear(&pair);
-  else
-    match_indet_move(&match_indet, &pair);
-
-  return ok;
-}
-
-// Matches each member of the intersection `operand` against `pattern`. Any
-// member may accept; without one, a denial is the result.
-static matchtype_t match_any_member(ast_t* operand, ast_t* pattern,
-  pass_opt_t* opt)
-{
-  matchtype_t ok = MATCHTYPE_REJECT;
-  match_indet_t pair = {false, NULL, NULL};
-  bool settled = false;
-
-  for(ast_t* child = ast_child(operand); (child != NULL) && !settled;
-    child = ast_sibling(child))
-  {
-    match_indet_t indet;
-    matchtype_t r = match_with_indet(child, pattern, &indet, opt);
-
-    if((r == MATCHTYPE_ACCEPT) || ((ok != MATCHTYPE_ACCEPT) &&
-      (union_rank(r) > union_rank(ok))))
-      ok = r;
-
-    settled = (r == MATCHTYPE_ACCEPT) && !indet.set;
-    match_indet_move(&pair, &indet);
-  }
-
-  if(settled)
-    match_indet_clear(&pair);
-  else
-    match_indet_move(&match_indet, &pair);
-
-  return ok;
+  return isect_acc_finish(&acc);
 }
 
 static matchtype_t is_union_match_x(ast_t* operand, ast_t* pattern,
@@ -379,14 +386,12 @@ static matchtype_t deny_isect_pattern(ast_t* operand, ast_t* pattern,
 static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  matchtype_t ok = in_mode(MODE_EXTRACTABLE) ?
-    match_any_member(operand, pattern, opt) :
-    match_every_member(operand, pattern, true, opt);
+  matchtype_t ok = match_isect(operand, pattern, true, opt);
 
   if(ok == MATCHTYPE_ACCEPT)
     return deny_isect_operand(operand, pattern, errorf, opt);
 
-  if(errorf != NULL)
+  if((errorf != NULL) && ((ok == MATCHTYPE_DENY_CAP) || report_reject))
   {
     if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
@@ -395,7 +400,8 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
       child != NULL;
       child = ast_sibling(child))
     {
-      is_x_match_x(child, pattern, errorf, report_reject, opt);
+      if(match_quiet(child, pattern, opt) == ok)
+        is_x_match_x(child, pattern, errorf, report_reject, opt);
     }
 
     if(ok == MATCHTYPE_DENY_CAP)
@@ -854,6 +860,9 @@ static bool isect_takes_as_written(ast_t* operand, ast_t* pattern,
 static matchtype_t deny_isect_pattern(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, pass_opt_t* opt)
 {
+  if(pattern == skip_deny_isect_pattern)
+    return MATCHTYPE_ACCEPT;
+
   matchtype_t r = MATCHTYPE_ACCEPT;
 
   switch(ast_id(operand))
@@ -1819,36 +1828,449 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
+static ast_t* arrow_match_view(ast_t* operand, bool* use_upper,
+  pass_opt_t* opt);
+
+static ast_t* expand_upper_step(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF: return typeparam_upper(type, opt);
+    case TK_TYPEALIASREF: return typealias_unfold(type);
+    case TK_ARROW: return viewpoint_upper(type, opt);
+    default: pony_assert(0); return NULL;
+  }
+}
+
+static bool operand_reaches_union_walk(ast_t* type, alias_memo_t** visited,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      return true;
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    case TK_ARROW:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* next;
+
+      if(ast_id(type) == TK_ARROW)
+      {
+        bool use_upper;
+        next = arrow_match_view(type, &use_upper, opt);
+      } else {
+        next = expand_upper_step(type, opt);
+      }
+
+      if(next == NULL)
+        return false;
+
+      bool r = operand_reaches_union_walk(next, visited, opt);
+      ast_free_unattached(next);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool operand_reaches_union(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool r = operand_reaches_union_walk(type, &visited, opt);
+  alias_memo_free(visited);
+  return r;
+}
+
+// Whether `type` reaches the type parameter with root `root` through top-level
+// type parameters, type aliases, viewpoints, unions, or intersections (not
+// inside nominal type arguments or tuples).
+static bool type_reaches_typeparam_root_walk(ast_t* type, ast_t* root,
+  alias_memo_t** visited, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    case TK_ARROW:
+    {
+      if((ast_id(type) == TK_TYPEPARAMREF) &&
+        (typeparam_root((ast_t*)ast_data(type)) == root))
+        return true;
+
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* next = expand_upper_step(type, opt);
+
+      if(next == NULL)
+        return false;
+
+      bool r = type_reaches_typeparam_root_walk(next, root, visited, opt);
+      ast_free_unattached(next);
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_reaches_typeparam_root_walk(child, root, visited, opt))
+          return true;
+      }
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+static bool type_reaches_typeparam_root(ast_t* type, ast_t* root,
+  pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool r = type_reaches_typeparam_root_walk(type, root, &visited, opt);
+  alias_memo_free(visited);
+  return r;
+}
+
+// Excludes TK_UNIONTYPE so a TK_TYPEPARAMREF or TK_ARROW with a union upper
+// bound stays intact and goes through is_x_match_bound (no union-member
+// covering), unlike a TK_TYPEALIASREF which unfolds directly to TK_UNIONTYPE.
+static bool is_unpackable_upper(ast_t* upper)
+{
+  switch(ast_id(upper))
+  {
+    case TK_ISECTTYPE:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static void collect_isect_for_typeparam(ast_t* root, ast_t* node,
+  ast_t* self_members, ast_t* other_members, alias_memo_t** visited,
+  pass_opt_t* opt)
+{
+  switch(ast_id(node))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        collect_isect_for_typeparam(root, child, self_members, other_members,
+          visited, opt);
+      }
+      return;
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    case TK_ARROW:
+    {
+      if((ast_id(node) == TK_TYPEPARAMREF) &&
+        (typeparam_root((ast_t*)ast_data(node)) == root))
+      {
+        ast_append(self_members, ast_dup(node));
+        return;
+      }
+
+      const void* known;
+
+      if(alias_memo_get(*visited, node, &known))
+        return;
+
+      if(!type_reaches_typeparam_root(node, root, opt))
+      {
+        ast_append(other_members, ast_dup(node));
+        return;
+      }
+
+      alias_memo_add(visited, node, NULL);
+      ast_t* next = expand_upper_step(node, opt);
+
+      if(next == NULL)
+      {
+        ast_append(other_members, ast_dup(node));
+        return;
+      }
+
+      if((ast_id(node) == TK_TYPEALIASREF) || is_unpackable_upper(next))
+      {
+        collect_isect_for_typeparam(root, next, self_members, other_members,
+          visited, opt);
+      } else {
+        ast_append(self_members, ast_dup(node));
+      }
+
+      ast_free_unattached(next);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+      if(type_reaches_typeparam_root(node, root, opt))
+        ast_append(self_members, ast_dup(node));
+      else
+        ast_append(other_members, ast_dup(node));
+      return;
+
+    default:
+      ast_append(other_members, ast_dup(node));
+      return;
+  }
+}
+
+static void report_isect_pattern_children(ast_t* operand, ast_t* members,
+  matchtype_t ok, errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(members);
+    child != NULL;
+    child = ast_sibling(child))
+  {
+    if(match_quiet(operand, child, opt) == ok)
+      is_x_match_x(operand, child, errorf, report_reject, opt);
+  }
+}
+
+static void note_isect_pattern_error(ast_t* operand, ast_t* pattern,
+  matchtype_t ok, errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  if(ok == MATCHTYPE_DENY_CAP)
+  {
+    note_denied(errorf, operand, pattern, opt);
+  } else if(report_reject) {
+    ast_error_frame(errorf, pattern, "%s cannot match every element of %s",
+      ast_print_type(operand, opt->strtab),
+      ast_print_type(pattern, opt->strtab));
+  }
+}
+
+static matchtype_t match_isect_pattern(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  matchtype_t ok = match_every_member(operand, pattern, false, opt);
+  matchtype_t ok = match_isect(operand, pattern, false, opt);
 
   if(ok == MATCHTYPE_ACCEPT)
     return deny_isect_pattern(operand, pattern, errorf, opt);
 
-  if(errorf != NULL)
+  if((errorf != NULL) && ((ok == MATCHTYPE_DENY_CAP) || report_reject))
   {
     if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
 
-    for(ast_t* child = ast_child(pattern);
-      child != NULL;
-      child = ast_sibling(child))
-    {
-      is_x_match_x(operand, child, errorf, report_reject, opt);
-    }
-
-    if(ok == MATCHTYPE_DENY_CAP)
-    {
-      note_denied(errorf, operand, pattern, opt);
-    } else if(report_reject) {
-      ast_error_frame(errorf, pattern, "%s cannot match every element of %s",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    }
+    report_isect_pattern_children(operand, pattern, ok, errorf, report_reject,
+      opt);
+    note_isect_pattern_error(operand, pattern, ok, errorf, report_reject, opt);
   }
 
   return ok;
+}
+
+static matchtype_t match_typeparam_other_members(ast_t* operand_upper,
+  ast_t* other_members, errorframe_t* errorf, bool report_reject,
+  pass_opt_t* opt)
+{
+  ast_t* saved_skip = skip_deny_isect_pattern;
+  skip_deny_isect_pattern = other_members;
+  matchtype_t ok = is_x_match_x(operand_upper, other_members, errorf,
+    report_reject, opt);
+  skip_deny_isect_pattern = saved_skip;
+  return ok;
+}
+
+// Matches pattern members that reach `tp_operand`'s type parameter against
+// `orig_operand`, preserving its type-parameter or arrow identity. Matches the
+// remaining members together against `operand_upper` so a union constraint
+// splits before the intersection.
+static matchtype_t is_typeparam_match_isect(ast_t* orig_operand,
+  ast_t* tp_operand, ast_t* operand_upper, ast_t* pattern,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  ast_t* root = typeparam_root((ast_t*)ast_data(tp_operand));
+  ast_t* self_members = ast_from(pattern, TK_ISECTTYPE);
+  ast_t* other_members = ast_from(pattern, TK_ISECTTYPE);
+  alias_memo_t* visited = NULL;
+
+  collect_isect_for_typeparam(root, pattern, self_members, other_members,
+    &visited, opt);
+  alias_memo_free(visited);
+
+  if(ast_child(self_members) == NULL)
+  {
+    ast_free_unattached(self_members);
+    ast_free_unattached(other_members);
+    return is_x_match_x(operand_upper, pattern, errorf, report_reject, opt);
+  }
+
+  if(ast_childcount(other_members) <= 1)
+  {
+    ast_free_unattached(self_members);
+    ast_free_unattached(other_members);
+    return match_isect_pattern(orig_operand, pattern, errorf, report_reject,
+      opt);
+  }
+
+  isect_acc_t acc = isect_acc_init();
+
+  match_indet_t self_indet;
+  indet_scope_t scope = indet_scope_begin(in_mode(MODE_RECORD));
+  matchtype_t self_ok = match_isect(orig_operand, self_members, false, opt);
+  indet_scope_end(scope, &self_indet);
+  isect_acc_add(&acc, self_ok, &self_indet, false);
+
+  bool other_checked = !acc.settled;
+  matchtype_t other_ok = MATCHTYPE_ACCEPT;
+
+  if(other_checked)
+  {
+    match_indet_t other_indet;
+    scope = indet_scope_begin(in_mode(MODE_RECORD));
+    other_ok = match_typeparam_other_members(operand_upper, other_members, NULL,
+      false, opt);
+    indet_scope_end(scope, &other_indet);
+    isect_acc_add(&acc, other_ok, &other_indet, false);
+  }
+
+  matchtype_t ok = isect_acc_finish(&acc);
+
+  if(ok == MATCHTYPE_ACCEPT)
+  {
+    ok = deny_isect_pattern(orig_operand, pattern, errorf, opt);
+  } else if((errorf != NULL) && ((ok == MATCHTYPE_DENY_CAP) || report_reject)) {
+    if(ok == MATCHTYPE_DENY_CAP)
+      report_reject = false;
+
+    if(self_ok == ok)
+    {
+      report_isect_pattern_children(orig_operand, self_members, ok, errorf,
+        report_reject, opt);
+    }
+
+    if(other_checked && (other_ok == ok))
+    {
+      match_typeparam_other_members(operand_upper, other_members, errorf,
+        report_reject, opt);
+    }
+
+    note_isect_pattern_error(orig_operand, pattern, ok, errorf, report_reject,
+      opt);
+  }
+
+  ast_free_unattached(self_members);
+  ast_free_unattached(other_members);
+  return ok;
+}
+
+static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  switch(ast_id(operand))
+  {
+    case TK_UNIONTYPE:
+      return is_union_match_x(operand, pattern, errorf, report_reject, opt);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* upper = typeparam_upper(operand, opt);
+
+      if((upper == NULL) || !operand_reaches_union(upper, opt))
+      {
+        if(upper != NULL)
+          ast_free_unattached(upper);
+
+        break;
+      }
+
+      matchtype_t ok = is_typeparam_match_isect(operand, operand, upper,
+        pattern, errorf, report_reject, opt);
+      ast_free_unattached(upper);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      bool use_upper;
+      ast_t* operand_view = arrow_match_view(operand, &use_upper, opt);
+
+      while((operand_view != NULL) && (ast_id(operand_view) == TK_ARROW))
+      {
+        ast_t* next = arrow_match_view(operand_view, &use_upper, opt);
+        ast_free_unattached(operand_view);
+        operand_view = next;
+      }
+
+      if((operand_view == NULL) || !operand_reaches_union(operand_view, opt))
+      {
+        if(operand_view != NULL)
+          ast_free_unattached(operand_view);
+
+        break;
+      }
+
+      matchtype_t ok;
+
+      if(ast_id(operand_view) == TK_TYPEPARAMREF)
+      {
+        ast_t* upper = typeparam_upper(operand_view, opt);
+        pony_assert(upper != NULL);
+        ok = is_typeparam_match_isect(operand, operand_view, upper, pattern,
+          errorf, report_reject, opt);
+        ast_free_unattached(upper);
+      } else {
+        ok = is_x_match_x(operand_view, pattern, errorf, report_reject, opt);
+      }
+
+      ast_free_unattached(operand_view);
+      return ok;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(operand);
+
+      if(unfolded == NULL)
+        return MATCHTYPE_REJECT;
+
+      matchtype_t ok = is_x_match_isect(unfolded, pattern, errorf,
+        report_reject, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_FUNTYPE:
+      return MATCHTYPE_REJECT;
+
+    // Keep an intersection operand whole so pattern members split first:
+    // deny_isect_operand checks each interface member of pattern, and in
+    // MODE_SOME_VALUE and MODE_EXTRACTABLE different operand members can match
+    // different pattern members.
+    case TK_ISECTTYPE:
+    case TK_NOMINAL:
+    case TK_TUPLETYPE:
+      break;
+
+    default:
+      pony_assert(0);
+      return MATCHTYPE_DENY_CAP;
+  }
+
+  return match_isect_pattern(operand, pattern, errorf, report_reject, opt);
 }
 
 static matchtype_t is_tuple_match_tuple(ast_t* operand, ast_t* pattern,
@@ -2500,6 +2922,23 @@ static bool arrow_leftmost_is_thistype(ast_t* arrow)
   return (left != NULL) && (ast_id(left) == TK_THISTYPE);
 }
 
+static ast_t* arrow_match_view(ast_t* operand, bool* use_upper,
+  pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(operand, left, right);
+
+  // Uses the upper bound for `this->...`, nested arrows, and arrows with
+  // whole-type steps; a lower bound for whole-type steps can be more than any
+  // one instantiation gives (the greatest lower bound of iso and val is iso^).
+  *use_upper = arrow_leftmost_is_thistype(operand) ||
+    (ast_id(left) == TK_ARROW) || !arrow_mods_empty(operand);
+
+  if(*use_upper)
+    return viewpoint_upper(operand, opt);
+
+  return viewpoint_lower(operand, opt);
+}
+
 static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -2513,27 +2952,15 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   // ---
   // (T1->T2) match T3
 
-  ast_t* operand_view;
-
-  AST_GET_CHILDREN(operand, left, right);
-
-  // An arrow with whole-type steps uses its upper bound too. Its lower bound
-  // can be more than any one instantiation gives: the greatest lower bound of
-  // iso and val is iso^.
-  bool use_upper = arrow_leftmost_is_thistype(operand) ||
-    (ast_id(left) == TK_ARROW) || !arrow_mods_empty(operand);
-
-  if(use_upper)
-    operand_view = viewpoint_upper(operand, opt);
-  else
-    operand_view = viewpoint_lower(operand, opt);
+  bool use_upper;
+  ast_t* operand_view = arrow_match_view(operand, &use_upper, opt);
 
   if(operand_view == NULL)
   {
     if(errorf != NULL)
     {
       // Direct `this->X` always has an upper bound.
-      pony_assert(ast_id(left) != TK_THISTYPE);
+      pony_assert(ast_id(ast_child(operand)) != TK_THISTYPE);
 
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities: "
@@ -3051,8 +3478,8 @@ static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
 
   if(in_mode(MODE_SOME_VALUE))
   {
-    // Match each type that a value can have on its own, so that every member
-    // of an intersection pattern accepts the same one.
+    // Match each type that a value can have on its own before splitting a
+    // union pattern.
     switch(ast_id(operand))
     {
       case TK_UNIONTYPE:
