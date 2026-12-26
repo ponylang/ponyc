@@ -47,6 +47,7 @@ class HTTPClientConnection is
   // Whether the connection takes no more requests. If a response is arriving
   // then, it's the last one.
   var _last_response: Bool = false
+  var _timer: (_ApplicationTimer | None) = None
   // The headers of the latest request.
   var _request_headers: Headers val = recover val Headers end
 
@@ -239,7 +240,9 @@ class HTTPClientConnection is
     Only one timer can be active at a time. Setting a timer while one is
     already active returns `SetTimerAlreadyActive` — call `cancel_timer()`
     first. Requires the connection to be open; returns `SetTimerNotOpen` if
-    not.
+    not. Cancel the timer with `cancel_timer()` here, not with the one of the
+    TCP connection. Otherwise, a `RedirectFollower` starts it again when it
+    moves to a new connection.
 
     Use `MakeTimerDuration(milliseconds)` to create the duration value.
     `MakeTimerDuration` returns `(TimerDuration | ValidationFailure)`, so
@@ -250,7 +253,11 @@ class HTTPClientConnection is
     `epoll_ctl`). In that case `on_timer_failure()` is delivered instead of
     `on_timer()`.
     """
-    _tcp_connection.set_timer(duration)
+    let result = _tcp_connection.set_timer(duration)
+    match result
+    | let token: TimerToken => _timer = _ApplicationTimer(token, duration)
+    end
+    result
 
   fun ref cancel_timer(token: TimerToken) =>
     """
@@ -258,12 +265,34 @@ class HTTPClientConnection is
     (already fired, already cancelled, wrong token). Safe to call with stale
     tokens.
     """
-    _tcp_connection.cancel_timer(token)
+    match _timer
+    | let timer: _ApplicationTimer if timer.token == token =>
+      _timer = None
+      timer.cancel(_tcp_connection)
+    | None => _tcp_connection.cancel_timer(token)
+    end
+
+  fun ref _take_timer(): (_ApplicationTimer | None) =>
+    """
+    Give the timer to the connection that replaces this one.
+    """
+    match _timer = None
+    | let timer: _ApplicationTimer => timer .> detach()
+    end
+
+  fun ref _continue_timer(timer: (_ApplicationTimer | None)) =>
+    """
+    Take over a timer. It runs again when this connection is open.
+    """
+    _timer = timer
 
   fun ref _on_connected() =>
     match _config
     | let c: ClientConnectionConfig =>
       _tcp_connection.idle_timeout(c.idle_timeout)
+    end
+    match _timer
+    | let timer: _ApplicationTimer => timer.attach(_tcp_connection)
     end
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref => r.on_connected()
@@ -426,12 +455,21 @@ class HTTPClientConnection is
     end
 
   fun ref _handle_timer(token: TimerToken) =>
+    // An actor can also set a timer on its TCP connection, without the methods
+    // here. Then this doesn't have it.
+    let own =
+      match _timer = None
+      | let timer: _ApplicationTimer if timer.runs_as(token) => timer.token
+      else
+        token
+      end
     match \exhaustive\ _lifecycle_event_receiver
-    | let r: HTTPClientLifecycleEventReceiver ref => r.on_timer(token)
+    | let r: HTTPClientLifecycleEventReceiver ref => r.on_timer(own)
     | None => _Unreachable()
     end
 
   fun ref _handle_timer_failure() =>
+    _timer = None
     match \exhaustive\ _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref => r.on_timer_failure()
     | None => _Unreachable()
@@ -484,5 +522,7 @@ class HTTPClientConnection is
       match _lifecycle_event_receiver
       | let r: HTTPClientLifecycleEventReceiver ref => r.on_closed()
       end
-      _tcp_connection.hard_close()
     end
+    // After a graceful close, the state is _Closed, but the socket is still
+    // subscribed.
+    _tcp_connection.hard_close()

@@ -17,7 +17,15 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
   RedirectConnectionFactory to create a new one. So do same-origin redirects
   that arrive while the connection is throttled, because the server may never
   read the rest of the request, and those whose response is the last one on the
-  connection. A timer that you set on the old connection ends with it.
+  connection.
+
+  A timer that you set with `set_timer()` goes on when a redirect needs a new
+  connection, and its token stays valid. It can't fire while the new connection
+  is being opened. If its time is over by then, it fires when the connection is
+  open. To limit how long opening it can take, set `connection_timeout` in the
+  `ClientConnectionConfig`. Don't use the token again when the timer has fired:
+  a timer that you set on the new connection later can have an equal one. If the
+  factory returns `HTTPClientConnection.none()`, the timer never fires.
 
   Use `none()` as the field default so that `this` is `ref` in the actor
   constructor body, then replace with `create()`:
@@ -199,9 +207,14 @@ class RedirectFollower is HTTPClientLifecycleEventReceiver
         _next = r
         _origin = target_origin
         _remaining = r.remaining()
+        // The factory can still use the old connection, for example to cancel
+        // the timer.
+        let replacement = _factory(r.target())
+        let timer = _conn._take_timer()
         _conn._hard_close()
-        _conn = _factory(r.target())
+        _conn = replacement
         _conn._set_lifecycle_receiver(this)
+        _conn._continue_timer(timer)
       end
     else
       _receiver.on_response_complete()
