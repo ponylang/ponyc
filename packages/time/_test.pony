@@ -14,6 +14,8 @@ actor \nodoc\ Main is TestList
     test(_TestTimerExpiration)
     test(_TestTimerExpirationKeepsPhase)
     test(_TestTimerFire)
+    test(_TestTimerInterval)
+    test(_TestTimerIntervalHuge)
 
 class \nodoc\ iso _TestNanos is UnitTest
   fun name(): String => "time/Nanos"

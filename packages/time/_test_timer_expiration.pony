@@ -84,21 +84,21 @@ class \nodoc\ iso _TestTimerExpirationKeepsPhase is UnitTest
     let notify: _TestTimerCount ref = _TestTimerCount
     let interval: U64 = 1_000
     let timer = Timer.abs(notify, (0, 0), interval << 20)
-    timer._slop(20)
-    // The epoch on the clock of the timer.
-    (let sec, let nsec) = Time.now()
-    let epoch = (Time.nanos().i64() - ((sec * 1_000_000_000) + nsec)) >> 20
-    let current = Time.nanos() >> 20
-
-    h.assert_true(timer._fire(current))
-    let expected = ((current - epoch.u64()) / interval) + 1
+    // The epoch, in nanoseconds on the clock of the timer.
+    let first = timer._next()
+    (let sec, _) = Time.now()
     h.assert_true(
-      (notify.count >= (expected - 1)) and (notify.count <= (expected + 1)),
-      notify.count.string() + " isn't about " + expected.string())
-    // Two reads of the clocks can be a little apart.
-    let drift =
-      (timer._next().i64() - (epoch + (notify.count * interval).i64())).abs()
-    h.assert_true(drift <= 100, "off by " + drift.string())
+      (Time.nanos().i64() - first.i64()) > ((sec - 3_600) * 1_000_000_000),
+      "the expiration isn't about the epoch")
+
+    timer._slop(20)
+    let current = Time.nanos() >> 20
+    h.assert_true(timer._fire(current))
+    let late = ((current + 1) << 20) - first
+    h.assert_eq[U64](((late - 1) / (interval << 20)) + 1, notify.count)
+    h.assert_eq[U64](
+      ((first + (notify.count * (interval << 20))).i64() >> 20).u64(),
+      timer._next())
 
 class \nodoc\ _TestTimerCount is TimerNotify
   var count: U64 = 0
