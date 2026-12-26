@@ -9,6 +9,7 @@
 #include <type/matchtype.h>
 #include <type/overlap.h>
 #include <type/subtype.h>
+#include <type/typeparam.h>
 #include "util.h"
 #include "ponyassert.h"
 
@@ -4039,32 +4040,89 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughSharedBindings)
 
 TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
 {
-  // A value of an intersection has every member's type, so code can assign
-  // it to T1 iso and match on that, though T2 iso alone rejects.
+  // A value of an intersection has every member's type. Code can assign it to
+  // an accepting member and match on that, provided no member rules out the
+  // pattern type.
   const char* src =
     "trait T1\n"
     "trait T2\n"
-    "class C is T1\n"
+    "class C is (T1 & T2)\n"
+    "class D is T1\n"
     "type P is (T1 iso & T2 iso)\n"
+    "type TagIsect1 is (T1 tag & T2 tag)\n"
+    "type TagIsect2 is (T2 tag & T1 tag)\n"
 
     "interface Test\n"
-    "  fun z(p: P, s: C iso, x: (T1 iso & T2 iso),\n"
-    "    xt: ((T1 iso & T2 iso), U8), st: (C iso, U8),\n"
-    "    st3: (C iso, U8, U8), xn: ((T1 iso & T2 iso) | None),\n"
-    "    u: (T1 iso | Any tag), r: C ref, b: (T1 box & T2 box))";
+    "  fun z(p: P, s: C iso, ds: D iso, x: (T1 iso & T2 iso),\n"
+    "    xt: ((T1 iso & T2 iso), U8), st: (C iso, U8), dst: (D iso, U8),\n"
+    "    st3: (C iso, U8, U8), dn1: (TagIsect1 | D iso),\n"
+    "    dn2: (TagIsect2 | D iso), u8: U8, none: None,\n"
+    "    u: (T1 iso | Any tag), r: C ref, b: (T1 box & T2 box),\n"
+    "    t1_iso: T1 iso, t2_tag: T2 tag)";
 
   TEST_COMPILE(src);
 
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype(type_of("x"), type_of("s"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("x"), type_of("s"), NULL, &opt));
+  for(bool reversed : {false, true})
+  {
+    ast_t* mixed = typeexpr_of(TK_ISECTTYPE,
+      {reversed ? "t2_tag" : "t1_iso", reversed ? "t1_iso" : "t2_tag"});
 
-  // Under a tuple, a union and an alias.
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("xt"), type_of("st"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("xn"), type_of("s"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_DENY_CAP,
+      is_matchtype(mixed, type_of("s"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_extractable(mixed, type_of("s"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_extractable_subtype_only(mixed, type_of("s"), &opt));
+
+    // Under a tuple and a union, is_matchtype denies via T2 tag while
+    // is_extractable accepts through T1 iso.
+    ast_t* mixed_tuple = ast_from(mixed, TK_TUPLETYPE);
+    ast_append(mixed_tuple, ast_dup(mixed));
+    ast_append(mixed_tuple, ast_dup(type_of("u8")));
+    EXPECT_EQ(MATCHTYPE_DENY_CAP,
+      is_matchtype(mixed_tuple, type_of("st"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_extractable(mixed_tuple, type_of("st"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_REJECT,
+      is_extractable(mixed_tuple, type_of("st3"), NULL, &opt));
+    ast_free_unattached(mixed_tuple);
+
+    ast_t* mixed_union = ast_from(mixed, TK_UNIONTYPE);
+    ast_append(mixed_union, ast_dup(mixed));
+    ast_append(mixed_union, ast_dup(type_of("none")));
+    EXPECT_EQ(MATCHTYPE_DENY_CAP,
+      is_matchtype(mixed_union, type_of("s"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_extractable(mixed_union, type_of("s"), NULL, &opt));
+    ast_free_unattached(mixed_union);
+
+    EXPECT_EQ(MATCHTYPE_REJECT,
+      is_matchtype(mixed, type_of("ds"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_REJECT,
+      is_extractable(mixed, type_of("ds"), NULL, &opt));
+    EXPECT_EQ(MATCHTYPE_REJECT,
+      is_extractable_subtype_only(mixed, type_of("ds"), &opt));
+  }
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("x"), type_of("ds"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("x"), type_of("ds"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("xt"), type_of("dst"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("p"), type_of("ds"), NULL, &opt));
+
+  for(const char* dn : {"dn1", "dn2"})
+  {
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_matchtype(type_of(dn), type_of("ds"), NULL, &opt)) << dn;
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_extractable(type_of(dn), type_of("ds"), NULL, &opt)) << dn;
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_extractable_subtype_only(type_of(dn), type_of("ds"), &opt)) << dn;
+  }
+
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_extractable(type_of("p"), type_of("s"), NULL, &opt));
 
@@ -9160,7 +9218,7 @@ static const char* const undecided_trace =
 // Whether a match result in code generation rests on a check that stopped
 // doesn't depend on the order of the members of a union or an intersection.
 // A stopped check counts for each member of a union, whatever the others
-// give. An intersection settles it with a member that decides the whole and
+// give. An intersection settles it only with a member that rejects and
 // whose own check didn't stop.
 class StoppedMemberTest : public MatchTypeTest
 {
@@ -9275,22 +9333,40 @@ TEST_F(StoppedMemberTest, IntersectionPatternSettledByDecidingMember)
 
   for(bool extract : {false, true})
   {
-    // A member that decides the rejection or the denial.
+    // A member that rejects settles the intersection, even against a stopped
+    // member that accepts or denies.
     check(TK_ISECTTYPE, false, "d_ref", "l_ref", "grow_ref", extract,
       MATCHTYPE_REJECT, false);
+    check(TK_ISECTTYPE, false, "d_ref", "l_ref", "grow_box", extract,
+      MATCHTYPE_REJECT, false);
+    // A member that denies doesn't settle a stopped member, because a proof of
+    // disjointness on the stopped member would change the result to rejection.
     check(TK_ISECTTYPE, false, "g_ref", "l_box", "grow_box", extract,
-      MATCHTYPE_DENY_CAP, false);
+      MATCHTYPE_DENY_CAP, true);
     check(TK_ISECTTYPE, false, "g_ref", "l_ref", "grow_box", extract,
-      MATCHTYPE_DENY_CAP, false);
+      MATCHTYPE_DENY_CAP, true);
     // A member that accepts doesn't settle the other's result.
     check(TK_ISECTTYPE, false, "any_ref", "l_ref", "grow_ref", extract,
       MATCHTYPE_ACCEPT, true);
     check(TK_ISECTTYPE, false, "any_ref", "d_ref", "grow_ref", extract,
       MATCHTYPE_REJECT, false);
-    // The denial is the stopped member's: with a proof there, the result
-    // would be the rejection.
-    check(TK_ISECTTYPE, false, "d_ref", "l_ref", "grow_box", extract,
-      MATCHTYPE_DENY_CAP, true);
+  }
+
+  // A member that rejects while stopped leaves the intersection undecided.
+  ast_t* op_t = tuple_of({type_of("grow_ref"), type_of("d_ref")});
+  ast_t* pat_t = tuple_of({type_of("l_ref"), type_of("c_ref")});
+
+  for(bool rev : {false, true})
+  {
+    ast_t* pat = ast_from(pat_t, TK_ISECTTYPE);
+    ast_append(pat, ast_dup(rev ? type_of("any_ref") : pat_t));
+    ast_append(pat, ast_dup(rev ? pat_t : type_of("any_ref")));
+    match_indet_t indet = {false, NULL, NULL};
+    matchtype_t r = is_matchtype_codegen_direct(op_t, pat, &indet, &opt);
+    EXPECT_EQ(MATCHTYPE_REJECT, r) << rev;
+    EXPECT_TRUE(indet.set) << rev;
+    match_indet_clear(&indet);
+    ast_free_unattached(pat);
   }
 }
 
@@ -9298,20 +9374,132 @@ TEST_F(StoppedMemberTest, IntersectionOperand)
 {
   DO(compile());
 
-  // is_extractable accepts through any member, and a member that accepts
-  // settles it.
+  // Only a member that rejects settles an intersection operand, in both
+  // is_extractable and is_matchtype_codegen.
+  for(bool extract : {false, true})
+  {
+    check(TK_ISECTTYPE, true, "d_ref", "l_ref", "grow_ref", extract,
+      MATCHTYPE_REJECT, false);
+    check(TK_ISECTTYPE, true, "d_ref", "l_box", "grow_ref", extract,
+      MATCHTYPE_REJECT, false);
+  }
+
+  // is_extractable accepts through any unstopped accepting member when no
+  // member rejects, clearing stopped siblings; a rejecting member still wins
+  // regardless of member order.
   check(TK_ISECTTYPE, true, "g_ref", "l_ref", "grow_ref", true,
+    MATCHTYPE_ACCEPT, false);
+  check(TK_ISECTTYPE, true, "g_ref", "l_box", "grow_ref", true,
     MATCHTYPE_ACCEPT, false);
   check(TK_ISECTTYPE, true, "g_tag", "l_ref", "grow_ref", true,
     MATCHTYPE_ACCEPT, true);
   check(TK_ISECTTYPE, true, "g_tag", "l_box", "grow_ref", true,
     MATCHTYPE_DENY_CAP, true);
 
-  // The match check needs every member to accept.
+  const char* names[3] = {"d_ref", "g_ref", "l_ref"};
+  int perm[3] = {0, 1, 2};
+  do
+  {
+    ast_t* op = typeexpr_of(TK_ISECTTYPE,
+      {names[perm[0]], names[perm[1]], names[perm[2]]});
+    match_indet_t indet = {false, NULL, NULL};
+    EXPECT_EQ(MATCHTYPE_REJECT,
+      is_extractable(op, type_of("grow_ref"), &indet, &opt));
+    EXPECT_FALSE(indet.set);
+    match_indet_clear(&indet);
+  } while(std::next_permutation(perm, perm + 3));
+
+  // The match check needs every member to accept, and a denial does not settle
+  // a stopped sibling that might prove disjointness.
   check(TK_ISECTTYPE, true, "g_ref", "l_ref", "grow_ref", false,
     MATCHTYPE_ACCEPT, true);
   check(TK_ISECTTYPE, true, "g_tag", "l_ref", "grow_ref", false,
-    MATCHTYPE_DENY_CAP, false);
+    MATCHTYPE_DENY_CAP, true);
+}
+
+TEST_F(StoppedMemberTest, TypeParamPatternIntersection)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "trait G\n"
+    "class GrowBare[X] is G\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "class D\n"
+    "class E\n"
+    "primitive Test\n"
+    "  fun z[X: (GrowBare[P1] box | E box), XD: (X & D box)](x: X,\n"
+    "    g_box: G box, l_box: LoopI box, d_box: D box, any_box: Any box,\n"
+    "    xl: (X | LoopI box), xd: (XD | D box))\n"
+    "  => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* x = type_of("x");
+
+  for(bool extract : {false, true})
+  {
+    for(bool rev : {false, true})
+    {
+      ast_t* pat_acc = rev ?
+        typeexpr_of(TK_ISECTTYPE, {"l_box", "g_box", "x"}) :
+        typeexpr_of(TK_ISECTTYPE, {"x", "g_box", "l_box"});
+      match_indet_t indet = {false, NULL, NULL};
+      matchtype_t r = extract ?
+        is_extractable(x, pat_acc, &indet, &opt) :
+        is_matchtype_codegen_direct(x, pat_acc, &indet, &opt);
+      EXPECT_EQ(MATCHTYPE_ACCEPT, r) << extract << " " << rev;
+      EXPECT_TRUE(indet.set) << extract << " " << rev;
+      match_indet_clear(&indet);
+
+      // D box is disjoint and settles LoopI box's stop in either order.
+      ast_t* pat_rej = rev ?
+        typeexpr_of(TK_ISECTTYPE, {"l_box", "d_box", "x"}) :
+        typeexpr_of(TK_ISECTTYPE, {"x", "d_box", "l_box"});
+      r = extract ?
+        is_extractable(x, pat_rej, &indet, &opt) :
+        is_matchtype_codegen_direct(x, pat_rej, &indet, &opt);
+      EXPECT_EQ(MATCHTYPE_REJECT, r) << extract << " " << rev;
+      EXPECT_FALSE(indet.set) << extract << " " << rev;
+      match_indet_clear(&indet);
+
+      // (X | LoopI box) stops on LoopI box; remaining (G box & Any box) leaves
+      // the match undecided, while (D box & G box) rejects and settles it.
+      ast_t* pat_self_stop_acc = rev ?
+        typeexpr_of(TK_ISECTTYPE, {"any_box", "g_box", "xl"}) :
+        typeexpr_of(TK_ISECTTYPE, {"xl", "g_box", "any_box"});
+      r = extract ?
+        is_extractable(x, pat_self_stop_acc, &indet, &opt) :
+        is_matchtype_codegen_direct(x, pat_self_stop_acc, &indet, &opt);
+      EXPECT_EQ(MATCHTYPE_ACCEPT, r) << extract << " " << rev;
+      EXPECT_TRUE(indet.set) << extract << " " << rev;
+      match_indet_clear(&indet);
+
+      ast_t* pat_self_stop_rej = rev ?
+        typeexpr_of(TK_ISECTTYPE, {"g_box", "d_box", "xl"}) :
+        typeexpr_of(TK_ISECTTYPE, {"xl", "d_box", "g_box"});
+      r = extract ?
+        is_extractable(x, pat_self_stop_rej, &indet, &opt) :
+        is_matchtype_codegen_direct(x, pat_self_stop_rej, &indet, &opt);
+      EXPECT_EQ(MATCHTYPE_REJECT, r) << extract << " " << rev;
+      EXPECT_FALSE(indet.set) << extract << " " << rev;
+      match_indet_clear(&indet);
+
+      // (XD | D box) rejects X without stopping and short-circuits remaining
+      // (G box & LoopI box) so LoopI box does not make the match undecided.
+      ast_t* pat_self_rej = rev ?
+        typeexpr_of(TK_ISECTTYPE, {"l_box", "g_box", "xd"}) :
+        typeexpr_of(TK_ISECTTYPE, {"xd", "g_box", "l_box"});
+      r = extract ?
+        is_extractable(x, pat_self_rej, &indet, &opt) :
+        is_matchtype_codegen_direct(x, pat_self_rej, &indet, &opt);
+      EXPECT_EQ(MATCHTYPE_REJECT, r) << extract << " " << rev;
+      EXPECT_FALSE(indet.set) << extract << " " << rev;
+      match_indet_clear(&indet);
+    }
+  }
 }
 
 // A tuple's result rests on the elements up to the first one that doesn't
@@ -9549,7 +9737,8 @@ protected:
       "  fun z(k_ref: K ref, k_box: K box, k_tag: K tag, l_ref: L ref,\n"
       "    k_val: K val, any_iso: Any iso^,\n"
       "    m_box: M box, ku: KU, t1_ref: T1 ref, t1_box: T1 box,\n"
-      "    t2_ref: T2 ref, t2_tag: T2 tag, t3_ref: T3 ref,\n"
+      "    t2_ref: T2 ref, t2_val: T2 val, t2_box: T2 box, t2_tag: T2 tag,\n"
+      "    t3_ref: T3 ref, t3_box: T3 box,\n"
       "    grow_ref: GrowBare[P1] ref, loop_ref: LoopI ref)";
 
     TEST_COMPILE(src);
@@ -9617,9 +9806,51 @@ TEST_F(SomeValueTest, IntersectionOperandMemberThatAcceptsWins)
     some(both(TK_ISECTTYPE, "t1_box", "t2_tag", reversed), k_ref,
       MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
     some(both(TK_ISECTTYPE, "t2_tag", "t3_ref", reversed), k_ref,
-      MATCHTYPE_DENY_CAP, MATCHTYPE_REJECT);
+      MATCHTYPE_REJECT, MATCHTYPE_REJECT);
     some(both(TK_ISECTTYPE, "t1_ref", "t3_ref", reversed), k_ref,
       MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+  }
+}
+
+// In is_matchtype_some_value_direct and is_extractable, each member of an
+// intersection pattern can match a different member of an intersection
+// operand, while any disjoint pair still rejects.
+TEST_F(SomeValueTest, IntersectionOperandAgainstIntersectionPattern)
+{
+  DO(compile_some());
+
+  for(bool op_rev : {false, true})
+  {
+    for(bool pat_rev : {false, true})
+    {
+      // Use *_direct because consume_binding_type rejects a pattern
+      // intersection with incompatible capabilities.
+      ast_t* op_incompat = both(TK_ISECTTYPE, "t1_ref", "t2_val", op_rev);
+      ast_t* pat_incompat = both(TK_ISECTTYPE, "t1_ref", "t2_val", pat_rev);
+      match_indet_t indet = {false, NULL, NULL};
+
+      EXPECT_EQ(MATCHTYPE_DENY_CAP,
+        is_matchtype(op_incompat, pat_incompat, NULL, &opt));
+      EXPECT_EQ(MATCHTYPE_DENY_CAP,
+        is_matchtype_codegen_direct(op_incompat, pat_incompat, &indet, &opt));
+      EXPECT_FALSE(indet.set);
+      match_indet_clear(&indet);
+      EXPECT_EQ(MATCHTYPE_ACCEPT,
+        is_matchtype_some_value_direct(
+          op_incompat, pat_incompat, &indet, &opt));
+      EXPECT_FALSE(indet.set);
+      match_indet_clear(&indet);
+      EXPECT_EQ(MATCHTYPE_ACCEPT,
+        is_extractable(op_incompat, pat_incompat, &indet, &opt));
+      EXPECT_FALSE(indet.set);
+      match_indet_clear(&indet);
+
+      ast_t* op_disjoint = both(TK_ISECTTYPE, "k_ref", "t2_box", op_rev);
+      ast_t* pat_disjoint = both(TK_ISECTTYPE, "t1_box", "t3_box", pat_rev);
+      some(op_disjoint, pat_disjoint, MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+      EXPECT_EQ(MATCHTYPE_REJECT,
+        is_extractable(op_disjoint, pat_disjoint, NULL, &opt));
+    }
   }
 }
 
@@ -9634,6 +9865,8 @@ TEST_F(SomeValueTest, IntersectionPatternNeedsEveryMember)
     some(type_of("k_box"), pattern, MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
     some(both(TK_UNIONTYPE, "k_box", "k_ref", reversed), pattern,
       MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+    some(type_of("k_box"), both(TK_ISECTTYPE, "t1_ref", "t3_ref", reversed),
+      MATCHTYPE_REJECT, MATCHTYPE_REJECT);
   }
 }
 
@@ -11370,4 +11603,831 @@ TEST_F(MatchTypeTest, MatchEntityIsoAgainstTraitStoppedOverlapViolatesCap)
 
   DO(test_expected_error_with_frame(src.c_str(), "expr",
     "this capture violates capabilities", stopped_note));
+}
+
+TEST_F(MatchTypeTest, DisjointIntersectionMemberOverridesDenyCap)
+{
+  const char* src =
+    "interface LoopI\n"
+    "  fun ref next(): LoopI\n"
+    "trait E\n"
+    "  fun other(): U8 => 0\n"
+    "class D\n"
+    "  fun other(): U8 => 0\n"
+    "class C\n"
+    "  fun ref next(): LoopI => this\n"
+    "primitive N\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait U\n"
+    "class K is (T1 & U)\n"
+    "class Foo\n"
+    "interface NonEmpty\n"
+    "  fun foo()\n"
+    "class Bar is NonEmpty\n"
+    "  fun foo() => None\n"
+    "primitive Test\n"
+    // #8847: pattern intersection (both orders).
+    "  fun f1a(d: D iso, b: Bool) =>\n"
+    "    match (if b then d else recover iso C end end)\n"
+    "    | let t: (Any iso & LoopI iso) => None\n"
+    "    end\n"
+    "  fun f1b(d: D iso, b: Bool) =>\n"
+    "    match (if b then d else recover iso C end end)\n"
+    "    | let t: (LoopI iso & Any iso) => None\n"
+    "    end\n"
+    // #8847: operand intersection (both orders).
+    "  fun f2a(e: (Any iso & E iso), b: Bool) =>\n"
+    "    match (if b then e else (N, recover iso C end) end)\n"
+    "    | (let a: N tag, let c: LoopI iso) => None\n"
+    "    end\n"
+    "  fun f2b(e: (E iso & Any iso), b: Bool) =>\n"
+    "    match (if b then e else (N, recover iso C end) end)\n"
+    "    | (let a: N tag, let c: LoopI iso) => None\n"
+    "    end\n"
+    // #7991 (both orders).
+    "  fun f3a(v: ((T1 tag & T2 tag) | U val)): (K val | None) =>\n"
+    "    match v | let k: K val => k else None end\n"
+    "  fun f3b(v: ((T2 tag & T1 tag) | U val)): (K val | None) =>\n"
+    "    match v | let k: K val => k else None end\n"
+    // #7847: tuple vs intersection and intersection vs tuple (both orders).
+    "  fun f4a(x: ((Foo ref, Bool) | Bar val)) =>\n"
+    "    match x | let a: (Any val & NonEmpty val) => None end\n"
+    "  fun f4b(x: ((Foo ref, Bool) | Bar val)) =>\n"
+    "    match x | let a: (NonEmpty val & Any val) => None end\n"
+    "  fun f4c(x: ((Any box & NonEmpty box) | (Foo ref, U8))): Bool =>\n"
+    "    match x | (let f: Foo ref, let u: U8) => true else false end\n"
+    "  fun f4d(x: ((NonEmpty box & Any box) | (Foo ref, U8))): Bool =>\n"
+    "    match x | (let f: Foo ref, let u: U8) => true else false end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, UnionOperandSplitBeforePatternIntersection)
+{
+  // #7831: valid union-vs-intersection match compiles in both orders.
+  const char* valid_src =
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "class C is (T1 & T2)\n"
+    "type AB is (A ref | B val)\n"
+    "type CB is (C ref | B val)\n"
+    "primitive Test\n"
+    "  fun f1(x: (C ref | B val)) =>\n"
+    "    match x | let y: (T1 ref & T2 ref) => None end\n"
+    "  fun f2(x: (C ref | B val)) =>\n"
+    "    match x | let y: (T2 ref & T1 ref) => None end\n"
+    "  fun f3(x: CB) =>\n"
+    "    match x | let y: (T1 ref & T2 ref) => None end\n"
+    "  fun f4[X: (C ref | B val)](x: X) =>\n"
+    "    match x | let y: (T1 ref & T2 ref) => None end\n"
+    "  fun f5[X: CB](x: X) =>\n"
+    "    match x | let y: (T1 ref & T2 ref) => None end\n"
+    "  fun z(ab: (A | B), ab_alias: AB, cb_alias: CB,\n"
+    "    p: (T1 & T2), p_ref: (T1 ref & T2 ref), p_box: (T1 box & T2 box),\n"
+    "    p_val: (T1 val & T2 val))\n"
+    "  => None\n"
+    "class ArrowHost\n"
+    "  fun box arrow_rej[X: (A ref | B val)](x: this->X) => None\n"
+    "  fun box arrow_acc[X: (C val | B ref)](x: this->X) => None\n"
+    "  fun box arrow_deny[X: (C ref | B val)](x: this->X) => None\n";
+
+  TEST_COMPILE(valid_src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("ab"), type_of("p"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("ab"), type_of("p"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("ab_alias"), type_of("p_ref"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("ab_alias"), type_of("p_ref"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("cb_alias"), type_of("p_ref"), NULL, &opt));
+
+  ast_t* x_rej = ast_type(ast_child(ast_childidx(
+    lookup_member("ArrowHost", "arrow_rej"), 3)));
+  ast_t* x_acc = ast_type(ast_child(ast_childidx(
+    lookup_member("ArrowHost", "arrow_acc"), 3)));
+  ast_t* x_deny = ast_type(ast_child(ast_childidx(
+    lookup_member("ArrowHost", "arrow_deny"), 3)));
+
+  ASSERT_EQ(TK_ARROW, ast_id(x_rej));
+  ASSERT_EQ(TK_ARROW, ast_id(x_acc));
+  ASSERT_EQ(TK_ARROW, ast_id(x_deny));
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(x_rej, type_of("p_box"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(x_rej, type_of("p_box"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(x_acc, type_of("p_val"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(x_deny, type_of("p_ref"), NULL, &opt));
+
+  // Unflattened TK_ARROW over a union alias reaches TK_UNIONTYPE directly.
+  ast_t* arrow_ab = ast_dup(x_rej);
+  ast_t* arrow_ab_rhs = ast_childidx(arrow_ab, 1);
+  ast_replace(&arrow_ab_rhs, ast_dup(type_of("ab_alias")));
+  ast_t* arrow_cb = ast_dup(x_rej);
+  ast_t* arrow_cb_rhs = ast_childidx(arrow_cb, 1);
+  ast_replace(&arrow_cb_rhs, ast_dup(type_of("cb_alias")));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(arrow_ab, type_of("p_box"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(arrow_cb, type_of("p_box"), NULL, &opt));
+  ast_free_unattached(arrow_ab);
+  ast_free_unattached(arrow_cb);
+
+  const char* impossible_cases[] = {
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "primitive P\n"
+    "  fun f(x: (A | B)) => match x | let y: (T1 & T2) => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "type AB is (A | B)\n"
+    "primitive P\n"
+    "  fun f(x: AB) => match x | let y: (T1 & T2) => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "type AB is (A | B)\n"
+    "primitive P\n"
+    "  fun f[X: AB](x: X) => match x | let y: (T1 & T2) => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "primitive P\n"
+    "  fun f[X: (A | B)](x: X) => match x | let y: (T1 & T2) => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "class Host\n"
+    "  fun box f[X: (A ref | B val)](x: this->X) =>\n"
+    "    match x | let y: (T1 box & T2 box) => None end\n",
+  };
+
+  for(const char* src : impossible_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "this pattern can never match");
+  }
+}
+
+TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
+{
+  const char* valid_src =
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "class C is (T1 & T2)\n"
+    "type WithT1[T] is (T & T1 box)\n"
+    "type WithT1Rev[T] is (T1 box & T)\n"
+    "primitive P\n"
+    "  fun f1[X: Any #read, Y: X](x: X) =>\n"
+    "    iftype Y <: X then\n"
+    "      match x | let y: Y => None end\n"
+    "    end\n"
+    "  fun f2[X: Any #read, Y: (X & X)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f3[X, Y: (X & X)](x: X) =>\n"
+    "    match consume x | let y: Y => None end\n"
+    "  fun f4a[X: Any #read, Y: (X & T1 box)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f4b[X: Any #read, Y: (T1 box & X)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f5[X, Y: (X & T1 tag)](x: X): Y ? =>\n"
+    "    consume x as Y\n"
+    "  fun f6a[X: Any #read, Z: (X & T1 box), Y: (X & Z)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f6b[X: Any #read, Z: (T1 box & X), Y: (Z & X)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f7[X: (A #read | B val), Y: (X & T1 box)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f8a[X: (C #read | B val), Y: (X & T1 box & T2 box)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f8b[X: (C #read | B val), Y: (T2 box & T1 box & X)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f9a[X: (C #read | B val), Z: (X & T1 box), Y: (Z & T2 box)](\n"
+    "    x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f9b[X: (C #read | B val), Z: (T1 box & X), Y: (T2 box & Z)](\n"
+    "    x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f10a[X: (C #read | B val), Y: (WithT1[X] & T2 box)](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun f10b[X: (C #read | B val), Y: (T2 box & WithT1Rev[X])](x: X) =>\n"
+    "    match x | let y: Y => None end\n"
+    // Order-independence when an iftype-narrowed W shares a root with outer W.
+    "  fun f_wz[X: (C #read | B val), W, Z: (W & W), U, Y](x: X) =>\n"
+    "    iftype W <: (X & X) then\n"
+    "      iftype U <: (W & Z) then\n"
+    "        iftype Y <: (U & T1 box & T2 box) then\n"
+    "          match x | let y: Y => None end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "  fun f_zw[X: (C #read | B val), W, Z: (W & W), U, Y](x: X) =>\n"
+    "    iftype W <: (X & X) then\n"
+    "      iftype U <: (Z & W) then\n"
+    "        iftype Y <: (U & T1 box & T2 box) then\n"
+    "          match x | let y: Y => None end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "trait T3\n"
+    "class D is T3\n"
+    "class Foo\n"
+    "class E2\n"
+    "interface I2[E]\n"
+    "  fun a(): E\n"
+    "  fun b()\n"
+    "trait T1a\n"
+    "  fun a(): Foo iso\n"
+    "interface T2b\n"
+    "  fun b()\n"
+    "type T1Box is T1 box\n"
+    "type WithT1Box[T] is (T & T1 box)\n"
+    "type AliasT[T] is T\n"
+    "class Host\n"
+    "  fun box h1[X: Any #read, Y: (X & T1 box)](x: this->X) =>\n"
+    "    match x | let y: this->Y => None end\n"
+    "  fun box h2[X: Any #read, Y: (T1 box & X)](x: this->X) =>\n"
+    "    match x | let y: this->Y => None end\n"
+    // Order-independence when a reference to Y narrowed to ref (via W1)
+    // precedes Y.
+    "  fun box cap_order1[X: (C #share | B val), Y: (X | D ref),\n"
+    "    W1: (Y & T3 ref), Z: ((W1 | Y) & T1 tag & T2 tag)](x: X)\n"
+    "  =>\n"
+    "    match x | let z: Z => None end\n"
+    "  fun box cap_order2[X: (C #share | B val), Y: (X | D ref),\n"
+    "    W1: (Y & T3 ref), Z: ((Y | W1) & T1 tag & T2 tag)](x: X)\n"
+    "  =>\n"
+    "    match x | let z: Z => None end\n"
+    // Whole-pattern deny_isect_pattern uses the full pattern, not stripped
+    // subsets, including across nested type-parameter constraints.
+    "  fun box whole_pattern_eph[X: (I2[Foo iso^] ref | D ref),\n"
+    "    Y: (X & T1a ref & T2b ref)](x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun box whole_pattern_eph_nested1[W: (I2[Foo iso^] ref | D ref),\n"
+    "    X: W, Y: (X & (W | U8) & T1a ref & T2b ref)](x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun box whole_pattern_eph_nested2[W: (I2[Foo iso^] ref | D ref),\n"
+    "    X: (W | E2 ref), Y: (X & W & T1a ref & T2b ref)](x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n"
+    "  fun box identity_read[X: (C #read | B val), Z: (X | A val),\n"
+    "    Zc: (X | C val), Xa: (C #share | B val), Za: (Xa & T1 tag),\n"
+    "    Zb: (Xa | A val), Zbc: (Xa | C val), Ra: WithT1Box[X],\n"
+    "    U: T2 box, W: T2 #read](\n"
+    "    x: X, xa: this->Xa, tza: this->Za, tzb: this->Zb, zc: Zc,\n"
+    "    tzbc: this->Zbc, tw1: this->AliasT[Za], ra: Ra, u: U,\n"
+    "    tw: this->W, z: Z, xu: (X | A val), xuc: (X | C val),\n"
+    "    t1: T1 box, t2: T2 box, t1t: T1 tag, t2t: T2 tag, t1a: T1Box,\n"
+    "    u23: (T2 box | T3 box))\n"
+    "  => None\n"
+    "  fun box identity_reject[X: (A #read | B val), Z: (X | A val),\n"
+    "    Xa: (A #share | B val), Za: (Xa & T1 tag), Zb: (Xa | A val),\n"
+    "    Ra: WithT1Box[X], U: T2 box, W: T2 #read](\n"
+    "    x: X, xa: this->Xa, tza: this->Za, tzb: this->Zb,\n"
+    "    tw1: this->AliasT[Za], ra: Ra, u: U, tw: this->W, z: Z,\n"
+    "    xu: (X | A val), t1: T1 box, t2: T2 box, t1t: T1 tag, t2t: T2 tag,\n"
+    "    t1a: T1Box, u23: (T2 box | T3 box))\n"
+    "  => None\n"
+    "  fun box arrow_cover[A2: Any #read, X1: C ref, X2: (C ref | B ref),\n"
+    "    X3: (A ref | B ref)](\n"
+    "    tc: this->C ref, tcu: (this->C ref | C ref),\n"
+    "    tct: this->C trn, tctu: (this->C trn | C trn),\n"
+    "    ac: A2->C ref, acu: (A2->C ref | C ref),\n"
+    "    tx1: this->X1, tx1u: (this->X1 | X1 ref),\n"
+    "    tx2: this->X2, tx2u: (this->X2 | X2 ref),\n"
+    "    tx3: this->X3, tx3u: (this->X3 | X3 ref),\n"
+    "    ta2: this->AliasT[X2], ta2u: (this->AliasT[X2] | X2 ref),\n"
+    "    ta3: this->AliasT[X3], ta3u: (this->AliasT[X3] | X3 ref),\n"
+    "    t1: T1 box, t2: T2 box)\n"
+    "  => None\n"
+    "  fun box no_bounds[A2: Any #send, X, B2: Any #any, Y](\n"
+    "    ax: A2->X, by: B2->Y, any_ref: Any ref, x: X)\n"
+    "  =>\n"
+    "    iftype X <: X then\n"
+    "      let cx_null = consume x\n"
+    "    end\n"
+    "  fun box other_deny[X: (C val | B ref)](\n"
+    "    x: X, t1r: T1 ref, t2r: T2 ref)\n"
+    "  => None\n"
+    // Diamond constraint DAGs (both reaching and non-reaching): memoize to
+    // avoid exponential work.
+    "  fun box diamond[X: (C #read | B val),\n"
+    "    A0: (X & T1 box), A1: (A0 & A0), A2: (A1 & A1), A3: (A2 & A2),\n"
+    "    A4: (A3 & A3), A5: (A4 & A4), A6: (A5 & A5), A7: (A6 & A6),\n"
+    "    A8: (A7 & A7), A9: (A8 & A8), A10: (A9 & A9), A11: (A10 & A10),\n"
+    "    A12: (A11 & A11), A13: (A12 & A12), A14: (A13 & A13),\n"
+    "    A15: (A14 & A14), A16: (A15 & A15), A17: (A16 & A16),\n"
+    "    A18: (A17 & A17), A19: (A18 & A18), A20: (A19 & A19),\n"
+    "    B0: (T1 box & T2 box), B1: (B0 & B0), B2: (B1 & B1), B3: (B2 & B2),\n"
+    "    B4: (B3 & B3), B5: (B4 & B4), B6: (B5 & B5), B7: (B6 & B6),\n"
+    "    B8: (B7 & B7), B9: (B8 & B8), B10: (B9 & B9), B11: (B10 & B10),\n"
+    "    B12: (B11 & B11), B13: (B12 & B12), B14: (B13 & B13),\n"
+    "    Y: (B14 & A20)](x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n";
+
+  TEST_COMPILE(valid_src);
+
+  // Uses capability sets so losing X's identity turns ACCEPT into DENY_CAP.
+  ast_t* id_params = ast_childidx(lookup_member("Host", "identity_read"), 3);
+  ast_t* ir_x = ast_type(ast_childidx(id_params, 0));
+  ast_t* ir_xa = ast_type(ast_childidx(id_params, 1));
+  ast_t* ir_tza = ast_type(ast_childidx(id_params, 2));
+  ast_t* ir_tzb = ast_type(ast_childidx(id_params, 3));
+  ast_t* ir_zc = ast_type(ast_childidx(id_params, 4));
+  ast_t* ir_tzbc = ast_type(ast_childidx(id_params, 5));
+  ast_t* ir_tw1 = ast_type(ast_childidx(id_params, 6));
+  ast_t* ir_ra = ast_type(ast_childidx(id_params, 7));
+  ast_t* ir_u = ast_type(ast_childidx(id_params, 8));
+  ast_t* ir_tw = ast_type(ast_childidx(id_params, 9));
+  ast_t* ir_z = ast_type(ast_childidx(id_params, 10));
+  ast_t* ir_xu = ast_type(ast_childidx(id_params, 11));
+  ast_t* ir_xuc = ast_type(ast_childidx(id_params, 12));
+  ast_t* ir_t1 = ast_type(ast_childidx(id_params, 13));
+  ast_t* ir_t2 = ast_type(ast_childidx(id_params, 14));
+  ast_t* ir_t1t = ast_type(ast_childidx(id_params, 15));
+  ast_t* ir_t2t = ast_type(ast_childidx(id_params, 16));
+  ast_t* ir_t1a = ast_type(ast_childidx(id_params, 17));
+  ast_t* ir_u23 = ast_type(ast_childidx(id_params, 18));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_xa));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_tza));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_tzb));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_tzbc));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_tw1));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_tw));
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(ir_xu));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ir_t1a));
+
+  ast_t* rej_params = ast_childidx(
+    lookup_member("Host", "identity_reject"), 3);
+  ast_t* rj_x = ast_type(ast_childidx(rej_params, 0));
+  ast_t* rj_xa = ast_type(ast_childidx(rej_params, 1));
+  ast_t* rj_tza = ast_type(ast_childidx(rej_params, 2));
+  ast_t* rj_tzb = ast_type(ast_childidx(rej_params, 3));
+  ast_t* rj_tw1 = ast_type(ast_childidx(rej_params, 4));
+  ast_t* rj_ra = ast_type(ast_childidx(rej_params, 5));
+  ast_t* rj_u = ast_type(ast_childidx(rej_params, 6));
+  ast_t* rj_tw = ast_type(ast_childidx(rej_params, 7));
+  ast_t* rj_z = ast_type(ast_childidx(rej_params, 8));
+  ast_t* rj_xu = ast_type(ast_childidx(rej_params, 9));
+  ast_t* rj_t1 = ast_type(ast_childidx(rej_params, 10));
+  ast_t* rj_t2 = ast_type(ast_childidx(rej_params, 11));
+  ast_t* rj_t1t = ast_type(ast_childidx(rej_params, 12));
+  ast_t* rj_t2t = ast_type(ast_childidx(rej_params, 13));
+  ast_t* rj_t1a = ast_type(ast_childidx(rej_params, 14));
+  ast_t* rj_u23 = ast_type(ast_childidx(rej_params, 15));
+
+  auto check_isect = [&](ast_t* op, std::vector<ast_t*> members,
+    matchtype_t expected)
+  {
+    for(bool rev : {false, true})
+    {
+      ast_t* pat = ast_from(members[0], TK_ISECTTYPE);
+
+      if(rev)
+      {
+        for(auto it = members.rbegin(); it != members.rend(); ++it)
+          ast_append(pat, ast_dup(*it));
+      } else {
+        for(ast_t* m : members)
+          ast_append(pat, ast_dup(m));
+      }
+
+      EXPECT_EQ(expected, is_matchtype(op, pat, NULL, &opt)) << rev;
+      ast_free_unattached(pat);
+    }
+  };
+
+  check_isect(ir_xa, {ir_xa, ir_t1t, ir_t2t}, MATCHTYPE_ACCEPT);
+  check_isect(ir_xa, {ir_tza, ir_t2t}, MATCHTYPE_ACCEPT);
+  check_isect(ir_xa, {ir_tzb, ir_t1t, ir_t2t}, MATCHTYPE_ACCEPT);
+  check_isect(ir_xa, {ir_tw1, ir_t2t}, MATCHTYPE_ACCEPT);
+  check_isect(ir_x, {ir_ra, ir_t2}, MATCHTYPE_ACCEPT);
+  check_isect(ir_x, {ir_xu, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
+  check_isect(ir_x, {ir_z, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
+  check_isect(ir_x, {ir_x, ir_t1a, ir_u23}, MATCHTYPE_ACCEPT);
+  check_isect(ir_x, {ir_x, ir_t1a, ir_u}, MATCHTYPE_ACCEPT);
+  check_isect(ir_x, {ir_x, ir_t1a, ir_tw}, MATCHTYPE_ACCEPT);
+
+  // Union-constrained type parameters and viewpoints stay intact (no union
+  // member covering), unlike an explicit union pattern member.
+  check_isect(ir_x, {ir_zc, ir_t1, ir_t2}, MATCHTYPE_DENY_CAP);
+  check_isect(ir_x, {ir_xuc, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
+  check_isect(ir_xa, {ir_tzbc, ir_t1t, ir_t2t}, MATCHTYPE_DENY_CAP);
+
+  check_isect(rj_xa, {rj_xa, rj_t1t, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_xa, {rj_tza, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_xa, {rj_tzb, rj_t1t, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_xa, {rj_tw1, rj_t2t}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_ra, rj_t2}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_xu, rj_t1, rj_t2}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_z, rj_t1, rj_t2}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_x, rj_t1a, rj_u23}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_x, rj_t1a, rj_u}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_x, rj_t1a, rj_tw}, MATCHTYPE_REJECT);
+
+  // Arrow operands keep their arrow identity for union-member coverage in
+  // intersection patterns (both non-union and union-constrained targets).
+  ast_t* ac_params = ast_childidx(lookup_member("Host", "arrow_cover"), 3);
+  ast_t* ac_tc = ast_type(ast_childidx(ac_params, 0));
+  ast_t* ac_tcu = ast_type(ast_childidx(ac_params, 1));
+  ast_t* ac_tct = ast_type(ast_childidx(ac_params, 2));
+  ast_t* ac_tctu = ast_type(ast_childidx(ac_params, 3));
+  ast_t* ac_ac = ast_type(ast_childidx(ac_params, 4));
+  ast_t* ac_acu = ast_type(ast_childidx(ac_params, 5));
+  ast_t* ac_tx1 = ast_type(ast_childidx(ac_params, 6));
+  ast_t* ac_tx1u = ast_type(ast_childidx(ac_params, 7));
+  ast_t* ac_tx2 = ast_type(ast_childidx(ac_params, 8));
+  ast_t* ac_tx2u = ast_type(ast_childidx(ac_params, 9));
+  ast_t* ac_tx3 = ast_type(ast_childidx(ac_params, 10));
+  ast_t* ac_tx3u = ast_type(ast_childidx(ac_params, 11));
+  ast_t* ac_ta2 = ast_type(ast_childidx(ac_params, 12));
+  ast_t* ac_ta2u = ast_type(ast_childidx(ac_params, 13));
+  ast_t* ac_ta3 = ast_type(ast_childidx(ac_params, 14));
+  ast_t* ac_ta3u = ast_type(ast_childidx(ac_params, 15));
+  ast_t* ac_t1 = ast_type(ast_childidx(ac_params, 16));
+  ast_t* ac_t2 = ast_type(ast_childidx(ac_params, 17));
+  ASSERT_EQ(TK_ARROW, ast_id(ac_tc));
+  ASSERT_EQ(TK_ARROW, ast_id(ac_tct));
+  ASSERT_EQ(TK_ARROW, ast_id(ac_ac));
+  ASSERT_EQ(TK_ARROW, ast_id(ac_tx1));
+  ASSERT_EQ(TK_ARROW, ast_id(ac_tx2));
+  ASSERT_EQ(TK_ARROW, ast_id(ac_ta2));
+  check_isect(ac_tc, {ac_tcu, ac_t1}, MATCHTYPE_ACCEPT);
+  check_isect(ac_tct, {ac_tctu, ac_t1}, MATCHTYPE_ACCEPT);
+  check_isect(ac_ac, {ac_acu, ac_t1}, MATCHTYPE_ACCEPT);
+  check_isect(ac_tx1, {ac_tx1u, ac_t1}, MATCHTYPE_ACCEPT);
+  check_isect(ac_tx2, {ac_tx2u, ac_t1, ac_t2}, MATCHTYPE_ACCEPT);
+  check_isect(ac_tx3, {ac_tx3u, ac_t1, ac_t2}, MATCHTYPE_REJECT);
+  check_isect(ac_ta2, {ac_ta2u, ac_t1, ac_t2}, MATCHTYPE_ACCEPT);
+  check_isect(ac_ta3, {ac_ta3u, ac_t1, ac_t2}, MATCHTYPE_REJECT);
+
+  // Operands with no arrow view or no type-parameter upper bound fall through
+  // to pattern intersection matching so a rejecting member still rejects.
+  ast_t* nb_fun = lookup_member("Host", "no_bounds");
+  ast_t* nb_params = ast_childidx(nb_fun, 3);
+  ast_t* nb_ax = ast_type(ast_childidx(nb_params, 0));
+  ast_t* nb_by = ast_type(ast_childidx(nb_params, 1));
+  ast_t* nb_any = ast_type(ast_childidx(nb_params, 2));
+  ast_t* nb_cx = type_of("cx_null");
+  ASSERT_NE(nullptr, nb_cx);
+  ASSERT_EQ(TK_ARROW, ast_id(nb_ax));
+  ASSERT_EQ(TK_ARROW, ast_id(nb_by));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(nb_cx));
+  ASSERT_EQ(nullptr, typeparam_upper(nb_cx, &opt));
+  check_isect(nb_ax, {nb_by, nb_any}, MATCHTYPE_REJECT);
+  check_isect(nb_cx, {nb_by, nb_any}, MATCHTYPE_REJECT);
+
+  // Pattern member X accepts, while (T1 ref & T2 ref) denies (C val vs T1 ref).
+  ast_t* od_params = ast_childidx(lookup_member("Host", "other_deny"), 3);
+  ast_t* od_x = ast_type(ast_childidx(od_params, 0));
+  ast_t* od_t1r = ast_type(ast_childidx(od_params, 1));
+  ast_t* od_t2r = ast_type(ast_childidx(od_params, 2));
+  ast_t* pat_other_deny = ast_from(od_x, TK_ISECTTYPE);
+  ast_append(pat_other_deny, ast_dup(od_x));
+  ast_append(pat_other_deny, ast_dup(od_t1r));
+  ast_append(pat_other_deny, ast_dup(od_t2r));
+  errorframe_t other_deny_err = NULL;
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(od_x, pat_other_deny, &other_deny_err, &opt));
+  bool saw_cval_t1ref = false;
+
+  for(errormsg_t* f = other_deny_err; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, "matching C val with T1 ref") != NULL)
+      saw_cval_t1ref = true;
+
+    EXPECT_EQ(nullptr, strstr(f->msg, "matching B ref")) << f->msg;
+  }
+
+  EXPECT_TRUE(saw_cval_t1ref);
+  errorframe_discard(&other_deny_err);
+  ast_free_unattached(pat_other_deny);
+
+  const char* impossible_cases[] = {
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "primitive P\n"
+    "  fun f[X: (A #read | B val), Y: (X & T1 box & T2 box)](x: X) =>\n"
+    "    match x | let y: Y => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "primitive P\n"
+    "  fun f[X: (A #read | B val), Y: (T2 box & T1 box & X)](x: X) =>\n"
+    "    match x | let y: Y => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "primitive P\n"
+    "  fun f[X: (A #read | B val), Z: (X & T1 box), Y: (Z & T2 box)](\n"
+    "    x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "type WithT1[T] is (T & T1 box)\n"
+    "primitive P\n"
+    "  fun f[X: (A #read | B val), Y: (WithT1[X] & T2 box)](x: X) =>\n"
+    "    match x | let y: Y => None end\n",
+
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "class Host\n"
+    "  fun box f[X: (A ref | B val), Y: (X & T1 box & T2 box)](x: this->X) =>\n"
+    "    match x | let y: this->Y => None end\n",
+
+    // Pattern member X denies (X #read vs X ref), while (T1 ref & T2 ref)
+    // rejects: REJECT wins and omits capability-denial frames.
+    "trait T1\n"
+    "trait T2\n"
+    "class A is T1\n"
+    "class B is T2\n"
+    "primitive P\n"
+    "  fun f[X: (A ref | B val), Y: (X & T1 ref & T2 ref)](x: X) =>\n"
+    "    match x | let y: Y => None end\n",
+  };
+
+  for(const char* src : impossible_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "this pattern can never match");
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      {
+        ASSERT_EQ(nullptr, strstr(f->msg, "could violate capabilities"))
+          << src << "\nunexpected frame: " << f->msg;
+      }
+    }
+  }
+
+  // Pattern member X denies (X #read vs X ref), while (T1 ref & T2 ref)
+  // accepts ((C ref | B val) vs (T1 ref & T2 ref)).
+  const char* deny_self_src =
+    "trait T1\n"
+    "trait T2\n"
+    "class B is T2\n"
+    "class C is (T1 & T2)\n"
+    "primitive P\n"
+    "  fun f[X: (C ref | B val), Y: (X & T1 ref & T2 ref)](x: X) =>\n"
+    "    match x | let y: Y => None end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(deny_self_src, "this capture violates capabilities");
+
+  bool saw_self_deny = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      if(strstr(f->msg, "matching X #read with X ref") != NULL)
+        saw_self_deny = true;
+
+      EXPECT_EQ(nullptr, strstr(f->msg, "with T1 ref")) << f->msg;
+      EXPECT_EQ(nullptr, strstr(f->msg, "with T2 ref")) << f->msg;
+      EXPECT_EQ(nullptr, strstr(f->msg, "B val")) << f->msg;
+    }
+  }
+
+  EXPECT_TRUE(saw_self_deny);
+
+  // Whole-pattern deny_isect_pattern denies even when both the type-parameter
+  // part and the remaining members accept.
+  const char* deny_whole_eph_src =
+    "class Foo\n"
+    "class D\n"
+    "interface I2[E]\n"
+    "  fun a(): E\n"
+    "  fun b()\n"
+    "trait T1a\n"
+    "  fun a(): Foo iso\n"
+    "interface T2b\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[X: (I2[Foo iso^] ref | D ref),\n"
+    "    Y: ((X | Any ref) & T1a ref & T2b ref)](x: X)\n"
+    "  =>\n"
+    "    match x | let y: Y => None end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(deny_whole_eph_src, "this capture violates capabilities");
+
+  bool saw_eph_frame = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      if(strstr(f->msg, "only a ^ in a type argument keeps") != NULL)
+        saw_eph_frame = true;
+    }
+  }
+
+  EXPECT_TRUE(saw_eph_frame);
+}
+
+TEST_F(MatchTypeTest, DisjointIntersectionRejectOmitsDenyCapFrames)
+{
+  const char* prelude =
+    "interface LoopI\n"
+    "  fun ref next(): LoopI\n"
+    "trait E\n"
+    "  fun other(): U8 => 0\n"
+    "class D\n"
+    "  fun other(): U8 => 0\n"
+    "class C\n"
+    "  fun ref next(): LoopI => this\n"
+    "trait T1\n"
+    "trait T2\n"
+    "class B is T2\n"
+    "class K is (T1 & T2)\n"
+    "primitive N\n";
+
+  struct RejectCase
+  {
+    const char* body;
+    const char* expected_frame;
+    const char* member_frame;
+  };
+
+  const RejectCase cases[] = {
+    {
+      "primitive P\n"
+      "  fun f(d: D iso) =>\n"
+      "    match d | let t: (Any iso & LoopI iso) => None end\n",
+      "cannot match every element of",
+      "D iso cannot match LoopI iso"
+    },
+    {
+      "primitive P\n"
+      "  fun f(d: D iso) =>\n"
+      "    match d | let t: (LoopI iso & Any iso) => None end\n",
+      "cannot match every element of",
+      "D iso cannot match LoopI iso"
+    },
+    {
+      "primitive P\n"
+      "  fun f(e: (Any iso & E iso)) =>\n"
+      "    match e | (let a: N tag, let c: LoopI iso) => None end\n",
+      "not every element of",
+      "E iso cannot match"
+    },
+    {
+      "primitive P\n"
+      "  fun f(e: (E iso & Any iso)) =>\n"
+      "    match e | (let a: N tag, let c: LoopI iso) => None end\n",
+      "not every element of",
+      "E iso cannot match"
+    },
+  };
+
+  for(const RejectCase& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    std::string src = std::string(prelude) + c.body;
+    TEST_ERRORS_1(src.c_str(), "this pattern can never match");
+
+    bool saw_expected = false;
+    bool saw_member = false;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      {
+        if(strstr(f->msg, c.expected_frame) != NULL)
+          saw_expected = true;
+
+        if(strstr(f->msg, c.member_frame) != NULL)
+          saw_member = true;
+
+        ASSERT_EQ(nullptr, strstr(f->msg, "could violate capabilities"))
+          << c.body << "\nunexpected frame: " << f->msg;
+      }
+    }
+
+    ASSERT_TRUE(saw_expected) << c.body;
+    ASSERT_TRUE(saw_member) << c.body;
+    TearDown();
+    SetUp();
+  }
+
+  // When a union denies capabilities, error reporting omits capability-denial
+  // frames from any disjoint intersection arm and keeps the denying arm's
+  // frame.
+  struct DenyCase
+  {
+    const char* body;
+    const char* expected_frame;
+    const char* forbidden_frame;
+  };
+
+  const DenyCase deny_cases[] = {
+    {
+      "primitive P\n"
+      "  fun f(x: ((Any box & E box) | C box)) =>\n"
+      "    match x | let c: C ref => None end\n",
+      "matching C box with C ref",
+      "matching Any box with C ref"
+    },
+    {
+      "primitive P\n"
+      "  fun f(x: ((E box & Any box) | C box)) =>\n"
+      "    match x | let c: C ref => None end\n",
+      "matching C box with C ref",
+      "matching Any box with C ref"
+    },
+    {
+      "primitive P\n"
+      "  fun f(x: (K box | B val)) =>\n"
+      "    match x | let y: (T1 ref & T2 ref) => None end\n",
+      "matching K box with T1 ref",
+      "matching B val with T2 ref"
+    },
+    {
+      "primitive P\n"
+      "  fun f(x: (K box | B val)) =>\n"
+      "    match x | let y: (T2 ref & T1 ref) => None end\n",
+      "matching K box with T1 ref",
+      "matching B val with T2 ref"
+    },
+  };
+
+  for(const DenyCase& c : deny_cases)
+  {
+    SCOPED_TRACE(c.body);
+    std::string src = std::string(prelude) + c.body;
+    TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+
+    bool saw_expected = false;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      {
+        if(strstr(f->msg, c.expected_frame) != NULL)
+          saw_expected = true;
+
+        ASSERT_EQ(nullptr, strstr(f->msg, c.forbidden_frame))
+          << c.body << "\nunexpected frame: " << f->msg;
+        ASSERT_EQ(nullptr, strstr(f->msg, "not every element of"))
+          << c.body << "\nunexpected frame: " << f->msg;
+        ASSERT_EQ(nullptr, strstr(f->msg, "cannot match every element of"))
+          << c.body << "\nunexpected frame: " << f->msg;
+      }
+    }
+
+    ASSERT_TRUE(saw_expected) << c.body;
+    TearDown();
+    SetUp();
+  }
 }

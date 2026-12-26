@@ -223,6 +223,69 @@ end
 
 The values of the tokens after `tk_omittedarg` in `TokenIds`, such as `tk_newline`, change. Use the methods of `TokenIds` and not the numbers.
 
+## Fix valid matches and garbage collection traces rejected due to disjoint intersection members
+
+When a `match` or `as` expression compared an intersection type against another type, a capability mismatch on one intersection member overrode a type mismatch on another member. As a result, `ponyc` rejected valid matches where one member of the intersection proved the two types could never share a value:
+
+```pony
+trait T1
+trait T2
+class C is T1
+
+primitive P
+  fun f(x: ((T1 tag & T2 tag) | C iso)): (C iso | None) =>
+    match consume x
+    | let c: C iso => consume c
+    end
+```
+
+`C` does not provide `T2`, so a `C` cannot inhabit `(T1 tag & T2 tag)`. `ponyc` now compiles this match, as well as similar matches with an intersection pattern (`match d | let t: (Any iso & OtherInterface iso) => ... end`) or intersection operand (`match e | (let a: A, let b: B) => ... end`) where one intersection member rules out a match. In addition, when a program passes a value of type `((T1 tag & T2 tag) | C iso)` across actors, garbage collection now traces `C iso` as mutable instead of opaque.
+
+## Reject impossible matches of a union against an intersection pattern
+
+`ponyc` previously compiled some `match` cases where a union value (or a type alias, type parameter, or viewpoint reaching a union) was matched against an intersection pattern that no arm of the union could satisfy:
+
+```pony
+trait T1
+trait T2
+class A is T1
+class B is T2
+
+primitive P
+  fun bad(x: (A | B)) =>
+    match x
+    | let y: (T1 & T2) => None
+    end
+```
+
+Neither `A` nor `B` provides both `T1` and `T2`, so the case could never match at runtime. `ponyc` now rejects these cases at compile time with `"this pattern can never match"`. Remove unreachable intersection cases, or include a concrete type in the union that provides every member of the intersection:
+
+Before:
+
+```pony
+primitive P
+  fun f(x: (A | B)) =>
+    match x
+    | let y: (T1 & T2) => None
+    end
+```
+
+After:
+
+```pony
+class C is (T1 & T2)
+
+primitive P
+  fun f(x: (A | B | C)) =>
+    match x
+    | let y: (T1 & T2) => None
+    end
+```
+
+## Report undecided match and trace checks when a capability-denying intersection member sits beside a stopped member
+
+When an intersection has one member whose capability does not fit and another member whose subtype check stops before deciding (for example, a recursive generic interface), proving the stopped member disjoint changes the result from a capability error to a non-match. Previously, `ponyc` let the capability-denying member settle the intersection without reporting that the sibling check stopped. `ponyc` now treats the intersection as undecided until a non-stopped member proves disjointness (or, for an intersection operand during garbage collection tracing with no rejecting member, an unstopped member accepts). If you hit an undecided match or trace error on such a type, simplify the recursive interface or declare the relationship explicitly with `is`.
+
 ## Fix writes to a `val` through the value of a `try`, `with`, or loop
 
 Some code runs after the value of an expression has been evaluated: the `then` clause of a `try`, the `dispose` calls of a `with` block, and the condition of a loop, which includes `has_next` in a `for` loop. That code could move an `iso` or a `trn` object into a `val`, while the value of the expression was still an `iso` or a `trn`. The program could then change the `val`. This one printed `5`:
