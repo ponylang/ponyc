@@ -168,6 +168,15 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
     bool ok = verify_runtime_override_receiver(opt, ast, effective_recv_type,
       ast_name(method), typeargs, visited);
 
+    // A bare lambda is a pointer to a C function. As with addressof, check the
+    // method here, wherever the pointer goes.
+    const char* lambda_method = (ok && (tk == TK_NEWREF)) ?
+      bare_lambda_method(effective_recv_type, opt) : NULL;
+
+    if(lambda_method != NULL)
+      ok = verify_runtime_override_receiver(opt, ast, effective_recv_type,
+        lambda_method, NULL, visited);
+
     if(effective_recv_type != recv_type)
       ast_free_unattached(effective_recv_type);
 

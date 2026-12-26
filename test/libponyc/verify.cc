@@ -18644,6 +18644,80 @@ TEST_F(VerifyTest, RuntimeOverrideDefaultsRepeatThatRunsRejected)
   }
 }
 
+TEST_F(VerifyTest, RuntimeOverrideDefaultsBareLambdaRejected)
+{
+  // Each of these has a bare lambda that sends a message, or that creates an
+  // object. The error is at that call, in line 12 for a lambda in the function.
+  struct
+  {
+    const char* body;
+    size_t line;
+    size_t pos;
+  } const cases[] = {
+    {"@take(@{() => A.go() })", 12, 20},
+    {"@take(@{() => NonPrim; None })", 12, 19},
+    {"@take(if true then @{() => A.go() } else @{() => None } end)",
+      12, 33},
+    {"@take(@{() => @take(@{() => A.go() }) })", 12, 34},
+    {"let f = @{() => A.go() }; @take(f)", 12, 22},
+    {"let f: @{()} = @{() => A.go() }; @take(f)", 12, 29},
+    {"let f = @{() => A.go() }; f()", 12, 22},
+    {"let f = @{() => A.go() }", 12, 22},
+    {"@take(P~bare())", 5, 19},
+    {"@take(P.lambda())", 6, 35},
+    {"@take(P.default())", 7, 35},
+    {"P.generic[U8](1)", 8, 51},
+    {"@take_named(@{foo() => A.go() })", 12, 29}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    std::string src = std::string(
+      "use @take[None](f: @{()}) use @take_named[None](f: @{foo()})\n"
+      "class NonPrim\n"
+      "actor A be go() => None\n"
+      "primitive P\n"
+      "  fun @bare() => A.go()\n"
+      "  fun lambda(): @{()} => @{() => A.go() }\n"
+      "  fun default(f: @{()} = @{() => A.go() }): @{()} => f\n"
+      "  fun generic[T: Any val](t: T) => @take(@{() => A.go() })\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+      "    ") + c.body;
+
+    DO(check_all_errors(src.c_str(), {
+      {c.line, c.pos, "the runtime_override_defaults method of the Main actor "
+        "can only call functions on primitives", {}}}));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsBareLambdaAllowed)
+{
+  // A.go isn't in anything that runtime_override_defaults creates or calls.
+  const char* src =
+    "use @take[None](f: @{()})\n"
+    "actor A\n"
+    "  be go() => None\n"
+    "primitive P\n"
+    "  fun f(): U8 => 1\n"
+    "  fun @bare() => P.f()\n"
+    "  fun unused() => @take(@{() => A.go() })\n"
+    "actor Main\n"
+    "  new create(env: Env) => @take(@{() => A.go() })\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    @take(@{() => None })\n"
+    "    @take(@{() => P.f() })\n"
+    "    @take(@{() => @take(@{() => P.f() }) })\n"
+    "    @take(P~bare())\n"
+    "    let f = @{(): U8 => 1 }\n"
+    "    f()";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsSpecializationOnNonPrimitive)
 {
   const char* src =
