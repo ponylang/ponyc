@@ -18610,7 +18610,6 @@ No type is both a `Slow` and a `Slower`, so `A` can only be a `Fast`, and `Fast.
 `ponyc` still rejects some valid calls where it has to rule out types. For example:
 
 - It only counts `\noalloc\` functions of concrete types. A call with the constraint `((FastTrait | Slow) & (FastTrait | Slower))`, where `FastTrait` is a trait, is still an error, even if no actor in the program implements `FastTrait`.
-- If only one type is left, its function still has to be `\noalloc\`, unless the constraint also names that type outside a union. For example, a call with `((Slow | Slower) & (Slow | Third))` is an error, and a call with `((Slow | Slower) & Slow)` isn't.
 - In a constraint such as `(B! & (Fast | Slow))`, where `B` is another type parameter, it doesn't combine the types in `B`'s constraint with the other types.
 - If there are too many combinations of types, it stops before it has checked them all.
 

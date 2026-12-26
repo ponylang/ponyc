@@ -1462,6 +1462,8 @@ static std::string noalloc_call_program(const char* typeparams,
     "  fun \\noalloc\\ box arg[T: P](): U32\n"
     "trait ArgAny\n"
     "  fun box arg[T: Any val](): (U32 | None)\n"
+    "class Generic[T: Any val]\n"
+    "  fun tag name() => None\n"
     "type SafeOrBad is (Safe | Bad)\n"
     "type SafeOrBad2 is (Safe | Bad2)\n"
     "type OnlySafe is (SafeOrBad & SafeOrBad2)\n"
@@ -1501,6 +1503,18 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintThatRulesOutTypes)
     {"A: ((Act tag | Bad2 tag) & Bad2 tag)", "A", "a.name()"},
     {"A: ((Bad2 tag | Act tag) & Bad2 tag)", "A", "a.name()"},
     {"A: (Bad2 tag & (Act tag | Bad2 tag))", "A", "a.>name()"},
+    {"A: ((Bad tag | Bad2 tag) & (Bad2 tag | Bad3 tag))", "A", "a.name()"},
+    {"A: ((Bad tag | Bad2 tag) & (Bad3 tag | Bad tag))", "A", "a.name()"},
+    {"A: ((Act tag | Bad2 tag) & (Act2 tag | Bad2 tag))", "A", "a.>name()"},
+    {"A: ((Bad val | Bad2 tag) & (Bad #share | Bad3 tag))", "A", "a.name()"},
+    {"A: ((Generic[U8] tag | Bad tag) & (Generic[U8] tag | Bad2 tag))", "A",
+      "a.name()"},
+    {"A: ((Bad tag | Bad2 tag) & (Bad2 tag | Bad3 tag))", "A!", "a.name()"},
+    {"A: (Bad tag | Bad2 tag)", "A",
+      "iftype A <: (Bad2 tag | Bad3 tag) then a.name() end"},
+    {"B: Bad tag, A: ((B! | Bad2 tag) & (B! | Bad3 tag))", "A", "a.name()"},
+    {"A: (Bad val | Bad ref)", "A", "a.name()"},
+    {"A: Any val", "(Bad val | Bad ref)", "a.name()"},
     // A can't have any type.
     {"A: (Act tag & Safe tag)", "A", "a.name()"},
     {"A: (Safe tag & Act tag)", "A", "a.name()"},
@@ -1556,6 +1570,25 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintThatAllowsTypesError)
       behaviour},
     {"A: ((SafeTrait | Bad tag) & (SafeTrait | Bad2 tag))", "A", "a.name()",
       not_noalloc},
+    {"A: ((Named | Bad tag) & (Named | Bad2 tag))", "A", "a.name()",
+      not_noalloc},
+    {"A: ((SafeTrait | Bad tag) & (SafeTrait | Bad tag))", "A", "a.name()",
+      not_noalloc},
+    {"A: ((Generic[U8] tag | Bad tag) & (Generic[U16] tag | Bad tag | "
+      "Generic[U8] tag))", "A", "a.name()", not_noalloc},
+    {"A: ((Generic[U8] tag | Generic[U16] tag) & "
+      "(Generic[U16] tag | Generic[U8] tag | Bad tag))", "A", "a.name()",
+      not_noalloc},
+    // A can only be an Act, although lookup finds a function.
+    {"A: ((Bad tag | Act tag) & Act tag)", "A", "a.name()", behaviour},
+    {"A: ((Act tag | Bad tag) & Act tag)", "A", "a.name()", behaviour},
+    {"A: (Act tag & (Bad tag | Act tag))", "A", "a.>name()", behaviour},
+    {"A: ((Bad tag | Act tag) & (Act tag | Bad2 tag))", "A", "a.name()",
+      behaviour},
+    {"B: (SafeTrait & SafeAct tag), A: ((B! | Safe tag) & (B! | Bad2 tag))",
+      "A", "a.name()", behaviour},
+    {"A: ((Safe tag | Act tag) & (Act tag | Bad2 tag))", "A", "a.name()",
+      behaviour},
     {"A: ((Act tag | SafeTrait) & (Act2 tag | SafeTrait))", "A", "a.name()",
       behaviour},
     {"A: ((SafeTrait | Bad2 tag) & (SafeAct tag | Bad tag))", "A", "a.>name()",

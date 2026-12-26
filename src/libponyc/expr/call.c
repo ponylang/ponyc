@@ -3036,26 +3036,71 @@ static void noalloc_type_failed(const guard_possible_type_t* type, void* arg,
     true, call->this_cap, call->name, call->typeargs);
 }
 
-// Whether a call on a value of `type` runs a function. If `type` isn't a
-// concrete type, the result is unknown, for the same reason as for
-// check_noalloc_type.
-static guard_property_t check_runs_function(const guard_possible_type_t* type,
+// Whether every value of `type` has the concrete type `arg` points to. Its
+// capability doesn't matter. If that's NULL, this fails for every concrete
+// type.
+static guard_property_t check_only_type(const guard_possible_type_t* type,
   void* arg, pass_opt_t* opt)
 {
-  noalloc_call_t* call = (noalloc_call_t*)arg;
-
-  if(!is_concrete_nominal(type->type))
+  if(!is_known(type->type))
     return GUARD_PROPERTY_UNKNOWN;
 
-  deferred_reification_t* method = lookup_try(opt, call->lhs, type->type,
-    call->name, true);
+  ast_t* only = *(ast_t**)arg;
 
-  if(method == NULL)
-    return GUARD_PROPERTY_UNKNOWN;
+  if(only == NULL)
+    return GUARD_PROPERTY_FAILS;
 
-  bool behaviour = ast_id(method->ast) == TK_BE;
-  deferred_reify_free(method);
-  return behaviour ? GUARD_PROPERTY_FAILS : GUARD_PROPERTY_HOLDS;
+  ast_t* t = concrete_type(type->type);
+  bool same = (ast_data(only) == ast_data(t)) &&
+    is_subtype_ignore_cap(only, t, NULL, opt) &&
+    is_subtype_ignore_cap(t, only, NULL, opt);
+  ast_free_unattached(t);
+  return same ? GUARD_PROPERTY_HOLDS : GUARD_PROPERTY_FAILS;
+}
+
+static void only_type_failed(const guard_possible_type_t* type, void* arg,
+  pass_opt_t* opt)
+{
+  (void)opt;
+  ast_t** only = (ast_t**)arg;
+
+  if(*only == NULL)
+    *only = concrete_type(type->type);
+}
+
+// The concrete type of every value of `type`. NULL if there can be more than
+// one, if no type satisfies `type`, or if the compiler can't tell. The caller
+// frees it.
+static ast_t* only_concrete_type(ast_t* type, pass_opt_t* opt)
+{
+  // The first check gives a concrete type that a value can have. The second one
+  // finds out if there are others.
+  ast_t* only = NULL;
+  size_t steps = 0;
+  guard_possible_check_t check = {check_only_type, only_type_failed, &only,
+    &steps};
+
+  if(guard_check_possible_types(&check, type, opt) == GUARD_PROPERTY_HOLDS)
+    return NULL;
+
+  // This comes second, because no type may satisfy an intersection that names a
+  // concrete type.
+  if(is_known(type))
+  {
+    ast_free_unattached(only);
+    return concrete_type(type);
+  }
+
+  steps = 0;
+
+  if((only != NULL) && (guard_check_possible_types(&check, type, opt) !=
+    GUARD_PROPERTY_HOLDS))
+  {
+    ast_free_unattached(only);
+    return NULL;
+  }
+
+  return only;
 }
 
 // Whether the method that `call` finds is a behaviour. The type of the call has
@@ -3076,9 +3121,9 @@ static bool finds_behaviour(pass_opt_t* opt, ast_t* call, ast_t* lhs)
 }
 
 // In a 'noalloc' method, checks that a call doesn't run a behaviour, or a
-// method that isn't 'noalloc'. If is_known(r_type), only a behaviour is an
-// error here. In a release build, a check of the generated code reports an
-// allocation or anything else that 'noalloc' forbids.
+// method that isn't 'noalloc'. If the receiver can have only one concrete type,
+// only a behaviour is an error here. In a release build, a check of the
+// generated code reports an allocation or anything else that 'noalloc' forbids.
 static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_t* r_type)
 {
@@ -3102,14 +3147,25 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       return !behaviour || noalloc_behaviour_call_error(opt, ast);
   }
 
-  bool known = is_known(r_type);
-
-  if(known && !behaviour)
-    return true;
-
   noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type),
     ast_name(ast_childidx(method_ref_unqualified(lhs), 1)),
     method_ref_typeargs(lhs)};
+  ast_t* only = only_concrete_type(r_type, opt);
+
+  if(only != NULL)
+  {
+    // This type's method runs. lookup can give the one of another type in the
+    // constraint.
+    deferred_reification_t* method = lookup_try(opt, lhs, only, call.name,
+      true);
+
+    if(method != NULL)
+      behaviour = ast_id(method->ast) == TK_BE;
+
+    deferred_reify_free(method);
+    ast_free_unattached(only);
+    return !behaviour || noalloc_behaviour_call_error(opt, ast);
+  }
 
   // A trait's 'noalloc' function is enough here, but not in the check of the
   // possible types, which can fail because of another type in the constraint.
@@ -3121,8 +3177,7 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
   // lookup can give the behaviour of a type that the object can't have.
   size_t steps = 0;
-  guard_possible_check_t check = {
-    known ? check_runs_function : check_noalloc_type, noalloc_type_failed,
+  guard_possible_check_t check = {check_noalloc_type, noalloc_type_failed,
     &call, &steps};
 
   switch(guard_check_possible_types(&check, r_type, opt))
