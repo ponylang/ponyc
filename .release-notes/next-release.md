@@ -19174,3 +19174,9 @@ With `read()`, you now get one whole message at a time, whatever its size, and a
 
 A session also failed for good after some records that it should have ignored. With LibreSSL, one of them was a damaged record that arrived after the first message. With DTLS 1.3, messages that were on their way when you called `close()` could be lost. A session now ignores these records.
 
+## Fix `VariableSize` waiting for more data if its size is too small
+
+With `VariableSize` in `binary_codec`, the size field can say that the body is shorter than what the body codec needs. `decode` returned `InsufficientData` for that, although more data doesn't help. `FrameDecoder` therefore kept all data that it received from then on, and never called your notifier again. Anyone who could send you a frame with a wrong size could cause this.
+
+`decode` now returns `MalformedData`, and `FrameDecoder` reports it with `frame_error`. `Many` also returns `MalformedData` if one of its elements is like this. Before, it returned the elements in front of it and ignored the rest.
+
