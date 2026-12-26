@@ -20,8 +20,9 @@ use @ast_name[Pointer[U8] val](ast: Pointer[_AST] box)
 use @ast_name_len[USize](ast: Pointer[_AST] box)
 use @ast_nice_name[Pointer[U8] val](ast: Pointer[_AST] box)
 use @ast_type[Pointer[_AST] val](ast: Pointer[_AST] box)
-use @ast_print_type[Pointer[U8] val](
-  ast: Pointer[_AST] box, strtab: Pointer[_StrTable] tag)
+use @ast_print_type_to[None](buffer: _PrintBuf, type': Pointer[_AST] box)
+use @printbuf_new[_PrintBuf]()
+use @printbuf_free[None](buffer: _PrintBuf)
 use @ast_print[None](ast: Pointer[_AST] box, width: USize)
 // mark the given AST as having its own scope
 // use @ast_scope[None](ast: _AST ref)
@@ -42,12 +43,22 @@ use @ast_has_annotation[Bool](
   ast: Pointer[_AST] box,
   name: Pointer[U8] tag,
   strtab: Pointer[_StrTable] tag)
-use @ast_get_print[Pointer[U8] val](ast: Pointer[_AST] box)
+use @ast_get_print_to[Pointer[U8] val](
+  ast: Pointer[_AST] box,
+  buffer: Pointer[U8] tag)
 use @ast_is_type_field_init[Bool](ast: Pointer[_AST] box)
 use @type_modifier_text[Pointer[U8] val](type': Pointer[_AST] box, index: USize)
 
 
 primitive _AST
+
+struct _PrintBuf
+  """
+  printbuf_t in libponyc: `offset` characters at `m`.
+  """
+  var m: Pointer[U8] val = recover val Pointer[U8] end
+  var size: USize = 0
+  var offset: USize = 0
 
 class val AST is (Stringable & Hashable & Equatable[AST box])
   """
@@ -255,7 +266,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     For literals, returns the literal value.
     For ephemeral/aliased tokens, returns "^" or "!".
     """
-    recover val String.copy_cstring(@ast_get_print(raw)) end
+    // TOKEN_PRINT_SIZE
+    let buffer = Array[U8] .> undefined(64)
+    let text = @ast_get_print_to(raw, buffer.cpointer())
+    recover val String.copy_cstring(text) end
 
   fun box nice_name(): String val =>
     """
@@ -344,17 +358,23 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     Return `None` if the node has no type.
     """
     try
-      let type_ast = ast_type() as AST
-      let type_str_ptr = @ast_print_type(type_ast.raw, type_ast.strtab)
-      recover val String.copy_cstring(type_str_ptr) end
+      (ast_type() as AST)._print_type()
     end
 
   fun box type_string(): (String | None) =>
     """
     Prints this AST node representing a type. e.g. obtained with `ast_type()`
     """
-    let type_str_ptr = @ast_print_type(raw, strtab)
-    recover val String.copy_cstring(type_str_ptr) end
+    _print_type()
+
+  fun box _print_type(): String =>
+    let buffer = @printbuf_new()
+    @ast_print_type_to(buffer, raw)
+    let text = buffer.m
+    let size = buffer.offset
+    let result = recover val String.copy_cpointer(text, size) end
+    @printbuf_free(buffer)
+    result
 
   fun box viewpoint_modifiers(): Array[String] val =>
     """
@@ -425,11 +445,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
 
     To search only the scope of this node, use `find_in_scope`.
     """
-    let ptr = @ast_get(raw, StringTab(strtab, name).cpointer())
-    if ptr.is_null() then
-      None
-    else
-      AST(ptr, strtab)
+    match StringTab._find(strtab, name)
+    | let interned_name: String =>
+      let ptr = @ast_get(raw, interned_name.cpointer())
+      if not ptr.is_null() then AST(ptr, strtab) end
     end
 
   // TODO: reason about the proper return type cap
@@ -450,7 +469,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     try
       let scope = this.symbol_table() as SymbolTable
-      let interned_name = StringTab(strtab, name)
+      let interned_name = StringTab._find(strtab, name) as String
       scope(interned_name)
     end
 

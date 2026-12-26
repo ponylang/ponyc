@@ -360,6 +360,14 @@ lexint_t* token_int(token_t* token);
  */
 const char* token_print(token_t* token);
 
+#define TOKEN_PRINT_SIZE 64
+
+/** As token_print, but without a change to the token. If the string isn't
+ * already somewhere, this writes it to `buffer`, which has to have room for
+ * TOKEN_PRINT_SIZE characters, and returns `buffer`.
+ */
+const char* token_print_to(token_t* token, char* buffer);
+
 /** Return a string for printing the given token (escaping ", \, and NUL bytes).
  * Free the returned string with token_free_escaped when done with it.
  */

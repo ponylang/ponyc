@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include "error.h"
+#include "printbuf.h"
 #include "token.h"
 #include "symtab.h"
 #include "source.h"
@@ -330,6 +331,9 @@ void ast_setflag_tree(ast_t* ast, uint32_t flag);
 void ast_resetpass(ast_t *ast, uint32_t flag);
 
 const char* ast_get_print(ast_t* ast);
+
+/// token_print_to for the token of `ast`.
+const char* ast_get_print_to(ast_t* ast, char* buffer);
 const char* ast_name(ast_t* ast);
 const char* ast_nice_name(ast_t* ast);
 
@@ -469,6 +473,11 @@ void ast_printverbose(ast_t* ast);
 void ast_fprint(FILE* fp, ast_t* ast, size_t width);
 void ast_fprintverbose(FILE* fp, ast_t* ast);
 const char* ast_print_type(ast_t* type, strtable_t* strtab);
+
+/** Add what ast_print_type returns to `buffer`, without a change to a string
+ * table.
+ */
+void ast_print_type_to(printbuf_t* buffer, ast_t* type);
 
 /**
  * The type of a TK_LAMBDA or TK_BARELAMBDA without the capability of the

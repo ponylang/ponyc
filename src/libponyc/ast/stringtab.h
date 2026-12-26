@@ -27,6 +27,11 @@ void stringtab_free(strtable_t* table);
 const char* stringtab(strtable_t* table, const char* string);
 const char* stringtab_len(strtable_t* table, const char* string, size_t len);
 
+// The interned string for `string`, or NULL if the table doesn't have it. This
+// doesn't change the table, so threads can do it at the same time, as long as
+// none of them adds a string.
+const char* stringtab_find(strtable_t* table, const char* string, size_t len);
+
 // Must be called with a string allocated by ponyint_pool_alloc_size, which the
 // function takes control of. The function is responsible for freeing this
 // string and it must not be accessed again after the call returns.
