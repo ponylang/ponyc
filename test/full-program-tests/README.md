@@ -34,19 +34,19 @@ is open and then closed with nothing in it.
 The bytes are written as they are. Give a test that reads its input a `stdin.txt`
 with no line endings in it, or say how it should read the ones it has.
 
-### `stdin-delay-seconds.txt`
+### `stdin-after-stdout.txt`
 
-A number of seconds to hold the program's stdin open, writing nothing to it,
-before writing `stdin.txt` (if there is one) and closing it. Without this file,
-the tester writes and closes at once.
+One line that the program prints when the tester can stop holding its stdin open.
+The tester writes nothing to the program's stdin until the program prints that
+line. Then it writes `stdin.txt` (if there is one) and closes stdin. Without this
+file, the tester does both at once.
 
-This is how a test gets a stdin that is open with no input on it. The delay is
-real time: it is added to how long the test takes.
+This is how a test gets a stdin that is open with no input on it. The test fails
+if the program exits without printing the line. If the program waits for its
+stdin and never prints the line, the test fails at the tester's timeout.
 
-The tester cannot hold a program's stdin open for the whole of its life. It gets
-the program's exit code by way of a `ProcessMonitor`, which does not reap a child
-until it has closed the child's stdin, so a stdin that never closed would mean a
-test that never reported.
+Flush stdout after you print the line. On Windows, output to a pipe stays in a
+buffer until then.
 
 ### `program-args.txt`
 

@@ -1,16 +1,16 @@
 """
 Reading stdin from a pipe that carries no input for a while, and then does.
 
-The tester holds this program's stdin open with nothing written to it for the
-seconds in stdin-delay-seconds.txt, then writes stdin.txt and closes. The
-program runs with one scheduler thread, and exits 0 only if a timer fired before
-the first byte arrived, every byte of stdin.txt arrived, and the read after them
-returned zero.
+The tester holds this program's stdin open with nothing written to it until the
+program prints the line in stdin-after-stdout.txt, then writes stdin.txt and
+closes. The program prints the line when a timer fires. It runs with one
+scheduler thread, and exits 0 only if a timer fired before the first byte
+arrived, every byte of stdin.txt arrived, and the read after them returned zero.
 
 The tick has to come first, so the program has to be running while it waits for
 input. On Windows a read of stdin from a pipe used to hold the one scheduler
-thread until the other end wrote a byte, so the first thing that ran was the
-read.
+thread until the other end wrote a byte. With that bug no timer fires, so the
+program never prints the line, and the test times out.
 
 stdin.txt is many chunks long, so it arrives across many reads. How many bytes
 to expect is the size of stdin.txt, which the program reads rather than
@@ -37,7 +37,10 @@ actor Main
     _timers(Timer(_TickNotify(this), 100_000_000, 100_000_000))
 
   be tick() =>
-    _ticked = true
+    if not _ticked then
+      _ticked = true
+      _env.out.>print("ticked").flush()
+    end
 
   be got(count: USize) =>
     if _bytes == 0 then

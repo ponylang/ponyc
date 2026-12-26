@@ -1,4 +1,3 @@
-use @printf[I32](fmt: Pointer[U8] tag, ...)
 use @pony_get_exitcode[I32]()
 use @pony_exitcode[None](code: I32)
 use "time"
@@ -27,13 +26,15 @@ actor Ring
     @pony_exitcode(i + 1)
 
 actor Watcher
+  let _env: Env
   let _num: I32
-  var _c: I32 = 0
+  var _last: I32 = -1
 
   let _timers: Timers = Timers
   let _timer: Timer tag
 
-  new create(num: I32) =>
+  new create(env: Env, num: I32) =>
+    _env = env
     _num = num
 
     let timer = Timer(WatcherWaker(this), 500_000_000, 500_000_000)
@@ -41,19 +42,19 @@ actor Watcher
     _timers(consume timer)
 
   be check_done() =>
-    if @pony_get_exitcode() != _num then
-      _c = _c + 1
-      if _c > 50 then
-        @printf("Ran out of time... exit count is: %d instead of %d\n".cstring(), @pony_get_exitcode(), _num)
-        _exit(1)
-      end
-    else
-      _exit(0)
+    // If the cycle detector misses an actor, the count stops below _num and the
+    // test times out. The tester then shows the last count.
+    let count = @pony_get_exitcode()
+    if count != _last then
+      _last = count
+      _env.out.>print(count.string() + " of " + _num.string() +
+        " actors collected").flush()
     end
 
-  fun _exit(code: I32) =>
-    _timers.cancel(_timer)
-    @pony_exitcode(code)
+    if count == _num then
+      _timers.cancel(_timer)
+      @pony_exitcode(0)
+    end
 
 class WatcherWaker is TimerNotify
   let _watcher: Watcher
@@ -71,7 +72,7 @@ actor Main
 
   new create(env: Env) =>
     setup_ring()
-    Watcher((_ring_size * _ring_count).i32())
+    Watcher(env, (_ring_size * _ring_count).i32())
 
   fun @runtime_override_defaults(rto: RuntimeOptions) =>
     rto.ponycdinterval = 10

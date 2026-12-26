@@ -220,11 +220,6 @@ jobs:
     runs-on: macos-15-intel
 
     name: x86-64 Apple Darwin
-    # This runner is slow; give the full-program tests a longer per-program timeout.
-    # The value is CI's, set in the environment at run time, not baked into cmake
-    # (which defaults it to 60).
-    env:
-      PONY_FULL_PROGRAM_TIMEOUT: "180"
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2

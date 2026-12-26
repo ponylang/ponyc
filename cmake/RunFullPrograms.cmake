@@ -1,27 +1,25 @@
-# ctest wrapper: run the full-program test runner. The runner's per-program timeout
-# and debugger are run-time knobs read from the environment (defaulted here); the
-# rest of the invocation is fixed and passed in via -D.
+# ctest wrapper: run the full-program test runner.
 #
 # Args (passed with -D): RUNNER, COMPILER, OUTPUT, TEST_LIB, TESTS (the test dir),
 # WORKDIR, SOURCE_DIR (the repo root), DB_NAME (the directory under .ponytest/
-# for property test regressions). Optional: MAX_PARALLEL (default 1), CHECKTREE
-# (ON passes --checktree), PARALLEL_FROM_ENV (ON lets PONY_FULL_PROGRAM_PARALLEL
-# override MAX_PARALLEL).
+# for property test regressions). Optional: CHECKTREE (ON passes --checktree).
 #
 # Run-time knobs from the environment:
 #   PONY_DEBUG                 set to 1 to pass --debug to the runner
 #   PONY_THIN_LTO              set to 1 to pass --thin-lto to the runner
 #   PONY_CHECKTREE             set to 1 to pass --checktree to the runner
-#   PONY_FULL_PROGRAM_TIMEOUT  per-program timeout in seconds (default: 120)
-#   PONY_FULL_PROGRAM_PARALLEL number of programs built and run at once, for
-#                              the entries that pass PARALLEL_FROM_ENV
-#                              (default: MAX_PARALLEL)
+#   PONY_FULL_PROGRAM_TIMEOUT  per-program timeout in seconds (default: 600).
+#                              A program that hangs reaches it, and so does one
+#                              that a bug makes exponentially slow. A slow
+#                              machine must not
+#   PONY_FULL_PROGRAM_PARALLEL number of programs built and run at once
+#                              (default: 4)
 #   PONY_FULL_PROGRAM_SHARD    I/N, to run only the I-th of N parts of the
 #                              programs (default: all of them)
 #   PONY_TEST_DEBUGGER         debugger command the runner runs each program under
 #                              (default: none)
 
-set(_timeout 120)
+set(_timeout 600)
 if(DEFINED ENV{PONY_FULL_PROGRAM_TIMEOUT} AND NOT "$ENV{PONY_FULL_PROGRAM_TIMEOUT}" STREQUAL "")
     set(_timeout "$ENV{PONY_FULL_PROGRAM_TIMEOUT}")
 endif()
@@ -37,18 +35,15 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 # removes them.
 set(ENV{PONYTEST_DB_DIR} "${SOURCE_DIR}/.ponytest/${DB_NAME}")
 
-if(NOT DEFINED MAX_PARALLEL)
-    set(MAX_PARALLEL 1)
-endif()
-if(PARALLEL_FROM_ENV AND DEFINED ENV{PONY_FULL_PROGRAM_PARALLEL}
-    AND NOT "$ENV{PONY_FULL_PROGRAM_PARALLEL}" STREQUAL "")
-    set(MAX_PARALLEL "$ENV{PONY_FULL_PROGRAM_PARALLEL}")
+set(_max_parallel 4)
+if(DEFINED ENV{PONY_FULL_PROGRAM_PARALLEL} AND NOT "$ENV{PONY_FULL_PROGRAM_PARALLEL}" STREQUAL "")
+    set(_max_parallel "$ENV{PONY_FULL_PROGRAM_PARALLEL}")
 endif()
 
 set(_run "${RUNNER}"
     "--debugger=$ENV{PONY_TEST_DEBUGGER}"
     "--timeout_s=${_timeout}"
-    "--max_parallel=${MAX_PARALLEL}"
+    "--max_parallel=${_max_parallel}"
     "--compiler=${COMPILER}"
     "--output=${OUTPUT}"
     "--test_lib=${TEST_LIB}")

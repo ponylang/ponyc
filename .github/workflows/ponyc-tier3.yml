@@ -337,7 +337,6 @@ jobs:
           mkdir -p /build/tmp
           export TMPDIR=/build/tmp
           df -h
-          export PONY_FULL_PROGRAM_TIMEOUT=120
           # Use x86-64 presets, not native: QEMU -cpu host can present a
           # CPU that LLVM maps to a 32-bit-only name (e.g. athlon-xp),
           # which clang rejects with -march=native on a 64-bit target.

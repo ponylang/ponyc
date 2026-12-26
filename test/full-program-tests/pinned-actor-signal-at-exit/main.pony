@@ -126,7 +126,7 @@ actor Main
         .>append("fail=0; for k in 1 2 3 4 5; do ")
         .>append(quoted)
         .>append(" child & p=$!; ")
-        .>append("(sleep 15; kill -9 $p) > /dev/null 2>&1 & w=$!; ")
+        .>append("(sleep 100; kill -9 $p) > /dev/null 2>&1 & w=$!; ")
         .>append("wait $p; s=$?; kill $w 2> /dev/null; ")
         .>append("if [ $s -ne 0 ]; then ")
         .>append("echo \"child $k exited with status $s\" >&2; ")

@@ -30,6 +30,12 @@ Use `-L` to select tests by label. This example runs the core tests.
 ctest --preset debug -L ci-core
 ```
 
+The compiler's unit tests are divided over the tests `libponyc.tests-1` to `libponyc.tests-4`. Add `-j 4` to run those four at the same time. Each one needs up to 2 GB of memory in a debug build.
+
+```bash
+ctest --preset debug -j 4 -R "^libponyc.tests-"
+```
+
 The `frontend-programs` test has the `frontend` label: its programs' results don't change with the target. Add `-LE frontend` to leave it out. Many scheduled CI jobs do this. [test/frontend-programs/README.md](test/frontend-programs/README.md) says which programs belong in that test.
 
 To run the tool tests, first build their test binaries.
@@ -129,11 +135,11 @@ To get C code coverage information for test runs or for calling ponyc, configure
 ### Using clang and llvm-cov
 
 * Compile ponyc with `use=coverage config=debug` and environment variables `CC=clang CXX=clang++`
-* Run ponyc or the test suite from `build/debug-coverage` with environment variable: `LLVM_PROFILE_FILE="build/debug-coverage/coverage.profraw"`
+* Run ponyc or the test suite from `build/debug-coverage` with environment variable: `LLVM_PROFILE_FILE="$PWD/coverage-%p.profraw"`. `%p` gives each process its own file
 * generate coverage data:
 
   ```bash
-  llvm-profdata merge -sparse -output=build/debug-coverage/coverage.profdata build/debug-coverage/coverage.profraw
+  llvm-profdata merge -sparse -output=build/debug-coverage/coverage.profdata build/debug-coverage/coverage-*.profraw
   ```
 
 * show coverage data (only for `lexer.c` in this case):

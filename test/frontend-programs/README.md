@@ -59,7 +59,7 @@ files:
 - `c-src/` libraries are built only for `test/full-program-tests`.
 - `.gitattributes` keeps the line endings of `stdin.txt` only in
   `test/full-program-tests`.
-- A C shim, a `stdin.txt`, a `stdin-delay-seconds.txt` or a `program-args.txt`
+- A C shim, a `stdin.txt`, a `stdin-after-stdout.txt` or a `program-args.txt`
   makes the program depend on the target, so it belongs in
   `test/full-program-tests`.
 

@@ -160,7 +160,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
           set -f
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core $TEST_SELECT
+          PONY_DEBUG=1 ctest --preset x86-64-debug -j 4 -L ci-core $TEST_SELECT
       - name: Compile generative stress engine
         if: matrix.stress-engines
         run: PONYPATH=packages build/debug/ponyc -d --pic -b generative -o build/debug test/rt-stress/generative/

@@ -21,7 +21,7 @@ actor _Tester
   let _notify: _TesterNotify
   var _stage: _TesterStage
   let _timer: Timer tag
-  var _stdin_timer: (Timer tag | None) = None
+  var _stdin_held: Bool = false
   var _start_ms: U64
   var _end_ms: U64
   var _build_process: (ProcessMonitor | None) = None
@@ -55,6 +55,7 @@ actor _Tester
 
   be append_stdout(buf: Array[U8] iso) =>
     _out_buf.append(consume buf)
+    _release_stdin()
 
   be append_stderr(buf: Array[U8] iso) =>
     _err_buf.append(consume buf)
@@ -296,13 +297,8 @@ actor _Tester
             process.done_writing()
           | let w: _StdinWrite =>
             _write_stdin_and_close(process, w.data)
-          | let d: _StdinDelay =>
-            let timer =
-              Timer(
-                _TesterStdinTimerNotify(this),
-                d.seconds * 1_000_000_000)
-            _stdin_timer = timer
-            _timers(consume timer)
+          | let _: _StdinAfterStdout =>
+            _stdin_held = true
           end
         | let err: ProcessError =>
           _shutdown_failed("unable to start test program: " + err.string())
@@ -448,7 +444,10 @@ actor _Tester
 
       match \exhaustive\ _definition.outcome
       | let runs: _Runs =>
-        if exit_code' == runs.exit_code then
+        if (exit_code' == runs.exit_code) and _stdin_held then
+          _shutdown_failed(
+            "exited without printing the line in stdin-after-stdout.txt")
+        elseif exit_code' == runs.exit_code then
           match \exhaustive\ runs.stdout
           | let expected: String val =>
             let actual: String val = _LineEnds.normalize(_out_buf.clone())
@@ -482,13 +481,25 @@ actor _Tester
         " seconds")
     end
 
-  be stdin_delay_over() =>
-    if _stage is _Testing then
-      match (_test_process, _definition.stdin)
-      | (let process: ProcessMonitor, let d: _StdinDelay) =>
-        _write_stdin_and_close(process, d.data)
-      end
+  fun ref _release_stdin() =>
+    """
+    Write the test's input and close the program's stdin, if the tester is
+    holding stdin open and the program has printed the line it waits for.
+    """
+    match (_test_process, _definition.stdin)
+    | (let process: ProcessMonitor, let s: _StdinAfterStdout)
+      if _stdin_held and _printed(s.line)
+    =>
+      _stdin_held = false
+      _write_stdin_and_close(process, s.data)
     end
+
+  fun ref _printed(line: String val): Bool =>
+    """
+    Whether the program has printed `line` as a whole line.
+    """
+    let out: String val = "\n" + _LineEnds.normalize(_out_buf.clone())
+    out.contains("\n" + line + "\n")
 
   fun ref _write_stdin_and_close(process: ProcessMonitor, data: String val) =>
     if data.size() > 0 then
@@ -505,7 +516,6 @@ actor _Tester
         _Colors.ok(_definition.name + " (" +
           (_end_ms - _start_ms).string() + " ms)"))
       _timers.cancel(_timer)
-      _cancel_stdin_timer()
       _stage = _Succeeded
       _notify.succeeded(_definition.name)
     end
@@ -532,16 +542,8 @@ actor _Tester
 
       _dump_io_streams()
       _timers.cancel(_timer)
-      _cancel_stdin_timer()
       _stage = _Failed
       _notify.failed(_definition.name)
-    end
-
-  fun ref _cancel_stdin_timer() =>
-    match _stdin_timer
-    | let timer: Timer tag =>
-      _timers.cancel(timer)
-      _stdin_timer = None
     end
 
   fun ref _dump_io_streams() =>
