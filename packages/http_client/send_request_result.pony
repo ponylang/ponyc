@@ -3,6 +3,12 @@ primitive SendRequestOK
   Request was serialized and sent successfully.
   """
 
+primitive SendRequestQueued
+  """
+  The request waits, because an earlier request isn't completely sent yet. It is
+  sent after that one. If the connection closes first, `on_closed()` is called.
+  """
+
 primitive ConnectionClosed
   """
   Connection is not open, or a send failed and the connection was closed.
@@ -16,5 +22,8 @@ primitive ResponsePending
 type SendRequestError is (ConnectionClosed | ResponsePending)
   """Error returned by `send_request()` when the request cannot be sent."""
 
-type SendRequestResult is (SendRequestOK | SendRequestError)
-  """Result of `send_request()`: either success or an error."""
+type SendRequestResult is
+  (SendRequestOK | SendRequestQueued | SendRequestError)
+  """
+  Result of `send_request()`: the request was sent, it waits, or an error.
+  """

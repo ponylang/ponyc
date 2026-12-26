@@ -215,7 +215,8 @@ class \nodoc\ iso _TestFollowerForwardsBodyWithoutRedirect is UnitTest
 
 class \nodoc\ iso _TestFollowerSuppressesClosedDuringRedirect is UnitTest
   """
-  on_closed during a redirect teardown is suppressed.
+  on_closed is suppressed when a new connection replaces the old one. If the
+  connection closes before the redirect response is complete, it forwards.
   """
   fun name(): String => "redirect_follower/suppresses_closed_during_redirect"
 
@@ -231,14 +232,16 @@ class \nodoc\ iso _TestFollowerSuppressesClosedDuringRedirect is UnitTest
         Origin(true, "github.com", "443")
         where last_request' = _RedirectTestKit.request())
 
-    // Trigger a redirect to set _pending
     let response =
       _RedirectTestKit.response(302, "https://cdn.example.com/file")
     follower.on_response(response)
-
-    // on_closed while pending is suppressed
     follower.on_closed()
-    h.assert_eq[USize](0, receiver.closed, "closed must be suppressed")
+    h.assert_eq[USize](1, receiver.closed, "the redirect can't be followed")
+
+    follower.on_response(response)
+    follower.on_response_complete()
+    follower.on_closed()
+    h.assert_eq[USize](1, receiver.closed, "closed must be suppressed")
 
 class \nodoc\ iso _TestFollowerForwardsClosedWithoutRedirect is UnitTest
   """

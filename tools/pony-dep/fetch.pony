@@ -168,7 +168,7 @@ actor Fetch is (http.HTTPClientConnectionActor & http.RedirectFollowerNotify)
   fun ref on_connected() =>
     let request = http.Request.get(_request_path).build()
     match \exhaustive\ _redirect.send_request(request)
-    | http.SendRequestOK =>
+    | http.SendRequestOK | http.SendRequestQueued =>
       _start_idle_timer()
     | http.ConnectionClosed =>
       _fail(FetchConnectionFailed, "connection closed before request sent")
