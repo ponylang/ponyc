@@ -139,9 +139,23 @@ class val VariableSize[A: Any val, L: UnsignedInteger[L] val] is Codec[A]
       if overflow or ((data.size() * 8) < body_end) then
         return InsufficientData
       end
-      let end_byte = (body_end + 7) / 8
-      let scoped = data.trim(0, end_byte)
-      match \exhaustive\ _body_codec.decode(scoped, body_start)
+
+      // The body codec gets data that ends where the body does. If that's in
+      // the middle of a byte, it gets a copy that starts at a byte.
+      (let body, let start) =
+        if (body_end % 8) == 0 then
+          (data.trim(0, body_end / 8), body_start)
+        else
+          try
+            let cursor =
+              _BitCursor(data, body_start / 8, (body_start % 8).u8())
+            (cursor.read_bytes(size_usize)?, USize(0))
+          else
+            return MalformedData("Failed to read VariableSize body", body_start)
+          end
+        end
+
+      match \exhaustive\ _body_codec.decode(body, start)
       | (let v: A, let cb: USize) =>
         if cb != expected_bits then
           MalformedData(
@@ -157,7 +171,8 @@ class val VariableSize[A: Any val, L: UnsignedInteger[L] val] is Codec[A]
           "VariableSize body doesn't fit in " + expected_bits.string() +
             " bits",
           body_start)
-      | let e: MalformedData => e
+      | let e: MalformedData =>
+        MalformedData(e.message(), body_start + (e.bit_offset() - start))
       end
     | let e: DecodeError => e
     end
