@@ -714,38 +714,24 @@ class Array[A] is ResizableSeq[A]
 
     // If a concrete len is specified, we take the caller at their word
     // and reserve that much space, even though we can't verify that the
-    // iterator actually has that many elements available. Reserving ahead
-    // of time lets us take a fast path of direct pointer access.
+    // iterator actually has that many elements available. The iterator can
+    // change this array, so each element still goes through push.
     if len != -1 then
       if _size > (USize.max_value() - len) then
         return
       end
       reserve(_size + len)
+    end
 
-      try
-        while n < len do
-          if iter.has_next() then
-            _ptr._update(_size + n, iter.next()?)
-          else
-            break
-          end
-
-          n = n + 1
+    try
+      while n < len do
+        if iter.has_next() then
+          push(iter.next()?)
+        else
+          break
         end
-      end
 
-      _size = _size + n
-    else
-      try
-        while n < len do
-          if iter.has_next() then
-            push(iter.next()?)
-          else
-            break
-          end
-
-          n = n + 1
-        end
+        n = n + 1
       end
     end
 
