@@ -655,6 +655,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `Array.concat` writing outside of the array ([PR #8869](https://github.com/ponylang/ponyc/pull/8869))
 - Accept `USize` type parameters for `Pointer[None]` in FFI calls ([PR #8870](https://github.com/ponylang/ponyc/pull/8870))
 - Report a `\c_api\` method with a union that can't be compiled ([PR #8875](https://github.com/ponylang/ponyc/pull/8875))
+- Reject bare lambdas that can't run in `runtime_override_defaults` ([PR #8876](https://github.com/ponylang/ponyc/pull/8876))
 
 ### Added
 
