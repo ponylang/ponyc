@@ -11,6 +11,15 @@ static const char* const disagree = "don't agree on which parameter has that "
   "name";
 static const char* const not_by_name = "can't be passed by name to this "
   "method";
+static const char* const ambiguous = "Multiple possible types for literal";
+static const char* const no_literal_type = "could not infer literal type, no "
+  "valid types found";
+static const char* const no_lambda_type = "a lambda parameter must specify a "
+  "type or be inferable from context";
+static const char* const no_param_type = "take types for parameter 1 that "
+  "can't be combined into one type";
+static const char* const other_typeargs = "need different type arguments";
+static const char* const other_count = "don't have the same number of";
 static const char* const disagree_update = "don't agree on which parameter is "
   "named \"value\"";
 
@@ -134,9 +143,6 @@ TEST_F(NamedArgsTest, IntersectionMembersMustAgree)
 
 TEST_F(NamedArgsTest, NameThatOneMemberDoesNotHave)
 {
-  // TODO(#8246): expect one error for both orders. A call takes its names from
-  // one member, and which one depends on their order, so the error can also be
-  // that there is no such parameter.
   const char* names[] = {"b", "c"};
 
   for(auto name : names)
@@ -149,8 +155,7 @@ TEST_F(NamedArgsTest, NameThatOneMemberDoesNotHave)
         "primitive P\n  fun apply(x: ") +
         (order ? "(I2 val & I1 val)" : "(I1 val & I2 val)") +
         ") => x.f(1 where " + name + " = 2)\n";
-      bool first_has_it = (order == 0) == (name[0] == 'b');
-      DO(check(src, first_has_it ? disagree : "not a parameter name"));
+      DO(check(src, disagree));
     }
   }
 }
@@ -417,15 +422,9 @@ TEST_F(NamedArgsTest, MethodThatRejectsTheTypeArgumentsDoesNotCount)
     disagree};
   DO(check_both(accepts, "", "fun apply(x: ($A & $B)) => $C", "val"));
 
-  // TODO(#8246): check both orders. A call takes the first member's method even
-  // when that rejects the type arguments.
-  const char* src =
-    "interface I1\n  fun f[T: Any val](a: U8, b: U8)\n"
-    "interface I2\n  fun f[T: Any iso](b: U8, a: U8)\n"
-    "primitive P\n"
-    "  fun apply(x: (I1 val & I2 val)) => x.f[None](where a = 1, b = 2)\n";
-
-  DO(check(src, NULL));
+  const named_arg_case_t rejects = {"fun f[T: Any val](a: U8, b: U8)",
+    "fun f[T: Any iso](b: U8, a: U8)", "x.f[None](where a = 1, b = 2)", NULL};
+  DO(check_both(rejects, "", "fun apply(x: ($A & $B)) => $C", "val"));
 }
 
 // A call on a union has to work for every member, so a method counts even when
@@ -471,21 +470,21 @@ TEST_F(NamedArgsTest, DefaultTypeArgumentDoesNotRuleOutAMember)
   {
     // Each default fits only its own member.
     {"fun f[T: IA = CA](a: U8, b: U8)", "fun f[T: IB = CB](b: U8, a: U8)",
-      "x.f(where a = 1, b = 2)", disagree},
+      "x.f(where a = 1, b = 2)", other_typeargs},
     {"fun f[T: IA = CA](a: U8, b: U8)", "fun f[T: IB = CB](a: U8, b: U8)",
-      "x.f(where a = 1, b = 2)", NULL},
+      "x.f(where a = 1, b = 2)", other_typeargs},
     {"fun f[T: IA = CA](a: U8, b: U8)", "fun f[T: IB = CB](b: U8, a: U8)",
-      "(let p = x~f(); p(where a = 1, b = 2))", not_by_name},
+      "(let p = x~f(); p(where a = 1, b = 2))", other_typeargs},
     {"new val create[T: IA = CA](a: U8, b: U8)",
-      "new val create[T: IB = CB](b: U8, a: U8)", NULL, disagree},
+      "new val create[T: IB = CB](b: U8, a: U8)", NULL, other_typeargs},
     // The written type argument fits both members.
     {"fun f[S: Any val, T: IA = CA](a: U8, b: U8)",
       "fun f[S: Any val, T: IB = CB](b: U8, a: U8)",
-      "x.f[U8](where a = 1, b = 2)", disagree},
+      "x.f[U8](where a = 1, b = 2)", other_typeargs},
     // A member can have more defaults to fill than the other.
     {"fun f[S: Any val](a: U8, b: U8)",
       "fun f[S: Any val, T: IB = CB](b: U8, a: U8)",
-      "x.f[U8](where a = 1, b = 2)", disagree}
+      "x.f[U8](where a = 1, b = 2)", other_count}
   };
 
   for(const named_arg_case_t& c : cases)
@@ -517,25 +516,17 @@ TEST_F(NamedArgsTest, InferredTypeArgumentRulesOutAMember)
     "primitive CA is IA\n  fun ia() => None\n"
     "primitive CB is IB\n  fun ib() => None\n"
     "primitive CAB is (IA & IB)\n  fun ia() => None\n  fun ib() => None\n";
-  const std::string generic = decls +
-    "interface I1\n  fun f[T: IA](t: T, a: U8, b: U8)\n"
-    "interface I2\n  fun f[T: IB](t: T, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val)) =>\n    ";
-
-  // TODO(#8246): check both orders. A call takes the first member's method even
-  // when that rejects the type arguments.
-  DO(check(generic + "x.f(CA where a = 1, b = 2)\n", NULL));
-  DO(check(generic + "x.f(CA where b = 1, a = 2)\n", NULL));
-  DO(check(generic + "x.f(where t = CA, a = 1, b = 2)\n", NULL));
-  DO(check(generic + "x.>f(CA where a = 1, b = 2)\n", NULL));
-  DO(check(generic + "x~f(CA where a = 1)\n", NULL));
-  DO(check(generic + "let p = x~f(CA); p(where a = 1, b = 2)\n", NULL));
-
-  // The type argument fits both.
   const char* m1 = "fun f[T: IA](t: T, a: U8, b: U8)";
   const char* m2 = "fun f[T: IB](t: T, b: U8, a: U8)";
   const named_arg_case_t both[] =
   {
+    {m1, m2, "x.f(CA where a = 1, b = 2)", NULL},
+    {m1, m2, "x.f(CA where b = 1, a = 2)", NULL},
+    {m1, m2, "x.f(where t = CA, a = 1, b = 2)", NULL},
+    {m1, m2, "x.>f(CA where a = 1, b = 2)", NULL},
+    {m1, m2, "x~f(CA where a = 1)", NULL},
+    {m1, m2, "(let p = x~f(CA); p(where a = 1, b = 2))", NULL},
+    // The type argument fits both.
     {m1, m2, "x.f(CAB where a = 1, b = 2)", disagree},
     {m1, m2, "x.>f(CAB where a = 1, b = 2)", disagree},
     {m1, m2, "x~f(CAB where a = 1)", disagree},
@@ -599,35 +590,18 @@ TEST_F(NamedArgsTest, InferredTypeArgumentRulesOutAMember)
       "    x.f(" + arg[i] + " where a = 1, b = 2)\n", NULL));
   }
 
-  // Nothing gives T a type argument, so I2's method can't run. In the other
-  // order, the call resolves to it, and that's an error.
-  DO(check("interface I1\n  fun f(a: U8, b: U8)\n"
-    "interface I2\n  fun f[T: Any val](b: U8, a: U8)\n"
-    "primitive P\n"
-    "  fun apply(x: (I1 val & I2 val)) => x.f(where a = 1, b = 2)\n", NULL));
-
-  // The same for U.
-  DO(check(
-    "interface I1\n  fun one()\n  fun f[T: Any val](t: T, a: U8, b: U8)\n"
-    "interface I2\n  fun two()\n"
-    "  fun f[T: Any val, U: Any val](t: T, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 & I2)) =>\n"
-    "    x.f(None where a = 1, b = 2)\n", NULL));
-
   // Inference uses only `t`. The receiver can't call I3's method.
   DO(check(decls +
     "interface I1\n  fun f[T: IA](t: T, a: U8, b: U8)\n"
-    "interface I2\n"
-    "  fun f[T: IB](t: T, b: U8, a: U8, o: (T | None) = None)\n"
+    "interface I2\n  fun f[T: IB](t: T, b: U8, a: U8)\n"
     "interface I3\n  fun ref f[T: Any val](a: U8, b: U8, t: T)\n"
     "primitive P\n  fun apply(x: (I1 val & I2 val & I3 val)) =>\n"
     "    x.f(CA where a = 1, b = 2)\n", NULL));
 }
 
-// TODO(#8246): this can compile. The iftype rules I3 out, so the receiver is
-// only an (I1 & I2), and I2's method rejects V. We don't use the arguments to
-// rule out the method of any union member.
-TEST_F(NamedArgsTest, ArgumentsDoNotRuleOutAMemberOfANarrowedUnion)
+// The iftype rules I3 out, so the receiver is only an (I1 & I2), and I2's
+// method rejects V.
+TEST_F(NamedArgsTest, ConstraintRulesOutAMemberOfANarrowedUnion)
 {
   DO(check(
     "interface val IA\n  fun ia()\n"
@@ -638,7 +612,7 @@ TEST_F(NamedArgsTest, ArgumentsDoNotRuleOutAMemberOfANarrowedUnion)
     "interface I3\n  fun f[T: IA](t: T, a: U8, b: U8)\n  fun three()\n"
     "primitive P\n"
     "  fun apply[A: (I3 val | (I1 ref & I2 ref))](x: A) =>\n"
-    "    iftype A <: Any ref then x.f(V where a = 1, b = 2) end\n", disagree));
+    "    iftype A <: Any ref then x.f(V where a = 1, b = 2) end\n", NULL));
 }
 
 // Inference runs for each method. A method counts when it accepts the type
@@ -658,32 +632,32 @@ TEST_F(NamedArgsTest, MemberThatInfersOtherTypeArgumentsCounts)
     // Inference changes the capability of T to fit the constraint.
     {"fun f[T: C box](t: T, a: U8, b: U8)",
       "fun f[T: C ref](t: T, b: U8, a: U8)",
-      "x.f(c where a = 1, b = 2)", disagree},
+      "x.f(c where a = 1, b = 2)", other_typeargs},
     {"fun f[T: C box](t: T, a: U8, b: U8)",
       "fun f[T: C ref](t: T, b: U8, a: U8)",
-      "(let p = x~f(c); p(where a = 1, b = 2))", not_by_name},
+      "(let p = x~f(c); p(where a = 1, b = 2))", other_typeargs},
     {"fun f[T: C iso](t: T, a: U8, b: U8)",
       "fun f[T: C val](t: T, b: U8, a: U8)",
-      "x.f(recover C end where a = 1, b = 2)", disagree},
+      "x.f(recover C end where a = 1, b = 2)", other_typeargs},
     {"fun f[T: C #read](t: T, a: U8, b: U8)",
       "fun f[T: C box](t: T, b: U8, a: U8)",
-      "x.f(c where a = 1, b = 2)", disagree},
+      "x.f(c where a = 1, b = 2)", other_typeargs},
     // T is Holder[CA] for one and CA for the other.
     {"fun f[T: Holds val](t: T, a: U8, b: U8)",
       "fun f[T: IA](t: Holder[T] val, b: U8, a: U8)",
-      "x.f(h where a = 1, b = 2)", disagree},
+      "x.f(h where a = 1, b = 2)", other_typeargs},
     {"fun f[T: Holds val](t: T, a: U8, b: U8)",
       "fun f[T: IA](t: Holder[T] val, b: U8, a: U8)",
-      "(let p = x~f(h); p(where a = 1, b = 2))", not_by_name},
+      "(let p = x~f(h); p(where a = 1, b = 2))", other_typeargs},
     // T gets the argument of another parameter.
     {"fun f[T: IA](t: T, u: Any val)", "fun f[T: IB](u: T, t: Any val)",
-      "x.f(where t = CA, u = CB)", disagree},
+      "x.f(where t = CA, u = CB)", other_typeargs},
     {"fun f[T: IA, U: IB](t: T, u: U)", "fun f[T: IB, U: IA](u: T, t: U)",
-      "x.f(where t = CA, u = CB)", disagree},
+      "x.f(where t = CA, u = CB)", other_typeargs},
     // Each default fits only its own member.
     {"fun f[S: Any val, T: IA = CA](s: S, a: U8, b: U8)",
       "fun f[S: Any val, T: IB = CB](s: S, b: U8, a: U8)",
-      "x.f(CA where a = 1, b = 2)", disagree},
+      "x.f(CA where a = 1, b = 2)", other_typeargs},
     // Only one method takes a second argument for T.
     {"fun f[T: IA](t: T, a: U8, b: U8)",
       "fun f[T: IA](t: T, b: U8, a: U8, h: Holder[T] val = Holder[T])",
@@ -691,10 +665,10 @@ TEST_F(NamedArgsTest, MemberThatInfersOtherTypeArgumentsCounts)
     // The methods don't have the same number of type parameters.
     {"fun f[S: Any val](s: S, a: U8, b: U8)",
       "fun f[S: Any val, T: IB = CB](s: S, b: U8, a: U8)",
-      "x.f(CA where a = 1, b = 2)", disagree},
+      "x.f(CA where a = 1, b = 2)", other_count},
     {"fun f[S: Any val](s: S, a: U8, b: U8)",
       "fun f(s: Any val, b: U8, a: U8)", "x.f(CA where a = 1, b = 2)",
-      disagree}
+      other_count}
   };
 
   for(const named_arg_case_t& c : cases)
@@ -706,7 +680,7 @@ TEST_F(NamedArgsTest, MemberThatInfersOtherTypeArgumentsCounts)
   const named_arg_case_t sets = {
     "fun f[T: (C ref | CA val)](t: T, a: U8, b: U8)",
     "fun f[T: (C val | CA ref)](t: T, b: U8, a: U8)",
-    "x.f(recover C end where a = 1, b = 2)", disagree};
+    "x.f(recover C end where a = 1, b = 2)", other_typeargs};
   DO(check_both(sets, decls, "fun apply(x: ($A & $B)) => $C", "val"));
 }
 
@@ -791,13 +765,15 @@ TEST_F(NamedArgsTest, ReceiverFromOutsideARecoverExpression)
     "  fun fresh(): Note iso^ => recover Note end\n",
     "fun apply(x: ($A & $B)) =>\n    recover $C; None end", "ref"));
 
-  // The result isn't sendable. The other order takes I2's method.
-  // TODO(#8246): check both orders.
-  DO(check(std::string("class Note\n") +
-    "interface I1\n  fun one()\n  " + m1 + "\n"
-    "interface I2\n  fun two()\n  " + m2_ref + "\n"
-    "primitive P\n  fun apply(x: (I1 ref & I2 ref), v: Note val) =>\n"
-    "    recover x.f(where a = 1, b = 2, n = v); None end\n", NULL));
+  // The result isn't sendable.
+  for(const char* type : {"(I1 ref & I2 ref)", "(I2 ref & I1 ref)"})
+  {
+    DO(check(std::string("class Note\n") +
+      "interface I1\n  fun one()\n  " + m1 + "\n"
+      "interface I2\n  fun two()\n  " + m2_ref + "\n"
+      "primitive P\n  fun apply(x: " + type + ", v: Note val) =>\n"
+      "    recover x.f(where a = 1, b = 2, n = v); None end\n", NULL));
+  }
 }
 
 // A default argument doesn't stop the receiver from recovering, whichever
@@ -892,389 +868,78 @@ TEST_F(NamedArgsTest, ResultDoesNotRuleOutAUnionMember)
       "    let r = x.f(where a = 1, b = 2)\n", disagree));
 }
 
-// A method doesn't count when the arguments don't fit its parameters.
-TEST_F(NamedArgsTest, ArgumentThatDoesNotFitRulesOutAMember)
+// A method counts even when the arguments don't fit its parameters.
+TEST_F(NamedArgsTest, ArgumentDoesNotRuleOutAMember)
 {
-  const std::string decls = "class C\nclass D\n";
-  const char* fun = "fun apply(x: ($A & $B), c: C ref, v: C val) => $C";
-  struct { const char* cap; const char* m1; const char* m2; const char* call;
-    const char* both; } cases[] =
+  // Each member takes `t`, but the argument only fits I1's type for it. The
+  // call can pass it, because the method of the object takes both types. It
+  // can't pass `a` and `b` by name.
+  struct { const char* t1; const char* t2; const char* arg;
+    const char* by_position = NULL; } cases[] =
   {
-    {"val", "fun f(t: C box, a: U8, b: U8)", "fun f(t: C val, b: U8, a: U8)",
-      "x.f(c where a = 1, b = 2)", "x.f(v where a = 1, b = 2)"},
-    {"val", "fun f(t: C box, a: U8, b: U8)", "fun f(t: C val, b: U8, a: U8)",
-      "x.>f(c where a = 1, b = 2)", "x.>f(v where a = 1, b = 2)"},
-    {"val", "fun f(t: C box, a: U8, b: U8)", "fun f(t: C val, b: U8, a: U8)",
-      "x~f(c where a = 1)", "x~f(v where a = 1)"},
-    // The parameters are in other places.
-    {"val", "fun f(t: C box, a: U8)", "fun f(a: U8, t: C val)",
-      "x.f(where t = c, a = 1)", "x.f(where t = v, a = 1)"},
-    {"val", "fun f(a: C box, b: D box)", "fun f(b: D box, a: C val)",
-      "x.f(where a = c, b = D)", "x.f(where a = v, b = D)"},
-    {"tag", "be f(t: C tag, a: U8, b: U8)", "be f(t: C val, b: U8, a: U8)",
-      "x.f(c where a = 1, b = 2)", "x.f(v where a = 1, b = 2)"},
-    {"val", "fun update(t: C box, i: U8, value: U8)",
-      "fun update(t: C val, value: U8, i: U8)", "x(c, 1) = 2", NULL},
-    {"val", "fun apply(t: C box, a: U8, b: U8)",
-      "fun apply(t: C val, b: U8, a: U8)", "x(c where a = 1, b = 2)",
-      "x(v where a = 1, b = 2)"},
-    // `D` can be recovered to an iso, but it isn't a C.
-    {"val", "fun f(t: D box, a: U8, b: U8)", "fun f(t: C iso, b: U8, a: U8)",
-      "x.f(D where a = 1, b = 2)", NULL},
-    // The method is generic, but the type of `t` doesn't use T.
-    {"val", "fun f[T: Any val](t: C box, u: T, a: U8, b: U8)",
-      "fun f[T: Any val](t: C val, u: T, b: U8, a: U8)",
-      "x.f(c, None where a = 1, b = 2)", "x.f(v, None where a = 1, b = 2)"},
-    {"val", "fun f[T: Any #any](t: C box, a: U8, b: U8)",
-      "fun f[T: Any #any](t: C val, b: U8, a: U8)",
-      "x.f[None](c where a = 1, b = 2)", "x.f[None](v where a = 1, b = 2)"},
-    // The parameter's type comes from a type argument.
-    {"val", "fun f[T: Any #any](t: Any box, a: U8, b: U8)",
-      "fun f[T: Any #any](t: T, b: U8, a: U8)",
-      "x.f[C val](c where a = 1, b = 2)", "x.f[C val](v where a = 1, b = 2)"}
-  };
-
-  for(auto& c : cases)
-  {
-    // TODO(#8246): check both orders. A call takes the first member's method
-    // even when the arguments don't fit it.
-    std::string f = fun;
-    f.replace(f.find("$A"), 2, std::string("I1 ") + c.cap);
-    f.replace(f.find("$B"), 2, std::string("I2 ") + c.cap);
-    f.replace(f.find("$C"), 2, c.call);
-    DO(check(decls + "interface I1\n  fun one()\n  " + c.m1 +
-      "\ninterface I2\n  fun two()\n  " + c.m2 + "\nprimitive P\n  " + f +
-      "\n", NULL));
-
-    if(c.both != NULL)
-    {
-      named_arg_case_t fits = {c.m1, c.m2, c.both, disagree};
-      DO(check_both(fits, decls, fun, c.cap));
-    }
-  }
-
-  // Each kind of argument that has a type of its own.
-  const char* own[] = {"c", "l", "v", "this", "true", "false", "\"\"", "C",
-    "(c)", "c.m()", "c.>m()", "c.g[U8]()", "c.d", "consume i", "recover C end",
-    "recover consume i end", "if true then c else v end", "if true then c end",
-    "if true then c elseif false then l else this end"};
-
-  for(const char* arg : own)
-  {
-    DO(check(std::string("class D\nclass C\n  let d: D = D\n") +
-      "  fun m(): D => D\n  fun g[T: Any val](): D => D\n"
-      "interface I1\n  fun f(t: Any tag, a: U8, b: U8)\n"
-      "interface I2\n  fun f(t: None, b: U8, a: U8)\n"
-      "primitive P\n"
-      "  fun apply(x: (I1 val & I2 val), c: C ref, i: C iso) =>\n"
-      "    let l = c\n    var v = c\n"
-      "    x.f(" + arg + " where a = 1, b = 2)\n", NULL));
-  }
-
-  const std::string both = "primitive P\n"
-    "  fun apply(x: (I1 val & I2 val), c: C ref, p: Pointer[U8] tag) => ";
-
-  // `a` fits the parameter at its position in I2's method, but not the one with
-  // its name.
-  const std::string swapped = decls +
-    "interface I1\n  fun f(a: C box, b: C box)\n"
-    "interface I2\n  fun f(b: C box, a: C val)\n" + both;
-  DO(check(swapped + "x.f(where a = c, b = c)\n", NULL));
-  DO(check(swapped + "let p' = x~f(where a = c); p'(where b = c)\n", NULL));
-
-  // I2's method has no parameter with the name, so nothing shows that `c`
-  // doesn't fit it. The other order is another error.
-  DO(check(decls + "interface I1\n  fun f(a: C box, b: U8)\n"
-    "interface I2\n  fun f(d: C val, b: U8)\n" + both +
-    "x.f(where a = c, b = 1)\n", disagree));
-
-  // A method that needs another argument counts too. The other order is another
-  // error.
-  DO(check(decls + "interface I1\n  fun f(a: U8, b: U8)\n"
-    "interface I2\n  fun f(b: U8, a: U8, z: U8)\n" + both +
-    "x.f(where a = 1, b = 2)\n", disagree));
-
-  // The parameter's type is a type argument of the interface.
-  const std::string generic = decls +
-    "interface I1\n  fun f(t: C box, a: U8, b: U8)\n"
-    "interface I2[T: Any #any]\n  fun f(t: T, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(";
-  const char* params = ", c: C ref, v: C val) => ";
-  DO(check(generic + "x: (I1 val & I2[C val] val)" + params +
-    "x.f(v where a = 1, b = 2)\n", disagree));
-  DO(check(generic + "x: (I2[C val] val & I1 val)" + params +
-    "x.f(v where a = 1, b = 2)\n", disagree));
-  DO(check(generic + "x: (I1 val & I2[C val] val)" + params +
-    "x.f(c where a = 1, b = 2)\n", NULL));
-
-  // Each object of the type has I3's method, so an argument can rule it out.
-  DO(check("interface I1\n  fun f(t: String, a: U8, b: U8)\n  fun one()\n"
-    "interface I2\n  fun f(t: String, a: U8, b: U8)\n  fun two()\n"
-    "interface I3\n  fun f(t: None, b: U8, a: U8)\n"
-    "primitive P\n  fun apply[X: ((I1 val | I2 val) & I3 val)](x: X) =>\n"
-    "    x.f(\"\" where a = 1, b = 2)\n", NULL));
-
-  // Only `consume i` is an iso. `i` is an alias of it, which is a tag.
-  const named_arg_case_t consumed = {"fun f(t: C tag, a: U8, b: U8)",
-    "fun f(t: C iso, b: U8, a: U8)", "x.f(consume i where a = 1, b = 2)",
-    disagree};
-  DO(check_both(consumed, decls, "fun apply(x: ($A & $B), i: C iso) => $C",
-    "val"));
-  DO(check(decls + "interface I1\n  fun f(t: C tag, a: U8, b: U8)\n"
-    "interface I2\n  fun f(t: C iso, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val), i: C iso) =>\n"
-    "    x.f(i where a = 1, b = 2)\n", NULL));
-
-  // Only a bare function takes any pointer as a Pointer[None].
-  DO(check(decls + "interface I1\n  fun f(t: Pointer[U8] tag, a: U8, b: U8)\n"
-    "interface I2\n  fun f(t: Pointer[None] tag, b: U8, a: U8)\n" + both +
-    "x.f(p where a = 1, b = 2)\n", NULL));
-
-  // `C` is a ref that can be recovered to an iso. A class without a constructor
-  // gets one that returns an iso.
-  const named_arg_case_t recovers = {"fun f(t: C ref, a: U8, b: U8)",
-    "fun f(t: C iso, b: U8, a: U8)", "x.f(C where a = 1, b = 2)", disagree};
-  DO(check_both(recovers, "class C\n  new ref create() => None\nclass D\n", fun,
-    "val"));
-
-  // A bare function takes any pointer as a Pointer[None].
-  const named_arg_case_t bare = {"fun @f(t: Pointer[U8] tag, a: U8, b: U8)",
-    "fun @f(t: Pointer[None] tag, b: U8, a: U8)",
-    "x.f(p where a = 1, b = 2)", disagree};
-  DO(check_both(bare, "",
-    "fun apply(x: ($A & $B), p: Pointer[U8] tag) => $C", "val"));
-}
-
-// A literal gets its type from the parameter of the method that the call
-// resolves to. A method that can't give it a type doesn't count.
-TEST_F(NamedArgsTest, LiteralThatDoesNotFitRulesOutAMember)
-{
-  struct { const char* t1; const char* t2; const char* arg; } cases[] =
-  {
+    {"C box", "C val", "c"},
+    {"C box", "None", "c.>m()"},
+    {"C box", "None", "if b then c else C end"},
+    {"U8", "None", "n"},
+    // An untyped literal needs a parameter with one type for it.
     {"U8", "String", "1"},
-    {"U8", "(String | None)", "1"},
-    {"F64", "U8", "1.5"},
-    {"U8", "String", "(1)"},
-    {"I8", "String", "-1"},
-    {"U8", "String", "1 + (2 * 3)"},
-    {"U8", "String", "if c then 1 else 2 end"},
-    {"U8", "String", "match c | true => 1 else 2 end"},
-    {"U8", "String", "try error else 1 end"},
-    {"(String, U8)", "U8", "(s, 1)"},
-    {"(String, U8)", "(String, String)", "(s, 1)"},
-    {"(U8, U8)", "(U8, U8, U8)", "(1, 2)"},
-    {"((U8, U8), U8)", "(String, U8)", "((1, 2), 3)"},
-    {"(U8, U8)", "((String, U8) | (U8, String))", "(1, 2)"},
-    {"U8", "(String | Bool)", "recover 1 end"},
-    {"F64", "U8", "1 + 1.5"},
-    {"F64", "U8", "if c then 1 else 1.5 end"},
-    {"(String, U8)", "(Any val & M)", "(s, 1)"},
-    {"(String, U8)", "T", "(s, 1)"}
+    {"U8", "(String | None)", "1 + (2 * 3)"},
+    {"I8", "String", "if b then 1 else -2 end"},
+    {"(String, U8)", "String", "(s, 1)"},
+    {"U8", "U32", "1", ambiguous},
+    {"F64", "F32", "1.5", ambiguous},
+    {"{(U8): U8} box", "{(U32): U32} box", "{(y) => y}", no_lambda_type}
   };
+  const std::string decls = "class C\n  fun m() => None\nclass D\n";
+  const char* fun = "fun apply(x: ($A & $B), c: C ref, b: Bool, n: U8, "
+    "s: String) => $C";
 
   for(auto& c : cases)
   {
-    std::string prelude = std::string("interface val M\n  fun m()\n"
-      "type T is (U8, U8, U8)\n"
-      "interface I1\n  fun one()\n") +
-      "  fun f(t: " + c.t1 + ", a: U8, b: U8)\n"
-      "interface I2\n  fun two()\n"
-      "  fun f(t: " + c.t2 + ", b: U8, a: U8)\n"
-      "primitive P\n"
-      "  fun apply(x: (I1 val & I2 val), c: Bool, s: String) =>\n    ";
+    const std::string arg(c.arg);
+    const std::string m1 = std::string("(t: ") + c.t1 + ", a: U8, b: U8)";
+    const std::string m2 = std::string("(t: ") + c.t2 + ", b: U8, a: U8)";
+    const std::string f1 = "fun f" + m1, f2 = "fun f" + m2;
 
-    // TODO(#8246): check both orders.
-    for(const std::string& call : {
-      std::string("x.f(") + c.arg + " where a = 1, b = 2)",
-      std::string("x.f(where a = 1, b = 2, t = ") + c.arg + ")",
-      std::string("x.>f(") + c.arg + " where a = 1, b = 2)",
-      std::string("let p = x~f(") + c.arg + "); p(where a = 1, b = 2)",
-      std::string("x~f(") + c.arg + " where a = 1)"})
-      DO(check(prelude + call + "\n", NULL));
+    for(const std::string& call : {"x.f(" + arg + ", 1, 2)",
+      "x.>f(" + arg + ", 1, 2)", "x~f(" + arg + ")"})
+    {
+      const named_arg_case_t n = {f1.c_str(), f2.c_str(), call.c_str(),
+        c.by_position};
+      DO(check_both(n, decls, fun, "val"));
+    }
+
+    for(const std::string& call : {"x.f(" + arg + " where a = 1, b = 2)",
+      "x.f(where a = 1, b = 2, t = " + arg + ")",
+      "x.>f(" + arg + " where a = 1, b = 2)",
+      "x~f(" + arg + " where a = 1)"})
+    {
+      const named_arg_case_t n = {f1.c_str(), f2.c_str(), call.c_str(),
+        (c.by_position == no_lambda_type) ? no_lambda_type : disagree};
+      DO(check_both(n, decls, fun, "val"));
+    }
+
+    // A call on a value finds its method later.
+    const std::string a1 = "fun apply" + m1, a2 = "fun apply" + m2;
+    const std::string on_value = "x(" + arg + " where a = 1, b = 2)";
+    const named_arg_case_t applied = {a1.c_str(), a2.c_str(),
+      on_value.c_str(),
+      (c.by_position == no_lambda_type) ? no_lambda_type : disagree};
+    DO(check_both(applied, decls, fun, "val"));
   }
 
-  // A method still counts if there's a type for the literal with which its
-  // parameter can take the argument.
-  struct { const char* t1; const char* t2; const char* arg; } fits[] =
-  {
-    {"U8", "U16", "1"},
-    {"U8", "(U8 | U16)", "1"},
-    {"U8", "(U16 | U32)", "1"},
-    {"(String, U8)", "(String, (U16 | U32))", "(s, 1)"},
-    {"I8", "(I16 | I32)", "-1"},
-    {"U8", "(U16 | U32)", "1 + 2"},
-    {"U8", "(U16 | U32)", "recover 1 end"},
-    {"U8", "Any val", "1"},
-    {"U8", "Number", "if c then 1 else 2 end"},
-    {"F64", "(U8 | F32)", "1.5"},
-    {"(String, U8)", "Any val", "(s, 1)"},
-    {"(String, U8)", "(Any val & E)", "(s, 1)"},
-    {"(String, U8)", "(String, Any val)", "(s, 1)"},
-    {"(String, U8)", "((String, (U8 | U16)) | None)", "(s, 1)"},
-    {"((U8, U8), U16)", "(Any val, U8)", "((1, 2), 3)"},
-    {"((U8, U8), U16)", "((None | Any val), U8)", "((1, 2), 3)"},
-    {"(U16, (U8, U8))", "(U8, E)", "(3, (1, 2))"},
-    {"(U16, (U8 | (U8, U8)))", "(U8, Any val)",
-      "(3, if c then 1 else (1, 2) end)"}
-  };
+  // The value of an assignment has a name.
+  const named_arg_case_t update = {"fun update(i: String, value: U8)",
+    "fun update(value: String, i: String)", "x(s) = n", disagree_update};
+  DO(check_both(update, decls, fun, "val"));
 
-  for(auto& c : fits)
-  {
-    std::string prelude = std::string("interface val E\n"
-      "interface I1\n  fun one()\n") +
-      "  fun f(t: " + c.t1 + ", a: U8, b: U8): (U8 | None)\n"
-      "interface I2\n  fun two()\n"
-      "  fun f(t: " + c.t2 + ", b: U8, a: U8): (U8 | String)\n"
-      "primitive P\n"
-      "  fun apply(x: (I1 val & I2 val), c: Bool, s: String) =>\n    ";
-
-    // TODO(#8246): check both orders.
-    DO(check(prelude + "x.f(" + c.arg + " where a = 1, b = 2)\n", disagree));
-    DO(check(prelude + "let p = x~f(" + c.arg + "); p(where a = 1, b = 2)\n",
-      not_by_name));
-  }
-
-  // The call resolves to I2's method, which can't give the literal a type.
-  const char* no_type = "could not infer literal type, no valid types found";
-  const std::string reversed = "interface I1\n  fun f(t: U8, a: U8, b: U8)\n"
-    "interface I2\n  fun f(t: String, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I2 val & I1 val), s: String) =>\n    ";
-  DO(check(reversed + "x.f(1 where a = 1, b = 2)\n", no_type));
-  DO(check(reversed + "x.f((s, 1) where a = 1, b = 2)\n", no_type));
-  DO(check(reversed + "let p = x~f(1); p(1, 2)\n", no_type));
-
-  // It's out of range for the method that the call resolves to.
-  DO(check("interface I1\n  fun f(t: U8, a: U8, b: U8)\n"
-    "interface I2\n  fun f(t: String, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val)) =>\n"
-    "    x.f(300 where a = 1, b = 2)\n",
-    "Literal value is out of range for type (U8)"));
-
-  // An argument before the literal doesn't fit, so the literal gets no type.
-  DO(check("interface I1\n  fun f(t: U8, u: U8, a: U8, b: U8)\n"
-    "interface I2\n  fun f(t: U8, u: String, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val), s: String) =>\n"
-    "    x.f(s, 1 where a = 1, b = 2)\n",
-    "argument not assignable to parameter"));
-
-  // The literal is the argument of the parameter with its name in each method.
-  DO(check("interface I1\n  fun f(a: U8, b: F64)\n"
-    "interface I2\n  fun f(b: U8, a: F64)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val)) =>\n"
-    "    x.f(where a = 1, b = 1.5)\n", NULL));
-
-  // The type of the parameter comes from a type argument.
-  const std::string generic =
-    "interface I1\n  fun f(t: U8, a: U8, b: U8)\n"
-    "interface I2[T: Any val]\n  fun f(t: T, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2[";
-  DO(check(generic + "String] val)) => x.f(1 where a = 1, b = 2)\n", NULL));
-  DO(check(generic + "U16] val)) => x.f(1 where a = 1, b = 2)\n", disagree));
-
-  // I2's method has no parameter for the literal `t`.
-  const named_arg_case_t no_param = {"fun f(a: U8, b: U8, t: U8)",
-    "fun f(b: U8, a: U8)", "x.f(where a = 1, b = 2, t = 3)", disagree};
-  DO(check_both(no_param, "", "fun apply(x: ($A & $B)) => $C", "val"));
-
-  // The method's own type parameter could be a U8.
-  DO(check("interface I1\n  fun f[T: Any val](t: U8, a: U8, b: U8)\n"
-    "interface I2\n  fun f[T: Any val](t: T, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val)) =>\n"
-    "    x.f[U8](1 where a = 1, b = 2)\n", disagree));
-
-  // Each object has the method of I1 or the one of I2, so the literal can't
-  // rule them out.
-  DO(check("interface I1\n  fun one()\n  fun f(t: String, b: U8, a: U8)\n"
-    "interface I2\n  fun two()\n  fun f(t: String, b: U8, a: U8)\n"
-    "interface I3\n  fun three()\n  fun f(t: U8, a: U8, b: U8)\n"
-    "primitive P\n"
-    "  fun apply[X: (I3 val & (I1 val | I2 val))](x: X) =>\n"
-    "    x.f(1 where a = 1, b = 2)\n", disagree));
-
-  // The literal rules out I2's method. I3's only counts if it takes a number.
-  const std::string three = "interface I1\n  fun one()\n"
-    "  fun f(t: U8, a: U8, b: U8)\n"
-    "interface I2\n  fun two()\n  fun f(t: String, b: U8, a: U8)\n"
-    "interface I3\n  fun three()\n  fun f(t: ";
-  const std::string three_call = ", b: U8, a: U8)\nprimitive P\n"
-    "  fun apply(x: (I1 val & I2 val & I3 val)) =>\n"
-    "    x.f(1 where a = 1, b = 2)\n";
-  DO(check(three + "None" + three_call, NULL));
-  DO(check(three + "U16" + three_call, disagree));
-
-  // The literal that doesn't fit isn't the first argument.
-  DO(check("interface I1\n  fun f(s: String, t: U8, a: U8, b: U8)\n"
-    "interface I2\n  fun f(s: String, t: String, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val), s: String) =>\n"
-    "    x.f(s, 1 where a = 1, b = 2)\n", NULL));
-
-  // The tuple fits I2's method, but the other literal doesn't.
-  DO(check("interface I1\n  fun f(t: U8, u: (String, U8), a: U8, b: U8)\n"
-    "interface I2\n  fun f(t: String, u: Any val, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val), s: String) =>\n"
-    "    x.f(1, (s, 2) where a = 1, b = 2)\n", NULL));
-
-  // The value of an assignment.
-  DO(check("interface I1\n  fun update(i: String, value: U8)\n"
-    "interface I2\n  fun update(value: String, i: String)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val), s: String) =>\n"
-    "    x(s) = 1\n", NULL));
-
-  // The type of the parameter has a viewpoint.
-  const std::string viewed = "interface I1[S: Any #read]\n"
-    "  fun f(t: (String, U8), a: U8, b: U8)\n"
-    "interface I2[S: Any #read]\n  fun f(t: S->";
-  const std::string viewed_call = " ref, b: U8, a: U8)\n"
-    "class Q[S: Any #read]\n"
-    "  fun q(x: (I1[S] ref & I2[S] ref), s: String) =>\n"
-    "    x.f((s, 1) where a = 1, b = 2)\n";
-  DO(check(viewed + "Array[U8]" + viewed_call, NULL));
-  DO(check(viewed + "Any" + viewed_call, disagree));
-
-  // `Any ref` doesn't take a number, but here it's seen as a val.
-  DO(check("interface I1\n"
-    "  fun f(t: U8, a: U8, b: U8): (U8 | None)\n"
-    "interface I2\n"
-    "  fun f(t: box->Any ref, b: U8, a: U8): (U8 | String)\n"
-    "primitive P\n"
-    "  fun q(x: (I1 val & I2 val)) => x.f(1 where a = 1, b = 2)\n",
-    disagree));
-
-  for(const char* type : {"this->S->Any ref", "(this->S->Any ref | None)"})
-    DO(check(std::string("interface I1\n"
-      "  fun f(t: U8, a: U8, b: U8): (U8 | None)\n"
-      "interface I2[S: Any #read]\n  fun f(t: ") + type +
-      ", b: U8, a: U8): (U8 | String)\n"
-      "class Q[S: Any #read]\n"
-      "  fun q(x: (I1 val & I2[S] val)) => x.f(1 where a = 1, b = 2)\n",
-      disagree));
-
-  DO(check("interface I1\n"
-    "  fun f(t: (String, U8), a: U8, b: U8): (U8 | None)\n"
-    "interface I2[S: Any #read]\n"
-    "  fun f(t: (String, this->S->Any ref), b: U8, a: U8): (U8 | String)\n"
-    "class Q[S: Any #read]\n"
-    "  fun q(x: (I1 val & I2[S] val), s: String) =>\n"
-    "    x.f((s, 1) where a = 1, b = 2)\n", disagree));
-
-  // The number could be an N.
-  DO(check("interface I1\n"
-    "  fun f(t: U8, a: U8, b: U8): (U8 | None)\n"
-    "interface I2[N: (Real[N] val & Number)]\n"
-    "  fun f(t: Real[N] val, b: U8, a: U8): (U8 | String)\n"
-    "class Q[N: (Real[N] val & Number)]\n"
-    "  fun q(x: (I1 val & I2[N] val)) => x.f(1 where a = 1, b = 2)\n",
-    disagree));
-
-  // A union that's ambiguous for a literal isn't an error in a method that the
-  // call doesn't resolve to.
-  DO(check("interface I1\n  fun one()\n"
-    "  fun f(t: U8, a: U8, b: U8): (U8 | None)\n"
-    "interface I2[T: Any val]\n  fun two()\n"
-    "  fun f(t: (T | U8), b: U8, a: U8): (U8 | String)\n"
-    "class Q[A: (Real[A] val & Number)]\n"
-    "  fun q(x: (I1 val & I2[A] val)) =>\n"
-    "    x.f(1 where a = 1, b = 2)\n", disagree));
+  // The receiver can only recover for I2's method if `t` is safe to write to
+  // it. The type of an array literal comes from the parameter, so it could be.
+  const named_arg_case_t recovers = {
+    "fun box f(a: U8, b: U8, t: Array[U8] ref)",
+    "fun ref f(b: U8, a: U8, t: Array[U8] val)",
+    "x.f(where a = 1, b = 2, t = [1; 2])", disagree};
+  DO(check_both(recovers, "", "fun apply(x: ($A & $B)) => $C", "trn"));
 }
 
 // A method without a `?` can implement an interface's method that has one. So a
@@ -1284,156 +949,6 @@ TEST_F(NamedArgsTest, MissingQuestionMarkDoesNotRuleOutAMember)
   const named_arg_case_t one_partial = {"fun f(a: U8, b: U8)",
     "fun f(b: U8, a: U8) ?", "x.f(where a = 1, b = 2)", disagree};
   DO(check_both(one_partial, "", "fun apply(x: ($A & $B)) => $C", "val"));
-}
-
-// These arguments get their types from the parameter of the method that the
-// call resolves to. Another method can give them other types that it accepts,
-// so it still counts.
-TEST_F(NamedArgsTest, ArgumentTypedByItsParameterDoesNotRuleOutAMember)
-{
-  struct { const char* t1; const char* t2; const char* arg;
-    bool partial = true; } cases[] =
-  {
-    {"U8", "U32", "1"},
-    {"U8", "F32", "1"},
-    {"F64", "F32", "1.5"},
-    {"U8", "U32", "(1)"},
-    {"I8", "I32", "-1"},
-    {"U8", "U64", "1 + 2"},
-    {"U8", "U32", "if c then 1 else 2 end"},
-    {"U8", "U32", "match c | true => 1 else 2 end"},
-    {"U8", "U32", "try error else 1 end"},
-    {"U8", "U32", "(let y = c; 1)"},
-    {"U8", "U32", "(h.g(1); 1)"},
-    {"U8", "U32", "ifdef debug then 1 else 2 end"},
-    {"(U8, U8)", "(U32, U8)", "(1, 2)"},
-    {"Array[U8] box", "Array[U32] box", "[1; 2]"},
-    // TODO(#8473): check these with a partial application too.
-    {"Array[U8] ref", "Array[U8] val", "[1; 2]", false},
-    {"Array[U8] ref", "Array[U8] val", "if c then [1] else [2] end", false},
-    {"Array[U8] ref", "Array[U8] val",
-      "if c then [1] else recover Array[U8] end end", false},
-    {"Array[U8] ref", "Array[U8] val",
-      "if c then recover Array[U8] end else [1] end", false},
-    {"Array[U8] val", "Array[U32] val", "recover [1] end", false},
-    {"{(U8): U8} box", "{(U32): U32} box", "{(y) => y}"},
-    {"{(U8): U8} ref", "{(U8): U8} val", "{(y) => y}"},
-    {"{ref (U8)} ref", "{(U8)} val", "{(y) => None}"},
-    {"@{(U8): U8}", "@{(U32): U32}", "@{(y) => y}"},
-    {"{(U8)} val", "{(U8)} ref", "h~g()"},
-    {"(((String | None), U8) | None)", "((String, U8) | None)", "(s, n)"},
-    {"Pointer[None] tag", "Pointer[None] ref", "if c then k else j end"},
-    {"Pointer[None] tag", "Pointer[None] ref",
-      "recover if c then k else j end end"}
-  };
-  const char* decls = "class val H\n  fun box g(y: U8) => None\n";
-  const char* fun = "fun apply(x: ($A & $B), c: Bool, h: H, s: String, n: U8, "
-    "k: @{(U8)}, j: @{(U32)}) =>\n    $C";
-
-  for(auto& c : cases)
-  {
-    std::string m1 = std::string("fun f(t: ") + c.t1 + ", a: U8, b: U8)";
-    std::string m2 = std::string("fun f(t: ") + c.t2 + ", b: U8, a: U8)";
-
-    for(const std::string& call : {
-      std::string("x.f(") + c.arg + " where a = 1, b = 2)",
-      std::string("x.f(where a = 1, b = 2, t = ") + c.arg + ")"})
-    {
-      named_arg_case_t n = {m1.c_str(), m2.c_str(), call.c_str(), disagree};
-      DO(check_both(n, decls, fun, "val"));
-    }
-
-    // A call on a value finds its method later.
-    std::string a1 = std::string("fun apply(t: ") + c.t1 + ", a: U8, b: U8)";
-    std::string a2 = std::string("fun apply(t: ") + c.t2 + ", b: U8, a: U8)";
-    std::string call = std::string("x(") + c.arg + " where a = 1, b = 2)";
-    named_arg_case_t applied = {a1.c_str(), a2.c_str(), call.c_str(), disagree};
-    DO(check_both(applied, decls, fun, "val"));
-
-    if(!c.partial)
-      continue;
-
-    std::string partial =
-      std::string("(let p = x~f(") + c.arg + "); p(where a = 1, b = 2))";
-    named_arg_case_t p = {m1.c_str(), m2.c_str(), partial.c_str(),
-      not_by_name};
-    DO(check_both(p, decls, fun, "val"));
-  }
-
-  // The type that the branches take has a viewpoint.
-  const named_arg_case_t viewed = {
-    "fun f(t: S->Pointer[None] ref, a: U8, b: U8)",
-    "fun f(t: Pointer[None] val, b: U8, a: U8)",
-    "x.f(if c then k else j end where a = 1, b = 2)", disagree};
-
-  for(const char* type : {"(I1[S] ref & I2[S] ref)", "(I2[S] ref & I1[S] ref)"})
-    DO(check(std::string("interface I1[S: Any #read]\n  fun one()\n  ") +
-      viewed.m1 + "\ninterface I2[S: Any #read]\n  fun two()\n  " + viewed.m2 +
-      "\nclass Q[S: Any #read]\n  fun q(x: " + type +
-      ", c: Bool, k: @{(U8)}, j: @{(U32)}) =>\n    " + viewed.call + "\n",
-      viewed.error));
-
-  // I2's T can only come from an argument that has no type of its own.
-  const named_arg_case_t evidence = {"fun f(t: String, a: U8, b: U8)",
-    "fun f[T: Any val](t: T, b: U8, a: U8)",
-    "x.f(match c | true => s else s end where a = 1, b = 2)", disagree};
-  DO(check_both(evidence, decls, fun, "val"));
-
-  // T doesn't matter for the other parameters and the result.
-  DO(check(
-    "interface I1\n  fun f[T: Any val](t: T, s: String, a: U8, b: U8)\n"
-    "interface I2\n  fun f[T: Any val](t: T, s: None, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val), c: Bool) =>\n"
-    "    x.f(match c | true => \"\" else \"\" end, \"\" where a = 1, b = 2)\n",
-    NULL));
-  DO(check(
-    "interface I1\n  fun box f[T: Any val](t: T, a: U8, b: U8): Any tag\n"
-    "interface I2\n  fun ref f[T: Any val](t: T, b: U8, a: U8): Any ref\n"
-    "primitive P\n  fun apply(x: (I1 trn & I2 trn), c: Bool) =>\n"
-    "    let r =\n"
-    "      x.f(match c | true => \"\" else \"\" end where a = 1, b = 2)\n",
-    NULL));
-
-  // An argument without a type of its own can also reject a default. T is U8
-  // when I2's method is the only one, and a U8 is safe to take out of the
-  // receiver.
-  const named_arg_case_t rejects_default = {
-    "fun box f(p: U8, q: Array[U8] val, a: U8, b: U8): Any tag",
-    "fun ref f[T: Any #any = (U8 | R ref)](p: T, q: (Array[T] val | None), "
-    "b: U8, a: U8): T",
-    "(let r = x.f(n, match n | n => q else q end where a = 1, b = 2))",
-    disagree};
-  DO(check_both(rejects_default, "class R\n",
-    "fun apply(x: ($A & $B), n: U8, q: Array[U8] val) => $C", "trn"));
-
-  // The literal can't show whether T's default fits I2's method.
-  const named_arg_case_t with_default = {
-    "fun f[T: Any val = String](p: String, q: U32, r: U8, a: U8, b: U8)",
-    "fun f[T: Any val = (String | U8)](p: T, q: (T | None), r: (T | None), "
-    "b: U8, a: U8)", "x.f(\"\", 1, n where a = 1, b = 2)", disagree};
-  DO(check_both(with_default, "", "fun apply(x: ($A & $B), n: U8) => $C",
-    "val"));
-
-  // Another argument rules I2's method out.
-  DO(check(
-    "interface I1\n  fun f(t: Array[U8] ref, s: String, a: U8, b: U8)\n"
-    "interface I2\n  fun f(t: Array[U8] val, s: None, b: U8, a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val)) =>\n"
-    "    x.f([1; 2], \"\" where a = 1, b = 2)\n", NULL));
-
-  // The receiver can recover for I2's method if the literal is a val.
-  const named_arg_case_t recovers = {
-    "fun box f(a: U8, b: U8, t: Array[U8] ref)",
-    "fun ref f(b: U8, a: U8, t: Array[U8] val)",
-    "x.f(where a = 1, b = 2, t = [1; 2])", disagree};
-  DO(check_both(recovers, "", "fun apply(x: ($A & $B)) => $C", "trn"));
-
-  // It can recover for I2's method if the value of the `if` is a tag.
-  const named_arg_case_t recovers_if = {
-    "fun box f(a: U8, b: U8, t: Pointer[None] ref)",
-    "fun ref f(b: U8, a: U8, t: Pointer[None] tag)",
-    "x.f(where a = 1, b = 2, t = if c then k else j end)", disagree};
-  DO(check_both(recovers_if, decls, fun, "trn"));
 }
 
 // `this` is the receiver's type parameter in the call, not the member that has
@@ -1464,7 +979,8 @@ TEST_F(NamedArgsTest, TypeThatDependsOnThisDoesNotRuleOutAMember)
 // the only one.
 TEST_F(NamedArgsTest, ArgumentsDoNotRuleOutAUnionMember)
 {
-  struct { const char* m1; const char* m2; const char* call; } cases[] =
+  struct { const char* m1; const char* m2; const char* call;
+    const char* error = disagree; } cases[] =
   {
     {"fun f(t: C iso, a: U8, b: U8)", "fun f(t: (C iso | None), b: U8, a: U8)",
       "x.f(C where a = 1, b = 2)"},
@@ -1476,9 +992,10 @@ TEST_F(NamedArgsTest, ArgumentsDoNotRuleOutAUnionMember)
       "x.f(\"\" where a = 1, b = 2)"},
     {"fun f[T: Any val = String](t: (T | None), a: U8, b: U8)",
       "fun f[T: Any val = U32](t: (T | None), b: U8, a: U8)",
-      "x.f(\"\" where a = 1, b = 2)"},
+      "x.f(\"\" where a = 1, b = 2)", other_typeargs},
     {"fun f[T: Any val = None](a: U8, b: U8)",
-      "fun f[T: Any val](b: U8, a: U8)", "x.f(where a = 1, b = 2)"}
+      "fun f[T: Any val](b: U8, a: U8)", "x.f(where a = 1, b = 2)",
+      "not enough type arguments"}
   };
 
   for(auto& c : cases)
@@ -1494,7 +1011,7 @@ TEST_F(NamedArgsTest, ArgumentsDoNotRuleOutAUnionMember)
 
       DO(check(std::string("class C\nclass A\n  ") + c.m1 +
         " => None\nclass B\n  " + c.m2 + " => None\nprimitive P\n  " + fun +
-        c.call + "\n", disagree));
+        c.call + "\n", c.error));
     }
   }
 
@@ -1550,8 +1067,6 @@ TEST_F(NamedArgsTest, DefaultLocationForMemberWithAnotherType)
 // of it, unless the call drops the result.
 TEST_F(NamedArgsTest, ResultThatRulesOutRecovery)
 {
-  // TODO(#8246): check both orders. A call takes the first member's method even
-  // when the receiver can't recover for it.
   struct { const char* result; const char* call; const char* error; } cases[] =
   {
     {"Any ref", "let r = x.f(where a = 1, b = 2)", NULL},
@@ -1563,11 +1078,14 @@ TEST_F(NamedArgsTest, ResultThatRulesOutRecovery)
 
   for(auto& c : cases)
   {
-    DO(check(std::string(
-      "interface I1\n  fun one()\n  fun box f(a: U8, b: U8): Any tag\n"
-      "interface I2\n  fun two()\n  fun ref f(b: U8, a: U8): ") + c.result +
-      "\nprimitive P\n  fun apply(x: (I1 trn & I2 trn)) =>\n    " + c.call +
-      "\n", c.error));
+    for(const char* type : {"(I1 trn & I2 trn)", "(I2 trn & I1 trn)"})
+    {
+      DO(check(std::string(
+        "interface I1\n  fun one()\n  fun box f(a: U8, b: U8): Any tag\n"
+        "interface I2\n  fun two()\n  fun ref f(b: U8, a: U8): ") +
+        c.result + "\nprimitive P\n  fun apply(x: " + type + ") =>\n    " +
+        c.call + "\n", c.error));
+    }
   }
 
   // A chain drops the result, also when the call resolves to a behaviour.
@@ -1787,7 +1305,7 @@ TEST_F(NamedArgsTest, ArgumentsOfAPartialApplicationRuleOutRecovery)
 // In one order of the members, the method that the call resolves to has no `c`,
 // or has `c` where the positional argument is. The error is still about `b`,
 // because the methods don't agree on it.
-TEST_F(NamedArgsTest, LaterNameThatFailsReportsTheDisputedOne)
+TEST_F(NamedArgsTest, DisputedNameComesBeforeALaterName)
 {
   const named_arg_case_t cases[] =
   {
@@ -1802,20 +1320,20 @@ TEST_F(NamedArgsTest, LaterNameThatFailsReportsTheDisputedOne)
 
   // No method has `d`.
   const named_arg_case_t unknown = {"fun f(a: U8, b: U8)",
-    "fun f(b: U8, a: U8)", "x.f(where a = 1, d = 2)", "not a parameter name"};
+    "fun f(b: U8, a: U8)", "x.f(where a = 1, d = 2)", disagree};
   DO(check_both(unknown, "", "fun apply(x: ($A & $B)) => $C", "val"));
 }
 
-// The methods don't agree on the names, but only the other error in the call is
-// reported.
-TEST_F(NamedArgsTest, OtherErrorsComeBeforeDisputedNames)
+// A name that the methods don't agree on is reported before an argument that
+// has the wrong type, but after a type argument that isn't valid.
+TEST_F(NamedArgsTest, DisputedNamesComeBeforeOtherErrors)
 {
   const named_arg_case_t cases[] =
   {
     {"fun f(a: U8, b: U8)", "fun f(b: U8, a: U8)",
-      "x.f(where a = None, b = 2)", "argument not assignable to parameter"},
+      "x.f(where a = None, b = 2)", disagree},
     {"fun f(a: U8, b: U8, c: U8)", "fun f(b: U8, a: U8, c: U8)",
-      "x.f(where a = 1, b = 2)", "not enough arguments"},
+      "x.f(where a = 1, b = 2)", disagree},
     {"fun f[T: U8](t: T, a: U8, b: U8)", "fun f[T: U8](t: T, b: U8, a: U8)",
       "x.f(None where a = 1, b = 2)",
       "type argument is outside its constraint"}
@@ -1875,7 +1393,7 @@ TEST_F(NamedArgsTest, UnionMembersInAnIntersectionCountSeparately)
     "  fun apply[X: (I1 val & (I2 val | OnlyU8 val))](x: X) =>\n"
     "    x.f[U16](where a = 1, b = 2)\n", NULL));
 
-  // One signature fits both members of the union, but only with A's default.
+  // A[U8]'s specialization is the method that runs, and it has other names.
   DO(check(
     "class val A[T: Any val]\n"
     "  fun f(a: U8, b: U8): (U8 | None) => a\n"
@@ -1884,9 +1402,9 @@ TEST_F(NamedArgsTest, UnionMembersInAnIntersectionCountSeparately)
     "interface I\n  fun f(a: U8, b: U8): (U8 | None)\n"
     "primitive P\n"
     "  fun apply[X: ((A[U8] | B) & I val)](x: X) =>\n"
-    "    x.f(where a = 1, b = 2)\n", NULL));
+    "    x.f(where a = 1, b = 2)\n", disagree));
 
-  // No signature does, so A's specialization counts instead.
+  // The same when the other member of the union has no such method.
   DO(check(
     "class val A[T: Any val]\n"
     "  fun f(a: U8, b: U8): (U8 | None) => a\n"
@@ -1896,18 +1414,6 @@ TEST_F(NamedArgsTest, UnionMembersInAnIntersectionCountSeparately)
     "primitive P\n"
     "  fun apply[X: ((A[U8] | N val) & I val)](x: X) =>\n"
     "    x.f(where a = 1, b = 2)\n", disagree));
-}
-
-TEST_F(NamedArgsTest, MembersCountBeforeTypeArgumentsAreInferred)
-{
-  // I3's method isn't generic, so it accepts a call without type arguments. The
-  // others still count.
-  const named_arg_case_t c = {"fun f[T: Any val](a: T, b: T)",
-    "fun f[T: Any val](b: T, a: T)", "x.f(where a = U8(1), b = U8(2))",
-    disagree};
-
-  DO(check_both(c, "interface I3\n  fun f(a: U8, b: U8)\n",
-    "fun apply(x: ($A & $B & I3 val)) => $C", "val"));
 }
 
 // Each member of a union is called on with the capability that it has at the
@@ -2180,22 +1686,55 @@ TEST_F(NamedArgsTest, NameDoesNotChangeTheSignature)
 TEST_F(NamedArgsTest, MethodWithFewerParameters)
 {
   // The name is past the end of I2's parameters, or in another position there.
-  const char* prelude = "interface I1\n  fun f(a: U8, b: U8 = 0)\n";
-  const char* apply = "primitive P\n"
-    "  fun apply(x: (I1 val & I2 val)) => x.f(1 where b = 2)\n";
+  const char* fun = "fun apply(x: ($A & $B)) => $C";
+  const char* i1 = "fun f(a: U8, b: U8 = 0)";
+  const named_arg_case_t cases[] =
+  {
+    {i1, "fun f(b: U8)", "x.f(1 where b = 2)", disagree},
+    {i1, "fun f(b: U8)", "(let p = x~f(); p(1 where b = 2))", not_by_name}
+  };
 
-  DO(check(std::string(prelude) + "interface I2\n  fun f(a: U8)\n" + apply,
-    NULL));
-  DO(check(std::string(prelude) + "interface I2\n  fun f(b: U8)\n" + apply,
-    disagree));
+  for(const named_arg_case_t& c : cases)
+    DO(check_both(c, "", fun, "val"));
 
-  const char* partial = "primitive P\n"
-    "  fun apply(x: (I1 val & I2 val)) =>\n"
-    "    let p = x~f()\n    p(1 where b = 2)\n";
-  DO(check(std::string(prelude) + "interface I2\n  fun f(a: U8)\n" + partial,
-    NULL));
-  DO(check(std::string(prelude) + "interface I2\n  fun f(b: U8)\n" + partial,
-    not_by_name));
+  // TODO(#7243): check both orders. A call uses the first member's method.
+  const std::string prelude = std::string("interface I1\n  ") + i1 +
+    "\ninterface I2\n  fun f(a: U8)\n"
+    "primitive P\n  fun apply(x: (I1 val & I2 val)) =>\n    ";
+  DO(check(prelude + "x.f(1 where b = 2)\n", NULL));
+  DO(check(prelude + "let p = x~f()\n    p(1 where b = 2)\n", NULL));
+}
+
+TEST_F(NamedArgsTest, CountsThatHaveToAgree)
+{
+  // A default type argument doesn't make up for a missing type parameter, and
+  // a default argument doesn't make up for a missing parameter of a bare
+  // function.
+  const char* fun = "fun apply(x: ($A & $B)) => $C";
+  const named_arg_case_t cases[] =
+  {
+    {"fun f(a: U8)", "fun f[T: Any val = U8](a: U8)", "x.f(1)", other_count},
+    {"fun f[T: Any val](a: T)", "fun f[T: Any val, U: Any val = U8](a: T)",
+      "x.f(None)", other_count},
+    {"fun @f(a: U8, b: U8 = 0)", "fun @f(a: U8)", "x.f(1)", other_count},
+    {"fun @f(a: U8, b: U8)", "fun @f(a: U8)", "x~f()", other_count}
+  };
+
+  for(const named_arg_case_t& c : cases)
+    DO(check_both(c, "", fun, "val"));
+
+  // The receiver can only call one of them.
+  const named_arg_case_t callable = {"fun f(a: U8)",
+    "fun ref f[T: Any val](a: U8)", "x.f(1)", NULL};
+  DO(check_both(callable, "", fun, "val"));
+
+  // There's one error when the intersection is in a union.
+  const char* src = "interface I1\n  fun f(a: U8)\n"
+    "interface I2\n  fun f[T: Any val](a: U8)\n"
+    "interface I3\n  fun f(a: U8)\n  fun three()\n"
+    "primitive P\n  fun apply(x: ((I1 val & I2 val) | I3 val)) => x.f(1)\n";
+  const char* errs[] = {other_count, NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(NamedArgsTest, EveryDisagreeingMemberIsShown)

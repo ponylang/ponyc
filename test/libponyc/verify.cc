@@ -40085,7 +40085,8 @@ TEST_F(VerifyTest, TypeParamPartialConstructor_UnionMembersNotPartial)
 
 TEST_F(VerifyTest, TypeParamPartialConstructor_UnionMemberRejectsTypeArgument)
 {
-  // Y's constructor doesn't accept U16, so a Y's call can use the partial one.
+  // When B is a Y, only Maker's constructor can take the type argument, and
+  // it's partial.
   const char* src =
     "interface Maker\n"
     "  new ref make[T: Any #any](z: T) ?\n"
@@ -40097,11 +40098,16 @@ TEST_F(VerifyTest, TypeParamPartialConstructor_UnionMemberRejectsTypeArgument)
     "  fun y()\n"
     "primitive P\n"
     "  fun f[B: Maker ref](): (B | None) ? =>\n"
-    "    iftype B <: (X ref | Y ref) then B.make[U16](1) else error end";
+    "    iftype B <: (X ref | Y ref) then B.make[U16](1)$Q else error end";
+  std::string partial = src;
+  partial.replace(partial.find("$Q"), 2, "?");
+  TEST_COMPILE(partial.c_str());
 
-  TEST_ERRORS_1(src,
-    "call is not partial but the method is - a question mark is required "
-    "after this call");
+  std::string total = src;
+  total.replace(total.find("$Q"), 2, "");
+  TEST_ERRORS_1(total.c_str(),
+    "call is not partial but the method is - a question mark is required after "
+    "this call");
 }
 
 TEST_F(VerifyTest, TypeParamPartialConstructor_MemberRejectsTypeArgument)
@@ -43541,7 +43547,8 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
     "  fun f[A: New val](x: U8, z: U8, y: U8 = 0): (U8 | None)\n"
     "interface CopyWrites\n"
     "  fun f[A: Any val]\n"
-    "    (x: U8, z: U8, y: U8 = iftype A <: Good val then W.w(C) else 0 end)\n"
+    "    (x: (U8 | None), z: U8, "
+    "y: U8 = iftype A <: Good val then W.w(C) else 0 end)\n"
     "    : (U8 | String)\n"
     "interface CopySafe\n"
     "  fun f[A: Any val](x: U8, z: U8, y: U8 = 0): (U8 | String)\n"

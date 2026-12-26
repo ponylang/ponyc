@@ -6,5 +6,6 @@ in_a_tuple: true false
 in_an_unknown_tuple: true false
 alias: true false
 union: true false
-other_is_val: true false
-1 0
+either_takes: true false
+either_takes: true false
+1 1

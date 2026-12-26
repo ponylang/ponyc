@@ -8751,8 +8751,7 @@ TEST_F(BadPonyTest, IncompatibleThirdIsectMemberIsRejected)
     "    let r: TQ ref = x\n"
     "    r.set(42)\n";
 
-  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
-    "argument not assignable to parameter");
+  TEST_ERRORS_1(src, ISECT_CAPS_ERROR("TQ ref", "TM val"));
 }
 
 TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMemberIsRejected)
@@ -8796,9 +8795,8 @@ TEST_F(BadPonyTest, IncompatibleThirdIsectMemberTypeArgIsRejected)
     "      Array[(TQ ref & TO ref & TM val)]\n"
     "    a.push(recover C end)\n";
 
-  TEST_ERRORS_3(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
-    ISECT_CAPS_ERROR("TQ ref", "TM val"),
-    "argument not assignable to parameter");
+  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
+    ISECT_CAPS_ERROR("TQ ref", "TM val"));
 }
 
 TEST_F(BadPonyTest, IncompatibleThirdIsectMemberLambdaParamIsRejected)
@@ -9322,16 +9320,16 @@ TEST_F(BadPonyTest, GenericCallOnIntersectionThatNoMemberTakes)
     "  new create(env: Env) => None\n"
     "  fun call(x: (A & B)) => x.f[Make val]()";
 
-  TEST_ERRORS_1(src,
+  TEST_ERRORS_2(src,
     "a constructable constraint can only be fulfilled by a concrete type "
-    "argument");
+    "argument",
+    "type argument is outside its constraint");
 }
 
-TEST_F(BadPonyTest, GenericCallOnUnionChecksDefaultsOfMethodThatItUses)
+TEST_F(BadPonyTest, GenericCallOnUnionWithDifferentDefaults)
 {
-  // The call uses C's method, so the second type argument is that method's
-  // default, Make. A's method needs one with a constructor to call. Its own
-  // default has one, but the call doesn't use that.
+  // The second type argument is Made for A's method and Make for C's. One call
+  // can't have both.
   const char* src =
     "interface val Make\n"
     "  new val create()\n"
@@ -9355,8 +9353,8 @@ TEST_F(BadPonyTest, GenericCallOnUnionChecksDefaultsOfMethodThatItUses)
     "  fun call(x: ((A & B) | C[Make val])) => x.f[Made]()";
 
   TEST_ERRORS_1(src,
-    "a constructable constraint can only be fulfilled by a concrete type "
-    "argument");
+    "the 'f' methods of ((A ref & B ref) | C[Make val] ref) need different "
+    "type arguments: Make val and Made val");
 }
 
 TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithBareMethod)
@@ -9409,9 +9407,10 @@ TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithOrdinaryMethod)
   TEST_ERRORS_1(src, "can't use 'f' of");
 }
 
-TEST_F(BadPonyTest, CallOnUnionThatNoMethodOfIntersectionSuits)
+TEST_F(BadPonyTest, CallOnUnionReturnsWhatEachMemberDoes)
 {
-  // Neither A's method nor B's agrees with C's.
+  // Neither A's method nor B's returns what C's does, so the call returns a
+  // union.
   const char* src =
     "interface A\n"
     "  fun ref f(): U32\n"
@@ -9427,15 +9426,15 @@ TEST_F(BadPonyTest, CallOnUnionThatNoMethodOfIntersectionSuits)
 
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun call(x: ((A & B) | C)) => x.f()";
+    "  fun call(x: ((A & B) | C)): (U32 | String) =>\n"
+    "    x.f()";
 
-  TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+  TEST_COMPILE(src);
 }
 
 TEST_F(BadPonyTest, CallOnUnionUsesNoMethodThatReceiverCannotCall)
 {
-  // Only B's method agrees with C's, and the receiver can't call it.
+  // The receiver can't call B's method, so the call can't return its result.
   const char* src =
     "interface A\n"
     "  fun box f(): (U32 | None)\n"
@@ -9451,10 +9450,17 @@ TEST_F(BadPonyTest, CallOnUnionUsesNoMethodThatReceiverCannotCall)
 
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun call(x: ((A box & B box) | C box)) => x.f()";
+    "  fun call(x: ((A box & B box) | C box)): (U32 | None | String) =>\n"
+    "    x.f()";
 
-  TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+  TEST_COMPILE(src);
+
+  std::string narrow(src);
+  narrow.replace(narrow.find("(U32 | None | String)"), 21, "(U32 | String)");
+  TearDown();
+  SetUp();
+
+  TEST_ERRORS_1(narrow.c_str(), "function body isn't the result type");
 }
 
 TEST_F(BadPonyTest, GenericCallOnIntersectionOfOtherPackageUsesNoPrivateMethod)
@@ -9512,10 +9518,9 @@ TEST_F(BadPonyTest, GenericCallOnIntersectionWithUnionMemberThatNeedsConcrete)
     "concrete type argument");
 }
 
-TEST_F(BadPonyTest, CallOnUnionDoesNotInferTypeArgsForLaterMethod)
+TEST_F(BadPonyTest, CallOnUnionInfersTypeArgsForEachMethod)
 {
-  // B's method agrees with C's. The program doesn't write the type argument,
-  // and it isn't known before a method is chosen.
+  // Each method infers U32 from the argument.
   const char* src =
     "interface A\n"
     "  fun ref f[T: Any val](x: (T | None)): (U32 | None)\n"
@@ -9531,17 +9536,14 @@ TEST_F(BadPonyTest, CallOnUnionDoesNotInferTypeArgsForLaterMethod)
 
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun call(x: ((A & B) | C)) => x.f(U32(1))";
+    "  fun call(x: ((A & B) | C)): (U32 | None) =>\n"
+    "    x.f(U32(1))";
 
-  TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+  TEST_COMPILE(src);
 }
 
-TEST_F(BadPonyTest, CallOnUnionWithoutIntersectionUsesFirstMethods)
+TEST_F(BadPonyTest, CallOnUnionReturnsTheTypesOfAllMembers)
 {
-  // C's method has the result types of the others, but the lookup compares each
-  // method with the ones before it. Only a union with an intersection in it can
-  // use another method.
   const char* src =
     "interface A\n"
     "  fun ref f(): U32\n"
@@ -9557,10 +9559,11 @@ TEST_F(BadPonyTest, CallOnUnionWithoutIntersectionUsesFirstMethods)
 
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun call(x: (A | B | C)) => x.f()";
+    "  fun call(x: (A | B | C)): (U32 | String) => x.f()\n"
+    "  fun less(x: (A | B | C)): U32 => x.f()";
 
   TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+    "function body isn't the result type");
 }
 
 TEST_F(BadPonyTest, CallOnUnionChecksDefaultArgOfMethodBehindSpecialization)

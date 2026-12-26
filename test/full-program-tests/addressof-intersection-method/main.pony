@@ -1,7 +1,9 @@
 use "lib:addressof-intersection-method-additional"
 
+// C calls the function with what the methods of both members take, so the value
+// is an object.
 use @addressof_intersection_call[I32](self: Any tag, fn: Pointer[None],
-  value: I32)
+  value: (I32 | String))
 
 interface A
   fun add(x: I32): I32
@@ -33,10 +35,10 @@ class Twenties
 
 primitive Take
   fun isect(x: (A box & B box)): I32 =>
-    @addressof_intersection_call(x, addressof x.add, 100)
+    @addressof_intersection_call(x, addressof x.add, I32(100))
 
   fun union(x: ((A box & B box) | Tens box)): I32 =>
-    @addressof_intersection_call(x, addressof x.add, 100)
+    @addressof_intersection_call(x, addressof x.add, I32(100))
 
   fun called(x: (A box & B box)): I32 =>
     x.add(200)

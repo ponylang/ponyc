@@ -37,9 +37,10 @@ class val EqTuple[A: Any val, B: Any val]
   new val create() => None
   fun eq(x: (Next[A, B], U8)): Bool => x._2 == 1
 
-// GenericTakesNext can use the method of HasF, but not the one of OtherF.
+// The call on GenericTakesNext can use the method of HasF, but not the one of
+// OtherF, because U8 isn't in its constraint.
 interface val OtherF
-  fun f(x: U8): U8
+  fun f[Z: String](x: U8): U8
 
 interface val HasF[A: Any val, B: Any val]
   fun f[Z: Any val](x: Impl[A, B]): Next[A, B]

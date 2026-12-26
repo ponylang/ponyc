@@ -18,6 +18,7 @@
 #include "../codegen/genname.h"
 #include "../expr/control.h"
 #include "../expr/operator.h"
+#include "../expr/postfix.h"
 #include "../expr/reference.h"
 #include "../pass/expr.h"
 #include "../pass/traits.h"
@@ -1735,7 +1736,14 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 
   ast_t* r_fun = deferred_reify_method_def(fun, fun->ast, opt);
 
-  AST_GET_CHILDREN(r_fun, cap, id, typeparams, params, result, guard, partial);
+  if(!check_joined_eq(opt, pattern, pattern_type, fun, r_fun))
+  {
+    ast_free_unattached(r_fun);
+    deferred_reify_free(fun);
+    return NULL;
+  }
+
+  AST_GET_CHILDREN(r_fun, cap, id, typeparams, params, result);
   bool ok = true;
 
   if(ast_id(typeparams) != TK_NONE)
@@ -1752,7 +1760,7 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
     ok = false;
   }
 
-  if(ast_id(partial) != TK_NONE)
+  if(ast_id(deferred_reify_can_error(fun)) == TK_QUESTION)
   {
     ast_error(opt->check.errors, pattern,
       "eq cannot be partial when pattern matching");

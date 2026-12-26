@@ -473,7 +473,8 @@ TEST_F(JoinedSignatureTest, NestedMembersWithTypesThatCantBeCombined)
     "((A & B) | E | D)", "(D | (A & B))"}, "x.p(S[W])", "can't call 'p' of"));
 }
 
-// The type of Z's method includes the types of the ones in the nested type.
+// No type joins the results of X and Y. The type of Z's method includes both,
+// but that doesn't help.
 TEST_F(JoinedSignatureTest, OneMemberCoversNestedMembers)
 {
   DO(check_types(
@@ -486,7 +487,7 @@ TEST_F(JoinedSignatureTest, OneMemberCoversNestedMembers)
     "interface val Z\n"
     "  fun f(): Pointer[W] tag\n"
     "  fun z()\n",
-    {"((X & Y) | Z)", "((Y & X) | Z)", "(Z | (X & Y))"}, "x.f()", NULL));
+    {"((X & Y) | Z)", "((Y & X) | Z)", "(Z | (X & Y))"}, "x.f()", no_type));
 }
 
 // A partial application without an argument for a parameter, and an addressof,
@@ -594,7 +595,7 @@ TEST_F(JoinedSignatureTest, UnionWithAnIntersectionOfThree)
 {
   DO(check_types(
     "interface val O\n"
-    "  fun f(x: U16): U16\n"
+    "  fun f(x: U16): Any val\n"
     "  fun o()\n"
     "interface val A\n"
     "  fun f(x: U8): W\n"
@@ -775,7 +776,7 @@ TEST_F(JoinedSignatureTest, TypeArgumentIsTheTypeParameterOfTheMethod)
 TEST_F(JoinedSignatureTest, OtherMemberNamesTheTypeParameterOfTheMethod)
 {
   // In A's f, the f of B[X] returns a W of that X, and not of the call's own
-  // type argument. So it doesn't agree with the other two.
+  // type argument. So its area doesn't take a U8.
   const char* src =
     "interface val W[Q: Any val]\n"
     "  fun area(w: Q, h: Q): U8\n"
@@ -792,12 +793,10 @@ TEST_F(JoinedSignatureTest, OtherMemberNamesTheTypeParameterOfTheMethod)
     "trait val B[Y: Any val]\n"
     "  fun f[X: Any val](x: X): W[Y] ?\n";
 
-  DO(check(with(src, "MEMBERS", "((A & C) | B[U8])"),
-    "incompatible method signature"));
-  DO(check(with(src, "MEMBERS", "((A & C) | B[Z])"),
-    "incompatible method signature"));
-  DO(check(with(src, "MEMBERS", "(B[Z] | (A & C))"),
-    "incompatible method signature"));
+  const char* no_fit = "argument not assignable to parameter";
+  DO(check(with(src, "MEMBERS", "((A & C) | B[U8])"), NULL));
+  DO(check(with(src, "MEMBERS", "((A & C) | B[Z])"), no_fit));
+  DO(check(with(src, "MEMBERS", "(B[Z] | (A & C))"), no_fit));
   DO(check(with(src, "MEMBERS", "(A & C)"), NULL));
 }
 

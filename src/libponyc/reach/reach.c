@@ -624,11 +624,11 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
         return NULL;
       }
 
-      // The lookup can fail on a union when a call doesn't. It doesn't have the
-      // receiver, it uses one member's method for an intersection, and it needs
-      // one member's method to be a supertype of the others. Treat an ordinary
-      // method as a box function then, which has an entry for each of ref, val
-      // and box.
+      // The lookup can fail on a union when a call doesn't. Without the call,
+      // it doesn't leave out the methods that the receiver, the arguments or
+      // the type arguments rule out, and the others may not combine with those.
+      // Treat an ordinary method as a box function then, which has an entry for
+      // each of ref, val and box.
       n->id = (fun != NULL) ? ast_id(fun->ast) : TK_FUN;
       n->cap = (fun != NULL) ? ast_id(ast_child(fun->ast)) :
         (lookup_is_bare(t->ast, name) ? TK_AT : TK_BOX);
@@ -3301,14 +3301,16 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     m->bare_isect_anchor = bare && has_isect(t->ast) && !m->conflict;
 
     // The method that lookup gives for a union is a supertype of the other
-    // members' methods. For a bare method on a type with an intersection, any
-    // matching member supplies the anchor's name and type arguments.
+    // members' methods, or has them in `others`. callable_methods combines
+    // those. For a bare method on a type with an intersection, any matching
+    // member supplies the anchor's name and type arguments.
     if(bare || !has_isect(t->ast))
     {
       fun = lookup_for_cap_ex(t->ast, cap, n->name, m->bare_isect_anchor, opt);
 
       if((fun != NULL) &&
         (((ast_id(ast_child(fun->ast)) == TK_AT) != bare) ||
+        ((fun->others != NULL) && (t->underlying == TK_UNIONTYPE)) ||
         !takes_typearg_count(fun, typeargs)))
       {
         deferred_reify_free(fun);

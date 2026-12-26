@@ -1495,8 +1495,10 @@ TEST_F(ConstructableTest, IntersectionMemberHasToTakeTheTypeArgument)
     MAIN
     "    None\n";
 
-  TEST_ERROR(src, "a constructable constraint can only be fulfilled by a "
-    "concrete type argument");
+  const char* errs[] = {"a constructable constraint can only be fulfilled by "
+    "a concrete type argument", "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 

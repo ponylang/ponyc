@@ -4,10 +4,10 @@
 #  define EXPORT_SYMBOL
 #endif
 
-typedef int (*method_fn)(void* self, int value);
+typedef int (*method_fn)(void* self, void* value);
 
 EXPORT_SYMBOL int addressof_intersection_call(void* self, method_fn fn,
-  int value)
+  void* value)
 {
   return fn(self, value);
 }

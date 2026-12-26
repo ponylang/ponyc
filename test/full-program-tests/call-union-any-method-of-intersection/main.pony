@@ -195,10 +195,10 @@ interface OneOfThree[B: Any val]
   fun box two() => None
 
 primitive Unchanged
-  // The union's other member decides the signature here, although the second
-  // member of the intersection can also take the type argument.
+  // The object can be of either member of the union, so the result has the
+  // types of both. NeedsMade's method can't take the type argument.
   fun apply(x: ((NeedsMade & OneOfThree[Make val]) | TakesOne[Make val]))
-    : (U8 | None)
+    : (U8 | None | String)
   =>
     x.g[Make val]()
 
@@ -236,30 +236,31 @@ class NumberD
   fun box three() => None
 
 primitive ConcreteTypeArgument
-  // The call uses TakesOneNumber's method, and only NeedsMadeNumber's agrees
-  // with that one. It can't take the type argument, but the object's own method
-  // can, and that is a subtype of it.
+  // NeedsMadeNumber's method can't take the type argument, so its result
+  // doesn't make the call's result narrower. The object's own method can.
   fun apply(x: (TakesOneNumber[Make val] |
-    (NeedsMadeNumber & TakesAnyNumber[Make val]))): U8
+    (NeedsMadeNumber & TakesAnyNumber[Make val]))): (U8 | None)
   =>
     x.h[Make val]()
 
   fun swapped(x: (TakesOneNumber[Make val] |
-    (TakesAnyNumber[Make val] & NeedsMadeNumber))): U8
+    (TakesAnyNumber[Make val] & NeedsMadeNumber))): (U8 | None)
   =>
     x.h[Make val]()
 
   fun last(x: ((NeedsMadeNumber & TakesAnyNumber[Make val]) |
-    TakesOneNumber[Make val])): U8
+    TakesOneNumber[Make val])): (U8 | None)
   =>
     x.h[Make val]()
 
   fun swapped_last(x: ((TakesAnyNumber[Make val] & NeedsMadeNumber) |
-    TakesOneNumber[Make val])): U8
+    TakesOneNumber[Make val])): (U8 | None)
   =>
     x.h[Make val]()
 
-  fun nested(x: (TakesOneNumber[Make val] | (Nested & NeedsMadeNumber))): U8 =>
+  fun nested(x: (TakesOneNumber[Make val] | (Nested & NeedsMadeNumber)))
+    : (U8 | None)
+  =>
     x.h[Make val]()
 
 interface ViewNarrow
@@ -378,8 +379,8 @@ interface NeedsFirstMade
   fun ref k[A: Make val, B: Any val](): (U8 | String)
   fun box one() => None
 
-interface DefaultMake[Z: Any val]
-  fun ref k[A: Any val, B: Z = Z](): (U8 | None)
+interface DefaultMake
+  fun ref k[A: Any val, B: Any val = Made](): (U8 | None)
   fun box two() => None
 
 interface DefaultMade
@@ -400,9 +401,9 @@ class DefaultTypeD
   fun box three() => None
 
 primitive DefaultTypeArgument
-  // DefaultMake's and DefaultMade's methods have equal signatures. The call can
-  // only use the default type argument of the second one.
-  fun apply(x: ((NeedsFirstMade & DefaultMake[Make val]) | DefaultMade))
+  // NeedsFirstMade's method has no default type argument, so it doesn't count.
+  // The defaults of the other two are the same type.
+  fun apply(x: ((NeedsFirstMade & DefaultMake) | DefaultMade))
     : (U8 | None)
   =>
     x.k[Make val]()

@@ -2698,8 +2698,8 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         ast_name(method), method_ref_typeargs(expr), true, false);
       pony_assert((ast_id(def->ast) == TK_FUN) || (ast_id(def->ast) == TK_BE));
 
-      AST_GET_CHILDREN(def->ast, cap, id, typeparams, def_params, def_result,
-        guard, can_error);
+      AST_GET_CHILDREN(def->ast, cap, id, typeparams, def_params, def_result);
+      ast_t* can_error = deferred_reify_can_error(def);
 
       // The function pointer has the C calling convention, which can't carry
       // an error.

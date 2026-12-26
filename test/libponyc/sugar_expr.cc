@@ -2682,7 +2682,8 @@ TEST_F(SugarExprTest, MatchStructuralEqualityOnIncompatibleUnion)
     "    end";
 
   TEST_ERRORS_1(src,
-    "a member of the union type has an incompatible method signature");
+    "can't match on this pattern: the 'eq' methods of (C1 ref | None val) "
+    "take types that can't be combined into one type");
 }
 
 
@@ -3408,16 +3409,16 @@ TEST_F(SugarExprTest, StringConcatChainKeepsWrittenCalls)
 
 TEST_F(SugarExprTest, StringConcatChainOnIntersectionKeepsResultType)
 {
-  // `x + "a"` has the result type of the interface's add, not of String.add.
+  // `x + "a"` has the results of the interface's add and of String.add.
   const char* src =
     "interface HasB\n"
-    "  fun tag add(that: String box): Stringable\n"
+    "  fun box add(that: String box): Stringable\n"
 
     "interface HasA\n"
-    "  fun tag add(that: String box): HasB\n"
+    "  fun box add(that: String box): HasB\n"
 
     "interface HasVal\n"
-    "  fun tag add(that: String box): String val\n"
+    "  fun box add(that: String box): String val\n"
 
     "class Foo\n"
     "  fun other[A: (HasA val & String val)](x: A): Stringable =>\n"
@@ -3480,24 +3481,23 @@ TEST_F(SugarExprTest, StringConcatChainIgnoresUnusedDefaultArgument)
 }
 
 
-TEST_F(SugarExprTest, StringConcatChainOnIntersectionKeepsPartialCheck)
+TEST_F(SugarExprTest, StringConcatChainOnIntersectionIsNotPartial)
 {
+  // An A is always a String, and String.add isn't partial.
   const char* src =
     "interface HasPartial\n"
-    "  fun tag add(s: String box): HasPartial ?\n"
+    "  fun box add(s: String box): HasPartial ?\n"
 
     "interface HasA\n"
-    "  fun tag add(s: String box): HasPartial\n"
+    "  fun box add(s: String box): HasPartial\n"
 
     "class Foo\n"
-    "  fun f[A: (HasA val & String val)](x: A): HasPartial ? =>\n"
+    "  fun f[A: (HasA val & String val)](x: A): HasPartial =>\n"
     "    x + \"a\" + \"b\"\n";
 
   // The test builtin's String has no add method.
   set_builtin(NULL);
-  const char* errs[] = {"call is not partial but the method is - a question "
-    "mark is required after this call", NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  DO(test_compile(src, "verify"));
 }
 
 

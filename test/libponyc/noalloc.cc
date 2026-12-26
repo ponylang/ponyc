@@ -2639,7 +2639,7 @@ TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberCalledWithOtherTypes)
         "    f(C)\n"
         "    g[" + type + "](C)\n"
         "\n"
-        "  fun f(x: " + type + "): Any val => x.m((3, 4))\n"
+        "  fun f(x: " + type + "): Any val => x.m((U8(3), U8(4)))\n"
         "  fun g[X: I ref](x: X): Any val => x.m((3, 4))";
 
       opt.release = true;
@@ -2651,8 +2651,8 @@ TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberCalledWithOtherTypes)
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypesOfOtherIntersectionMember)
 {
-  // The call was checked against I's method, which returns an object, so the
-  // U128 result has to be boxed. That is an error only in a \noalloc\ caller.
+  // The U128 result has to be boxed for the caller's own result. That is an
+  // error only in a \noalloc\ caller.
   const char* types =
     "trait T\n"
     "  fun \\noalloc\\ @m(a: U8): U128\n"
@@ -3025,8 +3025,9 @@ TEST_F(NoAllocLTOTest, NoAllocOfBareMethodWithOtherParameterCount)
     "  fun i(x: I): U32 => x.m(1, 2)\n"
     "  fun both(x: ((I & T) | None)) =>\n"
     "    match x\n"
-    "    | let y: (I & T) => y.m(1, 2)\n"
+    "    | let y: (I & T) => g[(I & T)](y)\n"
     "    end\n"
+    "  fun g[X: I ref](x: X): U32 => x.m(1, 2)\n"
     "\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -6557,7 +6558,9 @@ TEST_F(NoAllocLTOTest, NoAllocMembersGuaranteeEdgeCases)
       "  fun \\noalloc\\ @m(a: (U128 | String)): (U128 | String) => a\n"
       "\n"
       "primitive P\n"
-      "  fun run(x: " + std::string(type) + "): (U128 | String) => x.m(1)\n"
+      "  fun run(x: " + std::string(type) + "): (U128 | String) =>\n"
+      "    g[" + std::string(type) + "](x)\n"
+      "  fun g[X: (I ref | Good ref)](x: X): (U128 | String) => x.m(1)\n"
       "\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
@@ -8304,12 +8307,12 @@ TEST_F(NoAllocLTOTest, NoAllocBareAddressofPreservesCheckedABI)
       << "addressof x.m did not pass C$m_oo_v for " << type;
   }
 
-  // Result-narrowing suppression on `addressof x.m`: the first member returns
-  // `(U64 | None)` while the second returns `U64`; `addressof` passes
-  // `C$m_oo_v` while the narrowed call emits `C$m_QW_v` in both member orders.
+  // One member returns `(U64 | None)` and the other `U64`, so `addressof x.m`
+  // passes a function that returns `U64`, `C$m_oW_v`, in both member orders.
+  // The narrowed call emits `C$m_QW_v`.
   for(const char* type : {"(I & T)", "(T & I)"})
   {
-    SCOPED_TRACE(std::string("result suppression ") + type);
+    SCOPED_TRACE(std::string("addressof exact result C ABI ") + type);
     bool i_first = (type[1] == 'I');
     std::string x(type);
     std::string t_sig = i_first ? "fun @m(a: U128): U64\n" :
@@ -8318,7 +8321,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareAddressofPreservesCheckedABI)
       "fun @m(a: U128): U64\n";
     std::string bound = i_first ? "I ref" : "T ref";
     std::string src =
-      "use @ext[None](fn: @{((U128 | None)): (U64 | None)})\n"
+      "use @ext[None](fn: @{((U128 | None)): U64})\n"
       "\n"
       "trait T\n  " + t_sig +
       "\n"
@@ -8343,12 +8346,11 @@ TEST_F(NoAllocLTOTest, NoAllocBareAddressofPreservesCheckedABI)
     TEST_COMPILE(src.c_str());
     assert_defined_function("P$box_f");
     auto mod = llvm::unwrap(compile->module);
-    auto expected_fn = mod->getFunction("C$m_oo_v");
+    auto expected_fn = mod->getFunction("C$m_oW_v");
     ASSERT_NE(expected_fn, nullptr);
     EXPECT_NE(mod->getFunction("C$m_QW_v"), nullptr);
     EXPECT_TRUE(passes_fn_to_ext("P$box_f", expected_fn))
-      << "addressof x.m did not pass C$m_oo_v with result suppression for "
-      << type;
+      << "addressof x.m did not pass C$m_oW_v for " << type;
   }
 }
 
@@ -10159,7 +10161,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     src +=
       "primitive P\n"
       "  fun \\noinline\\ f(x: " + x + "): U128 =>\n"
-      "    match x.m() | (let n: U128, let _: String) => n else 0 end\n"
+      "    match x.m() | (let n: U128, let _: String) => n end\n"
       "actor Main\n"
       "  new create(env: Env) =>\n";
     for(const char* name : {"C", "D", "E", "F", "G"})
@@ -10318,11 +10320,10 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Tuple result r_mangled collision: reaching `addressof x.m` returning
-  // `(U128, One)` before a `\noalloc\` match on generic `R = (U128, One)`
-  // whose narrowed result is `(U128, (One & Two))` must update both
-  // `existing->combined_result` and `existing->result` so `finish_call_result`
-  // narrows and does not box.
+  // Tuple result r_mangled collision: reaching `addressof x.m`, whose result
+  // is `(U128, (One & Two))`, before a `\noalloc\` match on generic
+  // `R = (U128, One)` must leave the narrowed result for `finish_call_result`,
+  // so the match does not box.
   for(const char* type : {"(T[(U128, One)] & I)", "(I[(U128, One)] & T)"})
   {
     SCOPED_TRACE(std::string("tuple result combined_result collision ") + type);
@@ -10340,7 +10341,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     std::string impl = t_first ? "T[(U128, One)]" : "T";
     std::string wide_bound = t_first ? "T[R] ref" : "I[R] ref";
     std::string src =
-      "use @ext[None](fn: @{(): (U128, One)})\n"
+      "use @ext[None](fn: @{(): (U128, (One & Two))})\n"
       "interface val One\n"
       "  fun one(): U8\n"
       "interface val Two\n"
@@ -10612,11 +10613,9 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Single-subtype bare devirtualization after tuple `existing->result`
-  // refinement: `addressof x.m` propagates `(U32, One)` slot to `C` before
-  // `P.g` refines `existing->result` to `(U32, (One & Two))`;
-  // `devirt_candidate_func` must still devirtualize `C` via
-  // `representation_name` equality.
+  // Single-subtype bare devirtualization after `addressof x.m` gives `C` a slot
+  // whose result is `(U32, (One & Two))`: `devirt_candidate_func` must still
+  // devirtualize the call in `P.g` via `representation_name` equality.
   for(const char* type : {"(I & T)", "(T & I)"})
   {
     SCOPED_TRACE(std::string("single-subtype tuple devirt after addressof ") +
@@ -10626,7 +10625,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     std::string i_ret = i_first ? "(U32, One)" : "(U32, Two)";
     std::string t_ret = i_first ? "(U32, Two)" : "(U32, One)";
     std::string src =
-      "use @ext[None](fn: @{(U128): (U32, One)})\n"
+      "use @ext[None](fn: @{(U128): (U32, (One & Two))})\n"
       "interface val One\n"
       "  fun one(): U8\n"
       "interface val Two\n"

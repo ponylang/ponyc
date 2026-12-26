@@ -9,12 +9,6 @@ one
 partial: 12
 two
 one
-argument type: 12
-two
-one
-apply: 12
-two
-one
 default: 12
 two
 one

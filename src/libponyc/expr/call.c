@@ -121,6 +121,418 @@ bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs)
   return true;
 }
 
+// The function type of `fun`. Its method type parameters are still in it. The
+// caller owns the type.
+static ast_t* signature_of(pass_opt_t* opt, deferred_reification_t* fun)
+{
+  ast_t* r_fun = deferred_reify_method_def(fun, fun->ast, opt);
+  ast_t* type = type_for_fun(r_fun, fun->ast);
+  ast_free_unattached(r_fun);
+  return type;
+}
+
+// Whether one of `params` has one of `typeparams` in a position that inference
+// can use.
+static bool has_bindable_param(ast_t* params, ast_t* typeparams)
+{
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    if(infer_bindable_position(ast_childidx(param, 1), typeparams))
+      return true;
+  }
+
+  return false;
+}
+
+// The method that `lhs`, the method of `call`, finds, or NULL if its receiver
+// can't have several members. `typeargs` is as in lookup_call. If the arguments
+// of `call` stop the receiver from recovering for a member of an intersection,
+// that member doesn't count. The caller frees it with deferred_reify_free.
+static deferred_reification_t* method_of_members(pass_opt_t* opt, ast_t* call,
+  ast_t* lhs, ast_t* typeargs)
+{
+  switch(ast_id(lhs))
+  {
+    case TK_NEWREF:
+    case TK_NEWBEREF:
+    case TK_NEWAPP:
+    case TK_FUNREF:
+    case TK_BEREF:
+    case TK_FUNAPP:
+    case TK_BEAPP:
+    case TK_FUNCHAIN:
+    case TK_BECHAIN:
+      break;
+
+    default:
+      return NULL;
+  }
+
+  AST_GET_CHILDREN(lhs, receiver, id);
+
+  if(ast_id(id) != TK_ID)
+    return NULL;
+
+  ast_t* r_type = ast_type(receiver);
+
+  if((r_type == NULL) || is_typecheck_error(r_type) ||
+    (ast_id(r_type) == TK_NOMINAL))
+    return NULL;
+
+  // `x.f[U8]` has no arguments of its own to check.
+  return lookup_called(opt, (ast_id(call) == TK_CALL) ? call : NULL, lhs,
+    r_type, ast_name(id), typeargs, false, true);
+}
+
+// Whether an argument can give a type parameter of `method`, or of a method
+// that it has types from, a type argument.
+static bool members_have_bindable_param(pass_opt_t* opt,
+  deferred_reification_t* method)
+{
+  ast_t* own = deferred_reify_own_def(method, opt);
+  bool bindable = has_bindable_param(ast_childidx(own, 3),
+    ast_childidx(own, 2));
+  ast_free_unattached(own);
+
+  for(deferred_other_t* o = method->others; !bindable && (o != NULL);
+    o = o->next)
+    bindable = members_have_bindable_param(opt, o->method);
+
+  return bindable;
+}
+
+// Whether the type arguments of a call on `lhs` come from its arguments. The
+// type `(T | U8)` of a parameter joined from two members binds nothing, but the
+// T of one member does.
+static bool call_infers_typeargs(pass_opt_t* opt, ast_t* lhs)
+{
+  AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params);
+
+  if(ast_id(typeparams) != TK_TYPEPARAMS)
+    return false;
+
+  if(has_bindable_param(params, typeparams))
+    return true;
+
+  deferred_reification_t* method = method_of_members(opt, ast_parent(lhs), lhs,
+    NULL);
+
+  if(method == NULL)
+    return false;
+
+  bool bindable = (method->others != NULL) &&
+    members_have_bindable_param(opt, method);
+  deferred_reify_free(method);
+  return bindable;
+}
+
+// How to work out the type arguments of a call on a receiver with several
+// members.
+typedef struct member_typeargs_t
+{
+  ast_t* call;
+  // The type arguments that the call writes, or NULL.
+  ast_t* written;
+  // Whether to infer type arguments from the arguments, and not use defaults.
+  ast_t* positional;
+  const infer_names_t* names;
+  // The type arguments of two members that aren't the same type.
+  ast_t* conflict[2];
+} member_typeargs_t;
+
+// Moves each argument that `call` still passes by name to the position that it
+// has in `params`, if that's free.
+static void lend_named_args(ast_t* call, ast_t* params)
+{
+  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+
+  for(ast_t* named = ast_child(namedargs); named != NULL;
+    named = ast_sibling(named))
+  {
+    ast_t* slot = ast_child(positional);
+
+    for(ast_t* param = ast_child(params); (param != NULL) && (slot != NULL);
+      param = ast_sibling(param))
+    {
+      if((ast_name(ast_child(param)) == ast_name(ast_child(named))) &&
+        (ast_id(slot) == TK_NONE))
+      {
+        ast_t* id = ast_pop(named);
+        ast_t* arg = ast_pop(named);
+        ast_append(named, id);
+        ast_replace(&slot, arg);
+        break;
+      }
+
+      slot = ast_sibling(slot);
+    }
+  }
+}
+
+// Undoes lend_named_args.
+static void return_named_args(ast_t* call, ast_t* params)
+{
+  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+
+  for(ast_t* named = ast_child(namedargs); named != NULL;
+    named = ast_sibling(named))
+  {
+    if(ast_childcount(named) == 2)
+      continue;
+
+    ast_t* slot = ast_child(positional);
+    ast_t* param = ast_child(params);
+
+    while(ast_name(ast_child(param)) != ast_name(ast_child(named)))
+    {
+      param = ast_sibling(param);
+      slot = ast_sibling(slot);
+    }
+
+    ast_swap(slot, ast_from(slot, TK_NONE));
+    ast_append(named, slot);
+  }
+}
+
+// infer_typeargs from the arguments of `call`, for a method that has `params`.
+// The names of the arguments can stand for other parameters in the method of
+// another member.
+static ast_t* infer_from_args(pass_opt_t* opt, ast_t* typeparams,
+  ast_t* params, ast_t* call, const infer_names_t* names, bool visit_args)
+{
+  bool lent = ast_id(ast_childidx(call, 2)) == TK_NAMEDARGS;
+
+  if(lent)
+    lend_named_args(call, params);
+
+  ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params,
+    ast_childidx(call, 1), lent ? NULL : ast_childidx(call, 2), call, names,
+    visit_args);
+
+  if(lent)
+    return_named_args(call, params);
+
+  return typeargs;
+}
+
+static bool report_disputed_name(pass_opt_t* opt, ast_t* call);
+
+// infer_from_args for the signature that the members of the receiver share.
+// They can still have other names. If they do, this doesn't visit an argument
+// that has no type yet, as in find_members_typeargs.
+static ast_t* infer_from_shared(pass_opt_t* opt, ast_t* typeparams,
+  ast_t* params, ast_t* call, const infer_names_t* names, bool visit_args)
+{
+  if(ast_id(ast_childidx(call, 2)) != TK_NAMEDARGS)
+    return infer_from_args(opt, typeparams, params, call, names, visit_args);
+
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  ast_t* typeargs = infer_from_args(opt, typeparams, params, call, names,
+    false);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+
+  if((typeargs != NULL) || report_disputed_name(opt, call))
+    return typeargs;
+
+  return infer_from_args(opt, typeparams, params, call, names, visit_args);
+}
+
+static ast_t* typeargs_of_method(pass_opt_t* opt, member_typeargs_t* m,
+  deferred_reification_t* method)
+{
+  ast_t* own = deferred_reify_own_def(method, opt);
+  ast_t* typeparams = ast_childidx(own, 2);
+  ast_t* params = ast_childidx(own, 3);
+  ast_t* typeargs;
+  bool ok = true;
+
+  if((m->positional != NULL) && has_bindable_param(params, typeparams))
+  {
+    typeargs = infer_from_args(opt, typeparams, params, m->call, m->names,
+      false);
+    ok = typeargs != NULL;
+  } else {
+    typeargs = (m->written != NULL) ? ast_dup(m->written) :
+      ast_from(m->call, TK_TYPEARGS);
+    ok = add_default_typeargs(opt, typeparams, typeargs);
+  }
+
+  ok = ok && check_constraints(m->call, typeparams, typeargs, true, opt);
+  ast_free_unattached(own);
+
+  if(!ok)
+  {
+    ast_free_unattached(typeargs);
+    return NULL;
+  }
+
+  return typeargs;
+}
+
+// The type arguments that all members of `method` agree on, or NULL. Each
+// member of a union has to have some. A member of an intersection that has none
+// doesn't count if another one has. The caller owns the result.
+static ast_t* typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
+  deferred_reification_t* method)
+{
+  ast_t* typeargs = typeargs_of_method(opt, m, method);
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    // The union can be a member of an intersection with the others after it.
+    if((typeargs == NULL) && (o->members_of == TK_UNIONTYPE))
+      continue;
+
+    ast_t* other = typeargs_of_members(opt, m, o->method);
+
+    if(m->conflict[0] != NULL)
+    {
+      ast_free_unattached(typeargs);
+      return NULL;
+    }
+
+    if(other == NULL)
+    {
+      if(o->members_of == TK_UNIONTYPE)
+      {
+        ast_free_unattached(typeargs);
+        typeargs = NULL;
+      }
+
+      continue;
+    }
+
+    if(typeargs == NULL)
+    {
+      typeargs = other;
+      continue;
+    }
+
+    ast_t* a = ast_child(typeargs);
+    ast_t* b = ast_child(other);
+
+    while((a != NULL) && (b != NULL) && is_eqtype_exact(a, b, NULL, opt))
+    {
+      a = ast_sibling(a);
+      b = ast_sibling(b);
+    }
+
+    if((a != NULL) && (b != NULL))
+    {
+      m->conflict[0] = ast_dup(a);
+      m->conflict[1] = ast_dup(b);
+      ast_free_unattached(typeargs);
+      ast_free_unattached(other);
+      return NULL;
+    }
+
+    ast_free_unattached(other);
+  }
+
+  return typeargs;
+}
+
+// typeargs_of_members, without errors.
+static ast_t* try_typeargs_of_members(pass_opt_t* opt, member_typeargs_t* m,
+  deferred_reification_t* method)
+{
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  ast_t* typeargs = typeargs_of_members(opt, m, method);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+  return typeargs;
+}
+
+bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
+  ast_t* written, ast_t* positional, const infer_names_t* names,
+  bool visit_args, ast_t** typeargs)
+{
+  *typeargs = NULL;
+  deferred_reification_t* method = method_of_members(opt, call, lhs, NULL);
+
+  if(method == NULL)
+    return true;
+
+  if(method->others == NULL)
+  {
+    deferred_reify_free(method);
+    return true;
+  }
+
+  // An argument is still named if the members don't agree on a name. Then
+  // the order of the members decides which parameter gives a type to an
+  // argument that has none yet.
+  bool disputed = (positional != NULL) &&
+    (ast_id(ast_childidx(call, 2)) == TK_NAMEDARGS);
+
+  member_typeargs_t m = {call, written, positional, names, {NULL, NULL}};
+  *typeargs = try_typeargs_of_members(opt, &m, method);
+
+  if((*typeargs == NULL) && (m.conflict[0] == NULL) && visit_args && !disputed)
+  {
+    // An argument without a type can be what's missing. Visiting it reports its
+    // errors, so do that only once.
+    AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params);
+    ast_t* joined = infer_from_args(opt, typeparams, params, call, names,
+      true);
+
+    if(joined == NULL)
+    {
+      deferred_reify_free(method);
+      return false;
+    }
+
+    ast_free_unattached(joined);
+    *typeargs = try_typeargs_of_members(opt, &m, method);
+  }
+
+  if(m.conflict[0] != NULL)
+  {
+    ast_error(opt->check.errors, call, "the '%s' methods of %s need different "
+      "type arguments: %s and %s", ast_name(ast_childidx(lhs, 1)),
+      ast_print_type(ast_type(ast_child(lhs)), opt->strtab),
+      ast_print_type(m.conflict[0], opt->strtab),
+      ast_print_type(m.conflict[1], opt->strtab));
+    ast_error_continue(opt->check.errors, call,
+      "write the type arguments to choose one");
+    ast_free_unattached(m.conflict[0]);
+    ast_free_unattached(m.conflict[1]);
+  } else if((*typeargs == NULL) &&
+    !(disputed && report_disputed_name(opt, call))) {
+    // Again, for the errors.
+    typeargs_of_members(opt, &m, method);
+  }
+
+  deferred_reify_free(method);
+
+  if(*typeargs == NULL)
+    return false;
+
+  method = method_of_members(opt, call, lhs, *typeargs);
+
+  if(method != NULL)
+  {
+    ast_t* type = signature_of(opt, method);
+
+    if(ast_id(method->ast) == TK_NEW)
+    {
+      // As in method_access, this makes an object of the receiver's type.
+      ast_t* result = ast_childidx(type, 3);
+      ast_replace(&result, typeparam_constructor_result(
+        ast_type(ast_child(lhs)), ast_id(ast_child(type)), lhs));
+    }
+
+    ast_settype(lhs, type);
+    deferred_reify_free(method);
+  }
+
+  return true;
+}
+
 bool method_check_type_params(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* lhs = *astp;
@@ -135,12 +547,24 @@ bool method_check_type_params(pass_opt_t* opt, ast_t** astp)
   if(ast_id(typeparams) == TK_NONE)
     return true;
 
-  BUILD(typeargs, ast_parent(lhs), NODE(TK_TYPEARGS));
+  ast_t* typeargs;
 
-  if(!add_default_typeargs(opt, typeparams, typeargs))
-  {
-    ast_free_unattached(typeargs);
+  if(!find_members_typeargs(opt, ast_parent(lhs), lhs, NULL, NULL, NULL,
+    false, &typeargs))
     return false;
+
+  type = ast_type(lhs);
+  typeparams = ast_childidx(type, 1);
+
+  if(typeargs == NULL)
+  {
+    typeargs = ast_from(ast_parent(lhs), TK_TYPEARGS);
+
+    if(!add_default_typeargs(opt, typeparams, typeargs))
+    {
+      ast_free_unattached(typeargs);
+      return false;
+    }
   }
 
   if(!check_method_typeargs(opt, lhs, typeargs))
@@ -213,8 +637,10 @@ bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
   return true;
 }
 
+static bool place_args_to_infer(pass_opt_t* opt, ast_t* call, ast_t* params);
+
 static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp,
-  ast_t* positional, ast_t* namedargs)
+  ast_t* positional)
 {
   ast_t* lhs = *astp;
   ast_t* type = ast_type(lhs);
@@ -230,16 +656,27 @@ static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp,
 
   AST_GET_CHILDREN(type, cap, tp_node, params, result);
 
-  if(!normalise_args(opt, params, positional, namedargs))
+  ast_t* call = ast_parent(lhs);
+
+  if(!place_args_to_infer(opt, call, params))
     return false;
 
   ast_t* method_name = ast_childidx(lhs, 1);
-  const char* callee_name = (method_name != NULL && ast_id(method_name) == TK_ID)
-    ? ast_name(method_name) : "apply";
+  const char* callee_name =
+    (method_name != NULL && ast_id(method_name) == TK_ID) ?
+    ast_name(method_name) : "apply";
   infer_names_t names = {.method = callee_name, .owner = callee_name};
 
-  ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    namedargs, ast_parent(lhs), &names, false);
+  ast_t* typeargs;
+
+  if(!find_members_typeargs(opt, call, lhs, NULL, positional, &names, false,
+    &typeargs))
+    return false;
+
+  typeparams = ast_childidx(ast_type(lhs), 1);
+
+  if(typeargs == NULL)
+    typeargs = infer_from_shared(opt, typeparams, params, call, &names, false);
 
   if(typeargs == NULL)
     return false;
@@ -281,10 +718,10 @@ static ast_t* method_receiver_type(ast_t* method)
   return ast_type(method_receiver(method));
 }
 
-// The type that a method is called on when `lhs` refers to it through a receiver
-// of type `type`. A partial application calls the method on a field that holds
-// an alias of the receiver. Returns `type`, a new type, or NULL if the alias has
-// no type.
+// The type that a method is called on when `lhs` refers to it through a
+// receiver of type `type`. A partial application calls the method on a field
+// that holds an alias of the receiver. Returns `type`, a new type, or NULL if
+// the alias has no type.
 static ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
 {
   return (ast_id(lhs) == TK_FUNAPP) ? alias(type, opt) : type;
@@ -298,39 +735,148 @@ static ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
 static bool args_safe_to_recover(pass_opt_t* opt, ast_t* positional,
   ast_t* receiver_type, bool all);
 
-static bool result_safe_to_recover(pass_opt_t* opt, ast_t* lhs,
-  ast_t* receiver_type, ast_t* result);
-
 static bool recover_allows_method(pass_opt_t* opt, ast_t* call, token_id cap,
   ast_t* result, bool all);
 
-// Whether one of `params` has one of `typeparams` in a position that inference
-// can use.
-static bool has_bindable_param(ast_t* params, ast_t* typeparams)
+// Whether the receiver of `call` has the capability to run `m`. If the receiver
+// has to recover for that, the arguments that have a type of their own, and the
+// result, have to allow it. An object of a union can run any member's method,
+// so there they don't rule one out.
+static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m)
 {
-  for(ast_t* param = ast_child(params); param != NULL;
-    param = ast_sibling(param))
+  // A constructor, a behaviour and a bare function need no capability.
+  if(!method_checks_receiver(m->method))
+    return true;
+
+  ast_t* lhs = ast_child(call);
+
+  // `called_on` has the union's member too.
+  bool in_union = astlist_next(m->called_on) != NULL;
+  ast_t* fun = deferred_reify_method_def(m->reify, m->method, opt);
+  bool ok = false;
+
+  for(astlist_t* t = m->called_on; !ok && (t != NULL); t = astlist_next(t))
   {
-    if(infer_bindable_position(ast_childidx(param, 1), typeparams))
-      return true;
+    ast_t* type = astlist_data(t);
+    ast_t* r_type = called_receiver_type(opt, lhs, type);
+
+    ok = (r_type == NULL) || (in_union ?
+      receiver_type_may_call(opt, call, lhs, r_type, ast_id(ast_child(fun)),
+        true) :
+      call_may_use_method(opt, call, r_type, fun, method_ref_typeargs(lhs)));
+
+    if(r_type != type)
+      ast_free_unattached(r_type);
   }
 
-  return false;
+  ast_free_unattached(fun);
+  return ok;
 }
 
-// The name that apply_named_args left for the argument at `position`, or NULL.
-static const char* disputed_name(ast_t* namedargs, size_t position)
+// The methods that `call` can run, NULL if its receiver can't have several
+// members. With `fits`, only those that its type arguments fit. The caller
+// frees the list with astlist_free.
+static astlist_t* runnable_methods(pass_opt_t* opt, ast_t* call, bool fits)
 {
-  for(ast_t* index = ast_child(namedargs); index != NULL;
-    index = ast_sibling(index))
-  {
-    ast_t* namedarg = ast_child(index);
+  ast_t* lhs = ast_child(call);
 
-    if((namedarg != NULL) && (ast_int(index)->low == position))
-      return ast_name(ast_child(namedarg));
+  switch(ast_id(lhs))
+  {
+    case TK_NEWREF:
+    case TK_NEWBEREF:
+    case TK_NEWAPP:
+    case TK_FUNREF:
+    case TK_BEREF:
+    case TK_FUNAPP:
+    case TK_BEAPP:
+    case TK_FUNCHAIN:
+    case TK_BECHAIN:
+      break;
+
+    default:
+      // The method isn't looked up yet. This is a constructor of a concrete
+      // type.
+      return NULL;
   }
 
-  return NULL;
+  ast_t* method = method_ref_unqualified(lhs);
+  AST_GET_CHILDREN(method, receiver, id);
+  ast_t* r_type = ast_type(receiver);
+
+  if((r_type == NULL) || is_typecheck_error(r_type) ||
+    (ast_id(r_type) == TK_NOMINAL))
+    return NULL;
+
+  ast_t* typeargs = method_ref_typeargs(lhs);
+  size_t count = ast_childcount((typeargs != NULL) ? typeargs :
+    ast_childidx(ast_type(lhs), 1));
+  found_method_t* found = lookup_methods(opt, method, r_type, ast_name(id),
+    typeargs, (fits && (typeargs != NULL)) ? count : 0);
+  astlist_t* methods = NULL;
+
+  for(found_method_t* m = found; m != NULL; m = m->next)
+  {
+    if((!fits || (ast_childcount(ast_childidx(m->method, 2)) == count)) &&
+      call_may_run(opt, call, m))
+      methods = astlist_append(methods, m->method);
+  }
+
+  found_method_free(found);
+  return methods;
+}
+
+// The methods that `call` gets its signature from, as in runnable_methods.
+static astlist_t* called_methods(pass_opt_t* opt, ast_t* call)
+{
+  return runnable_methods(opt, call, true);
+}
+
+// Whether all of the methods that `call` can run have the same number of type
+// parameters, or of parameters if `typeparams` is false. Reports an error if
+// they don't.
+static bool methods_agree_on_count(pass_opt_t* opt, ast_t* call,
+  bool typeparams)
+{
+  ast_t* method = method_ref_unqualified(ast_child(call));
+  ast_t* r_type = ast_type(ast_child(method));
+
+  // Finding the methods can take long, so only do that when it matters.
+  if((r_type == NULL) || is_typecheck_error(r_type) ||
+    !lookup_counts_differ(r_type, ast_name(ast_childidx(method, 1))))
+    return true;
+
+  astlist_t* methods = runnable_methods(opt, call, !typeparams);
+
+  if(methods == NULL)
+    return true;
+
+  size_t index = typeparams ? 2 : 3;
+  ast_t* first = astlist_data(methods);
+
+  for(astlist_t* m = astlist_next(methods); m != NULL; m = astlist_next(m))
+  {
+    ast_t* other = astlist_data(m);
+
+    if(ast_childcount(ast_childidx(first, index)) ==
+      ast_childcount(ast_childidx(other, index)))
+      continue;
+
+    ast_t* lhs = ast_child(call);
+    ast_t* id = ast_childidx(method, 1);
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, id, "can't use '%s' of %s: the '%s' methods don't "
+      "have the same number of %sparameters", ast_name(id),
+      ast_print_type(method_receiver_type(lhs), opt->strtab), ast_name(id),
+      typeparams ? "type " : "");
+    ast_error_frame(&frame, first, "one method is here");
+    ast_error_frame(&frame, other, "another method is here");
+    errorframe_report(&frame, opt->check.errors);
+    astlist_free(methods);
+    return false;
+  }
+
+  astlist_free(methods);
+  return true;
 }
 
 static bool gives_value_of_if(ast_t* expr)
@@ -351,14 +897,15 @@ static bool gives_value_of_if(ast_t* expr)
   }
 }
 
-// Whether the type of `arg` is certain not to depend on the parameter that it's
-// for. `arg` must have a type already.
+// Whether `arg` has a type, and that is certain not to depend on the parameter
+// that `arg` is for.
 static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
 {
-  if(!ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab))
-    return false;
-
   ast_t* type = ast_type(arg);
+
+  if((type == NULL) ||
+    !ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab))
+    return false;
 
   if(is_typecheck_error(type) || !gives_value_of_if(arg))
     return true;
@@ -372,117 +919,6 @@ static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
   return !is_pointer(type) && !is_bare(type, opt);
 }
 
-// The parameter of `method` that would get the argument at `position` of
-// `call`, or NULL if none would.
-static ast_t* param_for_arg(ast_t* call, ast_t* method, size_t position)
-{
-  const char* name = disputed_name(ast_childidx(call, 2), position);
-  ast_t* param = ast_child(ast_childidx(method, 3));
-
-  for(size_t i = 0; (param != NULL) && ((name != NULL) ?
-    (ast_name(ast_child(param)) != name) : (i < position)); i++)
-    param = ast_sibling(param);
-
-  return param;
-}
-
-// Copies of the arguments of `call`, in the positions that `method` has for
-// them. Leaves out an argument without a type of its own, and one that `method`
-// has no parameter for. literals_rule_out checks the literals. The caller
-// frees the copies.
-static ast_t* args_for_method(pass_opt_t* opt, ast_t* call, ast_t* method)
-{
-  AST_GET_CHILDREN(call, lhs, positional);
-  ast_t* params = ast_childidx(method, 3);
-  ast_t* args = ast_from(positional, TK_POSITIONALARGS);
-
-  for(ast_t* param = ast_child(params); param != NULL;
-    param = ast_sibling(param))
-    ast_append(args, ast_from(positional, TK_NONE));
-
-  size_t position = 0;
-
-  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
-  {
-    if(arg_has_own_type(opt, arg))
-    {
-      ast_t* param = param_for_arg(call, method, position);
-      ast_t* slot = (param != NULL) ? ast_childidx(args, ast_index(param)) :
-        NULL;
-
-      if((slot != NULL) && (ast_id(slot) == TK_NONE))
-        ast_replace(&slot, ast_dup(arg));
-    }
-
-    position++;
-  }
-
-  return args;
-}
-
-// Applies type arguments to `*type`, the function type of a method: the ones
-// that `call` has if that method is the only one that it can run. `args` is
-// from args_for_method. Returns false if the method accepts none. If the type
-// arguments aren't certain, returns true and leaves `*type` generic.
-static bool apply_typeargs_alone(pass_opt_t* opt, ast_t* call, ast_t** type,
-  ast_t* args)
-{
-  AST_GET_CHILDREN(*type, cap, typeparams, params);
-
-  if(ast_id(typeparams) == TK_NONE)
-    return true;
-
-  ast_t* call_typeargs = method_ref_typeargs(ast_child(call));
-  size_t written = written_typeargs(call_typeargs);
-  ast_t* typeargs;
-
-  if((written == 0) && has_bindable_param(params, typeparams))
-  {
-    ast_t* param = ast_child(params);
-
-    for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
-    {
-      if((ast_id(arg) == TK_NONE) &&
-        infer_uses_arg(ast_childidx(param, 1), typeparams))
-        return true;
-
-      param = ast_sibling(param);
-    }
-
-    infer_names_t names = {.method = "", .owner = ""};
-    typeargs = infer_typeargs(opt, typeparams, NULL, params, args, NULL, call,
-      &names, false);
-
-    if(typeargs == NULL)
-      return false;
-  } else {
-    typeargs = ast_from(call, TK_TYPEARGS);
-
-    for(size_t i = 0; i < written; i++)
-      ast_append(typeargs, ast_childidx(call_typeargs, i));
-
-    if(!add_default_typeargs(opt, typeparams, typeargs))
-    {
-      ast_free_unattached(typeargs);
-      return false;
-    }
-  }
-
-  bool ok = check_constraints(NULL, typeparams, typeargs, false, opt);
-
-  if(ok)
-  {
-    ast_t* r_type = reify(*type, typeparams, typeargs, opt, true);
-    ast_free_unattached(*type);
-    *type = r_type;
-    typeparams = ast_childidx(r_type, 1);
-    ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
-  }
-
-  ast_free_unattached(typeargs);
-  return ok;
-}
-
 // Whether `arg` fits a parameter of type `p_type`. Sets `*required` to the type
 // that the parameter requires, or to NULL if that isn't legal. Sets
 // `*recovered` to the type that `arg` can be recovered to for it, or to NULL.
@@ -494,234 +930,29 @@ static bool arg_fits_param(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
   *recovered = NULL;
 
   if(*required == NULL)
-    return false;
+  {
+    if(ast_id(p_type) != TK_ISECTTYPE)
+      return false;
+
+    // The members of a union can take types that no value has together, such
+    // as a ref and a val. An iso^ still fits both.
+    bool fits = true;
+
+    for(ast_t* child = ast_child(p_type); fits && (child != NULL);
+      child = ast_sibling(child))
+    {
+      ast_free_unattached(*required);
+      ast_free_unattached(*recovered);
+      fits = arg_fits_param(opt, arg, child, is_bare, required, recovered,
+        errorf);
+    }
+
+    return fits;
+  }
 
   *recovered = recovered_newref_type(*required, arg, opt);
   return value_type_fits((*recovered != NULL) ? *recovered : ast_type(arg),
     *required, is_bare, errorf, opt);
-}
-
-// Whether `args`, from args_for_method, fit the parameters of the function type
-// `type`. If `type` is generic, the ones for a parameter whose type depends on
-// a type argument do.
-static bool args_fit(pass_opt_t* opt, ast_t* type, ast_t* args)
-{
-  AST_GET_CHILDREN(type, cap, typeparams, params);
-  ast_t* param = ast_child(params);
-  bool ok = true;
-
-  for(ast_t* arg = ast_child(args); ok && (arg != NULL); arg = ast_sibling(arg))
-  {
-    ast_t* p_type = ast_childidx(param, 1);
-
-    if((ast_id(arg) != TK_NONE) && !is_typecheck_error(ast_type(arg)) &&
-      !type_mentions_typeparams(p_type, typeparams))
-    {
-      ast_t* required;
-      ast_t* recovered;
-      ok = arg_fits_param(opt, arg, p_type,
-        ast_id(cap) == TK_AT, &required, &recovered, NULL) ||
-        (required == NULL);
-      ast_free_unattached(required);
-      ast_free_unattached(recovered);
-    }
-
-    param = ast_sibling(param);
-  }
-
-  return ok;
-}
-
-// Whether `m` might accept the arguments of `call`, if it's the only method
-// that the call can run. The arguments must have types. Sets `*result` to the
-// type of the method's result then, or to NULL if that depends on type
-// arguments that aren't certain. The caller frees it with ast_free_unattached.
-static bool method_may_accept_args(pass_opt_t* opt, ast_t* call,
-  found_method_t* m, ast_t** result)
-{
-  *result = NULL;
-  ast_t* args = args_for_method(opt, call, m->method);
-  errors_t* errors = opt->check.errors;
-  opt->check.errors = errors_alloc();
-
-  ast_t* fun = deferred_reify_method_def(m->reify, m->method, opt);
-  ast_t* type = type_for_fun(fun, m->method);
-  ast_free_unattached(fun);
-
-  bool ok = apply_typeargs_alone(opt, call, &type, args);
-
-  if(ok)
-  {
-    ok = args_fit(opt, type, args);
-    ast_t* r_type = ast_childidx(type, 3);
-
-    if(!type_mentions_typeparams(r_type, ast_childidx(type, 1)))
-      *result = ast_dup(r_type);
-  }
-
-  ast_free_unattached(type);
-  ast_free_unattached(args);
-  errors_free(opt->check.errors);
-  opt->check.errors = errors;
-  return ok;
-}
-
-// Whether a literal argument of `call` can't get a type that fits the parameter
-// of `m` that it's for. The literals must not have a type yet: they get one
-// from the method that the call resolved to. False for a method on a union, for
-// the same reason as in call_may_run.
-static bool literals_rule_out(pass_opt_t* opt, ast_t* call, found_method_t* m)
-{
-  if(astlist_next(m->called_on) != NULL)
-    return false;
-
-  ast_t* fun = deferred_reify_method_def(m->reify, m->method, opt);
-  AST_GET_CHILDREN(fun, cap, id, typeparams, params);
-  bool ruled_out = false;
-  size_t position = 0;
-
-  for(ast_t* arg = ast_child(ast_childidx(call, 1));
-    !ruled_out && (arg != NULL); arg = ast_sibling(arg))
-  {
-    ast_t* param = param_for_arg(call, m->method, position++);
-
-    if((param == NULL) || (ast_id(arg) == TK_NONE))
-      continue;
-
-    ast_t* p_type = ast_childidx(ast_childidx(params, ast_index(param)), 1);
-    ruled_out = !type_mentions_typeparams(p_type, typeparams) &&
-      !literal_may_fit_type(arg, p_type, opt);
-  }
-
-  ast_free_unattached(fun);
-  return ruled_out;
-}
-
-// Removes each method from `*methods` that literals_rule_out is true for.
-static void rule_out_by_literals(pass_opt_t* opt, ast_t* call,
-  found_method_t** methods)
-{
-  found_method_t** link = methods;
-
-  while(*link != NULL)
-  {
-    found_method_t* m = *link;
-
-    if(!literals_rule_out(opt, call, m))
-    {
-      link = &m->next;
-      continue;
-    }
-
-    *link = m->next;
-    m->next = NULL;
-    found_method_free(m);
-  }
-}
-
-// Whether `call` might run `m` on its receiver. Without `typed`, only the
-// receiver's capability can rule `m` out. With `typed`, so can the arguments,
-// the result, and the rule about receivers from outside a recover expression,
-// and the arguments must have types. On a union, `typed` has no effect: the
-// call uses types joined from the members' methods, and the object can run a
-// method with other types.
-static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m,
-  bool typed)
-{
-  AST_GET_CHILDREN(call, lhs, positional);
-  ast_t* result = NULL;
-
-  // `called_on` has the union's member too.
-  if(astlist_next(m->called_on) != NULL)
-    typed = false;
-
-  bool ok = !typed || method_may_accept_args(opt, call, m, &result);
-
-  // A constructor, a behaviour and a bare function need no capability.
-  if(ok && method_checks_receiver(m->method))
-  {
-    token_id cap = ast_id(ast_child(m->method));
-    ok = false;
-
-    // A partial application inside an iftype can store an argument as the type
-    // of its parameter (plan_partial_capture), and that can be safe when the
-    // argument's own type isn't.
-    bool check_args = typed && ((ast_id(lhs) != TK_FUNAPP) ||
-      (typeparam_then_iftype(call, NULL) == NULL));
-
-    for(astlist_t* t = m->called_on; !ok && (t != NULL); t = astlist_next(t))
-    {
-      ast_t* type = astlist_data(t);
-      ast_t* r_type = called_receiver_type(opt, lhs, type);
-
-      ok = (r_type == NULL) ||
-        receiver_type_may_call(opt, call, lhs, r_type, cap,
-          (!check_args ||
-          args_safe_to_recover(opt, positional, r_type, false)) &&
-          ((result == NULL) ||
-          result_safe_to_recover(opt, lhs, r_type, result)));
-
-      if(r_type != type)
-        ast_free_unattached(r_type);
-    }
-
-    ok = ok &&
-      (!typed || recover_allows_method(opt, call, cap, result, false));
-  }
-
-  ast_free_unattached(result);
-  return ok;
-}
-
-// The methods that have to agree on a parameter's name before `call` can use
-// it. NULL when the receiver is a single nominal type, or when the method isn't
-// looked up yet. Free the list with found_method_free.
-static found_method_t* methods_naming_params(pass_opt_t* opt, ast_t* call)
-{
-  ast_t* lhs = ast_child(call);
-
-  switch(ast_id(lhs))
-  {
-    case TK_NEWREF:
-    case TK_NEWBEREF:
-    case TK_NEWAPP:
-    case TK_BEREF:
-    case TK_BEAPP:
-    case TK_BECHAIN:
-    case TK_FUNREF:
-    case TK_FUNAPP:
-    case TK_FUNCHAIN:
-      break;
-
-    case TK_TYPEREF:
-    case TK_DOT:
-    case TK_TILDE:
-    case TK_QUALIFY:
-      // The method isn't looked up yet. This is a constructor of a concrete
-      // type, so no other method has to agree.
-      return NULL;
-
-    default:
-      pony_assert(0);
-      return NULL;
-  }
-
-  ast_t* method = method_ref_unqualified(lhs);
-  AST_GET_CHILDREN(method, receiver, id);
-  ast_t* r_type = ast_type(receiver);
-
-  if(ast_id(r_type) == TK_NOMINAL)
-    return NULL;
-
-  ast_t* typeargs = method_ref_typeargs(lhs);
-  found_method_t* methods = lookup_methods(opt, method, r_type, ast_name(id),
-    typeargs, written_typeargs(typeargs));
-
-  // `lhs` was looked up on the same type, so there's at least one. An empty
-  // list would let every name through.
-  pony_assert(methods != NULL);
-
-  return methods;
 }
 
 // The parameter that stops `method` from taking the argument named `name` as
@@ -744,31 +975,59 @@ static ast_t* conflicting_param(ast_t* method, const char* name, size_t index)
   return NULL;
 }
 
-// Whether a method in `methods` has a parameter named `name`.
-static bool any_method_has_param(found_method_t* methods, const char* name)
+// The position of the parameter named `name` in `method`, or -1.
+static int find_param_index(ast_t* method, const char* name)
 {
-  for(found_method_t* m = methods; m != NULL; m = m->next)
+  int index = 0;
+
+  for(ast_t* param = ast_child(ast_childidx(method, 3)); param != NULL;
+    param = ast_sibling(param))
   {
-    for(ast_t* param = ast_child(ast_childidx(m->method, 3)); param != NULL;
-      param = ast_sibling(param))
-    {
-      if(ast_name(ast_child(param)) == name)
-        return true;
-    }
+    if(ast_name(ast_child(param)) == name)
+      return index;
+
+    index++;
   }
 
-  return false;
+  return -1;
 }
 
-// Whether no method in `methods` that `call` might run has a parameter that
-// conflicts with `name` at `index`. `typed` is as in call_may_run.
-static bool methods_agree_on_param(pass_opt_t* opt, ast_t* call,
-  found_method_t* methods, const char* name, size_t index, bool typed)
+// The position of the parameter named `name` in the first of `methods` that has
+// one, or -1.
+static int first_param_index(astlist_t* methods, const char* name)
 {
-  for(found_method_t* m = methods; m != NULL; m = m->next)
+  int index = -1;
+
+  for(astlist_t* m = methods; (index < 0) && (m != NULL); m = astlist_next(m))
+    index = find_param_index(astlist_data(m), name);
+
+  return index;
+}
+
+// Whether none of `methods` has a parameter that conflicts with `name` at
+// `index`.
+static bool methods_agree_on_param(astlist_t* methods, const char* name,
+  size_t index)
+{
+  for(astlist_t* m = methods; m != NULL; m = astlist_next(m))
   {
-    if((conflicting_param(m->method, name, index) != NULL) &&
-      call_may_run(opt, call, m, typed))
+    if(conflicting_param(astlist_data(m), name, index) != NULL)
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `methods` agree on the parameter for each name in `namedargs`. A name
+// that none of them has is not a disagreement.
+static bool methods_agree_on_names(astlist_t* methods, ast_t* namedargs)
+{
+  for(ast_t* arg = ast_child(namedargs); arg != NULL; arg = ast_sibling(arg))
+  {
+    const char* name = ast_name(ast_child(arg));
+    int index = first_param_index(methods, name);
+
+    if((index >= 0) && !methods_agree_on_param(methods, name, (size_t)index))
       return false;
   }
 
@@ -792,11 +1051,10 @@ static bool param_already_shown(astlist_t* shown, ast_t* param_id)
   return false;
 }
 
-// Report that the methods don't agree on the parameter for `namedarg`. `index`
-// is its position in the method that the call resolved to. `typed` is as in
-// call_may_run.
+// Report that `methods` don't agree on the parameter for `namedarg`. `index` is
+// its position in the first one that has it.
 static void named_arg_error(pass_opt_t* opt, ast_t* call, ast_t* namedarg,
-  found_method_t* methods, size_t index, bool typed)
+  astlist_t* methods, size_t index)
 {
   ast_t* arg_id = ast_child(namedarg);
   const char* name = ast_name(arg_id);
@@ -816,11 +1074,11 @@ static void named_arg_error(pass_opt_t* opt, ast_t* call, ast_t* namedarg,
       "parameter has that name", name,
       ast_name(ast_childidx(method, 1)), type);
 
-  for(found_method_t* m = methods; m != NULL; m = m->next)
+  for(astlist_t* m = methods; m != NULL; m = astlist_next(m))
   {
-    ast_t* param = conflicting_param(m->method, name, index);
+    ast_t* param = conflicting_param(astlist_data(m), name, index);
 
-    if((param == NULL) || !call_may_run(opt, call, m, typed))
+    if(param == NULL)
       continue;
 
     ast_t* param_id = ast_child(param);
@@ -869,80 +1127,11 @@ static void drop_argorder_in_order(ast_t* argorder)
   ast_setid(argorder, TK_NONE);
 }
 
-static bool has_disputed_name(ast_t* namedargs)
-{
-  if(ast_id(namedargs) != TK_ARGORDER)
-    return false;
-
-  for(ast_t* index = ast_child(namedargs); index != NULL;
-    index = ast_sibling(index))
-  {
-    if(ast_child(index) != NULL)
-      return true;
-  }
-
-  return false;
-}
-
-// Decide on the names that apply_named_args left on `namedargs`, now that the
-// arguments have types. `methods` is from methods_naming_params, without the
-// ones that the literal arguments rule out.
-static bool check_disputed_names(pass_opt_t* opt, ast_t* call,
-  ast_t* namedargs, found_method_t* methods)
-{
-  if(!has_disputed_name(namedargs))
-    return true;
-
-  bool ok = true;
-
-  for(ast_t* index = ast_child(namedargs); ok && (index != NULL);
-    index = ast_sibling(index))
-  {
-    ast_t* namedarg = ast_child(index);
-
-    if(namedarg == NULL)
-      continue;
-
-    size_t param_index = (size_t)ast_int(index)->low;
-
-    if(!methods_agree_on_param(opt, call, methods,
-      ast_name(ast_child(namedarg)), param_index, true))
-    {
-      named_arg_error(opt, call, namedarg, methods, param_index, true);
-      ok = false;
-    }
-  }
-
-  return ok;
-}
-
-// Removes the names that apply_named_args left on `namedargs`. call_may_run
-// needs them all to know which parameter of a method each argument is for.
-static void drop_disputed_names(ast_t* namedargs)
-{
-  if(ast_id(namedargs) != TK_ARGORDER)
-    return;
-
-  bool dropped = false;
-
-  for(ast_t* index = ast_child(namedargs); index != NULL;
-    index = ast_sibling(index))
-  {
-    ast_t* namedarg = ast_pop(index);
-    dropped = dropped || (namedarg != NULL);
-    ast_free(namedarg);
-  }
-
-  if(dropped)
-    drop_argorder_in_order(namedargs);
-}
-
-// Moves the named arguments to their positions. When the methods that the call
-// might run don't agree on a name, the call can still be valid: the types of
-// the arguments can rule out some of those methods. The name then stays below
-// the argument's TK_ARGINDEX until drop_disputed_names.
+// Moves the named arguments to their positions. `methods` are the methods that
+// the call gets its signature from (see called_methods). They all have to have
+// the same parameter for a name.
 static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
-  ast_t* namedargs)
+  ast_t* namedargs, astlist_t* methods)
 {
   if(ast_id(namedargs) != TK_NAMEDARGS)
   {
@@ -964,58 +1153,46 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
   for(size_t i = 0; i < pos_count; i++)
     ast_list_append(order, &order_tail, ast_from_argindex(namedargs, i));
 
-  ast_t* disputed = NULL;
-  size_t disputed_index = 0;
   ast_t* namedarg = ast_child(namedargs);
   ast_t* call = ast_parent(namedargs);
-  found_method_t* methods = methods_naming_params(opt, call);
 
   while(namedarg != NULL)
   {
     AST_GET_CHILDREN(namedarg, arg_id);
 
-    ast_t* param = ast_child(params);
+    ast_t* param = NULL;
     size_t param_index = 0;
 
-    while(param != NULL)
+    if(methods != NULL)
     {
-      AST_GET_CHILDREN(param, param_id);
+      int first = first_param_index(methods, ast_name(arg_id));
 
-      if(ast_name(arg_id) == ast_name(param_id))
-        break;
+      if(first >= 0)
+      {
+        param_index = (size_t)first;
 
-      param = ast_sibling(param);
-      param_index++;
-    }
+        if(!methods_agree_on_param(methods, ast_name(arg_id), param_index))
+        {
+          named_arg_error(opt, call, namedarg, methods, param_index);
+          ast_free_unattached(order);
+          return false;
+        }
 
-    bool agree = (param == NULL) || methods_agree_on_param(opt, call, methods,
-      ast_name(arg_id), param_index, false);
-    ast_t* arg_replace = (param != NULL) ?
-      ast_childidx(positional, param_index) : NULL;
+        param = ast_childidx(params, param_index);
+      }
+    } else {
+      for(param = ast_child(params); param != NULL; param = ast_sibling(param))
+      {
+        if(ast_name(ast_child(param)) == ast_name(arg_id))
+          break;
 
-    if(!agree && (disputed == NULL))
-    {
-      disputed = namedarg;
-      disputed_index = param_index;
-    }
-
-    // This name has no parameter, or its parameter already has an argument. A
-    // name that the methods don't agree on can be the cause, unless no method
-    // has a parameter with this one. Then report the first of those instead.
-    if((disputed != NULL) &&
-      ((param == NULL) ? any_method_has_param(methods, ast_name(arg_id)) :
-        (ast_id(arg_replace) != TK_NONE)))
-    {
-      named_arg_error(opt, call, disputed, methods, disputed_index, false);
-      ast_free_unattached(order);
-      found_method_free(methods);
-      return false;
+        param_index++;
+      }
     }
 
     if(param == NULL)
     {
       ast_free_unattached(order);
-      found_method_free(methods);
 
       if(ast_id(namedarg) == TK_UPDATEARG)
       {
@@ -1045,10 +1222,11 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
       return false;
     }
 
+    ast_t* arg_replace = ast_childidx(positional, param_index);
+
     if(ast_id(arg_replace) != TK_NONE)
     {
       ast_free_unattached(order);
-      found_method_free(methods);
       ast_error(opt->check.errors, arg_id,
         "named argument is already supplied");
       ast_error_continue(opt->check.errors, arg_replace,
@@ -1056,8 +1234,8 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
       return false;
     }
 
-    ast_t* index = ast_from_argindex(namedarg, param_index);
-    ast_list_append(order, &order_tail, index);
+    ast_list_append(order, &order_tail,
+      ast_from_argindex(namedarg, param_index));
 
     // Extract named argument expression to avoid copying it
     ast_t* popped = ast_pop(namedargs);
@@ -1066,19 +1244,10 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
     ast_t* arg = ast_pop(popped);  // Expression
     ast_replace(&arg_replace, arg);
 
-    if(agree)
-    {
-      ast_free(popped_id);
-      ast_free(popped);
-    } else {
-      ast_append(popped, popped_id);
-      ast_append(index, popped);
-    }
-
+    ast_free(popped_id);
+    ast_free(popped);
     namedarg = ast_child(namedargs);
   }
-
-  found_method_free(methods);
 
   // Mutate namedargs in place so callers' pointers to it remain valid.
   ast_setid(namedargs, TK_ARGORDER);
@@ -1089,10 +1258,53 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
 
   ast_free_unattached(order);
 
-  if(disputed == NULL)
-    drop_argorder_in_order(namedargs);
-
+  drop_argorder_in_order(namedargs);
   return true;
+}
+
+// normalise_args for the arguments of `call`, before its type arguments are
+// known. Which members of the receiver count can depend on those. So if the
+// members don't agree on a name, the named arguments stay where they are, and
+// each member infers type arguments with its own names (infer_from_args).
+static bool place_args_to_infer(pass_opt_t* opt, ast_t* call, ast_t* params)
+{
+  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+
+  if(!extend_positional_args(opt, params, positional))
+    return false;
+
+  if(ast_id(namedargs) != TK_NAMEDARGS)
+    return true;
+
+  astlist_t* methods = called_methods(opt, call);
+  bool ok = !methods_agree_on_names(methods, namedargs) ||
+    apply_named_args(opt, params, positional, namedargs, methods);
+  astlist_free(methods);
+  return ok;
+}
+
+// Reports the first of the named arguments of `call` that its methods don't
+// agree on. Returns false if there is none.
+static bool report_disputed_name(pass_opt_t* opt, ast_t* call)
+{
+  ast_t* namedargs = ast_childidx(call, 2);
+  astlist_t* methods = called_methods(opt, call);
+  ast_t* arg = ast_child(namedargs);
+
+  for(; arg != NULL; arg = ast_sibling(arg))
+  {
+    const char* name = ast_name(ast_child(arg));
+    int index = first_param_index(methods, name);
+
+    if((index >= 0) && !methods_agree_on_param(methods, name, (size_t)index))
+    {
+      named_arg_error(opt, call, arg, methods, (size_t)index);
+      break;
+    }
+  }
+
+  astlist_free(methods);
+  return arg != NULL;
 }
 
 bool normalise_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
@@ -1101,7 +1313,7 @@ bool normalise_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
   if(!extend_positional_args(opt, params, positional))
     return false;
 
-  return apply_named_args(opt, params, positional, namedargs);
+  return apply_named_args(opt, params, positional, namedargs, NULL);
 }
 
 #ifndef PONY_NDEBUG
@@ -1241,8 +1453,9 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
   return ast_passes_subtree(argp, opt, PASS_EXPR);
 }
 
-// Whether every argument in `positional` passes `check`. Without `all`, only
-// the ones that have a type of their own count.
+// Whether every argument in `positional`, and each one that the call still
+// passes by name, passes `check`. Without `all`, only the ones that have a type
+// of their own count.
 static bool args_type_safe(pass_opt_t* opt, ast_t* positional,
   value_type_check_t check, ast_t* context, bool all)
 {
@@ -1256,6 +1469,23 @@ static bool args_type_safe(pass_opt_t* opt, ast_t* positional,
 
     if(is_typecheck_error(ast_type(arg)) ||
       !value_type_safe(opt, arg, ast_type(arg), false, check, context))
+      return false;
+  }
+
+  ast_t* namedargs = ast_sibling(positional);
+
+  if(ast_id(namedargs) != TK_NAMEDARGS)
+    return true;
+
+  // These don't have a position yet.
+  for(ast_t* named = ast_child(namedargs); named != NULL;
+    named = ast_sibling(named))
+  {
+    ast_t* arg = ast_childidx(named, 1);
+
+    if((all || arg_has_own_type(opt, arg)) &&
+      (is_typecheck_error(ast_type(arg)) ||
+      !value_type_safe(opt, arg, ast_type(arg), false, check, context)))
       return false;
   }
 
@@ -1496,6 +1726,11 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
 
     ast_t* p_type = ast_childidx(param, 1);
 
+    // The parameter can have a type that the default argument was not checked
+    // against. Errors about a copy are reported where the default is written.
+    bool is_default = ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION,
+      opt->strtab);
+
     if(!coerce_literals(&arg, p_type, opt))
       return false;
 
@@ -1546,6 +1781,10 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
                       ast_print_type(arg_type, opt->strtab));
       ast_error_frame(&frame, param, "parameter type requires %s",
                       ast_print_type(wp_type, opt->strtab));
+
+      if(is_default)
+        ast_error_frame(&frame, ast_parent(positional),
+          "this call uses the default argument");
 
       if (ast_childcount(arg) > 1)
         ast_error_frame(&frame, arg,
@@ -1626,6 +1865,45 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
   // arguments are safe and the result is either safe or unused.
   return result_safe_to_recover(opt, ast, receiver_type, result) &&
     args_safe_to_recover(opt, positional, receiver_type, true);
+}
+
+// The result of `fun`, or NULL if it depends on method type arguments that
+// aren't known yet. `typeargs` has the known ones, or is NULL. The caller frees
+// the result.
+static ast_t* known_result(pass_opt_t* opt, ast_t* fun, ast_t* typeargs)
+{
+  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result);
+
+  if((ast_id(typeparams) == TK_NONE) ||
+    !type_mentions_typeparams(result, typeparams))
+    return ast_dup(result);
+
+  if((typeargs == NULL) ||
+    (ast_childcount(typeparams) != ast_childcount(typeargs)))
+    return NULL;
+
+  return reify(result, typeparams, typeargs, opt, true);
+}
+
+bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
+  ast_t* fun, ast_t* typeargs)
+{
+  AST_GET_CHILDREN(call, lhs, positional);
+  token_id cap = ast_id(ast_child(fun));
+
+  // A partial application inside an iftype can store an argument as the type of
+  // its parameter (plan_partial_capture), and that can be safe when the
+  // argument's own type isn't.
+  bool check_args = (ast_id(lhs) != TK_FUNAPP) ||
+    (typeparam_then_iftype(call, NULL) == NULL);
+  ast_t* result = known_result(opt, fun, typeargs);
+  bool recovers = (!check_args ||
+    args_safe_to_recover(opt, positional, r_type, false)) &&
+    ((result == NULL) || result_safe_to_recover(opt, lhs, r_type, result));
+  bool ok = receiver_type_may_call(opt, call, lhs, r_type, cap, recovers) &&
+    recover_allows_method(opt, call, cap, result, false);
+  ast_free_unattached(result);
+  return ok;
 }
 
 bool is_method_ref(ast_t* ast)
@@ -1930,18 +2208,11 @@ static bool recover_allows_method(pass_opt_t* opt, ast_t* call, token_id cap,
     return true;
 
   AST_GET_CHILDREN(call, lhs, positional);
-  ast_t* receiver = ast_child(lhs);
+  ast_t* receiver = ast_child(method_ref_unqualified(lhs));
 
-  // Dig through function qualification.
-  if((ast_id(receiver) == TK_FUNREF) || (ast_id(receiver) == TK_FUNAPP) ||
-     (ast_id(receiver) == TK_FUNCHAIN))
-    receiver = ast_child(receiver);
-
-  if(is_receiver_safe(&opt->check, receiver, opt))
-    return true;
-
-  return args_type_safe(opt, positional, is_sendable, NULL, all) &&
-    ((result == NULL) || sendable(result, opt));
+  return is_receiver_safe(&opt->check, receiver, opt) ||
+    (args_type_safe(opt, positional, is_sendable, NULL, all) &&
+    ((result == NULL) || sendable(result, opt)));
 }
 
 // Whether the call in `ast` obeys the rule of recover_allows_method.
@@ -2157,6 +2428,57 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   return ok;
 }
 
+// Whether `r_type` is a union, and the method that each member has accepts a
+// receiver of that member's type.
+static bool members_accept_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type, ast_t* positional)
+{
+  if(ast_id(r_type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(r_type);
+    bool ok = (unfolded != NULL) &&
+      members_accept_receiver(opt, ast, lhs, unfolded, positional);
+    ast_free_unattached(unfolded);
+    return ok;
+  }
+
+  if(ast_id(r_type) != TK_UNIONTYPE)
+    return false;
+
+  ast_t* method = method_ref_unqualified(lhs);
+  const char* name = ast_name(ast_childidx(method, 1));
+  bool ok = true;
+
+  for(ast_t* child = ast_child(r_type); ok && (child != NULL);
+    child = ast_sibling(child))
+  {
+    if(members_accept_receiver(opt, ast, lhs, child, positional))
+      continue;
+
+    deferred_reification_t* def = lookup_call(opt, method, child, name,
+      method_ref_typeargs(lhs), false, true);
+
+    if(def == NULL)
+      return false;
+
+    if(method_checks_receiver(def->ast))
+    {
+      ast_t* fun = deferred_reify_method_def(def, def->ast, opt);
+
+      // The result that the call gives has the result of each member, so it can
+      // only leave the receiver if theirs can.
+      ok = receiver_type_may_call(opt, ast, lhs, child,
+        ast_id(ast_child(fun)), receiver_can_recover(opt, lhs, child,
+          positional));
+      ast_free_unattached(fun);
+    }
+
+    deferred_reify_free(def);
+  }
+
+  return ok;
+}
+
 static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
@@ -2179,8 +2501,11 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
-  bool ok = check_receiver_subtype(opt, ast, lhs, effective_r, cap,
-    positional, unaliased_r);
+  bool ok = receiver_type_may_call(opt, ast, lhs, effective_r, ast_id(cap),
+    receiver_can_recover(opt, lhs, effective_r, positional)) ||
+    members_accept_receiver(opt, ast, lhs, effective_r, positional) ||
+    check_receiver_subtype(opt, ast, lhs, effective_r, cap, positional,
+      unaliased_r);
 
   if(effective_r != r_type)
     ast_free_unattached(effective_r);
@@ -2254,29 +2579,140 @@ void drop_default_args(ast_t* method_ref)
   }
 }
 
+// Whether a receiver of this type can need to recover for a call.
+static bool receiver_may_recover(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      switch(type_cap(type))
+      {
+        case TK_REF:
+        case TK_VAL:
+        case TK_BOX:
+        case TK_TAG:
+          return false;
+
+        default:
+          return true;
+      }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(receiver_may_recover(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool result = (unfolded != NULL) && receiver_may_recover(unfolded);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default:
+      return true;
+  }
+}
+
+bool args_can_drop_members(pass_opt_t* opt, ast_t* type)
+{
+  return (opt->check.frame->recover != NULL) || receiver_may_recover(type);
+}
+
+// Until the arguments have types, the signature of `lhs`, the method of `call`,
+// has the types of members that the arguments can rule out. Until the type
+// arguments are known, it has the types of members that don't accept them.
+// Leaves out the members that are now known not to count. Reports an error if
+// the types of the others don't combine.
+static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
+{
+  ast_t* ref = method_ref_unqualified(lhs);
+  AST_GET_CHILDREN(ref, receiver, id);
+
+  if(ast_id(id) != TK_ID)
+    return true;
+
+  ast_t* r_type = ast_type(receiver);
+  ast_t* typeargs = method_ref_typeargs(lhs);
+
+  if((r_type == NULL) || is_typecheck_error(r_type) ||
+    (ast_id(r_type) == TK_NOMINAL) ||
+    ((typeargs == NULL) && !args_can_drop_members(opt, r_type)))
+    return true;
+
+  ast_t* effective = (ast_id(lhs) == TK_FUNAPP) ? alias(r_type, opt) :
+    method_ref_effective_receiver_type(ref, r_type, opt);
+  deferred_reification_t* method = (effective == NULL) ? NULL :
+    lookup_called(opt, call, ref, effective, ast_name(id), typeargs, false,
+      true);
+
+  if(effective != r_type)
+    ast_free_unattached(effective);
+
+  if(method == NULL)
+    return true;
+
+  ast_t* typeparams = ast_childidx(method->ast, 2);
+  bool known = ast_id(typeparams) == TK_NONE;
+
+  // The types of the members can combine for these type arguments, and not for
+  // others.
+  if(!known && (typeargs != NULL) &&
+    (ast_childcount(typeparams) == ast_childcount(typeargs)))
+  {
+    deferred_reify_add_method_typeparams(method, typeparams, typeargs, opt);
+    known = true;
+  }
+
+  bool ok = !known || check_joined_types(opt, ref, r_type, method, true);
+
+  // A constructor's result is the receiver, not the one that it declares.
+  if(ok && (ast_id(method->ast) != TK_NEW) && (known || (typeargs == NULL)))
+  {
+    ast_t* type = signature_of(opt, method);
+
+    if(typeargs != NULL)
+    {
+      typeparams = ast_childidx(type, 1);
+      ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
+    }
+
+    ast_settype(lhs, type);
+  }
+
+  deferred_reify_free(method);
+  return ok;
+}
+
 // Checks the arguments of `ast` and puts them in the order of the parameters.
 // `methods` is NULL for a call. For a partial application, this sets `*methods`
-// to the methods from methods_naming_params, without the ones that the literal
-// arguments rule out. The caller frees them. Leaves `*methods` as it is if it
-// returns false.
+// to the result of called_methods, which the caller frees. Leaves `*methods` as
+// it is if it returns false.
 static bool method_application(pass_opt_t* opt, ast_t* ast,
-  found_method_t** methods)
+  astlist_t** methods)
 {
   bool partial = methods != NULL;
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
 
-  ast_t* type = ast_type(lhs);
-
-  if(is_typecheck_error(type))
+  if(is_typecheck_error(ast_type(lhs)))
     return false;
 
-  ast_t* typeparams_check = ast_childidx(type, 1);
-  bool needs_inference = (ast_id(typeparams_check) == TK_TYPEPARAMS) &&
-    has_bindable_param(ast_childidx(type, 2), typeparams_check);
+  if(!methods_agree_on_count(opt, ast, true) || !settle_members(opt, ast, lhs))
+    return false;
+
+  bool needs_inference = call_infers_typeargs(opt, lhs);
 
   if(needs_inference)
   {
-    if(!method_infer_type_params(opt, &lhs, positional, namedargs))
+    if(!method_infer_type_params(opt, &lhs, positional))
       return false;
   }
   else
@@ -2285,7 +2721,10 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
       return false;
   }
 
-  type = ast_type(lhs);
+  if((method_ref_typeargs(lhs) != NULL) && !settle_members(opt, ast, lhs))
+    return false;
+
+  ast_t* type = ast_type(lhs);
 
   if(is_typecheck_error(type))
     return false;
@@ -2293,38 +2732,28 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
   AST_GET_CHILDREN(type, cap, typeparams, params, result);
   bool bare = (ast_id(cap) == TK_AT);
 
-  if(!needs_inference)
+  // A default argument can make up for a missing parameter, but not in a bare
+  // function.
+  // TODO(#7243): with other methods, a call that leaves the parameter out still
+  // uses the first one.
+  if(bare && !methods_agree_on_count(opt, ast, false))
+    return false;
+
+  astlist_t* called = (partial || (ast_id(namedargs) == TK_NAMEDARGS)) ?
+    called_methods(opt, ast) : NULL;
+
+  if(!extend_positional_args(opt, params, positional) ||
+    !apply_named_args(opt, params, positional, namedargs, called) ||
+    !check_arg_types(opt, lhs, params, positional, partial, bare))
   {
-    if(!extend_positional_args(opt, params, positional))
-      return false;
-
-    if(!apply_named_args(opt, params, positional, namedargs))
-      return false;
-  }
-
-  found_method_t* found = NULL;
-
-  if(partial || has_disputed_name(namedargs))
-  {
-    found = methods_naming_params(opt, ast);
-    rule_out_by_literals(opt, ast, &found);
-  }
-
-  if(!check_arg_types(opt, lhs, params, positional, partial, bare) ||
-    !check_disputed_names(opt, ast, namedargs, found))
-  {
-    found_method_free(found);
+    astlist_free(called);
     return false;
   }
 
   if(partial)
-    *methods = found;
+    *methods = called;
   else
-    found_method_free(found);
-
-  // partial_application uses the names again.
-  if(!partial)
-    drop_disputed_names(namedargs);
+    astlist_free(called);
 
   switch(ast_id(lhs))
   {
@@ -2638,6 +3067,22 @@ static guard_property_t check_runs_function(const guard_possible_type_t* type,
   return behaviour ? GUARD_PROPERTY_FAILS : GUARD_PROPERTY_HOLDS;
 }
 
+// Whether the first method that `call` can run is a behaviour. The type of the
+// call has a function if any of the methods is one. A function of a trait that
+// comes first is enough for a 'noalloc' method, as for a call on that trait. If
+// the object is an actor, the check of the generated code reports the message.
+static bool runs_behaviour_first(pass_opt_t* opt, ast_t* call, ast_t* lhs)
+{
+  if((ast_id(lhs) == TK_BEREF) || (ast_id(lhs) == TK_BECHAIN))
+    return true;
+
+  astlist_t* methods = runnable_methods(opt, call, false);
+  bool behaviour = (methods != NULL) &&
+    (ast_id(astlist_data(methods)) == TK_BE);
+  astlist_free(methods);
+  return behaviour;
+}
+
 // In a 'noalloc' method, checks that a call doesn't run a behaviour, or a
 // method that isn't 'noalloc'. If is_known(r_type), only a behaviour is an
 // error here. In a release build, a check of the generated code reports an
@@ -2648,7 +3093,7 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   if(!in_noalloc_method(opt, ast))
     return true;
 
-  bool behaviour = (ast_id(lhs) == TK_BEREF) || (ast_id(lhs) == TK_BECHAIN);
+  bool behaviour = runs_behaviour_first(opt, ast, lhs);
 
   switch((r_type != NULL) ? ast_id(r_type) : TK_NONE)
   {
@@ -2676,13 +3121,13 @@ static bool check_noalloc_method_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
   // A trait's 'noalloc' function is enough here, but not in the check of the
   // possible types, which can fail because of another type in the constraint.
-  // So this comes first. If lookup gives a behaviour, a trait's function isn't
-  // enough, because that behaviour can implement it.
+  // So this comes first. If the first method is a behaviour, a trait's function
+  // isn't enough, because that behaviour can implement it.
   if(!behaviour && calls_only_noalloc(opt, ast, lhs, r_type, r_type, false,
     call.this_cap, call.name, call.typeargs))
     return true;
 
-  // lookup can give the behaviour of a type that the object can't have.
+  // The behaviour can be from a type that the object can't have.
   size_t steps = 0;
   guard_possible_check_t check = {
     known ? check_runs_function : check_noalloc_type, noalloc_type_failed,
@@ -2846,16 +3291,6 @@ static bool method_call(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// The function type of `fun`. Its method type parameters are still in it. The
-// caller owns the type.
-static ast_t* signature_of(pass_opt_t* opt, deferred_reification_t* fun)
-{
-  ast_t* r_fun = deferred_reify_method_def(fun, fun->ast, opt);
-  ast_t* type = type_for_fun(r_fun, fun->ast);
-  ast_free_unattached(r_fun);
-  return type;
-}
-
 // Type parameters that stand for the two receivers whose `this` can be in the
 // types of a partial application (make_enclosing_this_param). `outer` is the
 // enclosing method's, and `apply` is the one of the lambda's apply method, if
@@ -2927,7 +3362,7 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
     return NULL;
 
   ast_t* sig = signature_of(opt, def);
-  *can_error = ast_id(ast_childidx(def->ast, 6));
+  *can_error = ast_id(deferred_reify_can_error(def));
   deferred_reify_free(def);
 
   // The lookup replaced the method's own `this`.
@@ -3441,7 +3876,7 @@ static bool default_arg_fits(pass_opt_t* opt, ast_t* def_arg, ast_t* type)
 // Replaces `*astp`, a partial application that method_application accepted,
 // with a lambda. `methods` is from method_application.
 static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
-  found_method_t* methods)
+  astlist_t* methods)
 {
   /* Example that we refer to throughout this function.
    * ```pony
@@ -3549,7 +3984,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   // The signature of the lambda's apply method, which is outside the iftypes
   // around the partial application, like the lambda's class.
   ast_t* sig = NULL;
-  token_id can_error = ast_id(ast_childidx(method_ast, 6));
+  token_id can_error = ast_id(deferred_reify_can_error(method_def));
   ast_t* written_args = NULL;
   ast_t* field_types = ast_from(ast, TK_NONE);
   token_id apply_cap = TK_AT;
@@ -3679,13 +4114,10 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
 
     for(size_t i = 0; i < param_count; i++)
     {
-      agree[i] = methods_agree_on_param(opt, ast, methods,
-        ast_name(ast_child(param)), i, true);
+      agree[i] = methods_agree_on_param(methods, ast_name(ast_child(param)), i);
       param = ast_sibling(param);
     }
   }
-
-  drop_disputed_names(namedargs);
 
   // Lambda parameters and call arguments follow parameter order. Captures
   // follow evaluation order: bound arguments in written order (via
@@ -3938,10 +4370,10 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   // The syntax pass rejects a `?` on a partial application.
   pony_assert(ast_id(ast_childidx(*astp, 3)) != TK_QUESTION);
 
-  found_method_t* methods = NULL;
+  astlist_t* methods = NULL;
   bool ok = method_application(opt, *astp, &methods) &&
     build_partial_application(opt, astp, methods);
-  found_method_free(methods);
+  astlist_free(methods);
   return ok;
 }
 
@@ -4511,8 +4943,8 @@ static void mark_own_type(pass_opt_t* opt, ast_t* arg)
 
 // Marks the arguments of `call` that has_own_type is true for. An argument must
 // have no type yet, or have been through mark_own_type before it got one. Only
-// a call that can run more than one method, and that uses a name or is a
-// partial application, needs the marks.
+// a call that can run more than one method needs the marks: one that uses a
+// name, a partial application, or one whose arguments can rule out a member.
 static void mark_args_with_own_type(pass_opt_t* opt, ast_t* call)
 {
   AST_GET_CHILDREN(call, lhs, positional, namedargs);
@@ -4541,10 +4973,11 @@ static void mark_args_with_own_type(pass_opt_t* opt, ast_t* call)
     default: {}
   }
 
-  if(!partial && (ast_id(namedargs) == TK_NONE))
+  if((r_type == NULL) || (ast_id(r_type) == TK_NOMINAL))
     return;
 
-  if((r_type == NULL) || (ast_id(r_type) == TK_NOMINAL))
+  if(!partial && (ast_id(namedargs) == TK_NONE) &&
+    !args_can_drop_members(opt, r_type))
     return;
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
@@ -4719,6 +5152,8 @@ static bool visit_args_before_receiver(pass_opt_t* opt, ast_t* call)
   return true;
 }
 
+// Infers the type arguments of `ast`, a call whose method has a type, if the
+// arguments can give them.
 static ast_result_t infer_call_typeargs(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs)
 {
@@ -4735,26 +5170,41 @@ static ast_result_t infer_call_typeargs(pass_opt_t* opt, ast_t* ast,
   // Check that at least one parameter mentions a type parameter.
   ast_t* params = ast_childidx(type, 2);
 
-  if(!has_bindable_param(params, typeparams))
+  if(!call_infers_typeargs(opt, lhs))
     return AST_OK;
 
   // Normalise arguments.
   ast_t* positional = ast_childidx(ast, 1);
   ast_t* namedargs = ast_childidx(ast, 2);
 
-  if(!normalise_args(opt, params, positional, namedargs))
+  if(!place_args_to_infer(opt, ast, params))
   {
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
     return AST_ERROR;
   }
 
-  if(visit_args_for_infer(opt, params, positional, namedargs, typeparams, NULL,
-    false) == AST_FATAL)
+  // An argument is still named if members can have another parameter for it.
+  bool named_left = ast_id(namedargs) == TK_NAMEDARGS;
+
+  if(visit_args_for_infer(opt, params, positional,
+    named_left ? NULL : namedargs, typeparams, NULL, false) == AST_FATAL)
     return AST_FATAL;
+
+  if(named_left)
+  {
+    for(ast_t* named = ast_child(namedargs); named != NULL;
+      named = ast_sibling(named))
+    {
+      ast_t* value = ast_childidx(named, 1);
+
+      if(!infer_needs_antecedent_type(value) && (ast_visit(&value,
+        pass_pre_expr, pass_expr, opt, PASS_EXPR) == AST_FATAL))
+        return AST_FATAL;
+    }
+  }
 
   // Re-read after visits may have replaced children.
   positional = ast_childidx(ast, 1);
-  namedargs = ast_childidx(ast, 2);
   lhs = ast_child(ast);
 
   ast_t* method_name = ast_childidx(lhs, 1);
@@ -4763,8 +5213,16 @@ static ast_result_t infer_call_typeargs(pass_opt_t* opt, ast_t* ast,
     ? ast_name(method_name) : "apply";
   infer_names_t names = {.method = callee_name, .owner = callee_name};
 
-  ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    namedargs, ast_parent(lhs), &names, true);
+  ast_t* typeargs;
+  bool ok = find_members_typeargs(opt, ast, lhs, NULL, positional, &names,
+    true, &typeargs);
+  typeparams = ast_childidx(ast_type(lhs), 1);
+
+  if(ok && (typeargs == NULL))
+  {
+    typeargs = infer_from_shared(opt, typeparams,
+      ast_childidx(ast_type(lhs), 2), ast, &names, true);
+  }
 
   if(typeargs == NULL)
   {

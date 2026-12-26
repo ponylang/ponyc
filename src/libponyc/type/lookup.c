@@ -42,13 +42,14 @@ typedef struct type_stack_t
 // is true when an intersection's member only counts if its method accepts the
 // first `written` of `typeargs`, with its own defaults for the rest. `in_isect`
 // is true while the lookup is on a member of an intersection. `called_on` has
-// the types for found_method_t's `called_on`. It's NULL when the lookup is for a
-// `.>` chain, which has its own rules for the methods that count. `views` has
-// the type parameters and arrows that the lookup is inside. During a lookup on a
-// type parameter's constraint, `receiver` is that type parameter, or an arrow or
-// an alias to it. When one type parameter constrains another, it's the outermost
-// one. Otherwise it's NULL. With `each_member`, a union's members each count by
-// themselves, for a union whose members' methods don't agree on a signature.
+// the types for found_method_t's `called_on`. It's NULL when the lookup is for
+// a `.>` chain, which has its own rules for the methods that count. `views` has
+// the type parameters and arrows that the lookup is inside. During a lookup on
+// a type parameter's constraint, `receiver` is that type parameter, or an arrow
+// or an alias to it. When one type parameter constrains another, it's the
+// outermost one. Otherwise it's NULL. With `each_member`, a union's members
+// each count by themselves, for a union whose members' methods don't agree on a
+// signature.
 // `this_cap` is as in lookup_memo_t.
 typedef struct found_methods_t
 {
@@ -290,13 +291,22 @@ typedef struct ref_result_t
 // methods collected depend on the type parameters and arrows around them, so a
 // lookup that collects methods uses another memo inside each of those. When
 // `skip_defaults` is true, the lookup doesn't check default arguments.
-// `this_cap` is what lookup_this_cap gives for the whole receiver.
+// `this_cap` is what lookup_this_cap gives for the whole receiver. `typeargs`
+// has the call's method type arguments, or NULL. The first `written` of them
+// are the ones that a method without the others replaces by its own defaults.
+// `call` is the call if its arguments can stop the receiver from recovering, or
+// NULL. `typeparam` is the outermost type parameter that the lookup is in, or
+// NULL. It's the `this` in the constraints that `typeargs` have to meet.
 typedef struct lookup_memo_t
 {
   ast_t* receiver;
   ref_memo_t* refs;
   bool skip_defaults;
   token_id this_cap;
+  ast_t* typeargs;
+  size_t written;
+  ast_t* call;
+  ast_t* typeparam;
 } lookup_memo_t;
 
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
@@ -818,7 +828,8 @@ static bool unused_default(ast_t* from, size_t index, const char* name)
 
   // A call with type arguments, recv.f[A](...), puts them between the call
   // and the method's name.
-  if((call != NULL) && (ast_id(call) == TK_QUALIFY))
+  if((call != NULL) && ((ast_id(call) == TK_QUALIFY) ||
+    (method_ref_unqualified(call) == from)))
     call = ast_parent(call);
 
   if((call != NULL) && (ast_id(call) == TK_ADDRESS))
@@ -1765,7 +1776,8 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
 
   type_stack_t views = {view, found->views};
   lookup_memo_t inner = {memo->receiver, NULL, memo->skip_defaults,
-    memo->this_cap};
+    memo->this_cap, memo->typeargs, memo->written, memo->call,
+    memo->typeparam};
   found->views = &views;
   deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
     type, name, errors, allow_private, found, &inner);
@@ -1799,9 +1811,27 @@ static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
   if(outermost)
     found->receiver = orig;
 
+  // Which methods accept the call's type arguments can depend on the outermost
+  // type parameter, so what the lookup finds inside it doesn't count outside.
+  ref_memo_t* outer_refs = memo->refs;
+  bool sets_this = (memo->typeargs != NULL) && (memo->typeparam == NULL);
+
+  if(sets_this)
+  {
+    memo->typeparam = orig;
+    memo->refs = NULL;
+  }
+
   // Lookup on the constraint instead.
   deferred_reification_t* result = lookup_in_view(opt, from, orig, call_type,
     type, constraint, name, errors, allow_private, found, memo);
+
+  if(sets_this)
+  {
+    ref_memo_free(memo->refs);
+    memo->refs = outer_refs;
+    memo->typeparam = NULL;
+  }
 
   if(outermost)
     found->receiver = NULL;
@@ -1819,14 +1849,33 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   ast_t* call_type, ast_t* type, const char* name, bool errors,
   bool allow_private, found_methods_t* found, lookup_memo_t* memo);
 
+static bool signatures_can_join(ast_t* a, ast_t* b);
+
+// Whether `receiver` is a type parameter with the capability that it's declared
+// with, and can be a member of `type`, a union in its constraint.
+static bool typeparam_can_be_any(ast_t* receiver, ast_t* type, pass_opt_t* opt)
+{
+  if((ast_id(receiver) != TK_TYPEPARAMREF) || !cap_series_empty(receiver) ||
+    (type_eph(receiver) != TK_NONE))
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(typeparam_can_be((ast_t*)ast_data(receiver), child, opt))
+      return true;
+  }
+
+  return false;
+}
+
 static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
   ast_t* from, ast_t* orig, ast_t* call_type, ast_t* type, const char* name,
   bool errors, bool allow_private, found_methods_t* found,
   lookup_memo_t* memo)
 {
   // A type parameter or an arrow around the union can give its members another
-  // capability than the one they're written with. call_type is NULL when
-  // a type parameter or an arrow is around a type that contains this union.
+  // capability than the one they're written with. The receiver of a call on a
+  // member is then the type parameter or the arrow.
   bool written_cap = (call_type == orig) &&
     (ast_id(orig) != TK_TYPEPARAMREF) && (ast_id(orig) != TK_ARROW);
   ast_t* child = ast_child(type);
@@ -1838,9 +1887,18 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
   // If the constraints rule every member out, the receiver is never one of
   // them. Every member counts then, so that the call still has a method.
   bool can_be_any = need_called_on && receiver_can_be_any(found, type, opt);
+  bool can_be_typeparam = (found == NULL) && typeparam_can_be_any(orig, type,
+    opt);
 
   while(child != NULL)
   {
+    if(can_be_typeparam && !typeparam_can_be((ast_t*)ast_data(orig), child,
+      opt))
+    {
+      child = ast_sibling(child);
+      continue;
+    }
+
     type_stack_t called_on = {NULL, NULL};
     found_method_t* found_first = (found != NULL) ? found->first : NULL;
 
@@ -1852,8 +1910,8 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
     }
 
     deferred_reification_t* r = lookup_base(opt, from, child,
-      written_cap ? child : NULL, child, name, errors, allow_private, found,
-      memo);
+      written_cap ? child : call_type, child, name, errors, allow_private,
+      found, memo);
 
     if(need_called_on)
     {
@@ -1929,6 +1987,13 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
                 ast_free_unattached(reified_result);
                 reified_result = reified_r;
                 result = r;
+              } else if(signatures_can_join(reified_result, reified_r)) {
+                if(errors)
+                  errorframe_discard(pframe);
+
+                deferred_reify_add_other(result, reified_result, r, reified_r,
+                  TK_UNIONTYPE, opt);
+                ast_free_unattached(reified_r);
               } else {
                 if(errors)
                 {
@@ -2097,10 +2162,11 @@ bool method_checks_receiver(ast_t* method)
   return (ast_id(method) == TK_FUN) && (ast_id(ast_child(method)) != TK_AT);
 }
 
-// Whether a call on `receiver` can run `method`. A call whose arguments rule
-// out recovering the receiver can still fail.
+// Whether a call on `receiver` can run `method`. `memo` has the call and its
+// type arguments. Without a call, one whose arguments rule out recovering the
+// receiver can still fail.
 static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
-  ast_t* from, pass_opt_t* opt)
+  ast_t* from, lookup_memo_t* memo, pass_opt_t* opt)
 {
   if(!method_checks_receiver(method->ast))
     return true;
@@ -2113,7 +2179,7 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
       for(ast_t* child = ast_child(receiver); child != NULL;
         child = ast_sibling(child))
       {
-        if(!receiver_may_run(child, method, from, opt))
+        if(!receiver_may_run(child, method, from, memo, opt))
           return false;
       }
 
@@ -2126,24 +2192,91 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
       if(unfolded == NULL)
         return false;
 
-      bool ok = receiver_may_run(unfolded, method, from, opt);
+      bool ok = receiver_may_run(unfolded, method, from, memo, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
 
     default:
-      return receiver_type_may_call(opt, from, from, receiver,
-        ast_id(ast_child(method->ast)), true);
+    {
+      if(memo->call == NULL)
+        return receiver_type_may_call(opt, from, from, receiver,
+          ast_id(ast_child(method->ast)), true);
+
+      ast_t* fun = deferred_reify_own_def(method, opt);
+      bool ok = call_may_use_method(opt, memo->call, receiver, fun,
+        memo->typeargs);
+      ast_free_unattached(fun);
+      return ok;
+    }
   }
+}
+
+// receiver_may_run for `method` and each method that it has types from.
+static bool receiver_may_run_joined(ast_t* receiver,
+  deferred_reification_t* method, ast_t* from, lookup_memo_t* memo,
+  pass_opt_t* opt)
+{
+  if(!receiver_may_run(receiver, method, from, memo, opt))
+    return false;
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    if(!receiver_may_run_joined(receiver, o->method, from, memo, opt))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `method`, and each method that it has types from, accepts the type
+// arguments in `memo`.
+static bool joined_accept_typeargs(deferred_reification_t* method,
+  lookup_memo_t* memo, ast_t* from, pass_opt_t* opt)
+{
+  if(memo->typeargs == NULL)
+    return true;
+
+  if((ast_id(method->ast) == TK_FUN) || (ast_id(method->ast) == TK_BE) ||
+    (ast_id(method->ast) == TK_NEW))
+  {
+    if(!accepts_typeargs(method, memo->typeparam, memo->this_cap,
+      memo->typeargs, memo->written, false, true, from, opt))
+      return false;
+  }
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    if(!joined_accept_typeargs(o->method, memo, from, opt))
+      return false;
+  }
+
+  return true;
+}
+
+// TODO(#7243): methods with different numbers of parameters can join too, if
+// the parameters that one doesn't have are optional in the other.
+static bool signatures_can_join(ast_t* a, ast_t* b)
+{
+  // A bare method and an ordinary one are called in different ways, and so are
+  // a constructor and a method.
+  if(((ast_id(a) == TK_NEW) != (ast_id(b) == TK_NEW)) ||
+    ((ast_id(ast_child(a)) == TK_AT) != (ast_id(ast_child(b)) == TK_AT)))
+    return false;
+
+  return (ast_childcount(ast_childidx(a, 2)) ==
+    ast_childcount(ast_childidx(b, 2))) &&
+    (ast_childcount(ast_childidx(a, 3)) == ast_childcount(ast_childidx(b, 3)));
 }
 
 // Replace `*best` with `method` if `*best` is NULL, or if the signature of
 // `method` is a subtype of that of `*best` and not equal to it: it takes the
-// least specific arguments and returns the most specific result. If one of the
-// signatures is a subtype of the other, the types of the method that goes are
-// joined into the signature of the one that stays. Takes ownership of `method`.
+// least specific arguments and returns the most specific result. The types of
+// the method that goes are joined into the signature of the one that stays,
+// unless signatures_can_join is false for two methods where neither is a
+// subtype of the other. Takes ownership of `method`.
 // `*signature` is the signature of `*best`, or NULL when nothing needed it yet.
-// The caller frees both. `whole` is as in method_call_t.
+// The caller frees both. `whole` is the intersection that has the methods.
 static void keep_best_method(pass_opt_t* opt, ast_t* whole,
   deferred_reification_t** best, ast_t** signature,
   deferred_reification_t* method)
@@ -2177,6 +2310,10 @@ static void keep_best_method(pass_opt_t* opt, ast_t* whole,
     ast_free_unattached(*signature);
     *signature = r_method;
     *best = method;
+  } else if(signatures_can_join(*signature, r_method)) {
+    deferred_reify_add_other(*best, *signature, method, r_method, TK_ISECTTYPE,
+      opt);
+    ast_free_unattached(r_method);
   } else {
     ast_free_unattached(r_method);
     deferred_reify_free(method);
@@ -2184,12 +2321,13 @@ static void keep_best_method(pass_opt_t* opt, ast_t* whole,
 }
 
 // The method of an intersection: the first member's, or a later one's when that
-// is a subtype of it. Its signature also has the types of each other member's
-// method that is a subtype or a supertype of it. When `receiver` isn't NULL,
-// only methods that it can call count.
+// is a subtype of it. Its signature also has the types of the other members'
+// methods, see keep_best_method. When `receiver` isn't NULL, only methods that
+// it can call count. With `check_typeargs`, only methods that accept the type
+// arguments in `memo` count.
 static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
-  ast_t* type, ast_t* receiver, const char* name, bool allow_private,
-  found_methods_t* found, lookup_memo_t* memo)
+  ast_t* type, ast_t* receiver, bool check_typeargs, const char* name,
+  bool allow_private, found_methods_t* found, lookup_memo_t* memo)
 {
   deferred_reification_t* result = NULL;
   ast_t* reified_result = NULL;
@@ -2216,7 +2354,9 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
 
     // Ignore fields, and methods that the receiver can't call.
     if((id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED) ||
-      ((receiver != NULL) && !receiver_may_run(receiver, r, from, opt)))
+      ((receiver != NULL) &&
+        !receiver_may_run_joined(receiver, r, from, memo, opt)) ||
+      (check_typeargs && !joined_accept_typeargs(r, memo, from, opt)))
     {
       deferred_reify_free(r);
       continue;
@@ -2229,6 +2369,26 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
   return result;
 }
 
+// isect_pick for the methods that `receiver` and `check_typeargs` leave, or
+// `result` if there are none. Takes ownership of `result`.
+static deferred_reification_t* isect_pick_again(pass_opt_t* opt, ast_t* from,
+  ast_t* type, ast_t* receiver, bool check_typeargs, const char* name,
+  bool allow_private, lookup_memo_t* memo, deferred_reification_t* result)
+{
+  lookup_memo_t inner = {receiver, NULL, memo->skip_defaults, memo->this_cap,
+    memo->typeargs, memo->written, memo->call, memo->typeparam};
+  bool shared = (receiver == NULL) || (memo->receiver == receiver);
+  deferred_reification_t* picked = isect_pick(opt, from, type, receiver,
+    check_typeargs, name, allow_private, NULL, shared ? memo : &inner);
+  ref_memo_free(inner.refs);
+
+  if(picked == NULL)
+    return result;
+
+  deferred_reify_free(result);
+  return picked;
+}
+
 static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   ast_t* call_type, ast_t* type, const char* name, bool errors,
   bool allow_private, found_methods_t* found, lookup_memo_t* memo)
@@ -2239,8 +2399,8 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   if(found != NULL)
     found->in_isect = true;
 
-  deferred_reification_t* result = isect_pick(opt, from, type, NULL, name,
-    allow_private, found, memo);
+  deferred_reification_t* result = isect_pick(opt, from, type, NULL, false,
+    name, allow_private, found, memo);
 
   if(found != NULL)
   {
@@ -2253,29 +2413,26 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
     if(result != NULL)
     {
       deferred_reify_free(result);
-      result = isect_pick(opt, from, type, NULL, name, allow_private, NULL,
-        memo);
+      result = isect_pick(opt, from, type, NULL, false, name, allow_private,
+        NULL, memo);
     }
   }
 
-  // If the receiver can't call that method, use one that it can. Without `from`
-  // the lookup isn't for a call in the source, so there's no receiver to check.
-  if((result != NULL) && (call_type != NULL) && (from != NULL) &&
-    !receiver_may_run(call_type, result, from, opt))
-  {
-    lookup_memo_t inner = {call_type, NULL, memo->skip_defaults,
-      memo->this_cap};
-    deferred_reification_t* callable = isect_pick(opt, from, type, call_type,
-      name, allow_private, NULL,
-      (memo->receiver == call_type) ? memo : &inner);
-    ref_memo_free(inner.refs);
+  // If the receiver can't call that method, or one that it has types from, use
+  // only the ones that the receiver can call. Without `from` the lookup isn't
+  // for a call in the source, so there's no receiver to check.
+  ast_t* receiver = (from != NULL) ? call_type : NULL;
+  bool callable = (result == NULL) || (receiver == NULL) ||
+    receiver_may_run_joined(receiver, result, from, memo, opt);
 
-    if(callable != NULL)
-    {
-      deferred_reify_free(result);
-      result = callable;
-    }
-  }
+  if(!callable)
+    result = isect_pick_again(opt, from, type, receiver, false, name,
+      allow_private, memo, result);
+
+  // The same for the call's type arguments.
+  if((result != NULL) && !joined_accept_typeargs(result, memo, from, opt))
+    result = isect_pick_again(opt, from, type, callable ? NULL : receiver,
+      true, name, allow_private, memo, result);
 
   // Each type was looked up without errors, so only a found method whose
   // default argument doesn't type-check reported anything, and then that is
@@ -2512,18 +2669,30 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   return NULL;
 }
 
+// Look up `name` for a call on `type`. `call`, `typeargs` and `written` are as
+// in lookup_memo_t.
+static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
+  ast_t* call, ast_t* from, ast_t* type, const char* name, ast_t* typeargs,
+  size_t written, bool errors, bool allow_private, bool skip_defaults,
+  found_methods_t* found)
+{
+  // With `found`, `type` can be one member of the receiver.
+  lookup_memo_t memo = {type, NULL, skip_defaults,
+    (found != NULL) ? found->this_cap : lookup_this_cap(type), typeargs,
+    written, call, NULL};
+  deferred_reification_t* result = lookup_base(opt, from, type, type, type,
+    name, errors, allow_private, found, &memo);
+  ref_memo_free(memo.refs);
+  return result;
+}
+
 // Look up `name` on `type`, with `type` as the receiver.
 static deferred_reification_t* lookup_type(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, bool errors, bool allow_private,
   bool skip_defaults, found_methods_t* found)
 {
-  // With `found`, `type` can be one member of the receiver.
-  lookup_memo_t memo = {type, NULL, skip_defaults,
-    (found != NULL) ? found->this_cap : lookup_this_cap(type)};
-  deferred_reification_t* result = lookup_base(opt, from, type, type, type,
-    name, errors, allow_private, found, &memo);
-  ref_memo_free(memo.refs);
-  return result;
+  return lookup_with_typeargs(opt, NULL, from, type, name, NULL, 0, errors,
+    allow_private, skip_defaults, found);
 }
 
 astlist_t* lookup_reachable_methods(pass_opt_t* opt,
@@ -2831,457 +3000,6 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
   return count;
 }
 
-// A call that call_candidates finds methods for. `written` and `all` are as for
-// typeargs_for_method, and `receiver` and `this_cap` are as in found_methods_t.
-// Only bare methods count when `bare` is true, and only others when it's false.
-// With `check_defaults`, a default argument that doesn't type-check reports an
-// error. `whole` is the type whose members' methods are compared with each
-// other. That is the type that the call is on, its constraint if that type is a
-// type parameter, or an intersection inside it. The signatures of those methods
-// are filled in apart from it (reify_method_def_apart).
-typedef struct method_call_t
-{
-  ast_t* from;
-  const char* name;
-  bool allow_private;
-  bool check_defaults;
-  ast_t* typeargs;
-  size_t written;
-  bool all;
-  bool bare;
-  ast_t* receiver;
-  token_id this_cap;
-  ast_t* whole;
-
-  // The candidates for each reference, for the call and its `receiver`. The
-  // variant is lookup_member_defaults.
-  ref_memo_t* refs;
-} method_call_t;
-
-typedef struct candidate_t
-{
-  deferred_reification_t* method;
-  ast_t* signature;
-
-  // Whether an earlier candidate can stand in for this one.
-  bool repeated;
-
-  // Whether the call can't use this method, only because this one, or every
-  // method of some union member, needs a concrete type argument. The object's
-  // own method is still a subtype of it. So it counts when each member of
-  // a union has to have a subtype of another method.
-  bool needs_concrete;
-
-  struct candidate_t* next;
-} candidate_t;
-
-static void candidate_free(candidate_t* c)
-{
-  ast_free_unattached(c->signature);
-  deferred_reify_free(c->method);
-  POOL_FREE(candidate_t, c);
-}
-
-static void candidates_free(candidate_t* list)
-{
-  while(list != NULL)
-  {
-    candidate_t* next = list->next;
-    candidate_free(list);
-    list = next;
-  }
-}
-
-static candidate_t* candidate_copy(candidate_t* c)
-{
-  candidate_t* copy = POOL_ALLOC(candidate_t);
-  copy->method = deferred_reify_dup(c->method);
-  copy->signature = ast_dup(c->signature);
-  copy->repeated = false;
-  copy->needs_concrete = c->needs_concrete;
-  copy->next = NULL;
-  return copy;
-}
-
-static candidate_t* candidate_copies(candidate_t* list)
-{
-  candidate_t* copies = NULL;
-  candidate_t** end = &copies;
-
-  for(candidate_t* c = list; c != NULL; c = c->next)
-  {
-    *end = candidate_copy(c);
-    end = &(*end)->next;
-  }
-
-  return copies;
-}
-
-// Remove each candidate in `list` that has the same method, types and
-// `needs_concrete` as an earlier one.
-static void merge_candidates(candidate_t* list)
-{
-  for(candidate_t* c = list; c != NULL; c = c->next)
-  {
-    for(candidate_t** link = &c->next; *link != NULL;)
-    {
-      candidate_t* d = *link;
-
-      if((d->needs_concrete != c->needs_concrete) ||
-        !same_reification(d->method, c->method))
-      {
-        link = &d->next;
-        continue;
-      }
-
-      *link = d->next;
-      candidate_free(d);
-    }
-  }
-}
-
-static void ref_candidates_free(void* result)
-{
-  candidates_free((candidate_t*)result);
-}
-
-static candidate_t* call_candidates(pass_opt_t* opt, method_call_t* call,
-  ast_t* orig, ast_t* type);
-
-// The candidates of what `type`, a reference, leads to: the type that an alias
-// unfolds to, or a type parameter's constraint.
-static candidate_t* target_candidates(pass_opt_t* opt, method_call_t* call,
-  ast_t* orig, ast_t* type)
-{
-  ast_t* target = (ast_id(type) == TK_TYPEALIASREF) ?
-    unfold_receiver(type, opt) : referenced_type(type);
-
-  if(target == NULL)
-    return NULL;
-
-  if(ast_id(type) == TK_TYPEALIASREF)
-  {
-    candidate_t* list = call_candidates(opt, call, orig, target);
-    ast_free_unattached(target);
-    return list;
-  }
-
-  candidate_t* list;
-
-  if(call->receiver == NULL)
-  {
-    method_call_t inner = *call;
-    inner.receiver = orig;
-    inner.refs = NULL;
-    list = call_candidates(opt, &inner, orig, target);
-    ref_memo_free(inner.refs);
-  } else {
-    list = call_candidates(opt, call, orig, target);
-  }
-
-  // `this` stands for the type parameter, not for a member of its constraint.
-  for(candidate_t* c = list; c != NULL; c = c->next)
-  {
-    if(c->method->thistype != NULL)
-    {
-      set_thistype(c->method, orig, call->this_cap, call->from, opt);
-      ast_free_unattached(c->signature);
-      c->signature = deferred_reify_method_def_apart(c->method,
-        c->method->ast, call->whole, opt);
-    }
-  }
-
-  return list;
-}
-
-static candidate_t* ref_candidates(pass_opt_t* opt, method_call_t* call,
-  ast_t* orig, ast_t* type)
-{
-  // The methods have `orig` as their `this`, so other uses can share them only
-  // when `orig` is the reference itself.
-  if(orig != type)
-    return target_candidates(opt, call, orig, type);
-
-  size_t variant = lookup_member_defaults ? 1 : 0;
-  void* known;
-
-  if(ref_memo_get(call->refs, type, variant, &known))
-    return candidate_copies((candidate_t*)known);
-
-  if(call->refs == NULL)
-    call->refs = ref_memo_create(ref_candidates_free);
-
-  bool outer_again;
-  bool record = ref_memo_enter(call->refs, type, variant, false, &outer_again);
-  candidate_t* list = target_candidates(opt, call, orig, type);
-  ref_memo_leave(call->refs, outer_again);
-
-  if(record)
-  {
-    merge_candidates(list);
-    ref_memo_put(call->refs, type, variant, candidate_copies(list));
-  }
-
-  return list;
-}
-
-static candidate_t* nominal_candidate(pass_opt_t* opt, method_call_t* call,
-  ast_t* orig, ast_t* type)
-{
-  deferred_reification_t* method = lookup_with_this(opt, call->from, orig,
-    call->this_cap, type, call->name, false, call->allow_private,
-    call->check_defaults);
-
-  if(method == NULL)
-    return NULL;
-
-  token_id id = ast_id(method->ast);
-
-  bool ok = ((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW)) &&
-    ((ast_id(ast_child(method->ast)) == TK_AT) == call->bare);
-  bool needs_concrete = false;
-
-  if(ok && !accepts_typeargs(method, call->receiver, call->this_cap,
-    call->typeargs, call->written, call->all, true, call->from, opt))
-  {
-    needs_concrete = true;
-    ok = (call->typeargs != NULL) && accepts_typeargs(method, call->receiver,
-      call->this_cap, call->typeargs, call->written, call->all, false,
-      call->from, opt);
-  }
-
-  if(!ok)
-  {
-    deferred_reify_free(method);
-    return NULL;
-  }
-
-  candidate_t* c = POOL_ALLOC(candidate_t);
-  c->method = method;
-  c->signature = deferred_reify_method_def_apart(method, method->ast,
-    call->whole, opt);
-  c->repeated = false;
-  c->needs_concrete = needs_concrete;
-  c->next = NULL;
-  return c;
-}
-
-static bool any_method_is_usable(candidate_t* list)
-{
-  for(candidate_t* c = list; c != NULL; c = c->next)
-  {
-    if(!c->needs_concrete)
-      return true;
-  }
-
-  return false;
-}
-
-static bool any_method_is_subtype(pass_opt_t* opt, candidate_t* list,
-  ast_t* signature)
-{
-  for(candidate_t* c = list; c != NULL; c = c->next)
-  {
-    if(is_subtype_fun_for_call(c->signature, signature, NULL, opt))
-      return true;
-  }
-
-  return false;
-}
-
-static bool signatures_are_equal(candidate_t* a, candidate_t* b,
-  pass_opt_t* opt)
-{
-  return
-    is_subtype_fun_for_call(a->signature, b->signature, NULL, opt) &&
-    is_subtype_fun_for_call(b->signature, a->signature, NULL, opt);
-}
-
-// Whether one of the candidates before `c`, which is in `members[i]`, has an
-// equal signature. `c` then only adds its types to that candidate's signature.
-// Most members of a big union have the same signature, and this compares each
-// one with only the different ones.
-static bool is_repeated(method_call_t* call, candidate_t** members, size_t i,
-  candidate_t* c, pass_opt_t* opt)
-{
-  // Methods with equal signatures can have different default type arguments.
-  if((call->typeargs != NULL) &&
-    (ast_childcount(ast_childidx(c->method->ast, 2)) > call->written))
-    return false;
-
-  for(size_t j = 0; j <= i; j++)
-  {
-    for(candidate_t* d = members[j]; (d != NULL) && (d != c); d = d->next)
-    {
-      if(!d->repeated && (c->needs_concrete || !d->needs_concrete) &&
-        (ast_id(d->method->ast) == ast_id(c->method->ast)) &&
-        signatures_are_equal(c, d, opt))
-        return true;
-    }
-  }
-
-  return false;
-}
-
-// A copy of `c`, a candidate of one member of a union, joined with the others
-// of that member that have an equal signature. `list` has the member's
-// candidates.
-static candidate_t* member_candidate(candidate_t* c, candidate_t* list,
-  pass_opt_t* opt)
-{
-  candidate_t* copy = candidate_copy(c);
-
-  for(candidate_t* d = list; d != NULL; d = d->next)
-  {
-    if((d != c) && signatures_are_equal(c, d, opt))
-      deferred_reify_add_other(copy->method, copy->signature,
-        deferred_reify_dup(d->method), d->signature, TK_ISECTTYPE, opt);
-  }
-
-  return copy;
-}
-
-// Joins `c`, which can stand in for a method of each member, with those
-// methods. members[i] has the candidates of the member that `c` is from.
-static void join_members(candidate_t* c, candidate_t** members, size_t count,
-  size_t i, pass_opt_t* opt)
-{
-  for(size_t j = 0; j < count; j++)
-  {
-    candidate_t* d = (j != i) ? members[j] : NULL;
-
-    while((d != NULL) && !is_subtype_fun_for_call(d->signature,
-      c->signature, NULL, opt))
-      d = d->next;
-
-    if(d == NULL)
-      continue;
-
-    candidate_t* other = member_candidate(d, members[j], opt);
-    deferred_reify_add_other(c->method, c->signature,
-      deferred_reify_dup(other->method), other->signature, TK_UNIONTYPE, opt);
-    candidate_free(other);
-  }
-}
-
-// A member's method can be used for a call on the union when every member has
-// one that is a subtype of it.
-static candidate_t* union_candidates(pass_opt_t* opt, method_call_t* call,
-  ast_t* type)
-{
-  size_t count = ast_childcount(type);
-  size_t size = count * sizeof(candidate_t*);
-  candidate_t** members = (candidate_t**)ponyint_pool_alloc_size(size);
-  ast_t* child = ast_child(type);
-
-  // Whichever specialization runs, it's a subtype of its default method.
-  bool outer = lookup_member_defaults;
-  lookup_member_defaults = true;
-
-  for(size_t i = 0; i < count; i++)
-  {
-    members[i] = call_candidates(opt, call, child, child);
-    child = ast_sibling(child);
-  }
-
-  lookup_member_defaults = outer;
-  candidate_t* list = NULL;
-  candidate_t** end = &list;
-
-  // An object of any member can be the receiver, so each member needs a method
-  // that takes the type arguments.
-  bool usable = true;
-
-  for(size_t i = 0; usable && (i < count); i++)
-    usable = any_method_is_usable(members[i]);
-
-  for(size_t i = 0; i < count; i++)
-  {
-    for(candidate_t* c = members[i]; c != NULL; c = c->next)
-    {
-      c->repeated = is_repeated(call, members, i, c, opt);
-      bool ok = !c->repeated;
-
-      for(size_t j = 0; ok && (j < count); j++)
-        ok = (i == j) || any_method_is_subtype(opt, members[j], c->signature);
-
-      if(ok)
-      {
-        *end = member_candidate(c, members[i], opt);
-        join_members(*end, members, count, i, opt);
-        (*end)->needs_concrete = !usable || c->needs_concrete;
-        end = &(*end)->next;
-      }
-    }
-  }
-
-  for(size_t i = 0; i < count; i++)
-    candidates_free(members[i]);
-
-  ponyint_pool_free_size(size, members);
-  return list;
-}
-
-// The methods of `type`'s members that a call can use, and those that it can't
-// use only because they need a concrete type argument. `orig` is as for
-// lookup_base. Doesn't check the receiver's capability.
-static candidate_t* call_candidates(pass_opt_t* opt, method_call_t* call,
-  ast_t* orig, ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      return nominal_candidate(opt, call, orig, type);
-
-    case TK_UNIONTYPE:
-      return union_candidates(opt, call, type);
-
-    case TK_ISECTTYPE:
-    {
-      candidate_t* list = NULL;
-      candidate_t** end = &list;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        *end = call_candidates(opt, call, child, child);
-
-        while(*end != NULL)
-          end = &(*end)->next;
-      }
-
-      return list;
-    }
-
-    case TK_ARROW:
-      return call_candidates(opt, call, orig, ast_childidx(type, 1));
-
-    case TK_TYPEPARAMREF:
-    case TK_TYPEALIASREF:
-      return ref_candidates(opt, call, orig, type);
-
-    default:
-      return NULL;
-  }
-}
-
-// Whether `method` accepts the call's type arguments, with its own defaults for
-// those that the program doesn't write, and lookup_check_concrete holds for the
-// result on `type`. True when the call has no type arguments.
-static bool call_can_take_typeargs(pass_opt_t* opt, method_call_t* call,
-  ast_t* type, deferred_reification_t* method)
-{
-  if(call->typeargs == NULL)
-    return true;
-
-  ast_t* typeargs = typeargs_for_method(method, NULL, TK_NONE, call->typeargs,
-    call->written, false, true, call->from, opt);
-  bool ok = (typeargs != NULL) &&
-    lookup_check_concrete(opt, call->from, type, call->name, typeargs, false);
-  ast_free_unattached(typeargs);
-  return ok;
-}
-
 // Whether `type` is an intersection or has one that a lookup on it reaches.
 // Unlike has_isect, this includes the right side of an arrow and constraints.
 // If `mixes` isn't NULL, only an intersection counts for which
@@ -3349,21 +3067,134 @@ static bool looks_at_isect(ast_t* type, const char* mixes, ast_t** isect)
   return result;
 }
 
-// The type whose members a call on `type` looks at, for `whole` in
-// method_call_t.
-static ast_t* whole_of_call(ast_t* type)
+// Looks at `def`, a type that can have the method `name`. Returns true to stop.
+typedef bool method_visit_t(ast_t* def, const char* name, void* state);
+
+// Calls `visit` for each type that a lookup of `name` on `type` can look at,
+// with each type parameter and alias only once. Returns whether it stopped.
+static bool visit_types(ast_t* type, const char* name, method_visit_t* visit,
+  void* state, alias_memo_t** seen)
 {
-  while(ast_id(type) == TK_TYPEPARAMREF)
+  switch(ast_id(type))
   {
-    ast_t* constraint = referenced_type(type);
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      return (def != NULL) && visit(def, name, state);
+    }
 
-    if(constraint == NULL)
-      break;
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(visit_types(m, name, visit, state, seen))
+          return true;
+      }
 
-    type = constraint;
+      return false;
+
+    case TK_ARROW:
+      return visit_types(ast_childidx(type, 1), name, visit, state, seen);
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* target = referenced_type(type);
+      bool stopped = (target != NULL) &&
+        visit_types(target, name, visit, state, seen);
+      ast_free_unattached(target);
+      return stopped;
+    }
+
+    default:
+      return false;
   }
+}
 
-  return type;
+static bool is_method_def(ast_t* member)
+{
+  return (member != NULL) && ((ast_id(member) == TK_FUN) ||
+    (ast_id(member) == TK_BE) || (ast_id(member) == TK_NEW));
+}
+
+// `first` is the first method that count_differs found, and `bare` the first
+// bare one.
+typedef struct counts_t
+{
+  ast_t* first;
+  ast_t* bare;
+} counts_t;
+
+static bool count_differs(ast_t* def, const char* name, void* state)
+{
+  counts_t* counts = (counts_t*)state;
+  ast_t* method = lookup_member_def(def, name);
+
+  if(!is_method_def(method))
+    return false;
+
+  if(counts->first == NULL)
+    counts->first = method;
+
+  if(ast_childcount(ast_childidx(method, 2)) !=
+    ast_childcount(ast_childidx(counts->first, 2)))
+    return true;
+
+  if(ast_id(ast_child(method)) != TK_AT)
+    return false;
+
+  if(counts->bare == NULL)
+    counts->bare = method;
+
+  return ast_childcount(ast_childidx(method, 3)) !=
+    ast_childcount(ast_childidx(counts->bare, 3));
+}
+
+bool lookup_counts_differ(ast_t* type, const char* name)
+{
+  counts_t counts = {NULL, NULL};
+  alias_memo_t* seen = NULL;
+  bool result = visit_types(type, name, count_differs, &counts, &seen);
+  alias_memo_free(seen);
+  return result;
+}
+
+// `state` is a token_id: TK_QUESTION or TK_NONE as in the methods before, or
+// TK_EOF if there was none.
+static bool partiality_differs(ast_t* def, const char* name, void* state)
+{
+  token_id* partial = (token_id*)state;
+  ast_t* member = ast_get(def, name);
+
+  if(member == NULL)
+    return false;
+
+  // The methods of a method group can differ too.
+  if(!is_method_def(member))
+    return true;
+
+  token_id own = ast_id(ast_childidx(member, 6));
+
+  if(*partial == TK_EOF)
+    *partial = own;
+
+  return own != *partial;
+}
+
+bool lookup_all_partial_or_none(ast_t* type, const char* name, bool* partial)
+{
+  token_id found = TK_EOF;
+  alias_memo_t* seen = NULL;
+  bool differs = visit_types(type, name, partiality_differs, &found, &seen);
+  alias_memo_free(seen);
+  *partial = found == TK_QUESTION;
+  return !differs && (found != TK_EOF);
 }
 
 // The kinds of method that an object of a type can have under one name.
@@ -3529,8 +3360,8 @@ static void report_mixed_kinds(pass_opt_t* opt, ast_t* from, ast_t* isect,
   errorframe_report(&frame, opt->check.errors);
 }
 
-static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
-  ast_t* type, const char* name, ast_t* typeargs, bool errors,
+static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
+  ast_t* from, ast_t* type, const char* name, ast_t* typeargs, bool errors,
   bool allow_private, bool skip_defaults)
 {
   // Without an intersection, a call uses the method that lookup_base gives.
@@ -3557,73 +3388,31 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
     written = ast_childcount(typeargs);
 
   size_t error_count = errors_get_count(opt->check.errors);
-  deferred_reification_t* method = lookup_type(opt, from, type, name, false,
-    allow_private, skip_defaults, NULL);
-  bool bare = (method != NULL) ? (ast_id(ast_child(method->ast)) == TK_AT) :
-    lookup_is_bare(type, name);
-  method_call_t call = {from, name, allow_private, !skip_defaults, typeargs,
-    written, false, bare, NULL, lookup_this_cap(type), whole_of_call(type),
-    NULL};
+  deferred_reification_t* method = lookup_with_typeargs(opt, call, from, type,
+    name, typeargs, written, false, allow_private, skip_defaults, NULL);
 
-  if(method != NULL)
-  {
-    token_id id = ast_id(method->ast);
+  // Without a method, any error is from a default argument that doesn't
+  // type-check.
+  if((method != NULL) || !errors ||
+    (errors_get_count(opt->check.errors) != error_count))
+    return method;
 
-    if((id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED) ||
-      (receiver_may_run(type, method, from, opt) &&
-        call_can_take_typeargs(opt, &call, type, method)))
-      return method;
-  } else if(errors_get_count(opt->check.errors) != error_count) {
-    // A default argument doesn't type-check.
-    return NULL;
-  }
-
-  candidate_t* list = call_candidates(opt, &call, type, type);
-  ref_memo_free(call.refs);
-
-  if(errors_get_count(opt->check.errors) != error_count)
-  {
-    // The same, for a method that lookup_base doesn't look at because the
-    // object uses a specialization of it.
-    candidates_free(list);
-    deferred_reify_free(method);
-    return NULL;
-  }
-
-  merge_candidates(list);
-  deferred_reification_t* best = NULL;
-  ast_t* signature = NULL;
-
-  for(candidate_t* c = list; c != NULL; c = c->next)
-  {
-    if(!c->needs_concrete && receiver_may_run(type, c->method, from, opt) &&
-      call_can_take_typeargs(opt, &call, type, c->method))
-    {
-      keep_best_method(opt, call.whole, &best, &signature, c->method);
-      c->method = NULL;
-    }
-  }
-
-  ast_free_unattached(signature);
-  candidates_free(list);
-
-  if(best != NULL)
-  {
-    deferred_reify_free(method);
-    return best;
-  }
-
-  if((method == NULL) && errors)
-    return lookup_type(opt, from, type, name, true, allow_private,
-      skip_defaults, NULL);
-
-  return method;
+  return lookup_with_typeargs(opt, call, from, type, name, typeargs, written,
+    true, allow_private, skip_defaults, NULL);
 }
 
 deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors, bool allow_private)
 {
-  return lookup_for_call(opt, from, type, name, typeargs, errors,
+  return lookup_for_call(opt, NULL, from, type, name, typeargs, errors,
+    allow_private, false);
+}
+
+deferred_reification_t* lookup_called(pass_opt_t* opt, ast_t* call, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, bool errors,
+  bool allow_private)
+{
+  return lookup_for_call(opt, call, from, type, name, typeargs, errors,
     allow_private, false);
 }
 
@@ -3631,7 +3420,7 @@ deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, ast_t* typeargs, bool errors,
   bool allow_private)
 {
-  return lookup_for_call(opt, from, type, name, typeargs, errors,
+  return lookup_for_call(opt, NULL, from, type, name, typeargs, errors,
     allow_private, true);
 }
 
@@ -3721,29 +3510,30 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
     case TK_ISECTTYPE:
     {
-      method_call_t call = {from, name, true, false, typeargs,
-        ast_childcount(typeargs), true, lookup_is_bare(type, name), NULL,
-        this_cap, type, NULL};
-      candidate_t* list = call_candidates(opt, &call, type, type);
-      ref_memo_free(call.refs);
-      bool usable = any_method_is_usable(list);
-      candidates_free(list);
+      lookup_memo_t lookups = {NULL, NULL, true, this_cap, typeargs,
+        ast_childcount(typeargs), NULL, NULL};
+      deferred_reification_t* joined = lookup_base(opt, from, type, NULL, type,
+        name, false, true, NULL, &lookups);
+      ref_memo_free(lookups.refs);
+      bool usable = (joined != NULL) &&
+        joined_accept_typeargs(joined, &lookups, from, opt);
+      deferred_reify_free(joined);
 
       if(usable)
         return true;
 
-      // call_candidates leaves out unions whose methods don't agree, and the
-      // bare methods of an intersection that has ordinary ones too. Those can
-      // still take `typeargs`. `first` is the first member that needs a
-      // concrete type argument and gets another.
+      // Find a member whose method doesn't need the concrete type argument that
+      // it gets, even if its constraint rejects it. `first` is the first member
+      // that needs a concrete type argument and gets another.
       ast_t* first = NULL;
 
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        lookup_memo_t lookups = {NULL, NULL, true, this_cap};
+        lookup_memo_t alone = {NULL, NULL, true, this_cap, NULL, 0, NULL,
+          NULL};
         deferred_reification_t* method = lookup_base(opt, from, m, NULL, m,
-          name, false, true, NULL, &lookups);
-        ref_memo_free(lookups.refs);
+          name, false, true, NULL, &alone);
+        ref_memo_free(alone.refs);
 
         if(method == NULL)
           continue;
@@ -3974,12 +3764,14 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   ast_t* param = ast_childidx(ast_childidx(method->ast, 3), q->index);
   ast_t* self = (q->self != NULL) ? q->self :
     ((q->arrow != NULL) ? q->arrow : type);
+  size_t written = (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0;
+  lookup_memo_t memo = {type, NULL, true, q->this_cap, q->typeargs, written,
+    NULL, NULL};
 
   if((param != NULL) && (!q->in_isect || !q->only_usable ||
-    (receiver_may_run(q->receiver, method, q->from, q->opt) &&
-    accepts_typeargs(method, self, q->this_cap, q->typeargs,
-      (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0, true, true,
-      q->from, q->opt))))
+    (receiver_may_run(q->receiver, method, q->from, &memo, q->opt) &&
+    accepts_typeargs(method, self, q->this_cap, q->typeargs, written, true,
+      true, q->from, q->opt))))
   {
     switch(param_default_kind(param))
     {

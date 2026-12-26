@@ -3,7 +3,7 @@ interface val L
 interface val K
   fun u16(): U16
 interface Y[Z: Any val]
-  fun f[T: Any val](t: T): Z ?
+  fun f[T: Any val](t: T): (Z | Stringable val) ?
 interface M2
   fun f[T: Any val](t: T): (Stringable val & L)
 interface M1
