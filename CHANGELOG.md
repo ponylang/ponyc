@@ -840,6 +840,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require type arguments to have the same capabilities ([PR #8800](https://github.com/ponylang/ponyc/pull/8800))
 - Alias non-last tuple elements so earlier elements cannot mutate a `val` ([PR #8833](https://github.com/ponylang/ponyc/pull/8833))
 - Reject tuples as FFI arguments in generic code ([PR #8857](https://github.com/ponylang/ponyc/pull/8857))
+- Use the methods of all members for a call on a union or an intersection ([PR #8860](https://github.com/ponylang/ponyc/pull/8860))
 
 ## [0.78.2] - 2026-11-12
 
