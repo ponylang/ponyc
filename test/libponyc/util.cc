@@ -16,6 +16,7 @@
 
 #include "util.h"
 #include <string.h>
+#include <filesystem>
 #include <map>
 #include <string>
 
@@ -33,6 +34,19 @@ static size_t stored_errors(errors_t* errors)
 
 
 using std::string;
+
+
+string make_test_dir(const string& prefix)
+{
+  for(int i = 0; ; i++)
+  {
+    string dir = prefix + "_" + std::to_string(i);
+
+    // False if it exists.
+    if(std::filesystem::create_directory(dir))
+      return dir;
+  }
+}
 
 
 static const char* const _builtin =
