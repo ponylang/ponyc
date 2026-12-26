@@ -8,12 +8,16 @@
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/StringMap.h>
+#include <llvm/IR/Constants.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
+
+#include <tuple>
 
 using namespace llvm;
 
@@ -141,6 +145,24 @@ static Function* called_function(const CallBase& call)
   return dyn_cast<Function>(call.getCalledOperand());
 }
 
+// Whether NoAllocCheck starts at this function.
+static bool has_own_check(const Function& function)
+{
+  return !function.hasFnAttribute(PONY_ATTR_NEEDS_FFI) &&
+    (function.hasFnAttribute(PONY_ATTR_NOALLOC) ||
+    function.hasFnAttribute(PONY_ATTR_VIRTUAL_TARGET));
+}
+
+// Whether the check can skip a call that has PONY_ATTR_NOALLOC. LTO can find
+// out what such a call runs. In a ThinLTO link, that can be the copy that
+// make_local made of a virtual target, which has no check of its own.
+static bool can_skip_call(const Function* callee)
+{
+  return (callee == nullptr) || callee->isDeclaration() ||
+    !callee->hasFnAttribute(PONY_ATTR_GENERATED) ||
+    callee->hasFnAttribute(PONY_ATTR_NEEDS_FFI) || has_own_check(*callee);
+}
+
 static const char* user_facing_name(StringRef name)
 {
   if(name == "pony_alloc_msg")
@@ -152,112 +174,192 @@ static const char* user_facing_name(StringRef name)
   return "a heap allocation";
 }
 
-static const char* indirect_call_name(const CallBase& call)
+struct VirtualTarget
 {
-  Attribute attr = call.getFnAttr(PONY_ATTR_VIRTUAL_CALL);
+  Function* function;
+  // The name that codegen gave the function.
+  StringRef name;
+};
 
-  if(!attr.isValid())
-    return "an indirect call (bare lambda)";
+// The functions that each virtual call can run and that the check has to look
+// into, by the name in the call's PONY_ATTR_VIRTUAL_CALL.
+typedef StringMap<SmallVector<VirtualTarget, 8>> virtual_targets_t;
 
-  return attr.getValueAsString() == PONY_VIRTUAL_CALL_CAN_SEND ?
-    "a message send" : "a virtual call that can allocate";
+static virtual_targets_t find_virtual_targets(Module& module)
+{
+  virtual_targets_t targets;
+
+  for(GlobalVariable& global : module.globals())
+  {
+    MDNode* node = global.getMetadata(PONY_MD_VIRTUAL_TARGETS);
+
+    if((node == nullptr) || !global.hasInitializer())
+      continue;
+
+    auto& list = targets[cast<MDString>(node->getOperand(0))->getString()];
+
+    for(Use& use : global.getInitializer()->operands())
+    {
+      auto* name = cast<MDString>(node->getOperand(use.getOperandNo() + 1));
+      list.push_back({cast<Function>(use.get()), name->getString()});
+    }
+  }
+
+  return targets;
 }
+
+struct AllocInfo
+{
+  CallBase* call;
+  const char* description;
+  // The name of the function that a virtual call can run and that has the
+  // allocation. Empty if no virtual call is on the way to it.
+  StringRef target;
+  // Whether a default argument runs on the way to it.
+  bool in_default;
+};
 
 struct CacheEntry
 {
   enum Status { NoAlloc, Allocates, Checking };
 
   Status status;
-  CallBase* alloc_call;
-  const char* alloc_description;
+  AllocInfo found;
 };
 
-struct AllocInfo
+// Finds something in F, or in what it calls, that a \noalloc\ method can't do.
+class Checker
 {
-  CallBase* call;
-  const char* description;
+public:
+  explicit Checker(Module& module) : targets(find_virtual_targets(module)) {}
+
+  bool check(Function& F, AllocInfo& found);
+
+private:
+  virtual_targets_t targets;
+  DenseMap<Function*, CacheEntry> cache;
+  SmallVector<Function*, 16> passed;
+
+  bool check_function(Function& F, AllocInfo& found);
+  bool check_call(CallBase& call, AllocInfo& found);
+  bool check_virtual_call(CallBase& call, StringRef name, AllocInfo& found);
 };
 
-static bool check_function(Function &F,
-  DenseMap<Function*, CacheEntry> &cache, AllocInfo &found)
+bool Checker::check(Function& F, AllocInfo& found)
+{
+  passed.clear();
+
+  if(!check_function(F, found))
+    return false;
+
+  // In a recursive cycle, a function passes if the rest of the cycle does. The
+  // rest can be what failed.
+  for(Function* function : passed)
+    cache.erase(function);
+
+  return true;
+}
+
+bool Checker::check_function(Function& F, AllocInfo& found)
 {
   auto it = cache.find(&F);
 
   if(it != cache.end())
   {
-    if(it->second.status == CacheEntry::Checking)
+    if(it->second.status != CacheEntry::Allocates)
       return false;
 
-    if(it->second.status == CacheEntry::Allocates)
+    found = it->second.found;
+    return true;
+  }
+
+  cache[&F] = {CacheEntry::Checking, {}};
+
+  for(Instruction& inst : instructions(F))
+  {
+    auto* call = dyn_cast<CallBase>(&inst);
+
+    if((call == nullptr) || !check_call(*call, found))
+      continue;
+
+    if(F.hasFnAttribute(PONY_ATTR_FILLS_DEFAULTS))
+      found.in_default = true;
+
+    cache[&F] = {CacheEntry::Allocates, found};
+    return true;
+  }
+
+  cache[&F] = {CacheEntry::NoAlloc, {}};
+  passed.push_back(&F);
+  return false;
+}
+
+bool Checker::check_call(CallBase& call, AllocInfo& found)
+{
+  Function* callee = called_function(call);
+
+  if(call.hasFnAttr(PONY_ATTR_NEEDS_FFI) ||
+    (call.hasFnAttr(PONY_ATTR_NOALLOC) && can_skip_call(callee)))
+    return false;
+
+  if(callee == nullptr)
+  {
+    Attribute attr = call.getFnAttr(PONY_ATTR_VIRTUAL_CALL);
+
+    if(attr.isValid())
+      return check_virtual_call(call, attr.getValueAsString(), found);
+
+    found = {&call, "an indirect call (bare lambda)", {}, false};
+    return true;
+  }
+
+  if(pony::isAllocationFunction(callee))
+  {
+    found = {&call, user_facing_name(callee->getName()), {}, false};
+    return true;
+  }
+
+  if(is_non_alloc_function(callee->getName()) || callee->isIntrinsic())
+    return false;
+
+  // A C function. With ThinLTO, a declaration can also be a Pony function of
+  // another package that ThinLTO couldn't import. The check can't tell.
+  if(callee->isDeclaration() || !callee->hasFnAttribute(PONY_ATTR_GENERATED))
+  {
+    found = {&call, "an FFI call", {}, false};
+    return true;
+  }
+
+  return check_function(*callee, found);
+}
+
+bool Checker::check_virtual_call(CallBase& call, StringRef name,
+  AllocInfo& found)
+{
+  auto it = targets.find(name);
+
+  if(it == targets.end())
+  {
+    found = {&call, "a virtual call that can allocate", {}, false};
+    return true;
+  }
+
+  for(VirtualTarget& target : it->second)
+  {
+    if(target.function->isDeclaration())
     {
-      found.call = it->second.alloc_call;
-      found.description = it->second.alloc_description;
+      found = {&call, "a virtual call that can allocate", {}, false};
       return true;
     }
 
-    return false;
-  }
-
-  cache[&F] = {CacheEntry::Checking, nullptr, nullptr};
-
-  for(auto &BB : F)
-  {
-    for(auto &I : BB)
+    if(check_function(*target.function, found))
     {
-      auto *CB = dyn_cast<CallBase>(&I);
-
-      if(CB == nullptr)
-        continue;
-
-      if(CB->hasFnAttr(PONY_ATTR_NOALLOC) ||
-        CB->hasFnAttr(PONY_ATTR_NEEDS_FFI))
-        continue;
-
-      Function *callee = called_function(*CB);
-
-      if(callee == nullptr)
-      {
-        found.call = CB;
-        found.description = indirect_call_name(*CB);
-        cache[&F] = {CacheEntry::Allocates, CB, found.description};
-        return true;
-      }
-
-      if(pony::isAllocationFunction(callee))
-      {
-        found.call = CB;
-        found.description = user_facing_name(callee->getName());
-        cache[&F] = {CacheEntry::Allocates, CB, found.description};
-        return true;
-      }
-
-      if(is_non_alloc_function(callee->getName()))
-        continue;
-
-      if(callee->isIntrinsic())
-        continue;
-
-      // A C function. With ThinLTO, a declaration can also be a Pony function
-      // of another package that ThinLTO couldn't import, or that is only
-      // reached through an indirect call. The check can't tell.
-      if(callee->isDeclaration() ||
-        !callee->hasFnAttribute(PONY_ATTR_GENERATED))
-      {
-        found.call = CB;
-        found.description = "an FFI call";
-        cache[&F] = {CacheEntry::Allocates, CB, found.description};
-        return true;
-      }
-
-      if(check_function(*callee, cache, found))
-      {
-        cache[&F] = {CacheEntry::Allocates, found.call, found.description};
-        return true;
-      }
+      // The one that the \noalloc\ method's own code calls.
+      found.target = target.name;
+      return true;
     }
   }
 
-  cache[&F] = {CacheEntry::NoAlloc, nullptr, nullptr};
   return false;
 }
 
@@ -268,6 +370,9 @@ namespace pony {
 // Makes an imported function local to this module, which keeps its body.
 static void make_local(Function& function)
 {
+  // The module that defines the function checks it as a virtual target.
+  function.removeFnAttr(PONY_ATTR_VIRTUAL_TARGET);
+
   // The address of an ordinary method doesn't matter. If LTO finds out later
   // that a call through a vtable calls this method, it still finds the body.
   if(function.hasGlobalUnnamedAddr())
@@ -305,13 +410,14 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 
   for(auto &F : M)
   {
-    // An imported \noalloc\ function is checked in its own module.
-    if(!F.isDeclarationForLinker() && F.hasFnAttribute(PONY_ATTR_NOALLOC) &&
+    // An imported function is checked in its own module.
+    if(!F.isDeclarationForLinker() && has_own_check(F) &&
       seen.insert(&F).second)
       work.push_back(&F);
   }
 
   bool changed = false;
+  virtual_targets_t targets = find_virtual_targets(M);
 
   while(!work.empty())
   {
@@ -340,9 +446,9 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
       {
         // LTO can still find the target. Then it can inline the target, and the
         // C functions that it calls, in one step. If the call has
-        // PONY_ATTR_NOALLOC, each function that it can run has that attribute
-        // too, has PONY_ATTR_NEEDS_FFI (which carries noinline), only traps, or
-        // can't allocate, so only the functions with the attribute matter.
+        // PONY_ATTR_NOALLOC, each function that it can run has its own check,
+        // has PONY_ATTR_NEEDS_FFI (which carries noinline), only traps, or
+        // can't allocate, so only the functions with their own check matter.
         bool noalloc = CB->hasFnAttr(PONY_ATTR_NOALLOC);
 
         if(!CB->isInlineAsm() && (noalloc ? noalloc_types : types).insert(
@@ -352,11 +458,22 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
           {
             if(!target.isDeclaration() && target.hasAddressTaken() &&
               target.hasFnAttribute(PONY_ATTR_GENERATED) &&
-              (!noalloc || target.hasFnAttribute(PONY_ATTR_NOALLOC)) &&
+              (!noalloc || has_own_check(target)) &&
               can_be_target(CB->getFunctionType(), target.getFunctionType(),
                 M.getDataLayout()) &&
               seen.insert(&target).second)
               work.push_back(&target);
+          }
+        }
+
+        Attribute attr = CB->getFnAttr(PONY_ATTR_VIRTUAL_CALL);
+
+        if(attr.isValid())
+        {
+          for(VirtualTarget& target : targets[attr.getValueAsString()])
+          {
+            if(seen.insert(target.function).second)
+              work.push_back(target.function);
           }
         }
 
@@ -390,36 +507,43 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 
 PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &MAM)
 {
-  bool checked = false;
-  DenseMap<Function*, CacheEntry> cache;
+  Checker checker(M);
 
   for(auto &F : M)
   {
     if(F.isDeclaration())
       continue;
 
-    if(!F.hasFnAttribute(PONY_ATTR_NOALLOC))
-      continue;
-
-    checked = true;
-
-    if(F.hasFnAttribute(PONY_ATTR_NEEDS_FFI))
+    if(!has_own_check(F))
       continue;
 
     AllocInfo found = {};
 
-    if(check_function(F, cache, found))
+    if(checker.check(F, found))
     {
+      StringRef name = F.getName();
+
+      if(!F.hasFnAttribute(PONY_ATTR_NOALLOC))
+        std::tie(name, found.target) = F.getFnAttribute(
+          PONY_ATTR_VIRTUAL_TARGET).getValueAsString().split(' ');
+
       std::string msg = "function '";
-      msg += F.getName();
+      msg += name;
       msg += "' is marked \\noalloc\\ but performs ";
       msg += found.description;
 
-      if(F.hasFnAttribute(PONY_ATTR_FILLS_DEFAULTS))
-        msg += ". For a call in a \\noalloc\\ method that omits arguments, it "
-          "runs the default arguments and converts the other arguments and the "
-          "result. None of that is allowed to allocate. If a default argument "
-          "allocates, write the argument in the call";
+      if(!found.target.empty())
+      {
+        msg += " in '";
+        msg += found.target;
+        msg += "', which a virtual call can run";
+      }
+
+      if(found.in_default)
+        msg += ". A call that omits arguments runs the default arguments, and "
+          "converts the other arguments and the result. None of that is "
+          "allowed to allocate here. If a default argument allocates, write "
+          "the argument in the call";
 
       Twine twine(msg);
       DiagnosticInfoGeneric diag(found.call, twine, DS_Error);
@@ -427,17 +551,18 @@ PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &MAM)
     }
   }
 
-  if(!checked)
-    return PreservedAnalyses::all();
-
   // Codegen kept these functions only for this check.
   SmallPtrSet<GlobalVariable*, 4> tables;
 
   for(GlobalVariable &global : M.globals())
   {
-    if(global.getMetadata(PONY_MD_NOALLOC_METHODS) && global.hasLocalLinkage())
+    if((global.getMetadata(PONY_MD_NOALLOC_METHODS) ||
+      global.getMetadata(PONY_MD_VIRTUAL_TARGETS)) && global.hasLocalLinkage())
       tables.insert(&global);
   }
+
+  if(tables.empty())
+    return PreservedAnalyses::all();
 
   removeFromUsedLists(M, [&](Constant* value) {
     return tables.contains(dyn_cast<GlobalVariable>(value));

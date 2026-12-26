@@ -605,10 +605,21 @@ static void keep_gc_entry_pairs(Module &module)
 // \noalloc\ function, but LTO deletes a function once it has inlined every call
 // to it. A table keeps them, and NoAllocCheck removes the table. The functions
 // themselves can't be in llvm.compiler.used: LTO doesn't internalize a symbol
-// that is in that list, so they would stay in the program after the check.
+// that is in that list, so they would stay in the program after the check. The
+// tables of virtual calls (mark_virtual_call in gencall.c) keep the functions
+// that those calls can run in the same way.
 static void prepare_noalloc_check(Module &module)
 {
   SmallVector<Constant*, 8> functions;
+  SmallVector<GlobalValue*, 8> tables;
+
+  for(GlobalVariable &global : module.globals())
+  {
+    if(global.getMetadata(PONY_MD_VIRTUAL_TARGETS) != nullptr)
+      tables.push_back(&global);
+  }
+
+  appendToCompilerUsed(module, tables);
 
   for(Function &function : module)
   {

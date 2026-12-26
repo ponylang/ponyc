@@ -299,6 +299,8 @@ actor Main
       env.out.print("step " + Steps.any(step, n).string())
     end
     env.out.print("opaque " + Opaque(n).string())
+    VirtualTargets.print(env.out, n.u128() + 6)
+    NeedsFFI(env.out)
 
   be \noalloc\ bump(n: U64) =>
     _count = n

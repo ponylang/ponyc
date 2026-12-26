@@ -1266,28 +1266,32 @@ static bool can_have_type(ast_t* sub, ast_t* type, pass_opt_t* opt)
   }
 }
 
-static bool look_at_target(reach_type_t* sub, reach_method_t* m,
-  const char* method_name, bool* can_send)
+// The function that a call to method m runs on an object of the type `sub`, if
+// NoAllocCheck has to look into it for such a call in a function that it
+// checks. NULL if there's no such function, if it only traps, or if it has
+// PONY_ATTR_NOALLOC or PONY_ATTR_NEEDS_FFI.
+static LLVMValueRef look_at_target(reach_type_t* sub, reach_method_t* m,
+  const char* method_name)
 {
   // An object doesn't have the type of a trait, and a struct has no vtable.
   if(sub->is_trait || (sub->underlying == TK_STRUCT))
-    return false;
+    return NULL;
 
   reach_method_name_t* n = reach_method_name(sub, method_name);
 
   if(n == NULL)
-    return false;
+    return NULL;
 
   size_t index = HASHMAP_UNKNOWN;
   reach_method_t* target = reach_mangled_get(&n->r_mangled, m, &index);
 
   if(target == NULL)
-    return false;
+    return NULL;
 
   compile_method_t* c_target = (compile_method_t*)target->c_method;
 
   if(c_target->traps_only)
-    return false;
+    return NULL;
 
   if((LLVMGetStringAttributeAtIndex(c_target->func,
     LLVMAttributeFunctionIndex, PONY_ATTR_NOALLOC,
@@ -1295,73 +1299,95 @@ static bool look_at_target(reach_type_t* sub, reach_method_t* m,
     (LLVMGetStringAttributeAtIndex(c_target->func,
     LLVMAttributeFunctionIndex, PONY_ATTR_NEEDS_FFI,
     sizeof(PONY_ATTR_NEEDS_FFI) - 1) != NULL))
-    return false;
+    return NULL;
 
-  if((can_send != NULL) && (n->id == TK_BE))
-    *can_send = true;
-
-  return true;
+  return c_target->func;
 }
 
-static virtual_call_kind_t classify_virtual_call(compile_t* c, reach_type_t* t,
-  reach_method_t* m, const char* method_name)
+// The next function that NoAllocCheck has to look into for a call to method m
+// of a t, or NULL if there are no more. `i` is the position in the program's
+// concrete types.
+static LLVMValueRef next_look_at_target(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name, size_t* i)
 {
-  compile_method_t* c_m = (compile_method_t*)m->c_method;
-
-  if(c_m->virtual_call_kind != VIRTUAL_CALL_UNCHECKED)
-    return c_m->virtual_call_kind;
-
-  bool noalloc = true;
-  bool can_send = false;
-  size_t i = HASHMAP_BEGIN;
   reach_type_t* sub;
 
-  while((noalloc || !can_send) &&
-    ((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL))
+  while((sub = reach_type_cache_next(&c->reach->concretes, i)) != NULL)
   {
-    if(look_at_target(sub, m, method_name, &can_send))
-      noalloc = false;
+    LLVMValueRef func = look_at_target(sub, m, method_name);
+
+    if(func == NULL)
+      continue;
+
+    // t's subtypes can leave out a type of the receiver, because is_subtype can
+    // return false for a type that is a subtype. But the call can only run a
+    // function that a concrete type has in the vtable slot.
+    size_t index = HASHMAP_UNKNOWN;
+
+    if((reach_type_cache_get(&t->subtypes, sub, &index) != NULL) ||
+      (ast_id(sub->ast) != TK_NOMINAL) ||
+      can_have_type(sub->ast, t->ast, c->opt))
+      return func;
   }
 
-  // t's subtypes can leave out a type of the receiver, because is_subtype can
-  // return false for a type that is a subtype. But the call can only run a
-  // function that a concrete type has in the vtable slot.
+  return NULL;
+}
+
+// Adds a table of the functions that NoAllocCheck has to look into for a call
+// to method m of a t to the current module, unless the module has it.
+static void add_virtual_targets(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name)
+{
+  const char* name = genname_program_fn(m->full_name, ".virtual_targets",
+    c->opt->strtab);
+
+  if(LLVMGetNamedGlobal(c->module, name) != NULL)
+    return;
+
+  size_t count = 0;
+  size_t i = HASHMAP_BEGIN;
+
+  while(next_look_at_target(c, t, m, method_name, &i) != NULL)
+    count++;
+
+  size_t size = count * sizeof(LLVMValueRef);
+  LLVMValueRef* targets = (LLVMValueRef*)ponyint_pool_alloc_size(size);
+  size_t names_size = (count + 1) * sizeof(LLVMMetadataRef);
+  LLVMMetadataRef* names =
+    (LLVMMetadataRef*)ponyint_pool_alloc_size(names_size);
+  names[0] = LLVMMDStringInContext2(c->context, m->full_name,
+    strlen(m->full_name));
+  size_t n = 0;
   i = HASHMAP_BEGIN;
 
-  while((noalloc || !can_send) &&
-    ((sub = reach_type_cache_next(&c->reach->concretes, &i)) != NULL))
+  for(LLVMValueRef func = next_look_at_target(c, t, m, method_name, &i);
+    func != NULL; func = next_look_at_target(c, t, m, method_name, &i))
   {
-    bool target_is_be = false;
-
-    if(!look_at_target(sub, m, method_name, &target_is_be))
-      continue;
-
-    if(!noalloc && !target_is_be)
-      continue;
-
-    if((ast_id(sub->ast) != TK_NOMINAL) ||
-      can_have_type(sub->ast, t->ast, c->opt))
-    {
-      noalloc = false;
-
-      if(target_is_be)
-        can_send = true;
-    }
+    size_t length;
+    const char* func_name = LLVMGetValueName2(func, &length);
+    targets[n++] = codegen_resolve_function(c, func);
+    names[n] = LLVMMDStringInContext2(c->context, func_name, length);
   }
 
-  virtual_call_kind_t kind = noalloc ? VIRTUAL_CALL_NOALLOC :
-    (can_send ? VIRTUAL_CALL_CAN_SEND : VIRTUAL_CALL_ALLOC);
-  c_m->virtual_call_kind = kind;
-  return kind;
+  LLVMValueRef list = LLVMConstArray2(c->ptr, targets, count);
+  ponyint_pool_free_size(size, targets);
+
+  LLVMValueRef table = LLVMAddGlobal(c->module, LLVMTypeOf(list), name);
+  LLVMSetInitializer(table, list);
+  LLVMSetGlobalConstant(table, true);
+  LLVMSetLinkage(table, LLVMPrivateLinkage);
+
+  LLVMGlobalSetMetadata(table, LLVMGetMDKindIDInContext(c->context,
+    PONY_MD_VIRTUAL_TARGETS, sizeof(PONY_MD_VIRTUAL_TARGETS) - 1),
+    LLVMMDNodeInContext2(c->context, names, count + 1));
+  ponyint_pool_free_size(names_size, names);
 }
 
 // Tells NoAllocCheck (src/libponylto/noalloc_check.cc) about `call`, which
 // calls method m of a t through the vtable of its receiver. The check can't
-// follow such a call, but it checks each function that has PONY_ATTR_NOALLOC,
-// unless only a program with the FFI can run it. So if every function that the
-// call can run has PONY_ATTR_NOALLOC, has PONY_ATTR_NEEDS_FFI, or only traps,
-// the check can skip the call. A reachable non-FFI function that sends a
-// behaviour's message never has any of those.
+// follow such a call by itself. If it has nothing to look into, it can skip the
+// call. If it has, a table lists the functions. That is decided when linking,
+// and not here, because the optimizer can remove an allocation.
 static void mark_virtual_call(compile_t* c, reach_type_t* t,
   reach_method_t* m, const char* method_name, LLVMValueRef func,
   LLVMValueRef call)
@@ -1373,19 +1399,26 @@ static void mark_virtual_call(compile_t* c, reach_type_t* t,
     (t->bare_method == m))
     return;
 
-  virtual_call_kind_t kind = classify_virtual_call(c, t, m, method_name);
+  compile_method_t* c_m = (compile_method_t*)m->c_method;
 
-  if(kind == VIRTUAL_CALL_NOALLOC)
+  if(c_m->virtual_call_kind == VIRTUAL_CALL_UNCHECKED)
+  {
+    size_t i = HASHMAP_BEGIN;
+    c_m->virtual_call_kind =
+      (next_look_at_target(c, t, m, method_name, &i) == NULL) ?
+      VIRTUAL_CALL_NOALLOC : VIRTUAL_CALL_LISTED;
+  }
+
+  if(c_m->virtual_call_kind == VIRTUAL_CALL_NOALLOC)
   {
     codegen_mark_noalloc_call(c, call);
     return;
   }
 
-  const char* value = (kind == VIRTUAL_CALL_CAN_SEND) ?
-    PONY_VIRTUAL_CALL_CAN_SEND : "";
+  add_virtual_targets(c, t, m, method_name);
   LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-    PONY_ATTR_VIRTUAL_CALL, sizeof(PONY_ATTR_VIRTUAL_CALL) - 1, value,
-    (unsigned)strlen(value));
+    PONY_ATTR_VIRTUAL_CALL, sizeof(PONY_ATTR_VIRTUAL_CALL) - 1, m->full_name,
+    (unsigned)strlen(m->full_name));
   LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
 }
 

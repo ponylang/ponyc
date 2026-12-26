@@ -2472,28 +2472,10 @@ bool reach_has_omitted_defaults(reach_method_t* own, reach_method_t* m,
   return true;
 }
 
-// Records that the default argument at `index` of `own` runs for a call in a
-// `\noalloc\` method, or in a default argument that runs for one. Reach has
-// added the method that evaluates it.
-static void default_arg_in_noalloc(reach_t* r, reach_method_t* own,
-  size_t index)
-{
-  reach_method_t* m = (own->default_args != NULL) ? own->default_args[index] :
-    NULL;
-
-  if((m == NULL) || m->called_from_noalloc)
-    return;
-
-  // Reach may have been through the calls in it already.
-  m->called_from_noalloc = true;
-  r->method_stack = reach_method_stack_push(r->method_stack, m);
-}
-
 // Adds the methods that evaluate the default arguments of `own`, the own method
-// of the concrete type `t`, that running it for `m` needs. `noalloc` is whether
-// a `\noalloc\` method makes the call.
+// of the concrete type `t`, that running it for `m` needs.
 static void add_omitted_defaults(reach_t* r, reach_type_t* t,
-  reach_method_t* own, reach_method_t* m, bool noalloc, pass_opt_t* opt)
+  reach_method_t* own, reach_method_t* m, pass_opt_t* opt)
 {
   // With an intersection, `m` also gets to types that satisfy only one of its
   // members. No call for `m` can have an object of such a type.
@@ -2502,13 +2484,8 @@ static void add_omitted_defaults(reach_t* r, reach_type_t* t,
 
   for(size_t i = 0; i < own->param_count; i++)
   {
-    if(reach_present_index(m, i) != REACH_OMITTED)
-      continue;
-
-    add_default_arg_method(r, t, own, i, opt);
-
-    if(noalloc)
-      default_arg_in_noalloc(r, own, i);
+    if(reach_present_index(m, i) == REACH_OMITTED)
+      add_default_arg_method(r, t, own, i, opt);
   }
 }
 
@@ -2546,166 +2523,13 @@ static bool leaves_out_own_method(reach_type_t* t, reach_method_name_t* n,
   return member_rejects && rejects_typeargs(t->ast, n, m, opt);
 }
 
-// Whether forward_value in codegen/genfun.c can't allocate when it converts a
-// value with mangle `x` to mangle `y`.
-static bool mangle_converts_without_box(const char* x, const char* y,
-  pass_opt_t* opt)
-{
-  if(x == y)
-    return true;
-
-  // gentagged_box in codegen/gentagged.c puts a number of up to 32 bits in the
-  // pointer. gentagged_is_taggable decides when, and this has to allow no other
-  // number. Otherwise a method that allocates is marked `noalloc`, and a
-  // release build rejects it.
-  const char* tagged = NULL;
-
-  for(; (*x != '\0') && (*y != '\0'); x++, y++)
-  {
-    if(*x == *y)
-      continue;
-
-    // Taking a number out of a box doesn't allocate. Taking a tuple out can,
-    // because an element can need a box of its own. A tuple's mangle starts
-    // with a digit.
-    if((*x == 'o') && ((*y < '0') || (*y > '9')))
-      continue;
-
-    if(*y != 'o')
-      return false;
-
-    if(tagged == NULL)
-    {
-      if(target_is_llp64(opt->triple))
-        tagged = "bcCsSiIflL";
-      else if(target_is_lp64(opt->triple))
-        tagged = "bcCsSiIf";
-      else
-        tagged = "";
-    }
-
-    if(strchr(tagged, *x) == NULL)
-      return false;
-  }
-
-  return *x == *y;
-}
-
-static bool converts_without_box(reach_type_t* from, reach_type_t* to,
-  pass_opt_t* opt)
-{
-  return mangle_converts_without_box(from->mangle, to->mangle, opt);
-}
-
-// Whether a method that forwards for m to `own` converts the parameters and the
-// result without allocating.
-static bool forwards_without_box(reach_method_t* m, reach_method_t* own,
-  pass_opt_t* opt)
-{
-  if(m->param_count != own->param_count)
-    return false;
-
-  for(size_t i = 0; i < m->param_count; i++)
-  {
-    if(!converts_without_box(m->params[i].type, own->params[i].type, opt))
-      return false;
-  }
-
-  return converts_without_box(own->result, m->result, opt);
-}
-
-// Whether evaluating `expr` certainly doesn't allocate, and neither does
-// converting its value to the type `to`, or to its own type if `to` is NULL.
-static bool cant_allocate(deferred_reification_t* reify, ast_t* expr,
-  reach_type_t* to, pass_opt_t* opt)
-{
-  while((ast_id(expr) == TK_SEQ) && (ast_childcount(expr) == 1))
-    expr = ast_child(expr);
-
-  switch(ast_id(expr))
-  {
-    case TK_TRUE:
-    case TK_FALSE:
-    case TK_INT:
-    case TK_FLOAT:
-    case TK_STRING:
-      break;
-
-    case TK_CALL:
-    {
-      AST_GET_CHILDREN(expr, postfix, positional, named);
-      ast_t* receiver = ast_child(postfix);
-
-      if(gencall_creates_primitive(opt, expr))
-        break;
-
-      // Such as U64(5). In builtin, it returns its argument.
-      bool number = (ast_id(postfix) == TK_NEWREF) &&
-        (ast_id(receiver) == TK_TYPEREF) && is_machine_word(ast_type(expr)) &&
-        (ast_name(ast_childidx(postfix, 1)) ==
-          stringtab(opt->strtab, "create"));
-
-      if(!number && (!gencall_is_inline(opt, reify, expr) ||
-        !cant_allocate(reify, receiver, NULL, opt)))
-        return false;
-
-      for(ast_t* arg = ast_child(positional); arg != NULL;
-        arg = ast_sibling(arg))
-      {
-        if(!cant_allocate(reify, arg, NULL, opt))
-          return false;
-      }
-
-      break;
-    }
-
-    default:
-      return false;
-  }
-
-  if(to == NULL)
-    return true;
-
-  ast_t* type = deferred_reify(reify, ast_type(expr), opt);
-  bool ok = mangle_converts_without_box(make_type_mangle(type, opt),
-    to->mangle, opt);
-  ast_free_unattached(type);
-  return ok;
-}
-
-// Whether t's method that runs `own` for m, which omits arguments, certainly
-// doesn't allocate outside of `own`.
-static bool fills_without_allocating(reach_method_t* own, reach_method_t* m,
-  pass_opt_t* opt)
-{
-  for(size_t i = 0; i < own->param_count; i++)
-  {
-    size_t index = reach_present_index(m, i);
-
-    if(index != REACH_OMITTED)
-    {
-      if(!converts_without_box(m->params[index].type, own->params[i].type, opt))
-        return false;
-    }
-    else if(!cant_allocate(own->fun, omitted_default(own, i),
-      own->params[i].type, opt))
-    {
-      return false;
-    }
-  }
-
-  return converts_without_box(own->result, m->result, opt);
-}
-
 static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt);
 
-// See leaves_out_own_method for `member_rejects`. `propagate_noalloc` is false
-// when an intersection gives its method to an individual member and that
-// member's subtypes, which may not implement the intersection's other members.
+// See leaves_out_own_method for `member_rejects`.
 static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, bool member_rejects,
-  bool propagate_noalloc, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
   pony_assert(!m->bare_isect_anchor);
 
@@ -2729,70 +2553,23 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   // Another path can have added t's method for m without t's own method, so
   // this comes before the check for it.
   if(m->omits)
-    add_omitted_defaults(r, t, own, m,
-      propagate_noalloc && m->called_from_noalloc, opt);
-
-  // Only a supertype's own method or a call-specific method created on it
-  // (`combined_result != NULL`) passes `noalloc` along a real subtype edge;
-  // a method forwarded from another supertype does not.
-  bool noalloc = propagate_noalloc && m->noalloc &&
-    (!m->forwarding || (m->combined_result != NULL));
-
-  // An `addressof` method on a non-anchor method takes `noalloc` from t's
-  // method for converts_like when arriving on a real subtype edge.
-  if(propagate_noalloc && (m->converts_like != NULL))
-  {
-    add_rmethod_to_subtype(r, t, n, m->converts_like, member_rejects,
-      propagate_noalloc, opt);
-
-    size_t like_index = HASHMAP_UNKNOWN;
-    reach_method_t* like = reach_mangled_get(&n2->r_mangled, m->converts_like,
-      &like_index);
-    pony_assert(like != NULL);
-    noalloc = noalloc || like->noalloc;
-  }
-
-  // t's method for m converts values and calls t's own method. If the own
-  // method is `noalloc` and no conversion allocates, t's method for m doesn't
-  // allocate either. If m omits arguments, t's method also evaluates default
-  // arguments. Then it's `noalloc` if they can't allocate, or if a `\noalloc\`
-  // method makes the call, so that the check when linking looks at them. If the
-  // call sends a message, make_prototype in codegen/genfun.c doesn't mark the
-  // function.
-  if((own != NULL) && !own->bare_isect_anchor && own->noalloc)
-  {
-    if(!m->omits)
-      noalloc = noalloc || forwards_without_box(m, own, opt);
-    else if(reach_fills_omitted(own, m, opt))
-      noalloc = (propagate_noalloc && m->called_from_noalloc) ||
-        fills_without_allocating(own, m, opt);
-  }
+    add_omitted_defaults(r, t, own, m, opt);
 
   // Add this mangling to the type if it isn't already there.
   size_t index = HASHMAP_UNKNOWN;
   reach_method_t* mangled = reach_mangled_get(&n2->r_mangled, m, &index);
 
   if(mangled != NULL)
-  {
-    if(propagate_noalloc && m->called_from_noalloc)
-      mangled->called_from_noalloc = true;
-
-    if(mangled->forwarding && noalloc)
-      mangled->noalloc = true;
-
     return;
-  }
 
   mangled = new_forwarding_method(m);
   mangled->mangled_name = m->mangled_name;
   mangled->representation_name = m->representation_name;
   mangled->full_name = genname_method(t->name, mangled->mangled_name,
     opt->strtab);
-  mangled->noalloc = noalloc;
 
   copy_params(mangled, m);
   mangled->result = m->result;
-  mangled->called_from_noalloc = propagate_noalloc && m->called_from_noalloc;
 
   // Add to the mangled table only.
   // didn't find it in the map but index is where we can put the
@@ -2861,19 +2638,17 @@ static bool member_rejects_typeargs(reach_type_t* t, reach_method_name_t* n,
   return m->forwarding && rejects_typeargs(t->ast, n, m, opt);
 }
 
-// See leaves_out_own_method for `member_rejects` and add_rmethod_to_subtype
-// for `propagate_noalloc`.
+// See leaves_out_own_method for `member_rejects`.
 static void add_rmethod_to_cached_subtypes(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, bool member_rejects,
-  bool propagate_noalloc, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
   // add_subtype_edge gives m to each type that this loop adds to t->subtypes.
   size_t count;
   reach_type_t** subtypes = types_in(&t->subtypes, &count);
 
   for(size_t i = 0; i < count; i++)
-    add_rmethod_to_subtype(r, subtypes[i], n, m, member_rejects,
-      propagate_noalloc, opt);
+    add_rmethod_to_subtype(r, subtypes[i], n, m, member_rejects, opt);
 
   free_items(subtypes, count);
 }
@@ -2893,20 +2668,19 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
     case TK_INTERFACE:
     case TK_TRAIT:
       add_rmethod_to_cached_subtypes(r, t, n, m,
-        member_rejects_typeargs(t, n, m, opt), true, opt);
+        member_rejects_typeargs(t, n, m, opt), opt);
       break;
 
     case TK_ISECTTYPE:
     {
       add_rmethod_to_cached_subtypes(r, t, n, m,
-        member_rejects_typeargs(t, n, m, opt), true, opt);
+        member_rejects_typeargs(t, n, m, opt), opt);
 
       // A subtype check can fail for a type that satisfies the intersection,
       // such as one with an iso^ type argument that has the same name as one
       // with an iso. So give m to the subtypes of each member too. They include
       // types that don't satisfy the other members, where genfun_forward makes
-      // a trap if it can't forward m; propagate_noalloc is false so those types
-      // do not inherit `noalloc` from a member they do not implement.
+      // a trap if it can't forward m.
       for(ast_t* child = ast_child(t->ast_cap); child != NULL;
         child = ast_sibling(child))
       {
@@ -2925,9 +2699,8 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
 
         reach_type_t* member = add_unused_type(r, child, opt);
         bool member_rejects = rejects_typeargs(member->ast, n, m, opt);
-        add_rmethod_to_subtype(r, member, n, m, member_rejects, false, opt);
-        add_rmethod_to_cached_subtypes(r, member, n, m, member_rejects, false,
-          opt);
+        add_rmethod_to_subtype(r, member, n, m, member_rejects, opt);
+        add_rmethod_to_cached_subtypes(r, member, n, m, member_rejects, opt);
       }
 
       break;
@@ -3196,26 +2969,6 @@ static bool meets_constraints(reach_method_t* m, pass_opt_t* opt)
   return ok;
 }
 
-static bool method_group_has_noalloc(ast_t* method, strtable_t* strtab)
-{
-  if(ast_has_annotation(method, "noalloc", strtab))
-    return true;
-
-  ast_t* parent = ast_parent(method);
-
-  if((parent == NULL) || (ast_id(parent) != TK_METHODGROUP))
-    return false;
-
-  for(ast_t* child = ast_child(parent); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(ast_has_annotation(child, "noalloc", strtab))
-      return true;
-  }
-
-  return false;
-}
-
 static bool bind_member_typeargs(deferred_reification_t* fun,
   ast_t* typeargs, pass_opt_t* opt)
 {
@@ -3250,176 +3003,6 @@ static bool member_depends_on_ephemeral(ast_t* type, ast_t* typeargs)
   size_t budget = TYPE_WALK_BUDGET;
   return depends_on_ephemeral(type, false, &budget) ||
     ((typeargs != NULL) && depends_on_ephemeral(typeargs, false, &budget));
-}
-
-// Whether every type parameter in `typeparams` is unconstrained or constrained
-// to a nominal top type (`Any` or an empty interface), so constraint checking
-// does not depend on inner ephemerality of reach-merged type arguments.
-static bool typeparams_have_top_constraints(ast_t* typeparams, pass_opt_t* opt)
-{
-  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
-  {
-    ast_t* constraint = ast_childidx(tp, 1);
-
-    if((ast_id(constraint) == TK_TYPEPARAMREF) &&
-      (ast_data(constraint) == tp) &&
-      (ast_id(ast_childidx(constraint, 1)) == TK_CAP_ANY) &&
-      (ast_id(ast_childidx(constraint, 2)) == TK_NONE))
-      continue;
-
-    if((ast_id(constraint) == TK_NOMINAL) &&
-      is_top_type(constraint, true, opt))
-      continue;
-
-    return false;
-  }
-
-  return true;
-}
-
-// Mutates `fun` in place with bound `typeargs`, and selects a specialization
-// when `type` and `typeargs` do not depend on ephemerality.
-static bool member_fun_is_noalloc(ast_t* type, deferred_reification_t* fun,
-  bool bare, ast_t* typeargs, pass_opt_t* opt)
-{
-  if((fun == NULL) || (ast_id(fun->ast) != TK_FUN) ||
-    ((ast_id(ast_child(fun->ast)) == TK_AT) != bare) ||
-    !takes_typearg_count(fun, typeargs) ||
-    !method_group_has_noalloc(fun->ast, opt->strtab))
-    return false;
-
-  if(member_depends_on_ephemeral(type, typeargs))
-  {
-    // A `TK_METHODGROUP` specialization can narrow the default's return type
-    // so forwarding wrappers box even when the default is `\noalloc\`.
-    ast_t* parent = ast_parent(fun->ast);
-
-    if(((parent != NULL) && (ast_id(parent) == TK_METHODGROUP)) ||
-      !ast_has_annotation(fun->ast, "noalloc", opt->strtab))
-      return false;
-
-    if((typeargs != NULL) &&
-      (!typeparams_have_top_constraints(ast_childidx(fun->ast, 2), opt) ||
-      !bind_member_typeargs(fun, typeargs, opt)))
-      return false;
-
-    return true;
-  }
-
-  if(!bind_and_specialize_member_fun(fun, typeargs, opt))
-    return false;
-
-  return ast_has_annotation(fun->ast, "noalloc", opt->strtab);
-}
-
-static bool uses_member_noalloc(reach_type_t* t, reach_method_t* m)
-{
-  return (t->underlying == TK_UNIONTYPE) ||
-    ((m->cap == TK_AT) && (t->underlying == TK_ISECTTYPE));
-}
-
-// Whether every object of `type` implements a `\noalloc\` member `TK_FUN`
-// accepting m's type arguments and converting parameters and result to/from m
-// without boxing.
-static bool members_guarantee_noalloc(ast_t* type, reach_method_t* m,
-  reach_method_name_t* n, pass_opt_t* opt)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-      bool ok = (unfolded != NULL) &&
-        members_guarantee_noalloc(unfolded, m, n, opt);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!members_guarantee_noalloc(child, m, n, opt))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(members_guarantee_noalloc(child, m, n, opt))
-          return true;
-      }
-
-      return false;
-    }
-
-    case TK_NOMINAL:
-    {
-      bool bare = m->cap == TK_AT;
-      ast_t* member = lookup_member_def((ast_t*)ast_data(type), n->name);
-
-      if((member == NULL) || (ast_id(member) != TK_FUN))
-        return false;
-
-      token_id member_cap = ast_id(ast_child(member));
-
-      if(((member_cap == TK_AT) != bare) ||
-        (!bare && !is_cap_sub_cap(m->cap, TK_NONE, member_cap, TK_NONE)) ||
-        !method_group_has_noalloc(member, opt->strtab))
-        return false;
-
-      token_id lookup_cap = bare ? TK_BOX :
-        method_cap_for_entry(TK_FUN, member_cap, m->cap);
-      deferred_reification_t* fun = lookup_default_for_cap(type, lookup_cap,
-        n->name, opt);
-
-      if(!member_fun_is_noalloc(type, fun, bare, m->typeargs, opt))
-      {
-        deferred_reify_free(fun);
-        return false;
-      }
-
-      ast_t* params = ast_childidx(fun->ast, 3);
-      ast_t* result = ast_sibling(params);
-      bool ok = ast_childcount(params) == m->param_count;
-      ast_t* param = ast_child(params);
-
-      for(size_t i = 0; ok && (i < m->param_count); i++)
-      {
-        ast_t* p_type = deferred_reify(fun, ast_type(param), opt);
-        const char* p_mangle = make_type_mangle(p_type, opt);
-        ast_free_unattached(p_type);
-
-        if(!mangle_converts_without_box(m->params[i].type->mangle, p_mangle,
-          opt))
-          ok = false;
-
-        param = ast_sibling(param);
-      }
-
-      if(ok)
-      {
-        ast_t* r_result = deferred_reify(fun, result, opt);
-        const char* r_mangle = make_type_mangle(r_result, opt);
-        ast_free_unattached(r_result);
-
-        if(!mangle_converts_without_box(r_mangle, m->result->mangle, opt))
-          ok = false;
-      }
-
-      deferred_reify_free(fun);
-      return ok;
-    }
-
-    default:
-      return false;
-  }
 }
 
 static void check_typeargs_limit(reach_t* r, ast_t* fun_ast, ast_t* typeargs,
@@ -3514,10 +3097,6 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
           // m->fun can be ordinary, but then no object has m.
           m->partial = false;
         } else {
-          // Leave m->noalloc false for a non-bare intersection because calling
-          // a subtype's method through m can box a value.
-          // add_rmethod_to_subtype computes `noalloc` per subtype, and unions
-          // use members_guarantee_noalloc below.
           set_combined_types(r, m, list, opt);
         }
       }
@@ -3594,8 +3173,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     if(!m->bare_isect_anchor)
     {
-      m->noalloc = (t->underlying != TK_ISECTTYPE) &&
-        (!is_abstract(t) || (ast_id(fun->ast) == TK_FUN)) &&
+      m->noalloc = !is_abstract(t) &&
         ast_has_annotation(fun->ast, "noalloc", opt->strtab);
       set_method_types(r, t, m, opt);
     }
@@ -3607,9 +3185,6 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     check_typeargs_limit(r, m->fun->ast, typeargs, opt);
     return m;
   }
-
-  if(!internal && uses_member_noalloc(t, m))
-    m->noalloc = !m->conflict && members_guarantee_noalloc(t->ast, m, n, opt);
 
   make_mangled_name(m, opt);
   m->full_name = genname_method(t->name, m->mangled_name, opt->strtab);
@@ -3652,7 +3227,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     if(n->id == TK_BE)
     {
       for(reach_type_t* s = t->next_same; s != t; s = s->next_same)
-        add_rmethod_to_subtype(r, s, n, m, false, true, opt);
+        add_rmethod_to_subtype(r, s, n, m, false, opt);
     }
   }
 
@@ -3678,7 +3253,7 @@ static void add_methods_to_type(reach_t* r, reach_type_t* from,
       if(!m->internal)
       {
         add_rmethod_to_subtype(r, to, n, m,
-          member_rejects_typeargs(from, n, m, opt), true, opt);
+          member_rejects_typeargs(from, n, m, opt), opt);
       }
     }
 
@@ -3715,7 +3290,7 @@ static void add_behaviors_to_same_type(reach_t* r, reach_type_t* from,
     for(size_t k = 0; k < m_count; k++)
     {
       add_rmethod_to_subtype(r, to, n, methods[k],
-        member_rejects_typeargs(from, n, methods[k], opt), true, opt);
+        member_rejects_typeargs(from, n, methods[k], opt), opt);
     }
 
     ponyint_pool_free_size(size, methods);
@@ -5658,15 +5233,6 @@ static void record_callee(reach_method_t* m, ast_t* call, reach_type_t* t,
   m->gc_callees = e;
 }
 
-// Whether code generation makes a function from the body of `method`. It makes
-// none for a trait's or an interface's method.
-static bool has_generated_body(ast_t* method)
-{
-  ast_t* entity = method_entity(method);
-  return (entity == NULL) || ((ast_id(entity) != TK_TRAIT) &&
-    (ast_id(entity) != TK_INTERFACE));
-}
-
 static void reachable_call(reach_t* r, reach_method_t* m,
   ast_t* ast, pass_opt_t* opt)
 {
@@ -5678,33 +5244,6 @@ static void reachable_call(reach_t* r, reach_method_t* m,
 
   if((callee != NULL) && !r->limit_exceeded)
     callee = reach_call_method(r, receiver, callee, positional, opt);
-
-  // A default argument that runs in a `\noalloc\` method can't allocate either.
-  // The body of a trait's method runs only as the copy that a type inherits.
-  if((callee != NULL) && ((m->is_default_arg && m->called_from_noalloc) ||
-    (ast_has_annotation(reify->ast, "noalloc", opt->strtab) &&
-    has_generated_body(reify->ast))))
-  {
-    if(callee->omits && !callee->called_from_noalloc)
-    {
-      callee->called_from_noalloc = true;
-      add_rmethod_to_subtypes(r, receiver, reach_method_name(receiver,
-        ast_name(ast_childidx(callee->fun->ast, 1))), callee, opt);
-    }
-    else if(!callee->omits && (callee->default_args != NULL))
-    {
-      size_t i = 0;
-
-      for(ast_t* arg = ast_child(positional); arg != NULL;
-        arg = ast_sibling(arg))
-      {
-        if(ast_id(arg) == TK_OMITTEDARG)
-          default_arg_in_noalloc(r, callee, i);
-
-        i++;
-      }
-    }
-  }
 
   record_callee(m, ast, receiver, callee, opt);
 
@@ -6434,16 +5973,6 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
 
   name = genname_fun(method_entry_cap(n, cap), n->name, typeargs, opt->strtab);
   return reach_rmethod(n, name);
-}
-
-// Whether a method that forwards for f converts its parameters and result
-// without allocating if one that forwards for m does. If the one for m only
-// traps, it converts nothing, so this says nothing about the one for f.
-static bool same_conversions(reach_method_t* f, reach_method_t* m,
-  pass_opt_t* opt)
-{
-  // In both directions, so that the two make the same boxes.
-  return forwards_without_box(f, m, opt) && forwards_without_box(m, f, opt);
 }
 
 typedef enum
@@ -7875,7 +7404,6 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
   size_t index = HASHMAP_UNKNOWN;
   reach_method_t* existing = reach_mangled_get(&n->r_mangled, f, &index);
   bool add = existing == NULL;
-  bool promoted = false;
 
   if(existing == NULL)
   {
@@ -7884,9 +7412,7 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     // Only mutate `existing` during reachability; once reach_finish() has run,
     // codegen assumes reachable types and method signatures are frozen.
     if(!r->finished)
-    {
-      promoted = share_result(r, existing, f, args != NULL, opt);
-    }
+      share_result(r, existing, f, args != NULL, opt);
 
     for(size_t i = 0; i < f->param_count; i++)
       ast_free_unattached(f->params[i].ast);
@@ -7896,23 +7422,6 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
 
     if(r->finished)
       return f;
-  }
-
-  if((add || promoted) && f->forwarding)
-  {
-    if(!f->noalloc && uses_member_noalloc(t, f))
-      f->noalloc = !m->conflict &&
-        members_guarantee_noalloc(t->ast, f, n, opt);
-
-    if(f->noalloc)
-      add = true;
-  }
-
-  if(f->forwarding && !m->bare_isect_anchor && m->noalloc &&
-    (f->converts_like == NULL) && same_conversions(f, m, opt))
-  {
-    f->converts_like = m;
-    add = true;
   }
 
   if(add && !r->limit_exceeded)

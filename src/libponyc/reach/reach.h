@@ -78,14 +78,6 @@ struct reach_method_t
   bool omits;
   size_t* present;
 
-  // A `\noalloc\` method makes a call that omits arguments and uses this
-  // method. The call can also be in a default argument that runs for a
-  // `\noalloc\` method. A concrete type's version is `noalloc` then, if the
-  // type's own method is, and the check when linking reports a default argument
-  // that allocates. With `is_default_arg`, a `\noalloc\` method makes a call
-  // that runs the default argument. Always false for any other method.
-  bool called_from_noalloc;
-
   // The method evaluates one default argument of a concrete type's method. It
   // has no parameters. No vtable has it, and it doesn't read its receiver,
   // which can be null.
@@ -102,32 +94,11 @@ struct reach_method_t
   // `addressof` methods are created separately in r_mangled.
   bool bare_isect_anchor;
 
-  // For a concrete type's own method, true if the method has `noalloc`
-  // (covering the handler for a `be` or actor `new`). For a trait's own
-  // method, true only for a `fun` with `noalloc` (not `be` or `new`). Always
-  // false for an interface's own method or a non-bare method of an
-  // intersection. For a union or a bare method of an intersection, true only
-  // if members that cover every object of the type declare a `noalloc` `fun`
-  // and converting between their signatures and this method's cannot
-  // allocate. A forwarding method is `noalloc` if it comes from a supertype
-  // whose own or call-specific method is `noalloc` (not through an individual
-  // member of an intersection), or if the type's own method is `noalloc` and
-  // conversions between the two do not allocate. With `omits`, the default
-  // arguments that the method evaluates must not allocate either. Reach doesn't
-  // check the conversions or the default arguments if `called_from_noalloc` is
-  // true. The check when linking does.
-  //
-  // make_prototype in codegen/genfun.c omits the LLVM attribute on a
-  // forwarding method that sends a message and on any method that only traps.
+  // For a concrete type's own method, true if the method has `noalloc`. That
+  // covers the handler for a `be` or an actor's `new`. False for any other
+  // method. For a call through a vtable, the check when linking looks into each
+  // method that it can run (mark_virtual_call in codegen/gencall.c).
   bool noalloc;
-
-  // For an `addressof` method on a non-anchor method, the `\noalloc\` method
-  // of the same name whose types it replaces, if converting between the types
-  // of the two can't allocate. For a subtype of this method's type (not
-  // through an individual member of an intersection), a type's method that
-  // forwards for this one is `noalloc` if the type's method with the mangled
-  // name of `converts_like` is. NULL for any other method.
-  reach_method_t* converts_like;
 
   // Cached reified bare member type trees for a `bare_isect_anchor`, keyed by
   // parameter count. NULL for all other methods.
