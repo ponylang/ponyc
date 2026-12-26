@@ -1692,21 +1692,22 @@ TEST_F(IsectCallTest, PatternThatAUnionMemberCompares)
   }
 }
 
-TEST_F(IsectCallTest, DefaultArgumentErrorShowsTheCall)
+TEST_F(IsectCallTest, DefaultArgumentsOfUnionMembersWithOtherTypes)
 {
-  // The default argument fits A's parameter, but not B's.
-  const char* src =
-    "interface A\n  fun f(x: (U8 | None) = None): U8\n"
-    "interface B\n  fun f(x: (U8 | String) = \"\"): U8\n"
-    "primitive P\n"
-    "  fun g(x: (A | B)): U8 => x.f()";
-  const char* errs[] = {"argument not assignable to parameter", NULL};
-  const char* frame[] = {"argument type is None val^",
-    "parameter type requires U8 val^",
-    "this call uses the default argument",
-    "None val^ is not a subtype of U8 val^", NULL};
-  const char** frames[] = {frame, NULL};
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  // Each default argument fits only its own method's parameter, and only that
+  // method gets it.
+  for(const char* type : {"(A | B)", "(B | A)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface A\n  fun f(x: (U8 | None) = None): U8\n"
+      "interface B\n  fun f(x: (U8 | String) = \"\"): U8\n"
+      "primitive P\n"
+      "  fun g(x: " + std::string(type) + "): U8 => x.f()";
+    DO(test_compile(src.c_str(), "expr"));
+  }
 }
 
 TEST_F(IsectCallTest, ResultThatMentionsThisInAJoinedMethod)

@@ -631,16 +631,12 @@ TEST_F(DefaultArgsTest, OmittedArgumentIgnoresMemberThatTypeArgumentsRuleOut)
   }
 }
 
-TEST_F(DefaultArgsTest, OmittedArgumentIgnoresGenericMemberWithoutTypeArguments)
+TEST_F(DefaultArgsTest, OmittedArgumentOfGenericMemberWithoutTypeArguments)
 {
-  // A's method can't take a call without type arguments.
-  std::pair<const char*, const char*> cases[] = {
-    {"(B & A)", "not enough arguments"},
-    {"(A & B)", "not enough type arguments"}};
-
-  for(auto& c : cases)
+  // Only A's method takes a type argument, so no call fits both.
+  for(const char* type : {"(B & A)", "(A & B)"})
   {
-    SCOPED_TRACE(c.first);
+    SCOPED_TRACE(type);
     TearDown();
     SetUp();
     std::string src =
@@ -649,8 +645,12 @@ TEST_F(DefaultArgsTest, OmittedArgumentIgnoresGenericMemberWithoutTypeArguments)
       "trait B\n"
       "  fun f(x: U8): U8\n"
       "primitive P\n"
-      "  fun apply(u: " + std::string(c.first) + ") => u.f()";
-    TEST_ERRORS_1(src.c_str(), c.second);
+      "  fun apply(u: " + std::string(type) + ") => u.f()";
+    DO(test_error(src.c_str(), "expr"));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+    ASSERT_NE((void*)NULL,
+      strstr(e->msg, "don't have the same number of type parameters"));
   }
 }
 

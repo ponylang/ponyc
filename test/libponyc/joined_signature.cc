@@ -1263,13 +1263,14 @@ TEST_F(JoinedSignatureTest, NestedMethodThatTheReceiverCantCall)
     "interface val Non\n"
     "  fun f(x: None): (String | None)\n";
 
-  for(const char* receiver : {"(((Mut & Str) | Num) & Non)",
+  for(const char* constraint : {"(((Mut & Str) | Num) & Non)",
     "((Num | (Str & Mut)) & Non)", "(Non & ((Mut & Str) | Num))",
     "(Non & (Num | (Mut & Str)))"})
   {
-    check_types(decls, {receiver}, "x.f(None)", NULL);
-    check_types(decls, {receiver}, "x.f(U8(1))",
-      "argument not assignable to parameter");
+    std::string src = std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[X: " + constraint + "](x: X) => x.f";
+    check(src + "(None)\n", NULL);
+    check(src + "(U8(1))\n", "argument not assignable to parameter");
   }
 }
 

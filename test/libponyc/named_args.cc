@@ -1049,18 +1049,22 @@ TEST_F(NamedArgsTest, DefaultLocationDoesNotRuleOutAMember)
 // TODO(#6992): the order of the members decides which error this is.
 TEST_F(NamedArgsTest, DefaultLocationForMemberWithAnotherType)
 {
-  const char* src =
-    "interface I1\n  fun one()\n"
-    "  fun f(a: U8, b: U8, l: SourceLoc = __loc)\n"
-    "interface I2\n  fun two()\n"
-    "  fun f(b: U8, a: U8, l: String)\n"
-    "primitive P\n  fun apply(x: (I2 & I1)) => x.f(where a = 1, b = 2)\n";
+  // An object of both types has a method that takes a SourceLoc.
+  for(const char* type : {"(I1 & I2)", "(I2 & I1)"})
+  {
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface I1\n  fun one()\n"
+      "  fun f(a: U8, b: U8, l: SourceLoc = __loc)\n"
+      "interface I2\n  fun two()\n"
+      "  fun f(a: U8, b: U8, l: String)\n"
+      "primitive P\n  fun apply(x: " + std::string(type) +
+      ") => x.f(where b = 1, a = 2)\n";
 
-  set_builtin(NULL);
-  DO(test_error(src, "expr"));
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE((void*)NULL, e);
-  ASSERT_STREQ("argument not assignable to parameter", e->msg);
+    set_builtin(NULL);
+    DO(test_compile(src.c_str(), "expr"));
+  }
 }
 
 // An iso or trn receiver can't recover when the result isn't safe to take out

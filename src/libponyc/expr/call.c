@@ -1726,11 +1726,6 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
 
     ast_t* p_type = ast_childidx(param, 1);
 
-    // The parameter can have a type that the default argument was not checked
-    // against. Errors about a copy are reported where the default is written.
-    bool is_default = ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION,
-      opt->strtab);
-
     if(!coerce_literals(&arg, p_type, opt))
       return false;
 
@@ -1781,10 +1776,6 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
                       ast_print_type(arg_type, opt->strtab));
       ast_error_frame(&frame, param, "parameter type requires %s",
                       ast_print_type(wp_type, opt->strtab));
-
-      if(is_default)
-        ast_error_frame(&frame, ast_parent(positional),
-          "this call uses the default argument");
 
       if (ast_childcount(arg) > 1)
         ast_error_frame(&frame, arg,
