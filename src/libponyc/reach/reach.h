@@ -246,6 +246,16 @@ typedef struct reach_union_storage_t
   struct reach_union_storage_t* next;
 } reach_union_storage_t;
 
+// A union of tuples that is stored in place, and the names of the tuple type
+// that it's stored as and of the union as it's written.
+typedef struct reach_stored_tuple_t
+{
+  const char* tuple_name;
+  const char* union_name;
+  ast_t* members;
+  struct reach_stored_tuple_t* next;
+} reach_stored_tuple_t;
+
 typedef struct reach_t
 {
   reach_types_t types;
@@ -285,6 +295,10 @@ typedef struct reach_t
   // How reach stored each union of tuples that it has seen, by the name of the
   // union.
   reach_union_storage_t* union_storage;
+
+  // Each union of tuples that is stored in place, including those that are an
+  // element of another one. Two that only differ in a ^ are both in the list.
+  reach_stored_tuple_t* stored_tuples;
 
   // The pairs of a concrete type and an abstract type that aren't subtypes by
   // the check of their ASTs. In reach_finish they can get an edge, or an error

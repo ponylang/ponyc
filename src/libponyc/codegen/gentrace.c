@@ -58,8 +58,9 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 // probed_holder_t, the functions that take one, and mode_mask. Then remove what
 // only those use, here and in matchtype.c, and compile_t's traced_type. Also
 // remove shared_types and what uses it, overlap_any_cap_sub in overlap.c,
-// members_conflict, shared_code_forms, and compile_t's trace_owner,
-// trace_written, shared_holder and shared_forms.
+// members_conflict, shared_code_forms, has_typeargs and the check in
+// bare_types_related that uses it, and compile_t's trace_owner, trace_written,
+// shared_holder and shared_forms.
 static bool takes_fallback(compile_t* c)
 {
   return c->reach->any_typeargs_differ;
@@ -2937,43 +2938,149 @@ static LLVMValueRef iface_match(compile_t* c, LLVMValueRef desc, ast_t* type)
   return match;
 }
 
-// Whether a bare element, which holds a function address, matches type: a
-// bare type or a Pointer[None], which a bare type is a subtype of. Keep in
-// sync with is_x_sub_x in subtype.c, which states that subtype rule.
-static bool accepts_bare(compile_t* c, ast_t* type)
+// How a tuple element's type matches a bare element, which holds a function
+// address.
+typedef enum
 {
-  ast_t* unfolded;
-  type = unfold_alias(type, &unfolded);
-  bool r = false;
+  BARE_NEVER,
 
-  switch(ast_id(type))
+  // It's a bare type, so the bare element's type decides.
+  BARE_BY_TYPE,
+
+  // It's a Pointer[None], which every bare type is a subtype of. Keep in
+  // sync with is_nominal_sub_entity in subtype.c, which states that rule.
+  BARE_ALWAYS
+} bare_element_t;
+
+// How `type`, the type of a tuple element and not an alias, matches a bare
+// element. Neither a bare type nor a pointer can be in a union or an
+// intersection.
+static bare_element_t bare_element(compile_t* c, ast_t* type)
+{
+  if(ast_id(type) != TK_NOMINAL)
+    return BARE_NEVER;
+
+  if(is_bare(type, c->opt))
+    return BARE_BY_TYPE;
+
+  if(is_pointer(type) && is_none(ast_child(ast_childidx(type, 2))))
+    return BARE_ALWAYS;
+
+  return BARE_NEVER;
+}
+
+// Whether `type`, a bare type, has type arguments. The type of a lambda type or
+// a lambda has one for each type parameter of the code around it that it
+// mentions. For a lambda, that includes its body. A lambda type also has one
+// for `this->`.
+static bool has_typeargs(ast_t* type)
+{
+  return ast_child(ast_childidx(type, 2)) != NULL;
+}
+
+// Whether one of two types is a subtype of the other. One is a bare type, and
+// the other one is a bare type or a pointer.
+static bool bare_types_related(compile_t* c, ast_t* a, ast_t* b)
+{
+  bool no_answer = false;
+
+  // If a check stops without an answer, take the types as related. A tuple that
+  // matches no member of its holder can't be traced safely (see
+  // box_level_body).
+  if(type_includes(a, b, &no_answer, c->opt) || no_answer ||
+    type_includes(b, a, &no_answer, c->opt) || no_answer)
+    return true;
+
+  // Code that a G[X iso] and a G[X iso^] share has the types of only one of
+  // them. Inside G[A], a bare type that names A! is another type for each.
+  // The check below ignores all capabilities, so it also takes two types as
+  // related that differ only in a capability.
+  return takes_fallback(c) && is_bare(a, c->opt) && is_bare(b, c->opt) &&
+    (has_typeargs(a) || has_typeargs(b)) &&
+    ((overlap_any_cap_sub(a, b, c->opt) != OVERLAP_NO) ||
+    (overlap_any_cap_sub(b, a, c->opt) != OVERLAP_NO));
+}
+
+// Whether element `index` of a tuple that has the descriptor of `tuple` can be
+// held as the bare type `type`.
+//
+// Either type can include the other. A value moves only to supertypes of the
+// type that it was boxed with, so `type` can include the element's type in
+// `tuple`. A union that is stored in place has the descriptor of its widest
+// tuple, and a value in it can be held as a narrower one. So the element's type
+// in `tuple` can include `type`.
+//
+// The two can also be unrelated. The widest tuple is chosen without regard to
+// each ^, but a ^ counts when a value moves. So a value can have the widest
+// tuple's descriptor, be held as another tuple type of the union, and move from
+// there to a type that isn't related to the widest one. So `type` is also
+// compared with the other tuple types of the union.
+//
+// An element with the type Pointer[None] in `tuple` can be a pointer or a bare
+// value. In ((Pointer[None] tag, C ref) | (@{(): None}, C tag)), the C in both
+// tuples is traced as a tag, so the objects in its fields can be freed while
+// the C is held. No code can read them. A match rejects an operand with a bare
+// type, and it can't capture the C on its own as a C ref, because the C can be
+// a C tag. If the first of these changes (#7715), a match must still not take
+// the C out of such a union as ref.
+static bool may_be_held_as_bare(compile_t* c, reach_type_t* tuple,
+  size_t index, ast_t* type)
+{
+  reach_type_t* t = tuple->fields[index].type;
+
+  if((t->bare_method == NULL) && !is_pointer(t->ast))
+    return false;
+
+  if(bare_types_related(c, t->ast, type))
+    return true;
+
+  for(reach_stored_tuple_t* s = c->reach->stored_tuples; s != NULL;
+    s = s->next)
   {
-    case TK_UNIONTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        r |= accepts_bare(c, child);
-      break;
+    if(s->tuple_name != tuple->name)
+      continue;
 
-    case TK_ISECTTYPE:
-      r = true;
+    for(ast_t* m = ast_child(s->members); m != NULL; m = ast_sibling(m))
+    {
+      ast_t* unfolded;
+      ast_t* elem = unfold_alias(ast_childidx(m, index), &unfolded);
+      bool related = (bare_element(c, elem) == BARE_BY_TYPE) &&
+        bare_types_related(c, elem, type);
 
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        r &= accepts_bare(c, child);
-      break;
+      if(unfolded != NULL)
+        ast_free_unattached(unfolded);
 
-    case TK_NOMINAL:
-      r = is_bare(type, c->opt) || (is_pointer(type) &&
-        is_none(ast_child(ast_childidx(type, 2))));
-      break;
-
-    default: {}
+      if(related)
+        return true;
+    }
   }
 
-  if(unfolded != NULL)
-    ast_free_unattached(unfolded);
+  return false;
+}
 
-  return r;
+// Whether element `index` of a tuple of `arity` elements, whose descriptor is
+// desc, matches the bare type `type`. A bare value has no descriptor, so the
+// descriptor of its tuple decides.
+static LLVMValueRef bare_match(compile_t* c, LLVMValueRef desc, size_t arity,
+  size_t index, ast_t* type)
+{
+  LLVMValueRef result = NULL;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if((t->underlying != TK_TUPLETYPE) || (t->field_count != arity))
+      continue;
+
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+    if((c_t->desc != NULL) && may_be_held_as_bare(c, t, index, type))
+      result = box_or(c, result, LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
+        codegen_resolve_global(c, c_t->desc), ""));
+  }
+
+  return (result != NULL) ? result : LLVMConstInt(c->i1, 0, false);
 }
 
 // A function that tests whether the elements of a tuple, given its fields and
@@ -3045,16 +3152,33 @@ static void tuple_matcher_body(compile_t* c, tuple_matcher_t* m)
 
   for(ast_t* elem = ast_child(tuple); elem != NULL; elem = ast_sibling(elem))
   {
+    LLVMBasicBlockRef next = codegen_block(c, "element");
+    ast_t* unfolded;
+    ast_t* elem_type = unfold_alias(elem, &unfolded);
+    bare_element_t elem_bare = bare_element(c, elem_type);
+    LLVMValueRef match = (elem_bare == BARE_BY_TYPE) ?
+      bare_match(c, desc, n, j, elem_type) : NULL;
+
+    if(unfolded != NULL)
+      ast_free_unattached(unfolded);
+
+    if(match != NULL)
+    {
+      LLVMBuildCondBr(c->builder, match, next, no);
+      box_continue(c, next);
+      j++;
+      continue;
+    }
+
     LLVMValueRef info = gendesc_fieldinfo(c, desc, j);
     LLVMValueRef bare = gendesc_tuple_field_is_bare(c, desc, n, j);
-    LLVMBasicBlockRef next = codegen_block(c, "element");
 
     if(bare != NULL)
     {
       // Never load a bare field as a pointer.
       LLVMBasicBlockRef not_bare = codegen_block(c, "not_bare");
       LLVMBuildCondBr(c->builder, bare,
-        accepts_bare(c, elem) ? next : no, not_bare);
+        (elem_bare == BARE_ALWAYS) ? next : no, not_bare);
       box_continue(c, not_bare);
     }
 
@@ -3263,11 +3387,10 @@ static LLVMValueRef value_match(box_gen_t* g, LLVMValueRef fields,
       break;
 
     case TK_NOMINAL:
-      // A bare type matches only a bare field, which the caller tests.
-      if(is_bare(type, c->opt))
-        result = LLVMConstInt(c->i1, 0, false);
-      else
-        result = nominal_match(g, fields, info, field_desc, type);
+      // tuple_matcher_body tests an element of a bare type, and a bare type
+      // can't be in a union or an intersection.
+      pony_assert(!is_bare(type, c->opt));
+      result = nominal_match(g, fields, info, field_desc, type);
       break;
 
     default:
