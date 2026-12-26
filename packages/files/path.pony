@@ -280,10 +280,13 @@ primitive Path
     Both arguments are cleaned before comparison, so syntactic
     differences that `clean` removes (trailing slashes, `.` components)
     do not affect the result. Raises an error when no relative path
-    exists (e.g. different volumes). That includes an absolute path and a
-    relative one, except on Windows, where both are made absolute first. If
-    `to` is the current directory (`"."` or `""`), the result is the cleaned
-    `target`, also if that's absolute.
+    exists (e.g. different volumes). If `to` is the current directory (`"."` or
+    `""`), the result is the cleaned `target`, even if that's absolute.
+
+    An absolute path and a relative one have no relative path between them. On
+    Windows, both are made absolute before that check, so they only need to be
+    on the same volume. A path such as `/b` has no volume, so there's no
+    relative path between it and one with a drive letter.
     """
     var to_clean = clean(to)
     var target_clean = clean(target)
