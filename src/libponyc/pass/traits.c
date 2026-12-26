@@ -3514,12 +3514,27 @@ bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
   return true;
 }
 
+// Whether `method_ref` is the method of an `addressof`, with or without type
+// arguments.
+static bool is_method_address(ast_t* method_ref)
+{
+  ast_t* parent = ast_parent(method_ref);
+
+  // Type arguments wrap the reference in another one.
+  if(((ast_id(parent) == TK_FUNREF) || (ast_id(parent) == TK_BEREF)) &&
+    (ast_child(parent) == method_ref))
+    parent = ast_parent(parent);
+
+  return ast_id(parent) == TK_ADDRESS;
+}
+
 // A struct is not a subtype of the traits it provides, so in a body it is
 // provided, a value that is `this` can be used only where a struct value can
 // stand in for the trait's: as the receiver of a call, or compared with `is`,
 // `isnt` or `digestof`. It can also be the value of a chain that is itself
 // used only in those ways. Whether `node`, whose value is `this`, is used only
-// in those ways.
+// in those ways. `addressof this.m` isn't one of them: the function that C gets
+// takes the trait's type.
 static bool struct_value_ok(ast_t* node, pass_opt_t* opt)
 {
   // Parentheses make a sequence. Its value is that of the last expression.
@@ -3538,7 +3553,7 @@ static bool struct_value_ok(ast_t* node, pass_opt_t* opt)
   {
     case TK_FUNREF:
     case TK_BEREF:
-      return ast_child(parent) == node;
+      return (ast_child(parent) == node) && !is_method_address(parent);
 
     // A chain's value is its receiver.
     case TK_FUNCHAIN:

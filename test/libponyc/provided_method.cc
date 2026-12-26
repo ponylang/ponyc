@@ -865,6 +865,67 @@ TEST_F(ProvidedMethodTest, StructThisAsValueOfSequence)
   }
 }
 
+TEST_F(ProvidedMethodTest, StructCantInheritAddressofMethodOfThis)
+{
+  // The function that C gets with `addressof this.m` takes the trait's type, and
+  // a struct isn't a subtype of the trait. A class is, so it can inherit the
+  // method.
+  const char* args[] = {
+    "addressof this.m",
+    "addressof m",
+    "addressof this.g[U8]",
+    "addressof g[U8]",
+    "addressof this.bare",
+    "addressof this.go",
+    "addressof (noop(); this).m",
+    "addressof (noop(); this).g[U8]",
+    "addressof (this.>noop()).m",
+    "addressof (this.>noop()).g[U8]"};
+
+  const std::string trait =
+    "use @reg[None](...)\n"
+    "trait T\n"
+    "  fun box noop(): U8 => 1\n"
+    "  fun box m(): U8 => 2\n"
+    "  fun box g[A: Any val](): U8 => 3\n"
+    "  fun @bare(): U8 => 4\n"
+    "  fun tag go(): None => None\n"
+    "  fun box f(): None => ";
+  std::string all = trait + "None\n";
+
+  for(const char* arg : args)
+  {
+    SCOPED_TRACE(arg);
+    all += std::string("    @reg(") + arg + ")\n";
+
+    TearDown();
+    SetUp();
+    std::string src = trait + "@reg(" + arg + ")\nstruct S is T\n";
+    const char* errs[] = {
+      "a struct can't inherit a method that uses 'this' as a value", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  DO(test_compile((all + "class C is T\n").c_str(), "verify"));
+}
+
+TEST_F(ProvidedMethodTest, StructInheritsFFICallThatDoesNotTakeThis)
+{
+  // The value that a method of `this` returns isn't `this`.
+  const char* src =
+    "use @reg[None](...)\n"
+    "primitive P\n"
+    "  fun p(): U8 => 1\n"
+    "trait T\n"
+    "  fun box m(): U8 => 2\n"
+    "  fun box f(): None => @reg(m(), addressof P.p)\n"
+    "struct S is T\n";
+
+  DO(test_compile(src, "verify"));
+}
+
 // The bodies of a method that C gets from T. In all but the last one, has_next
 // and next are called on `this`, so they can only be those of C.
 static const struct
