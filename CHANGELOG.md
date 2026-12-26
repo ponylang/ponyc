@@ -894,6 +894,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Use the methods of all members for a call on a union or an intersection ([PR #8860](https://github.com/ponylang/ponyc/pull/8860))
 - Reject more patterns that can never match in generic code ([PR #8992](https://github.com/ponylang/ponyc/pull/8992))
 - Require a method of your own if you inherit it both with and without a body ([PR #8995](https://github.com/ponylang/ponyc/pull/8995))
+- Report an error when `ponyc` can't decide which tuple of a union a bare lambda belongs to ([PR #9036](https://github.com/ponylang/ponyc/pull/9036))
 
 ## [0.78.2] - 2026-11-12
 
