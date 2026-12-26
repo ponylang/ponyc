@@ -684,8 +684,8 @@ static compile_frame_t* frame_outside(compile_t* c, ast_t* try_ast)
 // leaves `try_ast`. Its errors and jumps go where they would from the clause's
 // own place: an error to the target outside the try, not to the try's else
 // block, and a break or continue to the loop around the try, not the loop
-// around the jump.
-static void gen_clause_outside(compile_t* c, ast_t* try_ast, ast_t* clause)
+// around the jump. Returns false after an error.
+static bool gen_clause_outside(compile_t* c, ast_t* try_ast, ast_t* clause)
 {
   compile_frame_t* frame = c->frame;
   compile_frame_t* outside = frame_outside(c, try_ast);
@@ -698,30 +698,40 @@ static void gen_clause_outside(compile_t* c, ast_t* try_ast, ast_t* clause)
   frame->break_target = outside->break_target;
   frame->break_novalue_target = outside->break_novalue_target;
   frame->continue_target = outside->continue_target;
-  gen_expr(c, clause);
+  LLVMValueRef value = gen_expr(c, clause);
   frame->error_target = error_target;
   frame->break_target = break_target;
   frame->break_novalue_target = break_novalue_target;
   frame->continue_target = continue_target;
+  return value != NULL;
 }
 
 // Generate the then and dispose clauses that the jump `ast` runs on its way to
-// its target. Returns false if a clause leaves no block to continue in; a jump
-// in the clause has then taken the place of `ast`.
-static bool gen_then_clauses(compile_t* c, ast_t* ast)
+// its target. Returns false if the jump can't be generated after that. `result`
+// is then the result for the jump: NULL after an error, or GEN_NOVALUE if a
+// clause leaves no block to continue in, because a jump in it has taken the
+// place of `ast`.
+static bool gen_then_clauses(compile_t* c, ast_t* ast, LLVMValueRef* result)
 {
   pony_assert(ast != NULL);
 
   for(ast_t* block = ast_jump_next_cleanup(ast, ast); block != NULL;
     block = ast_jump_next_cleanup(ast, block))
   {
-    if(ast_id(block) == TK_DISPOSING_BLOCK)
-      gen_clause_outside(c, block, ast_childidx(block, 1));
-    else
-      gen_clause_outside(c, block, ast_childidx(block, 2));
+    ast_t* clause = ast_childidx(block,
+      (ast_id(block) == TK_DISPOSING_BLOCK) ? 1 : 2);
+
+    if(!gen_clause_outside(c, block, clause))
+    {
+      *result = NULL;
+      return false;
+    }
 
     if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) != NULL)
+    {
+      *result = GEN_NOVALUE;
       return false;
+    }
   }
 
   return true;
@@ -768,8 +778,10 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
       return NULL;
   }
 
-  if(!gen_then_clauses(c, ast))
-    return GEN_NOVALUE;
+  LLVMValueRef result;
+
+  if(!gen_then_clauses(c, ast, &result))
+    return result;
 
   // Add break value to the post block phi node.
   if(needed)
@@ -789,8 +801,10 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
 
 LLVMValueRef gen_continue(compile_t* c, ast_t* ast)
 {
-  if(!gen_then_clauses(c, ast))
-    return GEN_NOVALUE;
+  LLVMValueRef result;
+
+  if(!gen_then_clauses(c, ast, &result))
+    return result;
 
   // Jump to the continue target.
   codegen_scope_lifetime_end(c);
@@ -809,8 +823,10 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
   if((value == NULL) || (value == GEN_NOVALUE))
     return value;
 
-  if(!gen_then_clauses(c, ast))
-    return GEN_NOVALUE;
+  LLVMValueRef result;
+
+  if(!gen_then_clauses(c, ast, &result))
+    return result;
 
   LLVMTypeRef f_type = LLVMGlobalGetValueType(codegen_fun(c));
   LLVMTypeRef r_type = LLVMGetReturnType(f_type);
@@ -905,6 +921,20 @@ static LLVMValueRef finish_try(compile_t* c, ast_t* ast,
   return GEN_NOTNEEDED;
 }
 
+// Cast `value`, the value of `branch`, to the type of the phi that it goes to.
+static LLVMValueRef cast_to_phi(compile_t* c, compile_type_t* phi_type,
+  ast_t* branch, LLVMValueRef value)
+{
+  // After an error, `branch` can have no type: with a return in it, for example.
+  if(value == NULL)
+    return NULL;
+
+  ast_t* type = deferred_reify(c->frame->reify, ast_type(branch), c->opt);
+  value = gen_assign_cast(c, phi_type->use_type, value, type);
+  ast_free_unattached(type);
+  return value;
+}
+
 LLVMValueRef gen_try(compile_t* c, ast_t* ast)
 {
   bool needed = is_result_needed(ast, c->opt);
@@ -939,12 +969,7 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
   if(body_value != GEN_NOVALUE)
   {
     if(needed)
-    {
-      ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
-      body_value = gen_assign_cast(c, phi_type->use_type, body_value,
-        body_type);
-      ast_free_unattached(body_type);
-    }
+      body_value = cast_to_phi(c, phi_type, body, body_value);
 
     if(body_value == NULL)
     {
@@ -1006,12 +1031,7 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
   if(else_value != GEN_NOVALUE)
   {
     if(needed)
-    {
-      ast_t* else_type = deferred_reify(reify, ast_type(else_clause), c->opt);
-      else_value = gen_assign_cast(c, phi_type->use_type, else_value,
-        else_type);
-      ast_free_unattached(else_type);
-    }
+      else_value = cast_to_phi(c, phi_type, else_clause, else_value);
 
     if(else_value == NULL)
     {
@@ -1099,12 +1119,7 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
   if(body_value != GEN_NOVALUE)
   {
     if(needed)
-    {
-      ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
-      body_value = gen_assign_cast(c, phi_type->use_type, body_value,
-        body_type);
-      ast_free_unattached(body_type);
-    }
+      body_value = cast_to_phi(c, phi_type, body, body_value);
 
     if(body_value == NULL)
     {
@@ -1208,12 +1223,7 @@ LLVMValueRef gen_disposing_block_cant_error(compile_t* c, ast_t* ast)
   if(body_value != GEN_NOVALUE)
   {
     if(needed)
-    {
-      ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
-      body_value = gen_assign_cast(c, phi_type->use_type, body_value,
-        body_type);
-      ast_free_unattached(body_type);
-    }
+      body_value = cast_to_phi(c, phi_type, body, body_value);
 
     if(body_value == NULL)
     {
