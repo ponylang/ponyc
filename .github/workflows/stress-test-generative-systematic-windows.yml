@@ -2,7 +2,7 @@ name: "Stress Test: Windows Generative (Systematic)"
 
 on:
   schedule:
-    - cron: "0 11 * * *"
+    - cron: "0 11 * * 6"
   workflow_dispatch:
     inputs:
       sha:

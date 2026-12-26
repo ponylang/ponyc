@@ -2,7 +2,7 @@ name: "Stress Test: macOS Generative (Systematic)"
 
 on:
   schedule:
-    - cron: "0 8 * * *"
+    - cron: "0 8 * * 6"
   workflow_dispatch:
     inputs:
       sha:
