@@ -736,17 +736,13 @@ actor Main
 
   fun count(s: String box, offset: ISize = 0): USize =>
     """
-    Counts the non-overlapping occurrences of s in the string.
+    Counts the non-overlapping occurrences of s in the string, starting at
+    `offset`. A negative offset counts from the end of the string. If it's
+    before the start of the string, or if s is empty, this returns 0.
     """
     let j: ISize = (_size - s.size()).isize()
     var i: USize = 0
     var k = offset
-
-    if j < 0 then
-      return 0
-    elseif (j == 0) and (this == s) then
-      return 1
-    end
 
     try
       while k <= j do
@@ -1359,14 +1355,16 @@ actor Main
     """
     Lexically compare at most `n` bytes of the substring of `this` starting at
     `offset` with the substring of `that` starting at `that_offset`. The
-    comparison is case sensitive unless `ignore_case` is `true`.
+    comparison is case sensitive by default. If `ignore_case` is `true`, the
+    letters `A` to `Z` are compared as `a` to `z`.
 
     If the substring of `this` is a proper prefix of the substring of `that`,
     then `this` is `Less` than `that`. Likewise, if `that` is a proper prefix of
     `this`, then `this` is `Greater` than `that`.
 
     Both `offset` and `that_offset` can be negative, in which case the offsets
-    are computed from the end of the string.
+    are computed from the end of the string. An offset outside the string gives
+    an empty substring.
 
     If `n + offset` is greater than the length of `this`, or `n + that_offset`
     is greater than the length of `that`, then the number of positions compared
@@ -1376,7 +1374,10 @@ actor Main
     """
     var j: USize = offset_to_index(offset)
     var k: USize = that.offset_to_index(that_offset)
-    var i = n.min((_size - j).max(that._size - k))
+    // The index of an offset before the start is larger than the size too.
+    let this_size = if j < _size then _size - j else 0 end
+    let that_size = if k < that._size then that._size - k else 0 end
+    var i = n.min(this_size.max(that_size))
 
     while i > 0 do
       // this and that are equal up to this point
@@ -1388,15 +1389,18 @@ actor Main
         return Greater
       end
 
-      let c1 = _ptr._apply(j)
-      let c2 = that._ptr._apply(k)
-      if
-        not ((c1 == c2) or
-          (ignore_case and ((c1 or 0x20) == (c2 or 0x20)) and
-            ((c1 or 0x20) >= 'a') and ((c1 or 0x20) <= 'z')))
-      then
-        // this and that differ here
-        return if c1.i32() > c2.i32() then Greater else Less end
+      var c1 = _ptr._apply(j)
+      var c2 = that._ptr._apply(k)
+      if c1 != c2 then
+        if ignore_case then
+          if (c1 >= 'A') and (c1 <= 'Z') then c1 = c1 + 0x20 end
+          if (c2 >= 'A') and (c2 <= 'Z') then c2 = c2 + 0x20 end
+        end
+
+        if c1 != c2 then
+          // this and that differ here
+          return if c1 > c2 then Greater else Less end
+        end
       end
 
       j = j + 1
