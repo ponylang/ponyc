@@ -1,6 +1,6 @@
-// Finder[X iso^] and Finder[X iso] each have their own find. The case is unsafe
-// for Finder[X iso], so find has no code for it there. In a Finder[X iso^], the
-// case takes the K.
+// Finder[X iso^] and Finder[X iso] each have their own find. A K is never a
+// T[X iso], so the case can't match in a Finder[X iso]. In a Finder[X iso^],
+// the case takes the K.
 class X
 
 trait T[A: Any #any*]

@@ -1,6 +1,5 @@
-// A pair with a type parameter is an error where the method is defined when the
-// other type arguments already show that only a ^ keeps the types apart. No
-// code uses these methods.
+// A pair with a type parameter is an error where the method is defined when no
+// type argument can make the pattern match. No code uses these methods.
 class C
 
 class G[X: #any*, Y]
@@ -19,12 +18,6 @@ class Has[A]
   fun f(): G[C iso^, U8] val => f()
 
 primitive P
-  fun operand_ephemeral[A](x: (G[C iso^, A] | None)) =>
-    match x | let y: G[C iso, A] => None end
-
-  fun pattern_ephemeral[A](x: (G[C iso, A] | None)) =>
-    match x | let y: G[C iso^, A] => None end
-
   fun pattern_provides[A](x: (T[C iso^] | None)) =>
     match x | let y: K[A] => None end
 
@@ -36,13 +29,25 @@ primitive P
   fun type_args_together[A](x: (Hold[Methods[C iso, None, A]] tag | None)) =>
     match x | let y: Hold[Methods[None, C iso, A]] => None end
 
-  // The type of the receiver's `c` changes nothing about the ^.
-  fun beside_this(x: (T[(C iso^, this->C ref)] box | None)) =>
-    match x | let y: T[(C iso, this->C ref)] box => None end
-
   // The ^ is in the type of a method.
   fun method_type[A](x: (Has[A] | None)) =>
     match x | let y: Method[C iso] => None end
+
+  // The ^ is on a type argument beside the type parameter.
+  fun operand_ephemeral[A](x: (G[C iso^, A] | None)) =>
+    match x | let y: G[C iso, A] => None end
+
+  fun pattern_ephemeral[A](x: (G[C iso, A] | None)) =>
+    match x | let y: G[C iso^, A] => None end
+
+  // The ^ is in a tuple with a view.
+  fun beside_this(x: (G[(C iso^, this->C ref), U8] box | None)) =>
+    match x | let y: G[(C iso, this->C ref), U8] box => None end
+
+// Another class could provide both traits.
+primitive Accepted
+  fun beside_this(x: (T[(C iso^, this->C ref)] box | None)) =>
+    match x | let y: T[(C iso, this->C ref)] box => None end
 
 actor Main
   new create(env: Env) => None

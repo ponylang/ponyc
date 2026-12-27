@@ -80,12 +80,6 @@ struct reach_method_t
   bool omits;
   size_t* present;
 
-  // With `omits`, a call that the type checker accepted on this method's type
-  // uses the method. If this is false, only omitting versions call it. The type
-  // checker didn't check a call without the argument on the type of the
-  // receiver that their lambda has.
-  bool checked_call;
-
   // The method evaluates one default argument of a concrete type's method. It
   // has no parameters. No vtable has it, and it doesn't read its receiver,
   // which can be null.
@@ -105,10 +99,9 @@ struct reach_method_t
   reach_method_t* next_omitting;
 
   // An omitting version whose own call omits an argument that the method it
-  // calls has no default argument for. The version only traps. If the program
-  // never makes the lambda, because the partial application is in an iftype
-  // branch that the type arguments exclude, the version never runs. Otherwise,
-  // reach_finish reports an error.
+  // calls has no default argument for. The version only traps. It never runs,
+  // because the program never makes the lambda: the partial application is in an
+  // iftype branch that the type arguments exclude.
   bool never_runs;
 
   // Placeholder in r_methods for a non-conflict bare method on an intersection
@@ -224,14 +217,9 @@ struct reach_type_t
   reach_method_names_t methods;
   reach_method_t* bare_method;
 
-  // The concrete types whose objects a call on this type can reach, or, for a
-  // concrete type, its supertypes.
+  // The concrete types whose objects this type can hold, or, for a concrete
+  // type, its supertypes.
   reach_type_cache_t subtypes;
-
-  // For a concrete type, the types in `subtypes` that a match accepts its
-  // objects as. The others are supertypes for calls and traces, and not for a
-  // match (see is_subtype_for_calls in reach.c).
-  reach_type_cache_t match_supertypes;
 
   // Whether code that reach has found uses this type directly. Reach also adds
   // types that aren't: a type argument, the type of a field or an element, a
@@ -269,15 +257,6 @@ struct reach_type_t
   compile_opaque_t* c_type;
 };
 
-typedef struct reach_union_storage_t
-{
-  const char* name;
-  ast_t* type;
-  bool in_place;
-  bool reported;
-  struct reach_union_storage_t* next;
-} reach_union_storage_t;
-
 // A union of tuples that is stored in place, and the names of the tuple type
 // that it's stored as and of the union as it's written.
 typedef struct reach_stored_tuple_t
@@ -294,17 +273,6 @@ typedef struct reach_default_arg_ast_t
   ast_t* method;
   struct reach_default_arg_ast_t* next;
 } reach_default_arg_ast_t;
-
-// The method `own` of the type `type` has no default argument at `index`, and
-// `version` is an omitting version that calls it without that argument.
-typedef struct reach_missing_default_t
-{
-  reach_method_t* version;
-  reach_type_t* type;
-  reach_method_t* own;
-  size_t index;
-  struct reach_missing_default_t* next;
-} reach_missing_default_t;
 
 typedef struct reach_omitting_ast_t
 {
@@ -351,10 +319,6 @@ typedef struct reach_t
   // Set once reach_finish() completes, freezing reachable types and methods.
   bool finished;
 
-  // How reach stored each union of tuples that it has seen, by the name of the
-  // union.
-  reach_union_storage_t* union_storage;
-
   // Each union of tuples that is stored in place, including those that are an
   // element of another one. Two that only differ in a ^ are both in the list.
   reach_stored_tuple_t* stored_tuples;
@@ -367,9 +331,6 @@ typedef struct reach_t
   // `whole` is in the program, and `method` isn't. Both are the same for all
   // the type arguments that the program uses the lambda with.
   reach_omitting_ast_t* omitting_asts;
-
-  // Each one is an error in reach_finish if the program makes the lambda.
-  reach_missing_default_t* missing_defaults;
 
   // The pairs of a concrete type and an abstract type that aren't subtypes by
   // the check of their ASTs. In reach_finish they can get an edge, or an error
@@ -431,9 +392,9 @@ bool reach_typeargs_over_limit(ast_t* typeargs);
 
 /** Returns whether the nominal types a and b are the same nominal type: they
  * have the same reach type, or reach types that are linked by next_same, such
- * as S[(A | B)] and S[(B | A)], or the same definition and equivalent type
- * arguments, such as S[String iso!] and S[String tag]. Those can have separate
- * reach types and descriptors.
+ * as S[(A | B)] and S[(B | A)], or S[String iso!] and S[String tag]. If the
+ * program has no reach type for one of them, they have the same definition and
+ * equivalent type arguments.
  *
  * One reach type can stand for several types that have one name. Then it's
  * enough if one of them is the same type.
@@ -481,12 +442,9 @@ bool reach_same_type(reach_type_t* a, reach_type_t* b);
 bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete);
 
 /// Returns true only when `sub` is definitely not a subtype of `super`,
-/// ignoring top-level capability and returning false whenever `^` in type
-/// arguments could change the result or a subtype check stops or hits a guard.
+/// ignoring top-level capability and returning false whenever a subtype check
+/// stops or hits a guard.
 bool reach_subtype_never_related(ast_t* sub, ast_t* super, pass_opt_t* opt);
-
-/// Returns whether a match on `abstract` accepts an object of `concrete`.
-bool reach_matches(reach_type_t* abstract, reach_type_t* concrete);
 
 /** The reach type whose instance a primitive has. Reach types that are the same
  * type share one instance, so `is` is true for them.

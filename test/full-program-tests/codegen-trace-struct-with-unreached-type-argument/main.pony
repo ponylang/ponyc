@@ -1,8 +1,8 @@
-// S5[X iso!] and NullablePointer[S5[X iso!]] are only in the types of fields,
-// and reach has no type for either of them. To trace the fields, ponyc
-// generates tests that tell them apart from the structs that the program does
-// make. The garbage collector must find each D through the first tuple of its
-// union. Expects "held" before the four "final" lines.
+// S5[X iso] and NullablePointer[S5[X iso]] are only in the types of the fields
+// of a Hold[X iso^], and reach has no type for either of them. To trace the
+// fields, ponyc generates tests that tell them apart from the structs that the
+// program does make. The garbage collector must find each D through the first
+// tuple of its union. Expects "held" before the four "final" lines.
 use @printf[I32](fmt: Pointer[U8] tag, ...)
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()

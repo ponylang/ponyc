@@ -1,7 +1,5 @@
-// The compiler doesn't tell a G[C iso] from a G[C iso^] in a match yet
-// (ponylang/ponyc#8005).
-// With a pattern that takes one as the other, a program could get two iso
-// references to one object.
+// G[C iso] and G[C iso^] are different types. In P, nothing has both types of a
+// match. In Accepted, an object can have both.
 class C
 
 class G[X: #any*]
@@ -43,9 +41,6 @@ primitive P
   fun nested_in_alias(x: (G[G[Iso]] | None)) =>
     match x | let y: G[G[C iso]] => None end
 
-  fun trait_with_trait(x: (T[C iso] | None)) =>
-    match x | let y: T[C iso^] => None end
-
   fun trait_with_class(x: (T[C iso] | None)) =>
     match x | let y: K[C iso^] => None end
 
@@ -53,9 +48,6 @@ primitive P
     match x | let y: T[C iso^] => None end
 
   fun class_with_interface(x: (M[C iso] | None)) =>
-    match x | let y: J[C iso^] => None end
-
-  fun interface_with_interface(x: (J[C iso] | None)) =>
     match x | let y: J[C iso^] => None end
 
   fun interface_with_class(x: (J[C iso^] | None)) =>
@@ -70,11 +62,18 @@ primitive P
   fun tuple_arg(x: (G[(C iso^, U8)] | None)) =>
     match x | let y: G[(C iso, U8)] => None end
 
-  fun operand_has_both(x: (G[C iso] | G[C iso^])) =>
-    match x | let y: G[C iso^] => None end
-
   fun tuple_element(x: (G[C iso], U8)) =>
     match x | (let y: G[C iso^], let n: U8) => None end
+
+primitive Accepted
+  fun trait_with_trait(x: (T[C iso] | None)) =>
+    match x | let y: T[C iso^] => None end
+
+  fun interface_with_interface(x: (J[C iso] | None)) =>
+    match x | let y: J[C iso^] => None end
+
+  fun operand_has_both(x: (G[C iso] | G[C iso^])) =>
+    match x | let y: G[C iso^] => None end
 
 actor Main
   new create(env: Env) => None

@@ -109,7 +109,7 @@ static LLVMValueRef* trait_bitmap32(compile_t* c, reach_type_t* t)
   size_t i = HASHMAP_BEGIN;
   reach_type_t* provide;
 
-  while((provide = reach_type_cache_next(&t->match_supertypes, &i)) != NULL)
+  while((provide = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
     pony_assert(provide->type_id != (uint32_t)-1);
     uint32_t index = provide->type_id >> 5;
@@ -139,7 +139,7 @@ static LLVMValueRef* trait_bitmap64(compile_t* c, reach_type_t* t)
   size_t i = HASHMAP_BEGIN;
   reach_type_t* provide;
 
-  while((provide = reach_type_cache_next(&t->match_supertypes, &i)) != NULL)
+  while((provide = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
     pony_assert(provide->type_id != (uint32_t)-1);
     uint64_t index = provide->type_id >> 6;
@@ -678,8 +678,7 @@ LLVMValueRef gendesc_isentity(compile_t* c, LLVMValueRef desc, ast_t* type)
 // Reports two structs for which the compiler can't decide whether they are the
 // same type. A test that leaves out the descriptor of one could miss a value,
 // and a test that accepts it could read a value as the wrong struct. `tested`
-// is the type that the test is for, and the error is reported there. It can
-// differ from both `a` and `b` by a `^` in a type argument.
+// is the type that the test is for, and the error is reported there.
 static void report_undecided_struct(compile_t* c, ast_t* tested, ast_t* a,
   ast_t* b)
 {

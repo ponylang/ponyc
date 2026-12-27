@@ -1,5 +1,6 @@
-// Rec refers to itself, so the compiler can't decide whether P and E differ
-// only in a ^, or whether a T[P] can be a T[E] in Hold. That is an error.
+// P and E differ only in a ^ inside a type that refers to itself. They are
+// different types, so each Hold has its own get, which calls the method of the
+// object that it holds.
 class X
 class Many[A: #any*]
 

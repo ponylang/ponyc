@@ -1,8 +1,6 @@
-// A T[X iso] is never a T[X iso^], and a T[(A, X iso)] is never a
-// T[(A, X iso^)], whatever A is. The compiler rejects such a pattern in code
-// that isn't generic, because it doesn't tell the two apart in a match
-// (ponylang/ponyc#8005). Here that depends on A, so the generic methods
-// compile, and no object reaches the pattern.
+// A K[X iso] isn't a T[X iso^], and a K[(A, X iso)] isn't a T[(A, X iso^)]. The
+// two methods compile, because another class could provide both traits. No
+// object here reaches the pattern.
 class X
 trait T[A: #any*]
 class K[A] is T[A]

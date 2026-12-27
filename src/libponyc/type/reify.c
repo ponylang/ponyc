@@ -2118,8 +2118,6 @@ static ast_t* stored_element(ast_t* members, ast_t* widest, size_t index,
 // element and make a member a subtype of another one. So neither the capability
 // of an element nor its ^ counts here (see type_includes). A ^ can still make a
 // difference, for example through a `!` in the signature of a method.
-// Reach reports an error where it finds two such unions (check_union_storage),
-// but it doesn't see all of them.
 //
 // Returns the tuple that `type`, a union, is stored as, or NULL if it's stored
 // as a pointer.

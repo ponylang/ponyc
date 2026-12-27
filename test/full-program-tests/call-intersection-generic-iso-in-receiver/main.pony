@@ -1,6 +1,5 @@
-// TakesNamed has type arguments with more iso types than `ponyc` tries with and
-// without a `^`, or with a recursive alias. They don't matter for whether its
-// method can take a U8.
+// TakesNamed has type arguments with many iso types, or with a recursive alias.
+// They don't matter for whether its method can take a U8.
 interface val Named
   fun name(): String
 

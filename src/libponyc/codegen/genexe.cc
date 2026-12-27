@@ -3583,29 +3583,6 @@ static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
 {
   reach_t* r = (reach_t*)arg;
   reach(r, method->type, method->method_name, NULL, opt);
-
-  // The method of the reach type is the one for the first type with its name
-  // that was reached. The header has the one that the guards select for the
-  // exported type.
-  //
-  // TODO(#8005): types that differ in a `^` have different names, so nothing
-  // should get this error.
-  reach_type_t* t = reach_type(r, method->type, opt);
-  reach_method_t* m = (t != NULL) ?
-    reach_method(t, method->cap, method->method_name, NULL, opt) : NULL;
-
-  if((m == NULL) || (m->fun == NULL) ||
-    genexport_same_c_function(method, m->fun, opt))
-    return;
-
-  ast_error(opt->check.errors, method->fun->ast, "can't export this method of "
-    "'%s' to C: the program also uses %s, which only differs from %s in a "
-    "'^', and C can't call the methods of both in the same way",
-    method->type_name, ast_print_type_no_cap(t->ast, opt->strtab),
-    ast_print_type_no_cap(method->type, opt->strtab));
-
-  ast_error_continue(opt->check.errors, m->fun->ast,
-    "the other specialization is here");
 }
 
 struct by_value_thunk_t

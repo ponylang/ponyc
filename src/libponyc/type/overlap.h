@@ -31,16 +31,14 @@ typedef enum
  * - A type parameter, a view through one, and what it compares with a type
  *   parameter's binding can have any capability.
  * - A view through `this` can have those that a ref, val or box `this` gives.
- * - An iso or a val can be a tag, and a trn a box, and the other way around,
- *   because the two types can share a descriptor until ponylang/ponyc#8005 is
- *   done.
  *
- * It compares the capabilities of the members of a union or an intersection in
- * a type argument only if the type argument holds no type parameter, and if it
- * didn't reach the type argument through a type parameter's binding or
- * constraint.
- * It gives a part to the subtype check instead when all of these
- * hold:
+ * It compares the `^` of a type argument, and the capabilities of the members
+ * of a union or an intersection in it, only if the type argument holds no type
+ * parameter and no view, and if it didn't reach the type argument through a
+ * type parameter's binding or constraint. If the type argument is a tuple, this
+ * goes for each element by itself.
+ *
+ * It gives a part to the subtype check instead when all of these hold:
  *
  * - The part holds no type parameter and no arrow.
  * - The rules that compare no types don't decide it.
@@ -49,25 +47,19 @@ typedef enum
  *   it found by following a binding.
  *
  * The subtype check ignores the part's own capability, but compares the
- * capabilities inside its type arguments. Types that differ only in the `^`
- * of an iso or trn type argument count as one type until #8005 is fixed, so
- * could_overlap gives OVERLAP_NO only when no form of one type overlaps any
- * form of the other (see typeforms.h).
+ * capabilities inside its type arguments.
  *
- * Only OVERLAP_NO is a proof: no instantiation lets one value have both
- * types. OVERLAP_MAYBE means the check found no proof. OVERLAP_INDETERMINATE
- * means the check stopped before it found one. It stops at the guard on
- * expansive cycles, at the subtype check's guard on a pair that it was
- * given, at a pair whose forms can't all be listed, at the depth limit on
- * nested calls, at a work limit that a test sets, and at the work budget,
+ * Only OVERLAP_NO is a proof: no instantiation lets one value have both types.
+ * OVERLAP_MAYBE means the check found no proof. OVERLAP_INDETERMINATE means the
+ * check stopped before it found one. It stops at the guard on expansive cycles,
+ * at the subtype check's guard on a pair that it was given, at the depth limit
+ * on nested calls, at a work limit that a test sets, and at the work budget,
  * which is a fixed number of counted operations. It also stops when it can't
  * key a definition, because two definitions have the same key or an anonymous
  * definition's method is no longer in its type. A correct compiler gives
  * neither of these two. The budget counts the check's own work and a fixed
  * number of operations for each part it gives to the subtype check, not the
- * work of the subtype check. It doesn't count the queries that ignore all
- * capabilities, which have a limit of their own. When the check must compare
- * the two types in each of their forms, each form has the whole budget.
+ * work of the subtype check.
  *
  * An `iftype` or a guard narrows a type parameter. If one of the two types
  * names the narrowed type parameter, its constraint holds for the type
@@ -134,45 +126,6 @@ typedef enum
 overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
- * Whether some form of `sub` is a subtype of some form of `super`, ignoring
- * their own capabilities (see is_subtype_ignore_cap_any_form, also for types
- * whose forms can't all be listed).
- * OVERLAP_MAYBE means that one is, OVERLAP_NO that none is, and
- * OVERLAP_INDETERMINATE that a check stopped before it decided, or that a type
- * holds a type parameter or an arrow. For those, use
- * is_subtype_ignore_cap_any_form, whose true result is certain. This function
- * can also decide a pair whose forms can't all be listed. It counts as a
- * could_overlap call for the limits and the counts below.
- *
- * TODO(#8005): remove this with the forms (see type_forms_t).
- */
-overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
-
-/**
- * Whether `sub` can be a subtype of `super` when all capabilities of types are
- * ignored, also those inside type arguments. The capability that a method
- * needs for its receiver counts, because it belongs to the definition.
- * OVERLAP_NO means that it can't be with any capabilities. The other results
- * prove nothing. It has a lower limit than could_overlap, and gives
- * OVERLAP_INDETERMINATE when it stops there.
- *
- * TODO(#8086): remove this with takes_fallback in gentrace.c.
- */
-overlap_t overlap_any_cap_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
-
-/**
- * Whether `sub` isn't a subtype of `super` under any instantiation of their
- * type parameters, ignoring the capabilities of the two types themselves.
- * Types that differ in the `^` of a type argument count as different types, as
- * they do in the type system, if the type argument holds no type parameter.
- * True is a proof. False isn't: the check may have found none, or stopped. It
- * counts as a could_overlap call for the limits and the counts below.
- *
- * TODO(#8005): remove this with the forms (see type_forms_t).
- */
-bool never_subtype_as_written(ast_t* sub, ast_t* super, pass_opt_t* opt);
-
-/**
  * The name by which could_overlap orders the package `module`: the name of
  * the package's directory, which is module_filename, with ASCII letters in
  * lower case, or an empty name for the program's own package, the one the
@@ -228,11 +181,9 @@ size_t overlap_node_count(void);
 
 /**
  * Stop each later could_overlap call on this thread once the sum of the five
- * counts above passes `limit`, returning OVERLAP_INDETERMINATE. A call that
- * compares the types in each of their forms can count `limit` operations more
- * for each form. The limit counts operations, not time. The work budget still
- * applies, so a limit above it has no effect. 0 removes the limit and leaves
- * the budget. For tests.
+ * counts above passes `limit`, returning OVERLAP_INDETERMINATE. The limit
+ * counts operations, not time. The work budget still applies, so a limit above
+ * it has no effect. 0 removes the limit and leaves the budget. For tests.
  */
 void overlap_set_work_limit(size_t limit);
 

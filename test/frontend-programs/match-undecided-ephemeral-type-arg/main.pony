@@ -1,7 +1,5 @@
-// The compiler can't decide whether Two and Three are the same type, so it
-// can't decide whether only the ^ keeps the types in f apart. A match on them
-// is an error, also when no ^ is written. In control, no type argument is iso
-// or trn.
+// The compiler can't decide whether Two and Three are the same type. In f, the
+// type arguments X iso and X iso^ keep the types apart anyway.
 class W[A]
 
 interface GrowTwo[A]

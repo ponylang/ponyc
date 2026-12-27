@@ -1,8 +1,7 @@
 // The three G make the program take the fallback in tracing, because ponyc
-// can't compare Two with Three (below). There, a trace also accepts types that
-// differ from a member in a ^ or a `!`. That must not make it follow the fields
-// of a Box[(X iso | None)] tag because of the Box[(X trn | None)] ref beside
-// it. The number is the set of the bits of the marks that were freed: those of
+// can't compare Two with Three (below). The trace must not follow the fields of
+// a Box[(X iso | None)] tag because of the Box[(X trn | None)] ref beside it.
+// The number is the set of the bits of the marks that were freed: those of
 // the two objects held as tag.
 use @pony_exitcode[None](code: I32)
 use @pony_get_exitcode[I32]()

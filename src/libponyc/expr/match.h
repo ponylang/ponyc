@@ -112,7 +112,6 @@ ast_t* match_left_type(match_left_t* left, pass_opt_t* opt);
  * Sets `*match_type` to the type to compare it with: what match_left_type
  * gives, without the values whose Bool isn't the pattern's literal. The
  * comparison counts as work, so both types are whole when it would be too much.
- * With `whole`, the type of the pattern is whole when any value of it is left.
  * The caller frees both types with ast_free_unattached.
  *
  * `expr_type` is the reified type of the case expression, and `pattern_type`
@@ -120,8 +119,7 @@ ast_t* match_left_type(match_left_t* left, pass_opt_t* opt);
  * that its eq method takes.
  */
 ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
-  ast_t* expr_type, ast_t* pattern_type, bool whole, ast_t** match_type,
-  pass_opt_t* opt);
+  ast_t* expr_type, ast_t* pattern_type, ast_t** match_type, pass_opt_t* opt);
 
 /**
  * Whether a `match` has an `else` path: false exactly when the expr pass found

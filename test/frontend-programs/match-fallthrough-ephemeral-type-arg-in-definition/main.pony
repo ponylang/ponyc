@@ -85,10 +85,10 @@ class Keep
     | let k: InInterface iso => None
     end
 
-  fun ref class_first(x: T[C iso] iso) =>
+  fun ref class_first(x: T[C iso^] iso) =>
     match consume x
     | let k: Eph ref if keep(k.me()) => None
-    | let t: T[C iso] iso => None
+    | let t: T[C iso^] iso => None
     end
 
 actor Main

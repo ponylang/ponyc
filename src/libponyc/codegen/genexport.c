@@ -363,31 +363,6 @@ static void each_method(ast_t* decl, c_export_fn fn, void* arg,
   ast_free_unattached(type);
 }
 
-// The C type that the compiled function of `fun` has for `type`, from its
-// signature, or NULL if C has none. A type that's still a union with the type
-// arguments in place is a pointer there. So is None, and only the wrapper for C
-// returns void.
-static const char* compiled_c_type(deferred_reification_t* fun, ast_t* type,
-  pass_opt_t* opt)
-{
-  ast_t* r_type = reify_signature_type(fun, type, opt);
-  const char* c_name = "void*";
-
-  if((ast_id(r_type) == TK_TUPLETYPE) || (ast_id(r_type) == TK_ARROW))
-  {
-    c_name = NULL;
-  } else if(ast_id(r_type) == TK_NOMINAL) {
-    const char* number = c_type_for_pony_name(
-      ast_name(ast_childidx(r_type, 1)));
-
-    if(number != NULL)
-      c_name = number;
-  }
-
-  ast_free_unattached(r_type);
-  return c_name;
-}
-
 // Whether `type`, from the signature of `fun`, is an I128 or a U128.
 static bool is_int128(deferred_reification_t* fun, ast_t* type,
   pass_opt_t* opt)
@@ -396,37 +371,6 @@ static bool is_int128(deferred_reification_t* fun, ast_t* type,
   bool int128 = is_literal(r_type, "I128") || is_literal(r_type, "U128");
   ast_free_unattached(r_type);
   return int128;
-}
-
-bool genexport_same_c_function(const c_export_t* method,
-  deferred_reification_t* fun, pass_opt_t* opt)
-{
-  if(!is_callable(fun->ast))
-    return false;
-
-  AST_GET_CHILDREN(method->fun->ast, cap, id, typeparams, params, result);
-  AST_GET_CHILDREN(fun->ast, f_cap, f_id, f_typeparams, f_params, f_result);
-  const char* c_name = compiled_c_type(fun, f_result, opt);
-
-  if((c_name == NULL) ||
-    (strcmp(c_name, compiled_c_type(method->fun, result, opt)) != 0))
-    return false;
-
-  ast_t* f_param = ast_child(f_params);
-
-  for(ast_t* param = ast_child(params); param != NULL;
-    param = ast_sibling(param))
-  {
-    c_name = compiled_c_type(fun, ast_childidx(f_param, 1), opt);
-
-    if((c_name == NULL) || (strcmp(c_name,
-      compiled_c_type(method->fun, ast_childidx(param, 1), opt)) != 0))
-      return false;
-
-    f_param = ast_sibling(f_param);
-  }
-
-  return true;
 }
 
 void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt)

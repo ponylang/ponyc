@@ -1,6 +1,6 @@
-// The two members of an intersection provide the other type only together, and
-// a ^ in a type argument keeps them from providing it as it is written. In P,
-// the match could take an object as a type that it doesn't have.
+// The two members of an intersection provide the other type only together, or
+// only a ^ in a type argument keeps them from providing it. An object can have
+// both types in each match, so all of these compile.
 class C
 class G[X: #any*]
 
@@ -35,7 +35,7 @@ type Four is (C iso, C iso, C iso, C iso)
 trait First is (Two[Four, C ref] & TA[(Four, C iso)])
 trait Second is (Two[Four, C val] & TA[(Four, C iso)])
 
-primitive P
+primitive DiffersInEphemerality
   fun operand(x: (Both | None)) =>
     match x | let y: I[C iso] ref => None end
 
@@ -60,15 +60,13 @@ primitive P
   fun generic[X](x: ((TA[C iso^] ref & TB ref) | G[X])) =>
     match x | let y: I[C iso] ref => None end
 
-primitive Accepted
-  // An object that matches is a TE as it is written.
+primitive Other
   fun no_type_args(x: (I[C iso] ref | None)) =>
     match x | let y: (TE ref & TB ref) => None end
 
   fun as_written_together(x: (I[C iso] ref | None)) =>
     match x | let y: (TE ref & TB ref & Named ref) => None end
 
-  // No type argument of Named has a ^, so it makes no difference here.
   fun beside_an_interface(x: ((T[C iso] ref & Named ref) | None)) =>
     match x | let y: (TE ref & Named ref) => None end
 
@@ -78,9 +76,6 @@ primitive Accepted
   fun alias_of_intersection(x: (I[C iso] ref | None)) ? =>
     x as (Both & Named ref)
 
-  // Only an interface can need the methods of more than one member. For any
-  // other type, the results of the members decide, as they do without an
-  // intersection.
   fun many_iso(x: ((Two[Nine, C ref] ref & Marker ref) | None)) =>
     match x | let y: (Two[Nine, C ref] ref & Marker ref) => None end
 

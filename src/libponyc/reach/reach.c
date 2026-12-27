@@ -18,12 +18,10 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
-#include "../type/overlap.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/subtype_cache.h"
 #include "../type/typealias.h"
-#include "../type/typeforms.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdio.h>
@@ -489,7 +487,6 @@ static void reach_type_free(reach_type_t* t)
   }
   reach_method_names_destroy(&t->methods);
   reach_type_cache_destroy(&t->subtypes);
-  reach_type_cache_destroy(&t->match_supertypes);
   ponyint_list_free(t->nested_literals, NULL);
 
   if(t->field_count > 0)
@@ -1897,92 +1894,13 @@ static bool has_abstract_typearg(ast_t* typeargs)
   return false;
 }
 
+// The most types that a walk through a type visits. This is far more than the
+// types in ordinary code need. Aliases that use other aliases more than once
+// can stand for a type that is exponentially larger than their definitions.
 #define TYPE_WALK_BUDGET 256
-
-typedef struct alias_path_t
-{
-  ast_t* type;
-  bool is_typearg;
-  const struct alias_path_t* outer;
-} alias_path_t;
-
-// See depends_on_ephemeral. `path` has the aliases that this is inside of.
-static bool depends_on_ephemeral_in(ast_t* type, bool is_typearg,
-  const alias_path_t* path, size_t* budget)
-{
-  if(*budget == 0)
-    return true;
-
-  (*budget)--;
-
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_TYPEARGS:
-      break;
-
-    case TK_NOMINAL:
-      if(is_typearg && cap_has_iso_or_trn(ast_id(ast_childidx(type, 3))))
-        return true;
-
-      is_typearg = true;
-      type = ast_childidx(type, 2);
-      break;
-
-    case TK_TYPEALIASREF:
-    {
-      // A recursive alias has the same types again inside itself.
-      for(const alias_path_t* p = path; p != NULL; p = p->outer)
-      {
-        if((p->is_typearg == is_typearg) && type_same_tree(p->type, type))
-          return false;
-      }
-
-      alias_path_t inner = {type, is_typearg, path};
-      ast_t* unfolded = typealias_unfold(type);
-      bool depends = (unfolded == NULL) ||
-        depends_on_ephemeral_in(unfolded, is_typearg, &inner, budget);
-      ast_free_unattached(unfolded);
-      return depends;
-    }
-
-    default:
-      return true;
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-  {
-    if(depends_on_ephemeral_in(child, is_typearg, path, budget))
-      return true;
-  }
-
-  return false;
-}
-
-// False only if a `^` can't change the result of a subtype check of `type` that
-// ignores the capability of `type` itself. The signatures that the check
-// compares can have a `^` too. So this looks for type arguments that can be iso
-// or trn, not for a `^`.
-//
-// Aliases that use other aliases more than once can stand for a type that is
-// exponentially larger than their definitions. So this gives up, with true,
-// after `budget` types.
-static bool depends_on_ephemeral(ast_t* type, bool is_typearg, size_t* budget)
-{
-  return depends_on_ephemeral_in(type, is_typearg, NULL, budget);
-}
 
 bool reach_subtype_never_related(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
-  // Far more than the types in ordinary code need.
-  size_t budget = TYPE_WALK_BUDGET;
-
-  if(depends_on_ephemeral(sub, false, &budget) ||
-    depends_on_ephemeral(super, false, &budget))
-    return false;
-
   bool stopped = false;
   return subtype_never_related(sub, super,
     is_subtype_ignore_cap_noting_guard, &stopped, opt);
@@ -2005,7 +1923,7 @@ static bool is_all_tag(ast_t* type, size_t* budget)
       break;
 
     case TK_NOMINAL:
-      return ast_id(ast_childidx(type, 3)) == TK_TAG;
+      return cap_single(type) == TK_TAG;
 
     case TK_TYPEALIASREF:
     {
@@ -2029,19 +1947,15 @@ static bool is_all_tag(ast_t* type, size_t* budget)
 }
 
 // Whether `typearg` certainly doesn't meet `constraint`. This is false when the
-// check can't decide. Without `exact`, it's also false when a `^` could change
-// the result.
+// check can't decide.
 //
-// With `exact`, it checks the capability of `typearg` itself too, but only if
-// that is tag. The type checker accepts some others that fail an exact check
-// here. When `A` is an `iso^`, `A!` is an iso here and `val->A!` is a val, but
-// a generic method can use both for a `tag` constraint.
-static bool fails_constraint(ast_t* typearg, ast_t* constraint, bool exact,
+// It checks the capability of `typearg` itself too, but only if that is tag.
+// The type checker accepts some others that fail an exact check here. When `A`
+// is an `iso^`, `A!` is an iso here and `val->A!` is a val, but a generic
+// method can use both for a `tag` constraint.
+static bool fails_constraint(ast_t* typearg, ast_t* constraint,
   pass_opt_t* opt)
 {
-  if(!exact)
-    return reach_subtype_never_related(typearg, constraint, opt);
-
   size_t budget = TYPE_WALK_BUDGET;
   bool stopped = false;
   return subtype_never_related(typearg, constraint,
@@ -2069,80 +1983,10 @@ static deferred_reification_t* lookup_method(ast_t* type,
   return NULL;
 }
 
-// The most iso and trn types that rejects_typeargs tries with and without `^`.
-#define EPHEMERAL_CHOICES_MAX 4
-
-// Puts each type in `type` that can be iso or trn in `found`, also those in the
-// type arguments of others. Replaces the aliases that have such types with what
-// they stand for. False if there are too many, or if this can't find them all.
-static bool find_ephemeral_choices(ast_t* type, ast_t** found, size_t* count)
-{
-  // A type without type arguments has a TK_NONE for them.
-  if(ast_id(type) == TK_NONE)
-    return true;
-
-  size_t budget = TYPE_WALK_BUDGET;
-
-  if(!depends_on_ephemeral(type, true, &budget))
-    return true;
-
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_TYPEARGS:
-      break;
-
-    case TK_NOMINAL:
-      if(cap_has_iso_or_trn(ast_id(ast_childidx(type, 3))))
-      {
-        if((*count == EPHEMERAL_CHOICES_MAX) ||
-          (ast_id(ast_childidx(type, 4)) == TK_ALIASED))
-          return false;
-
-        found[(*count)++] = type;
-      }
-
-      type = ast_childidx(type, 2);
-      break;
-
-    case TK_TYPEALIASREF:
-    {
-      if(typealias_is_recursive((ast_t*)ast_data(type)))
-        return false;
-
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      ast_replace(&type, unfolded);
-      return find_ephemeral_choices(type, found, count);
-    }
-
-    default:
-      return false;
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;)
-  {
-    // The call can replace `child`.
-    ast_t* next = ast_sibling(child);
-
-    if(!find_ephemeral_choices(child, found, count))
-      return false;
-
-    child = next;
-  }
-
-  return true;
-}
-
 // Whether `type`, a TK_NOMINAL, certainly has no method with n's name that can
-// take `typeargs`. `exact` is as for fails_constraint.
+// take m's type arguments.
 static bool nominal_rejects_typeargs(ast_t* type, reach_method_name_t* n,
-  ast_t* typeargs, bool exact, pass_opt_t* opt)
+  reach_method_t* m, pass_opt_t* opt)
 {
   deferred_reification_t* fun = lookup_method(type, n, opt);
 
@@ -2150,19 +1994,18 @@ static bool nominal_rejects_typeargs(ast_t* type, reach_method_name_t* n,
     return true;
 
   ast_t* typeparams = ast_childidx(fun->ast, 2);
-  bool rejects = ast_childcount(typeparams) != ast_childcount(typeargs);
+  bool rejects = ast_childcount(typeparams) != ast_childcount(m->typeargs);
 
   if(!rejects)
   {
-    deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
+    deferred_reify_add_method_typeparams(fun, typeparams, m->typeargs, opt);
     ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
-    ast_t* typearg = ast_child(typeargs);
+    ast_t* typearg = ast_child(m->typeargs);
 
     for(ast_t* typeparam = ast_child(r_typeparams);
       !rejects && (typeparam != NULL); typeparam = ast_sibling(typeparam))
     {
-      rejects = fails_constraint(typearg, ast_childidx(typeparam, 1), exact,
-        opt);
+      rejects = fails_constraint(typearg, ast_childidx(typeparam, 1), opt);
       typearg = ast_sibling(typearg);
     }
 
@@ -2176,10 +2019,6 @@ static bool nominal_rejects_typeargs(ast_t* type, reach_method_name_t* n,
 // Whether `type` certainly has no method with n's name that can take m's type
 // arguments. This is false when it can't be decided, and when m has no type
 // arguments.
-//
-// If a `^` matters for a constraint, the method has to reject the type arguments
-// with and without it.
-// TODO(#8005): check them only as they are, because reach keeps the `^`.
 //
 // `this` is a ref here, but in the call it can have another capability. A wrong
 // answer because of that doesn't lose a method that runs. A constraint with
@@ -2207,28 +2046,7 @@ static bool rejects_typeargs(ast_t* type, reach_method_name_t* n,
   if(ast_id(type) != TK_NOMINAL)
     return false;
 
-  if(nominal_rejects_typeargs(type, n, m->typeargs, false, opt))
-    return true;
-
-  ast_t* r_type = ast_dup(type);
-  ast_t* typeargs = ast_dup(m->typeargs);
-  ast_t* choices[EPHEMERAL_CHOICES_MAX];
-  size_t count = 0;
-  bool rejects = find_ephemeral_choices(ast_childidx(r_type, 2), choices,
-    &count) && find_ephemeral_choices(typeargs, choices, &count);
-
-  for(size_t set = 0; rejects && (set < ((size_t)1 << count)); set++)
-  {
-    for(size_t i = 0; i < count; i++)
-      ast_setid(ast_childidx(choices[i], 4),
-        ((set & ((size_t)1 << i)) != 0) ? TK_EPHEMERAL : TK_NONE);
-
-    rejects = nominal_rejects_typeargs(r_type, n, typeargs, true, opt);
-  }
-
-  ast_free_unattached(r_type);
-  ast_free_unattached(typeargs);
-  return rejects;
+  return nominal_rejects_typeargs(type, n, m, opt);
 }
 
 // A forwarding method with m's name, capability and partiality. The caller sets
@@ -2337,41 +2155,15 @@ static ast_t* default_arg_method_ast(reach_t* r, ast_t* ast, size_t index)
   return method;
 }
 
-// Reports that a call omits the argument at `index` of `own`, the method that
-// runs, and `own` has no default argument for it. `t` is the receiver's type or
-// a supertype of it. Reach can come to one method many times, so this reports
-// nothing if there is an error already.
-//
-// TODO(#8005): remove this. It was for two types that differ only in a ^ and
-// had one reach type, although the type checker can select another
-// specialization for each. They have a reach type each now, so nothing gets
-// this error.
-static void report_shared_default(reach_type_t* t, reach_method_t* own,
-  size_t index, pass_opt_t* opt)
-{
-  if(errors_get_count(opt->check.errors) > 0)
-    return;
-
-  ast_t* param = ast_childidx(ast_childidx(own->fun->ast, 3), index);
-  ast_error(opt->check.errors, param, "can't compile a call that omits this "
-    "argument: the program uses two types that differ only in a '^', and only "
-    "one of them has a default argument here");
-  ast_error_continue(opt->check.errors, param, "one of the types is %s",
-    ast_print_type(t->ast, opt->strtab));
-  ast_error_continue(opt->check.errors, param, "use the same type argument in "
-    "both types to fix it");
-}
-
 // Adds the method that evaluates the default argument at `index` of `own`, the
-// own method of the concrete type `t`.
+// own method of the concrete type `t`. A call that omits the argument has a
+// receiver whose method has a default for it, or the type checker rejects the
+// call. add_omitted_defaults checks the methods of the other types that the
+// object can have.
 static void add_default_arg_method(reach_t* r, reach_type_t* t,
   reach_method_t* own, size_t index, pass_opt_t* opt)
 {
-  if(omitted_default(own, index) == NULL)
-  {
-    report_shared_default(t, own, index, opt);
-    return;
-  }
+  pony_assert(omitted_default(own, index) != NULL);
 
   if(own->default_args == NULL)
   {
@@ -2568,18 +2360,17 @@ static bool own_can_run(reach_method_t* own, pass_opt_t* opt)
   return is_own_method(own) && !ifdef_excludes_method(own->fun->ast, opt);
 }
 
-// The first parameter of `own` that `m` omits and that has no default argument.
-// REACH_OMITTED if there is none.
-static size_t missing_default(reach_method_t* own, reach_method_t* m)
+// Whether each parameter of `own` that `m` omits has a default argument.
+static bool has_omitted_defaults(reach_method_t* own, reach_method_t* m)
 {
   for(size_t i = 0; i < own->param_count; i++)
   {
     if((reach_present_index(m, i) == REACH_OMITTED) &&
       (omitted_default(own, i) == NULL))
-      return i;
+      return false;
   }
 
-  return REACH_OMITTED;
+  return true;
 }
 
 // Whether `own`, a concrete type's own method or NULL, has each parameter that
@@ -2589,7 +2380,7 @@ static bool takes_omitted(reach_method_t* own, reach_method_t* m)
 {
   pony_assert(m->omits);
 
-  return is_own_method(own) && (missing_default(own, m) == REACH_OMITTED) &&
+  return is_own_method(own) && has_omitted_defaults(own, m) &&
     ((m->param_count == 0) ||
       (m->present[m->param_count - 1] < own->param_count));
 }
@@ -2861,11 +2652,10 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
       add_rmethod_to_cached_subtypes(r, t, n, m,
         member_rejects_typeargs(t, n, m, opt), opt);
 
-      // A subtype check can fail for a type that satisfies the intersection,
-      // such as one with an iso^ type argument that has the same name as one
-      // with an iso. So give m to the subtypes of each member too. They include
-      // types that don't satisfy the other members, where genfun_forward makes
-      // a trap if it can't forward m.
+      // A subtype check can stop without an answer for a type that satisfies
+      // the intersection. So give m to the subtypes of each member too. They
+      // include types that don't satisfy the other members, where
+      // genfun_forward makes a trap if it can't forward m.
       for(ast_t* child = ast_child(t->ast_cap); child != NULL;
         child = ast_sibling(child))
       {
@@ -3179,15 +2969,6 @@ static bool bind_and_specialize_member_fun(deferred_reification_t* fun,
   bool undecided = false;
   use_specialization_ex(fun, false, &undecided, opt);
   return !undecided;
-}
-
-// Whether `type` or `typeargs` has an inner iso/trn type argument whose
-// ephemerality reach merges in `reach_type_t` or `genname_fun` spellings.
-static bool member_depends_on_ephemeral(ast_t* type, ast_t* typeargs)
-{
-  size_t budget = TYPE_WALK_BUDGET;
-  return depends_on_ephemeral(type, false, &budget) ||
-    ((typeargs != NULL) && depends_on_ephemeral(typeargs, false, &budget));
 }
 
 static void check_typeargs_limit(reach_t* r, ast_t* fun_ast, ast_t* typeargs,
@@ -3568,13 +3349,6 @@ typedef struct reach_pending_pair_t
 
   // Only the recursion-divergence guard stopped the check of their ASTs.
   bool stopped;
-
-  // Whether that check, or the one of is_subtype_for_calls, has no answer.
-  bool undecided;
-  bool calls_undecided;
-
-  // The result of is_subtype_for_calls.
-  bool calls;
 } reach_pending_pair_t;
 
 bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete)
@@ -3583,40 +3357,11 @@ bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete)
   return reach_type_cache_get(&abstract->subtypes, concrete, &index) != NULL;
 }
 
-bool reach_matches(reach_type_t* abstract, reach_type_t* concrete)
-{
-  size_t index = HASHMAP_UNKNOWN;
-  return reach_type_cache_get(&concrete->match_supertypes, abstract,
-    &index) != NULL;
-}
-
-// How an abstract type is a supertype of a concrete one. Each kind includes the
-// ones before it.
-typedef enum
-{
-  EDGE_NONE,
-  // For calls and traces, and not for a match (match_supertypes in reach.h).
-  EDGE_CALLS,
-  // Also for a match.
-  EDGE_MATCH
-} edge_kind_t;
-
-static edge_kind_t edge_kind(reach_type_t* abstract, reach_type_t* concrete)
-{
-  if(!reach_has_subtype(abstract, concrete))
-    return EDGE_NONE;
-
-  return reach_matches(abstract, concrete) ? EDGE_MATCH : EDGE_CALLS;
-}
-
 static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
-  reach_type_t* concrete, edge_kind_t kind, pass_opt_t* opt)
+  reach_type_t* concrete, pass_opt_t* opt)
 {
   reach_type_cache_put(&abstract->subtypes, concrete);
   reach_type_cache_put(&concrete->subtypes, abstract);
-
-  if(kind == EDGE_MATCH)
-    reach_type_cache_put(&concrete->match_supertypes, abstract);
 
   add_methods_to_type(r, abstract, concrete, opt);
 
@@ -3631,151 +3376,9 @@ static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
   // accept one and not the other when its recursion-divergence guard stops it.
   for(reach_type_t* s = concrete->next_same; s != concrete; s = s->next_same)
   {
-    if(edge_kind(abstract, s) < kind)
-      add_subtype_edge(r, abstract, s, kind, opt);
+    if(!reach_has_subtype(abstract, s))
+      add_subtype_edge(r, abstract, s, opt);
   }
-}
-
-static bool is_concrete_def(void* data)
-{
-  switch(ast_id((ast_t*)data))
-  {
-    case TK_CLASS:
-    case TK_ACTOR:
-    case TK_PRIMITIVE:
-    case TK_STRUCT: return true;
-    default: return false;
-  }
-}
-
-// How many type aliases subtype_apart unfolds inside each other. A recursive alias
-// has no end.
-#define APART_MAX_UNFOLDS 4
-
-static bool subtype_apart(ast_t* sub, ast_t* super, bool caps,
-  size_t unfolds);
-
-// An iso! or a trn! is the same in all forms, and never a subtype of an iso or
-// a trn.
-static bool cap_apart(ast_t* sub, ast_t* super)
-{
-  token_id sub_cap = type_cap(sub);
-  token_id super_cap = type_cap(super);
-
-  return (type_eph(sub) == TK_ALIASED) && (type_eph(super) != TK_ALIASED) &&
-    ((sub_cap == TK_ISO) || (sub_cap == TK_TRN)) &&
-    ((super_cap == TK_ISO) || (super_cap == TK_TRN));
-}
-
-// Whether two nominal types with the same definition have a type argument that
-// can't be the same type in any form.
-static bool type_args_apart(ast_t* a, ast_t* b, size_t unfolds)
-{
-  ast_t* a_arg = ast_child(ast_childidx(a, 2));
-  ast_t* b_arg = ast_child(ast_childidx(b, 2));
-
-  for(; (a_arg != NULL) && (b_arg != NULL);
-    a_arg = ast_sibling(a_arg), b_arg = ast_sibling(b_arg))
-  {
-    if(subtype_apart(a_arg, b_arg, true, unfolds))
-      return true;
-
-    // If both are nominal types with one definition, the first call has
-    // compared their type arguments.
-    bool same_def = (ast_id(a_arg) == TK_NOMINAL) &&
-      (ast_id(b_arg) == TK_NOMINAL) && (ast_data(a_arg) == ast_data(b_arg));
-
-    if(same_def ? cap_apart(b_arg, a_arg) && is_concrete_def(ast_data(a_arg)) :
-      subtype_apart(b_arg, a_arg, true, unfolds))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether `sub` can't be a subtype of `super` in any form. This looks only at
-// definitions, and with `caps`, at an iso! or a trn!. False says nothing. Reach
-// compares each pair of its types, and this makes the full check unnecessary
-// for most of them. It also decides some recursive aliases whose forms can't
-// all be listed.
-static bool subtype_apart(ast_t* sub, ast_t* super, bool caps, size_t unfolds)
-{
-  bool unfold_sub = ast_id(sub) == TK_TYPEALIASREF;
-
-  if(unfold_sub || (ast_id(super) == TK_TYPEALIASREF))
-  {
-    ast_t* unfolded = (unfolds == 0) ? NULL :
-      typealias_unfold(unfold_sub ? sub : super);
-
-    if(unfolded == NULL)
-      return false;
-
-    bool apart = subtype_apart(unfold_sub ? unfolded : sub,
-      unfold_sub ? super : unfolded, caps, unfolds - 1);
-    ast_free_unattached(unfolded);
-    return apart;
-  }
-
-  if(ast_id(sub) == TK_UNIONTYPE)
-  {
-    for(ast_t* m = ast_child(sub); m != NULL; m = ast_sibling(m))
-    {
-      if(subtype_apart(m, super, caps, unfolds))
-        return true;
-    }
-
-    return false;
-  }
-
-  if(ast_id(sub) != TK_NOMINAL)
-    return false;
-
-  if(ast_id(super) == TK_UNIONTYPE)
-  {
-    for(ast_t* m = ast_child(super); m != NULL; m = ast_sibling(m))
-    {
-      if(!subtype_apart(sub, m, caps, unfolds))
-        return false;
-    }
-
-    return true;
-  }
-
-  if((ast_id(super) != TK_NOMINAL) || !is_concrete_def(ast_data(super)))
-    return false;
-
-  return (ast_data(sub) != ast_data(super)) ||
-    (caps && cap_apart(sub, super)) || type_args_apart(sub, super, unfolds);
-}
-
-// Whether some form of `sub` is a subtype of some form of `super`, ignoring
-// their own capabilities (see typeforms.h). Returns false for types that have
-// no other form, without a check. If the result is false because a check has no
-// answer, `*undecided` is set to true.
-static bool is_subtype_in_any_form(ast_t* sub, ast_t* super, bool* undecided,
-  pass_opt_t* opt)
-{
-  if(subtype_apart(sub, super, false, APART_MAX_UNFOLDS) ||
-    (!has_type_forms(sub) && !has_type_forms(super)))
-    return false;
-
-  overlap_t r = overlap_any_form_sub(sub, super, opt);
-
-  if(r == OVERLAP_INDETERMINATE)
-    *undecided = true;
-
-  return r == OVERLAP_MAYBE;
-}
-
-// Whether a type with the reach type `sub` is a subtype of one with the reach
-// type `super` in some form, as is_subtype_in_any_form checks it.
-//
-// TODO(#8005): remove this. G[String iso] and G[String iso^] have their own
-// reach types.
-static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
-  bool* undecided, pass_opt_t* opt)
-{
-  return is_subtype_in_any_form(sub->ast, super->ast, undecided, opt);
 }
 
 // Whether a type that the program uses with the reach type `sub` is a subtype
@@ -3821,27 +3424,23 @@ static void add_pending_pair(reach_t* r, reach_pending_pair_t pair)
   r->pending[r->pending_count++] = pair;
 }
 
-// Two kinds of pairs go on r->pending, for reach_finish. A pair whose check has
-// no answer is retried via provides-list transitivity. A match uses the result
-// only if the check stopped solely due to the recursion-divergence guard (never
-// a non-monotone boundary, an indeterminate iftype guard, or two guarded
-// methods that ponyc can't tell apart). If the pair still has no answer, it's
-// an error when the program uses both types. A pair that is a subtype only for
-// calls has to wait: its methods can name types that the rest of the program
-// names with another ^, and the program can use the types that match later. A
-// struct is never a subtype of an abstract type, even one it lists after `is`,
-// so its pairs don't go there.
+// A pair whose check has no answer goes on r->pending, for reach_finish, which
+// retries it via provides-list transitivity. It uses that result only if the
+// check stopped solely due to the recursion-divergence guard (never a
+// non-monotone boundary, an indeterminate iftype guard, or two guarded methods
+// that ponyc can't tell apart). If the pair still has no answer, it's an error
+// when the program uses both types. A struct is never a subtype of an abstract
+// type, even one it lists after `is`, so its pairs don't go there.
 static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   reach_type_t* concrete, pass_opt_t* opt)
 {
-  reach_pending_pair_t pair = {concrete, abstract, false, false, false, false};
   bool expansive = false;
   bool other = false;
 
   if(is_subtype_noting_stops(concrete->ast, abstract->ast, &expansive, &other,
     opt))
   {
-    add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
+    add_subtype_edge(r, abstract, concrete, opt);
     return;
   }
 
@@ -3849,22 +3448,18 @@ static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
     return;
 
   bool used_undecided = false;
-  pair.stopped = expansive && !other;
-  pair.undecided = expansive || other;
 
   if(is_subtype_as_used(concrete, abstract, &used_undecided, opt))
   {
-    add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
-  } else {
-    pair.undecided = pair.undecided || used_undecided;
-    pair.calls = is_subtype_for_calls(concrete, abstract, &pair.calls_undecided,
-      opt);
+    add_subtype_edge(r, abstract, concrete, opt);
+    return;
   }
 
-  if(!pair.undecided && !pair.calls && !pair.calls_undecided)
-    return;
-
-  add_pending_pair(r, pair);
+  if(expansive || other || used_undecided)
+  {
+    reach_pending_pair_t pair = {concrete, abstract, expansive && !other};
+    add_pending_pair(r, pair);
+  }
 }
 
 static void add_types_to_trait(reach_t* r, reach_type_t* t,
@@ -4359,7 +3954,6 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 
   reach_method_names_init(&t->methods, 0);
   reach_type_cache_init(&t->subtypes, 0);
-  reach_type_cache_init(&t->match_supertypes, 0);
   reach_types_put(&r->types, t);
 
   return t;
@@ -4371,35 +3965,21 @@ static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
 static void add_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt);
 
-static bool may_be_ephemeral(ast_t* type);
-
-// Whether a type argument of a nominal type inside type, a union, intersection
-// or tuple, can be ephemeral, or a member is an alias, which can name such a
-// type.
-static bool members_may_be_ephemeral(ast_t* type)
+// Whether `type` is a type alias or has one in it. Without an alias, types with
+// one name can differ only in the order and the repeats of a union's or an
+// intersection's members, in their own capability and `^`, and in a `^` that
+// changes nothing, such as that of a ref^. No check that reach makes with them
+// gives them different answers.
+static bool has_alias(ast_t* type)
 {
+  if(ast_id(type) == TK_TYPEALIASREF)
+    return true;
+
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    switch(ast_id(child))
-    {
-      case TK_NOMINAL:
-        if(may_be_ephemeral(ast_childidx(child, 2)))
-          return true;
-        break;
-
-      case TK_TYPEALIASREF:
-        return true;
-
-      case TK_UNIONTYPE:
-      case TK_ISECTTYPE:
-      case TK_TUPLETYPE:
-        if(members_may_be_ephemeral(child))
-          return true;
-        break;
-
-      default: {}
-    }
+    if(has_alias(child))
+      return true;
   }
 
   return false;
@@ -4509,7 +4089,7 @@ static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
 
   if(t != NULL)
   {
-    if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
+    if(has_alias(type) || has_alias(t->ast))
     {
       add_type_with_same_name(r, t, type, opt);
       add_members_to_reach_types(r, type, opt);
@@ -4567,7 +4147,7 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
 
   if(t != NULL)
   {
-    if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
+    if(has_alias(type) || has_alias(t->ast))
     {
       add_type_with_same_name(r, t, type, opt);
       add_members_to_reach_types(r, type, opt);
@@ -4623,21 +4203,6 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   }
 
   return t;
-}
-
-// Whether a node under type is an ephemeral capability or a type alias, which
-// can name an ephemeral type.
-static bool may_be_ephemeral(ast_t* type)
-{
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if((ast_id(child) == TK_EPHEMERAL) || (ast_id(child) == TK_TYPEALIASREF) ||
-      may_be_ephemeral(child))
-      return true;
-  }
-
-  return false;
 }
 
 // Whether the type checker treats each two of the types that are linked with t
@@ -4710,10 +4275,8 @@ static void link_same_types(reach_t* r, reach_type_t* t, reach_type_t* s,
 
     for(size_t j = 0; j < count; j++)
     {
-      edge_kind_t kind = edge_kind(supertypes[j], from[i]);
-
-      if(edge_kind(supertypes[j], to[i]) < kind)
-        add_subtype_edge(r, supertypes[j], to[i], kind, opt);
+      if(!reach_has_subtype(supertypes[j], to[i]))
+        add_subtype_edge(r, supertypes[j], to[i], opt);
     }
 
     free_items(supertypes, count);
@@ -4778,15 +4341,14 @@ static void add_spelling_edges(reach_t* r, reach_type_t* t, pass_opt_t* opt)
     reach_type_t* concrete = abstract_t ? others[i] : t;
     bool undecided = false;
 
-    if(reach_matches(abstract, concrete))
+    if(reach_has_subtype(abstract, concrete))
       continue;
 
     if(is_subtype_as_used(concrete, abstract, &undecided, opt))
     {
-      add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
+      add_subtype_edge(r, abstract, concrete, opt);
     } else if(undecided) {
-      reach_pending_pair_t pair = {concrete, abstract, false, true, false,
-        false};
+      reach_pending_pair_t pair = {concrete, abstract, false};
       add_pending_pair(r, pair);
     }
   }
@@ -4839,13 +4401,13 @@ static void add_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
 
 // Adds type to the types that have t as their reach type.
 //
-// TODO(#8005): a name has every ^ in it, so types with one name don't differ in
-// a ^. Remove this if nothing else needs it.
+// TODO(#8086): the types differ only in how they are written. Remove this when
+// ponyc can compare all types, because then the way that a type is written
+// changes nothing.
 static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt)
 {
-  if(!may_be_ephemeral(ast_childidx(type, 2)) &&
-    !may_be_ephemeral(ast_childidx(t->ast, 2)))
+  if(!has_alias(type) && !has_alias(t->ast))
     return;
 
   if(!t->typeargs_differ)
@@ -5003,48 +4565,6 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
   return t;
 }
 
-// Records whether the union of tuples `members` is stored in place, and reports
-// an error if one with the same name isn't stored like it. Reach goes through a
-// method once for all types with one name, so it doesn't see each union in the
-// signature of the method.
-//
-// TODO(#8005): a name has every ^ in it, so nothing should get this error.
-static void add_union_storage(reach_t* r, ast_t* members, bool in_place,
-  pass_opt_t* opt)
-{
-  const char* name = genname_type(members, opt->strtab);
-
-  for(reach_union_storage_t* u = r->union_storage; u != NULL; u = u->next)
-  {
-    if(u->name != name)
-      continue;
-
-    if(!u->reported && (u->in_place != in_place))
-    {
-      ast_error(opt->check.errors, members, "can't compile this type: the "
-        "program also uses a type that only differs from it in a '^', and that "
-        "decides how a value is stored");
-      ast_error_continue(opt->check.errors, members, "the type is %s",
-        ast_print_type(members, opt->strtab));
-      ast_error_continue(opt->check.errors, u->type, "the other type is %s",
-        ast_print_type(u->type, opt->strtab));
-      ast_error_continue(opt->check.errors, members, "use the same type "
-        "argument in both types to fix it");
-      u->reported = true;
-    }
-
-    return;
-  }
-
-  reach_union_storage_t* u = POOL_ALLOC(reach_union_storage_t);
-  u->name = name;
-  u->type = ast_dup(members);
-  u->in_place = in_place;
-  u->reported = false;
-  u->next = r->union_storage;
-  r->union_storage = u;
-}
-
 // If a union is stored as `type`, adds that union to the reach_t's
 // stored_tuples. Does the same for each tuple type in `type`.
 static void add_stored_tuples(reach_t* r, ast_t* type, pass_opt_t* opt)
@@ -5089,15 +4609,15 @@ static bool has_only_tuples(ast_t* members)
   return true;
 }
 
-// How many aliases inside each other check_union_storage looks into. It can't
+// How many aliases inside each other find_stored_tuples looks into. It can't
 // unfold them all, because a recursive alias has no last level.
-#define UNION_STORAGE_UNFOLDS 4
+#define STORED_TUPLE_UNFOLDS 4
 
-// Calls add_union_storage for each union of tuples in `type`, and
-// add_stored_tuples for each that is stored in place. It also looks in the type
-// arguments of `type`, because reach goes through the methods of only one of
-// the types with one name.
-static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
+// Calls add_stored_tuples for each union of tuples in `type` that is stored in
+// place. It also looks in the type arguments of `type`: those of two types with
+// one name can be written in two ways, and reach goes through the methods of
+// only one of the two.
+static void find_stored_tuples(reach_t* r, ast_t* type, uint32_t unfolds,
   pass_opt_t* opt)
 {
   switch(ast_id(type))
@@ -5109,7 +4629,6 @@ static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
     case TK_TUPLETYPE:
       if(type_stored_union(type) != NULL)
       {
-        add_union_storage(r, type_stored_union(type), true, opt);
         add_stored_tuples(r, type, opt);
         type = type_stored_union(type);
       }
@@ -5122,11 +4641,8 @@ static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
       if(has_only_tuples(members))
       {
         ast_t* stored = type_with_storage(members, opt);
-        bool in_place = (stored != NULL) &&
-          (type_stored_union(stored) != NULL);
-        add_union_storage(r, members, in_place, opt);
 
-        if(in_place)
+        if((stored != NULL) && (type_stored_union(stored) != NULL))
           add_stored_tuples(r, stored, opt);
 
         ast_free_unattached(stored);
@@ -5141,7 +4657,7 @@ static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
       {
         ast_t* unfolded = typealias_unfold(type);
         pony_assert(unfolded != NULL);
-        check_union_storage(r, unfolded, unfolds - 1, opt);
+        find_stored_tuples(r, unfolded, unfolds - 1, opt);
         ast_free_unattached(unfolded);
       }
       return;
@@ -5150,7 +4666,7 @@ static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
   }
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-    check_union_storage(r, c, unfolds, opt);
+    find_stored_tuples(r, c, unfolds, opt);
 }
 
 static reach_type_t* add_unused_type(reach_t* r, ast_t* type, pass_opt_t* opt)
@@ -5158,8 +4674,8 @@ static reach_type_t* add_unused_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   // A type from deferred_reify already went through type_use_storage. A type
   // argument, a combined result and the type of a C function didn't.
   ast_t* stored = type_with_storage(type, opt);
-  check_union_storage(r, (stored != NULL) ? stored : type,
-    UNION_STORAGE_UNFOLDS, opt);
+  find_stored_tuples(r, (stored != NULL) ? stored : type, STORED_TUPLE_UNFOLDS,
+    opt);
   reach_type_t* t = add_stored_type(r, (stored != NULL) ? stored : type, opt);
   ast_free_unattached(stored);
   return t;
@@ -5421,32 +4937,23 @@ static void record_callee(reach_method_t* m, ast_t* call, reach_type_t* t,
 
 // If `m` is an omitting version that calls `callee`, the own method of the
 // concrete type `t`, without an argument that `callee` has no default argument
-// for, records that for reach_finish and gives the version `never_runs`.
-// Returns whether it did. On an abstract `t`, each subtype's method for the
-// call traps if it can't run without the argument.
-static bool record_missing_default(reach_t* r, reach_method_t* m,
-  reach_type_t* t, reach_method_t* callee, ast_t* positional)
+// for, sets `never_runs` on the version. Returns whether it did. On an abstract
+// `t`, each subtype's method for the call traps if it can't run without the
+// argument.
+static bool mark_missing_default(reach_method_t* m, reach_type_t* t,
+  reach_method_t* callee, ast_t* positional)
 {
   if(!is_omitting_version(m) || is_abstract(t))
     return false;
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
-    size_t index = ast_index(arg);
-
-    if((ast_id(arg) != TK_OMITTEDARG) ||
-      (omitted_default(callee, index) != NULL))
-      continue;
-
-    reach_missing_default_t* missing = POOL_ALLOC(reach_missing_default_t);
-    missing->version = m;
-    missing->type = t;
-    missing->own = callee;
-    missing->index = index;
-    missing->next = r->missing_defaults;
-    r->missing_defaults = missing;
-    m->never_runs = true;
-    return true;
+    if((ast_id(arg) == TK_OMITTEDARG) &&
+      (omitted_default(callee, ast_index(arg)) == NULL))
+    {
+      m->never_runs = true;
+      return true;
+    }
   }
 
   return false;
@@ -5461,15 +4968,11 @@ static void reachable_call(reach_t* r, reach_method_t* m,
   reach_type_t* receiver = reachable_fun(r, reify, postfix, opt, NULL,
     &callee);
 
-  if((callee != NULL) &&
-    record_missing_default(r, m, receiver, callee, positional))
+  if((callee != NULL) && mark_missing_default(m, receiver, callee, positional))
     return;
 
   if((callee != NULL) && !r->limit_exceeded)
     callee = reach_call_method(r, receiver, callee, positional, opt);
-
-  if((callee != NULL) && callee->omits && !is_omitting_version(m))
-    callee->checked_call = true;
 
   record_callee(m, ast, receiver, callee, opt);
 
@@ -5935,11 +5438,9 @@ reach_t* reach_new()
   r->trait_type_count = 0;
   r->limit_exceeded = false;
   r->finished = false;
-  r->union_storage = NULL;
   r->stored_tuples = NULL;
   r->default_arg_asts = NULL;
   r->omitting_asts = NULL;
-  r->missing_defaults = NULL;
   r->any_typeargs_differ = false;
   r->by_value_ffi = NULL;
   r->identities = type_identities_new();
@@ -5963,14 +5464,6 @@ void reach_free(reach_t* r)
 #ifdef USE_REACH_INSTRUMENT
   reach_instrument_report(r);
 #endif
-
-  while(r->union_storage != NULL)
-  {
-    reach_union_storage_t* next = r->union_storage->next;
-    ast_free_unattached(r->union_storage->type);
-    POOL_FREE(reach_union_storage_t, r->union_storage);
-    r->union_storage = next;
-  }
 
   while(r->stored_tuples != NULL)
   {
@@ -6006,13 +5499,6 @@ void reach_free(reach_t* r)
 
     POOL_FREE(reach_omitting_ast_t, r->omitting_asts);
     r->omitting_asts = next;
-  }
-
-  while(r->missing_defaults != NULL)
-  {
-    reach_missing_default_t* next = r->missing_defaults->next;
-    POOL_FREE(reach_missing_default_t, r->missing_defaults);
-    r->missing_defaults = next;
   }
 
   if(r->pending != NULL)
@@ -6324,7 +5810,6 @@ static deferred_reification_t* bare_member_fun(ast_t* type, ast_t* scope,
   if((ast_id(fun->ast) != TK_FUN) ||
     (ast_id(ast_child(fun->ast)) != TK_AT) ||
     !takes_typearg_count(fun, typeargs) ||
-    member_depends_on_ephemeral(type, typeargs) ||
     !bind_and_specialize_member_fun(fun, typeargs, opt) ||
     (ast_childcount(ast_childidx(fun->ast, 3)) != param_count))
   {
@@ -6694,9 +6179,9 @@ static bool meet_result_disjoint(ast_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
       reach_subtype_never_related(r, b, opt));
 }
 
-// Whether concrete nominal `base` is provably disjoint from `other`.
-// Descends into intersections so an ephemeral-dependent sibling does not hide
-// a member that is provably disjoint from `base`.
+// Whether concrete nominal `base` is provably disjoint from `other`. Descends
+// into intersections so a member that a check can't decide doesn't hide one
+// that is provably disjoint from `base`.
 static bool concrete_disjoint_from_other(ast_t* base, ast_t* other,
   size_t* budget, pass_opt_t* opt)
 {
@@ -7047,7 +6532,6 @@ static size_t union_arm_count(ast_t* type)
 typedef struct narrowed_sort_key_t
 {
   size_t arms;
-  bool ephem;
   const char* name;
 } narrowed_sort_key_t;
 
@@ -7057,16 +6541,12 @@ static bool narrowed_key_greater(const narrowed_sort_key_t* a,
   if(a->arms != b->arms)
     return a->arms > b->arms;
 
-  if(a->ephem != b->ephem)
-    return a->ephem;
-
   return strcmp(a->name, b->name) > 0;
 }
 
-// Orders intersection constraints by fewest union arms first, non-ephemeral
-// types before ephemeral-dependent ones (so provable disjointness prunes
-// before indeterminate iso/trn meets), and written type name as a canonical
-// tie-breaker independent of intersection member order.
+// Orders intersection constraints by fewest union arms first, with the written
+// type name as a canonical tie-breaker independent of intersection member
+// order.
 static void sort_narrowed_items(ast_t** items, size_t count, pass_opt_t* opt)
 {
   if(count < 2)
@@ -7079,9 +6559,7 @@ static void sort_narrowed_items(ast_t** items, size_t count, pass_opt_t* opt)
 
   for(size_t i = 0; i < count; i++)
   {
-    size_t budget = TYPE_WALK_BUDGET;
     keys[i].arms = union_arm_count(items[i]);
-    keys[i].ephem = depends_on_ephemeral(items[i], false, &budget);
     keys[i].name = genname_written_type(items[i], opt->strtab);
   }
 
@@ -7999,10 +7477,8 @@ bool reach_method_is_bare_void(reach_method_t* m)
 // another listed type, is a subtype of the abstract type, alone or together
 // with the others. The program may never reach those types: a value can pass
 // to the abstract type through a type parameter constrained by one of them,
-// or through a trait's default method. With `any_form`, the types can be in any
-// of their forms, as is_subtype_in_any_form checks them.
-static bool has_provided_sub(ast_t* concrete, ast_t* abstract, bool any_form,
-  pass_opt_t* opt)
+// or through a trait's default method.
+static bool has_provided_sub(ast_t* concrete, ast_t* abstract, pass_opt_t* opt)
 {
   ast_t* provided = ast_from(concrete, TK_ISECTTYPE);
   subtype_append_provided(concrete, provided, opt);
@@ -8014,19 +7490,12 @@ static bool has_provided_sub(ast_t* concrete, ast_t* abstract, bool any_form,
   }
 
   bool ok = false;
-  bool undecided = false;
 
   for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
-  {
-    ok = is_subtype(p, abstract, NULL, opt) ||
-      (any_form && is_subtype_in_any_form(p, abstract, &undecided, opt));
-  }
+    ok = is_subtype(p, abstract, NULL, opt);
 
   if(!ok && (ast_childcount(provided) > 1))
-  {
-    ok = is_subtype(provided, abstract, NULL, opt) ||
-      (any_form && is_subtype_in_any_form(provided, abstract, &undecided, opt));
-  }
+    ok = is_subtype(provided, abstract, NULL, opt);
 
   ast_free(provided);
   return ok;
@@ -8043,40 +7512,18 @@ static bool has_supertype_sub(reach_type_t* concrete, reach_type_t* abstract,
   size_t i = HASHMAP_BEGIN;
   reach_type_t* super;
 
-  while((super = reach_type_cache_next(&concrete->match_supertypes, &i)) !=
-    NULL)
+  while((super = reach_type_cache_next(&concrete->subtypes, &i)) != NULL)
   {
     if((super != abstract) && is_subtype(super->ast, abstract->ast, NULL, opt))
       return true;
   }
 
-  return has_provided_sub(concrete->ast, abstract->ast, false, opt);
-}
-
-// As has_supertype_sub, but for an edge that a match doesn't use. It also uses
-// the supertypes with such an edge, and every form of the types.
-static bool has_supertype_sub_for_calls(reach_type_t* concrete,
-  reach_type_t* abstract, pass_opt_t* opt)
-{
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* super;
-
-  while((super = reach_type_cache_next(&concrete->subtypes, &i)) != NULL)
-  {
-    bool undecided = false;
-
-    if((super != abstract) && (is_subtype(super->ast, abstract->ast, NULL,
-      opt) || is_subtype_for_calls(super, abstract, &undecided, opt)))
-      return true;
-  }
-
-  return has_provided_sub(concrete->ast, abstract->ast, true, opt);
+  return has_provided_sub(concrete->ast, abstract->ast, opt);
 }
 
 // Adds an edge for each pending pair that needs one, and returns whether it
-// added any. With `matches`, it adds the edges that a match uses too, and
-// otherwise the edges that are only for calls.
-static bool add_pending_edges(reach_t* r, bool matches, pass_opt_t* opt)
+// added any.
+static bool add_pending_edges(reach_t* r, pass_opt_t* opt)
 {
   bool added = false;
 
@@ -8085,22 +7532,11 @@ static bool add_pending_edges(reach_t* r, bool matches, pass_opt_t* opt)
   for(size_t i = 0; (i < r->pending_count) && !r->limit_exceeded; i++)
   {
     reach_pending_pair_t pair = r->pending[i];
-    edge_kind_t current = edge_kind(pair.abstract, pair.concrete);
-    edge_kind_t kind = EDGE_NONE;
 
-    if(matches)
+    if(pair.stopped && !reach_has_subtype(pair.abstract, pair.concrete) &&
+      has_supertype_sub(pair.concrete, pair.abstract, opt))
     {
-      if(pair.stopped && (current < EDGE_MATCH) &&
-        has_supertype_sub(pair.concrete, pair.abstract, opt))
-        kind = EDGE_MATCH;
-    } else if((current == EDGE_NONE) && (pair.calls ||
-      has_supertype_sub_for_calls(pair.concrete, pair.abstract, opt))) {
-      kind = EDGE_CALLS;
-    }
-
-    if(kind > current)
-    {
-      add_subtype_edge(r, pair.abstract, pair.concrete, kind, opt);
+      add_subtype_edge(r, pair.abstract, pair.concrete, opt);
       added = true;
     }
   }
@@ -8242,27 +7678,13 @@ static void report_undecided(first_pair_t* first, const char* fmt)
   bool at_b = !in_program_folder(first->a->ast, first->program) &&
     in_program_folder(first->b->ast, first->program);
 
-  type_forms_t forms;
-  type_forms_init(&forms, first->a->ast, first->b->ast);
-  bool too_many_forms = forms.incomplete;
-  type_forms_done(&forms);
-
   ast_error(opt->check.errors, at_b ? first->b->ast : first->a->ast, fmt, a, b);
   ast_t* other = at_b ? first->a->ast : first->b->ast;
-  const char* other_name = at_b ? a : b;
 
-  if(too_many_forms)
-  {
-    ast_error_continue(opt->check.errors, other,
-      "%s is here. The type arguments of the two types together hold more than "
-      "%d iso or trn types, or a type alias that is recursive or nests too "
-      "deeply and holds one", other_name, TYPE_FORMS_MAX);
-  } else {
-    ast_error_continue(opt->check.errors, other,
-      "%s is here. The comparison never ends, takes too many steps, or depends "
-      "on its own result, or ponyc can't tell whether a method of the one and "
-      "a method of the other are ever chosen for the same types", other_name);
-  }
+  ast_error_continue(opt->check.errors, other,
+    "%s is here. The comparison never ends, takes too many steps, or depends "
+    "on its own result, or ponyc can't tell whether a method of the one and "
+    "a method of the other are ever chosen for the same types", at_b ? a : b);
 }
 
 // Reports a used concrete type that might be a subtype of a used abstract type,
@@ -8276,9 +7698,7 @@ static void report_undecided_pair(reach_t* r, ast_t* program, pass_opt_t* opt)
   {
     reach_pending_pair_t* pair = &r->pending[i];
 
-    if((pair->undecided && !reach_matches(pair->abstract, pair->concrete)) ||
-      (pair->calls_undecided &&
-      !reach_has_subtype(pair->abstract, pair->concrete)))
+    if(!reach_has_subtype(pair->abstract, pair->concrete))
       add_undecided(&first, pair->concrete, pair->abstract);
   }
 
@@ -8296,129 +7716,6 @@ static void report_undecided_pair(reach_t* r, ast_t* program, pass_opt_t* opt)
       "type, and the program uses both");
 }
 
-// Whether the type checker can select different specializations of the method
-// `name` for two types that are both `t` at run time.
-static bool shares_specializations(reach_type_t* t, const char* name)
-{
-  if(!t->typeargs_differ && (t->next_same == t))
-    return false;
-
-  if(ast_id(t->ast) != TK_NOMINAL)
-    return true;
-
-  ast_t* def = ast_get((ast_t*)ast_data(t->ast), name);
-  return (def != NULL) && (ast_id(def) == TK_METHODGROUP);
-}
-
-// Whether an object of the concrete type `sub` can be the receiver of a call of
-// `name` on `t` although its method has no default argument that the call
-// needs. Then the type checker accepted the object for a type that shares its
-// code with another one. That is `sub`, `t`, or another supertype of `sub`.
-static bool arrives_through_shared_type(reach_type_t* t, reach_type_t* sub,
-  const char* name)
-{
-  if(shares_specializations(t, name) || shares_specializations(sub, name))
-    return true;
-
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* super;
-
-  while((super = reach_type_cache_next(&sub->subtypes, &i)) != NULL)
-  {
-    if(shares_specializations(super, name))
-      return true;
-  }
-
-  return false;
-}
-
-// Reports the error of report_shared_default for the calls on the abstract type
-// `t`.
-static void check_shared_defaults(reach_type_t* t, pass_opt_t* opt)
-{
-  size_t i = HASHMAP_BEGIN;
-  reach_method_name_t* n;
-
-  while((n = reach_method_names_next(&t->methods, &i)) != NULL)
-  {
-    size_t j = HASHMAP_BEGIN;
-    reach_method_t* m;
-
-    while((m = reach_mangled_next(&n->r_mangled, &j)) != NULL)
-    {
-      // Without a combined_result, m is for calls on another type, such as an
-      // intersection that has t as a member. An object of a subtype of t isn't
-      // always the receiver of such a call, and then its method only traps.
-      if(!m->omits || (m->combined_result == NULL))
-        continue;
-
-      size_t k = HASHMAP_BEGIN;
-      reach_type_t* sub;
-
-      while((sub = reach_type_cache_next(&t->subtypes, &k)) != NULL)
-      {
-        // Skip a subtype that a match on t doesn't accept. It's a subtype of t
-        // only for type arguments that the program doesn't use.
-        if(is_abstract(sub) || !reach_matches(t, sub))
-          continue;
-
-        // The lambda of a partial application in an iftype can have a wider
-        // type for its receiver than the partial application, without the
-        // default argument. So `sub` can be a type that is never the receiver.
-        if(!m->checked_call && !arrives_through_shared_type(t, sub, n->name))
-          continue;
-
-        reach_method_t* own = reach_method(sub, m->cap, n->name, m->typeargs,
-          opt);
-
-        if(!own_can_run(own, opt))
-          continue;
-
-        size_t p = missing_default(own, m);
-
-        if(p != REACH_OMITTED)
-        {
-          report_shared_default(sub->typeargs_differ ? sub : t, own, p, opt);
-          return;
-        }
-      }
-    }
-  }
-}
-
-// Whether the program makes an object of `t`, the type of a lambda. This looks
-// for any constructor, because a lambda's doesn't always have the name
-// `create`.
-static bool is_lambda_made(reach_type_t* t)
-{
-  size_t i = HASHMAP_BEGIN;
-  reach_method_name_t* n;
-
-  while((n = reach_method_names_next(&t->methods, &i)) != NULL)
-  {
-    if(n->id == TK_NEW)
-      return true;
-  }
-
-  return false;
-}
-
-// Reports the error of report_shared_default for the omitting versions with
-// `never_runs`. If the program makes the lambda, a call can run its version
-// after all: two types that differ only in a '^' share the lambda's code.
-static void check_missing_defaults(reach_t* r, pass_opt_t* opt)
-{
-  for(reach_missing_default_t* missing = r->missing_defaults; missing != NULL;
-    missing = missing->next)
-  {
-    reach_type_t* lambda = reach_type(r, missing->version->fun->thistype, opt);
-    pony_assert(lambda != NULL);
-
-    if(is_lambda_made(lambda))
-      report_shared_default(missing->type, missing->own, missing->index, opt);
-  }
-}
-
 bool reach_never_runs(reach_method_t* m, pass_opt_t* opt)
 {
   return m->never_runs || ifdef_excludes_method(m->fun->ast, opt);
@@ -8428,27 +7725,11 @@ void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
 {
   pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 
-  // The edges for calls come after everything else that the program reaches
-  // (check_subtype_edge).
-  while(!r->limit_exceeded && (add_pending_edges(r, true, opt) ||
-    add_pending_edges(r, false, opt)))
+  while(!r->limit_exceeded && add_pending_edges(r, opt))
     handle_method_stack(r, opt);
 
   if(!r->limit_exceeded)
-  {
     report_undecided_pair(r, program, opt);
-    check_missing_defaults(r, opt);
-
-    size_t i = HASHMAP_BEGIN;
-    reach_type_t* t;
-
-    while(r->any_typeargs_differ && ((t = reach_types_next(&r->types, &i)) !=
-      NULL))
-    {
-      if(is_abstract(t))
-        check_shared_defaults(t, opt);
-    }
-  }
 
   r->finished = true;
   subtype_kept_stop();

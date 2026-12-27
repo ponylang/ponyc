@@ -1,5 +1,5 @@
-// An intersection matches when one member provides the other type as it is
-// written, or when its members have no type arguments.
+// An intersection matches when one member provides the other type. A type
+// argument with a ^ in another part of the program doesn't change that.
 class C
 
 trait T[X: #any*]

@@ -57,8 +57,7 @@ primitive Generic
       "other"
     end
 
-  // The second type arguments differ in every form. The tuples have ten iso
-  // types together.
+  // The first type arguments are equal, and the second ones are different types.
   fun beside_a_tuple[X: Any val](
     x: (Three[(X, C iso, C iso, C iso, C iso, C iso), Bang[C iso, X], C iso] tag
       | Three[(X, C iso, C iso, C iso, C iso, C iso), Plain[C ref, X], C iso^]
@@ -72,7 +71,7 @@ primitive Generic
       "other"
     end
 
-  // Ten iso types, but C and Other differ in every form.
+  // Five iso types on each side, but C and Other are different types.
   fun other_class[X: Any #any](
     x: (Provides[FiveOf[C iso], X] tag
       | Provided[W[FiveOf[Other iso]], X] ref))

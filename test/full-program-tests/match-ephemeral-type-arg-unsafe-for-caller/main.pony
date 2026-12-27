@@ -1,5 +1,5 @@
-// Bump[X iso] can take the K tag as a T[X iso] ref, because K is a T[X iso^].
-// It can also take an L, so the compiler can't leave the case out.
+// A K is a T[B] when B is an X iso^. So the case could take a K tag as a ref,
+// and the method is an error, whatever type argument the program gives it.
 class X
 
 trait T[A: Any #any*]
@@ -11,7 +11,7 @@ class K is T[X iso^]
 class L is T[X iso]
   fun ref bump() => None
 
-primitive Bump[B: Any #any]
+primitive Bump[B: Any #any*]
   fun apply(x: (K tag | L ref)): Bool =>
     match x
     | let t: T[B] ref => t.bump(); true

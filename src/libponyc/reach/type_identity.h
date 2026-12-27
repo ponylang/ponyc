@@ -15,26 +15,15 @@ PONY_EXTERN_C_BEGIN
  * one type. Reach links them through reach_type_t.next_same.
  *
  * Two reach types are the same if the type checker treats their types as
- * equivalent, unless:
- * - one has X iso! or X trn! in its type arguments or elements where the other
- *   has X tag or X box. Shared generic code traces those differently until
- *   #8005 is fixed.
- * - one has an element that is a union with a member that another member
- *   includes, such as (C ref | C box), where the other has C box. They're one
- *   type only if the other member is a trait, interface or intersection that
- *   the first matches with its exact capability: with class C is T,
- *   (C ref | T ref) and T ref are one type, and (C ref | T box) and T box
- *   aren't. The same goes for a tuple, for each of its elements:
- *   ((C ref, U8) | (T ref, U8)) and (T ref, U8) are one type, and
- *   ((C ref, U8) | (C box, U8)) and (C box, U8) aren't.
- * - they're traits, interfaces or intersections that are equivalent only by
- *   their methods, and a member or type argument of either is X iso! or X trn!.
+ * equivalent, except for some tuples. The elements of two tuples are compared
+ * as type arguments are. ((C ref | C box), U8) and (C box, U8) are subtypes of
+ * each other, but G[(C ref | C box)] and G[C box] aren't, so the tuples are two
+ * types. With class C is T, ((C ref | T ref), U8) and (T ref, U8) are one type.
  *
  * The type checker's answers aren't transitive. It can accept A as B and B as
- * C, and not A as C, because of a ^ or because the comparison of A and C stops
- * without an answer. All three are one type here if the program uses all three.
- * If it uses only A and C, and their comparison has no answer, reach_finish
- * reports an error, except for tuples.
+ * C, and not A as C, because the comparison of A and C stops without an
+ * answer. All three are one type here if the program uses all three. If it uses
+ * only A and C, reach_finish reports an error, except for tuples.
  */
 type_identities_t* type_identities_new();
 

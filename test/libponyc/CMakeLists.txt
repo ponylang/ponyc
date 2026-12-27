@@ -101,7 +101,6 @@ add_executable(libponyc.tests
     type_check_bind.cc
     type_check_subtype.cc
     typearg_inference.cc
-    typeforms.cc
     type_params.cc
     union_member.cc
     union_receiver.cc

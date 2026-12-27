@@ -945,10 +945,10 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
     { "Array[Turn[U8, String iso^]]", "Array[Turn[U8, String iso]]", false },
     { "OrTag[C1 iso]", "OrTag[C1 iso!]", false },
     { "G1[List]", "G2[List]", true },
-    { "G1[StrIso!]", "G1[String tag]", false },
-    { "G1[StrAlias]", "G1[String tag]", false },
+    { "G1[StrIso!]", "G1[String tag]", true },
+    { "G1[StrAlias]", "G1[String tag]", true },
     { "G1[Aliased[String iso^]]", "G2[Array[String tag]]", false },
-    { "G1[Aliased[String iso]]", "G2[Array[String tag]]", false },
+    { "G1[Aliased[String iso]]", "G2[Array[String tag]]", true },
 
     // Interfaces and traits
     { "I1", "I2", true },
@@ -977,19 +977,21 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
     { "InClass1[String iso^]", "InClass2[String iso]", false },
     { "String iso", "String val", false },
     { "String iso", "String iso!", false },
-    { "String iso!", "String tag", false },
-    { "String trn!", "String box", false },
-    { "(C1 iso! | None)", "(None | C1 tag)", false },
-    { "T1 iso!", "T1 tag", false },
-    { "I1 iso!", "I2 tag", false },
+    { "String trn", "String trn!", false },
+    { "String iso!", "String box", false },
+    { "String iso!", "String tag", true },
+    { "String trn!", "String box", true },
+    { "(C1 iso! | None)", "(None | C1 tag)", true },
+    { "T1 iso!", "T1 tag", true },
+    { "I1 iso!", "I2 tag", true },
     { "I1 iso!", "I2 iso!", true },
-    { "(T1 iso! | U8)", "(U8 | T1 tag)", false },
-    { "(T1 iso! & T2 iso!)", "(T1 tag & T2 tag)", false },
+    { "(T1 iso! | U8)", "(U8 | T1 tag)", true },
+    { "(T1 iso! & T2 iso!)", "(T1 tag & T2 tag)", true },
     { "(C1 iso! | None)", "(None | C1 iso!)", true },
     { "(T1 iso! & T2 iso!)", "(T2 iso! & T1 iso!)", true },
-    { "(T1 iso! & T2 iso!)", "(T1 iso! & T2 iso! & Empty iso!)", false },
-    { "(T1 iso! & T2 iso! & Empty iso!)", "(T1 iso! & T2 iso!)", false },
-    { "Array[C1 iso!]", "Array[C1 tag]", false }
+    { "(T1 iso! & T2 iso!)", "(T1 iso! & T2 iso! & Empty iso!)", true },
+    { "(T1 iso! & T2 iso! & Empty iso!)", "(T1 iso! & T2 iso!)", true },
+    { "Array[C1 iso!]", "Array[C1 tag]", true }
   };
 
   std::string src =
@@ -1301,15 +1303,15 @@ TEST_F(ReachTest, ActorsOfEquivalentTypesShareTheirMessages)
 
 // C1 is compared with C2 by comparing A1 with A2, and that compares G[C1] with
 // G[C2], which are the same if C1 is assumed to be the same as C2. A1 and A2
-// differ, so nothing that rested on that can be kept. The type checker treats
-// an iso! as a tag, so it doesn't tell any of these types apart.
+// differ, so nothing that rested on that can be kept.
 TEST_F(ReachTest, AssumptionsOfAFailedComparisonAreDropped)
 {
   const char* src =
-    "type A1 is (G[C1] | String iso!)\n"
+    "type A1 is (G[C1] | D ref | D box)\n"
     "type C1 is (None | G[A1])\n"
-    "type A2 is (G[C2] | String tag)\n"
+    "type A2 is (G[C2] | D box)\n"
     "type C2 is (None | G[A2])\n"
+    "class D\n"
     "class G[X]\n"
     "class Box[X]\n"
     "class Other[X]\n"
@@ -3907,8 +3909,9 @@ TEST_F(ReachTest, UndecidedIdentityThatMakesNoDifferenceIsNoError)
     "    let b = K[(M2[U8] | U16), U8]\n",
     "    let a = K[(M1[U8] & Has), U8]\n"
     "    let b = K[(M2[U8] & HasNot), U8]\n",
-    // RA and RB are different, because C0 iso! isn't C0 tag. That's found after
-    // the comparison of their other members has started over with RA and RB.
+    // RA and RB are different, because (C0 ref | C0 box) isn't C0 box at run
+    // time. That's found after the comparison of their other members has
+    // started over with RA and RB.
     "    let a = K[D[M1[U8], RA], U8]\n"
     "    let b = K[D[M2[U8], RB], U8]\n",
     // A match compares the elements of a tuple.
@@ -3927,8 +3930,8 @@ TEST_F(ReachTest, UndecidedIdentityThatMakesNoDifferenceIsNoError)
       "class D[X, Y]\n"
       "class Box[X]\n"
       "class C0\n"
-      "type RA is (None | D[M1[U8], RA] | Box[C0 iso!])\n"
-      "type RB is (None | D[M2[U8], RB] | Box[C0 tag])\n"
+      "type RA is (None | D[M1[U8], RA] | Box[(C0 ref | C0 box)])\n"
+      "type RB is (None | D[M2[U8], RB] | Box[C0 box])\n"
       "interface Has\n"
       "  fun has(): U8\n"
       "interface HasNot\n"

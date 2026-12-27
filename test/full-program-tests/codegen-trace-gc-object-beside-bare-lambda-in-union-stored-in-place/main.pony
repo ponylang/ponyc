@@ -35,11 +35,14 @@ class C
 
 class X
 
-interface Alias[A: #any*]
-  fun f(a: A!)
+interface MakesIso
+  fun f(): X iso
 
-interface TakesIso
-  fun f(a: X iso)
+interface MakesEphemeral
+  fun f(): X iso^
+
+interface AlsoMakesEphemeral
+  fun f(): X iso^
 
 interface Holder
   fun ref apply()
@@ -55,25 +58,24 @@ type ByEphemeral is ((Ephemeral, C ref) | (Aliased, C tag))
 // A bare type is a subtype of Pointer[None].
 type AsPointer is ((Pointer[None] tag, C ref) | (Plain, C tag))
 
-// Alias[X iso^] has the same method as TakesIso, but Alias[X iso] doesn't. So
-// OfAliasEphemeral and OfTakesIso are the same type, and OfAlias is another
-// one. A Moved and a MovedOn are boxed, and a tuple can move from one to the
-// other.
-type OfAlias is @{(Alias[X iso]): None}
-type OfAliasEphemeral is @{(Alias[X iso^]): None}
-type OfTakesIso is @{(TakesIso): None}
-type Moved is ((OfAlias, C ref) | (OfAliasEphemeral, C tag))
-type MovedOn is ((OfAlias, C ref) | (OfTakesIso, C tag))
+// MakesEphemeral and AlsoMakesEphemeral have the same method. So
+// OfMakesEphemeral and OfAlsoMakesEphemeral are the same type, and OfMakesIso
+// is another one. A tuple can move from a Moved to a MovedOn.
+type OfMakesIso is @{(MakesIso): None}
+type OfMakesEphemeral is @{(MakesEphemeral): None}
+type OfAlsoMakesEphemeral is @{(AlsoMakesEphemeral): None}
+type Moved is ((OfMakesIso, C ref) | (OfMakesEphemeral, C tag))
+type MovedOn is ((OfMakesIso, C ref) | (OfAlsoMakesEphemeral, C tag))
 
-// Main names this first, so the compiler sees (OfAlias, C ref) before it sees a
-// Moved.
-type StoredInPlace is ((OfAlias, C ref) | (OfAlias, C tag))
+// Main names this first, so the compiler sees (OfMakesIso, C ref) before it
+// sees a Moved.
+type StoredInPlace is ((OfMakesIso, C ref) | (OfMakesIso, C tag))
 
 // The inner tuples have a U8, so they are no other union's tuples.
 type Nested is
-  ((U8, (OfAlias, C ref, U8)) | (U8, (OfAliasEphemeral, C tag, U8)))
+  ((U8, (OfMakesIso, C ref, U8)) | (U8, (OfMakesEphemeral, C tag, U8)))
 type NestedMovedOn is
-  ((U8, (OfAlias, C ref, U8)) | (U8, (OfTakesIso, C tag, U8)))
+  ((U8, (OfMakesIso, C ref, U8)) | (U8, (OfAlsoMakesEphemeral, C tag, U8)))
 
 actor Main
   let _env: Env
@@ -101,15 +103,15 @@ actor Main
     _as_pointer.push(pointer_in_place)
 
     let stored_in_place: StoredInPlace =
-      (@{(a: Alias[X iso]) => None}, C(512))
+      (@{(a: MakesIso) => None}, C(512))
     _stored_in_place.push(stored_in_place)
 
-    let of_takes_iso: OfTakesIso = @{(t: TakesIso) => None}
-    let moved: Moved = (of_takes_iso, C(128))
+    let of_also: OfAlsoMakesEphemeral = @{(t: AlsoMakesEphemeral) => None}
+    let moved: Moved = (of_also, C(128))
     let moved_on: MovedOn = moved
     _moved_on.push(moved_on)
 
-    let nested: Nested = (0, (of_takes_iso, C(256), 0))
+    let nested: Nested = (0, (of_also, C(256), 0))
     let nested_moved_on: NestedMovedOn = nested
     _nested.push(nested_moved_on)
 

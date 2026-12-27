@@ -39,12 +39,6 @@ typedef enum
  * capabilities don't fit. When DENY_CAP is returned, no matching is allowed,
  * even if some other is_matchtype() relationship exists.
  *
- * TODO(#8005): DENY_CAP also comes from a pair of types that the capabilities
- * allow and that only a `^` in a type argument keeps apart, such as G[C iso]
- * and G[C iso^]. The compiler doesn't tell these types apart in a match yet. A
- * pattern without type arguments that isn't an interface is the exception when
- * it provides the operand: then the capabilities alone decide.
- *
  * Each pass, code generation included, applies the same rule. When errorf
  * isn't NULL and neither of two types is a subtype of the other, the errors can
  * include a note that the compiler can't rule out a match, or that the check
@@ -88,9 +82,7 @@ void match_indet_clear(match_indet_t* indet);
  *    is_extractable() returns MATCHTYPE_ACCEPT when operand is a union of a
  *    tuple with incompatible element capabilities and an accepting nominal
  *    member).
- * 4. TODO(#8005): two types that only a `^` in a type argument keeps apart
- *    accept. Code can hold a value by either type, so a trace must find it.
- * Except in 2, 3 and 4, results have the same meaning as for is_matchtype().
+ * Except in 2 and 3, results have the same meaning as for is_matchtype().
  * Reports no errors.
  *
  * When `indet` isn't NULL, it receives a pair of types whose check stopped
@@ -104,10 +96,10 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern,
 // TODO(#8086): remove with the probes in gentrace.c, which use this.
 /**
  * The result of is_extractable() with subtype checks instead of could_overlap.
- * Two nominal types that aren't both traits or interfaces give REJECT when no
- * form of one is a subtype of a form of the other (see typeforms.h), ignoring
- * their own capabilities. They don't give REJECT when that check stops before
- * it decides. The caller isn't told of a stop.
+ * Two nominal types that aren't both traits or interfaces give REJECT when
+ * neither is a subtype of the other, ignoring their own capabilities, and also
+ * when that check stops before it decides. The caller isn't told of a stop, so
+ * it must call is_extractable() too.
  */
 matchtype_t is_extractable_subtype_only(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt);
@@ -146,33 +138,21 @@ bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt);
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt);
 
-// TODO(#8005): remove with the denial that it explains.
-/**
- * For a match that is_matchtype_with_consumed_pattern() (when
- * `consume_pattern` is true) or is_matchtype() (when `consume_pattern` is
- * false) denies with MATCHTYPE_DENY_CAP: whether the rule about a `^` in a
- * type argument is the only reason. That includes a check of the `^` that
- * stopped before it decided.
- */
-bool matchtype_denied_by_eph(ast_t* operand, ast_t* pattern,
-  bool consume_pattern, pass_opt_t* opt);
-
 /**
  * Same as is_matchtype_with_consumed_pattern() with no error frame, for code
- * generation. A pattern type that can't be consumed gives MATCHTYPE_REJECT
- * instead when no value can have both types. `indet` receives a pair of types
- * whose check stopped before it decided and that the result rests on, if there
- * is one, as for is_extractable(). Code generation must not generate a case
- * from a result with `indet` set, MATCHTYPE_ACCEPT included. The caller frees
- * `indet` with match_indet_clear.
+ * generation. A pattern there always has a type that can be consumed, so this
+ * never returns MATCHTYPE_DENY_EPH. `indet` receives a pair of types whose
+ * check stopped before it decided and that the result rests on, if there is
+ * one, as for is_extractable(). Code generation must not generate a case from a
+ * result with `indet` set, MATCHTYPE_ACCEPT included. The caller frees `indet`
+ * with match_indet_clear.
  */
 matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
 /**
  * Same as is_matchtype_codegen(), without consuming `pattern` with
- * consume_binding_type(). Calls is_matchtype(), so it never returns
- * MATCHTYPE_DENY_EPH.
+ * consume_binding_type().
  */
 matchtype_t is_matchtype_codegen_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
@@ -185,18 +165,16 @@ matchtype_t is_matchtype_codegen_direct(ast_t* operand, ast_t* pattern,
  * pattern may take no value. When is_matchtype_codegen() denies a case that
  * this function accepts, a case generated as never matching can miss a value.
  *
- * MATCHTYPE_DENY_EPH means that a pattern can't have the type, and says nothing
- * about the values. Any other result means that no value can match, or only
- * values that the pattern can't safely take. With `indet` set, the caller must
- * not rely on the result, whatever it is.
+ * Any other result means that no value can match, or only values that the
+ * pattern can't safely take. With `indet` set, the caller must not rely on the
+ * result, whatever it is.
  */
 matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
 /**
  * Same as is_matchtype_some_value(), without consuming `pattern` with
- * consume_binding_type(). Calls is_matchtype(), so it never returns
- * MATCHTYPE_DENY_EPH.
+ * consume_binding_type().
  */
 matchtype_t is_matchtype_some_value_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
