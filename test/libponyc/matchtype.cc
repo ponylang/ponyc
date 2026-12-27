@@ -7470,6 +7470,63 @@ TEST_F(MatchTypeTest, AsErrorsNameTheTypesTheWayMatchDoes)
   DO(test_expected_error_frames(cap_src, "expr", cap_errs, cap_frames));
 }
 
+// A type parameter that can be a tag gives a view through it no upper bound, so
+// a view of that view has none either.
+TEST_F(MatchTypeTest, ViewOfViewWithoutUpperBoundIsRejected)
+{
+  const char* ok_src =
+    "class C\n"
+    "class Foo\n"
+    "  fun box method[A: Any #read](x: this->(A->C box)) =>\n"
+    "    match x\n"
+    "    | let v: C box => None\n"
+    "    end";
+
+  TEST_COMPILE(ok_src);
+
+  const char* src =
+    "class C\n"
+    "class Foo[B]\n"
+    "  fun box method[A: Any #any](x: this->(A->C box)) =>\n"
+    "    match x\n"
+    "    | let v: C val => None\n"
+    "    end\n"
+    "  fun box in_tuple[A: Any #alias](x: (this->(A->C box), U8)) =>\n"
+    "    match x\n"
+    "    | (let v: C val, let n: U8) => None\n"
+    "    end\n"
+    "  fun box class_param(x: this->(B->C ref)): C ref ? =>\n"
+    "    x as C ref";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL};
+  const char* method_frame[] = {
+    "match type: this->A #any->C box",
+    "pattern type: C val",
+    "the match type has no upper bounds",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char* tuple_frame[] = {
+    "match type: (this->A #alias->C box, U8 val)",
+    "pattern type: (C val, U8 val)",
+    "the match type has no upper bounds",
+    "could violate capabilities",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char* class_frame[] = {
+    "match type: this->B #any->C ref",
+    "pattern type: C ref",
+    "the match type has no upper bounds",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {method_frame, tuple_frame, class_frame, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
 TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyIso)
 {
   const char* src =
@@ -7492,7 +7549,7 @@ TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyIso)
     "    end";
 
   const char* errs[] = {
-    "this capture is unsound",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
     NULL
@@ -11307,13 +11364,8 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
   TearDown();
   SetUp();
 
-  // Rejected by capture_soundness_cap ("this capture is unsound").
+  // Consuming the operand can make these safe.
   const char* unsound_cases[] = {
-    "class A\n"
-    "primitive P\n"
-    "  fun f[T](x: A val): T^ ? =>\n"
-    "    x as T^\n",
-
     "class A\n"
     "type Eph[X: Any #any] is X^\n"
     "class C\n"
@@ -11335,8 +11387,13 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
     SetUp();
   }
 
-  // Rejected earlier by is_matchtype ("this capture violates capabilities").
+  // Rejected by is_matchtype, or because no consume makes them safe.
   const char* cap_cases[] = {
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T](x: A val): T^ ? =>\n"
+    "    x as T^\n",
+
     "trait Tr\n"
     "class A is Tr\n"
     "primitive P\n"
