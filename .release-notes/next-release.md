@@ -18695,8 +18695,6 @@ With a `^`, a set has `iso^` in place of `iso`, and `trn^` in place of `trn`. `i
 
 A set says nothing about the type. So if a value of any type can meet the condition, as with `#share` or `(String val | #share)`, a value from the `then` branch has the type `A` after the `iftype`, and not a narrower one.
 
-The `iftype` guard of a method can't have a capability set, with a type or without one.
-
 ## Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters
 
 Previously, `ponyc` rejected a direct `iftype` argument to a fixed parameter of a declared FFI call when the branches did not combine into a valid type that fits the parameter. Passing branches such as `Pointer[U8]` and `Pointer[I32]`, `NullablePointer[A]` and `Pointer[A]`, `USize` and `Pointer[A]`, or a bare lambda and `Pointer[A]` to a `Pointer[None]` parameter failed because structs and bare types cannot belong to a union. Passing a branch that fits the parameter only under the `iftype` condition (such as `Array[A] ref` under `iftype A <: U8` to `Array[U8] box`) failed with a parameter mismatch.

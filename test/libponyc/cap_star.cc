@@ -241,7 +241,7 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "primitive P\n"
     "  fun f(x: Foo #send*) => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   star_program_t{"ReadStar",
     "primitive P\n"
     "  fun f[A: Foo #read*]() => None\n",

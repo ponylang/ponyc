@@ -1233,24 +1233,6 @@ static bool check_written_viewpoints(pass_opt_t* opt, ast_t* clause)
   return false;
 }
 
-// check_typealiasref for each reference in the right side of a guard's clause.
-// A type argument isn't a constraint.
-static bool check_guard_right(pass_opt_t* opt, ast_t* type, bool in_constraint)
-{
-  bool ok = (ast_id(type) != TK_TYPEALIASREF) ||
-    (check_typealiasref(opt, type, in_constraint, in_constraint,
-      in_constraint) == AST_OK);
-
-  if(ast_id(type) == TK_TYPEARGS)
-    in_constraint = false;
-
-  for(ast_t* child = ast_child(type); ok && (child != NULL);
-    child = ast_sibling(child))
-    ok = check_guard_right(opt, child, in_constraint);
-
-  return ok;
-}
-
 // Resolve a type parameter to the constraint we should walk, collapsing bare
 // self/mutual chains to NULL the way typeparam_constraint does. A bare
 // typeparamref constraint is the internal form of an unconstrained parameter
@@ -1525,11 +1507,11 @@ static bool check_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
   return ok;
 }
 
-// Finish the constraint of `def`, if it's a narrowing whose subject has a `!`
-// or a `^`. This can remove or replace the right side of the condition, so it
-// first reports what can't be there. For an iftype, the right side is also
-// checked where it's written. If `use_right` is false, an error in the
-// condition has been reported.
+// Finish the constraint of `def` if it is a narrowing whose subject has `!` or
+// `^`. `typeparam_finish_narrowing` can drop or replace the constraint's copy
+// of the right side, so check forbidden constraint forms on that copy first;
+// type aliases are checked where the condition or guard is written. When
+// `use_right` is false, an error in the condition or guard is already reported.
 static bool finish_narrowing(pass_opt_t* opt, ast_t* def, bool use_right)
 {
   bool ok = true;
@@ -1540,11 +1522,7 @@ static bool finish_narrowing(pass_opt_t* opt, ast_t* def, bool use_right)
     // Leave out a right side that has an error, so no later check reports the
     // error again.
     ast_t* right = ast_childidx(narrowing, 1);
-    ast_t* origin = typeparam_origin(def);
-    bool right_ok = use_right &&
-      check_forbidden_constraint(opt, right, false) &&
-      ((origin == NULL) || (ast_id(origin) != TK_IFTYPEGUARD) ||
-      check_guard_right(opt, right, true));
+    bool right_ok = use_right && check_forbidden_constraint(opt, right, false);
     typeparam_finish_narrowing(def, narrowing, right_ok);
     ok = right_ok && ok;
     narrowing = typeparam_modified_narrowing(def);
@@ -2503,31 +2481,23 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
       if(is_addressof_type(options->check.frame->type, options))
         break;
 
-      bool in_constraint = (options->check.frame->constraint != NULL) ||
-        (options->check.frame->iftype_constraint != NULL);
-
-      // An iftype condition's supertype is also copied into the narrowed
-      // type parameter's constraint. The written supertype is checked where
-      // it is written, so skip the copy and report each error once. A method
-      // guard's supertype is visited only as the narrowed constraint copied
-      // from it, so it is checked there, or in finish_narrowing if the subject
-      // has a `!` or a `^`.
+      ast_t* iftype_constraint = options->check.frame->iftype_constraint;
       ast_t* constraint = options->check.frame->constraint;
-      bool in_iftype = options->check.frame->iftype_constraint != NULL;
-      bool in_guard = false;
+      bool in_constraint = (constraint != NULL) || (iftype_constraint != NULL);
+      bool in_iftype = iftype_constraint != NULL;
+      bool in_guard = in_iftype &&
+        (ast_id(ast_parent(iftype_constraint)) == TK_IFTYPEGUARD);
 
+      // An iftype condition's or guard's supertype is also copied into the
+      // narrowed type parameter's constraint. The written supertype is checked
+      // where it is written, so skip the copy and report each error once.
       if((constraint != NULL) && !in_iftype)
       {
         ast_t* owner = typeparam_origin(ast_parent(constraint));
 
-        if((owner != NULL) && (ast_id(owner) == TK_IFTYPE))
+        if((owner != NULL) &&
+          ((ast_id(owner) == TK_IFTYPE) || (ast_id(owner) == TK_IFTYPEGUARD)))
           break;
-
-        if((owner != NULL) && (ast_id(owner) == TK_IFTYPEGUARD))
-        {
-          in_iftype = true;
-          in_guard = true;
-        }
       }
 
       return check_typealiasref(options, ast, in_constraint, in_iftype,

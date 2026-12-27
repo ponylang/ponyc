@@ -1976,7 +1976,13 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
     if(is_bare_pointer_exception(a, b, opt))
       return false;
 
-    return true;
+    ast_t* non_bare = a_bare ? b : a;
+
+    while(ast_id(non_bare) == TK_ARROW)
+      non_bare = ast_childidx(non_bare, 1);
+
+    if((ast_id(non_bare) == TK_NOMINAL) && !is_bare_cap_set(non_bare))
+      return true;
   }
 
   if((search->cap_mode == REFUTE_CAP_CONSTRAINT) &&
@@ -2802,7 +2808,8 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
     if(l_bare != r_bare)
     {
-      if(l_bare && is_pointer_none_or_open(r_base, opt))
+      if(l_bare && (is_pointer_none_or_open(r_base, opt) ||
+        is_bare_cap_set(r_base)))
         return false;
 
       return true;
@@ -7760,10 +7767,44 @@ static bool names_only_root(ast_t* type, ast_t* root)
   return true;
 }
 
-// Give each member of `type` that has a capability set the capability `cap`.
-// Sets `any_set` if there is one. Returns false if a set doesn't have `cap`.
-static bool typearg_set_cap(ast_t* type, token_id cap, bool* any_set)
+// The type `name` of the builtin package, or NULL if there's none that `scope`
+// can use without type arguments. `scope` can be NULL.
+static ast_t* typearg_builtin(const char* name, ast_t* scope, pass_opt_t* opt)
 {
+  if(scope == NULL)
+    return NULL;
+
+  ast_t* def = ast_get(scope, stringtab(opt->strtab, name));
+
+  if((def == NULL) || ((ast_id(def) != TK_INTERFACE) &&
+    (ast_id(def) != TK_CLASS) && (ast_id(def) != TK_PRIMITIVE) &&
+    (ast_id(def) != TK_STRUCT)) ||
+    (ast_id(ast_childidx(def, 1)) != TK_NONE))
+    return NULL;
+
+  return type_builtin(opt, scope, name);
+}
+
+static const cap_member_t typearg_cap_candidates[CAP_MEMBERS_MAX] = {
+  {TK_VAL, TK_NONE},
+  {TK_REF, TK_NONE},
+  {TK_ISO, TK_NONE},
+  {TK_TAG, TK_NONE},
+  {TK_BOX, TK_NONE},
+  {TK_TRN, TK_NONE},
+  {TK_ISO, TK_EPHEMERAL},
+  {TK_TRN, TK_EPHEMERAL}
+};
+
+// Give each member of `*typep` that has a capability set the capability `cap`
+// and ephemerality `eph`, replacing any bare capability set with `Any`. Sets
+// `any_set` if there is a capability set. Returns false if a set doesn't
+// include `(cap, eph)` or `Any` can't be looked up.
+static bool typearg_set_cap(ast_t** typep, token_id cap, token_id eph,
+  bool* any_set, ast_t* scope, pass_opt_t* opt)
+{
+  ast_t* type = *typep;
+
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
@@ -7782,7 +7823,7 @@ static bool typearg_set_cap(ast_t* type, token_id cap, bool* any_set)
           ast_replace(&child, unfolded);
         }
 
-        if(!typearg_set_cap(child, cap, any_set))
+        if(!typearg_set_cap(&child, cap, eph, any_set, scope, opt))
           return false;
       }
 
@@ -7790,17 +7831,38 @@ static bool typearg_set_cap(ast_t* type, token_id cap, bool* any_set)
 
     case TK_NOMINAL:
     {
-      ast_t* type_cap = ast_childidx(type, 3);
+      bool bare_set = is_bare_cap_set(type);
+      token_id cur_cap = type_cap(type);
+      token_id rep_cap = cur_cap;
+      token_id rep_eph = type_eph(type);
 
-      if(!is_cap_set(ast_id(type_cap)))
+      if(is_cap_set(cur_cap))
+      {
+        *any_set = true;
+
+        if((capset_of(cur_cap, rep_eph) & capset_of(cap, eph)) == 0)
+          return false;
+
+        rep_cap = cap;
+        rep_eph = eph;
+      } else if(!bare_set) {
         return true;
+      }
 
-      *any_set = true;
+      if(bare_set)
+      {
+        // _CapabilitySet is not a valid type argument; substitute Any.
+        ast_t* any = typearg_builtin("Any", scope, opt);
 
-      if((capset_of(ast_id(type_cap), TK_NONE) & capset_of(cap, TK_NONE)) == 0)
-        return false;
+        if(any == NULL)
+          return false;
 
-      ast_setid(type_cap, cap);
+        ast_replace(typep, any);
+        type = *typep;
+      }
+
+      type_replace_cap(type, rep_cap);
+      type_set_eph(type, rep_eph);
       return true;
     }
 
@@ -7810,19 +7872,20 @@ static bool typearg_set_cap(ast_t* type, token_id cap, bool* any_set)
 }
 
 // Add `type` to the types to try. A type argument has no capability set, so if
-// `type` has any, add it once with each capability that all its sets have.
-static void typearg_add(ast_t* type, ast_vec_t* tries)
+// `type` has any, add it once with each capability and ephemerality that all
+// its sets include.
+static void typearg_add(ast_t* type, ast_vec_t* tries, ast_t* scope,
+  pass_opt_t* opt)
 {
-  static const token_id caps[] = {TK_VAL, TK_REF, TK_ISO, TK_TAG, TK_BOX,
-    TK_TRN};
   bool any_set = true;
 
-  for(size_t i = 0; any_set && (i < (sizeof(caps) / sizeof(caps[0]))); i++)
+  for(size_t i = 0; any_set && (i < CAP_MEMBERS_MAX); i++)
   {
     ast_t* one = ast_dup(type);
     any_set = false;
 
-    bool add = typearg_set_cap(one, caps[i], &any_set);
+    bool add = typearg_set_cap(&one, typearg_cap_candidates[i].cap,
+      typearg_cap_candidates[i].eph, &any_set, scope, opt);
 
     for(size_t t = 0; add && (t < tries->count); t++)
       add = !type_assume_same(tries->items[t], one, true);
@@ -7834,28 +7897,181 @@ static void typearg_add(ast_t* type, ast_vec_t* tries)
   }
 }
 
+// Add a non-Any type argument for a constraint that allows non-Any types. A
+// struct can't be a type argument, so wrap it in a tuple.
+static void typearg_add_non_any_witness(ast_t* constraint, ast_vec_t* tries,
+  ast_t* scope, pass_opt_t* opt)
+{
+  ast_t* ro0 = typearg_builtin("RuntimeOptions", scope, opt);
+  ast_t* ro1 = typearg_builtin("RuntimeOptions", scope, opt);
+
+  if((ro0 == NULL) || (ro1 == NULL))
+  {
+    ast_free_unattached(ro0);
+    ast_free_unattached(ro1);
+    return;
+  }
+
+  token_id cap = is_bare_cap_set(constraint) ? type_cap(constraint) :
+    TK_CAP_ANY_STAR;
+  token_id eph = is_bare_cap_set(constraint) ? type_eph(constraint) : TK_NONE;
+
+  type_replace_cap(ro0, cap);
+  type_set_eph(ro0, eph);
+  type_replace_cap(ro1, cap);
+  type_set_eph(ro1, eph);
+
+  ast_t* tup = ast_from(ro0, TK_TUPLETYPE);
+  ast_append(tup, ro0);
+  ast_append(tup, ro1);
+  typearg_add(tup, tries, scope, opt);
+  ast_free_unattached(tup);
+}
+
+// A tuple holding every member of `set` satisfies a top-type capability set
+// while failing every union of strict subsets of `set`.
+static void typearg_add_universal_tuple(capset_t set, ast_vec_t* tries,
+  ast_t* scope, pass_opt_t* opt)
+{
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = capset_members(set, members);
+
+  if(count < 2)
+    return;
+
+  ast_t* tup = ast_blank(TK_TUPLETYPE);
+
+  for(int i = 0; i < count; i++)
+  {
+    ast_t* any = typearg_builtin("Any", scope, opt);
+
+    if(any == NULL)
+    {
+      ast_free_unattached(tup);
+      return;
+    }
+
+    type_replace_cap(any, members[i].cap);
+    type_set_eph(any, members[i].eph);
+    ast_append(tup, any);
+  }
+
+  typearg_add(tup, tries, scope, opt);
+  ast_free_unattached(tup);
+}
+
+static void typearg_add_mixed_tuple(capset_t set, ast_vec_t* tries,
+  ast_t* scope, pass_opt_t* opt)
+{
+  typearg_add_universal_tuple(set, tries, scope, opt);
+
+  // A non-ephemeral outer constraint rejects iso^/trn^ elements, so also try
+  // the plain subset.
+  if((set & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) != 0)
+    typearg_add_universal_tuple((capset_t)(set & CAPSET_ANY), tries, scope,
+      opt);
+}
+
+static void typearg_add_cap_set_tuples(ast_t* type, int depth,
+  ast_vec_t* tries, ast_t* scope, pass_opt_t* opt)
+{
+  if(depth == 0)
+    return;
+
+  ast_t* unfolded = viewpoint_or_alias_open(type, NULL);
+
+  if(unfolded != NULL)
+  {
+    typearg_add_cap_set_tuples(unfolded, depth - 1, tries, scope, opt);
+    ast_free_unattached(unfolded);
+    return;
+  }
+
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    token_id cap = type_cap(type);
+
+    if(is_cap_set(cap) && is_top_type(type, true, opt))
+      typearg_add_mixed_tuple(capset_of(cap, type_eph(type)), tries, scope,
+        opt);
+
+    return;
+  }
+
+  if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE))
+    return;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    typearg_add_cap_set_tuples(child, depth - 1, tries, scope, opt);
+}
+
+static capset_t top_type_capset(ast_t* type, int depth, pass_opt_t* opt)
+{
+  if(depth == 0)
+    return CAPSET_NONE;
+
+  ast_t* unfolded = viewpoint_or_alias_open(type, NULL);
+
+  if(unfolded != NULL)
+  {
+    capset_t set = top_type_capset(unfolded, depth - 1, opt);
+    ast_free_unattached(unfolded);
+    return set;
+  }
+
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    token_id cap = type_cap(type);
+
+    if(is_cap_set(cap) && is_top_type(type, true, opt))
+      return capset_of(cap, type_eph(type));
+
+    return CAPSET_NONE;
+  }
+
+  if(ast_id(type) != TK_ISECTTYPE)
+    return CAPSET_NONE;
+
+  capset_t set = CAPSET_ANY_STAR;
+  bool found = false;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    capset_t c = top_type_capset(child, depth - 1, opt);
+
+    if(c != CAPSET_NONE)
+    {
+      set = (capset_t)(set & c);
+      found = true;
+    }
+  }
+
+  return found ? set : CAPSET_NONE;
+}
+
 // Add `type` and the members that it has as a union or an intersection, but no
 // type that names the type parameter `root`, which they are for.
-static void typearg_add_members(ast_t* type, ast_t* root, ast_vec_t* tries)
+static void typearg_add_members(ast_t* type, ast_t* root, ast_vec_t* tries,
+  ast_t* scope, pass_opt_t* opt)
 {
   ast_t* unfolded = viewpoint_or_alias_open(type, NULL);
 
   if(unfolded != NULL)
   {
-    typearg_add_members(unfolded, root, tries);
+    typearg_add_members(unfolded, root, tries, scope, opt);
     ast_free_unattached(unfolded);
     return;
   }
 
   if(!names_root(type, root))
-    typearg_add(type, tries);
+    typearg_add(type, tries, scope, opt);
 
   if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE))
     return;
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
-    typearg_add_members(child, root, tries);
+    typearg_add_members(child, root, tries, scope, opt);
 }
 
 // The definition of a type that `type` names, or NULL if it names none.
@@ -7899,28 +8115,11 @@ static ast_t* typearg_scope(guard_parts_t* parts, ast_t* tp)
   return (def != NULL) ? ast_nearest(def, TK_FILE) : NULL;
 }
 
-// The type `name` of the builtin package, or NULL if there's none that `scope`
-// can use without type arguments. `scope` can be NULL.
-static ast_t* typearg_builtin(const char* name, ast_t* scope, pass_opt_t* opt)
-{
-  if(scope == NULL)
-    return NULL;
-
-  ast_t* def = ast_get(scope, stringtab(opt->strtab, name));
-
-  if((def == NULL) || ((ast_id(def) != TK_INTERFACE) &&
-    (ast_id(def) != TK_CLASS) && (ast_id(def) != TK_PRIMITIVE)) ||
-    (ast_id(ast_childidx(def, 1)) != TK_NONE))
-    return NULL;
-
-  return type_builtin(opt, scope, name);
-}
-
 // Add the type arguments in `type`, and those in them, to the types to try for
 // the type parameter `root`. Goes `depth` levels down, because a recursive
 // alias has no end.
 static void typearg_add_nested(ast_t* type, ast_t* root, int depth,
-  ast_vec_t* tries)
+  ast_vec_t* tries, ast_t* scope, pass_opt_t* opt)
 {
   if(depth == 0)
     return;
@@ -7929,7 +8128,7 @@ static void typearg_add_nested(ast_t* type, ast_t* root, int depth,
 
   if(unfolded != NULL)
   {
-    typearg_add_nested(unfolded, root, depth - 1, tries);
+    typearg_add_nested(unfolded, root, depth - 1, tries, scope, opt);
     ast_free_unattached(unfolded);
     return;
   }
@@ -7944,9 +8143,9 @@ static void typearg_add_nested(ast_t* type, ast_t* root, int depth,
   for(ast_t* part = ast_child(parts); part != NULL; part = ast_sibling(part))
   {
     if(nominal)
-      typearg_add_members(part, root, tries);
+      typearg_add_members(part, root, tries, scope, opt);
 
-    typearg_add_nested(part, root, depth - 1, tries);
+    typearg_add_nested(part, root, depth - 1, tries, scope, opt);
   }
 }
 
@@ -8014,21 +8213,21 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
       (typeparam_root((ast_t*)ast_data(sub)) == root))
     {
       has_bound = true;
-      typearg_add_members(sup, root, tries);
+      typearg_add_members(sup, root, tries, scope, opt);
 
       if(!names_root(sup, root))
         ast_append(all, ast_dup(sup));
     }
   }
 
-  typearg_add_members(constraint, root, tries);
+  typearg_add_members(constraint, root, tries, scope, opt);
 
   // With `[T, S: Seq[T]]` and `S <: Array[U8]`, T is the U8.
   if(!has_bound)
   {
     for(size_t i = 0; i < search->parts->sups.count; i++)
       typearg_add_nested(search->parts->sups.items[i], root,
-        TYPEARG_NESTED_DEPTH, tries);
+        TYPEARG_NESTED_DEPTH, tries, scope, opt);
   }
 
   if(!self_naming && (ast_child(all) != NULL))
@@ -8037,7 +8236,7 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
   // Two interfaces can both fit, and then their intersection is a type
   // argument.
   if(ast_childcount(all) > 1)
-    typearg_add(all, tries);
+    typearg_add(all, tries, scope, opt);
 
   ast_free_unattached(all);
 
@@ -8051,8 +8250,8 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
 
       if(any != NULL)
       {
-        ast_setid(ast_childidx(any, 3), TK_CAP_ANY);
-        typearg_add(any, tries);
+        type_replace_cap(any, TK_CAP_ANY);
+        typearg_add(any, tries, scope, opt);
         ast_free_unattached(any);
       }
     }
@@ -8067,10 +8266,11 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
         continue;
 
       ast_t* smaller = ast_from(tp, TK_ISECTTYPE);
-      ast_setid(ast_childidx(member, 3), ast_id(ast_childidx(constraint, 3)));
+      type_replace_cap(member, type_cap(constraint));
+      type_set_eph(member, type_eph(constraint));
       ast_append(smaller, ast_dup(constraint));
       ast_append(smaller, member);
-      typearg_add(smaller, tries);
+      typearg_add(smaller, tries, scope, opt);
       ast_free_unattached(smaller);
     }
   }
@@ -8080,7 +8280,9 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
   if(more || (self_naming && (ast_id(constraint) != TK_TYPEPARAMREF)))
   {
     token_id cap = (ast_id(constraint) == TK_NOMINAL) ?
-      ast_id(ast_childidx(constraint, 3)) : TK_NONE;
+      type_cap(constraint) : TK_NONE;
+    token_id eph = (ast_id(constraint) == TK_NOMINAL) ?
+      type_eph(constraint) : TK_NONE;
 
     for(size_t i = 0; i < (sizeof(builtins) / sizeof(builtins[0])); i++)
     {
@@ -8090,12 +8292,70 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
         continue;
 
       // Only a class can have another capability than val.
-      if(cap != TK_NONE && (ast_id((ast_t*)ast_data(builtin)) == TK_CLASS))
-        ast_setid(ast_childidx(builtin, 3), cap);
+      if((cap != TK_NONE) && (ast_id((ast_t*)ast_data(builtin)) == TK_CLASS))
+      {
+        type_replace_cap(builtin, cap);
+        type_set_eph(builtin, eph);
+      }
 
-      typearg_add(builtin, tries);
+      typearg_add(builtin, tries, scope, opt);
       ast_free_unattached(builtin);
     }
+  }
+
+  if(more || (search->earlier_count > 0))
+  {
+    bool unconstrained = (ast_id(constraint) == TK_TYPEPARAMREF) && self_naming;
+
+    if(typeparam_bound_allows_any_type(constraint))
+      typearg_add_non_any_witness(constraint, tries, scope, opt);
+
+    capset_t common = CAPSET_ANY_STAR;
+    bool has_common = false;
+
+    if(unconstrained)
+    {
+      typearg_add_mixed_tuple(CAPSET_ANY, tries, scope, opt);
+      common = CAPSET_ANY;
+      has_common = true;
+    } else {
+      typearg_add_cap_set_tuples(constraint, TYPEARG_NESTED_DEPTH, tries,
+        scope, opt);
+      capset_t c = top_type_capset(constraint, TYPEARG_NESTED_DEPTH, opt);
+
+      if(c != CAPSET_NONE)
+      {
+        common = (capset_t)(common & c);
+        has_common = true;
+      }
+    }
+
+    for(size_t i = 0; i < search->parts->subs.count; i++)
+    {
+      ast_t* sub = search->parts->subs.items[i];
+
+      if((ast_id(sub) == TK_TYPEPARAMREF) &&
+        (typeparam_root((ast_t*)ast_data(sub)) == root))
+      {
+        ast_t* sup = search->parts->sups.items[i];
+        typearg_add_cap_set_tuples(sup, TYPEARG_NESTED_DEPTH, tries, scope,
+          opt);
+
+        if(type_eph(sub) == TK_NONE)
+        {
+          capset_t c = top_type_capset(sup, TYPEARG_NESTED_DEPTH, opt);
+
+          if(c != CAPSET_NONE)
+          {
+            common = (capset_t)(common & c);
+            has_common = true;
+          }
+        }
+      }
+    }
+
+    if(has_common)
+      typearg_add_mixed_tuple(common, tries, scope, opt);
   }
 
   // If the clauses say nothing about it, any type that fits will do. A program

@@ -1590,7 +1590,7 @@ TEST_F(BadPonyTest, CapSetInConstraintTypeParam)
 
   TEST_ERRORS_1(src,
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition");
+    "the right side of an iftype condition or guard");
 }
 
 TEST_F(BadPonyTest, MatchCasePatternConstructorTooFewArguments)

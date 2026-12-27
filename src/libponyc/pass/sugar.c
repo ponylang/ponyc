@@ -354,8 +354,9 @@ static ast_result_t sugar_typeparam(ast_t* ast)
 }
 
 
-// Replace a capability set without a type, such as the `#send` in `[A: #send]`
-// or `iftype A <: #send`, with the type that is_bare_cap_set finds.
+// Replace a capability set without a type, such as the `#send` in `[A: #send]`,
+// `iftype A <: #send`, or a method guard, with the type that is_bare_cap_set
+// finds.
 static ast_result_t sugar_cap_set(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -364,6 +365,7 @@ static ast_result_t sugar_cap_set(pass_opt_t* opt, ast_t** astp)
   {
     case TK_TYPEPARAM:
     case TK_IFTYPE:
+    case TK_IFTYPEGUARD:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:

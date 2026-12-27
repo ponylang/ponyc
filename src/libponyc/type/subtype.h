@@ -534,6 +534,10 @@ const char* union_member_desc(union_member_t kind);
  */
 const char* typeexpr_desc(ast_t* type);
 
+/**
+ * Whether `type` is a top type (an empty interface, or a union/intersection of
+ * top types). `opt` may be NULL when `ignore_cap` is true.
+ */
 bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt);
 
 /**
