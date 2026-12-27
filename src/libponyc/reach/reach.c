@@ -22,6 +22,7 @@
 #include "../type/subtype.h"
 #include "../type/subtype_cache.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdio.h>
@@ -313,6 +314,7 @@ static size_t reach_type_depth(ast_t* type)
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_ARROW:
       return 1 + reach_siblings_max_depth(ast_child(type));
 
     default:
@@ -1821,8 +1823,7 @@ static bool is_abstract(reach_type_t* t)
 // (W[(A | B)] | W[(B | A)]), or NULL. The caller frees it.
 static ast_t* equal_union_member(ast_t* type, pass_opt_t* opt)
 {
-  ast_t* unfolded = (ast_id(type) == TK_TYPEALIASREF) ?
-    typealias_unfold(type) : NULL;
+  ast_t* unfolded = viewpoint_or_alias_open(type, opt);
   ast_t* u = (unfolded != NULL) ? unfolded : type;
   ast_t* member = NULL;
 
@@ -1905,6 +1906,9 @@ static bool has_invalid_class(ast_t* type, pass_opt_t* opt)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
       break;
+
+    case TK_ARROW:
+      return has_invalid_class(ast_childidx(type, 1), opt);
 
     case TK_TYPEALIASREF:
     {
@@ -4712,8 +4716,8 @@ static bool has_only_tuples(ast_t* members)
   return true;
 }
 
-// How many aliases inside each other find_stored_tuples looks into. It can't
-// unfold them all, because a recursive alias has no last level.
+// How many aliases and viewpoints inside each other find_stored_tuples looks
+// into. It can't unfold them all, because a recursive alias has no last level.
 #define STORED_TUPLE_UNFOLDS 4
 
 // Calls add_stored_tuples for each union of tuples in `type` that is stored in
@@ -4755,10 +4759,11 @@ static void find_stored_tuples(reach_t* r, ast_t* type, uint32_t unfolds,
       break;
     }
 
+    case TK_ARROW:
     case TK_TYPEALIASREF:
       if(unfolds > 0)
       {
-        ast_t* unfolded = typealias_unfold(type);
+        ast_t* unfolded = viewpoint_or_alias_open(type, opt);
         pony_assert(unfolded != NULL);
         find_stored_tuples(r, unfolded, unfolds - 1, opt);
         ast_free_unattached(unfolded);
@@ -4774,6 +4779,15 @@ static void find_stored_tuples(reach_t* r, ast_t* type, uint32_t unfolds,
 
 static reach_type_t* add_unused_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
+  ast_t* opened = viewpoint_open_members(type, opt);
+
+  if(opened != NULL)
+  {
+    reach_type_t* result = add_unused_type(r, opened, opt);
+    ast_free_unattached(opened);
+    return result;
+  }
+
   // A type from deferred_reify already went through type_use_storage. A type
   // argument, a combined result and the type of a C function didn't.
   ast_t* stored = type_with_storage(type, opt);
@@ -5627,6 +5641,14 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
 reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   pony_assert(type != NULL);
+  ast_t* opened = viewpoint_open_members(type, opt);
+
+  if(opened != NULL)
+  {
+    reach_type_t* result = reach_type(r, opened, opt);
+    ast_free_unattached(opened);
+    return result;
+  }
 
   // Use the stored type, as add_type does, and unfold type aliases, so the name
   // matches the reach table entry.

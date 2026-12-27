@@ -267,6 +267,67 @@ bool viewpoint_typeparams_have_caps(ast_t* ast);
 bool viewpoint_can_reduce_arrow(ast_t* arrow);
 
 /**
+ * Returns whether `type` is in a list of type arguments, directly or through
+ * unions, intersections, tuples and viewpoints.
+ */
+bool viewpoint_in_typeargs(ast_t* type);
+
+/**
+ * Returns the type that the viewpoint `arrow` gives with `left` as its left
+ * side, or NULL if there is none. The caller attaches or frees the result.
+ *
+ * With `in_typeargs`, the result is for a type argument. There, a viewpoint
+ * stays as written if its right side leads to a recursive alias: names one,
+ * directly or through other aliases, unions, intersections, tuples or
+ * viewpoints, but not in the type arguments of a nominal type. With
+ * `type S is (None | Array[box->S])`, reducing the `box->S` leads to the same
+ * `box->S` again, so the result would have no end.
+ *
+ * Only a type argument can have such a viewpoint. Code that uses one as the
+ * type of a value opens the viewpoints in it with viewpoint_open_members. Code
+ * that compares type arguments, or looks into them, opens them one at a time
+ * with viewpoint_open. `reify` opens them when it fills in a type parameter
+ * outside a type argument.
+ */
+ast_t* viewpoint_reduce(ast_t* arrow, ast_t* left, bool in_typeargs,
+  pass_opt_t* opt);
+
+/**
+ * Returns whether viewpoint_open can open `type`: a viewpoint with an alias, a
+ * union, an intersection or a tuple on its right side, in which all names and
+ * the capabilities of all type parameters are known.
+ */
+bool viewpoint_can_open(ast_t* type);
+
+/**
+ * Returns whether the left side of the viewpoint `arrow` is the same in every
+ * instantiation and for every receiver.
+ */
+bool viewpoint_left_is_known(ast_t* arrow);
+
+/**
+ * Returns the type that the viewpoint `type` gives, or NULL if
+ * viewpoint_can_open is false for it. The caller frees the result, if it
+ * doesn't attach it. A viewpoint in a type argument of the result can stay as
+ * written.
+ */
+ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Returns `type` with each viewpoint opened that isn't in the type arguments of
+ * a nominal type or an alias, or NULL if viewpoint_open can't open any. The
+ * caller frees the result, if it doesn't attach it. This is for a type argument
+ * that is used as the type of a value, such as an element of an array. A value
+ * of `(box->S | None)` is stored and traced by what each member is.
+ */
+ast_t* viewpoint_open_members(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Like viewpoint_open, but if `type` is an alias, returns what it names.
+ */
+ast_t* viewpoint_or_alias_open(ast_t* type, pass_opt_t* opt);
+
+/**
  * Returns whether the left side of `arrow` can instantiate to a mutable
  * capability (`iso`, `trn`, or `ref`). An `iso^` or `trn^` that the arrow
  * adapts as `val` (viewpoint_arrow_downgrade) does not count.

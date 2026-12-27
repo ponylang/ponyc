@@ -1,6 +1,7 @@
 #include "genname.h"
 #include "../pkg/package.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../type/cap.h"
 #include "../ast/stringtab.h"
 #include "../ast/lexer.h"
@@ -32,19 +33,19 @@ static void types_append(printbuf_t* buf, ast_t* elements, eph_names_t names);
 // of them. The rest are in the name as references.
 #define GENNAME_MAX_UNFOLDS 1024
 
-// The references (alias_append) to the aliases that are being unfolded, and how
-// many aliases have been unfolded since the outermost one.
+// The references (alias_append) to the aliases and viewpoints that are being
+// unfolded, and how many have been unfolded since the outermost one.
 static __pony_thread_local printbuf_t* unfold_stack[GENNAME_MAX_ALIAS_DEPTH];
 static __pony_thread_local size_t unfold_depth;
 static __pony_thread_local size_t unfold_count;
 
-// Unfolds an alias, or returns NULL if the name has to have a reference to it.
-// That's so if the alias is already being unfolded with the same type
-// arguments, because a recursive alias unfolds to a type that has the alias in
-// it again. It's also so if the name has too many aliases in it: each level of
-// `type D[X] is (X | Array[X])` doubles the length of the name. Pass the result
-// to end_unfold.
-static ast_t* begin_unfold(ast_t* alias)
+// Unfolds an alias or a viewpoint, or returns NULL if the name has to have it
+// as written. That's so if the alias is already being unfolded with the same
+// type arguments, because a recursive alias unfolds to a type that has the
+// alias in it again. It's also so if the name has too many aliases in it: each
+// level of `type D[X] is (X | Array[X])` doubles the length of the name. Pass
+// the result to end_unfold.
+static ast_t* begin_unfold(ast_t* type)
 {
   if(unfold_depth == 0)
     unfold_count = 0;
@@ -54,7 +55,7 @@ static ast_t* begin_unfold(ast_t* alias)
     return NULL;
 
   printbuf_t* reference = printbuf_new();
-  alias_append(reference, alias);
+  type_append(reference, type, false, EPH_NAMES_WRITTEN);
 
   for(size_t i = 0; i < unfold_depth; i++)
   {
@@ -65,9 +66,9 @@ static ast_t* begin_unfold(ast_t* alias)
     }
   }
 
-  ast_t* unfolded = typealias_unfold(alias);
+  ast_t* unfolded = viewpoint_or_alias_open(type, NULL);
 
-  // typealias_unfold returns NULL only when reify fails (which is caught at
+  // For an alias, this is NULL only when reify fails (which is caught at
   // typecheck) or when the defensive depth cap triggers (which means a
   // legality-pass bug let an alias-only cycle through).
   pony_assert(unfolded != NULL);
@@ -207,7 +208,7 @@ static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
 
   printbuf_t* name = printbuf_new();
 
-  if(ast_id(type) == TK_TYPEALIASREF)
+  if((ast_id(type) == TK_TYPEALIASREF) || (ast_id(type) == TK_ARROW))
   {
     ast_t* unfolded = begin_unfold(type);
 
@@ -219,7 +220,7 @@ static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
       return;
     }
 
-    alias_append(name, type);
+    type_append(name, type, false, EPH_NAMES_WRITTEN);
   } else {
     type_append(name, type, false, names);
   }
@@ -320,6 +321,37 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first,
       end_unfold(unfolded);
       return;
     }
+
+    // A viewpoint of a recursive alias, in a type argument, has the name of the
+    // type that it gives, like the alias.
+    case TK_ARROW:
+    {
+      ast_t* unfolded = (names == EPH_NAMES_WRITTEN) ? NULL :
+        begin_unfold(type);
+
+      if(unfolded == NULL)
+      {
+        AST_GET_CHILDREN(type, left, right);
+        printbuf(buf, "v_");
+        type_append(buf, left, false, EPH_NAMES_WRITTEN);
+        printbuf(buf, "_");
+        type_append(buf, right, false, EPH_NAMES_WRITTEN);
+        return;
+      }
+
+      type_append(buf, unfolded, first, names);
+      end_unfold(unfolded);
+      return;
+    }
+
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      printbuf(buf, "%s", cap_print(ast_id(type)));
+      return;
 
     default: {}
   }

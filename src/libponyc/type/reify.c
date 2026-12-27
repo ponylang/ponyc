@@ -91,7 +91,9 @@ static bool type_has_deferred_arrow(ast_t* ast)
   return false;
 }
 
-static void reify_arrow(ast_t** astp, pass_opt_t* opt)
+// Reduces the viewpoint `*astp`. `in_typeargs` is whether it is, or is going to
+// be, in a list of type arguments.
+static void reify_arrow(ast_t** astp, bool in_typeargs, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
   pony_assert(ast_id(ast) == TK_ARROW);
@@ -99,16 +101,14 @@ static void reify_arrow(ast_t** astp, pass_opt_t* opt)
   if(!viewpoint_can_reduce_arrow(ast))
     return;
 
-  AST_GET_CHILDREN(ast, left, right);
-
-  ast_t* r_type = viewpoint_rebuild_arrow(ast, left, right,
-    VIEWPOINT_REBUILD_KEEP, opt);
+  ast_t* r_type = viewpoint_reduce(ast, ast_child(ast), in_typeargs, opt);
 
   if(r_type != NULL)
     ast_replace(astp, r_type);
 }
 
-static void reduce_deferred_arrows(ast_t** astp, pass_opt_t* opt)
+static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
+  pass_opt_t* opt)
 {
   ast_t* ast = *astp;
 
@@ -118,19 +118,22 @@ static void reduce_deferred_arrows(ast_t** astp, pass_opt_t* opt)
       return;
 
     ast_t* left = ast_child(ast);
-    reduce_deferred_arrows(&left, opt);
-    reify_arrow(astp, opt);
+    reduce_deferred_arrows(&left, false, opt);
+    reify_arrow(astp, in_typeargs, opt);
     return;
   }
 
   if(!viewpoint_defers_arrow_container(ast))
     return;
 
+  if(ast_id(ast) == TK_TYPEARGS)
+    in_typeargs = true;
+
   ast_t* child = ast_child(ast);
 
   while(child != NULL)
   {
-    reduce_deferred_arrows(&child, opt);
+    reduce_deferred_arrows(&child, in_typeargs, opt);
     child = ast_sibling(child);
   }
 }
@@ -185,7 +188,7 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     type_has_deferred_arrow(typearg))
   {
     reduced = ast_dup(typearg);
-    reduce_deferred_arrows(&reduced, opt);
+    reduce_deferred_arrows(&reduced, viewpoint_in_typeargs(ast), opt);
     typearg = reduced;
   }
 
@@ -882,7 +885,7 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
 
     case TK_ARROW:
       if(!defer_arrow)
-        reify_arrow(astp, opt);
+        reify_arrow(astp, viewpoint_in_typeargs(ast), opt);
       break;
 
     case TK_REFERENCE:
@@ -4334,9 +4337,30 @@ static ast_t* disallowed_ephemeral_walk(ast_t* type, capset_t allowed,
       return (found != NULL) ? type : NULL;
     }
 
+    case TK_ARROW:
+    {
+      const void* known;
+
+      if(!viewpoint_can_open(type))
+        break;
+
+      if(alias_memo_get(*seen, type, &known))
+        return NULL;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* opened = viewpoint_open(type, opt);
+
+      if(opened == NULL)
+        return NULL;
+
+      ast_t* found = disallowed_ephemeral_walk(opened, allowed, which, seen,
+        opt);
+      ast_free_unattached(opened);
+      return (found != NULL) ? type : NULL;
+    }
+
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    case TK_ARROW:
       break;
 
     default:
@@ -4467,12 +4491,14 @@ static bool members_concrete_if_required(ast_t* typeparam, ast_t* typearg,
 
       return true;
 
+    case TK_ARROW:
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(typearg);
+      ast_t* unfolded = viewpoint_or_alias_open(typearg, opt);
 
       if(unfolded == NULL)
-        return false;
+        return (ast_id(typearg) == TK_ARROW) &&
+          typearg_concrete_if_required(typeparam, typearg, opt);
 
       bool ok = members_concrete_if_required(typeparam, unfolded, opt);
       ast_free_unattached(unfolded);
@@ -4821,9 +4847,10 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
         break;
       }
 
+      case TK_ARROW:
       case TK_TYPEALIASREF:
       {
-        ast_t* unfolded = typealias_unfold(typearg);
+        ast_t* unfolded = viewpoint_or_alias_open(typearg, opt);
 
         if(unfolded != NULL)
         {
@@ -4879,7 +4906,7 @@ bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast)
 
     while(child != NULL)
     {
-      reduce_deferred_arrows(&child, opt);
+      reduce_deferred_arrows(&child, true, opt);
       child = ast_sibling(child);
     }
 

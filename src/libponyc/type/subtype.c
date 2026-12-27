@@ -8096,6 +8096,25 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
     return is_x_sub_x(viewed_type(sub), viewed_type(super), CHECK_CAP_IGNORE,
       errorf, opt);
 
+  // A type argument can be a viewpoint of a recursive alias, as written.
+  ast_t* opened = count_built(viewpoint_open(sub, opt));
+
+  if(opened != NULL)
+  {
+    bool ok = is_x_sub_x(opened, super, check_cap, errorf, opt);
+    ast_free_unattached(opened);
+    return ok;
+  }
+
+  opened = count_built(viewpoint_open(super, opt));
+
+  if(opened != NULL)
+  {
+    bool ok = is_x_sub_x(sub, opened, check_cap, errorf, opt);
+    ast_free_unattached(opened);
+    return ok;
+  }
+
   if(ast_id(super) == TK_DONTCARETYPE)
   {
     if(!dontcare_exact || (ast_id(sub) == TK_DONTCARETYPE))
@@ -8338,6 +8357,19 @@ static bool is_x_eq_x(ast_t* a, ast_t* b, check_cap_t check_cap,
   // before they find that.
   if(type_assume_same(a, b, true))
     return true;
+
+  // A viewpoint of a recursive alias is the same type as what it gives.
+  ast_t* a_opened = count_built(viewpoint_open(a, opt));
+  ast_t* b_opened = count_built(viewpoint_open(b, opt));
+
+  if((a_opened != NULL) || (b_opened != NULL))
+  {
+    bool ok = is_x_eq_x((a_opened != NULL) ? a_opened : a,
+      (b_opened != NULL) ? b_opened : b, check_cap, errorf, opt);
+    ast_free_unattached(a_opened);
+    ast_free_unattached(b_opened);
+    return ok;
+  }
 
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;

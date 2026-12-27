@@ -12,6 +12,7 @@
 #include "../pass/names.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
+#include "../type/viewpoint.h"
 #include "../../common/lto_attributes.h"
 #include "../../libponyrt/mem/heap.h"
 #include "ponyassert.h"
@@ -744,6 +745,11 @@ static void trace_array_elements(compile_t* c, reach_type_t* t,
   ast_t* typeargs = ast_childidx(t->ast, 2);
   ast_t* typearg = ast_child(typeargs);
 
+  ast_t* opened = viewpoint_open_members(typearg, c->opt);
+
+  if(opened != NULL)
+    typearg = opened;
+
   // A type argument can still be a union that is stored in place. The array
   // stores such an element as type_use_storage says.
   ast_t* stored = type_with_storage(typearg, c->opt);
@@ -754,6 +760,7 @@ static void trace_array_elements(compile_t* c, reach_type_t* t,
   if(!gentrace_needed(c, typearg))
   {
     ast_free_unattached(stored);
+    ast_free_unattached(opened);
     return;
   }
 
@@ -797,6 +804,7 @@ static void trace_array_elements(compile_t* c, reach_type_t* t,
   LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, post_block);
   ast_free_unattached(stored);
+  ast_free_unattached(opened);
 }
 
 void genprim_array_trace(compile_t* c, reach_type_t* t)

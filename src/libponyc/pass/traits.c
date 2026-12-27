@@ -365,10 +365,16 @@ static bool compare_unordered_children(type_pairs_t* pairs, ast_t* a,
   return ok;
 }
 
+// Whether a comparison of guards looks at what `type` stands for.
+static bool opens_in_guard(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEALIASREF) || viewpoint_can_open(type);
+}
+
 // Append to `to` copies of the members of the union or intersection `type`,
 // taking the members of a member of the same kind instead of it, including
-// one an alias names. A member that is the same tree as one already appended is
-// left out.
+// one that an alias or a viewpoint gives. A member that is the same tree as one
+// already appended is left out.
 static void append_guard_members(ast_t* to, ast_t* type)
 {
   for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
@@ -379,9 +385,9 @@ static void append_guard_members(ast_t* to, ast_t* type)
       continue;
     }
 
-    if(ast_id(m) == TK_TYPEALIASREF)
+    if(opens_in_guard(m))
     {
-      ast_t* unfolded = typealias_unfold(m);
+      ast_t* unfolded = viewpoint_or_alias_open(m, NULL);
 
       if((unfolded != NULL) && (ast_id(unfolded) == ast_id(to)))
       {
@@ -424,10 +430,10 @@ static bool compare_guard_members(type_pairs_t* pairs, ast_t* a, ast_t* b,
   return true;
 }
 
-// Compare two types in guards, by what they name if one is an alias, or else by
-// the members of the two unions or intersections. The members can be written in
-// any order, and nested in a type of the same kind, directly or through an
-// alias.
+// Compare two types in guards, by what they stand for if opens_in_guard holds
+// for one, or else by the members of the two unions or intersections. The
+// members can be written in any order, and nested in a type of the same kind,
+// directly, through an alias or through a viewpoint.
 static bool compare_guard_types(type_pairs_t* pairs, ast_t* sig_a,
   ast_t* sig_b)
 {
@@ -443,16 +449,16 @@ static bool compare_guard_types(type_pairs_t* pairs, ast_t* sig_a,
   type_pair_t* before = pairs->equal;
   type_pairs_add(pairs, sig_a, sig_b, true);
 
-  bool a_alias = ast_id(sig_a) == TK_TYPEALIASREF;
-  bool b_alias = ast_id(sig_b) == TK_TYPEALIASREF;
+  bool a_opens = opens_in_guard(sig_a);
+  bool b_opens = opens_in_guard(sig_b);
   ast_t* a;
   ast_t* b;
   bool r;
 
-  if(a_alias || b_alias)
+  if(a_opens || b_opens)
   {
-    a = a_alias ? typealias_unfold(sig_a) : sig_a;
-    b = b_alias ? typealias_unfold(sig_b) : sig_b;
+    a = a_opens ? viewpoint_or_alias_open(sig_a, NULL) : sig_a;
+    b = b_opens ? viewpoint_or_alias_open(sig_b, NULL) : sig_b;
     r = (a != NULL) && (b != NULL) &&
       compare_nodes(pairs, a, b, COMPARE_GUARDS);
   } else {
@@ -487,14 +493,14 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
   if(sig_a == NULL || sig_b == NULL)
     return false;
 
-  // A guard tests types, not how they are spelled: a type alias in a guard
-  // matches the type it names. Two references to the same alias compare as
-  // written.
-  bool a_alias = ast_id(sig_a) == TK_TYPEALIASREF;
-  bool b_alias = ast_id(sig_b) == TK_TYPEALIASREF;
-
-  if((comparison == COMPARE_GUARDS) && (a_alias || b_alias) &&
-    !(a_alias && b_alias && (ast_data(sig_a) == ast_data(sig_b))))
+  // A guard tests types, not how they are spelled: a type alias or a viewpoint
+  // in a guard matches the type it stands for. Two references to the same alias
+  // compare as written.
+  if((comparison == COMPARE_GUARDS) &&
+    (opens_in_guard(sig_a) || opens_in_guard(sig_b)) &&
+    !((ast_id(sig_a) == TK_TYPEALIASREF) &&
+      (ast_id(sig_b) == TK_TYPEALIASREF) &&
+      (ast_data(sig_a) == ast_data(sig_b))))
     return compare_guard_types(pairs, sig_a, sig_b);
 
   token_id a_id = ast_id(sig_a);
@@ -1750,11 +1756,11 @@ static void reduce_viewpoints(ast_t** astp, bool in_view, pass_opt_t* opt)
   if((ast_id(*astp) == TK_ARROW) && !in_view &&
     viewpoint_can_reduce_arrow(*astp))
   {
-    AST_GET_CHILDREN(*astp, left, right);
+    ast_t* left = ast_child(*astp);
     bool alias = ast_id(left) == TK_TYPEALIASREF;
     ast_t* origin = alias ? typealias_unfold(left) : left;
-    ast_t* reduced = viewpoint_rebuild_arrow(*astp, origin, right,
-      VIEWPOINT_REBUILD_KEEP, opt);
+    ast_t* reduced = viewpoint_reduce(*astp, origin,
+      viewpoint_in_typeargs(*astp), opt);
 
     if(alias)
       ast_free_unattached(origin);

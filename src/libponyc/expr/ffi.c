@@ -171,9 +171,10 @@ bool ffi_type_ok(errorframe_t* frame, ast_t* at, ast_t* type,
       is_tuple = true;
       break;
 
+    case TK_ARROW:
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = viewpoint_or_alias_open(type, opt);
 
       if(unfolded == NULL)
         return true;
