@@ -758,6 +758,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crashes and wrong errors for viewpoints that involve an intersection type ([PR #9143](https://github.com/ponylang/ponyc/pull/9143))
 - Fix missing reasons in the error for an intersection type that isn't a subtype of an interface ([PR #9148](https://github.com/ponylang/ponyc/pull/9148))
 - Fix `ponyc` rejecting capability sets in `iftype` method specialization guards ([PR #9146](https://github.com/ponylang/ponyc/pull/9146))
+- Fix capability checks for viewpoint-adapted match operands and patterns ([PR #9163](https://github.com/ponylang/ponyc/pull/9163))
 
 ### Added
 
