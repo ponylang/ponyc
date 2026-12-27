@@ -1590,6 +1590,68 @@ TEST_F(JoinedSignatureTest, EqOfAPatternTakesTypesThatCantBeCombined)
       "  fun q(p: " + c.pattern + ", x: " + c.value + "): U8 =>\n"
       "    match x | p => 1 else 0 end\n", c.error);
   }
+
+  // A pattern works if the value fits a branch of the types of both methods. An
+  // Array[W] and an Array[H] are one type for the match.
+  static const struct { const char* a; const char* b; const char* value;
+    const char* error; } parts[] =
+  {
+    {"(Array[W] | None)", "(Array[H] | U8)", "Array[W]", NULL},
+    {"(Array[W] | None)", "(Array[H] | U8)", "Array[H]", NULL},
+    {"(Array[W] | None)", "(Array[U8] | U8)", "Array[W]", cant_match},
+    {"(U8, (Array[W] | None))", "(U8, (Array[H] | U8))", "(U8, Array[W])",
+      NULL},
+    // The iso fits both, and Array[H] iso takes fewer arguments.
+    {"(Array[W] ref | None)", "(Array[H] iso | U8)", "Array[W] iso", NULL},
+    // No value is a C ref and a C val.
+    {"(C ref | None)", "(C val | U8 | None)", "None", NULL},
+    {"(CR | None)", "(C val | U8 | None)", "None", NULL},
+    {"((C ref, U8) | None)", "((C val, U8) | U8 | None)", "None", NULL},
+    {"((I1 ref & I2 ref) | None)", "(C val | U8 | None)", "None", NULL},
+    {"(U8, (Array[W] | None))", "T2", "(U8, Array[W])", NULL}
+  };
+
+  for(const auto& c : parts)
+  {
+    for(const char* pattern : {"(A | B)", "(B | A)"})
+      check(std::string(prelude) +
+        "class C\n"
+        "type CR is C ref\n"
+        "type T2 is (U8, (Array[H] | U8))\n"
+        "interface I1\n"
+        "  fun i1()\n"
+        "interface I2\n"
+        "  fun i2()\n"
+        "interface val A\n"
+        "  fun eq(that: " + c.a + "): Bool\n"
+        "  fun a()\n"
+        "interface val B\n"
+        "  fun eq(that: " + c.b + "): Bool\n"
+        "  fun b()\n"
+        "primitive Q\n"
+        "  fun q(p: " + pattern + ", x: " + c.value + "): U8 =>\n"
+        "    match consume x | p => 1 else 0 end\n", c.error);
+  }
+
+  // A consumed iso fits each of them, so the types of C and D are enough.
+  for(const char* pattern : {"((A & B) | C | D)", "((B & A) | D | C)",
+    "(C | (A & B) | D)", "(D | C | (B & A))"})
+    check(std::string(prelude) +
+      "interface val A\n"
+      "  fun eq(that: Pointer[W] ref): Bool\n"
+      "  fun a()\n"
+      "interface val B\n"
+      "  fun eq(that: Pointer[W] val): Bool\n"
+      "  fun b()\n"
+      "interface val C\n"
+      "  fun eq(that: Pointer[W] iso): Bool\n"
+      "  fun c()\n"
+      "interface val D\n"
+      "  fun eq(that: Pointer[H] iso): Bool\n"
+      "  fun d()\n"
+      "primitive Q\n"
+      "  fun q(p: " + pattern + ", x: Pointer[W] iso): U8 =>\n"
+      "    match consume x | p => 1 else 0 end\n", NULL);
 }
 
 // Members that have a type together count as one member with that type,
@@ -1757,6 +1819,119 @@ TEST_F(JoinedSignatureTest, IntersectionOfThreeInAnyOrder)
     "(Y | Z | X)", "(Z | X | Y)", "(Z | Y | X)"}, "x.g(Array[H])", NULL));
 }
 
+// Two results can conflict only in a part that the third one has no value for.
+// So all three have to be intersected at once.
+TEST_F(JoinedSignatureTest, ThirdMemberDecidesAConflict)
+{
+  static const struct { const char* x; const char* y; const char* z;
+    const char* result; } cases[] =
+  {
+    // Each two of these conflict. Only U8 is in all three.
+    {"(K1[W] | K2[W] | U8)", "(K1[H] | K3[W] | U8)", "(K2[H] | K3[H] | U8)",
+      "U8"},
+    {"((K1[W] | K2[W] | U8), U8)", "((K1[H] | K3[W] | U8), U8)",
+      "((K2[H] | K3[H] | U8), U8)", "(U8, U8)"},
+    // Only U8 is in all three.
+    {"(Array[W] | U8)", "(Array[H] | U8 | None)", "(U8 | None | String)",
+      "U8"},
+    {"(Array[W] | U8 | String)", "(Array[H] | U8 | None)",
+      "(U8 | None | String)", "U8"},
+    {"(Array[W] | String | None)", "(Array[H] | String | None)",
+      "(String | None | U8)", "(String | None)"},
+    // The same in an element of a tuple.
+    {"((Array[W] | U8 | String), U8)", "((Array[H] | U8 | None), U8)",
+      "((U8 | None | String), U8)", "(U8, U8)"},
+    // The same with aliases of tuples. The name of an alias doesn't matter.
+    {"(T1 | None)", "(T2 | U16)", "(T3 | U32)", "(U8, U8)"},
+    {"(T3 | None)", "(T2 | U16)", "(T1 | U32)", "(U8, U8)"},
+    {"(T2 | None)", "(T3 | U16)", "(T1 | U32)", "(U8, U8)"},
+    // The same with recursive aliases.
+    {"R1", "T2", "T3", "(U8, U8)"},
+    {"T3", "(R1 | U16)", "T2", "(U8, U8)"},
+    {"R2", "(Array[H] | U8 | None)", "(None | String)", "None"},
+    // Neither tuple is an Any val, but their intersection is one.
+    {"(((C ref | U8), U8) | None)", "(((U8 | String ref), U8) | None)",
+      "(Any val | None)", "((U8, U8) | None)"},
+    // Each two tuples have an intersection, but all three have none.
+    {"(((K1[W] | K2[W]), U8) | None)", "(((K1[W] | K3[W]), U8) | None)",
+      "(((K2[W] | K3[W]), U8) | None)", "None"},
+    // X and Y are one union, written in two ways.
+    {"(Array[W] | Array[H] | String)", "(Array[H] | Array[W] | String)",
+      "(Array[W] box | U8)", "(Array[W] | Array[H])"},
+    // C ref and C val differ only by their capability. That doesn't leave out a
+    // part of a result, also if the other ones include it.
+    {"(C ref | None)", "(C ref | U8)", "(C ref | C val)", NULL},
+    // The part with an Array[W] and an Array[H] is in all three.
+    {"(Array[W] | U8)", "(String | None | Array[H])",
+      "(Array[W] | U8 | Array[H] box)", NULL},
+    {"(Array[W] | U8)", "(Array[H] | None)", "(Array[W] box | String)", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(
+      "class C\n"
+      "class val K1[T: Any val]\n"
+      "class val K2[T: Any val]\n"
+      "class val K3[T: Any val]\n"
+      "type T1 is ((Array[W] | U8 | String), U8)\n"
+      "type T2 is ((Array[H] | U8 | None), U8)\n"
+      "type T3 is ((U8 | None | String), U8)\n"
+      "type R1 is ((Array[W] | U8 | Array[R1] val), U8)\n"
+      "type R2 is (Array[W] | None | Array[R2] val)\n"
+      "interface val X\n"
+      "  fun f(): ") + c.x + "\n  fun x()\n"
+      "interface val Y\n"
+      "  fun f(): " + c.y + "\n  fun y()\n"
+      "interface val Z\n"
+      "  fun f(): " + c.z + "\n  fun z()\n";
+    std::string body = std::string("let r: ") +
+      ((c.result != NULL) ? c.result : "Any tag") + " = x.f()";
+    DO(check_types(decls, {"(X & Y & Z)", "(X & Z & Y)", "(Y & X & Z)",
+      "(Y & Z & X)", "(Z & X & Y)", "(Z & Y & X)"}, body.c_str(),
+      (c.result != NULL) ? NULL : no_type));
+  }
+}
+
+// With too many branches, a call is an error. The number of branches doesn't
+// depend on the order of the types.
+TEST_F(JoinedSignatureTest, IntersectionOfUnionsWithManyBranches)
+{
+  // A value of the result can have the types of up to three of the `shared`
+  // interfaces.
+  static const struct { int shared; const char* error; } cases[] =
+  {
+    {8, NULL},
+    {20, no_type}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls;
+    std::string all;
+
+    for(int i = 0; i < c.shared; i++)
+    {
+      std::string n = std::to_string(i);
+      decls += "interface val P" + n + "\n  fun p" + n + "()\n";
+      all += "P" + n + " | ";
+    }
+
+    static const char* own[] = {"U8", "(U16 | U32)", "String"};
+
+    for(int i = 0; i < 3; i++)
+    {
+      std::string n = std::to_string(i);
+      decls += "interface val M" + n + "\n  fun f(): (" + all + own[i] +
+        ")\n  fun m" + n + "()\n";
+    }
+
+    DO(check_types(decls, {"(M0 & M1 & M2)", "(M0 & M2 & M1)",
+      "(M1 & M0 & M2)", "(M1 & M2 & M0)", "(M2 & M0 & M1)", "(M2 & M1 & M0)"},
+      "let r: Any val = x.f()", c.error));
+  }
+}
+
 // X2's result includes the one of X. So the type of Z only has to cover the
 // other members of the intersection, in each order of those.
 TEST_F(JoinedSignatureTest, MemberCoversWhatCounts)
@@ -1818,4 +1993,69 @@ TEST_F(JoinedSignatureTest, NestedConstraintWithoutAResult)
         "  fun q[Z: " + right + "](z: Z) => z.f()\n", no_type);
     }
   }
+}
+
+// The types of X and Z have the same names, but they are in different packages.
+// X with Y has too many branches, and X with Z doesn't.
+TEST_F(JoinedSignatureTest, LimitOnBranchesDoesNotDependOnOrder)
+{
+  std::string p1;
+  std::string p2;
+  std::string y;
+  std::string names;
+  std::string others;
+
+  for(int i = 0; i < 40; i++)
+  {
+    std::string n = std::to_string(i);
+    p1 += "interface val S" + n + "\n  fun s" + n + "()\n";
+    p2 += "class val S" + n + "\n";
+    y += "interface val O" + n + "\n  fun o" + n + "()\n";
+    names += "S" + n + " | ";
+    others += "O" + n + " | ";
+  }
+
+  p1 += "interface val X\n  fun f(): (" + names + "U8)\n  fun x()\n";
+  p2 += "interface val Z\n  fun f(): (" + names + "U8)\n  fun z()\n";
+  y += "interface val Y\n  fun f(): (" + others + "U8)\n  fun y()\n";
+  add_module("p1", p1.c_str());
+  add_module("p2", p2.c_str());
+
+  std::string src = std::string("use p1 = \"p1\"\nuse p2 = \"p2\"\n") +
+    prelude + y + "primitive Q\n";
+  size_t count = 0;
+
+  for(const char* type : {"(p1.X & Y & p2.Z)", "(p1.X & p2.Z & Y)",
+    "(Y & p1.X & p2.Z)", "(Y & p2.Z & p1.X)", "(p2.Z & p1.X & Y)",
+    "(p2.Z & Y & p1.X)"})
+    src += "  fun q" + std::to_string(count++) + "(x: " + type + ") =>\n"
+      "    let r: Any val = x.f()\n";
+
+  DO(test_error(src.c_str(), "expr"));
+  ASSERT_EQ(count, errors_get_count(opt.check.errors));
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+    ASSERT_NE((void*)NULL, strstr(e->msg, no_type)) << e->msg;
+}
+
+// The results of Tr and E name the type parameter, so the one of (C1 | C2) adds
+// nothing to them. Without it, the two have an intersection.
+TEST_F(JoinedSignatureTest, ResultThatOthersCoverBeforeTheyAreIntersected)
+{
+  const std::string decls =
+    "trait val Tr[A: Any val]\n"
+    "  fun f(): (Array[A] val | None)\n"
+    "trait val E[A: Any val]\n"
+    "  fun f(): (Array[A] val | U8)\n"
+    "class val C1 is (Tr[C1] & E[C1])\n"
+    "  new val create() => None\n"
+    "  fun f(): Array[C1] val => recover val Array[C1] end\n"
+    "class val C2 is (Tr[C2] & E[C2])\n"
+    "  new val create() => None\n"
+    "  fun f(): Array[C2] val => recover val Array[C2] end\n";
+
+  check(std::string(prelude) + decls + "primitive Q\n"
+    "  fun q[T: (Tr[T] & (C1 | C2) & E[T])](x: T) =>\n"
+    "    let r: Any val = x.f()\n", NULL);
 }

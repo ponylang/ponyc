@@ -2458,20 +2458,6 @@ static ast_t* with_typeparams_of(ast_t* signature, ast_t* to, pass_opt_t* opt)
   return renamed;
 }
 
-// Whether each argument for a parameter of type `sub` fits one of type `super`,
-// but not the other way around. A parameter gets a consumed argument, so a
-// `C iso` parameter takes fewer arguments than a `C ref` one.
-static bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt)
-{
-  ast_t* c_sub = consume_type(sub, TK_NONE, false, NULL, opt);
-  ast_t* c_super = consume_type(super, TK_NONE, false, NULL, opt);
-  bool fewer = (c_sub != NULL) && (c_super != NULL) &&
-    is_subtype(c_sub, super, NULL, opt) && !is_subtype(c_super, sub, NULL, opt);
-  ast_free_unattached(c_sub);
-  ast_free_unattached(c_super);
-  return fewer;
-}
-
 // How to join the types at index `i` of the signatures of the members of
 // a union or an intersection. Index 0 is the result.
 static token_id join_kind(token_id members_of, size_t i)
@@ -3025,9 +3011,10 @@ static void merge_items(join_item_t* items, size_t count, size_t a, size_t b)
   }
 }
 
-// Joins item `b` into item `a` if some type stands for both.
+// Joins item `b` into item `a` if some type stands for both. With `settled`,
+// the items have no intersection, so that's only if one of them isn't needed.
 static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
-  size_t a, size_t b, size_t i, token_id kind, ast_t* signature,
+  size_t a, size_t b, size_t i, token_id kind, bool settled, ast_t* signature,
   pass_opt_t* opt)
 {
   ast_t* type = items[a].type;
@@ -3038,7 +3025,7 @@ static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
   {
     joined = type;
   } else {
-    joined = type_join(opt, kind, i != 0, type, other);
+    joined = settled ? NULL : type_join(opt, kind, i != 0, type, other);
 
     if(joined == NULL)
     {
@@ -3310,6 +3297,48 @@ static size_t make_items(join_source_t* sources, join_item_t* items,
   return left;
 }
 
+// Makes one item of the `left` ones that still have a type, results of methods,
+// if those have an intersection.
+static bool intersect_items(join_item_t* items, size_t* order, size_t count,
+  size_t total, size_t left, pass_opt_t* opt)
+{
+  size_t size = left * sizeof(ast_t*);
+  ast_t** types = (ast_t**)ponyint_pool_alloc_size(size);
+  size_t first = total;
+  size_t n = 0;
+
+  for(size_t a = 0; a < total; a++)
+  {
+    if(items[order[a]].type == NULL)
+      continue;
+
+    if(first == total)
+      first = a;
+
+    types[n++] = items[order[a]].type;
+  }
+
+  ast_t* all = type_intersect_all(opt, false, types, n);
+  ponyint_pool_free_size(size, types);
+
+  if(all == NULL)
+    return false;
+
+  for(size_t a = first; a < total; a++)
+  {
+    if(items[order[a]].type == NULL)
+      continue;
+
+    ast_free_unattached(items[order[a]].type);
+
+    if(a != first)
+      merge_items(items, count, order[first], order[a]);
+  }
+
+  items[order[first]].type = all;
+  return true;
+}
+
 // Joins the types at position `i` of `sources`, the methods of members of a
 // union or an intersection, and puts the result in `signature`. A union needs
 // an argument that every member takes, and gives a result that any member can
@@ -3318,10 +3347,13 @@ static size_t make_items(join_source_t* sources, join_item_t* items,
 // conflict. A parameter of a union's methods gets an intersection of the types
 // then, which has no values, for the checks that need what each member takes.
 //
-// Two types can have no join while a third one makes one of them redundant. So
-// this isn't a conflict before no two of the types that are left join. Joining
-// two results can also give one that a third one doesn't join with, although
-// that one is enough without them. So those for an intersection go first.
+// The results for an intersection are intersected all at once. If that gives no
+// type, another member can still make one of them redundant, and then the ones
+// that are left can have an intersection.
+//
+// The others are joined two at a time. Two of them can have no join while a
+// third one makes one of them redundant. So this isn't a conflict before no two
+// of the types that are left join.
 static token_id join_types_at(ast_t* signature, join_source_t* sources,
   size_t count, size_t i, token_id members_of, bool* changed, pass_opt_t* opt)
 {
@@ -3351,14 +3383,23 @@ static token_id join_types_at(ast_t* signature, join_source_t* sources,
   while(again && (left > 1))
   {
     again = false;
+    bool settled = (i == 0) && (kind == TK_ISECTTYPE);
 
-    for(size_t a = 0; a < total; a++)
+    if(settled && intersect_items(items, order, count, total, left, opt))
     {
-      for(size_t b = a + 1; b < total; b++)
+      left = 1;
+      break;
+    }
+
+    // With `settled`, stop after each pair, because the ones that are left can
+    // have an intersection then.
+    for(size_t a = 0; !(settled && again) && (a < total); a++)
+    {
+      for(size_t b = a + 1; !(settled && again) && (b < total); b++)
       {
         if((items[order[a]].type != NULL) && (items[order[b]].type != NULL) &&
           join_items(sources, items, count, order[a], order[b], i, kind,
-            signature, opt))
+            settled, signature, opt))
         {
           left--;
           again = true;
@@ -4090,6 +4131,26 @@ token_id deferred_reify_param_conflict(deferred_reification_t* deferred,
     TK_NONE;
 }
 
+// The one of `types` that a value has to fit for all of them, or, without
+// `of_union`, for any of them. NULL if there is none.
+static ast_t* eq_type_for_all(ast_t** types, size_t count, bool of_union,
+  pass_opt_t* opt)
+{
+  for(size_t a = 0; a < count; a++)
+  {
+    bool found = true;
+
+    for(size_t b = 0; found && (b < count); b++)
+      found = is_subtype(types[of_union ? a : b], types[of_union ? b : a], NULL,
+        opt);
+
+    if(found)
+      return ast_dup(types[a]);
+  }
+
+  return NULL;
+}
+
 // deferred_reify_eq_param_type for `method` with its others before `end`.
 // `*absent` is as for part_type.
 static ast_t* eq_param_type(deferred_reification_t* method,
@@ -4103,48 +4164,63 @@ static ast_t* eq_param_type(deferred_reification_t* method,
   deferred_other_t* run = last_run(method, end);
   pony_assert(run != NULL);
   bool of_union = run->members_of == TK_UNIONTYPE;
-  astlist_t* types = NULL;
+  size_t size = 1;
+
+  for(deferred_other_t* o = run; o != end; o = o->next)
+    size++;
+
+  // `uncovered` has the methods without a type.
+  size *= sizeof(void*);
+  ast_t** types = (ast_t**)ponyint_pool_alloc_size(size);
+  deferred_reification_t** uncovered =
+    (deferred_reification_t**)ponyint_pool_alloc_size(size);
+  size_t count = 0;
+  size_t uncovered_count = 0;
   bool none;
   type = eq_param_type(method, run, i, &none, opt);
-  bool ok = (type != NULL) || none;
+
+  // The other members of a union can cover one without a type.
+  bool cover_first = (type == NULL) && !none;
 
   if(type != NULL)
-    types = astlist_push(types, type);
+    types[count++] = type;
 
-  for(deferred_other_t* o = run; ok && (o != end); o = o->next)
+  for(deferred_other_t* o = run; o != end; o = o->next)
   {
     type = eq_param_type(o->method, NULL, i, &none, opt);
-    ok = (type != NULL) || none;
 
     if(type != NULL)
-      types = astlist_push(types, type);
+      types[count++] = type;
+    else if(!none)
+      uncovered[uncovered_count++] = o->method;
   }
 
-  ast_t* found = NULL;
+  bool cover = cover_first || (uncovered_count > 0);
+  ast_t* found = (cover && !of_union) ? NULL :
+    eq_type_for_all(types, count, of_union, opt);
 
-  for(astlist_t* a = types; ok && (found == NULL) && (a != NULL);
-    a = astlist_next(a))
+  if((found == NULL) && of_union && (count > 0))
+    found = type_intersect_all(opt, true, types, count);
+
+  bool covers = (found != NULL) && (!cover_first ||
+    solves_conflict(found, method, run, NULL, false, NULL, i, TK_UNIONTYPE,
+      opt));
+
+  for(size_t m = 0; covers && (m < uncovered_count); m++)
+    covers = solves_conflict(found, uncovered[m], NULL, NULL, false, NULL, i,
+      TK_UNIONTYPE, opt);
+
+  if(!covers)
   {
-    found = astlist_data(a);
-
-    for(astlist_t* b = types; (found != NULL) && (b != NULL);
-      b = astlist_next(b))
-    {
-      ast_t* sub = of_union ? found : astlist_data(b);
-      ast_t* super = of_union ? astlist_data(b) : found;
-
-      if(!is_subtype(sub, super, NULL, opt))
-        found = NULL;
-    }
+    ast_free_unattached(found);
+    found = NULL;
   }
 
-  for(astlist_t* a = types; a != NULL; a = astlist_next(a))
-  {
-    if(astlist_data(a) != found)
-      ast_free_unattached(astlist_data(a));
-  }
+  for(size_t a = 0; a < count; a++)
+    ast_free_unattached(types[a]);
 
-  astlist_free(types);
+  ponyint_pool_free_size(size, types);
+  ponyint_pool_free_size(size, uncovered);
   return found;
 }
 

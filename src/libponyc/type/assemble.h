@@ -100,6 +100,27 @@ ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a,
   ast_t* b);
 
 /**
+ * Whether each argument for a parameter of type `sub` fits one of type `super`,
+ * but not the other way around. A parameter gets a consumed argument, so a
+ * `C iso` parameter takes fewer arguments than a `C ref` one.
+ */
+bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
+/**
+ * The intersection of `types`, what `count` methods return, or NULL if it isn't
+ * valid. This is not the same as type_join for each two of them: two types can
+ * have no intersection while a third one leaves no value for the branch that
+ * they conflict in. It's NULL too if the types have too many branches, which
+ * doesn't depend on their order. The caller frees the intersection.
+ *
+ * With `is_eq_param`, `types` are those that eq methods take. A match only
+ * checks a value against the intersection, so one of several equivalent types
+ * is enough for a branch.
+ */
+ast_t* type_intersect_all(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+  size_t count);
+
+/**
  * Build a type that is the union of these two types.
  */
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
