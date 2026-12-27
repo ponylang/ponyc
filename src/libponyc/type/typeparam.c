@@ -772,6 +772,22 @@ typedef struct constraint_mask_memo_t
   alias_memo_t* kept[3];
 } constraint_mask_memo_t;
 
+// The answers of cap_constraint_mask_walk for references to aliases without
+// type arguments. NULL outside typeparam_kept_start and typeparam_kept_stop.
+static __pony_thread_local alias_memo_t* kept_alias_masks;
+
+void typeparam_kept_start()
+{
+  if(kept_alias_masks == NULL)
+    kept_alias_masks = alias_memo_create();
+}
+
+void typeparam_kept_stop()
+{
+  alias_memo_free(kept_alias_masks);
+  kept_alias_masks = NULL;
+}
+
 static void constraint_mask_memo_empty(constraint_mask_memo_t* memo)
 {
   memset(memo, 0, sizeof(*memo));
@@ -1053,10 +1069,20 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
 
     case TK_TYPEALIASREF:
     {
-      constraint_mask_memo_ensure(memo);
+      // The body of an alias without type arguments names no type parameter. So
+      // the same reference gives the same capabilities in each constraint.
+      alias_memo_t* answers = (ast_id(ast_childidx(type, 1)) == TK_NONE) ?
+        kept_alias_masks : NULL;
+
+      if(answers == NULL)
+      {
+        constraint_mask_memo_ensure(memo);
+        answers = memo->alias_memo;
+      }
+
       const void* known;
 
-      if(alias_memo_get(memo->alias_memo, type, &known) ||
+      if(alias_memo_get(answers, type, &known) ||
         loop_answer_get(visited, type, min_cycle_depth, &known))
         return (cap_eph_mask_t)(uintptr_t)known;
 
@@ -1076,7 +1102,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       known = (const void*)(uintptr_t)result;
 
       if(!loop_answer_put(visited, type, min_cycle_depth, sub_cycle, known))
-        alias_memo_put(memo->alias_memo, type, known);
+        alias_memo_put(answers, type, known);
 
       return result;
     }

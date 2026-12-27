@@ -26,6 +26,7 @@
 #include "../plugin/plugin.h"
 #include "../type/reify.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
@@ -757,6 +758,11 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   bool deferred_ok = (last < PASS_EXPR) || (options->limit < PASS_EXPR) ||
     flatten_check_deferred_types(options);
 
+  // The definitions of type aliases are final from here on. ast_passes_program
+  // calls typeparam_kept_stop.
+  if(is_program)
+    typeparam_kept_start();
+
   if(!visit_pass(astp, options, last, &r, PASS_EXPR, pass_pre_expr, pass_expr))
     return r && deferred_ok;
 
@@ -920,6 +926,7 @@ bool ast_passes_program(ast_t* ast, pass_opt_t* options)
   program_record_alias_answers(ast, true);
   bool ok = ast_passes(&ast, options, PASS_ALL) && c_pass(ast, options);
   program_record_alias_answers(ast, false);
+  typeparam_kept_stop();
 
   if(!ok)
     program_set_passes_failed(ast);

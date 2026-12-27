@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+
+#include <algorithm>
+
 #include <type/alias.h>
 #include <type/assemble.h>
 #include <type/cap.h>
@@ -7413,4 +7416,72 @@ TEST_F(AliasTest, CapOnUnionOfTuplesFromGenericAlias)
     "  fun b(x: (T1 val, U8)): B ref => x\n";
 
   TEST_COMPILE(src);
+}
+
+// A call on a union compares the signatures of its members' methods. For
+// generic methods, that needs the capabilities that the constraints allow.
+TEST_F(AliasTest, CallsOfGenericMethodsOnAUnionTakeLittleWork)
+{
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    std::string src =
+      "type Num is (N0 | N1 | N2 | N3)\n"
+      "trait val R[A: R[A] val]\n"
+      "  new val from[B: (Num & R[B] val)](a: B)\n";
+
+    for(int n = 0; n < 4; n++)
+    {
+      std::string name = "N" + std::to_string(n);
+      src += "primitive " + name + " is R[" + name + "]\n"
+        "  new from[B: (Num & R[B] val)](a: B) => None\n";
+    }
+
+    src += "primitive P\n"
+      "  fun f[A: (Num & R[A] val)](n: N0) =>\n";
+
+    for(int n = 0; n < 10 * (i + 1); n++)
+      src += "    A.from[N0](n)\n";
+
+    size_t before = typealias_unfold_count();
+    DO(test_compile(src.c_str(), "expr"));
+    work[i] = typealias_unfold_count() - before;
+  }
+
+  // If each signature that is compared unfolds the alias again, the 10 more
+  // calls need more than 1,200 unfolds.
+  ASSERT_LT(work[1] - work[0], (size_t)600);
+}
+
+// The capability on the reference to an alias counts, not only the alias. With
+// the answer for `A1 val` or `A1 tag` in place of the one for `A1 ref`, `Tref`
+// isn't a subtype of `Iref`. A wrong answer can still fit in one order.
+TEST_F(AliasTest, OneAliasWithSeveralCapabilitiesInConstraints)
+{
+  std::vector<std::string> caps = {"val", "box", "ref", "tag"};
+  std::string decls =
+    "class C1\n"
+    "class C2\n"
+    "type A1 is (C1 | C2)\n";
+
+  for(const std::string& cap : caps)
+    decls += "trait T" + cap + "\n"
+      "  fun f[X: A1 " + cap + "](x: X): X\n"
+      "interface I" + cap + "\n"
+      "  fun f[X: A1 " + cap + "](x: X): Any " + cap + "\n";
+
+  for(int order = 0; order < 2; order++)
+  {
+    std::string src = decls + "primitive P\n";
+
+    for(const std::string& cap : caps)
+      src += "  fun m" + cap + "(t: T" + cap + "): I" + cap + " => t\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+    std::reverse(caps.begin(), caps.end());
+  }
 }
