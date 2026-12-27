@@ -760,13 +760,13 @@ static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m)
   ast_t* lhs = ast_child(call);
 
   // `called_on` has the union's member too.
-  bool in_union = astlist_next(m->called_on) != NULL;
+  bool in_union = m->called_on->next != NULL;
   ast_t* fun = deferred_reify_method_def(m->reify, m->method, opt);
   bool ok = false;
 
-  for(astlist_t* t = m->called_on; !ok && (t != NULL); t = astlist_next(t))
+  for(called_on_t* t = m->called_on; !ok && (t != NULL); t = t->next)
   {
-    ast_t* type = astlist_data(t);
+    ast_t* type = called_on_type(t, opt);
     ast_t* r_type = called_receiver_type(opt, lhs, type);
 
     ok = (r_type == NULL) || (in_union ?
@@ -776,6 +776,9 @@ static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m)
 
     if(r_type != type)
       ast_free_unattached(r_type);
+
+    if(type != t->type)
+      ast_free_unattached(type);
   }
 
   ast_free_unattached(fun);

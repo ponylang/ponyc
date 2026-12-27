@@ -465,6 +465,22 @@ TEST_F(IsectCallTest, NamedArgumentOnRepeatedTypes)
     call).c_str());
 }
 
+TEST_F(IsectCallTest, NamedArgumentOnRepeatedAliasesThroughAViewpoint)
+{
+  // A level without its aliases, which is how an arrow sees it, has twice the
+  // members of the level below.
+  for(const char* view : {"box->", "this->", "ref->"})
+  {
+    TEST_COMPILE(("interface A\n  fun a(x: U8)\n"
+      "interface B\n  fun a(x: U8)\n"
+      "interface C\n  fun a(x: U8)\n" +
+      repeated_types("type ", " is ", "\n", "(A ref | B ref)",
+        "(% & (% | C ref))", 20) +
+      "\nprimitive P\n  fun f[X: T20](x: " + view +
+      "X) => x.a(where x = 1)\n").c_str());
+  }
+}
+
 // The type parameters A0 and B0 up to A<depth> and B<depth>. From A1 and B1 on,
 // each is a union of both type parameters of the level below.
 static std::string repeated_unions(const char* a, const char* b, int depth)
@@ -492,6 +508,27 @@ TEST_F(IsectCallTest, CallOnRepeatedUnions)
       repeated_unions("C ref", "D ref", 40) + "](x: A40) => " + call +
       "\n").c_str());
   }
+}
+
+TEST_F(IsectCallTest, NamedArgumentOnRepeatedUnions)
+{
+  TEST_COMPILE((std::string(repeated_members) + "primitive P\n  fun f[" +
+    repeated_unions("(C ref | D ref)", "(D ref | C ref)", 40) +
+    "](x: A40) => x.a(where y = 2, x = 1)\n").c_str());
+}
+
+TEST_F(IsectCallTest, NamedArgumentOnTypeParametersThatNameTheTwoBefore)
+{
+  std::string src = std::string(repeated_members) +
+    "primitive P\n  fun f[A0: (C ref | D ref), A1: (A0 | E ref)";
+
+  for(int i = 2; i <= 20; i++)
+  {
+    src += ", A" + std::to_string(i) + ": (A" + std::to_string(i - 1) +
+      " & (A" + std::to_string(i - 2) + " | E ref))";
+  }
+
+  TEST_COMPILE((src + "](x: A20) => x.a(where y = 2, x = 1)\n").c_str());
 }
 
 TEST_F(IsectCallTest, NamedArgumentOnTwoAliasesThatShareMembers)

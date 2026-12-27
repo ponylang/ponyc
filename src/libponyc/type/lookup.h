@@ -67,6 +67,20 @@ deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,
 astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   deferred_reification_t* fun, ast_t* typeargs);
 
+// A type that a call runs a method on. If `view` isn't NULL, it's an arrow, and
+// the type is `type` as the left side of that arrow sees it. called_on_type
+// gives that type. It writes out the aliases in `type`, so the result can be
+// exponentially larger than `type`.
+typedef struct called_on_t
+{
+  ast_t* type;
+  ast_t* view;
+  struct called_on_t* next;
+} called_on_t;
+
+// Unattached, unless it's `on->type` itself.
+ast_t* called_on_type(called_on_t* on, pass_opt_t* opt);
+
 // A method that a lookup finds. `called_on` lists the types that a call runs it
 // on: the whole receiver, and each union member around the method, with the
 // capability that the member has there. A receiver that satisfies the method's
@@ -79,14 +93,15 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 // cases, it has the capability from lookup_this_cap if that isn't TK_NONE.
 // `reify` has no type arguments for the method's own type parameters.
 //
-// A list can have a method more than once. A later entry then leaves out the
-// types in `called_on` that an earlier entry of the same method has, and there
-// is no later entry if that leaves none.
+// A list can have a method more than once. A later entry then leaves out what
+// `called_on` has in an earlier entry of the same method, and there is no later
+// entry if that leaves nothing. Two of those with a different `type` or `view`
+// count as different, even if called_on_type gives the same type.
 typedef struct found_method_t
 {
   ast_t* method;
   deferred_reification_t* reify;
-  astlist_t* called_on;
+  called_on_t* called_on;
   struct found_method_t* next;
 } found_method_t;
 
