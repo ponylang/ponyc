@@ -740,6 +740,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix slow type checking of type aliases that nest through tuples ([PR #9061](https://github.com/ponylang/ponyc/pull/9061))
 - Fix certificates being accepted for the wrong host because of how their common name is stored ([PR #9067](https://github.com/ponylang/ponyc/pull/9067))
 - Fix a compiler crash with a default type argument and a class that has one too ([PR #9070](https://github.com/ponylang/ponyc/pull/9070))
+- Fix valid code rejected in an `iftype` when a constraint names the tested type parameter ([PR #9072](https://github.com/ponylang/ponyc/pull/9072))
 
 ### Added
 
