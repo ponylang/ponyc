@@ -42,6 +42,10 @@ Moves values through a generic `Stack` and `Collect` that have the capability se
 
 Uses a capability set without a type in constraints and in an `iftype` condition. A `Mailbox[A: #send]` holds a value that you can send to another actor, including a `\nosupertype\` class, which `Any #send` rejects. A `Label[A: (Stringable #read & #share)]` combines a type with a set. `Broadcast` has the condition `iftype A <: #share`, so the program sends a `String val` to two mailboxes, and a `Secret iso` to only one.
 
+### [optional-arguments](language-features/optional-arguments/)
+
+Uses a method with an optional argument where an interface has a shorter one. `_Friendly.greet` has a second parameter with a default argument, and `_Friendly` is still a `_Greeter`, whose `greet` takes only a name. Also calls `greet` on a union of two types whose methods take a different number of arguments.
+
 ### [noalloc](language-features/noalloc/)
 
 Uses the `\noalloc\` annotation on methods to guarantee they perform no heap allocation. A trait declares `\noalloc\` on `score()`, and two implementing classes provide `\noalloc\` implementations whose bodies contain no heap allocation.

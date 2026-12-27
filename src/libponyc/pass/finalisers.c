@@ -491,23 +491,36 @@ static ast_t* omitting_body(ast_t* fun, size_t index, final_check_t* check)
 }
 
 // The FINAL_* flags for running the default arguments of `fun` that a call
-// needs. `positional` is the call's arguments, or NULL if there is no call. The
-// rest is as for check_code_send.
-static int check_omitted_send(pass_opt_t* opt, ast_t* fun, ast_t* positional,
+// needs. `args` is the arguments of the call, a TK_NONE if it has none. A call
+// can have fewer arguments than `fun` has parameters. For a match that calls
+// eq, `args` is the pattern, and the only argument is the value that's matched.
+// `args` is NULL if there is no call. The rest is as for check_code_send.
+static int check_omitted_send(pass_opt_t* opt, ast_t* fun, ast_t* args,
   ast_t* type, ast_t* typeargs, final_check_t* check)
 {
+  if(args == NULL)
+    return FINAL_NO_SEND;
+
   int r = FINAL_NO_SEND;
-  ast_t* arg = (positional != NULL) ? ast_child(positional) : NULL;
+  bool of_call = (ast_id(args) == TK_POSITIONALARGS) ||
+    (ast_id(args) == TK_NONE);
+  ast_t* arg = of_call ? ast_child(args) : NULL;
   ast_t* param = ast_child(ast_childidx(fun, 3));
 
-  for(; (arg != NULL) && (param != NULL);
-    arg = ast_sibling(arg), param = ast_sibling(param))
+  if(!of_call && (param != NULL))
+    param = ast_sibling(param);
+
+  for(; param != NULL; param = ast_sibling(param))
   {
     ast_t* def_arg = ast_childidx(param, 2);
+    bool omitted = (arg == NULL) || (ast_id(arg) == TK_OMITTEDARG);
+
+    if(arg != NULL)
+      arg = ast_sibling(arg);
 
     // In a branch that never runs for these type arguments, the method can have
     // no default argument.
-    if((ast_id(arg) != TK_OMITTEDARG) || (ast_id(def_arg) == TK_NONE))
+    if(!omitted || (ast_id(def_arg) == TK_NONE))
       continue;
 
     // The lambda of a partial application passes the omitted argument on to the
@@ -539,9 +552,9 @@ static void mark_send(ast_t* ast, int r, const final_check_t* check,
 
 // The FINAL_* flags for running the method `name` with the type arguments
 // `typeargs` on a receiver of type `type`, which is_known() accepts.
-// `positional` is the arguments of the call, or NULL if there is none.
+// `args` is as for check_omitted_send.
 static int check_named_method_send(pass_opt_t* opt, ast_t* type,
-  const char* name, ast_t* typeargs, ast_t* positional, final_check_t* check)
+  const char* name, ast_t* typeargs, ast_t* args, final_check_t* check)
 {
   // Use lookup_try to resolve the method, which handles inherited methods
   // from the provides chain. ast_get only searches the entity's own scope.
@@ -564,7 +577,7 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   {
     ast_t* fun = astlist_data(p);
     r |= check_method_send(opt, fun, run_type, typeargs, check);
-    r |= check_omitted_send(opt, fun, positional, run_type, typeargs, check);
+    r |= check_omitted_send(opt, fun, args, run_type, typeargs, check);
   }
 
   astlist_free(methods);
@@ -984,10 +997,10 @@ static target_status_t collect_concrete_targets(target_collect_ctx_t* ctx,
 }
 
 // The FINAL_* flags for running the method `name` with the type arguments
-// `typeargs` on a receiver of type `type`. `positional` is as for
-// check_named_method_send.
+// `typeargs` on a receiver of type `type`. `args` is as for
+// check_omitted_send.
 static int check_receiver_send(pass_opt_t* opt, ast_t* type, const char* name,
-  ast_t* typeargs, ast_t* positional, final_check_t* check)
+  ast_t* typeargs, ast_t* args, final_check_t* check)
 {
   target_collect_ctx_t ctx = {opt, NULL, NULL};
   astlist_t* targets = NULL;
@@ -1008,8 +1021,8 @@ static int check_receiver_send(pass_opt_t* opt, ast_t* type, const char* name,
   for(astlist_t* p = targets; p != NULL; p = astlist_next(p))
   {
     check->stopped = was_stopped;
-    r |= check_named_method_send(opt, astlist_data(p), name, typeargs,
-      positional, check);
+    r |= check_named_method_send(opt, astlist_data(p), name, typeargs, args,
+      check);
     any_stopped |= check->stopped;
   }
 
@@ -1022,7 +1035,7 @@ static bool check_pattern_send(ast_t* pattern, void* arg)
 {
   case_send_ctx_t* c = (case_send_ctx_t*)arg;
   c->result |= check_receiver_send(c->opt, ast_type(pattern),
-    stringtab(c->opt->strtab, "eq"), NULL, NULL, c->check);
+    stringtab(c->opt->strtab, "eq"), NULL, pattern, c->check);
   return true;
 }
 

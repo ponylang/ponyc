@@ -4339,41 +4339,15 @@ static void add_opaque(query_t* q, ast_t* root)
 
 // Whether method `sub` can satisfy method `super` by these checks, which
 // compare no types: method_shape_compatible's, method_defaults_compatible's,
-// method_receiver_compatible's, the number of parameters and partiality.
-// `\noalloc\` isn't compared: leaving out a check can only turn a NO into a
-// MAYBE. Reifying a method doesn't change the result.
-//
-// A sub method can have more parameters than a non-bare interface method when
-// each extra trailing parameter has a default other than `__loc`. The
-// language design allows that, but subtype.c rejects it until
-// ponylang/ponyc#4073 is fixed. The engine accepts it on purpose: a MAYBE
-// where subtype.c gives NO is sound, and stays right after that fix.
+// method_receiver_compatible's and partiality. `\noalloc\` isn't compared:
+// leaving out a check can only turn a NO into a MAYBE. Reifying a method
+// doesn't change the result.
 static bool method_shape_ok(ast_t* sub, ast_t* super)
 {
-  if(!method_shape_compatible(sub, super, false, NULL) ||
+  if(!method_shape_compatible(sub, super, true, NULL) ||
     !method_defaults_compatible(sub, super, NULL) ||
     !method_receiver_compatible(sub, super))
     return false;
-
-  ast_t* sub_params = ast_childidx(sub, 3);
-  size_t sub_count = ast_childcount(sub_params);
-  size_t super_count = ast_childcount(ast_childidx(super, 3));
-
-  if(sub_count < super_count)
-    return false;
-
-  if(sub_count > super_count)
-  {
-    if(ast_id(ast_child(super)) == TK_AT)
-      return false;
-
-    for(ast_t* p = ast_childidx(sub_params, super_count); p != NULL;
-      p = ast_sibling(p))
-    {
-      if(param_default_kind(p) != DEFAULT_CALLEE)
-        return false;
-    }
-  }
 
   // A NO here holds only while subtype.c's is_reified_fun_sub_fun has the
   // same rule for partiality.

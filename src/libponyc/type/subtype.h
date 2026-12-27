@@ -302,12 +302,12 @@ void subtype_count_work(bool on);
 /**
  * Whether method `sub` passes these checks for a subtype of method `super`:
  * the same name, a constructor only against a constructor, the same number
- * of type parameters, the same number of parameters when `same_param_count`
- * is true, and the same bareness. Other checks that don't look at types, such
+ * of type parameters, method_arity_compatible when `check_arity` is true, and
+ * the same bareness. Other checks that don't look at types, such
  * as partiality and `\noalloc\`, aren't among them. Adds a frame to `errorf`
  * for the first check that fails.
  */
-bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
+bool method_shape_compatible(ast_t* sub, ast_t* super, bool check_arity,
   errorframe_t* errorf);
 
 /**
@@ -317,6 +317,14 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
  * object that it makes.
  */
 bool method_receiver_compatible(ast_t* sub, ast_t* super);
+
+/**
+ * Whether `sub` can run for a call that has an argument for each parameter of
+ * `super`. If neither is bare, `sub` can have more parameters. The call omits
+ * the arguments for those, so each one needs a default argument other than
+ * `__loc`. Adds a frame to `errorf` for the first check that fails.
+ */
+bool method_arity_compatible(ast_t* sub, ast_t* super, errorframe_t* errorf);
 
 /** How a call gets the argument for a parameter that it omits. */
 typedef enum

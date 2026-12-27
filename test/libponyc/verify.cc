@@ -46648,6 +46648,9 @@ TEST_F(VerifyTest, EqOfPatternWhileFieldIsConsumed)
     // In an earlier target of the assignment that has the consume.
     {"(Make(match this | this => true else false end).n, c) ="
       " (U8(1), consume c)", CANT_COMPARE("c")},
+    // In a default argument of the eq method.
+    {"c = match (consume c, by_default) | (let x: Cell iso, by_default) =>"
+      " consume x else recover iso Cell end end", CANT_COMPARE("c")},
     // Any class can be an Eq.
     {"c = match (consume c, any) | (let x: Cell iso, any) => consume x"
       " else recover iso Cell end end",
@@ -46656,7 +46659,9 @@ TEST_F(VerifyTest, EqOfPatternWhileFieldIsConsumed)
     {"c = match (consume c, U8(1)) | (let x: Cell iso, 1) => consume x"
       " else recover iso Cell end end", NULL},
     {"c = match (consume c, pure) | (let x: Cell iso, pure) => consume x"
-      " else recover iso Cell end end", NULL}};
+      " else recover iso Cell end end", NULL},
+    {"c = match (consume c, pure_default) | (let x: Cell iso, pure_default) =>"
+      " consume x else recover iso Cell end end", NULL}};
 
   for(auto& c : cases)
   {
@@ -46671,6 +46676,14 @@ TEST_F(VerifyTest, EqOfPatternWhileFieldIsConsumed)
       "  let h: Holder\n"
       "  new create(h': Holder) => h = h'\n"
       "  fun eq(that: Uses box): Bool => h.c is h.c\n"
+      "primitive Look\n"
+      "  fun apply(h: Holder): Bool => h.c is h.c\n"
+      "class ByDefault\n"
+      "  new create() => None\n"
+      "  fun eq(that: ByDefault box, b: Bool = Look(Holder)): Bool => b\n"
+      "class PureDefault\n"
+      "  new create() => None\n"
+      "  fun eq(that: PureDefault box, b: Bool = true): Bool => b\n"
       "class Num\n"
       "  var n: U8 = 0\n"
       "primitive Make\n"
@@ -46679,7 +46692,8 @@ TEST_F(VerifyTest, EqOfPatternWhileFieldIsConsumed)
       "  var c: Cell iso = recover iso Cell end\n"
       "  fun eq(that: Holder box): Bool => c is that.c\n"
       "  fun compares(): Bool => match this | this => true else false end\n"
-      "  fun ref f(any: Eq, uses: Uses, pure: Pure) =>\n"
+      "  fun ref f(any: Eq, uses: Uses, pure: Pure, by_default: ByDefault,\n"
+      "    pure_default: PureDefault) =>\n"
       "    ") + c.text + "\n";
     SCOPED_TRACE(src);
     TearDown();

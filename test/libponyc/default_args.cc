@@ -1070,12 +1070,11 @@ TEST_F(DefaultArgsTest, PartialApplicationOfIntersectionWithTwoKindsOfDefault)
 
 TEST_F(DefaultArgsTest, PartialApplicationWithLocationOfAnotherType)
 {
-  // The two methods take a different number of arguments, so the lambda has the
-  // parameters of the first one. A location doesn't fit in a String, so then
-  // the lambda needs the argument.
-  struct { const char* type; const char* arg; bool ok; } cases[] = {
-    {"(T & V)", "\"s\"", true}, {"(T & V)", "", false},
-    {"(V & T)", "", true}};
+  // The lambda has the parameters of the longer method. The first one takes
+  // what either method takes, so a location fits in it.
+  struct { const char* type; const char* arg; } cases[] = {
+    {"(T & V)", "\"s\""}, {"(T & V)", ""}, {"(V & T)", "\"s\""},
+    {"(V & T)", ""}};
 
   for(auto& c : cases)
   {
@@ -1093,12 +1092,7 @@ TEST_F(DefaultArgsTest, PartialApplicationWithLocationOfAnotherType)
       "    let g = u~f()\n"
       "    g(" + c.arg + ")";
 
-    if(c.ok)
-    {
-      TEST_COMPILE(src.c_str());
-    } else {
-      TEST_ERRORS_1(src.c_str(), "not enough arguments");
-    }
+    TEST_COMPILE(src.c_str());
   }
 }
 
@@ -1180,6 +1174,355 @@ TEST_F(DefaultArgsTest, PartialApplicationOfBareSpecializationInIftype)
       TEST_ERRORS_1(src.c_str(), "not enough arguments");
     } else {
       TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// The test builtin has no SourceLoc.
+static const char* source_loc =
+  "interface val SourceLoc\n"
+  "  fun file(): String\n"
+  "  fun type_name(): String\n"
+  "  fun method_name(): String\n"
+  "  fun line(): USize\n"
+  "  fun pos(): USize\n";
+
+TEST_F(DefaultArgsTest, MethodWithMoreParametersAsShorterMethod)
+{
+  // The default arguments of up to two parameters: none, a value or `__loc`.
+  const char* defaults[] = {"", " = 0", " = __loc"};
+  const char* types[] = {"U8", "U8", "SourceLoc"};
+
+  for(bool bare : {false, true})
+  {
+    for(int super_count = 0; super_count < 3; super_count++)
+    {
+      for(int sub_count = 0; sub_count < 3; sub_count++)
+      {
+        for(int kinds = 0; kinds < 9; kinds++)
+        {
+          int kind[] = {kinds % 3, kinds / 3};
+          std::string sub_params;
+          std::string super_params;
+          bool fits = (sub_count == super_count) ||
+            ((sub_count > super_count) && !bare);
+
+          for(int i = 0; i < 2; i++)
+          {
+            std::string param = std::string(i == 0 ? "" : ", ") +
+              (i == 0 ? "a: " : "b: ") + types[kind[i]];
+
+            if(i < super_count)
+              super_params += param;
+
+            if(i < sub_count)
+              sub_params += param + defaults[kind[i]];
+
+            if((i >= super_count) && (i < sub_count) && (kind[i] != 1))
+              fits = false;
+          }
+
+          std::string at = bare ? "@" : "";
+          std::string src = std::string(source_loc) +
+            "interface val I\n"
+            "  fun " + at + "f(" + super_params + ")\n"
+            "class val C\n"
+            "  fun " + at + "f(" + sub_params + ") => None\n"
+            "primitive P\n"
+            "  fun apply(c: C): I => c";
+
+          SCOPED_TRACE(src);
+          TearDown();
+          SetUp();
+
+          if(fits)
+          {
+            TEST_COMPILE(src.c_str());
+          } else {
+            TEST_ERRORS_1(src.c_str(),
+              "function body isn't the result type");
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, MethodWithMoreParametersNeedsDefaultArgument)
+{
+  std::string src = std::string(source_loc) +
+    "interface val I\n"
+    "  fun f(a: U8)\n"
+    "class val C\n"
+    "  fun f(a: U8, b: U8) => None\n"
+    "class val D\n"
+    "  fun f(a: U8, b: SourceLoc = __loc) => None\n"
+    "primitive P\n"
+    "  fun c(x: C) => let i: I = x\n"
+    "  fun d(x: D) => let i: I = x";
+
+  const char* errs[] = {"right side must be a subtype of left side",
+    "right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  bool c = false;
+  bool d = false;
+
+  for(; e != NULL; e = e->next)
+  {
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      c = c || (strcmp(f->msg, "parameter b needs a default argument") == 0);
+      d = d || (strcmp(f->msg,
+        "parameter b needs a default argument other than __loc") == 0);
+    }
+  }
+
+  ASSERT_TRUE(c);
+  ASSERT_TRUE(d);
+}
+
+TEST_F(DefaultArgsTest, CallOnUnionWithMethodsOfDifferentLengths)
+{
+  const char* later = "not enough arguments: a member of the receiver's type "
+    "needs one that another member doesn't take";
+  const char* location = "can't call this method: a member of the receiver's "
+    "type has a parameter with the default __loc that another member doesn't "
+    "have";
+  const char* partial = "can't partially apply 'f': it takes more arguments in "
+    "some members of the receiver's type than in others";
+
+  struct { const char* params; const char* call; const char* error; } cases[] =
+  {
+    {"a: U8, b: U8 = 0", "u.f(1)", NULL},
+    {"a: U8, b: U8", "u.f(1)", later},
+    {"a: U8, b: U8 = 0, c: U8", "u.f(1)", later},
+    {"a: U8, b: SourceLoc = __loc", "u.f(1)", location},
+    {"a: U8, b: U8 = 0", "u.f(1, 2)", "too many arguments"},
+    {"a: U8, b: U8 = 0", "u.f(1 where b = 2)", "not a parameter name"},
+    {"a: U8, b: U8 = 0", "u~f()", partial},
+    {"a: U8, b: U8 = 0", "u~f(1)", partial}
+  };
+
+  for(auto& c : cases)
+  {
+    for(const char* type : {"(A | B)", "(B | A)"})
+    {
+      std::string src = std::string(source_loc) +
+        "class val A\n"
+        "  fun f(a: U8) => None\n"
+        "class val B\n"
+        "  fun f(" + c.params + ") => None\n"
+        "primitive P\n"
+        "  fun apply(u: " + type + ") => " + c.call;
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationOnUnionWithMethodsOfDifferentLengths)
+{
+  // The shortest method has no parameters. In the second union, J2's method has
+  // none, and the types of the other two can't be combined.
+  const char* src =
+    "interface val J1\n"
+    "  fun f(x: String): String\n"
+    "interface val J2\n"
+    "  fun f(): String ?\n"
+    "class val A\n"
+    "  fun f(): U8 => 1\n"
+    "class val B\n"
+    "  fun f(x: U8 = 2): U8 => x\n"
+    "class val C\n"
+    "  fun f(x: U32 = 1): String => \"\"\n"
+    "primitive P\n"
+    "  fun one(u: (A | B)) => u~f()\n"
+    "  fun two(u: ((J1 & J2) | C)) => u~f()";
+
+  const char* errs[] = {"can't partially apply 'f'",
+    "can't partially apply 'f'", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(DefaultArgsTest, PatternWithDefaultsOfBareEqAndLocation)
+{
+  // A match has no location for eq. A bare eq can use its own default argument,
+  // but it isn't a shorter bare function.
+  std::string prelude = std::string(source_loc) +
+    "class val C\n"
+    "class val L\n"
+    "  fun eq(that: C box, l: SourceLoc = __loc): Bool => true\n"
+    "class val B\n"
+    "  fun @eq(that: C box, more: U8 = 1): Bool => true\n"
+    "interface val Short\n"
+    "  fun @eq(that: C box): Bool\n"
+    "primitive P\n";
+  const char* match = ", c: C): Bool =>\n"
+    "    match c\n"
+    "    | p => true\n"
+    "    else\n"
+    "      false\n"
+    "    end";
+
+  TEST_COMPILE((prelude + "  fun apply(p: B" + match).c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((prelude + "  fun apply(p: L" + match).c_str(),
+    "eq must take a single argument when pattern matching");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((prelude + "  fun apply(b: B) => let s: Short = b").c_str(),
+    "right side must be a subtype of left side");
+}
+
+TEST_F(DefaultArgsTest, BareMethodsOfDifferentLengthsInUnion)
+{
+  // A bare function has no version without its last parameters.
+  for(const char* type : {"(A | B)", "(B | A)"})
+  {
+    for(const char* call : {"u.f(1)", "u~f(1)"})
+    {
+      std::string src = std::string(
+        "class val A\n"
+        "  fun @f(a: U8): None => None\n"
+        "class val B\n"
+        "  fun @f(a: U8, b: U8 = 0): None => None\n"
+        "primitive P\n"
+        "  fun apply(u: ") + type + ") => " + call;
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "a member of the union type has an "
+        "incompatible method signature");
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, PatternWithEqThatNeedsAnotherArgument)
+{
+  for(const char* def : {" = true", ""})
+  {
+    for(const char* type : {"(C | D)", "(D | C)", "D"})
+    {
+      std::string src = std::string(
+        "class val C\n"
+        "  fun eq(that: C box): Bool => true\n"
+        "class val D\n"
+        "  fun eq(that: C box, strict: Bool") + def + "): Bool => strict\n"
+        "primitive P\n"
+        "  fun apply(p: " + type + ", c: C): Bool =>\n"
+        "    match c\n"
+        "    | p => true\n"
+        "    else\n"
+        "      false\n"
+        "    end";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(def[0] != '\0')
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "eq must take a single argument when pattern matching");
+      }
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, FinalWithExtraDefaultArgumentThatSends)
+{
+  for(bool sends : {false, true})
+  {
+    SCOPED_TRACE(sends);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "actor Other\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  fun f(x: Any tag = ") + (sends ? "Other" : "None") + ") => None\n"
+      "interface Short\n"
+      "  fun f()\n"
+      "primitive Run\n"
+      "  fun go[A: Short box](a: A) => a.f()\n"
+      "class Holder\n"
+      "  fun _final() => Run.go[C box](C)";
+
+    if(sends)
+    {
+      const char* errs[] = {"_final cannot create actors or send messages",
+        NULL};
+      DO(test_expected_errors(src.c_str(), "final", errs));
+    } else {
+      DO(test_compile(src.c_str(), "final"));
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, ConsumedFieldInExtraDefaultArgument)
+{
+  // The default argument of a behaviour runs before the message is sent.
+  for(bool sends : {false, true})
+  {
+    for(bool uses : {false, true})
+    {
+      SCOPED_TRACE(std::string(sends ? "be" : "fun") + (uses ? " uses" : ""));
+      TearDown();
+      SetUp();
+      std::string method = sends ? "be" : "fun";
+      std::string src = std::string(
+        "class iso K\n"
+        "primitive Sink\n"
+        "  fun apply(k: K iso) => None\n"
+        "primitive W\n"
+        "  fun w(c: C): U8 => c.a = K; 1\n") +
+        (sends ? "actor" : "class") + " D\n"
+        "  new create() => None\n"
+        "  " + method + " f(x: U8 = " + (uses ? "W.w(C)" : "1") + ") => None\n"
+        "interface tag Short\n"
+        "  " + method + " tag f()\n"
+        "primitive P\n"
+        "  fun go[A: Short tag](d: A) => d.f()\n"
+        "class C\n"
+        "  var a: K iso\n"
+        "  new create() => a = K\n"
+        "  fun ref run(d: D tag) =>\n"
+        "    a = (Sink(consume a); P.go[D tag](d); K)";
+
+      size_t at = src.find("be tag");
+
+      if(at != std::string::npos)
+        src.replace(at, 6, "be");
+
+      at = src.find("  fun f(x");
+
+      if(at != std::string::npos)
+        src.replace(at, 6, "  fun tag ");
+
+      if(uses)
+      {
+        TEST_ERRORS_1(src.c_str(), "can't call 'go' while 'a' is consumed");
+      } else {
+        TEST_COMPILE(src.c_str());
+      }
     }
   }
 }

@@ -688,7 +688,9 @@ static bool is_boxed_mismatch(reach_type_t* param, reach_type_t* sub_param)
 static bool has_boxed_param_mismatch(reach_method_t* m,
   reach_method_t* m_sub)
 {
-  pony_assert(m->param_count == m_sub->param_count);
+  // The forwarding method evaluates the arguments that m doesn't have.
+  if(m->param_count != m_sub->param_count)
+    return true;
 
   for(size_t i = 0; i < m->param_count; i++)
   {
@@ -1652,12 +1654,14 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
   for(size_t i = 0; i < m->param_count; i++)
   {
     // An omitted argument's value has the parameter's type.
-    arg_types[i] = (ast_id(arg_ast) == TK_OMITTEDARG) ?
-      ast_dup(m->params[i].ast) :
+    bool omitted = (arg_ast == NULL) || (ast_id(arg_ast) == TK_OMITTEDARG);
+    arg_types[i] = omitted ? ast_dup(m->params[i].ast) :
       deferred_reify(reify, ast_type(arg_ast), c->opt);
     cast_args[i+1] = gen_assign_cast(c, param_types[i+3], args[i+1],
       arg_types[i]);
-    arg_ast = ast_sibling(arg_ast);
+
+    if(arg_ast != NULL)
+      arg_ast = ast_sibling(arg_ast);
   }
 
   LLVMValueRef msg_args[5];
@@ -2089,8 +2093,12 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     vcr_active = mutate_vcr_begin(c, ast, &vcr_skip, &vcr_merge);
   }
 
-  size_t param_count = ast_childcount(positional);
-  pony_assert(m->conflict || m->omits || (param_count == m->param_count));
+  // The call can have fewer arguments than `m` has parameters, or more if `m`
+  // omits some.
+  size_t given_count = ast_childcount(positional);
+  pony_assert(m->conflict || m->omits || (given_count <= m->param_count));
+  size_t param_count = (given_count > m->param_count) ? given_count :
+    m->param_count;
 
   size_t count = param_count + 1;
   size_t buf_size = count * sizeof(void*);
@@ -2103,6 +2111,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   if(param_count > 0)
   {
     arg_nodes = (ast_t**)ponyint_pool_alloc_size(arg_nodes_size);
+    memset(arg_nodes, 0, arg_nodes_size);
     size_t idx = 0;
 
     for(ast_t* arg = ast_child(positional); arg != NULL;
@@ -2141,7 +2150,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       goto abort_call;
 
     // Never push c->gc_arguments here: the receiver is already live.
-    status = gen_call_provided_args(c, ast, arg_nodes, param_count, args,
+    status = gen_call_provided_args(c, ast, arg_nodes, given_count, args,
       false);
     if(status != CALL_EVAL_OK)
       goto abort_call;
@@ -2181,7 +2190,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     {
       pony_assert(ast_id(named) == TK_NONE);
 
-      status = gen_call_provided_args(c, ast, arg_nodes, param_count, args,
+      status = gen_call_provided_args(c, ast, arg_nodes, given_count, args,
         true);
       if(status != CALL_EVAL_OK)
         goto abort_call;
@@ -2223,7 +2232,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     if(args[idx + 1] != NULL)
       continue;
 
-    if(ast_id(arg_nodes[idx]) == TK_OMITTEDARG)
+    if((arg_nodes[idx] == NULL) || (ast_id(arg_nodes[idx]) == TK_OMITTEDARG))
     {
       // If `m` omits the argument too, the method that has the default argument
       // evaluates it.
@@ -2370,6 +2379,10 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       arg = ast_sibling(arg);
       i++;
     }
+
+    // The default arguments after the call's own arguments.
+    if(!m->omits)
+      i = (int)m->param_count + 1;
 
     uintptr_t arg_offset = 0;
     if(bare)
@@ -2615,7 +2628,8 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   // LLVMGlobalGetValueType only returns a meaningful type for globals.
   LLVMTypeRef func_type = ((compile_method_t*)m->c_method)->func_type;
 
-  LLVMValueRef args[2];
+  size_t args_size = (m->param_count + 1) * sizeof(LLVMValueRef);
+  LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(args_size);
   args[0] = l_value;
   args[1] = gen_assign_cast(c,
     ((compile_type_t*)m->params[0].type->c_type)->use_type, r_value, r_type);
@@ -2624,8 +2638,16 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   bool bare = m->cap == TK_AT;
 
   codegen_debugloc(c, pattern);
+
+  // Like a call, this evaluates the default arguments of a method that has more
+  // parameters than the pattern has arguments.
+  for(size_t i = 1; i < m->param_count; i++)
+    args[i + 1] = gencall_default_arg(c, t, m, i);
+
+  unsigned int count = (unsigned int)m->param_count + (bare ? 0 : 1);
   LLVMValueRef result = codegen_call(c, func_type, func,
-    bare ? &args[1] : args, bare ? 1 : 2, !bare);
+    bare ? &args[1] : args, count, !bare);
+  ponyint_pool_free_size(args_size, args);
   mark_virtual_call(c, t, m, c->str_eq, func, result);
 
   if(bare)

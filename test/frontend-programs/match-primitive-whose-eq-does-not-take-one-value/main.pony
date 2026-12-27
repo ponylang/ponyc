@@ -4,8 +4,8 @@ primitive Zero
   fun ne(): Bool => false
 
 primitive Two
-  fun eq(that: Two, more: U8 = 0): Bool => this is that
-  fun ne(that: Two, more: U8 = 0): Bool => not eq(that)
+  fun eq(that: Two, more: U8): Bool => this is that
+  fun ne(that: Two, more: U8): Bool => not eq(that, more)
 
 actor Main
   new create(env: Env) =>

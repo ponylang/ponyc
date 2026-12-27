@@ -750,8 +750,28 @@ static bool check_param_default(consumed_field_t* f, pass_opt_t* opt,
 // Passed for a parameter's index to check a method's body.
 #define METHOD_BODY ((size_t)-1)
 
-// Checks the body of `method` if `param` is METHOD_BODY, and otherwise its
-// default argument for the parameter at that index.
+// Passed to check the body of an eq that a match runs. Its only argument is the
+// value that's matched.
+#define PATTERN_EQ_BODY ((size_t)-2)
+
+// The number of arguments in the call whose method reference is `method_ref`.
+// SIZE_MAX if it isn't part of a call, such as in an `addressof`.
+static size_t argument_count(ast_t* method_ref)
+{
+  ast_t* call = ast_parent(method_ref);
+
+  if((call == NULL) || (ast_id(call) != TK_CALL) ||
+    (ast_child(call) != method_ref))
+    return SIZE_MAX;
+
+  return ast_childcount(ast_childidx(call, 1));
+}
+
+// Checks the body of `method` if `param` is METHOD_BODY or PATTERN_EQ_BODY, and
+// otherwise its default argument for the parameter at that index. With the
+// body, this also checks the default arguments for the parameters after the
+// call's arguments. The call has no TK_OMITTEDARG for those. They run before a
+// behaviour or an actor's constructor does.
 static bool check_method(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* method_ref, ast_t* method, size_t param)
 {
@@ -766,8 +786,20 @@ static bool check_method(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
     return found_error(f, method_ref, CONSUMED_FIELD_UNKNOWN_METHOD);
 
-  return (param == METHOD_BODY) ? check_body(f, opt, in, method) :
-    check_param_default(f, opt, in, method, param);
+  if((param != METHOD_BODY) && (param != PATTERN_EQ_BODY))
+    return check_param_default(f, opt, in, method, param);
+
+  size_t count = ast_childcount(ast_childidx(method, 3));
+
+  size_t given = (param == PATTERN_EQ_BODY) ? 1 : argument_count(method_ref);
+
+  for(size_t i = given; i < count; i++)
+  {
+    if(!check_param_default(f, opt, in, method, i))
+      return false;
+  }
+
+  return check_body(f, opt, in, method);
 }
 
 // check_method for `method`, which has the guard `guard` or NULL, with the type
@@ -1109,7 +1141,7 @@ static bool check_pattern_eq(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* pattern)
 {
   return check_call_as_written(f, opt, in, pattern, pattern, ast_type(pattern),
-    stringtab(opt->strtab, "eq"), NULL, METHOD_BODY);
+    stringtab(opt->strtab, "eq"), NULL, PATTERN_EQ_BODY);
 }
 
 typedef struct callee_ctx_t

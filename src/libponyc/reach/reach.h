@@ -135,11 +135,17 @@ struct reach_method_t
   // it. Use type_use_storage for how a value of it is stored.
   ast_t* combined_result;
 
-  // No call can run this method. Either the methods that it combines take
-  // different numbers of arguments, or have types that no method can combine.
+  // No call can run this method. Either the methods that it combines are bare
+  // and have different numbers of parameters, or have types that no method can
+  // combine.
   // Or an object would need methods of this name of more than one kind (see
   // lookup_mixes_kinds).
   bool conflict;
+
+  // Whether `conflict` is only because of parameters that have `conflict`. A
+  // call that omits the arguments for those can run. It uses a method that
+  // reach_call_method makes from this one.
+  bool params_conflict;
 
   // A call to the method can raise an error.
   bool partial;
@@ -191,6 +197,10 @@ struct reach_param_t
   ast_t* ast;
   reach_type_t* type;
   token_id cap;
+
+  // In a method of a union or an intersection, whether no type is right for the
+  // parameters of all of the members' methods.
+  bool conflict;
 };
 
 typedef struct reach_spelling_t
@@ -533,11 +543,14 @@ typedef struct reach_method_ref_t
 /**
  * The method that a call with the arguments `positional` uses. `m` is the one
  * that a call with all the arguments uses, and isn't a bare_isect_anchor.
+ * `positional` is NULL for the call of eq in a value pattern, which has one
+ * argument. A call omits the arguments that are a TK_OMITTEDARG and the ones
+ * after its last argument.
  *
- * The result is another method than `m` only if the call has a TK_OMITTEDARG,
- * `m` isn't a `conflict`, which no call can run, and `t` is abstract or `m`
- * passes the omitted arguments on. Reach adds that method, and code generation
- * finds it again.
+ * The result is another method than `m` only if the call omits an argument, an
+ * object can run the call (see `conflict` and `params_conflict`), and `t` is
+ * abstract or `m` passes the omitted arguments on. Reach adds that method, and
+ * code generation finds it again.
  *
  * If `t` is concrete and `m` doesn't pass the omitted arguments on, the result
  * is `m`, and reach adds the methods that evaluate its omitted default
@@ -567,9 +580,8 @@ size_t reach_target_index(reach_method_t* m, reach_method_t* target,
   size_t index);
 
 /**
- * The reverse of reach_target_index: the index in the parameters of `m`, which
- * omits arguments, of the parameter at `index` of `target`. REACH_OMITTED if
- * `m` doesn't have it.
+ * The reverse of reach_target_index: the index in the parameters of `m` of the
+ * parameter at `index` of `target`. REACH_OMITTED if `m` doesn't have it.
  */
 size_t reach_source_index(reach_method_t* m, reach_method_t* target,
   size_t index);
@@ -583,8 +595,9 @@ bool reach_never_runs(reach_method_t* m, pass_opt_t* opt);
 #define REACH_OMITTED ((size_t)-1)
 
 /**
- * The index in the parameters of `m`, which omits arguments, of the parameter
- * at `index` of the whole method. REACH_OMITTED if `m` doesn't have it.
+ * The index in the parameters of `m` of the parameter at `index` of the whole
+ * method. REACH_OMITTED if `m` doesn't have it. The whole method can have more
+ * parameters than an `m` without `omits`.
  */
 size_t reach_present_index(reach_method_t* m, size_t index);
 

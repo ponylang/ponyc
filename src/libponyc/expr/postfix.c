@@ -229,10 +229,12 @@ static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method,
   return true;
 }
 
-// The type in the definition of `method` for its parameter at `index`.
+// The type in the definition of `method` for its parameter at `index`, or NULL
+// if it doesn't have one there.
 static ast_t* own_param_type(deferred_reification_t* method, size_t index)
 {
-  return ast_childidx(ast_childidx(ast_childidx(method->ast, 3), index), 1);
+  ast_t* param = ast_childidx(ast_childidx(method->ast, 3), index);
+  return (param != NULL) ? ast_childidx(param, 1) : NULL;
 }
 
 // Adds what each method of `method` returns, or takes for the parameter at
@@ -242,10 +244,15 @@ static void add_joined_info(pass_opt_t* opt, errorframe_t* frame,
 {
   ast_t* type = (index != NULL) ? own_param_type(method, *index) :
     ast_childidx(method->ast, 4);
-  ast_t* r_type = deferred_reify_for_check(method, type, opt);
-  ast_error_frame(frame, type, "this %s %s",
-    (index != NULL) ? "takes" : "returns", ast_print_type(r_type, opt->strtab));
-  ast_free_unattached(r_type);
+
+  if(type != NULL)
+  {
+    ast_t* r_type = deferred_reify_for_check(method, type, opt);
+    ast_error_frame(frame, type, "this %s %s",
+      (index != NULL) ? "takes" : "returns",
+      ast_print_type(r_type, opt->strtab));
+    ast_free_unattached(r_type);
+  }
 
   for(deferred_other_t* o = method->others; o != NULL; o = o->next)
     add_joined_info(opt, frame, o->method, index);
@@ -277,10 +284,15 @@ static bool takes_lambda_types(ast_t* arg)
 static bool fits_each_param(pass_opt_t* opt, deferred_reification_t* method,
   size_t index, ast_t* type)
 {
-  ast_t* p_type = deferred_reify_for_check(method,
-    own_param_type(method, index), opt);
-  bool ok = is_subtype(type, p_type, NULL, opt);
-  ast_free_unattached(p_type);
+  ast_t* own_type = own_param_type(method, index);
+  bool ok = true;
+
+  if(own_type != NULL)
+  {
+    ast_t* p_type = deferred_reify_for_check(method, own_type, opt);
+    ok = is_subtype(type, p_type, NULL, opt);
+    ast_free_unattached(p_type);
+  }
 
   for(deferred_other_t* o = method->others; ok && (o != NULL); o = o->next)
     ok = fits_each_param(opt, o->method, index, type);
@@ -294,14 +306,19 @@ static bool fits_each_param(pass_opt_t* opt, deferred_reification_t* method,
 static ast_t* narrowest_param(pass_opt_t* opt, deferred_reification_t* all,
   deferred_reification_t* method, size_t index)
 {
-  ast_t* p_type = deferred_reify_for_check(method,
-    own_param_type(method, index), opt);
+  ast_t* own_type = own_param_type(method, index);
+  ast_t* p_type = NULL;
 
-  if(fits_each_param(opt, all, index, p_type))
-    return p_type;
+  if(own_type != NULL)
+  {
+    p_type = deferred_reify_for_check(method, own_type, opt);
 
-  ast_free_unattached(p_type);
-  p_type = NULL;
+    if(fits_each_param(opt, all, index, p_type))
+      return p_type;
+
+    ast_free_unattached(p_type);
+    p_type = NULL;
+  }
 
   for(deferred_other_t* o = method->others; (p_type == NULL) && (o != NULL);
     o = o->next)

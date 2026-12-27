@@ -388,14 +388,14 @@ TEST_F(AddressofTest, TypeThatTheConstraintExcludes)
     "iftype A <: (D val | E val) then @sink(addressof a.m) end", "C val", "C"),
     OTHER_SIGNATURE("m", "A val", "E val")));
 
-  // Z has no m, and the methods of Z2 and Z3 don't have the parameters of the
-  // one in M, so none of them can be an M[B].
+  // Z has no m, Z2's m needs an argument that M's doesn't take, and Z3's has a
+  // type parameter. So none of them can be an M[B].
   DO(compiles(program(
     "interface val M[X: Any val]\n"
     "  fun box m(x: U8): U64\n"
     "class val Z\n"
     "class val Z2\n"
-    "  fun box m(x: U8, y: U8 = 0): U64 => 1\n"
+    "  fun box m(x: U8, y: U8): U64 => 1\n"
     "class val Z3\n"
     "  fun box m[X: Any val](x: U8): U64 => 1\n"
     "primitive G\n"
@@ -403,6 +403,20 @@ TEST_F(AddressofTest, TypeThatTheConstraintExcludes)
     "    @sink(addressof a.m)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n")));
+
+  // Z2 can be an M[B], and C doesn't have an argument for y.
+  DO(fails(program(
+    "interface val M[X: Any val]\n"
+    "  fun box m(x: U8): U64\n"
+    "class val Z\n"
+    "class val Z2\n"
+    "  fun box m(x: U8, y: U8 = 0): U64 => 1\n"
+    "primitive G\n"
+    "  fun g[B: Any val, A: (M[B] & (S1 | Z | Z2))](a: A) =>\n"
+    "    @sink(addressof a.m)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"),
+    OTHER_SIGNATURE("m", "A val", "Z2 val")));
 
   // An iftype that E passes too excludes nothing.
   DO(fails(generic("A: (C val | E val)", "A",

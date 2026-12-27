@@ -743,6 +743,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Let a method with extra default arguments count as the shorter method ([PR #9062](https://github.com/ponylang/ponyc/pull/9062))
 - Add `TokenIds.tk_omittedarg` to `pony_compiler` ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Add the capability sets `#send*` and `#any*` ([PR #8736](https://github.com/ponylang/ponyc/pull/8736))
 - Add an `AST` method to identify copied field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
@@ -764,6 +765,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Match a type whose method has extra default arguments against a shorter interface ([PR #9062](https://github.com/ponylang/ponyc/pull/9062))
 - Reject `iso^` and `trn^` type arguments that a constraint doesn't allow ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
 - Reject generic parameter types that can be `iso^` or `trn^` ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
 - Change `Array.init`, `List.from` and `StatefulContext.create` ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))

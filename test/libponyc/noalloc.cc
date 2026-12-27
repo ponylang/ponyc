@@ -4618,6 +4618,78 @@ TEST_F(NoAllocLTOTest, OmittedDefaultThatAllocatesForOtherCallers)
   EXPECT_FALSE(run_noalloc_check()) << errors_text();
 }
 
+TEST_F(NoAllocLTOTest, ExtraDefaultThatAllocates)
+{
+  // The trait's method doesn't have D's parameter. Only a call in a `\noalloc\`
+  // method makes its default argument an error.
+  for(bool noalloc : {false, true})
+  {
+    SCOPED_TRACE(noalloc);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src = std::string(
+      "class Object\n"
+      "  let a: U64\n"
+      "  new create(a': U64) => a = a'\n"
+      "primitive Make\n"
+      "  fun \\noinline\\ apply(): Object => Object(1)\n"
+      "trait T\n"
+      "  fun \\noalloc\\ f(): U64\n"
+      "class D is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ f(x: Any = Make()): U64 => 2\n"
+      "primitive Caller\n"
+      "  fun ") + (noalloc ? "\\noalloc\\ " : "") +
+      "apply(t: T box): U64 => t.f()\n"
+      "actor Main\n"
+      "  new create(env: Env) => Caller(D)";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(noalloc, run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, ExtraDefaultInValuePattern)
+{
+  // The compiler can't tell that a call doesn't allocate, but the check when
+  // linking can.
+  for(bool allocates : {false, true})
+  {
+    SCOPED_TRACE(allocates);
+    TearDown();
+    SetUp();
+    opt.release = true;
+    std::string src = std::string(
+      "class Object\n"
+      "  let a: U64\n"
+      "  new create(a': U64) => a = a'\n"
+      "primitive Make\n"
+      "  fun \\noinline\\ apply(): Any => ") +
+      (allocates ? "Object(1)" : "Make") + "\n"
+      "trait val SameAs\n"
+      "  fun \\noalloc\\ eq(that: C box): Bool\n"
+      "class val C is SameAs\n"
+      "  new val create() => None\n"
+      "  fun \\noalloc\\ eq(that: C box, x: Any = Make()): Bool => true\n"
+      "class val E is SameAs\n"
+      "  new val create() => None\n"
+      "  fun \\noalloc\\ eq(that: C box): Bool => false\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ v(p: SameAs, c: C): U8 =>\n"
+      "    match c\n"
+      "    | p => 1\n"
+      "    else\n"
+      "      0\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.v(E, C)\n"
+      "    P.v(C, C)";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(allocates, run_noalloc_check()) << errors_text();
+  }
+}
+
 TEST_F(NoAllocLTOTest, OmittedDefaultOfTypeThatHasOnlyOneMember)
 {
   // Only `Both` can be the receiver. `One` has the method of only one member of

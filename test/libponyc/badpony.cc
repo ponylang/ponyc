@@ -7778,7 +7778,8 @@ TEST_F(BadPonyTest, EqOfPatternInMainRuntimeOverrideDefaults)
   // to be on a primitive.
   const char* bodies[] = {
     "match P | P => None end",
-    "match (U8(1), P) | (1, P) => None end"};
+    "match (U8(1), P) | (1, P) => None end",
+    "match D | D => None end"};
 
   for(const char* body : bodies)
   {
@@ -7786,6 +7787,8 @@ TEST_F(BadPonyTest, EqOfPatternInMainRuntimeOverrideDefaults)
       "class C\n"
       "  new create() => None\n"
       "  fun eq(that: C box): Bool => true\n"
+      "primitive D\n"
+      "  fun eq(that: D, b: Bool = C == C): Bool => b\n"
       "primitive P\n"
       "  fun eq(that: P): Bool => C == C\n"
       "actor Main\n"

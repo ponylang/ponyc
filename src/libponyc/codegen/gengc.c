@@ -1038,6 +1038,11 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
       if(gencall_creates_primitive(c->opt, ast))
         return true;
 
+      // The call has no argument to look at for these default arguments.
+      reach_method_t* m = known_method(c, ast);
+      if((m != NULL) && (ast_childcount(positional) < m->param_count))
+        return false;
+
       if((readable == any_name) && (small_method(c, ast) != NULL))
         return needs_no_frame(c, positional, result, c->str_this);
 
