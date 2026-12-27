@@ -2,6 +2,7 @@
 #include "sugar.h"
 #include "../ast/printbuf.h"
 #include "../ast/stringtab.h"
+#include "../pkg/program.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -14,6 +15,7 @@
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <stdlib.h>
 #include <string.h>
 
 // The name of a type parameter whose capability has a recorded change, in a
@@ -685,6 +687,24 @@ static bool can_have_viewpoint(ast_t* type)
   return false;
 }
 
+// Whether `type` has a reference to an alias with a type argument that can have
+// a viewpoint.
+static bool has_viewpoint_argument(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    can_have_viewpoint(ast_childidx(type, 1)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_viewpoint_argument(child))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether a type argument for the alias `def` might be in the left side of a
 // viewpoint, in the alias's body or its type parameters. This can be true when
 // none is.
@@ -692,8 +712,17 @@ static bool alias_has_origin_param(ast_t* def)
 {
   ast_t* params = ast_childidx(def, 1);
 
-  if(can_have_viewpoint(params))
+  // typealias_param_paths leaves out what an alias in the body doesn't use.
+  if(can_have_viewpoint(params) ||
+    has_viewpoint_argument(typealias_body(def)))
     return true;
+
+  for(alias_viewpoint_t* v = program_alias_viewpoints(def); v != NULL;
+    v = v->next)
+  {
+    if(v->def == def)
+      return true;
+  }
 
   size_t count = ast_childcount(params);
 
@@ -777,70 +806,124 @@ typedef struct origin_check_t
   origin_work_t* work;
 } origin_check_t;
 
-// Add what makes the type argument `type` a viewpoint or not: its class or type
-// parameter, and the capabilities that it can have.
-static void add_origin_key(printbuf_t* key, ast_t* type, pass_opt_t* opt)
+// Add the capabilities that `type` can have, or `?` if it can have none.
+static void add_caps_key(printbuf_t* key, ast_t* type, pass_opt_t* opt)
 {
-  ast_t* param = NULL;
-
-  // This can't be a viewpoint, and neither can a type that it's a part of,
-  // except as a type argument.
-  if(!origin_is_concrete(type, &param, opt))
-  {
-    printbuf(key, "-,");
-    return;
-  }
-
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
+
+  if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt))
+  {
+    printbuf(key, "?");
+    return;
+  }
+
   uint32_t set = 0;
 
-  if(viewpoint_narrowed_caps(type, caps, ephs, &count, opt))
+  for(int i = 0; i < count; i++)
   {
-    for(int i = 0; i < count; i++)
-    {
-      pony_assert((caps[i] >= TK_ISO) && (caps[i] <= TK_TAG));
-      uint32_t eph = (ephs[i] == TK_NONE) ? 0 :
-        ((ephs[i] == TK_EPHEMERAL) ? 1 : 2);
-      set |= (uint32_t)1 << (((uint32_t)(caps[i] - TK_ISO) * 3) + eph);
-    }
+    uint32_t eph = (ephs[i] == TK_NONE) ? 0 :
+      ((ephs[i] == TK_EPHEMERAL) ? 1 : 2);
+    pony_assert((caps[i] >= TK_ISO) && (caps[i] <= TK_TAG));
+    set |= (uint32_t)1 << (((uint32_t)(caps[i] - TK_ISO) * 3) + eph);
   }
 
-  ast_t* unfolded = NULL;
+  printbuf(key, "%x", set);
+}
 
-  while((ast_id(type) != TK_NOMINAL) && (ast_id(type) != TK_TYPEPARAMREF))
+// Add a string for each class, type parameter, tuple and intersection that
+// `type` is or has as a member of a union, without its type arguments. Each
+// string is in `parts` only once.
+static void add_origin_parts(strlist_t** parts, ast_t* type, pass_opt_t* opt)
+{
+  printbuf_t* key = NULL;
+
+  switch(ast_id(type))
   {
-    switch(ast_id(type))
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        add_origin_parts(parts, child, opt);
+      return;
+
+    case TK_ARROW:
+      add_origin_parts(parts, ast_childidx(type, 1), opt);
+      key = printbuf_new();
+      printbuf(key, "->");
+      add_caps_key(key, type, opt);
+      break;
+
+    case TK_TYPEALIASREF:
     {
-      case TK_ARROW:
-        type = ast_childidx(type, 1);
-        break;
+      ast_t* unfolded = typealias_unfold_defer_arrows(type);
 
-      case TK_UNIONTYPE:
-        // Each member is the same class.
-        type = ast_child(type);
-        break;
-
-      default:
+      if(unfolded != NULL)
       {
-        pony_assert(ast_id(type) == TK_TYPEALIASREF);
-        ast_t* next = typealias_unfold_defer_arrows(type);
+        add_origin_parts(parts, unfolded, opt);
         ast_free_unattached(unfolded);
-        unfolded = next;
-        type = next;
-        break;
+        return;
       }
+
+      key = printbuf_new();
+      printbuf(key, "alias");
+      break;
     }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      key = printbuf_new();
+      printbuf(key, "%p ", ast_data(type));
+      add_caps_key(key, type, opt);
+      break;
+
+    default:
+      // A tuple or an intersection can't be a viewpoint, whatever is in it.
+      key = printbuf_new();
+      printbuf(key, "%d", ast_id(type));
+      break;
   }
 
-  printbuf(key, "%p %x,", ast_data(type), set);
-  ast_free_unattached(unfolded);
+  const char* part = stringtab(opt->strtab, key->m);
+  printbuf_free(key);
+
+  if(strlist_find(*parts, part) == NULL)
+    *parts = strlist_push(*parts, part);
+}
+
+static int compare_parts(const void* a, const void* b)
+{
+  return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+// Add what makes the type argument `type` a viewpoint or not. The order of the
+// members of a union doesn't matter.
+static void add_origin_key(printbuf_t* key, ast_t* type, pass_opt_t* opt)
+{
+  strlist_t* parts = NULL;
+  add_origin_parts(&parts, type, opt);
+  size_t count = strlist_length(parts);
+  size_t size = count * sizeof(const char*);
+  const char** sorted = (const char**)ponyint_pool_alloc_size(size);
+  size_t i = 0;
+
+  for(strlist_t* p = parts; p != NULL; p = strlist_next(p))
+    sorted[i++] = strlist_data(p);
+
+  qsort((void*)sorted, count, sizeof(const char*), compare_parts);
+
+  for(i = 0; i < count; i++)
+    printbuf(key, "%s|", sorted[i]);
+
+  printbuf(key, ",");
+  ponyint_pool_free_size(size, (void*)sorted);
+  strlist_free(parts);
 }
 
 // A string that is the same for two references to an alias if their type
-// arguments differ only in the type arguments of a class. Those can't be
-// viewpoints themselves.
+// arguments are the same apart from what is inside a class's type arguments, a
+// tuple or an intersection. There are only so many of these strings, however
+// large the type arguments get.
 static const char* origin_key(ast_t* ref, bool in_constraint, pass_opt_t* opt)
 {
   printbuf_t* key = printbuf_new();
@@ -927,8 +1010,15 @@ static bool check_origins_in(pass_opt_t* opt, ast_t* type, origin_work_t* work,
 
   if((ast_id(type) == TK_TYPEALIASREF) &&
     alias_has_origin_param((ast_t*)ast_data(type)))
-    add_alias_origins(opt, reify(type, params, args, opt, true), in_constraint,
-      can_grow, check);
+  {
+    // Reify only the type arguments. For an alias that stands for one of its
+    // type parameters, reifying the reference gives that type argument.
+    ast_t* ref = ast_dup(type);
+    ast_t* ref_args = ast_childidx(ref, 1);
+    ast_t* reified = reify(ref_args, params, args, opt, true);
+    ast_replace(&ref_args, reified);
+    add_alias_origins(opt, ref, in_constraint, can_grow, check);
+  }
 
   if(ast_id(type) == TK_TYPEARGS)
     in_constraint = false;
@@ -949,8 +1039,20 @@ static bool check_alias_origins(pass_opt_t* opt, origin_work_t* work,
   origin_check_t* check)
 {
   ast_t* def = (ast_t*)ast_data(work->ref);
+  ast_t* args = ast_childidx(work->ref, 1);
+
+  for(alias_viewpoint_t* v = program_alias_viewpoints(def); v != NULL;
+    v = v->next)
+  {
+    if((v->def == def) && ((v->default_of == SIZE_MAX) ||
+      ast_checkflag(ast_childidx(args, v->default_of),
+        AST_FLAG_DEFAULT_TYPEARG)) &&
+      !check_origins_in(opt, v->arrow, work, false, v->in_params, check))
+      return false;
+  }
+
   ast_t* param = ast_child(ast_childidx(def, 1));
-  ast_t* arg = ast_child(ast_childidx(work->ref, 1));
+  ast_t* arg = ast_child(args);
 
   while((param != NULL) && (arg != NULL))
   {
@@ -2028,6 +2130,34 @@ static bool in_constraint_viewpoint(ast_t* arrow)
     (ast_childidx(parent, 1) == child);
 }
 
+// Record `arrow`, which is in the definition of an alias. Each use of the alias
+// checks the viewpoints in the definition, and reducing `arrow` can remove one:
+// `val->A` is an `A val`. A use can come before the definition or after it.
+static void keep_alias_viewpoint(ast_t* arrow)
+{
+  bool in_params = false;
+  size_t default_of = SIZE_MAX;
+  ast_t* child = arrow;
+  ast_t* def = ast_parent(arrow);
+
+  while(ast_id(def) != TK_TYPE)
+  {
+    if((ast_id(def) == TK_TYPEPARAM) &&
+      (ast_id(ast_parent(ast_parent(def))) == TK_TYPE))
+    {
+      in_params = true;
+
+      if(ast_childidx(def, 2) == child)
+        default_of = ast_index(def);
+    }
+
+    child = def;
+    def = ast_parent(def);
+  }
+
+  program_add_alias_viewpoint(def, ast_dup(arrow), in_params, default_of);
+}
+
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
   AST_GET_CHILDREN(*astp, left, right);
@@ -2066,6 +2196,9 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   // message.
   if(!viewpoint_typeparams_have_caps(*astp))
     return AST_ERROR;
+
+  if(typealias_param_in(*astp))
+    keep_alias_viewpoint(*astp);
 
   // An alias is a viewpoint as what it stands for.
   bool alias = ast_id(left) == TK_TYPEALIASREF;

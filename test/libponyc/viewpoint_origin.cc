@@ -274,6 +274,73 @@ TEST_F(ViewpointOriginTest, UnionInRecursiveAliasRejected)
     {15, "(L[U16 val] ref | L[U8 val] ref) " NOT_CONCRETE}}));
 }
 
+TEST_F(ViewpointOriginTest, AliasRejectedBeforeAndAfterItsDefinition)
+{
+  // `val->S ref` is an `S val`, but the viewpoint still has to be valid.
+  const char* use =
+    "primitive P\n"
+    "  fun good(x: Snapshot[U8]) => None\n"
+    "  fun bad(x: Snapshot[(U8 | String)]) => None\n";
+  const char* definition =
+    "class S\n"
+    "type Snapshot[T: Any val] is Array[T->S ref]\n";
+
+  DO(expect_errors_at((std::string(use) + definition).c_str(), {
+    {3, "(U8 val | String val) " NOT_CONCRETE}}));
+  TearDown();
+  SetUp();
+  DO(expect_errors_at((std::string(definition) + use).c_str(), {
+    {5, "(U8 val | String val) " NOT_CONCRETE}}));
+}
+
+TEST_F(ViewpointOriginTest, UnusedViewpointInAliasRejected)
+{
+  // Drop doesn't use its second type argument. The viewpoint there is checked,
+  // whether or not View has another one.
+  const char* src =
+    "class S\n"
+    "class T\n"
+    "class Box[X: Any #any]\n"
+    "type Drop[X: Any #any, Z: Any #any] is X\n"
+    "type One[Y: Any #read] is Drop[Y, Box[Y->S ref]]\n"
+    "type Two[Y: Any #read] is (One[Y] | Box[Y->S ref])\n"
+    "primitive P\n"
+    "  fun good(x: One[S]) => None\n"
+    "  fun one(x: One[(S | T)]) => None\n"
+    "  fun two(x: Two[(S | T)]) => None";
+
+  DO(expect_errors_at(src, {
+    {9, "(S ref | T ref) " NOT_CONCRETE},
+    {10, "(S ref | T ref) " NOT_CONCRETE}}));
+}
+
+TEST_F(ViewpointOriginTest, AliasedUnionInConstraintRejected)
+{
+  // A `trn!` is a box, so `(T trn | T box)!` is one type and `(T trn | U box)!`
+  // is two. The constraint uses View with each of them.
+  for(const char* views : {"(View[Y], View[Z])", "(View[Z], View[Y])"})
+  {
+    SCOPED_TRACE(views);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class S\n"
+      "class T\n"
+      "class U\n"
+      "class Box[X: Any #any]\n"
+      "type View[X: Any #any] is Box[X!->S ref]\n"
+      "type V[Y: Any #any, Z: Any #any,\n"
+      "  P: Box[") + views + "] #any] is Box[P]\n"
+      "type Views is (Box[S box], Box[S box])\n"
+      "primitive Uses\n"
+      "  fun f(x: V[(T trn | T box), (T trn | U box), Box[Views]]) => None";
+
+    DO(expect_errors_at(src.c_str(), {
+      {10, "(T trn! | U box) " NOT_CONCRETE}}));
+  }
+}
+
 TEST_F(ViewpointOriginTest, AliasWithTwoGrowingConstraintsCompiles)
 {
   // Each step through the constraint gives two references with larger type
