@@ -2396,7 +2396,7 @@ static bool arg_fits_trial_leaving(infer_call_t* call, ast_t* typeparam,
   if((outer_stop != NULL) && (typeparam_then_iftype(expr, outer_stop) != NULL))
   {
     ast_t* outside = iftype_write_leaving(opt, type, expr, outer_stop, expr,
-      outer_stop, false, false);
+      outer_stop, false, false, NULL);
 
     if(outside == NULL)
       return false;

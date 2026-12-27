@@ -864,6 +864,8 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
     (ast_id(target_type) != TK_DONTCARETYPE))
     block_fallback = &local_fallback;
 
+  bool used_declared = false;
+
   for(ast_t* p = ast_child(lit_type); p != NULL; p = ast_sibling(p))
   {
     pony_assert(ast_id(p) == TK_LITERALBRANCH);
@@ -900,7 +902,7 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
     // the control structure, so its type is written without their
     // narrowings.
     branch_type = iftype_write_leaving(opt, branch_type, branch, literal_expr,
-      branch, literal_expr, true, report_errors);
+      branch, literal_expr, true, report_errors, &used_declared);
 
     if(branch_type == NULL)
     {
@@ -962,6 +964,10 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
     block_type = ast_dup(block_type);
 
   ast_settype(literal_expr, block_type);
+
+  if(used_declared)
+    iftype_mark_declared_target(literal_expr);
+
   return true;
 }
 
@@ -1164,7 +1170,7 @@ static bool write_leaving_ok(pass_opt_t* opt, ast_t* type, ast_t* expr,
 {
   ast_t* outside = (outer_stop != NULL) ?
     iftype_write_leaving(opt, type, expr, outer_stop, expr, outer_stop,
-      false, false) :
+      false, false, NULL) :
     ast_dup(type);
 
   if((outside == NULL) || is_typecheck_error(outside))
@@ -1256,7 +1262,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
       if(need_branch_leaving)
       {
         ast_t* written = iftype_write_leaving(opt, branch_outside, branch,
-          literal_expr, branch, literal_expr, true, false);
+          literal_expr, branch, literal_expr, true, false, NULL);
         ast_free_unattached(branch_outside);
         branch_outside = written;
 

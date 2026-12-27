@@ -1845,44 +1845,54 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
 
       return false;
     }
-    else if(!fits && !iftype_retype_to_fit(opt, arg, wp_type,
-      is_bare ? IFTYPE_FIT_BARE : IFTYPE_FIT_NORMAL, &info))
+    else if(!fits)
     {
-      errorframe_t frame = NULL;
-      ast_error_frame(&frame, arg, "argument not assignable to parameter");
-      ast_error_frame(&frame, arg, "argument type is %s",
-                      ast_print_type(arg_type, opt->strtab));
-      ast_error_frame(&frame, param, "parameter type requires %s",
-                      ast_print_type(wp_type, opt->strtab));
+      // Keep the iftype's own type on partial-application arguments;
+      // plan_partial_capture gives the parameter's written type where needed.
+      iftype_fit_t fit = is_bare ? IFTYPE_FIT_BARE : IFTYPE_FIT_NORMAL;
+      bool iftype_ok = partial ?
+        iftype_fits(opt, arg, wp_type, fit, &info) :
+        iftype_retype_to_fit(opt, arg, wp_type, fit, &info);
 
-      if (ast_childcount(arg) > 1)
-        ast_error_frame(&frame, arg,
-          "note that arguments must be separated by a comma");
+      if(!iftype_ok)
+      {
+        errorframe_t frame = NULL;
+        ast_error_frame(&frame, arg, "argument not assignable to parameter");
+        ast_error_frame(&frame, arg, "argument type is %s",
+                        ast_print_type(arg_type, opt->strtab));
+        ast_error_frame(&frame, param, "parameter type requires %s",
+                        ast_print_type(wp_type, opt->strtab));
 
-      if(ast_checkflag(ast_type(arg), AST_FLAG_INCOMPLETE))
-        ast_error_frame(&frame, arg,
-          "this might be possible if all fields were already defined");
+        if (ast_childcount(arg) > 1)
+          ast_error_frame(&frame, arg,
+            "note that arguments must be separated by a comma");
 
-      final_tag_note(opt, &frame, arg);
-      add_maybe_consumed_notes(opt, &frame, &info, arg);
+        if(ast_checkflag(ast_type(arg), AST_FLAG_INCOMPLETE))
+          ast_error_frame(&frame, arg,
+            "this might be possible if all fields were already defined");
 
-      // Only explain the 'this->' viewpoint when it is actually the cause: the
-      // reified requirement still carries the arrow (so it genuinely depends on
-      // the receiver), and the argument would be assignable if capabilities
-      // were ignored (so the failure is about the capability, not the entity).
-      if(type_contains_any_this(wp_type) &&
-        is_subtype_ignore_cap(arg_type, wp_type, NULL, opt))
-        ast_error_frame(&frame, param,
-          "this parameter's type is adapted through the receiver's "
-          "viewpoint (the 'this->' arrow), so the capability it requires "
-          "depends on how the receiver is viewed, not just the capability "
-          "written in the type");
+        final_tag_note(opt, &frame, arg);
+        add_maybe_consumed_notes(opt, &frame, &info, arg);
 
-      errorframe_append(&frame, &info);
-      errorframe_report(&frame, opt->check.errors);
-      ast_free_unattached(wp_type);
-      ast_free_unattached(recovered_arg_type);
-      return false;
+        // Only explain the 'this->' viewpoint when it is actually the cause:
+        // the reified requirement still carries the arrow (so it genuinely
+        // depends on the receiver), and the argument would be assignable if
+        // capabilities were ignored (so the failure is about the capability,
+        // not the entity).
+        if(type_contains_any_this(wp_type) &&
+          is_subtype_ignore_cap(arg_type, wp_type, NULL, opt))
+          ast_error_frame(&frame, param,
+            "this parameter's type is adapted through the receiver's "
+            "viewpoint (the 'this->' arrow), so the capability it requires "
+            "depends on how the receiver is viewed, not just the capability "
+            "written in the type");
+
+        errorframe_append(&frame, &info);
+        errorframe_report(&frame, opt->check.errors);
+        ast_free_unattached(wp_type);
+        ast_free_unattached(recovered_arg_type);
+        return false;
+      }
     }
 
     ast_free_unattached(wp_type);
@@ -3594,20 +3604,23 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 // Returns whether a box apply method can pass the argument to a parameter of
 // type `need`, which is NULL if apply can't be box.
 //
-// The field has the argument's own type. The exception is when `inside` names a
-// type parameter that an enclosing iftype narrows, and the lambda's class can't
-// name the argument's type or a read of that field wouldn't fit in the
-// parameter outside the iftype. Then the field has the type `written`, and
-// `field_type` is set to a copy of it. It is set to TK_NONE otherwise, and the
-// capture gets its type from the argument.
+// The field has the argument's own type, with two exceptions:
+// - `arg` is an iftype whose own type wasn't valid and fell back to its
+//   declared target; or
+// - `inside` names a type parameter that an enclosing iftype narrows, and the
+//   lambda's class can't name the argument's type or a read of that field
+//   wouldn't fit in the parameter outside the iftype.
+// In either case the field has the type `written`, and `field_type` is set to
+// a copy of it. It is set to TK_NONE otherwise, and the capture gets its type
+// from the argument.
 static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
   ast_t* inside, ast_t* written, ast_t* need, partial_this_t* receivers,
   ast_t** field_type)
 {
   ast_t* own = partial_field_type(opt, ast_type(arg), ast, receivers);
   bool narrowed = typeparam_names_enclosing_narrowing(inside, ast);
-  bool takes_param_type = narrowed &&
-    ((own == NULL) || !alias_fits(opt, own, written));
+  bool takes_param_type = iftype_used_declared_target(arg) ||
+    (narrowed && ((own == NULL) || !alias_fits(opt, own, written)));
   ast_t* field = takes_param_type ? written : own;
   bool fits_box = (need != NULL) && (field != NULL) &&
     box_apply_read_fits(opt, field, need, receivers);

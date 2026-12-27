@@ -8203,18 +8203,523 @@ TEST_F(IftypeTest, ConstructorBranchesAreRecovered)
     "  fun f(): Foo iso^ =>\n"
     "    iftype A <: U8 then Foo else Foo end\n"));
 
-  // An early return and a bound argument of a partial application.
+  // An early return.
   TEST_COMPILE(RECOVER_BRANCHES(
     "  fun f(c: Bool): Foo val =>\n"
     "    if c then return iftype A <: U8 then Foo else Foo end end\n"
-    "    recover Foo end\n"
-    "  fun g() =>\n"
-    "    this~take(iftype A <: U8 then Foo else Foo end)()\n"));
+    "    recover Foo end\n"));
 
   // The value of a branch is its last expression.
   TEST_COMPILE(RECOVER_BRANCHES(
     "  fun f() =>\n"
     "    take(iftype A <: U8 then side(); Foo else side(); (Foo) end)\n"));
+}
+
+
+TEST_F(IftypeTest, PartialAppIftypeBoundArgRejectedCases)
+{
+  // An iftype with a valid type of its own, passed as a bound argument of a
+  // partial application, does not recover constructors or retype per branch.
+  auto expect_untyped_capture_err = [&](const char* src)
+  {
+    TEST_ERROR_FRAME(src,
+      "argument not assignable to parameter",
+      "is not a subtype of");
+
+    errormsg_t* e = nth_error(0);
+    ASSERT_NE((void*)NULL, e);
+
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      EXPECT_EQ(nullptr, strstr(f->msg, "this branch's value has type"))
+        << f->msg;
+  };
+
+  const char* const prefix =
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new trn mk_trn() => None\n"
+    "  new box mk_box() => None\n"
+    "  new hold(b: Bar ref) => None\n"
+    "class Bar\n"
+    "  new create() => None\n"
+    "struct S[X: Any #read]\n"
+    "  new create() => None\n"
+    "class Holder\n"
+    "  new create(x: Foo val) => None\n"
+    "type FooVal is Foo val\n"
+    "interface val I1\n"
+    "  fun take(x: Foo val)\n"
+    "interface val I2\n"
+    "  fun take(x: Foo val)\n"
+    "actor Recv\n"
+    "  new create() => None\n"
+    "  be take_be(x: Foo val) => None\n"
+    "class G[A: Any #read, B: Any #read]\n"
+    "  fun take(x: Foo val) => None\n"
+    "  fun box take_this(x: this->Foo ref) => None\n"
+    "  fun take_alias(x: FooVal) => None\n"
+    "  fun take_a(x: A) => None\n"
+    "  fun take_s(x: S[A] val) => None\n"
+    "  fun take_gen[X: Any #read](u: X, x: Foo val) => None\n"
+    "  fun side() => None\n";
+
+  const char* const suffix =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U8, U16]\n";
+
+  const char* const subtype_errs[] =
+  {
+    "  fun f() => this~take(Foo)()\n",
+    "  fun f() => this~take(iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun f() =>\n"
+    "    this~take(where x = iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun f() =>\n"
+    "    this~take(iftype A <: U8 then\n"
+    "      iftype B <: U16 then Foo else Foo end\n"
+    "    else Foo end)()\n",
+    "  fun f() =>\n"
+    "    this~take((side(); iftype A <: U8 then Foo else Foo end))()\n",
+    "  fun f(v: Foo val) =>\n"
+    "    this~take(iftype A <: U8 then Foo else v end)()\n",
+    "  fun f() =>\n"
+    "    this~take(iftype A <: U8 then Foo.mk_trn() else Foo.mk_trn() end)()\n",
+    "  fun f() =>\n"
+    "    this~take(iftype A <: U8 then Foo.mk_box() else Foo.mk_box() end)()\n",
+    "  fun f() =>\n"
+    "    this~take_alias(iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun f(r: Recv) =>\n"
+    "    r~take_be(iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun f() =>\n"
+    "    Holder~create(iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun f(r: (I1 | I2)) =>\n"
+    "    r~take(iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun f(r: (I1 & I2)) =>\n"
+    "    r~take(iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun val f() =>\n"
+    "    this~take_this(iftype A <: U8 then Foo else Foo end)()\n",
+    "  fun f(a: A) =>\n"
+    "    this~take_gen(a, iftype A <: U8 then Foo else Foo end)()\n",
+    // Inside an unrelated enclosing iftype (parameter does not name B).
+    "  fun f() =>\n"
+    "    iftype B <: U16 then\n"
+    "      this~take(iftype A <: U8 then Foo else Foo end)()\n"
+    "    end\n",
+    // Same-type struct branches fold to S[A] ref^ (not a struct union).
+    "  fun f() =>\n"
+    "    this~take_s(iftype A <: U8 then S[A] else S[A] end)()\n",
+    // A jumping branch with a standalone-typable sibling keeps its own type.
+    "  fun f() ? =>\n"
+    "    this~take(\n"
+    "      iftype A <: U8 then\n"
+    "        error\n"
+    "      else\n"
+    "        Foo\n"
+    "      end)()\n",
+    // Own type (U8 | A) is not a subtype of A (no constructor recovery).
+    "  fun f(a: A) =>\n"
+    "    this~take_a(iftype A <: U8 then U8(1) else a end)()\n",
+  };
+
+  for(const char* body : subtype_errs)
+  {
+    std::string src = std::string(prefix) + body + suffix;
+    SCOPED_TRACE(body);
+    expect_untyped_capture_err(src.c_str());
+  }
+
+  {
+    const char* const num_src =
+      "class G[A: (U8 | String)]\n"
+      "  fun take(x: A) => None\n"
+      "  fun f(a: A) =>\n"
+      "    this~take(iftype A <: U8 then 1 else a end)()\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[U8]\n";
+    expect_untyped_capture_err(num_src);
+  }
+
+  // Consumed iso^ and unconsumed iso receivers fail the same way as plain Foo.
+  {
+    const char* const consumed_iso_srcs[] =
+    {
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Recv\n"
+      "  new create() => None\n"
+      "  fun ref take(x: Foo val) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(r: Recv iso) => (consume r)~take(Foo)\n",
+
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Recv\n"
+      "  new create() => None\n"
+      "  fun ref take(x: Foo val) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f[A: Any val](r: Recv iso) =>\n"
+      "    (consume r)~take(iftype A <: U8 then Foo else Foo end)\n",
+    };
+
+    for(const char* src : consumed_iso_srcs)
+    {
+      SCOPED_TRACE(src);
+      expect_untyped_capture_err(src);
+    }
+
+    const char* const unconsumed_iso_srcs[] =
+    {
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Recv\n"
+      "  new create() => None\n"
+      "  fun ref take(x: Foo val) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(r: Recv iso) => r~take(Foo)\n",
+
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Recv\n"
+      "  new create() => None\n"
+      "  fun ref take(x: Foo val) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f[A: Any val](r: Recv iso) =>\n"
+      "    r~take(iftype A <: U8 then Foo else Foo end)\n",
+
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Recv\n"
+      "  new create() => None\n"
+      "  fun ref take(x: Foo val) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f[A: Any val, B: Any val](r: Recv iso, v: Foo val) =>\n"
+      "    r~take(iftype A <: U8 then\n"
+      "      iftype B <: U16 then Foo else Foo end\n"
+      "    else v end)\n",
+    };
+
+    for(const char* src : unconsumed_iso_srcs)
+    {
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src, "receiver type is not a subtype of target type");
+    }
+  }
+
+  // Failing branches still report per-branch errors, whether the iftype has
+  // its own type or another branch fell back to the declared target.
+  {
+    const char* const branch_errs[] =
+    {
+      "  fun f() =>\n"
+      "    this~take(iftype A <: U8 then Foo else Bar end)()\n",
+      "  fun f(b: Bar ref) =>\n"
+      "    this~take(iftype A <: U8 then Foo.hold(b) else Foo end)()\n",
+    };
+
+    for(const char* body : branch_errs)
+    {
+      std::string src = std::string(prefix) + body + suffix;
+      SCOPED_TRACE(body);
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "this branch's value has type");
+    }
+
+    const char* const fallback_sibling_err =
+      "trait val Named\n"
+      "primitive N is Named\n"
+      "class Bar\n"
+      "  new create() => None\n"
+      "class Foo\n"
+      "  new hold(b: Bar ref) => None\n"
+      "class BoxNamed[X: Named val]\n"
+      "  new create() => None\n"
+      "class G[A: Any val]\n"
+      "  fun take_val(x: Any val) => None\n"
+      "  fun f(b: Bar ref) =>\n"
+      "    this~take_val(\n"
+      "      iftype A <: Named val then BoxNamed[A] else Foo.hold(b) end)()\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[N]\n";
+    TEST_ERROR_FRAME(fallback_sibling_err,
+      "argument not assignable to parameter",
+      "this branch's value has type");
+  }
+}
+
+
+TEST_F(IftypeTest, PartialAppIftypeBoundArgAcceptedCases)
+{
+  // Struct branches cannot form a union, so they fall back to the parameter.
+  TEST_COMPILE(
+    "struct S[X: Any #read]\n"
+    "  new create() => None\n"
+    "class G[A: Any #read]\n"
+    "  fun take(x: S[A] val) => None\n"
+    "  fun f() =>\n"
+    "    this~take(iftype A <: U8 then S[U8] else S[A] end)()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U8].f()\n"
+    "    G[U16].f()\n");
+
+  // Branch types invalid outside the iftype fall back to the declared target.
+  TEST_COMPILE(
+    "trait val Named\n"
+    "primitive N is Named\n"
+    "interface val H1\n"
+    "  fun ping(): U8\n"
+    "interface val H2\n"
+    "  fun pong(): U8\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new iso mk_iso() => None\n"
+    "  fun ping(): U8 => 1\n"
+    "  fun pong(): U8 => 2\n"
+    "class BoxNamed[X: Named val]\n"
+    "  new create() => None\n"
+    "  new iso mk_iso() => None\n"
+    "  fun ping(): U8 => 3\n"
+    "  fun pong(): U8 => 4\n"
+    "interface val I1\n"
+    "  fun take(x: H1 val)\n"
+    "interface val I2\n"
+    "  fun take(x: H2 val)\n"
+    "primitive P is (I1 & I2)\n"
+    "  fun take(x: Any val) => None\n"
+    "class G[A: Any val, B: Any #read]\n"
+    "  fun side() => None\n"
+    "  fun take_val(x: Any val) => None\n"
+    "  fun take2(n: U8, x: Any val) => None\n"
+    "  fun box take_this(x: this->Any ref) => None\n"
+    "  fun take_ref_b(x: (Any ref | B)) => None\n"
+    "  fun direct_then_ctor_else() =>\n"
+    "    let f: {(): None} box =\n"
+    "      this~take_val(\n"
+    "        iftype A <: Named val then BoxNamed[A] else Foo end)\n"
+    "    f()\n"
+    "  fun right_branch_ctor_then() =>\n"
+    "    this~take_val(\n"
+    "      iftype B <: U16 then Foo\n"
+    "      elseif A <: Named val then BoxNamed[A]\n"
+    "      else None\n"
+    "      end)()\n"
+    "  fun left_branch_nested_then() =>\n"
+    "    this~take_val(\n"
+    "      iftype B <: U16 then\n"
+    "        iftype A <: Named val then BoxNamed[A] else Foo end\n"
+    "      else\n"
+    "        Foo\n"
+    "      end)()\n"
+    "  fun direct_then_narrowed_elseif(b: B) =>\n"
+    "    this~take_ref_b(\n"
+    "      iftype A <: Named val then BoxNamed[A]\n"
+    "      elseif B <: U16 then U16(1)\n"
+    "      else b\n"
+    "      end)()\n"
+    "  fun direct_then_none_else() =>\n"
+    "    this~take_val(\n"
+    "      iftype A <: Named val then BoxNamed[A] else None end)()\n"
+    "  fun named_unbound_and_seq() =>\n"
+    "    this~take2(\n"
+    "      where x = iftype A <: Named val then BoxNamed[A] else Foo end)(1)\n"
+    "    this~take_val(\n"
+    "      (side(); iftype A <: Named val then BoxNamed[A] else Foo end))()\n"
+    "  fun union_and_this_recv(r: (I1 | I2)) =>\n"
+    "    r~take(\n"
+    "      iftype A <: Named val then BoxNamed[A].mk_iso()\n"
+    "      else Foo.mk_iso()\n"
+    "      end)()\n"
+    "    this~take_this(\n"
+    "      iftype A <: Named val then BoxNamed[A].mk_iso()\n"
+    "      else Foo.mk_iso()\n"
+    "      end)()\n"
+    "  fun jumping_else() ? =>\n"
+    "    this~take_val(\n"
+    "      iftype A <: Named val then BoxNamed[A] else error end)()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g1 = G[N, U16]\n"
+    "    g1.direct_then_ctor_else()\n"
+    "    g1.right_branch_ctor_then()\n"
+    "    g1.left_branch_nested_then()\n"
+    "    g1.direct_then_narrowed_elseif(1)\n"
+    "    g1.direct_then_none_else()\n"
+    "    g1.named_unbound_and_seq()\n"
+    "    g1.union_and_this_recv(P)\n"
+    "    try g1.jumping_else()? end\n"
+    "    let g2 = G[N, U32]\n"
+    "    g2.direct_then_ctor_else()\n"
+    "    g2.right_branch_ctor_then()\n"
+    "    g2.left_branch_nested_then()\n"
+    "    g2.direct_then_narrowed_elseif(1)\n"
+    "    g2.direct_then_none_else()\n"
+    "    g2.named_unbound_and_seq()\n"
+    "    g2.union_and_this_recv(P)\n"
+    "    try g2.jumping_else()? end\n"
+    "    let g3 = G[U8, U16]\n"
+    "    g3.direct_then_ctor_else()\n"
+    "    g3.right_branch_ctor_then()\n"
+    "    g3.left_branch_nested_then()\n"
+    "    g3.direct_then_narrowed_elseif(1)\n"
+    "    g3.direct_then_none_else()\n"
+    "    g3.named_unbound_and_seq()\n"
+    "    g3.union_and_this_recv(P)\n"
+    "    try g3.jumping_else()? end\n"
+    "    let g4 = G[U8, U32]\n"
+    "    g4.direct_then_ctor_else()\n"
+    "    g4.right_branch_ctor_then()\n"
+    "    g4.left_branch_nested_then()\n"
+    "    g4.direct_then_narrowed_elseif(1)\n"
+    "    g4.direct_then_none_else()\n"
+    "    g4.named_unbound_and_seq()\n"
+    "    g4.union_and_this_recv(P)\n"
+    "    try g4.jumping_else()? end\n");
+
+  // When one tuple element falls back, the capture still uses the parameter's
+  // written type even when the combined tuple union already fits the parameter.
+  TEST_COMPILE(
+    "trait val Named\n"
+    "primitive N is Named\n"
+    "class BoxNamed[X: Named val]\n"
+    "  new val create() => None\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "primitive G[A: Any val]\n"
+    "  fun take_vals(x: (Any val, Any val)) => None\n"
+    "  fun take_val_tag(x: (Any val, Any tag)) => None\n"
+    "  fun ephemeral_tuple_elem(s: String iso) =>\n"
+    "    this~take_vals(\n"
+    "      iftype A <: Named val then (BoxNamed[A], consume s)\n"
+    "      else (None, \"hi\")\n"
+    "      end)()\n"
+    "  fun val_lambda_sendability(): {(): None} val =>\n"
+    "    this~take_val_tag(\n"
+    "      iftype A <: Named val then (BoxNamed[A], Foo)\n"
+    "      else (None, None)\n"
+    "      end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[N].ephemeral_tuple_elem(recover String end)\n"
+    "    G[U8].ephemeral_tuple_elem(recover String end)\n"
+    "    G[N].val_lambda_sendability()()\n"
+    "    G[U8].val_lambda_sendability()()\n");
+
+  // Declared-target fallback during deferred literal coercion.
+  TEST_COMPILE(
+    "trait val Named\n"
+    "primitive N is Named\n"
+    "class BoxNamed[X: Named val]\n"
+    "  new val create() => None\n"
+    "class Holder[X: Any #read]\n"
+    "  new val create() => None\n"
+    "class G[A: Any val, B: Any #read]\n"
+    "  fun take(x: ((U8, Any val) | B)) => None\n"
+    "  fun take_gen[T: Any #read](\n"
+    "    x: ((U8, Any val) | Holder[T] val), u: T)\n"
+    "  =>\n"
+    "    None\n"
+    "  fun deferred_elseif(b: B) =>\n"
+    "    this~take(\n"
+    "      iftype B <: U16 then U16(1)\n"
+    "      elseif A <: Named val then (1, BoxNamed[A])\n"
+    "      else b\n"
+    "      end)()\n"
+    "  fun deferred_nested_then(b: B) =>\n"
+    "    this~take(\n"
+    "      iftype B <: U16 then\n"
+    "        iftype A <: Named val then (1, BoxNamed[A]) else U16(1) end\n"
+    "      else\n"
+    "        b\n"
+    "      end)()\n"
+    "  fun deferred_multi_literal() =>\n"
+    "    this~take(\n"
+    "      iftype A <: Named val then (1, BoxNamed[A])\n"
+    "      elseif B <: U16 then U16(1)\n"
+    "      else (2, None)\n"
+    "      end)()\n"
+    "  fun deferred_generic_unify(b: B) =>\n"
+    "    this~take_gen(\n"
+    "      iftype A <: Named val then (1, BoxNamed[A])\n"
+    "      elseif B <: U16 then Holder[U16]\n"
+    "      else (U8(2), None)\n"
+    "      end,\n"
+    "      b)()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g1 = G[N, U16]\n"
+    "    g1.deferred_elseif(1)\n"
+    "    g1.deferred_nested_then(1)\n"
+    "    g1.deferred_multi_literal()\n"
+    "    g1.deferred_generic_unify(1)\n"
+    "    let g2 = G[N, U32]\n"
+    "    g2.deferred_elseif(1)\n"
+    "    g2.deferred_nested_then(1)\n"
+    "    g2.deferred_multi_literal()\n"
+    "    g2.deferred_generic_unify(1)\n"
+    "    let g3 = G[U8, U16]\n"
+    "    g3.deferred_elseif(1)\n"
+    "    g3.deferred_nested_then(1)\n"
+    "    g3.deferred_multi_literal()\n"
+    "    g3.deferred_generic_unify(1)\n"
+    "    let g4 = G[U8, U32]\n"
+    "    g4.deferred_elseif(1)\n"
+    "    g4.deferred_nested_then(1)\n"
+    "    g4.deferred_multi_literal()\n"
+    "    g4.deferred_generic_unify(1)\n");
+
+  // Bare-lambda branches with different signatures combine as the parameter.
+  TEST_COMPILE(
+    "class G[A: Any val]\n"
+    "  fun take(cb: @{(A): U32}) => None\n"
+    "  fun f() =>\n"
+    "    this~take(\n"
+    "      iftype A <: U32 then @{(x: U32): U32 => x}\n"
+    "      else @{(x: A): U32 => 7}\n"
+    "      end)()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U32].f()\n"
+    "    G[Bool].f()\n");
+
+  // Capture takes the parameter's written type inside an enclosing iftype.
+  TEST_COMPILE(
+    "class BoxF[X: Any #read]\n"
+    "  new create() => None\n"
+    "class G[A: (U8 | String), B: Any #read]\n"
+    "  fun take_box[X: Any #read](x: BoxF[X] val) => None\n"
+    "  fun take_a(x: A) => None\n"
+    "  fun f(a: A) =>\n"
+    "    iftype A <: U8 then\n"
+    "      this~take_box[A](iftype B <: U16 then BoxF[U8] else BoxF[A] end)()\n"
+    "      this~take_a(iftype B <: U16 then 1 else a end)()\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U8, U16].f(1)\n"
+    "    G[U8, U32].f(1)\n"
+    "    G[String, U16].f(\"\")\n");
+
+  TEST_COMPILE(
+    "class Foo\n"
+    "  new create() => None\n"
+    "class G[A: Any val]\n"
+    "  fun take_ref(x: Foo ref) => None\n"
+    "  fun take_box(x: Foo box) => None\n"
+    "  fun f() =>\n"
+    "    this~take_ref(iftype A <: U8 then Foo else Foo end)()\n"
+    "    this~take_box(iftype A <: U8 then Foo else Foo end)()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U8].f()\n"
+    "    G[U16].f()\n");
 }
 
 

@@ -2567,7 +2567,7 @@ These rules also change what some programs do without a compile error. A type th
 
 ## Fix rejected `iftype` expressions whose branches each fit the declared type
 
-When the value of an `iftype` goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, or is an element of an array literal with a known element type, each branch only has to fit the declared type. `ponyc` rejected some programs where each branch does. These programs now compile.
+When the value of an `iftype` goes directly to a variable, a field, a call argument, a default argument, or a method result with a declared type, or is an element of an array literal with a known element type, each branch only has to fit the declared type. `ponyc` rejected some programs where each branch does. These programs now compile.
 
 A constructor call in a branch, where the same call without the `iftype` compiles:
 
@@ -4358,7 +4358,7 @@ primitive P
     w.foo()
 ```
 
-An `iftype` whose value goes straight to a declared type (a `let` or `var` with a type, an assignment, an argument, a default argument, a `return`, or a method's result, also inside parentheses) is checked one branch at a time, so `let w: A = ...` is accepted. An `iftype` in another position, such as inside an `if` branch or a tuple, gets the `iftype`'s own type instead. Move it to its own `let` with a declared type.
+An `iftype` whose value goes straight to a declared type (a `let` or `var` with a type, an assignment, a call argument, a default argument, a `return`, or a method's result, also inside parentheses) is checked one branch at a time, so `let w: A = ...` is accepted. An `iftype` in another position, such as inside an `if` branch or a tuple, gets the `iftype`'s own type instead. An `iftype` passed as a bound argument of a partial application also gets its own type when that type is valid, unless the parameter names a type parameter narrowed by an enclosing `iftype` and the `iftype`'s type doesn't fit outside. Move the `iftype` to its own `let` with a declared type.
 
 The type of a lambda, object literal, or partial application built in an `iftype` branch is now valid outside the branch. In a type that you write in the literal, or that the compiler infers from the type the literal is used as, the narrowed parameter's name now means the parameter itself, without the condition. So under `iftype A <: Bar`, the `x` in `{(x: A): String => x.bar()}` is no longer known to be a `Bar`. The same applies to the fields of an object literal, to local variables in its methods, and to a lambda capture with a written type, such as `(b: A = a)`. The value of a capture, and the initialiser of a field when the object literal isn't an actor, are still checked with the condition. That doesn't apply to a literal inside a method of another literal: its captures and field initialisers are checked without the condition, like the rest of that method. Write the condition's type instead, capture the value, or test the condition again in the literal:
 
