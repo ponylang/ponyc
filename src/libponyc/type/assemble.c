@@ -767,42 +767,21 @@ static bool stands_for(ast_t* a, ast_t* b, isect_use_t use, pass_opt_t* opt)
     (!is_subtype_exact_dontcare(b, a, opt) || guard_types_merge(a, b, opt));
 }
 
-// The capability of `type`, if it is a single one and not ephemeral. If not,
-// TK_NONE.
+// The capability of `type`, if it is a single one and not an iso^ or a trn^. If
+// not, TK_NONE. A `^` changes nothing for the others, and a trn! is a box.
 static token_id single_cap(ast_t* type)
 {
-  ast_t* cap;
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      cap = ast_childidx(type, 3);
-      break;
-
-    case TK_TYPEPARAMREF:
-      cap = ast_childidx(type, 1);
-      break;
-
-    default:
-      return TK_NONE;
-  }
-
-  if(ast_id(ast_sibling(cap)) != TK_NONE)
+  if((ast_id(type) != TK_NOMINAL) && (ast_id(type) != TK_TYPEPARAMREF))
     return TK_NONE;
 
-  switch(ast_id(cap))
-  {
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-      return ast_id(cap);
+  token_id cap = type_cap(type);
+  token_id eph = type_eph(type);
 
-    default:
-      return TK_NONE;
-  }
+  if((cap == TK_NONE) || is_cap_set(cap))
+    return TK_NONE;
+
+  cap_aliasing(&cap, &eph);
+  return (eph == TK_NONE) ? cap : TK_NONE;
 }
 
 // Whether no value has the capabilities of both `a` and `b`, such as ref and
@@ -832,29 +811,221 @@ static bool caps_exclude(ast_t* a, ast_t* b)
     cap_glb(&cap, &eph, other, TK_NONE) && (eph != TK_NONE);
 }
 
-// The type of the values that have both `a` and `b`, if one of them is a
-// concrete type and the other one an interface or a trait that it provides,
-// with another capability. For a Seq[U8] ref and an Array[U8] box, it's an
-// Array[U8] ref. NULL if not. The caller frees it.
-static ast_t* narrow_to_concrete(ast_t* a, ast_t* b, pass_opt_t* opt)
+// The nominal type that `type` is, directly or below viewpoints. NULL if it's
+// something else, if its capability is an iso^, a trn^ or not a single one, if
+// a viewpoint has a `!` or a `^`, or if its capability depends on a tuple
+// around it.
+static ast_t* nominal_below_views(ast_t* type)
 {
-  token_id cap = single_cap(a);
-  token_id other = single_cap(b);
-  token_id eph = TK_NONE;
+  while(ast_id(type) == TK_ARROW)
+  {
+    if(!arrow_mods_empty(type) || (ast_arrow_view_ctx(type) != NULL))
+      return NULL;
 
-  if((cap == TK_NONE) || (other == TK_NONE) || (ast_id(a) != TK_NOMINAL) ||
-    (ast_id(b) != TK_NOMINAL) || (is_concrete(a) == is_concrete(b)) ||
-    !cap_glb(&cap, &eph, other, TK_NONE) || (eph != TK_NONE))
+    type = ast_childidx(type, 1);
+  }
+
+  return ((ast_id(type) == TK_NOMINAL) && (single_cap(type) != TK_NONE)) ?
+    type : NULL;
+}
+
+// `nominal` with the viewpoints and the capability of `type`. The caller frees
+// it.
+static ast_t* with_cap_of(ast_t* type, ast_t* nominal)
+{
+  if(ast_id(type) == TK_ARROW)
+    return ast_from_arrow(type, ast_child(type),
+      with_cap_of(ast_childidx(type, 1), nominal));
+
+  ast_t* copy = ast_dup(nominal);
+  type_clear_changes(copy);
+  type_set_eph(copy, TK_NONE);
+  type_set_start_cap(copy, single_cap(type));
+  return copy;
+}
+
+// Whether `a` and `b`, two viewpoint origins, give each type read through them
+// the same capability. For a nominal type, only its capability counts.
+static bool same_origin(ast_t* a, ast_t* b)
+{
+  if((ast_id(a) == TK_ARROW) && (ast_id(b) == TK_ARROW) &&
+    arrow_mods_empty(a) && arrow_mods_empty(b))
+    return same_origin(ast_child(a), ast_child(b)) &&
+      same_origin(ast_childidx(a, 1), ast_childidx(b, 1));
+
+  if((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL))
+    return (type_cap(a) == type_cap(b)) && (type_eph(a) == type_eph(b));
+
+  return type_same_tree(a, b);
+}
+
+// Whether `a` and `b` are below the same viewpoints.
+static bool same_views(ast_t* a, ast_t* b)
+{
+  while((ast_id(a) == TK_ARROW) && (ast_id(b) == TK_ARROW))
+  {
+    if(!same_origin(ast_child(a), ast_child(b)))
+      return false;
+
+    a = ast_childidx(a, 1);
+    b = ast_childidx(b, 1);
+  }
+
+  return (ast_id(a) != TK_ARROW) && (ast_id(b) != TK_ARROW);
+}
+
+// Adds `type`, or what it names if it's an alias, to `members`. `t` is
+// TK_UNIONTYPE or TK_ISECTTYPE. If the type is a `t`, adds its members instead,
+// also nested ones. `owned` gets the unfolded aliases, which the caller frees
+// when it's done with `members`. This ends for a recursive alias, because that
+// has itself only in type arguments.
+static void unfold_members(token_id t, ast_t* type, astlist_t** members,
+  astlist_t** owned)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+    {
+      *owned = astlist_push(*owned, unfolded);
+      type = unfolded;
+    }
+  }
+
+  if(ast_id(type) == t)
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      unfold_members(t, c, members, owned);
+  } else {
+    *members = astlist_append(*members, type);
+  }
+}
+
+// Whether a value that has all of `members` has the capability of `type`, one
+// of them. `concrete` is the class of the value, or NULL if it isn't known.
+static bool decides_cap(ast_t* type, astlist_t* members, ast_t* concrete,
+  pass_opt_t* opt)
+{
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    ast_t* member = astlist_data(m);
+    ast_t* narrow = with_cap_of(type,
+      (concrete != NULL) ? concrete : nominal_below_views(member));
+    bool fits = is_subtype(narrow, member, NULL, opt);
+    ast_free_unattached(narrow);
+
+    if(!fits)
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `a` and `b`, nominal types with single capabilities, are one type if
+// they have the same capability.
+static bool same_class(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  ast_t* other = with_cap_of(a, b);
+  bool same = guard_types_merge(a, other, opt);
+  ast_free_unattached(other);
+  return same;
+}
+
+// The member of `members` that has the capability of a value with all of them.
+// For an I1 val and an I2 box, that's the I1 val. NULL if there is none, if all
+// have the same one, if nominal_below_views gives NULL for a member, if two are
+// classes that same_class is false for, or if several members with different
+// viewpoints have that capability. If the result isn't NULL, sets `*concrete`
+// to the class among them, or to NULL if there is none.
+static ast_t* member_that_decides_cap(astlist_t* members, ast_t** concrete,
+  pass_opt_t* opt)
+{
+  *concrete = NULL;
+  ast_t* first = astlist_data(members);
+  bool differ = false;
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    ast_t* nominal = nominal_below_views(astlist_data(m));
+
+    if(nominal == NULL)
+      return NULL;
+
+    differ = differ || !same_views(first, astlist_data(m)) ||
+      (single_cap(nominal_below_views(first)) != single_cap(nominal));
+
+    if(!is_concrete(nominal))
+      continue;
+
+    if(*concrete == NULL)
+      *concrete = nominal;
+    else if(!same_class(*concrete, nominal, opt))
+      return NULL;
+  }
+
+  if(!differ)
     return NULL;
 
-  ast_t* narrow = ast_dup(is_concrete(a) ? a : b);
-  ast_setid(ast_childidx(narrow, 3), cap);
+  ast_t* decides = NULL;
+  bool ambiguous = false;
 
-  if(is_subtype(narrow, a, NULL, opt) && is_subtype(narrow, b, NULL, opt))
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    ast_t* member = astlist_data(m);
+
+    if(!decides_cap(member, members, *concrete, opt))
+      continue;
+
+    // All types that decide have one capability, so one without a viewpoint
+    // says which.
+    if((decides == NULL) ||
+      ((ast_id(decides) == TK_ARROW) && (ast_id(member) != TK_ARROW)))
+    {
+      decides = member;
+      ambiguous = false;
+      continue;
+    }
+
+    if(ast_id(decides) != TK_ARROW)
+      continue;
+
+    // Below one viewpoint, it's the narrower one of the two capabilities.
+    token_id cap = single_cap(nominal_below_views(decides));
+    token_id other = single_cap(nominal_below_views(member));
+    token_id eph = TK_NONE;
+
+    if(!same_views(decides, member) || !cap_glb(&cap, &eph, other, TK_NONE) ||
+      (eph != TK_NONE))
+      ambiguous = true;
+    else if(cap == other)
+      decides = member;
+  }
+
+  return ambiguous ? NULL : decides;
+}
+
+// `type`, a member of an intersection, with the viewpoints and the capability
+// of `decides`. The caller frees it.
+static ast_t* narrow_member(ast_t* type, ast_t* decides)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    ast_t* narrow = narrow_member(unfolded, decides);
+    ast_free_unattached(unfolded);
     return narrow;
+  }
 
-  ast_free_unattached(narrow);
-  return NULL;
+  if(ast_id(type) != TK_ISECTTYPE)
+    return with_cap_of(decides, nominal_below_views(type));
+
+  ast_t* narrow = ast_from(type, TK_ISECTTYPE);
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    ast_append(narrow, narrow_member(c, decides));
+
+  return narrow;
 }
 
 // Adds `type` to `branch`, an intersection. Leaves out a type that another one
@@ -864,7 +1035,6 @@ static bool add_to_branch(ast_t* branch, ast_t* type, isect_use_t use,
   pass_opt_t* opt)
 {
   ast_t* child = ast_child(branch);
-  ast_t* narrow = NULL;
 
   while(child != NULL)
   {
@@ -875,14 +1045,6 @@ static bool add_to_branch(ast_t* branch, ast_t* type, isect_use_t use,
 
     if(stands_for(type, child, use, opt))
       ast_remove(child);
-    else if((use == ISECT_OF_PARAMS) &&
-      ((narrow = narrow_to_concrete(child, type, opt)) != NULL))
-    {
-      ast_remove(child);
-      bool added = add_to_branch(branch, narrow, use, opt);
-      ast_free_unattached(narrow);
-      return added;
-    }
     else if(!types_are_equivalent(child, type, opt) &&
       ((could_overlap(child, type, opt) == OVERLAP_NO) ||
       ((use != ISECT_OF_RESULTS) && caps_exclude(child, type))))
@@ -962,30 +1124,32 @@ typedef enum isect_t
 static isect_t intersect_types(pass_opt_t* opt, isect_use_t use, ast_t** types,
   size_t count, ast_t** result);
 
-// Sets `*result` to the intersection of the `count` tuples in `tuples`: that of
-// the elements at each position.
+// Sets `*result` to the intersection of the `count` types in `types`: a tuple
+// with the intersection of the elements at each position. The first
+// `tuple_count` types are tuples. The others are part of the intersection at
+// each position.
 static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
-  ast_t** tuples, size_t count, ast_t** result)
+  ast_t** types, size_t tuple_count, size_t count, ast_t** result)
 {
   *result = NULL;
-  size_t slots = ast_childcount(tuples[0]);
+  size_t slots = ast_childcount(types[0]);
 
-  for(size_t t = 1; t < count; t++)
+  for(size_t t = 1; t < tuple_count; t++)
   {
-    if(ast_childcount(tuples[t]) != slots)
+    if(ast_childcount(types[t]) != slots)
       return ISECT_NO_VALUE;
   }
 
   size_t size = count * sizeof(ast_t*);
   ast_t** elems = (ast_t**)ponyint_pool_alloc_size(size);
-  ast_t* tuple = ast_from(tuples[0], TK_TUPLETYPE);
+  ast_t* tuple = ast_from(types[0], TK_TUPLETYPE);
   isect_t found = ISECT_TYPE;
 
   // An element without a value counts more than a conflict in another one.
   for(size_t i = 0; (found != ISECT_NO_VALUE) && (i < slots); i++)
   {
     for(size_t t = 0; t < count; t++)
-      elems[t] = ast_childidx(tuples[t], i);
+      elems[t] = (t < tuple_count) ? ast_childidx(types[t], i) : types[t];
 
     ast_t* elem;
     isect_t r = intersect_types(opt, use, elems, count, &elem);
@@ -1006,20 +1170,31 @@ static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
   return found;
 }
 
-// If `branch` has several tuples, replaces them with their intersection. That
-// goes before the other types: a tuple can have an element that isn't an Any
-// val, while the intersection of all tuples is one.
+// Replaces the tuples in `branch`, and the interfaces without methods next to
+// them, with their intersection. An Any val, for example, goes into the
+// intersection of each element. This takes all of them at once: an element
+// such as (C ref | U8) has no intersection with an Any val, but the
+// intersection of that element across all tuples can have one.
 static isect_t intersect_tuples_of_branch(pass_opt_t* opt, isect_use_t use,
   ast_t* branch)
 {
   size_t size = ast_childcount(branch) * sizeof(ast_t*);
-  ast_t** tuples = (ast_t**)ponyint_pool_alloc_size(size);
+  ast_t** types = (ast_t**)ponyint_pool_alloc_size(size);
   size_t count = 0;
 
   for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
   {
     if(ast_id(c) == TK_TUPLETYPE)
-      tuples[count++] = c;
+      types[count++] = c;
+  }
+
+  size_t tuple_count = count;
+
+  for(ast_t* c = ast_child(branch); (tuple_count > 0) && (c != NULL);
+    c = ast_sibling(c))
+  {
+    if(is_top_type(c, true, opt))
+      types[count++] = c;
   }
 
   isect_t found = ISECT_TYPE;
@@ -1027,12 +1202,12 @@ static isect_t intersect_tuples_of_branch(pass_opt_t* opt, isect_use_t use,
   if(count > 1)
   {
     ast_t* tuple;
-    found = intersect_tuples(opt, use, tuples, count, &tuple);
+    found = intersect_tuples(opt, use, types, tuple_count, count, &tuple);
 
     if(found == ISECT_TYPE)
     {
       for(size_t t = 0; t < count; t++)
-        ast_remove(tuples[t]);
+        ast_remove(types[t]);
 
       if(!add_to_branch(branch, tuple, use, opt))
         found = ISECT_NO_VALUE;
@@ -1041,29 +1216,58 @@ static isect_t intersect_tuples_of_branch(pass_opt_t* opt, isect_use_t use,
     }
   }
 
-  ponyint_pool_free_size(size, tuples);
+  ponyint_pool_free_size(size, types);
   return found;
 }
 
-// Gives the interfaces and traits in `branch` the capability of a value that has
-// all of them. For an I1 val and an I2 box, that's val. An intersection can't
-// have members with different capabilities. This does nothing if `branch` has
-// other types.
-static void narrow_abstract_caps(ast_t* branch)
+// The types of `branch` with the capability of a value that has all of them,
+// because an intersection can't have members with different ones. For an I1 val
+// and an I2 box, that's val. If one of the types is a class, it's the only one
+// that's left: an Array[U8] ref for a Seq[U8] ref and an Array[U8] box. NULL if
+// member_that_decides_cap is, or if the narrowed types have no value together.
+// The caller frees the result.
+static ast_t* narrow_caps(pass_opt_t* opt, isect_use_t use, ast_t* branch)
 {
-  token_id cap = TK_TAG;
-  token_id eph = TK_NONE;
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+  unfold_members(TK_ISECTTYPE, branch, &members, &owned);
+  ast_t* concrete;
+  ast_t* decides = member_that_decides_cap(members, &concrete, opt);
+  ast_t* narrow = NULL;
 
-  for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
+  if(decides != NULL)
+    narrow = ast_from(branch, TK_ISECTTYPE);
+
+  if((decides != NULL) && (concrete != NULL))
   {
-    if((ast_id(c) != TK_NOMINAL) || is_concrete(c) ||
-      (single_cap(c) == TK_NONE) ||
-      !cap_glb(&cap, &eph, single_cap(c), TK_NONE) || (eph != TK_NONE))
-      return;
+    ast_append(narrow, with_cap_of(decides, concrete));
+  } else if(decides != NULL) {
+    // A type can stand for another one now that both have one capability. A
+    // nested intersection stays whole, because it can stand for a type that
+    // none of its members stands for.
+    bool ok = true;
+
+    for(ast_t* c = ast_child(branch); ok && (c != NULL); c = ast_sibling(c))
+    {
+      ast_t* member = narrow_member(c, decides);
+      ok = add_to_branch(narrow, member, use, opt);
+      ast_free_unattached(member);
+    }
+
+    if(!ok)
+    {
+      ast_free_unattached(narrow);
+      narrow = NULL;
+    }
   }
 
-  for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
-    ast_setid(ast_childidx(c, 3), cap);
+  astlist_free(members);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  return narrow;
 }
 
 // Sets `*result` to the intersection of the types in `branch`.
@@ -1076,8 +1280,11 @@ static isect_t intersect_branch(pass_opt_t* opt, isect_use_t use,
   if(found != ISECT_TYPE)
     return found;
 
-  if(use == ISECT_OF_PARAMS)
-    narrow_abstract_caps(branch);
+  ast_t* narrow = (ast_childcount(branch) > 1) ?
+    narrow_caps(opt, use, branch) : NULL;
+
+  if(narrow != NULL)
+    branch = narrow;
 
   ast_t* joined = ast_dup(ast_child(branch));
 
@@ -1089,6 +1296,7 @@ static isect_t intersect_branch(pass_opt_t* opt, isect_use_t use,
     joined = both;
   }
 
+  ast_free_unattached(narrow);
   *result = joined;
   return (joined != NULL) ? ISECT_TYPE : ISECT_CONFLICT;
 }
@@ -1157,33 +1365,6 @@ static const char* name_of_members(astlist_t* members, size_t count,
   return name;
 }
 
-// Adds `type`, or the types of the union that it stands for, to `members`. This
-// ends for a recursive alias, because that has itself only in type arguments.
-static void unfold_member(ast_t* type, astlist_t** members, astlist_t** owned)
-{
-  if(ast_id(type) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(type);
-
-    if(unfolded != NULL)
-    {
-      *owned = astlist_push(*owned, unfolded);
-      unfold_member(unfolded, members, owned);
-      return;
-    }
-  }
-
-  if(ast_id(type) == TK_UNIONTYPE)
-  {
-    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      unfold_member(c, members, owned);
-
-    return;
-  }
-
-  *members = astlist_append(*members, type);
-}
-
 // Sets `*members` to the types of the union `type`, or to `type`. They aren't
 // aliases, so that a tuple counts as one.
 static void split_members(ast_t* type, astlist_t** members, astlist_t** owned)
@@ -1192,7 +1373,7 @@ static void split_members(ast_t* type, astlist_t** members, astlist_t** owned)
   guard_typeexpr_members(type, TK_UNIONTYPE, &folded, owned);
 
   for(astlist_t* m = folded; m != NULL; m = astlist_next(m))
-    unfold_member(astlist_data(m), members, owned);
+    unfold_members(TK_UNIONTYPE, astlist_data(m), members, owned);
 
   astlist_free(folded);
 }

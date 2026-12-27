@@ -2352,3 +2352,656 @@ TEST_F(JoinedSignatureTest, ResultThatOthersCoverBeforeTheyAreIntersected)
     "  fun q[T: (Tr[T] & (C1 | C2) & E[T])](x: T) =>\n"
     "    let r: Any val = x.f()\n", NULL);
 }
+
+// Types for results and parameters with different capabilities.
+static const char* const cap_types =
+  "interface I1\n"
+  "  fun i1()\n"
+  "interface I2\n"
+  "  fun i2()\n"
+  "interface I3\n"
+  "  fun i3()\n"
+  "interface Any1\n"
+  "interface Any2\n"
+  "class CC is (I1 & I2)\n"
+  "  new create() => None\n"
+  "  fun i1() => None\n"
+  "  fun i2() => None\n"
+  "class C3\n"
+  "  fun i3() => None\n"
+  "class Origin\n"
+  "type AI1 is I1\n"
+  "type I13 is (I1 val & I3 val)\n";
+
+static const char* const not_sub = "right side must be a subtype of left side";
+
+// A value with both types has the narrower one of their capabilities.
+TEST_F(JoinedSignatureTest, ResultsWithDifferentCapabilities)
+{
+  // The result is a `fits`, and no `too_much`.
+  static const struct { const char* a; const char* b; const char* fits;
+    const char* too_much; } cases[] =
+  {
+    {"I1 val", "I2 box", "(I1 val & I2 val)", "I1 ref"},
+    {"I1 ref", "I2 box", "(I1 ref & I2 ref)", "I1 val"},
+    {"I1 box", "I2 tag", "(I1 box & I2 box)", "I2 val"},
+    {"I1 val", "I2 tag", "(I1 val & I2 val)", "I2 ref"},
+    {"I1 trn", "I2 box", "(I1 box & I2 box)", "I2 ref"},
+    {"I1 iso", "I2 tag", "(I1 tag & I2 tag)", "I1 box"},
+    {"AI1 val", "I2 box", "(I1 val & I2 val)", "I1 ref"},
+    // A `^` only changes an iso or a trn, and a trn! is a box.
+    {"I1 val^", "I2 box", "(I1 val & I2 val)", "I1 ref"},
+    {"I1 ref", "I2 box^", "(I1 ref & I2 ref)", "I1 val"},
+    {"I1 ref^", "CC box", "CC ref", "CC val"},
+    {"I1 trn!", "I2 tag", "(I1 box & I2 box)", "I2 val"},
+    {"I1 iso!", "I2 ref", "(I1 ref & I2 ref)", "I2 val"},
+    {"(I1 val^, U8)", "(CC box, U8)", "(CC val, U8)", "(CC ref, U8)"},
+    // A class provides the type. Then the value is of that class.
+    {"I1 val", "CC box", "CC val", "CC ref"},
+    {"I1 box", "CC tag", "CC box", "CC val"},
+    {"I1 ref", "CC box", "CC ref", "CC val"},
+    // Several members.
+    {"(I1 val & I3 val)", "I2 box", "(I1 val & I2 val & I3 val)", "I2 ref"},
+    {"I13", "I2 box", "(I1 val & I2 val & I3 val)", "I2 ref"},
+    {"(AI1 val & I3 val)", "I2 box", "(I1 val & I2 val & I3 val)", "I2 ref"},
+    {"(I1 val & I2 val)", "CC box", "CC val", "CC ref"},
+    {"(I1 box & I2 box)", "CC tag", "CC box", "CC val"},
+    // Each branch of a union by itself.
+    {"(I1 val | None)", "(I2 box | None)", "((I1 val & I2 val) | None)",
+      "(I2 val | U8)"},
+    {"(I1 val | None)", "(CC box | None)", "(CC val | None)",
+      "(CC ref | None)"},
+    {"(I1 val | U8)", "(C3 box | U8)", "U8", "I1 val"},
+    {"(I13 | None)", "(I2 box | U8)", "(I1 val & I2 val & I3 val)", "I2 ref"},
+    // Elements of tuples.
+    {"(I1 val, U8)", "(I2 box, U8)", "((I1 val & I2 val), U8)",
+      "(I1 ref, U8)"},
+    {"(U8, (I1 val, U8))", "(U8, (CC box, U8))", "(U8, (CC val, U8))",
+      "(U8, (CC ref, U8))"},
+    // An interface without methods applies to each element.
+    {"Any1 val", "(I1 box, U8)", "(I1 val, U8)", "(I1 ref, U8)"},
+    {"Any1 val", "(CC box, (I1 tag, U8))", "(CC val, (I1 val, U8))",
+      "(CC ref, (I1 val, U8))"},
+    {"(Any1 val & Any2 val)", "(I1 box, U8)", "(I1 val, U8)", "(I1 ref, U8)"},
+    {"(Any1 val | None)", "((I1 box, U8) | U16)", "((I1 val, U8) | U16)",
+      "(I1 val, U8)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface A\n  fun f(): " + c.a + "\n  fun a()\n"
+      "interface B\n  fun f(): " + c.b + "\n  fun b()\n";
+
+    for(const char* call : {"x.f()", "x~f()()"})
+    {
+      DO(check_types(decls, {"(A & B)", "(B & A)"},
+        (std::string("let r: ") + c.fits + " = " + call).c_str(), NULL));
+      DO(check_types(decls, {"(A & B)", "(B & A)"},
+        (std::string("let r: ") + c.too_much + " = " + call).c_str(), not_sub));
+    }
+  }
+}
+
+// Without a `^`, no capability fits both types. But a method that returns a
+// consumed iso can have both results, so it's an error, also if other members
+// of a union are left.
+TEST_F(JoinedSignatureTest, ResultsWithCapabilitiesThatExcludeEachOther)
+{
+  static const char* const pairs[][2] =
+  {
+    {"I1 ref", "I2 val"},
+    {"I1 ref", "CC val"},
+    {"CC ref", "CC val"},
+    {"I1 iso", "I2 ref"},
+    {"I1 iso^", "I2 val"},
+    {"I1 iso^", "CC val"},
+    {"Any1 ref", "Any2 val"},
+    {"(I1 ref & I3 ref)", "I2 val"},
+    {"(I1 ref | None)", "(I2 val | None)"},
+    {"(I1 ref | None)", "(CC val | None)"},
+    {"((I1 ref, U8) | None)", "((CC val, U8) | None)"},
+    {"(Any1 ref | None)", "((I1 val, U8) | None)"},
+    {"(I1 ref, U8)", "(CC val, U8)"},
+    {"Any1 ref", "(I1 val, U8)"},
+    {"Any1 val", "(I1 ref, U8)"}
+  };
+
+  for(const auto& p : pairs)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface A\n  fun f(): " + p[0] + "\n  fun a()\n"
+      "interface B\n  fun f(): " + p[1] + "\n  fun b()\n";
+    DO(check_types(decls, {"(A & B)", "(B & A)"}, "x.f()", no_type));
+  }
+}
+
+// No value has both types, whatever their capabilities are.
+TEST_F(JoinedSignatureTest, ResultsWithoutAValueAndWithDifferentCapabilities)
+{
+  static const char* const pairs[][2] =
+  {
+    // The class doesn't provide the interface.
+    {"I1 val", "C3 box"},
+    // A tuple isn't an interface that has methods.
+    {"I1 val", "(I1 box, U8)"}
+  };
+
+  for(const auto& p : pairs)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface A\n  fun f(): " + p[0] + "\n  fun a()\n"
+      "interface B\n  fun f(): " + p[1] + "\n  fun b()\n";
+    DO(check_types(decls, {"(A & B)", "(B & A)"}, "x.f()", no_type));
+  }
+}
+
+// The result has the viewpoint, if any, of the type whose capability it gets.
+// That capability is right whatever the viewpoint starts from.
+TEST_F(JoinedSignatureTest, ResultsThatAreViewpointsWithDifferentCapabilities)
+{
+  static const struct { const char* a; const char* b; const char* fits;
+    const char* too_much; } cases[] =
+  {
+    {"$->I1 ref", "$->I2 box", "($->I1 ref & $->I2 ref)", "I1 ref"},
+    {"$->I1 ref", "I2 box", "($->I1 ref & $->I2 ref)", "I2 val"},
+    {"$->I1 ref", "I2 tag", "($->I1 ref & $->I2 ref)", "I2 ref"},
+    {"$->$->I1 ref", "$->$->I2 box", "($->$->I1 ref & $->$->I2 ref)",
+      "I1 ref"},
+    {"($->I1 ref & $->I3 ref)", "I2 box",
+      "($->I1 ref & $->I2 ref & $->I3 ref)", "I2 ref"},
+    {"$->I1 box", "I2 val", "(I1 val & I2 val)", "I1 ref"},
+    {"$->I1 val", "$->I2 box", "(I1 val & I2 val)", "I1 ref"},
+    {"$->I1 trn!", "I2 tag", "($->I1 box & $->I2 box)", "I2 ref"},
+    {"$->I1 ref", "$->CC box", "$->CC ref", "CC ref"},
+    {"$->I1 ref", "CC box", "$->CC ref", "CC val"},
+    {"($->I1 ref | None)", "(I2 box | None)",
+      "(($->I1 ref & $->I2 ref) | None)", "(I2 val | None)"},
+    {"($->I1 ref, U8)", "(I2 box, U8)", "(($->I1 ref & $->I2 ref), U8)",
+      "(I2 val, U8)"},
+    {"$->Any1 ref", "(I1 box, CC tag)", "($->I1 ref, $->CC ref)",
+      "(I1 val, CC tag)"},
+    {"$->I1 ref", "I2 val", NULL, NULL},
+    {"$->I1 box", "I2 ref", NULL, NULL},
+    {"$->I1 ref", "CC val", NULL, NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    // The viewpoint of a type parameter, and the one of a field.
+    static const struct { const char* origin; const char* decls; } uses[] =
+    {
+      {"T", "interface A[T: Origin #read]\n  fun f(): $A\n  fun a()\n"
+        "interface B[T: Origin #read]\n  fun f(): $B\n  fun b()\n"
+        "primitive Q\n"
+        "  fun q[T: Origin #read](x: $X) =>\n    $DO\n"},
+      {"this", "interface A\n  fun f(): $A\n  fun a()\n"
+        "interface B\n  fun f(): $B\n  fun b()\n"
+        "class Q\n"
+        "  var x: $X\n"
+        "  new create(x': $X) => x = x'\n"
+        "  fun q() =>\n    $DO\n"}
+    };
+
+    for(const auto& u : uses)
+    {
+      bool is_this = strcmp(u.origin, "this") == 0;
+
+      for(const char* x : {"(A[T] & B[T])", "(B[T] & A[T])"})
+      {
+        std::string src = with(u.decls, "$X",
+          is_this ? with(x, "[T]", "") : x);
+        src = with(with(src, "$A", with(c.a, "$", u.origin)), "$B",
+          with(c.b, "$", u.origin));
+        src = std::string(prelude) + cap_types + src;
+
+        if(c.fits == NULL)
+        {
+          DO(check(with(src, "$DO", "x.f()"), no_type));
+          continue;
+        }
+
+        DO(check(with(src, "$DO", "let r: " + with(c.fits, "$", u.origin) +
+          " = x.f()"), NULL));
+        DO(check(with(src, "$DO", std::string("let r: ") + c.too_much +
+          " = x.f()"), not_sub));
+      }
+    }
+  }
+}
+
+// T->T->I2 ref always has the capability of T->I1 ref. If the capability of an
+// I3 box has to change, only the order could pick which of the two viewpoints
+// it gets, so that's an error.
+TEST_F(JoinedSignatureTest, ResultsWithTwoViewpointsAndOneCapability)
+{
+  const std::string decls = std::string(cap_types) +
+    "interface A[T: Origin #read]\n  fun f(): T->I1 ref\n  fun a()\n"
+    "interface B[T: Origin #read]\n  fun f(): T->T->I2 ref\n  fun b()\n"
+    "interface C[T: Origin #read]\n  fun f(): T->I2 ref\n  fun c()\n"
+    "interface D[T: Origin #read]\n  fun f(): I3 box\n  fun d()\n";
+
+  static const struct { const char* x; const char* body; const char* error; }
+    cases[] =
+  {
+    {"(A[T] & B[T])", "let r: (T->I1 ref & T->T->I2 ref) = x.f()", NULL},
+    {"(B[T] & A[T])", "let r: (T->I1 ref & T->T->I2 ref) = x.f()", NULL},
+    {"(A[T] & B[T] & D[T])", "x.f()", no_type},
+    {"(B[T] & D[T] & A[T])", "x.f()", no_type},
+    {"(D[T] & B[T] & A[T])", "x.f()", no_type},
+    // Two members with one viewpoint.
+    {"(A[T] & C[T] & D[T])",
+      "let r: (T->I1 ref & T->I2 ref & T->I3 ref) = x.f()", NULL},
+    {"(D[T] & C[T] & A[T])",
+      "let r: (T->I1 ref & T->I2 ref & T->I3 ref) = x.f()", NULL}
+  };
+
+  for(const auto& c : cases)
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[T: Origin #read](x: " + c.x + ") =>\n    " + c.body + "\n",
+      c.error));
+}
+
+// If T is a ref, A returns an I1 trn^. A trn^ doesn't narrow other types, so
+// there's no result with an I2 tag.
+TEST_F(JoinedSignatureTest, ResultsWithAnEphemeralViewpoint)
+{
+  for(const char* a : {"View[T, I1 trn]^", "T->I1 trn^"})
+  {
+    const std::string decls = std::string(cap_types) +
+      "type View[T: Origin #read, X: Any #any] is T->X\n"
+      "interface A[T: Origin #read]\n  fun f(): " + a + "\n  fun a()\n"
+      "interface B[T: Origin #read]\n  fun f(): I2 tag\n  fun b()\n";
+
+    for(const char* x : {"(A[T] & B[T])", "(B[T] & A[T])"})
+      DO(check(std::string(prelude) + decls + "primitive Q\n"
+        "  fun q[T: Origin #read](x: " + x + ") =>\n    x.f()\n", no_type));
+  }
+}
+
+// The operand of a match on a pattern of type (A | B) needs the types that the
+// eq methods of both take.
+TEST_F(JoinedSignatureTest, EqOfAPatternTakesTypesWithDifferentCapabilities)
+{
+  static const char* const cant_match = "take types that can't be combined "
+    "into one type";
+  static const char* const caps = "this capture violates capabilities";
+  static const struct { const char* a; const char* b; const char* value;
+    const char* error; } cases[] =
+  {
+    {"I1 val", "I2 box", "CC val", NULL},
+    {"I1 val", "I2 box", "(CC val | None)", NULL},
+    {"I1 val", "I2 box", "CC ref", caps},
+    {"I1 val", "CC box", "CC val", NULL},
+    {"I1 val", "CC box", "CC ref", caps},
+    {"(I1 val & I3 val)", "I2 box", "(I1 val & I2 val & I3 val)", NULL},
+    {"(I1 val | None)", "(I2 box | None)", "(CC val | None)", NULL},
+    {"(I1 val, U8)", "(I2 box, U8)", "(CC val, U8)", NULL},
+    {"Any1 val", "(I1 box, U8)", "(CC val, U8)", NULL},
+    {"I1 ref", "I2 val", "CC val", cant_match}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface val A\n  fun eq(that: " + c.a + "): Bool\n  fun a()\n"
+      "interface val B\n  fun eq(that: " + c.b + "): Bool\n  fun b()\n";
+
+    for(const char* pattern : {"(A | B)", "(B | A)"})
+      DO(check(std::string(prelude) + decls + "primitive Q\n"
+        "  fun q(p: " + pattern + ", x: " + c.value + "): U8 =>\n"
+        "    match x | p => 1 else 0 end\n", c.error));
+  }
+}
+
+// The type for an argument without one of its own is narrowed like a result.
+TEST_F(JoinedSignatureTest, ArgumentsForParametersWithDifferentCapabilities)
+{
+  static const struct { const char* a; const char* b; const char* error; }
+    pairs[] =
+  {
+    {"(I1 val & I3 val)", "I2 box", NULL},
+    {"(I1 val & I3 val)", "I2 ref", NULL},
+    {"Any1 val", "(I1 box, U8)", NULL},
+    {"I1 val", "CC box", NULL},
+    // A part of the union has two types that aren't one.
+    {"Array[W] box", "Array[H] box", no_context}
+  };
+
+  for(const auto& c : pairs)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface val A\n  fun f(p: (Array[U8] val | " + c.a + "))\n  fun a()\n"
+      "interface val B\n  fun f(p: (Array[U8] val | " + c.b + "))\n  fun b()\n";
+    DO(check_types(decls, {"(A | B)", "(B | A)"}, "x.f([1])", c.error));
+  }
+
+  static const struct { const char* a; const char* b; const char* d;
+    const char* arg; const char* error; } cases[] =
+  {
+    {"Seq[U8] ref", "Array[U8] box", "Any1 tag", "[1]", NULL},
+    {"Array[W] box", "Array[W] tag", "Seq[W] ref", "[]", NULL},
+    // The two arrays aren't one type, and nothing says which one stays.
+    {"Array[W] box", "Array[H] box", "Seq[W] ref", "[]", no_context}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface val A\n  fun f(p: " + c.a + ")\n  fun a()\n"
+      "interface val B\n  fun f(p: " + c.b + ")\n  fun b()\n"
+      "interface val D\n  fun f(p: " + c.d + ")\n  fun d()\n";
+    DO(check_types(decls, {"(A | B | D)", "(A | D | B)", "(B | A | D)",
+      "(B | D | A)", "(D | A | B)", "(D | B | A)"},
+      with("x.f($)", "$", c.arg).c_str(), c.error));
+  }
+}
+
+TEST_F(JoinedSignatureTest, ResultsOfThreeMembersWithDifferentCapabilities)
+{
+  static const struct { const char* a; const char* b; const char* d;
+    const char* fits; const char* error; } cases[] =
+  {
+    {"I1 val", "I2 box", "I3 tag", "(I1 val & I2 val & I3 val)", NULL},
+    {"I1 box", "I2 box", "I3 ref", "(I1 ref & I2 ref & I3 ref)", NULL},
+    {"I1 val", "I2 box", "CC tag", "CC val", NULL},
+    {"I1 tag", "CC box", "I2 ref", "CC ref", NULL},
+    {"Any1 val", "(I1 box, U8)", "(I2 tag, U8)", "((I1 val & I2 val), U8)",
+      NULL},
+    // The two arrays aren't one type, and nothing says which one stays.
+    {"Array[W] box", "Array[H] box", "Seq[W] ref", NULL, no_type},
+    {"I1 ref", "I2 box", "I3 val", NULL, no_type}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface A\n  fun f(): " + c.a + "\n  fun a()\n"
+      "interface B\n  fun f(): " + c.b + "\n  fun b()\n"
+      "interface D\n  fun f(): " + c.d + "\n  fun d()\n";
+    std::string body = (c.fits == NULL) ? "x.f()" :
+      std::string("let r: ") + c.fits + " = x.f()";
+    DO(check_types(decls, {"(A & B & D)", "(A & D & B)", "(B & A & D)",
+      "(B & D & A)", "(D & A & B)", "(D & B & A)"}, body.c_str(), c.error));
+  }
+}
+
+// (I1 & I3) has all that J has, and so J doesn't count. But J alone has more
+// than I1. Only I1 names the parameter `a`.
+TEST_F(JoinedSignatureTest, ResultThatOnlyAnIntersectionStandsFor)
+{
+  for(const char* caps : {"val val", "val box", "box val"})
+  {
+    std::string cap = std::string(caps).substr(0, 3);
+    std::string j_cap = std::string(caps).substr(4);
+    std::string decls =
+      "interface I1\n  fun i1(a: U8): U8\n"
+      "interface I3\n  fun i3(): U8\n"
+      "interface J\n  fun i1(b: U8): U8\n  fun i3(): (U8 | None)\n"
+      "interface A\n"
+      "  fun f(): ((I1 " + cap + " & I3 " + cap + ") | U8)\n  fun a()\n"
+      "interface B\n"
+      "  fun f(): (J " + j_cap + " | U16)\n  fun b()\n";
+    DO(check_types(decls, {"(A & B)", "(B & A)"},
+      "let r: (I1 val & I3 val) = x.f()",
+      NULL));
+    DO(check_types(decls, {"(A & B)", "(B & A)"}, "x.f().i1(where a = 1)",
+      NULL));
+  }
+}
+
+// The narrower capability is also the one that later viewpoints start from.
+TEST_F(JoinedSignatureTest, NarrowedResultBelowAnotherViewpoint)
+{
+  const std::string decls = std::string(cap_types) +
+    "interface A\n  fun f(): I1 val\n  fun a()\n"
+    "interface B\n  fun f(): this->I2\n  fun b()\n";
+
+  for(const char* x : {"(A box & B box)", "(B box & A box)"})
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q(x: " + x + ") =>\n"
+      "    let r = x.f()\n"
+      "    let g = {()(r) => let s: I2 val = r }\n"
+      "    let o = object\n"
+      "        let y: (I1 val & I2 val) = r\n"
+      "        fun z() => let s: I2 val = y\n"
+      "      end\n", NULL));
+}
+
+// Parameters that are viewpoints are narrowed like results that are viewpoints.
+TEST_F(JoinedSignatureTest, ParametersThatAreViewpoints)
+{
+  static const struct { const char* a; const char* b; const char* body;
+    const char* error; } cases[] =
+  {
+    {"fun f(p: ({(U8): U8} box | T->I1 ref))",
+      "fun f(p: ({(U8): U8} box | I2 box))", "x.f({(n) => n})", NULL},
+    {"fun f(p: ({(U8): U8} box | T->I1 ref))",
+      "fun f(p: ({(U8): U8} box | I2 val))", "x.f({(n) => n})", no_context},
+    {"fun eq(that: T->I1 ref): Bool", "fun eq(that: I2 box): Bool",
+      "match v | x => None end", NULL},
+    {"fun eq(that: T->I1 ref): Bool", "fun eq(that: I2 val): Bool",
+      "match v | x => None end", "types that can't be combined into one type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface val A[T: Origin #read]\n  " + c.a + "\n  fun a()\n"
+      "interface val B[T: Origin #read]\n  " + c.b + "\n  fun b()\n";
+
+    for(const char* x : {"(A[T] | B[T])", "(B[T] | A[T])"})
+      DO(check(std::string(prelude) + decls + "primitive Q\n"
+        "  fun q[T: Origin #read](x: " + x + ", v: T->CC ref) =>\n"
+        "    " + c.body + "\n", c.error));
+  }
+}
+
+// The class of the value is known from two members. Its capability comes from
+// the third one. It's an error if that one doesn't decide it, or if the two
+// aren't one class.
+TEST_F(JoinedSignatureTest, ResultsOfOneClassBelowTwoViewpoints)
+{
+  static const struct { const char* a; const char* b; const char* d;
+    const char* fits; const char* error; } cases[] =
+  {
+    {"T->CC box", "U->CC box", "I1 val", "CC val", NULL},
+    {"T->CC box", "U->CC box", "I1 val", "CC ref", not_sub},
+    {"T->CC box", "U->CC box", "I1 box", NULL, no_type},
+    {"T->Array[W] box", "U->Array[H] box", "Seq[W] val", NULL, no_type}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string params = "[T: Origin #read, U: Origin #read]";
+    std::string decls = std::string(cap_types) +
+      "interface A" + params + "\n  fun f(): " + c.a + "\n  fun a()\n"
+      "interface B" + params + "\n  fun f(): " + c.b + "\n  fun b()\n"
+      "interface D" + params + "\n  fun f(): " + c.d + "\n  fun d()\n";
+    std::string body = (c.fits == NULL) ? "x.f()" :
+      std::string("let r: ") + c.fits + " = x.f()";
+
+    for(const char* x : {"(A[T, U] & B[T, U] & D[T, U])",
+      "(B[T, U] & D[T, U] & A[T, U])", "(D[T, U] & B[T, U] & A[T, U])"})
+      DO(check(std::string(prelude) + decls + "primitive Q\n"
+        "  fun q" + params + "(x: " + x + ") =>\n    " + body + "\n",
+        c.error));
+  }
+}
+
+// A and B together return what C returns alone. C still counts next to D,
+// because only its result is narrower than D's.
+TEST_F(JoinedSignatureTest, MemberThatReturnsWhatOthersReturnTogether)
+{
+  const std::string decls =
+    "interface A\n  fun f(): Array[W] box\n  fun a()\n"
+    "interface B\n  fun f(): Seq[W] ref\n  fun b()\n"
+    "interface C\n  fun ref f(): Array[W] ref\n  fun c()\n"
+    "interface D\n  fun f(): Array[H] box\n  fun d()\n";
+  std::vector<std::string> members = {"A", "B", "C", "D"};
+
+  do
+  {
+    std::string x = "(" + members[0] + " & " + members[1] + " & " +
+      members[2] + " & " + members[3] + ")";
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q(x: " + x + ") =>\n    let r: Array[W] ref = x.f()\n", NULL));
+  } while(std::next_permutation(members.begin(), members.end()));
+}
+
+// In a primitive, `this` is a val or a box. Then this->I1 ref and this->I2 box
+// always have one capability, and the I3 gets the narrower one that's written.
+// In a class, only this->I1 ref decides it. Of this->I1 ref and this->I2 trn,
+// neither is written with the narrower one.
+TEST_F(JoinedSignatureTest, ResultsThatAreViewpointsOfThisInAPrimitive)
+{
+  static const struct { const char* kind; const char* b; const char* body;
+    const char* error; } cases[] =
+  {
+    {"primitive", "box",
+      "let r: (this->I1 ref & this->I2 ref & this->I3 ref) = x.f()", NULL},
+    {"class", "box",
+      "let r: (this->I1 ref & this->I2 ref & this->I3 ref) = x.f()", NULL},
+    {"primitive", "trn", "x.f()", no_type}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string b = std::string("B[this->I2 ") + c.b + "]";
+    const std::string decls = std::string(cap_types) +
+      "interface A[X: Any1 #any]\n  fun f(): X\n  fun a()\n"
+      "interface B[X: Any1 #any]\n  fun f(): X\n  fun b()\n"
+      "interface D\n  fun f(): I3 tag\n  fun d()\n";
+
+    for(const std::string& x : {"(A[this->I1 ref] & " + b + " & D)",
+      "(D & " + b + " & A[this->I1 ref])"})
+      DO(check(std::string(prelude) + decls + c.kind + " Q\n"
+        "  fun q(x: " + x + ") =>\n    " + c.body + "\n", c.error));
+  }
+}
+
+// The result is a trn, and not the box that a variable for it has.
+TEST_F(JoinedSignatureTest, NarrowedResultIsATrn)
+{
+  static const struct { const char* a; const char* error; } cases[] =
+  {
+    {"I1 trn", NULL},
+    {"I1 box", "receiver type is not a subtype of target type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(cap_types) +
+      "interface M\n  fun ref m()\n"
+      "interface A\n  fun f(): " + c.a + "\n  fun a()\n"
+      "interface B\n  fun f(): M box\n  fun b()\n";
+    DO(check_types(decls, {"(A & B)", "(B & A)"}, "x.f().m()", c.error));
+  }
+}
+
+// The two viewpoints always give one capability, but they aren't the same.
+TEST_F(JoinedSignatureTest, ResultsWithTwoViewpointsInAnotherOrder)
+{
+  const std::string params = "[T: Origin #read, U: Origin #read]";
+  const std::string decls = std::string(cap_types) +
+    "interface A" + params + "\n  fun f(): T->U->I1 ref\n  fun a()\n"
+    "interface B" + params + "\n  fun f(): U->T->I2 ref\n  fun b()\n"
+    "interface D" + params + "\n  fun f(): I3 box\n  fun d()\n";
+
+  for(const char* x : {"(A[T, U] & B[T, U] & D[T, U])",
+    "(B[T, U] & D[T, U] & A[T, U])", "(D[T, U] & B[T, U] & A[T, U])"})
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q" + params + "(x: " + x + ") =>\n    x.f()\n", no_type));
+}
+
+// T->U->I1 ref is always a val if T is one, and so is the I2 val.
+TEST_F(JoinedSignatureTest, ResultsWithAViewpointAndItsOnlyCapability)
+{
+  const std::string params = "[T: Origin val, U: Origin #read]";
+  const std::string decls = std::string(cap_types) +
+    "interface A" + params + "\n  fun f(): T->U->I1 ref\n  fun a()\n"
+    "interface B" + params + "\n  fun f(): I2 val\n  fun b()\n"
+    "interface C" + params + "\n  fun f(): T->T->U->I1 ref\n  fun c()\n"
+    "interface D" + params + "\n  fun f(): I3 box\n  fun d()\n";
+  std::vector<std::string> members = {"A", "B", "C", "D"};
+
+  do
+  {
+    std::string x;
+
+    for(const auto& m : members)
+      x += (x.empty() ? "(" : " & ") + m + "[T, U]";
+
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q" + params + "(x: " + x + ")) =>\n"
+      "    let r: (I1 val & I2 val & I3 val) = x.f()\n", NULL));
+  } while(std::next_permutation(members.begin(), members.end()));
+}
+
+// The same for an argument that takes its type from the parameters.
+TEST_F(JoinedSignatureTest, ParametersWithAViewpointAndItsOnlyCapability)
+{
+  const std::string params = "[T: Origin val, U: Origin #read]";
+  const std::string decls = std::string(cap_types) +
+    "interface val A" + params + "\n"
+    "  fun f(p: (Array[U8] val | T->U->I1 ref))\n  fun a()\n"
+    "interface val B" + params + "\n"
+    "  fun f(p: (Array[U8] val | I2 val))\n  fun b()\n"
+    "interface val D" + params + "\n"
+    "  fun f(p: (Array[U8] val | I3 box))\n  fun d()\n";
+  std::vector<std::string> members = {"A", "B", "D"};
+
+  do
+  {
+    std::string x = "(" + members[0] + "[T, U] | " + members[1] +
+      "[T, U] | " + members[2] + "[T, U])";
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q" + params + "(x: " + x + ") =>\n    x.f([1])\n", NULL));
+  } while(std::next_permutation(members.begin(), members.end()));
+}
+
+// G has the result of C only from both of its members, so C still counts next
+// to D.
+TEST_F(JoinedSignatureTest, NestedMembersThatOnlyReturnATypeTogether)
+{
+  const std::string decls =
+    "interface P1\n  fun f(): Array[W] box ?\n"
+    "interface P2\n  fun f(): Array[W] box\n"
+    "interface R\n  fun f(): Seq[W] ref\n"
+    "type G is ((P1 | P2) & R)\n"
+    "interface A\n  fun f(): Seq[W] box\n"
+    "interface C\n  fun ref f(): Array[W] ref\n"
+    "interface D\n  fun f(): Array[H] box\n";
+  std::vector<std::string> members = {"A", "C", "D", "G"};
+
+  do
+  {
+    std::string x = "(" + members[0] + " & " + members[1] + " & " +
+      members[2] + " & " + members[3] + ")";
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[X: " + x + "](x: X) =>\n    x.f()\n", NULL));
+  } while(std::next_permutation(members.begin(), members.end()));
+}
+
+// The `this` of each method is a view of its own member of the receiver, but
+// all of them have one capability.
+TEST_F(JoinedSignatureTest, ResultsOfAFieldReadThroughThis)
+{
+  const std::string decls = std::string(cap_types) +
+    "interface A\n  fun f(): this->I1\n  fun a()\n"
+    "interface B\n  fun f(): this->I2\n  fun b()\n"
+    "interface D\n  fun f(): I3 tag\n  fun d()\n";
+
+  for(const char* cap : {"box", "ref", "val"})
+  {
+    for(const char* x : {"(A $ & B $ & D $)", "(D $ & B $ & A $)",
+      "(B $ & D $ & A $)"})
+    {
+      std::string type = with(x, "$", cap);
+      DO(check(std::string(prelude) + decls + "class Q\n"
+        "  let x: " + type + "\n"
+        "  new create(x': " + type + ") => x = x'\n"
+        "  fun q() =>\n    let r: (I1 box & I2 box & I3 box) = x.f()\n", NULL));
+    }
+  }
+}
