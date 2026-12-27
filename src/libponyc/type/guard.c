@@ -1256,7 +1256,7 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
       if(alias_memo_get(*seen, type, &ignored))
         return true;
 
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return false;
@@ -5523,12 +5523,6 @@ static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
   return (mode == AGREE_EQUIVALENT) || subj_open_alias_can_unfold(alias);
 }
 
-static ast_t* guard_unfold(ast_t* alias, guard_agree_mode_t mode)
-{
-  return guard_keeps_recursive(mode) ?
-    typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
-}
-
 // Collect the members of a union or intersection, through aliases, each of them
 // once. Aliases can name the same alias in more than one way, so without
 // `seen`, the number of members can double with each level.
@@ -5552,7 +5546,9 @@ static void guard_collect_members(ast_t* node, token_id kind,
       return;
 
     *seen = astlist_push(*seen, node);
-    ast_t* unfolded = guard_unfold(node, mode);
+    ast_t* unfolded = guard_keeps_recursive(mode) ?
+      typealias_unfold_nested_keep_recursive(node) :
+      typealias_unfold_nested(node);
 
     if(unfolded != NULL)
     {
@@ -5745,7 +5741,9 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   if(!unfold_a && !unfold_b)
     return guard_same_alias_agrees(a, b, with, opt);
 
-  ast_t* unfolded = guard_unfold(unfold_a ? a : b, with->mode);
+  ast_t* alias = unfold_a ? a : b;
+  ast_t* unfolded = guard_keeps_recursive(with->mode) ?
+    typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
 
   if(unfolded == NULL)
     return GUARD_REL_NO;

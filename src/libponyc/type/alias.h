@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../ast/frame.h"
 #include "../pass/pass.h"
+#include "typealias.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -31,6 +32,25 @@ ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt);
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
 
 /**
+ * Returns whether to add another copy of `member`, which comes from a type
+ * alias, to a union or intersection that has its aliases expanded, and counts
+ * it in `added` if so. `kind` is TK_UNIONTYPE or TK_ISECTTYPE.
+ * `last` is the last member it has so far, or NULL.
+ *
+ * An intersection gets at most two copies: is_isect_compatible checks a member
+ * that repeats against itself, so whether it repeats matters, but not how
+ * often. The members of a union aren't checked against each other, so a union
+ * gets one. It gets a second copy only while it has a single member, so that it
+ * stays a union of two. Without a limit, aliases that each use the level below
+ * twice double the size of the type with each level.
+ *
+ * Start with `added` NULL, pass the same one for each member of the union or
+ * intersection, and free it with alias_memo_free.
+ */
+bool add_member_copy(alias_memo_t** added, ast_t* member, token_id kind,
+  ast_t* last);
+
+/**
  * Returns true if every pair of members in `isect` has compatible capabilities
  * (including members of any nested type-aliased intersection). If the same
  * alias to an intersection is in `isect` more than once, only the first one
@@ -54,9 +74,9 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
  * `(C iso^ | C iso)` is a `C iso`.
  * The members of a union nested in a union become members of the outer union.
  * If the nested union is written as an alias and the same alias repeats, its
- * members are added once. If different aliases add the same member, at most two
- * copies of it are added. The same applies to an intersection nested in an
- * intersection.
+ * members are added once. If different aliases add the same member,
+ * add_member_copy limits how many copies of it are added. The same applies to
+ * an intersection nested in an intersection.
  * When cap is a capability and the type is an arrow, every capability the
  * consumed arrow can have must convert to cap. When those capabilities can't
  * be listed, its upper bound must, and an arrow with no upper bound gives

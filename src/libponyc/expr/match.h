@@ -13,6 +13,13 @@ bool expr_case(pass_opt_t* opt, ast_t* ast);
 bool expr_match_capture(pass_opt_t* opt, ast_t* ast);
 
 /**
+ * How many alternatives this thread has made by combining those of the members
+ * of an intersection or the elements of a tuple. For tests that check how much
+ * work a match takes.
+ */
+size_t match_combined_count(void);
+
+/**
  * Returns the pattern that a pattern node stands for. A sequence with one
  * element stands for that element. A sequence with more than one element is a
  * value expression and stands for itself.

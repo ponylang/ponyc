@@ -967,18 +967,15 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   return ast_from_arrow(type, left, r_right);
 }
 
-// Returns whether to add another copy of `member` to a consumed union or
-// intersection, and counts it in `added` if so. Two copies are enough:
-// is_isect_compatible checks a member that repeats against itself. Unions
-// follow the same rule. Without a limit, aliases that each use the level below
-// twice with a `^` double the size of the type with each level, because
-// unfolding `P^` gives the members of `P` and not a reference to it.
-static bool add_member_copy(alias_memo_t** added, ast_t* member)
+bool add_member_copy(alias_memo_t** added, ast_t* member, token_id kind,
+  ast_t* last)
 {
+  bool one = (kind == TK_UNIONTYPE) && (last != NULL) &&
+    (ast_child(ast_parent(last)) != last);
   const void* copies = NULL;
   alias_memo_get(*added, member, &copies);
 
-  if((uintptr_t)copies >= 2)
+  if((uintptr_t)copies >= (one ? 1 : 2))
     return false;
 
   alias_memo_add(added, member, (const void*)((uintptr_t)copies + 1));
@@ -1025,7 +1022,9 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
 
       ok = consume_members(member, r_type, last, seen, added,
         in_alias || (member != child), cap, rule, pos, opt);
-    } else if(!in_alias || add_member_copy(added, member)) {
+    } else if(!in_alias || add_member_copy(added, member,
+      ast_id(r_type), *last))
+    {
       ast_t* consumed = consume_type_rule(member, cap, rule, pos, opt);
       ok = consumed != NULL;
 
@@ -1250,7 +1249,7 @@ static void note_star_typeparam_walk(errorframe_t* frame, ast_t* pos,
 
   if(ast_id(type) == TK_TYPEALIASREF)
   {
-    ast_t* unfolded = typealias_unfold(type);
+    ast_t* unfolded = typealias_unfold_nested(type);
 
     if(unfolded != NULL)
     {
@@ -1827,7 +1826,7 @@ static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
       if(alias_memo_get(*seen, type, &ignored))
         return true;
 
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return false;

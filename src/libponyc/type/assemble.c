@@ -720,7 +720,7 @@ static void destructure_members(ast_t* type, ast_t* members,
         return;
 
       alias_memo_put(seen, type, NULL);
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded != NULL)
       {

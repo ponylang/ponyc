@@ -13835,8 +13835,6 @@ type A2 is (A1 & A1)
 
 Each level took about four times as long as the one below it, and a method with an `A13` parameter took 45 seconds to compile. It now takes about a second.
 
-Very deep aliases are still slow in some uses, such as when the program calls the method: past that depth, each level takes about twice as long as the one below it. A `match` on a type like this, or a type parameter constraint that uses one, still takes about four times as long for each level.
-
 ## Fix field initialisers using the type parameters of constructors
 
 A field initialiser could use the type parameters of a constructor. This compiled as long as each constructor had a type parameter called `Bar`:
@@ -16473,7 +16471,7 @@ primitive Example
     let y = x
 ```
 
-Each extra level nearly doubled the time to check a parameter with such a type, and a local whose type `ponyc` inferred from it. The same happened with intersections. The program above took 30 seconds to build with 20 levels, and it takes under 5 now. Other uses of these types can still be slow, for example a `match` on one, a method call on one, aliases that are nested in tuples, or, when the aliases are intersections, reading a field that has such a type.
+Each extra level nearly doubled the time to check a parameter with such a type, and a local whose type `ponyc` inferred from it. The same happened with intersections. The program above took 30 seconds to build with 20 levels, and it takes under 5 now. Aliases that are nested in tuples can still be slow.
 
 Some error messages that print such a type are also shorter now. They print the members of a nested union directly in the outer union. If an alias to a union is used more than once, they print the members of that union once. The same applies to intersections. Take these aliases, where `A`, `B` and `C` are `trait val`s:
 
@@ -16977,7 +16975,7 @@ primitive P
   fun f[A: X2](x: A) => x.g()
 ```
 
-The time to compile a method call on a type parameter with a constraint like that used to double with each alias. With `X22` as the constraint, one call could take about a minute. Now it takes a second or two. The same happened when the constraint of a type parameter named another type parameter more than once, as in `[A: I1 ref, B: (A & (I2 ref & A))]`, and that's fixed too. Some other code that uses types like these can still be slow to compile: a long list of type parameters that each name the one before more than once, a method call on a value whose type is such an alias and not a type parameter, some calls with named arguments, `==`, and partial application.
+The time to compile a method call on a type parameter with a constraint like that used to double with each alias. With `X22` as the constraint, one call could take about a minute. Now it takes a second or two. The same happened when the constraint of a type parameter named another type parameter more than once, as in `[A: I1 ref, B: (A & (I2 ref & A))]`, and that's fixed too. Some other code that uses types like these can still be slow to compile: a long list of type parameters that each name the one before more than once, some calls with named arguments, `==`, and partial application.
 
 A call to a method that doesn't exist could print the same errors thousands of times when the constraint of each type parameter was a union of other type parameters. Now it prints far fewer.
 

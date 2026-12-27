@@ -3346,7 +3346,7 @@ static bool contains_typeparam_walk(ast_t* ast, alias_memo_t** visited)
     // so each distinct reference needs one visit. Recording it before the
     // walk also ends the walk where a reference recurs into itself.
     alias_memo_put(*visited, ast, NULL);
-    ast_t* unfolded = typealias_unfold(ast);
+    ast_t* unfolded = typealias_unfold_nested(ast);
 
     if(unfolded == NULL)
       return false;

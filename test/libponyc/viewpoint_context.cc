@@ -795,6 +795,40 @@ TEST_F(ViewpointContextTest, TreeHashCoversContext)
   ast_free_unattached(x);
 }
 
+// The tree hash covers the recorded changes to a type parameter's capability,
+// also when the changes give the same capability.
+TEST_F(ViewpointContextTest, TreeHashCoversRecordedChanges)
+{
+  const char* src =
+    "interface Test\n"
+    "  fun f[A: Any #any](a: A)";
+
+  TEST_COMPILE(src);
+
+  auto changed = [&](capentry_kind_t kind)
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_convert(t, kind, TK_BOX, TK_BOX, TK_NONE, TK_NONE, t);
+    return t;
+  };
+
+  ast_t* x = changed(CAPENTRY_ALIAS);
+  ast_t* x2 = changed(CAPENTRY_ALIAS);
+  ast_t* y = changed(CAPENTRY_RECOVER);
+
+  // Only the recorded change differs.
+  ASSERT_EQ(type_cap(x), type_cap(y));
+  ASSERT_EQ(type_eph(x), type_eph(y));
+  ASSERT_TRUE(type_same_tree(x, x2));
+  ASSERT_FALSE(type_same_tree(x, y));
+  ASSERT_EQ(type_tree_hash(x), type_tree_hash(x2));
+  ASSERT_NE(type_tree_hash(x), type_tree_hash(y));
+
+  ast_free_unattached(y);
+  ast_free_unattached(x2);
+  ast_free_unattached(x);
+}
+
 // Reifying with arrows deferred substitutes the type arguments in every type
 // in the view context, and leaves arrows in the context unreduced.
 TEST_F(ViewpointContextTest, ReifyDeferredSubstitutesContext)

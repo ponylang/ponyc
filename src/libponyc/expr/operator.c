@@ -139,7 +139,7 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
       if(alias_memo_get(*memos, type, &found))
         return (ast_t*)found;
 
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return NULL;

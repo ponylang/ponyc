@@ -70,6 +70,17 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
  * a concrete type node (TK_NOMINAL, TK_UNIONTYPE, TK_TUPLETYPE, etc.)
  * — never another TK_TYPEALIASREF.
  *
+ * A union or intersection keeps the aliases in it, unless a walk through them
+ * comes to the same references again very often (MAX_VISITS_EACH and
+ * MAX_REPEATS in typealias.c), and there are at most MAX_REFERENCES different
+ * ones. Then it is flat: each alias to the same kind of type is replaced by
+ * the members of that type, and one that repeats adds nothing. add_member_copy
+ * (alias.h) limits how often a member that comes from such an alias repeats.
+ * With `type A0 is (T1 | T2)`, `type A1 is (A0 | A0)` and so on, this gives
+ * `(A1 | A1)` for `A2` and `(T1 | T2)` for `A20`. In a flat type, an alias to
+ * anything else stays a member as it is, and so does an alias that can't be
+ * unfolded, or that is recursive or stands for a recursive alias.
+ *
  * Termination: PASS_TYPEALIAS_RECURSION rejects bare alias-only cycles,
  * and constructive recursion threads through a TK_NOMINAL typearg
  * position whose head isn't an alias, so the loop reaches a non-alias
@@ -78,7 +89,10 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
  * through, the implementation tracks the alias references it has reached
  * (definition and type arguments) and aborts
  * with a source-positioned compiler-internal-error if a cycle is
- * detected. May only be called after PASS_TYPEALIAS_RECURSION has run.
+ * detected. This can also be called before PASS_TYPEALIAS_RECURSION has
+ * accepted the aliases of the program. Until then, an alias-only cycle in the
+ * program can cause that internal error (#8780), and the result is never flat,
+ * because two members with the same name can still be different types.
  *
  * Returns a newly allocated AST node, or NULL if reification fails.
  * Caller must free a non-NULL result with ast_free_unattached.
@@ -86,9 +100,45 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 ast_t* typealias_unfold(ast_t* typealiasref);
 
 /**
- * Like typealias_unfold, but an intersection whose members all become the same
- * type stays an intersection, with that type as its only member. With
- * `type Both[X, Y] is (X & Y)`, typealias_unfold gives `C` for `Both[C, C]`,
+ * Like typealias_unfold, but a union or intersection keeps the aliases in it
+ * however often they repeat, with one exception. If a capability without a `^`
+ * or `!` is applied to an alias, each alias in its body that has a `^` or `!`
+ * and no capability is replaced by its type, and that type can be flat.
+ *
+ * Use this for a walk that records its answer for each alias. It goes through
+ * each alias once, and a flat type would give it the members of the aliases
+ * below again at each level. Without that record, a walk can take time that is
+ * exponential in the number of levels.
+ */
+ast_t* typealias_unfold_nested(ast_t* typealiasref);
+
+/**
+ * How many alias references this thread has unfolded, with those that an unfold
+ * comes to while it makes a flat type. For tests that check that the work for a
+ * program doesn't grow too fast.
+ */
+size_t typealias_unfold_count(void);
+
+/**
+ * Whether typealias_unfold gives a flat type if `typealiasref` stands for a
+ * union or intersection.
+ */
+bool typealias_unfolds_flat(ast_t* typealiasref);
+
+/**
+ * A copy of the union or intersection `type`, made flat as typealias_unfold
+ * does it, however few aliases repeat. Until PASS_TYPEALIAS_RECURSION has
+ * accepted the aliases of the program, the aliases stay in the copy. NULL if no
+ * member is an alias or the same kind of type as `type`, or if `type` isn't a
+ * union or intersection. Caller must free a non-NULL result with
+ * ast_free_unattached.
+ */
+ast_t* typealias_flatten(ast_t* type);
+
+/**
+ * Like typealias_unfold_nested, but an intersection whose members all become
+ * the same type stays an intersection, with that type as its only member. With
+ * `type Both[X, Y] is (X & Y)`, the other unfolds give `C` for `Both[C, C]`,
  * and this gives a TK_ISECTTYPE with the child `C`. For checking the
  * intersections that an alias's body has. May not be called during another
  * unfold.
@@ -104,9 +154,12 @@ bool typealias_keeping_isects();
  * Like typealias_unfold, but leaves TK_ARROW nodes at the top level and
  * inside unions, tuples, intersections, alias type arguments, and arrow
  * right-hand sides unreduced (when no bare `!`/`^` modifier applies) so an
- * enclosing viewpoint can adapt them top-down. May only be called after
- * PASS_TYPEALIAS_RECURSION has run. Returns a newly allocated AST node that
- * the caller must free with ast_free_unattached, or NULL if reification fails.
+ * enclosing viewpoint can adapt them top-down. A recursive alias that is the
+ * type argument of an alias in a union or intersection can be unfolded too.
+ * With `type Id[X] is X` and a recursive alias `Tree`, that happens for
+ * `Id[Tree]`. May only be called after PASS_TYPEALIAS_RECURSION has run.
+ * Returns a newly allocated AST node that the caller must free with
+ * ast_free_unattached, or NULL if reification fails.
  */
 ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref);
 
@@ -121,6 +174,12 @@ ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref);
  * `type Id[X] is X`, that happens for `Id[Tree] val`.
  */
 ast_t* typealias_unfold_keep_recursive(ast_t* typealiasref);
+
+/**
+ * Like typealias_unfold_keep_recursive, but keeps the aliases in a union or
+ * intersection, as typealias_unfold_nested does.
+ */
+ast_t* typealias_unfold_nested_keep_recursive(ast_t* typealiasref);
 
 /**
  * Whether a type alias definition's body refers to the alias again, directly or
@@ -205,9 +264,17 @@ ast_t* typealias_unrename(ast_t* typealiasref);
  * including a nominal type's package name and the extra children that mark a
  * private nominal type in an alias. Unlike type_written_same, an ephemeral val,
  * box or tag differs from the plain one. Where the trees are in the program
- * doesn't matter.
+ * doesn't matter, except for names that the names pass hasn't resolved yet:
+ * those are the same only in the same file.
  */
 bool type_same_tree(ast_t* a, ast_t* b);
+
+/**
+ * Whether two references to types are written in different files and the names
+ * pass hasn't resolved them yet. Each file has its own `use` commands, so the
+ * same name can mean another type in another file.
+ */
+bool type_unresolved_apart(ast_t* a, ast_t* b);
 
 /**
  * Returns a hash of a type. Two types for which type_same_tree returns true

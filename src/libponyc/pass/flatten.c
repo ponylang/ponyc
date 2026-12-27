@@ -44,7 +44,7 @@ static const char* converted_walk(ast_t* type, alias_memo_t* memo)
       if(alias_memo_get(memo, type, &known))
         return (const char*)known;
 
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return NULL;
@@ -259,7 +259,7 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
       if(alias_memo_get(memo, type, &known))
         return *(const forbidden_t*)known;
 
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = typealias_unfold_nested(type);
       forbidden_t found = FORBIDDEN_NONE;
 
       if(unfolded != NULL)

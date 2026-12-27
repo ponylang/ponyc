@@ -1474,68 +1474,113 @@ static void literal_add_method_names(symtab_t* names, ast_t* members)
   }
 }
 
-// The type arguments of the type aliases a walk through a provides list is
-// inside, innermost first.
-typedef struct alias_args_t
+// A type that is written once in the program: the body of a type alias, or the
+// default type argument of one of its type parameters.
+typedef struct walked_type_t
 {
-  ast_t* typeparams;
-  ast_t* typeargs;
-  struct alias_args_t* outer;
-} alias_args_t;
+  ast_t* type;
+  // The type parameters that it leads to.
+  astlist_t* typeparams;
+  struct walked_type_t* next;
+} walked_type_t;
 
-// Far above any real nesting of intersections and aliases in a provides list.
-// The type alias recursion pass has already rejected an alias that reaches
-// itself this way, so the limit only bounds the walk.
-#define PROVIDED_TYPE_DEPTH_LIMIT 64
-
-static void add_provided_type_method_names(symtab_t* names, ast_t* type,
-  alias_args_t* args, size_t depth)
+// A walk that adds the names of the methods from a provides list. It goes
+// through each alias body once, however often the aliases use each other.
+typedef struct provides_walk_t
 {
-  if(depth > PROVIDED_TYPE_DEPTH_LIMIT)
-    return;
+  symtab_t* names;
+  walked_type_t* walked;
+} provides_walk_t;
 
+static void add_provided_type_method_names(provides_walk_t* walk, ast_t* type,
+  astlist_t** typeparams);
+
+// Adds the names from `type`, unless the walk did that before. Returns the type
+// parameters that it leads to. The walk keeps the list.
+static astlist_t* walk_written_type(provides_walk_t* walk, ast_t* type)
+{
+  for(walked_type_t* w = walk->walked; w != NULL; w = w->next)
+  {
+    if(w->type == type)
+      return w->typeparams;
+  }
+
+  // The type alias recursion pass has already rejected an alias that reaches
+  // itself this way, so this ends.
+  astlist_t* typeparams = NULL;
+  add_provided_type_method_names(walk, type, &typeparams);
+
+  walked_type_t* w = POOL_ALLOC(walked_type_t);
+  w->type = type;
+  w->typeparams = typeparams;
+  w->next = walk->walked;
+  walk->walked = w;
+  return typeparams;
+}
+
+// Adds the names from the type arguments of a reference to the alias `def`, for
+// the type parameters in `reached`. `followed` has the ones that this did
+// already for the reference. The type arguments can lead to type parameters of
+// the alias that the reference is in, which this adds to `typeparams`.
+static void add_typearg_method_names(provides_walk_t* walk, ast_t* def,
+  ast_t* typeargs, astlist_t* reached, astlist_t** followed,
+  astlist_t** typeparams)
+{
+  size_t index = 0;
+
+  for(ast_t* param = ast_child(ast_childidx(def, 1)); param != NULL;
+    param = ast_sibling(param), index++)
+  {
+    if((astlist_find(reached, param) == NULL) ||
+      (astlist_find(*followed, param) != NULL))
+      continue;
+
+    *followed = astlist_push(*followed, param);
+    ast_t* arg = ast_childidx(typeargs, index);
+
+    if(arg != NULL)
+    {
+      add_provided_type_method_names(walk, arg, typeparams);
+      continue;
+    }
+
+    // An argument left out takes the parameter's default, which can use the
+    // other type parameters of the alias.
+    ast_t* default_type = ast_childidx(param, 2);
+
+    if(ast_id(default_type) != TK_NONE)
+      add_typearg_method_names(walk, def, typeargs,
+        walk_written_type(walk, default_type), followed, typeparams);
+  }
+}
+
+// Adds the names from `type`. Adds the type parameters that it leads to, apart
+// from those of the aliases in it, to `typeparams`.
+static void add_provided_type_method_names(provides_walk_t* walk, ast_t* type,
+  astlist_t** typeparams)
+{
   switch(ast_id(type))
   {
+    // A literal can only provide a union if its members are all the same type,
+    // as in type U[A] is (A | T) with T for A.
+    case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        add_provided_type_method_names(names, child, args, depth + 1);
+        add_provided_type_method_names(walk, child, typeparams);
       break;
 
     // A type alias can be for a viewpoint such as box->T, which is T box.
     case TK_ARROW:
-      add_provided_type_method_names(names, ast_childidx(type, 1), args,
-        depth + 1);
+      add_provided_type_method_names(walk, ast_childidx(type, 1), typeparams);
       break;
 
-    // An alias's own type parameter stands for the type argument the alias
-    // was given.
     case TK_TYPEPARAMREF:
     {
-      if(args == NULL)
-        break;
+      ast_t* param = (ast_t*)ast_data(type);
 
-      size_t index = typealias_typeparam_index(args->typeparams, type);
-
-      if(index == SIZE_MAX)
-        break;
-
-      ast_t* arg = ast_childidx(args->typeargs, index);
-
-      if(arg != NULL)
-      {
-        add_provided_type_method_names(names, arg, args->outer, depth + 1);
-        break;
-      }
-
-      // An argument left out takes the parameter's default, which is written
-      // in the alias.
-      ast_t* default_type = ast_childidx(
-        ast_childidx(args->typeparams, index), 2);
-
-      if(ast_id(default_type) != TK_NONE)
-        add_provided_type_method_names(names, default_type, args,
-          depth + 1);
+      if((param != NULL) && (astlist_find(*typeparams, param) == NULL))
+        *typeparams = astlist_push(*typeparams, param);
       break;
     }
 
@@ -1553,12 +1598,15 @@ static void add_provided_type_method_names(symtab_t* names, ast_t* type,
         case TK_TYPE:
         {
           ast_t* body = typealias_body(def);
-          alias_args_t alias_args = {ast_childidx(def, 1),
-            ast_childidx(type, nominal ? 2 : 1), args};
 
-          if(body != NULL)
-            add_provided_type_method_names(names, body, &alias_args,
-              depth + 1);
+          if(body == NULL)
+            break;
+
+          astlist_t* followed = NULL;
+          add_typearg_method_names(walk, def,
+            ast_childidx(type, nominal ? 2 : 1), walk_written_type(walk, body),
+            &followed, typeparams);
+          astlist_free(followed);
           break;
         }
 
@@ -1566,7 +1614,7 @@ static void add_provided_type_method_names(symtab_t* names, ast_t* type,
         // its members include the methods it inherits.
         case TK_TRAIT:
         case TK_INTERFACE:
-          literal_add_method_names(names, ast_childidx(def, 4));
+          literal_add_method_names(walk->names, ast_childidx(def, 4));
           break;
 
         default: {}
@@ -1580,8 +1628,23 @@ static void add_provided_type_method_names(symtab_t* names, ast_t* type,
 
 void literal_add_provided_method_names(symtab_t* names, ast_t* provides)
 {
+  provides_walk_t walk = {names, NULL};
+  // The type parameters that the provides list leads to. They add no names,
+  // because a literal can't provide a type parameter.
+  astlist_t* typeparams = NULL;
+
   for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
-    add_provided_type_method_names(names, p, NULL, 0);
+    add_provided_type_method_names(&walk, p, &typeparams);
+
+  astlist_free(typeparams);
+
+  while(walk.walked != NULL)
+  {
+    walked_type_t* w = walk.walked;
+    walk.walked = w->next;
+    astlist_free(w->typeparams);
+    POOL_FREE(walked_type_t, w);
+  }
 }
 
 // The literal and the state of the capture scan of its methods and, for an

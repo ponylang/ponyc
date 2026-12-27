@@ -445,6 +445,13 @@ typedef enum
   PARAMS_NARROW // The same, and each alternative has the type itself in it too.
 } params_t;
 
+static __pony_thread_local size_t combined_count;
+
+size_t match_combined_count(void)
+{
+  return combined_count;
+}
+
 // Expand a type by distributing tuples over unions into a union of tuples.
 // Returns a TK_UNIONTYPE containing all expanded alternatives, or NULL if
 // the expansion would exceed max_alternatives.
@@ -520,6 +527,16 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
           return NULL;
         }
 
+        // Check this before combining them: two sides within the limit can give
+        // up to the square of the limit.
+        if((ast_childcount(result) * ast_childcount(child_alts)) >
+          max_alternatives)
+        {
+          ast_free_unattached(result);
+          ast_free_unattached(child_alts);
+          return NULL;
+        }
+
         ast_t* new_result = ast_from(type, TK_UNIONTYPE);
 
         for(ast_t* partial = ast_child(result);
@@ -543,18 +560,13 @@ static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
             }
 
             ast_append(new_result, combined);
+            combined_count++;
           }
         }
 
         ast_free_unattached(result);
         ast_free_unattached(child_alts);
         result = new_result;
-
-        if(ast_childcount(result) > max_alternatives)
-        {
-          ast_free_unattached(result);
-          return NULL;
-        }
       }
 
       return result;
