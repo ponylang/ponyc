@@ -17,10 +17,11 @@ PONY_EXTERN_C_BEGIN
  * collapses repeated work to a single computation per distinct triple
  * within one top-level subtype call.
  *
- * Lifetime is per top-level call. The cache is cleared at every
- * is_part_sub_part entry where assume_stacks[SUBTYPE].len == 0 (see
- * subtype_cache_clear). subtype_kept_start is about answers that are
- * kept for longer.
+ * Lifetime is per top-level call. The cache is cleared when a run of a check
+ * starts, and at every is_part_sub_part entry where
+ * assume_stacks[SUBTYPE].len == 0 (see subtype_cache_clear), except in a
+ * check with many parts (CACHE_AFTER_PARTS in subtype.c). subtype_kept_start is
+ * about answers that are kept for longer.
  *
  * Hit rate on typical code is low (~1-5% measured across stdlib,
  * subtype-heavy synthetics, and mutually-recursive type alias
@@ -44,10 +45,11 @@ PONY_EXTERN_C_BEGIN
  *
  * CACHE_DEPENDS_ON_TOP_LEVEL — the cached result is only valid while
  *   the depth-0 stack entry that was on the assumption stack at
- *   insert time is still on the stack. The eager-clear-at-my_depth==0
- *   rule (see the cache-clear call near the top of is_part_sub_part in
- *   subtype.c) ensures any consultation happens under the same
- *   depth-0 entry that was active at insert time; the caller-side
+ *   insert time is still on the stack. A cache that can have such an
+ *   entry has to be cleared at each is_part_sub_part entry where
+ *   my_depth == 0 (see the cache-clear call near the top of that
+ *   function in subtype.c). That ensures any consultation happens under
+ *   the same depth-0 entry that was active at insert time; the caller-side
  *   stack.len > 0 gate is documented on subtype_cache_lookup. The
  *   full soundness argument lives at the cache-clear call site.
  */
@@ -72,10 +74,10 @@ typedef struct
  * fingerprint storage. O(cache_size). Safe to call repeatedly.
  *
  * Soundness anchor for CACHE_DEPENDS_ON_TOP_LEVEL: must be called at
- * every is_part_sub_part entry where my_depth == 0. Without this, a
- * conditional entry produced under one depth-0 assumption could be
- * consulted under a different depth-0 assumption, leading to a wrong
- * answer.
+ * every is_part_sub_part entry where my_depth == 0, if the cache can
+ * have such an entry. Without this, a conditional entry produced under
+ * one depth-0 assumption could be consulted under a different depth-0
+ * assumption, leading to a wrong answer.
  */
 void subtype_cache_clear(void);
 
@@ -216,10 +218,10 @@ void subtype_cache_min_match_idx_set(int v);
  * subtype refutation, so caching it could give wrong answers in
  * another stack context within the same top-level call.
  *
- * The flag covers one frame. subtype_cache_clear resets it when a check
- * starts at depth 0, so after a top-level check whose parts start at depth
- * 0, such as the members of a union, it holds only the last part's value. To
- * find out whether the guard stopped any part of a check, see guard_stops in
+ * The flag covers one frame. subtype_cache_clear resets it, and a check with
+ * few parts calls that each time a part starts at depth 0. So after a
+ * top-level check, the flag can leave out a stop in an earlier part. To find
+ * out whether the guard stopped any part of a check, see stopped_since in
  * subtype.c.
  *
  * is_part_sub_part reads this flag after its impl returns. When it is true,
@@ -231,8 +233,7 @@ void subtype_cache_min_match_idx_set(int v);
  * flag to false before their own subtree runs cache normally on
  * their own subtree's result.
  *
- * Cleared by subtype_cache_clear; the soundness anchor is the same
- * as for the cache itself (clear runs at every depth-0 entry).
+ * Cleared by subtype_cache_clear.
  */
 bool subtype_cache_subtree_poisoned_get(void);
 

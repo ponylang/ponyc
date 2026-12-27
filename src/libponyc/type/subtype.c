@@ -337,6 +337,12 @@ static __pony_thread_local bool short_checks = false;
 #define METHODS_DEPTH 2
 static __pony_thread_local size_t check_depth = 0;
 
+// A check with more parts than this uses the cache at any depth, for the pairs
+// that aren't put on the assumption stack (see is_part_sub_part). Type
+// parameters that name each other can lead to exponentially many of those
+// parts. Most checks are far shorter, and the cache would only slow them down.
+#define CACHE_AFTER_PARTS 256
+
 // How many parts the current run has checked.
 static __pony_thread_local size_t run_parts = 0;
 
@@ -502,14 +508,14 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
 static __pony_thread_local size_t work_count = 0;
 static __pony_thread_local bool counting_work = false;
 
-// Reifying a type or a method, or unfolding an alias, builds a tree in time
-// proportional to its size, and the tree can be far larger than the types
-// the check started from: a chain of traits that each provide the next with
-// a type argument that doubles builds trees that double at each step. So the
-// work count adds the nodes of each tree that the code in this file builds
-// this way, and the code in this file calls reify, reify_method_def,
-// typealias_unfold and typealias_unfold_nested only through count_built and the
-// counted versions below.
+// Reifying a type or a method, unfolding an alias, or applying a capability to
+// a type parameter's constraint builds a tree in time proportional to its size,
+// and the tree can be far larger than the types the check started from: a chain
+// of traits that each provide the next with a type argument that doubles builds
+// trees that double at each step. So the work count adds the nodes of each tree
+// that the code in this file builds this way, and the code in this file calls
+// reify, reify_method_def, typealias_unfold and typealias_unfold_nested only
+// through count_built and the counted versions below.
 static ast_t* count_built(ast_t* tree)
 {
   if(counting_work && (tree != NULL))
@@ -1579,7 +1585,7 @@ static ast_t* upper_bound_for_check(ast_t* type, check_cap_t check_cap,
       return typeparam_constraint(type);
 
     *owned = true;
-    return typeparam_upper(type, opt);
+    return count_built(typeparam_upper_nested(type, opt));
   }
 
   pony_assert(ast_id(type) == TK_ARROW);
@@ -4978,20 +4984,48 @@ static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
   return check.ok;
 }
 
-// The type in a type parameter's lower bounds that a subtype doesn't fit.
+// A type in a type parameter's lower bounds that a subtype doesn't fit.
 // `element` is the union element it comes from, or NULL if it isn't in a
 // union.
-typedef struct lower_failure_t
+typedef struct lower_misfit_t
 {
   const char* type;
   const char* element;
   const char* union_type;
+} lower_misfit_t;
+
+// The first type that a subtype doesn't fit, and the first one that is in a
+// union. Without one, its `type` is NULL.
+typedef struct lower_failure_t
+{
+  lower_misfit_t first;
+  lower_misfit_t in_union;
 } lower_failure_t;
 
-static bool lower_has_union(ast_t* lower)
+// `seen` has the aliases that the search has followed. None of them has a
+// union, or the search would have ended.
+static bool lower_has_union_rec(ast_t* lower, alias_memo_t** seen)
 {
   if(ast_id(lower) == TK_UNIONTYPE)
     return true;
+
+  if(ast_id(lower) == TK_TYPEALIASREF)
+  {
+    const void* known;
+
+    if(alias_memo_get(*seen, lower, &known))
+      return false;
+
+    alias_memo_add(seen, lower, NULL);
+    ast_t* unfolded = counted_unfold(lower);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool found = lower_has_union_rec(unfolded, seen);
+    ast_free_unattached(unfolded);
+    return found;
+  }
 
   if(ast_id(lower) != TK_ISECTTYPE)
     return false;
@@ -4999,11 +5033,86 @@ static bool lower_has_union(ast_t* lower)
   for(ast_t* child = ast_child(lower); child != NULL;
     child = ast_sibling(child))
   {
-    if(lower_has_union(child))
+    if(lower_has_union_rec(child, seen))
       return true;
   }
 
   return false;
+}
+
+static bool lower_has_union(ast_t* lower)
+{
+  alias_memo_t* seen = NULL;
+  bool found = lower_has_union_rec(lower, &seen);
+  alias_memo_free(seen);
+  return found;
+}
+
+// The answer of is_x_sub_lower for an alias. `failure` doesn't have the element
+// that the alias itself is in. `one_type` is false for an alias to a union or
+// an intersection.
+typedef struct lower_answer_t
+{
+  bool fits;
+  bool one_type;
+  lower_failure_t failure;
+  struct lower_answer_t* next;
+} lower_answer_t;
+
+typedef struct lower_answers_t
+{
+  alias_memo_t* known;
+  lower_answer_t* first;
+} lower_answers_t;
+
+static void lower_answers_free(lower_answers_t* answers)
+{
+  alias_memo_free(answers->known);
+
+  while(answers->first != NULL)
+  {
+    lower_answer_t* a = answers->first;
+    answers->first = a->next;
+    POOL_FREE(lower_answer_t, a);
+  }
+}
+
+// A union that a check has filtered down to one element isn't shown.
+static bool shows_element(ast_t* element, ast_t* union_type)
+{
+  return (element != NULL) && (ast_childcount(union_type) > 1);
+}
+
+static void add_misfit(lower_failure_t* failure, const lower_misfit_t* misfit)
+{
+  if(failure->first.type == NULL)
+    failure->first = *misfit;
+
+  if((failure->in_union.type == NULL) && (misfit->element != NULL))
+    failure->in_union = *misfit;
+}
+
+// Adds the failure in `answer`, for the alias `lower`, to `failure`.
+static void add_alias_failure(lower_failure_t* failure,
+  const lower_answer_t* answer, ast_t* lower, ast_t* element,
+  ast_t* union_type, pass_opt_t* opt)
+{
+  if(answer->fits || (answer->failure.first.type == NULL) ||
+    (failure->in_union.type != NULL))
+    return;
+
+  lower_misfit_t first = answer->failure.first;
+
+  if((first.element == NULL) && shows_element(element, union_type))
+  {
+    // An alias to one type is shown as that type.
+    first.element = ((element == lower) && answer->one_type) ? first.type :
+      ast_print_type(element, opt->strtab);
+    first.union_type = ast_print_type(union_type, opt->strtab);
+  }
+
+  add_misfit(failure, &first);
+  add_misfit(failure, &answer->failure.in_union);
 }
 
 // Check `sub` against a type parameter's lower bounds. The type argument can be
@@ -5012,10 +5121,15 @@ static bool lower_has_union(ast_t* lower)
 // of those, if that's a class, primitive, struct or actor, or a union of those.
 // Sets nothing in `failure` when no bound is one of those. `failure` can be
 // NULL. `element` is the element of `union_type` that `lower` comes from.
+// `answers` has the answer for each alias that was checked without a guard
+// stop.
 static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
   ast_t* element, ast_t* union_type, lower_failure_t* failure,
-  pass_opt_t* opt)
+  lower_answers_t* answers, pass_opt_t* opt)
 {
+  if(counting_work)
+    work_count++;
+
   switch(ast_id(lower))
   {
     case TK_UNIONTYPE:
@@ -5026,7 +5140,7 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
         child = ast_sibling(child))
       {
         if(!parts_check_add(&check, is_x_sub_lower(sub, child, check_cap,
-          child, lower, failure, opt)))
+          child, lower, failure, answers, opt)))
           return false;
       }
 
@@ -5035,7 +5149,8 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
 
     case TK_ISECTTYPE:
     {
-      lower_failure_t before = {NULL, NULL, NULL};
+      lower_failure_t before;
+      memset(&before, 0, sizeof(lower_failure_t));
 
       if(failure != NULL)
         before = *failure;
@@ -5044,7 +5159,7 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
         child = ast_sibling(child))
       {
         if(is_x_sub_lower(sub, child, check_cap, element, union_type, failure,
-          opt))
+          answers, opt))
         {
           if(failure != NULL)
             *failure = before;
@@ -5054,6 +5169,50 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
       }
 
       return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* found;
+
+      if(alias_memo_get(answers->known, lower, &found))
+      {
+        lower_answer_t* known = (lower_answer_t*)found;
+
+        if(failure != NULL)
+          add_alias_failure(failure, known, lower, element, union_type, opt);
+
+        return known->fits;
+      }
+
+      ast_t* unfolded = counted_unfold(lower);
+
+      if(unfolded == NULL)
+        return false;
+
+      lower_answer_t answer;
+      memset(&answer, 0, sizeof(lower_answer_t));
+      answer.one_type = (ast_id(unfolded) != TK_UNIONTYPE) &&
+        (ast_id(unfolded) != TK_ISECTTYPE);
+
+      stops_t before = stops_now();
+      answer.fits = is_x_sub_lower(sub, unfolded, check_cap, NULL, NULL,
+        (failure != NULL) ? &answer.failure : NULL, answers, opt);
+      ast_free_unattached(unfolded);
+
+      if(failure != NULL)
+        add_alias_failure(failure, &answer, lower, element, union_type, opt);
+
+      if(!stopped_since(before))
+      {
+        lower_answer_t* a = POOL_ALLOC(lower_answer_t);
+        *a = answer;
+        a->next = answers->first;
+        answers->first = a;
+        alias_memo_add(&answers->known, lower, a);
+      }
+
+      return answer.fits;
     }
 
     default: {}
@@ -5067,46 +5226,50 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
 
   bool ok = is_x_sub_x(sub, lower, check_cap, NULL, opt);
 
-  if(!ok && (failure != NULL) && ((failure->type == NULL) ||
-    ((failure->element == NULL) && (element != NULL))))
+  if(!ok && (failure != NULL) && ((failure->first.type == NULL) ||
+    ((failure->in_union.type == NULL) && shows_element(element, union_type))))
   {
-    failure->type = ast_print_type(lower, opt->strtab);
+    lower_misfit_t misfit = {ast_print_type(lower, opt->strtab), NULL, NULL};
 
-    // A check can filter a union down to one element.
-    if((element != NULL) && (ast_childcount(union_type) > 1))
+    if(shows_element(element, union_type))
     {
-      failure->element = ast_print_type(element, opt->strtab);
-      failure->union_type = ast_print_type(union_type, opt->strtab);
+      misfit.element = ast_print_type(element, opt->strtab);
+      misfit.union_type = ast_print_type(union_type, opt->strtab);
     }
+
+    add_misfit(failure, &misfit);
   }
 
   return ok;
 }
 
 static void lower_failure_error(ast_t* sub, ast_t* super,
-  lower_failure_t* failure, errorframe_t* errorf, pass_opt_t* opt)
+  const lower_failure_t* failure, errorframe_t* errorf, pass_opt_t* opt)
 {
   if(errorf == NULL)
     return;
 
+  const lower_misfit_t* misfit = (failure->in_union.type != NULL) ?
+    &failure->in_union : &failure->first;
+
   const char* sub_name = ast_print_type(sub, opt->strtab);
   const char* super_name = ast_print_type(super, opt->strtab);
 
-  if(failure->element == NULL)
+  if(misfit->element == NULL)
   {
     ast_error_frame(errorf, sub,
       "%s is not a subtype of %s: it isn't a subtype of %s",
-      sub_name, super_name, failure->type);
-  } else if(!strcmp(failure->type, failure->element)) {
+      sub_name, super_name, misfit->type);
+  } else if(!strcmp(misfit->type, misfit->element)) {
     ast_error_frame(errorf, sub,
       "%s is not a subtype of %s: it isn't a subtype of %s, an element of %s",
-      sub_name, super_name, failure->type, failure->union_type);
+      sub_name, super_name, misfit->type, misfit->union_type);
   } else {
     ast_error_frame(errorf, sub,
       "%s is not a subtype of %s: it isn't a subtype of %s, a member of %s, "
       "an element of %s",
-      sub_name, super_name, failure->type, failure->element,
-      failure->union_type);
+      sub_name, super_name, misfit->type, misfit->element,
+      misfit->union_type);
   }
 }
 
@@ -5144,7 +5307,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // forall k'' in k' . N k <: lowerbound(A k'')
   // ---
   // N k <: A k'
-  ast_t* super_lower = typeparam_lower(super, opt);
+  ast_t* super_lower = count_built(typeparam_lower_nested(super, opt));
 
   // In a constraint check, a union alone gives no bound. The check below
   // accepts a sub that fits one element, and the type argument can be another
@@ -5170,18 +5333,21 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
 
   if((check_cap != CHECK_CAP_EQ) && lower_has_union(super_lower))
   {
-    lower_failure_t failure = {NULL, NULL, NULL};
+    lower_failure_t failure;
+    memset(&failure, 0, sizeof(lower_failure_t));
+    lower_answers_t answers = {NULL, NULL};
     bool ok = is_x_sub_lower(sub, super_lower, check_cap, NULL, NULL,
-      (errorf != NULL) ? &failure : NULL, opt);
+      (errorf != NULL) ? &failure : NULL, &answers, opt);
+    lower_answers_free(&answers);
 
     // A constraint that's a type parameter accepts a value that fits that type
     // parameter. That still holds when the constraint is an intersection that
     // also has a union, if the value fits the union.
     if(!ok && is_known(super_lower))
       ok = is_x_sub_x(sub, super_lower, check_cap,
-        (failure.type == NULL) ? errorf : NULL, opt);
+        (failure.first.type == NULL) ? errorf : NULL, opt);
 
-    if(!ok && (failure.type != NULL))
+    if(!ok && (failure.first.type != NULL))
       lower_failure_error(sub, super, &failure, errorf, opt);
 
     ast_free_unattached(super_lower);
@@ -6136,7 +6302,7 @@ static ast_t* arrow_of_upper(ast_t* arrow, pass_opt_t* opt)
   if(ast_id(right) == TK_ARROW)
     upper = arrow_of_upper(right, opt);
   else if(ast_id(right) == TK_TYPEPARAMREF)
-    upper = typeparam_upper(right, opt);
+    upper = count_built(typeparam_upper(right, opt));
 
   if(upper == NULL)
     return NULL;
@@ -6334,6 +6500,11 @@ static __pony_thread_local size_t non_monotone_floor = 0;
 // appear in subtype queries.
 static __pony_thread_local size_t temp_typeparam_depth = 0;
 
+// The value of temp_typeparam_depth when the check in progress started. A
+// temporary type parameter that existed then also exists when the check ends,
+// so the check can record answers for types that name it.
+static __pony_thread_local size_t check_temp_depth = 0;
+
 static bool type_mentions_temp_typeparam(ast_t* type)
 {
   if(type == NULL)
@@ -6459,6 +6630,8 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.subtype_pushes = subtype_pushes;
   saved.method_comparisons = method_comparisons;
   saved.temp_typeparam_depth = temp_typeparam_depth;
+  saved.check_temp_depth = check_temp_depth;
+  saved.run_parts = run_parts;
   saved.min_match_idx = subtype_cache_min_match_idx_get();
   saved.subtree_poisoned = subtype_cache_subtree_poisoned_get();
   saved.dontcare_exact = dontcare_exact;
@@ -6509,6 +6682,8 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   subtype_pushes = saved.subtype_pushes;
   method_comparisons = saved.method_comparisons;
   temp_typeparam_depth = saved.temp_typeparam_depth;
+  check_temp_depth = saved.check_temp_depth;
+  run_parts = saved.run_parts;
   subtype_cache_min_match_idx_set(saved.min_match_idx);
   subtype_cache_subtree_poisoned_set(saved.subtree_poisoned);
   dontcare_exact = saved.dontcare_exact;
@@ -7492,6 +7667,7 @@ static bool run_check(ast_t* sub, ast_t* super, check_cap_t check_cap,
   second_comparisons = 0;
   stopped_a_part = false;
   run_parts = 0;
+  subtype_cache_clear();
   bool ok = is_part_sub_part(sub, super, check_cap, false, errorf, opt);
   second_run = false;
   return ok;
@@ -7551,6 +7727,7 @@ static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   stops_t before = stops_now();
   top_level_active = true;
+  check_temp_depth = temp_typeparam_depth;
   check_unfold_users++;
   bool second = short_checks;
   bool ok = run_check(sub, super, check_cap, second, NULL, opt);
@@ -7624,7 +7801,10 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   //         > 0 (gated at the call site below; see also
   //         subtype_cache_lookup's docstring).
   //      b. Every is_part_sub_part entry at my_depth == 0 clears the
-  //         cache before any lookup. After the depth-0 frame that
+  //         cache before any lookup, unless the check is a long one (see
+  //         CACHE_AFTER_PARTS). This function adds only
+  //         CACHE_UNCONDITIONAL entries, and those rest on no assumption,
+  //         so a long check can keep them. After the depth-0 frame that
   //         owns a conditional entry pops (stack returns to
   //         empty), the next user-level subtype call must enter at
   //         my_depth == 0 and clears.
@@ -7635,16 +7815,17 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   //    pair where is_union_sub_x dispatches to is_x_sub_x per child
   //    and the outer pair did not push an assumption frame, so
   //    each child re-enters at my_depth == 0 — gets a fresh cache
-  //    per sibling: the clear wipes the whole map, so even
-  //    CACHE_UNCONDITIONAL entries from a prior sibling don't carry
-  //    over. No inter-sibling reuse, no contamination.
+  //    per sibling: the clear wipes the whole map. In a long check,
+  //    only CACHE_UNCONDITIONAL entries carry over.
   //
   // 2. Prevents fingerprint pointer reuse. The fingerprint mixes
   //    ast_data into the structural identity. Across user-level
   //    calls, a freed AST's address can be re-used by a freshly-
   //    allocated AST with a different def. Without the clear, a
   //    stale entry could collide with a same-address-but-different-
-  //    def query in a later call.
+  //    def query in a later call. Within a call, only a type parameter
+  //    made during the check can be freed, and a pair that names one
+  //    isn't cached (see mentions_temp).
   //
   // Cost is O(cache_size) — free entries, destroy and re-create the hashmap
   // (see subtype_cache_clear for the exact mechanics). Cache size is bounded by
@@ -7654,7 +7835,9 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // reclaimed at the next clear.
   if(my_depth == 0)
   {
-    subtype_cache_clear();
+    if(run_parts <= CACHE_AFTER_PARTS)
+      subtype_cache_clear();
+
     type_assume_check_reset(TYPE_ASSUME_SUBTYPE);
     guard_typeargs_limit_reset();
   }
@@ -7663,21 +7846,49 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // result depends on whether `this` can be ref.
   uint8_t cache_mode = get_cache_mode(check_cap, opt);
 
+  // Co-inductive cycle protection at recurrence-prone pairs. Cycles
+  // form at:
+  //   - TK_NOMINAL pairs (recursive interface back-references and
+  //     parameterized types with recursive aliases as type arguments)
+  //   - pairs where at least one side is a TK_TYPEALIASREF (recursive
+  //     alias unfolds, e.g., None <: A where A is (A | None) recurses
+  //     to None <: A through the union dispatch).
+  //   - an intersection against an interface, which compares the
+  //     interface's methods with its members' (is_isect_sub_interface),
+  //     so a method's types can need the same check again.
+  // Other compound shapes (union/tuple/arrow, and an intersection against
+  // anything else) decompose to per-child is_x_sub_x calls in the impl, so
+  // any cycle they could form must pass through one of the shapes above;
+  // gating only on those catches the cycles without paying the wrapper cost
+  // on every structural decomposition. Pushing on every pair would
+  // incorrectly treat ordinary structural subtype recursion that happens to
+  // revisit the same shape as a cycle.
+  bool isect_iface = (ast_id(sub) == TK_ISECTTYPE) &&
+    (ast_id(super) == TK_NOMINAL) &&
+    (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE);
+
+  bool guard = (ast_id(sub) == TK_TYPEALIASREF)
+    || (ast_id(super) == TK_TYPEALIASREF)
+    || ((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL))
+    || isect_iface;
+
   // Skip the cache when the caller is collecting diagnostics. A cache hit
   // would skip the error frames of the recursion, and the caller needs those.
   //
-  // Also skip the cache at shallow recursion depths. The cache's
-  // fingerprinting walks the AST and hashes it on every lookup and
-  // insert; normal subtype checks are shallow (depth < 4) and almost
-  // never hit the cache, so the fingerprint cost dominates. Depth 8
-  // is above normal check depth and well below the SCC pathological
-  // range.
-  bool mentions_temp = (temp_typeparam_depth > 0) &&
+  // Also skip the cache at shallow recursion depths, unless the check is a
+  // long one. In a long check, a pair that isn't guarded (see `guard`), such as
+  // one with a type parameter, uses the cache at any depth, because it has no
+  // other record of its answer. The cache's fingerprinting walks the AST and
+  // hashes it on every lookup and insert; normal subtype checks are shallow
+  // (depth < 4) and almost never hit the cache, so the fingerprint cost
+  // dominates. Depth 8 is above normal check depth and well below the SCC
+  // pathological range.
+  bool mentions_temp = (temp_typeparam_depth > check_temp_depth) &&
     (type_mentions_temp_typeparam(sub) || type_mentions_temp_typeparam(super));
 
-  const bool cache_lookup_allowed = (errorf == NULL) && !mentions_temp &&
-    (my_depth >= 8);
-  if(cache_lookup_allowed)
+  const bool use_cache = (errorf == NULL) && !mentions_temp &&
+    ((my_depth >= 8) || (!guard && (run_parts > CACHE_AFTER_PARTS)));
+  if(use_cache)
   {
     subtype_cache_value_t hit;
     if(subtype_cache_lookup(sub, super, cache_mode, &hit) &&
@@ -7723,32 +7934,6 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // overlap when they do. This compares no other types, so it needs no guard.
   if((ast_id(sub) == TK_NOMINAL) && is_bare_cap_set(super))
     return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
-
-  // Co-inductive cycle protection at recurrence-prone pairs. Cycles
-  // form at:
-  //   - TK_NOMINAL pairs (recursive interface back-references and
-  //     parameterized types with recursive aliases as type arguments)
-  //   - pairs where at least one side is a TK_TYPEALIASREF (recursive
-  //     alias unfolds, e.g., None <: A where A is (A | None) recurses
-  //     to None <: A through the union dispatch).
-  //   - an intersection against an interface, which compares the
-  //     interface's methods with its members' (is_isect_sub_interface),
-  //     so a method's types can need the same check again.
-  // Other compound shapes (union/tuple/arrow, and an intersection against
-  // anything else) decompose to per-child is_x_sub_x calls in the impl, so
-  // any cycle they could form must pass through one of the shapes above;
-  // gating only on those catches the cycles without paying the wrapper cost
-  // on every structural decomposition. Pushing on every pair would
-  // incorrectly treat ordinary structural subtype recursion that happens to
-  // revisit the same shape as a cycle.
-  bool isect_iface = (ast_id(sub) == TK_ISECTTYPE) &&
-    (ast_id(super) == TK_NOMINAL) &&
-    (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE);
-
-  bool guard = (ast_id(sub) == TK_TYPEALIASREF)
-    || (ast_id(super) == TK_TYPEALIASREF)
-    || ((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL))
-    || isect_iface;
 
   bool entered = false;
   bool structural = false;
@@ -8027,15 +8212,15 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // Categorize and cache. Errorf-bearing calls skip insertion (same
   // reason as the lookup bypass above). Poisoned subtrees skip
   // insertion (the divergence-guard bail is conservative, not a real
-  // subtype refutation). Shallow depths skip insertion (same reason
-  // as the lookup bypass). A result that rests on a check still in
+  // subtype refutation). A pair that didn't use the cache for its lookup
+  // isn't inserted either. A result that rests on a check still in
   // progress, at any stack index below this frame's, isn't cached: that
   // check can still fail, and the entry would outlive it. min_match_idx
   // records only the shallowest index, so a result that rests on the
   // top-level check can rest on an intermediate one too. The pairs proven
   // so far (type_assume_leave_proven) give the reuse within one top-level
   // check, and they are rolled back when a check they rest on fails.
-  if((errorf == NULL) && !mentions_temp && !my_poisoned && (my_depth >= 8) &&
+  if(use_cache && !my_poisoned &&
     ((my_min == INT_MAX) || (my_min >= (int)my_depth)))
   {
     subtype_cache_insert(sub, super, cache_mode, result,
@@ -10077,7 +10262,7 @@ static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* lower = typeparam_lower(type, opt);
+      ast_t* lower = count_built(typeparam_lower(type, opt));
 
       // `A!` has no lower bound when `A` can be `iso` or `trn`; the class
       // must then fit `A^`.
@@ -10086,7 +10271,7 @@ static class_antecedent_caps_t classify_class_caps_impl(pass_opt_t* opt,
       {
         ast_t* ephemeral = ast_dup(type);
         type_set_eph(ephemeral, TK_EPHEMERAL);
-        lower = typeparam_lower(ephemeral, opt);
+        lower = count_built(typeparam_lower(ephemeral, opt));
         ast_free_unattached(ephemeral);
       }
 

@@ -350,8 +350,8 @@ extern const char* test_argv0;
 void PassTest::SetUp()
 {
   // Reset thread-local subtype-cache state so tests can't inherit it
-  // from one another. The cache otherwise clears at every depth-0
-  // is_part_sub_part entry, but a test that exits without making any
+  // from one another. The cache is otherwise cleared when a
+  // subtype check starts, but a test that exits without making any
   // subtype query leaves the previous test's accumulator and
   // hashmap pinned on this thread. Future cache tests should be
   // free to assume an empty cache on entry without remembering to

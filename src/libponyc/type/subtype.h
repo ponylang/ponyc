@@ -209,6 +209,8 @@ typedef struct subtype_isolated_state_t
   size_t subtype_pushes;
   size_t method_comparisons;
   size_t temp_typeparam_depth;
+  size_t check_temp_depth;
+  size_t run_parts;
   int min_match_idx;
   bool subtree_poisoned;
   bool dontcare_exact;
@@ -283,12 +285,12 @@ bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
  * A count of the work the subtype checks have done on this thread: one for
  * each check, one for each check in progress or pair already proven that the
  * check compares itself with, and one for each node of each type or method
- * that subtype.c builds by reification or by unfolding an alias. The work
- * that guard.c does to evaluate `iftype` guards isn't counted, but the
- * subtype checks it makes are. The count grows only while counting is on
- * (see subtype_count_work), so the difference between two reads is the work
- * done between them while it was on. For tests that compare the work of the
- * subtype checks with the work of the code that calls them;
+ * that subtype.c builds by reification, by unfolding an alias, or as a bound of
+ * a type parameter. The work that guard.c does to evaluate `iftype` guards
+ * isn't counted, but the subtype checks it makes are. The count grows only
+ * while counting is on (see subtype_count_work), so the difference between two
+ * reads is the work done between them while it was on. For tests that compare
+ * the work of the subtype checks with the work of the code that calls them;
  * ponylang/ponyc#8130 tracks charging it to type/overlap.c's work budget.
  */
 size_t subtype_work_count(void);

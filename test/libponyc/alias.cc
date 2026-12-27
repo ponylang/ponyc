@@ -4574,6 +4574,344 @@ TEST_F(AliasTest, CallOnConstraintOfMixedAliasChainTakesLittleWork)
   ASSERT_LT(work[1], work[0] * 35);
 }
 
+TEST_F(AliasTest, ChecksOfTypeParametersThatRepeatATypeTakeLittleWork)
+{
+  // Each level names the level below twice.
+  struct program_t
+  {
+    const char* what;
+    bool typeparams;
+    bool fits;
+    const char* first;
+    const char* level;
+    const char* use;
+    // The program without the check, or NULL. The work that it takes is left
+    // out of the count.
+    const char* declare;
+  };
+
+  static const program_t programs[] =
+  {
+    { "lower bound", false, true, "(C val | C iso)",
+      "(BELOW & (BELOW | D val))",
+      "primitive P\n"
+      "  fun f[A: TOP](): A => recover iso C end\n", NULL },
+
+    { "lower bound that doesn't fit", false, false, "(C val | C iso)",
+      "(BELOW & (BELOW | D val))",
+      "primitive P\n"
+      "  fun f[A: TOP](): A => recover iso D end\n", NULL },
+
+    { "lower bound with a class beside the alias", false, false,
+      "(T1 val | T2 val)", "(BELOW & (BELOW | T3 val))",
+      "primitive P\n"
+      "  fun f[A: (C val & TOP)](): A => recover val E end\n", NULL },
+
+    { "lower bound with a member that fits", false, false, "(C val | D val)",
+      "((BELOW & E val) | BELOW)",
+      "primitive P\n"
+      "  fun f[A: TOP](): A => recover val E end\n",
+      "primitive P\n"
+      "  fun f[A: TOP]() => None\n" },
+
+    { "upper bound", false, true, "(C ref | D ref)",
+      "(BELOW & (BELOW | E ref))",
+      "primitive P\n"
+      "  fun f[A: TOP](x: A): Bool => x == x\n", NULL },
+
+    { "alias beside a member that changes", false, true, "(C ref | D ref)",
+      "(BELOW & (BELOW | E ref))",
+      "interface ref Z\n"
+      "primitive P\n"
+      "  fun f[B: Z, A: (TOP & B)](x: A): Z => x\n", NULL },
+
+    { "guard of an inherited method", false, true, "(T1 val | T2 val)",
+      "(BELOW & (BELOW | T3 val))",
+      "trait Tr\n"
+      "  fun g[A: K val](): U8 => 0\n"
+      "  fun g[A: K val](): U8 iftype A <: TOP => 1\n"
+      "class X is Tr\n", NULL },
+
+    { "type parameters", true, true, "(C ref | D ref)",
+      "(BELOW & (BELOW | E ref))",
+      "](x: TOP) => None\n", NULL }
+  };
+
+  for(const program_t& p : programs)
+  {
+    SCOPED_TRACE(p.what);
+    size_t work[2];
+
+    for(int i = 0; i < 2; i++)
+    {
+      int levels = 8 * (i + 1);
+      std::string src =
+        "trait T1\n"
+        "trait T2\n"
+        "trait T3\n"
+        "class K is T1\n"
+        "class C\n"
+        "  fun box eq(o: Any box): Bool => true\n"
+        "class D\n"
+        "  fun box eq(o: Any box): Bool => true\n"
+        "class E\n"
+        "  fun box eq(o: Any box): Bool => true\n";
+
+      if(p.typeparams)
+        src += "primitive P\n  fun f[";
+
+      for(int n = 0; n <= levels; n++)
+      {
+        std::string below = "X" + std::to_string(n - 1);
+        std::string type = (n == 0) ? p.first : p.level;
+
+        for(size_t at; (at = type.find("BELOW")) != std::string::npos;)
+          type.replace(at, 5, below);
+
+        std::string name = "X" + std::to_string(n);
+
+        if(p.typeparams)
+          src += ((n == 0) ? "" : ", ") + name + ": " + type;
+        else
+          src += "type " + name + " is " + type + "\n";
+      }
+
+      std::string top = "X" + std::to_string(levels);
+      const char* uses[] = {p.use, p.declare};
+      size_t took[] = {0, 0};
+
+      for(int u = 0; (u < 2) && (uses[u] != NULL); u++)
+      {
+        std::string use = uses[u];
+        use.replace(use.find("TOP"), 3, top);
+        use = src + use;
+        TearDown();
+        SetUp();
+        subtype_count_work(true);
+        size_t before = subtype_work_count() + typealias_unfold_count();
+
+        if(p.fits || (u == 1))
+          test_compile(use.c_str(), "verify");
+        else
+          test_error(use.c_str(), "verify");
+
+        took[u] = subtype_work_count() + typealias_unfold_count() - before;
+        subtype_count_work(false);
+      }
+
+      ASSERT_GT(took[0], took[1]);
+      work[i] = took[0] - took[1];
+      ASSERT_FALSE(HasFatalFailure());
+    }
+
+    // If each use of a level counted, the work would be 256 times as much.
+    EXPECT_LT(work[1], work[0] * 16);
+  }
+}
+
+TEST_F(AliasTest, LowerBoundWithAliasesNamesTheElementThatDoesntFit)
+{
+  struct lower_t
+  {
+    const char* constraint;
+    const char* value;
+    const char* error;
+  };
+
+  static const lower_t bounds[] =
+  {
+    { "R2", "iso D", "D iso^ is not a subtype of A #send: it isn't a subtype "
+      "of C val, an element of (C val | C iso)" },
+
+    // D fits the intersection, but not the other member of the union, which is
+    // the alias that the intersection names.
+    { "S1", "val D", "D val^ is not a subtype of A val: it isn't a subtype of "
+      "C val, an element of (C val | D val)" },
+
+    { "(Y0 & (Y0 | D val))", "val D", "D val^ is not a subtype of A val: it "
+      "isn't a subtype of C val, an element of (Y0 | D val)" },
+
+    { "(S0 & T val)", "val C", "C val^ is not a subtype of A val: it isn't a "
+      "subtype of D val, an element of (C val | D val)" },
+
+    { "(C val & S2)", "val F", "F val^ is not a subtype of A val: it isn't a "
+      "subtype of D val, an element of (D val | E val)" },
+
+    { "(S3 | F val)", "val G", "G val^ is not a subtype of A val: it isn't a "
+      "subtype of C val, a member of S3, an element of (S3 | F val)" },
+
+    { "(S3 & T val)", "val F", "F val^ is not a subtype of A val: it isn't a "
+      "subtype of D val, an element of (D val | E val)" },
+
+    // D fits the intersection, though not every type in it.
+    { "((S0 & D val) | E val)", "val D", "D val^ is not a subtype of A val: it "
+      "isn't a subtype of E val, an element of ((S0 & D val) | E val)" }
+  };
+
+  for(const lower_t& b : bounds)
+  {
+    SCOPED_TRACE(b.constraint);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait T\n"
+      "class C is T\n"
+      "class D is T\n"
+      "class E\n"
+      "class F\n"
+      "class G\n"
+      "type R0 is (C val | C iso)\n"
+      "type R1 is (R0 & (R0 | D val))\n"
+      "type R2 is (R1 & (R1 | D val))\n"
+      "type Y0 is C val\n"
+      "type S0 is (C val | D val)\n"
+      "type S1 is ((S0 & D val) | S0)\n"
+      "type S2 is (D val | E val)\n"
+      "type S3 is (C val & S2)\n"
+      "primitive P\n"
+      "  fun f[A: ";
+    src += b.constraint;
+    src += "](): A =>\n    recover ";
+    src += b.value;
+    src += " end\n";
+
+    const char* errs[] = {"function body isn't the result type", NULL};
+    const char* frame1[] = {"function return type", "function body type",
+      b.error, NULL};
+    const char** frames[] = {frame1, NULL};
+    DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+  }
+}
+
+TEST_F(AliasTest, BoundKeepsOnlyAliasesThatTheCapabilityDoesntChange)
+{
+  struct program_t
+  {
+    const char* what;
+    const char* src;
+    const char* error;
+  };
+
+  static const program_t programs[] =
+  {
+    { "an alias of the value can't be an iso",
+      "type X0 is (C iso | D iso)\n"
+      "type X1 is (X0 | E val)\n"
+      "primitive P\n"
+      "  fun f[A: X1](x: A!): (C iso | D iso | E val) => consume x\n",
+      "function body isn't the result type" },
+
+    { "a consumed value can be an iso^",
+      "type X0 is (C iso | D iso)\n"
+      "type X1 is (X0 | E val)\n"
+      "primitive P\n"
+      "  fun g(x: (C iso | D iso | E val)) => None\n"
+      "  fun f[A: X1](x: A) => g(consume x)\n",
+      NULL },
+
+    { "the elements of a tuple are aliased too",
+      "type Y0 is ((C iso, D val) | D val)\n"
+      "type Y1 is (Y0 | E val)\n"
+      "interface I[T1]\n"
+      "  fun g[B: T1](b: B): T1\n"
+      "class K[T1]\n"
+      "  fun g[B: T1](b: B): B! => b\n"
+      "primitive P\n"
+      "  fun h(i: I[Y1]) => None\n"
+      "  fun f(k: K[Y1] ref) => h(k)\n",
+      "argument not assignable to parameter" },
+
+    { "an alias of a viewpoint can't be a trn",
+      "type Y0[Q: T #read] is (Q->C trn | D val)\n"
+      "type Y1[Q: T #read] is (Y0[Q] | E val)\n"
+      "interface I[T1]\n"
+      "  fun g[B: T1](b: B): T1\n"
+      "class K[T1]\n"
+      "  fun g[B: T1](b: B): B! => b\n"
+      "primitive P\n"
+      "  fun h[Q: T #read](i: I[Y1[Q]]) => None\n"
+      "  fun f[Q: T #read](k: K[Y1[Q]] ref) => h[Q](k)\n",
+      "argument not assignable to parameter" },
+
+    { "a tuple has no lower bound",
+      "type Y0 is ((C val, D val) | D val)\n"
+      "type Y1 is (Y0 | E val)\n"
+      "interface I[T1]\n"
+      "  fun g[B: (T1 & C val)](): B\n"
+      "class K[T1]\n"
+      "  fun g[B: (T1 & C val)](): C val => recover val C end\n"
+      "primitive P\n"
+      "  fun h(i: I[Y1]) => None\n"
+      "  fun f(k: K[Y1] ref) => h(k)\n",
+      "argument not assignable to parameter" },
+
+    { "an alias in a tuple keeps capabilities that it loses outside",
+      "type X0 is (C val | C iso)\n"
+      "type Y0 is ((X0, D val) | X0)\n"
+      "type R0 is ((X0, D val) | C val)\n"
+      "interface I[T1, R]\n"
+      "  fun g[B: (T1 & T val)](b: B): R\n"
+      "class K[T1]\n"
+      "  fun g[B: (T1 & T val)](b: B): B => consume b\n"
+      "primitive P\n"
+      "  fun h(i: I[Y0, R0]) => None\n"
+      "  fun f(k: K[Y0] ref) => h(k)\n",
+      NULL },
+
+    { "an upper bound without a capability that is ruled out",
+      "type X0 is (C val | C iso)\n"
+      "type X1 is (X0 | E val)\n"
+      "primitive P\n"
+      "  fun g(y: (C val | E val)) => None\n"
+      "  fun f[A: (X1 & T val)](x: A) =>\n"
+      "    g(x)\n"
+      "    g(x)\n",
+      NULL }
+  };
+
+  for(const program_t& p : programs)
+  {
+    SCOPED_TRACE(p.what);
+    TearDown();
+    SetUp();
+    std::string src =
+      "trait T\n"
+      "class C is T\n"
+      "class D is T\n"
+      "class E is T\n";
+    src += p.src;
+
+    if(p.error == NULL)
+      DO(test_compile(src.c_str(), "verify"));
+    else
+      TEST_ERRORS_1(src.c_str(), p.error);
+  }
+}
+
+TEST_F(AliasTest, ConsumedValueOfAliasesThatRepeatFitsATag)
+{
+  // Each alias has an iso that the `consume` changes, so the bound has none of
+  // the aliases. It has to leave out repeated members, or the check fails.
+  std::string src =
+    "class C\n"
+    "class D\n"
+    "interface tag Z\n"
+    "type X0 is (C val | C iso)\n";
+
+  for(int n = 1; n <= 13; n++)
+  {
+    std::string below = "X" + std::to_string(n - 1);
+    src += "type X" + std::to_string(n) + " is (" + below + " & (" + below +
+      " | D val))\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f[A: X13](x: A): Z => consume x\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
 TEST_F(AliasTest, UsesOfAliasesWithGrowingTypeArgumentsTakeLittleWork)
 {
   // The number of different references grows with the square of the number of
