@@ -5,6 +5,7 @@
 
 #include <type/alias.h>
 #include <type/cap.h>
+#include <type/guard.h>
 #include <type/reify.h>
 #include <type/safeto.h>
 #include <type/sanitise.h>
@@ -1797,9 +1798,9 @@ TEST_F(CapSeriesTest, Issue6989SendRefThroughValAliasRejected)
     "argument not assignable to parameter");
 }
 
-// A constraint states what a type argument can be, so it can't hold a
-// change to a value's capability.
-TEST_F(CapSeriesTest, AliasCapInConstraintRejected)
+// An explicit capability on an alias to a type parameter is valid in a
+// constraint and on the right-hand side of an iftype condition.
+TEST_F(CapSeriesTest, AliasCapInConstraintAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -1807,15 +1808,13 @@ TEST_F(CapSeriesTest, AliasCapInConstraintRejected)
     "primitive P\n"
     "  fun f[T: A iso, U: Id[T] val](u: U) => None\n"
     "actor Main\n"
-    "  new create(env: Env) => None\n";
+    "  new create(env: Env) =>\n"
+    "    P.f[A iso, A val](recover val A end)\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in a constraint");
+  TEST_COMPILE(src);
 }
 
-// The iftype condition is checked where it is written, and the error is
-// reported once.
-TEST_F(CapSeriesTest, AliasCapInIftypeConditionRejectedOnce)
+TEST_F(CapSeriesTest, AliasCapInIftypeConditionAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -1826,21 +1825,12 @@ TEST_F(CapSeriesTest, AliasCapInIftypeConditionRejectedOnce)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in an "
-    "iftype condition");
-
-  errormsg_t* errormsg = errors_get_first(opt.check.errors);
-  ASSERT_EQ(5u, errormsg->line);
-  ASSERT_EQ(24u, errormsg->pos);
-  ASSERT_NE((void*)NULL, errormsg->frame);
-  ASSERT_STREQ("the capability would apply to type parameter 'T'",
-    errormsg->frame->msg);
+  TEST_COMPILE(src);
 }
 
-// An alias with no capability where it is used can still apply one: here
-// TagId[T] is Id[T] tag.
-TEST_F(CapSeriesTest, AliasCapFromAliasBodyInConstraintRejected)
+// An alias with a capability in its body (TagId[T] is Id[T] tag) is also valid
+// in a constraint and an iftype RHS.
+TEST_F(CapSeriesTest, AliasCapFromAliasBodyInConstraintAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -1851,11 +1841,10 @@ TEST_F(CapSeriesTest, AliasCapFromAliasBodyInConstraintRejected)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in a constraint");
+  TEST_COMPILE(src);
 }
 
-TEST_F(CapSeriesTest, AliasCapFromAliasBodyInIftypeConditionRejected)
+TEST_F(CapSeriesTest, AliasCapFromAliasBodyInIftypeConditionAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -1867,9 +1856,7 @@ TEST_F(CapSeriesTest, AliasCapFromAliasBodyInIftypeConditionRejected)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in an "
-    "iftype condition");
+  TEST_COMPILE(src);
 }
 
 // A case split of `T: A #read` keeps the `val` from the alias on each case.
@@ -1983,11 +1970,11 @@ TEST_F(CapSeriesTest, AliasSetCapInIftypeConditionRejectedOnce)
     "  new create(env: Env) => None\n";
 
   TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter");
+    "can't apply a capability set to an alias to a type parameter");
 
   errormsg_t* errormsg = errors_get_first(opt.check.errors);
   ASSERT_NE((void*)NULL, errormsg->frame);
-  ASSERT_STREQ("the capability would apply to type parameter 'A', and a "
+  ASSERT_STREQ("the capability set would apply to type parameter 'A', and a "
     "capability set can't change a type parameter's capability",
     errormsg->frame->msg);
 }
@@ -2003,20 +1990,20 @@ TEST_F(CapSeriesTest, AliasSetCapInConstraintRejected)
     "  new create(env: Env) => None\n";
 
   TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter");
+    "can't apply a capability set to an alias to a type parameter");
 
   errormsg_t* errormsg = errors_get_first(opt.check.errors);
   ASSERT_EQ(3u, errormsg->line);
   ASSERT_EQ(21u, errormsg->pos);
   ASSERT_NE((void*)NULL, errormsg->frame);
-  ASSERT_STREQ("the capability would apply to type parameter 'T', and a "
+  ASSERT_STREQ("the capability set would apply to type parameter 'T', and a "
     "capability set can't change a type parameter's capability",
     errormsg->frame->msg);
 }
 
-// An alias capability equal to the type parameter's constraint is still a
-// recorded change, so it is rejected in a constraint too.
-TEST_F(CapSeriesTest, AliasSameCapInConstraintRejected)
+// An alias capability equal to the type parameter's constraint canonicalizes
+// and is valid in a constraint.
+TEST_F(CapSeriesTest, AliasSameCapInConstraintAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -2026,8 +2013,7 @@ TEST_F(CapSeriesTest, AliasSameCapInConstraintRejected)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in a constraint");
+  TEST_COMPILE(src);
 }
 
 TEST_F(CapSeriesTest, CaseSplitAliasCapNotAppliedToOtherOccurrence)
@@ -2073,7 +2059,7 @@ TEST_F(CapSeriesTest, GuardOnAliasCapSubjectNotShadowed)
     "trait T1[P]\n"
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: U32 val\n"
-    "trait T2[A] is T1[Id[A] tag]\n"
+    "trait T2[A: Any #any] is T1[Id[A] tag]\n"
     "  fun foo(): U32 iftype A <: Any val\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
@@ -2211,9 +2197,9 @@ TEST_F(CapSeriesTest, AliasCapOnArrowTypeArgRejected)
   TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
-// An alias nested in another alias still applies its capability to the type
-// parameter, so it is rejected in a constraint and an iftype condition.
-TEST_F(CapSeriesTest, NestedAliasCapInConstraintRejected)
+// An alias nested in another alias applies its capability to the type
+// parameter and is valid in a constraint and an iftype RHS.
+TEST_F(CapSeriesTest, NestedAliasCapInConstraintAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -2222,12 +2208,10 @@ TEST_F(CapSeriesTest, NestedAliasCapInConstraintRejected)
     "primitive P\n"
     "  fun f[T: A iso, U: Wrap[T]](u: U) => None\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in a "
-    "constraint");
+  TEST_COMPILE(src);
 }
 
-TEST_F(CapSeriesTest, NestedAliasCapInIftypeConditionRejected)
+TEST_F(CapSeriesTest, NestedAliasCapInIftypeConditionAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -2237,9 +2221,7 @@ TEST_F(CapSeriesTest, NestedAliasCapInIftypeConditionRejected)
     "  fun f[T: A #any, U: A #any]() =>\n"
     "    iftype U <: Wrap[T] then None end\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in an "
-    "iftype condition");
+  TEST_COMPILE(src);
 }
 
 // In a nominal type's type arguments, the alias is a value's type, as in any
@@ -2301,8 +2283,8 @@ TEST_F(CapSeriesTest, ReceiverCheckThroughAliasNeedsRef)
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
 }
 
-// A method guard gets the iftype wording, naming the guard.
-TEST_F(CapSeriesTest, AliasCapInMethodGuardRejected)
+// An alias capability on a method guard RHS is allowed.
+TEST_F(CapSeriesTest, AliasCapInMethodGuardAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -2310,9 +2292,7 @@ TEST_F(CapSeriesTest, AliasCapInMethodGuardRejected)
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype R <: (Id[Q] val | None) => 1\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in an "
-    "iftype guard");
+  TEST_COMPILE(src);
 }
 
 // Unfolding an alias nested in a use of the same alias reaches the alias
@@ -2330,9 +2310,9 @@ TEST_F(CapSeriesTest, NestedUseOfSameAliasCompiles)
   TEST_COMPILE(src);
 }
 
-// Without a written capability, the note says where the capability comes
-// from.
-TEST_F(CapSeriesTest, AliasBodyCapInConstraintNamesDefinition)
+// An alias whose body applies `val` to a type parameter is valid in a
+// constraint even for an unconstrained type parameter.
+TEST_F(CapSeriesTest, AliasBodyCapInConstraintAllowed)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -2340,17 +2320,10 @@ TEST_F(CapSeriesTest, AliasBodyCapInConstraintNamesDefinition)
     "primitive P\n"
     "  fun f[T, U: W[T]]() => None\n";
 
-  TEST_ERRORS_1(src,
-    "can't specify a capability for an alias to a type parameter in a "
-    "constraint");
-
-  errormsg_t* errormsg = errors_get_first(opt.check.errors);
-  ASSERT_NE((void*)NULL, errormsg->frame);
-  ASSERT_STREQ("the alias's definition gives type parameter 'T' a capability",
-    errormsg->frame->msg);
+  TEST_COMPILE(src);
 }
 
-// The constraint check reaches a type parameter however deeply aliases nest.
+// Deeply nested alias capabilities in constraints compile in bounded time.
 static std::string deep_alias(int levels)
 {
   std::string t = "W";
@@ -2361,16 +2334,14 @@ static std::string deep_alias(int levels)
   return t;
 }
 
-TEST_F(CapSeriesTest, DeeplyNestedAliasCapInConstraintRejected)
+TEST_F(CapSeriesTest, DeeplyNestedAliasCapInConstraintAllowed)
 {
   std::string src =
     "type L[X] is (X | None)\n"
     "primitive C\n"
     "  fun go[W: Any #any, V: " + deep_alias(20) + " val]() => None\n";
 
-  TEST_ERRORS_1(src.c_str(),
-    "can't specify a capability for an alias to a type parameter in a "
-    "constraint");
+  TEST_COMPILE(src.c_str());
 }
 
 // A type alias's capability on a tuple type argument applies to each
@@ -3301,6 +3272,8 @@ TEST_F(CapSeriesTest, CaseSplitConversionEndingAliasedTypeParamRejected)
   ASSERT_NE((void*)NULL, t_target);
 
   const token_id mods[] = { TK_ALIASED, TK_EPHEMERAL };
+  const token_id expected_caps[] = { TK_TAG, TK_ISO };
+  const token_id expected_ephs[] = { TK_NONE, TK_EPHEMERAL };
   for(size_t m = 0; m < 2; m++)
   {
     ast_t* t = ast_dup(t_target);
@@ -3312,8 +3285,8 @@ TEST_F(CapSeriesTest, CaseSplitConversionEndingAliasedTypeParamRejected)
     ASSERT_EQ(TK_TUPLETYPE, ast_id(split));
     for(ast_t* elem = ast_child(split); elem != NULL; elem = ast_sibling(elem))
     {
-      ASSERT_EQ(TK_ISO, type_cap(elem));
-      ASSERT_EQ(mods[m], type_eph(elem));
+      ASSERT_EQ(expected_caps[m], type_cap(elem));
+      ASSERT_EQ(expected_ephs[m], type_eph(elem));
     }
 
     ast_free_unattached(split);
@@ -8538,4 +8511,2581 @@ TEST_F(CapSeriesTest, UnbuiltLeftPredicateProvenance)
   ASSERT_FALSE(ast_arrow_has_unbuilt_left(nested));
   ast_free_unattached(nested);
   ast_free_unattached(x);
+}
+
+TEST_F(CapSeriesTest, ExplicitCapDirectAndModifierParity)
+{
+  // Direct `T <cap>` and `T <cap> m` across all valid positions, parity with
+  // `Id[T] <cap>` and forward-declared `ToVal[T]`, forward-referencing
+  // typeparams, and the `#807` `actor State[DataStructure: Any #any]` pattern.
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "  var n: U64 = 1\n"
+    "  fun box read(): U64 => n\n"
+    "  fun ref bump() => n = n + 1\n"
+
+    "class Boxed[T: Any #any]\n"
+    "  let v: T val\n"
+    "  new create(x: T val) => v = x\n"
+    "  fun box get(): ToVal[T] => v\n"
+    "  fun box get_id(): Id[T] val => v\n"
+
+    // Forward-referencing typeparams with explicit capabilities.
+    "primitive FwdTp\n"
+    "  fun f[X: Y val, Y: Z val, Z: String iso](x: X, y: Y, z: Z val)\n"
+    "    : Z val =>\n"
+    "    let a: X = x\n"
+    "    let b: Y = y\n"
+    "    let c: ToVal[Z] = z\n"
+    "    c\n"
+
+    // Local, param, return, typearg, `as`, `match`, `iftype` RHS, `T val->R`.
+    "primitive Positions\n"
+    "  fun pass_iso[T: A #any](x: T iso): T iso^ => consume x\n"
+    "  fun go[T: A #any, U: T val](x: T iso, y: T val, z: T box): U =>\n"
+    "    let a: T iso = pass_iso[T](consume x)\n"
+    "    let b: T tag = a\n"
+    "    let c: T iso! = b\n"
+    "    let arr: Array[T val] = Array[T val]\n"
+    "    arr.push(y)\n"
+    "    let r: T val->A ref = recover val A end\n"
+    "    let m: T val = match y\n"
+    "    | let hit: T val => hit\n"
+    "    end\n"
+    "    let any_v: Any val = y\n"
+    "    let t_as: T val = try (any_v as T val) else y end\n"
+    "    iftype U <: T val then None end\n"
+    "    y\n"
+
+    // `#807` pattern: actor holding isolated state of an open type parameter.
+    "actor State[DataStructure: Any #any]\n"
+    "  let _state: DataStructure\n"
+    "  new create(state: DataStructure iso) =>\n"
+    "    _state = consume state\n"
+
+    // Forward-declared alias used above.
+    "type ToVal[X] is X val\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = State[Array[U64]](recover iso Array[U64] end)\n"
+    "    let b = Boxed[A ref](recover val A end)\n"
+    "    Positions.go[A ref, A val](recover iso A end, b.get(), b.get_id())\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSeriesTest, ExplicitCapCanonicalizationPreAndPostSubstitution)
+{
+  // Pre-substitution canonicalization: `U val` on `[U: String val]` -> `U`,
+  // `U iso^` on `[U: String iso]` -> `U^`, `U tag` -> `U!`, `U box` on
+  // `[U: String trn]` -> `U!`.
+  const char* pre_src =
+    "type Id[X] is X\n"
+    "class Pre[T: String val, U: String iso, V: String trn]\n"
+    "  fun f(\n"
+    "    t1: T val, t2: Id[T] val, t3: T,\n"
+    "    u1: U iso, u3: U tag, u4: U!,\n"
+    "    v1: V trn, v3: V box, v4: V!, v5: V tag) => None\n"
+    "  fun ru2(): U iso^ ? => error\n"
+    "  fun rv2(): V trn^ ? => error\n";
+
+  DO(test_compile(pre_src, "verify"));
+
+  EXPECT_FALSE(cap_series_has_conversion(type_of("t1")));
+  EXPECT_FALSE(cap_series_has_conversion(type_of("t2")));
+  EXPECT_EQ(TK_VAL, type_cap(type_of("t1")));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("t1")));
+
+  ast_t* ru2_ret = ast_childidx(lookup_member("Pre", "ru2"), 4);
+  ast_t* rv2_ret = ast_childidx(lookup_member("Pre", "rv2"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(type_of("u1")));
+  EXPECT_EQ(TK_ISO, type_cap(type_of("u1")));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("u1")));
+  EXPECT_FALSE(cap_series_has_conversion(ru2_ret));
+  EXPECT_EQ(TK_ISO, type_cap(ru2_ret));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ru2_ret));
+  EXPECT_FALSE(cap_series_has_conversion(type_of("u3")));
+  EXPECT_EQ(TK_ISO, type_cap(type_of("u3")));
+  EXPECT_EQ(TK_ALIASED, type_eph(type_of("u3")));
+  EXPECT_TRUE(cap_changes_equal(type_of("u3"), type_of("u4")));
+
+  EXPECT_FALSE(cap_series_has_conversion(type_of("v1")));
+  EXPECT_FALSE(cap_series_has_conversion(rv2_ret));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(rv2_ret));
+  EXPECT_FALSE(cap_series_has_conversion(type_of("v3")));
+  EXPECT_EQ(TK_TRN, type_cap(type_of("v3")));
+  EXPECT_EQ(TK_ALIASED, type_eph(type_of("v3")));
+  EXPECT_TRUE(cap_changes_equal(type_of("v3"), type_of("v4")));
+  EXPECT_TRUE(cap_series_has_conversion(type_of("v5")));
+  EXPECT_EQ(TK_TAG, type_cap(type_of("v5")));
+
+  // Post-substitution canonicalization on `[U: X]` instantiated with
+  // `String iso` (`U iso^` -> `U^`), `String iso^` (`U iso^` -> `U`,
+  // `U iso` -> `U!`, `U tag` -> `(U!)!`), and `String trn^` (`U trn^` -> `U`,
+  // `U trn` -> `U!`, `U box` -> `(U!)!`), forward-referencing
+  // `[W: V, V: U, U: X]`, and compound `Id[(U | None)] iso^` /
+  // `ToIsoHat[(U, U8)]`.
+  const char* post_src =
+    "type Id[X: Any #any*] is X\n"
+    "type ToIsoHat[X: Any #any*] is X iso^\n"
+    "trait Base[X: Any #any*]\n"
+    "  fun fa[W: V, V: U, U: X](): U iso^ ? => error\n"
+    "  fun fb[W: V, V: U, U: X](): U iso ? => error\n"
+    "  fun fb_bang[W: V, V: U, U: X](): U! ? => error\n"
+    "  fun fc[W: V, V: U, U: X](): U tag ? => error\n"
+    "  fun fd[W: V, V: U, U: X](): W iso^ ? => error\n"
+    "  fun fe[W: V, V: U, U: X](): Id[(U | None)] iso^ ? => error\n"
+    "  fun fg[W: V, V: U, U: X](): ToIsoHat[(U, U8)] ? => error\n"
+    "  fun ft_hat[U: X](): U trn^ ? => error\n"
+    "  fun ft_plain[U: X](): U trn ? => error\n"
+    "  fun ft_box[U: X](): U box ? => error\n"
+    "class SubIso is Base[String iso]\n"
+    "class SubIsoHat is Base[String iso^]\n"
+    "class SubTrnHat is Base[String trn^]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(post_src, "verify"));
+
+  ast_t* m_iso_fa = ast_childidx(lookup_member("SubIso", "fa"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_iso_fa));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(m_iso_fa));
+  ast_t* m_iso_fd = ast_childidx(lookup_member("SubIso", "fd"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_iso_fd));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(m_iso_fd));
+
+  ast_t* m_iso_fe = ast_childidx(lookup_member("SubIso", "fe"), 4);
+  ast_t* m_iso_fe_u = typealias_unfold(m_iso_fe);
+  ASSERT_NE((void*)NULL, m_iso_fe_u);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(m_iso_fe_u));
+  ast_t* m_iso_fe_arm = ast_child(m_iso_fe_u);
+  EXPECT_EQ(TK_TYPEPARAMREF, ast_id(m_iso_fe_arm));
+  EXPECT_FALSE(cap_series_has_conversion(m_iso_fe_arm));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(m_iso_fe_arm));
+  ast_free_unattached(m_iso_fe_u);
+
+  ast_t* m_iso_fg = ast_childidx(lookup_member("SubIso", "fg"), 4);
+  ast_t* m_iso_fg_u = typealias_unfold(m_iso_fg);
+  ASSERT_NE((void*)NULL, m_iso_fg_u);
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(m_iso_fg_u));
+  ast_t* m_iso_fg_elem = ast_child(m_iso_fg_u);
+  EXPECT_EQ(TK_TYPEPARAMREF, ast_id(m_iso_fg_elem));
+  EXPECT_FALSE(cap_series_has_conversion(m_iso_fg_elem));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(m_iso_fg_elem));
+  ast_free_unattached(m_iso_fg_u);
+
+  ast_t* m_hat_fa = ast_childidx(lookup_member("SubIsoHat", "fa"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_hat_fa));
+  EXPECT_TRUE(cap_series_empty(m_hat_fa));
+  EXPECT_EQ(TK_NONE, type_eph(m_hat_fa));
+  ast_t* m_hat_fb = ast_childidx(lookup_member("SubIsoHat", "fb"), 4);
+  ast_t* m_hat_fb_bang = ast_childidx(lookup_member("SubIsoHat", "fb_bang"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_hat_fb));
+  EXPECT_TRUE(cap_series_eph_only(m_hat_fb));
+  EXPECT_TRUE(cap_changes_equal(m_hat_fb, m_hat_fb_bang));
+  ast_t* m_hat_fc = ast_childidx(lookup_member("SubIsoHat", "fc"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_hat_fc));
+  EXPECT_TRUE(cap_series_eph_only(m_hat_fc));
+  EXPECT_FALSE(cap_changes_equal(m_hat_fb, m_hat_fc));
+  cap_eph_op_t fc_ops[CAP_EPH_OPS_MAX];
+  ASSERT_EQ(2, cap_series_eph_ops(m_hat_fc, fc_ops));
+  EXPECT_EQ(CAP_EPH_ALIAS, fc_ops[0]);
+  EXPECT_EQ(CAP_EPH_ALIAS, fc_ops[1]);
+  token_id fc_caps[CAP_SPLIT_MAX];
+  token_id fc_ephs[CAP_SPLIT_MAX];
+  int fc_count = 0;
+  cap_member_t iso_eph_start = {TK_ISO, TK_EPHEMERAL};
+  ASSERT_TRUE(cap_series_replay_split(m_hat_fc, iso_eph_start, fc_caps,
+    fc_ephs, &fc_count));
+  ASSERT_EQ(1, fc_count);
+  cap_aliasing(&fc_caps[0], &fc_ephs[0]);
+  EXPECT_EQ(TK_TAG, fc_caps[0]);
+  EXPECT_EQ(TK_NONE, fc_ephs[0]);
+
+  ast_t* m_hat_fe = ast_childidx(lookup_member("SubIsoHat", "fe"), 4);
+  ast_t* m_hat_fe_u = typealias_unfold(m_hat_fe);
+  ASSERT_NE((void*)NULL, m_hat_fe_u);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(m_hat_fe_u));
+  ast_t* m_hat_fe_arm = ast_child(m_hat_fe_u);
+  EXPECT_EQ(TK_TYPEPARAMREF, ast_id(m_hat_fe_arm));
+  EXPECT_FALSE(cap_series_has_conversion(m_hat_fe_arm));
+  EXPECT_TRUE(cap_series_empty(m_hat_fe_arm));
+  EXPECT_EQ(TK_NONE, type_eph(m_hat_fe_arm));
+  ast_free_unattached(m_hat_fe_u);
+
+  ast_t* m_hat_fg = ast_childidx(lookup_member("SubIsoHat", "fg"), 4);
+  ast_t* m_hat_fg_u = typealias_unfold(m_hat_fg);
+  ASSERT_NE((void*)NULL, m_hat_fg_u);
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(m_hat_fg_u));
+  ast_t* m_hat_fg_elem = ast_child(m_hat_fg_u);
+  EXPECT_EQ(TK_TYPEPARAMREF, ast_id(m_hat_fg_elem));
+  EXPECT_FALSE(cap_series_has_conversion(m_hat_fg_elem));
+  EXPECT_TRUE(cap_series_empty(m_hat_fg_elem));
+  EXPECT_EQ(TK_NONE, type_eph(m_hat_fg_elem));
+  ast_free_unattached(m_hat_fg_u);
+
+  ast_t* m_trn_hat = ast_childidx(lookup_member("SubTrnHat", "ft_hat"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_trn_hat));
+  EXPECT_TRUE(cap_series_empty(m_trn_hat));
+  EXPECT_EQ(TK_NONE, type_eph(m_trn_hat));
+  ast_t* m_trn_plain = ast_childidx(lookup_member("SubTrnHat", "ft_plain"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_trn_plain));
+  EXPECT_TRUE(cap_series_eph_only(m_trn_plain));
+  ast_t* m_trn_box = ast_childidx(lookup_member("SubTrnHat", "ft_box"), 4);
+  EXPECT_FALSE(cap_series_has_conversion(m_trn_box));
+  EXPECT_TRUE(cap_series_eph_only(m_trn_box));
+  cap_eph_op_t trn_box_ops[CAP_EPH_OPS_MAX];
+  ASSERT_EQ(2, cap_series_eph_ops(m_trn_box, trn_box_ops));
+  EXPECT_EQ(CAP_EPH_ALIAS, trn_box_ops[0]);
+  EXPECT_EQ(CAP_EPH_ALIAS, trn_box_ops[1]);
+
+  // Non-canonicalization of multi-cap constraints and iftype-narrowed
+  // synthesized lambdas/objects.
+  const char* nocanon_src =
+    "class Multi[U: (String ref | String iso), V: Any #send]\n"
+    "  fun f(u: U iso, v: V iso) => None\n"
+    "primitive P\n"
+    "  fun g[T: Any #any](x: T) =>\n"
+    "    iftype T <: String iso then\n"
+    "      let l = {(a: T iso): T iso => consume a}\n"
+    "      let o = object\n"
+    "        fun h[U: T](a: U iso): U iso => consume a\n"
+    "      end\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(nocanon_src, "verify"));
+  EXPECT_TRUE(cap_series_has_conversion(type_of("u")));
+  EXPECT_TRUE(cap_series_has_conversion(type_of("v")));
+  ast_t* l_type = type_of("l");
+  ASSERT_NE((void*)NULL, l_type);
+  ast_t* l_def = (ast_t*)ast_data(l_type);
+  ASSERT_NE((void*)NULL, l_def);
+  ast_t* l_apply = ast_get(l_def, stringtab(opt.strtab, "apply"));
+  ASSERT_NE((void*)NULL, l_apply);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(l_apply, 3), 0), 1)));
+  EXPECT_TRUE(cap_series_has_conversion(ast_childidx(l_apply, 4)));
+  ast_t* o_type = type_of("o");
+  ASSERT_NE((void*)NULL, o_type);
+  ast_t* o_def = (ast_t*)ast_data(o_type);
+  ASSERT_NE((void*)NULL, o_def);
+  ast_t* o_h = ast_get(o_def, stringtab(opt.strtab, "h"));
+  ASSERT_NE((void*)NULL, o_h);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(o_h, 3), 0), 1)));
+  EXPECT_TRUE(cap_series_has_conversion(ast_childidx(o_h, 4)));
+
+  // Transient written-site `^` is preserved across canonicalization and
+  // rejected in non-ephemeral constraints, while `Id[T val^]!` and
+  // `Id[T val^] val` clear it and are accepted.
+  const struct { const char* src; const char* err; } ephem_bad[] = {
+    {"class C[T: String val, A: T val^]\n",
+      "can't specify ephemeral (^) in a type parameter constraint"},
+    {"type Id[X] is X\nclass C[T: String iso, A: Id[T] val^]\n",
+      "can't specify ephemeral (^) in a type parameter constraint"},
+    {"type EphemId[X] is X^\nclass C[T: String val, A: EphemId[T]]\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"},
+    {"type Fn is @{(U8): U8}\nclass C[A: Fn tag^]\n",
+      "can't specify ephemeral (^) in a type parameter constraint"},
+  };
+
+  for(const auto& c : ephem_bad)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.err);
+  }
+
+  const char* ephem_ok =
+    "type Id[X] is X\n"
+    "class C1[T: String val, A: Id[T val^]!]\n"
+    "class C2[T: String val, A: Id[T val^] val]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(ephem_ok, "verify"));
+}
+
+TEST_F(CapSeriesTest, ExplicitCapUnsatisfiableConstraintCanonicalization)
+{
+  const char* decls =
+    "type Id[X] is X\n"
+    "trait T1\n"
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "class D\n"
+    "type Const[X, Y] is X\n"
+    "type BadUnion is (A iso | (A val & B val))\n";
+
+  // Unsatisfiable declared constraints must NOT canonicalize explicit
+  // capabilities.
+  const char* unsat_cases[] = {
+    "class G[U: (A val & B val)]\n  fun f(u: U val) => None\n",
+    "class G[X: ((A val & B val) | (C val & D val)), U: X]\n"
+    "  fun f(u: U val) => None\n",
+    "class G[X: (A iso | (B ref & B val)), U: (X box & B box)]\n"
+    "  fun f(u: U box) => None\n",
+    "class G[X: ((A iso | B ref) & Any iso), U: (X box & B box)]\n"
+    "  fun f(u: U box) => None\n",
+    "class G[X: ((A iso | B tag) & Any iso), U: (X! & B tag)]\n"
+    "  fun f(u: U tag) => None\n",
+    "class G[Y: (A iso | B ref), X: (Y & Any iso), U: (X box & B box)]\n"
+    "  fun f(u: U box) => None\n",
+    "trait T[X: Any #any*]\n  fun f[U: (X! & X)](u: U tag) => None\n"
+    "class G is T[A iso^]\n",
+    "class G[U: ((A val | B val) & (B val | C val) & (A val | C val))]\n"
+    "  fun f(u: U val) => None\n",
+  };
+
+  for(const char* c : unsat_cases)
+  {
+    std::string src = std::string(decls) + c;
+    SCOPED_TRACE(c);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+    ast_t* m = lookup_member("G", "f");
+    ASSERT_NE((void*)NULL, m);
+    ast_t* p0 = ast_childidx(ast_childidx(ast_childidx(m, 3), 0), 1);
+    EXPECT_TRUE(cap_series_has_conversion(p0));
+  }
+
+  // Unions/tuples with an unsatisfiable arm DO canonicalize when the
+  // satisfiable arm has a single capability.
+  const char* sat_single_cases[] = {
+    "class G[U: (A iso | (A val & B val))]\n  fun f(u: U iso) => None\n",
+    "class G[X: (A iso | (A val & B val)), U: X]\n"
+    "  fun f(u: U iso) => None\n",
+    "class G[U: BadUnion]\n  fun f(u: U iso) => None\n",
+    "class G[C1: (A1 & String val), A1: B1, B1: A1]\n"
+    "  fun f(u: C1 val) => None\n",
+    "class G[Bad: (A val & B val), U: Const[String iso, Bad]]\n"
+    "  fun f(u: U iso) => None\n",
+    "trait T[X: Any #any*]\n  fun f[U: (X! & Any #any*)](u: U iso) => None\n"
+    "class G is T[A iso^]\n",
+    "class G[U: ((D iso | (A val & B val)) & (D iso | (B val & C val)))]\n"
+    "  fun f(u: U iso) => None\n",
+  };
+
+  for(const char* c : sat_single_cases)
+  {
+    std::string src = std::string(decls) + c;
+    SCOPED_TRACE(c);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+    ast_t* m = lookup_member("G", "f");
+    ASSERT_NE((void*)NULL, m);
+    ast_t* p0 = ast_childidx(ast_childidx(ast_childidx(m, 3), 0), 1);
+    EXPECT_FALSE(cap_series_has_conversion(p0));
+  }
+
+  // An explicit non-ephemeral `T iso` is not ephemeral (`iso^`), even when `T`
+  // permits ephemeral types (`T: A #any*`).
+  const char* no_ephem_src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A #any*](x: T iso) =>\n"
+    "    let y: T iso = x\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(no_ephem_src, "right side must be a subtype of left side");
+
+  // Inherit `f` from two traits so CWSat and CWUnsat test canonicalization
+  // of merged inherited signatures for `(T iso & A iso)` vs `(T iso & A iso^)`.
+  const char* keeps_eph_clean =
+    "class A\n"
+    "trait CW1[X: Any #any*, H: Any #any*]\n"
+    "  fun f[U: (X & H)](u: U iso)\n"
+    "trait CW2[X: Any #any*, H: Any #any*]\n"
+    "  fun f[U: (X & H)](u: U iso)\n"
+    "trait CWSat[T: A #any*] is (CW1[T iso, A iso] & CW2[T iso, A iso])\n"
+    "trait CWUnsat[T: A #any*] is (CW1[T iso, A iso^] & CW2[T iso, A iso^])\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(keeps_eph_clean, "verify"));
+  // Written `T iso` is non-ephemeral `iso`, so `(T iso & A iso)` is
+  // satisfiable with single cap `iso` (canonicalizes `U iso` to `U`), while
+  // `(T iso & A iso^)` is unsatisfiable (keeps `U iso` uncanonicalized).
+  ast_t* sat_m = lookup_member("CWSat", "f");
+  ASSERT_NE((void*)NULL, sat_m);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(sat_m, 3), 0), 1)));
+  ast_t* unsat_m = lookup_member("CWUnsat", "f");
+  ASSERT_NE((void*)NULL, unsat_m);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(unsat_m, 3), 0), 1)));
+}
+
+TEST_F(CapSeriesTest, ExplicitCapConcreteBareTypesAndBareConstraints)
+{
+  // Resolved concrete bare types: `Fn val`/`Fn box`/`Fn tag` unify to `Fn val`,
+  // are callable, and agree across invariant lambda signatures.
+  const char* bare_ok =
+    "type Fn is @{(U8): U8}\n"
+    "primitive BareOk\n"
+    "  fun f(fn: Fn): U8 =>\n"
+    "    let fv: Fn val = fn\n"
+    "    let fb: Fn box = fn\n"
+    "    let ft: Fn tag = fn\n"
+    "    let ft2: FnTag = fn\n"
+    "    let l1: {(Fn tag): Fn tag} = {(x: Fn val): Fn val => x}\n"
+    "    let l2: {(Fn val): Fn val} = l1\n"
+    "    let fn2: Fn = fn\n"
+    "    let c1: Fn val = consume tag fn2\n"
+    "    let r1: Fn val = recover tag fn end\n"
+    "    let r2: Fn val = recover val fn end\n"
+    "    ft(1) + fb(2) + fv(3) + ft2(4) + c1(5) + r1(6) + r2(7) + l2(fn)(8)\n"
+    "type FnTag is Fn tag\n";
+
+  DO(test_compile(bare_ok, "verify"));
+  for(const char* name : {"ft", "fb", "ft2"})
+  {
+    ast_t* t = type_of(name);
+    ASSERT_NE((void*)NULL, t) << name;
+    ast_t* u = (ast_id(t) == TK_TYPEALIASREF) ?
+      typealias_unfold(t) : ast_dup(t);
+    ASSERT_NE((void*)NULL, u) << name;
+    EXPECT_EQ(TK_VAL, type_cap(u)) << name;
+    ast_free_unattached(u);
+  }
+
+  // Incompatible capabilities on concrete bare types are rejected.
+  const char* bare_decls =
+    "type Fn is @{(U8): U8}\n"
+    "type FnPair is (Fn, U8)\n";
+
+  const struct { const char* src; const char* err; } bare_bad[] = {
+    {"class B\n  fun f(x: Fn ref) => None\n",
+      "bare types always have 'val' capability"},
+    {"class B\n  fun f(x: Fn iso) => None\n",
+      "bare types always have 'val' capability"},
+    {"class B\n  fun f(x: Fn trn) => None\n",
+      "bare types always have 'val' capability"},
+    {"class B\n  fun f(x: Fn iso!) => None\n",
+      "bare types always have 'val' capability"},
+    {"class B\n  fun f(x: Fn trn!) => None\n",
+      "bare types always have 'val' capability"},
+    {"class B\n  fun f(x: FnPair ref) => None\n",
+      "can't apply a capability to a tuple type alias"},
+    {"type BadRef is Fn ref\n",
+      "bare types always have 'val' capability"},
+    {"type BadIsoBang is Fn iso!\n",
+      "bare types always have 'val' capability"},
+    {"class B\n  fun f(x: @{(U8): U8} box) => None\n",
+      "a bare lambda can only have a 'val' capability"},
+  };
+
+  for(const auto& c : bare_bad)
+  {
+    std::string src = std::string(bare_decls) + c.src;
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.err);
+  }
+
+  // Accepted cases alongside the bare-type restriction: `T val` compiles on
+  // plain `[T]` and `[T: Fn]`, `[T: Any #any]` accepts `T tag`/`T iso`,
+  // `[T: Pointer[None] val]` canonicalizes `T val` to `T`, `Pointer[A]` with a
+  // user-declared trait excludes `None` (accepting `T ref`), and a
+  // single-capability field `let _x: T tag` canonicalizes to `T`.
+  const char* deferred_ok =
+    "type Fn is @{(U8): U8}\n"
+    "type RecStr is (String val | Array[RecStr])\n"
+    "type MakeTagLam[X] is {(X tag): None}\n"
+    "type MakeGen[X] is {[A: X](A tag): None}\n"
+    "trait UserTrait\n"
+    "class PlainVal[T]\n"
+    "  fun f(x: T val): (T val, T val) => (x, x)\n"
+    "class BareFnVal[T: Fn]\n"
+    "  fun f(x: T val): T val => x\n"
+    "class RecStrOk[T: RecStr]\n"
+    "  fun f(x: T ref) => None\n"
+    "class GoodField[T: String tag]\n"
+    "  let _x: T tag\n"
+    "  new create(x: T tag) => _x = x\n"
+    "class NonBare[T: Any #any]\n"
+    "  fun f(x: T tag, y: T iso) => None\n"
+    "class SingleCapCanon[T: String tag]\n"
+    "  fun f(x: MakeGen[T]) => None\n"
+    "class PtrValCanon[T: Pointer[None] val]\n"
+    "  fun f(x: T val): T => x\n"
+    "class PtrArrayOk[U, T: Pointer[Array[U]] #any]\n"
+    "  fun f(x: T ref) => None\n"
+    "class PtrUserTrait[A: UserTrait #any, T: Pointer[A] #any]\n"
+    "  fun f(x: T ref) => None\n"
+    "class PtrNonNoneArg[A: String val, T: Pointer[A] ref]\n"
+    "  fun f(x: T ref, y: T box): T => x\n"
+    "trait GuardA[X]\n"
+    "  fun f(x: X): U8 iftype X <: Any val =>\n"
+    "    let t: X tag = x\n"
+    "    1\n"
+    "  fun f(x: X): U8 => 0\n"
+    "class CY[Y] is GuardA[(Y | String)]\n"
+    "primitive P\n"
+    "  fun iftype_discard[T](x: T) =>\n"
+    "    iftype T <: Any #read then\n"
+    "      Array[T box]\n"
+    "    end\n"
+    "    None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(deferred_ok, "verify"));
+  ast_t* ptr_val_f = lookup_member("PtrValCanon", "f");
+  ASSERT_NE((void*)NULL, ptr_val_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(ptr_val_f, 3), 0), 1)));
+  ast_t* good_field = lookup_member("GoodField", "_x");
+  ASSERT_NE((void*)NULL, good_field);
+  EXPECT_FALSE(cap_series_has_conversion(ast_childidx(good_field, 1)));
+  ast_t* ptr_non_none_f = lookup_member("PtrNonNoneArg", "f");
+  ASSERT_NE((void*)NULL, ptr_non_none_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(ptr_non_none_f, 3), 0), 1)));
+
+  // Non-'val' explicit capability on an open type parameter whose constraint
+  // allows bare types is rejected.
+  const char* deferred_decls =
+    "type Fn is @{(U8): U8}\n"
+    "type RecBare[X] is (X | Array[RecBare[X]])\n"
+    "type Id[X] is X\n"
+    "type ToTag[X] is X tag\n"
+    "type ToTag2[X] is ToTag[X]\n"
+    "type MakeTagLam[X] is {(X tag): None}\n"
+    "type MakeTagAlias[X] is (X tag | None)\n"
+    "type MakeGen[X] is {[A: X](A tag): None}\n"
+    "type RecToTag[X] is (X tag | Array[RecToTag[X]])\n"
+    "trait SomeTrait[X]\n"
+    "interface EmptyIface\n";
+
+  const struct { const char* src; const char* prefix; } deferred_bad[] = {
+    {"class B[T]\n  fun f(x: T tag) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  let _x: (T tag | None) = None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T, U: T tag]\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T] is SomeTrait[T tag]\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: Id[T] tag) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: ToTag[T]) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: ToTag2[T]) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: MakeTagLam[T]) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: MakeTagAlias[T]) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: MakeGen[T]) => None\n",
+      "can't apply capability 'tag' to type parameter 'A'"},
+    {"class B[T]\n  fun f(x: RecToTag[T]) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: val->T iso^) => None\n",
+      "can't apply capability 'iso^' to type parameter 'T'"},
+    {"class B[T: Fn]\n  fun f(x: T tag) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T: (#send | String #any)]\n  fun f(x: T ref) => None\n",
+      "can't apply capability 'ref' to type parameter 'T'"},
+    {"class B[U, T: RecBare[U]]\n  fun f(x: T tag) => None\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"trait TTupBare[X]\n  fun f[T: X](x: T tag) => None\n"
+      "class CTupBare[U] is TTupBare[(U, U8)]\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[A: (String val | None), T: Pointer[A] ref]\n"
+      "  fun f(x: T box) => None\n",
+      "can't apply capability 'box' to type parameter 'T'"},
+    {"class B[A, T: Pointer[A] ref]\n  fun f(x: T box) => None\n",
+      "can't apply capability 'box' to type parameter 'T'"},
+    {"class B[A: EmptyIface, T: Pointer[A] ref]\n  fun f(x: T box) => None\n",
+      "can't apply capability 'box' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: T) => let y = consume tag x\n",
+      "can't consume to capability 'tag' on type parameter 'T'"},
+    {"class B[T: #send]\n  fun f(x: T) => let y = recover tag x end\n",
+      "can't recover to capability 'tag' on type parameter 'T'"},
+    {"class B[T]\n  fun f(x: T) => recover let y = x end\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: T) =>\n"
+      "    let a: T = consume x\n"
+      "    recover let y = a end\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(p: (T, U8)) =>\n"
+      "    recover let y = p._1 end\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: T) =>\n"
+      "    recover {() => x} end\n",
+      "can't apply capability 'tag' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: T) =>\n"
+      "    let z = iftype T <: Any #read then\n"
+      "      Array[T box]\n"
+      "    else\n"
+      "      None\n"
+      "    end\n",
+      "can't apply capability 'box' to type parameter 'T'"},
+    {"class B[T]\n  fun f(x: T) =>\n"
+      "    iftype T <: #read then\n"
+      "      let _: (T box | None) = None\n"
+      "    end\n",
+      "can't apply capability 'box' to type parameter 'T'"},
+  };
+
+  for(const auto& c : deferred_bad)
+  {
+    std::string src = std::string(deferred_decls) + c.src;
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "verify"));
+    EXPECT_EQ(1u, errors_get_count(opt.check.errors));
+    errormsg_t* err = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, err);
+    ASSERT_NE((void*)NULL, strstr(err->msg, c.prefix)) << err->msg;
+    ASSERT_NE((void*)NULL, strstr(err->msg,
+      "allows bare types; only 'val' is allowed here")) << err->msg;
+    ASSERT_NE((void*)NULL, err->frame);
+    ASSERT_NE((void*)NULL, strstr(err->frame->msg, "Any #any"));
+  }
+
+  // `consume ref x` and `recover ref x end` (with sendable `x: T` on `#send`,
+  // which still allows bare types) must report the ordinary capability error,
+  // NOT the bare-type error.
+  const struct { const char* src; const char* err; } ordinary_cap_bad[] = {
+    {"class B[T]\n  fun f(x: T) => let y = consume ref x\n",
+      "can't consume to this capability"},
+    {"class B[T: #send]\n  fun f(x: T) => let y = recover ref x end\n",
+      "can't recover to this capability"},
+  };
+
+  for(const auto& c : ordinary_cap_bad)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.err);
+  }
+}
+
+TEST_F(CapSeriesTest, ExplicitCapWrittenModifiersAndExpressions)
+{
+  // Repeated alias in intersection constraint (`Id[U] & Id[U]` where `U` is
+  // unconstrained) still allows bare types and rejects non-'val' explicit
+  // capabilities.
+  const char* repeated_alias_isect =
+    "type Id[X] is X\n"
+    "class C[U, T: (Id[U] & Id[U])]\n"
+    "  fun f(x: T ref) => None\n";
+
+  TEST_ERRORS_1(repeated_alias_isect,
+    "allows bare types; only 'val' is allowed here");
+
+  // Alias-wrapped non-'val' explicit capabilities on type parameters whose
+  // constraints allow bare types must fail when leaving an iftype branch.
+  const char* iftype_alias_decls =
+    "type Id[X] is X\n"
+    "type ToBox[X] is X box\n"
+    "type ToRef[X] is X ref\n"
+    "type BoxedArr[X] is Array[ToBox[X]]\n";
+
+  const char* iftype_alias_bad[] = {
+    "class B[U]\n"
+    "  fun f(x: U) =>\n"
+    "    let z = iftype U <: Any #read then\n"
+    "      Array[ToBox[U]]\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+    "class B[U]\n"
+    "  fun f(x: U) =>\n"
+    "    let z = iftype U <: Any #read then\n"
+    "      Array[Id[U] box]\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+    "class B[T]\n"
+    "  fun f(x: T) =>\n"
+    "    let z = iftype T <: Any #read then\n"
+    "      Array[ToRef[T]]\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+    "class B[U]\n"
+    "  fun f(x: U) =>\n"
+    "    let z = iftype U <: Any #read then\n"
+    "      let r: BoxedArr[U] = Array[ToBox[U]]\n"
+    "      r\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+  };
+
+  for(const char* bad : iftype_alias_bad)
+  {
+    std::string src = std::string(iftype_alias_decls) + bad;
+    SCOPED_TRACE(bad);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "allows bare types; only 'val' is allowed here");
+  }
+
+  // Inside lambdas and object literals, `U tag` and `Id[U] tag` on
+  // `[U: String tag]` are equivalent to `U`.
+  const char* unlowered_lit_ok =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l1 = {[U: String tag](x: U tag): U => x }\n"
+    "    let l2 = {[U: String tag](x: Id[U] tag): U => x }\n"
+    "    let o = object\n"
+    "      fun apply[U: String tag](x: U tag): U => x\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(unlowered_lit_ok, "verify"));
+
+  // Aliasing (`!`) agrees across inherited trait signatures before
+  // canonicalization, and aliasing an ephemeral type in a type parameter
+  // constraint produces a non-ephemeral constraint.
+  const char* alias_single_ok =
+    "type Alias[X: Any #any*] is X!\n"
+    "trait Base[X: Any #any]\n"
+    "  fun f(x: X!)\n"
+    "trait Mid[Y: Any #any] is Base[Y iso]\n"
+    "trait Both[Q: Any iso] is (Mid[Q] & Base[Q iso])\n"
+    "class ConstraintAlias1[T: String iso, A: Alias[T iso^]]\n"
+    "class ConstraintAlias2[T: String val, A: Alias[T val^]]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(alias_single_ok, "verify"));
+
+  // Explicit `val^` on an open type parameter and `tag^` on a bare type are
+  // non-ephemeral (since `val` does not track ephemerality), so direct and
+  // alias-wrapped forms agree across merged trait signatures.
+  const char* non_tracking_eph_ok =
+    "type Id[X: Any #any*] is X\n"
+    "type ToValHat[X: Any #any*] is X val^\n"
+    "type Fn is @{(U8): U8}\n"
+    "type FnTagHat is Fn tag^\n"
+    "trait SubA[X: Any #any*]\n"
+    "  fun f(x: X val): X val\n"
+    "trait SubB[X: Any #any*]\n"
+    "  fun f(x: X val^): X val^\n"
+    "trait MergeTP[T: Any #any] is (SubA[T] & SubB[T])\n"
+    "class ImplTP[T: Any #any] is MergeTP[T]\n"
+    "  fun f(x: Id[T] val^): ToValHat[T] => x\n"
+    "class Parity[T: Any #any]\n"
+    "  fun check(a: T val^, b: Id[T] val^, c: ToValHat[T],\n"
+    "    d: Fn tag^, e: FnTagHat, f: Fn val) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(non_tracking_eph_ok, "verify"));
+  ast_t* b_unfolded = typealias_unfold(type_of("b"));
+  ast_t* c_unfolded = typealias_unfold(type_of("c"));
+  ASSERT_NE((void*)NULL, b_unfolded);
+  ASSERT_NE((void*)NULL, c_unfolded);
+  EXPECT_EQ(TK_NONE, type_eph(b_unfolded));
+  EXPECT_EQ(TK_NONE, type_eph(c_unfolded));
+  EXPECT_TRUE(cap_changes_equal(type_of("a"), b_unfolded));
+  EXPECT_TRUE(cap_changes_equal(type_of("a"), c_unfolded));
+  ast_free_unattached(b_unfolded);
+  ast_free_unattached(c_unfolded);
+  ast_t* d_unfolded = typealias_unfold(type_of("d"));
+  ast_t* e_unfolded = typealias_unfold(type_of("e"));
+  ast_t* f_unfolded = typealias_unfold(type_of("f"));
+  ASSERT_NE((void*)NULL, d_unfolded);
+  ASSERT_NE((void*)NULL, e_unfolded);
+  ASSERT_NE((void*)NULL, f_unfolded);
+  EXPECT_EQ(TK_NONE, type_eph(d_unfolded));
+  EXPECT_EQ(TK_NONE, type_eph(e_unfolded));
+  EXPECT_EQ(TK_VAL, type_cap(d_unfolded));
+  EXPECT_EQ(TK_VAL, type_cap(e_unfolded));
+  EXPECT_EQ(TK_VAL, type_cap(f_unfolded));
+  ast_free_unattached(d_unfolded);
+  ast_free_unattached(e_unfolded);
+  ast_free_unattached(f_unfolded);
+
+  // Aliasing `iso` resolves to `tag` both directly (`T iso!`) and through a
+  // type alias (`ToIsoBang[A iso^]`).
+  const char* alias_body_iso_bang =
+    "type ToIsoBang[X: Any #any*] is X iso!\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f(x: ToIsoBang[A iso^]): A tag => x\n"
+    "  fun g[T: A #any](y: T iso!): T tag => y\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(alias_body_iso_bang, "verify"));
+  EXPECT_EQ(TK_TAG, type_cap(type_of("y")));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("y")));
+
+  // Valid bare aliases, chains, constructors, recover, consume, and iftype
+  // branch exits.
+  const char* expr_and_bare_clean =
+    "type BareFn is @{(U8): U8}\n"
+    "type BareAlias is BareFn\n"
+    "class Maker\n"
+    "  new create() => None\n"
+    "  new iso make_iso() => None\n"
+    "  fun iso take_iso() => None\n"
+    "  fun box tag_me(): Maker tag => this\n"
+    "class FieldHolder[T: Maker #any]\n"
+    "  var _x: T\n"
+    "  new create(x: T) => _x = consume x\n"
+    "  fun ref swap(old: T tag, next: T): T^ => consume next\n"
+    "  fun ref take_tag(next: T) =>\n"
+    "    _x = swap(consume tag _x, consume next)\n"
+    "class CapsetCanon[X: ((U8 val | String ref) & U8 #read)]\n"
+    "  fun f(x: X val): X => x\n"
+    "primitive ExprPaths\n"
+    "  fun write_outside_fallback[U: Any #read, V](x: U) =>\n"
+    "    let z_fb = iftype U <: V then\n"
+    "      let y: U box = x\n"
+    "      y\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun bare_alias_forms(f: BareFn): U8 =>\n"
+    "    let a: BareAlias tag = f\n"
+    "    let b: BareAlias box = f\n"
+    "    let p: (BareFn tag, U8) = (f, 1)\n"
+    "    a(1) + b(2) + p._1(p._2)\n"
+    "  fun chain_weaken[T: Maker iso](x: T): T! =>\n"
+    "    let chain_res = (consume x) .> take_iso()\n"
+    "    chain_res\n"
+    "  fun ctor_open[T: Maker ref](): T ref =>\n"
+    "    let ctor_r = T.create()\n"
+    "    ctor_r\n"
+    "  fun ctor_multi[T: Maker #any](): T ref =>\n"
+    "    let ctor_multi_r = T.create()\n"
+    "    ctor_multi_r\n"
+    "  fun ctor_iso[T: Maker iso](): T^ =>\n"
+    "    let ctor_iso_r = T.make_iso()\n"
+    "    consume ctor_iso_r\n"
+    "  fun recover_outer_tuple[T: Any #any](p: (T, U8)): T tag =>\n"
+    "    recover tag p._1 end\n"
+    "  fun id_tag[A: Any tag](a: A): A => a\n"
+    "  fun widen_iso[T: Maker iso](x: T): T! =>\n"
+    "    let widen_res = id_tag(consume x)\n"
+    "    widen_res\n"
+    "  fun trn_alias_box[T: Maker #any](x: T trn): T box =>\n"
+    "    let y: T box = x\n"
+    "    y\n"
+    "  fun narrowed_leaf_ok[T: Any #any, U: Any iso](u: U): (T tag | None) =>\n"
+    "    iftype U <: T then\n"
+    "      let r: U tag = u\n"
+    "      r\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun iso_exit[T: Any #any, U: Any iso](u: U!): (T! | None) =>\n"
+    "    iftype U <: T then u else None end\n"
+    "  fun narrowed_trn_ok[T: Any #any, U: Any trn](u: U): (T box | None) =>\n"
+    "    iftype U <: T then\n"
+    "      let r: U box = u\n"
+    "      r\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun trn_exit[T: Any #any, U: Any trn](u: U!): (T! | None) =>\n"
+    "    iftype U <: T then u else None end\n"
+    "  fun trn_exit_untyped[T: Any #any, U: Any trn](u: U!): (T! | None) =>\n"
+    "    let x_untyped = iftype U <: T then u else None end\n"
+    "    x_untyped\n"
+    "  fun narrowed_plain_ok[T, U: Any iso](u: U): (Any tag | None) =>\n"
+    "    iftype U <: T then\n"
+    "      let r: U tag = u\n"
+    "      r\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun exercise_exits(si: String iso, si2: String iso, st: String trn,\n"
+    "    sp: (String trn, String trn)) =>\n"
+    "    let a0: (String tag | None) = iso_exit[String iso, String iso](si)\n"
+    "    let a1: (String tag | None) = iso_exit[String tag, String iso](si)\n"
+    "    let a2: (String ref | None) = iso_exit[String ref, String iso](si)\n"
+    "    let b1: (String tag | None) = trn_exit[String tag, String trn](st)\n"
+    "    let b2: (String box | None) = trn_exit[String trn, String trn](st)\n"
+    "    let b3: (String ref | None) = trn_exit[String ref, String trn](st)\n"
+    "    let b4: (String val | None) = trn_exit[String val, String trn](st)\n"
+    "    let b5: ((String box, String tag) | None) =\n"
+    "      trn_exit[(String box, String tag), (String trn, String trn)](sp)\n"
+    "    let b6: (String box | None) =\n"
+    "      narrowed_trn_ok[String tag, String trn](consume st)\n"
+    "    let b7: (String tag | None) =\n"
+    "      narrowed_leaf_ok[String tag, String iso](consume si)\n"
+    "    let b8: (String box | None) =\n"
+    "      trn_exit_untyped[String box, String trn](sp._1)\n"
+    "    let b9: (Any tag | None) =\n"
+    "      narrowed_plain_ok[String tag, String iso](consume si2)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ExprPaths.write_outside_fallback[String val, Any val](\"hi\")\n"
+    "    ExprPaths.exercise_exits(recover iso String end,\n"
+    "      recover iso String end, recover trn String end,\n"
+    "      (recover trn String end, recover trn String end))\n"
+    "class UnsatBareSub[P: (Any val | String box), Q: (Any ref | U8 box), "
+    "X: (P & Q), T: Pointer[X] #read]\n"
+    "  fun unsat_bare_exempt(x: T box) => None\n"
+    "primitive UnsatBare\n"
+    "  fun use_capset_canon(): U8 =>\n"
+    "    CapsetCanon[U8 val].f(1)\n"
+    // `Pointer[None] iso` admits both `iso` and bare `val` types, so
+    // `(#send & X)` with `X: Pointer[None] iso` has `{iso, val}` (multi-cap;
+    // `T val` keeps its conversion), and `((#share & X) | String ref)` has
+    // `{val, ref}` (also keeps `T val`).
+    "class PtrSend[X: Pointer[None] iso, T: (#send & X)]\n"
+    "  fun f(x: T val) => None\n"
+    "class PtrBareMulti[X: Pointer[None] iso, T: ((#share & X) | String ref)]\n"
+    "  fun f(x: T val) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(expr_and_bare_clean, "verify"));
+  ast_t* x_untyped_t = type_of("x_untyped");
+  ASSERT_NE((void*)NULL, x_untyped_t);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(x_untyped_t));
+  bool found_t_alias = false;
+  for(ast_t* m = ast_child(x_untyped_t); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_TYPEPARAMREF)
+    {
+      EXPECT_STREQ("T", ast_name(ast_child(m)));
+      EXPECT_EQ(TK_ALIASED, type_eph(m));
+      EXPECT_FALSE(cap_series_has_conversion(m));
+      found_t_alias = true;
+    }
+  }
+  EXPECT_TRUE(found_t_alias);
+  ast_t* ptr_send_f = lookup_member("PtrSend", "f");
+  ASSERT_NE((void*)NULL, ptr_send_f);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(ptr_send_f, 3), 0), 1)));
+  ast_t* pb_multi_f = lookup_member("PtrBareMulti", "f");
+  ASSERT_NE((void*)NULL, pb_multi_f);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(pb_multi_f, 3), 0), 1)));
+  // When leaving an iftype branch where the outer type parameter `V` allows
+  // bare types, keep the narrowed `U box` type instead of rewriting to `V box`.
+  ast_t* z_fb_t = type_of("z_fb");
+  ASSERT_NE((void*)NULL, z_fb_t);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(z_fb_t));
+  bool found_u_box = false;
+  for(ast_t* m = ast_child(z_fb_t); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_TYPEPARAMREF)
+    {
+      EXPECT_STREQ("U", ast_name(ast_child(m)));
+      EXPECT_EQ(TK_BOX, type_cap(m));
+      found_u_box = true;
+    }
+  }
+  EXPECT_TRUE(found_u_box);
+  // Single-capability constructors and widened generic call results
+  // canonicalize without keeping redundant explicit conversions, while
+  // weakening `.>` chains keep CAPENTRY_CHAIN so weakened values do not
+  // rewrite to `B!` when leaving `iftype A <: B`.
+  ast_t* ctor_ref_t = type_of("ctor_r");
+  ASSERT_NE((void*)NULL, ctor_ref_t);
+  EXPECT_EQ(TK_NONE, type_eph(ctor_ref_t));
+  EXPECT_FALSE(cap_series_has_conversion(ctor_ref_t));
+  ast_t* ctor_multi_t = type_of("ctor_multi_r");
+  ASSERT_NE((void*)NULL, ctor_multi_t);
+  EXPECT_EQ(TK_NONE, type_eph(ctor_multi_t));
+  EXPECT_TRUE(cap_series_has_conversion(ctor_multi_t));
+  ast_t* ctor_iso_var = type_of("ctor_iso_r");
+  ASSERT_NE((void*)NULL, ctor_iso_var);
+  EXPECT_FALSE(cap_series_has_conversion(ctor_iso_var));
+  ast_t* ctor_iso_m = lookup_member("ExprPaths", "ctor_iso");
+  ASSERT_NE((void*)NULL, ctor_iso_m);
+  ast_t* ctor_iso_assign = ast_child(ast_childidx(ctor_iso_m, 7));
+  ASSERT_NE((void*)NULL, ctor_iso_assign);
+  ast_t* ctor_iso_call = ast_childidx(ctor_iso_assign, 1);
+  ASSERT_NE((void*)NULL, ctor_iso_call);
+  ast_t* ctor_iso_call_t = ast_type(ctor_iso_call);
+  ASSERT_NE((void*)NULL, ctor_iso_call_t);
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ctor_iso_call_t));
+  EXPECT_FALSE(cap_series_has_conversion(ctor_iso_call_t));
+  ast_t* chain_res = type_of("chain_res");
+  ASSERT_NE((void*)NULL, chain_res);
+  EXPECT_TRUE(cap_series_ends_in_chain(chain_res));
+  EXPECT_EQ(TK_TAG, type_cap(chain_res));
+  EXPECT_EQ(TK_NONE, type_eph(chain_res));
+  ast_t* widen_res = type_of("widen_res");
+  ASSERT_NE((void*)NULL, widen_res);
+  EXPECT_FALSE(cap_series_has_conversion(widen_res));
+  EXPECT_EQ(TK_ALIASED, type_eph(widen_res));
+  ast_t* cc_f = lookup_member("CapsetCanon", "f");
+  ASSERT_NE((void*)NULL, cc_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(cc_f, 3), 0), 1)));
+
+  TearDown();
+  SetUp();
+  DO(test_compile(expr_and_bare_clean, "ir"));
+}
+
+TEST_F(CapSeriesTest, ExplicitCapBareLeavesAndRecoverChecks)
+{
+  // Bare-allowing constraints, aliases, viewpoints, constructors, `.>` chains,
+  // and lambda types reject non-`val` capabilities on open type parameters.
+  const char* bare_leaves_more_decls =
+    "type Fn is @{(U8): U8}\n"
+    "type FnHat is Fn^\n"
+    "type Id[X] is X\n"
+    "type ToIso[X] is X iso\n"
+    "type ToVal[X] is X val\n"
+    "type ToTag[X] is X tag\n"
+    "type WrapVal[X] is ToIso[X] val\n"
+    "type OuterValIso[X] is ToVal[ToIso[X]]\n"
+    "type Unused[X] is U8\n"
+    "type MakeRefLam[X] is {(): X ref}\n"
+    "type MakeTagLam[X] is {(): X tag}\n"
+    "type DropLeft[X] is X box->U8\n"
+    "type SneakyBox[X] is box->X ref\n"
+    "type SneakyLhs[X] is X ref->String ref\n";
+
+  const struct { const char* src; const char* err; } bare_leaves_more_bad[] = {
+    {"class B[T: Pointer[None] #read]\n  fun f(x: T box) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[T: Pointer[None] iso]\n  fun f(x: T box) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[T: Pointer[None] iso]\n  fun f(x: T iso) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[T: Pointer[None] iso]\n  fun f(x: T tag) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[T: Pointer[Id[None]] iso]\n  fun f(x: T ref) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[X: Pointer[None] iso, T: ((#share & X) | String ref)]\n"
+      "  fun f(x: T ref) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[A, T: Pointer[(A | None)] #any]\n  fun f(x: T ref) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[A, T: Pointer[(A & None)] #any]\n  fun f(x: T ref) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class B[T: #read]\n  fun f(x: T box) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class FieldBad[T]\n"
+      "  var _x: T\n"
+      "  new create(x: T) => _x = consume x\n"
+      "  fun ref swap(old: Any tag, next: T): T^ => consume next\n"
+      "  fun ref take(next: T) => _x = swap(consume tag _x, consume next)\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class BoxArrowConsumeBad[T]\n"
+      "  let _x: T\n"
+      "  new create(x: T) => _x = consume x\n"
+      "  fun box f(): Any tag =>\n"
+      "    let y: box->T = _x\n"
+      "    consume tag y\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadView\n  fun f[T](x: box->T ref) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadLhs\n"
+      "  fun f[T: Pointer[None] #read](x: T ref->String ref) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadSneakyBox\n  fun f(x: SneakyBox[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"primitive BadSneakyLhs\n"
+      "  fun f[T: Pointer[None] #read](x: SneakyLhs[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadMakeRefLam\n  fun f(x: MakeRefLam[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"primitive BadToIsoValFn\n  fun f(x: ToIso[Fn] val) => None\n",
+      "bare types always have 'val' capability"},
+    {"primitive BadWrapValFn\n  fun f(x: WrapVal[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"primitive BadOuterValIsoFn\n  fun f(x: OuterValIso[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"primitive BadToIsoValT\n  fun f[T](x: ToIso[T] val) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadWrapValT\n  fun f[T](x: WrapVal[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadToValToIsoT\n  fun f[T](x: ToVal[ToIso[T]]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadToTagValT\n  fun f[T](x: ToTag[T] val) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadDeferredToTag\n  fun f[T](x: box->ToTag[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadDeferredIdTag\n  fun f[T](x: box->(Id[T] tag)) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadDeferredUnused\n"
+      "  fun f[T](x: box->Unused[ToTag[T]]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadDeferredLam\n  fun f[T](x: box->MakeTagLam[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadDeferredDropLeft\n"
+      "  fun f[T: Pointer[None] #read](x: box->DropLeft[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadLeaveIftypeLam\n"
+      "  fun f[T](x: T) =>\n"
+      "    let l = iftype T <: Any #read then\n"
+      "      {(): T tag => x}\n"
+      "    else\n"
+      "      None\n"
+      "    end\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadLeaveIftypeAliasLam\n"
+      "  fun f[T](x: T) =>\n"
+      "    let l = iftype T <: Any #read then\n"
+      "      let m: MakeTagLam[T] = {(): T tag => x}\n"
+      "      m\n"
+      "    else\n"
+      "      None\n"
+      "    end\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class BadFnHatCon[T: Fn^]\n",
+      "can't specify ephemeral (^) in a type parameter constraint"},
+    {"class BadFnHatAliasCon[T: FnHat]\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"},
+    {"class BadBoxedHatCon[A: Any #any, T: ToVal[A]^]\n",
+      "can't specify ephemeral (^) in a type parameter constraint"},
+    {"type DefaultFn[X, Y = X ref] is Y\n"
+      "primitive BadDefFn\n  fun f(x: DefaultFn[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"type DefaultFnIsoBang[X, Y = X iso!] is Y\n"
+      "primitive BadDefFnIsoBang\n  fun f(x: DefaultFnIsoBang[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"type DefaultBareUse[T, U = T ref] is (T, U)\n"
+      "primitive BadAliasDefaultUse\n"
+      "  fun f[T](x: DefaultBareUse[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"type ConRef[X, Y: X ref] is Y\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadPtrCtor\n  fun f[T: Pointer[None] #any]() => T.create()\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadPtrPartialCtor\n"
+      "  fun f[T: Pointer[None] #any]() => T~create()\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class IsNullIso\n  fun iso is_null(): Bool => false\n"
+      "primitive BadPtrChain\n"
+      "  fun f[X: Pointer[None] iso, T: (X | IsNullIso iso)](x: T) =>\n"
+      "    (consume x) .> is_null()\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class IsNullIso\n  fun iso is_null(): Bool => false\n"
+      "primitive BadPtrRecoverChain\n"
+      "  fun f[X: Pointer[None] iso, T: (X | IsNullIso iso)](x: T) =>\n"
+      "    recover let y = (consume x) .> is_null() end\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadPtrReadRecoverChain\n"
+      "  fun f[T: Pointer[None] #read](x: T) =>\n"
+      "    recover let y = x .> is_null() end\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"primitive BadDigestofConsumeTag\n"
+      "  fun id[T](x: T): USize => digestof (consume tag x)\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class Box[T]\n"
+      "type Inner[X, Y] is (Y ref | Box[Outer[X, X]])\n"
+      "type Outer[X, Y] is Inner[X, Y] val\n"
+      "primitive BadRecAliasT\n"
+      "  fun f[T, S](x: Outer[T, S]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class Box[T]\n"
+      "type Inner[X, Y] is (Y ref | Box[Outer[X, X]])\n"
+      "type Outer[X, Y] is Inner[X, Y] val\n"
+      "primitive BadRecAliasFn\n"
+      "  fun f[S](x: Outer[@{()}, S]) => None\n",
+      "bare types always have 'val' capability"},
+    {"class Box[T]\n"
+      "type BoxArr[X] is Box[val->X ref]\n"
+      "primitive BadBoxArrFn\n"
+      "  fun f(x: BoxArr[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"class Box[T]\n"
+      "type BoxArr[X] is Box[X ref->String ref]\n"
+      "primitive BadBoxArrT\n"
+      "  fun f[T: Pointer[None] #read](x: BoxArr[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class Box[T]\n"
+      "type BoxValId[X] is Box[val->Id[X] ref]\n"
+      "primitive BadBoxValIdFn\n"
+      "  fun f(x: BoxValId[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"class Box[T]\n"
+      "type BoxValId[X] is Box[val->Id[X] ref]\n"
+      "primitive BadBoxValIdT\n"
+      "  fun f[T](x: BoxValId[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class Holder[T]\n"
+      "  var _x: T\n"
+      "  new create(x: T) => _x = consume x\n"
+      "  fun iso get_iso(): iso->T => _x\n"
+      "  fun box get_box(): box->T => _x\n"
+      "primitive BadRecoverTagIsoBang\n"
+      "  fun f[T](h: Holder[T] iso) =>\n"
+      "    recover tag\n"
+      "      let i: Holder[T] iso = consume h\n"
+      "      let v = (consume i).get_iso()\n"
+      "      v\n"
+      "    end\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"class Holder[T]\n"
+      "  var _x: T\n"
+      "  new create(x: T) => _x = consume x\n"
+      "  fun box get_box(): box->T => _x\n"
+      "primitive BadRecoverTagBox\n"
+      "  fun f[T](h: Holder[T] iso) =>\n"
+      "    recover tag\n"
+      "      let b: Holder[T] box = consume h\n"
+      "      b.get_box()\n"
+      "    end\n",
+      "allows bare types; only 'val' is allowed here"},
+  };
+
+  for(const auto& c : bare_leaves_more_bad)
+  {
+    std::string src = std::string(bare_leaves_more_decls) + c.src;
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.err);
+  }
+
+  // Nested written alias `ToVal[ToIso[Fn]]` rejects the inner `ToIso[Fn]` as
+  // well as the outer `ToVal[...]` without wiping the incompatible `iso`.
+  const char* nested_bare_bad =
+    "type Fn is @{(U8): U8}\n"
+    "type ToIso[X] is X iso\n"
+    "type ToVal[X] is X val\n"
+    "primitive BadToValToIsoFn\n"
+    "  fun f(x: ToVal[ToIso[Fn]]) => None\n";
+
+  TearDown();
+  SetUp();
+  const char* nested_bare_errs[] = {
+    "bare types always have 'val' capability",
+    "bare types always have 'val' capability",
+    NULL
+  };
+  DO(test_expected_errors(nested_bare_bad, "expr", nested_bare_errs));
+
+  // Assigning to an outer `var x: T` inside `recover` reports the non-sendable
+  // local error rather than a bare-type capability error.
+  const char* recover_assign_var_bad =
+    "primitive BadRecoverAssignVar\n"
+    "  fun f[T](x': T, mk: {(): T} val) =>\n"
+    "    var x: T = consume x'\n"
+    "    recover x = mk(); None end\n";
+
+  TearDown();
+  SetUp();
+  const char* recover_assign_var_errs[] = {
+    "can't access a non-sendable local",
+    "left side must be something that can be assigned to",
+    NULL
+  };
+  DO(test_expected_errors(recover_assign_var_bad, "expr",
+    recover_assign_var_errs));
+
+  // Valid bare-type, alias-arrow, `iftype`, and `recover` cases.
+  const char* recover_and_bare_ok =
+    "type Fn is @{(U8): U8}\n"
+    "type FnHat is Fn^\n"
+    "type BareHat is @{(U8): U8} val^\n"
+    "type Id[X] is X\n"
+    "class Box[T]\n"
+    "type BoxArr[X] is Box[X ref->String ref]\n"
+    "type BoxValId[X] is Box[val->Id[X] ref]\n"
+    "class GoodFnHatBang[T: FnHat!]\n"
+    "class GoodBareHatVal[A: BareHat val]\n"
+    "class Holder[T]\n"
+    "  var _x: T\n"
+    "  new create(x: T) => _x = consume x\n"
+    "  fun iso get_iso(): iso->T => _x\n"
+    "  fun trn get_trn(): trn->T => _x\n"
+    "  fun box get_box(): box->T => _x\n"
+    "primitive GoodBoxArr\n"
+    "  fun f(a: BoxArr[String], b: BoxValId[String]) => None\n"
+    "  fun id[T: Any #any](x: T): USize => digestof (consume tag x)\n"
+    "primitive GoodRecoverOpen\n"
+    "  fun lift_val[T: Any #any](mk: {(): T ref} val): T val =>\n"
+    "    recover val mk() end\n"
+    "  fun lift_non_tuple[T: Box[U8] #any](mk: {(): T ref} val): T iso^ =>\n"
+    "    recover iso mk() end\n"
+    "primitive ArrowRecoverOk\n"
+    "  fun f_iso[T](h: Holder[T] iso): iso->T =>\n"
+    "    recover (consume h).get_iso() end\n"
+    "  fun f_trn[T](h: Holder[T] iso): trn->T =>\n"
+    "    recover let t: Holder[T] trn = consume h; (consume t).get_trn() end\n"
+    "  fun f_box[T](h: Holder[T] iso): box->T =>\n"
+    "    recover let b: Holder[T] box = consume h; b.get_box() end\n"
+    "  fun f_iso_bang[T](h: Holder[T] iso) =>\n"
+    "    let r = recover\n"
+    "      let i: Holder[T] iso = consume h\n"
+    "      let v = (consume i).get_iso()\n"
+    "      v\n"
+    "    end\n"
+    "primitive BareNarrowOk\n"
+    "  fun f[T: Any #any](x: T ref): T ref =>\n"
+    "    let z_ref = iftype T <: Fn then\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end\n"
+    "    z_ref\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(recover_and_bare_ok, "verify"));
+  ast_t* z_ref = type_of("z_ref");
+  ASSERT_NE((void*)NULL, z_ref);
+  EXPECT_EQ(TK_TYPEPARAMREF, ast_id(z_ref));
+  EXPECT_EQ(TK_REF, type_cap(z_ref));
+
+  // Applying `val` through a parameterized alias to an ephemeral type produces
+  // a non-ephemeral type that is valid as a type parameter constraint, while
+  // `val^` through a parameterized alias keeps its written ephemeral modifier
+  // and is rejected as a constraint.
+  const char* bare_hat_toval_verify =
+    "type IsoHat is String iso^\n"
+    "type ToVal[X: Any #any*] is X val\n"
+    "class C[A: ToVal[IsoHat]]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(bare_hat_toval_verify, "verify"));
+
+  const char* bare_hat_param_bad =
+    "type ToValHat[X] is X val^\n"
+    "class BadToValHat[A: ToValHat[String]]\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(bare_hat_param_bad,
+    "can't use an ephemeral (^) type in a type parameter constraint");
+
+  // A generic call can widen `[T: Any #send]` to `T tag` (which excludes bare
+  // types), but cannot widen `[T: #send]` to `T tag` because `#send` allows
+  // bare types.
+  const char* widen_send_ok =
+    "primitive WidenOk\n"
+    "  fun id_tag[A: Any tag](a: A): A => a\n"
+    "  fun f[T: Any #send](x: T) => id_tag(consume x)\n"
+    "actor GoodActor[T: Any ref]\n"
+    "  be b(x: T iso, y: T val, z: T tag) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(widen_send_ok, "verify"));
+
+  const char* widen_send_bad =
+    "primitive WidenBad\n"
+    "  fun id_tag[A: Any tag](a: A): A => a\n"
+    "  fun f[T: #send](x: T) => id_tag(consume x)\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(widen_send_bad,
+    "type argument is outside its constraint");
+
+  // Counterfactual for infer.c widen_cap_to: `[T: Pointer[None] #send]`
+  // matches `Pointer[None] tag` except that `Pointer[None]` admits bare types,
+  // so widening `T` to `T tag` must be rejected by the bare-type guard.
+  const char* widen_ptr_send_bad =
+    "primitive WidenPtrBad\n"
+    "  fun id_tag[A: Pointer[None] tag](a: A): A => a\n"
+    "  fun f[T: Pointer[None] #send](x: T) => id_tag(consume x)\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(widen_ptr_send_bad,
+    "type argument is outside its constraint");
+
+  // Direct explicit-capability soundness and constraint-enforcement negatives:
+  // 1) constraint `U: T val` violated by wrong cap or unrelated class,
+  // 2) non-sendable `T ref`/`T box`/`T trn` on behaviour,
+  // 3) `fun ref` called on `T box`/`T val`,
+  // 4) aliasing `T trn` into `T trn`,
+  // 5) recovering tuple-admitting `T ref`/`T trn^` to `iso`/`trn`/bare,
+  // 6) `match` and `as` captures violating capabilities.
+  const char* neg_decls =
+    "class A\n"
+    "  fun ref mutate() => None\n"
+    "class B\n"
+    "class NeedVal[T: Any #any, U: T val]\n";
+
+  const struct { const char* src; const char* err; } neg_soundness[] = {
+    {"primitive P\n  fun f(x: NeedVal[A iso, A ref]) => None\n",
+      "type argument is outside its constraint"},
+    {"primitive P\n  fun f(x: NeedVal[A iso, B val]) => None\n",
+      "type argument is outside its constraint"},
+    {"actor BadActor[T: Any iso]\n  be b(x: T ref) => None\n",
+      "this parameter must be sendable"},
+    {"actor BadActor[T: Any iso]\n  be b(x: T box) => None\n",
+      "this parameter must be sendable"},
+    {"actor BadActor[T: Any iso]\n  be b(x: T trn) => None\n",
+      "this parameter must be sendable"},
+    {"primitive P\n  fun f[T: A ref](x: T box) => x.mutate()\n",
+      "receiver type is not a subtype of target type"},
+    {"primitive P\n  fun f[T: A ref](x: T val) => x.mutate()\n",
+      "receiver type is not a subtype of target type"},
+    {"primitive P\n  fun f[T: A #any](x: T trn) => let y: T trn = x\n",
+      "right side must be a subtype of left side"},
+    {"primitive P\n"
+      "  fun f[T: Any #any](mk: {(): T ref} val): T iso^ =>\n"
+      "    recover iso mk() end\n",
+      "can't recover to this capability"},
+    {"primitive P\n"
+      "  fun f[T: Any #any](mk: {(): T ref} val): T trn^ =>\n"
+      "    recover trn mk() end\n",
+      "can't recover to this capability"},
+    {"primitive P\n"
+      "  fun f[T: Any #any](mk: {(): T trn^} val): T iso^ =>\n"
+      "    recover iso mk() end\n",
+      "can't recover to this capability"},
+    {"primitive P\n"
+      "  fun f[T: Any #any](mk: {(): T ref} val) =>\n"
+      "    recover mk() end\n",
+      "can't recover to this capability"},
+    {"primitive P\n"
+      "  fun f[T: Any #any](mk: {(): T ref} val) =>\n"
+      "    recover iso (mk(), U8(1)) end\n",
+      "can't recover to this capability"},
+    {"primitive P\n"
+      "  fun f[T: Any #any](x: Any val) =>\n"
+      "    match x | let _: T ref => None else None end\n",
+      "this capture violates capabilities"},
+    {"primitive P\n"
+      "  fun f[T: Any #any](x: Any val) ? =>\n"
+      "    x as T ref\n",
+      "this capture violates capabilities"},
+  };
+
+  for(const auto& c : neg_soundness)
+  {
+    std::string src = std::string(neg_decls) + c.src;
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.err);
+  }
+
+  // Self-passing a type parameter with an explicit capability or modifier
+  // (`Sneak[A ref]`, `SneakIso[A!]`) must still check the type parameter's
+  // constraint rather than short-circuiting as a self-reference.
+  const char* sneak_bad[] = {
+    "class Cell\n"
+    "class Sneak[A: Cell val]\n"
+    "  fun bad(a: A): Sneak[A ref] => Sneak[A ref]\n",
+    "class Cell\n"
+    "class SneakIso[A: Cell iso]\n"
+    "  fun bad(a: A): SneakIso[A!] => SneakIso[A!]\n",
+  };
+
+  for(const char* bad : sneak_bad)
+  {
+    SCOPED_TRACE(bad);
+    TearDown();
+    SetUp();
+    DO(test_error(bad, "verify"));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+    ASSERT_NE((void*)NULL, strstr(e->msg,
+      "type argument is outside its constraint")) << e->msg;
+  }
+
+  // Written ephemeral (`^`) on a bare-type alias (`Fn val^`, `Fn tag^`) is
+  // rejected when used as a type parameter constraint.
+  const char* bare_eph_con_bad[] = {
+    "type Fn is @{(U8): U8}\n"
+    "type FnValHat is Fn val^\n"
+    "class BadFnHat[A: FnValHat]\n",
+    "type Fn is @{(U8): U8}\n"
+    "type FnTagHat is Fn tag^\n"
+    "class BadFnTagHat[A: FnTagHat]\n",
+  };
+
+  for(const char* bad : bare_eph_con_bad)
+  {
+    SCOPED_TRACE(bad);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(bad,
+      "can't use an ephemeral (^) type in a type parameter constraint");
+  }
+
+  // Explicit capabilities on viewpoint arrows inside a type alias (including
+  // nested viewpoint chains) are checked for bare-type capability violations
+  // on both concrete bare types and bare-admitting type parameters, while
+  // allowing non-bare concrete instantiations.
+  const char* left_arrow_decls =
+    "type Fn is @{(U8): U8}\n"
+    "type LeftArr[X] is box->(box->(X ref->String val))\n"
+    "type RightArr[X] is box->(box->(val->X ref))\n";
+
+  {
+    std::string ok = std::string(left_arrow_decls) +
+      "primitive Ok\n"
+      "  fun f(x: LeftArr[String], y: RightArr[String]) => None\n";
+    TearDown();
+    SetUp();
+    DO(test_compile(ok.c_str(), "verify"));
+
+    std::string bad_tp = std::string(left_arrow_decls) +
+      "class BadTP[T: Pointer[None] #read]\n"
+      "  fun f(x: LeftArr[T]) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(bad_tp.c_str(),
+      "allows bare types; only 'val' is allowed here");
+
+    std::string bad_fn = std::string(left_arrow_decls) +
+      "primitive BadFn\n  fun f(x: RightArr[Fn]) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(bad_fn.c_str(),
+      "bare types always have 'val' capability");
+  }
+
+  // Permuting recursive type aliases with many reachable argument permutations
+  // compile in bounded time, and numeric literals resolve cleanly against a
+  // union containing a non-'val' explicit capability (`(A ref | U8)` -> `U8`)
+  // or a compatible explicit capability (`A box`), while rejecting `A ref`.
+  const char* perm_and_lit_ok =
+    "class Wrap[X]\n"
+    "type Perm[A, B, C, D, E] is\n"
+    "  (A val | Wrap[Perm[B, C, D, E, A]] | Wrap[Perm[B, A, C, D, E]])\n"
+    "primitive PermAndLit\n"
+    "  fun perm(x: Perm[String, U8, I8, U16, I16]) => None\n"
+    "  fun lit_union[A: (Real[A] val & Number)]() =>\n"
+    "    let lit_u: (A ref | U8) = 0\n"
+    "    let lit_box: A box = 0\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(perm_and_lit_ok, "verify"));
+  ast_t* lit_u_t = type_of("lit_u");
+  ASSERT_NE((void*)NULL, lit_u_t);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(lit_u_t));
+  ast_t* lit_fn = lookup_member("PermAndLit", "lit_union");
+  ASSERT_NE((void*)NULL, lit_fn);
+  ast_t* lit_assign = ast_child(ast_childidx(lit_fn, 7));
+  ASSERT_NE((void*)NULL, lit_assign);
+  ast_t* lit_rhs_t = ast_type(ast_childidx(lit_assign, 1));
+  ASSERT_NE((void*)NULL, lit_rhs_t);
+  EXPECT_EQ(TK_NOMINAL, ast_id(lit_rhs_t));
+  EXPECT_STREQ("U8", ast_name(ast_childidx(lit_rhs_t, 1)));
+
+  const char* lit_ref_bad =
+    "primitive BadLit\n"
+    "  fun f[A: (Real[A] val & Number)]() =>\n"
+    "    let x: A ref = 0\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(lit_ref_bad,
+    "could not infer literal type, no valid types found");
+
+  // Pre-flatten printing of an explicit-capability type parameter reference
+  // includes the written capability (`T val`).
+  const char* pre_flatten_print =
+    "class C[T]\n"
+    "  fun f(x: T val) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(pre_flatten_print, "name"));
+  ast_t* pf_f = lookup_member("C", "f");
+  ASSERT_NE((void*)NULL, pf_f);
+  ast_t* pf_p0 = ast_childidx(ast_childidx(ast_childidx(pf_f, 3), 0), 1);
+  ASSERT_NE((void*)NULL, pf_p0);
+  EXPECT_STREQ("T val", ast_print_type(pf_p0, opt.strtab));
+
+  // A diamond of intersecting type parameter constraints ending in a mutual
+  // cycle still allows bare types and rejects `T0 ref` in bounded time.
+  std::string bare_diamond = "class BareDiamond[T0: (T1 & V1)";
+  for(int i = 1; i <= 16; i++)
+  {
+    std::string next_t = (i == 16) ? "C0" : ("T" + std::to_string(i + 1));
+    std::string next_v = (i == 16) ? "C1" : ("V" + std::to_string(i + 1));
+    bare_diamond += ", T" + std::to_string(i) + ": (" + next_t + " & " +
+      next_v + ")";
+    bare_diamond += ", V" + std::to_string(i) + ": (" + next_t + " & " +
+      next_v + ")";
+  }
+  bare_diamond += ", C0: C1, C1: C0]\n  fun f(x: T0 ref) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(bare_diamond.c_str(),
+    "allows bare types; only 'val' is allowed here");
+
+  // In a type parameter constraint, `U: T #read` reports the capability-set
+  // error suggesting `(T & #read)`. In a value type, `x: T #read` is rejected
+  // because capability sets can only appear in type parameter constraints.
+  const char* con_pos_capset =
+    "class B[T: Any #any, U: T #read]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_error(con_pos_capset, "flatten"));
+  EXPECT_EQ((size_t)1, errors_get_count(opt.check.errors));
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, err);
+  ASSERT_NE((void*)NULL, strstr(err->msg,
+    "can't apply a capability set to type parameter 'T'"));
+  ASSERT_NE((void*)NULL, err->frame);
+  ASSERT_NE((void*)NULL, strstr(err->frame->msg, "to intersect it with"));
+
+  const char* val_pos_capset =
+    "class B[T: Any #any]\n"
+    "  fun f(x: T #read) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(val_pos_capset,
+    "a capability set can only appear in a type parameter's constraint");
+}
+
+TEST_F(CapSeriesTest, ExplicitCapAliasesAndLambdaChecks)
+{
+  // Ephemeral singleton constraint (`C iso^`, `C trn^`): `T tag` is not a
+  // subtype of `T iso`, `T iso` is not a subtype of `T` (`iso^`), and `T box`
+  // is not a subtype of `T trn`.
+  const char* eph_singleton_bad[] = {
+    "class C\n"
+    "  var n: U32 = 0\n"
+    "trait Base[P: Any #any*]\n"
+    "  fun box take_iso[T: P](x: T iso): T iso^ => consume x\n"
+    "interface TakesTag[P: Any #any*]\n"
+    "  fun box take_iso[T: P](x: T tag): T iso^\n"
+    "class Sub is Base[C iso^]\n"
+    "primitive Exploit\n"
+    "  fun bad(s: Sub): TakesTag[C iso^] => s\n",
+
+    "class C\n"
+    "class Box[X: Any #any*]\n"
+    "trait Base[P: Any #any*]\n"
+    "  fun box take[T: P](b: Box[T]): Box[T] => b\n"
+    "interface TakesIso[P: Any #any*]\n"
+    "  fun box take[T: P](b: Box[T iso]): Box[T]\n"
+    "class Sub is Base[C iso^]\n"
+    "primitive Exploit\n"
+    "  fun bad(s: Sub): TakesIso[C iso^] => s\n",
+
+    "class C\n"
+    "trait Base[P: Any #any*]\n"
+    "  fun box take_trn[T: P](x: T trn): T trn^ => consume x\n"
+    "interface TakesBox[P: Any #any*]\n"
+    "  fun box take_trn[T: P](x: T box): T trn^\n"
+    "class Sub is Base[C trn^]\n"
+    "primitive Exploit\n"
+    "  fun bad(s: Sub): TakesBox[C trn^] => s\n",
+  };
+
+  for(const char* bad : eph_singleton_bad)
+  {
+    SCOPED_TRACE(bad);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(bad, "function body isn't the result type");
+  }
+
+  // Visiting `Ptr[U32]` before `Ptr[None]` in a union constraint must include
+  // `Ptr[None]`'s bare `val` capability so `T iso` is rejected, while
+  // `((P1 & Any iso) | P2)` keeps `{iso}` and canonicalizes `T iso` to `T`.
+  const char* ptr_alias_bare_bad =
+    "type Ptr[A] is Pointer[A] iso\n"
+    "class C[P1: Ptr[U32], P2: Ptr[None], T: (P1 | P2)]\n"
+    "  fun f(x: T iso) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(ptr_alias_bare_bad,
+    "allows bare types; only 'val' is allowed here");
+
+  const char* ptr_alias_multi_ok =
+    "type Ptr[A] is Pointer[A] iso\n"
+    "class C[P1: Ptr[U32], P2: Ptr[None], T: (P1 | P2)]\n"
+    "  fun f(x: T val) => None\n"
+    "class D[P1: Ptr[None], P2: Ptr[U32], T: ((P1 & Any iso) | P2)]\n"
+    "  fun f(x: T iso) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(ptr_alias_multi_ok, "verify"));
+  ast_t* ptr_m_f = lookup_member("C", "f");
+  ASSERT_NE((void*)NULL, ptr_m_f);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(ptr_m_f, 3), 0), 1)));
+  ast_t* ptr_d_f = lookup_member("D", "f");
+  ASSERT_NE((void*)NULL, ptr_d_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(ptr_d_f, 3), 0), 1)));
+
+  // Unfolded alias-parameterized lambda interfaces (`FnRef[X]`) leaving a
+  // narrowed `iftype` branch into an unconstrained outer type parameter are
+  // rejected by the bare-type capability check.
+  const char* unfolded_lam_escape_bad =
+    "type FnRef[X] is {(X ref)}\n"
+    "class Outer[X]\n"
+    "  fun f() =>\n"
+    "    let r = iftype X <: Any #any then\n"
+    "      let g: (FnRef[X] | None) = None\n"
+    "      consume g\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(unfolded_lam_escape_bad,
+    "allows bare types; only 'val' is allowed here");
+
+  // Arrows inside lambda types in type alias bodies (`{(): (val->X ref)}`) are
+  // checked before reduction: accepted for `String`, rejected for bare `Fn`
+  // and unconstrained `T`.
+  const char* lam_arrow_decls =
+    "type Fn is @{(U8): U8}\n"
+    "type LamArr[X] is {(): (val->X ref)}\n";
+
+  {
+    std::string ok = std::string(lam_arrow_decls) +
+      "primitive Ok\n  fun f(g: LamArr[String]): String val => g()\n";
+    TearDown();
+    SetUp();
+    DO(test_compile(ok.c_str(), "verify"));
+
+    std::string bad_fn = std::string(lam_arrow_decls) +
+      "primitive BadFn\n  fun f(g: LamArr[Fn]) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(bad_fn.c_str(), "bare types always have 'val' capability");
+
+    std::string bad_tp = std::string(lam_arrow_decls) +
+      "class BadTP[T]\n  fun f(g: LamArr[T]) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(bad_tp.c_str(),
+      "allows bare types; only 'val' is allowed here");
+  }
+
+  // Harmless alias padding (`D0..D11`) before a bare-type violation in a union
+  // does not exhaust the walk budget and still rejects both `BadBare[Fn]` and
+  // `BadDeferred[T]`.
+  std::string pad_decls =
+    "type Fn is @{(U8): U8}\n"
+    "type D0[X] is (X, U8)\n";
+  for(int i = 1; i <= 11; i++)
+  {
+    pad_decls += "type D" + std::to_string(i) + "[X] is (D" +
+      std::to_string(i - 1) + "[(X, U8)] | D" + std::to_string(i - 1) +
+      "[(X, U16)])\n";
+  }
+
+  {
+    std::string pad_bare = pad_decls +
+      "type BadBare[X] is (D11[U8] | X iso)\n"
+      "primitive P\n  fun f(x: BadBare[Fn]) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(pad_bare.c_str(), "bare types always have 'val' capability");
+
+    std::string pad_def = pad_decls +
+      "type BadDeferred[X] is (D11[U8] | X ref)\n"
+      "class B[T]\n  fun f(x: BadDeferred[T]) => None\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(pad_def.c_str(),
+      "allows bare types; only 'val' is allowed here");
+  }
+
+  // Repeated aliases in `Pointer[U]` and `Pointer[(U | None)]` still admit
+  // `None` (rejecting `T ref`), while `Pointer[(None | U32)]` and
+  // `Pointer[(A | U)]` cannot simplify to `Pointer[None]` (`T ref` -> `T`).
+  const char* ptr_alias_isect_bad[] = {
+    "type A is Any\n"
+    "type B is A\n"
+    "class C[U: (A & B), T: Pointer[U] iso]\n"
+    "  fun f(x: T ref) => None\n",
+
+    "class C[U: Any, T: Pointer[(U | None)] iso]\n"
+    "  fun f(x: T ref) => None\n",
+  };
+
+  for(const char* bad : ptr_alias_isect_bad)
+  {
+    SCOPED_TRACE(bad);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(bad, "allows bare types; only 'val' is allowed here");
+  }
+
+  const char* ptr_union_non_none_ok =
+    "type A is Any\n"
+    "class C1[T: Pointer[(None | U32)] ref]\n"
+    "  fun f(x: T ref) => None\n"
+    "class C2[U: A, T: Pointer[(A | U)] ref]\n"
+    "  fun f(x: T ref) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(ptr_union_non_none_ok, "verify"));
+  ast_t* c1_f = lookup_member("C1", "f");
+  ASSERT_NE((void*)NULL, c1_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(c1_f, 3), 0), 1)));
+  ast_t* c2_f = lookup_member("C2", "f");
+  ASSERT_NE((void*)NULL, c2_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(c2_f, 3), 0), 1)));
+
+  // Arrows inside type arguments of an arrow-free alias (`Id[(val->X ref)]`),
+  // parameter-swapping recursive lambda-interface aliases (`BadBare`, `BadSet`,
+  // `BadConcrete`), and forbidden ephemeral constraints inside object literals
+  // and lambdas are all rejected.
+  const struct { const char* src; const char* err; }
+    arrow_lambda_and_ephem_bad[] = {
+    {"type Id[Y] is Y\n"
+      "type Drop[X] is Id[(val->X ref)]\n"
+      "class C[T]\n  fun f(x: Drop[T]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"type Fn is @{(U8): U8}\n"
+      "type Id[Y] is Y\n"
+      "type Drop[X] is Id[(val->X ref)]\n"
+      "primitive P\n  fun f(x: Drop[Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"type BadBare[T, U] is {(BadBare[U, T], T ref)}\n"
+      "class C[A: Any #any, B]\n  fun f(x: BadBare[A, B]) => None\n",
+      "allows bare types; only 'val' is allowed here"},
+    {"type BadSet[T, U] is {[M: T #read](BadSet[U, T])}\n"
+      "class C[B: Any #any]\n  fun f(x: BadSet[U64, B]) => None\n",
+      "can't apply a capability set to type parameter 'B'"},
+    {"type Fn is @{(U8): U8}\n"
+      "type BadConc[T, U] is {(BadConc[U, T], T ref)}\n"
+      "class C\n  fun f(x: BadConc[String, Fn]) => None\n",
+      "bare types always have 'val' capability"},
+    {"type EphemTP[T] is T val^\n"
+      "class Outer[X]\n  fun make() =>\n"
+      "    let o = object\n      fun bad[U: EphemTP[X]]() => None\n    end\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"},
+    {"type EphemVal[T] is T^\n"
+      "class Outer\n  fun make() =>\n"
+      "    let l = {() =>\n      object\n"
+      "        fun bad[U: EphemVal[String val]]() => None\n      end}\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"},
+    {"type Fn is @{(U8): U8}\n"
+      "type EphemBare is Fn val^\n"
+      "class Outer\n  fun make() =>\n"
+      "    let o = object\n      fun bad[U: EphemBare]() => None\n    end\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"},
+    {"type AliasDef[A: Any #any, B = A val^] is B\n"
+      "class Outer[Y: Any #any]\n  fun make() =>\n"
+      "    let o = object\n      fun bad[U: AliasDef[Y]]() => None\n    end\n",
+      "can't use an ephemeral (^) type in a type parameter constraint"},
+  };
+
+  for(const auto& c : arrow_lambda_and_ephem_bad)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, c.err);
+  }
+
+  // Generic lambda inference preserves concrete explicit capabilities (`T val`,
+  // `T ref`, `T iso^`) on method type parameters, declines view-ending
+  // parameters, and `iftype P <: Pointer[None] val` on `P: Pointer[None] iso`
+  // stays reachable.
+  const char* lambda_infer_and_ptr_iftype_ok =
+    "interface GenFn\n"
+    "  fun apply[T: Any #any](x: T val): T val\n"
+    "interface GenRef\n"
+    "  fun apply[T: Any #any](x: T ref): T ref\n"
+    "interface GenIso\n"
+    "  fun apply[T: Any #any](x: T iso): T iso^\n"
+    "trait PtrIf[P: Pointer[None] #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype P <: Pointer[None] val => 1\n"
+    "class PtrIfSub[P: Pointer[None] iso] is PtrIf[P]\n"
+    "primitive UseGenFn\n"
+    "  fun make_val(): GenFn => {[T: Any #any](x) => x }\n"
+    "  fun make_ref(): GenRef => {[T: Any #any](x) => x }\n"
+    "  fun make_iso(): GenIso => {[T: Any #any](x) => consume x }\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(lambda_infer_and_ptr_iftype_ok, "verify"));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("PtrIfSub"), stringtab(opt.strtab, "f"))));
+
+  const char* lambda_infer_view_bad =
+    "type DoubleAlias[Y: Any #any*] is Y!\n"
+    "interface GenView\n"
+    "  fun apply[T: Any #any*](x: box->DoubleAlias[T]!): None\n"
+    "primitive UseGenView\n"
+    "  fun make(): GenView => {[T: Any #any*](x) => None }\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(lambda_infer_view_bad,
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
+{
+  // Exceeding the alias capability-check work limit reports a complexity error
+  // instead of silently skipping validation.
+  std::string over_limit_src =
+    "class Wrap[X]\n"
+    "type C0[X] is (X val | Wrap[X])\n";
+  for(int i = 1; i <= 15; i++)
+  {
+    over_limit_src += "type C" + std::to_string(i) + "[X] is (C" +
+      std::to_string(i - 1) + "[(X, U8)] | C" + std::to_string(i - 1) +
+      "[(X, U16)])\n";
+  }
+  over_limit_src += "primitive P\n  fun f(x: C15[U8]) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_error(over_limit_src.c_str(), "flatten"));
+  errormsg_t* ol_err = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, ol_err);
+  ASSERT_NE((void*)NULL, strstr(ol_err->msg,
+    "type alias expansion is too complex to check capabilities"))
+    << ol_err->msg;
+
+  // Bounded-time complexity regressions:
+  // 1) Depth-22 intersection alias DAG and arrow alias DAG.
+  // 2) Depth-22 type-parameter diamond inside `Pointer[P22]` and above a
+  //    mutual type-parameter cycle (`C22: C21, C21: C22`).
+  // 3) Depth-22 diamond of unconstrained type-parameter intersections (plus a
+  //    mutual cycle and an alternating alias DAG) under `recover iso`.
+  // 4) Alternating alias DAG with a cap-reachable arrow under a pending
+  //    capability set (`Use[U22[U8]]`), and modified tuple alias DAG (`T22`).
+  std::string dag_ok = "type DI0 is (Any ref & Any box)\n";
+  for(int i = 1; i <= 22; i++)
+  {
+    dag_ok += "type DI" + std::to_string(i) + " is (DI" +
+      std::to_string(i - 1) + " & DI" + std::to_string(i - 1) + ")\n";
+  }
+  dag_ok += "class IsectDag[T: DI22]\n";
+
+  dag_ok += "class DagOrigin\n"
+    "type DA0[V: DagOrigin #read] is (V->Any ref)\n";
+  for(int i = 1; i <= 22; i++)
+  {
+    dag_ok += "type DA" + std::to_string(i) + "[V: DagOrigin #read] is (DA" +
+      std::to_string(i - 1) + "[V] & DA" + std::to_string(i - 1) + "[V])\n";
+  }
+  dag_ok += "class ArrowDag[V: DagOrigin #read]\n"
+    "  fun f(x: DA22[V]) => None\n";
+
+  dag_ok += "class PtrDag[P0: U8";
+  for(int i = 1; i <= 22; i++)
+  {
+    dag_ok += ", P" + std::to_string(i) + ": (P" + std::to_string(i - 1) +
+      " | P" + std::to_string(i - 1) + ")";
+  }
+  dag_ok += ", P: Pointer[P22] #any]\n  fun f(x: P ref) => None\n";
+
+  dag_ok += "class PtrCycDag[C22: C21, C21: C22";
+  for(int i = 20; i >= 0; i--)
+  {
+    dag_ok += ", C" + std::to_string(i) + ": (C" + std::to_string(i + 1) +
+      " & C" + std::to_string(i + 1) + ")";
+  }
+  dag_ok += ", Q: Pointer[C0] #any]\n  fun f(x: Q val) => None\n";
+
+  dag_ok += "class DagLeaf\n"
+    "type LeafArr[X] is (X->DagLeaf)\n"
+    "type DU0[X] is (LeafArr[X] | DagLeaf)\n";
+  for(int i = 1; i <= 22; i++)
+  {
+    if((i % 2) == 1)
+      dag_ok += "type DU" + std::to_string(i) + "[X] is (DU" +
+        std::to_string(i - 1) + "[X] & DU" + std::to_string(i - 1) + "[X])\n";
+    else
+      dag_ok += "type DU" + std::to_string(i) + "[X] is (DU" +
+        std::to_string(i - 1) + "[X] | DU" + std::to_string(i - 1) + "[X])\n";
+  }
+  dag_ok += "type UseCapDag[T] is {[M: T #read]()}\n"
+    "class PendingCapDag\n  fun f(x: UseCapDag[DU22[DagLeaf]]) => None\n";
+
+  dag_ok += "type MT0 is (String iso^, String iso^)\n";
+  for(int i = 1; i <= 22; i++)
+  {
+    dag_ok += "type MT" + std::to_string(i) + " is (MT" +
+      std::to_string(i - 1) + "!, MT" + std::to_string(i - 1) + "!)\n";
+  }
+  dag_ok += "trait ModTupTrait[X: Any #any*]\n"
+    "  fun f[U: X!](u: U tag) => None\n"
+    "class ModTupDag is ModTupTrait[MT22]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(dag_ok.c_str(), "verify"));
+
+  std::string tup_dag_bad = "primitive TupDag\n  fun f[T0: Any ref";
+  for(int i = 1; i <= 22; i++)
+  {
+    tup_dag_bad += ", T" + std::to_string(i) + ": (T" +
+      std::to_string(i - 1) + " & T" + std::to_string(i - 1) + ")";
+  }
+  tup_dag_bad += "](mk: {(): T22 ref} val): T22 iso^ =>\n"
+    "    recover iso mk() end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(tup_dag_bad.c_str(), "can't recover to this capability");
+
+  std::string tup_cyc_dag_bad =
+    "primitive TupCycDag\n  fun f[C22: C21, C21: C22";
+  for(int i = 20; i >= 1; i--)
+  {
+    tup_cyc_dag_bad += ", C" + std::to_string(i) + ": (C" +
+      std::to_string(i + 1) + " & C" + std::to_string(i + 1) + ")";
+  }
+  tup_cyc_dag_bad += ", C0: (C1 & C1 & Any #any)](mk: {(): C0 ref} val)\n"
+    "    : C0 iso^ =>\n"
+    "    recover iso mk() end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(tup_cyc_dag_bad.c_str(), "can't recover to this capability");
+
+  std::string tup_alias_dag_ok = "trait TADagLeaf\n"
+    "type TA0 is TADagLeaf\n";
+  for(int i = 1; i <= 22; i++)
+  {
+    if((i % 2) == 1)
+      tup_alias_dag_ok += "type TA" + std::to_string(i) + " is (TA" +
+        std::to_string(i - 1) + " & TA" + std::to_string(i - 1) + ")\n";
+    else
+      tup_alias_dag_ok += "type TA" + std::to_string(i) + " is (TA" +
+        std::to_string(i - 1) + " | TA" + std::to_string(i - 1) + ")\n";
+  }
+  tup_alias_dag_ok += "primitive TupAliasDag\n"
+    "  fun f[T: TA22](mk: {(): T ref} val): T iso^ =>\n"
+    "    recover iso mk() end\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(tup_alias_dag_ok.c_str(), "verify"));
+
+  // Applying a capability set to a deep tuple-alias DAG with a leaf arrow is
+  // rejected in bounded time without exponential blowup.
+  std::string tup_capset_dag =
+    "type TLeaf[A] is (val->A)\n"
+    "type TD0[A] is (TLeaf[A], TLeaf[A])\n";
+  for(int i = 1; i <= 24; i++)
+  {
+    tup_capset_dag += "type TD" + std::to_string(i) + "[A] is (TD" +
+      std::to_string(i - 1) + "[A], TD" + std::to_string(i - 1) + "[A])\n";
+  }
+  tup_capset_dag += "type WrapTupDag[X] is {[M: X #read]()}\n"
+    "class TupCapDag\n  fun f(x: WrapTupDag[TD24[String ref]]) => None\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(tup_capset_dag.c_str(),
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
+
+  // Acyclic type-parameter union DAG tested by bare-value guard refutation
+  // completes in bounded time and refutes the unreachable specialization.
+  std::string bare_dag_ok =
+    "trait BareDagBase[U]\n"
+    "  fun f(): U8 iftype U <: Pointer[None] ref => 1\n"
+    "  fun f(): U8 => 2\n"
+    "class BareDag[A0: String ref, B0: Array[U8] ref";
+  for(int i = 1; i <= 18; i++)
+  {
+    bare_dag_ok += ", A" + std::to_string(i) + ": (A" +
+      std::to_string(i - 1) + " | B" + std::to_string(i - 1) + ")";
+    bare_dag_ok += ", B" + std::to_string(i) + ": (A" +
+      std::to_string(i - 1) + " | B" + std::to_string(i - 1) + ")";
+  }
+  bare_dag_ok += "] is BareDagBase[A18]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(bare_dag_ok.c_str(), "verify"));
+  EXPECT_EQ(TK_FUN,
+    ast_id(ast_get(lookup_type("BareDag"), stringtab(opt.strtab, "f"))));
+}
+
+TEST_F(CapSeriesTest, ExplicitCapBareGuardsGraphAndCapsetChecks)
+{
+  // Unconstrained `[T]` with `U: T val`, multi-hop and recursive-arg pointer
+  // aliases (`PtrStep[None]`, `Pointer[A]` with `A: RecNone[None]`), and
+  // `U: Pointer[None] ref` against `Fn` / `#share` / `T val` all keep their
+  // `iftype` specializations reachable, while `U: Pointer[U8] ref <: Fn` is
+  // refuted to a single `TK_FUN` and concrete `Pointer[None] ref <: Fn` is
+  // false.
+  const char* bare_iftype_ok =
+    "type Fn is @{(U8): U8}\n"
+    "type WrapPtr[A] is Pointer[A]\n"
+    "type PtrStep[A] is WrapPtr[A]\n"
+    "type RecNone[A] is (A | Array[RecNone[None]])\n"
+    "trait OpenBareBase[U]\n"
+    "  fun f(): U8 iftype U <: Pointer[None] ref => 1\n"
+    "  fun f(): U8 => 2\n"
+    "class OpenBareGuard[T, U: T val] is OpenBareBase[U]\n"
+    "trait PtrLhsBase[U: Pointer[None] #any]\n"
+    "  fun f(): U8 iftype U <: Fn => 1\n"
+    "  fun f(): U8 => 2\n"
+    "  fun g[S: #share](): U8 iftype U <: S => 1\n"
+    "  fun g[S: #share](): U8 => 2\n"
+    "  fun h[T](): U8 iftype U <: T val => 1\n"
+    "  fun h[T](): U8 => 2\n"
+    "  fun share_expr(): U8 => iftype U <: #share then 1 else 2 end\n"
+    "trait OpenPtrBase[U]\n"
+    "  fun f(): U8 iftype U <: Fn => 1\n"
+    "  fun f(): U8 => 2\n"
+    "class WrapPtrGuard[U: PtrStep[None] ref] is PtrLhsBase[U]\n"
+    "class RecNonePtrGuard[A: RecNone[None], U: Pointer[A] ref]\n"
+    "  is OpenPtrBase[U]\n"
+    "class PtrLhsGuard[U: Pointer[None] ref] is PtrLhsBase[U]\n"
+    "class PtrU8Guard[U: Pointer[U8] ref] is OpenPtrBase[U]\n"
+    "primitive PtrSubCheck\n"
+    "  fun check(ptr_ref: Pointer[None] ref, fn_val: Fn) => None\n"
+    "primitive RealPtrOk\n"
+    "  fun f[T: Real[T] val, P: Pointer[T]](x: P ref) => None\n"
+    "  fun g[T: Eqable[T] val, P: Pointer[T]](x: P ref) => None\n";
+
+  DO(test_compile(bare_iftype_ok, "verify"));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("OpenBareGuard"), stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("WrapPtrGuard"), stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("RecNonePtrGuard"),
+      stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("PtrLhsGuard"), stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("PtrLhsGuard"), stringtab(opt.strtab, "g"))));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("PtrLhsGuard"), stringtab(opt.strtab, "h"))));
+  EXPECT_EQ(TK_FUN,
+    ast_id(ast_get(lookup_type("PtrU8Guard"), stringtab(opt.strtab, "f"))));
+  EXPECT_FALSE(is_subtype(type_of("ptr_ref"), type_of("fn_val"), NULL, &opt));
+  EXPECT_TRUE(is_subtype(type_of("fn_val"), type_of("ptr_ref"), NULL, &opt));
+
+  // A concrete viewpoint inside an alias type argument (such as
+  // `Id[val->String ref]`) reduces before a lambda constraint applies `#read`.
+  const char* id_arrow_capset_ok =
+    "type Id[X] is X\n"
+    "type ValStr is Id[val->String ref]\n"
+    "type Lam[X] is {[Y: X #read]()}\n"
+    "primitive UseValStr\n"
+    "  fun call_it(l: Lam[ValStr]) =>\n"
+    "    l.apply[String ref]()\n"
+    "    l.apply[String val]()\n"
+    "    l.apply[String box]()\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(id_arrow_capset_ok, "verify"));
+
+  // A three-way capset intersection (`{iso, tag} & {tag, val} & {iso, val}`)
+  // has no common capability, so `E ref` canonicalizes to `E`, while the
+  // bare-compatible `(Pointer[None] ref & Pointer[None] iso & #share)` keeps
+  // `val` satisfiable.
+  const char* three_way_capset_ok =
+    "trait Base3[X, Y, Z]\n"
+    "  fun f[D: ((X & Y & Z) | String ref | U8 tag), E: (D! & String #any)]"
+    "(x: E ref) => None\n"
+    "class Sub3 is Base3[(String iso | String tag),\n"
+    "  (String tag | String val), (String iso | String val)]\n"
+    "trait BaseBare3[X, Y]\n"
+    "  fun f[T: (X & Y & #share)](x: T val) => None\n"
+    "class BareTriple[P: Pointer[None] ref, Q: Pointer[None] iso] is\n"
+    "  BaseBare3[P, Q]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(three_way_capset_ok, "verify"));
+  ast_t* sub3_f = lookup_member("Sub3", "f");
+  ASSERT_NE((void*)NULL, sub3_f);
+  ast_t* sub3_e = ast_childidx(ast_childidx(sub3_f, 2), 1);
+  ASSERT_NE((void*)NULL, sub3_e);
+  EXPECT_EQ(CAPSET_REF, guard_constraint_exact_capset(sub3_e, &opt, false));
+  ast_t* bare3_f = lookup_member("BareTriple", "f");
+  ASSERT_NE((void*)NULL, bare3_f);
+  ast_t* bare3_t = ast_childidx(ast_childidx(bare3_f, 2), 0);
+  ASSERT_NE((void*)NULL, bare3_t);
+  EXPECT_EQ(CAPSET_VAL, guard_constraint_exact_capset(bare3_t, &opt, false));
+
+  // Arrows in generic lambda method type-parameter constraints and defaults
+  // inside a `type` alias are validated at instantiation sites.
+  const char* lam_tp_arrow_decls =
+    "type Fn is @{(U8): U8}\n"
+    "type LamConArr[X] is {[A: Array[val->X ref]](A)}\n"
+    "type LamDefArr[X] is {[A = val->X ref](A)}\n";
+
+  {
+    std::string ok = std::string(lam_tp_arrow_decls) +
+      "primitive Ok\n"
+      "  fun f(a: LamConArr[String], b: LamDefArr[String]) => None\n";
+    TearDown();
+    SetUp();
+    DO(test_compile(ok.c_str(), "verify"));
+
+    const char* bad_cases[][2] = {
+      {"primitive BadConFn\n  fun f(g: LamConArr[Fn]) => None\n",
+        "bare types always have 'val' capability"},
+      {"primitive BadDefFn\n  fun f(g: LamDefArr[Fn]) => None\n",
+        "bare types always have 'val' capability"},
+      {"class BadConTP[T]\n  fun f(g: LamConArr[T]) => None\n",
+        "allows bare types; only 'val' is allowed here"},
+      {"class BadDefTP[T]\n  fun f(g: LamDefArr[T]) => None\n",
+        "allows bare types; only 'val' is allowed here"},
+    };
+
+    for(const auto& bc : bad_cases)
+    {
+      std::string src = std::string(lam_tp_arrow_decls) + bc[0];
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), bc[1]);
+    }
+  }
+
+  // Capability sets applied to concrete bare type aliases (directly and via
+  // pending alias-lambda capability sets) normalize to non-ephemeral `val`.
+  const char* bare_capset_ok =
+    "type Fn is @{(U8): U8}\n"
+    "class BareReadCon[T: Fn #read]\n"
+    "  fun f(x: T): U8 => x(1)\n"
+    "class BareSendBangCon[T: Fn #send!]\n"
+    "  fun f(x: T): U8 => x(2)\n"
+    "class BareAnyStarCon[T: Fn #any*]\n"
+    "  fun f(x: T): U8 => x(3)\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(bare_capset_ok, "verify"));
+  const char* bare_con_classes[] = {
+    "BareReadCon", "BareSendBangCon", "BareAnyStarCon"
+  };
+
+  for(const char* cls : bare_con_classes)
+  {
+    SCOPED_TRACE(cls);
+    ast_t* tp = ast_child(ast_childidx(lookup_type(cls), 1));
+    ast_t* unfolded = typealias_unfold(ast_childidx(tp, 1));
+    ASSERT_NE((void*)NULL, unfolded);
+    EXPECT_EQ(TK_VAL, type_cap(unfolded));
+    EXPECT_EQ(TK_NONE, type_eph(unfolded));
+    ast_free_unattached(unfolded);
+  }
+
+  // Capability sets inside generic lambda constraints normalize a bare type
+  // alias argument to non-ephemeral `val` during flatten (before verify
+  // rejects bare type arguments).
+  const char* bare_pending_capset_flatten =
+    "type Fn is @{(U8): U8}\n"
+    "type MakeRead[X] is {[T: X #read](T)}\n"
+    "type MakeSendBang[X] is {[T: X #send!](T)}\n"
+    "type MakeAnyStar[X] is {[T: X #any*](T)}\n"
+    "primitive UseBarePending\n"
+    "  fun f(a: MakeRead[Fn], b: MakeSendBang[Fn], c: MakeAnyStar[Fn]) =>\n"
+    "    None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(bare_pending_capset_flatten, "flatten"));
+  for(const char* pname : {"a", "b", "c"})
+  {
+    SCOPED_TRACE(pname);
+    ast_t* ptype = type_of(pname);
+    ASSERT_NE((void*)NULL, ptype);
+    ast_t* lam = typealias_unfold(ptype);
+    ASSERT_NE((void*)NULL, lam);
+    ASSERT_EQ(TK_NOMINAL, ast_id(lam));
+    ast_t* lam_def = (ast_t*)ast_data(lam);
+    ASSERT_NE((void*)NULL, lam_def);
+    ast_t* apply = ast_get(lam_def, stringtab(opt.strtab, "apply"));
+    ASSERT_NE((void*)NULL, apply);
+    ast_t* r_apply = reify(apply, ast_childidx(lam_def, 1),
+      ast_childidx(lam, 2), &opt, true);
+    ASSERT_NE((void*)NULL, r_apply);
+    ast_t* tp = ast_child(ast_childidx(r_apply, 2));
+    ASSERT_NE((void*)NULL, tp);
+    ast_t* raw_con = ast_childidx(tp, 1);
+    ast_t* con = (ast_id(raw_con) == TK_TYPEALIASREF) ?
+      typealias_unfold(raw_con) : ast_dup(raw_con);
+    ASSERT_NE((void*)NULL, con);
+    EXPECT_EQ(TK_VAL, type_cap(con));
+    EXPECT_EQ(TK_NONE, type_eph(con));
+    ast_free_unattached(con);
+    ast_free_unattached(r_apply);
+    ast_free_unattached(lam);
+  }
+
+  // Bare `consume` without a target capability stays non-ephemeral on
+  // `T val`/`ref`/`box`/`tag` and `Fn`, while giving `^` on `T iso`/`T trn`.
+  // Also verify written 6x3 cap-mod resolution (including `T trn!` -> `T box`
+  // and `ToTrnBang[A trn^]`) and `recover iso` on an unsatisfiable
+  // tuple-admitting constraint.
+  const char* consume_and_table_ok =
+    "type Fn is @{(U8): U8}\n"
+    "type ToTrnBang[X: Any #any*] is X trn!\n"
+    "class A\n"
+    "primitive ConsumeAndTable\n"
+    "  fun id[U: Any #any](u: U): U => u\n"
+    "  fun take_iso[T: Any #any](x: T iso): T iso^ => consume x\n"
+    "  fun take_trn[T: Any #any](x: T trn): T trn^ => consume x\n"
+    "  fun bare_consume[T: Any #any](v: T val, r: T ref, b: T box, g: T tag,\n"
+    "    i: T iso, n: T trn, f: Fn) =>\n"
+    "    let cv = id[T val](consume v)\n"
+    "    let cr = id[T ref](consume r)\n"
+    "    let cb = id[T box](consume b)\n"
+    "    let cg = id[T tag](consume g)\n"
+    "    let cf = consume f\n"
+    "    let ci: T iso = take_iso[T](consume i)\n"
+    "    let cn: T trn = take_trn[T](consume n)\n"
+    "    (cv, cr, cb, cg, cf, consume ci, consume cn)\n"
+    "  fun trn_bang[T: A #any](x: T trn!, y: ToTrnBang[A trn^]):\n"
+    "    (T box, A box) => (x, y)\n"
+    "  fun written_mods[T: A #any](i0: T iso, i1: T iso!,\n"
+    "    n0: T trn, n1: T trn!, r0: T ref, r1: T ref!, r2: T ref^,\n"
+    "    v0: T val, v1: T val!, v2: T val^,\n"
+    "    b0: T box, b1: T box!, b2: T box^,\n"
+    "    g0: T tag, g1: T tag!, g2: T tag^) => None\n"
+    "  fun ret_i2[T: A #any](x: T iso): T iso^ => consume x\n"
+    "  fun ret_n2[T: A #any](x: T trn): T trn^ => consume x\n"
+    "class UnsatTupRecover[P: (Any val | String box), Q: (Any ref | U8 box),\n"
+    "  T: (P & Q)]\n"
+    "  fun lift(mk: {(): T ref} val): T iso^ =>\n"
+    "    recover iso mk() end\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(consume_and_table_ok, "verify"));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("cv")));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("cr")));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("cb")));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("cg")));
+  EXPECT_EQ(TK_NONE, type_eph(type_of("cf")));
+  EXPECT_EQ(TK_ISO, type_cap(type_of("ci")));
+  EXPECT_EQ(TK_TRN, type_cap(type_of("cn")));
+
+  const struct { const char* name; token_id cap; token_id eph; } mod_table[] = {
+    {"i0", TK_ISO, TK_NONE}, {"i1", TK_TAG, TK_NONE},
+    {"n0", TK_TRN, TK_NONE}, {"n1", TK_BOX, TK_NONE},
+    {"r0", TK_REF, TK_NONE}, {"r1", TK_REF, TK_NONE}, {"r2", TK_REF, TK_NONE},
+    {"v0", TK_VAL, TK_NONE}, {"v1", TK_VAL, TK_NONE}, {"v2", TK_VAL, TK_NONE},
+    {"b0", TK_BOX, TK_NONE}, {"b1", TK_BOX, TK_NONE}, {"b2", TK_BOX, TK_NONE},
+    {"g0", TK_TAG, TK_NONE}, {"g1", TK_TAG, TK_NONE}, {"g2", TK_TAG, TK_NONE},
+  };
+
+  for(const auto& row : mod_table)
+  {
+    SCOPED_TRACE(row.name);
+    ast_t* t = type_of(row.name);
+    ASSERT_NE((void*)NULL, t);
+    EXPECT_EQ(row.cap, type_cap(t));
+    EXPECT_EQ(row.eph, type_eph(t));
+  }
+
+  ast_t* ret_i2 = ast_childidx(lookup_member("ConsumeAndTable", "ret_i2"), 4);
+  EXPECT_EQ(TK_ISO, type_cap(ret_i2));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ret_i2));
+  ast_t* ret_n2 = ast_childidx(lookup_member("ConsumeAndTable", "ret_n2"), 4);
+  EXPECT_EQ(TK_TRN, type_cap(ret_n2));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ret_n2));
+
+  // Aliasing an ephemeral constructor/recover/consume conversion or widening to
+  // non-ephemeral `iso`/`trn` produces a non-ephemeral capability that stays
+  // non-ephemeral even when reified at `Foo iso^`. Also verify an `iftype`
+  // narrowing to `String iso^` on `[T: Any #any*]` retains its ephemeral start.
+  const char* non_written_alias_ok =
+    "interface Maker\n"
+    "  new iso create()\n"
+    "class ConcreteMaker\n"
+    "  new iso create() => None\n"
+    "primitive NonWrittenAlias\n"
+    "  fun id_iso[B: Any iso](x: B): B^ => consume x\n"
+    "  fun check[A: Maker #any*](): (A iso, A iso, A iso) =>\n"
+    "    let y_ctor = A.create()\n"
+    "    let y_rec = recover iso A.create() end\n"
+    "    let y_widen = id_iso(A.create())\n"
+    "    (consume y_ctor, consume y_rec, consume y_widen)\n"
+    "  fun narrow_eph[T: Any #any*](f: {(): T} val) =>\n"
+    "    iftype T <: String iso^ then\n"
+    "      let a: T! = f()\n"
+    "      let b: String iso = consume a\n"
+    "      None\n"
+    "    end\n"
+    "  fun helper(cm_param: ConcreteMaker iso) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    NonWrittenAlias.check[ConcreteMaker iso^]()\n"
+    "    NonWrittenAlias.narrow_eph[String iso^](\n"
+    "      {() => recover iso String end })\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(non_written_alias_ok, "verify"));
+  ast_t* y_ctor_t = type_of("y_ctor");
+  ast_t* y_rec_t = type_of("y_rec");
+  ast_t* y_widen_t = type_of("y_widen");
+  ASSERT_NE((void*)NULL, y_ctor_t);
+  ASSERT_NE((void*)NULL, y_rec_t);
+  ASSERT_NE((void*)NULL, y_widen_t);
+  EXPECT_EQ(TK_NONE, type_eph(y_ctor_t));
+  EXPECT_EQ(TK_NONE, type_eph(y_rec_t));
+  EXPECT_EQ(TK_NONE, type_eph(y_widen_t));
+  EXPECT_FALSE(cap_series_conversion_keeps_eph(y_ctor_t));
+  EXPECT_FALSE(cap_series_conversion_keeps_eph(y_rec_t));
+  EXPECT_FALSE(cap_series_conversion_keeps_eph(y_widen_t));
+
+  // Verify reification of `y_ctor`, `y_rec`, and `y_widen` at
+  // `ConcreteMaker iso^` yields non-ephemeral `ConcreteMaker iso`.
+  ast_t* chk_m = lookup_member("NonWrittenAlias", "check");
+  ASSERT_NE((void*)NULL, chk_m);
+  ast_t* chk_tps = ast_childidx(chk_m, 2);
+  ast_t* cm_iso_eph = ast_dup(type_of("cm_param"));
+  ASSERT_NE((void*)NULL, cm_iso_eph);
+  type_set_eph(cm_iso_eph, TK_EPHEMERAL);
+  ast_t* targs = ast_from(cm_iso_eph, TK_TYPEARGS);
+  ast_append(targs, cm_iso_eph);
+
+  for(ast_t* lt : {y_ctor_t, y_rec_t, y_widen_t})
+  {
+    ast_t* r = reify(lt, chk_tps, targs, &opt, true);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(TK_ISO, type_cap(r));
+    EXPECT_EQ(TK_NONE, type_eph(r));
+    ast_free_unattached(r);
+  }
+  ast_free_unattached(targs);
+
+  TearDown();
+  SetUp();
+  DO(test_compile(non_written_alias_ok, "ir"));
+
+  // Builtin traits provided by `None` (directly, transitively, through `&`, or
+  // through a type alias) allow `Pointer[A]` to instantiate to `Pointer[None]`
+  // and therefore permit bare types; a sibling builtin trait not provided by
+  // `None` excludes bare types.
+  std::string custom_builtin = default_builtin();
+  const std::string none_decl = "primitive None\n";
+  size_t none_pos = custom_builtin.find(none_decl);
+  ASSERT_NE(std::string::npos, none_pos);
+  custom_builtin.replace(none_pos, none_decl.size(),
+    "trait TransNoneTrait\n"
+    "trait DirectNoneTrait is TransNoneTrait\n"
+    "trait AliasTargetTrait\n"
+    "type AliasNoneTrait is AliasTargetTrait\n"
+    "trait OtherBuiltinTrait\n"
+    "primitive None is (DirectNoneTrait & AliasNoneTrait)\n");
+
+  const char* builtin_none_bad[] = {
+    "class BadDirect[A: DirectNoneTrait, T: Pointer[A] ref]\n"
+    "  fun f(x: T box) => None\n",
+    "class BadTrans[A: TransNoneTrait, T: Pointer[A] ref]\n"
+    "  fun f(x: T box) => None\n",
+    "class BadAlias[A: AliasTargetTrait, T: Pointer[A] ref]\n"
+    "  fun f(x: T box) => None\n",
+  };
+
+  for(const char* bad_src : builtin_none_bad)
+  {
+    SCOPED_TRACE(bad_src);
+    TearDown();
+    SetUp();
+    set_builtin(custom_builtin.c_str());
+    TEST_ERRORS_1(bad_src, "allows bare types; only 'val' is allowed here");
+  }
+
+  const char* builtin_none_ok =
+    "class OkOther[A: OtherBuiltinTrait, T: Pointer[A] ref]\n"
+    "  fun f(x: T box) => None\n";
+  TearDown();
+  SetUp();
+  set_builtin(custom_builtin.c_str());
+  DO(test_compile(builtin_none_ok, "verify"));
+  set_builtin(default_builtin());
+
+  // Multi-conversion cap series whose intermediate entries are non-'val'
+  // (`iso`, `ref`) but whose final conversion result is `val` (`RECOVER(val)`)
+  // must reify cleanly when instantiated with a bare type or tuple containing
+  // a bare type (both via direct `reify()` and full `"ir"` compilation of
+  // `Array[@{()}]` and `Array[(@{()}, U8)]`).
+  std::string array_builtin = default_builtin();
+  const std::string array_decl = "class Array[A] is Seq[A]\n";
+  size_t arr_pos = array_builtin.find(array_decl);
+  ASSERT_NE(std::string::npos, arr_pos);
+  array_builtin.replace(arr_pos, array_decl.size(),
+    "class MultiConvFoo\n"
+    "  new iso create() => None\n"
+    "class MultiConvBox[V]\n"
+    "  let v: V\n"
+    "  new create(v': V) => v = consume v'\n"
+    "class Array[A] is Seq[A]\n");
+  const std::string arr_tail = "    ArrayValues[this->A]\n";
+  size_t tail_pos = array_builtin.find(arr_tail);
+  ASSERT_NE(std::string::npos, tail_pos);
+  array_builtin.replace(tail_pos, arr_tail.size(),
+    "    ArrayValues[this->A]\n"
+    "  fun box make_box(x: A): (MultiConvBox[A val] | None) =>\n"
+    "    iftype A <: MultiConvFoo iso then\n"
+    "      let iso_v: A iso = consume x\n"
+    "      let lifted = recover val\n"
+    "        recover ref consume iso_v end\n"
+    "      end\n"
+    "      MultiConvBox(lifted)\n"
+    "    else\n"
+    "      None\n"
+    "    end\n");
+
+  const char* multi_conv_bare_ir_ok =
+    "type BareFn is @{()}\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: BareFn = @{() => None }\n"
+    "    Array[BareFn].create().make_box(f)\n"
+    "    Array[(BareFn, U8)].create().make_box((f, 1))\n"
+    "    Array[MultiConvFoo iso].create().make_box(MultiConvFoo)\n";
+
+  TearDown();
+  SetUp();
+  set_builtin(array_builtin.c_str());
+  DO(test_compile(multi_conv_bare_ir_ok, "verify"));
+  {
+    ast_t* lifted_t = type_of("lifted");
+    ASSERT_NE((void*)NULL, lifted_t);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(lifted_t));
+    EXPECT_NE(TK_NONE, cap_series_incompatible_bare_cap(lifted_t));
+    EXPECT_EQ(TK_VAL, cap_series_last_conversion_result(lifted_t));
+    ast_t* lifted_tp = (ast_t*)ast_data(lifted_t);
+    ASSERT_NE((void*)NULL, lifted_tp);
+    ast_t* iftype_tps = ast_parent(lifted_tp);
+    ASSERT_NE((void*)NULL, iftype_tps);
+    ast_t* f_t = ast_dup(type_of("f"));
+    ASSERT_NE((void*)NULL, f_t);
+    ast_t* bare_targs = ast_from(f_t, TK_TYPEARGS);
+    ast_append(bare_targs, f_t);
+    ast_t* reified = reify(lifted_t, iftype_tps, bare_targs, &opt, true);
+    ASSERT_NE((void*)NULL, reified);
+    EXPECT_TRUE(is_bare_nominal(reified));
+    EXPECT_EQ(TK_VAL, type_cap(reified));
+    EXPECT_EQ(TK_NONE, type_eph(reified));
+    ast_free_unattached(reified);
+    ast_free_unattached(bare_targs);
+  }
+
+  TearDown();
+  SetUp();
+  set_builtin(array_builtin.c_str());
+  DO(test_compile(multi_conv_bare_ir_ok, "ir"));
+  set_builtin(default_builtin());
 }

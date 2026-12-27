@@ -521,9 +521,24 @@ bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
     if(ast_id(method->ast) == TK_NEW)
     {
       // As in method_access, this makes an object of the receiver's type.
-      ast_t* result = ast_childidx(type, 3);
-      ast_replace(&result, typeparam_constructor_result(
-        ast_type(ast_child(lhs)), ast_id(ast_child(type)), lhs));
+      bool bare_error = false;
+      ast_t* made = typeparam_constructor_result(opt,
+        ast_type(ast_child(lhs)), ast_id(ast_child(type)), lhs, &bare_error);
+
+      if(bare_error)
+      {
+        ast_free_unattached(type);
+        deferred_reify_free(method);
+        ast_free_unattached(*typeargs);
+        *typeargs = NULL;
+        return false;
+      }
+
+      if(made != NULL)
+      {
+        ast_t* result = ast_childidx(type, 3);
+        ast_replace(&result, made);
+      }
     }
 
     ast_settype(lhs, type);
@@ -4398,6 +4413,8 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   ast_clearflag(receivers.apply, AST_FLAG_THIS_NEVER_REF);
   subtype_temp_typeparam_enter();
 
+  bool bare_error = false;
+
   if(bare)
   {
     sig = write_for_partial(opt, type, ast, &receivers);
@@ -4425,8 +4442,8 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       // lambda reports an error if it isn't valid.
       sig = write_for_partial(opt, type, ast, &receivers);
     } else {
-      ast_t* made = is_new ? typeparam_constructor_result(r_field,
-        ast_id(ast_child(sig)), ast) : NULL;
+      ast_t* made = is_new ? typeparam_constructor_result(opt, r_field,
+        ast_id(ast_child(sig)), ast, &bare_error) : NULL;
 
       if(made != NULL)
       {
@@ -4434,25 +4451,52 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
         ast_replace(&sig_result, made);
       }
 
-      // A constructor doesn't use the capability of the receiver.
-      box_sig = is_new ? ast_dup(sig) : box_call_signature(opt, ast, r_field,
-        ast_name(method), written_args, ast_childcount(target_params), sig,
-        &receivers, can_error);
+      if(!bare_error)
+      {
+        // A constructor doesn't use the capability of the receiver.
+        box_sig = is_new ? ast_dup(sig) : box_call_signature(opt, ast, r_field,
+          ast_name(method), written_args, ast_childcount(target_params), sig,
+          &receivers, can_error);
+      }
     }
 
-    // A constructor call on an intersection can't raise an error if any
-    // member's constructor has no `?`.
-    if(is_new && (r_field != NULL))
-      can_error = (lookup_total_constructor(opt, outside_iftypes(ast), r_field,
-        ast_name(method), written_args) != NULL) ? TK_NONE : TK_QUESTION;
+    if(!bare_error)
+    {
+      // A constructor call on an intersection can't raise an error if any
+      // member's constructor has no `?`.
+      if(is_new && (r_field != NULL))
+        can_error = (lookup_total_constructor(opt, outside_iftypes(ast),
+          r_field, ast_name(method), written_args) != NULL) ?
+          TK_NONE : TK_QUESTION;
 
-    apply_cap = plan_partial_captures(opt, ast, target_params, sig, box_sig,
-      positional, &receivers, field_types);
+      apply_cap = plan_partial_captures(opt, ast, target_params, sig, box_sig,
+        positional, &receivers, field_types);
+    }
+
     ast_free_unattached(box_sig);
     ast_free_unattached(r_field);
   }
 
   subtype_temp_typeparam_leave();
+
+  if(bare_error)
+  {
+    ast_free_unattached(receivers.outer);
+    ast_free_unattached(receivers.apply);
+    deferred_reify_free(method_def);
+    ast_free_unattached(outside_args);
+
+    if(outside_type != NULL)
+    {
+      ast_free_unattached(outside_type);
+      ast_free_unattached(type);
+    }
+
+    ast_free_unattached(sig);
+    ast_free_unattached(written_args);
+    ast_free_unattached(field_types);
+    return false;
+  }
 
   // The lambda gets a type parameter of its own for it (bind_enclosing_this in
   // expr/lambda.c).
@@ -4862,7 +4906,15 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type,
   }
 
   keep.unique = args_safe_to_recover(opt, positional, type, true);
-  return chain_type(type, caps, count, keep, ast, opt);
+  ast_t* c_type = chain_type(type, caps, count, keep, ast, opt);
+
+  if((c_type != NULL) && type_report_deferred_bare_leaves(opt, ast, c_type))
+  {
+    ast_free_unattached(c_type);
+    return NULL;
+  }
+
+  return c_type;
 }
 
 static bool method_chain(pass_opt_t* opt, ast_t* ast)
@@ -4908,7 +4960,11 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
   if(c_type == NULL)
     return false;
 
-  ast_settype(ast, recover_outer_value(opt, ast, c_type));
+  ast_t* r_val = recover_outer_value(opt, ast, c_type);
+  ast_settype(ast, r_val);
+
+  if(ast_id(r_val) == TK_ERRORTYPE)
+    return false;
 
   AST_GET_CHILDREN(type, cap, typeparams, params, result);
   coerce_tuple_args(opt, params, positional);

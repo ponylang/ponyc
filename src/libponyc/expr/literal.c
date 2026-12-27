@@ -331,6 +331,11 @@ static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
   pony_assert(ast_id(type_param) == TK_TYPEPARAM);
   pony_assert(chain != NULL);
 
+  if(!cap_series_empty(type_param_ref) &&
+    !is_cap_sub_cap(TK_VAL, TK_NONE, type_cap(type_param_ref),
+      type_eph(type_param_ref)))
+    return UIF_NO_TYPES;
+
   ast_t* constraint = ast_childidx(type_param, 1);
   pony_assert(constraint != NULL);
 

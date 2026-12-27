@@ -760,6 +760,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Allow explicit concrete capabilities on type parameters and `val`/`box`/`tag` capabilities on bare types through aliases and type parameters ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))
 - Let a method with extra default arguments count as the shorter method ([PR #9062](https://github.com/ponylang/ponyc/pull/9062))
 - Add `TokenIds.tk_omittedarg` to `pony_compiler` ([PR #8893](https://github.com/ponylang/ponyc/pull/8893))
 - Add the capability sets `#send*` and `#any*` ([PR #8736](https://github.com/ponylang/ponyc/pull/8736))
@@ -782,6 +783,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject non-`val` capabilities on type parameters whose constraints allow bare types ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))
+- Reject cyclic capability or modifier constraints on type parameters, capability sets on type parameters, and explicit capabilities on the left-hand side of an `iftype` condition or guard ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))
 - Report ambiguous numeric literals in `iftype` branches when an expected union combines a concrete numeric type with a narrowed type parameter ([PR #9084](https://github.com/ponylang/ponyc/pull/9084))
 - Match a type whose method has extra default arguments against a shorter interface ([PR #9062](https://github.com/ponylang/ponyc/pull/9062))
 - Reject `iso^` and `trn^` type arguments that a constraint doesn't allow ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))

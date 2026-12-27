@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "cap.h"
 #include "subtype.h"
 
 PONY_EXTERN_C_BEGIN
@@ -560,6 +561,20 @@ guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
 guard_bounds_t* guard_conj_bounds(guard_conj_t* conj, pass_opt_t* opt);
 
 void guard_conj_free(guard_conj_t* conj);
+
+/**
+ * Return true if no concrete type can satisfy `constraint`.
+ */
+bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt);
+
+/**
+ * Compute the satisfiable capset_t bitmask for a declared TK_TYPEPARAM `tp`
+ * over its forward declared-constraint graph (0 = unsatisfiable, 1 bit =
+ * single capability, >1 bits = multiple). When `cache_deps` is true, also
+ * caches cycle-free transitive dependencies in `program_set_typeparam_canon`.
+ */
+capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
+  bool cache_deps);
 
 PONY_EXTERN_C_END
 

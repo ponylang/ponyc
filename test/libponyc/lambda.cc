@@ -886,16 +886,29 @@ TEST_F(LambdaTest, CantInferFromMethodWithOtherNumberOfTypeParams)
   }
 }
 
-// A name can't express the capability changes of the type that's left out.
+// A concrete capability on a type parameter (`box->T[Z] box` == `Z box`) can
+// now be inferred onto the lambda's type parameter, while a multi-step `#any*`
+// alias (`box->T[Z]!` unfolding to `Z!!`) still cannot be expressed as a single
+// written name.
 TEST_F(LambdaTest, CantInferTypeWithCapabilityChangesFromGenericMethod)
 {
-  const char* src =
+  const char* ok_src =
     "type T[Y: Any #any] is Y\n"
     "primitive P\n"
     "  fun f(): {[Z: Any #any](box->T[Z] box): None} val =>\n"
     "    {[Z: Any #any](a) => None}\n";
 
-  TEST_ERRORS_1(src,
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "type T[Y: Any #any*] is Y!\n"
+    "primitive P\n"
+    "  fun f(): {[Z: Any #any*](box->T[Z]!): None} val =>\n"
+    "    {[Z: Any #any*](a) => None}\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(bad_src,
     "a lambda parameter must specify a type or be inferable from context");
 }
 

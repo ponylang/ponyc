@@ -38,6 +38,7 @@ typedef struct method_sources_t
 {
   ast_t* method;
   method_source_t* sources;
+  bool deferred_clash;
 } method_sources_t;
 
 static size_t method_sources_hash(method_sources_t* e)
@@ -281,6 +282,61 @@ DEFINE_HASHMAP(typeparam_copies_map, typeparam_copies_map_t,
   typeparam_copies_entry_t, typeparam_copies_hash, typeparam_copies_cmp,
   typeparam_copies_free);
 
+// Cached satisfiable capset_t for declared or alpha-copied TK_TYPEPARAMs.
+typedef struct typeparam_canon_entry_t
+{
+  ast_t* tp;
+  uint8_t capset;
+} typeparam_canon_entry_t;
+
+static size_t typeparam_canon_hash(typeparam_canon_entry_t* e)
+{
+  return ponyint_hash_ptr(e->tp);
+}
+
+static bool typeparam_canon_cmp(typeparam_canon_entry_t* a,
+  typeparam_canon_entry_t* b)
+{
+  return a->tp == b->tp;
+}
+
+static void typeparam_canon_free(typeparam_canon_entry_t* e)
+{
+  POOL_FREE(typeparam_canon_entry_t, e);
+}
+
+DECLARE_HASHMAP(typeparam_canon_map, typeparam_canon_map_t,
+  typeparam_canon_entry_t);
+DEFINE_HASHMAP(typeparam_canon_map, typeparam_canon_map_t,
+  typeparam_canon_entry_t, typeparam_canon_hash, typeparam_canon_cmp,
+  typeparam_canon_free);
+
+// Non-owning pointer map from method AST to its cached effective declaration.
+typedef struct ast_ptr_pair_t
+{
+  ast_t* key;
+  ast_t* val;
+} ast_ptr_pair_t;
+
+static size_t ast_ptr_pair_hash(ast_ptr_pair_t* e)
+{
+  return ponyint_hash_ptr(e->key);
+}
+
+static bool ast_ptr_pair_cmp(ast_ptr_pair_t* a, ast_ptr_pair_t* b)
+{
+  return a->key == b->key;
+}
+
+static void ast_ptr_pair_free(ast_ptr_pair_t* e)
+{
+  POOL_FREE(ast_ptr_pair_t, e);
+}
+
+DECLARE_HASHMAP(ast_ptr_map, ast_ptr_map_t, ast_ptr_pair_t);
+DEFINE_HASHMAP(ast_ptr_map, ast_ptr_map_t, ast_ptr_pair_t,
+  ast_ptr_pair_hash, ast_ptr_pair_cmp, ast_ptr_pair_free);
+
 // An anonymous definition, its name, its origin, and for an object literal, the
 // condition of the `ifdef`s that it's written in. A lookup checks the name too,
 // so a definition that a later one replaced at the same address isn't taken for
@@ -383,6 +439,7 @@ typedef struct program_t
   template_map_t templates;
   method_sources_map_t method_sources;
   ast_ptr_set_t local_methods;
+  ast_ptr_set_t deferred_body_entities;
   ast_ptr_set_t simplified_entities;
   member_simplify_map_t member_simplified;
   member_simplifying_frame_t* member_simplifying;
@@ -399,6 +456,12 @@ typedef struct program_t
   alpha_typeparam_t* alpha_typeparams;
   alpha_origin_map_t alpha_origins;
   typeparam_copies_map_t typeparam_copies;
+  typeparam_canon_map_t typeparam_canon;
+  uint64_t cap_canon_gen;
+  size_t cap_canon_suppress_depth;
+  ast_t* builtin_none;
+  bool builtin_none_checked;
+  ast_ptr_map_t effective_decls;
 
   // The origins of the anonymous definitions, and the counts that give
   // their ordinals.
@@ -459,6 +522,7 @@ program_t* program_create()
   template_map_init(&p->templates, 64);
   method_sources_map_init(&p->method_sources, 64);
   ast_ptr_set_init(&p->local_methods, 64);
+  ast_ptr_set_init(&p->deferred_body_entities, 16);
   ast_ptr_set_init(&p->simplified_entities, 32);
   member_simplify_map_init(&p->member_simplified, 64);
   p->member_simplifying = NULL;
@@ -476,6 +540,12 @@ program_t* program_create()
   p->alpha_typeparams = NULL;
   alpha_origin_map_init(&p->alpha_origins, 16);
   typeparam_copies_map_init(&p->typeparam_copies, 16);
+  typeparam_canon_map_init(&p->typeparam_canon, 64);
+  p->cap_canon_gen = 0;
+  p->cap_canon_suppress_depth = 0;
+  p->builtin_none = NULL;
+  p->builtin_none_checked = false;
+  ast_ptr_map_init(&p->effective_decls, 64);
   anon_map_init(&p->anon_keys, 16);
   anon_counts_init(&p->anon_counts, 16);
 
@@ -494,6 +564,7 @@ void program_free(program_t* program)
   template_map_destroy(&program->templates);
   method_sources_map_destroy(&program->method_sources);
   ast_ptr_set_destroy(&program->local_methods);
+  ast_ptr_set_destroy(&program->deferred_body_entities);
   ast_ptr_set_destroy(&program->simplified_entities);
   member_simplify_map_destroy(&program->member_simplified);
 
@@ -518,6 +589,8 @@ void program_free(program_t* program)
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
     alias_answer_map_destroy(&program->alias_answers[i]);
 
+  ast_ptr_map_destroy(&program->effective_decls);
+  typeparam_canon_map_destroy(&program->typeparam_canon);
   typeparam_copies_map_destroy(&program->typeparam_copies);
   alpha_origin_map_destroy(&program->alpha_origins);
 
@@ -1205,6 +1278,18 @@ static method_source_t* make_method_source(ast_t* entry, ast_t* member,
 }
 
 
+static void invalidate_effective_decl(program_t* p, ast_t* method)
+{
+  ast_ptr_pair_t ekey;
+  ekey.key = method;
+  ekey.val = NULL;
+  ast_ptr_pair_t* eprev = ast_ptr_map_remove(&p->effective_decls, &ekey);
+
+  if(eprev != NULL)
+    ast_ptr_pair_free(eprev);
+}
+
+
 void program_set_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
   ast_t* member, bool body)
 {
@@ -1212,16 +1297,20 @@ void program_set_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
   method_sources_t* e = POOL_ALLOC(method_sources_t);
   e->method = method;
   e->sources = make_method_source(entry, member, body);
+  e->deferred_clash = false;
   method_sources_t* prev = method_sources_map_put(&p->method_sources, e);
 
   if(prev != NULL)
     method_sources_free(prev);
+
+  invalidate_effective_decl(p, method);
 }
 
 
 void program_add_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
   ast_t* member, bool body)
 {
+  program_t* p = program_of(anchor);
   method_source_t* s = program_method_sources(anchor, method);
   pony_assert(s != NULL);
 
@@ -1229,6 +1318,7 @@ void program_add_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
     s = s->next;
 
   s->next = make_method_source(entry, member, body);
+  invalidate_effective_decl(p, method);
 }
 
 
@@ -1253,6 +1343,59 @@ void program_remove_method_sources(ast_t* anchor, ast_t* method)
 
   if(prev != NULL)
     method_sources_free(prev);
+
+  invalidate_effective_decl(p, method);
+}
+
+
+void program_set_method_deferred_clash(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  method_sources_t key;
+  key.method = method;
+  size_t index = HASHMAP_UNKNOWN;
+  method_sources_t* e = method_sources_map_get(&p->method_sources, &key,
+    &index);
+  pony_assert(e != NULL);
+  e->deferred_clash = true;
+}
+
+
+bool program_method_has_deferred_clash(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  method_sources_t key;
+  key.method = method;
+  size_t index = HASHMAP_UNKNOWN;
+  method_sources_t* e = method_sources_map_get(&p->method_sources, &key,
+    &index);
+  return (e != NULL) && e->deferred_clash;
+}
+
+
+void program_set_entity_bodies_deferred(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  ast_ptr_entry_t key;
+  key.node = entity;
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(ast_ptr_set_get(&p->deferred_body_entities, &key, &index) != NULL)
+    return;
+
+  ast_ptr_entry_t* e = POOL_ALLOC(ast_ptr_entry_t);
+  e->node = entity;
+  ast_ptr_set_putindex(&p->deferred_body_entities, e, index);
+}
+
+
+bool program_entity_bodies_deferred(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  ast_ptr_entry_t key;
+  key.node = entity;
+  size_t index = HASHMAP_UNKNOWN;
+  return ast_ptr_set_get(&p->deferred_body_entities, &key, &index) != NULL;
 }
 
 
@@ -2068,4 +2211,238 @@ ast_t* program_literal_ifdef(ast_t* def)
 {
   anon_entry_t* e = find_anon_entry(def);
   return (e != NULL) ? e->literal_ifdef : NULL;
+}
+
+
+static ast_t* typeparam_program(ast_t* tp)
+{
+  if(tp == NULL)
+    return NULL;
+
+  ast_t* program = ast_nearest(tp, TK_PROGRAM);
+
+  if(program != NULL)
+    return program;
+
+  if((ast_data(tp) == tp) && (ast_parent(tp) == NULL))
+  {
+    program = ast_scope_parent(tp);
+
+    if((program != NULL) && (ast_id(program) == TK_PROGRAM))
+      return program;
+  }
+
+  return NULL;
+}
+
+
+bool program_get_typeparam_canon(ast_t* tp, uint8_t* out_capset)
+{
+  ast_t* program = typeparam_program(tp);
+
+  if(program == NULL)
+    return false;
+
+  program_t* p = (program_t*)ast_data(program);
+  typeparam_canon_entry_t key;
+  key.tp = tp;
+  key.capset = 0;
+  size_t i = HASHMAP_UNKNOWN;
+  typeparam_canon_entry_t* e = typeparam_canon_map_get(&p->typeparam_canon,
+    &key, &i);
+
+  if(e == NULL)
+    return false;
+
+  if(out_capset != NULL)
+    *out_capset = e->capset;
+
+  return true;
+}
+
+
+void program_set_typeparam_canon(ast_t* tp, uint8_t capset)
+{
+  ast_t* program = typeparam_program(tp);
+
+  if(program == NULL)
+    return;
+
+  program_t* p = (program_t*)ast_data(program);
+  typeparam_canon_entry_t key;
+  key.tp = tp;
+  key.capset = capset;
+  size_t i = HASHMAP_UNKNOWN;
+  typeparam_canon_entry_t* e = typeparam_canon_map_get(&p->typeparam_canon,
+    &key, &i);
+
+  if(e != NULL)
+  {
+    if(e->capset != capset)
+    {
+      e->capset = capset;
+      p->cap_canon_gen++;
+    }
+
+    return;
+  }
+
+  e = POOL_ALLOC(typeparam_canon_entry_t);
+  e->tp = tp;
+  e->capset = capset;
+  typeparam_canon_map_putindex(&p->typeparam_canon, e, i);
+  p->cap_canon_gen++;
+}
+
+
+void program_clear_typeparam_canon(ast_t* tp)
+{
+  ast_t* program = typeparam_program(tp);
+
+  if(program == NULL)
+    return;
+
+  program_t* p = (program_t*)ast_data(program);
+  typeparam_canon_entry_t key;
+  key.tp = tp;
+  key.capset = 0;
+  typeparam_canon_entry_t* prev =
+    typeparam_canon_map_remove(&p->typeparam_canon, &key);
+
+  if(prev != NULL)
+  {
+    typeparam_canon_free(prev);
+    p->cap_canon_gen++;
+  }
+}
+
+
+uint64_t program_cap_canon_gen(ast_t* anchor)
+{
+  ast_t* program = typeparam_program(anchor);
+
+  if(program == NULL)
+    return 0;
+
+  program_t* p = (program_t*)ast_data(program);
+  return p->cap_canon_gen;
+}
+
+
+ast_t* program_builtin_none(ast_t* anchor)
+{
+  ast_t* program = typeparam_program(anchor);
+
+  if(program == NULL)
+    return NULL;
+
+  program_t* p = (program_t*)ast_data(program);
+
+  if(p->builtin_none_checked)
+    return p->builtin_none;
+
+  for(ast_t* mod = ast_child(program); mod != NULL; mod = ast_sibling(mod))
+  {
+    if((ast_id(mod) != TK_MODULE) || (module_load_index(mod) != 0))
+      continue;
+
+    p->builtin_none_checked = true;
+
+    for(ast_t* file = ast_child(mod); file != NULL; file = ast_sibling(file))
+    {
+      if(ast_id(file) != TK_FILE)
+        continue;
+
+      for(ast_t* ent = ast_child(file); ent != NULL; ent = ast_sibling(ent))
+      {
+        if((ast_id(ent) == TK_PRIMITIVE) &&
+          (strcmp(ast_name(ast_child(ent)), "None") == 0))
+        {
+          p->builtin_none = ent;
+          return ent;
+        }
+      }
+    }
+
+    break;
+  }
+
+  return NULL;
+}
+
+
+void program_push_suppress_cap_canon(ast_t* anchor)
+{
+  ast_t* program = typeparam_program(anchor);
+
+  if(program == NULL)
+    return;
+
+  program_t* p = (program_t*)ast_data(program);
+  p->cap_canon_suppress_depth++;
+}
+
+
+void program_pop_suppress_cap_canon(ast_t* anchor)
+{
+  ast_t* program = typeparam_program(anchor);
+
+  if(program == NULL)
+    return;
+
+  program_t* p = (program_t*)ast_data(program);
+  pony_assert(p->cap_canon_suppress_depth > 0);
+  p->cap_canon_suppress_depth--;
+}
+
+
+bool program_is_cap_canon_suppressed(ast_t* anchor)
+{
+  ast_t* program = typeparam_program(anchor);
+
+  if(program == NULL)
+    return false;
+
+  program_t* p = (program_t*)ast_data(program);
+  return p->cap_canon_suppress_depth > 0;
+}
+
+
+ast_t* program_effective_decl(ast_t* anchor, ast_t* method)
+{
+  if((anchor == NULL) || (method == NULL))
+    return NULL;
+
+  program_t* p = program_of(anchor);
+  ast_ptr_pair_t key;
+  key.key = method;
+  key.val = NULL;
+  size_t i = HASHMAP_UNKNOWN;
+  ast_ptr_pair_t* e = ast_ptr_map_get(&p->effective_decls, &key, &i);
+  return (e == NULL) ? NULL : e->val;
+}
+
+
+void program_set_effective_decl(ast_t* anchor, ast_t* method, ast_t* decl)
+{
+  if((anchor == NULL) || (method == NULL) || (decl == NULL))
+    return;
+
+  program_t* p = program_of(anchor);
+  ast_ptr_pair_t key;
+  key.key = method;
+  key.val = decl;
+  size_t i = HASHMAP_UNKNOWN;
+  ast_ptr_pair_t* e = ast_ptr_map_get(&p->effective_decls, &key, &i);
+
+  if(e != NULL)
+  {
+    e->val = decl;
+    return;
+  }
+
+  e = POOL_ALLOC(ast_ptr_pair_t);
+  e->key = method;
+  e->val = decl;
+  ast_ptr_map_putindex(&p->effective_decls, e, i);
 }

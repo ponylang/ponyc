@@ -1161,6 +1161,45 @@ TEST_F(ChainTest, Chain_WeakenedCapLeavesIftypeIsNotTypeParamAlias)
     "function body isn't the result type");
 }
 
+TEST_F(ChainTest, Chain_WeakenedCapBoundBeforeIftypeLeavesIftype)
+{
+  const char* ok_src =
+    "class C\n"
+    "  fun iso i() => None\n"
+    "  fun trn t() => None\n"
+    "class T\n"
+    "  fun iso_method[A: C iso, B: C #any](x: A): (C tag | None) =>\n"
+    "    let a = (consume x).>i()\n"
+    "    let y = iftype A <: B then a else None end\n"
+    "    y\n"
+    "  fun trn_method[A: C trn, B: C #any](x: A): (C box | None) =>\n"
+    "    let a = (consume x).>t()\n"
+    "    let y = iftype A <: B then a else None end\n"
+    "    y\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class C\n"
+    "  fun iso i() => None\n"
+    "  fun trn t() => None\n"
+    "class T\n"
+    "  fun iso_method[A: C iso, B: C #any](x: A): (B! | None) =>\n"
+    "    let a = (consume x).>i()\n"
+    "    let y = iftype A <: B then a else None end\n"
+    "    y\n"
+    "  fun trn_method[A: C trn, B: C #any](x: A): (B! | None) =>\n"
+    "    let a = (consume x).>t()\n"
+    "    let y = iftype A <: B then a else None end\n"
+    "    y\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(bad_src,
+    "function body isn't the result type",
+    "function body isn't the result type");
+}
+
 TEST_F(ChainTest, Chain_WeakenedTypeParamCaptured)
 {
   const char* src =

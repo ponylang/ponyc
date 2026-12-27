@@ -306,9 +306,6 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
   // Change to a typeparamref.
   bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
 
-  if(ast_id(cap) != TK_NONE)
-    ast_setflag(cap, AST_FLAG_WRITTEN_CAP);
-
   REPLACE(astp,
     NODE(TK_TYPEPARAMREF,
       TREE(id)
@@ -334,6 +331,43 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
     def = parent;
 
   ast_setdata(*astp, def);
+
+  ast_t* cap_node = ast_childidx(*astp, 1);
+  ast_t* eph_node = ast_childidx(*astp, 2);
+
+  if(ast_id(eph_node) == TK_EPHEMERAL)
+    ast_setflag(eph_node, AST_FLAG_WRITTEN_EPHEMERAL);
+
+  if(ast_id(cap_node) != TK_NONE)
+  {
+    if(!is_cap_set(ast_id(cap_node)))
+    {
+      token_id written_cap = ast_id(cap_node);
+      token_id written_eph = ast_id(eph_node);
+      bool had_hat = (written_eph == TK_EPHEMERAL);
+
+      ast_setid(cap_node, TK_NONE);
+      ast_setid(eph_node, TK_NONE);
+
+      token_id c_cap = written_cap;
+      token_id c_eph = written_eph;
+
+      if(!is_alias_body_typeparam(*astp, def))
+        cap_resolve_concrete_modifier(&c_cap, &c_eph);
+
+      type_convert(*astp, CAPENTRY_ALIAS, c_cap, c_cap, TK_NONE, TK_NONE,
+        cap_node);
+      type_set_eph(*astp, c_eph);
+
+      ast_setflag(ast_childidx(*astp, 1), AST_FLAG_WRITTEN_CAP);
+
+      if(had_hat)
+        ast_setflag(type_eph_node(*astp), AST_FLAG_WRITTEN_EPHEMERAL);
+    } else {
+      ast_setflag(cap_node, AST_FLAG_WRITTEN_CAP);
+    }
+  }
+
   return true;
 }
 
@@ -375,6 +409,9 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
   ast_t* ast = *astp;
   AST_GET_CHILDREN(ast, mod_id, id, typeargs, cap, eph);
   AST_GET_CHILDREN(def, def_id, typeparams);
+
+  if(ast_id(eph) == TK_EPHEMERAL)
+    ast_setflag(eph, AST_FLAG_WRITTEN_EPHEMERAL);
 
   set_default_cap(ast, def);
 
@@ -972,7 +1009,8 @@ static ast_t* unresolved_param(pass_opt_t* opt, ast_t* written, ast_t* param)
 // Returns NULL after reporting an error.
 static ast_t* expand_written(expansion_t* e, ast_t* written)
 {
-  if(ast_id(written) == TK_TYPEPARAMREF)
+  if((ast_id(written) == TK_TYPEPARAMREF) &&
+    !ast_checkflag(ast_childidx(written, 1), AST_FLAG_WRITTEN_CAP))
     return unresolved_param(e->opt, written, written);
 
   e->written = written;

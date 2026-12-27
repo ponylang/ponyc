@@ -2,6 +2,7 @@
 #include "assemble.h"
 #include "cap.h"
 #include "compattype.h"
+#include "guard.h"
 #include "type_assume.h"
 #include "reify.h"
 #include "typealias.h"
@@ -34,8 +35,66 @@ static bool tuple_elem_add(recovery_t* state, recovery_t elem)
   return true;
 }
 
-static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
+static ast_t* alias_single_core(ast_t* type, bool keep_ephemeral)
 {
+  if((ast_id(type) == TK_TYPEPARAMREF) && !cap_series_empty(type) &&
+    !cap_series_ends_in_view(type) && cap_series_has_conversion(type))
+  {
+    token_id orig_cap = cap_series_last_conversion_result(type);
+    token_id orig_eph = type_eph(type);
+    bool keeps_eph = cap_series_conversion_keeps_eph(type);
+
+    if((orig_cap != TK_NONE) && !is_cap_set(orig_cap) &&
+      (!keeps_eph || (orig_eph == TK_EPHEMERAL)))
+    {
+      token_id c_cap = orig_cap;
+      token_id c_eph = orig_eph;
+
+      if(c_eph == TK_EPHEMERAL)
+      {
+        if(!keep_ephemeral)
+          c_eph = TK_NONE;
+      } else if((c_cap == TK_ISO) || (c_cap == TK_TRN)) {
+        // Defer folding `iso!`/`trn!` on a type alias's own type parameters
+        // so forwarding aliases (`type Wrap[Z] is DefaultIsoBang[Z]`) keep the
+        // pre-alias capability for bare-type rejection at use sites.
+        ast_t* def = (ast_t*)ast_data(type);
+        bool is_alias_tp = (def != NULL) && (ast_id(def) == TK_TYPEPARAM) &&
+          (ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM) ||
+            ((ast_parent(def) != NULL) &&
+              (ast_parent(ast_parent(def)) != NULL) &&
+              (ast_id(ast_parent(ast_parent(def))) == TK_TYPE)));
+
+        if(is_alias_tp && cap_series_written_result(type, NULL, NULL))
+        {
+          if(orig_eph == TK_ALIASED)
+            return type;
+
+          ast_t* dup = ast_dup(type);
+          type_set_eph(dup, TK_ALIASED);
+          return dup;
+        }
+
+        c_cap = (c_cap == TK_ISO) ? TK_TAG : TK_BOX;
+        c_eph = TK_NONE;
+      } else if(!keep_ephemeral) {
+        c_eph = TK_NONE;
+      }
+
+      if((c_cap == orig_cap) && (c_eph == orig_eph))
+        return type;
+
+      ast_t* dup = ast_dup(type);
+
+      if((c_cap != orig_cap) || keeps_eph)
+        type_convert(dup, CAPENTRY_ALIAS, c_cap, c_cap, TK_NONE, TK_NONE, dup);
+
+      type_set_eph(dup, c_eph);
+      typeparam_canonicalize_explicit_cap(dup, dup);
+      return dup;
+    }
+  }
+
   cap_eph_op_t op = keep_ephemeral ? CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS;
 
   if(cap_series_needs_eph_op(type, op))
@@ -77,8 +136,62 @@ static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
   return NULL;
 }
 
+static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
+{
+  ast_t* res = alias_single_core(type, keep_ephemeral);
+
+  if((res != NULL) && !keep_ephemeral &&
+    ast_checkflag(type_eph_node(res), AST_FLAG_WRITTEN_EPHEMERAL))
+  {
+    if(res == type)
+      res = ast_dup(type);
+
+    ast_clearflag(type_eph_node(res), AST_FLAG_WRITTEN_EPHEMERAL);
+  }
+
+  return res;
+}
+
+static void bare_deferred_clear(bare_deferred_info_t* info)
+{
+  if(info != NULL)
+  {
+    info->name = NULL;
+    info->cap = TK_NONE;
+    info->eph = TK_NONE;
+  }
+}
+
+static ast_t* finalize_converted_typeparamref(ast_t* type, token_id cap,
+  ast_t* pos, pass_opt_t* opt, bool check_bare,
+  bare_deferred_info_t* bare_deferred)
+{
+  if(!cap_tracks_eph(cap))
+    type_set_eph(type, TK_NONE);
+
+  typeparam_canonicalize_explicit_cap(type, pos);
+
+  if(check_bare && type_has_deferred_bare_leaves(type, opt))
+  {
+    if(bare_deferred != NULL)
+    {
+      bare_deferred->name = ast_name(ast_child(type));
+      bare_deferred->cap = cap;
+      bare_deferred->eph = TK_NONE;
+      cap_series_last_conversion_resolved(type, &bare_deferred->cap,
+        &bare_deferred->eph);
+    }
+
+    ast_free_unattached(type);
+    return NULL;
+  }
+
+  return type;
+}
+
 static ast_t* recover_single(ast_t* type, token_id rcap,
-  recovery_t* tuple_elem_recover, ast_t* pos)
+  recovery_t* tuple_elem_recover, ast_t* pos, pass_opt_t* opt,
+  bool check_bare, bare_deferred_info_t* bare_deferred)
 {
   token_id tcap = type_cap(type);
   token_id written_rcap = rcap;
@@ -113,6 +226,21 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
       // as ephemeral to allow direct recovery to iso or trn.
       if(rcap == TK_NONE)
         rcap = TK_ISO;
+
+      // Lifting `ref` or `trn` to `iso^` or `trn^` on a type parameter that
+      // can instantiate to a tuple is unsound because tuple elements may alias
+      // each other.
+      if((ast_id(type) == TK_TYPEPARAMREF) &&
+        ((rcap == TK_ISO) || (rcap == TK_TRN)) &&
+        type_can_be_tuple(type, opt))
+      {
+        ast_t* def = (ast_t*)ast_data(type);
+        ast_t* con = (def != NULL) ? ast_childidx(def, 1) : NULL;
+
+        if((opt == NULL) || (con == NULL) || (ast_id(con) == TK_NONE) ||
+          !guard_constraint_unsatisfiable(con, opt))
+          return NULL;
+      }
 
       // A trn recovered as trn^ counts as a lift too: another element can
       // hold it.
@@ -215,6 +343,10 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
   if(rec_eph)
     type_set_eph(type, TK_EPHEMERAL);
 
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return finalize_converted_typeparamref(type, rcap, pos, opt, check_bare,
+      bare_deferred);
+
   return type;
 }
 
@@ -248,7 +380,7 @@ static void consume_before_convert(ast_t* type, ast_t* pos)
 }
 
 static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
-  ast_t* pos)
+  ast_t* pos, pass_opt_t* opt, bare_deferred_info_t* bare_deferred)
 {
   type = ast_dup(type);
   token_id tcap = type_cap(type);
@@ -317,9 +449,12 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
       return type;
 
     if(teph == TK_NONE)
-      type_set_eph(type, TK_EPHEMERAL);
-    else if((teph == TK_ALIASED) && (ccap == TK_ALIASED))
+    {
+      if(!type_is_non_tracking_eph_leaf(type))
+        type_set_eph(type, TK_EPHEMERAL);
+    } else if((teph == TK_ALIASED) && (ccap == TK_ALIASED)) {
       type_set_eph(type, TK_NONE);
+    }
 
     return type;
   }
@@ -336,6 +471,11 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
 
   pony_assert(pos != NULL);
   type_convert(type, CAPENTRY_CONSUME, ccap, ccap, TK_NONE, teph, pos);
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return finalize_converted_typeparamref(type, ccap, pos, opt, true,
+      bare_deferred);
+
   return type;
 }
 
@@ -858,7 +998,18 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
         alias_impl(unfolded, keep_ephemeral, elements, opt) : NULL;
 
       if((result != NULL) && (result == unfolded))
+      {
+        // Unfolding to a single type parameter is strictly simpler and drops
+        // the alias wrapper so recursive-alias step resolution sees the
+        // underlying parameter.
+        if(ast_id(unfolded) == TK_TYPEPARAMREF)
+        {
+          unfold_scope_end();
+          return unfolded;
+        }
+
         result = type;
+      }
 
       ast_free_unattached(unfolded);
       unfold_scope_end();
@@ -1185,12 +1336,14 @@ static bool arrow_maybe_unique_ephemeral(ast_t* type,
 // `type`, the right side of a viewpoint, with `cap` recorded as a consume and
 // every arrow dropped. Doesn't check that the value can be consumed to `cap`:
 // the caller must check that against the whole viewpoint.
-static ast_t* consume_view_target(ast_t* type, token_id cap, ast_t* pos)
+static ast_t* consume_view_target(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt, bare_deferred_info_t* bare_deferred)
 {
   switch(ast_id(type))
   {
     case TK_ARROW:
-      return consume_view_target(ast_childidx(type, 1), cap, pos);
+      return consume_view_target(ast_childidx(type, 1), cap, pos, opt,
+        bare_deferred);
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
@@ -1200,6 +1353,19 @@ static ast_t* consume_view_target(ast_t* type, token_id cap, ast_t* pos)
       pony_assert(pos != NULL);
       consume_before_convert(r_type, pos);
       type_convert(r_type, CAPENTRY_CONSUME, cap, cap, TK_NONE, eph, pos);
+
+      if(ast_id(r_type) == TK_TYPEPARAMREF)
+      {
+        if(cap_tracks_eph(cap) && !is_cap_set(cap))
+          type_set_eph(r_type, TK_EPHEMERAL);
+
+        return finalize_converted_typeparamref(r_type, cap, pos, opt, true,
+          bare_deferred);
+      }
+
+      if(!cap_tracks_eph(cap))
+        type_set_eph(r_type, TK_NONE);
+
       return r_type;
     }
 
@@ -1258,13 +1424,15 @@ static bool arrow_caps_consume_to(ast_t* consumed, token_id cap,
 }
 
 static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
-  elements_t* elements, ast_t* pos, pass_opt_t* opt);
+  elements_t* elements, ast_t* pos, pass_opt_t* opt,
+  bare_deferred_info_t* bare_deferred);
 
 // Consume an arrow without whole-type steps: check it against `rule`, then
 // record the consume on the whole arrow when its left side can be iso or trn,
 // or on its right side otherwise.
 static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
-  eph_rule_t rule, elements_t* elements, ast_t* pos, pass_opt_t* opt)
+  eph_rule_t rule, elements_t* elements, ast_t* pos, pass_opt_t* opt,
+  bare_deferred_info_t* bare_deferred)
 {
   bool allow_ephemeral = (rule == EPH_KEEP);
   AST_GET_CHILDREN(type, left, right);
@@ -1314,7 +1482,7 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   alias_memo_t* found = elements->found;
   elements->found = NULL;
   ast_t* r_right = consume_type_rule(right, to_cap ? TK_NONE : cap,
-    right_rule, elements, pos, opt);
+    right_rule, elements, pos, opt, bare_deferred);
   alias_memo_free(elements->found);
   elements->found = found;
 
@@ -1363,7 +1531,8 @@ bool add_member_copy(alias_memo_t** added, ast_t* member, token_id kind,
 // from such an alias. `in_alias` is whether `type` was reached through one.
 static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
   alias_memo_t* seen, alias_memo_t** added, bool in_alias, token_id cap,
-  eph_rule_t rule, elements_t* elements, ast_t* pos, pass_opt_t* opt)
+  eph_rule_t rule, elements_t* elements, ast_t* pos, pass_opt_t* opt,
+  bare_deferred_info_t* bare_deferred)
 {
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
@@ -1401,11 +1570,13 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
         ast_list_append(r_type, last, consumed);
     } else if(nests && !(counts && elements->keep)) {
       ok = consume_members(member, r_type, last, seen, added,
-        in_alias || (member != child), cap, rule, elements, pos, opt);
+        in_alias || (member != child), cap, rule, elements, pos, opt,
+        bare_deferred);
     } else if(nests || !in_alias || add_member_copy(added, member,
       ast_id(r_type), *last))
     {
-      consumed = consume_type_rule(member, cap, rule, elements, pos, opt);
+      consumed = consume_type_rule(member, cap, rule, elements, pos, opt,
+        bare_deferred);
 
       // If `consumed` is `member`, the code below adds it to `r_type` or frees
       // it, so don't free it again.
@@ -1449,7 +1620,8 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
 }
 
 static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
-  elements_t* elements, ast_t* pos, pass_opt_t* opt)
+  elements_t* elements, ast_t* pos, pass_opt_t* opt,
+  bare_deferred_info_t* bare_deferred)
 {
   bool allow_ephemeral = (rule == EPH_KEEP);
 
@@ -1471,7 +1643,7 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
       alias_memo_t* added = NULL;
       ast_t* last = NULL;
       bool ok = consume_members(type, r_type, &last, seen, &added, false, cap,
-        rule, elements, pos, opt);
+        rule, elements, pos, opt, bare_deferred);
       alias_memo_free(seen);
       alias_memo_free(added);
 
@@ -1496,7 +1668,8 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 
         if(!find_element(elements, child, &r_right))
           r_right = record_element(elements, child,
-            consume_type_rule(child, cap, rule, elements, pos, opt));
+            consume_type_rule(child, cap, rule, elements, pos, opt,
+              bare_deferred));
 
         if(r_right == NULL)
         {
@@ -1513,7 +1686,7 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return consume_single(type, cap, rule, pos);
+      return consume_single(type, cap, rule, pos, opt, bare_deferred);
 
     case TK_TYPEALIASREF:
     {
@@ -1526,7 +1699,8 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
       unfold_scope_begin();
       ast_t* unfolded = typealias_unfold(type);
       ast_t* result = (unfolded != NULL) ?
-        consume_type_rule(unfolded, cap, rule, elements, pos, opt) : NULL;
+        consume_type_rule(unfolded, cap, rule, elements, pos, opt,
+          bare_deferred) : NULL;
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -1559,7 +1733,7 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
           (pos != NULL) ? pos : type, opt);
       } else {
         consumed = consume_unmodified_arrow(type, cap, rule, elements, pos,
-          opt);
+          opt, bare_deferred);
 
         if(consumed == NULL)
           return NULL;
@@ -1581,7 +1755,7 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 
       // A value consumed to a fixed capability doesn't depend on the
       // viewpoint: T->String ref consumed to box is String box for every T.
-      return consume_view_target(right, cap, pos);
+      return consume_view_target(right, cap, pos, opt, bare_deferred);
     }
 
     case TK_FUNTYPE:
@@ -1597,13 +1771,19 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 }
 
 static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
-  ast_t* pos, pass_opt_t* opt)
+  ast_t* pos, pass_opt_t* opt, bare_deferred_info_t* bare_deferred)
 {
   elements_t elements = elements_start();
-  ast_t* consumed = consume_type_rule(type, cap, rule, &elements, pos, opt);
+  ast_t* consumed = consume_type_rule(type, cap, rule, &elements, pos, opt,
+    bare_deferred);
 
   if(elements_restart(&elements))
-    consumed = consume_type_rule(type, cap, rule, &elements, pos, opt);
+  {
+    bare_deferred_clear(bare_deferred);
+
+    consumed = consume_type_rule(type, cap, rule, &elements, pos, opt,
+      bare_deferred);
+  }
 
   elements_finish(&elements);
   return consumed;
@@ -1611,21 +1791,28 @@ static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
 
 // consume_whole_type for a type that has to hold a value.
 static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
-  ast_t* pos, pass_opt_t* opt)
+  ast_t* pos, pass_opt_t* opt, bare_deferred_info_t* bare_deferred)
 {
+  bare_deferred_info_t local_bare = { NULL, TK_NONE, TK_NONE };
+  bare_deferred_info_t* out = (bare_deferred != NULL) ? bare_deferred :
+    &local_bare;
+
   // Folding compares every two members of a union, and it's needed only when a
   // member can't hold a value.
-  ast_t* consumed = consume_whole_type(type, cap, rule, pos, opt);
+  ast_t* consumed = consume_whole_type(type, cap, rule, pos, opt, out);
 
   if(consumed != NULL)
     return consumed;
+
+  if(out->name != NULL)
+    return NULL;
 
   ast_t* folded = fold_as_value(type, opt);
 
   if(folded == type)
     return NULL;
 
-  consumed = consume_whole_type(folded, cap, rule, pos, opt);
+  consumed = consume_whole_type(folded, cap, rule, pos, opt, out);
 
   if(consumed != folded)
     ast_free_unattached(folded);
@@ -1633,18 +1820,28 @@ static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
   return consumed;
 }
 
+ast_t* consume_type_checked(ast_t* type, token_id cap, bool allow_ephemeral,
+  ast_t* pos, pass_opt_t* opt, bare_deferred_info_t* bare_deferred)
+{
+  bare_deferred_clear(bare_deferred);
+
+  if(allow_ephemeral)
+    return consume_whole_type(type, cap, EPH_KEEP, pos, opt, bare_deferred);
+
+  return consume_value_type(type, cap, EPH_DENY_UNIQUE, pos, opt,
+    bare_deferred);
+}
+
 ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt)
 {
-  if(allow_ephemeral)
-    return consume_whole_type(type, cap, EPH_KEEP, pos, opt);
-
-  return consume_value_type(type, cap, EPH_DENY_UNIQUE, pos, opt);
+  return consume_type_checked(type, cap, allow_ephemeral, pos, opt, NULL);
 }
 
 ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt)
 {
-  return consume_value_type(type, TK_NONE, EPH_DENY_MAYBE_UNIQUE, NULL, opt);
+  return consume_value_type(type, TK_NONE, EPH_DENY_MAYBE_UNIQUE, NULL, opt,
+    NULL);
 }
 
 static void note_star_typeparam_walk(errorframe_t* frame, ast_t* pos,
@@ -1731,10 +1928,12 @@ bool is_binding_type_maybe_unique_only(ast_t* type, pass_opt_t* opt)
 }
 
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
-  pass_opt_t* opt, recovery_t* tuple_elem_recover);
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, bool check_bare,
+  bare_deferred_info_t* bare_deferred);
 
 static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
-  pass_opt_t* opt, recovery_t* tuple_elem_recover)
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, bool check_bare,
+  bare_deferred_info_t* bare_deferred)
 {
   switch(ast_id(type))
   {
@@ -1755,7 +1954,7 @@ static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
   while(child != NULL)
   {
     ast_t* r_right = recover_type_inner(child, cap, pos, opt,
-      tuple_elem_recover);
+      tuple_elem_recover, check_bare, bare_deferred);
 
     if(r_right == NULL)
     {
@@ -1771,26 +1970,31 @@ static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
 }
 
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
-  pass_opt_t* opt, recovery_t* tuple_elem_recover)
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, bool check_bare,
+  bare_deferred_info_t* bare_deferred)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-      return recover_complex(type, cap, pos, opt, tuple_elem_recover);
+      return recover_complex(type, cap, pos, opt, tuple_elem_recover,
+        check_bare, bare_deferred);
 
     case TK_TUPLETYPE:
     {
       if(tuple_elem_recover)
-        return recover_complex(type, cap, pos, opt, tuple_elem_recover);
+        return recover_complex(type, cap, pos, opt, tuple_elem_recover,
+          check_bare, bare_deferred);
 
       recovery_t elem_recover = RECOVERY_NONE;
-      return recover_complex(type, cap, pos, opt, &elem_recover);
+      return recover_complex(type, cap, pos, opt, &elem_recover,
+        check_bare, bare_deferred);
     }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return recover_single(type, cap, tuple_elem_recover, pos);
+      return recover_single(type, cap, tuple_elem_recover, pos, opt,
+        check_bare, bare_deferred);
 
     case TK_TYPEALIASREF:
     {
@@ -1800,7 +2004,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
         return NULL;
 
       ast_t* result = recover_type_inner(unfolded, cap, pos, opt,
-        tuple_elem_recover);
+        tuple_elem_recover, check_bare, bare_deferred);
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -1824,16 +2028,18 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
         if(bound == NULL)
           return NULL;
 
+        bool keep_sendable = ((cap == TK_NONE) || (cap == TK_ISO)) &&
+          sendable(type, opt);
         ast_t* r_bound = recover_type_inner(bound, cap, pos, opt,
-          tuple_elem_recover);
+          tuple_elem_recover, !keep_sendable && check_bare,
+          keep_sendable ? NULL : bare_deferred);
 
         if(r_bound != bound)
           ast_free_unattached(bound);
 
         // When the bound recovers, a sendable arrow under a bare or iso
         // recover stays as it is: a tag can't become an iso.
-        if((r_bound != NULL) && ((cap == TK_NONE) || (cap == TK_ISO)) &&
-          sendable(type, opt))
+        if((r_bound != NULL) && keep_sendable)
         {
           ast_free_unattached(r_bound);
           return ast_dup(type);
@@ -1855,7 +2061,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       recovery_t state = (tuple_elem_recover != NULL) ?
         *tuple_elem_recover : RECOVERY_NONE;
       ast_t* r_upper = recover_type_inner(upper, cap, pos, opt,
-        (tuple_elem_recover != NULL) ? &state : NULL);
+        (tuple_elem_recover != NULL) ? &state : NULL, false, NULL);
 
       if(r_upper == NULL)
       {
@@ -1898,7 +2104,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
         right_recover = &scratch;
 
       ast_t* r_right = recover_type_inner(right, right_cap, pos, opt,
-        right_recover);
+        right_recover, check_bare, bare_deferred);
 
       if(r_right == NULL)
         return NULL;
@@ -1919,9 +2125,17 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
   return NULL;
 }
 
+ast_t* recover_type_checked(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt, bare_deferred_info_t* bare_deferred)
+{
+  bare_deferred_clear(bare_deferred);
+
+  return recover_type_inner(type, cap, pos, opt, NULL, true, bare_deferred);
+}
+
 ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt)
 {
-  return recover_type_inner(type, cap, pos, opt, NULL);
+  return recover_type_checked(type, cap, pos, opt, NULL);
 }
 
 // What a chain does to a receiver: `cap` and `eph` are the least capability
@@ -2135,10 +2349,21 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
     case TK_ISECTTYPE:
     {
       ast_t* c_type = ast_from(type, ast_id(type));
+      ast_t* last = NULL;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        ast_append(c_type, chain_convert(child, cap, pos));
+      {
+        ast_t* child_res = chain_convert(child, cap, pos);
+
+        if(child_res == NULL)
+        {
+          ast_free_unattached(c_type);
+          return NULL;
+        }
+
+        ast_list_append(c_type, &last, child_res);
+      }
 
       return c_type;
     }
@@ -2164,9 +2389,18 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
     default:
     {
       ast_t* c_type = ast_dup(type);
-      type_convert(c_type, CAPENTRY_CHAIN, cap, TK_NONE, TK_NONE,
-        type_eph(c_type), pos);
-      type_set_eph(c_type, TK_NONE);
+
+      if((ast_id(c_type) == TK_TYPEPARAMREF) && cap_tracks_eph(cap))
+      {
+        type_convert(c_type, CAPENTRY_ALIAS, cap, cap, TK_NONE, TK_NONE, pos);
+        type_set_eph(c_type, TK_NONE);
+        typeparam_canonicalize_explicit_cap(c_type, pos);
+      } else {
+        type_convert(c_type, CAPENTRY_CHAIN, cap, TK_NONE, TK_NONE,
+          type_eph(c_type), pos);
+        type_set_eph(c_type, TK_NONE);
+      }
+
       return c_type;
     }
   }

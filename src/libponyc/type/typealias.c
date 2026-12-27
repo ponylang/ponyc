@@ -2,7 +2,9 @@
 #include "viewpoint.h"
 #include "alias.h"
 #include "cap.h"
+#include "guard.h"
 #include "reify.h"
+#include "subtype.h"
 #include "typeparam.h"
 #include "../ast/id.h"
 #include "../ast/source.h"
@@ -98,7 +100,15 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       // `!` or a `^` in the body too.
       type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE, type_eph(type),
         pos);
-      type_set_eph(type, teph);
+
+      if(!is_bare_nominal(type) || !cap_compatible_with_bare(tcap))
+        type_set_eph(type, teph);
+
+      if(teph == TK_EPHEMERAL)
+        ast_setflag(type_eph_node(type), AST_FLAG_WRITTEN_EPHEMERAL);
+      else
+        ast_clearflag(type_eph_node(type), AST_FLAG_WRITTEN_EPHEMERAL);
+
       return;
 
     case TK_TYPEALIASREF:
@@ -540,11 +550,12 @@ typedef enum unfold_mode_t
 
 // The unfolds that the outermost unfold or scope in progress on this thread
 // has produced, keyed by reference, mode, whether the result is flat, whether
-// it keeps intersections (typealias_unfold_keep_isects) and whether it keeps
-// aliases in tuples as references (alias_keeping_elements). An unfold's result
-// depends only on those: a reification inside it compares a union member whose
-// unfold is in progress as written, and that gives the same answer as comparing
-// its unfold (same_member in reify.c).
+// it keeps intersections (typealias_unfold_keep_isects), whether it keeps
+// aliases in tuples as references (alias_keeping_elements), and the current
+// declared-constraint canonicalization suppression/generation state. An
+// unfold's result depends only on those: a reification inside it compares a
+// union member whose unfold is in progress as written, and that gives the same
+// answer as comparing its unfold (same_member in reify.c).
 typedef struct unfold_memo_entry_t
 {
   ast_t* ref;
@@ -552,6 +563,8 @@ typedef struct unfold_memo_entry_t
   bool flat;
   bool isects;
   bool elements;
+  bool canon_suppressed;
+  uint64_t canon_gen;
   size_t hash;
   ast_t* unfolded;
 } unfold_memo_entry_t;
@@ -565,7 +578,9 @@ static bool unfold_memo_cmp(unfold_memo_entry_t* a, unfold_memo_entry_t* b)
 {
   return (a->hash == b->hash) && (a->mode == b->mode) &&
     (a->flat == b->flat) && (a->isects == b->isects) &&
-    (a->elements == b->elements) && type_same_tree(a->ref, b->ref);
+    (a->elements == b->elements) &&
+    (a->canon_suppressed == b->canon_suppressed) &&
+    (a->canon_gen == b->canon_gen) && type_same_tree(a->ref, b->ref);
 }
 
 static void unfold_memo_free(unfold_memo_entry_t* e)
@@ -1315,13 +1330,18 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   // reaches it with other type arguments.
   unfold_enter();
 
+  ast_t* canon_anchor = (ast_data(typealiasref) != NULL) ?
+    (ast_t*)ast_data(typealiasref) : typealiasref;
   unfold_memo_entry_t key;
   key.ref = typealiasref;
   key.mode = mode;
   key.flat = flat;
   key.isects = keeping_isects;
   key.elements = alias_keeping_elements();
-  key.hash = type_tree_hash(typealiasref) + ((size_t)mode * 2) + flat;
+  key.canon_suppressed = program_is_cap_canon_suppressed(canon_anchor);
+  key.canon_gen = program_cap_canon_gen(canon_anchor);
+  key.hash = type_tree_hash(typealiasref) + ((size_t)mode * 2) + flat +
+    (key.canon_suppressed ? 8 : 0) + (size_t)(key.canon_gen * 17);
   size_t memo_index = HASHMAP_UNKNOWN;
   unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
     &memo_index);
@@ -1454,13 +1474,17 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   } else {
     while((mod_count > 0) && (r_alias != NULL))
     {
-      ast_t* modified = apply_modifier(r_alias, mods[--mod_count], NULL);
+      token_id mod = mods[--mod_count];
+      ast_t* modified = apply_modifier(r_alias, mod, NULL);
 
       if(modified != r_alias)
       {
         ast_free_unattached(r_alias);
         r_alias = modified;
       }
+
+      if((mod == TK_EPHEMERAL) && (r_alias != NULL))
+        type_mark_written_ephemeral(r_alias);
     }
   }
 
@@ -1486,7 +1510,9 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   // Recorded before the position stamps, which belong to this reference. With
   // no scope open, the memo ends with the outermost unfold, so that one isn't
   // recorded.
-  if(!retry_reduced && (unfold_depth > 1))
+  if(!retry_reduced && (unfold_depth > 1) &&
+    (program_cap_canon_gen(canon_anchor) == key.canon_gen) &&
+    (program_is_cap_canon_suppressed(canon_anchor) == key.canon_suppressed))
   {
     unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
     e->ref = ast_dup(typealiasref);
@@ -1494,6 +1520,8 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
     e->flat = flat;
     e->isects = key.isects;
     e->elements = key.elements;
+    e->canon_suppressed = key.canon_suppressed;
+    e->canon_gen = key.canon_gen;
     e->hash = key.hash;
     e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
     unfold_memo_map_put(&unfold_memo, e);
@@ -1583,7 +1611,9 @@ static bool unmodified(ast_t* type)
   {
     case TK_TYPEPARAMREF:
       return (ast_id(ast_childidx(type, 1)) == TK_NONE) &&
-        (ast_id(ast_childidx(type, 2)) == TK_NONE);
+        (ast_id(ast_childidx(type, 2)) == TK_NONE) &&
+        cap_series_empty(type) &&
+        !ast_checkflag(ast_childidx(type, 1), AST_FLAG_WRITTEN_CAP);
 
     case TK_TYPEALIASREF:
       return (ast_id(ast_childidx(type, 2)) == TK_NONE) &&
@@ -1873,19 +1903,21 @@ bool typealias_unfolding(ast_t* typealiasref)
   return unfolding_contains(typealiasref, SIZE_MAX);
 }
 
-// Visits the positions apply_cap_to_type writes a capability to.
-const char* typealias_cap_typeparam_name(ast_t* type)
+const char* typealias_cap_typeparam_name(ast_t* type, bool allow_alias_tp,
+  ast_t* alias_site)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
     {
       for(ast_t* child = ast_child(type);
         child != NULL;
         child = ast_sibling(child))
       {
-        const char* name = typealias_cap_typeparam_name(child);
+        const char* name = typealias_cap_typeparam_name(child, allow_alias_tp,
+          alias_site);
 
         if(name != NULL)
           return name;
@@ -1895,22 +1927,31 @@ const char* typealias_cap_typeparam_name(ast_t* type)
     }
 
     case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(allow_alias_tp && (def != NULL) &&
+        (ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM) ||
+          ((alias_site != NULL) && is_alias_body_typeparam(alias_site, def))))
+        return NULL;
+
       return ast_name(ast_child(type));
+    }
 
     case TK_ARROW:
-      return typealias_cap_typeparam_name(ast_childidx(type, 1));
+      return typealias_cap_typeparam_name(ast_childidx(type, 1),
+        allow_alias_tp, alias_site);
 
     case TK_TYPEALIASREF:
     {
       // An alias body names only the alias's own type parameters, so a
       // capability reaches a type parameter only inside a type argument
       // that the alias uses where the capability applies: not inside a
-      // nominal type's type arguments, a tuple, or the left side of an
-      // arrow, the positions apply_cap_to_type stops at. Unfolding instead
-      // would reach each nested alias once for every path to it.
+      // nominal type's type arguments or the left side of an arrow.
+      // Tuples are traversed elementwise. Unfolding instead would reach each
+      // nested alias once for every path to it.
       ast_t* def = (ast_t*)ast_data(type);
-      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_TUPLE |
-        ALIAS_PATH_ARROW_LEFT;
+      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
       size_t i = 0;
 
       for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
@@ -1919,7 +1960,8 @@ const char* typealias_cap_typeparam_name(ast_t* type)
         if(alias_paths_without(typealias_param_paths(def, i), blocking) == 0)
           continue;
 
-        const char* name = typealias_cap_typeparam_name(arg);
+        const char* name = typealias_cap_typeparam_name(arg, allow_alias_tp,
+          alias_site);
 
         if(name != NULL)
           return name;
@@ -1943,13 +1985,13 @@ alias_paths_t alias_paths_compose(alias_paths_t outer, alias_paths_t inner)
 
   for(int o = 0; o < ALIAS_PATH_KINDS; o++)
   {
-    if((outer & (1 << o)) == 0)
+    if((outer & (1U << o)) == 0)
       continue;
 
     for(int i = 0; i < ALIAS_PATH_KINDS; i++)
     {
-      if((inner & (1 << i)) != 0)
-        r |= (alias_paths_t)(1 << (o | i));
+      if((inner & (1U << i)) != 0)
+        r |= (alias_paths_t)(1U << (o | i));
     }
   }
 
@@ -1958,7 +2000,7 @@ alias_paths_t alias_paths_compose(alias_paths_t outer, alias_paths_t inner)
 
 alias_paths_t alias_paths_cross(alias_paths_t paths, int constructor)
 {
-  return alias_paths_compose(paths, (alias_paths_t)(1 << constructor));
+  return alias_paths_compose(paths, (alias_paths_t)(1U << constructor));
 }
 
 alias_paths_t alias_paths_without(alias_paths_t paths, int avoid)
@@ -1968,7 +2010,7 @@ alias_paths_t alias_paths_without(alias_paths_t paths, int avoid)
   for(int k = 0; k < ALIAS_PATH_KINDS; k++)
   {
     if((k & avoid) == 0)
-      r |= (alias_paths_t)(paths & (1 << k));
+      r |= (alias_paths_t)(paths & (1U << k));
   }
 
   return r;
@@ -1981,7 +2023,7 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need)
   for(int k = 0; k < ALIAS_PATH_KINDS; k++)
   {
     if((k & need) == need)
-      r |= (alias_paths_t)(paths & (1 << k));
+      r |= (alias_paths_t)(paths & (1U << k));
   }
 
   return r;
@@ -2173,21 +2215,29 @@ static bool walk_paths(paths_nodes_t* nodes, ast_t* type, alias_paths_t at,
       if(i == SIZE_MAX)
         return false;
 
+      bool ref_mod = !cap_series_empty(type) || (type_eph(type) != TK_NONE) ||
+        ast_checkflag(ast_childidx(type, 1), AST_FLAG_WRITTEN_CAP);
+      alias_paths_t hit = ref_mod ?
+        alias_paths_cross(at, ALIAS_PATH_MODIFIED) : at;
       alias_paths_t before = paths[i];
-      paths[i] |= at;
+      paths[i] |= hit;
       return paths[i] != before;
     }
 
     case TK_TYPEALIASREF:
     {
       ast_t* def = (ast_t*)ast_data(type);
+      bool ref_mod = (ast_id(ast_childidx(type, 2)) != TK_NONE) ||
+        (ast_id(ast_childidx(type, 3)) != TK_NONE);
+      alias_paths_t next_at = ref_mod ?
+        alias_paths_cross(at, ALIAS_PATH_MODIFIED) : at;
       bool changed = false;
       size_t j = 0;
 
       for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
         arg = ast_sibling(arg), j++)
       {
-        alias_paths_t through = alias_paths_compose(at,
+        alias_paths_t through = alias_paths_compose(next_at,
           paths_of(nodes, def, j));
         changed |= walk_paths(nodes, arg, through, typeparams, paths);
       }
@@ -2207,8 +2257,8 @@ static bool walk_paths(paths_nodes_t* nodes, ast_t* type, alias_paths_t at,
     {
       bool l = walk_paths(nodes, ast_child(type),
         alias_paths_cross(at, ALIAS_PATH_ARROW_LEFT), typeparams, paths);
-      bool r = walk_paths(nodes, ast_childidx(type, 1), at, typeparams,
-        paths);
+      bool r = walk_paths(nodes, ast_childidx(type, 1),
+        alias_paths_cross(at, ALIAS_PATH_MODIFIED), typeparams, paths);
       return l || r;
     }
 
@@ -2293,4 +2343,1021 @@ alias_paths_t typealias_param_paths(ast_t* def, size_t index)
   stack_free(&all);
   paths_nodes_destroy(&nodes);
   return r;
+}
+
+bool typealias_has_alias_typeparam(ast_t* def)
+{
+  if((def == NULL) || (ast_id(def) != TK_INTERFACE))
+    return false;
+
+  ast_t* tps = ast_childidx(def, 1);
+
+  for(ast_t* tp = ast_child(tps); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(ast_checkflag(tp, AST_FLAG_ALIAS_TYPEPARAM))
+      return true;
+  }
+
+  return false;
+}
+
+bool typealias_ref_needs_deferred_bare_unfold(ast_t* ref)
+{
+  if((ref == NULL) || (ast_id(ref) != TK_TYPEALIASREF))
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if((def == NULL) || (ast_id(def) != TK_TYPE))
+    return false;
+
+  return typealias_has_body_cap(def) || typealias_body_has_arrow(def) ||
+    ((ast_id(ast_childidx(ref, 2)) != TK_NONE) &&
+      type_has_typeparamref(ast_childidx(ref, 1)));
+}
+
+typedef struct cap_walk_def_t
+{
+  ast_t* def;
+} cap_walk_def_t;
+
+static size_t cap_walk_def_hash(cap_walk_def_t* e)
+{
+  return ponyint_hash_ptr(e->def);
+}
+
+static bool cap_walk_def_cmp(cap_walk_def_t* a, cap_walk_def_t* b)
+{
+  return a->def == b->def;
+}
+
+static void cap_walk_def_free(cap_walk_def_t* e)
+{
+  POOL_FREE(cap_walk_def_t, e);
+}
+
+DECLARE_HASHMAP(cap_walk_def_map, cap_walk_def_map_t, cap_walk_def_t);
+DEFINE_HASHMAP(cap_walk_def_map, cap_walk_def_map_t, cap_walk_def_t,
+  cap_walk_def_hash, cap_walk_def_cmp, cap_walk_def_free);
+
+typedef struct cap_walk_item_t
+{
+  ast_t* node;
+  size_t owner_idx;
+} cap_walk_item_t;
+
+typedef struct cap_walk_alias_t
+{
+  ast_t* def;
+  size_t parent_idx;
+} cap_walk_alias_t;
+
+static void cap_walk_push_item(cap_walk_item_t** vec, size_t* count,
+  size_t* cap, ast_t* node, size_t owner_idx)
+{
+  if(node == NULL)
+    return;
+
+  if(*count == *cap)
+  {
+    size_t new_cap = (*cap == 0) ? 16 : (*cap * 2);
+    cap_walk_item_t* grown = (cap_walk_item_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(cap_walk_item_t));
+
+    if(*count > 0)
+      memcpy(grown, *vec, *count * sizeof(cap_walk_item_t));
+
+    if(*vec != NULL)
+      ponyint_pool_free_size(*cap * sizeof(cap_walk_item_t), *vec);
+
+    *vec = grown;
+    *cap = new_cap;
+  }
+
+  (*vec)[*count].node = node;
+  (*vec)[*count].owner_idx = owner_idx;
+  (*count)++;
+}
+
+static size_t cap_walk_push_alias(cap_walk_alias_t** vec, size_t* count,
+  size_t* cap, ast_t* def, size_t parent_idx)
+{
+  if(*count == *cap)
+  {
+    size_t new_cap = (*cap == 0) ? 16 : (*cap * 2);
+    cap_walk_alias_t* grown = (cap_walk_alias_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(cap_walk_alias_t));
+
+    if(*count > 0)
+      memcpy(grown, *vec, *count * sizeof(cap_walk_alias_t));
+
+    if(*vec != NULL)
+      ponyint_pool_free_size(*cap * sizeof(cap_walk_alias_t), *vec);
+
+    *vec = grown;
+    *cap = new_cap;
+  }
+
+  size_t idx = (*count)++;
+  (*vec)[idx].def = def;
+  (*vec)[idx].parent_idx = parent_idx;
+  return idx;
+}
+
+static bool cap_walk_mark_visited(cap_walk_def_map_t* map, ast_t* def)
+{
+  cap_walk_def_t key = {def};
+  size_t idx = HASHMAP_UNKNOWN;
+
+  if(cap_walk_def_map_get(map, &key, &idx) != NULL)
+    return false;
+
+  cap_walk_def_t* entry = POOL_ALLOC(cap_walk_def_t);
+  entry->def = def;
+  cap_walk_def_map_putindex(map, entry, idx);
+  return true;
+}
+
+static void push_alias_def_parts(ast_t* alias_def, size_t owner_idx,
+  bool include_tparams, cap_walk_item_t** work, size_t* work_count,
+  size_t* work_cap)
+{
+  ast_t* body = typealias_body(alias_def);
+
+  if(body != NULL)
+    cap_walk_push_item(work, work_count, work_cap, body, owner_idx);
+
+  if(!include_tparams)
+    return;
+
+  ast_t* tps = ast_childidx(alias_def, 1);
+
+  for(ast_t* tp = ast_child(tps); tp != NULL; tp = ast_sibling(tp))
+  {
+    cap_walk_push_item(work, work_count, work_cap, ast_childidx(tp, 1),
+      owner_idx);
+    cap_walk_push_item(work, work_count, work_cap, ast_childidx(tp, 2),
+      owner_idx);
+  }
+
+  for(alias_viewpoint_t* v = program_alias_viewpoints(alias_def);
+    v != NULL; v = v->next)
+  {
+    if(v->def == alias_def)
+      cap_walk_push_item(work, work_count, work_cap, v->arrow, owner_idx);
+  }
+}
+
+static void push_alias_lambda_members(ast_t* inner_def, size_t owner_idx,
+  bool include_viewpoints, cap_walk_item_t** work, size_t* work_count,
+  size_t* work_cap)
+{
+  ast_t* members = ast_childidx(inner_def, 4);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if((ast_id(m) != TK_FUN) && (ast_id(m) != TK_BE) &&
+      (ast_id(m) != TK_NEW))
+      continue;
+
+    ast_t* m_tps = ast_childidx(m, 2);
+
+    for(ast_t* tp = ast_child(m_tps); tp != NULL; tp = ast_sibling(tp))
+    {
+      cap_walk_push_item(work, work_count, work_cap, ast_childidx(tp, 1),
+        owner_idx);
+      cap_walk_push_item(work, work_count, work_cap, ast_childidx(tp, 2),
+        owner_idx);
+    }
+
+    ast_t* m_params = ast_childidx(m, 3);
+
+    for(ast_t* p = ast_child(m_params); p != NULL; p = ast_sibling(p))
+      cap_walk_push_item(work, work_count, work_cap, ast_childidx(p, 1),
+        owner_idx);
+
+    cap_walk_push_item(work, work_count, work_cap, ast_childidx(m, 4),
+      owner_idx);
+
+    if(include_viewpoints)
+    {
+      for(alias_viewpoint_t* v = program_alias_viewpoints(m);
+        v != NULL; v = v->next)
+      {
+        if(v->def == m)
+          cap_walk_push_item(work, work_count, work_cap, v->arrow, owner_idx);
+      }
+    }
+  }
+}
+
+static bool typealias_graph_has(ast_t* def, alias_question_t question)
+{
+  if((def == NULL) || (ast_id(def) != TK_TYPE))
+    return false;
+
+  bool cached = false;
+
+  if(program_alias_answer(def, question, &cached))
+    return cached;
+
+  bool check_cap = (question == ALIAS_HAS_BODY_CAP);
+  bool check_arrow = (question == ALIAS_HAS_ARROW) ||
+    (question == ALIAS_HAS_CAP_REACHABLE_ARROW);
+  bool walk_nested = (question == ALIAS_HAS_BODY_CAP) ||
+    (question == ALIAS_HAS_ARROW);
+
+  cap_walk_def_map_t visited;
+  cap_walk_def_map_init(&visited, 16);
+
+  cap_walk_item_t* work = NULL;
+  size_t work_count = 0;
+  size_t work_cap = 0;
+
+  cap_walk_alias_t* visited_aliases = NULL;
+  size_t va_count = 0;
+  size_t va_cap = 0;
+
+  cap_walk_mark_visited(&visited, def);
+  size_t root_idx = cap_walk_push_alias(&visited_aliases, &va_count, &va_cap,
+    def, SIZE_MAX);
+  push_alias_def_parts(def, root_idx, check_cap, &work, &work_count, &work_cap);
+
+  size_t found_owner = SIZE_MAX;
+
+  while((found_owner == SIZE_MAX) && (work_count > 0))
+  {
+    cap_walk_item_t item = work[--work_count];
+    ast_t* type = item.node;
+    size_t owner = item.owner_idx;
+
+    if(type == NULL)
+      continue;
+
+    switch(ast_id(type))
+    {
+      case TK_ARROW:
+        if(check_arrow)
+        {
+          found_owner = owner;
+        } else {
+          for(ast_t* child = ast_child(type); child != NULL;
+            child = ast_sibling(child))
+            cap_walk_push_item(&work, &work_count, &work_cap, child, owner);
+        }
+        break;
+
+      case TK_TYPEPARAMREF:
+        if(check_cap &&
+          (is_pending_alias_capset(type) || !cap_series_empty(type)))
+          found_owner = owner;
+        break;
+
+      case TK_TYPEALIASREF:
+      {
+        if(check_cap && (ast_id(ast_childidx(type, 2)) != TK_NONE))
+        {
+          found_owner = owner;
+          break;
+        }
+
+        ast_t* inner_def = (ast_t*)ast_data(type);
+        ast_t* typeargs = ast_childidx(type, 1);
+
+        if(walk_nested)
+        {
+          for(ast_t* arg = ast_child(typeargs); arg != NULL;
+            arg = ast_sibling(arg))
+            cap_walk_push_item(&work, &work_count, &work_cap, arg, owner);
+        } else {
+          const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+          size_t idx = 0;
+
+          for(ast_t* arg = ast_child(typeargs); arg != NULL;
+            arg = ast_sibling(arg), idx++)
+          {
+            if((inner_def == NULL) || (ast_id(inner_def) != TK_TYPE) ||
+              (alias_paths_without(typealias_param_paths(inner_def, idx),
+                blocking) != 0))
+              cap_walk_push_item(&work, &work_count, &work_cap, arg, owner);
+          }
+        }
+
+        if((inner_def != NULL) && (ast_id(inner_def) == TK_TYPE))
+        {
+          bool inner_cached = false;
+
+          if(program_alias_answer(inner_def, question, &inner_cached))
+          {
+            if(inner_cached)
+              found_owner = owner;
+          } else if(cap_walk_mark_visited(&visited, inner_def)) {
+            size_t child_idx = cap_walk_push_alias(&visited_aliases, &va_count,
+              &va_cap, inner_def, owner);
+            push_alias_def_parts(inner_def, child_idx, check_cap, &work,
+              &work_count, &work_cap);
+          }
+        }
+        break;
+      }
+
+      case TK_NOMINAL:
+      {
+        if(walk_nested)
+        {
+          ast_t* typeargs = ast_childidx(type, 2);
+
+          for(ast_t* arg = ast_child(typeargs); arg != NULL;
+            arg = ast_sibling(arg))
+            cap_walk_push_item(&work, &work_count, &work_cap, arg, owner);
+
+          ast_t* inner_def = (ast_t*)ast_data(type);
+
+          if(typealias_has_alias_typeparam(inner_def) &&
+            cap_walk_mark_visited(&visited, inner_def))
+            push_alias_lambda_members(inner_def, owner, check_cap, &work,
+              &work_count, &work_cap);
+        }
+        break;
+      }
+
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        for(ast_t* child = ast_child(type); child != NULL;
+          child = ast_sibling(child))
+          cap_walk_push_item(&work, &work_count, &work_cap, child, owner);
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  bool found = found_owner != SIZE_MAX;
+
+  if(found)
+  {
+    for(size_t p = found_owner; p != SIZE_MAX;
+      p = visited_aliases[p].parent_idx)
+      program_set_alias_answer(visited_aliases[p].def, question, true);
+  } else {
+    for(size_t i = 0; i < va_count; i++)
+      program_set_alias_answer(visited_aliases[i].def, question, false);
+  }
+
+  if(work != NULL)
+    ponyint_pool_free_size(work_cap * sizeof(cap_walk_item_t), work);
+
+  if(visited_aliases != NULL)
+    ponyint_pool_free_size(va_cap * sizeof(cap_walk_alias_t), visited_aliases);
+
+  cap_walk_def_map_destroy(&visited);
+  return found;
+}
+
+bool typealias_has_body_cap(ast_t* def)
+{
+  return typealias_graph_has(def, ALIAS_HAS_BODY_CAP);
+}
+
+bool typealias_body_has_arrow(ast_t* def)
+{
+  return typealias_graph_has(def, ALIAS_HAS_ARROW);
+}
+
+bool typealias_body_has_cap_reachable_arrow(ast_t* def)
+{
+  return typealias_graph_has(def, ALIAS_HAS_CAP_REACHABLE_ARROW);
+}
+
+static bool type_has_direct_typealiasref(ast_t* node)
+{
+  if(node == NULL)
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_TYPEALIASREF:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_direct_typealiasref(child))
+          return true;
+      }
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+static size_t seen_defs_count(astlist_t* seen_defs, ast_t* def)
+{
+  size_t count = 0;
+
+  for(astlist_t* p = seen_defs; p != NULL; p = astlist_next(p))
+  {
+    if(astlist_data(p) == def)
+      count++;
+  }
+
+  return count;
+}
+
+enum { WALK_ALIAS_WORK_LIMIT = 16384 };
+
+static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
+  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit);
+
+static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
+  ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
+  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit);
+
+// Walk arrows in an alias's body or lifted alias-lambda method signature
+// (including inside TK_NOMINAL type arguments), reifying each arrow's left and
+// right sides before reduction so invalid capabilities on dropped arrow lefts
+// or adapted rights are checked at use sites.
+static bool walk_body_alias_typeargs(ast_t* alias_ref, ast_t* def_tps,
+  ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
+  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+{
+  ast_t* inner_def = (ast_t*)ast_data(alias_ref);
+  const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+  size_t idx = 0;
+
+  for(ast_t* arg = ast_child(ast_childidx(alias_ref, 1)); arg != NULL;
+    arg = ast_sibling(arg), idx++)
+  {
+    bool arg_in_lambda = in_lambda_constraint && (inner_def != NULL) &&
+      (ast_id(inner_def) == TK_TYPE) &&
+      (alias_paths_without(typealias_param_paths(inner_def, idx),
+        blocking) != 0);
+
+    if(!walk_body_arrows(arg, def_tps, typeargs, m_tps, r_tps,
+      arg_in_lambda, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+      seen_defs, seen_alias_refs, steps, over_limit))
+      return false;
+  }
+
+  return true;
+}
+
+static bool walk_body_arrow_operand(ast_t* side, ast_t* def_tps,
+  ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
+  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+{
+  if(side == NULL)
+    return true;
+
+  switch(ast_id(side))
+  {
+    case TK_ARROW:
+      return walk_body_arrows(side, def_tps, typeargs, m_tps, r_tps,
+        in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+        seen_defs, seen_alias_refs, steps, over_limit);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(side); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!walk_body_arrow_operand(child, def_tps, typeargs, m_tps, r_tps,
+          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+          seen_defs, seen_alias_refs, steps, over_limit))
+          return false;
+      }
+      return true;
+
+    default:
+    {
+      bool ok = true;
+      ast_t* r_side = (ast_id(def_tps) == TK_TYPEPARAMS) ?
+        reify_defer_arrows(side, def_tps, typeargs, opt, true) :
+        ast_dup(side);
+
+      if(r_side != NULL)
+      {
+        if((m_tps != NULL) && (r_tps != NULL))
+          guard_rebind_method_typeparams(r_side, m_tps, r_tps);
+
+        ok = walk_alias_descendants_rec(r_side, in_lambda_constraint,
+          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+          seen_alias_refs, steps, over_limit);
+        ast_free_unattached(r_side);
+      }
+
+      if(ok && (ast_id(side) == TK_NOMINAL))
+        ok = walk_body_arrows(side, def_tps, typeargs, m_tps, r_tps,
+          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+          seen_defs, seen_alias_refs, steps, over_limit);
+      else if(ok && (ast_id(side) == TK_TYPEALIASREF))
+        ok = walk_body_alias_typeargs(side, def_tps, typeargs, m_tps, r_tps,
+          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+          seen_defs, seen_alias_refs, steps, over_limit);
+
+      return ok;
+    }
+  }
+}
+
+static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
+  ast_t* m_tps, ast_t* r_tps, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
+  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+{
+  if(body == NULL)
+    return true;
+
+  if(++(*steps) > WALK_ALIAS_WORK_LIMIT)
+  {
+    *over_limit = true;
+    return false;
+  }
+
+  switch(ast_id(body))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(body); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!walk_body_arrows(child, def_tps, typeargs, m_tps, r_tps,
+          in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+          seen_defs, seen_alias_refs, steps, over_limit))
+          return false;
+      }
+      return true;
+
+    case TK_NOMINAL:
+      for(ast_t* arg = ast_child(ast_childidx(body, 2)); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(!walk_body_arrows(arg, def_tps, typeargs, m_tps, r_tps, false,
+          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+          seen_alias_refs, steps, over_limit))
+          return false;
+      }
+      return true;
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(body, left, right);
+
+      if(!walk_body_arrow_operand(left, def_tps, typeargs, m_tps, r_tps,
+        false, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+        seen_defs, seen_alias_refs, steps, over_limit))
+        return false;
+
+      return walk_body_arrow_operand(right, def_tps, typeargs, m_tps, r_tps,
+        in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+        seen_defs, seen_alias_refs, steps, over_limit);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(!walk_body_alias_typeargs(body, def_tps, typeargs, m_tps, r_tps,
+        in_lambda_constraint, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+        seen_defs, seen_alias_refs, steps, over_limit))
+        return false;
+
+      ast_t* inner_def = (ast_t*)ast_data(body);
+
+      if(!typealias_body_has_arrow(inner_def))
+        return true;
+
+      ast_t* r_ref = (ast_id(def_tps) == TK_TYPEPARAMS) ?
+        reify_defer_arrows(body, def_tps, typeargs, opt, true) : ast_dup(body);
+
+      if(r_ref == NULL)
+        return true;
+
+      if((m_tps != NULL) && (r_tps != NULL))
+        guard_rebind_method_typeparams(r_ref, m_tps, r_tps);
+
+      bool ok = walk_alias_descendants_rec(r_ref, in_lambda_constraint,
+        outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+        seen_alias_refs, steps, over_limit);
+      ast_free_unattached(r_ref);
+      return ok;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool walk_alias_descendants_rec(ast_t* type, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
+  alias_unreified_lambda_fn pre_reify_fn, void* ctx, astlist_t* seen_defs,
+  alias_memo_t** seen_alias_refs, size_t* steps, bool* over_limit)
+{
+  if(type == NULL)
+    return true;
+
+  if(++(*steps) > WALK_ALIAS_WORK_LIMIT)
+  {
+    *over_limit = true;
+    return false;
+  }
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    alias_memo_t** seen = &seen_alias_refs[in_lambda_constraint ? 1 : 0];
+    const void* ignored;
+
+    if(alias_memo_get(*seen, type, &ignored))
+      return true;
+
+    alias_memo_add(seen, type, NULL);
+  }
+
+  if(!fn(type, in_lambda_constraint, outer_alias_ref, opt, ctx))
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!walk_alias_descendants_rec(child, in_lambda_constraint,
+          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+          seen_alias_refs, steps, over_limit))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+
+      if(!walk_alias_descendants_rec(left, false, outer_alias_ref, opt, fn,
+        pre_reify_fn, ctx, seen_defs, seen_alias_refs, steps, over_limit))
+        return false;
+
+      return walk_alias_descendants_rec(right, in_lambda_constraint,
+        outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+        seen_alias_refs, steps, over_limit);
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(!walk_alias_descendants_rec(arg, false,
+          outer_alias_ref, opt, fn, pre_reify_fn, ctx, seen_defs,
+          seen_alias_refs, steps, over_limit))
+          return false;
+      }
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(typealias_has_alias_typeparam(def))
+      {
+        ast_t* def_tps = ast_childidx(def, 1);
+        size_t max_reentries = (ast_id(def_tps) == TK_TYPEPARAMS) ?
+          ast_childcount(def_tps) : 0;
+
+        if(seen_defs_count(seen_defs, def) > max_reentries)
+          return true;
+
+        alias_memo_t** seen = &seen_alias_refs[in_lambda_constraint ? 1 : 0];
+        const void* ignored;
+
+        if(alias_memo_get(*seen, type, &ignored))
+          return true;
+
+        alias_memo_add(seen, type, NULL);
+
+        astlist_t* next_defs = astlist_push(seen_defs, def);
+        ast_t* members = ast_childidx(def, 4);
+        bool ok = true;
+
+        for(ast_t* m = ast_child(members); ok && (m != NULL);
+          m = ast_sibling(m))
+        {
+          if((ast_id(m) != TK_FUN) && (ast_id(m) != TK_BE) &&
+            (ast_id(m) != TK_NEW))
+            continue;
+
+          if((pre_reify_fn != NULL) &&
+            !pre_reify_fn(m, def_tps, typeargs, outer_alias_ref, opt, ctx))
+          {
+            ok = false;
+            break;
+          }
+
+          ast_t* m_tps = ast_childidx(m, 2);
+          ast_t* r_tps = NULL;
+
+          if(ast_id(m_tps) == TK_TYPEPARAMS)
+          {
+            r_tps = reify(m_tps, def_tps, typeargs, opt, true);
+
+            if(r_tps != NULL)
+            {
+              for(ast_t* rtp = ast_child(r_tps); rtp != NULL;
+                rtp = ast_sibling(rtp))
+                ast_setdata(rtp, rtp);
+
+              guard_rebind_method_typeparams(r_tps, m_tps, r_tps);
+
+              for(ast_t* rtp = ast_child(r_tps); ok && (rtp != NULL);
+                rtp = ast_sibling(rtp))
+              {
+                ok = fn(rtp, true, outer_alias_ref, opt, ctx) &&
+                  walk_alias_descendants_rec(ast_childidx(rtp, 1), true,
+                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+                  seen_alias_refs, steps, over_limit) &&
+                  walk_alias_descendants_rec(ast_childidx(rtp, 2), false,
+                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+                  seen_alias_refs, steps, over_limit);
+              }
+
+              for(ast_t* tp = ast_child(m_tps); ok && (tp != NULL);
+                tp = ast_sibling(tp))
+              {
+                ok = walk_body_arrows(ast_childidx(tp, 1), def_tps, typeargs,
+                  m_tps, r_tps, true, outer_alias_ref, opt, fn, pre_reify_fn,
+                  ctx, next_defs, seen_alias_refs, steps, over_limit) &&
+                  walk_body_arrows(ast_childidx(tp, 2), def_tps, typeargs,
+                  m_tps, r_tps, false, outer_alias_ref, opt, fn, pre_reify_fn,
+                  ctx, next_defs, seen_alias_refs, steps, over_limit);
+              }
+            }
+          }
+
+          if(ok)
+          {
+            ast_t* m_params = ast_childidx(m, 3);
+            ast_t* r_params = reify(m_params, def_tps, typeargs, opt, true);
+
+            if(r_params != NULL)
+            {
+              if(r_tps != NULL)
+                guard_rebind_method_typeparams(r_params, m_tps, r_tps);
+
+              for(ast_t* p = ast_child(r_params); ok && (p != NULL);
+                p = ast_sibling(p))
+                ok = walk_alias_descendants_rec(ast_childidx(p, 1), false,
+                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+                  seen_alias_refs, steps, over_limit);
+
+              ast_free_unattached(r_params);
+            }
+
+            for(ast_t* p = ast_child(m_params); ok && (p != NULL);
+              p = ast_sibling(p))
+              ok = walk_body_arrows(ast_childidx(p, 1), def_tps, typeargs,
+                m_tps, r_tps, false, outer_alias_ref, opt, fn, pre_reify_fn,
+                ctx, next_defs, seen_alias_refs, steps, over_limit);
+          }
+
+          if(ok)
+          {
+            ast_t* m_ret = ast_childidx(m, 4);
+            ast_t* r_ret = reify(m_ret, def_tps, typeargs, opt, true);
+
+            if(r_ret != NULL)
+            {
+              if(r_tps != NULL)
+                guard_rebind_method_typeparams(r_ret, m_tps, r_tps);
+
+              ok = walk_alias_descendants_rec(r_ret, false, outer_alias_ref,
+                opt, fn, pre_reify_fn, ctx, next_defs, seen_alias_refs, steps,
+                over_limit);
+              ast_free_unattached(r_ret);
+            }
+
+            if(ok)
+              ok = walk_body_arrows(m_ret, def_tps, typeargs, m_tps, r_tps,
+                false, outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+                seen_alias_refs, steps, over_limit);
+          }
+
+          if(ok)
+          {
+            for(alias_viewpoint_t* v = program_alias_viewpoints(m);
+              ok && (v != NULL); v = v->next)
+            {
+              if(v->def == m)
+              {
+                ok = walk_body_arrows(v->arrow, def_tps, typeargs, m_tps,
+                  r_tps, false, outer_alias_ref, opt, fn, pre_reify_fn, ctx,
+                  next_defs, seen_alias_refs, steps, over_limit);
+              }
+            }
+          }
+
+          ast_free_unattached(r_tps);
+        }
+
+        ast_t* popped = NULL;
+        astlist_pop(next_defs, &popped);
+        return ok;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* typeargs = ast_childidx(type, 1);
+      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        bool arg_in_lambda = in_lambda_constraint && (def != NULL) &&
+          (ast_id(def) == TK_TYPE) &&
+          (alias_paths_without(typealias_param_paths(def, idx),
+            blocking) != 0);
+
+        if(!walk_alias_descendants_rec(arg, arg_in_lambda, outer_alias_ref,
+          opt, fn, pre_reify_fn, ctx, seen_defs, seen_alias_refs, steps,
+          over_limit))
+          return false;
+      }
+
+      bool ok = true;
+      bool has_outer_cap = (ast_id(ast_childidx(type, 2)) != TK_NONE);
+      bool body_has_cap = typealias_has_body_cap(def);
+      bool body_has_arrow = typealias_body_has_arrow(def);
+
+      if(!has_outer_cap && !body_has_cap && !body_has_arrow)
+        return true;
+
+      ast_t* def_tps = ((def != NULL) && (ast_id(def) == TK_TYPE)) ?
+        ast_childidx(def, 1) : NULL;
+      size_t max_reentries = ((def_tps != NULL) &&
+        (ast_id(def_tps) == TK_TYPEPARAMS)) ? ast_childcount(def_tps) : 0;
+      bool can_enter = (def == NULL) ||
+        (seen_defs_count(seen_defs, def) <= max_reentries);
+
+      if(ok && can_enter && (def != NULL) && (ast_id(def) == TK_TYPE))
+      {
+        astlist_t* next_defs = astlist_push(seen_defs, def);
+        ast_t* body = typealias_body(def);
+
+        // Walk the unannotated body first so inner capability rules are
+        // checked before the outer capability overwrites them.
+        if(body_has_cap && has_outer_cap)
+        {
+          ast_t* stripped = ast_dup(type);
+          ast_setid(ast_childidx(stripped, 2), TK_NONE);
+          ast_setid(ast_childidx(stripped, 3), TK_NONE);
+          const void* ignored = NULL;
+
+          if(!alias_memo_get(seen_alias_refs[0], stripped, &ignored))
+          {
+            alias_memo_add(&seen_alias_refs[0], stripped, NULL);
+
+            if((body != NULL) && type_has_direct_typealiasref(body))
+            {
+              ast_t* step = (ast_id(def_tps) == TK_TYPEPARAMS) ?
+                reify(body, def_tps, typeargs, opt, true) : ast_dup(body);
+
+              if(step != NULL)
+              {
+                ok = walk_alias_descendants_rec(step, false, outer_alias_ref,
+                  opt, fn, pre_reify_fn, ctx, next_defs, seen_alias_refs,
+                  steps, over_limit);
+                ast_free_unattached(step);
+              }
+            }
+
+            if(ok)
+            {
+              ast_t* unfolded_stripped = typealias_unfold_nested(stripped);
+
+              if(unfolded_stripped != NULL)
+              {
+                ok = walk_alias_descendants_rec(unfolded_stripped, false,
+                  outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+                  seen_alias_refs, steps, over_limit);
+                ast_free_unattached(unfolded_stripped);
+              }
+            }
+          }
+
+          ast_free_unattached(stripped);
+        } else if(body_has_cap && !has_outer_cap) {
+          // Single-step reify an alias whose body contains capabilities and a
+          // direct inner type alias reference (such as `type WrapVal[X] is
+          // ToIso[X] val`) so nested annotated aliases are checked before
+          // unfolding collapses them.
+          if((body != NULL) && type_has_direct_typealiasref(body))
+          {
+            ast_t* step = (ast_id(def_tps) == TK_TYPEPARAMS) ?
+              reify(body, def_tps, typeargs, opt, true) : ast_dup(body);
+
+            if(step != NULL)
+            {
+              ok = walk_alias_descendants_rec(step, false, outer_alias_ref, opt,
+                fn, pre_reify_fn, ctx, next_defs, seen_alias_refs, steps,
+                over_limit);
+              ast_free_unattached(step);
+            }
+          }
+        }
+
+        if(ok)
+        {
+          ast_t* unfolded = typealias_unfold_nested(type);
+
+          if(unfolded != NULL)
+          {
+            ok = walk_alias_descendants_rec(unfolded, in_lambda_constraint,
+              outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+              seen_alias_refs, steps, over_limit);
+            ast_free_unattached(unfolded);
+          }
+        }
+
+        if(ok && body_has_arrow && (body != NULL))
+        {
+          ok = walk_body_arrows(body, def_tps, typeargs, NULL, NULL, false,
+            outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+            seen_alias_refs, steps, over_limit);
+        }
+
+        if(ok && body_has_cap)
+        {
+          for(alias_viewpoint_t* v = program_alias_viewpoints(def);
+            ok && (v != NULL); v = v->next)
+          {
+            if((v->def == def) && ((v->default_of == SIZE_MAX) ||
+              ((ast_id(typeargs) == TK_TYPEARGS) &&
+                ast_checkflag(ast_childidx(typeargs, v->default_of),
+                  AST_FLAG_DEFAULT_TYPEARG))))
+            {
+              ok = walk_body_arrows(v->arrow, def_tps, typeargs, NULL, NULL,
+                false, outer_alias_ref, opt, fn, pre_reify_fn, ctx, next_defs,
+                seen_alias_refs, steps, over_limit);
+            }
+          }
+        }
+
+        ast_t* popped = NULL;
+        astlist_pop(next_defs, &popped);
+      }
+
+      return ok;
+    }
+
+    default:
+      return true;
+  }
+}
+
+bool walk_alias_descendants(ast_t* type, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, alias_descendant_fn fn,
+  alias_unreified_lambda_fn pre_reify_fn, void* ctx)
+{
+  alias_memo_t* seen_aliases[2] = { NULL, NULL };
+  size_t steps = 0;
+  bool over_limit = false;
+  unfold_scope_begin();
+  bool ok = walk_alias_descendants_rec(type, in_lambda_constraint,
+    outer_alias_ref, opt, fn, pre_reify_fn, ctx, NULL, seen_aliases, &steps,
+    &over_limit);
+  unfold_scope_end();
+  alias_memo_free(seen_aliases[0]);
+  alias_memo_free(seen_aliases[1]);
+
+  if(over_limit && (opt != NULL) && (outer_alias_ref != NULL))
+  {
+    ast_error(opt->check.errors, outer_alias_ref,
+      "type alias expansion is too complex to check capabilities");
+  }
+
+  return ok;
 }

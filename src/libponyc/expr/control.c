@@ -1627,6 +1627,13 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
   written = typeparam_write_parents(type, owner);
 
+  if(type_report_deferred_bare_leaves(opt, value, written))
+  {
+    errorframe_discard(&why);
+    ast_free_unattached(written);
+    return NULL;
+  }
+
   errorframe_t frame = NULL;
   ast_error_frame(&frame, value,
     "this value is used outside the iftype, but its type is valid only "
@@ -2049,13 +2056,21 @@ bool expr_recover(pass_opt_t* opt, ast_t* ast)
     return true;
   }
 
-  ast_t* r_type = recover_type(type, ast_id(cap), ast, opt);
+  bare_deferred_info_t bare = { NULL, TK_NONE, TK_NONE };
+  ast_t* r_type = recover_type_checked(type, ast_id(cap), ast, opt, &bare);
 
   if(r_type == NULL)
   {
-    ast_error(opt->check.errors, ast, "can't recover to this capability");
-    ast_error_continue(opt->check.errors, expr, "expression type is %s",
-      ast_print_type(type, opt->strtab));
+    if(bare.name != NULL)
+    {
+      typeparam_error_deferred_bare(opt, NULL, ast, expr,
+        "recover to capability", "on", bare.name, bare.cap, bare.eph, type);
+    } else {
+      ast_error(opt->check.errors, ast, "can't recover to this capability");
+      ast_error_continue(opt->check.errors, expr, "expression type is %s",
+        ast_print_type(type, opt->strtab));
+    }
+
     return false;
   }
 

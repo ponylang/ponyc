@@ -4508,7 +4508,7 @@ TEST_F(BadPonyTest, MatchConsumedTagTypeparamIsoTrnCaptureRejected)
     "class A\n"
     "class B\n"
     "actor Main\n"
-    "  fun consumed_tag[T](x: T) =>\n"
+    "  fun consumed_tag[T: Any #any](x: T) =>\n"
     "    let y = consume tag x\n"
     "    match consume y\n"
     "    | let i: A iso => None\n"

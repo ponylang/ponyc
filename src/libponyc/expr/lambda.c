@@ -375,7 +375,12 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
 
       if((literal_field_for_decl(opt, def) == NULL) &&
         reads_outer_non_sendable(opt, def, result))
-        result = recover_outer_tag(result, capture);
+      {
+        result = recover_outer_tag(opt, result, capture);
+
+        if(result == NULL)
+          return NULL;
+      }
 
       return result;
     }
@@ -941,10 +946,12 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
 // Makes the type `*astp`, from a method's signature, use the type parameters of
 // a lambda, `t_params`. `def_args` names the method's type parameters. A
 // reference to one of those becomes the name of the lambda's type parameter at
-// the same place, unresolved, like a type that's written in the lambda. Returns
-// false, with `*astp` possibly changed in part, if a reference can't become a
-// name: the lambda has a different number of type parameters, or the reference
-// has recorded capability changes, which a name can't express.
+// the same place, unresolved, like a type that's written in the lambda (keeping
+// a concrete non-view explicit capability when present). Returns false, with
+// `*astp` possibly changed in part, if a reference can't become a name: the
+// lambda has a different number of type parameters, or the reference has
+// recorded capability changes (such as a trailing viewpoint or multi-step
+// ephemerality) that a written name can't express.
 static bool name_lambda_typeparams(ast_t** astp, ast_t* def_args,
   ast_t* t_params)
 {
@@ -962,8 +969,27 @@ static bool name_lambda_typeparams(ast_t** astp, ast_t* def_args,
       {
         AST_GET_CHILDREN(ast, id, cap, eph);
 
-        if(!cap_series_empty(ast) ||
-          (ast_childcount(def_args) != ast_childcount(t_params)))
+        if(ast_childcount(def_args) != ast_childcount(t_params))
+          return false;
+
+        if(cap_series_empty(ast))
+        {
+          REPLACE(astp,
+            NODE(TK_NOMINAL,
+              NONE
+              TREE(ast_child(ast_childidx(t_params, i)))
+              NONE
+              NONE
+              TREE(eph)));
+          return true;
+        }
+
+        token_id c_cap = TK_NONE;
+        token_id c_eph = TK_NONE;
+
+        if(cap_series_ends_in_view(ast) ||
+          !cap_series_last_conversion_resolved(ast, &c_cap, &c_eph) ||
+          (c_cap == TK_NONE) || is_cap_set(c_cap))
           return false;
 
         REPLACE(astp,
@@ -971,8 +997,8 @@ static bool name_lambda_typeparams(ast_t** astp, ast_t* def_args,
             NONE
             TREE(ast_child(ast_childidx(t_params, i)))
             NONE
-            NONE
-            TREE(eph)));
+            NODE(c_cap)
+            NODE(c_eph)));
         return true;
       }
     }

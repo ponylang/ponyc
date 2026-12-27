@@ -480,9 +480,9 @@ TEST_F(IftypeTest, AliasSubjectLeavesOtherElementsAlone)
     "type Id[X] is X\n"
     "primitive P\n"
     "  fun f[A: Any val, B: Any val](): Bool =>\n"
-    "    iftype (Id[A], B val) <: (U8, U8) then true else false end\n"
+    "    iftype (Id[A], B) <: (U8, U8) then true else false end\n"
     "  fun g[A: Any val, B: Any val](): Bool =>\n"
-    "    iftype (A, B val) <: (U8, U8) then true else false end\n"
+    "    iftype (A, B) <: (U8, U8) then true else false end\n"
     "actor Main\n"
     "  new create(env: Env) => P.f[U8, U8]() and P.g[U8, U8]()\n";
 
@@ -5206,14 +5206,10 @@ TEST_F(IftypeTest, IftypeConditionCapabilityDoesNotCountInLiteral)
   }
 }
 
-// A capability that the program writes on a type parameter has to be the one
-// that the constraint gives it, also in a literal, and also in a default
-// method. A condition around the literal doesn't change that.
+// Concrete explicit capabilities on a type parameter are allowed in lambdas
+// and object literals, including inside an iftype branch.
 TEST_F(IftypeTest, WrittenCapabilityOnTypeParameterInLiteral)
 {
-  const char* error =
-    "can't specify a capability on a type parameter that differs from the "
-    "constraint";
   const struct { const char* bound; const char* cap; bool in_iftype; } types[] =
   {
     {"M ref", "iso", false},
@@ -5256,15 +5252,7 @@ TEST_F(IftypeTest, WrittenCapabilityOnTypeParameterInLiteral)
         TearDown();
         SetUp();
 
-        // The class's constructor has a parameter with the field's type. Under
-        // the condition, only the class's check finds the error, and it finds
-        // it in both.
-        if(t.in_iftype && (body.compare(0, 6, "object") == 0))
-        {
-          TEST_ERRORS_2(src.c_str(), error, error);
-        } else {
-          TEST_ERROR(src.c_str(), error);
-        }
+        TEST_COMPILE(src.c_str());
       }
     }
   }
@@ -10094,9 +10082,10 @@ TEST_F(IftypeTest, ModifiedSubjectReportsArrowOrTupleInAlias)
   }
 }
 
-TEST_F(IftypeTest, ModifiedSubjectReportsCapabilityOnAliasToTypeParameter)
+TEST_F(IftypeTest, ModifiedSubjectAllowsCapabilityOnAliasToTypeParameterRhs)
 {
-  // U2 is an alias to its type parameter or Bar.
+  // Explicit capabilities on an alias to a type parameter are allowed on the
+  // right side of an iftype condition or guard.
   const char* rights[] =
   {
     "U2[B] box",
@@ -10120,15 +10109,11 @@ TEST_F(IftypeTest, ModifiedSubjectReportsCapabilityOnAliasToTypeParameter)
 
       TearDown();
       SetUp();
-      TEST_ERROR((aliases + modified_subject(expr.c_str())).c_str(),
-        "can't specify a capability for an alias to a type parameter in an "
-        "iftype condition");
+      TEST_COMPILE((aliases + modified_subject(expr.c_str())).c_str());
 
       TearDown();
       SetUp();
-      TEST_ERROR((aliases + modified_subject(guard.c_str())).c_str(),
-        "can't specify a capability for an alias to a type parameter in an "
-        "iftype guard");
+      TEST_COMPILE((aliases + modified_subject(guard.c_str())).c_str());
     }
   }
 }
@@ -11589,7 +11574,6 @@ TEST_F(IftypeTest, NoCapabilityLeftRejected)
   }
 }
 
-
 // The parts of the programs for DependentTypeParamIsNarrowed.
 static const char* const dependent_types =
   "trait C\n"
@@ -12262,7 +12246,6 @@ TEST_F(IftypeTest, DependentTypeParamInTheConditionOfADroppedOrClause)
     "  fun f(b: B) => None\n"
     "class Q[X: D2 #any, Y: X] is Tr[X, Y]").c_str());
 }
-
 
 TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
 {
@@ -13162,7 +13145,6 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
   }
 }
 
-
 TEST_F(IftypeTest, MethodGuardCapabilitySetsWithBaseType)
 {
   const char* src =
@@ -13976,14 +13958,14 @@ TEST_F(IftypeTest, MethodGuardCapabilitySetInvalidContexts)
      "  fun f[A: Any #any, B: Any #any]()\n"
      "    iftype A <: (Id[B] #read | None) => None\n"
      "  fun f[A: Any #any, B: Any #any]() => None\n",
-     "can't specify a capability for an alias to a type parameter", "flatten"},
+     "can't apply a capability set to an alias to a type parameter", "flatten"},
     {"TypeParamAliasCapSetInModifiedGuard",
      "type Id[X: Any #any] is X\n"
      "primitive P\n"
      "  fun f[A: Any #any, B: Any #any]()\n"
      "    iftype A! <: (Id[B] #read | None) => None\n"
      "  fun f[A: Any #any, B: Any #any]() => None\n",
-     "can't specify a capability for an alias to a type parameter", "flatten"}
+     "can't apply a capability set to an alias to a type parameter", "flatten"}
   };
 
   for(const auto& c : cases)
@@ -14009,4 +13991,460 @@ TEST_F(IftypeTest, MethodGuardCapabilitySetInvalidContexts)
     NULL
   };
   DO(test_expected_errors(tuple_alias, "flatten", tuple_errors));
+}
+
+TEST_F(IftypeTest, ExplicitCapWrittenIftypeSubjectRejected)
+{
+  // Written iftype subjects cannot apply an explicit capability to an open
+  // type parameter (directly or through an alias), even when the written
+  // capability matches the declared constraint.
+  const char* decls =
+    "type Id[X] is X\n"
+    "type ToVal[X] is X val\n";
+
+  const struct { const char* src; const char* kind; const char* note; }
+    bad_cases[] = {
+    // Direct written capability even when matching constraint.
+    {"primitive P\n"
+      "  fun f[T: String val]() =>\n"
+      "    iftype T val <: String val then None end\n",
+      "iftype condition", "test the capability on the right side"},
+    // Guard with `and`.
+    {"trait T1[A: String val, B: Any #any]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: U8 and A val <: String val => None\n",
+      "iftype guard", "test the capability on the right side"},
+    // Guard with non-first `or` branch.
+    {"trait T1[A: String val, B: Any #any]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: U8 or A val <: String val => None\n",
+      "iftype guard", "test the capability on the right side"},
+    // Tuple subject with written capability on an element.
+    {"primitive P\n"
+      "  fun f[A: Any val, B: Any val]() =>\n"
+      "    iftype (Id[A], B val) <: (U8, U8) then None end\n",
+      "iftype condition", "the capability is here"},
+    // Alias-expanded capability in subject (direct and via alias body).
+    {"primitive P\n"
+      "  fun f[T: Any #any]() =>\n"
+      "    iftype Id[T] val <: String val then None end\n",
+      "iftype condition", "the capability is here"},
+    {"primitive P\n"
+      "  fun f[T: Any #any]() =>\n"
+      "    iftype ToVal[T] <: String val then None end\n",
+      "iftype condition", "the capability is here"},
+    // `elseif` branch with written capability on subject.
+    {"primitive P\n"
+      "  fun f[T: String val]() =>\n"
+      "    iftype T <: U8 then None\n"
+      "    elseif T val <: String val then None end\n",
+      "iftype condition", "test the capability on the right side"},
+    // Inside a lambda and inside an object literal.
+    {"primitive P\n"
+      "  fun f[T: String val]() =>\n"
+      "    let l = {() => iftype T val <: String val then None end}\n",
+      "iftype condition", "test the capability on the right side"},
+    {"primitive P\n"
+      "  fun f[T: String val]() =>\n"
+      "    let o = object\n"
+      "      fun g() => iftype ToVal[T] <: String val then None end\n"
+      "    end\n",
+      "iftype condition", "the capability is here"},
+  };
+
+  for(const auto& c : bad_cases)
+  {
+    std::string src = std::string(decls) + c.src;
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "verify"));
+    EXPECT_EQ(1u, errors_get_count(opt.check.errors));
+    errormsg_t* err = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, err);
+    ASSERT_NE((void*)NULL, strstr(err->msg, c.kind));
+    ASSERT_NE((void*)NULL, strstr(err->msg, "can't have a capability"));
+    ASSERT_NE((void*)NULL, err->frame);
+    ASSERT_NE((void*)NULL, strstr(err->frame->msg, c.note));
+  }
+
+  // A capability set on an iftype left-hand side is rejected by syntax.
+  const char* lhs_capset_bad =
+    "primitive P\n"
+    "  fun f[T: Any #any]() =>\n"
+    "    iftype T #read <: String val then None end\n";
+
+  TearDown();
+  SetUp();
+  const char* lhs_capset_errs[] = {
+    "a capability set can only appear in a type parameter's constraint",
+    NULL
+  };
+  DO(test_expected_errors(lhs_capset_bad, "syntax", lhs_capset_errs));
+
+  // Substituted specialization guards where a trait parameter is instantiated
+  // with `T val` are NOT written subjects and remain valid.
+  const char* substituted_ok =
+    "trait T1[P: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype P <: String val => 1\n"
+    "class C[T: Any #any] is T1[T val]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(substituted_ok, "verify"));
+}
+
+TEST_F(IftypeTest, ExplicitCapConstructiveRefutation)
+{
+  // `iftype Foo val <: Q val` (`Q: MyTrait ref`) and
+  // `iftype MyTrait val <: Q val` (`Q: Foo #read`) stay undecided because an
+  // explicit capability on the right-hand type parameter does not fix the
+  // underlying concrete type. `iftype Bar val <: Q val` (`Q: MyTrait ref`) is
+  // always false because `Bar` does not provide `MyTrait`.
+  const char* guard_src =
+    "trait MyTrait\n"
+    "class Foo is MyTrait\n"
+    "class Bar\n"
+    "trait TGuard[S: Any #any, Q: MyTrait ref]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype S <: Q val => 1\n"
+    "trait TGuardFoo[S: Any #any, Q: Foo #read]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype S <: Q val => 1\n"
+    "class CKeep1[Q: MyTrait ref] is TGuard[Foo val, Q]\n"
+    "class CKeep2[Q: Foo #read] is TGuardFoo[MyTrait val, Q]\n"
+    "class CRefute[Q: MyTrait ref] is TGuard[Bar val, Q]\n"
+    "class CRefuteCap[Q: MyTrait ref] is TGuard[Foo ref, Q]\n";
+
+  DO(test_compile(guard_src, "verify"));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("CKeep1"), stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(TK_METHODGROUP,
+    ast_id(ast_get(lookup_type("CKeep2"), stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(TK_FUN,
+    ast_id(ast_get(lookup_type("CRefute"), stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(TK_FUN,
+    ast_id(ast_get(lookup_type("CRefuteCap"), stringtab(opt.strtab, "f"))));
+
+  // In an iftype expression with open S, `Foo val <: Q val` compiles and is
+  // not falsely refuted even when Q is constrained to `MyTrait ref`: the
+  // `then` branch stays reachable so `let r: (Q val | None)` carries `Q val`.
+  const char* expr_src =
+    "trait MyTrait\n"
+    "class Foo is MyTrait\n"
+    "primitive P\n"
+    "  fun f[S: Foo val, Q: MyTrait ref](s: S): (Q val | None) =>\n"
+    "    let r = iftype S <: Q val then s else None end\n"
+    "    r\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let res: (Foo val | None) =\n"
+    "      P.f[Foo val, Foo ref](recover val Foo end)\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(expr_src, "verify"));
+  ast_t* r_type = type_of("r");
+  ASSERT_NE((void*)NULL, r_type);
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(r_type));
+}
+
+TEST_F(IftypeTest, ExplicitCapGuardSolverPaths)
+{
+  // Regression: aliasing an ephemeral recursive alias (`RecIso^`) in a
+  // type-parameter constraint must cancel `^` to `RecIso`, not overwrite it
+  // with `!` (`tag`), preventing an unsound `tag`-to-`iso` cast.
+  const char* rec_iso_unsat_check =
+    "class A\n"
+    "class Box[X: Any #any]\n"
+    "type RecIso is (A iso | Box[RecIso] iso)\n"
+    "trait TRec[X: Any #any*, Y: Any #any*, Z: Any #any*]\n"
+    "  fun f[U: (X! & Y)](u: U iso) => None\n"
+    "  fun g[U: (X! & Z)](u: U tag) => None\n"
+    "class CRecHat is\n"
+    "  TRec[(RecIso^, RecIso^), (A iso, A iso), (A tag, A tag)]\n"
+    "class CRecPlain is\n"
+    "  TRec[(RecIso, RecIso), (A iso, A iso), (A tag, A tag)]\n";
+
+  DO(test_compile(rec_iso_unsat_check, "verify"));
+  // On `CRecHat`, `X! = (RecIso^)! = (RecIso, RecIso)` (`iso`), so `f` is
+  // satisfiable with single cap `iso` (canonicalizes) while `g` is
+  // unsatisfiable (does NOT canonicalize).
+  ast_t* hat_f = lookup_member("CRecHat", "f");
+  ASSERT_NE((void*)NULL, hat_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(hat_f, 3), 0), 1)));
+  ast_t* hat_g = lookup_member("CRecHat", "g");
+  ASSERT_NE((void*)NULL, hat_g);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(hat_g, 3), 0), 1)));
+  // On `CRecPlain`, `X! = (RecIso)!` (`tag`), so `f` is unsatisfiable (does
+  // NOT canonicalize) while `g` is satisfiable with single cap `tag`
+  // (canonicalizes).
+  ast_t* plain_f = lookup_member("CRecPlain", "f");
+  ASSERT_NE((void*)NULL, plain_f);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(plain_f, 3), 0), 1)));
+  ast_t* plain_g = lookup_member("CRecPlain", "g");
+  ASSERT_NE((void*)NULL, plain_g);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(plain_g, 3), 0), 1)));
+
+  // Guard solver paths: tuple conjunctions (via generic substitution),
+  // unsatisfiable nominal type arguments, viewpoint constraints, and pure
+  // unmodified cycles.
+  const char* solver_paths_src =
+    "class A\n"
+    "class B\n"
+    "trait TTuple[X: Any #any, Y: Any #any]\n"
+    "  fun f[U: (X & Y)](u: U iso) => None\n"
+    "class TupleSat is TTuple[(A iso, B iso), (Any iso, Any iso)]\n"
+    "class TupleUnsat is TTuple[(A iso, B iso), (A ref, B iso)]\n"
+    "class NomArgUnsat[X: (A val & B val), U: Array[X] val]\n"
+    "  fun f(u: U val) => None\n"
+    "trait TView1[V: Any #any, R: Any #any]\n"
+    "  fun f[U: (V & R)](u: U val)\n"
+    "trait TView2[V: Any #any, R: Any #any]\n"
+    "  fun f[U: (V & R)](u: U val)\n"
+    "trait ViewSat[T: A val] is\n"
+    "  (TView1[T->A ref, A val] & TView2[T->A ref, A val])\n"
+    "trait ViewUnsat[T: A val] is\n"
+    "  (TView1[T->A ref, A iso] & TView2[T->A ref, A iso])\n"
+    "class PureCycle[X: Y, Y: X]\n"
+    "  fun f(x: X val) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(solver_paths_src, "verify"));
+  const struct { const char* cls; bool has_conv; } solver_checks[] = {
+    {"TupleSat", false},
+    {"TupleUnsat", true},
+    {"NomArgUnsat", true},
+    {"ViewSat", false},
+    {"ViewUnsat", true},
+    {"PureCycle", true},
+  };
+
+  for(const auto& sc : solver_checks)
+  {
+    ast_t* m = lookup_member(sc.cls, "f");
+    ASSERT_NE((void*)NULL, m) << sc.cls;
+    EXPECT_EQ(sc.has_conv, cap_series_has_conversion(
+      ast_childidx(ast_childidx(ast_childidx(m, 3), 0), 1))) << sc.cls;
+  }
+
+  // Partial function forwarding `T val` to an iftype specialization must not
+  // be rejected as self-recursive.
+  const char* partial_spec_ok =
+    "primitive P\n"
+    "  fun foo[T: Any #any]() ? =>\n"
+    "    foo[T val]()?\n"
+    "  fun foo[T: Any #any]() iftype T <: String val ? =>\n"
+    "    error\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(partial_spec_ok, "verify"));
+
+  // Applying `^` to an aliased or `tag` type parameter reference must not turn
+  // `iso!` (`tag`) or `tag` into `iso^` when evaluating `iftype U^ <: A iso^`.
+  const char* aliased_hat_src =
+    "class A\n"
+    "trait TTag[U: A tag]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype U^ <: A iso^ => 1\n"
+    "class CTag[U: A tag] is TTag[U]\n"
+    "trait TAlias[X: A iso, U: X!]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype U^ <: A iso^ => 1\n"
+    "class CAlias[X: A iso, U: X!] is TAlias[X, U]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(aliased_hat_src, "verify"));
+  ast_t* ctag_f = lookup_member("CTag", "f");
+  ASSERT_NE((void*)NULL, ctag_f);
+  EXPECT_EQ(TK_FUN, ast_id(ctag_f));
+  ast_t* calias_f = lookup_member("CAlias", "f");
+  ASSERT_NE((void*)NULL, calias_f);
+  EXPECT_EQ(TK_FUN, ast_id(calias_f));
+
+  // Taken and untaken `iftype U <: T val` narrowing with explicit capability
+  // on the right-hand side, compiled through IR generation so branch selection
+  // and reification run on both taken and same-class untaken instantiations.
+  const char* narrow_tval_src =
+    "class A\n"
+    "primitive NarrowTVal\n"
+    "  fun check[T: Any #any, U: Any #any](u: U): (T val | None) =>\n"
+    "    iftype U <: T val then\n"
+    "      u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun run() =>\n"
+    "    let taken: (String val | None) =\n"
+    "      check[String ref, String val](\"ok\")\n"
+    "    let untaken: (A val | None) = check[A ref, A ref](A)\n"
+    "actor Main\n"
+    "  new create(env: Env) => NarrowTVal.run()\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(narrow_tval_src, "ir"));
+
+  // Tuple intersection with a capability set: `((RRead, U8), U8) & #share`
+  // narrows to single cap `val`, while `((A box, U8), U8) & #share` is
+  // unsatisfiable.
+  const char* tup_filter_src =
+    "class A\n"
+    "type RRead is (A val | A box)\n"
+    "trait TTupVal[X]\n"
+    "  fun f[U: (X & #share)](u: U val) => None\n"
+    "class CTupVal is TTupVal[((RRead, U8), U8)]\n"
+    "class CTupUnsat is TTupVal[((A box, U8), U8)]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(tup_filter_src, "verify"));
+  ast_t* ctv_f = lookup_member("CTupVal", "f");
+  ASSERT_NE((void*)NULL, ctv_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(ctv_f, 3), 0), 1)));
+  ast_t* ctu_f = lookup_member("CTupUnsat", "f");
+  ASSERT_NE((void*)NULL, ctu_f);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(ctu_f, 3), 0), 1)));
+
+  // Complexity and accuracy regressions: deep diamonds ending in a mutual cycle
+  // (multi-cap root bound, pure unmodified, and single-cap root bound),
+  // diamond above an F-bounded cycle, diamond tuple alias, long chain of
+  // modified type parameters, and deeply nested linear tuples intersected with
+  // `#read`.
+  std::string diamond_src = "class A\n"
+    "interface Cmp[X]\n"
+    "  fun box cmp(x: X): Bool\n";
+
+  // 1) Diamond with multi-cap root bound ending in a mutual cycle.
+  diamond_src += "class CyclicBound[T0: (T1 & V1 & Any #read)";
+  for(int i = 1; i <= 18; i++)
+  {
+    std::string next_t = (i == 18) ? "C0" : ("T" + std::to_string(i + 1));
+    std::string next_v = (i == 18) ? "C1" : ("V" + std::to_string(i + 1));
+    diamond_src += ", T" + std::to_string(i) + ": (" + next_t + " & " +
+      next_v + ")";
+    diamond_src += ", V" + std::to_string(i) + ": (" + next_t + " & " +
+      next_v + ")";
+  }
+  diamond_src += ", C0: C1, C1: C0]\n  fun f(x: T0 val) => None\n";
+
+  // 2) Pure unmodified diamond ending in a mutual cycle.
+  diamond_src += "class PureDiamond[A0: (A1 & B1)";
+  for(int i = 1; i <= 18; i++)
+  {
+    std::string next_a = (i == 18) ? "C0" : ("A" + std::to_string(i + 1));
+    std::string next_b = (i == 18) ? "C1" : ("B" + std::to_string(i + 1));
+    diamond_src += ", A" + std::to_string(i) + ": (" + next_a + " & " +
+      next_b + ")";
+    diamond_src += ", B" + std::to_string(i) + ": (" + next_a + " & " +
+      next_b + ")";
+  }
+  diamond_src += ", C0: C1, C1: C0]\n  fun f(x: A0 val) => None\n";
+
+  // 3) Single-cap root-bound diamond ending in a mutual cycle MUST
+  // canonicalize `S0 val` to plain `S0`.
+  diamond_src += "class SingleCapDiamond[S0: (S1 & W1 & Any val)";
+  for(int i = 1; i <= 18; i++)
+  {
+    std::string next_s = (i == 18) ? "C0" : ("S" + std::to_string(i + 1));
+    std::string next_w = (i == 18) ? "C1" : ("W" + std::to_string(i + 1));
+    diamond_src += ", S" + std::to_string(i) + ": (" + next_s + " & " +
+      next_w + ")";
+    diamond_src += ", W" + std::to_string(i) + ": (" + next_s + " & " +
+      next_w + ")";
+  }
+  diamond_src += ", C0: C1, C1: C0]\n  fun f(x: S0 val) => None\n";
+
+  // 4) Diamond above a mutual F-bounded cycle canonicalizes `F0 val` in
+  // bounded time.
+  diamond_src += "class FBoundDiamond[F0: (F1 & G1 & Any val)";
+  for(int i = 1; i <= 16; i++)
+  {
+    std::string next_f = (i == 16) ? "M0" : ("F" + std::to_string(i + 1));
+    std::string next_g = (i == 16) ? "M1" : ("G" + std::to_string(i + 1));
+    diamond_src += ", F" + std::to_string(i) + ": (" + next_f + " & " +
+      next_g + ")";
+    diamond_src += ", G" + std::to_string(i) + ": (" + next_f + " & " +
+      next_g + ")";
+  }
+  diamond_src += ", M0: (Cmp[M1] #read & Any #read),"
+    " M1: (Cmp[M0] #read & Any #read)]\n"
+    "  fun f(x: F0 val) => None\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(diamond_src.c_str(), "traits"));
+  ast_t* cb_f = lookup_member("CyclicBound", "f");
+  ASSERT_NE((void*)NULL, cb_f);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(cb_f, 3), 0), 1)));
+  ast_t* pd_f = lookup_member("PureDiamond", "f");
+  ASSERT_NE((void*)NULL, pd_f);
+  EXPECT_TRUE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(pd_f, 3), 0), 1)));
+  ast_t* scd_f = lookup_member("SingleCapDiamond", "f");
+  ASSERT_NE((void*)NULL, scd_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(scd_f, 3), 0), 1)));
+  ast_t* fbd_f = lookup_member("FBoundDiamond", "f");
+  ASSERT_NE((void*)NULL, fbd_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(fbd_f, 3), 0), 1)));
+
+  std::string stress_src = "class A\n";
+
+  // 5) Linear chain of 20 modified type parameters must canonicalize `M0 val`.
+  stress_src += "class ModChain[";
+  for(int i = 0; i < 20; i++)
+  {
+    if(i > 0)
+      stress_src += ", ";
+    stress_src += "M" + std::to_string(i) + ": M" + std::to_string(i + 1) +
+      " val";
+  }
+  stress_src += ", M20: U8 val]\n  fun f(x: M0 val) => None\n";
+
+  // 6) Depth-14 nested linear tuple intersected with `#read`.
+  std::string nested_tup = "A val";
+  for(int i = 0; i < 14; i++)
+    nested_tup = "(" + nested_tup + ", U8)";
+  stress_src += "trait TTup[X]\n"
+    "  fun f[U: (X & #read)](u: U val) => None\n"
+    "class DeepTup is TTup[" + nested_tup + "]\n";
+
+  // 7) Depth-8 diamond tuple alias (512 leaves) intersected with `#read`
+  // compiles in bounded time.
+  stress_src += "type DT0 is (A val, A val)\n";
+  for(int i = 1; i <= 8; i++)
+  {
+    stress_src += "type DT" + std::to_string(i) + " is (DT" +
+      std::to_string(i - 1) + ", DT" + std::to_string(i - 1) + ")\n";
+  }
+  stress_src += "class DiamondTup is TTup[DT8]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(stress_src.c_str(), "verify"));
+  ast_t* mc_f = lookup_member("ModChain", "f");
+  ASSERT_NE((void*)NULL, mc_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(mc_f, 3), 0), 1)));
+  ast_t* dt_f = lookup_member("DeepTup", "f");
+  ASSERT_NE((void*)NULL, dt_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(dt_f, 3), 0), 1)));
+  ast_t* dmt_f = lookup_member("DiamondTup", "f");
+  ASSERT_NE((void*)NULL, dmt_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(dmt_f, 3), 0), 1)));
 }

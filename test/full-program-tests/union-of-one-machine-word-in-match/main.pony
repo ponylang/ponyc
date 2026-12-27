@@ -16,8 +16,7 @@ primitive Unconstrained
   // The type checker can't tell if A fits, so the capability decides at run
   // time. Nothing can be read through a `tag`.
   fun apply[A](value: A): Bool =>
-    let opaque = consume tag value
-    match consume opaque
+    match value
     | let n: U8 box => true
     else false
     end
@@ -84,7 +83,7 @@ actor Main
 
     if (from_word == 5) and (from_union == 5) and (from_any == 5) and
       (from_tuple == 5) and (from_as == 5) and (Generic[U8](5) == 1) and
-      from_object and from_unique and not Unconstrained[U8](5) and
+      from_object and from_unique and not Unconstrained[U8 tag](5) and
       not Combined[OpaqueWord](Both) and
       (receiver.string() == "5")
     then

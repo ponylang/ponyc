@@ -2537,6 +2537,10 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       ast_t* id = ast_child(type);
       token_id cap = type_cap(type);
       token_id eph = type_eph(type);
+
+      if((cap == TK_NONE) && !cap_series_empty(type))
+        cap_series_written_result(type, &cap, &eph);
+
       printbuf(buffer, "%s", ast_nice_name(id));
 
       // For the user, the parameter that stands for an enclosing `this` is that

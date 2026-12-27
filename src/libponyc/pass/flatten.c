@@ -18,71 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The name of a type parameter whose capability has a recorded change, in a
-// position of `type` that gives a value's or a type argument's capability, or
-// NULL if there is none. Nested aliases are unfolded. A nominal type's type
-// arguments are types of their own, so they aren't searched.
-//
-// The result for an alias reference depends only on the reference.
-static const char* converted_walk(ast_t* type, alias_memo_t* memo)
-{
-  // PASS_TYPEALIAS_RECURSION rejects alias-only cycles, so this ends.
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-      // A constraint can be `A!`, and for #send* and #any* that's a recorded
-      // change.
-      return (cap_series_empty(type) || cap_series_eph_only(type)) ? NULL :
-        ast_name(ast_child(type));
-
-    case TK_NOMINAL:
-    case TK_CAPENTRY:
-      return NULL;
-
-    case TK_TYPEALIASREF:
-    {
-      if(!type_has_typeparamref(ast_childidx(type, 1)))
-        return NULL;
-
-      const void* known;
-
-      if(alias_memo_get(memo, type, &known))
-        return (const char*)known;
-
-      ast_t* unfolded = typealias_unfold_nested(type);
-
-      if(unfolded == NULL)
-        return NULL;
-
-      const char* name = converted_walk(unfolded, memo);
-      ast_free_unattached(unfolded);
-      alias_memo_put(memo, type, name);
-      return name;
-    }
-
-    default: {}
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    const char* name = converted_walk(child, memo);
-
-    if(name != NULL)
-      return name;
-  }
-
-  return NULL;
-}
-
-static const char* converted_typeparam_name(ast_t* type)
-{
-  alias_memo_t* memo = alias_memo_create();
-  const char* name = converted_walk(type, memo);
-  alias_memo_free(memo);
-  return name;
-}
-
 static void flatten_typeexpr_element(ast_t* type, ast_t* elem, token_id id)
 {
   if(ast_id(elem) != id)
@@ -254,10 +189,15 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      if(with_ephemeral && (type_eph(type) == TK_EPHEMERAL))
+    {
+      ast_t* eph_node = type_eph_node(type);
+
+      if(with_ephemeral && ((type_eph(type) == TK_EPHEMERAL) ||
+        ast_checkflag(eph_node, AST_FLAG_WRITTEN_EPHEMERAL)))
         return FORBIDDEN_EPHEMERAL;
 
       return FORBIDDEN_NONE;
+    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -1146,30 +1086,384 @@ bool check_alias_viewpoints(pass_opt_t* opt, ast_t* ref)
   return check_alias_viewpoints_in(opt, ref, false);
 }
 
+static bool check_capset_viewpoint_arg(ast_t* arg, ast_t* err_pos,
+  pass_opt_t* opt, alias_memo_t** seen_aliases)
+{
+  if(arg == NULL)
+    return true;
+
+  switch(ast_id(arg))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(arg); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!check_capset_viewpoint_arg(child, err_pos, opt, seen_aliases))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored;
+
+      if(alias_memo_get(*seen_aliases, arg, &ignored))
+        return true;
+
+      ast_t* unfolded = typealias_unfold_nested(arg);
+
+      if(unfolded == NULL)
+        return true;
+
+      alias_memo_add(seen_aliases, arg, NULL);
+      bool ok = check_capset_viewpoint_arg(unfolded, err_pos, opt,
+        seen_aliases);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      if(viewpoint_can_reduce_arrow(arg))
+      {
+        AST_GET_CHILDREN(arg, left, right);
+        ast_t* reduced = viewpoint_rebuild_arrow(arg, left, right, opt);
+
+        if((reduced != NULL) && (ast_id(reduced) != TK_ARROW))
+        {
+          bool ok = check_capset_viewpoint_arg(reduced, err_pos, opt,
+            seen_aliases);
+          ast_free_unattached(reduced);
+          return ok;
+        }
+
+        ast_free_unattached(reduced);
+      }
+
+      ast_error(opt->check.errors, err_pos,
+        "can't apply a capability set to a viewpoint type");
+      return false;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static ast_t* lookup_typearg_for_param(ast_t* ref, ast_t* def_tps,
+  ast_t* typeargs)
+{
+  ast_t* ref_root = typeparam_root((ast_t*)ast_data(ref));
+  ast_t* tp = ast_child(def_tps);
+  ast_t* arg = ast_child(typeargs);
+
+  while((tp != NULL) && (arg != NULL))
+  {
+    if(typeparam_root(tp) == ref_root)
+      return arg;
+
+    tp = ast_sibling(tp);
+    arg = ast_sibling(arg);
+  }
+
+  return NULL;
+}
+
+static bool check_alias_capset_viewpoints(ast_t* node, ast_t* def_tps,
+  ast_t* typeargs, ast_t* outer_alias_ref, pass_opt_t* opt,
+  alias_memo_t** seen_aliases)
+{
+  ast_t* inner_def = (ast_t*)ast_data(node);
+  const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+  size_t idx = 0;
+
+  for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
+    arg = ast_sibling(arg), idx++)
+  {
+    if(alias_paths_without(typealias_param_paths(inner_def, idx),
+      blocking) == 0)
+      continue;
+
+    if(def_tps != NULL)
+    {
+      ast_t* r_arg = reify_defer_arrows(arg, def_tps, typeargs, opt, true);
+
+      if(r_arg != NULL)
+      {
+        bool ok = check_capset_viewpoint_arg(r_arg, outer_alias_ref, opt,
+          seen_aliases);
+        ast_free_unattached(r_arg);
+
+        if(!ok)
+          return false;
+      }
+    } else if(!check_capset_viewpoint_arg(arg, outer_alias_ref, opt,
+      seen_aliases)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+static bool check_unreified_constraint_viewpoints(ast_t* node, ast_t* def_tps,
+  ast_t* typeargs, ast_t* outer_alias_ref, pass_opt_t* opt,
+  alias_memo_t** seen_aliases)
+{
+  if(node == NULL)
+    return true;
+
+  switch(ast_id(node))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      if(is_pending_alias_capset(node))
+      {
+        ast_t* arg = lookup_typearg_for_param(node, def_tps, typeargs);
+
+        if((arg != NULL) &&
+          !check_capset_viewpoint_arg(arg, outer_alias_ref, opt, seen_aliases))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* inner_cap = ast_childidx(node, 2);
+
+      if(is_cap_set(ast_id(inner_cap)) &&
+        !check_alias_capset_viewpoints(node, def_tps, typeargs,
+          outer_alias_ref, opt, seen_aliases))
+        return false;
+
+      ast_t* inner_def = (ast_t*)ast_data(node);
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        if((inner_def != NULL) && (ast_id(inner_def) == TK_TYPE) &&
+          (alias_paths_without(typealias_param_paths(inner_def, idx),
+            ALIAS_PATH_ARROW_LEFT) == 0))
+          continue;
+
+        if(!check_unreified_constraint_viewpoints(arg, def_tps, typeargs,
+          outer_alias_ref, opt, seen_aliases))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+    {
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!check_unreified_constraint_viewpoints(child, def_tps, typeargs,
+          outer_alias_ref, opt, seen_aliases))
+          return false;
+      }
+
+      return true;
+    }
+  }
+}
+
+static bool check_unreified_lambda_viewpoint(ast_t* method, ast_t* def_tps,
+  ast_t* typeargs, ast_t* outer_alias_ref, pass_opt_t* opt, void* ctx)
+{
+  (void)ctx;
+  ast_t* m_tps = ast_childidx(method, 2);
+
+  if(ast_id(m_tps) != TK_TYPEPARAMS)
+    return true;
+
+  alias_memo_t* seen_aliases = NULL;
+  bool ok = true;
+
+  for(ast_t* tp = ast_child(m_tps); ok && (tp != NULL); tp = ast_sibling(tp))
+    ok = check_unreified_constraint_viewpoints(ast_childidx(tp, 1), def_tps,
+      typeargs, outer_alias_ref, opt, &seen_aliases);
+
+  alias_memo_free(seen_aliases);
+  return ok;
+}
+
+static void error_capset_on_typeparam(pass_opt_t* opt, ast_t* err_pos,
+  ast_t* note_pos, const char* name, token_id written, bool in_constraint)
+{
+  ast_error(opt->check.errors, err_pos,
+    "can't apply a capability set to type parameter '%s'", name);
+
+  if(in_constraint)
+  {
+    ast_error_continue(opt->check.errors, note_pos,
+      "write '%s', or '(%s & %s)' to intersect it with '%s'",
+      name, name, cap_print(written), cap_print(written));
+  } else {
+    ast_error_continue(opt->check.errors, note_pos,
+      "a capability set can't change a type parameter's capability; "
+      "constrain '%s' (for example, '%s: Any %s') or apply a concrete "
+      "capability instead",
+      name, name, cap_print(written));
+  }
+}
+
+static void error_capset_on_typeparam_alias(pass_opt_t* opt, ast_t* err_pos,
+  ast_t* note_pos, const char* name, token_id written, bool in_constraint)
+{
+  ast_error(opt->check.errors, err_pos,
+    "can't apply a capability set to an alias to a type parameter");
+  ast_error_continue(opt->check.errors, note_pos,
+    "the capability set would apply to type parameter '%s', and a "
+    "capability set can't change a type parameter's capability", name);
+
+  if(in_constraint)
+  {
+    ast_error_continue(opt->check.errors, note_pos,
+      "write '%s', or '(%s & %s)' to intersect it with '%s'",
+      name, name, cap_print(written), cap_print(written));
+  } else {
+    ast_error_continue(opt->check.errors, note_pos,
+      "constrain '%s' (for example, '%s: Any %s') or apply a concrete "
+      "capability instead", name, name, cap_print(written));
+  }
+}
+
+static bool flatten_alias_descendant_cb(ast_t* node, bool in_lambda_constraint,
+  ast_t* outer_alias_ref, pass_opt_t* opt, void* ctx)
+{
+  (void)ctx;
+
+  switch(ast_id(node))
+  {
+    case TK_TYPEPARAM:
+      return check_forbidden_constraint(opt, ast_childidx(node, 1), true);
+
+    case TK_TYPEPARAMREF:
+    {
+      if(is_pending_alias_capset(node))
+      {
+        ast_t* def = (ast_t*)ast_data(node);
+
+        if(in_lambda_constraint && (def != NULL) &&
+          is_alias_body_typeparam(outer_alias_ref, def))
+          return true;
+
+        error_capset_on_typeparam(opt, outer_alias_ref, node,
+          ast_name(ast_child(node)), type_start_cap(node),
+          in_lambda_constraint || (opt->check.frame->constraint != NULL) ||
+            (opt->check.frame->iftype_constraint != NULL));
+        return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(node == outer_alias_ref)
+        return true;
+
+      ast_t* inner_cap = ast_childidx(node, 2);
+
+      if(is_cap_set(ast_id(inner_cap)))
+      {
+        if(in_lambda_constraint)
+        {
+          alias_memo_t* seen_aliases = NULL;
+          bool ok = check_alias_capset_viewpoints(node, NULL, NULL,
+            outer_alias_ref, opt, &seen_aliases);
+          alias_memo_free(seen_aliases);
+
+          if(!ok)
+            return false;
+        }
+
+        ast_t* inner_unfolded = typealias_unfold(node);
+
+        if(inner_unfolded != NULL)
+        {
+          const char* tp = typealias_cap_typeparam_name(inner_unfolded,
+            in_lambda_constraint, outer_alias_ref);
+          ast_free_unattached(inner_unfolded);
+
+          if(tp != NULL)
+          {
+            error_capset_on_typeparam_alias(opt, outer_alias_ref, node, tp,
+              ast_id(inner_cap),
+              in_lambda_constraint || (opt->check.frame->constraint != NULL) ||
+                (opt->check.frame->iftype_constraint != NULL));
+            return false;
+          }
+        }
+      }
+
+      return true;
+    }
+
+    case TK_NOMINAL:
+    {
+      if(is_bare_nominal(node))
+      {
+        token_id fcap = cap_series_incompatible_bare_cap(node);
+
+        if(fcap == TK_NONE)
+          fcap = type_cap(node);
+
+        if((fcap != TK_NONE) && !cap_compatible_with_bare(fcap))
+        {
+          ast_error(opt->check.errors, outer_alias_ref,
+            "can't apply capability '%s' to a bare type; bare types always "
+            "have 'val' capability", cap_print(fcap));
+          return false;
+        }
+      }
+
+      return true;
+    }
+
+    default:
+      return true;
+  }
+}
+
 // Report a capability that isn't allowed on the type alias reference `ast`, or
 // in the alias's definition. `in_constraint` is whether `ast` is in a
-// constraint or a condition, `in_iftype` whether that's the condition of an
-// iftype or a guard, and `in_guard` whether that's a guard.
+// constraint or a condition.
 static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
-  bool in_constraint, bool in_iftype, bool in_guard)
+  bool in_constraint)
 {
-  ast_t* typeargs = ast_childidx(ast, 1);
-  ast_t* cap = ast_childidx(ast, 2);
-
   if(!ast_checkflag(ast, AST_FLAG_SYNTHESIZED) &&
     !check_alias_viewpoints_in(opt, ast, in_constraint))
     return AST_ERROR;
 
-  // An alias body names only the alias's own type parameters, so in a
-  // constraint only type arguments with a type parameter need checking.
-  if((ast_id(cap) != TK_NONE) ||
-    (in_constraint && type_has_typeparamref(typeargs)))
+  ast_t* cap = ast_childidx(ast, 2);
+  ast_t* def = (ast_t*)ast_data(ast);
+  bool has_body_cap = typealias_has_body_cap(def);
+
+  if((ast_id(cap) == TK_NONE) && !has_body_cap)
+    return AST_OK;
+
+  unfold_scope_begin();
+  ast_result_t r = AST_OK;
+  bool allow_alias_tp = (opt->check.frame->constraint != NULL);
+
+  if(ast_id(cap) != TK_NONE)
   {
     ast_t* unfolded = typealias_unfold(ast);
 
     if(unfolded != NULL)
     {
-      if((ast_id(cap) != TK_NONE) && (ast_id(unfolded) == TK_TUPLETYPE))
+      if(ast_id(unfolded) == TK_TUPLETYPE)
       {
         ast_error(opt->check.errors, cap,
           "can't apply a capability to a tuple type alias");
@@ -1177,13 +1471,12 @@ static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
           "a tuple has no capability of its own; put capabilities on its "
           "elements");
         ast_free_unattached(unfolded);
+        unfold_scope_end();
         return AST_ERROR;
       }
 
-      const char* typeparam = (ast_id(cap) != TK_NONE) ?
-        typealias_cap_typeparam_name(unfolded) : NULL;
-      const char* converted = in_constraint ?
-        converted_typeparam_name(unfolded) : NULL;
+      const char* typeparam = typealias_cap_typeparam_name(unfolded,
+        allow_alias_tp, NULL);
       ast_free_unattached(unfolded);
 
       // A capability on an alias to a type parameter changes the value's
@@ -1191,44 +1484,49 @@ static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
       // a change to one capability, so it has no meaning there.
       if((typeparam != NULL) && is_cap_set(ast_id(cap)))
       {
-        ast_error(opt->check.errors, cap,
-          "can't specify a capability for an alias to a type parameter");
-        ast_error_continue(opt->check.errors, ast,
-          "the capability would apply to type parameter '%s', and a "
-          "capability set can't change a type parameter's capability",
-          typeparam);
-        return AST_ERROR;
-      }
-
-      // A constraint states what a type argument can be. A change to the
-      // value's capability can't appear there.
-      if(converted != NULL)
-      {
-        ast_t* at = (ast_id(cap) != TK_NONE) ? cap : ast;
-
-        if(in_iftype)
-          ast_error(opt->check.errors, at,
-            "can't specify a capability for an alias to a type parameter "
-            "in an iftype %s", in_guard ? "guard" : "condition");
-        else
-          ast_error(opt->check.errors, at,
-            "can't specify a capability for an alias to a type parameter "
-            "in a constraint");
-        if(ast_id(cap) != TK_NONE)
-          ast_error_continue(opt->check.errors, ast,
-            "the capability would apply to type parameter '%s'",
-            converted);
-        else
-          ast_error_continue(opt->check.errors, ast,
-            "the alias's definition gives type parameter '%s' a "
-            "capability", converted);
-
+        error_capset_on_typeparam_alias(opt, cap, ast, typeparam, ast_id(cap),
+          in_constraint);
+        unfold_scope_end();
         return AST_ERROR;
       }
     }
   }
 
-  return AST_OK;
+  if(!walk_alias_descendants(ast, allow_alias_tp, ast, opt,
+    flatten_alias_descendant_cb, check_unreified_lambda_viewpoint, NULL))
+    r = AST_ERROR;
+
+  if((r == AST_OK) && has_body_cap && (def != NULL) && (ast_id(def) == TK_TYPE))
+  {
+    ast_t* def_tps = ast_childidx(def, 1);
+
+    if(ast_id(def_tps) == TK_TYPEPARAMS)
+    {
+      ast_t* typeargs = ast_childidx(ast, 1);
+      ast_t* r_tps = reify(def_tps, def_tps, typeargs, opt, true);
+
+      if(r_tps != NULL)
+      {
+        bool ok = true;
+
+        for(ast_t* rtp = ast_child(r_tps); ok && (rtp != NULL);
+          rtp = ast_sibling(rtp))
+        {
+          ok = walk_alias_descendants(ast_childidx(rtp, 1), allow_alias_tp,
+            ast, opt, flatten_alias_descendant_cb,
+            check_unreified_lambda_viewpoint, NULL);
+        }
+
+        ast_free_unattached(r_tps);
+
+        if(!ok)
+          r = AST_ERROR;
+      }
+    }
+  }
+
+  unfold_scope_end();
+  return r;
 }
 
 // Report a viewpoint in the written right side of `clause`, an iftype or a
@@ -1716,7 +2014,8 @@ static void rebind_to_narrowings(ast_t* type, ast_t* owner)
     {
       ast_setdata(type, narrowing);
       // The capability comes from the constraint of what it names.
-      ast_setid(ast_childidx(type, 1), TK_NONE);
+      if(!is_pending_alias_capset(type))
+        type_set_start_cap(type, TK_NONE);
     }
   }
 
@@ -1788,9 +2087,37 @@ static bool finish_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
   return ok;
 }
 
+static bool is_alias_lambda_constraint_param(ast_t* ast, pass_opt_t* opt)
+{
+  ast_t* constraint = opt->check.frame->constraint;
+
+  if(constraint == NULL)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(ast);
+
+  if((def == NULL) || !ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
+    return false;
+
+  ast_t* tp = ast_parent(constraint);
+  ast_t* tps = (tp != NULL) ? ast_parent(tp) : NULL;
+  ast_t* owner = (tps != NULL) ? ast_parent(tps) : NULL;
+  return (owner != NULL) && (ast_id(owner) == TK_FUN);
+}
+
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 {
-  token_id cap = type_start_cap(ast);
+  if(is_pending_alias_capset(ast))
+  {
+    if(is_alias_lambda_constraint_param(ast, opt))
+      return AST_OK;
+
+    error_capset_on_typeparam(opt, type_cap_pos(ast), ast,
+      ast_name(ast_child(ast)), type_start_cap(ast),
+      (opt->check.frame->constraint != NULL) ||
+        (opt->check.frame->iftype_constraint != NULL));
+    return AST_ERROR;
+  }
 
   // flatten_typeparam reports a tuple or an arrow in a written constraint at
   // the type parameter, so this reports one only in a compiler-built
@@ -1833,34 +2160,6 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
       "type parameter constraint has no valid capability");
     ast_error_continue(opt->check.errors, def,
       "type parameter definition is here");
-    return AST_ERROR;
-  }
-
-  if((cap != TK_NONE) && (cap != set_cap))
-  {
-    ast_t* constraint = typeparam_constraint(ast);
-
-    if(constraint != NULL)
-    {
-      ast_error(opt->check.errors, type_cap_pos(ast),
-        "can't specify a capability on a "
-        "type parameter that differs from the constraint");
-      ast_error_continue(opt->check.errors, constraint,
-        "constraint definition is here");
-
-      if(ast_parent(constraint) != def)
-      {
-        ast_error_continue(opt->check.errors, def,
-          "type parameter definition is here");
-      }
-    } else {
-      ast_error(opt->check.errors, type_cap_pos(ast),
-        "a type parameter with no "
-        "constraint can only have #any as its capability");
-      ast_error_continue(opt->check.errors, def,
-        "type parameter definition is here");
-    }
-
     return AST_ERROR;
   }
 
@@ -2041,7 +2340,8 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
     {
       AST_GET_CHILDREN(type, left, right);
 
-      if(ast_id(left) == TK_TYPEALIASREF)
+      if((ast_id(left) == TK_TYPEALIASREF) ||
+        ((ast_id(left) == TK_TYPEPARAMREF) && cap_series_has_conversion(left)))
         defer_whole(opt, left);
 
       defer_adapted(opt, right);
@@ -2062,10 +2362,23 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
     case TK_TYPEALIASREF:
       ok = check_alias_ref_constraints(opt, type) &&
         (!isects || check_isect_types(opt, type));
+
+      if(ok && typealias_ref_needs_deferred_bare_unfold(type) &&
+        type_report_deferred_bare_leaves(opt, type, type))
+        return false;
       break;
 
     case TK_NOMINAL:
       ok = check_nominal_constraints(opt, type);
+
+      if(ok && typealias_has_alias_typeparam((ast_t*)ast_data(type)) &&
+        type_report_deferred_bare_leaves(opt, type, type))
+        return false;
+      break;
+
+    case TK_TYPEPARAMREF:
+      typeparam_canonicalize_explicit_cap(type, type);
+      ok = !type_report_deferred_bare_leaves(opt, type, type);
       break;
 
     default: {}
@@ -2106,8 +2419,12 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
 
     if(ast_id(entry) == TK_NONE)
     {
-      entry_ok = check_alias_ref_constraints(opt, ast_child(entry)) &&
-        check_viewed_alias_isects(opt, ast_child(entry));
+      ast_t* ref = ast_child(entry);
+      entry_ok = check_alias_ref_constraints(opt, ref) &&
+        check_viewed_alias_isects(opt, ref);
+
+      if(entry_ok && typealias_ref_needs_deferred_bare_unfold(ref))
+        entry_ok = !type_report_deferred_bare_leaves(opt, ref, ref);
     } else if(ast_id(entry) == TK_TYPEARGS) {
       // An alias and its expansion mean the same, so an `&` in a type argument
       // that the expansion doesn't contain isn't an intersection type.
@@ -2154,10 +2471,11 @@ void flatten_discard_deferred_types(pass_opt_t* opt)
   opt->deferred_viewpoint_types = NULL;
 }
 
-// Whether this arrow sits inside the right side of an enclosing TK_ARROW,
-// inside a TK_TYPE alias body, or inside the default of an alias's type
-// parameter (through unions, intersections, tuples, or type arguments of a
-// TK_TYPEALIASREF). Keeping it unreduced preserves three invariants:
+// Whether this arrow sits inside the right side of an enclosing TK_ARROW
+// (without crossing a TK_NOMINAL or another arrow's left side), inside a
+// TK_TYPE alias body (including inside nominal type arguments), inside an
+// alias-parameterized lambda interface, or inside the default of an alias's
+// type parameter. Keeping it unreduced preserves four invariants:
 // 1. It covers every position typealias.c's apply_cap_to_type descends into,
 //    so a capability on an alias reference applies under the viewpoint
 //    before the viewpoint reduces.
@@ -2165,10 +2483,56 @@ void flatten_discard_deferred_types(pass_opt_t* opt)
 //    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
 // 3. viewpoint_walk finds the arrow, whether the alias is declared before or
 //    after a constraint that refers to it.
+// 4. An alias body's arrows are reduced only after type arguments are
+//    substituted, so bare-type checks apply to the instantiated arguments
+//    rather than the alias's own unconstrained type parameters.
+static bool arrow_has_written_cap(ast_t* node)
+{
+  if(node == NULL)
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_TYPEPARAMREF:
+      return ast_checkflag(ast_childidx(node, 1), AST_FLAG_WRITTEN_CAP) ||
+        cap_series_has_conversion(node);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+
+      if((ast_id(ast_childidx(node, 2)) != TK_NONE) ||
+        ((def != NULL) && typealias_has_body_cap(def)))
+        return true;
+      break;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(arrow_has_written_cap(child))
+      return true;
+  }
+
+  return false;
+}
+
+// After crossing a nominal type argument list inside a type alias, keep an
+// arrow deferred only when it contains a written capability.
+static bool defer_after_nominal_args(ast_t* arrow)
+{
+  return arrow_has_written_cap(arrow);
+}
+
 static bool in_enclosing_arrow_or_alias(ast_t* arrow)
 {
   ast_t* child = arrow;
   ast_t* parent = ast_parent(child);
+  bool crossed_arrow_boundary = false;
+  bool crossed_nominal_args = false;
 
   while(parent != NULL)
   {
@@ -2181,22 +2545,66 @@ static bool in_enclosing_arrow_or_alias(ast_t* arrow)
 
     switch(ast_id(parent))
     {
+      case TK_TYPEARGS:
+      case TK_NOMINAL:
+        crossed_arrow_boundary = true;
+        crossed_nominal_args = true;
+        child = parent;
+        parent = ast_parent(child);
+        continue;
+
       case TK_ARROW:
-        return ast_childidx(parent, 1) == child;
+        if(!crossed_arrow_boundary && (ast_childidx(parent, 1) == child))
+          return true;
+
+        crossed_arrow_boundary = true;
+        child = parent;
+        parent = ast_parent(child);
+        continue;
 
       case TK_PROVIDES:
       {
         ast_t* def = ast_parent(parent);
-        return (def != NULL) && (ast_id(def) == TK_TYPE);
+        return (def != NULL) && (ast_id(def) == TK_TYPE) &&
+          (!crossed_nominal_args || defer_after_nominal_args(arrow));
       }
 
       case TK_TYPEPARAM:
       {
         ast_t* typeparams = ast_parent(parent);
         ast_t* def = (typeparams != NULL) ? ast_parent(typeparams) : NULL;
-        return (ast_childidx(parent, 2) == child) && (def != NULL) &&
-          (ast_id(def) == TK_TYPE);
+
+        if((def != NULL) && (ast_id(def) == TK_TYPE))
+          return (ast_childidx(parent, 2) == child) &&
+            (!crossed_nominal_args || defer_after_nominal_args(arrow));
+
+        if((def != NULL) && ((ast_id(def) == TK_FUN) ||
+          (ast_id(def) == TK_BE) || (ast_id(def) == TK_NEW)))
+        {
+          crossed_arrow_boundary = true;
+          child = parent;
+          parent = ast_parent(child);
+          continue;
+        }
+
+        return false;
       }
+
+      case TK_PARAM:
+      case TK_PARAMS:
+      case TK_TYPEPARAMS:
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+      case TK_MEMBERS:
+        crossed_arrow_boundary = true;
+        child = parent;
+        parent = ast_parent(child);
+        continue;
+
+      case TK_INTERFACE:
+        return typealias_has_alias_typeparam(parent) &&
+          (!crossed_nominal_args || defer_after_nominal_args(arrow));
 
       default:
         return false;
@@ -2240,21 +2648,68 @@ static bool in_constraint_viewpoint(ast_t* arrow)
     (ast_childidx(parent, 1) == child);
 }
 
-// Record `arrow`, which is in the definition of an alias. Each use of the alias
-// checks the viewpoints in the definition, and reducing `arrow` can remove one:
-// `val->A` is an `A val`. A use can come before the definition or after it.
+// Whether `type` contains a reference to a type parameter of `iface`, an
+// alias-owned lambda interface.
+static bool interface_param_in(ast_t* type, ast_t* iface)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* params = ast_parent(typeparam_root((ast_t*)ast_data(type)));
+
+    if((params != NULL) && (ast_parent(params) == iface))
+      return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(interface_param_in(child, iface))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `arrow` sits inside a lifted alias-owned lambda interface and uses
+// one of that interface's alias type parameters.
+static bool arrow_in_alias_lambda_interface(ast_t* arrow)
+{
+  for(ast_t* p = ast_parent(arrow); p != NULL; p = ast_parent(p))
+  {
+    if(ast_id(p) == TK_INTERFACE)
+      return typealias_has_alias_typeparam(p) && interface_param_in(arrow, p);
+  }
+
+  return false;
+}
+
+// Record `arrow`, which is in the definition of an alias (or an alias-owned
+// lambda interface). Each use of the alias checks the viewpoints in the
+// definition, and reducing `arrow` can remove one: `val->A` is an `A val`, and
+// `T iso^->A` can erase `T iso^`. A use can come before the definition or
+// after it.
 static void keep_alias_viewpoint(ast_t* arrow)
 {
   bool in_params = false;
   size_t default_of = SIZE_MAX;
   ast_t* child = arrow;
   ast_t* def = ast_parent(arrow);
+  ast_t* method = NULL;
 
-  while(ast_id(def) != TK_TYPE)
+  while((def != NULL) && (ast_id(def) != TK_TYPE))
   {
-    if((ast_id(def) == TK_TYPEPARAM) &&
-      (ast_id(ast_parent(ast_parent(def))) == TK_TYPE))
+    if((ast_id(def) == TK_FUN) || (ast_id(def) == TK_BE) ||
+      (ast_id(def) == TK_NEW))
     {
+      if(method == NULL)
+        method = def;
+    } else if((ast_id(def) == TK_INTERFACE) &&
+      typealias_has_alias_typeparam(def)) {
+      program_add_alias_viewpoint((method != NULL) ? method : def,
+        ast_dup(arrow), false, SIZE_MAX);
+      return;
+    } else if((ast_id(def) == TK_TYPEPARAM) &&
+      (ast_id(ast_parent(ast_parent(def))) == TK_TYPE)) {
       in_params = true;
 
       if(ast_childidx(def, 2) == child)
@@ -2265,6 +2720,7 @@ static void keep_alias_viewpoint(ast_t* arrow)
     def = ast_parent(def);
   }
 
+  pony_assert(def != NULL);
   program_add_alias_viewpoint(def, ast_dup(arrow), in_params, default_of);
 }
 
@@ -2300,7 +2756,7 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(!viewpoint_typeparams_have_caps(*astp))
     return AST_ERROR;
 
-  if(typealias_param_in(*astp))
+  if(typealias_param_in(*astp) || arrow_in_alias_lambda_interface(*astp))
     keep_alias_viewpoint(*astp);
 
   // An alias is a viewpoint as what it stands for, and so is a viewpoint of an
@@ -2324,7 +2780,8 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(ast_checkflag(*astp, AST_FLAG_DEFAULT_TYPEARG))
     ast_setflag(r_ast, AST_FLAG_DEFAULT_TYPEARG);
 
-  if(alias)
+  if(alias || ((ast_id(left) == TK_TYPEPARAMREF) &&
+    cap_series_has_conversion(left) && !typealias_param_in(left)))
     defer_whole(opt, left);
 
   defer_adapted(opt, right);
@@ -2422,6 +2879,228 @@ static ast_result_t flatten_provides_list(pass_opt_t* opt, ast_t* provider,
   return AST_OK;
 }
 
+enum
+{
+  REACH_UNMOD = 1 << 0,
+  REACH_MOD = 1 << 1
+};
+
+typedef struct tp_cycle_state_t
+{
+  ast_t* root;
+  uint8_t mask;
+} tp_cycle_state_t;
+
+typedef struct tp_cycle_vec_t
+{
+  tp_cycle_state_t stack[32];
+  tp_cycle_state_t* items;
+  size_t count;
+  size_t cap;
+} tp_cycle_vec_t;
+
+static void tp_cycle_vec_init(tp_cycle_vec_t* v)
+{
+  v->items = v->stack;
+  v->count = 0;
+  v->cap = 32;
+}
+
+static uint8_t tp_cycle_vec_add(tp_cycle_vec_t* v, ast_t* root, uint8_t mask)
+{
+  for(size_t i = 0; i < v->count; i++)
+  {
+    if(v->items[i].root == root)
+    {
+      uint8_t added = (uint8_t)(mask & (uint8_t)~v->items[i].mask);
+      v->items[i].mask |= mask;
+      return added;
+    }
+  }
+
+  if(v->count == v->cap)
+  {
+    size_t new_cap = v->cap * 2;
+    tp_cycle_state_t* next;
+
+    if(v->items == v->stack)
+    {
+      next = (tp_cycle_state_t*)ponyint_pool_alloc_size(
+        new_cap * sizeof(tp_cycle_state_t));
+      memcpy(next, v->stack, v->count * sizeof(tp_cycle_state_t));
+    } else {
+      next = (tp_cycle_state_t*)ponyint_pool_realloc_size(
+        v->cap * sizeof(tp_cycle_state_t),
+        new_cap * sizeof(tp_cycle_state_t), v->items);
+    }
+
+    v->items = next;
+    v->cap = new_cap;
+  }
+
+  v->items[v->count].root = root;
+  v->items[v->count].mask = mask;
+  v->count++;
+  return mask;
+}
+
+static void tp_cycle_vec_free(tp_cycle_vec_t* v)
+{
+  if(v->items != v->stack)
+    ponyint_pool_free_size(v->cap * sizeof(tp_cycle_state_t), v->items);
+}
+
+static bool check_cyclic_cap_walk(pass_opt_t* opt, ast_t* tp, ast_t* target,
+  ast_t* type, uint8_t mod_mask, tp_cycle_vec_t* visited)
+{
+  if((type == NULL) || (mod_mask == 0))
+    return true;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!check_cyclic_cap_walk(opt, tp, target, child, mod_mask, visited))
+          return false;
+      }
+      return true;
+
+    case TK_NOMINAL:
+      return true;
+
+    case TK_ARROW:
+      return check_cyclic_cap_walk(opt, tp, target, ast_childidx(type, 1),
+        REACH_MOD, visited);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+        return true;
+
+      ast_t* root = typeparam_root(def);
+      bool ref_mod = !cap_series_empty(type) || (type_eph(type) != TK_NONE) ||
+        ast_checkflag(ast_childidx(type, 1), AST_FLAG_WRITTEN_CAP);
+      uint8_t step_mask = ref_mod ? REACH_MOD : mod_mask;
+
+      if(root == target)
+      {
+        if((step_mask & REACH_MOD) != 0)
+        {
+          ast_error(opt->check.errors, tp,
+            "type parameter '%s' has a cyclic capability or modifier "
+            "constraint", ast_name(ast_child(tp)));
+          ast_error_continue(opt->check.errors, type,
+            ref_mod ?
+              "capability or modifier applied to '%s' here closes the cycle" :
+              "reference to '%s' here closes the cycle",
+            ast_name(ast_child(type)));
+          return false;
+        }
+
+        return true;
+      }
+
+      uint8_t new_mask = tp_cycle_vec_add(visited, root, step_mask);
+
+      if(new_mask == 0)
+        return true;
+
+      ast_t* next_con = ast_childidx(root, 1);
+
+      if((next_con != NULL) && (ast_id(next_con) != TK_NONE) &&
+        !is_own_constraint(next_con, root))
+      {
+        if(!check_cyclic_cap_walk(opt, tp, target, next_con, new_mask,
+          visited))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* inner_def = (ast_t*)ast_data(type);
+
+      if((inner_def == NULL) || (ast_id(inner_def) != TK_TYPE))
+        return true;
+
+      ast_t* inner_tps = ast_childidx(inner_def, 1);
+      size_t param_count = ast_childcount(inner_tps);
+
+      if(param_count == 0)
+        return true;
+
+      bool ref_mod = (ast_id(ast_childidx(type, 2)) != TK_NONE) ||
+        (ast_id(ast_childidx(type, 3)) != TK_NONE);
+      uint8_t edge_mask = ref_mod ? REACH_MOD : mod_mask;
+      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1));
+        (arg != NULL) && (i < param_count); arg = ast_sibling(arg), i++)
+      {
+        alias_paths_t paths = alias_paths_without(
+          typealias_param_paths(inner_def, i), blocking);
+
+        if(paths == 0)
+          continue;
+
+        uint8_t arg_mask = 0;
+
+        if(alias_paths_without(paths, ALIAS_PATH_MODIFIED) != 0)
+          arg_mask |= edge_mask;
+
+        if(alias_paths_with(paths, ALIAS_PATH_MODIFIED) != 0)
+          arg_mask |= REACH_MOD;
+
+        if((arg_mask != 0) &&
+          !check_cyclic_cap_walk(opt, tp, target, arg, arg_mask, visited))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool check_cyclic_cap_constraints(pass_opt_t* opt, ast_t* typeparams)
+{
+  bool ok = true;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    if((typeparam_origin(tp) != NULL) ||
+      ast_checkflag(ast_childidx(tp, 1), AST_FLAG_SYNTHESIZED))
+      continue;
+
+    ast_t* constraint = ast_childidx(tp, 1);
+
+    if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
+      continue;
+
+    tp_cycle_vec_t visited;
+    tp_cycle_vec_init(&visited);
+
+    if(!check_cyclic_cap_walk(opt, tp, typeparam_root(tp), constraint,
+      REACH_UNMOD, &visited))
+      ok = false;
+
+    tp_cycle_vec_free(&visited);
+  }
+
+  return ok;
+}
+
 ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
@@ -2436,6 +3115,10 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
       // Reducing a viewpoint in the left side can leave a type parameter there,
       // so check what the program wrote.
       ok = check_left_side(options, ast);
+      break;
+
+    case TK_TYPEPARAMS:
+      ok = check_cyclic_cap_constraints(options, ast);
       break;
 
     case TK_IFTYPE:
@@ -2515,8 +3198,6 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
       ast_t* constraint = options->check.frame->constraint;
       bool in_constraint = (constraint != NULL) || (iftype_constraint != NULL);
       bool in_iftype = iftype_constraint != NULL;
-      bool in_guard = in_iftype &&
-        (ast_id(ast_parent(iftype_constraint)) == TK_IFTYPEGUARD);
 
       // An iftype condition's or guard's supertype is also copied into the
       // narrowed type parameter's constraint. The written supertype is checked
@@ -2530,8 +3211,7 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
           break;
       }
 
-      return check_typealiasref(options, ast, in_constraint, in_iftype,
-        in_guard);
+      return check_typealiasref(options, ast, in_constraint);
     }
 
     case TK_EMBED:

@@ -17,6 +17,7 @@
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../type/safeto.h"
 #include "../type/subtype.h"
 #include "../type/cap.h"
@@ -1941,6 +1942,8 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
   ast_t* extracted = NULL;
   ast_t* c_type = NULL;
 
+  bare_deferred_info_t bare = { NULL, TK_NONE, TK_NONE };
+
   if(ast_id(term) == TK_FVARREF)
   {
     AST_GET_CHILDREN(term, origin, field);
@@ -1951,27 +1954,33 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
       if(tcap == TK_NONE)
         c_type = extracted;
       else
-        c_type = consume_type(extracted, tcap, true, ast, opt);
+        c_type = consume_type_checked(extracted, tcap, true, ast, opt, &bare);
     }
   }
   else
   {
-    c_type = consume_type(type, tcap, false, ast, opt);
+    c_type = consume_type_checked(type, tcap, false, ast, opt, &bare);
   }
 
   if(c_type == NULL)
   {
     ast_t* err_type = (extracted != NULL) ? extracted : type;
     errorframe_t frame = NULL;
-    ast_error_frame(&frame, ast, "can't consume to this capability");
-    ast_error_frame(&frame, term, "expression type is %s",
-      ast_print_type(err_type, opt->strtab));
-    note_star_typeparam(&frame, term, err_type);
+    if(bare.name != NULL)
+    {
+      typeparam_error_deferred_bare(opt, &frame, ast, term,
+        "consume to capability", "on", bare.name, bare.cap, bare.eph, err_type);
+    } else {
+      ast_error_frame(&frame, ast, "can't consume to this capability");
+      ast_error_frame(&frame, term, "expression type is %s",
+        ast_print_type(err_type, opt->strtab));
+      note_star_typeparam(&frame, term, err_type);
 
-    // Without a capability, the consume fails only for a type that can be iso^
-    // or trn^, which no binding can have.
-    if(tcap == TK_NONE)
-      viewpoint_binding_note(&frame, term, err_type, opt);
+      // Without a capability, the consume fails only for a type that can be
+      // iso^ or trn^, which no binding can have.
+      if(tcap == TK_NONE)
+        viewpoint_binding_note(&frame, term, err_type, opt);
+    }
 
     errorframe_report(&frame, opt->check.errors);
 

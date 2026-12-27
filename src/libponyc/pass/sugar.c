@@ -1670,6 +1670,25 @@ static void replace_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
 }
 
 
+static bool is_inside_alias_body(ast_t* ast, ast_t* enclosing_alias)
+{
+  ast_t* alias_tparams = ast_childidx(enclosing_alias, 1);
+  ast_t* prev = NULL;
+  ast_t* prev2 = NULL;
+
+  for(ast_t* p = ast; (p != NULL) && (p != enclosing_alias); p = ast_parent(p))
+  {
+    if(p == alias_tparams)
+      return (prev != NULL) && (prev2 == ast_childidx(prev, 2));
+
+    prev2 = prev;
+    prev = p;
+  }
+
+  return true;
+}
+
+
 static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
 {
   ast_t* ast = lt->ast;
@@ -1688,6 +1707,24 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
     remap_collected_typeparams(lt->apply_t_params, interface_t_params);
     remap_collected_typeparams(params, interface_t_params);
     remap_collected_typeparams(lt->ret_type, interface_t_params);
+  }
+
+  ast_t* enclosing_alias = ast_nearest(ast, TK_TYPE);
+
+  if((enclosing_alias != NULL) &&
+    (ast_id(interface_t_params) == TK_TYPEPARAMS) &&
+    is_inside_alias_body(ast, enclosing_alias))
+  {
+    ast_t* alias_tparams = ast_childidx(enclosing_alias, 1);
+
+    for(ast_t* p = ast_child(interface_t_params); p != NULL;
+      p = ast_sibling(p))
+    {
+      ast_t* orig = (ast_t*)ast_data(p);
+
+      if((orig != NULL) && (ast_parent(orig) == alias_tparams))
+        ast_setflag(p, AST_FLAG_ALIAS_TYPEPARAM);
+    }
   }
 
   own_collected_typeparams(interface_t_params);

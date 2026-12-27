@@ -104,6 +104,28 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt);
 
 /**
+ * Details of a bare-type capability rejection from consume_type_checked or
+ * recover_type_checked, where the operation would leave a non-`val` concrete
+ * capability on a type parameter whose constraint allows bare types. `name`
+ * is NULL when rejection had another cause.
+ */
+typedef struct bare_deferred_info_t
+{
+  const char* name;
+  token_id cap;
+  token_id eph;
+} bare_deferred_info_t;
+
+/**
+ * Like consume_type, and populates `bare_deferred` (when non-NULL) if
+ * consumption fails because it would produce a non-`val` concrete capability
+ * that remains after canonicalization on an open type parameter whose active
+ * constraints allow bare types.
+ */
+ast_t* consume_type_checked(ast_t* type, token_id cap, bool allow_ephemeral,
+  ast_t* pos, pass_opt_t* opt, bare_deferred_info_t* bare_deferred);
+
+/**
  * Consume a type as consume_type with no capability and allow_ephemeral
  * false does, and also return NULL for a type that is `iso^` or `trn^` for
  * some type arguments or receiver, or for a union, intersection or tuple with
@@ -141,6 +163,15 @@ void note_star_typeparam(errorframe_t* frame, ast_t* pos, ast_t* type);
  * that recovers it, and the recorded change keeps its position.
  */
 ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt);
+
+/**
+ * Like recover_type, and populates `bare_deferred` (when non-NULL) if recovery
+ * fails because it would produce a non-`val` concrete capability that remains
+ * after canonicalization on an open type parameter whose active constraints
+ * allow bare types.
+ */
+ast_t* recover_type_checked(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt, bare_deferred_info_t* bare_deferred);
 
 /**
  * What a `.>` call can't do to its receiver.

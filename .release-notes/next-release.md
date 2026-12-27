@@ -1,3 +1,90 @@
+## Allow explicit concrete capabilities on type parameters and `val`/`box`/`tag` capabilities on bare types through aliases and type parameters
+
+You can now apply a concrete reference capability (`iso`, `trn`, `ref`, `val`, `box`, or `tag`) directly to a type parameter. You can add an optional `!` or `^` modifier in type expressions and `iftype` right-hand sides, or an optional `!` modifier in type parameter constraints.
+
+```pony
+actor State[DataStructure: Any #any]
+  var _state: DataStructure
+
+  new create(state: DataStructure iso) =>
+    _state = consume state
+
+  be update(fn: {(DataStructure ref)} val) =>
+    iftype DataStructure <: Any ref then
+      fn(_state)
+    end
+```
+
+When a type parameter's declared constraint allows only one capability, writing that capability is equivalent to the plain type parameter, writing its aliased form is equivalent to `T!`, and writing its ephemeral form is equivalent to `T^` (for example, `T val` is equivalent to `T` when `T: String val`, and `T tag` is equivalent to `T!` when `T: String iso`).
+
+When you apply a capability to a bare type (such as a bare lambda type `@{(U8): U8}`) through a type alias, a type parameter, or another capability conversion, `ponyc` now accepts `val`, `box`, and `tag` and resolves all three to `val`. Applying `iso`, `trn`, or `ref` remains an error. Writing a capability other than `val` directly on a bare lambda type (such as `@{(U8): U8} box`) also remains an error.
+
+```pony
+type Fn is @{(U8): U8}
+
+primitive Caller
+  fun run(fn: Fn): U8 =>
+    let f_tag: Fn tag = fn
+    let f_box: Fn box = fn
+    f_tag(1) + f_box(2)
+```
+
+## Reject non-`val` capabilities on type parameters whose constraints allow bare types
+
+Applying a non-`val` concrete capability (`iso`, `trn`, `ref`, `box`, or `tag`) to a type parameter whose constraint allows bare types (such as an unconstrained `[T]`, `[T: #any]`, `[T: #read]`, or `[T: Pointer[None]]`) is now a compile error. `ponyc` reports this error whether you write the capability directly, apply it through a type alias, or produce it with `consume`, `recover`, or another capability conversion. Constrain the type parameter to `Any` (for example, `[T: Any #any]`) to exclude bare types.
+
+```pony
+// Before
+primitive Bad
+  fun id[T](x: T): USize =>
+    digestof (consume tag x)
+
+// After
+primitive Good
+  fun id[T: Any #any](x: T): USize =>
+    digestof (consume tag x)
+```
+
+## Reject cyclic capability or modifier constraints on type parameters, capability sets on type parameters, and explicit capabilities on the left-hand side of an `iftype` condition or guard
+
+`ponyc` now rejects cyclic type parameter constraints that pass through a capability or `!` modifier.
+
+```pony
+// Rejected
+class BadMod[A: B!, B: A]
+class BadCap[A: B val, B: A]
+
+// Write instead
+class GoodMod[B: Any #any, A: B!]
+class GoodCap[B: Any #any, A: B val]
+```
+
+`ponyc` also rejects applying a capability set (`#read`, `#send`, `#share`, `#alias`, `#any`, `#send*`, or `#any*`) to a type parameter, both directly and through a type alias. Drop redundant capability sets on type parameters, or write an intersection to narrow a wider constraint.
+
+```pony
+// Rejected
+class BadRedundant[T: Any #read, U: T #read]
+class BadNarrow[T: Any #any, U: T #read]
+
+// Write instead
+class Good[T: Any #read, U: T]
+class Narrowed[T: Any #any, U: (T & #read)]
+```
+
+`ponyc` also rejects writing an explicit capability on a type parameter (directly or through a type alias) on the left-hand side of an `iftype` condition or guard, even when the capability matches the declared constraint. Write the type parameter without an explicit capability and test the capability on the right-hand side.
+
+```pony
+// Rejected
+primitive Bad
+  fun f[T: String val]() =>
+    iftype T val <: String val then None end
+
+// Write instead
+primitive Good
+  fun f[T: String val]() =>
+    iftype T <: String val then None end
+```
+
 ## Fix numeric-literal type inference in `iftype` branches
 
 When inferring the type of an untyped numeric literal inside an `iftype` `then` or `elseif` branch, `ponyc` now uses the branch's narrowed type parameter constraints. Narrowed constraints apply wherever an expected type is available, such as bindings, assignments, method return values, `return` statements, parameter defaults, lambda captures, and calls. `ponyc` also uses them when checking whether to keep a default type argument for a call whose `iftype` argument contains an untyped numeric literal not already typed by another branch.
@@ -4376,7 +4463,7 @@ Only the last form works when the condition's type isn't valid without the condi
 
 An `iftype` in the literal uses only its own condition. Under `iftype A <: Bar`, `{(x: A): String => iftype A <: U8 then x.bar() else "" end}` is an error. Test both conditions in the literal instead: `iftype A <: (U8 & Bar)`.
 
-If only the condition makes `A` sendable, `object val let _v: A = a end` is rejected with `this parameter must be sendable (iso, val or tag)`, and `{(x: A): A => let y = x; y}` is rejected because `y` isn't an `A`. If only the condition makes `A` a number type, a number literal isn't an `A` in the literal: under `iftype A <: U8`, write `{(): U8 => 3}` instead of `{(): A => 3}`. And `A` can't be a member of an intersection type: write `(x: (Bar & Stringable val))` instead of `(x: (A & Stringable val))`. A capability that you write on `A` has to be the one that `A`'s constraint gives it: with `A: Any #share` under `iftype A <: Bar val`, write `{(x: Bar val): U8 => 1}` instead of `{(x: A val): U8 => 1}`.
+If only the condition makes `A` sendable, `object val let _v: A = a end` is rejected with `this parameter must be sendable (iso, val or tag)`, and `{(x: A): A => let y = x; y}` is rejected because `y` isn't an `A`. If only the condition makes `A` a number type, a number literal isn't an `A` in the literal: under `iftype A <: U8`, write `{(): U8 => 3}` instead of `{(): A => 3}`. And `A` can't be a member of an intersection type: write `(x: (Bar & Stringable val))` instead of `(x: (A & Stringable val))`.
 
 A capture without a written type has the condition's type, so an `iftype` on `A` inside the lambda doesn't narrow that value. It also means that `{(): A => a}` no longer compiles: `a` is a `Bar` there, and a `Bar` isn't an `A`. Give the capture its type, as in `{()(b: A = a): A => b}`. The field initialisers of an actor literal run in the actor, outside the branch, so the same applies to a value that one of them uses: write `let _v: Bar = a` instead of `let _v: A = a`. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
 
@@ -6576,31 +6663,9 @@ When you passed a darwin target triple, such as `--triple arm64-apple-darwin22.0
 
 A capability written where you use a type alias is a capability override, such as `Id[A] tag` with `type Id[X] is X`. Such an override can apply to a type parameter. `ponyc` accepted that. It type-checked generic code with the written capability, but the code ran with the type argument's capability. So code could mutate a `val` object, read fields through a `tag`, or send a `ref` to another actor.
 
-`ponyc` now applies such an override to the type argument, both when it type-checks the generic code and when it compiles it. With `type Id[X] is X`, a parameter `x: Id[A] tag` is a `tag` for every type argument, and a parameter `x: Id[A] ref` is a `ref` for every type argument. The override also applies at call sites. For example, with `class Mutator[A: TMut #any]` and `fun mutate(x: ref->Id[A] ref)`, a call to `Mutator[Foo val].mutate` with a `Foo val` argument compiled and let `mutate` change a `val` object. That call is now rejected, because the parameter is a `ref`. When the alias has a viewpoint, such as `V[T] ref` with `type V[X] is box->X`, the viewpoint applies on top of the override: `V[T] ref` is `box->(T ref)`. When a type parameter's type argument is a tuple, the override applies to each element. For example, if `class G[A: Any #any]` has a parameter of type `Id[A] val`, then in `G[(Foo ref, Foo ref)]` that parameter is a `(Foo val, Foo val)`. The same holds for a tuple type argument written directly, when the alias body isn't itself a tuple: with `type U[X] is (X | None)`, `U[(Foo ref, Foo ref)] val` is `((Foo val, Foo val) | None)`, where it used to leave the elements as `Foo ref`.
+`ponyc` now applies such an override to the type argument, both when it type-checks the generic code and when it compiles it. With `type Id[X] is X` and `A: Any #any`, a parameter `x: Id[A] tag` is a `tag` for every type argument, and a parameter `x: Id[A] ref` is a `ref` for every type argument. The override also applies at call sites. For example, with `class Mutator[A: TMut #any]` and `fun mutate(x: ref->Id[A] ref)`, a call to `Mutator[Foo val].mutate` with a `Foo val` argument compiled and let `mutate` change a `val` object. That call is now rejected, because the parameter is a `ref`. When the alias has a viewpoint, such as `V[T] ref` with `type V[X] is box->X`, the viewpoint applies on top of the override: `V[T] ref` is `box->(T ref)`. When a type parameter's type argument is a tuple, the override applies to each element. For example, if `class G[A: Any #any]` has a parameter of type `Id[A] val`, then in `G[(Foo ref, Foo ref)]` that parameter is a `(Foo val, Foo val)`. The same holds for a tuple type argument written directly, when the alias body isn't itself a tuple: with `type U[X] is (X | None)`, `U[(Foo ref, Foo ref)] val` is `((Foo val, Foo val) | None)`, where it used to leave the elements as `Foo ref`.
 
-`ponyc` now rejects such an override where it applies to a type parameter in a constraint or an `iftype` condition, as in `U: Id[T] val`. Inside a nominal type's type arguments, as in `U: Array[Id[T] val]`, the override is a value's type and is accepted. A capability set, such as `fun f[T, U: Id[T] #read]`, gives `can't specify a capability for an alias to a type parameter`. A single capability, such as `fun f[T: Foo iso, U: Id[T] val]`, gives `can't specify a capability for an alias to a type parameter in a constraint`, or `... in an iftype condition` in an `iftype` condition, or `... in an iftype guard` in a method guard.
-
-To keep such a type or method compiling, remove the type parameter whose constraint has the override, and write the alias with its capability where you used that parameter. Code that names the type or calls the method then passes one fewer type argument:
-
-Before:
-
-```pony
-type Id[X] is X
-
-trait T1[P: Any tag]
-
-class C[A: Any #any, B: Id[A] val] is T1[B]
-```
-
-After:
-
-```pony
-type Id[X] is X
-
-trait T1[P: Any tag]
-
-class C[A: Any #any] is T1[Id[A] val]
-```
+`ponyc` rejects a capability-set override where it applies to a type parameter (such as `fun f[T, U: Id[T] #read]`), and rejects an explicit capability on the left-hand side of an `iftype` condition or guard. Concrete single-capability overrides on type parameters in constraints and `iftype` right-hand sides (such as `U: Id[T] val`) are accepted.
 
 ## Fix object literals and lambdas that use consumed variables or variables with no value
 
@@ -8708,7 +8773,7 @@ When `ponyc` infers a type argument from a call's arguments and the inferred typ
 
 A widened type argument is the one the call uses. With `fun id[A: String box](s: A): A`, `id(v)` for a `String val` returns a `String box`, so `let s: String val = id(v)` is now an error. In a method with `[A: String box]` that is called with a `String ref`, `iftype A <: String ref` now takes the `else` branch. Inference also keeps a default type argument when the default satisfies the constraint, the inferred type doesn't, and each argument can be passed as the default: with `[A: String #read = String box]`, `f(consume i)` for a `String iso` now compiles with `A = String box`, where it used to be an error.
 
-If you wrote a type argument whose capability is a subtype of a concrete constraint, write the constraint's capability instead. Where that isn't possible, because the type argument is a type parameter or the type sits inside another type such as `Array[A]`, or where you need the argument's own capability in the method, change the constraint to a capability set such as `#read`:
+If you wrote a type argument whose capability is a subtype of a concrete constraint, write the constraint's capability instead (for example, `Holder[A box]` for a type parameter `A: Any #any`). Where that isn't possible, because the type sits inside another type such as `Array[A]`, or where you need the argument's own capability in the method, change the constraint to a capability set such as `#read`:
 
 Before:
 
@@ -11176,7 +11241,7 @@ The compiler now rejects these unsound forms with `this capture is unsound` or `
 
 The compiler also rejects two forms with `this capture violates capabilities` that never broke isolation at run time, because it can't prove the capture safe for every type argument:
 
-- Matching `consume tag x`, where `x` has an unconstrained type-parameter type such as `A`, against an `iso` or `trn` capture such as `let y: Foo iso`. This case never matched at run time, so remove it.
+- Matching `consume tag x`, where `x` has a type-parameter type such as `A: Any #any`, against an `iso` or `trn` capture such as `let y: Foo iso`. This case never matched at run time, so remove it.
 - Matching a `val` operand whose type is an interface with no methods (such as `Any val`), or a union or intersection that contains one, against a tuple pattern with a capture whose type is an unconstrained type parameter, such as `(let x: A, let y: U32)`. This case matched only when the type argument was `val`, `box`, or `tag`. Constrain the type parameter so that every capability it allows can hold a `val` value, for example `A: Any val` or `A: Any #share`.
 
 This tuple match no longer compiles:
@@ -18568,7 +18633,7 @@ trait T2[A: Any #any]
 trait T[A: Any #any] is (T1[A] & T2[A])
 ```
 
-An inheriting type still compiles without a clash when two traits' methods have differing capability changes that produce the same capability and ephemerality for every capability the type parameter's constraint permits. For example, `box->(Id[A] val)` matches `box->A` when `A: Any val` (including when instantiated with a concrete type such as `String val`), and `A^` and `A!` match `A` on `A: Any val` and `A: Any ref`. A constraint that permits `box` also accepts `trn!`, and one that permits `tag` also accepts `iso!`. As a result, `box->(Id[A] box)` clashes with `box->A` when `A: Any box`, and `box->(Id[A] tag)` clashes with `box->A` when `A: Any tag`.
+An inheriting type still compiles without a clash when two traits' methods have differing capability changes that produce the same capability and ephemerality for every capability the type parameter's constraint permits. For example, `box->(Id[A] val)` matches `box->A` when `A: Any val` (including when instantiated with a concrete type such as `String val`), and `A^` and `A!` match `A` on `A: Any val` and `A: Any ref`.
 
 ## Fix unsound types in an `iftype` on `A!` or `A^`
 

@@ -12880,7 +12880,7 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasCapOverrideNotShadowed)
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: U32 val\n"
 
-    "trait T2[A] is T1[Id[A] tag]\n"
+    "trait T2[A: Any #any] is T1[Id[A] tag]\n"
     "  fun foo(): U32 iftype A <: Any tag\n";
 
   TEST_COMPILE(src);
@@ -13452,12 +13452,13 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasCapOverrideVsWrittenCapNotShadowed)
+  MethodGroupGuardSubjectOpenAliasCapOverrideVsWrittenCapShadowed)
 {
-  // Id[A] val and A val record the capability differently, so the comparison
-  // doesn't treat the guards as the same. That is conservative: it accepts a
-  // specialization that a complete comparison would find unreachable.
-  const char* src =
+  // Writing `A val` directly as an iftype subject is rejected. Meanwhile,
+  // `Id[A] val` on `A: Any val` canonicalizes to `A`, so T2's guard
+  // `iftype A <: (Any ref | Any val)` shadows the inherited specialization
+  // `iftype P <: U32 val` from `T1[Id[A] val]`.
+  const char* written_cap_src =
     "type Id[X] is X\n"
 
     "trait T1[P]\n"
@@ -13467,7 +13468,25 @@ TEST_F(VerifyTest,
     "trait T2[A: Any val] is T1[Id[A] val]\n"
     "  fun foo(): U32 iftype A val <: U32 val\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(written_cap_src,
+    "the subtype in an iftype guard can't have a capability");
+
+  TearDown();
+  SetUp();
+
+  const char* shadowed_src =
+    "type Id[X] is X\n"
+
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+
+    "trait T2[A: Any val] is T1[Id[A] val]\n"
+    "  fun foo(): U32 iftype A <: (Any ref | Any val)\n";
+
+  TEST_ERRORS_1(shadowed_src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
 }
 
 TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasNestedIdShadowed)

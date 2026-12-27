@@ -710,11 +710,32 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     program_pass_succeeded(*astp, options, PASS_FLATTEN);
 
-  if(!visit_pass(astp, options, last, &r, PASS_TRAITS, pass_traits, NULL))
+  bool prev_in_traits = options->in_traits_pass;
+  bool needs_traits =
+    ((pass_id)ast_checkflag(*astp, AST_FLAG_PASS_MASK) < PASS_TRAITS);
+  ast_t* program = ast_nearest(*astp, TK_PROGRAM);
+  options->in_traits_pass = true;
+  program_push_suppress_cap_canon(program);
+
+  bool traits_ok = visit_pass(astp, options, last, &r, PASS_TRAITS,
+    pass_traits, NULL);
+
+  if(traits_ok && (last >= PASS_TRAITS) && (options->limit >= PASS_TRAITS) &&
+    !simplify_inherited_methodgroups(*astp, options))
+  {
+    traits_ok = false;
+    r = false;
+  }
+
+  program_pop_suppress_cap_canon(program);
+  options->in_traits_pass = prev_in_traits;
+
+  if(!traits_ok)
     return r;
 
-  if((last >= PASS_TRAITS) && (options->limit >= PASS_TRAITS) &&
-    !simplify_inherited_methodgroups(*astp, options))
+  if(needs_traits && !prev_in_traits && (last >= PASS_TRAITS) &&
+    (options->limit >= PASS_TRAITS) &&
+    !canonicalize_declared_caps(*astp, options))
     return false;
 
   if(is_program)

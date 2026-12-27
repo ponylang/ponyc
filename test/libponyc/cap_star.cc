@@ -389,7 +389,7 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
   star_program_t{"SetOnAnAliasOfATypeParam",
     "type Al[Z: Any #any*] is Z!\n"
     "class K[A: Foo #send, B: Al[A] #send*]\n",
-    "can't specify a capability for an alias to a type parameter"},
+    "can't apply a capability set to an alias to a type parameter"},
   star_program_t{"ArrayOfARefSeenFromTheTypeParam",
     "primitive P\n"
     "  fun f[A: X #any*]() => Array[A->X ref]\n",
