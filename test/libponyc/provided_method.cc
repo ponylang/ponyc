@@ -2,10 +2,13 @@
 #include <platform.h>
 
 #include <ast/error.h>
+#include <codegen/genopt.h>
 #include <pkg/package.h>
 
 #include <string.h>
 
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include "util.h"
@@ -1200,4 +1203,189 @@ TEST_F(ProvidedMethodTest, InheritedDefaultResolvesNamesThroughAliasedUse)
 
   add_module("lib", lib);
   DO(test_compile(src, "verify"));
+}
+
+TEST_F(ProvidedMethodTest, MatchWithoutElseInInheritedDefaultCompilesToIR)
+{
+  const char* src =
+    "trait T\n"
+    "  fun v(): (U8 | String)\n"
+    "  fun f(): None =>\n"
+    "    match v()\n"
+    "    | let u: U8 => None\n"
+    "    end\n"
+    "class C is T\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()\n";
+
+  DO(test_compile(src, "ir"));
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(ProvidedMethodTest, MatchWithoutElseInTraitLiteralOneFileCompilesToIR)
+{
+  const char* src =
+    "interface Runner\n"
+    "  fun apply(): None\n"
+    "trait T\n"
+    "  fun v(): (U8 | String)\n"
+    "  fun mk(): Runner val =>\n"
+    "    let x = v()\n"
+    "    object val is Runner\n"
+    "      fun apply(): None =>\n"
+    "        match x\n"
+    "        | let u: U8 => None\n"
+    "        end\n"
+    "    end\n"
+    "class C is T\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.mk()()\n";
+
+  DO(test_compile(src, "ir"));
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(ProvidedMethodTest, MatchWithoutElseInTraitLiteralTwoFilesCompilesToIR)
+{
+  // test_compile puts a package in one file; write a two-file package on disk.
+  std::string dir = make_test_dir(
+    testing::TempDir() + "ponyc_provided_method");
+
+  struct DirGuard
+  {
+    std::string path;
+    ~DirGuard()
+    {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+      EXPECT_FALSE(ec) << ec.message();
+    }
+  } guard{dir};
+
+  const char* main_src =
+    "class C is T\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.mk()()\n";
+
+  const char* t_src =
+    "interface Runner\n"
+    "  fun apply(): None\n"
+    "trait T\n"
+    "  fun v(): (U8 | String)\n"
+    "  fun mk(): Runner val =>\n"
+    "    let x = v()\n"
+    "    object val is Runner\n"
+    "      fun apply(): None =>\n"
+    "        match x\n"
+    "        | let u: U8 => None\n"
+    "        end\n"
+    "    end\n";
+
+  {
+    std::ofstream main_file(dir + "/main.pony", std::ios::binary);
+    main_file << main_src;
+    main_file.close();
+    ASSERT_TRUE(main_file.good());
+
+    std::ofstream t_file(dir + "/t.pony", std::ios::binary);
+    t_file << t_src;
+    t_file.close();
+    ASSERT_TRUE(t_file.good());
+  }
+
+  add_module("builtin", default_builtin());
+  ASSERT_TRUE(limit_passes(&opt, "final"));
+  program = program_load(stringtab(opt.strtab, dir.c_str()), &opt);
+  if(program == NULL)
+    errors_print(opt.check.errors);
+  ASSERT_NE((ast_t*)NULL, program);
+
+  DO(test_compile_resume("ir"));
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(ProvidedMethodTest, UnprovidedTraitBodiesAndOverloadsCompile)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+  } const cases[] = {
+    {"trait_as_cast_without_inheritor",
+      "trait T\n"
+      "  fun mk(): (U8 | None)\n"
+      "  fun f(): U8 => try mk() as U8 else 0 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"local_inferred_from_abstract_result_unprovided_trait",
+      "trait T\n"
+      "  fun get(): (U64 | None)\n"
+      "  fun f(): String =>\n"
+      "    var x = get()\n"
+      "    x = None\n"
+      "    \"ok\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"overlapping_guarded_overloads_without_inheritor",
+      "trait T[A: Any val, B: Any val]\n"
+      "  fun d(a: A): String => \"default\"\n"
+      "  fun d(a: A): String iftype A <: Array[B] val => \"arrB\"\n"
+      "  fun d(a: A): String iftype A <: Array[U8] val => \"arrU8\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    DO(test_compile(c.src, "reach"));
+  }
+}
+
+TEST_F(ProvidedMethodTest, PrivateTypeArgumentFromOtherPackageTraitOrAlias)
+{
+  const char* l_src =
+    "interface val HasName\n"
+    "  fun name(): String\n"
+    "trait T[A: HasName val]\n"
+    "  fun say(x: A): String => x.name()\n";
+
+  const char* q_decls[] = {
+    "trait Fooable is l.T[_Mine]\n",
+    "type Fooable is l.T[_Mine]\n"
+  };
+
+  for(const char* decl : q_decls)
+  {
+    SCOPED_TRACE(decl);
+    TearDown();
+    SetUp();
+
+    add_module("l", l_src);
+    std::string q_src =
+      "use l = \"l\"\n"
+      "primitive _Mine\n"
+      "  fun name(): String => \"q's private Mine\"\n" +
+      std::string(decl) +
+      "primitive Make\n"
+      "  fun mine(): HasMine => _Mine\n"
+      "type HasMine is l.HasName val\n";
+    add_module("q", q_src.c_str());
+
+    const char* src =
+      "use q = \"q\"\n"
+      "class C is q.Fooable\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    DO(test_compile(src, "reach"));
+  }
 }

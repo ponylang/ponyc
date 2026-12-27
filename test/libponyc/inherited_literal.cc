@@ -307,7 +307,7 @@ TEST_F(InheritedLiteralTest, EachTraitLiteralMakesOneClass)
     "    env.out.print(\"ok\")\n"
     "    K.mk().a0(); K.mk().b0()\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "reach"));
   ASSERT_EQ(33U, anonymous_classes());
 }
 

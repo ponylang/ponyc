@@ -51,6 +51,7 @@ add_executable(libponyc.tests
     guard_bounds.cc
     iftype.cc
     inherited_literal.cc
+    inherited_literal_compile.cc
     inline_remaining_alloc.cc
     isect.cc
     isect_call.cc
