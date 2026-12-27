@@ -2,8 +2,16 @@ use "collections"
 
 use @pony_os_ip_string[Pointer[U8]](src: Pointer[U8], len: I32)
 use @X509_get_subject_name[Pointer[_X509Name]](cert: Pointer[X509])
-use @X509_NAME_get_text_by_NID[I32](name: Pointer[_X509Name], nid: I32,
-  buf: Pointer[U8] tag, len: I32)
+use @X509_NAME_get_index_by_NID[I32](name: Pointer[_X509Name], nid: I32,
+  lastpos: I32)
+use @X509_NAME_get_entry[Pointer[_X509NameEntry]](name: Pointer[_X509Name],
+  loc: I32)
+use @X509_NAME_ENTRY_get_data[Pointer[_Asn1String] tag](
+  entry: Pointer[_X509NameEntry])
+use @ASN1_STRING_to_UTF8[I32](out: Pointer[Pointer[U8]],
+  value: Pointer[_Asn1String] tag)
+use @memcmp[I32](dst: Pointer[None] tag, src: Pointer[None] tag, len: USize)
+use @CRYPTO_free[None](ptr: Pointer[U8], file: Pointer[U8] tag, line: I32)
 use @X509_get_ext_d2i[Pointer[_GeneralNameStack]](cert: Pointer[X509],
   nid: I32, crit: Pointer[I32], idx: Pointer[I32])
 use @OPENSSL_sk_pop[Pointer[_GeneralName]](stack: Pointer[_GeneralNameStack])
@@ -22,6 +30,7 @@ use @sk_free[None](stack: Pointer[_GeneralNameStack])
   if "libressl"
 
 primitive _X509Name
+primitive _X509NameEntry
 primitive _GeneralName
 primitive _GeneralNameStack
 primitive _Asn1String
@@ -45,6 +54,10 @@ primitive X509
     following RFC 6125. When the certificate has DNS SANs, the common name
     is not checked. IP hosts are matched only against iPAddress SANs; DNS
     hosts are matched against DNS SANs (and the CN when no DNS SAN exists).
+
+    The common name is only matched if it is stored in the certificate as the
+    same bytes as its UTF-8 text. A name stored with two or four bytes for each
+    character matches no host.
 
     A DNS SAN containing a NUL byte matches no host, but the certificate still
     has a DNS SAN, so the common name is not checked. A certificate with a SAN
@@ -73,32 +86,55 @@ primitive X509
 
   fun common_name(cert: Pointer[X509]): String ? =>
     """
-    Get the common name for the certificate. Raises an error if the common name
-    contains any NUL bytes.
+    Get the common name for the certificate, as UTF-8. Raises an error if the
+    certificate has no common name, if the common name can't be converted to
+    UTF-8, or if the converted name contains any NUL bytes.
+
+    The certificate isn't necessarily valid for a host with this name. Use
+    `valid_for_host` to check a host.
+    """
+    _common_name(cert)?._1
+
+  fun _common_name(cert: Pointer[X509]): (String, Bool) ? =>
+    """
+    Returns the common name as UTF-8, and whether that is the same as its bytes
+    in the certificate. Raises an error in the same cases as `common_name`.
     """
     if cert.is_null() then error end
 
     let subject = @X509_get_subject_name(cert)
-    let len =
-      @X509_NAME_get_text_by_NID(subject, I32(13), Pointer[U8], I32(0))
+    let index = @X509_NAME_get_index_by_NID(subject, I32(13), I32(-1))
+    if index < 0 then error end
 
-    if len < 0 then error end
+    let value = @X509_NAME_ENTRY_get_data(@X509_NAME_get_entry(subject, index))
 
-    let common = recover String(len.usize()) end
-    @X509_NAME_get_text_by_NID(
-      subject, I32(13), common.cstring(), len + 1)
-    common.recalc()
+    recover val
+      var utf8 = Pointer[U8]
+      let len = @ASN1_STRING_to_UTF8(addressof utf8, value)
+      if len < 0 then error end
 
-    if common.size() != len.usize() then error end
+      let common = String.copy_cpointer(utf8, len.usize())
+      @CRYPTO_free(utf8, Pointer[U8], I32(0))
 
-    common
+      if common.contains("\0") then error end
+
+      let data = @ASN1_STRING_get0_data(value)
+      let same_bytes =
+        (@ASN1_STRING_length(value) == len) and
+          (@memcmp(data, common.cpointer(), common.size()) == 0)
+
+      (common, same_bytes)
+    end
 
   fun all_names(cert: Pointer[X509]): Array[String] val =>
     """
-    Returns the certificate's common name, DNS SANs and iPAddress SANs. Names
-    containing NUL bytes are not included. If the certificate has a SAN
-    extension that can't be decoded, or more than one SAN extension, no SANs
-    are included.
+    Returns the certificate's common name, DNS SANs and iPAddress SANs. A DNS
+    SAN containing NUL bytes is not included. The common name is not included if
+    `common_name` raises an error for it. If the certificate has a SAN extension
+    that can't be decoded, or more than one SAN extension, no SANs are included.
+
+    The certificate isn't necessarily valid for each of these names. Use
+    `valid_for_host` to check a host.
     """
     (let typed, _) = _all_typed_names(cert)
     let array = recover Array[String](typed.size()) end
@@ -113,11 +149,15 @@ primitive X509
 
   fun _all_typed_names(cert: Pointer[X509]): (Array[_CertName] val, Bool) =>
     """
-    Returns the common name, the DNS SANs and the iPAddress SANs, without any
-    name that has a NUL byte. The Bool is whether a host can be matched against
-    the common name. It is false if the certificate has a DNS SAN, even one that
-    isn't in the array. It is also false if the certificate has a SAN extension
-    that can't be decoded, or more than one SAN extension.
+    Returns the common name, the DNS SANs and the iPAddress SANs, without a DNS
+    SAN that has a NUL byte and without a common name for which `common_name`
+    raises an error.
+
+    The Bool is whether a host can be matched against the common name. It is
+    false if the certificate has a DNS SAN, even one that isn't in the array. It
+    is also false if the certificate has a SAN extension that can't be decoded,
+    or more than one SAN extension, or if the bytes of the common name in the
+    certificate aren't its UTF-8 text.
     """
     let array = recover Array[_CertName] end
 
@@ -125,8 +165,14 @@ primitive X509
       return (consume array, false)
     end
 
+    // Depending on the library, libcrypto checks an authority's name
+    // constraints against the bytes of the common name or against its text. If
+    // the two differ, a name could pass that check as one name and match a host
+    // as another.
+    var use_common_name = false
     try
-      array.push((_CommonNameTag, common_name(cert)?))
+      (let common, use_common_name) = _common_name(cert)?
+      array.push((_CommonNameTag, common))
     end
 
     var crit = I32(0)
@@ -136,10 +182,8 @@ primitive X509
     if stack.is_null() then
       // `crit` is -1 only if there is no SAN extension. Otherwise there is one
       // that can't be decoded, or more than one.
-      return (consume array, crit == -1)
+      return (consume array, use_common_name and (crit == -1))
     end
-
-    var use_common_name = true
 
     var name =
       ifdef "openssl_1.1.x" or "openssl_3.0.x" or "openssl_4.0.x" then

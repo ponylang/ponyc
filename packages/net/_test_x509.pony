@@ -66,20 +66,69 @@ primitive \nodoc\ _TestCertificate
     one `subjectAltName` extension for each element of `sans`. A failure to
     build the certificate is reported with `what`.
     """
+    // V_ASN1_UTF8STRING
+    let cert = with_name(h, what, 12, common_name.array(), sans)
+
+    try
+      h.assert_eq[String](common_name, X509.common_name(cert)?, what)
+    else
+      h.fail("the certificate has no common name: " + what)
+    end
+
+    check(cert)
+    @ERR_clear_error()
+    @X509_free(cert)
+
+  fun with_name(
+    h: TestHelper,
+    what: String,
+    kind: I32,
+    common_name: Array[U8] val,
+    sans: Array[Array[U8] val] val = [])
+    : Pointer[X509]
+  =>
+    """
+    Returns a certificate whose common name is an ASN.1 string of type `kind`
+    with the bytes `common_name`, and with one `subjectAltName` extension for
+    each element of `sans`. The common name is not the first entry of the
+    subject. The caller frees it.
+    """
+    // NID_commonName
+    with_subject(h, what, [organization(); (13, kind, common_name)], sans)
+
+  fun organization(): (I32, I32, Array[U8] val) =>
+    // NID_organizationName, V_ASN1_UTF8STRING
+    (17, 12, "Org".array())
+
+  fun with_subject(
+    h: TestHelper,
+    what: String,
+    subject: Array[(I32, I32, Array[U8] val)] val,
+    sans: Array[Array[U8] val] val = [])
+    : Pointer[X509]
+  =>
+    """
+    Returns a certificate with a subject entry for each element of `subject`: a
+    NID, an ASN.1 string type and the bytes of the string. The certificate has
+    one `subjectAltName` extension for each element of `sans`. The caller frees
+    it.
+    """
     let cert = @X509_new()
     let name = @X509_NAME_new()
     h.assert_false(cert.is_null() or name.is_null(), what)
-    h.assert_eq[I32](
-      1,
-      @X509_NAME_add_entry_by_NID(
-        name,
-        13, // NID_commonName
-        0x1000, // MBSTRING_UTF8
-        common_name.cpointer(),
-        common_name.size().i32(),
-        -1,
-        0),
-      what)
+    for (nid, kind, bytes) in subject.values() do
+      h.assert_eq[I32](
+        1,
+        @X509_NAME_add_entry_by_NID(
+          name,
+          nid,
+          kind,
+          bytes.cpointer(),
+          bytes.size().i32(),
+          -1,
+          0),
+        what)
+    end
     h.assert_eq[I32](1, @X509_set_subject_name(cert, name), what)
     @X509_NAME_free(name)
 
@@ -100,16 +149,7 @@ primitive \nodoc\ _TestCertificate
       @X509_EXTENSION_free(ex)
       @ASN1_OCTET_STRING_free(value)
     end
-
-    try
-      h.assert_eq[String](common_name, X509.common_name(cert)?, what)
-    else
-      h.fail("the certificate has no common name: " + what)
-    end
-
-    check(cert)
-    @ERR_clear_error()
-    @X509_free(cert)
+    cert
 
 class \nodoc\ iso _TestValidForHostUsesCommonName is UnitTest
   """
@@ -253,3 +293,110 @@ class \nodoc\ iso _TestAllNamesNulName is UnitTest
         h.assert_array_eq_unordered[String](expected, X509.all_names(cert))
       } val
     _TestCertificate(h, "NUL name", "cn.example", [san], check)
+
+class \nodoc\ iso _TestCommonNameEncoding is UnitTest
+  """
+  `common_name` returns the text of the name for each encoding, and raises an
+  error if the name isn't a character string or has a NUL character.
+  """
+  fun name(): String => "net/ssl/X509.common_name/encoding"
+
+  fun apply(h: TestHelper) =>
+    let latin1: Array[U8] val = [as U8: 'J'; 'o'; 's'; 0xE9]
+    let ascii = "cn.example".array()
+    let cases: Array[(String, I32, Array[U8] val, (String | None))] val =
+      [ ("UTF8String", 12, "José".array(), "José")
+        ("PrintableString", 19, ascii, "cn.example")
+        ("IA5String", 22, ascii, "cn.example")
+        ("TeletexString", 20, latin1, "José")
+        ("BMPString", 30, _TestWide("cn.example", 2), "cn.example")
+        ("BMPString, ASCII bytes", 30, "cn".array(), "据")
+        ("UniversalString", 28, _TestWide("cn.example", 4), "cn.example")
+        ("empty", 12, "".array(), "")
+        ("UTF8String with NUL", 12, "a\0b".array(), None)
+        ("UTF8String, NUL at the end", 12, "ab\0".array(), None)
+        ("BMPString with NUL", 30, _TestWide("a\0b", 2), None)
+        ("BIT STRING", 3, ascii, None) ]
+
+    for (what, kind, bytes, expected) in cases.values() do
+      let cert = _TestCertificate.with_name(h, what, kind, bytes)
+      let actual = try X509.common_name(cert)? end
+      let all: Array[String] val =
+        match \exhaustive\ expected
+        | let e: String => [e]
+        | None => []
+        end
+      h.assert_array_eq[String](all, X509.all_names(cert), what)
+      match \exhaustive\ (expected, actual)
+      | (let e: String, let a: String) => h.assert_eq[String](e, a, what)
+      | (None, None) => None
+      | (None, let a: String) => h.fail(what + ": no error, but " + a)
+      | (let e: String, None) => h.fail(what + ": error instead of " + e)
+      end
+      @X509_free(cert)
+    end
+
+    let no_name =
+      _TestCertificate.with_subject(
+        h,
+        "no common name",
+        [_TestCertificate.organization()])
+    try
+      h.fail("no common name: no error, but " + X509.common_name(no_name)?)
+    end
+    @X509_free(no_name)
+
+class \nodoc\ iso _TestValidForHostEncodedCommonName is UnitTest
+  """
+  A common name matches a host only if its bytes in the certificate are its
+  UTF-8 text. Otherwise it matches neither the text nor the bytes.
+  """
+  fun name(): String => "net/ssl/X509.valid_for_host/encoded_common_name"
+
+  fun apply(h: TestHelper) =>
+    let host = "cn.example"
+    let ascii = host.array()
+    let latin1: Array[U8] val = [as U8: 'J'; 'o'; 's'; 0xE9]
+    let cases: Array[(String, I32, Array[U8] val, String, Bool)] val =
+      [ ("UTF8String", 12, ascii, host, true)
+        ("PrintableString", 19, ascii, host, true)
+        ("TeletexString", 20, ascii, host, true)
+        ("IA5String", 22, ascii, host, true)
+        ("TeletexString, same bytes", 20, latin1, "Jos\xE9", false)
+        ("TeletexString, same text", 20, latin1, "José", false)
+        ("BIT STRING", 3, ascii, host, false)
+        ("BMPString, same bytes", 30, ascii, host, false)
+        ("BMPString, same text", 30, _TestWide(host, 2), host, false)
+        ("BMPString, same size", 30, [as U8: 0; 0xE9], "é", false)
+        ("UniversalString", 28, _TestWide(host, 4), host, false) ]
+    let ip = _TestSan([_TestSan.ip([10; 0; 0; 1])])
+    let extensions: Array[(String, Array[Array[U8] val] val)] val =
+      [ (" without a SAN extension", [])
+        (" with an IP SAN", [ip]) ]
+
+    for (kind_name, kind, bytes, host', expected) in cases.values() do
+      for (extension, sans) in extensions.values() do
+        let what: String = kind_name + extension
+        let cert = _TestCertificate.with_name(h, what, kind, bytes, sans)
+        h.assert_eq[Bool](expected, X509.valid_for_host(cert, host'), what)
+        @X509_free(cert)
+      end
+    end
+
+primitive \nodoc\ _TestWide
+  fun apply(ascii: String, width: USize): Array[U8] val =>
+    """
+    Each byte of `ascii` as a big-endian character of `width` bytes.
+    """
+    recover val
+      let out = Array[U8](ascii.size() * width)
+      for c in ascii.values() do
+        var zeros = width - 1
+        while zeros > 0 do
+          out.push(0)
+          zeros = zeros - 1
+        end
+        out.push(c)
+      end
+      out
+    end

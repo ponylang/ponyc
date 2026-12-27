@@ -416,3 +416,5 @@ actor \nodoc\ Main is TestList
     test(_TestValidForHostIPHost)
     test(_TestValidForHostNulName)
     test(_TestAllNamesNulName)
+    test(_TestCommonNameEncoding)
+    test(_TestValidForHostEncodedCommonName)
