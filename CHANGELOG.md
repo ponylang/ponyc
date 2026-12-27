@@ -754,6 +754,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid `match` patterns on unions being rejected ([PR #9101](https://github.com/ponylang/ponyc/pull/9101))
 - Fix type aliases of tuples being rejected on the right side of an `iftype` ([PR #9130](https://github.com/ponylang/ponyc/pull/9130))
 - Fix crashes and wrong errors when a default type argument uses a later type alias ([PR #9122](https://github.com/ponylang/ponyc/pull/9122))
+- Fix a compiler crash when calling a constructor on a method result that has the receiver's viewpoint ([PR #9131](https://github.com/ponylang/ponyc/pull/9131))
 
 ### Added
 
