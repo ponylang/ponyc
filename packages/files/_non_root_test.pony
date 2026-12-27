@@ -9,6 +9,7 @@ use @getuid[U32]() if not windows
 use @umask[U32](mask: U32) if posix
 use @mkfifo[I32](path: Pointer[U8] tag, mode: U32) if not windows
 use @pipe[I32](fds: Pointer[(I32, I32)]) if not windows
+use @dup2[I32](old_fd: I32, new_fd: I32) if posix
 use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
   if windows
 
@@ -126,6 +127,7 @@ actor \nodoc\ Main is TestList
     end
 
     ifdef posix then
+      test(_TestDirectoryReadError)
       test(_TestFileDesFinishReadOnlyOpen)
       test(_TestFileLinesReadError)
       test(_TestFilePositionAndSizeError)
@@ -3285,6 +3287,75 @@ class \nodoc\ iso _TestDirectorySetTimeAtCaps is UnitTest
       h.fail("Unhandled error in Directory.set-time-at-caps")
     then
       h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryReadError is UnitTest
+  """
+  A failed read is an error, before any entry and, on Linux, also after one. The
+  read fails because a regular file takes the place of the directory's
+  descriptor.
+  """
+  fun name(): String => "files/Directory.entries.read_error"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirReadError.")?
+
+    try
+      with f = CreateFile(tmp.join("regular")?) as File do
+        h.assert_true(f.write("content"))
+      end
+
+      h.assert_array_eq[String](["regular"], _read(h, tmp, false, false)?)
+      h.assert_error(
+        {()? => _TestDirectoryReadError._read(h, tmp, true, false)? })
+
+      ifdef linux then
+        // On other platforms, the first read can also report the end of the
+        // directory. Then there is no second read to fail.
+        h.assert_error(
+          {()? => _TestDirectoryReadError._read(h, tmp, true, true)? })
+      end
+    else
+      h.fail("couldn't read the directory")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+  fun _read(h: TestHelper, tmp: FilePath, fails: Bool, after_entry: Bool)
+    : Array[String] iso^ ?
+  =>
+    ifdef posix then
+      let flags = @ponyint_o_rdonly() or @ponyint_o_cloexec()
+      let at = @ponyint_at_fdcwd()
+      let dir_fd = @openat(at, tmp.path.cstring(), flags)
+      let dir = @ponyint_unix_fdopendir(dir_fd)
+
+      if dir.is_null() then
+        @close(dir_fd)
+        h.fail("couldn't open the directory")
+        error
+      end
+
+      if after_entry then
+        h.assert_false(@ponyint_unix_readdir(dir).is_null())
+      end
+
+      if fails then
+        let file_fd =
+          @openat(at, Path.join(tmp.path, "regular").cstring(), flags)
+        h.assert_eq[I32](dir_fd, @dup2(file_fd, dir_fd))
+        @close(file_fd)
+      end
+
+      try
+        _DirectoryNames(dir)?
+      else
+        error
+      then
+        @closedir(dir)
+      end
+    else
+      error
     end
 
 class \nodoc\ iso _TestDirectoryRemoveReadOnly is UnitTest

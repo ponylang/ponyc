@@ -51,12 +51,16 @@ use @FindNextFileA[Bool](handle: Pointer[None] tag,
   data: Pointer[_DirectoryEntry])
   if windows
 use @FindClose[Bool](handle: Pointer[_DirectoryHandle] tag) if windows
+use @GetLastError[U32]() if windows
 
 primitive _FGETFL
   fun apply(): I32 => 3
 
 primitive _FSETFL
   fun apply(): I32 => 4
+
+primitive _ErrorNoMoreFiles
+  fun apply(): U32 => 18
 
 primitive _DirectoryHandle
 primitive _DirectoryEntry
@@ -146,6 +150,9 @@ class Directory
     recursive. The path for the entry will be relative to the directory, so it
     will contain no directory separators. The entries will not include "." or
     "..".
+
+    Raises an error if this directory is disposed, if `FileRead` permission is
+    missing, or if the directory can't be read to its end.
     """
     if not path.caps(FileRead) or (_fd == -1) then
       error
@@ -154,47 +161,43 @@ class Directory
     let path' = path.path
     let fd' = _fd
 
-    recover
-      let list = Array[String]
-
-      ifdef posix then
-        if fd' == -1 then
-          error
+    ifdef posix then
+      let h =
+        ifdef linux or bsd then
+          let fd =
+            @openat(
+              fd',
+              ".".cstring(),
+              @ponyint_o_rdonly() or
+                @ponyint_o_directory() or
+                @ponyint_o_cloexec())
+          let dir = @ponyint_unix_fdopendir(fd)
+          if dir.is_null() then @close(fd) end
+          dir
+        else
+          @ponyint_unix_opendir(path'.cstring())
         end
 
-        let h =
-          ifdef linux or bsd then
-            let fd =
-              @openat(
-                fd',
-                ".".cstring(),
-                @ponyint_o_rdonly() or
-                  @ponyint_o_directory() or
-                  @ponyint_o_cloexec())
-            let dir = @ponyint_unix_fdopendir(fd)
-            if dir.is_null() then @close(fd) end
-            dir
-          else
-            @ponyint_unix_opendir(path'.cstring())
-          end
+      if h.is_null() then
+        error
+      end
 
-        if h.is_null() then
-          error
-        end
-
-        while true do
-          let p = @ponyint_unix_readdir(h)
-          if p.is_null() then break end
-          list.push(recover String.from_cstring(consume p) end)
-        end
-
+      try
+        _DirectoryNames(h)?
+      else
+        error
+      then
         @closedir(h)
-      elseif windows then
-        var find = @ponyint_windows_find_data()
+      end
+    elseif windows then
+      recover
+        let list = Array[String]
+        let find = @ponyint_windows_find_data()
         let search = path' + "/*"
         let h = @FindFirstFileA(search.cstring(), find)
 
         if h.usize() == -1 then
+          @ponyint_windows_find_data_free(find)
           error
         end
 
@@ -206,13 +209,18 @@ class Directory
           end
         until not @FindNextFileA(h, find) end
 
+        let failed = @GetLastError() != _ErrorNoMoreFiles()
         @FindClose(h)
         @ponyint_windows_find_data_free(find)
-      else
-        compile_error "unsupported platform"
-      end
 
-      consume list
+        if failed then
+          error
+        end
+
+        list
+      end
+    else
+      compile_error "unsupported platform"
     end
 
   fun open(target: String): Directory iso^ ? =>
