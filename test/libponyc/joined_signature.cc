@@ -359,21 +359,60 @@ TEST_F(JoinedSignatureTest, OneParameterTakesEachArgumentOfTheOther)
     "  fun b()\n", {"(A & B)", "(B & A)"}, "x.f(C)", NULL));
 }
 
-// The result is an Array[W], which is all of what A returns too.
-TEST_F(JoinedSignatureTest, ResultHasATypeOfTheOtherOne)
+// Array[W] and Array[H] have no intersection. That is an error even if the
+// other members of the unions include them.
+TEST_F(JoinedSignatureTest, PartOfAnIntersectionOfUnionsHasNoType)
 {
-  auto types = {"(A & B)", "(B & A)"};
+  auto isect = {"(A & B)", "(B & A)"};
+  auto either = {"(A | B)", "(B | A)"};
+  auto three = {"(A & B & D)", "(A & D & B)", "(B & A & D)", "(B & D & A)",
+    "(D & A & B)", "(D & B & A)"};
 
+  static const char* const pairs[][2] =
+  {
+    {"(Array[W] | Array[H] | None)", "(Array[W] | None)"},
+    {"(None | Array[H] | Array[W])", "(Array[W] | None)"},
+    {"(Array[W] | Array[H])", "Array[W]"},
+    {"AW", "(Array[W] | None)"},
+    {"(Array[H] | None)", "(Array[W] | None)"},
+    {"((Array[W] | Array[H]) | None)", "(None | Array[W])"}
+  };
+
+  for(const auto& p : pairs)
+  {
+    std::string results = std::string(
+      "type AW is (Array[H] | (Array[W] | None))\n"
+      "interface val A\n"
+      "  fun f(): ") + p[0] + "\n  fun a()\n"
+      "interface val B\n"
+      "  fun f(): " + p[1] + "\n  fun b()\n"
+      "interface val D\n"
+      "  fun f(): (Array[W] | None | U8 | U16)\n"
+      "  fun d()\n";
+    DO(check_types(results, isect, "x.f()", no_type));
+    DO(check_types(results, isect, "x~f()", no_type));
+    DO(check_types(results, three, "x.f()", no_type));
+
+    // The types of parameters aren't checked like that (#9018).
+    std::string params = std::string(
+      "type AW is (Array[H] | (Array[W] | None))\n"
+      "interface val A\n"
+      "  fun f(p: ") + p[0] + ")\n  fun a()\n"
+      "interface val B\n"
+      "  fun f(p: " + p[1] + ")\n  fun b()\n";
+    DO(check_types(params, either, "x.f(Array[W])", NULL));
+    DO(check_types(params, either, "x.f([as W: P])", NULL));
+    DO(check_types(params, either, "x.f([])", NULL));
+  }
+
+  // One result is narrower than the other. Then it is the result.
   DO(check_types(
-    "interface val A\n"
-    "  fun f(): (Array[W] | Array[H] | None)\n"
     "interface val B\n"
-    "  fun f(): (Array[W] | None)\n", types, "x.f()", NULL));
-  DO(check_types(
-    "interface val A\n"
-    "  fun f(): (Array[H] | None)\n"
-    "interface val B\n"
-    "  fun f(): (Array[W] | None)\n", types, "x.f()", no_type));
+    "  fun f(): Array[H]\n"
+    "  fun b()\n"
+    "interface val D\n"
+    "  fun f(): (Array[W] | U8 | None)\n"
+    "  fun d()\n", {"(D & B)", "(B & D)"}, "let r: Array[H] = x.f()", NULL));
 }
 
 // The intersection of two unions has the intersection of each two equivalent
@@ -473,21 +512,128 @@ TEST_F(JoinedSignatureTest, NestedMembersWithTypesThatCantBeCombined)
     "((A & B) | E | D)", "(D | (A & B))"}, "x.p(S[W])", "can't call 'p' of"));
 }
 
-// No type joins the results of X and Y. The type of Z's method includes both,
-// but that doesn't help.
+// No type joins the results, or the parameters, of X and Y. The call is valid
+// only if joining each of them with the type of Z gives the type of Z.
 TEST_F(JoinedSignatureTest, OneMemberCoversNestedMembers)
 {
+  auto types = {"((X & Y) | Z)", "((Y & X) | Z)", "(Z | (X & Y))",
+    "(Z | (Y & X))", "(XY | Z)", "(Z | XY)"};
+
+  static const struct { const char* x; const char* y; const char* z;
+    bool covers; } cases[] =
+  {
+    {"Pointer[W]", "Pointer[H]", "Pointer[W] tag", true},
+    {"Array[W]", "Array[H]", "Any", true},
+    {"Array[W]", "Array[H]", "(Array[W] | Array[H])", true},
+    {"(Array[W] | Array[H] | None)", "(Array[W] | None)", "Any", true},
+    {"(Array[W] | Array[H] | None)", "(Array[W] | None)",
+      "(Array[W] | Array[H] | None)", true},
+    {"(Array[W] | Array[H] | None)", "(Array[W] | None)",
+      "(None | Array[H] | Array[W])", true},
+    {"(Array[W] | Array[H] | None)", "(Array[W] | None)", "R", true},
+    {"R", "(Array[W] | None)", "R", true},
+    {"Pointer[W]", "Pointer[H]", "PT", true},
+    {"Array[W]", "Array[H]", "AT", true},
+    // Joining Z's type with X's or Y's gives another type.
+    {"(Array[W] | Array[H] | None)", "(Array[W] | None)", "(Array[W] | None)",
+      false},
+    {"(Array[W] | Array[H] | None)", "(Array[W] | None)",
+      "(Array[W] | None | U8)", false},
+    {"Array[W]", "Array[H]", "Array[W]", false},
+    {"S[W]", "S[H]", "S[W]", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(
+      "struct S[T: Any val]\n"
+      "  new create() => None\n"
+      "type XY is (X & Y)\n"
+      "type R is (Array[W] | Array[H] | None)\n"
+      "type PT is Pointer[W] tag\n"
+      "type AT is Any\n"
+      "interface val X\n"
+      "  fun f(): ") + c.x + "\n  fun x()\n"
+      "interface val Y\n"
+      "  fun f(): " + c.y + "\n  fun y()\n"
+      "interface val Z\n"
+      "  fun f(): " + c.z + "\n  fun z()\n";
+    DO(check_types(decls, types,
+      (std::string("let r: ") + c.z + " = x.f()").c_str(),
+      c.covers ? NULL : no_type));
+  }
+
+  // For a parameter, the type of Z has to be narrower.
+  static const struct { const char* x; const char* y; const char* z;
+    bool covers; } params[] =
+  {
+    {"S[W] tag", "S[H] tag", "S[W] ref", true},
+    {"S[W] tag", "S[H] tag", "SR", true},
+    // An argument that fits a C iso fits a C ref.
+    {"S[W] ref", "S[H] ref", "S[W] iso", true},
+    {"S[U8] ref", "S[U8] val", "S[U8] iso", true},
+    {"S[W] ref", "S[H] ref", "S[W] tag", false},
+    {"S[W]", "S[H]", "S[W]", false}
+  };
+
+  for(const auto& c : params)
+  {
+    std::string decls = std::string(
+      "struct S[T: Any val]\n"
+      "  new create() => None\n"
+      "type XY is (X & Y)\n"
+      "type SR is S[W] ref\n"
+      "interface val X\n"
+      "  fun f(p: ") + c.x + ")\n  fun x()\n"
+      "interface val Y\n"
+      "  fun f(p: " + c.y + ")\n  fun y()\n"
+      "interface val Z\n"
+      "  fun f(p: " + c.z + ")\n  fun z()\n";
+    DO(check_types(decls, types, "x~f()",
+      c.covers ? NULL : "can't partially apply 'f' of"));
+  }
+
+  // Generic methods with other names for their type parameter.
   DO(check_types(
+    "struct S[T: Any val]\n"
+    "  new create() => None\n"
+    "type XY is (X & Y)\n"
     "interface val X\n"
-    "  fun f(): Pointer[W]\n"
-    "  fun x()\n"
+    "  fun f[J: Any val](p: S[(J, W)] tag)\n  fun x()\n"
     "interface val Y\n"
-    "  fun f(): Pointer[H]\n"
-    "  fun y()\n"
+    "  fun f[K: Any val](p: S[(K, H)] tag)\n  fun y()\n"
     "interface val Z\n"
-    "  fun f(): Pointer[W] tag\n"
-    "  fun z()\n",
-    {"((X & Y) | Z)", "((Y & X) | Z)", "(Z | (X & Y))"}, "x.f()", no_type));
+    "  fun f[L: Any val](p: S[(L, W)] ref)\n  fun z()\n",
+    types, "x~f[U8]()", NULL));
+
+  // V says nothing about the parameter.
+  DO(check_types(
+    "struct S[T: Any val]\n"
+    "  new create() => None\n"
+    "interface val X\n"
+    "  fun f(p: S[W] tag)\n  fun x()\n"
+    "interface val Y\n"
+    "  fun f(p: S[H] tag)\n  fun y()\n"
+    "interface val V\n"
+    "  fun f()\n  fun v()\n"
+    "interface val Z\n"
+    "  fun f(p: S[W] ref)\n  fun z()\n",
+    {"((X & Y & V) | Z)", "((V & X & Y) | Z)", "(Z | (X & V & Y))"}, "x~f()",
+    NULL));
+
+  // The joined type is more specific than the one of Z.
+  check(std::string(prelude) +
+    "class val Two[M1: Any val, M2: Any val]\n"
+    "  new val create() => None\n"
+    "interface val X[N: Any val]\n"
+    "  fun f(): Two[N, F64]\n  fun x()\n"
+    "interface val Y[N: Any val]\n"
+    "  fun f(): Two[F64, N]\n  fun y()\n"
+    "interface val Z\n"
+    "  fun f(): Two[F64, F64]\n  fun z()\n"
+    "primitive Q\n"
+    "  fun q[N: Any val](x: ((X[N] & Y[N]) | Z)) =>\n"
+    "    iftype N <: F64 then x.f() end\n", NULL);
 }
 
 // A partial application without an argument for a parameter, and an addressof,
@@ -1382,4 +1528,294 @@ TEST_F(JoinedSignatureTest, ClassesInAUnionBeforeTheMethodThatStays)
     check(std::string(prelude) + decls + "primitive Q\n"
       "  fun q[T: Any val, X: " + constraint + "](x: X) =>\n"
       "    let y: T = x.f(1)\n", NULL);
+}
+
+// A match compares with the eq method of the object that the pattern is. If
+// that can be any member of a union, the value has to fit the parameter of each
+// one. An object of an intersection takes what fits one of them.
+TEST_F(JoinedSignatureTest, EqOfAPatternTakesTypesThatCantBeCombined)
+{
+  static const char* const cant_match = "types that can't be combined into one "
+    "type";
+  static const char* const caps = "this capture violates capabilities";
+  static const struct { const char* a; const char* b; const char* d;
+    const char* pattern; const char* value; const char* error; } cases[] =
+  {
+    // Equivalent structs and pointers.
+    {"S[W]", "S[H]", "None", "(A & B)", "S[W]", NULL},
+    {"S[W]", "S[H]", "None", "(B & A)", "S[H]", NULL},
+    {"S[W]", "S[H]", "None", "(A | B)", "S[W]", NULL},
+    {"Pointer[W] tag", "Pointer[H] tag", "None", "(A & B)", "Pointer[W] tag",
+      NULL},
+    // The wider one is enough in an intersection.
+    {"S[W] ref", "S[H] tag", "None", "(A & B)", "S[W] val", NULL},
+    {"S[W] tag", "S[H] tag", "S[W] ref", "(A & B & D)", "S[W] val", NULL},
+    // S[U8] isn't equivalent to S[W] or S[H].
+    {"S[W]", "S[U8]", "S[W]", "((A & B) | D)", "S[W]", cant_match},
+    {"S[W]", "S[U8]", "S[W]", "(D | (A & B))", "S[W]", cant_match},
+    {"S[W]", "S[U8]", "None", "(A & B)", "S[W]", cant_match},
+    {"S[W]", "S[H]", "S[U8]", "(A & B & D)", "S[W]", cant_match},
+    {"S[W]", "S[U8]", "S[H]", "(A & B & D)", "S[W]", cant_match},
+    // An object of (A & B) doesn't take the type of D.
+    {"S[W] ref", "S[H] ref", "S[W] tag", "((A & B) | D)", "S[W] val", caps},
+    {"S[W] ref", "S[H] ref", "S[W] tag", "((B & A) | D)", "S[W] val", caps},
+    {"S[W] ref", "S[H] ref", "S[W] tag", "(D | (A & B))", "S[W] val", caps},
+    {"S[W] ref", "S[H] ref", "S[W] tag", "(D | (B & A))", "S[W] val", caps},
+    {"S[W] ref", "S[H] ref", "S[W] tag", "(AB | D)", "S[W] val", caps},
+    {"S[W] ref", "S[H] ref", "S[W] tag", "((A & B) | D)", "S[W] ref", NULL},
+    {"S[W] tag", "S[H] tag", "S[W] ref", "((A & B) | D)", "S[W] ref", NULL},
+    // Each object has the method of D too.
+    {"S[W] ref", "S[H] ref", "S[W] tag", "((A & D) | (B & D))", "S[W] val",
+      NULL},
+    {"S[W] ref", "S[H] ref", "S[W] tag", "((D & B) | (A & D))", "S[W] val",
+      NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    check(std::string(prelude) +
+      "struct S[T: Any val]\n"
+      "  new create() => None\n"
+      "type AB is (A & B)\n"
+      "interface val A\n"
+      "  fun eq(that: " + c.a + "): Bool\n"
+      "  fun a()\n"
+      "interface val B\n"
+      "  fun eq(that: " + c.b + "): Bool\n"
+      "  fun b()\n"
+      "interface val D\n"
+      "  fun eq(that: " + c.d + "): Bool\n"
+      "  fun d()\n"
+      "primitive Q\n"
+      "  fun q(p: " + c.pattern + ", x: " + c.value + "): U8 =>\n"
+      "    match x | p => 1 else 0 end\n", c.error);
+  }
+}
+
+// Members that have a type together count as one member with that type,
+// wherever they are in the whole type.
+TEST_F(JoinedSignatureTest, NestedMembersWithATypeCountAsOne)
+{
+  const char* decls =
+    "interface val J1\n"
+    "  fun i(): U8\n"
+    "interface val J2\n"
+    "  fun j(): U8\n"
+    "class val K[X: Any val]\n"
+    "  new val create() => None\n"
+    "  fun i(): U8 => 1\n"
+    "  fun j(): U8 => 2\n"
+    "interface val A\n"
+    "  fun eq(that: J1): Bool\n"
+    "  fun f(): (Array[H] box | None)\n"
+    "  fun a()\n"
+    "interface val B\n"
+    "  fun eq(that: J2): Bool\n"
+    "  fun f(): (Array[W] box | U8)\n"
+    "  fun b()\n"
+    "interface val C\n"
+    "  fun f(): Array[W] val\n"
+    "  fun c()\n"
+    "interface val D\n"
+    "  fun eq(that: K[W]): Bool\n"
+    "  fun f(): U8\n"
+    "  fun d()\n"
+    "interface val E\n"
+    "  fun eq(that: K[H]): Bool\n"
+    "  fun f(): (Array[H] box | None | U8)\n"
+    "  fun e()\n";
+
+  // (A & B) takes a J1 or a J2, and a K[W] is both. D and E take
+  // equivalent types.
+  for(const char* type : {"(D | E | (A & B))", "(E | D | (B & A))",
+    "((A & B) | D | E)", "(D | (A & B) | E)", "(E | (B & A) | D)"})
+    check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q(p: " + type + ", x: K[W]): U8 =>\n"
+      "    match x | p => 1 else 0 end\n", NULL);
+
+  // (A & B & C) returns an Array[W] val, and (C & D) has no result. The result
+  // of E includes those of all the others.
+  DO(check_types(decls, {"((A & B & C) | (C & D) | E)",
+    "((A & C & B) | (C & D) | E)", "((C & B & A) | (D & C) | E)",
+    "((C & D) | (A & B & C) | E)", "((C & D) | E | (A & B & C))",
+    "(E | (A & B & C) | (D & C))", "(E | (C & D) | (B & C & A))"},
+    "let r: (Array[H] box | None | U8) = x.f()", NULL));
+}
+
+// Two ways to write one union are the same type, also with tuples.
+TEST_F(JoinedSignatureTest, OneUnionWrittenInTwoWays)
+{
+  static const char* const pairs[][2] =
+  {
+    {"(Array[W] | Array[H] | (U8, U8))", "((U8, U8) | Array[H] | Array[W])"},
+    {"(Array[W] | Array[H] | (U8, U8))", "(Array[H] | (U8, U8) | Array[W])"},
+    {"(Array[W] | Array[H] | (U8, U8))", "(Array[W] | Array[H] | TU)"},
+    {"(Array[W] | Array[H] | (U8, U8))", "(AWH | (U8, U8))"},
+    {"(Array[W] | Array[H] | (U8, U8))", "(TU | AWH)"},
+    {"(Array[W] | Array[H] | (U8, U8))", "(Array[WW] | Array[H] | (U8, U8))"},
+    {"(Array[W] | Array[H] | ((U8 | None), U8))",
+      "(Array[W] | Array[H] | ((None | U8), U8))"},
+    {"(Array[W] | Array[H] | (Array[(U8 | None)], U8))",
+      "(Array[W] | Array[H] | (Array[(None | U8)], U8))"}
+  };
+
+  for(const auto& p : pairs)
+  {
+    std::string decls = std::string(
+      "type TU is (U8, U8)\n"
+      "type WW is W\n"
+      "type AWH is (Array[W] | Array[H])\n"
+      "interface val A\n"
+      "  fun f(): ") + p[0] + "\n  fun g(p: " + p[0] + ")\n  fun a()\n"
+      "interface val B\n"
+      "  fun f(): " + p[1] + "\n  fun g(p: " + p[1] + ")\n  fun b()\n";
+    DO(check_types(decls, {"(A & B)", "(B & A)"}, "x.f()", NULL));
+    DO(check_types(decls, {"(A | B)", "(B | A)"}, "x~g()", NULL));
+  }
+}
+
+// An object of the intersection can have a default argument for the parameter
+// that Without doesn't have. So only X and Y say what the parameter takes.
+TEST_F(JoinedSignatureTest, EqOfAPatternWithoutAParameter)
+{
+  static const char* const names[] = {"X", "Y", "Without"};
+  size_t order[] = {0, 1, 2};
+
+  do
+  {
+    check(std::string(prelude) +
+      "struct S[T: Any val]\n"
+      "  new create() => None\n"
+      "interface val X\n"
+      "  fun eq(that: S[W] box): Bool\n"
+      "  fun x()\n"
+      "interface val Y\n"
+      "  fun eq(that: S[H] box): Bool\n"
+      "  fun y()\n"
+      "interface val Without\n"
+      "  fun eq(): Bool\n"
+      "  fun w()\n"
+      "primitive Q\n"
+      "  fun q(p: (" + names[order[0]] + " & " + names[order[1]] + " & " +
+      names[order[2]] + "), x: S[W]): U8 =>\n"
+      "    match x | p => 1 else 0 end\n", NULL);
+  } while(std::next_permutation(order, order + 3));
+}
+
+// The constraint of a type parameter can have a union in an intersection. The
+// result of (A | B) is narrower than the other two, so it is the result. That
+// can't depend on which two are joined first.
+TEST_F(JoinedSignatureTest, NarrowestResultInAnyOrder)
+{
+  const std::string decls =
+    "interface val A\n"
+    "  fun f(): Array[W] box\n"
+    "  fun a()\n"
+    "interface val B\n"
+    "  fun f(): Array[H] box\n"
+    "  fun b()\n"
+    "interface val C\n"
+    "  fun f(): None\n"
+    "  fun c()\n"
+    "interface val D\n"
+    "  fun f(): U8\n"
+    "  fun d()\n";
+
+  std::string members[] = {"(A | B)", "(A | C)", "(A | D)"};
+  std::sort(members, members + 3);
+
+  do
+  {
+    check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[Z: (" + members[0] + " & " + members[1] + " & " + members[2] +
+      ")](z: Z) =>\n"
+      "    let r: (Array[W] box | Array[H] box) = z.f()\n", NULL);
+  } while(std::next_permutation(members, members + 3));
+}
+
+// The result of Y includes the one of Z, so it doesn't count. The ones of X and
+// Z have no intersection. But X and Y together have a result that fits Z.
+TEST_F(JoinedSignatureTest, IntersectionOfThreeInAnyOrder)
+{
+  const char* decls =
+    "interface val X\n"
+    "  fun f(): (Array[H] | U8)\n"
+    "  fun g(p: (Array[H] | U8))\n"
+    "  fun x()\n"
+    "interface val Y\n"
+    "  fun f(): (None | Array[H] | String)\n"
+    "  fun g(p: (None | Array[H] | String))\n"
+    "  fun y()\n"
+    "interface val Z\n"
+    "  fun f(): (None | Array[H] | Array[W])\n"
+    "  fun g(p: (None | Array[H] | Array[W]))\n"
+    "  fun z()\n";
+
+  DO(check_types(decls, {"(X & Y & Z)", "(X & Z & Y)", "(Y & X & Z)",
+    "(Y & Z & X)", "(Z & X & Y)", "(Z & Y & X)"}, "x.f()", no_type));
+  DO(check_types(decls, {"(X | Y | Z)", "(X | Z | Y)", "(Y | X | Z)",
+    "(Y | Z | X)", "(Z | X | Y)", "(Z | Y | X)"}, "x.g(Array[H])", NULL));
+}
+
+// X2's result includes the one of X. So the type of Z only has to cover the
+// other members of the intersection, in each order of those.
+TEST_F(JoinedSignatureTest, MemberCoversWhatCounts)
+{
+  const char* decls =
+    "struct S[T: Any val]\n"
+    "  new create() => None\n"
+    "interface val X\n"
+    "  fun f(): (Array[W] | Array[H])\n"
+    "  fun p(s: S[W] ref)\n"
+    "  fun x()\n"
+    "interface val X2\n"
+    "  fun f(): (U8 | Array[H])\n"
+    "  fun p(s: S[W] tag)\n"
+    "  fun x2()\n"
+    "interface val Y\n"
+    "  fun f(): Array[W]\n"
+    "  fun p(s: S[H] tag)\n"
+    "  fun y()\n"
+    "interface val Z\n"
+    "  fun f(): (Array[W] | Array[H])\n"
+    "  fun p(s: S[W] val)\n"
+    "  fun z()\n";
+  auto types = {"((X & X2 & Y) | Z)", "((X & Y & X2) | Z)",
+    "((X2 & X & Y) | Z)", "((X2 & Y & X) | Z)", "((Y & X & X2) | Z)",
+    "(Z | (Y & X2 & X))"};
+
+  DO(check_types(decls, types, "x.f()", NULL));
+  DO(check_types(decls, types, "x~p()", NULL));
+}
+
+// Each of these has an Array[W] and an Array[H] to join, however deep the
+// constraint is, on the left side or on the right side.
+TEST_F(JoinedSignatureTest, NestedConstraintWithoutAResult)
+{
+  std::string decls;
+  std::string constraint = "L0";
+  std::string right = "L0";
+
+  for(int i = 0; i <= 24; i++)
+  {
+    std::string n = std::to_string(i);
+    decls += "interface val L" + n + "\n"
+      "  fun f(): Array[" + (((i % 2) == 0) ? "H" : "W") + "]\n"
+      "  fun m" + n + "()\n";
+
+    if(i == 0)
+      continue;
+
+    const char* op = ((i % 2) == 0) ? " | " : " & ";
+    constraint = "(" + constraint + op + "L" + n + ")";
+    right = "(L" + n + op + right + ")";
+
+    if((i <= 6) || (i == 24))
+    {
+      check(std::string(prelude) + decls + "primitive Q\n"
+        "  fun q[Z: " + constraint + "](z: Z) => z.f()\n", no_type);
+      check(std::string(prelude) + decls + "primitive Q\n"
+        "  fun q[Z: " + right + "](z: Z) => z.f()\n", no_type);
+    }
+  }
 }

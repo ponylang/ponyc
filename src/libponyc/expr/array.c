@@ -331,7 +331,8 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
         same = true;
       } else if(is_eqtype_exact(candidate, other, NULL, opt) &&
         types_can_combine(candidate, other, opt)) {
-        ast_t* joined = type_join(opt, TK_UNIONTYPE, other, candidate);
+        ast_t* joined = type_join(opt, TK_UNIONTYPE, false, other,
+          candidate);
 
         if(joined != NULL)
         {

@@ -14,6 +14,7 @@
 #include "../pkg/package.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <string.h>
 #include "cap.h"
 #include "guard.h"
 
@@ -2514,6 +2515,9 @@ static void append_isect_members(ast_t* isect, ast_t* type)
 
 static ast_t* reify_one_method_def(deferred_reification_t* deferred, ast_t* ast,
   ast_t* other, pass_opt_t* opt);
+static ast_t* joined_signature(deferred_reification_t* deferred,
+  deferred_other_t* end, ast_t* other, const size_t* only, token_id** conflicts,
+  pass_opt_t* opt);
 
 static void join_others(deferred_reification_t* deferred, pass_opt_t* opt);
 
@@ -2916,6 +2920,15 @@ static bool join_receivers(ast_t* signature, ast_t* other, token_id members_of)
   return true;
 }
 
+// The signature of a method joined with its others before `end`.
+typedef struct joined_prefix_t
+{
+  deferred_other_t* end;
+  ast_t* signature;
+  token_id* conflicts;
+  struct joined_prefix_t* next;
+} joined_prefix_t;
+
 // A method whose types join_types joins: `method` without `end` and the others
 // after it.
 typedef struct join_source_t
@@ -2928,6 +2941,9 @@ typedef struct join_source_t
 
   // The conflicts between the methods that it is joined from, or NULL.
   token_id* conflicts;
+
+  // The shorter prefixes of `method` that are known.
+  joined_prefix_t* prefixes;
 } join_source_t;
 
 // A type to join, for one position of a signature.
@@ -2993,6 +3009,19 @@ static bool is_enough(ast_t* a, ast_t* b, size_t i, token_id kind,
     takes_fewer(b, a, opt);
 }
 
+// Makes the type of item `a` stand for item `b` and each item that `b` stands
+// for.
+static void merge_items(join_item_t* items, size_t count, size_t a, size_t b)
+{
+  items[b].type = NULL;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    if(items[j].into == b)
+      items[j].into = a;
+  }
+}
+
 // Joins item `b` into item `a` if some type stands for both.
 static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
   size_t a, size_t b, size_t i, token_id kind, ast_t* signature,
@@ -3006,7 +3035,7 @@ static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
   {
     joined = type;
   } else {
-    joined = type_join(opt, kind, type, other);
+    joined = type_join(opt, kind, i != 0, type, other);
 
     if(joined == NULL)
     {
@@ -3030,80 +3059,195 @@ static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
     ast_free_unattached(other);
 
   items[a].type = joined;
-  items[b].type = NULL;
-
-  for(size_t j = 0; j < count; j++)
-  {
-    if(items[j].into == b)
-      items[j].into = a;
-  }
-
+  merge_items(items, count, a, b);
   return true;
 }
 
-// Whether `type` is what joining it with `other` gives.
-static bool join_gives(ast_t* type, ast_t* other, token_id kind,
-  pass_opt_t* opt)
+// Whether `type`, for position `i` of a member of a union or an intersection,
+// stands for `other` too: joining the two gives `type` again, or an equivalent
+// type that is as specific or more specific, such as Two[A, A] for Two[A, F64]
+// in an `iftype A <: F64`.
+static bool covers_type(ast_t* type, ast_t* other, size_t i,
+  token_id members_of, pass_opt_t* opt)
 {
-  ast_t* joined = type_join(opt, kind, type, other);
-  bool gives = (joined != NULL) && type_same_tree(joined, type);
+  token_id kind = join_kind(members_of, i);
+  ast_t* joined = type_join(opt, kind, i != 0, type, other);
+  bool covers = (joined != NULL) && (type_same_tree(joined, type) ||
+    guard_type_is_more_specific(joined, type, opt) ||
+    (types_are_equivalent(joined, type, opt) &&
+    guard_equivalent_types_merge(joined, type, opt)));
   ast_free_unattached(joined);
-  return gives;
+
+  // An argument that fits a C iso fits a C ref, which no type joins with it.
+  // Two unions count as one with all their members, so a union that includes
+  // another one isn't always enough.
+  return covers || ((kind == TK_ISECTTYPE) &&
+    is_enough(type, other, i, kind, opt));
 }
 
-// Whether `type` also stands for the type at position `i` of `source`, whose
-// methods have a conflict there, when a union or an intersection has both. In a
-// union, it has to be another way to write the type of each of those methods,
-// as Two[A, A] is for Two[A, F64] in an `iftype A <: F64`. An intersection
-// needs a result that fits each member of an intersection, and any member of a
-// union.
-static bool solves_conflict(ast_t* type, join_source_t* source,
-  ast_t* signature, size_t i, token_id members_of, pass_opt_t* opt)
+// The first of the last run of others of `method` before `end` that are members
+// of one type. NULL if there are none.
+static deferred_other_t* last_run(deferred_reification_t* method,
+  deferred_other_t* end)
 {
-  deferred_reification_t* method = source->method;
   deferred_other_t* run = NULL;
 
-  for(deferred_other_t* o = method->others; o != source->end; o = o->next)
+  for(deferred_other_t* o = method->others; o != end; o = o->next)
   {
     if((run == NULL) || (run->members_of != o->members_of))
       run = o;
   }
 
-  if(run == NULL)
+  return run;
+}
+
+// The type at position `i` of `method` joined with its others before `end`,
+// with the type parameters of `signature` if that isn't NULL. NULL if no type
+// joins theirs. Also NULL, with `*absent` set, if the joined signature has no
+// parameter there. `prefixes` has the prefixes of `method` that are known. The
+// caller frees the type.
+static ast_t* part_type(deferred_reification_t* method, deferred_other_t* end,
+  joined_prefix_t* prefixes, ast_t* signature, size_t i, bool* absent,
+  pass_opt_t* opt)
+{
+  while((prefixes != NULL) && (prefixes->end != end))
+    prefixes = prefixes->next;
+
+  token_id* conflicts;
+  ast_t* joined;
+  bool known = true;
+
+  if(prefixes != NULL)
   {
-    ast_t* own = reify_one_method_def(method, method->ast, NULL, opt);
+    joined = prefixes->signature;
+    conflicts = prefixes->conflicts;
+  } else if((end == NULL) && (method->others != NULL)) {
+    join_others(method, opt);
+    joined = method->joined;
+    conflicts = method->conflicts;
+  } else {
+    joined = joined_signature(method, end, NULL, &i, &conflicts, opt);
+    known = false;
+  }
+
+  size_t types = type_count(joined);
+  ast_t* type = NULL;
+  *absent = i >= types;
+
+  if(!*absent && (conflicts[i] == TK_NONE))
+  {
+    ast_t* renamed = (signature != NULL) ?
+      with_typeparams_of(joined, signature, opt) : ast_dup(joined);
+    type = ast_dup(type_at(renamed, i));
+    ast_free_unattached(renamed);
+  }
+
+  if(!known)
+  {
+    conflicts_free(conflicts, types);
+    ast_free_unattached(joined);
+  }
+
+  return type;
+}
+
+static bool solves_conflict(ast_t* type, deferred_reification_t* method,
+  deferred_other_t* end, joined_prefix_t* prefixes, bool has_conflict,
+  ast_t* signature, size_t i, token_id members_of, pass_opt_t* opt);
+
+// solves_conflict for a member of a union that is an intersection. Its members
+// are `method` with its others before `run`, and the ones from there to `end`.
+// One that another member is enough for doesn't count.
+static bool covers_members(ast_t* type, deferred_reification_t* method,
+  deferred_other_t* run, deferred_other_t* end, joined_prefix_t* prefixes,
+  ast_t* signature, size_t i, pass_opt_t* opt)
+{
+  size_t count = 1;
+
+  for(deferred_other_t* o = run; o != end; o = o->next)
+    count++;
+
+  size_t size = count * sizeof(ast_t*);
+  ast_t** types = (ast_t**)ponyint_pool_alloc_size(size);
+  bool absent;
+  types[0] = part_type(method, run, prefixes, signature, i, &absent, opt);
+  size_t j = 1;
+
+  for(deferred_other_t* o = run; o != end; o = o->next)
+    types[j++] = part_type(o->method, NULL, NULL, signature, i, &absent, opt);
+
+  token_id kind = join_kind(TK_ISECTTYPE, i);
+  deferred_other_t* o = run;
+  bool covers = true;
+
+  for(j = 0; covers && (j < count); j++)
+  {
+    bool redundant = false;
+
+    for(size_t k = 0; !redundant && (types[j] != NULL) && (k < count); k++)
+      redundant = (k != j) && (types[k] != NULL) &&
+        is_enough(types[k], types[j], i, kind, opt);
+
+    if(!redundant)
+      covers = (j == 0) ?
+        solves_conflict(type, method, run, prefixes, false, signature, i,
+          TK_UNIONTYPE, opt) :
+        solves_conflict(type, o->method, NULL, NULL, false, signature, i,
+          TK_UNIONTYPE, opt);
+
+    if(j > 0)
+      o = o->next;
+  }
+
+  for(j = 0; j < count; j++)
+    ast_free_unattached(types[j]);
+
+  ponyint_pool_free_size(size, types);
+  return covers;
+}
+
+// Whether `type` also stands for the type at position `i` of `method`, joined
+// with its others before `end`, when a union or an intersection has both. In a
+// union, it has to cover the type of each method there. In an intersection, it
+// has to cover each member of an intersection, and any member of a union.
+// Methods without a conflict among them count as one, with their joined type.
+// `has_conflict` is whether it's known that these have one. `prefixes` is as
+// for part_type.
+static bool solves_conflict(ast_t* type, deferred_reification_t* method,
+  deferred_other_t* end, joined_prefix_t* prefixes, bool has_conflict,
+  ast_t* signature, size_t i, token_id members_of, pass_opt_t* opt)
+{
+  if(!has_conflict)
+  {
+    bool absent;
+    ast_t* own_type = part_type(method, end, prefixes, signature, i, &absent,
+      opt);
 
     // A method without the parameter has no type for it.
-    bool solves = i >= type_count(own);
+    if(absent)
+      return true;
 
-    if(!solves)
+    if(own_type != NULL)
     {
-      ast_t* renamed = with_typeparams_of(own, signature, opt);
-      ast_t* own_type = type_at(renamed, i);
-
-      if(members_of == TK_UNIONTYPE)
-        solves = join_gives(type, own_type, TK_UNIONTYPE, opt) &&
-          join_gives(type, own_type, TK_ISECTTYPE, opt);
-      else
-        solves = is_subtype_exact_dontcare(type, own_type, opt);
-
-      ast_free_unattached(renamed);
+      bool solves = covers_type(type, own_type, i, members_of, opt);
+      ast_free_unattached(own_type);
+      return solves;
     }
-
-    ast_free_unattached(own);
-    return solves;
   }
+
+  deferred_other_t* run = last_run(method, end);
+  pony_assert(run != NULL);
+
+  if((members_of == TK_UNIONTYPE) && (run->members_of == TK_ISECTTYPE))
+    return covers_members(type, method, run, end, prefixes, signature, i, opt);
 
   bool all = (members_of == TK_UNIONTYPE) || (run->members_of == TK_ISECTTYPE);
-  join_source_t before = {method, run, NULL, NULL};
-  bool solves = solves_conflict(type, &before, signature, i, members_of, opt);
+  bool solves = solves_conflict(type, method, run, prefixes, false, signature,
+    i, members_of, opt);
 
-  for(deferred_other_t* o = run; (o != source->end) && (solves == all);
-    o = o->next)
-  {
-    join_source_t other = {o->method, NULL, NULL, NULL};
-    solves = solves_conflict(type, &other, signature, i, members_of, opt);
-  }
+  for(deferred_other_t* o = run; (o != end) && (solves == all); o = o->next)
+    solves = solves_conflict(type, o->method, NULL, NULL, false, signature, i,
+      members_of, opt);
 
   return solves;
 }
@@ -3172,7 +3316,9 @@ static size_t make_items(join_source_t* sources, join_item_t* items,
 // then, which has no values, for the checks that need what each member takes.
 //
 // Two types can have no join while a third one makes one of them redundant. So
-// this isn't a conflict before no two of the types that are left join.
+// this isn't a conflict before no two of the types that are left join. Joining
+// two results can also give one that a third one doesn't join with, although
+// that one is enough without them. So those for an intersection go first.
 static token_id join_types_at(ast_t* signature, join_source_t* sources,
   size_t count, size_t i, token_id members_of, bool* changed, pass_opt_t* opt)
 {
@@ -3182,6 +3328,21 @@ static token_id join_types_at(ast_t* signature, join_source_t* sources,
   size_t* order = (size_t*)ponyint_pool_alloc_size(count * sizeof(size_t));
   size_t total = make_items(sources, items, order, count, i);
   size_t left = total;
+
+  for(size_t a = 0; (i == 0) && (kind == TK_ISECTTYPE) && (a < total); a++)
+  {
+    for(size_t b = 0; (items[order[a]].type != NULL) && (b < total); b++)
+    {
+      if((a == b) || (items[order[b]].type == NULL) ||
+        !is_enough(items[order[a]].type, items[order[b]].type, i, kind, opt))
+        continue;
+
+      ast_free_unattached(items[order[b]].type);
+      merge_items(items, count, order[a], order[b]);
+      left--;
+    }
+  }
+
   bool again = true;
 
   while(again && (left > 1))
@@ -3221,8 +3382,8 @@ static token_id join_types_at(ast_t* signature, join_source_t* sources,
     for(size_t a = 0; !solved && (a < count); a++)
     {
       solved = (items[a].type != NULL) && (items[a].conflict == TK_NONE) &&
-        solves_conflict(items[a].type, &sources[j], signature, i, members_of,
-          opt);
+        solves_conflict(items[a].type, sources[j].method, sources[j].end,
+          sources[j].prefixes, true, signature, i, members_of, opt);
     }
 
     if(!solved)
@@ -3280,9 +3441,10 @@ static token_id join_types_at(ast_t* signature, join_source_t* sources,
 // Joins each of `sources` into `signature`, which has the types of the first
 // one. `conflicts` gets the conflict for each type. A method can have more or
 // fewer parameters than `signature`. Returns whether a type or the receiver
-// changed.
+// changed. If `only` isn't NULL, this joins only the types at that position.
 static bool join_types(ast_t* signature, token_id* conflicts,
-  join_source_t* sources, size_t count, token_id members_of, pass_opt_t* opt)
+  join_source_t* sources, size_t count, token_id members_of, const size_t* only,
+  pass_opt_t* opt)
 {
   size_t types = type_count(signature);
   bool changed = false;
@@ -3303,7 +3465,8 @@ static bool join_types(ast_t* signature, token_id* conflicts,
     conflicts[i] = TK_NONE;
 
     // A constructor gives the type parameter that it's called on.
-    if(is_value_type(type_at(signature, i)) &&
+    if(((only == NULL) || (i == *only)) &&
+      is_value_type(type_at(signature, i)) &&
       ((i != 0) || (ast_id(signature) != TK_NEW)))
       conflicts[i] = join_types_at(signature, sources, count, i, members_of,
         &changed, opt);
@@ -3347,58 +3510,126 @@ static ast_t* reify_one_method_def(deferred_reification_t* deferred, ast_t* ast,
   return r_ast;
 }
 
-// The signature of `deferred` with the types of its others, for a comparison
-// with a method of the type `other`. The caller frees it and `*conflicts`.
-static ast_t* joined_signature(deferred_reification_t* deferred, ast_t* other,
-  token_id** conflicts, pass_opt_t* opt)
+// How many sources add_sources adds.
+static size_t count_sources(deferred_reification_t* method, token_id members_of)
+{
+  deferred_other_t* run = last_run(method, NULL);
+  size_t count = 1;
+
+  if((run == NULL) || (run->members_of != members_of))
+    return count;
+
+  for(deferred_other_t* o = run; o != NULL; o = o->next)
+    count += count_sources(o->method, members_of);
+
+  return count;
+}
+
+// Adds `method` to `sources`, whose methods are of members of one union or
+// intersection. If `method` is itself joined from members of such a type, this
+// adds each of those: joining some of them first can give another type. `other`
+// and `only` are as for joined_signature. Returns the number of sources.
+static size_t add_sources(deferred_reification_t* method, token_id members_of,
+  ast_t* other, const size_t* only, join_source_t* sources, size_t count,
+  pass_opt_t* opt)
+{
+  deferred_other_t* run = last_run(method, NULL);
+
+  if((run == NULL) || (run->members_of != members_of))
+  {
+    join_others(method, opt);
+    join_source_t source = {method, NULL,
+      deferred_reify_method_def_apart(method, method->ast, other, opt),
+      method->conflicts, NULL};
+    sources[count] = source;
+    return count + 1;
+  }
+
+  token_id* conflicts;
+  ast_t* signature = joined_signature(method, run, other, only, &conflicts,
+    opt);
+  join_source_t source = {method, run, signature, conflicts, NULL};
+  sources[count++] = source;
+
+  for(deferred_other_t* o = run; o != NULL; o = o->next)
+    count = add_sources(o->method, members_of, other, only, sources, count,
+      opt);
+
+  return count;
+}
+
+// The signature of `deferred` with the types of its others before `end`, for a
+// comparison with a method of the type `other`. `only` is as for join_types.
+// The caller frees it and `*conflicts`.
+static ast_t* joined_signature(deferred_reification_t* deferred,
+  deferred_other_t* end, ast_t* other, const size_t* only, token_id** conflicts,
+  pass_opt_t* opt)
 {
   ast_t* joined = reify_one_method_def(deferred, deferred->ast, other, opt);
   size_t types = type_count(joined);
   *conflicts = conflicts_alloc(types);
   deferred_other_t* run = deferred->others;
+  joined_prefix_t* prefixes = NULL;
 
   // The others can be members of an intersection and then members of a union
   // that it's in. Join each run of members of one type.
-  while(run != NULL)
+  while(run != end)
   {
-    size_t count = 1;
-    deferred_other_t* end = run;
+    size_t total = 1;
+    deferred_other_t* next = run;
 
-    for(; (end != NULL) && (end->members_of == run->members_of);
-      end = end->next)
-      count++;
+    for(; (next != end) && (next->members_of == run->members_of);
+      next = next->next)
+      total += count_sources(next->method, run->members_of);
 
-    size_t size = count * sizeof(join_source_t);
+    size_t size = total * sizeof(join_source_t);
     join_source_t* sources = (join_source_t*)ponyint_pool_alloc_size(size);
-    ast_t** signatures = (ast_t**)ponyint_pool_alloc_size(
-      count * sizeof(ast_t*));
-    signatures[0] = ast_dup(joined);
-    join_source_t first = {deferred, run, signatures[0], *conflicts};
+    join_source_t* joining = (join_source_t*)ponyint_pool_alloc_size(size);
+    joined_prefix_t* prefix = POOL_ALLOC(joined_prefix_t);
+    prefix->end = run;
+    prefix->signature = ast_dup(joined);
+    prefix->conflicts = *conflicts;
+    prefix->next = prefixes;
+    prefixes = prefix;
+    join_source_t first = {deferred, run, prefix->signature, *conflicts,
+      prefixes};
     sources[0] = first;
-    size_t j = 1;
+    size_t count = 1;
 
-    for(deferred_other_t* o = run; o != end; o = o->next)
-    {
-      join_others(o->method, opt);
-      signatures[j] = deferred_reify_method_def_apart(o->method,
-        o->method->ast, other, opt);
-      join_source_t source = {o->method, NULL, signatures[j],
-        o->method->conflicts};
-      sources[j] = source;
-      j++;
-    }
+    for(deferred_other_t* o = run; o != next; o = o->next)
+      count = add_sources(o->method, run->members_of, other, only, sources,
+        count, opt);
 
+    pony_assert(count == total);
+    memcpy(joining, sources, size);
     token_id* run_conflicts = conflicts_alloc(types);
-    join_types(joined, run_conflicts, sources, count, run->members_of, opt);
-    conflicts_free(*conflicts, types);
+    join_types(joined, run_conflicts, joining, count, run->members_of, only,
+      opt);
     *conflicts = run_conflicts;
 
-    for(j = 0; j < count; j++)
-      ast_free_unattached(signatures[j]);
+    // The first one is in `prefixes`. Only one that add_sources split has an
+    // `end`, and its own conflicts.
+    for(size_t j = 1; j < count; j++)
+    {
+      if(sources[j].end != NULL)
+        conflicts_free(sources[j].conflicts,
+          type_count(sources[j].signature));
 
-    ponyint_pool_free_size(count * sizeof(ast_t*), signatures);
+      ast_free_unattached(sources[j].signature);
+    }
+
+    ponyint_pool_free_size(size, joining);
     ponyint_pool_free_size(size, sources);
-    run = end;
+    run = next;
+  }
+
+  while(prefixes != NULL)
+  {
+    joined_prefix_t* next = prefixes->next;
+    ast_free_unattached(prefixes->signature);
+    conflicts_free(prefixes->conflicts, types);
+    POOL_FREE(joined_prefix_t, prefixes);
+    prefixes = next;
   }
 
   return joined;
@@ -3434,8 +3665,8 @@ static void join_others(deferred_reification_t* deferred, pass_opt_t* opt)
   // Inside `fun foo[B](x: B)`, the B in a member J[B] of the receiver isn't the
   // one that a call to `foo` has a type argument for.
   ast_t* other = other_that_mentions(deferred, ast_childidx(deferred->ast, 2));
-  deferred->joined = joined_signature(deferred, other, &deferred->conflicts,
-    opt);
+  deferred->joined = joined_signature(deferred, NULL, other, NULL,
+    &deferred->conflicts, opt);
 }
 
 void deferred_reify_changed(deferred_reification_t* deferred)
@@ -3692,10 +3923,11 @@ static bool join_other(deferred_reification_t* deferred, ast_t* signature,
   ast_t* before = ast_dup(signature);
   join_source_t sources[] =
   {
-    {deferred, NULL, before, NULL},
-    {other, NULL, other_signature, other->conflicts}
+    {deferred, NULL, before, NULL, NULL},
+    {other, NULL, other_signature, other->conflicts, NULL}
   };
-  bool changed = join_types(signature, conflicts, sources, 2, members_of, opt);
+  bool changed = join_types(signature, conflicts, sources, 2, members_of, NULL,
+    opt);
   ast_free_unattached(before);
 
   for(size_t i = 0; i < count; i++)
@@ -3720,6 +3952,18 @@ static bool other_matters(deferred_reification_t* deferred, ast_t* signature,
     (((other->others != NULL) ||
     !deferred_reify_is_same_method(other, deferred)) &&
     (signature_mentions_this(other) || signature_mentions_this(deferred)));
+}
+
+// Whether the result of a member of an intersection can matter although the
+// ones that `signature` is joined from are enough together. It can be narrower
+// than one of those, and then that one doesn't count.
+static bool narrows_result(deferred_reification_t* deferred, ast_t* signature,
+  ast_t* other_signature, token_id members_of)
+{
+  deferred_other_t* run = last_run(deferred, NULL);
+  return (members_of == TK_ISECTTYPE) && (run != NULL) &&
+    (run->members_of == TK_ISECTTYPE) &&
+    !type_same_tree(type_at(signature, 0), type_at(other_signature, 0));
 }
 
 // Whether `other` alone gives what `deferred` and `other` give together, like
@@ -3758,6 +4002,7 @@ bool deferred_reify_add_other(deferred_reification_t* deferred,
       &deferred->had_conflict, opt);
 
   if(!deferred->had_conflict && !differ &&
+    !narrows_result(deferred, signature, other_signature, members_of) &&
     !other_matters(deferred, signature, other, other_signature, members_of,
     opt))
   {
@@ -3842,6 +4087,71 @@ token_id deferred_reify_param_conflict(deferred_reification_t* deferred,
     TK_NONE;
 }
 
+// deferred_reify_eq_param_type for `method` with its others before `end`.
+// `*absent` is as for part_type.
+static ast_t* eq_param_type(deferred_reification_t* method,
+  deferred_other_t* end, size_t i, bool* absent, pass_opt_t* opt)
+{
+  ast_t* type = part_type(method, end, NULL, NULL, i, absent, opt);
+
+  if((type != NULL) || *absent)
+    return type;
+
+  deferred_other_t* run = last_run(method, end);
+  pony_assert(run != NULL);
+  bool of_union = run->members_of == TK_UNIONTYPE;
+  astlist_t* types = NULL;
+  bool none;
+  type = eq_param_type(method, run, i, &none, opt);
+  bool ok = (type != NULL) || none;
+
+  if(type != NULL)
+    types = astlist_push(types, type);
+
+  for(deferred_other_t* o = run; ok && (o != end); o = o->next)
+  {
+    type = eq_param_type(o->method, NULL, i, &none, opt);
+    ok = (type != NULL) || none;
+
+    if(type != NULL)
+      types = astlist_push(types, type);
+  }
+
+  ast_t* found = NULL;
+
+  for(astlist_t* a = types; ok && (found == NULL) && (a != NULL);
+    a = astlist_next(a))
+  {
+    found = astlist_data(a);
+
+    for(astlist_t* b = types; (found != NULL) && (b != NULL);
+      b = astlist_next(b))
+    {
+      ast_t* sub = of_union ? found : astlist_data(b);
+      ast_t* super = of_union ? astlist_data(b) : found;
+
+      if(!is_subtype(sub, super, NULL, opt))
+        found = NULL;
+    }
+  }
+
+  for(astlist_t* a = types; a != NULL; a = astlist_next(a))
+  {
+    if(astlist_data(a) != found)
+      ast_free_unattached(astlist_data(a));
+  }
+
+  astlist_free(types);
+  return found;
+}
+
+ast_t* deferred_reify_eq_param_type(deferred_reification_t* deferred,
+  size_t index, pass_opt_t* opt)
+{
+  bool absent;
+  return eq_param_type(deferred, NULL, index + 1, &absent, opt);
+}
+
 ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt)
 {
@@ -3858,7 +4168,8 @@ ast_t* deferred_reify_method_def_apart(deferred_reification_t* deferred,
   if(other != NULL)
   {
     token_id* conflicts;
-    ast_t* joined = joined_signature(deferred, other, &conflicts, opt);
+    ast_t* joined = joined_signature(deferred, NULL, other, NULL, &conflicts,
+      opt);
     conflicts_free(conflicts, type_count(joined));
     return joined;
   }

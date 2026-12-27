@@ -92,8 +92,12 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
  * If one is more specific (see guard_type_is_more_specific), such as Array[A]
  * and not Array[F64] in an `iftype A <: F64`, it's that one. The caller frees
  * the result.
+ *
+ * With `is_param`, `a` and `b` are the types of a parameter of two methods. An
+ * intersection of unions is less strict then: see intersect_unions.
  */
-ast_t* type_join(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b);
+ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a,
+  ast_t* b);
 
 /**
  * Build a type that is the union of these two types.

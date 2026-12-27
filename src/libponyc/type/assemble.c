@@ -111,17 +111,28 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt)
     is_subtype_exact_dontcare(b, a, opt);
 }
 
+// The state of a type_join.
+typedef struct join_t
+{
+  // The types are those of parameters.
+  bool is_param;
+
+  // No type joins two parts of the types.
+  bool conflict;
+} join_t;
+
 // type_join for two tuples with as many elements: a tuple with the union or the
 // intersection of each two elements. For a union, the tuples have to be
 // equivalent. Code can't use an element of a union of tuples.
-static ast_t* join_tuples(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
+static ast_t* join_tuples(pass_opt_t* opt, token_id t, bool is_param, ast_t* a,
+  ast_t* b)
 {
   ast_t* tuple = ast_from(a, TK_TUPLETYPE);
   ast_t* b_elem = ast_child(b);
 
   for(ast_t* elem = ast_child(a); elem != NULL; elem = ast_sibling(elem))
   {
-    ast_t* joined = type_join(opt, t, elem, b_elem);
+    ast_t* joined = type_join(opt, t, is_param, elem, b_elem);
 
     if(joined == NULL)
     {
@@ -139,19 +150,19 @@ static ast_t* join_tuples(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
 // The tuple that `t` has for `a` and `b`, two equivalent tuples of which
 // typeexpr_drops_member keeps only one although they aren't the same. NULL if
 // they are something else. Also NULL if there is no such tuple, and then this
-// sets `*conflict`, if it isn't NULL.
+// sets join->conflict, if `join` isn't NULL.
 static ast_t* join_equivalent_tuples(pass_opt_t* opt, token_id t, ast_t* a,
-  ast_t* b, bool* conflict)
+  ast_t* b, join_t* join)
 {
   if((ast_id(a) != TK_TUPLETYPE) || (ast_id(b) != TK_TUPLETYPE) ||
     (ast_childcount(a) != ast_childcount(b)) || type_same_tree(a, b) ||
     !types_are_equivalent(a, b, opt) || guard_equivalent_types_merge(a, b, opt))
     return NULL;
 
-  ast_t* joined = join_tuples(opt, t, a, b);
+  ast_t* joined = join_tuples(opt, t, (join != NULL) && join->is_param, a, b);
 
-  if((joined == NULL) && (conflict != NULL))
-    *conflict = true;
+  if((joined == NULL) && (join != NULL))
+    join->conflict = true;
 
   return joined;
 }
@@ -190,7 +201,7 @@ static bool has_tuple(ast_t* type)
 }
 
 static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append,
-  bool* conflict)
+  join_t* join)
 {
   ast_t* child = ast_child(ast);
 
@@ -201,7 +212,7 @@ static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append,
     if(typeexpr_drops_member(TK_UNIONTYPE, append, child, opt))
     {
       ast_t* joined = join_equivalent_tuples(opt, TK_UNIONTYPE, child, append,
-        conflict);
+        join);
 
       if(joined != NULL)
         ast_replace(&child, joined);
@@ -219,7 +230,7 @@ static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append,
 }
 
 static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
-  bool* conflict)
+  join_t* join)
 {
   ast_t* child = ast_child(ast);
 
@@ -230,7 +241,7 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
     if(typeexpr_drops_member(TK_ISECTTYPE, append, child, opt))
     {
       ast_t* joined = join_equivalent_tuples(opt, TK_ISECTTYPE, child, append,
-        conflict);
+        join);
 
       if(joined != NULL)
         ast_replace(&child, joined);
@@ -247,15 +258,15 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
   ast_append(ast, ast_dup(append));
 }
 
-// Adds `append` to `ast`, a union or an intersection. If `conflict` isn't NULL,
+// Adds `append` to `ast`, a union or an intersection. If `join` isn't NULL,
 // this is for type_join: a member goes if another one is more specific (see
-// guard_type_is_more_specific). `*conflict` is set when `append` has a tuple
+// guard_type_is_more_specific). join->conflict is set when `append` has a tuple
 // that is equivalent to one in `ast` and can't be joined with it. The one in
 // `ast` stays then.
 static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
-  bool is_union, bool* conflict)
+  bool is_union, join_t* join)
 {
-  if(conflict != NULL)
+  if(join != NULL)
   {
     ast_t* child = ast_child(ast);
 
@@ -274,20 +285,20 @@ static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
   }
 
   if(is_union)
-    append_one_to_union(opt, ast, append, conflict);
+    append_one_to_union(opt, ast, append, join);
   else
-    append_one_to_isect(opt, ast, append, conflict);
+    append_one_to_isect(opt, ast, append, join);
 }
 
 static void append_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
-  bool is_union, bool* conflict)
+  bool is_union, join_t* join)
 {
   // An alias stays, unless its type has a tuple, because that tuple can be
   // equivalent to one in `ast`.
   if((ast_id(append) == TK_TYPEALIASREF) && has_tuple(append))
   {
     ast_t* unfolded = typealias_unfold(append);
-    append_to_typeexpr(opt, ast, unfolded, is_union, conflict);
+    append_to_typeexpr(opt, ast, unfolded, is_union, join);
     ast_free_unattached(unfolded);
     return;
   }
@@ -299,11 +310,11 @@ static void append_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
 
     while(child != NULL)
     {
-      append_to_typeexpr(opt, ast, child, is_union, conflict);
+      append_to_typeexpr(opt, ast, child, is_union, join);
       child = ast_sibling(child);
     }
   } else {
-    append_one_to_typeexpr(opt, ast, append, is_union, conflict);
+    append_one_to_typeexpr(opt, ast, append, is_union, join);
   }
 }
 
@@ -544,18 +555,26 @@ static void add_unmatched(pass_opt_t* opt, ast_t* result, astlist_t* types,
 }
 
 // The intersection of `a` and `b`, at least one of which is a union: the union
-// of the intersections of each two members that are equivalent. Two members
-// that have no valid one don't count if the others make up the whole type, such
-// as for (Array[I1] | Array[I2]) and Array[I1]. If not, this is NULL.
-static ast_t* intersect_unions(pass_opt_t* opt, ast_t* a, ast_t* b)
+// of the intersections of each two members that are equivalent or can overlap.
+// NULL if two of those have no valid one, such as Array[I1] and Array[I2] in
+// (Array[I1] | Array[I2]) and (Array[I1] | None), even if the other members
+// include them. For parameters, such members don't count if the others make up
+// the whole type (#9018).
+static ast_t* intersect_unions(pass_opt_t* opt, bool is_param, ast_t* a,
+  ast_t* b)
 {
+  // Two members of one union can have no intersection, such as Array[I1] and
+  // Array[I2]. That isn't a conflict if both unions are the same type.
+  if(types_are_equivalent(a, b, opt) && guard_types_merge(a, b, opt))
+    return ast_dup(a);
+
   astlist_t* a_members = NULL;
   astlist_t* b_members = NULL;
   astlist_t* owned = NULL;
   guard_typeexpr_members(a, TK_UNIONTYPE, &a_members, &owned);
   guard_typeexpr_members(b, TK_UNIONTYPE, &b_members, &owned);
   ast_t* result = ast_from(a, TK_UNIONTYPE);
-  bool conflict = false;
+  join_t join = {is_param, false};
 
   // If one type includes the other, two members that aren't equivalent add
   // nothing.
@@ -571,25 +590,26 @@ static ast_t* intersect_unions(pass_opt_t* opt, ast_t* a, ast_t* b)
           OVERLAP_NO)))
         continue;
 
-      ast_t* joined = type_join(opt, TK_ISECTTYPE, astlist_data(m),
+      ast_t* joined = type_join(opt, TK_ISECTTYPE, is_param, astlist_data(m),
         astlist_data(o));
 
       if(joined == NULL)
       {
-        conflict = true;
+        join.conflict = true;
         continue;
       }
 
-      append_to_typeexpr(opt, result, joined, true, &conflict);
+      append_to_typeexpr(opt, result, joined, true, &join);
       ast_free_unattached(joined);
     }
   }
 
   add_unmatched(opt, result, a_members, b_members, b);
   add_unmatched(opt, result, b_members, a_members, a);
-  conflict = (ast_child(result) == NULL) || (conflict && (
-    !is_subtype_exact_dontcare(a, result, opt) ||
-    !is_subtype_exact_dontcare(b, result, opt)));
+  bool conflict = join.conflict && !(is_param &&
+    is_subtype_exact_dontcare(a, result, opt) &&
+    is_subtype_exact_dontcare(b, result, opt));
+  conflict = conflict || (ast_child(result) == NULL);
 
   astlist_free(a_members);
   astlist_free(b_members);
@@ -609,7 +629,8 @@ static ast_t* intersect_unions(pass_opt_t* opt, ast_t* a, ast_t* b)
 }
 
 // type_join for two types that aren't aliases, and that aren't the same.
-static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
+static ast_t* join_unfolded(pass_opt_t* opt, token_id t, bool is_param,
+  ast_t* a, ast_t* b)
 {
   bool is_union = t == TK_UNIONTYPE;
 
@@ -617,7 +638,7 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
     (ast_childcount(a) == ast_childcount(b)) &&
     !typeexpr_drops_member(t, a, b, opt) &&
     !typeexpr_drops_member(t, b, a, opt))
-    return join_tuples(opt, t, a, b);
+    return join_tuples(opt, t, is_param, a, b);
 
   // Two equivalent tuples can become a third one.
   if(!has_tuple(a) || !has_tuple(b))
@@ -630,12 +651,12 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
   }
 
   ast_t* joined;
-  bool conflict = false;
+  join_t join = {is_param, false};
 
   if(!is_union &&
     ((ast_id(a) == TK_UNIONTYPE) || (ast_id(b) == TK_UNIONTYPE)))
   {
-    joined = intersect_unions(opt, a, b);
+    joined = intersect_unions(opt, is_param, a, b);
 
     if(joined == NULL)
       return NULL;
@@ -647,10 +668,10 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
       joined = ast_dup(a);
     } else {
       joined = ast_from(a, t);
-      append_to_typeexpr(opt, joined, a, is_union, &conflict);
+      append_to_typeexpr(opt, joined, a, is_union, &join);
     }
 
-    append_to_typeexpr(opt, joined, b, is_union, &conflict);
+    append_to_typeexpr(opt, joined, b, is_union, &join);
   }
 
   if(ast_childcount(joined) == 1)
@@ -665,10 +686,10 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
 
   if(is_union && (ast_id(joined) == TK_UNIONTYPE) &&
     (typeexpr_forbidden_member(joined, opt, &kind, NULL) != NULL))
-    conflict = true;
+    join.conflict = true;
 
   // isect_types_valid leaves bare types to the check of written types.
-  if(conflict || (!is_union && (!isect_types_valid(joined, opt) ||
+  if(join.conflict || (!is_union && (!isect_types_valid(joined, opt) ||
     ((ast_id(joined) == TK_ISECTTYPE) && is_bare(joined, opt)))))
   {
     ast_free_unattached(joined);
@@ -678,7 +699,7 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
   return joined;
 }
 
-ast_t* type_join(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
+ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a, ast_t* b)
 {
   pony_assert((t == TK_UNIONTYPE) || (t == TK_ISECTTYPE));
 
@@ -693,7 +714,7 @@ ast_t* type_join(pass_opt_t* opt, token_id t, ast_t* a, ast_t* b)
   ast_t* joined = NULL;
 
   if((a_type != NULL) && (b_type != NULL))
-    joined = join_unfolded(opt, t, a_type, b_type);
+    joined = join_unfolded(opt, t, is_param, a_type, b_type);
 
   if(a_type != a)
     ast_free_unattached(a_type);

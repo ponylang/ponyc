@@ -279,54 +279,6 @@ static bool takes_lambda_types(ast_t* arg)
   return false;
 }
 
-// Whether `type` fits the parameter at `index` of `method` and of each method
-// that it has types from.
-static bool fits_each_param(pass_opt_t* opt, deferred_reification_t* method,
-  size_t index, ast_t* type)
-{
-  ast_t* own_type = own_param_type(method, index);
-  bool ok = true;
-
-  if(own_type != NULL)
-  {
-    ast_t* p_type = deferred_reify_for_check(method, own_type, opt);
-    ok = is_subtype(type, p_type, NULL, opt);
-    ast_free_unattached(p_type);
-  }
-
-  for(deferred_other_t* o = method->others; ok && (o != NULL); o = o->next)
-    ok = fits_each_param(opt, o->method, index, type);
-
-  return ok;
-}
-
-// The type of the parameter at `index` of `method`, or of a method that it has
-// types from, that fits each other one of them in `all`. NULL if there is none.
-// The caller frees it.
-static ast_t* narrowest_param(pass_opt_t* opt, deferred_reification_t* all,
-  deferred_reification_t* method, size_t index)
-{
-  ast_t* own_type = own_param_type(method, index);
-  ast_t* p_type = NULL;
-
-  if(own_type != NULL)
-  {
-    p_type = deferred_reify_for_check(method, own_type, opt);
-
-    if(fits_each_param(opt, all, index, p_type))
-      return p_type;
-
-    ast_free_unattached(p_type);
-    p_type = NULL;
-  }
-
-  for(deferred_other_t* o = method->others; (p_type == NULL) && (o != NULL);
-    o = o->next)
-    p_type = narrowest_param(opt, all, o->method, index);
-
-  return p_type;
-}
-
 bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   deferred_reification_t* method, ast_t* r_method)
 {
@@ -343,20 +295,15 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
     if(param == NULL)
       return true;
 
-    token_id conflict = deferred_reify_param_conflict(method, index, opt);
-
-    // The object can be any member of a union, so the value has to fit them
-    // all.
-    if(conflict == TK_NONE)
+    if(deferred_reify_param_conflict(method, index, opt) == TK_NONE)
       return true;
 
-    ast_t* narrowest = (conflict == TK_UNIONTYPE) ?
-      narrowest_param(opt, method, method, index) : NULL;
+    ast_t* needed = deferred_reify_eq_param_type(method, index, opt);
 
-    if(narrowest != NULL)
+    if(needed != NULL)
     {
       ast_t* p_type = ast_childidx(param, 1);
-      ast_replace(&p_type, narrowest);
+      ast_replace(&p_type, needed);
       return true;
     }
   }
@@ -416,6 +363,10 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
     ast_error_frame(&frame, id, "can't use '%s' of %s: the '%s' methods return "
       "types that can't be combined into one type", name, type_name, name);
     add_joined_info(opt, &frame, method, NULL);
+
+    if(ast_id(type) == TK_ISECTTYPE)
+      ast_error_frame(&frame, id, "give the receiver one of the types first");
+
     errorframe_report(&frame, opt->check.errors);
     return false;
   }

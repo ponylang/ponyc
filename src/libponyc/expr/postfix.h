@@ -26,9 +26,11 @@ bool expr_chain(pass_opt_t* opt, ast_t** astp);
 bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
   deferred_reification_t* method, bool settled);
 
-// Reports an error if the `eq` methods of `type`, a union or an intersection,
-// that `method` is joined from take or return types that can't be combined.
-// `pattern` is the pattern that has the type.
+// Whether a match can use the `eq` methods of `type`, a union or an
+// intersection, that `method` is joined from. Reports an error if no type joins
+// their results, or if none of their parameter types says what a value needs.
+// If only the parameter types have no joined type, this puts the one that a
+// value needs in `r_method`. `pattern` is the pattern that has the type.
 bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   deferred_reification_t* method, ast_t* r_method);
 
