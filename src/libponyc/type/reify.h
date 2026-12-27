@@ -286,6 +286,14 @@ ast_t* deferred_reify_own_def(deferred_reification_t* deferred, ast_t* other,
  */
 ast_t* deferred_reify_can_error(deferred_reification_t* deferred);
 
+/** Type arguments that refer to copies of the type parameters `typeparams`,
+ * with the constraints that these have now, for a comparison of two guards. The
+ * program keeps the copies, so a type can name them for longer than
+ * `typeparams` exists. Returns NULL if `typeparams` declares none, or if their
+ * method isn't part of the program.
+ */
+ast_t* guard_typeparam_copies(ast_t* typeparams);
+
 /**
  * Whether no type joins what the methods of `deferred` return.
  */

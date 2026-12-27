@@ -10906,9 +10906,9 @@ TEST_F(TraitsTest, OtherTypeParamsDontCountInAGuardComparison)
   }
 }
 
-// Each guard has more parts than the compiler splits a guard into. So with one
-// name for Y and Z, it can't decide whether the first guard covers the second.
-// As written, Y <: C val already differs from Z <: C val.
+// Each guard has more parts than the compiler splits a guard into. When Z is a
+// C val, so is Y. The compiler doesn't compare the parts past the limit, so it
+// can't decide whether the first guard covers the second.
 TEST_F(TraitsTest, GuardWithTooManyPartsIsNotFoundToCover)
 {
   std::string declared, subs, sups;
@@ -10929,7 +10929,9 @@ TEST_F(TraitsTest, GuardWithTooManyPartsIsNotFoundToCover)
     "  fun f(): U8 iftype Y <: C val" + clause + " => 1\n"
     "  fun f(): U8 iftype Z <: C val" + clause + " => 2\n";
 
-  DO(test_compile(src.c_str(), "verify"));
+  const char* errs[] = {"cannot decide whether a previous guard shadows this "
+    "specialization", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
 }
 
 // The guards match. X's exact type nests G five levels deep, and B's clauses

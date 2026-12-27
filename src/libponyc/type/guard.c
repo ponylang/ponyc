@@ -3170,13 +3170,6 @@ typedef struct guard_parts_t
 
   // Splitting stopped early, so the parts say less than the written clause.
   bool cut_off;
-
-  // Whether these clauses also bound a type parameter whose constraint leads
-  // to one that they narrow, in a check that other clauses cover them. That
-  // takes a second check, and only the clauses of two compared methods need it.
-  // A specialization that an earlier one of the same type hides only through
-  // such a bound isn't reported as unreachable.
-  bool bounds_dependent;
 } guard_parts_t;
 
 // The most parts that one guard splits into.
@@ -3271,7 +3264,6 @@ static void guard_parts_init(guard_parts_t* parts)
   ast_vec_init(&parts->subs);
   ast_vec_init(&parts->sups);
   parts->cut_off = false;
-  parts->bounds_dependent = false;
 }
 
 static void guard_parts_free(guard_parts_t* parts)
@@ -6147,8 +6139,9 @@ static guard_rel_t guard_left_sides_equivalent(ast_t* a, ast_t* b,
 // later one. A clause of `e` holds if a clause of `l` has an equivalent left
 // side, and a right side that is a subtype of the right side of the clause of
 // `e`, or if it holds with the clauses of `l` as bounds on their type
-// parameters. Clauses that no type can satisfy cover nothing and aren't
-// covered.
+// parameters. If the constraint of another type parameter leads to a bounded
+// one, that bound counts there too. Clauses that no type can satisfy cover
+// nothing and aren't covered.
 //
 // If `holds` isn't NULL, it has the result so far for each clause of `e`, which
 // is GUARD_REL_NO at the start. The function skips a clause that is already a
@@ -6206,7 +6199,7 @@ static guard_rel_t guard_parts_cover_clauses(guard_parts_t* e,
       guard_bounds_apply(bounds, n_sup);
       rel = guard_rel_or(rel, guard_constraint_subtype(n_sub, n_sup, opt));
 
-      if((rel != GUARD_REL_YES) && l->bounds_dependent)
+      if(rel != GUARD_REL_YES)
       {
         bool more = guard_bounds_apply_dependent(bounds, n_sub, true);
         more = guard_bounds_apply_dependent(bounds, n_sup, true) || more;
@@ -7344,6 +7337,50 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
   return found;
 }
 
+// Whether the earlier guard covers one alternative of the later guard.
+static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
+  ast_t* earlier_tps, ast_t* l_alt, ast_t* later_owner, ast_t* later_tps,
+  guard_typeargs_t typeargs, pass_opt_t* opt)
+{
+  if((earlier_tps != NULL) && (later_tps != NULL) &&
+    (ast_childcount(earlier_tps) != ast_childcount(later_tps)))
+    return GUARD_REL_NO;
+
+  // In the earlier method, a constraint that names a type parameter names its
+  // narrowing by the earlier guard. With that, the earlier guard would show
+  // that it holds itself. So write both guards with type parameters that no
+  // guard narrows. The bounds of a guard can also name the root of a type
+  // parameter, so these don't have the roots of the earlier method. A root that
+  // the program keeps lets a comparison of two generic methods keep the bounds
+  // too (lasting_typeparam in reify.c).
+  subtype_temp_typeparam_enter();
+  ast_t* tps = guard_dup_rebound_typeparams(earlier_tps);
+
+  if(tps != NULL)
+  {
+    guard_strip_method_narrowings(tps, earlier_owner);
+    ast_t* roots = guard_typeparam_copies(tps);
+    ast_t* root = (roots != NULL) ? ast_child(roots) : NULL;
+
+    for(ast_t* tp = ast_child(tps); tp != NULL; tp = ast_sibling(tp))
+    {
+      ast_setdata(tp, (root != NULL) ? (ast_t*)ast_data(root) : tp);
+      root = (root != NULL) ? ast_sibling(root) : NULL;
+    }
+  }
+
+  guard_refresh_method_typeparam_caps(tps, tps);
+
+  guard_parts_t l;
+  guard_alt_parts(l_alt, later_owner, later_tps, tps, &l, opt);
+  guard_rel_t rel = guard_covers_parts(earlier, earlier_owner, earlier_tps, tps,
+    &l, typeargs, opt);
+  guard_parts_free(&l);
+  ast_free_unattached(tps);
+  subtype_temp_typeparam_leave();
+  return rel;
+}
+
 // Guard coverage: whether every type that satisfies `later` also satisfies
 // `earlier`. Each alternative of `later` has to be covered by an alternative of
 // `earlier`.
@@ -7357,13 +7394,8 @@ static guard_rel_t guard_covers(ast_t* earlier, ast_t* earlier_owner,
   for(ast_t* l_alt = later_or ? ast_child(later) : later;
     (l_alt != NULL) && (res != GUARD_REL_NO);
     l_alt = later_or ? ast_sibling(l_alt) : NULL)
-  {
-    guard_parts_t l;
-    guard_alt_parts(l_alt, later_owner, later_tps, earlier_tps, &l, opt);
-    res = guard_rel_and(res, guard_covers_parts(earlier, earlier_owner, NULL,
-      NULL, &l, typeargs, opt));
-    guard_parts_free(&l);
-  }
+    res = guard_rel_and(res, guard_covers_alt(earlier, earlier_owner,
+      earlier_tps, l_alt, later_owner, later_tps, typeargs, opt));
 
   return res;
 }
@@ -7415,7 +7447,6 @@ guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
 {
   guard_conj_t* conj = POOL_ALLOC(guard_conj_t);
   guard_parts_init(&conj->parts);
-  conj->parts.bounds_dependent = true;
   guard_conj_add(conj, h_alt, h_tps, dst_tps, opt);
   guard_conj_add(conj, g_alt, g_tps, dst_tps, opt);
   return conj;
@@ -8334,24 +8365,6 @@ static guard_rel_t guard_shadows_3val(ast_t* earlier, ast_t* earlier_owner,
   subtype_non_monotone_end(saved_nm);
   opt->check.comparing_methods = saved_comparing;
   return res;
-}
-
-// Whether the earlier guard covers one alternative of the later guard.
-static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
-  ast_t* e_tps, ast_t* l_alt, ast_t* later_owner, ast_t* later_tps,
-  guard_typeargs_t typeargs, pass_opt_t* opt)
-{
-  if((e_tps != NULL) && (later_tps != NULL) &&
-    (ast_childcount(e_tps) != ast_childcount(later_tps)))
-    return GUARD_REL_NO;
-
-  // The alternative, written with the earlier guard's type parameters.
-  guard_parts_t l;
-  guard_alt_parts(l_alt, later_owner, later_tps, e_tps, &l, opt);
-  guard_rel_t rel = guard_covers_parts(earlier, earlier_owner, NULL, NULL, &l,
-    typeargs, opt);
-  guard_parts_free(&l);
-  return rel;
 }
 
 guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
