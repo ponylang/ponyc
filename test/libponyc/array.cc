@@ -1145,8 +1145,22 @@ TEST_F(ArrayTest, UnionAntecedentEnforcesImplicitRecoverIso)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let a: (Array[U8] val | Array[U32] val | HasPush[U64] val) = [U8(1)]\n"
-    "    let b: (Array[U8] val | Array[U32] val | HasPush[U64] val) = [U64(1)]";
+    "    let b: (Array[U8] val | Array[U32] val | HasPush[U64] val) =\n"
+    "      [as U64: 1]";
   TEST_COMPILE(val_interface_union_recovers);
+
+  // `HasPush[U64]` gives no element type, so a literal that only fits it isn't
+  // recovered.
+  TearDown();
+  SetUp();
+  const char* no_element_type_from_push =
+    "interface val HasPush[A]\n"
+    "  fun ref push(value: A)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[U8] val | Array[U32] val | HasPush[U64] val) = [U64(1)]";
+  TEST_ERRORS_1(no_element_type_from_push,
+    "this array literal needs a recover to be");
 
   TearDown();
   SetUp();
@@ -1244,7 +1258,7 @@ TEST_F(ArrayTest, UnionAntecedentEnforcesImplicitRecoverIso)
     "expression");
 }
 
-TEST_F(ArrayTest, MixedCapabilityUnionDoesNotImplicitlyRecover)
+TEST_F(ArrayTest, MixedCapabilityUnionRecoversIfElementTypeNeedsIt)
 {
   const char* ref_branch_ok =
     "class Holder\n"
@@ -1270,8 +1284,7 @@ TEST_F(ArrayTest, MixedCapabilityUnionDoesNotImplicitlyRecover)
     "      Array[U32] val) = [s]";
   TEST_COMPILE(supertype_ref_branch_ok);
 
-  // The compiler keeps `[h]` outside `recover` when the union includes a `ref`
-  // interface compatible with `Array`.
+  // `[h]` fits the `ref` interface as it is, so it gets no `recover`.
   TearDown();
   SetUp();
   const char* ref_interface_branch_ok =
@@ -1297,7 +1310,8 @@ TEST_F(ArrayTest, MixedCapabilityUnionDoesNotImplicitlyRecover)
     "  new create(env: Env) =>\n"
     "    let h: Holder ref = Holder\n"
     "    Foo.take([h])";
-  TEST_ERRORS_1(mixed_iso_ref_leak, "argument not assignable to parameter");
+  TEST_ERRORS_1(mixed_iso_ref_leak,
+    "array element not a subtype of specified array type");
 
   TearDown();
   SetUp();
@@ -1310,18 +1324,20 @@ TEST_F(ArrayTest, MixedCapabilityUnionDoesNotImplicitlyRecover)
     "  new create(env: Env) =>\n"
     "    let h: Holder ref = Holder\n"
     "    Foo.take([(h.n = 1; U32(2))])";
-  TEST_ERRORS_1(mixed_iso_mutation, "argument not assignable to parameter");
+  TEST_ERRORS_2(mixed_iso_mutation,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
 
   TearDown();
   SetUp();
-  const char* mixed_iso_unwrapped =
+  const char* mixed_iso_recovered =
     "class Holder\n"
     "  var n: U8 = 0\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let a: (Array[Holder ref] ref | Array[U32] iso) = [U32(1)]";
-  TEST_ERRORS_1(mixed_iso_unwrapped,
-    "right side must be a subtype of left side");
+  TEST_COMPILE(mixed_iso_recovered);
 
   TearDown();
   SetUp();
@@ -1415,7 +1431,7 @@ TEST_F(ArrayTest, UnionAntecedentRecoveryClassification)
     "      GuardedMethodGroup[String] ref) = [U8(1)]";
   TEST_COMPILE(non_array_branches_recover);
 
-  // The compiler keeps `[h]` outside `recover` for compatible `ref` interfaces
+  // `[h]` fits compatible `ref` interfaces as it is, so it gets no `recover`
   // (contravariant `fun` receiver cap, covariant `new` cap, total `Array`
   // method matching a partial interface method, and active compatible `iftype`
   // specializations).
@@ -1773,9 +1789,8 @@ TEST_F(ArrayTest, IndeterminateRecoverReportsError)
     TEST_COMPILE(ok_src.c_str());
   }
 
-  // When a `ref` branch exists, the compiler visits elements outside `recover`
-  // regardless of union order: `[U32(1)]` fits the `ref` branch, while
-  // assignment type-checking rejects unrecovered `[g1]`.
+  // Whatever the order of the union, `[U32(1)]` fits the `ref` branch, and
+  // ponyc can't tell whether `[g1]` needs a `recover`.
   for(const char* target : {
     "((Seq[Grow1[U8]] val & HasPush[Grow2[U8]] val) | Array[U32] ref)",
     "(Array[U32] ref | (Seq[Grow1[U8]] val & HasPush[Grow2[U8]] val))"})
@@ -1796,7 +1811,8 @@ TEST_F(ArrayTest, IndeterminateRecoverReportsError)
       "  fun test(g1: Grow1[U8]) =>\n"
       "    let xs: " + target + " = [g1]";
     TEST_ERRORS_1(err_src.c_str(),
-      "right side must be a subtype of left side");
+      "can't determine whether this array literal requires recovery: "
+      "a check of its types stopped before it decided");
   }
 }
 
@@ -1864,8 +1880,8 @@ TEST_F(ArrayTest, InferElementTypeFiltersTypedElementsBeforeSupertypeElimination
 
   TEST_COMPILE(src);
 
-  // Side-effecting literal sequences are visited outside `recover` and must
-  // not be wrapped in `recover iso` afterward.
+  // `U8` is the element type, so the literal needs a `recover`. The sequence
+  // isn't safe in it.
   TearDown();
   SetUp();
   const char* side_effect_lit =
@@ -1876,7 +1892,10 @@ TEST_F(ArrayTest, InferElementTypeFiltersTypedElementsBeforeSupertypeElimination
     "    let h: Holder ref = Holder\n"
     "    let a: (Array[U8] val | Array[(U8 | None)] ref) = [(h.n = 1; 1)]";
 
-  TEST_ERRORS_1(side_effect_lit, "right side must be a subtype of left side");
+  TEST_ERRORS_2(side_effect_lit,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
 }
 
 TEST_F(ArrayTest, InferElementTypeContinuesPastLiteralsAndDeferredElements)
@@ -1991,4 +2010,385 @@ TEST_F(ArrayTest, InferElementTypeRespectsElementOrderingGuards)
     NULL
   };
   DO(test_expected_errors(scope_decl, "verify", errs));
+}
+
+
+TEST_F(ArrayTest, RecoverDecidedAfterElementTypeIsInferred)
+{
+  // The element type is `U8`, and only the val branch has that.
+  for(const char* target : {
+    "(Array[U8] val | Array[(U8 | None)] ref)",
+    "(Array[(U8 | None)] ref | Array[U8] val)",
+    "(Array[U8] iso | Array[(U8 | None)] ref)",
+    "(Array[U8] trn | Array[(U8 | None)] ref)",
+    "(Seq[U8] val | Array[(U8 | None)] ref)"})
+  {
+    SCOPED_TRACE(target);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: ") + target + " = [U8(1)]\n"
+      "    let b: " + target + " = [as U8: 1]\n"
+      "    let c: " + target + " = [(let x: U8 = 1; x + 1)]\n"
+      "    let d: " + target + " =\n"
+      "      [match U8(3) | let n: U8 => n end]\n"
+      "    let e: " + target + " = [object val fun f(): U8 => 1 end.f()]\n"
+      "    let f: " + target + " = [{(y: U8): U8 => y }(1)]\n"
+      "    let g: " + target + " = [try error else U8(2) end]";
+    TEST_COMPILE(src.c_str());
+  }
+
+  // The first element is typed again too.
+  TearDown();
+  SetUp();
+  const char* first_element =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[(U8 | None)] ref) =\n"
+    "      [(h.n = 1; U8(1)); U8(2)]";
+  TEST_ERRORS_2(first_element,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+
+  // The elements are typed two times. A `break` in one gives the loop its value
+  // one time, with the type that it has inside the `recover`.
+  const char* loop_header =
+    "class Holder\n"
+    "primitive P\n"
+    "  fun test(c: Bool, h: Holder ref) =>\n"
+    "    let r: ";
+  const char* loop_body =
+    " = while true do\n"
+    "      let a: (Array[U8] val | Array[(U8 | None)] ref) =\n"
+    "        [if c then break VALUE else U8(2) end]\n"
+    "      break U8(7)\n"
+    "    end";
+
+  auto loop_source = [&](const char* type, const char* value)
+  {
+    std::string body = loop_body;
+    body.replace(body.find("VALUE"), 5, value);
+    return std::string(loop_header) + type + body;
+  };
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(loop_source("(U8 | None)", "1").c_str());
+  TearDown();
+  SetUp();
+  TEST_COMPILE(loop_source("(Holder tag | U8 | None)", "h").c_str());
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(loop_source("(Holder ref | U8 | None)", "h").c_str(),
+    "right side must be a subtype of left side");
+
+  // Either type of array takes this element, and `ref` is enough.
+  TearDown();
+  SetUp();
+  const char* ref_is_enough =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] ref | Array[(U8 | None)] val) = [(h.n = 1; U8(2))]";
+  TEST_COMPILE(ref_is_enough);
+}
+
+TEST_F(ArrayTest, NoRecoverWithoutOneInferredElementType)
+{
+  const char* header =
+    "interface val I1\n"
+    "  fun f(a: U8, b: U8): U8\n"
+    "interface val I2\n"
+    "  fun f(b: U8, a: U8): U8\n"
+    "struct val S[A: Any val]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: S[I1] val = S[I1]\n"
+    "    let a: (Array[S[I1] val] val | Array[S[I2] val] val) = ";
+
+  std::string inferred = std::string(header) + "[s]";
+  TEST_ERRORS_1(inferred.c_str(), "this array literal needs a recover to be");
+
+  for(const char* literal : {
+    "[as S[I1] val: s]",
+    "recover val [s] end",
+    "recover val [as S[I1] val: s] end"})
+  {
+    SCOPED_TRACE(literal);
+    TearDown();
+    SetUp();
+    std::string written = std::string(header) + literal;
+    TEST_COMPILE(written.c_str());
+  }
+
+  // ponyc can't tell whether a `recover` would help.
+  TearDown();
+  SetUp();
+  const char* undecided =
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "interface val HasPush[A]\n"
+    "  fun ref push(value: A)\n"
+    "primitive P\n"
+    "  fun test(g1: Grow1[U8]) =>\n"
+    "    let a: (Array[U8] val | Array[U32] val | HasPush[Grow2[U8]] val) =\n"
+    "      [g1]";
+  TEST_ERRORS_1(undecided,
+    "can't determine whether this array literal requires recovery");
+
+  // The literal doesn't fit with a `recover` either.
+  TearDown();
+  SetUp();
+  std::string wrong = std::string(header) + "[env]";
+  TEST_ERRORS_1(wrong.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(ArrayTest, IndeterminateElementTypeReportsError)
+{
+  const char* header =
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "interface val I1\n"
+    "  fun f(a: U8, b: U8): U8\n"
+    "interface val I2\n"
+    "  fun f(b: U8, a: U8): U8\n"
+    "interface Pusher[A, B]\n"
+    "  fun apply(i: USize): this->A ?\n"
+    "  fun ref push(value: B)\n"
+    "primitive P\n"
+    "  fun test(g1: Grow1[U8], g2: Grow2[U8]) =>\n"
+    "    let xs: ";
+  const char* error = "can't determine the element type of this array literal: "
+    "a check of its types stopped before it decided";
+
+  for(const char* rest : {
+    "(Array[Grow1[U8]] | Array[Grow2[U8]]) = [g1]",
+    "(Array[Grow2[U8]] | Array[Grow1[U8]]) = [g1]",
+    "(Array[Grow1[U8]] | Array[Grow2[U8]] | Array[None]) = [g2]",
+    // No element decides it.
+    "(Array[Grow1[U8]] | Array[Grow2[U8]]) = []",
+    // One of them can be a supertype of the other.
+    "(Array[Grow1[U8]] | Array[(Grow2[U8] | None)]) = []",
+    // ponyc can't tell whether the first two are one type.
+    "(Array[Grow1[U8]] | Array[Grow2[U8]] | Array[U8]) = [U8(1)]",
+    // ponyc can't tell whether `Grow2[U8]` takes `g1`.
+    "(Array[(Grow2[U8] | None)] | Array[(Grow1[U8] | U8)]) = [g1]",
+    "(Array[Grow1[U8]] | Array[(Grow2[U8] | None)]) = [g1]",
+    // ponyc can't tell whether an array fits the interface.
+    "Pusher[Grow1[U8], Grow2[U8]] = [g1]",
+    "(Pusher[Grow1[U8], Grow2[U8]] | Array[Grow1[Grow1[U8]]]) = []",
+    "(Pusher[Grow1[U8], Grow2[U8]] | Array[None]) = [g1]",
+    // The two element types are one, and neither interface decides it.
+    "(Pusher[(Grow1[U8] | I1), (Grow2[U8] | I1)] |\n"
+    "      Pusher[(Grow1[U8] | I2), (Grow2[U8] | I2)]) = [g1]"})
+  {
+    SCOPED_TRACE(rest);
+    TearDown();
+    SetUp();
+    std::string src = std::string(header) + rest;
+    TEST_ERRORS_1(src.c_str(), error);
+  }
+
+  // The check that stops doesn't decide these.
+  for(const char* rest : {
+    "(Array[(Grow1[U8] | None)] | Array[Grow2[U8]]) = [None]",
+    "(Pusher[Grow1[U8], Grow2[U8]] | Array[None]) = [None]",
+    "(Pusher[Grow1[U8], Grow2[U8]] | Array[Grow1[U8]]) = [g1]",
+    "(Array[Grow1[U8]] | Pusher[Grow1[U8], Grow2[U8]]) = [g1]",
+    "(Array[(Grow1[U8] | None)] | Array[(Grow2[U8] | U8)]) = [g1; None]"})
+  {
+    SCOPED_TRACE(rest);
+    TearDown();
+    SetUp();
+    std::string src = std::string(header) + rest;
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(ArrayTest, IftypeElementTakesElementType)
+{
+  const char* header =
+    "interface val I1\n"
+    "  fun f(a: U8, b: U8): U8\n"
+    "interface val I2\n"
+    "  fun f(b: U8, a: U8): U8\n"
+    "struct val S[A: Any val]\n"
+    "primitive P\n"
+    "  fun test[T: Any val](x: T, s1: S[I1] val, s2: S[I2] val, u: U8) =>\n"
+    "    let xs: ";
+
+  for(const char* rest : {
+    "Array[S[I1] val] = [iftype T <: U8 then s1 else s2 end]",
+    "Array[S[I1] val] val = [iftype T <: U8 then s1 else s2 end]",
+    "Array[S[I1] val] = [as S[I1] val: iftype T <: U8 then s1 else s2 end]",
+    "Array[S[I1] val] = [s1; iftype T <: U8 then s1 else s2 end; s2]",
+    "(Array[S[I1] val] | Array[U8]) =\n"
+    "      [iftype T <: U8 then s1 else s2 end; s1]",
+    "(Array[U8] | Array[S[I1] val]) =\n"
+    "      [s1; iftype T <: U8 then s1 else s2 end]",
+    "(Array[S[I1] val] val | Array[U8] val) =\n"
+    "      [iftype T <: U8 then s1 else s2 end; s1]",
+    "(Array[S[I1] val] val | Array[U8] ref) =\n"
+    "      [iftype T <: U8 then s1 else s2 end; s1]",
+    "(Array[S[I1] val] | Array[U8]) =\n"
+    "      [(let y = u; iftype T <: U8 then s1 else (y; s2) end); s1]",
+    "(Array[S[I1] val] | Array[U8]) =\n"
+    "      [iftype T <: U8 then s1 elseif T <: U16 then s2 else s1 end; s1]",
+    "(Array[S[I1] val] | Array[U8]) =\n"
+    "      [iftype T <: U8 then\n"
+    "        iftype T <: U8 then s2 else s1 end else s2 end; s1]",
+    // The iftype has a type without the element type, and it decides.
+    "(Array[S[I1] val] | Array[U8]) = [iftype T <: U8 then u else u end]",
+    // `u` decides.
+    "(Array[U8] | Array[U16]) = [iftype T <: U8 then 1 else 2 end; u]",
+    // The then branch fits with the narrowing of the condition.
+    "Array[S[I1] val] = [iftype T <: S[I1] val then x else s2 end]",
+    "(Array[S[I1] val] | Array[U8]) =\n"
+    "      [iftype T <: S[I1] val then x else s2 end; s1]",
+    // The branches have one type, but only each branch fits.
+    "Array[T] = [iftype T <: U8 then U8(1) else x end]",
+    "Array[T] = [as T: iftype T <: U8 then 1 else x end]"})
+  {
+    SCOPED_TRACE(rest);
+    TearDown();
+    SetUp();
+    std::string src = std::string(header) + rest;
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Each error is reported one time.
+  struct { const char* rest; const char* error; } invalid[] = {
+    // No other element decides the element type.
+    {"(Array[S[I1] val] | Array[S[I2] val]) =\n"
+      "      [iftype T <: U8 then s1 else s2 end]",
+      "a struct can't be a member of a union type"},
+    // A branch doesn't fit the element type.
+    {"(Array[S[U8] val] | Array[U8]) =\n"
+      "      [iftype T <: U8 then s1 else s2 end; S[U8]]",
+      "a struct can't be a member of a union type"},
+    {"(Array[S[I1] val] | Array[U8]) =\n"
+      "      [iftype T <: U8 then s1 else undefined end; s1]",
+      "can't find declaration of 'undefined'"},
+    {"(Array[S[I1] val] | Array[U8]) =\n"
+      "      [iftype T <: U8 then undefined else s2 end; s1]",
+      "can't find declaration of 'undefined'"}};
+
+  for(auto& i : invalid)
+  {
+    SCOPED_TRACE(i.rest);
+    TearDown();
+    SetUp();
+    std::string src = std::string(header) + i.rest;
+    TEST_ERRORS_1(src.c_str(), i.error);
+  }
+}
+
+
+TEST_F(ArrayTest, DiscardedIftypeTakesNoType)
+{
+  // The value of the iftype isn't what's assigned.
+  const char* src =
+    "class C\n"
+    "  var f: U8 = 0\n"
+    "primitive P\n"
+    "  fun test[T](u: U16, c: C ref) =>\n"
+    "    let x: U8 = (iftype T <: U8 then 1 else u end; 5)\n"
+    "    var y: U8 = 0\n"
+    "    y = (iftype T <: U8 then 1 else u end; 5)\n"
+    "    c.f = (iftype T <: U8 then 1 else u end; 5)\n"
+    "    let a: Array[U8] = [(iftype T <: U8 then 1 else u end; 5)]";
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, ElementsTypedTwiceKeepOtherCodeIntact)
+{
+  const char* header =
+    "class H\n"
+    "interface val Fn\n"
+    "  fun box apply(): U8\n"
+    "primitive P\n"
+    "  fun take(x: U32) => None\n"
+    "  fun test() =>\n";
+
+  // The local is visible after the literal, but its declaration has no value.
+  std::string declares_local = std::string(header) +
+    "    let a: (Array[H ref] ref | Array[U32] val) = [let q: U32 = 7]\n"
+    "    take(q)";
+  TEST_ERRORS_1(declares_local.c_str(),
+    "right side must be a subtype of left side");
+
+  // The second element isn't typed before the element type is known.
+  TearDown();
+  SetUp();
+  std::string untyped_element = std::string(header) +
+    "    let b: (Array[H ref] ref | Array[Array[U32] val] val) =\n"
+    "      [recover val [as U32: 1] end; [var q: U32 = 7; U32(8)]]\n"
+    "    take(q)";
+  TEST_ERRORS_1(untyped_element.c_str(),
+    "right side must be a subtype of left side");
+
+  // Typing the element also types the default argument, and that makes
+  // anonymous types that the call uses.
+  TearDown();
+  SetUp();
+  std::string default_argument = std::string(header) +
+    "    Q()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test()\n"
+    "primitive Q\n"
+    "  fun apply(a: (Array[H ref] ref | Array[U8] val) = [D()]) => None\n"
+    "primitive D\n"
+    "  fun apply(f: Fn = object val is Fn\n"
+    "      let n: U8 = 1\n"
+    "      fun apply(): U8 =>\n"
+    "        let c = {(): U8 => n }\n"
+    "        c()\n"
+    "    end): U8 =>\n"
+    "    f()";
+  DO(test_compile(default_argument.c_str(), "ir"));
+
+  TearDown();
+  SetUp();
+  std::string default_error = std::string(header) +
+    "    let c: (Array[H ref] ref | Array[U8] val) = [D()]\n"
+    "primitive D\n"
+    "  fun apply(f: Fn = object val is Fn\n"
+    "      fun apply(): U8 => error\n"
+    "    end): U8 =>\n"
+    "    f()";
+  const char* errs[] = {"function signature is not marked as partial but the "
+    "function body can raise an error", NULL};
+  DO(test_expected_errors(default_error.c_str(), "verify", errs));
+}
+
+
+TEST_F(ArrayTest, ManyElementsTypedTwice)
+{
+  // A copy that used some stack for each element would overflow it.
+  std::string src =
+    "class H\n"
+    "primitive P\n"
+    "  fun test(u: U32) =>\n"
+    "    let a: (Array[H ref] ref | Array[U32] val) = [";
+
+  for(int i = 0; i < 100000; i++)
+    src += "u\n";
+
+  src += "]";
+  TEST_COMPILE(src.c_str());
 }

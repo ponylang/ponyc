@@ -907,33 +907,6 @@ actor Main
 
 When every `Array`-compatible branch of the expected type requires recovery, `ponyc` now wraps the literal in `recover iso` before checking its elements, so non-sendable references and mutations are rejected.
 
-## Do not implicitly recover omitted-element-type array literals for mixed-capability unions
-
-When an expected union type can accept an unrecovered `Array` (such as `Array[Holder ref] ref` or `Array[T] box`) alongside a recovered branch (such as `Array[U32] iso` or `Array[U32] val`), `ponyc` checks elements of an array literal without an explicit element type outside `recover` and no longer wraps the literal in `recover iso` afterward.
-
-Before:
-
-```pony
-class Holder
-  var n: U8 = 0
-
-actor Main
-  new create(env: Env) =>
-    let a: (Array[Holder ref] ref | Array[U32] iso) = [U32(1)]
-```
-
-After (wrap the literal in `recover iso` or write the element type with `as`):
-
-```pony
-class Holder
-  var n: U8 = 0
-
-actor Main
-  new create(env: Env) =>
-    let a: (Array[Holder ref] ref | Array[U32] iso) = recover iso [U32(1)] end
-    let b: (Array[Holder ref] ref | Array[U32] iso) = [as U32: U32(1)]
-```
-
 ## Fix type argument inference with an array literal that isn't the value of an argument
 
 An array literal in an argument could keep `ponyc` from using the argument to infer a type argument, even if the literal wasn't its value. In this program, the first call compiled, and the second one was an error. Only the condition is different:
@@ -2594,7 +2567,7 @@ These rules also change what some programs do without a compile error. A type th
 
 ## Fix rejected `iftype` expressions whose branches each fit the declared type
 
-When the value of an `iftype` goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, each branch only has to fit the declared type. `ponyc` rejected some programs where each branch does. These programs now compile.
+When the value of an `iftype` goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, or is an element of an array literal with a known element type, each branch only has to fit the declared type. `ponyc` rejected some programs where each branch does. These programs now compile.
 
 A constructor call in a branch, where the same call without the `iftype` compiles:
 
@@ -9541,7 +9514,7 @@ A struct value and a bare lambda have no object header that identifies their typ
 
 The compiler now rejects a struct or a bare type as a member of a union or intersection type. That covers the types a program writes, including through a type alias or on the right side of `->`, and the types the compiler forms from values:
 
-- the value of an `if`, `ifdef`, `iftype`, `match`, `while`, `for`, `repeat` or `try` whose branches have a struct or a bare type together with a type that isn't bare, when the program uses the value. An `iftype` is accepted when its value goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, and each branch fits that type.
+- the value of an `if`, `ifdef`, `iftype`, `match`, `while`, `for`, `repeat` or `try` whose branches have a struct or a bare type together with a type that isn't bare, when the program uses the value. An `iftype` is accepted when its value goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, or is an element of an array literal with a known element type, and each branch fits that type.
 - the element type of an array literal without a type annotation
 - the type of a local that destructures a union of tuples
 

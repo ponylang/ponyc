@@ -466,7 +466,7 @@ RULE(barelambda,
   TK_BARELAMBDA);
 
 RULE(array_literal,
-  HAS_DATA  // Marker for an inferred element type, optional.
+  HAS_DATA  // Marker for an inferred element type or added recover, optional.
   CHILD(type, none)
   CHILD(rawseq, none),
   TK_ARRAY);

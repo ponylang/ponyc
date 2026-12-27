@@ -789,7 +789,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report undecided match and trace checks when a capability-denying intersection member sits beside a stopped member ([PR #8895](https://github.com/ponylang/ponyc/pull/8895))
 - Alias the value of a `try`, `with`, or loop when other code runs before its use ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
 - Change the result type of `Iter.last` to `A!` ([PR #8849](https://github.com/ponylang/ponyc/pull/8849))
-- Do not implicitly recover omitted-element-type array literals for mixed-capability unions ([PR #8835](https://github.com/ponylang/ponyc/pull/8835))
 - Reject calls that only compiled because of an unrelated array literal ([PR #8760](https://github.com/ponylang/ponyc/pull/8760))
 - Reject inferred type arguments that depend on the order of types ([PR #8746](https://github.com/ponylang/ponyc/pull/8746))
 - Reject calls on unions and intersections whose types can't be combined ([PR #8731](https://github.com/ponylang/ponyc/pull/8731))

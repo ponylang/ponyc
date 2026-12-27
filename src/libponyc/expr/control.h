@@ -104,6 +104,12 @@ typedef enum
 } iftype_fit_t;
 
 /**
+ * The iftype that is `value` itself, through any sequences that end in it, such
+ * as parentheses. NULL if `value` isn't an iftype.
+ */
+ast_t* iftype_of_value(ast_t* value);
+
+/**
  * Whether `value` is an iftype, possibly in parentheses, whose branches each
  * fit `target`, a declared type, when the then branch is checked with the
  * condition's narrowings in `target` and the else branch without them. The
