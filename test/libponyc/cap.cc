@@ -1417,12 +1417,14 @@ TEST_F(CapTest, ViewpointNonEphemeralGenericFieldsUnchanged)
 
 TEST_F(CapTest, ViewpointRightEphemeral)
 {
-  // Non-ephemeral L with iso^ or trn^ on the right keeps ^ only when L does
-  // not change R's capability.
+  // Through a non-ephemeral left side, an iso^ keeps its ^ under iso, trn and
+  // ref, and a trn^ keeps it only under ref. A trn^ loses its ^ under trn
+  // because box aliases of the object can exist, and the trn on the left can
+  // later become a val.
   EXPECT_VP(upper_viewpoint_full, iso, none, iso, hat, iso, hat);
   EXPECT_VP(upper_viewpoint_full, trn, none, iso, hat, iso, hat);
   EXPECT_VP(upper_viewpoint_full, ref, none, iso, hat, iso, hat);
-  EXPECT_VP(upper_viewpoint_full, trn, none, trn, hat, trn, hat);
+  EXPECT_VP(upper_viewpoint_full, trn, none, trn, hat, trn, none);
   EXPECT_VP(upper_viewpoint_full, ref, none, trn, hat, trn, hat);
 
   EXPECT_VP(upper_viewpoint_full, iso, none, trn, hat, iso, none);
@@ -1439,7 +1441,7 @@ TEST_F(CapTest, ViewpointRightEphemeral)
   EXPECT_VP(lower_viewpoint_full, iso, none, iso, hat, iso, hat);
   EXPECT_VP(lower_viewpoint_full, trn, none, iso, hat, iso, hat);
   EXPECT_VP(lower_viewpoint_full, ref, none, iso, hat, iso, hat);
-  EXPECT_VP(lower_viewpoint_full, trn, none, trn, hat, trn, hat);
+  EXPECT_VP(lower_viewpoint_full, trn, none, trn, hat, trn, none);
   EXPECT_VP(lower_viewpoint_full, ref, none, trn, hat, trn, hat);
 
   EXPECT_VP(lower_viewpoint_full, iso, none, trn, hat, iso, none);

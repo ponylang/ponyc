@@ -757,25 +757,13 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
     {
       AST_GET_CHILDREN(type, left, right);
 
-      // For val, box, and tag viewpoints, K->A is self-aliasing for every
-      // instantiation of A, so alias(K->A) = K->A and the arrow is returned
-      // unchanged. These viewpoints yield only self-aliasing caps: val yields
-      // val, tag, or #share; box yields those plus box; tag yields only tag.
-      // Aliasing inside the arrow instead gives K->(A!), an over-conservative
-      // result: e.g. for val with A=iso, val->(iso!) = val->tag = tag, but the
-      // correct (val->iso)! = val! = val.
-      if(arrow_mods_empty(type))
-      {
-        switch(ast_id(left))
-        {
-          case TK_VAL:
-          case TK_BOX:
-          case TK_TAG:
-            return type;
-
-          default: {}
-        }
-      }
+      // A left side that can only be val, box or tag gives only val, box and
+      // tag for every right side, and each of those is its own alias. Aliasing
+      // the right side instead would be wrong: val->(iso!) is val->tag, a tag,
+      // but (val->iso)! is a val.
+      if(arrow_mods_empty(type) &&
+        !viewpoint_arrow_left_can_pass_mutable(type, opt))
+        return type;
 
       // Aliasing applies to the whole viewpoint: (iso->A)! is the alias of an
       // iso, a tag, where iso->(A!) would still be an iso for a ref A.
@@ -794,9 +782,10 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
         return whole;
       }
 
-      // The left side can't be iso or trn. Aliasing the right side instead is
-      // exact for a ref left side, and gives tag where the whole viewpoint's
-      // alias would be val for a left side that can be val or box.
+      // The left side can be ref, and can't be iso or trn. Aliasing the right
+      // side instead is exact when the left side is a ref. When the left side
+      // can also be val, that gives tag for an iso right side, where the whole
+      // viewpoint's alias would be val.
       ast_t* aliased_right = alias_impl(right, keep_ephemeral, elements, opt);
 
       if(aliased_right == NULL)
@@ -1189,16 +1178,20 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
     {
       right_rule = EPH_KEEP;
     }
-    else if(rule == EPH_DENY_MAYBE_UNIQUE)
+    else
     {
-      // Judge the viewpoint by the capabilities it can have; if they
-      // can't be listed, judge its right side by EPH_DENY_MAYBE_UNIQUE.
+      // Judge the viewpoint by the capabilities it can have. If none is `iso^`
+      // or `trn^`, accept it, although its right side can be: `iso->trn^` is
+      // `iso`. If one is, EPH_DENY_MAYBE_UNIQUE rejects it. Otherwise, or if
+      // the capabilities can't be listed, judge the right side by `rule`.
       bool listed;
+      bool maybe_unique = arrow_maybe_unique_ephemeral(type, &listed, opt);
 
-      if(arrow_maybe_unique_ephemeral(type, &listed, opt))
+      if(maybe_unique && (rule == EPH_DENY_MAYBE_UNIQUE))
         return NULL;
 
-      right_rule = listed ? EPH_DENY_UNIQUE : EPH_DENY_MAYBE_UNIQUE;
+      if(listed && !maybe_unique)
+        right_rule = EPH_KEEP;
     }
   }
 

@@ -12,7 +12,8 @@
 
 // Programs that depend on `!` and `^` applying to a viewpoint as a whole:
 // aliasing, consuming, recovering and chaining a value of type L->R act on
-// what L->R gives, never on R alone.
+// what L->R gives, never on R alone. A `^` written on the right side of a
+// viewpoint is the other case: it applies to R, before L adapts it.
 class ViewpointWholeTypeTest : public PassTest
 {
 protected:
@@ -1335,4 +1336,744 @@ TEST_F(ViewpointWholeTypeTest, ChainBoxMethodOnConsumedTrnViewKeepsTrn)
     "    (consume x).>get(o)";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, TrnViewDropsEphemeralOfTrn)
+{
+  // In each viewpoint, the right side is a trn^ and the left side is a
+  // non-ephemeral trn, so the result is a trn. A trn can't be returned as a
+  // val or as a trn^.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "trait Written\n"
+    "  fun get(): trn->A trn^\n"
+    "trait Origin[X: O trn]\n"
+    "  fun get(): X->A trn^\n"
+    "trait Target[X: A #any*]\n"
+    "  fun get(): trn->X\n"
+    "primitive P\n"
+    "  fun written_val(w: Written val): A val => w.get()\n"
+    "  fun written_trn(w: Written val): A trn^ => w.get()\n"
+    "  fun origin_val[X: O trn](o: Origin[X] val): A val => o.get()\n"
+    "  fun origin_trn[X: O trn](o: Origin[X] val): A trn^ => o.get()\n"
+    "  fun target_val(t: Target[A trn^] val): A val => t.get()\n"
+    "  fun target_trn(t: Target[A trn^] val): A trn^ => t.get()";
+
+  DO(expect_errors_at(src, {
+    {10, "function body isn't the result type"},
+    {11, "function body isn't the result type"},
+    {12, "function body isn't the result type"},
+    {13, "function body isn't the result type"},
+    {14, "function body isn't the result type"},
+    {15, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, ViewsThatKeepOrDropEphemeralOfTarget)
+{
+  // Through a non-ephemeral trn, a trn^ becomes a trn and an iso^ stays an
+  // iso^. Through a ref, both keep their ^. A trn without a ^ is accepted where
+  // the result has to be X->A trn^ or trn->Y^.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "trait Shared\n"
+    "  fun get(): A trn\n"
+    "trait Param[Y: A trn]\n"
+    "  fun get(): Y\n"
+    "  fun view(): trn->Y\n"
+    "trait Views[X: O trn, Y: A #any*]\n"
+    "  fun trn_trn(): trn->A trn^\n"
+    "  fun origin_trn(): X->A trn^\n"
+    "  fun target(): trn->Y\n"
+    "  fun trn_iso(): trn->A iso^\n"
+    "  fun origin_iso(): X->A iso^\n"
+    "  fun ref_trn(): ref->A trn^\n"
+    "  fun ref_iso(): ref->A iso^\n"
+    "primitive P\n"
+    "  fun a[X: O trn](v: Views[X, A trn^] val): A trn => v.trn_trn()\n"
+    "  fun b[X: O trn](v: Views[X, A trn^] val): A trn => v.origin_trn()\n"
+    "  fun c[X: O trn](v: Views[X, A trn^] val): A trn => v.target()\n"
+    "  fun d[X: O trn](v: Views[X, A trn^] val): A iso^ => v.trn_iso()\n"
+    "  fun e[X: O trn](v: Views[X, A trn^] val): A iso^ => v.origin_iso()\n"
+    "  fun f[X: O trn](v: Views[X, A trn^] val): A trn^ => v.ref_trn()\n"
+    "  fun g[X: O trn](v: Views[X, A trn^] val): A iso^ => v.ref_iso()\n"
+    "  fun h[X: O trn](v: Views[X, A iso^] val): A iso^ => v.target()\n"
+    "  fun i[X: O trn](s: Shared val): X->A trn^ => s.get()\n"
+    "  fun j[Y: A trn](p: Param[Y] val): trn->Y^ => p.get()\n"
+    "  fun k[Y: A trn](p: Param[Y] val): trn->Y^ => p.view()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, TrnViewOfEphemeralTrnInBindings)
+{
+  // trn->A trn^ is a trn, which a parameter, a local and a field can hold.
+  // Consuming it, or reading the field destructively, gives a trn^.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "class C\n"
+    "  var f: trn->A trn^\n"
+    "  new create(x: A trn) => f = consume x\n"
+    "  fun ref swap(x: A trn): A trn^ => f = consume x\n"
+    "primitive P\n"
+    "  fun param(x: trn->A trn^): A trn^ => consume x\n"
+    "  fun origin[X: O trn](x: X->A trn^): A trn^ => consume x\n"
+    "  fun local(x: A trn): A trn^ =>\n"
+    "    let y: trn->A trn^ = consume x\n"
+    "    consume y";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ViewpointWholeTypeTest, TrnViewOfEphemeralIsoParamRejected)
+{
+  // trn->A iso^ and trn->Z^ are an iso^, which a parameter can't hold.
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun written(x: trn->A iso^) => None\n"
+    "  fun origin[Z: A iso](x: trn->Z^) => None";
+
+  DO(expect_errors_at(src, {
+    {3, "illegal type for parameter"},
+    {4, "illegal type for parameter"}}, "verify"));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginAdaptsLeftToRight)
+{
+  // Substituting trn->Z^ for Y in Y->B gives (trn->Z^)->B. trn->Z^ is a trn, so
+  // B is seen through a trn. Through Z^ first, a box would be a val, and an iso
+  // would be an iso^ (#7706). iso->Z^ is an iso, so a box through it is a tag.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "  let name: O box = O\n"
+    "trait Src[Y: O trn, B: A #any*]\n"
+    "  fun box get(): Y->B\n"
+    "trait IsoSrc[Y: O iso, B: A #any*]\n"
+    "  fun box get(): Y->B\n"
+    "trait Views[Y: A trn]\n"
+    "  fun get(): trn->Y^\n"
+    "trait BoxSrc[Y: O box, B: A #any*]\n"
+    "  fun box get(): Y->B\n"
+    "primitive P\n"
+    "  fun a[Z: O trn](s: Src[trn->Z^, A box] box): A val => s.get()\n"
+    "  fun b[X: O trn, Z: O trn](s: Src[X->Z^, A iso] box): A iso^ => s.get()\n"
+    "  fun c[Z: O trn](s: IsoSrc[iso->Z^, A box] box): A val => s.get()\n"
+    "  fun d[Y: A trn](v: Views[Y] val): O val => v.get().name\n"
+    "  fun e[Z: O trn](s: BoxSrc[box->Z^, A box] box): A val => s.get()";
+
+  DO(expect_errors_at(src, {
+    {13, "function body isn't the result type"},
+    {14, "function body isn't the result type"},
+    {15, "function body isn't the result type"},
+    {16, "function body isn't the result type"},
+    {17, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginLeftToRightResultValid)
+{
+  // The viewpoints of NestedOriginAdaptsLeftToRight, returned with the
+  // capability they have.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "  let name: O box = O\n"
+    "trait Src[Y: O trn, B: A #any*]\n"
+    "  fun box get(): Y->B\n"
+    "trait IsoSrc[Y: O iso, B: A #any*]\n"
+    "  fun box get(): Y->B\n"
+    "trait Views[Y: A trn]\n"
+    "  fun get(): trn->Y^\n"
+    "trait BoxSrc[Y: O box, B: A #any*]\n"
+    "  fun box get(): Y->B\n"
+    "primitive P\n"
+    "  fun a[Z: O trn](s: Src[trn->Z^, A box] box): A box => s.get()\n"
+    "  fun b[X: O trn, Z: O trn](s: Src[X->Z^, A iso] box): A iso => s.get()\n"
+    "  fun c[Z: O trn](s: IsoSrc[iso->Z^, A box] box): A tag => s.get()\n"
+    "  fun d[Y: A trn](v: Views[Y] val): O box => v.get().name\n"
+    "  fun e[Z: O trn](s: BoxSrc[box->Z^, A box] box): A box => s.get()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedTargetBoundCoversEachCapability)
+{
+  // (trn->X)^->A ref is a trn^, a val or a box. trn^ is below val, but through
+  // a trn or an iso it isn't, and through a box it is a box. So a
+  // viewpoint that can be each of the three isn't a supertype of what Keep
+  // returns.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "class Keep\n"
+    "  var t: A trn = A\n"
+    "  var i: A iso = A\n"
+    "  var b: A box = A\n"
+    "  fun ref trn_view(): A trn => t\n"
+    "  fun ref iso_view(): A iso => i\n"
+    "  fun ref box_view(): A box => b\n"
+    "interface TrnView[U: O #any]\n"
+    "  fun ref trn_view(): trn->U^->A ref\n"
+    "interface IsoView[U: O #any]\n"
+    "  fun ref iso_view(): iso->U^->A ref\n"
+    "interface BoxView[U: O #any]\n"
+    "  fun ref box_view(): box->U^->A ref\n"
+    "primitive P\n"
+    "  fun t[X: O #read](k: Keep ref): TrnView[trn->X] ref => k\n"
+    "  fun i[X: O #read](k: Keep ref): IsoView[trn->X] ref => k\n"
+    "  fun b[X: O #read](k: Keep ref): BoxView[trn->X] ref => k";
+
+  DO(expect_errors_at(src, {
+    {17, "function body isn't the result type"},
+    {18, "function body isn't the result type"},
+    {19, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginOfTargetThatCanBeATuple)
+{
+  // Through an iso^ or trn^ origin, a type that can be a tuple adapts as it
+  // does through val. trn->Z^ and iso->Z^ aren't ephemeral, so that doesn't
+  // apply, although Z^ is.
+  const char* src =
+    "class O\n"
+    "trait Src[Y: O trn, B: Any ref]\n"
+    "  fun ref get(): Y->B\n"
+    "trait IsoSrc[Y: O iso, B: Any ref]\n"
+    "  fun ref get(): Y->B\n"
+    "primitive P\n"
+    "  fun a[Z: O trn, Q: Any ref](s: Src[trn->Z^, Q] ref): Any val =>\n"
+    "    s.get()\n"
+    "  fun b[Z: O trn, Q: Any ref](s: IsoSrc[iso->Z^, Q] ref): Any val =>\n"
+    "    s.get()\n"
+    "  fun c[Z: O trn, Q: Any ref](s: Src[trn->Z^, Q] ref): Any trn =>\n"
+    "    s.get()\n"
+    "  fun d[Z: O trn, Q: Any ref](s: IsoSrc[iso->Z^, Q] ref): Any iso =>\n"
+    "    s.get()";
+
+  DO(expect_errors_at(src, {
+    {8, "function body isn't the result type"},
+    {10, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginWithRefRightSide)
+{
+  // Y->B is Z^->A ref when the right side of Y is a ref class, as in c. In a
+  // and b, Q can be a tuple, which adapts as val through Z^, so Y can be a val.
+  // In d and e, the ! makes Y a box, and an iso through a box is a tag. In f,
+  // the ^ makes Y a trn^.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "type View[L: O #any*, R: Any #any*] is L->R\n"
+    "trait Src[Y: Any #any*, B: A #any*]\n"
+    "  fun ref get(): Y->B\n"
+    "primitive P\n"
+    "  fun a[Z: O trn, Q: Any ref](s: Src[Z^->Q, A ref] ref): A trn =>\n"
+    "    s.get()\n"
+    "  fun b[Z: O trn, Q: Any ref](s: Src[Z^->Q, A ref] ref): A val =>\n"
+    "    s.get()\n"
+    "  fun c[Z: O trn, Q: O ref](s: Src[Z^->Q, A ref] ref): A trn^ => s.get()\n"
+    "  fun d[Z: O trn, Q: O ref](s: Src[View[Z, Q]!, A iso] ref): A iso =>\n"
+    "    s.get()\n"
+    "  fun e[Z: O trn, Q: O ref](s: Src[View[Z, Q]!, A iso] ref): A tag =>\n"
+    "    s.get()\n"
+    "  fun f[Z: O trn, Q: O ref](s: Src[View[Z, Q]^, A box] ref): A val =>\n"
+    "    s.get()";
+
+  DO(expect_errors_at(src, {
+    {8, "function body isn't the result type"},
+    {13, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginOfEphemeralTarget)
+{
+  // Z^->W is a trn^ or a val. trn->trn^ is a trn, so with a ref W the result is
+  // a trn.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "interface Src[Y: O #any*]\n"
+    "  fun ref get(): trn->Y->A trn^\n"
+    "primitive P\n"
+    "  fun a[Z: O trn, W: O #read](s: Src[Z^->W] ref): A val => s.get()\n"
+    "  fun b[Z: O trn, W: O #read](s: Src[Z^->W] ref): A box => s.get()";
+
+  DO(expect_errors_at(src, {{6, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginInsideWholeTypeStep)
+{
+  // The ! or ^ applies to the inner viewpoint before the trn does. In a, the
+  // inner one is an iso^! or a val, and trn->iso is an iso. In b and c, it is a
+  // trn^ or a val or box, and trn->trn^ is a trn.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "type View[L: O #any*, R: Any #any*] is L->R\n"
+    "interface Aliased[U: O #any*]\n"
+    "  fun ref get(): trn->View[U, A ref]!\n"
+    "interface Consumed[U: O #any*]\n"
+    "  fun ref get(): trn->View[U, A ref]^\n"
+    "class KeepTrn\n"
+    "  var a: A trn = A\n"
+    "  fun ref get(): A trn => a\n"
+    "class New\n"
+    "  fun ref get(): A trn^ => A\n"
+    "primitive P\n"
+    "  fun a[Z: O iso, W: O #read](s: Aliased[Z^->W] ref): A val => s.get()\n"
+    "  fun b[X: O #read](k: KeepTrn ref): Consumed[trn->X] ref => k\n"
+    "  fun c[X: O #read](k: New ref): Consumed[trn->X] ref => k";
+
+  DO(expect_errors_at(src, {
+    {14, "function body isn't the result type"},
+    {15, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginThatCanBeATagRejected)
+{
+  // box->Z^ is a tag when Z is an iso, and iso->X is a tag when X is a box.
+  // Nothing can be read through a tag.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "trait Src[Y: O #any, B: A #any]\n"
+    "  fun box get(): Y->B\n"
+    "primitive P\n"
+    "  fun a[Z: O iso](s: Src[box->Z^, A box] box): A val => s.get()\n"
+    "  fun b[X: O #read](s: Src[iso->X, A val] box): A val => s.get()\n"
+    "  fun c[X: O ref](s: Src[iso->X, A val] box): A val => s.get()";
+
+  DO(expect_errors_at(src, {
+    {6, "function body isn't the result type"},
+    {7, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginOfEphemeralIsoIsVal)
+{
+  // T^->U is an iso^ when U is an iso, and a box through an iso^ is a val.
+  // T^->U is a val when U is a box, and an iso through a val is a val. Through
+  // U first, both would be a tag.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "trait Src[Y: O #any*, B: A #any]\n"
+    "  fun box get(): Y->B\n"
+    "primitive P\n"
+    "  fun a[T: O iso, U: O iso](s: Src[T^->U, A box] box): A val => s.get()\n"
+    "  fun b[T: O iso, U: O box](s: Src[T^->U, A iso] box): A val => s.get()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundCoversEachCapability)
+{
+  // In a, b, d and e, the outer view is of a trn^ or a val. In c, it is of an
+  // iso^ or a val. A trn^ or iso^ is below val, but the outer view of it isn't
+  // below the outer view of a val. With a ref W or X, a and d are a trn, b is
+  // an iso, and c and e are a tag.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "class N\n"
+    "  let f: A iso = A\n"
+    "trait Trn[U: O #any]\n"
+    "  fun ref get(): trn->U^->A ref\n"
+    "trait Iso[U: O #any]\n"
+    "  fun ref get(): iso->U^->A ref\n"
+    "trait Box[Y: O #any*]\n"
+    "  fun ref get(): box->Y->A iso\n"
+    "trait Deep[U: O #any, V: O #any]\n"
+    "  fun ref get(): trn->U^->V^->A ref\n"
+    "trait Views[Y: N #any*]\n"
+    "  fun ref get(): Y\n"
+    "primitive P\n"
+    "  fun a[Y: O trn, W: O #read](s: Trn[trn->Y^->W] ref): A val => s.get()\n"
+    "  fun b[Y: O trn, W: O #read](s: Iso[trn->Y^->W] ref): A val => s.get()\n"
+    "  fun c[Y: O trn, W: O #read](s: Box[Y^->W] ref): A val => s.get()\n"
+    "  fun d[X: O #read](s: Deep[O trn, trn->X] ref): A val => s.get()\n"
+    "  fun e[Y: O trn, W: N #read](s: Views[box->Y^->W] ref): A val =>\n"
+    "    s.get().f";
+
+  DO(expect_errors_at(src, {
+    {16, "function body isn't the result type"},
+    {17, "function body isn't the result type"},
+    {18, "function body isn't the result type"},
+    {19, "function body isn't the result type"},
+    {21, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundOfEachCapabilityValid)
+{
+  // a, b, d and e return what is above each capability the viewpoint can have.
+  // In c, it is an iso^ or a val, and an iso^ can be a val.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "class N\n"
+    "  let f: A iso = A\n"
+    "trait Trn[U: O #any]\n"
+    "  fun ref get(): trn->U^->A ref\n"
+    "trait Iso[U: O #any]\n"
+    "  fun ref get(): iso->U^->A ref\n"
+    "trait Box[Y: O #any*]\n"
+    "  fun ref get(): box->Y->A iso\n"
+    "trait Deep[U: O #any, V: O #any]\n"
+    "  fun ref get(): trn->U^->V^->A ref\n"
+    "trait Views[Y: N #any*]\n"
+    "  fun ref get(): Y\n"
+    "primitive P\n"
+    "  fun a[Y: O trn, W: O #read](s: Trn[trn->Y^->W] ref): A box => s.get()\n"
+    "  fun b[Y: O trn, W: O #read](s: Box[Y^->W] ref): A tag => s.get()\n"
+    "  fun c[Y: O trn, W: O #read](s: Iso[iso->Y^->W] ref): A val => s.get()\n"
+    "  fun d[X: O #read](s: Deep[O trn, trn->X] ref): A box => s.get()\n"
+    "  fun e[Y: O trn, W: N #read](s: Views[box->Y^->W] ref): A tag =>\n"
+    "    s.get().f";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundOfTypeParamWithSet)
+{
+  // The result has to be right for each capability of B on its own. When W and
+  // B are a ref, a is a trn, b is an iso and c is a box, but val->B is a val.
+  // In d, B is an iso, a val or a tag. An iso B gives an iso^ or a val there.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "interface Trn[U: O #any*, B: A #any]\n"
+    "  fun ref get(): trn->U->B\n"
+    "interface Iso[U: O #any*, B: A #any]\n"
+    "  fun ref get(): iso->U->B\n"
+    "interface Box[U: O #any*, B: A #any]\n"
+    "  fun ref get(): box->U->B\n"
+    "primitive P\n"
+    "  fun a[Z: O trn, W: O #read, B: A #any](s: Trn[Z^->W, B] ref):\n"
+    "    (val->B | None) => s.get()\n"
+    "  fun b[Z: O trn, W: O #read, B: A #any](s: Iso[Z^->W, B] ref):\n"
+    "    (val->B | None) => s.get()\n"
+    "  fun c[Z: O trn, W: O #read, B: A #any](s: Box[Z^->W, B] ref):\n"
+    "    (val->B | None) => s.get()\n"
+    "  fun d[Z: O trn, W: O #read, B: A #send](s: Trn[Z^->W, B] ref):\n"
+    "    (val->B | None) => s.get()\n"
+    "  fun e[Z: O trn, W: O #read, B: A #any](s: Box[Z^->W, B] ref):\n"
+    "    (box->B | None) => s.get()";
+
+  DO(expect_errors_at(src, {
+    {11, "function body isn't the result type"},
+    {13, "function body isn't the result type"},
+    {15, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedLeftWithoutReadableJoinHasUpperBound)
+{
+  // iso->Z^->X is an iso or a val. Their least upper bound is tag, which
+  // nothing can be read through, but a val can be read through each of them.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "trait Src[Y: O #any*]\n"
+    "  fun box get(): Y->A val\n"
+    "primitive P\n"
+    "  fun a[Z: O trn, X: O #read](s: Src[iso->Z^->X] box): A val => s.get()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedTargetLowerBoundOfEachCapabilityValid)
+{
+  // The viewpoints of NestedTargetBoundCoversEachCapability. What Keep returns
+  // here is below each capability they can have.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "class Keep\n"
+    "  fun ref get_trn(): A trn^ => A\n"
+    "  fun ref get_iso(): A iso^ => A\n"
+    "interface Trn[U: O #any]\n"
+    "  fun ref get_trn(): trn->U^->A ref\n"
+    "interface Iso[U: O #any]\n"
+    "  fun ref get_iso(): iso->U^->A ref\n"
+    "interface Box[U: O #any]\n"
+    "  fun ref get_trn(): box->U^->A ref\n"
+    "primitive P\n"
+    "  fun a[X: O #read](k: Keep ref): Trn[trn->X] ref => k\n"
+    "  fun b[X: O #read](k: Keep ref): Iso[trn->X] ref => k\n"
+    "  fun c[X: O #read](k: Keep ref): Box[trn->X] ref => k";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginOfTypeParamTargetHasLowerBound)
+{
+  // Z^->R is a trn^ or a val. An iso type parameter is an iso^ or a val through
+  // it, and an iso^ can be either.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "interface Src[Y: O #any*, B: A #any*]\n"
+    "  fun box get(): Y->B\n"
+    "trait Iso[Z: O trn, R: O #read, W: A iso]\n"
+    "  fun box get(): W^\n"
+    "primitive P\n"
+    "  fun a[Z: O trn, R: O #read, W: A iso](s: Iso[Z, R, W] box):\n"
+    "    Src[Z^->R, W] box\n"
+    "  => s\n"
+    "  fun b[Z: O trn, R: O #read, W: A iso](x: W): Z^->R->W => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedViewpointsHaveLowerBoundFromListedCaps)
+{
+  // One of the sides has no lower bound that the other can adapt, or it's a
+  // capability set, but one capability is below each that the viewpoint has.
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "type View[L: #any*, R: #any*] is L->R\n"
+    "type Alias[X: #any*] is X!\n"
+    "interface Get[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "interface Src[Y: O #any, B: A #any]\n"
+    "  fun ref get(): Y->B\n"
+    "class Keep\n"
+    "  fun ref get(): A iso^ => recover A end\n"
+    "primitive P\n"
+    "  fun a[Z: O #read, W: O trn, T: A iso](g: Get[T^] ref):\n"
+    "    View[View[Z, W], View[Z, T]] => g.get()\n"
+    "  fun b[Z: O #read, Y: O #read, W: O trn, T: A iso](g: Get[T^] ref):\n"
+    "    View[View[Z, W], View[Y, T]] => g.get()\n"
+    "  fun c[U: O val, Z: O #read](g: Get[A val] ref):\n"
+    "    Alias[View[U, View[Z, A trn]]] => g.get()\n"
+    "  fun d[X: O #read, W: O trn, B: A #any](k: Keep ref):\n"
+    "    Src[X->W, B] ref => k";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedViewpointInsideValHasClosestBound)
+{
+  // Everything here is seen through a val. In a and b, the inner viewpoint is an
+  // iso^ or a val, so its alias is an iso or a val, and both are a val through a
+  // val. In c and d, it can also be a tag, and a val is below val and tag.
+  const char* src =
+    "class O\n"
+    "type V[L: Any #any*, R: Any #any*] is L->R\n"
+    "class H[X: O #any*]\n"
+    "  var f: X!\n"
+    "  new create(f': X!) => f = consume f'\n"
+    "class K\n"
+    "  fun ref get(): O val => O\n"
+    "interface Get[X: O #any*, Y: O iso]\n"
+    "  fun ref get(): val->X->Y^\n"
+    "interface Set[X: O #any*, Y: O iso]\n"
+    "  fun ref set(x: val->X->Y^)\n"
+    "primitive P\n"
+    "  fun a[A: O #read, B: O iso](h: H[V[V[B, B^], A]] val): O val => h.f\n"
+    "  fun b[A: O #read, B: O iso](h: H[V[V[O iso, B^], A]] val): O val =>\n"
+    "    h.f\n"
+    "  fun c[A: O #read, B: O iso](k: K ref): Get[trn->A, B] ref => k\n"
+    "  fun d[A: O #read, B: O iso](s: Set[trn->A, B] ref, x: O val) =>\n"
+    "    s.set(x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, FieldChainThroughTypeParamWithOneCapability)
+{
+  // o.mid has one capability: a trn, or an iso in b, where o is an iso. So
+  // o.mid.leaf has that capability too, and can be written through.
+  const char* src =
+    "class Leaf\n"
+    "  var n: U64 = 0\n"
+    "  let s: String trn = String\n"
+    "  fun ref set(v: U64) => n = v\n"
+    "  fun box str(): this->String trn => s\n"
+    "class Mid\n"
+    "  let leaf: Leaf ref = Leaf\n"
+    "  let arr: Array[Leaf] ref = Array[Leaf]\n"
+    "class Owner[M: Mid #read]\n"
+    "  let mid: M\n"
+    "  new create(m: M) => mid = m\n"
+    "class UniqueOwner[M: Mid trn]\n"
+    "  let mid: M\n"
+    "  new create(m: M) => mid = consume m\n"
+    "primitive P\n"
+    "  fun a[M: Mid trn](o: UniqueOwner[M] trn) => o.mid.leaf.n = 7\n"
+    "  fun b[M: Mid trn](o: UniqueOwner[M] iso) => o.mid.leaf.n = 7\n"
+    "  fun c[M: Mid ref](o: Owner[M] trn) => o.mid.leaf.n = 7\n"
+    "  fun d[M: Mid trn](o: UniqueOwner[M] trn): String trn =>\n"
+    "    o.mid.leaf.str()\n"
+    "  fun e[M: Mid trn](o: UniqueOwner[M] trn) =>\n"
+    "    try o.mid.arr(0)?.set(1) end\n"
+    "  fun f[M: Mid trn](o: UniqueOwner[M] trn) =>\n"
+    "    for x in o.mid.arr.values() do x.set(1) end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, FieldChainThroughTypeParamThatCanBeValRejected)
+{
+  // In a and b, M can be a val. In c, o is a box. So o.mid can be a val or a
+  // box, and nothing can be written through it.
+  const char* src =
+    "class Leaf\n"
+    "  var n: U64 = 0\n"
+    "class Mid\n"
+    "  let leaf: Leaf ref = Leaf\n"
+    "class Owner[M: Mid #read]\n"
+    "  let mid: M\n"
+    "  new create(m: M) => mid = m\n"
+    "class UniqueOwner[M: Mid trn]\n"
+    "  let mid: M\n"
+    "  new create(m: M) => mid = consume m\n"
+    "primitive P\n"
+    "  fun a[M: Mid #read](o: Owner[M] trn) => o.mid.leaf.n = 7\n"
+    "  fun b[M: Mid val](o: Owner[M] trn) => o.mid.leaf.n = 7\n"
+    "  fun c[M: Mid trn](o: UniqueOwner[M] box) => o.mid.leaf.n = 7";
+
+  DO(expect_errors_at(src, {
+    {12, "left side is immutable"},
+    {13, "left side is immutable"},
+    {14, "left side is immutable"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, LocalOfViewpointThatIsValStaysVal)
+{
+  // A viewpoint through a val is a val for an iso or trn target, and a val is
+  // its own alias. The left side can be a class, a type parameter or another
+  // viewpoint (#6990). In f, it can be a val or a box, and every viewpoint
+  // through a val or box is its own alias too.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "  let f: A iso = recover A end\n"
+    "class Holder[B]\n"
+    "  let f: B\n"
+    "  new create(b: B) => f = consume b\n"
+    "trait Get[B]\n"
+    "  fun get(): B\n"
+    "trait View[X: Any #read, B] is Get[X->B]\n"
+    "type Nested[L: #any*, R: #any*] is L->R\n"
+    "class Wrap[W: O val]\n"
+    "  let o: W\n"
+    "  new create(o': W) => o = o'\n"
+    "  fun box m(): A val => let x = o.f; x\n"
+    "primitive P\n"
+    "  fun a[B](h: Holder[B] val): val->B => let x = h.f; x\n"
+    "  fun b[B](s: View[O val, B] box): val->B => let x = s.get(); x\n"
+    "  fun c[X: O val, B](y: X->B): val->B => let x = y; x\n"
+    "  fun d[W: O val](s: View[W, A iso] box): A val => let x = s.get(); x\n"
+    "  fun e[W: O val](w: Wrap[W] trn): A val => let x = w.o.f; x\n"
+    "  fun f[X: O #read, B: A #any](s: Get[Nested[box->X, B]] box):\n"
+    "    Nested[box->X, B] => let x = s.get(); x\n"
+    "  fun g[W: O val, X: O #read, B: A #any](s: Get[Nested[X->W, B]] box):\n"
+    "    val->B => let x = s.get(); x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, AliasOfViewpointThatIsValRejectsTag)
+{
+  // The type argument in each result type is the alias of a viewpoint through a
+  // val, so it is a val.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "type View[L: O #any*, R: Any #any*] is L->R\n"
+    "interface Get[R: Any #any*]\n"
+    "  fun get(): R\n"
+    "primitive P\n"
+    "  fun a[W: O val](s: Get[A tag] box): Get[View[trn->W, A iso]!] box => s\n"
+    "  fun b[W: O val](s: Get[A tag] box): Get[View[W, A iso]!] box => s\n"
+    "  fun c[W: O val, X: O #read](s: Get[A tag] box):\n"
+    "    Get[View[X->W, A iso]!] box => s\n"
+    "  fun d[W: O val](s: Get[A val] box): Get[View[trn->W, A iso]!] box => s";
+
+  DO(expect_errors_at(src, {
+    {7, "function body isn't the result type"},
+    {8, "function body isn't the result type"},
+    {10, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginOfIntersection)
+{
+  // Both members have the capability of the same viewpoint, or of two that are
+  // both a trn.
+  const char* src =
+    "trait TA\n"
+    "trait TB\n"
+    "class O\n"
+    "type View[L: O #any*, R: Any #any*] is L->R\n"
+    "primitive P\n"
+    "  fun a[W: O trn](x: View[trn->W, (TA ref & TB ref)]) => None\n"
+    "  fun b[W: O val](x: View[box->W, (TA ref & TB ref)]) => None\n"
+    "  fun c[W: O #read](x: View[trn->W, (TA ref & TB ref)]) => None\n"
+    "  fun d[W: O trn, X: O trn](\n"
+    "    x: (View[trn->W, TA ref] & View[trn->X, TB ref])) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, NestedOriginsOfIntersectionThatDifferRejected)
+{
+  // The first member is a trn. The second is a val, or can be one.
+  const char* src =
+    "trait TA\n"
+    "trait TB\n"
+    "class O\n"
+    "type View[L: O #any*, R: Any #any*] is L->R\n"
+    "primitive P\n"
+    "  fun a[W: O trn, X: O val](\n"
+    "    x: (View[trn->W, TA ref] & View[trn->X, TB ref])) => None\n"
+    "  fun b[W: O trn, X: O #read](\n"
+    "    x: (View[trn->W, TA ref] & View[trn->X, TB ref])) => None";
+
+  DO(expect_errors_at(src, {
+    {7, "can't be members of the same intersection type"},
+    {9, "can't be members of the same intersection type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, IsoOrTrnViewOfEphemeralTrnParamInBindings)
+{
+  // Y^ is a trn^, but none of these viewpoints can be an iso^ or a trn^, so a
+  // parameter, a field and a local can hold one.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "trait Src[T: A #any*]\n"
+    "  fun get(): T^\n"
+    "class Sink[T: A #any]\n"
+    "  fun put(x: T) => None\n"
+    "class C[X: O iso, Y: A trn]\n"
+    "  var f: X->Y^\n"
+    "  new create(x: X->Y^) => f = consume x\n"
+    "primitive P\n"
+    "  fun a[Y: A trn](s: Src[trn->Y^] val): A box => let x = s.get(); x\n"
+    "  fun b[X: O trn, Y: A trn](s: Src[X->Y^] val): A box =>\n"
+    "    let x: X->Y^ = s.get(); x\n"
+    "  fun c[Y: A trn](x: trn->Y^): A trn^ => consume x\n"
+    "  fun d[Y: A trn](x: iso->Y^): A iso^ => consume x\n"
+    "  fun e[X: O iso, Y: A trn](x: X->Y^): A iso^ => consume x\n"
+    "  fun f[X: O #read, Y: A trn](x: iso->X->Y^): A tag => x\n"
+    "  fun g[Y: A trn](s: Sink[trn->Y^], x: trn->Y^) => s.put(consume x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ViewpointWholeTypeTest, TrnViewOfEphemeralIsoParamInLocalRejected)
+{
+  // trn->Z^ is an iso^, which a local with a written type can't hold.
+  const char* src =
+    "class A\n"
+    "trait Src[T: A #any*]\n"
+    "  fun get(): T^\n"
+    "primitive P\n"
+    "  fun a[Z: A iso](s: Src[trn->Z^] val) =>\n"
+    "    let x: trn->Z^ = s.get()";
+
+  DO(expect_errors_at(src, {{6, "Invalid type for field of assignment"}}));
 }

@@ -2773,8 +2773,24 @@ TEST_F(CapSafetyTest, NoEphemeralTrnArrowParam)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(CapSafetyTest, NoEphemeralNestedTrnArrowParam)
+TEST_F(CapSafetyTest, WriteConsumedNestedEphemeralTrnArrowToTrnBoxField)
 {
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[A: Any trn, B: Any trn, X: String trn](\n"
+    "    i: Boxed trn, x: A->B^->X)\n"
+    "  =>\n"
+    "    i.f = consume x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedNestedEphemeralTrnArrowToTrnBoxField)
+{
+  // A->B^->X is a trn here, not a trn^, so an unconsumed x is a box, which
+  // isn't safe to write into a trn.
   const char* src =
     "class Boxed\n"
     "  var f: String box = \"\"\n"
@@ -2784,8 +2800,8 @@ TEST_F(CapSafetyTest, NoEphemeralNestedTrnArrowParam)
     "  =>\n"
     "    i.f = x\n";
 
-  const char* errs[] = { "illegal type for parameter", NULL };
-  DO(test_expected_errors(src, "verify", errs));
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(CapSafetyTest, NoEphemeralIsoArrowParam)
@@ -9238,11 +9254,16 @@ TEST_F(CapSafetyTest, LeftNestedArrowViewpointLowerGlb)
     "  var pair: (E, E)\n"
     "  new create(e: E) => pair = (e, e)\n"
     "class Outer\n"
+    "class ReadInner[S: NonTuple #read]\n"
+    "  var pair: (S, S)\n"
+    "  new create(e: S) => pair = (e, e)\n"
     "primitive Helper\n"
-    "  fun f[T: Outer #read, E: NonTuple ref](\n"
-    "    h1: T->Inner trn, h2: T->GenInner[E] trn) =>\n"
+    "  fun f[T: Outer #read, E: NonTuple ref, S: NonTuple #read](\n"
+    "    h1: T->Inner trn, h2: T->GenInner[E] trn, h3: T->ReadInner[S] trn)\n"
+    "  =>\n"
     "    let nom_arrow = ((consume h1).pair)._1\n"
-    "    let tp_arrow = ((consume h2).pair)._1\n";
+    "    let tp_arrow = ((consume h2).pair)._1\n"
+    "    let set_arrow = ((consume h3).pair)._1\n";
 
   TEST_COMPILE(src);
 
@@ -9281,8 +9302,24 @@ TEST_F(CapSafetyTest, LeftNestedArrowViewpointLowerGlb)
   ast_t* tp_unflagged = ast_dup(tp_flagged);
   ast_clearflag(tp_unflagged, AST_FLAG_ARROW_EPH_VAL);
   ast_t* tp_lower = viewpoint_lower(tp_unflagged, &opt);
-  ASSERT_EQ(nullptr, tp_lower);
+  ASSERT_NE(nullptr, tp_lower);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(tp_lower));
+  ASSERT_EQ(TK_TRN, type_cap(tp_lower));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(tp_lower));
+  ast_free_unattached(tp_lower);
   ast_free_unattached(tp_unflagged);
+
+  // A target with a capability set has a lower bound too.
+  ast_t* set_unflagged = ast_dup(type_of("set_arrow"));
+  ASSERT_EQ(TK_ARROW, ast_id(set_unflagged));
+  ast_clearflag(set_unflagged, AST_FLAG_ARROW_EPH_VAL);
+  ast_t* set_lower = viewpoint_lower(set_unflagged, &opt);
+  ASSERT_NE(nullptr, set_lower);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(set_lower));
+  ASSERT_EQ(TK_TRN, type_cap(set_lower));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(set_lower));
+  ast_free_unattached(set_lower);
+  ast_free_unattached(set_unflagged);
 }
 
 TEST_F(CapSafetyTest, EphemeralSendableDeferredArrowCompoundAndAliasValid)

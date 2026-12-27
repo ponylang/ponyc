@@ -4287,7 +4287,10 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
 
     ast_t* arr_tp = make_test_arrow(t_iso, type_of("a"));
     ast_t* low_tp = viewpoint_lower(arr_tp, &opt);
-    ASSERT_EQ((void*)NULL, low_tp);
+    ASSERT_NE((void*)NULL, low_tp);
+    ASSERT_EQ(TK_ISO, type_cap(low_tp));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(low_tp));
+    ast_free_unattached(low_tp);
     ast_free_unattached(arr_tp);
   }
 
@@ -7135,7 +7138,7 @@ TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
   ast_free_unattached(y_trn2);
 }
 
-TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
+TEST_F(CapSeriesTest, TrailingViewOfEphemeralTypeParam)
 {
   const char* src =
     "class A\n"
@@ -7284,7 +7287,7 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
   ast_free_unattached(upper_r_eph);
   ast_free_unattached(u_r_eph_dup);
 
-  // trn->ET preserves ET's ephemeral trn^ state (U gets #any, not #read).
+  // trn->ET is a trn, without the ^ of ET (U gets #read, not #any).
   ast_t* trn_et = ast_dup(et_type);
   type_view(trn_et, CAPENTRY_VIEW_UPPER, TK_TRN, TK_NONE, TK_TRN, TK_NONE,
     TK_NONE, trn_et);
@@ -7296,8 +7299,23 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
 
   ast_t* u_et = ast_dup(u_type);
   typeparam_set_cap(u_et);
-  ASSERT_EQ(TK_CAP_ANY, type_start_cap(u_et));
+  ASSERT_EQ(TK_CAP_READ, type_start_cap(u_et));
   ast_free_unattached(u_et);
+
+  // ref->ET keeps the ^ of ET (U gets #any).
+  ast_t* ref_et = ast_dup(et_type);
+  type_view(ref_et, CAPENTRY_VIEW_UPPER, TK_TRN, TK_NONE, TK_REF, TK_NONE,
+    TK_NONE, ref_et);
+  ast_t* u_ref_et = ast_from(t_def, TK_UNIONTYPE);
+  ast_append(u_ref_et, ref_et);
+  ast_append(u_ref_et, ast_dup(b_ref));
+  t_con = ast_childidx(t_def, 1);
+  ast_replace(&t_con, u_ref_et);
+
+  ast_t* u_ref = ast_dup(u_type);
+  typeparam_set_cap(u_ref);
+  ASSERT_EQ(TK_CAP_ANY, type_start_cap(u_ref));
+  ast_free_unattached(u_ref);
 }
 
 static const char* const arrow_mods_src =
@@ -7767,6 +7785,272 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
   ASSERT_GT(bounded, (size_t)50);
   ASSERT_GT(upper_checked, (size_t)100);
   ASSERT_TRUE(non_monotone_checked);
+}
+
+typedef std::pair<token_id, token_id> test_pair_t;
+
+// The capability of l->r, or false if nothing can be read through l.
+static bool test_view(test_pair_t l, test_pair_t r, test_pair_t* out)
+{
+  *out = r;
+
+  if(!cap_view_upper(l.first, l.second, &out->first, &out->second))
+    return false;
+
+  cap_aliasing(&out->first, &out->second);
+  return true;
+}
+
+static std::vector<test_pair_t> test_members(ast_t* type)
+{
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int n = cap_members(type_cap(type), type_eph(type), members);
+  std::vector<test_pair_t> out;
+
+  for(int i = 0; i < n; i++)
+    out.push_back(test_pair_t(members[i].cap, members[i].eph));
+
+  return out;
+}
+
+// The capabilities that a->((b->c)->t) has at each instantiation of a, b and c,
+// or a->(b->(c->t)) if nest_left is false. Returns false if nothing can be read
+// through one of the left sides at some instantiation.
+static bool test_nested_caps(ast_t* a, ast_t* b, ast_t* c, test_pair_t t,
+  bool nest_left, std::vector<test_pair_t>* out)
+{
+  for(auto& ka : test_members(a))
+  {
+    for(auto& kb : test_members(b))
+    {
+      for(auto& kc : test_members(c))
+      {
+        // A type parameter that's there twice has one capability.
+        if(((a == b) && (ka != kb)) || ((b == c) && (kb != kc)) ||
+          ((a == c) && (ka != kc)))
+          continue;
+
+        test_pair_t inner;
+        test_pair_t mid;
+        test_pair_t all;
+
+        if(!test_view(nest_left ? kb : kc, nest_left ? kc : t, &inner) ||
+          !test_view(nest_left ? inner : kb, nest_left ? t : inner, &mid) ||
+          !test_view(ka, mid, &all))
+          return false;
+
+        out->push_back(all);
+      }
+    }
+  }
+
+  return true;
+}
+
+// The bounds of a->((b->c)->t) and a->(b->(c->t)) lie above and below what each
+// instantiation gives. A bound is compared from each capability of t on its
+// own, because a bound of a type parameter target depends on which capability
+// the parameter has.
+TEST_F(CapSeriesTest, NestedArrowBoundsHoldAtEachInstantiation)
+{
+  const char* src =
+    "class O\n"
+    "class A\n"
+    "interface Arg[T: #any*]\n"
+    "primitive P\n"
+    "  fun f[Ui: O iso, Ut: O trn, Uf: O ref, Uv: O val, Ub: O box,\n"
+    "    Ur: O #read, Ti: A iso, Tt: A trn, Tf: A ref, Tv: A val, Tb: A box,\n"
+    "    Tr: A #read, Ts: A #send, Ta: A #any, Tss: A #send*, Tas: A #any*](\n"
+    "    ui: Ui, ut: Ut, uf: Uf, uv: Uv, ub: Ub, ur: Ur, ti: Ti, tt: Tt,\n"
+    "    tf: Tf, tv: Tv, tb: Tb, tr: Tr, ts: Ts, ta: Ta, ki: A iso,\n"
+    "    kt: A trn, kr: A ref, kb: A box, tss: Arg[Tss], tas: Arg[Tas])\n"
+    "  => None";
+
+  TEST_COMPILE(src);
+
+  struct { const char* name; bool eph; } origins[] = {
+    {"ui", false}, {"ui", true}, {"ut", false}, {"ut", true}, {"uf", false},
+    {"uv", false}, {"ub", false}, {"ur", false}};
+  struct { const char* name; bool eph; } targets[] = {
+    {"ti", false}, {"tt", false}, {"tf", false}, {"tv", false}, {"tb", false},
+    {"tr", false}, {"ts", false}, {"ta", false}, {"ki", false}, {"kt", false},
+    {"kr", false}, {"kb", false}, {"ti", true}, {"tt", true}, {"ki", true},
+    {"kt", true}, {"tss", false}, {"tas", false}};
+  std::vector<ast_t*> lefts;
+  size_t uppers = 0;
+  size_t lowers = 0;
+  size_t set_uppers = 0;
+  size_t converted = 0;
+
+  for(auto& o : origins)
+  {
+    ast_t* left = ast_dup(type_of(o.name));
+
+    if(o.eph)
+      type_set_eph(left, TK_EPHEMERAL);
+
+    lefts.push_back(left);
+  }
+
+  ast_t* ur = lefts.back();
+
+  for(ast_t* a : lefts)
+  {
+    for(ast_t* b : lefts)
+    {
+      for(ast_t* c : lefts)
+      {
+        for(auto& t : targets)
+        {
+          for(bool nest_left : {true, false})
+          {
+            ast_t* target = ast_dup(type_of(t.name));
+
+            // A parameter can't have the type of a #send* or #any* reference.
+            if((strcmp(t.name, "tss") == 0) || (strcmp(t.name, "tas") == 0))
+            {
+              ast_t* arg = ast_dup(ast_child(ast_childidx(target, 2)));
+              ast_free_unattached(target);
+              target = arg;
+              ASSERT_EQ(TK_TYPEPARAMREF, ast_id(target));
+              ASSERT_TRUE(is_cap_star(type_cap(target)));
+            }
+
+            if(t.eph)
+              type_set_eph(target, TK_EPHEMERAL);
+
+            ast_t* inner = nest_left ? make_test_arrow(b, c) :
+              make_test_arrow(c, target);
+            ast_t* mid = nest_left ? make_test_arrow(inner, target) :
+              make_test_arrow(b, inner);
+            ast_t* arrow = make_test_arrow(a, mid);
+            ast_free_unattached(inner);
+            ast_free_unattached(mid);
+
+            std::string where = std::string(nest_left ? "left " : "right ") +
+              ast_print_type(arrow, opt.strtab);
+            SCOPED_TRACE(where);
+            ast_t* upper = viewpoint_upper(arrow, &opt);
+            ast_t* lower = viewpoint_lower(arrow, &opt);
+            std::vector<test_pair_t> all;
+            bool readable = true;
+
+            // The compiler lists each use of a type parameter on its own, so it
+            // can find no bound, or a loose one, for a parameter that's there
+            // twice.
+            bool ur_twice = (((a == ur) ? 1 : 0) + ((b == ur) ? 1 : 0) +
+              ((c == ur) ? 1 : 0)) > 1;
+
+            for(auto& start : test_members(target))
+            {
+              std::vector<test_pair_t> expect;
+              readable = test_nested_caps(a, b, c, start, nest_left, &expect);
+
+              if(!readable)
+              {
+                ASSERT_EQ((void*)NULL, upper);
+                ASSERT_EQ((void*)NULL, lower);
+                break;
+              }
+
+              if(!ur_twice)
+              {
+                ASSERT_NE((void*)NULL, upper);
+                ASSERT_NE((void*)NULL, lower);
+              }
+
+              all.insert(all.end(), expect.begin(), expect.end());
+
+              for(int i = 0; i < 2; i++)
+              {
+                ast_t* bound = (i == 0) ? upper : lower;
+
+                if(bound == NULL)
+                  continue;
+
+                cap_member_t k = {start.first,
+                  is_cap_star(type_start_cap(bound)) ? start.second :
+                  type_start_eph(bound)};
+                token_id caps[CAP_SPLIT_MAX];
+                token_id ephs[CAP_SPLIT_MAX];
+                int count = 0;
+                ASSERT_TRUE(cap_series_replay_split(bound, k, caps, ephs,
+                  &count));
+
+                for(auto& e : expect)
+                {
+                  bool found = false;
+
+                  for(int j = 0; j < count; j++)
+                  {
+                    if((i == 0) ?
+                      is_cap_sub_cap(e.first, e.second, caps[j], ephs[j]) :
+                      is_cap_sub_cap(caps[j], ephs[j], e.first, e.second))
+                      found = true;
+                  }
+
+                  ASSERT_TRUE(found) << ((i == 0) ? "upper " : "lower ") <<
+                    ast_print_type(bound, opt.strtab) << " from token " <<
+                    start.first << " for token " << e.first;
+                }
+
+                if(i == 1)
+                  lowers++;
+                else if(is_cap_set(type_cap(bound)))
+                  set_uppers++;
+                else
+                  uppers++;
+              }
+            }
+
+            // If the bound isn't a view of the target, or the target and the
+            // bound each have one capability, the bound is the closest one.
+            if(readable && !ur_twice)
+            {
+              test_pair_t lub = all[0];
+              test_pair_t glb = all[0];
+
+              for(auto& e : all)
+              {
+                cap_lub(&lub.first, &lub.second, e.first, e.second);
+                ASSERT_TRUE(cap_glb(&glb.first, &glb.second, e.first,
+                  e.second));
+              }
+
+              bool one = test_members(target).size() == 1;
+
+              if((one && !is_cap_set(type_cap(upper))) ||
+                cap_series_has_conversion(upper))
+              {
+                ASSERT_EQ(lub, test_pair_t(type_cap(upper), type_eph(upper)));
+                converted++;
+              }
+
+              if((one && !is_cap_set(type_cap(lower))) ||
+                cap_series_has_conversion(lower))
+              {
+                ASSERT_EQ(glb, test_pair_t(type_cap(lower), type_eph(lower)));
+                converted++;
+              }
+            }
+
+            ast_free_unattached(upper);
+            ast_free_unattached(lower);
+            ast_free_unattached(arrow);
+            ast_free_unattached(target);
+          }
+        }
+      }
+    }
+  }
+
+  for(ast_t* left : lefts)
+    ast_free_unattached(left);
+
+  ASSERT_GT(uppers, (size_t)5000);
+  ASSERT_GT(set_uppers, (size_t)1000);
+  ASSERT_GT(lowers, (size_t)5000);
+  ASSERT_GT(converted, (size_t)100);
 }
 
 static bool test_pair_is_ephemeral_isolated(token_id cap, token_id eph)

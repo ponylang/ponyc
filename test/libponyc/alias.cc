@@ -1624,10 +1624,10 @@ TEST_F(AliasTest, ConsumeToCapThroughLiveIsoOrTrnGivesAliasCap)
   TEST_VERIFY(src);
 }
 
-TEST_F(AliasTest, ConsumeToCapOfIsoOrTrnWhoseViewpointBoundIsEphemeral)
+TEST_F(AliasTest, ConsumeToCapOfViewpointThatIsIsoOrTrn)
 {
-  // Each viewpoint here keeps the ^ of a consumed iso or trn T, so y converts
-  // as a consumed iso or trn does.
+  // Each viewpoint here is an iso or a trn, and consuming y consumes the whole
+  // viewpoint, so y converts as a consumed iso or trn does.
   const char* src =
     "class Q\n"
     "class C[T: Q iso]\n"
