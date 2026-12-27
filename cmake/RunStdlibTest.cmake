@@ -97,10 +97,15 @@ function(_run_tests rc_var)
     # A debugger is instrumentation for a backtrace; it must not decide
     # pass/fail. The pinned Windows lldb (.ci-scripts/windows-install-deps.ps1)
     # can crash on its own exit with 0xc0000374 after the test binary exited
-    # cleanly, so its exit code is unreliable. Under a debugger, capture the
-    # output and take the binary's status from it. Without a debugger, stream
-    # output live and use the binary's real exit code.
-    if(_debugger)
+    # cleanly, so its exit code is unreliable. Under a direct debugger, capture
+    # the output and take the binary's status from it. Without a debugger, or
+    # under run_under_debugger.py (which returns the binary's real exit code
+    # directly), stream output live and use the returned exit code.
+    set(_parse_lldb_status FALSE)
+    if(_debugger AND NOT "$ENV{PONY_TEST_DEBUGGER}" MATCHES "run_under_debugger\\.py")
+        set(_parse_lldb_status TRUE)
+    endif()
+    if(_parse_lldb_status)
         execute_process(
             COMMAND ${_run}
             WORKING_DIRECTORY "${WORKDIR}"

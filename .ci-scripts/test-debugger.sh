@@ -1,42 +1,51 @@
 #!/usr/bin/env bash
-# Print the debugger command a CI leg runs the tests under, to get a backtrace on a
-# crash. The specific flags are a CI/environment concern, so they live here, not in
-# cmake. A workflow does:
+# Print the PONY_TEST_DEBUGGER command for a Unix CI leg. A workflow does:
 #
 #   export PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
 #   ctest --preset x86-64-debug -L ci-core
 #
-# cmake's test wrappers read PONY_TEST_DEBUGGER and split it with shell quoting
-# rules, so the quoted sub-commands below survive as single arguments. lldb ends
-# with `--` and gdb with `--args`, so the test binary and its arguments follow.
+# The printed command invokes run_under_debugger.py, which runs each test binary
+# directly and launches lldb or gdb only when the binary terminates from a
+# signal. That avoids debugger startup overhead on passing tests while keeping
+# full crash backtraces.
 #
-# The signals below are ones a Pony program takes in normal operation, so a
-# debugger that stops on them turns a passing run into a reported crash. SIGPIPE
-# is on the list even though the runtime sets it to SIG_IGN: a debugger stops on
-# an ignored signal too, seeing it before the process's disposition applies.
+# cmake's test wrappers and full-program-runner split PONY_TEST_DEBUGGER on
+# spaces with quote handling and append the test binary after `--`.
 #
-# SIGTERM, SIGUSR2 and SIGCHLD are on the list for a different reason: nothing
-# in the runtime raises them, the tests do. CI exports PONY_TEST_DEBUGGER and runs
-# `ctest -L ci-core`, which puts both the stdlib suite and every full-program
-# test under the debugger. A test that raises a signal missing from these
-# lists does not fail outright — the debugger stops on the first delivery and
-# exits, killing the whole leg — so a test that raises a new signal must add
-# it here.
+# The signal pass-through list (`PASS_THROUGH_SIGNALS` in
+# .ci-scripts/run_under_debugger.py) applies during crash re-runs so the
+# debugger does not stop on signals that the runtime or tests raise in normal
+# operation. A test that raises a new signal must add it there.
 #
 # The Windows counterpart, test-debugger.ps1, forwards no signals: Windows
-# raise() calls the handler directly instead of raising an OS signal the
-# debugger intercepts, so a missing entry cannot stop it there.
+# raise() calls the handler directly instead of raising an OS signal that the
+# debugger intercepts, so lldb does not stop on it.
 set -euo pipefail
 
 case "${1:-}" in
-  lldb)
-    echo 'lldb --batch --one-line "breakpoint set --name main" --one-line run --one-line "process handle SIGINT --pass true --stop false" --one-line "process handle SIGTERM --pass true --stop false" --one-line "process handle SIGUSR2 --pass true --stop false" --one-line "process handle SIGPIPE --pass true --stop false" --one-line "process handle SIGCHLD --pass true --stop false" --one-line "thread continue" --one-line-on-crash "frame variable" --one-line-on-crash "register read" --one-line-on-crash "bt all" --one-line-on-crash "quit 1" --'
-    ;;
-  gdb)
-    echo 'gdb --quiet --batch --return-child-result --eval-command="set confirm off" --eval-command="set pagination off" --eval-command="handle SIGINT nostop pass" --eval-command="handle SIGTERM nostop pass" --eval-command="handle SIGUSR2 nostop pass" --eval-command="handle SIGPIPE nostop pass" --eval-command="handle SIGCHLD nostop pass" --eval-command=run --eval-command="info args" --eval-command="info locals" --eval-command="info registers" --eval-command="thread apply all bt full" --eval-command=quit --args'
+  lldb|gdb)
+    debugger="$1"
     ;;
   *)
     echo "usage: ${0} {lldb|gdb}" >&2
     exit 1
     ;;
 esac
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required for ${0}" >&2
+  exit 1
+fi
+
+script_dir="$(CDPATH='' cd -- "$(dirname "$0")" && pwd)"
+runner="${script_dir}/run_under_debugger.py"
+
+# full-program-runner splits PONY_TEST_DEBUGGER on ASCII spaces and only
+# handles double quotes around multi-word tokens, so quote only when needed.
+if [[ "$runner" == *" "* ]]; then
+  runner_arg="\"${runner}\""
+else
+  runner_arg="${runner}"
+fi
+
+echo "python3 ${runner_arg} --debugger ${debugger} --"

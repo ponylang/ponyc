@@ -1019,7 +1019,7 @@ def lldb_argv(lldb, engine_argv):
     hangs the run, so SIGINT and SIGUSR2 are passed through WITHOUT stopping. We
     stop at `main`, configure that pass-through, then continue. Windows has no
     such signals, so it just runs. Mirrors the lldb
-    invocation the test harness uses (`.ci-scripts/test-debugger.sh`, or
+    invocation the test harness uses (`.ci-scripts/run_under_debugger.py`, or
     `.ci-scripts/test-debugger.ps1` on Windows).
 
     `register read` is deliberately omitted: we don't upload the failing binary,

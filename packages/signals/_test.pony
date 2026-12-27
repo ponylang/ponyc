@@ -21,11 +21,9 @@ actor \nodoc\ Main is TestList
   new make() => None
 
   fun tag tests(test: PonyTest) =>
-    // Every signal a test here raises must also be in the debugger pass-lists
-    // in .ci-scripts/test-debugger.sh. CI runs this suite under a debugger; a
-    // raised signal missing from those lists stops the debugger on the first
-    // delivery and kills the whole leg, while the tests keep passing
-    // everywhere else. This suite raises SIGINT, SIGTERM, and SIGUSR2.
+    // Every signal a test here raises must also be in PASS_THROUGH_SIGNALS
+    // in .ci-scripts/run_under_debugger.py, or the debugger stops on delivery
+    // during a crash re-run. This suite raises SIGINT, SIGTERM, and SIGUSR2.
     test(_TestHandleableSignalAccepts)
     test(_TestHandleableSignalRejectsFatal)
     test(_TestHandleableSignalRejectsUncatchable)

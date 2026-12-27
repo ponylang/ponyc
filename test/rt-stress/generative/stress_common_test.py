@@ -644,7 +644,7 @@ def test_lldb_argv():
     check("lldb_argv: engine argv follows --",
           argv[sep + 1:] == ["/bin/generative", "--seed", "5"])
     # POSIX passes SIGUSR2 through without stopping, mirroring the test harness's
-    # pass-through list (.ci-scripts/test-debugger.sh). (This test host is posix.)
+    # pass-through list (.ci-scripts/run_under_debugger.py). (This test host is posix.)
     if os.name == "posix":
         joined = " ".join(argv)
         check("lldb_argv (posix): passes SIGUSR2 through without stopping",

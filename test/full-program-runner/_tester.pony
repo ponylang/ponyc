@@ -22,6 +22,7 @@ actor _Tester
   var _stage: _TesterStage
   let _timer: Timer tag
   var _stdin_held: Bool = false
+  var _direct_lldb: Bool = false
   var _start_ms: U64
   var _end_ms: U64
   var _build_process: (ProcessMonitor | None) = None
@@ -328,88 +329,92 @@ actor _Tester
       | let _: _ExpectedErrors => true
       end
 
-    recover
-      let debugger_args = Array[String]
-      let debugger_file_path =
-        if use_debugger then
-          try
-            let debugger_split =
-              recover val
-                _options.debugger.clone()
-                  .> replace("%20", " ")
-                  .> replace("%22", "\"")
-                  .split(" ")
-              end
-            var in_quote = false
-            var cur_arg = String
-            for fragment in debugger_split.values() do
-              if fragment.size() == 0 then continue end
-
-              if in_quote then
-                cur_arg.append(fragment)
-                if fragment(fragment.size() - 1)? == '"' then
-                  if (cur_arg(0)? == '"') and
-                    (cur_arg(cur_arg.size() - 1)? == '"')
-                  then
-                    let quoted: String val = cur_arg.clone()
-                    ifdef windows then
-                      debugger_args.push(quoted)
-                    else
-                      debugger_args.push(quoted.trim(1, quoted.size() - 1))
-                    end
-                  else
-                    debugger_args.push(cur_arg.clone())
-                  end
-                  cur_arg.clear()
-                  in_quote = false
-                else
-                  cur_arg.append(" ")
+    let result: (FilePath, Array[String] val) =
+      recover
+        let debugger_args = Array[String]
+        let debugger_file_path =
+          if use_debugger then
+            try
+              let debugger_split =
+                recover val
+                  _options.debugger.clone()
+                    .> replace("%20", " ")
+                    .> replace("%22", "\"")
+                    .split(" ")
                 end
-              else
-                if fragment.contains("\"") then
+              var in_quote = false
+              var cur_arg = String
+              for fragment in debugger_split.values() do
+                if fragment.size() == 0 then continue end
+
+                if in_quote then
                   cur_arg.append(fragment)
-                  cur_arg.append(" ")
-                  in_quote = true
+                  if fragment(fragment.size() - 1)? == '"' then
+                    if (cur_arg(0)? == '"') and
+                      (cur_arg(cur_arg.size() - 1)? == '"')
+                    then
+                      let quoted: String val = cur_arg.clone()
+                      ifdef windows then
+                        debugger_args.push(quoted)
+                      else
+                        debugger_args.push(quoted.trim(1, quoted.size() - 1))
+                      end
+                    else
+                      debugger_args.push(cur_arg.clone())
+                    end
+                    cur_arg.clear()
+                    in_quote = false
+                  else
+                    cur_arg.append(" ")
+                  end
                 else
-                  debugger_args.push(fragment)
+                  if fragment.contains("\"") then
+                    cur_arg.append(fragment)
+                    cur_arg.append(" ")
+                    in_quote = true
+                  else
+                    debugger_args.push(fragment)
+                  end
                 end
               end
-            end
-            _FindExecutable(_env, debugger_args(0)?)?
-          else
-            _shutdown_failed("unable to find debugger: " +
-              try debugger_args(0)? else _options.debugger end)
-            error
-          end
-        end
-
-      ifdef osx then
-        if extra_env.size() > 0 then
-          try
-            if debugger_args(debugger_args.size() - 1)? == "--" then
-              debugger_args(debugger_args.size() - 1)? = "--one-line"
-              debugger_args.push("process launch --environment " + extra_env)
-              debugger_args.push("--")
+              _FindExecutable(_env, debugger_args(0)?)?
             else
-              debugger_args.push("--one-line")
-              debugger_args.push("process launch --environment " + extra_env)
+              _shutdown_failed("unable to find debugger: " +
+                try debugger_args(0)? else _options.debugger end)
+              error
+            end
+          end
+
+        ifdef osx then
+          if extra_env.size() > 0 then
+            try
+              if debugger_args(debugger_args.size() - 1)? == "--" then
+                debugger_args(debugger_args.size() - 1)? = "--one-line"
+                debugger_args.push("process launch --environment " + extra_env)
+                debugger_args.push("--")
+              else
+                debugger_args.push("--one-line")
+                debugger_args.push("process launch --environment " + extra_env)
+              end
             end
           end
         end
-      end
 
-      match debugger_file_path
-      | let dfp: FilePath =>
-        debugger_args.push(test_fname)
-        debugger_args.append(_definition.program_args)
-        (dfp, debugger_args)
-      else
-        let args = Array[String]
-        args.push(test_fname)
-        args.append(_definition.program_args)
-        (FilePath(FileAuth(_env.root), test_fname), args)
+        match debugger_file_path
+        | let dfp: FilePath =>
+          debugger_args.push(test_fname)
+          debugger_args.append(_definition.program_args)
+          (dfp, debugger_args)
+        else
+          let args = Array[String]
+          args.push(test_fname)
+          args.append(_definition.program_args)
+          (FilePath(FileAuth(_env.root), test_fname), args)
+        end
       end
-    end
+    _direct_lldb =
+      use_debugger and Path.base(result._1.path).lower().at("lldb")
+    result
 
   be building_failed(msg: String) =>
     if _stage is _Building then
@@ -419,7 +424,7 @@ actor _Tester
   be testing_exited(exit_code: I32) =>
     if _stage is _Testing then
       var exit_code' = exit_code
-      if _options.debugger.contains("lldb") then
+      if _direct_lldb then
         try
           let idx1 = _out_buf.find("exited with status = ")?
           let num = String

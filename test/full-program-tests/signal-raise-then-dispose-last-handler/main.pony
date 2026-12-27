@@ -25,7 +25,7 @@ use @signal[Pointer[None]](signum: I32, handler: Pointer[None])
 // Under a debugger on macOS, the kernel keeps even an ignored signal pending
 // for the debugger, so a raise can stay pending past the dispose and this test
 // fails. Under a debugger elsewhere, the debugger must pass SIGINT; see
-// .ci-scripts/test-debugger.sh.
+// PASS_THROUGH_SIGNALS in .ci-scripts/run_under_debugger.py.
 
 class _DisposeOnRaise is SignalNotify
   let _main: Main
