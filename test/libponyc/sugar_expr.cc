@@ -4002,3 +4002,106 @@ TEST_F(SugarExprTest, ParenthesizedThisCantReadAnUndefinedField)
     {"can't use an undefined variable in an expression", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
+
+
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseEqDoesNotTakeIt)
+{
+  const char* src =
+    "trait val Tr\n"
+    "primitive P\n"
+    "  fun eq(that: Tr val): Bool => this is that\n"
+    "  fun ne(that: Tr val): Bool => not eq(that)\n"
+    "class val Q is Tr\n"
+    "primitive Test\n"
+    "  fun f(b: Bool) =>\n"
+    "    let x: (P | Tr val) = if b then P else Q end\n"
+    "    match \\exhaustive\\ x\n"
+    "    | P => None\n"
+    "    | let q: Tr val => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "match marked \\exhaustive\\ is not exhaustive");
+}
+
+
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveWithSpecializedEq)
+{
+  const char* src =
+    "primitive P[A: Any val]\n"
+    "  fun eq(that: P[A]): Bool iftype A <: U8 => false\n"
+    "  fun eq(that: P[A]): Bool => this is that\n"
+    "  fun ne(that: P[A]): Bool => not eq(that)\n"
+    "class val Q\n"
+    "primitive Test\n"
+    "  fun f(x: (P[U8] | Q)) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | P[U8] => None\n"
+    "    | let q: Q => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "match marked \\exhaustive\\ is not exhaustive");
+}
+
+
+TEST_F(SugarExprTest, MatchPrimitiveWhoseEqDoesNotTakeOneValue)
+{
+  const char* src =
+    "primitive Zero\n"
+    "  fun eq(): Bool => true\n"
+    "  fun ne(): Bool => false\n"
+    "primitive Two\n"
+    "  fun eq(that: Two, more: U8): Bool => this is that\n"
+    "  fun ne(that: Two, more: U8): Bool => not eq(that, more)\n"
+    "primitive Test\n"
+    "  fun none_taken(x: (Zero | U8)) =>\n"
+    "    match x\n"
+    "    | Zero => None\n"
+    "    | let n: U8 => None\n"
+    "    end\n"
+    "  fun two_taken(x: (Two | U8)) =>\n"
+    "    match x\n"
+    "    | Two => None\n"
+    "    | let n: U8 => None\n"
+    "    end\n";
+
+  TEST_ERRORS_2(src,
+    "eq must take a single argument when pattern matching",
+    "eq must take a single argument when pattern matching");
+  DO(check_error_at(0, 10, 7));
+  DO(check_error_at(1, 15, 7));
+}
+
+
+TEST_F(SugarExprTest, MatchSequencePatternBoolNotCoveredValue)
+{
+  const char* src =
+    "primitive Test\n"
+    "  fun side_effect() => None\n"
+    "  fun f(b: Bool) =>\n"
+    "    let r: U32 = match b\n"
+    "    | (side_effect(); true) => 1\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SugarExprTest, MatchSequencePatternExhaustiveBoolNotCovered)
+{
+  const char* src =
+    "primitive Test\n"
+    "  fun side_effect() => None\n"
+    "  fun f(b: Bool) =>\n"
+    "    match \\exhaustive\\ (false, U32(1))\n"
+    "    | (true; true, let x: U32) => None\n"
+    "    end\n"
+    "    match \\exhaustive\\ b\n"
+    "    | (side_effect(); true) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_2(src,
+    "match marked \\exhaustive\\ is not exhaustive",
+    "match marked \\exhaustive\\ is not exhaustive");
+  DO(check_error_at(0, 4, 5));
+  DO(check_error_at(1, 7, 5));
+}

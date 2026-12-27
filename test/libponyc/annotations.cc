@@ -633,3 +633,28 @@ TEST_F(AnnotationsTest, MutationSelectorConflictIgnoresCliMask)
   opt.mutate_operators = MUTATE_OP_AOR;
   DO(test_expected_error_frames(src, "traits", errs, frames));
 }
+
+TEST_F(AnnotationsTest, AnnotateTypesAndMethods)
+{
+  const char* const cases[] = {
+    "actor \\a, b\\ A\n"
+    "class \\a, b\\ C\n"
+    "primitive \\a, b\\ P\n"
+    "struct \\a, b\\ S\n"
+    "interface \\a, b\\ I\n"
+    "trait \\a, b\\ T\n",
+
+    "actor A\n"
+    "  new \\a, b\\ create() => None\n"
+    "  be \\a, b\\ b() => None\n"
+    "  fun \\a, b\\ f() => None\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src, "verify");
+  }
+}

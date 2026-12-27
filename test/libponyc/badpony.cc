@@ -9003,6 +9003,23 @@ TEST_F(BadPonyTest, NosupertypeIsectTypeArgPatternRejected)
   TEST_ERRORS_1(src, ISECT_KIND_ERROR("N1 ref", "a class"));
 }
 
+TEST_F(BadPonyTest, RecursiveAliasInIntersectionPatternRejected)
+{
+  const char* src =
+    "type J is (None | Array[J])\n"
+    "interface Empty\n"
+    "class Box[T]\n"
+
+    "primitive P\n"
+    "  fun apply[X](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(J & Empty)] => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    ISECT_KIND_ERROR("(None val | Array[J] ref)", "a union type"));
+}
+
 TEST_F(BadPonyTest, IsectTypeArgPatternCanMatch)
 {
   const char* src =

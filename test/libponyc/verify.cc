@@ -752,6 +752,8 @@ TEST_F(VerifyTest, PartialSpecializationCallsOnlyItself)
 
   TEST_ERRORS_1(src, "function signature is marked as partial but the function "
     "body cannot raise an error");
+  DO(check_error_info(0, 3, 42,
+    "only source of partiality is a recursive call to this method", 3, 42));
 }
 
 TEST_F(VerifyTest, PartialDefaultPassesItsOwnTypeParameter)
@@ -38788,6 +38790,18 @@ TEST_F(VerifyTest, FieldConsumeErrorAfterConsumeRejected)
     "    a = (Sink(consume a); if c then error end; K)";
 
   TEST_ERRORS_1(src.c_str(), owner_error_msg);
+  DO(check_error_info(0, 8, 37, "the assignment to 'a' is here", 8, 7));
+  DO(check_info_at("'a' is consumed here", 8, 15));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnAfterConsumeRejected)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    a = (Sink(consume a); if c then return end; K)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this return leaves the assignment to 'a' while 'a' is consumed");
   DO(check_error_info(0, 8, 37, "the assignment to 'a' is here", 8, 7));
   DO(check_info_at("'a' is consumed here", 8, 15));
 }

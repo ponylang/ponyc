@@ -4148,9 +4148,20 @@ TEST_F(MatchTypeTest, CantMatchTupleOutOfAnyTag)
     "  fun f(x: Any tag) =>\n"
     "    match x\n"
     "    | (let c: C tag, let d: C tag) => None\n"
-    "    end";
+    "    end\n"
+    "  fun g(x: Any tag) =>\n"
+    "    match x\n"
+    "    | (let c: C tag, _) => None\n"
+    "    end\n";
 
-  TEST_ERRORS_1(src, "this capture violates capabilities");
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_at(0, 5, 20));
+  DO(check_error_at(1, 9, 20));
 }
 
 TEST_F(MatchTypeTest, CantCastTupleOutOfAnyTag)
@@ -12835,4 +12846,695 @@ TEST_F(MatchTypeTest, DisjointIntersectionRejectOmitsDenyCapFrames)
     TearDown();
     SetUp();
   }
+}
+
+TEST_F(MatchTypeTest, EphemeralTypeArgCannotMatch)
+{
+  const char* src =
+    "class Wrap[X: #any*]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(x: (Wrap[String iso^] | None)): String =>\n"
+    "    match x\n"
+    "    | let y: Wrap[String iso] => \"matched\"\n"
+    "    else\n"
+    "      \"no match\"\n"
+    "    end\n";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  const char* frame0[] = {
+    "match type: (Wrap[String iso^] ref | None val)",
+    "pattern type: Wrap[String iso] ref",
+    "Wrap[String iso^] ref cannot match Wrap[String iso] ref^: "
+    "Wrap[String iso] isn't a subtype of Wrap[String iso^]",
+    "None val cannot match Wrap[String iso] ref^: "
+    "Wrap[String iso] isn't a subtype of None",
+    "no element of (Wrap[String iso^] ref | None val) can match "
+    "Wrap[String iso] ref^",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, EphemeralTypeArgInDefinition)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: #any*]\n"
+    "  new create() => None\n"
+    "trait T[X: #any*]\n"
+    "interface I[X]\n"
+    "  fun i(x: G[X])\n"
+    "type Iso is C iso^\n"
+    "type Aliased[X: #any*] is X!\n"
+    "class Eph is T[C iso^]\n"
+    "class Plain is T[C iso]\n"
+    "class Trn is T[C trn^]\n"
+    "class InAlias is T[Iso]\n"
+    "class InUnion is T[(C iso^ | U8)]\n"
+    "class InTuple is T[(C iso^, U8)]\n"
+    "class Nested is T[G[C iso^]]\n"
+    "class Bang[X: #any*] is T[X!]\n"
+    "class Same[X] is T[X]\n"
+    "trait Sub is T[C iso^]\n"
+    "class Deep is Sub\n"
+    "class Fits\n"
+    "  fun i(x: G[C iso^]) => None\n"
+    "trait WithConstraint[X: #any*]\n"
+    "  fun m[Y: G[X]]()\n"
+    "class Constrained is WithConstraint[C iso^]\n"
+    "  fun m[Y: G[C iso^]]() => None\n"
+    "interface Two[X, Y: #any*]\n"
+    "  fun two(): (G[X] | G[Y])\n"
+    "primitive P\n"
+    "  fun in_trait(x: Eph) =>\n"
+    "    match x | let y: T[C iso] => None end\n"
+    "  fun without_ephemeral(x: Plain) =>\n"
+    "    match x | let y: T[C iso^] => None end\n"
+    "  fun trn_arg(x: (Trn | None)) =>\n"
+    "    match x | let y: T[C trn] => None end\n"
+    "  fun alias_arg(x: (InAlias | None)) =>\n"
+    "    match x | let y: T[C iso] => None end\n"
+    "  fun union_arg(x: (InUnion | None)) =>\n"
+    "    match x | let y: T[(C iso | U8)] => None end\n"
+    "  fun tuple_arg(x: (InTuple | None)) =>\n"
+    "    match x | let y: T[(C iso, U8)] => None end\n"
+    "  fun nested_arg(x: (Nested | None)) =>\n"
+    "    match x | let y: T[G[C iso]] => None end\n"
+    "  fun aliased_arg(x: (Bang[C iso^] | None)) =>\n"
+    "    match x | let y: T[C iso^] => None end\n"
+    "  fun aliased_plain_arg(x: (Bang[C iso] | None)) =>\n"
+    "    match x | let y: T[C iso] => None end\n"
+    "  fun aliased_by_alias(x: (Same[Aliased[C iso^]] | None)) =>\n"
+    "    match x | let y: T[C iso^] => None end\n"
+    "  fun through_a_trait(x: (Deep | None)) =>\n"
+    "    match x | let y: T[C iso] => None end\n"
+    "  fun interface_pattern(x: (Fits | None)) =>\n"
+    "    match x | let y: I[C iso] => None end\n"
+    "  fun method_constraint(x: (Constrained | None)) =>\n"
+    "    match x | let y: WithConstraint[C iso] => None end\n"
+    "  fun tuple_element(x: (Eph, U8)) =>\n"
+    "    match x | (let y: T[C iso], let n: U8) => None end\n"
+    "  fun apart_in_alias(x: (G[Iso] | None)) =>\n"
+    "    match x | let y: G[C iso!] => None end\n"
+    "  fun apart_as_written(x: (G[C iso^] | None)) =>\n"
+    "    match x | let y: G[C iso!] => None end\n"
+    "primitive Accepted\n"
+    "  fun beside_the_trait(x: (T[C iso] | Eph)) =>\n"
+    "    match x | let y: T[C iso] => None end\n"
+    "  fun trait_operand(x: (Sub | None)) =>\n"
+    "    match x | let y: T[C iso] => None end\n"
+    "  fun intersection_operand(x: ((Sub & I[U8]) | None)) =>\n"
+    "    match x | let y: T[C iso] => None end\n"
+    "  fun two_type_args(x: (Two[C iso, U8] | None)) =>\n"
+    "    match x | let y: Two[U8, C iso^] => None end\n"
+    "primitive As\n"
+    "  fun apply(x: (Eph | None)) ? =>\n"
+    "    x as T[C iso]\n";
+
+  const char* errs[18];
+  for(size_t i = 0; i < 17; i++)
+    errs[i] = "this pattern can never match";
+  errs[17] = NULL;
+
+  DO(test_expected_errors(src, "expr", errs));
+  for(size_t i = 0; i < 16; i++)
+    DO(check_error_at(i, 30 + i * 2, i == 13 ? 31 : 15));
+  DO(check_error_at(16, 72, 10));
+}
+
+TEST_F(MatchTypeTest, EphemeralTypeArgInGenericMethod)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: #any*, Y]\n"
+    "trait T[X: #any*]\n"
+    "class K[X] is T[C iso]\n"
+    "trait Pair[X, Y]\n"
+    "class Bang[X, Y] is Pair[G[X!, U8], Y]\n"
+    "class Hold[X]\n"
+    "interface Methods[X, Y, Z]\n"
+    "  fun first(): (G[X!, U8] | G[Y, U8])\n"
+    "  fun second(): G[Z, U8]\n"
+    "interface Method[X]\n"
+    "  fun f(): G[X, U8] val\n"
+    "class Has[A]\n"
+    "  fun f(): G[C iso^, U8] val => f()\n"
+    "primitive P\n"
+    "  fun pattern_provides[A](x: (T[C iso^] | None)) =>\n"
+    "    match x | let y: K[A] => None end\n"
+    "  fun through_an_alias[A](x: (Bang[C iso, A] tag | None)) =>\n"
+    "    match x | let y: Pair[G[C iso, U8], A] => None end\n"
+    "  fun type_args_together[A](x: (Hold[Methods[C iso, None, A]] tag | None)) =>\n"
+    "    match x | let y: Hold[Methods[None, C iso, A]] => None end\n"
+    "  fun method_type[A](x: (Has[A] | None)) =>\n"
+    "    match x | let y: Method[C iso] => None end\n"
+    "  fun operand_ephemeral[A](x: (G[C iso^, A] | None)) =>\n"
+    "    match x | let y: G[C iso, A] => None end\n"
+    "  fun pattern_ephemeral[A](x: (G[C iso, A] | None)) =>\n"
+    "    match x | let y: G[C iso^, A] => None end\n"
+    "  fun beside_this(x: (G[(C iso^, this->C ref), U8] box | None)) =>\n"
+    "    match x | let y: G[(C iso, this->C ref), U8] box => None end\n"
+    "primitive Accepted\n"
+    "  fun beside_this(x: (T[(C iso^, this->C ref)] box | None)) =>\n"
+    "    match x | let y: T[(C iso, this->C ref)] box => None end\n";
+
+  const char* errs[8];
+  for(size_t i = 0; i < 7; i++)
+    errs[i] = "this pattern can never match";
+  errs[7] = NULL;
+
+  DO(test_expected_errors(src, "expr", errs));
+  for(size_t i = 0; i < 7; i++)
+    DO(check_error_at(i, 17 + i * 2, 15));
+}
+
+TEST_F(MatchTypeTest, EphemeralTypeArgProvidedByPattern)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: #any*]\n"
+    "  new create() => None\n"
+    "trait T[X: #any*]\n"
+    "interface I[X: #any*]\n"
+    "  fun tag i(x: G[X])\n"
+    "class ClassEph is T[C iso^]\n"
+    "class ClassPlain is T[C iso]\n"
+    "trait Pair[X: #any*, Y]\n"
+    "class ClassPair is Pair[C iso^, U8]\n"
+    "trait TraitEph is T[C iso^]\n"
+    "class ClassFits\n"
+    "  fun tag i(x: G[C iso^]) => None\n"
+    "class GenericClass[X: #any*] is T[C iso^]\n"
+    "trait GenericTrait[X] is T[C iso^]\n"
+    "class GenericFits[X]\n"
+    "  fun tag i(x: G[C iso^]) => None\n"
+    "interface Interface\n"
+    "  fun tag i(x: G[C iso^])\n"
+    "  fun tag other()\n"
+    "interface GenericInterface[X]\n"
+    "  fun tag i(x: G[C iso^])\n"
+    "  fun tag other()\n"
+    "trait Both[X] is (T[X] & I[C iso^])\n"
+    "class PlainClass[X] is T[C iso]\n"
+    "trait PlainTrait[X] is T[C iso]\n"
+    "primitive Accepted\n"
+    "  fun trait_eph(x: (T[C iso] | None)) =>\n"
+    "    match x | let y: TraitEph => None end\n"
+    "  fun class_cap(x: (T[C iso] tag | ClassEph)) =>\n"
+    "    match x | let y: ClassEph => None end\n"
+    "  fun generic_class_in_union(x: (T[C iso] | GenericClass[C iso^])) =>\n"
+    "    match x | let y: GenericClass[C iso^] => None end\n"
+    "  fun generic_trait(x: (T[C iso] | None)) =>\n"
+    "    match x | let y: GenericTrait[C iso!] => None end\n"
+    "  fun interface_pattern(x: (I[C iso] | None)) =>\n"
+    "    match x | let y: Interface => None end\n"
+    "  fun generic_interface(x: (I[C iso] | None)) =>\n"
+    "    match x | let y: GenericInterface[U8] => None end\n"
+    "  fun trait_with_interface(x: (I[C iso] | None)) =>\n"
+    "    match x | let y: Both[C iso!] => None end\n"
+    "  fun ephemeral_operand_trait(x: (T[C iso^] | None)) =>\n"
+    "    match x | let y: PlainTrait[C iso!] => None end\n"
+    "primitive Rejected\n"
+    "  fun class_eph(x: T[C iso]) =>\n"
+    "    match x | let y: ClassEph => None end\n"
+    "  fun beside_type_param[A](x: (Pair[C iso, A] | None)) =>\n"
+    "    match x | let y: ClassPair => None end\n"
+    "  fun class_plain(x: T[C iso^]) =>\n"
+    "    match x | let y: ClassPlain => None end\n"
+    "  fun interface_operand(x: (I[C iso] | None)) =>\n"
+    "    match x | let y: ClassFits => None end\n"
+    "  fun trait_cap(x: (T[C iso^] box | None)) =>\n"
+    "    match x | let y: ClassPlain => None end\n"
+    "  fun generic_class(x: (T[C iso] | None)) =>\n"
+    "    match x | let y: GenericClass[C iso^] => None end\n"
+    "  fun generic_class_of_other(x: (T[C iso] | None)) =>\n"
+    "    match x | let y: GenericClass[U8] => None end\n"
+    "  fun generic_fits(x: (I[C iso] | None)) =>\n"
+    "    match x | let y: GenericFits[C iso] => None end\n"
+    "  fun ephemeral_operand(x: (T[C iso^] | None)) =>\n"
+    "    match x | let y: PlainClass[U8] => None end\n"
+    "  fun tuple_element(x: (T[C iso], U8)) =>\n"
+    "    match x | (let y: GenericClass[C iso], let n: U8) => None end\n"
+    "primitive AsInterface\n"
+    "  fun apply(x: (I[C iso] | None)) ? =>\n"
+    "    x as Interface\n";
+
+  const char* errs[11];
+  for(size_t i = 0; i < 10; i++)
+    errs[i] = "this pattern can never match";
+  errs[10] = NULL;
+
+  DO(test_expected_errors(src, "expr", errs));
+  for(size_t i = 0; i < 10; i++)
+    DO(check_error_at(i, 46 + i * 2, i == 9 ? 42 : 15));
+}
+
+TEST_F(MatchTypeTest, ExhaustiveMatchNeedsCaseForEachEphemerality)
+{
+  const char* src =
+    "class C\n"
+    "class G[A: #any*]\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: (G[C iso] | G[C iso^]) = G[C iso^]\n"
+    "    match \\exhaustive\\ x\n"
+    "    | let _: G[C iso] => None\n"
+    "    end\n"
+    "    match \\exhaustive\\ x\n"
+    "    | let _: G[C iso] => None\n"
+    "    | let _: G[C iso^] => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "match marked \\exhaustive\\ is not exhaustive");
+  DO(check_error_at(0, 6, 5));
+}
+
+TEST_F(MatchTypeTest, StructuralInterfaceUnionMemberCaptureCapability)
+{
+  const char* src =
+    "interface Iter[T]\n"
+    "  fun next(): T ?\n"
+    "class ItemIter[T] is Iter[T]\n"
+    "  fun next(): T ? => error\n"
+    "interface Reader[T]\n"
+    "  fun items(): Iter[T]\n"
+    "  fun size(): USize\n"
+    "class Items[T]\n"
+    "  let _size: USize\n"
+    "  new create(size': USize) => _size = size'\n"
+    "  fun items(): ItemIter[T] => ItemIter[T]\n"
+    "  fun size(): USize => _size\n"
+    "primitive P\n"
+    "  fun with_else[A: Any val, B: Any val](x: (Items[A] val | Items[B] ref)): String =>\n"
+    "    match x\n"
+    "    | let y: Reader[B] ref => \"matched\"\n"
+    "    else\n"
+    "      \"no match\"\n"
+    "    end\n"
+    "  fun no_else[A: Any val, B: Any val](x: (Items[A] val | Items[B] ref)): String =>\n"
+    "    match x\n"
+    "    | let y: Reader[B] ref => \"ref\"\n"
+    "    | let z: Reader[A] val => \"val\"\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_at(0, 16, 7));
+  DO(check_error_at(1, 22, 7));
+  DO(check_error_at(2, 23, 7));
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    ASSERT_TRUE(frames_hold(e->frame, no_proof_note)) << e->msg;
+  }
+}
+
+TEST_F(MatchTypeTest, TuplePatternNosupertypeElementFromAny)
+{
+  const char* src =
+    "class \\nosupertype\\ N\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let a: Any val = U32(1)\n"
+    "    match a\n"
+    "    | (let n: N val, let m: U32) => None\n"
+    "    end\n"
+    "    match a\n"
+    "    | (let x: U32, (let n: N val, let m: U32)) => None\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this pattern can never match",
+    "this pattern can never match",
+    NULL
+  };
+  const char* frame0[] = {
+    "match type: Any val",
+    "pattern type: (N val, U32 val)",
+    "Any val cannot match (N val^, U32 val^): the element N val^ is not a "
+    "subtype of Any val",
+    "Any val cannot match N val^: N isn't a subtype of Any",
+    NULL
+  };
+  const char* frame1[] = {
+    "match type: Any val",
+    "pattern type: (U32 val, (N val, U32 val))",
+    "Any val cannot match (U32 val^, (N val^, U32 val^)): the element "
+    "(N val^, U32 val^) is not a subtype of Any val",
+    "Any val cannot match (N val^, U32 val^): the element N val^ is not a "
+    "subtype of Any val",
+    "Any val cannot match N val^: N isn't a subtype of Any",
+    NULL
+  };
+  const char** frames[] = {frame0, frame1, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, TupleUnionMemberStructuralInterfaceLayout)
+{
+  const char* src =
+    "interface Iter[T]\n"
+    "  fun next(): T ?\n"
+    "class ItemIter[T] is Iter[T]\n"
+    "  fun next(): T ? => error\n"
+    "interface Reader[T]\n"
+    "  fun items(): Iter[T]\n"
+    "  fun size(): USize\n"
+    "class Items[T]\n"
+    "  let _size: USize\n"
+    "  new create(size': USize) => _size = size'\n"
+    "  fun items(): ItemIter[T] => ItemIter[T]\n"
+    "  fun size(): USize => _size\n"
+    "type Whole[B: Any val] is (Any val, Reader[B] val)\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](x: ((A, Items[A] val) | (U8, Items[B] val))): String =>\n"
+    "    match x\n"
+    "    | let t: Whole[B] => \"matched\"\n"
+    "    else\n"
+    "      \"no match\"\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type that it isn't "
+    "a subtype of for every type argument or receiver; match the tuple's "
+    "elements",
+    NULL
+  };
+  const char* frame0[] = {
+    "type to match: Whole[B val]",
+    "tuple type in the match type: (A val, Items[A val] val)",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, TypeArgsDifferingInEphemerality)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: #any*]\n"
+    "  new create() => None\n"
+    "actor A[X: #any*]\n"
+    "  new create() => None\n"
+    "primitive R[X: #any*]\n"
+    "trait T[X: #any*]\n"
+    "class K[X: #any*] is T[X]\n"
+    "  new create() => None\n"
+    "interface J[X: #any*]\n"
+    "  fun j(x: G[X]): None\n"
+    "class M[X]\n"
+    "  new create() => None\n"
+    "  fun j(x: G[X]): None => None\n"
+    "type Iso is C iso^\n"
+    "type Rec is (C iso^ | G[Rec])\n"
+    "primitive P\n"
+    "  fun class_iso(x: G[C iso]) =>\n"
+    "    match x | let y: G[C iso^] => None end\n"
+    "  fun class_trn(x: (G[C trn^] | None)) =>\n"
+    "    match x | let y: G[C trn] => None end\n"
+    "  fun actor_type(x: (A[C iso] | None)) =>\n"
+    "    match x | let y: A[C iso^] => None end\n"
+    "  fun primitive_type(x: (R[C iso] | None)) =>\n"
+    "    match x | let y: R[C iso^] => None end\n"
+    "  fun nested_in_alias(x: (G[G[Iso]] | None)) =>\n"
+    "    match x | let y: G[G[C iso]] => None end\n"
+    "  fun trait_with_class(x: (T[C iso] | None)) =>\n"
+    "    match x | let y: K[C iso^] => None end\n"
+    "  fun class_with_trait(x: (K[C iso] | None)) =>\n"
+    "    match x | let y: T[C iso^] => None end\n"
+    "  fun class_with_interface(x: (M[C iso] | None)) =>\n"
+    "    match x | let y: J[C iso^] => None end\n"
+    "  fun interface_with_class(x: (J[C iso^] | None)) =>\n"
+    "    match x | let y: M[C iso] => None end\n"
+    "  fun recursive_alias(x: (G[Rec] | None)) =>\n"
+    "    match x | let y: G[(C iso | G[Rec])] => None end\n"
+    "  fun union_arg(x: (G[(C iso^ | U8)] | None)) =>\n"
+    "    match x | let y: G[(C iso | U8)] => None end\n"
+    "  fun tuple_arg(x: (G[(C iso^, U8)] | None)) =>\n"
+    "    match x | let y: G[(C iso, U8)] => None end\n"
+    "  fun tuple_element(x: (G[C iso], U8)) =>\n"
+    "    match x | (let y: G[C iso^], let n: U8) => None end\n"
+    "primitive Accepted\n"
+    "  fun trait_with_trait(x: (T[C iso] | None)) =>\n"
+    "    match x | let y: T[C iso^] => None end\n"
+    "  fun interface_with_interface(x: (J[C iso] | None)) =>\n"
+    "    match x | let y: J[C iso^] => None end\n"
+    "  fun operand_has_both(x: (G[C iso] | G[C iso^])) =>\n"
+    "    match x | let y: G[C iso^] => None end\n";
+
+  const char* errs[14];
+  for(size_t i = 0; i < 13; i++)
+    errs[i] = "this pattern can never match";
+  errs[13] = NULL;
+
+  DO(test_expected_errors(src, "expr", errs));
+  for(size_t i = 0; i < 13; i++)
+    DO(check_error_at(i, 19 + i * 2, i == 12 ? 32 : 15));
+}
+
+TEST_F(MatchTypeTest, TypeArgsWithManyIsoTypes)
+{
+  const char* src =
+    "class C\n"
+    "class W[X]\n"
+    "class G[X: #any*, Y]\n"
+    "trait T[X: #any*]\n"
+    "type Two[X: #any*] is (X, X)\n"
+    "type Four[X: #any*] is (Two[X], Two[X])\n"
+    "type Eight[X: #any*] is (Four[X], Four[X])\n"
+    "class Provides is T[(Eight[C iso], C iso, C ref)]\n"
+    "class ProvidesAll[X] is T[(Eight[C iso^], C iso)]\n"
+    "class Many[A, B, D, E, F, H]\n"
+    "primitive Accepted\n"
+    "  fun one_class(x: (Many[C iso, C iso, C iso, C iso, C iso, C ref] tag\n"
+    "    | Many[C iso, C iso, C iso, C iso, C iso, C val]))\n"
+    "  =>\n"
+    "    match x\n"
+    "    | let y: Many[C iso, C iso, C iso, C iso, C iso, C val] => None\n"
+    "    end\n"
+    "  fun other_type(x: (W[(Eight[C iso], W[U8])] tag\n"
+    "    | W[(Eight[C iso], C)]))\n"
+    "  =>\n"
+    "    match x | let y: W[(Eight[C iso], C)] => None end\n"
+    "  fun one_type_arg(x: (W[(Eight[C iso], C ref)] tag\n"
+    "    | W[(Eight[C iso], C val)]))\n"
+    "  =>\n"
+    "    match x | let y: W[(Eight[C iso], C val)] => None end\n"
+    "  fun two_definitions(x: (Provides tag | T[(Eight[C iso], C iso, C val)])) =>\n"
+    "    match x | let y: T[(Eight[C iso], C iso, C val)] => None end\n"
+    "primitive Rejected\n"
+    "  fun pattern_provides(x: (T[(Eight[C iso], C iso)] | None)) =>\n"
+    "    match x | let y: ProvidesAll[U8] => None end\n"
+    "  fun beside_type_param[A](x: (G[(Eight[C iso^], C iso^), A] | None)) =>\n"
+    "    match x | let y: G[(Eight[C iso], C iso), A] => None end\n";
+
+  const char* errs[] = {
+    "this pattern can never match",
+    "this pattern can never match",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_at(0, 30, 15));
+  DO(check_error_at(1, 32, 15));
+}
+
+TEST_F(MatchTypeTest, UndecidedEphemeralTypeArg)
+{
+  const char* src =
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "type Two is GrowTwo[U8]\n"
+    "type Three is GrowThree[U8]\n"
+    "class X\n"
+    "class G[T, U: #any*]\n"
+    "primitive P\n"
+    "  fun f(x: (G[Two, X iso] ref | None)): String =>\n"
+    "    match x\n"
+    "    | let g: G[Three, X iso^] ref => \"G\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "  fun no_ephemeral(x: (G[Two, X iso] ref | None)): String =>\n"
+    "    match x\n"
+    "    | let g: G[Three, X iso] ref => \"G\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "  fun control(x: (G[Two, X ref] ref | None)): String =>\n"
+    "    match x\n"
+    "    | let g: G[Three, X ref] ref => \"G\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  const char* frame0[] = {
+    "match type: (G[Two, X iso] ref | None val)",
+    "pattern type: G[Three, X iso^] ref",
+    "G[Two, X iso] ref cannot match G[Three, X iso^] ref^: "
+    "G[Three, X iso^] isn't a subtype of G[Two, X iso]",
+    "None val cannot match G[Three, X iso^] ref^: "
+    "G[Three, X iso^] isn't a subtype of None",
+    "no element of (G[Two, X iso] ref | None val) can match "
+    "G[Three, X iso^] ref^",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(check_error_at(0, 13, 7));
+}
+
+TEST_F(MatchTypeTest, WholeTupleTypeArgDifferingInEphemerality)
+{
+  const char* src =
+    "class X\n"
+    "class G[A: #any*]\n"
+    "type T is (G[X iso^] ref, U8)\n"
+    "primitive P\n"
+    "  fun parts(x: (G[X iso] ref, U8)): String =>\n"
+    "    match x\n"
+    "    | (let g: G[X iso^] ref, let n: U8) => \"matched\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "  fun whole(x: (G[X iso] ref, U8)): String =>\n"
+    "    match x\n"
+    "    | let t: T => \"matched\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this pattern can never match",
+    "this pattern can never match",
+    NULL
+  };
+  const char* frame0[] = {
+    "match type: (G[X iso] ref, U8 val)",
+    "pattern type: (G[X iso^] ref, U8 val)",
+    "G[X iso] ref cannot match G[X iso^] ref^: "
+    "G[X iso^] isn't a subtype of G[X iso]",
+    "(G[X iso] ref, U8 val) cannot pairwise match (G[X iso^] ref^, U8 val^)",
+    NULL
+  };
+  const char* frame1[] = {
+    "match type: (G[X iso] ref, U8 val)",
+    "pattern type: T",
+    "G[X iso] ref cannot match G[X iso^] ref^: "
+    "G[X iso^] isn't a subtype of G[X iso]",
+    "(G[X iso] ref, U8 val) cannot pairwise match (G[X iso^] ref^, U8 val^)",
+    NULL
+  };
+  const char** frames[] = {frame0, frame1, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, EphemeralTypeArgInIntersectionCompiles)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: #any*]\n"
+    "trait TA[A: #any*]\n"
+    "  fun ref take(g: G[A] ref): C iso^\n"
+    "trait TB\n"
+    "  fun ref other(): None\n"
+    "interface I[A: #any*]\n"
+    "  fun ref take(g: G[A] ref): C iso^\n"
+    "  fun ref other(): None\n"
+    "trait T[X: #any*]\n"
+    "trait TE is (TA[C iso^] & T[C iso^])\n"
+    "type Both is (TE ref & TB ref)\n"
+    "type AliasOfTrait is TE ref\n"
+    "class Holder\n"
+    "  var field: (I[C iso^] ref | None) = None\n"
+    "  fun view() =>\n"
+    "    match field | let y: (TA[C iso] box & TB box) => None end\n"
+    "trait Two[X, Y]\n"
+    "trait Marker\n"
+    "interface Named\n"
+    "  fun name(): String\n"
+    "type Nine is (C iso, C iso, C iso, C iso, C iso, C iso, C iso, C iso, C iso)\n"
+    "type Four is (C iso, C iso, C iso, C iso)\n"
+    "trait First is (Two[Four, C ref] & TA[(Four, C iso)])\n"
+    "trait Second is (Two[Four, C val] & TA[(Four, C iso)])\n"
+    "primitive DiffersInEphemerality\n"
+    "  fun operand(x: (Both | None)) =>\n"
+    "    match x | let y: I[C iso] ref => None end\n"
+    "  fun pattern(x: (I[C iso^] ref | None)) =>\n"
+    "    match x | let y: (TA[C iso] ref & TB ref) => None end\n"
+    "  fun tuple_element(x: ((TA[C iso^] ref & TB ref), U8)) =>\n"
+    "    match x | (let y: I[C iso] ref, let n: U8) => None end\n"
+    "  fun two_intersections(x: ((TA[C iso^] ref & TB ref) | None)) =>\n"
+    "    match x | let y: (I[C iso] ref & TB ref) => None end\n"
+    "  fun operand_member(x: ((I[C iso^] ref & Marker ref) | None)) =>\n"
+    "    match x | let y: (TA[C iso] ref & TB ref) => None end\n"
+    "  fun param_operand[X: I[C iso^] ref](x: X) =>\n"
+    "    match x | let y: (TA[C iso] ref & TB ref) => None end\n"
+    "  fun param_pattern[X: I[C iso] ref](x: ((TA[C iso^] ref & TB ref) | None)) =>\n"
+    "    match x | let y: X => None end\n"
+    "  fun generic[X](x: ((TA[C iso^] ref & TB ref) | G[X])) =>\n"
+    "    match x | let y: I[C iso] ref => None end\n"
+    "primitive Other\n"
+    "  fun no_type_args(x: (I[C iso] ref | None)) =>\n"
+    "    match x | let y: (TE ref & TB ref) => None end\n"
+    "  fun as_written_together(x: (I[C iso] ref | None)) =>\n"
+    "    match x | let y: (TE ref & TB ref & Named ref) => None end\n"
+    "  fun beside_an_interface(x: ((T[C iso] ref & Named ref) | None)) =>\n"
+    "    match x | let y: (TE ref & Named ref) => None end\n"
+    "  fun alias_of_trait(x: (I[C iso] ref | None)) ? =>\n"
+    "    x as (AliasOfTrait & TB ref)\n"
+    "  fun alias_of_intersection(x: (I[C iso] ref | None)) ? =>\n"
+    "    x as (Both & Named ref)\n"
+    "  fun many_iso(x: ((Two[Nine, C ref] ref & Marker ref) | None)) =>\n"
+    "    match x | let y: (Two[Nine, C ref] ref & Marker ref) => None end\n"
+    "  fun many_iso_operand(\n"
+    "    x: ((Two[Nine, C ref] ref & Marker ref) | Two[Nine, C val] ref))\n"
+    "  =>\n"
+    "    match x | let y: Two[Nine, C val] ref => None end\n"
+    "  fun many_iso_pattern(x: (First ref | Second ref)) =>\n"
+    "    match x\n"
+    "    | let y: (Two[Four, C val] ref & TA[(Four, C iso)] ref) => None\n"
+    "    end\n"
+    "  fun many_iso_whole_pattern(\n"
+    "    x: (Two[Nine, C ref] ref | Two[Nine, C val] ref))\n"
+    "  =>\n"
+    "    match x | let y: (Two[Nine, C val] ref & Marker ref) => None end\n"
+    "  fun as_written(x: ((TA[C iso] ref & TB ref) | None)) =>\n"
+    "    match x | let y: I[C iso] ref => None end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(MatchTypeTest, RecursiveAliasOfIsoTypeArgCompiles)
+{
+  const char* src =
+    "class C\n"
+    "class Box[X]\n"
+    "class G[X]\n"
+    "class Pair[X, Y]\n"
+    "type Rec is (C iso | Box[Rec])\n"
+    "primitive P\n"
+    "  fun apply(x: (G[(Rec, C ref)] | G[(Rec, C val)])): String =>\n"
+    "    match x\n"
+    "    | let y: G[(Rec, C val)] => \"val\"\n"
+    "    | let y: G[(Rec, C ref)] => \"ref\"\n"
+    "    end\n"
+    "  fun decided(x: (Pair[Rec, C ref] | Pair[Rec, C val])): String =>\n"
+    "    match x\n"
+    "    | let y: Pair[Rec, C val] => \"val\"\n"
+    "    | let y: Pair[Rec, C ref] => \"ref\"\n"
+    "    end\n";
+
+  DO(test_compile(src, "verify"));
 }

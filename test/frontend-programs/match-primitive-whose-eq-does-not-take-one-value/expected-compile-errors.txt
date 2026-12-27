@@ -1,2 +1,0 @@
-main.pony:17:7: eq must take a single argument when pattern matching
-main.pony:23:7: eq must take a single argument when pattern matching

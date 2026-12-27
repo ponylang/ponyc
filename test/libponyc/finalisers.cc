@@ -3084,3 +3084,23 @@ TEST_F(FinalisersTest, EqOfPatternInFinalAccepted)
     TEST_COMPILE(src.c_str());
   }
 }
+
+TEST_F(FinalisersTest, FinalCallsGenericMethodWithLiveSendingBranchRejected)
+{
+  const char* src =
+    "interface Pinger\n"
+    "  fun ping()\n"
+    "class Quiet is Pinger\n"
+    "  fun ping() => None\n"
+    "class G[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(p: Pinger box) =>\n"
+    "    iftype A <: String then p.ping() end\n"
+    "actor C\n"
+    "  let _p: Quiet = Quiet\n"
+    "  new create() => None\n"
+    "  fun _final() => G[String].g(_p)\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+  DO(check_error_at(0, 12, 3));
+}

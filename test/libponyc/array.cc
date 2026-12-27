@@ -2392,3 +2392,179 @@ TEST_F(ArrayTest, ManyElementsTypedTwice)
   src += "]";
   TEST_COMPILE(src.c_str());
 }
+
+
+TEST_F(ArrayTest, LiteralCapabilityAndInferenceCases)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+  };
+
+  const Case cases[] = {
+    {"AsIso",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[T] =>\n"
+      "    [as T: C1; C2; C3]\n"},
+    {"AsIsoConsumedElements",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[T] =>\n"
+      "    let c1: C1 iso = C1\n"
+      "    let c2: C2 iso = C2\n"
+      "    let c3: C3 iso = C3\n"
+      "    [as T: consume c1; consume c2; consume c3]\n"},
+    {"AsVal",
+      "trait val T\n"
+      "primitive P1 is T\n"
+      "primitive P2 is T\n"
+      "primitive P3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[T] =>\n"
+      "    [as T: P1; P2; P3]\n"},
+    {"InferFromApplyInterface",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "interface ArrayishOfT\n"
+      "  fun apply(index: USize): this->T ?\n"
+      "primitive Foo\n"
+      "  fun apply(): ArrayishOfT =>\n"
+      "    [C1; C2; C3]\n"},
+    {"InferFromApplyInterfaceBoxElementInTuple",
+      "trait box T\n"
+      "class box C1 is T\n"
+      "  new box create() => None\n"
+      "class box C2 is T\n"
+      "  new box create() => None\n"
+      "class box C3 is T\n"
+      "  new box create() => None\n"
+      "interface ArrayishOfTAndU64\n"
+      "  fun apply(index: USize): this->(T, U64) ?\n"
+      "primitive Foo\n"
+      "  fun apply(): ArrayishOfTAndU64 =>\n"
+      "    [(C1, 1); (C2, 2); (C3, 3)]\n"},
+    {"InferFromApplyInterfaceValElementNoArrowThis",
+      "trait val T\n"
+      "primitive P1 is T\n"
+      "primitive P2 is T\n"
+      "primitive P3 is T\n"
+      "interface ArrayishOfT\n"
+      "  fun apply(index: USize): T ?\n"
+      "primitive Foo\n"
+      "  fun apply(): ArrayishOfT =>\n"
+      "    [P1; P2; P3]\n"},
+    {"InferFromArrayIso",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[T] iso^ =>\n"
+      "    [C1; C2; C3]\n"},
+    {"InferFromArrayType",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[T] =>\n"
+      "    [C1; C2; C3]\n"},
+    {"InferFromArrayIsoWithAs",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[T] iso^ =>\n"
+      "    [as T: C1; C2; C3]\n"},
+    {"InferFromArrayVal",
+      "trait val T\n"
+      "primitive P1 is T\n"
+      "primitive P2 is T\n"
+      "primitive P3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[T] val =>\n"
+      "    [P1; P2; P3]\n"},
+    {"InferFromInterfaceWithTypeParam",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "interface Arrayish[A]\n"
+      "  fun apply(index: USize): this->A ?\n"
+      "primitive Foo\n"
+      "  fun apply(): Arrayish[T] =>\n"
+      "    [C1; C2; C3]\n"},
+    {"NoAsIso",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[(C1 | C2 | C3)] =>\n"
+      "    [C1; C2; C3]\n"},
+    {"NoAsIsoConsumedElements",
+      "trait iso T\n"
+      "class iso C1 is T\n"
+      "class iso C2 is T\n"
+      "class iso C3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[(C1 | C2 | C3)] =>\n"
+      "    let c1: C1 iso = C1\n"
+      "    let c2: C2 iso = C2\n"
+      "    let c3: C3 iso = C3\n"
+      "    [consume c1; consume c2; consume c3]\n"},
+    {"NoAsVal",
+      "trait val T\n"
+      "primitive P1 is T\n"
+      "primitive P2 is T\n"
+      "primitive P3 is T\n"
+      "primitive Foo\n"
+      "  fun apply(): Array[(P1 | P2 | P3)] =>\n"
+      "    [P1; P2; P3]\n"},
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    DO(test_compile(c.src, "verify"));
+  }
+}
+
+
+TEST_F(ArrayTest, LiteralInferenceAgainstBuiltinInterfaces)
+{
+  const char* src =
+    "trait iso T\n"
+    "class iso C1 is T\n"
+    "class iso C2 is T\n"
+    "class iso C3 is T\n"
+
+    "interface ArrayishOfArrayOfT\n"
+    "  fun values(): Iterator[this->Array[T]]^\n"
+
+    "primitive Foo\n"
+    "  fun read_seq_and_read_element(): (ReadSeq[U8] & ReadElement[U8]) =>\n"
+    "    [1; 2; 3]\n"
+    "  fun seq(): Seq[T] =>\n"
+    "    [C1; C2; C3]\n"
+    "  fun values_with_iterator_antecedent(): (Iterator[U8] | None) =>\n"
+    "    [1; 2; 3].values()\n"
+    "  fun values_of_array_interface(): ArrayishOfArrayOfT =>\n"
+    "    [[C1]; [C2]; [C3]]\n";
+
+  set_builtin(nullptr);
+  DO(test_compile(src, "verify"));
+}

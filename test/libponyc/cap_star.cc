@@ -970,6 +970,37 @@ TEST_F(CapStarNoteTest, AddressofAMethodOfAnAlias)
   DO(test_compile(src, "verify"));
 }
 
+TEST_F(CapStarNoteTest, MatchOnATraitOfAnAliasDiagnosticFrames)
+{
+  const char* src =
+    "trait T[Z]\n"
+    "class C[Q: Any #any*] is T[Q!]\n"
+    "  new iso create() => None\n"
+    "primitive P\n"
+    "  fun f[A: C[String iso^] iso](x: A!) =>\n"
+    "    match consume x\n"
+    "    | let y: T[String iso] iso => None\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone",
+    NULL
+  };
+  const char* frame0[] = {
+    "the match type allows for more than one possibility with the same type as "
+    "pattern type, but different capabilities. match type: A iso !",
+    "pattern type: T[String iso] iso",
+    "matching C[String iso^] iso! with T[String iso] iso^ could violate "
+    "capabilities: iso! isn't a subcap of iso^",
+    "the match expression with the inadequate capability is here",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
 class CapStarNameTest : public PassTest
 {};
 

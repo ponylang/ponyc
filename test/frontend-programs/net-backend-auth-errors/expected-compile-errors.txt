@@ -1,0 +1,13 @@
+main.pony:11:20: can't lookup private methods from outside the module
+main.pony:14:21: argument not assignable to parameter
+main.pony:17:31: not enough arguments
+main.pony:20:16: not enough arguments
+main.pony:23:19: not enough arguments
+main.pony:27:20: argument not assignable to parameter
+main.pony:31:34: can't lookup private methods from outside the module
+main.pony:35:35: argument not assignable to parameter
+main.pony:38:20: argument not assignable to parameter
+main.pony:41:20: argument not assignable to parameter
+main.pony:44:20: argument not assignable to parameter
+main.pony:47:20: argument not assignable to parameter
+main.pony:50:22: not enough arguments

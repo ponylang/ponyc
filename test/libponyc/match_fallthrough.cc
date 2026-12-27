@@ -2418,3 +2418,188 @@ TEST_F(MatchFallthroughTest, ElementAfterValuePatternIsNotRequired)
 
   TEST_ERRORS_1(src.c_str(), conflict);
 }
+
+TEST_F(MatchFallthroughTest, ConstraintAndConcreteTypeArgIsoRefAlias)
+{
+  const char* src =
+    "class Wrap[X]\n"
+    "class Box[X]\n"
+    "  var v: U8 = 0\n"
+    "class Holder\n"
+    "  var stash: (Box[Wrap[U8]] ref | None) = None\n"
+    "  fun ref keep(y: Box[Wrap[U8]] ref): Bool =>\n"
+    "    stash = y\n"
+    "    false\n"
+    "  fun ref f[X: Any val, A: Wrap[X]](x: (Box[A] iso | Box[Wrap[U8]] iso)) =>\n"
+    "    match consume x\n"
+    "    | let y: Box[Wrap[U8]] ref if keep(y) => None\n"
+    "    | let z: Box[A] iso => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this case can bind the match operand as Box[A ref] iso, but an earlier "
+    "case can expose it as Box[Wrap[U8 val] ref] ref and fall through; these "
+    "capabilities can't alias one object");
+}
+
+TEST_F(MatchFallthroughTest, IntersectionTypeArgsIsoRefAlias)
+{
+  const char* src =
+    "trait C1\n"
+    "trait C2\n"
+    "class Box[X]\n"
+    "  var v: U8 = 0\n"
+    "class Holder[X: C1, A: C2]\n"
+    "  var stash: (Box[X] ref | None) = None\n"
+    "  fun ref keep(y: Box[X] ref): Bool =>\n"
+    "    stash = y\n"
+    "    false\n"
+    "  fun ref f(x: (Box[X] iso | Box[A] iso)) =>\n"
+    "    match consume x\n"
+    "    | let y: Box[X] ref if keep(y) => None\n"
+    "    | let z: Box[A] iso => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this case can bind the match operand as Box[A ref] iso, but an earlier "
+    "case can expose it as Box[X ref] ref and fall through; these capabilities "
+    "can't alias one object");
+}
+
+TEST_F(MatchFallthroughTest, RecursiveAliasTypeArgIsoRefAlias)
+{
+  const char* src =
+    "class Wrap[X]\n"
+    "type R is (U8 | Wrap[R])\n"
+    "class Cell[A]\n"
+    "  var v: U8 = 0\n"
+    "  fun get(): A ? => error\n"
+    "interface Getter[B]\n"
+    "  fun get(): (U8 | Wrap[B]) ?\n"
+    "class Holder\n"
+    "  var stash: (Cell[R] ref | None) = None\n"
+    "  fun ref keep(y: Any ref): Bool =>\n"
+    "    match y\n"
+    "    | let c: Cell[R] ref => stash = c\n"
+    "    end\n"
+    "    false\n"
+    "  fun ref f[A](x: (Cell[A] iso | Getter[A] iso)) =>\n"
+    "    match consume x\n"
+    "    | let y: Getter[A] ref if keep(y) => None\n"
+    "    | let z: Cell[A] iso => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this case can bind the match operand as Cell[A #any] iso, but an earlier "
+    "case can expose it as Getter[A #any] ref and fall through; these "
+    "capabilities can't alias one object");
+}
+
+TEST_F(MatchFallthroughTest, EphemeralTypeArgInDefinition)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: #any*]\n"
+    "trait T[X: #any*]\n"
+    "  fun ref me(): Any ref\n"
+    "type Iso is C iso^\n"
+    "trait T2[X: #any*] is T[X]\n"
+    "class Eph is T[C iso^]\n"
+    "  fun ref me(): Any ref => this\n"
+    "class Plain is T[C iso]\n"
+    "  fun ref me(): Any ref => this\n"
+    "class Deep is T2[Iso]\n"
+    "  fun ref me(): Any ref => this\n"
+    "class Generic[X] is T2[(Iso | X)]\n"
+    "  fun ref me(): Any ref => this\n"
+    "class Bang[X: #any*] is T[X!]\n"
+    "  fun ref me(): Any ref => this\n"
+    "class NestedBang[X: #any*, Y] is T[(G[X!], Y)]\n"
+    "  fun ref me(): Any ref => this\n"
+    "interface WithEph\n"
+    "  fun g(): G[C iso^]\n"
+    "interface WithArg[X: #any*]\n"
+    "  fun g(): G[X]\n"
+    "class InInterface is T[WithEph]\n"
+    "  fun ref me(): Any ref => this\n"
+    "class Keep\n"
+    "  var kept: (Any ref | None) = None\n"
+    "  fun ref keep(a: Any ref): Bool => kept = a; false\n"
+    "  fun ref in_trait(x: Eph iso) =>\n"
+    "    match consume x\n"
+    "    | let t: T[C iso^] ref if keep(t.me()) => None\n"
+    "    | let k: Eph iso => None\n"
+    "    end\n"
+    "  fun ref without_ephemeral(x: Plain iso) =>\n"
+    "    match consume x\n"
+    "    | let t: T[C iso] ref if keep(t.me()) => None\n"
+    "    | let k: Plain iso => None\n"
+    "    end\n"
+    "  fun ref through_a_trait(x: Deep iso) =>\n"
+    "    match consume x\n"
+    "    | let t: T[C iso^] ref if keep(t.me()) => None\n"
+    "    | let k: Deep iso => None\n"
+    "    end\n"
+    "  fun ref generic_class(x: Generic[U8] iso) =>\n"
+    "    match consume x\n"
+    "    | let t: T[(C iso^ | U8)] ref if keep(t.me()) => None\n"
+    "    | let k: Generic[U8] iso => None\n"
+    "    end\n"
+    "  fun ref aliased(x: Bang[C iso^] iso) =>\n"
+    "    match consume x\n"
+    "    | let t: T[C iso] ref if keep(t.me()) => None\n"
+    "    | let k: Bang[C iso^] iso => None\n"
+    "    end\n"
+    "  fun ref nested_aliased(x: NestedBang[C iso^, U8] iso) =>\n"
+    "    match consume x\n"
+    "    | let t: T[(G[C iso], U8)] ref if keep(t.me()) => None\n"
+    "    | let k: NestedBang[C iso^, U8] iso => None\n"
+    "    end\n"
+    "  fun ref interface_arg(x: InInterface iso) =>\n"
+    "    match consume x\n"
+    "    | let t: T[WithArg[C iso^]] ref if keep(t.me()) => None\n"
+    "    | let k: InInterface iso => None\n"
+    "    end\n"
+    "  fun ref class_first(x: T[C iso^] iso) =>\n"
+    "    match consume x\n"
+    "    | let k: Eph ref if keep(k.me()) => None\n"
+    "    | let t: T[C iso^] iso => None\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this case can bind the match operand as Eph iso, but an earlier case can "
+    "expose it as T[C iso^] ref and fall through; these capabilities can't "
+    "alias one object",
+    "this case can bind the match operand as Plain iso, but an earlier case "
+    "can expose it as T[C iso] ref and fall through; these capabilities can't "
+    "alias one object",
+    "this case can bind the match operand as Deep iso, but an earlier case can "
+    "expose it as T[C iso^] ref and fall through; these capabilities can't "
+    "alias one object",
+    "this case can bind the match operand as Generic[U8 val] iso, but an "
+    "earlier case can expose it as T[(C iso^ | U8 val)] ref and fall through; "
+    "these capabilities can't alias one object",
+    "this case can bind the match operand as Bang[C iso^] iso, but an earlier "
+    "case can expose it as T[C iso] ref and fall through; these capabilities "
+    "can't alias one object",
+    "this case can bind the match operand as NestedBang[C iso^, U8 val] iso, "
+    "but an earlier case can expose it as T[(G[C iso] ref, U8 val)] ref and "
+    "fall through; these capabilities can't alias one object",
+    "this case can bind the match operand as InInterface iso, but an earlier "
+    "case can expose it as T[WithArg[C iso^] ref] ref and fall through; these "
+    "capabilities can't alias one object",
+    "this case can bind the match operand as T[C iso^] iso, but an earlier "
+    "case can expose it as Eph ref and fall through; these capabilities can't "
+    "alias one object",
+    NULL
+  };
+  const char* guard_note = "the earlier case binds it here, and its guard can "
+    "keep it; if the guard only reads it, test it with an if in one case body "
+    "and put the later case's code in the else branch";
+  DO(test_expected_errors(src, "expr", errs));
+  for(size_t i = 0; i < 8; i++)
+  {
+    size_t err_line = 31 + i * 5;
+    DO(check_error_info(i, err_line, 7, guard_note, err_line - 1, 7));
+  }
+}

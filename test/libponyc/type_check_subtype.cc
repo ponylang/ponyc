@@ -3449,10 +3449,20 @@ TEST_F(SubTypeTest, TupleWithBareElementNotSubAny)
 {
   const char* src =
     "primitive P\n"
-    "  fun apply(x: (@{(U32): U32} val, U32 val)) =>\n"
-    "    let x': Any val = consume x";
+    "  fun apply() =>\n"
+    "    let f = @{(x: U32): U32 => x}\n"
+    "    let x': Any val = (f, U32(1))\n";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "(@{(U32): U32} val, U32 val^) is not a subtype of Any val^: the element "
+    "@{(U32): U32} val is not a subtype of Any val^",
+    "@{(U32): U32} val is not a subtype of Any val^: their bareness differ",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
 
@@ -3460,12 +3470,40 @@ TEST_F(SubTypeTest, TupleWithStructElementNotSubAny)
 {
   const char* src =
     "struct S\n"
+    "  var d: U64 = 0\n"
+
+    "actor Sink\n"
+    "  be take(a: Any val) => None\n"
 
     "primitive P\n"
     "  fun apply(x: (S val, U32 val)) =>\n"
-    "    let x': Any val = consume x";
+    "    let x': Any val = consume x\n"
+    "    Sink.take((recover val S end, U64(3)))\n";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    "argument not assignable to parameter",
+    NULL
+  };
+  const char* frame0[] = {
+    "(S val^, U32 val^) is not a subtype of Any val^: the element S val^ is "
+    "not a subtype of Any val^",
+    "S val^ is not a subtype of Any val^: a struct can't be a subtype of an "
+    "interface",
+    NULL
+  };
+  const char* frame1[] = {
+    "argument type is (S val^, U64 val^)",
+    "parameter type requires Any val^",
+    "(S val^, U64 val^) is not a subtype of Any val^: the element S val^ is "
+    "not a subtype of Any val^",
+    "S val^ is not a subtype of Any val^: a struct can't be a subtype of an "
+    "interface",
+    NULL
+  };
+  const char** frames[] = { frame0, frame1, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
 

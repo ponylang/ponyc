@@ -593,12 +593,39 @@ TEST_F(CapSafetyTest, ViewpointHintAbsentForInferredGenericNonThisReturnType)
 
   const char* errs[] = { "right side must be a subtype of left side", NULL };
   const char* frame0[] = {
-    "Item ref is not a subtype of Item iso",
+    "Item ref is not a subtype of Item iso^: ref is not a subcap of iso^",
     NULL
   };
   const char** frames[] = { frame0, NULL };
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, AssignmentErrorGenericMethodCall)
+{
+  const char* src =
+    "class Item\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun id[A](x: A): A => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Item iso = P.id[Item ref](Item)\n"
+    "    let t: Item iso = P.id(Item)\n";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    NULL
+  };
+  const char* frame0[] = {
+    "Item ref is not a subtype of Item iso^: ref is not a subcap of iso^",
+    NULL
+  };
+  const char** frames[] = { frame0, frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(check_error_at(0, 7, 21));
+  DO(check_error_at(1, 8, 21));
 }
 
 TEST_F(CapSafetyTest, ViewpointHintOnGenericMethodCallThroughVal)
