@@ -1,0 +1,4 @@
+equal equal
+different different
+equal equal
+different different

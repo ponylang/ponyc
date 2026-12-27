@@ -859,7 +859,7 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 static bool join_type(pass_opt_t* opt, ast_t* type, ast_t* other)
 {
   ast_t* joined = types_can_combine(type, other, opt) ?
-    type_join(opt, TK_UNIONTYPE, type, other) : NULL;
+    type_join(opt, TK_UNIONTYPE, false, type, other) : NULL;
 
   if(joined == NULL)
     return false;

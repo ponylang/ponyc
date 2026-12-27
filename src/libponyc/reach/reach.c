@@ -6431,7 +6431,7 @@ static ast_t* meet_call_leaf_ex(ast_t* a, ast_t* b, bool prune_prim_actor,
   pass_opt_t* opt = ctx->opt;
   ast_t* a_cap = replace_cap_and_ephemeral(a, cap, eph);
   ast_t* b_cap = replace_cap_and_ephemeral(b, cap, eph);
-  ast_t* r = type_join(opt, TK_ISECTTYPE, a_cap, b_cap);
+  ast_t* r = type_join(opt, TK_ISECTTYPE, false, a_cap, b_cap);
   ast_free_unattached(a_cap);
   ast_free_unattached(b_cap);
 
