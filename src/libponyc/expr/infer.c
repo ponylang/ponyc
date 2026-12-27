@@ -1380,7 +1380,13 @@ static bool evidence_conflicts(evidence_t* a, evidence_t* b, pass_opt_t* opt)
     !guard_equivalent_types_merge_as_written(a->type, b->type, opt);
 }
 
-// What viewpoints_to_wider replaces a viewpoint with.
+// What viewpoints_to_wider replaces a viewpoint with. The bound of a viewpoint
+// has a record of how the viewpoint gave its capability, and passes for that
+// viewpoint. A type argument has one capability, so it has no record: the `A
+// tag` for a `box->A` that can be a box must not pass for a `box->A`. But only
+// the record says that a `box->A` is a `C box` or a `D val` if A is a `C ref`
+// or a `D val`. So the bound with its record is next, for a constraint like
+// `(C box | D val)`.
 typedef enum
 {
   // For a viewpoint that varies, the consumed viewpoint with `val` where it
@@ -1388,8 +1394,10 @@ typedef enum
   // val where the upper bound is a tag. For others, the upper bound of the
   // consumed viewpoint.
   WIDER_SETTLED,
+  WIDER_SETTLED_RECORD,
   // The upper bound of the viewpoint.
   WIDER_BOUND,
+  WIDER_BOUND_RECORD,
   WIDER_COUNT
 } wider_t;
 
@@ -2059,21 +2067,68 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
   return NULL;
 }
 
+// Whether each member of `constraint` has one capability. A viewpoint gives a
+// capability for each one that `#any` stands for, and its bound has only one.
+// With `follow`, this looks through aliases. It doesn't do that in a tuple,
+// because an alias can lead back to itself through one.
+static bool members_have_one_cap(ast_t* constraint, bool follow)
+{
+  if(constraint == NULL)
+    return false;
+
+  switch(ast_id(constraint))
+  {
+    case TK_NOMINAL:
+      return !is_cap_set(type_cap(constraint));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      follow = follow && (ast_id(constraint) != TK_TUPLETYPE);
+
+      for(ast_t* child = ast_child(constraint); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!members_have_one_cap(child, follow))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      if(!follow)
+        return false;
+
+      ast_t* unfolded = typealias_unfold(constraint);
+      bool one = members_have_one_cap(unfolded, true);
+      ast_free_unattached(unfolded);
+      return one;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
 // The viewpoint `arrow` replaced as `wider` says, without the `^` that a
 // consumed viewpoint can have. NULL if there is no such type.
 static ast_t* wider_viewpoint(ast_t* arrow, wider_t wider, ast_t* pos,
   pass_opt_t* opt)
 {
-  ast_t* view = (wider == WIDER_BOUND) ? ast_dup(arrow) :
-    consume_type(arrow, TK_NONE, false, NULL, opt);
+  bool consumed = (wider == WIDER_SETTLED) || (wider == WIDER_SETTLED_RECORD);
+  bool record = (wider == WIDER_SETTLED_RECORD) ||
+    (wider == WIDER_BOUND_RECORD);
+  ast_t* view = consumed ? consume_type(arrow, TK_NONE, false, NULL, opt) :
+    ast_dup(arrow);
 
   if(view == NULL)
     return NULL;
 
   ast_t* result;
 
-  if((wider != WIDER_BOUND) && (ast_id(view) == TK_ARROW) &&
-    viewpoint_varies(view, opt))
+  if(consumed && (ast_id(view) == TK_ARROW) && viewpoint_varies(view, opt))
   {
     bool changed;
     result = viewpoint_settle(view, false, &changed, opt);
@@ -2083,12 +2138,12 @@ static ast_t* wider_viewpoint(ast_t* arrow, wider_t wider, ast_t* pos,
 
   ast_free_unattached(view);
 
-  // The type argument is written without a `^`. A bound has a record of how the
-  // viewpoint gave its capability, and stands for each capability that the
-  // viewpoint can give. A type argument has one capability, so remove the
-  // record.
+  // The type argument is written without a `^`. The record of a class type or
+  // of an ephemeral type is never needed.
   if((result != NULL) && ((ast_id(result) == TK_NOMINAL) ||
-    (ast_id(result) == TK_TYPEPARAMREF)))
+    ((ast_id(result) == TK_TYPEPARAMREF) &&
+    (!record || (type_eph(result) == TK_EPHEMERAL) ||
+    !members_have_one_cap(typeparam_constraint(result), true)))))
   {
     ast_t* plain = widen_cap_to(result, type_cap(result), pos, opt);
     ast_free_unattached(result);
