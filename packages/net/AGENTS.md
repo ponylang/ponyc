@@ -12,7 +12,7 @@ A client connect subscribes one socket per resolved address at once (Happy Eyeba
 
 ## Traps
 
-- If the actor that owns a `UDPSocket` or `ConnectedUDPSocket` handles `dispose()` before `_finish_initialization()`, the socket must stay closed and skip the bind.
+- **In `_finish_initialization()`, start a socket only if it hasn't started, hasn't been closed, and isn't a `none()` placeholder.** Each new socket sends this message to its actor, and the actor applies it to the socket it has when the message arrives. That can be a different socket from the one that sent it. Without the check for a closed socket, a `TCPListener` listened after `dispose()` and the program never ended. Without the check for a started one, a replacement socket opened twice and leaked the first descriptor. See [#9083](https://github.com/ponylang/ponyc/issues/9083).
 
 - **One read loop; keep `_on_received` out of `_ssl_poll()`.** An earlier design had `_ssl_poll()` deliver application data from a second loop of its own, so mute and the liveness check had to be written twice. Both shipped as bugs before the second copy existed.
 

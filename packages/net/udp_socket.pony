@@ -448,8 +448,12 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
     end
 
   fun ref _finish_initialization() =>
+    // Each new socket sends this message to its actor, so the message can come
+    // from a socket that this one replaced. This one can also have closed.
     match _state
-    | let _: _UDPClosed[UDP] => return
+    | let _: _UDPNone[UDP] => None
+    else
+      return
     end
 
     match \exhaustive\ _ler
@@ -465,7 +469,8 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
         ler._on_bind_failure()
       end
     | None =>
-      _Unreachable()
+      // The actor replaced its socket with a placeholder.
+      None
     end
 
   //
