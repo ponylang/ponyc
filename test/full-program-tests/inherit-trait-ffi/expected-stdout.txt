@@ -1,0 +1,7 @@
+trait-ffi-addressof-method-of-this: abc cba
+trait-ffi-in-default-argument: 5 5 7
+trait-ffi-in-default-method: 5 5 6 6
+trait-ffi-in-lambda-in-default-method: 5
+trait-ffi-in-object-literal: 5
+trait-ffi-in-object-literal-field-initializer: 5
+trait-ffi-in-default-behaviour: 5

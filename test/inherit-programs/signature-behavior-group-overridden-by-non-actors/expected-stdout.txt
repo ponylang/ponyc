@@ -1,9 +1,0 @@
-class
-class8
-middle
-struct
-class
-class8
-literal
-middle
-trait8

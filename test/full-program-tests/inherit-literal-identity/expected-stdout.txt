@@ -1,0 +1,29 @@
+literal-identity-capture-free-literal-each-depth-class-first: true true
+literal-identity-capture-free-literal-each-depth-trait-first: true true
+literal-identity-capture-free-literal-same-from-val-method: true true true true
+literal-identity-capture-free-trait-literal-same-at-every-depth: true true true true
+literal-identity-default-argument-literal-same-via-class-and-trait: true true
+literal-identity-default-argument-literal-shared-by-implementers: true true
+literal-identity-default-literal-same-across-generic-callers: true true
+literal-identity-generic-trait-literal-shared-same-type-arg: true true
+literal-identity-lambda-in-generic-method-same-for-all-type-args: true true
+literal-identity-lambda-in-iftype-branches-first-class-can-run: 2 3
+literal-identity-lambda-in-iftype-branches-first-class-cannot-run: 2 3
+literal-identity-lambda-naming-trait-type-parameter-is-generic: 144 400
+literal-identity-lambda-typed-by-argument-shared-by-implementers: true true
+literal-identity-lambda-typed-by-result-shared-by-implementers: true true true
+literal-identity-lambda-with-implicit-capture-new-object-per-call: 11 21
+literal-identity-literal-from-intersection-literal-same-per-class: true
+literal-identity-literal-via-intersection-literal-class-first: true
+literal-identity-mutual-trait-literals-same-at-each-depth: true true
+literal-identity-mutual-trait-literals-t1-implementer-first: true true
+literal-identity-mutual-trait-literals-t2-implementer-first: true true
+literal-identity-object-literal-matches-on-class-type-param: match no
+literal-identity-trait-lambda-bound-to-local-shared: true true
+literal-identity-trait-lambda-in-array-literal-shared: true true
+literal-identity-trait-lambda-in-tuple-shared: true true
+literal-identity-trait-lambda-returned-directly-shared: true true
+literal-identity-trait-literal-from-method-declared-later: B true true true
+literal-identity-trait-literal-iftype-on-method-type-argument: o u8 u8
+literal-identity-trait-literal-uses-method-type-argument-value: String:s other:1094795585
+literal-identity-trait-literals-same-type-b-declared-before-a: B true true true
