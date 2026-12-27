@@ -5918,11 +5918,6 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
 
       int n = cap_members(type_cap(type), type_eph(type), members);
 
-      // A name that isn't resolved yet can have no capability, and then what it
-      // can be isn't known.
-      if(n == 0)
-        return false;
-
       for(int i = 0; i < n; i++)
       {
         if((members[i].cap == TK_REF) && is_this_never_ref(type))
@@ -5974,8 +5969,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
 
 // Whether an arrow's recorded steps leave every capability that the arrow
 // without them can have unchanged. `mode` says which capabilities those are.
-// False when they aren't known, such as for an arrow with a name that isn't
-// resolved yet.
+// False when they can't be listed.
 static bool arrow_mods_are_identity(ast_t* arrow, possible_caps_mode_t mode,
   pass_opt_t* opt)
 {
