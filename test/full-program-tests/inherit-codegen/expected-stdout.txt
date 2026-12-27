@@ -1,0 +1,20 @@
+codegen-match-on-narrowed-call-result-reached-with-other-capability: 7 7 7
+codegen-match-on-call-returning-class-reached-with-other-capability: foo foo
+codegen-match-on-narrowed-call-result: 1 union 1 1 0 none e 9 big union 1
+signature-inherited-loop-calls-class-get-with-narrower-result: 1060360335704
+default-argument-names-own-method-in-match-or-addressof: match true addressof 1
+signature-behavior-group-overridden-by-non-actors: class
+signature-behavior-group-overridden-by-non-actors: class8
+signature-behavior-group-overridden-by-non-actors: middle
+signature-behavior-group-overridden-by-non-actors: struct
+signature-behavior-group-overridden-by-non-actors: class
+signature-behavior-group-overridden-by-non-actors: class8
+signature-behavior-group-overridden-by-non-actors: literal
+signature-behavior-group-overridden-by-non-actors: middle
+signature-struct-chain-with-type-arguments-as-receiver-accepted: k
+signature-struct-chain-with-type-arguments-called-on-accepted: h
+signature-struct-inherits-trait-default-body: t
+signature-struct-this-used-as-receiver-accepted: n gtrue h | n gtrue h
+signature-struct-using-this-as-receiver: s s true false true true true true
+codegen-for-loop-over-this: 10 10 113 10 6 3 5 14
+signature-behavior-group-overridden-by-non-actors: trait8

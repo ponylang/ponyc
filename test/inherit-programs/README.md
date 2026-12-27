@@ -70,10 +70,6 @@ literals.
   annotations such as `\nomutate\`. The programs compile without `--mutate`,
   so they check that the annotations don't change which body or class a type
   gets; the `mutation-*` ctests compile with `--mutate`.
-- `codegen-`: the code generated for inherited method bodies: a `match` on a
-  call whose method returns a narrower machine word or tuple than the trait
-  declares; the programs check that each match takes the case its patterns
-  give.
 
 ## Lint
 
