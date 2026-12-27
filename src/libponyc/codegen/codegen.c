@@ -1376,6 +1376,9 @@ bool codegen_gen_test(compile_t* c, ast_t* program, pass_opt_t* opt,
   if(opt->limit == PASS_PAINT)
     return true;
 
+  if(!gen_by_value_thunks(c))
+    return false;
+
   if(opt->mutate)
   {
     mutate_init(&c->mutate);

@@ -8911,3 +8911,57 @@ TEST_F(CodegenOptimisationTest, CpuidHasSideEffects)
   EXPECT_TRUE(code->hasSideEffects());
 }
 #endif
+
+
+TEST_F(CodegenOptimisationTest, PartialConstructorErrorVerifiesLLVMIR)
+{
+  // Regression for #4475: error-flag returns in partial constructors must
+  // produce valid LLVM IR with no instructions after a terminator.
+  const char* const cases[] = {
+    "class Foo\n"
+    "  new create(a: U32) ? =>\n"
+    "    error\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try let f = Foo(1)? end\n",
+
+    "class Foo\n"
+    "  new create(a: U64) ? =>\n"
+    "    if a > 10 then error end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try let f = Foo(1)? end\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+    DO(optimise());
+  }
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackEmptyTypedArrayIterator)
+{
+  // Regression for #4059: HeapToStack optimization on an empty typed array
+  // literal's iterator must not crash or produce invalid IR.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: HtmlNode = P\n"
+    "    p.apply()\n"
+    "class P is HtmlNode\n"
+    "  fun apply(): None =>\n"
+    "    for f in [as HtmlNode:].values() do\n"
+    "      None\n"
+    "    end\n"
+    "interface HtmlNode\n"
+    "  fun apply(): None\n";
+
+  set_builtin(nullptr);
+  DO(post_link(src, [](llvm::Module&, Lto) {}, RootCopies::made,
+    Modules::all));
+}

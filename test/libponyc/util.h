@@ -123,6 +123,10 @@ protected:
   void test_expected_error_with_frame(const char* src, const char* pass,
     const char* error, const char* frame);
 
+  // Checks that the stored errors match the NULL-terminated expected
+  // substrings.
+  void check_expected_errors(const char** expected_errors);
+
   // Checks the position of the error at `index` in the list.
   void check_error_at(size_t index, size_t line, size_t pos);
 

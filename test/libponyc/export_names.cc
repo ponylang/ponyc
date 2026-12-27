@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <ast/stringtab.h>
 #include <codegen/genexport.h>
+#include <pkg/package.h>
 
 #include <filesystem>
 #include <fstream>
@@ -95,6 +97,19 @@ protected:
       DO(write_file(path + "/" + file.first, file.second));
 
     add_module_path(package, path.c_str());
+  }
+
+  // Loads the program package from disk so ponyc compiles its own C files
+  // through the C pass, then checks that it fails with `errs`.
+  void test_program_files_errors(
+    const std::map<std::string, std::string>& files, const char** errs)
+  {
+    DO(add_files("prog", files));
+    add_module("builtin", default_builtin());
+    ASSERT_TRUE(limit_passes(&opt, "c"));
+    program = program_load(stringtab(opt.strtab, "prog"), &opt);
+    ASSERT_EQ((ast_t*)NULL, program);
+    DO(check_expected_errors(errs));
   }
 
   bool has_header(const std::string& name)
@@ -2096,4 +2111,174 @@ TEST_F(ExportNamesTest, MethodsNearlyNamedLikeTheOneTheRuntimeCalls)
 
   TEST_COMPILE(src);
   EXPECT_TRUE(has_header("prog_export.h"));
+}
+
+
+TEST_F(ExportNamesTest, NullablePointerHasNoExportableMethods)
+{
+  const char* src =
+    "struct Point\n"
+    "  var x: U8 = 0\n"
+
+    "type \\c_api\\ MaybePoint is NullablePointer[Point]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  set_builtin(nullptr);
+  TEST_ERRORS_1(src, "exported type 'MaybePoint' has no exportable methods");
+  DO(check_error_at(0, 3, 1));
+}
+
+
+TEST_F(ExportNamesTest, UsedPackageExportDeclaredAgainInProgramCFile)
+{
+  add_module("lib",
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): I32 => 1\n");
+
+  const char* errs[] = {
+    DECLARED_AGAIN("p_lib_Calc_go", "shim.c"),
+    NULL
+  };
+
+  DO(test_program_files_errors({
+    {"main.pony",
+      "use \"lib\"\n"
+      "use @from_c[I32]()\n"
+      "primitive \\c_api\\ Own\n"
+      "  fun f(): I32 => 1\n"
+      "actor Main\n"
+      "  new create(env: Env) => @from_c()\n"},
+    {"shim.c",
+      "#include \"export.h\"\n"
+      "#include \"p_lib_export.h\"\n"
+      "\n"
+      "int32_t Own_f(void);\n"
+      "int32_t p_lib_Calc_go(void);\n"
+      "\n"
+      "int32_t from_c(void) { return Own_f() + p_lib_Calc_go(); }\n"}
+  }, errs));
+
+  DO(check_error_in(0, "shim.c", 5, 9));
+  DO(check_info_count(0, 3));
+  DO(check_info_at(0,
+    "use the two functions in different C files, or in Pony, use the package "
+    "by a different name, which changes the names of its header and functions "
+    "in C", 5, 9));
+  DO(check_info_at(0, "if this is meant to be the method, remove this "
+    "declaration", 5, 9));
+}
+
+
+TEST_F(ExportNamesTest, PrivateCFunctionsInProgramClashingWithOwnExports)
+{
+  const char* errs[] = {
+    DECLARED_AGAIN("Lib_inline", "inline.c"),
+    DECLARED_AGAIN("Lib_internal", "internal.c"),
+    SAME_SYMBOL("private_label", "label.c"),
+    SAME_SYMBOL("private_same_label", "same_label.c"),
+    DECLARED_AGAIN("Lib_static", "static.c"),
+    NULL
+  };
+
+  DO(test_program_files_errors({
+    {"main.pony",
+      "use @from_inline[I32]()\n"
+      "use @from_internal[I32]()\n"
+      "use @from_label[I32]()\n"
+      "use @from_same_label[I32]()\n"
+      "use @from_static[I32]()\n"
+      "primitive \\c_api\\ Lib\n"
+      "  fun inline(): I32 => 0\n"
+      "  fun internal(): I32 => 0\n"
+      "  fun label(): I32 => 0\n"
+      "  fun same_label(): I32 => 0\n"
+      "  fun static(): I32 => 0\n"
+      "  fun definition(): I32 => 0\n"
+      "  fun c99(): I32 => 0\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    @from_inline()\n"
+      "    @from_internal()\n"
+      "    @from_label()\n"
+      "    @from_same_label()\n"
+      "    @from_static()\n"},
+    {"definition.c",
+      "#include \"export.h\"\n"
+      "int32_t Lib_definition(void) { return 7; }\n"
+      "inline int32_t Lib_c99(void) { return 7; }\n"},
+    {"inline.c",
+      "#include <stdint.h>\n"
+      "extern inline __attribute__((gnu_inline))\n"
+      "int32_t Lib_inline(void) { return 7; }\n"
+      "#include \"export.h\"\n"
+      "int32_t from_inline(void) { return Lib_inline(); }\n"},
+    {"internal.c",
+      "#include <stdint.h>\n"
+      "__attribute__((internal_linkage))\n"
+      "int32_t Lib_internal(void) { return 7; }\n"
+      "#include \"export.h\"\n"
+      "int32_t from_internal(void) { return Lib_internal(); }\n"},
+    {"label.c",
+      "#include \"export.h\"\n"
+      "#define STRING2(x) #x\n"
+      "#define STRING(x) STRING2(x)\n"
+      "static int32_t private_label(void)\n"
+      "  __asm__(STRING(__USER_LABEL_PREFIX__) \"Lib_label\");\n"
+      "static int32_t private_label(void) { return 7; }\n"
+      "int32_t from_label(void) { return Lib_label() + private_label(); }\n"},
+    {"same_label.c",
+      "#include <stdint.h>\n"
+      "#define STRING2(x) #x\n"
+      "#define STRING(x) STRING2(x)\n"
+      "int32_t Lib_same_label(void)\n"
+      "  __asm__(STRING(__USER_LABEL_PREFIX__) \"Lib_same_label\");\n"
+      "#include \"export.h\"\n"
+      "static int32_t private_same_label(void)\n"
+      "  __asm__(STRING(__USER_LABEL_PREFIX__) \"Lib_same_label\");\n"
+      "static int32_t private_same_label(void) { return 7; }\n"
+      "int32_t from_same_label(void)\n"
+      "{\n"
+      "  return Lib_same_label() + private_same_label();\n"
+      "}\n"},
+    {"static.c",
+      "#include <stdint.h>\n"
+      "static inline\n"
+      "int32_t Lib_static(void) { return 7; }\n"
+      "#include \"export.h\"\n"
+      "int32_t from_static(void) { return Lib_static(); }\n"}
+  }, errs));
+
+  const char* rename_own =
+    "in Pony, give the \\c_api\\ type, its type alias or the method a "
+    "different name";
+  const char* remove_decl =
+    "if this is meant to be the method, remove this declaration";
+  const char* change_label =
+    "give this a different label, or in Pony, give the \\c_api\\ type, its "
+    "type alias or the method a different name";
+
+  DO(check_error_in(0, "inline.c", 3, 9));
+  DO(check_info_count(0, 3));
+  DO(check_info_at(0, rename_own, 3, 9));
+  DO(check_info_at(0, remove_decl, 3, 9));
+
+  DO(check_error_in(1, "internal.c", 3, 9));
+  DO(check_info_count(1, 3));
+  DO(check_info_at(1, rename_own, 3, 9));
+  DO(check_info_at(1, remove_decl, 3, 9));
+
+  DO(check_error_in(2, "label.c", 4, 16));
+  DO(check_info_count(2, 2));
+  DO(check_info_at(2, change_label, 4, 16));
+
+  DO(check_error_in(3, "same_label.c", 7, 16));
+  DO(check_info_count(3, 2));
+  DO(check_info_at(3, change_label, 7, 16));
+
+  DO(check_error_in(4, "static.c", 3, 9));
+  DO(check_info_count(4, 3));
+  DO(check_info_at(4, rename_own, 3, 9));
+  DO(check_info_at(4, remove_decl, 3, 9));
 }

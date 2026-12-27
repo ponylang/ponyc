@@ -658,3 +658,67 @@ TEST_F(AnnotationsTest, AnnotateTypesAndMethods)
     TEST_COMPILE(src, "verify");
   }
 }
+
+TEST_F(AnnotationsTest, CompoundExpressionsAndStandardLocations)
+{
+  const char* const cases[] = {
+    "class C\n"
+    "  fun apply() =>\n"
+    "    let foo = true\n"
+    "    let bar = true\n"
+    "    let x = true\n"
+    "    if \\a, b\\ foo then\n"
+    "      None\n"
+    "    elseif \\a, b\\ bar then\n"
+    "      None\n"
+    "    else \\a, b\\\n"
+    "      None\n"
+    "    end\n"
+    "    ifdef \\a, b\\ \"foo\" then\n"
+    "      None\n"
+    "    elseif \\a, b\\ \"bar\" then\n"
+    "      None\n"
+    "    else \\a, b\\\n"
+    "      None\n"
+    "    end\n"
+    "    while \\a, b\\ foo do\n"
+    "      None\n"
+    "    else \\a, b\\\n"
+    "      None\n"
+    "    end\n"
+    "    repeat \\a, b\\\n"
+    "      if bar then continue end\n"
+    "    until \\a, b\\ foo else \\a, b\\\n"
+    "      None\n"
+    "    end\n"
+    "    match \\a, b\\ x\n"
+    "    | \\a, b\\ foo => None\n"
+    "    else \\a, b\\\n"
+    "      None\n"
+    "    end\n"
+    "    try \\a, b\\\n"
+    "      error\n"
+    "    else \\a, b\\\n"
+    "      None\n"
+    "    then \\a, b\\\n"
+    "      None\n"
+    "    end\n"
+    "    recover \\a, b\\ foo end\n",
+
+    "struct \\packed\\ Foo\n"
+    "  fun foo() =>\n"
+    "    let bar = true\n"
+    "    if \\likely\\ bar then None end\n"
+    "    while \\unlikely\\ bar do None end\n"
+    "    repeat None until \\likely\\ bar end\n"
+    "    match bar | \\unlikely\\ bar => None end\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src, "verify");
+  }
+}

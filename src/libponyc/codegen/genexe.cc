@@ -3640,7 +3640,7 @@ static bool same_by_value(compile_t* c, ast_t* decl, ast_t* other)
 // Generates a C function for each `\by_value\` declaration that a call uses.
 // Pony passes a struct as a pointer, and the C function passes the struct
 // itself.
-static bool generate_by_value_thunks(compile_t* c)
+bool gen_by_value_thunks(compile_t* c)
 {
   errors_t* errors = c->opt->check.errors;
   bool ok = true;
@@ -3979,7 +3979,7 @@ bool genexe(compile_t* c, ast_t* program)
     return true;
   }
 
-  if(!generate_by_value_thunks(c))
+  if(!gen_by_value_thunks(c))
   {
     ast_free(main_ast);
     ast_free(env_ast);

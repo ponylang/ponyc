@@ -13056,3 +13056,22 @@ TEST_F(BadPonyTest, ErrorInExhaustiveMatchPatternIsTheOnlyError)
 
   TEST_ERRORS_1(src, "couldn't find 'oot' in 'Foo'");
 }
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsBuiltinCalls)
+{
+  // Call cycles in builtin number operators / recursive primitives (#6808) and
+  // private constructors reached through F64.sqrt() (#6821) must verify.
+  const char* src =
+    "primitive Countdown\n"
+    "  fun apply(n: U32): U32 =>\n"
+    "    if n == 0 then 0 else apply(n - 1) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    rto.ponynoyield = U32(1) == 1\n"
+    "    rto.ponymaxthreads = Countdown(U32(3).min(2)) + 1\n"
+    "    F64(4).sqrt()\n";
+
+  set_builtin(nullptr);
+  DO(test_compile(src, "verify"));
+}
