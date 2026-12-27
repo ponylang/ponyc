@@ -235,16 +235,16 @@ TEST_F(CreateFileTest, ReplacesFileWithDirectory)
 }
 
 #ifdef PLATFORM_IS_POSIX_BASED
-// Both / and /usr belong to root, which isn't usually the user of the tests.
+// Both / and /usr usually belong to root, and the user of the tests usually
+// isn't root. The sandbox of a Nix build has no /usr.
 TEST_F(CreateFileTest, KeepsDirectoryOfTheOwnerOfItsParent)
 {
   struct stat root;
   struct stat usr;
   ASSERT_EQ(0, stat("/", &root));
-  ASSERT_EQ(0, lstat("/usr", &usr));
 
-  if((geteuid() == usr.st_uid) || (root.st_uid != usr.st_uid) ||
-    !S_ISDIR(usr.st_mode))
+  if((lstat("/usr", &usr) != 0) || (geteuid() == usr.st_uid) ||
+    (root.st_uid != usr.st_uid) || !S_ISDIR(usr.st_mode))
     GTEST_SKIP() << "/usr isn't a directory of another user who has / too";
 
   EXPECT_TRUE(ponyint_create_dir("/usr"));
