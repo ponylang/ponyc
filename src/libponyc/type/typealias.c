@@ -594,40 +594,147 @@ bool is_lambda_type_def(ast_t* def)
     (ast_name(ast_child(def))[0] == '$');
 }
 
-static size_t reached_hash(ast_t* def)
+// An alias or a lambda type that find_recursive has got to.
+typedef struct def_node_t
 {
-  return ponyint_hash_ptr(def);
+  ast_t* def;
+
+  // Tarjan's algorithm: the order in which the search got here, and the lowest
+  // one on the stack that this leads back to.
+  size_t index;
+  size_t low;
+  bool on_stack;
+
+  // Whether the body names this definition itself.
+  bool names_itself;
+
+  // The definitions that the body names and the search hasn't looked at.
+  astlist_t* next;
+
+  // The definition from which the search got here.
+  struct def_node_t* from;
+
+  struct def_node_t* below;
+} def_node_t;
+
+static size_t def_node_hash(def_node_t* node)
+{
+  return ponyint_hash_ptr(node->def);
 }
 
-static bool reached_cmp(ast_t* a, ast_t* b)
+static bool def_node_cmp(def_node_t* a, def_node_t* b)
 {
-  return a == b;
+  return a->def == b->def;
 }
 
-// A set of definitions, which the program owns.
-DECLARE_HASHMAP(reached_defs, reached_defs_t, ast_t);
-DEFINE_HASHMAP(reached_defs, reached_defs_t, ast_t, reached_hash, reached_cmp,
-  NULL);
-
-// Add the type aliases and lambda types that `node` names to `reached`, and the
-// new ones to `work`.
-static void reach_defs(ast_t* node, reached_defs_t* reached, astlist_t** work)
+static void def_node_free(def_node_t* node)
 {
-  if((ast_id(node) == TK_TYPEALIASREF) || (ast_id(node) == TK_NOMINAL))
-  {
-    ast_t* def = (ast_t*)ast_data(node);
-    size_t index = HASHMAP_UNKNOWN;
+  astlist_free(node->next);
+  POOL_FREE(def_node_t, node);
+}
 
-    if(((ast_id(node) == TK_TYPEALIASREF) || is_lambda_type_def(def)) &&
-      (reached_defs_get(reached, def, &index) == NULL))
-    {
-      reached_defs_put(reached, def);
-      *work = astlist_push(*work, def);
-    }
-  }
+DECLARE_HASHMAP(def_nodes, def_nodes_t, def_node_t);
+DEFINE_HASHMAP(def_nodes, def_nodes_t, def_node_t, def_node_hash, def_node_cmp,
+  def_node_free);
+
+// Add the type aliases and lambda types that `node` names to `defs`.
+static void named_defs(ast_t* node, astlist_t** defs)
+{
+  ast_t* def = (ast_t*)ast_data(node);
+
+  if((ast_id(node) == TK_TYPEALIASREF) ||
+    ((ast_id(node) == TK_NOMINAL) && is_lambda_type_def(def)))
+    *defs = astlist_push(*defs, def);
 
   for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
-    reach_defs(child, reached, work);
+    named_defs(child, defs);
+}
+
+static def_node_t* def_node_push(def_nodes_t* nodes, def_node_t** stack,
+  ast_t* def, def_node_t* from)
+{
+  def_node_t* node = POOL_ALLOC(def_node_t);
+  node->def = def;
+  node->index = def_nodes_size(nodes);
+  node->low = node->index;
+  node->on_stack = true;
+  node->names_itself = false;
+  node->next = NULL;
+  node->from = from;
+  node->below = *stack;
+  // The body of an alias, or the members of a lambda type's interface. The
+  // interface also has a copy of the type parameters around the lambda type,
+  // and their constraints aren't part of an alias's body.
+  named_defs(ast_childidx(def, (ast_id(def) == TK_TYPE) ? 3 : 4), &node->next);
+  def_nodes_put(nodes, node);
+  *stack = node;
+  return node;
+}
+
+// Whether the alias `def` leads back to itself. Definitions lead back to
+// themselves if they lead to each other, or if they name themselves. The search
+// finds that for each alias it gets to, and records it. So asking for every
+// alias of a long chain doesn't search the chain again for each.
+static bool find_recursive(ast_t* def)
+{
+  // Until the names in all aliases are resolved, the search can miss some.
+  bool record_all = program_aliases_checked(def);
+  bool recursive = false;
+  def_nodes_t nodes;
+  def_nodes_init(&nodes, 8);
+  def_node_t* stack = NULL;
+  def_node_t* node = def_node_push(&nodes, &stack, def, NULL);
+
+  while(node != NULL)
+  {
+    if(node->next != NULL)
+    {
+      def_node_t key;
+      node->next = astlist_pop(node->next, &key.def);
+      size_t index = HASHMAP_UNKNOWN;
+      def_node_t* found = def_nodes_get(&nodes, &key, &index);
+      bool answer;
+
+      if(found == node)
+        node->names_itself = true;
+      else if((found != NULL) && found->on_stack && (found->index < node->low))
+        node->low = found->index;
+      // An alias with an answer doesn't lead back to one without.
+      else if((found == NULL) && ((ast_id(key.def) != TK_TYPE) ||
+        !program_alias_answer(key.def, ALIAS_IS_RECURSIVE, &answer)))
+        node = def_node_push(&nodes, &stack, key.def, node);
+
+      continue;
+    }
+
+    if(node->low == node->index)
+    {
+      bool group = (stack != node) || node->names_itself;
+      def_node_t* member;
+
+      do
+      {
+        member = stack;
+        stack = member->below;
+        member->on_stack = false;
+
+        if(member->def == def)
+          recursive = group;
+
+        if((ast_id(member->def) == TK_TYPE) &&
+          (record_all || (member->def == def)))
+          program_set_alias_answer(member->def, ALIAS_IS_RECURSIVE, group);
+      } while(member != node);
+    }
+
+    if((node->from != NULL) && (node->low < node->from->low))
+      node->from->low = node->low;
+
+    node = node->from;
+  }
+
+  def_nodes_destroy(&nodes);
+  return recursive;
 }
 
 bool typealias_is_recursive(ast_t* def)
@@ -638,30 +745,7 @@ bool typealias_is_recursive(ast_t* def)
   if(program_alias_answer(def, ALIAS_IS_RECURSIVE, &recursive))
     return recursive;
 
-  reached_defs_t reached;
-  reached_defs_init(&reached, 8);
-  astlist_t* work = NULL;
-  size_t index = HASHMAP_UNKNOWN;
-  reach_defs(ast_childidx(def, 3), &reached, &work);
-
-  while((work != NULL) && (reached_defs_get(&reached, def, &index) == NULL))
-  {
-    ast_t* next;
-    work = astlist_pop(work, &next);
-    // The body of an alias, or the members of a lambda type's interface. The
-    // interface also has a copy of the type parameters around the lambda type,
-    // and their constraints aren't part of an alias's body.
-    reach_defs(ast_childidx(next, (ast_id(next) == TK_TYPE) ? 3 : 4),
-      &reached, &work);
-    index = HASHMAP_UNKNOWN;
-  }
-
-  index = HASHMAP_UNKNOWN;
-  recursive = reached_defs_get(&reached, def, &index) != NULL;
-  astlist_free(work);
-  reached_defs_destroy(&reached);
-  program_set_alias_answer(def, ALIAS_IS_RECURSIVE, recursive);
-  return recursive;
+  return find_recursive(def);
 }
 
 // Whether an unfold that keeps recursive aliases stops at `type`.

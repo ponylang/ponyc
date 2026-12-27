@@ -1312,6 +1312,26 @@ TEST_F(TypeParamsTest, DefaultWithLongAliasChain)
   TEST_COMPILE(src.c_str());
 }
 
+TEST_F(TypeParamsTest, DefaultWithLongAliasChainToRecursiveAlias)
+{
+  // Asking for each alias of the chain whether it's recursive has to be fast.
+  const size_t chain_len = 50000;
+  std::string last = "A" + std::to_string(chain_len);
+  std::string src =
+    "class C\n"
+    "  fun f(a: P[A0]): P[A0, Array[box->A0]] => a\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n";
+
+  for(size_t i = 0; i < chain_len; i++)
+  {
+    src += "type A" + std::to_string(i) + " is A" + std::to_string(i + 1) +
+      "\n";
+  }
+
+  src += "type " + last + " is (None | Array[" + last + "])\n";
+  TEST_COMPILE(src.c_str());
+}
+
 TEST_F(TypeParamsTest, DefaultRefersToEarlierParam_IterIssue3540)
 {
   // The original program from issue #3540.
