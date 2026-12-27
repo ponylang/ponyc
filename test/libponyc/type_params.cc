@@ -4953,10 +4953,12 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
       assign},
     {"fun f[A: (C ref | C iso | C tag)](s: C val): None =>\n"
       "    iftype A <: (C #send | C tag) then let a: A = s end", assign},
-    // B can't be a C trn here, but ponyc doesn't know that.
-    {"fun f[A: (C trn | C ref), B: A!](): None =>\n"
-      "    iftype B <: C trn then\n"
-      "      let h: (H[box->A!, B!] | None) = None\n"
+    // The A! of a C trn^ is a C trn, and B can be that.
+    {"fun f[A: C #any*, B: A!](): None =>\n"
+      "    iftype A <: (C trn^ | C ref) then\n"
+      "      iftype B <: C trn then\n"
+      "        let h: (H[box->A!, B!] | None) = None\n"
+      "      end\n"
       "    end", outside},
     // A! is a C tag when A is C iso.
     {"fun f[A: C iso](): None =>\n"

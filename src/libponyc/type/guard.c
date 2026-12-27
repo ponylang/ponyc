@@ -5427,12 +5427,81 @@ guard_property_t guard_check_possible_types(
   return check_possible(check, &todo, NULL, NULL, opt);
 }
 
+// Remove the clauses that say nothing about `params`: the ones that name none
+// of them, and none of the type parameters that other clauses or constraints
+// connect to them. `tps` is as in parts_rule_each_other_out.
+static void keep_connected_clauses(guard_parts_t* parts, ast_vec_t* params,
+  ast_t* tps)
+{
+  ast_vec_t connected;
+  ast_vec_init(&connected);
+
+  for(size_t i = 0; i < params->count; i++)
+    ast_vec_push(&connected, params->items[i]);
+
+  size_t before;
+
+  do
+  {
+    before = connected.count;
+    collect_related_typeparams(&connected);
+
+    // The constraint of a method's type parameter can name one of the type's,
+    // and collect_related_typeparams looks only beside that one.
+    for(ast_t* tp = (tps != NULL) ? ast_child(tps) : NULL; tp != NULL;
+      tp = ast_sibling(tp))
+    {
+      if(!has_typeparam(&connected, tp) &&
+        names_typeparam(ast_childidx(tp, 1), &connected))
+      {
+        ast_vec_push(&connected, tp);
+        collect_typeparams(ast_childidx(tp, 1), &connected);
+      }
+    }
+
+    for(size_t i = 0; i < parts->subs.count; i++)
+    {
+      if(names_typeparam(parts->subs.items[i], &connected) ||
+        names_typeparam(parts->sups.items[i], &connected))
+      {
+        collect_typeparams(parts->subs.items[i], &connected);
+        collect_typeparams(parts->sups.items[i], &connected);
+      }
+    }
+  } while(connected.count > before);
+
+  size_t kept = 0;
+
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    ast_t* sub = parts->subs.items[i];
+    ast_t* sup = parts->sups.items[i];
+
+    // The left side of a connected clause has been added.
+    if(names_typeparam(sub, &connected))
+    {
+      parts->subs.items[kept] = sub;
+      parts->sups.items[kept] = sup;
+      kept++;
+    } else {
+      ast_free_unattached(sub);
+      ast_free_unattached(sup);
+    }
+  }
+
+  parts->subs.count = kept;
+  parts->sups.count = kept;
+  ast_vec_free(&connected);
+}
+
 // Whether, for every alternative of `guard`, its clauses and the `count`
 // clauses can't all hold. `owner` is as in guard_alt_parts, and `tps` as in
 // parts_rule_each_other_out. `related` says whether to use
-// parts_rule_each_other_out.
+// parts_rule_each_other_out. If `about` isn't NULL, only the clauses that are
+// connected to those type parameters count.
 static bool clauses_never_hold(ast_t* guard, ast_t* owner, ast_t** subs,
-  ast_t** sups, size_t count, ast_t* tps, bool related, pass_opt_t* opt)
+  ast_t** sups, size_t count, ast_t* tps, bool related,
+  ast_vec_t* about, pass_opt_t* opt)
 {
   size_t alt_count = guard_alt_count(guard);
   bool never = true;
@@ -5449,6 +5518,9 @@ static bool clauses_never_hold(ast_t* guard, ast_t* owner, ast_t** subs,
 
     for(size_t j = 0; j < count; j++)
       guard_split_clause(ast_dup(subs[j]), ast_dup(sups[j]), &parts, opt);
+
+    if(about != NULL)
+      keep_connected_clauses(&parts, about, tps);
 
     size_t total = parts.subs.count;
     never = (total > 0) &&
@@ -5476,13 +5548,68 @@ bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
   if(method != NULL)
     tps = ast_childidx(method, 2);
 
-  return clauses_never_hold(guard, NULL, subs, sups, count, tps, related, opt);
+  return clauses_never_hold(guard, NULL, subs, sups, count, tps, related, NULL,
+    opt);
+}
+
+bool guard_never_runs(ast_t* at, ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  ast_t* method = ast_parent(at);
+  ast_t* part = at;
+
+  while((method != NULL) && (ast_id(method) != TK_FUN) &&
+    (ast_id(method) != TK_BE) && (ast_id(method) != TK_NEW))
+  {
+    part = method;
+    method = ast_parent(method);
+  }
+
+  if(method == NULL)
+    return false;
+
+  // The type parameters of an object literal or a lambda can have a narrowing
+  // as their declared constraint.
+  if(ast_checkflag(ast_parent(ast_parent(method)), AST_FLAG_OBJECT_LITERAL))
+    return false;
+
+  // The guard is evaluated to select the method, so a type in it is used even
+  // if no type arguments meet the guard.
+  ast_t* guard = ast_childidx(method, 5);
+
+  if(part == guard)
+    guard = NULL;
+
+  ast_vec_t subs;
+  ast_vec_t sups;
+  ast_vec_init(&subs);
+  ast_vec_init(&sups);
+
+  for(ast_t* p = typeparam_then_iftype(at, NULL); p != NULL;
+    p = typeparam_then_iftype(p, NULL))
+  {
+    ast_vec_push(&subs, ast_child(p));
+    ast_vec_push(&sups, ast_childidx(p, 1));
+  }
+
+  ast_vec_t about;
+  ast_vec_init(&about);
+  collect_typeparams(a, &about);
+
+  if(b != NULL)
+    collect_typeparams(b, &about);
+
+  bool never = clauses_never_hold(guard, NULL, subs.items, sups.items,
+    subs.count, ast_childidx(method, 2), true, &about, opt);
+  ast_vec_free(&about);
+  ast_vec_free(&subs);
+  ast_vec_free(&sups);
+  return never;
 }
 
 bool guard_never_holds(ast_t* method, pass_opt_t* opt)
 {
   return clauses_never_hold(ast_childidx(method, 5), method, NULL, NULL, 0,
-    ast_childidx(method, 2), true, opt);
+    ast_childidx(method, 2), true, NULL, opt);
 }
 
 static bool guard_has_same_tree(astlist_t* list, ast_t* type)
