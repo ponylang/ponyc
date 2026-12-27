@@ -1,5 +1,5 @@
-// The compiler can't list every form of the types with and without a ^, because
-// a recursive alias holds an iso type. None of the types has a ^.
+// The types differ in a capability, beside a recursive alias that holds an iso
+// type. Each match must compile.
 class C
 class Box[X]
 class G[X]

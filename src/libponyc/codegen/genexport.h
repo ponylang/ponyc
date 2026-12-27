@@ -45,13 +45,6 @@ typedef void (*c_export_fn)(const c_export_t* method, void* arg,
  */
 void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt);
 
-/** Whether the C function for `method` has the same types as one for `fun`,
- * the method for another reification of the exported type. False if C can't
- * call `fun`.
- */
-bool genexport_same_c_function(const c_export_t* method,
-  deferred_reification_t* fun, pass_opt_t* opt);
-
 /** Write the C headers for the \c_api\ types of a program.
  *
  * A package with C files gets a directory of headers. export.h is for its own

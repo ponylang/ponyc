@@ -9039,8 +9039,8 @@ TEST_F(CodegenTest, TraceHolderWithDifferingTypeArgsFollowsWhatAMatchCanRead)
   }
 }
 
-// A K fits S[X iso^], and at run time also S[X iso]. The holder has it only as a
-// tag, so its trace must not read the K, which another actor can change.
+// A K fits S[X iso^] and not S[X iso]. The holder has it only as a tag, so its
+// trace must not read the K, which another actor can change.
 TEST_F(CodegenTest, TraceOfTagDoesNotUseOtherMemberThroughEphemeral)
 {
   for(const char* first : {"X iso^", "X iso"})
@@ -9077,26 +9077,26 @@ TEST_F(CodegenTest, TraceOfTagDoesNotUseOtherMemberThroughEphemeral)
   }
 }
 
-TEST_F(CodegenTest, TraceUsesEveryFormUnlessATagMemberCanHoldAnother)
+TEST_F(CodegenTest, TraceTellsEphemeralTypeArgsApart)
 {
-  // C[X iso] and C[X iso^] are two types at run time, but the compiler rejects
-  // a match that would take one from a holder of the other
-  // (ponylang/ponyc#8005).
+  // C[X iso] and C[X iso^] are two types at run time. A match can take one from
+  // a holder that can also hold the other, so each has its own trace mode.
   struct
   {
     const char* first;
     const char* holder;
     bool traces_fields;
+    bool holds_both;
   } tests[] = {
     // Only C[X iso^] is a T[X iso^], and nothing holds a C[X iso].
-    {"C[X iso]", "(Other tag | T[X iso^] box)", true},
-    {"C[X iso^]", "(Other tag | T[X iso^] box)", true},
-    // The holder can hold another actor's C[X iso] as a tag, so no match can
-    // read a C, whichever form comes first.
-    {"C[X iso]", "(U[X iso] tag | T[X iso^] box)", false},
-    {"C[X iso^]", "(U[X iso] tag | T[X iso^] box)", false},
-    // Neither form can be read.
-    {"C[X iso]", "(Other val | T[X iso^] tag)", false}};
+    {"C[X iso]", "(Other tag | T[X iso^] box)", true, false},
+    {"C[X iso^]", "(Other tag | T[X iso^] box)", true, false},
+    // The holder can hold another actor's C[X iso] as a tag, and a C[X iso^] as
+    // a box, whichever comes first in the program.
+    {"C[X iso]", "(U[X iso] tag | T[X iso^] box)", true, true},
+    {"C[X iso^]", "(U[X iso] tag | T[X iso^] box)", true, true},
+    // Neither can be read.
+    {"C[X iso]", "(Other val | T[X iso^] tag)", false, false}};
 
   for(auto& test : tests)
   {
@@ -9126,11 +9126,20 @@ TEST_F(CodegenTest, TraceUsesEveryFormUnlessATagMemberCanHoldAnother)
 
     TEST_COMPILE(src.c_str());
 
-    auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
+    auto* module = llvm::unwrap(compile->module);
+    auto* fn = only_holder_trace(*module, "Hold$Trace");
     ASSERT_NE(fn, nullptr);
     auto modes = trace_modes(fn);
     EXPECT_EQ(std::find(modes.begin(), modes.end(),
       (uint64_t)PONY_TRACE_MUTABLE) != modes.end(), test.traces_fields);
+
+    if(test.holds_both)
+    {
+      auto each = object_modes(compile, &opt, *module, "Hold$Trace",
+        {"C_X_iso", "C_X_isoeph"});
+      EXPECT_EQ(each["C_X_iso"], only_opaque);
+      EXPECT_EQ(each["C_X_isoeph"], only_mutable);
+    }
   }
 }
 
@@ -9236,19 +9245,23 @@ TEST_F(CodegenTest, TraceSkipsAMemberThatFitsOnlyAnotherEphemerality)
 {
   // Hold can hold another actor's object as a tag. The object isn't a T1 of
   // Hold's other member, only a type with another `^` is. So the trace must not
-  // follow its fields.
+  // follow its fields. The program with a C[X iso^, X iso] can hold that one as
+  // a box, and the trace follows the fields of that one only.
   struct
   {
     const char* first;
     const char* holder;
     const char* object;
+    bool other_c;
   } tests[] = {
     {"  var t: (T1[X iso^, X iso] | None) = None\n"
      "  var u: (T1[X iso, X iso] | None) = None\n",
-     "(C[X iso, X iso] tag | T1[X iso^, X iso] box)", "C[X iso, X iso]"},
+     "(C[X iso, X iso] tag | T1[X iso^, X iso] box)", "C[X iso, X iso]",
+     false},
     {"  var c: (C[X iso^, X iso] | None) = None\n"
      "  var t: (T1[X iso, X iso] | None) = None\n",
-     "(T0[X iso, X iso] tag | T1[X iso^, X iso] box)", "C[X iso, X iso]"}};
+     "(T0[X iso, X iso] tag | T1[X iso^, X iso] box)", "C[X iso, X iso]",
+     true}};
 
   for(auto& test : tests)
   {
@@ -9267,9 +9280,19 @@ TEST_F(CodegenTest, TraceSkipsAMemberThatFitsOnlyAnotherEphemerality)
 
     TEST_COMPILE(src.c_str());
 
-    auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
-    ASSERT_NE(fn, nullptr);
-    EXPECT_EQ(trace_modes(fn), only_opaque);
+    auto* module = llvm::unwrap(compile->module);
+
+    if(test.other_c)
+    {
+      auto modes = object_modes(compile, &opt, *module, "Hold$Trace",
+        {"C_X_iso_X_iso", "C_X_isoeph_X_iso"});
+      EXPECT_EQ(modes["C_X_iso_X_iso"], only_opaque);
+      EXPECT_EQ(modes["C_X_isoeph_X_iso"], only_mutable);
+    } else {
+      auto* fn = only_holder_trace(*module, "Hold$Trace");
+      ASSERT_NE(fn, nullptr);
+      EXPECT_EQ(trace_modes(fn), only_opaque);
+    }
   }
 }
 

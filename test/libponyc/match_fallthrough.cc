@@ -1667,9 +1667,8 @@ TEST_F(MatchFallthroughTest, FirstStoppedConflictIsReported)
   TEST_ERRORS_1(src.c_str(), may_conflict);
 }
 
-// No Box[R] is an I, because Box doesn't have the method. That holds in every
-// form of Box[R], although the forms of a recursive alias that holds a `^`
-// can't all be listed.
+// No Box[R] is an I, because Box doesn't have the method. That's so whatever R
+// is, also for a recursive alias that holds a `^`.
 TEST_F(MatchFallthroughTest, MissingMethodDecidesForRecursiveAlias)
 {
   for(const char* arg : {"String iso^", "String val"})
@@ -2047,9 +2046,9 @@ TEST_F(MatchFallthroughTest, FallthroughCheckSameInEveryUseOrder)
   }
 }
 
-// The type T[A^] is never a T[C iso] as it is written, but for A = C iso the
-// compiler doesn't tell the two apart in a match yet (#8005). So the first case
-// could take a K, and the second one the same K as an iso.
+// The type T[A^] is never a T[C iso]. But could_overlap takes a type parameter
+// to have any capability, so it counts a K as an object that both cases can
+// take.
 TEST_F(MatchFallthroughTest, EphemeralTypeParamKeepsNoTypesApart)
 {
   const char* src =

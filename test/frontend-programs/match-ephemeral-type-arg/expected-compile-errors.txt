@@ -1,6 +1,6 @@
-main.pony:9:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
-    main.pony:7:31: match type: (Wrap[String iso^] ref | None val)
-    main.pony:9:7: pattern type: Wrap[String iso] ref
-    main.pony:9:14: only a ^ in a type argument keeps Wrap[String iso^] ref and Wrap[String iso] ref^ from matching, and the compiler doesn't accept a match that depends on that. Write that type argument the same way everywhere, with or without the ^, also in definitions such as `class K is T[C iso^]`
-    main.pony:9:14: matching (Wrap[String iso^] ref | None val) with Wrap[String iso] ref^ could violate capabilities
-    main.pony:8:11: the match expression with the inadequate capability is here
+main.pony:8:7: this pattern can never match
+    main.pony:6:31: match type: (Wrap[String iso^] ref | None val)
+    main.pony:8:7: pattern type: Wrap[String iso] ref
+    main.pony:8:14: Wrap[String iso^] ref cannot match Wrap[String iso] ref^: Wrap[String iso] isn't a subtype of Wrap[String iso^]
+    main.pony:8:14: None val cannot match Wrap[String iso] ref^: Wrap[String iso] isn't a subtype of None
+    main.pony:8:14: no element of (Wrap[String iso^] ref | None val) can match Wrap[String iso] ref^

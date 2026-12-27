@@ -1,7 +1,7 @@
 // K[X iso] and K[X iso^] are different types, and so are two traits, unions or
-// tuples that differ in the same way. The program uses the form with `X iso` of
-// one and the form with `X iso^` of the other first. Each object still has to
-// match the types that it's a subtype of.
+// tuples that differ in the same way. Of some of these pairs, the program uses
+// the type with `X iso` first, and of others the type with `X iso^`. Each
+// object still has to match the types that it's a subtype of.
 
 use @pony_exitcode[None](code: I32)
 

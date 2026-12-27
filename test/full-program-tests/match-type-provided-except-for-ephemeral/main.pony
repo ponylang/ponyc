@@ -1,6 +1,6 @@
-// Each pattern provides the operand except for a ^ in a type argument, so no
-// object can have both types. A T[X iso] and a T[X iso^] are different types at
-// run time, and a match on Any tells them apart.
+// Each trait in a pattern provides the operand except for a ^ in a type
+// argument. A T[X iso] and a T[X iso^] are different types at run time, and a
+// match on Any tells them apart. No object here has both types.
 class X
 
 trait T[A: #any*]
@@ -33,7 +33,6 @@ primitive Hold
 primitive Match
   fun plain(x: T[X iso] ref): String =>
     match x
-    | let k: ClassEph ref => "class " + k.name()
     | let k: TraitEph ref => "trait " + k.name()
     else
       "else " + x.name()
@@ -41,7 +40,6 @@ primitive Match
 
   fun eph(x: T[X iso^] ref): String =>
     match x
-    | let k: ClassPlain ref => "class " + k.name()
     | let k: TraitPlain ref => "trait " + k.name() + k.qname()
     else
       "else " + x.name()

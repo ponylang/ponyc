@@ -1,5 +1,4 @@
-// The compiler doesn't tell a Wrap[String iso^] from a Wrap[String iso] in a
-// match yet (ponylang/ponyc#8005).
+// A Wrap[String iso^] is never a Wrap[String iso].
 class Wrap[X: #any*]
   new create() => None
 

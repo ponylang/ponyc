@@ -1,29 +1,24 @@
 // G is used with types that ponyc can't compare (Two and Three below), so the
 // program takes the fallback in tracing. No match takes a V out of these types
-// as val, because the T box member differs from one of V's types only in a ^,
-// and the compiler doesn't tell those apart in a match (ponylang/ponyc#8005). A
-// match can take it as box, so the trace has to follow its fields.
-
-class X
+// as val, because the T box member can hold a V too. A match can take it as
+// box, so the trace has to follow its fields.
 
 class G[A]
 
-trait T[A: #any*, B: #any*]
+trait T
 
-trait U[A, B]
-
-class V is (T[X iso^, X iso] & U[X iso, X iso])
+class V is T
   let s: String
   new create(i: USize) => s = Text(i)
 
-class Other is T[X iso^, X iso^]
+class Other is T
 
 primitive Text
   fun apply(i: USize): String =>
     recover String.>append("made at ").>append(i.string()) end
 
-type Plain is (V val | T[X iso^, X iso^] box)
-type InTuple is ((Any val, (V val | T[X iso^, X iso^] box)) | None)
+type Plain is (V val | T box)
+type InTuple is ((Any val, (V val | T box)) | None)
 
 actor Main
   let _env: Env

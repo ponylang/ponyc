@@ -245,20 +245,6 @@ void type_normalize_caps(ast_t* type);
  */
 ast_t* type_cap_pos(ast_t* type);
 
-/** Whether a capability is iso! or trn!. In nominal type arguments, the type
- * checker treats those as tag and box, while descriptor naming, type identity,
- * and shared-code tracing keep them apart until #8005 is fixed.
- */
-bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph);
-
-/** Whether the compiler doesn't tell a nominal type with this capability as a
- * type argument from the same type with a `^` in a match. That holds for iso
- * and trn, but not for iso! and trn!.
- *
- * TODO(#8005): remove this when it does.
- */
-bool cap_descriptor_ignores_eph(token_id cap, token_id eph);
-
 /**
  * Pass each recorded change of a type, together with its starting ephemerality
  * when it has changes, by kind, capability and operands to `append`. Source

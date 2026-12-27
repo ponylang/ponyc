@@ -1,0 +1,14 @@
+iftype: 0 15
+argument: 0 13
+second interface: 0 15
+generic interface: 0 15
+tuple: 0 15
+guard: 0 15
+match: 0 15
+intersection: 0 15
+type argument: 0 15
+tuple in union: 0 15
+result: 0 15
+generic class: 0 15
+last case: 0 15
+others: 103 104

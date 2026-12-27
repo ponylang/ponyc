@@ -1,9 +1,8 @@
-// The compiler doesn't tell a G[C iso] from a G[C iso^] in a match yet
-// (ponylang/ponyc#8005), so a value held through a tag member could be a
-// G[C iso^] of another actor. A capture that would read and write it is an
-// error, whatever other member of the operand accepts the capture, and whether
-// the tag member or the pattern names G or a trait that G provides. An alias
-// can hide the ^ or name the tag member.
+// A G[C iso] is never a G[C iso^], so a value that the operand holds through
+// the tag member never matches. That makes each capture safe, although it can
+// read and write the object and another actor can have the object of a tag. The
+// tag member and the pattern can name G or a trait that G provides, and an
+// alias can hide the ^ or name the tag member.
 class C
 trait T[A: #any*]
 class G[A: #any*] is T[A]

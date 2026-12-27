@@ -7,14 +7,11 @@
 #include "gentagged.h"
 #include "genprim.h"
 #include "tracemode.h"
-#include "../pass/traits.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/matchtype.h"
-#include "../type/overlap.h"
 #include "../type/subtype.h"
-#include "../type/typeforms.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/gc/embedflags.h"
 #include "../../libponyrt/ds/fun.h"
@@ -49,18 +46,15 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 // Whether the program takes the fallback: reach->any_typeargs_differ is set
 // when two types are one type at run time and the type checker doesn't treat
 // them as equivalent, because comparing them takes too many steps. Such a
-// program keeps tuple trace functions, and traces intersections
-// by parts. The trace mode of a class held through a union or an intersection,
-// in a tuple element too, comes from what code can match out of that type
+// program keeps tuple trace functions, and traces intersections by parts. The
+// trace mode of a class held through a union or an intersection, in a tuple
+// element too, comes from what code can match out of that type
 // (probed_object_mode) and not from the capabilities of its members.
 //
 // TODO(#8086): when the cause above is gone, remove takes_fallback,
 // probed_holder_t, the functions that take one apart from member_mask, and
-// mode_mask. From member_mask, remove `probe` and match_shared. Then remove
-// what only those use, here and in matchtype.c, and compile_t's traced_type.
-// Also remove shared_types and what uses it, overlap_any_cap_sub in overlap.c,
-// members_conflict, shared_code_forms, and compile_t's trace_owner,
-// trace_written, shared_holder and shared_forms.
+// mode_mask. From member_mask, remove `probe`. Then remove what only those use,
+// here and in matchtype.c, and compile_t's traced_type.
 static bool takes_fallback(compile_t* c)
 {
   return c->reach->any_typeargs_differ;
@@ -657,64 +651,6 @@ pony_static_assert((PONY_TRACE_MUTABLE == 0) &&
   (PONY_TRACE_IMMUTABLE == 1) && (PONY_TRACE_OPAQUE == 2),
   "trace modes are ordered from the one that traces the most");
 
-// Which iso and trn types some type arguments hold.
-enum
-{
-  UNIQUE_PLAIN = 1 << 0,
-  UNIQUE_EPHEMERAL = 1 << 1,
-  UNIQUE_ALIASED = 1 << 2,
-  UNIQUE_ANY = UNIQUE_PLAIN | UNIQUE_EPHEMERAL | UNIQUE_ALIASED
-};
-
-// The set of UNIQUE_* values for the iso and trn types in `type`, which is a
-// type argument or a list of them.
-static uint8_t unique_types(ast_t* type)
-{
-  uint8_t set = 0;
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    {
-      AST_GET_CHILDREN(type, package, id, args, cap, eph);
-      set = unique_types(args);
-
-      if((ast_id(cap) != TK_ISO) && (ast_id(cap) != TK_TRN))
-        return set;
-
-      switch(ast_id(eph))
-      {
-        case TK_EPHEMERAL: return set | UNIQUE_EPHEMERAL;
-        case TK_ALIASED: return set | UNIQUE_ALIASED;
-        default: return set | UNIQUE_PLAIN;
-      }
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      if(typealias_is_recursive((ast_t*)ast_data(type)))
-        return UNIQUE_ANY;
-
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return UNIQUE_ANY;
-
-      set = unique_types(unfolded);
-      ast_free_unattached(unfolded);
-      return set;
-    }
-
-    default: {}
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-    set |= unique_types(child);
-
-  return set;
-}
-
 // Reports, once for each traced type, that its trace mode rests on a pair of
 // types whose check stopped before it decided.
 static void report_undecided_trace(compile_t* c, match_indet_t* indet)
@@ -733,24 +669,6 @@ static void report_undecided_trace(compile_t* c, match_indet_t* indet)
     "type argument in each place avoids the check");
   matchtype_note_stopped(&frame, type, STOPPED_COMPARE, indet->operand,
     indet->pattern, c->opt);
-  codegen_hold_report(c, REPORT_TRACE, type, NULL, NULL, &frame);
-}
-
-// Reports, once for each type, that code shared by several types would need two
-// trace modes for the type (see members_conflict).
-static void report_conflicting_trace(compile_t* c)
-{
-  ast_t* type = c->shared_holder;
-  errorframe_t frame = NULL;
-  ast_error_frame(&frame, type,
-    "the compiler can't decide how to trace a value of this type for garbage "
-    "collection: it is in generic code that is used with type arguments that "
-    "differ only in ^, such as G[C iso] and G[C iso^]. For one of them, the "
-    "program can read an object that it can't read for the other");
-  ast_error_frame(&frame, type, "type to trace: %s",
-    ast_print_type(type, c->opt->strtab));
-  ast_error_frame(&frame, type,
-    "to compile this, use the same type argument in each place");
   codegen_hold_report(c, REPORT_TRACE, type, NULL, NULL, &frame);
 }
 
@@ -1331,10 +1249,6 @@ struct holder_trace_t
   // Whether the key compares union and intersection members in any order.
   bool unordered;
 
-  // The set that shared_code_forms gives for the code that traces with this
-  // function.
-  uint8_t shared_forms;
-
   // The next entry, in request order.
   holder_trace_t* next;
 };
@@ -1389,94 +1303,6 @@ static LLVMValueRef trace_fun_decl(compile_t* c, const char* name,
   return fun;
 }
 
-// Whether `ast` has an A! for a type parameter A, also in the body of an alias
-// that it uses.
-static bool writes_aliased_param(ast_t* ast)
-{
-  switch(ast_id(ast))
-  {
-    case TK_TYPEPARAMREF:
-      return type_eph(ast) == TK_ALIASED;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* def = (ast_t*)ast_data(ast);
-
-      if((type_eph(ast) == TK_ALIASED) || typealias_is_recursive(def))
-        return true;
-
-      ast_t* body = typealias_body(def);
-
-      if((body == NULL) || writes_aliased_param(body))
-        return true;
-      break;
-    }
-
-    default: {}
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(writes_aliased_param(child))
-      return true;
-  }
-
-  return false;
-}
-
-// TODO(#8086): types whose type arguments differ in a ^ don't share code, so
-// nothing should need this, shared_types or members_conflict.
-//
-// Whether the code being generated is shared by types whose type arguments
-// differ only in a ^, or can be shared by such methods. The result is 0 if not,
-// or if nothing in the code is made from an A!. Otherwise it is the set of
-// UNIQUE_EPHEMERAL and UNIQUE_PLAIN for the type arguments that the code was
-// generated with (see members_conflict).
-static uint8_t shared_code_forms(compile_t* c)
-{
-  if(!takes_fallback(c))
-    return 0;
-
-  uint8_t forms = 0;
-  ast_t* written = NULL;
-
-  if(c->trace_owner != NULL)
-  {
-    if(!c->trace_owner->typeargs_differ)
-      return 0;
-
-    written = (c->trace_written != NULL) ? c->trace_written :
-      (ast_t*)ast_data(c->trace_owner->ast);
-    forms = unique_types(ast_childidx(c->trace_owner->ast, 2)) &
-      (UNIQUE_EPHEMERAL | UNIQUE_PLAIN);
-  } else {
-    // This is the function that generates a method's body, or one that traces
-    // the variables of that body. Reach doesn't record all the type arguments
-    // that the program uses with a method.
-    compile_frame_t* f = c->frame;
-
-    while((f != NULL) && (f->reach_method == NULL))
-      f = f->prev;
-
-    if(f == NULL)
-      return 0;
-
-    deferred_reification_t* fun = f->reach_method->fun;
-
-    if(fun->type_typeargs != NULL)
-      forms |= unique_types(fun->type_typeargs);
-
-    if(fun->method_typeargs != NULL)
-      forms |= unique_types(fun->method_typeargs);
-
-    written = method_entity(fun->ast);
-    forms &= UNIQUE_EPHEMERAL;
-  }
-
-  return ((forms != 0) && (written != NULL) && writes_aliased_param(written)) ?
-    forms : 0;
-}
-
 static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
 {
   holder_trace_t key;
@@ -1494,7 +1320,6 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
     h = POOL_ALLOC(holder_trace_t);
     h->type = ast_dup(type);
     h->unordered = key.unordered;
-    h->shared_forms = 0;
     h->next = NULL;
     h->fun = trace_fun_decl(c, name, c->trace_fn, true);
 
@@ -1507,8 +1332,6 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
 
     c->holder_trace_last = h;
   }
-
-  h->shared_forms |= shared_code_forms(c);
 
   return codegen_resolve_function(c, h->fun);
 }
@@ -1563,10 +1386,6 @@ struct object_type_t
   token_id cap;
   uint8_t state;
 
-  // For a nominal in a program that takes the fallback: see shared_types.
-  // NULL in any other program.
-  reach_type_cache_t* shared;
-
   // For a union or an intersection: its members.
   size_t count;
   object_type_t* children;
@@ -1574,263 +1393,6 @@ struct object_type_t
   // The unfolded alias this node was built from, if any.
   ast_t* owned;
 };
-
-// For a nominal type `type` of a holder, the run-time types that `type` doesn't
-// match, but that a holder that shares its code can hold as this member.
-//
-// If a G[X iso] and a G[X iso^] shared their code, it would have the types of
-// only one of the two. Inside G[A], a Box[(A | None)] or a Box[A!] is another
-// type for each of them. The two types differ only in the ^ and the ! of their
-// iso and trn type arguments, and in the order of a union.
-//
-// Such a type can also be one that no holder has as this member. So a trace
-// uses these types only for a value that no member matches.
-typedef struct shared_types_t
-{
-  const char* name;
-  reach_type_cache_t types;
-  struct shared_types_t* next;
-} shared_types_t;
-
-static bool is_abstract_nominal(ast_t* type)
-{
-  token_id def = ast_id((ast_t*)ast_data(type));
-  return (def == TK_INTERFACE) || (def == TK_TRAIT);
-}
-
-typedef struct keyed_type_t
-{
-  const char* key;
-  reach_type_t* type;
-} keyed_type_t;
-
-static void init_keyed_types(compile_t* c)
-{
-  size_t count = 0;
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* k;
-
-  while(reach_types_next(&c->reach->types, &i) != NULL)
-    count++;
-
-  c->keyed_types = (keyed_type_t*)ponyint_pool_alloc_size(
-    (count + 1) * sizeof(keyed_type_t));
-  c->keyed_type_count = 0;
-  c->keyed_type_alloc = count + 1;
-  i = HASHMAP_BEGIN;
-
-  while((k = reach_types_next(&c->reach->types, &i)) != NULL)
-  {
-    if((ast_id(k->ast) != TK_NOMINAL) || is_abstract_nominal(k->ast) ||
-      (unique_types(ast_childidx(k->ast, 2)) == 0))
-      continue;
-
-    const char* key = type_form_key(k->ast, KEY_IGNORES_EPH_AND_ALIASED,
-      c->opt->strtab);
-
-    if(key != NULL)
-    {
-      keyed_type_t keyed = {key, k};
-      c->keyed_types[c->keyed_type_count++] = keyed;
-    }
-  }
-}
-
-static void add_shared_type(shared_types_t* s, reach_type_t* k)
-{
-  size_t index = HASHMAP_UNKNOWN;
-
-  if(reach_type_cache_get(&s->types, k, &index) == NULL)
-    reach_type_cache_putindex(&s->types, k, index);
-}
-
-// Gives each iso and trn type in `type`, a type argument or a list of them, the
-// ephemerality `to` if it has the ephemerality `from`.
-static void replace_unique_eph(ast_t* type, token_id from, token_id to)
-{
-  if(ast_id(type) == TK_TYPEALIASREF)
-  {
-    if(typealias_is_recursive((ast_t*)ast_data(type)))
-      return;
-
-    ast_t* unfolded = typealias_unfold(type);
-
-    if(unfolded == NULL)
-      return;
-
-    ast_replace(&type, unfolded);
-    replace_unique_eph(type, from, to);
-    return;
-  }
-
-  ast_t* children = type;
-
-  if(ast_id(type) == TK_NOMINAL)
-  {
-    token_id cap = type_cap(type);
-
-    if(((cap == TK_ISO) || (cap == TK_TRN)) && (type_eph(type) == from))
-      type_set_eph(type, to);
-
-    children = ast_childidx(type, 2);
-  }
-
-  ast_t* child = ast_child(children);
-
-  while(child != NULL)
-  {
-    ast_t* next = ast_sibling(child);
-    replace_unique_eph(child, from, to);
-    child = next;
-  }
-}
-
-// Whether the run-time type k provides a trait or an interface with this key.
-static bool provides_key(compile_t* c, reach_type_t* k, ast_t* def,
-  const char* key)
-{
-  ast_t* provided = ast_from(k->ast, TK_ISECTTYPE);
-  subtype_append_provided(k->ast, provided, c->opt);
-  bool r = false;
-
-  for(ast_t* p = ast_child(provided); (p != NULL) && !r; p = ast_sibling(p))
-    r = (ast_data(p) == def) && (type_form_key(p, KEY_IGNORES_EPH_AND_ALIASED,
-      c->opt->strtab) == key);
-
-  ast_free_unattached(provided);
-  return r;
-}
-
-// Adds the shared types of the trait or interface `type`.
-static void add_shared_subtypes(compile_t* c, shared_types_t* s, ast_t* type)
-{
-  ast_t* def = (ast_t*)ast_data(type);
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
-  const char* key = type_form_key(type, KEY_IGNORES_EPH_AND_ALIASED,
-    c->opt->strtab);
-
-  // An A! is an X iso! in a G[X iso] and an X iso in a G[X iso^].
-  ast_t* others[2] = {ast_dup(type), ast_dup(type)};
-  replace_unique_eph(ast_childidx(others[0], 2), TK_NONE, TK_ALIASED);
-  replace_unique_eph(ast_childidx(others[1], 2), TK_ALIASED, TK_NONE);
-  bool methods = ast_id(def) == TK_INTERFACE;
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* k;
-
-  while((k = reach_types_next(&c->reach->types, &i)) != NULL)
-  {
-    if((ast_id(k->ast) != TK_NOMINAL) || ((k->underlying != TK_CLASS) &&
-      (k->underlying != TK_ACTOR) && (k->underlying != TK_PRIMITIVE)) ||
-      ((t != NULL) && reach_has_subtype(t, k)))
-      continue;
-
-    bool shared = (key != NULL) && provides_key(c, k, def, key);
-
-    // The first check is faster than the others and rules out most types.
-    if(!shared && methods &&
-      (overlap_any_cap_sub(k->ast, type, c->opt) != OVERLAP_NO))
-    {
-      for(size_t j = 0; (j < 2) && !shared; j++)
-        shared =
-          overlap_any_form_sub(k->ast, others[j], c->opt) == OVERLAP_MAYBE;
-    }
-
-    if(shared)
-      add_shared_type(s, k);
-  }
-
-  ast_free_unattached(others[0]);
-  ast_free_unattached(others[1]);
-}
-
-static reach_type_cache_t* shared_types(compile_t* c, ast_t* type)
-{
-  pony_assert(takes_fallback(c) && (ast_id(type) == TK_NOMINAL));
-  const char* name = genname_type(type, c->opt->strtab);
-
-  for(shared_types_t* s = c->shared_types; s != NULL; s = s->next)
-  {
-    if(s->name == name)
-      return &s->types;
-  }
-
-  shared_types_t* s = POOL_ALLOC(shared_types_t);
-  s->name = name;
-  reach_type_cache_init(&s->types, 4);
-  s->next = c->shared_types;
-  c->shared_types = s;
-
-  if(unique_types(ast_childidx(type, 2)) == 0)
-    return &s->types;
-
-  if(is_abstract_nominal(type))
-  {
-    add_shared_subtypes(c, s, type);
-    return &s->types;
-  }
-
-  const char* key = type_form_key(type, KEY_IGNORES_EPH_AND_ALIASED,
-    c->opt->strtab);
-
-  if(key == NULL)
-    return &s->types;
-
-  if(c->keyed_types == NULL)
-    init_keyed_types(c);
-
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
-
-  for(size_t i = 0; i < c->keyed_type_count; i++)
-  {
-    reach_type_t* k = c->keyed_types[i].type;
-
-    if((c->keyed_types[i].key == key) && (k != t) && !same_nominal(c, k, type))
-      add_shared_type(s, k);
-  }
-
-  return &s->types;
-}
-
-// Whether a value held through `type` can match it only by shared_types.
-static bool holds_shared_types(compile_t* c, ast_t* type)
-{
-  if(!takes_fallback(c))
-    return false;
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      return !is_bare(type, c->opt) &&
-        (reach_type_cache_size(shared_types(c, type)) > 0);
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(holds_shared_types(c, child))
-          return true;
-      }
-      return false;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = holds_shared_types(c, unfolded);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default: {}
-  }
-
-  return false;
-}
 
 static void object_type_init(compile_t* c, object_type_t* n, ast_t* type)
 {
@@ -1849,10 +1411,6 @@ static void object_type_init(compile_t* c, object_type_t* n, ast_t* type)
       n->abstract = (def == TK_INTERFACE) || (def == TK_TRAIT);
       n->cap = cap_single(type);
       n->state = part_state_set(n->cap);
-
-      if(takes_fallback(c))
-        n->shared = shared_types(c, type);
-
       return;
     }
 
@@ -1904,17 +1462,9 @@ static void object_type_destroy(object_type_t* n)
 // Whether a holder can hold an object of the run-time type k as the nominal n,
 // ignoring capabilities. For a trait or interface, that's the test that
 // iface_match makes at run time. For a class, actor or primitive, it's whether
-// k is its reach type or the same nominal type. With match_shared, k can also
-// be one of n's shared types.
-static bool object_leaf_live(compile_t* c, object_type_t* n, reach_type_t* k,
-  bool match_shared)
+// k is its reach type or the same nominal type.
+static bool object_leaf_live(compile_t* c, object_type_t* n, reach_type_t* k)
 {
-  size_t index = HASHMAP_UNKNOWN;
-
-  if(match_shared && (n->shared != NULL) &&
-    (reach_type_cache_get(n->shared, k, &index) != NULL))
-    return true;
-
   if(n->abstract)
     return (n->t != NULL) && reach_has_subtype(n->t, k);
 
@@ -1928,19 +1478,19 @@ static bool object_leaf_live(compile_t* c, object_type_t* n, reach_type_t* k,
 // part of an intersection. A union part gives the states of each member, so
 // this is the same as distributing the intersection over its union parts.
 static uint8_t object_part_states(compile_t* c, object_type_t* n,
-  reach_type_t* k, bool match_shared)
+  reach_type_t* k)
 {
   switch(n->id)
   {
     case TK_NOMINAL:
-      return object_leaf_live(c, n, k, match_shared) ? n->state : 0;
+      return object_leaf_live(c, n, k) ? n->state : 0;
 
     case TK_UNIONTYPE:
     {
       uint8_t states = 0;
 
       for(size_t i = 0; i < n->count; i++)
-        states |= object_part_states(c, &n->children[i], k, match_shared);
+        states |= object_part_states(c, &n->children[i], k);
 
       return states;
     }
@@ -1952,8 +1502,7 @@ static uint8_t object_part_states(compile_t* c, object_type_t* n,
 
       for(size_t i = 0; (i < n->count) && (states != 0); i++)
       {
-        uint8_t part = object_part_states(c, &n->children[i], k,
-          match_shared);
+        uint8_t part = object_part_states(c, &n->children[i], k);
         uint8_t joined = 0;
 
         for(int a = 0; a < PART_STATES; a++)
@@ -1983,23 +1532,23 @@ static uint8_t object_part_states(compile_t* c, object_type_t* n,
 // Adds to caps the capability of each member of n that can hold an object of
 // the run-time type k.
 static void add_object_caps(compile_t* c, trace_caps_t* caps, object_type_t* n,
-  reach_type_t* k, bool match_shared)
+  reach_type_t* k)
 {
   switch(n->id)
   {
     case TK_NOMINAL:
-      if(object_leaf_live(c, n, k, match_shared))
+      if(object_leaf_live(c, n, k))
         trace_caps_add(caps, n->cap);
       return;
 
     case TK_UNIONTYPE:
       for(size_t i = 0; i < n->count; i++)
-        add_object_caps(c, caps, &n->children[i], k, match_shared);
+        add_object_caps(c, caps, &n->children[i], k);
       return;
 
     case TK_ISECTTYPE:
     {
-      uint8_t states = object_part_states(c, n, k, match_shared);
+      uint8_t states = object_part_states(c, n, k);
 
       for(int i = 0; i < PART_STATES; i++)
       {
@@ -2060,8 +1609,7 @@ static void add_candidates(reach_type_cache_t* set, object_type_t* n)
 }
 
 // Adds to set every reach type of the same nominal type as a concrete leaf of
-// n, which a member's run-time test accepts for that leaf, and the leaf's
-// shared types.
+// n, which a member's run-time test accepts for that leaf.
 static void add_same_nominal_candidates(compile_t* c, reach_type_cache_t* set,
   object_type_t* n)
 {
@@ -2073,19 +1621,11 @@ static void add_same_nominal_candidates(compile_t* c, reach_type_cache_t* set,
     return;
   }
 
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* t;
-
-  if(n->shared != NULL)
-  {
-    while((t = reach_type_cache_next(n->shared, &i)) != NULL)
-      add_candidate(set, t);
-  }
-
   if(n->abstract)
     return;
 
-  i = HASHMAP_BEGIN;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
 
   while((t = reach_next_same_nominal(c->reach, n->ast, &i, c->opt)) != NULL)
     add_candidate(set, t);
@@ -2122,17 +1662,17 @@ static int probed_leaf_mode(compile_t* c, object_type_t* n, ast_t* orig,
 // first leaf of n that gives a mode other than opaque. Opaque if no leaf does,
 // and -1 if code can't extract the object through any leaf.
 static int probed_leaves_mode(compile_t* c, object_type_t* n, ast_t* orig,
-  reach_type_t* k, bool match_shared)
+  reach_type_t* k)
 {
   if(n->id == TK_NOMINAL)
-    return object_leaf_live(c, n, k, match_shared) ?
+    return object_leaf_live(c, n, k) ?
       probed_leaf_mode(c, n, orig, k) : -1;
 
   int mode = -1;
 
   for(size_t i = 0; i < n->count; i++)
   {
-    int m = probed_leaves_mode(c, &n->children[i], orig, k, match_shared);
+    int m = probed_leaves_mode(c, &n->children[i], orig, k);
 
     if((m >= 0) && (m != PONY_TRACE_OPAQUE))
       return m;
@@ -2186,163 +1726,6 @@ static void probed_holder_destroy(probed_holder_t* p)
   ast_free_unattached(p->orig);
 }
 
-// Looks at the members of n that can hold an object of the run-time type k.
-// Sets *read if code can read the object through one of them, and *tag if one
-// of them is a tag member. Returns false if one of those tag members has no iso
-// or trn type argument without a ^.
-static bool tag_members_vary(compile_t* c, object_type_t* n, reach_type_t* k,
-  bool* read, bool* tag)
-{
-  if(n->id == TK_UNIONTYPE)
-  {
-    bool vary = true;
-
-    for(size_t i = 0; i < n->count; i++)
-    {
-      if(!tag_members_vary(c, &n->children[i], k, read, tag))
-        vary = false;
-    }
-
-    return vary;
-  }
-
-  trace_caps_t caps = {false, false, false, false};
-  add_object_caps(c, &caps, n, k, false);
-
-  if(caps.local || caps.val || caps.unique)
-    *read = true;
-
-  if(!caps.tag)
-    return true;
-
-  *tag = true;
-
-  if(n->id == TK_NOMINAL)
-    return (unique_types(ast_childidx(n->ast, 2)) & UNIQUE_PLAIN) != 0;
-
-  for(size_t i = 0; i < n->count; i++)
-  {
-    if((n->children[i].id == TK_NOMINAL) &&
-      ((unique_types(ast_childidx(n->children[i].ast, 2)) & UNIQUE_PLAIN) != 0))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether n has a tag member made from an A! that can hold an object of the
-// run-time type k in another type that shares the code, and not in this one.
-static bool other_tag_member(compile_t* c, object_type_t* n, reach_type_t* k)
-{
-  for(size_t i = 0; i < n->count; i++)
-  {
-    if(other_tag_member(c, &n->children[i], k))
-      return true;
-  }
-
-  return (n->id == TK_NOMINAL) && (n->cap == TK_TAG) &&
-    ((unique_types(ast_childidx(n->ast, 2)) & UNIQUE_ALIASED) != 0) &&
-    !object_leaf_live(c, n, k, false) && object_leaf_live(c, n, k, true);
-}
-
-// Whether the types that share this code need two trace modes for an object of
-// the class k that is held through one of the `count` types in members.
-//
-// In a G[X iso^], a (Box[A] val | Box[A!] tag) is a
-// (Box[X iso^] val | Box[X iso] tag). The compiler doesn't tell the
-// two apart in a match (ponylang/ponyc#8005), and the trace must leave out the
-// fields: another actor can change those of the tag member. In a G[X iso], the
-// second member is a Box[X iso!], which has another descriptor. So code can
-// match out the first, and the trace must follow its fields. If the two G
-// shared their code, one trace would have to do both.
-//
-// The members are those of the type that the code was generated with. If that
-// is the G[X iso^], the tag member made from the A! has no ^. If it is the
-// G[X iso], that member has a `!`, and holds the object only as a shared type.
-static bool members_conflict(compile_t* c, object_type_t* members,
-  size_t count, reach_type_t* k)
-{
-  bool held = false;
-
-  for(size_t i = 0; (i < count) && !held; i++)
-    held = object_part_states(c, &members[i], k, false) != 0;
-
-  if(!held)
-  {
-    trace_caps_t caps = {false, false, false, false};
-
-    for(size_t i = 0; i < count; i++)
-      add_object_caps(c, &caps, &members[i], k, true);
-
-    return caps.tag && (caps.local || caps.val || caps.unique);
-  }
-
-  bool vary = true;
-  bool read = false;
-  bool tag = false;
-
-  for(size_t i = 0; i < count; i++)
-  {
-    if(!tag_members_vary(c, &members[i], k, &read, &tag))
-      vary = false;
-  }
-
-  if(!read)
-    return false;
-
-  if(tag)
-    return vary && ((c->shared_forms & UNIQUE_EPHEMERAL) != 0);
-
-  bool other = false;
-
-  for(size_t i = 0; (i < count) && !other; i++)
-    other = other_tag_member(c, &members[i], k);
-
-  return other && ((c->shared_forms & UNIQUE_PLAIN) != 0);
-}
-
-// Reports an error if members_conflict is true for an object that the tuple
-// types a and b can hold as the same element.
-static void check_tuple_members(compile_t* c, ast_t* a, ast_t* b)
-{
-  if((ast_childcount(a) != ast_childcount(b)) ||
-    ((overlap_any_cap_sub(a, b, c->opt) == OVERLAP_NO) &&
-    (overlap_any_cap_sub(b, a, c->opt) == OVERLAP_NO)))
-    return;
-
-  ast_t* a_elem = ast_child(a);
-  ast_t* b_elem = ast_child(b);
-
-  for(; a_elem != NULL;
-    a_elem = ast_sibling(a_elem), b_elem = ast_sibling(b_elem))
-  {
-    object_type_t members[2];
-    reach_type_cache_t set;
-    reach_type_cache_init(&set, 16);
-    object_type_init(c, &members[0], a_elem);
-    object_type_init(c, &members[1], b_elem);
-
-    for(size_t m = 0; m < 2; m++)
-    {
-      add_candidates(&set, &members[m]);
-      add_same_nominal_candidates(c, &set, &members[m]);
-    }
-
-    size_t i = HASHMAP_BEGIN;
-    reach_type_t* k;
-
-    while((k = reach_type_cache_next(&set, &i)) != NULL)
-    {
-      if(object_mode_matters(k) && members_conflict(c, members, 2, k))
-        report_conflicting_trace(c);
-    }
-
-    reach_type_cache_destroy(&set);
-    object_type_destroy(&members[0]);
-    object_type_destroy(&members[1]);
-  }
-}
-
 // The trace mode for an object of the run-time type k. An object that code
 // can't extract is opaque.
 static int probed_object_mode(compile_t* c, probed_holder_t* p,
@@ -2351,15 +1734,11 @@ static int probed_object_mode(compile_t* c, probed_holder_t* p,
   if(!object_mode_matters(k))
     return PONY_TRACE_OPAQUE;
 
-  bool match_shared = object_part_states(c, p->members, k, false) == 0;
   c->traced_type = p->type;
-  int mode = probed_leaves_mode(c, p->members, p->orig, k, match_shared);
+  int mode = probed_leaves_mode(c, p->members, p->orig, k);
 
   if(mode < 0)
     mode = PONY_TRACE_OPAQUE;
-
-  if((c->shared_forms != 0) && members_conflict(c, p->members, 1, k))
-    report_conflicting_trace(c);
 
   c->traced_type = NULL;
   return mode;
@@ -2370,7 +1749,7 @@ static int probed_object_mode(compile_t* c, probed_holder_t* p,
 static int object_mode(compile_t* c, object_type_t* holder, reach_type_t* k)
 {
   trace_caps_t caps = {false, false, false, false};
-  add_object_caps(c, &caps, holder, k, false);
+  add_object_caps(c, &caps, holder, k);
 
   if(!caps.tag && !caps.local && !caps.val && !caps.unique)
     return -1;
@@ -2692,9 +2071,6 @@ typedef struct box_gen_t
   // element, as the holder function tested it before the element code.
   // NULL without top.
   LLVMValueRef top_traced;
-
-  // No member matches the value, so members also match their shared types.
-  bool match_shared;
 } box_gen_t;
 
 // An i1 stack slot in the entry block of the function being generated, set
@@ -2900,13 +2276,9 @@ static LLVMValueRef value_match(box_gen_t* g, LLVMValueRef fields,
 
 // Whether a holder can hold a value with the descriptor desc as the trait or
 // interface type, ignoring capabilities. That's so when the value's trait
-// bitmap has type's bit, or when reach records the value's type as a subtype
-// of type that a match doesn't accept. A tuple's elements and a holder's
-// members are types the program writes, so reach has a type for each; when
-// ponyc is built without assertions, a missing one counts as a match.
-//
-// TODO(#8005): remove the loop. It's for types that differ only in a ^, and
-// those have their own descriptors and code.
+// bitmap has type's bit. A tuple's elements and a holder's members are types
+// the program writes, so reach has a type for each; when ponyc is built without
+// assertions, a missing one counts as a match.
 static LLVMValueRef iface_match(compile_t* c, LLVMValueRef desc, ast_t* type)
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
@@ -2917,25 +2289,7 @@ static LLVMValueRef iface_match(compile_t* c, LLVMValueRef desc, ast_t* type)
     return LLVMConstInt(c->i1, 1, false);
   }
 
-  LLVMValueRef match = gendesc_istrait(c, desc, type);
-  LLVMValueRef id = NULL;
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* sub;
-
-  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
-  {
-    if(reach_matches(t, sub))
-      continue;
-
-    if(id == NULL)
-      id = gendesc_typeid(c, desc);
-
-    LLVMValueRef same = LLVMBuildICmp(c->builder, LLVMIntEQ, id,
-      LLVMConstInt(c->i32, sub->type_id, false), "");
-    match = LLVMBuildOr(c->builder, match, same, "");
-  }
-
-  return match;
+  return gendesc_istrait(c, desc, type);
 }
 
 // How a tuple element's type matches a bare element, which holds a function
@@ -3057,10 +2411,11 @@ static bare_relation_t bare_types_related(compile_t* c, ast_t* value,
 // in `tuple` can include `type`.
 //
 // The two can also be unrelated. The widest tuple is chosen without regard to
-// each ^, but a ^ counts when a value moves. So a value can have the widest
-// tuple's descriptor, be held as another tuple type of the union, and move from
-// there to a type that isn't related to the widest one. So `type` is also
-// compared with the other tuple types of the union.
+// a ^ that isn't in a type argument, and then a guard can select another
+// method. So a value can have the widest tuple's descriptor, be held as another
+// tuple type of the union, and move from there to a type that isn't related to
+// the widest one. So `type` is also compared with the other tuple types of the
+// union.
 //
 // An element with the type Pointer[None] in `tuple` can be a pointer or a bare
 // value. In ((Pointer[None] tag, C ref) | (@{(): None}, C tag)), the C in both
@@ -3160,9 +2515,6 @@ static LLVMValueRef bare_match(compile_t* c, LLVMValueRef desc, size_t arity,
 typedef struct tuple_matcher_t
 {
   ast_t* type;
-
-  // Whether the elements also match their shared types.
-  bool match_shared;
   LLVMValueRef fun;
   struct tuple_matcher_t* next;
 } tuple_matcher_t;
@@ -3173,13 +2525,11 @@ static LLVMTypeRef tuple_matcher_type(compile_t* c)
   return LLVMFunctionType(c->i1, params, 2, false);
 }
 
-static LLVMValueRef tuple_matcher(compile_t* c, ast_t* tuple,
-  bool match_shared)
+static LLVMValueRef tuple_matcher(compile_t* c, ast_t* tuple)
 {
   for(tuple_matcher_t* m = c->tuple_matchers; m != NULL; m = m->next)
   {
-    if((m->match_shared == match_shared) &&
-      holder_type_same(m->type, tuple, keys_unordered(c)))
+    if(holder_type_same(m->type, tuple, keys_unordered(c)))
       return codegen_resolve_function(c, m->fun);
   }
 
@@ -3187,7 +2537,6 @@ static LLVMValueRef tuple_matcher(compile_t* c, ast_t* tuple,
   snprintf(name, sizeof(name), "TupleMatch.%zu", c->tuple_matcher_count++);
   tuple_matcher_t* m = POOL_ALLOC(tuple_matcher_t);
   m->type = ast_dup(tuple);
-  m->match_shared = match_shared;
   m->fun = trace_fun_decl(c, name, tuple_matcher_type(c), true);
 
   // Only bodies in the first module call it.
@@ -3204,17 +2553,16 @@ static LLVMValueRef tuple_elements_match(box_gen_t* g, LLVMValueRef fields,
 {
   compile_t* c = g->c;
   LLVMValueRef args[2] = {fields, desc};
-  return codegen_call(c, tuple_matcher_type(c),
-    tuple_matcher(c, tuple, g->match_shared), args, 2, true);
+  return codegen_call(c, tuple_matcher_type(c), tuple_matcher(c, tuple), args,
+    2, true);
 }
 
-// At compile time, check_undecided_bare finds the tuples that this accepts
-// without match_shared. If the two differ, it misses an error or reports one
-// for a valid program.
+// At compile time, check_undecided_bare finds the tuples that this accepts. If
+// the two differ, it misses an error or reports one for a valid program.
 static void tuple_matcher_body(compile_t* c, tuple_matcher_t* m)
 {
   codegen_startfun(c, m->fun, NULL, NULL, NULL, false);
-  box_gen_t gen = {c, NULL, NULL, false, NULL, m->match_shared};
+  box_gen_t gen = {c, NULL, NULL, false, NULL};
   box_gen_t* g = &gen;
   ast_t* tuple = m->type;
   LLVMValueRef fields = LLVMGetParam(m->fun, 0);
@@ -3383,8 +2731,7 @@ static LLVMValueRef value_desc(box_gen_t* g, LLVMValueRef fields,
 // Whether the value of a field matches the nominal type, ignoring
 // capabilities: by descriptor for a struct, as iface_match tests it for a trait
 // or interface, and by type id, among the reach types of the same nominal type,
-// for a class, actor or primitive. With g->match_shared, the shared
-// types of the type match too.
+// for a class, actor or primitive.
 static LLVMValueRef nominal_match(box_gen_t* g, LLVMValueRef fields,
   LLVMValueRef info, LLVMValueRef field_desc, ast_t* type)
 {
@@ -3393,30 +2740,19 @@ static LLVMValueRef nominal_match(box_gen_t* g, LLVMValueRef fields,
   bool is_struct = is_struct_type(type);
   LLVMValueRef desc = is_struct ? field_desc :
     value_desc(g, fields, info, field_desc);
-  LLVMValueRef result = NULL;
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* t;
-
-  if(g->match_shared)
-  {
-    reach_type_cache_t* shared = shared_types(c, type);
-
-    while((t = reach_type_cache_next(shared, &i)) != NULL)
-      result = box_or(c, result, is_struct ? is_struct_desc(c, desc, t->ast) :
-        LLVMBuildICmp(c->builder, LLVMIntEQ, gendesc_typeid(c, desc),
-          LLVMConstInt(c->i32, t->type_id, false), ""));
-  }
 
   if(is_struct)
-    return box_or(c, result, is_struct_desc(c, desc, type));
+    return is_struct_desc(c, desc, type);
 
   token_id def = ast_id((ast_t*)ast_data(type));
 
   if((def == TK_INTERFACE) || (def == TK_TRAIT))
-    return box_or(c, result, iface_match(c, desc, type));
+    return iface_match(c, desc, type);
 
   LLVMValueRef id = gendesc_typeid(c, desc);
-  i = HASHMAP_BEGIN;
+  LLVMValueRef result = NULL;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
 
   while((t = reach_next_same_nominal(c->reach, type, &i, c->opt)) != NULL)
     result = box_or(c, result, LLVMBuildICmp(c->builder, LLVMIntEQ, id,
@@ -3427,9 +2763,8 @@ static LLVMValueRef nominal_match(box_gen_t* g, LLVMValueRef fields,
 
 // Whether the value of a field matches type, ignoring capabilities: a union
 // if any member matches, an intersection if every part does. Apart from tuple
-// types and shared types, type_holds does the same at compile time. If the two
-// differ, check_undecided_bare misses an error or reports one for a valid
-// program.
+// types, type_holds does the same at compile time. If the two differ,
+// check_undecided_bare misses an error or reports one for a valid program.
 static LLVMValueRef value_match(box_gen_t* g, LLVMValueRef fields,
   LLVMValueRef info, LLVMValueRef field_desc, ast_t* type)
 {
@@ -3614,15 +2949,12 @@ static int compare_box_cases(const void* a, const void* b)
 
 // The capabilities, as a mask, that a member of a holder gives an object of the
 // type k that it holds, or 0 if it doesn't hold it. `probe` is NULL for a type
-// that isn't probed. With match_shared, the member also holds its shared types.
+// that isn't probed.
 static uint8_t member_mask(compile_t* c, object_type_t* type, reach_type_t* k,
-  bool match_shared, probed_holder_t* probe)
+  probed_holder_t* probe)
 {
   trace_caps_t caps = {false, false, false, false};
-  add_object_caps(c, &caps, type, k, false);
-
-  if(match_shared && (caps_mask(&caps) == 0))
-    add_object_caps(c, &caps, type, k, true);
+  add_object_caps(c, &caps, type, k);
 
   if((probe == NULL) || (caps_mask(&caps) == 0))
     return caps_mask(&caps);
@@ -3687,18 +3019,9 @@ static void box_object_element(box_gen_t* g, LLVMValueRef object,
     cases[ncases].type = k;
     cases[ncases].masks = (uint8_t*)ponyint_pool_alloc_size(count);
 
-    // An object that no member matches needs its shared types. It can get here
-    // without g->match_shared too, because box_level_body doesn't test a tuple
-    // that only one tuple member can hold.
-    bool held = false;
-
-    for(size_t m = 0; (m < count) && !held; m++)
-      held = object_part_states(c, &types[m], k, false) != 0;
-
     for(size_t m = 0; m < count; m++)
     {
       cases[ncases].masks[m] = member_mask(c, &types[m], k,
-        g->match_shared || !held,
         ((probed != NULL) && probed[m]) ? &probes[m] : NULL);
     }
 
@@ -4059,7 +3382,7 @@ static LLVMValueRef known_mask(compile_t* c, box_holder_t* ifaces,
 
 static void box_level_body(box_gen_t* g, LLVMValueRef box,
   LLVMValueRef fields, LLVMValueRef desc, box_holder_t* tuples,
-  box_holder_t* ifaces, box_holder_t* holder)
+  box_holder_t* ifaces)
 {
   compile_t* c = g->c;
   LLVMBasicBlockRef done = codegen_block(c, "level_done");
@@ -4160,37 +3483,19 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
     LLVMBuildBr(c->builder, no_tuple);
   }
 
-  // No tuple member holds the value. If no interface member holds it either,
-  // and a member of the holder has shared types, box_level traces it again with
-  // those. Otherwise this walks it with the interface members' mode.
+  // No tuple member holds the value, so this walks it with the interface
+  // members' mode.
   //
-  // Every value matches a member of its holder or one of the member's shared
-  // types. So a value that matches neither means that the matching is wrong,
-  // and a program built with --debug traps here. Any other build walks such a
-  // value with the mode of known_mask's constant mask, or as opaque when the
-  // mask isn't constant. Neither walk is safe for a tuple with a bare or struct
-  // element.
+  // Every value matches a member of its holder. So a value that matches none
+  // means that the matching is wrong, and a program built with --debug traps
+  // here. Any other build walks such a value with the mode of known_mask's
+  // constant mask, or as opaque when the mask isn't constant. Neither walk is
+  // safe for a tuple with a bare or struct element.
   box_continue(c, no_tuple);
   LLVMValueRef mask = combine_masks(c, ifaces, iface_masks);
-  bool again = false;
 
-  for(size_t m = 0; !g->match_shared && !again && (m < holder->count); m++)
-    again = holds_shared_types(c, holder->members[m].type);
-
-  if(again)
+  if(!c->opt->release)
   {
-    LLVMValueRef none = LLVMBuildICmp(c->builder, LLVMIntEQ, mask,
-      LLVMConstInt(c->i8, 0, false), "");
-    LLVMBasicBlockRef again_block = codegen_block(c, "again");
-    LLVMBasicBlockRef held = codegen_block(c, "held");
-    LLVMBuildCondBr(c->builder, none, again_block, held);
-    box_continue(c, again_block);
-    box_gen_t second = *g;
-    second.match_shared = true;
-    box_level(&second, box, fields, desc, holder);
-    LLVMBuildBr(c->builder, done);
-    box_continue(c, held);
-  } else if(!c->opt->release) {
     LLVMValueRef none = LLVMBuildICmp(c->builder, LLVMIntEQ, mask,
       LLVMConstInt(c->i8, 0, false), "");
     LLVMBasicBlockRef trap_block = codegen_block(c, "unheld");
@@ -4315,13 +3620,7 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
       trace.upgrade = box_or(c, trace.upgrade, ifaces.members[m].live);
   }
 
-  for(size_t a = 0; (c->shared_forms != 0) && (a < tuples.count); a++)
-  {
-    for(size_t b = a + 1; b < tuples.count; b++)
-      check_tuple_members(c, tuples.members[a].type, tuples.members[b].type);
-  }
-
-  box_level_body(&trace, box, fields, desc, &tuples, &ifaces, holder);
+  box_level_body(&trace, box, fields, desc, &tuples, &ifaces);
 
   box_holder_destroy(&tuples);
   box_holder_destroy(&ifaces);
@@ -4331,7 +3630,7 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
 static void trace_box(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   LLVMValueRef desc, ast_t* type, LLVMValueRef traced)
 {
-  box_gen_t g = {c, ctx, NULL, true, traced, false};
+  box_gen_t g = {c, ctx, NULL, true, traced};
   box_holder_t holder;
   box_holder_init(&holder);
   box_holder_add(&holder, ast_dup(type), LLVMConstInt(c->i1, 1, false));
@@ -4355,7 +3654,7 @@ static void stored_union_trace_body(compile_t* c, holder_trace_t* h,
   LLVMValueRef desc = codegen_resolve_global(c,
     ((compile_type_t*)t->c_type)->desc);
 
-  box_gen_t g = {c, ctx, NULL, false, NULL, false};
+  box_gen_t g = {c, ctx, NULL, false, NULL};
   box_holder_t holder;
   box_holder_init(&holder);
   box_holder_add(&holder, ast_dup(h->type), LLVMConstInt(c->i1, 1, false));
@@ -5394,9 +4693,7 @@ static void add_iface_cap(compile_t* c, trace_leaf_t* leaf, token_id cap,
 // interfaces in `type`, and the caller compares t with the tuple types in it.
 // Adds the capabilities that `type` gives the value to `leaf`. The caller
 // passes an empty leaf, or NULL if it doesn't need them. Apart from tuple
-// types, this is value_match at compile time, for a type that isn't bare. It
-// leaves out shared types (see shared_types), because a value needs them only
-// in code that two types share.
+// types, this is value_match at compile time, for a type that isn't bare.
 static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
   trace_leaf_t* leaf)
 {
@@ -5453,7 +4750,7 @@ static bool type_holds(compile_t* c, ast_t* type, reach_type_t* t,
   if(probed)
     probed_holder_init(c, &probe, &object, type);
 
-  uint8_t mask = member_mask(c, &object, t, false, probed ? &probe : NULL);
+  uint8_t mask = member_mask(c, &object, t, probed ? &probe : NULL);
 
   if(probed)
     probed_holder_destroy(&probe);
@@ -6115,17 +5412,12 @@ void gentrace_holder_bodies(compile_t* c)
   // on where the holder types are in memory.
   for(holder_trace_t* h = c->holder_trace_first; h != NULL; h = h->next)
   {
-    c->shared_holder = h->type;
-    c->shared_forms = h->shared_forms;
     holder_trace_body(c, h);
 
     // A body traces nested values itself, never through another holder
     // function.
     pony_assert(holder_traces_size(&c->holder_traces) == count);
   }
-
-  c->shared_holder = NULL;
-  c->shared_forms = 0;
 
   (void)count;
 
@@ -6196,21 +5488,6 @@ void gentrace_holder_bodies(compile_t* c)
     ast_free_unattached(u->value);
     ast_free_unattached(u->member);
     POOL_FREE(undecided_bare_t, u);
-  }
-
-  while(c->shared_types != NULL)
-  {
-    shared_types_t* s = c->shared_types;
-    c->shared_types = s->next;
-    reach_type_cache_destroy(&s->types);
-    POOL_FREE(shared_types_t, s);
-  }
-
-  if(c->keyed_types != NULL)
-  {
-    ponyint_pool_free_size(c->keyed_type_alloc * sizeof(keyed_type_t),
-      c->keyed_types);
-    c->keyed_types = NULL;
   }
 
   while(c->tuple_matchers != NULL)
@@ -6297,24 +5574,6 @@ static void trace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   ast_t* type, int mutability)
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
-
-  // The object can have one of the type's shared types. Then its own descriptor
-  // says how to trace its fields. A struct has no descriptor.
-  if((mutability != PONY_TRACE_OPAQUE) && (t->underlying == TK_CLASS) &&
-    holds_shared_types(c, type))
-  {
-    bool routed = type_may_be_routed(t, 0);
-    reach_type_cache_t* shared = shared_types(c, type);
-    size_t i = HASHMAP_BEGIN;
-    reach_type_t* k;
-
-    while(!routed && ((k = reach_type_cache_next(shared, &i)) != NULL))
-      routed = type_may_be_routed(k, 0);
-
-    trace_with_desc(c, ctx, object, gendesc_fetch(c, object), routed,
-      mutability);
-    return;
-  }
 
   gentrace_known(c, ctx, object, t, mutability);
 }

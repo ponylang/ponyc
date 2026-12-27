@@ -223,7 +223,7 @@ protected:
   {
     ast_t* pattern = ast_child(case_node());
     ast_t* result = own(match_left_pattern_type(left, pattern, type, type,
-      false, match_type, &opt));
+      match_type, &opt));
     own(*match_type);
     return result;
   }

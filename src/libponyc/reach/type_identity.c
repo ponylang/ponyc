@@ -225,9 +225,14 @@ static ast_t* unfold(ast_t* alias)
   return unfolded;
 }
 
-static bool is_aliased_iso_or_trn(ast_t* nominal)
+// The capability that a nominal type has: X iso! is an X tag, and X trn! is an
+// X box.
+static token_id aliased_cap(ast_t* nominal)
 {
-  return cap_is_aliased_iso_or_trn(type_cap(nominal), type_eph(nominal));
+  token_id cap = type_cap(nominal);
+  token_id eph = type_eph(nominal);
+  cap_aliasing(&cap, &eph);
+  return cap;
 }
 
 // The aliases that unfold_all is unfolding, by written name.
@@ -265,22 +270,6 @@ static ast_t* unfold_all(ast_t* type, unfolding_t* outer, pass_opt_t* opt)
   return type;
 }
 
-// Whether X iso! or X trn! is anywhere in `type`, which has no aliases except
-// those that unfold_all leaves.
-static bool has_aliased_iso_or_trn(ast_t* type)
-{
-  if((ast_id(type) == TK_NOMINAL) && is_aliased_iso_or_trn(type))
-    return true;
-
-  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-  {
-    if(has_aliased_iso_or_trn(c))
-      return true;
-  }
-
-  return false;
-}
-
 static same_t satisfies_unfolded(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   bool stopped = false;
@@ -292,29 +281,19 @@ static same_t satisfies_unfolded(ast_t* a, ast_t* b, pass_opt_t* opt)
 }
 
 // Whether `a` is an exact match for the constraint `b` in the type checker, and
-// with `both`, whether `b` is one for `a` too. The type checker treats X iso!
-// as X tag, and X trn! as X box, so this is SAME_NO if one of those is in
-// either type, unless it's the capability that both have.
+// with `both`, whether `b` is one for `a` too.
 //
 // The comparison uses the types without their aliases. If the result depended
 // on how a type is written, it would also depend on which way of writing the
 // type reach finds first.
 static same_t satisfies(ast_t* a, ast_t* b, bool both, pass_opt_t* opt)
 {
-  bool nominals = (ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL);
-  bool same_cap = nominals && (type_cap(a) == type_cap(b));
   ast_t* a_copy = unfold_all(ast_dup(a), NULL, opt);
   ast_t* b_copy = unfold_all(ast_dup(b), NULL, opt);
-  same_t result = SAME_NO;
+  same_t result = satisfies_unfolded(a_copy, b_copy, opt);
 
-  if(!has_aliased_iso_or_trn(same_cap ? ast_childidx(a_copy, 2) : a_copy) &&
-    !has_aliased_iso_or_trn(same_cap ? ast_childidx(b_copy, 2) : b_copy))
-  {
-    result = satisfies_unfolded(a_copy, b_copy, opt);
-
-    if(both && (result != SAME_NO))
-      result = same_both(result, satisfies_unfolded(b_copy, a_copy, opt));
-  }
+  if(both && (result != SAME_NO))
+    result = same_both(result, satisfies_unfolded(b_copy, a_copy, opt));
 
   ast_free_unattached(a_copy);
   ast_free_unattached(b_copy);
@@ -487,8 +466,7 @@ static same_t same_unfolded(type_identities_t* ids, ast_t* a, ast_t* b,
   same_t result = SAME_NO;
 
   if((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
-    (ast_data(a) == ast_data(b)) && (type_cap(a) == type_cap(b)) &&
-    (is_aliased_iso_or_trn(a) == is_aliased_iso_or_trn(b)))
+    (ast_data(a) == ast_data(b)) && (aliased_cap(a) == aliased_cap(b)))
     result = same_elements(ids, ast_childidx(a, 2), ast_childidx(b, 2), opt);
 
   if((ast_id(a) == TK_ISECTTYPE) && (ast_id(b) == TK_ISECTTYPE))

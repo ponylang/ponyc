@@ -249,34 +249,16 @@ static void report_undecided_case(compile_t* c, ast_t* the_case,
   hold_case_error(c, the_case, match_type, pattern_type, &frame);
 }
 
-// Reports a case that can't be generated and can't be left out: `r` is why the
-// match check denies the case, and `reason` says why it can't be left out.
-static void report_unsafe_case(compile_t* c, matchtype_t r, ast_t* the_case,
+// Reports a case that can't be generated and can't be left out. `reason` says
+// why it can't be left out.
+static void report_unsafe_case(compile_t* c, ast_t* the_case,
   ast_t* match_type, ast_t* pattern_type, const char* reason)
 {
-  const char* msg = NULL;
-
-  switch(r)
-  {
-    case MATCHTYPE_DENY_CAP:
-      msg = "this pattern is unsafe in this method for some type arguments or "
-        "receivers: the match would need to differentiate by capability at "
-        "run time";
-      break;
-
-    case MATCHTYPE_DENY_EPH:
-      msg = "the type of this pattern, or of an element of it, is iso^ or "
-        "trn^ in this method for some type arguments, and a pattern can't "
-        "have such a type";
-      break;
-
-    default:
-      pony_assert(0);
-      return;
-  }
-
   ast_t* pattern = ast_child(the_case);
-  errorframe_t frame = case_error(c, the_case, match_type, pattern_type, msg);
+  errorframe_t frame = case_error(c, the_case, match_type, pattern_type,
+    "this pattern is unsafe in this method for some type arguments or "
+    "receivers: the match would need to differentiate by capability at run "
+    "time");
 
   if(case_types_have(the_case, type_contains_thistype))
   {
@@ -289,8 +271,7 @@ static void report_unsafe_case(compile_t* c, matchtype_t r, ast_t* the_case,
 
   if(case_types_have(the_case, type_has_typeparamref) ||
     (inherits_generic_method(c) != NULL))
-    advice = (r == MATCHTYPE_DENY_EPH) ?
-      ", or use type arguments without ^" : ", or use other type arguments";
+    advice = ", or use other type arguments";
 
   ast_error_frame(&frame, pattern, "%s. To compile this, change the pattern%s",
     reason, advice);
@@ -313,7 +294,7 @@ static matchtype_t matchtype_some_value_for(ast_t* operand, ast_t* pattern,
     is_matchtype_some_value_direct(operand, pattern, indet, opt);
 }
 
-// Checks a case that the match check denies with `r` for the reified types. The
+// Checks a case that the match check denies for the reified types. The
 // expression pass accepts a case for a type parameter or a viewpoint that a
 // type argument or a receiver can make unsafe. `left` holds the values that the
 // earlier cases leave, of the match type and of the pattern.
@@ -324,27 +305,23 @@ static matchtype_t matchtype_some_value_for(ast_t* operand, ast_t* pattern,
 // safely take any value that is left of the match type. Such a value goes to an
 // else or to another case. If there is neither, report_lost_values reports the
 // case later. Never matching is wrong when the pattern can safely take some
-// value that is left, when a value that is left may have a pattern type that no
-// pattern can have (iso^ or trn^), and when the check stops before it decides.
+// value that is left, and when the check stops before it decides.
 //
 // TODO(#3956): remove this when the expression pass proves, where a generic
 // method is defined, that its cases are safe for every type argument and
 // receiver. See "`match` and `as` test runtime type descriptors, never
 // capabilities" in design/PONY_LANGUAGE_DESIGN.md.
 static bool check_denied_case(compile_t* c, ast_t* match_type,
-  match_left_t* left, matchtype_t r, ast_t* the_case, ast_t* pattern_type,
+  match_left_t* left, ast_t* the_case, ast_t* pattern_type,
   bool consume_pattern)
 {
   ast_t* pattern = ast_child(the_case);
   ast_t* expr_type = deferred_reify_for_check(c->frame->reify,
     ast_type(pattern), c->opt);
 
-  // For an iso^ or trn^ pattern type, check the whole type. The earlier cases
-  // can have taken the part with the ^, and the check of the rest wouldn't
-  // report it.
   ast_t* left_type;
   ast_t* pattern_left = match_left_pattern_type(left, pattern, expr_type,
-    pattern_type, r == MATCHTYPE_DENY_EPH, &left_type, c->opt);
+    pattern_type, &left_type, c->opt);
   ast_free_unattached(expr_type);
   bool taken = ast_child(pattern_left) == NULL;
   match_indet_t indet = {false, NULL, NULL};
@@ -357,21 +334,17 @@ static bool check_denied_case(compile_t* c, ast_t* match_type,
 
   if(indet.set)
     report_undecided_case(c, the_case, match_type, pattern_type, &indet);
-  else if((some != MATCHTYPE_ACCEPT) && (some != MATCHTYPE_DENY_EPH))
+  else if(some != MATCHTYPE_ACCEPT)
     error = false;
   else if(left->work == 0)
-    report_unsafe_case(c, r, the_case, match_type, pattern_type,
+    report_unsafe_case(c, the_case, match_type, pattern_type,
       "the match has too many combinations of types to check which values may "
       "reach the pattern, so the compiler can't skip it");
-  else if(some == MATCHTYPE_ACCEPT)
-    report_unsafe_case(c, r, the_case, match_type, pattern_type,
+  else
+    report_unsafe_case(c, the_case, match_type, pattern_type,
       "the pattern is unsafe for some values of the match type, but it can "
       "safely take a value that may reach it, so the compiler can't generate "
       "it or skip it");
-  else
-    report_unsafe_case(c, r, the_case, match_type, pattern_type,
-      "a value that has the pattern's type may reach the pattern, so the "
-      "compiler can't skip it");
 
   match_indet_clear(&indet);
   return error;
@@ -397,19 +370,19 @@ static void report_lost_values(compile_t* c, ast_t* cases, ast_t* match_type,
     matchtype_t r = is_matchtype_codegen(match_type, pattern_type, &indet,
       c->opt);
 
-    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_EPH))
+    if(r == MATCHTYPE_DENY_CAP)
     {
       ast_t* expr_type = deferred_reify_for_check(reify, ast_type(pattern),
         c->opt);
       ast_t* left_type;
       ast_t* pattern_left = match_left_pattern_type(left, pattern, expr_type,
-        pattern_type, false, &left_type, c->opt);
+        pattern_type, &left_type, c->opt);
 
       if((ast_child(pattern_left) != NULL) &&
         (is_matchtype_some_value(left_type, pattern_left, &indet, c->opt) !=
           MATCHTYPE_REJECT))
       {
-        report_unsafe_case(c, r, the_case, match_type, pattern_type,
+        report_unsafe_case(c, the_case, match_type, pattern_type,
           (left->work == 0) ?
           "the match has no else, and too many combinations of types to check "
           "that the other cases take every value that this pattern matches, so "
@@ -1948,7 +1921,7 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
       failed = true;
     } else if((full_match != MATCHTYPE_ACCEPT) &&
       (full_match != MATCHTYPE_REJECT)) {
-      failed = check_denied_case(c, checked_type, &left, full_match, the_case,
+      failed = check_denied_case(c, checked_type, &left, the_case,
         full_pattern_type, consume_pattern);
       left_out = true;
     }

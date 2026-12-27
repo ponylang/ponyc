@@ -1325,9 +1325,6 @@ static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
   return ok;
 }
 
-// any_form_by_parts in typeforms.c gives a definite result by this rule, so a
-// change to it needs the same change there, or a method call can run the method
-// of another type.
 static bool is_x_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -1378,9 +1375,6 @@ static bool is_x_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ret;
 }
 
-// any_form_by_parts in typeforms.c gives a definite result by this rule, so a
-// change to it needs the same change there, or a method call can run the method
-// of another type.
 static bool is_x_sub_union(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -1420,9 +1414,6 @@ static bool is_plain_entity(ast_t* type)
     (ast_id(ast_childidx(type, 2)) == TK_NONE);
 }
 
-// any_form_by_parts in typeforms.c gives a definite result by this rule, so a
-// change to it needs the same change there, or a method call can run the method
-// of another type.
 static bool is_union_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2624,9 +2615,6 @@ static void isect_no_element_error(ast_t* sub, ast_t* super,
   }
 }
 
-// any_form_by_parts in typeforms.c gives a definite result by this rule, so a
-// change to it needs the same change there, or a method call can run the method
-// of another type.
 static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2707,7 +2695,6 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // type/overlap.c's tuple_elementwise gives NO for tuples with different
 // numbers of elements by this rule, so a change to it needs the same change
 // there, or could_overlap can say that two types never overlap when they do.
-// any_form_by_parts in typeforms.c follows the whole rule in the same way.
 static bool is_tuple_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2771,8 +2758,7 @@ static bool is_tuple_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
 // type/overlap.c's sub_step gives NO for a nominal type under a tuple by
 // this rule, so a change to it needs the same change there, or could_overlap
-// can say that two types never overlap when they do. any_form_by_parts in
-// typeforms.c depends on it in the same way.
+// can say that two types never overlap when they do.
 static bool is_single_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2792,7 +2778,6 @@ static bool is_single_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // type/overlap.c's tuple_under_nominal gives NO by these rules for a tuple
 // under a nominal type, so a change to them needs the same change there, or
 // could_overlap can say that two types never overlap when they do.
-// any_form_by_parts in typeforms.c depends on them in the same way.
 static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2954,9 +2939,6 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
     return false;
   }
 
-  // any_form_same_def in typeforms.c relies on two types with one definition
-  // being subtypes only when their type arguments are equal. If they could be
-  // subtypes in another way, a match could be left without its error.
   parts_check_t check = parts_check_start();
   parts_check_add(&check, is_eq_typeargs(sub, super, errorf, opt));
   parts_check_add(&check, is_sub_cap_and_eph(sub, super, check_cap, errorf,
@@ -4745,10 +4727,9 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
   // Check traits, depth first. type/overlap.c's provided_traits follows the
   // provides lists as this loop does, and its nominal_sub_no gives NO for a
   // type under a trait that the walk doesn't find. codegen/gencall.c's
-  // can_have_type, type/typeforms.c's any_form_provided, and
-  // class_provides_trait in this file have the same rule. A change to which
-  // entries of a provides list make a type a subtype of a trait needs the same
-  // change there.
+  // can_have_type and class_provides_trait in this file have the same rule. A
+  // change to which entries of a provides list make a type a subtype of a trait
+  // needs the same change there.
   ast_t* child = ast_child(traits);
 
   while(child != NULL)
@@ -4818,8 +4799,6 @@ static bool is_trait_sub_trait(ast_t* sub, ast_t* super, check_cap_t check_cap,
   ast_t* super_def = (ast_t*)ast_data(super);
   parts_check_t check = parts_check_start();
 
-  // any_form_same_def in typeforms.c relies on this for two types with one
-  // definition (see is_nominal_sub_entity).
   if(sub_def == super_def)
     parts_check_add(&check, is_eq_typeargs(sub, super, errorf, opt));
   else

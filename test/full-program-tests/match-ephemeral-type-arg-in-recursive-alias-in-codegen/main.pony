@@ -1,6 +1,5 @@
-// Rec refers to itself, so the compiler can't check every form of a Rec[X iso]
-// with and without a ^. The capabilities fit, so the error comes only when the
-// compiler generates the match.
+// Rec refers to itself. A Rec[X iso] and a Rec[X iso^] are different types, so
+// a K isn't a T[Rec[X iso]].
 class X
 class Many[A: #any*]
 type Rec[A: #any*] is (A | Many[Rec[A]])

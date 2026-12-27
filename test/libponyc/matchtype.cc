@@ -8280,7 +8280,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintSameEntitySelfReferential)
 
 
 // Whether G[A^] and G[A] are one type depends on A, so code generation decides.
-// Where an iso^ differs from an iso too, no type argument helps. #8005.
+// An iso^ and an iso beside a type parameter are always different.
 TEST_F(MatchTypeTest, EphemeralTypeParamIsLeftToCodegen)
 {
   const char* src =
@@ -8312,44 +8312,38 @@ TEST_F(MatchTypeTest, EphemeralTypeParamIsLeftToCodegen)
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("g_eph", "g"));
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("g", "g_eph"));
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("two_a", "two"));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two_iso", "two"));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two_both", "two"));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two_iso", "two_a"));
+  EXPECT_EQ(MATCHTYPE_REJECT, match("two_iso", "two"));
+  EXPECT_EQ(MATCHTYPE_REJECT, match("two_both", "two"));
+  EXPECT_EQ(MATCHTYPE_REJECT, match("two_iso", "two_a"));
 
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("k", "ta_eph"));
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("ta_eph", "k"));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("k_iso", "ta_iso"));
+  EXPECT_EQ(MATCHTYPE_REJECT, match("k_iso", "ta_iso"));
 
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("isect", "i"));
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("i", "isect"));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("isect_iso", "i_iso"));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("i_iso", "isect_iso"));
 
-  // A check that stops proves nothing, so code generation decides these too.
-  overlap_set_work_limit(1);
-  EXPECT_EQ(MATCHTYPE_ACCEPT, match("two_iso", "two"));
-  overlap_set_work_limit(0);
+  // The check finds no proof that an object can't be both.
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("isect_iso", "i_iso"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("i_iso", "isect_iso"));
 }
 
 
-// A type parameter whose constraint is an iso can be an iso^, and a type can
-// provide a trait in two ways. So some type arguments make each of these pairs
-// match as it is written, and code generation decides. No type argument does
-// that for the last pair. #8005.
+// The check takes a type parameter to have any capability (could_overlap). So
+// it accepts each of these pairs, also those that no type argument makes match,
+// and code generation decides.
 TEST_F(MatchTypeTest, EphemeralTypeArgsThatCanFitAreLeftToCodegen)
 {
   const char* src =
     "class C\n"
     "class G[X: #any*]\n"
-    "class Two[X: #any*, Y]\n"
     "trait T[X: #any*]\n"
     "trait T2[X] is T[X]\n"
     "class K[X] is T[X]\n"
     "class Both[X] is (T[C iso^] & T2[X])\n"
     "interface Test\n"
     "  fun z[A: C iso, B](g: G[A], g_iso: G[C iso], g_eph: G[C iso^],\n"
-    "    k: K[A], t_iso: T[C iso], t_eph: T[C iso^], both: Both[B],\n"
-    "    two: Two[C iso^, A], two_iso: Two[C iso, A])";
+    "    k: K[A], t_iso: T[C iso], t_eph: T[C iso^], both: Both[B])";
 
   TEST_COMPILE(src);
 
@@ -8363,14 +8357,13 @@ TEST_F(MatchTypeTest, EphemeralTypeArgsThatCanFitAreLeftToCodegen)
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("k", "t_eph"));
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("t_eph", "k"));
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("both", "t_iso"));
-
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("two", "two_iso"));
 }
 
 
 // The capability of B->C iso depends on B, and that of this->C iso on the
-// receiver, so some of these pairs can be one type as they are written. The
-// others differ in a ^ that no view changes.
+// receiver, so some of these pairs can be one type. In `deep`, the ^ is inside
+// a type argument that has no view, and that keeps the types apart. T is a
+// trait, so an object can provide both t_this and t_this_eph.
 TEST_F(MatchTypeTest, EphemeralTypeArgBehindAViewIsLeftToCodegen)
 {
   const char* src =
@@ -8399,15 +8392,13 @@ TEST_F(MatchTypeTest, EphemeralTypeArgBehindAViewIsLeftToCodegen)
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("g_this_eph", "g_this"));
   EXPECT_EQ(MATCHTYPE_ACCEPT, match("k", "t_b"));
 
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("deep_eph", "deep"));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP, match("t_this_eph", "t_this"));
+  EXPECT_EQ(MATCHTYPE_REJECT, match("deep_eph", "deep"));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, match("t_this_eph", "t_this"));
 }
 
 
-// A Fit pattern takes only a Fit, and a Fit is an I[C iso, A] for every A. So
-// the operand is an I[C iso^, A] that can't hold a Fit as it is written, and
-// the capability check is enough. #8005.
-TEST_F(MatchTypeTest, ClassWithoutTypeArgsIsNotDeniedByItsOtherForm)
+// A Fit is an I[C iso, A] for every A, and never an I[C iso^, A].
+TEST_F(MatchTypeTest, ClassIsNotAnInterfaceWithAnotherEphemeralTypeArg)
 {
   const char* src =
     "class C\n"
@@ -8419,14 +8410,16 @@ TEST_F(MatchTypeTest, ClassWithoutTypeArgsIsNotDeniedByItsOtherForm)
     "  fun f(): G[C iso] val => recover G[C iso] end\n"
     "  fun g(y: Any tag): U8 => 1\n"
     "interface Test\n"
-    "  fun z[A: Any tag](i: I[C iso^, A], fit: Fit)";
+    "  fun z[A: Any tag](i: I[C iso^, A], i_iso: I[C iso, A], fit: Fit)";
 
   TEST_COMPILE(src);
 
-  EXPECT_EQ(MATCHTYPE_ACCEPT,
+  EXPECT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("i"), type_of("fit"), NULL, &opt));
-  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+  EXPECT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("fit"), type_of("i"), NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("i_iso"), type_of("fit"), NULL, &opt));
 }
 
 
@@ -8653,10 +8646,9 @@ TEST_F(MatchTypeTest, DistinctConcreteDefinitionsRejectWhenOverlapStops)
 }
 
 // Two instances of one struct follow the rule for two instances of one class.
-// With a proof that they differ, the pair is a REJECT. The compiler
-// doesn't tell an S[C iso] from an S[C iso^] in a match yet (#8005), and the
-// pair is a denial. When the check stops before it decides, the capabilities
-// decide, and code generation gets the pair to report.
+// With a proof that they differ, the pair is a REJECT, also when they differ
+// only in a ^. When the check stops before it decides, the capabilities decide,
+// and code generation gets the pair to report.
 TEST_F(MatchTypeTest, SameStructFollowsTheClassRule)
 {
   const char* src =
@@ -8674,16 +8666,16 @@ TEST_F(MatchTypeTest, SameStructFollowsTheClassRule)
   TEST_COMPILE(src);
   match_indet_t indet = {false, NULL, NULL};
 
-  ASSERT_EQ(OVERLAP_MAYBE,
+  ASSERT_EQ(OVERLAP_NO,
     could_overlap(type_of("iso_ref"), type_of("eph_ref"), &opt));
 
   for(const char* operand : {"iso_ref", "iso_tag"})
   {
     for(const char* pattern : {"eph_ref", "alias_ref"})
     {
-      EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(type_of(operand),
+      EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(type_of(operand),
         type_of(pattern), NULL, &opt)) << operand << " " << pattern;
-      EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(type_of(pattern),
+      EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(type_of(pattern),
         type_of(operand), NULL, &opt)) << pattern << " " << operand;
     }
   }
@@ -9717,9 +9709,8 @@ TEST_F(StoppedMemberTest, KeptResultsAreSeparateForEachKindOfMatch)
 }
 
 // A pattern type that is iso^ or trn^ can't be consumed. That isn't a proof
-// that no value can match, so it has its own result, and code generation gets
-// a rejection only when the types themselves rule out a match. A check of them
-// that stops doesn't.
+// that no value can match, so it has its own result, also when the types
+// themselves rule out a match.
 TEST_F(StoppedMemberTest, EphemeralPatternTypeIsItsOwnResult)
 {
   const char* src =
@@ -9739,31 +9730,23 @@ TEST_F(StoppedMemberTest, EphemeralPatternTypeIsItsOwnResult)
 
   ast_t* c_iso = type_of("c_iso");
   ast_t* d_iso = type_of("d_iso");
-  struct {ast_t* operand; ast_t* pattern; matchtype_t result;} cases[] =
+  struct {ast_t* operand; ast_t* pattern;} cases[] =
   {
-    {c_iso, c_iso, MATCHTYPE_DENY_EPH},
-    {type_of("c_trn"), type_of("c_trn"), MATCHTYPE_DENY_EPH},
-    {typeexpr_of(TK_UNIONTYPE, {"c_iso", "d_iso"}), c_iso,
-      MATCHTYPE_DENY_EPH},
-    {tuple_of({c_iso, d_iso}), tuple_of({c_iso, d_iso}), MATCHTYPE_DENY_EPH},
-    {d_iso, c_iso, MATCHTYPE_REJECT},
-    {tuple_of({c_iso, d_iso}), tuple_of({c_iso, c_iso}), MATCHTYPE_REJECT},
-    {type_of("grow"), type_of("loop"), MATCHTYPE_DENY_EPH}
+    {c_iso, c_iso},
+    {type_of("c_trn"), type_of("c_trn")},
+    {typeexpr_of(TK_UNIONTYPE, {"c_iso", "d_iso"}), c_iso},
+    {tuple_of({c_iso, d_iso}), tuple_of({c_iso, d_iso})},
+    {d_iso, c_iso},
+    {tuple_of({c_iso, d_iso}), tuple_of({c_iso, c_iso})},
+    {type_of("grow"), type_of("loop")}
   };
 
   for(auto& t : cases)
   {
     std::string what = std::string(ast_print_type(t.operand, opt.strtab)) +
       " " + ast_print_type(t.pattern, opt.strtab);
-    match_indet_t indet = {false, NULL, NULL};
     EXPECT_EQ(MATCHTYPE_DENY_EPH, is_matchtype_with_consumed_pattern(t.operand,
       t.pattern, NULL, &opt)) << what;
-    EXPECT_EQ(t.result, is_matchtype_codegen(t.operand, t.pattern, &indet,
-      &opt)) << what;
-    EXPECT_FALSE(indet.set) << what;
-    EXPECT_EQ(t.result, is_matchtype_some_value(t.operand, t.pattern, &indet,
-      &opt)) << what;
-    EXPECT_FALSE(indet.set) << what;
   }
 }
 
@@ -10376,10 +10359,9 @@ TEST_F(MatchTypeTest, CodegenUnsafeCaseInMethodOfTraitWithoutTypeParams)
     "this type inherits the method"));
 }
 
-// The compiler doesn't tell G[X iso] from G[X iso^] in a match, so it doesn't
-// take one as the other. A trace has to treat an object of the one as an object
-// of the other, because the two have one runtime descriptor.
-TEST_F(MatchTypeTest, ExtractableDespiteEphemeralTypeArg)
+// G[X iso] and G[X iso^] are two types at run time, so neither a match nor a
+// trace takes an object of one as an object of the other.
+TEST_F(MatchTypeTest, EphemeralTypeArgIsNotExtractable)
 {
   const char* src =
     "class X\n"
@@ -10390,9 +10372,9 @@ TEST_F(MatchTypeTest, ExtractableDespiteEphemeralTypeArg)
   TEST_COMPILE(src);
 
   match_indet_t indet = {false, NULL, NULL};
-  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+  EXPECT_EQ(MATCHTYPE_REJECT,
     is_matchtype_codegen(type_of("op"), type_of("pat"), &indet, &opt));
-  EXPECT_EQ(MATCHTYPE_ACCEPT,
+  EXPECT_EQ(MATCHTYPE_REJECT,
     is_extractable(type_of("op"), type_of("pat"), &indet, &opt));
   EXPECT_FALSE(indet.set);
 }
@@ -10677,11 +10659,9 @@ TEST_F(MatchTypeTest, ExtractableDeniedThroughTagMemberIsOpaque)
     is_extractable_subtype_only(type_of("holder"), type_of("g"), &opt));
 }
 
-// is_extractable_subtype_only counts two types as related if a form of one,
-// with or without each ^, is a subtype of a form of the other. Without that, a
-// trace would treat a member that differs only in a ^ as one that can't hold
-// the object.
-TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
+// is_extractable_subtype_only counts two types as related only if one is a
+// subtype of the other. A ^ in a type argument keeps them apart.
+TEST_F(MatchTypeTest, ExtractableSubtypeOnlyKeepsEphemeralTypeArgsApart)
 {
   const char* src =
     "class X\n"
@@ -10693,7 +10673,8 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
     "  fun z(\n"
     "    g: G[X iso] ref, g_eph: G[X iso^] ref, g_tag: G[X iso^] tag,\n"
     "    k: K ref, t_none: T[X iso, X iso] ref, t_all: T[X iso^, X iso^] ref,\n"
-    "    t_tag: T[X iso, X iso] tag, other: Other ref)\n";
+    "    t_tag: T[X iso, X iso] tag, t_k: T[X iso^, X iso] ref,\n"
+    "    t_k_tag: T[X iso^, X iso] tag, other: Other ref)\n";
 
   TEST_COMPILE(src);
 
@@ -10703,13 +10684,18 @@ TEST_F(MatchTypeTest, ExtractableSubtypeOnlyRelatesTypesThatDifferInEphemeral)
     const char* pattern;
     matchtype_t extractable;
   } tests[] = {
-    {"g_eph", "g", MATCHTYPE_ACCEPT},
-    {"g", "g_eph", MATCHTYPE_ACCEPT},
-    {"g_tag", "g", MATCHTYPE_DENY_CAP},
-    {"t_none", "k", MATCHTYPE_ACCEPT},
-    {"t_all", "k", MATCHTYPE_ACCEPT},
-    {"k", "t_none", MATCHTYPE_ACCEPT},
-    {"t_tag", "k", MATCHTYPE_DENY_CAP}};
+    {"g_eph", "g_eph", MATCHTYPE_ACCEPT},
+    {"g_tag", "g_eph", MATCHTYPE_DENY_CAP},
+    {"g_eph", "g", MATCHTYPE_REJECT},
+    {"g", "g_eph", MATCHTYPE_REJECT},
+    {"g_tag", "g", MATCHTYPE_REJECT},
+    {"t_k", "k", MATCHTYPE_ACCEPT},
+    {"k", "t_k", MATCHTYPE_ACCEPT},
+    {"t_k_tag", "k", MATCHTYPE_DENY_CAP},
+    {"t_none", "k", MATCHTYPE_REJECT},
+    {"t_all", "k", MATCHTYPE_REJECT},
+    {"k", "t_none", MATCHTYPE_REJECT},
+    {"t_tag", "k", MATCHTYPE_REJECT}};
 
   for(auto& test : tests)
   {
@@ -10798,17 +10784,39 @@ TEST_F(MatchTypeTest, UnionMemberWithOtherTypeArgCapCompiles)
   TEST_COMPILE(src);
 }
 
-// An object made as a Pair[U8, X!] in a G[String iso] can have the descriptor
-// of a Pair[U8, String iso] (ponylang/ponyc#8005). The same is true for a trn
-// and a box, and through this->X! for a val and a tag. A match that lets such
-// an object through can take a ref out of a val.
-TEST_F(MatchTypeTest, UnionMemberWithSharedDescriptorIsRejected)
+// The type arguments differ in a capability. They are two types, and no value
+// has both.
+TEST_F(MatchTypeTest, UnionMemberWithAliasedTypeArgCapCompiles)
 {
   const char* pairs[][2] = {{"String tag", "String iso"},
     {"String box", "String trn"}, {"String val", "String tag"},
     {"String tag", "String val"}, {"(String val, U8)", "(String tag, U8)"},
     {"(String tag | None)", "(String iso | None)"},
     {"(String box, U8)", "(String trn, U8)"}};
+
+  for(auto& args : pairs)
+  {
+    std::string src = std::string("class Pair[X, Y]\n"
+      "primitive P\n"
+      "  fun f[A](x: (Pair[A, ") + args[0] + "] val |\n"
+      "    Pair[U8, " + args[1] + "] ref))\n"
+      "  =>\n"
+      "    match x\n"
+      "    | let p: Pair[U8, " + args[1] + "] ref => None\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// An iso! is a tag and a trn! is a box, so for A = U8 the two members are one
+// type, and the match could take a ref out of a val.
+TEST_F(MatchTypeTest, UnionMemberWithSameTypeArgCapIsRejected)
+{
+  const char* pairs[][2] = {{"String iso!", "String tag"},
+    {"String trn!", "String box"}, {"(String iso!, U8)", "(String tag, U8)"}};
 
   for(auto& args : pairs)
   {
@@ -10957,9 +10965,9 @@ TEST_F(MatchTypeTest, IftypeNarrowedUnionMemberCompiles)
   TEST_COMPILE(src);
 }
 
-// A String iso in a type argument has a form with a `^`, and the narrowed
-// constraint holds for each form.
-TEST_F(MatchTypeTest, IftypeNarrowedMemberWithFormsCompiles)
+// Inside the iftype, A is a Box[String val], so no Pair[A, (B | String iso)] is
+// a Pair[Box[String ref], (U8 | String iso)].
+TEST_F(MatchTypeTest, IftypeNarrowedMemberWithIsoCompiles)
 {
   const char* src =
     "class Box[X]\n"
@@ -11310,7 +11318,7 @@ TEST_F(MatchTypeTest, AsCastDisjointStarTargetOmitsEphemeralityNote)
   }
 }
 
-TEST_F(MatchTypeTest, AsCastEphemeralTypeArgDenialOmitsMultiPossibilityPrefix)
+TEST_F(MatchTypeTest, AsCastToTypeWithAnotherEphemeralTypeArgNeverMatches)
 {
   const char* src =
     "class C\n"
@@ -11320,23 +11328,7 @@ TEST_F(MatchTypeTest, AsCastEphemeralTypeArgDenialOmitsMultiPossibilityPrefix)
     "  fun f(x: (Eph iso | None)): T[C iso] iso^ ? =>\n"
     "    (consume x) as T[C iso] iso^\n";
 
-  const char* errs[] = {"this capture violates capabilities", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE(e, nullptr);
-
-  bool saw_match_type = false;
-
-  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
-  {
-    ASSERT_EQ(nullptr, strstr(f->msg, "allows for more than one possibility"));
-
-    if(strstr(f->msg, "match type:") != NULL)
-      saw_match_type = true;
-  }
-
-  ASSERT_TRUE(saw_match_type);
+  TEST_ERRORS_1(src, "this pattern can never match");
 }
 
 TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
@@ -11532,9 +11524,6 @@ TEST_F(MatchTypeTest, MatchTypeCodegenDirectVsConsumed)
   ASSERT_FALSE(indet.set);
 
   ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype_codegen_direct(
-    type_of("iso_eph_op"), type_of("iso_eph_pat"), &indet, &opt));
-  ASSERT_FALSE(indet.set);
-  ASSERT_EQ(MATCHTYPE_DENY_EPH, is_matchtype_codegen(
     type_of("iso_eph_op"), type_of("iso_eph_pat"), &indet, &opt));
   ASSERT_FALSE(indet.set);
 
@@ -12331,8 +12320,8 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "    W1: (Y & T3 ref), Z: ((Y | W1) & T1 tag & T2 tag)](x: X)\n"
     "  =>\n"
     "    match x | let z: Z => None end\n"
-    // Whole-pattern deny_isect_pattern uses the full pattern, not stripped
-    // subsets, including across nested type-parameter constraints.
+    // An I2[Foo iso^] isn't a T1a, but an object can be both, so the pattern
+    // can match. That includes nested type-parameter constraints.
     "  fun box whole_pattern_eph[X: (I2[Foo iso^] ref | D ref),\n"
     "    Y: (X & T1a ref & T2b ref)](x: X)\n"
     "  =>\n"
@@ -12685,9 +12674,9 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
 
   EXPECT_TRUE(saw_self_deny);
 
-  // Whole-pattern deny_isect_pattern denies even when both the type-parameter
-  // part and the remaining members accept.
-  const char* deny_whole_eph_src =
+  // Both the type-parameter part and the remaining members accept, so the match
+  // compiles. The I2 and the T1a differ in a ^.
+  const char* accept_eph_src =
     "class Foo\n"
     "class D\n"
     "interface I2[E: #any*]\n"
@@ -12705,21 +12694,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
 
   TearDown();
   SetUp();
-  TEST_ERRORS_1(deny_whole_eph_src, "this capture violates capabilities");
-
-  bool saw_eph_frame = false;
-
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
-  {
-    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
-    {
-      if(strstr(f->msg, "only a ^ in a type argument keeps") != NULL)
-        saw_eph_frame = true;
-    }
-  }
-
-  EXPECT_TRUE(saw_eph_frame);
+  TEST_COMPILE(accept_eph_src);
 }
 
 TEST_F(MatchTypeTest, DisjointIntersectionRejectOmitsDenyCapFrames)

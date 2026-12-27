@@ -79,7 +79,7 @@ primitive Match
       "none"
     end
 
-  fun past_the_limit(x: (Marker | NoMarker)): String =>
+  fun nine_iso_types(x: (Marker | NoMarker)): String =>
     match x
     | let n: Nine[X iso, X iso, X iso, X iso, X iso, X iso, X iso, X iso,
       X iso] => n.nine()
@@ -110,8 +110,8 @@ actor Main
     env.out.print(Match.other_methods(IsPlain[X iso]))
     env.out.print(Match.other_methods(IsEph))
     env.out.print(Match.type_args_apart(None))
-    env.out.print(Match.past_the_limit(HasNine))
-    env.out.print(Match.past_the_limit(NoMarker))
+    env.out.print(Match.nine_iso_types(HasNine))
+    env.out.print(Match.nine_iso_types(NoMarker))
     env.out.print(Match.type_param[U8](G[U8]))
     env.out.print(Match.class_beside_its_trait(None))
     env.out.print(Match.class_beside_its_trait(Lines))

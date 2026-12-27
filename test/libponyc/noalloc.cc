@@ -6819,12 +6819,10 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnGenericTraitIsectIgnoresOtherArg)
     EXPECT_TRUE(all_errors_are_behind_virtual_calls()) << errors_text();
   }
 
-  // Bad[Box iso] provides T[Box tag] rather than T[Box iso], while
-  // Bad[Box iso^] could provide T[Box iso] and shares one reach type with
-  // Bad[Box iso]; virtual-call checking must conservatively keep Bad as a
-  // possible target.
+  // Bad[Box iso] provides T[Box tag] and not T[Box iso], so it isn't a
+  // possible target of the call.
   {
-    SCOPED_TRACE("ephemeral iso safety");
+    SCOPED_TRACE("iso type argument");
     std::string etypes =
       "class Box\n"
       "  new create() => None\n"
@@ -6859,6 +6857,37 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnGenericTraitIsectIgnoresOtherArg)
       "actor Main\n"
       "  new create(env: Env) =>\n" + ecalls +
       "    P.on_i(Bad[Box iso], 1)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  // Bad[Box iso] is a possible target of these calls. A Box iso! is a Box tag.
+  for(const char* provided : {"A", "A!"})
+  {
+    SCOPED_TRACE(std::string("target with iso type argument, T[") + provided +
+      "]");
+    std::string called = (std::string(provided) == "A") ?
+      "T[Box iso]" : "T[Box tag]";
+    std::string src =
+      "class Box\n"
+      "  new create() => None\n"
+      "trait T[A]\n"
+      "  fun @m(a: U128): String\n"
+      "class Bad[A: Box iso] is T[" + std::string(provided) + "]\n"
+      "  new create() => None\n"
+      "  fun @m(a: U128): String => String\n"
+      "class Good is " + called + "\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: U128): String => \"ok\"\n"
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + called + ", n: U128): String => g(x, n)\n"
+      "  fun g(x: " + called + ", n: U128): String => x.m(n)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(Good, 1)\n"
+      "    P.g(Bad[Box iso], 1)";
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
@@ -9299,12 +9328,12 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallMeetEdgeCases)
       << "Pointer arm Grow[U8] was wrongly dropped to void None for " << type;
   }
 
-  // Ephemeral iso/iso^ type arguments merged into one reach type: meeting
-  // (U128 | Wrap[String iso]) & (U128 | Wrap[String iso^]) must not drop Wrap
+  // Beside a type that differs only in a `^`, meeting
+  // (U128 | Wrap[String iso^]) & (U128 | Wrap[String iso^]) must not drop Wrap
   // and narrow to U128 in either member order.
   for(const char* pair : {"(I & T1[X] & T2)", "(I & T2 & T1[X])"})
   {
-    SCOPED_TRACE(std::string("iso/iso^ union arm ") + pair);
+    SCOPED_TRACE(std::string("iso^ union arm ") + pair);
     std::string with_iso(pair);
     with_iso.replace(with_iso.find("X"), 1, "String iso");
     std::string with_eph(pair);
@@ -10175,11 +10204,10 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       << "Expected pointer-returning C$m_o_v for " << type;
   }
 
-  // Reach merges `(I & T[String iso^])` and `(I & T[String iso])` into one
-  // reach_type_t. Reaching `(I & T[String iso^])` first (via a direct local
-  // initialized from `D[String iso^]`) must not select `iftype X! <: Any iso`
-  // (`U128`) for a call on `(I & T[String iso])` holding `C[String iso]`
-  // (which returns None).
+  // `(I & T[String iso^])` and `(I & T[String iso])` are different types.
+  // Reaching `(I & T[String iso^])` first (via a direct local initialized from
+  // `D[String iso^]`) must not select `iftype X! <: Any iso` (`U128`) for a
+  // call on `(I & T[String iso])` holding `C[String iso]` (which returns None).
   for(const char* pair : {"(I & T[String iso])", "(T[String iso] & I)"})
   {
     std::string seed_pair = (pair[1] == 'I') ?
@@ -10218,7 +10246,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       << "iso^ seed poisoned iftype narrowing to i128 for " << pair;
   }
 
-  // Reach-merged `iso^` seed with a `\noalloc\` specialization must not mark
+  // An `iso^` seed with a `\noalloc\` specialization must not mark
   // a non-`\noalloc\` call forwarding method on `C[String iso]` as `\noalloc\`.
   // `T`/`C`/`D` take `(U8, Any val)` while `I` takes `(U8, String)` — same
   // storage mangle (`2TCo`) on both 32-bit and 64-bit, but distinct mangled
@@ -10263,12 +10291,11 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Method-typearg ephemerality: `Wrap[String iso^]` and `Wrap[String iso]`
-  // share `genname_fun` (`m__Wrap_String_iso_ref`), while `Wrap[String iso^]`
-  // satisfies `HasIso` (`get(): String iso`) and `Wrap[String iso]` does not
+  // Method-typearg ephemerality: `Wrap[String iso^]` satisfies `HasIso`
+  // (`get(): String iso`) and `Wrap[String iso]` does not
   // (`get(): String tag`). Seeding `x.m[Wrap[String iso^]]()` before calling
-  // `x.m[Wrap[String iso]]()` must not narrow the shared generic bare method
-  // via `iftype Z <: HasIso`.
+  // `x.m[Wrap[String iso]]()` must not narrow the second method via
+  // `iftype Z <: HasIso`.
   for(const char* type : {"(I & T)", "(T & I)"})
   {
     SCOPED_TRACE(std::string("method typearg iso^ seed ") + type);
@@ -10306,9 +10333,9 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     opt.release = true;
     TEST_COMPILE(src.c_str());
     assert_defined_function("P$box_g");
-    EXPECT_TRUE(has_indirect_call_returning_ptr("P$box_g"))
+    EXPECT_TRUE(has_indirect_call_returning_ptr("P$box_g__"))
       << "Expected pointer-returning indirect call in P.g for " << type;
-    EXPECT_FALSE(has_indirect_call_returning_i128("P$box_g"))
+    EXPECT_FALSE(has_indirect_call_returning_i128("P$box_g__"))
       << "Method typearg iso^ seed poisoned narrowing to i128 for " << type;
   }
 
@@ -10363,8 +10390,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Ephemeral-dependent `\noalloc\` `TK_METHODGROUP` default with a narrower
-  // `iftype` specialization (`U128` vs `(U128 | Ok)`) must not mark a
+  // A `\noalloc\` `TK_METHODGROUP` default with a narrower `iftype`
+  // specialization for an iso (`U128` vs `(U128 | Ok)`) must not mark a
   // boxing forwarding wrapper `\noalloc\` on a union or bare intersection.
   {
     SCOPED_TRACE("ephemeral methodgroup default narrowing union");
@@ -10417,10 +10444,10 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Constrained `\noalloc\` default method (`Z: HasIso`) on a member whose
-  // typeargs depend on ephemerality must fail `typeparams_have_top_constraints`
-  // so seeding `Wrap[String iso^]` does not mark `C`'s allocating
-  // `Wrap[String iso]` forwarding wrapper `\noalloc\`.
+  // Constrained `\noalloc\` default method (`Z: HasIso`): `Wrap[String iso^]`
+  // meets the constraint and `Wrap[String iso]` doesn't. So seeding
+  // `Wrap[String iso^]` must not mark `C`'s allocating `Wrap[String iso]`
+  // forwarding wrapper `\noalloc\`.
   for(const char* type : {"(I & T)", "(T & I)"})
   {
     SCOPED_TRACE(std::string("constrained noalloc default ephem ") + type);
@@ -10465,44 +10492,51 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Machine word met against an `iso^` interface with an `iftype` must fail
-  // closed in `concrete_disjoint_from_other` and keep `(U128 | U64)` (`o`)
-  // instead of dropping `U128` to `U64` (`W`).
-  for(const char* pair : {"(T1 & T2)", "(T2 & T1)"})
+  // A U128 is an `Iface[String iso]`, so `(U128 | U64)` keeps both members when
+  // it meets `(Iface[String iso] | U64)`. A U128 isn't an `Iface[String iso^]`,
+  // whose guard holds, so only the U64 is left there.
+  for(const char* arg : {"String iso", "String iso^"})
   {
-    SCOPED_TRACE(std::string("machine word vs iso^ iftype interface ") + pair);
-    std::string x(pair);
-    std::string src =
-      "interface val Iface[X: #any*]\n"
-      "  fun box eq(y: U128): U8 iftype X! <: Any iso\n"
-      "  fun box eq(y: U128): (Bool | U8)\n"
-      "trait T1\n"
-      "  fun @m(): (U128 | U64)\n"
-      "trait T2\n"
-      "  fun @m(): (Iface[String iso^] | U64)\n"
-      "class C is (T1 & T2)\n"
-      "  new create() => None\n"
-      "  fun @m(): U64 => 1\n"
-      "class D is (T1 & T2)\n"
-      "  new create() => None\n"
-      "  fun @m(): U64 => 2\n"
-      "primitive P\n"
-      "  fun f(x: " + x + "): (U128 | U64) => g[" + x + "](x)\n"
-      "  fun \\noinline\\ g[X: T1 ref](x: X): (U128 | U64) => x.m()\n"
-      "actor Main\n"
-      "  new create(env: Env) =>\n"
-      "    P.f(C)\n"
-      "    P.f(D)";
+    for(const char* pair : {"(T1 & T2)", "(T2 & T1)"})
+    {
+      SCOPED_TRACE(std::string("machine word vs iftype interface ") + arg +
+        " " + pair);
+      std::string x(pair);
+      std::string src =
+        "interface val Iface[X: #any*]\n"
+        "  fun box eq(y: U128): U8 iftype X! <: Any iso\n"
+        "  fun box eq(y: U128): (Bool | U8)\n"
+        "trait T1\n"
+        "  fun @m(): (U128 | U64)\n"
+        "trait T2\n"
+        "  fun @m(): (Iface[" + std::string(arg) + "] | U64)\n"
+        "class C is (T1 & T2)\n"
+        "  new create() => None\n"
+        "  fun @m(): U64 => 1\n"
+        "class D is (T1 & T2)\n"
+        "  new create() => None\n"
+        "  fun @m(): U64 => 2\n"
+        "primitive P\n"
+        "  fun f(x: " + x + "): (U128 | U64) => g[" + x + "](x)\n"
+        "  fun \\noinline\\ g[X: T1 ref](x: X): (U128 | U64) => x.m()\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(C)\n"
+        "    P.f(D)";
 
-    opt.release = true;
-    TEST_COMPILE(src.c_str());
-    assert_defined_function("P$box_g");
-    EXPECT_TRUE(has_indirect_call_returning_ptr("P$box_g"))
-      << "U128 arm was wrongly dropped against iso^ iftype interface for "
-      << pair;
-    auto mod = llvm::unwrap(compile->module);
-    EXPECT_NE(mod->getFunction("C$m_o_v"), nullptr)
-      << "Expected boxed C$m_o_v for " << pair;
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      assert_defined_function("P$box_g");
+
+      if(std::string(arg) == "String iso")
+      {
+        EXPECT_TRUE(has_indirect_call_returning_ptr("P$box_g"));
+      } else {
+        EXPECT_FALSE(has_indirect_call_returning_ptr("P$box_g"));
+        EXPECT_TRUE(has_indirect_call_matching("P$box_g",
+          [](llvm::Type* ty) { return ty->isIntegerTy(64); }));
+      }
+    }
   }
 
   // In a program that also has a `T[String iso^]`, a default method that
@@ -10554,9 +10588,9 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallSoundnessGuards)
       [](llvm::Type* ty) {
         auto *st = llvm::dyn_cast<llvm::StructType>(ty);
         return (st != nullptr) && st->hasName() &&
-          st->getName().contains("Box_String_iso");
+          st->getName().contains("Box_String_iso_");
       }))
-      << "Call wrongly narrowed to Box[String iso] via merged iso^ for "
+      << "Call wrongly narrowed to Box[String iso] for "
       << pair;
   }
 
@@ -10984,15 +11018,26 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
 
   // Refining `existing->combined_result` on `r_mangled` collision to a new
   // synthesized meet type `(U8, (One & Two))` must reach the refined type so
-  // dynamic matching (`gen_box`) finds it in `reach`. `Wrap[String iso]` keeps
-  // narrowing off so `f1` and `f2` collide on `m__Wrap_String_iso_ref_2TCo_v`.
-  for(const char* type : {"(T1 & T2[(U8, Two)])", "(T2[(U8, Two)] & T1)"})
+  // dynamic matching (`gen_box`) finds it in `reach`. Many has 256 members,
+  // which is too many for the walk that narrows a call's types. So `f1` and
+  // `f2` collide on `m_2TCo_v`.
+  std::string many = "type Many is (Named0";
+
+  for(int i = 1; i < 256; i++)
+    many += " & Named" + std::to_string(i);
+
+  many += ")\n";
+
+  for(int i = 0; i < 256; i++)
+    many += "interface Named" + std::to_string(i) + "\n"
+      "  fun name(): String\n";
+
+  for(const char* type : {"(T1 & T2[(U8, Two)] & Many)",
+    "(T2[(U8, Two)] & T1 & Many)"})
   {
     SCOPED_TRACE(std::string("refined combined_result gen_box ") + type);
     std::string x(type);
-    std::string src =
-      "interface Wrap[X]\n"
-      "  fun get(): X!\n"
+    std::string src = many +
       "interface val One\n"
       "  fun one(): U8\n"
       "interface val Two\n"
@@ -11002,16 +11047,17 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "  fun one(): U8 => 1\n"
       "  fun two(): U8 => 2\n"
       "interface T1\n"
-      "  fun @m[Z](): (U8, One)\n"
+      "  fun @m(): (U8, One)\n"
       "interface T2[R]\n"
-      "  fun @m[Z](): R\n"
+      "  fun @m(): R\n"
       "class C\n"
       "  new create() => None\n"
-      "  fun @m[Z](): (U8, Both) => (1, Both)\n"
+      "  fun name(): String => \"c\"\n"
+      "  fun @m(): (U8, Both) => (1, Both)\n"
       "primitive P\n"
-      "  fun f1[X: T1 ref](x: X): (U8, One) => x.m[Wrap[String iso]]()\n"
+      "  fun f1[X: T1 ref](x: X): (U8, One) => x.m()\n"
       "  fun f2[R, X: T2[R] ref](x: X): U8 =>\n"
-      "    match x.m[Wrap[String iso]]()\n"
+      "    match x.m()\n"
       "    | let p: ((U8, Both) | None) => 1\n"
       "    else\n"
       "      0\n"
@@ -11044,9 +11090,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     "    P.f2[(U8, Two), Members](C)\n    P.f1[Members](C)"})
   {
     SCOPED_TRACE(std::string("refined result, omitted argument ") + calls);
-    std::string src =
-      "interface Wrap[X]\n"
-      "  fun get(): X!\n"
+    std::string src = many +
       "interface val One\n"
       "  fun one(): U8\n"
       "interface val Two\n"
@@ -11056,17 +11100,18 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "  fun one(): U8 => 1\n"
       "  fun two(): U8 => 2\n"
       "interface T1\n"
-      "  fun @m[Z](x: U8 = 1): (U8, One)\n"
+      "  fun @m(x: U8 = 1): (U8, One)\n"
       "interface T2[R]\n"
-      "  fun @m[Z](x: U8 = 2): R\n"
-      "type Members is (T1 & T2[(U8, Two)])\n"
+      "  fun @m(x: U8 = 2): R\n"
+      "type Members is (T1 & T2[(U8, Two)] & Many)\n"
       "class C\n"
       "  new create() => None\n"
-      "  fun @m[Z](x: U8 = 3): (U8, Both) => (x, Both)\n"
+      "  fun name(): String => \"c\"\n"
+      "  fun @m(x: U8 = 3): (U8, Both) => (x, Both)\n"
       "primitive P\n"
-      "  fun f1[X: T1 ref](x: X): (U8, One) => x.m[Wrap[String iso]]()\n"
+      "  fun f1[X: T1 ref](x: X): (U8, One) => x.m()\n"
       "  fun f2[R, X: T2[R] ref](x: X): U8 =>\n"
-      "    match x.m[Wrap[String iso]]()\n"
+      "    match x.m()\n"
       "    | let p: ((U8, Both) | None) => 1\n"
       "    else\n"
       "      0\n"
@@ -11098,30 +11143,30 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     std::string r2(second_ret);
     std::string impl_ret = (r2 == "(U64 | String)") ? "U64" : "None";
     std::string impl_body = (r2 == "(U64 | String)") ? "1" : "None";
-    std::string src =
-      "interface Wrap[X]\n"
-      "  fun get(): X!\n"
+    std::string src = many +
       "interface T1\n"
-      "  fun @m[Z](): (U64 | None)\n"
+      "  fun @m(): (U64 | None)\n"
       "interface T2[R]\n"
-      "  fun @m[Z](): R\n"
+      "  fun @m(): R\n"
       "class C\n"
       "  new create() => None\n"
-      "  fun @m[Z](): " + impl_ret + " => " + impl_body + "\n"
+      "  fun name(): String => \"c\"\n"
+      "  fun @m(): " + impl_ret + " => " + impl_body + "\n"
       "class D\n"
       "  new create() => None\n"
-      "  fun @m[Z](): " + impl_ret + " => " + impl_body + "\n"
+      "  fun name(): String => \"d\"\n"
+      "  fun @m(): " + impl_ret + " => " + impl_body + "\n"
       "primitive P\n"
       "  fun \\noinline\\ f1[X: T1 ref](x: X): (U64 | None) =>\n"
-      "    x.m[Wrap[String iso]]()\n"
+      "    x.m()\n"
       "  fun \\noinline\\ f2[R, X: T2[R] ref](x: X): R =>\n"
-      "    x.m[Wrap[String iso]]()\n"
+      "    x.m()\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
-      "    P.f1[(T1 & T2[" + r2 + "])](C)\n"
-      "    P.f1[(T1 & T2[" + r2 + "])](D)\n"
-      "    P.f2[" + r2 + ", (T1 & T2[" + r2 + "])](C)\n"
-      "    P.f2[" + r2 + ", (T1 & T2[" + r2 + "])](D)";
+      "    P.f1[(T1 & T2[" + r2 + "] & Many)](C)\n"
+      "    P.f1[(T1 & T2[" + r2 + "] & Many)](D)\n"
+      "    P.f2[" + r2 + ", (T1 & T2[" + r2 + "] & Many)](C)\n"
+      "    P.f2[" + r2 + ", (T1 & T2[" + r2 + "] & Many)](D)";
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
@@ -11132,7 +11177,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     EXPECT_TRUE(has_indirect_call_returning_ptr("P$box_f2"))
       << "Collision refinement corrupted P.f2 pointer call ABI for " << r2;
     auto mod = llvm::unwrap(compile->module);
-    auto fn = mod->getFunction("C$m__Wrap_String_iso_ref_o_v");
+    auto fn = mod->getFunction("C$m_o_v");
     ASSERT_NE(fn, nullptr);
     EXPECT_TRUE(fn->getReturnType()->isPointerTy())
       << "Collision refinement corrupted pointer return ABI for " << r2;
@@ -11303,9 +11348,9 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // Concrete classes met against an intersection of an ephemeral-dependent
-  // interface and a provably disjoint interface must drop the classes in all 6
-  // member permutations. `T1` has 3 arms so `sort_narrowed_items` meets 2-arm
+  // Concrete classes met against an intersection of an interface with an iso
+  // type argument and a provably disjoint interface must drop the classes in
+  // all 6 member permutations. `T1` has 3 arms so `sort_narrowed_items` meets 2-arm
   // `T3` and `T2` first, forming `(Simple & HasIso[String iso])` before
   // meeting `Plain`/`Plain2`.
   for(const char* type : {
@@ -11439,8 +11484,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
 
 TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
 {
-  // `E[String iso]` is ephemeral-dependent, so static subtype checks do not
-  // rule it out of `(T & I)` even when `K2` does not satisfy `E.m`'s `V1`.
+  // An `E` isn't a `(T & I)`, because `K2` does not satisfy `E.m`'s `V1`. That
+  // must also be known when `E` has an iso type argument.
   for(const char* e_decl : {"class E is T\n", "class E[X] is T\n"})
   {
     bool generic = (e_decl[7] == '[');
@@ -11484,8 +11529,8 @@ TEST_F(NoAllocLTOTest, NoAllocGeneratedForwardingMethodCases)
     EXPECT_FALSE(run_noalloc_check()) << errors_text();
   }
 
-  // `D[String iso]` is ephemeral-dependent, so static subtype checks do not
-  // rule it out of `(T & I)` despite the incompatible `U32` vs `U8` return.
+  // A `D` isn't a `(T & I)`, because of the incompatible `U32` vs `U8` return.
+  // That must also be known when `D` has an iso type argument.
   for(const char* d_decl : {"class D is T\n", "class D[X] is T\n"})
   {
     bool generic = (d_decl[7] == '[');

@@ -1,7 +1,6 @@
-// The compiler doesn't tell an S[C iso] from an S[C iso^] in a match yet, also
-// inside a tuple
-// (ponylang/ponyc#8005). Each capture below could write through a tag that
-// another actor shares. An alias can hide the ^.
+// An S[C iso] is never an S[C iso^], also inside a tuple. So no capture below
+// can write through the tag, which another actor can share. An alias can hide
+// the ^.
 class C
 
 struct S[A: #any*]

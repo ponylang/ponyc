@@ -1,0 +1,15 @@
+class tag
+class box
+same tag
+trait tag
+trait box
+is tag
+is box
+is tag
+is box
+same
+same digest
+actor
+actor with pair 2
+actor with object
+actor with None

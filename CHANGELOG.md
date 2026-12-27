@@ -782,7 +782,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Don't count a primitive's case as exhaustive when its `eq` doesn't take the primitive ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
 - Give an error for a case that a generic type makes unsafe ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
 - Give an error when `ponyc` can't decide whether a case matches ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
-- Reject some matches on a union of one generic type with different capabilities ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
 - Require a `?` on calls to a partial constructor through a type parameter ([PR #8309](https://github.com/ponylang/ponyc/pull/8309))
 - Change how `ponyc` reports errors for consumed fields ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Require a constructable constraint to call a bare method on a type parameter ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))

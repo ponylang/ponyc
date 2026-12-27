@@ -1,3 +1,43 @@
+## Fix `match` and `as` mixing up types that differ only in a `^`
+
+`Box[String iso]` and `Box[String iso^]` are different types, but a `match` or an `as` took them for the same one. This program printed `iso`:
+
+```pony
+class Box[A]
+
+actor Main
+  new create(env: Env) =>
+    let x: (Box[String iso] | Box[String iso^]) = Box[String iso^]
+
+    match x
+    | let b: Box[String iso] => env.out.print("iso")
+    | let b: Box[String iso^] => env.out.print("iso^")
+    end
+```
+
+It's an error now, because `[A]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `[A: #any*]` in place of `[A]`, it prints `iso^`.
+
+## Fix lost messages and failed matches with `iso!` and `trn!` type arguments
+
+A `String iso!` is a `String tag`, so a `Printer[String iso!]` is a `Printer[String tag]`. The compiled program had two different types for them. You could get the first one from generic code with a type argument such as `A!`:
+
+```pony
+actor Printer[A]
+  be print(out: OutStream) => out.print("printed")
+
+primitive Make[A]
+  fun apply(): Printer[A!] => Printer[A!]
+
+actor Main
+  new create(env: Env) =>
+    let p: Printer[String tag] = Make[String iso]()
+    p.print(env.out)
+```
+
+This printed nothing: the actor had no behavior for a message that was sent to a `Printer[String tag]`, so the message was lost. Other programs crashed, or ran another behavior of the actor. A `match` with the pattern `Printer[String tag]` didn't match the actor either. Now the two are one type, and the program prints `printed`.
+
+The same goes for `trn!` and `box`.
+
 ## Fix partial applications that ran the wrong default argument
 
 A call of the result of a partial application now runs the default argument of the method that runs, if the call leaves out the argument. Before, it ran the default argument of the receiver's static type.
@@ -494,7 +534,7 @@ class C[A: Any val]
   fun f(x: USize = 7): USize => x
 ```
 
-A specialization can still have a default argument that the method without a guard doesn't have. If the type arguments select it, a call can leave out the argument. That is now an error if the program also uses the type with a type argument that differs only in a `^`, such as `Cell[String iso]` and `Cell[String iso^]`, and only one of the two selects that specialization. `ponyc` compiles one method for both types. Before, such a call could run the wrong specialization. To fix the error, use the same type argument in both places.
+A specialization can still have a default argument that the method without a guard doesn't have. If the type arguments select it, a call can leave out the argument.
 
 ## Check every member's default argument when a call on a union or an intersection omits one
 
@@ -1448,31 +1488,6 @@ class val Grow[X] is HasNext
 ```
 
 There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two come up when a generic type is used with type arguments that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match. The last one also comes up for some unions of tuples with bare lambdas. For those, give the object beside the lambda the same capability in each tuple, or use simpler types in the lambdas.
-
-## Reject some matches on a union of one generic type with different capabilities
-
-A `match` in generic code could take a `ref` out of a `val`. This happened when a union has two members of the same generic type, one of them uses a type parameter, and another type argument is an `iso` in one member and a `tag` in the other. The same could happen for a `val` and a `tag`, and for a `trn` and a `box`. Those two types can look the same when the program runs, so `ponyc` now gives an error. Give both members the same capability:
-
-```pony
-class Pair[X, Y]
-
-primitive P
-  // Before
-  fun f[A](x: (Pair[A, String tag] val | Pair[U8, String iso] ref)): String =>
-    match x
-    | let p: Pair[U8, String iso] ref => "iso"
-    else
-      "else"
-    end
-
-  // After
-  fun g[A](x: (Pair[A, String tag] val | Pair[U8, String iso] val)): String =>
-    match x
-    | let p: Pair[U8, String iso] val => "iso"
-    else
-      "else"
-    end
-```
 
 ## Fix wrong `pony-agent-server` answers in field initialisers
 
@@ -11862,7 +11877,7 @@ actor Main
     Writer(consume c).write()
 ```
 
-Here `Main` holds the `C` only as `U tag`, and `Writer` changes it. `Main`'s garbage collector traced the `C` as `ref`, so it could read the `C` while `Writer` changed it. The collector now traces an object through an intersection member only when the object provides every part of that intersection. An object in a tuple that is itself held through a union or an interface, such as the `C` in a `((((T1 ref & T2 ref) | U tag), U8) | None)`, can still be traced as `ref`; issue #7992 tracks that case. In a program that uses a generic type with both `iso` and `iso^` (or `trn` and `trn^`) in its type arguments, such as both `G[String iso]` and `G[String iso^]`, the collector can still trace such an object as `ref`. Issue #8005 tracks that case.
+Here `Main` holds the `C` only as `U tag`, and `Writer` changes it. `Main`'s garbage collector traced the `C` as `ref`, so it could read the `C` while `Writer` changed it. The collector now traces an object through an intersection member only when the object provides every part of that intersection. An object in a tuple that is itself held through a union or an interface, such as the `C` in a `((((T1 ref & T2 ref) | U tag), U8) | None)`, can still be traced as `ref`; issue #7992 tracks that case.
 
 ## Fix `this->` viewpoints in lambda types
 
@@ -13685,11 +13700,7 @@ actor Main
 
 `ponyc` rejected this program with "can't find a compatible 'name' method on type 'U8 ref'". It now compiles and prints `both`.
 
-Some calls like this one can still fail. The cases we know of are:
-
-- The type arguments of the call, or of the type that the method comes from, have a recursive type alias with an `iso` or a `trn` inside it.
-- The type arguments of the call and of the type that the method comes from have more than four `iso` or `trn` types in total.
-- Only the capability of the type argument is wrong, and it isn't a `tag`, such as `A!` where `A` is an `Array[U8] iso`.
+Some calls like this one can still fail. The case we know of is a type argument where only the capability is wrong, and it isn't a `tag`, such as an `Array[U8] ref` where the other method takes an `Array[U8] val`.
 
 ## Fix pony-lsp losing files and errors when it compiles more than once
 
@@ -14256,7 +14267,7 @@ The opposite could happen too. Two different types could be treated as one when 
 
 An actor could also handle a message wrongly. With `let w: Worker[(None | U8)] = Worker[(U8 | None)]`, a message sent through `w` could run a different behavior, crash the program or do nothing, unless the program sent the same message to a `Worker[(U8 | None)]` somewhere else.
 
-Different ways of writing one type are now one type in the running program, with the exceptions below. That includes generic primitives, so `P[(String | None)] is P[(None | String)]` is now true. It also includes lambda types and interfaces with the same methods.
+Different ways of writing one type are now one type in the running program. That includes generic primitives, so `P[(String | None)] is P[(None | String)]` is now true. It also includes lambda types and interfaces with the same methods.
 
 If you use interfaces with no methods as markers, they no longer keep types apart. The type checker already treated `Door[Open]` and `Door[Closed]` as one type here. A `match` on an `Any` with a case for each used to tell them apart, and now it always takes the first case:
 
@@ -14285,8 +14296,6 @@ class Stream[A]
 ```
 
 It's now an error, as it already was with `Array[A]` in place of `Batch[A]`. A type argument that doesn't grow can also reach the limits now, if it has 32 or more generic aliases nested inside each other, or 10 or more of an alias like `type OrArray[X] is (X | Array[X])` that uses its type parameter twice. Fewer are enough if there are other generic types around or inside them, or if the alias uses its type parameter more often.
-
-Some types that the type checker accepts for each other are still separate in the running program, and a `match` between them can still take the wrong branch. The main ones are a type argument with `X iso!` where the other type has `X tag`, and one with `X trn!` where the other has `X box`.
 
 ## Fix `--sysroot` builds linking the build machine's file when the sysroot lacks one
 
@@ -16981,8 +16990,6 @@ This program is an error now, because `[A]` doesn't accept an `iso^` type argume
 
 The garbage collector could also free what an object references while the program still used it. That happened if a field held the object as a trait in a union, such as `(T1 tag | T2[String iso^] box)`.
 
-`ponyc` still rejects some matches that have to tell a `K[String iso]` from a `K[String iso^]`. For example, a pattern `K[String iso]` is an error if the matched value is a `(K[String iso] | K[String iso^])`.
-
 ## Fix value patterns in inherited methods that take more values than they should
 
 When a class inherits a method from a trait, a value pattern in that method, such as `this`, tested for the type that the `eq` of the class takes. That can be more than the `eq` of the trait takes, and the body of the method is only checked with the `eq` of the trait. This program printed `same`:
@@ -17513,28 +17520,7 @@ primitive Example
 
 A `Cell` isn't a `Source[C iso]`, so it had to go to the `else`. It did, until some other part of the program used a `Source[C iso^]`. Then the first case took it. With a method that takes or returns an `A`, a match like that could give you two `iso` references to one object.
 
-`Source[C iso^]` is an error now, because `[A]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `trait Source[A: #any*]`, you get the error "this capture violates capabilities" for such a match or `as`. To fix it, write the type argument the same way in the definition and in the match. Both classes are then a `Source[C iso]`, so the `else` has to go too:
-
-```pony
-class Cell is Source[C iso]
-  fun name(): String => "cell"
-
-primitive Example
-  fun apply(x: (Cell | Tank)): String =>
-    match x
-    | let s: Source[C iso] => s.name()
-    end
-```
-
-You can also keep the definitions and match on `Cell` and `Tank` instead of `Source[C iso]`.
-
-It's also an error now when a guarded case can keep a reference to an object that a later case takes as `iso` or `trn`, and a `^` in a definition hid that both cases can take the object. If the guard only reads the object, move its test to an `if` in one case body.
-
-In a generic method, `ponyc` can leave out an unsafe case instead of giving an error, when that case couldn't take any other value. The value then goes to the next case or to the `else`. Such a program still compiles, but can take another case than before.
-
-`ponyc` can't always compare two types with and without each `^` when their type arguments have more than 8 `iso` or `trn` types together, or a recursive type alias that holds one. You can then get an error for a match that's safe, or for a value that the garbage collector has to trace, even if your code has no `^`. Use simpler types there.
-
-Some valid matches compile now. With `class Cell is Source[C iso^]`, matching a `Source[C iso]` with `Cell` gave the error "this pattern can never match". This works only for a class or trait without type arguments. With `class Cell[X] is Source[C iso^]`, matching a `(Cell[U8] | Source[C iso])` with `Cell[U8]` is an error now. There, write the type argument the same way in the definition and in the match.
+`Source[C iso^]` is an error now, because `[A]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `trait Source[A: #any*]`, a `Cell` always goes to the `else`. If you want the first case to take both classes, write the type argument the same way in the definition and in the match, and remove the `else`.
 
 A type alias now gives the same result as the type it stands for. With `type Iso is C iso^`, a pattern that can never match, such as `G[C iso!]` for a `G[Iso]`, is an error now, as it already was for a `G[C iso^]`.
 
@@ -17972,7 +17958,7 @@ You also get this error for three other kinds of patterns:
 * An interface that a class would fit if a type argument in a method's signature had another capability. For example, a `fun f(): Array[String ref] ref` never fits a `fun f(): Array[String box] ref`.
 * A generic type whose type arguments can never be the ones of the matched value. For example, a `Box[(Named & Aged)]` is never a `Box[Both[A]]` for a class `Both`.
 
-ponyc also finds more unsafe matches where you define a generic method. In this program, only the `^` in `K` keeps a `K[A]` from being an `I[C iso]`, and `ponyc` doesn't accept a match that depends on that:
+A `^` in a type argument counts too. In this program, the `^` in `K` keeps a `K[A]` from being an `I[C iso]`:
 
 ```pony
 class C
@@ -17989,7 +17975,7 @@ primitive R
     end
 ```
 
-Before, such a program compiled with plain type parameters `[X]`, and the case with `I[C iso]` never ran. Now it's an error. Write the type argument the same way in both places:
+Before, such a program compiled with plain type parameters `[X]`, and the case with `I[C iso]` never ran. Now you get the error for that case. If `K` should be an `I[C iso]`, write the type argument the same way in both places:
 
 ```pony
 class K[A]
@@ -18182,7 +18168,7 @@ The program with `Box` is an error now, because `[A]` doesn't accept an `iso^` t
 
 Some programs that compiled before now give an error. Before, such a program could run the wrong method, read freed memory, or read the fields of an object while another actor changed them.
 
-* "cannot decide whether V is a subtype of T[P], and the program uses both". You get this if a type argument is a recursive type alias that holds an `iso` or `trn` type. You also get it if the type arguments of the two types together hold more than 8 `iso` or `trn` types and differ in more than a `^`. To fix it, put some of those types in a class, and use that class in the type argument. You can also get the error if the comparison of a class and an interface never ends. To fix that, declare that the class provides the interface with `is`.
+* "cannot decide whether V is a subtype of T[P], and the program uses both". You get this if `ponyc` can't finish the comparison of a class and an interface, for example because it never ends. To fix it, declare that the class provides the interface with `is`.
 * "the compiler can't decide how to trace a value of this type for garbage collection". You can get this if comparing two type arguments of a generic type takes too many steps, so that the compiler can't decide whether they are the same type. To fix it, write the type argument the same way in each place.
 
 ## Fix wrong type parameter bounds in generic methods
@@ -19203,7 +19189,7 @@ The file or the pipe now gets these bytes. A console still shows escape sequence
 
 ## Fix a compiler crash for a struct type that a program never makes
 
-`ponyc` could crash on a program with a union of tuples that have structs or `NullablePointer`s in them, if the program never makes one of those types. In this program that's `S5[X iso!]`:
+`ponyc` could crash on a program with a union of tuples that have structs or `NullablePointer`s in them, if the program never makes one of those types. In this program that's the `S5[A!]` in `Hold`:
 
 ```pony
 class X
@@ -19224,7 +19210,7 @@ actor Main
     let s = S5[U8]
 ```
 
-The program now compiles.
+That no longer happens. This program is an error now for another reason: `[A: Any #any]` doesn't accept an `iso^` type argument. See "Reject `iso^` and `trn^` type arguments that a constraint doesn't allow". With `class Hold[A: Any #any*]`, it compiles.
 
 ## Fix `Path.rel` returning a wrong path for an absolute and a relative path
 

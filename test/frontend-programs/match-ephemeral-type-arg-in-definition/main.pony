@@ -1,7 +1,5 @@
-// Except in the last two matches of P, only a ^ in a type argument keeps the
-// operand from providing the pattern. The compiler doesn't tell a T[C iso] from
-// a T[C iso^] in a match, so it could take an object as a type that it doesn't
-// have.
+// In P, only a ^ or a ! in a type argument keeps the operand from providing the
+// pattern, so nothing has both types. In Accepted, an object can have both.
 class C
 
 class G[X: #any*]
@@ -47,9 +45,6 @@ primitive P
   fun without_ephemeral(x: Plain) =>
     match x | let y: T[C iso^] => None end
 
-  fun beside_the_trait(x: (T[C iso] | Eph)) =>
-    match x | let y: T[C iso] => None end
-
   fun trn_arg(x: (Trn | None)) =>
     match x | let y: T[C trn] => None end
 
@@ -69,8 +64,7 @@ primitive P
   fun aliased_arg(x: (Bang[C iso^] | None)) =>
     match x | let y: T[C iso^] => None end
 
-  // The compiler doesn't tell Bang[C iso] from Bang[C iso^] in a match, and
-  // Bang[C iso^] provides T[C iso].
+  // Bang[C iso] provides T[C iso!].
   fun aliased_plain_arg(x: (Bang[C iso] | None)) =>
     match x | let y: T[C iso] => None end
 
@@ -81,14 +75,8 @@ primitive P
   fun through_a_trait(x: (Deep | None)) =>
     match x | let y: T[C iso] => None end
 
-  fun trait_operand(x: (Sub | None)) =>
-    match x | let y: T[C iso] => None end
-
   fun interface_pattern(x: (Fits | None)) =>
     match x | let y: I[C iso] => None end
-
-  fun intersection_operand(x: ((Sub & I[U8]) | None)) =>
-    match x | let y: T[C iso] => None end
 
   fun method_constraint(x: (Constrained | None)) =>
     match x | let y: WithConstraint[C iso] => None end
@@ -96,16 +84,26 @@ primitive P
   fun tuple_element(x: (Eph, U8)) =>
     match x | (let y: T[C iso], let n: U8) => None end
 
-  // The two type arguments relate only when both change.
-  fun two_type_args(x: (Two[C iso, U8] | None)) =>
-    match x | let y: Two[U8, C iso^] => None end
-
   // An alias gives the same result as the type that it stands for.
   fun apart_in_alias(x: (G[Iso] | None)) =>
     match x | let y: G[C iso!] => None end
 
   fun apart_as_written(x: (G[C iso^] | None)) =>
     match x | let y: G[C iso!] => None end
+
+primitive Accepted
+  fun beside_the_trait(x: (T[C iso] | Eph)) =>
+    match x | let y: T[C iso] => None end
+
+  fun trait_operand(x: (Sub | None)) =>
+    match x | let y: T[C iso] => None end
+
+  fun intersection_operand(x: ((Sub & I[U8]) | None)) =>
+    match x | let y: T[C iso] => None end
+
+  // A `two` that returns only a G[U8] fits both types.
+  fun two_type_args(x: (Two[C iso, U8] | None)) =>
+    match x | let y: Two[U8, C iso^] => None end
 
 primitive As
   fun apply(x: (Eph | None)) ? =>

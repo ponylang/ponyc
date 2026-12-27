@@ -220,8 +220,11 @@ TEST_F(MatchSharedBodyTest, ReportsAnErrorForEachTypeArgument)
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    try P.f[G[X iso] tag](1, G[X iso^])? end\n"
-    "    try P.f[(G[X iso] tag | None)](1, G[X iso^])? end\n";
+    "    try P.f[G[X iso^] tag](1, G[X iso^])? end\n"
+    "    try P.f[(G[X iso^] tag | None)](1, G[X iso^])? end\n"
+
+    // A G[X iso] is another type at run time, so this one is fine.
+    "    try P.f[G[X iso] tag](1, G[X iso^])? end\n";
 
   const char* error = "this pattern is unsafe in this method for some type "
     "arguments or receivers";

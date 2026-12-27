@@ -570,12 +570,9 @@ static void add_dispatch_case(compile_t* c, reach_type_t* t,
   {
     gencall_runtime(c, "pony_gc_recv", &ctx, 1, "");
 
-    c->trace_owner = t;
-
     for(size_t i = 1; i < count; i++)
       gentrace(c, ctx, args[i], params[i - 1].ast);
 
-    c->trace_owner = NULL;
     gencall_runtime(c, "pony_recv_done", &ctx, 1, "");
   }
 
@@ -1649,13 +1646,6 @@ static bool bare_lambda_forms_match(compile_t* c, reach_type_t* t)
 
   while((super = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
-    // No value of `t` has a type that a match would refuse for it. Such a type
-    // differs from a supertype of `t` in a `^`.
-    //
-    // TODO(#8005): remove this check when `subtypes` has only real supertypes.
-    if(!reach_matches(super, t))
-      continue;
-
     reach_method_t* m2 = super->bare_method;
 
     // A bare method whose result is None returns void. None has the same mangle

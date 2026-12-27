@@ -1574,7 +1574,8 @@ TEST_F(OverlapTest, PlaceholderMatchesOnlyMethodTypeParameters)
   OVERLAP_BOTH(MAYBE, "left", "right");
 }
 
-// `^` inside type arguments doesn't change which runtime types match.
+// `Wrap[String iso^]` and `Wrap[String iso]` are different types, also at run
+// time, so no value has both. `A!` can be `A`.
 TEST_F(OverlapTest, EphemeralInTypeArguments)
 {
   const char* src =
@@ -1590,10 +1591,10 @@ TEST_F(OverlapTest, EphemeralInTypeArguments)
 
   TEST_COMPILE(src);
 
-  OVERLAP_BOTH(MAYBE, "eph", "plain");
+  OVERLAP_BOTH(NO, "eph", "plain");
   OVERLAP_BOTH(MAYBE, "aliased", "unaliased");
-  OVERLAP_BOTH(MAYBE, "union_eph", "union_plain");
-  OVERLAP_BOTH(MAYBE, "tuple_eph", "tuple_plain");
+  OVERLAP_BOTH(NO, "union_eph", "union_plain");
+  OVERLAP_BOTH(NO, "tuple_eph", "tuple_plain");
 }
 
 // `!` on `iso` or `trn` changes the capability: `String iso!` is
@@ -1683,47 +1684,40 @@ TEST_F(OverlapTest, CapabilitiesOfABinding)
 TEST_F(OverlapTest, CapabilitiesInTypeArgumentsThatCanBeTheSame)
 {
   const char* src =
-    "class Pair[X, Y: Any #any*]\n"
-    "type SE is String iso^\n"
+    "class Pair[X, Y]\n"
 
     "interface Test\n"
-    "  fun z[A, B: Any #read](iso_eph: Pair[A, String iso^],\n"
-    "    u8_iso: Pair[U8, String iso],\n"
-    "    alias_eph: Pair[A, SE],\n"
-    "    in_tuple_eph: Pair[A, (String iso^, U8)],\n"
-    "    in_tuple: Pair[U8, (String iso, U8)],\n"
-    "    in_union_eph: Pair[A, (SE | None)],\n"
-    "    in_union: Pair[U8, (String iso | None)],\n"
+    "  fun z[A, B: Any #read](u8_iso: Pair[U8, String iso],\n"
     "    iso_aliased: Pair[A, String iso!], u8_tag: Pair[U8, String tag],\n"
     "    view: Pair[A, B->String ref], u8_val: Pair[U8, String val],\n"
     "    param: Pair[A, B])";
 
   TEST_COMPILE(src);
 
-  OVERLAP_BOTH(MAYBE, "iso_eph", "u8_iso");
-  OVERLAP_BOTH(MAYBE, "alias_eph", "u8_iso");
-  OVERLAP_BOTH(MAYBE, "in_tuple_eph", "in_tuple");
-  OVERLAP_BOTH(MAYBE, "in_union_eph", "in_union");
   OVERLAP_BOTH(MAYBE, "iso_aliased", "u8_tag");
   OVERLAP_BOTH(MAYBE, "view", "u8_val");
   OVERLAP_BOTH(MAYBE, "param", "u8_iso");
   OVERLAP_BOTH(MAYBE, "param", "u8_val");
 }
 
-// An object made as a Pair[U8, X!] in a G[String iso] can have the descriptor
-// of the one made in a G[String iso^], whose X! is an iso instead of a tag
-// (ponylang/ponyc#8005). Seen through a val, that iso is a val. The same is
-// true for a trn and a box. A Pair[U8, Wrap[X!]] has the same problem, but
-// there could_overlap still gives NO, because subtype.c compares the two Wrap
-// types.
-TEST_F(OverlapTest, CapabilitiesThatCanShareADescriptor)
+// An iso! is a tag, and a trn! is a box. Any other two capabilities make two
+// different type arguments, also when an alias of the one has the other.
+TEST_F(OverlapTest, CapabilitiesThatAreTheSameTypeArgument)
 {
-  const char* pairs[][2] = {{"iso", "tag"}, {"val", "tag"}, {"trn", "box"},
-    {"iso!", "iso"}, {"iso!", "val"}, {"trn!", "trn"}};
+  struct
+  {
+    const char* caps[2];
+    overlap_t expected;
+  } pairs[] = {
+    {{"iso!", "tag"}, OVERLAP_MAYBE}, {{"trn!", "box"}, OVERLAP_MAYBE},
+    {{"iso", "tag"}, OVERLAP_NO}, {{"val", "tag"}, OVERLAP_NO},
+    {{"trn", "box"}, OVERLAP_NO}, {{"iso!", "iso"}, OVERLAP_NO},
+    {{"iso!", "val"}, OVERLAP_NO}, {{"trn!", "trn"}, OVERLAP_NO},
+    {{"iso^", "iso"}, OVERLAP_NO}, {{"trn^", "trn"}, OVERLAP_NO}};
   const char* args[] = {"C %", "S %", "(C % | None)", "(C %, U8)",
     "(I % & J %)", "Opt[C %]"};
 
-  for(auto& caps : pairs)
+  for(auto& pair : pairs)
   {
     for(const char* arg : args)
     {
@@ -1735,7 +1729,7 @@ TEST_F(OverlapTest, CapabilitiesThatCanShareADescriptor)
         size_t at;
 
         while((at = types[i].find('%')) != std::string::npos)
-          types[i].replace(at, 1, caps[i]);
+          types[i].replace(at, 1, pair.caps[i]);
       }
 
       std::string src = "class C\n"
@@ -1744,8 +1738,8 @@ TEST_F(OverlapTest, CapabilitiesThatCanShareADescriptor)
         "interface J\n"
         "  fun j()\n"
         "type S is C\n"
-        "type Opt[X] is (X | None)\n"
-        "class Pair[X, Y]\n"
+        "type Opt[X: Any #any*] is (X | None)\n"
+        "class Pair[X, Y: Any #any*]\n"
 
         "interface Test\n"
         "  fun z[A](a: Pair[A, " + types[0] + "], b: Pair[U8, " + types[1] +
@@ -1754,14 +1748,16 @@ TEST_F(OverlapTest, CapabilitiesThatCanShareADescriptor)
       TearDown();
       SetUp();
       TEST_COMPILE(src.c_str());
-      OVERLAP_BOTH(MAYBE, "a", "b");
+      ast_t* a = type_of("a");
+      ast_t* b = type_of("b");
+      EXPECT_EQ(pair.expected, could_overlap(a, b, &opt));
+      EXPECT_EQ(pair.expected, could_overlap(b, a, &opt));
     }
   }
 }
 
 // `this` in a `fun box` is a ref, a val or a box, so a view through it can
-// have only some capabilities. A trn can share the descriptor of a box, and a
-// tag that of a val.
+// have only some capabilities.
 TEST_F(OverlapTest, CapabilitiesOfViewsInTypeArguments)
 {
   const char* src =
@@ -1786,12 +1782,12 @@ TEST_F(OverlapTest, CapabilitiesOfViewsInTypeArguments)
     overlap_t expected[6];
   } tests[] = {
     // iso, trn, ref, val, box, tag
-    {"this_ref", {OVERLAP_NO, OVERLAP_MAYBE, OVERLAP_MAYBE, OVERLAP_MAYBE,
-      OVERLAP_MAYBE, OVERLAP_MAYBE}},
+    {"this_ref", {OVERLAP_NO, OVERLAP_NO, OVERLAP_MAYBE, OVERLAP_MAYBE,
+      OVERLAP_MAYBE, OVERLAP_NO}},
     {"this_iso", {OVERLAP_MAYBE, OVERLAP_NO, OVERLAP_NO, OVERLAP_MAYBE,
       OVERLAP_NO, OVERLAP_MAYBE}},
     {"this_val", {OVERLAP_NO, OVERLAP_NO, OVERLAP_NO, OVERLAP_MAYBE,
-      OVERLAP_NO, OVERLAP_MAYBE}},
+      OVERLAP_NO, OVERLAP_NO}},
     {"param_ref", {OVERLAP_MAYBE, OVERLAP_MAYBE, OVERLAP_MAYBE, OVERLAP_MAYBE,
       OVERLAP_MAYBE, OVERLAP_MAYBE}}};
   const char* others[] = {"is_iso", "is_trn", "is_ref", "is_val", "is_box",
@@ -1807,8 +1803,7 @@ TEST_F(OverlapTest, CapabilitiesOfViewsInTypeArguments)
   }
 }
 
-// An alias reference's own `^` doesn't keep two types apart, like a nominal
-// type's.
+// An alias reference's own `^` keeps two types apart, like a nominal type's.
 TEST_F(OverlapTest, EphemeralAliasReference)
 {
   const char* src =
@@ -1816,15 +1811,18 @@ TEST_F(OverlapTest, EphemeralAliasReference)
     "type S is String\n"
 
     "interface Test\n"
-    "  fun z(alias_eph: Wrap[S iso^], plain: Wrap[String iso],\n"
-    "    alias_plain: Wrap[S iso], nested_eph: Wrap[Wrap[S iso^]],\n"
+    "  fun z(alias_eph: Wrap[S iso^], eph: Wrap[String iso^],\n"
+    "    plain: Wrap[String iso], alias_plain: Wrap[S iso],\n"
+    "    nested_eph: Wrap[Wrap[S iso^]],\n"
     "    nested_plain: Wrap[Wrap[String iso]])";
 
   TEST_COMPILE(src);
 
-  OVERLAP_BOTH(MAYBE, "alias_eph", "plain");
-  OVERLAP_BOTH(MAYBE, "alias_eph", "alias_plain");
-  OVERLAP_BOTH(MAYBE, "nested_eph", "nested_plain");
+  OVERLAP_BOTH(MAYBE, "alias_eph", "eph");
+  OVERLAP_BOTH(MAYBE, "alias_plain", "plain");
+  OVERLAP_BOTH(NO, "alias_eph", "plain");
+  OVERLAP_BOTH(NO, "alias_eph", "alias_plain");
+  OVERLAP_BOTH(NO, "nested_eph", "nested_plain");
 }
 
 // `^` inside an alias body counts like `^` written in place, also through
@@ -1846,10 +1844,39 @@ TEST_F(OverlapTest, EphemeralInAliasBody)
   TEST_COMPILE(src);
 
   OVERLAP_BOTH(MAYBE, "wrap_se", "wrap_eph");
-  OVERLAP_BOTH(MAYBE, "wrap_se", "wrap_iso");
-  OVERLAP_BOTH(MAYBE, "wrap_eph", "wrap_iso");
-  OVERLAP_BOTH(MAYBE, "box_wse", "box_wrap_iso");
+  OVERLAP_BOTH(NO, "wrap_se", "wrap_iso");
+  OVERLAP_BOTH(NO, "wrap_eph", "wrap_iso");
+  OVERLAP_BOTH(NO, "box_wse", "box_wrap_iso");
   OVERLAP_BOTH(MAYBE, "box_se_a", "box_eph_a");
+}
+
+// A difference inside an alias that refers to itself counts, and so does one
+// beside many iso types.
+TEST_F(OverlapTest, OneDifferenceInRecursiveAliasOrBesideManyIsos)
+{
+  const char* src =
+    "class C\n"
+    "class Wrap[X: #any*]\n"
+    "class Pair[X: #any*, Y: #any*]\n"
+    "type Rec[X: #any*] is (X | Wrap[Rec[X]])\n"
+    "type Same[X: #any*] is (X | Wrap[Same[X]])\n"
+    "type Nine is (C iso, C iso, C iso, C iso, C iso, C iso, C iso, C iso,\n"
+    "  C iso)\n"
+
+    "interface Test\n"
+    "  fun z(rec_iso: Wrap[Rec[C iso]], rec_eph: Wrap[Rec[C iso^]],\n"
+    "    same_iso: Wrap[Same[C iso]],\n"
+    "    nine_ref: Pair[Nine, C ref], nine_val: Pair[Nine, C val],\n"
+    "    nine_iso: Pair[Nine, C iso], nine_eph: Pair[Nine, C iso^])";
+
+  TEST_COMPILE(src);
+
+  OVERLAP_BOTH(NO, "rec_iso", "rec_eph");
+  OVERLAP_BOTH(MAYBE, "rec_iso", "same_iso");
+  OVERLAP_BOTH(NO, "rec_eph", "same_iso");
+  OVERLAP_BOTH(NO, "nine_ref", "nine_val");
+  OVERLAP_BOTH(NO, "nine_iso", "nine_eph");
+  OVERLAP_BOTH(MAYBE, "nine_iso", "nine_iso");
 }
 
 // A type parameter constrained by a type that names it can be instantiated,
@@ -6412,9 +6439,7 @@ TEST_F(OverlapTest, DISABLED_FBoundedLambdaConstraintOrder)
   }
 }
 
-// The compiler doesn't tell types apart in a match by a `^` in the type
-// arguments that a definition uses either (#8005), so could_overlap doesn't
-// take it as a proof that no value has both types.
+// A `^` in the type arguments that a definition uses keeps types apart too.
 TEST_F(OverlapTest, EphemeralTypeArgumentInADefinition)
 {
   const char* src =
@@ -6449,16 +6474,24 @@ TEST_F(OverlapTest, EphemeralTypeArgumentInADefinition)
     "    two_a: Two[C iso, U8], two_b: Two[U8, C iso^])\n";
 
   TEST_COMPILE(src);
-  OVERLAP_BOTH(MAYBE, "eph", "t");
   OVERLAP_BOTH(MAYBE, "eph", "t_eph");
   OVERLAP_BOTH(MAYBE, "plain", "t");
-  OVERLAP_BOTH(MAYBE, "plain", "t_eph");
-  OVERLAP_BOTH(MAYBE, "in_alias", "t");
-  OVERLAP_BOTH(MAYBE, "in_union", "t_union");
-  OVERLAP_BOTH(MAYBE, "nested", "t_nested");
-  OVERLAP_BOTH(MAYBE, "bang", "t_eph");
-  OVERLAP_BOTH(MAYBE, "deep", "t");
-  OVERLAP_BOTH(MAYBE, "fits", "i");
+  OVERLAP_BOTH(MAYBE, "in_alias", "t_eph");
+  OVERLAP_BOTH(MAYBE, "deep", "t_eph");
+
+  // Bang[C iso^] provides T[C iso].
+  OVERLAP_BOTH(MAYBE, "bang", "t");
+
+  OVERLAP_BOTH(NO, "eph", "t");
+  OVERLAP_BOTH(NO, "plain", "t_eph");
+  OVERLAP_BOTH(NO, "in_alias", "t");
+  OVERLAP_BOTH(NO, "in_union", "t_union");
+  OVERLAP_BOTH(NO, "nested", "t_nested");
+  OVERLAP_BOTH(NO, "bang", "t_eph");
+  OVERLAP_BOTH(NO, "deep", "t");
+  OVERLAP_BOTH(NO, "fits", "i");
+
+  // A method that returns only a G[U8] fits both interfaces.
   OVERLAP_BOTH(MAYBE, "two_a", "two_b");
 
   // In these the types differ in more than a `^`.
@@ -6472,289 +6505,39 @@ TEST_F(OverlapTest, EphemeralTypeArgumentInADefinition)
   OVERLAP_BOTH(NO, "g_alias", "g_bang");
 }
 
-// A type parameter in the pair keeps it from the subtype check, so the query
-// runs for each form of the two types.
+// A pair with a type parameter in it isn't compared with the subtype check, but
+// its type arguments that hold no type parameter are.
 TEST_F(OverlapTest, EphemeralTypeArgumentBesideATypeParameter)
-{
-  const char* src =
-    "class C\n"
-    "class G[X]\n"
-    "type Five[X] is (X, X, X, X, X)\n"
-    "trait T[X, Y]\n"
-    "class K[X: Any #any, Y: Any #any] is T[G[X!], Y]\n"
-    "trait S[X, Y, Z]\n"
-    "class L[X, Y, Z] is S[X, Y, Z]\n"
-    "class D\n"
-    "class Hold[X]\n"
-    "interface Q[X, Y, Z]\n"
-    "  fun q(): (G[X!] | G[Y])\n"
-    "  fun r(): G[Z]\n"
-    "interface Test\n"
-    "  fun z[A: Any #any](k: K[C iso, A], t: T[G[C iso], A],\n"
-    "    t_ref: T[G[C ref], A],\n"
-    "    k_five: K[Five[C iso], A], t_five: T[G[Five[C iso]], A],\n"
-    "    t_five_d: T[G[Five[D iso]], A],\n"
-    "    first: Hold[Q[C iso, None, A]], second: Hold[Q[None, C iso, A]],\n"
-    "    l: L[(C iso, C iso, C iso, C iso), A, G[C ref]],\n"
-    "    s: S[(C iso, C iso, C iso, C iso), A, G[C val]],\n"
-    "    s_ref: S[(C iso, C iso, C iso, C iso), A, G[C ref]])\n";
-
-  TEST_COMPILE(src);
-
-  // K[C iso^, A] provides T[G[C iso], A].
-  OVERLAP_BOTH(MAYBE, "k", "t");
-  OVERLAP_BOTH(NO, "k", "t_ref");
-  OVERLAP_BOTH(INDETERMINATE, "k_five", "t_five");
-  OVERLAP_BOTH(NO, "k_five", "t_five_d");
-
-  // The type arguments of an interface don't decide alone: the two types have
-  // the same methods when C has a ^ in one place.
-  OVERLAP_BOTH(MAYBE, "first", "second");
-
-  // Eight types vary, which is within the limit.
-  OVERLAP_BOTH(NO, "l", "s");
-  OVERLAP_BOTH(MAYBE, "l", "s_ref");
-
-  // The order of the arguments doesn't change the work.
-  ASSERT_TRUE(run_overlap(type_of("k"), type_of("t"), &opt) ==
-    run_overlap(type_of("t"), type_of("k"), &opt));
-}
-
-// Each form of two types can use the whole budget, so a pair that one query
-// decides also has a result when it has many forms.
-TEST_F(OverlapTest, EachFormHasTheWholeBudget)
-{
-  std::string src = "class C\nclass G[X]\ntrait T0[X, Y, Z]\n";
-  const int chain = 12;
-
-  for(int i = 1; i <= chain; i++)
-    src += "trait T" + std::to_string(i) + "[X, Y, Z] is T" +
-      std::to_string(i - 1) + "[X, Y, Z]\n";
-
-  src += "class K[X, Y, Z] is T" + std::to_string(chain) + "[X, Y, Z]\n";
-  src += "interface Test\n"
-    "  fun z[A](k: K[(C iso, C iso, C iso, C iso), A, G[C ref]],\n"
-    "    t: T0[(C iso, C iso, C iso, C iso), A, G[C val]])\n";
-
-  TEST_COMPILE(src.c_str());
-  OverlapRun r = run_overlap(type_of("k"), type_of("t"), &opt);
-  ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
-  ASSERT_GT(r.total(), 250000u);
-  OVERLAP_BOTH(NO, "k", "t");
-}
-
-// Two types with one definition are apart when one type argument is, however
-// many forms the others have and wherever they are.
-TEST_F(OverlapTest, OneTypeArgumentKeepsManyFormsApart)
 {
   const char* src =
     "class C\n"
     "class G[X: #any*]\n"
     "type Five[X: #any*] is (X, X, X, X, X)\n"
-    "type Rec[X: #any*] is (X | G[Rec[X]])\n"
+    "trait T[X, Y]\n"
+    "class K[X: #any*, Y] is T[G[X!], Y]\n"
     "class Two[X: #any*, Y]\n"
-    "class Three[X, Y: #any*, Z: #any*]\n"
     "interface Test\n"
-    "  fun z[A](before_ref: Two[Five[C iso], C ref],\n"
-    "    before_val: Two[Five[C iso], C val],\n"
-    "    after_ref: Two[C ref, Five[C iso]],\n"
-    "    after_val: Two[C val, Five[C iso]],\n"
-    "    eph_ref: Two[Five[C iso^], C ref], eph_val: Two[Five[C iso], C val],\n"
-    "    open_ref: Three[A, Five[C iso], G[C ref]],\n"
-    "    open_val: Three[A, Five[C iso], G[C val]],\n"
-    "    open_eph: Three[A, (C iso^, C iso), C iso^],\n"
-    "    open_plain: Three[A, (C iso, C iso^), C iso],\n"
-    "    open_five: Three[A, G[Five[C iso]], G[C val]],\n"
-    "    open_five_ref: Three[A, G[Five[C iso]], G[C ref]],\n"
-    "    open_five_eph: Three[A, G[Five[C iso^]], G[C val]],\n"
-    "    open_rec: Three[A, G[Rec[C iso]], G[C val]],\n"
-    "    open_rec_eph: Three[A, G[Rec[C iso^]], G[C val]],\n"
-    "    open_nested_ref: Two[Two[Five[C iso], A], G[C ref]],\n"
-    "    open_nested_val: Two[Two[Five[C iso], A], G[C val]])\n";
-
-  TEST_COMPILE(src);
-  OVERLAP_BOTH(NO, "before_ref", "before_val");
-  OVERLAP_BOTH(NO, "after_ref", "after_val");
-  OVERLAP_BOTH(NO, "eph_ref", "eph_val");
-  OVERLAP_BOTH(NO, "open_ref", "open_val");
-  OVERLAP_BOTH(NO, "open_nested_ref", "open_nested_val");
-  OVERLAP_BOTH(MAYBE, "open_eph", "open_plain");
-  OVERLAP_BOTH(NO, "open_five_eph", "open_five_ref");
-  OVERLAP_BOTH(MAYBE, "open_five_eph", "open_five");
-  OVERLAP_BOTH(INDETERMINATE, "open_rec_eph", "open_rec");
-}
-
-// The query without capabilities reaches the depth limit for the long chain and
-// its budget for the wide unions. The check of each form still decides. `chain`
-// must stay high enough for OVERLAP_MAX_DEPTH and `width` for BLIND_BUDGET.
-TEST_F(OverlapTest, StoppedQueryWithoutCapabilitiesDecidesNothing)
-{
-  std::string src = "class C\nclass D\nclass G[X]\nprimitive M\n";
-  const int chain = 60;
-  const int width = 60;
-
-  for(int i = 0; i < chain; i++)
-  {
-    std::string n = std::to_string(i);
-    std::string next = std::to_string(i + 1);
-    src += "class K" + n + "[X]\n  fun f(): (K" + next +
-      "[X] | None) => None\n";
-    src += "interface J" + n + "[X]\n  fun f(): (J" + next + "[X] | None)\n";
-  }
-
-  std::string end = std::to_string(chain);
-  src += "class K" + end + "[X]\n  fun f(): G[(X, D ref)] => G[(X, D ref)]\n";
-  src += "interface J" + end + "[X]\n  fun f(): G[(X, D val)]\n";
-
-  std::string refs;
-  std::string vals;
-
-  for(int i = 0; i < width; i++)
-  {
-    std::string n = std::to_string(i);
-    std::string bar = (i == 0) ? "" : " | ";
-    src += "class W" + n + "[X]\n";
-    refs += bar + "W" + n + "[(G[D ref], M)]";
-    vals += bar + "W" + n + "[(G[D val], M)]";
-  }
-
-  src += "interface I[X]\n  fun a(): G[D val]\n  fun b(): (" + vals +
-    ")\n  fun c(p: X)\n";
-  src += "interface H\n  fun a(): G[D ref]\n  fun b(): (" + refs +
-    ")\n  fun c(p: C iso)\n";
-  src += "interface Test\n"
-    "  fun z(k: K0[C iso], j: J0[C iso], h: G[H], i: G[I[C iso]])\n";
-
-  TEST_COMPILE(src.c_str());
-  OVERLAP_BOTH(NO, "k", "j");
-  OVERLAP_BOTH(NO, "h", "i");
-}
-
-// Nine types have a `^` or not, so the engine can't check each form. It still
-// finds that types differ when they differ in more than capabilities, and that
-// they fit when they differ only in a `^`, unless the `^` is in a type argument
-// of a recursive alias.
-TEST_F(OverlapTest, TooManyFormsOfTypeArguments)
-{
-  const char* src =
-    "class C\n"
-    "class D\n"
-    "trait T[X: #any*]\n"
-    "type Four[X: #any*] is (X, X, X, X)\n"
-    "type Nine[X: #any*, Y] is (Four[X], Four[X], X, Y)\n"
-    "class Eph is T[Nine[C iso^, None]]\n"
-    "type Rec[X: #any*] is (X | W[Rec[X]])\n"
-    "class KRec is T[Rec[C iso^]]\n"
-    "class W[X: #any*]\n"
-    "interface Test\n"
-    "  fun z(eph: Eph, t: T[Nine[C iso, None]], k_rec: KRec,\n"
-    "    t_rec: T[Rec[C iso]],\n"
-    "    t_other: T[Nine[D iso, None]],\n"
-    "    t_ref: T[Nine[C iso, C ref]], w_ref: W[Nine[C iso, C ref]],\n"
-    "    w_val: W[Nine[C iso, C val]])\n";
-
-  TEST_COMPILE(src);
-  OVERLAP_BOTH(MAYBE, "eph", "t");
-  OVERLAP_BOTH(INDETERMINATE, "k_rec", "t_rec");
-  OVERLAP_BOTH(NO, "eph", "t_other");
-  OVERLAP_BOTH(NO, "eph", "t_ref");
-  OVERLAP_BOTH(INDETERMINATE, "w_ref", "w_val");
-}
-
-TEST_F(OverlapTest, SubtypeInAnyFormHasThreeResults)
-{
-  const char* src =
-    "class C\n"
-    "trait T[X: #any*]\n"
-    "type Four[X: #any*] is (X, X, X, X)\n"
-    "type Nine[X: #any*] is (Four[X], Four[X], X)\n"
-    "type Rec[X: #any*] is (X | T[Rec[X]])\n"
-    "class K is T[C iso^]\n"
-    "class KNine is T[Nine[C iso^]]\n"
-    "class KRec is T[Rec[C iso^]]\n"
-    "interface Test\n"
-    "  fun z(k: K, t: T[C iso], t_ref: T[C ref], k_nine: KNine,\n"
-    "    t_nine: T[Nine[C iso]], k_rec: KRec, t_rec: T[Rec[C iso]])\n";
-
-  TEST_COMPILE(src);
-  ASSERT_EQ(OVERLAP_MAYBE,
-    overlap_any_form_sub(type_of("k"), type_of("t"), &opt));
-  ASSERT_EQ(OVERLAP_NO, overlap_any_form_sub(type_of("t"), type_of("k"), &opt));
-  ASSERT_EQ(OVERLAP_NO,
-    overlap_any_form_sub(type_of("k"), type_of("t_ref"), &opt));
-  ASSERT_EQ(OVERLAP_MAYBE,
-    overlap_any_form_sub(type_of("k_nine"), type_of("t_nine"), &opt));
-  ASSERT_EQ(OVERLAP_INDETERMINATE,
-    overlap_any_form_sub(type_of("k_rec"), type_of("t_rec"), &opt));
-}
-
-TEST_F(OverlapTest, SubtypeWithAnyCapabilities)
-{
-  const char* src =
-    "class C\n"
-    "class D\n"
-    "class G[X: #any*]\n"
-    "class H[X]\n"
-    "trait T[X]\n"
-    "class K is T[C iso]\n"
-    "interface Test\n"
-    "  fun z(union: G[(C iso | None)], reordered: G[(None | C iso^)],\n"
-    "    other_union: G[(D iso | None)], alias: G[C iso!], g: G[C iso],\n"
-    "    val_arg: G[C val], h: H[C iso], k: K, t: T[C iso!], t_d: T[D iso])\n";
+    "  fun z[A](k: K[C iso, A], k_eph: K[C iso^, A], t: T[G[C iso], A],\n"
+    "    t_alias: T[G[C iso!], A], t_ref: T[G[C ref], A],\n"
+    "    k_five: K[Five[C iso^], A], t_five: T[G[Five[C iso]], A],\n"
+    "    two: Two[C iso, A], two_eph: Two[C iso^, A],\n"
+    "    two_a: Two[A, C iso], two_nine: Two[(Five[C iso], C iso^), A],\n"
+    "    two_nine_eph: Two[(Five[C iso], C iso), A])\n";
 
   TEST_COMPILE(src);
 
-  for(auto& pair : std::vector<std::pair<const char*, const char*>>{
-    {"union", "reordered"}, {"reordered", "union"}, {"alias", "g"},
-    {"g", "alias"}, {"g", "val_arg"}, {"k", "t"}})
-  {
-    SCOPED_TRACE(std::string(pair.first) + " and " + pair.second);
-    EXPECT_NE(OVERLAP_NO, overlap_any_cap_sub(type_of(pair.first),
-      type_of(pair.second), &opt));
-  }
+  // K[C iso^, A] provides T[G[C iso], A], and K[C iso, A] provides
+  // T[G[C iso!], A].
+  OVERLAP_BOTH(MAYBE, "k_eph", "t");
+  OVERLAP_BOTH(NO, "k", "t");
+  OVERLAP_BOTH(MAYBE, "k", "t_alias");
+  OVERLAP_BOTH(NO, "k_eph", "t_alias");
+  OVERLAP_BOTH(NO, "k", "t_ref");
+  OVERLAP_BOTH(MAYBE, "k_five", "t_five");
 
-  for(auto& pair : std::vector<std::pair<const char*, const char*>>{
-    {"union", "other_union"}, {"g", "h"}, {"g", "union"}, {"k", "t_d"},
-    {"t", "k"}, {"k", "g"}})
-  {
-    SCOPED_TRACE(std::string(pair.first) + " and " + pair.second);
-    EXPECT_EQ(OVERLAP_NO, overlap_any_cap_sub(type_of(pair.first),
-      type_of(pair.second), &opt));
-  }
-}
-
-TEST_F(OverlapTest, NeverSubtypeAsWrittenIsAProof)
-{
-  const char* src =
-    "class C\n"
-    "trait T[X: #any*, Y]\n"
-    "class K[X] is T[C iso^, X]\n"
-    "interface Test\n"
-    "  fun z[A, B: Any #read](k: K[A], t_eph: T[C iso^, A], t: T[C iso, A],\n"
-    "    t_ref: T[C ref, A], t_val: T[C val, A], k_view: K[B->C iso],\n"
-    "    t_view: T[C iso^, C iso])\n";
-
-  TEST_COMPILE(src);
-
-  auto never = [this](const char* sub, const char* super)
-  {
-    return never_subtype_as_written(type_of(sub), type_of(super), &opt);
-  };
-
-  ASSERT_FALSE(never("k", "t_eph"));
-  ASSERT_TRUE(never("t_eph", "k"));
-  ASSERT_TRUE(never("k", "t"));
-  ASSERT_TRUE(never("t_eph", "t"));
-  ASSERT_TRUE(never("t_ref", "t_val"));
-  ASSERT_FALSE(never("k_view", "t_view"));
-
-  // could_overlap finds no proof: one class can provide both traits.
-  ASSERT_EQ(OVERLAP_MAYBE,
-    could_overlap(type_of("t_ref"), type_of("t_val"), &opt));
-
-  overlap_set_work_limit(1);
-  ASSERT_FALSE(never("k", "t"));
-  overlap_set_work_limit(0);
+  OVERLAP_BOTH(NO, "two", "two_eph");
+  OVERLAP_BOTH(MAYBE, "two", "two_a");
+  OVERLAP_BOTH(NO, "two_nine", "two_nine_eph");
 }
 
 // The engine finds, before it compares any types, that a provider has no

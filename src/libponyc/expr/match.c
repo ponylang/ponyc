@@ -1273,8 +1273,7 @@ static ast_t* pattern_own_type(ast_t* case_expr, ast_t* expr_type,
 }
 
 ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
-  ast_t* expr_type, ast_t* pattern_type, bool whole, ast_t** match_type,
-  pass_opt_t* opt)
+  ast_t* expr_type, ast_t* pattern_type, ast_t** match_type, pass_opt_t* opt)
 {
   ast_t* own_type = pattern_own_type(case_expr, expr_type, pattern_type, opt);
   ast_t* type = case_value_type(case_expr, own_type);
@@ -1290,7 +1289,7 @@ ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
 
     // The caller compares the two types.
     spend(&left->work, ast_nodecount(left->parts));
-    spend(&left->work, comparison_work(left->parts, whole ? type : out));
+    spend(&left->work, comparison_work(left->parts, out));
 
     if(left->work == 0)
       set_whole_parts(left, opt);
@@ -1300,12 +1299,6 @@ ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
   {
     ast_free_unattached(out);
     out = whole_unless_taken(left, type, opt);
-  }
-  else if(whole && (ast_child(out) != NULL))
-  {
-    ast_free_unattached(out);
-    out = ast_from(type, TK_UNIONTYPE);
-    ast_append(out, ast_dup(type));
   }
 
   *match_type = ast_dup(left->parts);
@@ -3779,10 +3772,9 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, pattern, "%s", violates_caps);
-      ast_error_frame(&frame, match_type, "%smatch type: %s",
-        matchtype_denied_by_eph(match_type, pattern_type, !is_as, opt) ? "" :
-        "the match type allows for more than one possibility with the same "
-        "type as pattern type, but different capabilities. ",
+      ast_error_frame(&frame, match_type, "the match type allows for more "
+        "than one possibility with the same type as pattern type, but "
+        "different capabilities. match type: %s",
         ast_print_type(match_type, opt->strtab));
       ast_error_frame(&frame, pattern, "pattern type: %s",
         ast_print_type(pattern_type, opt->strtab));
