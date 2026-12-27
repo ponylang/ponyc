@@ -4,6 +4,7 @@
 
 #include "util.h"
 
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1057,4 +1058,168 @@ TEST_F(ViewpointOriginTest, StructConstructorThroughUnionRejected)
 
   DO(expect_errors_at(src, {
     {5, "'A' " NOT_CONCRETE}}));
+}
+
+
+// A constructor call on a value of type `L->A` makes an `A`. With a union for
+// `T`, the type of `x.s()` can be a union of one type with different
+// capabilities.
+TEST_F(ViewpointOriginTest, ConstructorCallOnAMethodResultOfAUnionReceiver)
+{
+  const char* decls =
+    "class S\n"
+    "  new create(x: U8 = 0) => None\n"
+    "  new val make() => None\n"
+    "struct R\n"
+    "  new create() => None\n"
+    "class G[A: Any val]\n"
+    "  new create(x: A) => None\n"
+    "actor Act\n"
+    "  new create() => None\n"
+    "type Alias is S ref\n"
+    "type Id[X: Any #any] is X\n"
+    "type Cs is (C ref | C val)\n"
+    "type V[X: Any #any] is X!\n"
+    "class W[X: Any #any]\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  let _s: S = S\n"
+    "  let _r: R = R\n"
+    "  let _g: G[U8] = G[U8](0)\n"
+    "  let _a: Act = Act\n"
+    "  fun box s(): this->S ref => _s\n"
+    "  fun box r(): this->R ref => _r\n"
+    "  fun box g(): this->G[U8] ref => _g\n"
+    "  fun box a(): this->Act => _a\n"
+    "  fun box b(): this->Act ref ? => error\n"
+    "  fun box i(): Id[this->S ref] => _s\n"
+    "  fun box v(): V[this->S ref] => _s\n"
+    "  fun box w(): this->W[this->S ref] ref ? => error\n"
+    "  fun box l(): this->Alias => _s\n"
+    "class C2\n"
+    "  let _c: C = C\n"
+    "  fun box c(): this->C ref => _c\n"
+    "  fun box s(): this->S ref => _c.s()\n"
+    "interface HasS\n"
+    "  fun box s(): this->S ref\n"
+    "interface HasR\n"
+    "  fun box r(): this->R ref\n"
+    "interface HasG\n"
+    "  fun box g(): this->G[U8] ref\n"
+    "interface HasA\n"
+    "  fun box a(): this->Act\n"
+    "  fun box b(): this->Act ref ?\n"
+    "interface HasI\n"
+    "  fun box i(): Id[this->S ref]\n"
+    "interface HasV\n"
+    "  fun box v(): V[this->S ref]\n"
+    "interface HasW\n"
+    "  fun box w(): this->W[this->S ref] ref ?\n"
+    "interface HasL\n"
+    "  fun box l(): this->Alias\n"
+    "interface HasC\n"
+    "  fun box c(): this->C ref\n";
+
+  // The constraint of `T`, its type argument, the argument for `x`, and the
+  // body. With `C val`, the receiver isn't a union, and `this->Act` is an
+  // `Act tag` for each member.
+  const char* cases[][4] = {
+    {"HasS", "(C ref | C val)", "C", "x.s().create()"},
+    {"HasS", "(C ref | C val | C box)", "C", "x.s().make()"},
+    {"HasS", "(C ref | C2 val)", "C", "x.s().create()"},
+    {"HasS", "(C ref | C val)", "C", "let s: S ref = x.s().create(1)"},
+    {"HasS", "(C ref | C val)", "C", "let s = x.s(); s.create()"},
+    {"HasS", "(C ref | C val)", "C", "let g = x.s()~create(2); g()"},
+    {"HasR", "(C ref | C val)", "C", "x.r().create()"},
+    {"HasG", "(C ref | C val)", "C", "x.g().create(3)"},
+    {"HasA", "(C ref | C val)", "C", "x.a().create()"},
+    {"HasA", "(C ref | C val)", "C", "try x.b()?.create() end"},
+    {"HasI", "(C ref | C val)", "C", "x.i().create()"},
+    {"HasV", "(C ref | C val)", "C", "x.v().create()"},
+    {"HasW", "(C ref | C val)", "C", "try x.w()?.create() end"},
+    {"HasS", "Cs", "C", "x.s().create()"},
+    {"HasS", "(Cs | C2 box)", "C", "x.s().create()"},
+    {"HasS", "(C2 box | Cs)", "C", "x.s().create()"},
+    {"HasL", "(C ref | C val)", "C", "x.l().create()"},
+    {"HasC", "(C2 ref | C2 val)", "C2", "x.c().s().create()"},
+    {"HasS", "C val", "C", "x.s().create()"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c[1]);
+    SCOPED_TRACE(c[3]);
+    TearDown();
+    SetUp();
+
+    // `K` gets its type argument when the inherited body is attached, before
+    // reach. `P.f` gets its type argument in reach.
+    std::string src = std::string(decls) +
+      "primitive P\n"
+      "  fun f[T: " + c[0] + " #read](x: T) =>\n"
+      "    " + c[3] + "\n"
+      "trait Tr[T: " + c[0] + " #read]\n"
+      "  fun f(x: T) =>\n"
+      "    " + c[3] + "\n"
+      "primitive K is Tr[" + c[1] + "]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[" + c[1] + "](" + c[2] + ")\n"
+      "    K.f(" + c[2] + ")\n";
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
+
+
+TEST_F(ViewpointOriginTest, ConstructorCallOnAViewpointOfATypeParameter)
+{
+  const char* src =
+    "class S\n"
+    "  new create() => None\n"
+    "interface HasV[V: S #read]\n"
+    "  fun box v(): this->V\n"
+    "class D\n"
+    "  let _s: S = S\n"
+    "  fun box v(): this->S ref => _s\n"
+    "primitive P\n"
+    "  fun f[V: S #read, T: HasV[V] #read](x: T) => x.v().create()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[S ref, (D ref | D val)](D)\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+
+TEST_F(ViewpointOriginTest, EmbedMadeFromAMethodResultOfAUnionReceiver)
+{
+  const char* src =
+    "class S\n"
+    "  new create() => None\n"
+    "interface HasS\n"
+    "  fun box s(): this->S ref\n"
+    "class C\n"
+    "  let _s: S = S\n"
+    "  fun box s(): this->S ref => _s\n"
+    "class Holder[T: HasS #read]\n"
+    "  embed e: S\n"
+    "  new create(x: T) => e = x.s().create()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(C ref | C val)](C)\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+
+TEST_F(ViewpointOriginTest, ConstructorCallOnAUnionRejected)
+{
+  const char* src =
+    "class S\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(x: (S ref | S val)) =>\n"
+    "    x.create()\n";
+
+  DO(expect_errors_at(src, {
+    {5, "can't call a constructor on a type union: (S ref | S val)"}}));
 }

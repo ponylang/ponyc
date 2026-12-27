@@ -11,3 +11,5 @@ field of a receiver
 0
 0
 same=false
+receiver through a viewpoint
+made

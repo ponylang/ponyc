@@ -38,6 +38,24 @@ class Embedder
 class Box2
   new create() => None
 
+interface HasC
+  fun box c(): this->Made ref
+
+class Made
+  let s: String
+  new create() => s = "made"
+  new other() => s = "other"
+
+class Source
+  let _made: Made = Made.other()
+  let _out: OutStream
+
+  new create(out: OutStream) => _out = out
+
+  fun box c(): this->Made ref =>
+    _out.print("receiver through a viewpoint")
+    _made
+
 actor Main
   new create(env: Env) =>
     (env.out.print("class constructor"); C).create()
@@ -68,3 +86,9 @@ actor Main
     let v: String val = consume a
     let b: String iso = consume x
     env.out.print("same=" + (v is b).string())
+
+    // In `made`, the receiver of `create` is a `(Made ref | Made val)`.
+    env.out.print(made[(Source ref | Source val)](Source(env.out)))
+
+  fun made[T: HasC #read](x: T): String =>
+    x.c().create().s

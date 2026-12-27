@@ -1822,9 +1822,37 @@ static bool is_abstract(reach_type_t* t)
   }
 }
 
-// A copy of one member if `type` is a union of equal concrete types, such as
-// (W[(A | B)] | W[(B | A)]), or NULL. The caller frees it.
-static ast_t* equal_union_member(ast_t* type, pass_opt_t* opt)
+// Whether `type` is a union of equal concrete types, such as
+// (W[(A | B)] | W[(B | A)]).
+static bool is_union_of_equal_types(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* unfolded = viewpoint_or_alias_open(type, opt);
+  ast_t* u = (unfolded != NULL) ? unfolded : type;
+  bool equal = false;
+
+  if(ast_id(u) == TK_UNIONTYPE)
+  {
+    ast_t* first = ast_child(u);
+    equal = is_concrete(first);
+
+    for(ast_t* m = ast_sibling(first); equal && (m != NULL);
+      m = ast_sibling(m))
+      equal = is_eqtype(first, m, NULL, opt);
+  }
+
+  ast_free_unattached(unfolded);
+  return equal;
+}
+
+// A copy of one member if `type`, the type of a constructor call's receiver, is
+// a union, or NULL. The caller frees it.
+//
+// The expression pass rejects a constructor call on a union, but a union as a
+// type argument can make the receiver's type one later. Its members are equal,
+// or they come from a viewpoint and only their capabilities are different. The
+// new object doesn't depend on the receiver's capability, so any member will
+// do.
+static ast_t* constructed_union_member(ast_t* type, pass_opt_t* opt)
 {
   ast_t* unfolded = viewpoint_or_alias_open(type, opt);
   ast_t* u = (unfolded != NULL) ? unfolded : type;
@@ -1833,14 +1861,16 @@ static ast_t* equal_union_member(ast_t* type, pass_opt_t* opt)
   if(ast_id(u) == TK_UNIONTYPE)
   {
     ast_t* first = ast_child(u);
-    bool equal = is_concrete(first);
+    member = constructed_union_member(first, opt);
 
-    for(ast_t* m = ast_sibling(first); equal && (m != NULL);
-      m = ast_sibling(m))
-      equal = is_eqtype(first, m, NULL, opt);
-
-    if(equal)
+    if(member == NULL)
       member = ast_dup(first);
+
+    for(ast_t* m = ast_sibling(first); m != NULL; m = ast_sibling(m))
+    {
+      pony_assert(is_subtype_ignore_cap(m, member, NULL, opt) &&
+        is_subtype_ignore_cap(member, m, NULL, opt));
+    }
   }
 
   ast_free_unattached(unfolded);
@@ -1864,15 +1894,9 @@ static bool needs_concrete_typearg(ast_t* typeparams, ast_t* typeargs,
 
   while((typeparam != NULL) && (typearg != NULL))
   {
-    if(is_constructable(typeparam) && !is_concrete(typearg))
-    {
-      ast_t* member = equal_union_member(typearg, opt);
-
-      if(member == NULL)
-        return true;
-
-      ast_free_unattached(member);
-    }
+    if(is_constructable(typeparam) && !is_concrete(typearg) &&
+      !is_union_of_equal_types(typearg, opt))
+      return true;
 
     typeparam = ast_sibling(typeparam);
     typearg = ast_sibling(typearg);
@@ -7526,14 +7550,13 @@ reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
 
   ast_t* type = deferred_reify(reify, ast_type(receiver), opt);
 
-  // In a constructor call on a type parameter, the receiver is the type
-  // argument. Code generation can't make an object of a union, so make one of
-  // the equal types. The type arguments above keep the union: the caller names
-  // the method's types with it.
+  // Code generation can't make an object of a union, so use the type of one
+  // member. A union in the type arguments above stays: the caller names the
+  // method's types with it.
   if((ast_id(unqualified) == TK_NEWREF) ||
     (ast_id(unqualified) == TK_NEWBEREF))
   {
-    ast_t* member = equal_union_member(type, opt);
+    ast_t* member = constructed_union_member(type, opt);
 
     if(member != NULL)
     {
