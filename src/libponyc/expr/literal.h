@@ -32,11 +32,25 @@ bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* options);
  */
 bool coerce_literals_to_siblings(ast_t* ast, pass_opt_t* opt);
 
-/// Report whether coerce_literals could give the given AST, which has a literal
-/// type, a type from the given target type. Doesn't check literal ranges.
-/// Reports no errors and leaves the AST as it is.
-bool literal_fits_type(ast_t* literal_expr, ast_t* target_type,
-  pass_opt_t* options);
+/// Report whether coerce_literals could give `literal_expr`, which has a
+/// literal type, a type from `target_type` (the expected type at `outer_stop`).
+/// Narrows `target_type` for `iftype` `then` branches inside `literal_expr`.
+/// When `outer_stop` is non-NULL, also narrows `target_type` for `iftype`
+/// `then` branches between `literal_expr` and `outer_stop`; if `literal_expr`
+/// or a literal subexpression inside it lies in an `iftype` `then` branch
+/// below `outer_stop`, checks that the resulting expression type still fits
+/// `target_type` after leaving those branches (returning false if
+/// `literal_expr` contains an array literal, because Array is invariant).
+/// Doesn't check literal ranges, reports no errors, and leaves the AST
+/// unchanged.
+bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
+  ast_t* outer_stop, pass_opt_t* options);
+
+/// Report whether literal_unify_control can unify all literal branches in
+/// `ast` with its non-literal sibling types, including range, operator,
+/// control-type member, recover, and iftype-leaving checks (returning false on
+/// array literals), without modifying the AST or reporting errors.
+bool literal_can_unify_siblings(ast_t* ast, pass_opt_t* opt);
 
 /// Handle a member access, possibly involving literals.
 /// On exit all literals will have been removed from the expression or the type

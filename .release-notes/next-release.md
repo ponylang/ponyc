@@ -1,3 +1,59 @@
+## Fix numeric-literal type inference in `iftype` branches
+
+When inferring the type of an untyped numeric literal inside an `iftype` `then` or `elseif` branch, `ponyc` now uses the branch's narrowed type parameter constraints. Narrowed constraints apply wherever an expected type is available, such as bindings, assignments, method return values, `return` statements, parameter defaults, lambda captures, and calls. `ponyc` also uses them when checking whether to keep a default type argument for a call whose `iftype` argument contains an untyped numeric literal not already typed by another branch.
+
+Previously, `ponyc` rejected an untyped numeric literal in an `iftype` branch with `could not infer literal type, no valid types found` when the expected type was a type parameter narrowed by that branch. In a call with a default type argument, `ponyc` could also wrongly reject or keep the default for an `iftype` argument whose branches contain untyped numeric literals.
+
+The following examples now compile:
+
+```pony
+primitive BindingExample
+  fun f[A: (U8 | U16 | String)](a: A): A =>
+    let r: A = iftype A <: U8 then 1 elseif A <: U16 then 256 else a end
+    r
+```
+
+```pony
+primitive ReturnExample
+  fun f[A: (U8 | U16 | String)](a: A): A =>
+    iftype A <: U8 then
+      return 1
+    elseif A <: U16 then
+      return 256
+    end
+    a
+```
+
+```pony
+primitive DefaultTypeArgExample
+  fun f[A: (U8 | String), X: Any val = (A | Bool)](d: A, x: X, y: X): X => x
+
+  fun test[A: (U8 | String)](a: A): (A | Bool) =>
+    f(a, iftype A <: U8 then 1 else true end, true)
+```
+
+## Report ambiguous numeric literals in `iftype` branches when an expected union combines a concrete numeric type with a narrowed type parameter
+
+When an expected union type combines a concrete numeric type with a type parameter narrowed to a numeric type, and no other branch supplies a numeric type, `ponyc` previously inferred the concrete numeric type for an untyped literal in the `iftype` branch. `ponyc` now reports `could not infer literal type, ambiguous union`, matching a binding written directly inside the `iftype` branch. Write the literal's type explicitly to disambiguate it:
+
+Before:
+
+```pony
+primitive AmbiguousExample
+  fun f[A: (U8 | String)](a: A): (U8 | A) =>
+    let r: (U8 | A) = iftype A <: U8 then 1 else a end
+    r
+```
+
+After:
+
+```pony
+primitive AmbiguousExample
+  fun f[A: (U8 | String)](a: A): (U8 | A) =>
+    let r: (U8 | A) = iftype A <: U8 then U8(1) else a end
+    r
+```
+
 ## Let a method with extra default arguments count as the shorter method
 
 If the last parameters of a method all have default arguments, its type can now be used where a method without those parameters is expected. The arguments that the call doesn't have come from the method's own default arguments.

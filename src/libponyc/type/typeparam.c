@@ -4695,6 +4695,9 @@ ast_t* typeparam_current(pass_opt_t* opt, ast_t* type, ast_t* scope)
 
 ast_t* typeparam_then_iftype(ast_t* ast, ast_t* stop)
 {
+  if(ast == stop)
+    return NULL;
+
   ast_t* child = ast;
 
   for(ast_t* p = ast_parent(ast); (p != NULL) && (p != stop) && !is_method(p);

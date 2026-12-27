@@ -46,6 +46,15 @@ size_t control_enclosing_iftypes(ast_t* ast, ast_t* method_body,
 void control_free_iftypes(ast_t** nodes, size_t count);
 
 /**
+ * Narrows `type` in place using each TK_IFTYPE whose then branch holds `from`
+ * between `from` and `stop`; when nested `iftype` branches narrow the same
+ * type parameter, the innermost narrowing takes effect. Stops at the enclosing
+ * method boundary (including when `stop` is NULL). Does nothing when
+ * `from == stop`.
+ */
+void control_narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop);
+
+/**
  * Set AST_FLAG_JUMPS_AWAY on `ast` when every path through it jumps away,
  * judged from its children's flags. It only adds the flag. Does nothing for a
  * match: refer_match (pass/refer.c) and expr_match flag those.
@@ -74,10 +83,13 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * Returns true if its own type is valid (control_type_members_ok). An iftype
  * whose own type isn't valid, such as one with branches of different struct
  * types, can still go directly to a declared type, such as the type of a local
- * or a fixed parameter of a declared FFI call. If each branch fits that type,
- * sets the type of the iftype to it and returns true. In every other case,
- * reports an error and returns false, and the caller must replace the type of
- * `control`.
+ * or a fixed parameter of a declared FFI call. For such an iftype, or one that
+ * is a direct argument to a call parameter, if its type is still TK_LITERAL,
+ * leaves its type unchanged and returns true so literal coercion rechecks
+ * `control` once its literal branches have types. Otherwise, if each branch
+ * fits that declared type, sets the type of `control` to that declared type
+ * and returns true. In every other case, reports an error and returns false,
+ * and the caller must replace the type of `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
 
@@ -152,10 +164,12 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
 /**
  * `type`, the type of `value` at `from`, written for use outside each iftype
  * whose then branch holds `from`, below `stop`, innermost first, as
- * iftype_write_branch_type writes it. NULL if one of them returns NULL.
+ * iftype_write_branch_type writes it. NULL if one of them returns NULL. When
+ * `allow_declared` is false, does not fall back to the enclosing iftype's
+ * declared target (use for subexpression or trial checks).
  */
 ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
-  ast_t* stop, ast_t* value, ast_t* result, bool report);
+  ast_t* stop, ast_t* value, ast_t* result, bool allow_declared, bool report);
 bool expr_while(pass_opt_t* opt, ast_t* ast);
 bool expr_repeat(pass_opt_t* opt, ast_t* ast);
 

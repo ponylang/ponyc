@@ -1,6 +1,7 @@
 #include "infer.h"
 #include "array.h"
 #include "call.h"
+#include "control.h"
 #include "literal.h"
 #include "reference.h"
 #include "../ast/astbuild.h"
@@ -2221,9 +2222,12 @@ static ast_t* build_trial_typeargs(infer_call_t* call, ast_t* typearg,
 
 // Whether `arg_type` fits `param_type` with the type arguments in `trial`.
 // Only the parts of `param_type` that name `typeparam` count, and only if every
-// type parameter that they name has a type.
+// type parameter that they name has a type. When `narrow_from` is non-NULL,
+// narrows the consumed parameter type by enclosing `iftype` then-branches
+// between `narrow_from` and `narrow_stop`.
 static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
-  ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
+  ast_t* param_type, ast_t* arg_type, ast_t* narrow_from, ast_t* narrow_stop,
+  pass_opt_t* opt)
 {
   if(!type_mentions_one_typeparam(param_type, typeparam))
     return true;
@@ -2240,7 +2244,7 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
     bool fits = arg_fits_trial(call, typeparam, trial,
       unfold_param ? unfolded : param_type, unfold_param ? arg_type : unfolded,
-      opt);
+      narrow_from, narrow_stop, opt);
     ast_free_unattached(unfolded);
     return fits;
   }
@@ -2254,7 +2258,8 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
     while(p_elem != NULL)
     {
-      if(!arg_fits_trial(call, typeparam, trial, p_elem, a_elem, opt))
+      if(!arg_fits_trial(call, typeparam, trial, p_elem, a_elem, narrow_from,
+        narrow_stop, opt))
         return false;
 
       p_elem = ast_sibling(p_elem);
@@ -2268,11 +2273,15 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     return true;
 
   ast_t* r_type = reify(param_type, call->all_typeparams, trial, opt, true);
-  ast_t* wp = consume_type(r_type, TK_NONE, false, NULL, opt);
+  ast_t* wp = consume_binding_type(r_type, opt);
+
+  if((wp != NULL) && (narrow_from != NULL))
+    control_narrow_by_enclosing_iftypes(wp, narrow_from, narrow_stop);
+
   bool fits = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt);
 
-  // consume_type returns its argument if that isn't the type of a value, such
-  // as the type of a method that isn't called.
+  // consume_binding_type returns its argument if that isn't the type of a
+  // value, such as the type of a method that isn't called.
   if((wp != NULL) && (wp != r_type))
     ast_free_unattached(wp);
 
@@ -2280,12 +2289,53 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   return fits;
 }
 
+static ast_t* unwrap_seq(ast_t* ast)
+{
+  while((ast != NULL) && (ast_id(ast) == TK_SEQ))
+    ast = ast_childlast(ast);
+
+  return ast;
+}
+
+static bool arg_fits_trial_leaving(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, ast_t* param_type, ast_t* expr, ast_t* type,
+  ast_t* narrow_from, ast_t* narrow_stop, pass_opt_t* opt)
+{
+  ast_t* outer_stop = (narrow_from != NULL) ? narrow_from : narrow_stop;
+
+  if((outer_stop != NULL) && (typeparam_then_iftype(expr, outer_stop) != NULL))
+  {
+    ast_t* outside = iftype_write_leaving(opt, type, expr, outer_stop, expr,
+      outer_stop, false, false);
+
+    if(outside == NULL)
+      return false;
+
+    bool fits = arg_fits_trial(call, typeparam, trial, param_type, outside,
+      narrow_from, narrow_stop, opt);
+    ast_free_unattached(outside);
+    return fits;
+  }
+
+  return arg_fits_trial(call, typeparam, trial, param_type, type, narrow_from,
+    narrow_stop, opt);
+}
+
 // Whether `expr`, an argument or a part of one, fits `param_type` with the type
 // arguments in `trial`. Its type can be a literal type, even when only a part
 // of it is a literal. The same parts count as in arg_fits_trial, except that a
 // typed element of a tuple counts only if `param_type` is a tuple type too.
+// `narrow_from` is the innermost `iftype` `then` branch below `narrow_stop`
+// whose value flows directly (through sequences or other such `iftype`s) to
+// the argument, or NULL. When `allow_direct_iftype` is true, an `iftype` at
+// `expr` narrows `param_type` for both typed and literal expressions in its
+// `then` branch. Literal expressions and typed expressions inside any other
+// `iftype` below `narrow_from` (or `narrow_stop` when `narrow_from` is NULL)
+// are checked to fit the expected type at that boundary after leaving those
+// `iftype` branches.
 static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
-  ast_t* param_type, ast_t* expr, pass_opt_t* opt)
+  ast_t* param_type, ast_t* expr, ast_t* narrow_from, ast_t* narrow_stop,
+  bool allow_direct_iftype, pass_opt_t* opt)
 {
   ast_t* type = ast_type(expr);
 
@@ -2293,8 +2343,32 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     !type_mentions_one_typeparam(param_type, typeparam))
     return true;
 
+  if(allow_direct_iftype)
+  {
+    ast_t* value = unwrap_seq(expr);
+
+    if((value != NULL) && (ast_id(value) == TK_IFTYPE_SET))
+    {
+      AST_GET_CHILDREN(value, left_control, right);
+      ast_t* left = ast_childidx(left_control, 2);
+
+      if(!ast_checkflag(left, AST_FLAG_JUMPS_AWAY) &&
+        !expr_fits_trial(call, typeparam, trial, param_type, left, left,
+          narrow_stop, true, opt))
+        return false;
+
+      if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY) &&
+        !expr_fits_trial(call, typeparam, trial, param_type, right, narrow_from,
+          narrow_stop, true, opt))
+        return false;
+
+      return true;
+    }
+  }
+
   if((ast_id(type) != TK_LITERAL) && (ast_id(type) != TK_OPERATORLITERAL))
-    return arg_fits_trial(call, typeparam, trial, param_type, type, opt);
+    return arg_fits_trial_leaving(call, typeparam, trial, param_type, expr,
+      type, narrow_from, narrow_stop, opt);
 
   if(ast_id(param_type) == TK_TYPEALIASREF)
   {
@@ -2303,7 +2377,8 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     if(unfolded == NULL)
       return true;
 
-    bool fits = expr_fits_trial(call, typeparam, trial, unfolded, expr, opt);
+    bool fits = expr_fits_trial(call, typeparam, trial, unfolded, expr,
+      narrow_from, narrow_stop, false, opt);
     ast_free_unattached(unfolded);
     return fits;
   }
@@ -2315,13 +2390,13 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
     {
       if(!expr_fits_trial(call, typeparam, trial, param_type,
-        (ast_t*)ast_data(p), opt))
+        (ast_t*)ast_data(p), narrow_from, narrow_stop, false, opt))
         return false;
     }
 
     ast_t* other_type = ast_type(type);
-    return (other_type == NULL) || arg_fits_trial(call, typeparam, trial,
-      param_type, other_type, opt);
+    return (other_type == NULL) || arg_fits_trial_leaving(call, typeparam,
+      trial, param_type, expr, other_type, narrow_from, narrow_stop, opt);
   }
 
   if((ast_id(param_type) == TK_TUPLETYPE) && (ast_id(expr) == TK_TUPLE) &&
@@ -2332,7 +2407,8 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
     while(p_elem != NULL)
     {
-      if(!expr_fits_trial(call, typeparam, trial, p_elem, elem, opt))
+      if(!expr_fits_trial(call, typeparam, trial, p_elem, elem, narrow_from,
+        narrow_stop, false, opt))
         return false;
 
       p_elem = ast_sibling(p_elem);
@@ -2346,7 +2422,22 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
     return true;
 
   ast_t* r_type = reify(param_type, call->all_typeparams, trial, opt, true);
-  bool fits = literal_fits_type(expr, r_type, opt);
+  ast_t* wp = consume_binding_type(r_type, opt);
+  bool fits = false;
+
+  if(wp != NULL)
+  {
+    ast_t* outer_stop = (narrow_from != NULL) ? narrow_from : narrow_stop;
+
+    if(narrow_from != NULL)
+      control_narrow_by_enclosing_iftypes(wp, narrow_from, narrow_stop);
+
+    fits = literal_fits_type_leaving(expr, wp, outer_stop, opt);
+  }
+
+  if((wp != NULL) && (wp != r_type))
+    ast_free_unattached(wp);
+
   ast_free_unattached(r_type);
   return fits;
 }
@@ -2384,7 +2475,8 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
       (ast_id(arg_type) == TK_OPERATORLITERAL))
       continue;
 
-    if(!arg_fits_trial(call, typeparam, trial, param_type, arg_type, opt))
+    if(!arg_fits_trial(call, typeparam, trial, param_type, arg_type, NULL, NULL,
+      opt))
     {
       own_ok = false;
       continue;
@@ -2400,7 +2492,8 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
     ast_t* aliased = alias(arg_type, opt);
 
     if((aliased != NULL) && (ast_id(aliased) != TK_ALIASED) &&
-      !arg_fits_trial(call, typeparam, trial, param_type, aliased, opt))
+      !arg_fits_trial(call, typeparam, trial, param_type, aliased, NULL, NULL,
+        opt))
       alias_ok = false;
 
     if(aliased != NULL)
@@ -2537,7 +2630,7 @@ static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
       ((ast_id(arg_type) == TK_LITERAL) ||
       (ast_id(arg_type) == TK_OPERATORLITERAL)) &&
       !expr_fits_trial(call, typeparam, trial, ast_childidx(param, 1), arg,
-        opt))
+        NULL, arg, true, opt))
       return true;
   }
 

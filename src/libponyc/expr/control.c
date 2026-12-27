@@ -699,7 +699,7 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
   *expected_name = NULL;
 
   ast_t* owner = NULL;
-  ast_t* expected = find_antecedent_type_with_ffi(opt, control, &owner);
+  ast_t* expected = find_antecedent_type_with_ffi(opt, control, &owner, NULL);
   bool ok = false;
 
   // `_` takes any value, so it expects no type.
@@ -1111,10 +1111,11 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   return branch_types_pass(opt, iftype_set, check, context);
 }
 
-// Narrows `type` as each iftype between `from` and `stop` that holds `from` in
-// its then branch does, from the outermost in, so that the innermost wins.
-static void narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop)
+void control_narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop)
 {
+  if(from == stop)
+    return;
+
   ast_t** iftypes = NULL;
   size_t count = control_enclosing_iftypes(from, stop, &iftypes);
 
@@ -1184,19 +1185,28 @@ static ast_t* consume_assign_target(pass_opt_t* opt, ast_t* declared)
 // The type that the taker of the value of `iftype_set` checks it against, when
 // the value goes directly to a declared type: only sequences that end in it
 // and branches of other iftypes can be between the iftype and the taker.
-// Sets `*call` to the call (TK_CALL or TK_FFICALL) that the value is an
-// argument of, or to NULL if it isn't an argument. Returns NULL if the value
-// doesn't go directly to a declared type, if it is an FFI argument without a
-// declared fixed positional parameter, or if the taker (an assignment,
-// parameter default, lambda capture, or call argument) consumes the declared
-// type and the declared type can't be consumed. When the taker is a tuple
-// pattern with an element that has no declared type, that element of the result
-// is a `_` with `partial`, and the result is NULL without it. The caller frees
-// the result.
+// When `call` is non-NULL, sets `*call` to the call (TK_CALL or TK_FFICALL)
+// that the value is an argument of, or to NULL if it isn't an argument. When
+// `call_target` is non-NULL, sets `*call_target` from
+// find_antecedent_type_with_ffi (`*call_target` can be
+// ANTECEDENT_TARGET_DECLARED or ANTECEDENT_TARGET_UNINFERRED even when this
+// function returns NULL, for example when the parameter type was pruned or
+// cannot be consumed). Returns NULL if the value doesn't go directly to a
+// declared type, if it is an FFI argument without a declared fixed positional
+// parameter, or if the taker (an assignment, parameter default, lambda
+// capture, or call argument) consumes the declared type and the declared type
+// can't be consumed. When the taker is a tuple pattern with an element that
+// has no declared type, that element of the result is a `_` with `partial`,
+// and the result is NULL without it. The caller frees the result.
 static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
-  bool partial, ast_t** call)
+  bool partial, ast_t** call, antecedent_call_target_t* call_target)
 {
-  *call = NULL;
+  if(call != NULL)
+    *call = NULL;
+
+  if(call_target != NULL)
+    *call_target = ANTECEDENT_TARGET_NONE;
+
   ast_t* value = iftype_set;
   ast_t* taker = ast_parent(value);
 
@@ -1222,16 +1232,22 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
     case TK_POSITIONALARGS:
     case TK_NAMEDARG:
     case TK_UPDATEARG:
-      *call = ast_parent(taker);
+    {
+      ast_t* taker_call = ast_parent(taker);
 
       if(ast_id(taker) != TK_POSITIONALARGS)
-        *call = ast_parent(*call);
+        taker_call = ast_parent(taker_call);
 
-      if((ast_id(*call) != TK_CALL) &&
-        ((ast_id(taker) != TK_POSITIONALARGS) || (ast_id(*call) != TK_FFICALL)))
+      if((ast_id(taker_call) != TK_CALL) &&
+        ((ast_id(taker) != TK_POSITIONALARGS) ||
+          (ast_id(taker_call) != TK_FFICALL)))
         return NULL;
 
+      if(call != NULL)
+        *call = taker_call;
+
       break;
+    }
 
     case TK_RETURN:
       stop = opt->check.frame->method_body;
@@ -1250,7 +1266,7 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
   ast_t* owner = NULL;
   ast_t* declared = (ast_id(taker) == TK_ASSIGN) ?
     (owner = assign_target_type(ast_child(taker))) :
-    find_antecedent_type_with_ffi(opt, iftype_set, &owner);
+    find_antecedent_type_with_ffi(opt, iftype_set, &owner, call_target);
 
   if((declared == NULL) || is_typecheck_error(declared) ||
     ((ast_id(declared) != TK_TUPLETYPE || !partial) &&
@@ -1279,7 +1295,7 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
   ast_free_unattached(owner);
 
   if(target != NULL)
-    narrow_by_enclosing_iftypes(target, iftype_set, stop);
+    control_narrow_by_enclosing_iftypes(target, iftype_set, stop);
 
   return target;
 }
@@ -1307,7 +1323,24 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   if(ast_id(type) == TK_LITERAL)
   {
     type = ast_type(type);
-    return (type == NULL) || control_type_members_ok(opt, control, type, true);
+
+    if((type == NULL) || control_type_members_ok(opt, control, type, false))
+      return true;
+
+    if(ast_id(control) == TK_IFTYPE_SET)
+    {
+      antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
+      ast_t* target = iftype_declared_target(opt, control, false, NULL,
+        &call_target);
+
+      if((target != NULL) || (call_target != ANTECEDENT_TARGET_NONE))
+      {
+        ast_free_unattached(target);
+        return true;
+      }
+    }
+
+    return control_type_members_ok(opt, control, type, true);
   }
 
   if((ast_id(control) != TK_IFTYPE_SET) ||
@@ -1315,7 +1348,7 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     return control_type_members_ok(opt, control, type, true);
 
   ast_t* call;
-  ast_t* target = iftype_declared_target(opt, control, false, &call);
+  ast_t* target = iftype_declared_target(opt, control, false, &call, NULL);
 
   if(target == NULL)
     return control_type_members_ok(opt, control, type, true);
@@ -1447,8 +1480,8 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
   return written;
 }
 
-ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
-  ast_t* owner, ast_t* value, ast_t* result, bool report)
+static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
+  ast_t* owner, ast_t* value, ast_t* result, bool allow_declared, bool report)
 {
   ast_t* written = typeparam_write_outside(type, owner, opt);
 
@@ -1461,8 +1494,8 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
   // A `break` value goes to a loop, not to where the iftype's value goes.
   errorframe_t why = NULL;
   ast_t* call = NULL;
-  ast_t* target = (ast_id(result) == TK_IFTYPE_SET) ?
-    iftype_declared_target(opt, ast_parent(owner), true, &call) : NULL;
+  ast_t* target = (allow_declared && (ast_id(result) == TK_IFTYPE_SET)) ?
+    iftype_declared_target(opt, ast_parent(owner), true, &call, NULL) : NULL;
 
   if(target != NULL)
   {
@@ -1494,16 +1527,23 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
   return NULL;
 }
 
+ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
+  ast_t* owner, ast_t* value, ast_t* result, bool report)
+{
+  return iftype_write_branch_type_impl(opt, type, owner, value, result, true,
+    report);
+}
+
 ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
-  ast_t* stop, ast_t* value, ast_t* result, bool report)
+  ast_t* stop, ast_t* value, ast_t* result, bool allow_declared, bool report)
 {
   ast_t* written = ast_dup(type);
 
   for(ast_t* p = typeparam_then_iftype(from, stop); p != NULL;
     p = typeparam_then_iftype(p, stop))
   {
-    ast_t* outer = iftype_write_branch_type(opt, written, p, value, result,
-      report);
+    ast_t* outer = iftype_write_branch_type_impl(opt, written, p, value,
+      result, allow_declared, report);
     ast_free_unattached(written);
 
     if(outer == NULL)
@@ -1513,6 +1553,26 @@ ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
   }
 
   return written;
+}
+
+// Whether `ast` is the value of an enclosing `iftype`'s `elseif` or `else`
+// branch (possibly wrapped in sequences). Excludes `then` branches, where a
+// nested `iftype` is an independent expression that can unify with its own
+// siblings before the outer `iftype` is checked.
+static bool is_else_of_iftype(ast_t* ast)
+{
+  ast_t* cur = ast;
+  ast_t* parent = ast_parent(cur);
+
+  while((parent != NULL) && (ast_id(parent) == TK_SEQ) &&
+    (ast_childlast(parent) == cur))
+  {
+    cur = parent;
+    parent = ast_parent(cur);
+  }
+
+  return (parent != NULL) && (ast_id(parent) == TK_IFTYPE_SET) &&
+    (ast_childidx(parent, 1) == cur);
 }
 
 bool expr_iftype(pass_opt_t* opt, ast_t* ast)
@@ -1583,7 +1643,31 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_settype(ast, type);
-  literal_unify_control(ast, opt);
+
+  // Sibling unification does not apply per-branch iftype narrowings. Defer it
+  // so enclosing coercion uses the narrowed target first and falls back to
+  // siblings when that target gives no type for a literal.
+  bool unify_now = true;
+
+  if(is_type_literal(type) && (ast_type(type) != NULL))
+  {
+    antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
+    ast_t* target = iftype_declared_target(opt, ast, true, NULL, &call_target);
+
+    if((target != NULL) || (call_target != ANTECEDENT_TARGET_NONE))
+    {
+      ast_free_unattached(target);
+      // Unify eagerly only at the outermost iftype of a chain feeding an
+      // uninferred call parameter, and only when every branch can unify
+      // cleanly without partial mutation.
+      unify_now = (call_target == ANTECEDENT_TARGET_UNINFERRED) &&
+        !is_else_of_iftype(ast) &&
+        literal_can_unify_siblings(ast, opt);
+    }
+  }
+
+  if(unify_now)
+    literal_unify_control(ast, opt);
 
   return true;
 }
@@ -1937,7 +2021,7 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
       if(non_literal != NULL)
       {
         ast_t* written = iftype_write_leaving(opt, non_literal, ast, loop,
-          body, loop, true);
+          body, loop, true, true);
 
         if(written == NULL)
           return false;
@@ -1948,7 +2032,7 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
       // The value leaves every iftype branch between the break and the loop,
       // so its type is written without their narrowings, innermost first.
       ast_t* written = iftype_write_leaving(opt, ast_type(body), ast, loop,
-        body, loop, true);
+        body, loop, true, true);
 
       if(written == NULL)
         return false;
@@ -2024,7 +2108,26 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  if(!coerce_literals(&body, type, opt))
+  ast_t* coerce_target = type;
+  bool narrowed_coerce = false;
+  ast_t* pre_coerce_type = ast_type(body);
+
+  if((ast_id(type) != TK_NONE) && (ast_id(body) != TK_NONE) &&
+    is_type_literal(pre_coerce_type) &&
+    (typeparam_then_iftype(ast, opt->check.frame->method_body) != NULL))
+  {
+    coerce_target = ast_dup(type);
+    control_narrow_by_enclosing_iftypes(coerce_target, ast,
+      opt->check.frame->method_body);
+    narrowed_coerce = true;
+  }
+
+  bool coerced = coerce_literals(&body, coerce_target, opt);
+
+  if(narrowed_coerce)
+    ast_free_unattached(coerce_target);
+
+  if(!coerced)
     return false;
 
   if(is_typecheck_error(ast_type(body)) || !alias_if_code_follows(opt, body))
@@ -2050,7 +2153,7 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
       if(!is_subtype(body_type, type, &info, opt))
       {
         ast_t* narrowed = ast_dup(type);
-        narrow_by_enclosing_iftypes(narrowed, ast,
+        control_narrow_by_enclosing_iftypes(narrowed, ast,
           opt->check.frame->method_body);
 
         bool narrowed_ok = is_subtype(body_type, narrowed, NULL, opt);

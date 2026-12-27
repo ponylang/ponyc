@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix numeric-literal type inference in `iftype` branches ([PR #9084](https://github.com/ponylang/ponyc/pull/9084))
 - Fix `match` and `as` mixing up types that differ only in a `^` ([PR #9065](https://github.com/ponylang/ponyc/pull/9065))
 - Fix lost messages and failed matches with `iso!` and `trn!` type arguments ([PR #9065](https://github.com/ponylang/ponyc/pull/9065))
 - Fix `http_client` missing a response to a request that is still being sent ([PR #8863](https://github.com/ponylang/ponyc/pull/8863))
@@ -766,6 +767,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Report ambiguous numeric literals in `iftype` branches when an expected union combines a concrete numeric type with a narrowed type parameter ([PR #9084](https://github.com/ponylang/ponyc/pull/9084))
 - Match a type whose method has extra default arguments against a shorter interface ([PR #9062](https://github.com/ponylang/ponyc/pull/9062))
 - Reject `iso^` and `trn^` type arguments that a constraint doesn't allow ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))
 - Reject generic parameter types that can be `iso^` or `trn^` ([PR #8972](https://github.com/ponylang/ponyc/pull/8972))

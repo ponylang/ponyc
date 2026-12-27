@@ -12,6 +12,10 @@
   { const char* errs[] = {err1, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
+#define TEST_ERRORS_2(src, err1, err2) \
+  { const char* errs[] = {err1, err2, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
 class LiteralTest : public PassTest
 {
   protected:
@@ -1876,4 +1880,794 @@ TEST_F(LiteralTest, BreakInRepeatConditionAllowed)
 
     DO(test_compile(src.c_str(), "expr"));
   }
+}
+
+
+TEST_F(LiteralTest, IftypeBranchNarrowsNumericLiteralExpectedType)
+{
+  const char* src =
+    "interface val MyFloat[X: Float]\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive P\n"
+    "  fun g[A: (U8 | U16 | String), X: Any val = A](x: X): X => x\n"
+    "  fun id[A](x: A): A => consume x\n"
+    "  fun single[A: (U8 | String)](a: A): A =>\n"
+    "    let r: A = iftype A <: U8 then 1 else a end\n"
+    "    r\n"
+    "  fun elseif_two_narrowings[A: (U8 | U16 | String)](a: A): A =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U8 then 1 elseif A <: U16 then 256 else a end\n"
+    "    r\n"
+    "  fun nested[A: (U8 | U16 | String)](a: A): A =>\n"
+    "    let r: A =\n"
+    "      iftype A <: (U8 | U16) then\n"
+    "        iftype A <: U8 then 1 else a end\n"
+    "      else\n"
+    "        a\n"
+    "      end\n"
+    "    r\n"
+    "  fun nested_inner_wins[A: (U8 | F32 | String)](a: A): A =>\n"
+    "    let r: A =\n"
+    "      iftype A <: (U8 | F32) then\n"
+    "        iftype A <: F32 then 1.0 else a end\n"
+    "      else\n"
+    "        a\n"
+    "      end\n"
+    "    r\n"
+    "  fun op_literal[A: (U8 | String)](a: A): A =>\n"
+    "    let r: A = iftype A <: U8 then 1 + 2 else a end\n"
+    "    r\n"
+    "  fun tuple_literal[A: (U8 | String)](a: A): (A, A) =>\n"
+    "    let r: (A, A) = iftype A <: U8 then (1, 2) else (a, a) end\n"
+    "    r\n"
+    "  fun recover_literal[A: (U8 | String)](a: A): A =>\n"
+    "    let r: A = iftype A <: U8 then recover val 1 end else a end\n"
+    "    r\n"
+    "  fun return_in_iftype[A: (U8 | U16 | String)](a: A): A =>\n"
+    "    iftype A <: U8 then\n"
+    "      return 1\n"
+    "    elseif A <: U16 then\n"
+    "      return 256\n"
+    "    end\n"
+    "    a\n"
+    "  fun return_op_literal[A: (U8 | String)](a: A): A =>\n"
+    "    iftype A <: U8 then\n"
+    "      return 1 + 2\n"
+    "    end\n"
+    "    a\n"
+    "  fun return_nested_inner_wins[A: (U8 | F32 | String)](a: A): A =>\n"
+    "    iftype A <: (U8 | F32) then\n"
+    "      iftype A <: F32 then\n"
+    "        return 1.0\n"
+    "      end\n"
+    "    end\n"
+    "    a\n"
+    "  fun return_concrete_in_iftype[A: (U8 | String)](): U8 =>\n"
+    "    iftype A <: U8 then\n"
+    "      return 1\n"
+    "    end\n"
+    "    0\n"
+    "  fun return_iftype_mixed_sibling[A: (U8 | U16)](c: Bool): A ? =>\n"
+    "    if c then\n"
+    "      return\n"
+    "        iftype A <: U16 then 1 elseif A <: U8 then U8(0) else error end\n"
+    "    end\n"
+    "    error\n"
+    "  fun explicit_call[A: (U8 | U16 | String)](a: A): A =>\n"
+    "    let r1: A = g[A](iftype A <: U8 then 1 else a end)\n"
+    "    let r2: A =\n"
+    "      g[A, A](iftype A <: U8 then 1 elseif A <: U16 then 256 else a end)\n"
+    "    r2\n"
+    "  fun mixed_concrete_sibling[A: (U8 | U16)](): A ? =>\n"
+    "    iftype A <: U16 then 1 elseif A <: U8 then U8(0) else error end\n"
+    "  fun mixed_concrete_sibling_range[A: (U8 | U16)](): A ? =>\n"
+    "    iftype A <: U16 then\n"
+    "      1\n"
+    "    elseif A <: U16 then\n"
+    "      256\n"
+    "    elseif A <: U8 then\n"
+    "      U8(0)\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "  fun partial_tuple_mixed_sibling[A: (U8 | U16)](): A ? =>\n"
+    "    (let r: A, let s) =\n"
+    "      iftype A <: U16 then\n"
+    "        (1, U8(0))\n"
+    "      elseif A <: U8 then\n"
+    "        (U8(0), U8(0))\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r\n"
+    "  fun sibling_unify_ambiguous_target[A: (U8 | U16)](): (U8 | U16) =>\n"
+    "    iftype A <: U8 then 1 else U8(0) end\n"
+    "  fun explicit_call_mixed_sibling[A: (U8 | U16)](): A ? =>\n"
+    "    g[A, A](\n"
+    "      iftype A <: U16 then 1 elseif A <: U8 then U8(0) else error end)\n"
+    "  fun explicit_call_named_mixed_sibling[A: (U8 | U16)](): A ? =>\n"
+    "    g[A, A](where x =\n"
+    "      iftype A <: U16 then 1 elseif A <: U8 then U8(0) else error end)\n"
+    "  fun tuple_narrowed_and_any[A: (U8 | U16)](): (A, Any val) ? =>\n"
+    "    let r: (A, Any val) =\n"
+    "      iftype A <: U16 then\n"
+    "        (U16(1), 2)\n"
+    "      elseif A <: U8 then\n"
+    "        (U8(0), U8(0))\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r\n"
+    "  fun tuple_hybrid_narrowed_and_sibling[A: (U8 | U16)]():\n"
+    "    (A, Any val) ?\n"
+    "  =>\n"
+    "    let r: (A, Any val) =\n"
+    "      iftype A <: U16 then\n"
+    "        (1, 2)\n"
+    "      elseif A <: U8 then\n"
+    "        (U8(0), U8(0))\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r\n"
+    "  fun partial_tuple_narrowed_sibling[A: (U8 | String)](): U8 ? =>\n"
+    "    (let r: A, let s) =\n"
+    "      iftype A <: U8 then\n"
+    "        (U8(0), 1)\n"
+    "      elseif A <: String then\n"
+    "        (\"hi\", U8(0))\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    s\n"
+    "  fun ambig_union_narrowed_sibling[A: (U8 | U16 | String)]():\n"
+    "    (A | U16) ?\n"
+    "  =>\n"
+    "    iftype A <: U8 then\n"
+    "      1\n"
+    "    elseif A <: U8 then\n"
+    "      U8(0)\n"
+    "    elseif A <: String then\n"
+    "      \"hi\"\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "  fun ctor_recovery_sibling[A: (U8 | String)](): Any val =>\n"
+    "    let r: Any val =\n"
+    "      iftype A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: String then\n"
+    "        U8(0)\n"
+    "      else\n"
+    "        Foo\n"
+    "      end\n"
+    "    r\n"
+    "  fun nested_inner_sibling_wins[A: (U8 | U16 | String)](): Any val =>\n"
+    "    let r: Any val =\n"
+    "      iftype A <: (U8 | U16) then\n"
+    "        iftype A <: U16 then 256 else U16(0) end\n"
+    "      else\n"
+    "        U8(0)\n"
+    "      end\n"
+    "    r\n"
+    "  fun nested_outer_sibling_fallback[A: (U8 | String)](): Any val =>\n"
+    "    let r: Any val =\n"
+    "      iftype A <: (U8 | String) then\n"
+    "        iftype A <: U8 then 1 else \"hi\" end\n"
+    "      else\n"
+    "        U16(0)\n"
+    "      end\n"
+    "    r\n"
+    "  fun nested_hybrid_tuple_fallback[A: (U8 | U16 | String)]():\n"
+    "    Any val ?\n"
+    "  =>\n"
+    "    let r: Any val =\n"
+    "      iftype A <: (U8 | U16 | String) then\n"
+    "        iftype A <: U16 then\n"
+    "          (1, 2)\n"
+    "        elseif A <: String then\n"
+    "          (\"hi\", U8(0))\n"
+    "        else\n"
+    "          error\n"
+    "        end\n"
+    "      else\n"
+    "        (U16(0), \"bye\")\n"
+    "      end\n"
+    "    r\n"
+    "  fun nested_array_inner_wins[A: (U8 | U16 | String)](): Any ref =>\n"
+    "    let r: Any ref =\n"
+    "      iftype A <: (U8 | U16) then\n"
+    "        iftype A <: U16 then [256] else Array[U16] end\n"
+    "      else\n"
+    "        Array[U8]\n"
+    "      end\n"
+    "    r\n"
+    "  fun nested_array_outer_fallback[A: (U8 | String)](): Any ref =>\n"
+    "    let r: Any ref =\n"
+    "      iftype A <: (U8 | String) then\n"
+    "        iftype A <: U8 then [1] else Foo end\n"
+    "      else\n"
+    "        Array[U16]\n"
+    "      end\n"
+    "    r\n"
+    "  fun float_sibling_fallback[A: (F32 | String)](): Any val =>\n"
+    "    let r: Any val = iftype A <: F32 then 1.0 else F32(0) end\n"
+    "    r\n"
+    "  fun eager_sibling_unify_in_if[A: (U8 | String)](cond: Bool):\n"
+    "    Any val\n"
+    "  =>\n"
+    "    let r: Any val =\n"
+    "      if cond then\n"
+    "        (iftype A <: U8 then 1 else U8(0) end)\n"
+    "      else\n"
+    "        U16(0)\n"
+    "      end\n"
+    "    r\n"
+    "  fun var_assign_iftype[A: (U8 | String)](a: A): A =>\n"
+    "    var r: A = a\n"
+    "    r = iftype A <: U8 then 1 else a end\n"
+    "    r\n"
+    "  fun param_default_iftype[A: (U8 | String)](\n"
+    "    x: (A | None) = iftype A <: U8 then 1 else None end): (A | None)\n"
+    "  =>\n"
+    "    x\n"
+    "  fun lambda_capture_iftype[A: (U8 | String)](a: A): A =>\n"
+    "    let fn = {()(x: A = iftype A <: U8 then 1 else a end): A => x}\n"
+    "    fn()\n"
+    "  fun array_iftype_any_ref[A: (U8 | String)](): Any ref =>\n"
+    "    iftype A <: U8 then [1] else Array[U8] end\n"
+    "  fun array_iftype_union[A: (U8 | U16)](): (Array[U8] | Array[U16]) ? =>\n"
+    "    iftype A <: U16 then\n"
+    "      [1]\n"
+    "    elseif A <: U8 then\n"
+    "      [as U8: 0]\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "  fun array_iftype_narrowed[A: (U8 | String)](a: A): Array[A] =>\n"
+    "    iftype A <: U8 then [1] else [a] end\n"
+    "  fun iftype_struct_2branch[A](a: A): A ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U8 then 1 elseif A <: S val then a else error end\n"
+    "    r\n"
+    "  fun iftype_struct_3branch[A](a: A): A ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: S val then\n"
+    "        a\n"
+    "      elseif A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: String then\n"
+    "        \"hi\"\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r\n"
+    "  fun iftype_bare_2branch[A](a: A): A ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: @{(): None} then\n"
+    "        a\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r\n"
+    "  fun iftype_struct_seq_body[A](a: A): A ? =>\n"
+    "    iftype A <: U8 then 1 elseif A <: S val then a else error end\n"
+    "  fun iftype_struct_seq_paren[A](a: A): A ? =>\n"
+    "    let r: A =\n"
+    "      (iftype A <: U8 then 1 elseif A <: S val then a else error end)\n"
+    "    r\n"
+    "  fun iftype_struct_seq_call[A](a: A): A ? =>\n"
+    "    id[A](iftype A <: U8 then 1 elseif A <: S val then a else error end)\n"
+    "  fun iftype_struct_seq_return[A](c: Bool, a: A): A ? =>\n"
+    "    if c then\n"
+    "      return iftype A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: S val then\n"
+    "        a\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    end\n"
+    "    error\n"
+    "  fun iftype_struct_seq_nested[A](a: A): A ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: Any val then\n"
+    "        iftype A <: U8 then 1 elseif A <: S val then a else error end\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r\n"
+    "  fun iftype_bare_seq_body[A](a: A): A ? =>\n"
+    "    iftype A <: U8 then 1 elseif A <: @{(): None} then a else error end\n"
+    "  fun pre_branch_cache_if[A: (Real[A] val & Number)](cond: Bool): A ? =>\n"
+    "    let r: A =\n"
+    "      if cond then\n"
+    "        1\n"
+    "      else\n"
+    "        iftype A <: (MyFloat[A] & Float) then 1.0 else error end\n"
+    "      end\n"
+    "    r\n"
+    "  fun array_iftype_float[A: (Real[A] val & Number)](a: A): Array[A] =>\n"
+    "    let r: Array[A] =\n"
+    "      [1; iftype A <: (MyFloat[A] & Float) then 1.0 else a end]\n"
+    "    r\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a1: U8 = P.single[U8](U8(0))\n"
+    "    let a2: String = P.single[String](\"s\")\n"
+    "    let b1: U8 = P.elseif_two_narrowings[U8](U8(0))\n"
+    "    let b2: U16 = P.elseif_two_narrowings[U16](U16(0))\n"
+    "    let b3: String = P.elseif_two_narrowings[String](\"s\")\n"
+    "    let n1: U8 = P.nested[U8](U8(0))\n"
+    "    let n2: U16 = P.nested[U16](U16(0))\n"
+    "    let n3: String = P.nested[String](\"s\")\n"
+    "    let nw1: U8 = P.nested_inner_wins[U8](U8(0))\n"
+    "    let nw2: F32 = P.nested_inner_wins[F32](F32(0))\n"
+    "    let nw3: String = P.nested_inner_wins[String](\"s\")\n"
+    "    let o1: U8 = P.op_literal[U8](U8(0))\n"
+    "    let o2: String = P.op_literal[String](\"s\")\n"
+    "    let t1: (U8, U8) = P.tuple_literal[U8](U8(0))\n"
+    "    let t2: (String, String) = P.tuple_literal[String](\"s\")\n"
+    "    let v1: U8 = P.recover_literal[U8](U8(0))\n"
+    "    let v2: String = P.recover_literal[String](\"s\")\n"
+    "    let c1: U8 = P.return_in_iftype[U8](U8(0))\n"
+    "    let c2: U16 = P.return_in_iftype[U16](U16(0))\n"
+    "    let c3: String = P.return_in_iftype[String](\"s\")\n"
+    "    let rn1: U8 = P.return_nested_inner_wins[U8](U8(0))\n"
+    "    let rn2: F32 = P.return_nested_inner_wins[F32](F32(0))\n"
+    "    let rn3: String = P.return_nested_inner_wins[String](\"s\")\n"
+    "    let rc1: U8 = P.return_concrete_in_iftype[U8]()\n"
+    "    let rc2: U8 = P.return_concrete_in_iftype[String]()\n"
+    "    let ro1: U8 = P.return_op_literal[U8](U8(0))\n"
+    "    let ro2: String = P.return_op_literal[String](\"s\")\n"
+    "    let d1: U8 = P.explicit_call[U8](U8(0))\n"
+    "    let d2: U16 = P.explicit_call[U16](U16(0))\n"
+    "    let d3: String = P.explicit_call[String](\"s\")\n"
+    "    let s1: (U8 | U16) = P.sibling_unify_ambiguous_target[U8]()\n"
+    "    let s2: (U8 | U16) = P.sibling_unify_ambiguous_target[U16]()\n"
+    "    let ar1: Any ref = P.array_iftype_any_ref[U8]()\n"
+    "    let ar2: Any ref = P.array_iftype_any_ref[String]()\n"
+    "    let an1: Array[U8] = P.array_iftype_narrowed[U8](U8(0))\n"
+    "    let an2: Array[String] = P.array_iftype_narrowed[String](\"s\")\n"
+    "    let g1: Array[U8] = P.array_iftype_float[U8](U8(0))\n"
+    "    let g2: Array[F32] = P.array_iftype_float[F32](F32(0))\n"
+    "    let cr1: Any val = P.ctor_recovery_sibling[U8]()\n"
+    "    let cr2: Any val = P.ctor_recovery_sibling[String]()\n"
+    "    let ni1: Any val = P.nested_inner_sibling_wins[U16]()\n"
+    "    let ni2: Any val = P.nested_inner_sibling_wins[U8]()\n"
+    "    let ni3: Any val = P.nested_inner_sibling_wins[String]()\n"
+    "    let no1: Any val = P.nested_outer_sibling_fallback[U8]()\n"
+    "    let no2: Any val = P.nested_outer_sibling_fallback[String]()\n"
+    "    let na1: Any ref = P.nested_array_inner_wins[U16]()\n"
+    "    let na2: Any ref = P.nested_array_inner_wins[U8]()\n"
+    "    let na3: Any ref = P.nested_array_inner_wins[String]()\n"
+    "    let noa1: Any ref = P.nested_array_outer_fallback[U8]()\n"
+    "    let noa2: Any ref = P.nested_array_outer_fallback[String]()\n"
+    "    let fl1: Any val = P.float_sibling_fallback[F32]()\n"
+    "    let fl2: Any val = P.float_sibling_fallback[String]()\n"
+    "    let eg1: Any val = P.eager_sibling_unify_in_if[U8](true)\n"
+    "    let eg2: Any val = P.eager_sibling_unify_in_if[String](false)\n"
+    "    let va1: U8 = P.var_assign_iftype[U8](U8(0))\n"
+    "    let va2: String = P.var_assign_iftype[String](\"s\")\n"
+    "    let pd1: (U8 | None) = P.param_default_iftype[U8]()\n"
+    "    let pd2: (String | None) = P.param_default_iftype[String]()\n"
+    "    let lc1: U8 = P.lambda_capture_iftype[U8](U8(0))\n"
+    "    let lc2: String = P.lambda_capture_iftype[String](\"s\")\n"
+    "    try\n"
+    "      let nh1: Any val = P.nested_hybrid_tuple_fallback[U16]()?\n"
+    "      let nh2: Any val = P.nested_hybrid_tuple_fallback[String]()?\n"
+    "      let f1: U8 = P.pre_branch_cache_if[U8](true)?\n"
+    "      let f2: F32 = P.pre_branch_cache_if[F32](false)?\n"
+    "      let rm1: U8 = P.return_iftype_mixed_sibling[U8](true)?\n"
+    "      let rm2: U16 = P.return_iftype_mixed_sibling[U16](true)?\n"
+    "      let m1: U8 = P.mixed_concrete_sibling[U8]()?\n"
+    "      let m2: U16 = P.mixed_concrete_sibling[U16]()?\n"
+    "      let m3: U8 = P.mixed_concrete_sibling_range[U8]()?\n"
+    "      let m4: U16 = P.mixed_concrete_sibling_range[U16]()?\n"
+    "      let pt1: U8 = P.partial_tuple_mixed_sibling[U8]()?\n"
+    "      let pt2: U16 = P.partial_tuple_mixed_sibling[U16]()?\n"
+    "      let m5: U8 = P.explicit_call_mixed_sibling[U8]()?\n"
+    "      let m6: U16 = P.explicit_call_mixed_sibling[U16]()?\n"
+    "      let mn1: U8 = P.explicit_call_named_mixed_sibling[U8]()?\n"
+    "      let mn2: U16 = P.explicit_call_named_mixed_sibling[U16]()?\n"
+    "      let ta1: (U8, Any val) = P.tuple_narrowed_and_any[U8]()?\n"
+    "      let ta2: (U16, Any val) = P.tuple_narrowed_and_any[U16]()?\n"
+    "      let th1: (U8, Any val) =\n"
+    "        P.tuple_hybrid_narrowed_and_sibling[U8]()?\n"
+    "      let th2: (U16, Any val) =\n"
+    "        P.tuple_hybrid_narrowed_and_sibling[U16]()?\n"
+    "      let pn1: U8 = P.partial_tuple_narrowed_sibling[U8]()?\n"
+    "      let pn2: U8 = P.partial_tuple_narrowed_sibling[String]()?\n"
+    "      let am1: (U8 | U16) = P.ambig_union_narrowed_sibling[U8]()?\n"
+    "      let am2: (String | U16) =\n"
+    "        P.ambig_union_narrowed_sibling[String]()?\n"
+    "      let au1: (Array[U8] | Array[U16]) = P.array_iftype_union[U8]()?\n"
+    "      let au2: (Array[U8] | Array[U16]) = P.array_iftype_union[U16]()?\n"
+    "      let st1: U8 = P.iftype_struct_2branch[U8](U8(0))?\n"
+    "      let st2: U8 = P.iftype_struct_3branch[U8](U8(0))?\n"
+    "      let st3: String = P.iftype_struct_3branch[String](\"s\")?\n"
+    "      let br1: U8 = P.iftype_bare_2branch[U8](U8(0))?\n"
+    "      let sb1: U8 = P.iftype_struct_seq_body[U8](U8(0))?\n"
+    "      let sp1: U8 = P.iftype_struct_seq_paren[U8](U8(0))?\n"
+    "      let sc1: U8 = P.iftype_struct_seq_call[U8](U8(0))?\n"
+    "      let sr1: U8 = P.iftype_struct_seq_return[U8](true, U8(0))?\n"
+    "      let sn1: U8 = P.iftype_struct_seq_nested[U8](U8(0))?\n"
+    "      let bb1: U8 = P.iftype_bare_seq_body[U8](U8(0))?\n"
+    "    end";
+
+  DO(test_compile(src, "reach"));
+}
+
+
+TEST_F(LiteralTest, IftypeBranchNumericLiteralErrors)
+{
+  const char* unnarrowed_else =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)]() =>\n"
+    "    let r: A = iftype A <: U8 then 1 else 2 end";
+  TEST_ERRORS_1(unnarrowed_else,
+    "could not infer literal type, no valid types found");
+
+  TearDown();
+  SetUp();
+  const char* float_in_int_branch =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](a: A) =>\n"
+    "    let r: A = iftype A <: U8 then 1.0 else a end";
+  TEST_ERRORS_1(float_in_int_branch,
+    "Inferred possibly integer type A for float literal");
+
+  TearDown();
+  SetUp();
+  const char* failing_nested_tuple =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](a: A) =>\n"
+    "    let r: ((A, A), U8) =\n"
+    "      (iftype A <: U8 then (1.0, 2) else (a, a) end, 3)";
+  TEST_ERRORS_1(failing_nested_tuple,
+    "Inferred possibly integer type A for float literal");
+
+  TearDown();
+  SetUp();
+  const char* ambiguous_union_branch =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](a: A) =>\n"
+    "    let r: (U8 | A) = iftype A <: U8 then 1 else a end";
+  TEST_ERRORS_1(ambiguous_union_branch,
+    "could not infer literal type, ambiguous union");
+
+  TearDown();
+  SetUp();
+  const char* ambiguous_union_return =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](a: A): (U8 | A) =>\n"
+    "    iftype A <: U8 then return 1 end\n"
+    "    a";
+  TEST_ERRORS_1(ambiguous_union_return,
+    "could not infer literal type, ambiguous union");
+
+  TearDown();
+  SetUp();
+  const char* unnarrowed_else_string =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)]() =>\n"
+    "    let r: A = iftype A <: U8 then 1 else \"hi\" end";
+  TEST_ERRORS_1(unnarrowed_else_string,
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  const char* untyped_let_stays_uncoerced =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](a: A) =>\n"
+    "    let r = iftype A <: U8 then 1 else a end";
+  TEST_ERRORS_1(untyped_let_stays_uncoerced,
+    "could not infer literal type, no valid types found");
+
+  TearDown();
+  SetUp();
+  const char* iftype_float_in_int_mixed_sibling =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)]() ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U8 then 1.0 elseif A <: U16 then U16(0) else error end";
+  TEST_ERRORS_1(iftype_float_in_int_mixed_sibling,
+    "Inferred possibly integer type A for float literal");
+
+  TearDown();
+  SetUp();
+  const char* iftype_spurious_sibling_range_avoided =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)]() ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U16 then\n"
+    "        256\n"
+    "      elseif A <: U8 then\n"
+    "        1.0\n"
+    "      elseif A <: U8 then\n"
+    "        U8(0)\n"
+    "      else\n"
+    "        error\n"
+    "      end";
+  TEST_ERRORS_1(iftype_spurious_sibling_range_avoided,
+    "Inferred possibly integer type A for float literal");
+
+  TearDown();
+  SetUp();
+  const char* iftype_else_literal_no_spurious_range =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](): A =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U16 then\n"
+    "        256\n"
+    "      elseif A <: U8 then\n"
+    "        U8(0)\n"
+    "      else\n"
+    "        1\n"
+    "      end\n"
+    "    r";
+  TEST_ERRORS_1(iftype_else_literal_no_spurious_range,
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  const char* iftype_else_literal_not_masked_by_sibling =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](): A =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U16 then\n"
+    "        1\n"
+    "      elseif A <: U8 then\n"
+    "        U8(0)\n"
+    "      else\n"
+    "        2\n"
+    "      end\n"
+    "    r";
+  TEST_ERRORS_1(iftype_else_literal_not_masked_by_sibling,
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  const char* return_in_else =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](): A =>\n"
+    "    iftype A <: U8 then return 1 else return 2 end";
+  TEST_ERRORS_1(return_in_else,
+    "could not infer literal type, no valid types found");
+
+  TearDown();
+  SetUp();
+  const char* return_float_in_int =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](a: A): A =>\n"
+    "    iftype A <: U8 then return 1.0 end\n"
+    "    a";
+  TEST_ERRORS_1(return_float_in_int,
+    "Inferred possibly integer type A for float literal");
+
+  TearDown();
+  SetUp();
+  const char* untyped_let_struct_union =
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() ? =>\n"
+    "    let r =\n"
+    "      iftype A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: S ref then\n"
+    "        S\n"
+    "      elseif A <: String then\n"
+    "        \"hi\"\n"
+    "      else\n"
+    "        error\n"
+    "      end";
+  TEST_ERRORS_1(untyped_let_struct_union,
+    "and a struct can't be a member of a union type");
+
+  TearDown();
+  SetUp();
+  const char* declared_target_rejects_struct_2branch =
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive P\n"
+    "  fun f[A]() ? =>\n"
+    "    let r: U8 =\n"
+    "      iftype A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: S val then\n"
+    "        recover val S end\n"
+    "      else\n"
+    "        error\n"
+    "      end";
+  TEST_ERRORS_1(declared_target_rejects_struct_2branch,
+    "and a struct can't be a member of a union type");
+
+  TearDown();
+  SetUp();
+  const char* declared_target_rejects_struct_3branch =
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive P\n"
+    "  fun f[A]() ? =>\n"
+    "    let r: U8 =\n"
+    "      iftype A <: S val then\n"
+    "        recover val S end\n"
+    "      elseif A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: String then\n"
+    "        \"hi\"\n"
+    "      else\n"
+    "        error\n"
+    "      end";
+  TEST_ERRORS_1(declared_target_rejects_struct_3branch,
+    "and a struct can't be a member of a union type");
+
+  TearDown();
+  SetUp();
+  const char* declared_target_rejects_struct_seq =
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive P\n"
+    "  fun f[A](): U8 ? =>\n"
+    "    iftype A <: U8 then\n"
+    "      1\n"
+    "    elseif A <: S val then\n"
+    "      recover val S end\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+  TEST_ERRORS_1(declared_target_rejects_struct_seq,
+    "and a struct can't be a member of a union type");
+
+  TearDown();
+  SetUp();
+  const char* discarded_iftype_siblings_no_narrow =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](c: Bool, a: A) =>\n"
+    "    if c then\n"
+    "      iftype A <: U8 then\n"
+    "        1\n"
+    "      elseif A <: String then\n"
+    "        let x: U16 = 1\n"
+    "      else\n"
+    "        a\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    None";
+  TEST_ERRORS_1(discarded_iftype_siblings_no_narrow,
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  const char* iftype_float_op_order_left =
+    "primitive P\n"
+    "  fun f[A: (U8 | F32)](): A ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U8 then\n"
+    "        1 + 1.0\n"
+    "      elseif A <: F32 then\n"
+    "        F32(0)\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r";
+  TEST_ERRORS_1(iftype_float_op_order_left,
+    "Inferred possibly integer type A for float literal");
+
+  TearDown();
+  SetUp();
+  const char* iftype_float_op_order_right =
+    "primitive P\n"
+    "  fun f[A: (U8 | F32)](): A ? =>\n"
+    "    let r: A =\n"
+    "      iftype A <: U8 then\n"
+    "        1.0 + 1\n"
+    "      elseif A <: F32 then\n"
+    "        F32(0)\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    r";
+  TEST_ERRORS_1(iftype_float_op_order_right,
+    "Inferred possibly integer type A for float literal");
+
+  TearDown();
+  SetUp();
+  const char* iftype_in_tuple_no_root_fallback =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)]() =>\n"
+    "    let r: (Any val, U8) =\n"
+    "      (iftype A <: U8 then 1 else (U16(0), U16(0)) end, 2)";
+  TEST_ERRORS_1(iftype_in_tuple_no_root_fallback,
+    "Multiple possible types for literal");
+
+  TearDown();
+  SetUp();
+  const char* discarded_iftype_array_no_sibling =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)](c: Bool, a: Array[A]) =>\n"
+    "    if c then\n"
+    "      iftype A <: U8 then\n"
+    "        [1]\n"
+    "      elseif A <: String then\n"
+    "        let x: U16 = 1\n"
+    "      else\n"
+    "        a\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    None";
+  TEST_ERRORS_1(discarded_iftype_array_no_sibling,
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  const char* untyped_let_iftype_out_of_range_diag =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)]() =>\n"
+    "    let r = iftype A <: U8 then 256 else U8(0) end";
+  TEST_ERRORS_2(untyped_let_iftype_out_of_range_diag,
+    "Literal value is out of range for type (U8)",
+    "could not infer literal type, no valid types found");
+
+  TearDown();
+  SetUp();
+  const char* dontcare_iftype_out_of_range_diag =
+    "primitive P\n"
+    "  fun f[A: (U8 | String)]() =>\n"
+    "    _ = iftype A <: U8 then 256 else U8(0) end";
+  TEST_ERRORS_2(dontcare_iftype_out_of_range_diag,
+    "Literal value is out of range for type (U8)",
+    "could not infer literal type, no valid types found");
+
+  TearDown();
+  SetUp();
+  const char* untyped_let_iftype_struct_uif_single_diag =
+    "struct S\n"
+    "  var x: U8 = 0\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() ? =>\n"
+    "    let r =\n"
+    "      iftype A <: U8 then\n"
+    "        U8(0)\n"
+    "      elseif A <: S val then\n"
+    "        recover val S end\n"
+    "      elseif A <: U16 then\n"
+    "        256\n"
+    "      else\n"
+    "        error\n"
+    "      end";
+  TEST_ERRORS_1(untyped_let_iftype_struct_uif_single_diag,
+    "and a struct can't be a member of a union type");
+}
+
+
+TEST_F(LiteralTest, IfBranchNumericLiteralErrors)
+{
+  const char* if_out_of_range_diag =
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    let x = if cond then 256 else U8(0) end";
+  TEST_ERRORS_2(if_out_of_range_diag,
+    "Literal value is out of range for type (U8)",
+    "could not infer literal type, no valid types found");
+
+  TearDown();
+  SetUp();
+  const char* if_multi_type_diag =
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    let x = if cond then 1 elseif cond then U8(0) else U16(0) end";
+  TEST_ERRORS_2(if_multi_type_diag,
+    "Multiple possible types for literal",
+    "could not infer literal type, no valid types found");
 }

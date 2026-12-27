@@ -68,10 +68,25 @@ bool jumps_away_no_value(pass_opt_t* opt, ast_t* ast, const char* what);
 ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t** out_owner);
 
+// Enclosing call parameter state for find_antecedent_type_with_ffi.
+typedef enum antecedent_call_target_t
+{
+  ANTECEDENT_TARGET_NONE,
+  ANTECEDENT_TARGET_DECLARED,
+  ANTECEDENT_TARGET_UNINFERRED
+} antecedent_call_target_t;
+
 // Like find_antecedent_type, but for an argument of an FFI call, the type is
-// the declared type of the parameter.
+// the declared type of the parameter. If `call_target` is non-NULL, sets
+// `*call_target` to ANTECEDENT_TARGET_UNINFERRED when `ast` matches a call
+// parameter whose unpruned type mentions an uninferred type parameter of that
+// call, ANTECEDENT_TARGET_DECLARED when it matches a call parameter (including
+// a fixed declared FFI parameter) that does not, and ANTECEDENT_TARGET_NONE
+// otherwise (including variadic or undeclared FFI arguments). Both non-NONE
+// values can be set even when the function returns NULL (for example when
+// pruning drops the parameter type).
 ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
-  ast_t** out_owner);
+  ast_t** out_owner, antecedent_call_target_t* call_target);
 
 /**
  * Remove each member of a union in `*astp` that the union doesn't need, without
