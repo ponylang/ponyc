@@ -1181,6 +1181,82 @@ TEST_F(NamedArgsTest, ResultThatRulesOutRecovery)
   }
 }
 
+TEST_F(NamedArgsTest, TypeParameterThatIsNarrowedInTwoWays)
+{
+  // Inside X, a value of A can be a C1 or a C3. Inside Y, it can be a C1 or a
+  // C2.
+  const std::string src =
+    "interface I\n  fun i()\n"
+    "interface J\n  fun j()\n"
+    "class C1\n  fun f(a: U8, b: U8) => None\n  fun i() => None\n"
+    "  fun j() => None\n"
+    "class C2\n  fun f(b: U8, a: U8) => None\n  fun j() => None\n"
+    "class C3\n  fun f(a: U8, b: U8) => None\n  fun i() => None\n"
+    "primitive P\n"
+    "  fun apply[A: (C1 val | C2 val | C3 val), X: (A & I val),\n"
+    "    Y: (A & J val), Z: ";
+  const std::string call = "](z: Z) => z.f(where a = 1, b = 2)\n";
+
+  DO(check(src + "X" + call, NULL));
+  DO(check(src + "(X | (A & I val))" + call, NULL));
+  DO(check(src + "Y" + call, disagree));
+  DO(check(src + "(X | Y)" + call, disagree));
+  DO(check(src + "(Y | X)" + call, disagree));
+  DO(check(src + "((X | Y) & I val)" + call, NULL));
+  DO(check(src + "((X | Y) & J val)" + call, disagree));
+}
+
+TEST_F(NamedArgsTest, TypeParameterWithTwoCapabilities)
+{
+  // A consumed A can run C1's method, and an A! can't.
+  const std::string src =
+    "class C1\n  fun ref f(a: U8, b: U8) => None\n"
+    "class C2\n  fun tag f(b: U8, a: U8) => None\n"
+    "class C3\n  fun tag f(b: U8, a: U8) => None\n"
+    "primitive P\n"
+    "  fun apply[A: (C1 iso | C2 tag), B: (A | C3 tag), D: ";
+  const std::string call =
+    "](x: D) =>\n    (consume x).f(where a = 1, b = 2)\n";
+
+  DO(check(src + "(B! | A)" + call, disagree));
+  DO(check(src + "(A | B!)" + call, disagree));
+}
+
+TEST_F(NamedArgsTest, UnionMemberThroughTwoViewpoints)
+{
+  // A C1 ref is a C1 val here, because of the inner viewpoint.
+  DO(check("class C1\n  fun val f(a: U8, b: U8) => None\n"
+    "class C2\n  fun tag f(b: U8, a: U8) => None\n"
+    "primitive P\n"
+    "  fun apply[A: (C1 ref | C2 tag)](x: box->val->A) =>\n"
+    "    x.f(where a = 1, b = 2)\n", disagree));
+}
+
+TEST_F(NamedArgsTest, SignatureThatDependsOnTheOutermostTypeParameter)
+{
+  // `this` in the constraint of T is X or Y.
+  const char* src =
+    "interface Q[T: Any #any]\n  fun q(t: T)\n"
+    "class Foo\n"
+    "interface I1\n  fun f[T: Any #any](a: U8, b: U8)\n"
+    "interface I2\n  fun f[T: Q[this->Foo ref] ref](b: U8, a: U8)\n"
+    "type Either[M: I2 #read, N: I2 #read] is (M | N)\n"
+    "primitive P\n"
+    "  fun apply[A: (I1 #read & I2 #read), X: (A & Any val),\n"
+    "    Y: (A & Any ref)](x: (Either[X, Y] & Any box)) =>\n"
+    "    x.f[Q[Foo ref] ref](where a = 1, b = 2)\n";
+
+  // The other error is about a union in an intersection.
+  DO(test_error(src, "expr"));
+  bool found = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+    found = found || (strstr(e->msg, disagree) != NULL);
+
+  ASSERT_TRUE(found);
+}
+
 // A type parameter can't always be each member of a union in its constraint.
 // The methods of a member that it can't be don't count.
 TEST_F(NamedArgsTest, TypeParameterThatCannotBeAMemberOfItsConstraint)
