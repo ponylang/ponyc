@@ -6134,6 +6134,7 @@ static std::string in_unreachable(const char* members,
     "type Marked[X] is X!\n"
     "type Tag is C tag\n"
     "type TagAlias[X: C tag] is TagArg[X]\n"
+    "type Unused[X: Any #any] is C ref\n"
     "type OrRef[X: Any #any] is (X | C ref)\n"
     "type OrT[X: Any #any] is (X | T tag)\n"
     "type IsoOrTrn is (C iso | C trn)\n"
@@ -6266,6 +6267,38 @@ TEST_F(IftypeTest, TypeArgInUnreachableCodeMeetsAnyConstraint)
     "  fun f[A: C tag, B: C tag](a: A) =>\n"
     "    iftype A <: C box then\n"
     "      let x: (TagArg[(A | C tag)] | None) = None end",
+
+    // An alias behind a viewpoint is replaced by its body before it is checked.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (this->TagAlias[A] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (box->this->(TagAlias[A], C) | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then iftype B <: C tag then\n"
+    "      let x: (this->TagAlias[A] | None) = None end end",
+    "  fun f[A: C tag, B: C tag](a: A): None => None\n"
+    "  fun f[A: C tag, B: C tag](a: A): None iftype A <: C box =>\n"
+    "    let x: (this->TagAlias[A] | None) = None",
+    "  fun f[A: C tag, B: C tag](a: A): Any tag => C\n"
+    "  fun f[A: C tag, B: C tag](a: A): (this->TagAlias[A] | None)\n"
+    "    iftype A <: C box => None",
+
+    // The lambda's class is made after the rest of the method is checked.
+    "  fun f[A: C tag, B: C tag](a: A, x: Any tag = {(): Any tag =>\n"
+    "    object let g: Any tag =\n"
+    "      iftype A <: C box then\n"
+    "        let y: (box->TagAlias[C tag] | None) = None; C\n"
+    "      else C end end}) => None",
+
+    // The body of the alias doesn't have its type argument.
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (this->Unused[TagArg[A]] | None) = None end",
+    "  fun f[A: C tag, B: C tag](a: A) =>\n"
+    "    iftype A <: C box then\n"
+    "      let x: (this->Unused[TagAlias[A]] | None) = None end",
 
     // The type is valid outside the branch.
     "  fun f[A: C tag, B: C tag](a: A) =>\n"
@@ -6785,10 +6818,30 @@ TEST_F(IftypeTest, TypeArgInUnreachableCodeIsRejectedIfOtherChecksFail)
      "  fun f[A: C box, B: C tag](a: A) =>\n"
      "    iftype A <: C tag then let y = P~id[A]() end", outside},
 
-    // An alias behind a viewpoint is checked away from its place in the method.
-    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
-     "    iftype A <: C box then\n"
-     "      let x: (this->TagAlias[A] | None) = None end", outside},
+    // The same for an alias behind a viewpoint.
+    {"  fun f[A: C box, B: C box](a: A) =>\n"
+     "    iftype A <: C tag then\n"
+     "      let x: (this->Unused[TagArg[B]] | None) = None end", outside},
+    {"  fun f[A: C box, B: C tag](a: A) =>\n"
+     "    iftype A <: C tag then None else\n"
+     "      let x: (this->Unused[TagArg[A]] | None) = None end", outside},
+    {"  fun f[A: C box, B: C tag](a: A) =>\n"
+     "    iftype A <: C tag then None end\n"
+     "    let x: (this->Unused[TagArg[A]] | None) = None", outside},
+    {"  fun f[A: C box, B: C tag](a: A) =>\n"
+     "    let y = object\n"
+     "      fun g() => iftype A <: C tag then\n"
+     "        let x: (this->Unused[TagArg[A]] | None) = None end end", outside},
+    {"  fun f[A: C box, B: C tag](a: A) =>\n"
+     "    iftype A <: C tag then\n"
+     "      let y = {()(x: (box->Unused[TagArg[A]] | None) = None) => None}\n"
+     "    end", outside},
+    {"  fun f[A: C box, B: C tag](a: A): None => None\n"
+     "  fun f[A: C box, B: C tag](a: A): None\n"
+     "    iftype A <: C tag and B <: Of[box->Unused[TagArg[A]]] ref => None",
+     outside},
+    {"  fun f[A: C box, B: C tag](a: A) =>\n"
+     "    iftype A <: Of[box->Unused[TagArg[A]]] ref then None end", outside},
 
     // The guard is evaluated to select the method.
     {"  fun f[A: C tag, B: C tag](a: A) => None\n"

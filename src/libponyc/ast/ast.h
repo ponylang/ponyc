@@ -313,6 +313,14 @@ void ast_scope(ast_t* ast);
 void ast_unscope(ast_t* ast);
 bool ast_has_scope(ast_t* ast);
 void ast_set_scope(ast_t* ast, ast_t* scope);
+
+/**
+ * Give `ast` the parent `parent` without making it a child of `parent`. So code
+ * that looks for the nodes around `ast` finds the ones around `parent`, which
+ * isn't changed and can be frozen. `ast` can't have a parent already. Free it
+ * with ast_free: ast_free_unattached doesn't free a node with a parent.
+ */
+void ast_set_unlisted_parent(ast_t* ast, ast_t* parent);
 // The lexical scope link, including the retained scope of an orphaned node.
 ast_t* ast_scope_parent(ast_t* ast);
 symtab_t* ast_get_symtab(ast_t* ast);

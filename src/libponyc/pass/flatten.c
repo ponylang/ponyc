@@ -1867,10 +1867,51 @@ static ast_result_t flatten_async(pass_opt_t* opt, ast_t* ast)
   return flatten_sendable_params(opt, params);
 }
 
-// Each entry in the deferred list is a type removed with everything in it, a
-// TK_NONE holding an alias reference removed without its type arguments, or a
-// TK_TYPEARGS holding a type argument that the alias's expansion doesn't
-// contain. Entries are in the order flatten removed them.
+// The code around `type` that can say that it never runs: the nearest TK_IFTYPE
+// with `type` in its branch, or the method with `type` outside its guard. NULL
+// if there's neither. Both have to stay in the tree until the deferred checks.
+// Those of a nested run can come after the expr pass, so a rewrite there has to
+// move an iftype and not free it after a copy.
+//
+// The type of a lambda's capture is the type of a field in the lambda's class,
+// which isn't in the code around the lambda.
+static ast_t* place_of(ast_t* type)
+{
+  ast_t* child = type;
+
+  for(ast_t* p = ast_parent(type); p != NULL; child = p, p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_IFTYPE:
+        if(child == ast_childidx(p, 2))
+          return p;
+
+        break;
+
+      case TK_LAMBDACAPTURE:
+        if(child == ast_childidx(p, 1))
+          return NULL;
+
+        break;
+
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+        return (child != ast_childidx(p, 5)) ? p : NULL;
+
+      default: {}
+    }
+  }
+
+  return NULL;
+}
+
+// Each entry in the deferred list holds a copy of a type. A TK_SEQ holds a type
+// removed with everything in it, a TK_NONE holds an alias reference removed
+// without its type arguments, and a TK_TYPEARGS holds a type argument that the
+// alias's expansion doesn't contain. Entries are in the order flatten removed
+// them. The data of an entry is the place of the type (place_of).
 static void defer_entry(pass_opt_t* opt, ast_t* entry)
 {
   if(opt->deferred_viewpoint_types == NULL)
@@ -1879,23 +1920,27 @@ static void defer_entry(pass_opt_t* opt, ast_t* entry)
   ast_append(opt->deferred_viewpoint_types, entry);
 }
 
+static void defer_type(pass_opt_t* opt, token_id kind, ast_t* type)
+{
+  ast_t* entry = ast_blank(kind);
+  ast_add(entry, ast_dup(type));
+  ast_setdata(entry, place_of(type));
+  defer_entry(opt, entry);
+}
+
 static void defer_whole(pass_opt_t* opt, ast_t* type)
 {
-  defer_entry(opt, ast_dup(type));
+  defer_type(opt, TK_SEQ, type);
 }
 
 static void defer_unused_typearg(pass_opt_t* opt, ast_t* arg)
 {
-  ast_t* entry = ast_blank(TK_TYPEARGS);
-  ast_add(entry, ast_dup(arg));
-  defer_entry(opt, entry);
+  defer_type(opt, TK_TYPEARGS, arg);
 }
 
 static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
 {
-  ast_t* entry = ast_blank(TK_NONE);
-  ast_add(entry, ast_dup(ref));
-  defer_entry(opt, entry);
+  defer_type(opt, TK_NONE, ref);
 }
 
 // Record what viewpoint_type removes from the tree when it adapts `type`.
@@ -1994,10 +2039,18 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
   opt->deferred_viewpoint_types = NULL;
   bool ok = true;
 
-  for(ast_t* entry = ast_child(deferred); entry != NULL;
-    entry = ast_sibling(entry))
+  ast_t* entry;
+
+  while((entry = ast_pop(deferred)) != NULL)
   {
     bool entry_ok;
+    ast_t* place = (ast_t*)ast_data(entry);
+
+    // The checks accept some types in code that never runs. They look for that
+    // code around the type.
+    if(place != NULL)
+      ast_set_unlisted_parent(entry,
+        ast_childidx(place, (ast_id(place) == TK_IFTYPE) ? 2 : 7));
 
     if(ast_id(entry) == TK_NONE)
     {
@@ -2008,11 +2061,13 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
       // that the expansion doesn't contain isn't an intersection type.
       entry_ok = check_whole(opt, ast_child(entry), false);
     } else {
-      entry_ok = check_whole(opt, entry, true);
+      entry_ok = check_whole(opt, ast_child(entry), true);
     }
 
     if(!entry_ok)
       ok = false;
+
+    ast_free(entry);
   }
 
   ast_free(deferred);
