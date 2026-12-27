@@ -2930,12 +2930,14 @@ token_id cap_single(ast_t* type)
   return tcap;
 }
 
-token_id cap_box_this(token_id cap)
+token_id cap_box_this(token_id cap, bool kept)
 {
   switch(cap)
   {
-    case TK_ISO:
     case TK_TRN:
+      return kept ? TK_BOX : TK_REF;
+
+    case TK_ISO:
     case TK_REF:
       return TK_REF;
 
@@ -2977,7 +2979,7 @@ static void union_this_cap(ast_t* type, token_id* cap, bool* open)
     return;
   }
 
-  token_id this_cap = cap_box_this(cap_dispatch(type));
+  token_id this_cap = cap_box_this(cap_dispatch(type), false);
 
   if(this_cap == TK_NONE)
     *open = true;

@@ -228,6 +228,11 @@ private:
 };
 
 
+// Give `arrow` a view context with a sibling that is always non-sendable, as
+// an element of a tuple beside a `ref` has.
+void force_downgrade(ast_t* arrow);
+
+
 class Environment : public testing::Environment
 {
 private:

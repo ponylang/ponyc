@@ -10359,6 +10359,10 @@ TEST_F(IftypeTest, ValueLeavingEphemeralSubjectIsOnlyAliasOfSupertype)
     "[A: K #any, B: K #any*, C: Cell[A] #read](c: C): (C->B | None) =>\n"
     "    iftype A^ <: B then c.item else None end",
 
+    // For A = K iso and B = K iso^, `val->A!` is a K tag and `val->B!` a K val.
+    "[A: K #any, B: K #any*](g: Get[val->A!]): (val->B! | None) =>\n"
+    "    iftype A^ <: B then g.item() else None end",
+
     // `x` is a K tag for A = K iso, also when it's consumed.
     "[A: K #any, B: K #any*](g: Get[A]): (B! | None) =>\n"
     "    iftype A^ <: B then (let x = g.item(); consume x) else None end",
@@ -10402,6 +10406,15 @@ TEST_F(IftypeTest, ValueLeavingEphemeralSubjectKeepsSupertype)
     // For A = K iso, a `box` view of the value and of a `B` is a K tag.
     "[A: K #any, B: K #any*](c: Cell[A] box): (box->B | None) =>\n"
     "    iftype A^ <: B then c.item else None end",
+
+    // A `val` view of an A and of an A^ is the same.
+    "[A: K #any, B: K #any*](g: Get[val->A]): (val->B | None) =>\n"
+    "    if true then iftype A^ <: B then g.item() else None end\n"
+    "    else None end",
+    "[A: K #any, B: K #any*, C: Any #any](g: Get[val->(A, C)]):\n"
+    "    ((val->B, val->C) | None) =>\n"
+    "    if true then iftype A^ <: B then g.item() else None end\n"
+    "    else None end",
 
     // The value is consumed. The result of a method is too.
     "[A: K #any, B: K #any*](a: A): (B | None) =>\n"

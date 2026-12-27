@@ -1052,3 +1052,14 @@ const char* const uncompared_types =
   "  fun swap(): R3[V1, V0, V2]\n"
   "type Two is R5[U8, U16, U32, U64, U128]\n"
   "type Three is R3[U8, U16, U32]\n";
+
+void force_downgrade(ast_t* arrow)
+{
+  ast_t* ctx = ast_from(arrow, TK_VIEWCTX);
+  ast_append(ctx, ast_from(arrow, TK_NONE));
+  ast_t* seg = ast_from(arrow, TK_VIEWSEG);
+  ast_append(seg, ast_from(arrow, TK_NONE));
+  ast_append(seg, ast_from(arrow, TK_VIEWFORCED));
+  ast_append(ctx, seg);
+  ast_arrow_set_view_ctx(arrow, ctx);
+}

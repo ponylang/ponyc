@@ -3475,7 +3475,7 @@ TEST_F(BadPonyTest, MatchArrowNonEphemeralNonIsolatedUnionOperandRejected)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(BadPonyTest, MatchArrowEphValCaptureAllowed)
+TEST_F(BadPonyTest, MatchArrowCaptureThatCanBeUniqueRejected)
 {
   const char* src =
     "actor Main\n"
@@ -3489,10 +3489,12 @@ TEST_F(BadPonyTest, MatchArrowEphValCaptureAllowed)
     "    end\n"
     "  new create(env: Env) => None";
 
-  DO(test_compile(src, "expr"));
+  // O^->A is an iso^ for some type arguments, and no binding can hold one.
+  TEST_ERRORS_2(src, "this pattern can never match",
+    "this pattern can never match");
 }
 
-TEST_F(BadPonyTest, MatchArrowEphValCaptureNonEphLeftRejected)
+TEST_F(BadPonyTest, MatchArrowCaptureOfAnyThatCanBeUniqueRejected)
 {
   const char* src =
     "class Inner\n"
@@ -3504,11 +3506,7 @@ TEST_F(BadPonyTest, MatchArrowEphValCaptureNonEphLeftRejected)
     "    end\n"
     "  new create(env: Env) => f[Inner box, Inner val](Inner)";
 
-  // `x` holds an Inner ref. With Inner val for A, `y` would be a val for that
-  // same object.
-  const char* errs[] = {"this pattern is unsafe in this method for some type "
-    "arguments or receivers", NULL};
-  DO(test_expected_errors(src, "ir", errs));
+  TEST_ERRORS_1(src, "this pattern can never match");
 }
 
 TEST_F(BadPonyTest, MatchArrowEphemeralIsoLeftRefParamIsoCaptureAllowed)

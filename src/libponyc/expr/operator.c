@@ -1524,12 +1524,15 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   if(ast_has_annotation(right, WITH_INITIALISER_ANNOTATION, opt->strtab) &&
     with_initialiser_loses_cap(opt, right, &with_bad))
   {
-    ast_error(opt->check.errors, right,
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, right,
       "the initialiser of a with block can't be iso or trn");
-    ast_error_continue(opt->check.errors, with_bad,
+    ast_error_frame(&frame, with_bad,
       (with_bad == right) ? "initialiser type: %s" :
         "initialiser element type: %s",
       ast_print_type(ast_type(with_bad), opt->strtab));
+    viewpoint_binding_note(&frame, with_bad, ast_type(with_bad), opt);
+    errorframe_report(&frame, opt->check.errors);
     set_uninferred_locals_error(left);
     return false;
   }
@@ -1575,6 +1578,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         "arguments or receiver, and a local or field can't have such a type");
 
     note_star_typeparam(&frame, left, fl_type);
+    viewpoint_binding_note(&frame, left, fl_type, opt);
 
     if(ast_checkflag(ast_type(right), AST_FLAG_INCOMPLETE))
       ast_error_frame(&frame, right,
@@ -1963,6 +1967,12 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
     ast_error_frame(&frame, term, "expression type is %s",
       ast_print_type(err_type, opt->strtab));
     note_star_typeparam(&frame, term, err_type);
+
+    // Without a capability, the consume fails only for a type that can be iso^
+    // or trn^, which no binding can have.
+    if(tcap == TK_NONE)
+      viewpoint_binding_note(&frame, term, err_type, opt);
+
     errorframe_report(&frame, opt->check.errors);
 
     if(extracted != NULL)

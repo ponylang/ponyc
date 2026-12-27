@@ -532,9 +532,11 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     and wrapper assignments generated when lowering object literal fields and
     lambda captures (the anonymous type holds the declared
     `TK_FLET`/`TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser
-    expressions are still visited), and the subject and the right side that the
-    compiler makes for an `iftype` when it expands a type alias in it. The
-    written ones are still visited.
+    expressions are still visited), the subject and the right side that the
+    compiler makes for an `iftype` when it expands a type alias in it, but not
+    the written ones, the name of the `eq` that a `match` calls on a value in a
+    pattern, and a viewpoint's context, which holds copies of the types of the
+    tuple elements around it.
 
     Skips a node that is from another file than its parent, with everything
     below it. The exception is a `TK_METHODGROUP`: it can have the position of a
@@ -578,10 +580,14 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         not child'.is_inherited_code() and
         not child'._is_omitted_argument() and
         not child'._is_synthetic_literal_field_node() and
-        not child'._is_expanded_iftype_side()
+        not child'._is_expanded_iftype_side() and
+        not child'._is_pattern_eq()
       then
         if filter_none and (child'.id() == TokenIds.tk_none()) then
           // filtered out
+          None
+        elseif child'.id() == TokenIds.tk_viewctx() then
+          // copies of types that are visited where they are written
           None
         elseif _is_literal_field_wrapper_assign(child') then
           if child'.visit(visitor) is Stop then
@@ -760,6 +766,15 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
           return false
         end
       try parent'(written_side)?; true else false end
+    else
+      false
+    end
+
+  fun _is_pattern_eq(): Bool =>
+    // The compiler adds the name after the pattern, the guard and the body.
+    match parent()
+    | let parent': AST =>
+      (parent'.id() == TokenIds.tk_case()) and (sibling_idx() == 3)
     else
       false
     end

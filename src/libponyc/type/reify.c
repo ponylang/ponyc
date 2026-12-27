@@ -786,9 +786,8 @@ typedef struct reify_env_t
 
 // Substitute into a view context's types with arrows deferred, as into the
 // arrow's right side.
-static void reify_ctx_type(ast_t** typep, bool is_leaf, void* env)
+static void reify_ctx_type(ast_t** typep, void* env)
 {
-  (void)is_leaf;
   reify_env_t* e = (reify_env_t*)env;
   reify_ast_impl(typep, e->typeparams, e->typeargs, true, e->opt);
 }
@@ -4982,6 +4981,41 @@ static bool check_no_ephemeral_typearg(ast_t* ast, pass_opt_t* opt)
   return false;
 }
 
+// Whether `ast` is the left side of a viewpoint, or part of it, and the
+// compiler put it there. It is then the type of a value that was read through,
+// and the constraints of that type were checked where the value got it. Outside
+// an iftype branch, or in a literal, its type arguments can name a type
+// parameter without the narrowing they need. That does no harm: a viewpoint
+// uses only the capability of its left side. A program can write an alias
+// there, and the constraints of that one do need a check.
+static bool in_viewpoint_origin(ast_t* ast)
+{
+  for(ast_t* parent = ast_parent(ast); parent != NULL;
+    ast = parent, parent = ast_parent(parent))
+  {
+    switch(ast_id(parent))
+    {
+      case TK_ARROW:
+        if((ast_child(parent) == ast) && !ast_arrow_has_unbuilt_left(parent))
+          return true;
+        break;
+
+      case TK_TYPEARGS:
+      case TK_NOMINAL:
+      case TK_TYPEALIASREF:
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        break;
+
+      default:
+        return false;
+    }
+  }
+
+  return false;
+}
+
 bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_NOMINAL);
@@ -5012,6 +5046,9 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
 
   if(!reify_defaults(typeparams, typeargs, true, opt))
     return false;
+
+  if(in_viewpoint_origin(ast))
+    return true;
 
   if(is_nullable_pointer(ast))
   {
@@ -5090,6 +5127,9 @@ bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast)
 
   if(!reify_defaults(typeparams, typeargs, true, opt))
     return false;
+
+  if(in_viewpoint_origin(ast))
+    return true;
 
   if(type_has_deferred_arrow(typeargs))
   {

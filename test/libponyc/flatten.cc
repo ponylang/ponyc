@@ -2484,7 +2484,7 @@ TEST_F(FlattenTest, AliasTypeArgViewpointOfWrittenEphemeralClass)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, B]\n"
+    "class C[A: Any ref, B: #any*]\n"
     "  new create() => None\n"
     "type View[A: Any ref, T: #any*] is C[A, T->A]\n"
     "primitive P\n"

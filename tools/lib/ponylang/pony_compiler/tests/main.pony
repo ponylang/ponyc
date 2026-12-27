@@ -21,6 +21,8 @@ actor \nodoc\ Main is TestList
     test(_PositionIndexInferredTypes)
     test(_VisitSkipsCopiedDefault)
     test(_VisitSplitMethodGroup)
+    test(_VisitSkipsPatternEq)
+    test(_VisitSkipsViewContext)
     test(_StringEnds)
     test(_ModuleData)
     test(_LookupReadsOnly)

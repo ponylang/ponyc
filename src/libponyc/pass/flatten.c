@@ -1991,9 +1991,9 @@ static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
 }
 
 // Record what viewpoint_type removes from the tree when it adapts `type`.
-// This follows viewpoint_type_impl (type/viewpoint.c): it unfolds an alias
-// reference that isn't inside a nominal type, adapts each member of a union,
-// intersection or tuple, adapts inner arrows (deferring a left alias
+// This follows viewpoint_type_impl and view_down (type/viewpoint.c): it unfolds
+// an alias reference that isn't inside a nominal type, adapts each member of a
+// union, intersection or tuple, adapts inner arrows (deferring a left alias
 // reference whole and adapting the right side), and keeps a nominal type
 // whole. A type argument of an unfolded alias stays in the result where the
 // alias body puts it in a nominal type and not on the left side of `->`.
@@ -2263,13 +2263,6 @@ static void keep_alias_viewpoint(ast_t* arrow)
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
   AST_GET_CHILDREN(*astp, left, right);
-
-#ifndef PONY_NDEBUG
-  // TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
-  if((ast_id(left) == TK_ARROW) || (ast_id(left) == TK_NOMINAL))
-    pony_assert(!ast_arrow_has_unbuilt_left(*astp) ||
-      !viewpoint_arrow_eph_val_shadow(*astp));
-#endif
 
   // Flattening the left side can leave a type that can't be a viewpoint. If the
   // left side was already wrong as written, pre_pass_flatten has reported it.

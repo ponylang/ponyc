@@ -6742,6 +6742,55 @@ TEST_F(TypeArgInferenceTest, NarrowestTypeThatFitsWins)
 }
 
 
+TEST_F(TypeArgInferenceTest, WiderTypeArgumentOfAViewIsNoView)
+{
+  // For a ref, box->A is a box, which a #share type parameter can't be. The
+  // type argument is the bound, a tag, and a tag isn't a box->A.
+  std::string start =
+    "class C\n"
+    "class val D\n"
+    "type Both is (C ref | D val)\n"
+    "primitive F\n"
+    "  fun same[X: Any #share](x: X): X => x\n"
+    "  fun give[X: Any #share](x: X, f: {(X)} val) => f(x)\n"
+    "  fun give_either[X: (C tag | D val)](x: X, f: {(X)} val) => f(x)\n"
+    "  fun read[X: (C box | D val)](x: X) => None\n"
+    "class Q\n";
+
+  TEST_ERRORS_1((start +
+    "  fun q[A: C #any](x: box->A): box->A => F.same(x)\n").c_str(),
+    "function body isn't the result type");
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((start +
+    "  fun q[A: C #any](x: box->A, f: {(box->A)} val) =>\n"
+    "    F.give(x, f)\n").c_str(),
+    "argument not assignable to parameter");
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((start +
+    "  fun q[A: (C #any | D val)](x: box->A, f: {(box->A)} val) =>\n"
+    "    F.give_either(x, f)\n").c_str(),
+    "type argument is outside its constraint");
+
+  for(const char* fun : {
+    "q[A: C #any](x: box->A): C tag => F.same(x)",
+    "q[A: C #any](x: box->A, f: {(C tag)} val) => F.give(x, f)",
+    "q[A: C #share](x: box->A): box->A => F.same(x)",
+    // Each member of the constraint fits a member of the other one.
+    "q[A: (C ref | D val)](x: box->A) => F.read(x)",
+    "q[A: Both](x: box->A) => F.read(x)",
+    "q[A: (C tag | D val)](x: box->A, f: {(box->A)} val) => "
+      "F.give_either(x, f)"})
+  {
+    SCOPED_TRACE(fun);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((start + "  fun " + fun + "\n").c_str());
+  }
+}
+
+
 TEST_F(TypeArgInferenceTest, ElementsOfAnArray)
 {
   for(const char* cap : {"", ": Any #any", ": Any #send", ": Any #read"})

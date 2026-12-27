@@ -384,28 +384,6 @@ static bool arrow_right_can_be_box_or_tag(ast_t* right, pass_opt_t* opt)
   return false;
 }
 
-static bool arrow_can_yield_non_eph_iso_or_trn(ast_t* type, pass_opt_t* opt)
-{
-  token_id caps[CAP_SPLIT_MAX];
-  token_id ephs[CAP_SPLIT_MAX];
-  int count = 0;
-
-  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
-    return true;
-
-  for(int i = 0; i < count; i++)
-  {
-    token_id c = caps[i];
-    token_id e = ephs[i];
-    cap_aliasing(&c, &e);
-
-    if((e != TK_EPHEMERAL) && ((c == TK_ISO) || (c == TK_TRN)))
-      return true;
-  }
-
-  return false;
-}
-
 // Unfold `alias`, the type of a receiver. A receiver is a value, so this leaves
 // out the members of a union that only a constraint or a type argument needs.
 // Returns NULL if typealias_unfold does. The caller frees the result.
@@ -415,15 +393,69 @@ static ast_t* unfold_receiver(ast_t* alias, pass_opt_t* opt)
   return (folded != alias) ? folded : typealias_unfold(alias);
 }
 
+// Whether `side`, a side of an arrow, is itself an arrow.
+static bool side_is_arrow(ast_t* side, pass_opt_t* opt)
+{
+  if(ast_id(side) != TK_TYPEALIASREF)
+    return ast_id(side) == TK_ARROW;
+
+  ast_t* unfolded = unfold_receiver(side, opt);
+  bool is_arrow = (unfolded != NULL) && side_is_arrow(unfolded, opt);
+  ast_free_unattached(unfolded);
+  return is_arrow;
+}
+
+// Whether `from` is a `.>`, which gives its receiver back after the call.
+// chain_type (type/alias.h) keeps a trn^ receiver a trn^, so `this` must not be
+// a ref in the method (see cap_box_this).
+static bool keeps_receiver(ast_t* from)
+{
+  return (from != NULL) && ((ast_id(from) == TK_CHAIN) ||
+    (ast_id(from) == TK_FUNCHAIN) || (ast_id(from) == TK_BECHAIN));
+}
+
+// The capability that replaces an iso^ or trn^ in the left side of `arrow`.
+// `val_cap` is the one to use where it can adapt as `val`.
+static token_id downcast_eph_cap(ast_t* arrow, token_id val_cap, ast_t* from,
+  pass_opt_t* opt)
+{
+  switch(viewpoint_arrow_downgrade(arrow, opt))
+  {
+    case VIEWPOINT_DOWNGRADE_NEVER:
+      return TK_REF;
+
+    case VIEWPOINT_DOWNGRADE_VARIES:
+      // A `.>` can give back an iso or a trn here. If `this` were a val, the
+      // method could keep a val of an object that can still change.
+      return keeps_receiver(from) ? TK_BOX : val_cap;
+
+    default:
+      return val_cap;
+  }
+}
+
+// viewpoint_isolated_to_ref for the receiver of a `.>`: a trn becomes a box,
+// not a ref (see cap_box_this).
+static bool isolated_to_kept_this(token_id* cap, token_id* eph)
+{
+  cap_aliasing(cap, eph);
+  token_id kept = cap_box_this(*cap, true);
+  bool changed = viewpoint_isolated_to_ref(cap, eph);
+
+  if(changed)
+    *cap = kept;
+
+  return changed;
+}
+
 // Downcast isolated capabilities on the left side of a TK_ARROW receiver so
 // `this->` in a `fun box` method never adapts through `iso` or `trn` (#1887).
-// When `eph_val` is set, the receiver's ephemeral `iso^`/`trn^` count as
-// `val` and stay unchanged.
-static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
+// Ephemeral ones become `eph_cap`, from downcast_eph_cap, except that a trn^
+// becomes a box and not a ref for a `.>`.
+static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, token_id eph_cap,
   ast_t* from, pass_opt_t* opt)
 {
-  bool is_chain = (from != NULL) && ((ast_id(from) == TK_CHAIN) ||
-    (ast_id(from) == TK_FUNCHAIN) || (ast_id(from) == TK_BECHAIN));
+  bool is_chain = keeps_receiver(from);
 
   switch(ast_id(left))
   {
@@ -434,7 +466,7 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
       if(unfolded == NULL)
         return left;
 
-      ast_t* res = downcast_arrow_left(unfolded, right, eph_val, from, opt);
+      ast_t* res = downcast_arrow_left(unfolded, right, eph_cap, from, opt);
 
       if(res != unfolded)
         ast_free_unattached(unfolded);
@@ -462,10 +494,7 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
       {
         if(eph == TK_EPHEMERAL)
         {
-          if(eph_val)
-            return left;
-
-          return convert_cap_and_ephemeral(left, TK_REF, TK_NONE,
+          return convert_cap_and_ephemeral(left, eph_cap, TK_NONE,
             CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
         }
 
@@ -480,10 +509,8 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
       {
         if(eph == TK_EPHEMERAL)
         {
-          if(eph_val)
-            return left;
-
-          token_id target = is_chain ? TK_BOX : TK_REF;
+          token_id target = (eph_cap == TK_REF) ?
+            cap_box_this(cap, is_chain) : eph_cap;
           return convert_cap_and_ephemeral(left, target, TK_NONE,
             CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
         }
@@ -500,13 +527,13 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
       // A left side with whole-type steps is judged as its least upper bound.
       if(!arrow_mods_empty(left))
       {
-        ast_t* bound = viewpoint_arrow_lub_target(left,
-          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left, opt);
+        ast_t* bound = viewpoint_arrow_join_target(left, true, NULL,
+          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left, NULL, opt);
 
         if(bound == NULL)
           return left;
 
-        ast_t* res = downcast_arrow_left(bound, right, eph_val, from, opt);
+        ast_t* res = downcast_arrow_left(bound, right, eph_cap, from, opt);
 
         if(res != bound)
           ast_free_unattached(bound);
@@ -514,27 +541,19 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
         return res;
       }
 
-      // When `eph_val` is set, ephemeral iso^/trn^ from `left` count as val.
-      if(eph_val && !arrow_can_yield_non_eph_iso_or_trn(left, opt))
-        return left;
-
       AST_GET_CHILDREN(left, inner_left, inner_right);
-      viewpoint_downgrade_t inner_d = viewpoint_arrow_downgrade(left, opt);
-      VIEWPOINT_DOWNGRADE_SHADOW(left, inner_d);
-      bool inner_eph_val = inner_d != VIEWPOINT_DOWNGRADE_NEVER;
-      ast_t* new_right = downcast_arrow_left(inner_right, right, eph_val, from,
-        opt);
+      ast_t* new_right = downcast_arrow_left(inner_right, right, eph_cap,
+        from, opt);
       // Pass pre-downcast `inner_right` so downcasting an inner `trn` to `box`
       // does not keep an enclosing `iso` as `iso` and collapse `iso->box` to
       // `tag`.
-      ast_t* new_left = downcast_arrow_left(inner_left, inner_right,
-        inner_eph_val, from, opt);
+      ast_t* new_left = downcast_arrow_left(inner_left, inner_right, eph_cap,
+        from, opt);
 
       if((new_left == inner_left) && (new_right == inner_right))
         return left;
 
-      ast_t* res = viewpoint_rebuild_arrow(left, new_left, new_right,
-        VIEWPOINT_REBUILD_KEEP, opt);
+      ast_t* res = viewpoint_rebuild_arrow(left, new_left, new_right, opt);
 
       if(new_left != inner_left)
         ast_free_unattached(new_left);
@@ -550,29 +569,93 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
   }
 }
 
+static ast_t* downcast_receiver(ast_t* receiver, token_id val_cap, ast_t* from,
+  pass_opt_t* opt);
+
+// Whether a value of type `arrow` can be an iso or a trn, or its capabilities
+// can't be listed. Sets `unique` if it is always an iso^ or a trn^.
+static bool can_be_isolated(ast_t* arrow, bool* unique, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  bool isolated = false;
+  *unique = false;
+
+  if(!viewpoint_possible_caps(arrow, caps, ephs, &count, opt) || (count == 0))
+    return true;
+
+  *unique = true;
+
+  for(int i = 0; i < count; i++)
+  {
+    cap_aliasing(&caps[i], &ephs[i]);
+    bool is_isolated = (caps[i] == TK_ISO) || (caps[i] == TK_TRN);
+    isolated = isolated || is_isolated;
+
+    if(!is_isolated || (ephs[i] != TK_EPHEMERAL))
+      *unique = false;
+  }
+
+  return isolated;
+}
+
+// The type of `this` in a method with a box receiver that is called on
+// `receiver`, an arrow that can be an iso or a trn and has an arrow in one of
+// its sides. `unique` says whether it is always an iso^ or a trn^.
+//
+// Adaptation doesn't keep the order of capabilities: iso^ is below val, but
+// box->iso^ is tag and box->val is val. So the right change for one view can be
+// wrong with another view around it, and each change needs a check for every
+// instantiation. A change that keeps the views is better than the join of all
+// the capabilities, because a later iftype can still narrow it. If `unique`,
+// there is nothing to narrow.
+static ast_t* downcast_nested_arrow(ast_t* receiver, bool unique, ast_t* from,
+  pass_opt_t* opt)
+{
+  static const token_id val_caps[] = {TK_VAL, TK_BOX};
+  ast_t* joined = viewpoint_arrow_join_target(receiver, true,
+    keeps_receiver(from) ? isolated_to_kept_this : viewpoint_isolated_to_ref,
+    CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver, NULL, opt);
+
+  if(unique && (joined != NULL))
+    return joined;
+
+  for(size_t i = 0; i < (sizeof(val_caps) / sizeof(val_caps[0])); i++)
+  {
+    ast_t* changed = downcast_receiver(receiver, val_caps[i], from, opt);
+
+    if(changed == receiver)
+      continue;
+
+    if(viewpoint_receiver_covered(receiver, changed, keeps_receiver(from),
+      opt))
+    {
+      ast_free_unattached(joined);
+      return changed;
+    }
+
+    ast_free_unattached(changed);
+  }
+
+  // If the capabilities can't be listed, viewpoint_receiver_covered can't check
+  // a change, so use the one to box.
+  return (joined != NULL) ? joined :
+    downcast_receiver(receiver, TK_BOX, from, opt);
+}
+
 // When a box method is called on an iso or trn receiver, `this->` must not
 // adapt through iso or trn (#1887). Replaces isolated capabilities in
 // `receiver` where needed, returning a new copy if modified or `receiver`
 // otherwise. `from` supplies the source position for recorded capability
 // entries.
 static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
-  pass_opt_t* opt) {
-  switch (ast_id(receiver))
+  pass_opt_t* opt)
+{
+  bool unique = false;
+
+  switch(ast_id(receiver))
   {
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-      switch (cap_single(receiver))
-      {
-        case TK_TRN:
-        case TK_ISO:
-          return convert_cap_and_ephemeral(receiver,
-            cap_box_this(cap_single(receiver)), TK_NONE,
-            CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver);
-
-        default:
-          return receiver;
-      }
-
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = unfold_receiver(receiver, opt);
@@ -589,17 +672,78 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
     }
 
     case TK_ARROW:
+      if(!arrow_mods_empty(receiver))
+        break;
+
+      // `this->` can't adapt through an iso or a trn here.
+      if(!can_be_isolated(receiver, &unique, opt))
+        return receiver;
+
+      if(side_is_arrow(ast_child(receiver), opt) ||
+        side_is_arrow(ast_childidx(receiver, 1), opt))
+        return downcast_nested_arrow(receiver, unique, from, opt);
+
+      break;
+
+    default: {}
+  }
+
+  return downcast_receiver(receiver, TK_VAL, from, opt);
+}
+
+// downcast_iso_trn_receiver_to_ref, for a receiver or the right side of one. An
+// iso^ or trn^ that can adapt as `val` becomes `val_cap`, or a box if it varies
+// and the call is a `.>`.
+static ast_t* downcast_receiver(ast_t* receiver, token_id val_cap, ast_t* from,
+  pass_opt_t* opt)
+{
+  switch (ast_id(receiver))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      switch (cap_single(receiver))
+      {
+        case TK_TRN:
+        case TK_ISO:
+          return convert_cap_and_ephemeral(receiver,
+            cap_box_this(cap_single(receiver), keeps_receiver(from)), TK_NONE,
+            CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver);
+
+        default:
+          return receiver;
+      }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = unfold_receiver(receiver, opt);
+
+      if(unfolded == NULL)
+        return receiver;
+
+      ast_t* result = downcast_receiver(unfolded, val_cap, from, opt);
+
+      if(result != unfolded)
+        ast_free_unattached(unfolded);
+
+      return result;
+    }
+
+    case TK_ARROW:
     {
       // A receiver with whole-type steps is judged as its least upper bound.
+      // One that varies can be iso for some type arguments and val for others.
+      // Those join to tag, so change each capability before the join.
       if(!arrow_mods_empty(receiver))
       {
-        ast_t* bound = viewpoint_arrow_lub_target(receiver,
-          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver, opt);
+        ast_t* bound = viewpoint_arrow_join_target(receiver, true,
+          viewpoint_varies(receiver, opt) ? viewpoint_isolated_to_ref : NULL,
+          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver, NULL,
+          opt);
 
         if(bound == NULL)
           return receiver;
 
-        ast_t* res = downcast_iso_trn_receiver_to_ref(bound, from, opt);
+        ast_t* res = downcast_receiver(bound, val_cap, from, opt);
 
         if(res != bound)
           ast_free_unattached(bound);
@@ -608,22 +752,18 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
       }
 
       AST_GET_CHILDREN(receiver, left, right);
-      viewpoint_downgrade_t d = viewpoint_arrow_downgrade(receiver, opt);
-      VIEWPOINT_DOWNGRADE_SHADOW(receiver, d);
-      bool eph_val = d != VIEWPOINT_DOWNGRADE_NEVER;
 
-      ast_t* downcasted_right = downcast_iso_trn_receiver_to_ref(right, from,
-        opt);
+      ast_t* downcasted_right = downcast_receiver(right, val_cap, from, opt);
       // Pass pre-downcast `right` so downcasting an inner `trn` to `box` does
       // not keep an outer `iso` as `iso` and collapse `iso->box` to `tag`.
-      ast_t* downcasted_left = downcast_arrow_left(left, right, eph_val, from,
-        opt);
+      ast_t* downcasted_left = downcast_arrow_left(left, right,
+        downcast_eph_cap(receiver, val_cap, from, opt), from, opt);
 
       if((downcasted_left == left) && (downcasted_right == right))
         return receiver;
 
       ast_t* cur = viewpoint_rebuild_arrow(receiver, downcasted_left,
-        downcasted_right, VIEWPOINT_REBUILD_KEEP, opt);
+        downcasted_right, opt);
 
       if(downcasted_left != left)
         ast_free_unattached(downcasted_left);
@@ -633,7 +773,7 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
 
       if((cur != NULL) && (ast_id(cur) != TK_ARROW))
       {
-        ast_t* final = downcast_iso_trn_receiver_to_ref(cur, from, opt);
+        ast_t* final = downcast_receiver(cur, val_cap, from, opt);
 
         if(final != cur)
         {
@@ -1368,6 +1508,21 @@ static ast_t* lookup_this_type(ast_t* type, token_id this_cap, ast_t* from)
     CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : type);
 }
 
+// lookup_this_type for a `fun box`. lookup_nominal makes the same change to
+// `this` in the method that it looks up, so that the version of the method that
+// runs is the one that was checked.
+static ast_t* lookup_box_this_type(ast_t* type, token_id this_cap, ast_t* from,
+  pass_opt_t* opt)
+{
+  ast_t* this_type = lookup_this_type(type, this_cap, from);
+  ast_t* downcast = downcast_iso_trn_receiver_to_ref(this_type, from, opt);
+
+  if(downcast != this_type)
+    ast_free_unattached(this_type);
+
+  return downcast;
+}
+
 // lookup_nominal, with `this_cap` as the capability of `this` unless that's
 // TK_NONE.
 static deferred_reification_t* lookup_with_this(pass_opt_t* opt, ast_t* from,
@@ -1443,8 +1598,7 @@ static ast_t* referenced_type(ast_t* ref)
 // is no type.
 static ast_t* see_through(ast_t* view, ast_t* type, pass_opt_t* opt)
 {
-  ast_t* viewed = viewpoint_rebuild_arrow(view, ast_child(view), type,
-    VIEWPOINT_REBUILD_KEEP, opt);
+  ast_t* viewed = viewpoint_rebuild_with_bound(view, type, opt);
   return (viewed != NULL) ? viewed : type;
 }
 
@@ -1499,7 +1653,35 @@ static bool same_reification(deferred_reification_t* a,
     same_or_null(a->method_typeparams, b->method_typeparams);
 }
 
-token_id lookup_this_cap(ast_t* type)
+// Whether a member of `type`, a union or a member of one, is a trn.
+static bool has_trn_member(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_trn_member(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool found = (unfolded != NULL) && has_trn_member(unfolded);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    default:
+      return cap_dispatch(type) == TK_TRN;
+  }
+}
+
+token_id lookup_this_cap(ast_t* type, ast_t* from)
 {
   if(ast_id(type) == TK_TYPEALIASREF)
   {
@@ -1508,32 +1690,77 @@ token_id lookup_this_cap(ast_t* type)
     if(unfolded == NULL)
       return TK_NONE;
 
-    token_id cap = lookup_this_cap(unfolded);
+    token_id cap = lookup_this_cap(unfolded, from);
     ast_free_unattached(unfolded);
     return cap;
   }
 
-  return (ast_id(type) == TK_UNIONTYPE) ? cap_dispatch(type) : TK_NONE;
+  if(ast_id(type) != TK_UNIONTYPE)
+    return TK_NONE;
+
+  // The merged capability can hide a trn, for which `this` is a box here
+  // (cap_box_this).
+  if(keeps_receiver(from) && has_trn_member(type))
+    return cap_box_this(TK_TRN, true);
+
+  return cap_dispatch(type);
+}
+
+// lookup_box_this_type for each member of `type`.
+static ast_t* lookup_box_this_types(ast_t* type, token_id this_cap,
+  ast_t* from, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return ast_dup(type);
+
+      ast_t* this_type = lookup_box_this_types(unfolded, this_cap, from, opt);
+      ast_free_unattached(unfolded);
+      return this_type;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      ast_t* this_type = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        ast_append(this_type,
+          lookup_box_this_types(child, this_cap, from, opt));
+
+      return this_type;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+      return lookup_box_this_type(type, this_cap, from, opt);
+
+    default:
+      return ast_dup(type);
+  }
+}
+
+ast_t* lookup_receiver_this(ast_t* type, ast_t* from, pass_opt_t* opt)
+{
+  return lookup_box_this_types(type, lookup_this_cap(type, from), from, opt);
 }
 
 // Make `orig`, with the capability `this_cap` if that isn't TK_NONE, what
-// `this` stands for in `method`. This has the same iso/trn-to-ref downcast that
-// lookup_nominal applies.
+// `this` stands for in `method`.
 static void set_thistype(deferred_reification_t* method, ast_t* orig,
   token_id this_cap, ast_t* from, pass_opt_t* opt)
 {
-  ast_t* thistype = lookup_this_type(orig, this_cap, from);
-
-  if((ast_id(method->ast) == TK_FUN) &&
-    (ast_id(ast_child(method->ast)) == TK_BOX))
-  {
-    ast_t* downcast = downcast_iso_trn_receiver_to_ref(thistype, from, opt);
-
-    if(downcast != thistype)
-      ast_free(thistype);
-
-    thistype = downcast;
-  }
+  bool is_box = (ast_id(method->ast) == TK_FUN) &&
+    (ast_id(ast_child(method->ast)) == TK_BOX);
+  ast_t* thistype = is_box ? lookup_box_this_type(orig, this_cap, from, opt) :
+    lookup_this_type(orig, this_cap, from);
 
   ast_free(method->thistype);
   method->thistype = thistype;
@@ -3011,7 +3238,7 @@ static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
 {
   // With `found`, `type` can be one member of the receiver.
   lookup_memo_t memo = {type, NULL, NULL, skip_defaults,
-    (found != NULL) ? found->this_cap : lookup_this_cap(type), typeargs,
+    (found != NULL) ? found->this_cap : lookup_this_cap(type, from), typeargs,
     written, call, NULL};
   deferred_reification_t* result = lookup_base(opt, from, type, type, type,
     name, errors, allow_private, found, &memo);
@@ -3093,7 +3320,7 @@ static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
 found_method_t* lookup_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, size_t written)
 {
-  token_id this_cap = lookup_this_cap(type);
+  token_id this_cap = lookup_this_cap(type, from);
   found_method_t* list = find_methods(opt, from, type, name, typeargs, written,
     written != 0, true, false, this_cap);
 
@@ -3935,7 +4162,7 @@ bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
   alias_memo_t* memo = NULL;
   bool ok = methods_take_concrete(opt, from, type, name, typeargs, errors,
-    lookup_this_cap(type), &memo);
+    lookup_this_cap(type, from), &memo);
   alias_memo_free(memo);
   return ok;
 }
@@ -4251,7 +4478,7 @@ omitted_default_t lookup_omitted_default(pass_opt_t* opt, ast_t* from,
   q.name = name;
   q.index = index;
   q.typeargs = typeargs;
-  q.this_cap = lookup_this_cap(type);
+  q.this_cap = lookup_this_cap(type, from);
   q.only_usable = true;
   q.receiver = type;
   omitted_result_t result = omitted_default_of(&q, type);

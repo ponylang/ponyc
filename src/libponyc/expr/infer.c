@@ -1283,6 +1283,17 @@ static size_t typeparam_index(ast_t* def, ast_t* typeparams)
   return (size_t)-1;
 }
 
+// Takes ownership of `type`.
+static evidence_t* create_evidence(ast_t* type, ast_t* arg)
+{
+  evidence_t* e = POOL_ALLOC(evidence_t);
+  e->type = type;
+  e->arg = arg;
+  e->accepts_all = false;
+  e->next = NULL;
+  return e;
+}
+
 // Adds a copy of `type` to what `arg` gives for the type parameter `def`, once:
 // a trait can be reached through many entries of provides lists.
 static void add_evidence(infer_record_t* records, ast_t* typeparams,
@@ -1303,12 +1314,7 @@ static void add_evidence(infer_record_t* records, ast_t* typeparams,
     end = &(*end)->next;
   }
 
-  evidence_t* e = POOL_ALLOC(evidence_t);
-  e->type = ast_dup(type);
-  e->arg = arg;
-  e->accepts_all = false;
-  e->next = NULL;
-  *end = e;
+  *end = create_evidence(ast_dup(type), arg);
 }
 
 static void free_evidence(evidence_t* list)
@@ -1374,18 +1380,41 @@ static bool evidence_conflicts(evidence_t* a, evidence_t* b, pass_opt_t* opt)
     !guard_equivalent_types_merge_as_written(a->type, b->type, opt);
 }
 
-// Binds the type parameter to the narrowest of the given types that every
-// argument fits. It's a conflict if there is none, or if there are several that
-// aren't the same type.
-static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
+// What viewpoints_to_wider replaces a viewpoint with. The bound of a viewpoint
+// has a record of how the viewpoint gave its capability, and passes for that
+// viewpoint. A type argument has one capability, so it has no record: the `A
+// tag` for a `box->A` that can be a box must not pass for a `box->A`. But only
+// the record says that a `box->A` is a `C box` or a `D val` if A is a `C ref`
+// or a `D val`. So the bound with its record is next, for a constraint like
+// `(C box | D val)`.
+typedef enum
+{
+  // For a viewpoint that varies, the consumed viewpoint with `val` where it
+  // varies: `val->A` for `iso^->A`. It keeps a type parameter, so it can be a
+  // val where the upper bound is a tag. For others, the upper bound of the
+  // consumed viewpoint.
+  WIDER_SETTLED,
+  WIDER_SETTLED_RECORD,
+  // The upper bound of the viewpoint.
+  WIDER_BOUND,
+  WIDER_BOUND_RECORD,
+  WIDER_COUNT
+} wider_t;
+
+static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
+  bool look, bool* changed, alias_memo_t** plain, ast_t* pos, pass_opt_t* opt);
+
+// The narrowest type in `list` that every argument fits, or NULL if there is
+// none. Sets accepts_all for each type in `list`.
+static evidence_t* narrowest_fit(evidence_t* list, pass_opt_t* opt)
 {
   evidence_t* best = NULL;
 
-  for(evidence_t* e = rec->direct; e != NULL; e = e->next)
+  for(evidence_t* e = list; e != NULL; e = e->next)
   {
     e->accepts_all = true;
 
-    for(evidence_t* o = rec->direct; e->accepts_all && (o != NULL); o = o->next)
+    for(evidence_t* o = list; e->accepts_all && (o != NULL); o = o->next)
       e->accepts_all = (o == e) || accepts_evidence(e->type, o, opt);
 
     if(e->accepts_all && ((best == NULL) ||
@@ -1393,6 +1422,56 @@ static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
       !is_subtype(best->type, e->type, NULL, opt))))
       best = e;
   }
+
+  return best;
+}
+
+// As narrowest_fit for the types in rec->direct with each viewpoint that varies
+// at a wider type. If one of those fits every argument, they replace the types
+// in rec->direct.
+static evidence_t* narrowest_wider_fit(infer_record_t* rec, wider_t wider,
+  pass_opt_t* opt)
+{
+  evidence_t* list = NULL;
+  evidence_t** end = &list;
+  alias_memo_t* plain = NULL;
+
+  for(evidence_t* e = rec->direct; e != NULL; e = e->next)
+  {
+    bool changed = false;
+    ast_t* type = viewpoints_to_wider(e->type, wider, true, true, &changed,
+      &plain, e->arg, opt);
+
+    *end = create_evidence((type != NULL) ? type : ast_dup(e->type), e->arg);
+    end = &(*end)->next;
+  }
+
+  alias_memo_free(plain);
+  evidence_t* best = narrowest_fit(list, opt);
+
+  if(best != NULL)
+  {
+    free_evidence(rec->direct);
+    rec->direct = list;
+  } else {
+    free_evidence(list);
+  }
+
+  return best;
+}
+
+// Binds the type parameter to the narrowest of the given types that every
+// argument fits. It's a conflict if there is none, or if there are several and
+// they aren't the same type.
+static void settle_direct(infer_record_t* rec, pass_opt_t* opt)
+{
+  evidence_t* best = narrowest_fit(rec->direct, opt);
+
+  // Two elements of tuples with different siblings can each be an iso^ for some
+  // type arguments and a val for others, but not for the same ones. Neither
+  // argument then fits the other's type, but both fit a val.
+  for(int i = 0; (i < WIDER_COUNT) && (best == NULL); i++)
+    best = narrowest_wider_fit(rec, (wider_t)i, opt);
 
   if(best == NULL)
   {
@@ -1525,6 +1604,23 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
   if(a_unfolded != NULL)
     arg_type = a_unfolded;
 
+  // collect_evidence has reduced the viewpoints in the argument's type. If one
+  // still varies, use the class type at its right end, which has the same type
+  // arguments. Any other viewpoint, and one of a type parameter, gives no
+  // evidence. check_arg_types checks the capability.
+  if((ast_id(param_type) == TK_NOMINAL) && (ast_id(arg_type) == TK_ARROW))
+  {
+    ast_t* right = viewpoint_right_end(arg_type);
+
+    if((ast_id(right) != TK_TYPEPARAMREF) && viewpoint_varies(arg_type, opt))
+    {
+      extract_nested(records, typeparams, other_typeparams, param_type, right,
+        arg, opt);
+    }
+
+    goto cleanup;
+  }
+
   // Nominal: same def -> pairwise; different def -> provides walk.
   if(ast_id(param_type) == TK_NOMINAL && ast_id(arg_type) == TK_NOMINAL)
   {
@@ -1612,54 +1708,42 @@ static void collect_evidence(infer_record_t* records, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* param_type, ast_t* arg,
   pass_opt_t* opt)
 {
-  if(ast_id(param_type) == TK_TYPEPARAMREF)
+  bool direct = ast_id(param_type) == TK_TYPEPARAMREF;
+
+  if(direct && !is_typeparam_of((ast_t*)ast_data(param_type), typeparams))
+    return;
+
+  // An iftype can narrow a type parameter in a viewpoint, and a recover can
+  // change its right side, without reducing it. The same type from another
+  // argument has to match, so reduce it here. reify does that even if there is
+  // no type parameter to replace.
+  ast_t* none = ast_from(arg, TK_NONE);
+  ast_t* arg_type = reify(ast_type(arg), none, none, opt, true);
+  ast_free(none);
+  ast_t* evidence = alias(arg_type, opt);
+
+  // If alias introduces TK_ALIASED, use the argument's own type
+  // so the missing consume is reported by check_arg_types.
+  if((evidence != NULL) && (ast_id(evidence) == TK_ALIASED))
   {
-    // Direct position.
-    ast_t* def = (ast_t*)ast_data(param_type);
-    if(!is_typeparam_of(def, typeparams))
-      return;
-
-    ast_t* arg_type = ast_type(arg);
-    ast_t* candidate = alias(arg_type, opt);
-
-    // If alias introduces TK_ALIASED, use the argument's own type
-    // so the missing consume is reported by check_arg_types.
-    if(candidate != NULL && ast_id(candidate) == TK_ALIASED)
-    {
-      ast_free_unattached(candidate);
-      candidate = arg_type;
-    }
-    else if(candidate == NULL)
-    {
-      return;
-    }
-
-    add_evidence(records, typeparams, def, candidate, arg, false);
-
-    if(candidate != arg_type)
-      ast_free_unattached(candidate);
+    ast_free_unattached(evidence);
+    evidence = arg_type;
   }
-  else
+
+  if(evidence != NULL)
   {
-    // Nested position.
-    ast_t* arg_type = ast_type(arg);
-    ast_t* aliased = alias(arg_type, opt);
-
-    if(aliased == NULL)
-      return;
-
-    if(ast_id(aliased) == TK_ALIASED)
-    {
-      ast_free_unattached(aliased);
-      aliased = arg_type;
-    }
-
-    extract_nested(records, typeparams, other_typeparams,
-      param_type, aliased, arg, opt);
-
-    if(aliased != arg_type)
-      ast_free_unattached(aliased);
+    if(direct)
+      add_evidence(records, typeparams, (ast_t*)ast_data(param_type), evidence,
+        arg, false);
+    else
+      extract_nested(records, typeparams, other_typeparams, param_type,
+        evidence, arg, opt);
   }
+
+  if(evidence != arg_type)
+    ast_free_unattached(evidence);
+
+  ast_free_unattached(arg_type);
 }
 
 // Report a continuation message that shows how to write the type arguments,
@@ -1983,35 +2067,110 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
   return NULL;
 }
 
-// `type` with each viewpoint in it replaced by the viewpoint's upper bound,
-// or NULL if a viewpoint has no upper bound. Sets `changed` if `type` has a
-// viewpoint. The rest of the type keeps its capabilities, so an optional field
-// read as (this->String ref | None) becomes (String box | None). An alias stays
-// a reference if there is no viewpoint in it, and `plain` has those aliases.
-// Unless `look`, an alias that isn't in a tuple stays as it is too.
-static ast_t* viewpoints_to_upper(ast_t* type, bool look, bool* changed,
-  alias_memo_t** plain, ast_t* pos, pass_opt_t* opt)
+// Whether each member of `constraint` has one capability. A viewpoint gives a
+// capability for each one that `#any` stands for, and its bound has only one.
+// With `follow`, this looks through aliases. It doesn't do that in a tuple,
+// because an alias can lead back to itself through one.
+static bool members_have_one_cap(ast_t* constraint, bool follow)
+{
+  if(constraint == NULL)
+    return false;
+
+  switch(ast_id(constraint))
+  {
+    case TK_NOMINAL:
+      return !is_cap_set(type_cap(constraint));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      follow = follow && (ast_id(constraint) != TK_TUPLETYPE);
+
+      for(ast_t* child = ast_child(constraint); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!members_have_one_cap(child, follow))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      if(!follow)
+        return false;
+
+      ast_t* unfolded = typealias_unfold(constraint);
+      bool one = members_have_one_cap(unfolded, true);
+      ast_free_unattached(unfolded);
+      return one;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+// The viewpoint `arrow` replaced as `wider` says, without the `^` that a
+// consumed viewpoint can have. NULL if there is no such type.
+static ast_t* wider_viewpoint(ast_t* arrow, wider_t wider, ast_t* pos,
+  pass_opt_t* opt)
+{
+  bool consumed = (wider == WIDER_SETTLED) || (wider == WIDER_SETTLED_RECORD);
+  bool record = (wider == WIDER_SETTLED_RECORD) ||
+    (wider == WIDER_BOUND_RECORD);
+  ast_t* view = consumed ? consume_type(arrow, TK_NONE, false, NULL, opt) :
+    ast_dup(arrow);
+
+  if(view == NULL)
+    return NULL;
+
+  ast_t* result;
+
+  if(consumed && (ast_id(view) == TK_ARROW) && viewpoint_varies(view, opt))
+  {
+    bool changed;
+    result = viewpoint_settle(view, false, &changed, opt);
+  } else {
+    result = viewpoint_upper(view, opt);
+  }
+
+  ast_free_unattached(view);
+
+  // The type argument is written without a `^`. The record of a class type or
+  // of an ephemeral type is never needed.
+  if((result != NULL) && ((ast_id(result) == TK_NOMINAL) ||
+    ((ast_id(result) == TK_TYPEPARAMREF) &&
+    (!record || (type_eph(result) == TK_EPHEMERAL) ||
+    !members_have_one_cap(typeparam_constraint(result), true)))))
+  {
+    ast_t* plain = widen_cap_to(result, type_cap(result), pos, opt);
+    ast_free_unattached(result);
+    result = plain;
+  }
+
+  return result;
+}
+
+// `type` with each viewpoint in it replaced by wider_viewpoint, or NULL if one
+// has no such type. With `only_varying`, a viewpoint that doesn't vary stays.
+// Sets `changed` if it replaces one. The rest of the type keeps its
+// capabilities, so an optional field read as (this->String ref | None) becomes
+// (String box | None). An alias stays a reference if nothing in it is replaced,
+// and `plain` has those aliases. Unless `look`, an alias that isn't in a tuple
+// stays as it is too.
+static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
+  bool look, bool* changed, alias_memo_t** plain, ast_t* pos, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
     case TK_ARROW:
-    {
+      if(only_varying && !viewpoint_varies(type, opt))
+        break;
+
       *changed = true;
-      ast_t* upper = viewpoint_upper(type, opt);
-
-      if((upper == NULL) || (ast_id(upper) != TK_NOMINAL))
-        return upper;
-
-      // The bound has a record of how the viewpoint gave its capability, and
-      // stands for each capability that the viewpoint can give. A type argument
-      // has one capability, so remove the record.
-      token_id cap = type_cap(upper);
-      token_id eph = type_eph(upper);
-      type_clear_changes(upper);
-      ast_t* result = set_start_cap_and_ephemeral(upper, cap, eph);
-      ast_free_unattached(upper);
-      return result;
-    }
+      return wider_viewpoint(type, wider, pos, opt);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -2022,7 +2181,7 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool look, bool* changed,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* r_child = viewpoints_to_upper(child,
+        ast_t* r_child = viewpoints_to_wider(child, wider, only_varying,
           look || (ast_id(type) == TK_TUPLETYPE), changed, plain, pos, opt);
 
         if(r_child == NULL)
@@ -2054,8 +2213,8 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool look, bool* changed,
       }
 
       bool in_alias = false;
-      ast_t* result = viewpoints_to_upper(unfolded, true, &in_alias, plain, pos,
-        opt);
+      ast_t* result = viewpoints_to_wider(unfolded, wider, only_varying, true,
+        &in_alias, plain, pos, opt);
       ast_free_unattached(unfolded);
       unfold_scope_end();
 
@@ -2099,35 +2258,47 @@ static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
   return ok;
 }
 
-// Returns `type` with each viewpoint at its upper bound (viewpoints_to_upper)
-// if `arg` can be passed as that and it can be the type argument for the type
+// Returns `type` with each viewpoint at a wider type (viewpoints_to_wider) if
+// `arg` can be passed as that and it can be the type argument for the type
 // parameter. Otherwise returns NULL.
 static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
   ast_t* typeparams, ast_t* typeargs, ast_t* arg, pass_opt_t* opt)
 {
   bool changed = false;
   alias_memo_t* plain = NULL;
-  ast_t* upper = viewpoints_to_upper(type, look, &changed, &plain, arg, opt);
-  alias_memo_free(plain);
+  ast_t* result = NULL;
 
-  if(upper == NULL)
-    return NULL;
-
-  if(changed)
+  // `type` has no `^` here, and the bound of an iso and a val is a tag. But the
+  // argument is passed as the consumed type, and the bound of an iso^ and a val
+  // is a val. So try the consumed viewpoint first.
+  for(int i = 0; (i < WIDER_COUNT) && (result == NULL); i++)
   {
-    ast_t* wp = consume_type(upper, TK_NONE, false, NULL, opt);
-    bool fit = (wp != NULL) && is_subtype(ast_type(arg), wp, NULL, opt) &&
-      candidate_is_valid(typeparam, upper, typeparams, typeargs, opt);
+    ast_t* wider = viewpoints_to_wider(type, (wider_t)i, false, look, &changed,
+      &plain, arg, opt);
 
-    if(wp != NULL)
-      ast_free_unattached(wp);
+    if(wider == NULL)
+      continue;
 
-    if(fit)
-      return upper;
+    // There is no viewpoint to replace.
+    if(!changed)
+    {
+      ast_free_unattached(wider);
+      break;
+    }
+
+    ast_t* wp = consume_type(wider, TK_NONE, false, NULL, opt);
+
+    if((wp != NULL) && is_subtype(ast_type(arg), wp, NULL, opt) &&
+      candidate_is_valid(typeparam, wider, typeparams, typeargs, opt))
+      result = wider;
+    else
+      ast_free_unattached(wider);
+
+    ast_free_unattached(wp);
   }
 
-  ast_free_unattached(upper);
-  return NULL;
+  alias_memo_free(plain);
+  return result;
 }
 
 // Returns `type` with its capability widened so it can be the type argument
@@ -2154,8 +2325,8 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
   if(candidate_is_valid(typeparam, type, typeparams, typeargs, opt))
     return NULL;
 
-  // First try each viewpoint at its upper bound, which keeps the
-  // capabilities of the type's other members.
+  // First try each viewpoint at a wider type, which keeps the capabilities of
+  // the type's other members.
   ast_t* upper = widen_viewpoints(type, false, typeparam, typeparams, typeargs,
     arg, opt);
 

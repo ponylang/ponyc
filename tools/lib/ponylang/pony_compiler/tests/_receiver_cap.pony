@@ -37,6 +37,12 @@ class \nodoc\ iso _ReceiverCap is UnitTest
         ("chained_alias", TokenIds.tk_box())
         ("this_parameter", TokenIds.tk_tag())
         ("box_ref", TokenIds.tk_box())
+        // An `iso` for some type arguments of M and a `val` for others. You can
+        // call a `box` method on both.
+        ("varying", TokenIds.tk_box())
+        // The type of a local with that value. An alias of an `iso^` is an
+        // `iso`, so a `box` method can be called here too.
+        ("aliased_varying", TokenIds.tk_box())
         ("read_iso", TokenIds.tk_tag())
         ("read_send", TokenIds.tk_tag())
         ("either", no_cap)

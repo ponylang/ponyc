@@ -6228,7 +6228,7 @@ TEST_F(CapSafetyTest, EphemeralGenericViewpointTupleTrnRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowIftypeNarrowingRejected)
 {
   const char* src =
     "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
@@ -6253,7 +6253,8 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeSequentialBoxThenRefRejected)
+TEST_F(CapSafetyTest,
+  EphemeralDowngradedArrowIftypeSequentialBoxThenRefRejected)
 {
   const char* src =
     "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
@@ -6277,7 +6278,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeSequentialBoxThenRefRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingControlValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowIftypeNarrowingControlValid)
 {
   const char* src =
     "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
@@ -6300,7 +6301,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingControlValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowVerifyFunParams)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowVerifyFunParams)
 {
   const char* src_ok =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -6327,7 +6328,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowVerifyFunParams)
   DO(test_expected_errors(src_bad, "verify", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedIfUnionPreservesVal)
+TEST_F(CapSafetyTest, EphemeralMixedDowngradedNotDowngradedIfUnionPreservesVal)
 {
   const char* src =
     "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
@@ -6352,7 +6353,8 @@ TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedIfUnionPreservesVal)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedReifyUnionPreservesVal)
+TEST_F(CapSafetyTest,
+  EphemeralMixedDowngradedNotDowngradedReifyUnionPreservesVal)
 {
   const char* src =
     "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
@@ -6378,7 +6380,7 @@ TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedReifyUnionPreservesVal)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadRefRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowChainedFieldReadRefRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -6403,7 +6405,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadRefRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadIsoRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowChainedFieldReadIsoRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -6653,8 +6655,8 @@ TEST_F(CapSafetyTest, EphemeralTupleIntersectionValidCases)
     "    ((String val, (I1 val & I2 val)), String val) =>\n"
     "    (consume m).f1\n"
     "  fun gen_isect_tuple[T: Pair iso, A: Any #any, B: Any #any, X: (A & B)](\n"
-    "    x: T^->(X, String ref)): (val->X, String val) =>\n"
-    "    x\n"
+    "    x: {(): T^->(X, String ref)} val): (val->X, String val) =>\n"
+    "    x()\n"
     "  fun get_sf1(si: SinglePosIsect iso): ((I1 iso^ & I2 iso^), U8) =>\n"
     "    (consume si).f1\n"
     "  fun get_sf2(si: SinglePosIsect iso):\n"
@@ -6702,7 +6704,8 @@ TEST_F(CapSafetyTest, EphemeralTupleIntersectionValidCases)
     "      Helper.gen_isect_trn[Refs, Refs, Refs](consume gi2)\n"
     "    Helper.send_and_isect(SendAndIsectTuple)\n"
     "    Helper.gen_isect_tuple[Pair iso, Impl iso, Impl iso, Impl iso](\n"
-    "      (recover val Impl end, \"s\"))\n"
+    "      {(): (Impl iso^, String iso^) =>\n"
+    "        (recover iso Impl end, recover iso String end) })\n"
     "    let oi4: ObjIsect[Impl ref, Impl ref] iso =\n"
     "      recover iso ObjIsect[Impl ref, Impl ref](Impl) end\n"
     "    let ri4: (Sub1 iso & Sub2 iso) =\n"
@@ -7030,7 +7033,7 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowBoxAccepted)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralChainedUnflaggedArrowToTupleFieldRejected)
+TEST_F(CapSafetyTest, EphemeralChainedNotDowngradedArrowToTupleFieldRejected)
 {
   const char* src =
     "class Pair\n"
@@ -7052,7 +7055,7 @@ TEST_F(CapSafetyTest, EphemeralChainedUnflaggedArrowToTupleFieldRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralChainedUnflaggedArrowToTupleFieldValid)
+TEST_F(CapSafetyTest, EphemeralChainedNotDowngradedArrowToTupleFieldValid)
 {
   const char* src =
     "class Pair\n"
@@ -7088,7 +7091,7 @@ TEST_F(CapSafetyTest, EphemeralChainedUnflaggedArrowToTupleFieldValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowReflattenBareLambdaRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7105,7 +7108,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowReflattenBareLambdaValid)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7128,7 +7131,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaValid)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowReflattenGenericLambdaRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7147,7 +7150,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowReflattenGenericLambdaValid)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7171,7 +7174,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaValid)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenObjectLiteralRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowReflattenObjectLiteralRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7192,7 +7195,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenObjectLiteralRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenObjectLiteralValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowReflattenObjectLiteralValid)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7304,7 +7307,7 @@ TEST_F(CapSafetyTest, EphemeralArrowReceiverBoxMethodValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowConsumeLocalRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowConsumeLocalRejected)
 {
   const char* src =
     "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
@@ -7325,7 +7328,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowConsumeLocalRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowChainRejected)
 {
   const char* src =
     "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
@@ -7348,7 +7351,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowAliasTypeParamRejected)
 {
   const char* src =
     "trait NonTuple\n"
@@ -7363,13 +7366,13 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamRejected)
     "    pair: Seen[T->Inner trn, (A, B)]): Seen[T->Inner trn, A!] =>\n"
     "    pair._1\n";
 
-  // Only the body's type adapts as val->, so the note names the subtype.
+  // Only the body's type can adapt as val->, so the note names the subtype.
   DO(test_expected_error_with_frame(src, "expr",
     "function body isn't the result type",
-    "the subtype adapts ephemeral iso^/trn^ viewpoints as val->"));
+    "the subtype can adapt ephemeral iso^/trn^ viewpoints as val->"));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowAliasTypeParamValid)
 {
   const char* src =
     "class Inner\n"
@@ -7389,7 +7392,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowUnnarrowedSubtypingRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowUnnarrowedSubtypingRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7406,7 +7409,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowUnnarrowedSubtypingRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowPossibleCapsMatchRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowPossibleCapsMatchRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7426,7 +7429,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowPossibleCapsMatchRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowPossibleCapsAliasConstraint)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowPossibleCapsAliasConstraint)
 {
   const char* src =
     "class Inner\n"
@@ -7441,7 +7444,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowPossibleCapsAliasConstraint)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowRecoverRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowRecoverRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7462,7 +7465,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowRecoverRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowArrayLiteralRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowArrayLiteralRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7484,7 +7487,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowArrayLiteralRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodCallValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowMethodCallValid)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7506,7 +7509,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodCallValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowTypeAliasMemoRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowTypeAliasMemoRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -7537,7 +7540,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTypeAliasMemoRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodGuardValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowMethodGuardValid)
 {
   const char* src =
     "class Holder\n"
@@ -7568,7 +7571,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodGuardValid)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodGuardMismatchRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowMethodGuardMismatchRejected)
 {
   // With an open guard subject `X`, `T^->(String ref, String ref)` and
   // `(T^->String ref, T^->String ref)` give different guards: the first is
@@ -7891,15 +7894,13 @@ TEST_F(CapSafetyTest, EphemeralRightNestedIsoArrowTupleRejected)
     "  var p: Pair iso\n"
     "  new iso create(p': Pair iso) => p = consume p'\n"
     "primitive Helper\n"
-    "  fun bad[T: Outer iso, B: Pair iso, U](\n"
-    "    x: T^->(B->U)): T^->(B->U) => consume x\n"
+    "  fun bad[T: Outer iso, B: Pair iso, U](): T^->(B->U) ? => error\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let s1: String iso = recover iso String end\n"
-    "    let s2: String iso = recover iso String end\n"
-    "    (let a: String val, let b: String ref) =\n"
-    "      Helper.bad[Outer iso, Pair iso, (String ref, String ref)](\n"
-    "        (consume s1, consume s2))\n";
+    "    try\n"
+    "      (let a: String val, let b: String ref) =\n"
+    "        Helper.bad[Outer iso, Pair iso, (String ref, String ref)]()?\n"
+    "    end\n";
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -7931,7 +7932,9 @@ TEST_F(CapSafetyTest, EphemeralTupleInstantiableTypeParamCellCastRejected)
     "  fun cast[T: Con iso, A: Any ref](c: Cell[T^->A] ref): Any ref =>\n"
     "    c.v\n";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
+  // T^->A is an iso^ unless A is a tuple, and Cell doesn't allow an iso^.
+  const char* errs[] = {"type argument is outside its constraint",
+    "function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -8115,7 +8118,7 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowLambdaCaptureFlattenValRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowMutateCallRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowMutateCallRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -8135,7 +8138,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMutateCallRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowTrnElementBoxCallRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -8158,7 +8161,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowTrnElementBoxCallValid)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -8180,7 +8183,8 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowLambdaCapturePreservesFlagValid)
+TEST_F(CapSafetyTest,
+  EphemeralDowngradedArrowLambdaCapturePreservesDowngradeValid)
 {
   const char* src =
     "class Inner\n"
@@ -8199,7 +8203,8 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowLambdaCapturePreservesFlagValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowLambdaCapturePreservesFlagRejected)
+TEST_F(CapSafetyTest,
+  EphemeralDowngradedArrowLambdaCapturePreservesDowngradeRejected)
 {
   const char* src =
     "class Inner\n"
@@ -8219,7 +8224,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowLambdaCapturePreservesFlagRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowPartialAppPreservesFlagValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowPartialAppPreservesDowngradeValid)
 {
   const char* src =
     "class Cap\n"
@@ -8239,7 +8244,8 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowPartialAppPreservesFlagValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowPartialAppPreservesFlagRejected)
+TEST_F(CapSafetyTest,
+  EphemeralDowngradedArrowPartialAppPreservesDowngradeRejected)
 {
   const char* src =
     "class Cap\n"
@@ -8260,7 +8266,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowPartialAppPreservesFlagRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowSupertypeErrorFrame)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowSupertypeErrorFrame)
 {
   const char* src =
     "class Inner\n"
@@ -8298,7 +8304,7 @@ TEST_F(CapSafetyTest, PartialApplicationOfEphemeralViewpointResult)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowTwoGuardedSpecializationsVerify)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowTwoGuardedSpecializationsVerify)
 {
   const char* src =
     "class Pair\n"
@@ -8317,7 +8323,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTwoGuardedSpecializationsVerify)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowGuardInterfaceSubtypingRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowGuardInterfaceSubtypingRejected)
 {
   const char* src =
     "trait NonTuple\n"
@@ -8351,7 +8357,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowGuardInterfaceSubtypingRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowErrorFramesAndParentheses)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowErrorFramesAndParentheses)
 {
   const char* src =
     "class Inner\n"
@@ -8410,7 +8416,7 @@ TEST_F(CapSafetyTest, EphemeralRecursiveTypeAliasTupleRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowRecoverValValid)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowRecoverValValid)
 {
   const char* src =
     "class Inner\n"
@@ -8477,7 +8483,9 @@ TEST_F(CapSafetyTest, EphemeralNestedGenericAliasOptTypeParamRejected)
     "    Any ref =>\n"
     "    c.v\n";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
+  // T^->A is an iso^ unless A is a tuple, and Cell doesn't allow an iso^.
+  const char* errs[] = {"type argument is outside its constraint",
+    "function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -8795,7 +8803,7 @@ TEST_F(CapSafetyTest, EphemeralLookupNonEphemeralIsoReadableBoxMethodValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralLookupFlaggedTrnNarrowedBoxMethodValid)
+TEST_F(CapSafetyTest, EphemeralLookupDowngradedTrnNarrowedBoxMethodValid)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -8943,7 +8951,8 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverValTupleSiblingStaysIsoValid)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, EphemeralOuterArrowOverBoxTupleIsectUniformDowngradeRejected)
+TEST_F(CapSafetyTest,
+  EphemeralOuterArrowOverBoxTupleIsectUniformDowngradeRejected)
 {
   const char* src =
     "class Pair\n"
@@ -8951,7 +8960,7 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverBoxTupleIsectUniformDowngradeReject
     "primitive Helper\n"
     "  fun bad[T: Outer iso, B: Pair box, A: Any #send](\n"
     "    x: T^->((B->(String ref, String ref)) & A)):\n"
-    "    ((String box, String box) & A^) => consume x\n";
+    "    ((String box, String box) & A^) => x\n";
 
   const char* errs[] = {
     "(String val, String val) is a tuple type, so it can't be a member of an "
@@ -9009,7 +9018,8 @@ TEST_F(CapSafetyTest, EphemeralFlattenIsectConstraintAndSingleTypeParamContrastV
     "primitive Helper\n"
     "  fun ok_isect[T: Outer iso, B: Pair box, A, X: (A & Any ref)](\n"
     "    x: T^->(B->X)): val->X => x\n"
-    "  fun ok_tuple_param[T: Outer iso, A: Any ref](x: T^->A): val->A => x\n"
+    "  fun ok_tuple_param[T: Outer iso, A: Any ref](x: {(): T^->A} val):\n"
+    "    val->A => x()\n"
     "  fun ok_nontuple_field[A: NonTuple ref](h: Cell[A] iso): NonTuple iso^ =>\n"
     "    (consume h).f\n";
 
@@ -9058,7 +9068,7 @@ TEST_F(CapSafetyTest, EphemeralLookupIsoOverTrnReceiverValidAndTagRejected)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDistinctGuardsRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowTraitsDistinctGuardsRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -9084,7 +9094,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDistinctGuardsRejected)
   DO(test_expected_errors(src, "traits", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDiamondConflictRejected)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowTraitsDiamondConflictRejected)
 {
   const char* src =
     "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
@@ -9189,8 +9199,8 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowAnyFallback)
     &opt));
   ASSERT_FALSE(is_concrete);
 
-  // With AST_FLAG_ARROW_EPH_VAL on h_trn_eph, T=ref still yields Inner trn^.
-  ast_setflag(h_trn_eph, AST_FLAG_ARROW_EPH_VAL);
+  // With a downgrade on h_trn_eph, T=ref still yields Inner trn^.
+  force_downgrade(h_trn_eph);
   is_concrete = true;
   ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_trn_eph, &is_concrete,
     &opt));
@@ -9203,10 +9213,11 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowAnyFallback)
   ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_seen, &is_concrete, &opt));
   ASSERT_FALSE(is_concrete);
 
-  ast_t* h_seen_flagged = ast_dup(h_seen);
-  ast_setflag(h_seen_flagged, AST_FLAG_ARROW_EPH_VAL);
-  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_seen_flagged, NULL, &opt));
-  ast_free_unattached(h_seen_flagged);
+  ast_t* h_seen_downgraded = ast_dup(h_seen);
+  force_downgrade(h_seen_downgraded);
+  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_seen_downgraded, NULL,
+    &opt));
+  ast_free_unattached(h_seen_downgraded);
   ast_free_unattached(h_seen);
 
   ast_t* h_non_eph = type_of("h_non_eph");
@@ -9219,9 +9230,10 @@ TEST_F(CapSafetyTest, EphemeralTupleParamTrnAnyAndSendPreservedValid)
   const char* src =
     "class Outer\n"
     "primitive Helper\n"
-    "  fun ok_trn[T: Outer trn, A: Any ref](x: T^->A): val->A => x\n"
-    "  fun ok_any[T: Outer iso, A: Any ref](x: T^->A): val->A ? =>\n"
-    "    iftype T <: Outer iso then x else error end\n"
+    "  fun ok_trn[T: Outer trn, A: Any ref](x: {(): T^->A} val): val->A =>\n"
+    "    x()\n"
+    "  fun ok_any[T: Outer iso, A: Any ref](x: {(): T^->A} val): val->A ? =>\n"
+    "    iftype T <: Outer iso then x() else error end\n"
     "  fun ok_send1[T: Outer iso, A: Any #send](x: A): T^->A => consume x\n"
     "  fun ok_send2[T: Outer iso, A: Any #send](x: (A, String val, String val)):\n"
     "    T^->(A, String ref, String ref) => consume x\n";
@@ -9282,59 +9294,61 @@ TEST_F(CapSafetyTest, LeftNestedArrowViewpointLowerGlb)
 
   TEST_COMPILE(src);
 
-  ast_t* nom_flagged = type_of("nom_arrow");
-  ASSERT_EQ(TK_ARROW, ast_id(nom_flagged));
-  ASSERT_TRUE(ast_checkflag(nom_flagged, AST_FLAG_ARROW_EPH_VAL));
+  ast_t* nom_downgraded = type_of("nom_arrow");
+  ASSERT_EQ(TK_ARROW, ast_id(nom_downgraded));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_ALWAYS,
+    viewpoint_arrow_downgrade(nom_downgraded, &opt));
 
-  ast_t* flagged_lower = viewpoint_lower(nom_flagged, &opt);
-  ASSERT_NE(nullptr, flagged_lower);
-  ASSERT_EQ(TK_NOMINAL, ast_id(flagged_lower));
-  ASSERT_EQ(TK_VAL, type_cap(flagged_lower));
-  ASSERT_EQ(TK_NONE, type_eph(flagged_lower));
-  ast_free_unattached(flagged_lower);
+  ast_t* downgraded_lower = viewpoint_lower(nom_downgraded, &opt);
+  ASSERT_NE(nullptr, downgraded_lower);
+  ASSERT_EQ(TK_NOMINAL, ast_id(downgraded_lower));
+  ASSERT_EQ(TK_VAL, type_cap(downgraded_lower));
+  ASSERT_EQ(TK_NONE, type_eph(downgraded_lower));
+  ast_free_unattached(downgraded_lower);
 
-  ast_t* nom_unflagged = ast_dup(nom_flagged);
-  ast_clearflag(nom_unflagged, AST_FLAG_ARROW_EPH_VAL);
-  ast_t* glb_lower = viewpoint_lower(nom_unflagged, &opt);
+  ast_t* nom_not_downgraded = ast_dup(nom_downgraded);
+  ast_remove(ast_arrow_view_ctx(nom_not_downgraded));
+  ast_t* glb_lower = viewpoint_lower(nom_not_downgraded, &opt);
   ASSERT_NE(nullptr, glb_lower);
   ASSERT_EQ(TK_NOMINAL, ast_id(glb_lower));
   ASSERT_EQ(TK_TRN, type_cap(glb_lower));
   ASSERT_EQ(TK_EPHEMERAL, type_eph(glb_lower));
   ast_free_unattached(glb_lower);
-  ast_free_unattached(nom_unflagged);
+  ast_free_unattached(nom_not_downgraded);
 
-  ast_t* tp_flagged = type_of("tp_arrow");
-  ASSERT_EQ(TK_ARROW, ast_id(tp_flagged));
-  ASSERT_TRUE(ast_checkflag(tp_flagged, AST_FLAG_ARROW_EPH_VAL));
+  ast_t* tp_downgraded = type_of("tp_arrow");
+  ASSERT_EQ(TK_ARROW, ast_id(tp_downgraded));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_ALWAYS,
+    viewpoint_arrow_downgrade(tp_downgraded, &opt));
 
-  ast_t* tp_flagged_lower = viewpoint_lower(tp_flagged, &opt);
-  ASSERT_NE(nullptr, tp_flagged_lower);
-  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(tp_flagged_lower));
-  ASSERT_EQ(TK_VAL, type_cap(tp_flagged_lower));
-  ASSERT_EQ(TK_NONE, type_eph(tp_flagged_lower));
-  ast_free_unattached(tp_flagged_lower);
+  ast_t* tp_downgraded_lower = viewpoint_lower(tp_downgraded, &opt);
+  ASSERT_NE(nullptr, tp_downgraded_lower);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(tp_downgraded_lower));
+  ASSERT_EQ(TK_VAL, type_cap(tp_downgraded_lower));
+  ASSERT_EQ(TK_NONE, type_eph(tp_downgraded_lower));
+  ast_free_unattached(tp_downgraded_lower);
 
-  ast_t* tp_unflagged = ast_dup(tp_flagged);
-  ast_clearflag(tp_unflagged, AST_FLAG_ARROW_EPH_VAL);
-  ast_t* tp_lower = viewpoint_lower(tp_unflagged, &opt);
+  ast_t* tp_not_downgraded = ast_dup(tp_downgraded);
+  ast_remove(ast_arrow_view_ctx(tp_not_downgraded));
+  ast_t* tp_lower = viewpoint_lower(tp_not_downgraded, &opt);
   ASSERT_NE(nullptr, tp_lower);
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(tp_lower));
   ASSERT_EQ(TK_TRN, type_cap(tp_lower));
   ASSERT_EQ(TK_EPHEMERAL, type_eph(tp_lower));
   ast_free_unattached(tp_lower);
-  ast_free_unattached(tp_unflagged);
+  ast_free_unattached(tp_not_downgraded);
 
   // A target with a capability set has a lower bound too.
-  ast_t* set_unflagged = ast_dup(type_of("set_arrow"));
-  ASSERT_EQ(TK_ARROW, ast_id(set_unflagged));
-  ast_clearflag(set_unflagged, AST_FLAG_ARROW_EPH_VAL);
-  ast_t* set_lower = viewpoint_lower(set_unflagged, &opt);
+  ast_t* set_not_downgraded = ast_dup(type_of("set_arrow"));
+  ASSERT_EQ(TK_ARROW, ast_id(set_not_downgraded));
+  ast_remove(ast_arrow_view_ctx(set_not_downgraded));
+  ast_t* set_lower = viewpoint_lower(set_not_downgraded, &opt);
   ASSERT_NE(nullptr, set_lower);
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(set_lower));
   ASSERT_EQ(TK_TRN, type_cap(set_lower));
   ASSERT_EQ(TK_EPHEMERAL, type_eph(set_lower));
   ast_free_unattached(set_lower);
-  ast_free_unattached(set_unflagged);
+  ast_free_unattached(set_not_downgraded);
 }
 
 TEST_F(CapSafetyTest, EphemeralSendableDeferredArrowCompoundAndAliasValid)
@@ -9493,7 +9507,7 @@ TEST_F(CapSafetyTest, EphemeralGuardedInterfaceWithDefaultRejectsTupleArgument)
 // When a type argument fails a constraint that is a tuple of viewpoints with
 // an ephemeral origin, the error notes the val-> adaptation of the
 // supertype.
-TEST_F(CapSafetyTest, EphemeralFlaggedConstraintNoteNamesSupertype)
+TEST_F(CapSafetyTest, EphemeralDowngradedConstraintNoteNamesSupertype)
 {
   const char* src =
     "class Pair\n"
@@ -9514,7 +9528,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedConstraintNoteNamesSupertype)
 // When a viewpoint with an ephemeral origin over a type parameter is assigned
 // to that type parameter, the error notes the val-> adaptation of the
 // subtype.
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowToTypeParamNoteNamesSubtype)
+TEST_F(CapSafetyTest, EphemeralDowngradedArrowToTypeParamNoteNamesSubtype)
 {
   const char* src =
     "class Pair\n"
@@ -9525,7 +9539,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowToTypeParamNoteNamesSubtype)
 
   DO(test_expected_error_with_frame(src, "expr",
     "right side must be a subtype of left side",
-    "the subtype adapts ephemeral iso^/trn^ viewpoints as val->"));
+    "the subtype can adapt ephemeral iso^/trn^ viewpoints as val->"));
   ASSERT_EQ((size_t)5, errors_get_first(opt.check.errors)->line);
 }
 
