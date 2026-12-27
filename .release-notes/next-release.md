@@ -20604,3 +20604,11 @@ With 18 levels, this took several seconds and more than 1 GB of memory. Comparin
 
 Some error messages are also shorter. Where a message about such a type parameter wrote out the whole type behind an alias, it now has the alias's name.
 
+## Fix TCPListener counting replaced connections against its limit forever
+
+A `TCPListener` stops accepting when the number of its open connections reaches its `limit`, which is 100,000 if you don't set one. If a server actor replaced its `TCPConnection` before `_on_closed` arrived for it, for example with `TCPConnection.none()`, the listener counted the old connection forever. After enough of those, it didn't accept clients any more.
+
+The listener now stops counting a connection that its actor has replaced. A listener at its limit checks for replaced connections about every second. With 2,000 or more connections it checks less often: about every 100 seconds with 100,000.
+
+An actor that replaced its `TCPListener` had a similar problem. If a connection of the old listener closed after that, a new listener with a limit could stop accepting forever. That can't happen any more.
+
