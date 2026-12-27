@@ -16,6 +16,7 @@
 #include "../type/subtype.h"
 #include "../type/reify.h"
 #include "../type/typeparam.h"
+#include "../type/type_pairs.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -309,21 +310,12 @@ typedef enum
   COMPARE_INHERITED_SIGNATURE
 } signature_comparison_t;
 
-// A pair of type aliases being compared, so that comparing recursive aliases
-// ends: a pair met again while it is being compared is taken as equal.
-typedef struct alias_pair_t
-{
-  ast_t* a;
-  ast_t* b;
-  struct alias_pair_t* outer;
-} alias_pair_t;
-
-static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
+static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
   signature_comparison_t comparison);
 
 typedef struct compare_env_t
 {
-  alias_pair_t* pairs;
+  type_pairs_t* pairs;
   signature_comparison_t comparison;
 } compare_env_t;
 
@@ -336,7 +328,7 @@ static bool compare_type(ast_t* a, ast_t* b, void* env)
 // Whether every child of `a` matches a distinct child of `b`, in any order.
 // Taking the first unused matching child is correct only because the
 // comparison is an equivalence relation.
-static bool compare_unordered_children(alias_pair_t* pairs, ast_t* a,
+static bool compare_unordered_children(type_pairs_t* pairs, ast_t* a,
   ast_t* b, signature_comparison_t comparison)
 {
   size_t count = ast_childcount(a);
@@ -375,14 +367,15 @@ static bool compare_unordered_children(alias_pair_t* pairs, ast_t* a,
 
 // Append to `to` copies of the members of the union or intersection `type`,
 // taking the members of a member of the same kind instead of it, including
-// one an alias names. A member equal to one already appended is left out.
-static void append_guard_members(alias_pair_t* pairs, ast_t* to, ast_t* type)
+// one an alias names. A member that is the same tree as one already appended is
+// left out.
+static void append_guard_members(ast_t* to, ast_t* type)
 {
   for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
   {
     if(ast_id(m) == ast_id(to))
     {
-      append_guard_members(pairs, to, m);
+      append_guard_members(to, m);
       continue;
     }
 
@@ -392,7 +385,7 @@ static void append_guard_members(alias_pair_t* pairs, ast_t* to, ast_t* type)
 
       if((unfolded != NULL) && (ast_id(unfolded) == ast_id(to)))
       {
-        append_guard_members(pairs, to, unfolded);
+        append_guard_members(to, unfolded);
         ast_free_unattached(unfolded);
         continue;
       }
@@ -405,14 +398,87 @@ static void append_guard_members(alias_pair_t* pairs, ast_t* to, ast_t* type)
 
     for(ast_t* prev = ast_child(to); !repeated && (prev != NULL);
       prev = ast_sibling(prev))
-      repeated = compare_nodes(pairs, prev, m, COMPARE_GUARDS);
+      repeated = type_same_tree(prev, m);
 
     if(!repeated)
       ast_append(to, ast_dup(m));
   }
 }
 
-static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
+// Whether every member of `a` is equal to a member of `b`. With `swap`, `a` is
+// from the second of the types that are being compared.
+static bool compare_guard_members(type_pairs_t* pairs, ast_t* a, ast_t* b,
+  bool swap)
+{
+  for(ast_t* m = ast_child(a); m != NULL; m = ast_sibling(m))
+  {
+    bool found = false;
+
+    for(ast_t* n = ast_child(b); !found && (n != NULL); n = ast_sibling(n))
+      found = compare_nodes(pairs, swap ? n : m, swap ? m : n, COMPARE_GUARDS);
+
+    if(!found)
+      return false;
+  }
+
+  return true;
+}
+
+// Compare two types in guards, by what they name if one is an alias, or else by
+// the members of the two unions or intersections. The members can be written in
+// any order, and nested in a type of the same kind, directly or through an
+// alias.
+static bool compare_guard_types(type_pairs_t* pairs, ast_t* sig_a,
+  ast_t* sig_b)
+{
+  if(type_same_tree(sig_a, sig_b))
+    return true;
+
+  bool equal;
+
+  if(type_pairs_find(pairs, sig_a, sig_b, &equal))
+    return equal;
+
+  // A recursive alias can get back to this pair, which is then taken as equal.
+  type_pair_t* before = pairs->equal;
+  type_pairs_add(pairs, sig_a, sig_b, true);
+
+  bool a_alias = ast_id(sig_a) == TK_TYPEALIASREF;
+  bool b_alias = ast_id(sig_b) == TK_TYPEALIASREF;
+  ast_t* a;
+  ast_t* b;
+  bool r;
+
+  if(a_alias || b_alias)
+  {
+    a = a_alias ? typealias_unfold(sig_a) : sig_a;
+    b = b_alias ? typealias_unfold(sig_b) : sig_b;
+    r = (a != NULL) && (b != NULL) &&
+      compare_nodes(pairs, a, b, COMPARE_GUARDS);
+  } else {
+    a = ast_from(sig_a, ast_id(sig_a));
+    b = ast_from(sig_b, ast_id(sig_b));
+    append_guard_members(a, sig_a);
+    append_guard_members(b, sig_b);
+    r = compare_guard_members(pairs, a, b, false) &&
+      compare_guard_members(pairs, b, a, true);
+  }
+
+  if((a != sig_a) && (a != NULL))
+    ast_free_unattached(a);
+  if((b != sig_b) && (b != NULL))
+    ast_free_unattached(b);
+
+  if(!r)
+  {
+    type_pairs_drop_equal(pairs, before);
+    type_pairs_add(pairs, sig_a, sig_b, false);
+  }
+
+  return r;
+}
+
+static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
   signature_comparison_t comparison)
 {
   if(sig_a == NULL && sig_b == NULL)
@@ -429,29 +495,7 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
 
   if((comparison == COMPARE_GUARDS) && (a_alias || b_alias) &&
     !(a_alias && b_alias && (ast_data(sig_a) == ast_data(sig_b))))
-  {
-    ast_t* def_a = a_alias ? (ast_t*)ast_data(sig_a) : sig_a;
-    ast_t* def_b = b_alias ? (ast_t*)ast_data(sig_b) : sig_b;
-
-    for(alias_pair_t* p = pairs; p != NULL; p = p->outer)
-    {
-      if((p->a == def_a) && (p->b == def_b))
-        return true;
-    }
-
-    alias_pair_t pair = {def_a, def_b, pairs};
-    ast_t* a = a_alias ? typealias_unfold(sig_a) : sig_a;
-    ast_t* b = b_alias ? typealias_unfold(sig_b) : sig_b;
-    bool r = (a != NULL) && (b != NULL) &&
-      compare_nodes(&pair, a, b, comparison);
-
-    if((a != sig_a) && (a != NULL))
-      ast_free_unattached(a);
-    if((b != sig_b) && (b != NULL))
-      ast_free_unattached(b);
-
-    return r;
-  }
+    return compare_guard_types(pairs, sig_a, sig_b);
 
   token_id a_id = ast_id(sig_a);
 
@@ -532,20 +576,8 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-      // In a guard, the members of a union or an intersection can be written
-      // in any order, and nested in one of the same kind, directly or through
-      // an alias.
       if(comparison == COMPARE_GUARDS)
-      {
-        ast_t* flat_a = ast_from(sig_a, a_id);
-        ast_t* flat_b = ast_from(sig_b, a_id);
-        append_guard_members(pairs, flat_a, sig_a);
-        append_guard_members(pairs, flat_b, sig_b);
-        bool r = compare_unordered_children(pairs, flat_a, flat_b, comparison);
-        ast_free_unattached(flat_a);
-        ast_free_unattached(flat_b);
-        return r;
-      }
+        return compare_guard_types(pairs, sig_a, sig_b);
       break;
 
     case TK_PARAM:
@@ -680,7 +712,11 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
 static bool compare_signature_nodes(ast_t* sig_a, ast_t* sig_b,
   signature_comparison_t comparison)
 {
-  return compare_nodes(NULL, sig_a, sig_b, comparison);
+  type_pairs_t pairs;
+  memset(&pairs, 0, sizeof(type_pairs_t));
+  bool r = compare_nodes(&pairs, sig_a, sig_b, comparison);
+  type_pairs_free(&pairs);
+  return r;
 }
 
 
