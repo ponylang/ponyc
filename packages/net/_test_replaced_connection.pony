@@ -1,3 +1,4 @@
+use "constrained_types"
 use "pony_test"
 use "time"
 
@@ -302,3 +303,147 @@ actor \nodoc\ _TestSlowClosingEcho
 
   fun ref _on_closed() =>
     _timers.dispose()
+
+class \nodoc\ iso _TestListenerForgetsReplacedConnection is UnitTest
+  """
+  A server actor replaces its connection before `_on_closed` arrives for it.
+  Its listener has a limit of 1, and accepts the next client all the same.
+  """
+  let _how: _TestReplaceHow
+
+  new iso create(how: _TestReplaceHow) =>
+    _how = how
+
+  fun name(): String =>
+    "net/ReplacedConnection/listener_limit/" + _how.name()
+
+  fun apply(h: TestHelper) =>
+    // Below its limit, a listener takes 10 seconds to find a replaced
+    // connection. This one is full, so each of the two takes about one.
+    h.long_test(15_000_000_000)
+    h.dispose_when_done(_TestLimitOfOneListener(h, _how))
+
+primitive \nodoc\ _TestReplaceAtOnce
+  fun name(): String => "at_once"
+
+primitive \nodoc\ _TestReplaceLater
+  fun name(): String => "in_a_later_message"
+
+primitive \nodoc\ _TestReplaceWithoutClose
+  fun name(): String => "without_close"
+
+type _TestReplaceHow is
+  (_TestReplaceAtOnce | _TestReplaceLater | _TestReplaceWithoutClose)
+
+actor \nodoc\ _TestLimitOfOneListener is TCPListenerActor
+  var _tcp_listener: TCPListener = TCPListener.none()
+  let _h: TestHelper
+  let _how: _TestReplaceHow
+  var _clients: USize = 0
+
+  new create(h: TestHelper, how: _TestReplaceHow) =>
+    _h = h
+    _how = how
+    match \exhaustive\ MakeMaxSpawn(1)
+    | let limit: MaxSpawn =>
+      _tcp_listener =
+        TCPListener(
+          TCPListenAuth(_h.env.root),
+          "127.0.0.1",
+          "0",
+          this where ip_version = IP4, limit = limit)
+    | let _: ValidationFailure =>
+      _h.fail("MakeMaxSpawn(1) failed")
+      _h.complete(false)
+    end
+
+  fun ref _listener(): TCPListener => _tcp_listener
+
+  fun ref _on_accept(fd: U32): _TestReplacingServer =>
+    _TestReplacingServer(_h, fd, _how)
+
+  fun ref _on_listening() => next_client()
+
+  fun ref _on_listen_failure() =>
+    _h.fail("could not listen")
+    _h.complete(false)
+
+  be next_client() =>
+    if _clients == 3 then
+      _h.complete(true)
+    else
+      _clients = _clients + 1
+      let port = _tcp_listener.local_address().port().string()
+      _h.dispose_when_done(_TestOneAnswerClient(_h, consume port, this))
+    end
+
+actor \nodoc\ _TestReplacingServer
+  is (TCPConnectionActor & ServerLifecycleEventReceiver)
+  """
+  Sends back what it gets, and then replaces its connection.
+  """
+  var _tcp_connection: TCPConnection = TCPConnection.none()
+  let _h: TestHelper
+  let _how: _TestReplaceHow
+
+  new create(h: TestHelper, fd: U32, how: _TestReplaceHow) =>
+    _h = h
+    _how = how
+    _tcp_connection =
+      TCPConnection.server(TCPServerAuth(_h.env.root), fd, this, this)
+
+  fun ref _connection(): TCPConnection => _tcp_connection
+
+  fun ref _on_start_failure(reason: StartFailureReason) =>
+    _h.fail("server could not start")
+
+  fun ref _on_received(data: Array[U8] iso): ReadAction =>
+    _tcp_connection.send(consume data)
+    match \exhaustive\ _how
+    | _TestReplaceAtOnce =>
+      _tcp_connection.close()
+      _tcp_connection = TCPConnection.none()
+    | _TestReplaceLater =>
+      _tcp_connection.close()
+      _replace()
+    | _TestReplaceWithoutClose =>
+      _tcp_connection = TCPConnection.none()
+    end
+    KeepReading
+
+  be _replace() => _tcp_connection = TCPConnection.none()
+
+actor \nodoc\ _TestOneAnswerClient
+  is (TCPConnectionActor & ClientLifecycleEventReceiver)
+  """
+  Closes its connection when it gets an answer.
+  """
+  var _tcp_connection: TCPConnection = TCPConnection.none()
+  let _h: TestHelper
+  let _listener: _TestLimitOfOneListener
+
+  new create(h: TestHelper, port: String, listener: _TestLimitOfOneListener) =>
+    _h = h
+    _listener = listener
+    _tcp_connection =
+      TCPConnection.client(
+        TCPConnectAuth(_h.env.root),
+        "127.0.0.1",
+        port,
+        "",
+        this,
+        this where ip_version = IP4)
+
+  fun ref _connection(): TCPConnection => _tcp_connection
+
+  fun ref _on_connected() => _tcp_connection.send("x")
+
+  fun ref _on_received(data: Array[U8] iso): ReadAction =>
+    _tcp_connection.close()
+    KeepReading
+
+  fun ref _on_closed() => _listener.next_client()
+
+  fun ref _on_connection_failure(reason: ConnectionFailureReason) =>
+    _h.fail("client could not connect")
+    _h.complete(false)

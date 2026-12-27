@@ -1,5 +1,3 @@
-use "collections"
-
 class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
   Asio: AsioBackend ref = RuntimeAsio]
   """
@@ -8,14 +6,23 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
   it. Create it with `TCPListener(auth, host, port, this)`, using
   `TCPListener.none()` as the field initializer before that.
   """
-  // None only in a `none()` placeholder. `create` sets both.
+  // None only in a `none()` placeholder. `create` sets all three.
   var _tcp: (TCP | None) = None
   var _asio: (Asio | None) = None
+  var _asio_auth: (AsioBackendAuth | None) = None
   let _host: String
   let _port: String
   let _limit: (MaxSpawn | None)
   let _ip_version: IPVersion
-  var _open_connections: U32 = 0
+  // The accepted sockets that count for the limit. Empty without a limit.
+  var _spawns: _Spawns[TCP, Asio] = _Spawns[TCP, Asio]
+  // The number of the actor that checks the spawns, if there is one. The
+  // listener must not keep a reference to that actor while its timer runs.
+  // `_SpawnChecker` explains why.
+  var _checker_number: (U64 | None) = None
+  // A checker whose timer failed. It has the connection actors, so the listener
+  // keeps it to start it again.
+  var _failed_checker: ((_SpawnChecker[TCP, Asio], U64) | None) = None
   var _paused: Bool = false
   var _event: AsioEventID = AsioEvent.none()
   var _fd: U32 = -1
@@ -30,7 +37,9 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     limit: (MaxSpawn | None) = DefaultMaxSpawn())
   =>
     _tcp = TCP(TCPBackendAuth._derive(auth))
-    _asio = Asio(AsioBackendAuth._derive(auth))
+    let asio_auth = AsioBackendAuth._derive(auth)
+    _asio = Asio(asio_auth)
+    _asio_auth = asio_auth
     _host = host
     _port = port
     _ip_version = ip_version
@@ -55,6 +64,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
       // TODO: when in debug mode we should blow up if listener is closed
       if _listening then
         _listening = false
+        _stop_counting()
 
         if not _event.is_null() then
           _asio_ops().unsubscribe(_event)
@@ -158,6 +168,8 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     match \exhaustive\ _enclosing
     | let e: TCPListenerActor[TCP, Asio] ref =>
       if _listening then
+        _restart_checker()
+
         // _on_accept can close the listener.
         while _listening and not _at_connection_limit() do
           var fd = _tcp_ops().accept(_event)
@@ -169,8 +181,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
 
           try
             let opened = e._on_accept(fd.u32())?
-            opened._register_spawner(e)
-            _open_connections = _open_connections + 1
+            _count_connection(e, opened, fd.u32())
           else
             // Rejected before an event was created — raw fd, close on both
             // platforms.
@@ -190,12 +201,94 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
 
   fun _at_connection_limit(): Bool =>
     match \exhaustive\ _limit
-    | let l: MaxSpawn => _open_connections >= l()
+    | let l: MaxSpawn => _spawns.size() >= l().usize()
     | None => false
     end
 
-  fun ref _connection_closed() =>
-    _open_connections = _open_connections - 1
+  fun ref _count_connection(e: TCPListenerActor[TCP, Asio] ref,
+    opened: TCPConnectionActor[TCP, Asio],
+    fd: U32)
+  =>
+    """
+    Count an accepted socket for the limit, if there is one. `_on_accept` can
+    have closed the listener, and then nothing counts any more.
+
+    An actor that replaces its connection before the connection has closed drops
+    the only object that had a reference to the listener. So a checker sends
+    `_check_spawn` to the actors of counted connections from time to time. It
+    does that below the limit too, because it keeps those actors in memory.
+    """
+    if (_limit is None) or not _listening then
+      opened._register_spawner(e, (0, fd, _spawns.unique_number()))
+      return
+    end
+
+    opened._register_spawner(e, _spawns.add(opened, fd))
+    if _checker_number is None then
+      let number = _spawns.unique_number()
+      match \exhaustive\ _asio_auth
+      | let auth: AsioBackendAuth =>
+        _SpawnChecker[TCP, Asio](e, number, _spawns.first_tick(), auth)
+      | None =>
+        _Unreachable()
+      end
+      _checker_number = number
+    end
+
+  fun ref _checker_ticked(checker: _SpawnChecker[TCP, Asio], number: U64) =>
+    """
+    Tell a checker what to do now. It stops if nothing counts any more, or if it
+    belongs to a listener that this one replaced.
+    """
+    if not _is_current_checker(number) then
+      checker.stop()
+    elseif _spawns.size() == 0 then
+      _stop_counting()
+      checker.stop()
+    else
+      (let batches, let check, let nsec) = _spawns.tick(_paused)
+      checker.answer_tick(batches, check, nsec)
+    end
+
+  fun ref _checker_failed(checker: _SpawnChecker[TCP, Asio], number: U64) =>
+    """
+    Keep a checker whose timer failed. The next `_accept` starts it again. For a
+    full listener, that is when another client connects or a counted connection
+    closes. Until then, it doesn't accept the clients that already wait.
+    """
+    if _is_current_checker(number) then
+      _failed_checker = (checker, number)
+    end
+
+  fun ref _restart_checker() =>
+    match _failed_checker = None
+    | (let c: _SpawnChecker[TCP, Asio], let number: U64) =>
+      _checker_ticked(c, number)
+    end
+
+  fun _is_current_checker(number: U64): Bool =>
+    match \exhaustive\ _checker_number
+    | let current: U64 => current == number
+    | None => false
+    end
+
+  fun ref _stop_counting() =>
+    """
+    Forget all the spawns. The current checker stops at its next tick, if it
+    hasn't been told to stop already.
+    """
+    _spawns = _Spawns[TCP, Asio]
+    _checker_number = None
+    _failed_checker = None
+
+  fun ref _connection_closed(spawn: _Spawn) =>
+    """
+    Stop counting an accepted socket. Does nothing for a spawn that isn't
+    counted: it came twice, this listener has no limit or has closed, or the
+    spawn belongs to a listener that this one replaced.
+    """
+    _spawns.remove(spawn)
+
     if _paused and not _at_connection_limit() then
       _paused = false
       _accept()

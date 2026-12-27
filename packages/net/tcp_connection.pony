@@ -25,6 +25,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   var _fd: U32 = -1
   var _event: AsioEventID = AsioEvent.none()
   var _spawned_by: (TCPListenerActor[TCP, Asio] | None) = None
+  // The spawn that `_spawned_by` has for this connection. Unused without one.
+  var _spawn: _Spawn = (0, 0, 0)
   let _lifecycle_event_receiver:
     (ClientLifecycleEventReceiver[TCP, Asio] ref
     | ServerLifecycleEventReceiver[TCP, Asio] ref
@@ -810,7 +812,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     | let e: ServerLifecycleEventReceiver[TCP, Asio] ref =>
       match \exhaustive\ _spawned_by
       | let spawner: TCPListenerActor[TCP, Asio] =>
-        spawner._connection_closed()
+        spawner._connection_closed(_spawn)
         _spawned_by = None
       | None =>
         // It is possible that we didn't yet receive the message giving us
@@ -2119,20 +2121,58 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   fun ref _is_socket_connected(fd: U32): Bool =>
     _tcp_ops().is_socket_connected(fd)
 
-  fun ref _register_spawner(listener: TCPListenerActor[TCP, Asio]) =>
-    if _spawned_by is None then
-      if not _state.is_closed() then
-        // We were connected by the time the spawner was registered,
-        // so, let's let it know we were connected
-        _spawned_by = listener
-      else
-        // We were closed by the time the spawner was registered,
-        // so, let's let it know we were closed, And leave our "spawned by" as
-        // None.
-        listener._connection_closed()
-      end
+  fun ref _register_spawner(listener: TCPListenerActor[TCP, Asio],
+    spawn: _Spawn)
+  =>
+    if _has_socket_of(spawn) then
+      _spawned_by = listener
+      _spawn = spawn
     else
-      _Unreachable()
+      match _state
+      | let _: _Closed[TCP, Asio] =>
+        // We were closed by the time the spawner was registered, so let's let
+        // it know.
+        listener._connection_closed(spawn)
+      end
+    end
+    // If neither applies, the actor has replaced the accepted connection
+    // already, or hasn't created it yet. The listener's next check stops
+    // counting it, unless the actor has created it by then.
+
+  fun ref _check_spawn(listener: TCPListenerActor[TCP, Asio],
+    spawn: _Spawn)
+  =>
+    """
+    Send `_connection_closed` to the listener if this isn't the connection of
+    `spawn`.
+    """
+    if _spawned_by is None then
+      if _has_socket_of(spawn) then
+        // The actor created this connection after the spawner was registered.
+        _spawned_by = listener
+        _spawn = spawn
+        return
+      end
+    elseif _spawn is spawn then
+      return
+    end
+
+    listener._connection_closed(spawn)
+
+  fun _has_socket_of(spawn: _Spawn): Bool =>
+    """
+    Whether this is a server connection that isn't closed and has the descriptor
+    of `spawn`. A match doesn't prove that this is the accepted connection: the
+    OS can give the descriptor of a closed socket to a new one.
+    """
+    match _state
+    | let _: _Closed[TCP, Asio] box => false
+    else
+      match _lifecycle_event_receiver
+      | let _: ServerLifecycleEventReceiver[TCP, Asio] box => _fd == spawn._2
+      else
+        false
+      end
     end
 
   fun ref _finish_initialization() =>

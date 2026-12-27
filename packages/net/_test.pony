@@ -218,6 +218,7 @@ actor \nodoc\ Main is TestList
     test(_TestConnectionLimit)
     test(_TestConnectionLimitAfterStartFailure)
     test(_TestListenerToldOfEarlyDispose)
+    test(_TestListenerToldOfStartFailure)
     test(_TestListenerCloseInOnAccept)
     ifdef posix then test(_TestStaleForeignEventDropped) end
     ifdef posix then
@@ -228,6 +229,25 @@ actor \nodoc\ Main is TestList
     test(_TestReplacedListener)
     test(_TestReplacedUDPSocketReadsAgain)
     test(_TestReplaceClosingConnection)
+    test(_TestListenerForgetsReplacedConnection(_TestReplaceAtOnce))
+    test(_TestListenerForgetsReplacedConnection(_TestReplaceLater))
+    test(_TestListenerForgetsReplacedConnection(_TestReplaceWithoutClose))
+    test(_TestLimitFindsReplaced)
+    test(_TestLimitFindsReplacedBelowLimit)
+    test(_TestLimitFindsReplacedLater)
+    test(_TestLimitUsesBackendTimer)
+    test(_TestLimitIgnoresOldListener)
+    test(_TestLimitCheckerFails)
+    test(_TestLimitCloseStopsChecker)
+    test(_TestLimitStopsOldChecker)
+    test(_TestSpawns)
+    test(_TestSpawnsCheckInterval)
+    test(_TestSpawnsCheckSize)
+    test(_TestSpawnsTickInterval)
+    test(_TestSpawnsMergeChanges)
+    test(_TestSpawnChecker)
+    test(_TestSpawnCheckerUnderBackpressure)
+    test(_TestSpawnOwner)
     ifdef posix then test(_TestBackpressureDrain) end
     ifdef posix then test(_TestWriteOnlyEventReadRecovery) end
     ifdef posix then test(_TestSendPerTokenCompletion) end

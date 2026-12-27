@@ -129,7 +129,7 @@ actor \nodoc\ _TestEarlyDisposeListener is TCPListenerActor
   fun ref _on_accept(fd: U32): _TestEarlyDisposeServer =>
     _TestEarlyDisposeServer(_h, this)
 
-  be _connection_closed() =>
+  be _connection_closed(spawn: _Spawn) =>
     _ended = _ended + 1
 
   be check() =>
@@ -149,7 +149,7 @@ actor \nodoc\ _TestEarlyDisposeServer
       TCPConnection.server(
         TCPServerAuth(h.env.root), U32.max_value(), this, this)
     _tcp_connection
-      .> _register_spawner(listener)
+      .> _register_spawner(listener, (0, U32.max_value(), 1))
       .> hard_close()
     _report(listener)
 
@@ -165,3 +165,42 @@ actor \nodoc\ _TestEarlyDisposeServer
 
   fun ref _on_start_failure(reason: StartFailureReason) =>
     _h.fail("a closed connection failed to start")
+
+class \nodoc\ iso _TestListenerToldOfStartFailure is UnitTest
+  """
+  A connection whose TLS session can't start sends `_connection_closed` to its
+  listener once, without a check.
+  """
+  fun name(): String => "net/ListenerToldOfStartFailure"
+
+  fun apply(h: TestHelper) ? =>
+    let fd = _FakeServerFd()?
+    h.long_test(5_000_000_000)
+    h.dispose_when_done(
+      _TestFailedStartServer(h, _TestEarlyDisposeListener(h), fd))
+
+actor \nodoc\ _TestFailedStartServer
+  is (TCPConnectionActor & ServerLifecycleEventReceiver)
+  var _tcp_connection: TCPConnection = TCPConnection.none()
+  let _h: TestHelper
+  let _listener: _TestEarlyDisposeListener
+
+  new create(h: TestHelper, listener: _TestEarlyDisposeListener, fd: U32) =>
+    _h = h
+    _listener = listener
+    // A disposed context can't create a session.
+    let ctx: SSLContext val = recover SSLContext .> dispose() end
+    _tcp_connection =
+      TCPConnection.ssl_server(TCPServerAuth(h.env.root), ctx, fd, this, this)
+    _tcp_connection._register_spawner(listener, (0, fd, 1))
+
+  be _report() => _listener.check()
+
+  fun ref _connection(): TCPConnection =>
+    _tcp_connection
+
+  fun ref _on_started() =>
+    _h.fail("a connection without a TLS session started")
+
+  fun ref _on_start_failure(reason: StartFailureReason) =>
+    _report()

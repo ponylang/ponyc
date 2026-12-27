@@ -30,11 +30,20 @@ trait tag TCPConnectionActor[TCP: TCPBackend ref = RuntimeBackend,
     """
     _connection().read_again()
 
-  be _register_spawner(listener: TCPListenerActor[TCP, Asio]) =>
+  be _register_spawner(listener: TCPListenerActor[TCP, Asio],
+    spawn: _Spawn)
+  =>
     """
     Register the listener as the spawner of this connection
     """
-    _connection()._register_spawner(listener)
+    _connection()._register_spawner(listener, spawn)
+
+  be _check_spawn(listener: TCPListenerActor[TCP, Asio], spawn: _Spawn) =>
+    """
+    Send `_connection_closed` to the listener if this actor doesn't have the
+    connection of `spawn`.
+    """
+    _connection()._check_spawn(listener, spawn)
 
   be _notify_send_failed(token: SendToken) =>
     """
