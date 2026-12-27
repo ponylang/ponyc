@@ -902,6 +902,14 @@ void ast_set_scope(ast_t* ast, ast_t* scope)
   set_scope_no_parent(ast, scope);
 }
 
+void ast_set_unlisted_parent(ast_t* ast, ast_t* parent)
+{
+  pony_assert(ast != NULL);
+  pony_assert(ast_parent(ast) == NULL);
+  pony_assert(parent != NULL);
+  set_scope_and_parent(ast, parent);
+}
+
 symtab_t* ast_get_symtab(ast_t* ast)
 {
   pony_assert(ast != NULL);
