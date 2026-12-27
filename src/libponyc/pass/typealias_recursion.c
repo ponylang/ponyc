@@ -1656,7 +1656,18 @@ static void free_graph(alias_graph_t* g)
 static ast_t* resolve_steps(ast_t* type, pass_opt_t* opt)
 {
   if(ast_id(type) == TK_ARROW)
-    return viewpoint_only_steps(type, opt);
+  {
+    ast_t* result = viewpoint_only_steps(type, opt);
+
+    // An `Id[X]!` with another `!` is still an `Id[X]!`. Resolve that one too,
+    // because an alias around `X` in its own type arguments looks like growth.
+    if((result != NULL) && (ast_id(result) == TK_TYPEALIASREF) &&
+      (ast_id(ast_childidx(result, 2)) == TK_NONE) &&
+      (ast_id(ast_childidx(result, 3)) != TK_NONE))
+      ast_setflag(result, AST_FLAG_DEFERRED_MODIFIER);
+
+    return result;
+  }
 
   if((ast_id(type) != TK_TYPEALIASREF) ||
     !ast_checkflag(type, AST_FLAG_DEFERRED_MODIFIER))

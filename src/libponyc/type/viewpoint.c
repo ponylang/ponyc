@@ -258,7 +258,8 @@ bool viewpoint_can_reduce_arrow(ast_t* arrow)
   // PASS_TYPEALIAS_RECURSION opens aliases whose definitions can still have
   // viewpoints with recorded steps. If each unfold reduced those too, its time
   // would double with each alias in a chain.
-  return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow) &&
+  return ((viewpoint_recorded_type(arrow) != NULL) ||
+    viewpoint_typeparams_have_caps(arrow)) && names_resolved(arrow) &&
     !has_closed_alias(arrow, true);
 }
 
@@ -275,6 +276,9 @@ ast_t* viewpoint_reduce(ast_t* arrow, ast_t* left, bool in_typeargs,
     ast_replace(&old_left, ast_dup(left));
     return result;
   }
+
+  if(viewpoint_recorded_type(arrow) != NULL)
+    return viewpoint_only_steps(arrow, opt);
 
   return viewpoint_rebuild_arrow(arrow, left, right, opt);
 }
@@ -306,6 +310,9 @@ ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt)
 {
   if(!viewpoint_can_open(type))
     return NULL;
+
+  if(viewpoint_recorded_type(type) != NULL)
+    return viewpoint_only_steps(type, opt);
 
   AST_GET_CHILDREN(type, left, right);
   return viewpoint_rebuild_arrow(type, left, right, opt);
@@ -3402,53 +3409,6 @@ ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
   return result;
 }
 
-// Apply one whole-type step to `type`, which the caller owns, as alias or
-// consume_type does. Returns the result, which may be `type`, or NULL.
-static ast_t* apply_whole_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt)
-{
-  ast_t* result = NULL;
-
-  switch(op)
-  {
-    case CAP_EPH_ALIAS:
-      result = alias(type, opt);
-      break;
-
-    case CAP_EPH_CONSUME:
-      result = consume_type(type, TK_NONE, true, NULL, opt);
-      break;
-
-    case CAP_EPH_UNALIAS:
-      result = consume_type(type, TK_ALIASED, true, NULL, opt);
-      break;
-
-    // Each of these two is two steps: `!` then `^`, and `^` then `!`.
-    case CAP_EPH_ALIAS_KEEP_EPH:
-    case CAP_EPH_STRIP:
-    {
-      bool alias_first = (op == CAP_EPH_ALIAS_KEEP_EPH);
-      ast_t* first = alias_first ? alias(type, opt) :
-        consume_type(type, TK_NONE, true, NULL, opt);
-
-      if(first == NULL)
-        break;
-
-      result = alias_first ? consume_type(first, TK_NONE, true, NULL, opt) :
-        alias(first, opt);
-
-      if((first != type) && (first != result))
-        ast_free_unattached(first);
-
-      break;
-    }
-  }
-
-  if(result != type)
-    ast_free_unattached(type);
-
-  return result;
-}
-
 ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   pass_opt_t* opt)
 {
@@ -3465,7 +3425,7 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   size_t count = arrow_mods_ops(orig, ops);
 
   for(size_t i = 0; (i < count) && (result != NULL); i++)
-    result = apply_whole_step(result, ops[i], opt);
+    result = add_step(result, ops[i], opt);
 
   return result;
 }

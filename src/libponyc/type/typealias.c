@@ -1433,6 +1433,10 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
 
   if(defer_arrows && (r_alias != NULL))
   {
+    retry_reduced = (ast_id(r_alias) == TK_ARROW) &&
+      (viewpoint_recorded_type(r_alias) != NULL) &&
+      viewpoint_can_reduce_arrow(r_alias);
+
     for(size_t i = 0; i < mod_count; i++)
     {
       if(mods[i] != TK_NONE)

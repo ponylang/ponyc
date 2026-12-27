@@ -224,13 +224,13 @@ static const forbidden_t forbidden_kinds[] =
 };
 
 // The kind of the first forbidden type in `type`: the type itself, a union or
-// intersection member, or a type behind an alias reference. Type arguments,
-// lambda type signatures and tuple elements are not part of the constraint,
-// so the walk doesn't enter them. If `with_ephemeral` is false, an ephemeral
-// type doesn't count. A memo's results hold only for the `with_ephemeral`
-// value that recorded them.
+// intersection member, or a type behind an alias reference or with recorded
+// steps. Type arguments, lambda type signatures and tuple elements are not part
+// of the constraint, so the walk doesn't enter them. If `with_ephemeral` is
+// false, an ephemeral type doesn't count. A memo's results hold only for the
+// `with_ephemeral` value that recorded them.
 static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
-  alias_memo_t* memo)
+  alias_memo_t* memo, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -238,7 +238,19 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
       return FORBIDDEN_TUPLE;
 
     case TK_ARROW:
-      return FORBIDDEN_ARROW;
+    {
+      if(viewpoint_recorded_type(type) == NULL)
+        return FORBIDDEN_ARROW;
+
+      ast_t* recorded = viewpoint_only_steps(type, opt);
+
+      if(recorded == NULL)
+        return FORBIDDEN_NONE;
+
+      forbidden_t found = forbidden_walk(recorded, with_ephemeral, memo, opt);
+      ast_free_unattached(recorded);
+      return found;
+    }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
@@ -254,7 +266,7 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        forbidden_t found = forbidden_walk(child, with_ephemeral, memo);
+        forbidden_t found = forbidden_walk(child, with_ephemeral, memo, opt);
 
         if(found != FORBIDDEN_NONE)
           return found;
@@ -275,7 +287,7 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
 
       if(unfolded != NULL)
       {
-        found = forbidden_walk(unfolded, with_ephemeral, memo);
+        found = forbidden_walk(unfolded, with_ephemeral, memo, opt);
         ast_free_unattached(unfolded);
       }
 
@@ -289,7 +301,7 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
 }
 
 // Mark in `used` each of `typeparams` that `type`, the default of a later one,
-// uses outside the type arguments of nominal types. This doesn't enter
+// uses outside the type arguments of nominal types. This doesn't enter written
 // viewpoints, because a constraint with one is an error anyway.
 static void mark_used_by_default(ast_t* type, ast_t* typeparams, bool* used)
 {
@@ -326,6 +338,16 @@ static void mark_used_by_default(ast_t* type, ast_t* typeparams, bool* used)
           ALIAS_PATH_NOMINAL) != 0)
           mark_used_by_default(arg, typeparams, used);
       }
+
+      return;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* recorded = viewpoint_recorded_type(type);
+
+      if(recorded != NULL)
+        mark_used_by_default(recorded, typeparams, used);
 
       return;
     }
@@ -384,10 +406,10 @@ static bool viewpoint_in_declaration(ast_t* type, astlist_t** searched)
   return viewpoint_walk(type, searched);
 }
 
-// Whether `type` is a viewpoint (`->`) or has one as a member of a union, an
-// intersection or a tuple, also behind an alias reference or in a type argument
-// that the alias uses there. This looks at the types as they are written,
-// because unfolding an alias can reduce a viewpoint: with
+// Whether `type` is a written viewpoint (`->`) or has one as a member of a
+// union, an intersection or a tuple, also behind an alias reference or in a
+// type argument that the alias uses there. This looks at the types as they are
+// written, because unfolding an alias can reduce a viewpoint: with
 // `type W is box->String ref`, typealias_unfold gives `String box` for `W`.
 // `searched` has the parts of alias declarations that this has entered already.
 static bool viewpoint_walk(ast_t* type, astlist_t** searched)
@@ -395,7 +417,10 @@ static bool viewpoint_walk(ast_t* type, astlist_t** searched)
   switch(ast_id(type))
   {
     case TK_ARROW:
-      return true;
+    {
+      ast_t* recorded = viewpoint_recorded_type(type);
+      return (recorded == NULL) || viewpoint_walk(recorded, searched);
+    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -461,9 +486,9 @@ static void viewpoint_error(pass_opt_t* opt, ast_t* constraint)
 // The kind of a forbidden type in `type`. A viewpoint that unfolding an alias
 // reduces counts only if there is no other forbidden type.
 static forbidden_t forbidden_kind(ast_t* type, bool with_ephemeral,
-  alias_memo_t* memo)
+  alias_memo_t* memo, pass_opt_t* opt)
 {
-  forbidden_t found = forbidden_walk(type, with_ephemeral, memo);
+  forbidden_t found = forbidden_walk(type, with_ephemeral, memo, opt);
 
   if(found != FORBIDDEN_NONE)
     return found;
@@ -474,7 +499,7 @@ static forbidden_t forbidden_kind(ast_t* type, bool with_ephemeral,
 // The member of `constraint` that holds the first forbidden type, through
 // union and intersection members. NULL if there is none.
 static ast_t* forbidden_member(ast_t* constraint, bool with_ephemeral,
-  alias_memo_t* memo, forbidden_t* kind)
+  alias_memo_t* memo, forbidden_t* kind, pass_opt_t* opt)
 {
   switch(ast_id(constraint))
   {
@@ -483,7 +508,8 @@ static ast_t* forbidden_member(ast_t* constraint, bool with_ephemeral,
       for(ast_t* child = ast_child(constraint); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* found = forbidden_member(child, with_ephemeral, memo, kind);
+        ast_t* found = forbidden_member(child, with_ephemeral, memo, kind,
+          opt);
 
         if(found != NULL)
           return found;
@@ -492,7 +518,7 @@ static ast_t* forbidden_member(ast_t* constraint, bool with_ephemeral,
       return NULL;
 
     default:
-      *kind = forbidden_kind(constraint, with_ephemeral, memo);
+      *kind = forbidden_kind(constraint, with_ephemeral, memo, opt);
       return (*kind != FORBIDDEN_NONE) ? constraint : NULL;
   }
 }
@@ -504,7 +530,8 @@ static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
 {
   alias_memo_t* memo = alias_memo_create();
   forbidden_t kind = FORBIDDEN_NONE;
-  ast_t* member = forbidden_member(constraint, with_ephemeral, memo, &kind);
+  ast_t* member = forbidden_member(constraint, with_ephemeral, memo, &kind,
+    opt);
   alias_memo_free(memo);
 
   switch(kind)
@@ -1222,7 +1249,7 @@ static bool check_written_viewpoints(pass_opt_t* opt, ast_t* clause)
 
   for(ast_t* p = ast_child(ast_childidx(clause, 1));
     (p != NULL) && !tuple_has_error; p = ast_sibling(p))
-    tuple_has_error = forbidden_kind(p, false, memo) != FORBIDDEN_NONE;
+    tuple_has_error = forbidden_kind(p, false, memo, opt) != FORBIDDEN_NONE;
 
   alias_memo_free(memo);
 
@@ -1798,7 +1825,7 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
     if(!ast_checkflag(constraint, AST_FLAG_SYNTHESIZED))
     {
       alias_memo_t* memo = alias_memo_create();
-      forbidden_t kind = forbidden_kind(constraint, false, memo);
+      forbidden_t kind = forbidden_kind(constraint, false, memo, opt);
       alias_memo_free(memo);
 
       if(kind != FORBIDDEN_NONE)
@@ -2208,6 +2235,9 @@ static bool in_enclosing_arrow_or_alias(ast_t* arrow)
 // that the iftype narrows has a copy of it.
 static bool in_constraint_viewpoint(ast_t* arrow)
 {
+  if(viewpoint_recorded_type(arrow) != NULL)
+    return false;
+
   ast_t* child = arrow;
   ast_t* parent = ast_parent(child);
 

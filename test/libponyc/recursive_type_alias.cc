@@ -2725,6 +2725,28 @@ TEST_F(RecursiveTypeAliasTest, ModifiedRenamingInDefaultTypeArgumentDoesNotGrow)
   }
 }
 
+TEST_F(RecursiveTypeAliasTest, WrittenModifierUnderADefaultStepDoesNotGrow)
+{
+  // `(Id[X]!)!` is `X!`, so the type arguments stay the same after one level.
+  const char* args[] = {"Aliased[Id[X]!]", "Aliased[Id[Id[X]]!]",
+    "Aliased[Id[X!]!]", "Aliased[Aliased[Id[X]!]]"};
+
+  for(const char* arg : args)
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string("type R[X: Any #any] is (X | Array[R[") + arg +
+      "]])\n"
+      "type Id[X: Any #any] is X\n"
+      "type Aliased[X: Any #any, Y: Any #any = X!] is Y\n"
+      "class C\n"
+      "  fun f(a: R[String]) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str());
+  }
+}
+
 TEST_F(RecursiveTypeAliasTest, IllegalAliasUnderAModifiedRenaming)
 {
   const char* args[] = {"Late", "Late!", "Late ref", "(Late ref | None)"};

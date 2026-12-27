@@ -171,6 +171,7 @@ enum
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
   // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT.
   // On a TK_TYPEPARAM, it's AST_FLAG_DEPENDENT_NARROWING.
+  // On a TK_ARROW, it's AST_FLAG_RECORDED_STEPS.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
   // On a TK_ISECTTYPE: the subject has a `!`. It's on the TK_ISECTTYPE with
   // AST_FLAG_MODIFIED_SUBJECT or, for an `or` guard, on one around the right
@@ -184,6 +185,9 @@ enum
   // On a narrowed type parameter only: the condition or guard doesn't name it.
   // See typeparam_is_dependent_narrowing.
   AST_FLAG_DEPENDENT_NARROWING = AST_FLAG_MAY_BREAK_VALUE,
+  // On a TK_ARROW only: the program didn't write this viewpoint. The compiler
+  // made it, as `ref->T`, to record steps on T. See viewpoint_recorded_type.
+  AST_FLAG_RECORDED_STEPS = AST_FLAG_MAY_BREAK_VALUE,
   // Loop part has a reachable continue.
   // On what a local reference refers to, and on a method, the bit is
   // AST_FLAG_CONSUMED.

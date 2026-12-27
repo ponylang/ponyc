@@ -196,6 +196,114 @@ TEST_F(IftypeTest, AliasSubject)
 }
 
 
+// A default type argument puts a second `!` or `^` on an alias that has one.
+TEST_F(IftypeTest, ModifiedRenamingInDefaultTypeArgument)
+{
+  const char* decls =
+    "class C\n"
+    "type Id[X: Any #any*] is X\n"
+    "type Pair[X: Any #any*, Y: Any #any*] is (X, Y)\n"
+    "type Aliased[X: Any #any*, Y: Any #any* = X!] is Y\n"
+    "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n"
+    "type Twice[X: Any #any*, Y: Any #any* = X!, Z: Any #any* = Y!] is Z\n"
+    "type Mixed[X: Any #any*, Y: Any #any* = X!, Z: Any #any* = Y^] is Z\n"
+    "type Both[X: Any #any*, Y: Any #any* = X!] is (Y, Y)\n"
+    "type InBody[X: Any #any*] is Consumed[Id[X]^]\n";
+
+  // Each condition, and a statement that needs what the condition says.
+  const char* conditions[][2] =
+  {
+    {"A <: Aliased[Id[B]!]", "let x: B! = a"},
+    {"A <: Twice[Id[B]]", "let x: B! = a"},
+    {"A <: InBody[B]", "let x: B = consume a"},
+    {"(A, B) <: Both[Id[C tag]!]", "let x: (C tag, C tag) = (a, b)"},
+    {"(A, B) <: Aliased[Id[(C tag, C tag)]!]",
+      "let x: (C tag, C tag) = (a, b)"},
+    {"(A, B) <: Mixed[Id[Pair[C tag, C tag]]]",
+      "let x: (C tag, C tag) = (a, b)"},
+    {"Consumed[Id[A]^] <: C tag", "let x: C tag = consume a"},
+    {"Aliased[Id[A]!] <: C tag", "let x: C tag = a"},
+    {"Aliased[Id[A]^] <: C tag", "let x: C tag = consume a"},
+    {"Aliased[Id[A]^]! <: C tag", "let x: C tag = a"},
+    {"Consumed[Id[A]!] <: C tag", "let x: C tag = a"},
+    {"Twice[Id[A]] <: C tag", "let x: C tag = a"},
+    {"Mixed[Id[A]!] <: C tag", "let x: C tag = consume a"},
+    {"Twice[Aliased[Id[A]!]] <: C tag", "let x: C tag = a"},
+    {"InBody[A] <: C tag", "let x: C tag = consume a"},
+    {"(Consumed[Id[A]^], B) <: (C tag, C tag)",
+      "let x: (C tag, C tag) = (consume a, b)"},
+    {"Consumed[Id[Pair[A, B]]^] <: (C tag, C tag)",
+      "let x: (C tag, C tag) = (consume a, consume b)"}
+  };
+
+  for(const auto& c : conditions)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+
+    std::string cond = c[0];
+    std::string use = c[1];
+    std::string src = std::string(decls) +
+      "primitive P\n"
+      "  fun f[A: Any #any, B: Any #any](a: A, b: B) =>\n"
+      "    iftype " + cond + " then " + use + " end\n"
+      "  fun g[A: Any #any, B: Any #any](a: A, b: B) => None\n"
+      "  fun g[A: Any #any, B: Any #any](a: A, b: B)\n"
+      "    iftype " + cond + " => " + use + "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[C tag, C tag](C, C)\n"
+      "    P.g[C tag, C tag](C, C)\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, ErrorShowsAModifiedRenamingAsItsType)
+{
+  const char* src =
+    "trait T\n"
+    "  fun m(): U8\n"
+    "class C\n"
+    "type Id[X: Any #any] is X\n"
+    "type Both[X: Any #any, Y: Any #any = X!] is (Y, Y)\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](a: A, b: B) =>\n"
+    "    iftype (A, B) <: Both[Id[T]!] then\n"
+    "      match a | let c: C tag => None end\n"
+    "    end\n";
+
+  TEST_ERROR(src, "this pattern can never match");
+  std::string text;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+    e = e->frame)
+    text += std::string(e->msg) + "\n";
+
+  ASSERT_NE(std::string::npos, text.find("(Any ref & T ref)")) << text;
+  ASSERT_EQ(std::string::npos, text.find("->")) << text;
+}
+
+TEST_F(IftypeTest, WrittenViewpointWithDefaultStepIsNotASubject)
+{
+  for(const char* subject : {"Consumed[ref->Id[A]]", "Consumed[ref->A]"})
+  {
+    SCOPED_TRACE(subject);
+    TearDown();
+    SetUp();
+    std::string src =
+      std::string("class C\n"
+      "type Id[X: Any #any*] is X\n"
+      "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n"
+      "primitive P\n"
+      "  fun f[A: C #any]() =>\n"
+      "    iftype ") + subject + " <: C tag then None end\n";
+    TEST_ERROR(src.c_str(), "the subtype in an iftype condition must be a type "
+      "parameter or a tuple of type parameters");
+  }
+}
+
 TEST_F(IftypeTest, AliasSubjectOfOneTypeParameter)
 {
   const char* decls =
