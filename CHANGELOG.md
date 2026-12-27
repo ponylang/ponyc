@@ -926,6 +926,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report an error when `ponyc` can't decide which tuple of a union a bare lambda belongs to ([PR #9036](https://github.com/ponylang/ponyc/pull/9036))
 - Reject a call if a part of its result isn't valid ([PR #9077](https://github.com/ponylang/ponyc/pull/9077))
 - Require a type parameter used as a viewpoint to be one concrete type ([PR #9096](https://github.com/ponylang/ponyc/pull/9096))
+- Require one inferred element type to recover an array literal automatically ([PR #9105](https://github.com/ponylang/ponyc/pull/9105))
 
 ## [0.78.2] - 2026-11-12
 
