@@ -392,8 +392,9 @@ static void mark_value_folds(alias_t* aliases, pass_opt_t* options)
 
 // Fold the unions in the bodies of the aliases. This only removes a member if
 // another one admits every type that it does, with any capability that a
-// reference to the alias applies. So it doesn't change what an alias admits,
-// and the order of the aliases doesn't matter.
+// reference to the alias applies. It only joins two tuples if they admit the
+// same types. So it doesn't change what an alias admits, and the order of the
+// aliases doesn't matter.
 static void fold_aliases(alias_t* aliases, pass_opt_t* options)
 {
   for(alias_t* a = aliases; a != NULL; a = a->next)
@@ -863,7 +864,8 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
     return true;
 
   // The tools look up the names that the source has, so the aliases in declared
-  // types stay until here.
+  // types stay until here, except in a union whose equivalent tuples are
+  // joined.
   fold_declared_types(*astp, options);
 
   if(options->check_tree)

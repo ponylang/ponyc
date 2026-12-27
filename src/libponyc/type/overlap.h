@@ -82,11 +82,6 @@ typedef enum
  * - The check meets the `iftype` specializations of a method in the order
  *   in which they are written, which the language gives a meaning. When
  *   they are reordered, the work can change.
- * - A union in the program keeps the first of two tuples that are subtypes
- *   of each other, such as `(I1, U8)` and `(I2, U8)` for two interfaces with
- *   the same methods. A union that the compiler builds does so only if no
- *   tuple joins them. So the order can change the type that the check
- *   receives, and with it the work and the result.
  *
  * The check also orders what it compares by the names of definitions, of
  * methods and of package directories, and by the positions of type
@@ -111,10 +106,10 @@ typedef enum
  * `B = Box[A]`, or `A = (B | U8)` and `A = B`, the check refuses the binding
  * or link that it meets second. Which one that is follows names, so renaming
  * a method can change NO into MAYBE (ponylang/ponyc#8142). Both results are
- * sound. Second, where the compiler builds different definitions or a
- * different type, as the exceptions above for ponylang/ponyc#8111 and for
- * tuples in a union say, the check compares what it receives, and the result
- * can follow it. Both results are sound for the types the check receives.
+ * sound. Second, where the compiler builds different definitions, as the
+ * exception above for ponylang/ponyc#8111 says, the check compares what it
+ * receives, and the result can follow it. Both results are sound for the types
+ * the check receives.
  *
  * Only OVERLAP_NO may let a caller skip a check or report that a match can
  * never happen. A caller that reports an error without a proof tells

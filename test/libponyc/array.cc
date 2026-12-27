@@ -736,7 +736,7 @@ TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
     "(Iterator[I1] | Iterator[I2]) = [P].values()",
     "(Array[T1] | Array[T2]) = [{(x) => x.f(7, 9) }]",
     "(Array[T2] | Array[T1]) = [{(x) => x.f(7, 9) }]",
-    // A union has only one of these tuples.
+    // One tuple takes the place of these two in a union.
     "(Array[(I1, U8)] | Array[(I2, U8)]) = [(P, 3)]",
     "(Array[(I2, U8)] | Array[(I1, U8)]) = [(P, 3)]",
     "(Array[S[I1]] | Array[S[I2]] | Array[U8]) = [U8(1)]",

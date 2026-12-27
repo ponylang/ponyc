@@ -94,10 +94,11 @@ enum
   // reference consumes it.
   AST_FLAG_AUTO_CONSUMED = AST_FLAG_IMPORT,
   // On a type only (disjoint from the nodes above): the one member left of a
-  // union whose other members were redundant. It says how that place in the
-  // source is written. A copy of the type can be used for something else, so
-  // read it only in a type parameter's written constraint and in type alias
-  // bodies, as is_constructable does.
+  // union whose other members were redundant, or the tuple that its members
+  // were joined into. It says how that place in the source is written. A copy of
+  // the type can be used for something else, so read it only in a type
+  // parameter's written constraint and in type alias bodies, as is_constructable
+  // does.
   AST_FLAG_WRITTEN_AS_UNION = AST_FLAG_IMPORT,
   // The sequence around a field initialiser of a class, actor or struct that
   // the sugar pass copied into a constructor. The initialiser isn't nested in

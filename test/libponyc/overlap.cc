@@ -8461,8 +8461,8 @@ struct GenNames
 // Unions and intersections are written as `<<|a;b>>` and `<<&a;b>>`, so
 // that a variant of the program (see check_every_order) can put their
 // members in another order. A random union holds no intersection and no
-// interface, but it can hold two tuples that are subtypes of each other, of
-// which the compiler keeps one.
+// interface, but it can hold two tuples that are subtypes of each other, which
+// the compiler joins into one.
 class GenProgram
 {
 public:
@@ -9028,9 +9028,8 @@ static std::string gen_signature(ast_t* t)
 // - Four variants of the order of the declarations and of the members of
 //   each union and intersection (see check_every_order), each with both
 //   orders of the two arguments, give one result and one set of counts,
-//   also at a third and two thirds of the work. A variant in which the
-//   compiler kept the other of two tuples in a union that are subtypes of each
-//   other gives the engine other types, and isn't compared.
+//   also at a third and two thirds of the work. The compiler gives the engine
+//   the same types in each variant.
 // - Two other namings, which rename the classes and the type parameters and
 //   put the type parameters in another order, give the same result wherever
 //   neither query stops at a limit.
@@ -9052,8 +9051,6 @@ TEST_F(OverlapTest, SeededPrograms)
   size_t no_results = 0;
   size_t witnessed_nos = 0;
   size_t witness_checks = 0;
-  size_t compared_variants = 0;
-  size_t changed_types = 0;
 
   for(uint32_t seed = 1; seed <= 24; seed++)
   {
@@ -9095,14 +9092,10 @@ TEST_F(OverlapTest, SeededPrograms)
         signature += gen_signature(ast_childidx(tp, 1)) + ";";
 
       if(v == 0)
-      {
         base_signature = signature;
-      } else if(signature != base_signature) {
-        changed_types++;
-        continue;
-      }
 
-      compared_variants++;
+      ASSERT_EQ(base_signature, signature) << "seed " << seed << ", variant "
+        << v << "\nsource:\n" << vs;
 
       for(size_t p = 0; p < pairs.size(); p++)
       {
@@ -9228,10 +9221,8 @@ TEST_F(OverlapTest, SeededPrograms)
 
   // The generator must reach the rules that give NO often enough to test
   // them, enough NO results must have a substitution of witnesses that meets
-  // the constraints, enough substitutions in all must meet the constraints,
-  // and most variants must give the engine the types of variant 0.
+  // the constraints, and enough substitutions in all must meet the constraints.
   ASSERT_GE(no_results, 95u);
   ASSERT_GE(witnessed_nos, 55u);
   ASSERT_GE(witness_checks, 650u);
-  ASSERT_GE(compared_variants, 3 * changed_types);
 }

@@ -1409,10 +1409,8 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 // however it reaches them (see shared_value). There are two exceptions.
 // First, an equation in which a type parameter occurs in its own binding or
 // link, which the Bindings comment describes. Second, where the compiler
-// builds different definitions or types in two orders, the engine compares
-// what it receives: the anonymous definitions of ponylang/ponyc#8111, and a
-// union of two tuples that are subtypes of each other, of which the compiler
-// keeps one that depends on their order.
+// builds different definitions in two orders, the engine compares what it
+// receives: the anonymous definitions of ponylang/ponyc#8111.
 //
 // Each part of a key starts with a byte that tells its kind, and a string or
 // a nested key starts with its length, so no part is the start of another.

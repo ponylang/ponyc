@@ -33,3 +33,14 @@ value pattern, other value: 0 1
 named argument: 3 NameD
 default type argument: 1 11
 unchanged: 1
+1 first
+1 first
+2 second
+1 first
+2 second
+23 2
+45 7
+67
+89
+9
+second

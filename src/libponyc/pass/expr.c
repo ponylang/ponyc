@@ -819,6 +819,21 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
         return NULL;
 
       ast_t* tuple_owner = NULL;
+      // A union of equivalent tuples can be one tuple as the type of a value.
+      ast_t* folded = fold_as_value(antecedent, opt);
+
+      if(folded != antecedent)
+      {
+        // The scope can be in the tree that is freed here.
+        ast_set_scope(folded, NULL);
+
+        if(antecedent_owner != NULL)
+          ast_free_unattached(antecedent_owner);
+
+        antecedent = folded;
+        antecedent_owner = folded;
+      }
+
       antecedent = find_tuple_type(opt, antecedent, ast_childcount(parent),
         &tuple_owner);
 
@@ -1064,9 +1079,25 @@ static bool is_redundant(ast_t* member, ast_t* other, fold_use_t use,
   return (use == FOLD_EXACT) || is_redundant_with_caps(member, other, opt);
 }
 
-static void fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
+// Whether `type` is in an element of a tuple or in a type argument.
+static bool is_in_tuple_or_typearg(ast_t* type)
+{
+  ast_t* parent = ast_parent(type);
+
+  while((parent != NULL) && ((ast_id(parent) == TK_UNIONTYPE) ||
+    (ast_id(parent) == TK_ISECTTYPE) || (ast_id(parent) == TK_ARROW)))
+    parent = ast_parent(parent);
+
+  return (parent != NULL) && ((ast_id(parent) == TK_TUPLETYPE) ||
+    (ast_id(parent) == TK_TYPEARGS));
+}
+
+// Removes the members of the union `*astp` that it doesn't need, and joins
+// equivalent tuples. Returns whether that changed the type.
+static bool fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
 {
   ast_t* ast = *astp;
+  bool changed = false;
 
   ast_t* child = ast_child(ast);
 
@@ -1082,6 +1113,7 @@ static void fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
         ast_t* tmp = next;
         next = ast_sibling(next);
         ast_remove(tmp);
+        changed = true;
       } else if(is_redundant(child, next, use, opt)) {
         remove = true;
         break;
@@ -1095,9 +1127,45 @@ static void fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
       ast_t* tmp = child;
       child = ast_sibling(child);
       ast_remove(tmp);
+      changed = true;
     } else {
       child = ast_sibling(child);
     }
+  }
+
+  // The subtype check can't compare a viewpoint of a whole tuple, union or
+  // intersection (see is_redundant).
+  bool can_join = true;
+
+  for(ast_t* c = ast_child(ast); can_join && (c != NULL); c = ast_sibling(c))
+    can_join = !has_viewpoint_of_members(c);
+
+  // Joining is also right for the body of an alias. A capability on a reference
+  // to the alias doesn't reach the elements of a tuple in the body. A `!`, a
+  // `^` or a viewpoint does the same to the union of two elements as to each of
+  // them.
+  ast_t* joined = can_join ? type_join_equivalent_tuples(opt,
+    use != FOLD_VALUE, is_in_tuple_or_typearg(ast), ast) : NULL;
+
+  if(joined != NULL)
+  {
+    ast_replace(astp, joined);
+    ast_t* next;
+
+    for(ast_t* c = ast_child(*astp); (use != FOLD_VALUE) && (c != NULL);
+      c = next)
+    {
+      next = ast_sibling(c);
+
+      if(ast_id(c) == TK_TUPLETYPE)
+        fold_unions(&c, opt);
+    }
+
+    // A member of a union or an alias in `ast` is now a member of `joined`, and
+    // can make another one redundant. A joined tuple can be joined with one
+    // that its parts couldn't be joined with.
+    fold_union(opt, astp, use);
+    return true;
   }
 
   child = ast_child(ast);
@@ -1106,7 +1174,10 @@ static void fold_union(pass_opt_t* opt, ast_t** astp, fold_use_t use)
   {
     ast_setflag(child, AST_FLAG_WRITTEN_AS_UNION);
     ast_replace(astp, child);
+    changed = true;
   }
+
+  return changed;
 }
 
 void fold_unions(ast_t** astp, pass_opt_t* opt)
@@ -1205,8 +1276,9 @@ static bool fold_value_alias(ast_t** astp, fold_search_t* folds,
   pass_opt_t* opt);
 
 // Fold the union in `*astp`, a type of a value, or the unions in the members
-// and elements that it's made of. Leaves the aliases as they are if `folds` is
-// NULL. Returns whether that changed the type.
+// and elements that it's made of. If `folds` is NULL, leaves the aliases as they
+// are, except in a union in which this joins equivalent tuples. Returns whether
+// that changed the type.
 static bool fold_value_type(ast_t** astp, fold_search_t* folds, pass_opt_t* opt)
 {
   bool changed = false;
@@ -1225,16 +1297,8 @@ static bool fold_value_type(ast_t** astp, fold_search_t* folds, pass_opt_t* opt)
           changed = true;
       }
 
-      if(ast_id(*astp) == TK_UNIONTYPE)
-      {
-        size_t count = ast_childcount(*astp);
-        ast_t* first = ast_child(*astp);
-        fold_union(opt, astp, FOLD_VALUE);
-
-        if((ast_id(*astp) != TK_UNIONTYPE) || (*astp == first) ||
-          (ast_childcount(*astp) != count))
-          changed = true;
-      }
+      if((ast_id(*astp) == TK_UNIONTYPE) && fold_union(opt, astp, FOLD_VALUE))
+        changed = true;
 
       return changed;
 
@@ -1689,7 +1753,8 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
   {
     switch(ast_id(*astp))
     {
-      // Keep the aliases as they're written until fold_declared_types.
+      // Keep the aliases as they're written until fold_declared_types, except
+      // in a union in which this joins equivalent tuples.
       case TK_PARAM:
       case TK_FLET:
       case TK_FVAR:
