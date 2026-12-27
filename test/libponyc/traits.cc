@@ -14406,6 +14406,42 @@ TEST_F(TraitsTest, InheritedEphemeralResultThatIsTheSameType)
   }
 }
 
+TEST_F(TraitsTest, InheritedGuardOnAliasOfStarTypeParam)
+{
+  // The guard in the trait is on a type parameter that can be an iso^. In the
+  // type that inherits it, it can't.
+  struct { const char* trait; const char* type; } cases[] = {
+    {"trait T1[A: Any #send*]\n"
+     "  fun f(): U8 => 0\n"
+     "  fun f(): U8 iftype A! <: Foo tag => 1\n",
+     "class C[A: Any #send] is T1[A]\n"},
+    {"trait T1[A: Any #any*]\n"
+     "  fun f(): U8 => 0\n"
+     "  fun f(): U8 iftype A! <: Foo tag => 1\n",
+     "class C[A: Any #any] is T1[A]\n"},
+    {"trait T1[B: Any #send*]\n"
+     "  fun f[A: B](): U8 => 0\n"
+     "  fun f[A: B](): U8 iftype A! <: Foo tag => 1\n",
+     "class C[B: Any #send] is T1[B]\n"},
+    {"trait T1[A: Any #any*]\n"
+     "  fun f(): U8 => 0\n"
+     "  fun f(): U8 iftype A^ <: Foo tag => 1\n",
+     "class C[A: Any #any] is T1[A]\n"},
+    {"trait T1[A: Any #send*]\n"
+     "  fun f(): U8 => 0\n"
+     "  fun f(): U8 iftype A! <: Foo tag => 1\n",
+     "class C[A: Any iso] is T1[A]\n"}};
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string("trait Foo\n") + c.trait + c.type;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
 TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
 {
   // Issue #8738: a type alias can override a type parameter's capability while
