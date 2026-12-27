@@ -33,6 +33,12 @@ bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref);
  */
 bool isect_types_valid(ast_t* type, pass_opt_t* opt);
 
+/**
+ * The same as isect_types_valid, but the type arguments of nominal types can
+ * have any intersection.
+ */
+bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

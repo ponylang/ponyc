@@ -4,6 +4,7 @@
 
 #include "util.h"
 
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1043,6 +1044,189 @@ TEST_F(ViewpointOriginTest, InferredFromOpenReceiverCompiles)
     "  new create(env: Env) => P.f[(Cell ref | Cell val)](Cell)";
 
   DO(test_compile(src, "ir"));
+}
+
+// With `(M ref & Any ref)` for `T`, `T->S ref` is `(S ref & S ref)`. Code
+// generation needs one `S`, also when an alias has the viewpoint in it.
+TEST_F(ViewpointOriginTest, IntersectionReceiverWithViewpointInAnAlias)
+{
+  const char* decls =
+    "class S\n"
+    "  let v: U8 = 1\n"
+    "  new create() => None\n"
+    "class G[A: Any val]\n"
+    "  let v: U8 = 2\n"
+    "  new create(x: A) => None\n"
+    "type V[X: Any #any] is X!\n"
+    "type VV[X: Any #any] is V[X]\n"
+    "type ToS[X: Any #any] is X->S ref\n"
+    "type Opt[X: Any #any] is (X! | None)\n"
+    "type Rec[X: Any #any] is (X! | Array[Rec[X]])\n"
+    "type MA is (M ref & Any ref)\n"
+    "class C\n"
+    "  let _s: S = S\n"
+    "  let _g: G[U8] = G[U8](0)\n"
+    "  fun box v(): V[this->S ref] => _s\n"
+    "  fun box vv(): VV[this->S ref] => _s\n"
+    "  fun box to_s(): ToS[this->S ref] => _s\n"
+    "  fun box opt(): Opt[this->S ref] => _s\n"
+    "  fun box nest(): V[V[this->S ref]] => _s\n"
+    "  fun box rec(): Rec[this->S ref] => _s\n"
+    "  fun box g(): V[this->G[U8] ref] => _g\n"
+    "interface M\n"
+    "  fun box v(): V[this->S ref]\n"
+    "  fun box vv(): VV[this->S ref]\n"
+    "  fun box to_s(): ToS[this->S ref]\n"
+    "  fun box opt(): Opt[this->S ref]\n"
+    "  fun box nest(): V[V[this->S ref]]\n"
+    "  fun box rec(): Rec[this->S ref]\n"
+    "  fun box g(): V[this->G[U8] ref]\n";
+
+  const char* targs[] = {
+    "(M ref & Any ref)",
+    "MA",
+    "((M ref & Any ref) | M val)",
+    "(M val | (M ref & Any ref))"};
+
+  // The two that match already worked: the capture has the type `S box`.
+  const char* bodies[] = {
+    "x.v().v",
+    "x.nest().v",
+    "x.vv().v",
+    "x.to_s().v",
+    "x.g().v",
+    "try [x.v()](0)?.v end",
+    "match x.opt() | let s: S box => s.v end",
+    "match x.rec() | let s: S box => s.v end"};
+
+  for(const char* targ : targs)
+  {
+    for(const char* body : bodies)
+    {
+      SCOPED_TRACE(targ);
+      SCOPED_TRACE(body);
+      TearDown();
+      SetUp();
+
+      // `K` gets its type argument when the inherited body is attached, before
+      // reach. `P.f` gets its type argument in reach.
+      std::string src = std::string(decls) +
+        "primitive P\n"
+        "  fun f[T: M #read](x: T) =>\n"
+        "    " + body + "\n"
+        "trait Tr[T: M #read]\n"
+        "  fun f(x: T) =>\n"
+        "    " + body + "\n"
+        "primitive K is Tr[" + targ + "]\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f[" + targ + "](C)\n"
+        "    K.f(C)\n";
+      DO(test_compile(src.c_str(), "ir"));
+    }
+  }
+}
+
+TEST_F(ViewpointOriginTest, ConstructorCallOnAnIntersectionInAnAlias)
+{
+  const char* src =
+    "class S\n"
+    "  new create() => None\n"
+    "type V[X: Any #any] is X!\n"
+    "interface M\n"
+    "  fun box s(): V[this->S ref]\n"
+    "class C\n"
+    "  let _s: S = S\n"
+    "  fun box s(): V[this->S ref] => _s\n"
+    "primitive P\n"
+    "  fun f[T: M #read](x: T) => x.s().create()\n"
+    "trait Tr[T: M #read]\n"
+    "  fun f(x: T) => x.s().create()\n"
+    "primitive K is Tr[(M ref & Any ref)]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[(M ref & Any ref)](C)\n"
+    "    K.f(C)\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+// A viewpoint through a union, on an intersection of traits, puts a union in
+// each member. The value still has the methods of each trait.
+TEST_F(ViewpointOriginTest, ViewpointOnAnIntersectionOfTraitsKeepsEachMember)
+{
+  const char* results[] = {
+    "this->(T1 ref & T2 ref)",
+    "this->(T1 ref & T2 ref & T3 ref)",
+    "this->(T1 ref & T2 ref & T4[this->Each ref] ref)",
+    "V[this->(T4[this->Each ref] ref & T1 ref & T2 ref)]",
+    "(V[this->T1 ref] & V[this->T2 ref])",
+    "(this->T1 ref & V[this->T2 ref])",
+    "W[this->Each ref]",
+    "VB[this->Each ref]",
+    "(this->(T1 ref & T2 ref) | None)",
+    "V[this->(T1 ref & T2 ref)]"};
+
+  const char* targs[] = {
+    "(M ref | M val)",
+    "(M ref | M val | M box)",
+    "(M ref & Any ref)",
+    "((M ref & Any ref) | M val)",
+    "(M val | (M ref & Any ref))",
+    "(C ref | C val)",
+    "(C ref | D val)",
+    "(CU | D val)",
+    "(D box | CU)",
+    "M val"};
+
+  for(const char* result : results)
+  {
+    for(const char* targ : targs)
+    {
+      SCOPED_TRACE(result);
+      SCOPED_TRACE(targ);
+      TearDown();
+      SetUp();
+
+      std::string r(result);
+      std::string body = (r.find("None") == std::string::npos) ?
+        "x.r().a() + x.r().b()" :
+        "match x.r() | let y: (T1 box & T2 box) => y.a() + y.b() else 0 end";
+
+      std::string src =
+        "trait T1\n"
+        "  fun a(): U8 => 1\n"
+        "trait T2\n"
+        "  fun b(): U8 => 2\n"
+        "trait T3\n"
+        "interface T4[A: Any #any]\n"
+        "  fun put(x: A): U8\n"
+        "class Each is (T1 & T2 & T3)\n"
+        "  fun put(x: Any tag): U8 => 4\n"
+        "type V[X: Any #any] is X!\n"
+        "type W[X: Any #any] is X->(T1 ref & T2 ref)\n"
+        "type VB[X: Any #any] is (X->T1 ref & X->T2 ref)\n"
+        "type CU is (C ref | C val)\n"
+        "interface M\n"
+        "  fun box r(): " + r + "\n"
+        "class C\n"
+        "  let _e: Each = Each\n"
+        "  fun box r(): " + r + " => _e\n"
+        "class D\n"
+        "  let _e: Each = Each\n"
+        "  fun box r(): " + r + " => _e\n"
+        "primitive P\n"
+        "  fun f[T: M #read](x: T): U8 => " + body + "\n"
+        "trait Tr[T: M #read]\n"
+        "  fun f(x: T): U8 => " + body + "\n"
+        "primitive K is Tr[" + targ + "]\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f[" + targ + "](C)\n"
+        "    K.f(C)\n";
+      DO(test_compile(src.c_str(), "ir"));
+    }
+  }
 }
 
 TEST_F(ViewpointOriginTest, StructConstructorThroughUnionRejected)

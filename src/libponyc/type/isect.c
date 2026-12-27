@@ -35,6 +35,9 @@ typedef struct isect_check_t
 
   // Outside nominal types, check only what kind of type each member is.
   bool kinds_only;
+
+  // Don't check the type arguments of nominal types.
+  bool skip_typeargs;
 } isect_check_t;
 
 // Finds what an `&` at the position of `ast` means. Returns false if types at
@@ -370,6 +373,9 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
     }
 
     default:
+      if(check->skip_typeargs)
+        return true;
+
       // A viewpoint doesn't change the capabilities inside a nominal type.
       if(check->kinds_only)
         return walk_all(check->opt, type, check->at, AMP_TYPE, false);
@@ -387,25 +393,35 @@ static bool walk(isect_check_t* check, ast_t* type, amp_t amp)
   return true;
 }
 
+static bool walk_with_memos(isect_check_t* check, ast_t* type, amp_t amp)
+{
+  for(int i = 0; i < AMP_MEANINGS; i++)
+    check->walked[i] = alias_memo_create();
+
+  bool ok = walk(check, type, amp);
+
+  for(int i = 0; i < AMP_MEANINGS; i++)
+    alias_memo_free(check->walked[i]);
+
+  return ok;
+}
+
 static bool walk_all(pass_opt_t* opt, ast_t* type, ast_t* at, amp_t amp,
   bool kinds_only)
 {
-  isect_check_t check = {opt, at, {NULL}, kinds_only};
-
-  for(int i = 0; i < AMP_MEANINGS; i++)
-    check.walked[i] = alias_memo_create();
-
-  bool ok = walk(&check, type, amp);
-
-  for(int i = 0; i < AMP_MEANINGS; i++)
-    alias_memo_free(check.walked[i]);
-
-  return ok;
+  isect_check_t check = {opt, at, {NULL}, kinds_only, false};
+  return walk_with_memos(&check, type, amp);
 }
 
 bool isect_types_valid(ast_t* type, pass_opt_t* opt)
 {
   return walk_all(opt, type, NULL, AMP_TYPE, false);
+}
+
+bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt)
+{
+  isect_check_t check = {opt, NULL, {NULL}, false, true};
+  return walk_with_memos(&check, type, AMP_TYPE);
 }
 
 bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref)
@@ -431,6 +447,6 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast)
 
   // The types inside a written intersection are in the tree, so they are
   // checked on their own.
-  isect_check_t check = {opt, ast, {NULL}, false};
+  isect_check_t check = {opt, ast, {NULL}, false, false};
   return (amp != AMP_TYPE) || check_isect(&check, ast);
 }
