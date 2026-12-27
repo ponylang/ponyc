@@ -1,4 +1,5 @@
 #include "assemble.h"
+#include "alias.h"
 #include "isect.h"
 #include "typealias.h"
 #include "guard.h"
@@ -7,12 +8,17 @@
 #include "cap.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
+#include "../ast/printbuf.h"
 #include "../expr/literal.h"
 #include "../pass/names.h"
 #include "typeparam.h"
 #include "../pass/flatten.h"
 #include "../pass/expr.h"
+#include "../pkg/package.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <stdlib.h>
+#include <string.h>
 
 static bool names_tuple(ast_t* type)
 {
@@ -723,6 +729,571 @@ ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a, ast_t* b)
     ast_free_unattached(b_type);
 
   return joined;
+}
+
+// The time that an intersection takes grows with the square of its branches.
+// With more than this, it's an error.
+#define INTERSECT_MAX_BRANCHES 1024
+
+bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  ast_t* c_sub = consume_type(sub, TK_NONE, false, NULL, opt);
+  ast_t* c_super = consume_type(super, TK_NONE, false, NULL, opt);
+  bool fewer = (c_sub != NULL) && (c_super != NULL) &&
+    is_subtype(c_sub, super, NULL, opt) && !is_subtype(c_super, sub, NULL, opt);
+  ast_free_unattached(c_sub);
+  ast_free_unattached(c_super);
+  return fewer;
+}
+
+// Whether `a` stands for `b` too in an intersection. For the parameter of an eq
+// method, so does one that takes fewer arguments, and equivalent types count as
+// one.
+static bool stands_for(ast_t* a, ast_t* b, bool is_eq_param, pass_opt_t* opt)
+{
+  if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, opt))
+    return true;
+
+  if(is_eq_param)
+    return takes_fewer(a, b, opt) || types_are_equivalent(a, b, opt);
+
+  return is_subtype_exact_dontcare(a, b, opt) &&
+    (!is_subtype_exact_dontcare(b, a, opt) || guard_types_merge(a, b, opt));
+}
+
+// The capability of `type`, if it is a single one and not ephemeral. If not,
+// TK_NONE.
+static token_id single_cap(ast_t* type)
+{
+  ast_t* cap;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      cap = ast_childidx(type, 3);
+      break;
+
+    case TK_TYPEPARAMREF:
+      cap = ast_childidx(type, 1);
+      break;
+
+    default:
+      return TK_NONE;
+  }
+
+  if(ast_id(ast_sibling(cap)) != TK_NONE)
+    return TK_NONE;
+
+  switch(ast_id(cap))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return ast_id(cap);
+
+    default:
+      return TK_NONE;
+  }
+}
+
+// Whether no value has the capabilities of both `a` and `b`, such as ref and
+// val. A consumed iso fits both, but ephemeral types don't count for the rule
+// of a match.
+static bool caps_exclude(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) == TK_ISECTTYPE)
+  {
+    for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
+    {
+      if(caps_exclude(c, b))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(ast_id(b) == TK_ISECTTYPE)
+    return caps_exclude(b, a);
+
+  token_id cap = single_cap(a);
+  token_id other = single_cap(b);
+  token_id eph = TK_NONE;
+
+  return (cap != TK_NONE) && (other != TK_NONE) &&
+    cap_glb(&cap, &eph, other, TK_NONE) && (eph != TK_NONE);
+}
+
+// Adds `type` to `branch`, an intersection. Leaves out a type that another one
+// stands for. Returns false if no value is in the branch. For a result, that
+// doesn't count if it's only because of capabilities.
+static bool add_to_branch(ast_t* branch, ast_t* type, bool is_eq_param,
+  pass_opt_t* opt)
+{
+  ast_t* child = ast_child(branch);
+
+  while(child != NULL)
+  {
+    ast_t* next = ast_sibling(child);
+
+    if(stands_for(child, type, is_eq_param, opt))
+      return true;
+
+    if(stands_for(type, child, is_eq_param, opt))
+      ast_remove(child);
+    else if(!types_are_equivalent(child, type, opt) &&
+      ((could_overlap(child, type, opt) == OVERLAP_NO) ||
+      (is_eq_param && caps_exclude(child, type))))
+      return false;
+
+    child = next;
+  }
+
+  ast_append(branch, ast_dup(type));
+  return true;
+}
+
+// Whether each type of the branch `a` is also in the branch `b`.
+static bool branch_has_types(ast_t* b, ast_t* a)
+{
+  for(ast_t* m = ast_child(a); m != NULL; m = ast_sibling(m))
+  {
+    ast_t* o = ast_child(b);
+
+    while((o != NULL) && !type_same_tree(m, o))
+      o = ast_sibling(o);
+
+    if(o == NULL)
+      return false;
+  }
+
+  return true;
+}
+
+// Adds each branch that `branch` gives with a member of `members` to `added`,
+// which has `*count` of them. Returns false if there are too many.
+static bool split_branch(ast_t* branch, astlist_t* members, ast_t** added,
+  size_t* count, bool is_eq_param, pass_opt_t* opt)
+{
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    ast_t* one = ast_dup(branch);
+    bool keep = add_to_branch(one, astlist_data(m), is_eq_param, opt);
+
+    for(size_t j = 0; keep && (j < *count); j++)
+      keep = !branch_has_types(added[j], one) ||
+        !branch_has_types(one, added[j]);
+
+    if(!keep)
+    {
+      ast_free_unattached(one);
+      continue;
+    }
+
+    if(*count == INTERSECT_MAX_BRANCHES)
+    {
+      ast_free_unattached(one);
+      return false;
+    }
+
+    added[(*count)++] = one;
+  }
+
+  return true;
+}
+
+static void free_branches(ast_t** branches, size_t count)
+{
+  for(size_t j = 0; j < count; j++)
+    ast_free_unattached(branches[j]);
+}
+
+typedef enum isect_t
+{
+  ISECT_TYPE,
+  // No value has all the types. In a union, such a branch doesn't count.
+  ISECT_NO_VALUE,
+  // The types have no intersection, or too many branches.
+  ISECT_CONFLICT
+} isect_t;
+
+static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+  size_t count, ast_t** result);
+
+// Sets `*result` to the intersection of the `count` tuples in `tuples`: that of
+// the elements at each position.
+static isect_t intersect_tuples(pass_opt_t* opt, bool is_eq_param,
+  ast_t** tuples, size_t count, ast_t** result)
+{
+  *result = NULL;
+  size_t slots = ast_childcount(tuples[0]);
+
+  for(size_t t = 1; t < count; t++)
+  {
+    if(ast_childcount(tuples[t]) != slots)
+      return ISECT_NO_VALUE;
+  }
+
+  size_t size = count * sizeof(ast_t*);
+  ast_t** elems = (ast_t**)ponyint_pool_alloc_size(size);
+  ast_t* tuple = ast_from(tuples[0], TK_TUPLETYPE);
+  isect_t found = ISECT_TYPE;
+
+  // An element without a value counts more than a conflict in another one.
+  for(size_t i = 0; (found != ISECT_NO_VALUE) && (i < slots); i++)
+  {
+    for(size_t t = 0; t < count; t++)
+      elems[t] = ast_childidx(tuples[t], i);
+
+    ast_t* elem;
+    isect_t r = intersect_types(opt, is_eq_param, elems, count, &elem);
+
+    if(r == ISECT_TYPE)
+      ast_append(tuple, elem);
+    else
+      found = r;
+  }
+
+  ponyint_pool_free_size(size, elems);
+
+  if(found == ISECT_TYPE)
+    *result = tuple;
+  else
+    ast_free_unattached(tuple);
+
+  return found;
+}
+
+// If `branch` has several tuples, replaces them with their intersection. That
+// goes before the other types: a tuple can have an element that isn't an Any
+// val, while the intersection of all tuples is one.
+static isect_t intersect_tuples_of_branch(pass_opt_t* opt, bool is_eq_param,
+  ast_t* branch)
+{
+  size_t size = ast_childcount(branch) * sizeof(ast_t*);
+  ast_t** tuples = (ast_t**)ponyint_pool_alloc_size(size);
+  size_t count = 0;
+
+  for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == TK_TUPLETYPE)
+      tuples[count++] = c;
+  }
+
+  isect_t found = ISECT_TYPE;
+
+  if(count > 1)
+  {
+    ast_t* tuple;
+    found = intersect_tuples(opt, is_eq_param, tuples, count, &tuple);
+
+    if(found == ISECT_TYPE)
+    {
+      for(size_t t = 0; t < count; t++)
+        ast_remove(tuples[t]);
+
+      if(!add_to_branch(branch, tuple, is_eq_param, opt))
+        found = ISECT_NO_VALUE;
+
+      ast_free_unattached(tuple);
+    }
+  }
+
+  ponyint_pool_free_size(size, tuples);
+  return found;
+}
+
+// Sets `*result` to the intersection of the types in `branch`.
+static isect_t intersect_branch(pass_opt_t* opt, bool is_eq_param,
+  ast_t* branch, ast_t** result)
+{
+  *result = NULL;
+  isect_t found = intersect_tuples_of_branch(opt, is_eq_param, branch);
+
+  if(found != ISECT_TYPE)
+    return found;
+
+  ast_t* joined = ast_dup(ast_child(branch));
+
+  for(ast_t* c = ast_childidx(branch, 1); (joined != NULL) && (c != NULL);
+    c = ast_sibling(c))
+  {
+    ast_t* both = type_join(opt, TK_ISECTTYPE, false, joined, c);
+    ast_free_unattached(joined);
+    joined = both;
+  }
+
+  *result = joined;
+  return (joined != NULL) ? ISECT_TYPE : ISECT_CONFLICT;
+}
+
+typedef struct split_type_t
+{
+  astlist_t* members;
+  size_t count;
+  const char* name;
+} split_type_t;
+
+static int compare_split_types(const void* a, const void* b)
+{
+  const split_type_t* x = (const split_type_t*)a;
+  const split_type_t* y = (const split_type_t*)b;
+
+  if(x->count != y->count)
+    return (x->count < y->count) ? -1 : 1;
+
+  return strcmp(x->name, y->name);
+}
+
+static int compare_names(const void* a, const void* b)
+{
+  return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+// Adds the package of each nominal type in `type` to `buf`. Types in different
+// packages can have the same name.
+static void print_packages(printbuf_t* buf, ast_t* type)
+{
+  if(ast_id(type) == TK_NOMINAL)
+    printbuf(buf, "@%s", module_name(ast_data(type)));
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    print_packages(buf, c);
+}
+
+// A name for the union of the `count` types in `members` that doesn't depend on
+// their order.
+static const char* name_of_members(astlist_t* members, size_t count,
+  pass_opt_t* opt)
+{
+  size_t size = count * sizeof(const char*);
+  const char** names = (const char**)ponyint_pool_alloc_size(size);
+  size_t n = 0;
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    printbuf_t* one = printbuf_new();
+    ast_print_type_to(one, astlist_data(m));
+    print_packages(one, astlist_data(m));
+    names[n++] = stringtab(opt->strtab, one->m);
+    printbuf_free(one);
+  }
+
+  qsort(names, count, sizeof(const char*), compare_names);
+  printbuf_t* buf = printbuf_new();
+
+  for(size_t i = 0; i < count; i++)
+    printbuf(buf, "%s|", names[i]);
+
+  const char* name = stringtab(opt->strtab, buf->m);
+  printbuf_free(buf);
+  ponyint_pool_free_size(size, names);
+  return name;
+}
+
+// Adds `type`, or the types of the union that it stands for, to `members`. This
+// ends for a recursive alias, because that has itself only in type arguments.
+static void unfold_member(ast_t* type, astlist_t** members, astlist_t** owned)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+    {
+      *owned = astlist_push(*owned, unfolded);
+      unfold_member(unfolded, members, owned);
+      return;
+    }
+  }
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      unfold_member(c, members, owned);
+
+    return;
+  }
+
+  *members = astlist_append(*members, type);
+}
+
+// Sets `*members` to the types of the union `type`, or to `type`. They aren't
+// aliases, so that a tuple counts as one.
+static void split_members(ast_t* type, astlist_t** members, astlist_t** owned)
+{
+  astlist_t* folded = NULL;
+  guard_typeexpr_members(type, TK_UNIONTYPE, &folded, owned);
+
+  for(astlist_t* m = folded; m != NULL; m = astlist_next(m))
+    unfold_member(astlist_data(m), members, owned);
+
+  astlist_free(folded);
+}
+
+// Splits `whole`, an intersection, into branches, and sets `*result` to the
+// union of the types that they give.
+static isect_t intersect_branches(pass_opt_t* opt, bool is_eq_param,
+  ast_t* whole, ast_t** result)
+{
+  size_t type_count = ast_childcount(whole);
+  size_t types_size = type_count * sizeof(split_type_t);
+  split_type_t* types = (split_type_t*)ponyint_pool_alloc_size(types_size);
+  astlist_t* owned = NULL;
+  size_t n = 0;
+
+  for(ast_t* type = ast_child(whole); type != NULL; type = ast_sibling(type))
+  {
+    split_type_t* split = &types[n++];
+    split->members = NULL;
+    split_members(type, &split->members, &owned);
+    split->count = astlist_length(split->members);
+    split->name = "";
+  }
+
+  // The number of branches on the way depends on the order of the types. So
+  // take them in one that doesn't depend on how the program writes them.
+  if(type_count > 2)
+  {
+    for(size_t i = 0; i < type_count; i++)
+      types[i].name = name_of_members(types[i].members, types[i].count, opt);
+
+    qsort(types, type_count, sizeof(split_type_t), compare_split_types);
+  }
+
+  size_t size = INTERSECT_MAX_BRANCHES * sizeof(ast_t*);
+  ast_t** from = (ast_t**)ponyint_pool_alloc_size(size);
+  ast_t** to = (ast_t**)ponyint_pool_alloc_size(size);
+  size_t left = 1;
+  bool ok = true;
+  from[0] = ast_from(whole, TK_ISECTTYPE);
+
+  for(size_t i = 0; ok && (i < type_count); i++)
+  {
+    size_t added = 0;
+
+    for(size_t j = 0; ok && (j < left); j++)
+      ok = split_branch(from[j], types[i].members, to, &added, is_eq_param,
+        opt);
+
+    free_branches(from, left);
+    ast_t** last = from;
+    from = to;
+    to = last;
+    left = added;
+  }
+
+  ast_t* all = ast_from(whole, TK_UNIONTYPE);
+
+  for(size_t j = 0; ok && (j < left); j++)
+  {
+    ast_t* one;
+    isect_t r = intersect_branch(opt, is_eq_param, from[j], &one);
+
+    if(r == ISECT_TYPE)
+    {
+      join_t join = {false, false};
+      append_to_typeexpr(opt, all, one, true, &join);
+      ast_free_unattached(one);
+      ok = !join.conflict;
+    } else {
+      ok = r == ISECT_NO_VALUE;
+    }
+  }
+
+  isect_t found = ISECT_TYPE;
+
+  if(!ok)
+    found = ISECT_CONFLICT;
+  else if(ast_child(all) == NULL)
+    found = ISECT_NO_VALUE;
+
+  if((found == ISECT_TYPE) && (ast_childcount(all) == 1))
+  {
+    ast_t* child = ast_pop(all);
+    ast_free_unattached(all);
+    all = child;
+  }
+
+  if((found == ISECT_TYPE) && !isect_types_valid(all, opt))
+    found = ISECT_CONFLICT;
+
+  if(found == ISECT_TYPE)
+    *result = all;
+  else
+    ast_free_unattached(all);
+
+  free_branches(from, left);
+  ponyint_pool_free_size(size, from);
+  ponyint_pool_free_size(size, to);
+
+  for(size_t i = 0; i < type_count; i++)
+    astlist_free(types[i].members);
+
+  ponyint_pool_free_size(types_size, types);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  return found;
+}
+
+// Sets `*result` to the intersection of the `count` types in `types`.
+static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+  size_t count, ast_t** result)
+{
+  *result = NULL;
+  ast_t* whole = ast_from(types[0], TK_ISECTTYPE);
+
+  // A type that another one stands for doesn't count, also if it has a member
+  // that has no intersection with a member of the other one.
+  for(size_t i = 0; i < count; i++)
+  {
+    bool add = true;
+    ast_t* child = ast_child(whole);
+
+    while(add && (child != NULL))
+    {
+      ast_t* next = ast_sibling(child);
+
+      if(stands_for(child, types[i], is_eq_param, opt))
+        add = false;
+      else if(stands_for(types[i], child, is_eq_param, opt))
+        ast_remove(child);
+
+      child = next;
+    }
+
+    if(add)
+      ast_append(whole, ast_dup(types[i]));
+  }
+
+  isect_t found = ISECT_TYPE;
+
+  if(ast_childcount(whole) == 1)
+    *result = ast_dup(ast_child(whole));
+  else
+    found = intersect_branches(opt, is_eq_param, whole, result);
+
+  ast_free_unattached(whole);
+
+  // Copies have the scope of the node that they were copied from. That's a part
+  // of `whole` here.
+  if(*result != NULL)
+    ast_set_scope(*result, ast_parent(types[0]));
+
+  return found;
+}
+
+ast_t* type_intersect_all(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+  size_t count)
+{
+  ast_t* result;
+  intersect_types(opt, is_eq_param, types, count, &result);
+  return result;
 }
 
 // Append the members of `type` to `members`, as a destructuring assignment
