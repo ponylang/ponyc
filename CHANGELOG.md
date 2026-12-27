@@ -748,6 +748,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix TCPListener counting replaced connections against its limit forever ([PR #9082](https://github.com/ponylang/ponyc/pull/9082))
 - Fix rejection of `this` in generic calls inside a constructor ([PR #9102](https://github.com/ponylang/ponyc/pull/9102))
 - Fix slow compilation of calls with named arguments on constrained type parameters ([PR #9093](https://github.com/ponylang/ponyc/pull/9093))
+- Fix listeners and UDP sockets that are closed or replaced before they start ([PR #9094](https://github.com/ponylang/ponyc/pull/9094))
 
 ### Added
 
