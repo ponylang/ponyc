@@ -473,6 +473,113 @@ TEST_F(FlattenTest, ArrowInAliasDefaultTypeArgUsedByDefaultInConstraint)
   DO(expect_errors_at(src, arrow_error, 1, 3, 12));
 }
 
+// The compiler records the second `!` or `^` on an alias as a viewpoint.
+static const char* const recorded_step_decls =
+  "class C\n"
+  "type Id[X: Any #any*] is X\n"
+  "type Pair[X: Any #any] is (X, X)\n"
+  "type Rec[X: Any #any] is (X | Array[Rec[X]])\n"
+  "type Aliased[X: Any #any*, Y: Any #any* = X!] is Y\n"
+  "type Consumed[X: Any #any*, Y: Any #any* = X^] is Y\n"
+  "type Twice[X: Any #any, Y: Any #any = X!, Z: Any #any = Y!] is Z\n"
+  "type Mixed[X: Any #any*, Y: Any #any* = X!, Z: Any #any* = Y^] is Z\n"
+  "type Nested[X: Any #any, Y: Any #any = Aliased[Id[X]!]] is Y\n"
+  "type RecAliased[X: Any #any] is Aliased[Rec[X]!]\n"
+  "type RecStripped[X: Any #any] is Aliased[Rec[X]^]\n"
+  "type RecConsumed[X: Any #any] is Consumed[Rec[X] iso]\n"
+  "type RecPair[X: Any #any] is Aliased[Pair[Rec[X]]!]\n";
+
+TEST_F(FlattenTest, RecordedStepInConstraintIsNotAnArrow)
+{
+  // Each constraint, and a type argument that meets it if B is C val.
+  const char* constraints[][2] =
+  {
+    {"Aliased[Id[B]!]", "C val"},
+    {"Aliased[Id[Id[B]]!]", "C val"},
+    {"Twice[Id[B]]", "C val"},
+    {"Mixed[Id[B]!]", "C val"},
+    {"(Aliased[Id[B]!] | None)", "None"},
+    {"Nested[B]", "C val"},
+    {"Twice[Aliased[Id[B]!]]", "C val"},
+    {"Aliased[Id[Aliased[Id[B]!]]!]", "C val"},
+    {"Consumed[Id[C iso]!]", "C tag"},
+    {"Aliased[Rec[B]!]", "C val"},
+    {"RecAliased[B]", "C val"},
+    {"RecStripped[C iso]", "C iso"}
+  };
+
+  for(const auto& c : constraints)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(recorded_step_decls) +
+      "primitive P\n"
+      "  fun f[B: C #any, A: " + c[0] + "]() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[C val, " + c[1] + "]()\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(FlattenTest, RecordedStepInConstraintKeepsErrors)
+{
+  // `val->C ref` reduces to `C val`, so the error comes from the viewpoint as
+  // it's written.
+  const char* const tuple_error = "constraint contains a tuple; tuple types "
+    "can't be used as type constraints";
+  const char* const ephemeral_error = "can't use an ephemeral (^) type in a "
+    "type parameter constraint, including through a type alias";
+  const char* constraints[][2] =
+  {
+    {"Aliased[Id[val->C ref]!]", arrow_error},
+    {"Aliased[val->Id[C ref]]", arrow_error},
+    {"Nested[val->C ref]", arrow_error},
+    {"Nested[val->Id[C ref]]", arrow_error},
+    {"Aliased[Id[(C, C)]!]", tuple_error},
+    {"RecPair[C]", tuple_error},
+    {"Consumed[Id[C iso]^]", ephemeral_error},
+    {"RecConsumed[C]", ephemeral_error}
+  };
+
+  for(const auto& c : constraints)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(recorded_step_decls) +
+      "primitive P\n"
+      "  fun f[A: " + c[0] + "](a: A) => None";
+    DO(expect_errors_at(src.c_str(), c[1], 1, 15, 12));
+  }
+}
+
+TEST_F(FlattenTest, RecordedStepInViewpointOrigin)
+{
+  for(const char* origin : {"Aliased[Id[A]!]", "Twice[Id[A]]", "Mixed[Id[A]]"})
+  {
+    SCOPED_TRACE(origin);
+    TearDown();
+    SetUp();
+    std::string src = std::string(recorded_step_decls) +
+      "primitive P\n"
+      "  fun f[A: C val](a: " + origin + "->C ref): C val => a\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[C val](C)\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(FlattenTest, RecordedStepOnInvalidViewpointOrigin)
+{
+  std::string src = std::string(recorded_step_decls) +
+    "primitive P\n"
+    "  fun f[A: C val](a: Aliased[Id[val->A]!]->C) => None";
+  DO(expect_errors_at(src.c_str(),
+    "only 'this', refcaps, and type parameters can be viewpoints", 1, 15, 22));
+}
+
 TEST_F(FlattenTest, ReducibleArrowInAliasInIftype)
 {
   const char* src =

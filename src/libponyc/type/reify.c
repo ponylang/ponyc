@@ -114,7 +114,8 @@ static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
 
   if(ast_id(ast) == TK_ARROW)
   {
-    if(!viewpoint_typeparams_have_caps(ast))
+    if((viewpoint_recorded_type(ast) == NULL) &&
+      !viewpoint_typeparams_have_caps(ast))
       return;
 
     ast_t* left = ast_child(ast);

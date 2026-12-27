@@ -201,11 +201,28 @@ bool is_type_sendable(ast_t* type, pass_opt_t* opt);
 bool sendable(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Apply the step `op` to `type`, which the caller owns, as alias or
+ * consume_type does. Returns the result, which may be `type`, or NULL if the
+ * step can't be done. This frees `type` if it isn't the result.
+ */
+ast_t* add_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt);
+
+/**
  * `type` with the `count` steps in `ops`, as a new type that the caller owns.
  * NULL if a step can't be done.
  */
 ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
   pass_opt_t* opt);
+
+/**
+ * If the compiler made `arrow` as `ref->T` to record steps on T, T without the
+ * steps, which `arrow` owns. Otherwise NULL. The rules about written viewpoints
+ * don't apply to a recorded one. Once PASS_TYPEALIAS_RECURSION has accepted the
+ * aliases, opening an alias applies the steps, except in the type arguments of
+ * a reference that leads to a recursive alias. typealias_unfold_defer_arrows
+ * can also leave them in a member of a union or a tuple.
+ */
+ast_t* viewpoint_recorded_type(ast_t* arrow);
 
 /**
  * If `arrow` is `ref->T` with steps, T with those steps, as a new type that the

@@ -4,6 +4,7 @@
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../type/subtype.h"
+#include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
@@ -823,6 +824,43 @@ static ast_t* add_element(expansion_t* e, ast_t* tuple, ast_t* element)
   return NULL;
 }
 
+// `params`, a type parameter or a tuple of them, with the `count` steps in
+// `ops`. This frees `params`. Returns NULL after reporting an error.
+static ast_t* expand_steps(expansion_t* e, ast_t* params,
+  const cap_eph_op_t* ops, size_t count)
+{
+  ast_t* type = add_steps(params, ops, count, e->opt);
+  ast_free_unattached(params);
+
+  if(type == NULL)
+  {
+    subject_error(e);
+    return NULL;
+  }
+
+  ast_t* result = expand_type(e, type);
+  ast_free_unattached(type);
+  return result;
+}
+
+// expand_type for a viewpoint. One that the program wrote can't be in a
+// subject.
+static ast_t* expand_viewpoint(expansion_t* e, ast_t* arrow)
+{
+  ast_t* recorded = viewpoint_recorded_type(arrow);
+
+  if(recorded == NULL)
+  {
+    subject_error(e);
+    return NULL;
+  }
+
+  ast_t* params = expand_type(e, recorded);
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(arrow, ops);
+  return (params != NULL) ? expand_steps(e, params, ops, count) : NULL;
+}
+
 // The type parameter or the tuple of type parameters that `type` stands for,
 // with any `!` or `^` on them. Returns NULL after reporting an error.
 static ast_t* expand_type(expansion_t* e, ast_t* type)
@@ -834,6 +872,9 @@ static ast_t* expand_type(expansion_t* e, ast_t* type)
     subject_error(e);
     return NULL;
   }
+
+  if(ast_id(type) == TK_ARROW)
+    return expand_viewpoint(e, type);
 
   bool is_param = ast_id(type) == TK_TYPEPARAMREF;
 
@@ -893,6 +934,14 @@ static ast_t* expand_type(expansion_t* e, ast_t* type)
       result = add_element(e, result, expand_argument(e, type, p));
   } else {
     result = expand_argument(e, type, params);
+  }
+
+  if((result != NULL) && ast_checkflag(type, AST_FLAG_DEFERRED_MODIFIER))
+  {
+    // The compiler put this `!` or `^` there, as it does on a type parameter.
+    cap_eph_op_t op = (type_eph(type) == TK_ALIASED) ? CAP_EPH_ALIAS :
+      CAP_EPH_CONSUME;
+    return expand_steps(e, result, &op, 1);
   }
 
   if((result != NULL) && !apply_eph(e, result, written_eph(type)))
@@ -1037,6 +1086,26 @@ static void set_expanded_pos(ast_t* ast, ast_t* written)
 // "condition" or "guard".
 static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
 {
+  if((ast_id(*astp) == TK_ARROW) && (viewpoint_recorded_type(*astp) != NULL))
+  {
+    ast_t* right = ast_dup(viewpoint_recorded_type(*astp));
+    bool ok = unfold_right(opt, &right, what);
+
+    // Only a tuple replaces the right side.
+    if(ok && (ast_id(right) == TK_TUPLETYPE))
+    {
+      cap_eph_op_t ops[2];
+      size_t count = arrow_mods_ops(*astp, ops);
+      ast_t* tuple = add_steps(right, ops, count, opt);
+
+      if(tuple != NULL)
+        ast_replace(astp, tuple);
+    }
+
+    ast_free_unattached(right);
+    return ok;
+  }
+
   while((ast_id(*astp) == TK_TYPEALIASREF) || needs_expanding(*astp))
   {
     // A name in the body of a recursive alias might not be resolved yet.
@@ -1065,6 +1134,9 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
       return true;
 
     ast_replace(astp, unfolded);
+
+    if(ast_id(*astp) == TK_ARROW)
+      return unfold_right(opt, astp, what);
   }
 
   return true;

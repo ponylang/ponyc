@@ -698,7 +698,60 @@ static ast_t* add_waiting_alias_step(ast_t* ref, cap_eph_op_t op)
   // same type as T. viewpoint_only_steps takes the viewpoint away again.
   BUILD(arrow, ref, NODE(TK_ARROW, NODE(TK_REF) TREE(ref)));
   arrow_mods_append(arrow, op, ref);
+  ast_setflag(arrow, AST_FLAG_RECORDED_STEPS);
   return arrow;
+}
+
+ast_t* viewpoint_recorded_type(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  return ast_checkflag(arrow, AST_FLAG_RECORDED_STEPS) ?
+    ast_childidx(arrow, 1) : NULL;
+}
+
+ast_t* add_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt)
+{
+  ast_t* result = NULL;
+
+  switch(op)
+  {
+    case CAP_EPH_ALIAS:
+      result = alias(type, opt);
+      break;
+
+    case CAP_EPH_CONSUME:
+      result = consume_type(type, TK_NONE, true, NULL, opt);
+      break;
+
+    case CAP_EPH_UNALIAS:
+      result = consume_type(type, TK_ALIASED, true, NULL, opt);
+      break;
+
+    // Each of these two is two steps: `!` then `^`, and `^` then `!`.
+    case CAP_EPH_ALIAS_KEEP_EPH:
+    case CAP_EPH_STRIP:
+    {
+      bool alias_first = (op == CAP_EPH_ALIAS_KEEP_EPH);
+      ast_t* first = alias_first ? alias(type, opt) :
+        consume_type(type, TK_NONE, true, NULL, opt);
+
+      if(first == NULL)
+        break;
+
+      result = alias_first ? consume_type(first, TK_NONE, true, NULL, opt) :
+        alias(first, opt);
+
+      if((first != type) && (first != result))
+        ast_free_unattached(first);
+
+      break;
+    }
+  }
+
+  if(result != type)
+    ast_free_unattached(type);
+
+  return result;
 }
 
 ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
@@ -706,23 +759,8 @@ ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
 {
   ast_t* result = ast_dup(type);
 
-  for(size_t i = 0; i < count; i++)
-  {
-    ast_t* next = NULL;
-
-    if(ops[i] == CAP_EPH_ALIAS)
-      next = alias(result, opt);
-    else if(ops[i] == CAP_EPH_CONSUME)
-      next = consume_type(result, TK_NONE, true, NULL, opt);
-
-    if(next != result)
-      ast_free_unattached(result);
-
-    if(next == NULL)
-      return NULL;
-
-    result = next;
-  }
+  for(size_t i = 0; (i < count) && (result != NULL); i++)
+    result = add_step(result, ops[i], opt);
 
   return result;
 }
