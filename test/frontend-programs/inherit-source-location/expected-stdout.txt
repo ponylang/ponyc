@@ -1,0 +1,5 @@
+source-location-default-loc-in-trait-lambda-shared-by-classes: fail@6 fail@6 ok true
+source-location-loc-default-in-inherited-method: named SL02T.here:6 objlit SL02T.here:6 traitlit SL02T.here:6 depth2 SL02T.here:6
+source-location-loc-default-on-literal-of-sub-trait: named SL03T.here objS SL03T.here objT SL03T.here
+source-location-loc-written-in-trait-body-names-trait: named SL04T.here objlit SL04T.here traitlit SL04T.here
+source-location-type-name-of-library-trait-literal-shared: true true true true
