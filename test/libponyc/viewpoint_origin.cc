@@ -248,6 +248,32 @@ TEST_F(ViewpointOriginTest, TypeArgumentsRotatedByConstraintRejected)
     {11, "S tag " CAN_BE_TAG}}));
 }
 
+TEST_F(ViewpointOriginTest, UnionInRecursiveAliasRejected)
+{
+  // `(A | S)` is one type when A is S. The recursion gives A another class in
+  // Constraint, and another type argument of the same class in Body.
+  const char* src =
+    "class S\n"
+    "class T\n"
+    "class L[X: Any #any]\n"
+    "interface Q[X: Any #any]\n"
+    "type View[X: Any #any] is X->S ref\n"
+    "type Constraint[A: Any #any, B: Any #any,\n"
+    "  Z: Q[Constraint[B, T]] #any = None] is View[(A | S)]\n"
+    "type Body[A: Any #any, B: Any #any] is\n"
+    "  (None | (View[(A | L[U8])], Array[Body[B, L[U16]]]))\n"
+    "type Good[A: Any #any, B: Any #any] is\n"
+    "  (None | (View[(A | L[U8])], Array[Good[B, L[U8]]]))\n"
+    "primitive P\n"
+    "  fun good(x: Good[L[U8], L[U8]]) => None\n"
+    "  fun constraint(x: Constraint[S, S]) => None\n"
+    "  fun body(x: Body[L[U8], L[U8]]) => None";
+
+  DO(expect_errors_at(src, {
+    {14, "(T ref | S ref) " NOT_CONCRETE},
+    {15, "(L[U16 val] ref | L[U8 val] ref) " NOT_CONCRETE}}));
+}
+
 TEST_F(ViewpointOriginTest, AliasWithTwoGrowingConstraintsCompiles)
 {
   // Each step through the constraint gives two references with larger type
