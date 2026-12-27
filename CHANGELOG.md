@@ -751,6 +751,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix listeners and UDP sockets that are closed or replaced before they start ([PR #9094](https://github.com/ponylang/ponyc/pull/9094))
 - Fix slow compilation of type parameter constraints when type aliases repeat ([PR #9103](https://github.com/ponylang/ponyc/pull/9103))
 - Fix valid type aliases behind a viewpoint rejected in an `iftype` branch that never runs ([PR #9104](https://github.com/ponylang/ponyc/pull/9104))
+- Fix valid `match` patterns on unions being rejected ([PR #9101](https://github.com/ponylang/ponyc/pull/9101))
 
 ### Added
 
