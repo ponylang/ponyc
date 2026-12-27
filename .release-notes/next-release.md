@@ -19784,8 +19784,6 @@ The check now looks into each method that such a call can run, after optimizatio
 
 If a method that the call can run does allocate, the error names it, as in `performs a heap allocation in 'C$box_m_Qo', which a virtual call can run`.
 
-With `--thin-lto`, the check looks into each method that the call could run before LTO. So it can report a method that a call never runs, if only LTO can find that out ([#8988](https://github.com/ponylang/ponyc/issues/8988)).
-
 ## Infer the capability of a lambda from a viewpoint-adapted type
 
 If you leave out the capability of a lambda, the compiler takes it from the type that the context expects. If that type depended on the receiver, as `this->({(U64): U64} ref)` does, the compiler used `ref`, which doesn't fit for every receiver:
@@ -20015,7 +20013,7 @@ After a last response, `http_client` now closes the connection. `send_request()`
 
 With `--thin-lto`, a `\noalloc\` method could allocate memory in the finished program, and no error said so. That happened if LTO inlined the method into code of another package that isn't `\noalloc\`. The check looked at the version of the method in its own package. There, LTO knew more about the methods that it calls, and had removed the allocation.
 
-LTO doesn't inline such a method into code of another package anymore, unless that code is checked too. A `\noalloc\` method that has nothing to allocate even before optimization can still be inlined everywhere. Without `--thin-lto`, nothing changes.
+LTO doesn't inline such a method into code of another package anymore, unless that code is checked too. The same goes for a `\noalloc\` method that makes a call through a trait or an interface, itself or in a method that it calls, also in its own package. Every other `\noalloc\` method can still be inlined everywhere. Without `--thin-lto`, nothing changes.
 
 ## Reject `match` patterns whose `eq` breaks a rule for calls
 

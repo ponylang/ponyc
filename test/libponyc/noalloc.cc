@@ -5,6 +5,7 @@
 #include <codegen/genopt.h>
 #include <heap_to_stack.h>
 #include <noalloc_check.h>
+#include <noalloc_records.h>
 
 #include "util.h"
 
@@ -5208,16 +5209,10 @@ TEST_F(NoAllocIRTest, ReportsEachMethodThatReachesARecursiveCycle)
   EXPECT_NE(std::string::npos, errors[1].find("function 'calls_a' "));
 }
 
-TEST_F(NoAllocIRTest, ChecksAVirtualTargetInItsOwnModule)
+TEST_F(NoAllocIRTest, KeepsTheBodyOfAnImportedVirtualTarget)
 {
-  // With ThinLTO, the \noalloc\ method is in another module. The error has its
-  // name. An imported copy of a target has no error of its own.
+  // The copy has no record of its own.
   parse(
-    "declare ptr @pony_alloc_small(ptr, i32)\n"
-    "define void @target() #0 {\n"
-    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
-    "  ret void\n"
-    "}\n"
     "define available_externally void @imported() unnamed_addr #0 {\n"
     "  ret void\n"
     "}\n"
@@ -5225,29 +5220,368 @@ TEST_F(NoAllocIRTest, ChecksAVirtualTargetInItsOwnModule)
     "  call void @imported()\n"
     "  ret void\n"
     "}\n"
-    "attributes #0 = { \"pony.virtual_target\"=\"other written\" "
+    "attributes #0 = { \"pony.virtual_target\"=\"imported\" "
       "\"pony.generated\" }\n"
     "attributes #1 = { \"pony.noalloc\" \"pony.generated\" }\n");
   run<pony::KeepNoAllocCalls>();
   auto imported = module->getFunction("imported");
   EXPECT_TRUE(imported->hasInternalLinkage());
   EXPECT_FALSE(imported->hasFnAttribute("pony.virtual_target"));
+}
 
-  run<pony::NoAllocCheck>();
-  ASSERT_EQ(1u, errors.size());
-  EXPECT_EQ("function 'other' is marked \\noalloc\\ but performs "
-    "a heap allocation in 'written', which a virtual call can run", errors[0]);
+TEST_F(NoAllocIRTest, ThinLTOChecksTheCallsThatAreLeft)
+{
+  // One module has the \noalloc\ method, and the other one the functions that a
+  // call through the vtable could run before LTO. @good only makes a call that
+  // could run @nested, and @loops one that could run itself. LTO removed
+  // @removed.
+  const char* const targets =
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @good() #0 { ret void }\n"
+    "define void @bad() #1 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @nested(ptr %fn) #2 {\n"
+    "  call void @helper(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @helper(ptr %fn) #4 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"to_bad\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @loops(ptr %fn) #3 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"to_loops\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.virtual_target\"=\"good\" "
+      "\"pony.generated\" }\n"
+    "attributes #1 = { \"pony.virtual_target\"=\"bad\" "
+      "\"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"nested\" "
+      "\"pony.generated\" }\n"
+    "attributes #3 = { \"pony.virtual_target\"=\"loops\" "
+      "\"pony.generated\" }\n"
+    "attributes #4 = { \"pony.generated\" }\n"
+    "!pony.call.targets = !{!0, !1, !2, !3}\n"
+    "!0 = !{!\"to_bad\", !\"good\", !\"Good\", !\"bad\", !\"Bad\"}\n"
+    "!1 = !{!\"to_nested\", !\"good\", !\"Good\", !\"nested\", !\"Nested\"}\n"
+    "!2 = !{!\"to_loops\", !\"loops\", !\"Loops\"}\n"
+    "!3 = !{!\"to_removed\", !\"good\", !\"Good\", !\"removed\", "
+      "!\"Removed\"}\n";
+
+  const char* const method =
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @good()\n"
+    "declare void @bad()\n"
+    "declare void @bad.llvm.123()\n"
+    "declare void @removed()\n"
+    "declare void @unlisted()\n"
+    "declare void @has_own_check() #0\n"
+    "define internal void @copy() #1 { ret void }\n"
+    "define internal void @bad_copy() #1 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @defaults(ptr %fn) #2 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"to_bad\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.generated\" \"pony.fills_defaults\" }\n"
+    "!pony.call.targets = !{}\n";
+
+  const std::string start =
+    "function 'method' is marked \\noalloc\\ but performs ";
+  const std::string end = "', which a virtual call can run";
+
+  struct
+  {
+    // What LTO left of the call in the method, and its PONY_ATTR_RECORDED_CALL.
+    const char* call;
+    const char* list;
+    std::string error;
+  } cases[] =
+  {
+    {"", "to_bad", ""},
+    {"%fn()", "to_bad", "a heap allocation in 'Bad" + end},
+    {"%fn()", "to_nested", "a heap allocation in 'Nested" + end},
+    {"%fn()", "to_loops", ""},
+    {"%fn()", "to_removed", ""},
+    {"%fn()", "unknown", "a virtual call that can allocate"},
+    {"@good()", "to_bad", ""},
+    {"@bad()", "to_bad", "a heap allocation in 'Bad" + end},
+    {"@bad.llvm.123()", "to_bad", "a heap allocation in 'Bad" + end},
+    {"@removed()", "to_removed", "a virtual call that can allocate"},
+    // Something that codegen didn't list, so it can be anything in the list.
+    {"@unlisted()", "to_bad", "a heap allocation in 'Bad" + end},
+    {"@unlisted()", "to_loops", ""},
+    {"@has_own_check()", "to_bad", ""},
+    {"@copy()", "to_bad", ""},
+    {"@bad_copy()", "to_bad", "a heap allocation"},
+    {"@defaults(ptr %fn)", "to_nested",
+      "a heap allocation in 'Bad" + end + ". A call that omits arguments "},
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.call) + " " + c.list);
+    std::string body = "define void @method(ptr %fn) #0 {\n";
+
+    if(c.call[0] != '\0')
+      body += std::string("  call void ") + c.call +
+        " \"pony.recorded_call\"=\"" + c.list + "\"\n";
+
+    body += "  ret void\n}\n";
+    std::string caller = body + method;
+
+    // The modules can end in any order.
+    for(bool caller_first : {false, true})
+    {
+      for(bool is_caller : {caller_first, !caller_first})
+      {
+        parse(is_caller ? caller.c_str() : targets);
+        run<pony::NoAllocCheck>();
+        EXPECT_TRUE(errors.empty()) << errors[0];
+      }
+
+      std::vector<std::string> found = pony::noalloc_errors();
+
+      if(c.error.empty())
+      {
+        EXPECT_TRUE(found.empty()) << found[0];
+      } else {
+        ASSERT_EQ(1u, found.size());
+        std::string expected = start + c.error;
+        EXPECT_EQ(expected, found[0].substr(0,
+          (c.error.back() == ' ') ? expected.size() : std::string::npos));
+      }
+
+      EXPECT_TRUE(pony::noalloc_errors().empty());
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, ThinLTOCombinesTheRecordsOfOneSymbol)
+{
+  // LTO can make a copy of a function for some of its callers. @first and
+  // @second call each other, and only @second makes a virtual call.
+  const char* const list =
+    "!pony.call.targets = !{!0}\n"
+    "!0 = !{!\"m\", !\"target\", !\"Target\"}\n";
+  std::string clean = std::string(
+    "define void @target() \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" {\n"
+    "  ret void\n"
+    "}\n") + list;
+  std::string allocates = std::string(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @target.specialized.1() \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n") + list;
+  std::string methods = std::string(
+    "define void @first(ptr %fn) #0 {\n"
+    "  call void @second(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @second(ptr %fn) #0 {\n"
+    "  call void @first(ptr %fn)\n"
+    "  call void %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @calls_first(ptr %fn) #1 {\n"
+    "  call void @first(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @calls_second(ptr %fn) #1 {\n"
+    "  call void @second(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.noalloc\" \"pony.generated\" }\n") + list;
+
+  std::string modules[] = {clean, allocates, methods};
+  int order[] = {0, 1, 2};
+
+  do
+  {
+    for(int i : order)
+    {
+      parse(modules[i].c_str());
+      run<pony::NoAllocCheck>();
+      EXPECT_TRUE(errors.empty()) << errors[0];
+    }
+
+    std::vector<std::string> found = pony::noalloc_errors();
+    ASSERT_EQ(2u, found.size());
+
+    for(int i : {0, 1})
+      EXPECT_EQ(std::string("function 'calls_") + ((i == 0) ? "first" :
+        "second") + "' is marked \\noalloc\\ but performs a heap allocation "
+        "in 'Target', which a virtual call can run", found[i]);
+  } while(std::next_permutation(order, order + 3));
+}
+
+TEST_F(NoAllocIRTest, ThinLTOErrorsAreSorted)
+{
+  auto check = [&](std::vector<std::string> methods)
+  {
+    for(auto& method : methods)
+    {
+      parse(("declare ptr @pony_alloc_small(ptr, i32)\n"
+        "define void @" + method + "() #0 {\n"
+        "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+        "  ret void\n"
+        "}\n"
+        "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+        "!pony.call.targets = !{}\n").c_str());
+      run<pony::NoAllocCheck>();
+      EXPECT_TRUE(errors.empty()) << errors[0];
+    }
+
+    return pony::noalloc_errors();
+  };
+
+  std::vector<std::string> found = check({"b", "c", "a"});
+  ASSERT_EQ(3u, found.size());
+  EXPECT_NE(std::string::npos, found[0].find("function 'a' "));
+  EXPECT_NE(std::string::npos, found[1].find("function 'b' "));
+  EXPECT_NE(std::string::npos, found[2].find("function 'c' "));
+  EXPECT_EQ(found, check({"a", "b", "c"}));
+}
+
+TEST_F(NoAllocIRTest, KeepsUncheckedCallsToMethodsWithRecordedCalls)
+{
+  // LTO can find out in @method that the call runs a copy that lost its
+  // allocation. In @unchecked, the call would still run the original.
+  parse(
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void @helper(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @helper(ptr %fn) #1 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @harmless(ptr %fn) #0 { ret void }\n"
+    "define void @runs_method(ptr %fn) #0 {\n"
+    "  call void @passes_on(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @passes_on(ptr %fn) #1 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @checked(ptr %fn) #0 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unchecked(ptr %fn) #1 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  call void @harmless(ptr %fn) \"pony.noalloc\"\n"
+    "  call void @runs_method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(kept("checked", "method"));
+  EXPECT_TRUE(kept("unchecked", "method"));
+  EXPECT_FALSE(kept("unchecked", "harmless"));
+  EXPECT_TRUE(kept("unchecked", "runs_method"));
+}
+
+TEST_F(NoAllocIRTest, ChecksACopyOfAHelperThatKeepsItsCalls)
+{
+  // Checked and unchecked code call @helper, which calls @method through @next.
+  // @plain never gets to @method. @temporary has an allocation that LTO can
+  // still remove, and a recorded call. A call that isn't left after LTO could
+  // run @target, so nobody may look at the result of its check.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @temporary(ptr %fn) #0 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @helper(ptr %fn) #1 {\n"
+    "  call void @next(ptr %fn)\n"
+    "  call void @plain()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @next(ptr %fn) #1 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  call void @helper(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @plain() #1 { ret void }\n"
+    "define void @target(ptr %fn) #2 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @checked(ptr %fn) #0 {\n"
+    "  call void @helper(ptr %fn)\n"
+    "  call void @target(ptr %fn)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imported(ptr %fn) unnamed_addr #0 {\n"
+    "  call void @method(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @unchecked(ptr %fn) #1 {\n"
+    "  call void @helper(ptr %fn)\n"
+    "  call void @temporary(ptr %fn) \"pony.noalloc\"\n"
+    "  call void @imported(ptr %fn) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.virtual_target\"=\"target\" "
+      "\"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  EXPECT_TRUE(kept("target", "method"));
+  EXPECT_FALSE(kept("checked", "target.noalloc_copy"));
+  EXPECT_FALSE(kept("target.noalloc_copy", "method"));
+  EXPECT_FALSE(module->getFunction("target.noalloc_copy")
+    ->hasFnAttribute("pony.virtual_target"));
+  EXPECT_FALSE(kept("checked", "helper.noalloc_copy"));
+  EXPECT_FALSE(kept("helper.noalloc_copy", "next.noalloc_copy"));
+  EXPECT_FALSE(kept("helper.noalloc_copy", "plain"));
+  EXPECT_FALSE(kept("next.noalloc_copy", "method"));
+  EXPECT_FALSE(kept("next.noalloc_copy", "helper.noalloc_copy"));
+  EXPECT_FALSE(kept("imported", "method"));
+
+  EXPECT_FALSE(kept("unchecked", "helper"));
+  EXPECT_FALSE(kept("helper", "next"));
+  EXPECT_TRUE(kept("next", "method"));
+  EXPECT_TRUE(kept("unchecked", "temporary"));
+  EXPECT_TRUE(kept("unchecked", "imported"));
 }
 
 TEST_F(NoAllocIRTest, KeepsUncheckedCallsToImportedMethods)
 {
   // @allocates can lose its allocation in its own module, but not here. @method
   // is checked here, with everything that is inlined into it. @helper isn't,
-  // because @unchecked can call it too.
+  // because @unchecked can call it too. No indirect call can run @no_address,
+  // because this module doesn't have its address.
   parse(
     "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@vtable = private constant [1 x ptr] [ptr @allocates]\n"
     "declare void @unknown() #1\n"
     "define available_externally void @allocates() unnamed_addr #0 {\n"
+    "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @no_address(i64, i64) unnamed_addr #0 {\n"
     "  %r = call ptr @pony_alloc_small(ptr null, i32 0)\n"
     "  ret void\n"
     "}\n"
@@ -5277,6 +5611,11 @@ TEST_F(NoAllocIRTest, KeepsUncheckedCallsToImportedMethods)
     "define void @indirect(ptr %fn) #1 {\n"
     "  call void %fn()\n"
     "  call void %fn(i32 1)\n"
+    "  call void %fn(i64 1, i64 2)\n"
+    "  call void %fn() \"pony.virtual_call\"=\"m\" \"no_noalloc\"\n"
+    "  call void %fn() \"pony.recorded_call\"=\"m\" \"no_noalloc\"\n"
+    "  call void %fn() \"pony.virtual_call\"=\"m\" "
+      "\"pony.can_run_noalloc\" \"can_run\"\n"
     "  ret void\n"
     "}\n"
     "define void @unchecked() #1 {\n"
@@ -5312,6 +5651,22 @@ TEST_F(NoAllocIRTest, KeepsUncheckedCallsToImportedMethods)
     kept_calls("unchecked"));
   EXPECT_EQ(std::set<std::string>{"allocates"}, kept_calls("helper"));
   EXPECT_EQ(std::set<std::string>{"0"}, kept_calls("indirect"));
+
+  // Codegen says which virtual calls can run a \noalloc\ method.
+  for(auto& block : *module->getFunction("indirect"))
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+      if((call != nullptr) && call->hasFnAttr("no_noalloc"))
+        EXPECT_FALSE(call->isNoInline());
+
+      if((call != nullptr) && call->hasFnAttr("can_run"))
+        EXPECT_TRUE(call->isNoInline());
+    }
+  }
+
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 }
 

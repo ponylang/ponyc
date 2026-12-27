@@ -1,5 +1,6 @@
 #include "genopt.h"
 #include "genexe.h"
+#include "genname.h"
 #include "pony_section_names.h"
 #include "../../common/runtime_names.h"
 #include "../../common/lto_attributes.h"
@@ -12,6 +13,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
+#include <llvm/ADT/StringSet.h>
 
 #include <llvm/IR/PassManager.h>
 #include <llvm/Analysis/AliasAnalysis.h>
@@ -561,6 +563,18 @@ public:
   }
 };
 
+// Adds a table that keeps `functions` in the module for a pass that looks for
+// the metadata `kind`.
+static void add_table(Module &module, ArrayRef<Constant*> functions,
+  const char* kind, ArrayRef<Metadata*> operands)
+{
+  auto* type = ArrayType::get(functions.front()->getType(), functions.size());
+  auto* table = new GlobalVariable(module, type, true,
+    GlobalValue::PrivateLinkage, ConstantArray::get(type, functions), kind);
+  table->setMetadata(kind, MDNode::get(module.getContext(), operands));
+  appendToCompilerUsed(module, {table});
+}
+
 static void keep_gc_entry_pairs(Module &module)
 {
   SmallVector<Constant*, 32> entries;
@@ -593,12 +607,7 @@ static void keep_gc_entry_pairs(Module &module)
   // a function never uses with poison at its call sites. The libponylto passes
   // in src/libponylto/gc_calls.cc and src/libponylto/gc_maps.cc have to handle
   // such calls.
-  auto* type = ArrayType::get(entries.front()->getType(), entries.size());
-  auto* pairs = new GlobalVariable(module, type, true,
-    GlobalValue::PrivateLinkage, ConstantArray::get(type, entries),
-    "pony.gc.pairs");
-  pairs->setMetadata(PONY_MD_GC_PAIRS, MDNode::get(module.getContext(), {}));
-  appendToCompilerUsed(module, {pairs});
+  add_table(module, entries, PONY_MD_GC_PAIRS, {});
 }
 
 // Prepares the module for the link-time \noalloc\ check. The check has to tell
@@ -636,13 +645,7 @@ static void prepare_noalloc_check(Module &module)
   if(functions.empty())
     return;
 
-  auto* type = ArrayType::get(functions.front()->getType(), functions.size());
-  auto* table = new GlobalVariable(module, type, true,
-    GlobalValue::PrivateLinkage, ConstantArray::get(type, functions),
-    PONY_MD_NOALLOC_METHODS);
-  table->setMetadata(PONY_MD_NOALLOC_METHODS,
-    MDNode::get(module.getContext(), {}));
-  appendToCompilerUsed(module, {table});
+  add_table(module, functions, PONY_MD_NOALLOC_METHODS, {});
 }
 
 // On a call that hold_noalloc_calls changed.
@@ -788,10 +791,70 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
   return true;
 }
 
+// With a module for each package, a table of virtual targets can be in another
+// module than its functions. If LLVM then replaces a function with an equal one
+// in the vtables, that table still has the first one. So give the module of the
+// functions a table that changes together with its vtables.
+static void keep_target_names(compile_t* c)
+{
+  // The functions that a table or a vtable can have, and the name that the
+  // table has for them. For a machine word, the vtable has a function that
+  // unboxes the receiver and calls the one in the table.
+  StringMap<StringRef> targets;
+
+  for(size_t i = 0; i < c->per_module_count; i++)
+  {
+    Module &module = *unwrap(c->per_module_states[i].module);
+
+    for(GlobalVariable &global : module.globals())
+    {
+      if(global.getMetadata(PONY_MD_VIRTUAL_TARGETS) == nullptr)
+        continue;
+
+      for(Use &use : global.getInitializer()->operands())
+      {
+        const char* name = stringtab(c->opt->strtab,
+          use->getName().str().c_str());
+        targets[name] = name;
+        targets[genname_unbox(name, c->opt->strtab)] = name;
+      }
+    }
+  }
+
+  if(targets.empty())
+    return;
+
+  for(size_t i = 0; i < c->per_module_count; i++)
+  {
+    Module &module = *unwrap(c->per_module_states[i].module);
+    SmallVector<Constant*, 16> functions;
+    SmallVector<Metadata*, 16> names;
+
+    for(Function &function : module)
+    {
+      auto it = targets.find(function.getName());
+
+      if(function.isDeclaration() || (it == targets.end()))
+        continue;
+
+      functions.push_back(&function);
+      names.push_back(MDString::get(module.getContext(), it->second));
+    }
+
+    if(functions.empty())
+      continue;
+
+    add_table(module, functions, PONY_MD_TARGET_NAMES, names);
+  }
+}
+
 bool pony_specific_opt(compile_t* c)
 {
   if(c->per_module_count > 0)
   {
+    if(!c->opt->fat_lto)
+      keep_target_names(c);
+
     for(size_t i = 0; i < c->per_module_count; i++)
     {
       if(!pony_opt_module(c, c->per_module_states[i].module,

@@ -62,8 +62,8 @@ endfunction()
 # one's diagnostic must give. The names are matched without the capability and
 # the mangled suffix, which differ between reifications. If a virtual call can
 # run the function that does it, the description names that one, without the
-# suffix. A method can have two descriptions: LTO can find out what a virtual
-# call runs, and with ThinLTO, that function is checked by itself too.
+# suffix. A method can have two descriptions, because only one kind of LTO may
+# find out what a virtual call runs.
 set(_methods_rejected
     "__make_|a heap allocation"
     "__one_|a heap allocation"
@@ -81,9 +81,12 @@ set(_methods_rejected-virtual
     "Callers[$][a-z]+_call_face_|a heap allocation"
     "Callers[$][a-z]+_call_trait_face_|a heap allocation")
 set(_methods_rejected-virtual-import
-    "Caller[$][a-z]+_call_|a heap allocation in lib$Stores.put")
+    "Caller[$][a-z]+_call_|a heap allocation in lib$Stores.put"
+    "Caller[$][a-z]+_run_twice_|a heap allocation in lib$PutTwice.twice"
+    "Caller[$][a-z]+_run_new_|a heap allocation|a heap allocation in lib$New.make"
+    "Caller[$][a-z]+_digits_|a heap allocation|a heap allocation in U32.string")
 set(_methods_rejected-virtual-copy
-    "Run[$][a-z]+_apply_|a heap allocation|a heap allocation in lib$Stores.put")
+    "Run[$][a-z]+_apply_|a heap allocation")
 set(_methods_rejected-recursive
     "Callers[$][a-z]+_call_|a heap allocation")
 set(_methods_rejected-runtime
@@ -91,7 +94,7 @@ set(_methods_rejected-runtime
     "_prim_create_|an actor creation"
     "_prim_send_|a message send"
     "_prim_realloc_|a heap allocation"
-    "_prim_unknown_|an FFI call|an FFI call in Gauge.read"
+    "_prim_unknown_|an FFI call"
     "_record_make_|a heap allocation"
     "_grow_|a heap allocation")
 
@@ -174,6 +177,11 @@ string(CONCAT _virtual_calls
     "defaults 8 3 0 0 5\n"
     "wider 1 2 1 2 1\n"
     "recovered 9\n"
+    "folded 6 14\nlent 15 15\nborrow 5 5\nborrow 8 8\nborrow 1 1\n"
+    "borrow 4 4\nborrow 0 0\nborrow 15 15\n"
+    "job 5\njob 6\njob 7\njob 8\njob 9\n"
+    "same 6\nnumber true\n"
+    "fold 12\nfold 11\nfold 3\nfold 0\nfold 42\n"
     "fixed true\nstep 2 6\n")
 
 foreach(mode full thin debug)

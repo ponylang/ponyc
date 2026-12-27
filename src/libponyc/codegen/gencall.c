@@ -1271,12 +1271,17 @@ static bool can_have_type(ast_t* sub, ast_t* type, pass_opt_t* opt)
   }
 }
 
+static bool has_function_attr(LLVMValueRef func, const char* name)
+{
+  return LLVMGetStringAttributeAtIndex(func, LLVMAttributeFunctionIndex, name,
+    (unsigned)strlen(name)) != NULL;
+}
+
 // The function that a call to method m runs on an object of the type `sub`, if
-// NoAllocCheck has to look into it for such a call in a function that it
-// checks. NULL if there's no such function, if it only traps, or if it has
-// PONY_ATTR_NOALLOC or PONY_ATTR_NEEDS_FFI.
-static LLVMValueRef look_at_target(reach_type_t* sub, reach_method_t* m,
-  const char* method_name)
+// `noalloc` says whether it has PONY_ATTR_NOALLOC. NULL if not, if there's no
+// such function, if it only traps, or if it has PONY_ATTR_NEEDS_FFI.
+static LLVMValueRef virtual_target(reach_type_t* sub, reach_method_t* m,
+  const char* method_name, bool noalloc)
 {
   // An object doesn't have the type of a trait, and a struct has no vtable.
   if(sub->is_trait || (sub->underlying == TK_STRUCT))
@@ -1298,28 +1303,25 @@ static LLVMValueRef look_at_target(reach_type_t* sub, reach_method_t* m,
   if(c_target->traps_only)
     return NULL;
 
-  if((LLVMGetStringAttributeAtIndex(c_target->func,
-    LLVMAttributeFunctionIndex, PONY_ATTR_NOALLOC,
-    sizeof(PONY_ATTR_NOALLOC) - 1) != NULL) ||
-    (LLVMGetStringAttributeAtIndex(c_target->func,
-    LLVMAttributeFunctionIndex, PONY_ATTR_NEEDS_FFI,
-    sizeof(PONY_ATTR_NEEDS_FFI) - 1) != NULL))
+  if((has_function_attr(c_target->func, PONY_ATTR_NOALLOC) != noalloc) ||
+    has_function_attr(c_target->func, PONY_ATTR_NEEDS_FFI))
     return NULL;
 
   return c_target->func;
 }
 
-// The next function that NoAllocCheck has to look into for a call to method m
-// of a t, or NULL if there are no more. `i` is the position in the program's
-// concrete types.
-static LLVMValueRef next_look_at_target(compile_t* c, reach_type_t* t,
-  reach_method_t* m, const char* method_name, size_t* i)
+// The next function that a call to method m of a t can run, or NULL if there
+// are no more. `noalloc` selects the functions as in virtual_target.
+// NoAllocCheck has to look into the ones without PONY_ATTR_NOALLOC. `i` is the
+// position in the program's concrete types.
+static LLVMValueRef next_virtual_target(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name, bool noalloc, size_t* i)
 {
   reach_type_t* sub;
 
   while((sub = reach_type_cache_next(&c->reach->concretes, i)) != NULL)
   {
-    LLVMValueRef func = look_at_target(sub, m, method_name);
+    LLVMValueRef func = virtual_target(sub, m, method_name, noalloc);
 
     if(func == NULL)
       continue;
@@ -1352,7 +1354,7 @@ static void add_virtual_targets(compile_t* c, reach_type_t* t,
   size_t count = 0;
   size_t i = HASHMAP_BEGIN;
 
-  while(next_look_at_target(c, t, m, method_name, &i) != NULL)
+  while(next_virtual_target(c, t, m, method_name, false, &i) != NULL)
     count++;
 
   size_t size = count * sizeof(LLVMValueRef);
@@ -1365,8 +1367,8 @@ static void add_virtual_targets(compile_t* c, reach_type_t* t,
   size_t n = 0;
   i = HASHMAP_BEGIN;
 
-  for(LLVMValueRef func = next_look_at_target(c, t, m, method_name, &i);
-    func != NULL; func = next_look_at_target(c, t, m, method_name, &i))
+  for(LLVMValueRef func = next_virtual_target(c, t, m, method_name, false, &i);
+    func != NULL; func = next_virtual_target(c, t, m, method_name, false, &i))
   {
     size_t length;
     const char* func_name = LLVMGetValueName2(func, &length);
@@ -1409,9 +1411,20 @@ static void mark_virtual_call(compile_t* c, reach_type_t* t,
   if(c_m->virtual_call_kind == VIRTUAL_CALL_UNCHECKED)
   {
     size_t i = HASHMAP_BEGIN;
+    size_t j = HASHMAP_BEGIN;
+
     c_m->virtual_call_kind =
-      (next_look_at_target(c, t, m, method_name, &i) == NULL) ?
+      (next_virtual_target(c, t, m, method_name, false, &i) == NULL) ?
       VIRTUAL_CALL_NOALLOC : VIRTUAL_CALL_LISTED;
+    c_m->can_run_noalloc =
+      next_virtual_target(c, t, m, method_name, true, &j) != NULL;
+  }
+
+  if(c_m->can_run_noalloc)
+  {
+    LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+      PONY_ATTR_CAN_RUN_NOALLOC, sizeof(PONY_ATTR_CAN_RUN_NOALLOC) - 1, "", 0);
+    LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
   }
 
   if(c_m->virtual_call_kind == VIRTUAL_CALL_NOALLOC)

@@ -237,6 +237,46 @@ primitive Calls
   fun \noalloc\ other_package(n: U64): Bool =>
     (Big(n) != n) and (Marked(n) == (n + n))
 
+// Each.fold is in another package and calls the lambda that it gets. The
+// methods that `any` can run call it too.
+primitive Folded
+  fun \noalloc\ sum(n: U64): U64 =>
+    Each.fold(n, {(s, x) => s + x })
+
+  fun \noalloc\ any(f: Fold, n: U64): U64 => _any(f, n)
+
+  fun _any(f: Fold, n: U64): U64 => f(n)
+
+trait val Fold
+  fun apply(n: U64): U64
+
+primitive Sums is Fold
+  fun apply(n: U64): U64 => Each.fold(n, {(s, x) => s + x + 1 })
+primitive Products is Fold
+  fun apply(n: U64): U64 => Each.fold(n, {(s, x) => s + (x * x) })
+primitive Fold3 is Fold
+  fun apply(n: U64): U64 => Each.fold(n, {(s, x) => s + 3 })
+primitive Fold4 is Fold
+  fun apply(n: U64): U64 => Each.fold(n, {(s, x) => s + 4 })
+primitive Fold5 is Fold
+  fun apply(n: U64): U64 => Each.fold(n, {(s, x) => s + 5 })
+
+primitive BorrowMine is Borrow
+  fun run(b: Borrowed): U64 => b.n + 11
+
+primitive Lends
+  fun \noalloc\ directly(n: U64): U64 =>
+    BorrowMarked(BorrowMine, Borrowed(n))
+
+  fun \noalloc\ through_helper(n: U64): U64 =>
+    BorrowHelper(BorrowMine, Borrowed(n))
+
+  fun \noalloc\ job(j: BorrowJob, n: U64): U64 => _job(j, n)
+
+  fun _job(j: BorrowJob, n: U64): U64 => j.job(n)
+
+  fun \noalloc\ number(n: U32): USize => BorrowHash(n)
+
 actor Main
   var _count: U64 = 0
 
@@ -301,6 +341,32 @@ actor Main
     env.out.print("opaque " + Opaque(n).string())
     env.out.print("inlined " + (Inlined(n) + CallsInlined(n)).string())
     VirtualTargets.print(env.out, n.u128() + 6)
+    env.out.print("folded " + Folded.sum(n).string() + " " +
+      Folded.any(if n > 9 then Sums else Products end, n).string())
+    env.out.print("lent " + Lends.directly(n).string() + " " +
+      Lends.through_helper(n).string())
+    let borrows =
+      [as Borrow: Borrow1; Borrow2; Borrow3; Borrow4; Borrow5; BorrowMine]
+    for borrow in borrows.values() do
+      env.out.print("borrow " + BorrowMarked(borrow, Borrowed(n)).string() +
+        " " + BorrowHelper(borrow, Borrowed(n)).string())
+    end
+    let jobs =
+      [as BorrowJob: BorrowJob1; BorrowJob2; BorrowJob3; BorrowJob4; BorrowJob5]
+    for job in jobs.values() do
+      env.out.print("job " + Lends.job(job, n).string())
+    end
+    let hashes =
+      [as BorrowHashed: U32(9); U8(3); I32(4); "a"; U16(5); Text("b")]
+    var same: USize = 0
+    for h in hashes.values() do
+      if BorrowHash(h) == h.hash() then same = same + 1 end
+    end
+    env.out.print("same " + same.string())
+    env.out.print("number " + (Lends.number(9) == U32(9).hash()).string())
+    for step in Folds.allocating().values() do
+      env.out.print("fold " + Each.fold(n, step).string())
+    end
     NeedsFFI(env.out)
 
   be \noalloc\ bump(n: U64) =>

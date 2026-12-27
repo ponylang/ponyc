@@ -45,6 +45,9 @@ typedef struct compile_method_t
   LLVMMetadataRef di_file;
 
   virtual_call_kind_t virtual_call_kind;
+  // Whether a call through the vtable can run a \noalloc\ function. Set
+  // together with virtual_call_kind.
+  bool can_run_noalloc;
   gc_search_state_t gc_state;
   uint32_t gc_index;
   uint32_t gc_lowlink;

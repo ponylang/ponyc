@@ -46,9 +46,9 @@ bool beginsGcCollection(const llvm::CallBase& call);
 // - One of a poll's own calls: an ending call, a borrow of a root, or the call
 //   that begins the collection.
 // - A call to an intrinsic.
-// - A call to a function with the pony.noalloc attribute. NoAllocCheck fails
-//   the link when such a function can allocate. The function can still change
-//   heap.next_gc: it can call pony_triggergc.
+// - A call to a function with the pony.noalloc attribute. The \noalloc\ check
+//   fails the link when such a function can allocate. The function can still
+//   change heap.next_gc: it can call pony_triggergc.
 // - A direct call that only reads memory. A declaration's memory attributes
 //   come from ponyc or from LLVM's knowledge of C library functions, and LLVM
 //   infers the attributes of a function with a body from the calls and the

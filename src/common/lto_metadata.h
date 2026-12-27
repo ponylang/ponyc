@@ -33,6 +33,23 @@
 // that has another name. Several modules can have a table with the same name.
 #define PONY_MD_VIRTUAL_TARGETS "pony.virtual.targets"
 
+// Global variable metadata. Marks the table that keep_target_names in
+// src/libponyc/codegen/genopt.cc builds for prepare_noalloc_modules in
+// src/libponyc/codegen/gensplit.cc. The operands are the names that codegen
+// gave the functions in the table.
+#define PONY_MD_TARGET_NAMES "pony.target.names"
+
+// Named metadata of a module. prepare_noalloc_modules in
+// src/libponyc/codegen/gensplit.cc adds it to each module for a ThinLTO link,
+// if the program has \noalloc\ methods. If a module has it, NoAllocCheck
+// records what it finds there. Each operand has the value of a
+// PONY_ATTR_RECORDED_CALL, and then, for each function that such a call could
+// run before LTO, its symbol and the name from PONY_MD_VIRTUAL_TARGETS. These
+// are strings, so they don't keep the functions in the program. A name can be
+// there twice, with the original function and with an equal one that LLVM put
+// into the vtables of its module.
+#define PONY_MD_CALL_TARGETS "pony.call.targets"
+
 // Call metadata. Marks a constructor call whose receiver the call site
 // created.
 #define PONY_MD_NEWCALL "pony.newcall"
