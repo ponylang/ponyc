@@ -9,6 +9,8 @@
 #include "../ast/astbuild.h"
 #include "../pass/names.h"
 #include "../pkg/program.h"
+#include "../../libponyrt/ds/fun.h"
+#include "../../libponyrt/ds/hash.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -137,8 +139,26 @@ bool viewpoint_can_reduce_arrow(ast_t* arrow)
   return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow);
 }
 
-// leads_to_recursive_alias, with the aliases that it has been to in `seen`.
-static bool leads_to_recursive_walk(ast_t* type, astlist_t** seen)
+static size_t alias_def_hash(ast_t* def)
+{
+  return ponyint_hash_ptr(def);
+}
+
+static bool alias_def_cmp(ast_t* a, ast_t* b)
+{
+  return a == b;
+}
+
+// A set of type aliases, which the program owns.
+DECLARE_HASHMAP(alias_defs, alias_defs_t, ast_t);
+DEFINE_HASHMAP(alias_defs, alias_defs_t, ast_t, alias_def_hash, alias_def_cmp,
+  NULL);
+
+// Whether `type` names a recursive alias outside the type arguments of a
+// nominal type. Adds the other aliases that it names there to `seen`, and the
+// new ones to `work`.
+static bool names_recursive_alias(ast_t* type, alias_defs_t* seen,
+  astlist_t** work)
 {
   switch(ast_id(type))
   {
@@ -151,12 +171,12 @@ static bool leads_to_recursive_walk(ast_t* type, astlist_t** seen)
       if(!program_aliases_checked(def) || typealias_is_recursive(def))
         return true;
 
-      if(astlist_find(*seen, def) == NULL)
-      {
-        *seen = astlist_push(*seen, def);
+      size_t index = HASHMAP_UNKNOWN;
 
-        if(leads_to_recursive_walk(ast_childidx(def, 3), seen))
-          return true;
+      if(alias_defs_get(seen, def, &index) == NULL)
+      {
+        alias_defs_put(seen, def);
+        *work = astlist_push(*work, def);
       }
       break;
     }
@@ -175,7 +195,7 @@ static bool leads_to_recursive_walk(ast_t* type, astlist_t** seen)
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
-    if(leads_to_recursive_walk(child, seen))
+    if(names_recursive_alias(child, seen, work))
       return true;
   }
 
@@ -186,9 +206,21 @@ static bool leads_to_recursive_walk(ast_t* type, astlist_t** seen)
 // without going into the type arguments of a nominal type.
 static bool leads_to_recursive_alias(ast_t* type)
 {
-  astlist_t* seen = NULL;
-  bool leads = leads_to_recursive_walk(type, &seen);
-  astlist_free(seen);
+  alias_defs_t seen;
+  alias_defs_init(&seen, 8);
+  astlist_t* work = NULL;
+  bool leads = names_recursive_alias(type, &seen, &work);
+
+  // A chain of aliases can be too long for a function that calls itself.
+  while(!leads && (work != NULL))
+  {
+    ast_t* def;
+    work = astlist_pop(work, &def);
+    leads = names_recursive_alias(ast_childidx(def, 3), &seen, &work);
+  }
+
+  astlist_free(work);
+  alias_defs_destroy(&seen);
   return leads;
 }
 
