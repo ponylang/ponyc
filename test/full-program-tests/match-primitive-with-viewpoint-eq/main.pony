@@ -4,18 +4,18 @@
 class C
 class D
 
-primitive K[A: Any #read]
+primitive K[A: C #read]
   fun eq(that: A->Any ref): Bool => this is that
   fun ne(that: A->Any ref): Bool => not eq(that)
 
 primitive P
-  fun all_cases[A: Any #read](x: (K[A] | D val)): String =>
+  fun all_cases[A: C #read](x: (K[A] | D val)): String =>
     match \exhaustive\ x
     | K[A] => "K"
     | let d: D val => "D"
     end
 
-  fun with_else[A: Any #read](x: (K[A] | D val)): String =>
+  fun with_else[A: C #read](x: (K[A] | D val)): String =>
     match x
     | K[A] => "K"
     else
@@ -24,7 +24,7 @@ primitive P
 
   // The first case doesn't take every K[A], because its element of the tuple can
   // be 2.
-  fun with_other_case[A: Any #read](x: ((K[A] | D val), U8)): String =>
+  fun with_other_case[A: C #read](x: ((K[A] | D val), U8)): String =>
     match \exhaustive\ x
     | (K[A], 1) => "K, 1"
     | (let k: (K[A] | D val), let n: U8) => "other, " + n.string()

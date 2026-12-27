@@ -755,7 +755,7 @@ TEST_F(FlattenTest, ArrowInNominalTypeArgThroughAliasInIftypeOnAliasedSubjectAll
   const char* src =
     "type Ar[X] is Array[X]\n"
     "primitive P\n"
-    "  fun f[A: Any #any*, B: Any #read](a: A, b: B): Any =>\n"
+    "  fun f[A: Any #any*, B: Con #read](a: A, b: B): Any =>\n"
     "    iftype A! <: Ar[B->String ref] box then\n"
     "      {(x: B): None => None}\n"
     "    else\n"
@@ -910,12 +910,13 @@ TEST_F(FlattenTest, ArrowInAliasTypeArgInNominalInDefaultAllowed)
 
 TEST_F(FlattenTest, SubstitutedUnionOriginInAliasDefaultTypeArgAllowed)
 {
-  // The type argument for `Y` makes the viewpoint's left side a union.
+  // The type argument for `Y` makes the viewpoint's left side a union. Its
+  // members are the same type.
   const char* src =
     "class Boxed\n"
     "type D[Y: Any #read, X = Y->String ref] is X\n"
     "class C\n"
-    "  fun f(a: D[(Boxed ref | Boxed val)]): (String ref | String val) => a";
+    "  fun f(a: D[(Boxed val | Boxed val)]): String val => a";
 
   TEST_COMPILE(src);
 }
@@ -1185,7 +1186,7 @@ TEST_F(FlattenTest, AliasCapOnArrowWithTypeParamOnLeftIsAllowed)
 
     "class Foo\n"
 
-    "class C[A]\n"
+    "class C[A: Con #read]\n"
     "  fun f(x: V[A] val) => None";
 
   TEST_COMPILE(src);
@@ -1363,7 +1364,7 @@ TEST_F(FlattenTest, AliasViewpointRightAliasChecksConstraints)
     "type Id[X: Any #any] is X\n"
     "type C[T: Any val] is (T | None)\n"
     "primitive P\n"
-    "  fun f[T: Any #read](x: Id[T]->C[String ref]) => None";
+    "  fun f[T: Con #read](x: Id[T]->C[String ref]) => None";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
@@ -2067,7 +2068,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointRejected)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any #any, B: Any #any]\n"
+    "class C[A: Con #read, B: Any #any]\n"
     "  fun f(x: (A->B)->Foo ref) => None";
 
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 3, 13));
@@ -2082,7 +2083,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgRejected)
     "class Foo\n"
     "class Box2[X]\n"
     "primitive P\n"
-    "  fun test[A: Any #any, B: Any #any, C: Any #any]() =>\n"
+    "  fun test[A: Any #any, B: Con #read, C: Any #any]() =>\n"
     "    iftype A <: Box2[(B->C)->Foo ref] then\n"
     "      None\n"
     "    end";
@@ -2095,7 +2096,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgRejected)
   const char* src =
     "class Foo\n"
     "class Box2[X]\n"
-    "class G[A: Any #any, B: Any #any, C: Any #any]\n"
+    "class G[A: Any #any, B: Con #read, C: Any #any]\n"
     "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] => 1\n"
     "  fun f(): U8 => 0";
 
@@ -2107,7 +2108,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgRejected)
   const char* src =
     "class Foo\n"
     "class Box2[X]\n"
-    "class G[A: Any #any, B: Any #any, C: Any #any]\n"
+    "class G[A: Any #any, B: Con #read, C: Any #any]\n"
     "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] or A <: Foo ref => 1\n"
     "  fun f(): U8 => 0";
 
@@ -2120,7 +2121,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeRejected)
     "class Foo\n"
     "class Box2[X]\n"
     "primitive P\n"
-    "  fun test[A: Any #any, B: Any #any, C: Any #any]() =>\n"
+    "  fun test[A: Any #any, B: Con #read, C: Any #any]() =>\n"
     "    iftype (A, C) <: (Box2[(B->C)->Foo ref], Foo ref) then\n"
     "      None\n"
     "    end";
@@ -2441,7 +2442,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfClassDefault)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, T = Foo box, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read = Foo box, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A]) => None";
 
@@ -2451,9 +2452,9 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfClassDefault)
 TEST_F(FlattenTest, DefaultTypeArgViewpointOfViewpointDefault)
 {
   const char* src =
-    "class C[X: Any #read, A: Any ref, T = X->A, U = T->A]\n"
+    "class C[X: Con #read, A: Con ref, T: Con #read = X->A, U = T->A]\n"
     "primitive P\n"
-    "  fun f[X: Any #read, A: Any ref](x: C[X, A]) => None";
+    "  fun f[X: Con #read, A: Con ref](x: C[X, A]) => None";
 
   TEST_COMPILE(src);
 }
@@ -2462,7 +2463,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArg)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, Foo box]) => None";
 
@@ -2472,22 +2473,23 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArg)
 TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenViewpointTypeArg)
 {
   const char* src =
-    "class C[X: Any #read, A: Any ref, T, U = T->A]\n"
+    "class C[X: Con #read, A: Con ref, T: Con #read, U = T->A]\n"
     "primitive P\n"
-    "  fun f[X: Any #read, A: Any ref](x: C[X, A, X->A]) => None";
+    "  fun f[X: Con #read, A: Con ref](x: C[X, A, X->A]) => None";
 
   TEST_COMPILE(src);
 }
 
-TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenEphemeralClassTypeArg)
+TEST_F(FlattenTest, AliasTypeArgViewpointOfWrittenEphemeralClass)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, T: #any*, B = T->A]\n"
+    "class C[A: Any ref, B]\n"
     "  new create() => None\n"
+    "type View[A: Any ref, T: #any*] is C[A, T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref]() =>\n"
-    "    let c: C[A, Foo iso^] = C[A, Foo iso^]";
+    "    let c: View[A, Foo iso^] = View[A, Foo iso^]";
 
   TEST_COMPILE(src);
 }
@@ -2696,7 +2698,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaParameterRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: (B->C)->A) => None}\n"
     "    end";
@@ -2709,7 +2711,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaBodyRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read](a: A) =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {() => let z: ((B->C)->A | None) = None}\n"
     "    end";
@@ -2723,7 +2725,7 @@ TEST_F(FlattenTest,
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read](a: A) =>\n"
     "    iftype A <: Foo ref then\n"
     "      let o = object fun g(x: (B->C)->A) => None end\n"
     "    end";
@@ -2736,7 +2738,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaResultRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read](a: A) =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {()(a): (B->C)->A => a}\n"
     "    end";
@@ -2749,7 +2751,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeObjectFieldRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read](a: A) =>\n"
     "    iftype A <: Foo ref then\n"
     "      let o = object let x: (B->C)->A = a end\n"
     "    end";
@@ -2762,7 +2764,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTupleRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: ((B->C)->A, None)) => None}\n"
     "    end";
@@ -2775,7 +2777,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeNestedLambdaRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {() => {(x: (B->C)->A) => None}}\n"
     "    end";
@@ -2791,7 +2793,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeUnionRightRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: (B->C)->(A | None)) => None}\n"
     "    end";
@@ -2804,7 +2806,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointNestedInIftypeUnionRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, D: Any #read]() =>\n"
+    "  fun f[A: Any #read, D: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: D->((Foo box->A) | None)) => None}\n"
     "    end";
@@ -2817,7 +2819,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointNestedInIftypeUnionRejected)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read, D: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read, D: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: D->(((B->C)->A) | None)) => None}\n"
     "    end";
@@ -2831,7 +2833,7 @@ TEST_F(FlattenTest,
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, C: Any #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: box->(((B->C)->A) | None)) => None}\n"
     "    end";
@@ -2903,7 +2905,7 @@ TEST_F(FlattenTest, WrittenForbiddenTypeArgInDefaultReportedOnce)
   const char* src =
     "class Foo\n"
     "class Bar\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](c: C[A, Foo box->Bar ref]) => None";
 
@@ -3128,7 +3130,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArgInLambda)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref]() =>\n"
     "    let l = {(c: C[A, Foo box]) => None}";
@@ -3181,7 +3183,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenAliasTypeArg)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, FA]) => None";
 
@@ -3193,7 +3195,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasDefault)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T = FA, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read = FA, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A]) => None";
 
@@ -3204,9 +3206,9 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfViewpoint)
 {
   const char* src =
     "type V[X, Y] is X->Y\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Con ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
-    "  fun f[X: Any #read, A: Any ref](x: C[A, V[X, A]]) => None";
+    "  fun f[X: Con #read, A: Con ref](x: C[A, V[X, A]]) => None";
 
   TEST_COMPILE(src);
 }
@@ -3215,9 +3217,9 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfCapabilityViewpoint)
 {
   const char* src =
     "type AR[Z: Any #any] is box->Z\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Con ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
-    "  fun f[A: Any ref](x: C[A, AR[A]]) => None";
+    "  fun f[A: Con ref](x: C[A, AR[A]]) => None";
 
   TEST_COMPILE(src);
 }
@@ -3227,7 +3229,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfGenericAlias)
   const char* src =
     "class Foo\n"
     "type W[Z] is Z\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, W[Foo box]]) => None";
 
@@ -3239,7 +3241,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInAliasBody)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "type AL[A: Any ref] is C[A, FA]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: AL[A]) => None";
@@ -3253,7 +3255,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInNominalDefault)
     "class Foo\n"
     "type FA is Foo box\n"
     "class Box2[X: Any #any]\n"
-    "class D[A: Any ref, T: Any #read, B: Any #any = Box2[T->A]]\n"
+    "class D[A: Any ref, T: Con #read, B: Any #any = Box2[T->A]]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: D[A, FA]) => None";
 
@@ -3267,7 +3269,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasLeftChangedInPlace)
   const char* src =
     "class Foo\n"
     "type E[Z] is Z\n"
-    "class C[A: Any ref, T, B = E[T]->A]\n"
+    "class C[A: Any ref, T: Con #read, B = E[T]->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, Foo box]) => None";
 
@@ -3279,7 +3281,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfEphemeralAliasLeftChangedInPlace)
   const char* src =
     "class Foo\n"
     "type E[Z] is Z^\n"
-    "class C[A: Any ref, T, B = E[T]->A]\n"
+    "class C[A: Any ref, T: Con #read, B = E[T]->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, Foo box]) => None";
 
@@ -3291,7 +3293,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInTrait)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "trait T1\n"
     "  fun f[A: Any ref](x: C[A, FA]) => None\n"
     "class U1 is T1";
@@ -3304,7 +3306,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInInterface)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "interface I1\n"
     "  fun f[A: Any ref](x: C[A, FA]) => None\n"
     "class U1 is I1";
@@ -3317,7 +3319,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInClass)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "class U1\n"
     "  fun f[A: Any ref](x: C[A, FA]) => None";
 
@@ -3329,7 +3331,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInLambda)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref]() =>\n"
     "    let l = {(c: C[A, FA]) => None}";
@@ -3380,7 +3382,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfUnionRejected)
     "class Foo\n"
     "class Bar\n"
     "type FU is (Foo box | Bar val)\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, FU]) => None";
 
@@ -3393,7 +3395,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfTupleRejected)
     "class Foo\n"
     "class Bar\n"
     "type FT is (Foo box, Bar box)\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, FT]) => None";
 
@@ -3406,7 +3408,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfIntersectionRejected)
     "trait Tr\n"
     "trait Tr2\n"
     "type FI is (Tr box & Tr2 box)\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, FI]) => None";
 
@@ -3419,7 +3421,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArgKeepsViewpoint)
 {
   const char* src =
     "class Foo\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "  let b: B\n"
     "  new create(b': B) => b = consume b'\n"
     "primitive P\n"
@@ -3433,11 +3435,11 @@ TEST_F(FlattenTest,
   DefaultTypeArgViewpointOfWrittenViewpointTypeArgKeepsViewpoint)
 {
   const char* src =
-    "class C[X: Any #read, A: Any ref, T, B = T->A]\n"
+    "class C[X: Con #read, A: Con ref, T: Con #read, B = T->A]\n"
     "  let b: B\n"
     "  new create(b': B) => b = consume b'\n"
     "primitive P\n"
-    "  fun f[X: Any #read, A: Any ref](x: C[X, A, X->A]): A => x.b";
+    "  fun f[X: Con #read, A: Con ref](x: C[X, A, X->A]): A => x.b";
 
   DO(expect_errors_at(src, "function body isn't the result type", 1, 5, 60,
     "expr"));
@@ -3450,7 +3452,7 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasTypeArgKeepsViewpoint)
   const char* src =
     "class Foo\n"
     "type FA is Foo box\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Any ref, T: Con #read, B = T->A]\n"
     "  let b: B\n"
     "  new create(b': B) => b = consume b'\n"
     "primitive P\n"
@@ -3465,11 +3467,11 @@ TEST_F(FlattenTest,
 {
   const char* src =
     "type V[X, Y] is X->Y\n"
-    "class C[A: Any ref, T, B = T->A]\n"
+    "class C[A: Con ref, T: Con #read, B = T->A]\n"
     "  let b: B\n"
     "  new create(b': B) => b = consume b'\n"
     "primitive P\n"
-    "  fun f[X: Any #read, A: Any ref](x: C[A, V[X, A]]): A => x.b";
+    "  fun f[X: Con #read, A: Con ref](x: C[A, V[X, A]]): A => x.b";
 
   DO(expect_errors_at(src, "function body isn't the result type", 1, 6, 60,
     "expr"));
@@ -3497,7 +3499,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Iftype)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: T->T1 ref = C\n"
     "    end";
@@ -3526,8 +3528,8 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_MethodGuard)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any val](x: T->T1 ref) iftype T <: Any ref => None\n"
-    "  fun f[T: Any val](x: T->T1 ref) => None";
+    "  fun f[T: Con val](x: T->T1 ref) iftype T <: Any ref => None\n"
+    "  fun f[T: Con val](x: T->T1 ref) => None";
 
   TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
@@ -3552,7 +3554,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_LambdaBody)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    let k = {(z: String) =>\n"
     "      iftype T <: Any ref then\n"
     "        let g: T->T1 ref = C\n"
@@ -3568,7 +3570,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Aliased)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: T!->T1 ref = C\n"
     "    end";
@@ -3584,7 +3586,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_AliasOfTypeParam)
     "class C is T1\n"
     "type V[T: Any #any] is T\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: V[T]->T1 ref = C\n"
     "    end";
@@ -3599,7 +3601,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrow)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: ref->(T->T1 ref) = C\n"
     "    end";
@@ -3614,7 +3616,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowInUnion)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: this->(T->T1 ref | None) = None\n"
     "    end";
@@ -3630,7 +3632,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowInAlias)
     "class C is T1\n"
     "type V[T: Any #any] is T->T1 ref\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: ref->V[T] = C\n"
     "    end";
@@ -3645,7 +3647,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Tuple)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: T->(T1 ref, T1 val) = (C, C)\n"
     "    end";
@@ -3661,7 +3663,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_TypeArgument)
     "class C is T1\n"
     "class G[A]\n"
     "class X\n"
-    "  fun f[T: Any val](x: T) =>\n"
+    "  fun f[T: Con val](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: ref->G[T->T1 ref] = G[T->T1 ref]\n"
     "    end";
@@ -3677,7 +3679,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowUnderAlias)
     "class C is T1\n"
     "type W[E: Any #any] is E\n"
     "class X\n"
-    "  fun f[T: Any val, Y: Any ref](x: T) =>\n"
+    "  fun f[T: Con val, Y: Con ref](x: T) =>\n"
     "    iftype T <: Any ref then\n"
     "      let g: W[Y]->(T->T1 ref) = C\n"
     "    end";
@@ -3720,7 +3722,7 @@ TEST_F(FlattenTest, ViewpointThroughTypeParamNarrowedToTuple)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Any #any](x: T) =>\n"
+    "  fun f[T: Con #any](x: T) =>\n"
     "    iftype T <: (U8, U8) then\n"
     "      let g: T->T1 ref = C\n"
     "    end";

@@ -1535,7 +1535,7 @@ TEST_F(MatchFallthroughTest, StoppedReachOfLaterCaseMayConflict)
 TEST_F(MatchFallthroughTest, StoppedReachThroughViewpointMayConflict)
 {
   std::string src = std::string(stop_prelude) +
-    "class H[Z: Any #read]\n"
+    "class H[Z: Con #read]\n"
     "  fun f(x: (GrowBare[P1] iso | LoopI iso)) =>\n"
     "    match consume x\n"
     "    | let a: Z->LoopI ref if Steal(a) => None\n"

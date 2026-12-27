@@ -289,8 +289,8 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "function body isn't the result type"},
   star_program_t{"ViewpointFromTheTypeParam",
     "primitive P\n"
-    "  fun f[A: X #send*](x: A->X iso) => None\n",
-    "illegal type for parameter"},
+    "  fun f[A: X #any*](x: A->X iso) => None\n",
+    "A #any* can't be a viewpoint, because it can be a tag"},
   star_program_t{"MatchOnAUnionTypeParam",
     "primitive P\n"
     "  fun f[A: X #any*, B: (A | None)](p: Producer[A]) ? =>\n"
@@ -325,8 +325,8 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "type argument is outside its constraint"},
   star_program_t{"ArrayOfAViewpointFromTheTypeParam",
     "primitive P\n"
-    "  fun f[A: X #send*]() => Array[A->X iso]\n",
-    "type argument is outside its constraint"},
+    "  fun f[A: X #any*]() => Array[A->X iso]\n",
+    "A #any* can't be a viewpoint, because it can be a tag"},
   star_program_t{"ConstrainedByAUnion",
     "primitive P\n"
     "  fun f[A: Foo #send*, B: (A | None)](x: B) => None\n",
@@ -392,16 +392,16 @@ INSTANTIATE_TEST_SUITE_P(Rejected, CapStarTest, testing::Values(
     "can't specify a capability for an alias to a type parameter"},
   star_program_t{"ArrayOfARefSeenFromTheTypeParam",
     "primitive P\n"
-    "  fun f[A: X #send*]() => Array[A->X ref]\n",
-    "type argument is outside its constraint"},
+    "  fun f[A: X #any*]() => Array[A->X ref]\n",
+    "A #any* can't be a viewpoint, because it can be a tag"},
   star_program_t{"ArrayOfATrnSeenFromTheTypeParam",
     "primitive P\n"
     "  fun f[A: X #any*]() => Array[A->X trn]\n",
-    "type argument is outside its constraint"},
+    "A #any* can't be a viewpoint, because it can be a tag"},
   star_program_t{"PointerToARefSeenFromTheTypeParam",
     "primitive P\n"
-    "  fun f[A: X #send*](x: Pointer[A->X ref]) => None\n",
-    "type argument is outside its constraint"},
+    "  fun f[A: X #any*](x: Pointer[A->X ref]) => None\n",
+    "A #any* can't be a viewpoint, because it can be a tag"},
   star_program_t{"MatchOnATraitOfAnAlias",
     "trait T[Z]\n"
     "class C[Q: Any #any*] is T[Q!]\n"
@@ -793,11 +793,11 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
     NULL},
   star_program_t{"ViewpointOfAValFromTheTypeParam",
     "primitive P\n"
-    "  fun f[A: X #send*]() => Array[A->X val]\n",
+    "  fun f[A: X iso]() => Array[A->X val]\n",
     NULL},
   star_program_t{"ViewpointOfAnIsoFromTheAlias",
     "primitive P\n"
-    "  fun f[A: X #send*]() => Array[A!->X iso]\n",
+    "  fun f[A: X trn]() => Array[A!->X iso]\n",
     NULL},
   star_program_t{"RecursionWithAnAliasIsPartial",
     "primitive P\n"
@@ -816,7 +816,7 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
     "  => None\n",
     NULL},
   star_program_t{"TypeParamsSeenFromTheTypeParam",
-    "class K[A: X #send*, B: X val, C: X #share, D: X box, E: X tag]\n"
+    "class K[A: X iso, B: X val, C: X #share, D: X box, E: X tag]\n"
     "  fun f() =>\n"
     "    Array[A->B]\n"
     "    Array[A->C]\n"
@@ -825,7 +825,7 @@ INSTANTIATE_TEST_SUITE_P(Accepted, CapStarTest, testing::Values(
     NULL},
   star_program_t{"ArrayOfARefSeenFromTheAlias",
     "primitive P\n"
-    "  fun f[A: X #send*]() => Array[A!->X ref]\n",
+    "  fun f[A: X trn]() => Array[A!->X ref]\n",
     NULL},
   star_program_t{"TraitNarrowedToAnEphemeral",
     "primitive P\n"

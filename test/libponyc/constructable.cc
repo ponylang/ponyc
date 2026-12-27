@@ -1030,9 +1030,9 @@ TEST_F(ConstructableTest, OverrideIsAcceptedWhereSuperLeavesOneViewpoint)
 }
 
 
-TEST_F(ConstructableTest, OverrideIsRejectedWhereAnOriginCanBeAUnion)
+TEST_F(ConstructableTest, OverrideWithAnOriginThatIsOneType)
 {
-  // X can be (C ref | C val), and then so is X->C ref.
+  // X has one capability, so X->C ref is one type.
   const char* src =
     "class C\n"
     "  new create() => None\n"
@@ -1040,14 +1040,12 @@ TEST_F(ConstructableTest, OverrideIsRejectedWhereAnOriginCanBeAUnion)
     "  fun f[A: Z]()\n"
     "class D\n"
     "  fun f[A: C #read]() => A.create()\n"
-    "class W[X: Any #read]\n"
+    "class W[X: Con #read]\n"
     "  fun h(d: D): I[X->C ref] => d\n"
     MAIN
     "    None\n";
 
-  DO(test_expected_error_with_frame(src, "ir",
-    "function body isn't the result type",
-    OVERRIDE_DISAGREES("C #read")));
+  TEST_COMPILE(src);
 }
 
 
@@ -1415,15 +1413,13 @@ TEST_F(ConstructableTest, RedundantUnionOfConstructableParamIsConcrete)
 
 TEST_F(ConstructableTest, RedundantUnionConstraintIsOneTypeOtherwise)
 {
-  // Literal inference, field access and named arguments use the member that is
-  // left, also when the union is in a guard.
+  // Literal inference and named arguments use the member that is left, also
+  // when the union is in a guard.
   const char* src =
     "class val C\n"
-    "  let x: U8 = 3\n"
     "  new val create() => None\n"
     "  fun f(a: U8, b: U8): U8 => a\n"
     "class D[A: (C val | C val)]\n"
-    "  fun field(a: A): U8 => a.x\n"
     "  fun named(a: A): U8 => a.f(where b = 1, a = 2)\n"
     "class L[A: (U8 | U8)]\n"
     "  fun lit(): A => 3\n"
@@ -1433,7 +1429,6 @@ TEST_F(ConstructableTest, RedundantUnionConstraintIsOneTypeOtherwise)
     "    let y: A = 1\n"
     "    x + 1\n"
     MAIN
-    "    D[C].field(C)\n"
     "    D[C].named(C)\n"
     "    L[U8].lit()\n"
     "    P.k[U8](4)\n";

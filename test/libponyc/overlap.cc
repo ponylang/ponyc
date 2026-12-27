@@ -1426,11 +1426,11 @@ TEST_F(OverlapTest, OccursUnderTypeArgument)
     "class Pair[X, Y]\n"
 
     "interface Test\n"
-    "  fun z[A: Any #read, B: Any #read](box_a: Box[A],\n"
+    "  fun z[A: Any #read, B: Con #read](box_a: Box[A],\n"
     "    box_tree: Box[(None | Array[A])],\n"
     "    box_tree2: Box[Array[(None | A)]], box_iface: Box[WrapI[A]],\n"
-    "    box_origin: Box[A->String box],\n"
-    "    box_origin_tuple: Box[(A->String box, U8)], box_rhs: Box[B->A],\n"
+    "    box_b: Box[B], box_origin: Box[B->String box],\n"
+    "    box_origin_array: Box[Array[B->String box]], box_rhs: Box[B->A],\n"
     "    box_wrap_tuple: Box[(Wrap[A], U8)], box_wrap: Box[Wrap[A]],\n"
     "    box_sibling: Box[Pair[A, (A | U8)]])";
 
@@ -1439,11 +1439,11 @@ TEST_F(OverlapTest, OccursUnderTypeArgument)
   OVERLAP_BOTH(MAYBE, "box_a", "box_tree");
   OVERLAP_BOTH(MAYBE, "box_a", "box_tree2");
   OVERLAP_BOTH(MAYBE, "box_a", "box_iface");
-  OVERLAP_BOTH(MAYBE, "box_a", "box_origin");
+  OVERLAP_BOTH(MAYBE, "box_b", "box_origin");
 
-  // An arrow counts as its right side even inside a tuple: the occurrence of
-  // A on the left of the arrow isn't one the occurs check counts.
-  OVERLAP_BOTH(MAYBE, "box_a", "box_origin_tuple");
+  // The occurs check looks only at the right side of an arrow, also inside a
+  // type argument, so it doesn't count the B on the left.
+  OVERLAP_BOTH(MAYBE, "box_b", "box_origin_array");
   OVERLAP_BOTH(MAYBE, "box_a", "box_rhs");
   OVERLAP_BOTH(MAYBE, "box_a", "box_wrap_tuple");
   OVERLAP_BOTH(MAYBE, "box_a", "box_wrap");
@@ -1687,7 +1687,7 @@ TEST_F(OverlapTest, CapabilitiesInTypeArgumentsThatCanBeTheSame)
     "class Pair[X, Y]\n"
 
     "interface Test\n"
-    "  fun z[A, B: Any #read](u8_iso: Pair[U8, String iso],\n"
+    "  fun z[A, B: Con #read](u8_iso: Pair[U8, String iso],\n"
     "    iso_aliased: Pair[A, String iso!], u8_tag: Pair[U8, String tag],\n"
     "    view: Pair[A, B->String ref], u8_val: Pair[U8, String val],\n"
     "    param: Pair[A, B])";
@@ -1765,7 +1765,7 @@ TEST_F(OverlapTest, CapabilitiesOfViewsInTypeArguments)
     "class Pair[X, Y]\n"
 
     "interface Test\n"
-    "  fun z[A, B: Any #read](\n"
+    "  fun z[A, B: Con #read](\n"
     "    this_ref: Pair[A, this->Inner ref],\n"
     "    this_iso: Pair[A, this->Inner iso],\n"
     "    this_val: Pair[A, this->Inner val],\n"

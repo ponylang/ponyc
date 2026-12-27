@@ -1,5 +1,7 @@
 #include "flatten.h"
 #include "sugar.h"
+#include "../ast/printbuf.h"
+#include "../ast/stringtab.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -12,6 +14,7 @@
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <string.h>
 
 // The name of a type parameter whose capability has a recorded change, in a
 // position of `type` that gives a value's or a type argument's capability, or
@@ -521,6 +524,487 @@ static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
   return true;
 }
 
+// Whether the viewpoint origin `type` is always one concrete type, or only
+// changes the capability of what is read through it. If a type parameter in it
+// isn't constructable, that's `*param`.
+static bool origin_is_concrete(ast_t* type, ast_t** param, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_THISTYPE:
+      return true;
+
+    case TK_NOMINAL:
+      return is_concrete(type);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(is_constructable(def))
+        return true;
+
+      *param = def;
+      return false;
+    }
+
+    case TK_ARROW:
+      // The left side is a viewpoint too, so it has its own check.
+      return origin_is_concrete(ast_childidx(type, 1), param, opt);
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!origin_is_concrete(child, param, opt))
+          return false;
+      }
+
+      return admits_only_concrete(type, opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold_defer_arrows(type);
+      bool ok = (unfolded != NULL) && origin_is_concrete(unfolded, param, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Whether something can be read through every value of the viewpoint origin
+// `type`.
+static bool origin_is_readable(ast_t* type, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_THISTYPE:
+      return true;
+
+    case TK_TAG:
+      return false;
+
+    default: {}
+  }
+
+  if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt))
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    // An `iso!` is a tag.
+    cap_aliasing(&caps[i], &ephs[i]);
+
+    if(caps[i] == TK_TAG)
+      return false;
+  }
+
+  return true;
+}
+
+// Check that `origin` can be a viewpoint. Errors are at `at`.
+static bool check_origin(pass_opt_t* opt, ast_t* origin, ast_t* at)
+{
+  ast_t* param = NULL;
+
+  if(!origin_is_concrete(origin, &param, opt))
+  {
+    if(ast_id(origin) == TK_TYPEPARAMREF)
+      ast_error(opt->check.errors, at,
+        "type parameter '%s' can't be a viewpoint, because it isn't always one "
+        "concrete type", ast_name(ast_child(origin)));
+    else
+      ast_error(opt->check.errors, at,
+        "%s can't be a viewpoint, because it isn't always one concrete type",
+        ast_print_type(origin, opt->strtab));
+
+    if(param != NULL)
+      explain_not_constructable(param, opt);
+
+    return false;
+  }
+
+  if(!origin_is_readable(origin, opt))
+  {
+    ast_error(opt->check.errors, at,
+      "%s can't be a viewpoint, because it can be a tag, and nothing can be "
+      "read through a tag", ast_print_type(origin, opt->strtab));
+    return false;
+  }
+
+  return true;
+}
+
+// Check a type parameter that a program wrote as a viewpoint, directly or
+// through an alias. The type parameters of an alias are checked where the alias
+// is used.
+static bool check_written_origin(pass_opt_t* opt, ast_t* origin)
+{
+  if(typealias_param_in(origin))
+    return true;
+
+  // A type parameter has an invalid constraint, which flatten reports.
+  if(!viewpoint_typeparams_have_caps(origin))
+    return false;
+
+  return check_origin(opt, origin, origin);
+}
+
+// Whether `type` has a viewpoint in it, or an alias that can have one.
+static bool can_have_viewpoint(ast_t* type)
+{
+  if((ast_id(type) == TK_ARROW) || (ast_id(type) == TK_TYPEALIASREF))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(can_have_viewpoint(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether a type argument for the alias `def` might be in the left side of a
+// viewpoint, in the alias's body or its type parameters. This can be true when
+// none is.
+static bool alias_has_origin_param(ast_t* def)
+{
+  ast_t* params = ast_childidx(def, 1);
+
+  if(can_have_viewpoint(params))
+    return true;
+
+  size_t count = ast_childcount(params);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(alias_paths_with(typealias_param_paths(def, i),
+      ALIAS_PATH_ARROW_LEFT) != 0)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` is in a type argument that comes from an alias's default.
+static bool in_alias_default(ast_t* type)
+{
+  for(ast_t* parent = ast_parent(type); parent != NULL;
+    type = parent, parent = ast_parent(type))
+  {
+    if((ast_id(parent) == TK_TYPEARGS) &&
+      (ast_id(ast_parent(parent)) == TK_TYPEALIASREF) &&
+      ast_checkflag(type, AST_FLAG_DEFAULT_TYPEARG))
+      return true;
+  }
+
+  return false;
+}
+
+// Check that the left side of `arrow` is something a program can write there.
+static bool check_left_side(pass_opt_t* opt, ast_t* arrow)
+{
+  if(viewpoint_left_side_ok(arrow))
+    return true;
+
+  ast_t* left = ast_child(arrow);
+
+  // An alias's default put this tuple here. check_alias_viewpoints_in reports it
+  // at the use of the alias.
+  if((ast_id(left) == TK_TUPLETYPE) && in_alias_default(arrow))
+    return true;
+
+  if(ast_id(left) == TK_TAG)
+  {
+    ast_error(opt->check.errors, left,
+      "a tag can't be a viewpoint, because nothing can be read through it");
+    return false;
+  }
+
+  // An arrow's position is that of its `->`.
+  while(ast_id(left) == TK_ARROW)
+    left = ast_child(left);
+
+  ast_error(opt->check.errors, left,
+    "only 'this', refcaps, and type parameters can be viewpoints");
+  return false;
+}
+
+// A reference to an alias that a check of viewpoints still has to look at.
+typedef struct origin_work_t
+{
+  ast_t* ref;
+  bool in_constraint;
+  struct origin_work_t* next;
+} origin_work_t;
+
+// One check of the viewpoints in an alias.
+typedef struct origin_check_t
+{
+  // The reference that the program wrote. Errors are here.
+  ast_t* at;
+
+  // The references that are found already, as a type and as a constraint.
+  alias_memo_t* types;
+  alias_memo_t* constraints;
+
+  // What origin_key gives for the references that are found already in a
+  // constraint or a default type argument.
+  strlist_t* keys;
+
+  // The references that are found but not looked at.
+  origin_work_t* work;
+} origin_check_t;
+
+// Add what makes the type argument `type` a viewpoint or not: its class or type
+// parameter, and the capabilities that it can have.
+static void add_origin_key(printbuf_t* key, ast_t* type, pass_opt_t* opt)
+{
+  ast_t* param = NULL;
+
+  // This can't be a viewpoint, and neither can a type that it's a part of,
+  // except as a type argument.
+  if(!origin_is_concrete(type, &param, opt))
+  {
+    printbuf(key, "-,");
+    return;
+  }
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  uint32_t set = 0;
+
+  if(viewpoint_narrowed_caps(type, caps, ephs, &count, opt))
+  {
+    for(int i = 0; i < count; i++)
+    {
+      pony_assert((caps[i] >= TK_ISO) && (caps[i] <= TK_TAG));
+      uint32_t eph = (ephs[i] == TK_NONE) ? 0 :
+        ((ephs[i] == TK_EPHEMERAL) ? 1 : 2);
+      set |= (uint32_t)1 << (((uint32_t)(caps[i] - TK_ISO) * 3) + eph);
+    }
+  }
+
+  ast_t* unfolded = NULL;
+
+  while((ast_id(type) != TK_NOMINAL) && (ast_id(type) != TK_TYPEPARAMREF))
+  {
+    switch(ast_id(type))
+    {
+      case TK_ARROW:
+        type = ast_childidx(type, 1);
+        break;
+
+      case TK_UNIONTYPE:
+        // Each member is the same class.
+        type = ast_child(type);
+        break;
+
+      default:
+      {
+        pony_assert(ast_id(type) == TK_TYPEALIASREF);
+        ast_t* next = typealias_unfold_defer_arrows(type);
+        ast_free_unattached(unfolded);
+        unfolded = next;
+        type = next;
+        break;
+      }
+    }
+  }
+
+  printbuf(key, "%p %x,", ast_data(type), set);
+  ast_free_unattached(unfolded);
+}
+
+// A string that is the same for two references to an alias if their type
+// arguments differ only in the type arguments of a class. Those can't be
+// viewpoints themselves.
+static const char* origin_key(ast_t* ref, bool in_constraint, pass_opt_t* opt)
+{
+  printbuf_t* key = printbuf_new();
+  printbuf(key, "%d %p,", in_constraint, ast_data(ref));
+
+  for(ast_t* arg = ast_child(ast_childidx(ref, 1)); arg != NULL;
+    arg = ast_sibling(arg))
+    add_origin_key(key, arg, opt);
+
+  const char* result = stringtab(opt->strtab, key->m);
+  printbuf_free(key);
+  return result;
+}
+
+// Look at `ref` later, unless none of its type arguments can be the left side
+// of a viewpoint or the check has found it before. `can_grow` is whether it's
+// in a constraint or a default type argument. Takes `ref`.
+static void add_alias_origins(pass_opt_t* opt, ast_t* ref, bool in_constraint,
+  bool can_grow, origin_check_t* check)
+{
+  alias_memo_t** found = in_constraint ? &check->constraints : &check->types;
+  const void* ignored;
+
+  // The type parameters of an alias around `ref` don't have their types yet.
+  if(!alias_has_origin_param((ast_t*)ast_data(ref)) ||
+    typealias_param_in(ast_childidx(ref, 1)) ||
+    alias_memo_get(*found, ref, &ignored))
+  {
+    ast_free_unattached(ref);
+    return;
+  }
+
+  // An alias body can't give larger type arguments each time, because that's an
+  // error before this pass. A constraint can, and then `found` never has the
+  // next reference.
+  if(can_grow)
+  {
+    const char* key = origin_key(ref, in_constraint, opt);
+
+    if(strlist_find(check->keys, key) != NULL)
+    {
+      ast_free_unattached(ref);
+      return;
+    }
+
+    check->keys = strlist_push(check->keys, key);
+  }
+
+  alias_memo_add(found, ref, NULL);
+  origin_work_t* work = POOL_ALLOC(origin_work_t);
+  work->ref = ref;
+  work->in_constraint = in_constraint;
+  work->next = check->work;
+  check->work = work;
+}
+
+// Check the viewpoints in `type`, a part of the definition of the alias that
+// `work` names, with the type arguments there. A viewpoint that is itself a
+// constraint is an error whatever its left side is, so with `in_constraint`,
+// this only checks those in type arguments. `can_grow` is the one of
+// add_alias_origins.
+static bool check_origins_in(pass_opt_t* opt, ast_t* type, origin_work_t* work,
+  bool in_constraint, bool can_grow, origin_check_t* check)
+{
+  ast_t* params = ast_childidx((ast_t*)ast_data(work->ref), 1);
+  ast_t* args = ast_childidx(work->ref, 1);
+
+  if(!in_constraint && (ast_id(type) == TK_ARROW) &&
+    typealias_param_in(ast_child(type)))
+  {
+    ast_t* origin = reify(ast_child(type), params, args, opt, true);
+    // A constraint without a capability is an error by itself.
+    bool ok = !viewpoint_typeparams_have_caps(origin) ||
+      check_origin(opt, origin, check->at);
+    ast_free_unattached(origin);
+
+    if(!ok)
+    {
+      ast_error_continue(opt->check.errors, type,
+        "the alias uses it as a viewpoint here");
+      return false;
+    }
+  }
+
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    alias_has_origin_param((ast_t*)ast_data(type)))
+    add_alias_origins(opt, reify(type, params, args, opt, true), in_constraint,
+      can_grow, check);
+
+  if(ast_id(type) == TK_TYPEARGS)
+    in_constraint = false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!check_origins_in(opt, child, work, in_constraint, can_grow, check))
+      return false;
+  }
+
+  return true;
+}
+
+// Check the viewpoints in the definition of the alias that `work` names. Adds
+// the aliases in it to `check`.
+static bool check_alias_origins(pass_opt_t* opt, origin_work_t* work,
+  origin_check_t* check)
+{
+  ast_t* def = (ast_t*)ast_data(work->ref);
+  ast_t* param = ast_child(ast_childidx(def, 1));
+  ast_t* arg = ast_child(ast_childidx(work->ref, 1));
+
+  while((param != NULL) && (arg != NULL))
+  {
+    AST_GET_CHILDREN(param, id, constraint, default_type);
+
+    if(!check_origins_in(opt, constraint, work, true, true, check))
+      return false;
+
+    if(ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG) &&
+      !check_origins_in(opt, default_type, work, false, true, check))
+      return false;
+
+    param = ast_sibling(param);
+    arg = ast_sibling(arg);
+  }
+
+  return check_origins_in(opt, typealias_body(def), work, work->in_constraint,
+    false, check);
+}
+
+// Check the viewpoints that the type arguments of `ref`, a reference to an
+// alias, are the left side of once the alias is expanded.
+static bool check_alias_viewpoints_in(pass_opt_t* opt, ast_t* ref,
+  bool in_constraint)
+{
+  if(!alias_has_origin_param((ast_t*)ast_data(ref)))
+    return true;
+
+  origin_check_t check;
+  memset(&check, 0, sizeof(check));
+  check.at = ref;
+  add_alias_origins(opt, ast_dup(ref), in_constraint, false, &check);
+  bool ok = true;
+
+  while(check.work != NULL)
+  {
+    origin_work_t* work = check.work;
+    check.work = work->next;
+    ok = ok && check_alias_origins(opt, work, &check);
+    ast_free_unattached(work->ref);
+    POOL_FREE(origin_work_t, work);
+  }
+
+  strlist_free(check.keys);
+  alias_memo_free(check.types);
+  alias_memo_free(check.constraints);
+  return ok;
+}
+
+bool check_alias_viewpoints(pass_opt_t* opt, ast_t* ref)
+{
+  return check_alias_viewpoints_in(opt, ref, false);
+}
+
 // Report a capability that isn't allowed on the type alias reference `ast`, or
 // in the alias's definition. `in_constraint` is whether `ast` is in a
 // constraint or a condition, `in_iftype` whether that's the condition of an
@@ -530,6 +1014,10 @@ static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
 {
   ast_t* typeargs = ast_childidx(ast, 1);
   ast_t* cap = ast_childidx(ast, 2);
+
+  if(!ast_checkflag(ast, AST_FLAG_SYNTHESIZED) &&
+    !check_alias_viewpoints_in(opt, ast, in_constraint))
+    return AST_ERROR;
 
   // An alias body names only the alias's own type parameters, so in a
   // constraint only type arguments with a type parameter need checking.
@@ -1551,17 +2039,26 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
       !viewpoint_arrow_eph_val_shadow(*astp));
 #endif
 
+  // Flattening the left side can leave a type that can't be a viewpoint. If the
+  // left side was already wrong as written, pre_pass_flatten has reported it.
   if(!viewpoint_left_side_ok(*astp))
   {
-    ast_error(opt->check.errors, left,
-      "only 'this', refcaps, and type parameters can be viewpoints");
+    if(errors_get_count(opt->check.errors) == 0)
+      check_left_side(opt, *astp);
+
     return AST_ERROR;
   }
+
+  bool in_constraint = in_constraint_viewpoint(*astp);
+
+  if(!in_constraint && ast_arrow_has_unbuilt_left(*astp) &&
+    !check_written_origin(opt, left))
+    return AST_ERROR;
 
   // Keep arrows inside an enclosing arrow's RHS or a type alias until the
   // outermost arrow adapts them top-down or alias unfolding reduces them. Keep
   // an arrow in a constraint for check_forbidden_constraint to report.
-  if(in_enclosing_arrow_or_alias(*astp) || in_constraint_viewpoint(*astp))
+  if(in_enclosing_arrow_or_alias(*astp) || in_constraint)
     return AST_OK;
 
   // A type parameter in the arrow has an invalid constraint. Flatten reports
@@ -1693,6 +2190,12 @@ ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options)
   // parameters can name the narrowings, so finish those first.
   switch(ast_id(ast))
   {
+    case TK_ARROW:
+      // Reducing a viewpoint in the left side can leave a type parameter there,
+      // so check what the program wrote.
+      ok = check_left_side(options, ast);
+      break;
+
     case TK_IFTYPE:
       ok = finish_narrowings(options, ast, NULL);
       break;

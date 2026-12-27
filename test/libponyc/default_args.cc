@@ -478,6 +478,7 @@ TEST_F(DefaultArgsTest, ConstraintThatUsesThisDoesNotRuleOutAMember)
     std::string src =
       "class Z\n"
       "interface I1\n"
+      "  new tag create()\n"
       "  fun box n[B: Array[this->Z ref] #read](x: U8 = 1): U8\n"
       "interface I2\n"
       "  fun box n[B: Any #any](x: U8): (U8 | None)\n"

@@ -27,7 +27,7 @@ primitive P
     match x | let y: T[C iso] ref => true else false end
 
   // A val->C iso^ and a val->C iso are both a C val.
-  fun viewed[A: Any #read](x: (G[A->C iso^] ref | None)): Bool =>
+  fun viewed[A: D #read](x: (G[A->C iso^] ref | None)): Bool =>
     match x | let y: G[A->C iso] ref => true else false end
 
   // An H[D box] is an I[C iso], and a box->D ref is a D box.

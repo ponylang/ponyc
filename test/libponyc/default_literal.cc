@@ -104,7 +104,7 @@ TEST_F(DefaultLiteralTest, DefaultTypeArgViewpointOfClassTypeInLambda)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "class Foo\n"
-    "class C2[X, Y = X->Foo ref]\n",
+    "class C2[X: Con #read, Y = X->Foo ref]\n",
     "  fun f() =>\n"
     "    let l = {(x: C2[Foo]) => None}\n");
 }
@@ -113,7 +113,7 @@ TEST_F(DefaultLiteralTest, DefaultTypeArgViewpointOfLambdaTypeInLambda)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "class Foo\n"
-    "class C2[X, Y = X->Foo ref]\n",
+    "class C2[X, Y = box->X]\n",
     "  fun f() =>\n"
     "    let l = {(x: C2[{()}]) => None}\n");
 }
@@ -124,7 +124,7 @@ TEST_F(DefaultLiteralTest, DefaultTypeArgOverViewpointInObjectField)
   TEST_COMPILE_IN_DEFAULTS(
     "class G[X]\n"
     "class C2[X, Y = G[box->X]]\n",
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    let o = object\n"
     "      let z: (C2[G[B->A]] | None) = None\n"
     "    end\n");
@@ -133,7 +133,7 @@ TEST_F(DefaultLiteralTest, DefaultTypeArgOverViewpointInObjectField)
 TEST_F(DefaultLiteralTest, DefaultTypeArgViewpointOfUnionRejected)
 {
   TEST_ERROR_IN_DEFAULTS(
-    "class C2[X, Y = X->X]\n",
+    "class C2[X: Con #read, Y = X->X]\n",
     "  fun f[A: Any #read]() =>\n"
     "    let l = {(x: C2[(A | None)]) => None}\n",
     "only 'this', refcaps, and type parameters can be viewpoints");
@@ -143,10 +143,11 @@ TEST_F(DefaultLiteralTest, DefaultTypeArgViewpointOfAliasOfUnionRejected)
 {
   TEST_ERROR_IN_DEFAULTS(
     "type View[X] is box->X\n"
-    "class C2[X, T = View[X], Y = T->X]\n",
-    "  fun f[A: Any #read]() =>\n"
+    "class C2[X, T: Con #read = View[X], Y = T->X]\n",
+    "  fun f[A: Con #read]() =>\n"
     "    let l = {(x: C2[(A | None)]) => None}\n",
-    "only 'this', refcaps, and type parameters can be viewpoints");
+    "a constructable constraint can only be fulfilled by a concrete type "
+    "argument");
 }
 
 TEST_F(DefaultLiteralTest, AliasOfViewpointInLambdaResult)
@@ -234,8 +235,8 @@ TEST_F(DefaultLiteralTest,
     "class Foo\n"
     "trait val Bar\n"
     "trait val G[X]\n"
-    "class D[X, Y = X->Foo ref]\n",
-    "  fun f[A: Any val](a: A) =>\n"
+    "class D[X, Y = box->X]\n",
+    "  fun f[A: Con val](a: A) =>\n"
     "    iftype A <: Bar val then\n"
     "      let l = {() => iftype A <: G[D[{(A)} val]] val then None end}\n"
     "    end\n");
@@ -333,7 +334,7 @@ TEST_F(DefaultLiteralTest, InheritedLiteralOwnTypeParamViewpointOverUnion)
     "class K[X]\n",
     "  fun f() =>\n"
     "    let o = object\n"
-    "      fun g[Q: Any #read](x: K[Q->(Foo ref | None)]) => None\n"
+    "      fun g[Q: Con #read](x: K[Q->(Foo ref | None)]) => None\n"
     "    end\n");
 }
 
@@ -342,7 +343,7 @@ TEST_F(DefaultLiteralTest, InheritedLiteralViewpointOverUnion)
   TEST_COMPILE_IN_DEFAULTS(
     "class Foo\n"
     "class K[X]\n",
-    "  fun f[A: Any #read]() =>\n"
+    "  fun f[A: Con #read]() =>\n"
     "    let l = {(x: K[A->(Foo ref | None)]) => None}\n");
 }
 
@@ -486,7 +487,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithViewpointDefaultTypeArgAccepted)
 {
   const char* src =
     "class Foo\n"
-    "class G[X, Y = X->Foo ref]\n"
+    "class G[X: Con #read, Y = X->Foo ref]\n"
     "trait A\n"
     "  fun f(x: Any val = {(y: G[Foo]) => None} val)\n"
     "trait B\n"
@@ -514,7 +515,7 @@ TEST_F(DefaultLiteralTest,
 {
   const char* src =
     "class Foo\n"
-    "class G[X, Y = X->Foo ref]\n"
+    "class G[X, Y = box->X]\n"
     "trait A\n"
     "  fun f(x: Any val = {(y: G[{()}]) => None} val)\n"
     "trait B\n"
@@ -865,7 +866,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultNamesTypeParamBoundedByTraitsAccepted)
   {
     "{(y: D) => None} val",
     "{(y: Array[D]) => None} val",
-    "{(y: D->Array[U8]) => None} val",
+    "{(y: box->D) => None} val",
     "{() => iftype D <: U8 then None end} val",
     "object val fun g(y: (D | None)) => None end"
   };
@@ -908,10 +909,10 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithViewpointOfOwnTypeParamAccepted)
 {
   const char* src =
     "class Foo\n"
-    "trait T[A: Any #read]\n"
-    "  fun f[D: Any #read](x: Any val = {(y: A->(D | None)) => None} val) =>\n"
+    "trait T[A: Con #read]\n"
+    "  fun f[D: Con #read](x: Any val = {(y: A->(D | None)) => None} val) =>\n"
     "    None\n"
-    "trait M[A: Any #read] is T[A]\n"
+    "trait M[A: Con #read] is T[A]\n"
     "class C is (T[Foo ref] & M[Foo ref])";
 
   DO(check_traits_and_interfaces(src));
@@ -1132,7 +1133,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithNestedUnresolvedTypeArgAccepted)
       "class Foo\n"
       "class H[X]\n"
       "type Al[X] is H[X]\n"
-      "class G[X, Y = X->Foo ref]\n"
+      "class G[X: Con #read, Y = X->Foo ref]\n"
       "trait A\n"
       "  fun f(x: Any val = {(y: G[") + nested + "]) => None} val)\n"
       "trait B\n"
@@ -1163,7 +1164,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithBareTypeArgRejected)
 {
   const char* src =
     "class Foo\n"
-    "class G[X, Y = X->Foo ref]\n"
+    "class G[X: Con #read, Y = X->Foo ref]\n"
     "trait A\n"
     "  fun f(x: Any val = {(y: G[@{()}]) => None} val)";
 
@@ -1182,14 +1183,14 @@ TEST_F(DefaultLiteralTest, CallsOfMethodWithLiteralDefault)
     {"class G[X, Y = X^]\n", "{(y: G[{()}]) => None} val"},
     {"class H[X: #any*]\nclass G[X, Y = H[X^]]\n",
       "{(y: G[{()}]) => None} val"},
-    {"class G[X, Y = X->Foo ref]\n", "{(y: G[{()}]) => None} val"},
+    {"class G[X, Y = trn->X]\n", "{(y: G[{()}]) => None} val"},
     {"class G[X, Y = box->X]\n",
       "object val let z: (G[{()}] val | None) = None end"},
     // A viewpoint that is written in the literal.
     {"class G[X]\n", "{(y: G[box->{()}]) => None} val"},
-    {"", "{[Q: Any #read](y: Q->Foo ref) => None} val"},
-    {"", "{[Q: Any #read](y: Q->(Foo ref | None)) => None} val"},
-    {"", "object val fun g[Q: Any #read](y: Q->Foo ref) => None end"},
+    {"", "{[Q: Con #read](y: Q->Foo ref) => None} val"},
+    {"", "{[Q: Con #read](y: Q->(Foo ref | None)) => None} val"},
+    {"", "object val fun g[Q: Con #read](y: Q->Foo ref) => None end"},
     // The lambda type is a member of a union or a tuple.
     {"class G[X, Y = box->X]\n", "{(y: G[({()}, U8)]) => None} val"},
     {"class G[X, Y = box->X]\n", "{(y: G[({()} | None)]) => None} val"},
@@ -1258,7 +1259,7 @@ TEST_F(DefaultLiteralTest, CallsOfGenericMethodWithLiteralDefault)
         TearDown();
         SetUp();
         std::string src = std::string("class Foo\n") + kind + " T1\n"
-          "  fun f[A: Any #read](x: Any val = " + literal + "): U8 => 0\n"
+          "  fun f[A: Con #read](x: Any val = " + literal + "): U8 => 0\n"
           "class U1 is T1\n"
           "  new create() => None\n"
           "primitive P\n"
@@ -1283,7 +1284,7 @@ TEST_F(DefaultLiteralTest, CallBeforeDeclarationWithLiteralDefault)
       "class Foo\n"
       "actor Main\n"
       "  new create(env: Env) => Z.f(None)\n") + type +
-      "  fun f(x: Any val = {[Q: Any #read](y: Q->Foo ref) => None} val) =>\n"
+      "  fun f(x: Any val = {[Q: Con #read](y: Q->Foo ref) => None} val) =>\n"
       "    None\n";
     SCOPED_TRACE(src);
     DO(test_compile(src.c_str(), "ir"));

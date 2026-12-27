@@ -529,20 +529,20 @@ TEST_F(CapSeriesTest, ObjectLiteralCaptureKeepsConversion)
 TEST_F(CapSeriesTest, ViewOfUnionConstraintIsTheUnionOfViews)
 {
   const char* methods[] = {
-    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): V->(A | None) => y\n",
-    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (None | V->A) => y\n",
-    "  fun f[V: Any #read, U: (A ref | B ref)](y: V->U): (V->A | V->B) => y\n",
-    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (V->A | B | None) =>\n"
+    "  fun f[V: Con #read, U: (A ref | None)](y: V->U): V->(A | None) => y\n",
+    "  fun f[V: Con #read, U: (A ref | None)](y: V->U): (None | V->A) => y\n",
+    "  fun f[V: Con #read, U: (A ref | B ref)](y: V->U): (V->A | V->B) => y\n",
+    "  fun f[V: Con #read, U: (A ref | None)](y: V->U): (V->A | B | None) =>\n"
     "    y\n",
 
     // Other capabilities and more members
-    "  fun f[V: Any #read, U: (A iso | None)](y: V->U): (V->A iso | None) =>\n"
+    "  fun f[V: Con #read, U: (A iso | None)](y: V->U): (V->A iso | None) =>\n"
     "    y\n",
-    "  fun f[V: Any #read, U: (A trn | None)](y: V->U): (V->A trn | None) =>\n"
+    "  fun f[V: Con #read, U: (A trn | None)](y: V->U): (V->A trn | None) =>\n"
     "    y\n",
-    "  fun f[V: Any #read, U: (A box | None)](y: V->U): (V->A box | None) =>\n"
+    "  fun f[V: Con #read, U: (A box | None)](y: V->U): (V->A box | None) =>\n"
     "    y\n",
-    "  fun f[V: Any #read, U: (A ref | B box | None)](y: V->U)\n"
+    "  fun f[V: Con #read, U: (A ref | B box | None)](y: V->U)\n"
     "    : (V->A | V->B box | None)\n"
     "  =>\n"
     "    y\n",
@@ -551,8 +551,8 @@ TEST_F(CapSeriesTest, ViewOfUnionConstraintIsTheUnionOfViews)
     "  fun f[U: (A ref | None)](y: this->U): (this->A | None) => y\n",
 
     // The constraint names the union.
-    "  fun f[V: Any #read, U: Either](y: V->U): (V->A | None) => y\n",
-    "  fun f[V: Any #read, T: (A ref | None), U: T](y: V->U)\n"
+    "  fun f[V: Con #read, U: Either](y: V->U): (V->A | None) => y\n",
+    "  fun f[V: Con #read, T: (A ref | None), U: T](y: V->U)\n"
     "    : (V->A | None)\n"
     "  =>\n"
     "    y\n",
@@ -560,7 +560,7 @@ TEST_F(CapSeriesTest, ViewOfUnionConstraintIsTheUnionOfViews)
     // U itself is in the union.
     "  fun f[U: (A box | None)](y: this->U): (U | B box) => y\n",
     "  fun f[U: (A box | None)](y: box->U): (U | B box) => y\n",
-    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (V->U | B) => y\n",
+    "  fun f[V: Con #read, U: (A ref | None)](y: V->U): (V->U | B) => y\n",
 
     // The capability that the constraint or the iftype allows rules out a
     // member.
@@ -573,22 +573,22 @@ TEST_F(CapSeriesTest, ViewOfUnionConstraintIsTheUnionOfViews)
     "    iftype U <: Any val then y else None end\n",
 
     // Two viewpoints
-    "  fun f[W: Any #read, U: (A ref | None)](y: val->W->U)\n"
+    "  fun f[W: Con #read, U: (A ref | None)](y: val->W->U)\n"
     "    : (val->W->A | None)\n"
     "  =>\n"
     "    y\n",
     "  fun f[U: (A ref | None)](y: ref->box->U): (ref->box->A | None) => y\n",
-    "  fun f[V: Any #read, U: (A ref | None)](y: V->box->U)\n"
+    "  fun f[V: Con #read, U: (A ref | None)](y: V->box->U)\n"
     "    : (V->box->A | None)\n"
     "  =>\n"
     "    y\n",
-    "  fun f[V: Any #read, W: Any #read, U: (A ref | None)](y: V->W->U)\n"
+    "  fun f[V: Con #read, W: Con #read, U: (A ref | None)](y: V->W->U)\n"
     "    : (V->W->A | None)\n"
     "  =>\n"
     "    y\n",
 
     // The capture y gets the type V->(A | None) from the iftype condition.
-    "  fun f[U: (A ref | None), V: Any #read](y: V->U): Bool =>\n"
+    "  fun f[U: (A ref | None), V: Con #read](y: V->U): Bool =>\n"
     "    iftype U <: (A ref | None) then\n"
     "      let l = {()(y): Bool => y is None}\n"
     "      l()\n"
@@ -747,7 +747,7 @@ TEST_F(CapSeriesTest, MatchOnViewOfUnionConstraintIsExhaustive)
       "match contains unreachable cases"},
     {"  fun get(): (this->A | None) ? => y as (this->A | None)\n",
       "Cannot cast to subtype"},
-    {"  fun get[V: Any #read](x: V->U): U32 =>\n"
+    {"  fun get[V: Con #read](x: V->U): U32 =>\n"
       "    match x\n"
       "    | let a: V->A => 1\n"
       "    | None => 2\n"
@@ -771,16 +771,16 @@ TEST_F(CapSeriesTest, ViewOfUnionConstraintThatDoesntFitTheUnion)
 {
   const char* methods[] = {
     // U can be a B.
-    "  fun f[V: Any #read, U: (A ref | B ref)](y: V->U): (V->A | None) => y\n",
+    "  fun f[V: Con #read, U: (A ref | B ref)](y: V->U): (V->A | None) => y\n",
 
     // If V is a ref, V->A is an A ref, and that isn't an A val.
-    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (A val | None) => y\n",
+    "  fun f[V: Con #read, U: (A ref | None)](y: V->U): (A val | None) => y\n",
 
     // If V is a box, V->A is an A box.
-    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (A ref | None) => y\n",
+    "  fun f[V: Con #read, U: (A ref | None)](y: V->U): (A ref | None) => y\n",
 
     // V and W can have different capabilities.
-    "  fun f[V: Any #read, W: Any #read, U: (A ref | None)](y: V->U)\n"
+    "  fun f[V: Con #read, W: Con #read, U: (A ref | None)](y: V->U)\n"
     "    : (W->A | None)\n"
     "  =>\n"
     "    y\n"
@@ -804,7 +804,7 @@ TEST_F(CapSeriesTest, ViewOfUnionConstraintThatDoesntFitTheUnion)
     "class A\n"
     "class G[X: (A box | None)]\n"
     "primitive P\n"
-    "  fun f[V: Any #read, U: (A ref | None)](y: G[V->U]) => None\n", "verify",
+    "  fun f[V: Con #read, U: (A ref | None)](y: G[V->U]) => None\n", "verify",
     errs));
 }
 
@@ -1352,7 +1352,7 @@ TEST_F(CapSeriesTest, ArrowTypeArgOutsideSetConstraintRejected)
     "class A\n"
     "primitive H[T: A #read]\n"
     "  fun f(t: T): (T, T) => (t, t)\n"
-    "primitive G[K: Any #read, X: A trn]\n"
+    "primitive G[K: Con #read, X: A trn]\n"
     "  fun g(x: K->X): None => H[K->X].f(consume x)\n";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
@@ -1364,7 +1364,7 @@ TEST_F(CapSeriesTest, ArrowTypeArgWithinSetConstraintAllowed)
     "class A\n"
     "primitive H[T: A #read]\n"
     "  fun f(t: T): (T, T) => (t, t)\n"
-    "primitive G[K: Any #read, X: A ref]\n"
+    "primitive G[K: Con #read, X: A ref]\n"
     "  fun g(x: K->X): None => H[K->X].f(consume x)\n";
 
   TEST_COMPILE(src);
@@ -1441,7 +1441,7 @@ TEST_F(CapSeriesTest, NestedArrowTypeArgOutsideSetConstraintRejected)
     "trait A\n"
     "primitive H[T: A #read]\n"
     "  fun f(t: T): (T, T) => (t, t)\n"
-    "primitive G[K: Any #read, L: Any #read, X: A trn]\n"
+    "primitive G[K: Con #read, L: Con #read, X: A trn]\n"
     "  fun g(x: K->L->X): None => H[K->L->X].f(consume x)\n";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
@@ -1453,7 +1453,7 @@ TEST_F(CapSeriesTest, ThisArrowOverArrowTypeArgOutsideSetConstraintRejected)
     "trait A\n"
     "primitive H[T: A #read]\n"
     "  fun name(): String => \"\"\n"
-    "class G[K: Any #read, X: A trn]\n"
+    "class G[K: Con #read, X: A trn]\n"
     "  fun box g(): String => H[this->K->X].name()\n";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
@@ -1465,7 +1465,7 @@ TEST_F(CapSeriesTest, NestedArrowTypeArgWithinSetConstraintAllowed)
     "trait A\n"
     "primitive H[T: A #read]\n"
     "  fun f(t: T): (T, T) => (t, t)\n"
-    "primitive G[K: Any #read, L: Any #read, X: A ref]\n"
+    "primitive G[K: Con #read, L: Con #read, X: A ref]\n"
     "  fun g(x: K->L->X): None => H[K->L->X].f(consume x)\n";
 
   TEST_COMPILE(src);
@@ -1570,7 +1570,7 @@ TEST_F(CapSeriesTest, ConsumeTypeParamViewOfConcreteRejected)
   const char* src =
     "class A\n"
     "primitive P\n"
-    "  fun f[X: Any #read](y: X->A iso): A val => consume val y\n";
+    "  fun f[X: Con #read](y: X->A iso): A val => consume val y\n";
 
   TEST_ERRORS_1(src, "can't consume to this capability");
 }
@@ -1683,7 +1683,7 @@ TEST_F(CapSeriesTest, LowerViewOnSetStartReplayedOnMember)
   const char* src =
     "class X\n"
     "class Y\n"
-    "class C[A: Any #read, T: (X trn | Y ref)]\n"
+    "class C[A: Con #read, T: (X trn | Y ref)]\n"
     "  fun f(x: A->T) =>\n"
     "    match x\n"
     "    | let y: Y box => None\n"
@@ -1701,7 +1701,7 @@ TEST_F(CapSeriesTest, LowerViewOnSetStartSplitsMember)
     "class X\n"
     "  var v: U64 = 7\n"
     "class Y\n"
-    "class C[A: Any #read, T: (X trn | Y ref)]\n"
+    "class C[A: Con #read, T: (X trn | Y ref)]\n"
     "  fun f(x: A->T): U64 =>\n"
     "    match x\n"
     "    | let z: X box => z.v\n"
@@ -1718,7 +1718,7 @@ TEST_F(CapSeriesTest, LowerViewOnSetStartSplitMemberIsNotVal)
     "class X\n"
     "  var v: U64 = 7\n"
     "class Y\n"
-    "class C[A: Any #read, T: (X trn | Y ref)]\n"
+    "class C[A: Con #read, T: (X trn | Y ref)]\n"
     "  fun f(x: A->T): U64 =>\n"
     "    match x\n"
     "    | let z: X val => z.v\n"
@@ -8290,9 +8290,9 @@ TEST_F(CapSeriesTest, ReifyKeptArrowMarksProvenance)
 {
   const char* src =
     "class Foo\n"
-    "class H[T: Any #any]\n"
+    "class H[T: Con #read]\n"
     "  fun f(x: T->Foo ref) => None\n"
-    "class U[B: Any #read]\n"
+    "class U[B: Con #read]\n"
     "  fun g(h: H[B->Foo ref]) => None";
 
   TEST_COMPILE(src);
@@ -8311,9 +8311,7 @@ TEST_F(CapSeriesTest, ReifyKeptArrowMarksProvenance)
     if(flagged)
       ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
 
-    // The left side is a type parameter, so AST_FLAG_ARROW_BUILT stays clear.
-    ast_arrow_mark_provenance(arrow);
-    ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
+    ast_clearflag(arrow, AST_FLAG_ARROW_BUILT);
 
     ast_t* r = reify_defer_arrows(arrow, typeparams, typeargs, &opt, false);
     ASSERT_EQ(TK_ARROW, ast_id(r));
@@ -8331,7 +8329,7 @@ TEST_F(CapSeriesTest, ReifyMarksOnlySubstitutedLeftProvenance)
 {
   const char* src =
     "class Foo\n"
-    "class H[T: Any #any]\n"
+    "class H[T: Con #read]\n"
     "  fun f(x: T->Foo ref) => None\n"
     "primitive U\n"
     "  fun g(h: H[Foo box]) => None";
@@ -8410,7 +8408,7 @@ TEST_F(CapSeriesTest, FromArrowKeepsProvenance)
 {
   const char* src =
     "class Foo\n"
-    "class H[T: Any #any]\n"
+    "class H[T: Con #read]\n"
     "  fun f(x: T->Foo ref) => None";
 
   TEST_COMPILE(src);
@@ -8425,6 +8423,7 @@ TEST_F(CapSeriesTest, FromArrowKeepsProvenance)
       for(int built = 0; built < 2; built++)
       {
         ast_t* orig = ast_dup(x);
+        ast_clearflag(orig, AST_FLAG_ARROW_BUILT);
 
         if(flagged)
           ast_setflag(orig, AST_FLAG_ARROW_EPH_VAL);
@@ -8446,6 +8445,7 @@ TEST_F(CapSeriesTest, FromArrowKeepsProvenance)
   }
 
   ast_t* orig = ast_dup(x);
+  ast_clearflag(orig, AST_FLAG_ARROW_BUILT);
   ast_setflag(orig, AST_FLAG_SYNTHESIZED);
   ast_t* arrow = ast_from_arrow(orig, ast_dup(x), ast_dup(ast_childidx(x, 1)));
   ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
@@ -8493,7 +8493,7 @@ TEST_F(CapSeriesTest, UnbuiltLeftPredicateProvenance)
 {
   const char* src =
     "class Foo\n"
-    "class H[T: Any #any]\n"
+    "class H[T: Con #read]\n"
     "  fun f(x: T->Foo ref) => None\n"
     "primitive P\n"
     "  fun g[T](xs: Seq[T] box) ? =>\n"
@@ -8501,9 +8501,10 @@ TEST_F(CapSeriesTest, UnbuiltLeftPredicateProvenance)
 
   TEST_COMPILE(src);
 
-  ast_t* x = type_of("x");
+  ast_t* x = ast_dup(type_of("x"));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(x)));
-  ASSERT_FALSE(ast_arrow_has_unbuilt_left(x));
+  ast_clearflag(x, AST_FLAG_ARROW_BUILT);
+  ASSERT_TRUE(ast_arrow_has_unbuilt_left(x));
 
   ast_t* nominal = ast_dup(type_of("y"));
   ASSERT_EQ(TK_ARROW, ast_id(nominal));
@@ -8524,4 +8525,5 @@ TEST_F(CapSeriesTest, UnbuiltLeftPredicateProvenance)
   ast_setflag(nested, AST_FLAG_ARROW_BUILT);
   ASSERT_FALSE(ast_arrow_has_unbuilt_left(nested));
   ast_free_unattached(nested);
+  ast_free_unattached(x);
 }

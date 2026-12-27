@@ -934,8 +934,9 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
       [ _HoverChecker(2, 6, ["class _TypeForms[A]\n"])
         _HoverChecker(11, 6, ["fun box get(): this->A\n"])
         _HoverChecker(13, 6, ["fun box with_box(x: box->A)"])
-        _HoverChecker(15, 6, ["fun box param[B: Any #read](x: B->A)"])
-        _HoverChecker(17, 6, ["fun box right[B: Any #read](x: this->B->A)"])
+        _HoverChecker(15, 6, ["fun box param[B: String #read](x: B->A)"])
+        _HoverChecker(
+          17, 6, ["fun box right[B: String #read](x: this->B->A)"])
         _HoverChecker(
           19,
           6,
@@ -979,14 +980,14 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
           59,
           16,
           ["fun box view(x: ((A->B^)->C | None val) = None)"])
-        // `V!`, `V^`, and `V!->String ref` in `_Modified`, with `A->B` as `V`.
+        // `V!`, `V^`, and `box->V!` in `_Modified`, with `A->B` as `V`.
         _HoverChecker(
           67, 22, ["fun box alias(x: ((A->B)! | None val) = None)"])
         _HoverChecker(68, 28, ["fun box ephemeral(): (A->B)^ ?\n"])
         _HoverChecker(
           69,
           21,
-          ["fun box view(x: (((A->B)!)->String ref | None val) = None)"])
+          ["fun box view(x: (box->(A->B)! | None val) = None)"])
         _HoverChecker(71, 8, ["let y: (A->B)!\n"])
         _HoverChecker(84, 8, ["let twice: ((_Cell[A] iso^->A)!)!\n"])
         _HoverChecker(

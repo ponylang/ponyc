@@ -966,7 +966,7 @@ TEST_F(NamedArgsTest, TypeThatDependsOnThisDoesNotRuleOutAMember)
 
   for(const named_arg_case_t& c : cases)
     DO(check_both(c, "class C\n",
-      "fun apply[A: ($A & $B)](x: A, c: A->C, r: Array[A->C] box) => $C",
+      "fun apply[A: ($A & $B & Con #read)](x: A, c: A->C, r: Array[A->C] box) => $C",
       "#read"));
 }
 
@@ -1427,12 +1427,12 @@ TEST_F(NamedArgsTest, UnionMemberHasTheCapabilityOfTheReceiver)
 
   // The union is ref, but the call is on val.
   DO(check_both(val_methods, decls,
-    "fun apply[X: Any val](x: X->(($A & $B) | E ref)) => $C", "ref"));
+    "fun apply[X: Con val](x: X->(($A & $B) | E ref)) => $C", "ref"));
 
   // The arrow on I3 doesn't apply to the members next to it.
   DO(check_both(val_methods, std::string(decls) +
     "interface I3\n  fun val f(a: U8, b: U8)\n  fun three()\n",
-    "fun apply[X: Any box](x: ((X->I3 val & $A & $B) | E val)) => $C",
+    "fun apply[X: Con box](x: ((X->I3 val & $A & $B) | E val)) => $C",
     "val"));
 
   // The constraint is iso, but the call is on iso^. D stops the whole receiver
@@ -1561,11 +1561,11 @@ TEST_F(NamedArgsTest, UnionMemberThatTheReceiverCannotCallDoesNotCount)
     "  fun g() => let p = z~f(); p(where a = 1, b = 2)\n",
 
     "primitive P\n"
-    "  fun apply[X: Any #read](x: X->((I1 ref & I2 ref) | D ref)) =>\n"
+    "  fun apply[X: Con #read](x: X->((I1 ref & I2 ref) | D ref)) =>\n"
     "    x.f(where a = 1, b = 2)\n",
 
     "primitive P\n"
-    "  fun apply[X: Any box](x: X->((I1 ref & I2 ref) | D ref)) =>\n"
+    "  fun apply[X: Con box](x: X->((I1 ref & I2 ref) | D ref)) =>\n"
     "    x.f(where a = 1, b = 2)\n",
 
     "primitive P\n"

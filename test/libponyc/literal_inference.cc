@@ -1053,12 +1053,12 @@ TEST_F(LiteralTest, InheritedMethod_PossiblyIntegerErrorUsesSourceName)
 TEST_F(LiteralTest, Let_NestedViewpoint)
 {
   const char* src =
-    "class G[X: Any #any, Y: Any #any, Z: (Real[Z] val & Number)]\n"
+    "class G[X: Con #read, Y: Con #read, Z: (Real[Z] val & Number)]\n"
     "  fun bar() =>\n"
     "    let a: X->Y->Z = 2";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
+  DO(check_type("Z", TK_TYPEPARAMREF, numeric_literal(2)));
 }
 
 // The left side of a viewpoint can change the capability of an interface, and
@@ -1066,10 +1066,10 @@ TEST_F(LiteralTest, Let_NestedViewpoint)
 static std::string viewpoint_param(const char* type, const char* arg)
 {
   return std::string("type R is Real[U8] ref\n"
-    "interface I[S: Any #read]\n"
+    "interface I[S: Con #read]\n"
     "  fun f(x: ") + type + ")\n"
     "class Foo10\n"
-    "  fun test[S: Any #read](i: I[S] val) =>\n"
+    "  fun test[S: Con #read](i: I[S] val) =>\n"
     "    i.f(" + arg + ")\n";
 }
 
@@ -1096,12 +1096,11 @@ TEST_F(LiteralTest, Argument_InterfaceInNestedViewpoint)
   DO(check_type("U8", TK_NOMINAL, numeric_literal(79)));
 }
 
-TEST_F(LiteralTest, Is_ViewpointWithoutLowerBound)
+TEST_F(LiteralTest, Is_ViewpointThroughTypeParameter)
 {
-  // S can be a tag, so no number fits S->U8. The literal still gets a type.
   const char* src =
     "class Foo10\n"
-    "  fun test[S: Any #any](x: S->U8): Bool => x is 79\n";
+    "  fun test[S: Con #read](x: S->U8): Bool => x is 79\n";
 
   TEST_COMPILE(src);
 

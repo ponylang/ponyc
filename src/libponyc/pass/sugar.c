@@ -1636,14 +1636,16 @@ static void replace_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
 
   if(lt->has_thistype)
   {
-    // Pass this->Any ref to carry the enclosing receiver's capability
-    // regardless of the enclosing entity's kind or default capability.
+    // Pass this->String ref to carry the enclosing receiver's capability
+    // regardless of the enclosing entity's kind or default capability. String
+    // has no special role: a viewpoint through $This needs a class in its
+    // constraint, and every class would do.
     BUILD(this_arg, ast,
       NODE(TK_ARROW,
         NODE(TK_THISTYPE)
         NODE(TK_NOMINAL,
           NONE
-          ID("Any")
+          ID("String")
           NONE
           NODE(TK_REF)
           NONE)));
@@ -1719,7 +1721,7 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
         ID("$This")
         NODE(TK_NOMINAL,
           NONE
-          ID("Any")
+          ID("String")
           NONE
           NODE(TK_CAP_READ)
           NONE)

@@ -1700,7 +1700,7 @@ TEST_F(BareTest, AddressofBareMethod_AliasViewpointOrConstraintLeadsToAbstract)
 
   // The viewpoint leads to a trait, not to a type parameter.
   src = std::string(static_receiver_types) +
-    "class G[A: Any #read]\n"
+    "class G[A: C #read]\n"
     "  fun go() => @sink(addressof ReadBare[A].f)\n"
     "actor Main\n"
     "  new create(env: Env) => G[C].go()\n";
@@ -1800,7 +1800,7 @@ TEST_F(BareTest, AddressofBareMethod_TypeParameterConstructable)
     "class G[A: (Make & C)]\n"
     "  fun go() => @sink(addressof View[A].f)\n",
 
-    "class G[A: Any #read]\n"
+    "class G[A: C #read]\n"
     "  fun go() => @sink(addressof ReadC[A].f)\n",
 
     "class G[A: (Make & C)]\n"

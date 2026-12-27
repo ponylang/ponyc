@@ -58,12 +58,14 @@ class Holder[A]
   new create() => None
 
 trait TakesHolder
+  new create()
   fun f[B: Holder[this->String ref] ref](b: B): String
 
 trait TakesAnyRef
   fun f[B: Any ref](b: B): String
 
 class HolderReceiver is TakesHolder
+  new create() => None
   fun f[B: Holder[this->String ref] ref](b: B): String => "HolderReceiver"
 
 class AnyRefReceiver is TakesAnyRef
@@ -77,7 +79,7 @@ primitive UnionReceiver
     t.f[Holder[String box] ref](Holder[String box])
 
   fun generic(): String =>
-    call_generic[(TakesHolder ref | TakesHolder val)](HolderReceiver)
+    call_generic[HolderReceiver ref](HolderReceiver)
 
   fun call_generic[Z: TakesHolder #read](z: Z): String =>
     z.f[Holder[Z->String ref] ref](Holder[Z->String ref])

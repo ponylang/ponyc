@@ -29,13 +29,11 @@ primitive P
     | let y: this->T^ => true
     end
 
-  fun share_left[B: Any #share, T: Inner #send](x: (Inner val | None))
+  fun share_left[B: Inner val, T: Inner #send](x: (Inner val | None))
     : Bool
   =>
     match x
     | let y: (B->T^ | None) => true
-    else
-      false
     end
 
   fun aliased[T: Inner #send](x: T): Bool =>

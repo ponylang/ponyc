@@ -5,30 +5,30 @@ trait Tv
 class C
 class D
 
-primitive K[A: Any #read] is Tv
+primitive K[A: C #read] is Tv
   fun eq(that: A->Tv ref): Bool => this is that
   fun ne(that: A->Tv ref): Bool => not eq(that)
 
-trait Same[A: Any #read]
+trait Same[A: C #read]
   fun eq(that: A->Any ref): Bool => this is that
   fun ne(that: A->Any ref): Bool => not eq(that)
 
-primitive Provided[A: Any #read] is Same[A]
+primitive Provided[A: C #read] is Same[A]
 
 primitive P
-  fun f[A: Any #read](x: (K[A] | D val)): String =>
+  fun f[A: C #read](x: (K[A] | D val)): String =>
     match x
     | K[A] => "K"
     | let d: D val => "D"
     end
 
-  fun last_case[A: Any #read](x: (Provided[A] | U8)): String =>
+  fun last_case[A: C #read](x: (Provided[A] | U8)): String =>
     match x
     | let n: U8 => "U8"
     | Provided[A] => "Provided"
     end
 
-  fun in_tuple[A: Any #read](x: (K[A] | D val), y: Bool): String =>
+  fun in_tuple[A: C #read](x: (K[A] | D val), y: Bool): String =>
     match \exhaustive\ (x, y)
     | (K[A], true) => "K true"
     | (K[A], false) => "K false"

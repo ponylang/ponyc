@@ -405,9 +405,9 @@ TEST_F(LambdaTest, InferCapabilityFromViewpointAdaptedType)
     {"class", "fun box", "(this->Fn | Fn)", TK_REF},
     {"class", "fun box", "(Fn | this->Fn)", TK_REF},
     {"class", "fun box", "(this->Fn | {(U8, U8): U8} box)", TK_TRN},
-    {"class[A: Any #read]", "fun box", "A->Fn", TK_TRN},
-    {"class[A: Any #read]", "fun box", "A->({(U8): U8} box)", TK_VAL},
-    {"class[A: Any #read]", "fun box", "(A->Fn | Fn)", TK_REF},
+    {"class[A: Con #read]", "fun box", "A->Fn", TK_TRN},
+    {"class[A: Con #read]", "fun box", "A->({(U8): U8} box)", TK_VAL},
+    {"class[A: Con #read]", "fun box", "(A->Fn | Fn)", TK_REF},
     {"class", "fun box", "this->({(U8): U8} box)", TK_VAL},
     {"class", "fun box", "this->({(U8): U8} val)", TK_VAL},
     {"class", "fun box", "this->({(U8): U8} tag)", TK_TAG},
@@ -454,7 +454,7 @@ TEST_F(LambdaTest, WrittenCapabilityStaysWithViewpointAdaptedType)
   {
     for(const char* origin : {"this", "A"})
     {
-      std::string src = std::string("class T[A: Any #read]\n  fun f(): ") +
+      std::string src = std::string("class T[A: Con #read]\n  fun f(): ") +
         origin + "->({(U8): U8} box | {(U8, U8): U8} box) =>\n"
         "    {(x) => x} " + cap + "\n";
       SCOPED_TRACE(src);
@@ -5302,6 +5302,7 @@ TEST_F(LambdaTest, PartialApplicationBoundThisViewArgumentOnOtherReceivers)
   const char* src =
     "class V\n"
     "trait T\n"
+    "  new tag create()\n"
     "  fun box m(x: this->V ref)\n"
     "trait U\n"
     "  fun box m(x: this->V ref)\n"
@@ -15743,15 +15744,15 @@ TEST_F(LambdaTest, ViewpointInLambdaTypeInsideConstraintAndIftypeCompiles)
     "    iftype A <: {(this->String ref)} val then None end\n"
     "  fun box g_reg_ret[A]() =>\n"
     "    iftype A <: {(): this->String ref} val then None end\n"
-    "  fun box h_tp[T: Any #read, A: {(T->String ref)} val]() => None\n"
-    "  fun box h_tp_ret[T: Any #read, A: {(): T->String ref} val]() => None\n"
+    "  fun box h_tp[T: Con #read, A: {(T->String ref)} val]() => None\n"
+    "  fun box h_tp_ret[T: Con #read, A: {(): T->String ref} val]() => None\n"
     "  fun box h_tp_def[\n"
-    "    T: Any #read, A: {[B: Any #read = T->String ref](B)} val]()\n"
+    "    T: Con #read, A: {[B: Any #read = T->String ref](B)} val]()\n"
     "  =>\n"
     "    None\n"
-    "  fun box h_tp_iftype[T: Any #read, A]() =>\n"
+    "  fun box h_tp_iftype[T: Con #read, A]() =>\n"
     "    iftype A <: @{(T->String ref)} then None end\n"
-    "  fun box h_tp_iftype_def[T: Any #read, A]() =>\n"
+    "  fun box h_tp_iftype_def[T: Con #read, A]() =>\n"
     "    iftype A <: {[B: Any #read = T->String ref](B)} val then None end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"

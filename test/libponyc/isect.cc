@@ -45,10 +45,6 @@
   first " and " second " can't be members of the same intersection type: " \
   "every member must have the same capability and ephemerality"
 
-#define TAG_VIEW(type, member) \
-  type " can't be a member of an intersection type: its viewpoint can be " \
-  "tag, which can't read " member
-
 class IsectTest : public PassTest
 {};
 
@@ -152,15 +148,15 @@ TEST_F(IsectTest, ViewpointGivesOneCapability)
   VALID(IN_CLASS("  fun f(x: val->(T1 ref & T2 box)) => None\n"));
   VALID(IN_CLASS("  fun f(x: (this->T1 ref & this->T2 ref)) => None\n"));
   VALID(IN_CLASS(
-    "  fun f[T: Any #read](x: (T->T1 ref & T->T2 ref)) => None\n"));
+    "  fun f[T: Con #read](x: (T->T1 ref & T->T2 ref)) => None\n"));
 }
 
 
 TEST_F(IsectTest, ViewpointGivesDifferentCapabilities)
 {
-  INVALID(IN_CLASS("  fun f[T: Any #read](x: (T->C ref & T->T1 ref)) => None\n"),
+  INVALID(IN_CLASS("  fun f[T: Con #read](x: (T->C ref & T->T1 ref)) => None\n"),
     KIND("T #read->C ref", "a class"));
-  INVALID(IN_CLASS("  fun f[T: Any #read](x: (T->T1 ref & T2 ref)) => None\n"),
+  INVALID(IN_CLASS("  fun f[T: Con #read](x: (T->T1 ref & T2 ref)) => None\n"),
     CAPS("T #read->T1 ref", "T2 ref"));
   INVALID(IN_CLASS("  fun f(x: val->(U8 & T1 val)) => None\n"),
     KIND("U8 val", "a primitive"));
@@ -170,8 +166,9 @@ TEST_F(IsectTest, ViewpointGivesDifferentCapabilities)
 TEST_F(IsectTest, ViewpointThatCanBeTag)
 {
   INVALID(IN_CLASS(
-    "  fun f[T: Any #any](x: (T->T1 ref & T->T2 ref)) => None\n"),
-    TAG_VIEW("T #any->T1 ref", "T1 ref"));
+    "  fun f[T: Con #any](x: (T->T1 ref & T2 ref)) => None\n"),
+    "T #any can't be a viewpoint, because it can be a tag, and nothing can be "
+    "read through a tag");
 }
 
 
@@ -369,7 +366,7 @@ TEST_F(IsectTest, ViewpointOverAnAlias)
   #define VIEWED(type) VIEWED_ALIASES \
     "class X\n  fun f(x: " type ") => None\n" MAIN
   #define LEFT(type) VIEWED_ALIASES \
-    "class X\n  fun f[T: Any #read](x: " type ") => None\n" MAIN
+    "class X\n  fun f[T: Con #read](x: " type ") => None\n" MAIN
 
   INVALID(VIEWED("val->Both[C, C]"), KIND("C ref", "a class"));
   INVALID(VIEWED("this->Both[C, C]"), KIND("C ref", "a class"));

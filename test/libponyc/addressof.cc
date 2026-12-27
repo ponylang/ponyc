@@ -313,7 +313,7 @@ TEST_F(AddressofTest, Viewpoint)
     "  fun box go() => @sink(addressof _a.v)\n")));
 
   DO(fails(program(std::string(main) +
-    "class H[A: (C #read | E #read), B: Any #read]\n"
+    "class H[A: (C #read | E #read), B: Con #read]\n"
     "  let _a: B->A\n"
     "  new create(a: B->A) => _a = consume a\n"
     "  fun box go() => @sink(addressof _a.m)\n"),

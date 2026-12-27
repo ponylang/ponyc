@@ -12,10 +12,10 @@ primitive _Secret
 
 class Text
 
-class Box[X = _Secret, Y = X->Text]
+class Box[X: _Secret #read = _Secret, Y = X->Text]
   fun name(): String => "lib's Box"
 
-class _Pair[X, Y = X->Text ref]
+class _Pair[X: Text #read, Y = X->Text ref]
   fun name(): String => "lib's _Pair"
 
 type _Opt[X] is (X | None)

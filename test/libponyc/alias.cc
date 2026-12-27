@@ -77,16 +77,14 @@ TEST_F(AliasTest, TypesWithoutCapabilityAreNotSendable)
 // producing K->(A!), and an iso or trn viewpoint is aliased as a whole,
 // (K->A)!. For viewpoints that are self-aliasing for every instantiation of
 // A, either is over-conservative: alias(K->A) should be K->A, so the arrow is
-// returned unchanged. A val viewpoint yields val, tag, or #share, a box
-// viewpoint those plus box, and a tag viewpoint only tag; all alias to
-// themselves.
+// returned unchanged. A val viewpoint yields val, tag, or #share, and a box
+// viewpoint those plus box. All of these alias to themselves.
 //
 // The short-circuit is not observable through ordinary compilation: box->A
 // and box->A! already compare as mutual subtypes (box is see-through, so both
-// reify to equal concrete caps), and tag->A arrow types are independently
-// blocked from binding/return by an unrelated ephemeral subtype check. These
-// tests therefore guard the alias() behaviour directly at the source. See
-// issue #4969 and the val precedent in #4963.
+// reify to equal concrete caps). These tests therefore guard the alias()
+// behaviour directly at the source. See issue #4969 and the val precedent in
+// #4963.
 
 // Each arrow type is exposed via an interface method parameter (the canonical
 // pattern from type_check_subtype.cc / subtype_cache.cc): every parameter has
@@ -95,25 +93,24 @@ TEST_F(AliasTest, TypesWithoutCapabilityAreNotSendable)
 static const char* TEST_SRC =
   "interface Test[A]\n"
   "  fun z(a_iso: iso->A, a_trn: trn->A, a_ref: ref->A,\n"
-  "        a_val: val->A, a_box: box->A, a_tag: tag->A)";
+  "        a_val: val->A, a_box: box->A)";
 
 
-// val, box, and tag viewpoints are self-aliasing, so alias() leaves the
-// arrow's right side unmarked.
+// val and box viewpoints are self-aliasing, so alias() leaves the arrow's right
+// side unmarked.
 TEST_F(AliasTest, ArrowSelfAliasingViewpointShortCircuits)
 {
   TEST_COMPILE(TEST_SRC);
 
   DO(check_arrow_alias("a_val", true));
   DO(check_arrow_alias("a_box", true));
-  DO(check_arrow_alias("a_tag", true));
 }
 
 
 // A ref viewpoint can produce a non-self-aliasing cap (ref->iso = iso), and
 // ref->X is X for every X, so alias() aliases the right side. This is also the
 // positive control for the test above: it confirms alias() does mark the
-// right side when it should, so the unmarked results for val/box/tag are
+// right side when it should, so the unmarked results for val/box are
 // meaningful rather than vacuous.
 TEST_F(AliasTest, ArrowRefViewpointAliasesRight)
 {
@@ -1501,17 +1498,17 @@ TEST_F(AliasTest, ConsumeToCapDropsViewpointOverAlias)
     "  new create(a: A) => item = consume a\n"
     "  fun box get(): this->A => item\n"
     "primitive P\n"
-    "  fun union[K: Any #read](y: K->U):\n"
+    "  fun union[K: Con #read](y: K->U):\n"
     "    Array[(String box | Array[U8] box)]\n"
     "  =>\n"
     "    let arr = [consume box y]\n"
     "    arr\n"
-    "  fun tuple[K: Any #read](y: K->T):\n"
+    "  fun tuple[K: Con #read](y: K->T):\n"
     "    Array[(String box, Array[U8] box)]\n"
     "  =>\n"
     "    let arr = [consume box y]\n"
     "    arr\n"
-    "  fun single[K: Any #read](y: K->S): Array[String box] =>\n"
+    "  fun single[K: Con #read](y: K->S): Array[String box] =>\n"
     "    let arr = [consume box y]\n"
     "    arr\n"
     "  fun reified[C: Cell[(String ref | Other ref)] #read](c: C):\n"
@@ -1528,7 +1525,7 @@ TEST_F(AliasTest, ConsumeToCapDropsRightNestedViewpoints)
 {
   const char* src =
     "class C\n"
-    "  fun box f[K: Any #read](y: this->K->String ref): Array[String box] =>\n"
+    "  fun box f[K: Con #read](y: this->K->String ref): Array[String box] =>\n"
     "    let arr = [consume box y]\n"
     "    arr";
 
@@ -2325,8 +2322,7 @@ TEST_F(AliasTest, UnionAliasComparesAViewpointOfATupleOrAUnion)
 
 TEST_F(AliasTest, UnionAliasComparesATagViewpointOfATuple)
 {
-  // The tuple isn't a subtype of its own `tag` viewpoint, so the union keeps
-  // both members.
+  // A tag viewpoint of a tuple is one error, wherever it is in the union.
   for(const char* type : {"(tag->(T1, U8) | (T1, U8))",
     "((T1, U8) | tag->(T1, U8))"})
   {
@@ -2335,7 +2331,7 @@ TEST_F(AliasTest, UnionAliasComparesATagViewpointOfATuple)
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    TEST_VERIFY(src.c_str());
+    TEST_ERRORS_1(src.c_str(), "a tag can't be a viewpoint");
   }
 }
 
@@ -2363,7 +2359,7 @@ TEST_F(AliasTest, ValueOfAUnionAliasWithAViewpointOfATupleIsATuple)
 TEST_F(AliasTest, ValueOfAGenericUnionAliasWithAViewpointOfATupleIsATuple)
 {
   const char* src =
-    "trait T1\n"
+    "class T1\n"
     "type A[X: T1 #read] is (X->(T1 ref, U8) | (T1 box, U8))\n"
     "type D[X: Any #any = (val->(T1 ref, U8) | (T1 box, U8))] is X\n"
     "class K\n"
@@ -3190,7 +3186,7 @@ TEST_F(AliasTest, CapabilityOnAliasesFoldsARedundantMember)
     "trait T2\n"
     "type N is (T1 | T2)\n"
     "type P is (R9 | box->N ref^)\n"
-    "class X[Y: Any #read]\n"
+    "class X[Y: Con #read]\n"
     "  fun f(x: Y->P trn) => g(consume x)\n"
     "  fun g(x: Y->(T1 box | T2 box)) => None\n";
 
@@ -3211,7 +3207,7 @@ TEST_F(AliasTest, RepeatedAliasesUnderViewpointInBoundedTime)
     }
 
     DO(test_compile(fan_out(op, 40, "T1 val", "T2 val",
-      "class X[Y: Any #read]\n"
+      "class X[Y: Con #read]\n"
       "  fun f(x: Y->A40) => g(x)\n"
       "  fun g(x: Y->A40) => None\n").c_str(), "verify"));
   }
@@ -3220,12 +3216,12 @@ TEST_F(AliasTest, RepeatedAliasesUnderViewpointInBoundedTime)
 
 TEST_F(AliasTest, RepeatedAliasesAsViewpointOriginInBoundedTime)
 {
-  DO(test_compile(fan_out("|", 40, "T1 val", "T2 val",
+  DO(test_compile(fan_out("|", 40, "O val", "O val",
+    "class O\n"
     "class C\n"
-    "class K[Y: (T1 val | T2 val)]\n"
-    "  fun f(x: Y->C) => None\n"
+    "type View[Y: O #any] is Y->C ref\n"
     "class X\n"
-    "  fun f(k: K[A40], c: C val) => k.f(c)\n").c_str(), "verify"));
+    "  fun f(x: View[A40]): C val => x\n").c_str(), "verify"));
 }
 
 
@@ -4822,15 +4818,15 @@ TEST_F(AliasTest, BoundKeepsOnlyAliasesThatTheCapabilityDoesntChange)
       "argument not assignable to parameter" },
 
     { "an alias of a viewpoint can't be a trn",
-      "type Y0[Q: T #read] is (Q->C trn | D val)\n"
-      "type Y1[Q: T #read] is (Y0[Q] | E val)\n"
+      "type Y0[Q: C #read] is (Q->C trn | D val)\n"
+      "type Y1[Q: C #read] is (Y0[Q] | E val)\n"
       "interface I[T1]\n"
       "  fun g[B: T1](b: B): T1\n"
       "class K[T1]\n"
       "  fun g[B: T1](b: B): B! => b\n"
       "primitive P\n"
-      "  fun h[Q: T #read](i: I[Y1[Q]]) => None\n"
-      "  fun f[Q: T #read](k: K[Y1[Q]] ref) => h[Q](k)\n",
+      "  fun h[Q: C #read](i: I[Y1[Q]]) => None\n"
+      "  fun f[Q: C #read](k: K[Y1[Q]] ref) => h[Q](k)\n",
       "argument not assignable to parameter" },
 
     { "a tuple has no lower bound",
@@ -6240,7 +6236,7 @@ TEST_F(AliasTest, UnionInViewpointWithNonSendableMember)
     "class C\n"
 
     "class K\n"
-    "  fun f[A: Any iso](x: A^->(box->(J ref | I tag), C ref)): None => None\n"
+    "  fun f[A: Con iso](x: A^->(box->(J ref | I tag), C ref)): None => None\n"
 
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -6785,7 +6781,7 @@ TEST_F(AliasTest, ViewpointInAliasOutsideTupleInfersOneCapability)
     "type V[X: Any #read] is (X->A | None)\n"
     "primitive P\n"
     "  fun wrap[Q: (A box | None #read)](x: Q): Array[Q] => Array[Q]\n"
-    "  fun f[X: Any #read](x: V[X]): Array[(A box | None box)] =>\n"
+    "  fun f[X: Con #read](x: V[X]): Array[(A box | None box)] =>\n"
     "    wrap(x)\n");
 }
 

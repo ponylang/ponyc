@@ -1468,7 +1468,7 @@ TEST_F(BadPonyTest, TypeParamArrowClass)
   const char* src =
     "class C1\n"
 
-    "trait Test[A]\n"
+    "trait Test[A: Con #read]\n"
     "  fun foo(a: A): A->C1\n"
 
     "actor Main\n"
@@ -3284,7 +3284,7 @@ TEST_F(BadPonyTest, MatchArrowGenericIsoLeftRefParamCaptureWithoutConsume)
   const char* src =
     "class Inner\n"
     "actor Main\n"
-    "  fun dup[B: Any iso, A: Inner ref](x: Inner iso) =>\n"
+    "  fun dup[B: Con iso, A: Inner ref](x: Inner iso) =>\n"
     "    match x\n"
     "    | let y: B->A => None\n"
     "    end\n"
@@ -3307,20 +3307,20 @@ TEST_F(BadPonyTest, MatchArrowIsoLeftAliasedAnyParamCaptureWithoutConsume)
   TEST_ERRORS_1(src, "this capture is unsound");
 }
 
-TEST_F(BadPonyTest, MatchArrowUnionWrappedUnreadableLeftCaptureWithoutConsume)
+TEST_F(BadPonyTest, MatchArrowUnionWrappedCaptureWithoutConsume)
 {
   const char* src =
     "class Inner\n"
     "actor Main\n"
-    "  fun f1[T: Any #alias, A: Inner ref](x: (Inner iso | None)) =>\n"
+    "  fun f1[T: Con #read, A: Inner ref](x: (Inner iso | None)) =>\n"
     "    match x\n"
     "    | let y: (iso->T->A | None) => None\n"
     "    end\n"
-    "  fun f2[T: Any #alias, A: Inner ref](x: (Inner trn | None)) =>\n"
+    "  fun f2[T: Con #read, A: Inner ref](x: (Inner trn | None)) =>\n"
     "    match x\n"
     "    | let y: (trn->T->A | None) => None\n"
     "    end\n"
-    "  fun f3[B: Any #send, A: Inner ref](x: (Inner iso | None)) =>\n"
+    "  fun f3[B: Con iso, A: Inner ref](x: (Inner iso | None)) =>\n"
     "    match x\n"
     "    | let y: (B->A | None) => None\n"
     "    end\n"
@@ -3329,21 +3329,21 @@ TEST_F(BadPonyTest, MatchArrowUnionWrappedUnreadableLeftCaptureWithoutConsume)
   TEST_ERRORS_3(src,
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound");
+    "this capture violates capabilities");
 }
 
-TEST_F(BadPonyTest, MatchArrowUnreadableLeftRightIsolatedCaptureWithoutConsume)
+TEST_F(BadPonyTest, MatchArrowRightIsolatedCaptureWithoutConsume)
 {
   // In f2, `B->A^` is `iso^` for `B = ref` and `A = Inner iso`, so the
   // compiler rejects the pattern.
   const char* src =
     "class Inner\n"
     "actor Main\n"
-    "  fun f1[B: Any #alias, A: Inner iso](x: (Inner iso | None)) =>\n"
+    "  fun f1[B: Con #read, A: Inner iso](x: (Inner iso | None)) =>\n"
     "    match x\n"
     "    | let y: (B->A | None) => None\n"
     "    end\n"
-    "  fun f2[B: Any #alias, A: Inner #send](x: (Inner iso | None)) =>\n"
+    "  fun f2[B: Con #read, A: Inner #send](x: (Inner iso | None)) =>\n"
     "    match x\n"
     "    | let y: (B->A^ | None) => None\n"
     "    end\n"
@@ -3354,24 +3354,24 @@ TEST_F(BadPonyTest, MatchArrowUnreadableLeftRightIsolatedCaptureWithoutConsume)
     "this pattern can never match");
 }
 
-TEST_F(BadPonyTest, MatchArrowUnreadableLeftNonIsolatedCapturesAllowed)
+TEST_F(BadPonyTest, MatchArrowNonIsolatedCapturesAllowed)
 {
   const char* src =
     "class Inner\n"
     "actor Main\n"
-    "  fun f1[B: Any #share, A: Inner iso](x: (Inner val | None)) =>\n"
+    "  fun f1[B: Con val, A: Inner iso](x: (Inner val | None)) =>\n"
     "    match x\n"
     "    | let y: (B->A | None) => None\n"
     "    end\n"
-    "  fun f2[B: Any #send, A: Inner val](x: (Inner val | None)) =>\n"
+    "  fun f2[B: Con iso, A: Inner val](x: (Inner val | None)) =>\n"
     "    match x\n"
     "    | let y: (B->A | None) => None\n"
     "    end\n"
-    "  fun f3[T: Any #any, A: Inner iso](x: (Inner val | None)) =>\n"
+    "  fun f3[T: Con #read, A: Inner iso](x: (Inner val | None)) =>\n"
     "    match x\n"
     "    | let y: (val->T->A | None) => None\n"
     "    end\n"
-    "  fun f4[B: Any #alias, A: Inner ref](x: (Inner ref | None)) =>\n"
+    "  fun f4[B: Con #read, A: Inner ref](x: (Inner ref | None)) =>\n"
     "    match x\n"
     "    | let y: (B->A | None) => None\n"
     "    end\n"
@@ -3479,11 +3479,11 @@ TEST_F(BadPonyTest, MatchArrowEphValCaptureAllowed)
 {
   const char* src =
     "actor Main\n"
-    "  fun f_send[O: Any #send, A: Any ref](x: (U8 | None)) =>\n"
+    "  fun f_iso[O: Con iso, A: Any ref](x: (U8 | None)) =>\n"
     "    match x\n"
     "    | let y: (O^->A | None) => None\n"
     "    end\n"
-    "  fun f_any[O: Any #any, A: Any ref](x: (U8 | None)) =>\n"
+    "  fun f_trn[O: Con trn, A: Any ref](x: (U8 | None)) =>\n"
     "    match x\n"
     "    | let y: (O^->A | None) => None\n"
     "    end\n"
@@ -3495,14 +3495,20 @@ TEST_F(BadPonyTest, MatchArrowEphValCaptureAllowed)
 TEST_F(BadPonyTest, MatchArrowEphValCaptureNonEphLeftRejected)
 {
   const char* src =
+    "class Inner\n"
+    "type View[O: Inner #any, A: Any #any] is O^->A\n"
     "actor Main\n"
-    "  fun f[O: Any #any, A: Any #any](x: (U8 | None)) =>\n"
+    "  fun f[T: Inner #read, A: Any #any](x: (Inner ref | None)) =>\n"
     "    match x\n"
-    "    | let y: (O^->A | None) => None\n"
+    "    | let y: (View[T->Inner trn, A] | None) => None\n"
     "    end\n"
-    "  new create(env: Env) => None";
+    "  new create(env: Env) => f[Inner box, Inner val](Inner)";
 
-  TEST_ERRORS_1(src, "this capture violates capabilities");
+  // `x` holds an Inner ref. With Inner val for A, `y` would be a val for that
+  // same object.
+  const char* errs[] = {"this pattern is unsafe in this method for some type "
+    "arguments or receivers", NULL};
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 TEST_F(BadPonyTest, MatchArrowEphemeralIsoLeftRefParamIsoCaptureAllowed)
@@ -3802,7 +3808,7 @@ TEST_F(BadPonyTest, MatchIsectMixedEphemeralAndNonEphemeralRejected)
     "  fun get_iso[T1: I1 #send](): (T1^ & I2 iso) ? => error\n"
     "  fun get_trn[T1: I1 trn](): (T1^ & I2 trn) ? => error\n"
     "  fun get_view[T1: I1 #send](): (T1^ & IsoI2) ? => error\n"
-    "  fun get_arrow[T1: I1 #send, B: Any iso, A: I2 ref]()\n"
+    "  fun get_arrow[T1: I1 #send, B: Con iso, A: I2 ref]()\n"
     "    : (T1^ & B->A) ?\n"
     "  =>\n"
     "    error\n"
@@ -3822,7 +3828,7 @@ TEST_F(BadPonyTest, MatchIsectMixedEphemeralAndNonEphemeralRejected)
     "    match get_view[T1]()?\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
-    "  fun box bad_arrow[T1: I1 #send, B: Any iso, A: I2 ref]() ? =>\n"
+    "  fun box bad_arrow[T1: I1 #send, B: Con iso, A: I2 ref]() ? =>\n"
     "    match get_arrow[T1, B, A]()?\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
@@ -3896,7 +3902,7 @@ TEST_F(BadPonyTest, MatchIsectNonEphemeralRejected)
     "  fun get_iso(): (I1 iso & I2 iso) ? => error\n"
     "  fun get_trn(): (I1 trn & I2 trn) ? => error\n"
     "  fun get_view(): (I1 iso & IsoI2) ? => error\n"
-    "  fun get_arrow[B: Any iso](): (I1 iso & B->I2 ref) ? => error\n"
+    "  fun get_arrow[B: Con iso](): (I1 iso & B->I2 ref) ? => error\n"
     "  fun get_alias(): (I1 iso & AliasI2Iso) ? => error\n"
     "  fun get_isect(): (I1 iso & IsectI2) ? => error\n"
     "  fun box bad_iso() ? =>\n"
@@ -3911,7 +3917,7 @@ TEST_F(BadPonyTest, MatchIsectNonEphemeralRejected)
     "    match get_view()?\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
-    "  fun box bad_arrow[B: Any iso]() ? =>\n"
+    "  fun box bad_arrow[B: Con iso]() ? =>\n"
     "    match get_arrow[B]()?\n"
     "    | let y: this->I2 iso => None\n"
     "    end\n"
@@ -3970,7 +3976,7 @@ TEST_F(BadPonyTest, MatchUnionAsymmetricGenericTraitOverlapRejected)
     "    match (if b then x else consume y end)\n"
     "    | let z: this->(I2[T2] iso & I12[U8, T2] iso) => None\n"
     "    end\n"
-    "  fun box arrow_in_union[B: Any #send, A: I1[U8] ref](\n"
+    "  fun box arrow_in_union[B: Con iso, A: I1[U8] ref](\n"
     "    x: I1[U8] iso, v: Other val, b: Bool)\n"
     "  =>\n"
     "    match (if b then x else consume v end)\n"
@@ -3983,7 +3989,7 @@ TEST_F(BadPonyTest, MatchUnionAsymmetricGenericTraitOverlapRejected)
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -4992,7 +4998,7 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionSoundness)
     "class Holder\n"
     "  fun get_isect(): (J iso & Any iso) ? => error\n"
     "  fun get_nested(): (IsectNonEph & J iso) ? => error\n"
-    "  fun get_arrows[B: Any iso](): (B->J ref & B->Any ref) ? => error\n"
+    "  fun get_arrows[B: Con iso](): (B->J ref & B->Any ref) ? => error\n"
     "  fun box bad_pattern() ? =>\n"
     "    match get_isect()?\n"
     "    | (let y: this->Inner iso, let _: Inner tag) => None\n"
@@ -5005,11 +5011,11 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionSoundness)
     "    match get_nested()?\n"
     "    | (let y: this->Inner iso, let _: Inner tag) => None\n"
     "    end\n"
-    "  fun box bad_arrows[B: Any iso]() ? =>\n"
+    "  fun box bad_arrows[B: Con iso]() ? =>\n"
     "    match get_arrows[B]()?\n"
     "    | (let y: this->Inner iso, let _: Inner tag) => None\n"
     "    end\n"
-    "  fun box bad_arrows_whole[B: Any iso]() ? =>\n"
+    "  fun box bad_arrows_whole[B: Con iso]() ? =>\n"
     "    match get_arrows[B]()?\n"
     "    | let t: ((this->Inner iso, Inner tag) | Other tag) => None\n"
     "    end\n"
@@ -5088,11 +5094,11 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersAllowed)
     "    match get_wrong_arity_arm()?\n"
     "    | (let y: iso->A, let _: U32) => None\n"
     "    end\n"
-    "  fun get_arrow_non_top[B: Any #read]()\n"
+    "  fun get_arrow_non_top[B: Con #read]()\n"
     "    : (((Inner iso^, U32) | B->Other ref) & (Inner iso^, U32)) ?\n"
     "  =>\n"
     "    error\n"
-    "  fun ok_arrow_non_top[B: Any #read, A: Inner ref]() ? =>\n"
+    "  fun ok_arrow_non_top[B: Con #read, A: Inner ref]() ? =>\n"
     "    match get_arrow_non_top[B]()?\n"
     "    | (let y: iso->A, let _: U32) => None\n"
     "    end\n"
@@ -5185,20 +5191,20 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersRejected)
     "    match x\n"
     "    | ((let y: iso->A, let _: U32), let _: U32) => None\n"
     "    end\n"
-    "  fun get_arrow_top[B: Any iso]()\n"
+    "  fun get_arrow_top[B: Con iso]()\n"
     "    : (((Inner iso^, Inner iso^) | B->Any ref) &\n"
     "      (Inner iso^, Inner iso^)) ?\n"
     "  =>\n"
     "    error\n"
-    "  fun bad_arrow_top[B: Any iso, A: Inner ref]() ? =>\n"
+    "  fun bad_arrow_top[B: Con iso, A: Inner ref]() ? =>\n"
     "    match get_arrow_top[B]()?\n"
     "    | (let y: iso->A, let _: Inner tag) => None\n"
     "    end\n"
-    "  fun get_direct_arrow[B: Any iso]()\n"
+    "  fun get_direct_arrow[B: Con iso]()\n"
     "    : (B->Any ref & (Inner iso^, Inner iso^)) ?\n"
     "  =>\n"
     "    error\n"
-    "  fun bad_direct_arrow[B: Any iso, A: Inner ref]() ? =>\n"
+    "  fun bad_direct_arrow[B: Con iso, A: Inner ref]() ? =>\n"
     "    match get_direct_arrow[B]()?\n"
     "    | (let y: iso->A, let _: Inner tag) => None\n"
     "    end\n"
@@ -5528,7 +5534,7 @@ TEST_F(BadPonyTest, MatchDisjointTypeargSoundness)
     "interface Comparable[A: Comparable[A] #read]\n"
     "  fun cmp(that: A): Bool\n"
     "class Holder\n"
-    "  fun box ok_distinct_concrete[B: Any #read](\n"
+    "  fun box ok_distinct_concrete[B: Con #read](\n"
     "    x: Wrap[B->Inner ref] iso, v: Other iso, b: Bool)\n"
     "  =>\n"
     "    match (if b then x else consume v end)\n"
@@ -5628,27 +5634,27 @@ TEST_F(BadPonyTest, MatchDisjointTypeargSoundness)
     "    match (if b then x else consume v end)\n"
     "    | let y: this->Outer[Wrap[Inner ref] ref] iso => None\n"
     "    end\n"
-    "  fun box bad_arrow_typearg[B: Any #read](\n"
+    "  fun box bad_arrow_typearg[B: Con #read](\n"
     "    x: Wrap[B->Inner ref] iso, v: Wrap[Inner val] iso, b: Bool)\n"
     "  =>\n"
     "    match (if b then x else consume v end)\n"
     "    | let y: this->Wrap[Inner val] iso => None\n"
     "    end\n"
-    "  fun box bad_nested_arrow_typearg[B: Any #read](\n"
+    "  fun box bad_nested_arrow_typearg[B: Con #read](\n"
     "    x: Outer[Wrap[B->Inner ref]] iso, v: Outer[Wrap[Inner val]] iso,\n"
     "    b: Bool)\n"
     "  =>\n"
     "    match (if b then x else consume v end)\n"
     "    | let y: this->Outer[Wrap[Inner val]] iso => None\n"
     "    end\n"
-    "  fun box bad_alias_arrow_typearg[B: Any #read](\n"
+    "  fun box bad_alias_arrow_typearg[B: Con #read](\n"
     "    x: Wrap[ViewAlias[B]] iso, v: Wrap[Inner val] iso, b: Bool)\n"
     "  =>\n"
     "    match (if b then x else consume v end)\n"
     "    | let y: this->Wrap[Inner val] iso => None\n"
     "    end\n"
     "  fun box bad_tp_arrow_constraint[\n"
-    "    B: Any #read, T: Wrap[B->Inner ref] ref](\n"
+    "    B: Con #read, T: Wrap[B->Inner ref] ref](\n"
     "    x: Outer[T] iso, v: Outer[Wrap[Inner val] ref] iso, b: Bool)\n"
     "  =>\n"
     "    match (if b then x else consume v end)\n"
@@ -5746,7 +5752,7 @@ TEST_F(BadPonyTest, MatchCaptureSuggestsConsumeOnlyIfItHelps)
     "interface J\n"
     "class Inner\n"
     "class Holder\n"
-    "  fun box bad[B: Any #read](x: (B->J ref & B->Any ref)) =>\n"
+    "  fun box bad[B: Con #read](x: (B->J ref & B->Any ref)) =>\n"
     "    match consume x\n"
     "    | (let y: this->Inner iso, let z: Inner tag) => None\n"
     "    end",
@@ -7442,7 +7448,7 @@ TEST_F(BadPonyTest, ExportAnnotationOnAliasOfTypeUnderTagViewpoint)
     "  new create(env: Env) => None";
 
   TEST_ERRORS_1(src,
-    "only type aliases for a single concrete type can be exported");
+    "a tag can't be a viewpoint, because nothing can be read through it");
 }
 
 TEST_F(BadPonyTest, ExportAnnotationOnAliasOfTraitTypeAlias)
@@ -11276,7 +11282,7 @@ TEST_F(BadPonyTest, AddressOfMethodWithTypeParamArrowGenericEphemeralReceiver)
     "class C\n"
     "  fun tag noop() => None\n"
     "primitive P\n"
-    "  fun g[R: Any #read, A: C #send](x: R->A) =>\n"
+    "  fun g[R: Con #read, A: C #send](x: R->A) =>\n"
     "    @sink(addressof (consume x).noop)\n"
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -12184,7 +12190,7 @@ TEST_F(BadPonyTest, IntersectionWithArrowMemberMeetsConstraint)
     "trait box B\n"
     "  fun g(): None\n"
     "class Foo[T: I #read]\n"
-    "class D[X: Any box]\n"
+    "class D[X: Con box]\n"
     "  fun h(): Foo[(X->A box & B)] => Foo[(X->A box & B)]\n"
 
     "actor Main\n"
@@ -12316,7 +12322,7 @@ TEST_F(BadPonyTest, IntersectionWithArrowsInUnionIsOnlyAMemberError)
     "trait box B\n"
     "  fun g(): None\n"
     "class Foo[T: I #read]\n"
-    "class D[X: Any box, Y: A box, Z: A2 box]\n"
+    "class D[X: Con box, Y: A box, Z: A2 box]\n"
     "  fun h(): Foo[(B & (X->Y | X->Z))] => Foo[(B & (X->Y | X->Z))]\n"
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -12339,7 +12345,7 @@ TEST_F(BadPonyTest, IntersectionWithAliasOfArrowMeetsConstraint)
     "trait box B\n"
     "  fun g(): None\n"
     "type U[X: Any box] is X->A box\n"
-    "class D[X: Any box]\n"
+    "class D[X: Con box]\n"
     "  fun m[T: I box]() => None\n"
     "  fun h() => m[(B & U[X])]()\n"
     "actor Main\n"
@@ -12622,7 +12628,7 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleArrowIsInvalid)
   // T can be ref, and ref->Any val is val, but String ref isn't compatible
   // with val.
   const char* src =
-    "class C[T: Any #read]\n"
+    "class C[T: Con #read]\n"
     "  fun f(t: (USize, String ref)) =>\n"
     "    let x: ((USize, String ref) & T->Any val) = t\n"
     "actor Main\n"
@@ -12702,9 +12708,9 @@ TEST_F(BadPonyTest, AddressOfTypeIsNotCheckedAgain)
   const char* cases[] =
   {
     // The constraint of B names A, which the iftype narrows.
-    "class Cell[X: Any #read]\n"
+    "class Cell[X: Con #read]\n"
     "  fun m() => None\n"
-    "class G[A: Any #read, B: Cell[A] ref]\n"
+    "class G[A: Con #read, B: Cell[A] ref]\n"
     "  fun go(b: B) =>\n"
     "    iftype A <: Any val then @sink(addressof b.m) end\n"
     "actor Main\n"
@@ -12761,13 +12767,13 @@ TEST_F(BadPonyTest, AddressOfTypeIsNotCheckedAgain)
     // whole result.
     "class Items[X]\n"
     "  fun copy(): Items[this->X!]^ => Items[this->X!]\n"
-    "class G[A: Any val]\n"
+    "class G[A: Con val]\n"
     "  let a: Items[A] box = Items[A]\n"
     "  fun go() => @sink(addressof a.copy)\n"
     "actor Main\n"
     "  new create(env: Env) => G[U8].go()\n",
 
-    "class G[A: Any #read]\n"
+    "class G[A: Con #read]\n"
     "  let _a: A\n"
     "  new create(a: A) => _a = consume a\n"
     "  fun get(): this->A => _a\n"
@@ -12791,13 +12797,13 @@ TEST_F(BadPonyTest, AddressOfTypeIsNotCheckedAgain)
     // The members of an intersection need the narrowing.
     "trait T1\n"
     "trait T2\n"
-    "type Both[X: Any #read] is (X->T1 ref & X->T2 ref)\n"
+    "type Both[X: Con #read] is (X->T1 ref & X->T2 ref)\n"
     "class H\n"
-    "  fun m[X: Any #read](x: (X->T1 ref & X->T2 ref)) => None\n"
-    "  fun n[X: Any #read](x: Both[X]) => None\n"
-    "class G[A: Any #any]\n"
+    "  fun m[X: Con #read](x: (X->T1 ref & X->T2 ref)) => None\n"
+    "  fun n[X: Con #read](x: Both[X]) => None\n"
+    "class G[A: Con #any]\n"
     "  fun go(h: H) =>\n"
-    "    iftype A <: Any #read then\n"
+    "    iftype A <: Con #read then\n"
     "      @sink(addressof h.m[A], addressof h.n[A])\n"
     "    end\n"
     "actor Main\n"

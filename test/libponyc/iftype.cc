@@ -7073,7 +7073,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverUnion)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: B->(A | None)) => None}\n"
     "    end\n"
@@ -7089,7 +7089,7 @@ TEST_F(IftypeTest, IftypeObjectMethodParameterViewpointOverUnion)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read](a: A) =>\n"
+    "  fun f[A: Any #read, B: Con #read](a: A) =>\n"
     "    iftype A <: Foo ref then\n"
     "      let o = object fun g(x: B->(A | None)) => None end\n"
     "    end\n"
@@ -7105,7 +7105,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterNestedViewpointOverUnion)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, D: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, D: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: D->((B->A) | None)) => None}\n"
     "    end\n"
@@ -7121,7 +7121,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverNestedUnion)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, D: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read, D: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: D->(B->(A | None))) => None}\n"
     "    end\n"
@@ -7137,7 +7137,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointUnderUnionCondition)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: (Foo ref | None) then\n"
     "      let l = {(x: B->A) => None}\n"
     "    end\n"
@@ -7153,7 +7153,7 @@ TEST_F(IftypeTest, IftypeObjectFieldViewpointOverUnion)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let o = object let x: B->(A | None) = None end\n"
     "    end\n"
@@ -7227,7 +7227,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverIntersection)
     "trait Foo\n"
     "trait Bar\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo box then\n"
     "      let l = {(x: (B->(Foo box & Bar box), A)) => None}\n"
     "    end\n"
@@ -7243,7 +7243,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointUnderIntersectionCondition)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: (Foo ref & Any ref) then\n"
     "      let l = {(x: B->A) => None}\n"
     "    end\n"
@@ -7260,7 +7260,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverUnionInNestedIftypes)
     "class Foo\n"
     "class Bar\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Any #read, C: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      iftype B <: Bar ref then\n"
     "        let l = {(x: C->(A | B | None)) => None}\n"
@@ -7278,7 +7278,7 @@ TEST_F(IftypeTest, IftypeNestedLambdaParameterViewpointOverUnion)
   const char* src =
     "class Foo\n"
     "primitive P\n"
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {() => {(x: B->(A | None)) => None}}\n"
     "    end\n"
@@ -7307,7 +7307,7 @@ TEST_F(IftypeTest, IftypeDefaultLambdaArrayTypeArgViewpointOverTupleInUnion)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "class Foo\n",
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: Array[B->((A, U8) | None)]) => None}\n"
     "    end\n");
@@ -7330,7 +7330,7 @@ TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverTuple)
   TEST_COMPILE_IN_DEFAULTS(
     "class Foo\n"
     "class Bag[X: Any #read]\n",
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: Bag[B->(A, None)]) => None}\n"
     "    end\n");
@@ -7341,7 +7341,7 @@ TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverUnionWithTuple)
   TEST_COMPILE_IN_DEFAULTS(
     "class Foo\n"
     "class Bag[X: Any #read]\n",
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: Bag[B->(A | (A, None))]) => None}\n"
     "    end\n");
@@ -7353,7 +7353,7 @@ TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverTupleAlias)
     "class Foo\n"
     "class Bag[X: Any #read]\n"
     "type Tp[X] is (X, None)\n",
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: Bag[B->Tp[A]]) => None}\n"
     "    end\n");
@@ -7364,7 +7364,7 @@ TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverNestedMember)
   TEST_COMPILE_IN_DEFAULTS(
     "class Foo\n"
     "class Bag[X: Any #read]\n",
-    "  fun f[A: Any #read, D: Any #read]() =>\n"
+    "  fun f[A: Any #read, D: Con #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: Bag[D->((box->(A | None)) | U8)]) => None}\n"
     "    end\n");
@@ -7453,7 +7453,7 @@ TEST_F(IftypeTest, IftypeDefaultLambdaAliasUnderViewpointKeepsTypeParameter)
     "interface Foo\n"
     "  fun foo(): None => None\n"
     "type Al[X] is X\n",
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo box then\n"
     "      let l: {(B->A): B->A} = {(x: B->Al[A]): B->A => x}\n"
     "    end\n");
@@ -7506,7 +7506,7 @@ TEST_F(IftypeTest, IftypeDefaultLambdaAliasOfAliasViewpointKeepsTypeParameter)
     "  fun foo(): None => None\n"
     "type Al[X] is X\n"
     "type Id[X] is X\n",
-    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "  fun f[A: Any #read, B: Con #read]() =>\n"
     "    iftype A <: Foo box then\n"
     "      let l: {((B->A, U8)): B->A} =\n"
     "        {(x: (Al[Id[B]->A], U8)): B->A => x._1}\n"
@@ -7636,7 +7636,7 @@ TEST_F(IftypeTest, IftypeTraitLambdaTypeArgTraitParamViewpointOverUnion)
   const char* src =
     "class Foo\n"
     "class Bag[X: Any #read]\n"
-    "trait T1[B: Any #read]\n"
+    "trait T1[B: Con #read]\n"
     "  fun f[A: Any #read]() =>\n"
     "    iftype A <: Foo ref then\n"
     "      let l = {(x: Bag[B->(A | None)]) => None}\n"

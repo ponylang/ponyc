@@ -243,10 +243,12 @@ bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type,
 bool viewpoint_defers_arrow_container(ast_t* ast);
 
 /**
- * Whether the flatten pass accepts the left side of `arrow` as a viewpoint: a
- * capability, `this` or a type parameter; a class type or a viewpoint that the
- * compiler built (ast_arrow_has_unbuilt_left); or an alias that stands for a
- * type parameter, or for a class type or a viewpoint that the compiler built.
+ * Whether the left side of `arrow` can be a viewpoint. A program can write a
+ * capability other than tag, `this`, a type parameter, or an alias that stands
+ * for a type parameter. The compiler can also build a tag, a class type, a
+ * viewpoint, or an alias for one of the last two. If the left side was a
+ * viewpoint that the program wrote, and reducing it left a type parameter, the
+ * result is true.
  */
 bool viewpoint_left_side_ok(ast_t* arrow);
 
@@ -388,6 +390,13 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
  * the capabilities that `A->T` has for the type arguments that allow it.
  */
 bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt);
+
+/**
+ * As viewpoint_possible_caps, but a type parameter in `type` has only the
+ * capabilities that typeparamref_possible_caps gives.
+ */
+bool viewpoint_narrowed_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
 /**

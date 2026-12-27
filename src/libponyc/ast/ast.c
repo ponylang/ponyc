@@ -556,9 +556,8 @@ void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx)
 }
 
 // Left sides that need AST_FLAG_ARROW_BUILT. The parser accepts them, but a
-// program can't use a class type or a viewpoint as a viewpoint. An alias is
-// included because it can stand for either. The flatten pass accepts an alias
-// of a type parameter without the flag.
+// program can't use a class type, a viewpoint or a tag as a viewpoint, and it
+// can use only some type parameters. An alias can stand for any of these.
 static bool left_needs_provenance(ast_t* arrow)
 {
   switch(ast_id(ast_child(arrow)))
@@ -566,6 +565,8 @@ static bool left_needs_provenance(ast_t* arrow)
     case TK_ARROW:
     case TK_NOMINAL:
     case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+    case TK_TAG:
       return true;
 
     default: {}

@@ -2,14 +2,15 @@ class Foo
 
 type FooRef is Foo ref
 type Either is (Foo ref | None)
-type View[A: Any #read] is A->Foo ref
-type ViewOfAlias[A: Any #read] is A->FooRef
-type ViewOfUnion[A: Any #read] is A->(Foo ref | None)
-type NestedView[A: Any #read, B: Any #read] is A->B->(Foo ref | None)
+type View[A: Foo #read] is A->Foo ref
+type ViewOfAlias[A: Foo #read] is A->FooRef
+type ViewOfUnion[A: Foo #read] is A->(Foo ref | None)
+type NestedView[A: Foo #read, B: Foo #read] is A->B->(Foo ref | None)
+type ViewOfAny[A: Foo #any] is A->Foo ref
 
 trait Trait
 
-class Types[R: Any #read, S: Any #send, T: Any tag, U: Any #any]
+class Types[R: Foo #read, S: Foo #send, T: Any tag, U: Any #any]
   fun box types(
     nominal_ref: Foo ref,
     nominal_iso: Foo iso,
@@ -33,8 +34,8 @@ class Types[R: Any #read, S: Any #send, T: Any tag, U: Any #any]
     chained_alias: this->R->FooRef,
     this_parameter: this->T,
     box_ref: box->Foo ref,
-    tag_ref: T->Foo ref,
-    send_ref: S->Foo ref,
+    read_iso: R->Foo iso,
+    read_send: R->S,
     either: Either,
     this_either: this->Either,
     union: (Foo ref | None),

@@ -4581,20 +4581,15 @@ TEST_F(ReachTest, UnionsOfTuplesThatDifferInEphemeralityAreStoredInTwoWays)
   {
     "interface val Need\n"
     "  fun f(): C iso\n"
-    "class val K[A: Any #any*]\n"
+    "class val K[A: Con #any*]\n"
     "  fun f(): A! => f()\n",
 
     "trait val T[A: Any #any]\n"
     "  fun f(): A\n"
     "interface val Need\n"
     "  fun f(): C iso\n"
-    "class val K[A: Any #any*] is T[A!]\n"
-    "  fun f(): A! => f()\n",
-
-    "interface val Need\n"
-    "  fun f(): D val ?\n"
-    "class val K[A: Any #any*]\n"
-    "  fun f(): A->D box ? => error\n"
+    "class val K[A: Con #any*] is T[A!]\n"
+    "  fun f(): A! => f()\n"
   };
 
   static const char* const uses[] =
@@ -4610,8 +4605,7 @@ TEST_F(ReachTest, UnionsOfTuplesThatDifferInEphemeralityAreStoredInTwoWays)
     for(const char* u : uses)
     {
       std::string src = std::string(
-        "class C\n"
-        "class D\n") + t +
+        "class C\n") + t +
         "class Hold[X: Any val, Y: Any val]\n"
         "  let x: (X | Y)\n"
         "  new create(x': (X | Y)) => x = x'\n"

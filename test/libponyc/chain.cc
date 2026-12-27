@@ -210,8 +210,8 @@ TEST_F(ChainTest, Chain_UniqueReceiversFollowDesignRules)
     {"[A: K trn]", "iso->A", "consume x", false},
     {"[A: K iso]", "trn->A", "consume x", false},
     {"[A: K trn]", "trn->A", "consume x", true},
-    {"[A: Any trn]", "A->K iso", "consume x", false},
-    {"[A: Any trn]", "A->K trn", "consume x", true},
+    {"[A: Con trn]", "A->K iso", "consume x", false},
+    {"[A: Con trn]", "A->K trn", "consume x", true},
     {"[A: K trn]", "Cell[A] iso", "(consume x).item", false},
     {"[A: K trn]", "Cell[A] trn", "(consume x).item", true}
   };
@@ -558,6 +558,7 @@ TEST_F(ChainTest, Chain_ConstraintOfMemberMethodUsesReceiver)
     "  fun box n[B: Array[this->Z ref] #read]() => None\n"
     "  fun box each[B: Src[this->Z ref]](b: B) => None\n"
     "interface I1\n"
+    "  new tag create()\n"
     "  fun box n[B: Array[this->Z ref] #read](z: Z ref) => None\n"
     "interface I2\n"
     "  fun tag n[B: Any #any](z: Z ref) => None\n"

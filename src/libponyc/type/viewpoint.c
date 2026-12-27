@@ -62,18 +62,18 @@ bool viewpoint_left_side_ok(ast_t* arrow)
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
-    case TK_TAG:
     case TK_THISTYPE:
     case TK_TYPEPARAMREF:
       return true;
 
     case TK_ARROW:
     case TK_NOMINAL:
+    case TK_TAG:
       return !ast_arrow_has_unbuilt_left(arrow);
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(left);
+      ast_t* unfolded = typealias_unfold_defer_arrows(left);
       token_id body = (unfolded != NULL) ? ast_id(unfolded) : TK_NONE;
       ast_free_unattached(unfolded);
 
@@ -2126,6 +2126,15 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     return type;
   }
 
+  // Nothing can be read through a tuple. A type argument can put one here
+  // before the flatten pass has checked it, so leave the arrow for that check.
+  if(ast_id(l_type) == TK_TUPLETYPE)
+  {
+    BUILD(arrow, l_type,
+      NODE(TK_ARROW, TREE(ast_dup(l_type)) TREE(ast_dup(r_type))));
+    return arrow;
+  }
+
   bool l_is_concrete = false;
   bool l_is_eph_isolated =
     viewpoint_left_is_ephemeral_isolated(l_type, &l_is_concrete, opt);
@@ -3083,8 +3092,21 @@ static ast_t* listed_mods_bound(ast_t* arrow, bool upper, pass_opt_t* opt)
     NULL, opt);
 }
 
+typedef enum
+{
+  POSSIBLE_CAPS_ALL,
+
+  // A left side that can't be read through, such as a tag, adds nothing. In the
+  // other modes, the capabilities can't be listed then.
+  POSSIBLE_CAPS_SKIP_UNREADABLE,
+
+  // A type parameter has only the capabilities that its constraint and each
+  // enclosing iftype leave it. The capability written on it can be a wider set.
+  POSSIBLE_CAPS_NARROWED
+} possible_caps_mode_t;
+
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  const cap_member_t* start, bool with_mods, bool skip_unreadable,
+  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
 
 // `start`, a capability that the start of `type` can stand for, with the
@@ -3109,8 +3131,8 @@ static bool bounds_from_start(ast_t* arrow, ast_t* bound, bool upper,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, &start, true, false, caps, ephs,
-    &count, opt))
+  if(!possible_caps_impl(arrow, TK_CAP_READ, &start, true, POSSIBLE_CAPS_ALL,
+    caps, ephs, &count, opt))
     return false;
 
   token_id b_caps[CAP_SPLIT_MAX];
@@ -4062,30 +4084,35 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, this_cap, NULL, true, false, caps, ephs,
-    count, opt);
+  return possible_caps_impl(type, this_cap, NULL, true, POSSIBLE_CAPS_ALL, caps,
+    ephs, count, opt);
 }
 
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true, false, caps, ephs,
-    count, opt);
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_ALL,
+    caps, ephs, count, opt);
 }
 
 bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true, true, caps, ephs,
-    count, opt);
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+    POSSIBLE_CAPS_SKIP_UNREADABLE, caps, ephs, count, opt);
 }
 
-// With `skip_unreadable`, a left side that can't be read through, such as a
-// tag, adds nothing. Otherwise the capabilities can't be listed. If `start`
-// isn't NULL, the target of `type` starts from it rather than from each
-// capability that its start can stand for.
+bool viewpoint_narrowed_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt)
+{
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+    POSSIBLE_CAPS_NARROWED, caps, ephs, count, opt);
+}
+
+// If `start` isn't NULL, the target of `type` starts from it rather than from
+// each capability that its start can stand for.
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  const cap_member_t* start, bool with_mods, bool skip_unreadable,
+  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
   cap_member_t members[CAP_MEMBERS_MAX];
@@ -4134,6 +4161,24 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
         return true;
       }
 
+      if((mode == POSSIBLE_CAPS_NARROWED) && (ast_id(type) == TK_TYPEPARAMREF))
+      {
+        token_id p_caps[CAP_SPLIT_MAX];
+        token_id p_ephs[CAP_SPLIT_MAX];
+        int p_count = 0;
+
+        if(!typeparamref_possible_caps(type, p_caps, p_ephs, &p_count))
+          return false;
+
+        for(int i = 0; i < p_count; i++)
+        {
+          if(!add_cap_pair(p_caps[i], p_ephs[i], caps, ephs, count))
+            return false;
+        }
+
+        return true;
+      }
+
       if(cap_series_ends_in_view(type))
         return cap_series_possible_caps(type, caps, ephs, count, false);
 
@@ -4157,7 +4202,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!possible_caps_impl(child, this_cap, start, true, skip_unreadable,
+        if(!possible_caps_impl(child, this_cap, start, true, mode,
           caps, ephs, count, opt))
           return false;
       }
@@ -4173,7 +4218,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
         return false;
 
       bool ok = possible_caps_impl(unfolded, this_cap, start, with_mods,
-        skip_unreadable, caps, ephs, count, opt);
+        mode, caps, ephs, count, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -4188,9 +4233,9 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       int l_count = 0;
       int r_count = 0;
 
-      if(!possible_caps_impl(left, this_cap, NULL, true, skip_unreadable,
+      if(!possible_caps_impl(left, this_cap, NULL, true, mode,
           l_caps, l_ephs, &l_count, opt) ||
-        !possible_caps_impl(right, this_cap, start, true, skip_unreadable,
+        !possible_caps_impl(right, this_cap, start, true, mode,
           r_caps, r_ephs, &r_count, opt) ||
         !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
         return false;
@@ -4207,7 +4252,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
 
           if(!cap_view_upper(lc, le, &cap, &eph))
           {
-            if(skip_unreadable)
+            if(mode == POSSIBLE_CAPS_SKIP_UNREADABLE)
               continue;
 
             return false;
@@ -4269,8 +4314,8 @@ static bool arrow_mods_are_identity(ast_t* arrow, pass_opt_t* opt)
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, false, false, caps, ephs,
-    &count, opt))
+  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, false, POSSIBLE_CAPS_ALL,
+    caps, ephs, &count, opt))
     return false;
 
   for(int i = 0; i < count; i++)

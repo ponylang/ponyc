@@ -52,7 +52,7 @@ static const char* bounds_src =
   "    a: OrI1[M], v: box->M, p: (M, I1), d: Id[M]) => None\n"
   "  fun l[M: I1, N: I2](m: M, n: N, i1: I1, i2: I2) => None\n"
   "  fun o[M: Any val, N: M](m: M, n: N) => None\n"
-  "  fun q[M: Any #read](m: M, v: M->I1) => None\n"
+  "  fun q[M: Con #read](m: M, v: M->I1) => None\n"
   "type OrI1[X: Any val] is (X | I1)\n"
   "type Id[X: Any val] is X\n";
 

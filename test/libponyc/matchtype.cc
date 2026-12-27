@@ -3475,12 +3475,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameRefcapViewpoint)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameTagViewpoint)
 {
-  // The compiler rejects each tag->T type argument (#1810), but it still
-  // checks the match, and that check must not abort. x is not consumed, so
-  // the capture is unsound. The compiler checks a capture only after the
-  // match check accepts the pattern, so the capture error shows that the
-  // check ran and accepted it. Once #1810 is fixed, test tag as an accepted
-  // refcap viewpoint. See #7934.
+  // Nothing can be read through a tag, also in a type argument.
   const char* src =
     "class Inner\n"
     "class Wrap[X]\n"
@@ -3495,11 +3490,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameTagViewpoint)
     "    end";
 
   const char* errs[] = {
-    "type argument is outside its constraint",
-    "type argument is outside its constraint",
-    "type argument is outside its constraint",
-    "type argument is outside its constraint",
-    "this capture is unsound",
+    "a tag can't be a viewpoint",
+    "a tag can't be a viewpoint",
+    "a tag can't be a viewpoint",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
@@ -4963,7 +4956,7 @@ TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughAliasArrowOnTypeParameter)
     "trait T1\n"
     "trait T2\n"
     "type A0[X] is X->T2 val\n"
-    "class G[T: Any val, S: Tr val]\n"
+    "class G[T: Con val, S: Tr val]\n"
     "  fun f(a: Bar[(T1 val & A0[T])] ref) =>\n"
     "    match a\n"
     "    | let x: Bar[S] ref => None\n"
@@ -4982,7 +4975,7 @@ TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughAliasArrowUnderCap)
     "trait T1\n"
     "trait T2\n"
     "type A0[X] is X->T2 ref\n"
-    "class G[T: Any box, S: Tr val]\n"
+    "class G[T: Con box, S: Tr val]\n"
     "  fun f(a: Bar[(T1 val & A0[T] val)] ref) =>\n"
     "    match a\n"
     "    | let x: Bar[S] ref => None\n"
@@ -7470,14 +7463,13 @@ TEST_F(MatchTypeTest, AsErrorsNameTheTypesTheWayMatchDoes)
   DO(test_expected_error_frames(cap_src, "expr", cap_errs, cap_frames));
 }
 
-// A type parameter that can be a tag gives a view through it no upper bound, so
-// a view of that view has none either.
-TEST_F(MatchTypeTest, ViewOfViewWithoutUpperBoundIsRejected)
+// A view of a view can be a box, so it can't be captured as a val.
+TEST_F(MatchTypeTest, ViewOfViewCapturedAsVal)
 {
   const char* ok_src =
     "class C\n"
     "class Foo\n"
-    "  fun box method[A: Any #read](x: this->(A->C box)) =>\n"
+    "  fun box method[A: Con #read](x: this->(A->C box)) =>\n"
     "    match x\n"
     "    | let v: C box => None\n"
     "    end";
@@ -7486,12 +7478,12 @@ TEST_F(MatchTypeTest, ViewOfViewWithoutUpperBoundIsRejected)
 
   const char* src =
     "class C\n"
-    "class Foo[B]\n"
-    "  fun box method[A: Any #any](x: this->(A->C box)) =>\n"
+    "class Foo[B: Con #read]\n"
+    "  fun box method[A: Con #read](x: this->(A->C box)) =>\n"
     "    match x\n"
     "    | let v: C val => None\n"
     "    end\n"
-    "  fun box in_tuple[A: Any #alias](x: (this->(A->C box), U8)) =>\n"
+    "  fun box in_tuple[A: Con #read](x: (this->(A->C box), U8)) =>\n"
     "    match x\n"
     "    | (let v: C val, let n: U8) => None\n"
     "    end\n"
@@ -7504,22 +7496,22 @@ TEST_F(MatchTypeTest, ViewOfViewWithoutUpperBoundIsRejected)
     "this capture violates capabilities",
     NULL};
   const char* method_frame[] = {
-    "match type: this->A #any->C box",
+    "match type: this->A #read->C box",
     "pattern type: C val",
-    "the match type has no upper bounds",
+    "could violate capabilities",
     "the match expression with the inadequate capability is here",
     NULL};
   const char* tuple_frame[] = {
-    "match type: (this->A #alias->C box, U8 val)",
+    "match type: (this->A #read->C box, U8 val)",
     "pattern type: (C val, U8 val)",
-    "the match type has no upper bounds",
+    "could violate capabilities",
     "could violate capabilities",
     "the match expression with the inadequate capability is here",
     NULL};
   const char* class_frame[] = {
-    "match type: this->B #any->C ref",
+    "match type: this->B #read->C ref",
     "pattern type: C ref",
-    "the match type has no upper bounds",
+    "could violate capabilities",
     "the match expression with the inadequate capability is here",
     NULL};
   const char** frames[] = {method_frame, tuple_frame, class_frame, NULL};
@@ -7962,12 +7954,10 @@ TEST_F(MatchTypeTest, EphemeralCaptureMaybeUniqueForms)
     "    match consume x\n"
     "    | let y: trn->T^ => \"matched\"\n"
     "    end\n"
-    "  fun alias_left[B: Any #alias, T: Inner #send](x: (T | None))\n"
+    "  fun alias_left[B: Con iso, T: Inner #send](x: (T | None))\n"
     "  : String =>\n"
     "    match consume x\n"
     "    | let y: (B->T^ | None) => \"matched\"\n"
-    "    else\n"
-    "      \"no\"\n"
     "    end\n"
     "  fun narrowed[T: Inner #any](x: T): String =>\n"
     "    iftype T <: Inner #send then\n"
@@ -8045,19 +8035,15 @@ TEST_F(MatchTypeTest, EphemeralCaptureNeverUniqueCompiles)
     "    match x\n"
     "    | let y: ref->T^ => \"matched\"\n"
     "    end\n"
-    "  fun alias_left[B: Any #alias, T: Inner #share](x: (Inner val | None))\n"
+    "  fun alias_left[B: Con #read, T: Inner #share](x: (Inner val | None))\n"
     "  : String =>\n"
     "    match x\n"
     "    | let y: (B->T^ | None) => \"matched\"\n"
-    "    else\n"
-    "      \"no\"\n"
     "    end\n"
-    "  fun share_left[B: Any #share, T: Inner #send](x: (Inner val | None))\n"
+    "  fun share_left[B: Con val, T: Inner #send](x: (Inner val | None))\n"
     "  : String =>\n"
     "    match x\n"
     "    | let y: (B->T^ | None) => \"matched\"\n"
-    "    else\n"
-    "      \"no\"\n"
     "    end\n"
     "  fun aliased[T: Inner #send](x: T): String =>\n"
     "    match consume x\n"
@@ -8370,10 +8356,10 @@ TEST_F(MatchTypeTest, EphemeralTypeArgBehindAViewIsLeftToCodegen)
     "class C\n"
     "class G[X: #any*]\n"
     "trait T[X: #any*, Y]\n"
-    "class K[B: Any #read, Y] is T[G[B->C iso^], Y]\n"
+    "class K[B: Con #read, Y] is T[G[B->C iso^], Y]\n"
     "type View[B: Any #read] is B->C iso^\n"
     "interface Test\n"
-    "  fun z[A, B: Any #read](g_b: G[B->C iso], g_b_eph: G[B->C iso^],\n"
+    "  fun z[A, B: Con #read](g_b: G[B->C iso], g_b_eph: G[B->C iso^],\n"
     "    g_view: G[View[B]], g_this: G[this->C iso],\n"
     "    g_this_eph: G[this->C iso^], k: K[B, A], t_b: T[G[B->C iso], A],\n"
     "    deep: G[B->G[C iso]], deep_eph: G[B->G[C iso^]],\n"
@@ -12238,23 +12224,23 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "type WithT1[T] is (T & T1 box)\n"
     "type WithT1Rev[T] is (T1 box & T)\n"
     "primitive P\n"
-    "  fun f1[X: Any #read, Y: X](x: X) =>\n"
+    "  fun f1[X: Con #read, Y: X](x: X) =>\n"
     "    iftype Y <: X then\n"
     "      match x | let y: Y => None end\n"
     "    end\n"
-    "  fun f2[X: Any #read, Y: (X & X)](x: X) =>\n"
+    "  fun f2[X: Con #read, Y: (X & X)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
     "  fun f3[X, Y: (X & X)](x: X) =>\n"
     "    match consume x | let y: Y => None end\n"
-    "  fun f4a[X: Any #read, Y: (X & T1 box)](x: X) =>\n"
+    "  fun f4a[X: Con #read, Y: (X & T1 box)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
-    "  fun f4b[X: Any #read, Y: (T1 box & X)](x: X) =>\n"
+    "  fun f4b[X: Con #read, Y: (T1 box & X)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
     "  fun f5[X, Y: (X & T1 tag)](x: X): Y ? =>\n"
     "    consume x as Y\n"
-    "  fun f6a[X: Any #read, Z: (X & T1 box), Y: (X & Z)](x: X) =>\n"
+    "  fun f6a[X: Con #read, Z: (X & T1 box), Y: (X & Z)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
-    "  fun f6b[X: Any #read, Z: (T1 box & X), Y: (Z & X)](x: X) =>\n"
+    "  fun f6b[X: Con #read, Z: (T1 box & X), Y: (Z & X)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
     "  fun f7[X: (A #read | B val), Y: (X & T1 box)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
@@ -12306,9 +12292,9 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "type WithT1Box[T] is (T & T1 box)\n"
     "type AliasT[T] is T\n"
     "class Host\n"
-    "  fun box h1[X: Any #read, Y: (X & T1 box)](x: this->X) =>\n"
+    "  fun box h1[X: Con #read, Y: (X & T1 box)](x: this->X) =>\n"
     "    match x | let y: this->Y => None end\n"
-    "  fun box h2[X: Any #read, Y: (T1 box & X)](x: this->X) =>\n"
+    "  fun box h2[X: Con #read, Y: (T1 box & X)](x: this->X) =>\n"
     "    match x | let y: this->Y => None end\n"
     // Order-independence when a reference to Y narrowed to ref (via W1)
     // precedes Y.
@@ -12352,7 +12338,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "    xu: (X | A val), t1: T1 box, t2: T2 box, t1t: T1 tag, t2t: T2 tag,\n"
     "    t1a: T1Box, u23: (T2 box | T3 box))\n"
     "  => None\n"
-    "  fun box arrow_cover[A2: Any #read, X1: C ref, X2: (C ref | B ref),\n"
+    "  fun box arrow_cover[A2: Con #read, X1: C ref, X2: (C ref | B ref),\n"
     "    X3: (A ref | B ref)](\n"
     "    tc: this->C ref, tcu: (this->C ref | C ref),\n"
     "    tct: this->C trn, tctu: (this->C trn | C trn),\n"
@@ -12364,8 +12350,8 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "    ta3: this->AliasT[X3], ta3u: (this->AliasT[X3] | X3 ref),\n"
     "    t1: T1 box, t2: T2 box)\n"
     "  => None\n"
-    "  fun box no_bounds[A2: Any #send, X, B2: Any #any, Y](\n"
-    "    ax: A2->X, by: B2->Y, any_ref: Any ref, x: X)\n"
+    "  fun box no_bounds[X, B2: Con #read, Y](by: B2->Y, any_ref: Any ref,\n"
+    "    x: X)\n"
     "  =>\n"
     "    iftype X <: X then\n"
     "      let cx_null = consume x\n"
@@ -12526,21 +12512,17 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(ac_ta2, {ac_ta2u, ac_t1, ac_t2}, MATCHTYPE_ACCEPT);
   check_isect(ac_ta3, {ac_ta3u, ac_t1, ac_t2}, MATCHTYPE_REJECT);
 
-  // Operands with no arrow view or no type-parameter upper bound fall through
-  // to pattern intersection matching so a rejecting member still rejects.
+  // An operand with no upper bound falls through to matching each member.
   ast_t* nb_fun = lookup_member("Host", "no_bounds");
   ast_t* nb_params = ast_childidx(nb_fun, 3);
-  ast_t* nb_ax = ast_type(ast_childidx(nb_params, 0));
-  ast_t* nb_by = ast_type(ast_childidx(nb_params, 1));
-  ast_t* nb_any = ast_type(ast_childidx(nb_params, 2));
+  ast_t* nb_by = ast_type(ast_childidx(nb_params, 0));
+  ast_t* nb_any = ast_type(ast_childidx(nb_params, 1));
   ast_t* nb_cx = type_of("cx_null");
   ASSERT_NE(nullptr, nb_cx);
-  ASSERT_EQ(TK_ARROW, ast_id(nb_ax));
   ASSERT_EQ(TK_ARROW, ast_id(nb_by));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(nb_cx));
   ASSERT_EQ(nullptr, typeparam_upper(nb_cx, &opt));
-  check_isect(nb_ax, {nb_by, nb_any}, MATCHTYPE_REJECT);
-  check_isect(nb_cx, {nb_by, nb_any}, MATCHTYPE_REJECT);
+  check_isect(nb_cx, {nb_by, nb_any}, MATCHTYPE_ACCEPT);
 
   // Pattern member X accepts, while (T1 ref & T2 ref) denies (C val vs T1 ref).
   ast_t* od_params = ast_childidx(lookup_member("Host", "other_deny"), 3);

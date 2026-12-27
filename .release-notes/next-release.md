@@ -1259,7 +1259,7 @@ class C[U: (A ref | None)]
   fun get(): this->(A | None) => y
 ```
 
-`U` is an `A ref` or a `None`, so `this->U` is a `this->A` or a `None`. The error was "function body isn't the result type". Now it compiles. The same goes for a viewpoint through a type parameter, such as `V->U` with `V: Any #read`.
+`U` is an `A ref` or a `None`, so `this->U` is a `this->A` or a `None`. The error was "function body isn't the result type". Now it compiles. The same goes for a viewpoint through a type parameter, such as `V->U` with `V: A #read`.
 
 ## Report unneeded cases and casts on viewpoints of a type parameter with a union constraint
 
@@ -7033,7 +7033,7 @@ class Foo
   fun f(x: tag->Foo ref) => x.bar()
 ```
 
-ponyc now reports "receiver type is not a subtype of target type".
+ponyc now reports an error for the viewpoint, because nothing can be read through a `tag`.
 
 ## Stop the LLVM target triple warning with a darwin `--triple`
 
@@ -7344,7 +7344,7 @@ An arrow type can't be a type parameter's constraint, and `ponyc` rejects one wr
 
 `consume` to a capability, such as `consume val`, and `recover` both checked the wrong capability when a value's type was a viewpoint with a concrete right side. They checked the right side's capability, not the one the viewpoint gives. In a `box` method, a parameter `y: this->A iso` is a `tag`, but `consume val y` and `recover val consume y end` both compiled. A caller could pass a `ref` and get back a `val` that the caller could still change.
 
-`ponyc` now checks against the capability the viewpoint gives. It rejects these with `can't consume to this capability` or `can't recover to this capability`. The same holds for a type parameter on the viewpoint's left, as in `y: X->A iso` with `X: Any #read`.
+`ponyc` now checks against the capability the viewpoint gives. It rejects these with `can't consume to this capability` or `can't recover to this capability`. The same holds for a type parameter on the viewpoint's left, as in `y: X->A iso` with `X: A #read`.
 
 Before:
 
@@ -8763,7 +8763,7 @@ class Holder[A: String box]
     x = a
     y = a
 
-primitive Mk[K: Any #read]
+primitive Mk[K: Foo #read]
   fun make(s: K->String trn): Holder[K->String trn] =>
     Holder[K->String trn](consume s)
 
@@ -9482,7 +9482,7 @@ class Holder2[B: String #read, A: B]
   fun ref put(a: A) => _b = a
   fun ref take(): (B | None) => _b = None
 
-primitive Mk[L: Any #read]
+primitive Mk[L: Foo #read]
   fun make(): Holder2[L->String ref, String ref] =>
     Holder2[L->String ref, String ref]
 
@@ -9499,7 +9499,7 @@ actor Main
 This printed `hello mutated`: a `String val` changed through a `ref` alias. `A`'s constraint `B` is `L->String ref`, which is `String ref`, `String val` or `String box` depending on `L`. A type argument must now meet such a constraint for every capability the viewpoint can give, so `String ref` is outside `A`'s constraint and the program doesn't compile. A type argument that is the same viewpoint meets it:
 
 ```pony
-primitive Mk[L: Any #read]
+primitive Mk[L: Foo #read]
   fun make(): Holder2[L->String ref, L->String ref] =>
     Holder2[L->String ref, L->String ref]
 ```
@@ -11043,12 +11043,12 @@ Baz.foo[Item, EatsItem](Item, EatsItem)
 The compiler crashed when the expected type of a numeric literal was a viewpoint of a viewpoint:
 
 ```pony
-class G[X: Any #any, Y: Any #any, Z: (Real[Z] val & Number)]
+class G[X: String #read, Y: String #read, Z: (Real[Z] val & Number)]
   fun bar() =>
     let a: X->Y->Z = 2
 ```
 
-It now reports an error, because the literal's type isn't a subtype of `X->Y->Z`. If a number type fits the viewpoint, the literal gets that type.
+This program now compiles. If no number type fits the viewpoint, you get an error.
 
 ## Fix definite assignment for uninitialised var locals in scopes with no normal exit
 
@@ -11420,7 +11420,7 @@ actor Main
 Now the compiler rejects the program with `Invalid type for field of assignment`, as it already rejected `let y: Inner iso^`. A note says that the type, or an element of it, is `iso^` or `trn^` for some type arguments or receiver. The compiler reports the error at each assignment to the local or field. For a field initialiser, it reports the error once, at the field. The same rule covers:
 
 - tuple and union types that contain such a type, such as `(T^, U8)` or `(T^ | None)`
-- a viewpoint type that can be `iso^` or `trn^`, such as `ref->T^`, `R->T^` for a type parameter `R: Any #read`, or `this->T^` in a `fun box` of a class or actor. When `T` is always a `trn`, `trn->T^` and `iso->T^` are allowed, because they are a `trn` and an `iso`
+- a viewpoint type that can be `iso^` or `trn^`, such as `ref->T^`, `R->T^` for a type parameter `R: String #read`, or `this->T^` in a `fun box` of a class or actor. When `T` is always a `trn`, `trn->T^` and `iso->T^` are allowed, because they are a `trn` and an `iso`
 - a type alias that expands to such a type, such as `Eph[T]` for `type Eph[X] is X^`
 - an assignment from outside a generic class to a field whose type becomes `T^` through a type argument, such as `foo.f = consume x` where `foo` is a `Foo[T^]`
 
@@ -12413,7 +12413,7 @@ Put `ref` before the lambda's parameters instead. The lambda then no longer fits
 {ref()(counter = consume counter) => counter.check() }
 ```
 
-Generic code had the same problem with a viewpoint that can be `box->iso` or `iso->box`. Examples are `A->Counter iso` with `A: Any #read`, `iso->B` with `B: Counter #read`, and `A->B` with `A: Any iso` and `B: Counter box`. Such a value can be a `tag` for an object that another actor is changing, so an accepted call could read the object while the other actor changed it. The compiler now rejects those calls too.
+Generic code had the same problem with a viewpoint that can be `box->iso` or `iso->box`. Examples are `A->Counter iso` with `A: Counter #read`, `iso->B` with `B: Counter #read`, and `A->B` with `A: Counter iso` and `B: Counter box`. Such a value can be a `tag` for an object that another actor is changing, so an accepted call could read the object while the other actor changed it. The compiler now rejects those calls too.
 
 A few safe generic calls are also rejected. With `B: (Counter ref | Counter val)`, `iso->B` can never be a `tag`, but the compiler checks `B` as if it could also be `box`, so it rejects a `box` method call on that value.
 
@@ -13226,10 +13226,11 @@ actor Main
 `pony-doc` could document the wrong type for a method that a type inherits when the left side of a viewpoint was itself a viewpoint. For example, `Holder` inherits `view` here:
 
 ```pony
-trait Viewer[V: Any #any, T: Any #read]
+trait Viewer[V: String #read, T: Any #read]
   fun view(x: V^->T) => None
 
-class Holder[A: Any #read, B: Any iso, C: Any #read] is Viewer[A->B, C]
+class Holder[A: String #read, B: String #read, C: Any #read]
+  is Viewer[A->B, C]
 ```
 
 The documentation for `Holder.view` showed the type of `x` as `A->B^->C`, which means `A->(B^->C)`. It now shows `(A->B^)->C`.
@@ -13393,7 +13394,7 @@ When a call failed because of the receiver's capability, the compiler could add 
 class Counter
   fun ref increment() => None
 
-class Reader[A: Any #read]
+class Reader[A: String #read]
   fun box f(c: A->Counter ref) => c.increment()
 ```
 
@@ -16595,7 +16596,7 @@ primitive Caller
 trait Viewer[V: Any #any]
   fun alias(x: V!) => None
 
-class Holder[A: Any trn, B: Any trn] is Viewer[A->B]
+class Holder[A: String trn, B: Any trn] is Viewer[A->B]
 ```
 
 A tool that builds the text of a type from its nodes can add them like this:
@@ -17951,7 +17952,7 @@ class Foo
 
 trait T
   fun f(): String =>
-    let l = {[A: Any #read](x: A->(Foo ref | None)): String => "ok"}
+    let l = {[A: Foo #read](x: A->(Foo ref | None)): String => "ok"}
     l[Foo](None)
 
   fun g(x: Any val = {(y: box->{()}) => None} val): String =>
@@ -20017,18 +20018,18 @@ With the cursor on a `this`, `pony-lsp` highlighted the name of the type whereve
 
 ## Fix false errors for inherited methods with a viewpoint in the signature
 
-This program didn't compile. The error was "clashing definitions for method 'f' provided", although both traits have the same `f` once `B` is `U8`:
+This program didn't compile. The error was "clashing definitions for method 'f' provided", although both traits have the same `f` once `B` is `Foo val`:
 
 ```pony
 class Foo
 
-trait T1[B: Any val]
+trait T1[B: Foo val]
   fun f[D: B](x: D->Foo): U8
 
-trait T2[B: Any #read]
+trait T2[B: Foo #read]
   fun f[D: B](x: D->Foo): U8
 
-trait Both is (T1[U8] & T2[U8])
+trait Both is (T1[Foo val] & T2[Foo val])
 ```
 
 This one had the error "type parameter constraint has no valid capability". Nothing can call `f` on a `C`, because no type fits both `String ref` and `Any val`. But that isn't a reason to reject `C`, and it was fine with `x: A`, or without the second `f`:
@@ -20258,7 +20259,7 @@ A `match` or an `as` crashed the compiler if the operand had a type such as `thi
 
 ```pony
 class Foo
-  fun bad[A: Any #any](x: this->(A->String box)): String val =>
+  fun bad[A: Foo #any](x: this->(A->String box)): String val =>
     match x
     | let v: String val => v
     else
@@ -20266,7 +20267,7 @@ class Foo
     end
 ```
 
-This program isn't safe, because `x` can be a `String box` that something else still changes. Now you get the error "this capture violates capabilities" for it.
+Now you get an error for `A->String box`, because nothing can be read through a `tag`.
 
 ## Fix errors and crashes with a type alias in a default type argument
 
@@ -20383,7 +20384,7 @@ Now a common name only matches a host if it's stored as UTF-8 or ASCII. If you u
 class C
   fun f(a: P[Late]) => None
 
-class P[X: Any #any, Y: Any #any = X->String]
+class P[X: G[U8] #read, Y: Any #any = X->String]
 class G[T: Any #any = U8]
 
 type Late is G
@@ -20468,7 +20469,7 @@ class Keep
   var c: Counter trn = Counter
   fun ref get(): Counter trn => c
 
-interface Source[A: Owner #any]
+interface Source[A: Owner #read]
   fun ref get(): trn->A^->Counter ref
 
 actor Main
@@ -20482,7 +20483,7 @@ actor Main
   fun freeze[A: Owner #read](keep: Keep ref): Source[trn->A] ref => keep
 ```
 
-`ponyc` now rejects `freeze`. When `A` is `Owner val`, `get` on a `Source[trn->A]` returns a `Counter val`. `Keep.get` returns a `Counter trn`, and the `Keep` still has a reference to that object.
+`ponyc` now rejects this program. When `A` is `Owner val`, `get` on a `Source[trn->A]` returns a `Counter val`. `Keep.get` returns a `Counter trn`, and the `Keep` still has a reference to that object.
 
 Reading a field had the same problem. Here `name` is a `Name box`, but `ponyc` let `read` return it as a `Name val`:
 
@@ -20505,42 +20506,6 @@ primitive Reader
 ```pony
   fun read[A: Person trn](s: Source[A] ref): Name box => s.get().name
 ```
-
-`ponyc` also accepted a viewpoint through something that can be a `tag`, although nothing can be read through a `tag`. When `A` is a `Person iso`, `box->A^` is a `Person tag`, but this compiled:
-
-```pony
-class Name
-class Person
-
-trait Reader[A, B]
-  fun get(): A->B
-
-primitive Names
-  fun name[A: Person iso](r: Reader[box->A^, Name box] box): Name val => r.get()
-```
-
-`ponyc` now rejects using the result of `get` here. Use a type argument that can't be a `tag`.
-
-Some programs that read through a type parameter with a union constraint no longer compile. This compiled:
-
-```pony
-class Owner
-class Name
-class Person
-  let name: Name box
-  new create(name': Name box) => name = name'
-
-trait Source[O: (Owner ref | Owner val), A: Person trn]
-  fun box get(): O->A^
-
-primitive Reader
-  fun read[O: (Owner ref | Owner val), A: Person trn](s: Source[O, A] box)
-    : Name val
-  =>
-    s.get().name
-```
-
-Use a constraint without a union instead, such as `O: Owner val`.
 
 Some valid programs that use viewpoints were rejected. When a local had no written type and its value was a viewpoint through a `val`, the local could be a `tag` instead of a `val`. Here, `x` was a `tag` when `B` was an `iso`, so `first` didn't compile. It compiles now:
 

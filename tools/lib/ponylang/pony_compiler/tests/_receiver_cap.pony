@@ -37,8 +37,8 @@ class \nodoc\ iso _ReceiverCap is UnitTest
         ("chained_alias", TokenIds.tk_box())
         ("this_parameter", TokenIds.tk_tag())
         ("box_ref", TokenIds.tk_box())
-        ("tag_ref", no_cap)
-        ("send_ref", no_cap)
+        ("read_iso", TokenIds.tk_tag())
+        ("read_send", TokenIds.tk_tag())
         ("either", no_cap)
         ("this_either", no_cap)
         ("union", no_cap)
@@ -87,12 +87,14 @@ class \nodoc\ iso _ReceiverCap is UnitTest
     end
 
     // The compiler doesn't change the body of an alias, so a viewpoint there
-    // still has an alias or a whole union on its right side.
+    // still has an alias or a whole union on its right side. Only there can the
+    // left side be a tag.
     let bodies =
       [ ("View", TokenIds.tk_box())
         ("ViewOfAlias", TokenIds.tk_box())
         ("ViewOfUnion", no_cap)
-        ("NestedView", no_cap) ]
+        ("NestedView", no_cap)
+        ("ViewOfAny", no_cap) ]
     for (alias_name, cap) in bodies.values() do
       var checked = false
       for (name', body) in types.bodies.values() do

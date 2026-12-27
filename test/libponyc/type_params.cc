@@ -323,12 +323,12 @@ TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_InWrittenDefault)
   TEST_COMPILE_IR(src);
 }
 
-TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UnionAsViewpoint)
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UnionInViewpoint)
 {
   const char* src =
     "class C\n"
     "  fun f(a: P[Id[(String | Array[U8])]]) => None\n"
-    "class P[X, Z = Array[X->String]]\n"
+    "class P[X, Z = Array[box->X]]\n"
     "type Id[Y] is Y\n"
 
     "actor Main\n"
@@ -343,7 +343,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UsedInItsOwnBody)
   const char* src =
     "class C\n"
     "  fun f(a: P[U]) => None\n"
-    "class P[X, Z = Array[X->String]]\n"
+    "class P[X, Z = Array[box->X]]\n"
     "type U is (String val | Array[P[U]] val)\n"
 
     "actor Main\n"
@@ -895,7 +895,7 @@ TEST_F(TypeParamsTest, DefaultWithRecursiveAlias_ViewpointArgument)
 TEST_F(TypeParamsTest, DefaultWithRecursiveAlias_EphemeralViewpoint)
 {
   const char* src =
-    "class P[X: Any #any, Y: Any #any = X->X, Z: Any #any = Y^]\n"
+    "class P[X: Any #any, Y: Any #any = box->X, Z: Any #any = Y^]\n"
     "type A is (None | P[A])\n"
 
     "actor Main\n"
@@ -1077,7 +1077,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_ViewpointAndItsAlias)
     "class C\n"
     "  fun f(a: P[Late]): P[Late, D iso, D tag] => a\n"
     "  fun g(a: P[Late, D iso, D tag]): P[Late] => a\n"
-    "class P[X: Any #any, Y: Any #any = X->D, Z: Any #any = Y!]\n"
+    "class P[X: Con iso, Y: Any #any = X->D, Z: Any #any = Y!]\n"
     "type Late is Later\n"
     "type Later is H iso\n"
     "class H\n"
@@ -1108,12 +1108,12 @@ TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_ViewedAndItsAlias)
   TEST_COMPILE_IR(src);
 }
 
-TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UnionViewedByItself)
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UnionViewedThroughTrn)
 {
   const char* src =
     "class C\n"
     "  fun f(a: P[Late]) => None\n"
-    "class P[X: Any #any, Y: Any #any = X->X]\n"
+    "class P[X: Any #any, Y: Any #any = trn->X]\n"
     "type Late is (Later | D)\n"
     "type Later is H trn\n"
     "class H\n"
@@ -1265,7 +1265,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_AsViewpoint)
     "use \"zz\"\n"
     "class C\n"
     "  fun f(a: P[Plain]) => None\n"
-    "class P[X: Any #any, Z: Any #any = Array[X->String]]\n"
+    "class P[X: Con #read, Z: Any #any = Array[X->String]]\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -1284,7 +1284,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_ViewedThenAsViewpoint)
     "use \"zz\"\n"
     "class C\n"
     "  fun f(a: P[Plain]) => None\n"
-    "class P[X: Any #any, Y: Any #any = box->X, Z: Any #any = Y->String]\n"
+    "class P[X: Any #any, Y: Con #read = box->X, Z: Any #any = Y->String]\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -4257,7 +4257,7 @@ TEST_F(TypeParamsTest, ViewpointTypeArgDoesNotSatisfyBoxConstraint)
   // K->String trn is String trn when K is ref.
   const char* src =
     "class Holder[A: String box]\n"
-    "primitive Mk[K: Any #read]\n"
+    "primitive Mk[K: Con #read]\n"
     "  fun make(): Holder[K->String trn] => Holder[K->String trn]";
 
   // Both the result type and the constructor call are rejected.
@@ -4273,7 +4273,7 @@ TEST_F(TypeParamsTest, ViewpointTypeArgDoesNotSatisfyTagConstraint)
   // K->String iso is String iso when K is ref.
   const char* src =
     "class Holder[A: String tag]\n"
-    "primitive Mk[K: Any #read]\n"
+    "primitive Mk[K: Con #read]\n"
     "  fun make(): Holder[K->String iso] => Holder[K->String iso]";
 
   // Both the result type and the constructor call are rejected.
@@ -4289,7 +4289,7 @@ TEST_F(TypeParamsTest, ViewpointTypeArgSatisfiesValConstraint)
   // K->String val is String val for every capability K can have.
   const char* src =
     "class Holder[A: String val]\n"
-    "primitive Mk[K: Any #read]\n"
+    "primitive Mk[K: Con #read]\n"
     "  fun make(): Holder[K->String val] => Holder[K->String val]";
 
   TEST_COMPILE(src);
@@ -4327,7 +4327,7 @@ TEST_F(TypeParamsTest, ViewpointTypeArgSatisfiesReadConstraint)
   // K->String ref is String ref, val or box, each in #read.
   const char* src =
     "class Holder[A: String #read]\n"
-    "primitive Mk[K: Any #read]\n"
+    "primitive Mk[K: Con #read]\n"
     "  fun make(): Holder[K->String ref] => Holder[K->String ref]";
 
   TEST_COMPILE(src);
@@ -4338,7 +4338,7 @@ TEST_F(TypeParamsTest, ViewpointTypeArgTrnDoesNotSatisfyReadConstraint)
   // K->String trn is String trn when K is ref, and trn isn't in #read.
   const char* src =
     "class Holder[A: String #read]\n"
-    "primitive Mk[K: Any #read]\n"
+    "primitive Mk[K: Con #read]\n"
     "  fun make(): Holder[K->String trn] => Holder[K->String trn]";
 
   const char* errs[] = {
@@ -4582,15 +4582,15 @@ TEST_F(TypeParamsTest, UnionInIntersectionInUnionConstraintAdmitsEachMember)
 
 TEST_F(TypeParamsTest, UnionConstraintDropsMemberThatAdmitsNothingMore)
 {
-  // The constraint is one type, and its fields can be read.
+  // The constraint is one type, and its methods can be called.
   const char* src =
     "class C\n"
-    "  let n: U32 = 7\n"
+    "  fun n(): U32 => 7\n"
     "type Same is C ref\n"
     "primitive First[A: (C ref | Same)]\n"
-    "  fun f(x: A): U32 => x.n\n"
+    "  fun f(x: A): U32 => x.n()\n"
     "primitive Last[A: (Same | C ref)]\n"
-    "  fun f(x: A): U32 => x.n\n";
+    "  fun f(x: A): U32 => x.n()\n";
 
   TEST_COMPILE(src);
 }
@@ -5914,6 +5914,7 @@ TEST_F(TypeParamsTest, CallKeepsTheReceiverTypeParameterOfItsInterface)
     "  fun box get(): this->X => x\n"
     "  fun box put(a: this->X) => None\n"
     "interface K[T: K[C] #read]\n"
+    "  new tag create()\n"
     "  fun box get(): this->X\n"
     "  fun box put(a: this->X)\n";
 
@@ -9061,7 +9062,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_AsViewpoint)
   const char* src =
     "class C\n"
     "  fun f(a: P[Late]): P[Late, String] => a\n"
-    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class P[X: Con #read, Y: Any #any = X->String]\n"
     "class G[T: Any #any = U8]\n"
     "type Late is G\n"
 
@@ -9093,7 +9094,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_DefaultIsLateAlias)
   const char* src =
     "class C\n"
     "  fun f(a: P[Late]): P[Late, G[H[U16], H[U16] iso] iso, String] => a\n"
-    "class P[X: Any #any, Y: Any #any = iso->X, Z: Any #any = X->String]\n"
+    "class P[X: Con #read, Y: Any #any = iso->X, Z: Any #any = X->String]\n"
     "class G[T: Any #any = Late2, S: Any #any = iso->T!]\n"
     "class H[T: Any #any = U16]\n"
     "type Late is G\n"
@@ -9111,7 +9112,7 @@ TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_AliasHasDefault)
   const char* src =
     "class C\n"
     "  fun f(a: P[Late]): P[Late, String] => a\n"
-    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class P[X: Con #read, Y: Any #any = X->String]\n"
     "class G[T: Any #any]\n"
     "type Late is Mid\n"
     "type Mid[T: Any #any = Late2] is G[T]\n"
@@ -9129,8 +9130,8 @@ TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_InUnion)
 {
   const char* src =
     "class C\n"
-    "  fun f(a: P[Late]): P[Late, (String ref | String box)] => a\n"
-    "class P[X: Any #any, Y: Any #any = X->String ref]\n"
+    "  fun f(a: P[Late]): P[Late, box->Late] => a\n"
+    "class P[X: Any #any, Y: Any #any = box->X]\n"
     "class G[T: Any #any = U8]\n"
     "type Late is (G | Array[G] box)\n"
 
@@ -9262,7 +9263,7 @@ TEST_F(TypeParamsTest,
     "use zz = \"zz\"\n"
     "class C\n"
     "  fun f(a: P[Late]): P[Late, String] => a\n"
-    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class P[X: Con #read, Y: Any #any = X->String]\n"
     "type Late is zz.G\n"
 
     "actor Main\n"

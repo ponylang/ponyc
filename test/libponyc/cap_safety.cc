@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <type/cap.h>
+#include <type/typealias.h>
 #include <type/viewpoint.h>
 #include "util.h"
 
@@ -709,36 +710,29 @@ TEST_F(CapSafetyTest, ReceiverErrorThroughTagViewpoint)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
-  const char* frame0[] = {
-    "receiver type: tag->Foo ref",
-    "target type: Foo ref",
-    "tag->Foo ref is not a subtype of Foo ref",
-    NULL
-  };
-  const char** frames[] = { frame0, NULL };
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  const char* errs[] = {
+    "a tag can't be a viewpoint, because nothing can be read through it", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(CapSafetyTest, ReceiverErrorThroughTypeParameterViewpoint)
 {
   const char* src =
     "interface Show\n"
-    "  fun box show(): None\n"
+    "  fun ref show(): None\n"
     "class Foo\n"
-    "  fun foo[Y, Z: Show #read](y: Y->Z) => y.show()\n"
+    "  fun foo[Y: Con #read, Z: Show #read](y: Y->Z) => y.show()\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
   // Z is #read, so the check is made once for each capability Z can have.
   const char* frame0[] = {
-    "receiver type: Y #any->Z #read",
-    "target type: Z box",
-    "Y #any->Z ref is not a subtype of Z box",
-    "Y #any->Z val is not a subtype of Z box",
-    "Y #any->Z box is not a subtype of Z box",
+    "receiver type: Y #read->Z #read",
+    "target type: Z ref",
+    "Z box is not a subtype of Z ref",
+    "Z val is not a subtype of Z ref",
+    "Z box is not a subtype of Z ref",
     "is not a pairwise subtype of",
     NULL
   };
@@ -1244,7 +1238,7 @@ TEST_F(CapSafetyTest, NestedViewpointCannotAutoRecover)
   const char* src =
     "class Box\n"
     "  fun box peek() => None\n"
-    "class Test[A: Any #read]\n"
+    "class Test[A: Con #read]\n"
     "  fun box f(b: this->(A->Box iso)) => b.peek()\n";
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
@@ -1257,24 +1251,24 @@ TEST_F(CapSafetyTest, AliasedOriginViewpointCannotAutoRecover)
   const char* src =
     "class Box\n"
     "  fun box peek() => None\n"
-    "class Test[A: Any trn, B: Box iso]\n"
+    "class Test[A: Con trn, B: Box iso]\n"
     "  fun f(b: A!->B) => b.peek()\n";
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, RefThroughAliasedIsoViewpointCannotAutoRecover)
+TEST_F(CapSafetyTest, AliasedIsoIsNotAViewpoint)
 {
   // iso! is tag, which has no viewpoint.
   const char* src =
     "class Box\n"
     "  var x: U64 = 0\n"
     "  fun ref zero() => x = 0\n"
-    "class Test[A: Any iso]\n"
+    "class Test[A: Con iso]\n"
     "  fun f(b: A!->Box ref) => b.zero()\n";
 
-  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* errs[] = { "A iso ! can't be a viewpoint, because it can be a tag", NULL };
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -1285,7 +1279,7 @@ TEST_F(CapSafetyTest, RefThroughAliasedTrnViewpointCannotAutoRecover)
     "class Box\n"
     "  var x: U64 = 0\n"
     "  fun ref zero() => x = 0\n"
-    "class Test[A: Any trn]\n"
+    "class Test[A: Con trn]\n"
     "  fun f(b: A!->Box ref) => b.zero()\n";
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
@@ -1299,7 +1293,7 @@ TEST_F(CapSafetyTest, ViewpointTypeAliasReceiverErrorShowsAlias)
     "  fun box peek() => None\n"
     "type V[A: Any #read] is A->Box iso\n"
     "class Test\n"
-    "  fun f[A: Any #read](b: V[A]) => b.peek()\n";
+    "  fun f[A: Con #read](b: V[A]) => b.peek()\n";
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
   const char* frame0[] = {
@@ -1321,7 +1315,7 @@ TEST_F(CapSafetyTest, IsolatedViewpointsAutoRecoverToRef)
     "  fun box peek() => None\n"
     "  fun ref zero() => x = 0\n"
     "  fun ref set(x': U64) => x = x'\n"
-    "class Test[A: Any trn, I: Box iso, T: Box trn, R: Box ref]\n"
+    "class Test[A: Con trn, I: Box iso, T: Box trn, R: Box ref]\n"
     "  fun f(a: iso->R, b: A->I, c: trn->T, d: trn->R) =>\n"
     "    a.zero()\n"
     "    b.set(1)\n"
@@ -1456,8 +1450,7 @@ TEST_F(CapSafetyTest, ReceiverErrorHintNamesAChangeThatWorks)
       "new f(b: Box iso, r: R val) => b.put_val(r)"},
     {"fun box f(b: Box val, r: R ref) => b.put(r)", NULL, NULL},
     {"fun box f(b: Box box) => b.zero()", NULL, NULL},
-    {"fun box f(b: tag->Box ref) => b.zero()", NULL, NULL},
-    {"fun box f[A: Any #read](b: A->Box ref) => b.zero()", NULL, NULL},
+    {"fun box f[A: Con #read](b: A->Box ref) => b.zero()", NULL, NULL},
     // A field, seen through `this`.
     {"fun box f() => b_ref.zero()", ref_fun, "fun ref f() => b_ref.zero()"},
     {"fun box f(r: R ref) => b_ref.put(r)", ref_fun,
@@ -1699,9 +1692,9 @@ TEST_F(CapSafetyTest, ViewpointReceiversFollowAdaptationTable)
     {"iso", "Any", {ISO}}, {"trn", "Any", {TRN}}, {"ref", "Any", {REF}},
     {"val", "Any", {VAL}}, {"box", "Any", {BOX}},
     {"this", "Any", {REF, VAL, BOX}},
-    {"A", "Any iso", {ISO}}, {"A", "Any trn", {TRN}}, {"A", "Any ref", {REF}},
-    {"A", "Any val", {VAL}}, {"A", "Any box", {BOX}},
-    {"A", "Any #read", {REF, VAL, BOX}}
+    {"A", "Con iso", {ISO}}, {"A", "Con trn", {TRN}}, {"A", "Con ref", {REF}},
+    {"A", "Con val", {VAL}}, {"A", "Con box", {BOX}},
+    {"A", "Con #read", {REF, VAL, BOX}}
   };
 
   struct { const char* name; std::vector<int> caps; } members[] = {
@@ -2480,7 +2473,7 @@ TEST_F(CapSafetyTest, NoWriteUnconsumedTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "  fun bad[A: Con trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
     "    i.f = x\n";
 
   const char* errs[] = { "not safe to write right side to left side", NULL };
@@ -2493,7 +2486,7 @@ TEST_F(CapSafetyTest, NoWriteUnconsumedRefTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun bad[A: Any ref, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "  fun bad[A: Con ref, B: String trn](i: Boxed trn, x: A->B) =>\n"
     "    i.f = x\n";
 
   const char* errs[] = { "not safe to write right side to left side", NULL };
@@ -2506,7 +2499,7 @@ TEST_F(CapSafetyTest, WriteConsumedRefTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun ok[A: Any ref, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "  fun ok[A: Con ref, B: String trn](i: Boxed trn, x: A->B) =>\n"
     "    i.f = consume x\n";
 
   TEST_COMPILE(src);
@@ -2518,7 +2511,7 @@ TEST_F(CapSafetyTest, WriteConsumedTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun ok[A: Any trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "  fun ok[A: Con trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
     "    i.f = consume x\n";
 
   TEST_COMPILE(src);
@@ -2665,7 +2658,7 @@ TEST_F(CapSafetyTest, NoWriteUnconsumedTrnRefArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: String ref](i: Boxed trn, x: A->B) =>\n"
+    "  fun bad[A: Con trn, B: String ref](i: Boxed trn, x: A->B) =>\n"
     "    i.f = x\n";
 
   const char* errs[] = { "not safe to write right side to left side", NULL };
@@ -2725,7 +2718,7 @@ TEST_F(CapSafetyTest, NoWriteUnconsumedNestedTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: Any trn, X: String trn](\n"
+    "  fun bad[A: Con trn, B: Con trn, X: String trn](\n"
     "    i: Boxed trn, x: A->B->X)\n"
     "  =>\n"
     "    i.f = x\n";
@@ -2740,7 +2733,7 @@ TEST_F(CapSafetyTest, WriteConsumedNestedTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun ok[A: Any trn, B: Any trn, X: String trn](\n"
+    "  fun ok[A: Con trn, B: Con trn, X: String trn](\n"
     "    i: Boxed trn, x: A->B->X)\n"
     "  =>\n"
     "    i.f = consume x\n";
@@ -2754,7 +2747,7 @@ TEST_F(CapSafetyTest, NoWriteConsumedNestedTrnArrowToIsoRefField)
     "class Boxed\n"
     "  var f: String ref = recover ref String end\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: Any trn, X: String trn](\n"
+    "  fun bad[A: Con trn, B: Con trn, X: String trn](\n"
     "    i: Boxed iso, x: A->B->X)\n"
     "  =>\n"
     "    i.f = consume x\n";
@@ -2767,7 +2760,7 @@ TEST_F(CapSafetyTest, NoEphemeralTrnArrowParam)
 {
   const char* src =
     "class C\n"
-    "  fun bad[A: Any trn, B: String trn](s: A^->B) => None\n";
+    "  fun bad[A: Con trn, B: String trn](s: A^->B) => None\n";
 
   const char* errs[] = { "illegal type for parameter", NULL };
   DO(test_expected_errors(src, "verify", errs));
@@ -2779,7 +2772,7 @@ TEST_F(CapSafetyTest, WriteConsumedNestedEphemeralTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun ok[A: Any trn, B: Any trn, X: String trn](\n"
+    "  fun ok[A: Con trn, B: Con trn, X: String trn](\n"
     "    i: Boxed trn, x: A->B^->X)\n"
     "  =>\n"
     "    i.f = consume x\n";
@@ -2795,7 +2788,7 @@ TEST_F(CapSafetyTest, NoWriteUnconsumedNestedEphemeralTrnArrowToTrnBoxField)
     "class Boxed\n"
     "  var f: String box = \"\"\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: Any trn, X: String trn](\n"
+    "  fun bad[A: Con trn, B: Con trn, X: String trn](\n"
     "    i: Boxed trn, x: A->B^->X)\n"
     "  =>\n"
     "    i.f = x\n";
@@ -2808,7 +2801,7 @@ TEST_F(CapSafetyTest, NoEphemeralIsoArrowParam)
 {
   const char* src =
     "class C\n"
-    "  fun dup[A: Any iso, X: String iso](\n"
+    "  fun dup[A: Con iso, X: String iso](\n"
     "    x: A^->X): (String iso^, String iso^)\n"
     "  =>\n"
     "    (x, x)\n";
@@ -2821,43 +2814,10 @@ TEST_F(CapSafetyTest, NoEphemeralNestedIsoArrowParam)
 {
   const char* src =
     "class C\n"
-    "  fun dup[A: Any iso, B: Any iso, X: String iso](\n"
+    "  fun dup[A: Con iso, B: Con iso, X: String iso](\n"
     "    x: A->B^->X): (String iso^, String iso^)\n"
     "  =>\n"
     "    (x, x)\n";
-
-  const char* errs[] = { "illegal type for parameter", NULL };
-  DO(test_expected_errors(src, "verify", errs));
-}
-
-TEST_F(CapSafetyTest, NoEphemeralSendArrowParam)
-{
-  const char* src =
-    "class C\n"
-    "  fun bad[A: Any #send, X: String iso](x: A^->X) => None\n";
-
-  const char* errs[] = { "illegal type for parameter", NULL };
-  DO(test_expected_errors(src, "verify", errs));
-}
-
-TEST_F(CapSafetyTest, NoEphemeralAnyArrowParam)
-{
-  const char* src =
-    "class C\n"
-    "  fun bad[A, X: String iso](x: A^->X) => None\n";
-
-  const char* errs[] = { "illegal type for parameter", NULL };
-  DO(test_expected_errors(src, "verify", errs));
-}
-
-TEST_F(CapSafetyTest, NoEphemeralNestedSendArrowParam)
-{
-  const char* src =
-    "class C\n"
-    "  fun bad[A: Any iso, B: Any #send, X: String iso](\n"
-    "    x: A->B^->X)\n"
-    "  =>\n"
-    "    None\n";
 
   const char* errs[] = { "illegal type for parameter", NULL };
   DO(test_expected_errors(src, "verify", errs));
@@ -2880,7 +2840,7 @@ TEST_F(CapSafetyTest, NoEphemeralTrnArrowLocal)
 TEST_F(CapSafetyTest, NoEphemeralTrnArrowField)
 {
   const char* src =
-    "class Boxed[A: Any trn, B: String trn]\n"
+    "class Boxed[A: Con trn, B: String trn]\n"
     "  var f: (A^->B | None) = None\n";
 
   const char* errs[] = { "Invalid type for field of assignment", NULL };
@@ -2891,7 +2851,7 @@ TEST_F(CapSafetyTest, EphemeralIsoArrowToBoxParamAllowed)
 {
   const char* src =
     "class C\n"
-    "  fun ok[A: Any iso, B: String box](x: A^->B) => None\n";
+    "  fun ok[A: Con iso, B: String box](x: A^->B) => None\n";
 
   DO(test_compile(src, "verify"));
 }
@@ -2922,7 +2882,7 @@ TEST_F(CapSafetyTest, NoEphemeralOuterArrowOverSendParam)
 {
   const char* src =
     "class C\n"
-    "  fun bad[A: Any iso, B: Any #send, X: String iso](x: A^->B->X) => None\n";
+    "  fun bad[A: Con iso, B: Con iso, X: String iso](x: A^->B->X) => None\n";
 
   const char* errs[] = { "illegal type for parameter", NULL };
   DO(test_expected_errors(src, "verify", errs));
@@ -2932,7 +2892,7 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverShareParamAllowed)
 {
   const char* src =
     "class C\n"
-    "  fun ok[A: Any iso, B: Any #share, X: String iso](x: A^->B->X) => None\n";
+    "  fun ok[A: Con iso, B: Con val, X: String iso](x: A^->B->X) => None\n";
 
   DO(test_compile(src, "verify"));
 }
@@ -2941,7 +2901,7 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverValSendParamAllowed)
 {
   const char* src =
     "class C\n"
-    "  fun ok[A: Any iso, D: Any #send, X: String iso](\n"
+    "  fun ok[A: Con iso, D: Con iso, X: String iso](\n"
     "    x: A^->val->D->X)\n"
     "  =>\n"
     "    None\n";
@@ -3010,7 +2970,7 @@ TEST_F(CapSafetyTest, AutoRecoverCallConsumedTrnArrowOnTrn)
     "  var f: String box = \"\"\n"
     "  fun ref store(s: String box) => f = s\n"
     "class C\n"
-    "  fun ok[A: Any trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "  fun ok[A: Con trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
     "    i.store(consume x)\n";
 
   TEST_COMPILE(src);
@@ -3036,12 +2996,12 @@ TEST_F(CapSafetyTest, NoAutoRecoverCallExtractTrnFromTrn)
 TEST_F(CapSafetyTest, NoAutoRecoverCallExtractTrnRefArrowFromTrn)
 {
   const char* src =
-    "class Boxed[A: Any trn, B: String ref]\n"
+    "class Boxed[A: Con trn, B: String ref]\n"
     "  var f: A->B\n"
     "  new create(f': A->B) => f = consume f'\n"
     "  fun ref get(): A->B => f\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: String ref](i: Boxed[A, B] trn) =>\n"
+    "  fun bad[A: Con trn, B: String ref](i: Boxed[A, B] trn) =>\n"
     "    let x = i.get()\n";
 
   const char* errs[] = {
@@ -3110,7 +3070,7 @@ TEST_F(CapSafetyTest, AutoRecoverNewRefConsumedTrnArrowToTrn)
     "  var f: String box\n"
     "  new ref create(s: String box) => f = s\n"
     "class C\n"
-    "  fun ok[A: Any trn, B: String trn](x: A->B): Boxed trn^ =>\n"
+    "  fun ok[A: Con trn, B: String trn](x: A->B): Boxed trn^ =>\n"
     "    let i: Boxed trn = Boxed(consume x)\n"
     "    consume i\n";
 
@@ -3121,11 +3081,11 @@ TEST_F(CapSafetyTest, NoAutoRecoverMethodRefTrnArrowOnIso)
 {
   const char* src =
     "use @foo[None](fn: Pointer[None] tag)\n"
-    "class Boxed[A: Any trn, B: String trn]\n"
+    "class Boxed[A: Con trn, B: String trn]\n"
     "  var f: String ref = recover ref String end\n"
     "  fun ref store(s: A->B) => f = consume s\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: String trn](i: Boxed[A, B] iso) =>\n"
+    "  fun bad[A: Con trn, B: String trn](i: Boxed[A, B] iso) =>\n"
     "    @foo(addressof i.store)\n";
 
   const char* errs[] = {
@@ -3138,11 +3098,11 @@ TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnArrowOnTrn)
 {
   const char* src =
     "use @foo[None](fn: Pointer[None] tag)\n"
-    "class Boxed[A: Any trn, B: String trn]\n"
+    "class Boxed[A: Con trn, B: String trn]\n"
     "  var f: String box = \"\"\n"
     "  fun ref store(s: A->B) => f = consume s\n"
     "class C\n"
-    "  fun ok[A: Any trn, B: String trn](i: Boxed[A, B] trn) =>\n"
+    "  fun ok[A: Con trn, B: String trn](i: Boxed[A, B] trn) =>\n"
     "    @foo(addressof i.store)\n";
 
   DO(test_compile(src, "verify"));
@@ -3152,11 +3112,11 @@ TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnRefArrowOnTrn)
 {
   const char* src =
     "use @foo[None](fn: Pointer[None] tag)\n"
-    "class Boxed[A: Any trn, B: String ref]\n"
+    "class Boxed[A: Con trn, B: String ref]\n"
     "  var f: String box = \"\"\n"
     "  fun ref store(s: A->B) => f = s\n"
     "class C\n"
-    "  fun ok[A: Any trn, B: String ref](i: Boxed[A, B] trn) =>\n"
+    "  fun ok[A: Con trn, B: String ref](i: Boxed[A, B] trn) =>\n"
     "    @foo(addressof i.store)\n";
 
   DO(test_compile(src, "verify"));
@@ -3198,12 +3158,12 @@ TEST_F(CapSafetyTest, NoAutoRecoverMethodRefExtractTrnRefArrowFromTrn)
 {
   const char* src =
     "use @foo[None](fn: Pointer[None] tag)\n"
-    "class Boxed[A: Any trn, B: String ref]\n"
+    "class Boxed[A: Con trn, B: String ref]\n"
     "  var f: A->B\n"
     "  new create(f': A->B) => f = consume f'\n"
     "  fun ref get(): A->B => f\n"
     "class C\n"
-    "  fun bad[A: Any trn, B: String ref](i: Boxed[A, B] trn) =>\n"
+    "  fun bad[A: Con trn, B: String ref](i: Boxed[A, B] trn) =>\n"
     "    @foo(addressof i.get)\n";
 
   const char* errs[] = {
@@ -4004,51 +3964,51 @@ TEST_F(CapSafetyTest, DestructiveReadGenericCodegen)
 TEST_F(CapSafetyTest, NoDestructiveReadUncompactedArrowFieldsUnsound)
 {
   const char* src =
-    "class HTrnRef[A: Any trn, B: Any ref]\n"
+    "class HTrnRef[A: Con trn, B: Any ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HIsoRef[A: Any iso, B: Any ref]\n"
+    "class HIsoRef[A: Con iso, B: Any ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HReadRef[A: Any #read, B: Any ref]\n"
+    "class HReadRef[A: Con #read, B: Any ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HTrnRead[A: Any trn, B: Any #read]\n"
+    "class HTrnRead[A: Con trn, B: Any #read]\n"
     "  var f: (A->B | None) = None\n"
-    "class HEphReadIso[A: Any #read, B: Any iso]\n"
+    "class HEphReadIso[A: Con #read, B: Any iso]\n"
     "  var f: (A^->B | None) = None\n"
     "class C\n"
-    "  fun bad_trn_ref_iso[A: Any trn, B: Any ref](h: HTrnRef[A, B] iso)\n"
+    "  fun bad_trn_ref_iso[A: Con trn, B: Any ref](h: HTrnRef[A, B] iso)\n"
     "    : (A->B | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun bad_trn_ref_trn[A: Any trn, B: Any ref](h: HTrnRef[A, B] trn)\n"
+    "  fun bad_trn_ref_trn[A: Con trn, B: Any ref](h: HTrnRef[A, B] trn)\n"
     "    : (A->B | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun bad_iso_ref_dup[A: Any iso, B: Any ref](h: HIsoRef[A, B] iso)\n"
+    "  fun bad_iso_ref_dup[A: Con iso, B: Any ref](h: HIsoRef[A, B] iso)\n"
     "    : ((A->B | None), (A->B | None))\n"
     "  =>\n"
     "    let x = (h.f = None)\n"
     "    (x, x)\n"
-    "  fun bad_read_ref_iso[A: Any #read, B: Any ref](h: HReadRef[A, B] iso)\n"
+    "  fun bad_read_ref_iso[A: Con #read, B: Any ref](h: HReadRef[A, B] iso)\n"
     "    : (iso->(A->B^) | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun bad_read_ref_trn[A: Any #read, B: Any ref](h: HReadRef[A, B] trn)\n"
+    "  fun bad_read_ref_trn[A: Con #read, B: Any ref](h: HReadRef[A, B] trn)\n"
     "    : (trn->(A->B^) | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun bad_trn_read_iso[A: Any trn, B: Any #read](h: HTrnRead[A, B] iso)\n"
+    "  fun bad_trn_read_iso[A: Con trn, B: Any #read](h: HTrnRead[A, B] iso)\n"
     "    : (iso->(A->B^) | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun bad_trn_read_trn[A: Any trn, B: Any #read](h: HTrnRead[A, B] trn)\n"
+    "  fun bad_trn_read_trn[A: Con trn, B: Any #read](h: HTrnRead[A, B] trn)\n"
     "    : (trn->(A->B^) | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun bad_eph_read_iso_iso[A: Any #read, B: Any iso]\n"
+    "  fun bad_eph_read_iso_iso[A: Con #read, B: Any iso]\n"
     "    (h: HEphReadIso[A, B] iso): (A^->B^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun bad_eph_read_iso_trn[A: Any #read, B: Any iso]\n"
+    "  fun bad_eph_read_iso_trn[A: Con #read, B: Any iso]\n"
     "    (h: HEphReadIso[A, B] trn): (A^->B^ | None)\n"
     "  =>\n"
     "    h.f = None\n";
@@ -4071,144 +4031,144 @@ TEST_F(CapSafetyTest, NoDestructiveReadUncompactedArrowFieldsUnsound)
 TEST_F(CapSafetyTest, DestructiveReadUncompactedArrowFields)
 {
   const char* src =
-    "class HTrnRef[A: Any trn, B: Any ref]\n"
+    "class HTrnRef[A: Con trn, B: Con ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HReadIso[A: Any #read, B: Any iso]\n"
+    "class HReadIso[A: Con #read, B: Con iso]\n"
     "  var f: (A->B | None) = None\n"
-    "class HIsoSend[A: Any iso, B: Any #send]\n"
+    "class HIsoSend[A: Con iso, B: Any #send]\n"
     "  var f: (A->B | None) = None\n"
-    "class HIsoRef[A: Any iso, B: Any ref]\n"
+    "class HIsoRef[A: Con iso, B: Con ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HReadRef[A: Any #read, B: Any ref]\n"
+    "class HReadRef[A: Con #read, B: Con ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HTrnRead[A: Any trn, B: Any #read]\n"
+    "class HTrnRead[A: Con trn, B: Con #read]\n"
     "  var f: (A->B | None) = None\n"
-    "class HAnyRef[A: Any #any, B: Any ref]\n"
+    "class HAnyRef[A: Con #read, B: Con ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HValAny[A: Any val, B: Any #any]\n"
+    "class HValAny[A: Con val, B: Any #any]\n"
     "  var f: (A->B | None) = None\n"
-    "class HReadShare[A: Any #read, B: Any #share]\n"
+    "class HReadShare[A: Con #read, B: Any #share]\n"
     "  var f: (A->B | None) = None\n"
-    "class HMultiIso[A: Any #read, B: Any ref, D: Any iso]\n"
+    "class HMultiIso[A: Con #read, B: Con ref, D: Con iso]\n"
     "  var f: (A->(B->D) | None) = None\n"
-    "class HMultiRef[A: Any iso, B: Any ref, D: Any ref]\n"
+    "class HMultiRef[A: Con iso, B: Con ref, D: Con ref]\n"
     "  var f: (A->(B->D) | None) = None\n"
-    "type AliasArrow[B: Any ref, D: Any iso] is B->D\n"
-    "class HAliasArrow[A: Any #read, B: Any ref, D: Any iso]\n"
+    "type AliasArrow[B: Con ref, D: Con iso] is B->D\n"
+    "class HAliasArrow[A: Con #read, B: Con ref, D: Con iso]\n"
     "  var f: (A->AliasArrow[B, D] | None) = None\n"
-    "type LeftAlias[A: Any #read] is A\n"
-    "class HLeftAliasIso[A: Any #read, B: Any iso]\n"
+    "type LeftAlias[A: Con #read] is A\n"
+    "class HLeftAliasIso[A: Con #read, B: Con iso]\n"
     "  var f: (LeftAlias[A]->B | None) = None\n"
-    "class HCapLeftIso[B: Any iso]\n"
+    "class HCapLeftIso[B: Con iso]\n"
     "  var f: (iso->B | None) = None\n"
-    "class HEphReadIso[A: Any #read, B: Any iso]\n"
+    "class HEphReadIso[A: Con #read, B: Con iso]\n"
     "  var f: (A^->B | None) = None\n"
-    "class HReadNomIso[A: Any #read]\n"
+    "class HReadNomIso[A: Con #read]\n"
     "  var f: (A->String iso | None) = None\n"
-    "class HGenArrow[A, B]\n"
+    "class HGenArrow[A: Con iso, B]\n"
     "  var f: (A->B | None) = None\n"
     "class BoxOpt[A]\n"
     "  var f: (A | None) = None\n"
     "class C\n"
-    "  fun ok_trn_ref_iso[A: Any trn, B: Any ref](h: HTrnRef[A, B] iso)\n"
+    "  fun ok_trn_ref_iso[A: Con trn, B: Con ref](h: HTrnRef[A, B] iso)\n"
     "    : (Any val | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_trn_ref_trn[A: Any trn, B: Any ref](h: HTrnRef[A, B] trn)\n"
+    "  fun ok_trn_ref_trn[A: Con trn, B: Con ref](h: HTrnRef[A, B] trn)\n"
     "    : (Any val | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_read_iso_leaf_iso[A: Any #read, B: Any iso](h: HReadIso[A, B] iso)\n"
+    "  fun ok_read_iso_leaf_iso[A: Con #read, B: Con iso](h: HReadIso[A, B] iso)\n"
     "    : (A->B^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_read_iso_leaf_trn[A: Any #read, B: Any iso](h: HReadIso[A, B] trn)\n"
+    "  fun ok_read_iso_leaf_trn[A: Con #read, B: Con iso](h: HReadIso[A, B] trn)\n"
     "    : (A->B^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_iso_send_leaf_iso[A: Any iso, B: Any #send](h: HIsoSend[A, B] iso)\n"
+    "  fun ok_iso_send_leaf_iso[A: Con iso, B: Any #send](h: HIsoSend[A, B] iso)\n"
     "    : (B^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_iso_send_leaf_trn[A: Any iso, B: Any #send](h: HIsoSend[A, B] trn)\n"
+    "  fun ok_iso_send_leaf_trn[A: Con iso, B: Any #send](h: HIsoSend[A, B] trn)\n"
     "    : (B^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_iso_ref_iso[A: Any iso, B: Any ref](h: HIsoRef[A, B] iso)\n"
+    "  fun ok_iso_ref_iso[A: Con iso, B: Con ref](h: HIsoRef[A, B] iso)\n"
     "    : (Any tag | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_iso_ref_trn[A: Any iso, B: Any ref](h: HIsoRef[A, B] trn)\n"
+    "  fun ok_iso_ref_trn[A: Con iso, B: Con ref](h: HIsoRef[A, B] trn)\n"
     "    : (Any tag | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_read_ref_iso[A: Any #read, B: Any ref](h: HReadRef[A, B] iso)\n"
+    "  fun ok_read_ref_iso[A: Con #read, B: Con ref](h: HReadRef[A, B] iso)\n"
     "    : (Any tag | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_read_ref_trn[A: Any #read, B: Any ref](h: HReadRef[A, B] trn)\n"
+    "  fun ok_read_ref_trn[A: Con #read, B: Con ref](h: HReadRef[A, B] trn)\n"
     "    : (Any box | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_trn_read_iso[A: Any trn, B: Any #read](h: HTrnRead[A, B] iso)\n"
+    "  fun ok_trn_read_iso[A: Con trn, B: Con #read](h: HTrnRead[A, B] iso)\n"
     "    : (Any tag | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_trn_read_trn[A: Any trn, B: Any #read](h: HTrnRead[A, B] trn)\n"
+    "  fun ok_trn_read_trn[A: Con trn, B: Con #read](h: HTrnRead[A, B] trn)\n"
     "    : (Any box | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_any_ref_iso[A: Any #any, B: Any ref](h: HAnyRef[A, B] iso) =>\n"
+    "  fun ok_any_ref_iso[A: Con #read, B: Con ref](h: HAnyRef[A, B] iso) =>\n"
     "    h.f = None\n"
-    "  fun ok_any_ref_trn[A: Any #any, B: Any ref](h: HAnyRef[A, B] trn) =>\n"
+    "  fun ok_any_ref_trn[A: Con #read, B: Con ref](h: HAnyRef[A, B] trn) =>\n"
     "    h.f = None\n"
-    "  fun ok_val_any_iso[A: Any val, B: Any #any](h: HValAny[A, B] iso)\n"
+    "  fun ok_val_any_iso[A: Con val, B: Any #any](h: HValAny[A, B] iso)\n"
     "    : (A->B | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_val_any_trn[A: Any val, B: Any #any](h: HValAny[A, B] trn)\n"
+    "  fun ok_val_any_trn[A: Con val, B: Any #any](h: HValAny[A, B] trn)\n"
     "    : (A->B | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_read_share_iso[A: Any #read, B: Any #share](h: HReadShare[A, B] iso)\n"
+    "  fun ok_read_share_iso[A: Con #read, B: Any #share](h: HReadShare[A, B] iso)\n"
     "    : (A->B | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_multi_iso[A: Any #read, B: Any ref, D: Any iso]\n"
+    "  fun ok_multi_iso[A: Con #read, B: Con ref, D: Con iso]\n"
     "    (h: HMultiIso[A, B, D] iso): (A->(B->D^) | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_multi_ref[A: Any iso, B: Any ref, D: Any ref]\n"
+    "  fun ok_multi_ref[A: Con iso, B: Con ref, D: Con ref]\n"
     "    (h: HMultiRef[A, B, D] iso): (Any tag | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_alias_arrow[A: Any #read, B: Any ref, D: Any iso]\n"
+    "  fun ok_alias_arrow[A: Con #read, B: Con ref, D: Con iso]\n"
     "    (h: HAliasArrow[A, B, D] iso): (A->(B->D^) | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_left_alias_iso[A: Any #read, B: Any iso]\n"
+    "  fun ok_left_alias_iso[A: Con #read, B: Con iso]\n"
     "    (h: HLeftAliasIso[A, B] iso): (A->B^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_cap_left_iso[B: Any iso](h: HCapLeftIso[B] iso): (B^ | None) =>\n"
+    "  fun ok_cap_left_iso[B: Con iso](h: HCapLeftIso[B] iso): (B^ | None) =>\n"
     "    h.f = None\n"
-    "  fun box ok_this_left_iso[B: Any iso](h: BoxOpt[this->B] iso)\n"
+    "  fun box ok_this_left_iso[B: Con iso](h: BoxOpt[this->B] iso)\n"
     "    : (this->B^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_eph_read_iso_iso[A: Any #read, B: Any iso]\n"
+    "  fun ok_eph_read_iso_iso[A: Con #read, B: Con iso]\n"
     "    (h: HEphReadIso[A, B] iso): (Any tag | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_eph_read_iso_trn[A: Any #read, B: Any iso]\n"
+    "  fun ok_eph_read_iso_trn[A: Con #read, B: Con iso]\n"
     "    (h: HEphReadIso[A, B] trn): (Any tag | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_read_nom_iso[A: Any #read](h: HReadNomIso[A] iso)\n"
+    "  fun ok_read_nom_iso[A: Con #read](h: HReadNomIso[A] iso)\n"
     "    : (A->String iso^ | None)\n"
     "  =>\n"
     "    h.f = None\n"
-    "  fun ok_nom_left_iso[B: Any iso](h: HGenArrow[String iso, B] iso)\n"
+    "  fun ok_nom_left_iso[B: Con iso](h: HGenArrow[String iso, B] iso)\n"
     "    : (B^ | None)\n"
     "  =>\n"
     "    h.f = None\n";
@@ -4324,9 +4284,9 @@ TEST_F(CapSafetyTest, RecoverExtractedTrnReadFieldLiftsToValWhenOriginDoesNotEsc
     "  var f: (A | None) = None\n"
     "class BoxTrn[A: String trn]\n"
     "  var f: (A | None) = None\n"
-    "class HReadRef[A: Any #read, B: String ref]\n"
+    "class HReadRef[A: Con #read, B: String ref]\n"
     "  var f: (A->B | None) = None\n"
-    "class HReadNom[A: Any #read]\n"
+    "class HReadNom[A: Con #read]\n"
     "  var f: (A->String ref | None) = None\n"
     "class C\n"
     "  fun ok_explicit_val[A: String #read](): (String val | None) =>\n"
@@ -4354,12 +4314,12 @@ TEST_F(CapSafetyTest, RecoverExtractedTrnReadFieldLiftsToValWhenOriginDoesNotEsc
     "      let b: BoxTrn[A] trn = BoxTrn[A]\n"
     "      b.f = None\n"
     "    end\n"
-    "  fun ok_bare_arrow[A: Any #read, B: String ref](): (String val | None) =>\n"
+    "  fun ok_bare_arrow[A: Con #read, B: String ref](): (String val | None) =>\n"
     "    recover\n"
     "      let h: HReadRef[A, B] trn = HReadRef[A, B]\n"
     "      h.f = None\n"
     "    end\n"
-    "  fun ok_bare_nom_arrow[A: Any #read](): (String val | None) =>\n"
+    "  fun ok_bare_nom_arrow[A: Con #read](): (String val | None) =>\n"
     "    recover\n"
     "      let h: HReadNom[A] trn = HReadNom[A]\n"
     "      h.f = None\n"
@@ -6193,7 +6153,7 @@ TEST_F(CapSafetyTest, EphemeralGenericPairTypeParamsAliasRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralGenericViewpointTupleAnyRejected)
+TEST_F(CapSafetyTest, EphemeralGenericViewpointTupleIsoRejected)
 {
   const char* src =
     "class Pair\n"
@@ -6202,34 +6162,7 @@ TEST_F(CapSafetyTest, EphemeralGenericViewpointTupleAnyRejected)
     "    let s: String ref = String\n"
     "    f = (s, s)\n"
     "primitive Helper\n"
-    "  fun make[T](p: Pair iso): T^->(String ref, String ref) ? =>\n"
-    "    iftype T <: Pair iso then\n"
-    "      (consume p).f\n"
-    "    else\n"
-    "      error\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    try\n"
-    "      let p: Pair iso = Pair\n"
-    "      (let a: String val, let b: String ref) =\n"
-    "        Helper.make[Pair iso](consume p)?\n"
-    "    end\n";
-
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(CapSafetyTest, EphemeralGenericViewpointTupleSendRejected)
-{
-  const char* src =
-    "class Pair\n"
-    "  var f: (String ref, String ref)\n"
-    "  new iso create() =>\n"
-    "    let s: String ref = String\n"
-    "    f = (s, s)\n"
-    "primitive Helper\n"
-    "  fun make[T: Any #send](p: Pair iso): T^->(String ref, String ref) ? =>\n"
+    "  fun make[T: Pair iso](p: Pair iso): T^->(String ref, String ref) ? =>\n"
     "    iftype T <: Pair iso then\n"
     "      (consume p).f\n"
     "    else\n"
@@ -6268,32 +6201,10 @@ TEST_F(CapSafetyTest, EphemeralGenericViewpointTupleTrnRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingIsoRejected)
+TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingRejected)
 {
   const char* src =
-    "class Holder\n"
-    "  var single: String ref\n"
-    "  var pair: (String ref, String ref)\n"
-    "  new iso create() =>\n"
-    "    let s: String ref = String\n"
-    "    single = s\n"
-    "    pair = (s, s)\n"
-    "primitive Helper\n"
-    "  fun test[T: Holder #any](pair: T^->(String ref, String ref)):\n"
-    "    T^->String ref ? =>\n"
-    "    iftype T <: Holder iso then\n"
-    "      pair._1\n"
-    "    else\n"
-    "      error\n"
-    "    end\n";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingTrnRejected)
-{
-  const char* src =
+    "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var single: String ref\n"
     "  var pair: (String ref, String ref)\n"
@@ -6302,9 +6213,10 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingTrnRejected)
     "    single = s\n"
     "    pair = (s, s)\n"
     "primitive Helper\n"
-    "  fun test[T: Holder #any](pair: T^->(String ref, String ref)):\n"
-    "    T^->String ref ? =>\n"
-    "    iftype T <: Holder trn then\n"
+    "  fun test[T: Holder #read](\n"
+    "    pair: Seen[T->Holder trn, (String ref, String ref)]):\n"
+    "    Seen[T->Holder trn, String ref] ? =>\n"
+    "    iftype T <: Holder ref then\n"
     "      pair._1\n"
     "    else\n"
     "      error\n"
@@ -6314,19 +6226,21 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingTrnRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeSequentialRefThenIsoRejected)
+TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeSequentialBoxThenRefRejected)
 {
   const char* src =
+    "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var pair: (String ref, String ref)\n"
     "  new create() => let s: String ref = String; pair = (s, s)\n"
     "primitive Helper\n"
-    "  fun test[T: Holder #any](pair: T^->(String ref, String ref)):\n"
+    "  fun test[T: Holder #read](\n"
+    "    pair: Seen[T->Holder trn, (String ref, String ref)]):\n"
     "    String iso^ ? =>\n"
-    "    iftype T <: Holder ref then\n"
-    "      let r: String ref = pair._1\n"
+    "    iftype T <: Holder box then\n"
+    "      let r: String box = pair._1\n"
     "    end\n"
-    "    iftype T <: Holder iso then\n"
+    "    iftype T <: Holder ref then\n"
     "      pair._1\n"
     "    else\n"
     "      error\n"
@@ -6339,6 +6253,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeSequentialRefThenIsoRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingControlValid)
 {
   const char* src =
+    "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var single: String ref\n"
     "  var pair: (String ref, String ref)\n"
@@ -6347,8 +6262,9 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingControlValid)
     "    single = s\n"
     "    pair = (s, s)\n"
     "primitive Helper\n"
-    "  fun test[T: Holder #any](h: Holder iso): T^->String ref ? =>\n"
-    "    iftype T <: Holder iso then\n"
+    "  fun test[T: Holder #read](\n"
+    "    h: Holder iso): Seen[T->Holder trn, String ref] ? =>\n"
+    "    iftype T <: Holder ref then\n"
     "      (consume h).single\n"
     "    else\n"
     "      error\n"
@@ -6360,18 +6276,22 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowIftypeNarrowingControlValid)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowVerifyFunParams)
 {
   const char* src_ok =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "primitive Helper\n"
-    "  fun ok[T: Pair #any](x: T^->(String ref, String ref)) => None\n"
+    "  fun ok[T: Pair #read](\n"
+    "    x: Seen[T->Pair trn, (String ref, String ref)]) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
   DO(test_compile(src_ok, "verify"));
 
   const char* src_bad =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "primitive Helper\n"
-    "  fun bad_param[T: Pair #any](x: T^->(String iso, String ref, String ref)) =>\n"
+    "  fun bad_param[T: Pair #read](\n"
+    "    x: Seen[T->Pair trn, (String iso, String ref, String ref)]) =>\n"
     "    None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
@@ -6383,6 +6303,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowVerifyFunParams)
 TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedIfUnionPreservesVal)
 {
   const char* src =
+    "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var single: String ref\n"
     "  var pair: (String ref, String ref)\n"
@@ -6391,9 +6312,10 @@ TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedIfUnionPreservesVal)
     "    single = s\n"
     "    pair = (s, s)\n"
     "primitive Helper\n"
-    "  fun choose[T: Holder #any](single: T^->String ref,\n"
-    "    pair: T^->(String ref, String ref), cond: Bool): T^->String ref ? =>\n"
-    "    iftype T <: Holder iso then\n"
+    "  fun choose[T: Holder #read](single: Seen[T->Holder trn, String ref],\n"
+    "    pair: Seen[T->Holder trn, (String ref, String ref)],\n"
+    "    cond: Bool): Seen[T->Holder trn, String ref] ? =>\n"
+    "    iftype T <: Holder ref then\n"
     "      if cond then single else pair._1 end\n"
     "    else\n"
     "      error\n"
@@ -6406,17 +6328,20 @@ TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedIfUnionPreservesVal)
 TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedReifyUnionPreservesVal)
 {
   const char* src =
+    "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var pair: (String ref, String ref)\n"
     "  new iso create() =>\n"
     "    let s: String ref = String\n"
     "    pair = (s, s)\n"
-    "class Combiner[T]\n"
-    "  fun combine[X](x: X): (T^->String ref | X) => consume x\n"
+    "class Combiner[T: Holder #read]\n"
+    "  fun combine[X](x: X): (Seen[T->Holder trn, String ref] | X) =>\n"
+    "    consume x\n"
     "primitive Helper\n"
-    "  fun bad[T: Holder #any](pair: T^->(String ref, String ref)):\n"
-    "    T^->String ref ? =>\n"
-    "    iftype T <: Holder iso then\n"
+    "  fun bad[T: Holder #read](\n"
+    "    pair: Seen[T->Holder trn, (String ref, String ref)]):\n"
+    "    Seen[T->Holder trn, String ref] ? =>\n"
+    "    iftype T <: Holder ref then\n"
     "      Combiner[T].combine(pair._1)\n"
     "    else\n"
     "      error\n"
@@ -6429,6 +6354,7 @@ TEST_F(CapSafetyTest, EphemeralMixedFlaggedUnflaggedReifyUnionPreservesVal)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadRefRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var x: String ref\n"
     "  new create(s: String ref) => x = s\n"
@@ -6438,8 +6364,9 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadRefRejected)
     "    let h = Holder(String)\n"
     "    f = (h, h)\n"
     "primitive Helper\n"
-    "  fun get_x[T: Pair #any](pair: T^->(Holder ref, Holder ref)): String ref ? =>\n"
-    "    iftype T <: Pair iso then\n"
+    "  fun get_x[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (Holder ref, Holder ref)]): String ref ? =>\n"
+    "    iftype T <: Pair ref then\n"
     "      pair._1.x\n"
     "    else\n"
     "      error\n"
@@ -6452,6 +6379,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadRefRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadIsoRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var x: String iso\n"
     "  new create(s: String iso) => x = consume s\n"
@@ -6461,8 +6389,9 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainedFieldReadIsoRejected)
     "    let h = Holder(recover iso String end)\n"
     "    f = (h, h)\n"
     "primitive Helper\n"
-    "  fun get_x[T: Pair #any](pair: T^->(Holder ref, Holder ref)): String iso^ ? =>\n"
-    "    iftype T <: Pair iso then\n"
+    "  fun get_x[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (Holder ref, Holder ref)]): String iso^ ? =>\n"
+    "    iftype T <: Pair ref then\n"
     "      pair._1.x\n"
     "    else\n"
     "      error\n"
@@ -6787,20 +6716,20 @@ TEST_F(CapSafetyTest, EphemeralGenericViewpointTupleValidInstantiations)
     "  var f: (A, B)\n"
     "  new create(a: A, b: B) => f = (a, b)\n"
     "primitive Helper\n"
-    "  fun get_f_iso[T: Pair #any](p: Pair iso): T^->(String ref, String ref) ? =>\n"
+    "  fun get_f_iso[T: Pair iso](p: Pair iso): T^->(String ref, String ref) ? =>\n"
     "    iftype T <: Pair iso then (consume p).f else error end\n"
-    "  fun get_f_ref[T: Pair #any](p: Pair ref): T^->(String ref, String ref) ? =>\n"
+    "  fun get_f_ref[T: Pair #read](p: Pair ref): T^->(String ref, String ref) ? =>\n"
     "    iftype T <: Pair ref then p.f else error end\n"
-    "  fun get_f_trn[T: Pair #any](p: Pair trn): T^->(String ref, String ref) ? =>\n"
+    "  fun get_f_trn[T: Pair trn](p: Pair trn): T^->(String ref, String ref) ? =>\n"
     "    iftype T <: Pair trn then (consume p).f else error end\n"
-    "  fun get_f_val[T: Pair #any](p: Pair val): T^->(String ref, String ref) ? =>\n"
+    "  fun get_f_val[T: Pair #read](p: Pair val): T^->(String ref, String ref) ? =>\n"
     "    iftype T <: Pair val then p.f else error end\n"
-    "  fun get_f_box[T: Pair #any](p: Pair box): T^->(String ref, String ref) ? =>\n"
+    "  fun get_f_box[T: Pair #read](p: Pair box): T^->(String ref, String ref) ? =>\n"
     "    iftype T <: Pair box then p.f else error end\n"
-    "  fun get_mixed_iso[T: Pair #any](p: Pair iso):\n"
+    "  fun get_mixed_iso[T: Pair iso](p: Pair iso):\n"
     "    T^->(String iso, String ref, String ref) ? =>\n"
     "    iftype T <: Pair iso then (consume p).mixed else error end\n"
-    "  fun get_mixed_ref[T: Pair #any](p: Pair ref):\n"
+    "  fun get_mixed_ref[T: Pair #read](p: Pair ref):\n"
     "    T^->(String iso, String ref, String ref) ? =>\n"
     "    iftype T <: Pair ref then p.mixed else error end\n"
     "  fun unpack_any[A, B](p: GenPair[A, B] iso): (val->A, val->B) =>\n"
@@ -6971,11 +6900,12 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowReifyThisTrnRejected)
     "  new trn create() =>\n"
     "    let s: String ref = String\n"
     "    pair = (s, s)\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): A^->(String ref, String ref) ? => error\n"
+    "  fun get[R](): R ? => error\n"
     "class Outer\n"
     "  fun box leak(): (String val, String val) ? =>\n"
-    "    Gen.get[this->Inner trn]()?\n";
+    "    Gen.get[Seen[this->Inner trn]]()?\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -6990,11 +6920,12 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowReifyGenericTrnRejected)
     "    let s: String ref = String\n"
     "    pair = (s, s)\n"
     "class Outer\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): A^->(String ref, String ref) ? => error\n"
+    "  fun get[R](): R ? => error\n"
     "primitive Helper\n"
     "  fun leak[T: Outer #read](): (String val, String val) ? =>\n"
-    "    Gen.get[T->Inner trn]()?\n";
+    "    Gen.get[Seen[T->Inner trn]]()?\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -7009,13 +6940,14 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowReifyGenericIsoRejected)
     "    let s: String ref = String\n"
     "    pair = (s, s)\n"
     "class Outer\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): A^->(String ref, String ref) ? => error\n"
+    "  fun get[R](): R ? => error\n"
     "primitive Helper\n"
     "  fun leak[T: Outer #read](): (String val, String val) ? =>\n"
-    "    Gen.get[T->Inner iso]()?\n";
+    "    Gen.get[Seen[T->Inner iso]]()?\n";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* errs[] = {"can't be a viewpoint, because it can be a tag", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -7028,12 +6960,13 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowReifyDoubleGenericRejected)
     "    let s: String ref = String\n"
     "    pair = (s, s)\n"
     "class Outer\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): A^->(String ref, String ref) ? => error\n"
+    "  fun get[R](): R ? => error\n"
     "primitive Helper\n"
     "  fun leak[T: Outer #read, B: Inner trn]():\n"
     "    (String val, String val) ? =>\n"
-    "    Gen.get[T->B]()?\n";
+    "    Gen.get[Seen[T->B]]()?\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -7047,13 +6980,14 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowBoxAccepted)
     "  new trn create() =>\n"
     "    let s: String ref = String\n"
     "    pair = (s, s)\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): A^->(String ref, String ref) ? => error\n"
+    "  fun get[R](): R ? => error\n"
     "class Outer\n"
     "  fun box read_direct(h: this->Inner trn): (String box, String box) =>\n"
     "    (consume h).pair\n"
     "  fun box read_reify(): (String box, String box) ? =>\n"
-    "    Gen.get[this->Inner trn]()?\n"
+    "    Gen.get[Seen[this->Inner trn]]()?\n"
     "primitive Helper\n"
     "  fun read_gen[T: Outer #read](h: T->Inner trn): (String box, String box) =>\n"
     "    (consume h).pair\n"
@@ -7079,7 +7013,7 @@ TEST_F(CapSafetyTest, EphemeralChainedUnflaggedArrowToTupleFieldRejected)
     "  var pair: Pair ref\n"
     "  new iso create() => pair = Pair\n"
     "primitive Helper\n"
-    "  fun bad[T: Outer #any](outer_pair: T^->Pair ref):\n"
+    "  fun bad[T: Outer iso](outer_pair: T^->Pair ref):\n"
     "    (String val, String ref) ? =>\n"
     "    iftype T <: Outer iso then\n"
     "      outer_pair.f\n"
@@ -7102,14 +7036,14 @@ TEST_F(CapSafetyTest, EphemeralChainedUnflaggedArrowToTupleFieldValid)
     "  new create() => pair = Pair\n"
     "  new iso create_iso() => pair = Pair\n"
     "primitive Helper\n"
-    "  fun get_iso[T: Outer #any](outer_pair: T^->Pair ref):\n"
+    "  fun get_iso[T: Outer iso](outer_pair: T^->Pair ref):\n"
     "    (String val, String val) ? =>\n"
     "    iftype T <: Outer iso then\n"
     "      outer_pair.f\n"
     "    else\n"
     "      error\n"
     "    end\n"
-    "  fun get_ref[T: Outer #any](outer_pair: T^->Pair ref):\n"
+    "  fun get_ref[T: Outer #read](outer_pair: T^->Pair ref):\n"
     "    (String ref, String ref) ? =>\n"
     "    iftype T <: Outer ref then\n"
     "      outer_pair.f\n"
@@ -7130,14 +7064,15 @@ TEST_F(CapSafetyTest, EphemeralChainedUnflaggedArrowToTupleFieldValid)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun make[T: Pair #any]():\n"
-    "    @{(T^->(String ref, String ref)): String iso^} =>\n"
-    "    @{(y: T^->(String ref, String ref)): String iso^ =>\n"
-    "      iftype T <: Pair iso then y._1 else recover iso String end end}\n";
+    "  fun make[T: Pair #read]():\n"
+    "    @{(Seen[T->Pair trn, (String ref, String ref)]): String iso^} =>\n"
+    "    @{(y: Seen[T->Pair trn, (String ref, String ref)]): String iso^ =>\n"
+    "      iftype T <: Pair ref then y._1 else recover iso String end end}\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -7146,19 +7081,21 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaValid)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun run[T: Pair #any](p: Pair iso): String val ? =>\n"
-    "    let fn = @{(y: T^->(String ref, String ref)): String val =>\n"
-    "      iftype T <: Pair iso then y._1 else \"\" end}\n"
-    "    iftype T <: Pair iso then fn((consume p).f) else error end\n"
+    "  fun run[T: Pair #read](p: Pair iso): String val ? =>\n"
+    "    let fn = @{(\n"
+    "      y: Seen[T->Pair trn, (String ref, String ref)]): String val =>\n"
+    "      iftype T <: Pair ref then y._1 else \"\" end}\n"
+    "    iftype T <: Pair ref then fn((consume p).f) else error end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    try\n"
     "      let p: Pair iso = Pair\n"
-    "      let v: String val = Helper.run[Pair iso](consume p)?\n"
+    "      let v: String val = Helper.run[Pair ref](consume p)?\n"
     "    end\n";
 
   DO(test_compile(src, "verify"));
@@ -7167,15 +7104,17 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenBareLambdaValid)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun run[T: Pair #any](p: Pair iso): String iso^ ? =>\n"
-    "    let fn = {(y: T^->(String ref, String ref)): String iso^ ? =>\n"
-    "      iftype T <: Pair iso then y._1 else error end\n"
+    "  fun run[T: Pair #read](p: Pair iso): String iso^ ? =>\n"
+    "    let fn = {(\n"
+    "      y: Seen[T->Pair trn, (String ref, String ref)]): String iso^ ? =>\n"
+    "      iftype T <: Pair ref then y._1 else error end\n"
     "    }\n"
-    "    iftype T <: Pair iso then fn((consume p).f)? else error end\n";
+    "    iftype T <: Pair ref then fn((consume p).f)? else error end\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -7184,20 +7123,22 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaValid)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun run[T: Pair #any](p: Pair iso): String val ? =>\n"
-    "    let fn = {(y: T^->(String ref, String ref)): String val ? =>\n"
-    "      iftype T <: Pair iso then y._1 else error end\n"
+    "  fun run[T: Pair #read](p: Pair iso): String val ? =>\n"
+    "    let fn = {(\n"
+    "      y: Seen[T->Pair trn, (String ref, String ref)]): String val ? =>\n"
+    "      iftype T <: Pair ref then y._1 else error end\n"
     "    }\n"
-    "    iftype T <: Pair iso then fn((consume p).f)? else error end\n"
+    "    iftype T <: Pair ref then fn((consume p).f)? else error end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    try\n"
     "      let p: Pair iso = Pair\n"
-    "      let v: String val = Helper.run[Pair iso](consume p)?\n"
+    "      let v: String val = Helper.run[Pair ref](consume p)?\n"
     "    end\n";
 
   DO(test_compile(src, "verify"));
@@ -7206,16 +7147,19 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenGenericLambdaValid)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenObjectLiteralRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun run[T: Pair #any](p: Pair iso): String iso^ ? =>\n"
+    "  fun run[T: Pair #read](p: Pair iso): String iso^ ? =>\n"
     "    let obj = object\n"
-    "      fun apply(y: T^->(String ref, String ref)): String iso^ ? =>\n"
-    "        iftype T <: Pair iso then y._1 else error end\n"
+    "      fun apply(\n"
+    "        y: Seen[T->Pair trn, (String ref, String ref)]):\n"
+    "        String iso^ ? =>\n"
+    "        iftype T <: Pair ref then y._1 else error end\n"
     "    end\n"
-    "    iftype T <: Pair iso then obj((consume p).f)? else error end\n";
+    "    iftype T <: Pair ref then obj((consume p).f)? else error end\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -7224,21 +7168,23 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenObjectLiteralRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowReflattenObjectLiteralValid)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun run[T: Pair #any](p: Pair iso): String val ? =>\n"
+    "  fun run[T: Pair #read](p: Pair iso): String val ? =>\n"
     "    let obj = object\n"
-    "      fun apply(y: T^->(String ref, String ref)): String val ? =>\n"
-    "        iftype T <: Pair iso then y._1 else error end\n"
+    "      fun apply(\n"
+    "        y: Seen[T->Pair trn, (String ref, String ref)]): String val ? =>\n"
+    "        iftype T <: Pair ref then y._1 else error end\n"
     "    end\n"
-    "    iftype T <: Pair iso then obj((consume p).f)? else error end\n"
+    "    iftype T <: Pair ref then obj((consume p).f)? else error end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    try\n"
     "      let p: Pair iso = Pair\n"
-    "      let v: String val = Helper.run[Pair iso](consume p)?\n"
+    "      let v: String val = Helper.run[Pair ref](consume p)?\n"
     "    end\n";
 
   DO(test_compile(src, "verify"));
@@ -7334,13 +7280,15 @@ TEST_F(CapSafetyTest, EphemeralArrowReceiverBoxMethodValid)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowConsumeLocalRejected)
 {
   const char* src =
+    "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
     "class Holder\n"
     "  var pair: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; pair = (s, s)\n"
     "primitive Helper\n"
-    "  fun bad[T: Holder #any](pair: T^->(String ref, String ref)):\n"
+    "  fun bad[T: Holder #read](\n"
+    "    pair: Seen[T->Holder trn, (String ref, String ref)]):\n"
     "    String iso^ ? =>\n"
-    "    iftype T <: Holder iso then\n"
+    "    iftype T <: Holder ref then\n"
     "      (consume pair)._1\n"
     "    else\n"
     "      error\n"
@@ -7353,15 +7301,17 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowConsumeLocalRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowChainRejected)
 {
   const char* src =
+    "type Seen[O: Holder #any, X: Any #any] is O^->X\n"
     "class Elem\n"
     "  fun box touch() => None\n"
     "class Holder\n"
     "  var pair: (Elem ref, Elem ref)\n"
     "  new iso create() => let e: Elem ref = Elem; pair = (e, e)\n"
     "primitive Helper\n"
-    "  fun bad[T: Holder #any](pair: T^->(Elem ref, Elem ref)):\n"
+    "  fun bad[T: Holder #read](\n"
+    "    pair: Seen[T->Holder trn, (Elem ref, Elem ref)]):\n"
     "    Elem iso^ ? =>\n"
-    "    iftype T <: Holder iso then\n"
+    "    iftype T <: Holder ref then\n"
     "      pair._1.>touch()\n"
     "    else\n"
     "      error\n"
@@ -7379,14 +7329,12 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamRejected)
     "class Pair[A: NonTuple #any, B: NonTuple #any]\n"
     "  var f: (A, B)\n"
     "  new create(a: A, b: B) => f = (consume a, consume b)\n"
+    "class Inner\n"
+    "type Seen[O: Inner #any, X] is O^->X\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair[A, B] #any, A: NonTuple #any, B: NonTuple #any](\n"
-    "    pair: T^->(A, B)): T^->A! ? =>\n"
-    "    iftype T <: Pair[A, B] iso then\n"
-    "      pair._1\n"
-    "    else\n"
-    "      error\n"
-    "    end\n";
+    "  fun bad[T: Pair[A, B] #read, A: NonTuple #any, B: NonTuple #any](\n"
+    "    pair: Seen[T->Inner trn, (A, B)]): Seen[T->Inner trn, A!] =>\n"
+    "    pair._1\n";
 
   // Only the body's type adapts as val->, so the note names the subtype.
   DO(test_expected_error_with_frame(src, "expr",
@@ -7397,13 +7345,15 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamValid)
 {
   const char* src =
+    "class Inner\n"
+    "type Seen[O: Inner #any, X] is O^->X\n"
     "class Pair[A, B]\n"
     "  var f: (A, B)\n"
     "  new create(a: A, b: B) => f = (consume a, consume b)\n"
     "primitive Helper\n"
-    "  fun ok[T: Pair[A, B] #any, A: Any #read, B: Any #read](\n"
-    "    pair: T^->(A, B)): val->A ? =>\n"
-    "    iftype T <: Pair[A, B] iso then\n"
+    "  fun ok[T: Pair[A, B] #read, A: Any #read, B: Any #read](\n"
+    "    pair: Seen[T->Inner trn, (A, B)]): val->A ? =>\n"
+    "    iftype T <: Pair[A, B] ref then\n"
     "      pair._1\n"
     "    else\n"
     "      error\n"
@@ -7412,15 +7362,17 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowUnnarrowedSendSubtypingRejected)
+TEST_F(CapSafetyTest, EphemeralFlaggedArrowUnnarrowedSubtypingRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #send](pair: T^->(String ref, String ref)):\n"
-    "    T^->String ref =>\n"
+    "  fun bad[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (String ref, String ref)]):\n"
+    "    Seen[T->Pair trn, String ref] =>\n"
     "    pair._1\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
@@ -7430,12 +7382,14 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowUnnarrowedSendSubtypingRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowPossibleCapsMatchRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any](pair: T^->(String ref, String ref)) =>\n"
-    "    iftype T <: Pair iso then\n"
+    "  fun bad[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (String ref, String ref)]) =>\n"
+    "    iftype T <: Pair ref then\n"
     "      match pair._1\n"
     "      | let s: String ref => None\n"
     "      end\n"
@@ -7463,13 +7417,15 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowPossibleCapsAliasConstraint)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowRecoverRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; f = (s, s)\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any](pair: T^->(String ref, String ref)):\n"
+    "  fun bad[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (String ref, String ref)]):\n"
     "    String iso^ ? =>\n"
-    "    iftype T <: Pair iso then\n"
+    "    iftype T <: Pair ref then\n"
     "      recover iso pair._1 end\n"
     "    else\n"
     "      error\n"
@@ -7482,13 +7438,15 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowRecoverRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowArrayLiteralRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "  var f: ((String ref | U8), String ref)\n"
     "  new iso create() => f = (String, String)\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any](pair: T^->((String ref | U8), String ref)):\n"
+    "  fun bad[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, ((String ref | U8), String ref)]):\n"
     "    Array[(String iso | U8)] ? =>\n"
-    "    iftype T <: Pair iso then\n"
+    "    iftype T <: Pair ref then\n"
     "      [pair._1]\n"
     "    else\n"
     "      error\n"
@@ -7502,6 +7460,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowArrayLiteralRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodCallValid)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Elem\n"
     "  var s: String ref = String\n"
     "  fun box get(): this->String ref => s\n"
@@ -7509,8 +7468,9 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodCallValid)
     "  var f: (Elem ref, Elem ref)\n"
     "  new iso create() => let e: Elem ref = Elem; f = (e, e)\n"
     "primitive Helper\n"
-    "  fun ok[T: Pair #any](pair: T^->(Elem ref, Elem ref)): String val ? =>\n"
-    "    iftype T <: Pair iso then\n"
+    "  fun ok[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (Elem ref, Elem ref)]): String val ? =>\n"
+    "    iftype T <: Pair ref then\n"
     "      pair._1.get()\n"
     "    else\n"
     "      error\n"
@@ -7522,6 +7482,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodCallValid)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTypeAliasMemoRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "type Wrap[X: #any*] is X\n"
     "type Both[X: #any*, Y: #any*] is ref->(Wrap[X], Wrap[Y])\n"
     "class Box[A: #any*]\n"
@@ -7534,10 +7495,11 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTypeAliasMemoRejected)
     "    Box[Both[X, Y]]\n"
     "  fun box_of[X: #any*](x: X!): Box[X] => Box[X]\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any](p: T^->(String ref, String ref)):\n"
+    "  fun bad[T: Pair #read](\n"
+    "    p: Seen[T->Pair trn, (String ref, String ref)]):\n"
     "    Box[(String iso^, String iso^)] ? =>\n"
-    "    iftype T <: Pair iso then\n"
-    "      let bx = Box[T^->String ref]\n"
+    "    iftype T <: Pair ref then\n"
+    "      let bx = Box[Seen[T->Pair trn, String ref]]\n"
     "      let by = Wrapper.box_of(p._1)\n"
     "      Wrapper.both(bx, by)\n"
     "    else\n"
@@ -7801,7 +7763,7 @@ TEST_F(CapSafetyTest, EphemeralEntityHasMembersCyclicEmptyInterfacesTerminates)
     "interface CycA is CycB\n"
     "interface CycB is CycA\n"
     "primitive Helper\n"
-    "  fun f[T: Any #any](x: T^->(CycA ref & CycB ref)) => None\n";
+    "  fun f[T: Con iso](x: T^->(CycA ref & CycB ref)) => None\n";
 
   const char* errs[] = {"traits and interfaces can't be recursive", NULL};
   DO(test_expected_errors(src, "traits", errs));
@@ -7939,7 +7901,7 @@ TEST_F(CapSafetyTest, EphemeralTupleInstantiableTypeParamCellCastRejected)
     "  var v: X\n"
     "  new create(v': X) => v = consume v'\n"
     "primitive Exploit\n"
-    "  fun cast[T: Any iso, A: Any ref](c: Cell[T^->A] ref): Any ref =>\n"
+    "  fun cast[T: Con iso, A: Any ref](c: Cell[T^->A] ref): Any ref =>\n"
     "    c.v\n";
 
   const char* errs[] = {"function body isn't the result type", NULL};
@@ -7952,7 +7914,7 @@ TEST_F(CapSafetyTest, EphemeralTupleInstantiableTypeParamBoxConstraintRejected)
     "class Box[B: Any iso]\n"
     "  new create() => None\n"
     "primitive Exploit\n"
-    "  fun go[T: Any iso, A: Any ref](): Any ref =>\n"
+    "  fun go[T: Con iso, A: Any ref](): Any ref =>\n"
     "    Box[T^->A]\n";
 
   const char* errs[] = {"type argument is outside its constraint", NULL};
@@ -8129,14 +8091,16 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowLambdaCaptureFlattenValRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowMutateCallRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Elem\n"
     "  fun ref mutate() => None\n"
     "class Pair\n"
     "  var f: (Elem trn, Elem ref)\n"
     "  new iso create() => f = (recover trn Elem end, Elem)\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any](pair: T^->(Elem trn, Elem ref)) =>\n"
-    "    iftype T <: Pair iso then\n"
+    "  fun bad[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (Elem trn, Elem ref)]) =>\n"
+    "    iftype T <: Pair ref then\n"
     "      pair._1.mutate()\n"
     "    end\n";
 
@@ -8147,6 +8111,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMutateCallRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Elem\n"
     "  let s: String ref = String\n"
     "  fun box get(): this->String ref => s\n"
@@ -8154,8 +8119,9 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallRejected)
     "  var f: (Elem trn, Elem ref)\n"
     "  new iso create() => f = (recover trn Elem end, Elem)\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any](pair: T^->(Elem trn, Elem ref)): String ref ? =>\n"
-    "    iftype T <: Pair iso then\n"
+    "  fun bad[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (Elem trn, Elem ref)]): String ref ? =>\n"
+    "    iftype T <: Pair ref then\n"
     "      pair._1.get()\n"
     "    else\n"
     "      error\n"
@@ -8168,6 +8134,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallValid)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Elem\n"
     "  let s: String ref = String\n"
     "  fun box get(): this->String ref => s\n"
@@ -8175,8 +8142,9 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTrnElementBoxCallValid)
     "  var f: (Elem trn, Elem ref)\n"
     "  new iso create() => f = (recover trn Elem end, Elem)\n"
     "primitive Helper\n"
-    "  fun ok[T: Pair #any](pair: T^->(Elem trn, Elem ref)): String val ? =>\n"
-    "    iftype T <: Pair iso then\n"
+    "  fun ok[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (Elem trn, Elem ref)]): String val ? =>\n"
+    "    iftype T <: Pair ref then\n"
     "      pair._1.get()\n"
     "    else\n"
     "      error\n"
@@ -8336,26 +8304,22 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowGuardInterfaceSubtypingRejected)
     "class Sub[X, B: #any*]\n"
     "  fun f(): Any => None\n"
     "  fun f(): String iftype X <: Arr[B] ref => \"\"\n"
+    "type Whole[L: Inner[E] #any, E: NonTuple ref] is L^->(E, E)\n"
+    "type Parts[L: Inner[E] #any, E: NonTuple ref] is (L^->E, L^->E)\n"
     "primitive Make\n"
-    "  fun flagged[L: Inner[E] #any, E: NonTuple ref](): Arr[L^->(E, E)] ? =>\n"
-    "    error\n"
-    "  fun unflagged[L: Inner[E] #any, E: NonTuple ref]():\n"
-    "    Arr[(L^->E, L^->E)] ? => error\n"
+    "  fun apply[R: #any*](): Arr[R] ? => error\n"
     "primitive Check[X]\n"
     "  fun mk_sub[B: #any*](b: Arr[B]): Sub[X, B] => Sub[X, B]\n"
     "  fun check[A: #any*](a: Arr[A], s: Super[X, A]) => None\n"
     "primitive Helper\n"
     "  fun ok_same[T: Outer #read, E: NonTuple ref, X]() ? =>\n"
-    "    Check[X].check(Make.flagged[T->Inner[E] trn, E]()?,\n"
-    "      Check[X].mk_sub(Make.flagged[T->Inner[E] trn, E]()?))\n"
+    "    Check[X].check(Make[Whole[T->Inner[E] trn, E]]()?,\n"
+    "      Check[X].mk_sub(Make[Whole[T->Inner[E] trn, E]]()?))\n"
     "  fun bad_diff[T: Outer #read, E: NonTuple ref, X]() ? =>\n"
-    "    Check[X].check(Make.flagged[T->Inner[E] trn, E]()?,\n"
-    "      Check[X].mk_sub(Make.unflagged[T->Inner[E] trn, E]()?))\n";
+    "    Check[X].check(Make[Whole[T->Inner[E] trn, E]]()?,\n"
+    "      Check[X].mk_sub(Make[Parts[T->Inner[E] trn, E]]()?))\n";
 
-  // L can be a tag, which can't view an E. Each call has an L that can.
   const char* errs[] = {
-    "type argument is outside its constraint",
-    "type argument is outside its constraint",
     "argument not assignable to parameter", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
@@ -8426,13 +8390,14 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowRecoverValValid)
     "  var pair: (String ref, String ref)\n"
     "  new trn create() => let s: String ref = String; pair = (s, s)\n"
     "class Outer\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): A^->(String ref, String ref) ? => error\n"
+    "  fun get[R](): R ? => error\n"
     "primitive Helper\n"
     "  fun ok_val[T: Outer #read](): String val ? =>\n"
-    "    recover val Gen.get[T->Inner trn]()?._1 end\n"
+    "    recover val Gen.get[Seen[T->Inner trn]]()?._1 end\n"
     "  fun ok_box[T: Outer #read](): String box ? =>\n"
-    "    recover box Gen.get[T->Inner trn]()?._1 end\n";
+    "    recover box Gen.get[Seen[T->Inner trn]]()?._1 end\n";
 
   TEST_COMPILE(src);
 }
@@ -8481,7 +8446,7 @@ TEST_F(CapSafetyTest, EphemeralNestedGenericAliasOptTypeParamRejected)
     "  var v: X\n"
     "  new create(v': X) => v = consume v'\n"
     "primitive Helper\n"
-    "  fun bad[T: Any iso, A: OrStr[OrStr[Any ref]]](c: Cell[T^->A] ref):\n"
+    "  fun bad[T: Con iso, A: OrStr[OrStr[Any ref]]](c: Cell[T^->A] ref):\n"
     "    Any ref =>\n"
     "    c.v\n";
 
@@ -8525,21 +8490,21 @@ TEST_F(CapSafetyTest, EphemeralUnionAndIsectLeftViewpointReifyValid)
     "  fun f() => None\n"
     "  fun g() => None\n"
     "primitive Helper\n"
-    "  fun ok_union[T: (Pair iso | Pair val)](x: T^->(String ref, String ref)) =>\n"
+    "  fun ok_class[T: Pair iso](x: T^->(String ref, String ref)) =>\n"
     "    None\n"
-    "  fun ok_isect[T: (I1 iso & I2 iso)](x: T^->(String ref, String ref)) =>\n"
+    "  fun ok_isect[T: (I1 iso & I2 iso & Pair iso)](x: T^->(String ref, String ref)) =>\n"
     "    None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let a: String val = \"a\"\n"
     "    let b: String val = \"b\"\n"
-    "    Helper.ok_union[(Pair iso | Pair val)]((a, b))\n"
-    "    Helper.ok_isect[(I1 iso & I2 iso)]((a, b))\n";
+    "    Helper.ok_class[Pair iso]((a, b))\n"
+    "    Helper.ok_isect[Pair iso]((a, b))\n";
 
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralUnionLeftViewpointReifyRejected)
+TEST_F(CapSafetyTest, EphemeralUnionLeftViewpointRejected)
 {
   const char* src =
     "class Pair\n"
@@ -8549,7 +8514,9 @@ TEST_F(CapSafetyTest, EphemeralUnionLeftViewpointReifyRejected)
     "  fun bad(): (String box, String ref) ? =>\n"
     "    get[(Pair iso | Pair ref)]()?\n";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* errs[] = {
+    "can't be a viewpoint, because it isn't always one concrete type", NULL
+  };
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -8687,17 +8654,18 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowGenericReadMatchValRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralLeftNestedArrowMatchTypeArgsNullLowerRejected)
+TEST_F(CapSafetyTest, EphemeralLeftNestedArrowThatCanBeATagRejected)
 {
   const char* src =
     "class Inner\n"
     "class Outer\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): Array[A^->(String ref, String ref)] val ? =>\n"
+    "  fun get[R](): Array[R] val ? =>\n"
     "    error\n"
     "primitive Exploit\n"
     "  fun go[T: Outer #read](): Array[(String val, String val)] ref ? =>\n"
-    "    match (if true then Gen.get[T->Inner iso]()? else\n"
+    "    match (if true then Gen.get[Seen[T->Inner iso]]()? else\n"
     "      Array[(String val, String val)] end)\n"
     "    | let bad: Array[(String val, String val)] ref =>\n"
     "      bad.push((\"a\", \"b\"))\n"
@@ -8706,7 +8674,7 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowMatchTypeArgsNullLowerRejected)
     "      error\n"
     "    end\n";
 
-  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* errs[] = {"can't be a viewpoint, because it can be a tag", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -8741,25 +8709,28 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowLowerReadNominalBoxRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralLeftNestedArrowLowerNullRejected)
+TEST_F(CapSafetyTest, EphemeralLeftNestedArrowLowerBoundRejected)
 {
   const char* src =
     "class Inner\n"
     "class Outer\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[L: Inner #any](): Array[L^->(String ref, String ref)] ref ? =>\n"
+    "  fun get[R](): Array[R] ref ? =>\n"
     "    error\n"
     "primitive Helper\n"
-    "  fun bad[T: Outer #read](v: (String val, String val)) ? =>\n"
-    "    Gen.get[T->Inner iso]()?.push(v)\n";
+    "  fun bad[T: Outer #read](v: (String box, String box)) ? =>\n"
+    "    Gen.get[Seen[T->Inner trn]]()?.push(v)\n";
 
   const char* errs[] = {"argument not assignable to parameter", NULL};
   const char* frame0[] = {
-    "argument type is (String val, String val)",
-    "parameter type requires ((T #read->Inner iso^)->String ref^,",
-    "String val is not a subtype of (T #read->Inner iso^)->String ref^: the supertype has no lower bounds",
-    "String val is not a subtype of (T #read->Inner iso^)->String ref^: the supertype has no lower bounds",
-    "(String val, String val) is not a pairwise subtype of",
+    "argument type is (String box, String box)",
+    "parameter type requires ((T #read->Inner trn^)->String ref^,",
+    "String box is not a subtype of String val: box is not a subcap of val",
+    "the supertype adapts ephemeral iso^/trn^ viewpoints as val->",
+    "String box is not a subtype of String val: box is not a subcap of val",
+    "the supertype adapts ephemeral iso^/trn^ viewpoints as val->",
+    "(String box, String box) is not a pairwise subtype of",
     NULL
   };
   const char** frames[] = {frame0, NULL};
@@ -8800,6 +8771,7 @@ TEST_F(CapSafetyTest, EphemeralLookupNonEphemeralIsoReadableBoxMethodValid)
 TEST_F(CapSafetyTest, EphemeralLookupFlaggedTrnNarrowedBoxMethodValid)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Elem\n"
     "  let s: String ref = String\n"
     "  fun box get(): this->String ref => s\n"
@@ -8807,8 +8779,9 @@ TEST_F(CapSafetyTest, EphemeralLookupFlaggedTrnNarrowedBoxMethodValid)
     "  var f: (Elem trn, Elem ref)\n"
     "  new trn create() => f = (recover trn Elem end, Elem)\n"
     "primitive Helper\n"
-    "  fun ok[T: Pair #any](pair: T^->(Elem trn, Elem ref)): String val ? =>\n"
-    "    iftype T <: Pair trn then\n"
+    "  fun ok[T: Pair #read](\n"
+    "    pair: Seen[T->Pair trn, (Elem trn, Elem ref)]): String val ? =>\n"
+    "    iftype T <: Pair ref then\n"
     "      pair._1.get()\n"
     "    else\n"
     "      error\n"
@@ -8823,7 +8796,7 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerArrowShareParamValid)
     "class Pair\n"
     "class Outer\n"
     "primitive Helper\n"
-    "  fun ok[U: Outer iso, T: Pair #share](x: U^->(T->String ref)) => None\n";
+    "  fun ok[U: Outer iso, T: Pair val](x: U^->(T->String ref)) => None\n";
 
   DO(test_compile(src, "verify"));
 }
@@ -8914,11 +8887,11 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerEphemeralSingleLeafTraitValid)
 {
   const char* src =
     "class Outer\n"
-    "trait Base[T: Any #any]\n"
-    "  fun take_read[U: Any #read](x: T^->(U^->String ref, String ref))\n"
+    "trait Base[T: Con #read]\n"
+    "  fun take_read[U: Con #read](x: T^->(U^->String ref, String ref))\n"
     "  fun get_trn[U: Outer trn](): T^->(U^->String ref, String ref) ?\n"
     "class Sub is Base[Outer ref]\n"
-    "  fun take_read[U: Any #read](x: (U^->String ref, String ref)) => None\n"
+    "  fun take_read[U: Con #read](x: (U^->String ref, String ref)) => None\n"
     "  fun get_trn[U: Outer trn](): (U^->String ref, String ref) ? => error\n";
 
   DO(test_compile(src, "verify"));
@@ -9041,7 +9014,7 @@ TEST_F(CapSafetyTest, EphemeralLookupIsoOverTrnReceiverValidAndTagRejected)
   const char* src =
     "class Pair\n"
     "  fun box take(s: this->String ref): U32 => 0\n"
-    "class Outer[A: Any iso, B: Any trn, P: Pair ref]\n"
+    "class Outer[A: Con iso, B: Con trn, P: Pair ref]\n"
     "  fun ok(x: A->(B->P), s: String val): U32 =>\n"
     "    x.take(s)\n"
     "  fun bad(x: A->(B->P), s: String tag): U32 =>\n"
@@ -9061,14 +9034,20 @@ TEST_F(CapSafetyTest, EphemeralLookupIsoOverTrnReceiverValidAndTagRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDistinctGuardsRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
-    "trait A[X, T: Pair #any]\n"
+    "trait A[X, T: Pair #read]\n"
     "  fun f(): U8 => 0\n"
-    "  fun f(): U8 iftype X <: Array[T^->(String ref, String ref)] ref => 1\n"
-    "trait B[X, T: Pair #any]\n"
+    "  fun f(): U8\n"
+    "    iftype X <: Array[Seen[T->Pair trn, (String ref, String ref)]] ref\n"
+    "  =>\n"
+    "    1\n"
+    "trait B[X, T: Pair #read]\n"
     "  fun f(): U8 => 0\n"
-    "  fun f(): U8 iftype X <: Array[(T^->String ref, T^->String ref)] ref => 2\n"
-    "class C[X, T: Pair #any] is (A[X, T] & B[X, T])\n"
+    "  fun f(): U8\n"
+    "    iftype X <: Array[(Seen[T->Pair trn, String ref],\n"
+    "      Seen[T->Pair trn, String ref])] ref => 2\n"
+    "class C[X, T: Pair #read] is (A[X, T] & B[X, T])\n"
     "  fun f(): U8 => 0\n";
 
   const char* errs[] = {
@@ -9081,11 +9060,16 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDistinctGuardsRejected)
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDiamondConflictRejected)
 {
   const char* src =
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "class Pair\n"
     "trait A\n"
-    "  fun f[T: Pair #any](x: T^->(String ref, String ref)) => None\n"
+    "  fun f[T: Pair #read](\n"
+    "    x: Seen[T->Pair trn, (String ref, String ref)]) => None\n"
     "trait B\n"
-    "  fun f[T: Pair #any](x: (T^->String ref, T^->String ref)) => None\n"
+    "  fun f[T: Pair #read](\n"
+    "    x: (Seen[T->Pair trn, String ref], Seen[T->Pair trn, String ref]))\n"
+    "  =>\n"
+    "    None\n"
     "class C is (A & B)\n";
 
   const char* errs[] = {
@@ -9104,10 +9088,10 @@ TEST_F(CapSafetyTest, EphemeralAliasBareModifierUnderOuterArrowRejected)
     "type Bang[X] is X!\n"
     "class Outer\n"
     "primitive Helper\n"
-    "  fun get1[T: Outer #any](): T^->IsoStr! ? => error\n"
-    "  fun get2[T: Outer #any](): T^->AliasIso ? => error\n"
-    "  fun get3[T: Outer #any](): T^->TrnStr! ? => error\n"
-    "  fun get4[T: Outer #any](): T^->Bang[iso->(String ref, String ref)] ? =>\n"
+    "  fun get1[T: Outer #read](): T^->IsoStr! ? => error\n"
+    "  fun get2[T: Outer #read](): T^->AliasIso ? => error\n"
+    "  fun get3[T: Outer #read](): T^->TrnStr! ? => error\n"
+    "  fun get4[T: Outer #read](): T^->Bang[iso->(String ref, String ref)] ? =>\n"
     "    error\n"
     "  fun ok1(): String tag ? => get1[Outer ref]()?\n"
     "  fun ok2(): String tag ? => get2[Outer ref]()?\n"
@@ -9134,14 +9118,14 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerChainAliasUnionIsectRejected)
     "class Outer\n"
     "type PairRef is (String ref, String ref)\n"
     "primitive Helper\n"
-    "  fun bad_alias[T: Outer #any, B: Pair iso](x: T^->(B->PairRef)):\n"
+    "  fun bad_alias[T: Outer iso, B: Pair iso](x: T^->(B->PairRef)):\n"
     "    (String val, String ref) ? =>\n"
     "    iftype T <: Outer iso then x else error end\n"
-    "  fun bad_union[T: Outer #any, B: Pair iso](\n"
+    "  fun bad_union[T: Outer iso, B: Pair iso](\n"
     "    x: T^->(B->(String ref | (String ref, String ref)))):\n"
     "    (String iso^ | (String val, String ref)) ? =>\n"
     "    iftype T <: Outer iso then x else error end\n"
-    "  fun bad_isect[T: Outer #any, B: Pair iso, A1: Any ref, A2: Any ref,\n"
+    "  fun bad_isect[T: Outer iso, B: Pair iso, A1: Any ref, A2: Any ref,\n"
     "    X: (A1 & A2)](x: T^->(B->X)): X ? =>\n"
     "    iftype T <: Outer iso then x else error end\n";
 
@@ -9159,8 +9143,10 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowAnyFallback)
   const char* src =
     "class Inner\n"
     "class Outer\n"
+    "type Seen[A: Inner #any, X: Any #any] is A^->X\n"
     "primitive Helper\n"
-    "  fun f[T: Outer #any](h_trn: T->Inner trn, h_box: T^->Inner box,\n"
+    "  fun f[T: Outer #read](h_trn: T->Inner trn,\n"
+    "    h_seen: Seen[T->Inner trn, Inner trn],\n"
     "    h_non_eph: T->Inner box) =>\n"
     "    None\n";
 
@@ -9184,16 +9170,17 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowAnyFallback)
   ASSERT_FALSE(is_concrete);
   ast_free_unattached(h_trn_eph);
 
-  ast_t* h_box = type_of("h_box");
-  ASSERT_EQ(TK_ARROW, ast_id(h_box));
+  ast_t* h_seen = typealias_unfold(type_of("h_seen"));
+  ASSERT_EQ(TK_ARROW, ast_id(h_seen));
   is_concrete = true;
-  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_box, &is_concrete, &opt));
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_seen, &is_concrete, &opt));
   ASSERT_FALSE(is_concrete);
 
-  ast_t* h_box_flagged = ast_dup(h_box);
-  ast_setflag(h_box_flagged, AST_FLAG_ARROW_EPH_VAL);
-  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_box_flagged, NULL, &opt));
-  ast_free_unattached(h_box_flagged);
+  ast_t* h_seen_flagged = ast_dup(h_seen);
+  ast_setflag(h_seen_flagged, AST_FLAG_ARROW_EPH_VAL);
+  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_seen_flagged, NULL, &opt));
+  ast_free_unattached(h_seen_flagged);
+  ast_free_unattached(h_seen);
 
   ast_t* h_non_eph = type_of("h_non_eph");
   ASSERT_EQ(TK_ARROW, ast_id(h_non_eph));
@@ -9206,7 +9193,7 @@ TEST_F(CapSafetyTest, EphemeralTupleParamTrnAnyAndSendPreservedValid)
     "class Outer\n"
     "primitive Helper\n"
     "  fun ok_trn[T: Outer trn, A: Any ref](x: T^->A): val->A => x\n"
-    "  fun ok_any[T: Outer #any, A: Any ref](x: T^->A): val->A ? =>\n"
+    "  fun ok_any[T: Outer iso, A: Any ref](x: T^->A): val->A ? =>\n"
     "    iftype T <: Outer iso then x else error end\n"
     "  fun ok_send1[T: Outer iso, A: Any #send](x: A): T^->A => consume x\n"
     "  fun ok_send2[T: Outer iso, A: Any #send](x: (A, String val, String val)):\n"
@@ -9215,16 +9202,17 @@ TEST_F(CapSafetyTest, EphemeralTupleParamTrnAnyAndSendPreservedValid)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(CapSafetyTest, EphemeralMatchLeftNestedArrowNoUpperBoundsRejected)
+TEST_F(CapSafetyTest, EphemeralMatchLeftNestedArrowRejected)
 {
   const char* src =
     "class Inner\n"
     "class Outer\n"
+    "type Seen[A: Inner #any] is A^->(String ref, String ref)\n"
     "primitive Gen\n"
-    "  fun get[A: Inner #any](): A^->(String ref, String ref) ? => error\n"
+    "  fun get[R](): R ? => error\n"
     "primitive Helper\n"
     "  fun bad[T: Outer #read](): String val ? =>\n"
-    "    match Gen.get[T->Inner iso]()?._1\n"
+    "    match Gen.get[Seen[T->Inner trn]]()?._1\n"
     "    | let s: String val => s\n"
     "    else\n"
     "      error\n"
@@ -9232,9 +9220,9 @@ TEST_F(CapSafetyTest, EphemeralMatchLeftNestedArrowNoUpperBoundsRejected)
 
   const char* errs[] = {"this capture violates capabilities", NULL};
   const char* frame0[] = {
-    "match type: (T #read->Inner iso^)->String ref",
+    "the match type allows for more than one possibility with the same type",
     "pattern type: String val",
-    "the match type has no upper bounds",
+    "matching String box with String val^ could violate capabilities",
     "the match expression with the inadequate capability is here",
     NULL
   };
@@ -9356,13 +9344,13 @@ TEST_F(CapSafetyTest, EphemeralNestedEphemeralInnerArrowDowngradeRejected)
     "class Pair\n"
     "class Outer\n"
     "primitive Helper\n"
-    "  fun get1[T: Outer #any, B: Pair #any]():\n"
+    "  fun get1[T: Outer #read, B: Pair iso]():\n"
     "    T^->(B^->(String ref, String ref)) ? => error\n"
-    "  fun get2[T: Outer #any, B: Pair #any]():\n"
+    "  fun get2[T: Outer #read, B: Pair iso]():\n"
     "    T^->((B^->(String ref, String ref)), String ref) ? => error\n"
-    "  fun get3[T: Outer #any, B: Pair #any, A1: Any ref, A2: Any ref,\n"
+    "  fun get3[T: Outer #read, B: Pair iso, A1: Any ref, A2: Any ref,\n"
     "    X: (A1 & A2)](): T^->((B^->X), String ref) ? => error\n"
-    "  fun get4[T: Outer #any, B: Pair #any, A: Any ref]():\n"
+    "  fun get4[T: Outer #read, B: Pair iso, A: Any ref]():\n"
     "    T^->(B^->A) ? => error\n"
     "  fun bad1(): (String iso^, String iso^) ? => get1[Outer ref, Pair iso]()?\n"
     "  fun bad2(): ((String iso^, String iso^), String ref) ? =>\n"
@@ -9370,7 +9358,7 @@ TEST_F(CapSafetyTest, EphemeralNestedEphemeralInnerArrowDowngradeRejected)
     "  fun bad3[A1: Any ref, A2: Any ref, X: (A1 & A2)]():\n"
     "    (X, String ref) ? => get3[Outer ref, Pair iso, A1, A2, X]()?\n"
     "  fun bad4[A: Any ref](): Any iso^ ? => get4[Outer ref, Pair iso, A]()?\n"
-    "  fun ok_send[U: Outer iso, T: Pair #send](\n"
+    "  fun ok_send[U: Outer iso, T: Pair iso](\n"
     "    x: U^->(T^->(String ref, String ref))) => None\n";
 
   const char* errs[] = {
@@ -9482,16 +9470,18 @@ TEST_F(CapSafetyTest, EphemeralFlaggedConstraintNoteNamesSupertype)
 {
   const char* src =
     "class Pair\n"
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "primitive G\n"
     "  fun g[B: Y, Y]() => None\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any]() =>\n"
-    "    G.g[(String ref, String ref), T^->(String ref, String ref)]()";
+    "  fun bad[T: Pair #read]() =>\n"
+    "    G.g[(String ref, String ref),\n"
+    "      Seen[T->Pair trn, (String ref, String ref)]]()";
 
   DO(test_expected_error_with_frame(src, "expr",
     "type argument is outside its constraint",
     "the supertype adapts ephemeral iso^/trn^ viewpoints as val->"));
-  ASSERT_EQ((size_t)6, errors_get_first(opt.check.errors)->line);
+  ASSERT_EQ((size_t)7, errors_get_first(opt.check.errors)->line);
 }
 
 // When a viewpoint with an ephemeral origin over a type parameter is assigned
@@ -9501,14 +9491,15 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowToTypeParamNoteNamesSubtype)
 {
   const char* src =
     "class Pair\n"
+    "type Seen[O: Pair #any, X: Any #any] is O^->X\n"
     "primitive Helper\n"
-    "  fun bad[T: Pair #any, X: Any #any](f: T^->X) =>\n"
+    "  fun bad[T: Pair #read, X: Any #any](f: Seen[T->Pair trn, X]) =>\n"
     "    let y: X = f";
 
   DO(test_expected_error_with_frame(src, "expr",
     "right side must be a subtype of left side",
     "the subtype adapts ephemeral iso^/trn^ viewpoints as val->"));
-  ASSERT_EQ((size_t)4, errors_get_first(opt.check.errors)->line);
+  ASSERT_EQ((size_t)5, errors_get_first(opt.check.errors)->line);
 }
 
 // When both sides adapt an ephemeral origin as val->, the error has no note
