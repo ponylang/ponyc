@@ -10921,6 +10921,40 @@ TEST_F(IftypeTest, DependentTypeParamHasTheCapabilityOfItsNarrowedConstraint)
 }
 
 
+TEST_F(IftypeTest, DependentTypeParamHasTheMethodsOfItsNarrowedConstraint)
+{
+  // Where every A is a `K ref`, so is every B. `run` isn't partial there.
+  const char* constraints[] = {"A", "A!", "(A | K ref)"};
+  const char* bodies[] =
+  {
+    "(b: B): U8 => iftype A <: K ref then b.extra() else 0 end",
+    "(b: B): (K | None) => iftype A <: K ref then b else None end",
+    "(b: B) => iftype A <: K ref then b.run() end"
+  };
+
+  for(const auto& constraint : constraints)
+  {
+    for(const auto& body : bodies)
+    {
+      std::string src = std::string(
+        "interface Runner\n"
+        "  fun run() ?\n"
+        "class K\n"
+        "  fun run() => None\n"
+        "  fun extra(): U8 => 1\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n"
+        "primitive P\n"
+        "  fun f[A: Runner ref, B: ") + constraint + "]" + body;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
 TEST_F(IftypeTest, DependentTypeParamIsCheckedLikeItsConstraint)
 {
   // A `B: A` has the narrowed constraint in the branch, as an `A` does, and so
