@@ -1279,6 +1279,12 @@ static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
     found = intersect_branches(opt, is_eq_param, whole, result);
 
   ast_free_unattached(whole);
+
+  // Copies have the scope of the node that they were copied from. That's a part
+  // of `whole` here.
+  if(*result != NULL)
+    ast_set_scope(*result, ast_parent(types[0]));
+
   return found;
 }
 
