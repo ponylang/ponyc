@@ -11,6 +11,7 @@ add_library(libponylto STATIC
     native_store_checks.cc
     noalloc_check.cc
     plugin.cc
+    remove_covered_polls.cc
     unswitch_polled_loops.cc
 )
 

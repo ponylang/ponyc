@@ -163,13 +163,13 @@ static LLVMTargetMachineRef make_machine(pass_opt_t* opt)
 // the runtime function does not return after it, so no code in the module
 // reads memory after that write.
 //
-// Never mark a function that can allocate as read-only. UnswitchPolledLoops
-// (src/libponylto/unswitch_polled_loops.cc) rejects a call to an allocation
+// Never mark a function that can allocate as read-only. The call rule
+// (passesCallRule in src/libponylto/gc_calls.h) rejects a call to an allocation
 // function by its name, but it accepts a call to any other read-only function,
 // and LLVM can infer that a function is read-only when it writes no memory and
 // calls only read-only functions. So a loop that polls and calls a function
-// that can allocate could get a copy without its poll, and that copy never
-// collects.
+// that can allocate could get a copy without its poll (UnswitchPolledLoops) or
+// lose its poll (RemoveCoveredPolls), and then it never collects.
 void codegen_set_runtime_attrs(compile_t* c)
 {
   unsigned int ptr_size = target_is_ilp32(c->opt->triple) ? 4 : 8;

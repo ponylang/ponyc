@@ -6674,7 +6674,8 @@ static size_t inner_loop_slot_accesses(llvm::Function& fn, size_t* loops_found)
 }
 
 // A behavior Main.sum whose outer loop allocates a _Counter on each iteration
-// and whose inner loop steps through it.
+// and whose inner loop steps through it. The outer loop also allocates a _Row
+// on the heap, so that the inner loop keeps its poll.
 static const char* const counter_loops =
   "class _Counter\n"
   "  let _n: U64\n"
@@ -6682,14 +6683,17 @@ static const char* const counter_loops =
   "  new create(n: U64) => _n = n\n"
   "  fun has_next(): Bool => _i < _n\n"
   "  fun ref next(): U64 => _i = _i + 1\n"
+  "class _Row\n"
   "actor Main\n"
   "  var _rows: U64 = 3\n"
+  "  var _row: _Row = _Row\n"
   "  var _total: U64 = 0\n"
   "  new create(env: Env) => sum()\n"
   "  be sum() =>\n"
   "    var t: U64 = 0\n"
   "    var i: U64 = 0\n"
   "    while i < _rows do\n"
+  "      _row = _Row\n"
   "      let values = _Counter(i)\n"
   "      while values.has_next() do\n"
   "        t = t + (values.next() xor (t >> 3))\n"
@@ -6703,12 +6707,13 @@ TEST_F(CodegenOptimisationTest,
 {
   // Each iteration of the outer loop allocates an iterator, and the inner loop
   // steps through it. Nothing outside the behavior refers to the iterator, so
-  // HeapToStack moves it to the stack. The inner loop's poll traces the
-  // iterator through a root copy, so the iterator's own address reaches no
-  // call. The test checks that the inner loop has no load, and no store that
-  // isn't volatile, into a stack slot other than a root copy. It also checks
-  // that the behavior has no such load or store into the stack slot that
-  // holds the iterator's type descriptor.
+  // HeapToStack moves it to the stack. The outer loop also allocates a _Row on
+  // the heap, so the inner loop keeps its poll. That poll traces the iterator
+  // through a root copy, so the iterator's own address reaches no call. The
+  // test checks that the inner loop has no load, and no store that isn't
+  // volatile, into a stack slot other than a root copy. It also checks that the
+  // behavior has no such load or store into the stack slot that holds the
+  // iterator's type descriptor.
   auto inspect = [](llvm::Module& module, Lto)
   {
     // Main$tag_sum_o is the behavior's handler, not its send wrapper.
@@ -8028,6 +8033,135 @@ TEST_F(CodegenOptimisationTest,
   }
 }
 
+// The number of calls to `callee` in `fn`.
+static size_t count_calls(llvm::Function& fn, llvm::StringRef callee)
+{
+  size_t count = 0;
+  for(auto& block : fn)
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call != nullptr && call->getCalledFunction() != nullptr)
+        count += call->getCalledFunction()->getName() == callee;
+    }
+  }
+  return count;
+}
+
+// The number of polls and heap tests in `fn`: calls to ponyint_gc_poll, and
+// compares like `test`.
+static size_t count_heap_tests(llvm::Function& fn, const HeapTest& test)
+{
+  size_t count = count_calls(fn, "ponyint_gc_poll");
+  for(auto& block : fn)
+  {
+    for(auto& inst : block)
+    {
+      auto* compare = llvm::dyn_cast<llvm::ICmpInst>(&inst);
+      if(compare == nullptr)
+        continue;
+      for(auto predicate : {compare->getPredicate(),
+        compare->getInversePredicate()})
+      {
+        count += is_no_collection_compare(compare, predicate, test,
+          fn.getDataLayout());
+      }
+    }
+  }
+  return count;
+}
+
+// A recursive method. The poll at the entry of its collecting copy covers the
+// exit poll of the path for 0. The recursive call covers the exit poll of the
+// other path. That path stores what the call returned, so LLVM can't turn the
+// recursion into a loop.
+static const char* const exit_polls =
+  "class Walker\n"
+  "  var keep: Array[U8] = Array[U8]\n"
+  "  var last: USize = 0\n"
+  "  fun \\noinline\\ ref rec(n: USize): USize =>\n"
+  "    if n == 0 then\n"
+  "      0\n"
+  "    else\n"
+  "      if n == 5 then keep = Array[U8].init(1, 64) end\n"
+  "      let r = rec(n - 1)\n"
+  "      last = r\n"
+  "      r + 1\n"
+  "    end\n"
+
+  "actor Main\n"
+  "  new create(env: Env) => run(9)\n"
+  "  be run(n: USize) =>\n"
+  "    let w = Walker\n"
+  "    let r = w.rec(n)\n"
+  "    report(r + w.last + w.keep.size())\n"
+  "  be report(n: USize) => None\n";
+
+// Checks that the collecting copy of `rec` in exit_polls has only its entry
+// poll.
+static void expect_only_the_entry_poll(llvm::Module& module,
+  const HeapTest& test)
+{
+  const char* name = "Walker$ref_rec_ZZ_.gc";
+  llvm::Function* fn = module.getFunction(name);
+  ASSERT_NE(nullptr, fn);
+  EXPECT_EQ(1u, count_calls(*fn, name));
+  EXPECT_EQ(1u, count_heap_tests(*fn, test));
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkRemovesTheExitPollsOfACollectingCopy)
+{
+  set_builtin(nullptr);
+  auto inspect = [](llvm::Module& module, Lto)
+  {
+    expect_only_the_entry_poll(module, stand_in_heap_test);
+  };
+  DO(post_link(exit_polls, inspect, RootCopies::made, Modules::all,
+    define_stand_in_poll));
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkRemovesAHeapTestRightAfterAPoll)
+{
+  // Nothing in the loops allocates on the heap. So the outermost loop's poll
+  // covers the middle loop's poll and the heap test in front of the inner loop.
+  const char* src =
+    "actor W\n"
+    "  var _rows: Array[Array[U64]] = Array[Array[U64]]\n"
+
+    "  new create(n: USize) =>\n"
+    "    var i: USize = 0\n"
+    "    while i < n do\n"
+    "      _rows.push(Array[U64].init(i.u64(), n))\n"
+    "      i = i + 1\n"
+    "    end\n"
+
+    "  be nested(reps: USize) =>\n"
+    "    var t: U64 = 0\n"
+    "    var r: USize = 0\n"
+    "    while r < reps do\n"
+    "      for row in _rows.values() do\n"
+    "        for x in row.values() do t = t + (x xor r.u64()) end\n"
+    "      end\n"
+    "      r = r + 1\n"
+    "    end\n"
+    "    report(t)\n"
+    "  be report(t: U64) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => W(3).nested(10)\n";
+
+  set_builtin(nullptr);
+  auto inspect = [](llvm::Module& module, Lto)
+  {
+    llvm::Function* fn = module.getFunction("W$tag_nested_pZo");
+    ASSERT_NE(nullptr, fn);
+    EXPECT_EQ(1u, count_heap_tests(*fn, stand_in_heap_test));
+  };
+  DO(post_link(src, inspect, RootCopies::made, Modules::all,
+    define_stand_in_poll));
+}
+
 // Adds the message of each error that `info` reports to the vector of strings
 // at `errors`.
 static void collect_errors(const llvm::DiagnosticInfo* info, void* errors)
@@ -8087,7 +8221,7 @@ TEST_F(CodegenOptimisationTest, PostLinkReportsAFalseNoallocInAPolledLoop)
 }
 
 #if PONY_RUNTIME_BITCODE
-// The facts that PostLinkGivesACopyWithTheRealRuntimePoll reads from
+// The facts that PostLinkWorksWithTheRealRuntimePoll reads from
 // ponyint_gc_poll in the runtime's bitcode.
 struct RuntimePoll
 {
@@ -8408,10 +8542,11 @@ static void expect_no_read_only_allocation_function(llvm::Module& module)
 
 TEST_F(CodegenOptimisationTest, MarksNoAllocationFunctionReadOnly)
 {
-  // UnswitchPolledLoops accepts a call to a function that only reads memory.
-  // LLVM can infer that a function is read-only when it writes no memory and
-  // calls only read-only functions. So a read-only allocation function could
-  // let a loop that allocates get a copy without its poll.
+  // UnswitchPolledLoops and RemoveCoveredPolls accept a call to a function that
+  // only reads memory. LLVM can infer that a function is read-only when it
+  // writes no memory and calls only read-only functions. So a read-only
+  // allocation function could let a loop that allocates get a copy without its
+  // poll, or lose its poll.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -8431,7 +8566,7 @@ TEST_F(CodegenOptimisationTest, MarksNoAllocationFunctionReadOnly)
 #endif
 }
 
-TEST_F(CodegenOptimisationTest, PostLinkGivesACopyWithTheRealRuntimePoll)
+TEST_F(CodegenOptimisationTest, PostLinkWorksWithTheRealRuntimePoll)
 {
 #if !PONY_RUNTIME_BITCODE
   GTEST_SKIP() << "this build makes no runtime bitcode";
@@ -8457,8 +8592,10 @@ TEST_F(CodegenOptimisationTest, PostLinkGivesACopyWithTheRealRuntimePoll)
   }
   ASSERT_TRUE(runtime_poll.has_heap_test);
   // UnswitchPolledLoops makes a copy only while the heap test is the first
-  // branch of ponyint_gc_poll, as a compare of two plain loads. This test runs
-  // the full-LTO pipeline on programs linked with the runtime's bitcode.
+  // branch of ponyint_gc_poll, as a compare of two plain loads.
+  // RemoveCoveredPolls also needs at most one branch on the actor's flags
+  // between the heap test and the collection. This test runs the pipelines on
+  // programs linked with the runtime's bitcode.
   auto prepare = [&](llvm::Module& module)
   {
     link_runtime(module, compile);
@@ -8474,6 +8611,65 @@ TEST_F(CodegenOptimisationTest, PostLinkGivesACopyWithTheRealRuntimePoll)
         function_with_polled_loop(module, "Main$"), runtime_poll.heap_test);
     };
     DO(post_link(rooted_hash_loop, inspect, RootCopies::made, Modules::all,
+      prepare));
+  }
+  {
+    SCOPED_TRACE("exit_polls");
+    TearDown();
+    SetUp();
+    set_builtin(nullptr);
+    auto inspect = [&](llvm::Module& module, Lto)
+    {
+      expect_only_the_entry_poll(module, runtime_poll.heap_test);
+    };
+    DO(post_link(exit_polls, inspect, RootCopies::made, Modules::all,
+      prepare));
+  }
+  for(bool requests : {false, true})
+  {
+    // pony_triggergc sets heap.next_gc to request a collection. So a poll
+    // before it doesn't cover the inner loop's poll.
+    SCOPED_TRACE(requests ? "with a request" : "without a request");
+    TearDown();
+    SetUp();
+    set_builtin(nullptr);
+    std::string src =
+      "use @pony_ctx[Pointer[None]]()\n"
+      "use @pony_triggergc[None](ctx: Pointer[None])\n"
+      "class W\n"
+      "  var s: USize = 0\n"
+      "  fun \\noinline\\ ref step(n: USize) =>\n"
+      "    var i: USize = 0\n"
+      "    while i < n do\n" +
+      std::string(requests ? "      @pony_triggergc(@pony_ctx())\n" : "") +
+      "      var j: USize = 0\n"
+      "      while j < n do\n"
+      "        s = (s * 31) + j\n"
+      "        j = j + 1\n"
+      "      end\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => run(9)\n"
+      "  be run(n: USize) =>\n"
+      "    let w = W\n"
+      "    w.step(n)\n"
+      "    report(w.s)\n"
+      "  be report(n: USize) => None\n";
+    auto inspect = [&](llvm::Module& module, Lto)
+    {
+      size_t count = 0;
+      for(llvm::Function& fn : module)
+      {
+        if(fn.getName().starts_with("W$ref_step"))
+          count += count_heap_tests(fn, runtime_poll.heap_test);
+      }
+      if(requests)
+        EXPECT_LT(1u, count);
+      else
+        EXPECT_EQ(1u, count);
+    };
+    DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all,
       prepare));
   }
   for(const LoopMode& mode : loop_modes_with_a_copy)
