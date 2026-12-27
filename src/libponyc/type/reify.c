@@ -1766,6 +1766,110 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
   }
 }
 
+// How many aliases inside each other may_have_isect looks into. Past that, it
+// returns true, and the alias gets unfolded.
+#define ISECT_MAX_ALIAS_DEPTH 8
+
+// Whether `type`, or a member of a union in it, can be an intersection. For an
+// alias, this looks at the type arguments and the body, and unfolds nothing. A
+// type parameter gives false, so for the body of an alias, look at the type
+// arguments too.
+static bool may_have_isect(ast_t* type, int depth)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ARROW:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(may_have_isect(c, depth))
+          return true;
+      }
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      for(ast_t* c = ast_child(typeargs); c != NULL; c = ast_sibling(c))
+      {
+        if(may_have_isect(c, depth))
+          return true;
+      }
+
+      ast_t* body = typealias_body((ast_t*)ast_data(type));
+      return (body == NULL) || (depth >= ISECT_MAX_ALIAS_DEPTH) ||
+        may_have_isect(body, depth + 1);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool is_one_type_ignoring_cap(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* first = ast_child(type);
+
+  for(ast_t* m = ast_sibling(first); m != NULL; m = ast_sibling(m))
+  {
+    if(!is_subtype_ignore_cap(m, first, NULL, opt) ||
+      !is_subtype_ignore_cap(first, m, NULL, opt))
+      return false;
+  }
+
+  return true;
+}
+
+// A viewpoint through a union applies to each member of an intersection: with
+// `(M ref | M val)` for `T`, `T->(A ref & B ref)` is
+// `((A ref | A val) & (B ref | B val))`. The union of intersections for that,
+// `((A ref & B ref) | (A val & B val))`, or NULL if `isect` isn't such a type.
+// The caller frees it.
+static ast_t* union_of_viewed_isects(ast_t* isect, pass_opt_t* opt)
+{
+  // The union that each member is, without the aliases and the unions in it.
+  ast_t* unions = ast_from(isect, TK_ISECTTYPE);
+
+  for(ast_t* c = ast_child(isect); c != NULL; c = ast_sibling(c))
+    ast_append(unions, type_union_members(c));
+
+  size_t count = ast_childcount(ast_child(unions));
+  bool viewed = count > 1;
+
+  for(ast_t* u = ast_child(unions); viewed && (u != NULL); u = ast_sibling(u))
+    viewed = (ast_childcount(u) == count) && is_one_type_ignoring_cap(u, opt);
+
+  ast_t* result = NULL;
+
+  if(viewed)
+  {
+    result = ast_from(isect, TK_UNIONTYPE);
+
+    for(size_t i = 0; i < count; i++)
+    {
+      ast_t* member = ast_from(isect, TK_ISECTTYPE);
+
+      for(ast_t* u = ast_child(unions); u != NULL; u = ast_sibling(u))
+        ast_append(member, ast_childidx(u, i));
+
+      ast_append(result, member);
+    }
+
+    if(!isect_types_valid_outside_typeargs(result, opt))
+    {
+      ast_free_unattached(result);
+      result = NULL;
+    }
+  }
+
+  ast_free_unattached(unions);
+  return result;
+}
+
 // The inherited body of a trait's method can have the intersection of a type
 // parameter and what an iftype condition says about it as the type of an
 // expression. preserve_narrowed_constraint in traits.c makes it, with the type
@@ -1777,13 +1881,40 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
 // `Any #any`. With a trait or an interface, the condition can have another
 // capability, such as `#any`, and a match on the value then depends on a
 // capability that the value doesn't have. An intersection that code can
-// declare (isect_types_valid) stays.
-static void use_narrowed_typeargs(ast_t** astp, pass_opt_t* opt)
+// declare stays, whatever is in the type arguments of its members.
+//
+// A viewpoint through an intersection also makes one: with `(M ref & Any ref)`
+// for `T`, `T->C ref` is `(C ref & C ref)`. An alias for such an intersection,
+// or for a union with one, is replaced by the changed type. Other aliases stay.
+//
+// Returns whether the type changed.
+static bool use_narrowed_typeargs(ast_t** astp, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
 
+  if(ast_id(ast) == TK_TYPEALIASREF)
+  {
+    // Without type arguments, an alias names a type that code can declare.
+    if((ast_child(ast_childidx(ast, 1)) == NULL) || !may_have_isect(ast, 0))
+      return false;
+
+    ast_t* unfolded = typealias_unfold(ast);
+    pony_assert(unfolded != NULL);
+
+    if(!use_narrowed_typeargs(&unfolded, opt))
+    {
+      ast_free_unattached(unfolded);
+      return false;
+    }
+
+    ast_replace(astp, unfolded);
+    return true;
+  }
+
   if((ast_id(ast) != TK_UNIONTYPE) && (ast_id(ast) != TK_ISECTTYPE))
-    return;
+    return false;
+
+  bool changed = false;
 
   size_t count = ast_childcount(ast);
   ast_t** before = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
@@ -1792,18 +1923,30 @@ static void use_narrowed_typeargs(ast_t** astp, pass_opt_t* opt)
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
     before[i++] = child;
-    use_narrowed_typeargs(&child, opt);
+
+    if(use_narrowed_typeargs(&child, opt))
+      changed = true;
   }
 
   if(ast_id(ast) == TK_UNIONTYPE)
   {
     // The type argument can repeat a member, or be a union itself.
     flatten_substituted(astp, before, count);
-  } else if(!isect_types_valid(ast, opt)) {
-    ast_replace(astp, ast_dup(ast_child(ast)));
+  } else {
+    ast_t* replacement = union_of_viewed_isects(ast, opt);
+
+    if((replacement == NULL) && !isect_types_valid_outside_typeargs(ast, opt))
+      replacement = ast_dup(ast_child(ast));
+
+    if(replacement != NULL)
+    {
+      ast_replace(astp, replacement);
+      changed = true;
+    }
   }
 
   ponyint_pool_free_size(count * sizeof(ast_t*), before);
+  return changed;
 }
 
 ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,

@@ -117,9 +117,17 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
  * In `ast` itself, and in the members of a union, an intersection becomes its
  * first member, unless that member is a trait, an interface or an intersection,
  * directly or through an alias or a viewpoint. Code can't write such a type
- * outside a constraint: it is the narrowed type of a type parameter in an
- * inherited method, and the first member is the type argument. The caller frees
- * the result with ast_free_unattached.
+ * outside a constraint. There are two sources:
+ * - The narrowed type of a type parameter in an inherited method. The first
+ *   member is the type argument.
+ * - A viewpoint through an intersection. The members are all the same type.
+ *
+ * A viewpoint through a union can put a union in each member of an
+ * intersection. That becomes a union of intersections.
+ *
+ * An alias for one of these, or for a union with one as a member, is replaced
+ * by the changed type. Other aliases stay. The caller frees the result with
+ * ast_free_unattached.
  */
 ast_t* deferred_reify_for_check(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
