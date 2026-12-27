@@ -99,7 +99,7 @@ class \nodoc\ _TestInheritedMethodWholeArrowModifiers is UnitTest
       "  fun alias(x: V!) => None\n" +
       "  fun ephemeral(): V^ ? => error\n" +
       "  fun view(x: V!->String ref) => None\n" +
-      "class Holder[A: Any trn, B: Any trn] is Viewer[A->B]\n"
+      "class Holder[A: Any trn, B: Any #read] is Viewer[A->B]\n"
     try
       let program = _DefaultValueTestHelper._compile(h, source)?
       let docs = doc.Extractor(program, false)
