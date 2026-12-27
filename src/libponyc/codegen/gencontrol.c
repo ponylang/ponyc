@@ -232,7 +232,8 @@ LLVMValueRef gen_iftype(compile_t* c, ast_t* ast)
   // returning a primitive (e.g. U8) from an iftype with a union result type
   // (e.g. (U8 | None)) fails in gen_box because it receives the union type
   // instead of the primitive's own type for boxing.
-  if(needed && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+  if(needed && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) &&
+    !ast_checkflag(ast, AST_FLAG_IFTYPE_TAKEN_BRANCH))
   {
     ast_t* type = deferred_reify(reify, ast_type(ast), c->opt);
     reach_type_t* t = reach_type(c->reach, type, c->opt);

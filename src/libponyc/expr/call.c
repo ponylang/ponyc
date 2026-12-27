@@ -931,12 +931,21 @@ static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
   return !is_pointer(type) && !is_bare(type, opt);
 }
 
-// Whether `arg` fits a parameter of type `p_type`. Sets `*required` to the type
-// that the parameter requires, or to NULL if that isn't legal. Sets
-// `*recovered` to the type that `arg` can be recovered to for it, or to NULL.
-// The caller frees both with ast_free_unattached.
-static bool arg_fits_param(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
-  bool is_bare, ast_t** required, ast_t** recovered, errorframe_t* errorf)
+typedef enum arg_fit_t
+{
+  ARG_FIT_NONE,
+  ARG_FIT_OK,
+  ARG_FIT_IFTYPE_UNRETYPED,
+} arg_fit_t;
+
+// Whether `arg` fits `p_type`. For a consumable `p_type` with `retype_iftype`
+// true, an iftype `arg` that fits only branch by branch is retyped to
+// `*required` and returns ARG_FIT_OK. For an unconsumable intersection (or
+// when `retype_iftype` is false), branch-wise matches leave `arg` un-retyped
+// and return ARG_FIT_IFTYPE_UNRETYPED.
+static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
+  ast_t* p_type, bool is_bare, bool retype_iftype, ast_t** required,
+  ast_t** recovered, errorframe_t* errorf)
 {
   *required = consume_type(p_type, TK_NONE, false, NULL, opt);
   *recovered = NULL;
@@ -944,27 +953,64 @@ static bool arg_fits_param(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
   if(*required == NULL)
   {
     if(ast_id(p_type) != TK_ISECTTYPE)
-      return false;
+      return ARG_FIT_NONE;
 
     // The members of a union can take types that no value has together, such
-    // as a ref and a val. An iso^ still fits both.
-    bool fits = true;
+    // as a ref and a val. An iso^ still fits both. Check an iftype against
+    // every member without retyping so receiver-cap, chain, and recover checks
+    // still inspect the branch types.
+    arg_fit_t result = ARG_FIT_OK;
 
-    for(ast_t* child = ast_child(p_type); fits && (child != NULL);
+    for(ast_t* child = ast_child(p_type);
+      (result != ARG_FIT_NONE) && (child != NULL);
       child = ast_sibling(child))
     {
       ast_free_unattached(*required);
       ast_free_unattached(*recovered);
-      fits = arg_fits_param(opt, arg, child, is_bare, required, recovered,
-        errorf);
+      arg_fit_t member = arg_fits_param_impl(opt, arg, child, is_bare, false,
+        required, recovered, errorf);
+
+      if(member != ARG_FIT_OK)
+        result = member;
     }
 
-    return fits;
+    return result;
   }
 
   *recovered = recovered_newref_type(*required, arg, opt);
-  return value_type_fits((*recovered != NULL) ? *recovered : ast_type(arg),
-    *required, is_bare, errorf, opt);
+
+  if(value_type_fits((*recovered != NULL) ? *recovered : ast_type(arg),
+    *required, is_bare, errorf, opt))
+    return ARG_FIT_OK;
+
+  iftype_fit_t fit = is_bare ? IFTYPE_FIT_BARE : IFTYPE_FIT_NORMAL;
+
+  if(retype_iftype)
+    return iftype_retype_to_fit(opt, arg, *required, fit, errorf) ?
+      ARG_FIT_OK : ARG_FIT_NONE;
+
+  return iftype_fits(opt, arg, *required, fit, errorf) ?
+    ARG_FIT_IFTYPE_UNRETYPED : ARG_FIT_NONE;
+}
+
+// Whether `arg` fits a parameter of type `p_type`. Sets `*required` to the
+// type that the parameter requires, or to NULL if that isn't legal. Sets
+// `*recovered` to the type that `arg` can be recovered to for it, or to NULL.
+// When `partial` is true, leaves an iftype's type and flags unchanged
+// (plan_partial_capture gives the parameter's written type where needed);
+// otherwise may retype it or set AST_FLAG_IFTYPE_TAKEN_BRANCH. The caller
+// frees `*required` and `*recovered` with ast_free_unattached.
+static bool arg_fits_param(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
+  bool is_bare, bool partial, ast_t** required, ast_t** recovered,
+  errorframe_t* errorf)
+{
+  arg_fit_t fit = arg_fits_param_impl(opt, arg, p_type, is_bare, !partial,
+    required, recovered, errorf);
+
+  if(!partial && (fit == ARG_FIT_IFTYPE_UNRETYPED))
+    iftype_mark_taken_branch(arg);
+
+  return fit != ARG_FIT_NONE;
 }
 
 // The parameter that stops `method` from taking the argument named `name` as
@@ -1826,7 +1872,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
     errorframe_t info = NULL;
     ast_t* wp_type;
     ast_t* recovered_arg_type;
-    bool fits = arg_fits_param(opt, arg, p_type, is_bare, &wp_type,
+    bool fits = arg_fits_param(opt, arg, p_type, is_bare, partial, &wp_type,
       &recovered_arg_type, &info);
 
     if(!fits && (wp_type != NULL) && assume_complete_this(opt, arg))
@@ -1835,7 +1881,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
       ast_free_unattached(wp_type);
       ast_free_unattached(recovered_arg_type);
       arg_type = ast_type(arg);
-      fits = arg_fits_param(opt, arg, p_type, is_bare, &wp_type,
+      fits = arg_fits_param(opt, arg, p_type, is_bare, partial, &wp_type,
         &recovered_arg_type, &info);
     }
 
@@ -1850,57 +1896,48 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
                       ast_print_type(p_type, opt->strtab));
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
+      ast_free_unattached(recovered_arg_type);
 
       return false;
     }
     else if(!fits)
     {
-      // Keep the iftype's own type on partial-application arguments;
-      // plan_partial_capture gives the parameter's written type where needed.
-      iftype_fit_t fit = is_bare ? IFTYPE_FIT_BARE : IFTYPE_FIT_NORMAL;
-      bool iftype_ok = partial ?
-        iftype_fits(opt, arg, wp_type, fit, &info) :
-        iftype_retype_to_fit(opt, arg, wp_type, fit, &info);
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, arg, "argument not assignable to parameter");
+      ast_error_frame(&frame, arg, "argument type is %s",
+                      ast_print_type(arg_type, opt->strtab));
+      ast_error_frame(&frame, param, "parameter type requires %s",
+                      ast_print_type(wp_type, opt->strtab));
 
-      if(!iftype_ok)
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, arg, "argument not assignable to parameter");
-        ast_error_frame(&frame, arg, "argument type is %s",
-                        ast_print_type(arg_type, opt->strtab));
-        ast_error_frame(&frame, param, "parameter type requires %s",
-                        ast_print_type(wp_type, opt->strtab));
+      if (ast_childcount(arg) > 1)
+        ast_error_frame(&frame, arg,
+          "note that arguments must be separated by a comma");
 
-        if (ast_childcount(arg) > 1)
-          ast_error_frame(&frame, arg,
-            "note that arguments must be separated by a comma");
+      if(ast_checkflag(ast_type(arg), AST_FLAG_INCOMPLETE))
+        ast_error_frame(&frame, arg,
+          "this might be possible if all fields were already defined");
 
-        if(ast_checkflag(ast_type(arg), AST_FLAG_INCOMPLETE))
-          ast_error_frame(&frame, arg,
-            "this might be possible if all fields were already defined");
+      final_tag_note(opt, &frame, arg);
+      add_maybe_consumed_notes(opt, &frame, &info, arg);
 
-        final_tag_note(opt, &frame, arg);
-        add_maybe_consumed_notes(opt, &frame, &info, arg);
+      // Only explain the 'this->' viewpoint when it is actually the cause:
+      // the reified requirement still carries the arrow (so it genuinely
+      // depends on the receiver), and the argument would be assignable if
+      // capabilities were ignored (so the failure is about the capability,
+      // not the entity).
+      if(type_contains_any_this(wp_type) &&
+        is_subtype_ignore_cap(arg_type, wp_type, NULL, opt))
+        ast_error_frame(&frame, param,
+          "this parameter's type is adapted through the receiver's "
+          "viewpoint (the 'this->' arrow), so the capability it requires "
+          "depends on how the receiver is viewed, not just the capability "
+          "written in the type");
 
-        // Only explain the 'this->' viewpoint when it is actually the cause:
-        // the reified requirement still carries the arrow (so it genuinely
-        // depends on the receiver), and the argument would be assignable if
-        // capabilities were ignored (so the failure is about the capability,
-        // not the entity).
-        if(type_contains_any_this(wp_type) &&
-          is_subtype_ignore_cap(arg_type, wp_type, NULL, opt))
-          ast_error_frame(&frame, param,
-            "this parameter's type is adapted through the receiver's "
-            "viewpoint (the 'this->' arrow), so the capability it requires "
-            "depends on how the receiver is viewed, not just the capability "
-            "written in the type");
-
-        errorframe_append(&frame, &info);
-        errorframe_report(&frame, opt->check.errors);
-        ast_free_unattached(wp_type);
-        ast_free_unattached(recovered_arg_type);
-        return false;
-      }
+      errorframe_append(&frame, &info);
+      errorframe_report(&frame, opt->check.errors);
+      ast_free_unattached(wp_type);
+      ast_free_unattached(recovered_arg_type);
+      return false;
     }
 
     ast_free_unattached(wp_type);

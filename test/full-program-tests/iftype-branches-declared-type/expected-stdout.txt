@@ -5,3 +5,9 @@ then constructors 135
 else true
 else field true
 else constructors 246
+union box str 7 9
+union box u8 7 9
+union digest true true
+union bare 7 9
+union send str hi 7
+union send u8 5 7

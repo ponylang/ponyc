@@ -12154,3 +12154,902 @@ TEST_F(IftypeTest, DependentTypeParamInTheConditionOfADroppedOrClause)
     "  fun f(b: B) => None\n"
     "class Q[X: D2 #any, Y: X] is Tr[X, Y]").c_str());
 }
+
+
+TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersRejected)
+{
+  const char* const orders[] = { "(I1 | I2)", "(I2 | I1)" };
+
+  for(const char* recv : orders)
+  {
+    SCOPED_TRACE(recv);
+
+    // Passing Foo val to (Foo val & Foo ref) via an iftype must fail Foo ref.
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "  var n: U8 = 0\n"
+        "  new create() => None\n"
+        "interface val I1\n"
+        "  fun take(x: Foo val)\n"
+        "interface val I2\n"
+        "  fun take(x: Foo ref)\n"
+        "class G[A: Any val]\n"
+        "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
+        "    r.take(iftype A <: U8 then Foo else x_val end)\n";
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "this branch's value has type Foo val, which isn't a subtype of "
+        "Foo ref^");
+    }
+
+    // Constructor call with a non-sendable argument cannot recover to Foo val.
+    {
+      std::string src = std::string(
+        "class Bar\n"
+        "  new create() => None\n"
+        "class Foo\n"
+        "  new hold(b: Bar ref) => None\n"
+        "interface val I1\n"
+        "  fun take(x: Foo val)\n"
+        "interface val I2\n"
+        "  fun take(x: Foo ref)\n"
+        "class G[A: Any val]\n"
+        "  fun f(r: ") + recv + ", b: Bar ref, x_iso: Foo iso) =>\n"
+        "    r.take(iftype A <: U8 then Foo.hold(b) else consume x_iso end)\n";
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "this branch's value has type Foo ref^, which isn't a subtype of "
+        "Foo val^");
+    }
+
+    // Partial application reports the failing union member's branch error.
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "  new create() => None\n"
+        "interface val I1\n"
+        "  fun take(x: Foo val)\n"
+        "interface val I2\n"
+        "  fun take(x: Foo ref)\n"
+        "class G[A: Any val]\n"
+        "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
+        "    r~take(iftype A <: U8 then Foo else x_val end)()\n";
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "this branch's value has type Foo val, which isn't a subtype of "
+        "Foo ref^");
+    }
+
+    // In a partial application whose iftype branches fit every union member,
+    // the iftype keeps its own type on the untyped capture and fails in
+    // apply().
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "  new create() => None\n"
+        "interface val I1\n"
+        "  fun take(x: Foo val)\n"
+        "interface val I2\n"
+        "  fun take(x: Foo ref)\n"
+        "class G[A: Any val]\n"
+        "  fun f(r: ") + recv + ", x_iso: Foo iso) =>\n"
+        "    r~take(iftype A <: U8 then Foo else consume x_iso end)()\n";
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "Foo ref is not a subtype of Foo val^");
+    }
+
+    // Nested iftype on an unconsumable union parameter must check all members.
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "  new create() => None\n"
+        "interface val I1\n"
+        "  fun take(x: Foo val)\n"
+        "interface val I2\n"
+        "  fun take(x: Foo ref)\n"
+        "class G[A: Any val, B: Any val]\n"
+        "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
+        "    r.take(iftype A <: U8 then\n"
+        "      iftype B <: U16 then Foo else x_val end\n"
+        "    else Foo end)\n";
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter",
+        "this branch's value has type Foo val, which isn't a subtype of "
+        "Foo ref^");
+    }
+  }
+
+  // Unrelated types (A vs Foo ref) must not pass U8 as Foo ref.
+  const char* const generic_orders[] = { "(I1[A] | I2)", "(I2 | I1[A])" };
+
+  for(const char* recv : generic_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "class Foo\n"
+      "  var n: U8 = 0\n"
+      "  new create() => None\n"
+      "interface val I1[T: Any val]\n"
+      "  fun take(x: T)\n"
+      "interface val I2\n"
+      "  fun take(x: Foo ref)\n"
+      "class G[A: Any val]\n"
+      "  fun f(r: ") + recv + ", a: A) =>\n"
+      "    r.take(iftype A <: U8 then U8(1) else a end)\n";
+    TEST_ERROR_FRAME(src.c_str(),
+      "argument not assignable to parameter",
+      "this branch's value has type U8 val^, which isn't a subtype of "
+      "Foo ref^");
+  }
+
+  // Three mutually incomparable interfaces where only the third rejects.
+  {
+    const char* const src =
+      "interface val H1\n"
+      "  fun m1(): U8\n"
+      "interface box H2\n"
+      "  fun box m2(): U8\n"
+      "interface ref H3\n"
+      "  fun ref m3(): U8\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "  fun m1(): U8 => 1\n"
+      "  fun box m2(): U8 => 2\n"
+      "  fun ref m3(): U8 => 3\n"
+      "interface val I1\n"
+      "  fun take(x: H1 val)\n"
+      "interface val I2\n"
+      "  fun take(x: H2 box)\n"
+      "interface val I3\n"
+      "  fun take(x: H3 ref)\n"
+      "class G[A: Any val]\n"
+      "  fun f(r: (I1 | I2 | I3), x_val: Foo val) =>\n"
+      "    r.take(iftype A <: U8 then Foo else x_val end)\n";
+    TEST_ERROR_FRAME(src,
+      "argument not assignable to parameter",
+      "this branch's value has type Foo val, which isn't a subtype of "
+      "H3 ref^");
+  }
+
+  // Union of actors with distinct uncombinable sendable parameters
+  // (H1 val vs H2 iso).
+  const char* const actor_orders[] = { "(A1 | A2)", "(A2 | A1)" };
+
+  for(const char* recv : actor_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface iso H2\n"
+      "  fun ref pong(): U8\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun ref pong(): U8 => 2\n"
+      "actor A1\n"
+      "  be take(x: H1 val) => None\n"
+      "actor A2\n"
+      "  be take(x: H2 iso) => None\n"
+      "class G[A: Any val]\n"
+      "  fun f(r: ") + recv + ", x_val: Foo val) =>\n"
+      "    r.take(iftype A <: U8 then Foo else x_val end)\n";
+    TEST_ERROR_FRAME(src.c_str(),
+      "argument not assignable to parameter",
+      "this branch's value has type Foo val, which isn't a subtype of "
+      "H2 iso^");
+  }
+
+  // Un-retyped branches keep their own types for receiver-cap and chain
+  // checks so Foo trn cannot enter an iso union receiver.
+  const char* const iso_orders[] =
+  {
+    "(I1[A] iso | I2[A] iso)",
+    "(I2[A] iso | I1[A] iso)"
+  };
+
+  for(const char* recv : iso_orders)
+  {
+    SCOPED_TRACE(recv);
+
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "  var n: U8 = 0\n"
+        "  new trn create() => None\n"
+        "interface I1[A: (U8 | U16)]\n"
+        "  fun ref take(x: (Foo val | A))\n"
+        "interface I2[A: (U8 | U16)]\n"
+        "  fun ref take(x: (Foo ref | A))\n"
+        "class G[A: (U8 | U16)]\n"
+        "  fun f(r: ") + recv + ", t: Foo trn) =>\n"
+        "    r.take(iftype A <: U8 then U8(1) else consume t end)\n";
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "receiver type is not a subtype of target type");
+    }
+
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "  var n: U8 = 0\n"
+        "  new trn create() => None\n"
+        "interface I1[A: (U8 | U16)]\n"
+        "  fun ref take(x: (Foo val | A))\n"
+        "interface I2[A: (U8 | U16)]\n"
+        "  fun ref take(x: (Foo ref | A))\n"
+        "class G[A: (U8 | U16)]\n"
+        "  fun f(r: ") + recv + ", t: Foo trn) =>\n"
+        "    r .> take(iftype A <: U8 then U8(1) else consume t end)\n";
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "receiver type is not a subtype of target type");
+    }
+  }
+
+  // Inside recover, calling an outer non-sendable union receiver with a trn
+  // branch must still be rejected.
+  const char* const ref_orders[] =
+  {
+    "(I1[A] ref | I2[A] ref)",
+    "(I2[A] ref | I1[A] ref)"
+  };
+
+  for(const char* recv : ref_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "class Foo\n"
+      "  var n: U8 = 0\n"
+      "  new trn create() => None\n"
+      "interface I1[A: (U8 | U16)]\n"
+      "  fun ref take(x: (Foo val | A))\n"
+      "interface I2[A: (U8 | U16)]\n"
+      "  fun ref take(x: (Foo ref | A))\n"
+      "class G[A: (U8 | U16)]\n"
+      "  fun f(r: ") + recv + ") =>\n"
+      "    recover val\n"
+      "      let t: Foo trn = Foo\n"
+      "      r.take(iftype A <: U8 then U8(1) else consume t end)\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(),
+      "can't call method on non-sendable object inside of a recover");
+  }
+
+  // Bare union call with uncombinable Pointer[None] parameters must reject a
+  // branch whose capability fails any member.
+  for(const char* recv : orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "interface val I1\n"
+      "  fun @take(x: Pointer[None] val): U8\n"
+      "interface val I2\n"
+      "  fun @take(x: Pointer[None] ref): U8\n"
+      "class G[A: Any val]\n"
+      "  fun f(r: ") + recv + ", p_val: Pointer[U8] val,\n"
+      "    p_iso: Pointer[U8] iso): U8\n"
+      "  =>\n"
+      "    r.take(iftype A <: U8 then p_val else consume p_iso end)\n";
+    TEST_ERROR_FRAME(src.c_str(),
+      "argument not assignable to parameter",
+      "this branch's value has type Pointer[U8 val] val, which isn't a "
+      "subtype of Pointer[None val] ref^");
+  }
+
+  // Undecided iftype condition in a flagged bare union-of-intersection call
+  // reports an error during reachability.
+  {
+    const char* const src =
+      "interface HasG\n"
+      "  fun box g(): Any val\n"
+      "interface GivesG[X: Any val]\n"
+      "  fun box g(): X\n"
+      "class NoG\n"
+      "interface Target\n"
+      "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+      "  fun box m[M: Any val, G: Any val](): U8 iftype M <: GivesG[G] val\n"
+      "interface J2\n"
+      "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+      "  fun box m[M: Any val, G: Any val](): (U8 | String)\n"
+      "    iftype M <: NoG val\n"
+      "  fun box m[M: Any val, G: Any val](): U8 iftype M <: HasG val\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "interface val I1\n"
+      "  fun @take(x: Foo val): U8\n"
+      "interface val I2\n"
+      "  fun @take(x: Foo val): U8\n"
+      "interface val I3\n"
+      "  fun @take(x: Foo ref): U8\n"
+      "primitive P1 is (I1 & I2)\n"
+      "  fun @take(x: Foo val): U8 => 1\n"
+      "primitive P3 is I3\n"
+      "  fun @take(x: Foo ref): U8 => 2\n"
+      "class C[B: J2 val, A: Array[B] val]\n"
+      "  fun f(r: ((I1 & I2) | I3), x: Foo iso): U8 =>\n"
+      "    r.take(iftype A <: Array[Target val] val then Foo\n"
+      "      else consume x end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    C[J2 val, Array[J2 val] val].f(P1, recover iso Foo end)\n"
+      "    C[J2 val, Array[J2 val] val].f(P3, recover iso Foo end)\n";
+    TEST_ERROR_FRAME(src,
+      "cannot decide whether Array[J2 val] val is a subtype of "
+      "Array[Target val] val in this iftype condition",
+      "can't tell whether a method of the one and a method of");
+  }
+}
+
+
+TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
+{
+  const char* const orders[] = { "(I1 | I2)", "(I2 | I1)" };
+
+  for(const char* recv : orders)
+  {
+    SCOPED_TRACE(recv);
+
+    // Every branch fits both Foo val and Foo ref.
+    {
+      std::string src = std::string(
+        "class Foo\n"
+        "  var n: U8 = 7\n"
+        "  new create() => None\n"
+        "interface val I1\n"
+        "  fun take(x: Foo val): U8\n"
+        "interface val I2\n"
+        "  fun take(x: Foo ref): U8\n"
+        "primitive P1 is I1\n"
+        "  fun take(x: Foo val): U8 => x.n\n"
+        "primitive P2 is I2\n"
+        "  fun take(x: Foo ref): U8 => x.n = 9; x.n\n"
+        "class G[A: Any #any, B: Any val]\n"
+        "  fun side() => None\n"
+        "  fun ctor_and_iso(r: ") + recv + ", x: Foo iso): U8 =>\n"
+        "    r.take(iftype A <: U8 then Foo else consume x end)\n"
+        "  fun narrowed_iso(r: " + recv + ", a: A): U8 =>\n"
+        "    r.take(iftype A <: Foo iso then consume a else Foo end)\n"
+        "  fun nested_and_seq(r: " + recv + ", x: Foo iso): U8 =>\n"
+        "    r.take((side(); iftype A <: U8 then\n"
+        "      iftype B <: U16 then Foo else consume x end\n"
+        "    else Foo end))\n"
+        "  fun chain_ctor(r: " + recv + ", x: Foo iso) =>\n"
+        "    r .> take(iftype A <: U8 then Foo else consume x end)\n"
+        "  fun jump_left(r: " + recv + "): U8 ? =>\n"
+        "    r.take(iftype A <: U8 then error else Foo end)\n"
+        "  fun jump_right(r: " + recv + "): U8 ? =>\n"
+        "    r.take(iftype A <: U8 then Foo else error end)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    G[U8, U16].ctor_and_iso(P1, recover iso Foo end)\n"
+        "    G[U8, U16].ctor_and_iso(P2, recover iso Foo end)\n"
+        "    G[Foo iso, U16].ctor_and_iso(P1, recover iso Foo end)\n"
+        "    G[Foo iso, U16].ctor_and_iso(P2, recover iso Foo end)\n"
+        "    G[Foo iso, U16].narrowed_iso(P1, recover iso Foo end)\n"
+        "    G[Foo iso, U16].narrowed_iso(P2, recover iso Foo end)\n"
+        "    G[U8, U16].narrowed_iso(P1, 1)\n"
+        "    G[U8, U16].narrowed_iso(P2, 1)\n"
+        "    G[U8, U16].nested_and_seq(P1, recover iso Foo end)\n"
+        "    G[U8, U32].nested_and_seq(P2, recover iso Foo end)\n"
+        "    G[Foo iso, U16].nested_and_seq(P1, recover iso Foo end)\n"
+        "    G[U8, U16].chain_ctor(P1, recover iso Foo end)\n"
+        "    G[Foo iso, U16].chain_ctor(P2, recover iso Foo end)\n"
+        "    try G[U8, U16].jump_left(P1)? end\n"
+        "    try G[Foo iso, U16].jump_left(P2)? end\n"
+        "    try G[U8, U16].jump_right(P1)? end\n"
+        "    try G[Foo iso, U16].jump_right(P2)? end\n";
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+
+    // Distinct interfaces with incompatible caps (H1 val vs H2 ref).
+    {
+      std::string src = std::string(
+        "interface val H1\n"
+        "  fun ping(): U8\n"
+        "interface ref H2\n"
+        "  fun ref pong(): U8\n"
+        "class Foo\n"
+        "  var n: U8 = 0\n"
+        "  new create() => None\n"
+        "  fun ping(): U8 => n\n"
+        "  fun ref pong(): U8 => n = 1; n\n"
+        "interface val I1\n"
+        "  fun take(x: H1 val): U8\n"
+        "interface val I2\n"
+        "  fun take(x: H2 ref): U8\n"
+        "primitive P1 is I1\n"
+        "  fun take(x: H1 val): U8 => x.ping()\n"
+        "primitive P2 is I2\n"
+        "  fun take(x: H2 ref): U8 => x.pong()\n"
+        "class G[A: Any val]\n"
+        "  fun f(r: ") + recv + ", x: Foo iso): U8 =>\n"
+        "    r.take(iftype A <: U8 then Foo else consume x end)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    G[U8].f(P1, recover iso Foo end)\n"
+        "    G[U8].f(P2, recover iso Foo end)\n"
+        "    G[U16].f(P1, recover iso Foo end)\n"
+        "    G[U16].f(P2, recover iso Foo end)\n";
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+    // Bare union call with uncombinable Pointer[None] parameters requires
+    // IFTYPE_FIT_BARE per branch: whole type is Pointer[U8] ref^, which fails
+    // Pointer[None] val until branch-wise recovery and bare Pointer[None]
+    // coercion run.
+    {
+      std::string src = std::string(
+        "interface val I1\n"
+        "  fun @take(x: Pointer[None] val): U8\n"
+        "interface val I2\n"
+        "  fun @take(x: Pointer[None] ref): U8\n"
+        "primitive P1 is I1\n"
+        "  fun @take(x: Pointer[None] val): U8 => 1\n"
+        "primitive P2 is I2\n"
+        "  fun @take(x: Pointer[None] ref): U8 => 2\n"
+        "class G[A: Any val]\n"
+        "  fun f(r: ") + recv + ", p: Pointer[U8] iso): U8 =>\n"
+        "    r.take(iftype A <: U8 then Pointer[U8] else consume p end)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    G[U8].f(P1, recover iso Pointer[U8] end)\n"
+        "    G[U8].f(P2, recover iso Pointer[U8] end)\n"
+        "    G[U16].f(P1, recover iso Pointer[U8] end)\n"
+        "    G[U16].f(P2, recover iso Pointer[U8] end)\n";
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  const char* const gen_orders[] =
+  {
+    "(I1[A] | I2[A])",
+    "(I2[A] | I1[A])"
+  };
+
+  for(const char* recv : gen_orders)
+  {
+    SCOPED_TRACE(recv);
+
+    // Taken branch whose own node doesn't reach its result type (digestof ->
+    // USize, is -> Bool) must still reach that result type for boxing.
+    // Avoid String here because String's fields reach USize independently,
+    // and use interfaces with a method (HasU64 / HasNot) so the Bar tuple
+    // branch does not fit the interface and forces
+    // AST_FLAG_IFTYPE_TAKEN_BRANCH.
+    {
+      std::string src = std::string(
+        "interface val HasU64\n"
+        "  fun u64(): U64\n"
+        "interface val HasNot\n"
+        "  fun op_not(): Any val\n"
+        "class val Bar\n"
+        "  new val create() => None\n"
+        "class Foo\n"
+        "  new create() => None\n"
+        "interface val I1[A: Any val]\n"
+        "  fun take_u(x: (HasU64 val | (A, Foo val)))\n"
+        "  fun take_b(x: (HasNot val | (A, Foo val)))\n"
+        "interface val I2[A: Any val]\n"
+        "  fun take_u(x: (HasU64 val | (A, Foo ref)))\n"
+        "  fun take_b(x: (HasNot val | (A, Foo ref)))\n"
+        "primitive P1[A: Any val] is I1[A]\n"
+        "  fun take_u(x: (HasU64 val | (A, Foo val))) => None\n"
+        "  fun take_b(x: (HasNot val | (A, Foo val))) => None\n"
+        "primitive P2[A: Any val] is I2[A]\n"
+        "  fun take_u(x: (HasU64 val | (A, Foo ref))) => None\n"
+        "  fun take_b(x: (HasNot val | (A, Foo ref))) => None\n"
+        "class G[A: Any val]\n"
+        "  fun f_digest(r: ") + recv + ", p1: Foo val, a: A) =>\n"
+        "    r.take_u(iftype A <: U8 then digestof p1\n"
+        "      elseif A <: Bar then (Bar, recover iso Foo end)\n"
+        "      else (a, recover iso Foo end) end)\n"
+        "  fun f_is(r: " + recv + ", p1: Foo val, p2: Foo val, a: A) =>\n"
+        "    r.take_b(iftype A <: U8 then p1 is p2\n"
+        "      elseif A <: Bar then (Bar, recover iso Foo end)\n"
+        "      else (a, recover iso Foo end) end)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let v: Foo val = recover val Foo end\n"
+        "    G[U8].f_digest(P1[U8], v, 5)\n"
+        "    G[U8].f_digest(P2[U8], v, 5)\n"
+        "    G[Bar].f_digest(P1[Bar], v, Bar)\n"
+        "    G[U8].f_is(P1[U8], v, v, 5)\n"
+        "    G[U8].f_is(P2[U8], v, v, 5)\n";
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+
+    // Untaken branches of top-level and nested flagged iftypes must not be
+    // reached via the iftype's un-retyped union type.
+    {
+      std::string src = std::string(
+        "class val DeadTop\n"
+        "  new val create() => None\n"
+        "class val DeadNested\n"
+        "  new val create() => None\n"
+        "class Foo\n"
+        "  new create() => None\n"
+        "interface val I1[A: Any val]\n"
+        "  fun take(x: (A, Foo val))\n"
+        "interface val I2[A: Any val]\n"
+        "  fun take(x: (A, Foo ref))\n"
+        "primitive P1[A: Any val] is I1[A]\n"
+        "  fun take(x: (A, Foo val)) => None\n"
+        "primitive P2[A: Any val] is I2[A]\n"
+        "  fun take(x: (A, Foo ref)) => None\n"
+        "class G[A: Any val, B: Any val]\n"
+        "  fun f(r: ") + recv + ", a: A) =>\n"
+        "    r.take(iftype A <: DeadTop then (DeadTop, recover iso Foo end)\n"
+        "      else (a, recover iso Foo end) end)\n"
+        "    r.take(iftype B <: U16 then\n"
+        "      iftype A <: DeadNested then (DeadNested, recover iso Foo end)\n"
+        "      else (a, recover iso Foo end) end\n"
+        "    else (a, recover iso Foo end) end)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    G[U8, U16].f(P1[U8], 5)\n"
+        "    G[U8, U16].f(P2[U8], 5)\n";
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      size_t ti = HASHMAP_BEGIN;
+      reach_type_t* rt;
+
+      while((rt = reach_types_next(&compile->reach->types, &ti)) != NULL)
+      {
+        EXPECT_EQ(strstr(rt->name, "DeadTop"), nullptr) << rt->name;
+        EXPECT_EQ(strstr(rt->name, "DeadNested"), nullptr) << rt->name;
+      }
+    }
+
+    // Un-retyped whole union mixes (String, Foo iso) and (U8, Foo iso).
+    std::string src = std::string(
+      "class Foo\n"
+      "  var n: U8 = 7\n"
+      "  new create() => None\n"
+      "interface Empty\n"
+      "interface val I1[A: Any val]\n"
+      "  fun take(x: (A, Foo val)): U8\n"
+      "  fun union_tup(x: ((A, Foo val) | None)): U8\n"
+      "  fun empty_vs_tup(x: Empty val): U8\n"
+      "  fun any_vs_a(x: (Any val, Foo val)): U8\n"
+      "  fun combined_tup(x: ((A | None), Foo val)): U8\n"
+      "interface val I2[A: Any val]\n"
+      "  fun take(x: (A, Foo ref)): U8\n"
+      "  fun union_tup(x: (A, Foo ref)): U8\n"
+      "  fun empty_vs_tup(x: (A, Foo ref)): U8\n"
+      "  fun any_vs_a(x: (A, Foo ref)): U8\n"
+      "  fun combined_tup(x: ((A | Bool), Foo ref)): U8\n"
+      "primitive P1[A: Any val] is I1[A]\n"
+      "  fun take(x: (A, Foo val)): U8 => x._2.n\n"
+      "  fun union_tup(x: ((A, Foo val) | None)): U8 =>\n"
+      "    match x | (_, let f: Foo val) => f.n else 0 end\n"
+      "  fun empty_vs_tup(x: Empty val): U8 => 1\n"
+      "  fun any_vs_a(x: (Any val, Foo val)): U8 => x._2.n\n"
+      "  fun combined_tup(x: ((A | None), Foo val)): U8 => x._2.n\n"
+      "primitive P2[A: Any val] is I2[A]\n"
+      "  fun take(x: (A, Foo ref)): U8 => x._2.n = 9; x._2.n\n"
+      "  fun union_tup(x: (A, Foo ref)): U8 => x._2.n = 9; x._2.n\n"
+      "  fun empty_vs_tup(x: (A, Foo ref)): U8 => x._2.n = 9; x._2.n\n"
+      "  fun any_vs_a(x: (A, Foo ref)): U8 => x._2.n = 9; x._2.n\n"
+      "  fun combined_tup(x: ((A | Bool), Foo ref)): U8 => x._2.n = 9; x._2.n\n"
+      "class G[A: Any val, B: Any val]\n"
+      "  fun run(r: ") + recv + ", a: A) =>\n"
+      "    r.take(iftype A <: String then (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end)\n"
+      "    r .> take(iftype A <: String then (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end)\n"
+      "    r.union_tup(iftype A <: String then (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end)\n"
+      "    r.empty_vs_tup(iftype A <: String then\n"
+      "      (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end)\n"
+      "    r.any_vs_a(iftype A <: String then (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end)\n"
+      "    r.combined_tup(iftype A <: String then\n"
+      "      (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end)\n"
+      "  fun nested_then(r: " + recv + ", a: A): U8 =>\n"
+      "    r.take(iftype B <: U16 then\n"
+      "      iftype A <: String then (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end\n"
+      "    else (a, recover iso Foo end) end)\n"
+      "  fun nested_else(r: " + recv + ", a: A): U8 =>\n"
+      "    r.take(iftype B <: U16 then (a, recover iso Foo end)\n"
+      "    elseif A <: String then (\"hi\", recover iso Foo end)\n"
+      "    else (a, recover iso Foo end) end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P1[U8].union_tup(None)\n"
+      "    P1[U8].combined_tup((None, recover val Foo end))\n"
+      "    P2[U8].combined_tup((true, Foo))\n"
+      "    G[String, U16].run(P1[String], \"ok\")\n"
+      "    G[String, U16].run(P2[String], \"ok\")\n"
+      "    G[U8, U16].run(P1[U8], 5)\n"
+      "    G[U8, U16].run(P2[U8], 5)\n"
+      "    G[String, U16].nested_then(P1[String], \"ok\")\n"
+      "    G[U8, U16].nested_then(P2[U8], 5)\n"
+      "    G[U8, U32].nested_then(P1[U8], 5)\n"
+      "    G[U8, U16].nested_else(P1[U8], 5)\n"
+      "    G[String, U32].nested_else(P1[String], \"ok\")\n"
+      "    G[U8, U32].nested_else(P2[U8], 5)\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Inline message send (gen_send_message) with a flagged iftype whose
+  // un-retyped union mixes String and U8 tuple elements: only A1 is
+  // instantiated so the union send inlines directly into gen_send_message.
+  const char* const inline_send_orders[] =
+  {
+    "(A1[A] | I2[A])",
+    "(I2[A] | A1[A])"
+  };
+
+  for(const char* recv : inline_send_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface iso H2\n"
+      "  fun ref pong(): U8\n"
+      "class val Bar\n"
+      "  new val create() => None\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun ref pong(): U8 => 2\n"
+      "actor A1[A: Any val]\n"
+      "  be take(x: ((A, H1 val) | None | Bar val)) => None\n"
+      "interface I2[A: Any val]\n"
+      "  be take(x: ((A, H2 iso) | None))\n"
+      "class G[A: Any val, B: Any val]\n"
+      "  fun f(r: ") + recv + ", a: A) =>\n"
+      "    r.take(iftype A <: String then (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end)\n"
+      "  fun nested(r: " + recv + ", a: A) =>\n"
+      "    r.take(iftype B <: U16 then\n"
+      "      iftype A <: String then (\"hi\", recover iso Foo end)\n"
+      "      else (a, recover iso Foo end) end\n"
+      "    else (a, recover iso Foo end) end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    A1[U8].take(None)\n"
+      "    G[String, U16].f(A1[String], \"ok\")\n"
+      "    G[U8, U16].f(A1[U8], 5)\n"
+      "    G[String, U16].nested(A1[String], \"ok\")\n"
+      "    G[U8, U16].nested(A1[U8], 5)\n"
+      "    G[U8, U32].nested(A1[U8], 5)\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Non-inlined actor union send with distinct uncombinable sendable
+  // parameters (H1 val vs H2 iso).
+  const char* const actor_orders[] = { "(A1 | A2)", "(A2 | A1)" };
+
+  for(const char* recv : actor_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "interface val H1\n"
+      "  fun ping(): U8\n"
+      "interface iso H2\n"
+      "  fun ref pong(): U8\n"
+      "class Foo\n"
+      "  new create() => None\n"
+      "  fun ping(): U8 => 1\n"
+      "  fun ref pong(): U8 => 2\n"
+      "actor A1\n"
+      "  be take(x: H1 val) => None\n"
+      "actor A2\n"
+      "  be take(x: H2 iso) => None\n"
+      "class G[A: Any val]\n"
+      "  fun f(r: ") + recv + ", x: Foo iso) =>\n"
+      "    r.take(iftype A <: U8 then Foo else consume x end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[U8].f(A1, recover iso Foo end)\n"
+      "    G[U8].f(A2, recover iso Foo end)\n"
+      "    G[U16].f(A1, recover iso Foo end)\n"
+      "    G[U16].f(A2, recover iso Foo end)\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Sendable branches on iso union receivers (direct and chained) and outer
+  // ref union receivers inside recover val pass receiver-cap and recover
+  // checks.
+  const char* const iso_orders[] =
+  {
+    "(I1[A] iso | I2[A] iso)",
+    "(I2[A] iso | I1[A] iso)"
+  };
+
+  for(const char* recv : iso_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "class Foo\n"
+      "  var n: U8 = 0\n"
+      "  new iso create() => None\n"
+      "interface I1[A: (U8 | U16)]\n"
+      "  fun ref take(x: (Foo val | A))\n"
+      "interface I2[A: (U8 | U16)]\n"
+      "  fun ref take(x: (Foo ref | A))\n"
+      "class C1[A: (U8 | U16)] is I1[A]\n"
+      "  new iso create() => None\n"
+      "  fun ref take(x: (Foo val | A)) => None\n"
+      "class C2[A: (U8 | U16)] is I2[A]\n"
+      "  new iso create() => None\n"
+      "  fun ref take(x: (Foo ref | A)) => None\n"
+      "class G[A: (U8 | U16)]\n"
+      "  fun f(r: ") + recv + ", x: Foo iso) =>\n"
+      "    r.take(iftype A <: U8 then U8(1) else consume x end)\n"
+      "  fun chain(r: " + recv + ", x: Foo iso) =>\n"
+      "    r .> take(iftype A <: U8 then U8(1) else consume x end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[U8].f(C1[U8], Foo)\n"
+      "    G[U16].f(C2[U16], Foo)\n"
+      "    G[U8].chain(C1[U8], Foo)\n"
+      "    G[U16].chain(C2[U16], Foo)\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  const char* const ref_orders[] =
+  {
+    "(I1[A] ref | I2[A] ref)",
+    "(I2[A] ref | I1[A] ref)"
+  };
+
+  for(const char* recv : ref_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "class Foo\n"
+      "  var n: U8 = 0\n"
+      "  new iso create() => None\n"
+      "interface I1[A: (U8 | U16)]\n"
+      "  fun ref take(x: (Foo val | A))\n"
+      "interface I2[A: (U8 | U16)]\n"
+      "  fun ref take(x: (Foo ref | A))\n"
+      "class C1[A: (U8 | U16)] is I1[A]\n"
+      "  new create() => None\n"
+      "  fun ref take(x: (Foo val | A)) => None\n"
+      "class C2[A: (U8 | U16)] is I2[A]\n"
+      "  new create() => None\n"
+      "  fun ref take(x: (Foo ref | A)) => None\n"
+      "class G[A: (U8 | U16)]\n"
+      "  fun f(r: ") + recv + ") =>\n"
+      "    recover val\n"
+      "      let x: Foo iso = Foo\n"
+      "      r.take(iftype A <: U8 then U8(1) else consume x end)\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[U8].f(C1[U8])\n"
+      "    G[U16].f(C2[U16])\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Bare method call on a union of intersections.
+  const char* const bare_orders[] =
+  {
+    "((I1[A] & I2[A]) | (I3[A] & I4[A]))",
+    "((I3[A] & I4[A]) | (I1[A] & I2[A]))"
+  };
+
+  for(const char* recv : bare_orders)
+  {
+    SCOPED_TRACE(recv);
+    std::string src = std::string(
+      "class Foo\n"
+      "  var n: U8 = 7\n"
+      "  new create() => None\n"
+      "trait val I1[A: Any val]\n"
+      "  fun \\noalloc\\ @take(x: (A, Foo val)): U8\n"
+      "  fun @jump(x: Foo val): U8\n"
+      "trait val I2[A: Any val]\n"
+      "  fun \\noalloc\\ @take(x: ((A, Foo val) | None)): U8\n"
+      "  fun @jump(x: Foo val): U8\n"
+      "trait val I3[A: Any val]\n"
+      "  fun \\noalloc\\ @take(x: (A, Foo ref)): U8\n"
+      "  fun @jump(x: Foo ref): U8\n"
+      "trait val I4[A: Any val]\n"
+      "  fun \\noalloc\\ @take(x: ((A, Foo ref) | None)): U8\n"
+      "  fun @jump(x: Foo ref): U8\n"
+      "primitive P1[A: Any val] is (I1[A] & I2[A])\n"
+      "  fun \\noalloc\\ @take(x: ((A, Foo val) | None)): U8 =>\n"
+      "    match x | (_, let f: Foo val) => f.n else 0 end\n"
+      "  fun @jump(x: Foo val): U8 => x.n\n"
+      "primitive P3[A: Any val] is (I3[A] & I4[A])\n"
+      "  fun \\noalloc\\ @take(x: ((A, Foo ref) | None)): U8 =>\n"
+      "    match x | (_, let f: Foo ref) => f.n = 9; f.n else 0 end\n"
+      "  fun @jump(x: Foo ref): U8 => x.n = 9; x.n\n"
+      "class G[A: Any val, B: Any val]\n"
+      "  fun \\noalloc\\ f(r: ") + recv + ", a: A, x: Foo iso): U8 =>\n"
+      "    r.take(iftype A <: String then (\"hi\", consume x)\n"
+      "      else (a, consume x) end)\n"
+      "  fun \\noalloc\\ nested(r: " + recv + ", a: A, x: Foo iso): U8 =>\n"
+      "    r.take(iftype B <: U16 then\n"
+      "      iftype A <: String then (\"hi\", consume x)\n"
+      "      else (a, consume x) end\n"
+      "    else (a, consume x) end)\n"
+      "  fun j(r: " + recv + "): U8 ? =>\n"
+      "    r.jump(iftype A <: U8 then error else Foo end)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[String, U16].f(P1[String], \"ok\", recover iso Foo end)\n"
+      "    G[String, U16].f(P3[String], \"ok\", recover iso Foo end)\n"
+      "    G[U8, U16].f(P1[U8], 5, recover iso Foo end)\n"
+      "    G[U8, U16].f(P3[U8], 5, recover iso Foo end)\n"
+      "    G[String, U16].nested(P1[String], \"ok\", recover iso Foo end)\n"
+      "    G[U8, U16].nested(P3[U8], 5, recover iso Foo end)\n"
+      "    G[U8, U32].nested(P1[U8], 5, recover iso Foo end)\n"
+      "    try G[U8, U16].j(P1[U8])? end\n"
+      "    try G[U8, U16].j(P3[U8])? end\n"
+      "    try G[String, U16].j(P1[String])? end\n"
+      "    try G[String, U16].j(P3[String])? end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+
+    // Bare-method narrowing on the union of intersections must use the taken
+    // branch's tuple type rather than the un-retyped iftype union, narrowing
+    // the call parameter from boxed ((A, Foo) | None) to unboxed (A, Foo).
+    size_t narrowed_tuple_params = 0;
+    size_t boxed_union_params = 0;
+    size_t ti = HASHMAP_BEGIN;
+    reach_type_t* rt;
+
+    while((rt = reach_types_next(&compile->reach->types, &ti)) != NULL)
+    {
+      if(rt->underlying != TK_UNIONTYPE)
+        continue;
+
+      reach_method_name_t* mn = reach_method_name(rt,
+        stringtab(opt.strtab, "take"));
+
+      if(mn == NULL)
+        continue;
+
+      size_t mi = HASHMAP_BEGIN;
+      reach_method_t* rm;
+
+      while((rm = reach_mangled_next(&mn->r_mangled, &mi)) != NULL)
+      {
+        if((rm->param_count == 1) && (rm->params[0].type != NULL))
+        {
+          if(rm->params[0].type->underlying == TK_TUPLETYPE)
+            narrowed_tuple_params++;
+          else if(rm->params[0].type->underlying == TK_UNIONTYPE)
+            boxed_union_params++;
+        }
+      }
+    }
+
+    EXPECT_GT(narrowed_tuple_params, 0u);
+    EXPECT_EQ(boxed_union_params, 0u);
+  }
+}

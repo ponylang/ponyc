@@ -1098,6 +1098,65 @@ void iftype_mark_declared_target(ast_t* ast)
     ast_setflag(ast, AST_FLAG_IFTYPE_DECLARED_TARGET);
 }
 
+void iftype_mark_taken_branch(ast_t* value)
+{
+  ast_t* iftype_set = iftype_of_value(value);
+
+  if(iftype_set == NULL)
+    return;
+
+  ast_setflag(iftype_set, AST_FLAG_IFTYPE_TAKEN_BRANCH);
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  ast_t* left = ast_childidx(left_control, 2);
+
+  if(!ast_checkflag(left, AST_FLAG_JUMPS_AWAY))
+    iftype_mark_taken_branch(left);
+
+  if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY))
+    iftype_mark_taken_branch(right);
+}
+
+ast_t* iftype_taken_branch_value(deferred_reification_t* reify, ast_t* value,
+  ast_t** undecided, pass_opt_t* opt)
+{
+  while(value != NULL)
+  {
+    ast_t* iftype_set = iftype_of_value(value);
+
+    if((iftype_set == NULL) ||
+      !ast_checkflag(iftype_set, AST_FLAG_IFTYPE_TAKEN_BRANCH))
+      return value;
+
+    AST_GET_CHILDREN(iftype_set, left_control, right);
+    AST_GET_CHILDREN(left_control, sub, super, left);
+
+    ast_t* r_sub = deferred_reify_keep_isects(reify, sub, opt);
+    ast_t* r_super = deferred_reify_keep_isects(reify, super, opt);
+    bool stopped = false;
+    bool holds = iftype_condition_holds(opt, r_sub, r_super, &stopped);
+
+    ast_free_unattached(r_sub);
+    ast_free_unattached(r_super);
+
+    if(stopped && !holds)
+    {
+      if(undecided != NULL)
+      {
+        if(*undecided == NULL)
+          *undecided = sub;
+
+        return NULL;
+      }
+
+      pony_assert(holds || !stopped);
+    }
+
+    value = holds ? left : right;
+  }
+
+  return value;
+}
+
 // Whether the type of each branch of `iftype_set` passes `check`.
 static bool branch_types_pass(pass_opt_t* opt, ast_t* iftype_set,
   value_type_check_t check, ast_t* context)

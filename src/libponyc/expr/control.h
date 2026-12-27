@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/reify.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -150,6 +151,27 @@ bool iftype_used_declared_target(ast_t* value);
  * own and fell back to its declared target.
  */
 void iftype_mark_declared_target(ast_t* ast);
+
+/**
+ * Set AST_FLAG_IFTYPE_TAKEN_BRANCH on the TK_IFTYPE_SET that `value` ends in
+ * (through any sequences) and on any nested non-jumping branch that ends in
+ * one, so reach and codegen use the taken branch's type and value instead of
+ * the iftype's overall type.
+ */
+void iftype_mark_taken_branch(ast_t* value);
+
+/**
+ * Resolve `value` through any TK_IFTYPE_SET nodes (possibly wrapped in TK_SEQ)
+ * marked with AST_FLAG_IFTYPE_TAKEN_BRANCH to the taken branch node under
+ * `reify`. Returns `value` unchanged if it does not end in a flagged iftype.
+ * When the subtype check for a condition stops before it has an answer: if
+ * `undecided` is non-NULL, records the condition's subtype node in `*undecided`
+ * (if not already set) and returns NULL; if `undecided` is NULL, an undecided
+ * condition fails an assertion (pass NULL only when every condition has an
+ * answer).
+ */
+ast_t* iftype_taken_branch_value(deferred_reification_t* reify, ast_t* value,
+  ast_t** undecided, pass_opt_t* opt);
 
 /**
  * A check of `type`, the type of a value, against `context`, such as whether
