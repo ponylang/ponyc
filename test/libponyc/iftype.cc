@@ -514,6 +514,384 @@ TEST_F(IftypeTest, AliasSubjectErrorsSayWhatIsWrong)
 }
 
 
+TEST_F(IftypeTest, AliasSupertypeOfTupleSubject)
+{
+  // Each condition and guard narrows A to a String and B to a U8.
+  const char* decls =
+    "type Late is Id[Id[Want]]\n"
+    "type Want is (String val, U8)\n"
+    "type Id[X] is X\n"
+    "type Two[X, Y] is (X, Y)\n"
+    "type Swapped[X, Y] is Two[Id[Y], X]\n"
+    "type Defaulted[X, Y = U8] is (X, Y)\n"
+    "type Subject[X, Y] is (X, Y)\n";
+
+  for(const char* super : {"Want", "Late", "Id[(String val, U8)]",
+    "Two[String val, U8]", "Two[Id[String val], U8]", "Swapped[U8, String val]",
+    "Defaulted[String val]", "Want!"})
+  {
+    for(const char* subject : {"(A, B)", "(Id[A], B)", "Subject[A, B]"})
+    {
+      SCOPED_TRACE(super);
+      SCOPED_TRACE(subject);
+      TearDown();
+      SetUp();
+
+      std::string cond = std::string(subject) + " <: " + super;
+      std::string src = std::string(decls) +
+        "primitive S\n"
+        "  fun apply(s: String, n: U8): U8 => n\n"
+        "primitive P\n"
+        "  fun f[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+        "    iftype A <: None then 0\n"
+        "    elseif " + cond + " then S(a, b) else 0 end\n"
+        "  fun g[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
+        "  fun g[A: Any val, B: Any val](a: A, b: B): U8\n"
+        "    iftype " + cond + " => S(a, b)\n"
+        "  fun h[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
+        "  fun h[A: Any val, B: Any val](a: A, b: B): U8\n"
+        "    iftype " + cond + " and A <: Any val => S(a, b)\n"
+        "  fun i[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+        "    object val\n"
+        "      fun apply(a': A, b': B): U8 =>\n"
+        "        iftype " + cond + " then S(a', b') else 0 end\n"
+        "    end(a, b)\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f[String, U8](\"a\", 1) + P.g[String, U8](\"a\", 1) +\n"
+        "      P.h[String, U8](\"a\", 1) + P.i[String, U8](\"a\", 1)\n";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeFromAnotherPackage)
+{
+  for(const char* use : {"use \"pkg\"\n", "use p = \"pkg\"\n"})
+  {
+    SCOPED_TRACE(use);
+    TearDown();
+    SetUp();
+    add_module("pkg",
+      "type Want is _Want[_C]\n"
+      "type _Want[X] is (X, U8)\n"
+      "type C is _C\n"
+      "class val _C\n"
+      "  fun c(): U8 => 1\n");
+
+    // `_C` here is a different type.
+    std::string src = std::string(use) +
+      "class val _C\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+      "    iftype (A, B) <: " + (strchr(use, '=') ? "p." : "") + "Want\n"
+      "    then a.c() + b else 0 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[U8, U8](1, 1)\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeNamesTheNarrowedTypeParameters)
+{
+  // `Get[A]` is valid only for the narrowed `A`, with and without the alias.
+  const char* decls =
+    "type Two[X, Y] is (X, Y)\n"
+    "interface val Named\n"
+    "  fun name(): U8\n"
+    "class val One\n"
+    "  fun name(): U8 => 1\n"
+    "interface val Get[T: Named val]\n"
+    "  fun get(): T\n"
+    "class val GetOne\n"
+    "  fun get(): One => One\n";
+
+  for(const char* super : {"(Named val, Get[A])", "Two[Named val, Get[A]]"})
+  {
+    SCOPED_TRACE(super);
+    TearDown();
+    SetUp();
+
+    std::string cond = std::string("(A, B) <: ") + super;
+    std::string src = std::string(decls) +
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any val](b: B): U8 =>\n"
+      "    iftype " + cond + " then b.get().name() else 0 end\n"
+      "  fun g[A: Any val, B: Any val](b: B): U8 => 0\n"
+      "  fun g[A: Any val, B: Any val](b: B): U8\n"
+      "    iftype " + cond + " => b.get().name()\n"
+      "  fun h[A: Any val, B: Any val](b: B): U8 => 0\n"
+      "  fun h[A: Any val, B: Any val](b: B): U8\n"
+      "    iftype A <: Any val and " + cond + " => b.get().name()\n"
+      "trait Tr[A: Any val, B: Any val]\n"
+      "  fun b(): B\n"
+      "  fun f(): U8 =>\n"
+      "    iftype " + cond + " then b().get().name() else 0 end\n"
+      "class K[A: Any val, B: Any val] is Tr[A, B]\n"
+      "  let _b: B\n"
+      "  new create(b': B) => _b = b'\n"
+      "  fun b(): B => _b\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[One, GetOne](GetOne) + P.g[One, GetOne](GetOne) +\n"
+      "      P.h[One, GetOne](GetOne) + K[One, GetOne](GetOne).f()\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeInALiteral)
+{
+  // The body of a literal goes through the passes after the alias, so a copy of
+  // the alias's body can be marked as done for later passes. The type argument
+  // that replaces its type parameter isn't done.
+  const char* src =
+    "type WithArray[X: Any #any] is (Array[X] ref, U8)\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any val, D: Any val](a: A, d: D): D =>\n"
+    "    let o = object\n"
+    "      fun g(x: A, d': D): D =>\n"
+    "        iftype (A, B) <: WithArray[D]\n"
+    "        then try x(0)? else d' end\n"
+    "        else d' end\n"
+    "    end\n"
+    "    o.g(consume a, d)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Array[String] ref, U8, String](Array[String], \"\")\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeWithRecursiveAlias)
+{
+  // The names in the bodies of these aliases aren't resolved yet when the
+  // condition is expanded.
+  for(const char* super : {"T", "Tree", "Id[T]", "Defaulted"})
+  {
+    SCOPED_TRACE(super);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any val](): U8 =>\n"
+      "    iftype (A, B) <: ") + super + " then 1 else 0 end\n"
+      "type Id[X] is X\n"
+      "type T is Two[Rec, U8]\n"
+      "type Two[X, Y] is (X, Y)\n"
+      "type Rec is (U8 | Array[Rec] val)\n"
+      "type Tree is (U8, (None | Array[Tree] val))\n"
+      "type Defaulted is WithDefault\n"
+      "type WithDefault[X = Rec] is (X, U8)\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f[U8, U8]()\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeOfTupleSubjectErrors)
+{
+  const char* decls =
+    "type Want is (String val, U8)\n"
+    "type Three is (String val, U8, U8)\n"
+    "type Id[X] is X\n"
+    "type Nested is (String val, (U8, U8))\n"
+    "type OfU8[X: U8, Y] is (X, Y)\n"
+    "type View[X: Any #any, Y: Any #any] is X->Y\n"
+    "type ViewU8[X: Any #any, Y: Any #any] is (X->Y, U8)\n"
+    "type Default[X, Y = (X, U8)] is Y\n"
+    "type Unused[X: U8] is (String val, U8)\n";
+
+  // These are errors on their own, so only the cases that name one of them
+  // declare them.
+  const char* illegal =
+    "type Loop is Loop\n"
+    "type LoopInTuple is (String val, Loop)\n"
+    "type M is N\n"
+    "type N is M\n";
+
+  const char* args = "type argument is outside its constraint";
+  const char* tuple = "constraint contains a tuple; tuple types can't be used "
+    "as type constraints";
+
+  const char* arrow = "constraint contains an arrow type; arrow types can't be "
+    "used as type constraints";
+
+  // These errors are different for a condition and a guard.
+  const char* cond_other = "iftype subtype is a tuple but supertype isn't";
+  const char* guard_other = "the subtype in an iftype guard is a tuple but the "
+    "supertype is not";
+  const char* cond_illegal = "the supertype in an iftype condition can't use a "
+    "type alias that is infinitely recursive";
+  const char* guard_illegal = "the supertype in an iftype guard can't use a "
+    "type alias that is infinitely recursive";
+  const char* cond_count = "the subtype and the supertype in an iftype "
+    "condition must have the same cardinality";
+  const char* guard_count = "the subtype and the supertype in an iftype guard "
+    "must have the same cardinality";
+
+  const char* cases[][3] = {
+    {"Three", cond_count, guard_count},
+    {"Id[Three]", cond_count, guard_count},
+    {"Id[String val]", cond_other, guard_other},
+    {"(Want | None)", cond_other, guard_other},
+    {"Loop", cond_illegal, guard_illegal},
+    {"Id[M]", cond_illegal, guard_illegal},
+    {"LoopInTuple", cond_illegal, guard_illegal},
+    {"Nope", "can't find definition of 'Nope'",
+      "can't find definition of 'Nope'"},
+    {"Want[U8]", "too many type arguments", "too many type arguments"},
+    {"Want val", "can't apply a capability to a tuple type alias",
+      "can't apply a capability to a tuple type alias"},
+    {"Nested", tuple, tuple},
+    // Each of these viewpoints reduces to a `String val`.
+    {"ViewU8[String ref, String val]", arrow, arrow},
+    {"Default[View[String ref, String val]]", arrow, arrow},
+    {"Default[box->String val]", arrow, arrow},
+    // One that doesn't reduce.
+    {"ViewU8[String ref, C]", arrow, arrow},
+    {"OfU8[String val, U8]", args, args},
+    {"OfU8[B, String val]", args, args},
+    // The argument is in the tuple too, but the error is reported once.
+    {"Id[(Array[OfU8[String val, U8]] val, U8)]", args, args},
+    {"Unused[String val]", args, args}};
+
+  for(auto& c : cases)
+  {
+    for(const char* form : {"cond", "guard", "and"})
+    {
+      SCOPED_TRACE(c[0]);
+      SCOPED_TRACE(form);
+      TearDown();
+      SetUp();
+
+      bool guard = strcmp(form, "cond") != 0;
+      std::string iftype = std::string("iftype ") +
+        ((strcmp(form, "and") == 0) ? "C <: Any val and " : "") +
+        "(A, B) <: " + c[0];
+      bool uses_illegal = (strstr(c[0], "Loop") != NULL) ||
+        (strchr(c[0], 'M') != NULL);
+      std::string src = std::string(decls) + (uses_illegal ? illegal : "") +
+        "primitive P\n" +
+        (guard ?
+          "  fun f[A: Any val, B: Any val, C: Any val]() => None\n"
+          "  fun f[A: Any val, B: Any val, C: Any val]() " + iftype +
+          " => None\n" :
+          "  fun f[A: Any val, B: Any val, C: Any val]() =>\n"
+          "    " + iftype + " then None end\n");
+
+      TEST_ERROR(src.c_str(), c[guard ? 2 : 1]);
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeErrorIsAtTheCondition)
+{
+  const char* src =
+    "type Nested is (String val, (U8, U8))\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val]() =>\n"
+    "    iftype (A, B) <: Nested then None end\n";
+
+  TEST_ERROR(src, "constraint contains a tuple; tuple types can't be used as "
+    "type constraints");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  DO(check_error_at(0, 4, 22));
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeWithInvalidTupleSubject)
+{
+  const char* cases[][2] = {
+    {"(A, String val)", "must be a type parameter or a tuple of type "
+      "parameters"},
+    {"(A, A)", "names the type parameter 'A' more than once"}};
+
+  for(auto& c : cases)
+  {
+    for(bool guard : {false, true})
+    {
+      SCOPED_TRACE(c[0]);
+      SCOPED_TRACE(guard ? "guard" : "condition");
+      TearDown();
+      SetUp();
+
+      std::string iftype = std::string("iftype ") + c[0] + " <: Want";
+      std::string src = std::string("type Want is (String val, U8)\n"
+        "primitive P\n"
+        "  fun f[A: Any val]()") + (guard ?
+          " => None\n  fun f[A: Any val]() " + iftype + " => None\n" :
+          " =>\n    " + iftype + " then None end\n");
+
+      TEST_ERROR(src.c_str(), c[1]);
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeOfAUnionIsNotATuple)
+{
+  // A union in an alias can be folded already when the passes reach a literal.
+  const char* decls =
+    "type Want is ((String val, U8) | (String val, U8))\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val]() =>\n";
+  const char* error = "iftype subtype is a tuple but supertype isn't";
+
+  std::string method = std::string(decls) +
+    "    iftype (A, B) <: Want then None end\n";
+  TEST_ERROR(method.c_str(), error);
+
+  TearDown();
+  SetUp();
+
+  std::string literal = std::string(decls) +
+    "    object\n"
+    "      fun g() => iftype (A, B) <: Want then None end\n"
+    "    end\n";
+  TEST_ERROR(literal.c_str(), error);
+}
+
+
+TEST_F(IftypeTest, AliasSupertypeKeepsAnEnclosingNarrowing)
+{
+  const char* src =
+    "type Two[X, Y] is (X, Y)\n"
+    "interface val Named\n"
+    "  fun name(): U8\n"
+    "interface val Get[T: Named val]\n"
+    "  fun get(): T\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val, C: Any val](b: B): U8 =>\n"
+    "    iftype A <: Named val then\n"
+    "      iftype (B, C) <: Two[Get[A], U8] then b.get().name() else 0 end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "class val One\n"
+    "  fun name(): U8 => 1\n"
+    "class val GetOne\n"
+    "  fun get(): One => One\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[One, GetOne, U8](GetOne)\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(IftypeTest, AliasSubjectInALiteralIsNotATypeParameter)
 {
   // The body of an object literal goes through the passes after the alias. The

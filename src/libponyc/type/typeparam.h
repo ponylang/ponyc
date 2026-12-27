@@ -74,6 +74,12 @@ void typeparam_record_written(ast_t* def, ast_t* constraint);
 // NULL if `ast` is neither an iftype nor a guard.
 ast_t* typeparam_narrowing_store(ast_t* ast);
 
+// The names pass can replace the type alias on the right side of an iftype
+// condition, or of a clause of a guard, by the tuple that it stands for. This
+// returns the right side as it is written, or NULL if `ast` is neither an
+// iftype nor a clause, or if its right side wasn't replaced.
+ast_t* iftype_written_right(ast_t* ast);
+
 // Whether `def` is a narrowing that `owner` makes, an iftype or a method guard.
 // `owner` can be the TK_IFTYPEGUARD_AND or TK_IFTYPEGUARD_OR around the clause
 // that keeps the narrowing.

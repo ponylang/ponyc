@@ -386,7 +386,7 @@ TEST_F(ScopeTest, IftypeGuardTupleSubNonTupleSuper)
   const char* src =
     "class Foo[A: Any val, B: Any val]\n"
     "  fun foo(): None => None\n"
-    "  fun foo(): None iftype (A, B) <: Stringable val => None";
+    "  fun foo(): None iftype (A, B) <: U32 val => None";
 
   const char* errs[] =
     {"the subtype in an iftype guard is a tuple but the supertype is not",

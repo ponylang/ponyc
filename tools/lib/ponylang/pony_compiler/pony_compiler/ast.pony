@@ -532,8 +532,9 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     and wrapper assignments generated when lowering object literal fields and
     lambda captures (the anonymous type holds the declared
     `TK_FLET`/`TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser
-    expressions are still visited), and the subject that the compiler makes for
-    an `iftype` whose written subject has a type alias, but not the written one.
+    expressions are still visited), and the subject and the right side that the
+    compiler makes for an `iftype` when it expands a type alias in it. The
+    written ones are still visited.
 
     Skips a node that is from another file than its parent, with everything
     below it. The exception is a `TK_METHODGROUP`: it can have the position of a
@@ -577,7 +578,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         not child'.is_inherited_code() and
         not child'._is_omitted_argument() and
         not child'._is_synthetic_literal_field_node() and
-        not child'._is_expanded_iftype_subject()
+        not child'._is_expanded_iftype_side()
       then
         if filter_none and (child'.id() == TokenIds.tk_none()) then
           // filtered out
@@ -734,10 +735,12 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     // returns false.
     has_annotation("ponyint_literal_field_binding")
 
-  fun _is_expanded_iftype_subject(): Bool =>
-    // The compiler replaces a subject that has a type alias. The written
-    // subject is then the last child, which other conditions and guards don't
-    // have.
+  fun _is_expanded_iftype_side(): Bool =>
+    // When the compiler expands a type alias in a condition or a guard, it
+    // replaces the subject, or the subject and the right side. The written
+    // subject, and then the written right side, are additional children at the
+    // end. The narrowed type parameters are the child before those. Their
+    // constraints have copies of the right side.
     match parent()
     | let parent': AST =>
       let written: USize =
@@ -747,7 +750,16 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         else
           return false
         end
-      (sibling_idx() == 0) and (try parent'(written)?; true else false end)
+      let index = sibling_idx()
+      let written_side =
+        if index < 2 then
+          written + index
+        elseif index == (written - 1) then
+          written + 1
+        else
+          return false
+        end
+      try parent'(written_side)?; true else false end
     else
       false
     end

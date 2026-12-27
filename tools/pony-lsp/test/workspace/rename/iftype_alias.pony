@@ -25,3 +25,24 @@ class RenameIftypeTuple[A: Any val, B: Any val]
 
   fun guarded(item: B) =>
     None
+
+type RenameIftypeWant[X: Any #any] is (X, String val)
+
+class RenameIftypeRight[A: Any val, B: Any val]
+  fun inside(item: B) =>
+    iftype (A, B) <: RenameIftypeWant[B] then
+      item.size()
+    end
+
+  fun guarded(item: B) iftype (A, B) <: RenameIftypeWant[B] =>
+    item.size()
+
+  fun guarded(item: B) =>
+    None
+
+class RenameIftypeBound
+  fun size(): USize => 0
+
+class RenameIftypeSubject[A: Any #any]
+  fun inside() =>
+    iftype RenameIftypeId[A] <: RenameIftypeBound then None end

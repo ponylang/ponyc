@@ -289,8 +289,8 @@ static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
 }
 
 // Mark in `used` each of `typeparams` that `type`, the default of a later one,
-// uses outside the type arguments of nominal types. This doesn't enter tuples
-// and viewpoints, because a constraint with one of those is an error anyway.
+// uses outside the type arguments of nominal types. This doesn't enter
+// viewpoints, because a constraint with one is an error anyway.
 static void mark_used_by_default(ast_t* type, ast_t* typeparams, bool* used)
 {
   switch(ast_id(type))
@@ -307,6 +307,7 @@ static void mark_used_by_default(ast_t* type, ast_t* typeparams, bool* used)
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
         mark_used_by_default(child, typeparams, used);
@@ -383,12 +384,12 @@ static bool viewpoint_in_declaration(ast_t* type, astlist_t** searched)
   return viewpoint_walk(type, searched);
 }
 
-// Whether `type` is a viewpoint (`->`) or has one as a union or intersection
-// member, also behind an alias reference or in a type argument that the alias
-// uses there. This looks at the types as they are written, because unfolding an
-// alias can reduce a viewpoint: with `type W is box->String ref`,
-// typealias_unfold gives `String box` for `W`. `searched` has the parts of
-// alias declarations that this has entered already.
+// Whether `type` is a viewpoint (`->`) or has one as a member of a union, an
+// intersection or a tuple, also behind an alias reference or in a type argument
+// that the alias uses there. This looks at the types as they are written,
+// because unfolding an alias can reduce a viewpoint: with
+// `type W is box->String ref`, typealias_unfold gives `String box` for `W`.
+// `searched` has the parts of alias declarations that this has entered already.
 static bool viewpoint_walk(ast_t* type, astlist_t** searched)
 {
   switch(ast_id(type))
@@ -398,6 +399,7 @@ static bool viewpoint_walk(ast_t* type, astlist_t** searched)
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
@@ -442,6 +444,20 @@ static bool viewpoint_walk(ast_t* type, astlist_t** searched)
   }
 }
 
+static bool has_viewpoint(ast_t* type)
+{
+  astlist_t* searched = NULL;
+  bool found = viewpoint_walk(type, &searched);
+  astlist_free(searched);
+  return found;
+}
+
+static void viewpoint_error(pass_opt_t* opt, ast_t* constraint)
+{
+  ast_error(opt->check.errors, constraint, "constraint contains an arrow type; "
+    "arrow types can't be used as type constraints");
+}
+
 // The kind of a forbidden type in `type`. A viewpoint that unfolding an alias
 // reduces counts only if there is no other forbidden type.
 static forbidden_t forbidden_kind(ast_t* type, bool with_ephemeral,
@@ -452,10 +468,7 @@ static forbidden_t forbidden_kind(ast_t* type, bool with_ephemeral,
   if(found != FORBIDDEN_NONE)
     return found;
 
-  astlist_t* searched = NULL;
-  bool viewpoint = viewpoint_walk(type, &searched);
-  astlist_free(searched);
-  return viewpoint ? FORBIDDEN_ARROW : FORBIDDEN_NONE;
+  return has_viewpoint(type) ? FORBIDDEN_ARROW : FORBIDDEN_NONE;
 }
 
 // The member of `constraint` that holds the first forbidden type, through
@@ -506,9 +519,7 @@ static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
       return false;
 
     case FORBIDDEN_ARROW:
-      ast_error(opt->check.errors, constraint,
-        "constraint contains an arrow type; arrow types can't be used as type "
-        "constraints");
+      viewpoint_error(opt, constraint);
       return false;
 
     case FORBIDDEN_EPHEMERAL:
@@ -1192,6 +1203,35 @@ static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
   return AST_OK;
 }
 
+// Report a viewpoint in the written right side of `clause`, an iftype or a
+// clause of a guard, if the names pass replaced that side by a tuple. Unfolding
+// the alias can reduce the viewpoint, so the tuple might not have it. If the
+// tuple has a type that a constraint can't have, this reports nothing, because
+// the checks of the narrowings report that type. Call this before the walk
+// reduces the viewpoints that are left in the tuple.
+static bool check_written_viewpoints(pass_opt_t* opt, ast_t* clause)
+{
+  ast_t* written = iftype_written_right(clause);
+
+  if(written == NULL)
+    return true;
+
+  alias_memo_t* memo = alias_memo_create();
+  bool tuple_has_error = false;
+
+  for(ast_t* p = ast_child(ast_childidx(clause, 1));
+    (p != NULL) && !tuple_has_error; p = ast_sibling(p))
+    tuple_has_error = forbidden_kind(p, false, memo) != FORBIDDEN_NONE;
+
+  alias_memo_free(memo);
+
+  if(tuple_has_error || !has_viewpoint(written))
+    return true;
+
+  viewpoint_error(opt, written);
+  return false;
+}
+
 // check_typealiasref for each reference in the right side of a guard's clause.
 // A type argument isn't a constraint.
 static bool check_guard_right(pass_opt_t* opt, ast_t* type, bool in_constraint)
@@ -1728,6 +1768,12 @@ static bool finish_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
   keep_outer_dependents(ast);
   bool use_right = check_narrowings(opt, ast, typeparams);
   bool ok = use_right;
+  bool clauses = (ast_id(ast) == TK_IFTYPEGUARD_AND) ||
+    (ast_id(ast) == TK_IFTYPEGUARD_OR);
+
+  for(ast_t* clause = clauses ? ast_child(ast) : ast; clause != NULL;
+    clause = clauses ? ast_sibling(clause) : NULL)
+    ok = check_written_viewpoints(opt, clause) && ok;
 
   for(ast_t* def = next_narrowing(ast, NULL); def != NULL;
     def = next_narrowing(ast, def))
