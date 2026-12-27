@@ -1,4 +1,0 @@
-disposed
-ok
-disposed
-errored

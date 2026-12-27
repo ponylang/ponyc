@@ -1284,6 +1284,7 @@ else()
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
             -DDB_NAME=frontend-programs
+            -DCHECKTREE=ON
             -P ${CMAKE_SOURCE_DIR}/cmake/RunFullPrograms.cmake)
 
     # Programs about inherited default methods; each checks its output or its
