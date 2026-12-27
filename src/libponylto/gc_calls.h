@@ -3,7 +3,7 @@
 
 #include <llvm/IR/PassManager.h>
 
-namespace llvm { class CallBase; class Function; }
+namespace llvm { class CallBase; class Function; class TargetLibraryInfo; }
 
 namespace pony {
 
@@ -32,6 +32,42 @@ bool isGcPoll(const llvm::Function* callee);
 // Whether `callee` is a runtime function that allocates: an object on the
 // actor's heap, a message or an actor.
 bool isAllocationFunction(const llvm::Function* callee);
+
+// Whether `call` begins a poll's collection: its result is the collection's
+// context, the first argument of an ending call. It is a call to
+// ponyint_gc_poll, or the runtime call inside it after inlining.
+bool beginsGcCollection(const llvm::CallBase& call);
+
+// Whether `call` passes the call rule, so it can't allocate from the actor's
+// heap. The rule rejects a call to an allocation function (isAllocationFunction
+// above), whatever its attributes say. It accepts any other call only when it
+// is one of these.
+//
+// - One of a poll's own calls: an ending call, a borrow of a root, or the call
+//   that begins the collection.
+// - A call to an intrinsic.
+// - A call to a function with the pony.noalloc attribute. NoAllocCheck fails
+//   the link when such a function can allocate. The function can still change
+//   heap.next_gc: it can call pony_triggergc.
+// - A direct call that only reads memory. A declaration's memory attributes
+//   come from ponyc or from LLVM's knowledge of C library functions, and LLVM
+//   infers the attributes of a function with a body from the calls and the
+//   memory accesses in it. So this clause relies on ponyc never marking a
+//   function that can allocate as read-only (codegen_set_runtime_attrs in
+//   src/libponyc/codegen/codegen.c). A function that calls an allocation
+//   function marked read-only could also look read-only. An indirect call
+//   fails the rule whatever its attributes say, because its callee isn't
+//   known. So does an inline asm call other than a borrow, such as the one
+//   that DoNotOptimise emits.
+// - A call to a C library function that TargetLibraryInfo knows and that is
+//   available on the target, when the call accesses only its arguments' memory
+//   and inaccessible memory. A C library function can allocate on a Pony heap
+//   only through a call back into Pony code. A function that calls back, such
+//   as qsort, can access other memory, so the clause excludes it. The memory
+//   that a call accesses comes from the call's memory attributes. LLVM infers
+//   them for known library functions, and ponyc gives FFI declarations none.
+bool passesCallRule(const llvm::CallBase& call,
+  const llvm::TargetLibraryInfo& library);
 
 // A collecting copy takes its ordinary method's parameters plus a trailing
 // pointer to its parent's frame (built by genfun_gc_target in

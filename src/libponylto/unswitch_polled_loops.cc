@@ -47,30 +47,6 @@ static bool loop_polls(const Loop& loop, const LoopInfo& loops)
   return false;
 }
 
-// Whether `call` is one of a poll's own calls.
-static bool is_poll_call(const CallBase& call)
-{
-  if(isGcCollectionEnd(call.getCalledFunction()) || isGcRootBorrow(call))
-    return true;
-  for(const User* user : call.users())
-  {
-    auto* end = dyn_cast<CallBase>(user);
-    if(end != nullptr && isGcCollectionEnd(end->getCalledFunction()) &&
-      end->arg_size() > 0 && end->getArgOperand(0) == &call)
-      return true;
-  }
-  return false;
-}
-
-// Whether `call` passes the C library clause of the call rule.
-static bool is_library_call(const CallBase& call,
-  const TargetLibraryInfo& library)
-{
-  LibFunc function;
-  return library.getLibFunc(call, function) && library.has(function) &&
-    call.getMemoryEffects().onlyAccessesInaccessibleOrArgMem();
-}
-
 // Whether each call in `loop`, its subloops included, passes the call rule.
 static bool calls_only_non_allocating(const Loop& loop,
   const TargetLibraryInfo& library)
@@ -80,16 +56,7 @@ static bool calls_only_non_allocating(const Loop& loop,
     for(const Instruction& inst : *block)
     {
       auto* call = dyn_cast<CallBase>(&inst);
-      if(call == nullptr)
-        continue;
-      const Function* callee = call->getCalledFunction();
-      if(isAllocationFunction(callee))
-        return false;
-      if(is_poll_call(*call))
-        continue;
-      if(callee == nullptr ||
-        !(callee->isIntrinsic() || callee->hasFnAttribute(PONY_ATTR_NOALLOC) ||
-          call->onlyReadsMemory() || is_library_call(*call, library)))
+      if(call != nullptr && !passesCallRule(*call, library))
         return false;
     }
   }
@@ -359,38 +326,12 @@ UnswitchPolledLoops::UnswitchPolledLoops()
 // heap test inside a call to ponyint_gc_poll can't be unswitched on.
 //
 // A copy of a loop that allocates would never collect: an allocation writes the
-// actor's heap.used, which the heap test reads. So only a loop in which no call
-// can allocate gets a copy. The call rule rejects a call to an allocation
-// function (isAllocationFunction in gc_calls.h), whatever its attributes say.
-// An allocation function that LLVM inlines before the pass leaves in the loop
-// a write to heap.used or a call to a runtime function that allocates. The
-// write keeps SimpleLoopUnswitch from making the copy, and the call fails the
-// rule. The rule accepts any other call in the loop, subloops included, only
-// when it is one of these.
-//
-// - One of the poll's own calls: an ending call, a borrow of a root, or the
-//   call whose result is the first argument of an ending call.
-// - A call to an intrinsic.
-// - A call to a function with the pony.noalloc attribute. NoAllocCheck fails
-//   the link when such a function can allocate.
-// - A direct call that only reads memory. A declaration's memory attributes
-//   come from ponyc or from LLVM's knowledge of C library functions, and LLVM
-//   infers the attributes of a function with a body from the calls and the
-//   memory accesses in it. So this clause relies on ponyc never marking a
-//   function that can allocate as read-only (codegen_set_runtime_attrs in
-//   src/libponyc/codegen/codegen.c). A function that calls an allocation
-//   function marked read-only could also look read-only. An indirect call
-//   fails the rule whatever its attributes say, because its callee isn't
-//   known. So does an inline asm call other than a borrow, such as the one
-//   that DoNotOptimise emits.
-// - A call to a C library function that TargetLibraryInfo knows and that is
-//   available on the target, when the call accesses only its arguments' memory
-//   and inaccessible memory. A C library function can allocate on a Pony heap
-//   only through a call back into Pony code. A function that calls back, such
-//   as qsort, can access other memory, so the clause excludes it. The pass
-//   reads the memory that a call accesses from the call's memory attributes.
-//   LLVM infers them for known library functions, and ponyc gives FFI
-//   declarations none.
+// actor's heap.used, which the heap test reads. So a loop gets a copy only if
+// each call in it, subloops included, passes the call rule (passesCallRule in
+// gc_calls.h). An allocation function that LLVM inlines before the pass leaves
+// in the loop a write to heap.used or a call to a runtime function that
+// allocates. The write keeps SimpleLoopUnswitch from making the copy, and the
+// call fails the rule.
 //
 // Before the group runs, the pass tags each loop that polls and passes the call
 // rule. When it tags no loop, the group doesn't run. In the group,

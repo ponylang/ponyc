@@ -7,6 +7,7 @@
 #include <optional>
 
 #include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/AttributeMask.h>
 #include <llvm/IR/IRBuilder.h>
@@ -62,6 +63,40 @@ bool isAllocationFunction(const Function* callee)
       return true;
   }
   return false;
+}
+
+// Whether `call` passes the C library clause of the call rule.
+static bool is_library_call(const CallBase& call,
+  const TargetLibraryInfo& library)
+{
+  LibFunc function;
+  return library.getLibFunc(call, function) && library.has(function) &&
+    call.getMemoryEffects().onlyAccessesInaccessibleOrArgMem();
+}
+
+bool beginsGcCollection(const CallBase& call)
+{
+  for(const User* user : call.users())
+  {
+    auto* end = dyn_cast<CallBase>(user);
+    if(end != nullptr && isGcCollectionEnd(end->getCalledFunction()) &&
+      end->arg_size() > 0 && end->getArgOperand(0) == &call)
+      return true;
+  }
+  return false;
+}
+
+bool passesCallRule(const CallBase& call, const TargetLibraryInfo& library)
+{
+  const Function* callee = call.getCalledFunction();
+  if(isAllocationFunction(callee))
+    return false;
+  if(isGcCollectionEnd(callee) || isGcRootBorrow(call) ||
+    beginsGcCollection(call))
+    return true;
+  return callee != nullptr &&
+    (callee->isIntrinsic() || callee->hasFnAttribute(PONY_ATTR_NOALLOC) ||
+      call.onlyReadsMemory() || is_library_call(call, library));
 }
 
 // Whether an instruction in `f` that writes to `address` can write state that a

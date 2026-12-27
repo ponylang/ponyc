@@ -154,6 +154,13 @@ if(PONY_RUNTIME_BITCODE)
     file(GENERATE OUTPUT "${_ll_stamp}"
         CONTENT "${CMAKE_C_COMPILER}\n${_ll_target}\n${_c_flags}\n${PONY_RUNTIME_DEFINES}\n$<JOIN:$<TARGET_PROPERTY:libponyrt,COMPILE_DEFINITIONS>,;>\n")
 
+    # RemoveCoveredPolls (src/libponylto/remove_covered_polls.cc) knows a store
+    # that can change heap.used or heap.next_gc by its TBAA tag. Clang leaves
+    # those tags out with -fno-strict-aliasing. That can be in CMAKE_C_FLAGS,
+    # and it is the default of OpenBSD's clang. So this flag comes after the
+    # others.
+    list(APPEND _c_flags -fstrict-aliasing)
+
     # The bitcode is built with libponyrt's compile definitions, so it matches
     # the static runtime in either configuration: programs compiled by a debug
     # ponyc keep the runtime's asserts. Unlike the static debug runtime, it
