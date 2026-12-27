@@ -744,6 +744,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid code rejected in an `iftype` when a constraint names the tested type parameter ([PR #9072](https://github.com/ponylang/ponyc/pull/9072))
 - Fix wrong capabilities for viewpoints ([PR #9079](https://github.com/ponylang/ponyc/pull/9079))
 - Fix recursive type aliases losing a viewpoint on themselves ([PR #9088](https://github.com/ponylang/ponyc/pull/9088))
+- Fix slow compiles when a type parameter's constraint repeats a type ([PR #9091](https://github.com/ponylang/ponyc/pull/9091))
 
 ### Added
 
