@@ -67,6 +67,7 @@ enum
   // On a TK_TYPE, the bit is AST_FLAG_FOLDS_AS_VALUE.
   // On the capability of a TK_TYPEPARAMREF, the bit is AST_FLAG_WRITTEN_CAP.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_DECLARED_TARGET.
+  // On a TK_PARAM, the bit is AST_FLAG_TYPES_DIFFER.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -119,6 +120,11 @@ enum
   // type wasn't valid, so it fell back to its declared target. Set through
   // iftype_mark_declared_target.
   AST_FLAG_IFTYPE_DECLARED_TARGET = AST_FLAG_IMPORT,
+
+  // The members of a union have methods that take different types for this
+  // parameter of their joined signature (see call_context_param).
+  AST_FLAG_TYPES_DIFFER = AST_FLAG_IMPORT,
+
   // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
   AST_FLAG_MAY_BREAK    = 0x800000,

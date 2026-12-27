@@ -565,7 +565,8 @@ static void add_unmatched(pass_opt_t* opt, ast_t* result, astlist_t* types,
 // NULL if two of those have no valid one, such as Array[I1] and Array[I2] in
 // (Array[I1] | Array[I2]) and (Array[I1] | None), even if the other members
 // include them. For parameters, such members don't count if the others make up
-// the whole type (#9018).
+// the whole type. That's enough to check an argument that has a type. One that
+// takes its type from the parameter uses type_intersect_all.
 static ast_t* intersect_unions(pass_opt_t* opt, bool is_param, ast_t* a,
   ast_t* b)
 {
@@ -746,16 +747,17 @@ bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt)
   return fewer;
 }
 
-// Whether `a` stands for `b` too in an intersection. For the parameter of an eq
-// method, so does one that takes fewer arguments, and equivalent types count as
-// one.
-static bool stands_for(ast_t* a, ast_t* b, bool is_eq_param, pass_opt_t* opt)
+// Whether `a` stands for `b` too in an intersection. For parameters, so does
+// one that takes fewer arguments. For those of eq methods, equivalent types
+// count as one.
+static bool stands_for(ast_t* a, ast_t* b, isect_use_t use, pass_opt_t* opt)
 {
   if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, opt))
     return true;
 
-  if(is_eq_param)
-    return takes_fewer(a, b, opt) || types_are_equivalent(a, b, opt);
+  if(use != ISECT_OF_RESULTS)
+    return takes_fewer(a, b, opt) || ((use == ISECT_OF_EQ_PARAMS) ?
+      types_are_equivalent(a, b, opt) : guard_types_merge(a, b, opt));
 
   return is_subtype_exact_dontcare(a, b, opt) &&
     (!is_subtype_exact_dontcare(b, a, opt) || guard_types_merge(a, b, opt));
@@ -826,26 +828,60 @@ static bool caps_exclude(ast_t* a, ast_t* b)
     cap_glb(&cap, &eph, other, TK_NONE) && (eph != TK_NONE);
 }
 
+// The type of the values that have both `a` and `b`, if one of them is a
+// concrete type and the other one an interface or a trait that it provides,
+// with another capability. For a Seq[U8] ref and an Array[U8] box, it's an
+// Array[U8] ref. NULL if not. The caller frees it.
+static ast_t* narrow_to_concrete(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  token_id cap = single_cap(a);
+  token_id other = single_cap(b);
+  token_id eph = TK_NONE;
+
+  if((cap == TK_NONE) || (other == TK_NONE) || (ast_id(a) != TK_NOMINAL) ||
+    (ast_id(b) != TK_NOMINAL) || (is_concrete(a) == is_concrete(b)) ||
+    !cap_glb(&cap, &eph, other, TK_NONE) || (eph != TK_NONE))
+    return NULL;
+
+  ast_t* narrow = ast_dup(is_concrete(a) ? a : b);
+  ast_setid(ast_childidx(narrow, 3), cap);
+
+  if(is_subtype(narrow, a, NULL, opt) && is_subtype(narrow, b, NULL, opt))
+    return narrow;
+
+  ast_free_unattached(narrow);
+  return NULL;
+}
+
 // Adds `type` to `branch`, an intersection. Leaves out a type that another one
 // stands for. Returns false if no value is in the branch. For a result, that
 // doesn't count if it's only because of capabilities.
-static bool add_to_branch(ast_t* branch, ast_t* type, bool is_eq_param,
+static bool add_to_branch(ast_t* branch, ast_t* type, isect_use_t use,
   pass_opt_t* opt)
 {
   ast_t* child = ast_child(branch);
+  ast_t* narrow = NULL;
 
   while(child != NULL)
   {
     ast_t* next = ast_sibling(child);
 
-    if(stands_for(child, type, is_eq_param, opt))
+    if(stands_for(child, type, use, opt))
       return true;
 
-    if(stands_for(type, child, is_eq_param, opt))
+    if(stands_for(type, child, use, opt))
       ast_remove(child);
+    else if((use == ISECT_OF_PARAMS) &&
+      ((narrow = narrow_to_concrete(child, type, opt)) != NULL))
+    {
+      ast_remove(child);
+      bool added = add_to_branch(branch, narrow, use, opt);
+      ast_free_unattached(narrow);
+      return added;
+    }
     else if(!types_are_equivalent(child, type, opt) &&
       ((could_overlap(child, type, opt) == OVERLAP_NO) ||
-      (is_eq_param && caps_exclude(child, type))))
+      ((use != ISECT_OF_RESULTS) && caps_exclude(child, type))))
       return false;
 
     child = next;
@@ -875,12 +911,12 @@ static bool branch_has_types(ast_t* b, ast_t* a)
 // Adds each branch that `branch` gives with a member of `members` to `added`,
 // which has `*count` of them. Returns false if there are too many.
 static bool split_branch(ast_t* branch, astlist_t* members, ast_t** added,
-  size_t* count, bool is_eq_param, pass_opt_t* opt)
+  size_t* count, isect_use_t use, pass_opt_t* opt)
 {
   for(astlist_t* m = members; m != NULL; m = astlist_next(m))
   {
     ast_t* one = ast_dup(branch);
-    bool keep = add_to_branch(one, astlist_data(m), is_eq_param, opt);
+    bool keep = add_to_branch(one, astlist_data(m), use, opt);
 
     for(size_t j = 0; keep && (j < *count); j++)
       keep = !branch_has_types(added[j], one) ||
@@ -919,12 +955,12 @@ typedef enum isect_t
   ISECT_CONFLICT
 } isect_t;
 
-static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+static isect_t intersect_types(pass_opt_t* opt, isect_use_t use, ast_t** types,
   size_t count, ast_t** result);
 
 // Sets `*result` to the intersection of the `count` tuples in `tuples`: that of
 // the elements at each position.
-static isect_t intersect_tuples(pass_opt_t* opt, bool is_eq_param,
+static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
   ast_t** tuples, size_t count, ast_t** result)
 {
   *result = NULL;
@@ -948,7 +984,7 @@ static isect_t intersect_tuples(pass_opt_t* opt, bool is_eq_param,
       elems[t] = ast_childidx(tuples[t], i);
 
     ast_t* elem;
-    isect_t r = intersect_types(opt, is_eq_param, elems, count, &elem);
+    isect_t r = intersect_types(opt, use, elems, count, &elem);
 
     if(r == ISECT_TYPE)
       ast_append(tuple, elem);
@@ -969,7 +1005,7 @@ static isect_t intersect_tuples(pass_opt_t* opt, bool is_eq_param,
 // If `branch` has several tuples, replaces them with their intersection. That
 // goes before the other types: a tuple can have an element that isn't an Any
 // val, while the intersection of all tuples is one.
-static isect_t intersect_tuples_of_branch(pass_opt_t* opt, bool is_eq_param,
+static isect_t intersect_tuples_of_branch(pass_opt_t* opt, isect_use_t use,
   ast_t* branch)
 {
   size_t size = ast_childcount(branch) * sizeof(ast_t*);
@@ -987,14 +1023,14 @@ static isect_t intersect_tuples_of_branch(pass_opt_t* opt, bool is_eq_param,
   if(count > 1)
   {
     ast_t* tuple;
-    found = intersect_tuples(opt, is_eq_param, tuples, count, &tuple);
+    found = intersect_tuples(opt, use, tuples, count, &tuple);
 
     if(found == ISECT_TYPE)
     {
       for(size_t t = 0; t < count; t++)
         ast_remove(tuples[t]);
 
-      if(!add_to_branch(branch, tuple, is_eq_param, opt))
+      if(!add_to_branch(branch, tuple, use, opt))
         found = ISECT_NO_VALUE;
 
       ast_free_unattached(tuple);
@@ -1005,15 +1041,39 @@ static isect_t intersect_tuples_of_branch(pass_opt_t* opt, bool is_eq_param,
   return found;
 }
 
+// Gives the interfaces and traits in `branch` the capability of a value that has
+// all of them. For an I1 val and an I2 box, that's val. An intersection can't
+// have members with different capabilities. This does nothing if `branch` has
+// other types.
+static void narrow_abstract_caps(ast_t* branch)
+{
+  token_id cap = TK_TAG;
+  token_id eph = TK_NONE;
+
+  for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
+  {
+    if((ast_id(c) != TK_NOMINAL) || is_concrete(c) ||
+      (single_cap(c) == TK_NONE) ||
+      !cap_glb(&cap, &eph, single_cap(c), TK_NONE) || (eph != TK_NONE))
+      return;
+  }
+
+  for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
+    ast_setid(ast_childidx(c, 3), cap);
+}
+
 // Sets `*result` to the intersection of the types in `branch`.
-static isect_t intersect_branch(pass_opt_t* opt, bool is_eq_param,
+static isect_t intersect_branch(pass_opt_t* opt, isect_use_t use,
   ast_t* branch, ast_t** result)
 {
   *result = NULL;
-  isect_t found = intersect_tuples_of_branch(opt, is_eq_param, branch);
+  isect_t found = intersect_tuples_of_branch(opt, use, branch);
 
   if(found != ISECT_TYPE)
     return found;
+
+  if(use == ISECT_OF_PARAMS)
+    narrow_abstract_caps(branch);
 
   ast_t* joined = ast_dup(ast_child(branch));
 
@@ -1135,7 +1195,7 @@ static void split_members(ast_t* type, astlist_t** members, astlist_t** owned)
 
 // Splits `whole`, an intersection, into branches, and sets `*result` to the
 // union of the types that they give.
-static isect_t intersect_branches(pass_opt_t* opt, bool is_eq_param,
+static isect_t intersect_branches(pass_opt_t* opt, isect_use_t use,
   ast_t* whole, ast_t** result)
 {
   size_t type_count = ast_childcount(whole);
@@ -1175,7 +1235,7 @@ static isect_t intersect_branches(pass_opt_t* opt, bool is_eq_param,
     size_t added = 0;
 
     for(size_t j = 0; ok && (j < left); j++)
-      ok = split_branch(from[j], types[i].members, to, &added, is_eq_param,
+      ok = split_branch(from[j], types[i].members, to, &added, use,
         opt);
 
     free_branches(from, left);
@@ -1190,7 +1250,7 @@ static isect_t intersect_branches(pass_opt_t* opt, bool is_eq_param,
   for(size_t j = 0; ok && (j < left); j++)
   {
     ast_t* one;
-    isect_t r = intersect_branch(opt, is_eq_param, from[j], &one);
+    isect_t r = intersect_branch(opt, use, from[j], &one);
 
     if(r == ISECT_TYPE)
     {
@@ -1242,7 +1302,7 @@ static isect_t intersect_branches(pass_opt_t* opt, bool is_eq_param,
 }
 
 // Sets `*result` to the intersection of the `count` types in `types`.
-static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+static isect_t intersect_types(pass_opt_t* opt, isect_use_t use, ast_t** types,
   size_t count, ast_t** result)
 {
   *result = NULL;
@@ -1259,9 +1319,9 @@ static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
     {
       ast_t* next = ast_sibling(child);
 
-      if(stands_for(child, types[i], is_eq_param, opt))
+      if(stands_for(child, types[i], use, opt))
         add = false;
-      else if(stands_for(types[i], child, is_eq_param, opt))
+      else if(stands_for(types[i], child, use, opt))
         ast_remove(child);
 
       child = next;
@@ -1276,7 +1336,7 @@ static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
   if(ast_childcount(whole) == 1)
     *result = ast_dup(ast_child(whole));
   else
-    found = intersect_branches(opt, is_eq_param, whole, result);
+    found = intersect_branches(opt, use, whole, result);
 
   ast_free_unattached(whole);
 
@@ -1288,11 +1348,11 @@ static isect_t intersect_types(pass_opt_t* opt, bool is_eq_param, ast_t** types,
   return found;
 }
 
-ast_t* type_intersect_all(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+ast_t* type_intersect_all(pass_opt_t* opt, isect_use_t use, ast_t** types,
   size_t count)
 {
   ast_t* result;
-  intersect_types(opt, is_eq_param, types, count, &result);
+  intersect_types(opt, use, types, count, &result);
   return result;
 }
 

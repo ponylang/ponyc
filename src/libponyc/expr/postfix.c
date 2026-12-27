@@ -3,6 +3,7 @@
 #include "literal.h"
 #include "call.h"
 #include "infer.h"
+#include "lambda.h"
 #include "../ast/id.h"
 #include "../pkg/package.h"
 #include "../pass/expr.h"
@@ -279,6 +280,43 @@ static bool takes_lambda_types(ast_t* arg)
   return false;
 }
 
+void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
+  ast_t* type, deferred_reification_t* method, size_t index)
+{
+  const char* name = ast_name(id);
+  const char* advice;
+
+  switch(ast_id(arg))
+  {
+    case TK_ARRAY:
+      advice = "write the type of the elements, as in [as T: ...], or give the "
+        "receiver one of the types first";
+      break;
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      advice = ast_has_annotation(arg, PARTIAL_APP_ANNOTATION, opt->strtab) ?
+        "assign the partial application to a variable with a type first, or "
+        "give the receiver one of the types first" :
+        "write all types and capabilities of the lambda, or give the receiver "
+        "one of the types first";
+      break;
+
+    default:
+      advice = "give the argument a type of its own, or give the receiver one "
+        "of the types first";
+  }
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, arg, "can't get a type for this argument from the "
+    "'%s' methods of %s: they take types for parameter " __zu " that can't be "
+    "combined into one type", name, ast_print_type(type, opt->strtab),
+    index + 1);
+  add_joined_info(opt, &frame, method, &index);
+  ast_error_frame(&frame, arg, "%s", advice);
+  errorframe_report(&frame, opt->check.errors);
+}
+
 bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   deferred_reification_t* method, ast_t* r_method)
 {
@@ -298,7 +336,8 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
     if(deferred_reify_param_conflict(method, index, opt) == TK_NONE)
       return true;
 
-    ast_t* needed = deferred_reify_eq_param_type(method, index, opt);
+    ast_t* needed = deferred_reify_needed_param(method, index,
+      ISECT_OF_EQ_PARAMS, opt);
 
     if(needed != NULL)
     {
@@ -410,12 +449,15 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
         (ast_id(ast_child(method->ast)) != TK_AT))
         advice = "pass an argument for this parameter, or give the receiver "
           "one of the types first";
-    } else if((conflict == TK_UNIONTYPE) && takes_lambda_types(arg)) {
+    } else if(conflict == TK_UNIONTYPE) {
+      // An argument with a type of its own is checked against what each member
+      // takes (arg_fits_param). One without gets a type from
+      // call_context_param, unless it can rule out members.
+      if(settled || !deferred_reify_joins_isect(method))
+        continue;
+
       advice = "write the types of the lambda's parameters, or give the "
         "receiver one of the types first";
-    } else if(conflict == TK_UNIONTYPE) {
-      // arg_fits_param checks the argument against what each member takes.
-      continue;
     }
 
     ast_error_frame(&frame, id, "can't %s '%s' of %s%s: the '%s' methods take "

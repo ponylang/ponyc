@@ -1803,8 +1803,17 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
     }
 
     ast_t* p_type = ast_childidx(param, 1);
+    ast_t* context_type = NULL;
 
-    if(!coerce_literals(&arg, p_type, opt))
+    if(is_type_literal(ast_type(arg)) && !call_context_param(opt,
+      ast_parent(lhs), param, arg, &context_type))
+      return false;
+
+    bool coerced = coerce_literals(&arg,
+      (context_type != NULL) ? context_type : p_type, opt);
+    ast_free_unattached(context_type);
+
+    if(!coerced)
       return false;
 
     if(jumps_away_no_value(opt, arg, "an argument"))
@@ -2671,6 +2680,44 @@ bool args_can_drop_members(pass_opt_t* opt, ast_t* type)
   return (opt->check.frame->recover != NULL) || receiver_may_recover(type);
 }
 
+// The method that `lhs`, a reference to a method, is for in `call`. NULL if
+// there is none. `*known` is false if it has type parameters, and `lhs` has no
+// type arguments for them. The caller frees the method.
+static deferred_reification_t* method_of_ref(pass_opt_t* opt, ast_t* call,
+  ast_t* lhs, bool* known)
+{
+  *known = false;
+  ast_t* ref = method_ref_unqualified(lhs);
+  AST_GET_CHILDREN(ref, receiver, id);
+  ast_t* r_type = ast_type(receiver);
+  ast_t* typeargs = method_ref_typeargs(lhs);
+  ast_t* effective = (ast_id(lhs) == TK_FUNAPP) ? alias(r_type, opt) :
+    method_ref_effective_receiver_type(ref, r_type, opt);
+  deferred_reification_t* method = (effective == NULL) ? NULL :
+    lookup_called(opt, call, ref, effective, ast_name(id), typeargs, false,
+      true);
+
+  if(effective != r_type)
+    ast_free_unattached(effective);
+
+  if(method == NULL)
+    return NULL;
+
+  ast_t* typeparams = ast_childidx(method->ast, 2);
+  *known = ast_id(typeparams) == TK_NONE;
+
+  // The types of the members can combine for these type arguments, and not for
+  // others.
+  if(!*known && (typeargs != NULL) &&
+    (ast_childcount(typeparams) == ast_childcount(typeargs)))
+  {
+    deferred_reify_add_method_typeparams(method, typeparams, typeargs, opt);
+    *known = true;
+  }
+
+  return method;
+}
+
 // Until the arguments have types, the signature of `lhs`, the method of `call`,
 // has the types of members that the arguments can rule out. Until the type
 // arguments are known, it has the types of members that don't accept them.
@@ -2692,29 +2739,11 @@ static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
     ((typeargs == NULL) && !args_can_drop_members(opt, r_type)))
     return true;
 
-  ast_t* effective = (ast_id(lhs) == TK_FUNAPP) ? alias(r_type, opt) :
-    method_ref_effective_receiver_type(ref, r_type, opt);
-  deferred_reification_t* method = (effective == NULL) ? NULL :
-    lookup_called(opt, call, ref, effective, ast_name(id), typeargs, false,
-      true);
-
-  if(effective != r_type)
-    ast_free_unattached(effective);
+  bool known;
+  deferred_reification_t* method = method_of_ref(opt, call, lhs, &known);
 
   if(method == NULL)
     return true;
-
-  ast_t* typeparams = ast_childidx(method->ast, 2);
-  bool known = ast_id(typeparams) == TK_NONE;
-
-  // The types of the members can combine for these type arguments, and not for
-  // others.
-  if(!known && (typeargs != NULL) &&
-    (ast_childcount(typeparams) == ast_childcount(typeargs)))
-  {
-    deferred_reify_add_method_typeparams(method, typeparams, typeargs, opt);
-    known = true;
-  }
 
   bool ok = !known || check_joined_types(opt, ref, r_type, method, true);
 
@@ -2725,11 +2754,119 @@ static bool settle_members(pass_opt_t* opt, ast_t* call, ast_t* lhs)
 
     if(typeargs != NULL)
     {
-      typeparams = ast_childidx(type, 1);
+      ast_t* typeparams = ast_childidx(type, 1);
       ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
     }
 
     ast_settype(lhs, type);
+  }
+
+  deferred_reify_free(method);
+  return ok;
+}
+
+// Whether a type that one of the methods of `method` takes for the parameter at
+// `index` depends on that method's own type parameters.
+static bool param_mentions_typeparams(deferred_reification_t* method,
+  size_t index)
+{
+  ast_t* param = ast_childidx(ast_childidx(method->ast, 3), index);
+
+  if((param != NULL) && type_mentions_typeparams(ast_childidx(param, 1),
+    ast_childidx(method->ast, 2)))
+    return true;
+
+  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
+  {
+    if(param_mentions_typeparams(o->method, index))
+      return true;
+  }
+
+  return false;
+}
+
+bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
+  ast_t** p_type)
+{
+  *p_type = NULL;
+
+  // Finding the methods can take long, so only do that when it matters.
+  if(!ast_checkflag(param, AST_FLAG_TYPES_DIFFER))
+    return true;
+
+  size_t index = ast_index(param);
+  ast_t* lhs = ast_child(call);
+  ast_t* id;
+  ast_t* r_type;
+  deferred_reification_t* method;
+  bool known;
+
+  switch(ast_id(lhs))
+  {
+    case TK_FUNREF:
+    case TK_FUNAPP:
+    case TK_FUNCHAIN:
+    case TK_BEREF:
+    case TK_BEAPP:
+    case TK_BECHAIN:
+    case TK_NEWREF:
+    case TK_NEWBEREF:
+    case TK_NEWAPP:
+    {
+      ast_t* ref = method_ref_unqualified(lhs);
+      id = ast_childidx(ref, 1);
+      r_type = ast_type(ast_child(ref));
+
+      if((r_type == NULL) || is_typecheck_error(r_type))
+        return true;
+
+      method = method_of_ref(opt, call, lhs, &known);
+
+      if(method == NULL)
+        return true;
+
+      break;
+    }
+
+    // A call on a value runs its apply method.
+    default:
+      r_type = ast_type(lhs);
+
+      if((r_type == NULL) || is_typecheck_error(r_type) ||
+        (ast_id(r_type) == TK_FUNTYPE))
+        return true;
+
+      method = lookup_call(opt, lhs, r_type, stringtab(opt->strtab, "apply"),
+        NULL, false, false);
+
+      if(method == NULL)
+        return true;
+
+      id = ast_childidx(method->ast, 1);
+      known = ast_id(ast_childidx(method->ast, 2)) == TK_NONE;
+  }
+
+  // If the type arguments aren't inferred yet, that only matters for types that
+  // depend on them.
+  known = known || !param_mentions_typeparams(method, index);
+  bool ok = true;
+
+  if(known && (method->others != NULL) &&
+    (index < ast_childcount(ast_childidx(method->ast, 3))))
+  {
+    *p_type = deferred_reify_needed_param(method, index, ISECT_OF_PARAMS, opt);
+
+    // The expression that gets the type can look up names from it.
+    if(*p_type != NULL)
+      ast_set_scope(*p_type, call);
+
+    // Arguments that aren't checked yet can still rule out members of an
+    // intersection. So there, a conflict isn't certain.
+    ok = (*p_type != NULL) || (deferred_reify_joins_isect(method) &&
+      args_can_drop_members(opt, r_type));
+
+    if(!ok)
+      report_no_context_type(opt, id, arg, r_type, method, index);
   }
 
   deferred_reify_free(method);

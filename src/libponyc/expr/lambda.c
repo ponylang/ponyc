@@ -1040,19 +1040,30 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
   bool is_partial_app =
     ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab);
-  ast_t* annotation = ast_consumeannotation(ast);
-  strip_internal_annotation(&annotation, PARTIAL_APP_ANNOTATION, opt->strtab);
 
   // Try to find an antecedent type, and find possible lambda interfaces in it.
   ast_t* antecedent_owner = NULL;
   size_t error_count = errors_get_count(opt->check.errors);
+  bool needs_context = !written_types || is_partial_app ||
+    ((ast_id(ast) == TK_LAMBDA) && ((ast_id(receiver_cap) == TK_NONE) ||
+    (ast_id(obj_cap) == TK_NONE)));
   ast_t* antecedent_type = find_antecedent_type(opt, ast, NULL,
-    &antecedent_owner);
+    needs_context ? ast : NULL, &antecedent_owner);
 
   // Searching for the antecedent reported an error, such as a default argument
   // that doesn't type-check on the method this is passed to. A parameter left
   // without a type below is then not a second error.
   bool antecedent_reported = errors_get_count(opt->check.errors) != error_count;
+
+  if(needs_context && antecedent_reported && (antecedent_type == NULL))
+  {
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return true;
+  }
+
+  // The error above needs to know that this is a partial application.
+  ast_t* annotation = ast_consumeannotation(ast);
+  strip_internal_annotation(&annotation, PARTIAL_APP_ANNOTATION, opt->strtab);
   astlist_t* possible_fun_defs = NULL;
   astlist_t* possible_obj_caps = NULL;
   if(!is_typecheck_error(antecedent_type))

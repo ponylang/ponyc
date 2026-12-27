@@ -3334,9 +3334,12 @@ bool expr_tuple(pass_opt_t* opt, ast_t* ast)
     // A tuple can't contain an expression that jumps away with no value. Check
     // every child up front: the literal short-circuit below returns before the
     // type-building loop visits later children, so an earlier literal element
-    // would otherwise hide a later jumps-away element.
+    // would otherwise hide a later jumps-away element, or one with an error.
     for(ast_t* c = child; c != NULL; c = ast_sibling(c))
     {
+      if((ast_type(c) != NULL) && (ast_id(ast_type(c)) == TK_ERRORTYPE))
+        return false;
+
       if(ast_checkflag(c, AST_FLAG_JUMPS_AWAY))
       {
         ast_error(opt->check.errors, c,

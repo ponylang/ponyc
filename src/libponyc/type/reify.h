@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "assemble.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -301,16 +302,28 @@ bool deferred_reify_result_conflict(deferred_reification_t* deferred,
   pass_opt_t* opt);
 
 /**
- * The type that a value needs for the parameter at `index` of `deferred`, an eq
- * method that a match runs. On a union, the value has to fit the parameter of
- * every member's method. On an intersection, one of them is enough. If no type
- * joins the parameter types, this is a type that a value has to fit for that:
- * one of them, or an intersection of them that treats equivalent types as one.
- * So use it only to check a value. NULL if there is no such type, or if the
- * joined method doesn't have the parameter. The caller frees it.
+ * Whether `deferred` has methods of several members of an intersection. The
+ * arguments of a call can rule out some of those, but none of a union.
  */
-ast_t* deferred_reify_eq_param_type(deferred_reification_t* deferred,
-  size_t index, pass_opt_t* opt);
+bool deferred_reify_joins_isect(deferred_reification_t* deferred);
+
+/**
+ * The type that a value needs for the parameter at `index` of `deferred`. On a
+ * union, the value has to fit the parameter of every member's method. On an
+ * intersection, one of them is enough. `use` says what the value is for:
+ *
+ * - ISECT_OF_PARAMS: an argument that gets its type from this. The parameter in
+ *   the joined signature can be another type, because an argument with a type
+ *   of its own is checked against what each member takes.
+ * - ISECT_OF_EQ_PARAMS: the operand of a match. If no type joins the parameter
+ *   types, this is one of them, or an intersection of them that treats
+ *   equivalent types as one. So use it only to check a value.
+ *
+ * NULL if there is no such type, or if the joined method doesn't have the
+ * parameter. The caller frees it.
+ */
+ast_t* deferred_reify_needed_param(deferred_reification_t* deferred,
+  size_t index, isect_use_t use, pass_opt_t* opt);
 
 /**
  * TK_NONE if there is a type that joins those that the methods of `deferred`

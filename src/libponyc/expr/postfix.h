@@ -23,8 +23,18 @@ bool expr_chain(pass_opt_t* opt, ast_t** astp);
 // can return or take types that no type joins. Without `settled`, `method` can
 // have types from members that turn out not to count for the call that `ast` is
 // in. Then this only checks what the arguments need to get their types.
+// call_context_param checks an argument that takes its type from a union's
+// methods.
 bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
   deferred_reification_t* method, bool settled);
+
+/**
+ * Reports that `arg`, an argument that takes its type from the parameter at
+ * `index` of `method`, can't get one, because the methods of the members of
+ * `type` take types that don't combine. `id` has the name of the method.
+ */
+void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
+  ast_t* type, deferred_reification_t* method, size_t index);
 
 // Whether a match can use the `eq` methods of `type`, a union or an
 // intersection, that `method` is joined from. Reports an error if no type joins

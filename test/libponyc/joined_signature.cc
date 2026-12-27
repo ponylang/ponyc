@@ -17,6 +17,9 @@ static const char* const disagree = "can't pass 'w' by name, the 'area' "
   "methods of";
 static const char* const no_type = "return types that can't be combined into "
   "one type";
+// An argument that takes its type from the parameter can't get one.
+static const char* const no_context = "can't get a type for this argument";
+
 static const char* const no_call = "with this argument: the 'f' methods take "
   "types for parameter 1 that can't be combined into one type";
 
@@ -245,16 +248,18 @@ TEST_F(JoinedSignatureTest, LambdaArgumentCantGetTypesThatCantBeCombined)
   };
 
   for(const auto& c : cases)
-    DO(check_members("", c.method, c.body, no_call, "|"));
+    DO(check_members("", c.method, c.body, no_context, "|"));
 
   DO(check_members("", "fun f(n: U8, t: Array[{($T): U8} val]): U8",
     "x.f(where n = 1, t = [{(t) => t.area(1, 2) }])",
     "types for parameter 2 that can't be combined into one type", "|"));
   DO(check_members("", cases[3].method, cases[3].body, no_call, "&"));
 
-  // The argument has all types.
-  DO(check_members("", cases[0].method, "x.f([{(t: W): U8 => 1 }])", NULL,
-    "|"));
+  // The array and the lambda have all their types. Then only the lambda does.
+  DO(check_members("", cases[0].method,
+    "x.f([as {(W): U8} val: {box(t: W): U8 => 1 } val])", NULL, "|"));
+  DO(check_members("", cases[0].method, "x.f([{(t: W): U8 => 1 }])",
+    no_context, "|"));
   DO(check_members("", cases[3].method, "x.f(@{(t: W): U8 => 1 })", NULL,
     "|"));
 
@@ -264,6 +269,293 @@ TEST_F(JoinedSignatureTest, LambdaArgumentCantGetTypesThatCantBeCombined)
     "let l: ({((U8, S[W])): U8} val | {((U8, S[H])): U8} val) = {(t) => 1 }",
     "a lambda parameter must specify a type or be inferable from context",
     "|"));
+}
+
+// An argument that takes its type from the parameters of a union's methods
+// needs a type that is valid for all of them.
+TEST_F(JoinedSignatureTest, ArgumentTakesItsTypeFromAllMembersOfAUnion)
+{
+  const std::string decls =
+    "struct S[X: Any val]\n"
+    "  new create() => None\n"
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "class C\n"
+    "  fun i1() => None\n"
+    "class val K\n"
+    "  new val create() => None\n"
+    "  fun num(n: U8): U8 => n\n"
+    "  fun run(w: W): U8 => 1\n";
+
+  static const struct { const char* a; const char* b; const char* arg;
+    const char* error; } cases[] =
+  {
+    {"Array[S[W]] val", "Array[S[H]] val", "[]", no_context},
+    {"Array[S[W]] val", "Array[S[H]] val", "(0; [])", no_context},
+    {"Array[S[W]] val", "Array[S[H]] val", "if true then [] else [] end",
+      no_context},
+    {"Array[S[W]] val", "Array[S[H]] val", "recover [] end", no_context},
+    {"Array[W] val", "Array[H] val", "[P]", no_context},
+    {"Array[U8] ref", "Array[U8] val", "[1; 2]", no_context},
+    {"Array[{(W): U8} val] val", "Array[{(H): U8} val] val",
+      "[{(w: W): U8 => 1}]", no_context},
+    // The conflict is in another part of the union.
+    {"(U8 | Array[W] val)", "(U8 | Array[H] val)", "1", no_context},
+    {"(U8 | Array[W] val)", "(U8 | Array[H] val)", "(-1) + 3", no_context},
+    {"({(U8): U8} val | Array[W] val)", "({(U8): U8} val | Array[H] val)",
+      "{(n) => n}", no_context},
+    {"({(U8): U8} val | Array[W] val)", "({(U8): U8} val | Array[H] val)",
+      "K~num()", no_context},
+    {"(Array[W] | Array[H])", "Array[W]", "[]", no_context},
+    // These have a type of their own.
+    {"Array[W] val", "Array[H] val", "[as W: P]", NULL},
+    {"Array[W] val", "Array[H] val", "recover val Array[W] end", NULL},
+    {"(U8 | Array[W] val)", "(U8 | Array[H] val)", "U8(1)", NULL},
+    {"(U8 | Array[W] val)", "(U8 | Array[H] val)", "1 + U8(2)", NULL},
+    {"Array[U8] ref", "Array[U8] val", "recover Array[U8] end", NULL},
+    {"({(U8): U8} val | Array[W] val)", "({(U8): U8} val | Array[H] val)",
+      "{box(n: U8): U8 => n} val", NULL},
+    // The types join.
+    {"{(W): U8} val", "{(H): U8} val", "{(w: W): U8 => 1}", NULL},
+    {"{(W): U8} val", "{(H): U8} val", "K~run()", NULL},
+    // An Array[U8] ref is both.
+    {"Seq[U8] ref", "Array[U8] box", "[1; 2]", NULL},
+    {"(Seq[U8] ref | None)", "(Array[U8] box | U8)", "[]", NULL},
+    // A value that is both types of a branch has the narrower capability.
+    {"({(U8): U8} val | Seq[U8] box)", "({(U8): U8} val | Array[U8] tag)",
+      "[1]", NULL},
+    {"({(U8): U8} val | I1 box)", "({(U8): U8} val | None)", "{(n) => n}",
+      NULL},
+    {"({(U8): U8} val | I1 box)", "({(U8): U8} val | I2 box)", "{(n) => n}",
+      NULL},
+    {"({(U8): U8} val | I1 box)", "({(U8): U8} val | C tag)", "K~num()", NULL},
+    // No value is in the other branch.
+    {"(U8 | C ref)", "(U8 | C val)", "1", NULL},
+    {"(Array[U8] val | C ref)", "(Array[U8] val | C val)", "[1; 2]", NULL},
+    {"({(U8): U8} val | C ref)", "({(U8): U8} val | C val)", "K~num()", NULL},
+    {"({(U8): U8} val | C ref)", "({(U8): U8} val | C val)", "{(n) => n}",
+      NULL},
+    {"({(U8): U8} val | (C ref, U8))", "({(U8): U8} val | (C val, U8))",
+      "{(n) => n}", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string all = decls +
+      "interface val A\n"
+      "  fun f(p: " + c.a + ")\n"
+      "  fun g(n: U8, p: " + c.a + ")\n"
+      "  fun apply(p: " + c.a + ")\n"
+      "  fun a()\n"
+      "interface val B\n"
+      "  fun f(p: " + c.b + ")\n"
+      "  fun g(n: U8, p: " + c.b + ")\n"
+      "  fun apply(p: " + c.b + ")\n"
+      "  fun b()\n";
+
+    for(const char* call : {"x.f($)", "x.g(where p = $, n = 1)", "x($)",
+      "x~g(1, $)"})
+    {
+      // A partial application on a union can't store a recovered array.
+      if((c.error == NULL) && (strstr(call, "~") != NULL) &&
+        (strstr(c.arg, "[") != NULL))
+        continue;
+
+      DO(check_types(all, {"(A | B)", "(B | A)"},
+        with(call, "$", c.arg).c_str(), c.error));
+    }
+  }
+}
+
+// The type arguments of a call can be inferred from the arguments. That doesn't
+// change which types the other arguments can get.
+TEST_F(JoinedSignatureTest, ArgumentOfAGenericMethodTakesItsTypeFromAllMembers)
+{
+  static const struct { const char* a; const char* b; const char* arg;
+    const char* error; } cases[] =
+  {
+    {"Array[{(W): U8} val] val", "Array[{(H): U8} val] val",
+      "[{(t) => t.area(where w = 1, h = 2)}]", no_context},
+    {"Array[S[W]] val", "Array[S[H]] val", "[]", no_context},
+    {"({(U8): U8} val | Array[W] val)", "({(U8): U8} val | Array[H] val)",
+      "{(n) => n}", no_context},
+    {"({(U8): U8} val | Array[W] val)", "({(U8): U8} val | Array[H] val)",
+      "K~num()", no_context},
+    {"(U8 | Array[W] val)", "(U8 | Array[H] val)", "1", no_context},
+    // The types are the same if X is a U8.
+    {"({(U8): U8} val | Array[X] val)", "({(U8): U8} val | Array[U8] val)",
+      "{(n) => n}", NULL},
+    {"({(U8): U8} val | C ref)", "({(U8): U8} val | C val)", "{(n) => n}",
+      NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(
+      "struct S[X: Any val]\n"
+      "  new create() => None\n"
+      "class C\n"
+      "class val K\n"
+      "  new val create() => None\n"
+      "  fun num(n: U8): U8 => n\n"
+      "interface val A\n"
+      "  fun f[X: Any val](q: X, p: ") + c.a + ")\n"
+      "  fun a()\n"
+      "interface val B\n"
+      "  fun f[X: Any val](q: X, p: " + c.b + ")\n"
+      "  fun b()\n";
+
+    for(const char* call : {"x.f(U8(1), $)", "x.f[U8](1, $)",
+      "x.f(where p = $, q = U8(1))"})
+      DO(check_types(decls, {"(A | B)", "(B | A)"},
+        with(call, "$", c.arg).c_str(), c.error));
+  }
+}
+
+// The parts of these arguments that get no type don't give more errors.
+TEST_F(JoinedSignatureTest, ArgumentWithoutATypeGivesOneError)
+{
+  static const struct { const char* a; const char* b; const char* body;
+    const char* advice; } cases[] =
+  {
+    {"(U8, Array[W] val)", "(U8, Array[H] val)", "x.f((1, []))",
+      "write the type of the elements"},
+    {"Array[W] val", "Array[H] val", "x.f([P])",
+      "write the type of the elements"},
+    {"{()} ref", "{()} val", "x.f({() => None})",
+      "write all types and capabilities of the lambda"},
+    {"({(U8): U8} val | Array[W])", "({(U8): U8} val | Array[H])",
+      "x.f(K~num())", "assign the partial application to a variable"},
+    {"(U8 | Array[W])", "(U8 | Array[H])", "x.f(1)",
+      "give the argument a type of its own"},
+    {"Array[W] val", "Array[H] val", "x.>f([])",
+      "write the type of the elements"},
+    {"Array[W] val", "Array[H] val", "x(0) = []",
+      "write the type of the elements"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* type : {"(A | B)", "(B | A)"})
+    {
+      std::string src = std::string(prelude) +
+        "class val K\n"
+        "  new val create() => None\n"
+        "  fun num(n: U8): U8 => n\n"
+        "interface val A\n"
+        "  fun f(p: " + c.a + ")\n"
+        "  fun update(i: U8, value: " + c.a + ")\n"
+        "  fun a()\n"
+        "interface val B\n"
+        "  fun f(p: " + c.b + ")\n"
+        "  fun update(i: U8, value: " + c.b + ")\n"
+        "  fun b()\n"
+        "primitive Q\n"
+        "  fun q(x: " + type + ") =>\n"
+        "    " + c.body + "\n";
+      DO(check(src, no_context));
+      ASSERT_EQ((size_t)1, errors_get_count(opt.check.errors)) << src;
+      bool found = false;
+
+      for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+        e = e->frame)
+        found = found || (strstr(e->msg, c.advice) != NULL);
+
+      ASSERT_TRUE(found) << src;
+    }
+  }
+}
+
+// The type for an array has to be one that `Array` can be looked up from.
+TEST_F(JoinedSignatureTest, ArrayGetsAnInterfaceFromAllMembers)
+{
+  const char* decls =
+    "interface val A\n"
+    "  fun f(p: (Seq[U8] ref | None))\n"
+    "  fun g(p: (Seq[{(U8): U8} val] ref | None))\n"
+    "  fun a()\n"
+    "interface val B\n"
+    "  fun f(p: (Seq[U8] ref | U8))\n"
+    "  fun g(p: (Seq[{(U8): U8} val] ref | String))\n"
+    "  fun b()\n";
+
+  for(const char* body : {"x.f([1; 2])", "x.f([])", "x.f([U8(1)])",
+    "x.g([{(n) => n}])"})
+    DO(check_types(decls, {"(A | B)", "(B | A)"}, body, NULL));
+}
+
+// Two of these types can conflict in a part that the third one doesn't have.
+TEST_F(JoinedSignatureTest, ThirdMemberDecidesTheTypeOfAnArgument)
+{
+  const char* decls =
+    "interface val A\n"
+    "  fun f(p: ({(U8): U8} val | Array[W] val))\n"
+    "  fun a()\n"
+    "interface val B\n"
+    "  fun f(p: ({(U8): U8} val | Array[H] val))\n"
+    "  fun b()\n"
+    "interface val D\n"
+    "  fun f(p: ({(U8): U8} val | None))\n"
+    "  fun d()\n";
+
+  DO(check_types(decls, {"(A | B | D)", "(A | D | B)", "(B | A | D)",
+    "(B | D | A)", "(D | A | B)", "(D | B | A)"}, "x.f({(n) => n})", NULL));
+}
+
+// The first two types have an intersection that is enough for the third one.
+// But no member alone takes less than the third one, so all three count.
+TEST_F(JoinedSignatureTest, ThirdMemberAddsAConflictForAnArgument)
+{
+  static const struct { const char* a; const char* b; const char* d;
+    const char* arg; } cases[] =
+  {
+    {"(Array[H] val | None)", "(Array[H] val | U8)", "(Array[W] val | U16)",
+      "[]"},
+    {"(Array[H] val | None)", "(Array[H] val | U8)", "(Array[W] val | U16)",
+      "[P]"},
+    {"((U8, Array[H] val) | (U8, W))", "(Array[H] val | (U8, Array[H] val))",
+      "((U8, Array[W] val) | U16)", "(1, [])"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(
+      "interface val A\n"
+      "  fun f(p: ") + c.a + ")\n  fun a()\n"
+      "interface val B\n"
+      "  fun f(p: " + c.b + ")\n  fun b()\n"
+      "interface val D\n"
+      "  fun f(p: " + c.d + ")\n  fun d()\n";
+    DO(check_types(decls, {"(A | B | D)", "(A | D | B)", "(B | A | D)",
+      "(B | D | A)", "(D | A | B)", "(D | B | A)"},
+      with("x.f($)", "$", c.arg).c_str(), no_context));
+  }
+}
+
+// The union can be the constraint of a type parameter, or have an intersection
+// as a member.
+TEST_F(JoinedSignatureTest, ArgumentOnATypeThatLeadsToAUnion)
+{
+  const std::string decls =
+    "interface val A\n"
+    "  fun f(p: Array[W] val)\n"
+    "  fun a()\n"
+    "interface val B\n"
+    "  fun f(p: Array[H] val)\n"
+    "  fun b()\n"
+    "interface val D\n"
+    "  fun f(p: Array[W] val)\n"
+    "  fun d()\n"
+    "type AB is (A | B)\n";
+
+  for(const char* type : {"(A | B)", "(B | A)", "AB"})
+    DO(check(std::string(prelude) + decls + "primitive Q\n"
+      "  fun q[T: " + type + "](x: T) => x.f([])\n", no_context));
+
+  DO(check_types(decls, {"((A & D) | B)", "(B | (D & A))"}, "x.f([])",
+    no_context));
 }
 
 // No union can have a struct or a bare type, and no intersection can have a
@@ -393,7 +685,8 @@ TEST_F(JoinedSignatureTest, PartOfAnIntersectionOfUnionsHasNoType)
     DO(check_types(results, isect, "x~f()", no_type));
     DO(check_types(results, three, "x.f()", no_type));
 
-    // The types of parameters aren't checked like that (#9018).
+    // Only an argument that takes its type from the parameters needs one that
+    // is valid.
     std::string params = std::string(
       "type AW is (Array[H] | (Array[W] | None))\n"
       "interface val A\n"
@@ -402,7 +695,7 @@ TEST_F(JoinedSignatureTest, PartOfAnIntersectionOfUnionsHasNoType)
       "  fun f(p: " + p[1] + ")\n  fun b()\n";
     DO(check_types(params, either, "x.f(Array[W])", NULL));
     DO(check_types(params, either, "x.f([as W: P])", NULL));
-    DO(check_types(params, either, "x.f([])", NULL));
+    DO(check_types(params, either, "x.f([])", no_context));
   }
 
   // One result is narrower than the other. Then it is the result.

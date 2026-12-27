@@ -106,18 +106,26 @@ ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a,
  */
 bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
+typedef enum isect_use_t
+{
+  // The types that methods return.
+  ISECT_OF_RESULTS,
+  // The types that methods take, for an argument that gets its type from them.
+  ISECT_OF_PARAMS,
+  // The types that eq methods take, for the operand of a match. A match only
+  // checks a value against the intersection, so one of several equivalent types
+  // is enough for a branch.
+  ISECT_OF_EQ_PARAMS
+} isect_use_t;
+
 /**
- * The intersection of `types`, what `count` methods return, or NULL if it isn't
- * valid. This is not the same as type_join for each two of them: two types can
- * have no intersection while a third one leaves no value for the branch that
- * they conflict in. It's NULL too if the types have too many branches, which
- * doesn't depend on their order. The caller frees the intersection.
- *
- * With `is_eq_param`, `types` are those that eq methods take. A match only
- * checks a value against the intersection, so one of several equivalent types
- * is enough for a branch.
+ * The intersection of the `count` types in `types`, or NULL if it isn't valid.
+ * This is not the same as type_join for each two of them: two types can have no
+ * intersection while a third one leaves no value for the branch that they
+ * conflict in. It's NULL too if the types have too many branches, which doesn't
+ * depend on their order. The caller frees the intersection.
  */
-ast_t* type_intersect_all(pass_opt_t* opt, bool is_eq_param, ast_t** types,
+ast_t* type_intersect_all(pass_opt_t* opt, isect_use_t use, ast_t** types,
   size_t count);
 
 /**

@@ -206,6 +206,21 @@ bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
  */
 bool args_can_drop_members(pass_opt_t* opt, ast_t* type);
 
+/**
+ * Sets `*p_type` to the type that `arg`, an argument of `call` for `param`,
+ * gets if it takes its type from the parameter. `param` is a parameter in the
+ * call's signature. The type can be another one than there if the call can run
+ * the methods of several members of a union. Reports an error and returns false
+ * if the methods have no such type.
+ *
+ * `*p_type` is NULL if the one in the signature counts: if all members take the
+ * same type, if the type depends on type arguments that aren't inferred yet, or
+ * if the members have no such type but arguments can still rule some of them
+ * out. The caller frees it.
+ */
+bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
+  ast_t** p_type);
+
 PONY_EXTERN_C_END
 
 #endif
