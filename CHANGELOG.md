@@ -729,6 +729,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix contextual element-type inference for array literals ([PR #9038](https://github.com/ponylang/ponyc/pull/9038))
 - Fix `pony-doc` overwriting the pages of a package with a similar name ([PR #9050](https://github.com/ponylang/ponyc/pull/9050))
 - Fix false `match` conflicts between a tuple case and a case of another type ([PR #9029](https://github.com/ponylang/ponyc/pull/9029))
+- Fix `Directory.entries` leaving out entries if the directory can't be read ([PR #9047](https://github.com/ponylang/ponyc/pull/9047))
 
 ### Added
 
