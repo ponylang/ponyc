@@ -1,0 +1,75 @@
+signature-body-from-other-trait-uses-type-parameter-as-value: narrowed x x
+signature-body-from-other-trait-uses-type-parameter-as-value: x
+signature-body-from-other-trait-with-camel-case-locals: 21
+signature-body-from-other-trait-with-renamed-type-parameter: 3
+signature-first-provider-base-before-subtrait-trait-literal: other
+signature-first-provider-narrowing-subtrait-first-class: other
+signature-first-provider-narrowing-subtrait-first-object-literal: other
+signature-first-provider-narrowing-subtrait-first-trait-literal: other
+signature-first-provider-plain-subtrait-first-trait-literal: other
+signature-first-provider-subtrait-before-base-trait-literal: other
+signature-generic-subtrait-overriding-default-keeps-guarded-specialization: T u8
+signature-generic-subtrait-overriding-default-keeps-guarded-specialization: S default
+signature-generic-subtrait-unguarded-method-overrides-true-guarded-body: b-general 65535
+signature-guard-alias-inside-union-matches-flat-union: 2 2
+signature-guard-names-recursive-alias: 10
+signature-guard-union-members-in-other-order: 2 2
+signature-guard-union-repeated-member-matches-union-without-it: 2 2
+signature-guarded-specialization-chosen-per-object-literal-type: R2d
+signature-guarded-specialization-inherited-by-trait-literal: R2d
+signature-guarded-specialization-with-default-overridden-in-trait-literal: R2 own
+signature-guards-overlapping-only-after-substitution-not-an-error: 1 0
+signature-inherited-array-literal-typed-from-trait-declaration: 2
+signature-inherited-body-uses-trait-return-type: other u64 7
+signature-inherited-specialization-selected-by-type-argument: 1 0
+signature-interface-method-type-param-renamed-in-provider: 3
+signature-iso-override-keeps-val-local-class: 4
+signature-iso-override-keeps-val-local-object-literal: 4
+signature-let-bound-to-this-runs-provider-methods: C C
+signature-let-bound-to-this-runs-provider-methods: D D
+signature-literal-in-inherited-body-typed-from-trait-declaration: 1
+signature-literal-in-inherited-body-typed-from-trait-declaration: s
+signature-literal-providing-subtrait-label-typed-by-base-trait: other
+signature-literal-takes-body-from-subtrait-captures-parameter: 42
+signature-literal-takes-body-from-subtrait-uses-parameters: 42
+signature-local-inferred-from-type-parameter-assigned-union-member: okok2
+signature-local-typed-from-trait-declaration-assigned-none: ok
+signature-local-typed-from-trait-declaration-assigned-none-u64: ok
+signature-local-typed-from-trait-declaration-reassigned: none
+signature-method-type-param-bounded-by-class-type-param: ok
+signature-method-type-parameter-bound-by-trait-argument-parameter: ok
+signature-narrower-override-array-literal-values-object-literal: 3,none,
+signature-narrower-override-keeps-array-literal-type-class: 2
+signature-narrower-override-keeps-array-literal-type-object-literal: 2
+signature-narrower-override-keeps-generic-argument-class: ok
+signature-narrower-override-keeps-generic-argument-object-literal: ok
+signature-narrower-override-keeps-union-local-in-if-class: 1
+signature-narrower-override-keeps-union-local-in-if-object-literal: 1
+signature-narrower-override-keeps-union-local-in-if-object-literal: s
+signature-narrower-override-keeps-union-var-object-literal: ok
+signature-narrower-override-keeps-union-var-u64-class: ok
+signature-narrower-override-keeps-union-var-u8-class: ok
+signature-narrower-override-union-var-match-object-literal: 3/none
+signature-narrower-overrides-keep-union-var-two-methods-class: none
+signature-override-of-two-inherited-bodies-declaring-locals: c
+signature-override-specialization-with-guard-through-alias: 2 2
+signature-partial-default-calls-override-that-is-not-partial: 7
+signature-provided-with-block-disposes-on-error: disposed
+signature-provided-with-block-disposes-on-error: ok
+signature-provided-with-block-disposes-on-error: disposed
+signature-provided-with-block-disposes-on-error: errored
+signature-subtrait-literal-in-subtrait-label-typed-by-base-trait: other|other|other
+signature-subtrait-overriding-guarded-specialization-keeps-plain-body: 7 7 0
+signature-subtrait-overriding-plain-specialization-keeps-guarded-body: 1 1 5
+signature-subtrait-provided-with-differing-arguments-defined-by-class: class4 class4 class4 class4
+signature-subtrait-provided-with-differing-arguments-defined-by-class: class8 class
+signature-subtrait-provided-with-differing-arguments-defined-by-class: middle5 middle8
+signature-subtrait-provided-with-differing-arguments-defined-by-class: object6
+signature-subtrait-unguarded-method-overrides-true-trait-specialization: s-plain
+signature-subtrait-used-as-type-calls-provided-method: t0 3
+signature-trait-found-after-deep-diamond-in-provides: 3
+signature-trait-provided-twice-accepted: u8 own-h own-g own
+signature-type-parameters-named-in-other-order-between-traits: 3
+signature-type-parameters-swap-names-between-traits-used-in-lambda: x
+signature-var-bound-to-this-keeps-trait-type: C E
+signature-var-bound-to-this-keeps-trait-type: E C

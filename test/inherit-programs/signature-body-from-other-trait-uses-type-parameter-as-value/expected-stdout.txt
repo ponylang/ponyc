@@ -1,2 +1,0 @@
-narrowed x x
-x

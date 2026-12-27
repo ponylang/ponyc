@@ -1,0 +1,31 @@
+object-literal-captures-lambda-in-generic-class: 1
+object-literal-in-class-method-declared-before-its-trait: a
+object-literal-in-class-method-returns-itself: inner of C
+object-literal-in-class-method-returns-itself: inner of C
+object-literal-in-generic-method-captures-type-param-value: 7
+object-literal-inherited-array-typed-by-trait-result-loop: 3,none,
+object-literal-inherited-array-typed-by-trait-result-push: 2
+object-literal-inherited-body-typed-by-t0-not-s1: other
+object-literal-inherited-body-uses-trait-result-type: other u64 7
+object-literal-inherited-call-uses-its-own-default-argument: 2
+object-literal-inherited-if-literal-typed-by-trait-result: 1
+object-literal-inherited-if-literal-typed-by-trait-result: s
+object-literal-inherited-local-typed-by-trait-result-val: 4
+object-literal-inherited-match-on-collapsed-union-plain-u8: u
+object-literal-inherited-match-on-collapsed-union-repeated-u8: u
+object-literal-inherited-try-around-nonpartial-override: 3
+object-literal-inherited-type-argument-inferred-from-trait-result: ok
+object-literal-inherited-var-typed-by-trait-result-assign: ok
+object-literal-inherited-var-typed-by-trait-result-match: 3/none
+object-literal-inherits-default-from-trait-declared-after-use: <6>
+object-literal-inherits-default-with-type-param-local: 7
+object-literal-inherits-default-with-type-param-local-generic: 5
+object-literal-lambda-assigned-to-private-interface-local: 2
+object-literal-lambda-returns-none-beside-object-literal: None3
+object-literal-lambda-without-result-type-prints-none: None
+object-literal-nested-literal-captures-trait-typed-value: other
+object-literal-nested-literal-captures-trait-typed-value-generic: other
+object-literal-overrides-default-of-recursive-trait: custom
+object-literal-overrides-default-of-recursive-trait: wrapped leaf
+object-literal-provides-alias-of-intersection: <6>
+object-literal-seventy-nested-lambdas: 1
