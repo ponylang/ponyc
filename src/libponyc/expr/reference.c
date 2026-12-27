@@ -3180,6 +3180,31 @@ bool has_untyped_skippable(pass_opt_t* opt, ast_t* ast)
     NULL) != NULL;
 }
 
+static ast_t* match_blocked_by_earlier(pass_opt_t* opt, ast_t* ast, void* data)
+{
+  ast_t* earlier = (ast_t*)data;
+
+  if((ast_id(ast) == TK_THIS) && !is_field_receiver(ast, NULL) &&
+    flow_untyped_skippable_affects_this(opt, earlier, ast))
+    return ast;
+
+  if((ast_id(ast) == TK_ASSIGN) && !is_result_needed(ast, opt) &&
+    flow_untyped_skippable_affects_assign(opt, earlier, ast))
+    return ast;
+
+  return NULL;
+}
+
+bool untyped_skippable_blocks_expr(pass_opt_t* opt, ast_t* earlier,
+  ast_t* target)
+{
+  if((earlier == NULL) || (target == NULL) || (ast_id(target) == TK_NONE))
+    return false;
+
+  return walk_in_place_expr(opt, target, true, match_blocked_by_earlier,
+    earlier) != NULL;
+}
+
 bool this_may_become_complete(pass_opt_t* opt, ast_t* ast, ast_t* earlier)
 {
   // Only a direct assignment to a field of `this` gives a field its value.

@@ -418,8 +418,7 @@ typedef enum sc_query_t
   SC_QUERY_CONSUMED,
   // Some target of the assignment has no value (flow_has_previous_value).
   SC_QUERY_NO_VALUE,
-  // Some target of the assignment may have no value when untyped code can skip
-  // (flow_previous_value_may_change).
+  // Some target of the assignment may have no value when untyped code can skip.
   SC_QUERY_MAY_HAVE_NO_VALUE
 } sc_query_t;
 
@@ -7862,6 +7861,334 @@ bool flow_is_untyped_skippable(pass_opt_t* opt, ast_t* ast)
   }
 
   return false;
+}
+
+static bool sc_path_is_prefix(const char* prefix, const char* path)
+{
+  if((prefix == NULL) || (prefix == path))
+    return true;
+
+  if(path == NULL)
+    return false;
+
+  size_t prefix_len = strlen(prefix);
+  return (strncmp(path, prefix, prefix_len) == 0) && (path[prefix_len] == '.');
+}
+
+static bool sc_lhs_has_tracked_key(pass_opt_t* opt, ast_t* lhs)
+{
+  switch(ast_id(lhs))
+  {
+    case TK_SEQ:
+      return (ast_childcount(lhs) == 1) &&
+        sc_lhs_has_tracked_key(opt, ast_child(lhs));
+
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(lhs); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(sc_lhs_has_tracked_key(opt, child))
+          return true;
+      }
+
+      return false;
+
+    case TK_VARREF:
+      return ast_data(lhs) != NULL;
+
+    case TK_DOT:
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      ast_t* def = NULL;
+      const char* path = NULL;
+      return sc_field_key(opt, lhs, &def, &path);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool sc_key_affects_lhs(pass_opt_t* opt, ast_t* lhs, ast_t* def,
+  const char* path)
+{
+  switch(ast_id(lhs))
+  {
+    case TK_SEQ:
+      return (ast_childcount(lhs) == 1) &&
+        sc_key_affects_lhs(opt, ast_child(lhs), def, path);
+
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(lhs); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(sc_key_affects_lhs(opt, child, def, path))
+          return true;
+      }
+
+      return false;
+
+    case TK_VARREF:
+      return (def != NULL) && (def == (ast_t*)ast_data(lhs)) && (path == NULL);
+
+    case TK_DOT:
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      ast_t* q_def = NULL;
+      const char* q_path = NULL;
+      return sc_field_key(opt, lhs, &q_def, &q_path) &&
+        (def == q_def) && sc_path_is_prefix(path, q_path);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool sc_write_target_affects(pass_opt_t* opt, ast_t* write_target,
+  ast_t* query_lhs, const sc_state_t* incomplete_fields)
+{
+  switch(ast_id(write_target))
+  {
+    case TK_SEQ:
+      return (ast_childcount(write_target) == 1) &&
+        sc_write_target_affects(opt, ast_child(write_target), query_lhs,
+          incomplete_fields);
+
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(write_target); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(sc_write_target_affects(opt, child, query_lhs, incomplete_fields))
+          return true;
+      }
+
+      return false;
+
+    case TK_VARREF:
+    {
+      ast_t* def = (ast_t*)ast_data(write_target);
+      return (def != NULL) && (query_lhs != NULL) &&
+        sc_key_affects_lhs(opt, query_lhs, def, NULL);
+    }
+
+    case TK_DOT:
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      ast_t* def = NULL;
+      const char* path = NULL;
+
+      if(!sc_field_key(opt, write_target, &def, &path))
+        return false;
+
+      if(query_lhs == NULL)
+      {
+        if(def != NULL)
+          return false;
+
+        if(incomplete_fields == NULL)
+          return strchr(path, '.') == NULL;
+
+        size_t idx = 0;
+        return sc_state_find(incomplete_fields, NULL, path, &idx);
+      }
+
+      return sc_key_affects_lhs(opt, query_lhs, def, path);
+    }
+
+    default:
+      return false;
+  }
+}
+
+// `query_lhs` is an assignment's left-hand side, or NULL to check constructor
+// `this` completeness (matching any direct field when `incomplete_fields` is
+// NULL, or only fields listed in `incomplete_fields`).
+static bool sc_untyped_skippable_affects(pass_opt_t* opt, ast_t* ast,
+  ast_t* query_lhs, const sc_state_t* incomplete_fields, bool in_skippable,
+  size_t loop_depth, size_t try_depth)
+{
+  pony_assert((query_lhs == NULL) || (incomplete_fields == NULL));
+
+  if(ast == NULL)
+    return false;
+
+  if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, opt->strtab))
+    return false;
+
+  // An enclosing untyped `and`, `or`, or `match` can still skip an
+  // already-visited child.
+  if(!in_skippable && expr_visit_done(ast))
+    return false;
+
+  token_id id = ast_id(ast);
+
+  if(!in_skippable && flow_is_untyped_skippable(opt, ast))
+  {
+    if(id == TK_CALL)
+    {
+      return sc_untyped_skippable_affects(opt, ast_child(ast_child(ast)),
+          query_lhs, incomplete_fields, false, 0, 0) ||
+        sc_untyped_skippable_affects(opt, ast_childidx(ast, 1), query_lhs,
+          incomplete_fields, true, 0, 0);
+    }
+
+    pony_assert(id == TK_MATCH);
+    return sc_untyped_skippable_affects(opt, ast_child(ast), query_lhs,
+        incomplete_fields, false, 0, 0) ||
+      sc_untyped_skippable_affects(opt, ast_childidx(ast, 1), query_lhs,
+        incomplete_fields, true, 0, 0);
+  }
+
+  if(in_skippable)
+  {
+    switch(id)
+    {
+      case TK_ERROR:
+        if(try_depth == 0)
+          return true;
+        break;
+
+      case TK_RETURN:
+      case TK_COMPILE_ERROR:
+        return true;
+
+      case TK_BREAK:
+      case TK_CONTINUE:
+        if(loop_depth == 0)
+          return true;
+        break;
+
+      case TK_ASSIGN:
+        if(sc_write_target_affects(opt, ast_child(ast), query_lhs,
+          incomplete_fields))
+          return true;
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  switch(id)
+  {
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return false;
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return sc_untyped_skippable_affects(opt, ast_childidx(ast, 4), query_lhs,
+        incomplete_fields, in_skippable, loop_depth, try_depth);
+
+    case TK_OBJECT:
+    {
+      if(object_literal_is_actor(ast))
+        return false;
+
+      for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
+        m = ast_sibling(m))
+      {
+        if((ast_id(m) == TK_FVAR) || (ast_id(m) == TK_FLET) ||
+          (ast_id(m) == TK_EMBED))
+        {
+          if(sc_untyped_skippable_affects(opt, ast_childidx(m, 2), query_lhs,
+            incomplete_fields, in_skippable, loop_depth, try_depth))
+            return true;
+        }
+      }
+
+      return false;
+    }
+
+    case TK_WHILE:
+    case TK_REPEAT:
+      if(in_skippable)
+      {
+        AST_GET_CHILDREN(ast, first, second, else_clause);
+        return sc_untyped_skippable_affects(opt, first, query_lhs,
+            incomplete_fields, true, loop_depth + 1, try_depth) ||
+          sc_untyped_skippable_affects(opt, second, query_lhs,
+            incomplete_fields, true, loop_depth + 1, try_depth) ||
+          sc_untyped_skippable_affects(opt, else_clause, query_lhs,
+            incomplete_fields, true, loop_depth, try_depth);
+      }
+      break;
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      if(in_skippable)
+      {
+        AST_GET_CHILDREN(ast, body, else_clause, then_clause);
+        return sc_untyped_skippable_affects(opt, body, query_lhs,
+            incomplete_fields, true, loop_depth, try_depth + 1) ||
+          sc_untyped_skippable_affects(opt, else_clause, query_lhs,
+            incomplete_fields, true, loop_depth, try_depth) ||
+          sc_untyped_skippable_affects(opt, then_clause, query_lhs,
+            incomplete_fields, true, loop_depth, try_depth);
+      }
+      break;
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(sc_untyped_skippable_affects(opt, child, query_lhs, incomplete_fields,
+      in_skippable, loop_depth, try_depth))
+      return true;
+  }
+
+  return false;
+}
+
+bool flow_untyped_skippable_affects_this(pass_opt_t* opt, ast_t* earlier,
+  ast_t* this_node)
+{
+  pony_assert(ast_id(this_node) == TK_THIS);
+  ast_t* method = opt->check.frame->method;
+
+  if((earlier == NULL) || (method == NULL) || (ast_id(method) != TK_NEW))
+    return false;
+
+  if(!sc_untyped_skippable_affects(opt, earlier, NULL, NULL, false, 0, 0))
+    return false;
+
+  sc_state_t incomplete_fields;
+  sc_run_query_walk(opt, this_node, SC_QUERY_INCOMPLETE, NULL, NULL,
+    &incomplete_fields);
+  bool affects = incomplete_fields.reachable &&
+    (incomplete_fields.count > 0) &&
+    sc_untyped_skippable_affects(opt, earlier, NULL, &incomplete_fields,
+      false, 0, 0);
+  sc_state_free(&incomplete_fields);
+  return affects;
+}
+
+bool flow_untyped_skippable_affects_assign(pass_opt_t* opt, ast_t* earlier,
+  ast_t* assign)
+{
+  pony_assert(ast_id(assign) == TK_ASSIGN);
+
+  if(earlier == NULL)
+    return false;
+
+  ast_t* left = ast_child(assign);
+
+  if(sc_declares_target(left) || sc_clearly_has_value(opt, assign, left) ||
+    !sc_lhs_has_tracked_key(opt, left))
+    return false;
+
+  return sc_untyped_skippable_affects(opt, earlier, left, NULL, false, 0, 0) &&
+    sc_run_query(opt, assign, SC_QUERY_MAY_HAVE_NO_VALUE);
 }
 
 bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)

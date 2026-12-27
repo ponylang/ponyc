@@ -1184,6 +1184,87 @@ bool infer_visit_earlier_args_before_type(pass_opt_t* opt,
   return true;
 }
 
+bool infer_flush_deferred_args(pass_opt_t* opt, call_arg_order_t* ao,
+  size_t limit, ast_t* target)
+{
+  pony_assert(limit <= ao->order_count);
+  ast_t* method = opt->check.frame->method;
+
+  if((method == NULL) || (ast_id(method) != TK_NEW) || (limit == 0) ||
+    (target == NULL) || (ast_id(target) == TK_NONE) || expr_visit_done(target))
+    return true;
+
+  bool any_deferred = false;
+
+  for(size_t p = 0; p < limit; p++)
+  {
+    ast_t* arg = ao->arg_nodes[ao->order[p]];
+
+    if((ast_id(arg) != TK_NONE) && !expr_visit_done(arg) &&
+      ast_has_annotation(arg, DEFERRED_INFER_ARG_ANNOTATION, opt->strtab))
+    {
+      any_deferred = true;
+      break;
+    }
+  }
+
+  if(!any_deferred)
+    return true;
+
+  bool* need_flush = (bool*)ponyint_pool_alloc_size(limit * sizeof(bool));
+  memset(need_flush, 0, limit * sizeof(bool));
+  bool flush_any = false;
+
+  for(size_t p = limit; p-- > 0; )
+  {
+    ast_t* earlier = ao->arg_nodes[ao->order[p]];
+
+    if((ast_id(earlier) == TK_NONE) || expr_visit_done(earlier) ||
+      !ast_has_annotation(earlier, DEFERRED_INFER_ARG_ANNOTATION,
+        opt->strtab) ||
+      !has_untyped_skippable(opt, earlier))
+      continue;
+
+    bool blocks = untyped_skippable_blocks_expr(opt, earlier, target);
+
+    for(size_t q = p + 1; !blocks && (q < limit); q++)
+    {
+      if(need_flush[q])
+        blocks = untyped_skippable_blocks_expr(opt, earlier,
+          ao->arg_nodes[ao->order[q]]);
+    }
+
+    if(blocks)
+    {
+      need_flush[p] = true;
+      flush_any = true;
+    }
+  }
+
+  bool ok = true;
+
+  if(flush_any)
+  {
+    for(size_t p = 0; p < limit; p++)
+    {
+      if(!need_flush[p])
+        continue;
+
+      size_t pidx = ao->order[p];
+
+      if(ast_visit(&ao->arg_nodes[pidx], pass_pre_expr, pass_expr, opt,
+        PASS_EXPR) == AST_FATAL)
+      {
+        ok = false;
+        break;
+      }
+    }
+  }
+
+  ponyint_pool_free_size(limit * sizeof(bool), need_flush);
+  return ok;
+}
+
 // Find the index of a type parameter in the list by root pointer.
 static size_t typeparam_index(ast_t* def, ast_t* typeparams)
 {
@@ -3078,11 +3159,18 @@ static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
     if((ast_id(ao.arg_nodes[idx]) == TK_NONE) ||
       !may_determine_unbound(records, typeparams,
         ast_childidx(ao.param_nodes[idx], 1)) ||
-      !infer_needs_antecedent_type(ao.arg_nodes[idx]))
+      !infer_needs_antecedent_type(ao.arg_nodes[idx]) ||
+      subtree_needs_antecedent(ao.arg_nodes[idx], ao.arg_nodes[idx], true))
       continue;
 
     if(has_this_that_may_become_complete(opt, ao.arg_nodes[idx]) &&
       !infer_visit_earlier_args_before_type(opt, &ao, step))
+    {
+      ok = false;
+      break;
+    }
+
+    if(!infer_flush_deferred_args(opt, &ao, step, ao.arg_nodes[idx]))
     {
       ok = false;
       break;

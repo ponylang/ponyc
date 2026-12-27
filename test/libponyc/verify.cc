@@ -23710,6 +23710,1074 @@ TEST_F(VerifyTest, EarlyVisitRegressionsAndEdgeCases)
     "Cannot infer type of unused literal");
 }
 
+TEST_F(VerifyTest, DeferThisArgWithUnrelatedUntypedSkippable)
+{
+  const char* src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Holder\n"
+    "  var v: U8 = 0\n"
+    "primitive Helper\n"
+    "  fun take_ref[A: Any val](xs: Array[A], p: Paint ref, x: A) => None\n"
+    "  fun take_ref_rev[A: Any val](p: Paint ref, xs: Array[A], x: A) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  var holder: Holder\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    code2 = 0\n"
+    "    holder = Holder\n"
+    "    $\n";
+
+  // Unrelated untyped `and` in the deferred `Paint ref` argument while an
+  // earlier skipped argument affects a later argument's discarded assignment.
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and true; if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // Unrelated untyped `or` in the deferred `Paint ref` argument.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 or true; if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // Unrelated untyped else-less `match` in the deferred `Paint ref` argument.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => U8(1) end; if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // Untyped `and` assigning an unrelated local variable does not block
+  // deferring `Paint ref` past a discarded assignment to `code`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var unrelated: U8 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (unrelated = 1; true); if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // Unrelated untyped `and` in deferred `Paint ref` when a later visited
+  // argument contains a bare `this`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and true; if flag then this else other end), "
+    "(let _: Paint tag = this; U8(1)))").c_str());
+
+  // Untyped `and` writing an already-set field `code2`, or an escaping `return`
+  // inside an untyped `match`, does not flush when a later argument's `this` is
+  // already complete, or when only `code` is unset.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (code2 = 1; true); if flag then this else other end), "
+    "(let _: U8 = (code = 1); let _: Paint tag = this; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => code = 1; return end; "
+    "if flag then this else other end), "
+    "(let _: U8 = (code = 1); let _: Paint tag = this; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (code2 = 1; true); if flag then this else other end), "
+    "(let _: Paint tag = this; U8(1)))").c_str());
+
+  // Writing a nested subfield `holder.v` inside untyped `and` does not affect
+  // direct-field `this` completeness in a later argument.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (holder.v = 1; true); if flag then this else other end), "
+    "(let _: Paint tag = this; U8(1)))").c_str());
+
+  // Assigning `x` inside untyped `and` does not flush when `x` already has a
+  // value before the call, even if `x` is consumed after the call or
+  // initialized in a `repeat` loop.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (x = 1; true); if flag then this else other end), "
+    "(x = 2; U8(1))); consume x").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8; repeat x = 0 until true end; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (x = 1; true); if flag then this else other end), "
+    "(x = 2; U8(1)))").c_str());
+
+  // Locally caught `try error else None end` inside untyped `and` cannot
+  // escape and does not flush `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (try error else None end; true); "
+    "if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // An assignment on the non-skippable LHS of `and` or operand of `match` does
+  // not flush when the skippable part neither jumps out nor assigns `x`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(if flag then (x = 1; flag2) and true end; "
+    "if flag then this else other end), "
+    "(if flag then x = 2 else U8(3) end; U8(1))); x = 0").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(if flag then match (x = 1; flag2) | true => U8(1) end end; "
+    "if flag then this else other end), "
+    "(if flag then x = 2 else U8(3) end; U8(1))); x = 0").c_str());
+
+  // A non-discarded assignment in a later argument does not flush `Paint ref`
+  // even when deferred arg 1 writes the same variable inside untyped `and`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8 = 0; consume x; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; x = 0; "
+    "U8(3)); break [U8(1)] else U8(0) end; mask and (code = 1; x = 0; t); "
+    "break [U8(1)] else code = 1; x = 0; [U8(0)] end, "
+    "(flag2 and (x = 1; true); if flag then this else other end), "
+    "(let _: U8 = (x = 2); U8(1)))").c_str());
+
+  // Reordered named arguments (`TK_ARGORDER`) variant.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref_rev("
+    "where xs = while flag2 do let t: U8 = if flag then "
+    "mask and (code = 1; U8(3)); break [U8(1)] else U8(0) end; "
+    "mask and (code = 1; t); break [U8(1)] else code = 1; [U8(0)] end, "
+    "p = (flag2 and true; if flag then this else other end), "
+    "x = (if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+}
+
+TEST_F(VerifyTest, DeferThisArgWithLaterSkippedOrDeferredArgs)
+{
+  const char* src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Gallery\n"
+    "  fun ref noop() => None\n"
+    "primitive Galleries\n"
+    "  fun of(paint: Paint ref): Gallery => Gallery\n"
+    "primitive Helper\n"
+    "  fun apply[A](a: Array[A], b: Gallery, c: Array[A], d: A) => None\n"
+    "  fun rev[A](c: Array[A], b: Gallery, a: Array[A], d: A) => None\n"
+    "  fun two_ref[A](a: Array[A], b: Paint ref, c: Paint ref, d: A) => None\n"
+    "  fun sel[A](a: Array[A], b: Paint ref, c: Paint tag, d: A) => None\n"
+    "  fun wait4[A](a: Array[A], b: Paint ref, c: Array[A], d: Array[A])\n"
+    "    => None\n"
+    "class GenCtor[A: Any val]\n"
+    "  new create[B: Any val](\n"
+    "    ys: Array[B], p: Paint ref, xs: Array[A], x: A, y: B) => None\n"
+    "  new create_tag[B: Any val](\n"
+    "    ys: Array[B], p: Paint tag, xs: Array[A], x: A, y: B) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    var x: U8 = 0\n"
+    "    consume x\n"
+    "    $\n";
+
+  // Deferred `this` argument affects a later skipped array argument that stays
+  // unvisited during type inference because `d` binds `A`.
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper("
+    "while flag2 do let v: U8 = if flag then code = 1; break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v); break [U8(2)] "
+    "else code = 1; [U8(3)] end, "
+    "(mask and (x = U8(0); U8(1)); "
+    "Galleries.of(if flag then this else other end)), "
+    "[(if flag then x = 2 else 3 end; U8(0))], "
+    "U8(0))").c_str());
+
+  // Reordered named arguments (`TK_ARGORDER`) variant.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.rev("
+    "where a = while flag2 do let v: U8 = if flag then code = 1; break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v); break [U8(2)] "
+    "else code = 1; [U8(3)] end, "
+    "b = (mask and (x = U8(0); U8(1)); "
+    "Galleries.of(if flag then this else other end)), "
+    "c = [(if flag then x = 2 else 3 end; U8(0))], "
+    "d = U8(0))").c_str());
+
+  // Two chained deferred `Paint ref` arguments where the first affects the
+  // second, and neither affects the fourth argument used for type inference.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.two_ref("
+    "while flag2 do let v: U8 = if flag then code = 1; break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v); break [U8(2)] "
+    "else code = 1; [U8(3)] end, "
+    "(mask and (x = U8(0); U8(1)); if flag then this else other end), "
+    "(if flag then x = 2 else 3 end; if flag then this else other end), "
+    "U8(0))").c_str());
+
+  // Selective flushing: arg 3 flushes deferred arg 2 (`Paint tag`) so `else 3`
+  // is rejected, while deferred arg 1 (`Paint ref`) stays deferred.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var y: U8; Helper.sel("
+    "while flag2 do let v: U8 = if flag then code = 1; break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v); break [U8(2)] "
+    "else code = 1; [U8(3)] end, "
+    "(flag2 and true; if flag then this else other end), "
+    "(flag and (y = 1; true); this), "
+    "(if flag then y = 2 else 3 end; U8(0))); y = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // When `A` is unbound after the first argument pass, a skipped array literal
+  // `c` that certainly needs its parameter type does not flush deferred `b`
+  // (`Paint ref`) while a later skipped argument `d` gives `A`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.wait4("
+    "while flag2 do let v: U8 = if flag then code = 1; break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v); break [U8(2)] "
+    "else code = 1; [U8(3)] end, "
+    "(mask and (x = U8(0); U8(1)); if flag then this else other end), "
+    "[(if flag then x = 2 else 3 end; U8(0))], "
+    "repeat match flag | true => break [as U8: 0] | false => break [as U8: 0] "
+    "end until if flag then break [U8(0)] end; true end)").c_str());
+
+  // Two-pass inference on a generic class with a generic constructor: `ys`
+  // stays skipped in both passes so `p` (`Paint ref`) stays deferred across
+  // both passes while `xs` is visited in pass 2.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "GenCtor("
+    "while flag2 do let v: U8 = if flag then code = 1; break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v); break [U8(2)] "
+    "else code = 1; [U8(3)] end, "
+    "(flag2 and true; if flag then this else other end), "
+    "[(if flag then code = 2 else U8(3) end; U8(0))], "
+    "U8(0), U8(1))").c_str());
+
+  // Two-pass inference on a generic class with a generic constructor: `xs` is
+  // skipped in pass 1 and visited in pass 2, flushing pass-1-deferred `p` in
+  // pass 2 so `else 3` in `xs` is rejected.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "GenCtor.create_tag("
+    "while flag2 do let v: U8 = if flag then code = 1; break [U8(1)] "
+    "else U8(0) end; mask and (code = 1; v); break [U8(2)] "
+    "else code = 1; [U8(3)] end, "
+    "(flag and (x = 1; true); this), "
+    "[(if flag then x = 2 else 3 end; U8(0))], "
+    "U8(0), U8(1)); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+}
+
+TEST_F(VerifyTest, FlushDeferredThisArgWhenLaterArgDependsOnIt)
+{
+  const char* src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "primitive Helper\n"
+    "  fun take[A: Any val](xs: Array[A], p: Paint tag, x: A) => None\n"
+    "  fun take_rev[A: Any val](p: Paint tag, xs: Array[A], x: A) => None\n"
+    "  fun take4[A: Any val](\n"
+    "    xs: Array[A], p1: Paint tag, p2: Paint tag, x: A) => None\n"
+    "  fun wait3[A: Any val](xs: Array[A], p: Paint tag, ys: Array[A]) =>\n"
+    "    None\n"
+    "  fun wait_arr[A: Any val](\n"
+    "    xs: Array[A], ps: Array[Paint tag], ys: Array[A]) => None\n"
+    "  fun take_any[A](xs: Array[A], p: Paint tag, x: A): A => consume x\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  fun ref use_ref() => None\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, flag3: Bool, "
+    "flag4: Bool, other: Paint ref) =>\n"
+    "    $\n";
+
+  // Transitive flush across two deferred arguments: arg 1 sets `x` in `and`,
+  // arg 2 discards `x = 2 else 3` and sets `y` in `and`, and arg 3 discards
+  // `y = 2` and gives `A`.
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; var y: U8; code2 = 0; Helper.take4("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); this), "
+    "(if flag then x = 2 else 3 end; flag and (y = 1; true); this), "
+    "(if flag then y = 2 else U8(3) end; U8(1))); x = 0; y = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Untyped `mask and (x = 1; U8(0))` in skipped arg 0 must not mask
+  // `flag2 and (x = 2; true)` in deferred arg 1.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "mask and (x = 1; U8(0)); break [U8(1)] else U8(0) end; "
+    "mask and (code = 1; t); mask and (x = 1; U8(0)); break [U8(1)] "
+    "else code = 1; x = 1; [U8(0)] end, "
+    "(if flag3 then consume x; flag2 and (x = 2; true) end; this), "
+    "(if flag then x = 3 else 4 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Two deferred arguments both assigning `x` inside `Bool.and` must not mask
+  // each other before a later discarded assignment to `x`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.take4("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); this), "
+    "(flag2 and (x = 2; true); this), "
+    "(if flag then x = 3 else 4 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Untyped `and` expressions assigning `x` in skipped arg 0, deferred arg 1,
+  // and arg 2 before discarded `x = 4 else 5`: arg 1 still flushes and
+  // `else 5` is rejected.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "mask and (x = 1; U8(0)); break [U8(1)] else U8(0) end; "
+    "mask and (code = 1; t); mask and (x = 1; U8(0)); break [U8(1)] "
+    "else code = 1; x = 1; [U8(0)] end, "
+    "(if flag3 then consume x; flag2 and (x = 2; true) end; this), "
+    "(flag4 and (x = 3; true); if flag then x = 4 else 5 end; U8(1))); "
+    "x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Deferred arg 1 sets `code = 1` inside `mask and`, while arg 2 has an
+  // untyped `mask and (code = 2; ...)` before `this`: arg 1 must flush before
+  // arg 2 so `this` in arg 2 is typed as `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_any("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [other] else U8(0) end; mask and (code = 1; t); break [other] "
+    "else code = 1; [other] end, "
+    "(code2 = 1; let t: Paint tag = this; mask and (code = 1; U8(0)); t), "
+    "(if flag3 then mask and (code = 2; U8(0)) end; this)).use_ref()").c_str());
+
+  // When arg 2 has a complete `this` in one branch and an incomplete `this`
+  // in another branch, deferred arg 1 setting `code = 1` in `mask and` still
+  // flushes so `this` is typed as `Paint ref` in both branches.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_any("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [other] else U8(0) end; mask and (code = 1; t); break [other] "
+    "else code = 1; [other] end, "
+    "(code2 = 1; let t: Paint tag = this; mask and (code = 1; U8(0)); t), "
+    "if flag3 then code = 1; this else this end).use_ref()").c_str());
+
+  // Exhaustive untyped `match` whose cases all jump via `error` eliminates the
+  // non-assigning branch in deferred arg 1, so arg 1 must flush before arg 2's
+  // `this` is typed as `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "primitive Helper\n"
+    "  fun id(b: Bool): Bool => b\n"
+    "  fun take_any[A](xs: Array[A], p: Paint tag, x: A): A => consume x\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  fun ref use_ref() => None\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, flag3: Bool, "
+    "other: Paint ref) =>\n"
+    "    try Helper.take_any("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [other] else U8(0) end; mask and (code = 1; t); break [other] "
+    "else code = 1; [other] end, "
+    "(code2 = 1; let t: Paint tag = this; "
+    "if flag3 then match Helper.id(flag) | true => error | false => error end "
+    "else code = 1; t end), "
+    "this).use_ref() else code = 1; code2 = 1 end\n");
+
+  // Reordered named arguments (`TK_ARGORDER`) flush test.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.take_rev("
+    "where xs = while flag2 do let t: U8 = if flag then "
+    "mask and (code = 1; U8(3)); break [U8(1)] else U8(0) end; "
+    "mask and (code = 1; t); break [U8(1)] else code = 1; [U8(0)] end, "
+    "p = (flag and (x = 1; true); this), "
+    "x = (if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Jump-out (`error`) inside an untyped else-less `match` in deferred arg 1
+  // must flush arg 1 before arg 2's discarded assignment.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; try Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => error end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))) else code = 1 end; x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Arg 2 is visited during type inference (`repeat` with exhaustive `match`
+  // and `until` break `[U8(0)]`): deferred arg 1 must flush first so `else 3`
+  // in arg 2 is rejected.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.wait3("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); this), "
+    "(if flag then x = 2 else 3 end; "
+    "repeat match flag | true => break [as U8: 0] | false => break [as U8: 0] "
+    "end until if flag then break [U8(0)] end; true end)); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // A deferred array-literal argument whose parameter type (`Array[Paint tag]`)
+  // does not mention `A` must also flush before a later skipped argument is
+  // visited during type inference.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.wait_arr("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "[(flag and (x = 1; true); this)], "
+    "(if flag then x = 2 else 3 end; "
+    "repeat match flag | true => break [as U8: 0] | false => break [as U8: 0] "
+    "end until if flag then break [U8(0)] end; true end)); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Nested untyped `and` inside the LHS of `and` or operand of `match` in
+  // deferred arg 1 still flushes before arg 2's discarded assignment.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "((flag and (x = 1; true)) and true; this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; code2 = 0; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match (flag and (x = 1; true)) | true => U8(1) end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+}
+
+TEST_F(VerifyTest, DeferThisArgFieldPathsConsumeAndTuples)
+{
+  const char* src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "class Inner\n"
+    "  var n: U8 = 0\n"
+    "class Holder\n"
+    "  var f: U8 = 0\n"
+    "  var f2: U8 = 0\n"
+    "  var inner: Inner = Inner\n"
+    "primitive Helper\n"
+    "  fun take[A: Any val](xs: Array[A], p: Paint tag, x: A) => None\n"
+    "  fun take_ref[A: Any val](xs: Array[A], p: Paint ref, x: A) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    var h: Holder = Holder\n"
+    "    var h2: Holder = Holder\n"
+    "    code2 = 0\n"
+    "    $\n";
+
+  // Exact field-path match (`h.f` vs `h.f`) flushes deferred arg 1.
+  TEST_ERRORS_1(replace_all(src, "$",
+    "h.f = (consume h.f; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (h.f = 1; true); this), "
+    "(if flag then h.f = 2 else 3 end; U8(1))); U8(0))").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Whole-root assignment (`h = h2`) matches subfield `h.f`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "h.f = (consume h.f; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (h = h2; true); this), "
+    "(if flag then h.f = 2 else 3 end; U8(1))); U8(0))").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Dotted prefix assignment (`h.inner = Inner`) matches `h.inner.n`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "h.inner.n = (consume h.inner.n; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (h.inner = Inner; true); this), "
+    "(if flag then h.inner.n = 2 else 3 end; U8(1))); U8(0))").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Non-dotted prefix boundary (`h.f` vs `h.f2`) does not flush `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "consume h; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; h = h2; "
+    "U8(3)); break [U8(1)] else U8(0) end; mask and (code = 1; h = h2; t); "
+    "break [U8(1)] else code = 1; h = h2; [U8(0)] end, "
+    "(flag and (h.f = 1; true); if flag then this else other end), "
+    "(if flag then h.f2 = 2 else U8(3) end; U8(1)))").c_str());
+
+  // Non-dotted prefix boundary on `this` fields (`code` vs `code2`) does not
+  // flush `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "primitive Helper\n"
+    "  fun take_ref[A: Any val](xs: Array[A], p: Paint ref, x: A) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; code2 = 1; "
+    "U8(3)); break [U8(1)] else U8(0) end; mask and (code = 1; code2 = 1; t); "
+    "break [U8(1)] else code = 1; code2 = 1; [U8(0)] end, "
+    "(flag and (code = 1; true); if flag then this else other end), "
+    "(if flag then code2 = 2 else U8(3) end; U8(1)))\n");
+
+  // Non-`this` field write (`h.f = 1`) does not flush before a later bare
+  // `this`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (h.f = 1; true); if flag then this else other end), "
+    "(let _: Paint tag = this; U8(1)))").c_str());
+
+  // Directional prefix check: assigning subfield `h.f = 1` does not flush
+  // `Paint ref` before discarded `h = h2`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "consume h; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; h = h2; "
+    "U8(3)); break [U8(1)] else U8(0) end; mask and (code = 1; h = h2; t); "
+    "break [U8(1)] else code = 1; h = h2; [U8(0)] end, "
+    "(flag and (h.f = 1; true); if flag then this else other end), "
+    "(if flag then h = h2 else Holder end; U8(1)))").c_str());
+
+  // Consuming a local inside untyped `and` does not spuriously flush
+  // `Paint ref`, and a later discarded assignment with an unused literal is
+  // still rejected without flushing.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (consume x; true); if flag then this else other end), "
+    "(if flag then x = 2 else U8(3) end; U8(1))); x = 0").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (consume x; true); if flag then this else other end), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Consuming `h.inner.n` inside untyped `and` does not spuriously flush
+  // `Paint ref`, while `else 3` in arg 2 is still rejected.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "h.inner.n = (Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (consume h.inner.n; true); if flag then this else other end), "
+    "(if flag then h.inner.n = 2 else 3 end; U8(1))); U8(0))").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `consume` of an unrelated local does not flush `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var unrelated: U8 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (consume unrelated; true); if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1))); unrelated = 0").c_str());
+
+  // Tuple assignment write `(x, y) = (1, 1)` inside untyped `and` flushes
+  // before discarded `x = 2 else 3`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; var y: U8; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and ((x, y) = (1, 1); true); this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0; y = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Discarded tuple assignment `(x, y) = (2, 2)` in arg 2 flushes deferred
+  // arg 1 when arg 1 sets `x` inside untyped `and`.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; var y: U8 = 0; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); this), "
+    "(if flag then (x, y) = (2, 2) else (3, 3) end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+  // Mixed tuple target `(_, x) = ...` declares `_` so it has no previous value
+  // and does not flush `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); if flag then this else other end), "
+    "(if flag then (_, x) = (U8(1), U8(2)) else None end; U8(1))); x = 0")
+    .c_str());
+}
+
+TEST_F(VerifyTest, DeferThisArgJumpsAndNestedScopes)
+{
+  const char* src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "primitive Helper\n"
+    "  fun take[A: Any val](xs: Array[A], p: Paint tag, x: A) => None\n"
+    "  fun take_ref[A: Any val](xs: Array[A], p: Paint ref, x: A) => None\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  var code2: U8\n"
+    "  new create(mask: Mask, flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    code2 = 0\n"
+    "    $\n";
+
+  // `return` inside untyped else-less `match` flushes deferred arg 1.
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => code = 1; return end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `break` escaping an enclosing loop inside untyped else-less `match`
+  // flushes deferred arg 1.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; while flag2 do Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => break end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))) end; code = 1; x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `continue` targeting an enclosing loop inside untyped `match` without
+  // `else` flushes deferred arg 1.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; while flag2 do Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => continue end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))) end; code = 1; x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `compile_error` inside untyped `match` without `else` flushes deferred
+  // arg 1.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => ifdef \"nonexistent_flag\" then "
+    "compile_error \"a\" else compile_error \"b\" end end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `break` inside a nested `while` body or condition stays inside that loop
+  // and does not flush `Paint ref`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (while if flag then break else false end do break end; true); "
+    "if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  // `break` in a nested `while`'s `else` clause targets the enclosing loop and
+  // flushes deferred arg 1.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; while flag2 do Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => while false do break else break end end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))) end; code = 1; x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `break` inside a nested `repeat` body/condition stays local and does not
+  // flush `Paint ref`, whereas `break` in `repeat`'s `else` clause flushes.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (repeat if flag then break end until if flag then break "
+    "else true end end; true); if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; while flag2 do Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => repeat break until true else break end end; "
+    "this), "
+    "(if flag then x = 2 else 3 end; U8(1))) end; code = 1; x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // `error` in a `try ... then` (`TK_TRY_NO_CHECK`) body is caught and does
+  // not flush `Paint ref`, whereas `error` in a `try`'s `else` clause or in an
+  // untyped `match` enclosed by `try ... else x = 1 end` flushes deferred
+  // arg 1.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (try error then None end; true); "
+    "if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; try Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(match flag2 | true => try error else error end end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))) else code = 1 end; x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(try match flag2 | true => error end else x = 1 end; this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (try None then x = 1 end; true); this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Lambda body inside untyped `and` does not run in place and does not flush
+  // `Paint ref`, whereas a lambda capture value does flush.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and ({()? => error }; true); if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and ({()(c = (x = 1; U8(0))) => c }; true); this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Class object literal method body does not flush `Paint ref`, whereas its
+  // field initializer runs in place and flushes.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (object fun f()? => error end; true); "
+    "if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8; Helper.take("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (object var _f: U8 = (x = 1; U8(0)) end; true); this), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+
+  // Actor literal field initializers and consuming captures do not flush
+  // `Paint ref` (even with `this.code = 1` in a field initializer), while
+  // `else 3` after an actor consuming capture is still rejected.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and (object\n  var code: U8 = 0\n"
+    "  var _f: U8 = (this.code = 1; 0)\n  be b() => None\nend; true); "
+    "if flag then this else other end), "
+    "(if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "var x: U8 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (object\n  let _f: U8 = consume x\n  be b() => None\n"
+    "end; true); if flag then this else other end), "
+    "(if flag then x = 2 else U8(3) end; U8(1))); x = 0").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "var x: U8 = 0; Helper.take_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (object\n  let _f: U8 = consume x\n  be b() => None\n"
+    "end; true); if flag then this else other end), "
+    "(if flag then x = 2 else 3 end; U8(1))); x = 0").c_str(),
+    "Cannot infer type of unused literal");
+}
+
+TEST_F(VerifyTest, FlushDeferredThisArgBeforeUnionNamedArgs)
+{
+  const char* src =
+    "primitive Mask\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "primitive ReceiverA\n"
+    "  fun f[A: Any val](xs: Array[A], p: Paint tag, z: A) => None\n"
+    "primitive ReceiverB\n"
+    "  fun f[A: Any val](xs: Array[A], p: Paint tag, w: A) => None\n"
+    "interface I1\n"
+    "  fun g[A: U8](xs: Array[A], p: Paint tag, d: A, z: U8)\n"
+    "  fun g_ref[A: U8](xs: Array[A], p: Paint ref, d: A, z: U8)\n"
+    "  fun g_arr[A: U8](xs: Array[A], p: Paint ref, d: A, z: Array[U8])\n"
+    "interface I2\n"
+    "  fun g[A: String](xs: Array[A], p: Paint tag, d: A, w: U8)\n"
+    "  fun g_ref[A: String](xs: Array[A], p: Paint ref, d: A, w: U8)\n"
+    "  fun g_arr[A: String](xs: Array[A], p: Paint ref, d: A, w: Array[U8])\n"
+    "class Paint\n"
+    "  var code: U8\n"
+    "  new create(r: (ReceiverA | ReceiverB), i: (I1 & I2), mask: Mask, "
+    "flag: Bool, flag2: Bool, other: Paint ref) =>\n"
+    "    var x: U8\n"
+    "    $\n"
+    "    x = 0\n";
+
+  // On a union receiver where a named argument cannot be normalised across
+  // members, deferred positional arg 1 must flush before remaining named
+  // arg `z` is visited.
+  TEST_ERRORS_2(replace_all(src, "$",
+    "r.f("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); this) "
+    "where z = (if flag then x = 2 else 3 end; U8(1)))").c_str(),
+    "Cannot infer type of unused literal",
+    "can't pass 'z' by name");
+
+  // On an intersection receiver whose members use different named parameter
+  // names and whose constraints narrow the call to one member, a remaining
+  // named argument flushes a dependent deferred positional arg, leaves an
+  // independent one deferred, and skips flushing when the named argument takes
+  // its type from the parameter.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(replace_all(src, "$",
+    "i.g("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); this), U8(0) "
+    "where z = (if flag then x = 2 else 3 end; U8(1)))").c_str(),
+    "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "i.g_ref("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag2 and true; if flag then this else other end), U8(0) "
+    "where z = (if flag then code = 2 else U8(3) end; U8(1)))").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(replace_all(src, "$",
+    "i.g_arr("
+    "while flag2 do let t: U8 = if flag then mask and (code = 1; U8(3)); "
+    "break [U8(1)] else U8(0) end; mask and (code = 1; t); break [U8(1)] "
+    "else code = 1; [U8(0)] end, "
+    "(flag and (x = 1; true); if flag then this else other end), U8(0) "
+    "where z = [(if flag then x = 2 else U8(3) end; U8(1))])").c_str());
+}
+
 TEST_F(VerifyTest, CompleteThisIsInferredAsRef)
 {
   std::string header =

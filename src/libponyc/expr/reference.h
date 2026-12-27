@@ -53,6 +53,11 @@ bool has_assign_previous_value_may_change(pass_opt_t* opt, ast_t* ast);
 // skipping behavior is not yet fixed by the expr pass.
 bool has_untyped_skippable(pass_opt_t* opt, ast_t* ast);
 
+// Whether an untyped skippable expression in `earlier` can affect an unvisited
+// `this` completeness check or discarded assignment in `target`.
+bool untyped_skippable_blocks_expr(pass_opt_t* opt, ast_t* earlier,
+  ast_t* target);
+
 // Whether `ast`, the receiver of a call or the left side of an assignment, has
 // a `this` that is a tag as far as the types so far show, but that may get its
 // full type once `earlier` has types. `earlier` runs before `ast`: it's a list

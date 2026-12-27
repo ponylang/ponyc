@@ -4928,8 +4928,9 @@ static ast_result_t visit_args_for_infer(pass_opt_t* opt, ast_t* params,
   ast_t* positional, ast_t* namedargs, ast_t* typeparams,
   ast_t* other_typeparams, bool check_thistype)
 {
+  bool named_left = (namedargs != NULL) && (ast_id(namedargs) == TK_NAMEDARGS);
   call_arg_order_t ao;
-  call_arg_order_init(&ao, params, positional, namedargs);
+  call_arg_order_init(&ao, params, positional, named_left ? NULL : namedargs);
 
   ast_result_t res = AST_OK;
   bool skipped_any = false;
@@ -4974,27 +4975,19 @@ static ast_result_t visit_args_for_infer(pass_opt_t* opt, ast_t* params,
       if(!used_for_infer &&
         has_this_that_may_become_complete(opt, ao.arg_nodes[idx]))
       {
-        bool blocks_later_arg = false;
+        if(!ast_has_annotation(ao.arg_nodes[idx],
+          DEFERRED_INFER_ARG_ANNOTATION, opt->strtab))
+          ast_add_internal_annotation(ao.arg_nodes[idx],
+            DEFERRED_INFER_ARG_ANNOTATION, opt->strtab);
 
-        if(has_untyped_skippable(opt, ao.arg_nodes[idx]))
-        {
-          for(size_t k = step + 1; k < ao.order_count; k++)
-          {
-            ast_t* later = ao.arg_nodes[ao.order[k]];
-
-            if((ast_id(later) != TK_NONE) &&
-              (has_assign_previous_value_may_change(opt, later) ||
-                has_this_completeness_may_change(opt, later)))
-            {
-              blocks_later_arg = true;
-              break;
-            }
-          }
-        }
-
-        if(!blocks_later_arg)
-          continue;
+        continue;
       }
+    }
+
+    if(!infer_flush_deferred_args(opt, &ao, step, ao.arg_nodes[idx]))
+    {
+      res = AST_FATAL;
+      break;
     }
 
     ast_result_t ar = ast_visit(&ao.arg_nodes[idx], pass_pre_expr, pass_expr,
@@ -5004,6 +4997,31 @@ static ast_result_t visit_args_for_infer(pass_opt_t* opt, ast_t* params,
     {
       res = AST_FATAL;
       break;
+    }
+  }
+
+  if((res == AST_OK) && named_left)
+  {
+    for(ast_t* named = ast_child(namedargs); named != NULL;
+      named = ast_sibling(named))
+    {
+      ast_t* value = ast_childidx(named, 1);
+
+      if(infer_needs_antecedent_type(value))
+        continue;
+
+      if(!infer_flush_deferred_args(opt, &ao, ao.order_count, value))
+      {
+        res = AST_FATAL;
+        break;
+      }
+
+      if(ast_visit(&value, pass_pre_expr, pass_expr, opt, PASS_EXPR) ==
+        AST_FATAL)
+      {
+        res = AST_FATAL;
+        break;
+      }
     }
   }
 
@@ -5412,25 +5430,9 @@ static ast_result_t infer_call_typeargs(pass_opt_t* opt, ast_t* ast,
     return AST_ERROR;
   }
 
-  // An argument is still named if members can have another parameter for it.
-  bool named_left = ast_id(namedargs) == TK_NAMEDARGS;
-
-  if(visit_args_for_infer(opt, params, positional,
-    named_left ? NULL : namedargs, typeparams, NULL, false) == AST_FATAL)
+  if(visit_args_for_infer(opt, params, positional, namedargs, typeparams,
+    NULL, false) == AST_FATAL)
     return AST_FATAL;
-
-  if(named_left)
-  {
-    for(ast_t* named = ast_child(namedargs); named != NULL;
-      named = ast_sibling(named))
-    {
-      ast_t* value = ast_childidx(named, 1);
-
-      if(!infer_needs_antecedent_type(value) && (ast_visit(&value,
-        pass_pre_expr, pass_expr, opt, PASS_EXPR) == AST_FATAL))
-        return AST_FATAL;
-    }
-  }
 
   // Re-read after visits may have replaced children.
   positional = ast_childidx(ast, 1);
