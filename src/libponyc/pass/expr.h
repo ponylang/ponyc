@@ -74,11 +74,18 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner);
 
 /**
- * Remove each member of a union in `*astp`, the body of a type alias, that the
- * union doesn't need, without any other check. The alias can be a type argument
- * or a constraint, so this keeps the members that the expr pass keeps in those.
+ * Remove each member of a union in `*astp` that the union doesn't need, without
+ * any other check. `*astp` can be a type argument or a constraint, so this
+ * keeps the members that the expr pass keeps in those.
  */
 void fold_unions(ast_t** astp, pass_opt_t* opt);
+
+/**
+ * Like fold_unions, for the body of a type alias. A reference to the alias can
+ * apply a capability to the members of a union in the body. So this keeps a
+ * member that another one makes redundant only until such a capability applies.
+ */
+void fold_alias_body(ast_t** astp, pass_opt_t* opt);
 
 /**
  * Fold the unions in the type of a parameter or a method result as the expr
