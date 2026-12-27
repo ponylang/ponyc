@@ -2589,3 +2589,374 @@ TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInBareLambdaBranches)
     "      end\n"
     "    f(W[box->S])");
 }
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentFromLaterAlias)
+{
+  // Late leads to Node, which has a default to fill in too.
+  const char* defaults[] = {"X!", "iso->X", "ref->X"};
+
+  for(const char* pair : defaults)
+  {
+    for(const char* node : defaults)
+    {
+      TearDown();
+      SetUp();
+      std::string src =
+        std::string("class Pair[X: Any #any, Y: Any #any = ") + pair + "]\n"
+        "class C\n"
+        "  fun f(a: Pair[Late]) => None\n"
+        "type Late is (None | Node[Late])\n"
+        "class Node[X: Any #any, Y: Any #any = " + node + "]\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentFromLaterAliasIsChecked)
+{
+  // `(iso->Late)^` can be ephemeral, so `Any #any` doesn't accept it.
+  const char* alias = "type Late is (None | Array[Late])\n";
+  const char* rest =
+    "class Pair[X: Any #any, Y: Any #any = X^]\n"
+    "class C\n"
+    "  fun f(a: Pair[iso->Late]) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  std::string first = std::string(alias) + rest;
+  std::string last = std::string(rest) + alias;
+
+  DO(test_expected_errors(first.c_str(), "expr", errs));
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(last.c_str(), "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentIsViewpointFromLaterViewpoint)
+{
+  TEST_COMPILE(
+    "class C\n"
+    "  fun f(a: P[box->J]): P[box->J, iso->(box->J)] => a\n"
+    "  fun g(a: P[ref->J]) => let b: P[J] = a\n"
+    "class P[X: Any #any, Y: Any #any = iso->X]\n"
+    "class Node[X: Any #any, Y: Any #any = X!]\n"
+    "type J is (Node[J] | U8)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentIsTheWrittenType)
+{
+  // The names pass can't reduce `trn->J` yet when it fills in Z. The `!` is for
+  // all of that viewpoint: `trn->(J!)` is another type.
+  TEST_COMPILE(
+    "class C\n"
+    "  fun f(a: P[J]): P[J, trn->J, Alias[trn->J]] => a\n"
+    "  fun g(a: P[J, trn->J, Alias[trn->J]]): P[J] => a\n"
+    "class P[X: Any #any, Y: Any #any = trn->X, Z: Any #any = Y!]\n"
+    "type J is (U8 | String iso | Array[J])\n"
+    "type Alias[X: Any #any] is X!\n"
+    "actor Main\n"
+    "  new create(env: Env) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentsStackModifiers)
+{
+  // An alias reference holds only one `!` or `^`, and none after a capability.
+  const char* alias = "type Late is (None | Node[Late])\n";
+  const char* args[] = {"Late", "Late!", "Late ref", "(Late ref | None)",
+    "(Late ref, Late!)", "iso->Late"};
+  const char* defaults[] =
+    {"X!, Z: Any #any = Y^", "Array[X!], Z: Any #any = X!"};
+
+  for(const char* arg : args)
+  {
+    for(const char* def : defaults)
+    {
+      std::string rest = std::string("class P[X: Any #any, Y: Any #any = ") +
+        def + "]\n"
+        "class Node[X: Any #any, Y: Any #any = " + def + "]\n"
+        "class C\n"
+        "  fun f(a: P[" + arg + "]) => None\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+      SCOPED_TRACE(rest);
+      TearDown();
+      SetUp();
+      TEST_COMPILE((alias + rest).c_str());
+      TearDown();
+      SetUp();
+      TEST_COMPILE((rest + alias).c_str());
+    }
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, ModifiedRenamingInDefaultTypeArgumentDoesNotGrow)
+{
+  // Each level passes on `A!`, and `(A!)!` is `A!`.
+  const char* bodies[] = {
+    "type L[A: Any #any, B: Any #any = A!] is (None | Array[L[Id[B]]])\n",
+    "type L[A: Any #any, B: Any #any = A!] is (None | Array[L[Id[Id[B]]]])\n",
+    "type L[A: Any #any, B: Any #any = A!, D: Any #any = A!] is\n"
+    "  (None | Array[L[Id[D]]])\n",
+    "type L[A: Any #any, B: Any #any = A!, D: Any #any = B!] is\n"
+    "  (None | Array[L[Id[D]]])\n",
+    "type L[A: Any #any, B: Any #any = A!] is (None | Array[L[Id[B] box]])\n",
+    "type L[A: Any #any, B: Any #any = A!] is\n"
+    "  (None | Array[L[Id[Id[B] ref]]])\n",
+    "type L[A: Any #any, B: Any #any = A!] is (None | Array[L[Al[B] ref]])\n",
+    "type L[A: Any #any, B: Any #any = A!] is (None | Array[L[Drop[B]]])\n"};
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(body) +
+      "type Id[X: Any #any] is X\n"
+      "type Al[X: Any #any] is X!\n"
+      "type Drop[X: Any #any] is String iso\n"
+      "class C\n"
+      "  fun f(a: L[String]) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str());
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, IllegalAliasUnderAModifiedRenaming)
+{
+  const char* args[] = {"Late", "Late!", "Late ref", "(Late ref | None)"};
+  const char* errs[] =
+    {"type alias 'Late' can't be infinitely recursive (cycle: Late -> Late)",
+    NULL};
+
+  for(const char* arg : args)
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors((std::string("type U is P[Id[") + arg + "]]\n"
+      "class P[X: Any #any, Y: Any #any = X!]\n"
+      "type Id[X: Any #any] is X\n"
+      "type Late is (Late | None)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str(), "expr", errs));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentUsesEarlierDefault)
+{
+  TEST_COMPILE(
+    "class E\n"
+    "  fun f(a: P[K]) => None\n"
+    "class P[X: Any #any, Y: Any #any = G[X!], Z: Any #any = ref->Y]\n"
+    "type K is (D iso | Array[K] iso)\n"
+    "type G[Y: Any #any] is (Y | D)\n"
+    "class D\n"
+    "actor Main\n"
+    "  new create(env: Env) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentThatNeedsItselfInAlias)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any = Array[Late]]\n"
+    "type Late is G\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] =
+    {"type alias 'Late' can't be infinitely recursive (cycle: Late -> Late)",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentThatNeedsItself)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any = G]\n"
+    "type Late is G\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"default type argument for 'T' depends on itself",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentLeadsBackToItsAlias)
+{
+  // Each `T!` that unfolds Late in the names pass gives a K without type
+  // arguments, which needs the defaults again.
+  const char* src =
+    "class K[T: Any #any = Late, S: Any #any = T!]\n"
+    "class C\n"
+    "  fun f(a: K) => None\n"
+    "type Late is K\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] =
+    {"type alias 'Late' can't be infinitely recursive (cycle: Late -> Late)",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentsInAChainOfAliases)
+{
+  // Each level has the level below three times. A walk that visits all of them
+  // doesn't end.
+  for(bool reverse : {false, true})
+  {
+    SCOPED_TRACE(reverse ? "reversed" : "in order");
+    std::string aliases = "type T0 is (None | Array[T0])\n";
+
+    for(int i = 1; i <= 24; i++)
+    {
+      std::string alias = "type T" + std::to_string(i) + " is (None | P[T" +
+        std::to_string(i - 1) + " ref])\n";
+      aliases = reverse ? (alias + aliases) : (aliases + alias);
+    }
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE((aliases +
+      "class P[X: Any #any, Y: Any #any = X!, Z: Any #any = Y!]\n"
+      "class C\n"
+      "  fun f(a: P[T24]) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str());
+  }
+}
+
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentsInTheDefinitionsOfAChain)
+{
+  // Each alias uses the next one twice. The compiler runs out of memory if it
+  // opens a definition that already has the next ones in it. The code for a
+  // tuple with this many elements would need too much memory too, so stop
+  // before that.
+  for(const char* member : {"T", "Id[T]"})
+  {
+    for(bool reverse : {false, true})
+    {
+      SCOPED_TRACE(std::string(member) + (reverse ? " reversed" : ""));
+      std::string aliases = "type T24 is String iso\n";
+
+      for(int i = 23; i >= 0; i--)
+      {
+        std::string next = member;
+        next.insert(next.find('T') + 1, std::to_string(i + 1));
+        std::string alias = "type T" + std::to_string(i) + " is (" + next +
+          ", P[" + next + "])\n";
+        aliases = reverse ? (aliases + alias) : (alias + aliases);
+      }
+
+      TearDown();
+      SetUp();
+      DO(test_compile((aliases +
+        "type Id[X: Any #any] is X\n"
+        "class P[X: Any #any, Y: Any #any = X!]\n"
+        "class C\n"
+        "  fun f(a: P[T0]) => None\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n").c_str(), "expr"));
+    }
+  }
+}
+
+
+TEST_F(RecursiveTypeAliasTest, ErrorShowsADefaultTypeArgumentAsItsType)
+{
+  // The compiler records the `!` of a default on `ref->(Late ref)` for a while.
+  const char* src =
+    "class P[X: Any #any, Y: Any #any = X!]\n"
+    "class C\n"
+    "  fun f(a: P[Late ref]): U8 => a\n"
+    "type Late is (None | Array[Late])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* frame[] = {"function return type: U8 val",
+    "function body type: P[Late ref, Late ref] ref^",
+    "P[Late ref, Late ref] ref^ is not a subtype of U8 val", NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentGivesNoWayOutOfARecursion)
+{
+  const char* errs[] =
+    {"type alias 'Late' can't be infinitely recursive (cycle: Late -> Late)",
+    NULL};
+
+  for(const char* def : {"X!", "Array[X]", "Array[X!]"})
+  {
+    SCOPED_TRACE(def);
+    std::string rest = std::string("class Foo[X: Any #any, Y: Any #any = ") +
+      def + "]\n"
+      "class C\n"
+      "  fun f(a: Late) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(
+      (rest + "type Late is (Foo[Late] | Array[Late])\n").c_str(), "expr",
+      errs));
+    TearDown();
+    SetUp();
+    TEST_COMPILE(
+      (rest + "type Late is (None | Foo[Late] | Array[Late])\n").c_str());
+  }
+}
+
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentLeadsBackThroughACapability)
+{
+  const char* defaults[] = {"Late ref", "Late!"};
+  const char* errs[] =
+    {"type alias 'Late' can't be infinitely recursive (cycle: Late -> Late)",
+    NULL};
+
+  for(const char* def : defaults)
+  {
+    SCOPED_TRACE(def);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors((std::string("class K[T: Any #any = ") + def +
+      ", S: Any #any = T!]\n"
+      "class C\n"
+      "  fun f(a: K) => None\n"
+      "type Late is K\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str(), "expr", errs));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, WrittenUnionIsNotAViewpointInDefaultTypeArgument)
+{
+  // The compiler can put a union on the left side of a viewpoint when it fills
+  // in a default, but a program can't.
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[U8]) => None\n"
+    "class P[X: Any #any, Y: Any #any = J->String]\n"
+    "type J is (None | Array[J])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] =
+    {"only 'this', refcaps, and type parameters can be viewpoints", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}

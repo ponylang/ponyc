@@ -390,6 +390,7 @@ typedef struct program_t
   bool simplify_failed;
   alias_paths_map_t alias_paths;
   alias_renames_map_t alias_renames;
+  bool aliases_resolved;
   bool aliases_checked;
   bool recording_alias_answers;
   alias_answer_map_t alias_answers[ALIAS_QUESTION_COUNT];
@@ -465,6 +466,7 @@ program_t* program_create()
   p->simplify_failed = false;
   alias_paths_map_init(&p->alias_paths, 16);
   alias_renames_map_init(&p->alias_renames, 16);
+  p->aliases_resolved = false;
   p->aliases_checked = false;
   p->recording_alias_answers = false;
 
@@ -1493,6 +1495,18 @@ bool program_alias_renames(ast_t* def, size_t* index)
 
   *index = e->index;
   return true;
+}
+
+
+void program_set_aliases_resolved(ast_t* ast)
+{
+  program_of(ast)->aliases_resolved = true;
+}
+
+
+bool program_aliases_resolved(ast_t* ast)
+{
+  return program_of(ast)->aliases_resolved;
 }
 
 

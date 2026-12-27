@@ -136,7 +136,7 @@ TEST_F(DefaultLiteralTest, DefaultTypeArgViewpointOfUnionRejected)
     "class C2[X: Con #read, Y = X->X]\n",
     "  fun f[A: Any #read]() =>\n"
     "    let l = {(x: C2[(A | None)]) => None}\n",
-    "only 'this', refcaps, and type parameters can be viewpoints");
+    "type argument is outside its constraint");
 }
 
 TEST_F(DefaultLiteralTest, DefaultTypeArgViewpointOfAliasOfUnionRejected)

@@ -89,119 +89,15 @@ static ast_t* bound_def(ast_t* nominal)
   return (ast_t*)ast_data(ast_child(nominal));
 }
 
-static bool is_complete_alias(ast_t* def, size_t* steps);
-static bool is_complete_defaults(ast_t* def, size_t written, size_t* steps);
-
-// How many names is_complete looks at for one alias.
-#define COMPLETE_SEARCH_STEPS 1024
-
-// Whether resolving the names in `type`, a part of an alias's body, can't need
-// this alias again. That's so if neither the aliases that they lead to nor the
-// default type arguments that they leave out are recursive. `steps` limits the
-// search, which would never end for a recursive one. A name with an error
-// doesn't need the alias: the names pass reports the error and stops.
-static bool is_complete(ast_t* type, size_t* steps)
-{
-  ast_t* def = NULL;
-
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      def = names_def(type);
-      break;
-
-    case TK_TYPEALIASREF:
-      def = (ast_t*)ast_data(type);
-      break;
-
-    default: {}
-  }
-
-  if(def != NULL)
-  {
-    if(*steps == 0)
-      return false;
-
-    (*steps)--;
-
-    switch(ast_id(def))
-    {
-      case TK_TYPE:
-        if(!is_complete_alias(def, steps))
-          return false;
-        // fallthrough
-
-      case TK_INTERFACE:
-      case TK_TRAIT:
-      case TK_PRIMITIVE:
-      case TK_STRUCT:
-      case TK_CLASS:
-      case TK_ACTOR:
-      {
-        size_t index = (ast_id(type) == TK_NOMINAL) ? 2 : 1;
-
-        if(!is_complete_defaults(def,
-          ast_childcount(ast_childidx(type, index)), steps))
-          return false;
-
-        break;
-      }
-
-      default: {}
-    }
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(!is_complete(child, steps))
-      return false;
-  }
-
-  return true;
-}
-
-// Whether is_complete holds for each default type argument of `def` that a
-// reference with `written` type arguments leaves out.
-static bool is_complete_defaults(ast_t* def, size_t written, size_t* steps)
-{
-  for(ast_t* typeparam = ast_childidx(ast_childidx(def, 1), written);
-    typeparam != NULL; typeparam = ast_sibling(typeparam))
-  {
-    if(!is_complete(ast_childidx(typeparam, 2), steps))
-      return false;
-  }
-
-  return true;
-}
-
-// Whether is_complete holds for the body of the alias `def`.
-static bool is_complete_alias(ast_t* def, size_t* steps)
-{
-  if(ast_checkflag(def, AST_FLAG_BODY_COMPLETE))
-    return true;
-
-  if(ast_checkflag(def, AST_FLAG_BODY_BOUND) ||
-    !is_complete(ast_childidx(def, 3), steps))
-    return false;
-
-  ast_setflag(def, AST_FLAG_BODY_COMPLETE);
-  return true;
-}
-
 // Make each name in `type`, a part of an alias's body, mean the same type in a
 // copy of it in another place.
 //
-// If `complete`, which is the result of is_complete for the body, this resolves
-// the names. A viewpoint, `!` or `^` on the copy needs the capabilities that
-// this adds.
-//
-// Otherwise, this resolves only the names of the alias's own type parameters.
-// For the others, it records the definition on the node of the package: every
-// nominal type has that node, and nothing else uses its data. The definition
-// stays there until the names pass resolves the name, or for good in a copy
-// that the pass doesn't visit.
-static bool bind_names(pass_opt_t* opt, ast_t* type, bool complete)
+// This resolves only the names of the alias's own type parameters. For the
+// others, it records the definition on the node of the package: every nominal
+// type has that node, and nothing else uses its data. The definition stays
+// there until the names pass resolves the name, or for good in a copy that the
+// pass doesn't visit.
+static bool bind_names(pass_opt_t* opt, ast_t* type)
 {
   ast_t* child = ast_child(type);
 
@@ -210,7 +106,7 @@ static bool bind_names(pass_opt_t* opt, ast_t* type, bool complete)
     // Resolving a name replaces the node.
     ast_t* next = ast_sibling(child);
 
-    if(!bind_names(opt, child, complete))
+    if(!bind_names(opt, child))
       return false;
 
     child = next;
@@ -218,9 +114,6 @@ static bool bind_names(pass_opt_t* opt, ast_t* type, bool complete)
 
   if((ast_id(type) != TK_NOMINAL) || (ast_data(type) != NULL))
     return true;
-
-  if(complete)
-    return names_nominal(opt, type, &type, false);
 
   AST_GET_CHILDREN(type, package, id);
 
@@ -253,6 +146,18 @@ static bool bind_names(pass_opt_t* opt, ast_t* type, bool complete)
   }
 }
 
+// Let the flatten pass accept the left side of each viewpoint in `type`, a copy
+// of a default type argument. It checks the originals, in the definition and in
+// the type arguments, so an error is reported only once.
+static void mark_copied_arrows(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+    ast_arrow_mark_provenance(type);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    mark_copied_arrows(child);
+}
+
 // Fill in the default type arguments that `typeargs` doesn't have.
 static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs)
 {
@@ -280,7 +185,24 @@ static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs)
       ast_append(typeargs, ast_dup(illegal));
   }
 
-  return reify_defaults(typeparams, typeargs, true, opt);
+  size_t written = ast_childcount(typeargs);
+
+  if(!reify_defaults(typeparams, typeargs, true, opt))
+    return false;
+
+  // A default is a copy of its definition's default, which can be past name
+  // resolution, but the type arguments that it copied in can have names that
+  // aren't resolved.
+  for(ast_t* arg = ast_childidx(typeargs, written); arg != NULL;
+    arg = ast_sibling(arg))
+  {
+    mark_copied_arrows(arg);
+
+    if(!names_resolved(arg))
+      ast_resetpass(arg, PASS_SUGAR);
+  }
+
+  return true;
 }
 
 static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
@@ -300,11 +222,9 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   if(((pass_id)ast_checkflag(provides, AST_FLAG_PASS_MASK) <
       PASS_NAME_RESOLUTION) && !ast_checkflag(def, AST_FLAG_BODY_BOUND))
   {
-    size_t steps = COMPLETE_SEARCH_STEPS;
-    bool complete = is_complete_alias(def, &steps);
     ast_setflag(def, AST_FLAG_BODY_BOUND);
 
-    if(!bind_names(opt, provides, complete))
+    if(!bind_names(opt, provides))
       return false;
   }
 

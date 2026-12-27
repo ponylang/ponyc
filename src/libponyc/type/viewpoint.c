@@ -71,6 +71,7 @@ bool viewpoint_left_side_ok(ast_t* arrow)
     case TK_ARROW:
     case TK_NOMINAL:
     case TK_TAG:
+    case TK_UNIONTYPE:
       return !ast_arrow_has_unbuilt_left(arrow);
 
     case TK_TYPEALIASREF:
@@ -80,7 +81,8 @@ bool viewpoint_left_side_ok(ast_t* arrow)
       ast_free_unattached(unfolded);
 
       return (body == TK_TYPEPARAMREF) ||
-        (((body == TK_NOMINAL) || (body == TK_ARROW)) &&
+        (((body == TK_NOMINAL) || (body == TK_ARROW) ||
+          (body == TK_UNIONTYPE)) &&
           !ast_arrow_has_unbuilt_left(arrow));
     }
 
@@ -133,12 +135,6 @@ bool viewpoint_in_typeargs(ast_t* type)
   return false;
 }
 
-bool viewpoint_can_reduce_arrow(ast_t* arrow)
-{
-  pony_assert(ast_id(arrow) == TK_ARROW);
-  return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow);
-}
-
 static size_t alias_def_hash(ast_t* def)
 {
   return ponyint_hash_ptr(def);
@@ -166,9 +162,7 @@ static bool names_recursive_alias(ast_t* type, alias_defs_t* seen,
     {
       ast_t* def = (ast_t*)ast_data(type);
 
-      // Before the names in the alias are resolved, it isn't known where the
-      // alias leads. The flatten pass gets to the viewpoint again later.
-      if(!program_aliases_checked(def) || typealias_is_recursive(def))
+      if(typealias_is_recursive(def))
         return true;
 
       size_t index = HASHMAP_UNKNOWN;
@@ -202,7 +196,7 @@ static bool names_recursive_alias(ast_t* type, alias_defs_t* seen,
   return false;
 }
 
-// Whether `type`, the right side of a viewpoint, leads to a recursive alias
+// Whether `type` leads to a recursive alias
 // without going into the type arguments of a nominal type.
 static bool leads_to_recursive_alias(ast_t* type)
 {
@@ -222,6 +216,58 @@ static bool leads_to_recursive_alias(ast_t* type)
   astlist_free(work);
   alias_defs_destroy(&seen);
   return leads;
+}
+
+// Whether `type` has an alias that can't be opened yet. With `any`, that's each
+// alias until PASS_TYPEALIAS_RECURSION has accepted all of them.
+static bool has_closed_alias(ast_t* type, bool any)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(program_aliases_checked(def))
+        return false;
+
+      // An alias that doesn't lead to a recursive one always expands to an end.
+      return any || !program_aliases_resolved(def) ||
+        leads_to_recursive_alias(type);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_closed_alias(child, any))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+bool viewpoint_waits_for_aliases(ast_t* type)
+{
+  return has_closed_alias(type, false);
+}
+
+bool viewpoint_can_reduce_arrow(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  // PASS_TYPEALIAS_RECURSION opens aliases whose definitions can still have
+  // viewpoints with recorded steps. If each unfold reduced those too, its time
+  // would double with each alias in a chain.
+  return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow) &&
+    !has_closed_alias(arrow, true);
 }
 
 ast_t* viewpoint_reduce(ast_t* arrow, ast_t* left, bool in_typeargs,

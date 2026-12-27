@@ -246,9 +246,10 @@ bool viewpoint_defers_arrow_container(ast_t* ast);
  * Whether the left side of `arrow` can be a viewpoint. A program can write a
  * capability other than tag, `this`, a type parameter, or an alias that stands
  * for a type parameter. The compiler can also build a tag, a class type, a
- * viewpoint, or an alias for one of the last two. If the left side was a
- * viewpoint that the program wrote, and reducing it left a type parameter, the
- * result is true.
+ * viewpoint, a union, or an alias for one of the last three. A default type
+ * argument can put a union there, and then the type argument that it comes from
+ * has an error. If the left side was a viewpoint that the program wrote, and
+ * reducing it left a type parameter, the result is true.
  */
 bool viewpoint_left_side_ok(ast_t* arrow);
 
@@ -261,10 +262,22 @@ bool viewpoint_left_side_ok(ast_t* arrow);
 bool viewpoint_typeparams_have_caps(ast_t* ast);
 
 /**
+ * Whether reducing or modifying `type` would look into an alias too early. No
+ * alias can be opened before the names in all aliases of the program are
+ * resolved. One that leads to a recursive alias also has to wait until
+ * PASS_TYPEALIAS_RECURSION has accepted the aliases, because it can expand
+ * without end.
+ */
+bool viewpoint_waits_for_aliases(ast_t* type);
+
+/**
  * Returns whether `viewpoint_rebuild_arrow` can reduce `arrow`: every type
- * parameter reference in it has a capability and every type in it is resolved
- * (names_resolved). Check this in a copy of a method, which can hold the text
- * of an object literal or a lambda whose class isn't made yet.
+ * parameter reference in it has a capability, every type in it is resolved
+ * (names_resolved), and it has no alias before PASS_TYPEALIAS_RECURSION has
+ * accepted the aliases of the program. Check this in a copy of a method, which
+ * can hold the text of an object literal or a lambda whose class isn't made
+ * yet, and in a default type argument, which the names pass fills in. The
+ * flatten pass reduces a viewpoint that stays.
  */
 bool viewpoint_can_reduce_arrow(ast_t* arrow);
 

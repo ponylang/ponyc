@@ -583,7 +583,9 @@ static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
   {
     ast_t* member = child;
 
-    if(ast_id(child) == TK_TYPEALIASREF)
+    // A member that waits gets its own step, as in alias_impl.
+    if((ast_id(child) == TK_TYPEALIASREF) &&
+      !viewpoint_waits_for_aliases(child))
     {
       const void* found;
 
@@ -670,6 +672,74 @@ static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
   return true;
 }
 
+// A copy of `arrow`, which can't be reduced yet, that records the step `op`.
+static ast_t* add_waiting_step(ast_t* arrow, cap_eph_op_t op)
+{
+  ast_t* whole = ast_dup(arrow);
+  arrow_mods_append(whole, op, arrow);
+  return whole;
+}
+
+// `ref` with the step `op`, where `ref` is a reference to an alias that can't
+// be opened yet (viewpoint_waits_for_aliases). The alias can lead to types that
+// have no capability yet, or to more default type arguments, without end.
+static ast_t* add_waiting_alias_step(ast_t* ref, cap_eph_op_t op)
+{
+  if((op == CAP_EPH_ALIAS) || (op == CAP_EPH_CONSUME))
+  {
+    ast_t* modified = typealias_defer_modifier(ref,
+      (op == CAP_EPH_ALIAS) ? TK_ALIASED : TK_EPHEMERAL);
+
+    if(modified != NULL)
+      return modified;
+  }
+
+  // The reference can't hold another step, but a viewpoint can. `ref->T` is the
+  // same type as T. viewpoint_only_steps takes the viewpoint away again.
+  BUILD(arrow, ref, NODE(TK_ARROW, NODE(TK_REF) TREE(ref)));
+  arrow_mods_append(arrow, op, ref);
+  return arrow;
+}
+
+ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
+  pass_opt_t* opt)
+{
+  ast_t* result = ast_dup(type);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* next = NULL;
+
+    if(ops[i] == CAP_EPH_ALIAS)
+      next = alias(result, opt);
+    else if(ops[i] == CAP_EPH_CONSUME)
+      next = consume_type(result, TK_NONE, true, NULL, opt);
+
+    if(next != result)
+      ast_free_unattached(result);
+
+    if(next == NULL)
+      return NULL;
+
+    result = next;
+  }
+
+  return result;
+}
+
+ast_t* viewpoint_only_steps(ast_t* arrow, pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  if((ast_id(ast_child(arrow)) != TK_REF) || viewpoint_waits_for_aliases(arrow))
+    return NULL;
+
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(arrow, ops);
+  return (count == 0) ? NULL :
+    add_steps(ast_childidx(arrow, 1), ops, count, opt);
+}
+
 static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
   elements_t* elements, pass_opt_t* opt)
 {
@@ -740,6 +810,10 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
 
     case TK_TYPEALIASREF:
     {
+      if(viewpoint_waits_for_aliases(type))
+        return add_waiting_alias_step(type,
+          keep_ephemeral ? CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS);
+
       unfold_scope_begin();
       ast_t* unfolded = typealias_unfold(type);
       ast_t* result = (unfolded != NULL) ?
@@ -756,6 +830,12 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
+
+      // As for an alias. The flatten pass applies the step to what the
+      // viewpoint reduces to.
+      if(viewpoint_waits_for_aliases(type))
+        return add_waiting_step(type,
+          keep_ephemeral ? CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS);
 
       // A left side that can only be val, box or tag gives only val, box and
       // tag for every right side, and each of those is its own alias. Aliasing
@@ -1260,7 +1340,9 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
   {
     ast_t* member = child;
 
-    if(ast_id(child) == TK_TYPEALIASREF)
+    // A member that waits gets its own step, as in alias_impl.
+    if((ast_id(child) == TK_TYPEALIASREF) &&
+      !viewpoint_waits_for_aliases(child))
     {
       const void* ignored;
 
@@ -1405,6 +1487,12 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 
     case TK_TYPEALIASREF:
     {
+      // As in alias_impl.
+      if(allow_ephemeral && ((cap == TK_NONE) || (cap == TK_ALIASED)) &&
+        viewpoint_waits_for_aliases(type))
+        return add_waiting_alias_step(type,
+          (cap == TK_ALIASED) ? CAP_EPH_UNALIAS : CAP_EPH_CONSUME);
+
       unfold_scope_begin();
       ast_t* unfolded = typealias_unfold(type);
       ast_t* result = (unfolded != NULL) ?
@@ -1422,6 +1510,11 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
       ast_t* right = ast_childidx(type, 1);
       bool to_cap = (cap != TK_NONE) && (cap != TK_ALIASED);
       ast_t* consumed = NULL;
+
+      // As in alias_impl.
+      if(allow_ephemeral && !to_cap && viewpoint_waits_for_aliases(type))
+        return add_waiting_step(type,
+          (cap == TK_ALIASED) ? CAP_EPH_UNALIAS : CAP_EPH_CONSUME);
 
       if(!arrow_mods_empty(type))
       {

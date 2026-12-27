@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../ast/frame.h"
 #include "../pass/pass.h"
+#include "cap.h"
 #include "typealias.h"
 
 PONY_EXTERN_C_BEGIN
@@ -195,6 +196,21 @@ bool is_type_sendable(ast_t* type, pass_opt_t* opt);
  * the traits pass.
  */
 bool sendable(ast_t* type, pass_opt_t* opt);
+
+/**
+ * `type` with the `count` steps in `ops`, as a new type that the caller owns.
+ * NULL if a step can't be done.
+ */
+ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
+  pass_opt_t* opt);
+
+/**
+ * If `arrow` is `ref->T` with steps, T with those steps, as a new type that the
+ * caller owns. `ref->T` is the same type as T, and the names pass uses it to
+ * record a step on an alias that it can't look into yet. NULL for any other
+ * viewpoint, and while that is still so.
+ */
+ast_t* viewpoint_only_steps(ast_t* arrow, pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

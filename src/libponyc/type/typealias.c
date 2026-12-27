@@ -678,7 +678,7 @@ static def_node_t* def_node_push(def_nodes_t* nodes, def_node_t** stack,
 static bool find_recursive(ast_t* def)
 {
   // Until the names in all aliases are resolved, the search can miss some.
-  bool record_all = program_aliases_checked(def);
+  bool record_all = program_aliases_resolved(def);
   bool recursive = false;
   def_nodes_t nodes;
   def_nodes_init(&nodes, 8);
@@ -769,6 +769,25 @@ static bool modify_ref(ast_t* typealiasref, token_id modifier)
 
   type_set_eph(typealiasref, modifier);
   return true;
+}
+
+ast_t* typealias_defer_modifier(ast_t* typealiasref, token_id modifier)
+{
+  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+
+  if(program_aliases_checked((ast_t*)ast_data(typealiasref)))
+    return NULL;
+
+  ast_t* modified = ast_dup(typealiasref);
+
+  if(!modify_ref(modified, modifier))
+  {
+    ast_free_unattached(modified);
+    return NULL;
+  }
+
+  ast_setflag(modified, AST_FLAG_DEFERRED_MODIFIER);
+  return modified;
 }
 
 static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
