@@ -103,6 +103,8 @@ static void flatten_typeexpr_element(ast_t* type, ast_t* elem, token_id id)
 // intersection was checked when it was visited. A type that the compiler
 // wrote (AST_FLAG_SYNTHESIZED) is skipped, because it comes from types that
 // are checked where the program wrote them.
+// Both sides must still be in `ast`: if it's in the body of a recursive alias,
+// the check can expand that alias.
 static ast_result_t check_forbidden_members(pass_opt_t* opt, ast_t* ast,
   ast_t* left, ast_t* right)
 {
@@ -141,8 +143,10 @@ static ast_result_t flatten_union(pass_opt_t* opt, ast_t* ast)
   if(ast_childcount(ast) > 2)
     return AST_OK;
 
-  AST_EXTRACT_CHILDREN(ast, left, right);
+  AST_GET_CHILDREN(ast, left, right);
   ast_result_t r = check_forbidden_members(opt, ast, left, right);
+  ast_pop(ast);
+  ast_pop(ast);
 
   flatten_typeexpr_element(ast, left, TK_UNIONTYPE);
   flatten_typeexpr_element(ast, right, TK_UNIONTYPE);
@@ -181,8 +185,10 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
   if(in_built_constraint(ast))
     return AST_OK;
 
-  AST_EXTRACT_CHILDREN(ast, left, right);
+  AST_GET_CHILDREN(ast, left, right);
   ast_result_t r = check_forbidden_members(opt, ast, left, right);
+  ast_pop(ast);
+  ast_pop(ast);
 
   flatten_typeexpr_element(ast, left, TK_ISECTTYPE);
   flatten_typeexpr_element(ast, right, TK_ISECTTYPE);

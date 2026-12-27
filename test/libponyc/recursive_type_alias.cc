@@ -1717,3 +1717,58 @@ TEST_F(RecursiveTypeAliasTest, UnionMembersThroughOneAliasStayDistinct)
     "    let d: G[W[U8] val, W[U8] ref] = Array[U8]\n"
     "    let e: G[W[U8], W[U8]] = Array[U8]");
 }
+
+TEST_F(RecursiveTypeAliasTest, UnionOfThreeInATypeArgument)
+{
+  // The flatten pass expands J while it's still working on the inner union.
+  const char* members[] =
+  {
+    "J | U8 | String", "U8 | J | String", "U8 | String | J",
+    "J | U8 | String | Bool", "(J | U8) | (String | Bool)",
+    "U8 | (String | J)"
+  };
+
+  for(const char* m : members)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(m);
+
+    std::string src =
+      "type J is (None | Array[(" + std::string(m) + ")])\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let j: J = Array[(" + std::string(m) + ")]\n"
+      "    match j\n"
+      "    | None => None\n"
+      "    | let a: Array[(" + std::string(m) + ")] => a.push(U8(1))\n"
+      "    end\n";
+
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, IntersectionOfThreeInATypeArgument)
+{
+  TEST_COMPILE(
+    "interface I\n"
+    "interface I2\n"
+    "interface G[T: Any #any]\n"
+    "type J is (I & G[((J & I & I2) | None)])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let j: (J | None) = None");
+}
+
+TEST_F(RecursiveTypeAliasTest, StructInAUnionOfThreeInATypeArgument)
+{
+  const char* src =
+    "struct S\n"
+    "type J is (None | Array[(J | U8 | S)])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] =
+    {"S ref is a struct, so it can't be a member of a union type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
