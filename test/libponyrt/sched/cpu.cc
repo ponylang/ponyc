@@ -133,8 +133,8 @@ void require_sleep(bool condition, const char* message)
 }
 
 // A caught signal doesn't cut the sleep short. The signal is SIGUSR2, which
-// must stay on the pass lists in .ci-scripts/test-debugger.sh; it's caught
-// only in the death test's child.
+// must stay in PASS_THROUGH_SIGNALS in .ci-scripts/run_under_debugger.py;
+// it's caught only in the death test's child.
 TEST(CpuSleepTest, AnInterruptedSleepSleepsOutTheRest)
 {
   testing::FLAGS_gtest_death_test_style = "threadsafe";

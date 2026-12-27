@@ -8,10 +8,9 @@ use "signals"
 // can exit 0 without delivery, and if the dispose chain regresses the
 // program hangs; both directions go red.
 //
-// This raises SIGINT. CI runs the full-program tests under a debugger, so a
-// signal raised here must also be in the pass-lists in
-// .ci-scripts/test-debugger.sh, or the debugger stops on delivery and kills
-// the leg.
+// This raises SIGINT. Any signal raised here must be in PASS_THROUGH_SIGNALS
+// in .ci-scripts/run_under_debugger.py, or the debugger stops on delivery
+// during a crash re-run.
 
 class _ExitNotify is SignalNotify
   let _env: Env

@@ -11,8 +11,8 @@
 # UNIX_COMMAND parsing (separate_arguments in RunTest.cmake / RunStdlibTest.cmake).
 # lldb ends with `--`, so the test binary and its arguments follow.
 #
-# Windows has no SIGUSR2, so this mirrors the simpler lldb line the Windows build
-# used before the cmake migration, not test-debugger.sh's signal-handling form.
+# Windows raise() calls handlers directly instead of raising an OS signal, so
+# this omits run_under_debugger.py's signal pass-through setup.
 param([string]$Debugger = "")
 
 switch ($Debugger) {

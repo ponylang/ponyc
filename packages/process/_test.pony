@@ -51,9 +51,9 @@ actor \nodoc\ Main is TestList
     // the child gets the signal dispositions from before the runtime changed
     // them. Signal dispositions are process-global, so these share the
     // signals package's exclusion group. Every signal these tests raise in
-    // the test process must be in the debugger pass-lists in
-    // .ci-scripts/test-debugger.sh, or the debugger stops on it and ends the
-    // CI run. POSIX only: Windows has no SIGUSR1, no SIGUSR2 and no fork.
+    // the test process must be in PASS_THROUGH_SIGNALS in
+    // .ci-scripts/run_under_debugger.py, or the debugger stops on it during a
+    // crash re-run. POSIX only: Windows has no SIGUSR1, no SIGUSR2 and no fork.
     ifdef posix then
       test(_TestChildDiesFromSubscribedSignal)
       test(_TestChildKeepsSignalIgnoredBeforeTheRuntime)
