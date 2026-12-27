@@ -733,6 +733,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept a type that combines traits with different default arguments ([PR #9045](https://github.com/ponylang/ponyc/pull/9045))
 - Fix a compiler crash when matching a view of a view ([PR #9052](https://github.com/ponylang/ponyc/pull/9052))
 - Fix errors and crashes with a type alias in a default type argument ([PR #9054](https://github.com/ponylang/ponyc/pull/9054))
+- Don't use a certificate's common name if its DNS name can't be used ([PR #9060](https://github.com/ponylang/ponyc/pull/9060))
 
 ### Added
 
