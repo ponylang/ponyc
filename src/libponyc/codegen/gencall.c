@@ -21,6 +21,7 @@
 #include "../type/typealias.h"
 #include "../ast/stringtab.h"
 #include "../expr/call.h"
+#include "../expr/control.h"
 #include "../pass/expr.h"
 #include "../pass/sugar.h"
 #include "../pass/traits.h"
@@ -1655,8 +1656,10 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
   {
     // An omitted argument's value has the parameter's type.
     bool omitted = (arg_ast == NULL) || (ast_id(arg_ast) == TK_OMITTEDARG);
+    ast_t* taken = omitted ? NULL :
+      iftype_taken_branch_value(reify, arg_ast, NULL, c->opt);
     arg_types[i] = omitted ? ast_dup(m->params[i].ast) :
-      deferred_reify(reify, ast_type(arg_ast), c->opt);
+      deferred_reify(reify, ast_type(taken), c->opt);
     cast_args[i+1] = gen_assign_cast(c, param_types[i+3], args[i+1],
       arg_types[i]);
 
@@ -2373,7 +2376,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
         continue;
       }
 
-      ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
+      ast_t* taken = iftype_taken_branch_value(reify, arg, NULL, c->opt);
+      ast_t* arg_type = deferred_reify(reify, ast_type(taken), c->opt);
       args[i] = gen_assign_cast(c, params[i], args[i], arg_type);
       ast_free_unattached(arg_type);
       arg = ast_sibling(arg);

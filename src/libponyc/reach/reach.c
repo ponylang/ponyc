@@ -5317,19 +5317,33 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         AST_GET_CHILDREN(ast, left_clause, right);
         AST_GET_CHILDREN(left_clause, sub, super, left);
 
+        ast_t* undecided = NULL;
+        ast_t* branch = iftype_holds(reify, sub, super, &undecided, opt) ?
+          left : right;
+
         if(is_result_needed(ast, opt) && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
         {
-          ast_t* type = deferred_reify(reify, ast_type(ast), opt);
-          add_type(r, type, opt);
-          ast_free_unattached(type);
+          ast_t* type_node = ast;
+
+          if(ast_checkflag(ast, AST_FLAG_IFTYPE_TAKEN_BRANCH))
+          {
+            ast_t* inner = iftype_of_value(branch);
+            bool leaf = (undecided == NULL) &&
+              !ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) &&
+              ((inner == NULL) ||
+                !ast_checkflag(inner, AST_FLAG_IFTYPE_TAKEN_BRANCH));
+            type_node = leaf ? branch : NULL;
+          }
+
+          if((type_node != NULL) && (ast_type(type_node) != NULL))
+          {
+            ast_t* type = deferred_reify(reify, ast_type(type_node), opt);
+            add_type(r, type, opt);
+            ast_free_unattached(type);
+          }
         }
 
-        ast_t* undecided = NULL;
-
-        if(iftype_holds(reify, sub, super, &undecided, opt))
-          stack = ponyint_stack_push(stack, left);
-        else
-          stack = ponyint_stack_push(stack, right);
+        stack = ponyint_stack_push(stack, branch);
 
         if(undecided != NULL)
           report_undecided_iftype(reify, undecided, opt);
@@ -7202,20 +7216,32 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     }
     else if(narrow)
     {
-      ast_t* arg = deferred_reify_for_check(reify, ast_type(arg_node), opt);
-      ast_t* narrowed = collect_narrowed_type(cache->param_trees[i], arg,
-        checked, opt);
-      type = reconcile_call_param(narrowed, checked, opt);
+      ast_t* undecided = NULL;
+      ast_t* taken = iftype_taken_branch_value(reify, arg_node,
+        r->finished ? NULL : &undecided, opt);
 
-      if(reach_type_over_limit(type))
+      if(undecided != NULL)
+        report_undecided_iftype(reify, undecided, opt);
+
+      if((taken != NULL) && !ast_checkflag(taken, AST_FLAG_JUMPS_AWAY) &&
+        (ast_type(taken) != NULL))
       {
-        ast_free_unattached(type);
-        type = ast_dup(checked);
+        ast_t* arg = deferred_reify_for_check(reify, ast_type(taken), opt);
+        ast_t* narrowed = collect_narrowed_type(cache->param_trees[i], arg,
+          checked, opt);
+        type = reconcile_call_param(narrowed, checked, opt);
+
+        if(reach_type_over_limit(type))
+        {
+          ast_free_unattached(type);
+          type = ast_dup(checked);
+        }
+
+        ast_free_unattached(arg);
+        ast_free_unattached(narrowed);
+        ast_free_unattached(checked);
       }
 
-      ast_free_unattached(arg);
-      ast_free_unattached(narrowed);
-      ast_free_unattached(checked);
       arg_node = ast_sibling(arg_node);
     }
 
