@@ -8890,7 +8890,7 @@ actor Main
 
 This printed `hi!`: code changed a `String val` through a `String ref`. It is now a compile error.
 
-An earlier case exposes the operand when its guard references a capture of the operand, or when a value pattern passes the operand to `eq()` or references such a capture. A later case uses the operand when it binds it or passes it to `eq()`. When one value can reach both, and the two capabilities can't refer to the same object, such as `iso` and `ref`, or `iso` and `box`, the later case is a compile error. A later case that no exposed value can reach still compiles, such as `| let s: String iso =>` after `| None =>` on a `(String iso | None)` operand.
+An earlier case exposes the operand when its guard references a capture of the operand, or when a value pattern passes the operand to `eq()` or references such a capture. A later case uses the operand when it binds it or passes it to `eq()`. When one value can reach both, and the two capabilities can't refer to the same object, such as `iso` and `ref`, or `iso` and `box`, the later case is a compile error. A later case that no exposed value can reach still compiles, such as `| let s: String iso =>` after `| None =>` on a `(String iso | None)` operand, or `| let x: Any iso =>` after `| None =>` on an `Any iso`.
 
 Code that tests an `iso` capture in a guard and then captures `iso` again in a later case is now rejected, because the guard can keep or send the first capture:
 
