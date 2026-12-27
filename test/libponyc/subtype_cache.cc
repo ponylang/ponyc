@@ -47,8 +47,8 @@ static const char* TEST_SRC =
   "         t_arrow_pair: A^->(String ref, String ref))";
 
 
-// Clear timing. subtype_cache_clear runs at every is_part_sub_part depth-0
-// entry; test_compile exercises subtype checks during typecheck and
+// Clear timing. subtype_cache_clear runs when a check starts, not when it
+// ends. test_compile exercises subtype checks during typecheck and
 // leaves cache state from compile behind. Each test calls
 // subtype_cache_clear() after TEST_COMPILE (and any type_of calls) and
 // immediately before its own first cache call so the test's writes are

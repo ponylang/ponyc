@@ -704,6 +704,13 @@ typedef struct constraint_mask_memo_t
 {
   alias_memo_t* alias_memo;
   mask_tp_map_t tp_memo;
+  // Whether apply_cap leaves an alias in place if the capability `nested_cap`
+  // changes nothing in it. `kept` has what apply_cap_keeps found for aliases:
+  // first for a lower bound, then for an upper bound, then for an upper bound
+  // with any capability.
+  bool nested;
+  token_id nested_cap;
+  alias_memo_t* kept[3];
 } constraint_mask_memo_t;
 
 static void constraint_mask_memo_empty(constraint_mask_memo_t* memo)
@@ -727,6 +734,12 @@ static void constraint_mask_memo_destroy(constraint_mask_memo_t* memo)
     alias_memo_free(memo->alias_memo);
     mask_tp_map_destroy(&memo->tp_memo);
     memo->alias_memo = NULL;
+  }
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    alias_memo_free(memo->kept[i]);
+    memo->kept[i] = NULL;
   }
 }
 
@@ -1704,6 +1717,73 @@ static bool apply_eph_to_arrow_bound(ast_t** arrowp, eph_map_t m,
   return true;
 }
 
+// Whether apply_cap changes nothing in `type`, apart from replacing aliases by
+// their types, when no type parameter on the way changes the ephemerality. It's
+// also false for a type parameter or a viewpoint, even if apply_cap changes
+// nothing there. It has to agree with apply_cap and apply_cap_to_single.
+static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
+  bool is_lower, constraint_mask_memo_t* memo)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, memo))
+          return false;
+      }
+
+      return true;
+
+    case TK_NOMINAL:
+    {
+      // In an intersection, a member that is ephemeral changes the others.
+      if(!cap_series_empty(type) || (type_eph(type) != TK_NONE))
+        return false;
+
+      token_id cap = type_start_cap(type);
+      return (cap_set_isect(cap, tcap) == cap) &&
+        ((outer_eph == TK_NONE) || !cap_tracks_eph(cap));
+    }
+
+    case TK_TUPLETYPE:
+      if(is_lower)
+        return false;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, memo))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      alias_memo_t** kept =
+        &memo->kept[is_lower ? 0 : ((tcap == TK_CAP_ANY) ? 2 : 1)];
+      const void* known;
+
+      if(alias_memo_get(*kept, type, &known))
+        return known != NULL;
+
+      ast_t* unfolded = typealias_unfold_nested(type);
+      bool keeps = (unfolded != NULL) &&
+        apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, memo);
+      ast_free_unattached(unfolded);
+      alias_memo_add(kept, type, (const void*)(uintptr_t)keeps);
+      return keeps;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
 static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
   token_id outer_eph, bool is_lower, visited_node_t* visited,
   constraint_mask_memo_t* memo, pass_opt_t* opt)
@@ -1765,6 +1845,13 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
 
     case TK_TYPEALIASREF:
     {
+      // Aliases that use each other more than once stand for a type that is
+      // exponentially larger than they are, so keep the alias if it can stay.
+      if(memo->nested && eph_map_is_identity(chain_map) &&
+        ((tcap == memo->nested_cap) || (tcap == TK_CAP_ANY)) &&
+        apply_cap_keeps(type, tcap, outer_eph, is_lower, memo))
+        return true;
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
@@ -1943,8 +2030,11 @@ static bool set_lower_bound_cap(ast_t* type, const token_id* caps,
   }
 }
 
-static ast_t* constraint_cap(ast_t* typeparamref,
-  bool is_lower, pass_opt_t* opt)
+// The constraint of `typeparamref` as a bound: with the type parameter's
+// capability applied. With `nested`, the bound can keep the aliases that are in
+// the constraint.
+static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
+  pass_opt_t* opt)
 {
   eph_map_t chain_map = eph_map_identity();
   ast_t* constraint = typeparam_constraint_with_eph(
@@ -1970,9 +2060,14 @@ static ast_t* constraint_cap(ast_t* typeparamref,
   if(eph_only)
     outer_eph = type_start_eph(typeparamref);
 
-  ast_t* r_constraint = ast_dup(constraint);
+  // Recorded changes on the type parameter reference are applied to each member
+  // of the bound, so with those the bound can't keep an alias.
   constraint_mask_memo_t memo;
   constraint_mask_memo_empty(&memo);
+  memo.nested = nested && !has_series;
+  memo.nested_cap = tcap;
+
+  ast_t* r_constraint = ast_dup(constraint);
   bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
     NULL, &memo, opt);
 
@@ -1981,6 +2076,14 @@ static ast_t* constraint_cap(ast_t* typeparamref,
     constraint_mask_memo_destroy(&memo);
     ast_free_unattached(r_constraint);
     return NULL;
+  }
+
+  // The caller expects a bound that isn't an alias itself.
+  if(ast_id(r_constraint) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold_nested(r_constraint);
+    ast_free_unattached(r_constraint);
+    r_constraint = unfolded;
   }
 
   // The constraint, filtered by what is known about the type argument, then
@@ -2350,7 +2453,13 @@ ast_t* typeparam_origin(ast_t* def)
 ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  return constraint_cap(typeparamref, false, opt);
+  return constraint_cap(typeparamref, false, false, opt);
+}
+
+ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+  return constraint_cap(typeparamref, false, true, opt);
 }
 
 // The capabilities that a type argument for this constraint can have, with `^`
@@ -2549,7 +2658,7 @@ static constraint_lower_t constraint_lower_kind(ast_t* type, bool in_union,
   return is_known(type) ? LOWER_SOME : LOWER_NONE;
 }
 
-ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
+static ast_t* lower_bound(ast_t* typeparamref, bool nested, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   ast_t* constraint = typeparam_constraint(typeparamref);
@@ -2564,7 +2673,17 @@ ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
   if(kind != LOWER_SOME)
     return NULL;
 
-  return constraint_cap(typeparamref, true, opt);
+  return constraint_cap(typeparamref, true, nested, opt);
+}
+
+ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
+{
+  return lower_bound(typeparamref, false, opt);
+}
+
+ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt)
+{
+  return lower_bound(typeparamref, true, opt);
 }
 
 token_id typeparam_constraint_cap(ast_t* typeparamref)

@@ -253,6 +253,16 @@ bool type_has_typeparamref(ast_t* type);
 ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt);
 
 /**
+ * Like typeparam_upper, but a union, intersection or tuple can keep the type
+ * aliases that are in the constraint. The bound itself is never an alias.
+ *
+ * Use this for a walk that records its answer for each alias. The aliases stand
+ * for a type that can be exponentially larger than they are, and
+ * typeparam_upper writes that type out.
+ */
+ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt);
+
+/**
  * Return a copy of `type` with the recorded capability changes of `from`
  * appended to each of its nominal types and type parameter references.
  * Type aliases are unfolded. An arrow gives its right side when `from` has
@@ -310,6 +320,12 @@ bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
  * Returns null if there are no lower bounds.
  */
 ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt);
+
+/**
+ * Like typeparam_lower, but it can keep type aliases, as typeparam_upper_nested
+ * does.
+ */
+ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt);
 
 /**
  * The set of all refcaps that the constraint of a typeparamref allows, or
