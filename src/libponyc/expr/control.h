@@ -132,6 +132,26 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   iftype_fit_t fit, errorframe_t* errorf);
 
 /**
+ * Like `iftype_retype_to_fit`, but does not change the type or flags of
+ * `value` or any nested iftype.
+ */
+bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
+  iftype_fit_t fit, errorframe_t* errorf);
+
+/**
+ * Whether `value` is an iftype (possibly in sequences) that fell back to its
+ * declared target, at the top level or in any nested non-jumping branch,
+ * because its own type wasn't valid.
+ */
+bool iftype_used_declared_target(ast_t* value);
+
+/**
+ * Record that `ast` (when it is a `TK_IFTYPE_SET`) had no valid type of its
+ * own and fell back to its declared target.
+ */
+void iftype_mark_declared_target(ast_t* ast);
+
+/**
  * A check of `type`, the type of a value, against `context`, such as whether
  * the value is safe to write into a receiver of type `context`.
  */
@@ -172,10 +192,13 @@ ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
  * whose then branch holds `from`, below `stop`, innermost first, as
  * iftype_write_branch_type writes it. NULL if one of them returns NULL. When
  * `allow_declared` is false, does not fall back to the enclosing iftype's
- * declared target (use for subexpression or trial checks).
+ * declared target (use for subexpression or trial checks). When `used_declared`
+ * is non-NULL, sets `*used_declared` to true if any step falls back to the
+ * declared target (never clears it).
  */
 ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
-  ast_t* stop, ast_t* value, ast_t* result, bool allow_declared, bool report);
+  ast_t* stop, ast_t* value, ast_t* result, bool allow_declared, bool report,
+  bool* used_declared);
 bool expr_while(pass_opt_t* opt, ast_t* ast);
 bool expr_repeat(pass_opt_t* opt, ast_t* ast);
 
