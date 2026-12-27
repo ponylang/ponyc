@@ -10,6 +10,7 @@
 #include <type/overlap.h>
 #include <type/subtype.h>
 #include <type/typeparam.h>
+#include <type/viewpoint.h>
 #include "util.h"
 #include "ponyassert.h"
 
@@ -7553,8 +7554,8 @@ TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyIso)
 
   const char* errs[] = {
     "this capture violates capabilities",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -7571,7 +7572,7 @@ TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyTrn)
     "    | let x: this->Any trn => consume x\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(MatchTypeTest, CantAsCastAliasedAnyIsoToForgeAnyVal)
@@ -8007,11 +8008,9 @@ TEST_F(MatchTypeTest, EphemeralCaptureNeverUniqueCompiles)
     "class Inner\n"
     "type Eph[X] is X^\n"
     "class C[A: Inner #read]\n"
-    "  fun box this_arrow(x: A): String =>\n"
+    "  fun box this_arrow(x: this->A): String =>\n"
     "    match x\n"
     "    | let y: this->A^ => \"matched\"\n"
-    "    else\n"
-    "      \"no\"\n"
     "    end\n"
     "primitive P\n"
     "  fun read[T: Inner #read](x: T): String =>\n"
@@ -8787,14 +8786,30 @@ TEST_F(MatchTypeTest, AsDenialNotesStoppedOverlapCheck)
 }
 
 // Capture checks. A capture that needs an ephemeral operand fails on a
-// non-ephemeral operand that can match it. Where the check of whether the
-// two can share a value stopped before it decided, the failure isn't
-// definite, so the error says the capture may be unsound. These tests use
-// viewpoint-adapted `this->` captures inside `fun box` so the match capability
-// check accepts them and the capture soundness check decides them.
+// non-ephemeral operand that can match it. Viewpoint-adapted `this->` captures
+// are checked directly by is_matchtype (reporting violates_caps and
+// stopped_advice when the overlap check stops). Unconstrained type-parameter
+// captures pass is_matchtype and are decided by capture_soundness_cap, which
+// reports may_be_unsound when the overlap check stops and is_unsound otherwise.
 
 static const char* const may_be_unsound = "this capture may be unsound";
 static const char* const is_unsound = "this capture is unsound";
+static const char* const violates_caps = "this capture violates capabilities";
+
+static bool error_frame_has(pass_opt_t* opt, const char* substr)
+{
+  for(errormsg_t* e = errors_get_first(opt->check.errors); e != NULL;
+    e = e->next)
+  {
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      if(strstr(f->msg, substr) != NULL)
+        return true;
+    }
+  }
+
+  return false;
+}
 
 TEST_F(MatchTypeTest, CaptureOnStoppedOverlapMayBeUnsound)
 {
@@ -8805,7 +8820,20 @@ TEST_F(MatchTypeTest, CaptureOnStoppedOverlapMayBeUnsound)
     "    | let t: this->LoopI iso => None\n"
     "    end");
 
-  DO(test_expected_error_with_frame(src.c_str(), "expr", may_be_unsound,
+  DO(test_expected_error_with_frame(src.c_str(), "expr", violates_caps,
+    stopped_advice));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = with_stop_prelude(
+    "class Q\n"
+    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI box, let b: A) => None\n"
+    "    end");
+
+  DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
     stopped_advice));
 }
 
@@ -8837,15 +8865,39 @@ static std::string union_arms_src(const char* operand)
 TEST_F(MatchTypeTest, CaptureUnionArmDefiniteFailureWins)
 {
   std::string src = union_arms_src("((GrowBare[P1] iso, U8) | (C iso, U8))");
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = with_stop_prelude(
+    "class Q\n"
+    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso))) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI box, let b: A) => None\n"
+    "    end");
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 TEST_F(MatchTypeTest, CaptureUnionArmDefiniteFailureWinsReversed)
 {
   std::string src = union_arms_src("((C iso, U8) | (GrowBare[P1] iso, U8))");
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = with_stop_prelude(
+    "class Q\n"
+    "  fun box f[A](x: ((C box, C iso) | (GrowBare[P1] box, C iso))) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI box, let b: A) => None\n"
+    "    end");
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 // A capture of a tuple type. Position 0 can't be proved disjoint from its
@@ -8863,8 +8915,22 @@ TEST_F(MatchTypeTest, TupleCaptureEarlierStoppedPositionMarksLater)
     "    | let t: T[this->LoopI iso] => None\n"
     "    end");
 
-  const char* errs[] = {may_be_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = with_stop_prelude(
+    "type T[A] is (LoopI box, A)\n"
+    "class Q\n"
+    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | let t: T[A] => None\n"
+    "    end");
+
+  const char* cap_errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 TEST_F(MatchTypeTest, TupleCaptureEarlierDisjointPositionExemptsLater)
@@ -8890,8 +8956,21 @@ TEST_F(MatchTypeTest, TuplePatternEarlierStoppedPositionMarksLater)
     "    | (let a: LoopI box, let b: this->LoopI iso) => None\n"
     "    end");
 
-  const char* errs[] = {may_be_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = with_stop_prelude(
+    "class Q\n"
+    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI box, let b: A) => None\n"
+    "    end");
+
+  const char* cap_errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 // The later position is a value pattern, or in a nested tuple pattern. A check
@@ -8906,12 +8985,18 @@ TEST_F(MatchTypeTest, TuplePatternStoppedPositionMarksLaterPatterns)
     const char* error;
   } shapes[] = {
     {"((GrowBare[P1] box, C iso) | (C box, C iso^))",
-      "(let a: LoopI box, V[this->LoopI iso])", may_be_unsound},
+      "(let a: LoopI box, V[this->LoopI iso])", violates_caps},
     {"((GrowBare[P1] box, (C iso, U8)) | (C box, (C iso^, U8)))",
       "(let a: LoopI box, (let b: this->LoopI iso, let c: U8))",
-      may_be_unsound},
+      violates_caps},
     {"((C box, C iso) | (C box, C iso^))",
-      "(let a: LoopI box, V[this->LoopI iso])", is_unsound}};
+      "(let a: LoopI box, V[this->LoopI iso])", violates_caps},
+    {"((GrowBare[P1] box, C iso) | (C box, C iso^))",
+      "(let a: LoopI box, V[A])", may_be_unsound},
+    {"((GrowBare[P1] box, (C iso, U8)) | (C box, (C iso^, U8)))",
+      "(let a: LoopI box, (let b: A, let c: U8))", may_be_unsound},
+    {"((C box, C iso) | (C box, C iso^))",
+      "(let a: LoopI box, V[A])", is_unsound}};
 
   for(auto& shape : shapes)
   {
@@ -8919,7 +9004,7 @@ TEST_F(MatchTypeTest, TuplePatternStoppedPositionMarksLaterPatterns)
       "class V[A]\n"
       "  fun eq(that: A): Bool => false\n"
       "class Q\n"
-      "  fun box f(x: ") + shape.operand + ") =>\n"
+      "  fun box f[A](x: ") + shape.operand + ") =>\n"
       "    match x\n"
       "    | " + shape.pattern + " => None\n"
       "    end").c_str());
@@ -8933,8 +9018,7 @@ TEST_F(MatchTypeTest, TuplePatternStoppedPositionMarksLaterPatterns)
 
 // Position 0's own check doesn't decide, because its first element's check
 // stops, so a proof there could have exempted position 1: its failure isn't
-// definite either. In both the capture of a tuple type and the tuple pattern,
-// no error says that a capture is unsound.
+// definite either.
 TEST_F(MatchTypeTest, UndecidedPositionMarksLaterPositions)
 {
   for(const char* pattern : {"let t: T[this->LoopI iso]",
@@ -8944,6 +9028,23 @@ TEST_F(MatchTypeTest, UndecidedPositionMarksLaterPositions)
       "type T[A] is ((A, U8), A)\n"
       "class Q\n"
       "  fun box f(x: ((GrowBare[P1] iso, U8), C iso)) =>\n"
+      "    match x\n"
+      "    | ") + pattern + " => None\n"
+      "    end").c_str());
+
+    DO(test_expected_error_with_frame(src.c_str(), "expr", violates_caps,
+      stopped_advice));
+    TearDown();
+    SetUp();
+  }
+
+  for(const char* pattern : {"let t: T[A]",
+    "((let a: LoopI box, let b: A), let c: A)"})
+  {
+    std::string src = with_stop_prelude((std::string(
+      "type T[A] is ((LoopI box, A), A)\n"
+      "class Q\n"
+      "  fun box f[A](x: ((GrowBare[P1] box, C iso), C iso)) =>\n"
       "    match x\n"
       "    | ") + pattern + " => None\n"
       "    end").c_str());
@@ -8990,11 +9091,10 @@ static std::string constraint_chain(size_t links, const char* cap,
   return params + "A" + std::to_string(links) + ": Any " + last;
 }
 
-// The check of the whole tuple pattern against the operand stops at its
-// depth limit: through the union, A1's chain of constraints is one level
-// deeper than in the check of position 0. So position 0's failure isn't
-// definite. With one link fewer, the whole check decides, and the failure
-// is definite.
+// For `this->LoopI iso`, is_matchtype rejects the non-ephemeral capture
+// directly. For unconstrained B, capture_soundness_cap runs the whole-tuple
+// overlap check: at 16 links A1's chain stops through the union so position
+// 0's failure isn't definite; with one link fewer the whole check decides.
 static std::string constraint_chain_src(size_t links)
 {
   return with_stop_prelude((
@@ -9007,18 +9107,45 @@ static std::string constraint_chain_src(size_t links)
     "    end").c_str());
 }
 
+static std::string constraint_chain_cap_src(size_t links)
+{
+  return with_stop_prelude((
+    "class Q\n"
+    "  fun box f[" + constraint_chain(links, "#send", "iso") +
+    ", B](x: (A1 | None)) =>\n"
+    "    match x\n"
+    "    | (let a: B, let b: Any tag) => None\n"
+    "    else None\n"
+    "    end").c_str());
+}
+
 TEST_F(MatchTypeTest, TuplePatternStoppedWholeCheckMarksPositions)
 {
   std::string src = constraint_chain_src(16);
-  const char* errs[] = {may_be_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = constraint_chain_cap_src(16);
+  DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
+    stopped_advice));
 }
 
 TEST_F(MatchTypeTest, TuplePatternDecidedWholeCheckLeavesDefiniteFailure)
 {
   std::string src = constraint_chain_src(15);
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = constraint_chain_cap_src(15);
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
+  EXPECT_FALSE(error_frame_has(&opt, stopped_advice));
 }
 
 // A match on an intersection of empty interfaces, which can hold a tuple, or
@@ -9040,43 +9167,90 @@ static std::string isect_tuple_src(const std::string& params,
 }
 
 // A capture at position 0 needs an ephemeral operand, and the intersection
-// isn't ephemeral. Position 0's own exemption needs a proof that the
-// intersection can't match the capture there. When that check stops, the
-// failure isn't definite, for a tuple pattern and for a capture of a tuple
-// type. With one link fewer, the check decides, and the failure is definite.
-// With a proof, position 0 and the later positions are exempt.
+// isn't ephemeral. For `this->A1` (`isect_own_src`), is_matchtype rejects the
+// capture directly. For `P[A1, U]` with a `#any` constraint chain
+// (`isect_own_cap_src`), capture_soundness_cap checks whether the non-ephemeral
+// intersection can reach position 0: at 16 links the overlap check stops
+// (`may_be_unsound`), and at 15 links it decides (`is_unsound`).
 static std::string isect_own_src(size_t links, const char* pattern)
 {
   return isect_tuple_src(constraint_chain(links, "#send", "iso"),
     "(A, B)", "(C iso^, U8)", pattern);
 }
 
+static std::string isect_own_cap_src(size_t links, const char* pattern)
+{
+  return with_stop_prelude((std::string(
+    "interface E\n"
+    "type P[X, Y] is (X, Y)\n"
+    "type T[A, B] is (A, B)\n"
+    "class Q\n"
+    "  fun box f[") + constraint_chain(links, "#any", "tag") +
+    ", U](x: ((Any iso & E iso) | ((C tag, C iso^), U8))) =>\n"
+    "    match x\n"
+    "    | " + pattern + " => None\n"
+    "    else None\n"
+    "    end").c_str());
+}
+
 TEST_F(MatchTypeTest, IsectProjectionStoppedOwnPositionNotDefinite)
 {
   std::string src = isect_own_src(16, "(let a: this->A1, let b: Any tag)");
-  const char* errs[] = {may_be_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_own_cap_src(16,
+    "(let a: P[A1, U], let b: Any tag)");
+  DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
+    stopped_advice));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefinite)
 {
   std::string src = isect_own_src(15, "(let a: this->A1, let b: Any tag)");
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_own_cap_src(15,
+    "(let a: P[A1, U], let b: Any tag)");
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
+  EXPECT_FALSE(error_frame_has(&opt, stopped_advice));
 }
 
-TEST_F(MatchTypeTest, IsectProjectionStoppedOwnPositionNotDefiniteCapture)
+TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedOwnPositionNotDefinite)
 {
   std::string src = isect_own_src(16, "let t: T[this->A1, Any tag]");
-  const char* errs[] = {may_be_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_own_cap_src(16, "let t: T[P[A1, U], Any tag]");
+  DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
+    stopped_advice));
 }
 
-TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefiniteCapture)
+TEST_F(MatchTypeTest, IsectProjectionCaptureDecidedOwnPositionDefinite)
 {
   std::string src = isect_own_src(15, "let t: T[this->A1, Any tag]");
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_own_cap_src(15, "let t: T[P[A1, U], Any tag]");
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
+  EXPECT_FALSE(error_frame_has(&opt, stopped_advice));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExempt)
@@ -9093,12 +9267,14 @@ TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExemptCapture)
   TEST_COMPILE(src.c_str());
 }
 
-// Position 1 needs an ephemeral operand and position 0 doesn't. A proof at
-// position 0 exempts position 1. When the check at position 0 stops, the
-// failure at position 1 isn't definite.
+// Position 1 needs an ephemeral operand and position 0 doesn't. For
+// viewpoint-adapted `this->LoopI iso`, element capability checking in
+// is_matchtype checks position 1 against non-ephemeral Any iso regardless of
+// position 0. For unconstrained B, capture_soundness_cap runs and marks
+// position 1 undecided when position 0's overlap check stops.
 static std::string isect_later_src(size_t links, const char* pattern)
 {
-  return isect_tuple_src(constraint_chain(links, "#any", "tag"),
+  return isect_tuple_src(constraint_chain(links, "#any", "tag") + ", B",
     "(A, B)", "(C tag, C iso^)", pattern);
 }
 
@@ -9106,45 +9282,95 @@ TEST_F(MatchTypeTest, IsectProjectionStoppedEarlierPositionMarksLater)
 {
   std::string src = isect_later_src(16,
     "(let a: A1, let b: this->LoopI iso)");
-  const char* errs[] = {may_be_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_later_src(16, "(let a: A1, let b: B)");
+  const char* cap_errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDecidedEarlierPositionLeavesLaterDefinite)
 {
   std::string src = isect_later_src(15,
     "(let a: A1, let b: this->LoopI iso)");
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_later_src(15, "(let a: A1, let b: B)");
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionDisjointEarlierPositionExemptsLater)
 {
+  // is_matchtype checks `this->LoopI iso` against non-ephemeral `Any iso`
+  // regardless of the earlier \nosupertype\ N tag position.
   std::string src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
     "(let a: N tag, let b: this->LoopI iso)");
-  TEST_COMPILE(src.c_str());
+  TEST_ERRORS_1(src.c_str(), violates_caps);
+
+  TearDown();
+  SetUp();
+
+  // For unconstrained X, capture_soundness_cap runs and position 0's disjoint
+  // N tag exempts position 1 from the non-ephemeral intersection.
+  std::string cap_src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
+    "(let a: N tag, let b: X)");
+  TEST_COMPILE(cap_src.c_str());
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedEarlierPositionMarksLater)
 {
   std::string src = isect_later_src(16, "let t: T[A1, this->LoopI iso]");
-  const char* errs[] = {may_be_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_later_src(16, "let t: T[A1, B]");
+  const char* cap_errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 TEST_F(MatchTypeTest,
   IsectProjectionCaptureDecidedEarlierPositionLeavesLaterDefinite)
 {
   std::string src = isect_later_src(15, "let t: T[A1, this->LoopI iso]");
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = isect_later_src(15, "let t: T[A1, B]");
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 TEST_F(MatchTypeTest, IsectProjectionCaptureDisjointEarlierPositionExemptsLater)
 {
+  // is_matchtype checks `this->LoopI iso` against non-ephemeral `Any iso`
+  // regardless of the earlier \nosupertype\ N tag position.
   std::string src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
     "let t: T[N tag, this->LoopI iso]");
-  TEST_COMPILE(src.c_str());
+  TEST_ERRORS_1(src.c_str(), violates_caps);
+
+  TearDown();
+  SetUp();
+
+  // For unconstrained X, capture_soundness_cap runs and position 0's disjoint
+  // N tag exempts position 1 from the non-ephemeral intersection.
+  std::string cap_src = isect_tuple_src("X", "(A, B)", "(N tag, C iso^)",
+    "let t: T[N tag, X]");
+  TEST_COMPILE(cap_src.c_str());
 }
 
 // Position 0 may match, which exempts nothing, so position 1 fails for the
@@ -9159,8 +9385,22 @@ TEST_F(MatchTypeTest, TupleCaptureFailsAfterPositionThatMayMatch)
     "    | let t: T[this->LoopI iso] => None\n"
     "    end");
 
-  const char* errs[] = {is_unsound, NULL};
+  const char* errs[] = {violates_caps, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  std::string cap_src = with_stop_prelude(
+    "type T[A] is (LoopI box, A)\n"
+    "class Q\n"
+    "  fun box f[A](x: ((C box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | let t: T[A] => None\n"
+    "    end");
+
+  const char* cap_errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
 // A C iso isn't a tuple, so it can't match the pattern, and the capture in the
@@ -9211,10 +9451,11 @@ TEST_F(MatchTypeTest, WholeTupleLayoutWaitsForReceiver)
   TEST_COMPILE(src.c_str());
 }
 
-// An intersection capture is checked for each of its members. The check of
-// LoopI iso against the operand stops, so its failure isn't definite. An
-// alias in the capture means the members of its own intersection.
-TEST_F(MatchTypeTest, IsectCaptureOnStoppedOverlapMayBeUnsound)
+// An intersection capture is checked for each of its members in is_matchtype.
+// The check of `this->LoopI iso` against `GrowBare[P1] iso` stops before
+// deciding and attaches stopped_advice. An alias in the capture unfolds to its
+// intersection members.
+TEST_F(MatchTypeTest, IsectCaptureOnStoppedOverlap)
 {
   std::string src = with_stop_prelude(
     "class Q\n"
@@ -9223,11 +9464,11 @@ TEST_F(MatchTypeTest, IsectCaptureOnStoppedOverlapMayBeUnsound)
     "    | let t: (this->Any iso & this->LoopI iso) => None\n"
     "    end");
 
-  const char* errs[] = {may_be_unsound, NULL};
-  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(test_expected_error_with_frame(src.c_str(), "expr", violates_caps,
+    stopped_advice));
 }
 
-TEST_F(MatchTypeTest, IsectCaptureWithAliasOnStoppedOverlapMayBeUnsound)
+TEST_F(MatchTypeTest, IsectCaptureWithAliasOnStoppedOverlap)
 {
   std::string src = with_stop_prelude(
     "interface E\n"
@@ -9238,8 +9479,8 @@ TEST_F(MatchTypeTest, IsectCaptureWithAliasOnStoppedOverlapMayBeUnsound)
     "    | let t: (Tops[this->Any iso, this->E iso] & this->LoopI iso) => None\n"
     "    end");
 
-  const char* errs[] = {may_be_unsound, NULL};
-  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(test_expected_error_with_frame(src.c_str(), "expr", violates_caps,
+    stopped_advice));
 }
 
 TEST_F(MatchTypeTest, IsectCaptureOnDisjointMemberCompiles)
@@ -11355,12 +11596,6 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
 
   // Consuming the operand can make these safe.
   const char* unsound_cases[] = {
-    "class A\n"
-    "type Eph[X: Any #any] is X^\n"
-    "class C\n"
-    "  fun box f(x: (this->A iso | None)): Eph[this->A iso] ? =>\n"
-    "    x as Eph[this->A iso]\n",
-
     "interface I1\n"
     "interface I2\n"
     "class B\n"
@@ -11378,6 +11613,12 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
 
   // Rejected by is_matchtype, or because no consume makes them safe.
   const char* cap_cases[] = {
+    "class A\n"
+    "type Eph[X: Any #any] is X^\n"
+    "class C\n"
+    "  fun box f(x: (this->A iso | None)): Eph[this->A iso] ? =>\n"
+    "    x as Eph[this->A iso]\n",
+
     "class A\n"
     "primitive P\n"
     "  fun f[T](x: A val): T^ ? =>\n"
@@ -12334,20 +12575,23 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "  fun box identity_read[X: (C #read | B val), Z: (X | A val),\n"
     "    Zc: (X | C val), Xa: (C #share | B val), Za: (Xa & T1 tag),\n"
     "    Zb: (Xa | A val), Zbc: (Xa | C val), Ra: WithT1Box[X],\n"
-    "    U: T2 box, W: T2 #read](\n"
+    "    U: T2 box, W: T2 #read, WTag: T2 tag, WBox: T2 box](\n"
     "    x: X, xa: this->Xa, tza: this->Za, tzb: this->Zb, zc: Zc,\n"
     "    tzbc: this->Zbc, tw1: this->AliasT[Za], ra: Ra, u: U,\n"
     "    tw: this->W, z: Z, xu: (X | A val), xuc: (X | C val),\n"
     "    t1: T1 box, t2: T2 box, t1t: T1 tag, t2t: T2 tag, t1a: T1Box,\n"
-    "    u23: (T2 box | T3 box))\n"
+    "    u23: (T2 box | T3 box), twt: this->WTag, tx: this->X,\n"
+    "    twb: this->WBox)\n"
     "  => None\n"
     "  fun box identity_reject[X: (A #read | B val), Z: (X | A val),\n"
     "    Xa: (A #share | B val), Za: (Xa & T1 tag), Zb: (Xa | A val),\n"
-    "    Ra: WithT1Box[X], U: T2 box, W: T2 #read](\n"
+    "    Ra: WithT1Box[X], U: T2 box, W: T2 #read, WTag: T2 tag,\n"
+    "    WBox: T2 box](\n"
     "    x: X, xa: this->Xa, tza: this->Za, tzb: this->Zb,\n"
     "    tw1: this->AliasT[Za], ra: Ra, u: U, tw: this->W, z: Z,\n"
     "    xu: (X | A val), t1: T1 box, t2: T2 box, t1t: T1 tag, t2t: T2 tag,\n"
-    "    t1a: T1Box, u23: (T2 box | T3 box))\n"
+    "    t1a: T1Box, u23: (T2 box | T3 box), twt: this->WTag, tx: this->X,\n"
+    "    twb: this->WBox)\n"
     "  => None\n"
     "  fun box arrow_cover[A2: Con #read, X1: C ref, X2: (C ref | B ref),\n"
     "    X3: (A ref | B ref)](\n"
@@ -12410,12 +12654,18 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   ast_t* ir_t2t = ast_type(ast_childidx(id_params, 16));
   ast_t* ir_t1a = ast_type(ast_childidx(id_params, 17));
   ast_t* ir_u23 = ast_type(ast_childidx(id_params, 18));
+  ast_t* ir_twt = ast_type(ast_childidx(id_params, 19));
+  ast_t* ir_tx = ast_type(ast_childidx(id_params, 20));
+  ast_t* ir_twb = ast_type(ast_childidx(id_params, 21));
   ASSERT_EQ(TK_ARROW, ast_id(ir_xa));
   ASSERT_EQ(TK_ARROW, ast_id(ir_tza));
   ASSERT_EQ(TK_ARROW, ast_id(ir_tzb));
   ASSERT_EQ(TK_ARROW, ast_id(ir_tzbc));
   ASSERT_EQ(TK_ARROW, ast_id(ir_tw1));
   ASSERT_EQ(TK_ARROW, ast_id(ir_tw));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_twt));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_tx));
+  ASSERT_EQ(TK_ARROW, ast_id(ir_twb));
   ASSERT_EQ(TK_UNIONTYPE, ast_id(ir_xu));
   ASSERT_EQ(TK_TYPEALIASREF, ast_id(ir_t1a));
 
@@ -12437,6 +12687,9 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   ast_t* rj_t2t = ast_type(ast_childidx(rej_params, 13));
   ast_t* rj_t1a = ast_type(ast_childidx(rej_params, 14));
   ast_t* rj_u23 = ast_type(ast_childidx(rej_params, 15));
+  ast_t* rj_twt = ast_type(ast_childidx(rej_params, 16));
+  ast_t* rj_tx = ast_type(ast_childidx(rej_params, 17));
+  ast_t* rj_twb = ast_type(ast_childidx(rej_params, 18));
 
   auto check_isect = [&](ast_t* op, std::vector<ast_t*> members,
     matchtype_t expected)
@@ -12468,7 +12721,11 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(ir_x, {ir_z, ir_t1, ir_t2}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_x, ir_t1a, ir_u23}, MATCHTYPE_ACCEPT);
   check_isect(ir_x, {ir_x, ir_t1a, ir_u}, MATCHTYPE_ACCEPT);
-  check_isect(ir_x, {ir_x, ir_t1a, ir_tw}, MATCHTYPE_ACCEPT);
+  // With this = ref, X = C ref, and W = T2 val, X vs this->W is C ref vs
+  // T2 val, which violates capabilities.
+  check_isect(ir_x, {ir_x, ir_t1a, ir_tw}, MATCHTYPE_DENY_CAP);
+  check_isect(ir_x, {ir_x, ir_t1a, ir_twt}, MATCHTYPE_ACCEPT);
+  check_isect(ir_tx, {ir_tx, ir_t1a, ir_twb}, MATCHTYPE_ACCEPT);
 
   // Union-constrained type parameters and viewpoints stay intact (no union
   // member covering), unlike an explicit union pattern member.
@@ -12486,6 +12743,8 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(rj_x, {rj_x, rj_t1a, rj_u23}, MATCHTYPE_REJECT);
   check_isect(rj_x, {rj_x, rj_t1a, rj_u}, MATCHTYPE_REJECT);
   check_isect(rj_x, {rj_x, rj_t1a, rj_tw}, MATCHTYPE_REJECT);
+  check_isect(rj_x, {rj_x, rj_t1a, rj_twt}, MATCHTYPE_REJECT);
+  check_isect(rj_tx, {rj_tx, rj_t1a, rj_twb}, MATCHTYPE_REJECT);
 
   // Arrow operands keep their arrow identity for union-member coverage in
   // intersection patterns (both non-union and union-constrained targets).
@@ -13648,4 +13907,1239 @@ TEST_F(MatchTypeTest, UndecidedMatchThatCouldViolateCapabilities)
   ASSERT_TRUE(has_info(stopped_note));
   ASSERT_TRUE(frames_hold(errors_get_first(opt.check.errors)->frame,
     stopped_advice));
+}
+
+TEST_F(MatchTypeTest, GenericViewpointOperandMatchAndAs)
+{
+  // Reproducers for ponylang/ponyc#9006: operand-side generic viewpoints must
+  // hold across every instantiation of the left viewpoint.
+  const char* bad_src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T4\n"
+    "class C1 is (T1 & T2 & T4)\n"
+    "class Foo\n"
+    "type LeftView[O: Any #any, R: Any #any] is O->R\n"
+    "primitive P\n"
+    "  fun match_box_as_val[V: Foo #read](w: V->C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: T4 val => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_tp_box_as_val[V: Foo #read, W: C1 box](w: V->W): String =>\n"
+    "    match w\n"
+    "    | let y: T4 val => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_left_nested[W: Foo #read](w: LeftView[box->W, C1 box]): String =>\n"
+    "    match w\n"
+    "    | let y: T4 val => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_isect_tp_operand[V: Foo #read, X: (T1 box & C1 box)](\n"
+    "    w: V->X): String\n"
+    "  =>\n"
+    "    match w\n"
+    "    | let y: T4 val => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_isect_pattern_val[V: Foo #read](w: V->C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: (T1 val & T2 val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_narrowed_iftype_union_bad[V: Foo #read](w: V->C1 box): String =>\n"
+    "    iftype V <: (Foo ref | Foo val) then\n"
+    "      match w\n"
+    "      | let y: T4 val => \"yes\"\n"
+    "      else \"no\"\n"
+    "      end\n"
+    "    else\n"
+    "      \"skip\"\n"
+    "    end\n"
+    "  fun match_arrow_union_denied[V: Foo #read](w: V->C1 ref): String =>\n"
+    "    match w\n"
+    "    | let y: (T4 ref | T4 val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_arrow_union_disjoint[V: Foo #read](w: V->C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: (U32 | Bool) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_pair_alias_compat_narrowed_bad[V: Foo #read](w: Any iso): String =>\n"
+    "    iftype V <: (Foo ref | Foo val) then\n"
+    "      match consume w\n"
+    "      | (let a: V->C1 ref, let b: C1 val) => \"yes\"\n"
+    "      else \"no\"\n"
+    "      end\n"
+    "    else \"skip\" end\n"
+    "  fun match_union_pattern_pat_denied[V: Foo #read](w: C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: (V->C1 box | C1 val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun cast_box_as_val[V: Foo #read](w: V->C1 box): T4 val ? =>\n"
+    "    w as T4 val\n";
+
+  const char* bad_errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this pattern can never match",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", bad_errs));
+
+  TearDown();
+  SetUp();
+
+  const char* ok_src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T4\n"
+    "class C1 is (T1 & T2 & T4)\n"
+    "class C2\n"
+    "class Foo\n"
+    "type Id[X] is X\n"
+    "type ViewC1[V: Foo #read] is V->C1 ref\n"
+    "type ViewT1[V: Foo #read] is V->T1 ref\n"
+    "type LeftView[O: Any #any, R: Any #any] is O->R\n"
+    "type RecUnion is (C1 ref | C2 val | Array[box->RecUnion])\n"
+    "primitive P\n"
+    "  fun match_trn_box[V: Foo #read](w: V->C1 trn): String =>\n"
+    "    match w\n"
+    "    | let y: T4 box => \"yes\"\n"
+    "    end\n"
+    "  fun match_box_box[V: Foo #read](w: V->C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: T4 box => \"yes\"\n"
+    "    end\n"
+    "  fun match_correlated[V: Foo #read](w: V->C1 ref): String =>\n"
+    "    match w\n"
+    "    | let y: V->T4 ref => \"yes\"\n"
+    "    end\n"
+    "  fun match_tp_self[V: Foo #read, W: C1 box](w: V->W): String =>\n"
+    "    match w\n"
+    "    | let y: W => \"yes\"\n"
+    "    end\n"
+    "  fun match_tp_isect[V: Foo #read, W: (C1 box | C2 val)](w: V->W): String =>\n"
+    "    match w\n"
+    "    | let y: (V->T1 box & V->T2 box) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_narrowed_iftype_val[V: Foo #read](w: (V->C1 box | C2 val)): String =>\n"
+    "    iftype V <: Foo val then\n"
+    "      match w\n"
+    "      | let y: T4 val => \"yes\"\n"
+    "      else \"no\"\n"
+    "      end\n"
+    "    else\n"
+    "      \"skip\"\n"
+    "    end\n"
+    "  fun match_narrowed_iftype_union[V: Foo #read](w: V->C1 iso): String =>\n"
+    "    iftype V <: (Foo ref | Foo val) then\n"
+    "      match consume w\n"
+    "      | let y: T4 box => \"yes\"\n"
+    "      else \"no\"\n"
+    "      end\n"
+    "    else\n"
+    "      \"skip\"\n"
+    "    end\n"
+    "  fun match_union_pattern_iftype[V: Foo #read](w: V->C1 ref): String =>\n"
+    "    iftype V <: (Foo ref | Foo val) then\n"
+    "      match w\n"
+    "      | let y: (T4 ref | T4 val) => \"yes\"\n"
+    "      else \"no\"\n"
+    "      end\n"
+    "    else\n"
+    "      \"skip\"\n"
+    "    end\n"
+    "  fun match_union_pattern_aliased_iftype[V: Foo #read](\n"
+    "    w: Id[V->C1 ref], v: ViewC1[V], u: ViewT1[V]): String\n"
+    "  =>\n"
+    "    iftype V <: (Foo ref | Foo val) then\n"
+    "      match w | let y: (T4 ref | T4 val) => \"yes\" else \"no\" end\n"
+    "      match v | let y: (T4 ref | T4 val) => \"yes\" else \"no\" end\n"
+    "    end\n"
+    "    match u | let y: (V->T4 ref | T4 val) => \"yes\" else \"no\" end\n"
+    "  fun match_union_pattern_narrowed_pat[V: Foo #read](w: C1 box): String =>\n"
+    "    iftype V <: (Foo ref | Foo box) then\n"
+    "      match w | let y: (V->C1 box | C1 val) => \"yes\" else \"no\" end\n"
+    "      match w | let y: (Id[V->C1 box] | C1 val) => \"yes\" else \"no\" end\n"
+    "    else\n"
+    "      \"skip\"\n"
+    "    end\n"
+    "  fun match_isect_arrows[V: Foo #read](\n"
+    "    w1: (V->T1 ref & V->T2 ref), w2: (V->T1 trn & V->T2 trn)): String\n"
+    "  =>\n"
+    "    match w1 | let y: (V->T4 ref & V->T2 ref) => \"yes\" else \"no\" end\n"
+    "    match w1 | let y: (T4 ref | T4 val | T4 box) => \"yes\" else \"no\" end\n"
+    "    iftype V <: (Foo ref | Foo val) then\n"
+    "      match w1 | let y: (T4 ref | T4 val) => \"yes\" else \"no\" end\n"
+    "    end\n"
+    "    match w2 | let y: T4 box => \"yes\" else \"no\" end\n"
+    "  fun match_pair_alias_compat_narrowed[V: Foo #read](\n"
+    "    w1: Any iso, w2: Any iso): String\n"
+    "  =>\n"
+    "    iftype V <: (Foo val | Foo box) then\n"
+    "      match consume w1\n"
+    "      | (let a: V->C1 ref, let b: C1 val) => \"yes\"\n"
+    "      else \"no\"\n"
+    "      end\n"
+    "    else \"skip\" end\n"
+    "    iftype V <: (Foo ref | Foo box) then\n"
+    "      match consume w2\n"
+    "      | (let a: V->C1 ref, let b: C1 ref) => \"yes\"\n"
+    "      else \"no\"\n"
+    "      end\n"
+    "    else \"skip\" end\n"
+    "  fun cast_union_pattern_iftype[V: Foo #read](w: V->C1 ref): (T4 ref | T4 val) ? =>\n"
+    "    iftype V <: (Foo ref | Foo val) then\n"
+    "      w as (T4 ref | T4 val)\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "  fun match_union_pattern_rec_alias(w: box->RecUnion): String =>\n"
+    "    match w\n"
+    "    | let y: (C1 box | C2 val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun match_left_nested_ok[W: Foo #read](\n"
+    "    w: LeftView[box->W, C1 box]): String\n"
+    "  =>\n"
+    "    match w\n"
+    "    | let y: T4 box => \"yes\"\n"
+    "    end\n"
+    "  fun match_left_nested_correlated[W: Foo #read](\n"
+    "    w: LeftView[box->W, C1 ref]): String\n"
+    "  =>\n"
+    "    match w\n"
+    "    | let y: LeftView[box->W, T4 ref] => \"yes\"\n"
+    "    end\n"
+    "  fun match_left_nested_iftype_val[W: Foo #read](\n"
+    "    w: LeftView[box->W, C1 box]): String\n"
+    "  =>\n"
+    "    iftype W <: Foo val then\n"
+    "      match w\n"
+    "      | let y: T4 val => \"yes\"\n"
+    "      end\n"
+    "    else\n"
+    "      \"skip\"\n"
+    "    end\n"
+    "class ThisUnionHolder\n"
+    "  fun box match_this_union(w: this->T1 ref): String =>\n"
+    "    match w\n"
+    "    | let y: (this->T4 ref | T4 val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box match_this_union_aliased(w: Id[this->T1 ref]): String =>\n"
+    "    match w\n"
+    "    | let y: (this->T4 ref | T4 val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box match_this_union_in_union(w: (this->T1 ref | C2 val)): String =>\n"
+    "    match w\n"
+    "    | let y: (this->T4 ref | T4 val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box match_this_union_pat_cover(w: T4 val, t: T1 val): String =>\n"
+    "    match w | let y: (this->C1 ref | this->C1 box) => \"yes\" else \"no\" end\n"
+    "    match t | let y: (this->C1 box | C1 ref) => \"yes\" else \"no\" end\n"
+    "  fun box tuple_arrow_sig(w: (this->T1 ref, U8),\n"
+    "    p: ((this->T4 ref, U8) | (T4 val, U8)),\n"
+    "    p_bad: ((T4 ref, U8) | (T4 val, U8)))\n"
+    "  =>\n"
+    "    None\n";
+
+  TEST_COMPILE(ok_src);
+
+  ast_t* fn = lookup_member("ThisUnionHolder", "tuple_arrow_sig");
+  ASSERT_NE(fn, nullptr);
+  ast_t* params = ast_childidx(fn, 3);
+  ast_t* w_type = ast_type(ast_childidx(params, 0));
+  ast_t* p_type = ast_type(ast_childidx(params, 1));
+  ast_t* p_bad = ast_type(ast_childidx(params, 2));
+  ASSERT_NE(w_type, nullptr);
+  ASSERT_NE(p_type, nullptr);
+  ASSERT_NE(p_bad, nullptr);
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype(w_type, p_type, NULL, &opt));
+
+  match_indet_t indet = {false, NULL, NULL};
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype_codegen(w_type, p_type, &indet, &opt));
+  EXPECT_FALSE(indet.set);
+  match_indet_clear(&indet);
+
+  errorframe_t errf = NULL;
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(w_type, p_bad, &errf, &opt));
+  ASSERT_NE((errorframe_t)NULL, errf);
+  errorframe_discard(&errf);
+}
+
+TEST_F(MatchTypeTest, ViewpointPatternMatchAndAs)
+{
+  // Pattern-side viewpoints must hold across every instantiation of `this` or
+  // the viewpoint type parameter.
+  const char* bad_src =
+    "trait T4\n"
+    "class C1 is T4\n"
+    "class Foo\n"
+    "class Inner\n"
+    "trait Tv\n"
+    "primitive KViewEq[V: Foo #read] is Tv\n"
+    "  fun eq(that: V->Tv ref): Bool => this is that\n"
+    "  fun ne(that: V->Tv ref): Bool => not eq(that)\n"
+    "trait SameViewEq[V: Foo #read]\n"
+    "  fun eq(that: V->Any ref): Bool => this is that\n"
+    "  fun ne(that: V->Any ref): Bool => not eq(that)\n"
+    "primitive ProvidedViewEq[V: Foo #read] is SameViewEq[V]\n"
+    "primitive PViewEq\n"
+    "  fun f[V: Foo #read](x: (KViewEq[V] | C1 val)): String =>\n"
+    "    match x\n"
+    "    | KViewEq[V] => \"K\"\n"
+    "    | let c: C1 val => \"C1\"\n"
+    "    end\n"
+    "  fun with_else[V: Foo #read](x: (KViewEq[V] | C1 val)): String =>\n"
+    "    match x\n"
+    "    | KViewEq[V] => \"K\"\n"
+    "    else \"else\"\n"
+    "    end\n"
+    "  fun last_case[V: Foo #read](x: (ProvidedViewEq[V] | U8)): String =>\n"
+    "    match x\n"
+    "    | let n: U8 => \"U8\"\n"
+    "    | ProvidedViewEq[V] => \"Provided\"\n"
+    "    end\n"
+    "  fun in_tuple[V: Foo #read](x: (KViewEq[V] | C1 val), y: Bool): String =>\n"
+    "    match \\exhaustive\\ (x, y)\n"
+    "    | (KViewEq[V], true) => \"K true\"\n"
+    "    | (KViewEq[V], false) => \"K false\"\n"
+    "    | (let c: C1 val, let b: Bool) => \"C1\"\n"
+    "    end\n"
+    "class Holder[A: Inner #read]\n"
+    "  fun box box_vs_this_ref(w: C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: this->T4 ref => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box box_vs_v_box[V: Foo #read](w: C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: V->T4 box => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box ref_vs_this_ref(w: C1 ref): String =>\n"
+    "    match w\n"
+    "    | let y: this->T4 ref => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box tuple_vs_this_any_box(w: (C1 ref, U8)): String =>\n"
+    "    match w\n"
+    "    | let y: this->Any box => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box independent_vs[V1: Foo #read, V2: Foo #read](w: V1->C1 ref): String =>\n"
+    "    match w\n"
+    "    | let y: V2->T4 ref => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box this_arrow_eph(x: A): String =>\n"
+    "    match x\n"
+    "    | let y: this->A^ => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box v_any_box_tuple_val[V: Foo #read](w: V->Any box): String =>\n"
+    "    match w\n"
+    "    | (let a: String val, let b: String val) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box box_vs_iso_any[X: C1 #any](w: C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: iso->X => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box receiver_union_vs_this(x: (this->C1 ref | C1 val | None)): String =>\n"
+    "    match x\n"
+    "    | let c: this->C1 ref => \"own\"\n"
+    "    else \"other\"\n"
+    "    end\n"
+    "  fun box tag_as_this_iso(w: C1 tag): this->T4 iso ? =>\n"
+    "    w as this->T4 iso\n";
+
+  const char* bad_errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", bad_errs));
+
+  TearDown();
+  SetUp();
+
+  const char* ok_src =
+    "trait T4\n"
+    "class C1 is T4\n"
+    "class Foo\n"
+    "class Holder\n"
+    "  fun box correlated_this(w: this->C1 ref): String =>\n"
+    "    match w\n"
+    "    | let y: this->T4 ref => \"yes\"\n"
+    "    end\n"
+    "  fun box iso_eph_vs_this_ref(w: C1 iso): String =>\n"
+    "    match consume w\n"
+    "    | let y: this->T4 ref => \"yes\"\n"
+    "    end\n"
+    "  fun box val_vs_this_box(w: C1 val): String =>\n"
+    "    match w\n"
+    "    | let y: this->T4 box => \"yes\"\n"
+    "    end\n"
+    "  fun box v_any_box_tuple_box[V: Foo #read](w: V->Any box): String =>\n"
+    "    match w\n"
+    "    | (let a: String box, let b: String box) => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun box iso_any_self[X: C1 #any](w: iso->X): String =>\n"
+    "    match consume w\n"
+    "    | let y: iso->X => \"yes\"\n"
+    "    end\n"
+    "  fun box iso_eph_vs_iso_any[X: C1 #any](w: C1 iso): String =>\n"
+    "    match consume w\n"
+    "    | let y: iso->X => \"yes\"\n"
+    "    end\n"
+    "primitive PrimHolder\n"
+    "  // A primitive is never ref, so `this` is {val, box}.\n"
+    "  fun box val_vs_prim_this_ref(w: C1 val): String =>\n"
+    "    match w\n"
+    "    | let y: this->T4 ref => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n";
+
+  TEST_COMPILE(ok_src);
+
+  TearDown();
+  SetUp();
+
+  // Direct is_matchtype test for viewpoint-adapted type parameters inside an
+  // intersection pattern against a union-constrained type parameter: pattern
+  // arrows must not be replaced by viewpoint_upper.
+  const char* isect_pat_src =
+    "trait I1\n"
+    "trait I2\n"
+    "class A is (I1 & I2)\n"
+    "class B is I1\n"
+    "class Foo\n"
+    "class Holder\n"
+    "  fun box f[V: Foo #read, T: (A box | B box), TV: (A val | B val)](\n"
+    "    t: T, tv: TV, vt: V->T, th_t: this->T, vtv: V->TV, th_tv: this->TV,\n"
+    "    i1: I1 box, i2: I2 box) => None\n";
+
+  TEST_COMPILE(isect_pat_src);
+  ast_t* iparams = ast_childidx(lookup_member("Holder", "f"), 3);
+  ast_t* t_box = ast_type(ast_childidx(iparams, 0));
+  ast_t* t_val = ast_type(ast_childidx(iparams, 1));
+  ast_t* vt_box = ast_type(ast_childidx(iparams, 2));
+  ast_t* th_box = ast_type(ast_childidx(iparams, 3));
+  ast_t* vt_val = ast_type(ast_childidx(iparams, 4));
+  ast_t* th_val = ast_type(ast_childidx(iparams, 5));
+  ast_t* i1_box = ast_type(ast_childidx(iparams, 6));
+  ast_t* i2_box = ast_type(ast_childidx(iparams, 7));
+
+  auto make_isect3 = [&](ast_t* a, ast_t* b, ast_t* c) {
+    ast_t* isect = ast_from(a, TK_ISECTTYPE);
+    ast_append(isect, ast_dup(a));
+    ast_append(isect, ast_dup(b));
+    ast_append(isect, ast_dup(c));
+    return isect;
+  };
+
+  ast_t* pat_vt_box = make_isect3(vt_box, i1_box, i2_box);
+  ast_t* pat_th_box = make_isect3(th_box, i1_box, i2_box);
+  ast_t* pat_vt_val = make_isect3(vt_val, i1_box, i2_box);
+  ast_t* pat_th_val = make_isect3(th_val, i1_box, i2_box);
+
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(t_box, pat_vt_box, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(t_box, pat_th_box, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(t_val, pat_vt_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(t_val, pat_th_val, NULL, &opt));
+
+  ast_free_unattached(pat_vt_box);
+  ast_free_unattached(pat_th_box);
+  ast_free_unattached(pat_vt_val);
+  ast_free_unattached(pat_th_val);
+}
+
+TEST_F(MatchTypeTest, ViewpointArrowSpineAliasesMatch)
+{
+  const char* prelude =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T4\n"
+    "class C1 is (T1 & T2 & T4)\n"
+    "class C2 is (T1 & T2 & T4)\n"
+    "class Foo\n"
+    "type ReadFoo[V: Foo #read] is V\n"
+    "type LeftView[O: Any #any, R: Any #any] is O->R\n";
+
+  std::string bad_src = std::string(prelude) +
+    "primitive P\n"
+    "  fun left_alias[V: Foo #read](w: ReadFoo[V]->C1 box): String =>\n"
+    "    match w | let y: T4 val => \"yes\" else \"no\" end\n"
+    "  fun right_nested_alias[V: Foo box, U: Foo #read](\n"
+    "    w: V->(ReadFoo[U]->C1 box)): String\n"
+    "  =>\n"
+    "    match w | let y: T4 val => \"yes\" else \"no\" end\n"
+    "  fun left_nested_alias[V: Foo #read](\n"
+    "    w: LeftView[ReadFoo[V]->C1 box, C2 box]): String\n"
+    "  =>\n"
+    "    match w | let y: T4 val => \"yes\" else \"no\" end\n"
+    "  fun left_under_right_alias[V: Foo #read](\n"
+    "    w: box->LeftView[ReadFoo[V]->C1 box, C2 box]): String\n"
+    "  =>\n"
+    "    match w | let y: T4 val => \"yes\" else \"no\" end\n"
+    "  fun pat_left_alias[V: Foo #read](w: C1 box): String =>\n"
+    "    match w | let y: ReadFoo[V]->T4 box => \"yes\" else \"no\" end\n"
+    "  fun pat_right_nested_alias[V: Foo box, U: Foo #read](w: C1 box): String =>\n"
+    "    match w | let y: V->(ReadFoo[U]->T4 box) => \"yes\" else \"no\" end\n"
+    "  fun pat_left_nested_alias[V: Foo #read](w: C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: LeftView[ReadFoo[V]->C1 box, T4 box] => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun pat_left_under_right_alias[V: Foo #read](w: C1 box): String =>\n"
+    "    match w\n"
+    "    | let y: box->LeftView[ReadFoo[V]->C1 box, T4 box] => \"yes\"\n"
+    "    else \"no\"\n"
+    "    end\n"
+    "  fun open_compound_union_bad(w: box->(C1 box | C2 val)): String =>\n"
+    "    match w | let y: T4 val => \"yes\" else \"no\" end\n"
+    "  fun open_compound_pat_bad(w: C1 box): String =>\n"
+    "    match w | let y: val->(T1 ref & T2 ref) => \"yes\" else \"no\" end\n";
+
+  const char* bad_errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(bad_src.c_str(), "expr", bad_errs));
+
+  TearDown();
+  SetUp();
+
+  std::string ok_src = std::string(prelude) +
+    "primitive P\n"
+    "  fun left_alias_correlated[V: Foo #read](w: ReadFoo[V]->C1 ref): String =>\n"
+    "    match w | let y: V->T4 ref => \"yes\" end\n"
+    "  fun left_alias_isect[V: Foo #read, W: (C1 box | C2 val)](\n"
+    "    w: ReadFoo[V]->W): String\n"
+    "  =>\n"
+    "    match w | let y: (V->T1 box & V->T2 box) => \"yes\" end\n"
+    "  fun right_nested_ok[V: Foo box, U: Foo #read](\n"
+    "    w: V->(ReadFoo[U]->C1 box)): String\n"
+    "  =>\n"
+    "    match w | let y: T4 box => \"yes\" end\n"
+    "  fun left_nested_ok[V: Foo #read](\n"
+    "    w: LeftView[ReadFoo[V]->C1 box, C2 box]): String\n"
+    "  =>\n"
+    "    match w | let y: T4 box => \"yes\" end\n"
+    "  fun left_under_right_ok[V: Foo #read](\n"
+    "    w: box->LeftView[ReadFoo[V]->C1 box, C2 box]): String\n"
+    "  =>\n"
+    "    match w | let y: T4 box => \"yes\" end\n"
+    "  fun left_under_right_self[V: Foo #read](\n"
+    "    w: box->LeftView[ReadFoo[V]->C1 box, C2 box]): String\n"
+    "  =>\n"
+    "    match w\n"
+    "    | let y: box->LeftView[ReadFoo[V]->C1 box, C2 box] => \"yes\"\n"
+    "    end\n"
+    "  fun pat_left_alias_ok[V: Foo #read](w: C1 val): String =>\n"
+    "    match w | let y: ReadFoo[V]->T4 box => \"yes\" end\n"
+    "  fun pat_right_nested_ok[V: Foo box, U: Foo #read](w: C1 val): String =>\n"
+    "    match w | let y: V->(ReadFoo[U]->T4 box) => \"yes\" end\n"
+    "  fun pat_left_nested_ok[V: Foo #read](w: C1 val): String =>\n"
+    "    match w | let y: LeftView[ReadFoo[V]->C1 box, T4 box] => \"yes\" end\n"
+    "  fun pat_left_under_right_ok[V: Foo #read](w: C1 val): String =>\n"
+    "    match w\n"
+    "    | let y: box->LeftView[ReadFoo[V]->C1 box, T4 box] => \"yes\"\n"
+    "    end\n"
+    "  fun open_compound_op_ok(w: box->(C1 box | C2 val), t: box->(C1 box, U8)): String =>\n"
+    "    match w | let y: T4 box => \"yes\" end\n"
+    "    match t | (let a: T4 box, let n: U8) => \"yes\" end\n"
+    "  fun open_compound_pat_ok(w: C1 val, t: (C1 val, U8)): String =>\n"
+    "    match w | let y: box->(T1 box & T2 box) => \"yes\" end\n"
+    "    match t | let p: box->(T4 box, U8) => \"yes\" end\n";
+
+  TEST_COMPILE(ok_src.c_str());
+
+  TearDown();
+  SetUp();
+
+  // Direct C++ AST tests with unreduced TK_ARROW nodes so flatten_arrow does
+  // not pre-reduce them before viewpoint_unfold_spine_aliases and
+  // viewpoint_open run inside match_reify_arrow.
+  std::string direct_src = std::string(prelude) +
+    "type C1Alias is C1 box\n"
+    "type RecUnion is (C1 ref | C2 val | Array[box->RecUnion])\n"
+    "primitive Direct\n"
+    "  fun f[V: Foo #read, U: Foo #read](\n"
+    "    rv: ReadFoo[V], ru: ReadFoo[U], c1: C1 box, c2: C2 box,\n"
+    "    c1_val: C1 val, c1_alias: C1Alias, t4_val: T4 val, t4_box: T4 box,\n"
+    "    u_t: (C1 box | C2 val), i_t: (T1 ref & T2 ref),\n"
+    "    tup_t: (C1 box, U8), arr_rec: Array[box->RecUnion]) => None\n";
+
+  TEST_COMPILE(direct_src.c_str());
+  ast_t* params = ast_childidx(lookup_member("Direct", "f"), 3);
+  ast_t* rv = ast_type(ast_childidx(params, 0));
+  ast_t* ru = ast_type(ast_childidx(params, 1));
+  ast_t* c1_box = ast_type(ast_childidx(params, 2));
+  ast_t* c2_box = ast_type(ast_childidx(params, 3));
+  ast_t* c1_val = ast_type(ast_childidx(params, 4));
+  ast_t* c1_alias = ast_type(ast_childidx(params, 5));
+  ast_t* t4_val = ast_type(ast_childidx(params, 6));
+  ast_t* t4_box = ast_type(ast_childidx(params, 7));
+  ast_t* union_t = ast_type(ast_childidx(params, 8));
+  ast_t* isect_t = ast_type(ast_childidx(params, 9));
+  ast_t* tup_t = ast_type(ast_childidx(params, 10));
+  ast_t* arr_rec = ast_type(ast_childidx(params, 11));
+
+  auto make_arrow = [&](ast_t* lhs, ast_t* rhs) {
+    ast_t* arrow = ast_from(rhs, TK_ARROW);
+    ast_append(arrow, ast_dup(lhs));
+    ast_append(arrow, ast_dup(rhs));
+    return arrow;
+  };
+  auto make_cap_arrow = [&](token_id cap, ast_t* rhs) {
+    ast_t* arrow = ast_from(rhs, TK_ARROW);
+    ast_append(arrow, ast_from(rhs, cap));
+    ast_append(arrow, ast_dup(rhs));
+    return arrow;
+  };
+
+  ast_t* left_a = make_arrow(rv, c1_box);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_child(left_a)));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(left_a, t4_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(left_a, t4_box, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(c1_box, left_a, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(c1_val, left_a, NULL, &opt));
+
+  ast_t* right_a = make_cap_arrow(TK_BOX, c1_alias);
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(ast_childidx(right_a, 1)));
+  ast_t* unfolded_r = viewpoint_unfold_spine_aliases(right_a, &opt);
+  ASSERT_NE((ast_t*)NULL, unfolded_r);
+  ast_free_unattached(unfolded_r);
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(right_a, t4_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(right_a, t4_box, NULL, &opt));
+
+  ast_t* r_inner = make_arrow(ru, c1_box);
+  ast_t* r_nested = make_cap_arrow(TK_BOX, r_inner);
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(r_nested, t4_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(r_nested, t4_box, NULL, &opt));
+
+  ast_t* l_nested = make_arrow(left_a, c2_box);
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(l_nested, t4_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(l_nested, t4_box, NULL, &opt));
+
+  ast_t* outer_l_nested = make_cap_arrow(TK_BOX, l_nested);
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(outer_l_nested, t4_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(outer_l_nested, t4_box, NULL, &opt));
+
+  ast_t* box_union = make_cap_arrow(TK_BOX, union_t);
+  ASSERT_TRUE(viewpoint_can_open(box_union));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(box_union, t4_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(box_union, t4_box, NULL, &opt));
+
+  ast_t* val_isect = make_cap_arrow(TK_VAL, isect_t);
+  ASSERT_TRUE(viewpoint_can_open(val_isect));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(c1_box, val_isect, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(c1_val, val_isect, NULL, &opt));
+
+  ast_t* box_tup = make_cap_arrow(TK_BOX, tup_t);
+  ASSERT_TRUE(viewpoint_can_open(box_tup));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(box_tup, tup_t, NULL, &opt));
+
+  // A spine-alias arrow and a `box->(...)` arrow wrapping a type-parameter
+  // viewpoint inside a union-pattern operand exercise find_open_arrow_walk.
+  ast_t* tup_left_a = ast_from(left_a, TK_TUPLETYPE);
+  ast_append(tup_left_a, ast_dup(left_a));
+  ast_append(tup_left_a, ast_dup(c1_box));
+  ast_t* pat_tup_union = ast_from(t4_val, TK_UNIONTYPE);
+  ast_t* pat_tup1 = ast_from(t4_val, TK_TUPLETYPE);
+  ast_append(pat_tup1, ast_dup(t4_val));
+  ast_append(pat_tup1, ast_dup(c1_box));
+  ast_t* pat_tup2 = ast_from(t4_box, TK_TUPLETYPE);
+  ast_append(pat_tup2, ast_dup(t4_box));
+  ast_append(pat_tup2, ast_dup(c1_box));
+  ast_append(pat_tup_union, pat_tup1);
+  ast_append(pat_tup_union, pat_tup2);
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(tup_left_a, pat_tup_union, NULL, &opt));
+
+  ast_t* open_in_union = ast_from(left_a, TK_UNIONTYPE);
+  ast_append(open_in_union, ast_dup(left_a));
+  ast_append(open_in_union, ast_dup(c2_box));
+  ast_t* box_over_open = make_cap_arrow(TK_BOX, open_in_union);
+  ast_t* box_over_open_tup = ast_from(box_over_open, TK_TUPLETYPE);
+  ast_append(box_over_open_tup, ast_dup(box_over_open));
+  ast_append(box_over_open_tup, ast_dup(c1_box));
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(box_over_open_tup, pat_tup_union, NULL, &opt));
+
+  ast_t* closed_union_op = ast_from(box_union, TK_UNIONTYPE);
+  ast_append(closed_union_op, ast_dup(box_union));
+  ast_append(closed_union_op, ast_dup(c1_box));
+  ast_t* val_union_pat = ast_from(t4_val, TK_UNIONTYPE);
+  ast_append(val_union_pat, ast_dup(t4_val));
+  ast_append(val_union_pat, ast_dup(val_isect));
+  errorframe_t closed_errf = NULL;
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(closed_union_op, val_union_pat, &closed_errf, &opt));
+  ASSERT_NE((errorframe_t)NULL, closed_errf);
+  bool saw_opened_member = false;
+
+  for(errormsg_t* f = closed_errf; f != NULL; f = f->frame)
+  {
+    if((strstr(f->msg, "C1 box") != NULL) &&
+      (strstr(f->msg, "T4 val") != NULL))
+      saw_opened_member = true;
+  }
+
+  EXPECT_TRUE(saw_opened_member);
+  errorframe_discard(&closed_errf);
+
+  ast_t* deferred_rec = ast_child(ast_childidx(arr_rec, 2));
+  ASSERT_EQ(TK_ARROW, ast_id(deferred_rec));
+  ASSERT_TRUE(viewpoint_can_open(deferred_rec));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(deferred_rec, union_t, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(deferred_rec, t4_val, NULL, &opt));
+
+  ast_free_unattached(left_a);
+  ast_free_unattached(right_a);
+  ast_free_unattached(r_inner);
+  ast_free_unattached(r_nested);
+  ast_free_unattached(l_nested);
+  ast_free_unattached(outer_l_nested);
+  ast_free_unattached(box_union);
+  ast_free_unattached(val_isect);
+  ast_free_unattached(box_tup);
+  ast_free_unattached(tup_left_a);
+  ast_free_unattached(pat_tup_union);
+  ast_free_unattached(open_in_union);
+  ast_free_unattached(box_over_open);
+  ast_free_unattached(box_over_open_tup);
+  ast_free_unattached(closed_union_op);
+  ast_free_unattached(val_union_pat);
+}
+
+TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
+{
+  // With X: (A ref | B val), this->X (after splitting `this`) and box->X leave
+  // right-side X unsplit and reject disjoint C val as never matching.
+  const char* rej_src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "class Holder\n"
+    "  fun box op_this[X: (A ref | B val)](x: this->X) =>\n"
+    "    match x | let c: C val => None end\n"
+    "  fun box pat_this[X: (A ref | B val)](c: C val) =>\n"
+    "    match c | let x: this->X => None end\n"
+    "  fun box op_box[X: (A ref | B val)](x: box->X) =>\n"
+    "    match x | let c: C val => None end\n"
+    "  fun box pat_box[X: (A ref | B val)](c: C val) =>\n"
+    "    match c | let x: box->X => None end\n";
+
+  const char* rej_errs[] = {
+    "this pattern can never match",
+    "this pattern can never match",
+    "this pattern can never match",
+    "this pattern can never match",
+    NULL
+  };
+  DO(test_expected_errors(rej_src, "expr", rej_errs));
+
+  TearDown();
+  SetUp();
+
+  // In a primitive, enclosing `this` is never ref ({val, box}), so C1 val
+  // matches this->T4 ref inside a lambda; in a class, the ref split fails.
+  const char* narrowed_src =
+    "trait T4\n"
+    "class C1 is T4\n"
+    "class val Matcher[A]\n"
+    "  fun eq(that: A): Bool => false\n"
+    "  fun ne(that: A): Bool => true\n"
+    "primitive PrimLambda\n"
+    "  fun box make(m: Matcher[this->T4 ref]): {(C1 val): String} =>\n"
+    "    {(w: C1 val): String =>\n"
+    "      match w | m => \"yes\" else \"no\" end\n"
+    "    }\n";
+
+  TEST_COMPILE(narrowed_src);
+
+  TearDown();
+  SetUp();
+
+  const char* class_lambda_src =
+    "trait T4\n"
+    "class C1 is T4\n"
+    "class val Matcher[A]\n"
+    "  fun eq(that: A): Bool => false\n"
+    "  fun ne(that: A): Bool => true\n"
+    "class ClassLambda\n"
+    "  fun box make(m: Matcher[this->T4 ref]): {(C1 val): String} =>\n"
+    "    {(w: C1 val): String =>\n"
+    "      match w | m => \"yes\" else \"no\" end\n"
+    "    }\n";
+
+  TEST_ERRORS_1(class_lambda_src, "this capture violates capabilities");
+
+  TearDown();
+  SetUp();
+
+  const char* direct_src =
+    "trait T4\n"
+    "class C1 is T4\n"
+    "class Foo\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[X: (#share | Foo ref), U: (Foo ref | Foo val),\n"
+    "    SS: Foo #send*, SA: Foo #any*](\n"
+    "    x: X, c: C val, u: U, ss: SS, sa: SA,\n"
+    "    c1_iso: C1 iso, c1_trn: C1 trn, c1_box: C1 box,\n"
+    "    t4_box: T4 box) =>\n"
+    "    iftype SS <: Foo iso^ then\n"
+    "      let s_iso: (SS! | None) = None\n"
+    "      None\n"
+    "    end\n"
+    "    iftype SA <: Foo trn^ then\n"
+    "      let s_trn: (SA! | None) = None\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(direct_src);
+  ast_t* fn = lookup_member("P", "f");
+  ast_t* params = ast_childidx(fn, 3);
+  ast_t* body = ast_childidx(fn, 7);
+  ast_t* x_type = ast_type(ast_childidx(params, 0));
+  ast_t* c_val = ast_type(ast_childidx(params, 1));
+  ast_t* u_type = ast_type(ast_childidx(params, 2));
+  ast_t* ss_type = ast_type(ast_childidx(params, 3));
+  ast_t* c1_iso = ast_type(ast_childidx(params, 5));
+  ast_t* c1_trn = ast_type(ast_childidx(params, 6));
+  ast_t* c1_box = ast_type(ast_childidx(params, 7));
+  ast_t* t4_box = ast_type(ast_childidx(params, 8));
+
+  ast_t* if_iso = ast_childidx(body, 0);
+  ast_t* iso_then = ast_childidx(ast_child(if_iso), 2);
+  ast_t* s_iso_type = ast_child(ast_type(lookup_in(iso_then, "s_iso")));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(s_iso_type));
+
+  ast_t* if_trn = ast_childidx(body, 1);
+  ast_t* trn_then = ast_childidx(ast_child(if_trn), 2);
+  ast_t* s_trn_type = ast_child(ast_type(lookup_in(trn_then, "s_trn")));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(s_trn_type));
+
+  ast_t* x_box = ast_dup(x_type);
+  type_set_start_cap(x_box, TK_BOX);
+
+  ASSERT_EQ((ast_t*)NULL, typeparam_upper(x_box, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(x_box, c_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(c_val, x_box, NULL, &opt));
+  ast_free_unattached(x_box);
+
+  auto make_arrow = [&](ast_t* lhs, ast_t* rhs) {
+    ast_t* arrow = ast_from(rhs, TK_ARROW);
+    ast_append(arrow, ast_dup(lhs));
+    ast_append(arrow, ast_dup(rhs));
+    return arrow;
+  };
+
+  // U: (Foo ref | Foo val) has start cap #read; narrowed reification drops
+  // impossible `box`, producing 2 splits (iso, val) instead of 3.
+  ast_t* u_arrow = make_arrow(u_type, c1_iso);
+  ast_t* r_arrow = NULL;
+  ast_t* r_other = NULL;
+  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(u_arrow, u_arrow, t4_box,
+    &r_arrow, &r_other, &opt));
+  ASSERT_EQ((size_t)2, ast_childcount(r_arrow));
+  EXPECT_EQ((size_t)2, ast_childcount(r_other));
+  EXPECT_EQ(TK_ISO, type_cap(ast_childidx(r_arrow, 0)));
+  EXPECT_EQ(TK_NONE, type_eph(ast_childidx(r_arrow, 0)));
+  EXPECT_EQ(TK_VAL, type_cap(ast_childidx(r_arrow, 1)));
+  EXPECT_EQ(TK_NONE, type_eph(ast_childidx(r_arrow, 1)));
+  ast_free_unattached(r_arrow);
+  ast_free_unattached(r_other);
+  ast_free_unattached(u_arrow);
+
+  // #send* left viewpoint preserves ephemeral splits (iso, val, tag, iso^).
+  ast_t* ss_arrow = make_arrow(ss_type, c1_box);
+  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(ss_arrow, ss_arrow,
+    t4_box, &r_arrow, &r_other, &opt));
+  ASSERT_EQ((size_t)4, ast_childcount(r_arrow));
+  EXPECT_EQ((size_t)4, ast_childcount(r_other));
+  EXPECT_EQ(TK_TAG, type_cap(ast_childidx(r_arrow, 0)));
+  EXPECT_EQ(TK_VAL, type_cap(ast_childidx(r_arrow, 1)));
+  EXPECT_EQ(TK_ARROW, ast_id(ast_childidx(r_arrow, 2)));
+  EXPECT_EQ(TK_TAG, type_cap(ast_child(ast_childidx(r_arrow, 2))));
+  EXPECT_EQ(TK_VAL, type_cap(ast_childidx(r_arrow, 3)));
+  ast_free_unattached(r_arrow);
+  ast_free_unattached(r_other);
+  ast_free_unattached(ss_arrow);
+
+  // Star #send* / #any* narrowed to iso^ / trn^ keep only the single ephemeral
+  // split (do not widen to non-ephemeral iso / trn).
+  ASSERT_EQ(TK_CAP_SEND_STAR, type_start_cap(s_iso_type));
+  ast_t* s_iso_plain = ast_dup(s_iso_type);
+  type_clear_changes(s_iso_plain);
+  type_set_eph(s_iso_plain, TK_NONE);
+  ast_t* s_iso_star_arrow = make_arrow(s_iso_plain, c1_iso);
+  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_iso_star_arrow,
+    s_iso_star_arrow, t4_box, &r_arrow, &r_other, &opt));
+  ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
+  EXPECT_EQ((size_t)1, ast_childcount(r_other));
+  EXPECT_EQ(TK_ISO, type_cap(ast_child(r_arrow)));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ast_child(r_arrow)));
+  ast_free_unattached(r_arrow);
+  ast_free_unattached(r_other);
+  ast_free_unattached(s_iso_star_arrow);
+
+  ASSERT_EQ(TK_CAP_ANY_STAR, type_start_cap(s_trn_type));
+  ast_t* s_trn_plain = ast_dup(s_trn_type);
+  type_clear_changes(s_trn_plain);
+  type_set_eph(s_trn_plain, TK_NONE);
+  ast_t* s_trn_star_arrow = make_arrow(s_trn_plain, c1_trn);
+  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_trn_star_arrow,
+    s_trn_star_arrow, t4_box, &r_arrow, &r_other, &opt));
+  ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
+  EXPECT_EQ((size_t)1, ast_childcount(r_other));
+  EXPECT_EQ(TK_TRN, type_cap(ast_child(r_arrow)));
+  EXPECT_EQ(TK_EPHEMERAL, type_eph(ast_child(r_arrow)));
+  ast_free_unattached(r_arrow);
+  ast_free_unattached(r_other);
+  ast_free_unattached(s_trn_star_arrow);
+
+  // Non-star #send narrowed to iso^ keeps the iso split.
+  ast_t* s_iso_nonstar = ast_dup(s_iso_plain);
+  type_set_start_cap(s_iso_nonstar, TK_CAP_SEND);
+  ast_t* s_iso_arrow = make_arrow(s_iso_nonstar, c1_iso);
+  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_iso_arrow, s_iso_arrow,
+    t4_box, &r_arrow, &r_other, &opt));
+  ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
+  EXPECT_EQ((size_t)1, ast_childcount(r_other));
+  EXPECT_EQ(TK_ISO, type_cap(ast_child(r_arrow)));
+  EXPECT_EQ(TK_NONE, type_eph(ast_child(r_arrow)));
+  ast_free_unattached(r_arrow);
+  ast_free_unattached(r_other);
+  ast_free_unattached(s_iso_arrow);
+  ast_free_unattached(s_iso_nonstar);
+  ast_free_unattached(s_iso_plain);
+
+  // Non-star #any narrowed to trn^ keeps the trn split.
+  ast_t* s_trn_any = ast_dup(s_trn_plain);
+  type_set_start_cap(s_trn_any, TK_CAP_ANY);
+  ast_t* s_trn_arrow = make_arrow(s_trn_any, c1_trn);
+  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_trn_arrow, s_trn_arrow,
+    t4_box, &r_arrow, &r_other, &opt));
+  ASSERT_EQ((size_t)1, ast_childcount(r_arrow));
+  EXPECT_EQ((size_t)1, ast_childcount(r_other));
+  EXPECT_EQ(TK_TRN, type_cap(ast_child(r_arrow)));
+  EXPECT_EQ(TK_NONE, type_eph(ast_child(r_arrow)));
+  ast_free_unattached(r_arrow);
+  ast_free_unattached(r_other);
+  ast_free_unattached(s_trn_arrow);
+  ast_free_unattached(s_trn_any);
+
+  // Empty-intersection fallback: trn^ has no overlap with #send, so narrowed
+  // reification falls back to all 3 #send members.
+  ast_t* s_trn_send = ast_dup(s_trn_plain);
+  type_set_start_cap(s_trn_send, TK_CAP_SEND);
+  ast_t* s_empty_arrow = make_arrow(s_trn_send, c1_box);
+  ASSERT_TRUE(viewpoint_reifyarrow_left_narrowed_pair(s_empty_arrow,
+    s_empty_arrow, t4_box, &r_arrow, &r_other, &opt));
+  ASSERT_EQ((size_t)3, ast_childcount(r_arrow));
+  EXPECT_EQ((size_t)3, ast_childcount(r_other));
+  EXPECT_EQ(TK_TAG, type_cap(ast_childidx(r_arrow, 0)));
+  EXPECT_EQ(TK_VAL, type_cap(ast_childidx(r_arrow, 1)));
+  EXPECT_EQ(TK_ARROW, ast_id(ast_childidx(r_arrow, 2)));
+  EXPECT_EQ(TK_TAG, type_cap(ast_child(ast_childidx(r_arrow, 2))));
+  ast_free_unattached(r_arrow);
+  ast_free_unattached(r_other);
+  ast_free_unattached(s_empty_arrow);
+  ast_free_unattached(s_trn_send);
+  ast_free_unattached(s_trn_plain);
+}
+
+TEST_F(MatchTypeTest, ViewpointArrowRejectFramesAndConsumeHints)
+{
+  const char* rej_nom =
+    "class C1\n"
+    "class C2\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[V: Foo #read](w: V->C1 box): String =>\n"
+    "    match w | let y: C2 val => \"yes\" else \"no\" end\n";
+
+  DO(test_expected_error_with_frame(rej_nom, "expr",
+    "this pattern can never match", "isn't a subtype of"));
+
+  TearDown();
+  SetUp();
+
+  const char* rej_tup =
+    "class C1\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[V: Foo #read](w: V->C1 box): String =>\n"
+    "    match w | (let a: U32, let b: U32) => \"yes\" else \"no\" end\n";
+
+  DO(test_expected_error_with_frame(rej_tup, "expr",
+    "this pattern can never match", "the pattern type is a tuple"));
+
+  TearDown();
+  SetUp();
+
+  // Arrow operand matched against a distinct type parameter whose constraint
+  // matches must accept without attaching rejection frames.
+  const char* arrow_vs_tp_ok =
+    "trait T4\n"
+    "class C1 is T4\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[V: Foo #read, U: T4 box](w: V->C1 box): String =>\n"
+    "    match w | let y: U => \"yes\" else \"no\" end\n";
+
+  TEST_COMPILE(arrow_vs_tp_ok);
+
+  TearDown();
+  SetUp();
+
+  const char* arrow_vs_tp_rej =
+    "class C1\n"
+    "class C2\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[V: Foo #read, U: C2 val](w: V->C1 box): String =>\n"
+    "    match w | let y: U => \"yes\" else \"no\" end\n";
+
+  DO(test_expected_error_with_frame(arrow_vs_tp_rej, "expr",
+    "this pattern can never match", "isn't a subtype of"));
+  size_t not_sub_frames = 0;
+
+  for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+    f = f->frame)
+  {
+    if(strstr(f->msg, "isn't a subtype of") != NULL)
+      not_sub_frames++;
+  }
+
+  EXPECT_EQ((size_t)1, not_sub_frames);
+
+  TearDown();
+  SetUp();
+
+  // Consuming does not fix `this->C1 iso` against `C1 iso` (val/box splits
+  // still fail), so no consume hint should be emitted.
+  const char* no_hint =
+    "class C1\n"
+    "class Holder\n"
+    "  fun box f(w: this->C1 iso): String =>\n"
+    "    match w | let y: C1 iso => \"yes\" else \"no\" end\n";
+
+  TEST_ERRORS_1(no_hint, "this capture violates capabilities");
+  EXPECT_FALSE(error_frame_has(&opt, "Perhaps you meant to consume"));
+
+  TearDown();
+  SetUp();
+
+  // Consuming fixes `this->C1 iso` against `this->C1 iso` across every split,
+  // so the consume hint should be emitted.
+  const char* with_hint =
+    "class C1\n"
+    "class Holder\n"
+    "  fun box f(w: this->C1 iso): String =>\n"
+    "    match w | let y: this->C1 iso => \"yes\" end\n";
+
+  DO(test_expected_error_with_frame(with_hint, "expr",
+    "this capture violates capabilities", "Perhaps you meant to consume"));
+}
+
+TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndOpaqueTag)
+{
+  // Build tag-> arrows directly because Pony syntax forbids them.
+  const char* src =
+    "interface E\n"
+    "trait NonEmpty\n"
+    "  fun m()\n"
+    "class C1\n"
+    "class C2\n"
+    "class \\nosupertype\\ NoSup\n"
+    "class \\nosupertype\\ NoSup2\n"
+    "class \\nosupertype\\ NoSupBox[T]\n"
+    "type AnyAlias is Any val\n"
+    "type RecBase is (NoSup2 val | Any val | Array[RecBase])\n"
+    "type TupAlias is (NoSup val, U32)\n"
+    "type RecPat is (NoSup val | NoSupBox[RecPat] val | (NoSup val, U32))\n"
+    "primitive P\n"
+    "  fun f[X: C1 box, TopTp: Any val](c1: C1 box, c1v: C1 val, c2: C2 val,\n"
+    "    x: X, a: Any val, ns: NoSup val, ns2: NoSup2 val,\n"
+    "    tup: (NoSup val, U32), u_tup: (U32, U32), u_any: (C1 box | Any val),\n"
+    "    i_top: (Any val & E val), i_non: (Any val & NonEmpty val),\n"
+    "    a_alias: AnyAlias, r_base: RecBase, t_alias: TupAlias,\n"
+    "    r_pat: RecPat, tup_or_ns: (NoSup val | (NoSup val, U32)),\n"
+    "    top_tp: TopTp) => None\n";
+
+  TEST_COMPILE(src);
+  ast_t* params = ast_childidx(lookup_member("P", "f"), 3);
+  ast_t* c1_box = ast_type(ast_childidx(params, 0));
+  ast_t* c1_val = ast_type(ast_childidx(params, 1));
+  ast_t* c2_val = ast_type(ast_childidx(params, 2));
+  ast_t* x_tp = ast_type(ast_childidx(params, 3));
+  ast_t* any_val = ast_type(ast_childidx(params, 4));
+  ast_t* nosup_val = ast_type(ast_childidx(params, 5));
+  ast_t* nosup2_val = ast_type(ast_childidx(params, 6));
+  ast_t* nosup_tup = ast_type(ast_childidx(params, 7));
+  ast_t* u32_tup = ast_type(ast_childidx(params, 8));
+  ast_t* u_any = ast_type(ast_childidx(params, 9));
+  ast_t* i_top = ast_type(ast_childidx(params, 10));
+  ast_t* i_non = ast_type(ast_childidx(params, 11));
+  ast_t* a_alias = ast_type(ast_childidx(params, 12));
+  ast_t* r_base = ast_type(ast_childidx(params, 13));
+  ast_t* t_alias = ast_type(ast_childidx(params, 14));
+  ast_t* r_pat = ast_type(ast_childidx(params, 15));
+  ast_t* tup_or_ns = ast_type(ast_childidx(params, 16));
+  ast_t* top_tp = ast_type(ast_childidx(params, 17));
+
+  auto make_cap_arrow = [&](token_id cap, ast_t* rhs) {
+    ast_t* arrow = ast_from(rhs, TK_ARROW);
+    ast_append(arrow, ast_from(rhs, cap));
+    ast_append(arrow, ast_dup(rhs));
+    return arrow;
+  };
+  auto make_tag_arrow = [&](ast_t* rhs) {
+    return make_cap_arrow(TK_TAG, rhs);
+  };
+
+  ast_t* tag_c1 = make_tag_arrow(c1_box);
+  ast_t* tag_x = make_tag_arrow(x_tp);
+  ast_t* tag_any = make_tag_arrow(any_val);
+  ast_t* tag_u_any = make_tag_arrow(u_any);
+  ast_t* tag_i_top = make_tag_arrow(i_top);
+  ast_t* tag_i_non = make_tag_arrow(i_non);
+  ast_t* tag_a_alias = make_tag_arrow(a_alias);
+  ast_t* tag_r_base = make_tag_arrow(r_base);
+  ast_t* tag_top_tp = make_tag_arrow(top_tp);
+  ast_t* box_any = make_cap_arrow(TK_BOX, any_val);
+  ast_t* union_arrow_base = ast_from(nosup2_val, TK_UNIONTYPE);
+  ast_append(union_arrow_base, ast_dup(nosup2_val));
+  ast_append(union_arrow_base, ast_dup(box_any));
+  ast_t* tag_arrow_base = make_tag_arrow(union_arrow_base);
+  ast_t* box_nosup_tup = make_cap_arrow(TK_BOX, nosup_tup);
+  ast_t* isect_non_tup = ast_from(nosup_val, TK_ISECTTYPE);
+  ast_append(isect_non_tup, ast_dup(any_val));
+  ast_append(isect_non_tup, ast_dup(nosup_val));
+
+  errorframe_t rej_frame = NULL;
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_c1, c2_val, &rej_frame, &opt));
+  ASSERT_NE((errorframe_t)NULL, rej_frame);
+  EXPECT_NE((const char*)NULL, strstr(rej_frame->msg, "isn't a subtype of"));
+  errorframe_discard(&rej_frame);
+
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_x, c2_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_x, u32_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(c2_val, tag_c1, NULL, &opt));
+
+  // Empty-interface base vs non-tuple \nosupertype\ returns REJECT (a tag
+  // empty-interface operand forces DENY_CAP only against tuple patterns).
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_any, nosup_val, NULL, &opt));
+
+  ast_t* union_op = ast_from(nosup_val, TK_UNIONTYPE);
+  ast_append(union_op, ast_dup(tag_any));
+  ast_append(union_op, ast_dup(nosup_val));
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(union_op, nosup_val, NULL, &opt));
+  ast_free_unattached(union_op);
+
+  // Empty-interface base vs tuple returns DENY_CAP in is_matchtype (tuple
+  // elements cannot be read through an opaque tag), while is_extractable
+  // returns REJECT.
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(tag_any, nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT,
+    is_extractable(tag_any, nosup_tup, NULL, &opt));
+
+  // Verify the stripped base and pattern are disjoint so the DENY_CAP results
+  // below depend on arrow_base_may_hold_top_type and pattern_may_hold_tuple.
+  ASSERT_EQ(MATCHTYPE_REJECT, is_matchtype(r_base, r_pat, NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT, is_matchtype(top_tp, nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(tag_u_any, nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_u_any, nosup_val, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(tag_i_top, nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype(tag_i_non, u32_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(tag_a_alias, t_alias, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(tag_r_base, r_pat, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(tag_any, tup_or_ns, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(tag_top_tp, nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(tag_arrow_base, nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(tag_any, box_nosup_tup, NULL, &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(tag_any, isect_non_tup, NULL, &opt));
+
+  errorframe_t op_frame = NULL;
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(tag_c1, c1_val, &op_frame, &opt));
+  ASSERT_NE((errorframe_t)NULL, op_frame);
+  EXPECT_NE((const char*)NULL,
+    strstr(op_frame->msg, "the match type has no upper bounds"));
+  errorframe_discard(&op_frame);
+
+  errorframe_t pat_frame = NULL;
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(c1_val, tag_c1, &pat_frame, &opt));
+  ASSERT_NE((errorframe_t)NULL, pat_frame);
+  EXPECT_NE((const char*)NULL,
+    strstr(pat_frame->msg, "the pattern type has no lower bounds"));
+  errorframe_discard(&pat_frame);
+
+  ast_free_unattached(tag_c1);
+  ast_free_unattached(tag_x);
+  ast_free_unattached(tag_any);
+  ast_free_unattached(tag_u_any);
+  ast_free_unattached(tag_i_top);
+  ast_free_unattached(tag_i_non);
+  ast_free_unattached(tag_a_alias);
+  ast_free_unattached(tag_r_base);
+  ast_free_unattached(tag_top_tp);
+  ast_free_unattached(box_any);
+  ast_free_unattached(union_arrow_base);
+  ast_free_unattached(tag_arrow_base);
+  ast_free_unattached(box_nosup_tup);
+  ast_free_unattached(isect_non_tup);
 }

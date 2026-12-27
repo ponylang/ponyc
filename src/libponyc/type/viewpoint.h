@@ -448,6 +448,14 @@ ast_t* viewpoint_open_members(ast_t* type, pass_opt_t* opt);
 ast_t* viewpoint_or_alias_open(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Unfolds type aliases on the left and right sides of `arrow` (including
+ * nested arrows) and rebuilds the viewpoint. Returns a new unattached type if
+ * `arrow` changed, or NULL if `arrow` has no such alias, cannot reduce, or
+ * unfolds to the same tree. The caller frees the result.
+ */
+ast_t* viewpoint_unfold_spine_aliases(ast_t* arrow, pass_opt_t* opt);
+
+/**
  * Returns whether the left side of `arrow` can instantiate to a mutable
  * capability (`iso`, `trn`, or `ref`). An `iso^` or `trn^` that the arrow
  * adapts as `val` (viewpoint_arrow_downgrade) does not count.
@@ -580,6 +588,16 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt);
 
 /**
+ * Like viewpoint_reifytypeparam, but keeps only the capabilities allowed by
+ * typeparamref's constraint and enclosing `iftype` narrowings, falling back to
+ * the full capability set if none remain. Returns NULL only when
+ * typeparamref's start capability is not a capability set; when narrowing
+ * leaves a single capability, returns a one-element tuple.
+ */
+ast_t* viewpoint_reifytypeparam_narrowed(ast_t* type, ast_t* typeparamref,
+  pass_opt_t* opt);
+
+/**
  * Reifies the first `this` or generic type parameter in an arrow type into a
  * tuple of types. Returns NULL if no element in the arrow needs reification.
  * The caller is responsible for freeing the returned tuple.
@@ -595,6 +613,17 @@ ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt);
  */
 bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t** r_arrow,
   ast_t** r_other, pass_opt_t* opt);
+
+/**
+ * Reifies `a` and `b` in lockstep using the first `this` or capability-set
+ * type parameter on a left side of `arrow` (leaving a final right-side type
+ * parameter intact). Splits type parameters with the same narrowing, fallback,
+ * and one-element-tuple rules as `viewpoint_reifytypeparam_narrowed`. Returns
+ * false if `arrow` has nothing to reify. The caller is responsible for freeing
+ * *r_a and *r_b.
+ */
+bool viewpoint_reifyarrow_left_narrowed_pair(ast_t* arrow, ast_t* a, ast_t* b,
+  ast_t** r_a, ast_t** r_b, pass_opt_t* opt);
 
 /**
  * Reifies a pair of arrow types into tuples by scanning `a` for the first

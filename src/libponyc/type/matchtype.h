@@ -22,7 +22,7 @@ typedef enum
  * Determine if we can match on operand_type and extract a pattern_type.
  *
  * Return REJECT when the compiler proves that no value can have both types, or
- * when a type alias doesn't unfold or a pattern viewpoint has no upper bound.
+ * when a type alias doesn't unfold.
  *
  * Otherwise the capabilities decide. Return ACCEPT when an object of type
  * operand_type can safely be used as a pattern_type. This is an important
@@ -31,10 +31,11 @@ typedef enum
  * complication exists because capabilities cannot be recovered at runtime and
  * must be handled entirely at compile time.
  *
- * Return DENY_CAP when the capabilities don't fit. For example an operand_type
- * of "Foo box" and a pattern_type of "Foo ref". This is to prevent a match that
- * could be detected with runtime information but would actually violate the
- * capability guarantees. DENY_CAP doesn't prove that a value can have both
+ * Return DENY_CAP when the capabilities don't fit, such as an operand_type of
+ * "Foo box" and a pattern_type of "Foo ref", or when a viewpoint has no bound
+ * and the underlying types are not proved disjoint. This is to prevent a match
+ * that could be detected with runtime information but would actually violate
+ * the capability guarantees. DENY_CAP doesn't prove that a value can have both
  * types. It means that the compiler found no proof that none can, and that the
  * capabilities don't fit. When DENY_CAP is returned, no matching is allowed,
  * even if some other is_matchtype() relationship exists.

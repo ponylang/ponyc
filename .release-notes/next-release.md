@@ -1471,7 +1471,7 @@ actor Main
     end
 ```
 
-A type argument can also give `eq` a parameter that isn't safe for the primitive, such as `A->Any ref` with `A` as a `ref`. If only that case takes the primitive, you get an error now, where the `match` went on to a wrong case or crashed before.
+A type argument can also give `eq` a parameter that isn't safe for the primitive, such as `A->Any ref` with `A` as a `ref`. You get a compile error now, where the `match` went on to a wrong case or crashed before.
 
 `ponyc` itself crashed when you used a primitive as a pattern and its `eq` took no argument, or more than one. Now you get the error "eq must take a single argument when pattern matching".
 

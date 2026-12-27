@@ -774,13 +774,14 @@ static cover_t operand_cover(ast_t* operand, ast_t* coverer,
 //
 // With capabilities ignored, a type parameter as a supertype is compared with
 // its constraint, and a type within the constraint need not be within every
-// type the parameter can be bound to. A `this` viewpoint is matched by its
-// upper bound in the same way. So no check here that ignores capabilities has
-// a coverer with a type parameter or a `this` viewpoint as its supertype. A
-// viewpoint on an empty-interface `operand` changes only its capability, so a
-// check against `operand` stays exact. A `member` with a type parameter can be
-// bound to a union or a tuple, so it is checked as one would be, except that
-// with an empty-interface `operand` it doesn't count as covered.
+// type the parameter can be bound to. A `this` viewpoint varies with the
+// receiver capability in the same way. So no check here that ignores
+// capabilities has a coverer with a type parameter or a `this` viewpoint as
+// its supertype. A viewpoint on an empty-interface `operand` changes only its
+// capability, so a check against `operand` stays exact. A `member` with a type
+// parameter can be bound to a union or a tuple, so it is checked as one would
+// be, except that with an empty-interface `operand` it doesn't count as
+// covered.
 //
 // `stop` gets the first pair of types whose subtype check stopped at its
 // guard (see cover_subtype).
@@ -1054,11 +1055,22 @@ typedef struct split_match_t
   pass_opt_t* opt;
 } split_match_t;
 
+static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
+  bool arrow_is_operand, matchtype_t* result, errorframe_t* errorf,
+  bool report_reject, pass_opt_t* opt);
+
+static matchtype_t eval_reified_pair(ast_t* r_operand, ast_t* r_pattern,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt);
+
 // Adds the result for one alternative to `m`. Returns false when no later
 // alternative can change it.
 static bool match_alternative(ast_t* alternative, split_match_t* m)
 {
-  matchtype_t r = match_union_members(alternative, m->pattern, m->opt);
+  matchtype_t r;
+
+  if((ast_id(alternative) != TK_ARROW) ||
+    !match_reify_arrow(alternative, m->pattern, true, &r, NULL, false, m->opt))
+    r = match_union_members(alternative, m->pattern, m->opt);
   matchtype_t before = m->result;
   union_add(&m->result, r);
 
@@ -1465,17 +1477,166 @@ static matchtype_t match_union_pattern_impl(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+static ast_t* unfold_or_open_arrow(ast_t* arrow, pass_opt_t* opt)
+{
+  ast_t* next = viewpoint_unfold_spine_aliases(arrow, opt);
+
+  if((next == NULL) && viewpoint_can_open(arrow))
+  {
+    next = viewpoint_open(arrow, opt);
+
+    if((next != NULL) && type_same_tree(next, arrow))
+    {
+      ast_free_unattached(next);
+      next = NULL;
+    }
+  }
+
+  return next;
+}
+
+static bool find_open_arrow_walk(ast_t* type, ast_t* a, ast_t* b,
+  ast_t** r_a, ast_t** r_b, alias_memo_t** visited, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+    {
+      if(viewpoint_reifyarrow_left_narrowed_pair(type, a, b, r_a, r_b, opt))
+        return true;
+
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* next = unfold_or_open_arrow(type, opt);
+
+      if(next != NULL)
+      {
+        bool r = find_open_arrow_walk(next, a, b, r_a, r_b, visited, opt);
+        ast_free_unattached(next);
+        return r;
+      }
+
+      return false;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(find_open_arrow_walk(child, a, b, r_a, r_b, visited, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = find_open_arrow_walk(unfolded, a, b, r_a, r_b, visited, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool reify_open_arrow_in_pair(ast_t* operand, ast_t* pattern,
+  ast_t** r_operand, ast_t** r_pattern, pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool found = find_open_arrow_walk(operand, operand, pattern, r_operand,
+    r_pattern, &visited, opt);
+
+  if(!found)
+    found = find_open_arrow_walk(pattern, operand, pattern, r_operand,
+      r_pattern, &visited, opt);
+
+  alias_memo_free(visited);
+  return found;
+}
+
 static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
+  // Split top-level arrow operands before `match_union_pattern` so each
+  // instantiation is checked against the whole union; nested and pattern-side
+  // arrows wait until a denial below so `union_memo` stays scoped to one pair.
+  if(ast_id(operand) == TK_ARROW)
+  {
+    matchtype_t ok;
+
+    if(match_reify_arrow(operand, pattern, true, &ok, errorf, report_reject,
+      opt))
+      return ok;
+  } else if(ast_id(operand) == TK_TYPEALIASREF) {
+    ast_t* unfolded = typealias_unfold(operand);
+
+    if((unfolded != NULL) && (ast_id(unfolded) == TK_ARROW))
+    {
+      matchtype_t ok;
+      bool handled = match_reify_arrow(unfolded, pattern, true, &ok, errorf,
+        report_reject, opt);
+      ast_free_unattached(unfolded);
+
+      if(handled)
+        return ok;
+    } else {
+      ast_free_unattached(unfolded);
+    }
+  }
+
   // The error report below matches the members again, in the same scope, so
   // it reuses the results of this match.
   bool owner = union_memo_begin(pattern);
   ast_t* outer_operand = isect_pattern_operand;
   isect_pattern_operand = NULL;
   ast_t* denied = NULL;
+  indet_scope_t scope = indet_scope_begin(in_mode(MODE_RECORD));
   matchtype_t ok = match_union_pattern(operand, pattern,
     (errorf != NULL) ? &denied : NULL, opt);
+  match_indet_t unsplit;
+  indet_scope_end(scope, &unsplit);
+
+  if((ok == MATCHTYPE_DENY_CAP) && !in_mode(MODE_SOME_VALUE))
+  {
+    ast_t* r_operand = NULL;
+    ast_t* r_pattern = NULL;
+
+    if(reify_open_arrow_in_pair(operand, pattern, &r_operand, &r_pattern, opt))
+    {
+      match_indet_clear(&unsplit);
+
+      if(denied != NULL)
+        ast_free_unattached(denied);
+
+      isect_pattern_operand = outer_operand;
+      union_memo_end(owner);
+      ok = eval_reified_pair(r_operand, r_pattern, errorf, report_reject, opt);
+      ast_free_unattached(r_operand);
+      ast_free_unattached(r_pattern);
+      return ok;
+    }
+  }
+
+  match_indet_move(&match_indet, &unsplit);
 
   if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
   {
@@ -1485,40 +1646,48 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
     // When the split found a denied alternative, report the members that fail
     // for that alternative, not for the whole operand.
     ast_t* blamed = (denied != NULL) ? denied : operand;
-    size_t count;
-    member_t* members = members_new(pattern, &count);
-    member_t* m = members;
+    matchtype_t ignored;
 
-    for(ast_t* child = ast_child(pattern);
-      child != NULL;
-      child = ast_sibling(child), m++)
+    if((ast_id(blamed) != TK_ARROW) ||
+      !match_reify_arrow(blamed, pattern, true, &ignored, errorf,
+        report_reject, opt))
     {
-      matchtype_t r = member_result(m, blamed, child, opt);
-      bool stopped = false;
+      size_t count;
+      member_t* members = members_new(pattern, &count);
+      member_t* m = members;
 
-      if(!deny_is_covered(r, blamed, pattern, child, members, &stopped, opt))
+      for(ast_t* child = ast_child(pattern);
+        child != NULL;
+        child = ast_sibling(child), m++)
       {
-        is_x_match_x(blamed, child, errorf, report_reject, opt);
+        matchtype_t r = member_result(m, blamed, child, opt);
+        bool stopped = false;
 
-        if(stopped)
+        if(!deny_is_covered(r, blamed, pattern, child, members, &stopped, opt))
         {
-          ast_error_frame(errorf, child,
-            "the check of whether another member of the pattern covers this "
-            "one stopped before it decided");
-          matchtype_note_stopped(errorf, child, STOPPED_MATCH, NULL, NULL,
-            opt);
+          is_x_match_x(blamed, child, errorf, report_reject, opt);
+
+          if(stopped)
+          {
+            ast_error_frame(errorf, child,
+              "the check of whether another member of the pattern covers this "
+              "one stopped before it decided");
+            matchtype_note_stopped(errorf, child, STOPPED_MATCH, NULL, NULL,
+              opt);
+          }
         }
       }
-    }
 
-    members_free(members, count);
+      members_free(members, count);
+    }
 
     if(ok == MATCHTYPE_DENY_CAP)
     {
       note_denied(errorf, operand, pattern, opt);
     } else if(report_reject) {
       ast_error_frame(errorf, pattern, "%s cannot match any element of %s",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab));
     }
   }
 
@@ -1529,9 +1698,6 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   union_memo_end(owner);
   return ok;
 }
-
-static ast_t* arrow_match_view(ast_t* operand, bool* use_upper,
-  pass_opt_t* opt);
 
 static ast_t* expand_upper_step(ast_t* type, pass_opt_t* opt)
 {
@@ -1572,15 +1738,7 @@ static bool operand_reaches_union_walk(ast_t* type, bool in_isect,
         return false;
 
       alias_memo_add(visited, type, NULL);
-      ast_t* next;
-
-      if(ast_id(type) == TK_ARROW)
-      {
-        bool use_upper;
-        next = arrow_match_view(type, &use_upper, opt);
-      } else {
-        next = expand_upper_step(type, opt);
-      }
+      ast_t* next = expand_upper_step(type, opt);
 
       if(next == NULL)
         return false;
@@ -1620,9 +1778,12 @@ static bool type_reaches_typeparam_root_walk(ast_t* type, ast_t* root,
 {
   switch(ast_id(type))
   {
+    case TK_ARROW:
+      return type_reaches_typeparam_root_walk(ast_childidx(type, 1), root,
+        visited, opt);
+
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
-    case TK_ARROW:
     {
       if((ast_id(type) == TK_TYPEPARAMREF) &&
         (typeparam_root((ast_t*)ast_data(type)) == root))
@@ -1668,9 +1829,9 @@ static bool type_reaches_typeparam_root(ast_t* type, ast_t* root,
   return r;
 }
 
-// Excludes TK_UNIONTYPE so a TK_TYPEPARAMREF or TK_ARROW with a union upper
-// bound stays intact and goes through is_x_match_bound (no union-member
-// covering), unlike a TK_TYPEALIASREF which unfolds directly to TK_UNIONTYPE.
+// Excludes TK_UNIONTYPE so a TK_TYPEPARAMREF with a union upper bound stays
+// intact and goes through is_x_match_typeparam (without union-member covering),
+// unlike a TK_TYPEALIASREF which unfolds directly to TK_UNIONTYPE.
 static bool is_unpackable_upper(ast_t* upper)
 {
   switch(ast_id(upper))
@@ -1701,9 +1862,35 @@ static void collect_isect_for_typeparam(ast_t* root, ast_t* node,
       }
       return;
 
+    case TK_ARROW:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, node, &known))
+        return;
+
+      if(!type_reaches_typeparam_root(node, root, opt))
+      {
+        ast_append(other_members, ast_dup(node));
+        return;
+      }
+
+      alias_memo_add(visited, node, NULL);
+      ast_t* next = unfold_or_open_arrow(node, opt);
+
+      if(next != NULL)
+      {
+        collect_isect_for_typeparam(root, next, self_members, other_members,
+          visited, opt);
+        ast_free_unattached(next);
+      } else {
+        ast_append(self_members, ast_dup(node));
+      }
+      return;
+    }
+
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
-    case TK_ARROW:
     {
       if((ast_id(node) == TK_TYPEPARAMREF) &&
         (typeparam_root((ast_t*)ast_data(node)) == root))
@@ -1807,9 +1994,7 @@ static void collect_isect_members(ast_t* type, ast_t* members,
         return;
 
       alias_memo_add(visited, type, NULL);
-      bool use_upper;
-      ast_t* next = (ast_id(type) == TK_ARROW) ?
-        arrow_match_view(type, &use_upper, opt) : expand_upper_step(type, opt);
+      ast_t* next = expand_upper_step(type, opt);
 
       if(next == NULL)
         break;
@@ -2169,15 +2354,13 @@ static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
 
     case TK_ARROW:
     {
-      bool use_upper;
-      ast_t* operand_view = arrow_match_view(operand, &use_upper, opt);
+      matchtype_t ok;
 
-      while((operand_view != NULL) && (ast_id(operand_view) == TK_ARROW))
-      {
-        ast_t* next = arrow_match_view(operand_view, &use_upper, opt);
-        ast_free_unattached(operand_view);
-        operand_view = next;
-      }
+      if(match_reify_arrow(operand, pattern, true, &ok, errorf, report_reject,
+        opt))
+        return ok;
+
+      ast_t* operand_view = viewpoint_full_upper(operand, opt);
 
       if((operand_view == NULL) || !operand_reaches_union(operand_view, opt))
       {
@@ -2186,8 +2369,6 @@ static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
 
         break;
       }
-
-      matchtype_t ok;
 
       if(ast_id(operand_view) == TK_TYPEPARAMREF)
       {
@@ -2394,7 +2575,7 @@ static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
   ast_t* split = NULL;
 
   if(typeparam != NULL)
-    split = viewpoint_reifytypeparam(pair, typeparam, opt);
+    split = viewpoint_reifytypeparam_narrowed(pair, typeparam, opt);
   else if(type_contains_thistype(pair))
     split = viewpoint_reifythis(pair, opt);
 
@@ -2864,6 +3045,10 @@ static matchtype_t is_typeparam_match_x(ast_t* operand, ast_t* pattern,
 
   ast_t* operand_upper = typeparam_upper(operand, opt);
 
+  if(operand_upper == NULL)
+    return (typeparam_constraint(operand) == NULL) ? MATCHTYPE_ACCEPT :
+      MATCHTYPE_REJECT;
+
   // A typeparam whose bound allows any type could match anything.
   if(typeparam_bound_allows_any_type(operand_upper))
   {
@@ -2878,14 +3063,81 @@ static matchtype_t is_typeparam_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-static bool arrow_leftmost_is_thistype(ast_t* arrow)
+static matchtype_t eval_reified_pair(ast_t* r_operand, ast_t* r_pattern,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  ast_t* left = ast_child(arrow);
+  matchtype_t ok = MATCHTYPE_REJECT;
+  ast_t* op_child = ast_child(r_operand);
+  ast_t* pat_child = ast_child(r_pattern);
 
-  while((left != NULL) && (ast_id(left) == TK_ARROW))
-    left = ast_child(left);
+  while((op_child != NULL) && (pat_child != NULL) && !union_done(ok))
+  {
+    union_add(&ok, match_quiet(op_child, pat_child, opt));
+    op_child = ast_sibling(op_child);
+    pat_child = ast_sibling(pat_child);
+  }
 
-  return (left != NULL) && (ast_id(left) == TK_THISTYPE);
+  if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
+  {
+    if(ok == MATCHTYPE_DENY_CAP)
+    {
+      ast_t* first_op = NULL;
+      ast_t* first_pat = NULL;
+      ast_t* report_op = NULL;
+      ast_t* report_pat = NULL;
+
+      op_child = ast_child(r_operand);
+      pat_child = ast_child(r_pattern);
+
+      while((op_child != NULL) && (pat_child != NULL))
+      {
+        if(match_quiet(op_child, pat_child, opt) == MATCHTYPE_DENY_CAP)
+        {
+          if(first_op == NULL)
+          {
+            first_op = op_child;
+            first_pat = pat_child;
+          }
+
+          // Prefer reporting a split that consuming doesn't fix so we don't
+          // suggest `consume` when another instantiation still fails.
+          ast_t* consumed = consume_type(op_child, TK_NONE, true, NULL, opt);
+          bool consumed_fails = (consumed == NULL) ||
+            (match_quiet(consumed, pat_child, opt) != MATCHTYPE_ACCEPT);
+
+          if((consumed != NULL) && (consumed != op_child))
+            ast_free_unattached(consumed);
+
+          if(consumed_fails)
+          {
+            report_op = op_child;
+            report_pat = pat_child;
+            break;
+          }
+        }
+
+        op_child = ast_sibling(op_child);
+        pat_child = ast_sibling(pat_child);
+      }
+
+      if(report_op == NULL)
+      {
+        report_op = first_op;
+        report_pat = first_pat;
+      }
+
+      if((report_op != NULL) && (report_pat != NULL))
+        is_x_match_x(report_op, report_pat, errorf, false, opt);
+    } else if(report_reject) {
+      op_child = ast_child(r_operand);
+      pat_child = ast_child(r_pattern);
+
+      if((op_child != NULL) && (pat_child != NULL))
+        is_x_match_x(op_child, pat_child, errorf, true, opt);
+    }
+  }
+
+  return ok;
 }
 
 // Whether `type` is an arrow that can adapt through an iso^ or trn^, or has one
@@ -2900,24 +3152,232 @@ static bool arrow_views_ephemeral(ast_t* type, pass_opt_t* opt)
     arrow_views_ephemeral(left, opt) || arrow_views_ephemeral(right, opt);
 }
 
-static ast_t* arrow_match_view(ast_t* operand, bool* use_upper,
+static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
+  bool arrow_is_operand, matchtype_t* result, errorframe_t* errorf,
+  bool report_reject, pass_opt_t* opt)
+{
+  ast_t* arrow = arrow_is_operand ? operand : pattern;
+  ast_t* other = arrow_is_operand ? pattern : operand;
+  ast_t* r_arrow = NULL;
+  ast_t* r_other = NULL;
+
+  if(viewpoint_reifyarrow_left_narrowed_pair(arrow, arrow, other, &r_arrow,
+    &r_other, opt))
+  {
+    ast_t* r_operand = arrow_is_operand ? r_arrow : r_other;
+    ast_t* r_pattern = arrow_is_operand ? r_other : r_arrow;
+    *result = eval_reified_pair(r_operand, r_pattern, errorf, report_reject,
+      opt);
+    ast_free_unattached(r_operand);
+    ast_free_unattached(r_pattern);
+    return true;
+  }
+
+  ast_t* next = unfold_or_open_arrow(arrow, opt);
+
+  if(next != NULL)
+  {
+    *result = arrow_is_operand ?
+      is_x_match_x(next, pattern, errorf, report_reject, opt) :
+      is_x_match_x(operand, next, errorf, report_reject, opt);
+    ast_free_unattached(next);
+    return true;
+  }
+
+  return false;
+}
+
+// Unlike `may_hold_top_type`, unfolds type aliases and type-parameter bounds
+// so a non-top constraint such as `X: C1 box` still rejects against a tuple.
+static bool arrow_base_may_hold_top_type_walk(ast_t* type,
+  alias_memo_t** visited, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(arrow_base_may_hold_top_type_walk(child, visited, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!arrow_base_may_hold_top_type_walk(child, visited, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_ARROW:
+      return arrow_base_may_hold_top_type_walk(ast_childidx(type, 1), visited,
+        opt);
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = arrow_base_may_hold_top_type_walk(unfolded, visited, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* upper = typeparam_upper(type, opt);
+
+      if(upper == NULL)
+        return typeparam_constraint(type) == NULL;
+
+      bool r = arrow_base_may_hold_top_type_walk(upper, visited, opt);
+      ast_free_unattached(upper);
+      return r;
+    }
+
+    default:
+      return is_top_type(type, true, opt);
+  }
+}
+
+static bool arrow_base_may_hold_top_type(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool r = arrow_base_may_hold_top_type_walk(type, &visited, opt);
+  alias_memo_free(visited);
+  return r;
+}
+
+static bool pattern_may_hold_tuple_walk(ast_t* type, alias_memo_t** visited,
   pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(operand, left, right);
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return true;
 
-  // Uses the upper bound for `this->...`, nested arrows, and arrows with
-  // whole-type steps; a lower bound for whole-type steps can be more than any
-  // one instantiation gives (the greatest lower bound of iso and val is iso^).
-  // The same is true of an arrow with an iso^ or trn^ left side at any depth,
-  // which can give iso^ for some type arguments and val or tag for others.
-  *use_upper = arrow_leftmost_is_thistype(operand) ||
-    (ast_id(left) == TK_ARROW) || !arrow_mods_empty(operand) ||
-    arrow_views_ephemeral(operand, opt);
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(pattern_may_hold_tuple_walk(child, visited, opt))
+          return true;
+      }
 
-  if(*use_upper)
-    return viewpoint_upper(operand, opt);
+      return false;
 
-  return viewpoint_lower(operand, opt);
+    case TK_ARROW:
+      return pattern_may_hold_tuple_walk(ast_childidx(type, 1), visited, opt);
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = pattern_may_hold_tuple_walk(unfolded, visited, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*visited, type, &known))
+        return false;
+
+      alias_memo_add(visited, type, NULL);
+      ast_t* upper = typeparam_upper(type, opt);
+
+      if(upper == NULL)
+        return typeparam_constraint(type) == NULL;
+
+      bool r = pattern_may_hold_tuple_walk(upper, visited, opt);
+      ast_free_unattached(upper);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool pattern_may_hold_tuple(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* visited = NULL;
+  bool r = pattern_may_hold_tuple_walk(type, &visited, opt);
+  alias_memo_free(visited);
+  return r;
+}
+
+static matchtype_t arrow_null_bound_result(ast_t* operand, ast_t* pattern,
+  bool arrow_is_operand, errorframe_t* errorf, bool report_reject,
+  pass_opt_t* opt)
+{
+  ast_t* base = arrow_is_operand ? operand : pattern;
+
+  while(ast_id(base) == TK_ARROW)
+    base = ast_childidx(base, 1);
+
+  // Return DENY_CAP when an empty-interface operand matches a tuple (tuple
+  // elements cannot be read through an opaque tag); otherwise reject provably
+  // disjoint runtime types.
+  if(!(arrow_is_operand && !in_mode(MODE_EXTRACTABLE) &&
+    arrow_base_may_hold_top_type(base, opt) &&
+    pattern_may_hold_tuple(pattern, opt)))
+  {
+    ast_t* op = arrow_is_operand ? base : operand;
+    ast_t* pat = arrow_is_operand ? pattern : base;
+
+    if(match_quiet(op, pat, opt) == MATCHTYPE_REJECT)
+    {
+      if((errorf != NULL) && report_reject)
+        is_x_match_x(op, pat, errorf, true, opt);
+
+      return MATCHTYPE_REJECT;
+    }
+  }
+
+  if(errorf != NULL)
+  {
+    ast_error_frame(errorf, pattern,
+      "matching %s with %s could violate capabilities: "
+      "the %s type has no %s bounds",
+      ast_print_type(operand, opt->strtab),
+      ast_print_type(pattern, opt->strtab),
+      arrow_is_operand ? "match" : "pattern",
+      arrow_is_operand ? "upper" : "lower");
+  }
+
+  return MATCHTYPE_DENY_CAP;
 }
 
 static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
@@ -2926,20 +3386,15 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   // (T1->T2) <: T3   (T1->T2 views through an iso^ or trn^)
   // ---
   // (T1->T2) match T3
-
-  // upperbound(this->T1) match T2
-  // upperbound((T1->T2)->T3) match T4
-  // upperbound(T1->T2) match T3   (an iso^ or trn^ left side in T1->T2, or
-  //                                whole-type `!` or `^` steps)
-  // ---
-  // (this->T1) match T2
-  // ((T1->T2)->T3) match T4
-  // (T1->T2) match T3
-
-  // lowerbound(T1->T2) match T3   (any other arrow)
+  //
+  // forall K' in S . (T1->T2){S |-> K'} match T3{S |-> K'}
   // ---
   // (T1->T2) match T3
-
+  //
+  // upperbound(T1->T2) match T3   (when no open viewpoint variable remains)
+  // ---
+  // (T1->T2) match T3
+  //
   // The upper bound can be a type that the pattern doesn't accept, although the
   // operand fits the pattern for each type argument. With `A: Any #any`, the
   // bound of `iso^->A` is a tag, and `iso^->A` always fits `val->A`.
@@ -2947,27 +3402,19 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
     is_subtype(operand, pattern, NULL, opt))
     return MATCHTYPE_ACCEPT;
 
-  bool use_upper;
-  ast_t* operand_view = arrow_match_view(operand, &use_upper, opt);
+  matchtype_t ok;
 
-  if(operand_view == NULL)
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s could violate capabilities: "
-        "the match type has no %s",
-        ast_print_type(operand, opt->strtab),
-        ast_print_type(pattern, opt->strtab),
-        use_upper ? "upper bounds" : "lower bounds");
-    }
+  if(match_reify_arrow(operand, pattern, true, &ok, errorf, report_reject, opt))
+    return ok;
 
-    return MATCHTYPE_DENY_CAP;
-  }
+  ast_t* operand_upper = viewpoint_upper(operand, opt);
 
-  matchtype_t ok = is_x_match_x(operand_view, pattern, errorf, report_reject,
-    opt);
-  ast_free_unattached(operand_view);
+  if(operand_upper == NULL)
+    return arrow_null_bound_result(operand, pattern, true, errorf,
+      report_reject, opt);
+
+  ok = is_x_match_x(operand_upper, pattern, errorf, report_reject, opt);
+  ast_free_unattached(operand_upper);
   return ok;
 }
 
@@ -3362,7 +3809,7 @@ static matchtype_t is_x_match_base_typeparam(ast_t* operand, ast_t* pattern,
       return is_typeparam_match_typeparam(operand, pattern, errorf, false, opt);
 
     case TK_ARROW:
-      return is_arrow_match_x(operand, pattern, errorf, report_reject, opt);
+      return is_arrow_match_x(operand, pattern, errorf, false, opt);
 
     case TK_TYPEALIASREF:
     {
@@ -3386,7 +3833,7 @@ static matchtype_t is_x_match_base_typeparam(ast_t* operand, ast_t* pattern,
 }
 
 // Matches `operand` against `bound`, the constraint of a type parameter or the
-// upper bound of a viewpoint. A union there holds the types the pattern can be
+// lower bound of a viewpoint. A union there holds the types the pattern can be
 // bound to, not the members of one pattern, so one member doesn't cover
 // another: any denial denies.
 static matchtype_t is_x_match_bound(ast_t* operand, ast_t* bound,
@@ -3425,6 +3872,10 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
 
   ast_t* pattern_upper = typeparam_upper(pattern, opt);
 
+  if(pattern_upper == NULL)
+    return (typeparam_constraint(pattern) == NULL) ? MATCHTYPE_ACCEPT :
+      MATCHTYPE_REJECT;
+
   // A typeparam whose bound allows any type can match anything.
   if(typeparam_bound_allows_any_type(pattern_upper))
   {
@@ -3441,26 +3892,27 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
 static matchtype_t is_x_match_arrow(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  // T1 match upperbound(T2->T3)
+  // forall K' in S . T1{S |-> K'} match (T2->T3){S |-> K'}
   // ---
   // T1 match T2->T3
-  ast_t* pattern_upper = viewpoint_upper(pattern, opt);
+  //
+  // T1 match lowerbound(T2->T3)   (when no open viewpoint variable remains)
+  // ---
+  // T1 match T2->T3
+  matchtype_t ok;
 
-  if(pattern_upper == NULL)
-  {
-    if((errorf != NULL) && report_reject)
-    {
-      ast_error_frame(errorf, pattern,
-        "%s cannot match %s: the pattern type has no upper bounds",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    }
+  if(match_reify_arrow(operand, pattern, false, &ok, errorf, report_reject,
+    opt))
+    return ok;
 
-    return MATCHTYPE_REJECT;
-  }
+  ast_t* pattern_lower = viewpoint_lower(pattern, opt);
 
-  matchtype_t ok = is_x_match_bound(operand, pattern_upper, errorf,
-    report_reject, opt);
-  ast_free_unattached(pattern_upper);
+  if(pattern_lower == NULL)
+    return arrow_null_bound_result(operand, pattern, false, errorf,
+      report_reject, opt);
+
+  ok = is_x_match_bound(operand, pattern_lower, errorf, report_reject, opt);
+  ast_free_unattached(pattern_lower);
   return ok;
 }
 
