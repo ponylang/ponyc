@@ -657,12 +657,71 @@ static token_id cap_from_mask(cap_eph_mask_t mask, ast_t* def)
   return capset_cover(cap_eph_mask_to_plain_capset(mask));
 }
 
+// A type parameter whose constraint a walk is inside, linked to the ones around
+// it. What the walk finds for a type that leads back to one of these type
+// parameters is valid only while the walk is inside the same ones. `answers`
+// has that for the aliases and the type parameters in the constraint. `depths`
+// has the lowest `depth` of a type parameter that each leads back to.
 typedef struct visited_node_t
 {
   ast_t* def;
   size_t depth;
   struct visited_node_t* next;
+  alias_memo_t* answers;
+  alias_memo_t* depths;
 } visited_node_t;
+
+static void visited_node_init(visited_node_t* node, ast_t* def,
+  visited_node_t* next)
+{
+  node->def = def;
+  node->depth = ((next != NULL) ? next->depth : 0) + 1;
+  node->next = next;
+  node->answers = NULL;
+  node->depths = NULL;
+}
+
+static void visited_node_free_answers(visited_node_t* node)
+{
+  alias_memo_free(node->answers);
+  alias_memo_free(node->depths);
+}
+
+static void lower_cycle_depth(size_t* min_cycle_depth, size_t depth)
+{
+  if((min_cycle_depth != NULL) && (depth < *min_cycle_depth))
+    *min_cycle_depth = depth;
+}
+
+// If `visited` has an answer for `type`, writes it to `answer`, lowers
+// `min_cycle_depth` to the depth that `type` leads back to, and returns true.
+static bool loop_answer_get(visited_node_t* visited, ast_t* type,
+  size_t* min_cycle_depth, const void** answer)
+{
+  if((visited == NULL) || !alias_memo_get(visited->answers, type, answer))
+    return false;
+
+  const void* depth = NULL;
+  alias_memo_get(visited->depths, type, &depth);
+  lower_cycle_depth(min_cycle_depth, (size_t)depth);
+  return true;
+}
+
+// Records `answer` for `type` in `visited`, and lowers `min_cycle_depth` to
+// `cycle_depth`, the lowest depth of a type parameter that `type` leads back
+// to. Returns false if it leads to none that the walk is inside. The answer is
+// valid everywhere then.
+static bool loop_answer_put(visited_node_t* visited, ast_t* type,
+  size_t* min_cycle_depth, size_t cycle_depth, const void* answer)
+{
+  if((visited == NULL) || (cycle_depth > visited->depth))
+    return false;
+
+  alias_memo_add(&visited->answers, type, answer);
+  alias_memo_add(&visited->depths, type, (const void*)cycle_depth);
+  lower_cycle_depth(min_cycle_depth, cycle_depth);
+  return true;
+}
 
 static size_t visited_find_depth(const visited_node_t* visited, ast_t* def)
 {
@@ -775,8 +834,7 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
 
   if(found > 0)
   {
-    if((min_cycle_depth != NULL) && (found < *min_cycle_depth))
-      *min_cycle_depth = found;
+    lower_cycle_depth(min_cycle_depth, found);
 
     return cap_eph_bit(TK_CAP_ANY, TK_NONE);
   }
@@ -795,11 +853,8 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
   ast_t* last_def = NULL;
   ast_t* r_constraint = typeparam_constraint_with_eph(def, &r_chain,
     &last_def);
-  size_t my_depth = (visited != NULL) ? visited->depth : 0;
   visited_node_t node;
-  node.def = def;
-  node.depth = my_depth + 1;
-  node.next = visited;
+  visited_node_init(&node, def, visited);
   size_t sub_cycle = SIZE_MAX;
 
   cap_eph_mask_t sub_mask = (r_constraint != NULL) ?
@@ -815,9 +870,11 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
         &sub_cycle);
   }
 
+  visited_node_free_answers(&node);
+
   cap_eph_mask_t chained = cap_eph_mask_apply_chain(sub_mask, r_chain);
 
-  if(sub_cycle > my_depth)
+  if(sub_cycle >= node.depth)
   {
     mask_tp_entry_t* entry = POOL_ALLOC(mask_tp_entry_t);
     entry->def = def;
@@ -826,8 +883,8 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
 
     if(old != NULL)
       POOL_FREE(mask_tp_entry_t, old);
-  } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
-    *min_cycle_depth = sub_cycle;
+  } else {
+    lower_cycle_depth(min_cycle_depth, sub_cycle);
   }
 
   return chained;
@@ -975,8 +1032,20 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       if(ast_id(type) == TK_NOMINAL)
         return cap_eph_bit(type_cap(type), type_eph(type));
 
-      cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(
-        (ast_t*)ast_data(type), memo, visited, min_cycle_depth);
+      const void* known;
+      cap_eph_mask_t chained;
+
+      if(loop_answer_get(visited, type, min_cycle_depth, &known))
+      {
+        chained = (cap_eph_mask_t)(uintptr_t)known;
+      } else {
+        size_t sub_cycle = SIZE_MAX;
+        chained = cap_constraint_mask_for_tp_def((ast_t*)ast_data(type), memo,
+          visited, &sub_cycle);
+        loop_answer_put(visited, type, min_cycle_depth, sub_cycle,
+          (const void*)(uintptr_t)chained);
+      }
+
       return cap_eph_mask_apply_chain(
         cap_mask_narrow_by_cap(chained, type_start_cap(type)),
         eph_map_from_token(type_eph(type)));
@@ -987,7 +1056,8 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       constraint_mask_memo_ensure(memo);
       const void* known;
 
-      if(alias_memo_get(memo->alias_memo, type, &known))
+      if(alias_memo_get(memo->alias_memo, type, &known) ||
+        loop_answer_get(visited, type, min_cycle_depth, &known))
         return (cap_eph_mask_t)(uintptr_t)known;
 
       // Keep the aliases in an intersection apart. cap_isect_constraint gives
@@ -995,7 +1065,6 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       // TODO(#7382): use typealias_unfold when the grouping doesn't matter.
       ast_t* unfolded = typealias_unfold_nested(type);
       cap_eph_mask_t result = 0;
-      size_t my_depth = (visited != NULL) ? visited->depth : 0;
       size_t sub_cycle = SIZE_MAX;
 
       if(unfolded != NULL)
@@ -1004,13 +1073,10 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
         ast_free_unattached(unfolded);
       }
 
-      if(sub_cycle > my_depth)
-      {
-        alias_memo_put(memo->alias_memo, type,
-          (const void*)(uintptr_t)result);
-      } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
-        *min_cycle_depth = sub_cycle;
-      }
+      known = (const void*)(uintptr_t)result;
+
+      if(!loop_answer_put(visited, type, min_cycle_depth, sub_cycle, known))
+        alias_memo_put(memo->alias_memo, type, known);
 
       return result;
     }
@@ -1665,16 +1731,16 @@ static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
           if(step_tcap == TK_NONE)
             return false;
 
-          size_t my_depth = (visited != NULL) ? visited->depth : 0;
           visited_node_t node;
-          node.def = def;
-          node.depth = my_depth + 1;
-          node.next = visited;
+          visited_node_init(&node, def, visited);
 
           ast_t* unfolded = ast_dup(step);
 
-          if(!apply_cap(&unfolded, step_tcap, step_chain, outer_eph, false,
-            &node, memo, opt))
+          bool ok = apply_cap(&unfolded, step_tcap, step_chain, outer_eph,
+            false, &node, memo, opt);
+          visited_node_free_answers(&node);
+
+          if(!ok)
           {
             ast_free_unattached(unfolded);
             return false;
@@ -4345,8 +4411,7 @@ static capset_t permitted_capset_for_tp_def(ast_t* def,
 
   if(found > 0)
   {
-    if((min_cycle_depth != NULL) && (found < *min_cycle_depth))
-      *min_cycle_depth = found;
+    lower_cycle_depth(min_cycle_depth, found);
 
     // The constraint of a type parameter without a written one is the type
     // parameter itself.
@@ -4366,11 +4431,10 @@ static capset_t permitted_capset_for_tp_def(ast_t* def,
       return found_entry->set;
   }
 
-  size_t my_depth = (visited != NULL) ? visited->depth : 0;
+  // A constraint that leads back to its own type parameter is an error, so this
+  // walk doesn't record answers in `node`.
   visited_node_t node;
-  node.def = def;
-  node.depth = my_depth + 1;
-  node.next = visited;
+  visited_node_init(&node, def, visited);
   size_t sub_cycle = SIZE_MAX;
 
   ast_t* constraint = ast_childidx(def, 1);
@@ -4385,7 +4449,7 @@ static capset_t permitted_capset_for_tp_def(ast_t* def,
     permitted_capset_walk(constraint, memo, &node, &sub_cycle) :
     CAPSET_ANY;
 
-  if((visited != NULL) && (sub_cycle > my_depth))
+  if((visited != NULL) && (sub_cycle >= node.depth))
   {
     if(!memo->tp_memo_init)
     {
@@ -4400,8 +4464,8 @@ static capset_t permitted_capset_for_tp_def(ast_t* def,
 
     if(old != NULL)
       POOL_FREE(capset_tp_entry_t, old);
-  } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
-    *min_cycle_depth = sub_cycle;
+  } else {
+    lower_cycle_depth(min_cycle_depth, sub_cycle);
   }
 
   return set;
@@ -4520,7 +4584,6 @@ static capset_t permitted_capset_walk(ast_t* type,
 
       ast_t* unfolded = typealias_unfold_nested(type);
       capset_t result = CAPSET_ANY_STAR;
-      size_t my_depth = (visited != NULL) ? visited->depth : 0;
       size_t sub_cycle = SIZE_MAX;
 
       if(unfolded != NULL)
@@ -4529,13 +4592,11 @@ static capset_t permitted_capset_walk(ast_t* type,
         ast_free_unattached(unfolded);
       }
 
-      if(sub_cycle > my_depth)
-      {
+      if((visited == NULL) || (sub_cycle > visited->depth))
         alias_memo_put(memo->alias_memo, type,
           (const void*)(uintptr_t)result);
-      } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
-        *min_cycle_depth = sub_cycle;
-      }
+      else
+        lower_cycle_depth(min_cycle_depth, sub_cycle);
 
       return result;
     }

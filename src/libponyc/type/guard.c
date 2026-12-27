@@ -2429,20 +2429,20 @@ static ast_t* extract_constraint_upper(ast_t* type,
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
     *owned = true;
-    ast_t* upper = typeparam_upper(type, opt);
+    ast_t* upper = typeparam_upper_nested(type, opt);
 
     // An aliased type parameter `B!` whose constraint permits iso^ or trn^ can
     // be instantiated with an ephemeral value (`(iso^)! = iso`, `(trn^)! =
-    // trn`), whereas `typeparam_upper(B!)` produces a nominal carrying `!`
-    // that aliases iso->tag and trn->box. Union with the unaliased upper bound
-    // so both ephemeral and non-ephemeral instantiations remain represented.
+    // trn`), whereas the upper bound of `B!` is a nominal carrying `!` that
+    // aliases iso->tag and trn->box. Union with the unaliased upper bound so
+    // both ephemeral and non-ephemeral instantiations remain represented.
     if((upper != NULL) && (type_eph(type) == TK_ALIASED) &&
       ((typeparam_capset((ast_t*)ast_data(type)) &
         (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) != 0))
     {
       ast_t* unaliased = ast_dup(type);
       type_set_eph(unaliased, TK_NONE);
-      ast_t* upper_unaliased = typeparam_upper(unaliased, opt);
+      ast_t* upper_unaliased = typeparam_upper_nested(unaliased, opt);
       ast_free_unattached(unaliased);
 
       if(upper_unaliased != NULL)
@@ -3011,8 +3011,8 @@ static bool has_no_equivalent(ast_t* type, const alias_visit_t* visit)
 }
 
 // Whether each type that satisfies the bound `upper` fails against `r`, where
-// `upper` is one type that has_no_equivalent accepts, or a union of them. Sets
-// `indet` when a stop decides the result.
+// `upper` is one type that has_no_equivalent accepts, or a union of them, with
+// or without aliases. Sets `indet` when a stop decides the result.
 static bool exact_bound_fails(ast_t* upper, ast_t* r, bool* indet,
   pass_opt_t* opt)
 {
@@ -3039,6 +3039,15 @@ static bool exact_bound_fails(ast_t* upper, ast_t* r, bool* indet,
       *indet = true;
 
     return !any_stopped;
+  }
+
+  if(ast_id(upper) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(upper);
+    bool fails = (unfolded != NULL) &&
+      exact_bound_fails(unfolded, r, indet, opt);
+    ast_free_unattached(unfolded);
+    return fails;
   }
 
   if((ast_id(upper) != TK_NOMINAL) || !has_no_equivalent(upper, NULL))
@@ -9391,10 +9400,14 @@ static bool first_look(ast_t* type, ast_t* constraint, unsat_check_t* check)
   return true;
 }
 
-// Whether the bound `type` is a tuple or has one as a member of a union or an
-// intersection. `roots` has the type parameters that the search is inside.
-static bool bound_has_tuple(ast_t* type, astlist_t* roots)
+// bound_has_tuple, with the aliases and type parameters that the search has
+// started on in `seen`. It can skip those, because the first tuple that it
+// finds in one of them ends the whole search.
+static bool bound_has_tuple_rec(ast_t* type, astlist_t* roots,
+  alias_memo_t** seen)
 {
+  const void* ignored;
+
   switch(ast_id(type))
   {
     case TK_TUPLETYPE:
@@ -9405,7 +9418,7 @@ static bool bound_has_tuple(ast_t* type, astlist_t* roots)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(bound_has_tuple(child, roots))
+        if(bound_has_tuple_rec(child, roots, seen))
           return true;
       }
 
@@ -9415,28 +9428,34 @@ static bool bound_has_tuple(ast_t* type, astlist_t* roots)
     {
       ast_t* root = typeparam_root((ast_t*)ast_data(type));
 
-      if(astlist_find(roots, root) != NULL)
+      if((astlist_find(roots, root) != NULL) ||
+        alias_memo_get(*seen, type, &ignored))
         return false;
 
+      alias_memo_add(seen, type, NULL);
       ast_t* constraint = typeparam_constraint(type);
 
       if(constraint == NULL)
         return false;
 
       roots = astlist_push(roots, root);
-      bool res = bound_has_tuple(constraint, roots);
+      bool res = bound_has_tuple_rec(constraint, roots, seen);
       astlist_pop(roots, &root);
       return res;
     }
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return false;
 
-      bool res = bound_has_tuple(unfolded, roots);
+      bool res = bound_has_tuple_rec(unfolded, roots, seen);
       ast_free_unattached(unfolded);
       return res;
     }
@@ -9444,6 +9463,16 @@ static bool bound_has_tuple(ast_t* type, astlist_t* roots)
     default:
       return false;
   }
+}
+
+// Whether the bound `type` is a tuple or has one as a member of a union or an
+// intersection. The search doesn't go into the type parameters in `roots`.
+static bool bound_has_tuple(ast_t* type, astlist_t* roots)
+{
+  alias_memo_t* seen = NULL;
+  bool res = bound_has_tuple_rec(type, roots, &seen);
+  alias_memo_free(seen);
+  return res;
 }
 
 // Whether `type` has an unsatisfiable intersection outside the aliases that it
