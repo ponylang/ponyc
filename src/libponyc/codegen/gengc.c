@@ -926,7 +926,7 @@ static reach_method_t* known_method(compile_t* c, ast_t* call)
   reach_method_ref_t ref = reach_method_ref(reify, postfix, c->opt);
   reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
   reach_method_t* m = (t == NULL) ? NULL : reach_method(t,
-    cap_dispatch(ref.receiver_type), ref.name, ref.typeargs, c->opt);
+    ref.this_cap, ref.name, ref.typeargs, c->opt);
   reach_method_ref_free(&ref);
   return ((m != NULL) && gencall_is_concrete(t) && !m->intrinsic &&
     (m->fun != NULL)) ? m : NULL;

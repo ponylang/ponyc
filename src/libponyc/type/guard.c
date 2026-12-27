@@ -916,9 +916,8 @@ typedef struct closed_env_t
 static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
   pass_opt_t* opt);
 
-static void closed_ctx_type(ast_t** typep, bool is_leaf, void* env)
+static void closed_ctx_type(ast_t** typep, void* env)
 {
-  (void)is_leaf;
   closed_env_t* e = (closed_env_t*)env;
 
   if(e->closed && !is_type_closed_rec(*typep, e->visit, e->opt))
@@ -1006,8 +1005,7 @@ static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
 
       if(type_contains_thistype(type))
       {
-        ast_t* simplified = viewpoint_rebuild_arrow(type, left, right,
-          VIEWPOINT_REBUILD_KEEP, opt);
+        ast_t* simplified = viewpoint_rebuild_arrow(type, left, right, opt);
 
         if((simplified != NULL) && !type_contains_thistype(simplified))
         {
@@ -6052,8 +6050,11 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 
   if(with->mode == AGREE_NARROWED)
   {
+    // The left side of a viewpoint can be `this` or a capability. That isn't a
+    // type, so is_eqtype_exact can't take it.
     if(guard_views_typeparam(a) && !guard_views_typeparam(b) &&
-      !guard_is_compound(b) && is_eqtype_exact(a, b, NULL, opt))
+      !guard_is_compound(b) && !is_subj_arrow_left_token(ast_id(b)) &&
+      is_eqtype_exact(a, b, NULL, opt))
       return GUARD_REL_YES;
 
     // Where A can only be F64, an (A | F64) is one too.

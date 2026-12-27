@@ -122,9 +122,11 @@ class val PositionIndex
     `= __loc`: the text of the default argument is indexed in the parameter. It
     skips the inferred types of local variables: they'd hide the code at their
     position. It skips the subject and the right side that the compiler makes
-    for an `iftype` when it expands a type alias in it. And it skips synthetic
-    literal-field lowering nodes and wrapper assignments while still indexing
-    the user initialiser expressions underneath.
+    for an `iftype` when it expands a type alias in it. It skips the name of the
+    `eq` that a `match` calls on a value in a pattern. It skips a viewpoint's
+    context, which holds copies of the types of the tuple elements around it.
+    And it skips synthetic literal-field lowering nodes and wrapper assignments
+    while still indexing the user initialiser expressions underneath.
     """
     let filter_none = _is_filter_none_parent(ast.id())
     for child' in ast.children() do
@@ -144,6 +146,10 @@ class val PositionIndex
         None // anonymous type holds the real TK_FLET/TK_FVAR/TK_EMBED
       elseif child'._is_expanded_iftype_side() then
         None // the written one is another child
+      elseif child'._is_pattern_eq() then
+        None // not in the source
+      elseif child'.id() == TokenIds.tk_viewctx() then
+        None // copies of types that are indexed where they are written
       elseif (child'.id() == TokenIds.tk_typeargs()) and
         (not child'.data[None]().is_null())
       then

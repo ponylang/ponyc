@@ -1,0 +1,4406 @@
+#include <gtest/gtest.h>
+#include <platform.h>
+#include <ast/error.h>
+#include <type/cap.h>
+#include <type/reify.h>
+#include <type/viewpoint.h>
+
+#include "util.h"
+
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+// Programs that read a tuple, or a type parameter that can be one, through a
+// consumed iso or trn. Two elements that aren't sendable can be the same
+// object, so both become val. Whether they do can depend on type parameters.
+class ViewpointDowngradeTest : public PassTest
+{
+protected:
+  // Check that `src` fails at `pass` with exactly these errors, each on the
+  // given line.
+  void expect_errors_at(const char* src, const char* pass,
+    std::vector<std::pair<size_t, const char*>> expected)
+  {
+    std::vector<const char*> messages;
+
+    for(auto& e : expected)
+      messages.push_back(e.second);
+
+    messages.push_back(NULL);
+
+    // A test can check several programs.
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+    DO(test_expected_errors(src, pass, messages.data()));
+
+    errormsg_t* e = errors_get_first(opt.check.errors);
+
+    for(auto& x : expected)
+    {
+      ASSERT_NE((void*)NULL, e);
+      EXPECT_EQ(x.first, e->line) << x.second;
+      e = e->next;
+    }
+  }
+
+  // How many frames of the first error contain `text`.
+  unsigned int first_error_frame_count(const char* text)
+  {
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    unsigned int count = 0;
+
+    for(errormsg_t* f = (e != NULL) ? e->frame : NULL; f != NULL; f = f->frame)
+    {
+      if(strstr(f->msg, text) != NULL)
+        count++;
+    }
+
+    return count;
+  }
+
+  // Whether some frame of the first error contains `text`.
+  bool first_error_frame_has(const char* text)
+  {
+    return first_error_frame_count(text) > 0;
+  }
+};
+
+static const char* const pair_src =
+  "class Holder[A]\n"
+  "  let pair: (A, A)\n"
+  "  new create(a: A, b: A) => pair = (consume a, consume b)\n"
+  "class Two[A, B]\n"
+  "  let pair: (A, B)\n"
+  "  new create(a: A, b: B) => pair = (consume a, consume b)\n"
+  "class Cell[A]\n"
+  "  var item: A\n"
+  "  new create(a: A) => item = consume a\n"
+  "class EphemBox[X: Any #any*]\n"
+  "interface Keep[A: Any #any*]\n"
+  "  fun box item(): this->A\n"
+  "interface ItemOf[Give: #any*]\n"
+  "  fun box item(): Give\n"
+  "type Through[V: Any #any*, A: Any #any*] is ItemOf[V->A]\n"
+  "class Origin\n";
+
+// The line of `pair_src` that comes before a test's own first line.
+static const size_t pair_lines = 16;
+
+static std::string with_pair(const char* src)
+{
+  return std::string(pair_src) + src;
+}
+
+#define COMPILE_AT(pass, src) DO(test_compile(with_pair(src).c_str(), pass))
+#define REJECT_AT(pass, src, line, msg) \
+  DO(expect_errors_at(with_pair(src).c_str(), pass, {{pair_lines + line, msg}}))
+
+// Where a method can hold the text of a program: a trait's or an interface's
+// default method goes to the types that provide it, and a literal's text to
+// the literal's class.
+static const char* const places[] = {
+  "primitive P\n@",
+  "class P\n@",
+  "trait T\n@class P is T\n",
+  "interface T\n@class P is T\n",
+  "trait T\n@",
+  "interface T\n@"
+};
+
+TEST_F(ViewpointDowngradeTest, NarrowingAfterReadKeepsIso)
+{
+  // Inside the iftype, neither element can be non-sendable, so the pair read
+  // before it holds two iso.
+  const char* fun =
+    "  fun f[A: Any #any](h: Holder[A] iso): (String iso^ | None) =>\n"
+    "    let p = (consume h).pair\n"
+    "    iftype A <: String iso then (consume p)._1 else None end\n";
+
+  for(const char* place : places)
+  {
+    std::string src = place;
+    src.replace(src.find('@'), 1, fun);
+    COMPILE_AT("verify", src.c_str());
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, NarrowingEachOfManySiblings)
+{
+  // The first element is an iso^ only where every other one is sendable. `open`
+  // is the sibling that the iftype leaves out. The compiler's list of the parts
+  // has room for 8 at first, so use more than that.
+  const int count = 11;
+
+  for(int open : {-1, 0, 8, count - 1})
+  {
+    std::string params, names, subs, supers;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string name = "S" + std::to_string(i);
+      params += ", " + name;
+      names += ", " + name + ": Any #any";
+
+      if(i == open)
+        continue;
+
+      subs += (subs.empty() ? "" : ", ") + name;
+      supers += supers.empty() ? "Any val" : ", Any val";
+    }
+
+    params = params.substr(2);
+    std::string src = "class Many[" + params + "]\n"
+      "  let all: (Origin ref, " + params + ")\n"
+      "  new create() ? => error\n"
+      "primitive P\n"
+      "  fun f[" + names.substr(2) + "](h: Many[" + params + "] iso):\n"
+      "    (Origin iso^ | None)\n"
+      "  =>\n"
+      "    let q = (consume h).all\n"
+      "    iftype (" + subs + ") <: (" + supers + ")\n"
+      "    then (consume q)._1 else None end\n";
+    SCOPED_TRACE(src);
+
+    if(open < 0)
+      COMPILE_AT("verify", src.c_str());
+    else
+      REJECT_AT("expr", src.c_str(), 9, "function body isn't the result type");
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, NarrowingThroughConstraintOfTheElement)
+{
+  // The condition narrows A. B is the element or its sibling, and its
+  // constraint is A.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: A](h: Holder[B] iso): (String iso^ | None) =>\n"
+    "    let p = (consume h).pair\n"
+    "    iftype A <: String iso then (consume p)._1 else None end\n"
+    "  fun g[A: Any #any, B: A](h: Two[String ref, B] iso):\n"
+    "    (String iso^ | None)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    iftype A <: Any val then consume x else None end\n");
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: A](h: Holder[B] iso): (String iso^ | None) =>\n"
+    "    let p = (consume h).pair\n"
+    "    iftype A <: String ref then (consume p)._1 else None end\n",
+    4, "function body isn't the result type");
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun g[A: Any #any, B: A](h: Two[String ref, B] iso):\n"
+    "    (String iso^ | None)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    iftype A <: Any ref then consume x else None end\n",
+    6, "function body isn't the result type");
+
+  // The value leaves the branch, where T is narrowed and B isn't.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[W: Origin iso, T: Any #any, B: Cell[T] ref, C: Any #any](\n"
+    "    h: Two[B, C] iso): (W^->(B, C) | None)\n"
+    "  =>\n"
+    "    let p = (consume h).pair\n"
+    "    let s = iftype T <: Origin ref then consume p else None end\n"
+    "    consume s\n");
+}
+
+TEST_F(ViewpointDowngradeTest, NarrowingInLiteralKeepsIso)
+{
+  // The read, the iftype and the use are in a literal.
+  const char* fun =
+    "  fun f[A: Any #any](h: Holder[A] iso) =>\n"
+    "    let l = {(g: Holder[A] iso): (String iso^ | None) =>\n"
+    "      let p = (consume g).pair\n"
+    "      iftype A <: String iso then (consume p)._1 else None end\n"
+    "    }\n"
+    "    let o = object\n"
+    "      fun m(g: Holder[A] iso): (String iso^ | None) =>\n"
+    "        let p = (consume g).pair\n"
+    "        iftype A <: String iso then (consume p)._2 else None end\n"
+    "    end\n";
+
+  for(const char* place : places)
+  {
+    std::string src = place;
+    src.replace(src.find('@'), 1, fun);
+    COMPILE_AT("verify", src.c_str());
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, CaptureOfOpenViewpoint)
+{
+  // The literal's class has a field with the alias of the viewpoint. The
+  // narrowing is around the literal or in it.
+  const char* fun =
+    "  fun f[A: Any ref](c: Cell[A] iso) =>\n"
+    "    let x = (consume c).item\n"
+    "    let l = {()(x) => None}\n"
+    "    let o = object let y: Any tag = x end\n"
+    "  fun g[A: Any #any](h: Holder[A] iso) =>\n"
+    "    let p = (consume h).pair\n"
+    "    let l = {()(p) =>\n"
+    "      iftype A <: String ref then let t: Any tag = p._1 end\n"
+    "    }\n"
+    "    iftype A <: String iso then\n"
+    "      let m = {()(p) => let t: Any tag = p._1}\n"
+    "    end\n";
+
+  for(const char* place : places)
+  {
+    std::string src = place;
+    src.replace(src.find('@'), 1, fun);
+    COMPILE_AT("verify", src.c_str());
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, MatchOnViewpointThatCanBeVal)
+{
+  // At A = String ref the operand is a val, so it can't be captured or cast as
+  // unique. It fits val->A at every type argument.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] iso): val->A =>\n"
+    "    match (consume c).item\n"
+    "    | let y: val->A => y\n"
+    "    end\n");
+
+  const char* text = "this capture violates capabilities";
+
+  REJECT_AT("expr",
+    "trait Named\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f[A: Named trn, B: Named #any](h: Two[A, B] iso): (A | None) =>\n"
+    "    match (consume h).pair._1\n"
+    "    | let y: A => consume y\n"
+    "    end\n",
+    6, text);
+
+  REJECT_AT("expr",
+    "trait Named\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f[A: Named trn, B: Named #any](h: Two[A, B] iso): A^ ? =>\n"
+    "    (consume h).pair._1 as A^\n",
+    5, text);
+}
+
+
+TEST_F(ViewpointDowngradeTest, EveryInstantiationReachesCodegen)
+{
+  // A viewpoint that still varies when every type is known stops the reach
+  // pass.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Holder[A] iso): (String iso^ | None) =>\n"
+    "    let p = (consume h).pair\n"
+    "    iftype A <: String iso then (consume p)._1 else None end\n"
+    "  fun g[T: Origin iso, A: Any ref](c: Cell[A] iso): T^->A =>\n"
+    "    (consume c).item\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[String iso](recover Holder[String iso](recover String end,\n"
+    "      recover String end) end)\n"
+    "    P.f[String ref](recover Holder[String ref](String, String) end)\n"
+    "    P.f[(String ref, String ref)](recover Holder[(String ref, String "
+      "ref)](\n"
+    "      (String, String), (String, String)) end)\n"
+    "    let s: String iso =\n"
+    "      P.g[Origin iso, String ref](recover Cell[String ref](String) end)\n"
+    "    (let a: String val, let b: String val) =\n"
+    "      P.g[Origin iso, (String ref, String ref)](\n"
+    "        recover Cell[(String ref, String ref)]((String, String)) end)\n";
+
+  COMPILE_AT("ir", src);
+}
+
+TEST_F(ViewpointDowngradeTest, StandaloneAndNestedNarrowingAfterRead)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun alone[A: Any ref](c: Cell[A] iso) =>\n"
+    "    let x = (consume c).item\n"
+    "    iftype A <: String ref then let s: String iso = consume x end\n"
+    "  fun nested[A: Any #any, B: Any #any](h: Two[A, B] iso) =>\n"
+    "    let p = (consume h).pair\n"
+    "    let r = iftype A <: String ref then\n"
+    "      iftype B <: String iso then (consume p)._2 else None end\n"
+    "    else None end\n"
+    "    let s: (String iso | None) = consume r\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, ValueLeavingNarrowingKeepsItsAnswer)
+{
+  // The value exists only where A is String ref, so it is a val outside too,
+  // where A can be sendable. The sibling is written as the outer A.
+  const char* src =
+    "primitive P\n"
+    "  fun own[A: Any #any](h: Holder[A] iso) =>\n"
+    "    let p = (consume h).pair\n"
+    "    let r = iftype A <: String ref then (consume p)._1 else None end\n"
+    "    let s: (String val | None) = r\n"
+    "    let t: (String val | None) = r\n"
+    "  fun sibling[A: Any #any, B: Any #read](h: Two[A, B] iso) =>\n"
+    "    let p = (consume h).pair\n"
+    "    let r = iftype A <: String ref then (consume p)._2 else None end\n"
+    "    let s: (val->B | None) = r\n"
+    "    let t: (val->B | None) = r\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, ValueLeavingNarrowingFitsItsSupertype)
+{
+  // B can count more values than A, and `box->T^->B` still covers the element.
+  const char* supertype =
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Origin ref, B](): (box->T^->B | None) ? =>\n"
+    "    iftype A <: B then mk[T, A]()? else None end\n"
+    "  fun mk[T: Origin iso, A](): box->T^->A ? => error\n";
+
+  COMPILE_AT("verify", supertype);
+
+  // Where A is sendable the element is an iso, and it stays one outside, where
+  // A can be a ref.
+  const char* sibling =
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any](): (Origin iso^ | None) ? =>\n"
+    "    iftype A <: Any val then mk[T, A]()?._2 else None end\n"
+    "  fun mk[T: Origin iso, A](): T^->(A, Origin ref) ? => error\n";
+
+  COMPILE_AT("verify", sibling);
+}
+
+TEST_F(ViewpointDowngradeTest, ValueLeavingNarrowingKeepsItsViewpoint)
+{
+  // The type outside is `T->Origin ref`, not its upper bound, an Origin box.
+  const char* src =
+    "primitive P\n"
+    "  fun mk[T: Origin #read, A](): T->A ? => error\n"
+    "  fun f[T: Origin #read, A: Any #any](): (T->Origin ref | None) ? =>\n"
+    "    let x = mk[T, A]()?\n"
+    "    let r = iftype A <: Origin ref then x else None end\n"
+    "    r\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, CopyOfElementFitsBoxViewOfItsType)
+{
+  // An element is a val wherever its type by itself is one. So a copy of the
+  // element is a val or a tag where `T^->B` through a box is a val, and a tag
+  // where that is a tag.
+  static const char* const programs[] =
+  {
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any](h: Two[A, B] iso):\n"
+    "    box->T^->B\n"
+    "  =>\n"
+    "    let x = (consume h).pair._2\n"
+    "    let y = x\n"
+    "    y\n",
+
+    // With more siblings than the pair, and after an iftype.
+    "class Triple[A, B, C]\n"
+    "  let items: (A, B, C)\n"
+    "  new create(a: A, b: B, c: C) =>\n"
+    "    items = (consume a, consume b, consume c)\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any, C: Any #any](\n"
+    "    t: Triple[A, B, C] iso): box->T^->B ?\n"
+    "  =>\n"
+    "    let x = (consume t).items._2\n"
+    "    let y = iftype A <: Any #alias then x else error end\n"
+    "    y\n"
+  };
+
+  for(const char* src : programs)
+    COMPILE_AT("verify", src);
+
+  // The copy is a tag where only one of A and B is non-sendable.
+  static const char* const wrong[] =
+  {
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any](h: Two[A, B] iso):\n"
+    "    box->B\n"
+    "  =>\n"
+    "    let x = (consume h).pair._2\n"
+    "    let y = x\n"
+    "    y\n",
+
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any](h: Two[A, B] iso):\n"
+    "    val->B\n"
+    "  =>\n"
+    "    let x = (consume h).pair._2\n"
+    "    let y = x\n"
+    "    y\n"
+  };
+
+  for(const char* src : wrong)
+    REJECT_AT("expr", src, 7, "function body isn't the result type");
+
+  // The element isn't an iso^ wherever its type by itself is one.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any](h: Two[A, B] iso):\n"
+    "    T^->B\n"
+    "  =>\n"
+    "    (consume h).pair._2\n",
+    5, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, CopyThatIsAlwaysShareableLeavesWithoutAlias)
+{
+  // A is a val or a tag where the copy is made, so the copy still fits B.
+  const char* src =
+    "class K\n"
+    "primitive P\n"
+    "  fun f[A: K #any, B: K #any](c: Cell[A] iso): (B | None) =>\n"
+    "    let x = (consume c).item\n"
+    "    iftype A <: K #share then\n"
+    "      let y = x\n"
+    "      let s = iftype A <: B then y else None end\n"
+    "      s\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, ElementReadThroughBoxLeavesAsTag)
+{
+  // The element is an iso^ where A is sendable, so its view through a box is a
+  // tag. A val in its place would be wrong.
+  const char* src =
+    "class K\n"
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any #any](): box->(T^->(A, K ref)) ? => error\n"
+    "  fun f[T: Origin iso, A: Any #any](): K val ? =>\n"
+    "    let x = (mk[T, A]()?)._2\n"
+    "    let s = iftype A <: K #any then x else error end\n"
+    "    s\n";
+
+  REJECT_AT("expr", src, 7, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, OriginThatVariesLeavesUndecided)
+{
+  // `d` is an iso^ or a val, and the first iftype doesn't say which. The second
+  // one does.
+  const char* src =
+    "class K\n"
+    "class D[E]\n"
+    "  let e: E\n"
+    "  new create(e': E) => e = consume e'\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, E: Any #any](h: Two[A, D[E] ref] iso): K iso^ ? =>\n"
+    "    let d = (consume h).pair._2\n"
+    "    let s = iftype E <: K ref then (consume d).e else error end\n"
+    "    iftype A <: U8 then consume s else error end\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, VaryingViewpointOutsideValConstraintRejected)
+{
+  // T^->A is a val for some type arguments and an iso^ for others. Y: X gives a
+  // Y in place of an X, so with X = val->A, code could copy an iso as a val.
+  static const char* const wrong[] =
+  {
+    "S.sub[val->A, T^->A]()\n",
+    "S.sub[(val->A | None), T^->A]()\n",
+    "S.sub[(val->A, None), (T^->A, None)]()\n",
+    "S.sub[val->A, T^->B]()\n",
+    "S.sub[val->A, iso->T^->A]()\n",
+    "S.sub[T^->A, val->A]()\n"
+  };
+
+  std::string start =
+    "primitive S\n"
+    "  fun sub[X: Any #any*, Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref, B: A]() =>\n"
+    "    ";
+
+  for(const char* call : wrong)
+  {
+    std::string src = start + call;
+    REJECT_AT("expr", src.c_str(), 5,
+      "type argument is outside its constraint");
+  }
+
+  // The same type always fits, and so does a val where A is always sendable.
+  std::string same = start + "S.sub[T^->A, T^->A]()\n";
+  COMPILE_AT("verify", same.c_str());
+
+  COMPILE_AT("verify",
+    "primitive S\n"
+    "  fun sub[X: Any #any*, Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any val]() => S.sub[val->A, T^->A]()\n");
+}
+
+TEST_F(ViewpointDowngradeTest, SingleTypeInVaryingConstraintRejected)
+{
+  // The constraint is a val for some type arguments and a trn^ for others, so
+  // neither a class type nor a type parameter is always in it.
+  static const char* const wrong[] =
+  {
+    "S.sub[T^->A, A^]()\n",
+    "S.sub[(T^->A | None), A^]()\n",
+    "S.sub[(T^->A, None), (A^, None)]()\n",
+    "S.sub[T^->A, Origin trn^]()\n"
+  };
+
+  std::string start =
+    "primitive S\n"
+    "  fun sub[X: Any #any*, Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: Any trn]() =>\n"
+    "    ";
+
+  for(const char* call : wrong)
+  {
+    std::string src = start + call;
+    REJECT_AT("expr", src.c_str(), 5,
+      "type argument is outside its constraint");
+  }
+
+  // The class type is the element's own type, which is an iso^ or a val.
+  REJECT_AT("expr",
+    "interface G[X: Any #any*]\n"
+    "  fun m[Y: X]()\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, B: Any #any](g: G[T^->(Origin ref, B)] box) =>\n"
+    "    g.m[(Origin iso^, B^)]()\n",
+    5, "type argument is outside its constraint");
+
+  // Without the sibling it's always an iso^.
+  COMPILE_AT("verify",
+    "interface G[X: Any #any*]\n"
+    "  fun m[Y: X]()\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso](g: G[T^->Origin ref] box) =>\n"
+    "    g.m[Origin iso^]()\n");
+}
+
+TEST_F(ViewpointDowngradeTest, InterfaceWithVaryingConstraintRejected)
+{
+  // I's m takes an Origin iso^, and G's takes one only where the element is an
+  // iso^.
+  REJECT_AT("expr",
+    "class G[X: Any #any*]\n"
+    "  fun m[Y: X]() => None\n"
+    "interface I[Z: Any #any*]\n"
+    "  fun m[Y: Z]()\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, B: Any #any](g: G[T^->(Origin ref, B)] box) =>\n"
+    "    let i: I[(Origin iso^, T^->B)] box = g\n",
+    7, "right side must be a subtype of left side");
+
+  COMPILE_AT("verify",
+    "class G[X: Any #any*]\n"
+    "  fun m[Y: X]() => None\n"
+    "interface I[Z: Any #any*]\n"
+    "  fun m[Y: Z]()\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, B: Any #any](g: G[T^->(Origin ref, B)] box) =>\n"
+    "    let i: I[T^->(Origin ref, B)] box = g\n");
+}
+
+TEST_F(ViewpointDowngradeTest, AliasOrConsumeOfTargetKeepsItsDowngrade)
+{
+  // A! and A^ have as many non-sendable values as A, so all of these downgrade
+  // for the same type arguments.
+  static const char* const programs[] =
+  {
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](x: {(): T^->A} val): T^->A^ => x()\n",
+
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](x: {(): T^->A^} val): T^->A => x()\n",
+
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](x: {(): T^->A} val): T^->A! => x()\n",
+
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](c: Cell[A^] iso): T^->A =>\n"
+    "    (consume c).item\n",
+
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any](h: Two[A, B] iso):\n"
+    "    T^->(A^, B^)\n"
+    "  =>\n"
+    "    (consume h).pair\n"
+  };
+
+  for(const char* src : programs)
+    COMPILE_AT("verify", src);
+
+  // A is an iso for some type arguments, and A! is then a tag.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any](x: {(): T^->A!} val): T^->A => x()\n",
+    2, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, ClassValueWithViewpointThatIsInvalidOutside)
+{
+  // T can be a tag outside the iftype, and T^->A can't be a type argument then.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any ref](): Keep[T^->A] ref ? => error\n"
+    "  fun f[T: Origin #send, A: Any ref](): None ? =>\n"
+    "    let s = iftype T <: Origin iso then mk[T, A]()? else error end\n",
+    4,
+    "this value is used outside the iftype, but its type is valid only where "
+    "the iftype's condition holds");
+
+  // Code in the branch can use it.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any ref](): Keep[T^->A] ref ? => error\n"
+    "  fun f[T: Origin #send, A: Any ref](): None ? =>\n"
+    "    iftype T <: Origin iso then\n"
+    "      let c = mk[T, A]()?\n"
+    "    else error end\n");
+
+  // Any other type argument that holds outside is fine.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun element[T: Origin iso, A: Any ref](): T^->A ? => error\n"
+    "  fun f[T: Origin #send, A: Any ref](): None ? =>\n"
+    "    let s = iftype T <: Origin iso then\n"
+    "      Cell[val->A](element[T, A]()?)\n"
+    "    else error end\n");
+}
+
+TEST_F(ViewpointDowngradeTest, ConsumedElementLeavesEphemeralSubject)
+{
+  // The element leaves with the downgrade it has in the branch, as a val->B.
+  static const char* const programs[] =
+  {
+    "class K\n"
+    "primitive P\n"
+    "  fun f[A: K #any, B: K #any, C: Any #any](h: Two[A, C] iso):\n"
+    "    val->B ?\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let s = iftype A^ <: B then consume x else error end\n"
+    "    s\n",
+
+    "class K\n"
+    "primitive P\n"
+    "  fun f[A: K #any, B: K #any](h: Two[A, K ref] iso): val->B ? =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let s = iftype A^ <: B then consume x else error end\n"
+    "    s\n"
+  };
+
+  for(const char* src : programs)
+    COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, NarrowedOriginLeavesAsItsViewpoint)
+{
+  // Inside, the viewpoint has one capability. Outside, it's still a viewpoint
+  // of the type parameter.
+  static const char* const programs[] =
+  {
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: T->Origin ref): (T->Origin ref | None) =>\n"
+    "    let s = iftype T <: Origin ref then x else None end\n"
+    "    s\n",
+
+    "primitive P\n"
+    "  fun f[T: Origin #read](x: T->Origin ref): (T->Origin ref | None) =>\n"
+    "    let s = iftype T <: Origin val then x else None end\n"
+    "    s\n",
+
+    "primitive P\n"
+    "  fun f[U: Origin #read, T: Origin #read](x: U->T->Origin ref):\n"
+    "    (U->T->Origin ref | None)\n"
+    "  =>\n"
+    "    let s = iftype T <: Origin ref then x else None end\n"
+    "    s\n",
+
+    "primitive P\n"
+    "  fun f[T: Origin #read, A: Origin #read](x: T->A): (T->A | None) =>\n"
+    "    let s = iftype T <: Origin ref then x else None end\n"
+    "    s\n"
+  };
+
+  for(const char* src : programs)
+    COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, NarrowedOriginThatCanBeTagLeavesReadable)
+{
+  // Outside, T can be a tag, and nothing can be read through a tag. The value
+  // leaves with the capability that the origin has inside.
+  static const char* const programs[] =
+  {
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any ref](): T^->A ? => error\n"
+    "  fun f[T: Origin #send, A: Any ref](): val->A ? =>\n"
+    "    let s = iftype T <: Origin iso then mk[T, A]()? else error end\n"
+    "    consume s\n",
+
+    "primitive P\n"
+    "  fun mk[T: Origin trn, A: Any ref](): T^->A ? => error\n"
+    "  fun f[T: Origin #any, A: Any ref](): val->A ? =>\n"
+    "    let s = iftype T <: Origin trn then mk[T, A]()? else error end\n"
+    "    consume s\n",
+
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Origin ref](): T^->A ? => error\n"
+    "  fun f[T: Origin #any, A: Origin ref](): Origin iso^ ? =>\n"
+    "    let s = iftype T <: Origin iso then mk[T, A]()? else error end\n"
+    "    consume s\n",
+
+    "primitive P\n"
+    "  fun mk[T: Origin #read, A: Any ref](): T->A ? => error\n"
+    "  fun f[T: Origin #any, A: Any ref](): box->A ? =>\n"
+    "    let s = iftype T <: Origin #read then mk[T, A]()? else error end\n"
+    "    consume s\n",
+
+    // A sibling with the same origin.
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any #any, B: Any #any](): T^->(A, T->B) ? =>\n"
+    "    error\n"
+    "  fun f[T: Origin #send, A: Any #any, B: Any #any](): val->A ? =>\n"
+    "    let s = iftype T <: Origin iso then mk[T, A, B]()?._1 else error end\n"
+    "    consume s\n",
+
+    // An origin that is a viewpoint, where either side can be the narrowed one.
+    "type View[W: Origin #any*, A: Any ref] is W->A\n"
+    "primitive P\n"
+    "  fun mk[Give: #any*](): Give ? => error\n"
+    "  fun f[T: Origin #any, V: Origin #read, A: Any ref](): val->A ? =>\n"
+    "    let s =\n"
+    "      iftype T <: Origin iso then mk[View[T^->V, A]]()? else error end\n"
+    "    consume s\n",
+
+    "type View[W: Origin #any*, A: Any ref] is W->A\n"
+    "primitive P\n"
+    "  fun mk[Give: #any*](): Give ? => error\n"
+    "  fun f[T: Origin #any, V: Origin #read, A: Any ref](): box->A ? =>\n"
+    "    let s =\n"
+    "      iftype T <: Origin #read then mk[View[V->T, A]]()? else error end\n"
+    "    consume s\n",
+
+    // A lambda's field has the type too, so the compiler reads it as source.
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any ref](): T^->A ? => error\n"
+    "  fun f[T: Origin #send, A: Any ref]() ? =>\n"
+    "    iftype T <: Origin iso then\n"
+    "      let x = mk[T, A]()?\n"
+    "      let l = {()(x = consume x): None => None}\n"
+    "    end\n"
+  };
+
+  for(const char* src : programs)
+    COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, ValueLeavesAsWhatItsOriginIsInside)
+{
+  // T is an iso inside, and the value leaves as what it is there. The supertype
+  // is an intersection, which the view goes into.
+  COMPILE_AT("verify",
+    "trait N\n"
+    "trait M\n"
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any #read](): T^->A ? => error\n"
+    "  fun f[T: Origin #any, A: Any #read](): N tag ? =>\n"
+    "    let s =\n"
+    "      iftype (T, A) <: (Origin iso, (N #read & M #read)) then\n"
+    "        let x = mk[T, A]()?\n"
+    "        consume x\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    consume s\n");
+}
+
+TEST_F(ViewpointDowngradeTest, ViewedTypeOutsideItsConstraintCantLeave)
+{
+  // Needs[A] is only a valid type where the iftype's condition holds.
+  std::string start =
+    "interface Named\n"
+    "  fun m()\n"
+    "class Needs[X: Named val]\n"
+    "primitive P\n"
+    "  fun mk[T: Origin iso, X: Named val, B](): T^->(Needs[X] ref, B) ? =>\n"
+    "    error\n";
+
+  std::string value =
+    "    let s =\n"
+    "      iftype A <: Named val then mk[T, A, B]()?._1 else error end\n";
+
+  REJECT_AT("expr", (start +
+    "  fun f[T: Origin iso, A: Any #any, B]() ? =>\n" + value).c_str(),
+    9, "this value is used outside the iftype");
+  COMPILE_AT("verify", (start +
+    "  fun f[T: Origin iso, A: Named val, B]() ? =>\n" + value).c_str());
+
+  // T can be a tag outside, so the value leaves with the capability that the
+  // view has inside.
+  REJECT_AT("expr", (start +
+    "  fun f[T: Origin #any, A: Any #any, B]() ? =>\n"
+    "    let s =\n"
+    "      iftype (T, A) <: (Origin iso, Named val) then mk[T, A, B]()?._1\n"
+    "      else error end\n").c_str(),
+    9, "this value is used outside the iftype");
+}
+
+TEST_F(ViewpointDowngradeTest, NarrowedOriginThatCanBeTagLeavesNoCopyAsVal)
+{
+  // Each program makes a second reference, so the value isn't a val for each
+  // type argument of A.
+  const char* copy =
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any ref](): T^->A ? => error\n"
+    "  fun f[T: Origin #send, A: Any ref](): val->A ? =>\n"
+    "    let s = iftype T <: Origin iso then\n"
+    "      let x = mk[T, A]()?\n"
+    "      x\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    consume s\n";
+
+  const char* read =
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any ref](): box->T^->A ? => error\n"
+    "  fun f[T: Origin #send, A: Any ref](): val->A ? =>\n"
+    "    let s = iftype T <: Origin iso then mk[T, A]()? else error end\n"
+    "    consume s\n";
+
+  REJECT_AT("expr", copy, 10, "function body isn't the result type");
+  REJECT_AT("expr", read, 5, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, NarrowedEndOfALeftSideLeaves)
+{
+  // The left side of the value's type is U^->T, which can't move into the rest
+  // because T can be a tuple. T gets a capability at the end of it too: outside
+  // the iftype, it can be a tag, and nothing can be read through that.
+  COMPILE_AT("verify",
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Any #any*, A: Origin ref] is SourceOf[V->A]\n"
+    "primitive P\n"
+    "  fun f[U: Origin iso, T: Origin #any, A: Origin ref](\n"
+    "    x: {[V: Origin #read](): Source[U^->V, A] val ?} val):\n"
+    "    (Origin box | None) ?\n"
+    "  =>\n"
+    "    let s = iftype T <: Origin #read then x[T]()?.get() else error end\n"
+    "    s\n");
+}
+
+TEST_F(ViewpointDowngradeTest, BoxViewOfAnElementThatVariesIsNoValCapture)
+{
+  // With a `String tag` for B, the value is a box view of a trn.
+  std::string start =
+    "class K\n"
+    "primitive P\n"
+    "  fun f[W: Origin trn, A: K ref, B: Any #any](\n"
+    "    h: {(): box->W^->(A, B)} val)\n"
+    "  =>\n"
+    "    match h()\n"
+    "    | (let y: ";
+
+  COMPILE_AT("expr", (start + "K box, _) => None\n    end\n").c_str());
+  REJECT_AT("expr", (start + "K val, _) => None\n    end\n").c_str(), 7,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone");
+}
+
+TEST_F(ViewpointDowngradeTest, UnionThatVariesMatchesAnIntersection)
+{
+  // With a `String tag` for B, the value is a box view of a trn.
+  std::string start =
+    "interface HasA\n"
+    "  fun box a(): None\n"
+    "interface HasB\n"
+    "  fun box b(): None\n"
+    "class Both\n"
+    "  fun box a(): None => None\n"
+    "  fun box b(): None => None\n"
+    "class OnlyA\n"
+    "  fun box a(): None => None\n"
+    "primitive P\n"
+    "  fun f[W: Origin trn, A: (Both ref | OnlyA ref), B: Any #any](\n"
+    "    h: {(): box->W^->(A, B)} val)\n"
+    "  =>\n"
+    "    match h()\n"
+    "    | (let y: ";
+
+  COMPILE_AT("expr", (start + "(HasA box & HasB box), _) => None\n"
+    "    end\n").c_str());
+  REJECT_AT("expr", (start + "(HasA val & HasB val), _) => None\n"
+    "    end\n").c_str(), 15,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone");
+}
+
+TEST_F(ViewpointDowngradeTest, NestedNarrowedOriginLeavesNoCopyAsVal)
+{
+  // T is a ref, a val or a box in the branch. For a ref, the copy is a tag. The
+  // capability of the whole viewpoint counts, not only that of T->Origin ref: a
+  // copy of an iso^->box is a val.
+  static const char* const copies[] =
+  {
+    "primitive P\n"
+    "  fun mk[U: Origin iso, V: Origin #read](): U^->V->Origin ref ? => error\n"
+    "  fun f[U: Origin iso, T: Origin #any](): Origin val ? =>\n"
+    "    let s = iftype T <: Origin #read then\n"
+    "      let y = mk[U, T]()?\n"
+    "      y\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    s\n",
+
+    "primitive P\n"
+    "  fun mk[U: Origin trn, V: Origin #read](): U^->V->Origin ref ? => error\n"
+    "  fun f[U: Origin trn, T: Origin #any](): Origin val ? =>\n"
+    "    let s = iftype T <: Origin #read then\n"
+    "      let y = mk[U, T]()?\n"
+    "      y\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    s\n"
+  };
+
+  for(const char* src : copies)
+    REJECT_AT("expr", src, 10, "function body isn't the result type");
+
+  // A box view of an iso is a tag, also without a copy.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun mk[U: Origin iso, V: Origin #read](): box->U^->V->Origin ref ? =>\n"
+    "    error\n"
+    "  fun f[U: Origin iso, T: Origin #any](): Origin val ? =>\n"
+    "    let s = iftype T <: Origin #read then mk[U, T]()? else error end\n"
+    "    s\n",
+    6, "function body isn't the result type");
+
+  // The value itself is a val or an iso^, and its copy is a tag at worst.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun mk[U: Origin iso, V: Origin #read](): U^->V->Origin ref ? => error\n"
+    "  fun f[U: Origin iso, T: Origin #any](): Origin val ? =>\n"
+    "    let s = iftype T <: Origin #read then mk[U, T]()? else error end\n"
+    "    consume s\n");
+
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun mk[U: Origin iso, V: Origin #read](): U^->V->Origin ref ? => error\n"
+    "  fun f[U: Origin iso, T: Origin #any](): Origin tag ? =>\n"
+    "    let s = iftype T <: Origin #read then\n"
+    "      let y = mk[U, T]()?\n"
+    "      y\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    s\n");
+}
+
+TEST_F(ViewpointDowngradeTest, ValueWithoutNarrowingLeavesUnchanged)
+{
+  // The type of x doesn't name A, so the second iftype still decides it.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](h: Cell[B] iso):\n"
+    "    (Origin iso^ | None) ?\n"
+    "  =>\n"
+    "    let x = iftype A <: Any val then (consume h).item else error end\n"
+    "    iftype B <: Origin ref then consume x else None end\n";
+
+  COMPILE_AT("verify", src);
+
+  // The same for a value that has no type parameter at its right end.
+  const char* beside =
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](h: Two[Origin ref, B] iso):\n"
+    "    (Origin iso^ | None) ?\n"
+    "  =>\n"
+    "    let x =\n"
+    "      iftype A <: Any val then (consume h).pair._1 else error end\n"
+    "    iftype B <: U8 then consume x else None end\n";
+
+  COMPILE_AT("verify", beside);
+}
+
+TEST_F(ViewpointDowngradeTest, OriginKeepsNarrowedTypeArgument)
+{
+  // Outside the iftype, A doesn't meet the constraint of Need. The left side of
+  // a viewpoint only gives a capability, so the type stays legal there.
+  const char* src =
+    "class Need[A: Any ref, B]\n"
+    "  let pair: (U8, B)\n"
+    "  new create(b: B) => pair = (1, consume b)\n"
+    "primitive P\n"
+    "  fun mk[A: Any ref, B](): Need[A, B] iso^ ? => error\n"
+    "  fun leaves[A: Any #any, B: Origin ref]() ? =>\n"
+    "    let x =\n"
+    "      iftype A <: Any ref then mk[A, B]()?.pair._2 else error end\n"
+    "    let l = {ref()(x' = consume x): Any tag => x'}\n"
+    "  fun captured[A: Any #any, B: Origin ref]() ? =>\n"
+    "    iftype A <: Any ref then\n"
+    "      let x = mk[A, B]()?.pair._2\n"
+    "      let l = {ref()(x' = consume x): Any tag => x'}\n"
+    "    end\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, WrittenOriginKeepsConstraintCheck)
+{
+  // A program can write an alias in the left side of a viewpoint. Unlike the
+  // type of a value that was read through, nothing else checks that one.
+  REJECT_AT("verify",
+    "type Id[X: Any val] is X\n"
+    "type View[B: Any ref, A: Any #any] is Id[B]->A\n",
+    2, "type argument is outside its constraint");
+
+  REJECT_AT("verify",
+    "class Need[A: Any val]\n"
+    "type Second[X: Any #any, B: Any ref] is B\n"
+    "type View[B: Any ref, A: Any #any] is Second[Need[String ref], B]->A\n",
+    3, "type argument is outside its constraint");
+
+  COMPILE_AT("verify",
+    "type Id[X: Any ref] is X\n"
+    "type View[B: Any ref, A: Any #any] is Id[B]->A\n"
+    "primitive P\n"
+    "  fun f[B: Origin ref, A: Any #any](x: View[B, A]) => None\n");
+}
+
+TEST_F(ViewpointDowngradeTest, ValueLeavingNarrowingKeepsItsCount)
+{
+  // Outside the iftype the value's type names `Any ref` in place of A. That is
+  // one object, but A can be a tuple of two, and then the value is a val.
+  const char* const isolated[] =
+  {
+    "  fun f[A: Any #any](c: Cell[A] iso): (Any iso^ | None) =>\n"
+    "    iftype A <: Any ref then (consume c).item else None end\n",
+
+    "  fun f[A: Any #any](c: Cell[A] iso): (Any iso^ | None) =>\n"
+    "    iftype A <: (None | Any ref) then (consume c).item else None end\n",
+
+    "  fun f[A: Any #any](c: Cell[A] trn): (Any trn^ | None) =>\n"
+    "    iftype A <: Any ref then (consume c).item else None end\n",
+
+    // Another type parameter's bound says no more than its own.
+    "  fun f[T: Origin iso, A, B: Any ref](): (T^->B | None) ? =>\n"
+    "    iftype A <: B then mk[T, A]()? else None end\n"
+    "  fun mk[T: Origin iso, A](): T^->A ? => error\n",
+
+    "  fun f[T: Origin iso, A](): (Any iso^ | None) ? =>\n"
+    "    iftype A <: Any ref then mk[T, A]()? else None end\n"
+    "  fun mk[T: Origin iso, A](): T^->T^->A ? => error\n"
+  };
+
+  for(const char* fun : isolated)
+  {
+    std::string src = std::string("primitive P\n") + fun;
+    REJECT_AT("expr", src.c_str(), 3, "function body isn't the result type");
+  }
+
+  // Both answers fit a val, and nothing else than one object fits these bounds.
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+    "primitive P\n"
+    "  fun both[A: Any #any](c: Cell[A] iso): (Any val | None) =>\n"
+    "    iftype A <: Any ref then (consume c).item else None end\n"
+    "  fun class_bound[A: Any #any](c: Cell[A] iso): (String iso^ | None) =>\n"
+    "    iftype A <: String ref then (consume c).item else None end\n"
+    "  fun methods[A: Any #any](c: Cell[A] iso): (Named iso^ | None) =>\n"
+    "    iftype A <: Named ref then (consume c).item else None end\n"
+    "  fun either[A: Any #any](c: Cell[A] iso): (String iso^ | U8 | None) =>\n"
+    "    iftype A <: (String ref | U8) then (consume c).item else None end\n"
+    "  fun param[T: Origin iso, A, B: String ref](): (T^->B | None) ? =>\n"
+    "    iftype A <: B then mk[T, A]()? else None end\n"
+    "  fun mk[T: Origin iso, A](): T^->A ? => error\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, ValueLeavingNarrowingIsVal)
+{
+  // Inside the iftype the element is an iso or a val. The value that leaves is
+  // their supertype, a val, so it copies without a written type.
+  const char* src =
+    "class K\n"
+    "class Pair[A, B]\n"
+    "  let p: (A, B)\n"
+    "  new create(a: A, b: B) => p = (consume a, consume b)\n"
+    "primitive P\n"
+    "  fun two(x: (Any val | None), y: (Any val | None)) => None\n"
+    "  fun own[A: Any #any](c: Cell[A] iso) =>\n"
+    "    let r = iftype A <: Any ref then (consume c).item else None end\n"
+    "    two(r, r)\n"
+    "  fun of_trn[A: Any #any](c: Cell[A] trn) =>\n"
+    "    let r = iftype A <: Any ref then (consume c).item else None end\n"
+    "    two(r, r)\n"
+    "  fun sibling[A: Any #any](c: Pair[A, String ref] iso):\n"
+    "    ((String val | None), (String val | None))\n"
+    "  =>\n"
+    "    let r = iftype A <: K #read then (consume c).p._2 else None end\n"
+    "    (r, r)\n"
+    "  fun pair[A: Any #any](c: Cell[(A, U8)] iso) =>\n"
+    "    let r = iftype A <: Any ref then (consume c).item._1 else None end\n"
+    "    two(r, r)\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, ValueKeepsItsViewpointIfSiblingIsNarrowed)
+{
+  // A value whose own type argument stays the same leaves with a type that fits
+  // each viewpoint it fit before.
+  const char* src =
+    "class K\n"
+    "primitive P\n"
+    "  fun at_origin[T: Origin iso, A, B: Any ref](c: Two[A, B] iso):\n"
+    "    (T^->B | None)\n"
+    "  =>\n"
+    "    let s = iftype A <: U8 then (consume c).pair._2 else None end\n"
+    "    consume s\n"
+    "  fun nested[T: Origin iso, A, B: Any ref](c: Two[A, B] iso, go: Bool):\n"
+    "    (T^->B | None)\n"
+    "  =>\n"
+    "    if go then\n"
+    "      iftype A <: U8 then (consume c).pair._2 else None end\n"
+    "    end\n"
+    "  fun copy[A: Any #any, B: Any #any](h: Two[A, B] iso): (box->B | None) "
+      "=>\n"
+    "    let x = (consume h).pair._2\n"
+    "    let s = iftype A <: K ref then x else None end\n"
+    "    s\n"
+    "  fun in_pair[A: Any #any, B: Any #any](h: Two[A, (B, B)] iso):\n"
+    "    (box->B | None)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._2._1\n"
+    "    let s = iftype A <: K #any then x else None end\n"
+    "    s\n"
+    "  fun bare_set[A: Any #any](h: Holder[A] iso): (box->A | None) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let s = iftype A <: #any then x else None end\n"
+    "    s\n"
+    "  fun param[A: K #any, B: K #any](h: Holder[A] iso): (box->B | None) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let s = iftype A <: B then x else None end\n"
+    "    s\n";
+
+  COMPILE_AT("verify", src);
+
+  // A copy of a val or a tag is one. An iso is sendable too, but a copy of it
+  // is a tag.
+  const char* shared =
+    "primitive P\n"
+    "  fun copy[A](c: Cell[A] iso): ((val->A | None), val->A) =>\n"
+    "    let x = (consume c).item\n"
+    "    let y = iftype A <: #share then x else None end\n"
+    "    (y, consume x)\n";
+  const char* sent =
+    "primitive P\n"
+    "  fun copy[A](c: Cell[A] iso): ((val->A | None), val->A) =>\n"
+    "    let x = (consume c).item\n"
+    "    let y = iftype A <: #send then x else None end\n"
+    "    (y, consume x)\n";
+
+  COMPILE_AT("verify", shared);
+  REJECT_AT("expr", sent, 5, "function body isn't the result type");
+
+  // In the first branch, no sibling is non-sendable. That still holds where the
+  // second iftype narrows the value's own type.
+  const char* later =
+    "primitive P\n"
+    "  fun f[A, B: Any #any](c: Two[A, B] iso): (String iso^ | None) ? =>\n"
+    "    let x = iftype A <: U8 then (consume c).pair._2 else error end\n"
+    "    iftype B <: String ref then consume x else None end\n";
+
+  COMPILE_AT("verify", later);
+
+  // Here a sibling is always non-sendable, so the value is a val.
+  const char* forced =
+    "primitive P\n"
+    "  fun f[A, B: Any #any](c: Two[A, B] iso): (String iso^ | None) ? =>\n"
+    "    let x = iftype A <: String ref then (consume c).pair._2 else error "
+      "end\n"
+    "    iftype B <: String ref then consume x else None end\n";
+
+  REJECT_AT("expr", forced, 4, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, AliasedSubjectOfNarrowing)
+{
+  // With `A! <: B`, A can be a trn where B is a box. A copy of the element is
+  // then a tag. Written with B in place of A, it would be a val.
+  const char* const rejected[] = {
+    "class K\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: K #any, B: K box](c: Cell[A] iso):\n"
+    "    ((K val | None), T^->A)\n"
+    "  =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype A! <: B then x else None end\n"
+    "    (s, consume x)\n",
+
+    "class K\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: K #any, B: K box, C: K #any](c: Cell[A] iso):\n"
+    "    ((K val | None), T^->A)\n"
+    "  =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype (C, A!) <: (K ref, B) then x else None end\n"
+    "    (s, consume x)\n",
+
+    "class K\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: K #any, B: K box](c: Cell[A] iso):\n"
+    "    ((K val | String val | None), T^->A)\n"
+    "  =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype A! <: (B | String box) then x else None end\n"
+    "    (s, consume x)\n"
+  };
+
+  for(const char* src : rejected)
+    REJECT_AT("expr", src, 8, "function body isn't the result type");
+
+  const char* read =
+    "class K\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: K #any, B: K box](c: Keep[T^->A] box):\n"
+    "    (K val | None)\n"
+    "  =>\n"
+    "    let s = iftype A! <: B then c.item() else None end\n"
+    "    s\n";
+
+  REJECT_AT("expr", read, 7, "function body isn't the result type");
+
+  // A tag is right for the copy. A value that isn't aliased fits B's viewpoint,
+  // and with `A <: B` the two have the same capability.
+  const char* src =
+    "class K\n"
+    "primitive P\n"
+    "  fun copy[T: Origin iso, A: K #any, B: K box](c: Cell[A] iso):\n"
+    "    ((K tag | None), T^->A)\n"
+    "  =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype A! <: B then x else None end\n"
+    "    (s, consume x)\n"
+    "  fun whole[T: Origin iso, A: K #any, B: K #any](c: Cell[A] iso):\n"
+    "    (T^->B | None)\n"
+    "  =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype A! <: B then consume x else None end\n"
+    "    consume s\n"
+    "  fun read[T: K #read, A: K #any, B: K #any](x: T->A): (T->B | None) =>\n"
+    "    let s = iftype A! <: B then consume x else None end\n"
+    "    consume s\n"
+    "  fun plain[T: Origin iso, A: K #any, B: K box](c: Cell[A] iso):\n"
+    "    ((K val | None), T^->A)\n"
+    "  =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype A <: B then x else None end\n"
+    "    (s, consume x)\n";
+
+  COMPILE_AT("verify", src);
+
+  // `box->B` or `val->B` fits every copy here, though B's own viewpoint doesn't
+  // fit a trn's.
+  const char* kept =
+    "class K\n"
+    "primitive P\n"
+    "  fun boxed[A: K #any, B: K #any](c: Cell[A] trn): (box->B | None) =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype A! <: B then x else None end\n"
+    "    s\n"
+    "  fun shared[A: K #any, B: K #any](h: Two[A, K box] iso):\n"
+    "    (val->B | None)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let s = iftype A! <: B then x else None end\n"
+    "    s\n";
+
+  COMPILE_AT("verify", kept);
+
+  // Through an iso, a ref is an iso. A copy of it is a tag, and `box->B` is a
+  // box.
+  const char* not_box =
+    "class K\n"
+    "primitive P\n"
+    "  fun f[A: K #any, B: K #any](c: Cell[A] iso): (box->B | None) =>\n"
+    "    let x = (consume c).item\n"
+    "    let s = iftype A! <: B then x else None end\n"
+    "    s\n";
+
+  REJECT_AT("expr", not_box, 6, "function body isn't the result type");
+
+  // A type parameter that can be a tuple is compared by its capability too.
+  const char* any =
+    "class Item[A]\n"
+    "  let item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun get[B](): (this->B | None) =>\n"
+    "    iftype A! <: B then item else None end\n"
+    "primitive P\n"
+    "  fun copy[T: Origin #read, A: Any #any, B: Any #any](x: T->T->A):\n"
+    "    ((box->B | None), T->T->A)\n"
+    "  =>\n"
+    "    let s = iftype A! <: B then x else None end\n"
+    "    (s, consume x)\n";
+
+  COMPILE_AT("verify", any);
+}
+
+TEST_F(ViewpointDowngradeTest, ViewpointAndValueNarrowedTogether)
+{
+  // Only the value's own type is written as its supertype. T's capability
+  // stays.
+  const char* src =
+    "class K\n"
+    "primitive P\n"
+    "  fun to_ref[T: K #read, A: Any #any](x: T->A): (T->K ref | None) =>\n"
+    "    let s = iftype (T, A) <: (K ref, K ref) then x else None end\n"
+    "    s\n"
+    "  fun to_read[T: K #read, A: K #any](x: T->A): (T->K box | None) =>\n"
+    "    let s = iftype (T, A) <: (K ref, K #read) then x else None end\n"
+    "    s\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, WithBlockOnVaryingElementsRejected)
+{
+  // The with block copies each element to call dispose() on it.
+  const char* src =
+    "class D\n"
+    "  fun box dispose() => None\n"
+    "primitive P\n"
+    "  fun f[A: D #read, B: D #read](c: Two[A, B] iso) =>\n"
+    "    with (d, e) = (consume c).pair do None end\n";
+
+  REJECT_AT("expr", src, 5,
+    "the initialiser of a with block can't be iso or trn");
+  ASSERT_TRUE(first_error_frame_has("The type val->A fits the value"));
+
+  // The note is about the elements, not about the aliases that q has.
+  const char* untyped =
+    "class D\n"
+    "  fun box dispose() => None\n"
+    "primitive P\n"
+    "  fun f[A: D #read, B: D #read](c: Two[A, B] iso) =>\n"
+    "    let q = (consume c).pair\n"
+    "    with (d, e) = q do None end\n";
+
+  REJECT_AT("expr", untyped, 6,
+    "the initialiser of a with block can't be iso or trn");
+  ASSERT_TRUE(first_error_frame_has(
+    "iso^->A #read can be iso^ or trn^ for some type arguments"));
+  ASSERT_TRUE(first_error_frame_has("The type val->A fits the value"));
+
+  const char* written =
+    "class D\n"
+    "  fun box dispose() => None\n"
+    "primitive P\n"
+    "  fun f[A: D #read, B: D #read](c: Two[A, B] iso) =>\n"
+    "    let q: (val->A, val->B) = (consume c).pair\n"
+    "    with (d, e) = q do None end\n";
+
+  COMPILE_AT("verify", written);
+}
+
+TEST_F(ViewpointDowngradeTest, CopyIsNotSubtypeOfTheConsumedValue)
+{
+  // `y` is consumed and `x` is copied. The copy can be a tag where the consumed
+  // value is an iso, so its type argument doesn't fit.
+  const char* src =
+    "class K\n"
+    "primitive P\n"
+    "  fun both[Y: X, X](y: Y, x: X): None => None\n"
+    "  fun f[B: Any #any](h: Two[K ref, B] iso, h': Two[K ref, B] iso) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let y = (consume h').pair._1\n"
+    "    both(consume y, x)\n";
+
+  REJECT_AT("expr", src, 7, "type argument is outside its constraint");
+
+  COMPILE_AT("verify",
+    "class K\n"
+    "primitive P\n"
+    "  fun both[Y: X, X](y: Y, x: X): None => None\n"
+    "  fun f[B: Any #any](h: Two[K ref, B] iso, h': Two[K ref, B] iso) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let y = (consume h').pair._1\n"
+    "    both(consume y, consume x)\n");
+}
+
+TEST_F(ViewpointDowngradeTest, OuterViewOfValueLeavingNarrowing)
+{
+  // `box->iso^` is a tag, and `box->val` is a val. So a value that is one or
+  // the other can't leave as if it were always a val.
+  const char* rejected =
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A](): box->T^->A ? => error\n"
+    "  fun f[T: Origin iso, A: Any #any](): (Any val | None) ? =>\n"
+    "    iftype A <: Any ref then mk[T, A]()? else None end\n";
+
+  REJECT_AT("expr", rejected, 4, "function body isn't the result type");
+
+  const char* src =
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A](): box->T^->A ? => error\n"
+    "  fun f[T: Origin iso, A: Any #any](): (Any tag | None) ? =>\n"
+    "    let r = iftype A <: Any ref then mk[T, A]()? else None end\n"
+    "    let s = r\n"
+    "    s\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, SetWrittenAsOneCapabilityKeepsAliasAndOuterView)
+{
+  // The supertype is written with one capability for the whole set: `box` for
+  // `#read`. For a ref, an alias of `iso^->A` and `box->iso^->A` are a tag. The
+  // same types with a box in place of A are a val.
+  const char* narrowings[] = {"Origin #read", "(Origin ref | None)",
+    "(Origin ref | EphemBox[U8] val)", "Origin ref"};
+
+  struct
+  {
+    const char* view;
+    const char* value;
+    bool can_be_val;
+  } reads[] =
+  {
+    {"T^->A", "x", false},
+    {"box->T^->A", "x", false},
+    {"box->T^->A", "mk[T, A]()?", false},
+    {"T^->A", "mk[T, A]()?", true},
+    {"iso->T^->A", "mk[T, A]()?", true},
+    {"trn->T^->A", "mk[T, A]()?", true}
+  };
+
+  for(auto& read : reads)
+  {
+    for(const char* narrowing : narrowings)
+    {
+      for(const char* result : {"Any val", "Any tag"})
+      {
+        std::string src = std::string(pair_src) +
+          "primitive P\n"
+          "  fun mk[T: Origin iso, A](): " + read.view + " ? => error\n"
+          "  fun f[T: Origin iso, A: Any #any](): (" + result +
+            " | None) ? =>\n"
+          "    let x = mk[T, A]()?\n"
+          "    let r = iftype A <: " + narrowing + " then " + read.value +
+          " else None end\n"
+          "    r\n";
+
+        SCOPED_TRACE(src);
+
+        if(read.can_be_val || (strcmp(result, "Any tag") == 0))
+        {
+          DO(test_compile(src.c_str(), "verify"));
+        } else {
+          DO(expect_errors_at(src.c_str(), "expr",
+            {{pair_lines + 6, "function body isn't the result type"}}));
+        }
+      }
+    }
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, AliasAndConsumeOfNarrowedValueRejected)
+{
+  // The caller would get the same object as a val and as an iso.
+  const char* src =
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any](c: Cell[A] iso):\n"
+    "    ((Origin val | None), T^->A)\n"
+    "  =>\n"
+    "    let x = (consume c).item\n"
+    "    let shared = iftype A <: (Origin ref | None) then x else None end\n"
+    "    (shared, consume x)\n";
+
+  REJECT_AT("expr", src, 7, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, PairLeavingNarrowingCompiles)
+{
+  // The value is written as an `Any val`, and in one instance it is a pair.
+  std::string src = std::string(pair_src) +
+    "primitive P\n"
+    "  fun f[A: Any #any](c: Cell[A] iso) =>\n"
+    "    let r = iftype A <: Any ref then (consume c).item else None end\n"
+    "    let l = {()(r) => None}\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[(String ref, String ref)](\n"
+    "      recover Cell[(String ref, String ref)]((String, String)) end)\n"
+    "    P.f[String ref](recover Cell[String ref](String) end)\n";
+
+  DO(test_compile(src.c_str(), "ir"));
+}
+
+TEST_F(ViewpointDowngradeTest, LiteralCapturesValueInNarrowing)
+{
+  // The field's type is written for the literal's class, where A has its own
+  // constraint. The captured value fits it.
+  const char* src =
+    "primitive P\n"
+    "  fun alias_of[A: Any #any](c: Cell[A] iso) =>\n"
+    "    iftype A <: Any ref then\n"
+    "      let x = (consume c).item\n"
+    "      let l = {()(x): Any tag => x}\n"
+    "    end\n"
+    "  fun consumed[A: Any #any](c: Cell[A] iso) =>\n"
+    "    iftype A <: Any ref then\n"
+    "      let x = (consume c).item\n"
+    "      let l = {()(x = consume x): Any tag => x}\n"
+    "    end\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, SiblingNarrowedAfterReadIsIgnored)
+{
+  // Where A is a String val it isn't a sibling that counts, so only B decides.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any ref](c: Two[A, B] iso):\n"
+    "    (T^->B | None)\n"
+    "  =>\n"
+    "    let p = (consume c).pair\n"
+    "    iftype A <: String val then (consume p)._2 else None end\n");
+
+  // A String ref counts, so the element is a val where B alone would be an iso.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any ref](c: Two[A, B] iso):\n"
+    "    (T^->B | None)\n"
+    "  =>\n"
+    "    let p = (consume c).pair\n"
+    "    iftype A <: String ref then (consume p)._2 else None end\n",
+    6, "function body isn't the result type");
+
+  // The same inside the branch, where p's type still names the narrowed A.
+  COMPILE_AT("verify",
+    "class Triple[A, B, C]\n"
+    "  let items: (A, B, C)\n"
+    "  new create(a: A, b: B, c: C) =>\n"
+    "    items = (consume a, consume b, consume c)\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any ref, C: Any #any](t: Triple[A, B, C] iso,\n"
+    "    h: Two[B, C] iso)\n"
+    "  =>\n"
+    "    var x = (consume h).pair._1\n"
+    "    let p = (consume t).items\n"
+    "    iftype A <: String val then\n"
+    "      x = (consume p)._2\n"
+    "    end\n");
+
+  REJECT_AT("expr",
+    "class Triple[A, B, C]\n"
+    "  let items: (A, B, C)\n"
+    "  new create(a: A, b: B, c: C) =>\n"
+    "    items = (consume a, consume b, consume c)\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any ref, C: Any #any](t: Triple[A, B, C] iso,\n"
+    "    h: Two[B, C] iso)\n"
+    "  =>\n"
+    "    var x = (consume h).pair._1\n"
+    "    let p = (consume t).items\n"
+    "    iftype A <: String ref then\n"
+    "      x = (consume p)._2\n"
+    "    end\n",
+    12, "right side must be a subtype of left side");
+}
+
+TEST_F(ViewpointDowngradeTest, AlwaysDowngradedElementCopies)
+{
+  // Beside a ref, or beside another A, an A that can't be iso is a val or a
+  // tag wherever it would downgrade, so it copies without a written type.
+  const char* src =
+    "primitive P\n"
+    "  fun beside_ref[A: Any #read](h: Two[String ref, A] iso):\n"
+    "    (val->A, val->A)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._2\n"
+    "    (x, x)\n"
+    "  fun beside_same[A: Any #read](h: Holder[A] iso): (val->A, val->A) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    (x, x)\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, SiblingNarrowedToNonSendable)
+{
+  // Inside the iftype B is non-sendable, so x is a val there and its alias is
+  // one too.
+  const char* src =
+    "class Named\n"
+    "  var s: String ref = String\n"
+    "  fun val v(): U8 => 1\n"
+    "primitive P\n"
+    "  fun take(a: Named val, b: Named val) => None\n"
+    "  fun f[A: Named ref, B: Any #any](h: Two[A, B] iso): (String val | "
+      "None) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    iftype B <: Any ref then\n"
+    "      x.v()\n"
+    "      take(x, x)\n"
+    "      match x\n"
+    "      | let y: Named val => y.s\n"
+    "      end\n"
+    "      x.s\n"
+    "    end\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, WrittenValBindingCopies)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] iso): (val->A, val->A) =>\n"
+    "    let x: val->A = (consume c).item\n"
+    "    let y = x\n"
+    "    (x, y)\n"
+    "  fun g[A: Any #any](h: Holder[A] iso) =>\n"
+    "    let p: (val->A, val->A) = (consume h).pair\n"
+    "    let q: (val->A, val->A) = p\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, UntypedCopyRejected)
+{
+  // At A = String ref, x is an iso and y is its alias, a tag.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] iso): (val->A, val->A) =>\n"
+    "    let x = (consume c).item\n"
+    "    let y = x\n"
+    "    (x, y)\n",
+    5, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, LocalThatCanBeUniqueIsNotAVal)
+{
+  // x is an alias of an element that is an iso^ or a val, so it can be a tag.
+  struct { const char* use; const char* error; } uses[] =
+  {
+    {"    let g = r~take(x)\n", "argument not assignable to parameter"},
+    {"    let g = x~v()\n", "receiver type is not a subtype of target type"},
+    {"    x.>v()\n", "receiver type is not a subtype of target type"},
+    {"    x.v()\n", "receiver type is not a subtype of target type"}
+  };
+
+  const char* start =
+    "class K\n"
+    "  fun val v(): None => None\n"
+    "class R\n"
+    "  fun box take(k: K val): None => None\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[K ref, B] iso, r: R ref) =>\n";
+
+  for(auto& u : uses)
+  {
+    std::string untyped = start;
+    untyped += "    let x = (consume h).pair._1\n";
+    untyped += u.use;
+    REJECT_AT("expr", untyped.c_str(), 8, u.error);
+
+    std::string written = start;
+    written += "    let x: K val = (consume h).pair._1\n";
+    written += u.use;
+    COMPILE_AT("verify", written.c_str());
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, LocalThatCanBeUniqueAsAPattern)
+{
+  // The match calls eq on an alias of the element. If the element is an iso^,
+  // that is a tag.
+  std::string start =
+    "class E\n"
+    "  fun box eq(o: E val): Bool => true\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[E ref, B] iso, k: E val) =>\n";
+
+  REJECT_AT("expr", (start +
+    "    let q = (consume h).pair._1\n"
+    "    match k | q => None end\n").c_str(),
+    6, "eq cannot be called on this pattern");
+  REJECT_AT("expr", (start +
+    "    let q = (consume h).pair._1\n"
+    "    match (k, U8(1)) | (q, 1) => None end\n").c_str(),
+    6, "eq cannot be called on this pattern");
+  COMPILE_AT("verify", (start +
+    "    let q: val->E = (consume h).pair._1\n"
+    "    match k | q => None end\n").c_str());
+  COMPILE_AT("verify", (start +
+    "    let q: E val = (consume h).pair._1\n"
+    "    match (k, U8(1)) | (q, 1) => None end\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, CaptureAndLiteralOfAnElementThatCanBeUnique)
+{
+  // Without a written type, each holds a copy of the element. If the element is
+  // an iso^, that is a tag.
+  std::string start =
+    "class E\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[E ref, B] iso) =>\n";
+
+  REJECT_AT("expr", (start +
+    "    {()(x = (consume h).pair._1) => let y: E val = x }\n").c_str(),
+    4, "right side must be a subtype of left side");
+  COMPILE_AT("verify", (start +
+    "    {()(x: E val = (consume h).pair._1) => let y: E val = x }\n").c_str());
+
+  REJECT_AT("expr", (start +
+    "    let a = [(consume h).pair._1]\n"
+    "    let b: Array[E val] = a\n").c_str(),
+    5, "right side must be a subtype of left side");
+  COMPILE_AT("verify", (start +
+    "    let a = [as E val: (consume h).pair._1]\n"
+    "    let b: Array[E val] = a\n").c_str());
+
+  // A partial application captures its arguments without a written type too.
+  std::string with_same =
+    "class E\n"
+    "primitive P\n"
+    "  fun same(e: E val): E val => e\n"
+    "  fun f[B: Any #any](h: Two[E ref, B] iso): {(): E val} =>\n";
+
+  REJECT_AT("expr", (with_same +
+    "    this~same((consume h).pair._1)\n").c_str(),
+    5, "argument not assignable to parameter");
+  COMPILE_AT("verify", (with_same +
+    "    let e: E val = (consume h).pair._1\n"
+    "    this~same(e)\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, AliasBoundCoversBothAnswersRejected)
+{
+  // (iso^)! is iso, which isn't below val, although iso^ is.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] iso) =>\n"
+    "    let x = (consume c).item\n"
+    "    let y = x\n"
+    "    let v: val->A = y\n",
+    5, "right side must be a subtype of left side");
+}
+
+TEST_F(ViewpointDowngradeTest, CopyThenNarrowRejected)
+{
+  // One String can't become two iso^.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Holder[A] iso):\n"
+    "    ((String iso^, String iso^) | None)\n"
+    "  =>\n"
+    "    let p = (consume h).pair\n"
+    "    let q = p\n"
+    "    iftype A <: String iso then ((consume p)._1, (consume q)._1)\n"
+    "    else None end\n",
+    7, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, ValToIsoThroughAliasRejected)
+{
+  // At A = String ref the result is a String iso, so a shared String would
+  // become a unique one.
+  REJECT_AT("expr",
+    "type View[U: Any #any*, X] is U->X\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: val->A): View[String iso^, A] => x\n",
+    3, "function body isn't the result type");
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](x: val->A): T^->A => x\n",
+    2, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, ElementAsViewpointOfItsBoundRejected)
+{
+  // A can be a pair of refs, which the read makes a pair of vals. B is one
+  // object, so `T^->B` is an iso.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, B: Any ref, A: B](c: Cell[A] iso): T^->B =>\n"
+    "    (consume c).item\n",
+    3, "function body isn't the result type");
+
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[B: Any ref, A: B](c: Cell[A] iso): val->B =>\n"
+    "    (consume c).item\n");
+}
+
+TEST_F(ViewpointDowngradeTest, SameViewpointThroughAnotherOrigin)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](c: Cell[A] iso): T^->A =>\n"
+    "    (consume c).item\n"
+    "  fun g[T: Origin iso, A: Any #any, B: Any #any](h: Two[A, B] iso):\n"
+    "    T^->(A, B)\n"
+    "  =>\n"
+    "    (consume h).pair\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, ElementAsStandaloneViewpointRejected)
+{
+  // At A = String ref the element is a val beside the other String ref, and
+  // T^->A is an iso^.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](h: Holder[A] iso): T^->A =>\n"
+    "    (consume h).pair._1\n",
+    3, "function body isn't the result type");
+
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](h: Two[A, U8] iso): T^->A =>\n"
+    "    (consume h).pair._1\n");
+}
+
+TEST_F(ViewpointDowngradeTest, TypeArgumentInvariance)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun one[T: Origin iso, A: Any ref](x: EphemBox[T^->A]):\n"
+    "    EphemBox[T^->A] => x\n"
+    "  fun two[T: Origin iso, A: Any #any, B: Any ref](\n"
+    "    x: EphemBox[T^->(A, B)]): EphemBox[T^->(A, B)] => x\n";
+
+  COMPILE_AT("verify", src);
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](x: EphemBox[T^->A]):\n"
+    "    EphemBox[val->A] => x\n",
+    3, "function body isn't the result type");
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any ref](x: EphemBox[T^->(A, "
+      "B)]):\n"
+    "    EphemBox[(T^->A, T^->B)] => x\n",
+    3, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, WrittenBindingThatCanBeUniqueRejected)
+{
+  // Each of these binds an iso^ at A = String ref.
+  const char* note = "The type val->A fits the value";
+
+  REJECT_AT("verify",
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](x: T^->A) => None\n",
+    2, "illegal type for parameter");
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("verify",
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref]() =>\n"
+    "    let l = {(x: T^->A) => None}\n",
+    3, "illegal type for parameter");
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](c: Cell[A] iso) =>\n"
+    "    let x: T^->A = (consume c).item\n",
+    3, "Invalid type for field of assignment");
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("expr",
+    "class C[T: String iso, A: Any ref]\n"
+    "  var f: T^->A\n"
+    "  new create(c: Cell[A] iso) => f = (consume c).item\n",
+    3, "Invalid type for field of assignment");
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](x: (val->A | None)) =>\n"
+    "    match x\n"
+    "    | let y: T^->A => None\n"
+    "    end\n",
+    4, "this pattern can never match");
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  // An alias hides the `^`, so the note matters most here.
+  REJECT_AT("verify",
+    "type View[T: String iso, A: Any ref] is T^->A\n"
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](x: View[T, A]) => None\n",
+    3, "illegal type for parameter");
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("expr",
+    "type View[T: String iso, A: Any ref] is T^->A\n"
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](c: Cell[A] iso) =>\n"
+    "    let x: (View[T, A] | None) = (consume c).item\n",
+    4, "Invalid type for field of assignment");
+  ASSERT_TRUE(first_error_frame_has(note));
+}
+
+TEST_F(ViewpointDowngradeTest, ErrorForConsumeOfABindingThatCanBeUnique)
+{
+  // The consume fails before the check of the parameter's type, so its error
+  // has to say what is wrong with the type.
+  const char* note = "The type val->A fits the value";
+  const char* error = "can't consume to this capability";
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](x: T^->A): val->A =>\n"
+    "    consume x\n",
+    3, error);
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](x: (T^->A | None)) =>\n"
+    "    consume x\n",
+    3, error);
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("expr",
+    "type View[T: String iso, A: Any ref] is T^->A\n"
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref](x: View[T, A]) =>\n"
+    "    consume x\n",
+    4, error);
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: String iso, A: Any ref]() =>\n"
+    "    let l = {(x: T^->A): val->A => consume x}\n",
+    3, error);
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  // The type that the note names.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any ref](x: val->A): val->A =>\n"
+    "    consume x\n");
+
+  // The capability is what is wrong here. An untyped local has an alias of the
+  // element, which isn't an iso^.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] iso) =>\n"
+    "    let x = (consume c).item\n"
+    "    consume ref x\n",
+    4, error);
+  ASSERT_FALSE(first_error_frame_has("for some type arguments"));
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[V: String iso, W: String iso, A: Any ref](\n"
+    "    h: {(): V^->W^->A} val)\n"
+    "  =>\n"
+    "    let x = h()\n"
+    "    consume ref x\n",
+    6, error);
+  ASSERT_FALSE(first_error_frame_has("for some type arguments"));
+
+  // No type argument decides what this one is.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f(x: String iso^): String iso^ =>\n"
+    "    consume x\n",
+    3, error);
+  ASSERT_FALSE(first_error_frame_has("for some type arguments"));
+}
+
+TEST_F(ViewpointDowngradeTest, ErrorSaysWhyReturnConsumes)
+{
+  const char* note = "If you declare it with the type val->A, returning it "
+    "doesn't consume it";
+
+  REJECT_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] iso): (val->A, val->A) =>\n"
+    "    let x = (consume c).item\n"
+    "    (x, x)\n",
+    4, "can't use a consumed local or field in an expression");
+  ASSERT_TRUE(first_error_frame_has(note));
+
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] iso): (val->A, val->A) =>\n"
+    "    let x: val->A = (consume c).item\n"
+    "    (x, x)\n");
+
+  // An iso is always consumed. No other type prevents that.
+  REJECT_AT("verify",
+    "primitive P\n"
+    "  fun f(x: Origin iso): (Origin iso^, Origin iso^) => (x, x)\n",
+    2, "can't use a consumed local or field in an expression");
+  ASSERT_FALSE(first_error_frame_has("If you declare it"));
+}
+
+TEST_F(ViewpointDowngradeTest, ErrorForCopyOfCopyNamesTheWrittenType)
+{
+  // y is an alias of x. The binding to change is x, which has the value. The
+  // check of an A #any looks at each capability of A, and the text names none.
+  for(const char* con : {"ref", "#read", "#any"})
+  {
+    std::string src = std::string("primitive P\n"
+      "  fun f[A: Any ") + con + "](c: Cell[A] iso): (val->A, val->A) =>\n"
+      "    let x = (consume c).item\n"
+      "    let y = x\n"
+      "    (consume x, y)\n";
+
+    REJECT_AT("expr", src.c_str(), 5, "function body isn't the result type");
+    ASSERT_TRUE(first_error_frame_has(
+      "binding the value with the written type val->A gives a type that fits "
+      "here"));
+  }
+}
+
+// Programs that say `val->A`, or write the type arguments, where the compiler
+// can't tell from the types alone what a value is.
+TEST_F(ViewpointDowngradeTest, WrittenTypesMakeUnclearProgramsCompile)
+{
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun loop[T: Origin iso, A: Any ref](i: Iterator[T^->A] ref,\n"
+    "    r: Array[val->A])\n"
+    "  =>\n"
+    "    for x in i do r.push(consume x) end\n");
+
+  // The field has a viewpoint around its tuple.
+  COMPILE_AT("verify",
+    "class Isos[A]\n"
+    "  let p: iso->(A, A)\n"
+    "  new create(x: iso->(A, A)) => p = consume x\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any trn](h: Isos[A] iso): val->A =>\n"
+    "    (consume h).p._1\n");
+
+  // Always a val, except where the element is an iso.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any box](h: Two[A, B] trn): box->A =>\n"
+    "    let x: val->A = (consume h).pair._1\n"
+    "    recover consume x end\n"
+    "  fun g[A: Any #any, B: Any box](h: Two[A, B] trn): box->A =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    consume x\n");
+
+  // The constraint of a type parameter is another type parameter.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun both[X, Y: X](x: X, y: Y) => None\n"
+    "  fun f[B: Any #any](h: Two[Origin ref, B] iso) =>\n"
+    "    both[Origin val, Origin val]((consume h).pair._1,\n"
+    "      recover iso Origin end)\n");
+}
+
+TEST_F(ViewpointDowngradeTest, ErrorForConstraintThatVaries)
+{
+  // Where B is a val, the constraint is Origin iso^ and the check would pass.
+  // Where B is a ref, the constraint is Origin val.
+  REJECT_AT("expr",
+    "class G[X: Any #any*]\n"
+    "  fun m[Y: X]() => None\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, B: Any #read](\n"
+    "    g: G[T^->(Origin ref, B)] box)\n"
+    "  =>\n"
+    "    g.m[(Origin iso^, B)]()\n",
+    7, "type argument is outside its constraint");
+  ASSERT_TRUE(first_error_frame_has(
+    "for some type arguments the constraint has another capability"));
+}
+
+TEST_F(ViewpointDowngradeTest, ErrorSaysWhichSideAlwaysAdaptsAsVal)
+{
+  // Both types print as (R #read->K trn ^)->A ref. The K ref makes the element
+  // of the tuple a val at each R that is a ref. The view of A by itself isn't
+  // one for an A that is one object.
+  REJECT_AT("expr",
+    "class K\n"
+    "type View[O: K #any, X] is O^->X\n"
+    "primitive P\n"
+    "  fun f[R: Origin #read, A: Any ref](\n"
+    "    x: {(): View[R->K trn, (A, K ref)]} val): View[R->K trn, A]\n"
+    "  =>\n"
+    "    x()._1\n",
+    7, "function body isn't the result type");
+  ASSERT_TRUE(first_error_frame_has(
+    "the subtype adapts ephemeral iso^/trn^ viewpoints as val->"));
+}
+
+TEST_F(ViewpointDowngradeTest, ErrorNamesTheSiblings)
+{
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](h: Two[A, B] iso): String val =>\n"
+    "    iftype B <: String iso then (consume h).pair._2 else \"\" end\n"
+    "  fun g[A: Any #any](h: Two[A, String ref] iso): String iso^ =>\n"
+    "    (consume h).pair._2\n",
+    5, "function body isn't the result type");
+  ASSERT_TRUE(first_error_frame_has(
+    "is an element of a tuple that also holds A #any"));
+
+  // The check looks at A as a trn, as a ref and as a whole. Each of those has
+  // the same siblings, and the error names each sibling once.
+  REJECT_AT("expr",
+    "interface Out[A]\n"
+    "  fun ref push(a: A)\n"
+    "class Three[A, B, C]\n"
+    "  let p: (A, B, C)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any, C: Any #any](h: Three[A, B, C] iso,\n"
+    "    o: Out[val->A] ref)\n"
+    "  =>\n"
+    "    let x = (consume h).p._1\n"
+    "    o.push(x)\n",
+    11, "argument not assignable to parameter");
+  ASSERT_EQ(1u, first_error_frame_count("a tuple that also holds B #any"));
+  ASSERT_EQ(1u, first_error_frame_count("a tuple that also holds C #any"));
+}
+
+TEST_F(ViewpointDowngradeTest, MethodOnReceiverThatCanBeValRejected)
+{
+  REJECT_AT("expr",
+    "interface I\n"
+    "  fun ref change()\n"
+    "primitive P\n"
+    "  fun f[A: I ref, B: Any #any](h: Two[A, B] iso) =>\n"
+    "    (consume h).pair._1.change()\n",
+    5, "receiver type is not a subtype of target type");
+
+  COMPILE_AT("verify",
+    "interface I\n"
+    "  fun ref change()\n"
+    "primitive P\n"
+    "  fun f[A: I ref, B: Any #send](h: Two[A, B] iso) =>\n"
+    "    (consume h).pair._1.change()\n");
+}
+
+// A type argument as the capabilities of its leaves.
+typedef std::vector<token_id> leaves_t;
+
+struct bound_spec_t
+{
+  const char* text;
+  std::vector<leaves_t> args;
+};
+
+static bool leaf_is_sendable(token_id cap)
+{
+  return (cap == TK_ISO) || (cap == TK_VAL) || (cap == TK_TAG);
+}
+
+static size_t non_sendable_count(const leaves_t& leaves)
+{
+  size_t n = 0;
+
+  for(token_id cap : leaves)
+    n += leaf_is_sendable(cap) ? 0 : 1;
+
+  return n;
+}
+
+// The downgrade of an element that holds `A` beside `sibling`, checked at each
+// type argument against the rule in the language design, applied to the
+// leaves: a leaf that isn't sendable becomes val when its own element, or its
+// own and another one, holds two such leaves in different elements of one
+// tuple. The rule is written out here and shares no code with the compiler.
+TEST_F(ViewpointDowngradeTest, DowngradeHoldsAtEachTypeArgument)
+{
+  const leaves_t iso = {TK_ISO}, trn = {TK_TRN}, ref = {TK_REF},
+    val = {TK_VAL}, box = {TK_BOX}, tag = {TK_TAG}, two = {TK_REF, TK_REF},
+    trns = {TK_TRN, TK_TRN},
+    mixed = {TK_ISO, TK_REF}, one = {TK_VAL, TK_REF};
+
+  const std::vector<bound_spec_t> bounds = {
+    {"Any iso", {iso}},
+    {"Any trn", {trn, trns}},
+    {"Any ref", {ref, two}},
+    {"Any val", {val}},
+    {"Any box", {box}},
+    {"Any tag", {tag}},
+    {"Any #read", {ref, val, box, two, one}},
+    {"Any #send", {iso, val, tag}},
+    {"Any #share", {val, tag}},
+    {"Any #alias", {ref, val, box, tag, two, one}},
+    {"Any #any", {iso, trn, ref, val, box, tag, two, mixed, one}},
+    {"Named iso", {iso}},
+    {"Named ref", {ref}},
+    {"Named #read", {ref, val, box}},
+    {"Named #any", {iso, trn, ref, val, box, tag}},
+    {"(Named iso | Named ref)", {iso, ref}},
+    {"(Any val | Named ref)", {val, ref}}
+  };
+
+  // The type beside A, and what it can be. `con` is the constraint of B if that
+  // is the type. A sibling that is A has the type argument of A.
+  struct sibling_t
+  {
+    const char* text;
+    const char* con;
+    std::vector<leaves_t> args;
+  };
+
+  const std::vector<sibling_t> siblings = {
+    {NULL, NULL, {{}}}, {"Named iso", NULL, {iso}}, {"Named trn", NULL, {trn}},
+    {"Named ref", NULL, {ref}}, {"Named val", NULL, {val}},
+    {"Named box", NULL, {box}}, {"Named tag", NULL, {tag}}, {"A", NULL, {}},
+    {"B", "Any iso", {iso}}, {"B", "Any ref", {ref, two}},
+    {"B", "Any #read", {ref, val, box, two, one}},
+    {"B", "Named #send", {iso, val, tag}},
+    {"B", "Any #any", {iso, trn, ref, val, box, tag, two, mixed, one}}
+  };
+
+  size_t answers[3] = {0, 0, 0};
+  size_t kept_open = 0;
+
+  std::vector<std::pair<const char*, const bound_spec_t*>> cases;
+
+  for(const bound_spec_t& bound : bounds)
+  {
+    cases.push_back({"iso", &bound});
+    cases.push_back({"trn", &bound});
+  }
+
+  for(auto& c : cases)
+  {
+    const bound_spec_t& bound = *c.second;
+
+    // One method has a parameter xN for each sibling N, so that each bound
+    // needs one program. BN is the sibling that is a type parameter.
+    std::string type_params;
+    std::string params;
+
+    for(size_t i = 0; i < siblings.size(); i++)
+    {
+      const sibling_t& sibling = siblings[i];
+      std::string n = std::to_string(i);
+      std::string text = (sibling.text == NULL) ? "" : sibling.text;
+
+      if(sibling.con != NULL)
+      {
+        text += n;
+        type_params += ", " + text + ": " + sibling.con;
+      }
+
+      params += (i == 0) ? "" : ", ";
+      params += "x" + n + ": T^->" + (text.empty() ? "A" : "(A, " + text + ")");
+    }
+
+    std::string src = "interface Named\n  fun m()\nclass Origin\n"
+      "primitive P\n  fun f[T: Origin ";
+    src += std::string(c.first) + ", A: " + bound.text + type_params + "](" +
+      params + ") => None\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "expr"));
+
+    for(size_t i = 0; i < siblings.size(); i++)
+    {
+      const sibling_t& sibling = siblings[i];
+      std::string name = "x" + std::to_string(i);
+      SCOPED_TRACE(name);
+
+      ast_t* x = type_of(name.c_str());
+      ast_t* elem = (sibling.text == NULL) ? x : ast_child(x);
+
+      // An arrow whose origin can only be iso^ or trn^ and that always
+      // downgrades has become val->A.
+      viewpoint_downgrade_t d = VIEWPOINT_DOWNGRADE_ALWAYS;
+
+      ASSERT_EQ(TK_ARROW, ast_id(elem));
+
+      if(ast_id(ast_child(elem)) != TK_VAL)
+        d = viewpoint_arrow_downgrade(elem, &opt);
+
+      answers[d]++;
+
+      bool some_kept = false;
+      bool some_down = false;
+
+      for(const leaves_t& arg : bound.args)
+      {
+        size_t own = non_sendable_count(arg);
+        std::vector<leaves_t> others = sibling.args;
+
+        if(others.empty())
+          others.push_back(arg);
+
+        for(const leaves_t& other : others)
+        {
+          bool beside = non_sendable_count(other) > 0;
+
+          for(token_id leaf : arg)
+          {
+            // An iso^ or a trn^ adapts val, box and tag as a val does.
+            bool kept = (leaf == TK_ISO) || (((leaf == TK_TRN) ||
+              (leaf == TK_REF)) && (own < 2) && !beside);
+            bool down = ((leaf == TK_TRN) || (leaf == TK_REF)) && !kept;
+            some_kept |= kept;
+            some_down |= down;
+          }
+        }
+      }
+
+      if(d == VIEWPOINT_DOWNGRADE_NEVER)
+        ASSERT_FALSE(some_down);
+
+      if(d == VIEWPOINT_DOWNGRADE_ALWAYS)
+        ASSERT_FALSE(some_kept);
+
+      if(d == VIEWPOINT_DOWNGRADE_VARIES)
+      {
+        ASSERT_TRUE(some_kept);
+        ASSERT_TRUE(some_down);
+        kept_open++;
+      }
+    }
+  }
+
+  // The table reaches every answer.
+  ASSERT_LT(20u, answers[VIEWPOINT_DOWNGRADE_NEVER]);
+  ASSERT_LT(20u, answers[VIEWPOINT_DOWNGRADE_ALWAYS]);
+  ASSERT_LT(10u, kept_open);
+}
+
+// A sibling counts only where the inner viewpoint beside it gives something
+// non-sendable. Pair's own viewpoint is iso or iso^ here, so it never does.
+TEST_F(ViewpointDowngradeTest, SendableInnerViewpointBlocksSiblings)
+{
+  const char* src =
+    "class Holds[B: Origin iso]\n"
+    "  var pair: (B->String ref, String ref)\n"
+    "  new create(a: String iso, b: String ref) => pair = (consume a, b)\n"
+    "primitive P\n"
+    "  fun f[B: Origin iso](h: Holds[B] iso): String iso^ =>\n"
+    "    (consume h).pair._1\n";
+
+  COMPILE_AT("verify", src);
+
+  // Through a trn^ it does, and the outer viewpoint is a val.
+  REJECT_AT("expr",
+    "class Holds[B: Origin trn]\n"
+    "  var pair: (B^->String ref, String ref)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun f[B: Origin trn](h: Holds[B] iso): String iso^ =>\n"
+    "    (consume h).pair._1\n",
+    6, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, SubstitutedInnerViewpointBlocksSiblings)
+{
+  // The type argument for A is an inner viewpoint that always gives an iso, so
+  // the element isn't non-sendable, although the leaf C in it is.
+  COMPILE_AT("verify",
+    "interface Named\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any](): T^->(A, B) ? => "
+      "error\n"
+    "  fun g[W: Origin iso, C: Named ref]() ? =>\n"
+    "    let x: W->C = f[Origin iso, W->C, String ref]()?._1\n");
+}
+
+TEST_F(ViewpointDowngradeTest, EarlierInnerViewpointDoesntBlockSiblings)
+{
+  // The pair is inside both viewpoints. Each element is adapted by itself, so
+  // the inner iso-> doesn't make the pair sendable first.
+  const char* src =
+    "primitive P\n"
+    "  fun f[T: Origin iso, U: Origin iso, A: Any #any, B: Any #any]():\n"
+    "    T^->(U->(A, B)) ? => error\n"
+    "  fun g() ? =>\n"
+    "    let x: String @ =\n"
+    "      f[Origin iso, Origin iso, String ref, String ref]()?._1\n";
+  std::string with_val = src;
+  with_val.replace(with_val.find('@'), 1, "val");
+  COMPILE_AT("verify", with_val.c_str());
+
+  std::string with_iso = src;
+  with_iso.replace(with_iso.find('@'), 1, "iso");
+  REJECT_AT("expr", with_iso.c_str(), 5,
+    "right side must be a subtype of left side");
+}
+
+TEST_F(ViewpointDowngradeTest, FieldBesideValueReadThroughOpenViewpoint)
+{
+  // The type parameter's `^` has no effect on a val, so the local's type and
+  // the value's type are the same viewpoint.
+  COMPILE_AT("verify",
+    "interface Named\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f[A: (Any val | Named ref), B: Any #any](\n"
+    "    h: Two[Cell[(A, String ref)] ref, B] iso)\n"
+    "  =>\n"
+    "    let z = (consume h).pair._1.item\n");
+}
+
+TEST_F(ViewpointDowngradeTest, InnerViewpointSubstitutedForElement)
+{
+  // A type argument puts an inner viewpoint between the leaf and the sibling
+  // that the outer viewpoint already had beside it.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](h: Two[A, B] iso) =>\n"
+    "    let p = (consume h).pair\n"
+    "    let a: (val->A, val->B) = consume p\n"
+    "class C[S: Any ref]\n"
+    "  fun box g(h: Two[this->S, S] iso) =>\n"
+    "    P.f[this->S, S](consume h)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String ref].g(recover Two[String ref, String ref](String, String)\n"
+    "      end)\n";
+
+  COMPILE_AT("ir", src);
+}
+
+TEST_F(ViewpointDowngradeTest, SendableElementThatIsNeverIsoCopies)
+{
+  // U->String ref is sendable where U is val, and then it is a val, which iso^
+  // and val adapt alike. So the first element always copies.
+  COMPILE_AT("verify",
+    "class Views[U: Origin #read]\n"
+    "  var pair: (U->String ref, String ref)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun f[U: Origin #read](h: Views[U] iso):\n"
+    "    (val->U->String ref, val->U->String ref)\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    (x, x)\n");
+
+  // The second one is an iso^ there.
+  REJECT_AT("expr",
+    "class Views[U: Origin #read]\n"
+    "  var pair: (U->String ref, String ref)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun f[U: Origin #read](h: Views[U] iso) =>\n"
+    "    let x = (consume h).pair._2\n"
+    "    let y = x\n"
+    "    let z: String val = y\n",
+    8, "right side must be a subtype of left side");
+}
+
+TEST_F(ViewpointDowngradeTest, BoxMethodOnReceiverThatCanBeValGivesVal)
+{
+  // At B = String ref the receiver is a val, so what it returns is one too.
+  const char* src =
+    "interface I\n"
+    "  fun box get(): this->String ref\n"
+    "primitive P\n"
+    "  fun f[A: I ref, B: Any #any](h: Two[A, B] iso): String @ =>\n"
+    "    (consume h).pair._1.get()\n";
+  std::string with_val = src;
+  with_val.replace(with_val.find('@'), 1, "val");
+  COMPILE_AT("verify", with_val.c_str());
+
+  std::string with_ref = src;
+  with_ref.replace(with_ref.find('@'), 1, "ref");
+  REJECT_AT("expr", with_ref.c_str(), 5,
+    "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, ReducedInnerViewpointStillCountsItsLeaf)
+{
+  // The inner iso-> makes the first element a String iso, but the pair is read
+  // through both viewpoints, each element by itself, so it is a val where B
+  // isn't sendable. The context keeps the String ref that the pair held.
+  const char* src =
+    "primitive P\n"
+    "  fun f[T: Origin iso, U: Origin iso, B: Any #any]():\n"
+    "    T^->(U->(String ref, B)) ? => error\n"
+    "  fun g[B: Any #any]() ? =>\n"
+    "    let x: String @ = f[Origin iso, Origin iso, B]()?._1\n";
+  std::string with_val = src;
+  with_val.replace(with_val.find('@'), 1, "val");
+  COMPILE_AT("verify", with_val.c_str());
+
+  std::string with_iso = src;
+  with_iso.replace(with_iso.find('@'), 1, "iso");
+  REJECT_AT("expr", with_iso.c_str(), 5,
+    "right side must be a subtype of left side");
+}
+
+TEST_F(ViewpointDowngradeTest, UnionMembersAreNotSiblings)
+{
+  // Only one member of a union holds, so a lone union never downgrades for
+  // the other member.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: String #any](c: Cell[(String ref | A)] iso):\n"
+    "    (String iso^ | A)\n"
+    "  =>\n"
+    "    (consume c).item\n");
+
+  // The union comes from a type argument, so the viewpoint meets it whole.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun field(c: Cell[(String ref | Array[U8] ref)] iso):\n"
+    "    (String iso^ | Array[U8] iso^)\n"
+    "  =>\n"
+    "    (consume c).item\n"
+    "  fun mk[T: Origin iso, A](): T^->A ? => error\n"
+    "  fun f[T: Origin iso](): (T^->String ref | T^->Array[U8] ref) ? =>\n"
+    "    mk[T, (String ref | Array[U8] ref)]()?\n");
+}
+
+TEST_F(ViewpointDowngradeTest, IntersectionMembersDowngradeTogether)
+{
+  // Every member of an intersection has the same capability, whichever it is.
+  COMPILE_AT("verify",
+    "interface I1\n"
+    "  fun a()\n"
+    "interface I2\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[(I1 ref & I2 ref), B] iso):\n"
+    "    (I1 val & I2 val)\n"
+    "  =>\n"
+    "    (consume h).pair._1\n"
+    "  fun g[B: Any #any](h: Two[(I1 ref & I2 ref), B] iso) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    iftype B <: String val then\n"
+    "      let y: (I1 iso & I2 iso) = consume x\n"
+    "    end\n");
+}
+
+// k is an iso for some type arguments and a val for others. A box method runs
+// on both, because its result is a val.
+TEST_F(ViewpointDowngradeTest, BoxMethodOnLocalThatCanBeIsoOrVal)
+{
+  const char* defs =
+    "interface Named\n"
+    "  fun m()\n"
+    "class Get[A]\n"
+    "  var a: A\n"
+    "  new create(x: A) => a = consume x\n"
+    "  fun box get(): this->A => a\n"
+    "primitive P\n";
+
+  std::string val_result = std::string(defs) +
+    "  fun f[A: Named val, B: Any #any](h: Two[Get[A] ref, B] iso): A =>\n"
+    "    let k = (consume h).pair._1\n"
+    "    k.get()\n";
+  COMPILE_AT("verify", val_result.c_str());
+
+  // An iso receiver must not give out a ref to what it holds.
+  std::string ref_result = std::string(defs) +
+    "  fun f[B: Any #any](h: Two[Get[Named ref] ref, B] iso) =>\n"
+    "    let k = (consume h).pair._1\n"
+    "    let r = k.get()\n";
+  REJECT_AT("expr", ref_result.c_str(), 10,
+    "receiver type is not a subtype of target type");
+}
+
+TEST_F(ViewpointDowngradeTest, BoxMethodThatNeedsBoxReceiverRejected)
+{
+  // An iso can be a box receiver only if the arguments are sendable, and so is
+  // a result that the caller uses.
+  const char* defs =
+    "class Q\n"
+    "  let k: Origin ref = Origin\n"
+    "  fun box take(k': Origin ref): None => None\n"
+    "  fun box give(): Origin box => k\n"
+    "  fun box number(n: U8): U8 => n\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](t: Two[Q ref, B] iso, k: Origin ref) =>\n"
+    "    let q = (consume t).pair._1\n";
+
+  static const char* const rejected[] =
+  {
+    "    q.take(k)\n",
+    "    let r = q.give()\n"
+  };
+
+  for(const char* use : rejected)
+  {
+    REJECT_AT("expr", (std::string(defs) + use).c_str(), 9,
+      "receiver type is not a subtype of target type");
+  }
+
+  static const char* const accepted[] =
+  {
+    "    let r = q.number(1)\n",
+    "    q.give()\n    None\n"
+  };
+
+  for(const char* use : accepted)
+    COMPILE_AT("verify", (std::string(defs) + use).c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, FieldOfReceiverThatCanBeIsoOrVal)
+{
+  // `x` is an iso for some type arguments and a val for others. Both can read
+  // a field, although the only capability above both is tag.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Two[Cell[A] ref, A] iso) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let y = x.item\n"
+    "    let z: Any tag = y\n"
+    "  fun g[A: Any #any](h: Two[Cell[A] ref, A] iso) =>\n"
+    "    let y = (consume h).pair._1.item\n"
+    "    let z: Any tag = consume y\n";
+
+  COMPILE_AT("verify", src);
+
+  // Aliased again, it can be a tag.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Two[Cell[A] ref, A] iso) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let y = x\n"
+    "    let z = y.item\n",
+    5, "can't read a field through");
+}
+
+TEST_F(ViewpointDowngradeTest, ValueLeavesNarrowingWhateverItsOriginHolds)
+{
+  // Needs[A] is valid only in the branch. The value's type depends only on the
+  // capability of the class it was read from.
+  COMPILE_AT("verify",
+    "interface Named\n"
+    "  fun m()\n"
+    "class Needs[X: Named val]\n"
+    "primitive P\n"
+    "  fun make[X: Named val, B: Any #any](): Two[Needs[X] ref, B] iso^ ? =>\n"
+    "    error\n"
+    "  fun f[A: Any #any, B: Any #any](): (val->B | None) ? =>\n"
+    "    let r = iftype A <: Named val then make[A, B]()?.pair._2\n"
+    "      else None end\n"
+    "    let s: (val->B | None) = consume r\n"
+    "    iftype A <: Named val then make[A, B]()?.pair._2 else None end\n");
+
+  // The same holds for an origin that isn't unique.
+  COMPILE_AT("verify",
+    "interface Named\n"
+    "  fun m()\n"
+    "class Needs[X: Named val]\n"
+    "primitive P\n"
+    "  fun make[X: Named val, B: Any #any](): Two[Needs[X] ref, B] box ? =>\n"
+    "    error\n"
+    "  fun f[A: Any #any, B: Any #any](): (box->B | None) ? =>\n"
+    "    iftype A <: Named val then make[A, B]()?.pair._2 else None end\n");
+}
+
+// A type that a value is returned as, and the capabilities that fit it, written
+// out here so that the test shares no subtyping code with the compiler.
+struct target_t
+{
+  const char* text;
+  bool (*takes)(token_id cap, token_id eph);
+};
+
+static bool takes_val(token_id cap, token_id eph)
+{
+  return (cap == TK_VAL) || (((cap == TK_ISO) || (cap == TK_TRN)) &&
+    (eph == TK_EPHEMERAL));
+}
+
+static bool takes_box(token_id cap, token_id eph)
+{
+  return takes_val(cap, eph) || (cap == TK_TRN) || (cap == TK_REF) ||
+    (cap == TK_BOX);
+}
+
+static bool takes_iso(token_id cap, token_id eph)
+{
+  return (cap == TK_ISO) && (eph == TK_EPHEMERAL);
+}
+
+static bool takes_tag(token_id, token_id)
+{
+  return true;
+}
+
+// A viewpoint that is an iso^ for some type arguments and a val for others,
+// inside another viewpoint. A bound of the inner one is no bound of the whole:
+// iso^ is a subtype of val, but box->iso^ is a tag and box->val is a val.
+TEST_F(ViewpointDowngradeTest, OuterOriginOfVaryingViewpoint)
+{
+  const char* const outers[] = {"iso", "trn", "ref", "val", "box", "V", "V^",
+    "iso->box", "box->iso", "this"};
+  const char* const inners[] = {"iso", "trn"};
+  const char* const bounds[] = {"Any ref", "Any trn"};
+  const char* const args[][2] = {{"Named ref", "(Named ref, Named ref)"},
+    {"Named trn", "(Named trn, Named trn)"}};
+  const target_t targets[] = {{"Any val", takes_val}, {"Any box", takes_box},
+    {"Any iso^", takes_iso}, {"Any tag", takes_tag}};
+
+  size_t accepted = 0;
+  size_t rejected = 0;
+
+  for(const char* outer : outers)
+  {
+    for(const char* inner : inners)
+    {
+      for(size_t b = 0; b < 2; b++)
+      {
+        // What the generic value can be: its type for one type argument and
+        // for the other.
+        std::string head = std::string("interface Named\n  fun m()\n"
+          "class Origin\nclass Q[T: Origin ") + inner + ", V: Origin iso";
+        std::string view = std::string(outer) + "->T^->";
+        std::string src = head + ", A: " + bounds[b] + "]\n  fun mk(): " +
+          view + "A ? => error\n";
+        std::vector<std::vector<std::pair<token_id, token_id>>> given;
+        std::string both = head + "]\n  fun f(x0: " + view + args[b][0] +
+          ", x1: " + view + args[b][1] + ") => None\n";
+        SCOPED_TRACE(both);
+        DO(test_compile(both.c_str(), "expr"));
+
+        for(const char* name : {"x0", "x1"})
+        {
+          ast_t* x = type_of(name);
+          ast_t* leaf = (ast_id(x) == TK_TUPLETYPE) ? ast_child(x) : x;
+          token_id caps[CAP_SPLIT_MAX];
+          token_id ephs[CAP_SPLIT_MAX];
+          int count = 0;
+          ASSERT_TRUE(viewpoint_possible_caps(leaf, caps, ephs, &count, &opt));
+          std::vector<std::pair<token_id, token_id>> each;
+
+          for(int i = 0; i < count; i++)
+          {
+            cap_aliasing(&caps[i], &ephs[i]);
+            each.push_back({caps[i], ephs[i]});
+          }
+
+          given.push_back(each);
+        }
+
+        // One method for each target, from line 6. The ones with a target that
+        // doesn't take every capability in `given` each have an error.
+        std::vector<size_t> bad_lines;
+        std::vector<const char*> errs;
+        size_t line = 6;
+
+        for(const target_t& target : targets)
+        {
+          bool fits = true;
+
+          for(auto& each : given)
+          {
+            for(auto& pair : each)
+              fits = fits && target.takes(pair.first, pair.second);
+          }
+
+          src += "  fun f" + std::to_string(line) + "(): " + target.text +
+            " ? => mk()?\n";
+
+          if(fits)
+          {
+            accepted++;
+          } else {
+            rejected++;
+            bad_lines.push_back(line);
+            errs.push_back("function body isn't the result type");
+          }
+
+          line++;
+        }
+
+        SCOPED_TRACE(src);
+
+        if(bad_lines.empty())
+        {
+          DO(test_compile(src.c_str(), "expr"));
+          continue;
+        }
+
+        errs.push_back(NULL);
+        errors_free(opt.check.errors);
+        opt.check.errors = errors_alloc();
+        DO(test_expected_errors(src.c_str(), "expr", errs.data()));
+        errormsg_t* e = errors_get_first(opt.check.errors);
+
+        for(size_t bad_line : bad_lines)
+        {
+          ASSERT_NE((void*)NULL, e);
+          ASSERT_EQ(bad_line, e->line);
+          e = e->next;
+        }
+      }
+    }
+  }
+
+  ASSERT_LT(40u, accepted);
+  ASSERT_LT(40u, rejected);
+}
+
+// The varying viewpoint is the type of a field, or what a box method adapts
+// again.
+TEST_F(ViewpointDowngradeTest, VaryingViewpointThroughAnotherView)
+{
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](c: Keep[T^->A] box): val->A => "
+      "c.item()\n",
+    2, "function body isn't the result type");
+
+  // Through iso^, each of the two answers fits itself.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](c: Through[T^, T^->A] box): T^->A =>\n"
+    "    c.item()\n");
+}
+
+// A ref origin keeps both answers, so the outer viewpoint adds nothing.
+TEST_F(ViewpointDowngradeTest, RefViewOfVaryingViewpointIsTheSame)
+{
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A](): ref->T^->A ? => error\n"
+    "  fun f[T: Origin iso, A: Any ref](): T^->A ? => mk[T, A]()?\n");
+}
+
+// The inner T^->B is an iso^ or a val, so it never makes the outer viewpoint
+// downgrade, whatever is beside it.
+TEST_F(ViewpointDowngradeTest, InnerViewpointThatIsAlwaysSendable)
+{
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A, B](): T^->(T^->(A, B), B) ? => error\n"
+    "  fun f[T: Origin iso, A: Any #share, B: Any #any](): T^->T^->B ? =>\n"
+    "    mk[T, A, B]()?._1._2\n");
+}
+
+// B is never a tag. A bound over both answers would lose that.
+TEST_F(ViewpointDowngradeTest, VaryingViewpointKeepsUnionConstraint)
+{
+  COMPILE_AT("verify",
+    "interface Named\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f[A: Any #alias, B: (Named iso | Named ref)](h: Two[A, B] iso):\n"
+    "    Any val\n"
+    "  =>\n"
+    "    (consume h).pair._2\n");
+}
+
+TEST_F(ViewpointDowngradeTest, SupertypeOriginOfVaryingViewpointRejected)
+{
+  // box->iso->A is a tag. box->T^->A is a val for a pair.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](x: box->iso->A): box->T^->A => x\n",
+    2, "function body isn't the result type");
+
+  // An Origin isn't a pair.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Origin ref](x: box->iso->A): box->T^->A => x\n");
+}
+
+// T^->A never downgrades here, but it can be a tag, so a lower bound of it says
+// too little.
+TEST_F(ViewpointDowngradeTest, MatchOnViewpointThatCanBeTag)
+{
+  const char* defs =
+    "interface Named\n"
+    "  fun box m()\n"
+    "class K\n"
+    "  fun box m() => None\n"
+    "primitive P\n";
+
+  std::string alias = std::string(defs) +
+    "  fun f[T: Origin trn, A: Named #alias](c: Cell[A] trn): K val ? =>\n"
+    "    (consume c).item as K val\n";
+  REJECT_AT("expr", alias.c_str(), 7, "this capture violates capabilities");
+
+  std::string read = std::string(defs) +
+    "  fun f[T: Origin trn, A: Named #read](c: Cell[A] trn): K val ? =>\n"
+    "    (consume c).item as K val\n";
+  COMPILE_AT("verify", read.c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, MatchOnOperandThatAlwaysFits)
+{
+  // A can be a tag, so the operand's upper bound is a tag. But the operand is a
+  // subtype of the pattern for each type argument.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Holder[A] iso): (val->A | None) =>\n"
+    "    match (consume h).pair._1\n"
+    "    | let y: val->A => consume y\n"
+    "    end\n";
+
+  COMPILE_AT("verify", src);
+
+  // The alias of an iso is a tag, and for that type argument `val->A` is a val.
+  const char* alias =
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Holder[A] iso): (val->A | None) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    match x\n"
+    "    | let y: val->A => consume y\n"
+    "    end\n";
+
+  REJECT_AT("expr", alias, 5, "this capture violates capabilities");
+
+  const char* isolated =
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Holder[A] iso): (A^ | None) =>\n"
+    "    match (consume h).pair._1\n"
+    "    | let y: A => consume y\n"
+    "    end\n";
+
+  REJECT_AT("expr", isolated, 4, "this capture violates capabilities");
+}
+
+TEST_F(ViewpointDowngradeTest, MatchOnNestedVaryingViewpointRejected)
+{
+  // iso->T^->A is an iso^ for one element and a val for a pair.
+  const char* src =
+    "interface Named\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Named ref, B: Any #any](\n"
+    "    c: Through[T, T^->(A, B)] box): A ?\n"
+    "  =>\n"
+    "    match c.item()._1\n"
+    "    | let y: A => y\n"
+    "    else error end\n";
+
+  REJECT_AT("expr", src, 8,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone");
+
+  COMPILE_AT("verify",
+    "interface Named\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Named ref, B: Any #any](\n"
+    "    c: Through[T, T^->(A, B)] box): val->A\n"
+    "  =>\n"
+    "    match c.item()._1\n"
+    "    | let y: val->A => y\n"
+    "    end\n");
+}
+
+TEST_F(ViewpointDowngradeTest, InferTypeArgumentsOfAVaryingElement)
+{
+  // An element that varies stays a viewpoint. Its type arguments don't vary.
+  std::string start =
+    "class Holds[X]\n"
+    "class NamedHolds[X] is Named[X]\n"
+    "interface Named[X]\n"
+    "class Wrap[X]\n"
+    "  new create(c: Holds[X] tag) => None\n"
+    "primitive P\n"
+    "  fun one[X](x: Holds[X] val): X => one[X](x)\n"
+    "  fun pair[X, Y](x: (Holds[X] val, Y)): X => pair[X, Y](consume x)\n"
+    "  fun named[X](x: Named[X] val): X => named[X](x)\n"
+    "  fun nested[X](x: Holds[Holds[X]] val): X => nested[X](x)\n"
+    "  fun same[X](x: Holds[X] val, y: Holds[X] val): X => same[X](x, y)\n"
+    "  fun two[X: Any val](x: X, y: X): X => x\n"
+    "  fun tup[X: Any val](x: (X, U8), y: (X, U8)): X => x._1\n";
+
+  const char* bodies[] =
+  {
+    "f[B](h: Two[Holds[U8] ref, B] iso): U8 => one((consume h).pair._1)",
+    "f[B](h: Two[Holds[U8] ref, B] trn): U8 => one((consume h).pair._1)",
+    "f[B: Any #read](h: Two[Holds[U8] ref, B] iso): U8 =>\n"
+      "    one((consume h).pair._1)",
+    "f[A, B](h: Two[Holds[A] ref, B] iso): A => one((consume h).pair._1)",
+    "f[B](h: Two[Holds[U8] ref, B] iso): U8 => pair((consume h).pair)",
+    "f[B](h: Two[NamedHolds[U8] ref, B] iso): U8 => named((consume h).pair._1)",
+    "f[B](h: Two[Holds[Holds[U8]] ref, B] iso): U8 =>\n"
+      "    nested((consume h).pair._1)",
+    "f[B](h: Two[Holds[U8] ref, B] iso): Wrap[U8] =>\n"
+      "    Wrap((consume h).pair._1)",
+
+    // The iftype decides what the element is, or the recover does.
+    "f[B: Any #any](h: Two[Holds[U8] ref, B] iso): U8 =>\n"
+      "    let q = (consume h).pair\n"
+      "    iftype B <: Any val then one((consume q)._1) else 0 end",
+    "f[B: Any #any](h: Two[Holds[U8] ref, B] iso): U8 =>\n"
+      "    let q = (consume h).pair\n"
+      "    iftype B <: Any ref then one((consume q)._1) else 0 end",
+    "f[B: Any #any](h: Two[Holds[U8] ref, B] iso): U8 =>\n"
+      "    let q = (consume h).pair._1\n"
+      "    iftype B <: Any ref then one(q) else 0 end",
+    "f[B](h: Two[Holds[U8] ref, B] iso): U8 =>\n"
+      "    one(recover val (consume h).pair._1 end)",
+
+    // It is the same type as that type from another argument then.
+    "f[B: Any #any](h: Two[P ref, B] iso, y: P val): P val =>\n"
+      "    let q = (consume h).pair\n"
+      "    iftype B <: Any ref then two((consume q)._1, y) else y end",
+    "f[B: Any #any](h: Two[P ref, B] iso, y: P val): P val =>\n"
+      "    let q = (consume h).pair\n"
+      "    iftype B <: Any ref then two(y, (consume q)._1) else y end",
+    "f[B: Any #any](h: Two[P ref, B] iso, y: P val): P val =>\n"
+      "    let q = (consume h).pair\n"
+      "    iftype B <: Any ref then\n"
+      "      tup(((consume q)._1, U8(1)), (y, U8(1)))\n"
+      "    else\n"
+      "      y\n"
+      "    end",
+
+    "f[B: Any #any](h: Two[P ref, B] iso, y: P val, c: Bool): P val =>\n"
+      "    let q = (consume h).pair\n"
+      "    iftype B <: Any ref then\n"
+      "      two(if c then (consume q)._1 else y end, y)\n"
+      "    else\n"
+      "      y\n"
+      "    end",
+
+    // The same for a viewpoint that has no tuple in it.
+    "f[R: Holds[U8] #read](x: R->Holds[U8] ref): U8 =>\n"
+      "    iftype R <: Holds[U8] val then one(x) else 0 end",
+    "f[R: Holds[U8] #read](x: R->Holds[U8] ref, y: Holds[U8] val)\n"
+      "    : Holds[U8] val =>\n"
+      "    iftype R <: Holds[U8] val then two(x, y) else y end"
+  };
+
+  for(const char* body : bodies)
+    COMPILE_AT("verify", (start + "  fun " + body + "\n").c_str());
+
+  REJECT_AT("expr",
+    (start +
+    "  fun f[B](h: Two[Holds[U8] ref, B] iso, y: Holds[U16] val) =>\n"
+    "    same((consume h).pair._1, y)\n").c_str(),
+    15, "the arguments give conflicting types for type parameter 'X'");
+
+  // Neither the constraint of a type parameter behind a viewpoint nor a
+  // viewpoint that depends only on its left side is evidence.
+  for(const char* fun : {
+    "f[A: Holds[U8] ref, B](h: Two[A, B] iso) =>\n"
+      "    one((consume h).pair._1)",
+    "f[A: Holds[U8] ref, B: Any val](h: Two[A, B] iso) =>\n"
+      "    one((consume h).pair._1)",
+    "f[A: Holds[U8] ref](h: Two[A, A] iso) =>\n"
+      "    one((consume h).pair._1)",
+    "f[R: Holds[U8] #read](x: R->Holds[U8] ref) =>\n"
+      "    one(x)"})
+  {
+    REJECT_AT("expr", (start + "  fun " + fun + "\n").c_str(), 15,
+      "could not infer the type arguments of 'one'");
+  }
+
+  // A tuple argument holds a copy of the element, which is a tag where the
+  // element is an iso^.
+  REJECT_AT("expr",
+    (start +
+    "  fun f[B](h: Two[P ref, B] iso, y: P val) =>\n"
+    "    tup(((consume h).pair._1, U8(1)), (y, U8(1)))\n").c_str(),
+    15, "the arguments give conflicting types for type parameter 'X'");
+  COMPILE_AT("verify",
+    (start +
+    "  fun f[B](h: Two[P ref, B] iso, y: P val) =>\n"
+    "    let x: P val = (consume h).pair._1\n"
+    "    tup((x, U8(1)), (y, U8(1)))\n").c_str());
+
+  // The inferred type argument doesn't make an element that can be a val a ref.
+  REJECT_AT("expr",
+    (start +
+    "  fun change[X](x: Holds[X] ref) => None\n"
+    "  fun f[B](h: Two[Holds[U8] ref, B] iso) =>\n"
+    "    change((consume h).pair._1)\n").c_str(),
+    16, "argument not assignable to parameter");
+}
+
+TEST_F(ViewpointDowngradeTest, InferATypeArgumentFromElementsWithOtherSiblings)
+{
+  // Each element can be an iso^, but not for the same type arguments, so
+  // neither fits the other's type. Both fit as a val.
+  std::string start =
+    "class E\n"
+    "class O\n"
+    "type Maybe[T] is (T | None)\n"
+    "primitive P\n"
+    "  fun same[X](x: X, y: X): X^ => consume x\n"
+    "  fun three[X](x: X, y: X, z: X): X^ => consume x\n"
+    "  fun vals[X: Any val](x: X, y: X): X => x\n"
+    "  fun tup[X](x: (X, X)): X^ => (consume x)._1\n";
+
+  for(const char* body : {
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso): E val =>\n"
+      "    same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[E ref, B] trn, i: Two[E ref, C] iso): E val =>\n"
+      "    same((consume h).pair._1, (consume i).pair._1)",
+    "f[A: Any ref, B, C](h: Two[A, B] iso, i: Two[A, C] iso): val->A =>\n"
+      "    same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso): E val =>\n"
+      "    vals((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso, j: E iso): E val =>\n"
+      "    three((consume h).pair._1, (consume i).pair._1, consume j)",
+
+    // The element can be a part of the argument's type.
+    "f[B, C](h: Two[(E ref | None), B] iso, i: Two[(E ref | None), C] iso):\n"
+      "    (E val | None) => same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[(E ref | O ref | None), B] iso,\n"
+      "    i: Two[(E ref | O ref | None), C] iso): (E val | O val | None) =>\n"
+      "    same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[Maybe[E ref], B] iso, i: Two[Maybe[E ref], C] iso):\n"
+      "    (E val | None) => same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[(E ref, U8), B] iso, i: Two[(E ref, U8), C] iso):\n"
+      "    (E val, U8) => same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso): (E val, U8) =>\n"
+      "    same(((consume h).pair._1, U8(1)), ((consume i).pair._1, U8(1)))",
+
+    // One of the types as a val fits every argument.
+    "f[B, C](h: Two[E ref, B] iso, i: Two[(E ref | None), C] iso):\n"
+      "    (E val | None) => same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[(E ref | None), B] iso, i: Two[E ref, C] iso):\n"
+      "    (E val | None) => same((consume h).pair._1, (consume i).pair._1)",
+    "f[A, B, C](h: Two[A, B] iso, i: Two[(A | None), C] iso):\n"
+      "    (val->A | None) => same((consume h).pair._1, (consume i).pair._1)",
+    "f[B](h: Two[E ref, B] iso, i: Two[(E ref | None), B] iso, j: E val):\n"
+      "    (E val | None) =>\n"
+      "    three((consume h).pair._1, (consume i).pair._1, j)",
+    "f[B, C](h: Two[E ref, B] iso, i: Two[Any ref, C] iso): Any val =>\n"
+      "    same((consume h).pair._1, (consume i).pair._1)",
+
+    // The viewpoint of an O doesn't vary, so it stays.
+    "f[B, C, R: O #read](h: Two[E ref, B] iso, i: Two[E ref, C] iso,\n"
+      "    x: R->O ref, y: R->O ref, c: Bool): (E val | R->O ref) =>\n"
+      "    same(if c then (consume h).pair._1 else x end,\n"
+      "      if c then (consume i).pair._1 else y end)",
+
+    // An alias of an iso is a tag.
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso): E tag =>\n"
+      "    let a = (consume h).pair\n"
+      "    let b = (consume i).pair\n"
+      "    same(a._1, b._1)",
+
+    // The types in a tuple have to be exactly the same, so write it.
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso): E val =>\n"
+      "    tup[E val](((consume h).pair._1, (consume i).pair._1))"})
+    COMPILE_AT("verify", (start + "  fun " + body + "\n").c_str());
+
+  REJECT_AT("expr", (start +
+    "  fun f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso): E iso^ =>\n"
+    "    same((consume h).pair._1, (consume i).pair._1)\n").c_str(),
+    10, "function body isn't the result type");
+  REJECT_AT("expr", (start +
+    "  fun f[B, C](h: Two[E ref, B] iso, i: Two[(E ref | None), C] iso):\n"
+    "    (E iso^ | None) => same((consume h).pair._1, (consume i).pair._1)\n"
+    ).c_str(), 10, "function body isn't the result type");
+
+  const char* conflict =
+    "the arguments give conflicting types for type parameter 'X'";
+
+  for(const char* body : {
+    "f[B, C](h: Two[E ref, B] iso, i: Two[O ref, C] iso) =>\n"
+      "    same((consume h).pair._1, (consume i).pair._1)",
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso, j: O val) =>\n"
+      "    three((consume h).pair._1, (consume i).pair._1, j)",
+    "f[B, C](h: Two[E ref, B] iso, i: Two[E ref, C] iso) =>\n"
+      "    tup(((consume h).pair._1, (consume i).pair._1))",
+
+    // These depend only on the left side.
+    "f[R: O #read, S: O #read](x: R->E ref, y: S->E ref) =>\n"
+      "    same(x, y)"})
+    REJECT_AT("expr", (start + "  fun " + body + "\n").c_str(), 10,
+      conflict);
+}
+
+TEST_F(ViewpointDowngradeTest, SharedParameterInfersValForVaryingElement)
+{
+  // The element is an iso^ or a val, so a val fits both. A tag would too, but
+  // it can't be read.
+  static const char* const programs[] =
+  {
+    "primitive S\n"
+    "  fun dup[X: Any #share](x: X): (X, X) => (x, x)\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[Origin ref, B] iso):\n"
+    "    (Origin val, Origin val)\n"
+    "  =>\n"
+    "    S.dup((consume h).pair._1)\n",
+
+    "primitive S\n"
+    "  fun dup[X: Any #alias](x: X): (X, X) => (x, x)\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](h: Cell[A] iso): (val->A, val->A) =>\n"
+    "    S.dup((consume h).item)\n",
+
+    // The element can be a tag here, so only `val->A` says that it's a val when
+    // A isn't a tag.
+    "primitive S\n"
+    "  fun one[X: Any #share](x: X): X => x\n"
+    "primitive P\n"
+    "  fun f[A: Origin #any, B: Any #any](h: Two[A, B] iso): val->A =>\n"
+    "    S.one((consume h).pair._1)\n",
+
+    "primitive S\n"
+    "  fun one[X: (Any #share | None)](x: X): X => x\n"
+    "primitive P\n"
+    "  fun f[A: Origin #alias, B: Any #any](h: Two[(A | None), B] iso):\n"
+    "    (box->A | None)\n"
+    "  =>\n"
+    "    S.one((consume h).pair._1)\n",
+
+    // The capabilities of the other members of a union stay.
+    "primitive S\n"
+    "  fun dup[X: (Any #share | None)](x: X): (X, X) => (x, x)\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[(Origin ref | None), B] iso):\n"
+    "    ((Origin val | None), (Origin val | None))\n"
+    "  =>\n"
+    "    S.dup((consume h).pair._1)\n",
+
+    // `val->A` or `iso->A` isn't in the constraint, but `Named box` is.
+    "interface Named\n"
+    "  fun box m()\n"
+    "primitive S\n"
+    "  fun move[X: (Named box | Origin iso)](x: X): X^ => consume x\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: Named ref, C: Any #any, B: Origin ref](\n"
+    "    h: {(): box->T^->(A, C)} val, i: Cell[B] iso):\n"
+    "    (Named box | Origin iso^)\n"
+    "  =>\n"
+    "    S.move(if true then h()._1 else (consume i).item end)\n",
+
+    // The second value is always an iso^, and it stays an iso.
+    "primitive S\n"
+    "  fun move[X: (Any #share | Origin iso)](x: X): X^ => consume x\n"
+    "primitive P\n"
+    "  fun f[A: Any ref, B: Origin ref](h: Cell[A] iso, i: Cell[B] iso):\n"
+    "    (val->A | Origin iso^)\n"
+    "  =>\n"
+    "    S.move(\n"
+    "      if true then (consume h).item else (consume i).item end)\n",
+
+    // A val doesn't fit this constraint, and a tag does. The None stays a val.
+    "primitive S\n"
+    "  fun one[X: (Origin tag | None val)](x: X): (Origin tag | None val) =>\n"
+    "    x\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[(Origin ref | None), B] iso):\n"
+    "    (Origin tag | None val)\n"
+    "  =>\n"
+    "    S.one((consume h).pair._1)\n"
+  };
+
+  for(const char* src : programs)
+    COMPILE_AT("verify", src);
+
+  // A copy can be a tag, so here only a tag fits.
+  REJECT_AT("expr",
+    "primitive S\n"
+    "  fun dup[X: Any #share](x: X): (X, X) => (x, x)\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](h: Cell[A] iso): (val->A, val->A) =>\n"
+    "    let x = (consume h).item\n"
+    "    let r = S.dup(x)\n"
+    "    r\n",
+    7, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverThatVariesInsideAnotherView)
+{
+  // The value is a trn^ or a val. For a trn^, the box view of it is a box, so
+  // the method can't give a val.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "  fun box me(): this->Outer ref => this\n"
+    "type Id[X: Origin #any*] is X\n"
+    "interface SourceOf[Give: #any*, Same: #any*]\n"
+    "  fun box get(): Give fun box alias(): Same\n"
+    "type Source[V: Origin #any*, B: Any #any] is\n"
+    "  SourceOf[V^->(Outer trn, B), Id[V]^->(Outer trn, B)]\n"
+    "primitive P\n"
+    "  fun f[W: Origin trn, R: Origin #read, B: Any #any](\n"
+    "    ";
+  const char* result = "function body isn't the result type";
+
+  std::string nested = start +
+    "h: {(): box->W^->(Outer trn, B)} val): Inner ";
+  REJECT_AT("expr", (nested + "val =>\n    h()._1.get()\n").c_str(), 14,
+    result);
+  COMPILE_AT("verify", (nested + "box =>\n    h()._1.get()\n").c_str());
+
+  // The same views, with the outer two as one left side.
+  std::string left = start + "h: Source[R->W^, B] val): Inner ";
+  REJECT_AT("expr", (left + "val =>\n    h.get()._1.get()\n").c_str(), 14,
+    result);
+  COMPILE_AT("verify", (left + "box =>\n    h.get()._1.get()\n").c_str());
+  REJECT_AT("expr", (left + "val =>\n    h.alias()._1.get()\n").c_str(), 14,
+    result);
+  COMPILE_AT("verify", (left + "box =>\n    h.alias()._1.get()\n").c_str());
+
+  // The outermost view varies, and a val fits both.
+  std::string outermost = start + "h: {(): W^->(Outer trn, B)} val): Inner ";
+  COMPILE_AT("verify", (outermost + "val =>\n    h()._1.get()\n").c_str());
+
+  // An iso view of a trn^ is an iso without the `^`. As a receiver it is a tag,
+  // so the method can't be called.
+  std::string iso = start + "h: {(): iso->W^->(Outer trn, B)} val): Outer ";
+  REJECT_AT("expr", (iso + "box =>\n    h()._1.me()\n").c_str(), 14,
+    "receiver type is not a subtype of target type");
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverThatDowngradesOnlyForSomeLeftSides)
+{
+  // Both elements are always non-sendable, so a trn^ adapts them as a val. But
+  // the left side is a view, and it's a box if R or `this` is.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Origin #any*, B: Any ref] is SourceOf[V^->(Outer ref, B)]\n"
+    "class P[R: Origin #read, W: Origin trn]\n";
+  const char* result = "function body isn't the result type";
+
+  static const char* const calls[][2] =
+  {
+    {"  fun f(h: R->Two[Outer ref, Origin ref] trn): Inner ",
+      "    (consume h).pair._1.get()\n"},
+    {"  fun f(h: R->Two[Outer ref, Origin ref] trn): Inner ",
+      "    let x = (consume h).pair._1\n    x.get()\n"},
+    {"  fun f(h: {(): this->Two[Outer ref, Origin ref] trn^} val): Inner ",
+      "    h().pair._1.get()\n"},
+    {"  fun f(h: Source[R->W^, Origin ref] val): Inner ",
+      "    h.get()._1.get()\n"}
+  };
+
+  for(size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+  {
+    SCOPED_TRACE(i);
+    std::string f = start + calls[i][0];
+    int line = (i == 1) ? 10 : 9;
+    REJECT_AT("expr", (f + "val =>\n" + calls[i][1]).c_str(), line, result);
+    COMPILE_AT("verify", (f + "box =>\n" + calls[i][1]).c_str());
+  }
+
+  // Without a view around it, the trn^ always adapts as a val.
+  COMPILE_AT("verify", (start +
+    "  fun f(h: Two[Outer ref, Origin ref] trn): Inner val =>\n"
+    "    (consume h).pair._1.get()\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, ResultOfReceiverKeepsTheOuterView)
+{
+  // The result depends on R, so an iftype after the call can narrow it. If R is
+  // a val, then so is the result. If it can also be a box, the result can too.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Origin #any*, B: Any #any] is SourceOf[V^->(Outer ref,B)]\n"
+    "primitive P\n"
+    "  fun f[R: Origin #read, W: Origin trn, B: Any #any](\n";
+
+  static const char* const calls[][2] =
+  {
+    // The trn^ always adapts as a val where the left side is a trn^.
+    {"    h: R->Two[Outer ref, Origin ref] trn): (Inner val | None) =>\n",
+      "    let x = (consume h).pair._1.get()\n"},
+    // Whether it does depends on B.
+    {"    h: Source[R->W^, B] val): (Inner val | None) =>\n",
+      "    let x = h.get()._1.get()\n"},
+    {"    h: {(): R->W^->(Outer ref, B)} val): (Inner val | None) =>\n",
+      "    let x = h()._1.get()\n"}
+  };
+
+  for(size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+  {
+    SCOPED_TRACE(i);
+    std::string f = start + calls[i][0] + calls[i][1];
+    COMPILE_AT("verify",
+      (f + "    iftype R <: Origin val then x else None end\n").c_str());
+    REJECT_AT("expr",
+      (f + "    iftype R <: Origin box then x else None end\n").c_str(), 11,
+      "function body isn't the result type");
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverThatIsNeverIsolatedStaysAsItIs)
+{
+  // An iso^ view of a box is a val, so a box method gives a val.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "primitive P\n";
+
+  COMPILE_AT("verify", (start +
+    "  fun f[A: Outer box](h: Cell[A] iso): Inner val =>\n"
+    "    (consume h).item.get()\n").c_str());
+  COMPILE_AT("verify", (start +
+    "  fun f[A: Outer box, B: Any #send](h: Two[A, B] trn): Inner val =>\n"
+    "    (consume h).pair._1.get()\n").c_str());
+  REJECT_AT("expr", (start +
+    "  fun f[R: Origin #read, A: Outer box](x: R->A): Inner val =>\n"
+    "    x.get()\n").c_str(), 7, "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, BoxMethodOnAnElementThatCanBeIsolated)
+{
+  // V^->A is an iso^ where A is a ref, and a box method on that gives a box.
+  // With a box for A, it is a val.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "interface SourceOf[Give: #any*] fun box pair(): Give\n"
+    "type Source[V: Origin #any*, A, B] is SourceOf[V^->(A, B)]\n"
+    "primitive P\n"
+    "  fun f[V: Origin iso, A: Outer ";
+  std::string end =
+    ", B: Any #send](\n"
+    "    s: Source[V, A, B] val): Inner val\n"
+    "  =>\n"
+    "    s.pair()._1.get()\n";
+
+  COMPILE_AT("verify", (start + "box" + end).c_str());
+  REJECT_AT("expr", (start + "#read" + end).c_str(), 11,
+    "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverInsideAnotherViewThatNeverDowngrades)
+{
+  // B is sendable, so the trn^ never adapts as a val. If R is a box, the
+  // element is a box, and so is what the method gives.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "primitive P\n"
+    "  fun f[R: Origin #read, A: Outer box, B: Any #send](\n"
+    "    h: R->Two[A, B] trn): Inner ";
+
+  COMPILE_AT("verify",
+    (start + "box =>\n    (consume h).pair._1.get()\n").c_str());
+  REJECT_AT("expr",
+    (start + "val =>\n    (consume h).pair._1.get()\n").c_str(), 8,
+    "function body isn't the result type");
+}
+
+TEST_F(ViewpointDowngradeTest, BoundsOfAViewWhoseLeftSideIsAView)
+{
+  // T^->W is a trn^ or a val, and both are below val. But a box view of a trn^
+  // is a box, and an iso view of it is an iso^, whose box view is a tag. So the
+  // bound of the whole view isn't what the bound of its left side gives.
+  std::string start =
+    "class Inner\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Origin #any*, A] is SourceOf[box->V^->A]\n"
+    "interface SinkOf[Take] fun ref put(x: Take)\n"
+    "type Sink[V: Origin #any*, A] is SinkOf[box->V^->A]\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, W: Origin ";
+
+  static const char* const reject[] = {"#read", "ref", NULL};
+
+  for(size_t i = 0; reject[i] != NULL; i++)
+  {
+    SCOPED_TRACE(reject[i]);
+    REJECT_AT("expr", (start + reject[i] +
+      "](h: Source[iso->T^->W, Inner ref] box): Inner val =>\n"
+      "    h.get()\n").c_str(), 8, "function body isn't the result type");
+    REJECT_AT("expr", (start + reject[i] +
+      "](h: Source[trn->T^->W, Inner ref] box): Inner val =>\n"
+      "    h.get()\n").c_str(), 8, "function body isn't the result type");
+  }
+
+  // A tag isn't enough where the view is a val for one type argument.
+  REJECT_AT("expr", (start +
+    "#read](h: Sink[iso->T^->W, Inner ref] ref, x: Inner tag) =>\n"
+    "    h.put(x)\n").c_str(), 8, "argument not assignable to parameter");
+  COMPILE_AT("verify", (start +
+    "#read](h: Sink[iso->T^->W, Inner ref] ref, x: Inner val) =>\n"
+    "    h.put(x)\n").c_str());
+
+  COMPILE_AT("verify", (start +
+    "val](h: Source[iso->T^->W, Inner ref] box): Inner val =>\n"
+    "    h.get()\n").c_str());
+  COMPILE_AT("verify", (start +
+    "#read](h: Source[iso->T^->W, Inner ref] box): Inner tag =>\n"
+    "    h.get()\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverWhoseLeftSideIsAnAliasedView)
+{
+  // The left side Aliased[T^->W]^ is a trn^ or a val, and a box view of the
+  // trn^ is a box.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "type Aliased[X: Origin #any*] is X!\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Origin #any*, A, B] is SourceOf[box->V^->(A, B)]\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, W: Origin #read](\n"
+    "    h: Source[trn->Aliased[T^->W], Outer trn, Origin val] box): Inner ";
+
+  REJECT_AT("expr", (start + "val =>\n    h.get()._1.get()\n").c_str(), 11,
+    "function body isn't the result type");
+  COMPILE_AT("verify", (start + "box =>\n    h.get()._1.get()\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverInsideAViewThatIsUnique)
+{
+  // The outermost view is a consumed trn, or adapts through one, so an element
+  // that isn't an iso^ or a trn^ is a val.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Origin #any*, A, B] is SourceOf[V^->(A, B)]\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, W: Origin #read, A: Outer box, B: Any #any](\n";
+
+  static const char* const ends[] =
+  {
+    "    h: Cell[W->Two[A, B] trn] trn): Inner val =>\n"
+    "    (consume h).item.pair._1.get()\n",
+    "    h: Cell[W->Two[Outer trn, Origin ref] trn] trn): Inner val =>\n"
+    "    (consume h).item.pair._1.get()\n",
+    "    h: Source[T^->W, A, Origin val] box): Inner val =>\n"
+    "    h.get()._1.get()\n",
+    "    h: Source[T^->W, Outer ref, B] box): Inner val =>\n"
+    "    h.get()._1.get()\n",
+    "    h: Cell[W^->(Outer ref, B)] iso): Inner val =>\n"
+    "    (consume h).item._1.get()\n"
+  };
+
+  for(size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++)
+  {
+    SCOPED_TRACE(i);
+    COMPILE_AT("verify", (start + ends[i]).c_str());
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, ChainKeepsAReceiverThatCanStillChange)
+{
+  // If B is sendable, what .> gives back is an iso^. So the method can't have
+  // `this` as a val, or it could give away a val of an object that changes.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box share(to: {(this->Inner ref)} val) => to(inner)\n"
+    "primitive P\n"
+    "  fun f[R: Origin #read, B: Origin #any](\n"
+    "    h: ";
+  std::string use =
+    " =>\n"
+    "    let x = (consume h).pair._1.>share({(i: Inner ";
+  std::string nested_use =
+    " =>\n"
+    "    let x = (consume h).item.pair._1.>share({(i: Inner ";
+  std::string end = ") => None} val)\n    None\n";
+
+  REJECT_AT("expr", (start + "Two[Outer ref, B] iso)" + use + "val" +
+    end).c_str(), 8, "argument not assignable to parameter");
+  REJECT_AT("expr", (start + "Two[Outer ref, B] trn)" + use + "val" +
+    end).c_str(), 8, "argument not assignable to parameter");
+  REJECT_AT("expr", (start + "Cell[R->Two[Outer ref, B] trn] trn)" +
+    nested_use + "val" + end).c_str(), 8,
+    "argument not assignable to parameter");
+
+  COMPILE_AT("verify", (start + "Two[Outer ref, B] iso)" + use + "box" +
+    end).c_str());
+  COMPILE_AT("verify", (start + "Two[Outer ref, B] trn)" + use + "box" +
+    end).c_str());
+
+  // Neither element is sendable, so both are always val.
+  COMPILE_AT("verify", (start + "Two[Outer ref, Origin ref] iso)" + use +
+    "val" + end).c_str());
+
+  // An ordinary call uses up the iso^.
+  COMPILE_AT("verify", (start + "Two[Outer ref, B] iso) =>\n"
+    "    (consume h).pair._1.share({(i: Inner val) => None} val)\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, UniqueReceiverInsideAnotherView)
+{
+  // The right end is a type parameter, so both views stay.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "  fun box share(to: {(this->Inner ref)} val) => to(inner)\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type View[X: Origin #any*, Y] is X->Y\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, R: Origin iso, A: Outer ref, Q: Outer #read](\n"
+    "    ";
+  const char* arg = "argument not assignable to parameter";
+
+  // An iso^ or a trn^ for each type argument, so `this` is a ref.
+  COMPILE_AT("verify", (start +
+    "h: SourceOf[T->R^->A]): Inner ref =>\n    h.get().get()\n").c_str());
+
+  // T^->T^->A is a trn^. The .> gives it back, so `this` is a box.
+  std::string chain = start +
+    "h: SourceOf[T^->T^->A]) =>\n    h.get().>share({(i: Inner ";
+  REJECT_AT("expr", (chain + "ref) => None} val)\n").c_str(), 11, arg);
+  COMPILE_AT("verify", (chain + "box) => None} val)\n").c_str());
+
+  // An iso^ or a val. A change to a ref or a val has to cover both.
+  COMPILE_AT("verify", (start +
+    "h: SourceOf[View[T^->R, Q]]): Inner box =>\n    h.get().get()\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, ChainGivesThisAsABoxOnATrn)
+{
+  // .> gives the trn^ back, and it can become a val. A method that has `this`
+  // as a ref could keep a ref of what is in it.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box share(to: {(this->Inner ref)} val) => to(inner)\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Origin #any*] is SourceOf[V->Outer ref]\n"
+    "type View[X: Origin #any*, Y: Origin #any*] is X->Y\n"
+    "class Other\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box share(to: {(this->Inner ref)} val) => to(inner)\n"
+    "type Either is (Outer trn | Other trn)\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn](h: ";
+  std::string plain = "Outer trn) =>\n    (consume h)";
+  std::string view = "Source[T^] box) =>\n    h.get()";
+  std::string nested = "Source[View[T, T^]] box) =>\n    h.get()";
+  std::string in_union = "(Outer trn | Other trn)) =>\n    (consume h)";
+  std::string in_alias = "Either) =>\n    (consume h)";
+  std::string with_ref = "(Outer trn | Other ref)) =>\n    (consume h)";
+
+  for(const std::string& receiver :
+    {plain, view, nested, in_union, in_alias, with_ref})
+  {
+    REJECT_AT("expr", (start + receiver +
+      ".>share({(i: Inner ref) => None} val)\n").c_str(), 14,
+      "argument not assignable to parameter");
+    COMPILE_AT("verify", (start + receiver +
+      ".>share({(i: Inner box) => None} val)\n").c_str());
+
+    // An ordinary call uses up the trn^.
+    COMPILE_AT("verify", (start + receiver +
+      ".share({(i: Inner ref) => None} val)\n").c_str());
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, BindingWhoseWholeViewIsNeverEphemeral)
+{
+  // T^->A can be a trn^, but iso->T^->A is then an iso without the ^.
+  std::string start =
+    "primitive P\n"
+    "  fun f[T: Origin ";
+  std::string end = ", A: Any ref](x: iso->T^->A) => None\n";
+
+  COMPILE_AT("verify", (start + "trn" + end).c_str());
+  COMPILE_AT("verify", (start + "trn, A: Origin ref](x: iso->T^->A):\n"
+    "    (Origin val | (Origin val, Origin val))\n"
+    "  => consume x\n").c_str());
+
+  // iso->iso^ is an iso^.
+  REJECT_AT("verify", (start + "iso" + end).c_str(), 2,
+    "illegal type for parameter");
+  ASSERT_TRUE(first_error_frame_has("The type val->A fits the value"));
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverWithManyTypeParametersKeepsItsView)
+{
+  // Where R is a val, so is everything behind it.
+  std::string start =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "primitive P\n"
+    "  fun f[R: Origin #read, S: Origin #read, T: Origin #read,\n"
+    "    U: Origin #read, A: Outer #read](\n"
+    "    h: R->S->T->";
+  std::string end =
+    "Cell[A] trn): (Inner val | None) =>\n"
+    "    let x = (consume h).item.get()\n"
+    "    iftype R <: Origin val then x else None end\n";
+
+  COMPILE_AT("verify", (start + end).c_str());
+  COMPILE_AT("verify", (start + "U->" + end).c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverThatIsAlwaysUniqueIsARef)
+{
+  // T->T^ is a trn^, so `this` is a ref, as for a trn^ without a view.
+  const char* src =
+    "class Inner\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun box get(): this->Inner ref => inner\n"
+    "interface SourceOf[Give: #any*] fun box get(): Give\n"
+    "type Source[V: Origin #any*] is SourceOf[V->Outer ref]\n"
+    "type View[X: Origin #any*, Y: Origin #any*] is X->Y\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn](h: Source[View[T, T^]] box): Inner ref =>\n"
+    "    h.get().get()\n";
+
+  COMPILE_AT("verify", src);
+}
+
+TEST_F(ViewpointDowngradeTest, TypeArgumentThatCanBeEphemeral)
+{
+  // If B is sendable, the first element is an iso^. #any doesn't take that.
+  std::string use =
+    "primitive P\n"
+    "  fun f[W: Origin iso, B: Origin #any](\n"
+    "    h: Hold[W^->(Origin ref, B)] box) => None\n";
+
+  REJECT_AT("expr", ("class Hold[A]\n" + use).c_str(), 4,
+    "type argument is outside its constraint");
+  COMPILE_AT("verify", ("class Hold[A: Any #any*]\n" + use).c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, FieldThroughAViewOfAConsumedTrn)
+{
+  // (box->trn^)->box is a box. Only box->(trn^->box) would be a val.
+  std::string start =
+    "primitive P\n"
+    "  fun f[R: Origin ";
+  std::string end =
+    "](h: R->Cell[Origin box] trn): Origin val =>\n"
+    "    (consume h).item\n";
+
+  REJECT_AT("expr", (start + "#read" + end).c_str(), 3,
+    "function body isn't the result type");
+  REJECT_AT("expr", (start + "box" + end).c_str(), 3,
+    "function body isn't the result type");
+  COMPILE_AT("verify", (start + "ref" + end).c_str());
+  COMPILE_AT("verify", (start + "val" + end).c_str());
+  COMPILE_AT("verify", (start +
+    "#read](h: R->Cell[Origin box] trn): Origin box =>\n"
+    "    (consume h).item\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverErrorNamesTheCapabilityOfTheCheck)
+{
+  // The value is an iso or a val, and a box method can be called on both.
+  std::string start =
+    "class Outer\n"
+    "  fun box look(): None => None\n"
+    "  fun ref change(): None => None\n"
+    "  fun ref take(o: Outer ref): None => None\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](h: Two[Outer ref, B] iso, o: Outer ref) =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    ";
+
+  COMPILE_AT("verify", (start + "x.look()\n").c_str());
+
+  // An iso can recover to a ref here, so the check is on a ref or a val.
+  REJECT_AT("expr", (start + "x.change()\n").c_str(), 8,
+    "receiver type is not a subtype of target type");
+  ASSERT_TRUE(first_error_frame_has(
+    "which becomes 'Outer box' in this context"));
+
+  // A ref argument rules out recovery, so the check is on an iso or a val.
+  REJECT_AT("expr", (start + "x.take(o)\n").c_str(), 8,
+    "receiver type is not a subtype of target type");
+  ASSERT_TRUE(first_error_frame_has(
+    "which becomes 'Outer tag' in this context"));
+}
+
+TEST_F(ViewpointDowngradeTest, MethodsOfUnionJoinViewpointsOfParameterAndCap)
+{
+  // The joined signature compares the left sides `T` and `val`, and a
+  // capability isn't a type.
+  COMPILE_AT("verify",
+    "interface I1[T: Origin val, A: Any ref]\n"
+    "  fun ref put(c: T->A)\n"
+    "interface I2[T: Origin val, A: Any ref]\n"
+    "  fun ref put(c: val->A)\n"
+    "primitive P\n"
+    "  fun f[T: Origin val, A: Any ref](\n"
+    "    u: (I1[T, A] ref | I2[T, A] ref), c: val->A)\n"
+    "  =>\n"
+    "    u.put(c)\n");
+
+  // The result can be the val of either member.
+  static const char* const get =
+    "interface I1[T: Origin iso, A: Any ref]\n"
+    "  fun ref get(): T^->A\n"
+    "interface I2[T: Origin iso, A: Any ref]\n"
+    "  fun ref get(): val->A\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](\n"
+    "    u: (I1[T, A] ref | I2[T, A] ref)): ";
+
+  COMPILE_AT("verify", (std::string(get) + "val->A => u.get()\n").c_str());
+  REJECT_AT("expr", (std::string(get) + "T^->A => u.get()\n").c_str(), 7,
+    "function body isn't the result type");
+
+  // The parameter is the T^->A, which a val isn't always.
+  REJECT_AT("expr",
+    "interface I1[T: Origin iso, A: Any ref]\n"
+    "  fun ref put(c: T^->A)\n"
+    "interface I2[T: Origin iso, A: Any ref]\n"
+    "  fun ref put(c: val->A)\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](\n"
+    "    u: (I1[T, A] ref | I2[T, A] ref), c: val->A)\n"
+    "  =>\n"
+    "    u.put(c)\n",
+    9, "argument not assignable to parameter");
+}
+
+// EB[T^->A] can be an EB[val->A], so the match must check capabilities, and it
+// can match.
+TEST_F(ViewpointDowngradeTest, TypeArgumentsUnifyInEitherCase)
+{
+  const char* defs =
+    "interface EB[X: Any #any*]\n"
+    "  fun foo(): X ?\n"
+    "class EC[X: Any #any*]\n"
+    "  fun foo(): X ? => error\n"
+    "primitive P\n";
+  const char* capability =
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone";
+
+  std::string interface_operand = std::string(defs) +
+    "  fun f[T: Origin iso, A: Any ref](x: (EB[T^->A] ref | Any val)) =>\n"
+    "    match x\n"
+    "    | let y: EC[val->A] val => None\n"
+    "    end\n";
+  REJECT_AT("expr", interface_operand.c_str(), 8, capability);
+
+  std::string class_operand = std::string(defs) +
+    "  fun f[T: Origin iso, A: Any ref](x: (EC[T^->A] ref | Any val)) =>\n"
+    "    match x\n"
+    "    | let y: EB[val->A] val => None\n"
+    "    end\n";
+  REJECT_AT("expr", class_operand.c_str(), 8, capability);
+
+  std::string same_class = std::string(defs) +
+    "  fun f[T: Origin iso, A: Any ref](x: (EC[T^->A] ref | Any val)) =>\n"
+    "    match x\n"
+    "    | let y: EC[val->A] val => None\n"
+    "    end\n";
+  REJECT_AT("expr", same_class.c_str(), 8, capability);
+
+  std::string can_match = std::string(defs) +
+    "  fun f[T: Origin iso, A: Any ref](x: (EB[T^->A] | None)) =>\n"
+    "    match x\n"
+    "    | let y: EC[val->A] => None\n"
+    "    end\n";
+  COMPILE_AT("verify", can_match.c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, BoundInPlaceOfTypeParameterKeepsItsCount)
+{
+  // `Any ref` is one object, but a type argument that fits it can be a tuple of
+  // two. So a viewpoint of A with A's bound in its place still can be val.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: (Any ref | None)](x: Cell[A] iso): (Any iso^ | None) =>\n"
+    "    (consume x).item\n",
+    3, "function body isn't the result type");
+
+  // The origin is a type parameter too. A val origin gives a val.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: (Any ref | None)](x: Keep[T^->A] val):\n"
+    "    (Any val | None)\n"
+    "  =>\n"
+    "    x.item()\n"
+    "  fun mk[T: Origin iso, A](): T^->A ? => error\n"
+    "  fun g[T: Origin iso, A: (Any ref | None)](): (Any iso^ | None) ? =>\n"
+    "    mk[T, A]()?\n",
+    8, "function body isn't the result type");
+
+  // Both answers fit a tag.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: (Any ref | None)](x: Cell[A] iso): (Any tag | None) =>\n"
+    "    (consume x).item\n");
+}
+
+// Both members of an intersection are the same object, so both downgrade or
+// neither does.
+TEST_F(ViewpointDowngradeTest, IntersectionInVaryingViewpointIsWritten)
+{
+  const char* src =
+    "interface I1\n"
+    "  fun a()\n"
+    "interface I2\n"
+    "  fun b()\n"
+    "interface EB[X]\n"
+    "  fun foo(x: X)\n"
+    "class EC[X]\n"
+    "  fun foo(x: X) => None\n"
+    "class H[X]\n"
+    "  let p: ((I1 ref & I2 ref), X)\n"
+    "  new create(a: (I1 ref & I2 ref), x: X) => p = (a, consume x)\n"
+    "primitive P\n"
+    "  fun up[X](x: X): EB[X] => EC[X]\n"
+    "  fun f[X: Any #any](h: H[X] iso) =>\n"
+    "    let x = (consume h).p._1\n"
+    "    let l = {()(x) => None}\n"
+    "  fun g[X: Any #any](h: H[X] iso) =>\n"
+    "    let x = (consume h).p._1\n"
+    "    let o = object let q: Any tag = x end\n"
+    "  fun i[X: Any #any](h: H[X] iso) =>\n"
+    "    let x = up((consume h).p._1)\n"
+    "  fun w[T: Origin iso, X](): T^->((I1 ref & I2 ref), X) ? => error\n";
+
+  COMPILE_AT("verify", src);
+}
+
+// The value's origin is a Two[Needs[A], B]. A isn't narrowed outside the
+// iftype, or in a literal's own class. The value's type needs only the origin's
+// capability.
+TEST_F(ViewpointDowngradeTest, LiteralCapturesValueWithNarrowedOrigin)
+{
+  const char* fun =
+    "  fun make[X: Named val, B](): Two[Needs[X] ref, B] iso^ ? => error\n"
+    "  fun inside[A: Any #any, B: Any #any]() ? =>\n"
+    "    iftype A <: Named val then\n"
+    "      let v = make[A, B]()?.pair._2\n"
+    "      let l = {()(v) => None}\n"
+    "    end\n"
+    "  fun outside[A: Any #any, B: Any #any]() ? =>\n"
+    "    let v = iftype A <: Named val then make[A, B]()?.pair._2\n"
+    "      else None end\n"
+    "    let l = {()(v) => None}\n"
+    "    let o = object let q: (Any tag | None) = v end\n"
+    "    let m = object fun g(): Any tag => v end\n";
+
+  for(const char* place : places)
+  {
+    std::string src = "interface Named\n  fun m()\nclass Needs[X: Named val]\n";
+    src += place;
+    src.replace(src.find('@'), 1, fun);
+    COMPILE_AT("verify", src.c_str());
+  }
+
+  // Only the alias has the constraint.
+  COMPILE_AT("verify",
+    "interface Named\n"
+    "  fun m()\n"
+    "class Needs[X: Any #any]\n"
+    "type NeedsOf[X: Named val] is Needs[X]\n"
+    "primitive P\n"
+    "  fun make[X: Named val, B: Any #any](): Two[NeedsOf[X] ref, B] box ? =>\n"
+    "    error\n"
+    "  fun f[A: Any #any, B: Any #any]() ? =>\n"
+    "    iftype A <: Named val then\n"
+    "      let v = make[A, B]()?.pair._2\n"
+    "      let l = {()(v) => None}\n"
+    "    end\n");
+}
+
+TEST_F(ViewpointDowngradeTest, LiteralKeepsVaryingViewpointInField)
+{
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any trn](c: Cell[A] iso): {iso(): val->A} =>\n"
+    "    let x = (consume c).item\n"
+    "    {iso()(y = consume x): val->A => (consume this).y}\n");
+
+  // Reading a captured val gives an alias of it, which is a val too.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any ref](c: Keep[T^->A] val): val->A =>\n"
+    "    let x = c.item()\n"
+    "    let l = {(): val->A => x}\n"
+    "    l()\n");
+}
+
+// box->A! and box->A are non-sendable for the same type arguments. The type of
+// the call can have either one beside B.
+TEST_F(ViewpointDowngradeTest, AliasedSiblingBehindAViewIsTheSameSibling)
+{
+  for(const char* con : {"#any", "#read", "#alias"})
+  {
+    for(const char* sib : {"box->A!", "ref->A!", "L->A!", "box->A"})
+    {
+      std::string tps = std::string("[T: Origin iso, L: Origin #read, A: Any "
+        ) + con + ", B: Any #any]";
+      std::string type = std::string("T^->(B, ") + sib + ")";
+      std::string src =
+        "interface val S" + tps + "\n"
+        "  fun m(): " + type + "\n"
+        "primitive P\n"
+        "  fun f" + tps + "(x: S[T, L, A, B]): " + type + " =>\n"
+        "    x.m()\n";
+
+      COMPILE_AT("verify", src.c_str());
+    }
+  }
+
+  // An A! or an A^ beside B, where the constraint of each allows an iso^.
+  for(const char* con : {"#any*", "#send*"})
+  {
+    for(const char* sib : {"A^", "A!", "box->A^", "L->A^", "Id[A]^",
+      "Id[L->A]^"})
+    {
+      std::string src = std::string("type Id[X: Any #any*] is X\n"
+        "primitive P\n"
+        "  fun f[T: Origin iso, L: Origin #read, A: Any ") + con +
+        ", B: Any " + con + "](x: {(): T^->(B, " + sib + ")} val):\n"
+        "    T^->(B, " + sib + ")\n"
+        "  =>\n"
+        "    x()\n";
+      SCOPED_TRACE(src);
+      COMPILE_AT("verify", src.c_str());
+    }
+  }
+
+  // An A that is a box is the same type as A! behind any view.
+  COMPILE_AT("verify",
+    "class K\n"
+    "type Seen[U: Any #any*, V: Any #any*, A: Any #any*, B: Any #any*] is\n"
+    "  U->(B, V->A)\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, W: Origin trn, R: Origin #read, A: K box,\n"
+    "    B: K #any](x: {(): Seen[T^, R->W^, A!, B]} val):\n"
+    "    Seen[T^, R->W^, A, B]\n"
+    "  =>\n"
+    "    x()\n"
+    "  fun g[T: Origin iso, W: Origin trn, R: Origin #read, A: K box,\n"
+    "    B: K #any](x: {(): Seen[T^, R->W^, A, B]} val):\n"
+    "    Seen[T^, R->W^, A^, B]\n"
+    "  =>\n"
+    "    x()\n");
+
+  // Through a trn^, an A! can be a val where an A is a trn^. Here f would make
+  // a (K val, K val) a (K iso^, K val) with a ref for R.
+  REJECT_AT("expr",
+    "class K\n"
+    "type Plain[U: Any #any*, V: Any #any*, A: Any #any*, B: Any #any*] is\n"
+    "  U->(B, V->A)\n"
+    "type Bang[U: Any #any*, V: Any #any*, A: Any trn, B: Any #any*] is\n"
+    "  U->(B, V->A!)\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, W: Origin trn, R: Origin #read, A: K trn,\n"
+    "    B: K #any](x: {(): Plain[T^, R->W^, A, B]} val):\n"
+    "    Bang[T^, R->W^, A, B]\n"
+    "  =>\n"
+    "    x()\n",
+    11, "function body isn't the result type");
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, U: Origin trn, A: Any #any, B: Any #any](\n"
+    "    x: {(): T^->(B, U^->A!)} val): T^->(B, U^->A)\n"
+    "  =>\n"
+    "    x()\n",
+    5, "function body isn't the result type");
+}
+
+// The gate of the segment, which is the element beside B, is non-sendable for
+// the same type arguments in each of these.
+TEST_F(ViewpointDowngradeTest, SameElementBehindARefView)
+{
+  for(const char* con : {"ref", "#read", "#any"})
+  {
+    for(const char* elem : {"ref->A", "ref->A!", "L->A", "L->A!", "A", "A!"})
+    {
+      std::string tps = std::string("[T: Origin iso, L: Origin ref, A: Any ") +
+        con + ", B: Any #any]";
+      std::string src =
+        "primitive P\n"
+        "  fun to" + tps + "(x: {(): T^->(B, " + elem + ")} val):\n"
+        "    T^->(B, ref->A)\n"
+        "  =>\n"
+        "    x()\n"
+        "  fun from" + tps + "(x: {(): T^->(B, ref->A)} val):\n"
+        "    T^->(B, " + elem + ")\n"
+        "  =>\n"
+        "    x()\n";
+      SCOPED_TRACE(src);
+
+      // An A! can't stand in for an A that is an iso.
+      if((strcmp(con, "#any") != 0) || (strchr(elem, '!') == NULL))
+        COMPILE_AT("verify", src.c_str());
+    }
+  }
+}
+
+// A box->A is non-sendable wherever A is, so both are always a val.
+TEST_F(ViewpointDowngradeTest, SiblingIsAViewOfTheSameTypeParameter)
+{
+  for(const char* view : {"box->A", "trn->A", "ref->A", "box->A!",
+    "(U64, box->A)", "Seen[A]"})
+  {
+    for(const char* first : {"A", "box->A", "trn->A"})
+    {
+      std::string src = std::string(
+        "type Seen[A: Any #any] is box->A\n"
+        "primitive P\n"
+        "  fun f[T: Origin iso, A: Origin #read](x: {(): T^->(") + first +
+        ", " + view + ")} val): Origin val =>\n"
+        "    let y = x()._1\n"
+        "    let z = y\n"
+        "    z\n";
+      SCOPED_TRACE(src);
+      COMPILE_AT("verify", src.c_str());
+    }
+  }
+
+  // An iso->A is a tag wherever A isn't sendable, and so is an L->A for an iso
+  // L.
+  for(const char* view : {"iso->A", "L->A"})
+  {
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f[T: Origin iso, A: Origin #read, L: Origin iso](\n"
+      "    x: {(): T^->(A, ") + view + ")} val): Origin val\n"
+      "  =>\n"
+      "    let y = x()._1\n"
+      "    let z = y\n"
+      "    z\n";
+    SCOPED_TRACE(src);
+    REJECT_AT("expr", src.c_str(), 7, "function body isn't the result type");
+  }
+
+  // With a (C1 ref | C2 val) for A and a C2 val for B, the first element is a
+  // C1 iso^ or a C2 val.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #read, B: A](h: Two[A, B] iso): Any val =>\n"
+    "    let y = (consume h).pair._1\n"
+    "    let z = y\n"
+    "    z\n",
+    5, "function body isn't the result type");
+}
+
+// The downgrade depends on whether any sibling is non-sendable, so neither
+// their order nor how the tuples nest matters.
+TEST_F(ViewpointDowngradeTest, SiblingsInAnotherOrder)
+{
+  const char* src =
+    "class Triple[A, B, C]\n"
+    "  let p: (A, B, C)\n"
+    "  let q: ((A, B), C)\n"
+    "  let r: (A, (B, C))\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun order[A: Any ref, B: Any #any, C: Any #any](t: Triple[A, B, C] "
+      "iso,\n"
+    "    u: Triple[A, C, B] iso)\n"
+    "  =>\n"
+    "    var x = (consume t).p._1\n"
+    "    x = (consume u).p._1\n"
+    "  fun nested[A: Any trn, B: Any #any, C: Any #any](\n"
+    "    t: Triple[A, B, C] iso, u: Triple[A, B, C] iso)\n"
+    "  =>\n"
+    "    var x = (consume t).q._1._1\n"
+    "    x = (consume u).r._1\n";
+
+  COMPILE_AT("verify", src);
+
+  // An element is a val wherever its type by itself is one, and not the other
+  // way around. So only the value without a sibling fits in place of the other.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[A: Any ref, B: Any #any](t: Two[A, B] iso, u: Cell[A] iso) =>\n"
+    "    var x = (consume t).pair._1\n"
+    "    x = (consume u).item\n");
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any ref, B: Any #any](t: Two[A, B] iso, u: Cell[A] iso) =>\n"
+    "    var x = (consume u).item\n"
+    "    x = (consume t).pair._1\n",
+    4, "right side must be a subtype of left side");
+
+  // The same with a sibling on each side: more siblings can make the element a
+  // val at more type arguments.
+  const char* triple =
+    "class Triple[A, B, C]\n"
+    "  let p: (A, B, C)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun f[A: Any ref, B: Any #any, C: Any #any](t: Triple[A, B, C] iso,\n"
+    "    u: Two[A, B] iso)\n"
+    "  =>\n";
+  COMPILE_AT("verify", (std::string(triple) +
+    "    var x = (consume t).p._1\n"
+    "    x = (consume u).pair._1\n").c_str());
+  REJECT_AT("expr", (std::string(triple) +
+    "    var x = (consume u).pair._1\n"
+    "    x = (consume t).p._1\n").c_str(),
+    9, "right side must be a subtype of left side");
+}
+
+TEST_F(ViewpointDowngradeTest, ChainOfReadsFitsItsOwnType)
+{
+  // Each read varies by itself, and there are more of them than one comparison
+  // can keep apart.
+  std::string chain =
+    "class A1[B]\n"
+    "  let p: (Origin ref, B)\n"
+    "  new create() ? => error\n"
+    "class A2[B]\n"
+    "  let p: (A1[B] ref, B)\n"
+    "  new create() ? => error\n"
+    "class A3[B]\n"
+    "  let p: (A2[B] ref, B)\n"
+    "  new create() ? => error\n"
+    "class A4[B]\n"
+    "  let p: (A3[B] ref, B)\n"
+    "  new create() ? => error\n"
+    "class A5[B]\n"
+    "  let p: (A4[B] ref, B)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun id[X](x: X): X^ => consume x\n"
+    "  fun f[B: Any #any](h: A5[B] iso) =>\n"
+    "    let x = (consume h).p._1.p._1.p._1.p._1.p._1\n";
+
+  static const char* const uses[] =
+  {
+    "    let y = consume x\n",
+    "    let y = x\n",
+    "    let y = x\n    let z = y\n",
+    "    let y = (x, U8(1))\n",
+    "    let y = id(x)\n",
+    "    let y = {()(x) => None}\n"
+  };
+
+  for(const char* use : uses)
+    COMPILE_AT("verify", (chain + use).c_str());
+
+  // A copy of an iso is a tag.
+  REJECT_AT("expr", (chain + "    let y: Origin val = x\n").c_str(), 20,
+    "right side must be a subtype of left side");
+}
+
+static bool has_view_ctx(ast_t* ast)
+{
+  if(ast_id(ast) == TK_VIEWCTX)
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(has_view_ctx(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Counts the gates in `type` that are an arrow. None of them can have a view
+// context.
+static void check_gates(ast_t* type, size_t* arrow_gates)
+{
+  if(ast_id(type) == TK_VIEWCTX)
+  {
+    for(ast_t* seg = ast_childidx(type, 1); seg != NULL; seg = ast_sibling(seg))
+    {
+      ast_t* gate = ast_child(seg);
+      EXPECT_FALSE(has_view_ctx(gate));
+
+      if(ast_id(gate) == TK_ARROW)
+        (*arrow_gates)++;
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    check_gates(child, arrow_gates);
+}
+
+// A gate in a view context is an arrow, but has no view context itself. If it
+// had, the size of the type would more than double at each level.
+TEST_F(ViewpointDowngradeTest, DeeplyNestedViewpoints)
+{
+  COMPILE_AT("expr",
+    "primitive P\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any](\n"
+    "    x: T^->(T^->(T^->(A, B), B), B))\n"
+    "  =>\n"
+    "    None\n");
+  size_t arrow_gates = 0;
+  check_gates(type_of("x"), &arrow_gates);
+  EXPECT_LT((size_t)0, arrow_gates);
+
+  std::string type = "A";
+
+  for(int i = 0; i < 12; i++)
+    type = "Nest[T^, " + type + ", B]";
+
+  std::string src =
+    "type Nest[U: Any #any*, X: Any #any*, B: Any #any*] is U->(X, B)\n"
+    "primitive P\n"
+    "  fun mk[T: Origin iso, A: Any #any, B: Any #any](): " + type +
+    " ? => error\n"
+    "  fun f[T: Origin iso, A: Any #any, B: Any #any]() ? =>\n"
+    "    let x = mk[T, A, B]()?\n"
+    "    let y = consume x\n";
+
+  COMPILE_AT("expr", src.c_str());
+}
+
+// The type of the last read has a viewpoint in the left side of a viewpoint at
+// each level. If the compiler looked at a left side twice, the time would
+// double at each level.
+TEST_F(ViewpointDowngradeTest, DeeplyNestedReads)
+{
+  std::string src =
+    "class Node[B]\n"
+    "  var kids: (Node[B] ref, B)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun f[B: Any #any](n: Node[B] iso) =>\n"
+    "    let x = (consume n)";
+
+  for(int i = 0; i < 30; i++)
+    src += ".kids._1";
+
+  src += "\n    let y = consume x\n";
+
+  COMPILE_AT("expr", src.c_str());
+}

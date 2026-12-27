@@ -411,7 +411,8 @@ RULE(match_case,
   HAS_TYPE(type)
   CHILD(expr, no_case_expr)
   CHILD(rawseq, none)   // Guard
-  CHILD(rawseq, none),  // Body
+  CHILD(rawseq, none)   // Body
+  OPTIONAL(id),         // eq, if a value in the pattern calls it
   TK_CASE);
 
 RULE(no_case_expr, HAS_TYPE(dontcare_type), TK_NONE);

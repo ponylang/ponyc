@@ -181,21 +181,14 @@ enum
   // method: something in it consumes `this` or a field of `this`.
   AST_FLAG_CONSUMED = AST_FLAG_MAY_CONTINUE,
   // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
-  // On TK_ARROW, the bit is AST_FLAG_ARROW_EPH_VAL.
   // On a specialization in a TK_METHODGROUP, the bit is
   // AST_FLAG_COVERED_SHARED.
   AST_FLAG_CONST_ARRAY  = 0x10000000,
-  // On TK_ARROW only (disjoint from TK_SEQ): ephemeral iso^ and trn^ left
-  // viewpoints adapt as val instead of iso^ or trn^. Rebuild a TK_ARROW from
-  // new sides with viewpoint_rebuild_arrow, which keeps this flag. To replace
-  // a side with a type that has the same capabilities, without adapting
-  // again, copy the arrow and replace the side.
-  AST_FLAG_ARROW_EPH_VAL = AST_FLAG_CONST_ARRAY,
   // On an inherited specialization in a TK_METHODGROUP only (disjoint from
-  // TK_SEQ and TK_ARROW): the specializations before it match every type that
-  // it matches, but the compiler finds that only with GUARD_TYPEARGS_SHARED. It
-  // stays for the check of the provides list, and can lack a body. A call can
-  // still select it (see guard_typeargs_t in type/guard.h).
+  // TK_SEQ): the specializations before it match every type that it matches,
+  // but the compiler finds that only with GUARD_TYPEARGS_SHARED. It stays for
+  // the check of the provides list, and can lack a body. A call can still
+  // select it (see guard_typeargs_t in type/guard.h).
   AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
   // To test for either of the two flags of a specialization that isn't expected
   // to run.
@@ -227,13 +220,12 @@ ast_t* ast_from(ast_t* ast, token_id id);
 
 /**
  * Create a new TK_ARROW node at the position of `orig` with children `left`
- * and `right`. If `orig` has AST_FLAG_ARROW_EPH_VAL or AST_FLAG_ARROW_BUILT,
- * the new arrow gets it. If `orig` has a view context, the new arrow gets a
- * copy. Parented `left` and `right` nodes are duplicated; unattached nodes are
- * attached directly. A `left` that isn't `orig`'s own left side is the
- * caller's to mark with ast_arrow_mark_provenance. `orig` must have no
- * whole-type `!` or `^` steps: rebuild such an arrow with
- * viewpoint_rebuild_arrow.
+ * and `right`. If `orig` has AST_FLAG_ARROW_BUILT, the new arrow gets it. If
+ * `orig` has a view context, the new arrow gets a copy. Parented `left` and
+ * `right` nodes are duplicated; unattached nodes are attached directly. A
+ * `left` that isn't `orig`'s own left side is the caller's to mark with
+ * ast_arrow_mark_provenance. `orig` must have no whole-type `!` or `^` steps:
+ * rebuild such an arrow with viewpoint_rebuild_arrow.
  */
 ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right);
 
@@ -244,14 +236,21 @@ ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right);
  * the leaf, or TK_NONE when the leaf is the arrow's right side. Then it holds
  * TK_VIEWSEGs, innermost first, each for a run of tuple levels between inner
  * arrows on the path from the right side down to the leaf. A segment holds its
- * gate: the outermost inner arrow between that segment's tuple levels and the
- * leaf, or TK_NONE when no inner arrow lies between them. After the gate comes
- * either a TK_VIEWSIBS or a TK_VIEWFORCED. A TK_VIEWSIBS lists the sibling
- * elements of the segment's tuple levels that can be non-sendable, in source
- * order. A TK_VIEWFORCED means that one of them is non-sendable at every
- * instantiation.
+ * gate: the leaf adapted through the inner arrows between it and that segment's
+ * tuple levels, or TK_NONE when no inner arrow lies between them. After the
+ * gate comes either a TK_VIEWSIBS or a TK_VIEWFORCED. A TK_VIEWSIBS lists the
+ * types in the other elements of the segment's tuple levels that can be
+ * non-sendable, once each. A nested tuple, a union or an alias there is listed
+ * as its parts. The order has no meaning. A TK_VIEWFORCED means that one of
+ * them is non-sendable at every instantiation.
  */
 ast_t* ast_arrow_view_ctx(ast_t* arrow);
+
+/**
+ * Whether `view_ctx`, a TK_VIEWCTX, has no leaf and no siblings. An arrow never
+ * holds an empty context.
+ */
+bool ast_view_ctx_is_empty(ast_t* view_ctx);
 
 /**
  * Attach `view_ctx`, an unattached TK_VIEWCTX, as the last child of `arrow`,

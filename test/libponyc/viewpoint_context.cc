@@ -19,6 +19,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
@@ -350,18 +351,16 @@ TEST_F(ViewpointContextTest, PrintOmitsContext)
 struct visit_rec_t
 {
   std::vector<ast_t*> types;
-  std::vector<bool> leaves;
 
   // When not NULL, the visitor replaces this type with a copy of `with`.
   ast_t* from;
   ast_t* with;
 };
 
-static void record_visit(ast_t** typep, bool is_leaf, void* env)
+static void record_visit(ast_t** typep, void* env)
 {
   visit_rec_t* r = (visit_rec_t*)env;
   r->types.push_back(*typep);
-  r->leaves.push_back(is_leaf);
 
   if((r->from != NULL) && (*typep == r->from))
     ast_replace(typep, ast_dup(r->with));
@@ -391,16 +390,15 @@ TEST_F(ViewpointContextTest, EachTypeVisitsSlots)
     {{type_of("t"), {type_of("b"), type_of("s")}, false},
      {arr, {}, true}}));
 
-  visit_rec_t rec = {{}, {}, NULL, NULL};
+  visit_rec_t rec = {{}, NULL, NULL};
   viewpoint_ctx_each_type(full, record_visit, &rec);
 
   std::vector<ast_t*> expect = {ctx_leaf(full), ctx_gate(full, 0),
     ctx_sib(full, 0, 0), ctx_sib(full, 0, 1), ctx_gate(full, 1)};
   ASSERT_EQ(expect, rec.types);
-  ASSERT_EQ(std::vector<bool>({true, false, false, false, false}), rec.leaves);
 
   // A visitor can replace a type, and the walk goes on after it.
-  visit_rec_t replace = {{}, {}, ctx_sib(full, 0, 0), type_of("s")};
+  visit_rec_t replace = {{}, ctx_sib(full, 0, 0), type_of("s")};
   viewpoint_ctx_each_type(full, record_visit, &replace);
   ASSERT_EQ(5, replace.types.size());
   ASSERT_TRUE(type_same_tree(type_of("s"), ctx_sib(full, 0, 0)));
@@ -408,14 +406,14 @@ TEST_F(ViewpointContextTest, EachTypeVisitsSlots)
 
   // Replacing the gate, then the leaf, doesn't stop the walk over the types
   // after it.
-  visit_rec_t gate_rep = {{}, {}, ctx_gate(full, 0), type_of("b")};
+  visit_rec_t gate_rep = {{}, ctx_gate(full, 0), type_of("b")};
   viewpoint_ctx_each_type(full, record_visit, &gate_rep);
   ASSERT_EQ(5, gate_rep.types.size());
   ASSERT_TRUE(type_same_tree(type_of("b"), ctx_gate(full, 0)));
   ASSERT_EQ(ctx_sib(full, 0, 0), gate_rep.types[2]);
   ASSERT_EQ(ctx_sib(full, 0, 1), gate_rep.types[3]);
 
-  visit_rec_t leaf_rep = {{}, {}, ctx_leaf(full), type_of("b")};
+  visit_rec_t leaf_rep = {{}, ctx_leaf(full), type_of("b")};
   viewpoint_ctx_each_type(full, record_visit, &leaf_rep);
   ASSERT_EQ(5, leaf_rep.types.size());
   ASSERT_TRUE(type_same_tree(type_of("b"), ctx_leaf(full)));
@@ -428,15 +426,14 @@ TEST_F(ViewpointContextTest, EachTypeVisitsSlots)
     {{NULL, {type_of("b")}, false},
      {type_of("t"), {}, true}}));
 
-  visit_rec_t rec2 = {{}, {}, NULL, NULL};
+  visit_rec_t rec2 = {{}, NULL, NULL};
   viewpoint_ctx_each_type(sparse, record_visit, &rec2);
 
   expect = {ctx_sib(sparse, 0, 0), ctx_gate(sparse, 1)};
   ASSERT_EQ(expect, rec2.types);
-  ASSERT_EQ(std::vector<bool>({false, false}), rec2.leaves);
 
   // An arrow without a view context gives no call.
-  visit_rec_t none = {{}, {}, NULL, NULL};
+  visit_rec_t none = {{}, NULL, NULL};
   viewpoint_ctx_each_type(arr, record_visit, &none);
   ASSERT_EQ(0, none.types.size());
 
@@ -458,6 +455,9 @@ struct ctx_case_t
   ctx_spec_t first;
   ctx_spec_t second;
   bool equal;
+
+  // They are equal but don't list the same siblings in the same order.
+  bool reordered = false;
 };
 
 static ast_t* arrow_with(ast_t* arrow, const ctx_spec_t& spec)
@@ -488,7 +488,11 @@ static std::vector<ctx_case_t> ctx_cases(ast_t* a, ast_t* b, ast_t* s, ast_t* t)
     {"different gate", base, {true, a, {{s, {b}, false}}}, false},
     {"different sibling", base, {true, a, {{t, {s}, false}}}, false},
     {"sibling order", {true, a, {{t, {b, s}, false}}},
-      {true, a, {{t, {s, b}, false}}}, false},
+      {true, a, {{t, {s, b}, false}}}, true, true},
+    {"repeated sibling", {true, a, {{t, {b, s}, false}}},
+      {true, a, {{t, {s, b, b}, false}}}, true, true},
+    {"one more sibling", {true, a, {{t, {b, s}, false}}},
+      {true, a, {{t, {s, b, t}, false}}}, false},
     {"forced vs list", {true, a, {{t, {}, true}}}, base, false},
     {"sibling count", base, {true, a, {{t, {b, s}, false}}}, false},
     {"segment count", base, {true, a, {{t, {b}, false}, {t, {}, true}}}, false},
@@ -508,6 +512,12 @@ struct same_rec_t
   ast_t* fail;
 };
 
+static bool type_same_env(ast_t* a, ast_t* b, void* env)
+{
+  (void)env;
+  return type_same_tree(a, b);
+}
+
 static bool record_same(ast_t* a, ast_t* b, void* env)
 {
   same_rec_t* r = (same_rec_t*)env;
@@ -519,9 +529,8 @@ static bool record_same(ast_t* a, ast_t* b, void* env)
   return type_same_tree(a, b);
 }
 
-static void collect_visit(ast_t** typep, bool is_leaf, void* env)
+static void collect_visit(ast_t** typep, void* env)
 {
-  (void)is_leaf;
   ((std::vector<ast_t*>*)env)->push_back(*typep);
 }
 
@@ -534,7 +543,7 @@ static std::vector<ast_t*> ctx_types(ast_t* arrow)
 }
 
 // Two arrows have the same marks only when their view contexts have the same
-// leaf, gates and siblings, in the same order and of the same kinds.
+// leaf, the same gates in the same order, and the same siblings in any order.
 TEST_F(ViewpointContextTest, SameMarksComparesContexts)
 {
   const char* src =
@@ -560,10 +569,12 @@ TEST_F(ViewpointContextTest, SameMarksComparesContexts)
     same_rec_t rec = {{}, NULL};
     EXPECT_EQ(c.equal, viewpoint_arrow_same_marks(x, y, record_same, &rec))
       << c.name;
+    EXPECT_EQ(c.equal, viewpoint_arrow_same_marks(y, x, type_same_env, NULL))
+      << c.name;
 
-    // `same` is called once on each pair of types the two contexts hold, in any
-    // order.
-    if(c.equal)
+    // `same` is called once on each pair of types when the two contexts hold
+    // them in one order.
+    if(c.equal && !c.reordered)
     {
       std::vector<ast_t*> xs = ctx_types(x);
       std::vector<ast_t*> ys = ctx_types(y);
@@ -724,7 +735,10 @@ TEST_F(ViewpointContextTest, CacheKeyCoversContext)
 
     subtype_cache_clear();
     subtype_cache_insert(x, x, 0, true, CACHE_UNCONDITIONAL);
-    EXPECT_EQ(c.equal, subtype_cache_lookup(y, y, 0, &out)) << c.name;
+
+    // The key lists siblings in order. Another order only misses.
+    EXPECT_EQ(c.equal && !c.reordered, subtype_cache_lookup(y, y, 0, &out))
+      << c.name;
 
     ast_free_unattached(y);
     ast_free_unattached(x);
@@ -877,184 +891,165 @@ TEST_F(ViewpointContextTest, ReifyDeferredSubstitutesContext)
   ast_free_unattached(ref_node);
 }
 
-// Reifying an arrow that stays an arrow keeps its view context.
-TEST_F(ViewpointContextTest, ReifyRebuildKeepsContext)
+// Reifying an arrow works out its downgrade again from its view context. A
+// sibling that becomes non-sendable is recorded as TK_VIEWFORCED. One that
+// becomes sendable is removed, and so is a segment that is then empty. An arrow
+// whose left side can't be iso^ or trn^ never downgrades, so it keeps no
+// context.
+TEST_F(ViewpointContextTest, ReifyRebuildsContext)
 {
   const char* src =
     "class G[A: Any #any, B: Any #any]\n"
-    "  fun g(ga: A, gb: B, gtb: this->B, gbb: box->B) => None\n"
+    "  fun g[T: G[A, B] iso](ga: A, gb: B, gt: T^->B, gtb: this->B) => None\n"
 
     "primitive P\n"
-    "  fun f(gu: G[U8, String ref], gv: G[U8, (String ref | None)]) => None";
+    "  fun f[C: Any #any](gu: G[U8, C], gr: G[String ref, C], gc: G[C, C]) =>\n"
+    "    None";
 
   TEST_COMPILE(src);
 
-  ast_t* gtb = type_of("gtb");
-  ASSERT_ID(TK_ARROW, gtb);
-  ast_t* gbb = type_of("gbb");
-  ASSERT_ID(TK_ARROW, gbb);
-  ast_t* gb = type_of("gb");
-  ast_t* ref_node = ast_from(gb, TK_REF);
-  ast_t* gate = make_raw_arrow(ref_node, gb);
-  ast_t* ctx = build_ctx(gtb, type_of("ga"), {{gate, {gb}, false}});
-
-  ast_t* copy = ast_dup(gtb);
+  ast_t* gt = type_of("gt");
+  ASSERT_ID(TK_ARROW, gt);
+  ast_t* ctx = build_ctx(gt, NULL, {{NULL, {type_of("ga")}, false}});
+  ast_t* copy = ast_dup(gt);
   ast_arrow_set_view_ctx(copy, ast_dup(ctx));
-
   ast_t* typeparams = ast_childidx(lookup_type("G"), 1);
-  ast_t* typeargs = ast_childidx(type_of("gu"), 2);
-  ast_t* r = reify(copy, typeparams, typeargs, &opt, true);
 
+  ast_t* u = reify(copy, typeparams, ast_childidx(type_of("gu"), 2), &opt,
+    true);
+  ASSERT_ID(TK_ARROW, u);
+  ASSERT_EQ((void*)NULL, ast_arrow_view_ctx(u));
+
+  ast_t* r = reify(copy, typeparams, ast_childidx(type_of("gr"), 2), &opt,
+    true);
   ASSERT_ID(TK_ARROW, r);
   ASSERT_NE((void*)NULL, ast_arrow_view_ctx(r));
-  ASSERT_ID(TK_NOMINAL, ctx_leaf(r));
-  ASSERT_STREQ("U8", ast_name(ast_childidx(ctx_leaf(r), 1)));
+  ASSERT_ID(TK_VIEWFORCED, ast_childidx(ast_childidx(ast_arrow_view_ctx(r), 1),
+    1));
 
-  // `box->String ref` reduces to a nominal type, which gets no view context.
-  ast_t* box_copy = ast_dup(gbb);
-  ast_arrow_set_view_ctx(box_copy, ast_dup(ctx));
-  ast_t* plain = reify(gbb, typeparams, typeargs, &opt, true);
-  ast_t* r_box = reify(box_copy, typeparams, typeargs, &opt, true);
+  ast_t* c = reify(copy, typeparams, ast_childidx(type_of("gc"), 2), &opt,
+    true);
+  ASSERT_ID(TK_ARROW, c);
+  ASSERT_NE((void*)NULL, ast_arrow_view_ctx(c));
+  ASSERT_ID(TK_TYPEPARAMREF, ctx_sib(c, 0, 0));
+  ASSERT_STREQ("C", ast_name(ast_child(ctx_sib(c, 0, 0))));
 
-  ASSERT_ID(TK_NOMINAL, plain);
-  ASSERT_ID(TK_NOMINAL, r_box);
-  ASSERT_EQ(ast_childcount(plain), ast_childcount(r_box));
+  ast_t* this_copy = ast_dup(type_of("gtb"));
+  ASSERT_ID(TK_ARROW, this_copy);
+  ast_arrow_set_view_ctx(this_copy, ast_dup(ctx));
+  ast_t* r_this = reify(this_copy, typeparams,
+    ast_childidx(type_of("gr"), 2), &opt, true);
+  ASSERT_ID(TK_ARROW, r_this);
+  ASSERT_EQ((void*)NULL, ast_arrow_view_ctx(r_this));
 
-  for(ast_t* c = ast_child(r_box); c != NULL; c = ast_sibling(c))
-    ASSERT_NE(TK_VIEWCTX, ast_id(c));
-
-  // `this->(String ref | None)` gives a union with an arrow member. The union
-  // gets no view context, and neither does any member.
-  ast_t* union_args = ast_childidx(type_of("gv"), 2);
-  ast_t* r_union = reify(copy, typeparams, union_args, &opt, true);
-  ASSERT_ID(TK_UNIONTYPE, r_union);
-
-  size_t arrows = 0;
-
-  for(ast_t* m = ast_child(r_union); m != NULL; m = ast_sibling(m))
-  {
-    ASSERT_NE(TK_VIEWCTX, ast_id(m));
-
-    if(ast_id(m) == TK_ARROW)
-    {
-      arrows++;
-      ASSERT_EQ((void*)NULL, ast_arrow_view_ctx(m));
-    }
-  }
-
-  ASSERT_LT(0, arrows);
-
-  ast_free_unattached(r_union);
-  ast_free_unattached(r_box);
-  ast_free_unattached(plain);
-  ast_free_unattached(box_copy);
+  ast_free_unattached(r_this);
+  ast_free_unattached(this_copy);
+  ast_free_unattached(c);
   ast_free_unattached(r);
+  ast_free_unattached(u);
   ast_free_unattached(copy);
   ast_free_unattached(ctx);
-  ast_free_unattached(gate);
-  ast_free_unattached(ref_node);
 }
 
 // Splitting an arrow over a type parameter that appears only in its view
-// context gives one arrow for each capability, and each arrow's context has
-// that capability in every type it holds.
+// context gives one arrow for each capability, and each arrow's downgrade
+// follows from that capability.
 TEST_F(ViewpointContextTest, TypeParamSplitSubstitutesContext)
 {
   const char* src =
-    "class Holder[X: Any #any]\n"
-    "  var x: X\n"
-    "  new create(x': X) => x = consume x'\n"
+    "interface Named\n"
+    "  fun m()\n"
+
+    "class Origin\n"
+
+    "type View[O: Origin #any, X] is O^->X\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, b: B,\n"
-    "    t: T) => None";
+    "  fun f[T: Origin #read, A: Named #read, B: Any #any](\n"
+    "    arr: View[T->Origin trn, A], b: B)\n"
+    "  =>\n"
+    "    None";
 
   TEST_COMPILE(src);
 
-  ast_t* arr = type_of("arr");
+  ast_t* arr = typealias_unfold(type_of("arr"));
   ASSERT_ID(TK_ARROW, arr);
   ast_t* b = type_of("b");
-  ast_t* gate = make_raw_arrow(type_of("t"), b);
 
   ast_t* copy = ast_dup(arr);
-  ast_arrow_set_view_ctx(copy, build_ctx(arr, b, {{gate, {b}, false}}));
+  ast_arrow_set_view_ctx(copy, build_ctx(arr, NULL, {{NULL, {b}, false}}));
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES, viewpoint_arrow_downgrade(copy, &opt));
 
   ast_t* tuple = viewpoint_reifytypeparam(copy, b, &opt);
   ASSERT_ID(TK_TUPLETYPE, tuple);
   ASSERT_EQ(6, ast_childcount(tuple));
 
-  const token_id caps[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
+  // iso, trn, ref, val, box and tag, in this order.
+  const bool non_sendable[] = {false, true, true, false, true, false};
   ast_t* elem = ast_child(tuple);
 
-  for(token_id cap : caps)
+  for(bool downgrades : non_sendable)
   {
     ASSERT_ID(TK_ARROW, elem);
-    ASSERT_NE((void*)NULL, ast_arrow_view_ctx(elem));
-
-    ast_t* held[] = {ctx_leaf(elem), ast_childidx(ctx_gate(elem, 0), 1),
-      ctx_sib(elem, 0, 0)};
-
-    for(ast_t* type : held)
-    {
-      ASSERT_ID(TK_TYPEPARAMREF, type);
-      ASSERT_EQ(ast_data(b), ast_data(type));
-      ASSERT_EQ(cap, type_start_cap(type));
-    }
-
+    ASSERT_EQ(downgrades ? VIEWPOINT_DOWNGRADE_ALWAYS :
+      VIEWPOINT_DOWNGRADE_NEVER, viewpoint_arrow_downgrade(elem, &opt));
+    ASSERT_EQ(downgrades, ast_arrow_view_ctx(elem) != NULL);
     elem = ast_sibling(elem);
   }
 
   ast_free_unattached(tuple);
   ast_free_unattached(copy);
-  ast_free_unattached(gate);
+  ast_free_unattached(arr);
 }
 
-// Replacing `this` reaches every type in the view context, and leaves arrows
-// in the context unreduced. Each context type has a nominal right side, so a
-// reduced `ref->...` would not be an arrow.
-TEST_F(ViewpointContextTest, ReplaceThisKeepsContextArrowsRaw)
+// Replacing `this` reaches every type in the view context: a sibling viewed
+// through `this` is non-sendable for ref and box, and sendable for val.
+TEST_F(ViewpointContextTest, ReplaceThisReachesContext)
 {
   const char* src =
-    "class Holder[X: Any #any]\n"
-    "  var x: X\n"
-    "  new create(x': X) => x = consume x'\n"
+    "interface Named\n"
+    "  fun m()\n"
 
     "class G\n"
-    "  fun g(gts: this->String ref, gtb: this->String box) => None\n"
+    "  fun g(gts: this->String ref) => None\n"
+
+    "class Origin\n"
+
+    "type View[O: Origin #any, X] is O^->X\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #read, A: Any #any](arr: T->A) => None";
+    "  fun f[T: Origin #read, A: Named #read](\n"
+    "    arr: View[T->Origin trn, A]) => None";
 
   TEST_COMPILE(src);
 
-  ast_t* arr = type_of("arr");
+  ast_t* arr = typealias_unfold(type_of("arr"));
   ASSERT_ID(TK_ARROW, arr);
   ast_t* gts = type_of("gts");
-  ast_t* gtb = type_of("gtb");
   ASSERT_ID(TK_ARROW, gts);
-  ASSERT_ID(TK_ARROW, gtb);
 
   ast_t* copy = ast_dup(arr);
-  ast_arrow_set_view_ctx(copy, build_ctx(arr, gts, {{gtb, {gts}, false}}));
+  ast_arrow_set_view_ctx(copy, build_ctx(arr, NULL,
+    {{gts, {gts}, false}}));
 
-  ast_t* ref_node = ast_from(arr, TK_REF);
-  ast_t* r = viewpoint_replacethis(copy, ref_node, true, &opt);
+  const std::pair<token_id, viewpoint_downgrade_t> cases[] = {
+    {TK_REF, VIEWPOINT_DOWNGRADE_ALWAYS},
+    {TK_VAL, VIEWPOINT_DOWNGRADE_NEVER},
+    {TK_BOX, VIEWPOINT_DOWNGRADE_ALWAYS}
+  };
 
-  ASSERT_ID(TK_ARROW, r);
-  ASSERT_NE((void*)NULL, ast_arrow_view_ctx(r));
-
-  ast_t* held[] = {ctx_leaf(r), ctx_gate(r, 0), ctx_sib(r, 0, 0)};
-
-  for(ast_t* type : held)
+  for(auto& c : cases)
   {
-    ASSERT_ID(TK_ARROW, type);
-    ASSERT_ID(TK_REF, ast_child(type));
-    ASSERT_ID(TK_NOMINAL, ast_childidx(type, 1));
+    ast_t* with = ast_from(arr, c.first);
+    ast_t* r = viewpoint_replacethis(copy, with, true, &opt);
+    ASSERT_ID(TK_ARROW, r);
+    ASSERT_EQ(c.second, viewpoint_arrow_downgrade(r, &opt));
+    ast_free_unattached(r);
+    ast_free_unattached(with);
   }
 
-  ast_free_unattached(r);
-  ast_free_unattached(ref_node);
   ast_free_unattached(copy);
+  ast_free_unattached(arr);
 }
 
 // Inside an iftype's then branch, the narrowed type parameter replaces the
@@ -1113,10 +1108,10 @@ TEST_F(ViewpointContextTest, CurrentNarrowingReachesContext)
   ast_free_unattached(copy);
 }
 
-// Writing a type for use outside an iftype writes a view context's leaf as
-// the arrow's right side is written: as the narrowing's written type when the
-// arrow is at the top level of a value's type, and as the outer type parameter
-// inside a type argument. It writes the gates and siblings as type arguments.
+// Writing the type of a value for use outside an iftype decides the downgrade
+// where the narrowing holds if a supertype replaces the type at the right end,
+// so the written arrow has no view context then. Inside a type argument the
+// context stays, with the outer type parameter in it.
 TEST_F(ViewpointContextTest, WriteOutsideWritesContext)
 {
   const char* src =
@@ -1151,21 +1146,15 @@ TEST_F(ViewpointContextTest, WriteOutsideWritesContext)
   ASSERT_NE((void*)NULL, r);
   ASSERT_ID(TK_ARROW, r);
 
-  ast_t* leaf = ctx_leaf(r);
-  ASSERT_ID(TK_NOMINAL, leaf);
-  ASSERT_STREQ("String", ast_name(ast_childidx(leaf, 1)));
-  ASSERT_TRUE(ast_checkflag(leaf, AST_FLAG_SYNTHESIZED));
+  ASSERT_EQ((void*)NULL, ast_arrow_view_ctx(r));
+
+  ast_t* right = ast_childidx(r, 1);
+  ASSERT_ID(TK_NOMINAL, right);
+  ASSERT_STREQ("String", ast_name(ast_childidx(right, 1)));
+  ASSERT_TRUE(ast_checkflag(right, AST_FLAG_SYNTHESIZED));
 
   ast_t* outer = typeparam_parent((ast_t*)ast_data(n_type));
   ASSERT_EQ(ast_data(a), outer);
-
-  ast_t* held[] = {ast_childidx(ctx_gate(r, 0), 1), ctx_sib(r, 0, 0)};
-
-  for(ast_t* type : held)
-  {
-    ASSERT_ID(TK_TYPEPARAMREF, type);
-    ASSERT_EQ(outer, ast_data(type));
-  }
 
   // A new arrow with the same context, put in as the type argument of
   // `Holder`. Its left side is `box`, because writing `Holder[T->A]` outside
@@ -1317,14 +1306,19 @@ TEST_F(ViewpointContextTest, AliasUnfoldKeepsContext)
     "  var x: X\n"
     "  new create(x': X) => x = consume x'\n"
 
-    "type Opt[Y] is (Y | None)\n"
+    "type Opt[Y: Any #any*] is (Y | None)\n"
+
+    "interface Source[Z: Any #any*]\n"
+    "  fun box get(): Z\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #read, A: Any #any](o: Opt[T->A]) => None";
+    "  fun f[T: Holder[A] iso, A: Any #any](s: Source[Opt[T^->A]]) => None";
 
   TEST_COMPILE(src);
 
-  ast_t* o = type_of("o");
+  ast_t* s = type_of("s");
+  ASSERT_ID(TK_NOMINAL, s);
+  ast_t* o = ast_child(ast_childidx(s, 2));
   ASSERT_ID(TK_TYPEALIASREF, o);
 
   ast_t* copy = ast_dup(o);

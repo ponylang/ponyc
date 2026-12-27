@@ -60,6 +60,35 @@ static bool is_typeparam_compat_typeparam(ast_t* a, ast_t* b,
 // L = S | K
 // T = N k | A k | L->T
 
+typedef struct compat_env_t
+{
+  bool allow_ephemeral;
+  pass_opt_t* opt;
+
+  // What a single arrow is checked against. NULL for a pair of arrows.
+  ast_t* other;
+} compat_env_t;
+
+// Whether the lower bounds are compatible in `vcase`. The lower bound over all
+// cases isn't enough: the one of iso and val is iso^.
+static bool arrow_compat_in(ast_t* a, ast_t* b, const viewpoint_case_t* vcase,
+  void* env)
+{
+  compat_env_t* e = (compat_env_t*)env;
+  ast_t* a_lower = viewpoint_lower_in(a, vcase, e->opt);
+
+  if(a_lower == NULL)
+    return false;
+
+  ast_t* b_lower = (b != NULL) ? viewpoint_lower_in(b, vcase, e->opt) : NULL;
+  bool ok = ((b == NULL) || (b_lower != NULL)) &&
+    is_compat_type(a_lower, (b != NULL) ? b_lower : e->other,
+      e->allow_ephemeral, e->opt);
+  ast_free_unattached(a_lower);
+  ast_free_unattached(b_lower);
+  return ok;
+}
+
 static bool is_arrow_compat_nominal(ast_t* a, ast_t* b, bool allow_ephemeral,
   pass_opt_t* opt)
 {
@@ -94,17 +123,11 @@ static bool is_arrow_compat_nominal(ast_t* a, ast_t* b, bool allow_ephemeral,
 
   // No elements need reification.
   //
-  // lowerbound(T1->T2) ~ N k
+  // forall cases of T1->T2 . lowerbound(T1->T2) ~ N k
   // ---
   // T1->T2 ~ N k
-  ast_t* a_lower = viewpoint_lower(a, opt);
-
-  if(a_lower == NULL)
-    return false;
-
-  bool ok = is_compat_type(a_lower, b, allow_ephemeral, opt);
-  ast_free_unattached(a_lower);
-  return ok;
+  compat_env_t env = {allow_ephemeral, opt, b};
+  return viewpoint_every_case(a, NULL, arrow_compat_in, &env, opt);
 }
 
 static bool is_arrow_compat_typeparam(ast_t* a, ast_t* b, bool allow_ephemeral,
@@ -145,19 +168,20 @@ static bool is_arrow_compat_arrow(ast_t* a, ast_t* b, bool allow_ephemeral,
     return ok;
   }
 
-  // viewpoint_reifypair scans only a, so b may still need reification.
-  //
-  // lowerbound(T1->T2) ~ T3->T4
+  // viewpoint_reifypair scans only its first type.
+  if(viewpoint_reifypair(b, a, &r_b, &r_a, opt))
+  {
+    bool ok = is_compat_type(r_a, r_b, allow_ephemeral, opt);
+    ast_free_unattached(r_a);
+    ast_free_unattached(r_b);
+    return ok;
+  }
+
+  // forall cases . lowerbound(T1->T2) ~ lowerbound(T3->T4)
   // ---
   // T1->T2 ~ T3->T4
-  r_a = viewpoint_lower(a, opt);
-
-  if(r_a == NULL)
-    return false;
-
-  bool ok = is_compat_type(r_a, b, allow_ephemeral, opt);
-  ast_free_unattached(r_a);
-  return ok;
+  compat_env_t env = {allow_ephemeral, opt, NULL};
+  return viewpoint_every_case(a, b, arrow_compat_in, &env, opt);
 }
 
 static bool is_union_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,

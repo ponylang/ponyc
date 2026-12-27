@@ -12,6 +12,7 @@
 #include "../pass/refer.h"
 #include "../pass/sugar.h"
 #include "../pass/traits.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -3615,7 +3616,7 @@ static const char* sc_entry_display_name(sc_ctx_t* ctx, ast_t* def,
 
 // Adds an Info line at `witness`, a consume of `name` that reaches an error.
 static void sc_add_consume_info(errorframe_t* frame, ast_t* witness,
-  const char* name)
+  const char* name, pass_opt_t* opt)
 {
   if(witness == NULL)
     return;
@@ -3628,6 +3629,7 @@ static void sc_add_consume_info(errorframe_t* frame, ast_t* witness,
   {
     ast_error_frame(frame, witness,
       "'%s' is consumed automatically here because it is returned", name);
+    viewpoint_returned_note(frame, witness, name, ast_type(witness), opt);
   }
 }
 
@@ -3641,7 +3643,7 @@ static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
       errorframe_t frame = NULL;
       ast_error_frame(&frame, ast,
         "can't use a consumed 'this' in an expression");
-      sc_add_consume_info(&frame, state->this_consume.at, "this");
+      sc_add_consume_info(&frame, state->this_consume.at, "this", ctx->opt);
       errorframe_report(&frame, ctx->opt->check.errors);
     }
 
@@ -3698,7 +3700,7 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast,
       ast_error_frame(&frame, ast,
         "can't use a consumed local or field in an expression");
       sc_add_consume_info(&frame, sc_state_consumed_at(state, def, path),
-        sc_entry_display_name(ctx, def, path));
+        sc_entry_display_name(ctx, def, path), ctx->opt);
       errorframe_report(&frame, ctx->opt->check.errors);
     }
 
@@ -4461,7 +4463,7 @@ static void sc_report_consumed_at_loop_exit(sc_ctx_t* ctx, ast_t* site,
   errorframe_t frame = NULL;
   ast_error_frame(&frame, site,
     "identifier '%s' is consumed when the loop exits", name);
-  sc_add_consume_info(&frame, witness, name);
+  sc_add_consume_info(&frame, witness, name, ctx->opt);
   errorframe_report(&frame, ctx->opt->check.errors);
 }
 
@@ -4876,7 +4878,7 @@ static void sc_report_owner_exit(sc_ctx_t* ctx, sc_exit_kind_t kind,
 
   ast_error_frame(&frame, r->owner->assign, "the assignment to '%s' is here",
     name);
-  sc_add_consume_info(&frame, r->consume->at, name);
+  sc_add_consume_info(&frame, r->consume->at, name, ctx->opt);
 
   if(from != NULL)
     sc_add_exit_infos(&frame, from, kind, r, name);
@@ -5309,7 +5311,7 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
     if(in_callee && (r->error.at != code))
       sc_add_callee_info(&frame, &r->error, name);
 
-    sc_add_consume_info(&frame, r->consume->at, name);
+    sc_add_consume_info(&frame, r->consume->at, name, ctx->opt);
   }
 
   errorframe_report(&frame, ctx->opt->check.errors);

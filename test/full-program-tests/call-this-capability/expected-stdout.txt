@@ -1,0 +1,23 @@
+trn .>: same
+trn .: same
+iso .>: same
+union .>: same
+iso union .>: same
+intersection .>: same
+union .: same
+type parameter .>: same
+view .>: same
+view .: same
+tuple iso^ .: same
+tuple val .: same
+tuple iso^ .>: same
+tuple val .>: same
+infix: same
+pattern: same
+address: same
+provided .: same
+provided .>: same
+provided to a generic class .: same
+provided to a generic class .>: same
+provided view: same
+provided pattern: same

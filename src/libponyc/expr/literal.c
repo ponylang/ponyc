@@ -1,4 +1,5 @@
 #include "literal.h"
+#include "call.h"
 #include "postfix.h"
 #include "reference.h"
 #include "../ast/astbuild.h"
@@ -1051,6 +1052,9 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
         report_errors, narrow_iftype, sibling_fallback))
         return false;
 
+      // The call gets its type here without another check, so store what `this`
+      // is too.
+      set_this_type(opt, receiver, ast_type(ast_child(receiver)));
       ast_settype(literal_expr, ast_type(ast_child(receiver)));
       return true;
     }

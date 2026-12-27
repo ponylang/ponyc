@@ -1,0 +1,4 @@
+one is mutable
+a pair of refs gives nothing
+three is mutable
+four and four are the same: true

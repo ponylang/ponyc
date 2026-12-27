@@ -3299,6 +3299,42 @@ static ast_t* condition_super_for(ast_t* owner, const char* name,
   return NULL;
 }
 
+// Whether the condition that makes the narrowing `def` has a `!` on its
+// subject. An `iftype` compares capabilities exactly, so with `A <: B`, B has
+// the capability of A. With `A! <: B` it has the one of `A!`: A can be a trn
+// where B is a box.
+static bool subject_is_aliased(ast_t* def)
+{
+  ast_t* sub;
+  condition_super_for(typeparam_origin(def), ast_name(ast_child(def)), &sub);
+  return type_eph(sub) == TK_ALIASED;
+}
+
+// The capability of a reference to a value of capability `cap`.
+static token_id alias_cap(token_id cap)
+{
+  token_id eph = TK_ALIASED;
+  cap_aliasing(&cap, &eph);
+  return cap;
+}
+
+// Lists in `caps`, which has room for CAP_SPLIT_MAX, each capability that a
+// value of `ref`, a type parameter reference, can start from. Returns how many
+// there are.
+static int start_caps(ast_t* ref, token_id* caps, pass_opt_t* opt)
+{
+  ast_t* plain = ast_dup(ref);
+  type_clear_changes(plain);
+  type_set_eph(plain, TK_NONE);
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  bool listed = viewpoint_possible_caps(plain, caps, ephs, &count, opt);
+  pony_assert(listed);
+  (void)listed;
+  ast_free_unattached(plain);
+  return count;
+}
+
 // Whether a value of `ref` is only known to be a `B!`, not a `B`, when a
 // condition with this `subject` has a type parameter `B` as its supertype.
 // `iftype A^ <: B` says that an `A^` is a `B`. That's true for A = C iso and
@@ -3306,7 +3342,9 @@ static ast_t* condition_super_for(ast_t* owner, const char* name,
 // is a `B!`. It is a `B!` for every `B` that meets the condition: B = C val
 // would be an exception, because a C iso^ is a subtype of C val, but a
 // condition doesn't accept a C iso^ as a C val.
-static bool super_is_aliased_for(ast_t* subject, ast_t* ref)
+// With `in_val_view`, the value is what a `val` views. `val->A` and `val->A^`
+// are the same type, so each `val->A` is a `val->B`.
+static bool super_is_aliased_for(ast_t* subject, ast_t* ref, bool in_val_view)
 {
   if(eph_map_from_series(subject).on_none != TK_EPHEMERAL)
     return false;
@@ -3314,7 +3352,13 @@ static bool super_is_aliased_for(ast_t* subject, ast_t* ref)
   // If the `!` and `^` changes that `ref` starts with give the same for an `A`
   // and an `A^`, as in `A^` itself, the value is a `B` with those changes.
   eph_map_t changes = eph_map_from_series(ref);
-  return changes.on_eph != changes.on_none;
+
+  if(changes.on_eph == changes.on_none)
+    return false;
+
+  // `val->A!` isn't the same as `val->A^!`: for a C iso, they are a C tag and a
+  // C val.
+  return !in_val_view || (changes.on_none == TK_ALIASED);
 }
 
 // The concrete capability a value of a narrowing has, given the narrowing's
@@ -3382,14 +3426,92 @@ static bool constraints_hold(ast_t* type, pass_opt_t* opt)
   return true;
 }
 
+// `type`, a reference to a type parameter or an arrow with one at its right
+// end, for a type argument that has the capability `cap`. An `Any` takes the
+// place of the type argument, because only the capability matters to the
+// caller. A downgrade still depends on the type parameter.
+static ast_t* with_end_cap(ast_t* type, token_id cap, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_ARROW)
+  {
+    ast_t* bound = with_end_cap(ast_childidx(type, 1), cap, opt);
+
+    if(bound == NULL)
+      return NULL;
+
+    ast_t* result = viewpoint_rebuild_with_bound(type, bound, opt);
+    ast_free_unattached(bound);
+    return result;
+  }
+
+  ast_t* any = type_builtin(opt, type, "Any");
+  ast_t* arg = set_start_cap_and_ephemeral(any, cap, TK_NONE);
+  ast_free_unattached(any);
+  ast_t* result = reify_typeparamref_typearg(type, arg, opt);
+
+  if(result != arg)
+    ast_free_unattached(arg);
+
+  return result;
+}
+
+// `original` and `settled` have the same narrowing at the right end. The
+// iftype's condition compares it, with a `!`, to another type parameter.
+// Returns whether each value of `original` still fits `settled` when that other
+// type parameter replaces the narrowing in `settled`. A view doesn't keep the
+// order of capabilities: a value seen through an iso^ and then aliased is a tag
+// if it was a trn, and a val if it was a box.
+static bool fits_alias_at_end(ast_t* original, ast_t* settled, pass_opt_t* opt)
+{
+  token_id starts[CAP_SPLIT_MAX];
+  int n = start_caps(viewpoint_right_end(original), starts, opt);
+  bool ok = true;
+
+  for(int i = 0; ok && (i < n); i++)
+  {
+    ast_t* from = with_end_cap(original, starts[i], opt);
+    ast_t* to = with_end_cap(settled, alias_cap(starts[i]), opt);
+    ok = (from != NULL) && (to != NULL) && is_subtype(from, to, NULL, opt);
+    ast_free_unattached(from);
+    ast_free_unattached(to);
+  }
+
+  return ok;
+}
+
+// `type` with the one capability that covers each one that a value of `ref` can
+// have, or tag if they can't be listed.
+static ast_t* with_fixed_cap(ast_t* type, ast_t* ref, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  token_id cap = TK_TAG;
+  token_id eph = TK_NONE;
+
+  if(viewpoint_possible_caps(ref, caps, ephs, &count, opt) && (count > 0))
+  {
+    cap = caps[0];
+    eph = ephs[0];
+
+    for(int i = 1; i < count; i++)
+      cap_lub(&cap, &eph, caps[i], ephs[i]);
+  }
+
+  return convert_cap_and_ephemeral(type, cap, eph, CAPENTRY_NEED, ref);
+}
+
 // `type`, which is not a union, an intersection or a type alias, written for a
 // value of `ref`, a reference to a type parameter that an iftype narrows. A
 // type parameter is written as reification writes it for `ref`: it keeps its
-// own start capability and gets `ref`'s recorded capability changes and `!`
-// or `^`. A nominal type gets `ref`'s capability, a set made concrete, and
-// `ref`'s ephemerality.
+// own start capability and gets `ref`'s recorded capability changes and `!` or
+// `^`. If the result isn't a supertype of `ref` for some start capability, it
+// gets one fixed capability instead (with_fixed_cap). A nominal type gets
+// `ref`'s capability, a set made concrete, and `ref`'s ephemerality.
 static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref, pass_opt_t* opt)
 {
+  pony_assert(ast_id(ref) == TK_TYPEPARAMREF);
+
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
@@ -3400,6 +3522,15 @@ static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref, pass_opt_t* opt)
       // every member of the type argument, and a union type argument can have
       // members of other capabilities.
       ast_t* arg = ast_dup(type);
+
+      if(!cap_series_empty(ref) && subject_is_aliased((ast_t*)ast_data(ref)) &&
+        !fits_alias_at_end(ref, ref, opt))
+      {
+        ast_t* fixed = with_fixed_cap(arg, ref, opt);
+        ast_free_unattached(arg);
+        return fixed;
+      }
+
       ast_t* r = reify_typeparamref_typearg(ref, arg, opt);
 
       if(r != arg)
@@ -3808,9 +3939,10 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
 // for the narrowing, with the iftype's own narrowings replaced by their
 // parents, written by write_narrowed_value. NULL if the condition doesn't name
 // the type parameter, if the supertype breaks a constraint once the narrowings
-// are replaced, or if it has no valid type to write.
+// are replaced, or if it has no valid type to write. `in_val_view` is as for
+// super_is_aliased_for.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
-  pass_opt_t* opt)
+  bool in_val_view, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(ref);
 
@@ -3831,7 +3963,7 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
 
   pony_assert(ast_id(ast_childidx(ref, 1)) != TK_NONE);
   ast_t* typed = write_narrowed_value(super, ref,
-    super_is_aliased_for(subject, ref), opt);
+    super_is_aliased_for(subject, ref, in_val_view), opt);
   ast_free_unattached(super);
   return typed;
 }
@@ -3899,22 +4031,20 @@ typedef struct write_ctx_t
   bool provide;
   pass_opt_t* opt;
   bool ok;
+
+  // Leave the left side and the view context of an arrow as they are.
+  bool keep_views;
+
+  // The type is what a `val` views (see super_is_aliased_for).
+  bool in_val_view;
 } write_ctx_t;
 
 static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top);
 
-typedef struct write_env_t
+// Nothing in a view context is the type of a value.
+static void write_ctx_type(ast_t** typep, void* env)
 {
-  write_ctx_t* ctx;
-  bool top;
-} write_env_t;
-
-// The leaf of a view context is at the top level of a value's type when the
-// arrow's right side is. The gates and siblings never are.
-static void write_ctx_type(ast_t** typep, bool is_leaf, void* env)
-{
-  write_env_t* e = (write_env_t*)env;
-  write_outside(typep, e->ctx, is_leaf && e->top);
+  write_outside(typep, (write_ctx_t*)env, false);
 }
 
 static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
@@ -3952,6 +4082,290 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
     typeargs_meet(ast_childidx(def, 1), typeargs, ctx->opt);
 }
 
+// write_outside for an arrow whose downgrade stays as it is.
+static void write_arrow(ast_t** astp, write_ctx_t* ctx, bool top)
+{
+  ast_t* ast = *astp;
+  ast_t* left = ast_child(ast);
+  ast_t* right = ast_sibling(left);
+
+  // The value's type depends on its left side, and on the types in its view
+  // context, only through their capabilities. So a type argument in one that
+  // breaks a constraint outside the branch does no harm.
+  if(!ctx->keep_views)
+  {
+    bool ok = ctx->ok;
+    write_outside(&left, ctx, false);
+    viewpoint_ctx_each_type(ast, write_ctx_type, ctx);
+    ctx->ok = ok;
+  }
+
+  bool in_val_view = ctx->in_val_view;
+  ctx->in_val_view = ast_id(left) == TK_VAL;
+
+  // write_leaving_arrow settles an arrow together with each arrow at its right,
+  // so don't pass one of those to write_outside, which would settle it again.
+  if(ast_id(right) == TK_ARROW)
+    write_arrow(&right, ctx, top);
+  else
+    write_outside(&right, ctx, top);
+
+  ctx->in_val_view = in_val_view;
+
+  // The result is marked synthesized when its right side is.
+  bool synthesized = ast_checkflag(right, AST_FLAG_SYNTHESIZED);
+
+  // The flatten pass applies an arrow over a union or an intersection to each
+  // member. Writing a narrowing as its supertype can make the right side one,
+  // so do the same here.
+  if((ast_id(right) == TK_UNIONTYPE) || (ast_id(right) == TK_ISECTTYPE))
+  {
+    ast_t* viewed = viewpoint_reduce(ast, left, viewpoint_in_typeargs(ast),
+      ctx->opt);
+
+    if(viewed == NULL)
+    {
+      ctx->ok = false;
+      return;
+    }
+
+    if(synthesized)
+      ast_setflag_tree(viewed, AST_FLAG_SYNTHESIZED);
+
+    ast_replace(astp, viewed);
+    return;
+  }
+
+  if(synthesized)
+    ast_setflag(ast, AST_FLAG_SYNTHESIZED);
+}
+
+// Whether write_outside writes a supertype in place of the type at the right
+// end of `arrow`: it's a narrowing, and its parent doesn't replace it.
+static bool end_gets_supertype(ast_t* arrow, write_ctx_t* ctx)
+{
+  ast_t* end = viewpoint_right_end(arrow);
+
+  if((ast_id(end) != TK_TYPEPARAMREF) ||
+    !typeparam_narrowed_by((ast_t*)ast_data(end), ctx->owner))
+    return false;
+
+  ast_t* written = narrowing_written_type(end, ctx->owner, false, ctx->opt);
+  bool super = written != NULL;
+  ast_free_unattached(written);
+  return super;
+}
+
+static void write_settled(ast_t** astp, write_ctx_t* ctx)
+{
+  if(ast_id(*astp) == TK_ARROW)
+    write_arrow(astp, ctx, true);
+  else
+    write_outside(astp, ctx, true);
+}
+
+// Whether each value of `original`, an arrow that names a narrowing, has the
+// type that `settled` is written as outside the branch. `supertype` says
+// whether a supertype replaces the type at the right end.
+static bool fits_when_written(ast_t* original, ast_t* settled, bool supertype,
+  write_ctx_t* ctx)
+{
+  // Everything else is written as the type parameter that it narrows, which
+  // has the same type argument.
+  if(!supertype)
+    return is_subtype(original, settled, NULL, ctx->opt);
+
+  // Only the right end is written here. A view keeps its capability.
+  write_ctx_t inside = *ctx;
+  inside.keep_views = true;
+  inside.ok = true;
+  ast_t* written = ast_dup(settled);
+  write_settled(&written, &inside);
+  bool fits;
+
+  // When there is nothing to write, `written` can be left partly written.
+  if(!inside.ok)
+    fits = false;
+  else if(ast_id(viewpoint_right_end(written)) != TK_TYPEPARAMREF)
+    fits = is_subtype(original, written, NULL, ctx->opt);
+  else if(subject_is_aliased((ast_t*)ast_data(viewpoint_right_end(original))))
+    fits = fits_alias_at_end(original, settled, ctx->opt);
+  else
+    fits = is_subtype(original, settled, NULL, ctx->opt);
+
+  ast_free_unattached(written);
+  return fits;
+}
+
+// Replaces each narrowing of the iftype `owner` that is in the left side of an
+// arrow in `type`. An `Any` with the capability that the narrowing has in the
+// branch takes its place, because only the capability of a left side matters.
+// `view` says whether `type` is itself in the left side of an arrow.
+static void fix_views(ast_t* type, bool view, write_ctx_t* ctx)
+{
+  if(ast_id(type) == TK_ARROW)
+  {
+    fix_views(ast_child(type), true, ctx);
+    fix_views(ast_childidx(type, 1), view, ctx);
+    ast_arrow_mark_provenance(type);
+    return;
+  }
+
+  if(!view || (ast_id(type) != TK_TYPEPARAMREF) ||
+    !typeparam_narrowed_by((ast_t*)ast_data(type), ctx->owner))
+    return;
+
+  ast_t* any = type_builtin(ctx->opt, type, "Any");
+  ast_t* fixed = with_fixed_cap(any, type, ctx->opt);
+
+  if(fixed != any)
+    ast_free_unattached(any);
+
+  ast_replace(&type, fixed);
+}
+
+// Whether a value of `type` can be read: each arrow in it, outside type
+// arguments, has an upper bound.
+static bool can_be_read(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!can_be_read(c, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_ARROW:
+    {
+      ast_t* upper = viewpoint_upper(type, opt);
+      bool ok = upper != NULL;
+      ast_free_unattached(upper);
+      return ok;
+    }
+
+    default: {}
+  }
+
+  return true;
+}
+
+// The type outside the branch of a value of `original`, an arrow that names a
+// narrowing, or NULL if there is none. The caller owns the result. An
+// ephemeral downgrade depends on how many non-sendable values the narrowed type
+// parameter has, and a supertype doesn't say that: `Any ref` is one, but a
+// tuple of two fits it. So the downgrade is decided where the narrowing holds
+// if a supertype replaces the narrowing at the right end. Anywhere else, a
+// narrowing is written as the type parameter that it narrows, which has the
+// same type argument, so the downgrade can still vary. It stays open only if
+// the right end is a type parameter, because the value can then fit another
+// viewpoint that varies in the same way. For any other type, the value is
+// written as a `val`, which covers both answers.
+//
+// The settled arrow isn't always a supertype once an alias or an outer
+// viewpoint applies. A supertype can also have a greater capability: `#read` is
+// written as `box`, and for a ref, `(iso^->A)!` is a tag, and `(iso^->box)!` is
+// a val. `box->T`, for the type T at the right end, often covers each value
+// then, and unlike the upper bound in the branch, it still depends on T.
+static ast_t* leaving_type(ast_t* original, write_ctx_t* ctx)
+{
+  bool supertype = end_gets_supertype(original, ctx);
+  bool open = !supertype &&
+    (ast_id(viewpoint_right_end(original)) == TK_TYPEPARAMREF);
+  bool changed;
+  ast_t* type = viewpoint_settle(original, open, &changed, ctx->opt);
+
+  if((type != NULL) && (supertype || changed) &&
+    !fits_when_written(original, type, supertype, ctx))
+  {
+    ast_t* wider = NULL;
+    ast_t* target = viewpoint_arrow_target(original);
+
+    if(target != NULL)
+    {
+      ast_t* box = ast_from(original, TK_BOX);
+      wider = viewpoint_type(box, target, ctx->opt);
+      ast_free_unattached(box);
+    }
+
+    if((wider != NULL) && !fits_when_written(original, wider, supertype, ctx))
+    {
+      ast_free_unattached(wider);
+      wider = NULL;
+    }
+
+    if(wider == NULL)
+      wider = viewpoint_upper(original, ctx->opt);
+
+    // An arrow that can't be read has no upper bound. It isn't a subtype of any
+    // type, and neither is what it's written as with the same views.
+    if((wider != NULL) || changed)
+    {
+      ast_free_unattached(type);
+      type = wider;
+    }
+  }
+
+  if(type != NULL)
+    write_settled(&type, ctx);
+
+  return type;
+}
+
+// Writes the arrow at `astp`, the type of a value that leaves the branch.
+static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
+{
+  if(!names_narrowing_of(*astp, ctx->owner))
+    return;
+
+  ast_t* original = ast_dup(*astp);
+  write_ctx_t attempt = *ctx;
+  attempt.ok = true;
+  ast_t* type = leaving_type(original, &attempt);
+
+  // Outside, a view by a type parameter can be one that nothing can be read
+  // through: T is an iso in the branch and can be a tag outside. The value then
+  // leaves with the capability that the view has in the branch.
+  if((type != NULL) && !(attempt.ok && can_be_read(type, ctx->opt)) &&
+    can_be_read(original, ctx->opt))
+  {
+    ast_free_unattached(type);
+    attempt.ok = true;
+    ast_t* fixed = ast_dup(original);
+    fix_views(fixed, false, &attempt);
+
+    // A view that can have more than one capability gets their least upper
+    // bound. An outer view and a `!` don't keep the order of capabilities, so
+    // that can give a type that isn't a supertype: for a ref, `(iso^->T)!` is a
+    // tag, and `(iso^->box)!` is a val.
+    if(is_subtype(original, fixed, NULL, ctx->opt))
+    {
+      type = leaving_type(fixed, &attempt);
+    } else {
+      type = viewpoint_upper(original, ctx->opt);
+      write_settled(&type, &attempt);
+    }
+
+    ast_free_unattached(fixed);
+  }
+
+  ast_free_unattached(original);
+
+  if((type == NULL) || !attempt.ok)
+  {
+    ast_free_unattached(type);
+    ctx->ok = false;
+    return;
+  }
+
+  ast_replace(astp, type);
+}
+
 // Writes the type at `astp` for use outside the then branch of the iftype
 // `ctx->owner`. `top` says whether the type is at the top level of a value's
 // type. Sets `ctx->ok` to false if a type the rewrite produces breaks a
@@ -3968,7 +4382,8 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
         return;
 
       ast_t* written = top ?
-        narrowing_written_type(ast, ctx->owner, ctx->opt) : NULL;
+        narrowing_written_type(ast, ctx->owner, ctx->in_val_view, ctx->opt) :
+        NULL;
 
       if(written != NULL)
       {
@@ -3991,44 +4406,12 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       return;
 
     case TK_ARROW:
-    {
-      ast_t* left = ast_child(ast);
-      ast_t* right = ast_sibling(left);
-      write_outside(&left, ctx, false);
-      write_outside(&right, ctx, top);
-
-      write_env_t env = {ctx, top};
-      viewpoint_ctx_each_type(ast, write_ctx_type, &env);
-
-      // The result is marked synthesized when its right side is.
-      bool synthesized = ast_checkflag(right, AST_FLAG_SYNTHESIZED);
-
-      // The flatten pass applies an arrow over a union or an intersection to
-      // each member. Writing a narrowing as its supertype can make the right
-      // side one, so do the same here.
-      if((ast_id(right) == TK_UNIONTYPE) || (ast_id(right) == TK_ISECTTYPE))
-      {
-        ast_t* viewed = viewpoint_reduce(ast, left, viewpoint_in_typeargs(ast),
-          ctx->opt);
-
-        if(viewed == NULL)
-        {
-          ctx->ok = false;
-          return;
-        }
-
-        if(synthesized)
-          ast_setflag_tree(viewed, AST_FLAG_SYNTHESIZED);
-
-        ast_replace(astp, viewed);
-        return;
-      }
-
-      if(synthesized)
-        ast_setflag(ast, AST_FLAG_SYNTHESIZED);
+      if(top)
+        write_leaving_arrow(astp, ctx);
+      else
+        write_arrow(astp, ctx, false);
 
       return;
-    }
 
     case TK_TYPEALIASREF:
     {
@@ -4112,7 +4495,7 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
 static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
   pass_opt_t* opt)
 {
-  write_ctx_t ctx = {owner, provide, opt, true};
+  write_ctx_t ctx = {owner, provide, opt, true, false, false};
   ast_t* r = ast_dup(type);
   write_outside(&r, &ctx, true);
 
@@ -4765,9 +5148,8 @@ typedef struct current_env_t
   strtable_t* strtab;
 } current_env_t;
 
-static void current_ctx_type(ast_t** typep, bool is_leaf, void* env)
+static void current_ctx_type(ast_t** typep, void* env)
 {
-  (void)is_leaf;
   current_env_t* e = (current_env_t*)env;
   typeparam_current_inner(*typep, e->scope, e->strtab);
 }

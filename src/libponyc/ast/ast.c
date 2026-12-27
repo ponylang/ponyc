@@ -536,9 +536,6 @@ ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right)
   ast_append(arrow, left);
   ast_append(arrow, right);
 
-  if(ast_checkflag(orig, AST_FLAG_ARROW_EPH_VAL))
-    ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
-
   if(ast_checkflag(orig, AST_FLAG_ARROW_BUILT))
     ast_setflag(arrow, AST_FLAG_ARROW_BUILT);
 
@@ -564,12 +561,21 @@ ast_t* ast_arrow_view_ctx(ast_t* arrow)
   return NULL;
 }
 
+bool ast_view_ctx_is_empty(ast_t* view_ctx)
+{
+  return (ast_id(ast_child(view_ctx)) == TK_NONE) &&
+    (ast_childcount(view_ctx) == 1);
+}
+
 void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
   pony_assert(ast_arrow_view_ctx(arrow) == NULL);
   pony_assert(ast_id(view_ctx) == TK_VIEWCTX);
   pony_assert(ast_parent(view_ctx) == NULL);
+
+  // An empty context is the same as none, and equal types have equal trees.
+  pony_assert(!ast_view_ctx_is_empty(view_ctx));
 
   ast_pass_record(view_ctx, pass_prev(PASS_ALL));
   ast_append(arrow, view_ctx);

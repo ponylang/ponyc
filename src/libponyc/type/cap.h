@@ -722,8 +722,12 @@ token_id cap_single(ast_t* type);
 /**
  * The capability of `this` in a `fun box` method that is called on a receiver
  * with the capability `cap`. TK_NONE if `cap` isn't a single capability.
+ *
+ * `kept` says whether the call gives its receiver back, as a `.>` does. A trn
+ * can then become a val. If `this` were a ref, the method could give away a ref
+ * of what is in that val, so `this` is a box.
  */
-token_id cap_box_this(token_id cap);
+token_id cap_box_this(token_id cap, bool kept);
 
 /**
  * The receiver capability that chooses which version of a method a call on

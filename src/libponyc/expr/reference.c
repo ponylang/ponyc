@@ -273,8 +273,21 @@ static bool receiver_can_be_tag(pass_opt_t* opt, ast_t* type)
 
   bool can_be_tag = false;
 
-  if(ast_id(type) == TK_ARROW)
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if((ast_id(type) == TK_ARROW) &&
+    viewpoint_possible_caps(type, caps, ephs, &count, opt) && (count > 0))
   {
+    for(int i = 0; i < count; i++)
+    {
+      cap_aliasing(&caps[i], &ephs[i]);
+
+      if(caps[i] == TK_TAG)
+        can_be_tag = true;
+    }
+  } else if(ast_id(type) == TK_ARROW) {
     ast_t* upper = viewpoint_full_upper(type, opt);
 
     // A union or intersection upper bound counts as readable: field lookup

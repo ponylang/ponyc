@@ -14,6 +14,7 @@
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typeparam.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -930,6 +931,7 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
           "ephemeral value");
 
       note_star_typeparam(&frame, p_type, p_type);
+      viewpoint_binding_note(&frame, p_type, p_type, opt);
       errorframe_report(&frame, opt->check.errors);
       return false;
     }

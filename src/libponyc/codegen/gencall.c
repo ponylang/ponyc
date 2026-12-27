@@ -1596,8 +1596,8 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* address)
   reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
   pony_assert(t != NULL);
 
-  token_id cap = cap_dispatch(ref.receiver_type);
-  reach_method_t* m = reach_method(t, cap, ref.name, ref.typeargs, c->opt);
+  reach_method_t* m = reach_method(t, ref.this_cap, ref.name, ref.typeargs,
+    c->opt);
   m = reach_funptr_method(c->reach, t, m, c->frame->reify, address, c->opt);
   LLVMValueRef funptr;
   bool returns_none = is_none(m->result->ast);
@@ -2051,8 +2051,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
   pony_assert(t != NULL);
 
-  token_id cap = cap_dispatch(ref.receiver_type);
-  reach_method_t* m = reach_method(t, cap, method_name, ref.typeargs, c->opt);
+  reach_method_t* m = reach_method(t, ref.this_cap, method_name, ref.typeargs,
+    c->opt);
   pony_assert(m != NULL);
   m = reach_bare_call_method(c->reach, t, m, reify, ast, c->opt);
   m = reach_call_method(c->reach, t, m, positional, c->opt);
@@ -2603,7 +2603,7 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   pony_assert(t != NULL);
 
   // Static or virtual dispatch.
-  token_id cap = cap_dispatch(pattern_type);
+  token_id cap = reach_pattern_eq_cap(c->frame->reify, pattern, c->opt);
   reach_method_t* m = reach_pattern_eq_method(c->reach, t, cap,
     c->frame->reify, pattern, c->opt);
 

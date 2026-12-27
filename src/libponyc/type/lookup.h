@@ -176,8 +176,13 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 // same one whichever member the object is. TK_NONE if `type` isn't a union, or
 // if the capability depends on a type parameter or on the `this` of the method
 // around the call. `this` then has the receiver's own capability, or that of
-// each member of the union.
-token_id lookup_this_cap(ast_t* type);
+// each member of the union. `from` is the call's reference to the method, which
+// says whether the call is a `.>`, or the pattern whose `eq` is called.
+token_id lookup_this_cap(ast_t* type, ast_t* from);
+
+// What `this` stands for in a `fun box` method that a call on `type` runs, as a
+// new type that the caller owns. `from` is as for lookup_this_cap.
+ast_t* lookup_receiver_this(ast_t* type, ast_t* from, pass_opt_t* opt);
 
 // Whether the methods named `name` that a call on `type` can run can take
 // `typeargs`, as far as concrete type arguments go. `lookup` gives only one of

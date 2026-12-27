@@ -111,6 +111,9 @@ static const char* make_type_mangle(ast_t* type, pass_opt_t* opt);
 static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
   ast_t* type, const char* name, ast_t* typeargs, pass_opt_t* opt);
 
+static reach_type_t* reachable_method_for(reach_t* r, ast_t* type, token_id cap,
+  const char* name, ast_t* typeargs, pass_opt_t* opt);
+
 static void reachable_expr(reach_t* r, reach_method_t* m,
   ast_t* ast, pass_opt_t* opt);
 
@@ -539,7 +542,7 @@ static token_id method_cap_for_entry(token_id id, token_id method_cap,
     case TK_REF:
     case TK_VAL:
     case TK_BOX:
-      return cap_box_this(cap);
+      return cap_box_this(cap, false);
 
     default:
       return method_cap;
@@ -4842,14 +4845,16 @@ static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 // The type that the type checker gave `pattern` in the type of its case
 // (make_pattern_type in expr/match.c). The type of a `this` pattern changes to
 // the inheriting type in a copy of an inherited body, but this one doesn't.
-static ast_t* checked_pattern_type(ast_t* pattern)
+// With `eq_this`, what `this` is in the eq of `pattern` (pattern_this_type in
+// expr/match.c).
+static ast_t* checked_pattern_type(ast_t* pattern, bool eq_this)
 {
   ast_t* parent = ast_parent(pattern);
 
   if(ast_id(parent) == TK_CASE)
-    return ast_type(parent);
+    return ast_type(eq_this ? ast_childidx(parent, 3) : parent);
 
-  ast_t* type = checked_pattern_type(parent);
+  ast_t* type = checked_pattern_type(parent, eq_this);
 
   // A tuple with one element is only the element.
   if((ast_id(parent) != TK_TUPLE) || (ast_childcount(parent) == 1))
@@ -4862,7 +4867,25 @@ static ast_t* checked_pattern_type(ast_t* pattern)
 ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt)
 {
-  return deferred_reify_for_check(reify, checked_pattern_type(pattern), opt);
+  return deferred_reify_for_check(reify, checked_pattern_type(pattern, false),
+    opt);
+}
+
+// The capability to dispatch with when the type checker gave `this` the type
+// `type`.
+static token_id this_type_cap(deferred_reification_t* reify, ast_t* type,
+  pass_opt_t* opt)
+{
+  ast_t* r_type = deferred_reify(reify, type, opt);
+  token_id cap = cap_dispatch(r_type);
+  ast_free_unattached(r_type);
+  return cap;
+}
+
+token_id reach_pattern_eq_cap(deferred_reification_t* reify, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  return this_type_cap(reify, checked_pattern_type(pattern, true), opt);
 }
 
 // A value pattern is compared with the eq method of its type.
@@ -4873,9 +4896,11 @@ static void reachable_value_pattern(reach_t* r, reach_method_t* m,
 
   if(ast_id(type) != TK_DONTCARETYPE)
   {
-    // type will be reified in reachable_method
-    reach_type_t* t = reachable_method(r, m->fun, type,
+    ast_t* r_type = deferred_reify(m->fun, type, opt);
+    token_id cap = reach_pattern_eq_cap(m->fun, ast, opt);
+    reach_type_t* t = reachable_method_for(r, r_type, cap,
       stringtab(opt->strtab, "eq"), NULL, opt);
+    ast_free_unattached(r_type);
 
     // Codegen tests the operand for this type.
     ast_t* eq_type = reach_pattern_eq_type(m->fun, ast, opt);
@@ -4883,11 +4908,7 @@ static void reachable_value_pattern(reach_t* r, reach_method_t* m,
     ast_free_unattached(eq_type);
 
     if(!r->limit_exceeded)
-    {
-      ast_t* r_type = deferred_reify(m->fun, type, opt);
-      reach_pattern_eq_method(r, t, cap_dispatch(r_type), m->fun, ast, opt);
-      ast_free_unattached(r_type);
-    }
+      reach_pattern_eq_method(r, t, cap, m->fun, ast, opt);
 
     reachable_expr(r, m, ast, opt);
   }
@@ -4952,13 +4973,12 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
   ast_t* ast, pass_opt_t* opt, ast_t* address, reach_method_t** callee)
 {
   reach_method_ref_t ref = reach_method_ref(reify, ast, opt);
-  reach_type_t* t = reachable_method(r, NULL, ref.receiver_type, ref.name,
-    ref.typeargs, opt);
+  reach_type_t* t = reachable_method_for(r, ref.receiver_type, ref.this_cap,
+    ref.name, ref.typeargs, opt);
 
   reach_method_t* m = NULL;
   if(((address != NULL) || (callee != NULL)) && !r->limit_exceeded)
-    m = reach_method(t, cap_dispatch(ref.receiver_type), ref.name,
-      ref.typeargs, opt);
+    m = reach_method(t, ref.this_cap, ref.name, ref.typeargs, opt);
 
   if((address != NULL) && (m != NULL))
     m = reach_funptr_method(r, t, m, reify, address, opt);
@@ -5437,12 +5457,21 @@ static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
   ast_t* type, const char* name, ast_t* typeargs, pass_opt_t* opt)
 {
   ast_t* r_type = (reify != NULL) ? deferred_reify(reify, type, opt) : type;
-  reach_type_t* t = add_type(r, r_type, opt);
-  token_id cap = cap_dispatch(r_type);
+  reach_type_t* t = reachable_method_for(r, r_type, cap_dispatch(r_type), name,
+    typeargs, opt);
 
   if(r_type != type)
     ast_free_unattached(r_type);
 
+  return t;
+}
+
+// reachable_method for a call that dispatches with the capability `cap`. `type`
+// is already reified.
+static reach_type_t* reachable_method_for(reach_t* r, ast_t* type, token_id cap,
+  const char* name, ast_t* typeargs, pass_opt_t* opt)
+{
+  reach_type_t* t = add_type(r, type, opt);
   reach_method_name_t* n = add_method_name(t, name, false, opt);
 
   if(n == NULL)
@@ -7519,6 +7548,19 @@ reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
   if(ref.receiver_type != type)
     ast_free_unattached(type);
 
+  // set_this_type in expr/call.c stores the type.
+  if(ast_type(method) != NULL)
+  {
+    ref.this_cap = this_type_cap(reify, ast_type(method), opt);
+    return ref;
+  }
+
+  // A bare function has no `this`. In a behaviour or a constructor, the
+  // receiver's capability doesn't change it.
+  pony_assert(((ast_id(unqualified) != TK_FUNREF) &&
+    (ast_id(unqualified) != TK_FUNCHAIN)) ||
+    (ast_id(ast_child(ast_type(method_ref))) == TK_AT));
+  ref.this_cap = cap_dispatch(ref.receiver_type);
   return ref;
 }
 

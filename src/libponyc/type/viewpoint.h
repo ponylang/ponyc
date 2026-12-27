@@ -20,9 +20,9 @@ ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
  * context's own pointer. To replace the type, call `ast_replace(typep, ...)`.
  * When the visitor returns, `*typep` must point at the type that is now at that
  * place in the context. Assigning to `*typep` alone doesn't change the
- * context. `is_leaf` is true for the leaf.
+ * context.
  */
-typedef void (*viewpoint_ctx_visit_t)(ast_t** typep, bool is_leaf, void* env);
+typedef void (*viewpoint_ctx_visit_t)(ast_t** typep, void* env);
 
 /**
  * Call `visit` on each type that the view context of `arrow` holds (see
@@ -53,14 +53,13 @@ bool viewpoint_can_shorten_arrow(ast_t* type);
 void viewpoint_shorten_arrow(ast_t* arrow);
 
 /**
- * Whether two arrows adapt their sides the same way: the same stored
- * downgrade, the same whole-type `!` and `^` steps, and the same view
- * context. Two contexts are the same when neither arrow has one, or when they
- * have the same leaf and the same segments in the same order: the same gate,
- * and siblings that are both TK_VIEWFORCED or the same types in the same
- * order. An absent leaf or gate is the same only as an absent one. `same`
- * compares two types that are both present. Include this in any structural
- * comparison of arrows.
+ * Whether two arrows adapt their sides the same way: the same whole-type `!`
+ * and `^` steps, and the same view context. Two contexts are the same when
+ * neither arrow has one, or when they have the same leaf and the same segments
+ * in the same order: the same gate, and siblings that are both TK_VIEWFORCED
+ * or the same types in any order. An absent leaf or gate is the same only
+ * as an absent one. `same` compares two types that are both present. Include
+ * this in any structural comparison of arrows.
  */
 bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b, viewpoint_same_type_t same,
   void* env);
@@ -70,6 +69,9 @@ bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b, viewpoint_same_type_t same,
  * for hashes and cache keys. Each type in the view context goes to
  * `visit_type`, which must write a self-delimiting fingerprint sequence for
  * it. `visit_type` is never given an absent leaf or gate.
+ *
+ * Siblings go in the order that the arrow lists them. Two arrows that are the
+ * same except for that order give different keys, which costs a cache miss.
  */
 void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t),
   void (*visit_type)(ast_t*));
@@ -86,7 +88,8 @@ typedef enum viewpoint_downgrade_t
   // As `val`, at every instantiation.
   VIEWPOINT_DOWNGRADE_ALWAYS,
 
-  // As itself at some instantiations and as `val` at others.
+  // As itself at some instantiations and as `val` at others, or the compiler
+  // can't show that the answer is always the same.
   VIEWPOINT_DOWNGRADE_VARIES
 } viewpoint_downgrade_t;
 
@@ -114,20 +117,31 @@ bool viewpoint_downgrade_left_caps(viewpoint_downgrade_t downgrade,
 bool viewpoint_arrow_left_caps(ast_t* arrow, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
-#ifndef PONY_NDEBUG
-// Whether `arrow` has AST_FLAG_ARROW_EPH_VAL. For the shadow checks only.
-// TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
-bool viewpoint_arrow_eph_val_shadow(ast_t* arrow);
+/**
+ * If `type`, or an element, a member or the right side of an arrow in it, is an
+ * arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES, add a frame to `errorf`
+ * at `pos` that says why a binding can't have that type and which written type
+ * can hold the value. Does nothing for any other type.
+ */
+void viewpoint_binding_note(errorframe_t* errorf, ast_t* pos, ast_t* type,
+  pass_opt_t* opt);
 
-// Assert that the downgrade `d` of `arrow` is VIEWPOINT_DOWNGRADE_NEVER
-// exactly when `arrow` lacks AST_FLAG_ARROW_EPH_VAL.
-// TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
-#define VIEWPOINT_DOWNGRADE_SHADOW(arrow, d) \
-  pony_assert(((d) != VIEWPOINT_DOWNGRADE_NEVER) == \
-    viewpoint_arrow_eph_val_shadow(arrow))
-#else
-#define VIEWPOINT_DOWNGRADE_SHADOW(arrow, d)
-#endif
+/**
+ * If `type` is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES, add a
+ * frame to `errorf` at `pos` that says why returning `name`, a local or
+ * parameter with that type, consumes it, and which written type prevents that.
+ * Does nothing for any other type.
+ */
+void viewpoint_returned_note(errorframe_t* errorf, ast_t* pos,
+  const char* name, ast_t* type, pass_opt_t* opt);
+
+/**
+ * When the downgrade of `arrow` is VIEWPOINT_DOWNGRADE_VARIES and depends on
+ * the tuple elements around it, add a frame to `errorf` at `pos` for the type
+ * of each one. An error gets these frames once.
+ */
+void viewpoint_siblings_note(errorframe_t* errorf, ast_t* pos, ast_t* arrow,
+  pass_opt_t* opt);
 
 typedef enum viewpoint_eph_t
 {
@@ -160,6 +174,11 @@ viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
   ast_t* pos, pass_opt_t* opt);
 
 /**
+ * The innermost right side of an arrow, or `type` itself when it isn't one.
+ */
+ast_t* viewpoint_right_end(ast_t* type);
+
+/**
  * The innermost right side of an arrow, or NULL when it isn't a nominal type
  * or a type parameter.
  */
@@ -169,6 +188,14 @@ ast_t* viewpoint_arrow_target(ast_t* arrow);
  * Changes a `(cap, eph)` pair in place and returns whether it changed it.
  */
 typedef bool viewpoint_cap_map_t(token_id* cap, token_id* eph);
+
+/**
+ * A viewpoint_cap_map_t for a receiver: iso and trn become ref, as `this` does
+ * in a `fun box` that is called with `.`. A receiver that varies can be an iso
+ * for some type arguments and a val for others. Those join to tag, and with
+ * this map, to box.
+ */
+bool viewpoint_isolated_to_ref(token_id* cap, token_id* eph);
 
 /**
  * The innermost target of an arrow, with the least upper bound (`upper`) or
@@ -181,6 +208,17 @@ typedef bool viewpoint_cap_map_t(token_id* cap, token_id* eph);
  */
 ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
   viewpoint_cap_map_t* map, capentry_kind_t kind, ast_t* pos, bool* changed,
+  pass_opt_t* opt);
+
+/**
+ * Whether `to` can be the type of `this` in a method with a box receiver that
+ * is called on a value of type `receiver`, an arrow. For each instantiation,
+ * `to` isn't an iso or a trn, and it is a supertype of the receiver or what an
+ * iso or a trn receiver can be in such a method. `kept` is whether the value is
+ * still there after the call, as with `.>`. Returns false if that takes too
+ * many checks.
+ */
+bool viewpoint_receiver_covered(ast_t* receiver, ast_t* to, bool kept,
   pass_opt_t* opt);
 
 /**
@@ -202,29 +240,96 @@ ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
 void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
   pass_opt_t* opt);
 
-typedef enum viewpoint_rebuild_t
-{
-  // Adapt as `orig` does.
-  VIEWPOINT_REBUILD_KEEP,
-
-  // Also adapt an ephemeral `iso^` or `trn^` left side as `val`, as an arrow
-  // whose downgrade is VIEWPOINT_DOWNGRADE_ALWAYS does.
-  VIEWPOINT_REBUILD_EPH_VAL
-} viewpoint_rebuild_t;
-
 /**
  * Returns `l_type->r_type` adapted as the arrow `orig`, whose sides are being
- * replaced: with its downgrade, and with its whole-type `!` and `^` steps
- * applied to the result. When its downgrade is not VIEWPOINT_DOWNGRADE_NEVER,
- * an ephemeral `iso^` or `trn^` left viewpoint adapts as `val` instead of
- * `iso^` or `trn^`, and any resulting `TK_ARROW` whose left viewpoint can
- * instantiate to `iso^` or `trn^` has the downgrade
- * VIEWPOINT_DOWNGRADE_ALWAYS. When the result is one arrow without a view
- * context, it gets a copy of the view context of `orig`. Use viewpoint_type
- * for an arrow that replaces no other.
+ * replaced: with its view context, whose types the caller has replaced in the
+ * same way, and with its whole-type `!` and `^` steps applied to the result.
+ * The downgrade is worked out again, so an arrow whose downgrade varied can
+ * reduce once its types are known. Use viewpoint_type for an arrow that
+ * replaces no other.
  */
 ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
-  viewpoint_rebuild_t mode, pass_opt_t* opt);
+  pass_opt_t* opt);
+
+/**
+ * viewpoint_rebuild_arrow with `bound` in place of the right side of `orig`,
+ * for a `bound` that isn't the same type: an upper bound of the type parameter
+ * at the right end of `orig`, or a member of one. The downgrade still depends
+ * on the type parameter. `Any ref` is one object, but a type argument that fits
+ * it can be a tuple of two.
+ */
+ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
+  pass_opt_t* opt);
+
+/**
+ * Whether the capability of `type` depends on a downgrade that varies: `type`
+ * is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES, or has one in a
+ * side, an element or a member, or behind an alias, at any depth.
+ *
+ * viewpoint_upper and viewpoint_lower give bounds of every capability such a
+ * type can have. A lower bound of a type that varies can be a capability that
+ * the type never has: the one of `iso` and `val` is `iso^`. So a rule that uses
+ * a lower bound in place of the type itself, and not as a lower bound, needs
+ * viewpoint_every_case or this check.
+ */
+bool viewpoint_varies(ast_t* type, pass_opt_t* opt);
+
+/**
+ * `arrow` with what the constraints of the types in it say now about its
+ * downgrade and its `!` and `^` steps, for use where a type parameter in it no
+ * longer has the constraint of an iftype. An arrow that always or never
+ * downgrades no longer depends on its view context. The view context of one
+ * that varies keeps only the types that can still decide it. Without `open`,
+ * `arrow`, or an arrow in its right side, gets `val` for its left side if it
+ * varies. An arrow in a left side can still vary. Pass `open` only if the type
+ * at the right end keeps its type argument.
+ *
+ * Sets `*changed` if the left side of an arrow in it changed. The result might
+ * not be a supertype of `arrow` then, because an outer viewpoint or an alias
+ * doesn't keep the order of capabilities: `iso^` is below `val`, but
+ * `box->iso^` is a tag and `box->val` is a val. The caller owns the result,
+ * which is NULL when `arrow` can't be read.
+ */
+ast_t* viewpoint_settle(ast_t* arrow, bool open, bool* changed,
+  pass_opt_t* opt);
+
+/**
+ * One answer, NEVER or ALWAYS, for each varying arrow in one or two types.
+ * Arrows that downgrade at the same instantiations get one answer. No
+ * instantiation has the answers of some cases, such as ALWAYS for a type by
+ * itself and NEVER for the same type as one element of a pair.
+ *
+ * A case leaves out an arrow inside an alias, and some arrows when there are
+ * many. For those, the `_in` functions below cover both answers.
+ */
+typedef struct viewpoint_case_t viewpoint_case_t;
+
+typedef bool viewpoint_case_fn(ast_t* a, ast_t* b,
+  const viewpoint_case_t* vcase, void* env);
+
+/**
+ * Whether `fn` is true in every case of `a` and `b`, except a case known to
+ * have no instantiation. `fn` can be called for such a case too. Together the
+ * cases cover every instantiation. `b` can be NULL. A type in which nothing
+ * varies has one case.
+ */
+bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
+  pass_opt_t* opt);
+
+/**
+ * viewpoint_upper and viewpoint_lower for the instantiations in one case.
+ */
+ast_t* viewpoint_upper_in(ast_t* type, const viewpoint_case_t* vcase,
+  pass_opt_t* opt);
+
+ast_t* viewpoint_lower_in(ast_t* type, const viewpoint_case_t* vcase,
+  pass_opt_t* opt);
+
+/**
+ * Whether `type` has one capability in `vcase`, and which.
+ */
+bool viewpoint_one_cap_in(ast_t* type, const viewpoint_case_t* vcase,
+  token_id* cap, token_id* eph, pass_opt_t* opt);
 
 /**
  * Returns whether `l_type` can instantiate to an ephemeral isolated viewpoint
@@ -359,7 +464,8 @@ bool viewpoint_arrow_left_can_pass_mutable(ast_t* arrow, pass_opt_t* opt);
 ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 
 /**
- * Returns the upper bounds of an arrow type.
+ * Returns the upper bounds of an arrow type: a type that every instantiation of
+ * the arrow is a subtype of, also when a downgrade in it varies.
  */
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
 
@@ -372,15 +478,25 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
 ast_t* viewpoint_full_upper(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Returns the upper bound of an arrow type for a method call that can recover a
+ * receiver of that type. If the arrow varies, each iso or trn that it can be
+ * becomes ref first (viewpoint_isolated_to_ref). Otherwise this is
+ * viewpoint_full_upper. Returns NULL if there is none. The caller must free the
+ * result with ast_free_unattached.
+ */
+ast_t* viewpoint_receiver_upper(ast_t* arrow, pass_opt_t* opt);
+
+/**
  * Returns the capability that a value of `type` has when a method is called on
- * it. For a viewpoint, that's the capability of its upper bound. Returns TK_NONE
- * for a viewpoint without an upper bound, and for a type without a capability
- * of its own, such as a union, an intersection or a tuple.
+ * it. For a viewpoint, that's the one of viewpoint_receiver_upper. Returns
+ * TK_NONE for a viewpoint without an upper bound, and for a type without a
+ * capability of its own, such as a union, an intersection or a tuple.
  */
 token_id viewpoint_receiver_cap(ast_t* type, pass_opt_t* opt);
 
 /**
- * Returns the lower bounds of an arrow type.
+ * Returns the lower bounds of an arrow type: a subtype of every instantiation
+ * of the arrow, also when a downgrade in it varies.
  */
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
 
@@ -396,6 +512,15 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
  */
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
+
+/**
+ * Whether two arrows are the same type apart from their whole-type `!` and `^`
+ * steps (arrow_mods), and can be read. If so, adds the capabilities that they
+ * can have without those steps, as viewpoint_possible_caps does. At each
+ * instantiation, both arrows have the same capability before their steps.
+ */
+bool viewpoint_caps_without_steps(ast_t* a, ast_t* b, token_id* caps,
+  token_id* ephs, int* count, pass_opt_t* opt);
 
 /**
  * As viewpoint_possible_caps, but a left side that a viewpoint can't be read

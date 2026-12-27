@@ -1236,14 +1236,6 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
     (viewpoint_arrow_downgrade(type, opt) != VIEWPOINT_DOWNGRADE_ALWAYS) &&
     type_can_be_mutable(right, opt);
 
-#ifndef PONY_NDEBUG
-  // TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
-  pony_assert(reject == (!allow_ephemeral &&
-    !viewpoint_arrow_eph_val_shadow(type) &&
-    viewpoint_left_is_ephemeral_isolated(left, NULL, opt) &&
-    type_can_be_mutable(right, opt)));
-#endif
-
   if(reject)
     return NULL;
 

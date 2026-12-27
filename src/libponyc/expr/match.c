@@ -367,10 +367,8 @@ static ast_t* view_as(ast_t* arrow, ast_t* type, pass_opt_t* opt)
   if(ast_id(arrow) != TK_ARROW)
     return ast_dup(type);
 
-  AST_GET_CHILDREN(arrow, left, right);
-  ast_t* view = view_as(right, type, opt);
-  ast_t* result = viewpoint_rebuild_arrow(arrow, left, view,
-    VIEWPOINT_REBUILD_KEEP, opt);
+  ast_t* view = view_as(ast_childidx(arrow, 1), type, opt);
+  ast_t* result = viewpoint_rebuild_with_bound(arrow, view, opt);
   ast_free_unattached(view);
   return result;
 }
@@ -1773,6 +1771,77 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
   deferred_reify_free(fun);
 
   return pattern_type;
+}
+
+// What `this` is in the eq of each value in `pattern`, in a type with the same
+// shape as the one from make_pattern_type. A part that calls no eq has a don't
+// care type. Sets `*has_value` if there is a value.
+static ast_t* pattern_this_type(pass_opt_t* opt, ast_t* pattern,
+  bool* has_value)
+{
+  switch(ast_id(pattern))
+  {
+    case TK_NONE:
+    case TK_DONTCAREREF:
+    case TK_MATCH_CAPTURE:
+    case TK_MATCH_DONTCARE:
+      return ast_from(pattern, TK_DONTCARETYPE);
+
+    case TK_TUPLE:
+    {
+      ast_t* child = ast_child(pattern);
+
+      if(ast_sibling(child) == NULL)
+        return pattern_this_type(opt, child, has_value);
+
+      ast_t* tuple_type = ast_from(pattern, TK_TUPLETYPE);
+
+      for(; child != NULL; child = ast_sibling(child))
+        ast_append(tuple_type, pattern_this_type(opt, child, has_value));
+
+      return tuple_type;
+    }
+
+    case TK_SEQ:
+    {
+      ast_t* element = pattern_unwrap_seq(pattern);
+
+      if(element != pattern)
+        return pattern_this_type(opt, element, has_value);
+
+      break;
+    }
+
+    default: {}
+  }
+
+  *has_value = true;
+  return lookup_receiver_this(ast_type(pattern), pattern, opt);
+}
+
+// Stores the types from pattern_this_type in `the_case`, for code generation.
+// set_this_type in expr/call.c does the same for a call.
+static void set_pattern_this_type(pass_opt_t* opt, ast_t* the_case,
+  ast_t* pattern)
+{
+  bool has_value = false;
+  ast_t* this_type = pattern_this_type(opt, pattern, &has_value);
+
+  if(!has_value)
+  {
+    ast_free_unattached(this_type);
+    return;
+  }
+
+  ast_t* eq = ast_childidx(the_case, 3);
+
+  if(eq == NULL)
+  {
+    eq = ast_from_string(pattern, "eq", opt->strtab);
+    ast_append(the_case, eq);
+  }
+
+  ast_settype(eq, this_type);
 }
 
 // Infer the types of any literals in the pattern of the given case
@@ -3755,6 +3824,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_settype(ast, pattern_type);
+  set_pattern_this_type(opt, ast, pattern);
 
   bool ok = true;
   bool is_as = ast_has_annotation(match, SYNTHETIC_AS_MATCH_ANNOTATION,
@@ -3790,6 +3860,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
       if(match_res == MATCHTYPE_DENY_EPH)
         note_star_typeparam(&frame, pattern, pattern_type);
 
+      viewpoint_binding_note(&frame, pattern, pattern_type, opt);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
 

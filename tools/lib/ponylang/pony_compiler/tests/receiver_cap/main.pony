@@ -6,11 +6,18 @@ type View[A: Foo #read] is A->Foo ref
 type ViewOfAlias[A: Foo #read] is A->FooRef
 type ViewOfUnion[A: Foo #read] is A->(Foo ref | None)
 type NestedView[A: Foo #read, B: Foo #read] is A->B->(Foo ref | None)
+type Moved[A: Foo iso, B: Any ref] is A^->B
 type ViewOfAny[A: Foo #any] is A->Foo ref
 
 trait Trait
 
-class Types[R: Foo #read, S: Foo #send, T: Any tag, U: Any #any]
+class Types[
+  R: Foo #read,
+  S: Foo #send,
+  T: Any tag,
+  U: Any #any,
+  I: Foo iso,
+  M: Any ref]
   fun box types(
     nominal_ref: Foo ref,
     nominal_iso: Foo iso,
@@ -34,6 +41,8 @@ class Types[R: Foo #read, S: Foo #send, T: Any tag, U: Any #any]
     chained_alias: this->R->FooRef,
     this_parameter: this->T,
     box_ref: box->Foo ref,
+    varying: I^->M,
+    aliased_varying: Moved[I, M]!,
     read_iso: R->Foo iso,
     read_send: R->S,
     either: Either,

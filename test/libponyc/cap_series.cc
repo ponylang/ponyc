@@ -4200,7 +4200,7 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
 
     ast_t* arr = make_test_arrow(t_iso, u_box);
     ASSERT_TRUE(viewpoint_arrow_left_can_pass_mutable(arr, &opt));
-    ast_setflag(arr, AST_FLAG_ARROW_EPH_VAL);
+    force_downgrade(arr);
     ASSERT_FALSE(viewpoint_arrow_left_can_pass_mutable(arr, &opt));
     ast_free_unattached(arr);
   }
@@ -4447,11 +4447,32 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     ast_t* vt_tarr = viewpoint_type(type_of("he"), tup_arr, &opt);
     ASSERT_NE((void*)NULL, vt_tarr);
     ASSERT_EQ(TK_TUPLETYPE, ast_id(vt_tarr));
+    // Each element can be trn^ or val, so whether the pair downgrades varies.
     ASSERT_EQ(TK_ARROW, ast_id(ast_child(vt_tarr)));
-    ASSERT_EQ(TK_VAL, ast_id(ast_child(ast_child(vt_tarr))));
+    ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
+      viewpoint_arrow_downgrade(ast_child(vt_tarr), &opt));
     ast_free_unattached(vt_tarr);
     ast_free_unattached(tup_arr);
     ast_free_unattached(trn_arr);
+  }
+
+  // (box->#read)->Holder ref can be box or val, so a bound of it doesn't say
+  // that it is in a constraint of box.
+  {
+    ast_t* box_left = ast_from(t_box, TK_BOX);
+    ast_t* one_cap = make_test_arrow(box_left, type_of("hr"));
+    ast_t* two_caps = make_test_arrow(t_box, type_of("hr"));
+    token_id cap = TK_NONE;
+    token_id eph = TK_NONE;
+
+    ASSERT_TRUE(viewpoint_one_cap_in(one_cap, NULL, &cap, &eph, &opt));
+    ASSERT_EQ(TK_BOX, cap);
+    ASSERT_EQ(TK_NONE, eph);
+    ASSERT_FALSE(viewpoint_one_cap_in(two_caps, NULL, &cap, &eph, &opt));
+
+    ast_free_unattached(two_caps);
+    ast_free_unattached(one_cap);
+    ast_free_unattached(box_left);
   }
 
   // type_can_be_mutable via consume_type(..., allow_ephemeral=false) on an
@@ -7504,13 +7525,13 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
     ast_free_unattached(tag_left);
   }
 
-  // With AST_FLAG_ARROW_EPH_VAL, a consumed iso left side adapts as val, so
-  // the arrow takes no record.
+  // Beside a sibling that is always non-sendable, a consumed iso left side
+  // adapts as val, so the arrow takes no record.
   {
     ast_t* left = ast_dup(type_of("c_iso"));
     type_set_eph(left, TK_EPHEMERAL);
     ast_t* arrow = make_test_arrow(left, type_of("a"));
-    ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+    force_downgrade(arrow);
     ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
       viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
     ASSERT_TRUE(arrow_mods_empty(arrow));
@@ -8240,7 +8261,7 @@ TEST_F(CapSeriesTest, ArrowLeftCapsFollowsDowngrade)
     "  var item: A\n"
     "  new create(x: A) => item = consume x\n"
     "primitive P\n"
-    "  fun f[A: Any ref](c_iso: Cell[A] iso, a: A) => None";
+    "  fun f[A: Cell[A] ref](c_iso: Cell[A] iso, a: A) => None";
 
   TEST_COMPILE(src);
 
@@ -8260,7 +8281,7 @@ TEST_F(CapSeriesTest, ArrowLeftCapsFollowsDowngrade)
   ASSERT_TRUE(test_caps_contain(TK_TRN, TK_EPHEMERAL, caps, ephs, count));
   ASSERT_TRUE(test_caps_contain(TK_REF, TK_NONE, caps, ephs, count));
 
-  ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+  force_downgrade(arrow);
   ASSERT_EQ(VIEWPOINT_DOWNGRADE_ALWAYS,
     viewpoint_arrow_downgrade(arrow, &opt));
   ASSERT_TRUE(viewpoint_arrow_left_caps(arrow, caps, ephs, &count, &opt));
@@ -8284,8 +8305,8 @@ TEST_F(CapSeriesTest, ArrowLeftCapsFollowsDowngrade)
 
 // Reifying a deferred arrow can turn its left side into an arrow without
 // rebuilding the arrow. Substitution replaced the left side, so reify_ast_impl
-// sets AST_FLAG_ARROW_BUILT on the arrow, with or without
-// AST_FLAG_ARROW_EPH_VAL, and the flatten pass accepts that left side.
+// sets AST_FLAG_ARROW_BUILT on the arrow, with or without a view context, and
+// the flatten pass accepts that left side.
 TEST_F(CapSeriesTest, ReifyKeptArrowMarksProvenance)
 {
   const char* src =
@@ -8303,13 +8324,13 @@ TEST_F(CapSeriesTest, ReifyKeptArrowMarksProvenance)
   ast_t* typeparams = ast_childidx(h_def, 1);
   ast_t* typeargs = ast_childidx(h_type, 2);
 
-  for(int flagged = 0; flagged < 2; flagged++)
+  for(int forced = 0; forced < 2; forced++)
   {
     ast_t* arrow = ast_dup(type_of("x"));
     ASSERT_EQ(TK_ARROW, ast_id(arrow));
 
-    if(flagged)
-      ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+    if(forced)
+      force_downgrade(arrow);
 
     ast_clearflag(arrow, AST_FLAG_ARROW_BUILT);
 
@@ -8402,8 +8423,8 @@ TEST_F(CapSeriesTest, ReifyMarksChangedAliasLeftProvenance)
 }
 
 // ast_from_arrow copies AST_FLAG_ARROW_BUILT from `orig`, whatever the left
-// side, and with or without AST_FLAG_ARROW_EPH_VAL. AST_FLAG_SYNTHESIZED on
-// `orig` doesn't give the new arrow AST_FLAG_ARROW_BUILT.
+// side. AST_FLAG_SYNTHESIZED on `orig` doesn't give the new arrow
+// AST_FLAG_ARROW_BUILT.
 TEST_F(CapSeriesTest, FromArrowKeepsProvenance)
 {
   const char* src =
@@ -8418,29 +8439,20 @@ TEST_F(CapSeriesTest, FromArrowKeepsProvenance)
 
   for(int arrow_left = 0; arrow_left < 2; arrow_left++)
   {
-    for(int flagged = 0; flagged < 2; flagged++)
+    for(int built = 0; built < 2; built++)
     {
-      for(int built = 0; built < 2; built++)
-      {
-        ast_t* orig = ast_dup(x);
-        ast_clearflag(orig, AST_FLAG_ARROW_BUILT);
+      ast_t* orig = ast_dup(x);
+      ast_clearflag(orig, AST_FLAG_ARROW_BUILT);
 
-        if(flagged)
-          ast_setflag(orig, AST_FLAG_ARROW_EPH_VAL);
+      if(built)
+        ast_setflag(orig, AST_FLAG_ARROW_BUILT);
 
-        if(built)
-          ast_setflag(orig, AST_FLAG_ARROW_BUILT);
+      ast_t* left = arrow_left ? ast_dup(x) : ast_dup(ast_child(x));
+      ast_t* arrow = ast_from_arrow(orig, left, ast_dup(ast_childidx(x, 1)));
+      ASSERT_EQ(built != 0, ast_checkflag(arrow, AST_FLAG_ARROW_BUILT) != 0);
 
-        ast_t* left = arrow_left ? ast_dup(x) : ast_dup(ast_child(x));
-        ast_t* arrow = ast_from_arrow(orig, left,
-          ast_dup(ast_childidx(x, 1)));
-        ASSERT_EQ(flagged != 0,
-          ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) != 0);
-        ASSERT_EQ(built != 0, ast_checkflag(arrow, AST_FLAG_ARROW_BUILT) != 0);
-
-        ast_free_unattached(arrow);
-        ast_free_unattached(orig);
-      }
+      ast_free_unattached(arrow);
+      ast_free_unattached(orig);
     }
   }
 

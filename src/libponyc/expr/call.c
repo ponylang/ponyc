@@ -1654,8 +1654,7 @@ static ast_t* as_pointer_none(ast_t* type, pass_opt_t* opt)
       if(pointer == NULL)
         return NULL;
 
-      ast_t* viewed = viewpoint_rebuild_arrow(type, left, pointer,
-        VIEWPOINT_REBUILD_KEEP, opt);
+      ast_t* viewed = viewpoint_rebuild_arrow(type, left, pointer, opt);
       ast_free_unattached(pointer);
       return viewed;
     }
@@ -2411,9 +2410,14 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       typealias_unfold(r_type) : r_type;
 
     // An arrow type's upper bound shows what it becomes in this context.
-    // An arrow whose left side can be tag has no upper bound.
-    ast_t* upper = ((arrow != NULL) && (ast_id(arrow) == TK_ARROW)) ?
-      viewpoint_upper(arrow, opt) : NULL;
+    // An arrow whose left side can be tag has no upper bound. Auto-recovery
+    // can change the bound of one that varies: an iso and a val join to tag,
+    // but a ref and a val join to box.
+    ast_t* upper = NULL;
+
+    if((arrow != NULL) && (ast_id(arrow) == TK_ARROW))
+      upper = (a_type != r_type) ? viewpoint_receiver_upper(arrow, opt) :
+        viewpoint_full_upper(arrow, opt);
 
     if(upper != NULL)
     {
@@ -2523,6 +2527,12 @@ static bool members_accept_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   return ok;
 }
 
+void set_this_type(pass_opt_t* opt, ast_t* ref, ast_t* type)
+{
+  ast_settype(ast_childidx(method_ref_unqualified(ref), 1),
+    lookup_receiver_this(type, ref, opt));
+}
+
 static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
@@ -2544,6 +2554,7 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
   if(effective_r == NULL)
     return false;
 
+  set_this_type(opt, lhs, effective_r);
   ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
   bool ok = receiver_type_may_call(opt, ast, lhs, effective_r, ast_id(cap),
     receiver_can_recover(opt, lhs, effective_r, positional)) ||
@@ -2572,6 +2583,7 @@ bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref)
   if(is_typecheck_error(r_type))
     return false;
 
+  set_this_type(opt, ref, r_type);
   return check_receiver_subtype(opt, ast, ref, r_type, cap, NULL, NULL);
 }
 
@@ -3196,7 +3208,8 @@ static bool check_noalloc_method(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       return !behaviour || noalloc_behaviour_call_error(opt, ast);
   }
 
-  noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type), name, typeargs};
+  noalloc_call_t call = {ast, lhs, lookup_this_cap(r_type, lhs), name,
+    typeargs};
   ast_t* only = only_concrete_type(r_type, opt);
 
   if(only != NULL)
@@ -4716,7 +4729,7 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
   };
 
   ast_t* c_type = chain_receiver_type(opt, ast, r_type,
-    lookup_this_cap(r_type), keep);
+    lookup_this_cap(r_type, lhs), keep);
 
   if(c_type == NULL)
     return false;

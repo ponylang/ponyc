@@ -533,8 +533,12 @@ typedef struct reach_method_ref_t
   ast_t* receiver;
   const char* name;
 
-  // The reified type to look the method up on and dispatch with.
+  // The reified type to look the method up on.
   ast_t* receiver_type;
+
+  // The capability to dispatch with: that of `this` in the type check. It can
+  // differ from the capability of `receiver_type`.
+  token_id this_cap;
 
   // The reified method type arguments, or NULL if the reference has none.
   ast_t* typeargs;
@@ -605,6 +609,13 @@ reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
   ast_t* method_ref, pass_opt_t* opt);
 
 void reach_method_ref_free(reach_method_ref_t* ref);
+
+/**
+ * The capability to dispatch with for the eq method of `pattern`, a value in
+ * the pattern of a case.
+ */
+token_id reach_pattern_eq_cap(deferred_reification_t* reify, ast_t* pattern,
+  pass_opt_t* opt);
 
 uint32_t reach_vtable_index(reach_type_t* t, const char* name, pass_opt_t* opt);
 

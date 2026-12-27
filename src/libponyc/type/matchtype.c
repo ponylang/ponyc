@@ -2888,6 +2888,18 @@ static bool arrow_leftmost_is_thistype(ast_t* arrow)
   return (left != NULL) && (ast_id(left) == TK_THISTYPE);
 }
 
+// Whether `type` is an arrow that can adapt through an iso^ or trn^, or has one
+// in its left or right side.
+static bool arrow_views_ephemeral(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_ARROW)
+    return false;
+
+  AST_GET_CHILDREN(type, left, right);
+  return viewpoint_left_is_ephemeral_isolated(left, NULL, opt) ||
+    arrow_views_ephemeral(left, opt) || arrow_views_ephemeral(right, opt);
+}
+
 static ast_t* arrow_match_view(ast_t* operand, bool* use_upper,
   pass_opt_t* opt)
 {
@@ -2896,8 +2908,11 @@ static ast_t* arrow_match_view(ast_t* operand, bool* use_upper,
   // Uses the upper bound for `this->...`, nested arrows, and arrows with
   // whole-type steps; a lower bound for whole-type steps can be more than any
   // one instantiation gives (the greatest lower bound of iso and val is iso^).
+  // The same is true of an arrow with an iso^ or trn^ left side at any depth,
+  // which can give iso^ for some type arguments and val or tag for others.
   *use_upper = arrow_leftmost_is_thistype(operand) ||
-    (ast_id(left) == TK_ARROW) || !arrow_mods_empty(operand);
+    (ast_id(left) == TK_ARROW) || !arrow_mods_empty(operand) ||
+    arrow_views_ephemeral(operand, opt);
 
   if(*use_upper)
     return viewpoint_upper(operand, opt);
@@ -2908,15 +2923,29 @@ static ast_t* arrow_match_view(ast_t* operand, bool* use_upper,
 static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
+  // (T1->T2) <: T3   (T1->T2 views through an iso^ or trn^)
+  // ---
+  // (T1->T2) match T3
+
   // upperbound(this->T1) match T2
   // upperbound((T1->T2)->T3) match T4
+  // upperbound(T1->T2) match T3   (an iso^ or trn^ left side in T1->T2, or
+  //                                whole-type `!` or `^` steps)
   // ---
   // (this->T1) match T2
   // ((T1->T2)->T3) match T4
+  // (T1->T2) match T3
 
-  // lowerbound(T1->T2) match T3   (T1 not `this` and not an arrow)
+  // lowerbound(T1->T2) match T3   (any other arrow)
   // ---
   // (T1->T2) match T3
+
+  // The upper bound can be a type that the pattern doesn't accept, although the
+  // operand fits the pattern for each type argument. With `A: Any #any`, the
+  // bound of `iso^->A` is a tag, and `iso^->A` always fits `val->A`.
+  if(arrow_views_ephemeral(operand, opt) &&
+    is_subtype(operand, pattern, NULL, opt))
+    return MATCHTYPE_ACCEPT;
 
   bool use_upper;
   ast_t* operand_view = arrow_match_view(operand, &use_upper, opt);

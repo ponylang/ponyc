@@ -129,29 +129,15 @@ static bool amp_at(ast_t* ast, amp_t* amp)
   return true;
 }
 
-// Gets the capability and ephemerality of `type`. Returns false if `type` is a
-// viewpoint that can have more than one, or whose capabilities can't be listed.
-static bool only_cap_eph(ast_t* type, token_id* cap, token_id* eph,
-  pass_opt_t* opt)
+static bool same_cap_eph_in(ast_t* a, ast_t* b, const viewpoint_case_t* vcase,
+  void* env)
 {
-  if(ast_id(type) == TK_ARROW)
-  {
-    token_id caps[CAP_SPLIT_MAX];
-    token_id ephs[CAP_SPLIT_MAX];
-    int count = 0;
+  pass_opt_t* opt = (pass_opt_t*)env;
+  token_id a_cap, a_eph, b_cap, b_eph;
 
-    if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) || (count != 1))
-      return false;
-
-    *cap = caps[0];
-    *eph = ephs[0];
-  } else {
-    *cap = type_cap(type);
-    *eph = type_eph(type);
-  }
-
-  cap_aliasing(cap, eph);
-  return true;
+  return viewpoint_one_cap_in(a, vcase, &a_cap, &a_eph, opt) &&
+    viewpoint_one_cap_in(b, vcase, &b_cap, &b_eph, opt) &&
+    (a_cap == b_cap) && (a_eph == b_eph);
 }
 
 // Whether `a` and `b` have the same capability and ephemerality, for every
@@ -181,13 +167,17 @@ static bool same_cap_eph(ast_t* a, ast_t* b, pass_opt_t* opt)
     return ok;
   }
 
-  token_id a_cap;
-  token_id a_eph;
-  token_id b_cap;
-  token_id b_eph;
-  return only_cap_eph(a, &a_cap, &a_eph, opt) &&
-    only_cap_eph(b, &b_cap, &b_eph, opt) && (a_cap == b_cap) &&
-    (a_eph == b_eph);
+  // Members read through one iso^ or trn^ are downgraded to val together.
+  if((ast_id(a) == TK_ARROW) || (ast_id(b) == TK_ARROW))
+    return viewpoint_every_case(a, b, same_cap_eph_in, opt, opt);
+
+  token_id a_cap = type_cap(a);
+  token_id a_eph = type_eph(a);
+  token_id b_cap = type_cap(b);
+  token_id b_eph = type_eph(b);
+  cap_aliasing(&a_cap, &a_eph);
+  cap_aliasing(&b_cap, &b_eph);
+  return (a_cap == b_cap) && (a_eph == b_eph);
 }
 
 // What `member` is, if it can't be a member of an intersection type. NULL if
