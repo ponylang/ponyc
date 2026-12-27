@@ -7073,6 +7073,9 @@ TEST_F(TraitsTest, InheritedIftypeIsectIndetResolvedByOtherMember)
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   const char* frame0[] = {
+    "(Flip ref & Unrelated ref) is not a subtype of FlipI ref^: cannot decide "
+      "iftype specialization guard for method 'f', or whether the subtype's "
+      "method and the supertype's are ever chosen for the same types",
     "no element of (Flip ref & Unrelated ref) is a subtype of FlipI ref",
     NULL
   };
@@ -13859,6 +13862,136 @@ TEST_F(TraitsTest, IntersectionMemberProvidesOnlyTheUnguardedMethod)
     "    x\n";
 
   DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, IntersectionThatIsNoSubtypeOfAnInterfaceGivesTheReasons)
+{
+  const char* types =
+    "trait G\n"
+    "  fun f(): U16 => 0\n"
+    "  fun g[X: Any val](x: X): U8 iftype X <: U32 => 0\n"
+    "  fun g[X: Any val](x: X): (U8 | None) => None\n"
+    "trait H\n"
+    "  fun h(): U8 => 0\n";
+
+  struct
+  {
+    const char* super;
+    const char* cap;
+    const char* reasons[3];
+  } cases[] = {
+    // A method that no member has.
+    {"interface I\n"
+     "  fun h(): U8\n"
+     "  fun i(): U8\n",
+     "ref",
+     {"(G ref & H ref) is not a subtype of I ref^: no element has a method "
+      "'i'"}},
+
+    // Each method that fails has its own reason.
+    {"interface I\n"
+     "  fun f(): U8\n"
+     "  fun h(): U8\n"
+     "  fun i(): U8\n",
+     "ref",
+     {"(G ref & H ref) is not a subtype of I ref^: no element has a "
+      "compatible method 'f'",
+      "(G ref & H ref) is not a subtype of I ref^: no element has a method "
+      "'i'"}},
+
+    {"interface I\n"
+     "  fun g[X: Any val](x: X): U8 iftype X <: U64\n"
+     "  fun g[X: Any val](x: X): (U8 | None)\n"
+     "  fun h(): U8\n",
+     "ref",
+     {"(G ref & H ref) is not a subtype of I ref^: no element is compatible "
+      "with an iftype specialization of the supertype's method 'g'"}},
+
+    {"interface I\n"
+     "  fun h(): U8\n",
+     "box",
+     {"(G box & H box) is not a subtype of I ref^: box is not a subcap of "
+      "ref^"}},
+
+    {"interface I\n"
+     "  fun h(): U8\n",
+     "iso",
+     {"(G iso & H iso) is not a subtype of I ref^: iso is not a subcap of "
+      "ref^",
+      EPHEMERAL_CAP_HINT}}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.super);
+    TearDown();
+    SetUp();
+
+    std::string cap(c.cap);
+    std::string src = std::string(types) + c.super +
+      "primitive P\n"
+      "  fun apply(x: (G " + cap + " & H " + cap + ")) =>\n"
+      "    let i: I = x\n";
+    std::string last =
+      "no element of (G " + cap + " & H " + cap + ") is a subtype of I ref^";
+
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    const char* frame[4] = {NULL, NULL, NULL, NULL};
+    size_t count = 0;
+
+    while(c.reasons[count] != NULL)
+    {
+      frame[count] = c.reasons[count];
+      count++;
+    }
+
+    frame[count] = last.c_str();
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+  }
+}
+
+TEST_F(TraitsTest, IntersectionOutsideAnInterfaceConstraintGivesTheCapability)
+{
+  const char* src =
+    "interface I\n"
+    "  fun h(): U8\n"
+    "trait G\n"
+    "trait H\n"
+    "  fun h(): U8 => 0\n"
+    "class K[A: I ref]\n"
+    "primitive P\n"
+    "  fun a(k: K[(G box & H box)]) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "type argument is outside its constraint",
+    "(G box & H box) can be box, and ref doesn't allow that"));
+}
+
+TEST_F(TraitsTest, IntersectionWithMixedCapabilitiesGivesNoCapabilityReason)
+{
+  // S and R are #read here, which is a subcap of box. The check fails because
+  // the values of S and R have different capabilities.
+  const char* src =
+    "interface I\n"
+    "  fun f(): U8\n"
+    "  fun g(): U8\n"
+    "trait A\n"
+    "  fun f(): U8 => 0\n"
+    "trait B\n"
+    "  fun f(): U8 => 0\n"
+    "trait C\n"
+    "  fun g(): U8 => 0\n"
+    "trait D\n"
+    "  fun g(): U8 => 0\n"
+    "primitive P\n"
+    "  fun a[S: (A ref | B val), R: (C ref | D val), T: (S & R)](x: T) =>\n"
+    "    let i: I box = x\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame[] = {
+    "no element of (S #read & R #read) is a subtype of I box^", NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
 TEST_F(TraitsTest, IntersectionWithoutAProviderForASpecializationRejected)

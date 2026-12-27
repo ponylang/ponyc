@@ -2068,6 +2068,10 @@ typedef struct isect_method_t
   // constraint check or an indeterminate specialization guard, so a failure
   // doesn't show that no member on its own provides the method.
   bool undecided;
+
+  // Set when a member can't be a subtype of the interface whatever methods it
+  // has, so the check doesn't look for the method in it.
+  bool ineligible;
 } isect_method_t;
 
 // The simplified group of the methods `raw` of the nominal `type`.
@@ -2114,7 +2118,10 @@ static isect_provides_t isect_type_provides(ast_t* type,
     case TK_NOMINAL:
     {
       if(!is_isect_member_eligible(type, method->super_bare, opt))
+      {
+        method->ineligible = true;
         return ISECT_PROVIDES_NO;
+      }
 
       ast_t* def = (ast_t*)ast_data(type);
       simplify_status_t st = traits_simplify_member_if_needed(def,
@@ -2319,6 +2326,57 @@ static isect_provides_t isect_provides_group(ast_t* providers,
   return any_exp ? ISECT_PROVIDES_EXP : ISECT_PROVIDES_YES;
 }
 
+// Says that `cap` and `eph`, the capability of the intersection `sub`, don't
+// pass a check of kind `check_cap` against the interface `super`.
+static void isect_cap_error(ast_t* sub, ast_t* super, token_id cap,
+  token_id eph, check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  token_id super_cap = type_cap(super);
+  token_id super_eph = type_eph(super);
+  const char* sub_str = ast_print_type(sub, opt->strtab);
+
+  if(check_cap == CHECK_CAP_EQ)
+  {
+    ast_error_frame(errorf, sub, "%s can be %s%s, and %s%s doesn't allow that",
+      sub_str, cap_print(cap), cap_print(eph), cap_print(super_cap),
+      cap_print(super_eph));
+    return;
+  }
+
+  ast_error_frame(errorf, sub,
+    "%s is not a subtype of %s: %s%s is not a subcap of %s%s", sub_str,
+    ast_print_type(super, opt->strtab), cap_print(cap), cap_print(eph),
+    cap_print(super_cap), cap_print(super_eph));
+
+  if(isect_cap_passes(cap, TK_EPHEMERAL, super_cap, super_eph, check_cap))
+    ast_error_frame(errorf, sub, EPHEMERAL_CAP_HINT);
+}
+
+// Says what no member of the intersection `sub` provides for `method`, after
+// isect_provides_group returns ISECT_PROVIDES_NO.
+static void isect_method_error(ast_t* sub, isect_method_t* method,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  const char* sub_str = ast_print_type(sub, opt->strtab);
+  const char* super_str = ast_print_type(method->super, opt->strtab);
+
+  if((method->groups == NULL) && !method->ineligible)
+  {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: no element has a method '%s'",
+      sub_str, super_str, method->name);
+  } else if(method->part.method < method->super_g->spec_count) {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: no element is compatible with an iftype "
+      "specialization of the supertype's method '%s'",
+      sub_str, super_str, method->name);
+  } else {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: no element has a compatible method '%s'",
+      sub_str, super_str, method->name);
+  }
+}
+
 // Whether the intersection `sub` is a subtype of the interface `super`
 // because its members provide the interface's methods between them, looking
 // through aliases, type parameters, arrows and unions.
@@ -2356,6 +2414,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   token_id* ephs = (token_id*)ponyint_pool_alloc_size(caps_size);
   size_t cap_count = 0;
   bool any_eligible = false;
+  bool all_nominal = true;
 
   for(ast_t* member = ast_child(members);
     member != NULL;
@@ -2371,6 +2430,9 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
       ephs[cap_count] = c.eph;
       cap_count++;
     }
+
+    if(ast_id(member) != TK_NOMINAL)
+      all_nominal = false;
   }
 
   isect_memo_clear(&memo);
@@ -2381,13 +2443,18 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   ast_t* providers = members;
   ast_t* nominals = NULL;
   ast_t* others = NULL;
+  bool has_lowest = false;
+  token_id lowest_cap = TK_NONE;
+  token_id lowest_eph = TK_NONE;
 
   if(ret && (check_cap != CHECK_CAP_IGNORE))
   {
     token_id super_tcap = type_cap(super);
     token_id super_teph = type_eph(super);
-    ret = isect_caps_pass(caps, ephs, cap_count, super_tcap, super_teph,
-      check_cap);
+    has_lowest = isect_lowest_cap(caps, ephs, cap_count, &lowest_cap,
+      &lowest_eph);
+    ret = has_lowest && isect_cap_passes(lowest_cap, lowest_eph, super_tcap,
+      super_teph, check_cap);
 
     // A member that looks through to a type with another capability stops
     // the members' capabilities from agreeing. The written nominal members
@@ -2433,14 +2500,11 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
 
   if(!ret)
   {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, sub,
-        "%s is not a subtype of %s: the intersection's effective capability "
-        "is not a subcap of the interface's capability",
-        ast_print_type(sub, opt->strtab),
-        ast_print_type(super, opt->strtab));
-    }
+    // A member that isn't a nominal type can have values with different
+    // capabilities, so there is no one capability to name.
+    if((errorf != NULL) && has_lowest && all_nominal && !flatten_undecided)
+      isect_cap_error(sub, super, lowest_cap, lowest_eph, check_cap, errorf,
+        opt);
 
     ast_free_unattached(others);
     ast_free_unattached(nominals);
@@ -2469,9 +2533,13 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   bool any_exp_fail = false;
   bool any_indet_fail = false;
   const char* indet_method_name = NULL;
+
+  // As in is_nominal_sub_structural_members.
+  bool report_all = (errorf != NULL) && (method_comparisons == 0);
   method_comparisons++;
 
-  for(size_t ni = 0; !any_definite_fail && (ni < name_count); ni++)
+  for(size_t ni = 0; (!any_definite_fail || report_all) && (ni < name_count);
+    ni++)
   {
     const char* name = names[ni];
 
@@ -2513,6 +2581,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     method.name = name;
     method.super_g = &super_g;
     method.groups = NULL;
+    method.ineligible = false;
 
     isect_provides_t res = isect_provides_group(providers, &method, &memo,
       opt);
@@ -2545,14 +2614,11 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
       }
 
       if(missing && !flatten_undecided && !method.undecided)
+      {
         *missing_method = true;
 
-      if(errorf != NULL)
-      {
-        ast_error_frame(errorf, sub,
-          "no element of %s provides method '%s' required by %s",
-          ast_print_type(sub, opt->strtab), name,
-          ast_print_type(super, opt->strtab));
+        if(errorf != NULL)
+          isect_method_error(sub, &method, errorf, opt);
       }
     }
 
@@ -2647,10 +2713,11 @@ static bool is_isect_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
 }
 
 static void isect_no_element_error(ast_t* sub, ast_t* super,
-  errorframe_t* errorf, pass_opt_t* opt)
+  errorframe_t* reasons, errorframe_t* errorf, pass_opt_t* opt)
 {
   if(errorf != NULL)
   {
+    errorframe_append(errorf, reasons);
     ast_error_frame(errorf, sub, "no element of %s is a subtype of %s",
       ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
   }
@@ -2659,6 +2726,10 @@ static void isect_no_element_error(ast_t* sub, ast_t* super,
 static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
+  // Why the members together aren't a subtype of an interface. One of them can
+  // still be a subtype on its own.
+  errorframe_t reasons = NULL;
+
   switch(ast_id(super))
   {
     case TK_ISECTTYPE:
@@ -2681,12 +2752,12 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
         bool missing_method;
 
         if(is_isect_sub_interface(sub, super, check_cap, &missing_method,
-          NULL, opt))
-          return true;
+          (errorf != NULL) ? &reasons : NULL, opt))
+          return errorframe_discard_if(true, &reasons);
 
         if(missing_method)
         {
-          isect_no_element_error(sub, super, errorf, opt);
+          isect_no_element_error(sub, super, &reasons, errorf, opt);
           return false;
         }
       }
@@ -2726,10 +2797,10 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     child = ast_sibling(child))
   {
     if(is_x_sub_x(child, super, check_cap, NULL, opt))
-      return true;
+      return errorframe_discard_if(true, &reasons);
   }
 
-  isect_no_element_error(sub, super, errorf, opt);
+  isect_no_element_error(sub, super, &reasons, errorf, opt);
   return false;
 }
 
