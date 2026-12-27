@@ -1,6 +1,0 @@
-main.pony:8:7: this pattern can never match
-    main.pony:6:31: match type: (Wrap[String iso^] ref | None val)
-    main.pony:8:7: pattern type: Wrap[String iso] ref
-    main.pony:8:14: Wrap[String iso^] ref cannot match Wrap[String iso] ref^: Wrap[String iso] isn't a subtype of Wrap[String iso^]
-    main.pony:8:14: None val cannot match Wrap[String iso] ref^: Wrap[String iso] isn't a subtype of None
-    main.pony:8:14: no element of (Wrap[String iso^] ref | None val) can match Wrap[String iso] ref^

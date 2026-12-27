@@ -1121,3 +1121,83 @@ TEST_F(ProvidedMethodTest, NoteShowsProvidedTypeThatGivesMethodWhenGuardDiffers)
   ASSERT_STREQ("in method 'f' inherited by S from T", e->frame->msg);
   ASSERT_EQ((size_t)8, e->frame->line);
 }
+
+TEST_F(ProvidedMethodTest, InheritedExhaustiveMatchWhenSubtypeNarrowsReturn)
+{
+  // Regression for #4612: class B narrows union() from (Prim | None) to Prim;
+  // the inherited exhaustive match in A.match_it must not be re-checked against
+  // the narrowed return type.
+  const char* src =
+    "primitive Prim\n"
+    "  fun ignore() => None\n"
+
+    "trait A\n"
+    "  fun union(): (Prim | None)\n"
+    "  fun match_it(): Bool =>\n"
+    "    match \\exhaustive\\ union()\n"
+    "    | let p: Prim =>\n"
+    "      p.ignore()\n"
+    "      true\n"
+    "    | None =>\n"
+    "      false\n"
+    "    end\n"
+
+    "class B is A\n"
+    "  fun union(): Prim =>\n"
+    "    Prim\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ProvidedMethodTest, InheritedDefaultCallsPrivateMethodsInDefiningPackage)
+{
+  // Regression for #4613: inherited default bodies from another package may
+  // call package-private methods of that package.
+  const char* pkg =
+    "trait T\n"
+    "  fun _override(): (T | None)\n"
+    "  fun _with_default() =>\n"
+    "    match \\exhaustive\\ _override()\n"
+    "    | let t: T =>\n"
+    "      t._with_default()\n"
+    "    | None =>\n"
+    "      None\n"
+    "    end\n"
+    "  fun _get_opc(): OPC\n"
+    "  fun _calling_private_on_other_type() =>\n"
+    "    _get_opc()._private()\n"
+
+    "class OPC\n"
+    "  new create() => None\n"
+    "  fun _private() => None\n";
+
+  const char* src =
+    "use \"pkg\"\n"
+
+    "class C is T\n"
+    "  fun _override(): (T | None) => None\n"
+    "  fun _get_opc(): OPC => OPC\n";
+
+  add_module("pkg", pkg);
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ProvidedMethodTest, InheritedDefaultResolvesNamesThroughAliasedUse)
+{
+  // Regression for #3737: names inside a trait's default body resolve in the
+  // trait's defining package even when imported via an aliased `use`.
+  const char* lib =
+    "primitive LibPrimitive\n"
+
+    "trait LibTrait\n"
+    "  fun foo(): LibPrimitive => LibPrimitive\n";
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "actor Main is l.LibTrait\n"
+    "  new create(env: Env) => None\n";
+
+  add_module("lib", lib);
+  DO(test_compile(src, "verify"));
+}

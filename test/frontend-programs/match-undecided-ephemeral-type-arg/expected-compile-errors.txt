@@ -1,6 +1,0 @@
-main.pony:20:7: this pattern can never match
-    main.pony:18:31: match type: (G[Two, X iso] ref | None val)
-    main.pony:20:7: pattern type: G[Three, X iso^] ref
-    main.pony:20:14: G[Two, X iso] ref cannot match G[Three, X iso^] ref^: G[Three, X iso^] isn't a subtype of G[Two, X iso]
-    main.pony:20:14: None val cannot match G[Three, X iso^] ref^: G[Three, X iso^] isn't a subtype of None
-    main.pony:20:14: no element of (G[Two, X iso] ref | None val) can match G[Three, X iso^] ref^

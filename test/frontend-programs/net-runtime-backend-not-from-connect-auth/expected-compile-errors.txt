@@ -1,1 +1,0 @@
-main.pony:6:20: argument not assignable to parameter

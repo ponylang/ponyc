@@ -1,0 +1,13 @@
+main.pony:19:16: type argument is outside its constraint
+    main.pony:19:22: C iso is not in constraint #alias: iso is not in constraint #alias
+main.pony:20:16: type argument is outside its constraint
+    main.pony:20:30: C iso is not in constraint #alias: iso is not in constraint #alias
+main.pony:21:16: type argument is outside its constraint
+    main.pony:21:30: C trn is not in constraint #alias: trn is not in constraint #alias
+main.pony:22:9: type argument is outside its constraint
+    main.pony:22:22: C iso is not in constraint C iso!: iso is not in constraint iso!
+main.pony:23:17: type argument is outside its constraint
+    main.pony:23:10: C iso^ is not in constraint #any: iso^ is not in constraint #any
+main.pony:29:17: argument not assignable to parameter
+    main.pony:29:17: argument type is {box(C iso): Bool} box^
+    main.pony:29:17: parameter C iso^ is not a supertype of C iso!

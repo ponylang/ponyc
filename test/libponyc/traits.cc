@@ -701,6 +701,31 @@ TEST_F(TraitsTest, BodyAndDeclarationWithoutBodyConflict)
   }
 }
 
+TEST_F(TraitsTest, BodyAndDeclarationWithoutBodyConflictMultipleAbstract)
+{
+  for(const char* provides : {
+    "(Abstract1 & Concrete & Abstract2)",
+    "(Abstract1 & Abstract2 & Concrete)"})
+  {
+    std::string src = std::string(
+      "trait Abstract1\n"
+      "  fun hello()\n"
+      "trait Abstract2\n"
+      "  fun hello()\n"
+      "trait Concrete\n"
+      "  fun hello() => None\n"
+      "actor Main is ") + provides + "\n"
+      "  new create(env: Env) => hello()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), BODY_AND_NO_BODY("hello"));
+    DO(check_error_info(0, 7, 1, "it has a body here", 6, 3));
+    DO(check_nth_info(0, 1, "and it has none here", 2, 3));
+    DO(check_info_count(0, 2));
+  }
+}
+
 TEST_F(TraitsTest, BodyAndDeclarationWithoutBodyConflictInObjectLiteral)
 {
   for(const char* provides : {"(T1 & T2)", "(T2 & T1)"})
