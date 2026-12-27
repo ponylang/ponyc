@@ -746,6 +746,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix recursive type aliases losing a viewpoint on themselves ([PR #9088](https://github.com/ponylang/ponyc/pull/9088))
 - Fix slow compiles when a type parameter's constraint repeats a type ([PR #9091](https://github.com/ponylang/ponyc/pull/9091))
 - Fix TCPListener counting replaced connections against its limit forever ([PR #9082](https://github.com/ponylang/ponyc/pull/9082))
+- Fix rejection of `this` in generic calls inside a constructor ([PR #9102](https://github.com/ponylang/ponyc/pull/9102))
 
 ### Added
 
