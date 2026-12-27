@@ -397,9 +397,14 @@ primitive \nodoc\ _DefaultValueTestHelper
 
   fun _compile(
     h: TestHelper,
-    source: String val)
+    source: String val,
+    packages: Array[(String, String)] val = [])
     : ast.Program val ?
   =>
+    """
+    Compiles `source`. It can use `packages`, which have a path and the source
+    of one file each.
+    """
     let auth = h.env.root
     let tmp =
       FilePath.mkdtemp(
@@ -410,6 +415,14 @@ primitive \nodoc\ _DefaultValueTestHelper
     let file = File(pony_file)
     file.write(source)
     file.dispose()
+
+    for (path, package_source) in packages.values() do
+      let dir = tmp.join(path)?
+      h.assert_true(dir.mkdir())
+      with package_file = File(dir.join("package.pony")?) do
+        package_file.write(package_source)
+      end
+    end
 
     let pony_path = _get_ponypath(h.env.vars)
 

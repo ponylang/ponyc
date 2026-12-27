@@ -81,6 +81,7 @@ class \nodoc\ _TestSourceLinkWithoutPage is UnitTest
     let fruit =
       doc.DocModule(
         "fruit",
+        "fruit",
         None,
         recover val [entity] end,
         recover val Array[doc.DocEntity] end,

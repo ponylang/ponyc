@@ -14,7 +14,7 @@ primitive Extractor
     """
     Extract a documentation IR from a compiled program.
     """
-    // Build module map: AST pointer address → qualified name
+    // Build module map: AST pointer address → page name
     let module_map = _build_module_map(program)
 
     // Program name from root module directory basename
@@ -76,29 +76,68 @@ primitive Extractor
 
   fun _build_module_map(program: ast.Program val): Map[USize, String] val =>
     """
-    Maps module AST pointer addresses to qualified names. Used by
+    Maps module AST pointer addresses to page names. Used by
     `_TypeExtractor` to resolve nominal type TQFNs across modules.
     """
     recover val
-      let map = Map[USize, String]
+      // The names must not depend on the order in which the compiler loads the
+      // packages. A test module gets no pages, so it's last.
+      let first = Array[(ast.Module val, String)]
+      let documented = Array[(ast.Module val, String)]
+      let tests = Array[(ast.Module val, String)]
       for mod in program.modules() do
-        map(mod.ast.raw.usize()) = mod.qualified_name
+        let list =
+          if first.size() == 0 then
+            first
+          elseif Filter.is_test_module(mod.qualified_name) then
+            tests
+          else
+            documented
+          end
+        list.push((mod, mod.qualified_name))
+      end
+      _sort_modules(documented)
+      _sort_modules(tests)
+
+      let modules = first
+        .> concat(documented.values())
+        .> concat(tests.values())
+      let packages = Array[String]
+      for (_, name) in modules.values() do
+        packages.push(name)
+      end
+
+      let map = Map[USize, String]
+      for (i, page_name) in PageNames(packages).pairs() do
+        try map(modules(i)?._1.ast.raw.usize()) = page_name end
       end
       map
+    end
+
+  fun _is_before(
+    a: (ast.Module val, String),
+    b: (ast.Module val, String))
+    : Bool
+  =>
+    if a._2 == b._2 then
+      a._1.path < b._1.path
+    else
+      a._2 < b._2
     end
 
   fun _sort_modules(
     modules: Array[(ast.Module val, String)])
   =>
     """
-    Sort modules in-place by qualified name.
+    Sort modules in-place by qualified name, and by path if the names are the
+    same.
     """
     // Simple insertion sort — module count is small
     for i in Range[USize].till(1, modules.size()) do
       try
         var j = i
         while (j > 0) and
-          (modules(j)?._2 < modules(j - 1)?._2)
+          _is_before(modules(j)?, modules(j - 1)?)
         do
           let tmp = modules(j)?
           modules(j)? = modules(j - 1)?
@@ -186,6 +225,12 @@ primitive Extractor
 
     DocModule(
       mod.qualified_name,
+      try
+        module_map(mod.ast.raw.usize())?
+      else
+        _Unreachable()
+        mod.qualified_name
+      end,
       doc_string,
       sorted_public,
       sorted_private,

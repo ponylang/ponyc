@@ -13,9 +13,10 @@ class val DocProgram
 class val DocModule
   """
   A Pony module with its documented types and source
-  files.
+  files. `page_name` is the name that its pages start with.
   """
   let qualified_name: String
+  let page_name: String
   let doc_string: (String | None)
   let public_types: Array[DocEntity] val
   let private_types: Array[DocEntity] val
@@ -23,12 +24,14 @@ class val DocModule
 
   new val create(
     qualified_name': String,
+    page_name': String,
     doc_string': (String | None),
     public_types': Array[DocEntity] val,
     private_types': Array[DocEntity] val,
     source_files': Array[DocSourceFile] val)
   =>
     qualified_name = qualified_name'
+    page_name = page_name'
     doc_string = doc_string'
     public_types = public_types'
     private_types = private_types'
