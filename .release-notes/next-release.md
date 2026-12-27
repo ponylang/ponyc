@@ -20130,3 +20130,9 @@ This was an error, although one value can't be both a `C` and a tuple. An `Any i
 
 A capture of a tuple had a related false error, "this capture is unsound". The compiler couldn't tell that a generic type with a `this->` in its type argument, such as a `Box[this->A]`, isn't a tuple. It can now.
 
+## Fix `Directory.entries` leaving out entries if the directory can't be read
+
+If reading a directory failed, for example because of an I/O error, `Directory.entries` returned only the entries that it had read so far. That could be an empty array, as for an empty directory. It now raises an error.
+
+`FilePath.walk` skips a directory that it can't list. It now also does that if only a part of the listing fails, and no longer calls the handler with that part. `FilePath.remove` returns `false` and leaves the entries of such a directory alone.
+
