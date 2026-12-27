@@ -1,5 +1,6 @@
 #define PONY_WANT_ATOMIC_DEFS
 
+#include "start.h"
 #include "pony_version.h"
 #include "scheduler.h"
 #include "cpu.h"
@@ -18,6 +19,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
+#include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -126,37 +128,6 @@ PONY_API void pony_coverage_write(const char* binary_path)
   pony_coverage_counters = NULL;
 }
 PONY_EXTERN_C_END
-
-typedef struct options_t
-{
-  // concurrent options
-  uint32_t threads;
-  uint32_t min_threads;
-  bool noscale;
-  uint32_t thread_suspend_threshold;
-  uint32_t cd_detect_interval;
-  size_t gc_initial;
-  double gc_factor;
-  bool noyield;
-  bool noblock;
-  bool pin;
-  bool pinasio;
-  bool pinpat;
-  uint32_t stats_interval;
-  bool version;
-  bool ponyhelp;
-  uint32_t memory_profile;
-  char* tracing_format;
-  char* tracing_output;
-  char* tracing_enabled_categories_patterns;
-  char* tracing_mode;
-  size_t tracing_flight_recorder_events_size;
-  bool tracing_flight_recorder_handle_term_int;
-  bool pintracing;
-#if defined(USE_SYSTEMATIC_TESTING)
-  uint64_t systematic_testing_seed;
-#endif
-} options_t;
 
 typedef enum running_kind_t
 {
@@ -269,180 +240,440 @@ static const char* arg_name(const int id) {
 // N reaches the bit width of size_t.
 #define GC_INITIAL_LIMIT (sizeof(size_t) * 8)
 
-static void err_out(int id, const char* msg) {
-  printf("--%s %s\n", arg_name(id), msg);
-  exit(BAD_OPTION_EXIT_CODE);
+typedef enum parse_whole_result_t
+{
+  PARSE_WHOLE_OK,
+  PARSE_WHOLE_BELOW_MIN,
+  PARSE_WHOLE_ERR
+} parse_whole_result_t;
+
+static void clear_err(char* err_buf, size_t err_cap)
+{
+  if((err_buf != NULL) && (err_cap > 0))
+    err_buf[0] = '\0';
 }
 
-// Parse a whole decimal number, allowing whitespace around it. Exits with an
-// error for the option when the value isn't a whole number or is larger than
-// max. Returns 1 when the value is below min, so the caller can report its own
-// minimum; otherwise stores the value and returns 0.
-static int parse_whole(int id, uint64_t* target, uint64_t min, uint64_t max,
-  const char *value) {
+static void format_err(char* err_buf, size_t err_cap, const char* fmt, ...)
+{
+  if((err_buf == NULL) || (err_cap == 0))
+    return;
+
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(err_buf, err_cap, fmt, ap);
+  va_end(ap);
+}
+
+static void format_opt_err(char* err_buf, size_t err_cap, int id,
+  const char* msg)
+{
+  format_err(err_buf, err_cap, "--%s %s", arg_name(id), msg);
+}
+
+// Parse a whole decimal number, allowing whitespace around it. Writes an error
+// for the option and returns PARSE_WHOLE_ERR when the value isn't a whole
+// number or is larger than max. Returns PARSE_WHOLE_BELOW_MIN when the value
+// is below min, so the caller can report its own minimum; otherwise stores the
+// value and returns PARSE_WHOLE_OK.
+static parse_whole_result_t parse_whole(int id, uint64_t* target, uint64_t min,
+  uint64_t max, const char* value, char* err_buf, size_t err_cap)
+{
   const char* p = value;
-  while (isspace((unsigned char)*p))
+  while(isspace((unsigned char)*p))
     p++;
 
   // strtoull would wrap a negative value, so read the sign here.
   bool negative = (*p == '-');
-  if (negative || (*p == '+'))
+  if(negative || (*p == '+'))
     p++;
 
-  if (!isdigit((unsigned char)*p))
-    err_out(id, "must be a whole number");
+  if(!isdigit((unsigned char)*p))
+  {
+    format_opt_err(err_buf, err_cap, id, "must be a whole number");
+    return PARSE_WHOLE_ERR;
+  }
 
   char* end;
   errno = 0;
   unsigned long long v = strtoull(p, &end, 10);
   const char* rest = end;
-  while (isspace((unsigned char)*rest))
+  while(isspace((unsigned char)*rest))
     rest++;
 
-  if (*rest != '\0')
-    err_out(id, "must be a whole number");
+  if(*rest != '\0')
+  {
+    format_opt_err(err_buf, err_cap, id, "must be a whole number");
+    return PARSE_WHOLE_ERR;
+  }
 
   // A negative number is below any min, except that -0 is 0.
-  if (negative && (v != 0))
-    return 1;
+  if(negative && (v != 0))
+    return PARSE_WHOLE_BELOW_MIN;
 
-  if ((errno == ERANGE) || (v > max))
-    err_out(id, "is too large");
+  if((errno == ERANGE) || (v > max))
+  {
+    format_opt_err(err_buf, err_cap, id, "is too large");
+    return PARSE_WHOLE_ERR;
+  }
 
-  if (v < min)
-    return 1;
+  if(v < min)
+    return PARSE_WHOLE_BELOW_MIN;
 
   *target = (uint64_t)v;
-  return 0;
+  return PARSE_WHOLE_OK;
 }
 
-static int parse_uint(int id, uint32_t* target, uint32_t min,
-  const char *value) {
+static parse_whole_result_t parse_uint(int id, uint32_t* target, uint32_t min,
+  const char* value, char* err_buf, size_t err_cap)
+{
   uint64_t v;
-  if (parse_whole(id, &v, min, UINT32_MAX, value))
-    return 1;
+  parse_whole_result_t r = parse_whole(id, &v, min, UINT32_MAX, value,
+    err_buf, err_cap);
+  if(r != PARSE_WHOLE_OK)
+    return r;
   *target = (uint32_t)v;
-  return 0;
+  return PARSE_WHOLE_OK;
 }
 
 #if defined(USE_SYSTEMATIC_TESTING)
-static int parse_uint64(int id, uint64_t* target, uint64_t min,
-  const char *value) {
-  return parse_whole(id, target, min, UINT64_MAX, value);
+static parse_whole_result_t parse_uint64(int id, uint64_t* target, uint64_t min,
+  const char* value, char* err_buf, size_t err_cap)
+{
+  return parse_whole(id, target, min, UINT64_MAX, value, err_buf, err_cap);
 }
 #endif
 
-static int parse_size(int id, size_t* target, size_t min, size_t max,
-  const char *value) {
+static parse_whole_result_t parse_size(int id, size_t* target, size_t min,
+  size_t max, const char* value, char* err_buf, size_t err_cap)
+{
   uint64_t v;
-  if (parse_whole(id, &v, min, max, value))
-    return 1;
+  parse_whole_result_t r = parse_whole(id, &v, min, max, value,
+    err_buf, err_cap);
+  if(r != PARSE_WHOLE_OK)
+    return r;
   *target = (size_t)v;
-  return 0;
+  return PARSE_WHOLE_OK;
 }
 
-static int parse_udouble(double* target, double min, const char *value) {
+static int parse_udouble(double* target, double min, const char* value)
+{
   char* end;
   double v = strtod(value, &end);
   // strtod skips leading whitespace; allow trailing whitespace too.
   const char* rest = end;
-  while (isspace((unsigned char)*rest))
+  while(isspace((unsigned char)*rest))
     rest++;
-  if ((end == value) || (*rest != '\0') || !isfinite(v) ||
-    (v < (min < 0 ? 0 : min))) {
+  if((end == value) || (*rest != '\0') || !isfinite(v) ||
+    (v < (min < 0 ? 0 : min)))
+  {
     return 1;
   }
   *target = v;
   return 0;
 }
 
-static int parse_opts(int argc, char** argv, options_t* opt)
+void ponyint_options_init(options_t* opt)
 {
+  memset(opt, 0, sizeof(options_t));
+
+  opt->cd_detect_interval = 100;
+  opt->gc_initial = 14;
+  opt->gc_factor = 2.0;
+  opt->stats_interval = UINT32_MAX;
+  opt->tracing_format = (char*)"json";
+  opt->tracing_output = (char*)"ponytrace.json";
+  opt->tracing_enabled_categories_patterns = (char*)"";
+  opt->tracing_mode = (char*)"file";
+  opt->tracing_flight_recorder_events_size = 16384;
+}
+
+bool ponyint_options_parse(int* argc, char** argv, options_t* opt,
+  bool* override_noscale_conflict, char* err_buf, size_t err_cap)
+{
+  clear_err(err_buf, err_cap);
+
+  // An override ponyminthreads of 0 is the same as not setting it, so only a
+  // nonzero one conflicts with ponynoscale.
+  if(override_noscale_conflict != NULL)
+    *override_noscale_conflict = opt->noscale && (opt->min_threads != 0);
+
   opt_state_t s;
   int id;
-  ponyint_opt_init(args, &s, &argc, argv);
+  ponyint_opt_init(args, &s, argc, argv);
   bool minthreads_set = false;
 
   while((id = ponyint_opt_next(&s)) != -1)
   {
+    parse_whole_result_t r;
+
     switch(id)
     {
-      case OPT_MAXTHREADS: if(parse_uint(id, &opt->threads, 1, s.arg_val)) err_out(id, "can't be less than 1"); break;
-      case OPT_MINTHREADS: if(parse_uint(id, &opt->min_threads, 0, s.arg_val)) err_out(id, "can't be less than 0"); minthreads_set = true; break;
-      case OPT_NOSCALE: opt->noscale = true; break;
+      case OPT_MAXTHREADS:
+        r = parse_uint(id, &opt->threads, 1, s.arg_val, err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+          format_opt_err(err_buf, err_cap, id, "can't be less than 1");
+        if(r != PARSE_WHOLE_OK)
+          return false;
+        break;
+      case OPT_MINTHREADS:
+        r = parse_uint(id, &opt->min_threads, 0, s.arg_val, err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+          format_opt_err(err_buf, err_cap, id, "can't be less than 0");
+        if(r != PARSE_WHOLE_OK)
+          return false;
+        minthreads_set = true;
+        break;
+      case OPT_NOSCALE:
+        opt->noscale = true;
+        break;
       case OPT_SUSPENDTHRESHOLD:
-        if(parse_uint(id, &opt->thread_suspend_threshold,
-          SUSPEND_THRESHOLD_MIN, s.arg_val))
-          err_out(id, "can't be less than " OPT_STRINGIFY(SUSPEND_THRESHOLD_MIN));
-        if(opt->thread_suspend_threshold > SUSPEND_THRESHOLD_MAX)
-          err_out(id, "can't be more than " OPT_STRINGIFY(SUSPEND_THRESHOLD_MAX));
-        break;
-      case OPT_CDINTERVAL:
-        if(parse_uint(id, &opt->cd_detect_interval, CD_INTERVAL_MIN, s.arg_val))
-          err_out(id, "can't be less than " OPT_STRINGIFY(CD_INTERVAL_MIN));
-        if(opt->cd_detect_interval > CD_INTERVAL_MAX)
-          err_out(id, "can't be more than " OPT_STRINGIFY(CD_INTERVAL_MAX));
-        break;
-      case OPT_GCINITIAL:
-        if(parse_size(id, &opt->gc_initial, 0, SIZE_MAX, s.arg_val))
-          err_out(id, "can't be less than 0");
-        if(opt->gc_initial >= GC_INITIAL_LIMIT)
+        r = parse_uint(id, &opt->thread_suspend_threshold,
+          SUSPEND_THRESHOLD_MIN, s.arg_val, err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
         {
-          char msg[64];
-          snprintf(msg, sizeof(msg), "can't be %d or greater",
-            (int)GC_INITIAL_LIMIT);
-          err_out(id, msg);
+          format_opt_err(err_buf, err_cap, id,
+            "can't be less than " OPT_STRINGIFY(SUSPEND_THRESHOLD_MIN));
+        }
+        if(r != PARSE_WHOLE_OK)
+          return false;
+        if(opt->thread_suspend_threshold > SUSPEND_THRESHOLD_MAX)
+        {
+          format_opt_err(err_buf, err_cap, id,
+            "can't be more than " OPT_STRINGIFY(SUSPEND_THRESHOLD_MAX));
+          return false;
         }
         break;
-      case OPT_GCFACTOR: if(parse_udouble(&opt->gc_factor, 1.0, s.arg_val)) err_out(id, "must be a finite number of at least 1.0"); break;
+      case OPT_CDINTERVAL:
+        r = parse_uint(id, &opt->cd_detect_interval, CD_INTERVAL_MIN, s.arg_val,
+          err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+        {
+          format_opt_err(err_buf, err_cap, id,
+            "can't be less than " OPT_STRINGIFY(CD_INTERVAL_MIN));
+        }
+        if(r != PARSE_WHOLE_OK)
+          return false;
+        if(opt->cd_detect_interval > CD_INTERVAL_MAX)
+        {
+          format_opt_err(err_buf, err_cap, id,
+            "can't be more than " OPT_STRINGIFY(CD_INTERVAL_MAX));
+          return false;
+        }
+        break;
+      case OPT_GCINITIAL:
+        r = parse_size(id, &opt->gc_initial, 0, SIZE_MAX, s.arg_val,
+          err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+          format_opt_err(err_buf, err_cap, id, "can't be less than 0");
+        if(r != PARSE_WHOLE_OK)
+          return false;
+        if(opt->gc_initial >= GC_INITIAL_LIMIT)
+        {
+          format_err(err_buf, err_cap, "--%s can't be %d or greater",
+            arg_name(id), (int)GC_INITIAL_LIMIT);
+          return false;
+        }
+        break;
+      case OPT_GCFACTOR:
+        if(parse_udouble(&opt->gc_factor, 1.0, s.arg_val))
+        {
+          format_opt_err(err_buf, err_cap, id,
+            "must be a finite number of at least 1.0");
+          return false;
+        }
+        break;
       case OPT_NOYIELD: opt->noyield = true; break;
       case OPT_NOBLOCK: opt->noblock = true; break;
       case OPT_PIN: opt->pin = true; break;
       case OPT_PINASIO: opt->pinasio = true; break;
       case OPT_PINPAT: opt->pinpat = true; break;
-      case OPT_STATSINTERVAL: if(parse_uint(id, &opt->stats_interval, 1, s.arg_val)) err_out(id, "can't be less than 1 second"); break;
+      case OPT_STATSINTERVAL:
+        r = parse_uint(id, &opt->stats_interval, 1, s.arg_val,
+          err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+          format_opt_err(err_buf, err_cap, id, "can't be less than 1 second");
+        if(r != PARSE_WHOLE_OK)
+          return false;
+        break;
       case OPT_MEMORYPROFILE:
-        if(parse_uint(id, &opt->memory_profile, 1, s.arg_val))
-          err_out(id, "must be between 1 and 10");
+        r = parse_uint(id, &opt->memory_profile, 1, s.arg_val,
+          err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+          format_opt_err(err_buf, err_cap, id, "must be between 1 and 10");
+        if(r != PARSE_WHOLE_OK)
+          return false;
         if(opt->memory_profile > 10)
-          err_out(id, "must be between 1 and 10");
+        {
+          format_opt_err(err_buf, err_cap, id, "must be between 1 and 10");
+          return false;
+        }
         break;
       case OPT_VERSION: opt->version = true; break;
 #if defined(USE_SYSTEMATIC_TESTING)
-      case OPT_SYSTEMATIC_TESTING_SEED: if(parse_uint64(id, &opt->systematic_testing_seed, 1, s.arg_val)) err_out(id, "can't be less than 1"); break;
+      case OPT_SYSTEMATIC_TESTING_SEED:
+        r = parse_uint64(id, &opt->systematic_testing_seed, 1, s.arg_val,
+          err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+          format_opt_err(err_buf, err_cap, id, "can't be less than 1");
+        if(r != PARSE_WHOLE_OK)
+          return false;
+        break;
 #endif
       case OPT_PONYHELP: opt->ponyhelp = true; break;
       case OPT_TRACING_FORMAT: opt->tracing_format = s.arg_val; break;
       case OPT_TRACING_OUTPUT: opt->tracing_output = s.arg_val; break;
-      case OPT_TRACING_ENABLED_CATEGORIES_PATTERNS: opt->tracing_enabled_categories_patterns = s.arg_val; break;
+      case OPT_TRACING_ENABLED_CATEGORIES_PATTERNS:
+        opt->tracing_enabled_categories_patterns = s.arg_val;
+        break;
       case OPT_TRACING_MODE: opt->tracing_mode = s.arg_val; break;
       case OPT_TRACING_FLIGHT_RECORDER_EVENTS_SIZE:
-        if(parse_size(id, &opt->tracing_flight_recorder_events_size, 1,
-          ponyint_tracing_max_flight_recorder_events(), s.arg_val))
-          err_out(id, "can't be less than 1");
+        r = parse_size(id, &opt->tracing_flight_recorder_events_size, 1,
+          ponyint_tracing_max_flight_recorder_events(), s.arg_val,
+          err_buf, err_cap);
+        if(r == PARSE_WHOLE_BELOW_MIN)
+          format_opt_err(err_buf, err_cap, id, "can't be less than 1");
+        if(r != PARSE_WHOLE_OK)
+          return false;
         break;
-      case OPT_TRACING_FLIGHT_RECORDER_HANDLE_TERM_INT: opt->tracing_flight_recorder_handle_term_int = true; break;
+      case OPT_TRACING_FLIGHT_RECORDER_HANDLE_TERM_INT:
+        opt->tracing_flight_recorder_handle_term_int = true;
+        break;
       case OPT_PINTRACING: opt->pintracing = true; break;
 
       case -2:
         // an error message has been printed by ponyint_opt_next
-        exit(BAD_OPTION_EXIT_CODE);
-        break;
+        return false;
 
       default:
-        exit(BAD_OPTION_EXIT_CODE);
-        break;
+        return false;
     }
   }
 
-  if (opt->noscale && minthreads_set)
+  if(opt->noscale && minthreads_set)
   {
-    printf("--%s & --%s are mutually exclusive\n", arg_name(OPT_MINTHREADS), arg_name(OPT_NOSCALE));
-    exit(BAD_OPTION_EXIT_CODE);
+    format_err(err_buf, err_cap, "--%s & --%s are mutually exclusive",
+      arg_name(OPT_MINTHREADS), arg_name(OPT_NOSCALE));
+    return false;
   }
 
-  argv[argc] = NULL;
-  return argc;
+  argv[*argc] = NULL;
+  return true;
+}
+
+bool ponyint_options_validate(const options_t* opt,
+  bool override_noscale_conflict, char* err_buf, size_t err_cap)
+{
+  clear_err(err_buf, err_cap);
+
+  // Error messages omit "--" because ponyint_options_parse already checks CLI
+  // flags; failures here come from RuntimeOptions.
+  if(override_noscale_conflict)
+  {
+    format_err(err_buf, err_cap,
+      "ponyminthreads & ponynoscale are mutually exclusive");
+    return false;
+  }
+
+  if(opt->gc_initial >= GC_INITIAL_LIMIT)
+  {
+    format_err(err_buf, err_cap, "ponygcinitial is too large");
+    return false;
+  }
+
+  if(opt->tracing_flight_recorder_events_size == 0)
+  {
+    format_err(err_buf, err_cap,
+      "ponytracingflightrecorderbuffer can't be less than 1");
+    return false;
+  }
+
+  if(opt->tracing_flight_recorder_events_size >
+    ponyint_tracing_max_flight_recorder_events())
+  {
+    format_err(err_buf, err_cap,
+      "ponytracingflightrecorderbuffer is too large");
+    return false;
+  }
+
+  // 0 is the unset default (1 ms in the scheduler), so only the maximum
+  // applies here.
+  if(opt->thread_suspend_threshold > SUSPEND_THRESHOLD_MAX)
+  {
+    format_err(err_buf, err_cap,
+      "ponysuspendthreshold can't be more than "
+      OPT_STRINGIFY(SUSPEND_THRESHOLD_MAX));
+    return false;
+  }
+
+  if(opt->cd_detect_interval < CD_INTERVAL_MIN)
+  {
+    format_err(err_buf, err_cap,
+      "ponycdinterval can't be less than " OPT_STRINGIFY(CD_INTERVAL_MIN));
+    return false;
+  }
+
+  if(opt->cd_detect_interval > CD_INTERVAL_MAX)
+  {
+    format_err(err_buf, err_cap,
+      "ponycdinterval can't be more than " OPT_STRINGIFY(CD_INTERVAL_MAX));
+    return false;
+  }
+
+  if(!isfinite(opt->gc_factor) || (opt->gc_factor < 1.0))
+  {
+    format_err(err_buf, err_cap,
+      "ponygcfactor must be a finite number of at least 1.0");
+    return false;
+  }
+
+  if(opt->stats_interval == 0)
+  {
+    format_err(err_buf, err_cap,
+      "ponyprintstatsinterval can't be less than 1 second");
+    return false;
+  }
+
+  if(opt->memory_profile > 10)
+  {
+    format_err(err_buf, err_cap,
+      "ponymemoryprofile must be between 1 and 10");
+    return false;
+  }
+
+  return true;
+}
+
+bool ponyint_options_resolve_threads(options_t* opt, uint32_t cpu_count,
+  char* err_buf, size_t err_cap)
+{
+  clear_err(err_buf, err_cap);
+
+  if(opt->threads == 0)
+  {
+    opt->threads = cpu_count;
+  }
+  else if(opt->threads > cpu_count)
+  {
+    format_err(err_buf, err_cap,
+      "Can't have --%s > physical cores, the number of threads you'd be "
+      "running with (%u > %u)",
+      arg_name(OPT_MAXTHREADS), opt->threads, cpu_count);
+    return false;
+  }
+
+  // The thread count is final only here, after the core-count default.
+  if(opt->noscale)
+    opt->min_threads = opt->threads;
+
+  if(opt->min_threads > opt->threads)
+  {
+    format_err(err_buf, err_cap, "Can't have --%s > --%s (%u > %u)",
+      arg_name(OPT_MINTHREADS), arg_name(OPT_MAXTHREADS),
+      opt->min_threads, opt->threads);
+    return false;
+  }
+
+  return true;
 }
 
 #if defined(PLATFORM_IS_MACOSX)
@@ -473,25 +704,7 @@ PONY_API int pony_init(int argc, char** argv)
 #endif
 
   options_t opt;
-  memset(&opt, 0, sizeof(options_t));
-
-  // Defaults.
-  opt.min_threads = 0;
-  opt.cd_detect_interval = 100;
-  opt.gc_initial = 14;
-  opt.gc_factor = 2.0f;
-  opt.pin = false;
-  opt.stats_interval = UINT32_MAX;
-#if defined(USE_SYSTEMATIC_TESTING)
-  opt.systematic_testing_seed = 0;
-#endif
-  opt.tracing_format = "json";
-  opt.tracing_output = "ponytrace.json";
-  opt.tracing_enabled_categories_patterns = "";
-  opt.tracing_mode = "file";
-  opt.tracing_flight_recorder_events_size = 16384;
-  opt.tracing_flight_recorder_handle_term_int = false;
-  opt.pintracing = false;
+  ponyint_options_init(&opt);
 
   ponyint_section_bounds_init();
   ponyint_register_thread();
@@ -499,11 +712,15 @@ PONY_API int pony_init(int argc, char** argv)
   // Allow override via bare function on Main actor
   Main_runtime_override_defaults_oo(&opt);
 
-  // An override ponyminthreads of 0 is the same as not setting it, so only a
-  // nonzero one conflicts with ponynoscale.
-  bool override_noscale_conflict = opt.noscale && (opt.min_threads != 0);
-
-  argc = parse_opts(argc, argv, &opt);
+  bool override_noscale_conflict = false;
+  char err_buf[256];
+  if(!ponyint_options_parse(&argc, argv, &opt, &override_noscale_conflict,
+    err_buf, sizeof(err_buf)))
+  {
+    if(err_buf[0] != '\0')
+      printf("%s\n", err_buf);
+    exit(BAD_OPTION_EXIT_CODE);
+  }
 
   if(pony_mutate_enabled)
   {
@@ -546,106 +763,23 @@ PONY_API int pony_init(int argc, char** argv)
     exit(0);
   }
 
-  // The command line rejected --ponyminthreads with --ponynoscale at parse;
-  // this rejects the pair set through RuntimeOptions.
-  if(override_noscale_conflict)
+  if(!ponyint_options_validate(&opt, override_noscale_conflict, err_buf,
+    sizeof(err_buf)))
   {
-    printf("ponyminthreads & ponynoscale are mutually exclusive\n");
+    printf("%s\n", err_buf);
     exit(BAD_OPTION_EXIT_CODE);
   }
 
-  // The command line rejected a gc_initial exponent at or above the limit at
-  // parse; this rejects one set through RuntimeOptions.
-  if(opt.gc_initial >= GC_INITIAL_LIMIT)
-  {
-    printf("ponygcinitial is too large\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  // The command line rejected a flight recorder size outside its range at
-  // parse; this rejects one set through RuntimeOptions.
-  if(opt.tracing_flight_recorder_events_size == 0)
-  {
-    printf("ponytracingflightrecorderbuffer can't be less than 1\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  if(opt.tracing_flight_recorder_events_size >
-    ponyint_tracing_max_flight_recorder_events())
-  {
-    printf("ponytracingflightrecorderbuffer is too large\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  // The command line rejected these out of range at parse; this rejects them
-  // set through RuntimeOptions. A suspend threshold of 0 is the default, which
-  // the scheduler treats as 1 ms, so only the maximum applies to it here.
-  if(opt.thread_suspend_threshold > SUSPEND_THRESHOLD_MAX)
-  {
-    printf("ponysuspendthreshold can't be more than "
-      OPT_STRINGIFY(SUSPEND_THRESHOLD_MAX) "\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  if(opt.cd_detect_interval < CD_INTERVAL_MIN)
-  {
-    printf("ponycdinterval can't be less than " OPT_STRINGIFY(CD_INTERVAL_MIN)
-      "\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  if(opt.cd_detect_interval > CD_INTERVAL_MAX)
-  {
-    printf("ponycdinterval can't be more than " OPT_STRINGIFY(CD_INTERVAL_MAX)
-      "\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  if(!isfinite(opt.gc_factor) || (opt.gc_factor < 1.0))
-  {
-    printf("ponygcfactor must be a finite number of at least 1.0\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  if(opt.stats_interval == 0)
-  {
-    printf("ponyprintstatsinterval can't be less than 1 second\n");
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  // Apply the memory-profile dial (1-10), after both the override and the
-  // command line have set it; the command line wins because parse_opts runs
-  // after the override. 0 means neither set it, so the allocator keeps its
-  // rung-3 default. The command line rejected an out-of-range value at parse;
-  // this rejects one set through RuntimeOptions.
+  // 0 leaves the allocator's rung-3 default in place.
   if(opt.memory_profile != 0)
-  {
-    if(opt.memory_profile > 10)
-    {
-      printf("ponymemoryprofile must be between 1 and 10\n");
-      exit(BAD_OPTION_EXIT_CODE);
-    }
     ponyint_pool_set_memory_profile(opt.memory_profile);
-  }
 
   ponyint_cpu_init();
 
-  if (opt.threads == 0) {
-    opt.threads = ponyint_cpu_count();
-  }
-  else if (opt.threads > ponyint_cpu_count())
+  if(!ponyint_options_resolve_threads(&opt, ponyint_cpu_count(), err_buf,
+    sizeof(err_buf)))
   {
-    printf("Can't have --%s > physical cores, the number of threads you'd be running with (%u > %u)\n", arg_name(OPT_MAXTHREADS), opt.threads, ponyint_cpu_count());
-    exit(BAD_OPTION_EXIT_CODE);
-  }
-
-  // The thread count is final only here, after the core-count default.
-  if (opt.noscale)
-    opt.min_threads = opt.threads;
-
-  if (opt.min_threads > opt.threads)
-  {
-    printf("Can't have --%s > --%s (%u > %u)\n", arg_name(OPT_MINTHREADS), arg_name(OPT_MAXTHREADS), opt.min_threads, opt.threads);
+    printf("%s\n", err_buf);
     exit(BAD_OPTION_EXIT_CODE);
   }
 

@@ -1,1 +1,0 @@
---ponyminthreads & --ponynoscale are mutually exclusive

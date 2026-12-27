@@ -28,6 +28,7 @@ add_executable(libponyrt.tests
     sched/cpu.cc
     sched/mpmcq.cc
     sched/scheduler.cc
+    sched/start.cc
     sched/wake.cc
     tracing/tracing.cc
 )

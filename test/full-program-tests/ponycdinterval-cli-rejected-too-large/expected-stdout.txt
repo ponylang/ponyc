@@ -1,1 +1,0 @@
---ponycdinterval can't be more than 1000
