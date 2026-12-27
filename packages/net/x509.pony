@@ -46,18 +46,16 @@ primitive X509
     is not checked. IP hosts are matched only against iPAddress SANs; DNS
     hosts are matched against DNS SANs (and the CN when no DNS SAN exists).
 
+    A DNS SAN containing a NUL byte matches no host, but the certificate still
+    has a DNS SAN, so the common name is not checked. A certificate with a SAN
+    extension that can't be decoded, or with more than one SAN extension, is
+    not valid for any host.
+
     IPv6 addresses are compared as strings, so a non-canonical form like
     `0:0:0:0:0:0:0:1` does not match a canonical `::1` in the certificate.
     """
-    let names = _all_typed_names(cert)
+    (let names, let use_common_name) = _all_typed_names(cert)
     let is_ip = DNS.is_ip4(host) or DNS.is_ip6(host)
-
-    var has_dns_san = false
-    for n in names.values() do
-      match n
-      | (_DNSSanTag, _) => has_dns_san = true
-      end
-    end
 
     for n in names.values() do
       match \exhaustive\ n
@@ -66,9 +64,7 @@ primitive X509
       | (_DNSSanTag, let s: String) =>
         if (not is_ip) and _match_name(host, s) then return true end
       | (_CommonNameTag, let s: String) =>
-        if
-          (not is_ip) and (not has_dns_san) and _match_name(host, s)
-        then
+        if (not is_ip) and use_common_name and _match_name(host, s) then
           return true
         end
       end
@@ -78,7 +74,7 @@ primitive X509
   fun common_name(cert: Pointer[X509]): String ? =>
     """
     Get the common name for the certificate. Raises an error if the common name
-    contains any NULL bytes.
+    contains any NUL bytes.
     """
     if cert.is_null() then error end
 
@@ -99,11 +95,12 @@ primitive X509
 
   fun all_names(cert: Pointer[X509]): Array[String] val =>
     """
-    Returns an array of all names for the certificate. Any names containing
-    NULL bytes are not included. This includes the common name and all subject
-    alternate names.
+    Returns the certificate's common name, DNS SANs and iPAddress SANs. Names
+    containing NUL bytes are not included. If the certificate has a SAN
+    extension that can't be decoded, or more than one SAN extension, no SANs
+    are included.
     """
-    let typed = _all_typed_names(cert)
+    (let typed, _) = _all_typed_names(cert)
     let array = recover Array[String](typed.size()) end
     for entry in typed.values() do
       match \exhaustive\ entry
@@ -114,23 +111,35 @@ primitive X509
     end
     array
 
-  fun _all_typed_names(cert: Pointer[X509]): Array[_CertName] val =>
+  fun _all_typed_names(cert: Pointer[X509]): (Array[_CertName] val, Bool) =>
+    """
+    Returns the common name, the DNS SANs and the iPAddress SANs, without any
+    name that has a NUL byte. The Bool is whether a host can be matched against
+    the common name. It is false if the certificate has a DNS SAN, even one that
+    isn't in the array. It is also false if the certificate has a SAN extension
+    that can't be decoded, or more than one SAN extension.
+    """
     let array = recover Array[_CertName] end
 
     if cert.is_null() then
-      return array
+      return (consume array, false)
     end
 
     try
       array.push((_CommonNameTag, common_name(cert)?))
     end
 
+    var crit = I32(0)
     let stack =
-      @X509_get_ext_d2i(cert, I32(85), Pointer[I32], Pointer[I32])
+      @X509_get_ext_d2i(cert, I32(85), addressof crit, Pointer[I32])
 
     if stack.is_null() then
-      return array
+      // `crit` is -1 only if there is no SAN extension. Otherwise there is one
+      // that can't be decoded, or more than one.
+      return (consume array, crit == -1)
     end
+
+    var use_common_name = true
 
     var name =
       ifdef "openssl_1.1.x" or "openssl_3.0.x" or "openssl_4.0.x" then
@@ -148,6 +157,7 @@ primitive X509
 
       match ptype
       | 2 => // GEN_DNS
+        use_common_name = false
         if @ASN1_STRING_type(value) == 22 then
           try
             let s: String val =
@@ -188,7 +198,7 @@ primitive X509
     else
       compile_error "You must select an SSL version to use."
     end
-    array
+    (consume array, use_common_name)
 
   fun _match_name(host: String, name: String): Bool =>
     """
