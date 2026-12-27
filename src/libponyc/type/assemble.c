@@ -1121,7 +1121,7 @@ static int compare_names(const void* a, const void* b)
 static void print_packages(printbuf_t* buf, ast_t* type)
 {
   if(ast_id(type) == TK_NOMINAL)
-    printbuf(buf, "@%s", module_name(ast_data(type)));
+    printbuf(buf, "@%s", module_name((ast_t*)ast_data(type)));
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
     print_packages(buf, c);
