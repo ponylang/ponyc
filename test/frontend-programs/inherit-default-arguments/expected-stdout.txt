@@ -1,0 +1,133 @@
+default-argument-abstract-method-group-through-subtrait-chain: 20
+default-argument-abstract-method-group-through-subtrait-chain: 10
+default-argument-abstract-method-group-through-subtrait-chain: 20
+default-argument-abstract-method-through-interface-chain: 9
+default-argument-abstract-method-through-interface-chain: 9
+default-argument-abstract-method-type-argument-default-through-subtrait: 9
+default-argument-abstract-method-type-argument-default-through-subtrait: 9
+default-argument-call-through-trait-type-uses-inherited-default: vt
+default-argument-calls-own-generic-method-on-intersection: partial 1
+default-argument-calls-own-generic-method-on-intersection: partial_named 2
+default-argument-calls-own-generic-method-on-intersection: named 3
+default-argument-calls-own-generic-method-on-intersection: inferred 4
+default-argument-calls-own-generic-method-on-intersection: through_other 7
+default-argument-calls-own-generic-method-on-intersection: chain 6
+default-argument-calls-own-method-needing-concrete-type-argument: 2
+default-argument-dead-branch-through-trait-typed-receiver: other
+default-argument-default-reaches-trait-calling-back-main-first: 1 1
+default-argument-default-reaches-trait-calling-back-main-last: 1 1
+default-argument-expression-calls-self-providing-literal: T
+default-argument-growing-literal-called-from-trait-and-directly: nn
+default-argument-growing-literal-called-from-trait-class-first: n
+default-argument-growing-literal-called-from-trait-trait-first: n
+default-argument-growing-trait-literal-default-called: n
+default-argument-identity-and-try-defaults-in-provided-method: true
+default-argument-iftype-in-default-per-type-arg: other
+default-argument-iftype-in-default-per-type-arg: 255
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 10 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 11 10 20 30
+default-argument-iftype-on-method-type-parameter-per-type-arg: 1 3
+default-argument-iftype-on-method-type-parameter-per-type-arg: 3 3
+default-argument-iftype-result-uses-objects-default: Hi default
+default-argument-in-trait-literal-whose-trait-calls-host: 3s
+default-argument-inherited-call-uses-class-default-of-abstract-method: class
+default-argument-inherited-call-uses-class-default-of-overridden-method: 2
+default-argument-inherited-call-uses-literals-own-default: 2
+default-argument-inherited-call-uses-result-objects-default: Hi default
+default-argument-inherited-call-uses-result-objects-default: Hi default
+default-argument-inherited-default-value-uses-lib-type: lib.Helper
+default-argument-inherited-through-trait-literal-class: 33
+default-argument-intersection-literal-own-constant-default: 3o
+default-argument-intersection-literal-own-default-class-first: 3o
+default-argument-intersection-literal-own-default-trait-first: 3o
+default-argument-intersection-receiver-default-order: Hi default / Hi default
+default-argument-intersection-receiver-default-order: Hi default / Hi default
+default-argument-is-literal-of-own-trait: n
+default-argument-lambda-default-inherited-by-class: x
+default-argument-lambda-on-type-param-generic-inheritor: x:1
+default-argument-lambda-recurses-through-own-default-primitive: 5
+default-argument-lambda-recurses-through-own-default-trait: 5
+default-argument-lambda-using-lib-type-called: lib:c
+default-argument-lambda-using-lib-type-via-trait: lib:c
+default-argument-lambda-using-trait-type-parameter-called: x:1
+default-argument-lambda-using-trait-type-parameter-via-trait: x:1
+default-argument-literal-body-calls-same-method: dge
+default-argument-literal-calls-back-class-through-trait-type: lit
+default-argument-literal-default-called-in-trait-and-directly: oo
+default-argument-literal-default-called-through-trait: lit
+default-argument-literal-default-called-twice-on-class: lit
+default-argument-literal-default-called-twice-on-class: lit
+default-argument-literal-default-on-subtrait-literal: h
+default-argument-literal-default-on-trait-literal-callee-after-caller: h
+default-argument-literal-default-on-trait-literal-callee-before-caller: h
+default-argument-literal-default-through-trait-and-class: lit
+default-argument-literal-default-through-trait-and-class: lit
+default-argument-literal-grows-type-argument: hT
+default-argument-literal-iftype-on-trait-type-parameter: u8 u8
+default-argument-literal-ignores-class-override-class-first: T
+default-argument-literal-ignores-class-override-trait-first: T
+default-argument-literal-of-other-trait-declared-after: u
+default-argument-literal-of-other-trait-declared-before: u
+default-argument-literal-of-provided-trait-in-class-method: T
+default-argument-literal-provides-trait-that-calls-back-class: lit
+default-argument-literal-provides-trait-that-calls-back-primitive: lit
+default-argument-literal-same-type-argument: hT
+default-argument-mentions-class-type-parameter: 00
+default-argument-method-type-parameter-renamed-across-traits: 170
+default-argument-method-type-parameter-renamed-across-traits: 170
+default-argument-method-type-parameter-renamed-across-traits: x0
+default-argument-method-type-parameter-renamed-across-traits: 30
+default-argument-mutual-defaults-without-cycle: 1 1
+default-argument-mutual-defaults-without-cycle-second-parameter: 5 6
+default-argument-names-method-type-parameter: 170
+default-argument-names-method-type-parameter: 1x0
+default-argument-names-method-type-parameter: 190
+default-argument-names-method-type-parameter: 150
+default-argument-narrowed-call-uses-objects-default: Hi default
+default-argument-narrowed-call-uses-objects-default: -
+default-argument-narrowed-call-uses-objects-default: Hi default
+default-argument-narrowed-type-param-receiver-generic-class: Hi default
+default-argument-nested-type-arg-default-named-class: n
+default-argument-object-literal-uses-class-type-parameter: u8 other
+default-argument-object-literal-via-sub-trait-receiver: h
+default-argument-object-literal-via-sub-trait-receiver-h-first: h
+default-argument-on-true-guarded-specialization-overridden-by-subtrait: S default s-default
+default-argument-other-trait-growing-literal-called-in-trait: n
+default-argument-other-trait-literal-called-in-trait: n
+default-argument-partially-applies-own-method: positional 1
+default-argument-partially-applies-own-method: named 2
+default-argument-partially-applies-own-method: later 10
+default-argument-partially-applies-own-method: after_required 7
+default-argument-partially-applies-own-method: generic 5
+default-argument-partially-applies-own-method: in_iftype 6
+default-argument-partially-applies-own-method: constructor 7
+default-argument-reached-only-through-trait-literal: d
+default-argument-same-text-names-other-primitive-in-each-package: 2
+default-argument-same-text-names-other-primitive-in-each-package: 2
+default-argument-same-text-names-other-primitive-in-each-package: 3
+default-argument-self-providing-literal-called-directly: T
+default-argument-self-providing-literal-called-in-trait: T
+default-argument-self-providing-literal-class-first: litt
+default-argument-self-providing-literal-through-trait-type: lit
+default-argument-self-providing-literal-trait-first: litt
+default-argument-trait-literal-in-class-not-providing-it: T
+default-argument-trait-literal-own-default-called-in-trait: 3
+default-argument-trait-literal-own-default-names-primitive: 3t
+default-argument-trait-literal-own-default-provides-subtrait: 3s
+default-argument-trait-literal-own-default-via-object-literal: 3t
+default-argument-type-param-receiver-named-and-generic-class: C:    Hi default
+default-argument-type-param-receiver-named-and-generic-class: G[Hi]: Hi default
+default-argument-type-param-receiver-with-iftype: C plain:     Hi default
+default-argument-type-param-receiver-with-iftype: C narrowed:  Hi default
+default-argument-type-param-receiver-with-iftype: G plain:     Hi default
+default-argument-type-param-receiver-with-iftype: G narrowed:  Hi default
+default-argument-union-receiver-class-first-default: 12 1
+default-argument-union-receiver-interface-first-default: Hi default
+default-argument-uses-method-type-param-constructor: k

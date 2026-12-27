@@ -1,0 +1,95 @@
+privacy-abstract-method-default-through-subtrait-chain: 9
+privacy-abstract-method-default-through-subtrait-chain: 9
+privacy-abstract-method-default-through-subtrait-chain: 8
+privacy-abstract-method-default-through-subtrait-chain: 9
+privacy-abstract-method-default-through-subtrait-chain: 8
+privacy-abstract-method-default-through-subtrait-chain: 9
+privacy-abstract-method-default-through-subtrait-chain: 7
+privacy-abstract-method-default-through-subtrait-chain: 8
+privacy-abstract-method-default-through-subtrait-chain: 15
+privacy-default-argument-private-type-first-called-from-main: 7
+privacy-default-argument-private-type-used-from-earlier-file: 77
+privacy-default-argument-uses-private-type-of-its-package: 7
+privacy-default-argument-uses-private-type-of-trait-package: lib._H
+privacy-default-calls-private-methods-in-same-package: 2
+privacy-default-type-argument-is-private-type-of-trait-package: lib._S
+privacy-iftype-inherited-body-private-type-argument-from-main-allowed: lib._H
+privacy-iftype-inherited-body-private-type-argument-written-in-lib: lib._H
+privacy-inherited-bodies-call-methods-on-private-type: lib helper
+privacy-inherited-bodies-call-methods-on-private-type: lib helper
+privacy-inherited-body-calls-method-on-private-return-value: lib._X
+privacy-inherited-body-calls-private-covariant-return: pp
+privacy-inherited-body-calls-private-type-of-trait-package: lib._Helper
+privacy-inherited-body-calls-through-private-type-argument: q
+privacy-inherited-body-names-private-type-in-generic-trait: lib._H
+privacy-inherited-body-partially-applies-private-constructor: lib._Helper
+privacy-inherited-body-types-this-as-other-package-private-type: i2ii!
+privacy-inherited-call-to-private-method-through-type-argument: main secret
+privacy-inherited-default-calls-private-method-of-trait-package: secret
+privacy-inherited-default-uses-private-type-from-override: main._MainPriv
+privacy-inherited-method-returns-private-type: lib._L
+privacy-lambda-in-inherited-body-uses-private-type: lib._Helper
+privacy-lambda-private-type-argument-from-main-allowed: lib._H
+privacy-lambda-private-type-argument-written-in-lib: lib._H
+privacy-lib-default-calls-private-methods-implemented-in-main: 2
+privacy-lib-trait-literal-calls-main-private-class: show _C
+privacy-main-private-type-argument-used-in-lib-trait-literal: main._M
+privacy-nested-lambda-private-type-argument-from-main-allowed: lib._H
+privacy-nested-lambda-private-type-argument-written-in-lib: lib._H
+privacy-other-package-private-type-through-public-alias-allowed: p1._H1
+privacy-override-narrows-return-to-private-type-allowed: lib._H
+privacy-override-return-type-exposes-private-type-allowed: lib._L
+privacy-private-alias-type-argument-beside-growing-trait-literal: lib._H
+privacy-private-alias-type-argument-grows-through-wrapper: grown
+privacy-private-alias-type-argument-reaches-growing-literal: n
+privacy-private-class-captured-by-inherited-object-literal: show _C
+privacy-private-method-in-defaults-inherited-by-object-literal: secret
+privacy-private-method-of-trait-implemented-in-third-package: p3 secret
+privacy-private-method-of-trait-implemented-in-third-package: p3 secret
+privacy-private-primitive-from-other-file-same-package: p
+privacy-private-return-type-reached-through-main-type-argument: l2._Y
+privacy-private-type-across-files-of-one-package: p
+privacy-private-type-alias-call-in-ordinary-code-allowed: lib._H
+privacy-private-type-argument-for-body-trait-and-subtrait: l2._Y
+privacy-private-type-argument-for-subtrait-and-body-trait: l2._Y
+privacy-private-type-argument-from-intermediate-trait-package: p2._H2
+privacy-private-type-argument-from-main-val-class-allowed: lib._H
+privacy-private-type-argument-in-literal-providing-other-trait: lib._H
+privacy-private-type-argument-inside-alias-judged-in-alias-package: lib._H
+privacy-private-type-argument-reaches-capture-free-trait-literal: lib._H
+privacy-private-type-argument-reaches-capture-in-trait-literal: lib._H
+privacy-private-type-argument-reaches-lambda-in-trait-literal: lib._H
+privacy-private-type-argument-reaches-trait-literal-object-literal: lib._H
+privacy-private-type-argument-through-nested-trait-literals: main._P
+privacy-private-type-argument-through-public-alias: p2 private H
+privacy-private-type-argument-via-alias-from-main-allowed: lib._H
+privacy-private-type-argument-written-in-lib: lib._H
+privacy-private-type-argument-written-in-main-other-trait-first: p2 private H
+privacy-private-type-argument-written-in-main-this-trait-first: p2 private H
+privacy-private-type-constructed-through-public-alias-allowed: privileged action done
+privacy-private-type-from-sibling-provides-entry-allowed: l2._Y secret
+privacy-private-type-from-type-argument-also-provided-allowed: l2._Y secret
+privacy-private-type-from-type-argument-method-alias-result-allowed: l2._Y secret
+privacy-private-type-from-type-argument-provides-result-allowed: l2._Y secret
+privacy-private-type-from-unrelated-provides-entry-allowed: l2._Y secret
+privacy-private-type-in-box-type-argument-from-main-allowed: lib._H
+privacy-private-type-in-box-type-argument-written-in-lib: lib._H
+privacy-private-type-in-defaults-inherited-by-object-literal: lib helper
+privacy-private-type-in-defaults-inherited-by-object-literal: lib helper
+privacy-private-type-nested-in-inherited-trait-type-argument: lib._H
+privacy-private-type-reached-through-type-argument: main._MainPriv
+privacy-private-type-reached-through-type-argument-generic-class: main._MainPriv
+privacy-private-type-through-alias-chain-and-tuple-alias-allowed: lib._H
+privacy-private-type-through-alias-chain-and-tuple-alias-allowed: lib._J
+privacy-private-type-through-intermediate-trait-from-main-allowed: lib._H
+privacy-private-type-through-intermediate-trait-written-in-lib: lib._H
+privacy-private-type-through-public-alias-as-type-argument: lib._H
+privacy-private-type-via-alias-argument-allowed-in-inherited-method: lib._H
+privacy-private-type-via-alias-in-trait-literal-inherited-method: lib._H
+privacy-private-type-via-alias-through-second-trait-literal: lib._H
+privacy-private-type-via-public-alias-in-inherited-literal-allowed: lib._H
+privacy-private-union-alias-call-in-ordinary-code-allowed: lib._H
+privacy-private-union-type-argument-allowed: lib._H
+privacy-public-field-through-public-alias-allowed: 5
+privacy-public-type-argument-reaches-lambda-in-trait-literal: lib.H
+privacy-trait-literal-private-method-used-by-other-package-inheritors: 14 14

@@ -1,2 +1,0 @@
-C:    Hi default
-G[Hi]: Hi default
