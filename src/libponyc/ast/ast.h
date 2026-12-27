@@ -151,6 +151,7 @@ enum
   // Loop part has a reachable value break.
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
   // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT.
+  // On a TK_TYPEPARAM, it's AST_FLAG_DEPENDENT_NARROWING.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
   // On a TK_ISECTTYPE: the subject has a `!`. It's on the TK_ISECTTYPE with
   // AST_FLAG_MODIFIED_SUBJECT or, for an `or` guard, on one around the right
@@ -161,6 +162,9 @@ enum
   // It stays, because without it the type could be a subtype of fewer types. It
   // can lack a body.
   AST_FLAG_NEVER_HOLDS = AST_FLAG_MAY_BREAK_VALUE,
+  // On a narrowed type parameter only: the condition or guard doesn't name it.
+  // See typeparam_is_dependent_narrowing.
+  AST_FLAG_DEPENDENT_NARROWING = AST_FLAG_MAY_BREAK_VALUE,
   // Loop part has a reachable continue.
   // On what a local reference refers to, and on a method, the bit is
   // AST_FLAG_CONSUMED.

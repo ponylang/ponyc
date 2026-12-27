@@ -2239,12 +2239,9 @@ TEST_F(TypeParamsTest, MethodWithAliasedConstraintNotCompatible)
     "when the type argument is iso, iso is not in constraint iso!"));
 }
 
-TEST_F(TypeParamsTest, TypeArgOutsideNarrowedSameTypeParamConstraint)
+TEST_F(TypeParamsTest, TypeArgNarrowedWithTheTypeParamInItsConstraint)
 {
-  // This program is valid: Z's type argument has X's capability, which the
-  // iftype narrows to #read. The compiler rejects it because it doesn't
-  // narrow Z along with X. The test checks that the error names the
-  // capability set that isn't in the constraint. See ponylang/ponyc#7962.
+  // Z's type argument has X's capability, which the iftype narrows to #read.
   const char* src =
     "class A\n"
     "class G[X2, Y2: X2]\n"
@@ -2255,11 +2252,7 @@ TEST_F(TypeParamsTest, TypeArgOutsideNarrowedSameTypeParamConstraint)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  const char* errs[] = {"type argument is outside its constraint", NULL};
-  DO(test_expected_errors(src, "ir", errs));
-
-  ASSERT_TRUE(first_error_has_frame(
-    "Z #any is not in constraint X #read: #any is not in constraint #read"));
+  TEST_COMPILE(src);
 }
 
 TEST_F(TypeParamsTest, AliasedConstraintCycleRejected)

@@ -10531,3 +10531,677 @@ TEST_F(IftypeTest, NoCapabilityLeftRejected)
     TEST_ERROR(no_capability_left(program[0]).c_str(), program[1]);
   }
 }
+
+
+// The parts of the programs for DependentTypeParamIsNarrowed.
+static const char* const dependent_types =
+  "trait C\n"
+  "class C1 is C\n"
+  "trait D\n"
+  "class Bag[X]\n"
+  "  fun box n(): U32 => 7\n"
+  "primitive T\n"
+  "  fun a[X: C box](y: Bag[X] ref): U32 => y.n()\n"
+  "  fun t[X: C box, Y: Bag[X] ref](y: Y): U32 => y.n()\n"
+  "  fun u[X: C box, Y: Bag[X] ref, Z: Bag[Y] ref](z: Z): U32 => z.n()\n"
+  "  fun cd[X: (C box | D box)](y: Bag[X] ref): U32 => y.n()\n"
+  "  fun d[X: D box](y: Bag[X] ref): U32 => y.n()\n"
+  "actor Main\n"
+  "  new create(env: Env) => None\n";
+
+
+static std::string with_dependent_types(const char* code)
+{
+  return std::string(dependent_types) + code;
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamIsNarrowed)
+{
+  // Where the condition on `A` holds, a `B` is a Bag of the narrowed A.
+  const char* programs[] =
+  {
+    // Both on the method, both on the type, and one on each.
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+    "    iftype A <: C box then\n"
+    "      let v: Bag[A] ref = b\n"
+    "      T.a[A](b)\n"
+    "      T.t[A, B](b)\n"
+    "    end",
+
+    "class P[A: Any #any, B: Bag[A] ref]\n"
+    "  fun f(b: B) =>\n"
+    "    iftype A <: C box then\n"
+    "      let v: Bag[A] ref = b\n"
+    "      T.a[A](b)\n"
+    "      T.t[A, B](b)\n"
+    "    end",
+
+    "class P[A: Any #any]\n"
+    "  fun f[B: Bag[A] ref](b: B) =>\n"
+    "    iftype A <: C box then\n"
+    "      let v: Bag[A] ref = b\n"
+    "      T.a[A](b)\n"
+    "      T.t[A, B](b)\n"
+    "    end",
+
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B) iftype A <: C box =>\n"
+    "    let v: Bag[A] ref = b\n"
+    "    T.a[A](b)\n"
+    "    T.t[A, B](b)\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B) => None",
+
+    "class P[A: Any #any, B: Bag[A] ref]\n"
+    "  fun f(b: B) iftype A <: C box =>\n"
+    "    let v: Bag[A] ref = b\n"
+    "    T.a[A](b)\n"
+    "    T.t[A, B](b)\n"
+    "  fun f(b: B) => None",
+
+    "class P[A: Any #any]\n"
+    "  fun f[B: Bag[A] ref](b: B) iftype A <: C box =>\n"
+    "    let v: Bag[A] ref = b\n"
+    "    T.a[A](b)\n"
+    "    T.t[A, B](b)\n"
+    "  fun f[B: Bag[A] ref](b: B) => None",
+
+    // `E` depends on `A` through `B`. It's declared before it, too.
+    "primitive P\n"
+    "  fun f[E: Bag[B] ref, B: Bag[A] ref, A: Any #any](e: E) =>\n"
+    "    iftype A <: C box then T.u[A, B, E](e) end",
+
+    "class P[E: Bag[B] ref, B: Bag[A] ref, A: Any #any]\n"
+    "  fun f(e: E) iftype A <: C box => T.u[A, B, E](e)\n"
+    "  fun f(e: E) => None",
+
+    // `E` is the method's, and the guard's `A` and `B` are the type's.
+    "class P[A: Any #any, B: Bag[A] ref]\n"
+    "  fun f[E: Bag[B] ref](e: E) iftype A <: C box => T.u[A, B, E](e)\n"
+    "  fun f[E: Bag[B] ref](e: E) => None",
+
+    // Each clause of an `and` guard, and an `or` guard.
+    "class P[A: Any #any, B: Bag[A] ref, E: Any #any, F: Bag[E] ref]\n"
+    "  fun f(b: B, e: F) iftype A <: C box and E <: D box =>\n"
+    "    T.a[A](b)\n"
+    "    T.d[E](e)\n"
+    "  fun f(b: B, e: F) => None",
+
+    "class P[A: Any #any, B: Bag[A] ref]\n"
+    "  fun f(b: B) iftype A <: C box or A <: D box => T.cd[A](b)\n"
+    "  fun f(b: B) => None",
+
+    // A tuple of subjects, a nested iftype, and an `elseif`.
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Bag[A] ref, E: Any #any, F: Bag[E] ref]\n"
+    "    (b: B, e: F) =>\n"
+    "    iftype (A, E) <: (C box, D box) then\n"
+    "      T.a[A](b)\n"
+    "      T.d[E](e)\n"
+    "    end",
+
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+    "    iftype A <: D box then T.d[A](b)\n"
+    "    elseif A <: Any #read then\n"
+    "      iftype A <: C box then T.t[A, B](b) end\n"
+    "    end",
+
+    // The subject has a `!`.
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+    "    iftype A! <: C box then let v: Bag[A] ref = b end",
+
+    // The constraint is an alias.
+    "type Al[X] is Bag[X] ref\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Al[A]](b: B) =>\n"
+    "    iftype A <: C box then T.t[A, B](b) end",
+
+    // Types of lambdas.
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+    "    iftype A <: C box then\n"
+    "      let g: {(B): U32} = {(x: B): U32 => x.n()}\n"
+    "      let h: @{(B): U32} = @{(x: B): U32 => 7}\n"
+    "      g(b)\n"
+    "    end",
+
+    // The iftype is in a literal.
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+    "    {(x: B) => iftype A <: C box then T.t[A, B](x) end}(b)\n"
+    "    object\n"
+    "      fun g[E: Bag[B] ref](e: E) =>\n"
+    "        iftype A <: C box then T.u[A, B, E](e) end\n"
+    "    end.g[Bag[B] ref](Bag[B])",
+
+    // Each constraint names the other type parameter.
+    "interface I[X]\n"
+    "  fun box i(x: X)\n"
+    "interface J[X]\n"
+    "  fun box j()\n"
+    "primitive P\n"
+    "  fun g[X: (I[Y] ref & C ref), Y: J[X] ref](x: X, y: Y) => x.i(y)\n"
+    "  fun f[A: I[B] ref, B: J[A] ref](a: A, b: B) =>\n"
+    "    iftype A <: C ref then g[A, B](a, b) end"
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(program).c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamInInheritedMethods)
+{
+  const char* trait =
+    "trait Tr[A: Any #any, B: Bag[A] ref]\n"
+    "  fun f(b: B) iftype A <: C box => T.t[A, B](b)\n"
+    "  fun f(b: B) => None\n"
+    "  fun g(b: B) => iftype A <: C box then T.t[A, B](b) end\n";
+
+  const char* types[] =
+  {
+    "class Q[A: Any #any, B: Bag[A] ref] is Tr[A, B]",
+    "class Q[B: Any #any, A: Bag[B] ref] is Tr[B, A]",
+    "class Q[X: Any #any] is Tr[X, Bag[X] ref]",
+    "class Q is Tr[C box, Bag[C box] ref]",
+    "class Q is Tr[D box, Bag[D box] ref]",
+
+    // The type has its own specialization.
+    "class Q[X: Any #any, Y: Bag[X] ref] is Tr[X, Y]\n"
+    "  fun f(b: Y) iftype X <: C box => T.a[X](b)\n"
+    "  fun f(b: Y) => None"
+  };
+
+  for(const auto& type : types)
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(
+      with_dependent_types((std::string(trait) + type).c_str()).c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamInADroppedOrClause)
+{
+  // Inheritance can decide a clause of an `or` guard. Without that clause, the
+  // narrowing of A changes and the one of B stays a Bag.
+  std::string src = with_dependent_types(
+    "trait Tr[A: Any #any, B: Bag[A] ref]\n"
+    "  fun f(b: B) iftype A <: C box or A <: D box => T.cd[A](b)\n"
+    "  fun f(b: B) => None\n"
+    "class D1 is D\n"
+    "class Q[X: D1 #any, Y: Bag[X] ref] is Tr[X, Y]\n"
+    "class R[X: U8, Y: Bag[X] ref] is Tr[X, Y]");
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchAsItself)
+{
+  const char* methods[] =
+  {
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B): Bag[A] ref =>\n"
+    "    let v: B = iftype A <: C box then b else b end\n"
+    "    v",
+
+    "  fun f[A: Any #any, B: A](b: B): B^ =>\n"
+    "    iftype A <: C box then consume b else consume b end",
+
+    "  fun f[A: Any #share, B: A](b: B): (B | None) =>\n"
+    "    let v = iftype A <: C val then b else None end\n"
+    "    v",
+
+    "  fun f[A: Any #any, B: Bag[A] ref](b: B): Array[B] =>\n"
+    "    iftype A <: C box then\n"
+    "      if true then return [b] end\n"
+    "      let r = Array[B]\n"
+    "      r.push(b)\n"
+    "      r\n"
+    "    else\n"
+    "      [b]\n"
+    "    end"
+  };
+
+  for(const auto& method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(
+      with_dependent_types((std::string("primitive P\n") + method).c_str())
+      .c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamKeepsItsConstraint)
+{
+  const char* outside = "type argument is outside its constraint";
+
+  const char* methods[][2] =
+  {
+    // The condition doesn't hold in the `else`, or after the `iftype`.
+    {"  fun f[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+     "    iftype A <: C box then None else T.t[A, B](b) end", outside},
+    {"  fun f[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+     "    iftype A <: C box then None end\n"
+     "    T.t[A, B](b)", outside},
+
+    // The constraint of `B` names another type parameter.
+    {"  fun f[A: Any #any, E: Any #any, B: Bag[E] ref](b: B) =>\n"
+     "    iftype A <: C box then T.t[A, B](b) end", outside},
+
+    // The condition is on `B`. It says nothing about `A`.
+    {"  fun f[A: Any #any, B: Bag[A] #any](b: B) =>\n"
+     "    iftype B <: Bag[A] ref then T.t[A, B](b) end", outside},
+
+    // A `B` is an `A`, and only an `A` is known to be a C.
+    {"  fun f[A: Any #any, B: A](a: A, b: B) =>\n"
+     "    iftype A <: C box then let v: B = a end",
+     "right side must be a subtype of left side"}
+  };
+
+  for(const auto& method : methods)
+  {
+    SCOPED_TRACE(method[0]);
+    TearDown();
+    SetUp();
+    TEST_ERROR(
+      with_dependent_types((std::string("primitive P\n") + method[0]).c_str())
+      .c_str(), method[1]);
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamInTheConditionOfWhatItDependsOn)
+{
+  // The right side of the condition leads back to the subject. It doesn't make
+  // `B` a part of its own constraint.
+  const char* conditions[] =
+  {
+    "A <: B",
+    "A <: (B & C val)",
+    "A <: (B | None)",
+    "A <: Same[B]",
+    "A <: E",
+    "A! <: B",
+    "A^ <: B"
+  };
+
+  for(const auto& condition : conditions)
+  {
+    SCOPED_TRACE(condition);
+
+    std::string in_iftype = std::string(
+      "type Same[X] is X\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: A, E: B](a: A, b: B) =>\n"
+      "    iftype ") + condition + " then let v: A = b end";
+    std::string in_guard = std::string(
+      "type Same[X] is X\n"
+      "class P[A: Any val, B: A, E: B]\n"
+      "  fun f(a: A, b: B) iftype ") + condition + " => let v: A = b\n"
+      "  fun f(a: A, b: B) => None";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_iftype.c_str()).c_str());
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_guard.c_str()).c_str());
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(with_dependent_types(
+    "type Same[X] is X\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: A](b: B) =>\n"
+    "    iftype A <: (Same[B] & C val) then let v: C val = b end").c_str());
+
+  // `B` is an `A`, and the condition makes an `A` a `B`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(with_dependent_types(
+    "primitive P\n"
+    "  fun f[A: Any val, B: A](a: A, b: B) =>\n"
+    "    iftype A <: B then\n"
+    "      let v: B = a\n"
+    "      let w: A = b\n"
+    "    end").c_str());
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamHasTheCapabilityOfItsNarrowedConstraint)
+{
+  // `Y` has the capability of `X`, aliased. When that is the same capability, a
+  // `Y` is an `X`.
+  const char* caps[][2] =
+  {
+    {"val", "ok"}, {"box", "ok"}, {"ref", "ok"}, {"tag", "ok"},
+    {"#read", "ok"}, {"#share", "ok"}, {"#alias", "ok"},
+    {"iso", NULL}, {"trn", NULL}, {"#send", NULL}, {"#any", NULL}
+  };
+
+  for(const auto& cap : caps)
+  {
+    std::string programs[] =
+    {
+      std::string("  fun f[X: C1 #any, Y: X!](y: Y): (X | None) =>\n"
+        "    iftype X <: C1 ") + cap[0] + " then y else None end",
+      std::string("  fun f[X: C1 #any, Y: X, Z: Y!](z: Z): (X | None) =>\n"
+        "    iftype Y <: C1 ") + cap[0] + " then z else None end"
+    };
+
+    for(const auto& program : programs)
+    {
+      SCOPED_TRACE(program);
+      TearDown();
+      SetUp();
+      std::string src =
+        with_dependent_types(("primitive P\n" + program).c_str());
+
+      if(cap[1] != NULL)
+        TEST_COMPILE(src.c_str());
+      else
+        TEST_ERROR(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamHasTheMethodsOfItsNarrowedConstraint)
+{
+  // Where every A is a `K ref`, so is every B. `run` isn't partial there.
+  const char* constraints[] = {"A", "A!", "(A | K ref)"};
+  const char* bodies[] =
+  {
+    "(b: B): U8 => iftype A <: K ref then b.extra() else 0 end",
+    "(b: B): (K | None) => iftype A <: K ref then b else None end",
+    "(b: B) => iftype A <: K ref then b.run() end"
+  };
+
+  for(const auto& constraint : constraints)
+  {
+    for(const auto& body : bodies)
+    {
+      std::string src = std::string(
+        "interface Runner\n"
+        "  fun run() ?\n"
+        "class K\n"
+        "  fun run() => None\n"
+        "  fun extra(): U8 => 1\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n"
+        "primitive P\n"
+        "  fun f[A: Runner ref, B: ") + constraint + "]" + body;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamIsCheckedLikeItsConstraint)
+{
+  // A `B: A` has the narrowed constraint in the branch, as an `A` does, and so
+  // does an A from a `B: {(): A}`. Code that's an error with an `A` is also an
+  // error with a `B`.
+  const char* methods[][2] =
+  {
+    {"  fun f[A: (U8 | U16), B: A](b: B) =>\n"
+     "    iftype A <: U8 then\n"
+     "      match b | let x: U16 => None end\n"
+     "    end", "this pattern can never match"},
+    {"  fun f[A: (U8 | U16)](b: A) =>\n"
+     "    iftype A <: U8 then\n"
+     "      match b | let x: U16 => None end\n"
+     "    end", "this pattern can never match"},
+
+    {"  fun f[A: Any val, B: {(): A} val](b: B): A =>\n"
+     "    let v = iftype A <: C val then b() else b() end\n"
+     "    v", "function body isn't the result type"},
+    {"  fun f[A: Any val](b: {(): A} val): A =>\n"
+     "    let v = iftype A <: C val then b() else b() end\n"
+     "    v", "function body isn't the result type"},
+
+    {"  fun f[A: M val, B: A](b: B) => iftype A <: N val then b.m(3) end",
+     "Multiple possible types for literal"},
+    {"  fun f[A: M val](b: A) => iftype A <: N val then b.m(3) end",
+     "Multiple possible types for literal"}
+  };
+
+  for(const auto& method : methods)
+  {
+    SCOPED_TRACE(method[0]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait M\n"
+      "  fun m(x: U8) => None\n"
+      "trait N\n"
+      "  fun m(x: U16) => None\n"
+      "primitive P\n") + method[0];
+    TEST_ERROR(with_dependent_types(src.c_str()).c_str(), method[1]);
+  }
+
+  // A declared type keeps the value an `A`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(with_dependent_types(
+    "primitive P\n"
+    "  fun f[A: Any val, B: {(): A} val](b: B): A =>\n"
+    "    let v: A = iftype A <: C val then b() else b() end\n"
+    "    v").c_str());
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamInNestedConditions)
+{
+  // The outer condition leads from `B` to `E`, and `E` depends on `B`. The
+  // inner condition narrows both again.
+  const char* cases[][3] =
+  {
+    {"A: Any #any, B: A, E: B", "B <: (E & C val)", "let v: C val = b"},
+    {"A: Any #any, B: A, E: B", "B <: (E | None)", "let v: A = b"},
+    {"A: Any #any, B: A, E: B", "B! <: (E & C val)", "let v: C val = b"},
+    {"A: Any #any, B: Bag[A] ref, E: B", "B <: (E & Any ref)",
+     "let v: Bag[A] ref = b"},
+    {"A: Any #any, E: B, B: E", "B <: (Bag[B] ref | A)", "None"},
+    {"A: C #any, E: A, B: E", "E <: C val", "iftype A <: B then None end"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string method = std::string(" =>\n    iftype A <: C val then ") +
+      c[2] + " end";
+    std::string in_iftype = std::string("primitive P\n  fun f[") + c[0] +
+      "](b: B) => iftype " + c[1] + " then\n    iftype A <: C val then " +
+      c[2] + " end end";
+    std::string in_guard = std::string("class P[") + c[0] +
+      "]\n  fun f(b: B) iftype " + c[1] + method +
+      "\n  fun f(b: B) => None";
+
+    SCOPED_TRACE(in_iftype);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_iftype.c_str()).c_str());
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_guard.c_str()).c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamInATypeArgumentOfTheCondition)
+{
+  // A `B` in a type argument on the right side is the same `B` as in the
+  // branch.
+  const char* cases[][4] =
+  {
+    {"A: Any #any, B: A, E: Any #any", "(A, E) <: (C val, Bag[B] ref)",
+     "A <: C val and E <: Bag[B] ref", "e: E"},
+    {"A: Any #any, B: A, E: Any #any", "(A, E) <: (C val, BagOf[B])",
+     "A <: C val and E <: BagOf[B]", "e: E"},
+    {"A: Any #any, B: A, E: Bag[B] #any", "(A, E) <: (C val, Any ref)",
+     "A <: C val and E <: Any ref", "e: E"},
+    {"A: Any #any, B: A, E: Bag[B] ref", "A <: H[B] val",
+     "A <: H[B] val", "e: E"},
+    {"A: Any #any, B: A, E: Bag[B] ref", "A <: HOf[B]",
+     "A <: HOf[B]", "e: E"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string prefix = "interface H[X]\n"
+      "  fun box h(x: Bag[X] ref)\n"
+      "type HOf[X] is H[X] val\n"
+      "type BagOf[X] is Bag[X] ref\n";
+    std::string in_iftype = prefix + "primitive P\n  fun f[" + c[0] + "](" +
+      c[3] + ") =>\n    iftype " + c[1] + " then let v: Bag[B] ref = e end";
+    std::string in_guard = prefix + "class P[" + c[0] + "]\n  fun f(" + c[3] +
+      ") iftype " + c[2] + " => let v: Bag[B] ref = e\n  fun f(" + c[3] +
+      ") => None";
+
+    SCOPED_TRACE(in_iftype);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_iftype.c_str()).c_str());
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(in_guard.c_str()).c_str());
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(with_dependent_types(
+    "interface H[X]\n"
+    "  fun box h(x: Bag[X] ref)\n"
+    "type HOf[X] is H[X] val\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: A](a: A, b: Bag[B] ref) =>\n"
+    "    iftype A <: H[B] val then a.h(b) end\n"
+    "  fun g[A: Any #any, B: A](a: A, b: Bag[B] ref) =>\n"
+    "    iftype A <: HOf[B] then a.h(b) end\n"
+    "class Q[A: Any #any, B: A]\n"
+    "  fun f(a: A, b: Bag[B] ref) iftype A <: H[B] val => a.h(b)\n"
+    "  fun f(a: A, b: Bag[B] ref) => None").c_str());
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamWithNoCapabilityLeft)
+{
+  // No type arguments meet the condition. It doesn't name `B`, so that's not an
+  // error.
+  TEST_COMPILE(with_dependent_types(
+    "class P[A: C #any, B: (A & C #read)]\n"
+    "  fun f(b: B) => iftype A <: C iso then let v: B = b end\n"
+    "  fun g(b: B) iftype A <: C iso => let v: B = b\n"
+    "  fun g(b: B) => None").c_str());
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamOfASubjectInTwoClauses)
+{
+  TEST_COMPILE(with_dependent_types(
+    "class P[A: Any #any, B: Bag[A] ref]\n"
+    "  fun f(b: B) iftype A <: Any box and A <: C box => T.t[A, B](b)\n"
+    "  fun f(b: B) => None").c_str());
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamsInEachOrder)
+{
+  const char* programs[] =
+  {
+    // Declared before what it depends on.
+    "primitive P\n"
+    "  fun f[E: Bag[B] ref, B: Bag[A] ref, A: Any #any](e: E) =>\n"
+    "    iftype A <: C box then T.u[A, B, E](e) end",
+    "class P[E: Bag[B] ref, B: Bag[A] ref, A: Any #any]\n"
+    "  fun f(e: E) iftype A <: C box => T.u[A, B, E](e)\n"
+    "  fun f(e: E) => None",
+
+    // The same, where the capability of `B` changes too.
+    "primitive P\n"
+    "  fun f[E: Bag[B] ref, B: A, A: Any #any](e: E) =>\n"
+    "    iftype A <: C val then let v: Bag[B] ref = e end",
+
+    // `B` depends on `E` only inside the outer condition.
+    "primitive P\n"
+    "  fun f[E: Any #any, B: Any #any](b: B) =>\n"
+    "    iftype B <: Bag[E] ref then\n"
+    "      iftype E <: C box then T.a[E](b) end\n"
+    "    end",
+
+    // `B` is the right side for another subject, and depends on `A`.
+    "primitive P\n"
+    "  fun f[A: Any #any, B: A, E: Any #any](e: E) =>\n"
+    "    iftype (A, E) <: (C val, B) then let v: C val = e end",
+
+    // In a generic lambda.
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    {[A: Any #any, B: Bag[A] ref](b: B) =>\n"
+    "      iftype A <: C box then T.t[A, B](b) end }"
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(with_dependent_types(program).c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamInADroppedAndClause)
+{
+  // Inheritance can decide either clause.
+  const char* guards[] =
+  {
+    "A <: C box and E <: D box", "E <: D box and A <: C box"
+  };
+
+  for(const auto& guard : guards)
+  {
+    SCOPED_TRACE(guard);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait Tr[A: Any #any, B: Bag[A] ref, E: Any #any]\n"
+      "  fun f(b: B) iftype ") + guard + " => T.t[A, B](b)\n"
+      "  fun f(b: B) => None\n"
+      "class Q[X: Any #any, Y: Bag[X] ref] is Tr[X, Y, D box]\n"
+      "class R[X: Any #any] is Tr[C box, Bag[C box] ref, X]";
+    TEST_COMPILE(with_dependent_types(src.c_str()).c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, DependentTypeParamInTheConditionOfADroppedOrClause)
+{
+  // Without the clause that inheritance decides, the narrowing of `A` is made
+  // from the right side of the other one.
+  TEST_COMPILE(with_dependent_types(
+    "class D1 is D\n"
+    "class D2 is D\n"
+    "trait Tr[A: Any #any, B: A]\n"
+    "  fun f(b: B) iftype A <: (B & D box) or A <: D1 box => let v: D box = b\n"
+    "  fun f(b: B) => None\n"
+    "class Q[X: D2 #any, Y: X] is Tr[X, Y]").c_str());
+}
