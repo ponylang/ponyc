@@ -2088,8 +2088,7 @@ static ast_t* wider_viewpoint(ast_t* arrow, wider_t wider, ast_t* pos,
   // viewpoint can give. A type argument has one capability, so remove the
   // record.
   if((result != NULL) && ((ast_id(result) == TK_NOMINAL) ||
-    ((ast_id(result) == TK_TYPEPARAMREF) &&
-    (type_eph(result) == TK_EPHEMERAL))))
+    (ast_id(result) == TK_TYPEPARAMREF)))
   {
     ast_t* plain = widen_cap_to(result, type_cap(result), pos, opt);
     ast_free_unattached(result);
