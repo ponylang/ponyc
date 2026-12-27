@@ -723,6 +723,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false errors for inherited methods with a viewpoint in the signature ([PR #9028](https://github.com/ponylang/ponyc/pull/9028))
 - Fix `RedirectFollower` losing a timer when it moves to a new connection ([PR #9032](https://github.com/ponylang/ponyc/pull/9032))
 - Fix DTLS sessions ending after a damaged record with LibreSSL ([PR #9026](https://github.com/ponylang/ponyc/pull/9026))
+- Fix slow compilation of code that uses type aliases that repeat ([PR #8999](https://github.com/ponylang/ponyc/pull/8999))
 
 ### Added
 
