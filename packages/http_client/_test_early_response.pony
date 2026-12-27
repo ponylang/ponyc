@@ -69,6 +69,9 @@ actor \nodoc\ _EarlyListener is TCPListenerActor
   be resume() =>
     for server in _servers.values() do server.resume() end
 
+  be read_some() =>
+    for server in _servers.values() do server.read_some() end
+
   be say(response: String) =>
     for server in _servers.values() do server.say(response) end
 
@@ -83,7 +86,8 @@ actor \nodoc\ _EarlyServer
   is (TCPConnectionActor & ServerLifecycleEventReceiver)
   """
   Responds to each upload as soon as it has read the headers and part of the
-  body, and stops reading. After `resume()`, it reads the rest. Responds to
+  body, and stops reading. After `resume()`, it reads the rest. After
+  `read_some()`, it reads a bit more of the upload and stops again. Responds to
   every other request with `200` and the request line. What it reads after the
   end of an upload counts as the next request, so extra or missing bytes in
   between change that line.
@@ -96,6 +100,7 @@ actor \nodoc\ _EarlyServer
   var _upload_size: USize = 0
   var _upload_read: USize = 0
   var _responded: Bool = false
+  var _read_until: USize = USize.max_value()
 
   new create(
     h: TestHelper,
@@ -123,6 +128,10 @@ actor \nodoc\ _EarlyServer
   be say(response: String) =>
     _tcp_connection.send(response)
 
+  be read_some() =>
+    _read_until = _upload_read + (128 * 1024)
+    _tcp_connection.unmute()
+
   be resume() =>
     // With the small buffer, reading the rest takes many seconds.
     _tcp_connection.set_so_rcvbuf(256 * 1024)
@@ -142,6 +151,8 @@ actor \nodoc\ _EarlyServer
     if (not _responded) and (_upload_read > 0) then
       _responded = true
       _tcp_connection.send(_response)
+      _tcp_connection.mute()
+    elseif _upload_read >= _read_until then
       _tcp_connection.mute()
     end
     KeepReading
@@ -488,6 +499,31 @@ class \nodoc\ iso _TestResponseWhileRequestWaits is UnitTest
         })
     h.dispose_when_done(listener)
 
+class \nodoc\ iso _TestResponseBeforeUploadIsSent is UnitTest
+  """
+  The second request also waits after `on_unthrottled()`, as long as a part of
+  the upload before it isn't sent. A response that arrives then isn't the
+  response to it.
+  """
+  fun name(): String => "early_response/response_before_upload_is_sent"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(30_000_000_000)
+    let listener =
+      _EarlyListener(
+        h,
+        _EarlyResponseKit.response("422 Unprocessable Content", "nope"),
+        {(port, listener) =>
+          let second = _EarlyResponseKit.response("408 Request Timeout", "late")
+          h.dispose_when_done(
+            _WaitingClient(
+              h,
+              port,
+              {() => listener.read_some() },
+              {() => listener.say(second) }))
+        })
+    h.dispose_when_done(listener)
+
 class \nodoc\ iso _TestRemoteCloseWhileRequestWaits is UnitTest
   """
   When the server closes the connection while a request waits, the application
@@ -510,20 +546,29 @@ class \nodoc\ iso _TestRemoteCloseWhileRequestWaits is UnitTest
 actor \nodoc\ _WaitingClient is _EarlyClient
   """
   Sends a request after an early response, and expects the connection to close
-  while that request waits. `then_do` runs when it waits.
+  while that request waits. `then_do` runs when it waits, and `on_writable` when
+  the connection isn't throttled anymore after that.
   """
   var _http: HTTPClientConnection = HTTPClientConnection.none()
   let _h: TestHelper
   let _then: {()} val
+  let _on_writable: {()} val
   var _accepted: Bool = false
+  var _unthrottled: Bool = false
   var _responses: USize = 0
   var _body: USize = 0
   var _completed: USize = 0
   var _closed: USize = 0
 
-  new create(h': TestHelper, port: String, then_do: {()} val) =>
+  new create(
+    h': TestHelper,
+    port: String,
+    then_do: {()} val,
+    on_writable: {()} val = {() => None })
+  =>
     _h = h'
     _then = then_do
+    _on_writable = on_writable
     _http = connect(port)
 
   fun h(): TestHelper => _h
@@ -542,6 +587,12 @@ actor \nodoc\ _WaitingClient is _EarlyClient
       let next = _http.send_request(Request.get("/next").build())
       _accepted = next is SendRequestQueued
       _then()
+    end
+
+  fun ref on_unthrottled() =>
+    if _accepted and not _unthrottled then
+      _unthrottled = true
+      _on_writable()
     end
 
   fun ref on_closed() =>

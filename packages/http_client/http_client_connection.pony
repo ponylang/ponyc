@@ -43,6 +43,8 @@ class HTTPClientConnection is
   // The array is an accepted request that waits until the connection can send.
   var _request_state: (_Idle | Array[U8] val | _AwaitingResponse) = _Idle
   var _throttled: Bool = false
+  // The token of the latest request, until the operating system has all of it.
+  var _unsent: (SendToken | None) = None
   var _parser: (_ResponseParser | None) = None
   // Whether the connection takes no more requests. If a response is arriving
   // then, it's the last one.
@@ -154,8 +156,8 @@ class HTTPClientConnection is
     A server can respond before it has read all of a request. If the connection
     is throttled then (`on_throttled()` was called, and `on_unthrottled()`
     wasn't yet), this returns `SendRequestQueued`, and the request is sent after
-    `on_unthrottled()`. If the connection closes first, the request isn't sent
-    and `on_closed()` is called.
+    the rest of the previous one. If the connection closes first, the request
+    isn't sent and `on_closed()` is called.
 
     Auto-sets `Host` and `Content-Length` headers during serialization if
     they are not already present in the request. `Content-Length` is
@@ -182,7 +184,7 @@ class HTTPClientConnection is
     let serialized: Array[U8] val =
       _RequestSerializer(request, _host, _port, _secure)
 
-    if _throttled and not _tcp_connection.is_closed() then
+    if _is_sending() and not _tcp_connection.is_closed() then
       _request_state = serialized
       SendRequestQueued
     else
@@ -201,6 +203,25 @@ class HTTPClientConnection is
       SendRequestOK
     end
 
+  fun ref _send_waiting() =>
+    """
+    Send the request that waits, if there is one, once the previous one is sent.
+    Until then, nothing that arrives can be the response to it.
+    """
+    // net can report that a request is sent just before it reports that the
+    // connection is throttled, if other data of the TLS session is behind it.
+    if _is_sending() or not _tcp_connection.is_writeable() then return end
+
+    match (_state, _request_state)
+    | (let _: _Active, let serialized: Array[U8] val) => _send(serialized)
+    end
+
+  fun _is_sending(): Bool =>
+    """
+    Whether a part of the previous request may still be in the queue.
+    """
+    _throttled or (_unsent isnt None)
+
   fun _is_throttled(): Bool =>
     _throttled
 
@@ -209,7 +230,7 @@ class HTTPClientConnection is
     Whether the next request can go out on this connection right after a
     response.
     """
-    not (_throttled or _last_response)
+    not (_is_sending() or _last_response)
 
   fun ref close() =>
     """
@@ -318,6 +339,15 @@ class HTTPClientConnection is
   fun ref _on_unthrottled() =>
     _state.on_unthrottled(this)
 
+  fun ref _on_send_accepted(
+    token: SendToken,
+    data: (ByteSeq | ByteSeqIter))
+  =>
+    _state.on_send_accepted(this, token)
+
+  fun ref _on_sent(token: SendToken) =>
+    _state.on_sent(this, token)
+
   fun ref _on_idle_timeout() =>
     _state.on_idle_timeout(this)
 
@@ -422,18 +452,29 @@ class HTTPClientConnection is
 
   fun ref _handle_unthrottled() =>
     """
-    Notify the receiver that the connection can send again, and then send the
-    request that waits, if there is one. Sending it can fill the send buffer
-    again, so the receiver has to get `on_unthrottled()` first. Until it
-    returns, the connection counts as throttled: net calls this before it sends
-    what is left in its queue, and a graceful close would wait for that.
+    Notify the receiver that the connection can send again. Until it returns,
+    the connection counts as throttled: net calls this before it sends what is
+    left in its queue, and a graceful close would wait for that. A request that
+    waits is sent here only if no part of the previous request is left, and
+    otherwise in `_handle_sent()`.
     """
     match _lifecycle_event_receiver
     | let r: HTTPClientLifecycleEventReceiver ref => r.on_unthrottled()
     end
     _throttled = false
-    match (_state, _request_state)
-    | (let _: _Active, let serialized: Array[U8] val) => _send(serialized)
+    _send_waiting()
+
+  fun ref _handle_send_accepted(token: SendToken) =>
+    _unsent = token
+
+  fun ref _handle_sent(token: SendToken) =>
+    """
+    The operating system has all of a request.
+    """
+    match _unsent
+    | let unsent: SendToken if unsent == token =>
+      _unsent = None
+      _send_waiting()
     end
 
   fun ref _handle_idle_timeout() =>

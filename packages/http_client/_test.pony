@@ -272,6 +272,7 @@ actor \nodoc\ Main is TestList
     ifdef posix then test(_TestWaitingUploadThrottlesAgain) end
     ifdef posix then test(_TestResponseWhileRequestWaits("late")) end
     ifdef posix then test(_TestResponseWhileRequestWaits("")) end
+    ifdef posix then test(_TestResponseBeforeUploadIsSent) end
     ifdef posix then test(_TestRemoteCloseWhileRequestWaits) end
     ifdef posix then test(_TestEarlyRedirect(true)) end
     ifdef posix then test(_TestEarlyRedirect(false)) end

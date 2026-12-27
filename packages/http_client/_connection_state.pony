@@ -30,6 +30,16 @@ trait ref _ConnectionState
     Handle backpressure released notification.
     """
 
+  fun ref on_send_accepted(client: HTTPClientConnection ref, token: SendToken)
+    """
+    Handle a request going into the queue of the TCP connection.
+    """
+
+  fun ref on_sent(client: HTTPClientConnection ref, token: SendToken)
+    """
+    Handle the operating system having all of a request.
+    """
+
   fun ref on_idle_timeout(client: HTTPClientConnection ref)
     """
     Handle connection going idle.
@@ -67,6 +77,15 @@ class ref _Active is _ConnectionState
   fun ref on_unthrottled(client: HTTPClientConnection ref) =>
     client._handle_unthrottled()
 
+  fun ref on_send_accepted(
+    client: HTTPClientConnection ref,
+    token: SendToken)
+  =>
+    client._handle_send_accepted(token)
+
+  fun ref on_sent(client: HTTPClientConnection ref, token: SendToken) =>
+    client._handle_sent(token)
+
   fun ref on_idle_timeout(client: HTTPClientConnection ref) =>
     client._handle_idle_timeout()
 
@@ -94,6 +113,15 @@ class ref _Closed is _ConnectionState
     None
 
   fun ref on_unthrottled(client: HTTPClientConnection ref) =>
+    None
+
+  fun ref on_send_accepted(
+    client: HTTPClientConnection ref,
+    token: SendToken)
+  =>
+    None
+
+  fun ref on_sent(client: HTTPClientConnection ref, token: SendToken) =>
     None
 
   fun ref on_idle_timeout(client: HTTPClientConnection ref) =>
