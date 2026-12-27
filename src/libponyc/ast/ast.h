@@ -120,8 +120,9 @@ enum
   // capability unfolds to.
   AST_FLAG_FOLDS_AS_VALUE = AST_FLAG_IMPORT,
 
-  // Set on the capability of a TK_TYPEPARAMREF if it is written. The flatten
-  // pass gives one without a written capability that of its constraint.
+  // Set on the capability child of a TK_TYPEPARAMREF when an explicit
+  // capability was written, distinguishing written capabilities from
+  // constraint-derived ones.
   AST_FLAG_WRITTEN_CAP = AST_FLAG_IMPORT,
   // On TK_IFTYPE_SET only (disjoint from the nodes above): the iftype's own
   // type wasn't valid, so it fell back to its declared target. Set through
@@ -134,12 +135,19 @@ enum
 
   // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
+  // On a TK_TYPEPARAM, the bit is AST_FLAG_ALIAS_TYPEPARAM.
   AST_FLAG_MAY_BREAK    = 0x800000,
   // On the type arguments of a TK_TYPEALIASREF and the types in a method
   // reference's TK_TYPEARGS only (disjoint from loop parts): the program
   // doesn't write this type argument, and the type is the type parameter's
   // default. A copy of the type keeps the flag, so read it only there.
   AST_FLAG_DEFAULT_TYPEARG = AST_FLAG_MAY_BREAK,
+  // On a TK_TYPEPARAM of a lambda interface generated inside a type alias body
+  // (disjoint from loop parts and type arguments): marks an outer alias type
+  // parameter collected into the lambda interface, allowing capability-set
+  // constraints on that parameter in the lambda's generic method constraints
+  // until substituted at a use site.
+  AST_FLAG_ALIAS_TYPEPARAM = AST_FLAG_MAY_BREAK,
   // On TK_ARROW only: the compiler made this arrow's left side, or the arrow is
   // a copy of a written one that the flatten pass checks. The flatten pass
   // doesn't apply the rules for a written left side to it. Set it only through
@@ -147,6 +155,7 @@ enum
   // after replacing an arrow's left side. ast_dup and ast_from_arrow copy it.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_FFI_BRANCHES.
   // On a TK_TYPEALIASREF, it's AST_FLAG_DEFERRED_MODIFIER.
+  // On a type's ephemerality child, the bit is AST_FLAG_WRITTEN_EPHEMERAL.
   AST_FLAG_ARROW_BUILT = 0x1000000,
   // On a TK_TYPEALIASREF only: the program didn't write the `!` or `^` after
   // it. The names pass put it there (typealias_defer_modifier).
@@ -156,6 +165,14 @@ enum
   // but the type of the branches together doesn't, or isn't valid. The node has
   // the parameter's type, so only the branch's own type shows a tuple.
   AST_FLAG_FFI_BRANCHES = AST_FLAG_ARROW_BUILT,
+  // On a type's ephemerality child only (disjoint from TK_ARROW,
+  // TK_TYPEALIASREF, and TK_IFTYPE_SET): records a written `^` modifier before the names pass or
+  // alias expansion drops it on non-ephemeral capabilities (such as `val^` or
+  // `tag^`) or bare types, so the flatten pass still rejects it in
+  // constraints. Cleared on aliasing or capability replacement and, except on
+  // TK_TYPE alias definitions and their type-parameter defaults, in
+  // canonicalize_declared_caps after PASS_TRAITS.
+  AST_FLAG_WRITTEN_EPHEMERAL = AST_FLAG_ARROW_BUILT,
   // On an argument's TK_SEQ only, a default argument copied into a call: every
   // method that the call can run is the one that the default was copied from,
   // with the type arguments that the copy has.

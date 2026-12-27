@@ -1189,11 +1189,19 @@ bool is_outer_reference(pass_opt_t* opt, ast_t* ast)
   }
 }
 
-ast_t* recover_outer_tag(ast_t* type, ast_t* pos)
+ast_t* recover_outer_tag(pass_opt_t* opt, ast_t* type, ast_t* pos)
 {
   ast_t* tag_type = convert_cap_and_ephemeral(type, TK_TAG, TK_NONE,
     CAPENTRY_RECOVER_OUTER, pos);
+  typeparam_canonicalize_leaves(tag_type, pos);
   ast_free_unattached(type);
+
+  if(type_report_deferred_bare_leaves(opt, pos, tag_type))
+  {
+    ast_free_unattached(tag_type);
+    return NULL;
+  }
+
   return tag_type;
 }
 
@@ -1205,7 +1213,12 @@ ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type)
   if(sendable(type, opt) || is_recover_receiver(ast))
     return type;
 
-  return recover_outer_tag(type, ast);
+  ast_t* tag_type = recover_outer_tag(opt, type, ast);
+
+  if(tag_type == NULL)
+    return ast_from(ast, TK_ERRORTYPE);
+
+  return tag_type;
 }
 
 // The capabilities that `this` can have in a this-> viewpoint. A this-> binds
@@ -1470,9 +1483,6 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
       }
       else if(!sendable(type, opt))
       {
-        if(!is_recover_receiver(ast))
-          type = recover_outer_tag(type, ast);
-
         if((ast_id(ast) == TK_VARREF) && assigned_to(ast))
         {
           ast_error(opt->check.errors, ast, "can't access a non-sendable "
@@ -1482,6 +1492,14 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
             "possible if the local wasn't assigned to");
           ast_free_unattached(type);
           return false;
+        }
+
+        if(!is_recover_receiver(ast))
+        {
+          type = recover_outer_tag(opt, type, ast);
+
+          if(type == NULL)
+            return false;
         }
       }
     }
@@ -1507,7 +1525,12 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
 
   if(reads_outer_non_sendable(opt, def, type) &&
     !is_recover_receiver(ast))
-    type = recover_outer_tag(type, ast);
+  {
+    type = recover_outer_tag(opt, type, ast);
+
+    if(type == NULL)
+      return false;
+  }
 
   // Get the type of the parameter and attach it to our reference.
   return set_reference_type(opt, ast, ast_type(def), type);

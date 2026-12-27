@@ -14,6 +14,7 @@
 #include "../type/assemble.h"
 #include "../type/lookup.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../type/subtype.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -40,8 +41,12 @@ static bool is_method_called(pass_opt_t* opt, ast_t* ast)
   return false;
 }
 
-ast_t* typeparam_constructor_result(ast_t* type, token_id cap, ast_t* ast)
+ast_t* typeparam_constructor_result(pass_opt_t* opt, ast_t* type, token_id cap,
+  ast_t* ast, bool* bare_error)
 {
+  if(bare_error != NULL)
+    *bare_error = false;
+
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
@@ -51,12 +56,26 @@ ast_t* typeparam_constructor_result(ast_t* type, token_id cap, ast_t* ast)
       type_convert(result, CAPENTRY_CONSTRUCTOR, cap, cap, TK_NONE,
         type_eph(result), ast);
 
-      type_set_eph(result, TK_EPHEMERAL);
+      token_id eph = cap_tracks_eph(type_cap(result)) ? TK_EPHEMERAL : TK_NONE;
+      type_set_eph(result, eph);
+      typeparam_canonicalize_explicit_cap(result, ast);
+
+      if(type_report_deferred_bare_leaves(opt, ast, result))
+      {
+        ast_free_unattached(result);
+
+        if(bare_error != NULL)
+          *bare_error = true;
+
+        return NULL;
+      }
+
       return result;
     }
 
     case TK_ARROW:
-      return typeparam_constructor_result(ast_childidx(type, 1), cap, ast);
+      return typeparam_constructor_result(opt, ast_childidx(type, 1), cap, ast,
+        bare_error);
 
     case TK_TYPEALIASREF:
     {
@@ -65,7 +84,8 @@ ast_t* typeparam_constructor_result(ast_t* type, token_id cap, ast_t* ast)
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = typeparam_constructor_result(unfolded, cap, ast);
+      ast_t* result = typeparam_constructor_result(opt, unfolded, cap, ast,
+        bare_error);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -135,7 +155,15 @@ static bool constructor_type(pass_opt_t* opt, ast_t* ast, token_id cap,
       }
 
       // Alter the return type of the method.
-      ast_replace(resultp, typeparam_constructor_result(type, cap, ast));
+      bool bare_error = false;
+      ast_t* made = typeparam_constructor_result(opt, type, cap, ast,
+        &bare_error);
+
+      if(bare_error)
+        return false;
+
+      if(made != NULL)
+        ast_replace(resultp, made);
 
       // This could this be an actor.
       ast_setid(ast, TK_NEWBEREF);
@@ -664,8 +692,9 @@ static bool tuple_access(pass_opt_t* opt, ast_t* ast)
   pony_assert(type != NULL);
 
   ast_setid(ast, TK_TUPLEELEMREF);
-  ast_settype(ast, recover_outer_value(opt, ast, type));
-  return true;
+  ast_t* r_val = recover_outer_value(opt, ast, type);
+  ast_settype(ast, r_val);
+  return ast_id(r_val) != TK_ERRORTYPE;
 }
 
 // Whether `member` can be accessed on a tag with `.`, `.>` or `~`.

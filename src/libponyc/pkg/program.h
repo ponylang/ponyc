@@ -196,6 +196,19 @@ void program_add_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
 method_source_t* program_method_sources(ast_t* anchor, ast_t* method);
 void program_remove_method_sources(ast_t* anchor, ast_t* method);
 
+/** Mark or query whether `method` (which must already have a source entry)
+ * had a deferred inherited signature clash pending post-PASS_TRAITS
+ * canonicalization.
+ */
+void program_set_method_deferred_clash(ast_t* anchor, ast_t* method);
+bool program_method_has_deferred_clash(ast_t* anchor, ast_t* method);
+
+/** Mark or query whether concrete-body checking on `entity` was deferred
+ * pending post-PASS_TRAITS declared-constraint canonicalization.
+ */
+void program_set_entity_bodies_deferred(ast_t* entity);
+bool program_entity_bodies_deferred(ast_t* entity);
+
 /** Set of methods declared locally on an entity.
  */
 void program_set_local_method(ast_t* anchor, ast_t* method);
@@ -270,6 +283,18 @@ typedef enum alias_question_t
   // Whether aliases repeat so often in the alias's type that an unfold makes it
   // flat.
   ALIAS_REPEATS_OFTEN,
+  // Whether the alias definition (its body or type parameters), or any type
+  // alias or alias-parameterized lambda interface reachable from it, contains
+  // a capability on a type parameter or type alias reference.
+  ALIAS_HAS_BODY_CAP,
+  // Whether the alias definition's body, or any type alias or
+  // alias-parameterized lambda interface reachable from it (including
+  // inside nominal type arguments), contains a TK_ARROW.
+  ALIAS_HAS_ARROW,
+  // Whether the alias definition's body, or any type alias reachable from it
+  // outside nominal type arguments and lifted lambda interfaces, contains a
+  // TK_ARROW.
+  ALIAS_HAS_CAP_REACHABLE_ARROW,
   ALIAS_QUESTION_COUNT
 } alias_question_t;
 
@@ -442,6 +467,44 @@ typedef void (*method_position_fn)(void* env, ast_t* method,
  */
 size_t program_method_positions(ast_t* def, method_position_fn fn,
   void* env);
+
+/** Look up the cached satisfiable capset_t bitmask for a declared or
+ * alpha-copied TK_TYPEPARAM `tp`. Returns true if cached (storing the bitmask
+ * in `*out_capset` when non-NULL; 0 means unsatisfiable).
+ */
+bool program_get_typeparam_canon(ast_t* tp, uint8_t* out_capset);
+
+/** Cache the satisfiable capset_t bitmask for `tp` on its enclosing program
+ * (0 = unsatisfiable, 1 bit = single capability, >1 bits = multiple).
+ */
+void program_set_typeparam_canon(ast_t* tp, uint8_t capset);
+
+/** Remove any cached capset_t entry for `tp` on its enclosing program. */
+void program_clear_typeparam_canon(ast_t* tp);
+
+/** Monotonic generation incremented on every declared-constraint
+ * canonicalization cache update for the enclosing program of `anchor`.
+ */
+uint64_t program_cap_canon_gen(ast_t* anchor);
+
+/** Return the cached `builtin` `None` primitive definition for the enclosing
+ * program of `anchor`, or NULL if not found.
+ */
+ast_t* program_builtin_none(ast_t* anchor);
+
+/** Push, pop, or query declared-constraint canonicalization suppression on the
+ * enclosing program of `anchor`. Works when the caller has no `pass_opt_t`
+ * (`opt == NULL`).
+ */
+void program_push_suppress_cap_canon(ast_t* anchor);
+void program_pop_suppress_cap_canon(ast_t* anchor);
+bool program_is_cap_canon_suppressed(ast_t* anchor);
+
+/** Look up or store the cached single effective declaration for a method
+ * (non-owning pointer to `method` itself or its unique ancestor declaration).
+ */
+ast_t* program_effective_decl(ast_t* anchor, ast_t* method);
+void program_set_effective_decl(ast_t* anchor, ast_t* method, ast_t* decl);
 
 PONY_EXTERN_C_END
 

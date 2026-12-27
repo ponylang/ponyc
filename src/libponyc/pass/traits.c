@@ -213,6 +213,9 @@ static void setup_inherited_method(ast_t* entity, ast_t* method,
     info->body_donor = donor;
 
   program_set_method_source(entity, method, trait_ref, member, has_body);
+
+  if(program_method_has_deferred_clash(entity, member))
+    program_set_method_deferred_clash(entity, method);
 }
 
 static void setup_local_methods(ast_t* ast)
@@ -307,7 +310,14 @@ typedef enum
   // alias's default type argument differs from the type it was reduced to.
   COMPARE_AS_WRITTEN,
   COMPARE_GUARDS,
-  COMPARE_INHERITED_SIGNATURE
+  COMPARE_INHERITED_SIGNATURE,
+  // Like COMPARE_INHERITED_SIGNATURE, but requires exact cap_changes_equal on
+  // TK_TYPEPARAMREF (not constraint-dependent cap_param_equal).
+  COMPARE_EXACT_CAP_CHANGES,
+  // Like COMPARE_INHERITED_SIGNATURE, but ignores TK_TYPEPARAMREF capabilities
+  // so deferred clashes can be verified post-PASS_TRAITS after declared-
+  // constraint capsets are cached.
+  COMPARE_IGNORE_TYPEPARAM_CAP
 } signature_comparison_t;
 
 static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
@@ -485,6 +495,33 @@ static bool compare_guard_types(type_pairs_t* pairs, ast_t* sig_a,
 }
 
 static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
+  signature_comparison_t comparison);
+
+static bool compare_typeparamref_caps(type_pairs_t* pairs, ast_t* sig_a,
+  ast_t* sig_b, signature_comparison_t comparison)
+{
+  // Cached capabilities depend on when enclosing type arguments and guards are
+  // applied. COMPARE_INHERITED_SIGNATURE compares constraints separately, so
+  // compare parameter changes here.
+  if((comparison == COMPARE_INHERITED_SIGNATURE) ||
+    (comparison == COMPARE_GUARDS))
+    return cap_param_equal(sig_a, sig_b);
+
+  if(comparison == COMPARE_EXACT_CAP_CHANGES)
+    return cap_changes_equal(sig_a, sig_b);
+
+  if(comparison == COMPARE_IGNORE_TYPEPARAM_CAP)
+    return true;
+
+  // Two references to one parameter. The name each was written with can differ
+  // once a narrowing of it has been substituted.
+  return compare_nodes(pairs, ast_childidx(sig_a, 1),
+      ast_childidx(sig_b, 1), comparison) &&
+    compare_nodes(pairs, ast_childidx(sig_a, 2),
+      ast_childidx(sig_b, 2), comparison);
+}
+
+static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
   signature_comparison_t comparison)
 {
   if(sig_a == NULL && sig_b == NULL)
@@ -494,13 +531,17 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
     return false;
 
   // A guard tests types, not how they are spelled: a type alias or a viewpoint
-  // in a guard matches the type it stands for. Two references to the same alias
-  // compare as written.
+  // in a guard matches the type it stands for. Two references to the same
+  // alias first try direct child comparison and fall back to unfolding when
+  // capabilities or type arguments differ.
+  bool same_alias_guard = (comparison == COMPARE_GUARDS) &&
+    (ast_id(sig_a) == TK_TYPEALIASREF) &&
+    (ast_id(sig_b) == TK_TYPEALIASREF) &&
+    (ast_data(sig_a) == ast_data(sig_b));
+
   if((comparison == COMPARE_GUARDS) &&
     (opens_in_guard(sig_a) || opens_in_guard(sig_b)) &&
-    !((ast_id(sig_a) == TK_TYPEALIASREF) &&
-      (ast_id(sig_b) == TK_TYPEALIASREF) &&
-      (ast_data(sig_a) == ast_data(sig_b))))
+    !same_alias_guard)
     return compare_guard_types(pairs, sig_a, sig_b);
 
   token_id a_id = ast_id(sig_a);
@@ -590,7 +631,9 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
       // A call that omits an argument runs the default of the object's own
       // method, so two inherited defaults can differ. A type that combines
       // them only needs to know if there is a default, and if it's `__loc`.
-      if(comparison == COMPARE_INHERITED_SIGNATURE)
+      if((comparison == COMPARE_INHERITED_SIGNATURE) ||
+        (comparison == COMPARE_EXACT_CAP_CHANGES) ||
+        (comparison == COMPARE_IGNORE_TYPEPARAM_CAP))
         return (param_default_kind(sig_a) == param_default_kind(sig_b)) &&
           compare_nodes(pairs, ast_child(sig_a), ast_child(sig_b),
             comparison) &&
@@ -616,23 +659,7 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
         return false;
 
       if((root_a != NULL) && (root_a == root_b))
-      {
-        // An inherited guard can refine a reference's cached capability
-        // without changing its declaration, so COMPARE_INHERITED_SIGNATURE
-        // and COMPARE_GUARDS do not compare the cached capability child.
-        if(comparison == COMPARE_INHERITED_SIGNATURE)
-          return cap_param_equal(sig_a, sig_b);
-
-        if(comparison == COMPARE_GUARDS)
-          return cap_changes_equal(sig_a, sig_b);
-
-        // Two references to one parameter. The name each was written with
-        // can differ once a narrowing of it has been substituted.
-        return compare_nodes(pairs, ast_childidx(sig_a, 1),
-            ast_childidx(sig_b, 1), comparison) &&
-          compare_nodes(pairs, ast_childidx(sig_a, 2),
-            ast_childidx(sig_b, 2), comparison);
-      }
+        return compare_typeparamref_caps(pairs, sig_a, sig_b, comparison);
 
       if(root_a != root_b)
       {
@@ -644,16 +671,7 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
           if(match != TYPEPARAM_MATCH_SAME)
             return false;
 
-          // Cached capabilities depend on when enclosing type arguments and
-          // guards are applied. COMPARE_INHERITED_SIGNATURE compares
-          // constraints separately, so compare parameter changes here.
-          if(comparison == COMPARE_INHERITED_SIGNATURE)
-            return cap_param_equal(sig_a, sig_b);
-
-          return compare_nodes(pairs, ast_childidx(sig_a, 1),
-              ast_childidx(sig_b, 1), comparison) &&
-            compare_nodes(pairs, ast_childidx(sig_a, 2),
-              ast_childidx(sig_b, 2), comparison);
+          return compare_typeparamref_caps(pairs, sig_a, sig_b, comparison);
         }
       }
       break;
@@ -665,7 +683,9 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
         return false;
 
       if(((comparison == COMPARE_GUARDS) ||
-        (comparison == COMPARE_INHERITED_SIGNATURE)) &&
+        (comparison == COMPARE_INHERITED_SIGNATURE) ||
+        (comparison == COMPARE_EXACT_CAP_CHANGES) ||
+        (comparison == COMPARE_IGNORE_TYPEPARAM_CAP)) &&
         (a_id == TK_NOMINAL) && (ast_data(sig_a) != NULL) &&
         (ast_id((ast_t*)ast_data(sig_a)) != TK_TYPE))
       {
@@ -674,12 +694,23 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
         // capability is the one its recorded changes give. For inherited
         // signatures, match cap_param_equal so concrete reifications agree
         // with generic ones.
+        token_id cap_a = type_cap(sig_a);
+        token_id eph_a = type_eph(sig_a);
+        token_id cap_b = type_cap(sig_b);
+        token_id eph_b = type_eph(sig_b);
+
+        if((comparison == COMPARE_INHERITED_SIGNATURE) ||
+          (comparison == COMPARE_IGNORE_TYPEPARAM_CAP) ||
+          (comparison == COMPARE_GUARDS))
+        {
+          cap_aliasing(&cap_a, &eph_a);
+          cap_aliasing(&cap_b, &eph_b);
+        }
+
         return compare_nodes(pairs, ast_childidx(sig_a, 2),
             ast_childidx(sig_b, 2), comparison) &&
-          (type_cap(sig_a) == type_cap(sig_b)) &&
-          (((comparison == COMPARE_INHERITED_SIGNATURE) &&
-              !cap_tracks_eph(type_cap(sig_a))) ||
-            (type_eph(sig_a) == type_eph(sig_b)));
+          (cap_a == cap_b) &&
+          (!cap_tracks_eph(cap_a) || (eph_a == eph_b));
       }
 
       break;
@@ -703,14 +734,15 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
   while(a_child != NULL && b_child != NULL)
   {
     if(!compare_nodes(pairs, a_child, b_child, comparison))
-      return false;
+      return same_alias_guard ? compare_guard_types(pairs, sig_a, sig_b) :
+        false;
 
     a_child = ast_sibling(a_child);
     b_child = ast_sibling(b_child);
   }
 
   if(a_child != NULL || b_child != NULL)
-    return false;
+    return same_alias_guard ? compare_guard_types(pairs, sig_a, sig_b) : false;
 
   return true;
 }
@@ -824,7 +856,7 @@ static void preserve_narrowed_types(ast_t* ast, ast_t* donor)
 }
 
 static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
-  ast_t* typeargs, bool bare_only, pass_opt_t* opt)
+  ast_t* typeargs, pass_opt_t* opt)
 {
   ast_t* store = typeparam_narrowing_store(ast);
 
@@ -839,7 +871,11 @@ static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
       if(typeparam_root(param) != root || ast_id(arg) != TK_TYPEPARAMREF)
         continue;
 
-      if(bare_only && ((type_eph(arg) != TK_NONE) || !cap_series_empty(arg)))
+      // Never rebind a trait parameter's narrowing onto a target type
+      // parameter when the substituted argument carries a capability or
+      // ephemerality modification (e.g. `Base[T ref, T]`), because narrowing
+      // `T ref` does not narrow plain `T`.
+      if((type_eph(arg) != TK_NONE) || !cap_series_empty(arg))
         continue;
 
       ast_t* target = typeparam_root((ast_t*)ast_data(arg));
@@ -851,7 +887,7 @@ static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    reify_narrowed_params(child, typeparams, typeargs, bare_only, opt);
+    reify_narrowed_params(child, typeparams, typeargs, opt);
 }
 
 // Whether no two type arguments are the same type parameter.
@@ -953,7 +989,7 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
         // the intersections stay. deferred_reify replaces them unless
         // Y's type argument is a trait, an interface or an intersection.
         if(distinct_param_args(type_args))
-          reify_narrowed_params(copy, type_params, type_args, true, opt);
+          reify_narrowed_params(copy, type_params, type_args, opt);
 
         preserve_narrowed_types(copy, method);
       }
@@ -961,7 +997,7 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
       bool has_narrowings = preserve_narrowed_constraints(copy, method);
       ast_t* reified = reify(copy, type_params, type_args, opt, false);
       if(has_narrowings)
-        reify_narrowed_params(reified, type_params, type_args, false, opt);
+        reify_narrowed_params(reified, type_params, type_args, opt);
 
       // The type arguments that reify put into the signature aren't narrowed.
       if(provided && (reified != NULL))
@@ -1485,6 +1521,58 @@ static void remove_body_symbols(ast_t* method, ast_t* body)
   symtab_remove_within(symtab, body);
 }
 
+static void remap_method_typeparams_ex(ast_t* ast, ast_t* from_tps,
+  ast_t* to_tps, bool include_refs, pass_opt_t* opt)
+{
+  if((ast == NULL) || (ast_id(from_tps) != TK_TYPEPARAMS) ||
+    (ast_id(to_tps) != TK_TYPEPARAMS))
+    return;
+
+  token_id id = ast_id(ast);
+  ast_t* def = (ast_t*)ast_data(ast);
+  bool match = false;
+
+  if((def != NULL) && (def != ast))
+  {
+    if(include_refs)
+    {
+      match = ((id == TK_TYPEPARAM) || (id == TK_TYPEPARAMREF) ||
+        (id == TK_REFERENCE)) && (ast_id(def) == TK_TYPEPARAM) &&
+        ((id == TK_TYPEPARAM) || (typeparam_origin(def) == NULL));
+    } else {
+      match = (id == TK_TYPEPARAM) ||
+        ((id == TK_TYPEPARAMREF) && (ast_parent(def) == from_tps));
+    }
+  }
+
+  if(match)
+  {
+    int index = typeparam_root_index(from_tps, typeparam_root(def));
+
+    if(index >= 0)
+    {
+      ast_t* to_tp = ast_childidx(to_tps, (size_t)index);
+
+      if(to_tp != NULL)
+      {
+        ast_setdata(ast, to_tp);
+
+        if(id == TK_TYPEPARAMREF)
+          ast_set_name(ast_child(ast), ast_name(ast_child(to_tp)),
+            opt->strtab);
+      }
+    }
+  }
+
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && (type != ast))
+    remap_method_typeparams_ex(type, from_tps, to_tps, include_refs, opt);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    remap_method_typeparams_ex(child, from_tps, to_tps, include_refs, opt);
+}
+
 // A body taken from another trait's method refers to that method's own type
 // parameters. Point those references, and the narrowings of those parameters
 // that its iftypes declare, at the parameters in the same position of the
@@ -1492,41 +1580,7 @@ static void remove_body_symbols(ast_t* method, ast_t* body)
 static void graft_body_typeparams(ast_t* ast, ast_t* body_typeparams,
   ast_t* sig_typeparams, pass_opt_t* opt)
 {
-  if((ast == NULL) || (ast_id(body_typeparams) != TK_TYPEPARAMS) ||
-    (ast_id(sig_typeparams) != TK_TYPEPARAMS))
-    return;
-
-  // A reference to the body method's parameter itself, or a narrowing of it. A
-  // reference to a narrowing keeps pointing at the narrowing, which this
-  // repoints.
-  token_id id = ast_id(ast);
-  ast_t* def = (ast_t*)ast_data(ast);
-  if((def != NULL) && (def != ast) &&
-    ((id == TK_TYPEPARAM) ||
-      ((id == TK_TYPEPARAMREF) && (ast_parent(def) == body_typeparams))))
-  {
-    ast_t* root = typeparam_root(def);
-    int index = typeparam_root_index(body_typeparams, root);
-
-    if(index >= 0)
-    {
-      ast_t* sig_tp = ast_childidx(sig_typeparams, (size_t)index);
-
-      if(sig_tp != NULL)
-      {
-        ast_setdata(ast, sig_tp);
-
-        if(id == TK_TYPEPARAMREF)
-          ast_set_name(ast_child(ast), ast_name(ast_child(sig_tp)),
-            opt->strtab);
-      }
-    }
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    graft_body_typeparams(child, body_typeparams, sig_typeparams, opt);
-
-  graft_body_typeparams(ast_type(ast), body_typeparams, sig_typeparams, opt);
+  remap_method_typeparams_ex(ast, body_typeparams, sig_typeparams, false, opt);
 }
 
 static bool is_local_methodgroup(ast_t* group)
@@ -1800,10 +1854,10 @@ static void reduce_viewpoints(ast_t** astp, bool in_view, pass_opt_t* opt)
   }
 }
 
-// Whether two inherited methods have the same signature.
-static bool same_inherited_signature(ast_t* a, ast_t* b, pass_opt_t* opt)
+static bool same_inherited_signature_ex(ast_t* a, ast_t* b,
+  signature_comparison_t comparison, pass_opt_t* opt)
 {
-  if(compare_signature_nodes(a, b, COMPARE_INHERITED_SIGNATURE))
+  if(compare_signature_nodes(a, b, comparison))
     return true;
 
   if(ast_id(a) != ast_id(b))
@@ -1816,8 +1870,7 @@ static bool same_inherited_signature(ast_t* a, ast_t* b, pass_opt_t* opt)
     ast_t* part_a = ast_childidx(a, i);
     ast_t* part_b = ast_childidx(b, i);
 
-    if((i == 5) || compare_signature_nodes(part_a, part_b,
-      COMPARE_INHERITED_SIGNATURE))
+    if((i == 5) || compare_signature_nodes(part_a, part_b, comparison))
       continue;
 
     // The type parameters, the parameters and the result.
@@ -1838,8 +1891,7 @@ static bool same_inherited_signature(ast_t* a, ast_t* b, pass_opt_t* opt)
     guard_rebind_method_typeparams(part_b, tps_b, tps_b);
     reduce_viewpoints(&part_a, false, opt);
     reduce_viewpoints(&part_b, false, opt);
-    bool same = compare_signature_nodes(part_a, part_b,
-      COMPARE_INHERITED_SIGNATURE);
+    bool same = compare_signature_nodes(part_a, part_b, comparison);
     ast_free_unattached(parts);
 
     if(!same)
@@ -1847,6 +1899,11 @@ static bool same_inherited_signature(ast_t* a, ast_t* b, pass_opt_t* opt)
   }
 
   return true;
+}
+
+static bool same_inherited_signature(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return same_inherited_signature_ex(a, b, COMPARE_INHERITED_SIGNATURE, opt);
 }
 
 // The provided method must already be reified. `member` is the trait's method
@@ -1874,13 +1931,21 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   if(info->local_define)
     return true;
 
-  bool same_signature = same_inherited_signature(existing_method, method, opt);
+  bool same_signature = opt->in_traits_pass ?
+    same_inherited_signature_ex(existing_method, method,
+      COMPARE_EXACT_CAP_CHANGES, opt) :
+    same_inherited_signature(existing_method, method, opt);
   const char* annotation = unmatched_annotation(existing_method, method);
 
   if(annotation == NULL)
     annotation = unmatched_annotation(method, existing_method);
 
-  if(!same_signature || (annotation != NULL))
+  bool deferred_tp_cap = !same_signature && (annotation == NULL) &&
+    opt->in_traits_pass &&
+    same_inherited_signature_ex(existing_method, method,
+      COMPARE_IGNORE_TYPEPARAM_CAP, opt);
+
+  if((!same_signature && !deferred_tp_cap) || (annotation != NULL))
   {
     // During pass_traits, defer clashes involving guarded methods or method
     // groups until post-PASS_TRAITS simplification resolves dead defaults.
@@ -1923,6 +1988,9 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     return false;
   }
 
+  if(deferred_tp_cap || program_method_has_deferred_clash(entity, member))
+    program_set_method_deferred_clash(entity, existing_method);
+
   merge_written_constraints(ast_childidx(existing_method, 2), t_params);
 
   // Resolve bodies, if any. A body and another declaration without one conflict
@@ -1942,7 +2010,13 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   if((multiple_bodies || ast_checkflag(method, AST_FLAG_AMBIGUOUS)) &&
     ast_checkflag(method, AST_FLAG_CANT_RUN) &&
     !ast_checkflag(existing_method, AST_FLAG_CANT_RUN))
+  {
+    if(deferred_tp_cap)
+      program_add_method_source(entity, existing_method, trait_ref, member,
+        false);
+
     return true;
+  }
 
   program_add_method_source(entity, existing_method, trait_ref, member,
     has_body);
@@ -2549,46 +2623,49 @@ static void find_written_methods(ast_t* entity, ast_t* method,
   }
 }
 
+static bool check_ambiguous_concrete_body(ast_t* entity, ast_t* method,
+  pass_opt_t* opt)
+{
+  const char* name = ast_name(ast_childidx(method, 1));
+  written_methods_t found = {NULL, NULL, NULL, NULL, NULL};
+  find_written_methods(entity, method, &found);
+  astlist_free(found.seen);
+  astlist_free(found.all);
+
+  if((found.body == NULL) || (found.other_body != NULL) ||
+    (found.no_body == NULL))
+  {
+    ast_error(opt->check.errors, entity, "multiple possible bodies for "
+      "method %s, local disambiguation required", name);
+    return false;
+  }
+
+  ast_error(opt->check.errors, entity, "method '%s' is provided both with "
+    "and without a body, local disambiguation required", name);
+  ast_error_continue(opt->check.errors, found.body, "it has a body here");
+  ast_error_continue(opt->check.errors, found.no_body,
+    "and it has none here");
+  return false;
+}
+
 // Report that the concrete type `entity` has no body for `method`, if so.
 static bool check_concrete_body(ast_t* entity, ast_t* method, pass_opt_t* opt)
 {
   method_t* info = (method_t*)ast_data(method);
   pony_assert(info != NULL);
 
-  if(info->failed)
+  if(info->failed || program_method_has_deferred_clash(entity, method))
     return true;
 
-  const char* name = ast_name(ast_childidx(method, 1));
-
   if(ast_checkflag(method, AST_FLAG_AMBIGUOUS))
-  {
-    written_methods_t found = {NULL, NULL, NULL, NULL, NULL};
-    find_written_methods(entity, method, &found);
-    astlist_free(found.seen);
-    astlist_free(found.all);
-
-    if((found.body == NULL) || (found.other_body != NULL) ||
-      (found.no_body == NULL))
-    {
-      ast_error(opt->check.errors, entity, "multiple possible bodies for "
-        "method %s, local disambiguation required", name);
-      return false;
-    }
-
-    ast_error(opt->check.errors, entity, "method '%s' is provided both with "
-      "and without a body, local disambiguation required", name);
-    ast_error_continue(opt->check.errors, found.body, "it has a body here");
-    ast_error_continue(opt->check.errors, found.no_body,
-      "and it has none here");
-    return false;
-  }
+    return check_ambiguous_concrete_body(entity, method, opt);
 
   if(info->body_donor != NULL)
     return true;
 
   pony_assert(info->trait_ref != NULL);
   ast_error(opt->check.errors, info->trait_ref,
-    "no body found for method '%s'", name);
+    "no body found for method '%s'", ast_name(ast_childidx(method, 1)));
   return false;
 }
 
@@ -2625,6 +2702,27 @@ static bool check_concrete_bodies_member(ast_t* entity, ast_t* p,
   return r;
 }
 
+static bool entity_has_deferred_clash(ast_t* entity)
+{
+  ast_t* members = ast_childidx(entity, 4);
+
+  if(members == NULL)
+    return false;
+
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+    for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+    {
+      if(is_method(m) && program_method_has_deferred_clash(entity, m))
+        return true;
+    }
+  }
+
+  return false;
+}
+
 // Check that the given entity, if concrete, has bodies for all methods.
 static bool check_concrete_bodies(ast_t* entity, pass_opt_t* opt)
 {
@@ -2634,6 +2732,15 @@ static bool check_concrete_bodies(ast_t* entity, pass_opt_t* opt)
   if((variety != TK_PRIMITIVE) && (variety != TK_STRUCT) &&
     (variety != TK_CLASS) && (variety != TK_ACTOR))
     return true;
+
+  // When any method on this entity has a deferred explicit-capability clash,
+  // defer all concrete-body checks on the entity to canonicalize_declared_caps
+  // so an earlier body error does not skip deferred signature/body checks.
+  if(entity_has_deferred_clash(entity))
+  {
+    program_set_entity_bodies_deferred(entity);
+    return true;
+  }
 
   bool r = true;
   ast_t* members = ast_childidx(entity, 4);
@@ -3128,9 +3235,20 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
   return count;
 }
 
+static bool is_single_decl_generic_provided(ast_t* entity, ast_t* method,
+  pass_opt_t* opt);
+static ast_t* resolve_effective_source(ast_t* entity, ast_t* method,
+  pass_opt_t* opt);
+static bool find_effective_source_ref(ast_t* entity, ast_t* method,
+  ast_t* eff_member, ast_t** out_trait_ref, pass_opt_t* opt);
+static void canonicalize_ast_and_types(ast_t* ast, bool* changed);
+static void collect_entities_topo(ast_t* ast, ast_t*** out_entities,
+  size_t* out_count, size_t* out_cap);
+
 // Give each of `method`'s type parameters the constraint and default argument
 // that it has in `reified`.
-static void take_typeparam_types(ast_t* method, ast_t* reified, pass_opt_t* opt)
+static void take_typeparam_types(ast_t* method, ast_t* reified,
+  bool canonicalize, pass_opt_t* opt)
 {
   ast_t* m_tps = ast_childidx(method, 2);
   ast_t* r_tps = ast_childidx(reified, 2);
@@ -3143,6 +3261,10 @@ static void take_typeparam_types(ast_t* method, ast_t* reified, pass_opt_t* opt)
       ast_t* from = ast_childidx(r_tp, i);
       ast_t* to = ast_childidx(m_tp, i);
       graft_body_typeparams(from, r_tps, m_tps, opt);
+
+      if(canonicalize)
+        canonicalize_ast_and_types(from, NULL);
+
       ast_swap(from, ast_from(from, TK_NONE));
       ast_replace(&to, from);
     }
@@ -3160,6 +3282,53 @@ static void free_written_source(written_source_t* source)
 // `reported` holds the traits for which `entity` has already had the error for
 // a method under two sets of type arguments, so each trait gets one such error
 // at `entity`, however many of its methods `entity` takes.
+static bool resimplify_inherited_guard(ast_t* method, pass_opt_t* opt)
+{
+  if(ast_id(ast_childidx(method, 5)) == TK_NONE)
+    return true;
+
+  bool keep_true_spec = (ast_parent(method) != NULL) &&
+    (ast_id(ast_parent(method)) == TK_METHODGROUP) &&
+    (ast_child(ast_parent(method)) != method) &&
+    method_is_true_spec(method, opt);
+
+  if(keep_true_spec)
+    return true;
+
+  iftype_eval_t e = guard_simplify_on_method(method, opt);
+
+  if(e == IFTYPE_INDETERMINATE)
+  {
+    ast_error(opt->check.errors, ast_childidx(method, 5),
+      "cannot decide iftype specialization guard for inherited method '%s'",
+      ast_name(ast_childidx(method, 1)));
+    return false;
+  }
+
+  // A specialization that isn't in the place of the unguarded method can keep
+  // an IFTYPE_FALSE guard. simplify_per_trait_member drops a specialization
+  // with a false guard, but it evaluates the guard before the method has the
+  // trait's checked constraints, and can get IFTYPE_UNDECIDED. No call
+  // selects the specialization, so it can stay.
+
+  // A method in the place of the unguarded method, on its own or first in
+  // a group, has a guard here only if it is a specialization that replaced
+  // the unguarded method because its guard always holds. The subtype checks
+  // read the method as unguarded, so it can't keep the guard.
+  ast_t* parent = ast_parent(method);
+  bool is_unguarded = (parent == NULL) ||
+    (ast_id(parent) != TK_METHODGROUP) || (ast_child(parent) == method);
+
+  // The guard is IFTYPE_UNDECIDED if a trait between has the proof, for its
+  // own constraint, but ponyc finds none for the constraint of this type. It
+  // is IFTYPE_FALSE only if no type argument fits the method's type
+  // parameters here. Then nothing can call the method.
+  if(is_unguarded && (e != IFTYPE_TRUE))
+    guard_clear_on_method(method, opt);
+
+  return true;
+}
+
 static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   pass_opt_t* opt)
 {
@@ -3264,8 +3433,37 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     return false;
   }
 
-  ast_t* reified = reify_provides_type(entity, member,
-    astlist_data(source.types), true, opt);
+  ast_t* eff_ref = NULL;
+  ast_t* eff_member = resolve_effective_source(entity, method, opt);
+  bool single_decl_gen = (eff_member != NULL) &&
+    (ast_id(ast_childidx(entity, 1)) != TK_NONE);
+  ast_t* reify_member = member;
+  ast_t* reify_type = astlist_data(source.types);
+
+  if((eff_member != NULL) && (eff_member != member) && !signature_only &&
+    !two_sets && (ast_id(ast_childidx(eff_member, 7)) == TK_NONE))
+  {
+    free_written_source(&source);
+    return false;
+  }
+
+  if(single_decl_gen)
+    program_push_suppress_cap_canon(entity);
+
+  if((eff_member != NULL) && (eff_member != member) &&
+    find_effective_source_ref(entity, method, eff_member, &eff_ref, opt) &&
+    (eff_ref != NULL))
+  {
+    reify_member = eff_member;
+    reify_type = eff_ref;
+  }
+
+  ast_t* reified = reify_provides_type(entity, reify_member, reify_type, true,
+    opt);
+
+  if(single_decl_gen)
+    program_pop_suppress_cap_canon(entity);
+  ast_free_unattached(eff_ref);
   free_written_source(&source);
 
   if(reified == NULL)
@@ -3293,6 +3491,10 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 
     graft_body_typeparams(from, ast_childidx(reified, 2),
       ast_childidx(method, 2), opt);
+
+    if(!single_decl_gen)
+      canonicalize_ast_and_types(from, NULL);
+
     ast_swap(from, ast_from(from, TK_NONE));
     ast_replace(&to, from);
 
@@ -3301,7 +3503,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     // the guard, so take the constraints and default arguments that refer to
     // the new guard's.
     if((taken[i] == 5) && (ast_id(from) != TK_NONE))
-      take_typeparam_types(method, reified, opt);
+      take_typeparam_types(method, reified, !single_decl_gen, opt);
   }
 
   if(signature_only)
@@ -3366,46 +3568,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // Re-simplify it on `method` so checked types and narrowing stores match the
   // simplified signature, except when `method` is a retained IFTYPE_TRUE
   // specialization in a methodgroup whose guard must stay non-TK_NONE.
-  bool keep_true_spec = (ast_parent(method) != NULL) &&
-    (ast_id(ast_parent(method)) == TK_METHODGROUP) &&
-    (ast_child(ast_parent(method)) != method) &&
-    method_is_true_spec(method, opt);
-
-  if((ast_id(ast_childidx(method, 5)) != TK_NONE) && !keep_true_spec)
-  {
-    iftype_eval_t e = guard_simplify_on_method(method, opt);
-
-    if(e == IFTYPE_INDETERMINATE)
-    {
-      ast_error(opt->check.errors, ast_childidx(method, 5),
-        "cannot decide iftype specialization guard for inherited method '%s'",
-        ast_name(ast_childidx(method, 1)));
-      return false;
-    }
-
-    // A specialization that isn't in the place of the unguarded method can keep
-    // an IFTYPE_FALSE guard. simplify_per_trait_member drops a specialization
-    // with a false guard, but it evaluates the guard before the method has the
-    // trait's checked constraints, and can get IFTYPE_UNDECIDED. No call
-    // selects the specialization, so it can stay.
-
-    // A method in the place of the unguarded method, on its own or first in
-    // a group, has a guard here only if it is a specialization that replaced
-    // the unguarded method because its guard always holds. The subtype checks
-    // read the method as unguarded, so it can't keep the guard.
-    ast_t* parent = ast_parent(method);
-    bool is_unguarded = (parent == NULL) ||
-      (ast_id(parent) != TK_METHODGROUP) || (ast_child(parent) == method);
-
-    // The guard is IFTYPE_UNDECIDED if a trait between has the proof, for its
-    // own constraint, but ponyc finds none for the constraint of this type. It
-    // is IFTYPE_FALSE only if no type argument fits the method's type
-    // parameters here. Then nothing can call the method.
-    if(is_unguarded && (e != IFTYPE_TRUE))
-      guard_clear_on_method(method, opt);
-  }
-
-  return true;
+  return resimplify_inherited_guard(method, opt);
 }
 
 // `type`, the trait's type that `this` has in a provided body, with the
@@ -3624,17 +3787,56 @@ astlist_t* provided_signature_sources(ast_t* method, pass_opt_t* opt)
 
 bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
 {
+  ast_t* entity = method_entity(method);
   ast_t* trait_ref = NULL;
-  ast_t* member = provided_source_member(method, &trait_ref, opt);
+  ast_t* member = NULL;
+
+  ast_t* eff_member = (entity != NULL) ?
+    resolve_effective_source(entity, method, opt) : NULL;
+  bool single_decl_gen = (eff_member != NULL) &&
+    (ast_id(ast_childidx(entity, 1)) != TK_NONE);
+
+  if((eff_member != NULL) && (eff_member != written_method(entity, method)))
+  {
+    if(single_decl_gen)
+      program_push_suppress_cap_canon(entity);
+
+    bool found = find_effective_source_ref(entity, method, eff_member,
+      &trait_ref, opt);
+
+    if(single_decl_gen)
+      program_pop_suppress_cap_canon(entity);
+
+    if(found)
+    {
+      member = eff_member;
+      ast_t* m_param = ast_childidx(ast_childidx(member, 3), ast_index(param));
+
+      if((ast_type(ast_childidx(m_param, 2)) == NULL) &&
+        !take_provided_default(member, m_param, opt))
+      {
+        ast_free_unattached(trait_ref);
+        return false;
+      }
+    }
+  } else {
+    member = provided_source_member(method, &trait_ref, opt);
+  }
 
   if(member == NULL)
     return false;
+
+  if(single_decl_gen)
+    program_push_suppress_cap_canon(entity);
 
   // The default as the trait checked it, with the trait's method type
   // parameters replaced by the provider method's, by position.
   ast_t* source = ast_childidx(ast_childidx(ast_childidx(member, 3),
     ast_index(param)), 2);
   ast_t* from = reify_from_trait(source, trait_ref, opt);
+
+  if(single_decl_gen)
+    program_pop_suppress_cap_canon(entity);
   ast_free_unattached(trait_ref);
 
   if(from == NULL)
@@ -3645,6 +3847,9 @@ bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
   guard_drop_narrowed_refs(from, ast_childidx(member, 5));
   graft_body_typeparams(from, ast_childidx(member, 2), ast_childidx(method, 2),
     opt);
+
+  if(!single_decl_gen)
+    canonicalize_ast_and_types(from, NULL);
 
   ast_t* to = ast_childidx(param, 2);
   ast_replace(&to, from);
@@ -3802,31 +4007,31 @@ bool attach_provided_bodies(ast_t* program, pass_opt_t* opt)
     return state == ATTACH_SUCCEEDED;
 
   bool ok = true;
+  ast_t** entities = NULL;
+  size_t count = 0;
+  size_t cap = 0;
+  collect_entities_topo(program, &entities, &count, &cap);
 
-  for(ast_t* package = ast_child(program); package != NULL;
-    package = ast_sibling(package))
+  for(size_t i = 0; i < count; i++)
   {
-    for(ast_t* module = ast_child(package); module != NULL;
-      module = ast_sibling(module))
-    {
-      for(ast_t* entity = ast_child(module); entity != NULL;
-        entity = ast_sibling(entity))
-      {
-        if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
-        {
-          // A trait kept its unchecked copies of provided methods for the
-          // traits pass's checks. Take the checked ones instead.
-          strip_provided_bodies(entity);
+    ast_t* entity = entities[i];
 
-          if(!attach_type_bodies(entity, opt))
-            ok = false;
-        } else if(is_concrete_entity(entity) &&
-          !attach_type_bodies(entity, opt)) {
-          ok = false;
-        }
-      }
+    if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
+    {
+      // A trait kept its unchecked copies of provided methods for the
+      // traits pass's checks. Take the checked ones instead.
+      strip_provided_bodies(entity);
+
+      if(!attach_type_bodies(entity, opt))
+        ok = false;
+    } else if(is_concrete_entity(entity) &&
+      !attach_type_bodies(entity, opt)) {
+      ok = false;
     }
   }
+
+  if(entities != NULL)
+    ponyint_pool_free_size(cap * sizeof(ast_t*), entities);
 
   program_set_attach_state(program, ok ? ATTACH_SUCCEEDED : ATTACH_FAILED);
   return ok;
@@ -5262,9 +5467,14 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
     !check_inherited_behaviours(entity, rebuilt, name, opt))
     ok = false;
 
-  if(ok && (rebuilt != NULL) &&
-    !check_concrete_bodies_member(entity, rebuilt, false, opt))
-    ok = false;
+  if(ok && (rebuilt != NULL) && is_concrete_entity(entity))
+  {
+    if(program_entity_bodies_deferred(entity) ||
+      entity_has_deferred_clash(entity))
+      program_set_entity_bodies_deferred(entity);
+    else if(!check_concrete_bodies_member(entity, rebuilt, false, opt))
+      ok = false;
+  }
 
   ok = finish_rebuilt_member(entity, rebuilt, opt, ok);
 
@@ -5413,4 +5623,1092 @@ bool simplify_inherited_methodgroups(ast_t* ast, pass_opt_t* opt)
   }
 
   return true;
+}
+
+typedef struct topo_entity_t
+{
+  ast_t* entity;
+  uint8_t state;
+} topo_entity_t;
+
+static size_t topo_entity_hash(topo_entity_t* e)
+{
+  return ponyint_hash_ptr(e->entity);
+}
+
+static bool topo_entity_cmp(topo_entity_t* a, topo_entity_t* b)
+{
+  return a->entity == b->entity;
+}
+
+static void topo_entity_free(topo_entity_t* e)
+{
+  POOL_FREE(topo_entity_t, e);
+}
+
+DECLARE_HASHMAP(topo_entity_map, topo_entity_map_t, topo_entity_t);
+DEFINE_HASHMAP(topo_entity_map, topo_entity_map_t, topo_entity_t,
+  topo_entity_hash, topo_entity_cmp, topo_entity_free);
+
+static bool is_canonicalizable_entity(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  switch(ast_id(ast))
+  {
+    case TK_TYPE:
+    case TK_INTERFACE:
+    case TK_TRAIT:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static void append_entity_vec(ast_t*** vec, size_t* count, size_t* cap,
+  ast_t* entity)
+{
+  if(*count == *cap)
+  {
+    size_t new_cap = (*cap == 0) ? 16 : (*cap * 2);
+    ast_t** next = (ast_t**)ponyint_pool_alloc_size(
+      new_cap * sizeof(ast_t*));
+
+    if(*vec != NULL)
+    {
+      memcpy(next, *vec, *count * sizeof(ast_t*));
+      ponyint_pool_free_size(*cap * sizeof(ast_t*), *vec);
+    }
+
+    *vec = next;
+    *cap = new_cap;
+  }
+
+  (*vec)[(*count)++] = entity;
+}
+
+static void collect_raw_entities(ast_t* ast, ast_t*** raw, size_t* raw_count,
+  size_t* raw_cap, topo_entity_map_t* map)
+{
+  if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
+    return;
+
+  if(is_canonicalizable_entity(ast))
+  {
+    topo_entity_t key = {ast, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+
+    if(topo_entity_map_get(map, &key, &idx) == NULL)
+    {
+      topo_entity_t* entry = POOL_ALLOC(topo_entity_t);
+      entry->entity = ast;
+      entry->state = 0;
+      topo_entity_map_putindex(map, entry, idx);
+      append_entity_vec(raw, raw_count, raw_cap, ast);
+    }
+
+    return;
+  }
+
+  switch(ast_id(ast))
+  {
+    case TK_PROGRAM:
+    case TK_MODULE:
+    case TK_FILE:
+    {
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+        collect_raw_entities(child, raw, raw_count, raw_cap, map);
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+static void topo_visit_entity(ast_t* entity, topo_entity_map_t* map,
+  ast_t*** out, size_t* count, size_t* cap)
+{
+  topo_entity_t key = {entity, 0};
+  size_t idx = HASHMAP_UNKNOWN;
+  topo_entity_t* entry = topo_entity_map_get(map, &key, &idx);
+
+  if((entry == NULL) || (entry->state != 0))
+    return;
+
+  entry->state = 1;
+
+  if(ast_id(entity) != TK_TYPE)
+  {
+    ast_t* provides = ast_childidx(entity, 3);
+
+    if(provides != NULL)
+    {
+      for(ast_t* trait_ref = ast_child(provides); trait_ref != NULL;
+        trait_ref = ast_sibling(trait_ref))
+      {
+        ast_t* trait = (ast_t*)ast_data(trait_ref);
+
+        if(trait != NULL)
+          topo_visit_entity(trait, map, out, count, cap);
+      }
+    }
+  }
+
+  entry->state = 2;
+  append_entity_vec(out, count, cap, entity);
+}
+
+static void collect_entities_topo(ast_t* ast, ast_t*** out_entities,
+  size_t* out_count, size_t* out_cap)
+{
+  *out_entities = NULL;
+  *out_count = 0;
+  *out_cap = 0;
+
+  if(ast == NULL)
+    return;
+
+  topo_entity_map_t map;
+  topo_entity_map_init(&map, 32);
+
+  ast_t** raw = NULL;
+  size_t raw_count = 0;
+  size_t raw_cap = 0;
+  collect_raw_entities(ast, &raw, &raw_count, &raw_cap, &map);
+
+  for(size_t i = 0; i < raw_count; i++)
+    topo_visit_entity(raw[i], &map, out_entities, out_count, out_cap);
+
+  if(raw != NULL)
+    ponyint_pool_free_size(raw_cap * sizeof(ast_t*), raw);
+
+  topo_entity_map_destroy(&map);
+}
+
+static bool direct_sources_exact_agree(ast_t* entity, ast_t* method,
+  pass_opt_t* opt)
+{
+  method_source_t* sources = program_method_sources(entity, method);
+
+  if((sources == NULL) || (sources->next == NULL))
+    return true;
+
+  program_push_suppress_cap_canon(entity);
+
+  ast_t* first_r = reify_provides_type(entity,
+    provided_template(sources->member), sources->entry, false, opt);
+  bool agree = (first_r != NULL);
+
+  for(method_source_t* s = sources->next; agree && (s != NULL); s = s->next)
+  {
+    ast_t* r = reify_provides_type(entity, provided_template(s->member),
+      s->entry, false, opt);
+
+    if((r == NULL) || !same_inherited_signature_ex(first_r, r,
+      COMPARE_EXACT_CAP_CHANGES, opt))
+      agree = false;
+
+    ast_free_unattached(r);
+  }
+
+  ast_free_unattached(first_r);
+  program_pop_suppress_cap_canon(entity);
+  return agree;
+}
+
+static ast_t* resolve_effective_decl(ast_t* entity, ast_t* method,
+  astlist_t** seen, pass_opt_t* opt)
+{
+  if((entity == NULL) || (method == NULL))
+    return NULL;
+
+  ast_t* cached = program_effective_decl(entity, method);
+
+  if(cached != NULL)
+    return cached;
+
+  if(astlist_find(*seen, method) != NULL)
+    return NULL;
+
+  if(!is_provided_method(method, opt))
+  {
+    program_set_effective_decl(entity, method, method);
+    return method;
+  }
+
+  method_source_t* sources = program_method_sources(entity, method);
+
+  if((sources == NULL) || !direct_sources_exact_agree(entity, method, opt))
+  {
+    program_set_effective_decl(entity, method, method);
+    return method;
+  }
+
+  *seen = astlist_push(*seen, method);
+  ast_t* unique = NULL;
+  bool multiple = false;
+
+  for(method_source_t* s = sources; s != NULL; s = s->next)
+  {
+    ast_t* trait = (ast_t*)ast_data(s->entry);
+    ast_t* sub = resolve_effective_decl(trait, s->member, seen, opt);
+
+    if(sub == NULL)
+      continue;
+
+    if(unique == NULL)
+    {
+      unique = sub;
+    } else if(unique != sub) {
+      multiple = true;
+      break;
+    }
+  }
+
+  ast_t* popped = NULL;
+  *seen = astlist_pop(*seen, &popped);
+
+  ast_t* res = (!multiple && (unique != NULL)) ? unique : method;
+  program_set_effective_decl(entity, method, res);
+  return res;
+}
+
+static bool is_single_decl_generic_provided(ast_t* entity, ast_t* method,
+  pass_opt_t* opt)
+{
+  if((entity == NULL) || (method == NULL))
+    return false;
+
+  if(ast_id(ast_childidx(entity, 1)) == TK_NONE)
+    return false;
+
+  if(!is_provided_method(method, opt))
+    return false;
+
+  astlist_t* seen = NULL;
+  ast_t* eff = resolve_effective_decl(entity, method, &seen, opt);
+  astlist_free(seen);
+  return (eff != NULL) && (eff != method);
+}
+
+static bool find_effective_path(ast_t* entity, ast_t* method, ast_t* target,
+  ast_t* type, astlist_t** seen, ast_t** out_ref, pass_opt_t* opt)
+{
+  if((entity == NULL) || (method == NULL) ||
+    (astlist_find(*seen, method) != NULL))
+    return false;
+
+  *seen = astlist_push(*seen, method);
+  method_source_t* sources = program_method_sources(entity, method);
+
+  for(ast_t* e = ast_child(ast_childidx(entity, 3)); e != NULL;
+    e = ast_sibling(e))
+  {
+    ast_t* trait = (ast_t*)ast_data(e);
+
+    for(method_source_t* s = sources; s != NULL; s = s->next)
+    {
+      if(s->entry != e)
+        continue;
+
+      ast_t* composed = (type == NULL) ? e :
+        reify(e, ast_childidx(entity, 1), ast_childidx(type, 2), opt, true);
+
+      if(composed == NULL)
+        continue;
+
+      if(s->member == target)
+      {
+        *out_ref = ast_dup(composed);
+
+        if(composed != e)
+          ast_free_unattached(composed);
+
+        return true;
+      }
+
+      bool found = find_effective_path(trait, s->member, target, composed,
+        seen, out_ref, opt);
+
+      if(composed != e)
+        ast_free_unattached(composed);
+
+      if(found)
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static ast_t* resolve_effective_source(ast_t* entity, ast_t* method,
+  pass_opt_t* opt)
+{
+  if((entity == NULL) || (method == NULL) || !is_provided_method(method, opt))
+    return NULL;
+
+  astlist_t* seen = NULL;
+  ast_t* eff = resolve_effective_decl(entity, method, &seen, opt);
+  astlist_free(seen);
+
+  if((eff == NULL) || (eff == method))
+    return NULL;
+
+  return eff;
+}
+
+static bool find_effective_source_ref(ast_t* entity, ast_t* method,
+  ast_t* eff_member, ast_t** out_trait_ref, pass_opt_t* opt)
+{
+  pony_assert(out_trait_ref != NULL);
+  *out_trait_ref = NULL;
+
+  if((entity == NULL) || (method == NULL) || (eff_member == NULL))
+    return false;
+
+  astlist_t* path_seen = NULL;
+  bool found = find_effective_path(entity, method, eff_member, NULL, &path_seen,
+    out_trait_ref, opt);
+  astlist_free(path_seen);
+  return found;
+}
+
+static void clear_written_ephemeral_rec(ast_t* ast)
+{
+  if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
+    return;
+
+  if((ast_id(ast) == TK_NOMINAL) || (ast_id(ast) == TK_TYPEPARAMREF))
+    ast_clearflag(type_eph_node(ast), AST_FLAG_WRITTEN_EPHEMERAL);
+
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && (type != ast) && (ast_parent(type) == NULL))
+    clear_written_ephemeral_rec(type);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    clear_written_ephemeral_rec(child);
+}
+
+static void cache_typeparams_if_needed(ast_t* tps, pass_opt_t* opt)
+{
+  if((tps == NULL) || (ast_id(tps) != TK_TYPEPARAMS))
+    return;
+
+  for(ast_t* tp = ast_child(tps); tp != NULL; tp = ast_sibling(tp))
+  {
+    if(!ast_checkflag(tp, AST_FLAG_ALIAS_TYPEPARAM) &&
+      (typeparam_origin(tp) == NULL) &&
+      !program_get_typeparam_canon(tp, NULL))
+      typeparam_cache_canon(tp, opt);
+  }
+}
+
+static void canonicalize_ast_and_types(ast_t* ast, bool* changed)
+{
+  if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
+    return;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if((def != NULL) && !is_alias_body_typeparam(ast, def))
+    {
+      if(typeparam_canonicalize_explicit_cap(ast, ast) && (changed != NULL))
+        *changed = true;
+    }
+  }
+
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && (type != ast) && (ast_parent(type) == NULL))
+    canonicalize_ast_and_types(type, changed);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    canonicalize_ast_and_types(child, changed);
+}
+
+static void remap_reified_method_typeparams(ast_t* node, ast_t* r_tps,
+  ast_t* m_tps, pass_opt_t* opt)
+{
+  remap_method_typeparams_ex(node, r_tps, m_tps, true, opt);
+}
+
+static void install_guard_method_narrowings(ast_t* method, ast_t* guard,
+  pass_opt_t* opt)
+{
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return;
+
+  if(ast_id(guard) != TK_IFTYPEGUARD)
+  {
+    for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+      install_guard_method_narrowings(method, c, opt);
+    return;
+  }
+
+  ast_t* store = typeparam_narrowing_store(guard);
+
+  if((store == NULL) || (ast_id(store) != TK_TYPEPARAMS))
+    return;
+
+  ast_t* method_tps = ast_childidx(method, 2);
+  symtab_t* symtab = ast_get_symtab(method);
+
+  for(ast_t* narrowed = ast_child(store); narrowed != NULL;
+    narrowed = ast_sibling(narrowed))
+  {
+    ast_t* root = typeparam_root(narrowed);
+
+    if((root == NULL) || (ast_parent(root) != method_tps))
+      continue;
+
+    const char* name = ast_name(ast_child(root));
+    ast_set_name(ast_child(narrowed), name, opt->strtab);
+
+    if((symtab == NULL) || !symtab_replace(symtab, name, narrowed, opt->strtab))
+      ast_set(method, name, narrowed, SYM_DEFINED, false, opt->strtab);
+  }
+}
+
+static bool canonicalize_and_check_bare_types_ex(ast_t* ast,
+  bool do_canonicalize, bool clear_written_eph, bool* changed, pass_opt_t* opt)
+{
+  if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE))
+    return true;
+
+  if(ast_id(ast) == TK_TYPE)
+    return true;
+
+  bool ok = true;
+
+  if(do_canonicalize && (ast_id(ast) == TK_TYPEPARAMS))
+    cache_typeparams_if_needed(ast, opt);
+
+  if(clear_written_eph &&
+    ((ast_id(ast) == TK_NOMINAL) || (ast_id(ast) == TK_TYPEPARAMREF)))
+    ast_clearflag(type_eph_node(ast), AST_FLAG_WRITTEN_EPHEMERAL);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!canonicalize_and_check_bare_types_ex(child, do_canonicalize,
+      clear_written_eph, changed, opt))
+      ok = false;
+  }
+
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && (type != ast) && (ast_parent(type) == NULL))
+  {
+    if(!canonicalize_and_check_bare_types_ex(type, do_canonicalize,
+      clear_written_eph, changed, opt))
+      ok = false;
+  }
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if((def != NULL) && !is_alias_body_typeparam(ast, def))
+    {
+      if(do_canonicalize &&
+        typeparam_canonicalize_explicit_cap(ast, ast) && (changed != NULL))
+        *changed = true;
+
+      if(type_report_deferred_bare_leaves(opt, ast, ast))
+        ok = false;
+    }
+  }
+  else if(ok && (ast_id(ast) == TK_TYPEALIASREF))
+  {
+    if(typealias_ref_needs_deferred_bare_unfold(ast) &&
+      type_report_deferred_bare_leaves(opt, ast, ast))
+      ok = false;
+  }
+  else if(ok && (ast_id(ast) == TK_NOMINAL) &&
+    typealias_has_alias_typeparam((ast_t*)ast_data(ast)))
+  {
+    if(type_report_deferred_bare_leaves(opt, ast, ast))
+      ok = false;
+  }
+
+  return ok;
+}
+
+static bool canonicalize_and_check_bare_types(ast_t* ast, bool* changed,
+  pass_opt_t* opt)
+{
+  return canonicalize_and_check_bare_types_ex(ast, true, true, changed, opt);
+}
+
+static bool ast_has_explicit_cap_typeparamref(ast_t* ast)
+{
+  if((ast == NULL) || ast_checkflag(ast, AST_FLAG_PRESERVE) ||
+    (ast_id(ast) == TK_TYPE))
+    return false;
+
+  if((ast_id(ast) == TK_TYPEPARAMREF) && !cap_series_empty(ast) &&
+    cap_series_has_conversion(ast))
+    return true;
+
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && (type != ast) &&
+    ast_has_explicit_cap_typeparamref(type))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(ast_has_explicit_cap_typeparamref(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool method_sig_has_explicit_cap_typeparamref(ast_t* method)
+{
+  for(size_t i = 2; i <= 5; i++)
+  {
+    if(ast_has_explicit_cap_typeparamref(ast_childidx(method, i)))
+      return true;
+  }
+
+  return false;
+}
+
+static size_t canon_source_hash(ast_t* a)
+{
+  return ponyint_hash_ptr(a);
+}
+
+static bool canon_source_cmp(ast_t* a, ast_t* b)
+{
+  return a == b;
+}
+
+DECLARE_HASHMAP(canon_source_set, canon_source_set_t, ast_t);
+DEFINE_HASHMAP(canon_source_set, canon_source_set_t, ast_t, canon_source_hash,
+  canon_source_cmp, NULL);
+
+static bool canon_source_set_has(canon_source_set_t* set, ast_t* member)
+{
+  size_t idx = HASHMAP_UNKNOWN;
+  return canon_source_set_get(set, member, &idx) != NULL;
+}
+
+static void canon_source_set_add(canon_source_set_t* set, ast_t* member)
+{
+  size_t idx = HASHMAP_UNKNOWN;
+
+  if(canon_source_set_get(set, member, &idx) == NULL)
+    canon_source_set_putindex(set, member, idx);
+}
+
+static bool check_multisource_agreement(ast_t* entity, ast_t* method,
+  bool single_decl_gen, bool need_reify, pass_opt_t* opt)
+{
+  method_source_t* sources = program_method_sources(entity, method);
+
+  if((sources == NULL) || (sources->next == NULL))
+    return true;
+
+  ast_t* m_tps = ast_childidx(method, 2);
+
+  if(!need_reify && !program_method_has_deferred_clash(entity, method))
+    return true;
+
+  ast_t* first_r = NULL;
+  method_source_t* first_s = sources;
+  bool ok = true;
+
+  for(method_source_t* s = sources; s != NULL; s = s->next)
+  {
+    program_push_suppress_cap_canon(entity);
+    ast_t* r = reify_provides_type(entity, provided_template(s->member),
+      s->entry, false, opt);
+    program_pop_suppress_cap_canon(entity);
+
+    if(r == NULL)
+    {
+      ok = false;
+      break;
+    }
+
+    ast_t* r_tps = ast_childidx(r, 2);
+    ast_t* r_guard = ast_childidx(r, 5);
+    bool keep_guard = (ast_id(ast_childidx(method, 5)) != TK_NONE);
+
+    if(ast_id(r_guard) != TK_NONE)
+    {
+      guard_drop_narrowed_refs(r_tps, r_guard);
+
+      if(keep_guard)
+      {
+        narrow_signature(r);
+        graft_body_typeparams(r_guard, r_tps, m_tps, opt);
+      } else {
+        guard_drop_narrowed_refs(ast_childidx(r, 3), r_guard);
+        guard_drop_narrowed_refs(ast_childidx(r, 4), r_guard);
+      }
+    }
+
+    for(ast_t* tp = ast_child(r_tps); tp != NULL; tp = ast_sibling(tp))
+    {
+      remap_reified_method_typeparams(ast_childidx(tp, 1), r_tps, m_tps, opt);
+      remap_reified_method_typeparams(ast_childidx(tp, 2), r_tps, m_tps, opt);
+    }
+
+    remap_reified_method_typeparams(ast_childidx(r, 3), r_tps, m_tps, opt);
+    remap_reified_method_typeparams(ast_childidx(r, 4), r_tps, m_tps, opt);
+
+    if(ast_id(m_tps) == TK_TYPEPARAMS)
+    {
+      guard_refresh_method_typeparam_caps(r_tps, m_tps);
+      guard_refresh_method_typeparam_caps(ast_childidx(r, 3), m_tps);
+      guard_refresh_method_typeparam_caps(ast_childidx(r, 4), m_tps);
+    }
+
+    if(!single_decl_gen)
+    {
+      canonicalize_ast_and_types(r_tps, NULL);
+      canonicalize_ast_and_types(ast_childidx(r, 3), NULL);
+      canonicalize_ast_and_types(ast_childidx(r, 4), NULL);
+    }
+
+    if(first_r == NULL)
+    {
+      first_r = r;
+    } else {
+      if(!same_inherited_signature(first_r, r, opt))
+      {
+        ast_error(opt->check.errors, s->entry,
+          "clashing definitions for method '%s' provided, local disambiguation "
+          "required", ast_name(ast_childidx(method, 1)));
+        ast_error_continue(opt->check.errors, s->entry,
+          "provided here, type: %s", ast_print_type(r, opt->strtab));
+        ast_error_continue(opt->check.errors, first_s->entry,
+          "and here, type: %s", ast_print_type(first_r, opt->strtab));
+        ok = false;
+        ast_free_unattached(r);
+        break;
+      }
+
+      ast_free_unattached(r);
+    }
+  }
+
+  ast_free_unattached(first_r);
+  return ok;
+}
+
+static bool check_deferred_concrete_body(ast_t* entity, ast_t* method,
+  bool check_all_bodies, pass_opt_t* opt)
+{
+  if((!check_all_bodies &&
+      !program_method_has_deferred_clash(entity, method)) ||
+    !is_concrete_entity(entity) || can_lack_body(method))
+    return true;
+
+  method_source_t* sources = program_method_sources(entity, method);
+
+  if(sources == NULL)
+    return true;
+
+  if(ast_checkflag(method, AST_FLAG_AMBIGUOUS))
+    return check_ambiguous_concrete_body(entity, method, opt);
+
+  method_source_t* d = deciding_source(entity, method);
+
+  if((d != NULL) && !d->body)
+  {
+    ast_error(opt->check.errors, d->entry,
+      "no body found for method '%s'", ast_name(ast_childidx(method, 1)));
+    return false;
+  }
+
+  return true;
+}
+
+static bool update_provided_method_in_place(ast_t* entity, ast_t* method,
+  bool single_decl_gen, bool entity_changed,
+  canon_source_set_t* changed_sources, bool any_source_changed,
+  bool* updated_from_parent, bool* method_changed, pass_opt_t* opt)
+{
+  *updated_from_parent = false;
+  *method_changed = false;
+
+  method_source_t* src = deciding_source(entity, method);
+  bool need_reify = (src != NULL) &&
+    (entity_changed || canon_source_set_has(changed_sources, src->member));
+  any_source_changed = any_source_changed || need_reify;
+
+  bool ok = true;
+
+  if(need_reify)
+  {
+    program_push_suppress_cap_canon(entity);
+    ast_t* reified = reify_provides_type(entity, provided_template(src->member),
+      src->entry, false, opt);
+    program_pop_suppress_cap_canon(entity);
+
+    if(reified == NULL)
+      return false;
+
+    ast_t* m_tps = ast_childidx(method, 2);
+    ast_t* r_tps = ast_childidx(reified, 2);
+    ast_t* m_guard = ast_childidx(method, 5);
+    ast_t* r_guard = ast_childidx(reified, 5);
+    bool is_guarded = (ast_id(m_guard) != TK_NONE) &&
+      (ast_id(r_guard) != TK_NONE);
+
+    if(is_guarded)
+    {
+      guard_clear_on_method(method, opt);
+
+      ast_t* new_guard = ast_childidx(reified, 5);
+      graft_body_typeparams(new_guard, r_tps, m_tps, opt);
+      ast_swap(new_guard, ast_from(new_guard, TK_NONE));
+      m_guard = ast_childidx(method, 5);
+      ast_replace(&m_guard, new_guard);
+    } else if(ast_id(r_guard) != TK_NONE) {
+      guard_drop_narrowed_refs(r_tps, r_guard);
+      guard_drop_narrowed_refs(ast_childidx(reified, 3), r_guard);
+      guard_drop_narrowed_refs(ast_childidx(reified, 4), r_guard);
+    }
+
+    ast_t* m_tp = ast_child(m_tps);
+    ast_t* r_tp = ast_child(r_tps);
+
+    while((m_tp != NULL) && (r_tp != NULL))
+    {
+      program_clear_typeparam_canon(m_tp);
+
+      for(size_t i = 1; i <= 2; i++)
+      {
+        ast_t* from = ast_childidx(r_tp, i);
+        ast_t* to = ast_childidx(m_tp, i);
+        remap_reified_method_typeparams(from, r_tps, m_tps, opt);
+        ast_swap(from, ast_from(from, TK_NONE));
+        ast_replace(&to, from);
+      }
+
+      m_tp = ast_sibling(m_tp);
+      r_tp = ast_sibling(r_tp);
+    }
+
+    ast_t* m_param = ast_child(ast_childidx(method, 3));
+    ast_t* r_param = ast_child(ast_childidx(reified, 3));
+
+    while((m_param != NULL) && (r_param != NULL))
+    {
+      ast_t* from_type = ast_childidx(r_param, 1);
+      ast_t* to_type = ast_childidx(m_param, 1);
+      remap_reified_method_typeparams(from_type, r_tps, m_tps, opt);
+      ast_swap(from_type, ast_from(from_type, TK_NONE));
+      ast_replace(&to_type, from_type);
+
+      ast_t* from_def = ast_childidx(r_param, 2);
+
+      if(ast_id(from_def) != TK_NONE)
+      {
+        ast_t* to_def = ast_childidx(m_param, 2);
+        remap_reified_method_typeparams(from_def, r_tps, m_tps, opt);
+        ast_swap(from_def, ast_from(from_def, TK_NONE));
+        ast_replace(&to_def, from_def);
+      }
+
+      m_param = ast_sibling(m_param);
+      r_param = ast_sibling(r_param);
+    }
+
+    ast_t* from_ret = ast_childidx(reified, 4);
+    ast_t* to_ret = ast_childidx(method, 4);
+    remap_reified_method_typeparams(from_ret, r_tps, m_tps, opt);
+    ast_swap(from_ret, ast_from(from_ret, TK_NONE));
+    ast_replace(&to_ret, from_ret);
+
+    ast_free_unattached(reified);
+
+    // Refresh start capabilities only on un-narrowed method type parameter
+    // refs so kept guard-narrowed refs in m_tps and default arguments stay
+    // intact.
+    if(ast_id(m_tps) == TK_TYPEPARAMS)
+    {
+      guard_refresh_method_typeparam_caps(m_tps, m_tps);
+      guard_refresh_method_typeparam_caps(ast_childidx(method, 3), m_tps);
+      guard_refresh_method_typeparam_caps(ast_childidx(method, 4), m_tps);
+    }
+
+    if(is_guarded)
+    {
+      ast_t* cur_guard = ast_childidx(method, 5);
+      rescope_guard(method, cur_guard, opt);
+      install_guard_method_narrowings(method, cur_guard, opt);
+      narrow_signature(method);
+
+      if(!resimplify_inherited_guard(method, opt))
+        ok = false;
+    }
+
+    *updated_from_parent = true;
+  } else if(ast_id(ast_childidx(method, 2)) == TK_TYPEPARAMS) {
+    // Reification during PASS_TRAITS can narrow a provided method's type
+    // parameter constraints without refreshing start caps on references to
+    // those method type parameters. Refresh un-narrowed refs before
+    // canonicalization even when the parent template did not change.
+    ast_t* m_tps = ast_childidx(method, 2);
+    guard_refresh_method_typeparam_caps(m_tps, m_tps);
+    guard_refresh_method_typeparam_caps(ast_childidx(method, 3), m_tps);
+    guard_refresh_method_typeparam_caps(ast_childidx(method, 4), m_tps);
+  }
+
+  // Check and canonicalize only signature children (typeparams, params, return
+  // type, guard), skipping child 7 (the unchecked provided body on traits and
+  // interfaces, which is checked on the donor trait and re-attached later).
+  for(size_t ci = 2; ci <= 5; ci++)
+  {
+    if(!canonicalize_and_check_bare_types_ex(ast_childidx(method, ci),
+      !single_decl_gen, true, method_changed, opt))
+      ok = false;
+  }
+
+  if(!check_multisource_agreement(entity, method, single_decl_gen,
+    any_source_changed || *method_changed, opt))
+    ok = false;
+
+  return ok;
+}
+
+static bool canonicalize_entity_declared_caps(ast_t* entity,
+  canon_source_set_t* changed_sources, canon_source_set_t* failed_sources,
+  pass_opt_t* opt)
+{
+  bool ok = true;
+
+  if(ast_id(entity) == TK_TYPE)
+  {
+    ast_t* alias_tps = ast_childidx(entity, 1);
+
+    // Keep AST_FLAG_WRITTEN_EPHEMERAL on TK_TYPE alias definitions and their
+    // type-parameter defaults so anonymous classes lowered from object
+    // literals and lambdas during PASS_EXPR still reject forbidden ephemeral
+    // types in constraints.
+    if(ast_id(alias_tps) == TK_TYPEPARAMS)
+    {
+      cache_typeparams_if_needed(alias_tps, opt);
+
+      for(ast_t* tp = ast_child(alias_tps); tp != NULL; tp = ast_sibling(tp))
+      {
+        if(!canonicalize_and_check_bare_types_ex(ast_childidx(tp, 1), true,
+          false, NULL, opt))
+          ok = false;
+      }
+    }
+
+    return ok;
+  }
+
+  bool entity_changed = false;
+
+  ast_t* entity_tps = ast_childidx(entity, 1);
+  cache_typeparams_if_needed(entity_tps, opt);
+
+  if(!canonicalize_and_check_bare_types(entity_tps, &entity_changed, opt))
+    ok = false;
+
+  if(!canonicalize_and_check_bare_types(ast_childidx(entity, 3),
+    &entity_changed, opt))
+    ok = false;
+
+  // Cache local method type parameter capsets before rewriting members so
+  // canonicalization reads their declared bounds.
+  ast_t* members = ast_childidx(entity, 4);
+
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_checkflag(p, AST_FLAG_PRESERVE) || (ast_id(p) == TK_TYPE))
+      continue;
+
+    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+    for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+    {
+      if(!is_method(m) || ast_checkflag(m, AST_FLAG_PRESERVE) ||
+        is_provided_method(m, opt))
+        continue;
+
+      cache_typeparams_if_needed(ast_childidx(m, 2), opt);
+    }
+  }
+
+  bool is_trait_or_iface = (ast_id(entity) == TK_TRAIT) ||
+    (ast_id(entity) == TK_INTERFACE);
+  bool check_all_bodies = is_concrete_entity(entity) &&
+    (program_entity_bodies_deferred(entity) ||
+      entity_has_deferred_clash(entity));
+
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_checkflag(p, AST_FLAG_PRESERVE) || (ast_id(p) == TK_TYPE))
+      continue;
+
+    if(!is_method(p) && (ast_id(p) != TK_METHODGROUP))
+    {
+      if(!canonicalize_and_check_bare_types(p, NULL, opt))
+        ok = false;
+
+      continue;
+    }
+
+    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+    bool member_ok = true;
+
+    for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+    {
+      if(!is_method(m) || ast_checkflag(m, AST_FLAG_PRESERVE))
+        continue;
+
+      if(is_provided_method(m, opt))
+      {
+        bool source_failed = false;
+        bool any_source_changed = false;
+
+        for(method_source_t* s = program_method_sources(entity, m);
+          s != NULL; s = s->next)
+        {
+          if(canon_source_set_has(failed_sources, s->member))
+          {
+            source_failed = true;
+            break;
+          }
+
+          if(!any_source_changed &&
+            canon_source_set_has(changed_sources, s->member))
+            any_source_changed = true;
+        }
+
+        if(source_failed)
+        {
+          canon_source_set_add(failed_sources, m);
+          member_ok = false;
+          continue;
+        }
+
+        bool is_generic_entity = (ast_id(ast_childidx(entity, 1)) != TK_NONE);
+        bool need_single_decl = is_generic_entity && (entity_changed ||
+          any_source_changed || program_method_has_deferred_clash(entity, m) ||
+          (ast_id(ast_childidx(m, 2)) == TK_TYPEPARAMS) ||
+          method_sig_has_explicit_cap_typeparamref(m));
+        bool single_decl_gen = need_single_decl &&
+          is_single_decl_generic_provided(entity, m, opt);
+        bool updated_from_parent = false;
+        bool method_changed = false;
+
+        if(!update_provided_method_in_place(entity, m, single_decl_gen,
+          entity_changed, changed_sources, any_source_changed,
+          &updated_from_parent, &method_changed, opt))
+        {
+          canon_source_set_add(failed_sources, m);
+          member_ok = false;
+          ok = false;
+        }
+
+        if(updated_from_parent || method_changed)
+        {
+          if(is_trait_or_iface)
+          {
+            program_set_template(entity, m, ast_dup_closed(m));
+            canon_source_set_add(changed_sources, m);
+          }
+
+          if(updated_from_parent)
+            unbind_unchecked_defaults(ast_childidx(m, 3));
+        } else if(is_trait_or_iface) {
+          clear_written_ephemeral_rec(program_template(entity, m));
+        }
+      } else {
+        bool method_changed = false;
+
+        if(!canonicalize_and_check_bare_types(m, &method_changed, opt))
+        {
+          if(is_trait_or_iface)
+            canon_source_set_add(failed_sources, m);
+
+          member_ok = false;
+          ok = false;
+        }
+
+        if(is_trait_or_iface && program_is_local_method(entity, m) &&
+          (entity_changed || method_changed))
+        {
+          make_member_templates(entity, m, opt);
+          canon_source_set_add(changed_sources, m);
+        } else if(is_trait_or_iface) {
+          clear_written_ephemeral_rec(program_template(entity, m));
+        }
+      }
+    }
+
+    if(member_ok)
+    {
+      ast_t* cm = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+      for(; cm != NULL;
+        cm = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(cm) : NULL)
+      {
+        if(is_method(cm) && !ast_checkflag(cm, AST_FLAG_PRESERVE) &&
+          is_provided_method(cm, opt) &&
+          !check_deferred_concrete_body(entity, cm, check_all_bodies, opt))
+          ok = false;
+      }
+    }
+  }
+
+  return ok;
+}
+
+bool canonicalize_declared_caps(ast_t* ast, pass_opt_t* opt)
+{
+  if(ast == NULL)
+    return true;
+
+  ast_t** entities = NULL;
+  size_t count = 0;
+  size_t cap = 0;
+  collect_entities_topo(ast, &entities, &count, &cap);
+
+  canon_source_set_t changed_sources;
+  canon_source_set_init(&changed_sources, 32);
+  canon_source_set_t failed_sources;
+  canon_source_set_init(&failed_sources, 8);
+  bool ok = true;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    unfold_scope_begin();
+
+    if(!canonicalize_entity_declared_caps(entities[i], &changed_sources,
+      &failed_sources, opt))
+      ok = false;
+
+    unfold_scope_end();
+  }
+
+  canon_source_set_destroy(&failed_sources);
+  canon_source_set_destroy(&changed_sources);
+
+  if(entities != NULL)
+    ponyint_pool_free_size(cap * sizeof(ast_t*), entities);
+
+  return ok;
 }

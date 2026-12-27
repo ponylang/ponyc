@@ -686,7 +686,7 @@ static bool passes_own_typeparams(ast_t* typeparams, ast_t* typeargs)
     if((ast_id(typearg) != TK_TYPEPARAMREF) ||
       (typeparam_root_index(typeparams,
         typeparam_root((ast_t*)ast_data(typearg))) != index) ||
-      type_has_eph_modifier(typearg))
+      !is_plain_typeparamref(typearg))
       return false;
 
     typeparam = ast_sibling(typeparam);

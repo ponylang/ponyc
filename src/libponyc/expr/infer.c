@@ -2020,7 +2020,20 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
     }
 
     case TK_TYPEPARAMREF:
-      return convert_cap_and_ephemeral(type, cap, TK_NONE, CAPENTRY_NEED, pos);
+    {
+      ast_t* result = ast_dup(type);
+      type_convert(result, CAPENTRY_ALIAS, cap, cap, TK_NONE, TK_NONE, pos);
+      type_set_eph(result, TK_NONE);
+      typeparam_canonicalize_explicit_cap(result, pos);
+
+      if(type_has_deferred_bare_leaves(result, opt))
+      {
+        ast_free_unattached(result);
+        return NULL;
+      }
+
+      return result;
+    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:

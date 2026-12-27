@@ -25,6 +25,13 @@ typedef enum
  */
 bool simplify_inherited_methodgroups(ast_t* ast, pass_opt_t* opt);
 
+/** Canonicalize explicit capabilities against declared constraints, reject
+ * non-`val` explicit capabilities on type parameters whose constraints allow
+ * bare types, and verify inherited multi-source signatures on `ast`
+ * (TK_PROGRAM, TK_MODULE, TK_FILE, or a single entity) after PASS_TRAITS.
+ */
+bool canonicalize_declared_caps(ast_t* ast, pass_opt_t* opt);
+
 /** Simplify member `(entity, name)` on demand before a subtype or guard check
  * reads it, keeping results independent of declaration order. `name` must be
  * an interned string from stringtab.

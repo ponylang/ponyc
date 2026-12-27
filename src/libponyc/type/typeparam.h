@@ -284,6 +284,13 @@ ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt);
 ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
 
 /**
+ * Like typeparam_apply_series, and increments `*steps` per recursive step when
+ * `steps != NULL`, returning NULL if `*steps` exceeds `limit`.
+ */
+ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
+  size_t* steps, size_t limit);
+
+/**
  * The capabilities that a type argument for `typeparam`, a TK_TYPEPARAM, can
  * have. For a narrowing, these include each one for which its condition holds.
  * TODO(#7382): an intersection can give more than it allows.
@@ -298,6 +305,91 @@ capset_t typeparam_capset(ast_t* typeparam);
  * CAPSET_NONE for an unsatisfiable intersection constraint.
  */
 capset_t typeparam_permitted_capset(ast_t* typeparam);
+
+/**
+ * Unwrap an `iftype` or guard narrowing (including a narrowed alpha-copy) back
+ * to its declared or reified TK_TYPEPARAM.
+ */
+ast_t* unwrap_narrowed_typeparam(ast_t* def);
+
+/**
+ * Return the declared constraint of `def`, unwrapping narrowings and recovering
+ * the original written constraint (or NULL if unconstrained) when a
+ * synthesized constraint is present.
+ */
+ast_t* typeparam_declared_constraint(ast_t* def);
+
+/**
+ * Return true if `def` has AST_FLAG_ALIAS_TYPEPARAM set, or if `def` is a type
+ * parameter of a TK_TYPE alias whose body (outside its TK_TYPEPARAMS) encloses
+ * `ast`.
+ */
+bool is_alias_body_typeparam(ast_t* ast, ast_t* def);
+
+/**
+ * Compute and cache the satisfiable capset_t for declared or alpha-copied `tp`
+ * in its enclosing program.
+ */
+void typeparam_cache_canon(ast_t* tp, pass_opt_t* opt);
+
+/**
+ * Look up `def`'s capset_t from its program's canonicalization cache, falling
+ * back to `typeparam_permitted_capset`. When `declared_only` is true, unwrap
+ * any `iftype` narrowing to the declared root; otherwise intersect with the
+ * narrowed active permitted capset.
+ */
+capset_t typeparam_canon_or_permitted_capset(ast_t* def, bool declared_only);
+
+/**
+ * Canonicalize an explicit capability on `typeparamref` against its declared
+ * capset. Does nothing when canonicalization is suppressed (via
+ * `program_is_cap_canon_suppressed`) or before the capset is cached. Return
+ * true if `typeparamref` was rewritten.
+ */
+bool typeparam_canonicalize_explicit_cap(ast_t* typeparamref, ast_t* pos);
+
+/**
+ * Whether `typeparamref` would be rewritten by
+ * `typeparam_canonicalize_explicit_cap`, without mutating it.
+ */
+bool typeparam_can_canonicalize_explicit_cap(ast_t* typeparamref);
+
+/**
+ * Canonicalize explicit capabilities on every TK_TYPEPARAMREF leaf of `type`,
+ * walking unions, intersections, tuples, and arrow right-hand sides.
+ */
+void typeparam_canonicalize_leaves(ast_t* type, ast_t* pos);
+
+/**
+ * Return true if `type` contains a TK_TYPEPARAMREF with a non-`val` concrete
+ * capability conversion (directly, through a type alias, or inside an
+ * alias-parameterized lambda interface) whose active constraints allow bare
+ * types. Fails closed (returns true without reporting an error) if alias
+ * expansion exceeds the walk work limit.
+ */
+bool type_has_deferred_bare_leaves(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Check `type` for a TK_TYPEPARAMREF with a non-`val` concrete capability
+ * conversion (directly, through a type alias, or inside an alias-parameterized
+ * lambda interface) whose active constraints allow bare types. Report the
+ * diagnostic at `pos` when `opt != NULL` and `pos != NULL`, and return true if
+ * an invalid leaf is found or alias expansion exceeds the work limit.
+ */
+bool type_report_deferred_bare_leaves(pass_opt_t* opt, ast_t* pos,
+  ast_t* type);
+
+/**
+ * Report a bare-type capability rejection for an open type parameter `name`
+ * whose constraint allows bare types. `op` names the operation (for example,
+ * `"apply capability"`, `"consume to capability"`, `"recover to capability"`),
+ * and `prep` is `"to"` or `"on"`. When `expr_type != NULL`, the continuation
+ * includes `"expression type is <expr_type>; "`. Reports into `frame` when
+ * non-NULL, or directly to `opt->check.errors` otherwise.
+ */
+void typeparam_error_deferred_bare(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* pos, ast_t* note_pos, const char* op, const char* prep,
+  const char* name, token_id c_cap, token_id c_eph, ast_t* expr_type);
 
 /**
  * Keep only the capabilities in `caps` that a type argument for this

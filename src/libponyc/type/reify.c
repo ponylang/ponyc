@@ -139,35 +139,481 @@ static void reduce_deferred_arrows(ast_t** astp, bool in_typeargs,
   }
 }
 
-ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
+enum { PENDING_CAPSET_WORK_LIMIT = 4096 };
+
+static bool type_has_cap_reachable_arrow(ast_t* type)
 {
-  // Replay the reference's recorded capability changes on the type argument.
-  // A type argument that is itself a type parameter reference gets the
-  // changes after its own.
-  ast_t* converted = NULL;
+  if(type == NULL)
+    return false;
 
-  if(cap_series_eph_only(ref))
-    return apply_eph_changes(typearg, ref, opt);
-
-  if(!cap_series_empty(ref))
+  switch(ast_id(type))
   {
-    converted = typeparam_apply_series(typearg, ref, opt);
-    typearg = converted;
+    case TK_ARROW:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_cap_reachable_arrow(child))
+          return true;
+      }
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def != NULL) && typealias_body_has_cap_reachable_arrow(def))
+        return true;
+
+      if((def == NULL) || (ast_id(def) != TK_TYPE))
+        return false;
+
+      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+      size_t idx = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), idx++)
+      {
+        if((alias_paths_without(typealias_param_paths(def, idx),
+            blocking) != 0) && type_has_cap_reachable_arrow(arg))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+typedef struct pending_capset_entry_t
+{
+  ast_t* tree;
+  size_t nodes;
+  struct pending_capset_entry_t* next;
+} pending_capset_entry_t;
+
+typedef struct pending_capset_ctx_t
+{
+  token_id cap;
+  token_id eph;
+  ast_t* ref;
+  pass_opt_t* opt;
+  size_t steps;
+  alias_memo_t* memo;
+  pending_capset_entry_t* entries;
+  astlist_t* active;
+} pending_capset_ctx_t;
+
+static size_t ast_node_count_bounded(ast_t* ast, size_t limit)
+{
+  if(ast == NULL)
+    return 0;
+
+  size_t count = 1;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(count > limit)
+      return count;
+
+    count += ast_node_count_bounded(child, limit - count);
   }
 
-  // Keep in sync with cap_param_replay_split in src/libponyc/type/cap.c:
-  // when a non-empty series does not own ephemerality, apply type_eph(ref)
-  // after typeparam_apply_series; otherwise inherited-signature comparison
-  // disagrees with concrete reification.
-  if(cap_series_owns_eph(ref))
-    return typearg;
+  return count;
+}
 
-  ast_t* modified = apply_modifier(typearg, type_eph(ref), opt);
+static bool pending_capset_is_active(astlist_t* active, ast_t* type)
+{
+  for(astlist_t* p = active; p != NULL; p = astlist_next(p))
+  {
+    if(type_same_tree(astlist_data(p), type))
+      return true;
+  }
 
-  if((converted != NULL) && (modified != converted))
-    ast_free_unattached(converted);
+  return false;
+}
 
-  return modified;
+static void append_pending_capset_member(ast_t* container, ast_t** last,
+  ast_t* child, token_id kind, alias_memo_t** seen)
+{
+  if(ast_id(child) == kind)
+  {
+    ast_t* sub = ast_pop(child);
+
+    while(sub != NULL)
+    {
+      append_pending_capset_member(container, last, sub, kind, seen);
+      sub = ast_pop(child);
+    }
+
+    ast_free_unattached(child);
+    return;
+  }
+
+  const void* existing = NULL;
+  uintptr_t count = 0;
+
+  if((*seen != NULL) && alias_memo_get(*seen, child, &existing))
+    count = (uintptr_t)existing;
+
+  // Unions deduplicate identical members; intersections keep up to two copies
+  // so is_isect_compatible still checks self-compatibility (e.g., iso & iso).
+  uintptr_t max_copies = (kind == TK_ISECTTYPE) ? 2 : 1;
+
+  if(count >= max_copies)
+  {
+    ast_free_unattached(child);
+    return;
+  }
+
+  alias_memo_add(seen, child, (const void*)(count + 1));
+  ast_list_append(container, last, child);
+}
+
+static ast_t* apply_pending_capset_to_type_rec(ast_t* type,
+  pending_capset_ctx_t* ctx, bool* hit_cycle)
+{
+  ctx->steps++;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* r = ast_dup(type);
+
+      if(is_bare_nominal(r) && cap_compatible_with_bare(ctx->cap))
+      {
+        type_convert(r, CAPENTRY_ALIAS, TK_VAL, TK_VAL, TK_NONE, TK_NONE,
+          ctx->ref);
+        type_set_eph(r, TK_NONE);
+      } else {
+        type_convert(r, CAPENTRY_ALIAS, ctx->cap, ctx->cap, TK_NONE, TK_NONE,
+          ctx->ref);
+
+        if(!is_bare_nominal(r))
+          type_set_eph(r, ctx->eph);
+      }
+
+      return r;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* r = ast_dup(type);
+      type_clear_changes(r);
+      type_set_start_cap(r, ctx->cap);
+      type_set_eph(r, ctx->eph);
+      ast_setflag(ast_childidx(r, 1), AST_FLAG_WRITTEN_CAP);
+      return r;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* cached = NULL;
+
+      if((ctx->memo != NULL) && alias_memo_get(ctx->memo, type, &cached))
+      {
+        const pending_capset_entry_t* entry =
+          (const pending_capset_entry_t*)cached;
+
+        if(ctx->steps + entry->nodes <= PENDING_CAPSET_WORK_LIMIT)
+        {
+          ctx->steps += entry->nodes;
+          return ast_dup(entry->tree);
+        }
+
+        ctx->steps = PENDING_CAPSET_WORK_LIMIT + 1;
+      }
+
+      if(pending_capset_is_active(ctx->active, type))
+      {
+        *hit_cycle = true;
+      } else if((ctx->steps <= PENDING_CAPSET_WORK_LIMIT) &&
+        type_has_cap_reachable_arrow(type)) {
+        ast_t* unfolded = typealias_unfold_nested(type);
+
+        if(unfolded != NULL)
+        {
+          reduce_deferred_arrows(&unfolded, false, ctx->opt);
+          ctx->active = astlist_push(ctx->active, type);
+          bool sub_cycle = false;
+          ast_t* r = apply_pending_capset_to_type_rec(unfolded, ctx,
+            &sub_cycle);
+          ast_t* popped = NULL;
+          ctx->active = astlist_pop(ctx->active, &popped);
+          ast_free_unattached(unfolded);
+
+          if(sub_cycle)
+            *hit_cycle = true;
+          else if(ctx->steps <= PENDING_CAPSET_WORK_LIMIT)
+          {
+            size_t nodes = ast_node_count_bounded(r, PENDING_CAPSET_WORK_LIMIT);
+
+            if(nodes <= PENDING_CAPSET_WORK_LIMIT)
+            {
+              pending_capset_entry_t* entry =
+                POOL_ALLOC(pending_capset_entry_t);
+              entry->tree = ast_dup(r);
+              entry->nodes = nodes;
+              entry->next = ctx->entries;
+              ctx->entries = entry;
+              alias_memo_add(&ctx->memo, type, entry);
+            }
+          }
+
+          return r;
+        }
+      }
+
+      ast_t* r = ast_dup(type);
+
+      if(is_bare(r, ctx->opt) && cap_compatible_with_bare(ctx->cap))
+      {
+        type_set_start_cap(r, TK_VAL);
+        type_set_eph(r, TK_NONE);
+      } else {
+        type_set_start_cap(r, ctx->cap);
+        type_set_eph(r, ctx->eph);
+      }
+
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      token_id kind = ast_id(type);
+      ast_t* r = ast_from(type, kind);
+      ast_t* last = NULL;
+      alias_memo_t* seen = NULL;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        append_pending_capset_member(r, &last,
+          apply_pending_capset_to_type_rec(child, ctx, hit_cycle), kind, &seen);
+      }
+
+      alias_memo_free(seen);
+
+      if(ast_childcount(r) == 1)
+      {
+        ast_t* only = ast_pop(r);
+        ast_free_unattached(r);
+        return only;
+      }
+
+      return r;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      ast_t* r = ast_from(type, TK_TUPLETYPE);
+      ast_t* last = NULL;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_list_append(r, &last,
+          apply_pending_capset_to_type_rec(child, ctx, hit_cycle));
+      }
+
+      return r;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      ast_t* r_right = apply_pending_capset_to_type_rec(right, ctx, hit_cycle);
+
+      if(arrow_mods_empty(type))
+        return ast_from_arrow(type, left, r_right);
+
+      ast_t* dup = ast_dup(type);
+      ast_t* dup_right = ast_childidx(dup, 1);
+      ast_replace(&dup_right, r_right);
+      return dup;
+    }
+
+    default:
+      return ast_dup(type);
+  }
+}
+
+static ast_t* apply_pending_capset_to_type(ast_t* type, token_id cap,
+  token_id eph, ast_t* ref, pass_opt_t* opt)
+{
+  unfold_scope_begin();
+  pending_capset_ctx_t ctx = { cap, eph, ref, opt, 0, NULL, NULL, NULL };
+  bool hit_cycle = false;
+  ast_t* r = apply_pending_capset_to_type_rec(type, &ctx, &hit_cycle);
+  unfold_scope_end();
+  alias_memo_free(ctx.memo);
+
+  while(ctx.entries != NULL)
+  {
+    pending_capset_entry_t* next = ctx.entries->next;
+    ast_free_unattached(ctx.entries->tree);
+    POOL_FREE(pending_capset_entry_t, ctx.entries);
+    ctx.entries = next;
+  }
+
+  pony_assert(ctx.active == NULL);
+  return r;
+}
+
+static bool is_non_tracking_eph_leaf(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  token_id id = ast_id(type);
+
+  if(((id != TK_NOMINAL) && (id != TK_TYPEPARAMREF)) ||
+    (type_eph(type) != TK_EPHEMERAL))
+    return false;
+
+  return type_is_non_tracking_eph_leaf(type);
+}
+
+static void strip_non_tracking_eph(ast_t* type)
+{
+  if(type == NULL)
+    return;
+
+  if(is_non_tracking_eph_leaf(type))
+  {
+    type_set_eph(type, TK_NONE);
+    return;
+  }
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        strip_non_tracking_eph(child);
+      break;
+
+    case TK_ARROW:
+      strip_non_tracking_eph(ast_childidx(type, 1));
+      break;
+
+    default: {}
+  }
+}
+
+static void scan_reified_typearg_needs(ast_t* type, bool* need_canon,
+  bool* need_strip)
+{
+  if((type == NULL) || (*need_canon && *need_strip))
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      if(!*need_canon && typeparam_can_canonicalize_explicit_cap(type))
+        *need_canon = true;
+
+      if(!*need_strip && is_non_tracking_eph_leaf(type))
+        *need_strip = true;
+      break;
+
+    case TK_NOMINAL:
+      if(!*need_strip && is_non_tracking_eph_leaf(type))
+        *need_strip = true;
+      break;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type);
+        (child != NULL) && !(*need_canon && *need_strip);
+        child = ast_sibling(child))
+        scan_reified_typearg_needs(child, need_canon, need_strip);
+      break;
+
+    case TK_ARROW:
+      scan_reified_typearg_needs(ast_childidx(type, 1), need_canon, need_strip);
+      break;
+
+    default: {}
+  }
+}
+
+ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
+{
+  ast_t* orig_typearg = typearg;
+  bool had_written_eph = (type_eph(ref) == TK_EPHEMERAL) ||
+    ast_checkflag(type_eph_node(ref), AST_FLAG_WRITTEN_EPHEMERAL);
+  ast_t* result = NULL;
+
+  if(is_pending_alias_capset(ref))
+  {
+    token_id cap = type_start_cap(ref);
+    token_id eph = type_eph(ref);
+    cap_aliasing(&cap, &eph);
+    result = apply_pending_capset_to_type(typearg, cap, eph, ref, opt);
+  } else if(cap_series_eph_only(ref)) {
+    result = apply_eph_changes(typearg, ref, opt);
+  } else {
+    // Replay the reference's recorded capability changes on the type argument.
+    // A type argument that is itself a type parameter reference gets the
+    // changes after its own.
+    ast_t* converted = NULL;
+
+    if(!cap_series_empty(ref))
+    {
+      converted = typeparam_apply_series(typearg, ref, opt);
+      typearg = converted;
+    }
+
+    // Keep in sync with cap_param_replay_split in src/libponyc/type/cap.c:
+    // when a non-empty series does not own ephemerality, apply type_eph(ref)
+    // after typeparam_apply_series; otherwise inherited-signature comparison
+    // disagrees with concrete reification.
+    if(cap_series_owns_eph(ref))
+    {
+      result = typearg;
+    } else {
+      ast_t* modified = apply_modifier(typearg, type_eph(ref), opt);
+
+      if((converted != NULL) && (modified != converted))
+        ast_free_unattached(converted);
+
+      result = modified;
+    }
+  }
+
+  if(result != NULL)
+  {
+    bool need_canon = false;
+    bool need_strip = false;
+    scan_reified_typearg_needs(result, &need_canon, &need_strip);
+
+    if((had_written_eph || need_canon || need_strip) &&
+      (result == orig_typearg))
+      result = ast_dup(result);
+
+    if(need_strip)
+      strip_non_tracking_eph(result);
+
+    if(had_written_eph)
+      type_mark_written_ephemeral(result);
+
+    if(need_canon)
+      typeparam_canonicalize_leaves(result, ref);
+  }
+
+  return result;
 }
 
 static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
@@ -185,8 +631,8 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   // series or bare modifier.
   ast_t* reduced = NULL;
 
-  if((!defer_arrow || !cap_series_empty(ast) || (type_eph(ast) != TK_NONE)) &&
-    type_has_deferred_arrow(typearg))
+  if((!defer_arrow || !cap_series_empty(ast) || (type_eph(ast) != TK_NONE) ||
+    is_pending_alias_capset(ast)) && type_has_deferred_arrow(typearg))
   {
     reduced = ast_dup(typearg);
     reduce_deferred_arrows(&reduced, viewpoint_in_typeargs(ast), opt);
@@ -1270,6 +1716,40 @@ static void set_copy_caps(ast_t* type)
     set_copy_caps(c);
 }
 
+static void canonicalize_copy_caps(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    (program_alpha_origin((ast_t*)ast_data(type)) != NULL))
+    typeparam_canonicalize_explicit_cap(type, type);
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    canonicalize_copy_caps(c);
+}
+
+static bool copies_are_canon_cached(ast_t* typeargs)
+{
+  ast_t* first = ast_child(typeargs);
+
+  if(first == NULL)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(first);
+  return (def != NULL) && program_get_typeparam_canon(def, NULL);
+}
+
+static bool own_needs_canon(ast_t* own)
+{
+  for(ast_t* tp = ast_child(own); tp != NULL; tp = ast_sibling(tp))
+  {
+    ast_t* root = typeparam_root(tp);
+
+    if((root != NULL) && !program_get_typeparam_canon(root, NULL))
+      return true;
+  }
+
+  return false;
+}
+
 // The constraint of `tp` for a copy of it, where the references to its
 // siblings `own` are references to the copies `typeargs`.
 static ast_t* copied_constraint(ast_t* tp, ast_t* own, ast_t* typeargs,
@@ -1308,7 +1788,7 @@ static uint64_t hash_own_ref(ast_t* ref, void* arg)
 
 // Whether the copies `typeargs` have the constraints of `own`.
 static bool copies_have_constraints(ast_t* typeargs, ast_t* own,
-  lasting_copies_t* copies)
+  lasting_copies_t* copies, bool want_canon_cached)
 {
   ast_t* arg = ast_child(typeargs);
   bool same = true;
@@ -1316,6 +1796,10 @@ static bool copies_have_constraints(ast_t* typeargs, ast_t* own,
   for(ast_t* tp = ast_child(own); same && (tp != NULL); tp = ast_sibling(tp))
   {
     ast_t* constraint = copied_constraint(tp, own, typeargs, copies);
+
+    if(want_canon_cached)
+      canonicalize_copy_caps(constraint);
+
     same = type_assume_same(constraint, ast_childidx((ast_t*)ast_data(arg), 1),
       true);
     ast_free_unattached(constraint);
@@ -1344,8 +1828,12 @@ static bool avoided(ast_t** avoid, ast_t* roots)
 // The type arguments that refer to copies of `own`, the type parameters of a
 // method or a type, with the constraints in `own`. No type in `avoid` mentions
 // the copies.
-static ast_t* typeparam_copies(ast_t* own, ast_t** avoid, typeparam_copy_t kind)
+static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
+  typeparam_copy_t kind, pass_opt_t* opt)
 {
+  ast_t* first = typeparam_source(ast_child(own));
+  bool want_canon_cached = (opt != NULL) && (opt->program_pass >= PASS_REFER) &&
+    !program_is_cap_canon_suppressed(first);
   size_t hash = 0;
   lasting_copies_t copies = {NULL, SIZE_MAX};
   own_refs_t refs = {own, &copies};
@@ -1354,8 +1842,6 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid, typeparam_copy_t kind)
     hash = (hash * 31) +
       (size_t)type_assume_hash(ast_childidx(tp, 1), hash_own_ref, &refs);
 
-  ast_t* first = typeparam_source(ast_child(own));
-
   for(const typeparam_copies_t* c = program_typeparam_copies(first, hash);
     c != NULL; c = c->next)
   {
@@ -1363,7 +1849,8 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid, typeparam_copy_t kind)
 
     if(!is_narrowed_copy(typeargs) &&
       (program_alpha_kind((ast_t*)ast_data(ast_child(typeargs))) == kind) &&
-      copies_have_constraints(typeargs, own, &copies) &&
+      (copies_are_canon_cached(typeargs) == want_canon_cached) &&
+      copies_have_constraints(typeargs, own, &copies, want_canon_cached) &&
       !avoided(avoid, typeargs))
     {
       lasting_copies_free(&copies);
@@ -1404,12 +1891,25 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid, typeparam_copy_t kind)
 
   lasting_copies_free(&copies);
 
-  // The capability of a reference comes from the constraint of the copy, and
-  // that can be a reference to another copy.
+  // Order matters across the copies: refresh start capabilities first so
+  // capset caching reads accurate bounds, then cache satisfiable capsets for
+  // every copy before canonicalizing explicit caps that reference them.
   for(ast_t* a = ast_child(typeargs); a != NULL; a = ast_sibling(a))
   {
     set_copy_caps(ast_childidx((ast_t*)ast_data(a), 1));
     set_copy_caps(a);
+  }
+
+  if(want_canon_cached)
+  {
+    for(ast_t* a = ast_child(typeargs); a != NULL; a = ast_sibling(a))
+      typeparam_cache_canon((ast_t*)ast_data(a), opt);
+
+    for(ast_t* a = ast_child(typeargs); a != NULL; a = ast_sibling(a))
+    {
+      canonicalize_copy_caps(ast_childidx((ast_t*)ast_data(a), 1));
+      canonicalize_copy_caps(a);
+    }
   }
 
   program_add_typeparam_copies(first, hash, typeargs);
@@ -1426,7 +1926,7 @@ ast_t* guard_typeparam_copies(ast_t* typeparams)
   type_assume_outermost(TYPE_ASSUME_SUBTYPE, &avoid[3], &avoid[4]);
   return typeparam_copies(typeparams, avoid,
     is_step_copy(typeparam_root(ast_child(typeparams))) ?
-      TYPEPARAM_COPY_GUARD_STEP : TYPEPARAM_COPY_GUARD);
+      TYPEPARAM_COPY_GUARD_STEP : TYPEPARAM_COPY_GUARD, NULL);
 }
 
 // Whether a constraint of one of `own` grows at each step of a recursive check.
@@ -1455,11 +1955,11 @@ static bool is_growing_constraint(ast_t* constraint, ast_t* own)
 // The type arguments `typeargs`, with a copy of the receiver's type parameter
 // in place of each one that mentions a copy from an earlier step.
 static ast_t* bounded_typeargs(ast_t* own, ast_t* typeparams, ast_t* typeargs,
-  ast_t** avoid)
+  ast_t** avoid, pass_opt_t* opt)
 {
   ast_t* bounded = ast_dup(typeargs);
   ast_t* copy = ast_child(typeparam_copies(typeparams, avoid,
-    TYPEPARAM_COPY_STEP));
+    TYPEPARAM_COPY_STEP, opt));
   ast_t* arg = ast_child(bounded);
 
   while(arg != NULL)
@@ -1493,7 +1993,7 @@ static ast_t* bound_growing_constraints(ast_t* own, ast_t* declared,
     if(is_growing_constraint(ast_childidx(tp, 1), own))
     {
       if(b_typeargs == NULL)
-        b_typeargs = bounded_typeargs(own, typeparams, typeargs, avoid);
+        b_typeargs = bounded_typeargs(own, typeparams, typeargs, avoid, opt);
 
       ast_t* constraint = ast_childidx(b, 1);
       ast_replace(&constraint, reify(ast_childidx(d, 1), typeparams, b_typeargs,
@@ -1537,8 +2037,11 @@ static ast_t* keep_thistype_apart(ast_t** r_ast, ast_t* typeparams,
     !mentions_any(thistype, typeparams) || !type_contains_thistype(*r_ast))
     return NULL;
 
+  ast_t* anchor = typeparam_source(ast_child(typeparams));
+  program_push_suppress_cap_canon(anchor);
+
   ast_t* avoid[AVOID_COUNT] = {typeargs, thistype, NULL, NULL, NULL};
-  ast_t* copies = typeparam_copies(typeparams, avoid, TYPEPARAM_COPY_STEP);
+  ast_t* copies = typeparam_copies(typeparams, avoid, TYPEPARAM_COPY_STEP, opt);
   *r_ast = reify(*r_ast, typeparams, copies, opt, false);
 
   ast_t* apart = reify(typeparams, typeparams, copies, opt, true);
@@ -1550,6 +2053,7 @@ static ast_t* keep_thistype_apart(ast_t** r_ast, ast_t* typeparams,
     copy = ast_sibling(copy);
   }
 
+  program_pop_suppress_cap_canon(anchor);
   return apart;
 }
 
@@ -1584,13 +2088,25 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
   if(ast_id(own) == TK_NONE)
     return reify_type(r_ast, typeparams, typeargs, thistype, opt);
 
+  bool need_canon = own_needs_canon(own);
   ast_t* avoid[AVOID_COUNT] = {typeargs, thistype, other, NULL, NULL};
   type_assume_outermost(TYPE_ASSUME_SUBTYPE, &avoid[3], &avoid[4]);
 
   if(avoided(avoid, own))
   {
+    ast_t* anchor = typeparam_source(ast_child(own));
+    bool defer_canon = need_canon && (typeparams != NULL) && (opt != NULL) &&
+      (opt->program_pass >= PASS_REFER) &&
+      !program_is_cap_canon_suppressed(anchor);
+
+    if(defer_canon)
+      program_push_suppress_cap_canon(anchor);
+
     r_ast = declare_copies(r_ast,
-      typeparam_copies(own, avoid, TYPEPARAM_COPY_STEP), opt);
+      typeparam_copies(own, avoid, TYPEPARAM_COPY_STEP, opt), opt);
+
+    if(defer_canon)
+      program_pop_suppress_cap_canon(anchor);
     *renamed = true;
   }
 
@@ -1614,7 +2130,10 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
   r_ast = reify(r_ast, typeparams, typeargs, opt, false);
   own = ast_childidx(r_ast, 2);
 
-  if(!has_source_constraints(own))
+  if(!has_source_constraints(own) ||
+    ((opt != NULL) && (opt->program_pass >= PASS_REFER) &&
+      need_canon &&
+      !program_is_cap_canon_suppressed(typeparam_source(ast_child(own)))))
   {
     ast_t* bounded = NULL;
 
@@ -1624,7 +2143,7 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
 
     r_ast = declare_copies(r_ast,
       typeparam_copies((bounded != NULL) ? bounded : own, avoid,
-        TYPEPARAM_COPY_STEP), opt);
+        TYPEPARAM_COPY_STEP, opt), opt);
     ast_free_unattached(bounded);
     *renamed = true;
   }
@@ -4920,7 +5439,7 @@ typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
       return TYPEARG_STRUCT;
   }
 
-  if((ast_id(typearg) == TK_TYPEPARAMREF) &&
+  if(is_plain_typeparamref(typearg) &&
     ((ast_t*)ast_data(typearg) == typeparam))
     return TYPEARG_OK;
 

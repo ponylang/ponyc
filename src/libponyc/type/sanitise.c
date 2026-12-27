@@ -51,6 +51,9 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
     if(ast_checkflag(orig_param, AST_FLAG_THIS_NEVER_REF))
       ast_setflag(new_param, AST_FLAG_THIS_NEVER_REF);
 
+    if(ast_checkflag(orig_param, AST_FLAG_ALIAS_TYPEPARAM))
+      ast_setflag(new_param, AST_FLAG_ALIAS_TYPEPARAM);
+
     // The declared constraint decides whether the new type parameter is
     // constructable, so record it if the one above is or can become different.
     // The original can be a narrowing, or a type parameter of an inherited
@@ -261,7 +264,8 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
     // The passes that run on the copy work out the capability from the
     // parameter's constraint. The ephemerality is part of the type, as the `!`
     // of a written `A!` is.
-    type_set_start_cap(type, TK_NONE);
+    if(!is_pending_alias_capset(type))
+      type_set_start_cap(type, TK_NONE);
 
     ast_pass_record(ast_child(type), PASS_SYNTAX);
     return;

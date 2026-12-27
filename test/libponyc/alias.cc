@@ -283,9 +283,30 @@ TEST_F(AliasTest, ConsumeAliasedAndNonAliasedMatrix)
       if(expected_allow[j])
       {
         ASSERT_NE((void*)NULL, consumed) << c.name << " -> cap index " << j;
-        EXPECT_EQ(target_caps[j], type_cap(consumed))
+        token_id want_cap = target_caps[j];
+        token_id want_eph = expected_explicit_eph;
+
+        if(c.expected_kind == TK_TYPEPARAMREF)
+        {
+          // Consuming an open type parameter to a concrete capability
+          // canonicalizes against its declared constraint (TIso tag -> TIso!,
+          // TTrn box -> TTrn!) and drops ephemerality on capabilities that do
+          // not track it (ref, val, box, tag).
+          if((c.expected_cap == TK_ISO) && (want_cap == TK_TAG))
+          {
+            want_cap = TK_ISO;
+            want_eph = TK_ALIASED;
+          } else if((c.expected_cap == TK_TRN) && (want_cap == TK_BOX)) {
+            want_cap = TK_TRN;
+            want_eph = TK_ALIASED;
+          } else if((want_cap != TK_ISO) && (want_cap != TK_TRN)) {
+            want_eph = TK_NONE;
+          }
+        }
+
+        EXPECT_EQ(want_cap, type_cap(consumed))
           << c.name << " -> cap index " << j;
-        EXPECT_EQ(expected_explicit_eph, type_eph(consumed))
+        EXPECT_EQ(want_eph, type_eph(consumed))
           << c.name << " -> cap index " << j;
         ast_free_unattached(consumed);
       }
@@ -3473,7 +3494,7 @@ TEST_F(AliasTest, GuardThatAnAliasInTheConstraintRulesOut)
     "trait T[Q: Any tag]\n"
     "  fun f[A: (Q | N)](): U8 => 1\n"
     "  fun f[A: (Q | N)](): U8 iftype A <: L\n"
-    "class K is T[Pointer[None] tag]\n";
+    "class K is T[Pointer[U8] tag]\n";
 
   TEST_ERRORS_1(src, "a struct cannot be used as a type argument");
 }
@@ -7213,6 +7234,68 @@ TEST_F(AliasTest, UnfoldScopeReusesUnfoldsButNotThoseThatKeepElements)
   ast_free_unattached(consumed);
   ast_free_unattached(expected);
   ast_free_unattached(ref);
+}
+
+TEST_F(AliasTest, UnfoldScopeIsolatesCapCanonSuppressionAndGen)
+{
+  const char* src =
+    "type ToVal[X] is X val\n"
+    "class C[T: String val]\n"
+    "  fun f(x: ToVal[T]) => None\n";
+  TEST_VERIFY(src);
+
+  ast_t* ref = type_of("x");
+  ASSERT_ID(TK_TYPEALIASREF, ref);
+  ast_t* cls = lookup_type("C");
+  ASSERT_NE((void*)NULL, cls);
+  ast_t* tp = ast_child(ast_childidx(cls, 1));
+  ASSERT_NE((void*)NULL, tp);
+
+  // Within a single unfold scope, toggling canonicalization suppression must
+  // return distinct canonicalized vs uncanonicalized unfolds in either order.
+  for(int first_suppressed = 0; first_suppressed < 2; first_suppressed++)
+  {
+    unfold_scope_begin();
+
+    for(int step = 0; step < 4; step++)
+    {
+      bool suppressed = (step % 2) == first_suppressed;
+
+      if(suppressed)
+        program_push_suppress_cap_canon(cls);
+
+      ast_t* u = typealias_unfold(ref);
+      ASSERT_NE((void*)NULL, u);
+      EXPECT_EQ(suppressed, cap_series_has_conversion(u)) << step;
+      ast_free_unattached(u);
+
+      if(suppressed)
+        program_pop_suppress_cap_canon(cls);
+    }
+
+    unfold_scope_end();
+  }
+
+  // Within a single unfold scope, updating or clearing a type parameter's
+  // cached canonical capset must invalidate stale memoized unfolds.
+  unfold_scope_begin();
+  ast_t* before = typealias_unfold(ref);
+  ASSERT_NE((void*)NULL, before);
+  EXPECT_FALSE(cap_series_has_conversion(before));
+  ast_free_unattached(before);
+
+  program_clear_typeparam_canon(tp);
+  ast_t* cleared = typealias_unfold(ref);
+  ASSERT_NE((void*)NULL, cleared);
+  EXPECT_TRUE(cap_series_has_conversion(cleared));
+  ast_free_unattached(cleared);
+
+  program_set_typeparam_canon(tp, CAPSET_VAL);
+  ast_t* restored = typealias_unfold(ref);
+  ASSERT_NE((void*)NULL, restored);
+  EXPECT_FALSE(cap_series_has_conversion(restored));
+  ast_free_unattached(restored);
+  unfold_scope_end();
 }
 
 TEST_F(AliasTest, MatchOnAliasesThatRepeatThroughTuplesUnfoldsLittle)

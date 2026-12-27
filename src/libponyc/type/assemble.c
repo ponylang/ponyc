@@ -1640,6 +1640,9 @@ static ast_t* write_cap_and_ephemeral(ast_t* type, token_id cap,
 
       if(cap != TK_NONE)
       {
+        if(type_normalize_bare_cap(type, cap))
+          return type;
+
         switch(write)
         {
           case CAP_WRITE_CONVERT:

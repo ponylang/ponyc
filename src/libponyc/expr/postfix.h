@@ -46,9 +46,13 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
 
 // The type that a constructor with the capability `cap` gives when `ast` calls
 // it on `type`, if `type` is a type parameter, or an alias or viewpoint that
-// leads to one. NULL for any other type, where it is the constructor's own
-// result type. The caller owns the type.
-ast_t* typeparam_constructor_result(ast_t* type, token_id cap, ast_t* ast);
+// leads to one. Returns NULL for any other type, where the result is the
+// constructor's own result type. If the result keeps a non-'val' capability on
+// a type parameter whose constraint allows bare types, reports an error at
+// `ast`, sets `*bare_error` to true when non-NULL, and returns NULL. The caller
+// owns the returned type.
+ast_t* typeparam_constructor_result(pass_opt_t* opt, ast_t* type, token_id cap,
+  ast_t* ast, bool* bare_error);
 
 PONY_EXTERN_C_END
 

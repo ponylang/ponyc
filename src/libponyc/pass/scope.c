@@ -569,6 +569,28 @@ static uint32_t subject_flags(ast_t* subtype)
   return typeparam_subject_flags(subject_eph(subtype));
 }
 
+static bool check_subject_no_cap(pass_opt_t* opt, ast_t* subtype,
+  const char* what)
+{
+  if(ast_id(subtype) == TK_NOMINAL)
+  {
+    ast_t* cap = ast_childidx(subtype, 3);
+
+    if(ast_id(cap) != TK_NONE)
+    {
+      const char* name = ast_name(ast_childidx(subtype, 1));
+      ast_error(opt->check.errors, subtype,
+        "the subtype in an iftype %s can't have a capability", what);
+      ast_error_continue(opt->check.errors, cap,
+        "write '%s', '%s!', or '%s^' and test the capability on the right side",
+        name, name, name);
+      return false;
+    }
+  }
+
+  return true;
+}
+
 // `flags` are from typeparam_subject_flags.
 static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
   ast_t* supertype, ast_t* scope, uint32_t flags, const char* what)
@@ -579,6 +601,9 @@ static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
     not_a_typeparam(opt, subtype, what);
     return NULL;
   }
+
+  if(!check_subject_no_cap(opt, subtype, what))
+    return NULL;
 
   const char* name = ast_name(ast_childidx(subtype, 1));
 
@@ -872,7 +897,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
 static bool or_guard_subject_ok(pass_opt_t* opt, ast_t* method, ast_t* sub)
 {
   if(subject_typeparam(method, sub) != NULL)
-    return true;
+    return check_subject_no_cap(opt, sub, "guard");
 
   ast_error(opt->check.errors, sub,
     "the subtype in each branch of an iftype 'or' guard must be a single "

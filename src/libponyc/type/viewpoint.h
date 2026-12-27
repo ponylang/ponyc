@@ -341,6 +341,11 @@ bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type,
   bool* is_concrete, pass_opt_t* opt);
 
 /**
+ * Returns whether `type` can instantiate to a tuple type.
+ */
+bool type_can_be_tuple(ast_t* type, pass_opt_t* opt);
+
+/**
  * Returns whether `ast` propagates inner `TK_ARROW` deferral to its children:
  * unions, intersections, tuples, type alias references, and `TK_TYPEARGS`
  * owned by a `TK_TYPEALIASREF`.

@@ -2277,11 +2277,8 @@ TEST_F(TypeParamsTest, TypeArgNarrowedWithTheTypeParamInItsConstraint)
 
 TEST_F(TypeParamsTest, AliasedConstraintCycleRejected)
 {
-  // This program is valid: the constraints force X and Y to have the same
-  // capability, and aliasing doesn't change it. The compiler rejects it
-  // because it compares X's constraint Y! with Y by their capability sets
-  // alone. The test checks that the error names X's constraint. See
-  // ponylang/ponyc#7962.
+  // A cyclic type parameter constraint that applies a capability or modifier
+  // (`X: Y!, Y: X`) is rejected during type flattening.
   const char* src =
     "primitive P\n"
     "  fun f[X: Y!, Y: X](x: X): Y => x\n"
@@ -2289,11 +2286,11 @@ TEST_F(TypeParamsTest, AliasedConstraintCycleRejected)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "ir", errs));
-
-  ASSERT_TRUE(first_error_has_frame(
-    "X #alias ^ is not a subtype of Y #any: X's constraint is Y #any !"));
+  const char* errs[] = {
+    "type parameter 'X' has a cyclic capability or modifier constraint",
+    "type parameter 'Y' has a cyclic capability or modifier constraint",
+    NULL};
+  DO(test_expected_errors(src, "flatten", errs));
 }
 
 TEST_F(TypeParamsTest, AliasedConstraintChain_ValidUses)

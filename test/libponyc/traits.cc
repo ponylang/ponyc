@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <ast/ast.h>
+#include <pass/traits.h>
 #include <type/cap.h>
 #include <type/subtype.h>
 
@@ -7627,13 +7628,13 @@ TEST_F(TraitsTest, InheritedIftypeArrowConstraintReifyNoAssert)
   const char* src =
     "interface I[X: Any #any]\n"
     "  fun f[A: X, B: A]()\n"
-    "  fun g[A: X #any](): U8\n"
-    "  fun g[A: X #any](): U8 iftype A <: String ref\n"
+    "  fun g[A: X](): U8\n"
+    "  fun g[A: X](): U8 iftype A <: String ref\n"
 
     "class C[X: Any #any]\n"
     "  fun f[A: X, B: A]() => None\n"
-    "  fun g[A: X #any](): U8 => 0\n"
-    "  fun g[A: X #any](): U8 iftype A <: String ref => 1\n"
+    "  fun g[A: X](): U8 => 0\n"
+    "  fun g[A: X](): U8 iftype A <: String ref => 1\n"
 
     "class Caller\n"
     "  fun box check(c: C[this->String ref]) =>\n"
@@ -7918,16 +7919,16 @@ TEST_F(TraitsTest, InheritedIftypeArrowConstraintAliasedAndUnionCapFilter)
   // TK_ARROW must filter out arrows incompatible with the typeparam cap.
   const char* src =
     "interface IAlias[X: Any #any]\n"
-    "  fun box f[A: X #any](): U8\n"
-    "  fun box f[A: X #any](): U8 iftype A! <: String val\n"
-    "  fun box g[A: X #any](): U8\n"
-    "  fun box g[A: X #any](): U8 iftype A! <: String tag\n"
+    "  fun box f[A: X](): U8\n"
+    "  fun box f[A: X](): U8 iftype A! <: String val\n"
+    "  fun box g[A: X](): U8\n"
+    "  fun box g[A: X](): U8 iftype A! <: String tag\n"
 
     "class CAlias[X: Any #any]\n"
-    "  fun box f[A: X #any](): U8 => 0\n"
-    "  fun box f[A: X #any](): U8 iftype A! <: String val => 1\n"
-    "  fun box g[A: X #any](): U8 => 0\n"
-    "  fun box g[A: X #any](): U8 iftype A! <: String tag => 1\n"
+    "  fun box f[A: X](): U8 => 0\n"
+    "  fun box f[A: X](): U8 iftype A! <: String val => 1\n"
+    "  fun box g[A: X](): U8 => 0\n"
+    "  fun box g[A: X](): U8 iftype A! <: String tag => 1\n"
 
     "class Caller\n"
     "  fun box check(c: CAlias[this->String iso]) =>\n"
@@ -14794,40 +14795,7 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f[A: (X | Baz val)](x: ref->A): ref->A => consume x\n",
       "class C[X: (Foo ref & Bar box)]", "T1[X]", "T2[X]"
     },
-    // Constraints with iso/trn/box/tag, aliased chains, and reified ephemeral
-    // chains.
-    {
-      "type Id[A: Any #any] is A\n"
-      "trait T1[X: Any iso, A: X!]\n"
-      "  fun f(x: ref->(Id[A] tag)) => None\n"
-      "trait T2[X: Any iso, A: X!]\n"
-      "  fun f(x: ref->A)\n",
-      "class C[X: Any iso, A: X!]", "T1[X, A]", "T2[X, A]"
-    },
-    {
-      "type Id[A: Any #any] is A\n"
-      "trait T1[X: Any trn, A: X!]\n"
-      "  fun f(x: ref->(Id[A] box)) => None\n"
-      "trait T2[X: Any trn, A: X!]\n"
-      "  fun f(x: ref->A)\n",
-      "class C[X: Any trn, A: X!]", "T1[X, A]", "T2[X, A]"
-    },
-    {
-      "type Id[A: Any #any] is A\n"
-      "trait T1[A: Any box]\n"
-      "  fun f(x: box->(Id[A] box)) => None\n"
-      "trait T2[A: Any box]\n"
-      "  fun f(x: box->A)\n",
-      "class C[A: Any box]", "T1[A]", "T2[A]"
-    },
-    {
-      "type Id[A: Any #any] is A\n"
-      "trait T1[A: Any tag]\n"
-      "  fun f(x: box->(Id[A] tag)) => None\n"
-      "trait T2[A: Any tag]\n"
-      "  fun f(x: box->A)\n",
-      "class C[A: Any tag]", "T1[A]", "T2[A]"
-    },
+    // Constraints with iso/trn, aliased chains, and reified ephemeral chains.
     {
       "trait T1\n"
       "  fun f[A: Any #any](): A! ? => error\n"
@@ -14888,14 +14856,6 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f[A: X](): A^ ?\n",
       "class C[X: Any #send*]", "T1[X]", "T2[X]"
     },
-    {
-      "type Id[X: Any #any*] is X\n"
-      "trait T1[Y: Any #any*]\n"
-      "  fun f[A: Y](x: ref->(Id[A] tag)) => None\n"
-      "trait T2[Y: Any #any*]\n"
-      "  fun f[A: Y](x: ref->A)\n",
-      "class C[X: Any tag]", "T1[X^]", "T2[X^]"
-    },
     // Method type parameter guard narrowing must be unwrapped.
     {
       "type Id[A: Any #any] is A\n"
@@ -14931,23 +14891,6 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "  fun f(): Id[A] trn^ ? => error\n"
       "trait T2[A: Any #any]\n"
       "  fun f(): Id[A] trn ?\n",
-      "class C[A: Any #any]", "T1[A]", "T2[A]"
-    },
-    // Aliased iso/trn inside a viewpoint: iso! vs tag and trn! vs box.
-    {
-      "type Id[A: Any #any] is A\n"
-      "trait T1[A: Any #any]\n"
-      "  fun f(x: ref->(Id[A] iso!)) => None\n"
-      "trait T2[A: Any #any]\n"
-      "  fun f(x: ref->(Id[A] tag))\n",
-      "class C[A: Any #any]", "T1[A]", "T2[A]"
-    },
-    {
-      "type Id[A: Any #any] is A\n"
-      "trait T1[A: Any #any]\n"
-      "  fun f(x: ref->(Id[A] trn!)) => None\n"
-      "trait T2[A: Any #any]\n"
-      "  fun f(x: ref->(Id[A] box))\n",
       "class C[A: Any #any]", "T1[A]", "T2[A]"
     },
     // Differing ephemerality inside an iso viewpoint.
@@ -15033,6 +14976,89 @@ TEST_F(TraitsTest, InheritedAliasCapabilityMismatchClash)
       "class C[A: Any #any]", "T1[A]", "T2[A]"
     },
   };
+
+  // Redundant explicit capabilities on single-capability declared constraints
+  // and resolved concrete modifiers (`iso!` == `tag`, `trn!` == `box`)
+  // canonicalize to the same signature and merge cleanly in both orders.
+  const Case matching_cases[] = {
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[X: Any iso, A: X!]\n"
+      "  fun f(x: ref->(Id[A] tag))\n"
+      "trait T2[X: Any iso, A: X!]\n"
+      "  fun f(x: ref->A)\n",
+      "trait C[X: Any iso, A: X!]", "T1[X, A]", "T2[X, A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[X: Any trn, A: X!]\n"
+      "  fun f(x: ref->(Id[A] box))\n"
+      "trait T2[X: Any trn, A: X!]\n"
+      "  fun f(x: ref->A)\n",
+      "trait C[X: Any trn, A: X!]", "T1[X, A]", "T2[X, A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any box]\n"
+      "  fun f(x: box->(Id[A] box))\n"
+      "trait T2[A: Any box]\n"
+      "  fun f(x: box->A)\n",
+      "trait C[A: Any box]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any tag]\n"
+      "  fun f(x: box->(Id[A] tag))\n"
+      "trait T2[A: Any tag]\n"
+      "  fun f(x: box->A)\n",
+      "trait C[A: Any tag]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[X: Any #any*] is X\n"
+      "trait T1[Y: Any #any*]\n"
+      "  fun f[A: Y](x: ref->(Id[A] tag))\n"
+      "trait T2[Y: Any #any*]\n"
+      "  fun f[A: Y](x: ref->A!)\n",
+      "trait C[X: Any tag]", "T1[X^]", "T2[X^]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] iso!))\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] tag))\n",
+      "trait C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+    {
+      "type Id[A: Any #any] is A\n"
+      "trait T1[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] trn!))\n"
+      "trait T2[A: Any #any]\n"
+      "  fun f(x: ref->(Id[A] box))\n",
+      "trait C[A: Any #any]", "T1[A]", "T2[A]"
+    },
+  };
+
+  for(size_t i = 0; i < sizeof(matching_cases) / sizeof(matching_cases[0]); i++)
+  {
+    for(int rev = 0; rev < 2; rev++)
+    {
+      if((i > 0) || (rev > 0))
+      {
+        TearDown();
+        SetUp();
+      }
+      std::string src = std::string(matching_cases[i].decls) +
+        matching_cases[i].class_head + " is (" +
+        (rev ? matching_cases[i].t2 : matching_cases[i].t1) + " & " +
+        (rev ? matching_cases[i].t1 : matching_cases[i].t2) + ")\n";
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+
+  TearDown();
+  SetUp();
 
   const char* errs[] = {
     "clashing definitions for method 'f' provided, local disambiguation "
@@ -15853,6 +15879,111 @@ TEST_F(TraitsTest, InheritedViewpointOfTypeParamWithoutCapability)
   }
 }
 
+TEST_F(TraitsTest, ExplicitCapSingleDeclInheritanceAndSymmetricMerges)
+{
+  // Generic provided methods inherited from a single declaration preserve
+  // subtype compatibility (`Mid[Y] <: T[Y]`), while concrete implementations
+  // and inherited defaults compile through verification.
+  const char* single_decl_src =
+    "class A\n"
+    "class B\n"
+    "class D\n"
+    "class E\n"
+    "class Holder[Z: Any #any*]\n"
+
+    "interface T[X: Any #any]\n"
+    "  fun f[U: (X & A #any)](x: Holder[U iso^]): Holder[U iso^]\n"
+    "trait Mid[Y: (A iso | B val)] is T[Y]\n"
+    "  fun ref up(): T[Y] => this\n"
+    "class Impl is Mid[B val]\n"
+    "  fun f[U: (B val & A #any)](x: Holder[U iso^]): Holder[U iso^] => x\n"
+
+    // Default body + default parameter inherited from a generic trait.
+    "trait WithDef[X: Any #any]\n"
+    "  fun g[U: X](x: Holder[U iso^] = Holder[U iso^]): Holder[U iso^] => x\n"
+    "trait MidDef[Y: (D iso | E val)] is WithDef[Y]\n"
+    "  fun ref up(): WithDef[Y] => this\n"
+    "class ImplDef is WithDef[D iso]\n"
+    "class ImplMidDef is MidDef[D iso]\n"
+
+    // Substituted-out ancestor trait narrowings in guarded provided methods.
+    "trait GuardT[X: Any #any]\n"
+    "  fun h[U: Any #any](u: U): U8 => 0\n"
+    "  fun h[U: Any #any](u: U): U8 iftype X <: String val and U <: U8 => 1\n"
+    "class GuardC1 is GuardT[String val]\n"
+    "class GuardC2[Y: Any #any] is GuardT[Array[Y]]\n"
+
+    // Object literal inheriting a trait method with an always-true guard.
+    "trait ObjGuardT[X: Any #any]\n"
+    "  fun m[U: X](x: U val = recover val \"\" end): U8\n"
+    "    iftype X <: String val => 1\n"
+    "  fun m[U: X](x: U val): U8 => 0\n"
+    "primitive MakeObj\n"
+    "  fun make(): ObjGuardT[String val] val =>\n"
+    "    object is ObjGuardT[String val] end\n";
+
+  DO(test_compile(single_decl_src, "verify"));
+
+  // Provides-order independence for merges: M[Z: String val] is (Q[Z] & P[Z])
+  // vs (P[Z] & Q[Z]), and (W[Z] & W[Z val]) accepted on Z: String val.
+  const char* order_ok =
+    "trait P[X: Any #any]\n"
+    "  fun f(x: X val)\n"
+    "trait Q[X: String val]\n"
+    "  fun f(x: X)\n"
+    "trait M1[Z: String val] is (Q[Z] & P[Z])\n"
+    "trait M2[Z: String val] is (P[Z] & Q[Z])\n"
+    "trait W[X: Any #any]\n"
+    "  fun g(x: X)\n"
+    "trait MW1[Z: String val] is (W[Z] & W[Z val])\n"
+    "trait MW2[Z: String val] is (W[Z val] & W[Z])\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(order_ok, "verify"));
+
+  // Incompatible instantiations (W[Z val] & W[Z ref]) clash in both orders.
+  for(int rev = 0; rev < 2; rev++)
+  {
+    std::string src =
+      "trait W[X: Any #any]\n"
+      "  fun g(x: X)\n" +
+      std::string(rev
+        ? "trait Bad[Z: Any #any] is (W[Z ref] & W[Z val])\n"
+        : "trait Bad[Z: Any #any] is (W[Z val] & W[Z ref])\n");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "clashing definitions for method 'g' provided, local disambiguation "
+      "required", NULL};
+    DO(test_expected_errors(src.c_str(), "traits", errs));
+  }
+
+  // Symmetric clashing merges when A[Z] and B[Z] differ on an unsatisfiable
+  // intersection constraint (D iso & E iso) must clash in BOTH orders.
+  for(int rev = 0; rev < 2; rev++)
+  {
+    std::string src =
+      "class D\n"
+      "class E\n"
+      "trait A[X: Any #any]\n"
+      "  fun f(x: X val)\n"
+      "trait B[X: Any #any]\n"
+      "  fun f(x: X)\n" +
+      std::string(rev
+        ? "trait M[Z: (D iso & E iso)] is (B[Z] & A[Z])\n"
+        : "trait M[Z: (D iso & E iso)] is (A[Z] & B[Z])\n");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "clashing definitions for method 'f' provided, local disambiguation "
+      "required", NULL};
+    DO(test_expected_errors(src.c_str(), "traits", errs));
+  }
+}
+
 TEST_F(TraitsTest, OverrideOfViewpointOfTypeParamWithoutCapability)
 {
   // Nothing can call f, but an override still needs a parameter that can take
@@ -15905,4 +16036,518 @@ TEST_F(TraitsTest, SubtypeWithViewpointOfTypeParamWithoutCapability)
     SetUp();
     DO(test_compile(src.c_str(), "verify"));
   }
+}
+
+TEST_F(TraitsTest, ExplicitCapDeferredClashAndGuardedProvided)
+{
+  // Concrete body diagnostics when inherited methods merge through
+  // canonicalized capabilities.
+  const char* multi_body_cases[] = {
+    "trait P[X: Any #any]\n"
+    "  fun f(x: X val): U8 => 1\n"
+    "trait Q[X: String val]\n"
+    "  fun f(x: X): U8 => 2\n"
+    "class C[Z: String val] is (P[Z] & Q[Z])\n",
+
+    "trait P[X: Any #any]\n"
+    "  fun f(x: X val): U8 => 1\n"
+    "trait Q[X: String val]\n"
+    "  fun f(x: X): U8 => 2\n"
+    "class C[Z: String val] is (Q[Z] & P[Z])\n",
+  };
+
+  for(const char* src : multi_body_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src,
+      "multiple possible bodies for method f, local disambiguation required");
+  }
+
+  const char* body_and_no_body_cases[] = {
+    "trait P[X: Any #any]\n"
+    "  fun f(x: X val): U8 => 1\n"
+    "trait Q[X: String val]\n"
+    "  fun f(x: X): U8\n"
+    "class C[Z: String val] is (P[Z] & Q[Z])\n",
+
+    "trait P[X: Any #any]\n"
+    "  fun f(x: X val): U8 => 1\n"
+    "trait Q[X: String val]\n"
+    "  fun f(x: X): U8\n"
+    "class C[Z: String val] is (Q[Z] & P[Z])\n",
+  };
+
+  for(const char* src : body_and_no_body_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src,
+      "method 'f' is provided both with and without a body, local "
+      "disambiguation required");
+  }
+
+  const char* no_body_cases[] = {
+    "trait P[X: Any #any]\n"
+    "  fun f(x: X val): U8\n"
+    "trait Q[X: String val]\n"
+    "  fun f(x: X): U8\n"
+    "class C[Z: String val] is (P[Z] & Q[Z])\n",
+
+    "trait P[X: Any #any]\n"
+    "  fun f(x: X val): U8\n"
+    "trait Q[X: String val]\n"
+    "  fun f(x: X): U8\n"
+    "class C[Z: String val] is (Q[Z] & P[Z])\n",
+  };
+
+  for(const char* src : no_body_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "no body found for method 'f'");
+  }
+
+  // A bodyless specialization alongside a merged method reports a missing
+  // body.
+  const char* sibling_no_body =
+    "trait Base[X: Any #any]\n"
+    "  fun f(x: X val): U8 => 1\n"
+    "trait Left[X: Any #any] is Base[X]\n"
+    "trait Right[X: Any val] is Base[X]\n"
+    "trait Mid[X: Any val] is (Left[X] & Right[X])\n"
+    "  fun f(x: X val): U8 iftype X <: String val\n"
+    "class C[Z: Any val] is Mid[Z]\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(sibling_no_body, "no body found for method 'f'");
+
+  const char* valid_merges =
+    "trait Base[X: Any #any]\n"
+    "  fun f(x: X val, y: U8 = 7): U8 => y\n"
+    "trait Left[X: Any #any] is Base[X]\n"
+    "trait Right[X: String val] is Base[X]\n"
+    "trait Merged[Z: String val] is (Left[Z] & Right[Z])\n"
+    "class ConcreteMerged[Z: String val] is Merged[Z]\n"
+    "  fun run(z: Z): U8 => f(z)\n"
+
+    // Unreachable specialization under a merged signature needs no body.
+    "trait CantRunBase[X: Any #any]\n"
+    "  fun g(x: X val): U8 => 1\n"
+    "trait CantRunP[X: Any #any] is CantRunBase[X]\n"
+    "  fun g(x: X val): U8 iftype X <: U8\n"
+    "trait CantRunQ[X: String val] is CantRunBase[X]\n"
+    "class CantRunC[Z: String val] is (CantRunP[Z] & CantRunQ[Z])\n"
+
+    // Guarded provided method whose parent trait canonicalizes, keeping
+    // narrowed method type parameter refs and default arguments intact.
+    "trait GuardParent[A: String val]\n"
+    "  fun h[U: Any #any](u: U, a: A val = recover val \"\" end): U8 => 0\n"
+    "  fun h[U: Any #any](u: U, a: A val = recover val \"\" end): U8\n"
+    "    iftype U <: String val =>\n"
+    "    let s: String val = u\n"
+    "    let t: String val = a\n"
+    "    1\n"
+    "trait GuardMid[B: String val] is GuardParent[B]\n"
+    "class GuardChild[C: String val] is GuardMid[C]\n"
+    "  fun call_it(): U8 => h[String val](\"hi\")\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(valid_merges, "verify"));
+
+  // Recursive interfaces whose method type parameter constraints carry a
+  // canonicalizable explicit capability (`V: U val` with `U: Any val`) must
+  // terminate cleanly during subtype checking.
+  const char* cyclic_copies_src =
+    "interface RecI[T: Any val]\n"
+    "  fun f[U: T, V: U val](x: RecI[V]): V\n"
+    "interface RecSub[T: Any val]\n"
+    "  fun f[U: T, V: U val](x: RecSub[V]): V\n"
+    "primitive CheckRec\n"
+    "  fun up[T: Any val](s: RecSub[T]): RecI[T] => s\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(cyclic_copies_src, "verify"));
+
+  // Inherited signatures `box->Id[A] val` and `box->A val` agree without
+  // clashing, and a provided generic method whose method type parameter
+  // constraint narrows to `String val` canonicalizes `U val` to `U`.
+  const char* alias_and_mtp_ok =
+    "type Id[X] is X\n"
+    "trait DA[A: Any #any]\n"
+    "  fun f(x: box->Id[A] val) => None\n"
+    "trait DB[A: Any #any]\n"
+    "  fun f(x: box->A val) => None\n"
+    "trait DJoin[A: String val] is (DA[A] & DB[A])\n"
+    "class DImpl[A: String val] is DJoin[A]\n"
+    "  fun f(x: box->A val) => None\n"
+    "trait MtpParent[A: Any #any]\n"
+    "  fun f[U: A](u: U val) => None\n"
+    "class MtpChild is MtpParent[String val]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(alias_and_mtp_ok, "verify"));
+  ast_t* mtp_f = lookup_member("MtpChild", "f");
+  ASSERT_NE((void*)NULL, mtp_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(mtp_f, 3), 0), 1)));
+
+  // A trait method that fails the bare-type capability check reports one error
+  // on the trait and does not cascade a duplicate error onto subtypes.
+  const char* provided_bare_bad =
+    "trait Parent[A, T: Pointer[(A | None)] #any]\n"
+    "  fun box bad(x: T ref) => None\n"
+    "class Sub[U: Pointer[None] #any] is Parent[None, U]\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(provided_bare_bad,
+    "allows bare types; only 'val' is allowed here");
+
+  // A signature clash in an intermediate trait reports the clash rather than
+  // a spurious missing-body error on a concrete subtype.
+  const char* mid_clash_bad =
+    "class Box\n"
+    "trait T1[A: Any #any]\n"
+    "  fun f(x: A iso) => None\n"
+    "trait T2[A: Any #any]\n"
+    "  fun f(x: A val) => None\n"
+    "trait T3[A: Any iso] is (T1[A] & T2[A])\n"
+    "class Concrete is T3[Box iso]\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(mid_clash_bad,
+    "clashing definitions for method 'f' provided, local disambiguation "
+    "required");
+
+  // `String iso!` and `String tag` agree in inherited signatures regardless of
+  // `provides` order, and canonicalizing a second inherited declaration still
+  // checks multi-source signature agreement.
+  const char* alias_tag_agree =
+    "trait TTagSig\n"
+    "  fun f(x: String tag)\n"
+    "trait TAliasSig[A: Any #any]\n"
+    "  fun f(x: A!)\n"
+    "trait TOrder1 is (TTagSig & TAliasSig[String iso])\n"
+    "trait TOrder2 is (TAliasSig[String iso] & TTagSig)\n"
+    "trait TNonDecide[A: String iso]\n"
+    "  fun f(x: A tag)\n"
+    "trait TNonDecideOk is (TTagSig & TNonDecide[String iso])\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(alias_tag_agree, "verify"));
+
+  const char* non_decide_clash =
+    "trait TValBody\n"
+    "  fun f(x: String val) => None\n"
+    "trait TTagDecl[A: String iso]\n"
+    "  fun f(x: A tag)\n"
+    "class CNonDecideBad is (TValBody & TTagDecl[String iso])\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(non_decide_clash,
+    "clashing definitions for method 'f' provided, local disambiguation "
+    "required");
+
+  // Declaring a child before its intermediate and base traits still
+  // canonicalizes inherited signatures for generic children and methods
+  // whose specialization guard always holds.
+  const char* rev_order_src =
+    "class RevChild[T: String iso] is RevMid[T]\n"
+    "trait RevMid[T: String iso] is RevBase[T]\n"
+    "trait RevBase[A: String iso]\n"
+    "  fun f(x: A tag) => None\n"
+    "class RevGuardChild[Q: String iso] is RevGuardMid[Q, String val]\n"
+    "trait RevGuardMid[P: String iso, A: Any #any] is RevGuardBase[P, A]\n"
+    "trait RevGuardBase[P: String iso, A: Any #any]\n"
+    "  fun g(p: P tag, x: A val): U8 => 0\n"
+    "  fun g(p: P tag, x: A val): U8 iftype A <: String val => 1\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(rev_order_src, "verify"));
+  ast_t* rb_f = lookup_member("RevBase", "f");
+  ASSERT_NE((void*)NULL, rb_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(rb_f, 3), 0), 1)));
+  ast_t* rc_f = lookup_member("RevChild", "f");
+  ASSERT_NE((void*)NULL, rc_f);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(rc_f, 3), 0), 1)));
+  ast_t* rgc_g = lookup_member("RevGuardChild", "g");
+  ASSERT_NE((void*)NULL, rgc_g);
+  EXPECT_FALSE(cap_series_has_conversion(
+    ast_childidx(ast_childidx(ast_childidx(rgc_g, 3), 0), 1)));
+
+  // Multi-hop generic inheritance with an explicit capability in an
+  // intermediate `provides` list preserves subtype compatibility, and guard
+  // matching on `A!` vs `A tag` and `String val^` vs `String val` agrees
+  // across provided traits.
+  const char* multihop_and_guard_sym =
+    "trait Hop1[X: Any #any]\n"
+    "  fun f(x: (X val | String val) = \"ok\"): (X val | String val) => x\n"
+    "trait Hop2[Y: Any #any] is Hop1[Y val]\n"
+    "class Hop3[Z: String val] is Hop2[Z]\n"
+    "trait G1[A: String iso]\n"
+    "  fun h[B: Any #any]()\n"
+    "  fun h[B: Any #any]() iftype B <: A!\n"
+    "trait G2[A: String iso]\n"
+    "  fun h[B: Any #any]()\n"
+    "  fun h[B: Any #any]() iftype B <: A tag\n"
+    "trait GConcrete is (G1[String iso] & G2[String iso])\n"
+    "trait GValHat1\n"
+    "  fun h[B: Any #any]()\n"
+    "  fun h[B: Any #any]() iftype B <: String val^\n"
+    "trait GValHat2\n"
+    "  fun h[B: Any #any]()\n"
+    "  fun h[B: Any #any]() iftype B <: String val\n"
+    "trait GValHat is (GValHat1 & GValHat2)\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(multihop_and_guard_sym, "verify"));
+
+  // Reverse declaration order: concrete subtype declared before intermediate
+  // trait before clashing base traits reports the clash once without a
+  // cascading body error.
+  const char* rev_mid_clash_bad =
+    "class RevConcrete is RevMidClash[RevBox iso]\n"
+    "trait RevMidClash[A: Any iso] is (RevT1[A] & RevT2[A])\n"
+    "trait RevT1[A: Any #any]\n"
+    "  fun f(x: A iso) => None\n"
+    "trait RevT2[A: Any #any]\n"
+    "  fun f(x: A val) => None\n"
+    "class RevBox\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(rev_mid_clash_bad,
+    "clashing definitions for method 'f' provided, local disambiguation "
+    "required");
+
+  // Inheriting a guarded method via a capability-modified type argument
+  // (`Base[T ref, T]`) must not rebind `Base`'s narrowing of `A` onto plain
+  // `T`, which would otherwise let `Sub[C val]` return `C val` typed as
+  // `C ref`.
+  const char* modified_arg_narrow_bad =
+    "class C\n"
+    "  var n: U32 = 0\n"
+    "trait Base[A: Any #any, B: Any #any]\n"
+    "  fun ref _b(): B\n"
+    "  fun ref get(): Any tag => None\n"
+    "  fun ref get(): B iftype A <: C ref => _b()\n"
+    "class Sub[T: Any #read] is Base[T ref, T]\n"
+    "  let _v: T\n"
+    "  new create(v: T) => _v = v\n"
+    "  fun ref _b(): T => _v\n"
+    "  fun ref get(): C ref => C\n";
+
+  TearDown();
+  SetUp();
+  const char* modified_arg_narrow_errs[] = {
+    "specialization return type is not a subtype of the default return type",
+    NULL
+  };
+  DO(test_expected_errors(modified_arg_narrow_bad, "verify",
+    modified_arg_narrow_errs));
+
+  // Single-declaration generic provided methods whose method type parameter
+  // constraint narrows to a single capability still match an equivalent
+  // interface signature on a generic receiver (`Sub[C] <: SubI[C]`).
+  // Also, updating a guarded provided method on a sub-trait must not reject
+  // valid narrowed body code (`let y: A ref = x` under `iftype A <: Foo ref`).
+  const char* receiver_and_guarded_body_ok =
+    "class Foo\n"
+    "  var n: U32 = 0\n"
+    "class Bar\n"
+    "type FooAny is (Foo val | Foo ref)\n"
+    "trait Base[A: Any #any, Ignored: Any #any]\n"
+    "  fun f[X: (A & (Foo val | Bar ref))](x: X val) => None\n"
+    "interface BaseI[A: Any #any, Ignored: Any #any]\n"
+    "  fun f[X: (A & (Foo val | Bar ref))](x: X)\n"
+    "trait Sub[B: Any #any] is Base[FooAny, B]\n"
+    "interface SubI[B: Any #any] is BaseI[FooAny, B]\n"
+    "class CheckSub[C: Any #any]\n"
+    "  fun check(s: Sub[C]): SubI[C] => s\n"
+    "trait GuardedBodyBase[A]\n"
+    "  fun g[X: Any val](x: A, k: X val) => None\n"
+    "  fun g[X: Any val](x: A, k: X val) iftype A <: Foo ref =>\n"
+    "    let y: A ref = x\n"
+    "trait GuardedBodySub[B] is GuardedBodyBase[B]\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(receiver_and_guarded_body_ok, "verify"));
+
+  // Merging a runnable specialization with an unreachable (never-holds)
+  // specialization whose type parameter capabilities clash still reports the
+  // signature clash in either provides order.
+  const char* cant_run_decls =
+    "trait TRun[P: Any val]\n"
+    "  fun k[X: (P & String val), M: Any #read](m: M): U8 => 0\n"
+    "  fun k[X: (P & String val), M: Any #read](m: M): U8 iftype P <: U8 => 1\n"
+    "trait TCantRun[P: Any val]\n"
+    "  fun k[X: (P & String val), M: Any #read](m: M): U8 => 0\n"
+    "  fun k[X: (P & String val), M: Any #read](m: M val): U8 "
+    "iftype P <: U8 and X <: P => 2\n";
+
+  for(const char* both : {
+    "trait TBoth[P: Any val] is (TRun[P] & TCantRun[P])\n",
+    "trait TBoth[P: Any val] is (TCantRun[P] & TRun[P])\n"})
+  {
+    std::string src = std::string(cant_run_decls) + both;
+    SCOPED_TRACE(both);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "clashing definitions for method 'k' provided, local disambiguation "
+      "required");
+  }
+
+  // Unsatisfiable constraints with a singleton syntactic capability set
+  // (`X: (String iso & U8 iso)`) do not canonicalize `X iso` to `X`, so
+  // merging `X iso` with `X` reports a clash in either provides order.
+  const char* unsat_singleton_decls =
+    "trait TUnsat1[A: Any #any]\n"
+    "  fun f(x: A iso) => None\n"
+    "trait TUnsat2[B: Any #any]\n"
+    "  fun f(x: B)\n";
+
+  for(const char* sub : {
+    "class CUnsat[X: (String iso & U8 iso)] is (TUnsat1[X] & TUnsat2[X])\n",
+    "class CUnsat[X: (String iso & U8 iso)] is (TUnsat2[X] & TUnsat1[X])\n"})
+  {
+    std::string src = std::string(unsat_singleton_decls) + sub;
+    SCOPED_TRACE(sub);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "clashing definitions for method 'f' provided, local disambiguation "
+      "required");
+  }
+
+  // Guarded trait merges preserve guard narrowings for modifier collapsing
+  // (`T!` == `T` under `iftype T <: Foo val`) while keeping explicit
+  // capabilities (`T iso` != `T` under `iftype T <: Foo iso`) distinct because
+  // explicit-capability canonicalization uses declared constraints only.
+  const char* guarded_merge_ok =
+    "class Foo\n"
+    "trait TG1[T: Any #any, B: Foo iso, C: B iso]\n"
+    "  fun f(x: T!) iftype T <: Foo val => None\n"
+    "  fun f(x: T!) => None\n"
+    "trait TG2[T: Any #any, B: Foo iso, C: B iso]\n"
+    "  fun f(x: T) iftype T <: Foo val\n"
+    "  fun f(x: T!)\n"
+    "trait SubOk[T: Any #any, B: Foo iso, C: B iso] is\n"
+    "  (TG1[T, B, C] & TG2[T, B, C])\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(guarded_merge_ok, "verify"));
+
+  const char* guarded_explicit_clash =
+    "class Foo\n"
+    "trait TE1[T: Any #any, B: Foo iso, C: B iso]\n"
+    "  fun f(x: T iso) iftype T <: Foo iso => None\n"
+    "  fun f(x: T) => None\n"
+    "trait TE2[T: Any #any, B: Foo iso, C: B iso]\n"
+    "  fun f(x: T) iftype T <: Foo iso\n"
+    "  fun f(x: T)\n"
+    "trait SubClash[T: Any #any, B: Foo iso, C: B iso] is\n"
+    "  (TE1[T, B, C] & TE2[T, B, C])\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(guarded_explicit_clash,
+    "clashing definitions for method 'f' provided, local disambiguation "
+    "required");
+
+  // Same-alias iftype guards whose syntactic capability forms differ but
+  // resolve to the same guard type (`Fn tag` vs `Fn val`, and `Id[T val]` vs
+  // `Id[T] val`) match without clashing, while distinct guards (`Id[T val]`
+  // vs `Id[T box]`) clash because the provided traits have different `iftype`
+  // guard specializations.
+  const char* alias_guard_match_ok =
+    "type Fn is @{(U8): U8}\n"
+    "type Id[X] is X\n"
+    "trait GFn1[A]\n"
+    "  fun f(): U8 iftype A <: Fn tag => 1\n"
+    "  fun f(): U8 => 0\n"
+    "trait GFn2[A]\n"
+    "  fun f(): U8 iftype A <: Fn val\n"
+    "  fun f(): U8\n"
+    "trait GFnSub[A] is (GFn1[A] & GFn2[A])\n"
+    "trait GId1[A: Any #any, T: Any #any]\n"
+    "  fun g(): U8 iftype A <: Id[T val] => 1\n"
+    "  fun g(): U8 => 0\n"
+    "trait GId2[A: Any #any, T: Any #any]\n"
+    "  fun g(): U8 iftype A <: Id[T] val\n"
+    "  fun g(): U8\n"
+    "trait GIdSub[A: Any #any, T: Any #any] is (GId1[A, T] & GId2[A, T])\n";
+
+  TearDown();
+  SetUp();
+  DO(test_compile(alias_guard_match_ok, "verify"));
+
+  // Counterfactual for `COMPARE_GUARDS` (`same_alias_guard` fallback during
+  // `pass_traits`, before `simplify_inherited_methodgroups` runs): run only
+  // `pass_traits` after `"flatten"` and verify each merged methodgroup has 2
+  // children (1 default + 1 matched spec) rather than 3 (duplicate specs).
+  TearDown();
+  SetUp();
+  DO(test_compile(alias_guard_match_ok, "flatten"));
+  opt.in_traits_pass = true;
+  program_push_suppress_cap_canon(program);
+  ASSERT_EQ(AST_OK, ast_visit(&program, pass_traits, NULL, &opt, PASS_TRAITS));
+  program_pop_suppress_cap_canon(program);
+  opt.in_traits_pass = false;
+  EXPECT_EQ(2u,
+    ast_childcount(ast_get(lookup_type("GFnSub"), stringtab(opt.strtab, "f"))));
+  EXPECT_EQ(2u,
+    ast_childcount(ast_get(lookup_type("GIdSub"), stringtab(opt.strtab, "g"))));
+
+  const char* alias_guard_clash_bad =
+    "type Id[X] is X\n"
+    "trait GIdC1[A: Any #any, T: Any #any]\n"
+    "  fun g(): U8 iftype A <: Id[T val] => 1\n"
+    "  fun g(): U8 => 0\n"
+    "trait GIdC2[A: Any #any, T: Any #any]\n"
+    "  fun g(): U8 iftype A <: Id[T box] => 2\n"
+    "  fun g(): U8 => 0\n"
+    "trait GIdCSub[A: Any #any, T: Any #any] is (GIdC1[A, T] & GIdC2[A, T])\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(alias_guard_clash_bad,
+    "provided types have different iftype specializations of method 'g', "
+    "local unguarded method and specialization required");
+}
+
+TEST_F(TraitsTest, DeferredBodyCheckSurvivesDroppedGuardedClash)
+{
+  // Dropping a dead iftype specialization that held the entity's only deferred
+  // clash must not suppress the deferred missing-body check on other methods.
+  const char* src =
+    "class Boxed\n"
+    "class Other\n"
+    "trait T0\n"
+    "  fun g(x: None) => None\n"
+    "trait T1[A: Any iso] is T0\n"
+    "  fun f()\n"
+    "  fun g(x: A tag) iftype A <: Other iso => None\n"
+    "trait T2[A: Any iso] is T0\n"
+    "  fun g(x: A!) iftype A <: Other iso => None\n"
+    "class C[B: Boxed iso] is (T1[B] & T2[B])\n";
+
+  TEST_ERRORS_1(src, "no body found for method 'f'");
 }

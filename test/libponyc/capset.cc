@@ -1699,7 +1699,8 @@ TEST_F(CapSetTest, CapChangesAndParamEqual)
     "  fun f3(c_iso: ref->(Id[A] iso), c_iso_eph: ref->(Id[A] iso^),\n"
     "    c_plain: A) => None\n"
     "class C2[A: Any val]\n"
-    "  fun f4(d_plain: A, d_val: ref->(Id[A] val)) => None\n"
+    "  fun f4(d_plain: A, d_val: ref->(Id[A] val), d_tag: ref->(Id[A] tag))\n"
+    "    => None\n"
     "class C3[A: (Foo ref & Bar box)]\n"
     "  fun f5(u_plain: A) => None\n"
     "primitive P\n"
@@ -1727,6 +1728,7 @@ TEST_F(CapSetTest, CapChangesAndParamEqual)
   ast_t* c_plain = param_tp("C1", "f3", 2, "c_plain");
   ast_t* d_plain = param_tp("C2", "f4", 0, "d_plain");
   ast_t* d_val = param_tp("C2", "f4", 1, "d_val");
+  ast_t* d_tag = param_tp("C2", "f4", 2, "d_tag");
   ast_t* u_plain = param_tp("C3", "f5", 0, "u_plain");
 
   ast_t* box_tok = ast_from(c_plain, TK_BOX);
@@ -1771,13 +1773,15 @@ TEST_F(CapSetTest, CapChangesAndParamEqual)
   EXPECT_FALSE(cap_changes_equal(c_iso, c_b1));
   EXPECT_FALSE(cap_changes_equal(c_b1, c_b2));
 
-  // Differing constraints: union of permitted capsets and unsatisfiable
-  // fallback apply symmetrically in both argument orders.
+  // Id[A] val on C2[A: Any val] canonicalizes to A; d_tag keeps an explicit
+  // conversion so differing constraints remain unequal in both argument orders.
+  EXPECT_TRUE(cap_changes_equal(d_plain, d_val));
   EXPECT_TRUE(cap_param_equal(d_plain, d_val));
-  EXPECT_FALSE(cap_param_equal(c_plain, d_val));
-  EXPECT_FALSE(cap_param_equal(d_val, c_plain));
-  EXPECT_FALSE(cap_param_equal(u_plain, d_val));
-  EXPECT_FALSE(cap_param_equal(d_val, u_plain));
+  EXPECT_FALSE(cap_param_equal(d_plain, d_tag));
+  EXPECT_FALSE(cap_param_equal(c_plain, d_tag));
+  EXPECT_FALSE(cap_param_equal(d_tag, c_plain));
+  EXPECT_FALSE(cap_param_equal(u_plain, d_tag));
+  EXPECT_FALSE(cap_param_equal(d_tag, u_plain));
 
   ast_free_unattached(c_boxed);
   ast_free_unattached(d_boxed);

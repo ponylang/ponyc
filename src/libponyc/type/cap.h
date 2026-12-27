@@ -148,7 +148,8 @@ typedef enum capentry_kind_t
   CAPENTRY_RECOVER_OUTER,   // a non-sendable outer binding inside recover
   CAPENTRY_CONSTRUCTOR,     // a constructor call on a type parameter
   CAPENTRY_UNISOLATED,      // automatic receiver recovery
-  CAPENTRY_ALIAS,           // the capability on a type alias
+  // a capability written on a type alias or type parameter
+  CAPENTRY_ALIAS,
   CAPENTRY_LOOKUP_RECEIVER, // a receiver for a deferred reification
   CAPENTRY_NEED,            // a capability that a check requires
   CAPENTRY_VIEW_UPPER,      // the upper bound of a viewpoint
@@ -352,7 +353,7 @@ bool cap_series_has_conversion(ast_t* type);
 /**
  * Whether a type has a recorded conversion to a capability that keeps the `^`
  * or the `!` before it, such as iso. A capability that was written on an alias
- * (CAPENTRY_ALIAS) replaces them.
+ * or type parameter (CAPENTRY_ALIAS) replaces them.
  */
 bool cap_series_conversion_keeps_eph(ast_t* type);
 
@@ -361,6 +362,12 @@ bool cap_series_conversion_keeps_eph(ast_t* type);
  * (including when CAPENTRY_EPH entries follow that view).
  */
 bool cap_series_ends_in_view(ast_t* type);
+
+/**
+ * Whether the last conversion or view in the recorded changes of `type` is a
+ * CAPENTRY_CHAIN (weakened `.>` chain) entry.
+ */
+bool cap_series_ends_in_chain(ast_t* type);
 
 /**
  * Whether the recorded changes of `type` say what its ephemerality is, so that
@@ -378,22 +385,40 @@ bool cap_series_owns_eph(ast_t* type);
 bool cap_series_eph_only(ast_t* type);
 
 /**
- * Whether `type`, which isn't an arrow, has a `!` or a `^`, in type_eph or as a
- * recorded change that no conversion or view comes with.
- */
-bool type_has_eph_modifier(ast_t* type);
-
-/**
  * Whether `type` is a type parameter with #send* or #any*, or its `^`, so that
  * it can be an iso^ or a trn^. False for its `!`.
  */
 bool is_ephemeral_star(ast_t* type);
 
 /**
+ * Set AST_FLAG_WRITTEN_EPHEMERAL on every TK_NOMINAL and TK_TYPEPARAMREF leaf
+ * of `type`, walking unions, intersections, tuples, and arrow right-hand sides.
+ */
+void type_mark_written_ephemeral(ast_t* type);
+
+/**
+ * Whether `type` is a bare nominal type, or a TK_TYPEPARAMREF with recorded
+ * capability changes that do not own ephemerality and whose resolved
+ * capability does not track ephemerality (`ref`, `val`, `box`, or `tag`), so
+ * it cannot carry an ephemeral (`^`) modifier.
+ */
+bool type_is_non_tracking_eph_leaf(ast_t* type);
+
+/**
  * Write the operations of a type for which cap_series_eph_only is true into
  * `out`, in order, and return how many there are.
  */
 int cap_series_eph_ops(ast_t* type, cap_eph_op_t out[CAP_EPH_OPS_MAX]);
+
+/**
+ * Write the resolved concrete capability and ephemerality of `type`'s last
+ * recorded conversion into `*out_cap` and `*out_eph` (when non-NULL) and
+ * return true. When a view follows the last conversion, resolve the
+ * ephemerality from before that view. Return false if `type` has no concrete
+ * conversion.
+ */
+bool cap_series_last_conversion_resolved(ast_t* type, token_id* out_cap,
+  token_id* out_eph);
 
 /**
  * Whether a type has any recorded view entry in its capability series.
@@ -449,9 +474,9 @@ bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
  * same capability and ephemerality across every capability either constraint
  * permits, or all CAPSET_ANY_STAR capabilities if either constraint is
  * unsatisfiable. Also tests `iso!` when `tag` is permitted and `trn!` when
- * `box` is permitted, keeping `iso!` distinct from `tag` and `trn!` distinct
- * from `box`. Treats equivalent recorded and unrecorded `!` or `^` changes as
- * equal.
+ * `box` is permitted, normalizing aliased results with `cap_aliasing` so
+ * `iso!` equals `tag` and `trn!` equals `box`. Treats equivalent recorded and
+ * unrecorded `!` or `^` changes as equal.
  */
 bool cap_param_equal(ast_t* a, ast_t* b);
 
@@ -550,6 +575,85 @@ void arrow_mods_fingerprint(ast_t* arrow, void (*append)(uint32_t));
 bool is_cap_set(token_id cap);
 
 /**
+ * Whether `def` is a bare type definition (annotated with `ponyint_bare`).
+ */
+bool is_bare_def(ast_t* def);
+
+/**
+ * Whether `type` is a TK_NOMINAL whose definition is a bare type.
+ */
+bool is_bare_nominal(ast_t* type);
+
+/**
+ * Whether `cap` is compatible with a resolved concrete bare type (val, box,
+ * tag, or a capability set).
+ */
+bool cap_compatible_with_bare(token_id cap);
+
+/**
+ * Whether `type` is a TK_TYPEPARAMREF carrying an unapplied written capability
+ * set (only valid on an alias type parameter in a generic lambda constraint
+ * until substituted at a use site).
+ */
+bool is_pending_alias_capset(ast_t* type);
+
+/**
+ * Resolve trailing `!` or `^` against a concrete capability (`iso!` -> tag,
+ * `trn!` -> box, `ref`/`val`/`box`/`tag` + `!`/`^` -> unchanged cap with
+ * TK_NONE, `iso^`/`trn^` -> keep TK_EPHEMERAL).
+ */
+void cap_resolve_concrete_modifier(token_id* cap, token_id* eph);
+
+/**
+ * If `type`'s recorded changes start with a CAPENTRY_ALIAS and do not end in a
+ * view, write the last conversion's capability and `type_eph(type)` into
+ * `out_cap`/`out_eph` and return true. Works even when `type_start_cap` is
+ * TK_NONE.
+ */
+bool cap_series_written_result(ast_t* type, token_id* out_cap,
+  token_id* out_eph);
+
+/**
+ * The result capability of the last conversion entry in `type`'s recorded
+ * changes (across all conversion kinds), or TK_NONE if `type` has none.
+ * Works even when `type_start_cap` is TK_NONE.
+ */
+token_id cap_series_last_conversion_result(ast_t* type);
+
+/**
+ * Return the first conversion entry result in `type`'s recorded changes that
+ * is not compatible with bare types (i.e. !cap_compatible_with_bare), or
+ * TK_NONE if every conversion entry is compatible with bare types.
+ */
+token_id cap_series_incompatible_bare_cap(ast_t* type);
+
+/**
+ * The ephemerality child node of a TK_NOMINAL, TK_TYPEPARAMREF, or
+ * TK_TYPEALIASREF type node.
+ */
+ast_t* type_eph_node(ast_t* type);
+
+/**
+ * If `type` is a bare nominal and `cap` is compatible with bare types
+ * (`val`, `box`, `tag`, or a capability set), replace `type`'s capability
+ * with `val`, clear recorded changes and `AST_FLAG_WRITTEN_EPHEMERAL`, and
+ * set ephemerality to `TK_NONE` — unless `type` already carries an
+ * incompatible capability (which is preserved for validation). Return true if
+ * `type` is a bare nominal and `cap` is compatible with bare types.
+ */
+bool type_normalize_bare_cap(ast_t* type, token_id cap);
+
+/**
+ * Replace `type`'s recorded changes with a plain, ephemeral (`consume_eph`),
+ * or aliased (`alias_count > 0`) form, preserving AST_FLAG_WRITTEN_EPHEMERAL
+ * on the ephemerality child. When `c0_is_eph` is true, record `alias_count`
+ * alias steps on a `#send*`/`#any*` start capability; otherwise set
+ * TK_ALIASED directly (`alias_count == 1`).
+ */
+void type_set_canonical_eph(ast_t* type, int alias_count, bool consume_eph,
+  bool c0_is_eph, ast_t* pos);
+
+/**
  * Write the single capabilities that `cap` can stand for into `out`, which has
  * room for CAP_MEMBERS_MAX, and return how many there are. A single capability
  * stands for itself, and TK_NONE for nothing. Each member gets the ephemerality
@@ -639,7 +743,7 @@ void type_set_eph(ast_t* type, token_id eph);
  * gives a concrete type without a trailing view the capability it already has,
  * or when `result` is a capability set equal to the type's capability.
  * CAPENTRY_ALIAS also removes the earlier changes and the ephemerality, because
- * a capability that was written on an alias replaces them.
+ * a capability written on an alias or type parameter replaces them.
  */
 void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   token_id op1, token_id op2, token_id in_eph, ast_t* pos);

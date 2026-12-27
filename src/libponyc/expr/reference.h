@@ -77,9 +77,12 @@ bool assume_complete_this(pass_opt_t* opt, ast_t* value);
 // recover that encloses the current expression, and `type` isn't sendable.
 bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type);
 
-// Returns `type` as a tag with no ephemeral, recording the change at `pos`.
-// Frees `type` unless it is attached.
-ast_t* recover_outer_tag(ast_t* type, ast_t* pos);
+// Returns `type` as a tag with no ephemeral, recording the change at `pos` and
+// canonicalizing any single-capability type parameter leaves. Frees `type`
+// unless it is attached. Reports an error and returns NULL if the resulting
+// type leaves a non-'val' capability on an open type parameter whose
+// constraint allows bare types.
+ast_t* recover_outer_tag(pass_opt_t* opt, ast_t* type, ast_t* pos);
 
 // Whether `ast` is `this`, a local or parameter defined outside the recover
 // expression that encloses it, or a field, tuple element or chain result of one.
@@ -90,7 +93,8 @@ bool is_outer_reference(pass_opt_t* opt, ast_t* ast);
 // The type of `ast`, a tuple element or chain result: `type` as tag when
 // `ast` is a non-sendable outer reference (is_outer_reference) that isn't the
 // receiver of a `.` or `.>`, else `type`. Frees `type` unless it is attached
-// or returned.
+// or returned. Returns a TK_ERRORTYPE node if converting `type` to `tag` fails
+// a bare-type check.
 ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type);
 
 // Whether `type` loses capability when aliased, because it is or can be iso or

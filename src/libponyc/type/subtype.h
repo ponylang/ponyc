@@ -564,6 +564,19 @@ typedef struct
 class_antecedent_caps_t classify_class_antecedent_caps(pass_opt_t* opt,
   ast_t* class_def, ast_t* type);
 
+/**
+ * Return true if `type` is `Pointer[A]` (directly or through arrows or type
+ * aliases) where `A` is `None` or can instantiate to `None`.
+ */
+bool type_is_pointer_none_or_open(ast_t* type);
+
+/**
+ * Return true if the nominal `type` admits a bare `val` inhabitant: a bare
+ * nominal, a `Pointer[None]`/open pointer (when `allow_pointer` is true), or a
+ * bare capability set that includes `val`.
+ */
+bool nominal_admits_bare_val(ast_t* type, bool allow_pointer);
+
 PONY_EXTERN_C_END
 
 #endif

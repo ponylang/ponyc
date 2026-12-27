@@ -1122,7 +1122,11 @@ static bool arrow_left_forces_sendable(ast_t* left,
   }
 }
 
-static bool type_contains_tuple_impl(ast_t* type, const type_visit_t* visited)
+#define TUPLE_MEMO_FALSE ((const void*)(uintptr_t)1)
+#define TUPLE_MEMO_TRUE  ((const void*)(uintptr_t)2)
+
+static bool type_contains_tuple_impl(ast_t* type, const type_visit_t* visited,
+  alias_memo_t** memo, bool* hit_cycle)
 {
   switch(ast_id(type))
   {
@@ -1134,7 +1138,7 @@ static bool type_contains_tuple_impl(ast_t* type, const type_visit_t* visited)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_contains_tuple_impl(child, visited))
+        if(type_contains_tuple_impl(child, visited, memo, hit_cycle))
           return true;
       }
       return false;
@@ -1142,21 +1146,37 @@ static bool type_contains_tuple_impl(ast_t* type, const type_visit_t* visited)
     case TK_TYPEALIASREF:
     {
       if(type_visit_contains_alias(visited, type))
+      {
+        *hit_cycle = true;
         return false;
+      }
 
-      ast_t* unfolded = typealias_unfold(type);
+      const void* cached = NULL;
+
+      if((memo != NULL) && alias_memo_get(*memo, type, &cached))
+        return cached == TUPLE_MEMO_TRUE;
+
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return false;
 
       type_visit_t next = { type, visited };
-      bool has = type_contains_tuple_impl(unfolded, &next);
+      bool sub_cycle = false;
+      bool has = type_contains_tuple_impl(unfolded, &next, memo, &sub_cycle);
       ast_free_unattached(unfolded);
+
+      if(sub_cycle)
+        *hit_cycle = true;
+      else if(memo != NULL)
+        alias_memo_add(memo, type, has ? TUPLE_MEMO_TRUE : TUPLE_MEMO_FALSE);
+
       return has;
     }
 
     case TK_ARROW:
-      return type_contains_tuple_impl(ast_childidx(type, 1), visited);
+      return type_contains_tuple_impl(ast_childidx(type, 1), visited, memo,
+        hit_cycle);
 
     default:
       return false;
@@ -1165,10 +1185,41 @@ static bool type_contains_tuple_impl(ast_t* type, const type_visit_t* visited)
 
 static bool type_contains_tuple(ast_t* type)
 {
-  return type_contains_tuple_impl(type, NULL);
+  alias_memo_t* memo = NULL;
+  bool hit_cycle = false;
+  bool has = type_contains_tuple_impl(type, NULL, &memo, &hit_cycle);
+  alias_memo_free(memo);
+  return has;
 }
 
-static bool type_can_be_tuple(ast_t* type, const type_visit_t* visited,
+typedef struct tuple_memo_t
+{
+  astlist_t* active_tps;
+  size_t tp_depth;
+  astlist_t* done_true_tps;
+  astlist_t* done_false_tps;
+  alias_memo_t* done_aliases;
+  alias_memo_t* done_contains_tuple;
+} tuple_memo_t;
+
+static size_t tuple_active_tp_depth(astlist_t* active, size_t depth,
+  ast_t* root)
+{
+  size_t d = depth;
+
+  for(astlist_t* p = active; p != NULL; p = astlist_next(p))
+  {
+    d--;
+
+    if(astlist_data(p) == root)
+      return d;
+  }
+
+  return SIZE_MAX;
+}
+
+static bool type_can_be_tuple_rec(ast_t* type, const type_visit_t* visited,
+  tuple_memo_t* memo, size_t* min_tp_cycle, bool* hit_alias_cycle,
   pass_opt_t* opt)
 {
   switch(ast_id(type))
@@ -1197,36 +1248,106 @@ static bool type_can_be_tuple(ast_t* type, const type_visit_t* visited,
         return true;
 
       if(type_visit_contains_node(visited, root))
+      {
+        *min_tp_cycle = 0;
+        return true;
+      }
+
+      size_t active_d = tuple_active_tp_depth(memo->active_tps, memo->tp_depth,
+        root);
+
+      if(active_d != SIZE_MAX)
+      {
+        if(active_d < *min_tp_cycle)
+          *min_tp_cycle = active_d;
+
+        return true;
+      }
+
+      if(astlist_find(memo->done_true_tps, def) != NULL)
         return true;
 
-      type_visit_t next = { root, visited };
-      return type_can_be_tuple(constraint, &next, opt);
+      if(astlist_find(memo->done_false_tps, def) != NULL)
+        return false;
+
+      size_t my_depth = memo->tp_depth;
+      memo->active_tps = astlist_push(memo->active_tps, root);
+      memo->tp_depth++;
+      size_t sub_min = SIZE_MAX;
+      bool sub_alias = false;
+      bool can = type_can_be_tuple_rec(constraint, visited, memo, &sub_min,
+        &sub_alias, opt);
+      ast_t* popped = NULL;
+      memo->active_tps = astlist_pop(memo->active_tps, &popped);
+      memo->tp_depth--;
+
+      if(!sub_alias && (sub_min >= my_depth))
+      {
+        if(can)
+          memo->done_true_tps = astlist_push(memo->done_true_tps, def);
+        else
+          memo->done_false_tps = astlist_push(memo->done_false_tps, def);
+      } else {
+        if(sub_alias)
+          *hit_alias_cycle = true;
+
+        if(sub_min < *min_tp_cycle)
+          *min_tp_cycle = sub_min;
+      }
+
+      return can;
     }
 
     case TK_TYPEALIASREF:
     {
       if(type_visit_contains_alias(visited, type))
+      {
+        *hit_alias_cycle = true;
         return false;
+      }
 
-      ast_t* unfolded = typealias_unfold(type);
+      const void* cached = NULL;
+
+      if(alias_memo_get(memo->done_aliases, type, &cached))
+        return cached == TUPLE_MEMO_TRUE;
+
+      ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
         return true;
 
       type_visit_t next = { type, visited };
-      bool can = type_can_be_tuple(unfolded, &next, opt);
+      size_t sub_min = SIZE_MAX;
+      bool sub_alias = false;
+      bool can = type_can_be_tuple_rec(unfolded, &next, memo, &sub_min,
+        &sub_alias, opt);
       ast_free_unattached(unfolded);
+
+      if(!sub_alias && (sub_min == SIZE_MAX))
+      {
+        alias_memo_add(&memo->done_aliases, type,
+          can ? TUPLE_MEMO_TRUE : TUPLE_MEMO_FALSE);
+      } else {
+        if(sub_alias)
+          *hit_alias_cycle = true;
+
+        if(sub_min < *min_tp_cycle)
+          *min_tp_cycle = sub_min;
+      }
+
       return can;
     }
 
     case TK_ARROW:
-      return type_can_be_tuple(ast_childidx(type, 1), visited, opt);
+      return type_can_be_tuple_rec(ast_childidx(type, 1), visited, memo,
+        min_tp_cycle, hit_alias_cycle, opt);
 
     case TK_UNIONTYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_can_be_tuple(child, visited, opt))
+        if(type_can_be_tuple_rec(child, visited, memo, min_tp_cycle,
+          hit_alias_cycle, opt))
           return true;
       }
       return false;
@@ -1238,10 +1359,15 @@ static bool type_can_be_tuple(ast_t* type, const type_visit_t* visited,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_contains_tuple(child))
+        bool ct_cycle = false;
+
+        if(type_contains_tuple_impl(child, NULL, &memo->done_contains_tuple,
+          &ct_cycle))
           return true;
 
-        if(!type_can_be_tuple(child, visited, opt))
+        if(all_can &&
+          !type_can_be_tuple_rec(child, visited, memo, min_tp_cycle,
+            hit_alias_cycle, opt))
           all_can = false;
       }
 
@@ -1251,6 +1377,28 @@ static bool type_can_be_tuple(ast_t* type, const type_visit_t* visited,
     default:
       return false;
   }
+}
+
+static bool type_can_be_tuple_visited(ast_t* type, const type_visit_t* visited,
+  pass_opt_t* opt)
+{
+  tuple_memo_t memo = { NULL, 0, NULL, NULL, NULL, NULL };
+  size_t min_tp_cycle = SIZE_MAX;
+  bool hit_alias_cycle = false;
+  bool can = type_can_be_tuple_rec(type, visited, &memo, &min_tp_cycle,
+    &hit_alias_cycle, opt);
+  pony_assert(memo.active_tps == NULL);
+  pony_assert(memo.tp_depth == 0);
+  astlist_free(memo.done_true_tps);
+  astlist_free(memo.done_false_tps);
+  alias_memo_free(memo.done_aliases);
+  alias_memo_free(memo.done_contains_tuple);
+  return can;
+}
+
+bool type_can_be_tuple(ast_t* type, pass_opt_t* opt)
+{
+  return type_can_be_tuple_visited(type, NULL, opt);
 }
 
 static bool collect_isect_members_impl(ast_t* type, astlist_t** members,
@@ -1393,7 +1541,7 @@ static unsigned int count_isect_non_sendable_leaves(ast_t* type,
     if(type_contains_tuple(m))
       any_contains_tuple = true;
 
-    if(!type_can_be_tuple(m, NULL, opt))
+    if(!type_can_be_tuple(m, opt))
       all_can_be_tuple = false;
   }
 
@@ -1559,7 +1707,7 @@ static unsigned int count_isect_non_sendable_leaves(ast_t* type,
 static unsigned int whole_bound_non_sendable_leaves(ast_t* type,
   const type_visit_t* visited, pass_opt_t* opt)
 {
-  return type_can_be_tuple(type, visited, opt) ? 2 : 1;
+  return type_can_be_tuple_visited(type, visited, opt) ? 2 : 1;
 }
 
 // The largest number of potentially non-sendable leaves, saturating at 2, of
