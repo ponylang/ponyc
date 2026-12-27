@@ -738,6 +738,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Don't use a certificate's common name if its DNS name can't be used ([PR #9060](https://github.com/ponylang/ponyc/pull/9060))
 - Fix valid type arguments rejected in an `iftype` branch that never runs ([PR #9057](https://github.com/ponylang/ponyc/pull/9057))
 - Fix slow type checking of type aliases that nest through tuples ([PR #9061](https://github.com/ponylang/ponyc/pull/9061))
+- Fix certificates being accepted for the wrong host because of how their common name is stored ([PR #9067](https://github.com/ponylang/ponyc/pull/9067))
 
 ### Added
 
