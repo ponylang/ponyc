@@ -1856,6 +1856,15 @@ static ast_t* viewpoint_adapt_inner_arrow(ast_t* l_type, ast_t* inner,
     ast_childidx(inner, 1), opt);
 }
 
+// Whether the capability of `type`, a side of an arrow, comes from a view. A
+// bound of that side can then be one capability that stands for several.
+static bool side_is_view(ast_t* type)
+{
+  return (ast_id(type) == TK_ARROW) ||
+    (((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF)) &&
+    cap_series_ends_in_view(type));
+}
+
 // flatten.c's defer_adapted records the types this removes from a reduced
 // arrow: it follows how this unfolds alias references, adapts each member of
 // a union, intersection or tuple, adapts inner arrows (deferring a left alias
@@ -1920,40 +1929,22 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
       mode = VIEWPOINT_NORMAL;
   }
 
-  if(ast_id(l_type) == TK_ARROW)
+  if((ast_id(l_type) == TK_ARROW) && arrow_mods_empty(l_type))
   {
-    // Reassociate (T1->T2)->T3 into T1->(T2->T3) only on leaf right sides
-    // where T2 cannot downgrade to val before T1 weakens T2 and T1->T2 does
-    // not first need to downgrade T3 under VIEWPOINT_EPH_VAL. Reassociating
-    // can conservatively weaken `(iso^->iso)->box` or `(iso^->box)->iso` to
-    // `tag` rather than `val`, matching standard right-associative arrow
-    // reduction.
+    // Viewpoints adapt left to right, so (T1->T2)->T3 isn't T1->(T2->T3):
+    // (trn->trn^)->box is box, but trn->(trn^->box) is val. A ref T2 is the
+    // exception: T1->ref has the capability of T1, so (T1->ref)->T3 is T1->T3,
+    // unless the inner arrow has a whole-type `!` or `^`, or adapts an iso^ or
+    // trn^ T1 as val. A ref that comes from a view can stand for several
+    // capabilities.
     AST_GET_CHILDREN(l_type, left, right);
     viewpoint_downgrade_t l_d = viewpoint_arrow_downgrade(l_type, opt);
     VIEWPOINT_DOWNGRADE_SHADOW(l_type, l_d);
-    bool l_eph_val = l_d != VIEWPOINT_DOWNGRADE_NEVER;
-    bool leaf_rhs = (ast_id(r_type) == TK_NOMINAL) ||
-      (ast_id(r_type) == TK_TYPEPARAMREF) || (ast_id(r_type) == TK_ARROW);
-    bool rhs_needs_downgrade = (mode == VIEWPOINT_NORMAL) &&
-      l_is_eph_isolated && (count_non_sendable_leaves(r_type, opt) >= 2);
 
-    // A whole-type `!` or `^` on T1->T2 applies after T1 adapts T2, so it
-    // can't move into T1->(T2->T3).
-    if(leaf_rhs && !rhs_needs_downgrade && arrow_mods_empty(l_type) &&
-      (!viewpoint_left_is_ephemeral_isolated(right, NULL, opt) ||
-        (mode != VIEWPOINT_EPH_VAL)))
-    {
-      ast_t* r_right = viewpoint_type_mode(right, r_type, mode, opt);
-
-      if(r_right == NULL)
-        return NULL;
-
-      viewpoint_mode_t left_mode = ((mode == VIEWPOINT_EPH_VAL) || l_eph_val) ?
-        VIEWPOINT_EPH_VAL : mode;
-      ast_t* result = viewpoint_type_mode(left, r_right, left_mode, opt);
-      ast_free_unattached(r_right);
-      return result;
-    }
+    if(((ast_id(right) == TK_NOMINAL) || (ast_id(right) == TK_TYPEPARAMREF)) &&
+      (type_cap(right) == TK_REF) && !cap_series_ends_in_view(right) &&
+      (l_d == VIEWPOINT_DOWNGRADE_NEVER))
+      return viewpoint_type_mode(left, r_type, mode, opt);
   }
 
   int upper = VIEW_UPPER_NO;
@@ -2152,8 +2143,9 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
   {
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
+    case TK_ARROW:
     {
-      if(cap_series_ends_in_view(l_type))
+      if(side_is_view(l_type))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
@@ -2207,7 +2199,6 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     }
 
     case TK_THISTYPE:
-    case TK_ARROW:
       if(upper == VIEW_UPPER_YES)
         upper = VIEW_UPPER_NO;
       break;
@@ -2839,21 +2830,12 @@ static void apply_mods_to_bound(ast_t* bound, ast_t* arrow)
 // an arrow or its capability comes from a view: the bound joins the left
 // side's capabilities before the steps could apply, and a step doesn't keep
 // the order of capabilities ((iso^)! is iso, which isn't below val, although
-// iso^ is). A right side that is an arrow is fine: its bound records each
-// view on the target, and replaying them applies the steps to each
-// capability before joining.
+// iso^ is). A right side that is an arrow doesn't need this: nested_view_bound
+// compares the bound, with the steps applied, with each capability the whole
+// arrow can have.
 static bool mods_need_listed_bound(ast_t* arrow)
 {
-  if(arrow_mods_empty(arrow))
-    return false;
-
-  ast_t* left = ast_child(arrow);
-
-  if(ast_id(left) == TK_ARROW)
-    return true;
-
-  return ((ast_id(left) == TK_NOMINAL) || (ast_id(left) == TK_TYPEPARAMREF)) &&
-    cap_series_ends_in_view(left);
+  return !arrow_mods_empty(arrow) && side_is_view(ast_child(arrow));
 }
 
 // The upper or lower bound of an arrow with whole-type steps whose left side
@@ -2885,7 +2867,113 @@ static ast_t* listed_mods_bound(ast_t* arrow, bool upper, pass_opt_t* opt)
     NULL, opt);
 }
 
-ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
+static bool possible_caps_impl(ast_t* type, token_id this_cap,
+  const cap_member_t* start, bool with_mods, bool skip_unreadable,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
+
+// `start`, a capability that the start of `type` can stand for, with the
+// ephemerality that `type` starts with. Each member of #send* and #any* has its
+// own.
+static cap_member_t start_of(ast_t* type, cap_member_t start)
+{
+  if(!is_cap_star(type_start_cap(type)))
+    start.eph = type_start_eph(type);
+
+  return start;
+}
+
+// Whether `bound` is an upper or lower bound of `arrow` when the target of both
+// starts from `start`: whether each capability that `arrow` can have then is
+// below or above one that `bound` can have. Returns false if the capabilities
+// of `arrow` can't be listed.
+static bool bounds_from_start(ast_t* arrow, ast_t* bound, bool upper,
+  cap_member_t start, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!possible_caps_impl(arrow, TK_CAP_READ, &start, true, false, caps, ephs,
+    &count, opt))
+    return false;
+
+  token_id b_caps[CAP_SPLIT_MAX];
+  token_id b_ephs[CAP_SPLIT_MAX];
+  int b_count = 0;
+
+  if(!cap_series_replay_split(bound, start_of(bound, start), b_caps, b_ephs,
+    &b_count))
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    bool found = false;
+    cap_aliasing(&caps[i], &ephs[i]);
+
+    for(int j = 0; (j < b_count) && !found; j++)
+    {
+      token_id b_cap = b_caps[j];
+      token_id b_eph = b_ephs[j];
+      cap_aliasing(&b_cap, &b_eph);
+      found = upper ? is_cap_sub_cap(caps[i], ephs[i], b_cap, b_eph) :
+        is_cap_sub_cap(b_cap, b_eph, caps[i], ephs[i]);
+    }
+
+    if(!found)
+      return false;
+  }
+
+  return true;
+}
+
+// Returns an upper or lower bound of `arrow`, given `bound`, the one computed
+// from the bounds of its sides, or NULL if they give none. `bound` can be wrong
+// when a side is a viewpoint. The side's bound can stand for several
+// capabilities, and a view doesn't keep the order of capabilities: trn^ is
+// below val, but trn->trn^ is trn, which isn't below trn->val.
+//
+// So if a side is a viewpoint, `bound` is the result only if it's a view of the
+// target and is a bound for each capability that the target can start from.
+// Otherwise this function frees it, and the result is the least upper or
+// greatest lower bound of every capability that `arrow` can have, or NULL if
+// they can't be listed. If `bound` was converted, it's the same for every start
+// of the target, so the result is at least as close.
+static ast_t* nested_view_bound(ast_t* arrow, ast_t* bound, bool upper,
+  pass_opt_t* opt)
+{
+  if(!side_is_view(ast_child(arrow)) && !side_is_view(ast_childidx(arrow, 1)))
+    return bound;
+
+  // A side that is an alias gives an arrow with the alias unfolded.
+  if((bound != NULL) && (ast_id(bound) == TK_ARROW))
+    return bound;
+
+  ast_t* target = viewpoint_arrow_target(arrow);
+
+  if(target == NULL)
+    return bound;
+
+  cap_member_t starts[CAP_MEMBERS_MAX];
+  int start_count = cap_members(type_start_cap(target), TK_NONE, starts);
+  bool bounds_all = (bound != NULL) && !cap_series_has_conversion(bound);
+
+  for(int i = 0; bounds_all && (i < start_count); i++)
+  {
+    bounds_all = bounds_from_start(arrow, bound, upper,
+      start_of(target, starts[i]), opt);
+  }
+
+  if(bounds_all)
+    return bound;
+
+  ast_free_unattached(bound);
+  return viewpoint_arrow_join_target(arrow, upper, NULL, CAPENTRY_NEED, arrow,
+    NULL, opt);
+}
+
+// An upper bound of an arrow, computed from the bounds of its sides. See
+// nested_view_bound for when it is wrong or missing.
+static ast_t* upper_from_sides(ast_t* type, pass_opt_t* opt)
 {
   // T = N | A
   // s = {k}
@@ -2896,9 +2984,6 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   // val for ephemeral iso^/trn^ on the left instead of unaliasing p:
   // iso^->k and trn^->k are never above val->k.
   pony_assert(ast_id(type) == TK_ARROW);
-
-  if(mods_need_listed_bound(type))
-    return listed_mods_bound(type, true, opt);
 
   AST_GET_CHILDREN(type, left, right);
   viewpoint_downgrade_t d = viewpoint_arrow_downgrade(type, opt);
@@ -3043,6 +3128,17 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   return rr_right;
 }
 
+ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
+{
+  pony_assert(ast_id(type) == TK_ARROW);
+
+  if(mods_need_listed_bound(type))
+    return listed_mods_bound(type, true, opt);
+
+  ast_t* bound = upper_from_sides(type, opt);
+  return nested_view_bound(type, bound, true, opt);
+}
+
 ast_t* viewpoint_full_upper(ast_t* type, pass_opt_t* opt)
 {
   ast_t* upper = viewpoint_upper(type, opt);
@@ -3098,7 +3194,9 @@ token_id viewpoint_receiver_cap(ast_t* type, pass_opt_t* opt)
   return cap;
 }
 
-ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
+// A lower bound of an arrow, computed from the bounds of its sides. See
+// nested_view_bound for when it is wrong or missing.
+static ast_t* lower_from_sides(ast_t* type, pass_opt_t* opt)
 {
   // T = N | A
   // s = {k}
@@ -3108,9 +3206,6 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
   // When the arrow's downgrade is VIEWPOINT_DOWNGRADE_ALWAYS, ephemeral
   // iso^/trn^ on the left adapt as non-ephemeral val instead of unaliasing p.
   pony_assert(ast_id(type) == TK_ARROW);
-
-  if(mods_need_listed_bound(type))
-    return listed_mods_bound(type, false, opt);
 
   AST_GET_CHILDREN(type, left, right);
   viewpoint_downgrade_t d = viewpoint_arrow_downgrade(type, opt);
@@ -3279,52 +3374,12 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
         break;
       }
 
-      if(ast_id(r_right) == TK_TYPEPARAMREF)
-      {
-        if(r_right != right)
-          ast_free_unattached(r_right);
-
-        return NULL;
-      }
-
-      // Compute the greatest lower bound across every left instantiation.
-      token_id glb_cap = TK_NONE;
-      token_id glb_eph = TK_NONE;
-
-      for(int i = 0; i < u_count; i++)
-      {
-        token_id rc = type_cap(r_right);
-        token_id re = type_eph(r_right);
-
-        if(!cap_view_lower(u_caps[i], u_ephs[i], &rc, &re))
-        {
-          if(r_right != right)
-            ast_free_unattached(r_right);
-
-          return NULL;
-        }
-
-        cap_aliasing(&rc, &re);
-
-        if(i == 0)
-        {
-          glb_cap = rc;
-          glb_eph = re;
-        } else if(!cap_glb(&glb_cap, &glb_eph, rc, re)) {
-          if(r_right != right)
-            ast_free_unattached(r_right);
-
-          return NULL;
-        }
-      }
-
-      ast_t* rr_right = convert_cap_and_ephemeral(r_right, glb_cap, glb_eph,
-        CAPENTRY_NEED, type);
-
+      // The left side has several capabilities, and not all are a ref, val or
+      // box. nested_view_bound works out the bound.
       if(r_right != right)
         ast_free_unattached(r_right);
 
-      return rr_right;
+      return NULL;
     }
 
     default:
@@ -3357,6 +3412,17 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
     ast_free_unattached(r_right);
 
   return rr_right;
+}
+
+ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
+{
+  pony_assert(ast_id(type) == TK_ARROW);
+
+  if(mods_need_listed_bound(type))
+    return listed_mods_bound(type, false, opt);
+
+  ast_t* bound = lower_from_sides(type, opt);
+  return nested_view_bound(type, bound, false, opt);
 }
 
 static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
@@ -3778,36 +3844,34 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
   return true;
 }
 
-static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  bool with_mods, bool skip_unreadable, token_id* caps, token_id* ephs,
-  int* count, pass_opt_t* opt);
-
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, this_cap, true, false, caps, ephs, count,
-    opt);
+  return possible_caps_impl(type, this_cap, NULL, true, false, caps, ephs,
+    count, opt);
 }
 
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, true, false, caps, ephs, count,
-    opt);
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true, false, caps, ephs,
+    count, opt);
 }
 
 bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, true, true, caps, ephs, count,
-    opt);
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true, true, caps, ephs,
+    count, opt);
 }
 
 // With `skip_unreadable`, a left side that can't be read through, such as a
-// tag, adds nothing. Otherwise the capabilities can't be listed.
+// tag, adds nothing. Otherwise the capabilities can't be listed. If `start`
+// isn't NULL, the target of `type` starts from it rather than from each
+// capability that its start can stand for.
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  bool with_mods, bool skip_unreadable, token_id* caps, token_id* ephs,
-  int* count, pass_opt_t* opt)
+  const cap_member_t* start, bool with_mods, bool skip_unreadable,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
   cap_member_t members[CAP_MEMBERS_MAX];
 
@@ -3837,6 +3901,24 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(start != NULL)
+      {
+        token_id s_caps[CAP_SPLIT_MAX];
+        token_id s_ephs[CAP_SPLIT_MAX];
+        int s_count = 0;
+
+        if(!cap_series_replay_split(type, *start, s_caps, s_ephs, &s_count))
+          return false;
+
+        for(int i = 0; i < s_count; i++)
+        {
+          if(!add_cap_pair(s_caps[i], s_ephs[i], caps, ephs, count))
+            return false;
+        }
+
+        return true;
+      }
+
       if(cap_series_ends_in_view(type))
         return cap_series_possible_caps(type, caps, ephs, count, false);
 
@@ -3860,8 +3942,8 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!possible_caps_impl(child, this_cap, true, skip_unreadable, caps,
-          ephs, count, opt))
+        if(!possible_caps_impl(child, this_cap, start, true, skip_unreadable,
+          caps, ephs, count, opt))
           return false;
       }
 
@@ -3875,7 +3957,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       if(unfolded == NULL)
         return false;
 
-      bool ok = possible_caps_impl(unfolded, this_cap, with_mods,
+      bool ok = possible_caps_impl(unfolded, this_cap, start, with_mods,
         skip_unreadable, caps, ephs, count, opt);
       ast_free_unattached(unfolded);
       return ok;
@@ -3891,10 +3973,10 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       int l_count = 0;
       int r_count = 0;
 
-      if(!possible_caps_impl(left, this_cap, true, skip_unreadable, l_caps,
-          l_ephs, &l_count, opt) ||
-        !possible_caps_impl(right, this_cap, true, skip_unreadable, r_caps,
-          r_ephs, &r_count, opt) ||
+      if(!possible_caps_impl(left, this_cap, NULL, true, skip_unreadable,
+          l_caps, l_ephs, &l_count, opt) ||
+        !possible_caps_impl(right, this_cap, start, true, skip_unreadable,
+          r_caps, r_ephs, &r_count, opt) ||
         !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
         return false;
 
@@ -3972,8 +4054,8 @@ static bool arrow_mods_are_identity(ast_t* arrow, pass_opt_t* opt)
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, false, false, caps, ephs, &count,
-    opt))
+  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, false, false, caps, ephs,
+    &count, opt))
     return false;
 
   for(int i = 0; i < count; i++)

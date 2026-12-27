@@ -64,7 +64,7 @@ trait _Modified[V: Any #any]
   fun ephemeral(): V^ ? => error
   fun view(x: (V!->String ref | None) = None) => None
 
-class _ModifiedViewpoint[A: Any trn, B: Any trn] is _Modified[A->B]
+class _ModifiedViewpoint[A: Any trn, B: Any #read] is _Modified[A->B]
   fun call_alias() => alias()
   fun call_ephemeral() ? => ephemeral()?
   fun call_view() => view()
