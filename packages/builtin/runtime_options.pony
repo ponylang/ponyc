@@ -31,7 +31,9 @@ struct RuntimeOptions
   """
 
 /* NOTE: if you change any of the field docstrings, update `options.h` in
- *       the runtime to keep them in sync.
+ *       the runtime to keep them in sync. Field order and types must match
+ *       `struct options_t` in `src/libponyrt/sched/start.h`, or runtime
+ *       overrides corrupt adjacent options.
  */
 
   var ponymaxthreads: U32 = 0

@@ -1,1 +1,0 @@
---ponygcinitial can't be less than 0
