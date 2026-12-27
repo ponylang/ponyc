@@ -594,7 +594,7 @@ RULE(type_list, ONE_OR_MORE(type), TK_PARAMS);
 
 RULE(nominal,
   HAS_DATA  // Definition of referred type
-  CHILD(id, none) // Module
+  CHILD(id, no_module) // Module
   CHILD(id)       // Type
   CHILD(type_args, none)
   CHILD(type_cap)
@@ -661,6 +661,10 @@ RULE(int_literal, HAS_TYPE(type), TK_INT);
 RULE(literal_type, LEAF, TK_LITERAL, TK_LITERALBRANCH);
 RULE(location, HAS_TYPE(nominal), TK_LOCATION);
 RULE(none, LEAF, TK_NONE);
+
+// Definition of a nominal type whose name isn't resolved. See bind_names.
+RULE(no_module, LEAF HAS_DATA, TK_NONE);
+
 RULE(opliteral_type, HAS_DATA, TK_OPERATORLITERAL);
 RULE(question, LEAF, TK_QUESTION);
 RULE(semi, LEAF, TK_SEMI);

@@ -99,6 +99,17 @@ PONY_EXTERN_C_BEGIN
  */
 ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt);
 
+/**
+ * Find a reference in `type` to an alias that this pass is going to reject, or
+ * to one that refers to such an alias, before the pass runs. Unfolding such a
+ * reference might never end. Reports no error. Returns NULL if there is none.
+ *
+ * If the name resolution pass hasn't finished with all of the aliases, this
+ * only finds an alias that contains itself without a class's type argument in
+ * between.
+ */
+ast_t* find_illegal_alias(pass_opt_t* opt, ast_t* type);
+
 PONY_EXTERN_C_END
 
 #endif

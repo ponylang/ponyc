@@ -612,6 +612,706 @@ TEST_F(TypeParamsTest, DefaultWithAlias_GrowingArgumentsIsAnError)
     "each level of the recursion");
 }
 
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_Viewpoint)
+{
+  const char* src =
+    "type A is B\n"
+    "type B is A\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_AsViewpoint)
+{
+  const char* src =
+    "type A is B\n"
+    "type B is A\n"
+    "class P[X: Any #any, Z: Any #any = Array[X->C]]\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_Aliased)
+{
+  const char* src =
+    "type A is B\n"
+    "type B is A\n"
+    "class P[X: Any #any, Z: Any #any = Array[X!]]\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_Ephemeral)
+{
+  const char* src =
+    "type A is B\n"
+    "type B is A\n"
+    "class P[X: Any #any, Z: Any #any = X^]\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_InUnion)
+{
+  const char* src =
+    "type A is B\n"
+    "type B is A\n"
+    "class P[X: Any #any, Z: Any #any = (X | None)]\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_InUnionArgument)
+{
+  const char* src =
+    "type A is B\n"
+    "type B is A\n"
+    "class P[X: Any #any, Z: Any #any = Array[X!]]\n"
+    "class C\n"
+    "  fun f(a: P[(None | A)]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_AliasedTwice)
+{
+  const char* src =
+    "type A is B\n"
+    "type B is A\n"
+    "class P[X: Any #any, Z: Any #any = Array[X!]]\n"
+    "class C\n"
+    "  fun f(a: P[A!]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_GrowingArguments)
+{
+  const char* src =
+    "type T[Y] is (Y | Array[box->T[Array[Y]]])\n"
+    "class P[X, Z = Array[box->X]]\n"
+    "class C\n"
+    "  fun f(a: P[T[U8]]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'T' can't be infinitely recursive: its type "
+    "arguments grow at each level of the recursion");
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_Viewpoint)
+{
+  add_module("zz",
+    "type Id[Y: Any #any] is (_Priv | Y)\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Id[String]]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_NamedPackage)
+{
+  add_module("zz",
+    "type Id[Y: Any #any] is (Public | Y)\n"
+    "class Public\n");
+
+  const char* src =
+    "use z = \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[z.Id[String]]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_Aliased)
+{
+  add_module("zz",
+    "type Id[Y: Any #any] is (_Priv | Y)\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Id[String]]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[X!]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_Ephemeral)
+{
+  add_module("zz",
+    "type Plain is _Priv\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Plain]) => None\n"
+    "class P[X: Any #any, Z: Any #any = G[X^]]\n"
+    "class G[Y: Any #any*]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_AliasedInTuple)
+{
+  add_module("zz",
+    "type Plain is _Priv\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[(Plain, U8)]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[X!]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_ViewpointOfAliased)
+{
+  const char* src =
+    "type A is (U8 | B)\n"
+    "type B is (U16 | A)\n"
+    "class D\n"
+    "class P[X: Any #any, Y: Any #any = X->D, Z: Any #any = Y!]\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_AliasedViewpoint)
+{
+  const char* src =
+    "type A is (U8 | B)\n"
+    "type B is (U16 | A)\n"
+    "class D\n"
+    "class P[X: Any #any, Y: Any #any = ref->X, Z: Any #any = Y!]\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> B -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithRecursiveAlias_ViewpointArgument)
+{
+  const char* src =
+    "class P[X: Any #any, Z: Any #any = X!]\n"
+    "type A is (None | P[iso->A])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithRecursiveAlias_EphemeralViewpoint)
+{
+  const char* src =
+    "class P[X: Any #any, Y: Any #any = X->X, Z: Any #any = Y^]\n"
+    "type A is (None | P[A])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A = None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithRecursiveAlias_RenamedArgument)
+{
+  const char* src =
+    "type L[X: Any #any, Y: Any #any = X!] is\n"
+    "  (None | X | Array[L[Id[Y]]])\n"
+    "type Id[Q: Any #any] is Q\n"
+    "class C\n"
+    "  fun f(a: L[String]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfTrait_RepeatedUnionMember)
+{
+  const char* src =
+    "trait T\n"
+    "type S is T\n"
+    "type U[X: Any #any, Y: Any #any = (X | T)] is Y\n"
+    "class C is U[S]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_WrittenCapability)
+{
+  add_module("zz",
+    "type Id is (_Priv | None)\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Id iso]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[X!]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_EphemeralViewpoint)
+{
+  add_module("zz",
+    "type Id is (_Priv | None)\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[box->Id]) => None\n"
+    "class P[X: Any #any, Z: Any #any = X^]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_Recursive)
+{
+  add_module("zz",
+    "type Id is (_Priv | None | _Box[Id])\n"
+    "class _Priv\n"
+    "class _Box[Y: Any #any]\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Id]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_ClassWithDefault)
+{
+  add_module("zz",
+    "type Id is (_Priv | None)\n"
+    "class _Priv[Y: Any #any = _Other]\n"
+    "class _Other\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Id]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_ModifiedTwice)
+{
+  add_module("zz",
+    "type Id is (_Priv | None)\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Id]) => None\n"
+    "class P[X: Any #any, Y: Any #any = (X^ | C), Z: Any #any = G[Y]]\n"
+    "type G[X: Any #any, Y: Any #any = X!] is Array[Y]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_ArgumentHasDefault)
+{
+  add_module("zz",
+    "type Plain is Array[_Priv]\n"
+    "class _Priv[X: Any #any = U8]\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Local iso]) => None\n"
+    "type Local is (Plain | None)\n"
+    "class P[X: Any #any, Z: Any #any = X!]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_InRecursiveAlias)
+{
+  add_module("zz", "type Small is U8\n");
+
+  const char* src =
+    "use z = \"zz\"\n"
+    "class P[X: Any #any, Y: Any #any = box->X, Z: Any #any = Y^]\n"
+    "type M is (None | P[M] | z.Small)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+    "  fun f(a: M) => None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_ViewpointAndItsAlias)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, D iso, D tag] => a\n"
+    "  fun g(a: P[Late, D iso, D tag]): P[Late] => a\n"
+    "class P[X: Any #any, Y: Any #any = X->D, Z: Any #any = Y!]\n"
+    "type Late is Later\n"
+    "type Later is H iso\n"
+    "class H\n"
+    "class D\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_ViewedAndItsAlias)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, H iso, H tag] => a\n"
+    "  fun g(a: P[Late, H iso, H tag]): P[Late] => a\n"
+    "class P[X: Any #any, Y: Any #any = iso->X, Z: Any #any = Y!]\n"
+    "type Late is Later\n"
+    "type Later is H ref\n"
+    "class H\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasDeclaredLater_UnionViewedByItself)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->X]\n"
+    "type Late is (Later | D)\n"
+    "type Later is H trn\n"
+    "class H\n"
+    "primitive D\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithRecursiveAliasDeclaredLater_InADefault)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: U[None]) =>\n"
+    "    match a\n"
+    "    | let x: Array[P[U[String]]] box => None\n"
+    "    | None => None\n"
+    "    end\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+    "type U[Y: Any #any] is (Array[P[U[String]]] | Y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_AliasArgument)
+{
+  const char* src =
+    "type Id[Q: Any #any] is Q\n"
+    "type A is (U8 | Id[A] | Late)\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+    "class P[X: Any #any, Z: Any #any = X!]\n"
+    "type Late is U8\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "type alias 'A' can't be infinitely recursive "
+    "(cycle: A -> A)");
+}
+
+TEST_F(TypeParamsTest, DefaultWithIllegalAliasDeclaredFirst_MissingArgument)
+{
+  const char* src =
+    "type A is (U8 | B)\n"
+    "type B is (U16 | A)\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X!, Z: Any #any]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "not enough type arguments");
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasArgument_NotResolvedYet)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[G[Late]]) => None\n"
+    "class P[X: Any #any, Z: Any #any = box->X]\n"
+    "type G[Q: Any #any, R: Any #any = U8] is (Q | None)\n"
+    "type Late is (U8 | D)\n"
+    "class D\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithRecursiveAliasArgument_Unused)
+{
+  const char* src =
+    "type Ignore[Q: Any #any] is None\n"
+    "type A is (U8 | Ignore[A] | Late)\n"
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+    "class P[X: Any #any, Z: Any #any = box->X]\n"
+    "type Late is U8\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_SameNameInBoth)
+{
+  add_module("zz",
+    "type Alias is (Same | None)\n"
+    "type View is (Same box | None)\n"
+    "class Same\n");
+
+  const char* src =
+    "use z = \"zz\"\n"
+    "class Same\n"
+    "class C\n"
+    "  fun f(a: P[z.Alias]): P[z.Alias, Array[z.View]] => a\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_ViewedThenAliased)
+{
+  add_module("zz",
+    "type Plain is _Priv\n"
+    "type Iso is iso->_Priv\n"
+    "type Tag is Iso!\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use z = \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[z.Plain]): P[z.Plain, z.Iso, z.Tag] => a\n"
+    "class P[X: Any #any, Y: Any #any = iso->X, Z: Any #any = Y!]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_AsViewpoint)
+{
+  add_module("zz",
+    "type Plain is _Priv\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Plain]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[X->String]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasFromAnotherPackage_ViewedThenAsViewpoint)
+{
+  add_module("zz",
+    "type Plain is _Priv\n"
+    "class _Priv\n");
+
+  const char* src =
+    "use \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Plain]) => None\n"
+    "class P[X: Any #any, Y: Any #any = box->X, Z: Any #any = Y->String]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithLongAliasChain)
+{
+  // Too long for a search that calls itself for each alias.
+  const size_t chain_len = 50000;
+  std::string src =
+    "class C\n"
+    "  fun f(a: P[A0]) => None\n"
+    "class P[X: Any #any, Z: Any #any = Array[box->X]]\n";
+
+  for(size_t i = 0; i < chain_len; i++)
+  {
+    src += "type A" + std::to_string(i) + " is A" + std::to_string(i + 1) +
+      "\n";
+  }
+
+  src += "type A" + std::to_string(chain_len) + " is String\n";
+  TEST_COMPILE(src.c_str());
+}
+
 TEST_F(TypeParamsTest, DefaultRefersToEarlierParam_IterIssue3540)
 {
   // The original program from issue #3540.

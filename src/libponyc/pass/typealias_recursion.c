@@ -1648,43 +1648,11 @@ static void free_graph(alias_graph_t* g)
 }
 
 
-ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
+// Check every recursive group of the aliases in `alias_defs`, which must have
+// each alias that one of them refers to.
+static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
+  size_t alias_count)
 {
-  ast_t* ast = *astp;
-  // Pre-visitor invocation: this fires for every node in the AST
-  // (TK_MODULE, TK_FILE, TK_TYPE, TK_CLASS, TK_ACTOR, ...) during
-  // both the initial program-level walk and any sub-AST catch-up
-  // walks invoked by sugar/lambda's synthesizers. Run the analysis
-  // once when we see TK_PROGRAM; skip for every other node.
-  //
-  // A sub-AST catch-up call CAN reach here with a non-TK_PROGRAM
-  // root that contains TK_TYPE definitions — but only if the
-  // synthesizer produced new typealiases. Today no synthesizer does
-  // (sugar/lambda only produce TK_CLASS / TK_PRIMITIVE), so the
-  // skip is correct. An assertion that catches the regression is
-  // not feasible from this pre-visitor — the same callback receives
-  // both the initial program walk's TK_MODULE/TK_FILE nodes
-  // (which legitimately contain TK_TYPE children) and any future
-  // catch-up call (which shouldn't). If a synthesizer ever starts
-  // producing typealiases, that synthesizer needs to either run
-  // this pass at program scope on the synthesized output or call
-  // the legality check directly on the new TK_TYPE nodes.
-  if(ast_id(ast) != TK_PROGRAM)
-    return AST_OK;
-
-  // Step 1: enumerate all alias definitions.
-  ast_t** alias_defs = NULL;
-  size_t alias_count = 0;
-  size_t alias_cap = 0;
-  collect_aliases(ast, &alias_defs, &alias_count, &alias_cap);
-
-  if(alias_count == 0)
-  {
-    if(alias_defs != NULL)
-      ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
-    return AST_OK;
-  }
-
   alias_graph_t g;
   g.count = alias_count;
   g.nodes = (alias_node_t*)ponyint_pool_alloc_size(
@@ -1718,9 +1686,8 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
     alias_index_put(&g.index, &g.nodes[i]);
   }
   g.add_edge_gen = 0;
-  ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
 
-  // Step 2: compute reference-graph edges, classifying each by whether
+  // Compute reference-graph edges, classifying each by whether
   // it's reached through a constructor (productive recursion) or not.
   for(size_t i = 0; i < g.count; i++)
   {
@@ -1746,7 +1713,7 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
       &g.nodes[i].non_constructive_edge_cap);
   }
 
-  // Step 3: Tarjan's SCC over the reference graph.
+  // Tarjan's SCC over the reference graph.
   // Iterative implementation; both the SCC stack and the explicit
   // work stack are bounded by g.count, so a deep alias chain
   // (`type A1 is A2; ...`) won't blow the C stack.
@@ -1771,7 +1738,7 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
   ponyint_pool_free_size(g.count * sizeof(alias_node_t*), work_node);
   ponyint_pool_free_size(g.count * sizeof(size_t), work_edge_idx);
 
-  // Step 4: per-group checks: a class's type argument on every cycle, a base
+  // Per-group checks: a class's type argument on every cycle, a base
   // case, and no growing type arguments. The last one needs to know which aliases
   // are renamings.
   for(size_t i = 0; i < g.count; i++)
@@ -1780,9 +1747,329 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
   bool groups_ok = check_groups(opt, &g);
 
   free_graph(&g);
+  return groups_ok;
+}
 
-  if(groups_ok)
-    program_set_aliases_checked(*astp);
+ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
+{
+  ast_t* ast = *astp;
+  // Pre-visitor invocation: this fires for every node in the AST
+  // (TK_MODULE, TK_FILE, TK_TYPE, TK_CLASS, TK_ACTOR, ...) during
+  // both the initial program-level walk and any sub-AST catch-up
+  // walks invoked by sugar/lambda's synthesizers. Run the analysis
+  // once when we see TK_PROGRAM; skip for every other node.
+  //
+  // A sub-AST catch-up call CAN reach here with a non-TK_PROGRAM
+  // root that contains TK_TYPE definitions — but only if the
+  // synthesizer produced new typealiases. Today no synthesizer does
+  // (sugar/lambda only produce TK_CLASS / TK_PRIMITIVE), so the
+  // skip is correct. An assertion that catches the regression is
+  // not feasible from this pre-visitor — the same callback receives
+  // both the initial program walk's TK_MODULE/TK_FILE nodes
+  // (which legitimately contain TK_TYPE children) and any future
+  // catch-up call (which shouldn't). If a synthesizer ever starts
+  // producing typealiases, that synthesizer needs to either run
+  // this pass at program scope on the synthesized output or call
+  // the legality check directly on the new TK_TYPE nodes.
+  if(ast_id(ast) != TK_PROGRAM)
+    return AST_OK;
 
-  return groups_ok ? AST_OK : AST_FATAL;
+  ast_t** alias_defs = NULL;
+  size_t alias_count = 0;
+  size_t alias_cap = 0;
+  collect_aliases(ast, &alias_defs, &alias_count, &alias_cap);
+
+  if(alias_count == 0)
+  {
+    if(alias_defs != NULL)
+      ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+    return AST_OK;
+  }
+
+  bool ok = check_aliases(opt, alias_defs, alias_count);
+  ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
+
+  if(ok)
+    program_set_aliases_checked(ast);
+
+  return ok ? AST_OK : AST_FATAL;
+}
+
+
+// An alias that find_illegal_alias looks at.
+typedef struct early_alias_t
+{
+  ast_t* def;
+  // Whether find_layout_cycle is in the body of this alias, and whether it's
+  // finished with it.
+  bool entered;
+  bool done;
+} early_alias_t;
+
+static size_t early_alias_hash(early_alias_t* a)
+{
+  return ponyint_hash_ptr(a->def);
+}
+
+static bool early_alias_cmp(early_alias_t* a, early_alias_t* b)
+{
+  return a->def == b->def;
+}
+
+static void early_alias_free(early_alias_t* a)
+{
+  POOL_FREE(early_alias_t, a);
+}
+
+DECLARE_HASHMAP(early_aliases, early_aliases_t, early_alias_t);
+DEFINE_HASHMAP(early_aliases, early_aliases_t, early_alias_t, early_alias_hash,
+  early_alias_cmp, early_alias_free);
+
+typedef struct early_search_t
+{
+  early_aliases_t known;
+  // The aliases in `known`, in the order they were found.
+  ast_t** defs;
+  size_t count;
+  size_t cap;
+} early_search_t;
+
+static early_alias_t* early_alias_get(early_search_t* s, ast_t* def)
+{
+  early_alias_t key;
+  memset(&key, 0, sizeof(early_alias_t));
+  key.def = def;
+  size_t index = HASHMAP_UNKNOWN;
+  return early_aliases_get(&s->known, &key, &index);
+}
+
+static void early_alias_add(early_search_t* s, ast_t* def)
+{
+  if(early_alias_get(s, def) != NULL)
+    return;
+
+  early_alias_t* a = POOL_ALLOC(early_alias_t);
+  memset(a, 0, sizeof(early_alias_t));
+  a->def = def;
+  early_aliases_put(&s->known, a);
+
+  if(s->count == s->cap)
+  {
+    size_t new_cap = (s->cap == 0) ? 16 : (s->cap * 2);
+    ast_t** grown = (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*));
+
+    if(s->defs != NULL)
+    {
+      memcpy(grown, s->defs, s->count * sizeof(ast_t*));
+      ponyint_pool_free_size(s->cap * sizeof(ast_t*), s->defs);
+    }
+
+    s->defs = grown;
+    s->cap = new_cap;
+  }
+
+  s->defs[s->count++] = def;
+}
+
+static void early_aliases_in(early_search_t* s, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+    early_alias_add(s, (ast_t*)ast_data(type));
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    early_aliases_in(s, child);
+}
+
+// How deep find_layout_cycle looks. It calls itself for each alias in a chain,
+// and a chain in a valid program can be too long for that.
+#define LAYOUT_CYCLE_DEPTH 1024
+
+// How many types has_param looks at for one type argument.
+#define PARAM_SEARCH_STEPS 1024
+
+// Whether `type` has a reference to the type parameter `index` of the alias
+// `def` that isn't in a class's type argument. An alias argument counts if that
+// alias has such a reference to its own type parameter. `steps` limits the
+// search, and the answer is false when it runs out.
+static bool has_param(ast_t* type, ast_t* def, size_t index, size_t* steps)
+{
+  if(*steps == 0)
+    return false;
+
+  (*steps)--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return typealias_typeparam_index(ast_childidx(def, 1), type) == index;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* inner = (ast_t*)ast_data(type);
+      ast_t* body = typealias_body(inner);
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if((body != NULL) && has_param(arg, def, index, steps) &&
+          has_param(body, inner, i, steps))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_ARROW:
+      return has_param(ast_childidx(type, 1), def, index, steps);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_param(child, def, index, steps))
+          return true;
+      }
+
+      return false;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Whether an alias in `type` contains itself without a class's type argument in
+// between. An argument of an alias counts only if has_param finds that the
+// alias has it in such a place.
+static bool find_layout_cycle(early_search_t* s, ast_t* type, size_t depth)
+{
+  if(depth == LAYOUT_CYCLE_DEPTH)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      early_alias_t* a = early_alias_get(s, (ast_t*)ast_data(type));
+
+      if(a->entered)
+        return true;
+
+      ast_t* body = typealias_body(a->def);
+
+      if(body == NULL)
+        return false;
+
+      if(!a->done)
+      {
+        a->entered = true;
+        bool found = find_layout_cycle(s, body, depth + 1);
+        a->entered = false;
+        a->done = true;
+
+        if(found)
+          return true;
+      }
+
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        size_t steps = PARAM_SEARCH_STEPS;
+
+        if(has_param(body, a->def, i, &steps) &&
+          find_layout_cycle(s, arg, depth + 1))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(find_layout_cycle(s, child, depth + 1))
+          return true;
+      }
+
+      return false;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Whether the alias that `ref` refers to is illegal, or refers to one that is.
+static bool refers_to_illegal(pass_opt_t* opt, ast_t* ref)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if(ast_checkflag(def, AST_FLAG_RECURSION_CHECKED))
+    return false;
+
+  early_search_t s;
+  memset(&s, 0, sizeof(early_search_t));
+  early_aliases_init(&s.known, 8);
+  early_aliases_in(&s, ref);
+  bool resolved = true;
+
+  for(size_t i = 0; i < s.count; i++)
+  {
+    ast_t* provides = ast_childidx(s.defs[i], 3);
+
+    if((pass_id)ast_checkflag(provides, AST_FLAG_PASS_MASK) <
+      PASS_NAME_RESOLUTION)
+      resolved = false;
+
+    early_aliases_in(&s, provides);
+  }
+
+  bool illegal;
+
+  if(resolved)
+  {
+    // The pass itself reports the errors.
+    errors_t* errors = opt->check.errors;
+    opt->check.errors = errors_alloc();
+    illegal = !check_aliases(opt, s.defs, s.count);
+    errors_free(opt->check.errors);
+    opt->check.errors = errors;
+
+    for(size_t i = 0; !illegal && (i < s.count); i++)
+      ast_setflag(s.defs[i], AST_FLAG_RECURSION_CHECKED);
+  } else {
+    // The check needs the whole body of each alias, and it records what it
+    // finds for the later passes. So look only for a cycle that is already
+    // there.
+    illegal = find_layout_cycle(&s, ref, 0);
+  }
+
+  early_aliases_destroy(&s.known);
+  ponyint_pool_free_size(s.cap * sizeof(ast_t*), s.defs);
+  return illegal;
+}
+
+ast_t* find_illegal_alias(pass_opt_t* opt, ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) && refers_to_illegal(opt, type))
+    return type;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = find_illegal_alias(opt, child);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
 }
