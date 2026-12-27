@@ -815,6 +815,22 @@ if(MSVC)
             -Wno-writable-strings
             -Wno-microsoft-cast
         )
+
+        # On arm64, a tbz or tbnz instruction reaches 32 KB. clang rewrites
+        # one whose target is farther away, but it measures the distance
+        # before it adds nops for /EHa. A target just inside the reach can
+        # then end up outside it, and the build stops with "fixup value out
+        # of range". Halving the reach that clang assumes (13 bits, not 14)
+        # leaves room for the nops. With LTO, lld-link generates the code, so
+        # it needs the option too. A clang that includes
+        # https://github.com/llvm/llvm-project/pull/219275 adds no nops on
+        # arm64 and doesn't need the option.
+        if(_compiler_arch STREQUAL "ARM64")
+            add_compile_options("SHELL:-mllvm -aarch64-tbz-offset-bits=13")
+            if(_ipo_supported)
+                add_link_options(/mllvm:-aarch64-tbz-offset-bits=13)
+            endif()
+        endif()
     endif()
 else()
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11 -Werror -Wconversion -Wno-sign-conversion -Wextra -Wall ${PONY_PIC_FLAG} -fexceptions")
