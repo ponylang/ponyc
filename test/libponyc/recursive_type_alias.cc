@@ -1905,6 +1905,75 @@ TEST_F(RecursiveTypeAliasTest, LargeUnionsWithAnAliasInEachMember)
   DO(test_compile(src.c_str(), "expr"));
 }
 
+TEST_F(RecursiveTypeAliasTest, LargeTupleWithAnAliasInEachElement)
+{
+  // The comparison of two elements costs the same however many elements it has
+  // already compared, so the whole comparison stays below the limit for its
+  // work.
+  std::string a;
+  std::string b;
+  std::string src;
+
+  for(int i = 0; i < 250; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string sep = (i > 0) ? ", " : "";
+    src += "primitive P" + n + "\n"
+      "type A" + n + " is (U8 | P" + n + ")\n"
+      "type B" + n + " is (P" + n + " | U8)\n";
+    a += sep + "K[A" + n + "]";
+    b += sep + "K[B" + n + "]";
+  }
+
+  src +=
+    "class val K[T: Any #any]\n"
+    "class val W[T: Any #any]\n"
+    "primitive G\n"
+    "  fun g[T: Any val](x: T, y: T): T => x\n"
+    "class C\n"
+    "  fun f(a: W[(" + a + ")], b: W[(" + b + ")]) =>\n"
+    "    G.g(a, b)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(RecursiveTypeAliasTest, InheritedGuardsWithLargeUnionsInBoundedTime)
+{
+  // The number of pairs of members to compare is the square of the number of
+  // members. The time to look up a pair must not grow with it.
+  std::string forward;
+  std::string backward;
+  std::string src;
+
+  for(int i = 0; i < 150; i++)
+  {
+    std::string p = "P" + std::to_string(i);
+    std::string member = "K[(U8 | " + p + ")]";
+    std::string sep = (i > 0) ? " | " : "";
+    src += "primitive " + p + "\n";
+    forward = forward + sep + member;
+    backward = member + sep + backward;
+  }
+
+  src +=
+    "class val K[T: Any #any]\n"
+    "trait T1\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: (" + forward + ")\n"
+    "trait T2\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: (" + backward + ")\n"
+    "trait T3 is (T1 & T2)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
 TEST_F(RecursiveTypeAliasTest, InheritedGuardWithARecursiveAlias)
 {
   // Both traits inherit the same specialization, so C gets it once.

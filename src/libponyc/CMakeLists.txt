@@ -106,6 +106,7 @@ add_library(libponyc STATIC
     type/subtype_cache.c
     type/subtype_ffi.c
     type/type_assume.c
+    type/type_pairs.c
     type/typealias.c
     type/typeparam.c
     type/viewpoint.c
