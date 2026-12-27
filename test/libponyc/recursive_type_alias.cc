@@ -2814,20 +2814,63 @@ TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentsInAChainOfAliases)
 {
   // Each level has the level below three times. A walk that visits all of them
   // doesn't end.
-  std::string src = "type T0 is (None | Array[T0])\n";
+  for(bool reverse : {false, true})
+  {
+    SCOPED_TRACE(reverse ? "reversed" : "in order");
+    std::string aliases = "type T0 is (None | Array[T0])\n";
 
-  for(int i = 1; i <= 24; i++)
-    src += "type T" + std::to_string(i) + " is (None | P[T" +
-      std::to_string(i - 1) + " ref])\n";
+    for(int i = 1; i <= 24; i++)
+    {
+      std::string alias = "type T" + std::to_string(i) + " is (None | P[T" +
+        std::to_string(i - 1) + " ref])\n";
+      aliases = reverse ? (alias + aliases) : (aliases + alias);
+    }
 
-  src +=
-    "class P[X: Any #any, Y: Any #any = X!, Z: Any #any = Y!]\n"
-    "class C\n"
-    "  fun f(a: P[T24]) => None\n"
-    "actor Main\n"
-    "  new create(env: Env) => None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE((aliases +
+      "class P[X: Any #any, Y: Any #any = X!, Z: Any #any = Y!]\n"
+      "class C\n"
+      "  fun f(a: P[T24]) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n").c_str());
+  }
+}
 
-  TEST_COMPILE(src.c_str());
+
+TEST_F(RecursiveTypeAliasTest, DefaultTypeArgumentsInTheDefinitionsOfAChain)
+{
+  // Each alias uses the next one twice. The compiler runs out of memory if it
+  // opens a definition that already has the next ones in it. The code for a
+  // tuple with this many elements would need too much memory too, so stop
+  // before that.
+  for(const char* member : {"T", "Id[T]"})
+  {
+    for(bool reverse : {false, true})
+    {
+      SCOPED_TRACE(std::string(member) + (reverse ? " reversed" : ""));
+      std::string aliases = "type T24 is String iso\n";
+
+      for(int i = 23; i >= 0; i--)
+      {
+        std::string next = member;
+        next.insert(next.find('T') + 1, std::to_string(i + 1));
+        std::string alias = "type T" + std::to_string(i) + " is (" + next +
+          ", P[" + next + "])\n";
+        aliases = reverse ? (aliases + alias) : (alias + aliases);
+      }
+
+      TearDown();
+      SetUp();
+      DO(test_compile((aliases +
+        "type Id[X: Any #any] is X\n"
+        "class P[X: Any #any, Y: Any #any = X!]\n"
+        "class C\n"
+        "  fun f(a: P[T0]) => None\n"
+        "actor Main\n"
+        "  new create(env: Env) => None\n").c_str(), "expr"));
+    }
+  }
 }
 
 

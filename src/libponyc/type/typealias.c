@@ -678,7 +678,7 @@ static def_node_t* def_node_push(def_nodes_t* nodes, def_node_t** stack,
 static bool find_recursive(ast_t* def)
 {
   // Until the names in all aliases are resolved, the search can miss some.
-  bool record_all = program_aliases_checked(def);
+  bool record_all = program_aliases_resolved(def);
   bool recursive = false;
   def_nodes_t nodes;
   def_nodes_init(&nodes, 8);

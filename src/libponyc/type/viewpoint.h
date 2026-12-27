@@ -273,11 +273,11 @@ bool viewpoint_waits_for_aliases(ast_t* type);
 /**
  * Returns whether `viewpoint_rebuild_arrow` can reduce `arrow`: every type
  * parameter reference in it has a capability, every type in it is resolved
- * (names_resolved), and it has no alias before the names in all aliases of the
- * program are resolved. Check this in a copy of a method, which can hold the
- * text of an object literal or a lambda whose class isn't made yet, and in a
- * default type argument, which the names pass fills in. The flatten pass
- * reduces a viewpoint that stays.
+ * (names_resolved), and it has no alias before PASS_TYPEALIAS_RECURSION has
+ * accepted the aliases of the program. Check this in a copy of a method, which
+ * can hold the text of an object literal or a lambda whose class isn't made
+ * yet, and in a default type argument, which the names pass fills in. The
+ * flatten pass reduces a viewpoint that stays.
  */
 bool viewpoint_can_reduce_arrow(ast_t* arrow);
 

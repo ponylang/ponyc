@@ -1714,6 +1714,44 @@ static bool resolve_recorded_steps(ast_t** astp, pass_opt_t* opt)
   return changed;
 }
 
+// Resolve the recorded steps in the definitions of the aliases. This opens
+// aliases, so each new definition comes from the old ones. With the new ones, a
+// definition could get larger with each alias that it goes through.
+static void resolve_steps_in_bodies(pass_opt_t* opt, ast_t** alias_defs,
+  size_t alias_count)
+{
+  size_t size = alias_count * sizeof(ast_t*);
+  ast_t** bodies = (ast_t**)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i < alias_count; i++)
+  {
+    bodies[i] = ast_dup(ast_childidx(alias_defs[i], 3));
+
+    if(!resolve_recorded_steps(&bodies[i], opt))
+    {
+      ast_free_unattached(bodies[i]);
+      bodies[i] = NULL;
+    }
+  }
+
+  bool changed = false;
+
+  for(size_t i = 0; i < alias_count; i++)
+  {
+    if(bodies[i] == NULL)
+      continue;
+
+    ast_t* provides = ast_childidx(alias_defs[i], 3);
+    ast_replace(&provides, bodies[i]);
+    changed = true;
+  }
+
+  if(changed)
+    program_alias_body_changed(alias_defs[0]);
+
+  ponyint_pool_free_size(size, bodies);
+}
+
 // Check every recursive group of the aliases in `alias_defs`, which must have
 // each alias that one of them refers to.
 static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
@@ -1810,13 +1848,7 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
   for(size_t i = 0; i < g.count; i++)
     typealias_record_renames(g.nodes[i].def);
 
-  for(size_t i = 0; i < g.count; i++)
-  {
-    ast_t* provides = ast_childidx(g.nodes[i].def, 3);
-
-    if(resolve_recorded_steps(&provides, opt))
-      program_alias_body_changed(g.nodes[i].def);
-  }
+  resolve_steps_in_bodies(opt, alias_defs, alias_count);
 
   bool groups_ok = check_groups(opt, &g);
 
@@ -1860,7 +1892,9 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
     return AST_OK;
   }
 
+  // An answer about an alias from an earlier pass can be wrong.
   program_set_aliases_resolved(ast);
+  program_alias_body_changed(ast);
   bool ok = check_aliases(opt, alias_defs, alias_count);
   ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
 

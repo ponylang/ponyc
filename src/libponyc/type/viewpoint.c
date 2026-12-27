@@ -135,13 +135,6 @@ bool viewpoint_in_typeargs(ast_t* type)
   return false;
 }
 
-bool viewpoint_can_reduce_arrow(ast_t* arrow)
-{
-  pony_assert(ast_id(arrow) == TK_ARROW);
-  return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow) &&
-    !viewpoint_waits_for_aliases(arrow);
-}
-
 static size_t alias_def_hash(ast_t* def)
 {
   return ponyint_hash_ptr(def);
@@ -225,7 +218,9 @@ static bool leads_to_recursive_alias(ast_t* type)
   return leads;
 }
 
-bool viewpoint_waits_for_aliases(ast_t* type)
+// Whether `type` has an alias that can't be opened yet. With `any`, that's each
+// alias until PASS_TYPEALIAS_RECURSION has accepted all of them.
+static bool has_closed_alias(ast_t* type, bool any)
 {
   switch(ast_id(type))
   {
@@ -237,7 +232,8 @@ bool viewpoint_waits_for_aliases(ast_t* type)
         return false;
 
       // An alias that doesn't lead to a recursive one always expands to an end.
-      return !program_aliases_resolved(def) || leads_to_recursive_alias(type);
+      return any || !program_aliases_resolved(def) ||
+        leads_to_recursive_alias(type);
     }
 
     case TK_UNIONTYPE:
@@ -247,7 +243,7 @@ bool viewpoint_waits_for_aliases(ast_t* type)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(viewpoint_waits_for_aliases(child))
+        if(has_closed_alias(child, any))
           return true;
       }
 
@@ -256,6 +252,22 @@ bool viewpoint_waits_for_aliases(ast_t* type)
     default:
       return false;
   }
+}
+
+bool viewpoint_waits_for_aliases(ast_t* type)
+{
+  return has_closed_alias(type, false);
+}
+
+bool viewpoint_can_reduce_arrow(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  // PASS_TYPEALIAS_RECURSION opens aliases whose definitions can still have
+  // viewpoints with recorded steps. If each unfold reduced those too, its time
+  // would double with each alias in a chain.
+  return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow) &&
+    !has_closed_alias(arrow, true);
 }
 
 ast_t* viewpoint_reduce(ast_t* arrow, ast_t* left, bool in_typeargs,
