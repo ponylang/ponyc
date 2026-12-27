@@ -1112,6 +1112,71 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
   =>
     (SocketResultRetry, 0)
 
+class \nodoc\ _FBAcceptOne is TCPBackend
+  """
+  listen: creates a valid ASIO event from a raw socket.
+  accept: returns a number that isn't a socket, and then 0. A listener below its
+  limit calls `accept` until it returns 0, so it gets one connection each time.
+  """
+  var _accepted: Bool = false
+
+  new create(auth: TCPBackendAuth) => None
+
+  fun ref listen(
+    host: String,
+    port: String,
+    ip_version: IPVersion = DualStack)
+    : AsioEventID
+  =>
+    let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
+    if fd < 0 then return AsioEvent.none() end
+    _PonyAsio.create_event(fd.u32())
+
+  fun ref accept(event: AsioEventID): I32 =>
+    _accepted = not _accepted
+    if _accepted then _TestFakeFd().i32() else 0 end
+
+  fun ref close(fd: U32) =>
+    if fd != _TestFakeFd() then @pony_os_socket_close(fd) end
+
+  fun ref connect(
+    host: String,
+    port: String,
+    from: String,
+    asio_flags: U32,
+    ip_version: IPVersion = DualStack)
+    : Array[AsioEventID]
+  =>
+    Array[AsioEventID]
+
+  fun ref keepalive(fd: U32, secs: U32) => None
+
+  fun ref peername(fd: U32, ip: NetAddress tag): Bool => false
+
+  fun ref shutdown(fd: U32) => None
+
+  fun ref sockname(fd: U32, ip: NetAddress tag): Bool => false
+
+  fun is_socket_connected(fd: U32): Bool => false
+
+  fun ref writev_max(): I32 => 1024
+
+  fun ref receive(event: AsioEventID,
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
+  =>
+    (SocketResultRetry, 0, consume buffer)
+
+  fun ref sendv(event: AsioEventID,
+    data: Array[ByteSeq] box,
+    from: USize,
+    count: USize,
+    first_buffer_byte_offset: USize = 0)
+    : (SocketResult, USize)
+  =>
+    (SocketResultRetry, 0)
+
 // ---------------------------------------------------------------------------
 // Helper: create a raw socket fd for server-side fake connections
 // ---------------------------------------------------------------------------

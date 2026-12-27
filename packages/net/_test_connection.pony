@@ -1624,8 +1624,17 @@ actor \nodoc\ _TestConnectionLimitActor
     _tcp_listener._accept()
     _simulate_close()
 
+  // The connection itself must free its place, not a check.
+  be _spawn_checker_ticked(
+    checker: _SpawnChecker[_FBListenOkMulti, RuntimeAsio],
+    number: U64)
+  =>
+    None
+
   be _simulate_close() =>
-    _tcp_listener._connection_closed()
+    try
+      (_first_accepted as _TestServerStub[_FBListenOkMulti]).dispose()
+    end
 
   fun ref _on_closed() =>
     try

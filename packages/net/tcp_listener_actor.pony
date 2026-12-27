@@ -12,7 +12,11 @@ trait tag TCPListenerActor[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _on_accept(fd: U32): TCPConnectionActor[TCP, Asio] ?
     """
-    Called when a connection is accepted
+    Called when a connection is accepted. Return the actor that has the server
+    connection for `fd`. The actor should create that connection in its
+    constructor. If it creates the connection later, a listener with a `limit`
+    can stop counting the connection, and then accept more than the limit
+    allows.
     """
 
   fun ref _on_closed() =>
@@ -44,8 +48,18 @@ trait tag TCPListenerActor[TCP: TCPBackend ref = RuntimeBackend,
     // does not use it (it carried the IOCP accept fd under the old backend).
     _listener()._event_notify(event, flags)
 
-  be _connection_closed() =>
-    _listener()._connection_closed()
+  be _connection_closed(spawn: _Spawn) =>
+    """
+    A connection that the listener accepted has closed, or its actor doesn't
+    have it.
+    """
+    _listener()._connection_closed(spawn)
+
+  be _spawn_checker_ticked(checker: _SpawnChecker[TCP, Asio], number: U64) =>
+    _listener()._checker_ticked(checker, number)
+
+  be _spawn_checker_failed(checker: _SpawnChecker[TCP, Asio], number: U64) =>
+    _listener()._checker_failed(checker, number)
 
   be _finish_initialization() =>
     _listener()._finish_initialization()

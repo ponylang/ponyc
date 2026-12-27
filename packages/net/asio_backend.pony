@@ -6,7 +6,10 @@ trait ref AsioBackend
   readiness state without real ASIO events.
 
   A `TCPListener` or `TCPConnection` makes its own backend: an instance of
-  its `Asio` type argument.
+  its `Asio` type argument. Each actor that checks the connections of a listener
+  with a `limit` makes one too, for its timer. A listener can create several of
+  those actors, one after the other. After the listener has closed, a program
+  can keep running until that timer fires.
   """
   new create(auth: AsioBackendAuth)
     """

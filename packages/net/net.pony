@@ -576,7 +576,20 @@ _tcp_listener = TCPListener(listen_auth, host, port, this where limit = None)
 ```
 
 When the limit is reached, the listener pauses accepting. As connections close,
-it resumes automatically.
+it resumes automatically. After `close()`, an open connection still counts until
+`_on_closed` arrives.
+
+If an actor replaces its server connection, the listener can still count the old
+connection until its next check. A listener at its limit checks for replaced
+connections every second. With 2,000 or more connections, the time between two
+checks is about one second for each 1,000, so 100 seconds with 100,000
+connections. The listener accepts no clients in that time, unless a connection
+closes. Below its limit, a listener waits up to ten times as long between two
+checks. The actor of a replaced connection can stay in memory until about a
+second after the next check.
+
+The socket of a replaced connection can still be open when the listener stops
+counting it, so there can be more open sockets than the limit.
 
 ## IP Version
 

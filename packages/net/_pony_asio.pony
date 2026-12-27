@@ -72,16 +72,17 @@ primitive _PonyAsio
   fun set_unwriteable(event: AsioEventID) =>
     @pony_asio_event_set_writeable(event, false)
 
-  fun create_timer_event(nsec: U64): AsioEventID =>
+  fun create_timer_event(nsec: U64, noisy: Bool = true): AsioEventID =>
     """
     Create a timer ASIO event that fires after `nsec` nanoseconds. The actor
-    that makes the call owns the event and receives its notifications.
+    that makes the call owns the event and receives its notifications. The
+    program keeps running while it has a noisy event.
 
     Returns `AsioEvent.none()` when the calling actor has no `_event_notify`
     behaviour, when the actor is being destroyed, or when the asio system has
     stopped.
     """
-    @pony_asio_event_create(0, AsioEvent.timer(), nsec, true)
+    @pony_asio_event_create(0, AsioEvent.timer(), nsec, noisy)
 
   fun set_timer(event: AsioEventID, nsec: U64) =>
     @pony_asio_event_setnsec(event, nsec)
