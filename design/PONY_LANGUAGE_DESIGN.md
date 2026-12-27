@@ -14,18 +14,18 @@ Each topic file has its `## Implications` section immediately after `## Principl
 
 ## Adding and Updating Topic Files
 
-Place each principle or implication in the single topic file that fits it best rather than duplicating it across files. Open each topic file with its `#` title and a short scope paragraph that links back to `../PONY_LANGUAGE_DESIGN.md`. Place every `####` rule or implication under a `###` group heading inside `## Principles` or `## Implications`, and keep `###` and `####` heading slugs unique across all topic files.
+Place each principle or implication in the single topic file that fits it best rather than duplicating it across files. Open each topic file with its `#` title and a short scope paragraph that links back to `../PONY_LANGUAGE_DESIGN.md`. Place every `####` rule or implication under a `###` group heading inside `## Principles` or `## Implications`. In large `####` sections, you may add `#####` subheadings. Keep `###` and `####` heading slugs unique across all topic files, and keep `#####` heading slugs unique among all headings within each topic file.
 
-Link within the same topic file using `#anchor`, across topic files using `<topic>.md#anchor`, and to top-level design files using `../<FILE>.md#anchor`. Never link from any `## Principles` section to any `## Implications` section.
+Link within the same topic file using `#anchor`, across topic files using `<topic>.md#anchor` (targeting `###`, `####`, or `#####` anchors), and to top-level design files using `../<FILE>.md#anchor`. Never link from any `## Principles` section to any `## Implications` section.
 
-Update `## Topic Files` below whenever you add, rename, move, or remove a topic file or a `###` heading.
+Update `## Topic Files` below whenever you add, rename, move, or remove a topic file or a `###` heading. Update same-file links, incoming cross-file links, and unanchored `**Label** in [...]` prose references whenever you rename, move, or remove a `###`, `####`, or `#####` heading or a referenced bold sub-label. When you promote a referenced bold sub-label to a `#####` subheading with the same title, existing incoming `**Label** in [...](<topic>.md#<h4-anchor>)` references remain valid, and you do not need to migrate them in the same change.
 
 ## Topic Files
 
 - [Declarations, Expressions, Control Flow, Packages, and Privacy](language/expressions-and-control-flow.md): Platforms, compile-time errors, declarations (including sub-expression local scope), expressions, loops, `try`, `with`, packages, privacy, identity, arithmetic, literals, evaluation order, return-position auto-consume, synthesized methods, and compiler-generated calls.
   - Principles: Platforms, Compile-time errors, Declarations, Expressions, Loops, Errors, `with` blocks, Packages, Privacy, Identity, Arithmetic.
   - Implications: Literals, Loop expressions, Synthesized methods, Evaluation order, Return-position auto-consume, Value identity across static types, Try expressions, Compiler-generated calls.
-- [Traits, Interfaces, Default Arguments, and Type Aliases](language/traits-interfaces-and-aliases.md): Default arguments, transparent and recursive type aliases, traits, trait inheritance (including conflicting inherited methods with clause-set matching and numeric literals in trait default methods), interfaces, and `struct` trait default methods.
+- [Traits, Interfaces, Default Arguments, and Type Aliases](language/traits-interfaces-and-aliases.md): Default arguments (including `where` and `update` named-argument agreement), transparent and recursive type aliases, traits, trait inheritance (including conflicting inherited methods with clause-set matching and numeric literals in trait default methods), interfaces, and `struct` trait default methods.
   - Principles: Default arguments, Type aliases, Traits, Interfaces.
   - Implications: Trait inheritance, Structs, Transparent type aliases and recursive transparent type aliases.
 - [Object Literals, Lambdas, and Partial Applications](language/objects-lambdas-and-partial-application.md): Object literals, object-literal identity, variable captures, object-literal fields, lambdas, bare lambda expressions and branch combination, object-literal and lambda errors, and partial applications.
@@ -40,13 +40,13 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 - [Unions, Intersections, and Type Merging](language/unions-intersections-and-merging.md): Union and intersection subtyping, order-independent type merging, and intersection normalization to disjunctive normal form (DNF).
   - Principles: Union, intersection, and type merging.
   - Implications: Intersection normalization and type merging.
-- [Compound Call Signatures](language/compound-call-signatures.md): Synthesized union and intersection call signatures, four-pass collapsing (narrowed type parameters and equivalent tuples), outer-union covering, `where`/`update` named-argument agreement, and contextual candidate collapsing.
+- [Compound Call Signatures](language/compound-call-signatures.md): Synthesized union and intersection call signatures, four-pass collapsing (narrowed type parameters and equivalent tuples), outer-union covering, and implications for `where` and `update` named-argument agreement and contextual candidate collapsing.
   - Principles: Compound-call signature synthesis and collapsing.
   - Implications: Compound calls and contextual candidates.
 - [Generics and Constraints](language/generics-and-constraints.md): Exact capability matching on type parameter constraints and `iftype` conditions, constructable constraints, `&` type constraints, generic invariance, upper bounds, definition-time checking, and `#any*`/`#send*` ephemeral type arguments.
   - Principles: Generic type parameters and constraints.
   - Implications: Ephemeral type arguments, Constructable constraints.
-- [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (arrays, lambdas, literals), and call-site type-argument inference.
+- [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (arrays, lambdas, literals, and contextual candidate collapsing), and call-site type-argument inference.
   - Principles: Default type arguments, contextual inference, and call-site inference.
   - Implications: Type argument inference.
 - [`iftype` and Specializations](language/iftype-and-specializations.md): Four-valued `iftype` clause evaluation, constructive refutation, declaration-order specialization selection, `iftype` guard coverage (override matching and shadowing), `iftype` expressions, and branch-leaving type derivation.
