@@ -700,6 +700,85 @@ void PassTest::check_info_count(size_t index, size_t count)
 }
 
 
+void PassTest::check_error_line(size_t index, size_t line)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(line, e->line);
+}
+
+
+void PassTest::check_error_source(size_t index, size_t line,
+  const char* source_sub)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(line, e->line);
+  ASSERT_NE((void*)NULL, e->source);
+  EXPECT_NE(nullptr, strstr(e->source, source_sub))
+    << "source line: " << e->source;
+}
+
+
+void PassTest::check_frame_exact(size_t index, const char* info)
+{
+  errormsg_t* f = find_info(index, info);
+  ASSERT_NE((void*)NULL, f) << "No Info line: " << info;
+}
+
+
+void PassTest::check_frame_contains(size_t index, const char* needle)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, needle) != NULL)
+      return;
+  }
+
+  FAIL() << "No Info line on error " << index << " containing: " << needle;
+}
+
+
+void PassTest::check_frame_at_line(size_t index, size_t line, const char* info,
+  const char* source_sub)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if((f->line == line) && (strcmp(f->msg, info) == 0))
+    {
+      if(source_sub != NULL)
+      {
+        ASSERT_NE((void*)NULL, f->source);
+        EXPECT_NE(nullptr, strstr(f->source, source_sub))
+          << "source line: " << f->source;
+      }
+      return;
+    }
+  }
+
+  FAIL() << "No Info line at line " << line << " matching: " << info;
+}
+
+
+void PassTest::check_no_frame_contains(size_t index, const char* needle)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    ASSERT_EQ(nullptr, strstr(f->msg, needle))
+      << "Unexpected Info line: " << f->msg;
+  }
+}
+
+
 void PassTest::check_unassigned_order(const char* names, size_t line)
 {
   size_t count = strlen(names);

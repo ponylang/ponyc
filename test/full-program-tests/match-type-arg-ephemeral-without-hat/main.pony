@@ -1,6 +1,6 @@
-// The programs of match-type-arg-ephemeral-exhaustive and
-// match-type-arg-ephemeral-with-else with the change that their errors
-// suggest: the type argument has no ^.
+// The programs of CapStarNoteTest.MatchTypeArgEphemeralExhaustive and
+// CapStarNoteTest.MatchTypeArgEphemeralWithElse (in test/libponyc/cap_star.cc)
+// with the change that their errors suggest: the type argument has no ^.
 class C
 
 class Src[A]

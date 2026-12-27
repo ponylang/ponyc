@@ -158,6 +158,26 @@ protected:
   // Checks the number of Info lines of the error at `index` in the list.
   void check_info_count(size_t index, size_t count);
 
+  // Checks the line of the error at `index` in the list.
+  void check_error_line(size_t index, size_t line);
+
+  // Checks the line and source text substring of the error at `index`.
+  void check_error_source(size_t index, size_t line, const char* source_sub);
+
+  // Checks that the error at `index` has an Info line matching `info` exactly.
+  void check_frame_exact(size_t index, const char* info);
+
+  // Checks that the error at `index` has an Info line containing `needle`.
+  void check_frame_contains(size_t index, const char* needle);
+
+  // Checks that the error at `index` has an Info line matching `info` at
+  // `line` (and containing `source_sub` in its source text when non-NULL).
+  void check_frame_at_line(size_t index, size_t line, const char* info,
+    const char* source_sub = NULL);
+
+  // Checks that no Info line of the error at `index` contains `needle`.
+  void check_no_frame_contains(size_t index, const char* needle);
+
   // Checks that the errors are for the unassigned locals in `names`, one
   // letter each, in that order, on successive lines from `line`.
   void check_unassigned_order(const char* names, size_t line);

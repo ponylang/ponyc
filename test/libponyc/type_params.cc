@@ -9307,3 +9307,38 @@ TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_DefaultNeedsTheAlias)
 
   TEST_COMPILE_IR(src);
 }
+
+// Each call of `step` returns an interface whose type arguments name the type
+// parameters of the last two calls, and whose own type parameter constraint
+// names the one from two calls ago. Stepper's second `step` returns String
+// where Steps returns Y, so Stepper is not a subtype of Steps.
+TEST_F(TypeParamsTest, GenericMethodWithMismatchPassesTypeParameterOn)
+{
+  const char* src =
+    "interface val Named\n"
+    "  fun name(): String\n"
+    "interface val Other\n"
+    "  fun other(): String\n"
+    "interface val Steps[Q: Any val, R: Any val]\n"
+    "  fun step[Z: (R | Named), Y: Z](y: Y): (Any val, Steps[Z, Q])\n"
+    "  fun step[Z: (R | Named), Y: Z](y: Y): (Y, Steps[Z, Q])\n"
+    "    iftype Y <: Other\n"
+    "class val Stepper[Q: Any val, R: Any val]\n"
+    "  new val create() => None\n"
+    "  fun step[Z: (R | Named), Y: Z](y: Y): (Any val, Stepper[Z, Q]) =>\n"
+    "    (\"default\", Stepper[Z, Q])\n"
+    "  fun step[Z: (R | Named), Y: Z](y: Y): (String, Stepper[Z, Q])\n"
+    "    iftype Y <: Other\n"
+    "  =>\n"
+    "    (\"other\", Stepper[Z, Q])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let steps: Steps[U8, U16] = Stepper[U8, U16]\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 19));
+  ASSERT_TRUE(has_info(
+    "String val is not a subtype of Y val: the type parameter has no lower "
+    "bounds"));
+}

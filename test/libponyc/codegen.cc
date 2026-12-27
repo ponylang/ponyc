@@ -11951,18 +11951,29 @@ TEST_F(CodegenTest, AsCastUnconstrainedTypeParamMixedUnionDeniedAtCodegen)
     "the pattern is unsafe for some values of the match type, but it can "
     "safely take a value that may reach it";
 
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
+  struct ExpectedAsError
   {
-    bool saw_reason = false;
+    size_t line;
+    const char* match_type;
+    const char* pattern_type;
+    const char* method_frame;
+  } const expected[] = {
+    {6, "match type: (A val | A iso)", "pattern type: A iso",
+      "in P.unconsumed[A val]"},
+    {13, "match type: (A val^ | A iso^)", "pattern type: A iso^",
+      "in P.consumed_eph[A val]"},
+    {21, "match type: ((A val^, U32 val^) | (A iso^, U32 val^))",
+      "pattern type: (A iso^, U32 val)",
+      "in P.consumed_tuple[(A val, U32 val)]"}
+  };
 
-    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
-    {
-      if(strstr(f->msg, reason) != NULL)
-        saw_reason = true;
-    }
-
-    ASSERT_TRUE(saw_reason);
+  for(size_t idx = 0; idx < 3u; idx++)
+  {
+    DO(check_error_line(idx, expected[idx].line));
+    DO(check_frame_exact(idx, expected[idx].match_type));
+    DO(check_frame_exact(idx, expected[idx].pattern_type));
+    DO(check_frame_contains(idx, reason));
+    DO(check_frame_exact(idx, expected[idx].method_frame));
   }
 }
 

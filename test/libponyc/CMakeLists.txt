@@ -23,8 +23,10 @@ add_executable(libponyc.tests
     codegen_embed.cc
     codegen_ffi.cc
     codegen_debug_info.cc
+    codegen_match_errors.cc
     codegen_match_narrow.cc
     codegen_optimisation.cc
+    codegen_trace_errors.cc
     constructable.cc
     copy_stack_roots.cc
     create_file.cc

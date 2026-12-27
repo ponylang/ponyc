@@ -1001,6 +1001,112 @@ TEST_F(CapStarNoteTest, MatchOnATraitOfAnAliasDiagnosticFrames)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
+static const char* const cap_star_any_alias_note =
+  "A has the capability #any*, so it can be ephemeral. Use A! in place of A";
+
+TEST_F(CapStarNoteTest, MatchEphemeralTypeArgInTupleElement)
+{
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "class Src[A: #any*]\n"
+    "  let _make: {(): A^} val\n"
+    "  new create(make: {(): A^} val) => _make = make\n"
+    "  fun ref next(): ((A^, U8) | None) => (_make(), 1)\n"
+    "primitive P[A: #any*]\n"
+    "  fun f(x: Src[A] ref): String =>\n"
+    "    match \\exhaustive\\ x.next()\n"
+    "    | let n: None => \"none\"\n"
+    "    | (let a: A, let u: U8) => \"some\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P[C iso^].f(Src[C iso^]({(): C iso^ => recover iso C end }))\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "this pattern can never match", cap_star_any_alias_note));
+  DO(check_error_line(0, 11));
+  ASSERT_TRUE(has_info("match type: ((A #any* ^, U8 val) | None val)"));
+  ASSERT_TRUE(has_info("pattern type: (A #any*, U8 val)"));
+}
+
+TEST_F(CapStarNoteTest, MatchTypeArgEphemeralBesideTakenType)
+{
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "primitive P\n"
+    "  fun union[A: #any*, B](make: {(): (A^ | B^)} val): String =>\n"
+    "    match make()\n"
+    "    | let c: C tag => \"C\"\n"
+    "    | let r: (A | D ref) => \"A or D\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.union[C iso^, D box]({(): (C iso^ | D box) => D })\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "this pattern can never match", cap_star_any_alias_note));
+  DO(check_error_line(0, 7));
+  ASSERT_TRUE(has_info("match type: (A #any* ^ | B #any ^)"));
+  ASSERT_TRUE(has_info("pattern type: (A #any* | D ref)"));
+}
+
+TEST_F(CapStarNoteTest, MatchTypeArgEphemeralExhaustive)
+{
+  const char* src =
+    "class C\n"
+    "class Src[A: #any*]\n"
+    "  let _make: {(): A^} val\n"
+    "  var _n: U64 = 0\n"
+    "  new create(make: {(): A^} val) => _make = make\n"
+    "  fun ref next(): (A^ | None) =>\n"
+    "    _n = _n + 1\n"
+    "    if (_n % 2) == 1 then _make() else None end\n"
+    "primitive P[A: #any*]\n"
+    "  fun f(x: Src[A] ref): String =>\n"
+    "    match \\exhaustive\\ x.next()\n"
+    "    | let n: None => \"none\"\n"
+    "    | let a: A => \"some\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = Src[C iso^]({(): C iso^ => recover iso C end })\n"
+    "    P[C iso^].f(s)\n"
+    "    let t = Src[C trn^]({(): C trn^ => recover trn C end })\n"
+    "    P[C trn^].f(t)\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "this pattern can never match", cap_star_any_alias_note));
+  DO(check_error_line(0, 13));
+  ASSERT_TRUE(has_info("match type: (A #any* ^ | None val)"));
+  ASSERT_TRUE(has_info("pattern type: A #any*"));
+}
+
+TEST_F(CapStarNoteTest, MatchTypeArgEphemeralWithElse)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: #any*](make: {(): (A^ | None)} val): String =>\n"
+    "    match make()\n"
+    "    | let a: A => \"some\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C iso^]({(): (C iso^ | None) => recover iso C end })\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "this pattern can never match", cap_star_any_alias_note));
+  DO(check_error_line(0, 5));
+  ASSERT_TRUE(has_info("match type: (A #any* ^ | None val)"));
+  ASSERT_TRUE(has_info("pattern type: A #any*"));
+}
+
 class CapStarNameTest : public PassTest
 {};
 
