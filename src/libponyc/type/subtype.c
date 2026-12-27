@@ -5471,6 +5471,19 @@ static bool fails_without_caps(ast_t* sub, ast_t* super, errorframe_t* errorf,
   return false;
 }
 
+// Whether `arrow` is in the body of a type alias and reads through a tag. The
+// flatten pass rejects a use of the alias that gives this viewpoint, so what
+// the viewpoint is doesn't matter.
+static bool alias_never_gives(ast_t* arrow, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  return typealias_param_in(arrow) &&
+    viewpoint_readable_caps(arrow, caps, ephs, &count, opt) && (count == 0);
+}
+
 static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -5504,6 +5517,9 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
 
   if(super_lower == NULL)
   {
+    if(alias_never_gives(super, opt))
+      return true;
+
     if(errorf != NULL)
     {
       ast_error_frame(errorf, sub,
@@ -6096,7 +6112,11 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!viewpoint_possible_caps(arrow, caps, ephs, &count, opt))
+  bool ok = typealias_param_in(arrow) ?
+    viewpoint_readable_caps(arrow, caps, ephs, &count, opt) :
+    viewpoint_possible_caps(arrow, caps, ephs, &count, opt);
+
+  if(!ok)
     return false;
 
   for(int i = 0; i < count; i++)
@@ -6123,6 +6143,13 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
 
   if(sub_upper == NULL)
   {
+    // The check without capabilities passed. In the body of an alias, the left
+    // side can be a tag. The flatten pass rejects each use of the alias that
+    // makes it one, so only the other capabilities have to fit.
+    if((check_cap == CHECK_CAP_EQ) && typealias_param_in(sub) &&
+      arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super), opt))
+      return true;
+
     if(errorf != NULL)
     {
       ast_error_frame(errorf, sub,
@@ -6255,6 +6282,14 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
   ast_t* sub_upper = viewpoint_upper(sub, opt);
   ast_t* super_lower = viewpoint_lower(super, opt);
   bool ok = true;
+
+  if(((sub_upper == NULL) && alias_never_gives(sub, opt)) ||
+    ((super_lower == NULL) && alias_never_gives(super, opt)))
+  {
+    ast_free_unattached(sub_upper);
+    ast_free_unattached(super_lower);
+    return true;
+  }
 
   if(sub_upper == NULL)
   {
@@ -9224,6 +9259,37 @@ bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,
     constraint_guarantees_concrete(gives_constraint, siblings, opt);
 }
 
+static bool is_concrete_rec(ast_t* type, alias_memo_t** seen);
+
+// Whether the viewpoint origin `left` gives one type for each type that is read
+// through it. A union or an open type parameter can give several, one for each
+// capability it can have.
+static bool origin_gives_one(ast_t* left, alias_memo_t** seen)
+{
+  // Each use of the alias checks what the type argument puts here.
+  if(typealias_param_in(left))
+    return true;
+
+  switch(ast_id(left))
+  {
+    case TK_THISTYPE:
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return true;
+
+    case TK_NOMINAL:
+      return !is_cap_set(cap_single(left)) || is_concrete_rec(left, seen);
+
+    default: {}
+  }
+
+  return is_concrete_rec(left, seen);
+}
+
 // `seen` has the aliases that the search has followed. None of them is
 // concrete, or the search would have ended.
 static bool is_concrete_rec(ast_t* type, alias_memo_t** seen)
@@ -9280,7 +9346,8 @@ static bool is_concrete_rec(ast_t* type, alias_memo_t** seen)
       return is_constructable((ast_t*)ast_data(type));
 
     case TK_ARROW:
-      return is_concrete_rec(ast_childidx(type, 1), seen);
+      return origin_gives_one(ast_child(type), seen) &&
+        is_concrete_rec(ast_childidx(type, 1), seen);
 
     case TK_TYPEALIASREF:
     {

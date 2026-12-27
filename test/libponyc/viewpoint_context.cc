@@ -131,7 +131,7 @@ TEST_F(ViewpointContextTest, TreecheckAcceptsContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B, t: T, s: String ref, arr2: T->A) => None";
 
   TEST_COMPILE(src);
@@ -213,7 +213,7 @@ TEST_F(ViewpointContextTest, NoPassVisitsContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B) => None";
 
   TEST_COMPILE(src);
@@ -251,7 +251,7 @@ TEST_F(ViewpointContextTest, FromArrowCopiesContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B, t: T) => None";
 
   TEST_COMPILE(src);
@@ -288,7 +288,7 @@ TEST_F(ViewpointContextTest, SanitiseKeepsContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any](arr: T->A, a: A) => None";
+    "  fun f[T: Holder[A] #read, A: Any #any](arr: T->A, a: A) => None";
 
   TEST_COMPILE(src);
 
@@ -329,7 +329,7 @@ TEST_F(ViewpointContextTest, PrintOmitsContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B, t: T) => None";
 
   TEST_COMPILE(src);
@@ -378,7 +378,7 @@ TEST_F(ViewpointContextTest, EachTypeVisitsSlots)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B, t: T, s: String ref) => None";
 
   TEST_COMPILE(src);
@@ -543,7 +543,7 @@ TEST_F(ViewpointContextTest, SameMarksComparesContexts)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B, t: T, s: String ref) => None";
 
   TEST_COMPILE(src);
@@ -604,7 +604,7 @@ TEST_F(ViewpointContextTest, StructuralEqualityComparesContexts)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B, s: String ref) => None";
 
   TEST_COMPILE(src);
@@ -700,7 +700,7 @@ TEST_F(ViewpointContextTest, CacheKeyCoversContext)
   const char* src =
     "interface Test\n"
     "  fun z(t_u32: U32, t_str: String, t_ref: String ref, t_val: String val)\n"
-    "interface TestGeneric[A]\n"
+    "interface TestGeneric[A: Con #read]\n"
     "  fun z2(t_param: A, t_arrow: A^->String ref)";
 
   TEST_COMPILE(src);
@@ -770,7 +770,7 @@ TEST_F(ViewpointContextTest, TreeHashCoversContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, a: A,\n"
     "    b: B, t: T, s: String ref) => None";
 
   TEST_COMPILE(src);
@@ -966,7 +966,7 @@ TEST_F(ViewpointContextTest, TypeParamSplitSubstitutesContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any, B: Any #any](arr: T->A, b: B,\n"
+    "  fun f[T: Holder[A] #read, A: Any #any, B: Any #any](arr: T->A, b: B,\n"
     "    t: T) => None";
 
   TEST_COMPILE(src);
@@ -1023,7 +1023,7 @@ TEST_F(ViewpointContextTest, ReplaceThisKeepsContextArrowsRaw)
     "  fun g(gts: this->String ref, gtb: this->String box) => None\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any](arr: T->A) => None";
+    "  fun f[T: Holder[A] #read, A: Any #any](arr: T->A) => None";
 
   TEST_COMPILE(src);
 
@@ -1067,7 +1067,7 @@ TEST_F(ViewpointContextTest, CurrentNarrowingReachesContext)
     "  new create(x': X) => x = consume x'\n"
 
     "primitive P\n"
-    "  fun f[T: Holder[A] #any, A: Any #any](arr: T->A, a: A) =>\n"
+    "  fun f[T: Holder[A] #read, A: Any #any](arr: T->A, a: A) =>\n"
     "    iftype A <: String ref then\n"
     "      let n: A = a\n"
     "      None\n"

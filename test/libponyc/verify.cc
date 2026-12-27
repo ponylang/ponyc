@@ -2906,7 +2906,8 @@ TEST_F(VerifyTest, ConsumeVarFieldReadInIftypeInTraitDefaultMethod)
     "trait Helper[A1, A2]\n"
       "fun steal(a: A1, x: Token iso, h: Holder ref): Token iso^ =>\n"
         "iftype A1 <: Box ref then\n"
-        "  h.t = a.c\n"
+        "  let bx: Box ref = a\n"
+        "  h.t = bx.c\n"
         "end\n"
         "consume x\n"
     "class Reader[B] is Helper[B, B]\n"
@@ -2919,8 +2920,39 @@ TEST_F(VerifyTest, ConsumeVarFieldReadInIftypeInTraitDefaultMethod)
         "b.c = r.steal(b, consume b.c, h)";
 
   TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
-  DO(check_error_info(0, 23, 8, INFO_USES_FIELD("c"), 13, 10));
-  DO(check_nth_info(0, 1, "'b.c' is consumed here", 23, 18));
+  DO(check_error_info(0, 24, 8, INFO_USES_FIELD("c"), 14, 11));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 24, 18));
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldReadOnTypeParamInTraitDefaultMethod)
+{
+  // From issue #6977
+  const char* src =
+    "class Token\n"
+      "var v: U64\n"
+      "new iso create(v': U64) => v = v'\n"
+    "class Box\n"
+      "var c: Token iso\n"
+      "new ref create(t: Token iso) => c = consume t\n"
+    "class Holder\n"
+      "var t: (Token tag | None) = None\n"
+      "new ref create() => None\n"
+    "trait Helper[A1: Box #read]\n"
+      "fun steal(a: A1, x: Token iso, h: Holder ref): Token iso^ =>\n"
+        "h.t = a.c\n"
+        "consume x\n"
+    "class Reader[B: Box #read] is Helper[B]\n"
+      "new ref create() => None\n"
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "let b = Box(Token(42))\n"
+        "let r = Reader[Box ref]\n"
+        "let h = Holder\n"
+        "b.c = r.steal(b, consume b.c, h)";
+
+  TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
+  DO(check_error_info(0, 21, 8, INFO_USES_FIELD("c"), 12, 8));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 21, 18));
 }
 
 TEST_F(VerifyTest,
@@ -2942,7 +2974,8 @@ TEST_F(VerifyTest,
     "trait Helper[A1, A2]\n"
       "fun steal(a: A1, x: Token iso, h: Holder ref): Token iso^ =>\n"
         "iftype A1 <: Box ref then\n"
-        "  h.t = a.c\n"
+        "  let bx: Box ref = a\n"
+        "  h.t = bx.c\n"
         "end\n"
         "consume x\n"
     "class Reader[B] is Helper[(B | None), B]\n"
@@ -2960,7 +2993,7 @@ TEST_F(VerifyTest,
 TEST_F(VerifyTest, ConsumeVarFieldReadInNestedIftypeInTraitDefaultMethod)
 {
   // From issue #6977
-  // The receiver's narrowed constraint is another narrowed type parameter.
+  // The narrowed constraint of a2 is another narrowed type parameter.
   const char* src =
     "class Token\n"
       "var v: U64\n"
@@ -2975,7 +3008,8 @@ TEST_F(VerifyTest, ConsumeVarFieldReadInNestedIftypeInTraitDefaultMethod)
       "fun steal(a2: A2, x: Token iso, h: Holder ref): Token iso^ =>\n"
         "iftype A1 <: Box ref then\n"
         "  iftype A2 <: A1 then\n"
-        "    h.t = a2.c\n"
+        "    let bx: Box ref = a2\n"
+        "    h.t = bx.c\n"
         "  end\n"
         "end\n"
         "consume x\n"
@@ -2989,17 +3023,16 @@ TEST_F(VerifyTest, ConsumeVarFieldReadInNestedIftypeInTraitDefaultMethod)
         "b.c = r.steal(b, consume b.c, h)";
 
   TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
-  DO(check_error_info(0, 25, 8, INFO_USES_FIELD("c"), 14, 13));
-  DO(check_nth_info(0, 1, "'b.c' is consumed here", 25, 18));
+  DO(check_error_info(0, 26, 8, INFO_USES_FIELD("c"), 15, 13));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 26, 18));
 }
 
 TEST_F(VerifyTest,
   ConsumeVarFieldReadInIftypeInTraitDefaultMethodConstrainedParam)
 {
   // From issue #6977
-  // The receiver's type is the intersection of B and Box ref, and B's
-  // constraint is Other ref. Matching only the first member of the
-  // intersection finds Other, not Box, and misses the consumed field.
+  // The type of a is the intersection of B and Box ref, and B's
+  // constraint is Other ref.
   const char* src =
     "class Token\n"
       "var v: U64\n"
@@ -3014,7 +3047,8 @@ TEST_F(VerifyTest,
     "trait Helper[A1, A2]\n"
       "fun steal(a: A1, x: Token iso, h: Holder ref): Token iso^ =>\n"
         "iftype A1 <: Box ref then\n"
-        "  h.t = a.c\n"
+        "  let bx: Box ref = a\n"
+        "  h.t = bx.c\n"
         "end\n"
         "consume x\n"
     "class Reader[B: Other ref] is Helper[B, B]\n"
@@ -3027,8 +3061,8 @@ TEST_F(VerifyTest,
         "b.c = r.steal(b, consume b.c, h)";
 
   TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
-  DO(check_error_info(0, 24, 8, INFO_USES_FIELD("c"), 14, 10));
-  DO(check_nth_info(0, 1, "'b.c' is consumed here", 24, 18));
+  DO(check_error_info(0, 25, 8, INFO_USES_FIELD("c"), 15, 11));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 25, 18));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldEmbedSubfieldReassignSameExpression)
@@ -11557,7 +11591,7 @@ TEST_F(VerifyTest, MethodGroupGuardsThatOnlyDifferForRefThis)
 
   for(auto& g : guards)
   {
-    std::string sig = "  fun box f[A: Any tag, I: Any iso](): U8";
+    std::string sig = "  fun box f[A: Any tag, I: Con iso](): U8";
     std::string methods = sig + "\n" +
       sig + " iftype A <: Cell[" + g[0] + "] tag\n" +
       sig + " iftype A <: Cell[" + g[1] + "] tag\n";
@@ -13481,7 +13515,7 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowLhsRefShadowed)
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: Foo iso^\n"
 
-    "trait T2[A: Any ref, B] is T1[View[A, B]]\n"
+    "trait T2[A: Con ref, B] is T1[View[A, B]]\n"
     "  fun foo(): U32 iftype B <: Any iso^\n";
 
   const char* errs[] = {
@@ -13775,12 +13809,12 @@ TEST_F(VerifyTest, ConsumeVarFieldArrowUnionReceiver)
     "  var c: C\n"
     "  new create(env: Env) =>\n"
     "    c = C\n"
-    "    dostuff[Main ref](this)\n"
+    "    dostuff[O ref](this)\n"
     "  fun box do2() => c\n"
     "  fun box do1(z: C iso): C iso^ =>\n"
     "    do2()\n"
     "    consume z\n"
-    "  fun ref dostuff[A: Any #read](u: A->(O | Main ref)) =>\n"
+    "  fun ref dostuff[A: Con #read](u: A->(O | Main ref)) =>\n"
     "    c = u.do1(consume c)";
 
   TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
@@ -44400,11 +44434,31 @@ TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedForTheCall)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultRejected)
+TEST_F(VerifyTest, FieldReadInIftypeOfDefaultRejected)
 {
-  // With `C` for `B`, each default reads the consumed field. In the default as
-  // it is written, the object is a `C`. In the copy, its type is `B`, which has
-  // an interface as its constraint, or no constraint.
+  // The iftype narrows A to one class, but A isn't always one concrete type.
+  const char* src =
+    "class iso K\n"
+    "primitive Make\n"
+    "  fun apply[A](): A => apply[A]()\n"
+    "primitive D\n"
+    "  fun read[A](y: USize = iftype A <: C ref then digestof Make[A]().a else"
+    " 0 end)\n"
+    "    : USize => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref f(): U8 => 0\n";
+
+  TEST_ERRORS_1(src,
+    "can't read a field through type parameter 'A', because it isn't always "
+    "one concrete type");
+}
+
+TEST_F(VerifyTest, FieldReadOnTypeParamOfCopiedDefaultRejected)
+{
+  // Each default reads the consumed field of an object whose type is a type
+  // parameter. In the copy, that is the caller's type parameter.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -44414,29 +44468,28 @@ TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultRejected)
     "interface HasF\n"
     "  fun ref f(): U8\n"
     "primitive D\n"
-    "  fun read[A](y: USize = iftype A <: C ref then digestof Make[A]().a else"
-    " 0 end)\n"
+    "  fun read[A: C #read](y: USize = digestof Make[A]().a)\n"
     "    : USize => y\n"
-    "  fun outer[A](z: USize = D.read[A]()): USize => z\n"
-    "  fun caller[B: HasF ref](): USize => D.read[B]()\n"
-    "trait T[A]\n"
+    "  fun outer[A: C #read](z: USize = D.read[A]()): USize => z\n"
+    "  fun caller[B: C ref](): USize => D.read[B]()\n"
+    "trait T[A: C #read]\n"
     "  fun f(): USize => D.read[A]()\n"
-    "class Taken[B: HasF ref] is T[B]\n"
+    "class Taken[B: C ref] is T[B]\n"
     "class C\n"
     "  var a: K iso\n"
     "  new create() => a = K\n"
     "  fun ref f(): U8 => 0\n"
-    "  fun ref direct[B: HasF ref]() =>\n"
+    "  fun ref direct[B: C ref]() =>\n"
     "    a = (Sink(consume a); D.read[B](); K)\n"
-    "  fun ref no_constraint[B]() =>\n"
+    "  fun ref read_constraint[B: C #read]() =>\n"
     "    a = (Sink(consume a); D.read[B](); K)\n"
-    "  fun ref second_default[B: HasF ref]() =>\n"
+    "  fun ref second_default[B: C ref]() =>\n"
     "    a = (Sink(consume a); D.outer[B](); K)\n"
-    "  fun ref partial_application[B: HasF ref]() =>\n"
+    "  fun ref partial_application[B: C ref]() =>\n"
     "    a = (Sink(consume a); let l = D~read[B](); l(); K)\n"
-    "  fun ref called_method[B: HasF ref]() =>\n"
+    "  fun ref called_method[B: C ref]() =>\n"
     "    a = (Sink(consume a); D.caller[B](); K)\n"
-    "  fun ref provided_method[B: HasF ref](d: Taken[B]) =>\n"
+    "  fun ref provided_method[B: C ref](d: Taken[B]) =>\n"
     "    a = (Sink(consume a); d.f(); K)";
 
   const char* errs[] = {
@@ -44448,23 +44501,23 @@ TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultRejected)
     CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 21, 33, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_error_info(0, 21, 33, INFO_USES_FIELD("a"), 9, 53));
   DO(check_nth_info(0, 1, "'a' is consumed here", 21, 15));
-  DO(check_error_info(1, 23, 33, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_error_info(1, 23, 33, INFO_USES_FIELD("a"), 9, 53));
   DO(check_nth_info(1, 1, "'a' is consumed here", 23, 15));
-  DO(check_error_info(2, 25, 34, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_error_info(2, 25, 34, INFO_USES_FIELD("a"), 9, 53));
   DO(check_nth_info(2, 1, "'a' is consumed here", 25, 15));
-  DO(check_error_info(3, 27, 49, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_error_info(3, 27, 49, INFO_USES_FIELD("a"), 9, 53));
   DO(check_nth_info(3, 1, "'a' is consumed here", 27, 15));
-  DO(check_error_info(4, 29, 35, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_error_info(4, 29, 35, INFO_USES_FIELD("a"), 9, 53));
   DO(check_nth_info(4, 1, "'a' is consumed here", 29, 15));
-  DO(check_error_info(5, 31, 28, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_error_info(5, 31, 28, INFO_USES_FIELD("a"), 9, 53));
   DO(check_nth_info(5, 1, "'a' is consumed here", 31, 15));
 }
 
-TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultCompiles)
+TEST_F(VerifyTest, FieldReadOnTypeParamOfCopiedDefaultCompiles)
 {
-  // As FieldReadInIftypeOfCopiedDefaultRejected, but the field is the one of
+  // As FieldReadOnTypeParamOfCopiedDefaultRejected, but the field is the one of
   // another class.
   const char* src =
     "class iso K\n"
@@ -44475,15 +44528,14 @@ TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultCompiles)
     "interface HasF\n"
     "  fun ref f(): U8\n"
     "primitive D\n"
-    "  fun read[A]\n"
-    "    (y: USize = iftype A <: Other ref then digestof Make[A]().a else 0"
-    " end)\n"
+    "  fun read[A: Other #read]\n"
+    "    (y: USize = digestof Make[A]().a)\n"
     "    : USize => y\n"
-    "  fun outer[A](z: USize = D.read[A]()): USize => z\n"
-    "  fun caller[B: HasF ref](): USize => D.read[B]()\n"
-    "trait T[A]\n"
+    "  fun outer[A: Other #read](z: USize = D.read[A]()): USize => z\n"
+    "  fun caller[B: Other ref](): USize => D.read[B]()\n"
+    "trait T[A: Other #read]\n"
     "  fun f(): USize => D.read[A]()\n"
-    "class Taken[B: HasF ref] is T[B]\n"
+    "class Taken[B: Other ref] is T[B]\n"
     "class Other\n"
     "  var a: K iso\n"
     "  new create() => a = K\n"
@@ -44492,17 +44544,17 @@ TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultCompiles)
     "  var a: K iso\n"
     "  new create() => a = K\n"
     "  fun ref f(): U8 => 0\n"
-    "  fun ref direct[B: HasF ref]() =>\n"
+    "  fun ref direct[B: Other ref]() =>\n"
     "    a = (Sink(consume a); D.read[B](); K)\n"
-    "  fun ref no_constraint[B]() =>\n"
+    "  fun ref read_constraint[B: Other #read]() =>\n"
     "    a = (Sink(consume a); D.read[B](); K)\n"
-    "  fun ref second_default[B: HasF ref]() =>\n"
+    "  fun ref second_default[B: Other ref]() =>\n"
     "    a = (Sink(consume a); D.outer[B](); K)\n"
-    "  fun ref partial_application[B: HasF ref]() =>\n"
+    "  fun ref partial_application[B: Other ref]() =>\n"
     "    a = (Sink(consume a); let l = D~read[B](); l(); K)\n"
-    "  fun ref called_method[B: HasF ref]() =>\n"
+    "  fun ref called_method[B: Other ref]() =>\n"
     "    a = (Sink(consume a); D.caller[B](); K)\n"
-    "  fun ref provided_method[B: HasF ref](d: Taken[B]) =>\n"
+    "  fun ref provided_method[B: Other ref](d: Taken[B]) =>\n"
     "    a = (Sink(consume a); d.f(); K)";
 
   TEST_COMPILE(src);
@@ -44510,60 +44562,45 @@ TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultCompiles)
 
 TEST_F(VerifyTest, FieldReadOnTypeParamInProvidedMethodRejected)
 {
-  // With `C` for `B`, each method reads the consumed field. In the classes that
-  // take the methods, `B` stands for both type parameters of `T`. Then the type
-  // of an object behind a viewpoint or an alias loses what the iftype narrowed
-  // it to. It's `B`, which has an interface or a trait as its constraint.
+  // With `C` for `B`, each method reads the consumed field of an object whose
+  // type is a type parameter behind a viewpoint or an alias.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
     "  fun apply(k: K iso) => None\n"
     "primitive Make\n"
     "  fun apply[A](): A => apply[A]()\n"
-    "interface HasF\n"
-    "  fun ref f(): U8\n"
-    "trait TraitF\n"
-    "  fun ref f(): U8\n"
     "type Same[A] is A\n"
-    "trait T[A, A2]\n"
+    "trait T[A: C #read]\n"
     "  fun box viewpoint(x: this->A): USize =>\n"
-    "    iftype (A, A2) <: (C ref, C ref) then digestof x.a else 0 end\n"
+    "    digestof x.a\n"
     "  fun box alias(x: Same[A]): USize =>\n"
-    "    iftype (A, A2) <: (C ref, C ref) then digestof x.a else 0 end\n"
-    "  fun box default\n"
-    "    (y: USize = iftype (A, A2) <: (C ref, C ref)\n"
-    "      then digestof Make[box->A]().a else 0 end)\n"
-    "    : USize => y\n"
-    "class ByInterface[B: HasF ref] is T[B, B]\n"
-    "class ByTrait[B: TraitF ref] is T[B, B]\n"
-    "class C is TraitF\n"
+    "    digestof x.a\n"
+    "  fun box default(y: USize = digestof Make[box->A]().a): USize => y\n"
+    "class ByClass[B: C ref] is T[B]\n"
+    "class C\n"
     "  var a: K iso\n"
     "  new create() => a = K\n"
     "  fun ref f(): U8 => 0\n"
-    "  fun ref viewpoint[B: HasF ref](d: ByInterface[B], x: B) =>\n"
+    "  fun ref viewpoint[B: C ref](d: ByClass[B], x: B) =>\n"
     "    a = (Sink(consume a); d.viewpoint(x); K)\n"
-    "  fun ref alias[B: HasF ref](d: ByInterface[B], x: B) =>\n"
+    "  fun ref alias[B: C ref](d: ByClass[B], x: B) =>\n"
     "    a = (Sink(consume a); d.alias(x); K)\n"
-    "  fun ref default[B: HasF ref](d: ByInterface[B]) =>\n"
-    "    a = (Sink(consume a); d.default(); K)\n"
-    "  fun ref trait_constraint[B: TraitF ref](d: ByTrait[B], x: B) =>\n"
-    "    a = (Sink(consume a); d.viewpoint(x); K)";
+    "  fun ref default[B: C ref](d: ByClass[B]) =>\n"
+    "    a = (Sink(consume a); d.default(); K)";
 
   const char* errs[] = {
     CANT_CALL("viewpoint", "a"),
     CANT_CALL("alias", "a"),
     CANT_CALL("default", "a"),
-    CANT_CALL("viewpoint", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 27, 28, INFO_USES_FIELD("a"), 13, 53));
-  DO(check_nth_info(0, 1, "'a' is consumed here", 27, 15));
-  DO(check_error_info(1, 29, 28, INFO_USES_FIELD("a"), 15, 53));
-  DO(check_nth_info(1, 1, "'a' is consumed here", 29, 15));
-  DO(check_error_info(2, 31, 28, INFO_USES_FIELD("a"), 18, 35));
-  DO(check_nth_info(2, 1, "'a' is consumed here", 31, 15));
-  DO(check_error_info(3, 33, 28, INFO_USES_FIELD("a"), 13, 53));
-  DO(check_nth_info(3, 1, "'a' is consumed here", 33, 15));
+  DO(check_error_info(0, 19, 28, INFO_USES_FIELD("a"), 9, 15));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 19, 15));
+  DO(check_error_info(1, 21, 28, INFO_USES_FIELD("a"), 11, 15));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 21, 15));
+  DO(check_error_info(2, 23, 28, INFO_USES_FIELD("a"), 12, 53));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 23, 15));
 }
 
 TEST_F(VerifyTest, FieldReadOnInterfaceInBranchThatCannotRunCompiles)
@@ -44581,7 +44618,12 @@ TEST_F(VerifyTest, FieldReadOnInterfaceInBranchThatCannotRunCompiles)
     "  fun ref f(): U8\n"
     "trait T[A, X]\n"
     "  fun box f(x: this->A): USize =>\n"
-    "    iftype (A, X) <: (C ref, String val) then digestof x.a else 0 end\n"
+    "    iftype (A, X) <: (C ref, String val) then\n"
+    "      let c: C box = x\n"
+    "      digestof c.a\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
     "class Taken[B] is T[HasF, B]\n"
     "class C\n"
     "  var a: K iso\n"
@@ -46538,7 +46580,7 @@ TEST_F(VerifyTest, BareLambdaInIftypePointerNoneWhileConsumed)
     "use @cb_ptr[None](p: Pointer[None] tag)\n"
     "use @cb_alias[None](p: VoidPtr)\n"
     "type VoidPtr is Pointer[None] tag\n"
-    "type ViewVoidPtr[T: Any #read] is T->Pointer[None] ref\n"
+    "type ViewVoidPtr[T: Con #read] is T->Pointer[None] ref\n"
     "struct S\n"
     "  var x: U8 = 0\n"
     "primitive Disp\n"
@@ -46588,8 +46630,8 @@ TEST_F(VerifyTest, BareLambdaInIftypePointerNoneWhileConsumed)
     "    None\n"
     "class C\n"
     "  var a: K iso = K\n"
-    "  fun ref run[Y: Any #any, Z: Any #read](cond: Bool, cond2: Bool,\n"
-    "    vp: Y->Pointer[None] ref, avp: ViewVoidPtr[Z])\n"
+    "  fun ref run[Y: Any #any, W: Con #read, Z: Con #read](\n"
+    "    cond: Bool, cond2: Bool, vp: W->Pointer[None] ref, avp: ViewVoidPtr[Z])\n"
     "  =>\n"
     "    let f = @{(c: C) => c.a}\n"
     "    ";

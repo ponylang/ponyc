@@ -316,7 +316,7 @@ actor TypeApiActor
   be behave() => None
   fun tag look() => None
 
-class TypeApiViews[A: Any #read, B: Any #any, C: TypeApiTarget ref]
+class TypeApiViews[A: String #read, C: TypeApiTarget ref]
   let field: TypeApiTarget ref = TypeApiTarget
   let generic: C
 
@@ -329,7 +329,7 @@ class TypeApiViews[A: Any #read, B: Any #any, C: TypeApiTarget ref]
   fun chained(viewed: this->A->TypeApiTarget ref) =>
     viewed.look()
 
-  fun through_tag(viewed: B->TypeApiTarget ref) =>
+  fun as_tag(viewed: A->TypeApiTarget iso) =>
     viewed
 
   fun box in_box_method() =>
@@ -341,12 +341,12 @@ class TypeApiViews[A: Any #read, B: Any #any, C: TypeApiTarget ref]
   fun union(viewed: A->(TypeApiTarget ref | TypeApiOther ref)) =>
     viewed.look()
 
-  fun union_through_tag(
-    viewed: (B->TypeApiTarget ref | TypeApiOther ref))
+  fun union_with_tag(
+    viewed: (A->TypeApiTarget iso | TypeApiOther ref))
   =>
     viewed
 
-  fun actor_through_tag(viewed: B->TypeApiActor ref) =>
+  fun actor_as_tag(viewed: A->TypeApiActor iso) =>
     viewed.behave()
 
   fun union_with_generic(viewed: (C | TypeApiOther ref)) =>

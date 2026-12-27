@@ -148,7 +148,7 @@ class CompileSession
     """
     The capability that a value of the given type has when you call a method on
     it. For a viewpoint, that is the capability that you get through it: `box`
-    for `this->Foo ref`, or for `A->Foo ref` with `A: Any #read`.
+    for `this->Foo ref`, or for `A->Foo ref` with `A: String #read`.
 
     The result is for the type as you give it. For `Foo iso!`, it's `tag`. For
     `Foo iso`, it's `iso`, although a method call on a variable with that type

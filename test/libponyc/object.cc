@@ -328,7 +328,7 @@ TEST_F(ObjectTest, ObjectProvidesAliasNonTraitRejectedWithoutCrash)
     "trait T\n"
     "type View[A] is A->T\n"
     "primitive P\n"
-    "  fun f[A]() => object is View[A] end\n",
+    "  fun f[A: Con #read]() => object is View[A] end\n",
 
     "trait T\n"
     "type U is (T | None)\n"

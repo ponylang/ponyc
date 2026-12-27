@@ -3175,12 +3175,14 @@ void unname_enclosing_this(ast_t* ast, ast_t* param)
 ast_t* make_enclosing_this_param(pass_opt_t* opt, ast_t* from,
   const char* name, const char* nice_name)
 {
-  // #read is every capability that the receiver of a fun box can have. No
-  // capability stands for only val and box, so a primitive's gets a flag.
+  // A viewpoint through this parameter needs a class in its constraint, and any
+  // class works. #read is every capability that the receiver of a fun box can
+  // have. No capability stands for only val and box, so a primitive's gets a
+  // flag.
   BUILD(param, from,
     NODE(TK_TYPEPARAM,
       NICE_ID(name, nice_name)
-      TREE(type_builtin(opt, from, "Any"))
+      TREE(type_builtin(opt, from, "String"))
       NONE));
 
   ast_setid(ast_childidx(ast_childidx(param, 1), 3), TK_CAP_READ);
@@ -3240,7 +3242,7 @@ static ast_t* bind_enclosing_this(pass_opt_t* opt, ast_t* def, ast_t* t_params,
       NODE(TK_THISTYPE)
       NODE(TK_NOMINAL,
         NONE
-        ID("Any")
+        ID("String")
         NONE
         NODE(TK_REF)
         NONE)));

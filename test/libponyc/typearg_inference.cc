@@ -1805,7 +1805,7 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_ConstraintNamesOwnViewpoint)
     "  fun has(): U8 => 0\n"
     "primitive Bar\n"
     "  fun foo[P: Has[B] = Any val, Q: Got = Any val, A: Any val = U8,\n"
-    "    B: Any val = B->A](p: P, q: Q)\n"
+    "    B: Con val = B->A](p: P, q: Q)\n"
     "  =>\n"
     "    None\n"
 
@@ -1823,7 +1823,7 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_ConstraintNamesOwnViewpoint)
     "  fun has(): U8 => 0\n"
     "primitive Bar\n"
     "  fun foo[P: Has[B] = Any val, Q: Got = Any val, A: Any val = U8,\n"
-    "    B: Any val = B->A](p: P, q: Q)\n"
+    "    B: Con val = B->A](p: P, q: Q)\n"
     "  =>\n"
     "    None\n"
 
@@ -6622,19 +6622,19 @@ TEST_F(TypeArgInferenceTest, SameTypeWrittenDifferentlyMerges)
     {"", "{[X: Any val](X): X} val", "{[Y: Any val](Y): Y} val"},
     {"", "{[X: Any val, Y: Any val]((Id[X], Y))} val",
       "{[X: Any val, Y: Any val]((X, Y))} val"},
-    {"[S: Any #read]", "{[X: Any #read](X, S): S->X} val",
+    {"[S: Con #read]", "{[X: Any #read](X, S): S->X} val",
       "{[X: Any #read](X, S): S->X} val"},
     {"", "Rec[U8]", "Rec[Id[U8]]"},
     {"", "Id[Rec[U8]]", "Rec[U8]"},
 
     // The viewpoints don't make the two types different.
-    {"[S: Any val, T: Any val]", "S->T", "T"},
+    {"[S: Con val, T: Any val]", "S->T", "T"},
     {"[T: Any val]", "this->T", "T"},
     {"[T: Any #share]", "this->T", "T"},
-    {"[S: Any val, U: Any val, T: Any #read]", "S->T", "U->T"},
-    {"[S: Any val, T: Any val]", "(S->T | None)", "(None | T)"},
-    {"[S: Any val, T: Any val]", "(U8, S->T)", "(U8, T)"},
-    {"[S: Any val, T: Any val]", "Array[S->T] val", "Array[T] val"},
+    {"[S: Con val, U: Con val, T: Any #read]", "S->T", "U->T"},
+    {"[S: Con val, T: Any val]", "(S->T | None)", "(None | T)"},
+    {"[S: Con val, T: Any val]", "(U8, S->T)", "(U8, T)"},
+    {"[S: Con val, T: Any val]", "Array[S->T] val", "Array[T] val"},
 
     // The ! or the ^ doesn't change the type.
     {"[T: Any val]", "T!", "T"},
@@ -6647,12 +6647,12 @@ TEST_F(TypeArgInferenceTest, SameTypeWrittenDifferentlyMerges)
     {"[T: Any #any]", "box->T^", "box->T"},
     {"[T: Any #send]", "box->T!", "box->T"},
     {"[T: Any #any]", "(box->T! | None)", "(None | box->T)"},
-    {"[S: Any val, T: Any #any]", "S->T^", "S->T"},
-    {"[S: Any val]", "S->C iso^", "S->C iso"},
-    {"[S: Any #read]", "S->C trn!", "S->C box"},
+    {"[S: Con val, T: Any #any]", "S->T^", "S->T"},
+    {"[S: Con val]", "S->C iso^", "S->C iso"},
+    {"[S: Con #read]", "S->C trn!", "S->C box"},
 
     // The same for the type parameter of a lambda type.
-    {"[S: Any val]", "{[X: Any val](X): S->X} val", "{[X: Any val](X): X} val"},
+    {"[S: Con val]", "{[X: Any val](X): S->X} val", "{[X: Any val](X): X} val"},
     {"", "{[X: Any val](X): X!} val", "{[X: Any val](X): X} val"},
     {"", "{[X: Any val](X!)} val", "{[Y: Any val](Y)} val"}
   };
@@ -7005,15 +7005,15 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
     "  fun f_contra_other[T: (U8 | String), A: Any val = T,\n"
     "    X: Any val = (A | (U16, U16))](\n"
     "    t: Array[T], d: ContraBox[A], x: (X, U8), y: X): X => y\n"
-    "  fun f_view_uif[T: (Any ref | Any val), A: Any #any = T,\n"
+    "  fun f_view_uif[T: String #read, A: String #read = T,\n"
     "    X: Any #any = (A->Real[U8] ref | Bool)](\n"
     "    t: Array[T], d: ContraBox[A], x: X, y: X): X => x\n"
-    "  fun f_view_uif_ok[T: (Any box | Any val),\n"
+    "  fun f_view_uif_ok[T: String #read,\n"
     "    X: Any #any = (T->Real[U8] box | Bool)](d: T, x: X, y: X): X => x\n"
     "  fun f_tup_top[T: (U8 | String tag), X: Any val = Any val](\n"
     "    d: T, x: ((T, Bool) | X), y: X): Array[X]\n"
     "  => Array[X]\n"
-    "  fun f_view_mix[T: (Any ref | Any val), A: Any #any = T,\n"
+    "  fun f_view_mix[T: String #read, A: String #read = T,\n"
     "    X: Any #any = ((A->Real[U8] ref, Bool) | (U8, String))](\n"
     "    t: Array[T], d: ContraBox[A], x: X, y: X): X => x\n"
     "  fun test_kept[A: (U8 | U16 | String)](a: A) =>\n"
@@ -7494,10 +7494,10 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
     "          ((U16(0), U16(0)), 1)\n"
     "        end,\n"
     "        (U16(0), U16(0)))\n"
-    "  fun test_nondirect_concrete_uif_viewpoint[T: (Any ref | Any val)](\n"
-    "    cond: Bool, t: Array[T], d: CBox[(Any ref | Any val)])\n"
+    "  fun test_nondirect_concrete_uif_viewpoint[T: String #read](\n"
+    "    cond: Bool, t: Array[T], d: CBox[String box])\n"
     "  =>\n"
-    "    let r: (Real[U8] ref | Real[U8] val | Bool) =\n"
+    "    let r: (Real[U8] box | Bool) =\n"
     "      f_view_uif(t, d,\n"
     "        if cond then\n"
     "          iftype T <: Any val then 1 else true end\n"
@@ -7505,7 +7505,7 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
     "          true\n"
     "        end,\n"
     "        true)\n"
-    "  fun test_nondirect_concrete_uif_viewpoint_ok[T: (Any box | Any val)](\n"
+    "  fun test_nondirect_concrete_uif_viewpoint_ok[T: String #read](\n"
     "    cond: Bool, t: T)\n"
     "  =>\n"
     "    let r: (T->Real[U8] box | Bool) =\n"
@@ -7527,10 +7527,10 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
     "          \"hi\"\n"
     "        end,\n"
     "        \"hi\")\n"
-    "  fun test_nondirect_tuple_union_no_mix[T: (Any ref | Any val)](\n"
-    "    cond: Bool, t: Array[T], d: CBox[(Any ref | Any val)]) ?\n"
+    "  fun test_nondirect_tuple_union_no_mix[T: String #read](\n"
+    "    cond: Bool, t: Array[T], d: CBox[String box]) ?\n"
     "  =>\n"
-    "    let r1: (((Real[U8] ref | Real[U8] val), Bool) | (U8, String)) =\n"
+    "    let r1: ((Real[U8] box, Bool) | (U8, String)) =\n"
     "      f_view_mix(t, d,\n"
     "        if cond then\n"
     "          iftype T <: Any val then (1, true) else (U8(0), \"hi\") end\n"
@@ -7538,7 +7538,7 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
     "          (U8(0), \"hi\")\n"
     "        end,\n"
     "        (U8(0), \"hi\"))\n"
-    "    let r2: (((Real[U8] ref | Real[U8] val), Bool) | (U8, String)) =\n"
+    "    let r2: ((Real[U8] box, Bool) | (U8, String)) =\n"
     "      f_view_mix(t, d,\n"
     "        (iftype T <: Any val then 1 else error end, true),\n"
     "        (U8(0), \"hi\"))\n"
@@ -7624,12 +7624,12 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
     "      true, true, U8(0), Array[U8], CBox[(U8 | String)])\n"
     "    P.test_nondirect_typed_narrowed_leaving[String](\n"
     "      false, false, \"s\", Array[String], CBox[(U8 | String)])\n"
-    "    P.test_nondirect_concrete_uif_viewpoint[Any val](\n"
-    "      true, Array[Any val], CBox[(Any ref | Any val)])\n"
-    "    P.test_nondirect_concrete_uif_viewpoint[Any ref](\n"
-    "      false, Array[Any ref], CBox[(Any ref | Any val)])\n"
-    "    P.test_nondirect_concrete_uif_viewpoint_ok[Any val](true, U8(0))\n"
-    "    P.test_nondirect_concrete_uif_viewpoint_ok[Any box](false, U8(0))\n"
+    "    P.test_nondirect_concrete_uif_viewpoint[String val](\n"
+    "      true, Array[String val], CBox[String box])\n"
+    "    P.test_nondirect_concrete_uif_viewpoint[String ref](\n"
+    "      false, Array[String ref], CBox[String box])\n"
+    "    P.test_nondirect_concrete_uif_viewpoint_ok[String val](true, \"s\")\n"
+    "    P.test_nondirect_concrete_uif_viewpoint_ok[String box](false, \"s\")\n"
     "    P.test_nondirect_tuple_top_type[U8](true, U8(0))\n"
     "    P.test_nondirect_tuple_top_type[String tag](false, \"s\")\n"
     "    P.test_direct_and_nondirect[U8](\n"
@@ -7653,10 +7653,10 @@ TEST_F(TypeArgInferenceTest, DefaultTypeArgWithIftypeNumericLiteral)
     "      P.test_unify_unwriteable_sibling[None](true, None)?\n"
     "      P.test_bitop_vs_float_sibling[U64](U64(0))?\n"
     "      P.test_bitop_vs_float_sibling[F64](F64(0))?\n"
-    "      P.test_nondirect_tuple_union_no_mix[Any val](\n"
-    "        true, Array[Any val], CBox[(Any ref | Any val)])?\n"
-    "      P.test_nondirect_tuple_union_no_mix[Any ref](\n"
-    "        false, Array[Any ref], CBox[(Any ref | Any val)])?\n"
+    "      P.test_nondirect_tuple_union_no_mix[String val](\n"
+    "        true, Array[String val], CBox[String box])?\n"
+    "      P.test_nondirect_tuple_union_no_mix[String ref](\n"
+    "        false, Array[String ref], CBox[String box])?\n"
     "      P.test_unify_failure_no_branch_mutation[U8](U8(0))?\n"
     "      P.test_unify_failure_no_branch_mutation[U16](U16(0))?\n"
     "      P.test_unify_failure_no_branch_mutation[U32](U32(0))?\n"

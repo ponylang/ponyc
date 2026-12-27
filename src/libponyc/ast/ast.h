@@ -125,11 +125,11 @@ enum
   // doesn't write this type argument, and the type is the type parameter's
   // default. A copy of the type keeps the flag, so read it only there.
   AST_FLAG_DEFAULT_TYPEARG = AST_FLAG_MAY_BREAK,
-  // On TK_ARROW only: the flatten pass accepts this arrow's left side when it
-  // is a TK_ARROW, a TK_NOMINAL, or an alias that stands for either, which a
-  // program can't write there. Set it only through ast_arrow_mark_provenance,
-  // which says when that is allowed, and call that after replacing an arrow's
-  // left side. ast_dup and ast_from_arrow copy it.
+  // On TK_ARROW only: the compiler made this arrow's left side, or the arrow is
+  // a copy of a written one that the flatten pass checks. The flatten pass
+  // doesn't apply the rules for a written left side to it. Set it only through
+  // ast_arrow_mark_provenance, which says when that is allowed, and call that
+  // after replacing an arrow's left side. ast_dup and ast_from_arrow copy it.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_FFI_BRANCHES.
   AST_FLAG_ARROW_BUILT = 0x1000000,
   // On TK_IFTYPE_SET only (disjoint from types): an argument of an FFI call, or
@@ -256,19 +256,19 @@ void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx);
 
 /**
  * Set AST_FLAG_ARROW_BUILT on `arrow` if its left side is a TK_ARROW, a
- * TK_NOMINAL or a TK_TYPEALIASREF. The flatten pass then accepts a class type
- * or a viewpoint there, written directly or through an alias. Call it only
- * when the compiler made the left side, or when the arrow is a copy of a
- * written one whose original the flatten pass checks. An arrow that already
- * has the flag is not written to.
+ * TK_NOMINAL, a TK_TYPEALIASREF, a TK_TYPEPARAMREF or a TK_TAG. The flatten
+ * pass then accepts a left side that a program can't write: a tag, a class
+ * type, a viewpoint, or any type parameter. Call it only when the compiler made
+ * the left side, or when the arrow is a copy of a written one whose original
+ * the flatten pass checks. An arrow that already has the flag is not written
+ * to.
  */
 void ast_arrow_mark_provenance(ast_t* arrow);
 
 /**
- * Whether the left side of `arrow` is a TK_ARROW, a TK_NOMINAL or a
- * TK_TYPEALIASREF that the compiler didn't build: the arrow has no
- * AST_FLAG_ARROW_BUILT. The flatten pass rejects such a left side, except an
- * alias that stands for a type parameter.
+ * Whether the left side of `arrow` is one of the types that
+ * ast_arrow_mark_provenance marks and the arrow has no AST_FLAG_ARROW_BUILT.
+ * Then the program wrote it, and the flatten pass checks it.
  */
 bool ast_arrow_has_unbuilt_left(ast_t* arrow);
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab);

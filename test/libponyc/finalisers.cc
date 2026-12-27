@@ -2275,7 +2275,7 @@ TEST_F(FinalisersTest, BareLambdaInIftypePointerNoneInFinal)
     "use @cb_ptr[None](p: Pointer[None] tag)\n"
     "type ViewVoidPtr[T: Any #read] is T->Pointer[None] ref\n"
     "actor A\n"
-    "actor G[X: Any #read]\n"
+    "actor G[X: Con #read]\n"
     "  let vp: ViewVoidPtr[X] = recover Pointer[None] end\n"
     "  let cond: Bool = false\n"
     "  new create() => None\n"

@@ -9,6 +9,14 @@ PONY_EXTERN_C_BEGIN
 
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast);
 
+/**
+ * Check that the type arguments of `ref`, a TK_TYPEALIASREF, can be viewpoints
+ * wherever the alias has them on the left side of one: in its body, in its
+ * constraints, and in the defaults that `ref` uses. Report an error and return
+ * false if one can't.
+ */
+bool check_alias_viewpoints(pass_opt_t* opt, ast_t* ref);
+
 ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options);
 
 ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options);

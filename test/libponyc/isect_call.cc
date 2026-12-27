@@ -1132,6 +1132,7 @@ TEST_F(IsectCallTest, TypeArgumentNeedsThisOfATypeParameter)
     "  fun box h[A: None](a: A): (U8 | String)\n"
     "  fun box one() => None\n"
     "interface View[B: Any #read]\n"
+    "  new tag create()\n"
     "  fun box g[A: (Pair[this->B] box | None)](): (U8 | None)\n"
     "  fun box h[A: (Pair[this->B] box | None)](a: A): (U8 | None)\n"
     "  fun box two() => None\n"
@@ -1144,7 +1145,6 @@ TEST_F(IsectCallTest, TypeArgumentNeedsThisOfATypeParameter)
   {
     std::string("X: (") + first + ")",
     std::string("X: (") + second + ")",
-    std::string("X: ((") + first + ") | (" + second + "))",
     std::string("Y: (") + first + "), X: Y"
   };
 

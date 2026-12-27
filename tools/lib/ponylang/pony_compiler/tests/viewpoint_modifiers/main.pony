@@ -1,9 +1,9 @@
-trait Viewer[V: Any #any]
+trait Viewer[V: Item trn]
   fun plain(): V ? => error
   fun alias(): V! ? => error
   fun ephemeral(): V^ ? => error
 
-class Holder[A: Any trn, B: Any trn] is Viewer[A->B]
+class Holder[A: Item trn, B: Item trn] is Viewer[A->B]
   fun right(): A->B^ ? => error
   fun not_viewpoint(): A^ ? => error
 

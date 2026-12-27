@@ -171,7 +171,7 @@ TEST_F(FinalThisTest, ReadsAPrimitiveThroughAViewpoint)
 {
   const char* src =
     "primitive P\n"
-    "class C[T: Any #read]\n"
+    "class C[T: Con #read]\n"
     "  let _p: T->P box\n"
     "  new create(p: P) => _p = p\n"
     "  fun _final() =>\n"

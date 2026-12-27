@@ -652,6 +652,39 @@ void add_maybe_consumed_notes(pass_opt_t* opt, errorframe_t* frame,
   errorframe_append(frame, &notes);
 }
 
+// The definition of the type parameter that `type`, the type of a receiver,
+// stands for, if it isn't constructable. Otherwise NULL.
+static ast_t* open_receiver_param(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      return is_constructable(def) ? NULL : def;
+    }
+
+    case TK_ARROW:
+      return open_receiver_param(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* def = open_receiver_param(unfolded);
+      ast_free_unattached(unfolded);
+      return def;
+    }
+
+    default: {}
+  }
+
+  return NULL;
+}
+
 bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
 {
   AST_GET_CHILDREN(ast, left, right);
@@ -667,6 +700,18 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
   {
     ast_error(opt->check.errors, ast, "can't read a field through %s",
       ast_print_type(l_type, opt->strtab));
+    return false;
+  }
+
+  // The receiver's type is the viewpoint that the field is read through.
+  ast_t* open = open_receiver_param(l_type);
+
+  if(open != NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "can't read a field through type parameter '%s', because it isn't always "
+      "one concrete type", ast_name(ast_child(open)));
+    explain_not_constructable(open, opt);
     return false;
   }
 
@@ -3355,8 +3400,10 @@ bool expr_nominal(pass_opt_t* opt, ast_t** astp)
     case TK_TYPEALIASREF:
       // Constraint checking is handled by names_typealias(expr=true) for
       // the direct-call paths (expr_typeref, expr_this), and by pass_expr
-      // for nodes created during the names pass. Keep the alias in place.
-      return check_isect_types(opt, ast);
+      // for nodes created during the names pass. Keep the alias in place. The
+      // flatten pass ran before this reference existed, so check its viewpoints
+      // here.
+      return check_alias_viewpoints(opt, ast) && check_isect_types(opt, ast);
 
     case TK_NOMINAL:
       break;

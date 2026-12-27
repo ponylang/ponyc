@@ -1539,9 +1539,9 @@ class \nodoc\ iso _TypeAPIViewpointPositionTest is UnitTest
       [ as (USize, USize, String, String, String):
         (327, 5, "A #read->TypeApiTarget ref", "look", "change")
         (330, 5, "this->A #read->TypeApiTarget ref", "look", "change")
-        // `B` can be a `tag`, so you can't read through it.
-        (333, 5, "B #any->TypeApiTarget ref", "", "change look")
-        (350, 5, "B #any->TypeApiActor ref", "behave", "look")
+        // Through a `box`, an `iso` is a `tag`.
+        (333, 5, "A #read->TypeApiTarget iso", "", "change look")
+        (350, 5, "A #read->TypeApiActor iso", "behave look", "")
         (336, 5, "this->TypeApiTarget ref", "look", "change")
         (360, 5, "this->TypeApiTarget ref", "look", "change")
         // In a `fun ref`, the field has no viewpoint.
@@ -1553,7 +1553,7 @@ class \nodoc\ iso _TypeAPIViewpointPositionTest is UnitTest
         , "" )
         ( 347
         , 5
-        , "(B #any->TypeApiTarget ref | TypeApiOther ref)"
+        , "(A #read->TypeApiTarget iso | TypeApiOther ref)"
         , ""
         , "" )
         // The type parameter has another constraint in the `iftype`.
@@ -1580,7 +1580,7 @@ class \nodoc\ iso _TypeAPIViewpointPositionTest is UnitTest
     // Why you can't call a method
     for (line, name', reason) in
       [ as (USize, String, String):
-        (333, "look", "the left side of the viewpoint can be a tag")
+        (333, "look", "tag is not a subtype of box")
         (336, "change", "box is not a subtype of ref") ].values()
     do
       match \exhaustive\ TypeAPIQuery.from_position(session, file, line, 5)

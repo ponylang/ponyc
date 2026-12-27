@@ -264,6 +264,7 @@ primitive ConcreteTypeArgument
     x.h[Make val]()
 
 interface ViewNarrow
+  new create()
   fun box f(): (U8 | None)
   fun box one() => None
 
@@ -271,7 +272,7 @@ interface ViewWide
   fun box f(): (this->String ref | U8)
   fun box two() => None
 
-interface ViewOther[X: Any #read]
+interface ViewOther[X: ViewNarrow #read]
   fun box f(): X->String ref
   fun box three() => None
 
@@ -285,8 +286,6 @@ class ViewD
   new create() => None
   fun box f(): String ref => String.>append("ViewD")
   fun box three() => None
-
-type Views is (ViewNarrow ref & ViewWide ref)
 
 primitive ViewOfTypeParameter
   // `this` in the method of X's constraint stands for X. With a `box` member,
@@ -612,11 +611,11 @@ actor Main
       ConcreteTypeArgument.nested(NumberC),
       ConcreteTypeArgument.nested(NumberD))
     _print(env, "view of type parameter",
-      _view(ViewOfTypeParameter[Views](ViewC)),
-      _view(ViewOfTypeParameter[Views](ViewD)))
+      _view(ViewOfTypeParameter[ViewC ref](ViewC)),
+      _view(ViewOfTypeParameter[ViewC ref](ViewD)))
     _print(env, "view of type parameter, swapped",
-      _view(ViewOfTypeParameter.swapped[Views](ViewC)),
-      _view(ViewOfTypeParameter.swapped[Views](ViewD)))
+      _view(ViewOfTypeParameter.swapped[ViewC ref](ViewC)),
+      _view(ViewOfTypeParameter.swapped[ViewC ref](ViewD)))
     _print(env, "value pattern", ValuePattern(1, EqC), ValuePattern(1, EqD))
     _print(env, "value pattern, other value", ValuePattern(2, EqC),
       ValuePattern(2, EqD))

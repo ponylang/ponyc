@@ -274,11 +274,11 @@ TEST_F(ViewpointWholeTypeTest, AliasOfViewNestedFieldReadRejected)
     "  var n: U64 = 0\n"
     "  fun ref inc() => n = n + 1\n"
     "type V[A] is iso->A\n"
-    "class Box2[T: Any trn, A: Counter ref]\n"
+    "class Box2[T: Con trn, A: Counter ref]\n"
     "  var g: T->V[A]!\n"
     "  new create(x: T->V[A]!) => g = x\n"
     "primitive P\n"
-    "  fun h[T: Any trn, A: Counter ref](b: Box2[T, A] iso) =>\n"
+    "  fun h[T: Con trn, A: Counter ref](b: Box2[T, A] iso) =>\n"
     "    (consume b).g.inc()";
 
   DO(expect_errors_at(src, {
@@ -453,7 +453,7 @@ TEST_F(ViewpointWholeTypeTest, ConsumeOwnedViewToBoxField)
     "class Boxed\n"
     "  var f: Any box = None\n"
     "primitive P\n"
-    "  fun store[A: Any trn, B: Any ref](i: Boxed trn, x: A->B) =>\n"
+    "  fun store[A: Con trn, B: Any ref](i: Boxed trn, x: A->B) =>\n"
     "    i.f = consume x";
 
   TEST_COMPILE(src);
@@ -1515,21 +1515,24 @@ TEST_F(ViewpointWholeTypeTest, NestedTargetBoundCoversEachCapability)
     "  fun ref trn_view(): A trn => t\n"
     "  fun ref iso_view(): A iso => i\n"
     "  fun ref box_view(): A box => b\n"
-    "interface TrnView[U: O #any]\n"
-    "  fun ref trn_view(): trn->U^->A ref\n"
-    "interface IsoView[U: O #any]\n"
-    "  fun ref iso_view(): iso->U^->A ref\n"
-    "interface BoxView[U: O #any]\n"
-    "  fun ref box_view(): box->U^->A ref\n"
+    "interface TrnViewOf[R: #any*]\n"
+    "  fun ref trn_view(): R\n"
+    "type TrnView[U: O #any] is TrnViewOf[trn->U^->A ref]\n"
+    "interface IsoViewOf[R: #any*]\n"
+    "  fun ref iso_view(): R\n"
+    "type IsoView[U: O #any] is IsoViewOf[iso->U^->A ref]\n"
+    "interface BoxViewOf[R: #any*]\n"
+    "  fun ref box_view(): R\n"
+    "type BoxView[U: O #any] is BoxViewOf[box->U^->A ref]\n"
     "primitive P\n"
     "  fun t[X: O #read](k: Keep ref): TrnView[trn->X] ref => k\n"
     "  fun i[X: O #read](k: Keep ref): IsoView[trn->X] ref => k\n"
     "  fun b[X: O #read](k: Keep ref): BoxView[trn->X] ref => k";
 
   DO(expect_errors_at(src, {
-    {17, "function body isn't the result type"},
-    {18, "function body isn't the result type"},
-    {19, "function body isn't the result type"}}));
+    {20, "function body isn't the result type"},
+    {21, "function body isn't the result type"},
+    {22, "function body isn't the result type"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, NestedOriginOfTargetThatCanBeATuple)
@@ -1560,32 +1563,27 @@ TEST_F(ViewpointWholeTypeTest, NestedOriginOfTargetThatCanBeATuple)
 
 TEST_F(ViewpointWholeTypeTest, NestedOriginWithRefRightSide)
 {
-  // Y->B is Z^->A ref when the right side of Y is a ref class, as in c. In a
-  // and b, Q can be a tuple, which adapts as val through Z^, so Y can be a val.
-  // In d and e, the ! makes Y a box, and an iso through a box is a tag. In f,
-  // the ^ makes Y a trn^.
+  // Y->B is Z^->A ref when the right side of Y is a ref class, as in a. In b
+  // and c, the ! makes Y a box, and an iso through a box is a tag. In d, the ^
+  // makes Y a trn^.
   const char* src =
     "class O\n"
     "class A\n"
     "type View[L: O #any*, R: Any #any*] is L->R\n"
-    "trait Src[Y: Any #any*, B: A #any*]\n"
-    "  fun ref get(): Y->B\n"
+    "trait SrcOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Src[Y: O #any*, B: A #any*] is SrcOf[Y->B]\n"
     "primitive P\n"
-    "  fun a[Z: O trn, Q: Any ref](s: Src[Z^->Q, A ref] ref): A trn =>\n"
+    "  fun a[Z: O trn, Q: O ref](s: Src[Z^->Q, A ref] ref): A trn^ => s.get()\n"
+    "  fun b[Z: O trn, Q: O ref](s: Src[View[Z, Q]!, A iso] ref): A iso =>\n"
     "    s.get()\n"
-    "  fun b[Z: O trn, Q: Any ref](s: Src[Z^->Q, A ref] ref): A val =>\n"
+    "  fun c[Z: O trn, Q: O ref](s: Src[View[Z, Q]!, A iso] ref): A tag =>\n"
     "    s.get()\n"
-    "  fun c[Z: O trn, Q: O ref](s: Src[Z^->Q, A ref] ref): A trn^ => s.get()\n"
-    "  fun d[Z: O trn, Q: O ref](s: Src[View[Z, Q]!, A iso] ref): A iso =>\n"
-    "    s.get()\n"
-    "  fun e[Z: O trn, Q: O ref](s: Src[View[Z, Q]!, A iso] ref): A tag =>\n"
-    "    s.get()\n"
-    "  fun f[Z: O trn, Q: O ref](s: Src[View[Z, Q]^, A box] ref): A val =>\n"
+    "  fun d[Z: O trn, Q: O ref](s: Src[View[Z, Q]^, A box] ref): A val =>\n"
     "    s.get()";
 
   DO(expect_errors_at(src, {
-    {8, "function body isn't the result type"},
-    {13, "function body isn't the result type"}}));
+    {10, "function body isn't the result type"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, NestedOriginOfEphemeralTarget)
@@ -1595,13 +1593,14 @@ TEST_F(ViewpointWholeTypeTest, NestedOriginOfEphemeralTarget)
   const char* src =
     "class O\n"
     "class A\n"
-    "interface Src[Y: O #any*]\n"
-    "  fun ref get(): trn->Y->A trn^\n"
+    "interface SrcOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Src[Y: O #any*] is SrcOf[trn->Y->A trn^]\n"
     "primitive P\n"
     "  fun a[Z: O trn, W: O #read](s: Src[Z^->W] ref): A val => s.get()\n"
     "  fun b[Z: O trn, W: O #read](s: Src[Z^->W] ref): A box => s.get()";
 
-  DO(expect_errors_at(src, {{6, "function body isn't the result type"}}));
+  DO(expect_errors_at(src, {{7, "function body isn't the result type"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, NestedOriginInsideWholeTypeStep)
@@ -1613,10 +1612,12 @@ TEST_F(ViewpointWholeTypeTest, NestedOriginInsideWholeTypeStep)
     "class O\n"
     "class A\n"
     "type View[L: O #any*, R: Any #any*] is L->R\n"
-    "interface Aliased[U: O #any*]\n"
-    "  fun ref get(): trn->View[U, A ref]!\n"
-    "interface Consumed[U: O #any*]\n"
-    "  fun ref get(): trn->View[U, A ref]^\n"
+    "interface AliasedOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Aliased[U: O #any*] is AliasedOf[trn->View[U, A ref]!]\n"
+    "interface ConsumedOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Consumed[U: O #any*] is ConsumedOf[trn->View[U, A ref]^]\n"
     "class KeepTrn\n"
     "  var a: A trn = A\n"
     "  fun ref get(): A trn => a\n"
@@ -1628,8 +1629,8 @@ TEST_F(ViewpointWholeTypeTest, NestedOriginInsideWholeTypeStep)
     "  fun c[X: O #read](k: New ref): Consumed[trn->X] ref => k";
 
   DO(expect_errors_at(src, {
-    {14, "function body isn't the result type"},
-    {15, "function body isn't the result type"}}));
+    {16, "function body isn't the result type"},
+    {17, "function body isn't the result type"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, NestedOriginThatCanBeATagRejected)
@@ -1639,16 +1640,17 @@ TEST_F(ViewpointWholeTypeTest, NestedOriginThatCanBeATagRejected)
   const char* src =
     "class O\n"
     "class A\n"
-    "trait Src[Y: O #any, B: A #any]\n"
-    "  fun box get(): Y->B\n"
+    "trait SrcOf[R: #any*]\n"
+    "  fun box get(): R\n"
+    "type Src[Y: O #any, B: A #any] is SrcOf[Y->B]\n"
     "primitive P\n"
     "  fun a[Z: O iso](s: Src[box->Z^, A box] box): A val => s.get()\n"
     "  fun b[X: O #read](s: Src[iso->X, A val] box): A val => s.get()\n"
     "  fun c[X: O ref](s: Src[iso->X, A val] box): A val => s.get()";
 
   DO(expect_errors_at(src, {
-    {6, "function body isn't the result type"},
-    {7, "function body isn't the result type"}}));
+    {7, "can't be a viewpoint, because it can be a tag"},
+    {8, "can't be a viewpoint, because it can be a tag"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, NestedOriginOfEphemeralIsoIsVal)
@@ -1659,8 +1661,9 @@ TEST_F(ViewpointWholeTypeTest, NestedOriginOfEphemeralIsoIsVal)
   const char* src =
     "class O\n"
     "class A\n"
-    "trait Src[Y: O #any*, B: A #any]\n"
-    "  fun box get(): Y->B\n"
+    "trait SrcOf[R: #any*]\n"
+    "  fun box get(): R\n"
+    "type Src[Y: O #any*, B: A #any] is SrcOf[Y->B]\n"
     "primitive P\n"
     "  fun a[T: O iso, U: O iso](s: Src[T^->U, A box] box): A val => s.get()\n"
     "  fun b[T: O iso, U: O box](s: Src[T^->U, A iso] box): A val => s.get()";
@@ -1679,14 +1682,18 @@ TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundCoversEachCapability)
     "class A\n"
     "class N\n"
     "  let f: A iso = A\n"
-    "trait Trn[U: O #any]\n"
-    "  fun ref get(): trn->U^->A ref\n"
-    "trait Iso[U: O #any]\n"
-    "  fun ref get(): iso->U^->A ref\n"
-    "trait Box[Y: O #any*]\n"
-    "  fun ref get(): box->Y->A iso\n"
-    "trait Deep[U: O #any, V: O #any]\n"
-    "  fun ref get(): trn->U^->V^->A ref\n"
+    "trait TrnOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Trn[U: O #any] is TrnOf[trn->U^->A ref]\n"
+    "trait IsoOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Iso[U: O #any] is IsoOf[iso->U^->A ref]\n"
+    "trait BoxOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Box[Y: O #any*] is BoxOf[box->Y->A iso]\n"
+    "trait DeepOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Deep[U: O #any, V: O #any] is DeepOf[trn->U^->V^->A ref]\n"
     "trait Views[Y: N #any*]\n"
     "  fun ref get(): Y\n"
     "primitive P\n"
@@ -1698,11 +1705,11 @@ TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundCoversEachCapability)
     "    s.get().f";
 
   DO(expect_errors_at(src, {
-    {16, "function body isn't the result type"},
-    {17, "function body isn't the result type"},
-    {18, "function body isn't the result type"},
-    {19, "function body isn't the result type"},
-    {21, "function body isn't the result type"}}));
+    {20, "function body isn't the result type"},
+    {21, "function body isn't the result type"},
+    {22, "function body isn't the result type"},
+    {23, "function body isn't the result type"},
+    {25, "function body isn't the result type"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundOfEachCapabilityValid)
@@ -1714,14 +1721,18 @@ TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundOfEachCapabilityValid)
     "class A\n"
     "class N\n"
     "  let f: A iso = A\n"
-    "trait Trn[U: O #any]\n"
-    "  fun ref get(): trn->U^->A ref\n"
-    "trait Iso[U: O #any]\n"
-    "  fun ref get(): iso->U^->A ref\n"
-    "trait Box[Y: O #any*]\n"
-    "  fun ref get(): box->Y->A iso\n"
-    "trait Deep[U: O #any, V: O #any]\n"
-    "  fun ref get(): trn->U^->V^->A ref\n"
+    "trait TrnOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Trn[U: O #any] is TrnOf[trn->U^->A ref]\n"
+    "trait IsoOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Iso[U: O #any] is IsoOf[iso->U^->A ref]\n"
+    "trait BoxOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Box[Y: O #any*] is BoxOf[box->Y->A iso]\n"
+    "trait DeepOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Deep[U: O #any, V: O #any] is DeepOf[trn->U^->V^->A ref]\n"
     "trait Views[Y: N #any*]\n"
     "  fun ref get(): Y\n"
     "primitive P\n"
@@ -1743,12 +1754,15 @@ TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundOfTypeParamWithSet)
   const char* src =
     "class O\n"
     "class A\n"
-    "interface Trn[U: O #any*, B: A #any]\n"
-    "  fun ref get(): trn->U->B\n"
-    "interface Iso[U: O #any*, B: A #any]\n"
-    "  fun ref get(): iso->U->B\n"
-    "interface Box[U: O #any*, B: A #any]\n"
-    "  fun ref get(): box->U->B\n"
+    "interface TrnOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Trn[U: O #any*, B: A #any] is TrnOf[trn->U->B]\n"
+    "interface IsoOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Iso[U: O #any*, B: A #any] is IsoOf[iso->U->B]\n"
+    "interface BoxOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Box[U: O #any*, B: A #any] is BoxOf[box->U->B]\n"
     "primitive P\n"
     "  fun a[Z: O trn, W: O #read, B: A #any](s: Trn[Z^->W, B] ref):\n"
     "    (val->B | None) => s.get()\n"
@@ -1762,9 +1776,9 @@ TEST_F(ViewpointWholeTypeTest, NestedLeftUpperBoundOfTypeParamWithSet)
     "    (box->B | None) => s.get()";
 
   DO(expect_errors_at(src, {
-    {11, "function body isn't the result type"},
-    {13, "function body isn't the result type"},
-    {15, "function body isn't the result type"}}));
+    {14, "function body isn't the result type"},
+    {16, "function body isn't the result type"},
+    {18, "function body isn't the result type"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, NestedLeftWithoutReadableJoinHasUpperBound)
@@ -1774,8 +1788,9 @@ TEST_F(ViewpointWholeTypeTest, NestedLeftWithoutReadableJoinHasUpperBound)
   const char* src =
     "class O\n"
     "class A\n"
-    "trait Src[Y: O #any*]\n"
-    "  fun box get(): Y->A val\n"
+    "trait SrcOf[R: #any*]\n"
+    "  fun box get(): R\n"
+    "type Src[Y: O #any*] is SrcOf[Y->A val]\n"
     "primitive P\n"
     "  fun a[Z: O trn, X: O #read](s: Src[iso->Z^->X] box): A val => s.get()";
 
@@ -1792,12 +1807,15 @@ TEST_F(ViewpointWholeTypeTest, NestedTargetLowerBoundOfEachCapabilityValid)
     "class Keep\n"
     "  fun ref get_trn(): A trn^ => A\n"
     "  fun ref get_iso(): A iso^ => A\n"
-    "interface Trn[U: O #any]\n"
-    "  fun ref get_trn(): trn->U^->A ref\n"
-    "interface Iso[U: O #any]\n"
-    "  fun ref get_iso(): iso->U^->A ref\n"
-    "interface Box[U: O #any]\n"
-    "  fun ref get_trn(): box->U^->A ref\n"
+    "interface TrnOf[R: #any*]\n"
+    "  fun ref get_trn(): R\n"
+    "type Trn[U: O #any] is TrnOf[trn->U^->A ref]\n"
+    "interface IsoOf[R: #any*]\n"
+    "  fun ref get_iso(): R\n"
+    "type Iso[U: O #any] is IsoOf[iso->U^->A ref]\n"
+    "interface BoxOf[R: #any*]\n"
+    "  fun ref get_trn(): R\n"
+    "type Box[U: O #any] is BoxOf[box->U^->A ref]\n"
     "primitive P\n"
     "  fun a[X: O #read](k: Keep ref): Trn[trn->X] ref => k\n"
     "  fun b[X: O #read](k: Keep ref): Iso[trn->X] ref => k\n"
@@ -1813,8 +1831,9 @@ TEST_F(ViewpointWholeTypeTest, NestedOriginOfTypeParamTargetHasLowerBound)
   const char* src =
     "class O\n"
     "class A\n"
-    "interface Src[Y: O #any*, B: A #any*]\n"
-    "  fun box get(): Y->B\n"
+    "interface SrcOf[R: #any*]\n"
+    "  fun box get(): R\n"
+    "type Src[Y: O #any*, B: A #any*] is SrcOf[Y->B]\n"
     "trait Iso[Z: O trn, R: O #read, W: A iso]\n"
     "  fun box get(): W^\n"
     "primitive P\n"
@@ -1837,8 +1856,9 @@ TEST_F(ViewpointWholeTypeTest, NestedViewpointsHaveLowerBoundFromListedCaps)
     "type Alias[X: #any*] is X!\n"
     "interface Get[R: #any*]\n"
     "  fun ref get(): R\n"
-    "interface Src[Y: O #any, B: A #any]\n"
-    "  fun ref get(): Y->B\n"
+    "interface SrcOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Src[Y: O #any, B: A #any] is SrcOf[Y->B]\n"
     "class Keep\n"
     "  fun ref get(): A iso^ => recover A end\n"
     "primitive P\n"
@@ -1867,10 +1887,12 @@ TEST_F(ViewpointWholeTypeTest, NestedViewpointInsideValHasClosestBound)
     "  new create(f': X!) => f = consume f'\n"
     "class K\n"
     "  fun ref get(): O val => O\n"
-    "interface Get[X: O #any*, Y: O iso]\n"
-    "  fun ref get(): val->X->Y^\n"
-    "interface Set[X: O #any*, Y: O iso]\n"
-    "  fun ref set(x: val->X->Y^)\n"
+    "interface GetOf[R: #any*]\n"
+    "  fun ref get(): R\n"
+    "type Get[X: O #any*, Y: O iso] is GetOf[val->X->Y^]\n"
+    "interface SetOf[R: #any*]\n"
+    "  fun ref set(x: R)\n"
+    "type Set[X: O #any*, Y: O iso] is SetOf[val->X->Y^]\n"
     "primitive P\n"
     "  fun a[A: O #read, B: O iso](h: H[V[V[B, B^], A]] val): O val => h.f\n"
     "  fun b[A: O #read, B: O iso](h: H[V[V[O iso, B^], A]] val): O val =>\n"
@@ -1956,7 +1978,7 @@ TEST_F(ViewpointWholeTypeTest, LocalOfViewpointThatIsValStaysVal)
     "  new create(b: B) => f = consume b\n"
     "trait Get[B]\n"
     "  fun get(): B\n"
-    "trait View[X: Any #read, B] is Get[X->B]\n"
+    "trait View[X: Con #read, B] is Get[X->B]\n"
     "type Nested[L: #any*, R: #any*] is L->R\n"
     "class Wrap[W: O val]\n"
     "  let o: W\n"

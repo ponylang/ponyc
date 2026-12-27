@@ -18,10 +18,13 @@
 static const char* const outside =
   "type argument is outside its constraint";
 
+static const char* const tag_origin =
+  "can't be a viewpoint, because it can be a tag";
+
 class EphemeralTypeargsTest : public PassTest
 {
 protected:
-  void check(const std::string& src, bool ok)
+  void check(const std::string& src, bool ok, const char* error = outside)
   {
     SCOPED_TRACE(src);
     TearDown();
@@ -31,7 +34,7 @@ protected:
     {
       TEST_COMPILE(src.c_str());
     } else {
-      TEST_ERRORS(src.c_str(), outside);
+      TEST_ERRORS(src.c_str(), error);
     }
   }
 };
@@ -233,17 +236,17 @@ TEST_F(EphemeralTypeargsTest, BuiltinPointerTypes)
 // The type argument is what a view gives for each type argument of A.
 TEST_F(EphemeralTypeargsTest, ViewAsTypeArgument)
 {
-  struct { const char* params; const char* arg; bool ok; } rows[] =
+  struct { const char* params; const char* arg; bool ok;
+    const char* error; } rows[] =
   {
-    {"A: C iso", "A->C iso", true},
-    {"A: C iso", "A^->C iso", false},
-    {"A: C #any", "A^->C iso", false},
-    {"A: C #read", "A^->C iso", true},
-    {"A: C #any", "ref->C iso^", false},
-    {"A: C #any", "box->C iso^", true},
-    // For a C tag, there's no view.
-    {"A: C #any", "A->C ref", false},
-    {"A: C #read", "A->C ref", true},
+    {"A: C iso", "A->C iso", true, nullptr},
+    {"A: C iso", "A^->C iso", false, outside},
+    {"A: C #any", "A^->C iso", false, tag_origin},
+    {"A: C #read", "A^->C iso", true, nullptr},
+    {"A: C #any", "ref->C iso^", false, outside},
+    {"A: C #any", "box->C iso^", true, nullptr},
+    {"A: C #any", "A->C ref", false, tag_origin},
+    {"A: C #read", "A->C ref", true, nullptr},
   };
 
   for(const auto& row : rows)
@@ -254,13 +257,13 @@ TEST_F(EphemeralTypeargsTest, ViewAsTypeArgument)
       "  fun g[X]() => None\n"
       "  fun f[") + row.params + "]() => g[" + row.arg + "]()\n"
       "actor Main\n"
-      "  new create(env: Env) => None\n", row.ok);
+      "  new create(env: Env) => None\n", row.ok, row.error);
     check(std::string("class C\n"
       "class G[X]\n"
       "primitive P\n"
       "  fun f[") + row.params + "](x: G[" + row.arg + "]) => None\n"
       "actor Main\n"
-      "  new create(env: Env) => None\n", row.ok);
+      "  new create(env: Env) => None\n", row.ok, row.error);
   }
 }
 

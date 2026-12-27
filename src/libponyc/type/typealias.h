@@ -239,6 +239,13 @@ ast_t* typealias_nominal_def(ast_t* type);
 ast_t* typealias_body(ast_t* def);
 
 /**
+ * Whether `type` names a type parameter of a type alias. That is so only in the
+ * alias itself: where a program uses the alias, its type arguments take the
+ * place of its type parameters.
+ */
+bool typealias_param_in(ast_t* type);
+
+/**
  * The body of a type alias definition, or, while the body is a viewpoint, the
  * type on the right of its `->`.
  */

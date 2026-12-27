@@ -11713,7 +11713,7 @@ TEST_F(ReferTest, CtorShorthandOnObjectFieldWithViewpointAliasRejected)
     "class C\n"
     "  new iso create() => None\n"
     "type Wrap[A: Any #read] is A->C ref\n"
-    "class G[A: Any #read]\n"
+    "class G[A: Con #read]\n"
     "  fun f(x: A->C ref) =>\n"
     "    let o = object\n"
     "      var a: Wrap[A] = x\n"

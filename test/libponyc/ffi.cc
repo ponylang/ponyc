@@ -868,7 +868,7 @@ TEST_F(FFITest, FixedParamIftypePointerNone)
     "type ViewUSize is box->USize\n"
     "struct S\n"
     "  var x: U8 = 0\n"
-    "class Holder[A: Any #read]\n"
+    "class Holder[A: Con #read]\n"
     "  var ptr: Pointer[U8] = Pointer[U8]\n"
     "  fun box call_all(p: Pointer[U8] box, vp: ViewPtr[A], u: USize,\n"
     "    mu: MyUSize, vu: ViewUSize) ?\n"

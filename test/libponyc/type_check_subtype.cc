@@ -3249,6 +3249,7 @@ TEST_F(SubTypeTest, IsSubTypeArrow)
 {
   const char* src =
     "trait T1\n"
+    "  new tag create()\n"
     "interface Test\n"
     "  fun f[A, B: T1 #read](a: A, this_a: this->A, b_a: B->A,\n"
     "    b_b_a: B->B->A, box_a: box->A, val_a: val->A)\n"
@@ -3664,7 +3665,7 @@ TEST_F(SubTypeTest, TupleViewpointElementOutsideConcreteConstraint)
     "  var x: A\n"
     "  new create(a: A) => x = a\n"
 
-    "primitive Mk[K: Any #read]\n"
+    "primitive Mk[K: Con #read]\n"
     "  fun take(h: Holder[(K->String trn, U8)]) => None";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
@@ -4173,11 +4174,11 @@ TEST_F(SubTypeTest, ViewpointUpperNestedArrowTagLhsRejected)
   const char* src =
     "trait B\n"
     "primitive P\n"
-    "  fun bad[U: Any tag, T: B iso](x: U->trn->T): B tag =>\n"
+    "  fun bad[U: Con tag, T: B iso](x: U->trn->T): B tag =>\n"
     "    x\n";
 
   const char* errs[] = {
-    "function body isn't the result type",
+    "U tag can't be a viewpoint, because it can be a tag",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
@@ -4624,7 +4625,7 @@ TEST_F(SubTypeTest, TypeArgMustMeetArrowConstraintForEveryLeftCap)
     "class Holder2[B: String #read, A: B]\n"
     "  var _b: (B | None) = None\n"
     "  fun ref put(a: A) => _b = a\n"
-    "primitive Mk[L: Any #read]\n"
+    "primitive Mk[L: Con #read]\n"
     "  fun take(h: Holder2[L->String ref, String ref]) => None";
 
   const char* errs[] = {"type argument is outside its constraint", NULL};
@@ -4647,7 +4648,7 @@ TEST_F(SubTypeTest, TypeParamTypeArgMustMeetArrowConstraintForEveryLeftCap)
     "class Holder2[B: String #read, A: B]\n"
     "  var _b: (B | None) = None\n"
     "  fun ref put(a: A) => _b = a\n"
-    "primitive Mk[L: Any #read, M: String ref]\n"
+    "primitive Mk[L: Con #read, M: String ref]\n"
     "  fun take(h: Holder2[L->String ref, M]) => None";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
@@ -4675,7 +4676,7 @@ TEST_F(SubTypeTest, ArrowConstraintMetWhenEveryCapAllowsIt)
     "class Holder2[B: String #read, A: B]\n"
     "  var _b: (B | None) = None\n"
     "  fun ref put(a: A) => _b = a\n"
-    "primitive Mk[L: Any #read]\n"
+    "primitive Mk[L: Con #read]\n"
     "  fun take(h: Holder2[L->String val, String val]) => None";
 
   TEST_COMPILE(src);
@@ -4688,7 +4689,7 @@ TEST_F(SubTypeTest, ArrowTypeArgMustMeetArrowConstraintForEveryLeftCap)
     "class Holder2[B: String #read, A: B]\n"
     "  var _b: (B | None) = None\n"
     "  fun ref put(a: A) => _b = a\n"
-    "primitive Mk[L: Any #read, N: String ref]\n"
+    "primitive Mk[L: Con #read, N: String ref]\n"
     "  fun take(h: Holder2[L->String ref, val->N]) => None";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
@@ -4701,7 +4702,7 @@ TEST_F(SubTypeTest, ArrowConstraintMetBySameViewpointInTuple)
   // constraint.
   const char* src =
     "class Holder[B: Any #read, A: B]\n"
-    "primitive Mk[L: Any #read]\n"
+    "primitive Mk[L: Con #read]\n"
     "  fun take(h: Holder[L->Any ref, (L->String ref, L->String ref)]) =>\n"
     "    None";
 
@@ -4732,7 +4733,7 @@ TEST_F(SubTypeTest, MethodConstraintNotMetForEveryLeftCap)
     "  fun f[A: String val](a: A): None\n"
     "class C[B: String #read]\n"
     "  fun f[A: B](a: A): None => None\n"
-    "primitive Mk[L: Any #read]\n"
+    "primitive Mk[L: Con #read]\n"
     "  fun g(c: C[L->String ref]): I => c";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
@@ -4745,7 +4746,7 @@ TEST_F(SubTypeTest, NestedArrowConstraintMetBySameNestedArrow)
     "class Holder2[B: String #read, A: B]\n"
     "  var _b: (B | None) = None\n"
     "  fun ref put(a: A) => _b = a\n"
-    "primitive Mk[L: Any #read, M: Any #read]\n"
+    "primitive Mk[L: Con #read, M: Con #read]\n"
     "  fun take(h: Holder2[L->M->String ref, L->M->String ref]) => None";
 
   TEST_COMPILE(src);
@@ -4760,7 +4761,7 @@ TEST_F(SubTypeTest, TypeArgMustMeetNestedArrowConstraintForEveryLeftCap)
     "class Holder2[B: String #read, A: B]\n"
     "  var _b: (B | None) = None\n"
     "  fun ref put(a: A) => _b = a\n"
-    "primitive Mk[L: Any #read, M: Any #read]\n"
+    "primitive Mk[L: Con #read, M: Con #read]\n"
     "  fun take(h: Holder2[L->M->String ref, M->String ref]) => None";
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
@@ -4788,7 +4789,7 @@ TEST_F(SubTypeTest, ArrowConstraintMetByArrowTypeArgWithNothingToSplit)
     "class Holder2[B: String #read, A: B]\n"
     "  var _b: (B | None) = None\n"
     "  fun ref put(a: A) => _b = a\n"
-    "primitive Mk[L: Any #read, N: String val]\n"
+    "primitive Mk[L: Con #read, N: String val]\n"
     "  fun take(h: Holder2[L->String val, val->N]) => None";
 
   TEST_COMPILE(src);
@@ -6251,7 +6252,7 @@ TEST_F(SubTypeTest, CapabilityChangeOfAViewpointIsNoGrowth)
       "interface I[A: #any*, B: #any*, C1: #any*, D: #any*, E: #any*]\n"
       "  fun rot(): I[B" + std::string(mark) + ", C1, D, E, A]\n"
       "interface Test\n"
-      "  fun z[V: Any iso, T: Any #any](\n"
+      "  fun z[V: Con iso, T: Any #any](\n"
       "    c: C[V->T, V->T, V->T, V->T, V->T],\n"
       "    i: I[V->T, V->T, V->T, V->T, V->T])\n";
 
@@ -7118,12 +7119,12 @@ TEST_F(SubTypeTest, ViewpointThroughTagIsNotAValidTypeArgument)
   const char* src =
     "class G[T]\n"
     "class C[T: Any #any]\n"
-    "  fun f[U: Any #any](g: G[U->T]) =>\n"
+    "  fun f[U: Con tag](g: G[U->T]) =>\n"
     "    let x: G[U->T] = g\n";
 
   const char* errs[] = {
-    "type argument is outside its constraint",
-    "type argument is outside its constraint",
+    "U tag can't be a viewpoint, because it can be a tag",
+    "U tag can't be a viewpoint, because it can be a tag",
     NULL
   };
 

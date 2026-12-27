@@ -1995,8 +1995,23 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool look, bool* changed,
   switch(ast_id(type))
   {
     case TK_ARROW:
+    {
       *changed = true;
-      return viewpoint_upper(type, opt);
+      ast_t* upper = viewpoint_upper(type, opt);
+
+      if((upper == NULL) || (ast_id(upper) != TK_NOMINAL))
+        return upper;
+
+      // The bound has a record of how the viewpoint gave its capability, and
+      // stands for each capability that the viewpoint can give. A type argument
+      // has one capability, so remove the record.
+      token_id cap = type_cap(upper);
+      token_id eph = type_eph(upper);
+      type_clear_changes(upper);
+      ast_t* result = set_start_cap_and_ephemeral(upper, cap, eph);
+      ast_free_unattached(upper);
+      return result;
+    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:

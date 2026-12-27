@@ -307,7 +307,7 @@ TEST_F(UnionMemberTest, NarrowedTypeParamThroughArrowInLiteralUnionIsValid)
     "struct S\n"
     "type SR is S ref\n"
     "primitive P\n"
-    "  fun f[A: Any ref, B: Any #read](x: A) =>\n"
+    "  fun f[A: Any ref, B: Con #read](x: A) =>\n"
     "    iftype A <: S ref then\n"
     "      let l = {(y: (B->A | None)) => None}\n"
     "    end\n"
@@ -1365,7 +1365,7 @@ TEST_F(UnionMemberTest,
   const char* src =
     "trait T1\n"
     "trait T2 is T1\n"
-    "class C[A: Any #read]\n"
+    "class C[A: Con #read]\n"
     "  fun f(c: Bool) =>\n"
     "    let g = if c then @{(x: A->T2 ref): U32 => 0} else "
     "@{(y: A->(T1 ref & T2 ref)): U32 => 0} end\n"

@@ -217,10 +217,9 @@ static ast_t* export_type(ast_t* node, pass_opt_t* opt)
   return nominal;
 }
 
-// Whether `type`, from the signature of `fun`, has a C type. A tuple doesn't,
-// and neither does a viewpoint that gives no type, such as `tag->Foo`. A bare
-// lambda is a C function pointer, and ISO C doesn't guarantee that a `void*`
-// can hold one.
+// Whether `type`, from the signature of `fun`, has a C type. A tuple doesn't. A
+// bare lambda is a C function pointer, and ISO C doesn't guarantee that a
+// `void*` can hold one.
 // I128 and U128 count as having one for every target: check_int128 reports them
 // where not every C compiler has a type that matches.
 static bool has_c_type(deferred_reification_t* fun, ast_t* type,
@@ -230,7 +229,7 @@ static bool has_c_type(deferred_reification_t* fun, ast_t* type,
   token_id id = ast_id(r_type);
   bool bare = (id == TK_NOMINAL) && is_bare(r_type, opt);
   ast_free_unattached(r_type);
-  return (id != TK_TUPLETYPE) && (id != TK_ARROW) && !bare;
+  return (id != TK_TUPLETYPE) && !bare;
 }
 
 // Whether C could call `fun`, the selected specialization of a method, if each

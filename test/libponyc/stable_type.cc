@@ -1226,7 +1226,7 @@ TEST_F(StableTypeTest, ReifyEphemeralIsectShouldCompile)
     "      let a2: (A val & B val & D val) = P.make[(D iso^ & EphAB)]()?\n"
     "      None\n"
     "    end\n"
-    "  fun reify_arrow[T: Any #read]() =>\n"
+    "  fun reify_arrow[T: Con #read]() =>\n"
     "    try\n"
     "      let r1: (T->A iso & T->B iso) = P.make[(T->A iso^ & T->B iso^)]()?\n"
     "      let r2: (T->A iso & T->B iso) = P.make[(T->A iso & T->B iso)]()?\n"
@@ -1248,11 +1248,11 @@ TEST_F(StableTypeTest, EphemeralReceiverFieldAssignNonNominalIsectShouldCompile)
     "  var f: (None | X) = None\n"
     "class CGIso[X: (A iso & B iso)]\n"
     "  var f: (None | X) = None\n"
-    "class CArrowRef[T: Any #read]\n"
+    "class CArrowRef[T: Con #read]\n"
     "  var f: (None | (T->A ref & T->B ref)) = None\n"
-    "class CArrowTrn[T: Any #read]\n"
+    "class CArrowTrn[T: Con #read]\n"
     "  var f: (None | (T->A trn & T->B trn)) = None\n"
-    "class CArrowIso[T: Any #read]\n"
+    "class CArrowIso[T: Con #read]\n"
     "  var f: (None | (T->A iso & T->B iso)) = None\n"
     "class CUnionOfIsects\n"
     "  var f: ((A ref & D ref) | (B ref & D ref)) = ABD\n"
@@ -1268,17 +1268,17 @@ TEST_F(StableTypeTest, EphemeralReceiverFieldAssignNonNominalIsectShouldCompile)
     "    (consume c).f = None\n"
     "  fun f_iso_trn[X: (A iso & B iso)](c: CGIso[X] trn) =>\n"
     "    (consume c).f = None\n"
-    "  fun f_arrow_ref_iso[T: Any #read](c: CArrowRef[T] iso) =>\n"
+    "  fun f_arrow_ref_iso[T: Con #read](c: CArrowRef[T] iso) =>\n"
     "    (consume c).f = None\n"
-    "  fun f_arrow_ref_trn[T: Any #read](c: CArrowRef[T] trn) =>\n"
+    "  fun f_arrow_ref_trn[T: Con #read](c: CArrowRef[T] trn) =>\n"
     "    (consume c).f = None\n"
-    "  fun f_arrow_trn_iso[T: Any #read](c: CArrowTrn[T] iso) =>\n"
+    "  fun f_arrow_trn_iso[T: Con #read](c: CArrowTrn[T] iso) =>\n"
     "    (consume c).f = None\n"
-    "  fun f_arrow_trn_trn[T: Any #read](c: CArrowTrn[T] trn) =>\n"
+    "  fun f_arrow_trn_trn[T: Con #read](c: CArrowTrn[T] trn) =>\n"
     "    (consume c).f = None\n"
-    "  fun f_arrow_iso_iso[T: Any #read](c: CArrowIso[T] iso) =>\n"
+    "  fun f_arrow_iso_iso[T: Con #read](c: CArrowIso[T] iso) =>\n"
     "    (consume c).f = None\n"
-    "  fun f_arrow_iso_trn[T: Any #read](c: CArrowIso[T] trn) =>\n"
+    "  fun f_arrow_iso_trn[T: Con #read](c: CArrowIso[T] trn) =>\n"
     "    (consume c).f = None\n"
     "  fun f_union_iso(c: CUnionOfIsects iso, x: ABD iso): ((A iso^ & D iso^) | (B iso^ & D iso^)) =>\n"
     "    (consume c).f = consume x\n"
@@ -1462,7 +1462,7 @@ TEST_F(StableTypeTest, EphemeralGenericArrowIsectParamRejected)
     "trait B\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun bad[T: Any #read](x: (T->A iso^ & T->B iso^)) => None\n";
+    "  fun bad[T: Con #read](x: (T->A iso^ & T->B iso^)) => None\n";
 
   const char* errs[] = {"illegal type for parameter", NULL};
   DO(test_expected_errors(src, "verify", errs));
@@ -1475,7 +1475,7 @@ TEST_F(StableTypeTest, EphemeralArrowLhsTypeParamIsectParamRejected)
     "trait B\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun bad[U: Any iso, T: Any #read](\n"
+    "  fun bad[U: Con iso, T: Con #read](\n"
     "    x: (U^->T->A ref & U^->T->B ref))\n"
     "  =>\n"
     "    None\n";
@@ -1491,7 +1491,7 @@ TEST_F(StableTypeTest, EphemeralGenericArrowIsectLetRejected)
     "trait B\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun boom[T: Any #read](y: (T->A iso & T->B iso)) =>\n"
+    "  fun boom[T: Con #read](y: (T->A iso & T->B iso)) =>\n"
     "    let x: (T->A iso^ & T->B iso^) = consume y\n";
 
   const char* errs[] = {"Invalid type for field of assignment", NULL};
@@ -1569,19 +1569,19 @@ TEST_F(StableTypeTest, CompatibleArrowIsectShouldCompile)
     "trait B\n"
     "class C1\n"
     "  fun box test(x: (this->A trn & this->B trn)) => None\n"
-    "class C2[T: Any #read]\n"
+    "class C2[T: Con #read]\n"
     "  fun test(x: (T->A ref & T->B ref)) => None\n"
-    "class C3[T: Any #read]\n"
+    "class C3[T: Con #read]\n"
     "  fun test(x: (T->A trn & T->B trn)) => None\n"
-    "class C4[T: Any #read]\n"
+    "class C4[T: Con #read]\n"
     "  fun test(x: (T->A iso & T->B iso)) => None\n"
-    "class C5[U: Any trn, T: Any #read]\n"
+    "class C5[U: Con trn, T: Con #read]\n"
     "  fun test(x: (U->T->A ref & U->T->B ref)) => None\n"
-    "class C6[T: Any #read]\n"
+    "class C6[T: Con #read]\n"
     "  fun test(x: (trn->T->A trn & trn->T->B trn)) => None\n"
-    "class C7[T: Any #read]\n"
+    "class C7[T: Con #read]\n"
     "  fun test(x: (T->A trn & trn->T->B trn)) => None\n"
-    "class C8[T: Any #read]\n"
+    "class C8[T: Con #read]\n"
     "  fun test(x: (trn->T->B trn & T->A trn)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
@@ -1610,6 +1610,7 @@ TEST_F(StableTypeTest, ConcretizedTypeParamArrowIsectShouldCompile)
     "trait A\n"
     "trait B\n"
     "trait I[T: I[T] #read]\n"
+    "  new tag create()\n"
     "  fun box get(): (this->T->A ref & this->T->B ref)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
@@ -1625,7 +1626,7 @@ TEST_F(StableTypeTest, IncompatibleArrowConcreteLhsTypeParamReadIsectRejected)
   const char* src =
     "trait A\n"
     "trait B\n"
-    "class C[U: Any trn, T: Any #read]\n"
+    "class C[U: Con trn, T: Con #read]\n"
     "  fun bad(x: (A trn & U->T->B trn)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
@@ -1643,7 +1644,7 @@ TEST_F(StableTypeTest, IncompatibleNestedArrowTrnReadIsectRejected)
   const char* src =
     "trait A\n"
     "trait B\n"
-    "class C[T: Any #read]\n"
+    "class C[T: Con #read]\n"
     "  fun bad(x: (A trn & trn->trn->T->B trn)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
@@ -1723,7 +1724,7 @@ TEST_F(StableTypeTest, IncompatibleArrowArrowDifferentOriginsRejected)
   const char* src =
     "trait A\n"
     "trait B\n"
-    "class C[T: Any #read, U: Any #read]\n"
+    "class C[T: Con #read, U: Con #read]\n"
     "  fun bad(x: (T->A ref & U->B ref)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
@@ -1758,7 +1759,7 @@ TEST_F(StableTypeTest, IncompatibleArrowLhsTypeParamReadIsectRejected)
   const char* src =
     "trait A\n"
     "trait B\n"
-    "class C[T: Any #read]\n"
+    "class C[T: Con #read]\n"
     "  fun bad(x: (B val & T->A ref)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
@@ -1775,14 +1776,14 @@ TEST_F(StableTypeTest, IncompatibleArrowSendLhsIsectRejected)
   const char* src =
     "trait A\n"
     "trait B\n"
-    "class C[U: Any #send]\n"
+    "class C[U: Con #send]\n"
     "  fun bad(x: (A tag & U->B ref)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
   const char* errs[] = {
-    "U #send->B ref can't be a member of an intersection type: its "
-    "viewpoint can be tag",
+    "U #send can't be a viewpoint, because it can be a tag, and nothing can be "
+    "read through a tag",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
@@ -1793,14 +1794,14 @@ TEST_F(StableTypeTest, IncompatibleNestedArrowTagLhsIsectRejected)
   const char* src =
     "trait A\n"
     "trait B\n"
-    "class C[U: Any tag, T: Any #read]\n"
+    "class C[U: Con tag, T: Con #read]\n"
     "  fun bad(x: (A tag & U->T->B ref)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
   const char* errs[] = {
-    "U tag->T #read->B ref can't be a member of an intersection type: its "
-    "viewpoint can be tag",
+    "U tag can't be a viewpoint, because it can be a tag, and nothing can be "
+    "read through a tag",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
@@ -1811,14 +1812,14 @@ TEST_F(StableTypeTest, IncompatibleArrowArrowTagLhsFirstRejected)
   const char* src =
     "trait A\n"
     "trait B\n"
-    "class C[U: Any tag, T: Any #read]\n"
+    "class C[U: Con tag, T: Con #read]\n"
     "  fun bad(x: (U->A ref & T->B ref)) => None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
   const char* errs[] = {
-    "U tag->A ref can't be a member of an intersection type: its "
-    "viewpoint can be tag",
+    "U tag can't be a viewpoint, because it can be a tag, and nothing can be "
+    "read through a tag",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
@@ -2181,7 +2182,7 @@ TEST_F(StableTypeTest, GenericEphemeralTypeParamArrowLocalRejected)
   const char* src =
     "class Inner\n"
     "primitive P\n"
-    "  fun f[R: Any #read, T: Inner #send](x: T) =>\n"
+    "  fun f[R: Con #read, T: Inner #send](x: T) =>\n"
     "    let y: R->T^ = consume x\n";
 
   const char* errs[] = {"Invalid type for field of assignment", NULL};
@@ -2280,7 +2281,7 @@ TEST_F(StableTypeTest, BindingTypesThatCannotBeUniqueShouldCompile)
     "    let w: Inner val^ = z\n"
     "  fun read_arrow[T: Inner #read](x: T) =>\n"
     "    let y: ref->T^ = x\n"
-    "  fun share_left[R: Any #share, T: Inner #send]() =>\n"
+    "  fun share_left[R: Con val, T: Inner #send]() =>\n"
     "    let y: (R->T^ | None) = None\n"
     "  fun iso_receiver[T: Inner #send](x: T, h: Holder[T] iso) =>\n"
     "    h.f = consume x\n"
@@ -2308,7 +2309,7 @@ TEST_F(StableTypeTest, NonMutableArrowOverUniqueEphemeralShouldCompile)
     "  fun box_param[A: Inner iso](x: box->A^) => None\n"
     "  fun box_trn_param[A: Inner trn](x: box->A^) => None\n"
     "  fun val_param[A: Inner iso](x: val->A^) => None\n"
-    "  fun share_param[R: Any #share, A: Inner iso](x: R->A^) => None\n"
+    "  fun share_param[R: Con val, A: Inner iso](x: R->A^) => None\n"
     "  fun box_local[A: Inner iso](x: box->A) =>\n"
     "    let y: box->A^ = consume x\n"
     "  fun val_local[A: Inner iso](x: val->A) =>\n"

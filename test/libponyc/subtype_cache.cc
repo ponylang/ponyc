@@ -2,6 +2,7 @@
 #include <platform.h>
 #include <type/subtype_cache.h>
 #include <type/type_assume.h>
+#include <type/typealias.h>
 #include <type/cap.h>
 #include <ast/ast.h>
 #include <limits.h>
@@ -42,9 +43,11 @@ static const char* TEST_SRC =
   "        t_union: (U32 | String),\n"
   "        t_union3: (U32 | String | F32),\n"
   "        t_tuple: (U32, String))\n"
-  "interface TestGeneric[A]\n"
-  "  fun z2(t_param: A, t_arrow: A^->String ref,\n"
-  "         t_arrow_pair: A^->(String ref, String ref))";
+  "class Inner\n"
+  "type Seen[O: Inner #any, X: Any #any] is O^->X\n"
+  "interface TestGeneric[A: Con #read]\n"
+  "  fun z2(t_param: A, t_arrow: Seen[A->Inner trn, String ref],\n"
+  "         t_arrow_pair: Seen[A->Inner trn, (String ref, String ref)])";
 
 
 // Clear timing. subtype_cache_clear runs when a check starts, not when it
@@ -441,8 +444,8 @@ TEST_F(SubtypeCacheTest, ArrowEphValDistinguishes)
 {
   TEST_COMPILE(TEST_SRC);
 
-  ast_t* t_arrow = type_of("t_arrow");
-  ast_t* t_arrow_pair = type_of("t_arrow_pair");
+  ast_t* t_arrow = typealias_unfold(type_of("t_arrow"));
+  ast_t* t_arrow_pair = typealias_unfold(type_of("t_arrow_pair"));
   ASSERT_EQ(TK_ARROW, ast_id(t_arrow));
   ASSERT_FALSE(ast_checkflag(t_arrow, AST_FLAG_ARROW_EPH_VAL));
   ASSERT_EQ(TK_TUPLETYPE, ast_id(t_arrow_pair));
@@ -472,6 +475,8 @@ TEST_F(SubtypeCacheTest, ArrowEphValDistinguishes)
   ASSERT_TRUE(type_assume_same(t_arrow_eph_val, t_arrow_eph_val_dup, true));
 
   ast_free_unattached(t_arrow_eph_val_dup);
+  ast_free_unattached(t_arrow_pair);
+  ast_free_unattached(t_arrow);
 }
 
 
@@ -482,7 +487,7 @@ TEST_F(SubtypeCacheTest, ArrowViewModsDistinguishes)
 {
   TEST_COMPILE(TEST_SRC);
 
-  ast_t* t_arrow = type_of("t_arrow");
+  ast_t* t_arrow = typealias_unfold(type_of("t_arrow"));
   ASSERT_EQ(TK_ARROW, ast_id(t_arrow));
   ASSERT_TRUE(arrow_mods_empty(t_arrow));
 
@@ -513,4 +518,5 @@ TEST_F(SubtypeCacheTest, ArrowViewModsDistinguishes)
   ast_free_unattached(aliased_dup);
   ast_free_unattached(consumed);
   ast_free_unattached(aliased);
+  ast_free_unattached(t_arrow);
 }

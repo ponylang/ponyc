@@ -375,7 +375,7 @@ typedef struct program_t
   attach_state_t attach_state;
   pass_id last_pass_done;
   bool passes_failed;
-
+  alias_viewpoint_t* alias_viewpoints;
 
   // Parameters whose default argument is being checked, innermost first.
   astlist_t* default_checks;
@@ -450,6 +450,7 @@ program_t* program_create()
   p->trait_checks = NULL;
   p->deferred = NULL;
   p->draining = false;
+  p->alias_viewpoints = NULL;
   p->attach_state = ATTACH_NOT_RUN;
   p->last_pass_done = PASS_PARSE;
   p->passes_failed = false;
@@ -499,6 +500,14 @@ void program_free(program_t* program)
     member_simplifying_frame_t* next = program->member_simplifying->next;
     POOL_FREE(member_simplifying_frame_t, program->member_simplifying);
     program->member_simplifying = next;
+  }
+
+  while(program->alias_viewpoints != NULL)
+  {
+    alias_viewpoint_t* next = program->alias_viewpoints->next;
+    ast_free_unattached(program->alias_viewpoints->arrow);
+    POOL_FREE(alias_viewpoint_t, program->alias_viewpoints);
+    program->alias_viewpoints = next;
   }
 
   alias_paths_map_destroy(&program->alias_paths);
@@ -1062,6 +1071,26 @@ void program_defer_class(ast_t* entity)
 {
   program_t* p = program_of(entity);
   p->deferred = astlist_append(p->deferred, entity);
+}
+
+
+void program_add_alias_viewpoint(ast_t* def, ast_t* arrow, bool in_params,
+  size_t default_of)
+{
+  program_t* p = program_of(def);
+  alias_viewpoint_t* v = POOL_ALLOC(alias_viewpoint_t);
+  v->def = def;
+  v->arrow = arrow;
+  v->in_params = in_params;
+  v->default_of = default_of;
+  v->next = p->alias_viewpoints;
+  p->alias_viewpoints = v;
+}
+
+
+alias_viewpoint_t* program_alias_viewpoints(ast_t* anchor)
+{
+  return program_of(anchor)->alias_viewpoints;
 }
 
 

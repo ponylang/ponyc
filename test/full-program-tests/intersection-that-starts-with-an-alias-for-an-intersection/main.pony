@@ -39,7 +39,7 @@ class C2 is (I & J & K)
   fun box p(): U32 => 2
   fun box q(): U32 => 3
 
-class Views[A: Any #read]
+class Views[A: C2 #read]
   let x: (A->ABRef & A->K ref)
 
   new create(x': (A->ABRef & A->K ref)) => x = x'
@@ -90,7 +90,7 @@ primitive P
     | None => 0
     end
 
-  fun generic_viewpoint[A: Any #read](v: Views[A]): U32 =>
+  fun generic_viewpoint[A: C2 #read](v: Views[A]): U32 =>
     v.get().o() + v.get().p() + v.get().q()
 
   fun is_k(x: Any val): String =>
@@ -111,7 +111,7 @@ actor Main
     env.out.print("viewpoint " + RefHolder.viewpoint().string())
 
     env.out.print("generic viewpoint " +
-      P.generic_viewpoint[Any box](Views[Any box](recover box C2 end)).string())
+      P.generic_viewpoint[C2 box](Views[C2 box](recover box C2 end)).string())
 
     let h = Holder[U32](c, c)
     env.out.print("field " + h.field().string())

@@ -228,6 +228,7 @@ primitive Best
     x.f[Make val]()
 
 interface ViewNeedsMade
+  new create()
   fun box f[A: Make val](): (U8 | String box)
   fun box one() => None
 
@@ -237,6 +238,7 @@ interface View[B: Any #read]
   fun box two() => None
 
 interface ViewNeedsNone
+  new create()
   fun box g[A: None](): (U8 | String)
   fun box three() => None
 

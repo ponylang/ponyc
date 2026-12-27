@@ -6298,7 +6298,7 @@ TEST_F(TraitsTest, InheritedIftypeOpenEphemeralAndExactEphMatching)
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: Foo iso^ => 1\n"
 
-    "class C2[X: Any #read] is T2[ViewFooEph[X]]\n"
+    "class C2[X: Con #read] is T2[ViewFooEph[X]]\n"
 
     "trait T3[A: Any #any]\n"
     "  fun f(): U8 => 0\n"
@@ -15605,7 +15605,7 @@ TEST_F(TraitsTest, InheritedViewpointThatOneTraitReduces)
 {
   // In T1, D can only be a val, so its viewpoints are gone before U8 takes the
   // place of B. In T2 they are still there.
-  const char* typeparams = "[D: B, E: Any #read]";
+  const char* typeparams = "[D: B, E: Con #read]";
   struct { const char* a; const char* b; bool same; } cases[] = {
     {"(x: D->Foo): U8", nullptr, true},
     {"(x: Holder[D->Foo]): U8", nullptr, true},
@@ -15634,8 +15634,8 @@ TEST_F(TraitsTest, InheritedViewpointThatOneTraitReduces)
       std::string src =
         "class Foo\n"
         "class Holder[A]\n"
-        "trait T1[B: Any val]\n" + method(c.a) +
-        "trait T2[B: Any #read]\n" + method(c.same ? c.a : c.b) +
+        "trait T1[B: Con val]\n" + method(c.a) +
+        "trait T2[B: Con #read]\n" + method(c.same ? c.a : c.b) +
         "trait C is " + (swap ? "(T2[U8] & T1[U8])" : "(T1[U8] & T2[U8])") +
         "\n";
       SCOPED_TRACE(src);
@@ -15680,7 +15680,7 @@ TEST_F(TraitsTest, InheritedViewpointOfTypeParamWithoutCapability)
       std::string src = std::string(
         "class Foo\n"
         "class Holder[A]\n"
-        "trait T[B: Any #any]\n") + start + c.sig + "\n";
+        "trait T[B: Con #any]\n") + start + c.sig + "\n";
 
       if(guard[0] != '\0')
         src += start + ((c.spec_sig != nullptr) ? c.spec_sig : c.sig) +
@@ -15711,7 +15711,7 @@ TEST_F(TraitsTest, OverrideOfViewpointOfTypeParamWithoutCapability)
     std::string src = std::string(
       "class Foo\n"
       "class Bar\n"
-      "trait T[B: Any #any]\n"
+      "trait T[B: Con #any]\n"
       "  fun f[A: (B & Any val)](x: ") + c.view + ")\n"
       "class C is T[Bar ref]\n"
       "  fun f[A: Any val](x: " + c.type + ") => None\n";
@@ -15736,9 +15736,9 @@ TEST_F(TraitsTest, SubtypeWithViewpointOfTypeParamWithoutCapability)
   {
     std::string src = std::string(
       "class Foo\n"
-      "interface I[B: Any #any]\n"
+      "interface I[B: Con #any]\n"
       "  fun f[A: (B & Any val)](x: U8): (") + view + " | None)\n"
-      "interface T[B: Any #any]\n"
+      "interface T[B: Con #any]\n"
       "  fun f[A: (B & Any val)](x: U8): " + view + "\n"
       "primitive P\n"
       "  fun g(t: T[Foo ref]): I[Foo ref] => t\n";

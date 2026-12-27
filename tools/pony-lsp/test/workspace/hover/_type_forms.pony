@@ -13,9 +13,9 @@ class _TypeForms[A]
 
   fun with_box(x: box->A) => None
 
-  fun param[B: Any #read](x: B->A) => None
+  fun param[B: String #read](x: B->A) => None
 
-  fun right[B: Any #read](x: this->B->A) => None
+  fun right[B: String #read](x: this->B->A) => None
 
   fun sets[B: Any #send, C: Any #share, D: Any #alias, E: Any #any]() => None
 
@@ -52,19 +52,19 @@ class _TypeForms[A]
 
 class _TypeDefaults[A: Any #share = String, B = U8]
 
-trait _Viewer[V: Any #any, T: Any #read]
+trait _Viewer[V: String #read, T: Any #read]
   fun view(x: (V^->T | None) = None) => None
 
-class _NestedViewpoint[A: Any #read, B: Any iso, C: Any #read]
+class _NestedViewpoint[A: String #read, B: String #read, C: Any #read]
   is _Viewer[A->B, C]
   fun call() => view()
 
 trait _Modified[V: Any #any]
   fun alias(x: (V! | None) = None) => None
   fun ephemeral(): V^ ? => error
-  fun view(x: (V!->String ref | None) = None) => None
+  fun view(x: (box->V! | None) = None) => None
 
-class _ModifiedViewpoint[A: Any trn, B: Any #read] is _Modified[A->B]
+class _ModifiedViewpoint[A: String trn, B: Any #read] is _Modified[A->B]
   fun call_alias() => alias()
   fun call_ephemeral() ? => ephemeral()?
   fun call_view() => view()

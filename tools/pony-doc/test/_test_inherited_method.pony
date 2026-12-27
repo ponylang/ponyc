@@ -68,9 +68,9 @@ class \nodoc\ _TestInheritedMethodLeftNestedArrow is UnitTest
 
   fun apply(h: TestHelper) =>
     let source =
-      "trait Viewer[V: Any #any, T: Any #read]\n" +
+      "trait Viewer[V: String #read, T: Any #read]\n" +
       "  fun view(x: V^->T) => None\n" +
-      "class Holder[A: Any #read, B: Any iso, C: Any #read]\n" +
+      "class Holder[A: String #read, B: String #read, C: Any #read]\n" +
       "  is Viewer[A->B, C]\n"
     try
       let program = _DefaultValueTestHelper._compile(h, source)?
@@ -98,8 +98,8 @@ class \nodoc\ _TestInheritedMethodWholeArrowModifiers is UnitTest
       "  fun plain(x: V) => None\n" +
       "  fun alias(x: V!) => None\n" +
       "  fun ephemeral(): V^ ? => error\n" +
-      "  fun view(x: V!->String ref) => None\n" +
-      "class Holder[A: Any trn, B: Any #read] is Viewer[A->B]\n"
+      "  fun view(x: box->V!) => None\n" +
+      "class Holder[A: String trn, B: Any #read] is Viewer[A->B]\n"
     try
       let program = _DefaultValueTestHelper._compile(h, source)?
       let docs = doc.Extractor(program, false)
@@ -110,7 +110,7 @@ class \nodoc\ _TestInheritedMethodWholeArrowModifiers is UnitTest
           ( "(A->B)!",
             _FindDocs.function(holder, "alias")?.params(0)?.param_type)
           ("(A->B)^", _FindDocs.function(holder, "ephemeral")?.return_type)
-          ( "((A->B)!)->String ref",
+          ( "box->(A->B)!",
             _FindDocs.function(holder, "view")?.params(0)?.param_type) ]
       for (expected, found) in types.values() do
         match found

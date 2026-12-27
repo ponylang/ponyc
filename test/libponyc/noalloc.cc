@@ -1380,6 +1380,7 @@ TEST_F(NoAllocVirtualCallTest,
     "  fun hold(x: C box) => None\n"
     "\n"
     "trait A\n"
+    "  new tag create()\n"
     "  fun \\noalloc\\ box f[T: Hold[this->C ref] ref](): U32\n"
     "  fun box one(): U32\n"
     "\n"
@@ -1498,7 +1499,7 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallOnConstraintThatRulesOutTypes)
     {"B: (Safe | Bad), A: (B & (Safe | Bad2))", "A", "a.name()"},
     {"A: ((Safe | Bad) & (Safe | Bad2))", "A!", "a.name()"},
     {"A: ((Safe | Bad) & (Safe | Bad2))", "(A | Safe)", "a.name()"},
-    {"B: Any #read, A: ((Safe | Bad) & (Safe | Bad2))", "B->A", "a.name()"},
+    {"B: Con #read, A: ((Safe | Bad) & (Safe | Bad2))", "B->A", "a.name()"},
     {"A: (Safe | Bad)", "A",
       "iftype A <: (Safe | Bad2) then a.name() end"},
     // A can only be a Bad2 here, so the check of the generated code decides.

@@ -33,7 +33,7 @@ primitive P
     else "else"
     end
 
-  fun arrow[A: Any #read, B: Any #read](b: Box[A]): String =>
+  fun arrow[A: String #read, B: String #read](b: Box[A]): String =>
     match b
     | let x: Box[A->String box] => "origin"
     | let y: Box[B->A] => "rhs"

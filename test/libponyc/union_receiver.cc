@@ -163,6 +163,7 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
   // Otherwise each member keeps its own capability.
   const std::string types =
     "interface HasMay\n"
+    "  new tag create()\n"
     "  fun may(): (Holder[this->String ref] | None)\n"
     "class M\n"
     "  new create() => None\n"

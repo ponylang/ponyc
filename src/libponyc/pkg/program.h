@@ -114,6 +114,27 @@ ast_t* program_next_deferred(ast_t* ast);
 bool program_draining(ast_t* ast);
 void program_set_draining(ast_t* ast, bool draining);
 
+/** A viewpoint in the definition of the alias `def`, as it was before the
+ * flatten pass reduced it. The program owns `arrow`. `in_params` is whether
+ * it's in the alias's type parameters. If it's in the default of one,
+ * `default_of` is the index of that type parameter, otherwise it's SIZE_MAX.
+ */
+typedef struct alias_viewpoint_t
+{
+  ast_t* def;
+  ast_t* arrow;
+  bool in_params;
+  size_t default_of;
+  struct alias_viewpoint_t* next;
+} alias_viewpoint_t;
+
+/** Record a viewpoint in the definition of an alias. Takes `arrow`. */
+void program_add_alias_viewpoint(ast_t* def, ast_t* arrow, bool in_params,
+  size_t default_of);
+
+/** The recorded viewpoints of every alias in the program that has `anchor`. */
+alias_viewpoint_t* program_alias_viewpoints(ast_t* anchor);
+
 /** Whether attach_provided_bodies has run on the program, and whether it
  * succeeded.
  */

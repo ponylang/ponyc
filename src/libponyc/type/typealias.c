@@ -1594,6 +1594,27 @@ ast_t* typealias_body(ast_t* def)
   return (ast_id(provides) == TK_PROVIDES) ? ast_child(provides) : NULL;
 }
 
+bool typealias_param_in(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* params = ast_parent(typeparam_root((ast_t*)ast_data(type)));
+
+    if((params != NULL) && (ast_parent(params) != NULL) &&
+      (ast_id(ast_parent(params)) == TK_TYPE))
+      return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(typealias_param_in(child))
+      return true;
+  }
+
+  return false;
+}
+
 ast_t* typealias_body_under_viewpoint(ast_t* def)
 {
   ast_t* body = typealias_body(def);

@@ -379,19 +379,17 @@ TEST_F(RecursiveTypeAliasTest, RecursiveAliasInMatchExpression)
 
 TEST_F(RecursiveTypeAliasTest, RecursiveAliasUnderArrowViewpointAllCaps)
 {
-  // Same shape as RecursiveAliasUnderArrowViewpoint, broadened across
-  // every cap leaf type_assume_same has to match: iso, trn, ref,
-  // val, tag, box. Each leaf appears once as an arrow LHS in a
-  // recursive alias. If type_assume_same drops a cap kind, the
-  // co-inductive cycle in viewpoint_type fails to find a match and
+  // Same shape as RecursiveAliasUnderArrowViewpoint, broadened across every cap
+  // leaf that can be a viewpoint: iso, trn, ref, val, box. Each leaf appears
+  // once as an arrow LHS in a recursive alias. If type_assume_same drops a cap
+  // kind, the co-inductive cycle in viewpoint_type fails to find a match and
   // recurses until stack exhaustion.
   const char* src =
     "type A1 is (None | Array[iso->A1])\n"
     "type A2 is (None | Array[trn->A2])\n"
     "type A3 is (None | Array[ref->A3])\n"
     "type A4 is (None | Array[val->A4])\n"
-    "type A5 is (None | Array[tag->A5])\n"
-    "type A6 is (None | Array[box->A6])\n"
+    "type A5 is (None | Array[box->A5])\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    None";
@@ -2198,11 +2196,10 @@ TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfThroughGenericAlias)
 
 TEST_F(RecursiveTypeAliasTest, ViewpointOfTypeParameterOnRecursiveAlias)
 {
-  // `A->U8` has no upper bound for a tag A, so it is the same type only as the
-  // same tree. In g and h, that's so once the viewpoints are opened.
+  // In g and h, the types are the same once the viewpoints are opened.
   TEST_COMPILE(
     "type S is (U8 | Array[S])\n"
-    "class C[A: Any #any]\n"
+    "class C[A: String #read]\n"
     "  fun f() =>\n"
     "    let b: Array[A->S] = Array[A->S]\n"
     "  fun g(a: Array[A->S] ref): Array[A->(U8 | Array[S])] ref => a\n"
@@ -2263,7 +2260,7 @@ TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfAfterViewpointOfTypeParameter)
   TEST_COMPILE(
     "type S is (U8 | Array[box->S])\n"
     "type G[T: Any #any] is (U8 | Array[T->G[T]])\n"
-    "class C[A: Any #any]\n"
+    "class C[A: String #read]\n"
     "  fun f(a: Array[A->S]): Array[A->(U8 | Array[box->S])] => a\n"
     "  fun g(p: G[A]): (U8 | Array[A->G[A]]) => p\n"
     "  fun h(p: Array[A->G[A]] ref): Array[(A->U8 | A->Array[A->G[A]])] => p\n"

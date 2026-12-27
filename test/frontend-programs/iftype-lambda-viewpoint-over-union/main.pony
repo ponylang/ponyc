@@ -7,7 +7,7 @@ class N is Named
   fun name(): String => _n
 
 primitive Narrow
-  fun apply[A: Any #read, B: Any #read](a: A, b: B): String =>
+  fun apply[A: Any #read, B: N #read](a: A, b: B): String =>
     iftype A <: N val then
       let f = {(x: B->(A | None)): (B->A | None) => x}
       name(f(a)) + " " + name(f(None))
@@ -24,5 +24,5 @@ primitive Narrow
 
 actor Main
   new create(env: Env) =>
-    env.out.print(Narrow[N val, U8](N("lambda"), 0))
-    env.out.print(Narrow[U8, U8](0, 0))
+    env.out.print(Narrow[N val, N val](N("lambda"), N("b")))
+    env.out.print(Narrow[U8, N val](0, N("b")))
