@@ -79,6 +79,21 @@ bool flow_previous_value_may_change(pass_opt_t* opt, ast_t* assign,
 // behavior is not yet fixed by the expr pass.
 bool flow_is_untyped_skippable(pass_opt_t* opt, ast_t* ast);
 
+// Whether any untyped skippable expression in `earlier` has a skippable part
+// that can jump out or assign a direct field of `this` that may still lack a
+// value at `this_node`. False outside a constructor, when `earlier` is NULL,
+// or when `this_node` is unreachable or already has all fields defined.
+bool flow_untyped_skippable_affects_this(pass_opt_t* opt, ast_t* earlier,
+  ast_t* this_node);
+
+// Whether any untyped skippable expression in `earlier` has a skippable part
+// that can jump out or assign a target matching or prefixing a target of
+// `assign`. False when `earlier` is NULL, or when `assign` declares a target,
+// already has a previous value on every path, or assigns no tracked variable
+// or field.
+bool flow_untyped_skippable_affects_assign(pass_opt_t* opt, ast_t* earlier,
+  ast_t* assign);
+
 // Whether `ref`, a `this` or a reference to a local, a parameter or a match
 // capture, can already be consumed where it is used. False where nothing can
 // run the code. For the expr pass, to explain a type error. The notes on

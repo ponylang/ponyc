@@ -101,6 +101,10 @@ bool infer_should_visit_after_stop(pass_opt_t* opt, ast_t* ast);
 // visit of `*value` does the rest. Returns false if the expr pass must stop.
 bool infer_visit_before_type(pass_opt_t* opt, ast_t** value, bool* stopped);
 
+// The internal annotation on a call argument not used for type inference that
+// was deferred past an earlier skipped argument.
+#define DEFERRED_INFER_ARG_ANNOTATION "ponyint_deferred_infer_arg"
+
 // Visits unvisited arguments in `ao->arg_nodes` at indices `ao->order[0..step)`
 // in a constructor (`TK_NEW`) before their parameter types are known. Leaves
 // parameter-dependent expressions unvisited, and after a stop skips arguments
@@ -109,6 +113,15 @@ bool infer_visit_before_type(pass_opt_t* opt, ast_t** value, bool* stopped);
 // Returns false on AST_FATAL.
 bool infer_visit_earlier_args_before_type(pass_opt_t* opt,
   call_arg_order_t* ao, size_t step);
+
+// Visits any unvisited earlier arguments in `ao` at written steps `[0..limit)`
+// marked with DEFERRED_INFER_ARG_ANNOTATION whose untyped skippable expressions
+// can affect `target` (or transitively another deferred argument being
+// flushed). Updates `ao->arg_nodes` entries in place. No-op outside a
+// constructor (`TK_NEW`), when `limit` is 0, or when `target` is NULL,
+// TK_NONE, or already visited. Returns false on AST_FATAL.
+bool infer_flush_deferred_args(pass_opt_t* opt, call_arg_order_t* ao,
+  size_t limit, ast_t* target);
 
 PONY_EXTERN_C_END
 
