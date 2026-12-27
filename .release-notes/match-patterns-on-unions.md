@@ -24,4 +24,6 @@ primitive P
     else false end
 ```
 
-This compiles now. So does a pattern of a type like `((A & B) | C | D)`, if every value that fits the `eq` methods of `C` and `D` also fits the one of `(A & B)`.
+This compiles now. So does a pattern of a type like `((A & B) | C | D)`, if every value that fits the `eq` methods of both `C` and `D` also fits the ones of both `A` and `B`.
+
+There is a limit now for calls on an intersection, such as `(A & B)`, if the methods return large unions of interfaces or traits. The compiler looks at each combination of a type from one union with a type from the others. If there are more than 1024 combinations that a value could have, the call is an error: "the 'f' methods return types that can't be combined into one type". Two unions of 32 unrelated interfaces each are still fine. If you get this error, give the value one of the types first, as in `let a: A = x`, and call the method on that.

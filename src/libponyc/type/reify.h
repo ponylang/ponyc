@@ -306,7 +306,7 @@ bool deferred_reify_result_conflict(deferred_reification_t* deferred,
  * every member's method. On an intersection, one of them is enough. If no type
  * joins the parameter types, this is a type that a value has to fit for that:
  * one of them, or an intersection of them that treats equivalent types as one.
- * So use it only to check a value. NULL if none of them is enough, or if the
+ * So use it only to check a value. NULL if there is no such type, or if the
  * joined method doesn't have the parameter. The caller frees it.
  */
 ast_t* deferred_reify_eq_param_type(deferred_reification_t* deferred,

@@ -7458,11 +7458,15 @@ reach_method_t* reach_pattern_eq_method(reach_t* r, reach_type_t* t,
   if(m == NULL)
     return NULL;
 
-  if(!m->bare_isect_anchor)
+  bool has_members = (t->underlying == TK_UNIONTYPE) ||
+    (t->underlying == TK_ISECTTYPE);
+
+  if(!m->bare_isect_anchor && (!has_members || m->conflict))
     return reach_call_method(r, t, m, NULL, opt);
 
-  // The members of the intersection can have different types for the parameter.
-  // The pattern was checked with this one.
+  // The members of a union or an intersection can have different types for the
+  // parameter. The pattern was checked with this one. The operand has it, and
+  // code generation can't always convert that to the type that `m` takes.
   BUILD(params, pattern,
     NODE(TK_PARAMS,
       NODE(TK_PARAM,
