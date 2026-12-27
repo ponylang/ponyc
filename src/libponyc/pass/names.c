@@ -90,14 +90,16 @@ static ast_t* bound_def(ast_t* nominal)
 }
 
 static bool is_complete_alias(ast_t* def, size_t* steps);
+static bool is_complete_defaults(ast_t* def, size_t written, size_t* steps);
 
 // How many names is_complete looks at for one alias.
 #define COMPLETE_SEARCH_STEPS 1024
 
-// Whether each name in `type`, a part of an alias's body, has all of its type
-// arguments and isn't part of a recursive alias. So resolving those names
-// doesn't fill in a default type argument and doesn't need this alias again.
-// `steps` limits the search, which would never end for a recursive alias.
+// Whether resolving the names in `type`, a part of an alias's body, can't need
+// this alias again. That's so if neither the aliases that they lead to nor the
+// default type arguments that they leave out are recursive. `steps` limits the
+// search, which would never end for a recursive one. A name with an error
+// doesn't need the alias: the names pass reports the error and stops.
 static bool is_complete(ast_t* type, size_t* steps)
 {
   ast_t* def = NULL;
@@ -105,18 +107,7 @@ static bool is_complete(ast_t* type, size_t* steps)
   switch(ast_id(type))
   {
     case TK_NOMINAL:
-      def = (ast_t*)ast_data(type);
-
-      if(def == NULL)
-      {
-        AST_GET_CHILDREN(type, package, id);
-
-        // Leave the error about a private type for the names pass.
-        if((ast_id(package) != TK_NONE) && is_name_private(ast_name(id)))
-          return false;
-
-        def = names_def(type);
-      }
+      def = names_def(type);
       break;
 
     case TK_TYPEALIASREF:
@@ -126,18 +117,15 @@ static bool is_complete(ast_t* type, size_t* steps)
     default: {}
   }
 
-  if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF))
+  if(def != NULL)
   {
-    if((def == NULL) || (*steps == 0))
+    if(*steps == 0)
       return false;
 
     (*steps)--;
 
     switch(ast_id(def))
     {
-      case TK_TYPEPARAM:
-        break;
-
       case TK_TYPE:
         if(!is_complete_alias(def, steps))
           return false;
@@ -152,15 +140,14 @@ static bool is_complete(ast_t* type, size_t* steps)
       {
         size_t index = (ast_id(type) == TK_NOMINAL) ? 2 : 1;
 
-        if(ast_childcount(ast_childidx(type, index)) !=
-          ast_childcount(ast_childidx(def, 1)))
+        if(!is_complete_defaults(def,
+          ast_childcount(ast_childidx(type, index)), steps))
           return false;
 
         break;
       }
 
-      default:
-        return false;
+      default: {}
     }
   }
 
@@ -168,6 +155,20 @@ static bool is_complete(ast_t* type, size_t* steps)
     child = ast_sibling(child))
   {
     if(!is_complete(child, steps))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether is_complete holds for each default type argument of `def` that a
+// reference with `written` type arguments leaves out.
+static bool is_complete_defaults(ast_t* def, size_t written, size_t* steps)
+{
+  for(ast_t* typeparam = ast_childidx(ast_childidx(def, 1), written);
+    typeparam != NULL; typeparam = ast_sibling(typeparam))
+  {
+    if(!is_complete(ast_childidx(typeparam, 2), steps))
       return false;
   }
 
@@ -218,6 +219,9 @@ static bool bind_names(pass_opt_t* opt, ast_t* type, bool complete)
   if((ast_id(type) != TK_NOMINAL) || (ast_data(type) != NULL))
     return true;
 
+  if(complete)
+    return names_nominal(opt, type, &type, false);
+
   AST_GET_CHILDREN(type, package, id);
 
   // Leave the error about a private type for the names pass.
@@ -229,7 +233,7 @@ static bool bind_names(pass_opt_t* opt, ast_t* type, bool complete)
   if(def == NULL)
     return true;
 
-  if(complete || (ast_id(def) == TK_TYPEPARAM))
+  if(ast_id(def) == TK_TYPEPARAM)
     return names_nominal(opt, type, &type, false);
 
   switch(ast_id(def))

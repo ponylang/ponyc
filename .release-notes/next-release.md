@@ -20192,7 +20192,7 @@ actor Main
 
 It happened when the alias uses a private type of its package, or when you `use` the package with a name. This program now compiles.
 
-The result could also depend on the order of the declarations. If the alias was declared after its use, a default such as `X->String` could crash the compiler, and a default that aliases another default could get the wrong capability. Now the order doesn't matter, unless the alias is recursive or leaves out type arguments itself.
+The result could also depend on the order of the declarations. If the alias was declared after its use, a default such as `X->String` could crash the compiler, and a default that aliases another default could get the wrong capability. Now the order doesn't matter, unless the alias is recursive.
 
 The compiler also crashed or ran out of memory if the alias was one that isn't allowed, such as `type A is B` with `type B is A`. You now get the error for the alias: "type alias 'A' can't be infinitely recursive".
 

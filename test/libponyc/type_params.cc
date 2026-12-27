@@ -9062,3 +9062,234 @@ TEST_F(TypeParamsTest, ChainOfGuardedMethodsWithoutAnAnswerCompilesInBoundedTime
 
   DO(test_compile(src.c_str(), "expr"));
 }
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_AsViewpoint)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, String] => a\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any = U8]\n"
+    "type Late is G\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_ViewedThenAliased)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, G iso, G tag] => a\n"
+    "class P[X: Any #any, Y: Any #any = iso->X, Z: Any #any = Y!]\n"
+    "class G[T: Any #any = U8]\n"
+    "type Late is G\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_DefaultIsLateAlias)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, G[H[U16], H[U16] iso] iso, String] => a\n"
+    "class P[X: Any #any, Y: Any #any = iso->X, Z: Any #any = X->String]\n"
+    "class G[T: Any #any = Late2, S: Any #any = iso->T!]\n"
+    "class H[T: Any #any = U16]\n"
+    "type Late is G\n"
+    "type Late2 is H\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_AliasHasDefault)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, String] => a\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any]\n"
+    "type Late is Mid\n"
+    "type Mid[T: Any #any = Late2] is G[T]\n"
+    "type Late2 is (H | None)\n"
+    "class H[T: Any #any = U16]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_InUnion)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, (String ref | String box)] => a\n"
+    "class P[X: Any #any, Y: Any #any = X->String ref]\n"
+    "class G[T: Any #any = U8]\n"
+    "type Late is (G | Array[G] box)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_TooFewArguments)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any]\n"
+    "type Late is G\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src,
+    "not enough type arguments");
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_TooManyArguments)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any]\n"
+    "type Late is G[U8, U8]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src,
+    "too many type arguments");
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_UnknownName)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any]\n"
+    "type Late is G[Missing]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src,
+    "can't find definition of 'Missing'");
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_UnknownNameInDefault)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any = Missing]\n"
+    "type Late is G\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src,
+    "can't find definition of 'Missing'");
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_NotAType)
+{
+  add_module("zz",
+    "class Unused\n");
+
+  const char* src =
+    "use zz = \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "class G[T: Any #any = U8]\n"
+    "type Late is G[zz]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src, "definition of 'zz' is not a type");
+}
+
+TEST_F(TypeParamsTest,
+  DefaultWithAliasOfClassWithDefault_PrivateInAnotherPackage)
+{
+  add_module("zz",
+    "class _G[T: Any #any = U8]\n");
+
+  const char* src =
+    "use zz = \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Late]) => None\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "type Late is zz._G\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src,
+    "can't access a private type from another module");
+}
+
+TEST_F(TypeParamsTest,
+  DefaultWithAliasOfClassWithDefault_DefaultIsPrivateInAnotherPackage)
+{
+  add_module("zz",
+    "class G[T: Any #any = _Alias]\n"
+    "type _Alias is _H\n"
+    "class _H[T: Any #any = U8]\n");
+
+  const char* src =
+    "use zz = \"zz\"\n"
+    "class C\n"
+    "  fun f(a: P[Late]): P[Late, String] => a\n"
+    "class P[X: Any #any, Y: Any #any = X->String]\n"
+    "type Late is zz.G\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultWithAliasOfClassWithDefault_DefaultNeedsTheAlias)
+{
+  // The compiler resolves this default first, so it can't resolve `G` in the
+  // alias before it's finished.
+  const char* src =
+    "class G[T: Any #any = Array[Late]]\n"
+    "type Late is (None | G)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n";
+
+  TEST_COMPILE_IR(src);
+}
