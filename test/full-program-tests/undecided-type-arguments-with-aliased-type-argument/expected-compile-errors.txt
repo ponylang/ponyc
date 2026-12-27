@@ -1,2 +1,0 @@
-main.pony:11:10: cannot decide whether G[Nest[X iso] ref] and G[Nest[X iso!] ref] are the same type, and the program uses both
-    main.pony:12:10: G[Nest[X iso!] ref] is here. The comparison never ends, takes too many steps, or depends on its own result, or ponyc can't tell whether a method of the one and a method of the other are ever chosen for the same types

@@ -2,12 +2,15 @@
 #include <platform.h>
 
 #include <codegen/genname.h>
+#include <pkg/package.h>
 #include <reach/reach.h>
 #include <type/subtype.h>
 
 #include "util.h"
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
@@ -3856,6 +3859,16 @@ TEST_F(ReachTest, UndecidedIdentityOfTwoUsedTypesIsAnError)
       const char* errs[] = {"cannot decide whether K[M1[U8 val] ref] and "
         "K[M2[U8 val] ref] are the same type, and the program uses both", NULL};
       DO(test_expected_errors(src.c_str(), "reach", errs));
+      size_t first_let_line = (strcmp(kind, "primitive") == 0) ? 9u : 10u;
+      size_t err_line = first_let_line + (swap ? 1u : 0u);
+      size_t info_line = first_let_line + (swap ? 0u : 1u);
+      DO(check_error_line(0, err_line));
+      errormsg_t* frame = nth_error(0)->frame;
+      ASSERT_NE((errormsg_t*)NULL, frame);
+      EXPECT_EQ(info_line, frame->line);
+      EXPECT_NE(nullptr,
+        strstr(frame->msg,
+          "K[M2[U8 val] ref] is here. The comparison never ends"));
     }
   }
 }
@@ -4079,30 +4092,33 @@ TEST_F(ReachTest, TypeArgumentSeenThroughThisIsDecided)
 
 TEST_F(ReachTest, UndecidedIftypeConditionIsAnError)
 {
-  const char* const uses[] =
+  struct UseCase
   {
-    "  fun m[A](): U8 => iftype A <: LoopI then 1 else 2 end\n",
-    "  fun m[A](): U8 iftype A <: LoopI => 1\n"
-    "  fun m[A](): U8 => 2\n",
-    "  fun m[A](): U8 iftype A <: LoopI and A <: Has => 1\n"
-    "  fun m[A](): U8 => 2\n",
-    "  fun m[A](): U8 iftype A <: U8 or A <: LoopI => 1\n"
-    "  fun m[A](): U8 => 2\n",
-    // Only the first condition is reported.
-    "  fun m[A](): U8 =>\n"
-    "    let x: U8 = iftype A <: LoopI then 1 else 2 end\n"
-    "    let y: U8 = iftype A <: LoopI then 1 else 2 end\n"
-    "    x\n",
-    "  fun m[A](): U8 => Guarded[A].g()\n"
-    "primitive Guarded[A]\n"
-    "  fun g(): U8 iftype A <: LoopI => 1\n"
-    "  fun g(): U8 => 2\n",
-    NULL
+    const char* body;
+    size_t expected_line;
+  } const uses[] =
+  {
+    {"  fun m[A](): U8 => iftype A <: LoopI then 1 else 2 end\n", 12},
+    {"  fun m[A](): U8 iftype A <: LoopI => 1\n"
+     "  fun m[A](): U8 => 2\n", 12},
+    {"  fun m[A](): U8 iftype A <: LoopI and A <: Has => 1\n"
+     "  fun m[A](): U8 => 2\n", 12},
+    {"  fun m[A](): U8 iftype A <: U8 or A <: LoopI => 1\n"
+     "  fun m[A](): U8 => 2\n", 12},
+    // Only one condition is reported; reach visits statements LIFO (line 14).
+    {"  fun m[A](): U8 =>\n"
+     "    let x: U8 = iftype A <: LoopI then 1 else 2 end\n"
+     "    let y: U8 = iftype A <: LoopI then 1 else 2 end\n"
+     "    x\n", 14},
+    {"  fun m[A](): U8 => Guarded[A].g()\n"
+     "primitive Guarded[A]\n"
+     "  fun g(): U8 iftype A <: LoopI => 1\n"
+     "  fun g(): U8 => 2\n", 14}
   };
 
-  for(int i = 0; uses[i] != NULL; i++)
+  for(const UseCase& u : uses)
   {
-    SCOPED_TRACE(uses[i]);
+    SCOPED_TRACE(u.body);
     std::string src =
       "class W[X]\n"
       "interface LoopI\n"
@@ -4114,13 +4130,18 @@ TEST_F(ReachTest, UndecidedIftypeConditionIsAnError)
       "  fun has(): U8 => 1\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
-      "    m[GrowBare[U8]]()\n" + std::string(uses[i]);
+      "    m[GrowBare[U8]]()\n" + std::string(u.body);
 
     TearDown();
     SetUp();
     const char* errs[] = {"cannot decide whether GrowBare[U8 val] ref is a "
       "subtype of LoopI ref in this iftype condition", NULL};
     DO(test_expected_errors(src.c_str(), "reach", errs));
+    DO(check_error_line(0, u.expected_line));
+    ASSERT_TRUE(has_info(
+      "the comparison never ends, takes too many steps, or depends on its own "
+      "result, or ponyc can't tell whether a method of the one and a method "
+      "of the other are ever chosen for the same types"));
   }
 }
 
@@ -4643,4 +4664,101 @@ TEST_F(ReachTest, FinalizerDoesNotMarkUninstantiatedTypeUsed)
     "    l.next()\n";
 
   TEST_COMPILE(src, "reach");
+}
+
+// Grow's method returns Grow with ever larger type arguments, so the check of
+// whether U8 is a Grow[U8] stops before it decides. The error is reported at
+// Grow[U8] in main.pony because U8's first use is in builtin.
+TEST_F(ReachTest, UndecidedOverlapCheckMachineWord)
+{
+  std::string dir = make_test_dir(
+    testing::TempDir() + "ponyc_reach_machine_word");
+
+  struct DirGuard
+  {
+    std::string path;
+    ~DirGuard()
+    {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+      EXPECT_FALSE(ec) << ec.message();
+    }
+  } guard{dir};
+
+  const char* src =
+    "class W[X]\n"
+    "interface Grow[A]\n"
+    "  fun min(y: U8): Grow[W[A]] box\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = 3\n"
+    "    match x\n"
+    "    | let g: Grow[U8] box => None\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  {
+    std::ofstream file(dir + "/main.pony", std::ios::binary);
+    file << src;
+    file.close();
+    ASSERT_TRUE(file.good());
+  }
+
+  char builtin_path[FILENAME_MAX];
+  path_cat(PONY_PACKAGES_DIR, "builtin", builtin_path);
+  add_module_path("builtin", builtin_path);
+
+  ASSERT_TRUE(limit_passes(&opt, "final"));
+  program = program_load(stringtab(opt.strtab, dir.c_str()), &opt);
+  ASSERT_NE((ast_t*)NULL, program);
+
+  const char* errs[] = {
+    "cannot decide whether U8 is a subtype of Grow[U8 val], and the program "
+    "uses both",
+    NULL
+  };
+  DO(test_expected_errors_resume("reach", errs));
+  errormsg_t* e = nth_error(0);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  EXPECT_EQ(8u, e->line);
+  ASSERT_NE((const char*)NULL, e->file);
+  EXPECT_NE(nullptr, strstr(e->file, "main.pony"));
+  ASSERT_NE((errormsg_t*)NULL, e->frame);
+  ASSERT_NE((const char*)NULL, e->frame->file);
+  EXPECT_EQ(nullptr, strstr(e->frame->file, "main.pony"));
+  ASSERT_TRUE(has_info(
+    "U8 is here. The comparison never ends, takes too many steps, or depends "
+    "on its own result, or ponyc can't tell whether a method of the one and a "
+    "method of the other are ever chosen for the same types"));
+}
+
+// An X iso! is an X tag in a type argument. ponyc can't decide whether
+// Nest[X iso] and Nest[X tag] are one type, so a program can't have a G of
+// each.
+TEST_F(ReachTest, UndecidedTypeArgumentsWithAliasedTypeArgument)
+{
+  const char* src =
+    "class X\n"
+    "interface Nest[A]\n"
+    "  fun f(): Nest[Array[A]]\n"
+    "class G[A]\n"
+    "class Holder[A]\n"
+    "  let a: G[Nest[A]] = G[Nest[A]]\n"
+    "  let b: G[Nest[A!]] = G[Nest[A!]]\n"
+    "actor Main\n"
+    "  new create(env: Env) => Holder[X iso]\n";
+
+  const char* errs[] = {
+    "cannot decide whether G[Nest[X iso] ref] and G[Nest[X iso!] ref] are "
+    "the same type, and the program uses both",
+    NULL
+  };
+  DO(test_expected_errors(src, "reach", errs));
+  ASSERT_EQ(errors_get_first(opt.check.errors)->line, 6u);
+  ASSERT_TRUE(has_info(
+    "G[Nest[X iso!] ref] is here. The comparison never ends, takes too many "
+    "steps, or depends on its own result, or ponyc can't tell whether a "
+    "method of the one and a method of the other are ever chosen for the same "
+    "types"));
 }

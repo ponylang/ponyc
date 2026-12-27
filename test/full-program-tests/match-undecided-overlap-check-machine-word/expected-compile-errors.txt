@@ -1,1 +1,0 @@
-main.pony:16:14: cannot decide whether U8 is a subtype of Grow[U8 val], and the program uses both

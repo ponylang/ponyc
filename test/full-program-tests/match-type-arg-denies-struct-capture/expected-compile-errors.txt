@@ -1,5 +1,0 @@
-main.pony:9:20: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
-    main.pony:9:20: match type: ((S ref, U8 val) | (S tag, U8 val))
-    main.pony:9:20: pattern type: (S ref, U8 val)
-    main.pony:9:20: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
-    main.pony:7:3: in P.f[(S tag, U8 val)]

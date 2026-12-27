@@ -1,4 +1,0 @@
-main.pony:10:7: this pattern can never match
-    main.pony:7:41: match type: (A #any* ^ | B #any ^)
-    main.pony:10:7: pattern type: (A #any* | D ref)
-    main.pony:10:7: A has the capability #any*, so it can be ephemeral. Use A! in place of A

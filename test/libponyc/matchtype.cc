@@ -13538,3 +13538,114 @@ TEST_F(MatchTypeTest, RecursiveAliasOfIsoTypeArgCompiles)
 
   DO(test_compile(src, "verify"));
 }
+
+// K is a T[B] when B is X iso^, so the pattern could capture a K tag as a ref
+// for some caller's type argument.
+TEST_F(MatchTypeTest, MatchEphemeralTypeArgUnsafeForCaller)
+{
+  const char* src =
+    "class X\n"
+    "trait T[A: Any #any*]\n"
+    "  fun ref bump()\n"
+    "class K is T[X iso^]\n"
+    "  fun ref bump() => None\n"
+    "class L is T[X iso]\n"
+    "  fun ref bump() => None\n"
+    "primitive Bump[B: Any #any*]\n"
+    "  fun apply(x: (K tag | L ref)): Bool =>\n"
+    "    match x\n"
+    "    | let t: T[B] ref => t.bump(); true\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bump[X iso](K)\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone");
+  ASSERT_EQ(errors_get_first(opt.check.errors)->line, 11u);
+  ASSERT_TRUE(has_info(
+    "matching K tag with T[B #any*] ref^ could violate capabilities: tag "
+    "isn't a subcap of ref^"));
+  ASSERT_TRUE(has_info(no_proof_note));
+}
+
+// Three is a subtype of Two after 6 recursive unfolding steps, so the value
+// pattern uses EqTwo.eq(Two box), which can also receive Other tag.
+TEST_F(MatchTypeTest, MatchValuePatternOfRecursiveInterface)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "interface Two[X, Y]\n"
+    "  fun f(): (Two[Y, X] | None)\n"
+    "  fun get(): U32\n"
+    "class Three[A, B, C]\n"
+    "  fun f(): (Three[B, C, A] | None) => None\n"
+    "  fun get(): U32 => 1\n"
+    "class Other\n"
+    "  var n: U32 = 42\n"
+    "  fun f(): None => None\n"
+    "  fun get(): U32 => n\n"
+    "interface EqThree\n"
+    "  fun eq(that: Three[P1, P2, P3] box): Bool\n"
+    "interface EqTwo\n"
+    "  fun eq(that: Two[P1, P2] box): Bool\n"
+    "class Pattern\n"
+    "  fun eq(that: Any box): Bool => true\n"
+    "primitive Try\n"
+    "  fun apply(x: (Three[P1, P2, P3] box | Other tag),\n"
+    "    p: (EqThree box & EqTwo box)): String\n"
+    "  =>\n"
+    "    match x\n"
+    "    | p => \"equal\"\n"
+    "    else\n"
+    "      \"not equal\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o: Other tag = Other\n"
+    "    Try(o, Pattern)\n"
+    "    Try(Three[P1, P2, P3], Pattern)\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone");
+  ASSERT_EQ(errors_get_first(opt.check.errors)->line, 25u);
+}
+
+// Two and Three are both equivalent to Mid, but comparing them directly hits
+// the step limit. Matching G[Three] ref against (G[Two] tag | Any ref) must be
+// rejected because the check stopped before deciding.
+TEST_F(MatchTypeTest, UndecidedMatchThatCouldViolateCapabilities)
+{
+  std::string src =
+    "class Boxed\n"
+    "  new ref create() => None\n"
+    "  fun ref touch() => None\n"
+    "class G[T]\n"
+    "  var d: Boxed ref = Boxed\n"
+    "actor Main\n"
+    "  var _any: (G[Two] tag | Any ref)\n"
+    "  new create(env: Env) =>\n"
+    "    let one: G[Mid] = G[Mid]\n"
+    "    let g: G[Two] tag = one\n"
+    "    _any = g\n"
+    "    match _any\n"
+    "    | let g': G[Three] ref => g'.d.touch()\n"
+    "    end\n" + std::string(uncompared_types);
+
+  TEST_ERRORS_1(src.c_str(),
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone");
+  DO(check_error_line(0, 13));
+  ASSERT_TRUE(has_info(
+    "matching G[Two] tag with G[Three] ref^ could violate capabilities: tag "
+    "isn't a subcap of ref^"));
+  ASSERT_TRUE(has_info(stopped_note));
+  ASSERT_TRUE(frames_hold(errors_get_first(opt.check.errors)->frame,
+    stopped_advice));
+}
