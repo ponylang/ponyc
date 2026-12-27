@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `match` and `as` mixing up types that differ only in a `^` ([PR #9065](https://github.com/ponylang/ponyc/pull/9065))
+- Fix lost messages and failed matches with `iso!` and `trn!` type arguments ([PR #9065](https://github.com/ponylang/ponyc/pull/9065))
 - Fix `http_client` missing a response to a request that is still being sent ([PR #8863](https://github.com/ponylang/ponyc/pull/8863))
 - Fix partial applications that ran the wrong default argument ([PR #8981](https://github.com/ponylang/ponyc/pull/8981))
 - Fix valid calls rejected because of an `iftype` branch that doesn't run ([PR #8981](https://github.com/ponylang/ponyc/pull/8981))
