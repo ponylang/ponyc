@@ -5243,6 +5243,18 @@ static void reachable_ffi(reach_t* r, deferred_reification_t* reify,
   }
 }
 
+// Adds the type of the expression `ast`, unless the program ignores its result.
+static void reachable_result(reach_t* r, deferred_reification_t* reify,
+  ast_t* ast, pass_opt_t* opt)
+{
+  if(!is_result_needed(ast, opt))
+    return;
+
+  ast_t* type = deferred_reify(reify, ast_type(ast), opt);
+  add_type(r, type, opt);
+  ast_free_unattached(type);
+}
+
 static void reachable_expr(reach_t* r, reach_method_t* m,
   ast_t* ast, pass_opt_t* opt)
 {
@@ -5294,12 +5306,7 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
 
       // The result is the old value, as the type of the assignment expression.
       case TK_ASSIGN:
-        if(is_result_needed(ast, opt))
-        {
-          ast_t* type = deferred_reify(reify, ast_type(ast), opt);
-          add_type(r, type, opt);
-          ast_free_unattached(type);
-        }
+        reachable_result(r, reify, ast, opt);
         break;
 
       case TK_CASE:
@@ -5333,12 +5340,8 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         pony_assert(ast_id(cond) == TK_SEQ);
         cond = ast_child(cond);
 
-        if(is_result_needed(ast, opt) && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-        {
-          ast_t* type = deferred_reify(reify, ast_type(ast), opt);
-          add_type(r, type, opt);
-          ast_free_unattached(type);
-        }
+        if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+          reachable_result(r, reify, ast, opt);
 
         if(ast_sibling(cond) == NULL)
         {
@@ -5407,12 +5410,8 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         if((ast_id(ast) == TK_WHILE) || (ast_id(ast) == TK_REPEAT))
           m->has_loop = true;
 
-        if(is_result_needed(ast, opt) && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-        {
-          ast_t* type = deferred_reify(reify, ast_type(ast), opt);
-          add_type(r, type, opt);
-          ast_free_unattached(type);
-        }
+        if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+          reachable_result(r, reify, ast, opt);
 
         if(ast_id(ast) == TK_MATCH)
         {
@@ -5437,6 +5436,7 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         add_type(r, type, opt);
         ast_free_unattached(type);
 
+        reachable_result(r, reify, ast, opt);
         break;
       }
 
@@ -5447,6 +5447,7 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         add_type(r, type, opt);
         ast_free_unattached(type);
 
+        reachable_result(r, reify, ast, opt);
         break;
       }
 

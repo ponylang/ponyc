@@ -4255,6 +4255,106 @@ TEST_F(ReachTest, PrimitiveMethodIsReachedForRefIfACallNeedsIt)
 }
 
 
+TEST_F(ReachTest, OperatorResultIsReachedWhenNeeded)
+{
+  // A result that is converted to an Empty has to be boxed, and that needs its
+  // type. Nothing else in these programs reaches USize or Bool. A generated
+  // constructor returns true, which reaches Bool, so every constructor that is
+  // called here has a body.
+  const char* builtin =
+    "primitive U8\n"
+    "  new create(a: U8) => a\n"
+    "primitive U32\n"
+    "  new create(a: U32) => a\n"
+    "primitive USize\n"
+    "  new create(a: USize) => a\n"
+    "primitive Bool\n"
+    "  new create(a: Bool) => a\n"
+    "primitive None\n"
+    "  new create() => None\n"
+    "interface tag Any\n"
+    "class val String\n"
+    "struct Pointer[A]\n"
+    "  new create() => compile_intrinsic\n"
+    "class val Env\n"
+    "  new _create(argc: U32, argv: Pointer[Pointer[U8]] val,\n"
+    "    envp: Pointer[Pointer[U8]] val)\n"
+    "  => None\n"
+    "struct RuntimeOptions\n";
+
+  struct
+  {
+    const char* expr;
+    const char* type;
+  } ops[] =
+  {
+    {"digestof f", "USize"},
+    {"(f is f)", "Bool"},
+    {"(f isnt f)", "Bool"},
+  };
+
+  struct
+  {
+    const char* before;
+    const char* after;
+    bool needed;
+  } places[] =
+  {
+    {"let x: Empty val = ", "\n    f", true},
+    {"take(", ")", true},
+    {"", "", true},
+    {"either(env).take(iftype A <: Foo val then ",
+      " else Bar(env) end)", true},
+    {"", "\n    f", false},
+  };
+
+  set_builtin(builtin);
+
+  for(auto& op : ops)
+  {
+    for(auto& place : places)
+    {
+      std::string line = std::string(place.before) + op.expr + place.after;
+      SCOPED_TRACE(line);
+
+      std::string src =
+        "interface val Empty\n"
+
+        "class val Foo\n"
+        "  new val create(env: Env) => env\n"
+
+        "class ref Bar\n"
+        "  new ref create(env: Env) => env\n"
+
+        "interface val I1\n"
+        "  fun take(x: Empty val): Empty val\n"
+        "interface val I2\n"
+        "  fun take(x: (Empty val | Bar ref)): Empty val\n"
+
+        "class val C1 is I1\n"
+        "  new val create(env: Env) => env\n"
+        "  fun take(x: Empty val): Empty val => x\n"
+
+        "class val G[A: Any val]\n"
+        "  new val create(env: Env) => env\n"
+        "  fun take(x: Empty val): Empty val => x\n"
+        "  fun either(env: Env): (I1 | I2) => C1(env)\n"
+        "  fun run(env: Env, f: Foo val): Empty val =>\n"
+        "    " + line + "\n"
+
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    G[Foo val](env).run(env, Foo(env))";
+
+      TEST_COMPILE(src.c_str(), "ir");
+
+      reach_type_t* t = reach_type_name(compile->reach, op.type, &opt);
+      ASSERT_EQ(place.needed, t != NULL);
+    }
+  }
+}
+
+
 TEST_F(ReachTest, UnreachedRepeatConditionIsSkipped)
 {
   const char* src =
