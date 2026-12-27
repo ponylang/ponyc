@@ -14,6 +14,12 @@ it out.
 
 ## Which programs belong here
 
+See [Where to put a new test](../README.md#where-to-put-a-new-test) before
+adding a new directory. Put pure-compiler compile-error tests and compile-only
+checks in `test/libponyc/` instead of here. For runnable cases, prefer adding a
+case to an existing program for the same area (for example,
+`capability-set-iftype-conditions`) over creating one directory per case.
+
 Judge a program by what it was written to test. Machine words, tuples or
 printed numbers that the program uses only along the way don't matter.
 
@@ -26,7 +32,9 @@ A program belongs here when only the compiler front end decides its result:
 - trait and interface default methods
 - reification of generic types and methods
 - type aliases
-- the compile errors these produce
+- compile errors against real standard-library packages (such as `net`) or real
+  `builtin` signatures that `test/libponyc/` cannot mock cleanly (group
+  same-pass errors into one file)
 
 A program goes in `test/full-program-tests` instead when its result can change
 with the target:
@@ -42,12 +50,12 @@ with the target:
   signals, stdin, timers
 - it tests the code generated for values: boxing or matching machine words and
   tuples, numeric conversion, the optimizer, debug info
-- it guards a fix in code generation, the runtime or the ABI. Where the fix is
-  decides this, not where the bug showed: a fix in type checking for a program
-  that used to crash code generation belongs here.
-
-When in doubt, put the program in `test/full-program-tests`. That test has no
-`frontend` label.
+- it is a runnable test or target-dependent compile error that guards a fix in
+  code generation, the runtime or the ABI. A target-independent compile error
+  belongs in `test/libponyc/` even when `reach` or `codegen` reports it. A test
+  for a type-checking fix on a program that used to crash code generation
+  belongs in `test/frontend-programs/` (or in `test/libponyc/` if it needs no
+  runtime execution).
 
 ## What a test directory can hold
 
