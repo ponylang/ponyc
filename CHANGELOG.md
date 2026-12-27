@@ -724,6 +724,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `RedirectFollower` losing a timer when it moves to a new connection ([PR #9032](https://github.com/ponylang/ponyc/pull/9032))
 - Fix DTLS sessions ending after a damaged record with LibreSSL ([PR #9026](https://github.com/ponylang/ponyc/pull/9026))
 - Fix slow compilation of code that uses type aliases that repeat ([PR #8999](https://github.com/ponylang/ponyc/pull/8999))
+- Fix contextual element-type inference for array literals ([PR #9038](https://github.com/ponylang/ponyc/pull/9038))
 
 ### Added
 
