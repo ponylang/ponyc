@@ -350,7 +350,8 @@ TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
       f = LLVMGetNextFunction(f))
     {
       size_t len = 0;
-      std::string name(LLVMGetValueName2(f, &len), len);
+      const char* raw = LLVMGetValueName2(f, &len);
+      std::string name(raw, len);
       if(name.find("Main") != std::string::npos)
         seen += name + " ";
 
@@ -430,7 +431,8 @@ TEST_F(CodegenDebugInfoTest, InheritedDefaultArgumentNamesItsFile)
       f = LLVMGetNextFunction(f))
     {
       size_t len = 0;
-      std::string name(LLVMGetValueName2(f, &len), len);
+      const char* raw = LLVMGetValueName2(f, &len);
+      std::string name(raw, len);
       LLVMMetadataRef sp = LLVMGetSubprogram(f);
       if((LLVMGetFirstBasicBlock(f) == NULL) || (sp == NULL) ||
         (name.find("h$$d0") == std::string::npos))
