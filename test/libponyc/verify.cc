@@ -43488,7 +43488,7 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
     CANT_CALL("apply", "a"),
     CANT_CALL("omitted", "a"),
     CANT_CALL("f", "a"),
-    CANT_CALL_UNKNOWN("f", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 24, 28, INFO_USES_FIELD("a"), 3, 23));
@@ -43511,7 +43511,8 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
   DO(check_nth_info(8, 1, "'a' is consumed here", 40, 15));
   DO(check_error_info(9, 42, 30, INFO_USES_FIELD("a"), 3, 23));
   DO(check_nth_info(9, 1, "'a' is consumed here", 42, 15));
-  DO(check_error_info(10, 44, 28, "'a' is consumed here", 44, 15));
+  DO(check_error_info(10, 44, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(10, 1, "'a' is consumed here", 44, 15));
 }
 
 TEST_F(VerifyTest, DefaultArgThatNoCallRunsCompiles)
@@ -45838,6 +45839,8 @@ TEST_F(VerifyTest, CallOnConstraintWhoseTypesAreSafeCompiles)
     {"A: ((Safe | Bad) & (Safe | Bad2) & (Bad2 | Safe | Bad))", NULL},
     {"A: (SafeOrBad & (Safe | Bad2))", NULL},
     {"B: (Safe | Bad), A: (B & (Safe | Bad2))", NULL},
+    // A Safe2 isn't a Named2, and neither is the Bad in B.
+    {"B: (Safe | Bad), A: ((B | Safe2) & (Safe | Safe2 | Bad2))", NULL},
     {"A: ((Safe | NoName) & Named)", NULL},
     // Bad isn't a Named2.
     {"A: ((Safe | Bad) & (Safe | Named2))", NULL},
@@ -45858,6 +45861,14 @@ TEST_F(VerifyTest, CallOnConstraintWhoseTypesAreSafeCompiles)
     {"B, A: ((B | Named ref) & Safe)", NULL},
     {"B, A: Named ref", "A <: (B & Safe)"},
     {"X: Y, Y: X, A: (X & Safe)", NULL},
+    // Only the capability rules Bad out, here with a B! in the constraint.
+    {"B: (Bad val | Safe val), A: ((Bad ref | Safe val) & B!)", NULL},
+    {"B: (Bad val | Safe val), A: (B! & (Bad ref | Safe val))", NULL},
+    {"B: (Bad ref | Safe val), A: B", "B <: Named val"},
+    {"B: (BadTag trn | SafeTag tag), A: (B! & Named tag)", NULL},
+    // X can only be U8.
+    {"X: U8, A: ((Safe | BadG[X]) & (Safe | BadG[String]))", NULL},
+    {"Y: U8, X: Y, A: ((Safe | BadG[X]) & (Safe | BadG[String]))", NULL},
     // No type satisfies these.
     {"A: Safe", "A <: Bad"},
     {"A: Bad", "A <: Bad2"},
@@ -45900,29 +45911,36 @@ TEST_F(VerifyTest, CallOnConstraintWithManyUnions)
   DO(test_compile((isect_program(constraint.c_str(), NULL) + types).c_str(),
     "verify"));
 
-  // Safe, Safe2, Bad and Bad2 are each an I0 and an I1, so all the ways to take
-  // those are possible. The call is safe, because A can't be a Bad. With 20
-  // such unions, the compiler reaches GUARD_POSSIBLE_LIMIT before it has
-  // checked all the ways. The last program doesn't need that check, because
-  // Safe and Safe2 are both safe.
-  types = "\ninterface I0\ninterface I1";
+  // Safe, Safe2, Bad and Bad2 are each an I0, an I1, an N0 and an N1, so all the
+  // ways to take those are possible. The call is safe, because A can't be a Bad.
+  // The compiler takes the unions of interfaces last. With 20 unions that also
+  // have a class, it reaches GUARD_POSSIBLE_LIMIT before it has checked all the
+  // ways.
+  types = "\ninterface I0\ninterface I1"
+    "\ninterface N0\n  fun name(c: C)\ninterface N1\n  fun name(c: C)";
 
-  struct { int count; const char* last; bool compiles; } cases[] =
+  struct { const char* names; int count; const char* last; bool compiles; }
+    cases[] =
   {
-    {3, "(Safe | Bad) & (Safe | Bad2)", true},
-    {20, "(Safe | Bad) & (Safe | Bad2)", false},
-    {20, "(Safe | Safe2)", true}
+    {"(I0 | I1) & ", 3, "(Safe | Bad) & (Safe | Bad2)", true},
+    {"(I0 | I1) & ", 20, "(Safe | Bad) & (Safe | Bad2)", true},
+    {"(N0 | N1) & ", 3, "(Safe | Bad) & (Safe | Bad2)", true},
+    {"(N0 | N1) & ", 20, "(Safe | Bad) & (Safe | Bad2)", true},
+    {"(N0 | N1) & ", 20, "Safe", true},
+    {"(N0 | N1 | NoName) & ", 3, "(Safe | Bad) & (Safe | Bad2)", true},
+    {"(N0 | N1 | NoName) & ", 20, "(Safe | Bad) & (Safe | Bad2)", false},
+    {"(N0 | N1 | NoName) & ", 20, "Safe", true}
   };
 
   for(auto& c : cases)
   {
-    SCOPED_TRACE(std::to_string(c.count) + c.last);
+    SCOPED_TRACE(std::to_string(c.count) + c.names + c.last);
     TearDown();
     SetUp();
     constraint = "A: (";
 
     for(int i = 0; i < c.count; i++)
-      constraint += "(I0 | I1) & ";
+      constraint += c.names;
 
     constraint += std::string(c.last) + ")";
     std::string src = isect_program(constraint.c_str(), NULL) + types;
@@ -45949,7 +45967,7 @@ TEST_F(VerifyTest, CallOnConstraintWithUnsafeTypeRejected)
 
   case_t cases[] =
   {
-    {"A: (Named & (Safe | Bad))", NULL, true},
+    {"A: (Named & (Safe | Bad))", NULL, false},
     {"A: ((Bad | Named) & Named2)", NULL, true},
     {"A: ((Safe | Bad) & (Safe2 | Bad))", NULL, false},
     {"A: ((Safe | Bad) & (Safe | Bad2 | Bad))", NULL, false},
@@ -45960,6 +45978,15 @@ TEST_F(VerifyTest, CallOnConstraintWithUnsafeTypeRejected)
     {"A: ((Bad ref | Safe val) & Named #read)", NULL, false},
     {"A: (Safe | Bad)", "A <: (Safe2 | Bad)", false},
     {"B, A: ((Safe | Bad) & B)", NULL, false},
+    {"B: (Safe | Bad), A: ((B | Safe2) & (Safe | Safe2 | Bad))", NULL, false},
+    // X is U8, so both are the same type.
+    {"X: U8, A: ((Safe | BadG[X]) & (Safe | BadG[U8]))", NULL, false},
+    {"X: Any #read, A: ((Safe | BadG[X]) & (Safe | BadG[NoName val]))", NULL,
+      false},
+    {"Y: NoName iso, X: Y!, A: ((Safe | BadG[X]) & (Safe | BadG[NoName tag]))",
+      NULL, false},
+    {"X: NoName iso, A: ((Safe | BadG[X!]) & (Safe | BadG[NoName tag]))", NULL,
+      false},
     // X can be U8.
     {"X: Any val, A: ((Safe | BadG[X]) & (Safe | BadG[U8]))", NULL, false},
     // B! can have another capability than B: `iso!` is a tag, and `trn!` is a
@@ -45968,7 +45995,7 @@ TEST_F(VerifyTest, CallOnConstraintWithUnsafeTypeRejected)
     {"B: BadTag iso, A: ((B! | SafeTag tag) & Named tag)", NULL, false},
     {"B: (BadTag iso | SafeTag tag), X: B!, A: (X & Named tag)", NULL, false},
     {"B: (BadTag iso | SafeTag tag), X: B!, A: (X! & Named tag)", NULL, false},
-    {"B: BadTag iso, X: B!, A: (Named tag & X)", NULL, true},
+    {"B: BadTag iso, X: B!, A: (Named tag & X)", NULL, false},
     {"B: (BadTag trn | SafeTag box), A: (B! & Named box)", NULL, false},
     {"B: (BadTag iso | SafeTag tag), A: B!", "A <: Named tag", false},
     {"B: Named iso, A: (SafeTag iso | BadTag tag)", "A <: B!", false},
@@ -46029,12 +46056,144 @@ TEST_F(VerifyTest, CallOnConstraintWithManyInterfaces)
   }
 }
 
-TEST_F(VerifyTest, CallOnConstraintWithManyUnionsOfTypeParametersRejected)
+TEST_F(VerifyTest, CallOnConstraintBehindModifier)
 {
-  // An X says nothing about the other types, so there's nothing to compare it
-  // with. The ways to take an X or a Y still have to count for
-  // GUARD_POSSIBLE_LIMIT. A can only be a Safe, but the compiler stops before
-  // it has checked all.
+  // A capability rules Bad and BadTag out in the constraint of A. The receiver,
+  // or the B! or the field that has it as its type, has another capability.
+  struct { const char* typeparams; const char* receiver; bool compiles; }
+    cases[] =
+  {
+    {"A: ((SafeTag tag | BadTag iso) & Named tag)", "A!", true},
+    {"A: ((SafeTag tag | BadTag iso) & Named iso)", "A!", false},
+    {"B: ((SafeTag tag | BadTag iso) & Named tag), A: B!", "A", true},
+    {"B: ((SafeTag tag | BadTag trn) & Named tag), A: B!", "A!", true},
+    {"B: NoName box, A: ((Safe val | Bad ref) & Named val)", "B->A", true},
+    {"B: NoName box, A: ((Safe val | Bad ref) & Named ref)", "B->A", false},
+    {"A: ((Safe val | Bad ref) & Named val)", "(A! | Safe2 val)", true}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.typeparams) + " " + c.receiver);
+    std::string src = std::string(isect_prefix) + "  fun ref go[" +
+      c.typeparams + "](a: " + c.receiver + ") =>\n"
+      "    f = (Sink(consume f); a.name(this); K)";
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithEphemeralTypeParamRejected)
+{
+  // A can be a BadTag iso^ or a BadTag trn^, because a B^ can be one.
+  const char* cases[][2] =
+  {
+    {"BadTag iso", "BadTag iso^"},
+    {"BadTag trn", "BadTag trn^"},
+    {"BadTag iso", "Named iso^"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c[0]) + " " + c[1]);
+    std::string src = std::string(isect_prefix) + "  fun ref go[B: " + c[0] +
+      ", A: Named #any*]() =>\n"
+      "    f = (Sink(consume f); iftype A <: B^ then iftype A <: " + c[1] +
+      " then Gen[A]().name(this) end end; K)\n"
+      "primitive Gen[A: Any #any*]\n"
+      "  fun apply(): A^ => apply()";
+    TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithInterfaceThatClassIsNot)
+{
+  // A Bad has no `other`, so it isn't an Other[X] for any X.
+  struct { const char* method; bool compiles; } cases[] =
+  {
+    {"  fun other(): U8", true},
+    {"  fun other(): U8\n  fun other(): U8 iftype Q <: String => 1", true},
+    {"  fun name(c: C)", false}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.method);
+    std::string src = isect_program(
+      "X: Any val, A: ((Safe | Bad) & (Safe | Other[X]))", NULL) +
+      "\ninterface Other[Q: Any val]\n" + c.method;
+
+    if(c.compiles)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithUnionsThatLackMethod)
+{
+  // There are 10^3 ways to take a member of each of the first three unions, but
+  // those have no `name`, so they can't change which method runs.
+  std::string names = "J0 val";
+  std::string types = "\ninterface J0";
+
+  for(int i = 1; i < 10; i++)
+  {
+    std::string name = "J" + std::to_string(i);
+    names += " | " + name + " val";
+    types += "\ninterface " + name;
+  }
+
+  std::string all = "(" + names + ")";
+  std::string constraint = "A: (" + all + " & " + all + " & " + all +
+    " & (Bad ref | Safe val) & Named val)";
+  DO(test_compile((isect_program(constraint.c_str(), NULL) + types).c_str(),
+    "verify"));
+
+  TearDown();
+  SetUp();
+  constraint = "A: (" + all + " & " + all + " & " + all +
+    " & (Bad val | Safe val) & Named val)";
+  std::string src = isect_program(constraint.c_str(), NULL) + types;
+  TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithTypeArgumentsThatDouble)
+{
+  // With each X replaced by its constraint, X0 has 2^40 parts.
+  std::string typeparams;
+
+  for(int i = 0; i < 40; i++)
+  {
+    std::string next = "X" + std::to_string(i + 1);
+    typeparams += "X" + std::to_string(i) + ": Two[" + next + ", " + next +
+      "] val, ";
+  }
+
+  typeparams += "X40: U8, A: ((Safe | BadG[X0]) & (Safe | BadG[String]))";
+  std::string src = isect_program(typeparams.c_str(), NULL) +
+    "\nclass val Two[P: Any val, Q: Any val]";
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(VerifyTest, CallOnConstraintWithManyUnionsOfTypeParameters)
+{
+  // An X says nothing about the call or the other types. A can only be a Safe.
   std::string constraint = "X, Y, A: ((";
 
   for(int i = 0; i < 20; i++)
@@ -46042,7 +46201,7 @@ TEST_F(VerifyTest, CallOnConstraintWithManyUnionsOfTypeParametersRejected)
 
   constraint += "Safe) | (Bad & Bad2))";
   std::string src = isect_program(constraint.c_str(), NULL);
-  TEST_ERRORS_1(src.c_str(), CANT_CALL("name", "f"));
+  DO(test_compile(src.c_str(), "verify"));
 }
 
 TEST_F(VerifyTest, CallOnFieldWithConstraintBehindViewpoint)

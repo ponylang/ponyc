@@ -2732,6 +2732,27 @@ static void prepare_atom_cap_info(const conj_atom_vec_t* atoms,
   }
 }
 
+// Whether the type arguments of two named types with the same definition can't
+// be the same.
+static bool typeargs_never_same(ast_t* a, ast_t* b, bool* indet,
+  const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  ast_t* a_arg = ast_child(ast_childidx(a, 2));
+  ast_t* b_arg = ast_child(ast_childidx(b, 2));
+
+  while((a_arg != NULL) && (b_arg != NULL))
+  {
+    if(guard_refute(a_arg, b_arg, REFUTE_CAP_SUB, indet, cycles, opt) ||
+      guard_refute(b_arg, a_arg, REFUTE_CAP_SUB, indet, cycles, opt))
+      return true;
+
+    a_arg = ast_sibling(a_arg);
+    b_arg = ast_sibling(b_arg);
+  }
+
+  return false;
+}
+
 // Return true when two non-union, non-isect, non-alias atoms cannot share a
 // common inhabitant under `search->cap_mode`.
 static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
@@ -2871,21 +2892,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
       return true;
     }
 
-    const refute_cycle_t* cycles = search->cycles;
-    ast_t* a_arg = ast_child(ast_childidx(a, 2));
-    ast_t* b_arg = ast_child(ast_childidx(b, 2));
-
-    while((a_arg != NULL) && (b_arg != NULL))
-    {
-      if(guard_refute(a_arg, b_arg, REFUTE_CAP_SUB, indet, cycles, opt) ||
-        guard_refute(b_arg, a_arg, REFUTE_CAP_SUB, indet, cycles, opt))
-        return true;
-
-      a_arg = ast_sibling(a_arg);
-      b_arg = ast_sibling(b_arg);
-    }
-
-    return false;
+    return typeargs_never_same(a, b, indet, search->cycles, opt);
   }
 
   if(a_conc != b_conc)
@@ -7199,19 +7206,84 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
 // `steps` counter can take together.
 #define GUARD_POSSIBLE_LIMIT 1000
 
+// A `!`, a `^`, a viewpoint or another change of the capability around a type.
+// The value that guard_check_possible_types is about has the type with these
+// around it, but guard_possible_type_t has the type without them.
+typedef struct possible_modifier_t
+{
+  // Whether this is only a `!`.
+  bool aliased;
+  // The one around this one, or NULL.
+  const struct possible_modifier_t* outer;
+} possible_modifier_t;
+
 typedef struct possible_list_t
 {
   guard_possible_type_t t;
   // Whether `t.type` comes from the constraint of a type parameter.
   bool in_constraint;
+  // The innermost modifier around `t.type`, or NULL.
+  const possible_modifier_t* modifier;
   struct possible_list_t* next;
 } possible_list_t;
 
-// A copy of the entry `list` with the type `type`. The entries after it stay.
+// A named type that has been taken.
+typedef struct possible_taken_t
+{
+  const possible_list_t* entry;
+  struct possible_taken_t* next;
+} possible_taken_t;
+
+// Unions to take a member of, in the order in which they're written.
+typedef struct possible_unions_t
+{
+  possible_list_t* first;
+  // Only valid if `first` isn't NULL.
+  possible_list_t* last;
+} possible_unions_t;
+
+// When to take a member of a union. Each union multiplies the number of ways, so
+// those that decide the most come first.
+typedef enum possible_order_t
+{
+  // The union has a concrete type, or a member that isn't a named type. Two
+  // concrete types rule each other out. After these unions, `check` can't give
+  // GUARD_PROPERTY_NEVER any more.
+  POSSIBLE_CONCRETE,
+  // The check's `relevant` is true for a trait or an interface in the union.
+  POSSIBLE_RELEVANT,
+  // The members can only rule out other types.
+  POSSIBLE_IRRELEVANT,
+  POSSIBLE_ORDER_COUNT
+} possible_order_t;
+
+// What is left to take. The unions come after all other types.
+typedef struct possible_todo_t
+{
+  possible_list_t* types;
+  possible_unions_t unions[POSSIBLE_ORDER_COUNT];
+} possible_todo_t;
+
+// What the types that have been taken say about a value.
+typedef struct possible_result_t
+{
+  // The named types taken so far. `check` gave GUARD_PROPERTY_HOLDS for none.
+  possible_taken_t* taken;
+  // The first type for which `check` gave GUARD_PROPERTY_NEVER. If there is
+  // none, the first one for which it gave GUARD_PROPERTY_FAILS, or NULL.
+  const guard_possible_type_t* failed;
+  // Whether `check` gave GUARD_PROPERTY_NEVER for `failed`.
+  bool never;
+  // Whether `check` gave GUARD_PROPERTY_PRESUMED for a type.
+  bool presumed;
+} possible_result_t;
+
+// The entry `list` with the type `type`, and nothing after it.
 static possible_list_t in_place_of(possible_list_t* list, ast_t* type)
 {
   possible_list_t r = *list;
   r.t.type = type;
+  r.next = NULL;
   return r;
 }
 
@@ -7226,42 +7298,241 @@ static possible_list_t member_in_place_of(possible_list_t* list, ast_t* member)
   return r;
 }
 
-// Checks a value whose type satisfies all types in `taken` and in `todo`.
-// `taken` has the named types taken so far. `check` gave GUARD_PROPERTY_FAILS
-// or GUARD_PROPERTY_UNKNOWN for each. `failed` is the first type for which it
-// gave GUARD_PROPERTY_FAILS, or NULL.
-static guard_property_t check_possible(const guard_possible_check_t* check,
-  possible_list_t* todo, possible_list_t* taken,
-  const guard_possible_type_t* failed, pass_opt_t* opt)
+// The innermost modifier that is around both entries, or NULL.
+static const possible_modifier_t* common_modifier(const possible_list_t* a,
+  const possible_list_t* b)
 {
-  if(todo == NULL)
+  for(const possible_modifier_t* m = a->modifier; m != NULL; m = m->outer)
   {
-    if(failed == NULL)
+    for(const possible_modifier_t* n = b->modifier; n != NULL; n = n->outer)
+    {
+      if(m == n)
+        return m;
+    }
+  }
+
+  return NULL;
+}
+
+// The type in `entry` with every capability that the modifiers inside `end` can
+// give it. The caller frees the result if it isn't the type itself.
+static ast_t* apply_modifiers(const possible_list_t* entry,
+  const possible_modifier_t* end)
+{
+  if(entry->modifier == end)
+    return entry->t.type;
+
+  ast_t* type = ast_dup(entry->t.type);
+  ast_t* cap = ast_childidx(type, 3);
+  ast_t* eph = ast_childidx(type, 4);
+  token_id cap_id = ast_id(cap);
+  token_id eph_id = ast_id(eph);
+
+  for(const possible_modifier_t* m = entry->modifier; m != end; m = m->outer)
+  {
+    if(m->aliased && (eph_id == TK_NONE))
+      eph_id = TK_ALIASED;
+    else
+      cap_id = TK_CAP_ANY_STAR;
+
+    cap_aliasing(&cap_id, &eph_id);
+
+    // #any* includes the ephemeral capabilities.
+    if(cap_id == TK_CAP_ANY_STAR)
+      eph_id = TK_NONE;
+  }
+
+  ast_setid(cap, cap_id);
+  ast_setid(eph, eph_id);
+  return type;
+}
+
+bool is_concrete_nominal(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) &&
+    is_concrete_nominal_def((ast_t*)ast_data(type));
+}
+
+// Whether `iface` is an interface with a method that the concrete type `type`
+// doesn't have.
+static bool lacks_interface_method(ast_t* type, ast_t* iface)
+{
+  ast_t* def = (ast_t*)ast_data(iface);
+
+  if((ast_id(def) != TK_INTERFACE) || !is_concrete_nominal(type))
+    return false;
+
+  for(ast_t* m = ast_child(ast_childidx(def, 4)); m != NULL;
+    m = ast_sibling(m))
+  {
+    ast_t* method = (ast_id(m) == TK_METHODGROUP) ? ast_child(m) : m;
+
+    if(((ast_id(method) == TK_FUN) || (ast_id(method) == TK_BE)) &&
+      !lookup_has_method(type, ast_name(ast_childidx(method, 1))))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `trait` is a trait that the concrete type `type` only provides with
+// other type arguments, or not at all.
+static bool never_provides(ast_t* type, ast_t* trait, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(trait);
+
+  if((ast_id(def) != TK_TRAIT) || !is_concrete_nominal(type))
+    return false;
+
+  if(!entity_provides_def((ast_t*)ast_data(type), def))
+    return true;
+
+  if(ast_child(ast_childidx(trait, 2)) == NULL)
+    return false;
+
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
+  ast_t* list = ast_from(type, TK_PROVIDES);
+  subtype_append_provided(type, list, opt);
+  bool never = true;
+
+  for(ast_t* p = ast_child(list); never && (p != NULL); p = ast_sibling(p))
+  {
+    bool indet = false;
+    never = (ast_data(p) != def) ||
+      typeargs_never_same(p, trait, &indet, &outside, opt);
+  }
+
+  ast_free_unattached(list);
+  unrefuted_free(&unrefuted);
+  return never;
+}
+
+// Whether the compiler can tell that no value has both types.
+static bool never_both(const possible_list_t* a, const possible_list_t* b,
+  pass_opt_t* opt)
+{
+  ast_t* a_type = a->t.type;
+  ast_t* b_type = b->t.type;
+
+  if(lacks_interface_method(a_type, b_type) ||
+    lacks_interface_method(b_type, a_type) ||
+    never_provides(a_type, b_type, opt) || never_provides(b_type, a_type, opt))
+    return true;
+
+  // Leave out the modifiers that are around both types. With
+  // B: (T iso & U tag), no type satisfies B, so nothing has the type B!.
+  const possible_modifier_t* common = common_modifier(a, b);
+  a_type = apply_modifiers(a, common);
+  b_type = apply_modifiers(b, common);
+  bool never = guard_conjunction_unsatisfiable(&a_type, &b_type, 1, opt) ==
+    GUARD_REL_YES;
+
+  if(a_type != a->t.type)
+    ast_free_unattached(a_type);
+
+  if(b_type != b->t.type)
+    ast_free_unattached(b_type);
+
+  return never;
+}
+
+static possible_order_t union_order(const guard_possible_check_t* check,
+  ast_t* type)
+{
+  possible_order_t order = POSSIBLE_IRRELEVANT;
+
+  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+  {
+    if((ast_id(m) != TK_NOMINAL) || is_concrete_nominal(m))
+      return POSSIBLE_CONCRETE;
+
+    if(check->relevant(m, check->arg))
+      order = POSSIBLE_RELEVANT;
+  }
+
+  return order;
+}
+
+static guard_property_t check_possible(const guard_possible_check_t* check,
+  possible_todo_t todo, const possible_result_t* so_far, pass_opt_t* opt);
+
+// Checks a value for each member of the union in `entry`.
+static guard_property_t check_possible_union(
+  const guard_possible_check_t* check, possible_list_t* entry,
+  possible_todo_t todo, const possible_result_t* so_far, pass_opt_t* opt)
+{
+  for(ast_t* m = ast_child(entry->t.type); m != NULL; m = ast_sibling(m))
+  {
+    possible_list_t next = member_in_place_of(entry, m);
+    todo.types = &next;
+    guard_property_t r = check_possible(check, todo, so_far, opt);
+
+    if(r != GUARD_PROPERTY_HOLDS)
+      return r;
+  }
+
+  return GUARD_PROPERTY_HOLDS;
+}
+
+// Checks a value whose type satisfies all types in `so_far->taken` and in
+// `todo`.
+static guard_property_t check_possible(const guard_possible_check_t* check,
+  possible_todo_t todo, const possible_result_t* so_far, pass_opt_t* opt)
+{
+  if(todo.types == NULL)
+  {
+    for(int i = 0; i < POSSIBLE_ORDER_COUNT; i++)
+    {
+      possible_list_t* entry = todo.unions[i].first;
+
+      if((i > POSSIBLE_CONCRETE) && so_far->presumed && !so_far->never)
+        return GUARD_PROPERTY_HOLDS;
+
+      if(entry != NULL)
+      {
+        todo.unions[i].first = entry->next;
+        return check_possible_union(check, entry, todo, so_far, opt);
+      }
+    }
+
+    if(so_far->failed == NULL)
       return GUARD_PROPERTY_UNKNOWN;
 
-    check->failed(failed, check->arg, opt);
+    check->failed(so_far->failed, check->arg, opt);
     return GUARD_PROPERTY_FAILS;
   }
 
   if(++*check->steps > GUARD_POSSIBLE_LIMIT)
     return GUARD_PROPERTY_UNKNOWN;
 
-  ast_t* type = todo->t.type;
-  possible_list_t* rest = todo->next;
+  possible_list_t* entry = todo.types;
+  ast_t* type = entry->t.type;
+  todo.types = entry->next;
 
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
-      {
-        possible_list_t next = member_in_place_of(todo, m);
-        guard_property_t r = check_possible(check, &next, taken, failed, opt);
+    {
+      possible_list_t later = in_place_of(entry, type);
+      possible_unions_t* unions = &todo.unions[union_order(check, type)];
+      possible_list_t* before = (unions->first != NULL) ? unions->last : NULL;
 
-        if(r != GUARD_PROPERTY_HOLDS)
-          return r;
-      }
+      if(before != NULL)
+        before->next = &later;
+      else
+        unions->first = &later;
 
-      return GUARD_PROPERTY_HOLDS;
+      unions->last = &later;
+      guard_property_t r = check_possible(check, todo, so_far, opt);
+
+      // The callers use the list again for the other members of a union.
+      if(before != NULL)
+        before->next = NULL;
+
+      return r;
+    }
 
     case TK_ISECTTYPE:
     {
@@ -7271,13 +7542,12 @@ static guard_property_t check_possible(const guard_possible_check_t* check,
 
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m), next++)
       {
-        *next = member_in_place_of(todo, m);
-
-        if(ast_sibling(m) != NULL)
-          next->next = next + 1;
+        *next = member_in_place_of(entry, m);
+        next->next = (ast_sibling(m) != NULL) ? next + 1 : todo.types;
       }
 
-      guard_property_t r = check_possible(check, list, taken, failed, opt);
+      todo.types = list;
+      guard_property_t r = check_possible(check, todo, so_far, opt);
       ponyint_pool_free_size(size, list);
       return r;
     }
@@ -7289,83 +7559,102 @@ static guard_property_t check_possible(const guard_possible_check_t* check,
       if(unfolded == NULL)
         return GUARD_PROPERTY_UNKNOWN;
 
-      possible_list_t next = in_place_of(todo, unfolded);
-      guard_property_t r = check_possible(check, &next, taken, failed, opt);
+      possible_list_t next = in_place_of(entry, unfolded);
+      next.next = todo.types;
+      todo.types = &next;
+      guard_property_t r = check_possible(check, todo, so_far, opt);
       ast_free_unattached(unfolded);
       return r;
     }
 
     case TK_ARROW:
     {
-      // A viewpoint changes only the capability. So comparing its right side
-      // with other types can be wrong, for the same reason as for B! below.
-      if((rest != NULL) || (taken != NULL))
-        break;
-
-      possible_list_t next = in_place_of(todo, ast_childidx(type, 1));
-      return check_possible(check, &next, NULL, failed, opt);
+      // A viewpoint changes only the capability.
+      possible_modifier_t modifier = {false, entry->modifier};
+      possible_list_t next = in_place_of(entry, ast_childidx(type, 1));
+      next.modifier = &modifier;
+      next.next = todo.types;
+      todo.types = &next;
+      return check_possible(check, todo, so_far, opt);
     }
 
     case TK_TYPEPARAMREF:
     {
-      // If B is a C iso, B! is a C tag. So the constraint of B doesn't have the
-      // capability of a B!, and comparing it with other types can be wrong. If
-      // there are no other types, B's constraint is only compared with itself.
-      // B! refers to the same objects as B, so the result holds for B! too.
+      if(typeparam_constraint(type) == NULL)
+        break;
+
       // This takes one constraint at a time, because typeparam_constraint goes
-      // past a B! in the constraint of another type parameter.
-      bool alone = (rest == NULL) && (taken == NULL);
+      // past a B! in the constraint of another type parameter. A B! refers to
+      // the same objects as a B, and only the capability can be different.
+      possible_list_t next = in_place_of(entry,
+        ast_childidx((ast_t*)ast_data(type), 1));
+      next.in_constraint = true;
 
-      if((typeparam_constraint(type) != NULL) &&
-        (alone || is_plain_typeparamref(type)))
-      {
-        possible_list_t next = in_place_of(todo,
-          ast_childidx((ast_t*)ast_data(type), 1));
-        next.in_constraint = true;
-        return check_possible(check, &next, taken, failed, opt);
-      }
+      possible_modifier_t modifier = {cap_series_empty(type) &&
+        (ast_id(ast_childidx(type, 2)) == TK_ALIASED), entry->modifier};
 
-      break;
+      if(!is_plain_typeparamref(type))
+        next.modifier = &modifier;
+
+      next.next = todo.types;
+      todo.types = &next;
+      return check_possible(check, todo, so_far, opt);
     }
 
     default: {}
   }
 
-  switch(check->check(&todo->t, check->arg, opt))
+  possible_result_t r = *so_far;
+
+  switch(check->check(&entry->t, check->arg, opt))
   {
     case GUARD_PROPERTY_HOLDS:
       return GUARD_PROPERTY_HOLDS;
 
+    case GUARD_PROPERTY_PRESUMED:
+      r.presumed = true;
+      break;
+
+    case GUARD_PROPERTY_NEVER:
+      if(!r.never)
+        r.failed = &entry->t;
+
+      r.never = true;
+      break;
+
     case GUARD_PROPERTY_FAILS:
-      if(failed == NULL)
-        failed = &todo->t;
+      if(r.failed == NULL)
+        r.failed = &entry->t;
       break;
 
     case GUARD_PROPERTY_UNKNOWN: {}
   }
 
   if(ast_id(type) != TK_NOMINAL)
-    return check_possible(check, rest, taken, failed, opt);
+    return check_possible(check, todo, &r, opt);
 
-  for(possible_list_t* t = taken; t != NULL; t = t->next)
+  possible_taken_t taken = {entry, so_far->taken};
+
+  for(possible_taken_t* t = taken.next; t != NULL; t = t->next)
   {
     if(++*check->steps > GUARD_POSSIBLE_LIMIT)
       return GUARD_PROPERTY_UNKNOWN;
 
-    if(guard_conjunction_unsatisfiable(&t->t.type, &type, 1, opt) ==
-      GUARD_REL_YES)
+    if(never_both(t->entry, entry, opt))
       return GUARD_PROPERTY_HOLDS;
   }
 
-  possible_list_t next_taken = {todo->t, todo->in_constraint, taken};
-  return check_possible(check, rest, &next_taken, failed, opt);
+  r.taken = &taken;
+  return check_possible(check, todo, &r, opt);
 }
 
 guard_property_t guard_check_possible_types(
   const guard_possible_check_t* check, ast_t* type, pass_opt_t* opt)
 {
-  possible_list_t todo = {{type, type}, false, NULL};
-  return check_possible(check, &todo, NULL, NULL, opt);
+  possible_list_t first = {{type, type}, false, NULL, NULL};
+  possible_todo_t todo = {&first, {{NULL, NULL}}};
+  possible_result_t none = {NULL, NULL, false, false};
+  return check_possible(check, todo, &none, opt);
 }
 
 // Remove the clauses that say nothing about `params`: the ones that name none
