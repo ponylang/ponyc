@@ -8,11 +8,12 @@
 
 #include "util.h"
 
-// Tests of a capability set without a type, such as the #send in [A: #send] or
-// `iftype A <: #send`. It can be a constraint, the right side of an iftype
-// condition, or a member of a union or an intersection in one of these. In a
-// condition, it can be an element of a tuple too. A set only limits the
-// capability of the type argument. There's no upper bound, not even Any.
+// Tests of a capability set without a type, such as the #send in [A: #send],
+// `iftype A <: #send`, or a method specialization guard. It can be a
+// constraint, the right side of an iftype condition or guard, or a member of a
+// union or an intersection in one of these. In a condition or guard, it can be
+// an element of a tuple too. A set only limits the capability of the type
+// argument. There's no upper bound, not even Any.
 
 static const char* const decls =
     "class X\n"
@@ -299,70 +300,93 @@ INSTANTIATE_TEST_SUITE_P(Rejected, BareCapSetTest, testing::Values(
     "primitive P\n"
     "  fun f(x: #send^) => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"ConditionSubject",
     "primitive P\n"
     "  fun f[A](x: A) => iftype #send <: C val then None end\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"ConditionTypeArgument",
     "primitive P\n"
     "  fun f[A](x: A) => iftype A <: Share[#share] then None end\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"ConditionViewpoint",
     "primitive P\n"
     "  fun f[A](x: A) => iftype A <: (box->#send) then None end\n",
     "arrow types can't be used as type constraints"},
-  bare_set_program_t{"MethodGuard",
+  bare_set_program_t{"GuardSubject",
     "class K[A]\n"
-    "  fun f() iftype A <: #send => None\n"
+    "  fun f() iftype #send <: C val => None\n"
     "  fun f() => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
+  bare_set_program_t{"GuardTypeArgument",
+    "class K[A]\n"
+    "  fun f() iftype A <: Share[#share] => None\n"
+    "  fun f() => None\n",
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype condition or guard"},
+  bare_set_program_t{"GuardLambdaParameter",
+    "class K[A]\n"
+    "  fun f() iftype A <: {(#send)} val => None\n"
+    "  fun f() => None\n",
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype condition or guard"},
+  bare_set_program_t{"GuardLambdaDefaultTypeArg",
+    "class K[A]\n"
+    "  fun f() iftype A <: {[B = #send]()} val => None\n"
+    "  fun f() => None\n",
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype condition or guard"},
+  bare_set_program_t{"GuardViewpoint",
+    "class K[A]\n"
+    "  fun f() iftype A <: (box->#send) => None\n"
+    "  fun f() => None\n",
+    "arrow types can't be used as type constraints"},
   bare_set_program_t{"AliasBody",
     "type S is #send\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"TypeArgument",
     "primitive P\n"
     "  fun f(x: Share[#share]) => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"TypeArgumentInConstraint",
     "primitive P\n"
     "  fun f[A: Share[#share] ref](x: A) => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"ParameterType",
     "primitive P\n"
     "  fun f(x: #send) => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"ResultType",
     "primitive P\n"
     "  fun f(): #send => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"FieldType",
     "class Z\n"
     "  let a: #send\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"DefaultTypeArgument",
     "class Z[A = #send]\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"LambdaTypeParameter",
     "primitive P\n"
     "  fun f(x: {(#send)}) => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"LambdaTypeInConstraint",
     "primitive P\n"
     "  fun f[A: {(#send)} val](x: A) => None\n",
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition"},
+    "the right side of an iftype condition or guard"},
   bare_set_program_t{"ViewpointRight",
     "class Z[A: box->#send]\n",
     "arrow types can't be used as type constraints"},
@@ -567,6 +591,28 @@ INSTANTIATE_TEST_SUITE_P(Accepted, BareCapSetTest, testing::Values(
     "primitive P\n"
     "  fun f[A](x: A) => iftype A <: #share then ShareName[A] end\n",
     NULL},
+  bare_set_program_t{"MethodGuard",
+    "class K[A]\n"
+    "  fun f() iftype A <: #send => SendName[A]\n"
+    "  fun f() => None\n",
+    NULL},
+  bare_set_program_t{"MethodGuardInUnion",
+    "primitive P\n"
+    "  fun f[A](x: A) iftype A <: (C val | #share) => ShareName[A]\n"
+    "  fun f[A](x: A) => None\n",
+    NULL},
+  bare_set_program_t{"MethodGuardInIntersection",
+    "primitive P\n"
+    "  fun f[A](x: A): (C ref | None)\n"
+    "    iftype A <: (C #read & #share) => x.foo()\n"
+    "  fun f[A](x: A): (C ref | None) => None\n",
+    NULL},
+  bare_set_program_t{"MethodGuardInTuple",
+    "primitive P\n"
+    "  fun f[A, B](x: A, y: B) iftype (A, B) <: (#share, #send) =>\n"
+    "    ShareName[A]; SendName[B]\n"
+    "  fun f[A, B](x: A, y: B) => None\n",
+    NULL},
   bare_set_program_t{"ConditionInUnion",
     "primitive P\n"
     "  fun f[A](x: A) => iftype A <: (C val | #share) then ShareName[A] end\n",
@@ -733,6 +779,18 @@ TEST_F(BareCapSetNoteTest, UsedAsAny)
     "type"));
 }
 
+TEST_F(BareCapSetNoteTest, GuardUsedAsAny)
+{
+  std::string src = std::string(decls) +
+    "primitive P\n"
+    "  fun f[A: #any](x: A): Any tag iftype A <: #share => x\n"
+    "  fun f[A: #any](x: A): Any tag => None\n";
+  DO(test_expected_error_with_frame(src.c_str(), "verify",
+    "function body isn't the result type",
+    "#share is not a subtype of Any tag: a capability set doesn't limit the "
+    "type"));
+}
+
 // A set that a condition narrows to one capability still reads as a type.
 TEST_F(BareCapSetNoteTest, NarrowedToOneCapability)
 {
@@ -857,55 +915,78 @@ static void PrintTo(const set_condition_t& set, std::ostream* out)
 
 class BareCapSetConditionTest : public PassTest,
   public testing::WithParamInterface<set_condition_t>
-{};
-
-// In the branch, A can be the type argument for a set when the set has each
-// capability that A can have.
-TEST_P(BareCapSetConditionTest, Narrows)
 {
-  struct
+protected:
+  void check_narrows(bool in_guard)
   {
-    const char* set;
-    const char* members;
-  } const params[] = {
-    {"#read", " ref val box "},
-    {"#send", " iso val tag "},
-    {"#send*", " iso^ iso val tag "},
-    {"#share", " val tag "},
-    {"#alias", " ref val box tag "},
-    {"#any", " iso trn ref val box tag "},
-    {"#any*", " iso^ iso trn^ trn ref val box tag "}
-  };
-
-  for(const auto& param : params)
-  {
-    SCOPED_TRACE(std::string("a type argument for ") + param.set);
-    std::string src = std::string("primitive Takes[A: ") + param.set + "]\n"
-      "primitive P\n"
-      "  fun f[A: #any*]() =>\n"
-      "    iftype A <: " + GetParam().set + " then Takes[A] end\n";
-
-    bool has_all = true;
-    std::istringstream narrowed(GetParam().narrowed);
-    std::string cap;
-
-    while(narrowed >> cap)
+    struct
     {
-      if(strstr(param.members, (" " + cap + " ").c_str()) == NULL)
-        has_all = false;
-    }
+      const char* set;
+      const char* members;
+    } const params[] = {
+      {"#read", " ref val box "},
+      {"#send", " iso val tag "},
+      {"#send*", " iso^ iso val tag "},
+      {"#share", " val tag "},
+      {"#alias", " ref val box tag "},
+      {"#any", " iso trn ref val box tag "},
+      {"#any*", " iso^ iso trn^ trn ref val box tag "}
+    };
 
-    TearDown();
-    SetUp();
-
-    if(has_all)
+    for(const auto& param : params)
     {
-      DO(test_compile(src.c_str(), "verify"));
-    } else {
-      const char* errors[] = {"type argument is outside its constraint", NULL};
-      DO(test_expected_errors(src.c_str(), "verify", errors));
+      SCOPED_TRACE(std::string(in_guard ? "a guard type argument for " :
+        "a type argument for ") + param.set);
+      std::string src = std::string("primitive Takes[A: ") + param.set + "]\n"
+        "primitive P\n";
+
+      if(in_guard)
+      {
+        src += "  fun f[A: #any*]() iftype A <: " +
+          std::string(GetParam().set) + " => Takes[A]\n"
+          "  fun f[A: #any*]() => None\n";
+      } else {
+        src += "  fun f[A: #any*]() =>\n"
+          "    iftype A <: " + std::string(GetParam().set) +
+          " then Takes[A] end\n";
+      }
+
+      bool has_all = true;
+      std::istringstream narrowed(GetParam().narrowed);
+      std::string cap;
+
+      while(narrowed >> cap)
+      {
+        if(strstr(param.members, (" " + cap + " ").c_str()) == NULL)
+          has_all = false;
+      }
+
+      TearDown();
+      SetUp();
+
+      if(has_all)
+      {
+        DO(test_compile(src.c_str(), "verify"));
+      } else {
+        const char* errors[] = {
+          "type argument is outside its constraint", NULL
+        };
+        DO(test_expected_errors(src.c_str(), "verify", errors));
+      }
     }
   }
+};
+
+// In the branch or guard, A can be the type argument for a set when the set has
+// each capability that A can have.
+TEST_P(BareCapSetConditionTest, Narrows)
+{
+  check_narrows(false);
+}
+
+TEST_P(BareCapSetConditionTest, NarrowsInGuard)
+{
+  check_narrows(true);
 }
 
 INSTANTIATE_TEST_SUITE_P(Sets, BareCapSetConditionTest, testing::Values(

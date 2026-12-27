@@ -1505,7 +1505,7 @@ static ast_result_t syntax_cap_set(pass_opt_t* opt, ast_t* ast)
   {
     ast_error(opt->check.errors, ast,
       "a capability set can only appear in a type parameter's constraint or "
-      "the right side of an iftype expression's condition");
+      "the right side of an iftype condition or guard");
     return AST_ERROR;
   }
 

@@ -1,0 +1,40 @@
+Any #read: ref val box
+Any #send: iso val tag
+Any #send*: iso^ iso val tag
+#read: ref val box
+#send: iso val tag
+#send*: iso^ iso val tag
+#share: val tag
+#alias: ref val box tag
+#any: iso trn ref val box tag
+#any*: iso^ iso trn^ trn ref val box tag
+#send^: iso^ val tag
+#any^: iso^ trn^ ref val box tag
+and val: val
+or read send: iso ref val box tag
+nosupertype bare #share: true
+nosupertype Any #share: false
+struct tuple bare #share: true
+struct tuple Any #share: false
+tuple match: true
+tuple miss first: false
+tuple miss second: false
+priority iso^: send^
+priority iso: send
+priority trn^: any*
+priority trn: any*
+priority ref: read
+priority val: share
+priority box: read
+priority tag: share
+KAny <: HAny: 2
+KBare <: HBare: 2
+A! <: #share: iso val tag
+A^ <: #send^: iso^ iso val tag
+mixed tuple A! <: Any #read: true
+mixed tuple trn val A! <: Any #read: true
+mixed tuple iso val A! <: Any #read: false
+trait iso^: send*
+trait ref: other
+holder val: read
+holder tag: other

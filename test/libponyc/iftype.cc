@@ -13161,3 +13161,852 @@ TEST_F(IftypeTest, UnionCallIftypeArgChecksAllMembersAccepted)
     EXPECT_EQ(boxed_union_params, 0u);
   }
 }
+
+
+TEST_F(IftypeTest, MethodGuardCapabilitySetsWithBaseType)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun box read(): U8 => 1\n"
+    "primitive NeedRead[A: Any #read]\n"
+    "primitive NeedSend[A: Any #send]\n"
+    "primitive NeedSendStar[A: Any #send*]\n"
+    "primitive NeedShare[A: Any #share]\n"
+    "primitive NeedAlias[A: Any #alias]\n"
+    "primitive NeedAny[A: Any #any]\n"
+    "primitive NeedAnyStar[A: Any #any*]\n"
+    "primitive P\n"
+    "  fun r[A: Any #any](x: A): U8 iftype A <: Foo #read =>\n"
+    "    NeedRead[A]; x.read()\n"
+    "  fun r[A: Any #any](x: A): U8 => 0\n"
+    "  fun s[A: Any #any*](): U8 iftype A <: Any #send => NeedSend[A]; 1\n"
+    "  fun s[A: Any #any*](): U8 => 0\n"
+    "  fun ss[A: Any #any*](): U8 iftype A <: Any #send* =>\n"
+    "    NeedSendStar[A]; 1\n"
+    "  fun ss[A: Any #any*](): U8 => 0\n"
+    "  fun sh[A: Any #any](x: A): U8 iftype A <: Any #share =>\n"
+    "    NeedShare[A]; let pair: (A, A) = (x, x); 1\n"
+    "  fun sh[A: Any #any](x: A): U8 => 0\n"
+    "  fun al[A: Any #any](x: A): U8 iftype A <: Any #alias =>\n"
+    "    NeedAlias[A]; let pair: (A, A) = (x, x); 1\n"
+    "  fun al[A: Any #any](x: A): U8 => 0\n"
+    "  fun an[A: Any #any*](): U8 iftype A <: Any #any => NeedAny[A]; 1\n"
+    "  fun an[A: Any #any*](): U8 => 0\n"
+    "  fun ans[A: Any #any*](): U8 iftype A <: Any #any* => NeedAnyStar[A]; 1\n"
+    "  fun ans[A: Any #any*](): U8 => 0\n"
+    "  fun se[A: Any #any*](): U8 iftype A <: Any #send^ =>\n"
+    "    NeedSendStar[A]; 1\n"
+    "  fun se[A: Any #any*](): U8 => 0\n"
+    "  fun ae[A: Any #any*](): U8 iftype A <: Any #any^ => NeedAnyStar[A]; 1\n"
+    "  fun ae[A: Any #any*](): U8 => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.r[Foo ref](Foo)\n"
+    "    P.s[Foo val]()\n"
+    "    P.ss[Foo iso^]()\n"
+    "    P.sh[U8](1)\n"
+    "    P.al[Foo box](Foo)\n"
+    "    P.an[Foo trn]()\n"
+    "    P.ans[Foo trn^]()\n"
+    "    P.se[Foo iso^]()\n"
+    "    P.ae[Foo trn^]()\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, MethodGuardCapabilitySetNarrowingRejectsWiderUse)
+{
+  const char* read_not_share =
+    "primitive NeedShare[A: Any #share]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() iftype A <: Any #read => NeedShare[A]\n"
+    "  fun f[A: Any #any]() => None\n";
+
+  TEST_ERROR(read_not_share, "type argument is outside its constraint");
+
+  TearDown();
+  SetUp();
+  const char* mod_alias_not_share =
+    "class Foo\n"
+    "primitive NeedShare[A: Any #share]\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any]() iftype A! <: Foo #share => NeedShare[A]\n"
+    "  fun f[A: Foo #any]() => None\n";
+
+  TEST_ERROR(mod_alias_not_share, "type argument is outside its constraint");
+
+  TearDown();
+  SetUp();
+  const char* mod_eph_not_share =
+    "class Foo\n"
+    "primitive NeedShare[A: Any #share]\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any]() iftype A^ <: Foo #send^ => NeedShare[A]\n"
+    "  fun f[A: Foo #any]() => None\n";
+
+  TEST_ERROR(mod_eph_not_share, "type argument is outside its constraint");
+
+  TearDown();
+  SetUp();
+  const char* send_eph_not_plain_send =
+    "primitive NeedSend[A: Any #send]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*]() iftype A <: Any #send^ => NeedSend[A]\n"
+    "  fun f[A: Any #any*]() => None\n";
+
+  TEST_ERROR(send_eph_not_plain_send,
+    "type argument is outside its constraint");
+
+  // Narrowing `A!` against a top type must not produce a union of
+  // single-capability types, which excludes mixed-capability tuples.
+  TearDown();
+  SetUp();
+  const char* top_type_aliased_interface_exploit =
+    "interface I[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "  fun call(): String\n"
+    "class val C[X: Any #any]\n"
+    "  fun call(): Any tag => U64(0)\n"
+    "  fun call(): String\n"
+    "    iftype X <: (Any trn | Any ref | Any val | Any box) => \"ok\"\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](): String iftype A! <: Any #read =>\n"
+    "    let i: I[A] val = C[A]\n"
+    "    i.call()\n"
+    "  fun f[A: Any #any](): String => \"\"\n";
+  const char* exploit_errors[] = {
+    "type argument is outside its constraint",
+    "right side must be a subtype of left side",
+    NULL
+  };
+  DO(test_expected_errors(top_type_aliased_interface_exploit, "ir",
+    exploit_errors));
+
+  const char* top_type_aliased_soundness[] =
+  {
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A: #any]() iftype A! <: #read => NeedUnion[A]\n"
+    "  fun f[A: #any]() => None\n",
+
+    "primitive NeedUnion[X: (Any trn | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() iftype A! <: Any box => NeedUnion[A]\n"
+    "  fun f[A: Any #any]() => None\n",
+
+    "primitive NeedUnion[X: (Any iso | Any tag)]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() iftype A! <: Any tag => NeedUnion[A]\n"
+    "  fun f[A: Any #any]() => None\n",
+
+    "interface Empty\n"
+    "primitive NeedUnion[X: (Empty trn | Empty ref | Empty val | Empty box)]\n"
+    "primitive P\n"
+    "  fun f[A: Empty #any]() iftype A! <: Empty #read => NeedUnion[A]\n"
+    "  fun f[A: Empty #any]() => None\n",
+
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A]() iftype A! <: Any #read => NeedUnion[A]\n"
+    "  fun f[A]() => None\n",
+
+    "class Foo\n"
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A: (Foo #any | Any #any)]() iftype A! <: Any #read =>\n"
+    "    NeedUnion[A]\n"
+    "  fun f[A: (Foo #any | Any #any)]() => None\n",
+
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A: (Any #any & #any)]() iftype A! <: Any #read => NeedUnion[A]\n"
+    "  fun f[A: (Any #any & #any)]() => None\n",
+
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() iftype A! <: Any #alias and A! <: Any #read =>\n"
+    "    NeedUnion[A]\n"
+    "  fun f[A: Any #any]() => None\n",
+
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[B: Any #any, A: B]() iftype A! <: Any #read => NeedUnion[A]\n"
+    "  fun f[B: Any #any, A: B]() => None\n",
+
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[B, A: B]() iftype A! <: Any #read => NeedUnion[A]\n"
+    "  fun f[B, A: B]() => None\n",
+
+    "type MyAny is Any\n"
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A: MyAny #any]() iftype A! <: Any #read => NeedUnion[A]\n"
+    "  fun f[A: MyAny #any]() => None\n",
+
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() => iftype A! <: Any #read then NeedUnion[A] end\n"
+  };
+
+  for(const char* src : top_type_aliased_soundness)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "type argument is outside its constraint");
+  }
+
+  TearDown();
+  SetUp();
+  const char* aliased_any_tag_still_narrows_to_send =
+    "primitive NeedSend[A: Any #send]\n"
+    "primitive NeedUnion[X: (Any trn | Any ref | Any val | Any box)]\n"
+    "class Foo\n"
+    "class Bar\n"
+    "class Baz\n"
+    "type Or[X: Any #any, Y: Any #any] is (X | Y)\n"
+    "primitive P\n"
+    "  fun tag_send[A: Any #any](): U8 iftype A! <: Any tag =>\n"
+    "    NeedSend[A]; 1\n"
+    "  fun tag_send[A: Any #any](): U8 => 0\n"
+    "  fun non_tuple_nom[A: Foo #any](): U8 iftype A! <: Any #read =>\n"
+    "    NeedUnion[A]; 1\n"
+    "  fun non_tuple_nom[A: Foo #any](): U8 => 0\n"
+    "  fun non_tuple_union[A: (Foo #any | Bar #any)](): U8\n"
+    "    iftype A! <: Any #read => NeedUnion[A]; 1\n"
+    "  fun non_tuple_union[A: (Foo #any | Bar #any)](): U8 => 0\n"
+    "  fun non_tuple_isect[A: (Foo #any & Any #any)](): U8\n"
+    "    iftype A! <: Any #read => NeedUnion[A]; 1\n"
+    "  fun non_tuple_isect[A: (Foo #any & Any #any)](): U8 => 0\n"
+    "  fun non_tuple_tp[B: Foo #any, A: B](): U8 iftype A! <: Any #read =>\n"
+    "    NeedUnion[A]; 1\n"
+    "  fun non_tuple_tp[B: Foo #any, A: B](): U8 => 0\n"
+    "  fun non_tuple_nested_alias[A: Or[Foo trn, Or[Bar trn, Baz trn]]]():\n"
+    "    U8 iftype A! <: Any #read => NeedUnion[A]; 1\n"
+    "  fun non_tuple_nested_alias[A: Or[Foo trn, Or[Bar trn, Baz trn]]]():\n"
+    "    U8 => 0\n"
+    "  fun non_tuple_dup_alias[\n"
+    "    A: Or[Or[Foo trn, Bar trn], Or[Foo trn, Bar trn]]]():\n"
+    "    U8 iftype A! <: Any #read => NeedUnion[A]; 1\n"
+    "  fun non_tuple_dup_alias[\n"
+    "    A: Or[Or[Foo trn, Bar trn], Or[Foo trn, Bar trn]]]():\n"
+    "    U8 => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.tag_send[(String iso, String tag)]()\n"
+    "    P.non_tuple_nom[Foo trn]()\n"
+    "    P.non_tuple_union[Bar val]()\n"
+    "    P.non_tuple_isect[Foo ref]()\n"
+    "    P.non_tuple_tp[Foo box, Foo box]()\n"
+    "    P.non_tuple_nested_alias[Baz trn]()\n"
+    "    P.non_tuple_dup_alias[Foo trn]()\n";
+  TEST_COMPILE(aliased_any_tag_still_narrows_to_send);
+}
+
+
+TEST_F(IftypeTest, MethodGuardCapabilitySetsCompoundAndModifiedForms)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun box read(): U8 => 1\n"
+    "primitive NeedVal[A: Any val]\n"
+    "primitive NeedRead[A: Any #read]\n"
+    "primitive NeedSend[A: Any #send]\n"
+    "primitive NeedBareSend[A: #send]\n"
+    "primitive NeedSendStar[A: #send*]\n"
+    "type MyFoo is Foo\n"
+    "type Id[X: Any #any] is X\n"
+    "class GenericHolder[A: Any #any]\n"
+    "  fun f(): U8 iftype A <: Any #read => NeedRead[A]; 1\n"
+    "  fun f(): U8 => 0\n"
+    "primitive P\n"
+    "  fun and_val[A: Any #any](x: A): Any val\n"
+    "    iftype A <: Any #read and A <: Any #send =>\n"
+    "    NeedVal[A]; x\n"
+    "  fun and_val[A: Any #any](x: A): Any val => None\n"
+    "  fun or_sets[A: Any #any](x: A): U8\n"
+    "    iftype A <: Foo #read or A <: Foo #send => 1\n"
+    "  fun or_sets[A: Any #any](x: A): U8 => 0\n"
+    "  fun or_modified[A: Foo #any*](): U8\n"
+    "    iftype A! <: Foo #read or A^ <: Foo #send^ => 1\n"
+    "  fun or_modified[A: Foo #any*](): U8 => 0\n"
+    "  fun or_bare_modified[A: #any*](): U8\n"
+    "    iftype A! <: #share or A <: #read => 1\n"
+    "  fun or_bare_modified[A: #any*](): U8 => 0\n"
+    "  fun tuple_guard[A: Any #any, B: #any*](): U8\n"
+    "    iftype (A, B) <: (Any #read, #send*) =>\n"
+    "    NeedRead[A]; NeedSendStar[B]; 1\n"
+    "  fun tuple_guard[A: Any #any, B: #any*](): U8 => 0\n"
+    "  fun mod_alias[A: Foo #any](): U8 iftype A! <: Foo #share =>\n"
+    "    NeedSend[A]; 1\n"
+    "  fun mod_alias[A: Foo #any](): U8 => 0\n"
+    "  fun mod_eph[A: #any](): U8 iftype A^ <: #send^ =>\n"
+    "    NeedBareSend[A]; 1\n"
+    "  fun mod_eph[A: #any](): U8 => 0\n"
+    "  fun mod_alias_typearg[A: Any #any, B: Any #any](): U8\n"
+    "    iftype A! <: Box[Id[B] val] ref => 1\n"
+    "  fun mod_alias_typearg[A: Any #any, B: Any #any](): U8 => 0\n"
+    "  fun with_alias[A: Any #any](x: A): U8 iftype A <: MyFoo #read =>\n"
+    "    x.read()\n"
+    "  fun with_alias[A: Any #any](x: A): U8 => 0\n"
+    "  fun lambda_cap[A: Any #any](): U8 iftype A <: {(): None} #read => 1\n"
+    "  fun lambda_cap[A: Any #any](): U8 => 0\n"
+    "  fun lambda_tp_constraint[A: Any #any](): U8\n"
+    "    iftype A <: {[B: #read](B): None} val => 1\n"
+    "  fun lambda_tp_constraint[A: Any #any](): U8 => 0\n"
+    "trait Tr[A: Any #any, B: Any #any]\n"
+    "  fun f(): U8 iftype A <: Foo #read or A <: B => 1\n"
+    "  fun f(): U8 => 0\n"
+    "class InheritedOr is Tr[U8, String val]\n"
+    "  fun g(): U8 => f()\n"
+    "class InheritedOrMatch is Tr[Foo ref, String val]\n"
+    "  fun g(): U8 => f()\n"
+    "class Box[X: Any #any]\n"
+    "class WithArrows\n"
+    "  fun box in_typearg[A: Any #any](): U8\n"
+    "    iftype A <: Box[this->String] ref => 1\n"
+    "  fun box in_typearg[A: Any #any](): U8 => 0\n"
+    "  fun box in_lambda[A: Any #any](): U8\n"
+    "    iftype A <: {(this->String)} val => 1\n"
+    "  fun box in_lambda[A: Any #any](): U8 => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    GenericHolder[Foo val].f()\n"
+    "    P.and_val[U8](1)\n"
+    "    P.or_sets[Foo ref](Foo)\n"
+    "    P.or_modified[Foo iso^]()\n"
+    "    P.or_bare_modified[Foo tag]()\n"
+    "    P.tuple_guard[Foo box, Foo iso^]()\n"
+    "    P.mod_alias[Foo iso]()\n"
+    "    P.mod_eph[Foo iso]()\n"
+    "    P.mod_alias_typearg[Box[Foo val] ref, Foo ref]()\n"
+    "    P.with_alias[Foo ref](Foo)\n"
+    "    P.lambda_cap[U8]()\n"
+    "    P.lambda_cap[{(): None} ref]()\n"
+    "    P.lambda_tp_constraint[U8]()\n"
+    "    P.lambda_tp_constraint[{[B: #read](B): None} val]()\n"
+    "    InheritedOr.g()\n"
+    "    InheritedOrMatch.g()\n"
+    "    WithArrows.in_typearg[Box[String val] ref]()\n"
+    "    WithArrows.in_lambda[U8]()\n"
+    "    WithArrows.in_lambda[{(String box)} val]()\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, MethodGuardCapabilitySetShadowingAndOverrides)
+{
+  const char* shadow_err =
+    "specialization is unreachable because a previous guard matches all the "
+    "same types";
+
+  const char* shadowed =
+    "primitive P\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any #share => 1\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any val => 2\n"
+    "  fun f[A: Any #any](): U8 => 3\n";
+  TEST_ERROR(shadowed, shadow_err);
+
+  TearDown();
+  SetUp();
+  const char* concrete_union_shadows =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: C #any](): U8 iftype A <: (C ref | C val | C box) => 1\n"
+    "  fun f[A: C #any](): U8 iftype A <: C #read => 2\n"
+    "  fun f[A: C #any](): U8 => 3\n";
+  TEST_ERROR(concrete_union_shadows, shadow_err);
+
+  TearDown();
+  SetUp();
+  const char* capset_shadows_union =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](): U8 iftype A <: C #read => 1\n"
+    "  fun f[A: Any #any](): U8 iftype A <: (C ref | C val | C box) => 2\n"
+    "  fun f[A: Any #any](): U8 => 3\n";
+  TEST_ERROR(capset_shadows_union, shadow_err);
+
+  TearDown();
+  SetUp();
+  const char* bare_lambda_and_bare_capset_shadows =
+    "primitive P\n"
+    "  fun f[A: #any](): U8 iftype A <: @{(): None} and A <: #share => 1\n"
+    "  fun f[A: #any](): U8 iftype A <: @{(): None} => 2\n"
+    "  fun f[A: #any](): U8 => 3\n";
+  TEST_ERROR(bare_lambda_and_bare_capset_shadows, shadow_err);
+
+  TearDown();
+  SetUp();
+  const char* bare_lambda_and_any_share_not_shadowed =
+    "primitive P\n"
+    "  fun f[A: #any](): U8 iftype A <: @{(): None} and A <: Any #share => 1\n"
+    "  fun f[A: #any](): U8 iftype A <: @{(): None} => 2\n"
+    "  fun f[A: #any](): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  TEST_COMPILE(bare_lambda_and_any_share_not_shadowed);
+
+  TearDown();
+  SetUp();
+  const char* bare_share_shadows_any_share =
+    "primitive P\n"
+    "  fun f[A: #any](): U8 iftype A <: #share => 1\n"
+    "  fun f[A: #any](): U8 iftype A <: Any #share => 2\n"
+    "  fun f[A: #any](): U8 => 3\n";
+  TEST_ERROR(bare_share_shadows_any_share, shadow_err);
+
+  TearDown();
+  SetUp();
+  const char* any_share_does_not_shadow_bare_share =
+    "primitive P\n"
+    "  fun f[A: #any](): U8 iftype A <: Any #share => 1\n"
+    "  fun f[A: #any](): U8 iftype A <: #share => 2\n"
+    "  fun f[A: #any](): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  TEST_COMPILE(any_share_does_not_shadow_bare_share);
+
+  TearDown();
+  SetUp();
+  const char* open_bare_lambda_share_not_refuted =
+    "interface H\n"
+    "  fun f[T: #any, U: #any, B: @{(T): None}, A: @{(U): None}](): Any tag\n"
+    "  fun f[T: #any, U: #any, B: @{(T): None}, A: @{(U): None}](): U8\n"
+    "    iftype A <: (#share & B)\n"
+    "class K\n"
+    "  fun f[T: #any, U: #any, B: @{(T): None}, A: @{(U): None}](): Any tag\n"
+    "  =>\n"
+    "    \"no\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => let h: H val = K\n";
+  TEST_ERROR(open_bare_lambda_share_not_refuted,
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  const char* open_bare_lambda_any_share_refuted =
+    "interface H\n"
+    "  fun f[T: #any, U: #any, B: @{(T): None}, A: @{(U): None}](): Any tag\n"
+    "  fun f[T: #any, U: #any, B: @{(T): None}, A: @{(U): None}](): U8\n"
+    "    iftype A <: (Any #share & B)\n"
+    "class K\n"
+    "  fun f[T: #any, U: #any, B: @{(T): None}, A: @{(U): None}](): Any tag\n"
+    "  =>\n"
+    "    \"no\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => let h: H val = K\n";
+  TEST_COMPILE(open_bare_lambda_any_share_refuted);
+
+  const char* open_bare_vs_unconstrained_tp[] =
+  {
+    "interface H\n"
+    "  fun f[X, U: #any, A: @{(U): None}](): Any tag\n"
+    "  fun f[X, U: #any, A: @{(U): None}](): U8 iftype A <: X\n"
+    "class K\n"
+    "  fun f[X, U: #any, A: @{(U): None}](): Any tag => \"no\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => let h: H val = K\n",
+
+    "interface H\n"
+    "  fun f[X: #any, T: #any, U: #any, B: @{(T): None}, A: @{(U): None}]():\n"
+    "    Any tag\n"
+    "  fun f[X: #any, T: #any, U: #any, B: @{(T): None}, A: @{(U): None}]():\n"
+    "    U8 iftype A <: (X & B)\n"
+    "class K\n"
+    "  fun f[X: #any, T: #any, U: #any, B: @{(T): None}, A: @{(U): None}]():\n"
+    "    Any tag => \"no\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => let h: H val = K\n"
+  };
+
+  for(const char* src : open_bare_vs_unconstrained_tp)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "right side must be a subtype of left side");
+  }
+
+  // (Any ref | Any val | Any box) does not shadow Any #read because
+  // mixed-capability tuples match Any #read but not any union member.
+  TearDown();
+  SetUp();
+  const char* empty_iface_union_not_shadowed =
+    "primitive P\n"
+    "  fun f[A: Any #any](): U8\n"
+    "    iftype A <: (Any ref | Any val | Any box) => 1\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any #read => 2\n"
+    "  fun f[A: Any #any](): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  TEST_COMPILE(empty_iface_union_not_shadowed);
+
+  TearDown();
+  SetUp();
+  const char* reachable_order =
+    "primitive P\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any val => 1\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any #share => 2\n"
+    "  fun f[A: Any #any](): U8 => 3\n"
+    "  fun g[A: #any*](): U8 iftype A <: #send => 1\n"
+    "  fun g[A: #any*](): U8 iftype A <: #send* => 2\n"
+    "  fun g[A: #any*](): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  TEST_COMPILE(reachable_order);
+
+  TearDown();
+  SetUp();
+  const char* valid_trait_override =
+    "trait T\n"
+    "  fun f[A: Any #any*](): Any tag\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send\n"
+    "  fun g[A: #any*](): Any tag\n"
+    "  fun g[A: #any*](): U8 iftype A <: #send\n"
+    "class Good is T\n"
+    "  fun f[A: Any #any*](): Any tag => None\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send* => 1\n"
+    "  fun g[A: #any*](): Any tag => None\n"
+    "  fun g[A: #any*](): U8 iftype A <: #send* => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T val = Good\n"
+    "    t.f[U8]()\n"
+    "    t.g[U8]()\n";
+  TEST_COMPILE(valid_trait_override);
+
+  const char* invalid_overrides[] =
+  {
+    "trait T\n"
+    "  fun f[A: Any #any*](): Any tag\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send*\n"
+    "class Bad is T\n"
+    "  fun f[A: Any #any*](): Any tag => None\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send => 1\n"
+    "  fun f[A: Any #any*](): String iftype A <: Any #any* => \"a\"\n",
+
+    "trait T\n"
+    "  fun f[A: #any*](): Any tag\n"
+    "  fun f[A: #any*](): U8 iftype A <: #send*\n"
+    "class Bad is T\n"
+    "  fun f[A: #any*](): Any tag => None\n"
+    "  fun f[A: #any*](): U8 iftype A <: #send => 1\n"
+    "  fun f[A: #any*](): String iftype A <: #any* => \"a\"\n",
+
+    "trait T\n"
+    "  fun f[A: #any](): Any tag\n"
+    "  fun f[A: #any](): U8 iftype A <: #share\n"
+    "class Bad is T\n"
+    "  fun f[A: #any](): Any tag => None\n"
+    "  fun f[A: #any](): U8 iftype A <: Any #share => 1\n"
+    "  fun f[A: #any](): String iftype A <: #any => \"a\"\n"
+  };
+
+  for(const char* src : invalid_overrides)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "type does not implement its provides list");
+  }
+}
+
+
+TEST_F(IftypeTest, MethodGuardCapabilitySetInterfaceNotIndeterminate)
+{
+  // Each case has a witness (Any iso^, Any trn^, C iso^, a struct tuple, or a
+  // mixed-capability tuple) where H.f returns U8 and K.f returns String.
+  const char* cases[] =
+  {
+    "interface H\n"
+    "  fun f[A: Any #any*](): Any tag\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send*\n"
+    "class K\n"
+    "  fun f[A: Any #any*](): Any tag => None\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send => 1\n"
+    "  fun f[A: Any #any*](): String iftype A <: Any #any* => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: #any*](): Any tag\n"
+    "  fun f[A: #any*](): U8 iftype A <: #send*\n"
+    "class K\n"
+    "  fun f[A: #any*](): Any tag => None\n"
+    "  fun f[A: #any*](): U8 iftype A <: #send => 1\n"
+    "  fun f[A: #any*](): String iftype A <: #any* => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: (#any* | None)](): Any tag\n"
+    "  fun f[A: (#any* | None)](): U8 iftype A <: #send*\n"
+    "class K\n"
+    "  fun f[A: (#any* | None)](): Any tag => None\n"
+    "  fun f[A: (#any* | None)](): U8 iftype A <: #send => 1\n"
+    "  fun f[A: (#any* | None)](): String iftype A <: #any* => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: Any #any*](): Any tag\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #any*\n"
+    "class K\n"
+    "  fun f[A: Any #any*](): Any tag => None\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send* => 1\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #any => 1\n"
+    "  fun f[A: Any #any*](): String iftype A <: Any #any* => \"a\"\n",
+
+    "class C\n"
+    "interface H\n"
+    "  fun f[A: Any #any*](): Any tag\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: C #send^\n"
+    "class K\n"
+    "  fun f[A: Any #any*](): Any tag => None\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: C #send => 1\n"
+    "  fun f[A: Any #any*](): String iftype A <: Any #any* => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: #any](): Any tag\n"
+    "  fun f[A: #any](): U8 iftype A <: #share\n"
+    "class K\n"
+    "  fun f[A: #any](): Any tag => None\n"
+    "  fun f[A: #any](): U8 iftype A <: Any #share => 1\n"
+    "  fun f[A: #any](): String iftype A <: #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: #share](): Any tag\n"
+    "  fun f[A: #share](): U8 iftype A <: #share\n"
+    "class K\n"
+    "  fun f[A: #share](): Any tag => None\n"
+    "  fun f[A: #share](): U8 iftype A <: Any #share => 1\n"
+    "  fun f[A: #share](): String iftype A <: #share => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: (#share | None)](): Any tag\n"
+    "  fun f[A: (#share | None)](): U8 iftype A <: #share\n"
+    "class K\n"
+    "  fun f[A: (#share | None)](): Any tag => None\n"
+    "  fun f[A: (#share | None)](): U8 iftype A <: Any #share => 1\n"
+    "  fun f[A: (#share | None)](): String iftype A <: #share => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: Any #any](): Any tag\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any #read\n"
+    "class K\n"
+    "  fun f[A: Any #any](): Any tag => None\n"
+    "  fun f[A: Any #any](): U8\n"
+    "    iftype A <: (Any ref | Any val | Any box) => 1\n"
+    "  fun f[A: Any #any](): String iftype A <: Any #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: #any](): Any tag\n"
+    "  fun f[A: #any](): U8 iftype A <: Any #share\n"
+    "class K\n"
+    "  fun f[A: #any](): Any tag => None\n"
+    "  fun f[A: #any](): U8 iftype A <: (Any val | Any tag) => 1\n"
+    "  fun f[A: #any](): String iftype A <: #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: #any](): Any tag\n"
+    "  fun f[A: #any](): U8 iftype A <: (Any #share | None)\n"
+    "class K\n"
+    "  fun f[A: #any](): Any tag => None\n"
+    "  fun f[A: #any](): U8 iftype A <: (Any val | Any tag) => 1\n"
+    "  fun f[A: #any](): String iftype A <: #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: Any #any](): Any tag\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any #alias\n"
+    "class K\n"
+    "  fun f[A: Any #any](): Any tag => None\n"
+    "  fun f[A: Any #any](): U8 iftype A <: (Any #read | Any #send) => 1\n"
+    "  fun f[A: Any #any](): String iftype A <: Any #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: Any #any*](): Any tag\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: Any #send*\n"
+    "class K\n"
+    "  fun f[A: Any #any*](): Any tag => None\n"
+    "  fun f[A: Any #any*](): U8 iftype A <: (Any #send | Any #send^) => 1\n"
+    "  fun f[A: Any #any*](): String iftype A <: Any #any* => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: Any #any](): Any tag\n"
+    "  fun f[A: Any #any](): U8 iftype A <: Any #alias and A <: Any #send\n"
+    "class K\n"
+    "  fun f[A: Any #any](): Any tag => None\n"
+    "  fun f[A: Any #any](): U8 iftype A <: (Any val | Any tag) => 1\n"
+    "  fun f[A: Any #any](): String iftype A <: Any #any => \"a\"\n",
+
+    "type MyAny is Any\n"
+    "interface H\n"
+    "  fun f[A: MyAny #any](): Any tag\n"
+    "  fun f[A: MyAny #any](): U8 iftype A <: MyAny #share\n"
+    "class K\n"
+    "  fun f[A: MyAny #any](): Any tag => None\n"
+    "  fun f[A: MyAny #any](): U8 iftype A <: (Any val | Any tag) => 1\n"
+    "  fun f[A: MyAny #any](): String iftype A <: MyAny #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A](): Any tag\n"
+    "  fun f[A](): U8 iftype A <: #share\n"
+    "class K\n"
+    "  fun f[A](): Any tag => None\n"
+    "  fun f[A](): U8 iftype A <: Any #share => 1\n"
+    "  fun f[A](): String iftype A <: #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: Any #any](): Any tag\n"
+    "  fun f[A: Any #any](): U8 iftype A <: (Any #send* | None)\n"
+    "class K\n"
+    "  fun f[A: Any #any](): Any tag => None\n"
+    "  fun f[A: Any #any](): U8\n"
+    "    iftype A <: (Any iso | Any val | Any tag) => 1\n"
+    "  fun f[A: Any #any](): String iftype A <: Any #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A: Any #any](): Any tag\n"
+    "  fun f[A: Any #any](): U8 iftype A <: (Any #alias & Any #send)\n"
+    "class K\n"
+    "  fun f[A: Any #any](): Any tag => None\n"
+    "  fun f[A: Any #any](): U8 iftype A <: (Any val | Any tag) => 1\n"
+    "  fun f[A: Any #any](): String iftype A <: Any #any => \"a\"\n",
+
+    "interface H\n"
+    "  fun f[A](): U8\n"
+    "class K\n"
+    "  fun f[A](): Any tag => None\n"
+    "  fun f[A](): U8 iftype A! <: #read => 1\n"
+    "  fun f[A](): U8 iftype A <: #send => 1\n"
+  };
+
+  for(const char* decl : cases)
+  {
+    SCOPED_TRACE(decl);
+    std::string decide_src = std::string(decl) +
+      "primitive P\n"
+      "  fun g[X: Any #any](): U8 => iftype X <: H val then 1 else 2 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.g[K val]()\n";
+    TearDown();
+    SetUp();
+    DO(test_compile(decide_src.c_str(), "reach"));
+
+    std::string reject_src = std::string(decl) +
+      "actor Main\n"
+      "  new create(env: Env) => let h: H val = K\n";
+    TearDown();
+    SetUp();
+    TEST_ERROR(reject_src.c_str(), "right side must be a subtype of left side");
+  }
+}
+
+
+TEST_F(IftypeTest, MethodGuardCapabilitySetInvalidContexts)
+{
+  const char* cap_err =
+    "a capability set can only appear in a type parameter's constraint or "
+    "the right side of an iftype condition or guard";
+  const char* arrow_err = "arrow types can't be used as type constraints";
+
+  struct
+  {
+    const char* name;
+    const char* src;
+    const char* err;
+    const char* pass;
+  } const cases[] =
+  {
+    {"SubjectWithCapSet",
+     "primitive P\n"
+     "  fun f[A: Any #any]() iftype A #read <: Any #read => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     cap_err, "syntax"},
+    {"BareCapSetSubject",
+     "primitive P\n"
+     "  fun f[A: Any #any]() iftype #read <: Any #read => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     cap_err, "syntax"},
+    {"NominalTypeArgInGuard",
+     "class Box[X: Any #any]\n"
+     "primitive P\n"
+     "  fun f[A: Any #any]() iftype A <: Box[Any #read] ref => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     cap_err, "syntax"},
+    {"LambdaParamInGuard",
+     "primitive P\n"
+     "  fun f[A: Any #any]() iftype A <: {(String #read)} val => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     cap_err, "syntax"},
+    {"LambdaReturnInGuard",
+     "primitive P\n"
+     "  fun f[A: Any #any]() iftype A <: {(): String #read} val => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     cap_err, "syntax"},
+    {"LambdaDefaultTypeArgInGuard",
+     "primitive P\n"
+     "  fun f[A: Any #any]()\n"
+     "    iftype A <: {[B: Any #read = String #read](B)} val => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     cap_err, "syntax"},
+    {"DirectArrowInSingleGuard",
+     "primitive P\n"
+     "  fun f[A: Any #any]() iftype A <: box->String => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     arrow_err, "syntax"},
+    {"DirectArrowInAndGuard",
+     "primitive P\n"
+     "  fun f[A: Any #any, B: Any #any]()\n"
+     "    iftype A <: U8 and B <: box->String => None\n"
+     "  fun f[A: Any #any, B: Any #any]() => None\n",
+     arrow_err, "syntax"},
+    {"DirectArrowInOrGuard",
+     "primitive P\n"
+     "  fun f[A: Any #any]()\n"
+     "    iftype A <: U8 or A <: box->String => None\n"
+     "  fun f[A: Any #any]() => None\n",
+     arrow_err, "syntax"},
+    {"DirectArrowInTupleGuard",
+     "primitive P\n"
+     "  fun f[A: Any #any, B: Any #any]()\n"
+     "    iftype (A, B) <: (U8, box->String) => None\n"
+     "  fun f[A: Any #any, B: Any #any]() => None\n",
+     arrow_err, "syntax"},
+    {"TypeParamAliasCapSetInGuard",
+     "type Id[X: Any #any] is X\n"
+     "primitive P\n"
+     "  fun f[A: Any #any, B: Any #any]()\n"
+     "    iftype A <: (Id[B] #read | None) => None\n"
+     "  fun f[A: Any #any, B: Any #any]() => None\n",
+     "can't specify a capability for an alias to a type parameter", "flatten"},
+    {"TypeParamAliasCapSetInModifiedGuard",
+     "type Id[X: Any #any] is X\n"
+     "primitive P\n"
+     "  fun f[A: Any #any, B: Any #any]()\n"
+     "    iftype A! <: (Id[B] #read | None) => None\n"
+     "  fun f[A: Any #any, B: Any #any]() => None\n",
+     "can't specify a capability for an alias to a type parameter", "flatten"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    const char* errors[] = {c.err, NULL};
+    DO(test_expected_errors(c.src, c.pass, errors));
+  }
+
+  TearDown();
+  SetUp();
+  const char* tuple_alias =
+    "type Tup is (U8, U8)\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() iftype A <: Tup #read => None\n"
+    "  fun f[A: Any #any]() => None\n";
+  const char* tuple_errors[] = {
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints",
+    "can't apply a capability to a tuple type alias",
+    NULL
+  };
+  DO(test_expected_errors(tuple_alias, "flatten", tuple_errors));
+}

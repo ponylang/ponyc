@@ -2939,8 +2939,8 @@ static capset_t caps_with_alias_in(capset_t caps, capset_t added)
 static ast_t* with_cap(ast_t* nominal, token_id cap)
 {
   ast_t* r = ast_dup(nominal);
-  ast_setid(ast_childidx(r, 3), cap);
-  ast_setid(ast_childidx(r, 4), TK_NONE);
+  type_replace_cap(r, cap);
+  type_set_eph(r, TK_NONE);
   return r;
 }
 
@@ -2973,7 +2973,86 @@ typedef struct unmodified_t
 
   // How many more types to look at.
   size_t left;
+
+  // Whether the narrowed type parameter's outer constraint allows a tuple.
+  bool may_be_tuple;
 } unmodified_t;
+
+static bool bound_may_be_tuple(ast_t* bound, astlist_t* seen,
+  alias_memo_t** memo)
+{
+  if(bound == NULL)
+    return true;
+
+  switch(ast_id(bound))
+  {
+    case TK_NOMINAL:
+      return is_top_type(bound, true, NULL);
+
+    case TK_ISECTTYPE:
+      if(ast_checkflag(bound, AST_FLAG_MODIFIED_SUBJECT))
+        return bound_may_be_tuple(ast_child(bound), seen, memo);
+
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!bound_may_be_tuple(child, seen, memo))
+          return false;
+      }
+
+      return true;
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(bound_may_be_tuple(child, seen, memo))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* root = typeparam_root((ast_t*)ast_data(bound));
+
+      if(astlist_find(seen, root) != NULL)
+        return true;
+
+      seen = astlist_push(seen, root);
+      bool may = bound_may_be_tuple(typeparam_constraint(bound), seen, memo);
+      ast_t* popped;
+      astlist_pop(seen, &popped);
+      return may;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(*memo, bound, &known))
+        return known != NULL;
+
+      ast_t* unfolded = typealias_unfold(bound);
+      bool may = (unfolded == NULL) ||
+        bound_may_be_tuple(unfolded, seen, memo);
+      ast_free_unattached(unfolded);
+      alias_memo_add(memo, bound, may ? (const void*)1 : NULL);
+      return may;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool constraint_may_be_tuple(ast_t* bound)
+{
+  alias_memo_t* memo = NULL;
+  bool may = bound_may_be_tuple(bound, NULL, &memo);
+  alias_memo_free(memo);
+  return may;
+}
 
 // What a type argument T has to meet if T! or T^ meets `type` after `chain`, or
 // NULL if that can be any type. Also NULL for a type that is too large, which
@@ -3085,6 +3164,15 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
   if(capset_name(caps, &cap, &eph))
     return with_cap(type, cap);
 
+  // When the outer constraint allows a tuple, a union of single-capability top
+  // types excludes mixed-capability tuples whose elements satisfy the original
+  // bound.
+  if(search->may_be_tuple && is_top_type(type, true, NULL))
+  {
+    token_id cover = capset_cover(caps);
+    return (cover != TK_NONE) ? with_cap(type, cover) : NULL;
+  }
+
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = capset_members(caps, members);
   ast_t* r = NULL;
@@ -3147,8 +3235,9 @@ void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
     if(!any)
       movable &= cap_eph_mask_to_plain_capset(cap_constraint_mask(current));
 
+    bool may_be_tuple = any || constraint_may_be_tuple(current);
     unmodified_t search = {movable, CAPSET_NONE, NULL,
-      UNMODIFIED_BOUND_MAX_TYPES};
+      UNMODIFIED_BOUND_MAX_TYPES, may_be_tuple};
 
     if(ast_checkflag(narrowing, AST_FLAG_ALIASED_SUBJECT))
       search.added = movable;

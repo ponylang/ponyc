@@ -321,6 +321,18 @@ bool frame_push(typecheck_t* t, ast_t* ast)
           break;
         }
 
+        case TK_IFTYPEGUARD:
+        {
+          AST_GET_CHILDREN(parent, l_type, r_type);
+
+          if(r_type == ast)
+          {
+            pop = push_frame(t);
+            t->frame->iftype_constraint = ast;
+          }
+          break;
+        }
+
         default: {}
       }
       break;

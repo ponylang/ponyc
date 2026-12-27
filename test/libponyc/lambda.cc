@@ -5157,7 +5157,7 @@ TEST_F(LambdaTest, WrittenCapSetInCaptureTypeRejected)
 
   TEST_ERRORS_1(src,
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition");
+    "the right side of an iftype condition or guard");
 
   errormsg_t* errormsg = errors_get_first(opt.check.errors);
   ASSERT_EQ(4u, errormsg->line);
@@ -15817,7 +15817,7 @@ TEST_F(LambdaTest, CapSetInLambdaParamInsideConstraintRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15831,7 +15831,7 @@ TEST_F(LambdaTest, CapSetInLambdaParamInsideIftypeRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
@@ -15843,7 +15843,7 @@ TEST_F(LambdaTest, CapSetInLambdaReturnInsideConstraintRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15855,7 +15855,7 @@ TEST_F(LambdaTest, CapSetInBareLambdaParamInsideConstraintRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15869,7 +15869,7 @@ TEST_F(LambdaTest, CapSetInBareLambdaParamInsideIftypeRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
@@ -15881,7 +15881,7 @@ TEST_F(LambdaTest, CapSetInBareLambdaReturnInsideConstraintRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15895,7 +15895,7 @@ TEST_F(LambdaTest, CapSetInBareLambdaReturnInsideIftypeRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
@@ -15907,7 +15907,7 @@ TEST_F(LambdaTest, CapSetInLambdaDefaultTypeArgInsideConstraintRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   errormsg_t* err = errors_get_first(opt.check.errors);
   ASSERT_EQ(1U, err->line);
@@ -15923,7 +15923,7 @@ TEST_F(LambdaTest, CapSetInLambdaDefaultTypeArgInsideIftypeRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   errormsg_t* err = errors_get_first(opt.check.errors);
   ASSERT_EQ(3U, err->line);
@@ -15937,7 +15937,7 @@ TEST_F(LambdaTest, CapSetOnNestedLambdaInParamInsideConstraintRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15949,7 +15949,7 @@ TEST_F(LambdaTest, CapSetOnNestedLambdaInReturnInsideConstraintRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
 }
@@ -15963,7 +15963,7 @@ TEST_F(LambdaTest, CapSetOnNestedLambdaInReturnInsideIftypeRejected)
 
   const char* errs[] = {
     "a capability set can only appear in a type parameter's constraint or "
-    "the right side of an iftype expression's condition", NULL};
+    "the right side of an iftype condition or guard", NULL};
   DO(test_expected_errors(src, "syntax", errs));
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
