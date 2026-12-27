@@ -1,4 +1,5 @@
 #include "array.h"
+#include "control.h"
 #include "infer.h"
 #include "literal.h"
 #include "reference.h"
@@ -16,6 +17,7 @@
 #include "../type/typealias.h"
 #include "../type/viewpoint.h"
 #include "../type/typeparam.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -26,6 +28,11 @@ static char lowered_array_literal;
 // type arguments of the `Array` that expr_array builds for a literal without
 // one. See written_typeargs.
 static char inferred_element_type;
+
+// The data of a TK_ARRAY without an element type that the compiler put in a
+// `recover` before it typed the elements. That's allowed only if one element
+// type is inferred from where the literal is used. See expr_array.
+static char recover_needs_inferred_type;
 
 ast_t* array_literal_constructor(ast_t* seq)
 {
@@ -164,8 +171,11 @@ static ast_t* detect_values_element_type(pass_opt_t* opt, ast_t* ast,
   return (opened != NULL) ? opened : elem_type;
 }
 
+// Adds the element type of each type in `ast` that an array can fit to `list`,
+// and also to `uncertain` if the check whether an array fits stopped before it
+// decided.
 static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
-  astlist_t** list)
+  astlist_t** list, astlist_t** uncertain)
 {
   switch(ast_id(ast))
   {
@@ -203,13 +213,15 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
       ast_t* array_type = build_array_type(opt, ast, elem_type, TK_ISO, TK_EPHEMERAL);
 
       // The guess type must be a subtype of the interface type.
-      if(!is_subtype(array_type, ast, NULL, opt))
-      {
-        ast_free_unattached(array_type);
-        return;
-      }
-
+      bool stopped = false;
+      bool fits = is_subtype_noting_guard(array_type, ast, &stopped, opt);
       ast_free_unattached(array_type);
+
+      if(!fits && !stopped)
+        return;
+
+      if(!fits)
+        *uncertain = astlist_push(*uncertain, elem_type);
 
       // Note this as a possible element type and move on.
       *list = astlist_push(*list, elem_type);
@@ -217,7 +229,7 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
     }
 
     case TK_ARROW:
-      find_possible_element_types(opt, ast_childidx(ast, 1), list);
+      find_possible_element_types(opt, ast_childidx(ast, 1), list, uncertain);
       return;
 
     case TK_TYPEPARAMREF:
@@ -225,7 +237,7 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
       ast_t* constraint = typeparam_constraint(ast);
 
       if(constraint != NULL)
-        find_possible_element_types(opt, constraint, list);
+        find_possible_element_types(opt, constraint, list, uncertain);
 
       return;
     }
@@ -238,7 +250,7 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
       ast_t* unfolded = typealias_unfold(ast);
 
       if(unfolded != NULL)
-        find_possible_element_types(opt, unfolded, list);
+        find_possible_element_types(opt, unfolded, list, uncertain);
 
       return;
     }
@@ -247,7 +259,7 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
     case TK_ISECTTYPE:
     {
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-        find_possible_element_types(opt, c, list);
+        find_possible_element_types(opt, c, list, uncertain);
       return;
     }
 
@@ -316,9 +328,12 @@ static void find_possible_iterator_element_types(pass_opt_t* opt, ast_t* ast,
 // two interfaces that name a parameter differently, are replaced by their
 // union, which is a subtype of each. Equivalent structs or bare types, or
 // tuples with those, can't be combined, so they stay as they are. Frees
-// `candidates`, and adds each union to `unions`, which the caller frees.
+// `candidates`, and adds each union to `unions`, which the caller frees. A
+// combined type stays in `uncertain` only if each of its parts is there. Sets
+// `*stopped` if a comparison stopped before it decided.
 static astlist_t* combine_equivalent_types(pass_opt_t* opt,
-  astlist_t* candidates, astlist_t** unions)
+  astlist_t* candidates, astlist_t** unions, astlist_t** uncertain,
+  bool* stopped)
 {
   astlist_t* combined = NULL;
 
@@ -333,22 +348,34 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
     {
       ast_t* other = astlist_data(c);
 
+      bool eq_stopped = false;
+
       if(guard_types_merge(candidate, other, opt))
       {
+        // Keep the one that isn't uncertain.
+        if(astlist_find(*uncertain, other) != NULL)
+          continue;
+
         same = true;
-      } else if(is_eqtype_exact(candidate, other, NULL, opt) &&
-        types_can_combine(candidate, other, opt)) {
+      } else if(is_eqtype_exact_noting_guard(candidate, other, &eq_stopped,
+        opt) && types_can_combine(candidate, other, opt)) {
         ast_t* joined = type_join(opt, TK_UNIONTYPE, false, other,
           candidate);
 
         if(joined != NULL)
         {
           *unions = astlist_push(*unions, joined);
+
+          if((astlist_find(*uncertain, candidate) != NULL) &&
+            (astlist_find(*uncertain, other) != NULL))
+            *uncertain = astlist_push(*uncertain, joined);
+
           candidate = joined;
           continue;
         }
       }
 
+      *stopped = *stopped || eq_stopped;
       rest = astlist_push(rest, other);
     }
 
@@ -388,13 +415,6 @@ typedef enum
   ARRAY_RECOVER_YES,
   ARRAY_RECOVER_INDETERMINATE
 } array_recover_t;
-
-typedef enum
-{
-  ARRAY_INFER_RECOVER_NONE,
-  ARRAY_INFER_RECOVER_WRAP,
-  ARRAY_INFER_RECOVER_VISITED_OUTSIDE
-} array_infer_recover_t;
 
 static array_recover_t array_needs_recover(pass_opt_t* opt, ast_t* ast,
   ast_t* elem_type, ast_t* antecedent_type)
@@ -477,18 +497,299 @@ static ast_result_t wrap_array_in_recover(pass_opt_t* opt, ast_t** astp)
   return AST_IGNORE;
 }
 
-static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
-  ast_t** type_spec_p, ast_t* antecedent_type, bool is_recovered,
-  array_infer_recover_t* out_recover)
+// The type that is expected where the array literal `ast` is used, as
+// find_antecedent_type gives it, with the narrowings of the iftypes around it.
+static ast_t* array_antecedent_type(pass_opt_t* opt, ast_t* ast,
+  bool* is_recovered, ast_t** owner)
 {
-  *out_recover = ARRAY_INFER_RECOVER_NONE;
+  ast_t* type = find_antecedent_type(opt, ast, is_recovered, owner);
+
+  if(type == NULL)
+    return NULL;
+
+  ast_t* narrowed = typeparam_current(opt, type, ast);
+
+  if(narrowed != type)
+  {
+    ast_free_unattached(*owner);
+    *owner = narrowed;
+  }
+
+  return narrowed;
+}
+
+static guard_rel_t check_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_noting_guard(sub, super, &stopped, opt))
+    return GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+static guard_rel_t negate(guard_rel_t rel)
+{
+  switch(rel)
+  {
+    case GUARD_REL_NO: return GUARD_REL_YES;
+    case GUARD_REL_YES: return GUARD_REL_NO;
+    default: return GUARD_REL_INDETERMINATE;
+  }
+}
+
+// Whether `candidate` accepts each of `elements` that has a type.
+static guard_rel_t accepts_elements(pass_opt_t* opt, ast_t* candidate,
+  ast_t* elements)
+{
+  ast_t* cursor_type = consume_binding_type(candidate, opt);
+  pony_assert(cursor_type != NULL);
+  guard_rel_t answer = GUARD_REL_YES;
+
+  for(ast_t* elem = ast_child(elements);
+    (elem != NULL) && (answer != GUARD_REL_NO); elem = ast_sibling(elem))
+  {
+    if(!expr_visit_done(elem) || ast_checkflag(elem, AST_FLAG_JUMPS_AWAY))
+      continue;
+
+    ast_t* elem_type = ast_type(elem);
+
+    if(is_typecheck_error(elem_type) || is_type_literal(elem_type))
+      continue;
+
+    answer = guard_rel_and(answer, check_subtype(elem_type, cursor_type, opt));
+  }
+
+  if(cursor_type != candidate)
+    ast_free_unattached(cursor_type);
+
+  return answer;
+}
+
+// Visits `*node`, an element or a part of one that gives it its value, in the
+// expr pass. If the branches of an iftype don't combine into one type, the
+// iftype can still fit the element type, once there is one. Then this visits
+// the branches but leaves the iftype and what is around it for a later visit.
+static ast_result_t visit_element(pass_opt_t* opt, ast_t** node)
+{
+  if(expr_visit_done(*node))
+    return AST_OK;
+
+  if(iftype_of_value(*node) == NULL)
+    return ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+
+  bool pop = frame_push(&opt->check, *node);
+  ast_t* last = (ast_id(*node) == TK_IFTYPE_SET) ? NULL :
+    ast_childlast(*node);
+  ast_result_t result = AST_OK;
+  bool done = true;
+
+  for(ast_t* child = ast_child(*node);
+    (child != NULL) && (result != AST_FATAL); child = ast_sibling(child))
+  {
+    ast_result_t r;
+
+    if(ast_id(child) == TK_IFTYPE)
+    {
+      ast_t* then_branch = ast_childidx(child, 2);
+      r = visit_element(opt, &then_branch);
+
+      if((r == AST_OK) && expr_visit_done(then_branch))
+        r = ast_visit(&child, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+    } else if((last == NULL) || (child == last)) {
+      r = visit_element(opt, &child);
+    } else {
+      r = ast_visit(&child, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+    }
+
+    if(r != AST_OK)
+      result = r;
+
+    done = done && expr_visit_done(child);
+  }
+
+  if(pop)
+    frame_pop(&opt->check);
+
+  if((result != AST_OK) || !done)
+    return result;
+
+  if(ast_id(*node) != TK_IFTYPE_SET)
+    return ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+
+  uint32_t pass = ast_checkflag(*node, AST_FLAG_PASS_MASK);
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  result = ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+
+  if(result == AST_OK)
+    return AST_OK;
+
+  // The later visit reports the error if there still is one.
+  pony_assert(result == AST_ERROR);
+  ast_settype(*node, NULL);
+  ast_clearflag(*node, AST_FLAG_PASS_MASK);
+  ast_setflag(*node, pass);
+  return AST_OK;
+}
+
+// Chooses the element type from `candidates`: the only one that accepts each
+// element in `elements` that has a type, and that isn't a strict supertype of
+// another one that does. A single candidate is chosen without a check of the
+// elements. For a candidate in `uncertain`, the check whether an array of it
+// fits where the literal is used stopped before it decided. `*chosen` is NULL
+// if there isn't exactly one.
+// Returns false if that depends on a check that stopped before it decided.
+static bool choose_element_type(pass_opt_t* opt, astlist_t* candidates,
+  astlist_t* uncertain, ast_t* elements, ast_t** chosen)
+{
+  *chosen = NULL;
+  size_t count = astlist_length(candidates);
+
+  if(count == 0)
+    return true;
+
+  if(count == 1)
+  {
+    *chosen = astlist_data(candidates);
+
+    if(astlist_find(uncertain, *chosen) == NULL)
+      return true;
+
+    *chosen = NULL;
+    return false;
+  }
+
+  size_t size = count * sizeof(guard_rel_t);
+  guard_rel_t* accepts = (guard_rel_t*)ponyint_pool_alloc_size(size);
+  size_t i = 0;
+
+  for(astlist_t* c = candidates; c != NULL; c = astlist_next(c))
+  {
+    accepts[i] = accepts_elements(opt, astlist_data(c), elements);
+
+    if(astlist_find(uncertain, astlist_data(c)) != NULL)
+      accepts[i] = guard_rel_and(accepts[i], GUARD_REL_INDETERMINATE);
+
+    i++;
+  }
+
+  size_t yes = 0;
+  size_t unknown = 0;
+  i = 0;
+
+  for(astlist_t* c = candidates; c != NULL; c = astlist_next(c), i++)
+  {
+    guard_rel_t stays = accepts[i];
+    size_t j = 0;
+
+    for(astlist_t* o = candidates; (o != NULL) && (stays != GUARD_REL_NO);
+      o = astlist_next(o), j++)
+    {
+      if((i == j) || (accepts[j] == GUARD_REL_NO))
+        continue;
+
+      guard_rel_t strict_super = check_subtype(astlist_data(o), astlist_data(c),
+        opt);
+
+      if(strict_super != GUARD_REL_NO)
+      {
+        strict_super = guard_rel_and(strict_super,
+          negate(check_subtype(astlist_data(c), astlist_data(o), opt)));
+      }
+
+      stays = guard_rel_and(stays,
+        negate(guard_rel_and(accepts[j], strict_super)));
+    }
+
+    if(stays == GUARD_REL_YES)
+    {
+      yes++;
+      *chosen = astlist_data(c);
+    } else if(stays == GUARD_REL_INDETERMINATE) {
+      unknown++;
+    }
+  }
+
+  ponyint_pool_free_size(size, accepts);
+
+  if((yes == 1) && (unknown == 0))
+    return true;
+
+  *chosen = NULL;
+  return (yes > 1) || (unknown == 0);
+}
+
+// What is needed to type an array literal again from the start.
+typedef struct
+{
+  // A copy of the literal from before its elements were typed, or NULL.
+  ast_t* literal;
+
+  // A copy of the type that the loop around the literal had then, or NULL. A
+  // `break` in an element adds the type of its value to the loop's.
+  ast_t* loop_type;
+
+  // Whether elements were typed outside a `recover` where the array can need
+  // one. If there is no copy, the literal can't get a `recover` any more.
+  bool typed_outside;
+} untyped_t;
+
+static void save_untyped(pass_opt_t* opt, ast_t* ast, untyped_t* untyped)
+{
+  untyped->literal = ast_dup_closed(ast);
+  ast_t* loop = opt->check.frame->loop;
+
+  if((loop != NULL) && (ast_type(loop) != NULL))
+    untyped->loop_type = ast_dup(ast_type(loop));
+}
+
+static void free_untyped(untyped_t* untyped)
+{
+  ast_free_unattached(untyped->literal);
+  ast_free_unattached(untyped->loop_type);
+  untyped->literal = NULL;
+  untyped->loop_type = NULL;
+}
+
+// Replaces `*astp` with the saved literal, with `elem_type` as its inferred
+// element type.
+static void restore_untyped(pass_opt_t* opt, ast_t** astp, untyped_t* untyped,
+  ast_t* elem_type)
+{
+  ast_t* type_spec = ast_child(untyped->literal);
+  ast_replace(&type_spec, ast_dup(elem_type));
+  ast_setdata(untyped->literal, &inferred_element_type);
+
+  if(opt->check.frame->loop != NULL)
+    ast_settype(opt->check.frame->loop, untyped->loop_type);
+
+  ast_replace(astp, untyped->literal);
+  untyped->literal = NULL;
+  untyped->loop_type = NULL;
+}
+
+// Infers the element type of `ast` from `antecedent_type`, and sets
+// `*type_spec_p` to it if there is one. That can type the elements outside a
+// `recover`. If the array can need a `recover` after that, saves `*untyped`
+// first. Sets `*wrap`, and infers nothing, if there are several candidates and
+// each array type in `antecedent_type` needs a `recover`.
+static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
+  ast_t** type_spec_p, ast_t* antecedent_type, bool is_recovered, bool* wrap,
+  untyped_t* untyped)
+{
+  *wrap = false;
   astlist_t* possible_element_types = NULL;
+  astlist_t* uncertain = NULL;
   ast_t* dot_owner = NULL;
 
   if(antecedent_type != NULL)
   {
     // List the element types of all array-matching types in the antecedent.
-    find_possible_element_types(opt, antecedent_type, &possible_element_types);
+    find_possible_element_types(opt, antecedent_type, &possible_element_types,
+      &uncertain);
   } else {
     // If the ast parent is a call to values() and the antecedent of that call
     // is an Iterator, then we can get possible element types that way.
@@ -505,11 +806,12 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
   bool has_elements = (ast_child(ast_childidx(ast, 1)) != NULL);
 
   astlist_t* unions = NULL;
+  bool combine_stopped = false;
 
   if(astlist_length(possible_element_types) > 1)
   {
     possible_element_types = combine_equivalent_types(opt,
-      possible_element_types, &unions);
+      possible_element_types, &unions, &uncertain, &combine_stopped);
   }
 
   // Drop candidates that violate Array[A]'s non-ephemeral #any constraint.
@@ -536,12 +838,16 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
     possible_element_types = new_list;
   }
 
-  // Test against typed elements before strict-supertype elimination so a
-  // supertype candidate required by the elements is kept.
-  if((astlist_length(possible_element_types) > 1) && has_elements)
+  size_t error_count = errors_get_count(opt->check.errors);
+
+  if((astlist_length(possible_element_types) > 1) && has_elements &&
+    !combine_stopped)
   {
-    // If the antecedent requires recovery, wrap before visiting elements so
-    // recover-block capability rules apply when PASS_EXPR checks them.
+    // The capability rules of a `recover` apply when the expr pass visits the
+    // elements. If each branch of the antecedent needs one, add it first. If
+    // only some do, that depends on the element type.
+    bool may_recover = false;
+
     if((antecedent_type != NULL) && !is_recovered)
     {
       ast_t* array_def = ast_get(ast, stringtab(opt->strtab, "Array"));
@@ -553,17 +859,25 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
 
         if(!caps.can_accept_ref && caps.can_accept_iso_eph)
         {
-          *out_recover = ARRAY_INFER_RECOVER_WRAP;
+          *wrap = true;
           pony_assert(dot_owner == NULL);
           astlist_free(possible_element_types);
+          astlist_free(uncertain);
           free_unions(unions);
           return AST_OK;
+        }
+
+        for(astlist_t* cursor = possible_element_types;
+          !may_recover && (cursor != NULL); cursor = astlist_next(cursor))
+        {
+          may_recover = array_needs_recover(opt, ast, astlist_data(cursor),
+            antecedent_type) == ARRAY_RECOVER_YES;
         }
       }
     }
 
-    bool visited_any = false;
     bool skipped_skippable = false;
+    bool declares_local = false;
     ast_t* elements = ast_childidx(ast, 1);
 
     for(ast_t* elem = ast_child(elements); elem != NULL;
@@ -581,7 +895,10 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
             has_assign_previous_value_may_change(opt, elem))))
       {
         if(infer_has_scope_decl(elem))
+        {
+          declares_local = true;
           break;
+        }
 
         if(has_untyped_skippable(opt, elem))
           skipped_skippable = true;
@@ -589,13 +906,17 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
         continue;
       }
 
-      visited_any = true;
-      ast_result_t elem_res = ast_visit(&elem, pass_pre_expr, pass_expr, opt,
-        PASS_EXPR);
+      if(may_recover && (untyped->literal == NULL))
+        save_untyped(opt, ast, untyped);
+
+      declares_local = declares_local || infer_has_scope_decl(elem);
+
+      ast_result_t elem_res = visit_element(opt, &elem);
 
       if(elem_res != AST_OK)
       {
         astlist_free(possible_element_types);
+        astlist_free(uncertain);
         free_unions(unions);
         if(dot_owner != NULL)
           ast_free_unattached(dot_owner);
@@ -603,90 +924,43 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
       }
     }
 
-    if(!is_recovered && visited_any)
-      *out_recover = ARRAY_INFER_RECOVER_VISITED_OUTSIDE;
+    untyped->typed_outside = untyped->literal != NULL;
 
-    astlist_t* new_list = NULL;
-
-    for(astlist_t* cursor = possible_element_types; cursor != NULL;
-      cursor = astlist_next(cursor))
-    {
-      ast_t* candidate = astlist_data(cursor);
-      ast_t* cursor_type = consume_binding_type(candidate, opt);
-      pony_assert(cursor_type != NULL);
-
-      bool supertype_of_all = true;
-
-      for(ast_t* elem = ast_child(elements); elem != NULL;
-        elem = ast_sibling(elem))
-      {
-        if(!expr_visit_done(elem) || ast_checkflag(elem, AST_FLAG_JUMPS_AWAY))
-          continue;
-
-        ast_t* elem_type = ast_type(elem);
-
-        if(is_typecheck_error(elem_type) || is_type_literal(elem_type))
-          continue;
-
-        if(!is_subtype(elem_type, cursor_type, NULL, opt))
-        {
-          supertype_of_all = false;
-          break;
-        }
-      }
-
-      if(supertype_of_all)
-        new_list = astlist_push(new_list, candidate);
-
-      if(cursor_type != candidate)
-        ast_free_unattached(cursor_type);
-    }
-
-    astlist_free(possible_element_types);
-    possible_element_types = new_list;
+    // Code after the literal can refer to a local that an element declares, and
+    // the copy would declare another one. Such a literal is an error anyway,
+    // because the declaration has no value, so it needs no `recover`.
+    if(declares_local)
+      free_untyped(untyped);
   }
 
-  if(astlist_length(possible_element_types) > 1)
+  ast_t* chosen = NULL;
+  ast_result_t result = AST_OK;
+
+  if(combine_stopped || !choose_element_type(opt, possible_element_types,
+    uncertain, ast_childidx(ast, 1), &chosen))
   {
-    astlist_t* new_list = NULL;
-
-    for(astlist_t* super_cursor = possible_element_types; super_cursor != NULL;
-      super_cursor = astlist_next(super_cursor))
+    if(errors_get_count(opt->check.errors) == error_count)
     {
-      bool supertype_of_any = false;
-      ast_t* super = astlist_data(super_cursor);
-
-      for(astlist_t* sub_cursor = possible_element_types; sub_cursor != NULL;
-        sub_cursor = astlist_next(sub_cursor))
-      {
-        ast_t* sub = astlist_data(sub_cursor);
-
-        if((sub_cursor != super_cursor) && is_subtype(sub, super, NULL, opt) &&
-          !is_subtype(super, sub, NULL, opt))
-        {
-          supertype_of_any = true;
-          break;
-        }
-      }
-
-      if(!supertype_of_any)
-        new_list = astlist_push(new_list, super);
+      ast_error(opt->check.errors, ast,
+        "can't determine the element type of this array literal: a check of "
+        "its types stopped before it decided");
     }
 
-    astlist_free(possible_element_types);
-    possible_element_types = new_list;
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    result = AST_IGNORE;
   }
 
-  if(astlist_length(possible_element_types) == 1)
-    ast_replace(type_spec_p, astlist_data(possible_element_types));
+  if(chosen != NULL)
+    ast_replace(type_spec_p, chosen);
 
   astlist_free(possible_element_types);
+  astlist_free(uncertain);
   free_unions(unions);
 
   if(dot_owner != NULL)
     ast_free_unattached(dot_owner);
 
-  return AST_OK;
+  return result;
 }
 
 static ast_result_t report_indeterminate_recover(pass_opt_t* opt, ast_t* ast)
@@ -710,35 +984,27 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   ast_t* antecedent_owner = NULL;
   size_t error_count = errors_get_count(opt->check.errors);
   ast_t* antecedent_type =
-    find_antecedent_type(opt, ast, &is_recovered, &antecedent_owner);
-
-  if(antecedent_type != NULL)
-  {
-    ast_t* narrowed = typeparam_current(opt, antecedent_type, ast);
-
-    if(narrowed != antecedent_type)
-    {
-      ast_free_unattached(antecedent_owner);
-      antecedent_owner = narrowed;
-      antecedent_type = narrowed;
-    }
-  }
+    array_antecedent_type(opt, ast, &is_recovered, &antecedent_owner);
 
   // If we don't have an explicit element type, try to infer it.
-  array_infer_recover_t infer_recover = ARRAY_INFER_RECOVER_NONE;
+  untyped_t untyped = {NULL, NULL, false};
+
   if(ast_id(type_spec) == TK_NONE)
   {
+    bool wrap;
     ast_result_t infer_res = infer_element_type(opt, ast, &type_spec,
-      antecedent_type, is_recovered, &infer_recover);
+      antecedent_type, is_recovered, &wrap, &untyped);
     if(infer_res != AST_OK)
     {
+      free_untyped(&untyped);
       ast_free_unattached(antecedent_owner);
       return infer_res;
     }
 
-    if(infer_recover == ARRAY_INFER_RECOVER_WRAP)
+    if(wrap)
     {
       ast_free_unattached(antecedent_owner);
+      ast_setdata(ast, &recover_needs_inferred_type);
       return wrap_array_in_recover(opt, astp);
     }
 
@@ -749,6 +1015,7 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   // If we still don't have an element type, bail out.
   if(ast_id(type_spec) == TK_NONE)
   {
+    free_untyped(&untyped);
     ast_free_unattached(antecedent_owner);
 
     // Searching for the antecedent reported an error, such as a default
@@ -765,15 +1032,24 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
     return AST_OK;
   }
 
-  // Do not wrap the array after visiting its elements outside `recover`:
-  // `PASS_EXPR` does not revisit those elements to enforce recover-block rules.
-  array_recover_t rec =
-    ((antecedent_type != NULL) && !is_recovered &&
-      (infer_recover != ARRAY_INFER_RECOVER_VISITED_OUTSIDE)) ?
+  array_recover_t rec = ((antecedent_type != NULL) && !is_recovered) ?
     array_needs_recover(opt, ast, type_spec, antecedent_type) :
     ARRAY_RECOVER_NO;
 
   ast_free_unattached(antecedent_owner);
+
+  // The elements were typed outside a `recover`. The expr pass doesn't visit
+  // them again, so the rules of a `recover` wouldn't apply. Start again from
+  // the copy.
+  if((rec == ARRAY_RECOVER_YES) && untyped.typed_outside)
+  {
+    if(untyped.literal != NULL)
+      restore_untyped(opt, astp, &untyped, type_spec);
+    else
+      rec = ARRAY_RECOVER_NO;
+  }
+
+  free_untyped(&untyped);
 
   switch(rec)
   {
@@ -789,6 +1065,37 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
 
   pony_assert(0);
   return AST_OK;
+}
+
+// The compiler put `ast` in a `recover`, but inferred no element type for it.
+// Returns false after an error if the array, with elements of type `elem_type`,
+// needs that `recover` to fit where it's used, or if the check of that stopped
+// before it decided.
+static bool check_recover_not_needed(pass_opt_t* opt, ast_t* ast,
+  ast_t* elem_type)
+{
+  ast_t* owner = NULL;
+  ast_t* antecedent_type = array_antecedent_type(opt, ast, NULL, &owner);
+  pony_assert(antecedent_type != NULL);
+  array_recover_t rec = array_needs_recover(opt, ast, elem_type,
+    antecedent_type);
+
+  if(rec == ARRAY_RECOVER_INDETERMINATE)
+  {
+    report_indeterminate_recover(opt, ast);
+  } else if(rec == ARRAY_RECOVER_YES) {
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ast,
+      "this array literal needs a recover to be %s, and the compiler adds one "
+      "only if it can infer the element type",
+      ast_print_type(antecedent_type, opt->strtab));
+    ast_error_frame(&frame, ast,
+      "write the element type with `as`, or put the literal in a recover");
+    errorframe_report(&frame, opt->check.errors);
+  }
+
+  ast_free_unattached(owner);
+  return rec == ARRAY_RECOVER_NO;
 }
 
 bool expr_array(pass_opt_t* opt, ast_t** astp)
@@ -863,7 +1170,9 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
         fits = is_subtype(c_type, w_type, &info, opt);
       }
 
-      if(!fits)
+      // The branches of an iftype can each fit where its own type doesn't.
+      if(!fits &&
+        !iftype_retype_to_fit(opt, ele, w_type, IFTYPE_FIT_NORMAL, &info))
       {
         ast_error_frame(&frame, ele,
           "array element not a subtype of specified array type");
@@ -906,7 +1215,12 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
     {
       if(is_type_literal(c_type))
       {
-        // At least one array element is literal, so whole array is
+        // At least one array element is literal, so whole array is. The numeric
+        // literals get one type from where the array is used, so the element
+        // type is inferred too.
+        if(ast_data(ast) == &recover_needs_inferred_type)
+          ast_setdata(ast, NULL);
+
         ast_free_unattached(type);
         make_literal_type(ast);
         return true;
@@ -954,6 +1268,13 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
 
     if(type != aliasable_type)
       ast_free_unattached(aliasable_type);
+
+    if((ast_data(ast) == &recover_needs_inferred_type) &&
+      !check_recover_not_needed(opt, ast, type))
+    {
+      ast_free_unattached(type);
+      return false;
+    }
   }
 
   // When every element is a constant literal of a machine-word type, codegen

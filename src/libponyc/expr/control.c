@@ -889,9 +889,7 @@ static ast_t* branch_value(ast_t* branch)
   return branch;
 }
 
-// The iftype that is `value` itself, through any sequences that end in it,
-// such as parentheses. NULL if `value` isn't an iftype.
-static ast_t* iftype_of_value(ast_t* value)
+ast_t* iftype_of_value(ast_t* value)
 {
   value = branch_value(value);
   return ((value != NULL) && (ast_id(value) == TK_IFTYPE_SET)) ? value : NULL;
@@ -1191,10 +1189,12 @@ static ast_t* consume_assign_target(pass_opt_t* opt, ast_t* declared)
 // cannot be consumed). Returns NULL if the value doesn't go directly to a
 // declared type, if it is an FFI argument without a declared fixed positional
 // parameter, or if the taker (an assignment, parameter default, lambda
-// capture, or call argument) consumes the declared type and the declared type
-// can't be consumed. When the taker is a tuple pattern with an element that
-// has no declared type, that element of the result is a `_` with `partial`,
-// and the result is NULL without it. The caller frees the result.
+// capture, array literal, or call argument) consumes the declared type and
+// the declared type can't be consumed. For an array literal, the declared type
+// is its element type, written or inferred. When the taker is a tuple pattern
+// with an element that has no declared type, that element of the result is a
+// `_` with `partial`, and the result is NULL without it. The caller frees the
+// result.
 static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
   bool partial, ast_t** call, antecedent_call_target_t* call_target)
 {
@@ -1214,6 +1214,11 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
     taker = ast_parent(value);
   }
 
+  // An element of an array literal is in a TK_SEQ with the other elements. In
+  // any other TK_SEQ, the value isn't the last, and the program discards it.
+  if((ast_id(taker) == TK_SEQ) && (ast_id(ast_parent(taker)) == TK_ARRAY))
+    taker = ast_parent(taker);
+
   // The iftypes between the value and `stop` narrow the type. A `return` is
   // checked against the result type as each iftype around it narrows it.
   ast_t* stop = taker;
@@ -1224,6 +1229,7 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
     case TK_ASSIGN:
     case TK_PARAM:
     case TK_LAMBDACAPTURE:
+    case TK_ARRAY:
       break;
 
     case TK_POSITIONALARGS:

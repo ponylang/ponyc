@@ -428,11 +428,10 @@ static void close_param_default(ast_t* orig_param, ast_t* copy_param)
     close_subtree(orig_def, ast_childidx(copy_param, 2));
 }
 
-static ast_t* duplicate(ast_t* parent, ast_t* ast, bool close_params)
-{
-  if(ast == NULL)
-    return NULL;
+static ast_t* duplicate(ast_t* parent, ast_t* ast, bool close_params);
 
+static ast_t* duplicate_node(ast_t* parent, ast_t* ast, bool close_params)
+{
   pony_assert(ast_id(ast) != TK_PROGRAM && ast_id(ast) != TK_MODULE &&
     ast_id(ast) != TK_FILE);
 
@@ -462,10 +461,31 @@ static ast_t* duplicate(ast_t* parent, ast_t* ast, bool close_params)
   if(close_this_param)
     close_param_default(ast, n);
 
-  if(parent != NULL)
-    n->sibling = duplicate(parent, ast->sibling, close_params);
-
   return n;
+}
+
+// Copies `ast`, and its later siblings too if `parent` isn't NULL. This doesn't
+// recurse for each sibling, because an array literal can have enough elements
+// to overflow the stack.
+static ast_t* duplicate(ast_t* parent, ast_t* ast, bool close_params)
+{
+  if(ast == NULL)
+    return NULL;
+
+  ast_t* first = duplicate_node(parent, ast, close_params);
+
+  if(parent != NULL)
+  {
+    ast_t* last = first;
+
+    for(ast = ast->sibling; ast != NULL; ast = ast->sibling)
+    {
+      last->sibling = duplicate_node(parent, ast, close_params);
+      last = last->sibling;
+    }
+  }
+
+  return first;
 }
 
 ast_t* ast_new(token_t* t, token_id id)
