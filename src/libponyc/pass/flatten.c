@@ -759,9 +759,10 @@ static bool check_left_side(pass_opt_t* opt, ast_t* arrow)
 
   ast_t* left = ast_child(arrow);
 
-  // An alias's default put this tuple here. check_alias_viewpoints_in reports
-  // it at the use of the alias.
-  if((ast_id(left) == TK_TUPLETYPE) && in_alias_default(arrow))
+  // An alias's default put this type here. check_alias_viewpoints_in reports it
+  // at the use of the alias.
+  if(((ast_id(left) == TK_TUPLETYPE) ||
+    !ast_arrow_has_unbuilt_left(arrow)) && in_alias_default(arrow))
     return true;
 
   if(ast_id(left) == TK_TAG)
@@ -2255,20 +2256,26 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(typealias_param_in(*astp))
     keep_alias_viewpoint(*astp);
 
-  // An alias is a viewpoint as what it stands for.
+  // An alias is a viewpoint as what it stands for, and so is a viewpoint of an
+  // alias.
   bool alias = ast_id(left) == TK_TYPEALIASREF;
-  ast_t* origin = alias ? typealias_unfold(left) : left;
-  ast_t* r_ast = viewpoint_reduce(*astp, origin, viewpoint_in_typeargs(*astp),
-    opt);
+  ast_t* opened = viewpoint_or_alias_open(left, opt);
+  ast_t* viewer = (opened != NULL) ? opened : left;
+  ast_t* r_ast = viewpoint_only_steps(*astp, opt);
 
-  if(alias)
-    ast_free_unattached(origin);
+  if(r_ast == NULL)
+    r_ast = viewpoint_reduce(*astp, viewer, viewpoint_in_typeargs(*astp), opt);
+
+  ast_free_unattached(opened);
 
   if(r_ast == NULL)
     return AST_ERROR;
 
   if(ast_checkflag(*astp, AST_FLAG_SYNTHESIZED))
     ast_setflag_tree(r_ast, AST_FLAG_SYNTHESIZED);
+
+  if(ast_checkflag(*astp, AST_FLAG_DEFAULT_TYPEARG))
+    ast_setflag(r_ast, AST_FLAG_DEFAULT_TYPEARG);
 
   if(alias)
     defer_whole(opt, left);

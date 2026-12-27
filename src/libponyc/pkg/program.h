@@ -248,6 +248,12 @@ const uint16_t* program_alias_param_paths(ast_t* def);
 void program_set_alias_renames(ast_t* def, size_t index);
 bool program_alias_renames(ast_t* def, size_t* index);
 
+/** Whether the names in the bodies of all type aliases of the program that
+ * `ast` is in are resolved. PASS_TYPEALIAS_RECURSION sets this when it starts.
+ */
+void program_set_aliases_resolved(ast_t* ast);
+bool program_aliases_resolved(ast_t* ast);
+
 /** Whether PASS_TYPEALIAS_RECURSION has accepted the type aliases of the
  * program that `ast` is in. From then on, the names in every alias body are
  * resolved, and an alias expands to itself only through the type arguments of

@@ -4,7 +4,10 @@
 #include "../ast/printbuf.h"
 #include "../pkg/package.h"
 #include "../pkg/program.h"
+#include "../type/alias.h"
+#include "../type/cap.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
@@ -1647,6 +1650,69 @@ static void free_graph(alias_graph_t* g)
   ponyint_pool_free_size(g->count * sizeof(alias_node_t), g->nodes);
 }
 
+// If the names pass recorded steps for `type`, because it couldn't look into an
+// alias yet, and that's possible now, the type with those steps. Otherwise
+// NULL.
+static ast_t* resolve_steps(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_ARROW)
+    return viewpoint_only_steps(type, opt);
+
+  if((ast_id(type) != TK_TYPEALIASREF) ||
+    !ast_checkflag(type, AST_FLAG_DEFERRED_MODIFIER))
+    return NULL;
+
+  cap_eph_op_t op = (ast_id(ast_childidx(type, 3)) == TK_ALIASED) ?
+    CAP_EPH_ALIAS : CAP_EPH_CONSUME;
+
+  if(!viewpoint_waits_for_aliases(type))
+  {
+    ast_t* plain = ast_dup(type);
+    type_set_eph(plain, TK_NONE);
+    ast_clearflag(plain, AST_FLAG_DEFERRED_MODIFIER);
+    ast_t* result = add_steps(plain, &op, 1, opt);
+    ast_free_unattached(plain);
+    return result;
+  }
+
+  // The alias leads to a recursive one. A renaming gives its type argument, so
+  // the step can move there.
+  size_t renamed = typealias_renamed_param((ast_t*)ast_data(type));
+  return (renamed == SIZE_MAX) ? NULL :
+    add_steps(ast_childidx(ast_childidx(type, 1), renamed), &op, 1, opt);
+}
+
+// Resolve the steps in `*astp` that the names pass recorded. Otherwise, a
+// default type argument such as `X!` would add a level around `X` each time
+// that a recursive alias passes it on. A step stays if the alias leads to a
+// recursive one and isn't a renaming, or if it's a renaming with a capability.
+// Returns whether `*astp` changed.
+static bool resolve_recorded_steps(ast_t** astp, pass_opt_t* opt)
+{
+  bool changed = false;
+  ast_t* child = ast_child(*astp);
+
+  while(child != NULL)
+  {
+    if(resolve_recorded_steps(&child, opt))
+      changed = true;
+
+    child = ast_sibling(child);
+  }
+
+  ast_t* result;
+
+  while((result = resolve_steps(*astp, opt)) != NULL)
+  {
+    if(ast_checkflag(*astp, AST_FLAG_DEFAULT_TYPEARG))
+      ast_setflag(result, AST_FLAG_DEFAULT_TYPEARG);
+
+    ast_replace(astp, result);
+    changed = true;
+  }
+
+  return changed;
+}
 
 // Check every recursive group of the aliases in `alias_defs`, which must have
 // each alias that one of them refers to.
@@ -1744,6 +1810,14 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
   for(size_t i = 0; i < g.count; i++)
     typealias_record_renames(g.nodes[i].def);
 
+  for(size_t i = 0; i < g.count; i++)
+  {
+    ast_t* provides = ast_childidx(g.nodes[i].def, 3);
+
+    if(resolve_recorded_steps(&provides, opt))
+      program_alias_body_changed(g.nodes[i].def);
+  }
+
   bool groups_ok = check_groups(opt, &g);
 
   free_graph(&g);
@@ -1786,6 +1860,7 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
     return AST_OK;
   }
 
+  program_set_aliases_resolved(ast);
   bool ok = check_aliases(opt, alias_defs, alias_count);
   ponyint_pool_free_size(alias_cap * sizeof(ast_t*), alias_defs);
 

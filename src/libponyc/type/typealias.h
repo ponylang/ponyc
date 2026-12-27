@@ -100,6 +100,16 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 ast_t* typealias_unfold(ast_t* typealiasref);
 
 /**
+ * Returns a new reference that is `typealiasref` with `modifier`, TK_ALIASED or
+ * TK_EPHEMERAL, written after it. A later pass can then unfold it.
+ *
+ * Returns NULL if the names in the aliases of the program are resolved, because
+ * the reference can be unfolded now, or if it already has a capability or a
+ * modifier.
+ */
+ast_t* typealias_defer_modifier(ast_t* typealiasref, token_id modifier);
+
+/**
  * Like typealias_unfold, but a union or intersection keeps the aliases in it
  * however often they repeat, with one exception. If a capability without a `^`
  * or `!` is applied to an alias, each alias in its body that has a `^` or `!`

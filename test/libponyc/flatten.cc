@@ -3386,7 +3386,9 @@ TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfUnionRejected)
     "primitive P\n"
     "  fun f[A: Any ref](x: C[A, FU]) => None";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 29));
+  const char* errs[] = {"a constructable constraint can only be fulfilled by a "
+    "concrete type argument", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfTupleRejected)

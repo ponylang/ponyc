@@ -48,9 +48,6 @@ enum
   // copy of the body.
   AST_FLAG_BODY_BOUND = AST_FLAG_DONE_2,
   AST_FLAG_ERROR_2      = 0x80000,
-  // On a TK_TYPE only. Resolving the names in the alias's body can't need the
-  // alias itself.
-  AST_FLAG_BODY_COMPLETE = AST_FLAG_ERROR_2,
   AST_FLAG_JUMPS_AWAY   = 0x100000, // Jumps away (control flow) without a value.
   // On a type: some field may be unset.
   // On a TK_THIS, the bit is AST_FLAG_ASSUMED_COMPLETE.
@@ -131,7 +128,11 @@ enum
   // ast_arrow_mark_provenance, which says when that is allowed, and call that
   // after replacing an arrow's left side. ast_dup and ast_from_arrow copy it.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_FFI_BRANCHES.
+  // On a TK_TYPEALIASREF, it's AST_FLAG_DEFERRED_MODIFIER.
   AST_FLAG_ARROW_BUILT = 0x1000000,
+  // On a TK_TYPEALIASREF only: the program didn't write the `!` or `^` after
+  // it. The names pass put it there (typealias_defer_modifier).
+  AST_FLAG_DEFERRED_MODIFIER = AST_FLAG_ARROW_BUILT,
   // On TK_IFTYPE_SET only (disjoint from types): an argument of an FFI call, or
   // an iftype at the end of a branch of one. Each branch fits the parameter,
   // but the type of the branches together doesn't, or isn't valid. The node has
@@ -256,12 +257,12 @@ void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx);
 
 /**
  * Set AST_FLAG_ARROW_BUILT on `arrow` if its left side is a TK_ARROW, a
- * TK_NOMINAL, a TK_TYPEALIASREF, a TK_TYPEPARAMREF or a TK_TAG. The flatten
- * pass then accepts a left side that a program can't write: a tag, a class
- * type, a viewpoint, or any type parameter. Call it only when the compiler made
- * the left side, or when the arrow is a copy of a written one whose original
- * the flatten pass checks. An arrow that already has the flag is not written
- * to.
+ * TK_NOMINAL, a TK_UNIONTYPE, a TK_ISECTTYPE, a TK_TYPEALIASREF, a
+ * TK_TYPEPARAMREF or a TK_TAG. The flatten pass then accepts a left side that a
+ * program can't write: a tag, a class type, a viewpoint, a union, or any type
+ * parameter. Call it only when the compiler made the left side, or when the
+ * arrow is a copy of a written one whose original the flatten pass checks. An
+ * arrow that already has the flag is not written to.
  */
 void ast_arrow_mark_provenance(ast_t* arrow);
 
