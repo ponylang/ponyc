@@ -1,6 +1,6 @@
-// C gets f() through S1 and S2, which declare it with defaults 1 and 2. The
-// two declarations differ, so C has clashing definitions of f. Expects that
-// error.
+// C gets f() through S1 and S2, which declare it with defaults 1 and 2. That's
+// fine, because C needs its own f() anyway: S1 has a body for it, and S2 has
+// none. Expects that error.
 trait T
   fun f(x: U8 = 1): U8
 

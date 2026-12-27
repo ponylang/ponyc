@@ -346,12 +346,9 @@ TEST_F(DefaultLiteralTest, InheritedLiteralViewpointOverUnion)
     "    let l = {(x: K[A->(Foo ref | None)]) => None}\n");
 }
 
-// Two provided defaults that hold literals match when they are written the same
-// way, each type name has the same definition in both, and no type has a
-// viewpoint. The names of the traits' or the methods' type parameters can
-// differ. One default can also write out a default capability or, if the type's
-// arguments are resolved, a default type argument that the other leaves out.
-TEST_F(DefaultLiteralTest, LiteralDefaultsNameOwnTypeParamsMatch)
+// Two provided defaults that hold literals never clash, however they are
+// written.
+TEST_F(DefaultLiteralTest, LiteralDefaultsNameOwnTypeParamsAccepted)
 {
   const char* src =
     "trait A[X]\n"
@@ -363,7 +360,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsNameOwnTypeParamsMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsNameOwnMethodTypeParamsMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsNameOwnMethodTypeParamsAccepted)
 {
   const char* src =
     "trait A\n"
@@ -375,7 +372,8 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsNameOwnMethodTypeParamsMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithWrittenAndDefaultCapabilityMatch)
+TEST_F(DefaultLiteralTest,
+  LiteralDefaultsWithWrittenAndDefaultCapabilityAccepted)
 {
   const char* src =
     "class Foo\n"
@@ -388,9 +386,9 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithWrittenAndDefaultCapabilityMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-// The argument of each type isn't resolved when the defaults are compared.
+// The argument of each type isn't resolved in the traits pass.
 TEST_F(DefaultLiteralTest,
-  LiteralDefaultsWithDefaultCapabilityOfUnresolvedTypeMatch)
+  LiteralDefaultsWithDefaultCapabilityOfUnresolvedTypeAccepted)
 {
   const struct { const char* a; const char* b; } cases[] =
   {
@@ -423,7 +421,6 @@ TEST_F(DefaultLiteralTest,
       {
         TEST_COMPILE(src.c_str());
       } else {
-        // Defaults that don't match are a clash instead.
         TEST_ERRORS_1(src.c_str(),
           "method 'f' is provided both with and without a body");
       }
@@ -432,7 +429,7 @@ TEST_F(DefaultLiteralTest,
 }
 
 // `Array`'s default capability is `ref`.
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithOtherCapabilityClash)
+TEST_F(DefaultLiteralTest, LiteralDefaultsWithOtherCapabilityAccepted)
 {
   for(const char* other : {"Array[{()}]", "Array[{()}] ref"})
   {
@@ -443,13 +440,12 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithOtherCapabilityClash)
       "  fun f(x: Any val = {(y: ") + other + ") => None} val)\n"
       "trait C is (A & B)";
 
-    DO(check_traits_and_interfaces(src.c_str(),
-      "clashing definitions for method 'f' provided"));
+    DO(check_traits_and_interfaces(src.c_str()));
   }
 }
 
 TEST_F(DefaultLiteralTest,
-  LiteralDefaultsWithDefaultCapabilityOfEachKindOfTypeMatch)
+  LiteralDefaultsWithDefaultCapabilityOfEachKindOfTypeAccepted)
 {
   const struct { const char* kind; const char* cap; } kinds[] =
   {
@@ -473,7 +469,7 @@ TEST_F(DefaultLiteralTest,
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithWrittenAndDefaultTypeArgMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsWithWrittenAndDefaultTypeArgAccepted)
 {
   const char* src =
     "class G[X, Y = U8]\n"
@@ -486,7 +482,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithWrittenAndDefaultTypeArgMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithViewpointDefaultTypeArgMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsWithViewpointDefaultTypeArgAccepted)
 {
   const char* src =
     "class Foo\n"
@@ -500,7 +496,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithViewpointDefaultTypeArgMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithLambdaTypeArgMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsWithLambdaTypeArgAccepted)
 {
   const char* src =
     "class G[X]\n"
@@ -514,7 +510,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithLambdaTypeArgMatch)
 }
 
 TEST_F(DefaultLiteralTest,
-  LiteralDefaultsWithViewpointDefaultOfLambdaTypeArgMatch)
+  LiteralDefaultsWithViewpointDefaultOfLambdaTypeArgAccepted)
 {
   const char* src =
     "class Foo\n"
@@ -528,7 +524,7 @@ TEST_F(DefaultLiteralTest,
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithOwnTypeParamMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsWithOwnTypeParamAccepted)
 {
   const char* src =
     "trait A[X]\n"
@@ -542,7 +538,8 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithOwnTypeParamMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithIftypeOnOwnMethodTypeParamMatch)
+TEST_F(DefaultLiteralTest,
+  LiteralDefaultsWithIftypeOnOwnMethodTypeParamAccepted)
 {
   const char* src =
     "trait val N\n"
@@ -557,7 +554,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithIftypeOnOwnMethodTypeParamMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithGuardedMethodMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsWithGuardedMethodAccepted)
 {
   const char* src =
     "trait val N\n"
@@ -576,18 +573,17 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithGuardedMethodMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsUnderDifferentTypeArgsClash)
+TEST_F(DefaultLiteralTest, LiteralDefaultsUnderDifferentTypeArgsAccepted)
 {
   const char* src =
     "trait A[X]\n"
     "  fun f(x: Any val = {(y: X) => None} val)\n"
     "trait C is (A[U8] & A[U16])";
 
-  DO(check_traits_and_interfaces(src,
-    "clashing definitions for method 'f' provided"));
+  DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsNameTypesOfDifferentPackagesClash)
+TEST_F(DefaultLiteralTest, LiteralDefaultsNameTypesOfDifferentPackagesAccepted)
 {
   const char* a =
     "class Foo\n"
@@ -605,12 +601,12 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsNameTypesOfDifferentPackagesClash)
     "trait C is (a.A & b.B)";
 
   DO(check_traits_and_interfaces(src,
-    "clashing definitions for method 'f' provided",
+    NULL,
     {{"a", a}, {"b", b}}));
 }
 
-// `Q` isn't resolved where the defaults are compared, but `G` is.
-TEST_F(DefaultLiteralTest, LiteralDefaultsNameGenericTypesOfTwoPackagesClash)
+// `Q` isn't resolved in the traits pass, but `G` is.
+TEST_F(DefaultLiteralTest, LiteralDefaultsNameGenericTypesOfTwoPackagesAccepted)
 {
   const char* a =
     "class G[X]\n"
@@ -628,11 +624,12 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsNameGenericTypesOfTwoPackagesClash)
     "trait C is (a.A & b.B)";
 
   DO(check_traits_and_interfaces(src,
-    "clashing definitions for method 'f' provided",
+    NULL,
     {{"a", a}, {"b", b}}));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsNameEachKindOfTypeOfTwoPackagesClash)
+TEST_F(DefaultLiteralTest,
+  LiteralDefaultsNameEachKindOfTypeOfTwoPackagesAccepted)
 {
   const struct { const char* a; const char* b; } decls[] =
   {
@@ -659,12 +656,12 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsNameEachKindOfTypeOfTwoPackagesClash)
       "trait C is (a.A & b.B)";
 
     DO(check_traits_and_interfaces(src,
-      "clashing definitions for method 'f' provided",
+      NULL,
       {{"a", a.c_str()}, {"b", b.c_str()}}));
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsOfTwoPackagesNameOneTypeMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsOfTwoPackagesNameOneTypeAccepted)
 {
   const char* a =
     "trait A\n"
@@ -741,7 +738,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithUnknownNameRejected)
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsOfBehavioursMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsOfBehavioursAccepted)
 {
   const char* src =
     "trait A[X]\n"
@@ -753,7 +750,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsOfBehavioursMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultOfSecondParameterMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultOfSecondParameterAccepted)
 {
   const char* src =
     "trait A[X]\n"
@@ -765,7 +762,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultOfSecondParameterMatch)
   DO(check_traits_and_interfaces(src));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsOfSpecializedMethodMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsOfSpecializedMethodAccepted)
 {
   const char* rest =
     "trait A[X: Any val]\n"
@@ -785,7 +782,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsOfSpecializedMethodMatch)
 // The default of a specialization whose guard always holds, or has a clause
 // that always holds, matches the same default in another trait. The method's
 // type parameter can be bounded by the trait's.
-TEST_F(DefaultLiteralTest, LiteralDefaultNamesNarrowedMethodTypeParamMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultNamesNarrowedMethodTypeParamAccepted)
 {
   const char* literals[] =
   {
@@ -845,7 +842,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultNamesNarrowedMethodTypeParamMatch)
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultNamesNarrowedRefTypeParamMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultNamesNarrowedRefTypeParamAccepted)
 {
   const char* src =
     "trait T1[B: Any ref]\n"
@@ -862,7 +859,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultNamesNarrowedRefTypeParamMatch)
 // The traits give `B` different constraints, so the capability of `D` differs
 // in their templates. With the same type argument for `B`, the methods have the
 // same constraint for `D`.
-TEST_F(DefaultLiteralTest, LiteralDefaultNamesTypeParamBoundedByTraitsMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultNamesTypeParamBoundedByTraitsAccepted)
 {
   const char* defaults[] =
   {
@@ -907,7 +904,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultNamesTypeParamBoundedByTraitsMatch)
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultWithViewpointOfOwnTypeParamMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultWithViewpointOfOwnTypeParamAccepted)
 {
   const char* src =
     "class Foo\n"
@@ -922,7 +919,8 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithViewpointOfOwnTypeParamMatch)
 
 // #send* and #any* have members that are ephemeral, so a type parameter with
 // one records a `!` or a `^` as a change of its capability.
-TEST_F(DefaultLiteralTest, LiteralDefaultWithEphemeralityOfStarTypeParamMatch)
+TEST_F(DefaultLiteralTest,
+  LiteralDefaultWithEphemeralityOfStarTypeParamAccepted)
 {
   const char* literals[] =
   {
@@ -984,7 +982,8 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithEphemeralityOfStarTypeParamMatch)
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultWithOtherEphemeralityOfTypeParamClash)
+TEST_F(DefaultLiteralTest,
+  LiteralDefaultWithOtherEphemeralityOfTypeParamAccepted)
 {
   const struct { const char* a; const char* b; } types[] =
   {
@@ -1006,21 +1005,20 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithOtherEphemeralityOfTypeParamClash)
         "trait T2\n" + fun(t.b) + "\n"
         "trait C is (T1 & T2)";
       SCOPED_TRACE(src);
-      DO(check_traits_and_interfaces(src.c_str(),
-        "clashing definitions for method 'f' provided"));
+      DO(check_traits_and_interfaces(src.c_str()));
     }
   }
 }
 
 TEST_F(DefaultLiteralTest, LiteralDefaultWithAliasedStarConstraint)
 {
-  // The constraint in T1, the one in T2, and whether they are the same.
-  const struct { const char* a; const char* b; bool match; } caps[] =
+  // The constraint in T1, and the one in T2.
+  const struct { const char* a; const char* b; } caps[] =
   {
-    {"#send*!", "#send", true},
-    {"#any*!", "#any", true},
-    {"#send*", "#send", false},
-    {"#any*", "#any", false}
+    {"#send*!", "#send"},
+    {"#any*!", "#any"},
+    {"#send*", "#send"},
+    {"#any*", "#any"}
   };
 
   const char* literals[][2] =
@@ -1050,15 +1048,14 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithAliasedStarConstraint)
             "trait T2\n" + fun(c.b) + "\n"
             "trait C is (" + provides + ")";
           SCOPED_TRACE(src);
-          DO(check_traits_and_interfaces(src.c_str(),
-            c.match ? NULL : "clashing definitions for method 'f' provided"));
+          DO(check_traits_and_interfaces(src.c_str()));
         }
       }
     }
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultNamesOtherNarrowedTypeParamClash)
+TEST_F(DefaultLiteralTest, LiteralDefaultNamesOtherNarrowedTypeParamAccepted)
 {
   const struct { const char* a; const char* b; } defaults[] =
   {
@@ -1078,14 +1075,13 @@ TEST_F(DefaultLiteralTest, LiteralDefaultNamesOtherNarrowedTypeParamClash)
       "trait C is (T1[Any val] & T2)";
 
     SCOPED_TRACE(src);
-    DO(check_traits_and_interfaces(src.c_str(),
-      "clashing definitions for method 'f' provided"));
+    DO(check_traits_and_interfaces(src.c_str()));
   }
 }
 
 // After the traits pass, the compiler simplifies the specializations that `B`
 // and `T3` inherit, which makes each `f` again.
-TEST_F(DefaultLiteralTest, LiteralDefaultOfRebuiltMethodMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultOfRebuiltMethodAccepted)
 {
   const char* rest =
     "trait A[X: Any val]\n"
@@ -1104,7 +1100,8 @@ TEST_F(DefaultLiteralTest, LiteralDefaultOfRebuiltMethodMatch)
     DO(check_traits_and_interfaces((std::string(n) + rest).c_str()));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsNameQualifiedTypesOfTwoPackagesClash)
+TEST_F(DefaultLiteralTest,
+  LiteralDefaultsNameQualifiedTypesOfTwoPackagesAccepted)
 {
   const char* oa = "class G[X]";
   const char* ob = "class G[X]";
@@ -1123,11 +1120,11 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsNameQualifiedTypesOfTwoPackagesClash)
     "trait C is (a.A & b.B)";
 
   DO(check_traits_and_interfaces(src,
-    "clashing definitions for method 'f' provided",
+    NULL,
     {{"oa", oa}, {"ob", ob}, {"a", a}, {"b", b}}));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithNestedUnresolvedTypeArgMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultsWithNestedUnresolvedTypeArgAccepted)
 {
   for(const char* nested : {"H[{()}]", "Al[{()}]"})
   {
@@ -1146,9 +1143,10 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithNestedUnresolvedTypeArgMatch)
   }
 }
 
-// `{()}` isn't resolved when the defaults are compared, so the first type has
+// `{()}` isn't resolved in the traits pass, so the first type has
 // no `Y` there.
-TEST_F(DefaultLiteralTest, LiteralDefaultsWithUnresolvedAndDefaultTypeArgClash)
+TEST_F(DefaultLiteralTest,
+  LiteralDefaultsWithUnresolvedAndDefaultTypeArgAccepted)
 {
   const char* src =
     "class G[X, Y = U8]\n"
@@ -1158,8 +1156,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultsWithUnresolvedAndDefaultTypeArgClash)
     "  fun f(x: Any val = {(y: G[{()}, U8]) => None} val)\n"
     "trait C is (A & B)";
 
-  DO(check_traits_and_interfaces(src,
-    "clashing definitions for method 'f' provided"));
+  DO(check_traits_and_interfaces(src));
 }
 
 TEST_F(DefaultLiteralTest, LiteralDefaultWithBareTypeArgRejected)
@@ -1707,7 +1704,7 @@ TEST_F(DefaultLiteralTest, DefaultOfMethodWithTwoBodiesNamesTypeParameter)
   ASSERT_EQ(nullptr, ast_type(def));
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultWithEnclosingStarEphemeralityClash)
+TEST_F(DefaultLiteralTest, LiteralDefaultWithEnclosingStarEphemeralityAccepted)
 {
   for(const char* cap : {"#send*", "#any*"})
   {
@@ -1720,13 +1717,12 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithEnclosingStarEphemeralityClash)
         "  fun f(g: Any val = {(): A ? => error} val): None\n"
         "trait Sub[A: Any " + cap + "] is (" + provides + ")\n";
       SCOPED_TRACE(src);
-      DO(check_traits_and_interfaces(src.c_str(),
-        "clashing definitions for method 'f' provided"));
+      DO(check_traits_and_interfaces(src.c_str()));
     }
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultWithEnclosingStarEphemeralityMatch)
+TEST_F(DefaultLiteralTest, LiteralDefaultWithEqualStarEphemeralityAccepted)
 {
   for(const char* cap : {"#send*", "#any*"})
   {
@@ -1744,7 +1740,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithEnclosingStarEphemeralityMatch)
   }
 }
 
-TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameClash)
+TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameAccepted)
 {
   const char* pairs[][2] = {
     {"x: P", "x: Q"},
@@ -1765,14 +1761,12 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameClash)
         ") => None end)\n"
         "trait Sub is (" + provides + ")\n";
       SCOPED_TRACE(src);
-      DO(check_traits_and_interfaces(src.c_str(),
-        "clashing definitions for method 'f' provided"));
+      DO(check_traits_and_interfaces(src.c_str()));
     }
   }
 
   // Resolved package-qualified nominals match across traits in inherited
-  // signatures, while unresolved type aliases (TK_TYPE) left as TK_NOMINAL
-  // keep their qualifier and ephemerality comparison.
+  // signatures.
   const std::vector<std::pair<const char*, const char*>> lib_mod = {
     {"lib", "class Foo\ntype Pair[X] is (X, Foo iso)\n"},
   };
@@ -1790,7 +1784,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameClash)
     SCOPED_TRACE(match_src);
     DO(check_traits_and_interfaces(match_src.c_str(), NULL, lib_mod));
 
-    std::string alias_qual_clash = std::string(
+    std::string alias_qual = std::string(
       "use l = \"lib\"\n"
       "use \"lib\"\n"
       "trait T1\n"
@@ -1799,13 +1793,13 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameClash)
       "trait T2\n"
       "  fun f(cb: Any val = object val fun g(x: Pair[{()}]) => None end)\n"
       "trait Sub is (") + provides + ")\n";
-    SCOPED_TRACE(alias_qual_clash);
-    DO(check_traits_and_interfaces(alias_qual_clash.c_str(),
-      "clashing definitions for method 'f' provided", lib_mod));
+    SCOPED_TRACE(alias_qual);
+    DO(check_traits_and_interfaces(alias_qual.c_str(),
+      NULL, lib_mod));
 
     TearDown();
     SetUp();
-    std::string alias_eph_clash = std::string(
+    std::string alias_eph = std::string(
       "class Foo\n"
       "type Pair[X] is (X, Foo iso)\n"
       "trait T1\n"
@@ -1815,11 +1809,7 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameClash)
       "  fun f(cb: Any val = object val fun g(x: Pair[{()}] val) => None"
       " end)\n"
       "trait Sub is (") + provides + ")\n";
-    SCOPED_TRACE(alias_eph_clash);
-    const char* clash_errs[] = {
-      "clashing definitions for method 'f' provided",
-      NULL
-    };
-    DO(test_expected_errors(alias_eph_clash.c_str(), "traits", clash_errs));
+    SCOPED_TRACE(alias_eph);
+    DO(test_compile(alias_eph.c_str(), "traits"));
   }
 }

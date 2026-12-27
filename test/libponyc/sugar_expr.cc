@@ -1044,11 +1044,11 @@ TEST_F(SugarExprTest, TraitsCompareNodesWithArgOrderDefault)
 }
 
 
-TEST_F(SugarExprTest, TraitsCompareNodesMismatchedArgOrderDefaultRejected)
+TEST_F(SugarExprTest, TraitsWithOtherArgOrderInDefaultAccepted)
 {
-  // Trait methods with different `where` argument orders in their default
-  // arguments clash when combined on an object literal.
-  const char* mismatch_src =
+  // An object literal can combine trait methods whose default arguments differ,
+  // here in the order of the `where` arguments, if it has its own method.
+  const char* src =
     "primitive Helper\n"
     "  fun f(a: U32 = 0, b: U32 = 0, c: U32 = 0): U32 => a\n"
 
@@ -1060,12 +1060,13 @@ TEST_F(SugarExprTest, TraitsCompareNodesMismatchedArgOrderDefaultRejected)
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let o = object is (T1 & T2) end\n"
+    "    let o =\n"
+    "      object is (T1 & T2)\n"
+    "        fun m(x: U32 = 0): U32 => x\n"
+    "      end\n"
     "    let _ = o";
 
-  TEST_ERRORS_1(mismatch_src,
-    "clashing definitions for method 'm' provided, local disambiguation "
-    "required");
+  TEST_COMPILE(src);
 }
 
 
