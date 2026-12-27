@@ -15143,3 +15143,273 @@ TEST_F(MatchTypeTest, ViewpointNullBoundDisjointAndOpaqueTag)
   ast_free_unattached(box_nosup_tup);
   ast_free_unattached(isect_non_tup);
 }
+
+
+TEST_F(MatchTypeTest, CapabilityUnsafeMatchInInheritedAndGenericCode)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+    size_t err_line;
+    size_t info_count;
+    const char* match_type_frame;
+    const char* pattern_frame;
+    const char* cap_frame;
+  } const cases[] = {
+    {"read_constrained_interface_default",
+      "class S\n"
+      "  new create() => None\n"
+      "interface Foo[A: Any #read]\n"
+      "  fun f(x: A): String =>\n"
+      "    match x\n"
+      "    | let s: S val => \"val\"\n"
+      "    else \"other\" end\n"
+      "class C is Foo[(S ref | S val)]\n"
+      "  new create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f(S)\n",
+      6, 4,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. match type: A #read",
+      "pattern type: S val",
+      "matching Any #read with S val^ could violate capabilities: "
+      "#read isn't a subcap of val^"},
+    {"read_constrained_trait_default",
+      "class S\n"
+      "  new create() => None\n"
+      "trait Foo[A: Any #read]\n"
+      "  fun f(x: A): String =>\n"
+      "    match x\n"
+      "    | let s: S val => \"val\"\n"
+      "    else \"other\" end\n"
+      "class C is Foo[(S ref | S val)]\n"
+      "  new create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f(S)\n",
+      6, 4,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. match type: A #read",
+      "pattern type: S val",
+      "matching Any #read with S val^ could violate capabilities: "
+      "#read isn't a subcap of val^"},
+    {"generic_class_control",
+      "class S\n"
+      "  new create() => None\n"
+      "class G[A: Any val]\n"
+      "  new create() => None\n"
+      "  fun f(x: (A | S ref)): String =>\n"
+      "    match x\n"
+      "    | let s: S val => \"val\"\n"
+      "    else \"other\" end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[S val].f(S)\n"
+      "    G[S val].f(recover val S end)\n",
+      7, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. "
+      "match type: (A val | S ref)",
+      "pattern type: S val",
+      "matching S ref with S val^ could violate capabilities: "
+      "ref isn't a subcap of val^"},
+    {"generic_method_control",
+      "class Foo\n"
+      "  var v: U8 = 0\n"
+      "  new create() => None\n"
+      "primitive K\n"
+      "  fun f[A: Any val, B: Any ref](x: (A | B)): String =>\n"
+      "    match x\n"
+      "    | let y: A => \"a\"\n"
+      "    else \"other\" end\n"
+      "actor Main\n"
+      "  new create(env: Env) => K.f[Foo val, Foo ref](Foo)\n",
+      7, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. "
+      "match type: (A val | B ref)",
+      "pattern type: A val",
+      "matching Any ref with Any val could violate capabilities: "
+      "ref isn't a subcap of val"},
+    {"trait_two_type_parameters",
+      "class Foo\n"
+      "  var v: U8 = 0\n"
+      "  new create() => None\n"
+      "trait T[A: Any val, B: Any ref]\n"
+      "  fun f(x: (A | B)): String =>\n"
+      "    match x\n"
+      "    | let y: A => \"a\"\n"
+      "    else \"other\" end\n"
+      "class C is T[Foo val, Foo ref]\n"
+      "  new create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f(Foo)\n",
+      7, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. "
+      "match type: (A val | B ref)",
+      "pattern type: A val",
+      "matching Any ref with Any val could violate capabilities: "
+      "ref isn't a subcap of val"},
+    {"interface_default_reported_once",
+      "class S\n"
+      "  new create() => None\n"
+      "interface Foo[A: Any val]\n"
+      "  fun f(x: (A | S ref)): String =>\n"
+      "    match x\n"
+      "    | let s: S val => \"val\"\n"
+      "    else \"other\" end\n"
+      "class C is Foo[S val]\n"
+      "  new create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    C.f(S)\n"
+      "    C.f(recover val S end)\n",
+      6, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. "
+      "match type: (A val | S ref)",
+      "pattern type: S val",
+      "matching S ref with S val^ could violate capabilities: "
+      "ref isn't a subcap of val^"},
+    {"plain_class_control",
+      "class S\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  new create() => None\n"
+      "  fun f(x: (S val | S ref)): String =>\n"
+      "    match x\n"
+      "    | let s: S val => \"val\"\n"
+      "    else \"other\" end\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f(S)\n",
+      7, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. "
+      "match type: (S val | S ref)",
+      "pattern type: S val",
+      "matching S ref with S val^ could violate capabilities: "
+      "ref isn't a subcap of val^"},
+    {"read_constrained_generic_class_control",
+      "class S\n"
+      "  new create() => None\n"
+      "class G[A: Any #read]\n"
+      "  new create() => None\n"
+      "  fun f(x: A): String =>\n"
+      "    match x\n"
+      "    | let s: S val => \"val\"\n"
+      "    else \"other\" end\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[(S ref | S val)].f(S)\n",
+      7, 4,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. match type: A #read",
+      "pattern type: S val",
+      "matching Any #read with S val^ could violate capabilities: "
+      "#read isn't a subcap of val^"},
+    {"trait_default_reported_once",
+      "class S\n"
+      "  new create() => None\n"
+      "trait Foo[A: Any val]\n"
+      "  fun f(x: (A | S ref)): String =>\n"
+      "    match x\n"
+      "    | let s: S val => \"val\"\n"
+      "    else \"other\" end\n"
+      "class C is Foo[S val]\n"
+      "  new create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    C.f(S)\n"
+      "    C.f(recover val S end)\n",
+      6, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. "
+      "match type: (A val | S ref)",
+      "pattern type: S val",
+      "matching S ref with S val^ could violate capabilities: "
+      "ref isn't a subcap of val^"},
+    {"type_parameter_capture_generic_primitive",
+      "class Foo\n"
+      "  new create() => None\n"
+      "primitive G[A: Any val]\n"
+      "  fun f(x: (A | Foo ref)): String =>\n"
+      "    match x\n"
+      "    | let y: A => \"a\"\n"
+      "    else \"other\" end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[Foo val].f(Foo)\n"
+      "    G[Foo val].f(recover val Foo end)\n",
+      6, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. match type: "
+      "(A val | Foo ref)",
+      "pattern type: A val",
+      "matching Foo ref with Any val could violate capabilities: "
+      "ref isn't a subcap of val"},
+    {"type_parameter_capture_inherited_match_once",
+      "class Foo\n"
+      "  new create() => None\n"
+      "trait T[A: Any val]\n"
+      "  fun f(x: (A | Foo ref)): String =>\n"
+      "    match x\n"
+      "    | let y: A => \"a\"\n"
+      "    else \"other\" end\n"
+      "class C is T[Foo val]\n"
+      "  new create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.f(Foo)\n",
+      6, 5,
+      "the match type allows for more than one possibility with the same type "
+      "as pattern type, but different capabilities. match type: "
+      "(A val | Foo ref)",
+      "pattern type: A val",
+      "matching Foo ref with Any val could violate capabilities: "
+      "ref isn't a subcap of val"}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src,
+      "this capture violates capabilities, because the match would need to "
+      "differentiate by capability at runtime instead of matching on type "
+      "alone");
+    DO(check_error_line(0, c.err_line));
+    DO(check_info_count(0, c.info_count));
+    DO(check_frame_exact(0, c.match_type_frame));
+    DO(check_frame_exact(0, c.pattern_frame));
+    DO(check_frame_exact(0, c.cap_frame));
+    DO(check_frame_exact(0,
+      "the match expression with the inadequate capability is here"));
+    DO(check_no_frame_contains(0, "inherited by"));
+  }
+}
+
+TEST_F(MatchTypeTest, StructMatchImpossiblePatternPlainClass)
+{
+  const char* src =
+    "class B\n"
+    "  new create() => None\n"
+    "struct S\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun get(): S => S\n"
+    "  fun f(): String =>\n"
+    "    match get()\n"
+    "    | let b: B ref => \"b\"\n"
+    "    else \"o\" end\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+  DO(check_error_line(0, 10));
+  DO(check_info_count(0, 3));
+  DO(check_frame_exact(0, "match type: S ref"));
+  DO(check_frame_exact(0, "pattern type: B ref"));
+  DO(check_frame_exact(0,
+    "S ref cannot match B ref^: B isn't a subtype of S"));
+}

@@ -1,3 +1,0 @@
-main.pony:11:1: method 'm' is provided both with and without a body, local disambiguation required
-    main.pony:4:3: it has a body here
-    main.pony:7:3: and it has none here

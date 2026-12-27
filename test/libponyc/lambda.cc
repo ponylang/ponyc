@@ -17364,3 +17364,42 @@ TEST_F(LambdaTest, NestedLiteralCallsItsOwnEqBesideAnEqMethodOutside)
     }
   }
 }
+
+TEST_F(LambdaTest, LambdaWithoutResultTypeReturnsNone)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {(x: U64) => x + 1}\n"
+    "    f(2) + 1\n";
+
+  const char* errs[] = {"couldn't find 'add' in 'None'", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 4));
+}
+
+TEST_F(LambdaTest, UntypedLambdaParameterInTraitUpdateCallRejected)
+{
+  const char* src =
+    "primitive Name\n"
+    "  fun apply[X](x: X): String =>\n"
+    "    iftype X <: U64 then \"u64\" else \"other\" end\n"
+    "trait T\n"
+    "  fun update(i: U8, f: {(Any val): String} val): String => f(U64(1))\n"
+    "  fun go(): String => this(0) = {(x) => Name(x)}\n"
+    "class C is T\n"
+    "  fun update(i: U8, f: {(U64): String} val): String => f(1)\n"
+    "class D is T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go()\n"
+    "    D.go()\n";
+
+  const char* errs[] = {
+    "a lambda parameter must specify a type or be inferable from context",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_error_line(0, 6));
+  DO(check_info_count(0, 0));
+}

@@ -2738,3 +2738,53 @@ TEST_F(LiteralTest, LiteralBranchWithOtherValuesAfterOtherTypes)
     DO(test_compile(src.c_str(), "ir"));
   }
 }
+
+
+TEST_F(LiteralTest, DefaultArgumentLiteralTypedByTypeParameterRejected)
+{
+  {
+    SCOPED_TRACE("method_type_parameter");
+    const char* src =
+      "interface val Num[A]\n"
+      "  fun add(y: A): A\n"
+      "primitive P\n"
+      "  fun f[A: (Real[A] val & Num[A] val)](x: A = 255): A => x + 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[U8]()\n"
+      "    P.f[U64]()\n";
+
+    const char* errs[] = {
+      "could not infer literal type, no valid types found",
+      "could not infer literal type, no valid types found",
+      NULL
+    };
+    DO(test_expected_errors(src, "expr", errs));
+    DO(check_error_at(0, 4, 47));
+    DO(check_error_at(1, 4, 62));
+  }
+
+  {
+    SCOPED_TRACE("class_type_parameter");
+    TearDown();
+    SetUp();
+    const char* src =
+      "interface val Num[A]\n"
+      "  fun add(y: A): A\n"
+      "class G[A: (Real[A] val & Num[A] val)]\n"
+      "  fun f(x: A = 255): A => x + 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    G[U8].f()\n"
+      "    G[U64].f()\n";
+
+    const char* errs[] = {
+      "could not infer literal type, no valid types found",
+      "could not infer literal type, no valid types found",
+      NULL
+    };
+    DO(test_expected_errors(src, "expr", errs));
+    DO(check_error_at(0, 4, 16));
+    DO(check_error_at(1, 4, 31));
+  }
+}

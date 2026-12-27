@@ -38,6 +38,7 @@ add_executable(libponyc.tests
     error.cc
     ephemeral_typeargs.cc
     export_names.cc
+    expr_fatal_errors.cc
     ffi.cc
     field_init.cc
     final_this.cc
@@ -81,6 +82,7 @@ add_executable(libponyc.tests
     polled_loops.cc
     program.cc
     provided_method.cc
+    provided_method_errors.cc
     reach.cc
     recover.cc
     recursive_type_alias.cc

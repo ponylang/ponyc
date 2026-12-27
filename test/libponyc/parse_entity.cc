@@ -1306,3 +1306,43 @@ TEST_F(ParseEntityTest, ThisViewpointInCaptureInConstructorOrBehaviour)
     TEST_COMPILE(src.c_str());
   }
 }
+
+TEST_F(ParseEntityTest, ObjectLiteralFieldWithoutTypeRejected)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+    size_t err_line;
+  } const cases[] = {
+    {"single_line",
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let o = object let x = U8(5) fun g(): U8 => x end\n"
+      "    o.g()\n",
+      3},
+    {"multiline",
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let o = object\n"
+      "      let x = U32(3)\n"
+      "      fun get() => x\n"
+      "    end\n"
+      "    o.get()\n",
+      4}
+  };
+
+  const char* errs[] = {
+    "syntax error: expected mandatory type declaration on field after x",
+    NULL
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(c.src, "syntax", errs));
+    DO(check_error_line(0, c.err_line));
+  }
+}

@@ -4862,3 +4862,141 @@ TEST_F(ReachTest, UndecidedTypeArgumentsWithAliasedTypeArgument)
     "method of the one and a method of the other are ever chosen for the same "
     "types"));
 }
+
+TEST_F(ReachTest, GrowingTraitLiteralAndGenericClassDepthLimit)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+    size_t err_line;
+  } const cases[] = {
+    {"bounded_recursion_trait_literal",
+      "trait T[A: Any val]\n"
+      "  fun n(): String => \"n\"\n"
+      "  fun m(): T[Array[A] val] val => object val is T[Array[A] val] end\n"
+      "  fun d(k: U64): U64 => if k == 0 then 0 else m().d(k - 1) + 1 end\n"
+      "primitive K\n"
+      "  fun mk(): T[U8] val => object val is T[U8] end\n"
+      "actor Main\n"
+      "  new create(env: Env) => K.mk().d(3)\n",
+      1},
+    {"generic_class_control",
+      "class A[T: Any val]\n"
+      "  new create() => None\n"
+      "  fun f(n: U64): U64 =>\n"
+      "    if n == 0 then 0 else A[Array[T] val].f(n - 1) + 1 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => A[U8].f(3)\n",
+      1},
+    {"unbounded_recursion_trait_literal",
+      "trait T[A: Any val]\n"
+      "  fun n(): String => \"n\"\n"
+      "  fun m(): T[Array[A] val] val => object val is T[Array[A] val] end\n"
+      "  fun deep(): String => m().deep()\n"
+      "class C is T[U8]\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.deep()\n",
+      1}
+  };
+
+  const char* errs[] = {
+    "reached the maximum type instantiation depth of 128 during reachability "
+    "analysis. This usually means a generic function or type instantiates "
+    "itself with an ever-growing type argument; infinitely recursive generic "
+    "types are not supported. A generic type alias counts as 4 levels",
+    NULL
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(c.src, "reach", errs));
+    DO(check_error_line(0, c.err_line));
+    DO(check_no_frame_contains(0, "inherited by"));
+  }
+}
+
+TEST_F(ReachTest, GrowingInterfaceLiteralUndecidedSubtype)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+    const char* err;
+    size_t err_line;
+    const char* info;
+    size_t info_line;
+  } const cases[] = {
+    {"class_assigned",
+      "interface I[A: Any val]\n"
+      "  fun n(): String => \"n\"\n"
+      "  fun m(): I[Array[A] val] val => object val is I[Array[A] val] end\n"
+      "class val C\n"
+      "  new val create() => None\n"
+      "  fun n(): String => \"C\"\n"
+      "  fun m(): I[Array[None] val] val =>\n"
+      "    object val is I[Array[None] val] end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let i: I[None] val = C\n"
+      "    i.m().n()\n",
+      "cannot decide whether object literal[None val] is a subtype of "
+      "I[None val], and the program uses both",
+      3,
+      "I[None val] is here. The comparison never ends, takes too many steps, "
+      "or depends on its own result, or ponyc can't tell whether a method of "
+      "the one and a method of the other are ever chosen for the same types",
+      11},
+    {"overridden_by_named_class",
+      "interface I[A: Any val]\n"
+      "  fun n(): String => \"n\"\n"
+      "  fun m(): I[Array[A] val] val => object val is I[Array[A] val] end\n"
+      "class val G[A: Any val] is I[A]\n"
+      "  new val create() => None\n"
+      "  fun m(): I[Array[A] val] val => G[Array[A] val]\n"
+      "  fun n(): String => \"G\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[U8].m().m().n()\n",
+      "cannot decide whether object literal[Array[U8 val] val] is a subtype "
+      "of I[Array[U8 val] val], and the program uses both",
+      3,
+      "I[Array[U8 val] val] is here. The comparison never ends, takes too many "
+      "steps, or depends on its own result, or ponyc can't tell whether a "
+      "method of the one and a method of the other are ever chosen for the "
+      "same types",
+      6},
+    {"val_class_with_own_literal",
+      "interface I[A: Any val]\n"
+      "  fun n(): String => \"I\"\n"
+      "  fun m(): I[Array[A] val] val => object val is I[Array[A] val] end\n"
+      "class val C\n"
+      "  new val create() => None\n"
+      "  fun n(): String => \"C\"\n"
+      "  fun m(): I[Array[U8] val] val => object val is I[Array[U8] val] end\n"
+      "actor Main\n"
+      "  new create(env: Env) => C.m().m().n()\n",
+      "cannot decide whether object literal[Array[U8 val] val] is a subtype "
+      "of I[Array[U8 val] val], and the program uses both",
+      3,
+      "I[Array[U8 val] val] is here. The comparison never ends, takes too many "
+      "steps, or depends on its own result, or ponyc can't tell whether a "
+      "method of the one and a method of the other are ever chosen for the "
+      "same types",
+      7}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    const char* errs[] = {c.err, NULL};
+    DO(test_expected_errors(c.src, "reach", errs));
+    DO(check_error_line(0, c.err_line));
+    DO(check_info_count(0, 1));
+    DO(check_frame_at_line(0, c.info_line, c.info));
+  }
+}

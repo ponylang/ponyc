@@ -3150,3 +3150,240 @@ TEST_F(FinalisersTest, FinalInheritedIftypeBranchCannotRunAccepted)
   DO(test_compile(src, "ir"));
   ASSERT_TRUE(pony_specific_opt(compile));
 }
+
+
+TEST_F(FinalisersTest, FinaliserSendingRejected)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+    size_t err_line;
+    const char* frame_msg;
+    size_t frame_line;
+    size_t frame_pos;
+  } const cases[] = {
+    {"fun_tag_implemented_as_behaviour",
+      "trait T\n"
+      "  fun tag ping()\n"
+      "  fun tag go() => ping()\n"
+      "actor B is T\n"
+      "  be ping() => None\n"
+      "  fun _final() => go()\n"
+      "actor Main\n"
+      "  new create(env: Env) => B\n",
+      6, "a message can be sent here", 6, 21},
+    {"overridable_method_reported_once_in_trait",
+      "actor Pinger\n"
+      "  be ping() => None\n"
+      "trait Foo\n"
+      "  fun tag g() => Pinger\n"
+      "  fun _final() => g()\n"
+      "class C1 is Foo\n"
+      "  new create() => None\n"
+      "  fun tag g() => None\n"
+      "class C2 is Foo\n"
+      "  new create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C1; C2\n",
+      5, "a message might be sent here", 5, 20},
+    {"let_bound_to_this",
+      "trait T\n"
+      "  fun tag g(): U32 => 1\n"
+      "  fun _final() =>\n"
+      "    let me = this\n"
+      "    me.g()\n"
+      "class C is T\n"
+      "actor Main\n"
+      "  new create(env: Env) => C\n",
+      3, "a message might be sent here", 5, 9},
+    {"var_bound_to_this",
+      "trait T\n"
+      "  fun tag g(): U32 => 1\n"
+      "  fun _final() =>\n"
+      "    var me = this\n"
+      "    me.g()\n"
+      "class C is T\n"
+      "actor Main\n"
+      "  new create(env: Env) => C\n",
+      3, "a message might be sent here", 5, 9},
+    {"growing_type_arguments_in_one_call",
+      "actor Act\n"
+      "class Node[A, B]\n"
+      "class Tree[A]\n"
+      "  new create() => None\n"
+      "  fun walk(n: Bool) =>\n"
+      "    iftype A <: Act then Act end\n"
+      "    if n then\n"
+      "      Tree[Node[A, None]].walk(n)\n"
+      "      Tree[Node[None, A]].walk(n)\n"
+      "    end\n"
+      "primitive H\n"
+      "  fun quiet() => None\n"
+      "class C\n"
+      "  new create() => None\n"
+      "  fun _final() =>\n"
+      "    Tree[None].walk(true)\n"
+      "    H.quiet()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n",
+      15, "a message might be sent here", 16, 20},
+    {"sending_in_live_iftype_branch",
+      "trait Foo[A: Any val]\n"
+      "  fun tag ping()\n"
+      "  fun _final() =>\n"
+      "    iftype A <: U8 then\n"
+      "      ping()\n"
+      "    end\n"
+      "actor C is Foo[U8]\n"
+      "  be ping() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C\n",
+      3, "a message might be sent here", 5, 11},
+    {"sending_in_try_body_of_provided_method",
+      "actor A\n"
+      "  be ping() => None\n"
+      "trait T\n"
+      "  fun g(): U8 ?\n"
+      "  fun f(a: A) =>\n"
+      "    try\n"
+      "      this.g()?\n"
+      "      a.ping()\n"
+      "    end\n"
+      "actor C is T\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun g(): U8 => 1\n"
+      "  fun _final() => f(_a)\n"
+      "actor Main\n"
+      "  new create(env: Env) => C(A)\n",
+      14, "a message can be sent here", 14, 20},
+    {"sending_in_try_else_of_provided_method",
+      "actor A\n"
+      "  be ping() => None\n"
+      "trait T\n"
+      "  fun g(): U8 ?\n"
+      "  fun f(a: A) =>\n"
+      "    try\n"
+      "      this.g()?\n"
+      "    else\n"
+      "      a.ping()\n"
+      "    end\n"
+      "actor C is T\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun g(): U8 => 1\n"
+      "  fun _final() => f(_a)\n"
+      "actor Main\n"
+      "  new create(env: Env) => C(A)\n",
+      15, "a message can be sent here", 15, 20},
+    {"sending_in_try_then_of_provided_method",
+      "actor A\n"
+      "  be ping() => None\n"
+      "trait T\n"
+      "  fun g(): U8 ?\n"
+      "  fun f(a: A) =>\n"
+      "    try\n"
+      "      this.g()?\n"
+      "    else\n"
+      "      None\n"
+      "    then\n"
+      "      a.ping()\n"
+      "    end\n"
+      "actor C is T\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun g(): U8 => 1\n"
+      "  fun _final() => f(_a)\n"
+      "actor Main\n"
+      "  new create(env: Env) => C(A)\n",
+      17, "a message can be sent here", 17, 20},
+    {"sending_through_provided_method",
+      "actor A\n"
+      "  be ping() => None\n"
+      "trait T\n"
+      "  fun g(a: A) => a.ping()\n"
+      "actor D is T\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun _final() => g(_a)\n"
+      "actor Main\n"
+      "  new create(env: Env) => D(A)\n",
+      8, "a message can be sent here", 8, 20},
+    {"sends_in_argument_of_call_that_does_not_send",
+      "actor A\n"
+      "primitive H\n"
+      "  fun f(a: A) => None\n"
+      "class C\n"
+      "  new create() => None\n"
+      "  fun _final() => H.f(A)\n"
+      "actor Main\n"
+      "  new create(env: Env) => C\n",
+      6, "a message can be sent here", 6, 23}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(c.src, "_final cannot create actors or send messages");
+    DO(check_error_line(0, c.err_line));
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0, c.frame_msg, c.frame_line, c.frame_pos));
+  }
+}
+
+TEST_F(FinalisersTest, TraitFinaliserCallsOnThisWithTwoSendSites)
+{
+  {
+    SCOPED_TRACE("dead_iftype_branch_in_trait_finaliser");
+    const char* src =
+      "interface val Showable\n"
+      "  fun show(): String\n"
+      "primitive P\n"
+      "trait Foo[A: Any val]\n"
+      "  fun tag mk(): A\n"
+      "  fun _final() =>\n"
+      "    iftype A <: Showable val then\n"
+      "      let s: String = mk().show()\n"
+      "    end\n"
+      "class C is Foo[P]\n"
+      "  new create() => None\n"
+      "  fun tag mk(): P => P\n"
+      "actor Main\n"
+      "  new create(env: Env) => C\n";
+
+    TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+    DO(check_error_line(0, 6));
+    DO(check_info_count(0, 2));
+    DO(check_nth_info(0, 0, "a message might be sent here", 8, 25));
+    DO(check_nth_info(0, 1, "a message might be sent here", 8, 32));
+  }
+
+  {
+    SCOPED_TRACE("let_bound_to_chain_with_type_arguments");
+    TearDown();
+    SetUp();
+    const char* src =
+      "actor Pinger\n"
+      "  be ping() => None\n"
+      "trait Foo\n"
+      "  fun tag g() => Pinger\n"
+      "  fun tag q[X]() => None\n"
+      "  fun _final() =>\n"
+      "    let me = this.>q[U8]()\n"
+      "    me.g()\n"
+      "class C is Foo\n"
+      "  new create() => None\n"
+      "  fun tag g() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C\n";
+
+    TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+    DO(check_error_line(0, 6));
+    DO(check_info_count(0, 2));
+    DO(check_nth_info(0, 0, "a message might be sent here", 7, 25));
+    DO(check_nth_info(0, 1, "a message might be sent here", 8, 9));
+  }
+}

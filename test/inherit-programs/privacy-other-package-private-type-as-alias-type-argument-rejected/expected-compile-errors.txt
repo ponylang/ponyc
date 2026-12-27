@@ -1,1 +1,0 @@
-main.pony:8:56: can't lookup fields or methods on private types from other modules

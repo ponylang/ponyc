@@ -11779,3 +11779,70 @@ TEST_F(ReferTest, CallReportsErrorsInSourceOrder)
     "can't find declaration of 'nope3'",
     "can't find declaration of 'nope4'");
 }
+
+TEST_F(ReferTest, LibUseAliasNotVisibleInInheritingOrUnrelatedPackage)
+{
+  const char* ua =
+    "primitive Thing\n"
+    "  fun name(): String => \"ua.Thing\"\n";
+  const char* lib =
+    "use u = \"ua\"\n"
+    "trait Foo\n"
+    "  fun make(): String => u.Thing.name()\n";
+
+  {
+    SCOPED_TRACE("with_inheriting_class");
+    add_module("ua", ua);
+    add_module("lib", lib);
+    const char* src =
+      "use l = \"lib\"\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Bar.make()\n"
+      "    u.Thing.name()\n"
+      "class Bar is l.Foo\n";
+
+    const char* errs[] = {"can't find declaration of 'u'", NULL};
+    DO(test_expected_errors(src, "refer", errs));
+    DO(check_error_source(0, 5, "u.Thing.name()"));
+  }
+
+  {
+    SCOPED_TRACE("without_inheritor");
+    TearDown();
+    SetUp();
+    add_module("ua", ua);
+    add_module("lib", lib);
+    const char* src =
+      "use l = \"lib\"\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Bar.make()\n"
+      "    u.Thing.name()\n";
+
+    const char* errs[] = {
+      "can't find declaration of 'Bar'",
+      "can't find declaration of 'u'",
+      NULL
+    };
+    DO(test_expected_errors(src, "refer", errs));
+    DO(check_error_source(0, 4, "Bar.make()"));
+    DO(check_error_source(1, 5, "u.Thing.name()"));
+  }
+}
+
+TEST_F(ReferTest, DefaultArgumentReferencingParameterRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(a: U8, b: U8 = a): U8 => b\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f(3)\n";
+
+  const char* errs[] = {
+    "can't reference a parameter in a default argument",
+    NULL
+  };
+  DO(test_expected_errors(src, "refer", errs));
+  DO(check_error_line(0, 2));
+}
