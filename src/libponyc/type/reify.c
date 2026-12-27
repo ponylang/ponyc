@@ -4664,16 +4664,40 @@ static bool other_matters(deferred_reification_t* deferred, ast_t* signature,
     (signature_mentions_this(other) || signature_mentions_this(deferred)));
 }
 
+// Whether `method`, joined with its others before `end`, has the result of
+// `signature`.
+static bool part_returns(deferred_reification_t* method, deferred_other_t* end,
+  ast_t* signature, pass_opt_t* opt)
+{
+  bool absent;
+  ast_t* type = part_type(method, end, NULL, signature, 0, &absent, opt);
+  bool same = (type != NULL) && type_same_tree(type, type_at(signature, 0));
+  ast_free_unattached(type);
+  return same;
+}
+
 // Whether the result of a member of an intersection can matter although the
 // ones that `signature` is joined from are enough together. It can be narrower
-// than one of those, and then that one doesn't count.
+// than one of those, and then that one doesn't count. So it also matters if
+// it's the joined type, but none of them returns that type alone.
 static bool narrows_result(deferred_reification_t* deferred, ast_t* signature,
-  ast_t* other_signature, token_id members_of)
+  ast_t* other_signature, token_id members_of, pass_opt_t* opt)
 {
   deferred_other_t* run = last_run(deferred, NULL);
-  return (members_of == TK_ISECTTYPE) && (run != NULL) &&
-    (run->members_of == TK_ISECTTYPE) &&
-    !type_same_tree(type_at(signature, 0), type_at(other_signature, 0));
+
+  if((members_of != TK_ISECTTYPE) || (run == NULL) ||
+    (run->members_of != TK_ISECTTYPE))
+    return false;
+
+  if(!type_same_tree(type_at(signature, 0), type_at(other_signature, 0)))
+    return true;
+
+  bool has_type = part_returns(deferred, run, other_signature, opt);
+
+  for(deferred_other_t* o = run; !has_type && (o != NULL); o = o->next)
+    has_type = part_returns(o->method, NULL, other_signature, opt);
+
+  return !has_type;
 }
 
 // Whether `type` is one type, without parts that can have conflicts of their
@@ -4803,7 +4827,7 @@ bool deferred_reify_add_other(deferred_reification_t* deferred,
       &deferred->had_conflict, opt);
 
   if(!deferred->had_conflict && !differ &&
-    !narrows_result(deferred, signature, other_signature, members_of) &&
+    !narrows_result(deferred, signature, other_signature, members_of, opt) &&
     !narrows_param(deferred, signature, other_signature, members_of, false,
     opt) &&
     !other_matters(deferred, signature, other, other_signature, members_of,
