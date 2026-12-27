@@ -3937,12 +3937,17 @@ TEST_F(CapSafetyTest, DestructiveReadGenericTypeParamFields)
     "  fun ok_any_iso_sendable[A: Any #any](s: IsoSink iso, b: BoxOpt[A] iso) =>\n"
     "    let x = (b.f = None)\n"
     "    s.store(x)\n"
-    "  fun ok_match_read[A: Any #read](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "  fun ok_match_read[A: Any #read](b: BoxOpt[A] iso): (String tag | None) =>\n"
     "    match (b.f = None)\n"
-    "    | let s: String val => s\n"
+    "    | let s: String tag => s\n"
     "    else None\n"
     "    end\n"
-    "  fun ok_match_any_val[A: Any #any](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "  fun ok_match_any_tag[A: Any #any](b: BoxOpt[A] iso): (String tag | None) =>\n"
+    "    match (b.f = None)\n"
+    "    | let s: String tag => s\n"
+    "    else None\n"
+    "    end\n"
+    "  fun ok_match_val[A: Any val](b: BoxOpt[A] iso): (String val | None) =>\n"
     "    match (b.f = None)\n"
     "    | let s: String val => s\n"
     "    else None\n"
@@ -3955,6 +3960,34 @@ TEST_F(CapSafetyTest, DestructiveReadGenericTypeParamFields)
     "    end\n";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadGenericMatchStrongerCap)
+{
+  // For BoxOpt[A] iso with A: Any #read or Any #any, (b.f = None) yields
+  // (iso->box->A | None), which is String tag when A = String ref and cannot
+  // match String val.
+  const char* src =
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class C\n"
+    "  fun bad_match_read[A: Any #read](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "    match (b.f = None)\n"
+    "    | let s: String val => s\n"
+    "    else None\n"
+    "    end\n"
+    "  fun bad_match_any[A: Any #any](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "    match (b.f = None)\n"
+    "    | let s: String val => s\n"
+    "    else None\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(CapSafetyTest, DestructiveReadGenericCodegen)
@@ -3970,14 +4003,22 @@ TEST_F(CapSafetyTest, DestructiveReadGenericCodegen)
     "    let got_iso: (String iso | None) = (bi.f = None)\n"
     "    let br: BoxOpt[String ref] iso =\n"
     "      recover iso BoxOpt[String ref](String) end\n"
-    "    match_val[String ref](consume br)\n"
+    "    match_tag[String ref](consume br)\n"
     "    let bv: BoxOpt[String val] iso =\n"
     "      recover iso BoxOpt[String val](\"ok\") end\n"
-    "    match_val[String val](consume bv)\n"
+    "    match_tag[String val](consume bv)\n"
+    "    let bv2: BoxOpt[String val] iso =\n"
+    "      recover iso BoxOpt[String val](\"ok\") end\n"
+    "    match_val[String val](consume bv2)\n"
     "    let bt: BoxOpt[String ref] trn =\n"
     "      recover trn BoxOpt[String ref](String) end\n"
     "    read_trn[String ref](consume bt)\n"
-    "  fun match_val[A: Any #any](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "  fun match_tag[A: Any #any](b: BoxOpt[A] iso): (String tag | None) =>\n"
+    "    match (b.f = None)\n"
+    "    | let s: String tag => s\n"
+    "    else None\n"
+    "    end\n"
+    "  fun match_val[A: Any val](b: BoxOpt[A] iso): (String val | None) =>\n"
     "    match (b.f = None)\n"
     "    | let s: String val => s\n"
     "    else None\n"

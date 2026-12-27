@@ -315,6 +315,109 @@ ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt)
   return viewpoint_rebuild_arrow(type, left, right, opt);
 }
 
+static bool arrow_spine_has_alias(ast_t* arrow)
+{
+  while(ast_id(arrow) == TK_ARROW)
+  {
+    AST_GET_CHILDREN(arrow, left, right);
+
+    if((ast_id(left) == TK_TYPEALIASREF) ||
+      ((ast_id(left) == TK_ARROW) && arrow_spine_has_alias(left)))
+      return true;
+
+    arrow = right;
+  }
+
+  return ast_id(arrow) == TK_TYPEALIASREF;
+}
+
+static ast_t* unfold_arrow_spine_aliases(ast_t* arrow, pass_opt_t* opt);
+
+static ast_t* unfold_arrow_spine_lefts(ast_t* node, bool* failed,
+  pass_opt_t* opt)
+{
+  if(ast_id(node) != TK_ARROW)
+    return NULL;
+
+  AST_GET_CHILDREN(node, left, right);
+  ast_t* new_left = NULL;
+
+  if((ast_id(left) == TK_ARROW) && arrow_spine_has_alias(left))
+  {
+    new_left = unfold_arrow_spine_aliases(left, opt);
+
+    if(new_left == NULL)
+    {
+      *failed = true;
+      return NULL;
+    }
+  }
+
+  ast_t* new_right = unfold_arrow_spine_lefts(right, failed, opt);
+
+  if(*failed)
+  {
+    ast_free_unattached(new_left);
+    return NULL;
+  }
+
+  if((new_left == NULL) && (new_right == NULL))
+    return NULL;
+
+  // Duplicate arrow nodes so flags, mods, and view contexts stay intact.
+  ast_t* copy = ast_dup(node);
+
+  if(new_left != NULL)
+  {
+    ast_t* copy_left = ast_child(copy);
+    ast_replace(&copy_left, new_left);
+  }
+
+  if(new_right != NULL)
+  {
+    ast_t* copy_right = ast_childidx(copy, 1);
+    ast_replace(&copy_right, new_right);
+  }
+
+  return copy;
+}
+
+static ast_t* unfold_arrow_spine_aliases(ast_t* arrow, pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  if(!viewpoint_can_reduce_arrow(arrow))
+    return NULL;
+
+  bool failed = false;
+  ast_t* prepared = unfold_arrow_spine_lefts(arrow, &failed, opt);
+
+  if(failed)
+    return NULL;
+
+  ast_t* src = (prepared != NULL) ? prepared : arrow;
+  AST_GET_CHILDREN(src, left, right);
+  ast_t* rebuilt = viewpoint_rebuild_arrow(src, left, right, opt);
+  ast_free_unattached(prepared);
+  return rebuilt;
+}
+
+ast_t* viewpoint_unfold_spine_aliases(ast_t* arrow, pass_opt_t* opt)
+{
+  if((ast_id(arrow) != TK_ARROW) || !arrow_spine_has_alias(arrow))
+    return NULL;
+
+  ast_t* rebuilt = unfold_arrow_spine_aliases(arrow, opt);
+
+  if((rebuilt == NULL) || type_same_tree(rebuilt, arrow))
+  {
+    ast_free_unattached(rebuilt);
+    return NULL;
+  }
+
+  return rebuilt;
+}
+
 bool viewpoint_left_is_known(ast_t* arrow)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
@@ -5297,7 +5400,8 @@ static bool is_this_never_ref(ast_t* ref)
     ast_checkflag(def, AST_FLAG_THIS_NEVER_REF);
 }
 
-ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* opt)
+static ast_t* reify_typeparam_impl(ast_t* type, ast_t* typeparamref,
+  bool narrowed, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   // A case split enumerates what the type argument's capability can be,
@@ -5309,6 +5413,40 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int count = cap_members(cap, TK_NONE, members);
+  capset_t permitted = CAPSET_NONE;
+  bool use_permitted = false;
+
+  ast_t* def = (ast_t*)ast_data(typeparamref);
+
+  if(narrowed && (def != NULL))
+  {
+    permitted = typeparam_capset(def);
+
+    // Non-star cap sets enumerate only non-ephemeral members, whereas an
+    // `iftype` narrowing to `iso^` or `trn^` sets the ephemeral capset bit.
+    if(!is_cap_star(cap))
+    {
+      if((permitted & CAPSET_ISO_EPH) != 0)
+        permitted |= CAPSET_ISO;
+
+      if((permitted & CAPSET_TRN_EPH) != 0)
+        permitted |= CAPSET_TRN;
+    }
+
+    for(int i = 0; i < count; i++)
+    {
+      if((cap == TK_CAP_READ) && (members[i].cap == TK_REF) &&
+        is_this_never_ref(typeparamref))
+        continue;
+
+      if((permitted & capset_of(members[i].cap, members[i].eph)) != 0)
+      {
+        use_permitted = true;
+        break;
+      }
+    }
+  }
+
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
 
   for(int i = 0; i < count; i++)
@@ -5317,10 +5455,26 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
       is_this_never_ref(typeparamref))
       continue;
 
+    if(use_permitted &&
+      ((permitted & capset_of(members[i].cap, members[i].eph)) == 0))
+      continue;
+
     replace_typeparam(tuple, type, typeparamref, opt, members[i]);
   }
 
   return tuple;
+}
+
+ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
+  pass_opt_t* opt)
+{
+  return reify_typeparam_impl(type, typeparamref, false, opt);
+}
+
+ast_t* viewpoint_reifytypeparam_narrowed(ast_t* type, ast_t* typeparamref,
+  pass_opt_t* opt)
+{
+  return reify_typeparam_impl(type, typeparamref, true, opt);
 }
 
 bool viewpoint_this_can_be_ref(pass_opt_t* opt)
@@ -5365,9 +5519,19 @@ ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
   return tuple;
 }
 
-static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
-  ast_t** r_b, pass_opt_t* opt)
+typedef enum
 {
+  REIFY_ARROW_DEFAULT = 0,
+  REIFY_ARROW_NARROWED = 1 << 0,
+  REIFY_ARROW_LEFT_ONLY = 1 << 1
+} reify_arrow_flags_t;
+
+static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
+  ast_t** r_b, unsigned int flags, pass_opt_t* opt)
+{
+  bool narrowed = (flags & REIFY_ARROW_NARROWED) != 0;
+  bool left_only = (flags & REIFY_ARROW_LEFT_ONLY) != 0;
+
   while(ast_id(test) == TK_ARROW)
   {
     AST_GET_CHILDREN(test, left, right);
@@ -5384,19 +5548,20 @@ static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
 
       case TK_TYPEPARAMREF:
       {
-        ast_t* r = viewpoint_reifytypeparam(a, left, opt);
+        ast_t* r = reify_typeparam_impl(a, left, narrowed, opt);
 
         if(r == NULL)
           break;
 
         *r_a = r;
         if(r_b != NULL)
-          *r_b = viewpoint_reifytypeparam(b, left, opt);
+          *r_b = reify_typeparam_impl(b, left, narrowed, opt);
         return true;
       }
 
       case TK_ARROW:
-        if(reify_arrow_find(left, a, b, r_a, r_b, opt))
+        if(reify_arrow_find(left, a, b, r_a, r_b,
+          flags & ~(unsigned int)REIFY_ARROW_LEFT_ONLY, opt))
           return true;
         break;
 
@@ -5406,16 +5571,16 @@ static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
     test = right;
   }
 
-  if(ast_id(test) == TK_TYPEPARAMREF)
+  if(!left_only && (ast_id(test) == TK_TYPEPARAMREF))
   {
-    ast_t* r = viewpoint_reifytypeparam(a, test, opt);
+    ast_t* r = reify_typeparam_impl(a, test, narrowed, opt);
 
     if(r == NULL)
       return false;
 
     *r_a = r;
     if(r_b != NULL)
-      *r_b = viewpoint_reifytypeparam(b, test, opt);
+      *r_b = reify_typeparam_impl(b, test, narrowed, opt);
     return true;
   }
 
@@ -5423,18 +5588,18 @@ static bool reify_arrow_find(ast_t* test, ast_t* a, ast_t* b, ast_t** r_a,
 }
 
 static bool reify_arrow_impl(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
-  pass_opt_t* opt)
+  unsigned int flags, pass_opt_t* opt)
 {
   pony_assert(ast_id(a) == TK_ARROW);
   pony_assert((b == NULL) == (r_b == NULL));
-  return reify_arrow_find(a, a, b, r_a, r_b, opt);
+  return reify_arrow_find(a, a, b, r_a, r_b, flags, opt);
 }
 
 ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt)
 {
   ast_t* r_a = NULL;
 
-  if(!reify_arrow_impl(type, NULL, &r_a, NULL, opt))
+  if(!reify_arrow_impl(type, NULL, &r_a, NULL, REIFY_ARROW_DEFAULT, opt))
     return NULL;
 
   return r_a;
@@ -5443,14 +5608,24 @@ ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt)
 bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t** r_arrow,
   ast_t** r_other, pass_opt_t* opt)
 {
-  return reify_arrow_impl(arrow, other, r_arrow, r_other, opt);
+  return reify_arrow_impl(arrow, other, r_arrow, r_other, REIFY_ARROW_DEFAULT,
+    opt);
+}
+
+bool viewpoint_reifyarrow_left_narrowed_pair(ast_t* arrow, ast_t* a, ast_t* b,
+  ast_t** r_a, ast_t** r_b, pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  pony_assert((b == NULL) == (r_b == NULL));
+  return reify_arrow_find(arrow, a, b, r_a, r_b,
+    REIFY_ARROW_NARROWED | REIFY_ARROW_LEFT_ONLY, opt);
 }
 
 bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(b) == TK_ARROW);
-  return reify_arrow_impl(a, b, r_a, r_b, opt);
+  return reify_arrow_impl(a, b, r_a, r_b, REIFY_ARROW_DEFAULT, opt);
 }
 
 bool type_contains_any_this(ast_t* ast)

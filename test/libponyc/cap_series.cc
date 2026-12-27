@@ -4104,11 +4104,11 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     "    end\n";
 
   const char* match_bad_errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
     "this capture violates capabilities",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(match_bad, "expr", match_bad_errs));
