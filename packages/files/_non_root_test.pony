@@ -3291,9 +3291,9 @@ class \nodoc\ iso _TestDirectorySetTimeAtCaps is UnitTest
 
 class \nodoc\ iso _TestDirectoryReadError is UnitTest
   """
-  A failed read is an error, before any entry and, on Linux, also after one. The
-  read fails because a regular file takes the place of the directory's
-  descriptor.
+  A failed read is an error. On Linux, this checks a failure before any entry
+  and one after an entry. The read fails because a regular file takes the place
+  of the directory's descriptor.
   """
   fun name(): String => "files/Directory.entries.read_error"
 
@@ -3306,6 +3306,18 @@ class \nodoc\ iso _TestDirectoryReadError is UnitTest
       end
 
       h.assert_array_eq[String](["regular"], _read(h, tmp, false, false)?)
+
+      // On macOS, `fdopendir` already reads the first part of the directory.
+      // The directory has to be larger than that part, or there is no read left
+      // to fail.
+      let long_name: String = "f".mul(200)
+      for i in Range[USize].till(0, 200) do
+        with f = CreateFile(tmp.join(long_name + i.string())?) as File do
+          h.assert_true(f.valid())
+        end
+      end
+
+      h.assert_eq[USize](201, _read(h, tmp, false, false)?.size())
       h.assert_error(
         {()? => _TestDirectoryReadError._read(h, tmp, true, false)? })
 
