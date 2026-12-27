@@ -874,6 +874,24 @@ static bool infers_param_type(ast_t* param)
   return (ast_id(type) == TK_NONE) || is_name_dontcare(ast_name(id));
 }
 
+// Whether a lambda with the parameters `params` can be a type whose method has
+// only the first ones of them, `def_params`. See method_arity_compatible.
+static bool can_omit_params(ast_t* params, ast_t* def_params)
+{
+  size_t count = ast_childcount(def_params);
+
+  if(ast_childcount(params) < count)
+    return false;
+
+  for(ast_t* p = ast_childidx(params, count); p != NULL; p = ast_sibling(p))
+  {
+    if(infers_param_type(p) || (param_default_kind(p) != DEFAULT_CALLEE))
+      return false;
+  }
+
+  return true;
+}
+
 // Combines `a` and `b`, two methods that a lambda could get its types from. For
 // each type that the lambda leaves out, the result has the union of the two, so
 // their order doesn't matter. Returns NULL if two of those types can't be
@@ -902,11 +920,12 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
   for(ast_t* param = ast_child(params); ok && (param != NULL);
     param = ast_sibling(param))
   {
+    // can_omit_params accepts only defs that have a parameter for this one.
     if(infers_param_type(param))
       ok = join_type(opt, ast_childidx(a_param, 1), ast_childidx(b_param, 1));
 
-    a_param = ast_sibling(a_param);
-    b_param = ast_sibling(b_param);
+    a_param = (a_param != NULL) ? ast_sibling(a_param) : NULL;
+    b_param = (b_param != NULL) ? ast_sibling(b_param) : NULL;
   }
 
   if(!ok)
@@ -1056,6 +1075,16 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     astlist_t* new_fun_defs = NULL;
     astlist_t* new_obj_caps = NULL;
     bool found_same_t_param_count = false;
+    bool found_same_param_count = ast_id(ast) == TK_BARELAMBDA;
+
+    for(astlist_t* p = possible_fun_defs; p != NULL; p = astlist_next(p))
+    {
+      ast_t* fun_def = astlist_data(p);
+
+      if(!is_typecheck_error(fun_def) && (ast_childcount(params) ==
+        ast_childcount(ast_childidx(fun_def, 3))))
+        found_same_param_count = true;
+    }
 
     astlist_t* fun_def_cursor = possible_fun_defs;
     astlist_t* obj_cap_cursor = possible_obj_caps;
@@ -1077,8 +1106,10 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
       (void)def_guard;
 
-      // Must have the same number of parameters.
-      if(ast_childcount(params) != ast_childcount(def_params))
+      // Must have the same number of parameters. If no def has it, the lambda
+      // can be a type whose method doesn't have its last parameters.
+      if((ast_childcount(params) != ast_childcount(def_params)) &&
+        (found_same_param_count || !can_omit_params(params, def_params)))
       {
         ast_free_unattached(fun_def);
         ast_free_unattached(def_obj_cap);

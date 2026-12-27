@@ -1544,8 +1544,8 @@ bool expr_cases(pass_opt_t* opt, ast_t* ast)
 
 // The `eq` of `pattern` for structural equality, or NULL after an error if the
 // lookup reports one. A match supplies the first argument of `eq`, so it
-// doesn't use a default for that one. An `eq` with more parameters can't be
-// used in a pattern, and a bad default of theirs is reported first.
+// doesn't use a default for that one. check_eq_later_params looks at the other
+// ones, and a bad default of theirs is reported first.
 static deferred_reification_t* lookup_eq(pass_opt_t* opt, ast_t* pattern,
   ast_t* pattern_type)
 {
@@ -1559,6 +1559,30 @@ static deferred_reification_t* lookup_eq(pass_opt_t* opt, ast_t* pattern,
 
   deferred_reify_free(fun);
   return lookup_call(opt, pattern, pattern_type, name, NULL, true, false);
+}
+
+// Checks that each eq that can run for the pattern can do that with only the
+// value that's matched, because its other parameters have default arguments.
+static bool check_eq_later_params(pass_opt_t* opt, ast_t* pattern, ast_t* type)
+{
+  const char* eq = stringtab(opt->strtab, "eq");
+  omitted_default_t kind = OMITTED_CALLEE;
+  ast_t* missing = NULL;
+
+  for(size_t i = 1; kind == OMITTED_CALLEE; i++)
+    kind = lookup_omitted_default(opt, pattern, type, eq, NULL, i, &missing);
+
+  if(kind == OMITTED_ABSENT)
+    return true;
+
+  ast_error(opt->check.errors, pattern,
+    "eq must take a single argument when pattern matching");
+
+  if(missing != NULL)
+    ast_error_continue(opt->check.errors, missing,
+      "this parameter needs another argument");
+
+  return false;
 }
 
 static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
@@ -1725,11 +1749,15 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 
   ast_t* param = ast_child(params);
 
-  if(param == NULL || ast_sibling(param) != NULL)
+  if(param == NULL)
   {
     ast_error(opt->check.errors, pattern,
       "eq must take a single argument when pattern matching");
 
+    ok = false;
+  }
+  else if(!check_eq_later_params(opt, pattern, pattern_type))
+  {
     ok = false;
   }
 

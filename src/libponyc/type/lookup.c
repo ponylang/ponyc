@@ -1876,8 +1876,9 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   ast_t* call_type, ast_t* type, const char* name, bool errors,
   bool allow_private, found_methods_t* found, lookup_memo_t* memo);
 
-// TODO(#7243): methods with different numbers of parameters can join too, if
-// the parameters that one doesn't have are optional in the other.
+// Whether a call can be checked against both methods. If they have different
+// numbers of parameters, check_later_params in expr/call.c looks at the ones
+// that the joined method doesn't have.
 static bool signatures_can_join(ast_t* a, ast_t* b)
 {
   // A bare method and an ordinary one are called in different ways, and so are
@@ -1888,7 +1889,8 @@ static bool signatures_can_join(ast_t* a, ast_t* b)
 
   return (ast_childcount(ast_childidx(a, 2)) ==
     ast_childcount(ast_childidx(b, 2))) &&
-    (ast_childcount(ast_childidx(a, 3)) == ast_childcount(ast_childidx(b, 3)));
+    ((ast_id(ast_child(a)) != TK_AT) ||
+    (ast_childcount(ast_childidx(a, 3)) == ast_childcount(ast_childidx(b, 3))));
 }
 
 // The method of a union or an intersection for the members that a lookup went
@@ -1992,6 +1994,14 @@ static bool join_method(joined_method_t* joined, deferred_reification_t* method,
     else if(deferred_reify_is_same_method(method, preferred))
       goes = true;
   }
+
+  // Each member of a union has the parameters of the shortest method. An
+  // intersection's method has those of the longest one.
+  size_t count = ast_childcount(ast_childidx(joined->own, 3));
+  size_t next_count = ast_childcount(ast_childidx(next.own, 3));
+
+  if(joins && (count != next_count))
+    goes = (next_count < count) == is_union;
 
   if(goes)
   {
@@ -3767,9 +3777,13 @@ static omitted_result_t omitted_default_of_union(omitted_query_t* q,
     if(member.kind == OMITTED_NONE)
       return member;
 
-    if((all.kind == OMITTED_NONE) || (member.kind == OMITTED_MIXED))
+    // A method without the parameter goes with ones that evaluate their default
+    // argument.
+    if((all.kind == OMITTED_NONE) || (member.kind == OMITTED_MIXED) ||
+      ((all.kind == OMITTED_ABSENT) && (member.kind == OMITTED_CALLEE)))
       all.kind = member.kind;
-    else if((all.kind != OMITTED_MIXED) && (all.kind != member.kind))
+    else if((all.kind != OMITTED_MIXED) && (all.kind != member.kind) &&
+      ((all.kind != OMITTED_CALLEE) || (member.kind != OMITTED_ABSENT)))
       all.kind = OMITTED_MIXED_UNION;
   }
 
@@ -3780,6 +3794,7 @@ static omitted_result_t omitted_default_of_isect(omitted_query_t* q,
   ast_t* type)
 {
   omitted_result_t all = {OMITTED_NONE, NULL};
+  bool absent = false;
   bool outer = q->in_isect;
   q->in_isect = true;
   q->arrow = NULL;
@@ -3793,6 +3808,10 @@ static omitted_result_t omitted_default_of_isect(omitted_query_t* q,
       if(all.missing == NULL)
         all.missing = member.missing;
     }
+    else if(member.kind == OMITTED_ABSENT)
+    {
+      absent = true;
+    }
     else if(all.kind == OMITTED_NONE)
     {
       all.kind = member.kind;
@@ -3801,6 +3820,17 @@ static omitted_result_t omitted_default_of_isect(omitted_query_t* q,
     {
       all.kind = OMITTED_MIXED;
     }
+  }
+
+  // The method that runs has to take a call that one of the members' methods
+  // takes. If that one doesn't have the parameter, it evaluates its own default
+  // argument.
+  if(absent)
+  {
+    if(all.kind == OMITTED_NONE)
+      all.kind = (all.missing != NULL) ? OMITTED_CALLEE : OMITTED_ABSENT;
+    else if(all.kind != OMITTED_CALLEE)
+      all.kind = OMITTED_MIXED;
   }
 
   q->in_isect = outer;
@@ -3832,10 +3862,16 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   lookup_memo_t memo = {type, NULL, true, q->this_cap, q->typeargs, written,
     NULL, NULL};
 
-  if((param != NULL) && (!q->in_isect || !q->only_usable ||
+  bool usable = !q->in_isect || !q->only_usable ||
     (receiver_may_run(q->receiver, method, q->from, &memo, q->opt) &&
     accepts_typeargs(method, self, q->this_cap, q->typeargs, written, true,
-      true, q->from, q->opt))))
+      true, q->from, q->opt));
+
+  if(usable && (param == NULL))
+  {
+    result.kind = OMITTED_ABSENT;
+  }
+  else if(usable)
   {
     switch(param_default_kind(param))
     {
@@ -3881,7 +3917,7 @@ static omitted_result_t omitted_default_of(omitted_query_t* q, ast_t* type)
   // one of these.
   static const omitted_result_t found[] = {
     {OMITTED_CALLEE, NULL}, {OMITTED_LOC, NULL}, {OMITTED_MIXED, NULL},
-    {OMITTED_MIXED_UNION, NULL}};
+    {OMITTED_MIXED_UNION, NULL}, {OMITTED_ABSENT, NULL}};
   const size_t count = sizeof(found) / sizeof(found[0]);
   alias_memo_t** memo = &q->memo[q->in_isect ? 1 : 0];
   const void* known = NULL;

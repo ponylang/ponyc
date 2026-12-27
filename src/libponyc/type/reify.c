@@ -3073,8 +3073,8 @@ static bool solves_conflict(ast_t* type, join_source_t* source,
   {
     ast_t* own = reify_one_method_def(method, method->ast, NULL, opt);
 
-    // join_types leaves out a method with another number of parameters.
-    bool solves = type_count(own) != type_count(signature);
+    // A method without the parameter has no type for it.
+    bool solves = i >= type_count(own);
 
     if(!solves)
     {
@@ -3125,11 +3125,18 @@ static size_t make_items(join_source_t* sources, join_item_t* items,
 
   for(size_t j = 0; j < count; j++)
   {
-    ast_t* type = type_at(sources[j].signature, i);
     items[j].type = NULL;
-    items[j].conflict = (sources[j].conflicts != NULL) ?
-      sources[j].conflicts[i] : TK_NONE;
+    items[j].conflict = TK_NONE;
     items[j].into = j;
+
+    // A method can have fewer parameters than the joined one.
+    if(i >= type_count(sources[j].signature))
+      continue;
+
+    ast_t* type = type_at(sources[j].signature, i);
+
+    if(sources[j].conflicts != NULL)
+      items[j].conflict = sources[j].conflicts[i];
 
     if(!is_value_type(type))
       continue;
@@ -3271,23 +3278,20 @@ static token_id join_types_at(ast_t* signature, join_source_t* sources,
 }
 
 // Joins each of `sources` into `signature`, which has the types of the first
-// one. `conflicts` gets the conflict for each type. Leaves out a method with
-// another number of parameters. Returns whether a type or the receiver changed.
+// one. `conflicts` gets the conflict for each type. A method can have more or
+// fewer parameters than `signature`. Returns whether a type or the receiver
+// changed.
 static bool join_types(ast_t* signature, token_id* conflicts,
   join_source_t* sources, size_t count, token_id members_of, pass_opt_t* opt)
 {
   size_t types = type_count(signature);
-  size_t used = 0;
   bool changed = false;
 
   for(size_t j = 0; j < count; j++)
   {
-    if(type_count(sources[j].signature) != types)
-      continue;
-
     join_source_t source = sources[j];
     source.signature = with_typeparams_of(source.signature, signature, opt);
-    sources[used++] = source;
+    sources[j] = source;
 
     if(j > 0)
       changed = join_receivers(signature, source.signature, members_of) ||
@@ -3301,11 +3305,11 @@ static bool join_types(ast_t* signature, token_id* conflicts,
     // A constructor gives the type parameter that it's called on.
     if(is_value_type(type_at(signature, i)) &&
       ((i != 0) || (ast_id(signature) != TK_NEW)))
-      conflicts[i] = join_types_at(signature, sources, used, i, members_of,
+      conflicts[i] = join_types_at(signature, sources, count, i, members_of,
         &changed, opt);
   }
 
-  for(size_t j = 0; j < used; j++)
+  for(size_t j = 0; j < count; j++)
     ast_free_unattached(sources[j].signature);
 
   return changed;

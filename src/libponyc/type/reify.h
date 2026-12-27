@@ -252,7 +252,9 @@ ast_t* deferred_reify_method_def_apart(deferred_reification_t* deferred,
  * deferred_reify_method_def gives for `deferred`, when they differ.
  * `members_of` is TK_UNIONTYPE if the two methods are of members of a union,
  * and TK_ISECTTYPE if they are of members of an intersection. The two methods
- * have to have the same number of type parameters and of parameters.
+ * have to have the same number of type parameters. If they have different
+ * numbers of parameters, `deferred` is the one with fewer for a union, and the
+ * one with more for an intersection.
  * `signature` and `other_signature` are those of the two methods, and this
  * updates `signature`. Takes ownership of `other`.
  *

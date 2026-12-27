@@ -695,6 +695,7 @@ static void set_method_types(reach_t* r, reach_type_t* t, reach_method_t* m,
       param = ast_sibling(param))
     {
       m->params[i].name = ast_name(ast_child(param));
+      m->params[i].conflict = false;
       set_param_type(r, &m->params[i],
         deferred_reify(m->fun, ast_type(param), opt), used, opt);
       ++i;
@@ -1396,6 +1397,11 @@ static void combine_type(ast_t* type, ast_t* other, bool join, bool* conflict,
 // raise an error only when both can. Otherwise, the method that runs is a
 // subtype of one of them, and it isn't known which. So take what both take,
 // return what either returns, and raise an error when either can.
+//
+// The same goes for the number of parameters: all that either has, or only the
+// ones that both have. A call omits the arguments for the other ones. If a
+// parameter has no combined type, it gets AST_FLAG_AMBIGUOUS, because a call
+// that omits its argument can still run.
 static void combine_signature(ast_t* signature, ast_t* other, bool isect,
   bool* conflict, pass_opt_t* opt)
 {
@@ -1404,7 +1410,8 @@ static void combine_signature(ast_t* signature, ast_t* other, bool isect,
   AST_GET_CHILDREN(other, o_cap, o_id, o_typeparams, o_params, o_result,
     o_guard, o_can_error);
 
-  if(ast_childcount(params) != ast_childcount(o_params))
+  if((ast_childcount(params) != ast_childcount(o_params)) &&
+    ((ast_id(cap) == TK_AT) || (ast_id(o_cap) == TK_AT)))
   {
     *conflict = true;
     return;
@@ -1413,12 +1420,47 @@ static void combine_signature(ast_t* signature, ast_t* other, bool isect,
   ast_t* param = ast_child(params);
   ast_t* o_param = ast_child(o_params);
 
-  while(param != NULL)
+  while((param != NULL) && (o_param != NULL))
   {
-    combine_type(ast_childidx(param, 1), ast_childidx(o_param, 1), isect,
-      conflict, opt);
+    bool no_type = ast_checkflag(param, AST_FLAG_AMBIGUOUS);
+    bool o_no_type = ast_checkflag(o_param, AST_FLAG_AMBIGUOUS);
+
+    if(isect && (no_type != o_no_type))
+    {
+      // The method that runs takes what the other one takes.
+      if(no_type)
+      {
+        ast_t* type = ast_childidx(param, 1);
+        ast_replace(&type, ast_dup(ast_childidx(o_param, 1)));
+        ast_clearflag(param, AST_FLAG_AMBIGUOUS);
+      }
+    } else {
+      no_type = no_type || o_no_type;
+      combine_type(ast_childidx(param, 1), ast_childidx(o_param, 1), isect,
+        &no_type, opt);
+
+      if(no_type)
+        ast_setflag(param, AST_FLAG_AMBIGUOUS);
+    }
+
     param = ast_sibling(param);
     o_param = ast_sibling(o_param);
+  }
+
+  if(isect)
+  {
+    if((o_param != NULL) && (ast_id(params) == TK_NONE))
+      ast_setid(params, TK_PARAMS);
+
+    for(; o_param != NULL; o_param = ast_sibling(o_param))
+      ast_append(params, ast_dup(o_param));
+  } else {
+    while(param != NULL)
+    {
+      ast_t* next = ast_sibling(param);
+      ast_remove(param);
+      param = next;
+    }
   }
 
   combine_type(result, o_result, !isect, conflict, opt);
@@ -1523,11 +1565,20 @@ static void set_combined_types(reach_t* r, reach_method_t* m, callable_t* list,
     for(size_t i = 0; i < m->param_count; i++)
     {
       m->params[i].name = ast_name(ast_child(param));
+      m->params[i].conflict = false;
       set_param_type(r, &m->params[i], ast_dup(ast_childidx(param, 1)), true,
         opt);
+      m->params[i].conflict = ast_checkflag(param, AST_FLAG_AMBIGUOUS);
+
+      // A call that omits this argument can run (reach_call_method).
+      if(m->params[i].conflict && !m->conflict)
+        m->params_conflict = true;
+
       param = ast_sibling(param);
     }
   }
+
+  m->conflict = m->conflict || m->params_conflict;
 
   m->combined_result = ast_dup(result);
   ast_set_scope(m->combined_result, NULL);
@@ -2333,9 +2384,24 @@ static reach_method_t* add_omitting_version(reach_t* r, reach_type_t* t,
   return v;
 }
 
+// Whether a call with the arguments `positional` has none for the parameter at
+// `index` of the method it calls. A call that was checked against a method with
+// fewer parameters doesn't have a TK_OMITTEDARG for the other ones.
+// `positional` is NULL for the call of eq in a value pattern, which has one
+// argument.
+static bool omits_argument(ast_t* positional, size_t index)
+{
+  if(positional == NULL)
+    return index > 0;
+
+  ast_t* arg = ast_childidx(positional, index);
+  return (arg == NULL) || (ast_id(arg) == TK_OMITTEDARG);
+}
+
 size_t reach_present_index(reach_method_t* m, size_t index)
 {
-  pony_assert(m->omits);
+  if(!m->omits)
+    return (index < m->param_count) ? index : REACH_OMITTED;
 
   for(size_t i = 0; (i < m->param_count) && (m->present[i] <= index); i++)
   {
@@ -2360,6 +2426,37 @@ static bool own_can_run(reach_method_t* own, pass_opt_t* opt)
   return is_own_method(own) && !ifdef_excludes_method(own->fun->ast, opt);
 }
 
+// Whether a call for `m` that runs `own`, a concrete type's own method or NULL,
+// leaves out arguments of `own`. Without `omits` in `m`, those are the ones
+// after m's parameters. A bare method has no version for that.
+static bool omits_for(reach_method_t* own, reach_method_t* m)
+{
+  return is_own_method(own) && (m->omits ||
+    ((own->cap != TK_AT) && (m->param_count < own->param_count)));
+}
+
+// The positions in the whole method of m's parameters. The caller frees them,
+// m->param_count of them.
+static size_t* copy_present(reach_method_t* m)
+{
+  if(m->omits || (m->param_count == 0))
+    return copy_positions(m->param_count, m->present);
+
+  size_t* present = (size_t*)ponyint_pool_alloc_size(
+    m->param_count * sizeof(size_t));
+
+  for(size_t i = 0; i < m->param_count; i++)
+    present[i] = i;
+
+  return present;
+}
+
+static void free_present(reach_method_t* m, size_t* present)
+{
+  if(present != NULL)
+    ponyint_pool_free_size(m->param_count * sizeof(size_t), present);
+}
+
 // Whether each parameter of `own` that `m` omits has a default argument.
 static bool has_omitted_defaults(reach_method_t* own, reach_method_t* m)
 {
@@ -2373,16 +2470,15 @@ static bool has_omitted_defaults(reach_method_t* own, reach_method_t* m)
   return true;
 }
 
-// Whether `own`, a concrete type's own method or NULL, has each parameter that
-// `m` has, and a default argument other than `__loc` for each one that `m`
-// omits.
+// Whether omits_for is true, and `own` has each parameter that `m` has, and a
+// default argument other than `__loc` for each one that `m` omits.
 static bool takes_omitted(reach_method_t* own, reach_method_t* m)
 {
-  pony_assert(m->omits);
+  if(!omits_for(own, m) || !has_omitted_defaults(own, m))
+    return false;
 
-  return is_own_method(own) && has_omitted_defaults(own, m) &&
-    ((m->param_count == 0) ||
-      (m->present[m->param_count - 1] < own->param_count));
+  return !m->omits || (m->param_count == 0) ||
+    (m->present[m->param_count - 1] < own->param_count);
 }
 
 static bool fills_omitted(reach_method_t* own, reach_method_t* m,
@@ -2407,14 +2503,19 @@ static bool passes_omitted_on(reach_method_t* own, reach_method_t* m)
 reach_method_t* reach_runs_for(reach_method_t* own, reach_method_t* m,
   pass_opt_t* opt)
 {
-  if((own == NULL) || !m->omits)
+  if((own == NULL) || (!m->omits && !omits_for(own, m)))
     return own;
 
   if(!fills_omitted(own, m, opt))
     return NULL;
 
   if(passes_omitted_on(own, m))
-    return find_omitting_version(own, m->param_count, m->present);
+  {
+    size_t* present = copy_present(m);
+    reach_method_t* v = find_omitting_version(own, m->param_count, present);
+    free_present(m, present);
+    return v;
+  }
 
   for(size_t i = 0; i < own->param_count; i++)
   {
@@ -2451,7 +2552,9 @@ static void add_omitted_defaults(reach_t* r, reach_type_t* t,
 
   if(passes_omitted_on(own, m))
   {
-    add_omitting_version(r, t, own, m->param_count, m->present, opt);
+    size_t* present = copy_present(m);
+    add_omitting_version(r, t, own, m->param_count, present, opt);
+    free_present(m, present);
     return;
   }
 
@@ -2528,7 +2631,7 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
 
   // Another path can have added t's method for m without t's own method, so
   // this comes before the check for it.
-  if(m->omits)
+  if(omits_for(own, m))
     add_omitted_defaults(r, t, own, m, opt);
 
   // Add this mangling to the type if it isn't already there.
@@ -4946,10 +5049,10 @@ static bool mark_missing_default(reach_method_t* m, reach_type_t* t,
   if(!is_omitting_version(m) || is_abstract(t))
     return false;
 
-  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  for(size_t index = 0; index < callee->param_count; index++)
   {
-    if((ast_id(arg) == TK_OMITTEDARG) &&
-      (omitted_default(callee, ast_index(arg)) == NULL))
+    if(omits_argument(positional, index) &&
+      (omitted_default(callee, index) == NULL))
     {
       m->never_runs = true;
       return true;
@@ -7095,6 +7198,7 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     }
 
     f->params[i].name = ast_name(ast_child(param));
+    f->params[i].conflict = false;
     set_param_type(r, &f->params[i], type, true, opt);
     param = ast_sibling(param);
   }
@@ -7149,6 +7253,11 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     if(r->finished)
       return f;
   }
+
+  // A function pointer in the body of a trait's method can have fewer
+  // parameters than the method of the type that inherits the body.
+  if(add && !m->bare_isect_anchor && !r->limit_exceeded)
+    add_omitted_defaults(r, t, m, f, opt);
 
   if(add && !r->limit_exceeded)
     add_rmethod_to_subtypes(r, t, n, f, opt);
@@ -7213,11 +7322,11 @@ reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
     ast_child(params), count, result, opt);
 }
 
-static bool omits_any(ast_t* positional)
+static bool omits_any(ast_t* positional, reach_method_t* m)
 {
-  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  for(size_t i = 0; i < m->param_count; i++)
   {
-    if(ast_id(arg) == TK_OMITTEDARG)
+    if(omits_argument(positional, i))
       return true;
   }
 
@@ -7226,17 +7335,15 @@ static bool omits_any(ast_t* positional)
 
 // Puts the positions in `positional` of the arguments that a call has in
 // `present`. Returns how many there are.
-static size_t present_positions(ast_t* positional, size_t* present)
+static size_t present_positions(ast_t* positional, reach_method_t* m,
+  size_t* present)
 {
   size_t count = 0;
-  size_t i = 0;
 
-  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  for(size_t i = 0; i < m->param_count; i++)
   {
-    if(ast_id(arg) != TK_OMITTEDARG)
+    if(!omits_argument(positional, i))
       present[count++] = i;
-
-    i++;
   }
 
   return count;
@@ -7247,21 +7354,17 @@ static reach_method_t* call_concrete_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, ast_t* positional, size_t count, const size_t* present,
   pass_opt_t* opt)
 {
-  size_t i = 0;
-
-  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  for(size_t i = 0; i < m->param_count; i++)
   {
-    if(ast_id(arg) == TK_OMITTEDARG)
-    {
-      // It passes all the omitted arguments on, see passes_omitted_on.
-      if(passes_on(m, i))
-        return add_omitting_version(r, t, m, count, present, opt);
+    if(!omits_argument(positional, i))
+      continue;
 
-      if(!r->finished)
-        add_default_arg_method(r, t, m, i, opt);
-    }
+    // It passes all the omitted arguments on, see passes_omitted_on.
+    if(passes_on(m, i))
+      return add_omitting_version(r, t, m, count, present, opt);
 
-    i++;
+    if(!r->finished)
+      add_default_arg_method(r, t, m, i, opt);
   }
 
   return m;
@@ -7273,13 +7376,20 @@ reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
   pony_assert(!m->bare_isect_anchor);
 
   // If no call can run m, code generation doesn't get to the default arguments.
-  if(!omits_any(positional) || m->conflict)
+  if(!omits_any(positional, m) || (m->conflict && !m->params_conflict))
     return m;
 
-  pony_assert(ast_childcount(positional) == m->param_count);
+  for(size_t i = 0; m->conflict && (i < m->param_count); i++)
+  {
+    if(m->params[i].conflict && !omits_argument(positional, i))
+      return m;
+  }
+
+  pony_assert((positional == NULL) ||
+    (ast_childcount(positional) <= m->param_count));
   size_t present_size = m->param_count * sizeof(size_t);
   size_t* present = (size_t*)ponyint_pool_alloc_size(present_size);
-  size_t count = present_positions(positional, present);
+  size_t count = present_positions(positional, m, present);
 
   if(!is_abstract(t))
   {
@@ -7323,8 +7433,11 @@ reach_method_t* reach_pattern_eq_method(reach_t* r, reach_type_t* t,
   reach_method_t* m = reach_method(t, cap, stringtab(opt->strtab, "eq"), NULL,
     opt);
 
-  if((m == NULL) || !m->bare_isect_anchor)
-    return m;
+  if(m == NULL)
+    return NULL;
+
+  if(!m->bare_isect_anchor)
+    return reach_call_method(r, t, m, NULL, opt);
 
   // The members of the intersection can have different types for the parameter.
   // The pattern was checked with this one.

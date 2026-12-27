@@ -213,6 +213,7 @@ typedef enum
   OMITTED_NONE,   // it can't: a default argument is missing
   OMITTED_CALLEE, // the method that runs evaluates its default argument
   OMITTED_LOC,    // `__loc`, the location of the call
+  OMITTED_ABSENT, // no method that can run has the parameter
   // It can't: some methods have `__loc`, and others have another default.
   OMITTED_MIXED,      // two members of an intersection
   OMITTED_MIXED_UNION // only members of a union
@@ -220,14 +221,14 @@ typedef enum
 
 // How a call of `name` on `type` at `from` can get the argument that it omits
 // for the parameter at `index`. Every member of a union needs a default
-// argument there. In an intersection, one member is enough, because an object
-// satisfies all of them. `typeargs` is all the method type arguments of the
-// call, or NULL. A member of an intersection doesn't count if the receiver or
-// `typeargs` can't be used with its method. If that is true for every member,
-// they all count. This assumes that the arguments allow receiver recovery. The
-// order of the members doesn't matter. With OMITTED_NONE, sets `*missing` to a
-// parameter without a default argument, or to NULL if there is none. Reports no
-// errors.
+// argument there, or no such parameter. In an intersection, one member is
+// enough, because an object satisfies all of them. `typeargs` is all the method
+// type arguments of the call, or NULL. A member of an intersection doesn't
+// count if the receiver or `typeargs` can't be used with its method. If that is
+// true for every member, they all count. This assumes that the arguments allow
+// receiver recovery. The order of the members doesn't matter. With
+// OMITTED_NONE, sets `*missing` to a parameter without a default argument, or
+// to NULL if there is none. Reports no errors.
 omitted_default_t lookup_omitted_default(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, ast_t* typeargs, size_t index,
   ast_t** missing);

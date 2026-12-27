@@ -1,3 +1,62 @@
+## Let a method with extra default arguments count as the shorter method
+
+If the last parameters of a method all have default arguments, its type can now be used where a method without those parameters is expected. The arguments that the call doesn't have come from the method's own default arguments.
+
+```pony
+class Loud
+  new create() => None
+  fun string(excited: Bool = false): String iso^ =>
+    (if excited then "loud!" else "loud" end).clone()
+
+actor Main
+  new create(env: Env) =>
+    let s: Stringable = Loud
+    env.out.print(s.string())
+```
+
+This prints `loud`. It used to be an error, because `Stringable`'s `string` has no parameters.
+
+The same goes for a call on a union. Each member needs to accept the arguments that you write, and to have a default argument for its other parameters:
+
+```pony
+class Quiet
+  new create() => None
+  fun string(): String iso^ => "quiet".clone()
+
+primitive Show
+  fun apply(x: (Loud | Quiet)): String => x.string()
+```
+
+It works in generic code, for behaviors, constructors, operators and lambdas too. A default argument of `= __loc` doesn't count, and neither does one of a bare function.
+
+If the members of a union take different numbers of arguments, a partial application such as `x~string()` and an `addressof x.string` are still errors.
+
+## Match a type whose method has extra default arguments against a shorter interface
+
+`match`, `as` and `iftype` use the same rule. A type that wasn't an interface before, because its method has more parameters, can be one now. So a case that never matched can match:
+
+```pony
+class Loud
+  new create() => None
+  fun string(excited: Bool = false): String iso^ => "loud".clone()
+
+primitive Show
+  fun apply(x: Any box): String =>
+    match x
+    | let s: Stringable box => s.string()
+    else
+      "something else"
+    end
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Show(Loud))
+```
+
+This printed `something else`. It now prints `loud`. `ponyc` doesn't tell you when a later case for such a type can't be reached anymore, unless the earlier cases cover every type that the value can have. To keep a type out, put a case for it before the one for the interface.
+
+A value pattern can use an `eq` like that too. `eq` had to take a single argument there. It can now have more parameters if they have default arguments.
+
 ## Fix `match` and `as` mixing up types that differ only in a `^`
 
 `Box[String iso]` and `Box[String iso^]` are different types, but a `match` or an `as` took them for the same one. This program printed `iso`:

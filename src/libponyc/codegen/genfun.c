@@ -1234,7 +1234,9 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
   reach_method_t* m2)
 {
   if((m2 == NULL) || ((m->cap == TK_AT) != (m2->cap == TK_AT)) ||
-    (!m->omits && (m->param_count != m2->param_count)))
+    (m->param_count > m2->param_count) ||
+    (!m->omits && ((m->cap == TK_AT) || (m2->fun == NULL)) &&
+      (m->param_count != m2->param_count)))
     return false;
 
   if(reach_method_is_partial(m2) && !reach_method_is_partial(m))
@@ -1289,7 +1291,7 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
     return true;
   }
 
-  if(m->omits && c->has_noalloc)
+  if((m->omits || (m->param_count < m2->param_count)) && c->has_noalloc)
   {
     LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
       PONY_ATTR_FILLS_DEFAULTS, sizeof(PONY_ATTR_FILLS_DEFAULTS) - 1, "", 0);

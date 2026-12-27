@@ -691,6 +691,15 @@ static bool extend_positional_args(pass_opt_t* opt, ast_t* params,
   size_t param_len = ast_childcount(params);
   size_t arg_len = ast_childcount(positional);
 
+  // place_args_to_infer can have filled them out for the longest method of an
+  // intersection, whose type parameters then ruled it out.
+  while((arg_len > param_len) &&
+    (ast_id(ast_childlast(positional)) == TK_NONE))
+  {
+    ast_remove(ast_childlast(positional));
+    arg_len--;
+  }
+
   if(arg_len > param_len)
   {
     ast_error(opt->check.errors, positional, "too many arguments");
@@ -1383,6 +1392,7 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* lhs, ast_t* param,
   switch(kind)
   {
     case OMITTED_NONE:
+    case OMITTED_ABSENT:
       // In a union, `param` can have a default argument that another member's
       // method doesn't have.
       ast_error(opt->check.errors, *argp, "not enough arguments");
@@ -1689,6 +1699,75 @@ bool value_type_fits(ast_t* type, ast_t* target, bool bare_arg,
   return ok;
 }
 
+// Whether a type can have methods of different types for one call, some with
+// more parameters than others.
+static bool can_be_union(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return can_be_union(ast_childidx(type, 1));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// `params` has the parameters that every member of a union has. Checks that
+// each member can run without an argument for its other ones.
+static bool check_later_params(pass_opt_t* opt, ast_t* lhs, ast_t* params,
+  ast_t* positional)
+{
+  ast_t* receiver_type = method_receiver_type(lhs);
+
+  if(!can_be_union(receiver_type))
+    return true;
+
+  ast_t* effective = method_ref_effective_receiver_type(lhs, receiver_type,
+    opt);
+
+  if(effective == NULL)
+    return false;
+
+  const char* name = ast_name(ast_childidx(method_ref_unqualified(lhs), 1));
+  omitted_default_t kind = OMITTED_CALLEE;
+  ast_t* missing = NULL;
+
+  for(size_t i = ast_childcount(params); kind == OMITTED_CALLEE; i++)
+    kind = lookup_omitted_default(opt, lhs, effective, name,
+      method_ref_typeargs(lhs), i, &missing);
+
+  if(effective != receiver_type)
+    ast_free_unattached(effective);
+
+  if(kind == OMITTED_ABSENT)
+    return true;
+
+  ast_t* at = (ast_child(positional) != NULL) ? positional : lhs;
+
+  if(kind == OMITTED_NONE)
+  {
+    ast_error(opt->check.errors, at, "not enough arguments: a member of the "
+      "receiver's type needs one that another member doesn't take");
+
+    if(missing != NULL)
+      ast_error_continue(opt->check.errors, missing,
+        "this parameter has no default argument");
+  } else {
+    ast_error(opt->check.errors, at, "can't call this method: a member of the "
+      "receiver's type has a parameter with the default __loc that another "
+      "member doesn't have");
+  }
+
+  return false;
+}
+
 static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
   ast_t* positional, bool partial, bool is_bare)
 {
@@ -1809,7 +1888,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* lhs, ast_t* params,
     param = ast_sibling(param);
   }
 
-  return true;
+  return partial || is_bare || check_later_params(opt, lhs, params, positional);
 }
 
 // Whether a receiver of type `receiver_type` can recover for a call with these
@@ -2686,8 +2765,6 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
 
   // A default argument can make up for a missing parameter, but not in a bare
   // function.
-  // TODO(#7243): with other methods, a call that leaves the parameter out still
-  // uses the first one.
   if(bare && !methods_agree_on_count(opt, ast, false))
     return false;
 
@@ -3972,6 +4049,19 @@ static bool partial_omitted_args(pass_opt_t* opt, ast_t* ast, ast_t* type,
     param = ast_sibling(param);
   }
 
+  // The lambda has the parameters that every member of a union has.
+  ast_t* missing = NULL;
+
+  if((ast_id(ast_child(ast_parent(params))) != TK_AT) && can_be_union(type) &&
+    (lookup_omitted_default(opt, ast, type, name, typeargs,
+    ast_childcount(params), &missing) != OMITTED_ABSENT))
+  {
+    ast_error(opt->check.errors, ast, "can't partially apply '%s': it takes "
+      "more arguments in some members of the receiver's type than in others",
+      name);
+    return false;
+  }
+
   return true;
 }
 
@@ -4179,20 +4269,18 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   size_t param_count = ast_childcount(target_params);
   size_t omitted_size = param_count * sizeof(partial_omitted_t);
   partial_omitted_t* omitted = NULL;
-  bool ok = true;
 
   if(param_count > 0)
-  {
     omitted = (partial_omitted_t*)ponyint_pool_alloc_size(omitted_size);
-    ast_t* called = called_receiver_type(opt, lhs, receiver_type);
-    ok = partial_omitted_args(opt, ast,
-      (called != NULL) ? called : receiver_type, ast_name(method),
-      (outside_args != NULL) ? outside_args : type_args, target_params,
-      positional, omitted);
 
-    if(called != receiver_type)
-      ast_free_unattached(called);
-  }
+  ast_t* called = called_receiver_type(opt, lhs, receiver_type);
+  bool ok = partial_omitted_args(opt, ast,
+    (called != NULL) ? called : receiver_type, ast_name(method),
+    (outside_args != NULL) ? outside_args : type_args, target_params,
+    positional, omitted);
+
+  if(called != receiver_type)
+    ast_free_unattached(called);
 
   ast_free_unattached(outside_args);
 

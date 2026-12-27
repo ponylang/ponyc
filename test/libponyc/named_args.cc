@@ -1690,18 +1690,13 @@ TEST_F(NamedArgsTest, MethodWithFewerParameters)
   const named_arg_case_t cases[] =
   {
     {i1, "fun f(b: U8)", "x.f(1 where b = 2)", disagree},
-    {i1, "fun f(b: U8)", "(let p = x~f(); p(1 where b = 2))", not_by_name}
+    {i1, "fun f(b: U8)", "(let p = x~f(); p(1 where b = 2))", not_by_name},
+    {i1, "fun f(a: U8)", "x.f(1 where b = 2)", NULL},
+    {i1, "fun f(a: U8)", "(let p = x~f(); p(1 where b = 2))", NULL}
   };
 
   for(const named_arg_case_t& c : cases)
     DO(check_both(c, "", fun, "val"));
-
-  // TODO(#7243): check both orders. A call uses the first member's method.
-  const std::string prelude = std::string("interface I1\n  ") + i1 +
-    "\ninterface I2\n  fun f(a: U8)\n"
-    "primitive P\n  fun apply(x: (I1 val & I2 val)) =>\n    ";
-  DO(check(prelude + "x.f(1 where b = 2)\n", NULL));
-  DO(check(prelude + "let p = x~f()\n    p(1 where b = 2)\n", NULL));
 }
 
 TEST_F(NamedArgsTest, CountsThatHaveToAgree)

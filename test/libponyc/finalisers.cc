@@ -2979,6 +2979,12 @@ TEST_F(FinalisersTest, SingleConcreteTypeUnionDiamondMemoization)
   "  new create() => None\n" \
   "  fun eq(that: Calls box): Bool =>\n" \
   "    match Creates | Creates => true else false end\n" \
+  "class CreatesByDefault\n" \
+  "  new create() => None\n" \
+  "  fun eq(that: CreatesByDefault box, a: A = A): Bool => true\n" \
+  "class PureByDefault\n" \
+  "  new create() => None\n" \
+  "  fun eq(that: PureByDefault box, n: U8 = U8(1) + 2): Bool => true\n" \
   "class Pure\n" \
   "  let n: U8\n" \
   "  new create(n': U8) => n = n'\n" \
@@ -3004,6 +3010,7 @@ TEST_F(FinalisersTest, EqOfPatternInFinalRejected)
     {"match U8(1) | 1 if match Creates | Creates => true else false end"
       " => None end", "can"},
     {"match Calls | Calls => None end", "can"},
+    {"match CreatesByDefault | CreatesByDefault => None end", "can"},
     {"match Make.any() | Make.any() => None end", "might"}};
 
   for(auto& body : bodies)
@@ -3060,6 +3067,7 @@ TEST_F(FinalisersTest, EqOfPatternInFinalAccepted)
   const char* const bodies[] = {
     "match U8(1) | 1 => None | 2 => None end",
     "match Pure(1) | Pure(2) => None end",
+    "match PureByDefault | PureByDefault => None end",
     "match (Pure(1), true) | (Pure(2), true) => None | (_, false) => None end",
     "match Creates | let c: Creates => None end",
     "match Make | Make => None end"};

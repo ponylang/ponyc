@@ -1857,10 +1857,29 @@ static bool check_same_signature(addressof_check_t* c, ast_t* method,
   ast_t* params = ast_childidx(r_method, 3);
   size_t count = ast_childcount(params);
 
-  // The constraint has a method with the parameters of the function pointer.
-  // With another number of them, a type can't satisfy the constraint.
-  if(count != ast_childcount(fun_params))
-    return true;
+  // The constraint has a method with the parameters of the function pointer. A
+  // type with another number of them can satisfy the constraint only if
+  // method_arity_compatible accepts its method.
+  size_t fun_count = ast_childcount(fun_params);
+
+  if(count != fun_count)
+  {
+    if((count < fun_count) || (ast_id(ast_child(method)) == TK_AT))
+      return true;
+
+    ast_t* extra = ast_childidx(ast_childidx(method, 3), fun_count);
+
+    for(ast_t* p = extra; p != NULL; p = ast_sibling(p))
+    {
+      if(param_default_kind(p) != DEFAULT_CALLEE)
+        return true;
+    }
+
+    addressof_mismatch(c, param, typearg);
+    ast_error_continue(opt->check.errors, extra,
+      "the function pointer has no parameter for this one");
+    return false;
+  }
 
   // Index `count` is the result.
   for(size_t i = 0; i <= count; i++)
@@ -2458,6 +2477,71 @@ static bool check_addressof_typeparam(addressof_check_t* c, ast_t* type,
   return ok;
 }
 
+// Whether the method has as many parameters in each member of a union or an
+// intersection as in the function pointer. C passes an argument for each of
+// those. For a type parameter, check_addressof_signature looks at that. A
+// member of an intersection counts only if the receiver can call its method.
+static bool same_arity_in_members(addressof_check_t* c, ast_t* type,
+  bool in_isect)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!same_arity_in_members(c, m,
+          in_isect || (ast_id(type) == TK_ISECTTYPE)))
+          return false;
+      }
+      return true;
+
+    case TK_ARROW:
+      return same_arity_in_members(c, ast_childidx(type, 1), in_isect);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool ok = (unfolded == NULL) ||
+        same_arity_in_members(c, unfolded, in_isect);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_NOMINAL:
+    {
+      deferred_reification_t* def = lookup_has_method(type, c->name) ?
+        lookup_try(c->opt, c->expr, type, c->name, true) : NULL;
+
+      if(def == NULL)
+        return true;
+
+      ast_t* fun_params = ast_childidx(ast_type(c->expr), 2);
+      token_id cap = ast_id(ast_child(def->ast));
+      bool counts = !in_isect || (cap == TK_AT) ||
+        is_cap_sub_cap(type_cap(type), TK_NONE, cap, TK_NONE);
+      bool ok = !counts || (ast_childcount(ast_childidx(def->ast, 3)) ==
+        ast_childcount(fun_params));
+      deferred_reify_free(def);
+      return ok;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool check_addressof_arity(addressof_check_t* c, ast_t* type)
+{
+  if(same_arity_in_members(c, type, false))
+    return true;
+
+  ast_error(c->opt->check.errors, c->expr, "can't take the address of '%s': "
+    "it has more parameters in some members of the receiver's type than in "
+    "others", c->name);
+  return false;
+}
+
 // Check that the method has the signature of the function pointer, whatever the
 // type arguments are. `type` is the receiver's type or a part of it. This
 // doesn't look inside an intersection.
@@ -2685,7 +2769,8 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       addressof_check_t check = {opt, ast, expr, ast_name(method),
         method_ref_typeargs(expr)};
 
-      if(!check_addressof_signature(&check, ast_type(receiver)))
+      if(!check_addressof_arity(&check, ast_type(receiver)) ||
+        !check_addressof_signature(&check, ast_type(receiver)))
       {
         deferred_reify_free(def);
         return false;

@@ -884,7 +884,60 @@ static ast_t* reify_with_super_typeparams(ast_t* sub, ast_t* super,
   return r_sub;
 }
 
-bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
+default_kind_t param_default_kind(ast_t* param)
+{
+  ast_t* def_arg = ast_childidx(param, 2);
+
+  if(ast_id(def_arg) == TK_NONE)
+    return DEFAULT_NONE;
+
+  return (ast_id(ast_child(def_arg)) == TK_LOCATION) ? DEFAULT_LOC :
+    DEFAULT_CALLEE;
+}
+
+bool method_arity_compatible(ast_t* sub, ast_t* super, errorframe_t* errorf)
+{
+  ast_t* sub_params = ast_childidx(sub, 3);
+  ast_t* super_params = ast_childidx(super, 3);
+  size_t sub_count = ast_childcount(sub_params);
+  size_t super_count = ast_childcount(super_params);
+
+  if(sub_count == super_count)
+    return true;
+
+  if((sub_count < super_count) || (ast_id(ast_child(sub)) == TK_AT) ||
+    (ast_id(ast_child(super)) == TK_AT))
+  {
+    if(errorf != NULL)
+      ast_error_frame(errorf, sub,
+        "methods have a different number of parameters");
+
+    return false;
+  }
+
+  for(ast_t* p = ast_childidx(sub_params, super_count); p != NULL;
+    p = ast_sibling(p))
+  {
+    default_kind_t kind = param_default_kind(p);
+
+    if(kind == DEFAULT_CALLEE)
+      continue;
+
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, p, "parameter %s needs a default argument%s",
+        ast_nice_name(ast_child(p)),
+        (kind == DEFAULT_LOC) ? " other than __loc" : "");
+      ast_error_frame(errorf, super, "this method doesn't have the parameter");
+    }
+
+    return false;
+  }
+
+  return true;
+}
+
+bool method_shape_compatible(ast_t* sub, ast_t* super, bool check_arity,
   errorframe_t* errorf)
 {
   token_id tsub = ast_id(sub);
@@ -950,15 +1003,8 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
     return false;
   }
 
-  if(same_param_count &&
-    (ast_childcount(sub_params) != ast_childcount(super_params)))
-  {
-    if(errorf != NULL)
-      ast_error_frame(errorf, sub,
-        "methods have a different number of parameters");
-
+  if(check_arity && !method_arity_compatible(sub, super, errorf))
     return false;
-  }
 
   bool sub_bare = ast_id(sub_cap) == TK_AT;
   bool super_bare = ast_id(super_cap) == TK_AT;
@@ -976,17 +1022,6 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
   }
 
   return true;
-}
-
-default_kind_t param_default_kind(ast_t* param)
-{
-  ast_t* def_arg = ast_childidx(param, 2);
-
-  if(ast_id(def_arg) == TK_NONE)
-    return DEFAULT_NONE;
-
-  return (ast_id(ast_child(def_arg)) == TK_LOCATION) ? DEFAULT_LOC :
-    DEFAULT_CALLEE;
 }
 
 bool method_defaults_compatible(ast_t* sub, ast_t* super, errorframe_t* errorf)
@@ -3293,18 +3328,9 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
     *definite_fail = true;
   }
 
-  if(ast_childcount(sub_params) != ast_childcount(super_params))
-  {
-    if(errorf != NULL)
-      ast_error_frame(errorf, sub_m,
-        "methods have a different number of parameters");
-
+  if(!method_arity_compatible(sub_m, super_m, errorf) ||
+    !method_defaults_compatible(sub_m, super_m, errorf))
     *definite_fail = true;
-  }
-  else if(!method_defaults_compatible(sub_m, super_m, errorf))
-  {
-    *definite_fail = true;
-  }
 
   bool sub_bare = (ast_id(sub_cap) == TK_AT);
   bool super_bare = (ast_id(super_cap) == TK_AT);
@@ -4170,7 +4196,7 @@ static void check_group_defaults(ast_t* sub, ast_t* super,
       else if(unshown)
       {
         // This is a definite no only if it doesn't depend on the guards, such
-        // as for a different number of parameters.
+        // as for a different number of type parameters.
         check_method_structural_requirements(sub_g->effective_default,
           super_g->effective_default, true, definite_fail, indet_fail, NULL,
           opt);

@@ -1899,9 +1899,7 @@ TEST_F(OverlapTest, SelfReferentialConstraints)
   OVERLAP_BOTH(MAYBE, "box_p", "box_node_q");
 }
 
-// A sub method with an extra trailing parameter that has a default. The
-// language design allows it, but subtype.c rejects it until
-// ponylang/ponyc#4073 is fixed. The engine gives MAYBE on purpose.
+// A sub method with an extra trailing parameter that has a default.
 TEST_F(OverlapTest, TrailingDefaultParameter)
 {
   const char* src =
