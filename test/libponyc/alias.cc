@@ -3321,6 +3321,167 @@ TEST_F(AliasTest, RepeatedAliasesInTypeParamConstraintInBoundedTime)
   DO(test_compile(src.c_str(), "verify"));
 }
 
+// A0 is `bottom`. Each later alias is an intersection of the one before
+// and a union that has it too.
+static std::string isects_with_unions(int levels, const char* bottom)
+{
+  std::string src = "trait E\ntype A0 is " + std::string(bottom) + "\n";
+
+  for(int n = 1; n <= levels; n++)
+  {
+    std::string p = "A" + std::to_string(n - 1);
+    src += "type A" + std::to_string(n) + " is (" + p + " & (" + p +
+      " | E ref))\n";
+  }
+
+  return src;
+}
+
+TEST_F(AliasTest, IsectsWithUnionsInTypeParamConstraintInBoundedTime)
+{
+  std::string src = "trait T\n" + isects_with_unions(40, "T ref") +
+    "class X[A: A40]\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, TypeParamWithIsectsAndUnionsAsTypeArgumentInBoundedTime)
+{
+  std::string src = "class C\nclass D\n" +
+    isects_with_unions(30, "(C ref | D ref)") +
+    "primitive P\n"
+    "  fun g[Q: Any ref]() => None\n"
+    "  fun f[A: A30]() => g[A]()\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, RepeatedAliasesInConstraintsThatNeedEachOtherInBoundedTime)
+{
+  std::string src = "trait T\ntype A0[Y] is (T & Y)\n";
+
+  for(int n = 1; n <= 40; n++)
+  {
+    std::string p = "A" + std::to_string(n - 1) + "[Y]";
+    src += "type A" + std::to_string(n) + "[Y] is (" + p + " & " + p + ")\n";
+  }
+
+  src += "primitive P\n"
+    "  fun f[A: A40[B], B: A40[A]](x: A, y: B) => None\n";
+
+  const char* errs[] = {
+    "type parameter 'A' can't appear directly in its own constraint",
+    "type parameter 'B' can't appear directly in its own constraint", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+TEST_F(AliasTest, AliasInConstraintLoopHasDifferentCapsInEachConstraint)
+{
+  // The capabilities of G[P2] and I[P1] depend on which type parameter's
+  // constraint they are looked up from.
+  const char* src =
+    "trait T1\n"
+    "trait T3 is T1\n"
+    "type G[Y: Any #any] is Y\n"
+    "type I[Y: Any #any] is Y\n"
+    "type H[Y: Any #any] is T3 val\n"
+    "primitive P\n"
+    "  fun f[P1: ((T1 iso & H[P1]) & G[P2]), P2: (G[P1] | I[P1])]() => None\n";
+
+  const char* no_cap = "type parameter constraint has no valid capability";
+  const char* errs[] = {
+    no_cap,
+    no_cap,
+    "type parameter 'P1' can't appear directly in its own constraint",
+    no_cap,
+    no_cap,
+    "type parameter 'P2' can't appear directly in its own constraint", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, RepeatedAliasInConstraintLoopKeepsWhereItLeads)
+{
+  // The second use of an alias in H depends on the same type parameters as the
+  // first.
+  const char* src =
+    "trait T1\n"
+    "trait T3 is T1\n"
+    "type G[Y: Any #any] is (Y & T1 ref)\n"
+    "type I[Y: Any #any] is Y\n"
+    "type H[Y: Any #any] is (G[Y] | G[Y])\n"
+    "primitive P\n"
+    "  fun f[P0: (G[P1] | H[P1]), P1: H[P2],\n"
+    "    P2: ((I[P0] & T1 #share) & T3 #alias)]() => None\n";
+
+  const char* no_cap = "type parameter constraint has no valid capability";
+  const char* errs[] = {
+    no_cap,
+    no_cap,
+    "type parameter 'P0' can't appear directly in its own constraint",
+    no_cap,
+    "type parameter 'P1' can't appear directly in its own constraint",
+    no_cap,
+    "type parameter 'P2' can't appear directly in its own constraint", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, RepeatedTypeParamsInConstraintLoopInBoundedTime)
+{
+  std::string params;
+  std::vector<std::string> messages;
+  const int count = 30;
+
+  for(int n = 0; n < count; n++)
+  {
+    std::string p = "P" + std::to_string(n);
+    std::string next = "P" + std::to_string((n + 1) % count);
+    params += std::string((n == 0) ? "" : ", ") + p + ": ((" + next +
+      " & T) | (" + next + " & U))";
+    messages.push_back("type parameter '" + p +
+      "' can't appear directly in its own constraint");
+  }
+
+  std::string src = "trait T\ntrait U\nprimitive P\n  fun f[" + params +
+    "]() => None\n";
+  std::vector<const char*> errs;
+
+  for(const std::string& message : messages)
+    errs.push_back(message.c_str());
+
+  errs.push_back(NULL);
+  DO(test_expected_errors(src.c_str(), "verify", errs.data()));
+}
+
+TEST_F(AliasTest, TypeParamsThatRepeatTheOneBeforeInClassInBoundedTime)
+{
+  std::string src = "trait T\ntrait E\nclass K[A0: T ref";
+
+  for(int n = 1; n <= 24; n++)
+  {
+    std::string p = "A" + std::to_string(n - 1);
+    src += ", A" + std::to_string(n) + ": (" + p + " & (" + p + " | E ref))";
+  }
+
+  src += "]\n";
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, GuardThatAnAliasInTheConstraintRulesOut)
+{
+  // Neither member of `(Q | N)` is ever a bare lambda, so the guard is false
+  // and K needs no body for the specialization. The only error is the one for
+  // Pointer. If the guard isn't false, the error is about a missing body.
+  const char* src =
+    "type L is @{()}\n"
+    "type N is None\n"
+    "trait T[Q: Any tag]\n"
+    "  fun f[A: (Q | N)](): U8 => 1\n"
+    "  fun f[A: (Q | N)](): U8 iftype A <: L\n"
+    "class K is T[Pointer[None] tag]\n";
+
+  TEST_ERRORS_1(src, "a struct cannot be used as a type argument");
+}
+
 TEST_F(AliasTest, RepeatedAliasesInInheritedGuardInBoundedTime)
 {
   std::string src = isect_fan_out(40, "(T1 val & T2 val)", "(T2 val & T1 val)",

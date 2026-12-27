@@ -20143,7 +20143,7 @@ Some of these types can still be slow. In these examples, `X0` is the level belo
 
 - Aliases that are nested in tuples, in some uses: a field, a viewpoint such as `box->X0`, a `match`, a `recover` expression, a parameter of a method that the program calls, some uses of `consume`, and some uses of a local variable.
 - Aliases that repeat and also refer to themselves through the type argument of a class, when you use them through a viewpoint such as `this->A2`.
-- Aliases that put a union in an intersection, like `type X1 is (X0 & (X0 | E ref))`. As a constraint, this affects checking a type argument against the constraint, an `iftype` guard on an inherited method, partial application, `==`, a call with a named argument, and a class with a type parameter that has the constraint. A field or a parameter can't have such a type, but the error for one can take a long time.
+- Aliases that put a union in an intersection, like `type X1 is (X0 & (X0 | E ref))`. As a constraint, this affects an `iftype` guard on an inherited method, partial application, `==`, and a call with a named argument. A field or a parameter can't have such a type, but the error for one can take a long time.
 - Generic aliases that use the level below with different type arguments, like `type X1[A: Any val] is (X0[(A & E)] & X0[(A & I)])`.
 - Aliases that also use the level below through a viewpoint, like `type X1 is (X0 | box->X0)`.
 - Aliases that also use the level below as the type argument of a class or a trait, like `type X1 is (X0 & P[X0] val)`.
@@ -20600,7 +20600,7 @@ primitive P
   fun f[A: X18](): A => recover iso C end
 ```
 
-With 18 levels, this took several seconds and more than 1 GB of memory. Comparing two `ref` or `val` values of such a type with `==`, passing one as an argument, and inheriting a method with an `iftype` guard that names such an alias were slow too. These programs now compile about as fast as they do without the aliases. Some programs are still slow, such as one that consumes a value whose type can be `iso` or `trn`.
+With 18 levels, this took several seconds and more than 1 GB of memory. Comparing two `ref` or `val` values of such a type with `==`, passing one as an argument, and inheriting a method with an `iftype` guard that names such an alias were slow too. These programs now compile about as fast as they do without the aliases. Some programs are still slow, such as one that consumes a value whose type can be `iso` or `trn`, or one that compares two values with `==` when their type has the same class as both `ref` and `val`.
 
 Some error messages are also shorter. Where a message about such a type parameter wrote out the whole type behind an alias, it now has the alias's name.
 
