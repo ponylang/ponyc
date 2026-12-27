@@ -21,7 +21,8 @@ trait tag TCPListenerActor[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _on_closed() =>
     """
-    Called after the listener is closed
+    Called after the listener stops listening. Not called for a listener that
+    is closed before it has started.
     """
     None
 

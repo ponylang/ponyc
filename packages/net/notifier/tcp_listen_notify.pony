@@ -29,6 +29,7 @@ trait TCPListenNotify
 
   fun ref on_closed(listen: TCPListener ref) =>
     """
-    Called after the listener is closed.
+    Called after the listener stops listening. Not called for a listener that
+    is closed before it has started.
     """
     None

@@ -39,6 +39,7 @@ trait ConnectedUDPLifecycleEventReceiver[
 
   fun ref _on_closed() =>
     """
-    Called when the socket is closed.
+    Called when the socket is closed. Not called for a socket that is closed
+    before it has started.
     """
     None

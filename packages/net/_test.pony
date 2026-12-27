@@ -227,6 +227,36 @@ actor \nodoc\ Main is TestList
       test(_TestReplacedByPlaceholder)
     end
     test(_TestReplacedListener)
+    test(_TestListenerClosedBeforeStart)
+    test(_TestListenerPlaceholderClose)
+    test(_TestListenerReplacedStartFails)
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindListener, _TestReplaceBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindListener, _TestCloseAndReplaceBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindListener, _TestPlaceholderBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindUDP, _TestReplaceBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindUDP, _TestCloseAndReplaceBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindUDP, _TestPlaceholderBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindConnectedUDP, _TestReplaceBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindConnectedUDP, _TestCloseAndReplaceBeforeStart))
+    test(
+      _TestReplacedBeforeStart(
+        _TestStartKindConnectedUDP, _TestPlaceholderBeforeStart))
     test(_TestReplacedUDPSocketReadsAgain)
     test(_TestReplaceClosingConnection)
     test(_TestListenerForgetsReplacedConnection(_TestReplaceAtOnce))

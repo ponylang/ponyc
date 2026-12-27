@@ -26,7 +26,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
   var _paused: Bool = false
   var _event: AsioEventID = AsioEvent.none()
   var _fd: U32 = -1
-  var _listening: Bool = false
+  var _state: _ListenerState = _ListenerNotStarted
   var _enclosing: (TCPListenerActor[TCP, Asio] ref | None)
 
   new create(auth: TCPListenAuth,
@@ -59,31 +59,39 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     _enclosing = None
 
   fun ref close() =>
+    """
+    Stop listening. A listener that is closed before it has started never
+    listens, and its actor gets no callback for it.
+    """
+    let was_listening = _is_listening()
+    _state = _ListenerClosed
+    if not was_listening then
+      return
+    end
+
     match \exhaustive\ _enclosing
     | let e: TCPListenerActor[TCP, Asio] ref =>
-      // TODO: when in debug mode we should blow up if listener is closed
-      if _listening then
-        _listening = false
-        _stop_counting()
+      _stop_counting()
 
-        if not _event.is_null() then
-          _asio_ops().unsubscribe(_event)
-          // POSIX closes the listener fd here. On Windows the readiness backend
-          // owns the close: it happens when the deferred
-          // ProcessSocketNotifications REMOVE from the unsubscribe above is
-          // seen, so closing here would strand the disposal handshake. The
-          // accepted/rejected fds in _accept are raw (never subscribed), so
-          // those closes stay cross-platform.
-          ifdef not windows then
-            _tcp_ops().close(_fd)
-          end
-          _fd = -1
-          e._on_closed()
+      if not _event.is_null() then
+        _asio_ops().unsubscribe(_event)
+        // POSIX closes the listener fd here. On Windows the readiness backend
+        // owns the close: it happens when the deferred
+        // ProcessSocketNotifications REMOVE from the unsubscribe above is
+        // seen, so closing here would strand the disposal handshake. The
+        // accepted/rejected fds in _accept are raw (never subscribed), so
+        // those closes stay cross-platform.
+        ifdef not windows then
+          _tcp_ops().close(_fd)
         end
+        _fd = -1
+        e._on_closed()
       end
     | None =>
       _Unreachable()
     end
+
+  fun _is_listening(): Bool => _state is _ListenerListening
 
   fun ref local_address(): NetAddress =>
     """
@@ -161,17 +169,16 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     if AsioEvent.disposable(flags) then
       _asio_ops().destroy(_event)
       _event = AsioEvent.none()
-      _listening = false
     end
 
   fun ref _accept() =>
     match \exhaustive\ _enclosing
     | let e: TCPListenerActor[TCP, Asio] ref =>
-      if _listening then
+      if _is_listening() then
         _restart_checker()
 
         // _on_accept can close the listener.
-        while _listening and not _at_connection_limit() do
+        while _is_listening() and not _at_connection_limit() do
           var fd = _tcp_ops().accept(_event)
 
           // 0: would block, -1: error
@@ -218,7 +225,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     `_check_spawn` to the actors of counted connections from time to time. It
     does that below the limit too, because it keeps those actors in memory.
     """
-    if (_limit is None) or not _listening then
+    if (_limit is None) or not _is_listening() then
       opened._register_spawner(e, (0, fd, _spawns.unique_number()))
       return
     end
@@ -295,16 +302,34 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     end
 
   fun ref _finish_initialization() =>
+    // Each new listener sends this message to its actor, so the message can
+    // come from a listener that this one replaced. This one can also have
+    // closed.
+    if _state isnt _ListenerNotStarted then
+      return
+    end
+
     match \exhaustive\ _enclosing
     | let e: TCPListenerActor[TCP, Asio] ref =>
       _event = _tcp_ops().listen(_host, _port where ip_version = _ip_version)
       if not _event.is_null() then
         _fd = _asio_ops().event_fd(_event)
-        _listening = true
+        _state = _ListenerListening
         e._on_listening()
       else
+        _state = _ListenerClosed
         e._on_listen_failure()
       end
     | None =>
-      _Unreachable()
+      // The actor replaced its listener with a placeholder.
+      None
     end
+
+type _ListenerState is
+  (_ListenerNotStarted | _ListenerListening | _ListenerClosed)
+
+primitive _ListenerNotStarted
+
+primitive _ListenerListening
+
+primitive _ListenerClosed
