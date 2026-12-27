@@ -4,6 +4,16 @@ This file contains the language design principles and implications for Pony comp
 
 ## Principles
 
+Across the two principles in this file, Pony runs five pipeline mechanisms:
+
+| Mechanism | Vocabulary | Normative sections |
+| :--- | :--- | :--- |
+| **Call resolution** | Categories 1 through 4, three excluded argument kinds, Evaluation phases 1 through 5, Stages 1 through 4 (plus post-Stage-4) | [Call-argument categories and evaluation phases](#call-argument-categories-and-evaluation-phases) and [Intersections `(A & B)`](#intersections-a--b) (mapped to **Steps 1 through 3** on outer unions with nested intersections or `&`-constraint branches in [Outer-union covering of nested intersection members](#outer-union-covering-of-nested-intersection-members)) |
+| **Signature collapsing** | Four collapsing modes, Pass 1a through Pass 3 | [Flattening and four sequential collapsing passes](#flattening-and-four-sequential-collapsing-passes) (also used in recursive **Pass 3** tuple slots, disjunctive normal form (DNF) normalization in [Validity and synthesized intersection DNF normalization](#validity-and-synthesized-intersection-dnf-normalization), [Outer-union covering of nested intersection members](#outer-union-covering-of-nested-intersection-members), and contextual candidate collapsing in [Contextual type inference is local and flows from expected types](type-inference.md#contextual-type-inference-is-local-and-flows-from-expected-types) using **Return-position synthesized unions**) |
+| **Intersection DNF normalization** | Pre-DNF normalization and checks, Branch steps 1 through 3, Post-DNF combination | [Validity and synthesized intersection DNF normalization](#validity-and-synthesized-intersection-dnf-normalization) (reusing **Phase A** through **Phase C** from [Pony normalizes intersection types into flat same-capability abstract intersections, concrete types, and tuples](unions-intersections-and-merging.md#pony-normalizes-intersection-types-into-flat-same-capability-abstract-intersections-concrete-types-and-tuples)) |
+| **`match` `eq()` relaxation** | Non-escaping canonical static-equivalence class | [`match` `eq()` relaxation](#match-eq-relaxation) (applied across collapsing, DNF normalization, and outer-union covering for `match` value-pattern `eq()`) |
+| **Outer-union covering** | Steps 1 through 3, Step 2 parameter position, covering outer type | [Outer-union covering of nested intersection members](#outer-union-covering-of-nested-intersection-members) |
+
 ### Compound-call signature synthesis and collapsing
 
 #### Pony synthesizes an order-independent signature for method calls on unions and intersections
@@ -54,18 +64,6 @@ primitive Use
     out.print("hi")
     let name: (Stringable val & Equatable[String] val) = both.tag_name()
 ```
-
-##### Pipeline vocabulary map
-
-Across the two principles in this file, Pony runs five pipeline mechanisms:
-
-| Mechanism | Vocabulary | Normative sections |
-| :--- | :--- | :--- |
-| **Call resolution** | Categories 1 through 4, three excluded argument kinds, Evaluation phases 1 through 5, Stages 1 through 4 (plus post-Stage-4) | [Call-argument categories and evaluation phases](#call-argument-categories-and-evaluation-phases) and [Intersections `(A & B)`](#intersections-a--b) (mapped to **Steps 1 through 3** on outer unions with nested intersections or `&`-constraint branches in [Outer-union covering of nested intersection members](#outer-union-covering-of-nested-intersection-members)) |
-| **Signature collapsing** | Four collapsing modes, Pass 1a through Pass 3 | [Flattening and four sequential collapsing passes](#flattening-and-four-sequential-collapsing-passes) (also used in recursive **Pass 3** tuple slots, [Validity and synthesized intersection DNF normalization](#validity-and-synthesized-intersection-dnf-normalization), [Outer-union covering of nested intersection members](#outer-union-covering-of-nested-intersection-members), and contextual candidate collapsing in [Contextual type inference is local and flows from expected types](type-inference.md#contextual-type-inference-is-local-and-flows-from-expected-types) using **Return-position synthesized unions**) |
-| **Intersection DNF normalization** | Pre-DNF normalization and checks, Branch steps 1 through 3, Post-DNF combination | [Validity and synthesized intersection DNF normalization](#validity-and-synthesized-intersection-dnf-normalization) (reusing **Phase A** through **Phase C** from [Pony normalizes intersection types into flat same-capability abstract intersections, concrete types, and tuples](unions-intersections-and-merging.md#pony-normalizes-intersection-types-into-flat-same-capability-abstract-intersections-concrete-types-and-tuples)) |
-| **`match` `eq()` relaxation** | Non-escaping canonical static-equivalence class | [`match` `eq()` relaxation](#match-eq-relaxation) (applied across collapsing, DNF normalization, and outer-union covering for `match` value-pattern `eq()`) |
-| **Outer-union covering** | Steps 1 through 3, Step 2 parameter position, covering outer type | [Outer-union covering of nested intersection members](#outer-union-covering-of-nested-intersection-members) |
 
 ##### Call-argument categories and evaluation phases
 
@@ -316,7 +314,7 @@ When Pony synthesizes a return type or parameter type for a method call, bare-fu
 
 To achieve those properties, Pony collapses redundant members, checks validity, and covers failing nested intersection members inside outer unions. Pony evaluates all strict-subsumption, narrowed type-parameter specificity, type-merging, and static-equivalence checks within a single collapsing invocation over the shared connected dependency component of the entire compared type set (not per pair; see **Connected dependency component** in [Combining type constraints requires a type to satisfy every member](generics-and-constraints.md#combining-type-constraints-requires-a-type-to-satisfy-every-member)).
 
-For how **Pass 1a** through **Pass 3**, **Pre-DNF normalization and checks**, **Branch steps 1 through 3**, **Post-DNF combination**, and **Steps 1 through 3** connect to **Evaluation phases 1 through 5**, see [Pipeline vocabulary map](#pipeline-vocabulary-map).
+For how **Pass 1a** through **Pass 3**, **Pre-DNF normalization and checks**, **Branch steps 1 through 3**, **Post-DNF combination**, and **Steps 1 through 3** connect to **Evaluation phases 1 through 5**, see the pipeline vocabulary map at the top of [Principles](#principles).
 
 In the inline examples in this section, `W` and `H` are distinct structurally identical `val` interfaces, `Two[X, Y]` and `Box[X]` are `class val` types, and `BoxVB[X: (String val | String box)]` is a `class val` type. `EmptyA`, `EmptyB`, and `EmptyC` are empty interfaces; `C`, `C1`, `C2`, and `Foo` are classes; and `T1`, `T2`, `RetW`, `RetH`, `RetAny`, `RetPtrW`, `RetPtrH`, `RetPtrTag`, `PairA`, and `PairB` are traits or interfaces. `S` is a `struct`; `T`, `U`, and `V` are constructable type parameters; and `A`, `B`, `P`, and `Q` are open type parameters.
 
