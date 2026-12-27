@@ -113,6 +113,14 @@ ast_t* typealias_unfold(ast_t* typealiasref);
 ast_t* typealias_unfold_nested(ast_t* typealiasref);
 
 /**
+ * A copy of `type`, a member of an alias's body or a part of one, with `cap`
+ * applied as `A cap` applies it to the body of the alias `A`. The viewpoints in
+ * the copy aren't reduced. Caller must free the result with
+ * ast_free_unattached.
+ */
+ast_t* typealias_member_with_cap(ast_t* type, token_id cap);
+
+/**
  * How many alias references this thread has unfolded, with those that an unfold
  * comes to while it makes a flat type. For tests that check that the work for a
  * program doesn't grow too fast.

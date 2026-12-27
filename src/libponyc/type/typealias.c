@@ -125,6 +125,13 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
   }
 }
 
+ast_t* typealias_member_with_cap(ast_t* type, token_id cap)
+{
+  ast_t* copy = ast_dup(type);
+  apply_cap_to_type(&copy, cap, TK_NONE, type, NULL, NULL, false);
+  return copy;
+}
+
 // Whether a union or intersection in `type` is directly in another one of the
 // same kind.
 static bool has_nested_members(ast_t* type)

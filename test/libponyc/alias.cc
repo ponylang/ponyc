@@ -6773,3 +6773,149 @@ TEST_F(AliasTest, ViewpointOfAliasesThatRepeatThroughTuplesUnfoldsLittle)
 
   ASSERT_LT(work[1], work[0] * 20);
 }
+
+
+// The body of an alias keeps a member that another one makes redundant only as
+// written. `val->T1 val` and `T1 val` are the same type, but `B ref` has a
+// `val->T1 ref` and a `T1 ref`.
+TEST_F(AliasTest, CapOnUnionWithViewpointMember)
+{
+  struct Body
+  {
+    const char* first;
+    const char* second;
+    // The two members after a capability applies to them, without it.
+    const char* first_with_cap;
+    const char* second_with_cap;
+  };
+
+  const Body bodies[] =
+  {
+    {"val->T1 val", "T1 val", "val->T1", "T1"},
+    {"val->T1 iso", "T1 val", "val->T1", "T1"},
+    {"val->T1 val", "val->box->T1 val", "val->T1", "val->box->T1"},
+    {"ViewOfT1", "T1 val", "val->T1", "T1"},
+    {"val->T1OrT2", "T1 val", "val->T2", "T1"},
+    {"val->X", "X", "val->T1", "T1"},
+    {"iso->T3 val", "T1 val", "iso->T3", "T1"},
+    // Of the capabilities, only `ref` makes these differ.
+    {"trn->T1 val", "ref->T1 val", "trn->T1", "ref->T1"}
+  };
+
+  for(const Body& body : bodies)
+  {
+    for(bool swapped : {false, true})
+    {
+      std::string first = swapped ? body.second : body.first;
+      std::string second = swapped ? body.first : body.second;
+      SCOPED_TRACE(first + " | " + second);
+      std::string src =
+        "trait T1\n"
+        "trait T2\n"
+        "trait T3 is T1\n"
+        "type ViewOfT1 is val->T1 ref\n"
+        "type T1OrT2 is (T1 ref | T2 ref)\n"
+        "type B[X: T1 val] is (" + first + " | " + second + ")\n"
+        "primitive P\n"
+        "  fun bare(x: T1 val): B[T1 val] => x\n";
+
+      for(const char* cap : {"iso", "trn", "ref", "val", "box", "tag"})
+      {
+        std::string c = cap;
+        src +=
+          "  fun first_" + c + "(x: " + body.first_with_cap + " " + c +
+          "): B[T1 val] " + c + " => consume x\n"
+          "  fun second_" + c + "(x: " + body.second_with_cap + " " + c +
+          "): B[T1 val] " + c + " => consume x\n";
+      }
+
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(AliasTest, UnionThatACapMakesOneTypeIsThatType)
+{
+  // `B` and `B val` have two members that are both `T1 val`.
+  const char* src =
+    "trait T1\n"
+    "type B is (val->T1 val | T1 val)\n"
+    "class G[A]\n"
+    "primitive P\n"
+    "  fun a(x: G[B]): G[T1 val] => x\n"
+    "  fun b(x: G[T1 val]): G[B val] => x\n"
+    "  fun c(x: B): T1 val => x\n"
+    "  fun d(x: B val): T1 val => x\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(AliasTest, AliasBodyDropsMemberThatEachCapMakesRedundant)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2 is T1\n"
+    "type Same is (T1 val | T1 val)\n"
+    "type Sub is (T2 val | T1 val)\n"
+    "type RefView is (ref->T1 val | T1 val)\n"
+    "type ValView is (val->T1 val | T1 val)\n";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"Same", "Sub", "RefView"})
+  {
+    ast_t* body = typealias_body(lookup_type(name));
+    EXPECT_NE(TK_UNIONTYPE, ast_id(body)) << name;
+  }
+
+  ast_t* body = typealias_body(lookup_type("ValView"));
+  EXPECT_EQ(TK_UNIONTYPE, ast_id(body));
+}
+
+
+TEST_F(AliasTest, ValueOfUnionWithViewpointMemberAndCap)
+{
+  // A `B box` is a `(C val | C box)`, so it's a `C box` as a value.
+  const char* src =
+    "class C\n"
+    "  var z: U8 = 0\n"
+    "  fun box g(): U8 => z\n"
+    "type B is (val->C val | C val)\n"
+    "type R is (val->C ref | C ref)\n"
+    "type Named is B box\n"
+    "class D\n"
+    "  let b: B box\n"
+    "  new create(b': B box) => b = b'\n"
+    "  fun field(): U8 => b.z\n"
+    "primitive P\n"
+    "  fun a(x: B box): U8 => x.z + x.g()\n"
+    "  fun b(x: Named): U8 => x.z\n"
+    "  fun c(x: R box): U8 => x.z\n"
+    "  fun d(x: B): U8 => x.z\n"
+    "  fun e(x: Array[B box]): U8 ? => x(0)?.z\n"
+    "  fun f(x: B box): U8 =>\n"
+    "    let y: B box = x\n"
+    "    y.z\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(AliasTest, CapOnUnionOfTuplesFromGenericAlias)
+{
+  // `B ref` is the same with the alias `Id` as without it.
+  const char* src =
+    "trait T1\n"
+    "type V is val->T1 ref\n"
+    "type Id[A: Any #any] is A\n"
+    "type B is (Id[(V, U8)] | (T1 val, U8))\n"
+    "primitive P\n"
+    "  fun a(x: (T1 val, U8)): B => x\n"
+    "  fun b(x: (T1 val, U8)): B ref => x\n";
+
+  TEST_COMPILE(src);
+}
