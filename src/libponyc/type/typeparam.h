@@ -446,6 +446,22 @@ ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt);
 token_id typeparam_constraint_cap(ast_t* typeparamref);
 
 /**
+ * Keep the refcaps that references to type aliases without type arguments, such
+ * as Number or Number val, allow as a constraint. This saves expanding an alias
+ * again for each constraint that names it.
+ *
+ * An answer depends on the definition of the alias. So the definitions have to
+ * be complete, and stay in place and as they are, until typeparam_kept_stop.
+ *
+ * There is one set of answers for each thread. typeparam_kept_start does
+ * nothing if it's already started, and typeparam_kept_stop does nothing if it
+ * isn't.
+ */
+void typeparam_kept_start();
+
+void typeparam_kept_stop();
+
+/**
  * Set the refcap of a typeparamref to be the set of all refcaps that could
  * be bound. If the constraint of a narrowing allows none, this is the set for
  * the type parameter that it narrows. If the constraint of a copy whose data is
