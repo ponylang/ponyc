@@ -4,6 +4,8 @@
 #include <string>
 #include <platform.h>
 
+#include <codegen/genopt.h>
+
 #include "util.h"
 
 
@@ -3103,4 +3105,48 @@ TEST_F(FinalisersTest, FinalCallsGenericMethodWithLiveSendingBranchRejected)
 
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
   DO(check_error_at(0, 12, 3));
+}
+
+TEST_F(FinalisersTest, FinalProvidedMethodWithDeadSendingBranchAccepted)
+{
+  const char* src =
+    "actor A\n"
+    "  be ping() => None\n"
+    "trait T[X: Any val]\n"
+    "  fun pinger(): A\n"
+    "  fun g() =>\n"
+    "    iftype X <: String then pinger().ping() end\n"
+    "actor C is T[U8]\n"
+    "  let _p: A\n"
+    "  new create(p: A) => _p = p\n"
+    "  fun pinger(): A => _p\n"
+    "  fun _final() => g()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C(A)\n";
+
+  DO(test_compile(src, "ir"));
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(FinalisersTest, FinalInheritedIftypeBranchCannotRunAccepted)
+{
+  const char* src =
+    "interface val Showable\n"
+    "  fun show(): String\n"
+    "primitive P\n"
+    "class Show[X: Showable val]\n"
+    "  new create() => None\n"
+    "  fun size(): USize => 0\n"
+    "trait Foo[A: Any val]\n"
+    "  fun _final() =>\n"
+    "    iftype A <: Showable val then\n"
+    "      Show[A].size()\n"
+    "    end\n"
+    "class C is Foo[P]\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => C\n";
+
+  DO(test_compile(src, "ir"));
+  ASSERT_TRUE(pony_specific_opt(compile));
 }

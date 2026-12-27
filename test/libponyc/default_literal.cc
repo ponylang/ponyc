@@ -1814,3 +1814,162 @@ TEST_F(DefaultLiteralTest, LiteralDefaultWithUnresolvedTypeParamNameAccepted)
     DO(test_compile(alias_eph.c_str(), "traits"));
   }
 }
+
+TEST_F(DefaultLiteralTest, UnprovidedAndUncalledDefaultLiteralsCompile)
+{
+  struct Case
+  {
+    const char* name;
+    const char* src;
+  } const cases[] = {
+    {"calls_method_on_own_trait_literal",
+      "trait T\n"
+      "  fun name(): String => \"T\"\n"
+      "  fun p(x: String = \"d\"): String => x\n"
+      "  fun r(y: String = (object val is T end).p()): String => y\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"growing_trait_literal_default_no_provider",
+      "trait T[A: Any val]\n"
+      "  fun n(): String => \"n\"\n"
+      "  fun f(x: T[Array[A] val] val = object val is T[Array[A] val] end):\n"
+      "    String\n"
+      "  => x.n()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"lambda_on_trait_type_param_no_inheritor",
+      "interface val Showable\n"
+      "  fun show(): String\n"
+      "trait T[A: Showable val]\n"
+      "  fun run(a: A,\n"
+      "    f: {(A): String} val = {(x: A): String => x.show()}): String\n"
+      "  => f(a)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"lambda_over_trait_type_parameter_never_called",
+      "interface val Showable\n"
+      "  fun show(): String\n"
+      "primitive N is Showable\n"
+      "  fun show(): String => \"n\"\n"
+      "trait T[A: Showable val]\n"
+      "  fun run(a: A,\n"
+      "    f: {(A): String} val = {(x: A): String => x.show()}): String\n"
+      "  => f(a)\n"
+      "class C is T[N]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"literal_grows_type_argument_without_inheritor",
+      "trait U[B: Any val]\n"
+      "  fun h(x: Any val = object val is T[B] end): String => \"h\"\n"
+      "trait T[A: Any val]\n"
+      "  fun m(u: U[Array[A] val] val): String => u.h()\n"
+      "  fun n(): String => \"T\"\n"
+      "primitive UP[B: Any val] is U[B]\n"
+      "class val CC\n"
+      "  new val create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"literal_of_own_interface_no_provider",
+      "interface T\n"
+      "  fun name(): String => \"T\"\n"
+      "  fun p(x: T val = object val is T end): String => x.name()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"own_trait_literal_call_in_unprovided_trait",
+      "trait T\n"
+      "  fun name(): String => \"T\"\n"
+      "  fun p(x: String = (object val is T end).name()): String => \"c\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"own_trait_literal_unused_in_unprovided_trait",
+      "trait T\n"
+      "  fun name(): String => \"T\"\n"
+      "  fun p(x: T val = object val is T end): String => \"const\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"self_providing_literal_without_inheritor",
+      "trait T\n"
+      "  fun name(): String => \"T\"\n"
+      "  fun p(x: T val = object val is T end): String => x.name()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"},
+    {"subtrait_literal_default_no_provider",
+      "trait T\n"
+      "  fun name(): String => \"T\"\n"
+      "  fun p(x: T val = object val is U end): String => x.name()\n"
+      "trait U is T\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"}
+  };
+
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    TearDown();
+    SetUp();
+    DO(test_compile(c.src, "reach"));
+  }
+}
+
+TEST_F(DefaultLiteralTest, DefaultLambdaCallsPackageHelperTraitAsType)
+{
+  add_module("lib",
+    "primitive Helper\n"
+    "  fun tag tagit(s: String): String => s\n"
+    "trait T\n"
+    "  fun show(s: String,\n"
+    "    f: {(String): String} val =\n"
+    "      {(x: String): String => Helper.tagit(x)}):\n"
+    "    String\n"
+    "  => f(s)\n");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: (l.T | None) = None\n";
+
+  DO(test_compile(src, "reach"));
+}
+
+TEST_F(DefaultLiteralTest, DefaultLambdaUsingLibTypeUncalled)
+{
+  add_module("lib",
+    "primitive Helper\n"
+    "  fun tag tagit(s: String): String => s\n"
+    "trait T\n"
+    "  fun show(s: String,\n"
+    "    f: {(String): String} val =\n"
+    "      {(x: String): String => Helper.tagit(x)}):\n"
+    "    String\n"
+    "  => f(s)\n");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "class C is l.T\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src, "reach"));
+}
+
+TEST_F(DefaultLiteralTest, DefaultLambdaUsingLibTraitTypeParamUncalled)
+{
+  add_module("lib",
+    "interface val Showable\n"
+    "  fun show(): String\n"
+    "primitive N is Showable\n"
+    "  fun show(): String => \"n\"\n"
+    "trait T[A: Showable val]\n"
+    "  fun run(a: A,\n"
+    "    f: {(A): String} val = {(x: A): String => x.show()}): String\n"
+    "  => f(a)\n");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "class C is l.T[l.N]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src, "reach"));
+}

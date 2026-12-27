@@ -7636,6 +7636,11 @@ static std::string converts_both_ways(const char* a, const char* b)
     "class Box[A: #any*]\n"
     "interface Get[A]\n"
     "  fun get(): A\n"
+    "interface I1\n"
+    "  fun f(): U8\n"
+    "interface I2\n"
+    "  fun f(): U8\n"
+    "trait TK\n"
     "trait Prov[A]\n"
     "type Or[A: #any*, B: #any*] is (A | B)\n"
     "primitive P\n"
@@ -7696,6 +7701,8 @@ TEST_F(SubTypeTest, TypeArgumentsThatAreOneTypeInTwoForms)
     {"Box[(C ref | C box | C ref)]", "Box[(C ref | C box)]"},
     {"Box[(U8 | (U8 | None))]", "Box[(None | U8)]"},
     {"Box[(U8 | Any val)]", "Box[Any val]"},
+    {"Box[I1]", "Box[I2]"},
+    {"Box[(TK & Any ref)]", "Box[TK]"},
     {"Box[(Get[C] val | Any val)]", "Box[Any val]"},
     {"Box[((U8 | None), U8)]", "Box[((None | U8), U8)]"},
     {"Box[(X | X)]", "Box[X]"},
