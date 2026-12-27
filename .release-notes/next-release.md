@@ -20695,3 +20695,11 @@ The compile time went up quickly with each level. With 14 levels like these, the
 
 The compiler could also run out of memory for a call with a named argument on a parameter with a viewpoint, such as `x: box->A`, when the constraint of `A` was a type alias that repeats other type aliases. Its memory use doubled with each level of aliases. It no longer does.
 
+## Fix listeners and UDP sockets that are closed or replaced before they start
+
+If an actor got `dispose()` before its `TCPListener` had started to listen, the `dispose()` had no effect. The listener then started to listen, and the program didn't end unless the actor was disposed again. Such a listener now never starts to listen, and its actor gets no callback for it. `UDPSocket` and `ConnectedUDPSocket` already worked like this.
+
+If an actor replaced its `TCPListener`, `UDPSocket` or `ConnectedUDPSocket` before it had started, the new one opened two sockets, and one of them stayed open until the program was killed. If the replacement was a `none()` placeholder, the program aborted. Now the new one starts once, and a placeholder doesn't start.
+
+Closing a `TCPListener.none()` placeholder also aborted the program. That does nothing now.
+
