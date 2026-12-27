@@ -905,8 +905,9 @@ static bool is_compared_exactly(ast_t* ast)
 }
 
 // Whether `type` has an arrow with a tuple, a union or an intersection written
-// directly on its right side. Only the definition of an alias can: any other
-// type has an arrow to each member instead.
+// directly on its right side. The definition of an alias can, and so can a type
+// argument that leads to a recursive alias (viewpoint_reduce). Any other type
+// has an arrow to each member instead.
 static bool has_viewpoint_of_members(ast_t* type)
 {
   bool viewed = false;

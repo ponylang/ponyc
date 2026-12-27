@@ -1573,8 +1573,8 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   // An alias is a viewpoint as what it stands for.
   bool alias = ast_id(left) == TK_TYPEALIASREF;
   ast_t* origin = alias ? typealias_unfold(left) : left;
-  ast_t* r_ast = viewpoint_rebuild_arrow(*astp, origin, right,
-    VIEWPOINT_REBUILD_KEEP, opt);
+  ast_t* r_ast = viewpoint_reduce(*astp, origin, viewpoint_in_typeargs(*astp),
+    opt);
 
   if(alias)
     ast_free_unattached(origin);

@@ -2593,44 +2593,22 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     return false;
   }
 
-  if(ast_id(l) == TK_ARROW)
+  ast_t* l_opened = viewpoint_open(l, opt);
+
+  if(l_opened != NULL)
   {
-    AST_GET_CHILDREN(l, l_left, l_right);
-
-    if((ast_id(l_right) == TK_TUPLETYPE) ||
-      (ast_id(l_right) == TK_UNIONTYPE) ||
-      (ast_id(l_right) == TK_ISECTTYPE))
-    {
-      ast_t* dist = viewpoint_rebuild_arrow(l, l_left, l_right,
-        VIEWPOINT_REBUILD_KEEP, opt);
-
-      if(dist != NULL)
-      {
-        bool res = guard_refute(dist, r, cap_mode, indet, cycles, opt);
-        ast_free_unattached(dist);
-        return res;
-      }
-    }
+    bool res = guard_refute(l_opened, r, cap_mode, indet, cycles, opt);
+    ast_free_unattached(l_opened);
+    return res;
   }
 
-  if(ast_id(r) == TK_ARROW)
+  ast_t* r_opened = viewpoint_open(r, opt);
+
+  if(r_opened != NULL)
   {
-    AST_GET_CHILDREN(r, r_left, r_right);
-
-    if((ast_id(r_right) == TK_TUPLETYPE) ||
-      (ast_id(r_right) == TK_UNIONTYPE) ||
-      (ast_id(r_right) == TK_ISECTTYPE))
-    {
-      ast_t* dist = viewpoint_rebuild_arrow(r, r_left, r_right,
-        VIEWPOINT_REBUILD_KEEP, opt);
-
-      if(dist != NULL)
-      {
-        bool res = guard_refute(l, dist, cap_mode, indet, cycles, opt);
-        ast_free_unattached(dist);
-        return res;
-      }
-    }
+    bool res = guard_refute(l, r_opened, cap_mode, indet, cycles, opt);
+    ast_free_unattached(r_opened);
+    return res;
   }
 
   if(is_type_closed(l, opt) && is_type_closed(r, opt))
@@ -5656,16 +5634,23 @@ static void guard_collect_members(ast_t* node, token_id kind,
     return;
   }
 
-  if((ast_id(node) == TK_TYPEALIASREF) &&
-    guard_alias_opens(node, mode))
+  bool view = viewpoint_can_open(node);
+
+  if(view || ((ast_id(node) == TK_TYPEALIASREF) &&
+    guard_alias_opens(node, mode)))
   {
     if(guard_has_same_tree(*seen, node))
       return;
 
     *seen = astlist_push(*seen, node);
-    ast_t* unfolded = guard_keeps_recursive(mode) ?
-      typealias_unfold_nested_keep_recursive(node) :
-      typealias_unfold_nested(node);
+    ast_t* unfolded;
+
+    if(view)
+      unfolded = viewpoint_open(node, NULL);
+    else
+      unfolded = guard_keeps_recursive(mode) ?
+        typealias_unfold_nested_keep_recursive(node) :
+        typealias_unfold_nested(node);
 
     if(unfolded != NULL)
     {
@@ -5851,16 +5836,18 @@ static bool guard_names_recursive(ast_t* type)
   return false;
 }
 
-// Whether opening `aliases`, or the type arguments in them, opens a recursive
-// alias.
-static bool guard_opens_recursive(astlist_t* aliases, guard_agree_mode_t mode)
+// Whether one of `opened`, the aliases and viewpoints that were opened, can
+// lead to a recursive alias. A viewpoint counts as one that does: in a type
+// argument, only a viewpoint of a recursive alias stays as written. An alias
+// counts if it names a recursive alias that `mode` opens.
+static bool guard_opens_recursive(astlist_t* opened, guard_agree_mode_t mode)
 {
-  if(guard_keeps_recursive(mode))
-    return false;
-
-  for(; aliases != NULL; aliases = astlist_next(aliases))
+  for(; opened != NULL; opened = astlist_next(opened))
   {
-    if(guard_names_recursive(astlist_data(aliases)))
+    ast_t* type = astlist_data(opened);
+
+    if((ast_id(type) == TK_ARROW) ||
+      (!guard_keeps_recursive(mode) && guard_names_recursive(type)))
       return true;
   }
 
@@ -5926,8 +5913,8 @@ static guard_rel_t guard_same_alias_agrees(ast_t* a, ast_t* b,
     opt);
 }
 
-// Compare two types, at least one of them a type alias, by what the alias
-// names.
+// Compare two types by what they stand for. At least one of them is a type
+// alias or a viewpoint that viewpoint_can_open allows.
 static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
 {
@@ -5949,11 +5936,22 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
     guard_alias_opens(b, with->mode);
 
   if(!unfold_a && !unfold_b)
+  {
+    unfold_a = viewpoint_can_open(a);
+    unfold_b = !unfold_a && viewpoint_can_open(b);
+  }
+
+  if(!unfold_a && !unfold_b)
     return guard_same_alias_agrees(a, b, with, opt);
 
   ast_t* alias = unfold_a ? a : b;
-  ast_t* unfolded = guard_keeps_recursive(with->mode) ?
-    typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
+  ast_t* unfolded;
+
+  if(ast_id(alias) == TK_ARROW)
+    unfolded = viewpoint_open(alias, opt);
+  else
+    unfolded = guard_keeps_recursive(with->mode) ?
+      typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
 
   if(unfolded == NULL)
     return GUARD_REL_NO;
@@ -6010,6 +6008,10 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 {
   if(!guard_spend_work(with, 1))
     return GUARD_REL_INDETERMINATE;
+
+  // A viewpoint that can be opened compares by the type that it gives.
+  if(viewpoint_can_open(a) || viewpoint_can_open(b))
+    return guard_aliases_agree(a, b, with, opt);
 
   bool drop_views = with->mode == AGREE_EQUIVALENT;
   bool equivalent = false;
@@ -7826,13 +7828,11 @@ static void typearg_add(ast_t* type, ast_vec_t* tries)
 // type that names the type parameter `root`, which they are for.
 static void typearg_add_members(ast_t* type, ast_t* root, ast_vec_t* tries)
 {
-  if(ast_id(type) == TK_TYPEALIASREF)
+  ast_t* unfolded = viewpoint_or_alias_open(type, NULL);
+
+  if(unfolded != NULL)
   {
-    ast_t* unfolded = typealias_unfold(type);
-
-    if(unfolded != NULL)
-      typearg_add_members(unfolded, root, tries);
-
+    typearg_add_members(unfolded, root, tries);
     ast_free_unattached(unfolded);
     return;
   }
@@ -7915,13 +7915,11 @@ static void typearg_add_nested(ast_t* type, ast_t* root, int depth,
   if(depth == 0)
     return;
 
-  if(ast_id(type) == TK_TYPEALIASREF)
+  ast_t* unfolded = viewpoint_or_alias_open(type, NULL);
+
+  if(unfolded != NULL)
   {
-    ast_t* unfolded = typealias_unfold(type);
-
-    if(unfolded != NULL)
-      typearg_add_nested(unfolded, root, depth - 1, tries);
-
+    typearg_add_nested(unfolded, root, depth - 1, tries);
     ast_free_unattached(unfolded);
     return;
   }

@@ -8,6 +8,7 @@
 #include "typeparam.h"
 #include "../ast/astbuild.h"
 #include "../pass/names.h"
+#include "../pkg/program.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -104,10 +105,225 @@ bool viewpoint_typeparams_have_caps(ast_t* ast)
   return true;
 }
 
+bool viewpoint_in_typeargs(ast_t* type)
+{
+  ast_t* parent = ast_parent(type);
+
+  while(parent != NULL)
+  {
+    switch(ast_id(parent))
+    {
+      case TK_TYPEARGS:
+        return true;
+
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+      case TK_ARROW:
+        parent = ast_parent(parent);
+        break;
+
+      default:
+        return false;
+    }
+  }
+
+  return false;
+}
+
 bool viewpoint_can_reduce_arrow(ast_t* arrow)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
   return viewpoint_typeparams_have_caps(arrow) && names_resolved(arrow);
+}
+
+// leads_to_recursive_alias, with the aliases that it has been to in `seen`.
+static bool leads_to_recursive_walk(ast_t* type, astlist_t** seen)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      // Before the names in the alias are resolved, it isn't known where the
+      // alias leads. The flatten pass gets to the viewpoint again later.
+      if(!program_aliases_checked(def) || typealias_is_recursive(def))
+        return true;
+
+      if(astlist_find(*seen, def) == NULL)
+      {
+        *seen = astlist_push(*seen, def);
+
+        if(leads_to_recursive_walk(ast_childidx(def, 3), seen))
+          return true;
+      }
+      break;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    case TK_TYPEARGS:
+    case TK_PROVIDES:
+      break;
+
+    default:
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(leads_to_recursive_walk(child, seen))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type`, the right side of a viewpoint, leads to a recursive alias
+// without going into the type arguments of a nominal type.
+static bool leads_to_recursive_alias(ast_t* type)
+{
+  astlist_t* seen = NULL;
+  bool leads = leads_to_recursive_walk(type, &seen);
+  astlist_free(seen);
+  return leads;
+}
+
+ast_t* viewpoint_reduce(ast_t* arrow, ast_t* left, bool in_typeargs,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  ast_t* right = ast_childidx(arrow, 1);
+
+  if(in_typeargs && leads_to_recursive_alias(right))
+  {
+    ast_t* result = ast_dup(arrow);
+    ast_t* old_left = ast_child(result);
+    ast_replace(&old_left, ast_dup(left));
+    return result;
+  }
+
+  return viewpoint_rebuild_arrow(arrow, left, right, VIEWPOINT_REBUILD_KEEP,
+    opt);
+}
+
+bool viewpoint_can_open(ast_t* type)
+{
+  if(ast_id(type) != TK_ARROW)
+    return false;
+
+  ast_t* right = type;
+
+  while(ast_id(right) == TK_ARROW)
+    right = ast_childidx(right, 1);
+
+  switch(ast_id(right))
+  {
+    case TK_TYPEALIASREF:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      return viewpoint_typeparams_have_caps(type) && names_resolved(type);
+
+    default:
+      return false;
+  }
+}
+
+ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt)
+{
+  if(!viewpoint_can_open(type))
+    return NULL;
+
+  AST_GET_CHILDREN(type, left, right);
+  return viewpoint_rebuild_arrow(type, left, right, VIEWPOINT_REBUILD_KEEP,
+    opt);
+}
+
+bool viewpoint_left_is_known(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  switch(ast_id(ast_child(arrow)))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether viewpoint_can_open is true for `type`, or for a member of it that
+// isn't in a type argument.
+static bool has_viewpoint_to_open(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return viewpoint_can_open(type);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_viewpoint_to_open(child))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+static void open_members(ast_t** astp, pass_opt_t* opt)
+{
+  if(!has_viewpoint_to_open(*astp))
+    return;
+
+  ast_t* opened = viewpoint_open(*astp, opt);
+
+  if(opened != NULL)
+  {
+    ast_replace(astp, opened);
+    return;
+  }
+
+  ast_t* child = ast_child(*astp);
+
+  while(child != NULL)
+  {
+    open_members(&child, opt);
+    child = ast_sibling(child);
+  }
+}
+
+ast_t* viewpoint_open_members(ast_t* type, pass_opt_t* opt)
+{
+  if(!has_viewpoint_to_open(type))
+    return NULL;
+
+  ast_t* result = ast_dup(type);
+  open_members(&result, opt);
+  return result;
+}
+
+ast_t* viewpoint_or_alias_open(ast_t* type, pass_opt_t* opt)
+{
+  return (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
+    viewpoint_open(type, opt);
 }
 
 typedef struct type_visit_t
@@ -2912,6 +3128,12 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
     case TK_TYPEPARAMREF:
       break;
 
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      return viewpoint_rebuild_arrow(type, left, right, VIEWPOINT_REBUILD_KEEP,
+        opt);
+
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(right);
@@ -3072,20 +3294,8 @@ token_id viewpoint_receiver_cap(ast_t* type, pass_opt_t* opt)
       break;
 
     case TK_ARROW:
-    {
-      ast_t* right = type;
-
-      while(ast_id(right) == TK_ARROW)
-        right = ast_childidx(right, 1);
-
-      // The body of a type alias can have a viewpoint of a whole group.
-      // viewpoint_upper must not get one.
-      if((ast_id(right) != TK_UNIONTYPE) && (ast_id(right) != TK_ISECTTYPE) &&
-        (ast_id(right) != TK_TUPLETYPE))
-        bound = viewpoint_full_upper(type, opt);
-
+      bound = viewpoint_full_upper(type, opt);
       break;
-    }
 
     default: {}
   }
@@ -3123,6 +3333,12 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
       break;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      return viewpoint_rebuild_arrow(type, left, right, VIEWPOINT_REBUILD_KEEP,
+        opt);
 
     case TK_TYPEALIASREF:
     {
@@ -3493,9 +3709,8 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
   } else if((ast_id(ast) == TK_ARROW) && !defer_arrow &&
     viewpoint_can_reduce_arrow(ast)) {
     // Recalculate outermost arrow types top-down.
-    AST_GET_CHILDREN(ast, left, right);
-    ast_t* r_type = viewpoint_rebuild_arrow(ast, left, right,
-      VIEWPOINT_REBUILD_KEEP, opt);
+    ast_t* r_type = viewpoint_reduce(ast, ast_child(ast),
+      viewpoint_in_typeargs(ast), opt);
 
     if(r_type != NULL)
       ast_replace(astp, r_type);

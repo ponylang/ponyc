@@ -4,6 +4,7 @@
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -218,9 +219,15 @@ static bool is_abstract(ast_t* type)
   }
 }
 
-static ast_t* unfold(ast_t* alias)
+// Whether `type` stands for another type: an alias or a viewpoint.
+static bool is_reference(ast_t* type)
 {
-  ast_t* unfolded = typealias_unfold(alias);
+  return (ast_id(type) == TK_TYPEALIASREF) || (ast_id(type) == TK_ARROW);
+}
+
+static ast_t* unfold(ast_t* type)
+{
+  ast_t* unfolded = viewpoint_or_alias_open(type, NULL);
   pony_assert(unfolded != NULL);
   return unfolded;
 }
@@ -235,19 +242,19 @@ static token_id aliased_cap(ast_t* nominal)
   return cap;
 }
 
-// The aliases that unfold_all is unfolding, by written name.
+// The aliases and viewpoints that unfold_all is unfolding, by written name.
 typedef struct unfolding_t
 {
   const char* name;
   struct unfolding_t* outer;
 } unfolding_t;
 
-// Replaces each alias in `type` with what it stands for, and returns `type`, or
-// what replaced it. A recursive alias gets back to itself, and that reference
-// stays.
+// Replaces each alias and viewpoint in `type` with what it stands for, and
+// returns `type`, or what replaced it. A recursive alias gets back to itself,
+// and that reference stays.
 static ast_t* unfold_all(ast_t* type, unfolding_t* outer, pass_opt_t* opt)
 {
-  if(ast_id(type) == TK_TYPEALIASREF)
+  if(is_reference(type))
   {
     unfolding_t alias;
     alias.name = genname_written_type(type, opt->strtab);
@@ -352,7 +359,7 @@ static same_t has_elements(type_identities_t* ids, ast_t* in, ast_t* member,
 static same_t has_member(type_identities_t* ids, ast_t* in, ast_t* member,
   pass_opt_t* opt)
 {
-  if(ast_id(in) == TK_TYPEALIASREF)
+  if(is_reference(in))
   {
     ast_t* unfolded = unfold(in);
     same_t found = has_member(ids, unfolded, member, opt);
@@ -385,7 +392,7 @@ static same_t has_member(type_identities_t* ids, ast_t* in, ast_t* member,
 static same_t has_members(type_identities_t* ids, ast_t* in, ast_t* members,
   pass_opt_t* opt)
 {
-  if(ast_id(members) == TK_TYPEALIASREF)
+  if(is_reference(members))
   {
     ast_t* unfolded = unfold(members);
     same_t all = has_members(ids, in, unfolded, opt);
@@ -429,8 +436,8 @@ static same_t has_same_members(type_identities_t* ids, ast_t* in,
   return result;
 }
 
-// Whether `type`, which isn't an alias, is a machine word or None, or a union
-// of only one of those.
+// Whether `type`, which isn't an alias or a viewpoint, is a machine word or
+// None, or a union of only one of those.
 static bool is_one_word_or_none(ast_t* type)
 {
   ast_t* word = type_one_word_or_none(type);
@@ -438,7 +445,7 @@ static bool is_one_word_or_none(ast_t* type)
   return (word != NULL) || is_word_or_none(type);
 }
 
-// Compare two types that aren't aliases.
+// Compare two types that aren't aliases or viewpoints.
 static same_t same_unfolded(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
@@ -552,8 +559,8 @@ static same_t same_type(type_identities_t* ids, ast_t* a, ast_t* b,
   pairs_put(&ids->pairs, pair);
   ids->assumed = pair;
 
-  ast_t* a_type = (ast_id(a) == TK_TYPEALIASREF) ? unfold(a) : a;
-  ast_t* b_type = (ast_id(b) == TK_TYPEALIASREF) ? unfold(b) : b;
+  ast_t* a_type = is_reference(a) ? unfold(a) : a;
+  ast_t* b_type = is_reference(b) ? unfold(b) : b;
   same_t same = same_unfolded(ids, a_type, b_type, opt);
 
   if(a_type != a)

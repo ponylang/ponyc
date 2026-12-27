@@ -788,10 +788,11 @@ static bool type_has_unreified_view_scan(ast_t* type, view_scan_t* scan,
     }
 
     case TK_ARROW:
-      if(in_typearg)
+      if(in_typearg && !viewpoint_left_is_known(type))
         return true;
 
-      return type_has_unreified_view_scan(ast_childidx(type, 1), scan, false);
+      return type_has_unreified_view_scan(ast_childidx(type, 1), scan,
+        in_typearg);
 
     case TK_TYPEPARAMREF:
     {

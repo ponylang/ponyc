@@ -488,22 +488,19 @@ static ast_t* bare_method(pass_opt_t* opt, ast_t* from, ast_t* type)
 // that fits its constraint.
 static bool same_representation(ast_t* a, ast_t* b)
 {
-  if(ast_id(b) == TK_TYPEALIASREF)
+  ast_t* opened = viewpoint_or_alias_open(a, NULL);
+  ast_t* other = b;
+
+  if(opened == NULL)
   {
-    ast_t* swap = a;
-    a = b;
-    b = swap;
+    opened = viewpoint_or_alias_open(b, NULL);
+    other = a;
   }
 
-  if(ast_id(a) == TK_TYPEALIASREF)
+  if(opened != NULL)
   {
-    ast_t* unfolded = typealias_unfold(a);
-
-    if(unfolded == NULL)
-      return false;
-
-    bool same = same_representation(unfolded, b);
-    ast_free_unattached(unfolded);
+    bool same = same_representation(opened, other);
+    ast_free_unattached(opened);
     return same;
   }
 

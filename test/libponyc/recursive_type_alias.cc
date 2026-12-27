@@ -2046,3 +2046,549 @@ TEST_F(RecursiveTypeAliasTest, InheritedGuardsWithDifferentRecursiveAliases)
       "local unguarded method and specialization required", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfIsTheSameTypeAsItsBody)
+{
+  // Declared before and after its use.
+  const std::string alias = "type S is (Array[Array[box->S]] | String)\n";
+  const std::string rest =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: S): (Array[Array[box->S]] | String) => a\n"
+    "  fun g(a: (Array[Array[box->S]] | String)): S => a\n"
+    "  fun h(a: Array[Array[(Array[Array[box->S]] box | String)]]): S => a\n";
+
+  const std::string sources[] = {alias + rest, rest + alias};
+
+  for(const std::string& src : sources)
+  {
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfIsNotDropped)
+{
+  // The innermost type is S where it has to be box->S.
+  const char* src =
+    "type S is (None | Array[Array[box->S]])\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: Array[Array[(None | Array[Array[S]] box)]]): S =>\n"
+    "    a\n"
+    "  fun g(a: S): (None | Array[Array[(None | Array[Array[S]] box)]]) =>\n"
+    "    a\n";
+
+  const char* errs[] =
+    {"function body isn't the result type",
+      "function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInMatchPattern)
+{
+  TEST_COMPILE(
+    "type S is (Array[Array[box->S]] | String)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    f(\"\")\n"
+    "    try g(Array[box->S])? end\n"
+    "  fun f(a: S): U8 =>\n"
+    "    match \\exhaustive\\ a\n"
+    "    | let x: Array[Array[box->S]] => 1\n"
+    "    | let s: String => 2\n"
+    "    end\n"
+    "  fun g(a: Array[box->S]): U8 ? =>\n"
+    "    match \\exhaustive\\ a(0)?\n"
+    "    | let x: Array[Array[box->S]] box => 1\n"
+    "    | let s: String => 2\n"
+    "    end");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfAsATypeArgument)
+{
+  // A type argument that has the viewpoint is the type of a field, a result and
+  // an array element.
+  TEST_COMPILE(
+    "type S is (W[val->S] | None)\n"
+    "class W[X: Any #any]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = consume x'\n"
+    "  fun get(): this->X => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let w = W[val->S](None)\n"
+    "    let r: val->S = w.get()\n"
+    "    let v: val->S = w.x\n"
+    "    let s: Array[val->S] = [None; r; v]\n"
+    "    for e in s.values() do\n"
+    "      let t: val->S = e\n"
+    "    end");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInInheritedGuards)
+{
+  // The guards write one type in two ways. With S in place of `box->S`, they
+  // are two types.
+  const std::string before =
+    "type S is (None | Array[box->S])\n"
+    "class W[X: Any #any]\n"
+    "trait T1\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: W[box->S] val\n"
+    "trait T2\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: W[(None | Array[";
+  const std::string after =
+    "] box)] val\n"
+    "trait T3 is (T1 & T2)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  DO(test_compile((before + "box->S" + after).c_str(), "expr"));
+
+  TearDown();
+  SetUp();
+  const char* errs[] =
+    {"provided types have different iftype specializations of method 'f', "
+      "local unguarded method and specialization required", NULL};
+  DO(test_expected_errors((before + "S" + after).c_str(), "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInInferredTypeArguments)
+{
+  // The arguments have one type, written in two ways. In the last function, a
+  // member of a union is a viewpoint that leads back to the same union.
+  TEST_COMPILE(
+    "type S is (None | Array[box->S])\n"
+    "type M is (String | W[(box->M | C)] box)\n"
+    "class C\n"
+    "class W[X: Any #any]\n"
+    "primitive H\n"
+    "  fun two[A: Any #any](x: A, y: A): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: W[box->S], b: W[(Array[box->S] box | None)]) =>\n"
+    "    H.two(a, b)\n"
+    "  fun g(a: W[(box->S | String)],\n"
+    "    b: W[(None | Array[box->S] box | String)])\n"
+    "  =>\n"
+    "    H.two(b, a)\n"
+    "  fun h(a: W[box->(W[(C | box->M)] box | String)],\n"
+    "    b: W[(String | W[(box->M | C)] box)])\n"
+    "  =>\n"
+    "    H.two(a, b)");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfThroughGenericAlias)
+{
+  // L puts its type argument into the type arguments of Array.
+  TEST_COMPILE(
+    "type L[X: Any #any] is Array[X]\n"
+    "type S is (U8 | L[box->S])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[box->S] = [U8(1)]\n"
+    "    let b: Array[box->S] = Array[box->S]\n"
+    "    b.push(a)\n"
+    "  fun f(a: box->S): (U8 | L[box->S] box) => a");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOfTypeParameterOnRecursiveAlias)
+{
+  // `A->U8` has no upper bound for a tag A, so it is the same type only as the
+  // same tree. In g and h, that's so once the viewpoints are opened.
+  TEST_COMPILE(
+    "type S is (U8 | Array[S])\n"
+    "class C[A: Any #any]\n"
+    "  fun f() =>\n"
+    "    let b: Array[A->S] = Array[A->S]\n"
+    "  fun g(a: Array[A->S] ref): Array[A->(U8 | Array[S])] ref => a\n"
+    "  fun h(a: Array[A->(U8 | Array[S])] ref): Array[A->S] ref => a\n"
+    "actor Main\n"
+    "  new create(env: Env) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOfTupleWithRecursiveAlias)
+{
+  // T is a recursive alias of a tuple, so `box->T` stays as written. A
+  // viewpoint of a tuple that is written out applies to each element.
+  TEST_COMPILE(
+    "type S is (U8 | Array[box->T])\n"
+    "type T is (S, U8)\n"
+    "class W[X: Any #any]\n"
+    "class V[X: Any #any]\n"
+    "  fun ref f(w: (W[box->(S, X)] | None)): U8 =>\n"
+    "    match w\n"
+    "    | let x: W[((U8 | Array[box->T] box), U16)] => 1\n"
+    "    else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Array[box->T]\n"
+    "    a.push((a, 1))\n"
+    "    g(W[box->T])\n"
+    "    h(W[box->T])\n"
+    "    V[U16].f(None)\n"
+    "  fun f(a: Array[box->(S, S)], b: Array[(None | val->(S, U8))]) => None\n"
+    "  fun g[A: Any #any](w: W[(A, U8)]) => None\n"
+    "  fun h(w: W[(box->S, U8)]) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInPatternThatNeverMatches)
+{
+  const char* src =
+    "type S is (U8 | Array[box->S])\n"
+    "class W[X: Any #any]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: S) =>\n"
+    "    match a\n"
+    "    | let x: Array[S] => None\n"
+    "    end\n"
+    "  fun g(a: (W[box->S] | None)) =>\n"
+    "    match a\n"
+    "    | let x: W[S] => None\n"
+    "    end\n";
+
+  const char* errs[] =
+    {"this pattern can never match", "this pattern can never match", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfAfterViewpointOfTypeParameter)
+{
+  // `A->S` is `A->box->S` in the type arguments of the union that it gives.
+  TEST_COMPILE(
+    "type S is (U8 | Array[box->S])\n"
+    "type G[T: Any #any] is (U8 | Array[T->G[T]])\n"
+    "class C[A: Any #any]\n"
+    "  fun f(a: Array[A->S]): Array[A->(U8 | Array[box->S])] => a\n"
+    "  fun g(p: G[A]): (U8 | Array[A->G[A]]) => p\n"
+    "  fun h(p: Array[A->G[A]] ref): Array[(A->U8 | A->Array[A->G[A]])] => p\n"
+    "  fun i(p: Array[A->G[A]] ref): Array[A->(U8 | Array[A->G[A]])] => p\n"
+    "actor Main\n"
+    "  new create(env: Env) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointsOnAliasesThatNameEachOtherInTuples)
+{
+  // Each alias names all three through a viewpoint, so expanding every
+  // viewpoint as far as it goes triples the number of types at each level.
+  TEST_COMPILE(
+    "type S0 is (U8 | Array[(box->S0, box->S1, box->S2)])\n"
+    "type S1 is (U8 | Array[(box->S1, box->S2, box->S0)])\n"
+    "type S2 is (U8 | Array[(box->S2, box->S0, box->S1)])\n"
+    "class W[X: Any #any]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: W[box->S0] = W[box->S1]\n"
+    "    let b: W[S0] = W[S1]\n"
+    "    let o: Any ref = a\n"
+    "    match o | let x: W[S1] => None end");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInMethodsOfTwoTraits)
+{
+  const char* src =
+    "type S is (U8 | Array[box->S])\n"
+    "class W[X: Any #any]\n"
+    "trait A\n"
+    "  fun f(x: W[box->S]): U8 => 1\n"
+    "trait B\n"
+    "  fun f(x: W[(U8 | Array[box->S] box)]): U8\n"
+    "class C is (A & B)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] =
+    {"clashing definitions for method 'f' provided, local disambiguation "
+    "required", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInDefaultTypeArgument)
+{
+  // The default type argument of Df is filled in before the names in M are
+  // resolved if M comes later.
+  const std::string use =
+    "class C\n"
+    "  fun f(a: Df[box->M]): Df[box->M, W[box->M]] => a\n"
+    "class W[X: Any #any]\n"
+    "class Df[X: Any #any, Y: Any #any = W[X]]\n";
+  const std::string alias =
+    "type M is (String iso | Array[box->M] ref)\n";
+  const std::string main =
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE((use + alias + main).c_str());
+  TearDown();
+  SetUp();
+  TEST_COMPILE((alias + use + main).c_str());
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInUnionOrTupleTypeArgument)
+{
+  // An element or a field is stored and traced by what each member is.
+  TEST_COMPILE(
+    "type S is (U8 | Array[box->S])\n"
+    "class W[X: Any #any]\n"
+    "class F[X: Any #any]\n"
+    "  var x: X\n"
+    "  new create(x': X) => x = consume x'\n"
+    "  fun ref f(y: X): Array[(X | None)] => [consume y; None]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Array[(box->S | None)]\n"
+    "    a.push(None)\n"
+    "    let b = Array[(String, (val->S | None))]\n"
+    "    b.push((\"\", None))\n"
+    "    let c = W[((box->S | None), U8)]\n"
+    "    let d = F[box->S](U8(1))\n"
+    "    d.f(U8(2))\n"
+    "    let e: Iterator[(box->S | None)] = [None; U8(1)].values()");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnTupleAsArrayElement)
+{
+  // The literal needs the members of the tuple.
+  TEST_COMPILE(
+    "type S is (U8 | Array[T])\n"
+    "type T is (box->S, U8)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[(box->S, U8)] = [(1, 2)]\n"
+    "    let b: Array[box->(box->S, U8)] = [([(1, 3)], 2)]");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnTupleIsInferred)
+{
+  // W's type argument is the same viewpoint in the argument and the parameter.
+  TEST_COMPILE(
+    "type S is (U8 | Array[S])\n"
+    "class W[X: Any #any]\n"
+    "class C\n"
+    "  fun f(w: W[(U16, box->(S, U16))]) => g(w)\n"
+    "  fun g[A: Any #any](w: W[(U16, (A, U16))] box) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnTupleIsNotAnFFIResult)
+{
+  const char* src =
+    "use @foo[box->T]()\n"
+    "type S is (U8 | Array[box->T])\n"
+    "type T is (S, U8)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = @foo()";
+
+  const char* errs[] = {"an FFI function cannot return a tuple", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnUnionAsArrayElement)
+{
+  // The interface isn't generic, so nothing fills in the Iterator's type
+  // argument.
+  TEST_COMPILE(
+    "type S is (U8 | Array[box->S])\n"
+    "interface I\n"
+    "  fun values(): Iterator[box->(S, U8)]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[box->(S | String)] = [1; \"\"]\n"
+    "    let b: Iterator[box->(S | String)] = [1].values()\n"
+    "    let c: I = [(U8(1), 1)]");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnUnionOfTwoArrayElements)
+{
+  const char* src =
+    "type S is (U8 | Array[S])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[box->(S | String)] | Array[(U8, U8)]) = [1]";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnUnionAfterRedundantMember)
+{
+  // Dropping a redundant member compares `C box` with the viewpoint.
+  TEST_COMPILE(
+    "type S is (U8 | Array[S])\n"
+    "class W[X: Any #any]\n"
+    "class C\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: W[(C box | box->(S | C))] = W[box->(S | C)]");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnGenericAliasInInferredParameter)
+{
+  TEST_COMPILE(
+    "class P[X: Any #any, Y: Any #any]\n"
+    "type N[X: Any #any] is P[X, (None | N[X])]\n"
+    "primitive H\n"
+    "  fun f[A: Any val](w: Array[box->N[A]]) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    H.f(Array[box->N[U16]])");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnStructInNullablePointer)
+{
+  TEST_COMPILE(
+    "struct St[X: Any #any]\n"
+    "  var x: USize = 0\n"
+    "type R is St[(None | Array[box->R])]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Array[NullablePointer[box->R]]\n"
+    "    a.push(NullablePointer[box->R].none())\n"
+    "    let b =\n"
+    "      recover val\n"
+    "        let s = recover val St[(None | Array[box->R])] end\n"
+    "        NullablePointer[val->R](s)\n"
+    "      end\n"
+    "    f(b)\n"
+    "  be f(x: NullablePointer[val->R] val) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnStructIsNotATypeArgument)
+{
+  const char* src =
+    "struct St[X: Any #any]\n"
+    "type R is St[(None | Array[box->R])]\n"
+    "class W[X: Any #any]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = W[box->R]";
+
+  const char* errs[] = {"a struct cannot be used as a type argument", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnGenericAliasNeverMatches)
+{
+  const char* src =
+    "type N[X: Any #any] is Array[(X | box->N[X])]\n"
+    "class W[X: Any #any]\n"
+    "class V[X: Any #any]\n"
+    "  fun ref f(w: (W[box->N[X]] | None)): U8 =>\n"
+    "    match w\n"
+    "    | let x: W[Array[(X | box->N[X])]] => 1\n"
+    "    else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnGenericAliasInGuardThatNeverHolds)
+{
+  // W's type arguments in the guard and in K are different classes, so K gets
+  // the body without a guard.
+  const std::string start =
+    "type N[X: Any #any] is Array[(X | box->N[X])]\n"
+    "class O[X: Any #any]\n"
+    "class W[X: Any #any]\n"
+    "trait T[X: Any #any, Y: Any #any]\n"
+    "  fun d(): U8 => 1\n";
+  const std::string end =
+    "actor Main\n"
+    "  new create(env: Env) => K[U8].d()";
+
+  TEST_COMPILE((start +
+    "  fun d(): U8 iftype X <: W[O[Y] box]\n"
+    "class K[Y: Any #any] is T[W[box->N[Y]], Y]\n" + end).c_str());
+  TearDown();
+  SetUp();
+  TEST_COMPILE((start +
+    "  fun d(): U8 iftype X <: W[box->N[Y]]\n"
+    "class K[Y: Any #any] is T[W[O[Y] box], Y]\n" + end).c_str());
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOfViewpointAsArrayElement)
+{
+  TEST_COMPILE(
+    "type S is (None | Array[box->val->S])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[box->val->S] = [None]\n"
+    "    let b: Iterator[box->val->S] = [None].values()");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnConstructableMembersInDeadBranch)
+{
+  // The branch never runs, so S can be a union there. Each member still has to
+  // be a class that can be constructed.
+  TEST_COMPILE(
+    "interface I\n"
+    "  new ref create()\n"
+    "class K[X: Any #any]\n"
+    "  new ref create() => None\n"
+    "class L\n"
+    "  new ref create() => None\n"
+    "type S[X: Any #any] is (K[(X | Array[ref->S[X]])] | L)\n"
+    "class W[X: I ref]\n"
+    "class C\n"
+    "class B[A: C box]\n"
+    "  fun f() =>\n"
+    "    iftype A <: C tag then\n"
+    "      let x: (W[ref->S[A]] | None) = None\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInUniqueCapture)
+{
+  // Capturing an iso needs a check that no other type in the operand matches.
+  // `box->` is the same in every instantiation, so the check can be sure.
+  TEST_COMPILE(
+    "type S is (U8 | Array[box->S])\n"
+    "class W[X: Any #any]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: (W[box->S] iso | W[U16])): U8 =>\n"
+    "    match consume a\n"
+    "    | let x: W[box->S] iso => 1\n"
+    "    | let y: W[U16] => 2\n"
+    "    end\n"
+    "  fun g(a: (W[S] iso | W[U16])): U8 =>\n"
+    "    match consume a\n"
+    "    | let x: W[S] iso => 1\n"
+    "    | let y: W[U16] => 2\n"
+    "    end\n"
+    "  fun h(a: Any iso): U8 =>\n"
+    "    match consume a\n"
+    "    | let x: W[box->S] iso if i(x) => 1\n"
+    "    | let y: W[U16] iso => 2\n"
+    "    else 3 end\n"
+    "  fun i(x: W[box->S] tag): Bool => false");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInBareLambdaBranches)
+{
+  // The branches have one type only if the parameters are stored the same way.
+  TEST_COMPILE(
+    "type S is (U8 | Array[S])\n"
+    "class W[X: Any #any]\n"
+    "actor Main\n"
+    "  new create(env: Env) => g(true)\n"
+    "  fun g(c: Bool) =>\n"
+    "    let f =\n"
+    "      if c then\n"
+    "        @{(x: W[box->S]): U8 => 1}\n"
+    "      else\n"
+    "        @{(x: W[(U8 | Array[S] box)]): U8 => 2}\n"
+    "      end\n"
+    "    f(W[box->S])");
+}

@@ -14,6 +14,7 @@
 #include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../type/typeparam.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -158,7 +159,9 @@ static ast_t* detect_values_element_type(pass_opt_t* opt, ast_t* ast,
 
   // Strip `this->` viewpoint arrows, including any that were distributed
   // into a union/intersection/tuple when a type alias was expanded.
-  return strip_this_arrow(opt, elem_type);
+  elem_type = strip_this_arrow(opt, elem_type);
+  ast_t* opened = viewpoint_open_members(elem_type, opt);
+  return (opened != NULL) ? opened : elem_type;
 }
 
 static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
@@ -173,7 +176,9 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
       // If it's an actual Array type, note it as a possibility and move on.
       if(stringtab(opt->strtab, "Array") == ast_name(name))
       {
-        *list = astlist_push(*list, ast_child(typeargs));
+        ast_t* arg = ast_child(typeargs);
+        ast_t* opened = viewpoint_open_members(arg, opt);
+        *list = astlist_push(*list, (opened != NULL) ? opened : arg);
         return;
       }
 
@@ -262,7 +267,9 @@ static void find_possible_iterator_element_types(pass_opt_t* opt, ast_t* ast,
 
       if(stringtab(opt->strtab, "Iterator") == ast_name(name))
       {
-        *list = astlist_push(*list, ast_child(typeargs));
+        ast_t* arg = ast_child(typeargs);
+        ast_t* opened = viewpoint_open_members(arg, opt);
+        *list = astlist_push(*list, (opened != NULL) ? opened : arg);
       }
       return;
     }

@@ -3813,8 +3813,8 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       // side one, so do the same here.
       if((ast_id(right) == TK_UNIONTYPE) || (ast_id(right) == TK_ISECTTYPE))
       {
-        ast_t* viewed = viewpoint_rebuild_arrow(ast, left, right,
-          VIEWPOINT_REBUILD_KEEP, ctx->opt);
+        ast_t* viewed = viewpoint_reduce(ast, left, viewpoint_in_typeargs(ast),
+          ctx->opt);
 
         if(viewed == NULL)
         {

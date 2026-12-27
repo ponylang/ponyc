@@ -13,6 +13,7 @@
 #include "../type/matchtype.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/gc/embedflags.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/mem/pool.h"
@@ -883,14 +884,13 @@ static LLVMValueRef is_struct_desc(compile_t* c, LLVMValueRef desc,
   return result;
 }
 
+// What `type` stands for if it's an alias, or `type` with the viewpoints in it
+// opened (viewpoint_open_members). If that isn't `type` itself, `unfolded` is
+// also set to it, and the caller frees it.
 static ast_t* unfold_alias(ast_t* type, ast_t** unfolded)
 {
-  *unfolded = NULL;
-
-  if(ast_id(type) != TK_TYPEALIASREF)
-    return type;
-
-  *unfolded = typealias_unfold(type);
+  *unfolded = (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
+    viewpoint_open_members(type, NULL);
   return (*unfolded != NULL) ? *unfolded : type;
 }
 

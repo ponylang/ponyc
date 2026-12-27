@@ -2,6 +2,7 @@
 #include "reify.h"
 #include "subtype.h"
 #include "typealias.h"
+#include "viewpoint.h"
 #include "typeparam.h"
 #include "../pkg/package.h"
 #include "../pkg/program.h"
@@ -2245,10 +2246,10 @@ static ast_t* counted_canon(query_t* q, ast_t* t)
   return r;
 }
 
-// The unfold of an alias reference, in canonical form, made once for each
-// distinct reference in a query. Sets *index, when it isn't NULL, to the
-// unfold's position in the query's list. Counts the unfold's nodes and the
-// work of its canonical form once.
+// The unfold of an alias reference, or of a viewpoint that viewpoint_can_open
+// allows, in canonical form, made once for each distinct reference in a query.
+// Sets *index, when it isn't NULL, to the unfold's position in the query's
+// list. Counts the unfold's nodes and the work of its canonical form once.
 static ast_t* unfold(query_t* q, ast_t* ref, size_t* index)
 {
   const void* known;
@@ -2267,7 +2268,7 @@ static ast_t* unfold(query_t* q, ast_t* ref, size_t* index)
   {
     i = (size_t)(uintptr_t)known - 1;
   } else {
-    ast_t* body = typealias_unfold(ref);
+    ast_t* body = viewpoint_or_alias_open(ref, q->opt);
 
     if(body != NULL)
     {
@@ -2288,9 +2289,10 @@ static ast_t* unfold(query_t* q, ast_t* ref, size_t* index)
   return q->unfolds.trees[i];
 }
 
-// The type with aliases at its head unfolded and arrows replaced by their
-// right side. Capabilities don't matter here, so an arrow is the type on its
-// right. NULL if an unfold fails.
+// The type with the aliases at its head unfolded, or NULL if an unfold fails. A
+// viewpoint there that viewpoint_can_open allows is unfolded too, because it
+// can change the capabilities inside the type. The capability of the type
+// itself doesn't matter here, so any other arrow is the type on its right.
 static ast_t* norm(query_t* q, ast_t* t)
 {
   while(t != NULL)
@@ -2302,7 +2304,7 @@ static ast_t* norm(query_t* q, ast_t* t)
         break;
 
       case TK_ARROW:
-        t = ast_childidx(t, 1);
+        t = viewpoint_can_open(t) ? unfold(q, t, NULL) : ast_childidx(t, 1);
         break;
 
       default:
@@ -2359,6 +2361,11 @@ static bool open_walk_impl(query_t* q, ast_t* t, unfold_set_t* seen)
     case TK_TUPLETYPE:
       break;
 
+    case TK_ARROW:
+      if(!viewpoint_left_is_known(t) || !viewpoint_can_open(t))
+        return true;
+      // fallthrough
+
     case TK_TYPEALIASREF:
     {
       size_t index = 0;
@@ -2384,7 +2391,7 @@ static bool open_walk_impl(query_t* q, ast_t* t, unfold_set_t* seen)
     }
 
     default:
-      // A type parameter, an arrow and every other kind of type make t open.
+      // A type parameter and every other kind of type make t open.
       return true;
   }
 
@@ -2407,9 +2414,9 @@ static bool open_walk(query_t* q, ast_t* t, unfold_set_t* seen)
   return open;
 }
 
-// Whether t, with its aliases expanded, is made only of nominal types,
-// unions, intersections and tuples. subtype.c can then decide it alone: it
-// holds no type parameter, and no arrow, whose left side needs the method it
+// Whether t, with its aliases and viewpoints expanded, is made only of nominal
+// types, unions, intersections and tuples. subtype.c can then decide it alone:
+// it holds no type parameter, and no arrow whose left side needs the method it
 // belongs to.
 static bool closed(query_t* q, ast_t* t)
 {
@@ -6448,11 +6455,13 @@ static bool same_pair(rel_t rel, bool derived, frame_t* f, ast_t* a,
     type_same_tree(f->b, a);
 }
 
-// The type with the aliases at its head unfolded, or NULL if an unfold fails.
-// Unlike norm, this keeps an arrow, whose capability depends on its left side.
+// The type with the aliases at its head unfolded, and the viewpoints there that
+// viewpoint_can_open allows, or NULL if an unfold fails. Unlike norm, this
+// keeps every other arrow, whose capability depends on its left side.
 static ast_t* unfold_head(query_t* q, ast_t* t)
 {
-  while((t != NULL) && (ast_id(t) == TK_TYPEALIASREF))
+  while((t != NULL) && ((ast_id(t) == TK_TYPEALIASREF) ||
+    viewpoint_can_open(t)))
     t = unfold(q, t, NULL);
 
   return t;

@@ -1416,15 +1416,11 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
   if(param_type == NULL || arg_type == NULL)
     return;
 
-  ast_t* p_unfolded = NULL;
   ast_t* a_unfolded = NULL;
+  ast_t* p_unfolded = viewpoint_or_alias_open(param_type, opt);
 
-  if(ast_id(param_type) == TK_TYPEALIASREF)
-  {
-    p_unfolded = typealias_unfold(param_type);
-    if(p_unfolded != NULL)
-      param_type = p_unfolded;
-  }
+  if(p_unfolded != NULL)
+    param_type = p_unfolded;
 
   // The part of the parameter's type is a type parameter itself.
   if(ast_id(param_type) == TK_TYPEPARAMREF)
@@ -1442,12 +1438,10 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     goto cleanup;
   }
 
-  if(ast_id(arg_type) == TK_TYPEALIASREF)
-  {
-    a_unfolded = typealias_unfold(arg_type);
-    if(a_unfolded != NULL)
-      arg_type = a_unfolded;
-  }
+  a_unfolded = viewpoint_or_alias_open(arg_type, opt);
+
+  if(a_unfolded != NULL)
+    arg_type = a_unfolded;
 
   // Nominal: same def -> pairwise; different def -> provides walk.
   if(ast_id(param_type) == TK_NOMINAL && ast_id(arg_type) == TK_NOMINAL)
