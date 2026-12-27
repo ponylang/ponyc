@@ -2670,3 +2670,71 @@ TEST_F(LiteralTest, IfBranchNumericLiteralErrors)
     "Multiple possible types for literal",
     "could not infer literal type, no valid types found");
 }
+
+
+// The last branch is a literal that also has a type for its other values. The
+// branches before it have other types and no literal.
+TEST_F(LiteralTest, LiteralBranchWithOtherValuesAfterOtherTypes)
+{
+  const char* bodies[] = {
+    // match
+    "    match n\n"
+    "    | 1 => a\n"
+    "    | 2 => \"s\"\n"
+    "    | 3 => if c then None else 0 end\n"
+    "    else a\n"
+    "    end\n",
+
+    // while
+    "    while c do\n"
+    "      if c then break a end\n"
+    "      \"s\"\n"
+    "    else\n"
+    "      if c then None else 0 end\n"
+    "    end\n",
+
+    // repeat
+    "    repeat\n"
+    "      if c then break a end\n"
+    "      if c then continue end\n"
+    "      \"s\"\n"
+    "    until c else\n"
+    "      if c then None else 0 end\n"
+    "    end\n",
+
+    // iftype
+    "    iftype A <: U8 then a\n"
+    "    else\n"
+    "      if c then \"s\" else 0 end\n"
+    "    end\n",
+
+    // if
+    "    if c then a\n"
+    "    elseif n == 1 then \"s\"\n"
+    "    else\n"
+    "      if c then None else 0 end\n"
+    "    end\n",
+
+    // try
+    "    try\n"
+    "      if c then error end\n"
+    "      if c then a else \"s\" end\n"
+    "    else\n"
+    "      if c then None else 0 end\n"
+    "    end\n"};
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src =
+      "primitive P\n"
+      "  fun f[A: Any val](a: U8, n: U32, c: Bool): (U8 | String | None) =>\n";
+    src += body;
+    src += "actor Main\n"
+      "  new create(env: Env) => P.f[U8](1, 2, true)\n";
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
