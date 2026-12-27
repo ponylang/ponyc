@@ -15,6 +15,14 @@ The suite runs with the full-program runner, the same way as
 ctest --preset debug -R inherit-programs
 ```
 
+## Adding new tests
+
+See [Where to put a new test](../README.md#where-to-put-a-new-test) before
+adding a directory here. Put new compile-error and compile-only inheritance
+tests in `test/libponyc/` (such as `provided_method.cc`, `inherited_literal.cc`,
+`default_args.cc`, or `default_literal.cc`), and add new runnable cases to an
+existing program instead of creating one directory per case.
+
 ## Expected files
 
 Each program has an `expected-stdout.txt` or an `expected-compile-errors.txt`,

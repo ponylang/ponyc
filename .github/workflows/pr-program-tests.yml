@@ -1,0 +1,49 @@
+name: Program Test Hygiene
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - 'test/full-program-tests/**'
+      - 'test/frontend-programs/**'
+      - 'test/inherit-programs/**'
+      - '.ci-scripts/check_program_tests.py'
+      - '.github/workflows/pr-program-tests.yml'
+
+concurrency:
+  group: pr-program-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-program-tests:
+    name: Check new program test placement
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 2
+      - name: Check new program test placement
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ALLOW_MANY: ${{ contains(github.event.pull_request.labels.*.name, 'allow-many-program-tests') }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse --verify --quiet HEAD^2 || true)" = "$HEAD_SHA" ]; then
+            BASE_REF="HEAD^1"
+          else
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --no-tags --filter=blob:none --unshallow origin
+            fi
+            git fetch --no-tags --filter=blob:none origin "$BASE_SHA"
+            BASE_REF="$BASE_SHA"
+          fi
+          ARGS=(--base "$BASE_REF")
+          if [ "$ALLOW_MANY" = "true" ]; then
+            ARGS+=(--allow-many)
+          fi
+          python3 .ci-scripts/check_program_tests.py "${ARGS[@]}"

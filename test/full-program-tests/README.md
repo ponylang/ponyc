@@ -10,8 +10,30 @@ The runner finds tests by scanning this directory, so a new test needs no
 registration. It runs each program with that program's own directory as the
 working directory.
 
-A program whose result only the compiler front end decides goes in
-`test/frontend-programs` instead. Its README says which programs those are.
+Compile-error tests and compile-only checks belong in `test/libponyc/` by
+default unless they depend on C code, `ifdef`, `Platform`, or a conditional
+`use`. Runnable programs whose result only the compiler front end decides go in
+`test/frontend-programs` instead. See
+[Where to put a new test](../README.md#where-to-put-a-new-test) and
+`test/frontend-programs/README.md`.
+
+## When to add a new directory
+
+The runner runs a separate `ponyc` build for each directory, and links and
+executes a separate binary for each runnable directory. Before creating a new
+directory:
+
+- Add a case to an existing program for the same area when the new case does not need
+  process, linker, or whole-program reachability isolation. Follow
+  `call-union-any-method-of-intersection` for stdout cases and
+  `codegen-trace-gc-object-beside-bare-lambda-in-union-stored-in-place` for
+  `_final` bitmask cases, using distinct nominal traits or classes per case.
+- For multiple abort, exit-code, or runtime-flag cases, use one self-spawning
+  program modeled on `array-length-too-large` (or test option parsing in
+  `test/libponyrt/`).
+- Do not add a target-independent `expected-compile-errors.txt` directory here
+  or a runnable directory whose `Main.create` is only `None`; put those in
+  `test/libponyc/`.
 
 ## What a test directory can hold
 
