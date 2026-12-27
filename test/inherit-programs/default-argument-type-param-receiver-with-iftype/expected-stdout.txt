@@ -1,4 +1,0 @@
-C plain:     Hi default
-C narrowed:  Hi default
-G plain:     Hi default
-G narrowed:  Hi default

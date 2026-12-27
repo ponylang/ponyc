@@ -1,0 +1,26 @@
+name-binding-body-from-other-trait-uses-its-package-alias: ua.Thing 3
+name-binding-body-from-other-trait-uses-its-package-alias: ub.Thing (wrong)
+name-binding-inherited-default-alias-not-shadowed-by-class-field: ua.Thing
+name-binding-inherited-default-generic-type-through-lib-alias: collections 999
+name-binding-inherited-default-ignores-class-type-parameter: helper
+name-binding-inherited-default-uses-lib-alias-over-main-alias: ua.Thing
+name-binding-inherited-default-uses-lib-alias-over-main-alias: ub.Thing (wrong)
+name-binding-inherited-default-uses-lib-type-over-main-type: lib.Helper
+name-binding-lambda-in-default-uses-trait-parameter-not-class-one: In=String
+name-binding-lambda-in-inherited-default-uses-lib-type: lib.Helper
+name-binding-lambda-in-nested-trait-literal-uses-alias-one-file: n1
+name-binding-lambda-in-nested-trait-literal-uses-alias-two-files: n1
+name-binding-lambda-local-same-name-as-inheritor-package-alias: 30
+name-binding-lambda-local-same-name-as-middle-package-alias: 3 0
+name-binding-lambda-matches-trait-package-type-alias: u8
+name-binding-lambda-matches-trait-package-type-alias: u8
+name-binding-lambda-matches-trait-package-type-alias-same-package: u8
+name-binding-lambda-parameter-type-in-inherited-default: lib.Helper
+name-binding-lib-and-main-use-same-alias-name: ua.Thing
+name-binding-lib-and-main-use-same-alias-name: ua.Thing
+name-binding-main-alias-names-collections-package: true
+name-binding-method-type-parameter-in-literal-no-name-clash: 7
+name-binding-method-type-parameter-not-replaced-by-same-named-type: 7
+name-binding-method-type-parameter-same-named-type-captured-string: 7
+name-binding-partial-constructor-in-default-through-middle-package: lib.Helper
+name-binding-trait-type-parameter-in-lambda-in-inherited-default: size 5
