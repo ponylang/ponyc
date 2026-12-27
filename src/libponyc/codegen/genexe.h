@@ -14,6 +14,13 @@ bool genexe(compile_t* c, ast_t* program);
  */
 void gen_export_wrappers(compile_t* c, ast_t* program);
 
+/** Generate the C thunk for each reachable \by_value\ FFI declaration.
+ * Returns false after reporting errors if any declaration is invalid,
+ * conflicts with another declaration of the same function, or fails to
+ * compile or link.
+ */
+bool gen_by_value_thunks(compile_t* c);
+
 /** The target ponyc's own runtime is built for, as the build recorded it, or
  * NULL when the build records none.
  */

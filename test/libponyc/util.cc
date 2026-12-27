@@ -914,37 +914,41 @@ void PassTest::build_module(const char* pass, const char* src,
   last_pass = opt.limit;
 
   if(expected_errors != NULL)
-  {
-    const char* expected_error = *expected_errors;
-    size_t expected_count = 0;
-    while(expected_error != NULL)
-    {
-      expected_count++;
-      expected_error = expected_errors[expected_count];
-    }
-
-    ASSERT_EQ(expected_count, stored_errors(opt.check.errors));
-
-    errormsg_t* e = errors_get_first(opt.check.errors);
-    for(size_t i = 0; i < expected_count; i++)
-    {
-      expected_error = expected_errors[i];
-
-      if((e == NULL) || (expected_error == NULL))
-        break;
-
-      EXPECT_TRUE(strstr(e->msg, expected_error) != NULL)
-        << "Actual error: " << e->msg
-        << "\nExpected error: " << expected_error;
-      e = e->next;
-    }
-  }
+    DO(check_expected_errors(expected_errors));
 
   if(check_good)
   {
     errors_print(opt.check.errors);
 
     ASSERT_NE((void*)NULL, program);
+  }
+}
+
+
+void PassTest::check_expected_errors(const char** expected_errors)
+{
+  const char* expected_error = *expected_errors;
+  size_t expected_count = 0;
+  while(expected_error != NULL)
+  {
+    expected_count++;
+    expected_error = expected_errors[expected_count];
+  }
+
+  ASSERT_EQ(expected_count, stored_errors(opt.check.errors));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  for(size_t i = 0; i < expected_count; i++)
+  {
+    expected_error = expected_errors[i];
+
+    if((e == NULL) || (expected_error == NULL))
+      break;
+
+    EXPECT_TRUE(strstr(e->msg, expected_error) != NULL)
+      << "Actual error: " << e->msg
+      << "\nExpected error: " << expected_error;
+    e = e->next;
   }
 }
 

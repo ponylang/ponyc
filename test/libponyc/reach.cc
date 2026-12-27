@@ -4622,3 +4622,25 @@ TEST_F(ReachTest, UnionsOfTuplesThatDifferInEphemeralityAreStoredInTwoWays)
     }
   }
 }
+
+TEST_F(ReachTest, FinalizerDoesNotMarkUninstantiatedTypeUsed)
+{
+  // Grow[U8] has a _final method, but nothing creates a Grow[U8], so undecided
+  // subtyping against Loop must not fail reachability (#8674).
+  const char* src =
+    "class Wrap[A]\n"
+    "class Grow[A]\n"
+    "  fun next(): Grow[Wrap[A]] => Grow[Wrap[A]]\n"
+    "  fun _final() => None\n"
+    "interface Loop\n"
+    "  fun next(): Loop\n"
+    "class Ring\n"
+    "  fun next(): Loop => Ring\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let unused = Array[Grow[U8]]\n"
+    "    let l: Loop = Ring\n"
+    "    l.next()\n";
+
+  TEST_COMPILE(src, "reach");
+}

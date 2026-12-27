@@ -2568,3 +2568,24 @@ TEST_F(ArrayTest, LiteralInferenceAgainstBuiltinInterfaces)
   set_builtin(nullptr);
   DO(test_compile(src, "verify"));
 }
+
+TEST_F(ArrayTest, UnionInReadSeqStripsThisArrow)
+{
+  // Regression for #4281: strip this-> from union members when inferring an
+  // array literal passed to ReadSeq[Union].
+  const char* src =
+    "type Foo is (Bar box | Baz box | Bool)\n"
+    "class Bar\n"
+    "  embed _items: Array[Foo] = _items.create()\n"
+    "  new create(items: ReadSeq[Foo]) =>\n"
+    "    for item in items.values() do\n"
+    "      _items.push(item)\n"
+    "    end\n"
+    "class Baz\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let bar = Bar([true; Bar([false])])\n";
+
+  set_builtin(nullptr);
+  DO(test_compile(src, "verify"));
+}

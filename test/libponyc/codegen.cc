@@ -11965,3 +11965,256 @@ TEST_F(CodegenTest, AsCastUnconstrainedTypeParamMixedUnionDeniedAtCodegen)
     ASSERT_TRUE(saw_reason);
   }
 }
+
+TEST_F(CodegenTest, TraceGenericHolderWithOwnTraceModes)
+{
+  const char* src =
+    "class X\n"
+    "class Box[A: Any #any*]\n"
+    "  let s: String = \"read\"\n"
+    "class Hold[A: Any #any*]\n"
+    "  let plain: (Box[A] val | Box[A!] tag)\n"
+    "  let tuple: ((U8, Box[A] val) | (U8, Box[A!] tag))\n"
+    "  let kept: (Box[A] val | Box[A!] val)\n"
+    "  new create(b: Box[A] val) =>\n"
+    "    plain = b\n"
+    "    tuple = (U8(1), b)\n"
+    "    kept = b\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold[X iso^](recover val Box[X iso^] end)\n"
+    "    Hold[X iso](recover val Box[X iso] end)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(CodegenTest, TraceIntersectionMemberOrderInFallback)
+{
+  std::string src = std::string(uncompared_types) +
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "trait T\n"
+    "trait U\n"
+    "trait V\n"
+    "class C is (T & LoopI)\n"
+    "  fun f(): LoopI => C\n"
+    "class D is V\n"
+    "class GrowBare[A] is (T & U)\n"
+    "  fun f(): GrowBare[W[A]] => GrowBare[W[A]]\n"
+    "class G[A]\n"
+    "  new create() => None\n"
+    "type A1 is ((T ref & LoopI ref) | V tag | U ref)\n"
+    "type A2 is ((LoopI ref & T ref) | V tag | U ref)\n"
+    "class Holder\n"
+    "  let a: A1\n"
+    "  let b: A2\n"
+    "  new create(a': A1, b': A2) =>\n"
+    "    a = a'\n"
+    "    b = b'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    take(recover iso Holder(C, C) end)\n"
+    "    take(recover iso Holder(D, D) end)\n"
+    "    take(recover iso Holder(GrowBare[P1], GrowBare[P1]) end)\n"
+    "    G[Two]\n"
+    "    G[Mid]\n"
+    "    G[Three]\n"
+    "  be take(x: Holder iso) => None\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_TRUE(compile->reach->any_typeargs_differ);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(CodegenTest, TraceUndecidedBareLambdaTupleUnions)
+{
+  const char* const cases[] = {
+    // Beside numbers and a struct-bearing tuple.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "type Two is @{(GrowTwo[U8]): None}\n"
+    "type Three is @{(GrowThree[U8]): None}\n"
+    "struct S\n"
+    "class C\n"
+    "actor Main\n"
+    "  var _numbers: ((Two, ((U8, U8) | None)) | None) = None\n"
+    "  var _struct: ((U8, (Two, (S, C))) | None) = None\n"
+    "  let _any: Array[((Two, Any ref) | (Three, Any tag) | None)] = "
+    "_any.create()\n"
+    "  new create(env: Env) =>\n"
+    "    C\n"
+    "    let numbers: ((U8, U8) | None) = (1, 2)\n",
+
+    // Beside recursive Any tuples (termination check).
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "type Two is @{(GrowTwo[U8]): None}\n"
+    "type Three is @{(GrowThree[U8]): None}\n"
+    "actor Main\n"
+    "  var _held:\n"
+    "    ( (Two, Any ref) | (Three, Any ref) | (Two, (Any val, U8))\n"
+    "    | (Two, (Any val, U16)) | (Two, (Any val, U32))\n"
+    "    | (Two, (Any val, U64)) | (Two, (Any val, I8))\n"
+    "    | (Two, (Any val, I16)) | (Two, (U8, Any val))\n"
+    "    | (Two, (U16, Any val)) | None ) = None\n"
+    "  new create(env: Env) =>\n"
+    "    let numbers: Any val = (U8(1), U8(1))\n"
+    "    let a: Any val = (numbers, U8(1))\n"
+    "    let b: Any val = (numbers, U16(1))\n"
+    "    let c: Any val = (numbers, U32(1))\n"
+    "    let d': Any val = (numbers, U64(1))\n"
+    "    let e: Any val = (numbers, I8(1))\n"
+    "    let f: Any val = (numbers, I16(1))\n",
+
+    // Beside a struct tuple (Any cannot hold a struct tuple).
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "type Two is @{(GrowTwo[U8]): None}\n"
+    "type Three is @{(GrowThree[U8]): None}\n"
+    "struct S\n"
+    "class C\n"
+    "actor Main\n"
+    "  var _held:\n"
+    "    ((Two, (Any tag | (S, C ref))) | (Three, ((S, C ref) | None))"
+    " | None) = None\n"
+    "  new create(env: Env) => C\n",
+
+    // Nested unions with 10 Pair arms and 8 Level wrappers (non-exponential).
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "type Pair[A] is\n"
+    "  ((@{(GrowTwo[A]): None}, A) | (@{(GrowThree[A]): None}, A) | None)\n"
+    "class C\n"
+    "type Two is @{(GrowTwo[U8]): None}\n"
+    "type Three is @{(GrowThree[U8]): None}\n"
+    "type Level0 is ((Two, C ref) | (Three, C ref) | None)\n"
+    "type Level1 is ((Two, Level0) | (Three, Level0) | None)\n"
+    "type Level2 is ((Two, Level1) | (Three, Level1) | None)\n"
+    "type Level3 is ((Two, Level2) | (Three, Level2) | None)\n"
+    "type Level4 is ((Two, Level3) | (Three, Level3) | None)\n"
+    "type Level5 is ((Two, Level4) | (Three, Level4) | None)\n"
+    "type Level6 is ((Two, Level5) | (Three, Level5) | None)\n"
+    "type Level7 is ((Two, Level6) | (Three, Level6) | None)\n"
+    "actor Main\n"
+    "  let _held:\n"
+    "    ( (String, Pair[U8], Pair[I8], Pair[U16], Pair[I16], Pair[U32],\n"
+    "       Pair[I32], Pair[U64], Pair[I64], Pair[U128], Pair[I128], C ref)\n"
+    "    | (String, Pair[U8], Pair[I8], Pair[U16], Pair[I16], Pair[U32],\n"
+    "       Pair[I32], Pair[U64], Pair[I64], Pair[U128], Pair[I128], C val)\n"
+    "    | None ) = None\n"
+    "  let _levels: Level7 = None\n"
+    "  new create(env: Env) => C\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+    ASSERT_TRUE(pony_specific_opt(compile));
+  }
+}
+
+TEST_F(CodegenTest, DefaultArgumentWithTraceModePerTypeArgument)
+{
+  const char* src =
+    "class X\n"
+    "class Box[A: Any #any*]\n"
+    "  let s: String = \"read\"\n"
+    "primitive Mk[A: Any #any*]\n"
+    "  fun apply(): (Box[A] val | Box[A!] tag) => recover val Box[A] end\n"
+    "actor Sink\n"
+    "  be take[A: Any #send](x: A) => None\n"
+    "trait T\n"
+    "  fun f(x: None = None)\n"
+    "class C[A: Any #any*] is T\n"
+    "  new create() => None\n"
+    "  fun f(x: None = Sink.create().take[(Box[A] val | Box[A!] tag)](\n"
+    "    Mk[A]())) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ts = [as T: C[X iso]; C[X iso^]]\n"
+    "    for t in ts.values() do t.f() end\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(CodegenTest, TypeAliasTupleTraceUnion)
+{
+  const char* src =
+    "type _Pair is (U64, U64)\n"
+    "type _Wrap is (_Pair | String)\n"
+    "actor Main\n"
+    "  var _direct: ((String, _Pair) | None) = None\n"
+    "  var _wrapped: ((String, _Wrap) | None) = None\n"
+    "  new create(env: Env) =>\n"
+    "    _direct = (\"hello\", (U64(1), U64(2)))\n"
+    "    _wrapped = (\"world\", (U64(3), U64(4)))\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(CodegenTest, TupleWithUnionElement)
+{
+  // Regression for #849.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => meaning_of_life()\n"
+    "  fun meaning_of_life(): (String, (String | U32)) =>\n"
+    "    let x = U32(1)\n"
+    "    (\"hi\", \"hi\")\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(CodegenTest, ExhaustiveMatchOnGenericUnionTypeParam)
+{
+  // Regression for #3447.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => Dealer.from[U8](0)\n"
+    "class Dealer\n"
+    "  new from[U: (U8 | Dealer val)](u: U val) =>\n"
+    "    match \\exhaustive\\ u\n"
+    "    | let u': U8 => None\n"
+    "    | let u': Dealer val => None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}
+
+TEST_F(CodegenTest, BareLambdaStoredInClassField)
+{
+  // Regression for #4479.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let cb: Callbacks = Callbacks\n"
+    "class Callbacks\n"
+    "  var cbi: @{(): None}\n"
+    "  new create() =>\n"
+    "    cbi = @{() => None}\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+}

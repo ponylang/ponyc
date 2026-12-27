@@ -1738,3 +1738,129 @@ TEST_F(CodegenFFITest, IftypeFixedParamBranches)
 
   TEST_COMPILE(src);
 }
+
+
+TEST_F(CodegenFFITest, ByValueAndPointerConflictRejected)
+{
+  add_module("handles",
+    "use @file_of[I64](h: Handle \\by_value\\)\n"
+    "struct Handle\n"
+    "  var file: I64 = 3\n"
+    "primitive FileOf\n"
+    "  fun apply(h: Handle): I64 => @file_of(h)\n");
+
+  const char* src =
+    "use \"handles\"\n"
+    "use @file_of[I64](h: Handle)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Handle = Handle\n"
+    "    FileOf(h)\n"
+    "    @file_of(h)\n";
+
+  const char* errs[] = {
+    "conflicting declarations for FFI function: only one of them has "
+    "\\by_value\\",
+    NULL
+  };
+  const char* frame0[] = {
+    "this call's declaration is here",
+    "the declaration with \\by_value\\ is here",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "ir", errs, frames));
+  DO(check_error_at(0, 7, 5));
+  DO(check_nth_info(0, 0, "this call's declaration is here", 2, 5));
+  DO(check_nth_info(0, 1, "the declaration with \\by_value\\ is here", 1, 5));
+}
+
+
+TEST_F(CodegenFFITest, ByValueCrossPackageConflictsRejected)
+{
+  add_module("geometry",
+    "use @count[F64](p: Point \\by_value\\, scale: F64)\n"
+    "use @count_with_result[Point \\by_value\\](x: F64)\n"
+    "use @size[F64](p: Point \\by_value\\, scale: F32)\n"
+    "use @passing[F64](p: Point \\by_value\\, q: Point)\n"
+    "use @result[Point](p: Point \\by_value\\)\n"
+    "use @result_size[F32](p: Point \\by_value\\)\n"
+    "struct Point\n"
+    "  var x: F64 = 1\n"
+    "  var y: F64 = 2\n"
+    "primitive Calls\n"
+    "  fun apply(p: Point) =>\n"
+    "    @count(p, 1)\n"
+    "    @count_with_result(1)\n"
+    "    @size(p, 1)\n"
+    "    @passing(p, p)\n"
+    "    @result(p)\n"
+    "    @result_size(p)\n");
+
+  const char* src =
+    "use \"geometry\"\n"
+    "use @count[F64](p: Point \\by_value\\)\n"
+    "use @count_with_result[None](p: Point \\by_value\\, x: F64)\n"
+    "use @size[F64](p: Point \\by_value\\, scale: F64)\n"
+    "use @passing[F64](p: Point \\by_value\\, q: Point \\by_value\\)\n"
+    "use @result[Point \\by_value\\](p: Point \\by_value\\)\n"
+    "use @result_size[F64](p: Point \\by_value\\)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: Point = Point\n"
+    "    @count(p)\n"
+    "    @count_with_result(p, 1)\n"
+    "    @size(p, 1)\n"
+    "    @passing(p, p)\n"
+    "    @result(p)\n"
+    "    @result_size(p)\n"
+    "    Calls(p)\n";
+
+  const char* errs[] = {
+    "conflicting calls for FFI function: return values have incompatible types",
+    "conflicting declarations for FFI function: only one of them has "
+    "\\by_value\\ here",
+    "conflicting declarations for FFI function: only one of them has "
+    "\\by_value\\ here",
+    "conflicting calls for FFI function: parameters have incompatible types",
+    "conflicting declarations for FFI function: declarations have an "
+    "incompatible number of parameters",
+    "conflicting declarations for FFI function: declarations have an "
+    "incompatible number of parameters",
+    NULL
+  };
+  const char* first_decl[] = {"first declaration is here", NULL};
+  const char** frames[] = {
+    first_decl, first_decl, first_decl, first_decl, first_decl, first_decl,
+    NULL
+  };
+  DO(test_expected_error_frames(src, "ir", errs, frames));
+  DO(check_error_info(0, 6, 5, "first declaration is here", 7, 5));
+  DO(check_error_info(1, 5, 13, "first declaration is here", 6, 5));
+  DO(check_error_info(2, 4, 40, "first declaration is here", 5, 5));
+  DO(check_error_info(3, 3, 5, "first declaration is here", 4, 5));
+  DO(check_error_info(4, 2, 5, "first declaration is here", 3, 5));
+  DO(check_error_info(5, 1, 5, "first declaration is here", 2, 5));
+}
+
+
+TEST_F(CodegenFFITest, ByValueResultOverrideRejected)
+{
+  const char* src =
+    "use @make[Point \\by_value\\]()\n"
+    "struct Point\n"
+    "  var x: F64 = 1\n"
+    "  var y: F64 = 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @make[None]()\n";
+
+  const char* errs[] = {
+    "conflicting calls for FFI function: return values have incompatible types",
+    NULL
+  };
+  const char* frame0[] = {"first declaration is here", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "ir", errs, frames));
+  DO(check_error_info(0, 7, 5, "first declaration is here", 1, 5));
+}
