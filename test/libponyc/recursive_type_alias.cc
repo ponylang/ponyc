@@ -1772,3 +1772,208 @@ TEST_F(RecursiveTypeAliasTest, StructInAUnionOfThreeInATypeArgument)
     {"S ref is a struct, so it can't be a member of a union type", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(RecursiveTypeAliasTest, TwoViewsOfATypeWithARecursiveAliasInAUnion)
+{
+  TEST_COMPILE(
+    "type L is (String iso | K[(None | L)])\n"
+    "type A is K[(None | L)]\n"
+    "class val K[T: Any #any]\n"
+    "class C\n"
+    "  fun f(a: (box->A | A)): A => a\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None");
+}
+
+TEST_F(RecursiveTypeAliasTest, UnionOfViewsFromADefaultTypeArgument)
+{
+  TEST_COMPILE(
+    "class C\n"
+    "  fun f(a: P[A]) => None\n"
+    "class val K[T: Any #any = (None | L)]\n"
+    "class P[X: Any #any, Y: Any #any = (box->X | X)]\n"
+    "type L is (String iso | K)\n"
+    "type A is K\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None");
+}
+
+TEST_F(RecursiveTypeAliasTest, EqualRecursiveAliasesInAUnion)
+{
+  // L and M name equal types, with the members in another order. So the two
+  // members of the union are equal, and only one of them stays.
+  TEST_COMPILE(
+    "type L is (String iso | K[(None | L)])\n"
+    "type M is (K[(M | None)] | String iso)\n"
+    "class val K[T: Any #any]\n"
+    "class C\n"
+    "  fun f(a: (box->K[(None | L)] | K[(None | M)])): K[(M | None)] => a\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None");
+  ASSERT_ID(TK_NOMINAL, type_of("a"));
+}
+
+TEST_F(RecursiveTypeAliasTest, DifferentRecursiveAliasesInAUnion)
+{
+  // K's method doesn't use T, so all of K's types are equivalent, and only the
+  // type arguments can keep two members apart. Those of L and M differ below
+  // the first level. Those of L and N don't differ.
+  const char* src =
+    "type L is (String iso | K[(None | L)])\n"
+    "type M is (String iso | K[(None | K[(U8 | M)])])\n"
+    "type N is (K[(N | None)] | String iso)\n"
+    "interface val K[T: Any #any]\n"
+    "  fun k(): U8\n"
+    "class C\n"
+    "  fun f(two: (box->K[(None | L)] | K[(None | M)]),\n"
+    "    one: (box->K[(None | L)] | K[(None | N)])) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_COMPILE(src);
+  ASSERT_ID(TK_UNIONTYPE, type_of("two"));
+  ASSERT_ID(TK_NOMINAL, type_of("one"));
+}
+
+TEST_F(RecursiveTypeAliasTest, EqualRecursiveIntersectionsInAUnion)
+{
+  TEST_COMPILE(
+    "interface I\n"
+    "interface G[T: Any #any]\n"
+    "type L is (I & G[((L & I) | None)])\n"
+    "type M is (G[(None | (I & M))] & I)\n"
+    "class val K[T: Any #any]\n"
+    "class C\n"
+    "  fun f(a: (box->K[(I & L)] | K[(I & M)])): K[(M & I)] => a\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None");
+  ASSERT_ID(TK_NOMINAL, type_of("a"));
+}
+
+TEST_F(RecursiveTypeAliasTest, EqualRecursiveAliasesOfLambdaTypesInAUnion)
+{
+  // The recursion goes through the signature of a lambda type. The generic
+  // lambda types name their own type parameters.
+  TEST_COMPILE(
+    "type L is (None | {[X: Any #any]((L | U8), X)} val)\n"
+    "type M is ({[X: Any #any]((U8 | M), X)} val | None)\n"
+    "interface val K[T: Any #any]\n"
+    "  fun k(): U8\n"
+    "class C\n"
+    "  fun f(a: (box->K[(None | L)] | K[(None | M)])) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None");
+  ASSERT_ID(TK_NOMINAL, type_of("a"));
+}
+
+TEST_F(RecursiveTypeAliasTest, LargeUnionsWithAnAliasInEachMember)
+{
+  // A isn't recursive, so opening it in each member costs nothing extra, and
+  // the comparison stays below the limit for its work.
+  std::string forward;
+  std::string backward;
+  std::string src = "type A is (U8 | String)\n";
+
+  for(int i = 0; i < 60; i++)
+  {
+    std::string p = "P" + std::to_string(i);
+    std::string member = "K[(A | (U16, U16, " + p + "))]";
+    std::string sep = (i > 0) ? " | " : "";
+    src += "primitive " + p + "\n";
+    forward = forward + sep + member;
+    backward = member + sep + backward;
+  }
+
+  src +=
+    "class val K[T: Any #any]\n"
+    "class val W[T: Any #any]\n"
+    "primitive G\n"
+    "  fun g[T: Any val](x: T, y: T): T => x\n"
+    "class C\n"
+    "  fun f(a: W[(" + forward + ")], b: W[(" + backward + ")]) =>\n"
+    "    G.g(a, b)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(RecursiveTypeAliasTest, InheritedGuardWithARecursiveAlias)
+{
+  // Both traits inherit the same specialization, so C gets it once.
+  const char* guards[] =
+    {"Array[(None | J)] val", "(None | J)", "J", "W[J]", "G[(N & I)]"};
+
+  for(const char* g : guards)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(g);
+
+    std::string src =
+      "interface val I\n"
+      "interface val G[X: Any #any]\n"
+      "type J is (String | Array[(None | J)] val)\n"
+      "type W[X: Any #any] is (Array[(X | W[X])] val | None)\n"
+      "type N is (I & G[((N & I) | None)])\n"
+      "trait T\n"
+      "  fun f[A: Any val](): U8 => 0\n"
+      "  fun f[A: Any val](): U8 iftype A <: " + std::string(g) + " => 1\n"
+      "trait T1 is T\n"
+      "trait T2 is T\n"
+      "class C is (T1 & T2)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    None";
+
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, InheritedGuardsWithEqualRecursiveAliases)
+{
+  // J and L name equal types, so T3 inherits one specialization.
+  TEST_COMPILE(
+    "type J is (String | Array[(None | J)] val)\n"
+    "type L is (Array[(L | None)] val | String)\n"
+    "trait T1\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: Array[(None | J)] val\n"
+    "trait T2\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: Array[(None | L)] val\n"
+    "trait T3 is (T1 & T2)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None");
+}
+
+TEST_F(RecursiveTypeAliasTest, InheritedGuardsWithDifferentRecursiveAliases)
+{
+  // J and L differ below the first level.
+  const char* src =
+    "type J is (String | Array[(None | J)] val)\n"
+    "type L is (Array[((L | U8) | None)] val | String)\n"
+    "trait T1\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: Array[(None | J)] val\n"
+    "trait T2\n"
+    "  fun f[A: Any val](): U8\n"
+    "  fun f[A: Any val](): U8 iftype A <: Array[(None | L)] val\n"
+    "trait T3 is (T1 & T2)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  const char* errs[] =
+    {"provided types have different iftype specializations of method 'f', "
+      "local unguarded method and specialization required", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}

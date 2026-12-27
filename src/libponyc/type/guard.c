@@ -4470,29 +4470,32 @@ typedef struct guard_binders_t
   const struct guard_binders_t* outer;
 } guard_binders_t;
 
-// A pair of types, at least one of them a type alias, that is being compared.
+// A pair of types that is being compared. At least one of them is a type alias,
+// or a union or an intersection with one as a member.
 typedef struct guard_alias_pair_t
 {
   ast_t* a;
   ast_t* b;
   const guard_binders_t* binders;
+
+  // The first of the shared pairs that agree, when this comparison began.
+  struct guard_known_pair_t* agree;
   const struct guard_alias_pair_t* outer;
 } guard_alias_pair_t;
 
 // The most work that one comparison of two types for agreement does.
 // Through a lambda type, the type arguments of a recursive alias can grow at
-// each level, so a comparison might not end. The work can also double with
-// each level of aliases.
+// each level, so a comparison might not end.
 #define GUARD_WORK_LIMIT 100000
 
-// A pair of types that don't agree, at least one of them a type alias. Neither
-// names a type parameter of a lambda type around it.
-typedef struct guard_differ_t
+// Copies of a pair of types that has been compared. Neither names a type
+// parameter of a lambda type around it.
+typedef struct guard_known_pair_t
 {
   ast_t* a;
   ast_t* b;
-  struct guard_differ_t* next;
-} guard_differ_t;
+  struct guard_known_pair_t* next;
+} guard_known_pair_t;
 
 // What one whole comparison shares.
 typedef struct guard_shared_t
@@ -4500,10 +4503,14 @@ typedef struct guard_shared_t
   // The work that is left.
   size_t work;
 
-  // Only pairs that don't agree are kept, because assuming that another pair
-  // agrees can't make a pair differ. A yes can depend on such an assumption,
-  // and the assumption can turn out to be wrong.
-  guard_differ_t* differ;
+  // Pairs that don't agree. Assuming that another pair agrees can't make a pair
+  // differ, so these are final.
+  guard_known_pair_t* differ;
+
+  // Pairs that agree if the pairs that are being compared do. If one of those
+  // turns out not to, the pairs found since its comparison began are dropped.
+  // Without this list, the work can double with each level of aliases.
+  guard_known_pair_t* agree;
 } guard_shared_t;
 
 typedef enum
@@ -5698,22 +5705,133 @@ void guard_typeexpr_members(ast_t* type, token_id t, astlist_t** members,
   astlist_free(seen);
 }
 
-// Whether every member of each compound type agrees with one of the other. One
-// of them can be a type that isn't a `kind`, which then is the only member.
-static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
-  const guard_agree_t* with, pass_opt_t* opt)
+// Whether `type` names one of the type parameters `tps`.
+static bool guard_names_typeparam(ast_t* type, ast_t* tps)
 {
-  astlist_t* members_a = NULL;
-  astlist_t* members_b = NULL;
-  astlist_t* owned = NULL;
-  astlist_t* seen_a = NULL;
-  astlist_t* seen_b = NULL;
-  guard_collect_members(a, kind, with->mode, &members_a, &owned,
-    &seen_a);
-  guard_collect_members(b, kind, with->mode, &members_b, &owned,
-    &seen_b);
-  astlist_free(seen_a);
-  astlist_free(seen_b);
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(type));
+    return typeparam_root_index(tps, root) >= 0;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(guard_names_typeparam(child, tps))
+      return true;
+  }
+
+  return false;
+}
+
+static bool guard_pair_known(guard_known_pair_t* list, ast_t* a, ast_t* b,
+  size_t* size)
+{
+  for(guard_known_pair_t* p = list; p != NULL; p = p->next)
+  {
+    if(guard_same_tree(a, p->a, NULL) && guard_same_tree(b, p->b, NULL))
+      return true;
+
+    (*size)++;
+  }
+
+  return false;
+}
+
+static void guard_add_known_pair(guard_known_pair_t** list, ast_t* a, ast_t* b)
+{
+  guard_known_pair_t* p = POOL_ALLOC(guard_known_pair_t);
+  p->a = ast_dup(a);
+  p->b = ast_dup(b);
+  p->next = *list;
+  *list = p;
+}
+
+// Remove the pairs in front of `end`.
+static void guard_drop_known_pairs(guard_known_pair_t** list,
+  guard_known_pair_t* end)
+{
+  while(*list != end)
+  {
+    guard_known_pair_t* p = *list;
+    *list = p->next;
+    ast_free_unattached(p->a);
+    ast_free_unattached(p->b);
+    POOL_FREE(guard_known_pair_t, p);
+  }
+}
+
+// Whether it's known if `a` and `b` agree: they are the same tree, they have
+// been compared before, or a recursive alias got back to a pair of types that
+// is already being compared. If so, or if there isn't enough work left to
+// compare them, sets `res`. If not, sets `pair` to the entry for the two.
+static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
+  guard_alias_pair_t* pair, guard_rel_t* res)
+{
+  *res = GUARD_REL_YES;
+
+  if(guard_same_tree(a, b, with))
+    return true;
+
+  // The result doesn't depend on the lambda types inside the innermost one
+  // whose type parameters either type names.
+  const guard_binders_t* binders = with->binders;
+
+  while((binders != NULL) && !guard_names_typeparam(a, binders->a_tps) &&
+    !guard_names_typeparam(b, binders->b_tps))
+    binders = binders->outer;
+
+  size_t size = ast_nodecount(a) + ast_nodecount(b);
+
+  for(const guard_alias_pair_t* p = with->aliases; p != NULL; p = p->outer)
+  {
+    if((binders == p->binders) && guard_same_tree(a, p->a, NULL) &&
+      guard_same_tree(b, p->b, NULL))
+      return true;
+
+    size++;
+  }
+
+  if(binders == NULL)
+  {
+    if(guard_pair_known(with->shared->agree, a, b, &size))
+      return true;
+
+    if(guard_pair_known(with->shared->differ, a, b, &size))
+    {
+      *res = GUARD_REL_NO;
+      return true;
+    }
+  }
+
+  if(!guard_spend_work(with, size))
+  {
+    *res = GUARD_REL_INDETERMINATE;
+    return true;
+  }
+
+  *pair = (guard_alias_pair_t){a, b, binders, with->shared->agree,
+    with->aliases};
+  return false;
+}
+
+// Record the result of comparing `pair`.
+static void guard_pair_compared(const guard_alias_pair_t* pair, guard_rel_t res,
+  const guard_agree_t* with)
+{
+  guard_shared_t* shared = with->shared;
+
+  if(res != GUARD_REL_YES)
+    guard_drop_known_pairs(&shared->agree, pair->agree);
+
+  if((pair->binders == NULL) && (res != GUARD_REL_INDETERMINATE))
+    guard_add_known_pair((res == GUARD_REL_YES) ? &shared->agree :
+      &shared->differ, pair->a, pair->b);
+}
+
+// Whether every type of each list agrees with one of the other list.
+static guard_rel_t guard_members_agree(astlist_t* members_a,
+  astlist_t* members_b, const guard_agree_t* with, pass_opt_t* opt)
+{
   guard_rel_t res = GUARD_REL_YES;
 
   // The members of `b` that a member of `a` agrees with.
@@ -5766,32 +5884,86 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
     res = guard_rel_and(res, found);
   }
 
+  astlist_free(matched);
+  return res;
+}
+
+// Whether `type` names a recursive alias.
+static bool guard_names_recursive(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_is_recursive((ast_t*)ast_data(type)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(guard_names_recursive(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether opening `aliases`, or the type arguments in them, opens a recursive
+// alias.
+static bool guard_opens_recursive(astlist_t* aliases, guard_agree_mode_t mode)
+{
+  if(guard_keeps_recursive(mode))
+    return false;
+
+  for(; aliases != NULL; aliases = astlist_next(aliases))
+  {
+    if(guard_names_recursive(astlist_data(aliases)))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether every member of each compound type agrees with one of the other. One
+// of them can be a type that isn't a `kind`, which then is the only member.
+static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  astlist_t* members_a = NULL;
+  astlist_t* members_b = NULL;
+  astlist_t* owned = NULL;
+  astlist_t* seen_a = NULL;
+  astlist_t* seen_b = NULL;
+  guard_collect_members(a, kind, with->mode, &members_a, &owned,
+    &seen_a);
+  guard_collect_members(b, kind, with->mode, &members_b, &owned,
+    &seen_b);
+  bool recursive = guard_opens_recursive(seen_a, with->mode) ||
+    guard_opens_recursive(seen_b, with->mode);
+  astlist_free(seen_a);
+  astlist_free(seen_b);
+  guard_rel_t res;
+
+  if(!recursive)
+  {
+    res = guard_members_agree(members_a, members_b, with, opt);
+  } else {
+    // The members of a recursive alias can lead back to these two types.
+    guard_alias_pair_t pair;
+
+    if(!guard_agreement_known(a, b, with, &pair, &res))
+    {
+      guard_agree_t inner = *with;
+      inner.binders = pair.binders;
+      inner.aliases = &pair;
+      res = guard_members_agree(members_a, members_b, &inner, opt);
+      guard_pair_compared(&pair, res, with);
+    }
+  }
+
   for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
     ast_free_unattached(astlist_data(o));
 
   astlist_free(members_a);
   astlist_free(members_b);
   astlist_free(owned);
-  astlist_free(matched);
   return res;
-}
-
-// Whether `type` names one of the type parameters `tps`.
-static bool guard_names_typeparam(ast_t* type, ast_t* tps)
-{
-  if(ast_id(type) == TK_TYPEPARAMREF)
-  {
-    ast_t* root = typeparam_root((ast_t*)ast_data(type));
-    return typeparam_root_index(tps, root) >= 0;
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-  {
-    if(guard_names_typeparam(child, tps))
-      return true;
-  }
-
-  return false;
 }
 
 // Whether `a` and `b` are the same type alias, with type arguments that agree.
@@ -5812,42 +5984,11 @@ static guard_rel_t guard_same_alias_agrees(ast_t* a, ast_t* b,
 static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
 {
-  if(guard_same_tree(a, b, with))
-    return GUARD_REL_YES;
+  guard_alias_pair_t pair;
+  guard_rel_t res;
 
-  // The result doesn't depend on the lambda types inside the innermost one
-  // whose type parameters either type names.
-  const guard_binders_t* binders = with->binders;
-
-  while((binders != NULL) && !guard_names_typeparam(a, binders->a_tps) &&
-    !guard_names_typeparam(b, binders->b_tps))
-    binders = binders->outer;
-
-  size_t size = ast_nodecount(a) + ast_nodecount(b);
-
-  for(const guard_alias_pair_t* p = with->aliases; p != NULL; p = p->outer)
-  {
-    // A recursive alias got back to the same pair of types.
-    if((binders == p->binders) && guard_same_tree(a, p->a, NULL) &&
-      guard_same_tree(b, p->b, NULL))
-      return GUARD_REL_YES;
-
-    size++;
-  }
-
-  if(binders == NULL)
-  {
-    for(guard_differ_t* p = with->shared->differ; p != NULL; p = p->next)
-    {
-      if(guard_same_tree(a, p->a, NULL) && guard_same_tree(b, p->b, NULL))
-        return GUARD_REL_NO;
-
-      size++;
-    }
-  }
-
-  if(!guard_spend_work(with, size))
-    return GUARD_REL_INDETERMINATE;
+  if(guard_agreement_known(a, b, with, &pair, &res))
+    return res;
 
   // In other modes, type arguments that agree are nearly always the same tree.
   if((with->mode == AGREE_NARROWED) &&
@@ -5870,24 +6011,14 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   if(unfolded == NULL)
     return GUARD_REL_NO;
 
-  guard_alias_pair_t pair = {a, b, binders, with->aliases};
   guard_agree_t inner = *with;
-  inner.binders = binders;
+  inner.binders = pair.binders;
   inner.aliases = &pair;
 
-  guard_rel_t res = guard_types_agree_rec(unfold_a ? unfolded : a,
+  res = guard_types_agree_rec(unfold_a ? unfolded : a,
     unfold_a ? b : unfolded, &inner, opt);
   ast_free_unattached(unfolded);
-
-  if((res == GUARD_REL_NO) && (binders == NULL))
-  {
-    guard_differ_t* differ = POOL_ALLOC(guard_differ_t);
-    differ->a = ast_dup(a);
-    differ->b = ast_dup(b);
-    differ->next = with->shared->differ;
-    with->shared->differ = differ;
-  }
-
+  guard_pair_compared(&pair, res, with);
   return res;
 }
 
@@ -6057,20 +6188,14 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 
 static void guard_shared_free(guard_shared_t* shared)
 {
-  while(shared->differ != NULL)
-  {
-    guard_differ_t* differ = shared->differ;
-    shared->differ = differ->next;
-    ast_free_unattached(differ->a);
-    ast_free_unattached(differ->b);
-    POOL_FREE(guard_differ_t, differ);
-  }
+  guard_drop_known_pairs(&shared->differ, NULL);
+  guard_drop_known_pairs(&shared->agree, NULL);
 }
 
 static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
   ast_t* b_tps, pass_opt_t* opt)
 {
-  guard_shared_t shared = {GUARD_WORK_LIMIT, NULL};
+  guard_shared_t shared = {GUARD_WORK_LIMIT, NULL, NULL};
   guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared, AGREE_SAME};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   guard_shared_free(&shared);
@@ -6080,7 +6205,7 @@ static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
 static bool guard_types_agree_in(ast_t* a, ast_t* b, guard_agree_mode_t mode,
   pass_opt_t* opt)
 {
-  guard_shared_t shared = {GUARD_WORK_LIMIT, NULL};
+  guard_shared_t shared = {GUARD_WORK_LIMIT, NULL, NULL};
   guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, mode};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   guard_shared_free(&shared);
