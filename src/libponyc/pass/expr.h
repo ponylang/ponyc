@@ -62,11 +62,16 @@ bool jumps_away_no_value(pass_opt_t* opt, ast_t* ast, const char* what);
 // method call, the type is the one expected for what the method returns. NULL
 // for an argument of an FFI call.
 //
+// `context_of` is `ast`, or the part of it that needs this type because it
+// doesn't have all types of its own. NULL if nothing does. A part of an
+// argument of a call on a union needs a type that every member's method takes.
+// This reports an error and returns NULL if there is none.
+//
 // The returned pointer may belong to a freshly allocated tree. Pass a
 // non-NULL out_owner; if *out_owner is non-NULL on return, the caller must
 // free it with ast_free_unattached after it is done with the result.
 ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
-  ast_t** out_owner);
+  ast_t* context_of, ast_t** out_owner);
 
 // Enclosing call parameter state for find_antecedent_type_with_ffi.
 typedef enum antecedent_call_target_t

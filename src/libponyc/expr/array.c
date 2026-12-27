@@ -502,7 +502,9 @@ static ast_result_t wrap_array_in_recover(pass_opt_t* opt, ast_t** astp)
 static ast_t* array_antecedent_type(pass_opt_t* opt, ast_t* ast,
   bool* is_recovered, ast_t** owner)
 {
-  ast_t* type = find_antecedent_type(opt, ast, is_recovered, owner);
+  bool needs_type = ast_id(ast_child(ast)) == TK_NONE;
+  ast_t* type = find_antecedent_type(opt, ast, is_recovered,
+    needs_type ? ast : NULL, owner);
 
   if(type == NULL)
     return NULL;
@@ -796,7 +798,8 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
     if(is_receiver_of_values(ast))
     {
       ast_t* dot = ast_parent(ast);
-      ast_t* dot_antecedent = find_antecedent_type(opt, dot, NULL, &dot_owner);
+      ast_t* dot_antecedent = find_antecedent_type(opt, dot, NULL, ast,
+        &dot_owner);
       if(dot_antecedent != NULL)
         find_possible_iterator_element_types(opt, dot_antecedent,
           &possible_element_types);
@@ -1019,11 +1022,10 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
     ast_free_unattached(antecedent_owner);
 
     // Searching for the antecedent reported an error, such as a default
-    // argument that doesn't type-check on the method this is passed to. An
-    // empty literal can't get its element type, so stop without a second
-    // error.
-    if((ast_childcount(elements) == 0) &&
-      (errors_get_count(opt->check.errors) != error_count))
+    // argument that doesn't type-check on the method this is passed to, or
+    // methods that take types that don't combine. Stop without a second error
+    // for the element type.
+    if(errors_get_count(opt->check.errors) != error_count)
     {
       ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
       return AST_IGNORE;

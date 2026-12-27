@@ -3318,7 +3318,7 @@ static bool intersect_items(join_item_t* items, size_t* order, size_t count,
     types[n++] = items[order[a]].type;
   }
 
-  ast_t* all = type_intersect_all(opt, false, types, n);
+  ast_t* all = type_intersect_all(opt, ISECT_OF_RESULTS, types, n);
   ponyint_pool_free_size(size, types);
 
   if(all == NULL)
@@ -3363,6 +3363,10 @@ static token_id join_types_at(ast_t* signature, join_source_t* sources,
   size_t* order = (size_t*)ponyint_pool_alloc_size(count * sizeof(size_t));
   size_t total = make_items(sources, items, order, count, i);
   size_t left = total;
+
+  if((i != 0) && (members_of == TK_UNIONTYPE) && (total > 1))
+    ast_setflag(ast_childidx(ast_childidx(signature, 3), i - 1),
+      AST_FLAG_TYPES_DIFFER);
 
   for(size_t a = 0; (i == 0) && (kind == TK_ISECTTYPE) && (a < total); a++)
   {
@@ -4010,6 +4014,96 @@ static bool narrows_result(deferred_reification_t* deferred, ast_t* signature,
     !type_same_tree(type_at(signature, 0), type_at(other_signature, 0));
 }
 
+// Whether `type` is one type, without parts that can have conflicts of their
+// own.
+static bool has_no_parts(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  return (ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF);
+}
+
+// Whether an argument that takes its type from a parameter of type `type` can
+// always be one for a parameter of type `other` too.
+static bool param_covers(ast_t* type, ast_t* other, pass_opt_t* opt)
+{
+  if(type_same_tree(type, other))
+    return true;
+
+  ast_t* types[] = {type, other};
+  ast_t* both = type_intersect_all(opt, ISECT_OF_PARAMS, types, 2);
+  bool covers = (both != NULL) && type_same_tree(both, type);
+  ast_free_unattached(both);
+  return covers;
+}
+
+// Whether a parameter of `other`, a member of a union, can matter although the
+// types in `signature`, joined from `deferred`, are enough for an argument that
+// has a type. One that takes its type from the parameter needs a type that is
+// valid for all members. So `other` only doesn't matter if one member alone
+// covers what it takes. With `reverse`, it's whether one that is joined into
+// `deferred` matters next to `other`.
+static bool narrows_param(deferred_reification_t* deferred, ast_t* signature,
+  ast_t* other_signature, token_id members_of, bool reverse, pass_opt_t* opt)
+{
+  if(members_of != TK_UNIONTYPE)
+    return false;
+
+  deferred_other_t* run = last_run(deferred, NULL);
+
+  if((run != NULL) && (run->members_of != TK_UNIONTYPE))
+    run = NULL;
+
+  size_t count = type_count(signature);
+  size_t other_count = type_count(other_signature);
+  bool narrows = false;
+
+  for(size_t i = 1; !narrows && (i < count) && (i < other_count); i++)
+  {
+    ast_t* other = type_at(other_signature, i);
+    bool has_parts = !has_no_parts(other);
+    bool covered = false;
+    bool covers = true;
+
+    // The first one is `deferred` without the members in `run`.
+    for(deferred_other_t* o = NULL; ; o = (o == NULL) ? run : o->next)
+    {
+      bool absent = false;
+      ast_t* type;
+
+      if(run == NULL)
+        type = ast_dup(type_at(signature, i));
+      else if(o == NULL)
+        type = part_type(deferred, run, NULL, other_signature, i, &absent, opt);
+      else
+        type = part_type(o->method, NULL, NULL, other_signature, i, &absent,
+          opt);
+
+      if(type != NULL)
+      {
+        has_parts = has_parts || !has_no_parts(type);
+        covered = covered || (has_parts && !reverse &&
+          param_covers(type, other, opt));
+        covers = covers && (!has_parts || !reverse ||
+          param_covers(other, type, opt));
+        ast_free_unattached(type);
+      } else if(!absent) {
+        has_parts = true;
+        covers = false;
+      }
+
+      if((run == NULL) || ((o != NULL) && (o->next == NULL)))
+        break;
+    }
+
+    // Without parts, a conflict is one for every argument.
+    narrows = has_parts && (reverse ? !covers : !covered);
+  }
+
+  return narrows;
+}
+
 // Whether `other` alone gives what `deferred` and `other` give together, like
 // for `A` after `(A & B)` in a union. Only if they have the same method, so
 // that it doesn't change which one stays.
@@ -4027,7 +4121,8 @@ static bool other_is_enough(deferred_reification_t* deferred, ast_t* signature,
   bool changed = join_other(other, joined, deferred, signature, members_of,
     &conflict, opt);
   ast_free_unattached(joined);
-  return !changed && !conflict;
+  return !changed && !conflict &&
+    !narrows_param(deferred, signature, other_signature, members_of, true, opt);
 }
 
 bool deferred_reify_add_other(deferred_reification_t* deferred,
@@ -4047,6 +4142,8 @@ bool deferred_reify_add_other(deferred_reification_t* deferred,
 
   if(!deferred->had_conflict && !differ &&
     !narrows_result(deferred, signature, other_signature, members_of) &&
+    !narrows_param(deferred, signature, other_signature, members_of, false,
+    opt) &&
     !other_matters(deferred, signature, other, other_signature, members_of,
     opt))
   {
@@ -4151,19 +4248,27 @@ static ast_t* eq_type_for_all(ast_t** types, size_t count, bool of_union,
   return NULL;
 }
 
-// deferred_reify_eq_param_type for `method` with its others before `end`.
+// The type that a value needs for the parameter at `i` of `method` with its
+// others before `end`, as `use` needs it. NULL if there is none.
 // `*absent` is as for part_type.
-static ast_t* eq_param_type(deferred_reification_t* method,
-  deferred_other_t* end, size_t i, bool* absent, pass_opt_t* opt)
+static ast_t* needed_param_type(deferred_reification_t* method,
+  deferred_other_t* end, size_t i, isect_use_t use, bool* absent,
+  pass_opt_t* opt)
 {
   ast_t* type = part_type(method, end, NULL, NULL, i, absent, opt);
+  deferred_other_t* run = last_run(method, end);
+  bool of_union = (run != NULL) && (run->members_of == TK_UNIONTYPE);
 
-  if((type != NULL) || *absent)
+  if(*absent)
     return type;
 
-  deferred_other_t* run = last_run(method, end);
+  // type_join accepts more for the parameter of a union than an argument that
+  // gets its type from it can have.
+  if((type != NULL) && ((use == ISECT_OF_EQ_PARAMS) || !of_union))
+    return type;
+
+  ast_free_unattached(type);
   pony_assert(run != NULL);
-  bool of_union = run->members_of == TK_UNIONTYPE;
   size_t size = 1;
 
   for(deferred_other_t* o = run; o != end; o = o->next)
@@ -4177,7 +4282,7 @@ static ast_t* eq_param_type(deferred_reification_t* method,
   size_t count = 0;
   size_t uncovered_count = 0;
   bool none;
-  type = eq_param_type(method, run, i, &none, opt);
+  type = needed_param_type(method, run, i, use, &none, opt);
 
   // The other members of a union can cover one without a type.
   bool cover_first = (type == NULL) && !none;
@@ -4187,7 +4292,7 @@ static ast_t* eq_param_type(deferred_reification_t* method,
 
   for(deferred_other_t* o = run; o != end; o = o->next)
   {
-    type = eq_param_type(o->method, NULL, i, &none, opt);
+    type = needed_param_type(o->method, NULL, i, use, &none, opt);
 
     if(type != NULL)
       types[count++] = type;
@@ -4196,11 +4301,11 @@ static ast_t* eq_param_type(deferred_reification_t* method,
   }
 
   bool cover = cover_first || (uncovered_count > 0);
-  ast_t* found = (cover && !of_union) ? NULL :
+  ast_t* found = ((use == ISECT_OF_PARAMS) || (cover && !of_union)) ? NULL :
     eq_type_for_all(types, count, of_union, opt);
 
   if((found == NULL) && of_union && (count > 0))
-    found = type_intersect_all(opt, true, types, count);
+    found = type_intersect_all(opt, use, types, count);
 
   bool covers = (found != NULL) && (!cover_first ||
     solves_conflict(found, method, run, NULL, false, NULL, i, TK_UNIONTYPE,
@@ -4224,11 +4329,22 @@ static ast_t* eq_param_type(deferred_reification_t* method,
   return found;
 }
 
-ast_t* deferred_reify_eq_param_type(deferred_reification_t* deferred,
-  size_t index, pass_opt_t* opt)
+bool deferred_reify_joins_isect(deferred_reification_t* deferred)
+{
+  for(deferred_other_t* o = deferred->others; o != NULL; o = o->next)
+  {
+    if((o->members_of == TK_ISECTTYPE) || deferred_reify_joins_isect(o->method))
+      return true;
+  }
+
+  return false;
+}
+
+ast_t* deferred_reify_needed_param(deferred_reification_t* deferred,
+  size_t index, isect_use_t use, pass_opt_t* opt)
 {
   bool absent;
-  return eq_param_type(deferred, NULL, index + 1, &absent, opt);
+  return needed_param_type(deferred, NULL, index + 1, use, &absent, opt);
 }
 
 ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,

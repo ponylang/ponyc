@@ -507,11 +507,37 @@ static bool call_antecedent_signature(pass_opt_t* opt, ast_t* receiver,
   return true;
 }
 
-static ast_t* call_antecedent_param_type(ast_t* param, ast_t* t_params1,
-  ast_t* t_params2, bool tparams1_uninferred, bool tparams2_uninferred,
-  bool raw_member, ast_t* funtype_owner, ast_t** out_owner,
+// The type of the argument for `param`. If `context_of` isn't NULL, it is the
+// expression that needs the type, a part of the argument, and `receiver` is
+// what the call is on.
+static ast_t* call_antecedent_param_type(pass_opt_t* opt, ast_t* param,
+  ast_t* t_params1, ast_t* t_params2, bool tparams1_uninferred,
+  bool tparams2_uninferred, bool raw_member, ast_t* funtype_owner,
+  ast_t** out_owner, ast_t* context_of, ast_t* receiver,
   antecedent_call_target_t* call_target)
 {
+  if((context_of != NULL) && !raw_member)
+  {
+    ast_t* context_type;
+
+    if(!call_context_param(opt, ast_parent(receiver), param, context_of,
+      &context_type))
+    {
+      ast_free_unattached(funtype_owner);
+      return NULL;
+    }
+
+    if(context_type != NULL)
+    {
+      ast_free_unattached(funtype_owner);
+
+      if(out_owner != NULL)
+        *out_owner = context_type;
+
+      return context_type;
+    }
+  }
+
   ast_t* ptype = ast_childidx(param, 1);
 
   if(call_target != NULL)
@@ -620,7 +646,8 @@ static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
 // parameter without an error. visit_before_type (expr/infer.c) must stop at it
 // too, or a valid argument in a constructor can be an error.
 static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
-  ast_t** out_owner, bool ffi_args, antecedent_call_target_t* call_target)
+  ast_t** out_owner, bool ffi_args, ast_t* context_of,
+  antecedent_call_target_t* call_target)
 {
   ast_t* parent = ast_parent(ast);
 
@@ -696,9 +723,9 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       while((arg != NULL) && (param != NULL))
       {
         if(arg == ast)
-          return call_antecedent_param_type(param, t_params1, t_params2,
+          return call_antecedent_param_type(opt, param, t_params1, t_params2,
             tparams1_uninferred, tparams2_uninferred, raw_member,
-            funtype_owner, out_owner, call_target);
+            funtype_owner, out_owner, context_of, receiver, call_target);
 
         arg = ast_sibling(arg);
         param = ast_sibling(param);
@@ -736,9 +763,9 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       while(param != NULL)
       {
         if(ast_name(ast_child(param)) == name)
-          return call_antecedent_param_type(param, t_params1, t_params2,
+          return call_antecedent_param_type(opt, param, t_params1, t_params2,
             tparams1_uninferred, tparams2_uninferred, raw_member,
-            funtype_owner, out_owner, call_target);
+            funtype_owner, out_owner, context_of, receiver, call_target);
 
         param = ast_sibling(param);
       }
@@ -770,12 +797,12 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     {
       if(ast_childlast(parent) == ast)
         return antecedent_type(opt, parent, is_recovered, out_owner,
-          ffi_args, call_target);
+          ffi_args, context_of, call_target);
 
       // If this sequence is an array literal, every child uses the LHS type.
       if(ast_id(ast_parent(parent)) == TK_ARRAY)
         return antecedent_type(opt, parent, is_recovered, out_owner,
-          ffi_args, call_target);
+          ffi_args, context_of, call_target);
 
       return NULL;
     }
@@ -787,7 +814,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       antecedent_call_target_t inner_target = ANTECEDENT_TARGET_NONE;
       ast_t* antecedent =
         antecedent_type(opt, parent, is_recovered, &antecedent_owner,
-          ffi_args, &inner_target);
+          ffi_args, context_of, &inner_target);
       if(antecedent == NULL)
         return NULL;
 
@@ -862,7 +889,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
         return NULL;
 
       return antecedent_type(opt, body, is_recovered, out_owner, ffi_args,
-        call_target);
+        context_of, call_target);
     }
 
     case TK_BREAK:
@@ -872,7 +899,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
         return NULL;
 
       return antecedent_type(opt, loop, is_recovered, out_owner, ffi_args,
-        call_target);
+        context_of, call_target);
     }
 
     // For a recover block, note the recovery and move on to the parent.
@@ -882,7 +909,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
         *is_recovered = true;
 
       return antecedent_type(opt, parent, is_recovered, out_owner, ffi_args,
-        call_target);
+        context_of, call_target);
     }
 
     case TK_IF:
@@ -904,7 +931,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
         return NULL;
 
       return antecedent_type(opt, parent, is_recovered, out_owner, ffi_args,
-        call_target);
+        context_of, call_target);
 
     default:
       break;
@@ -1364,9 +1391,10 @@ static ast_t* antecedent_of_value(ast_t* type, ast_t** out_owner,
 }
 
 ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
-  ast_t** out_owner)
+  ast_t* context_of, ast_t** out_owner)
 {
-  ast_t* type = antecedent_type(opt, ast, is_recovered, out_owner, false, NULL);
+  ast_t* type = antecedent_type(opt, ast, is_recovered, out_owner, false,
+    context_of, NULL);
   return antecedent_of_value(type, out_owner, opt);
 }
 
@@ -1376,7 +1404,8 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
   if(call_target != NULL)
     *call_target = ANTECEDENT_TARGET_NONE;
 
-  ast_t* type = antecedent_type(opt, ast, NULL, out_owner, true, call_target);
+  ast_t* type = antecedent_type(opt, ast, NULL, out_owner, true, NULL,
+    call_target);
   return antecedent_of_value(type, out_owner, opt);
 }
 
