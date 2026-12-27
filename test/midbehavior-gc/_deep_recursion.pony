@@ -64,6 +64,13 @@ actor \nodoc\ _DeepRecursion
     let counted = _Inherits.counted(depth)
     if counted != depth then @pony_exitcode(140) end
 
+  be apply_with_default(depth: USize) =>
+    // Each step calls the lambda of a partial application without `step`.
+    let applies: _Applies = _Applies
+    applies.setup()
+    let last = applies.go(depth where applies = applies)
+    if last != 42 then @pony_exitcode(147) end
+
   be return_call(depth: USize) =>
     let counter = _ReturnsCalls
     let total = counter.count(depth, 0)

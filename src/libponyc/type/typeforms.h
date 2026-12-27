@@ -46,8 +46,9 @@ PONY_EXTERN_C_BEGIN
  *   the reach_matches check in bare_lambda_forms_match in genfun.c.
  * - The errors for two types that have one name and differ in a ^, which
  *   nothing gets now: add_union_storage, check_union_storage,
- *   report_shared_default and check_shared_defaults in reach.c, the comparison
- *   in reach_export in genexe.cc, and report_conflicting_trace in gentrace.c.
+ *   report_shared_default, check_shared_defaults, check_missing_defaults and
+ *   reach_missing_default_t in reach.c, the comparison in reach_export in
+ *   genexe.cc, and report_conflicting_trace in gentrace.c.
  *   MATCHTYPE_DENY_EPH in genmatch.c, if a pattern's type is always checked
  *   before.
  * - gentrace.c: takes_fallback and what its TODO names, if nothing else sets

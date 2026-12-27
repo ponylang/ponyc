@@ -295,12 +295,12 @@ static void set_inline_policy(compile_t* c, reach_type_t* t, reach_method_t* m,
     return;
   }
 
-  // Inline this into its callers, so that the inline policy of the method that
-  // it is for decides at the call, as in a call with all the arguments. The
-  // methods that evaluate the default arguments aren't always inlined: a
-  // default argument can call methods with default arguments, and each level of
-  // that would multiply the size of the code.
-  if(m->omits && c->opt->release)
+  // Inline a forwarding method that omits arguments into its callers, so that
+  // the inline policy of the method that it calls decides there, as in a call
+  // with all the arguments. The methods that evaluate the default arguments
+  // aren't always inlined: a default argument can call methods with default
+  // arguments, and each level of that would multiply the size of the code.
+  if(m->omits && m->forwarding && c->opt->release)
   {
     LLVM_DECLARE_ATTRIBUTEREF(inline_attr, alwaysinline, 0);
     LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, inline_attr);
@@ -456,19 +456,20 @@ static void make_prototype(compile_t* c, reach_type_t* t,
   set_inline_policy(c, t, m, c_m->func);
 
   // For a behaviour or actor constructor, \noalloc\ covers the handler, not
-  // the sender, which allocates and sends a message. An `ifdef`-excluded method
-  // (except `_final`, which runs embedded finalisers before the body) and some
-  // forwarding wrappers only trap. mark_virtual_call skips them, and they don't
-  // get PONY_ATTR_NOALLOC, so that an unselected `ifdef` branch doesn't
-  // activate the check when linking.
+  // the sender, which allocates and sends a message. A method that
+  // reach_never_runs accepts (except `_final`, which runs embedded finalisers
+  // before the body) and some forwarding wrappers only trap. mark_virtual_call
+  // skips them, and they don't get PONY_ATTR_NOALLOC, so that an unselected
+  // `ifdef` branch doesn't activate the check when linking.
   LLVMValueRef target = NULL;
 
   if(m->forwarding)
   {
-    c_m->forward_target = reach_method(t, m->cap, n->name, m->typeargs, c->opt);
+    c_m->forward_target = reach_runs_for(
+      reach_method(t, m->cap, n->name, m->typeargs, c->opt), m, c->opt);
     c_m->traps_only = forwarding_traps(c, t, m, c_m->forward_target);
   } else if((m->fun != NULL) && (n->name != c->str__final) &&
-    ifdef_excludes_method(m->fun->ast, c->opt)) {
+    reach_never_runs(m, c->opt)) {
     c_m->traps_only = true;
   } else {
     target = handler ? c_m->func_handler : c_m->func;
@@ -639,14 +640,14 @@ genfun_build_ret_void(compile_t* c)
   return NULL;
 }
 
-// Generates the body of m. Nothing runs a method of a literal that an ifdef
-// leaves out, and reach doesn't go through its body, so what the body uses has
-// no types and methods here.
+// Generates the body of m, or a trap if reach_never_runs accepts m. What the
+// body of such a method uses can have no types and methods here, because reach
+// doesn't go through all of it.
 static LLVMValueRef gen_method_body(compile_t* c, reach_method_t* m)
 {
   ast_t* body = ast_childidx(m->fun->ast, 7);
 
-  if(!ifdef_excludes_method(m->fun->ast, c->opt))
+  if(!reach_never_runs(m, c->opt))
     return gen_expr(c, body);
 
   codegen_debugloc(c, body);
@@ -1227,21 +1228,16 @@ static bool can_forward_value(reach_type_t* from, reach_type_t* to)
   return true;
 }
 
-// The index of m's parameter i in the method that m forwards to.
-static size_t forward_index(reach_method_t* m, size_t i)
-{
-  return m->omits ? m->present[i] : i;
-}
-
 // Whether genfun_forward can make a method of t with the signature of m that
-// calls m2, t's own method. m2 is NULL when t's own method takes another number
-// of type arguments, or when reach left it out because it can't take m's.
+// calls m2, which is what reach_runs_for gives for t's own method. m2 is NULL
+// when t's own method takes another number of type arguments, when reach left
+// it out because it can't take m's, or when it can't run without the arguments
+// that m omits.
 static bool can_forward(reach_type_t* t, reach_method_t* m,
-  reach_method_t* m2, pass_opt_t* opt)
+  reach_method_t* m2)
 {
   if((m2 == NULL) || ((m->cap == TK_AT) != (m2->cap == TK_AT)) ||
-    (m->omits ? !reach_has_omitted_defaults(m2, m, opt) :
-    (m->param_count != m2->param_count)))
+    (!m->omits && (m->param_count != m2->param_count)))
     return false;
 
   if(reach_method_is_partial(m2) && !reach_method_is_partial(m))
@@ -1254,7 +1250,7 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
   for(size_t i = 0; i < m->param_count; i++)
   {
     if(!can_forward_value(m->params[i].type,
-      m2->params[forward_index(m, i)].type))
+      m2->params[reach_target_index(m, m2, i)].type))
       return false;
   }
 
@@ -1264,8 +1260,8 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
 static bool forwarding_traps(compile_t* c, reach_type_t* t,
   reach_method_t* m, reach_method_t* m2)
 {
-  return !can_forward(t, m, m2, c->opt) ||
-    ((m2->fun != NULL) && ifdef_excludes_method(m2->fun->ast, c->opt));
+  return !can_forward(t, m, m2) ||
+    ((m2->fun != NULL) && reach_never_runs(m2, c->opt));
 }
 
 static bool genfun_forward(compile_t* c, reach_type_t* t,
@@ -1285,8 +1281,8 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   // Reach gives a method of an intersection to each member that has a method
   // with its name, and from there to types that don't implement the other
   // members. So m can be for a call that never has a t as its receiver, and t's
-  // own method can't always take that call. A method of an object literal in an
-  // unselected ifdef branch can never run either.
+  // own method can't always take that call. A method that reach_never_runs
+  // accepts can never run either.
   if(c_m->traps_only)
   {
     codegen_debugloc(c, m->fun->ast);
@@ -1320,7 +1316,7 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
 
   for(size_t i = 0; i < m->param_count; i++)
   {
-    size_t index = forward_index(m, i);
+    size_t index = reach_target_index(m, m2, i);
     reach_type_t* param = m2->params[index].type;
     args[index + offset] = forward_value(c,
       ((compile_type_t*)param->c_type)->use_type, param,
@@ -1787,7 +1783,7 @@ static void primitive_call(compile_t* c, const char* method)
     reach_method_t* m = reach_method(t, TK_VAL, method, NULL, c->opt);
     pony_assert((m != NULL) || (reach_method_name(t, method) == NULL));
 
-    if((m == NULL) || ifdef_excludes_method(m->fun->ast, c->opt))
+    if((m == NULL) || reach_never_runs(m, c->opt))
       continue;
 
     compile_type_t* c_t = (compile_type_t*)t->c_type;

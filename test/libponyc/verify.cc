@@ -17529,7 +17529,7 @@ TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInPartialMethod)
 
 TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorReportedOnce)
 {
-  // The lambda of the partial application has a copy of the default.
+  // The call of the partial application's lambda runs the default.
   std::string src = std::string(partial_default_hdr) +
     "primitive P\n"
     "  fun f(a: U8 = Q.v()?): U8 => a\n"
@@ -17538,10 +17538,7 @@ TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorReportedOnce)
     "    let h = P~f()\n"
     "    h()";
 
-  // The body of R's apply, which the copy runs in, has an error of its own.
-  const char* errs[] = {DEFAULT_CANT_RAISE,
-    "function signature is not marked as partial but the function body can "
-    "raise an error", NULL};
+  const char* errs[] = {DEFAULT_CANT_RAISE, NULL};
   DO(test_expected_errors(src.c_str(), "verify", errs));
 }
 
@@ -17836,11 +17833,9 @@ TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithPartialApplication)
     "    let h = P~f()\n"
     "    h()";
 
-  // `h()` leaves the argument out, so it can raise the default's error, and
-  // `g` is not partial. The direct call `P.f()` gets the same two errors.
-  TEST_ERRORS_2(src.c_str(), DEFAULT_CANT_RAISE,
-    "function signature is not marked as partial but the function body can "
-    "raise an error");
+  // `h()` leaves the argument out, and the lambda's own call of `f` does too.
+  // Only the default is an error.
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
 }
 
 TEST_F(VerifyTest, DefaultArgumentHandlesItsError)
@@ -18101,6 +18096,11 @@ TEST_F(VerifyTest, CalledMethodSafeWithTheTypeArgumentsOfTheCall)
   } const cases[] = {
     {"type parameter of the method", "",
       "() => a = (Sink(consume a); D.f[U8](); K)"},
+    {"condition that a `^` decides",
+      "primitive E\n"
+      "  fun f[A: Any #any*](): U8 =>\n"
+      "    iftype A <: K iso^ then 0 else Reset(C) end\n",
+      "() => a = (Sink(consume a); E.f[K iso^](); K)"},
     {"type parameter of the class",
       "class E[A]\n"
       "  fun f(): U8 => iftype A <: String val then Reset(C) else 0 end\n",
@@ -18394,7 +18394,7 @@ TEST_F(VerifyTest, CalledMethodUnsafeWithTheTypeArgumentsOfTheCall)
       "primitive E\n"
       "  fun f[A: Any #any*](): U8 =>\n"
       "    iftype A <: K iso^ then 0 else Reset(C) end\n",
-      "() => a = (Sink(consume a); E.f[K iso^](); K)", CANT_CALL("f", "a")},
+      "() => a = (Sink(consume a); E.f[K iso](); K)", CANT_CALL("f", "a")},
     {"condition that fails only by a capability",
       "class E[A]\n"
       "  fun f(): U8 => iftype A <: S box then Reset(C) else 0 end\n",
@@ -29380,7 +29380,8 @@ TEST_F(VerifyTest, ProvidedDefaultArgumentCheckedOnce)
 
 TEST_F(VerifyTest, PartialApplicationDefaultArgumentCheckedOnce)
 {
-  // A partial application copies the default argument into its lambda.
+  // The default argument is checked where it is written, and not again for each
+  // partial application.
   const char* src =
     "class Box\n"
     "primitive Sink\n"
@@ -42543,6 +42544,182 @@ TEST_F(VerifyTest, IftypeBranchThatTypeArgsExcludeCompiles)
   TEST_COMPILE(iftype_program("Good", "W.w(C)", "Good", true).c_str());
 }
 
+TEST_F(VerifyTest, IftypeElseBranchThatExactTypeArgsExclude)
+{
+  // Only the `else` branch writes the field. The check reads a called method
+  // with the type arguments in place of the type parameters. That tells which
+  // branch runs, unless a viewpoint changes the capability.
+  struct { const char* arg; const char* super; bool ok; } cases[] = {
+    {"Good ref", "Good ref", true}, {"Good box", "Good box", true},
+    {"Good val", "Good val", true}, {"Good tag", "Good tag", true},
+    {"Good ref", "Good #read", true}, {"Good val", "Any #share", true},
+    {"Good ref", "Good box", false}, {"Good box", "Good ref", false},
+    {"Good ref", "Other ref", false},
+    {"this->Good ref", "Good ref", false},
+    {"this->Good ref", "Good #read", false},
+    {"this->Good val", "Good val", true},
+    {"Good iso", "Good iso", true}, {"Good trn", "Good trn", true},
+    {"Good iso", "Any #send", true}, {"Good iso", "Good tag", false},
+    {"Good trn", "Good box", false}, {"this->Good iso", "Good iso", false},
+    {"Good iso", "#send", true}, {"Good val", "#send", true},
+    {"Good trn", "#send", false},
+    {"Box[Good ref] iso", "Box[Good ref] iso", true},
+    {"Box[Good iso] iso", "Box[Good iso] iso", true},
+    {"Box[Good iso] iso", "Box[Good val] iso", false},
+    {"Alias", "Good ref", true}, {"AliasIso", "Good iso", true},
+    {"(Good ref | Other ref)", "(Good ref | Other ref)", true},
+    {"(Good ref | Other iso)", "(Good ref | Other iso)", true},
+    {"Box[Good ref] ref", "Box[Good ref] ref", true},
+    {"Box[Good iso] ref", "Box[Good iso] ref", true},
+    {"Box[this->Good ref] ref", "Box[Good ref] ref", false}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.arg) + " <: " + c.super);
+    TearDown();
+    SetUp();
+    std::string arg = c.arg;
+    std::string cond = "iftype A <: " + std::string(c.super) +
+      " then 0 else W.w(C) end";
+    std::string src =
+      "class iso K\n"
+      "class Good\n"
+      "class Other\n"
+      "type Alias is Good ref\n"
+      "type AliasIso is Good iso\n"
+      "class Box[A: Any #any]\n"
+      "primitive W\n"
+      "  fun w(c: C): U8 => c.a = K; 1\n"
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "primitive D\n"
+      "  fun f[A: Any #any](y: U8 = " + cond + "): U8 => y\n"
+      "  fun g[A: Any #any](): U8 => (D~f[A]())()\n"
+      "  fun body[A: Any #any](): U8 => " + cond + "\n"
+      "primitive Gen[A: Any #any]\n"
+      "  fun of_class(): U8 => " + cond + "\n"
+      "class Holder\n"
+      "  fun box lambda(): U8 => (D~f[" + arg + "]())()\n"
+      "  fun box generic(): U8 => D.g[" + arg + "]()\n"
+      "  fun box body(): U8 => D.body[" + arg + "]()\n"
+      "  fun box of_class(): U8 => Gen[" + arg + "].of_class()\n"
+      "class C\n"
+      "  var a: K iso\n"
+      "  new create() => a = K\n";
+
+    for(const char* name : {"lambda", "generic", "body", "of_class"})
+      src += std::string("  fun ref ") + name + "(h: Holder) =>\n"
+        "    a = (Sink(consume a); h." + name + "(); K)\n";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      const char* errs[] = {CANT_CALL("lambda", "a"), CANT_CALL("generic", "a"),
+        CANT_CALL("body", "a"), CANT_CALL("of_class", "a"), NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+TEST_F(VerifyTest, IftypeElseBranchWithTypeParamOnTheRight)
+{
+  for(const char* b : {"Good iso", "Good ref", "Good val"})
+  {
+    SCOPED_TRACE(b);
+    TearDown();
+    SetUp();
+    bool fits = std::string(b) != "Good val";
+    std::string a = fits ? b : "Good ref";
+    std::string src =
+      "class iso K\n"
+      "class Good\n"
+      "primitive W\n"
+      "  fun w(c: C): U8 => c.a = K; 1\n"
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "primitive D\n"
+      "  fun f[A: Any #any, B: Any #any](): U8 =>\n"
+      "    iftype A <: B then 0 else W.w(C) end\n"
+      "class C\n"
+      "  var a: K iso\n"
+      "  new create() => a = K\n"
+      "  fun ref go() =>\n"
+      "    a = (Sink(consume a); D.f[" + a + ", " + b + "](); K)";
+
+    if(fits)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      const char* errs[] = {CANT_CALL("f", "a"), NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+TEST_F(VerifyTest, IftypeCheckedForTypeArgWithAndWithoutAViewpoint)
+{
+  // Without its viewpoint, the second type argument is the same as the first
+  // one. The result for one can't stand for the other.
+  const char* src =
+    "class iso K\n"
+    "class Good\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive D\n"
+    "  fun f[A: Any #any](): U8 =>\n"
+    "    iftype A <: Good ref then 0 else W.w(C) end\n"
+    "class Holder\n"
+    "  fun box first(): U8 => D.f[Good ref](); D.f[this->Good ref]()\n"
+    "  fun box last(): U8 => D.f[this->Good ref](); D.f[Good ref]()\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref first(h: Holder) => a = (Sink(consume a); h.first(); K)\n"
+    "  fun ref last(h: Holder) => a = (Sink(consume a); h.last(); K)";
+
+  const char* errs[] = {CANT_CALL("first", "a"), CANT_CALL("last", "a"), NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, IftypeElseBranchOfFFIArgThatTypeArgsExclude)
+{
+  // C code can call only the lambda of the branch that runs.
+  for(bool excluded : {false, true})
+  {
+    SCOPED_TRACE(excluded);
+    TearDown();
+    SetUp();
+    std::string src =
+      "use @cb_ptr[None](p: Pointer[None] tag)\n"
+      "class iso K\n"
+      "class Good\n"
+      "class Other\n"
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "primitive GPtr[X: Any #any]\n"
+      "  fun register() =>\n"
+      "    @cb_ptr(iftype X <: Good ref then Pointer[U8]\n"
+      "      else @{(c: C) => c.a} end)\n"
+      "class C\n"
+      "  var a: K iso\n"
+      "  new create() => a = K\n"
+      "  fun ref f() =>\n"
+      "    a = (Sink(consume a); GPtr[" +
+      std::string(excluded ? "Good" : "Other") + " ref].register(); K)";
+
+    if(excluded)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      const char* errs[] = {CANT_CALL("register", "a"), NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
 TEST_F(VerifyTest, IftypeThenBranchThatTypeArgsAllowRejected)
 {
   // The partner of IftypeBranchThatTypeArgsExcludeCompiles. The `then` branch
@@ -42835,49 +43012,59 @@ TEST_F(VerifyTest, IftypeThatDependsOnThisViewpointWithSafeBranchesCompiles)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, IftypeInDefaultOfPartiallyAppliedMethodRejected)
+TEST_F(VerifyTest, IftypeInDefaultOfPartiallyAppliedMethodOfReplacedType)
 {
-  // The type arguments replace the receiver's type by `K2`. The lambda of the
-  // partial application has a copy of the default of the method that was found
-  // before that, with `B` for `X`. The iftype's condition still names the type
-  // parameter `B`, so the compiler checks both branches. The then branch writes
-  // the field.
-  const char* src =
-    "class iso K\n"
-    "primitive W\n"
-    "  fun w(c: C): U8 => c.a = K; 1\n"
-    "primitive Sink\n"
-    "  fun apply(k: K iso) => None\n"
-    "interface val New\n"
-    "  new val create()\n"
-    "class val Good\n"
-    "  new val create() => None\n"
-    "class val Evil\n"
-    "  new val create() => None\n"
-    "primitive Make\n"
-    "  fun apply[A: Any val](): A => apply[A]()\n"
-    "interface val T[X: New val]\n"
-    "  fun f(y: U8 = iftype X <: Evil val then W.w(C) else 0 end)\n"
-    "    : U8 => y\n"
-    "class val K1[X: New val] is T[X]\n"
-    "  new val create() => None\n"
-    "class val K2 is T[Good]\n"
-    "  new val create() => None\n"
-    "primitive D\n"
-    "  fun in_partial_application[B: New val, A: (K1[B] val | K2 val)]\n"
-    "    (z: U8 = (let l = Make[A]()~f(); l())): U8 => z\n"
-    "class C\n"
-    "  var a: K iso\n"
-    "  new create() => a = K\n"
-    "  fun ref in_partial_application[B: New val]() =>\n"
-    "    a = (Sink(consume a); D.in_partial_application[B, K2](); K)";
+  // The type arguments replace the receiver's type by `K2`, so the lambda of
+  // the partial application calls the method of `K2`, and its default runs. The
+  // type argument of `K2` decides whether that default writes the field.
+  for(bool writes : {false, true})
+  {
+    SCOPED_TRACE(writes);
+    TearDown();
+    SetUp();
+    std::string src =
+      "class iso K\n"
+      "primitive W\n"
+      "  fun w(c: C): U8 => c.a = K; 1\n"
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "interface val New\n"
+      "  new val create()\n"
+      "class val Good\n"
+      "  new val create() => None\n"
+      "class val Evil\n"
+      "  new val create() => None\n"
+      "primitive Make\n"
+      "  fun apply[A: Any val](): A => apply[A]()\n"
+      "interface val T[X: New val]\n"
+      "  fun f(y: U8 = iftype X <: Evil val then W.w(C) else 0 end)\n"
+      "    : U8 => y\n"
+      "class val K1[X: New val] is T[X]\n"
+      "  new val create() => None\n"
+      "class val K2 is T[" + std::string(writes ? "Evil" : "Good") + "]\n"
+      "  new val create() => None\n"
+      "primitive D\n"
+      "  fun in_partial_application[B: New val, A: (K1[B] val | K2 val)]\n"
+      "    (z: U8 = (let l = Make[A]()~f(); l())): U8 => z\n"
+      "class C\n"
+      "  var a: K iso\n"
+      "  new create() => a = K\n"
+      "  fun ref in_partial_application[B: New val]() =>\n"
+      "    a = (Sink(consume a); D.in_partial_application[B, K2](); K)";
 
-  const char* errs[] = {
-    CANT_CALL("in_partial_application", "a"),
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 28, 51, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(0, 1, "'a' is consumed here", 28, 15));
+    if(!writes)
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    const char* errs[] = {
+      CANT_CALL("in_partial_application", "a"),
+      NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+    DO(check_error_info(0, 28, 51, INFO_USES_FIELD("a"), 3, 23));
+    DO(check_nth_info(0, 1, "'a' is consumed here", 28, 15));
+  }
 }
 
 TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeCompiles)
@@ -43511,9 +43698,8 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
   // The union has no signature that both its members fit, and `NeedsNew`
   // doesn't accept the type argument `B`. So each call is checked with the
   // method of an interface. The members of the union are safe, and so is each
-  // default that runs. The lambda of the partial application has a copy of the
-  // default of `TakesAny`. Only the default as it is written has the narrowed
-  // type, a class with the method `g`.
+  // default that runs. Those are the defaults of `S1` and `S2`, also in a call
+  // of the lambda of a partial application.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -43555,6 +43741,10 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
     "  fun ref partial_application\n"
     "    [B: Any val, X: (NeedsNew & TakesAny & (S1 | S2))](x: X)\n"
     "  =>\n"
+    "    a = (Sink(consume a); let g = x~f[B](1, 2); g(); K)\n"
+    "  fun ref partial_application_of_interface\n"
+    "    [B: Any val, X: (NeedsNew & Writes & (S1 | S2))](x: X)\n"
+    "  =>\n"
     "    a = (Sink(consume a); let g = x~f[B](1, 2); g(); K)";
 
   TEST_COMPILE(src);
@@ -43562,9 +43752,8 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
 
 TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
 {
-  // As IntersectionWithUnionWithoutCommonSignatureCompiles. The default that
-  // the partial application copies, or the default or the body of a member of
-  // the union, writes the field.
+  // As IntersectionWithUnionWithoutCommonSignatureCompiles. The default or the
+  // body of a member of the union writes the field.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -43577,12 +43766,7 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
     "  new val create() => None\n"
     "interface NeedsNew\n"
     "  fun f[A: New val](x: U8, z: U8, y: U8 = 0): (U8 | None)\n"
-    "interface CopyWrites\n"
-    "  fun f[A: Any val]\n"
-    "    (x: (U8 | None), z: U8, "
-    "y: U8 = iftype A <: Good val then W.w(C) else 0 end)\n"
-    "    : (U8 | String)\n"
-    "interface CopySafe\n"
+    "interface Safe\n"
     "  fun f[A: Any val](x: U8, z: U8, y: U8 = 0): (U8 | String)\n"
     "class S1\n"
     "  fun f[A: Any val](x: U8, z: (U8 | None), y: U8 = 0): U8 => x\n"
@@ -43596,15 +43780,15 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
     "  var a: K iso\n"
     "  new create() => a = K\n"
     "  fun ref partial_application\n"
-    "    [B: Any val, X: (NeedsNew & CopyWrites & (S1 | S2))](x: X)\n"
+    "    [B: Any val, X: ((S1 | DefaultWrites) & NeedsNew & Safe)](x: X)\n"
     "  =>\n"
     "    a = (Sink(consume a); let g = x~f[B](1, 2); g(); K)\n"
     "  fun ref own_default\n"
-    "    [B: Any val, X: ((S1 | DefaultWrites) & NeedsNew & CopySafe)](x: X)\n"
+    "    [B: Any val, X: ((S1 | DefaultWrites) & NeedsNew & Safe)](x: X)\n"
     "  =>\n"
     "    a = (Sink(consume a); x.f[B](1, 2); K)\n"
     "  fun ref body\n"
-    "    [B: Any val, X: ((S1 | BodyWrites) & NeedsNew & CopySafe)](x: X)\n"
+    "    [B: Any val, X: ((S1 | BodyWrites) & NeedsNew & Safe)](x: X)\n"
     "  =>\n"
     "    a = (Sink(consume a); x.f[B](1, 2); K)";
 
@@ -43614,12 +43798,12 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
     CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 32, 50, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(0, 1, "'a' is consumed here", 32, 15));
-  DO(check_error_info(1, 36, 30, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(1, 1, "'a' is consumed here", 36, 15));
-  DO(check_error_info(2, 40, 30, INFO_USES_FIELD("a"), 3, 23));
-  DO(check_nth_info(2, 1, "'a' is consumed here", 40, 15));
+  DO(check_error_info(0, 28, 50, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 28, 15));
+  DO(check_error_info(1, 32, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 32, 15));
+  DO(check_error_info(2, 36, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 36, 15));
 }
 
 TEST_F(VerifyTest, IftypeInDefaultOfBareMethodCompiles)

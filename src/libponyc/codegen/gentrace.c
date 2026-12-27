@@ -7,6 +7,7 @@
 #include "gentagged.h"
 #include "genprim.h"
 #include "tracemode.h"
+#include "../pass/traits.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -1468,10 +1469,7 @@ static uint8_t shared_code_forms(compile_t* c)
     if(fun->method_typeargs != NULL)
       forms |= unique_types(fun->method_typeargs);
 
-    // A method made from a default argument has a scope and no parent.
-    ast_t* members = f->reach_method->is_default_arg ?
-      ast_scope_parent(fun->ast) : ast_parent(fun->ast);
-    written = (members != NULL) ? ast_parent(members) : NULL;
+    written = method_entity(fun->ast);
     forms &= UNIQUE_EPHEMERAL;
   }
 

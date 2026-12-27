@@ -118,8 +118,8 @@ RULE(param,
 RULE(default_arg,
   IS_SCOPE  // name -> local ID node
   HAS_TYPE(type)
-  HAS_DATA  // The method it was copied from.
-  ONE_OR_MORE(jump, intrinsic, compile_error, expr, semi),
+  HAS_DATA  // The method that it's a default argument of.
+  ONE_OR_MORE(jump, intrinsic, compile_error, expr, semi, omitted_arg),
   TK_SEQ);
 
 RULE(seq,
@@ -279,7 +279,7 @@ RULE(positional_args, ZERO_OR_MORE(seq_or_rawseq, omitted_arg),
   TK_POSITIONALARGS);
 
 // An argument that a checked call omits. The method that runs evaluates its own
-// default argument for it.
+// default argument for it. In a default argument, see is_passed_on_default.
 RULE(omitted_arg, LEAF, TK_OMITTEDARG);
 
 RULE(named_args, ONE_OR_MORE(named_arg), TK_NAMEDARGS);

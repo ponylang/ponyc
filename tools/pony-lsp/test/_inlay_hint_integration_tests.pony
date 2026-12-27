@@ -902,9 +902,9 @@ class \nodoc\ iso _InlayHintUnwrittenTypesTest is UnitTest
   """
   A type that the compiler puts in an annotation has no hint. In an `iftype`, a
   literal gets the constraint of the type parameter too. The constraint can have
-  the position of a type alias, in this file or in another one. A partial
-  application gets a copy of a default argument, with the type argument in place
-  of `A`.
+  the position of a type alias, in this file or in another one. The type that
+  the compiler makes for a partial application has the type argument in place of
+  `A`.
   """
   let _server: _LspTestServer
 

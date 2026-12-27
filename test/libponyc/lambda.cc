@@ -5615,8 +5615,10 @@ TEST_F(LambdaTest, PartialApplicationInIftypeIsPartialAsOutside)
   DO(test_compile(src, "verify"));
 }
 
-// Outside the iftype, `m` takes a U8, and a None isn't one.
-TEST_F(LambdaTest, PartialApplicationInIftypeDropsDefaultThatDoesNotFit)
+// Outside the iftype, `m` takes a U8, and a None isn't one. The method that
+// runs evaluates its own default argument, so the default doesn't have to fit
+// the lambda's parameter.
+TEST_F(LambdaTest, PartialApplicationInIftypePassesOnDefaultThatDoesNotFit)
 {
   const char* src =
     "interface I\n"
@@ -5625,9 +5627,29 @@ TEST_F(LambdaTest, PartialApplicationInIftypeDropsDefaultThatDoesNotFit)
     "  fun box m(a: U8): U8\n"
     "primitive P\n"
     "  fun f[X: I ref](x: X): U8 =>\n"
-    "    iftype X <: J ref then (x~m())(1) else 0 end";
+    "    iftype X <: J ref then (x~m())(1) else 0 end\n"
+    "  fun omits[X: I ref](x: X): U8 =>\n"
+    "    iftype X <: J ref then (x~m())() else 0 end\n"
+    "  fun other[X: J ref](x: X): U8 =>\n"
+    "    iftype X <: I ref then (x~m())() else 0 end";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationWithDefaultForTypeWithoutValues)
+{
+  // The method can't have the parameter, and the lambda's body consumes it. The
+  // default argument adds no other error.
+  const char* src =
+    "class Good\n"
+    "primitive D\n"
+    "  fun m[X: Any #any*](x: (X | None) = None) => None\n"
+    "primitive P\n"
+    "  fun f() => let g = D~m[Good iso^]()";
+
+  TEST_ERRORS_2(src,
+    "invalid parameter type for a parameter with a default argument",
+    "can't consume to this capability");
 }
 
 TEST_F(LambdaTest, PartialApplicationInIftypeKeepsDefault)

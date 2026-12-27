@@ -1,6 +1,6 @@
-// An alias in an intersection counts as one member, so the first member that
-// takes no argument gives the default. The way to the value and the place of
-// the aliases must not change that.
+// The default argument of C runs. The way to the value and the place of the
+// aliases must not change that. An alias in an intersection counts as one
+// member.
 trait M1
   fun q(a: I32 = 1): I32
 

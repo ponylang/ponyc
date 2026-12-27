@@ -3741,10 +3741,10 @@ static omitted_result_t omitted_default_of_union(omitted_query_t* q,
     if(member.kind == OMITTED_NONE)
       return member;
 
-    if((all.kind != OMITTED_NONE) && (all.kind != member.kind))
-      all.kind = OMITTED_MIXED;
-    else
+    if((all.kind == OMITTED_NONE) || (member.kind == OMITTED_MIXED))
       all.kind = member.kind;
+    else if((all.kind != OMITTED_MIXED) && (all.kind != member.kind))
+      all.kind = OMITTED_MIXED_UNION;
   }
 
   return all;
@@ -3767,13 +3767,13 @@ static omitted_result_t omitted_default_of_isect(omitted_query_t* q,
       if(all.missing == NULL)
         all.missing = member.missing;
     }
-    else if((all.kind != OMITTED_NONE) && (all.kind != member.kind))
-    {
-      all.kind = OMITTED_MIXED;
-    }
-    else
+    else if(all.kind == OMITTED_NONE)
     {
       all.kind = member.kind;
+    }
+    else if((all.kind != member.kind) || (member.kind == OMITTED_MIXED_UNION))
+    {
+      all.kind = OMITTED_MIXED;
     }
   }
 
@@ -3854,7 +3854,8 @@ static omitted_result_t omitted_default_of(omitted_query_t* q, ast_t* type)
   // A memo keeps pointers. With OMITTED_NONE, that's `missing`, and otherwise
   // one of these.
   static const omitted_result_t found[] = {
-    {OMITTED_CALLEE, NULL}, {OMITTED_LOC, NULL}, {OMITTED_MIXED, NULL}};
+    {OMITTED_CALLEE, NULL}, {OMITTED_LOC, NULL}, {OMITTED_MIXED, NULL},
+    {OMITTED_MIXED_UNION, NULL}};
   const size_t count = sizeof(found) / sizeof(found[0]);
   alias_memo_t** memo = &q->memo[q->in_isect ? 1 : 0];
   const void* known = NULL;

@@ -1,0 +1,8 @@
+direct A through A bound A named given written given
+direct B through B bound B named given written given
+direct U8 through U8 bound U8 named given written given
+direct S through S bound S named given written given
+param A param B param U8
+union B union B
+intersection A intersection A
+known A

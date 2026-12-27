@@ -57,7 +57,7 @@ class \nodoc\ iso _VisitSkipsCopiedDefault is UnitTest
       h.assert_array_eq[USize]([3], in_method.lines)
       let in_file: _IntLines ref = _IntLines
       file.ast.visit(in_file)
-      h.assert_array_eq[USize]([3; 5; 8; 11], in_file.lines)
+      h.assert_array_eq[USize]([3; 5; 8; 11; 15], in_file.lines)
 
       let through_trait = PositionIndex(file).find_node_at(8, 24) as AST box
       var caller = through_trait.parent() as AST box
@@ -69,6 +69,12 @@ class \nodoc\ iso _VisitSkipsCopiedDefault is UnitTest
       h.assert_false(nodes.ids.contains(TokenIds.tk_omittedarg()))
       let on_callee = PositionIndex(file).find_node_at(8, 7) as AST box
       h.assert_ne[TokenId](TokenIds.tk_omittedarg(), on_callee.id())
+
+      // The default value of the parameter of a partial application's lambda
+      // has such a node in it.
+      let defaults: _OmittedDefaults ref = _OmittedDefaults
+      file.ast.visit(defaults)
+      h.assert_eq[USize](0, defaults.count)
     | let errors: Array[Error] val =>
       h.fail("The fixture didn't compile: " + errors(0)?.msg)
     end
@@ -81,6 +87,20 @@ class \nodoc\ ref _IntLines is ASTVisitor
 
   fun ref visit(ast: AST box): VisitResult =>
     if ast.id() == TokenIds.tk_int() then lines.push(ast.line()) end
+    Continue
+
+class \nodoc\ ref _OmittedDefaults is ASTVisitor
+  """
+  Counts the sequences that have only a node for an omitted argument.
+  """
+  var count: USize = 0
+
+  fun ref visit(ast: AST box): VisitResult =>
+    if (ast.id() == TokenIds.tk_seq()) and
+      try ast(0)?.id() == TokenIds.tk_omittedarg() else false end
+    then
+      count = count + 1
+    end
     Continue
 
 class \nodoc\ ref _NodeIds is ASTVisitor

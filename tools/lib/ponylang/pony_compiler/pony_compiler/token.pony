@@ -272,7 +272,12 @@ primitive TokenIds
     """
     An argument that a call leaves out and that the method that runs fills in
     with its own default argument. The node has no children and no type. If only
-    one method can run, the call has a copy of its default argument instead.
+    one method can run, the call has a copy of its default argument instead,
+    unless the call is on the lambda of a partial application.
+
+    It is also the only child of the default value of a parameter of such a
+    lambda, if a call can leave the argument out and the default isn't
+    `= __loc`. The lambda's own call leaves it out too.
     """
     224
 

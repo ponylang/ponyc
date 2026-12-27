@@ -938,8 +938,9 @@ TEST_F(DefaultArgsTest, ResultStopsRecoveryWithAnOmittedArgument)
 
 TEST_F(DefaultArgsTest, OmittedArgumentInTheTree)
 {
-  // A call that can run only one method has a copy of its default argument. In
-  // any other call, the argument is left to the method that runs.
+  // A call that can run only one method has a copy of its default argument,
+  // unless that method is a partial application's lambda. In any other call,
+  // the argument is left to the method that runs.
   const char* src =
     "trait T\n"
     "  fun f(x: U8 = 1): U8\n"
@@ -956,5 +957,229 @@ TEST_F(DefaultArgsTest, OmittedArgumentInTheTree)
     ast_t* body = ast_childidx(lookup_member("D", name), 7);
     ast_t* arg = ast_child(ast_childidx(ast_child(body), 1));
     ASSERT_ID((name[0] == 'k') ? TK_SEQ : TK_OMITTEDARG, arg);
+  }
+}
+
+// `P.apply` makes the call `call` on a partial application of f. `type` is the
+// type of the receiver.
+static std::string partial_program(const std::string& type,
+  const std::string& call)
+{
+  return "primitive L\n"
+    "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
+    "class A\n"
+    "  fun f(l: SourceLoc = __loc): None => None\n"
+    "class B\n"
+    "  fun f(l: SourceLoc = L.loc()): None => None\n"
+    "class C\n"
+    "  fun f(l: SourceLoc): None => None\n"
+    "class D\n"
+    "  fun f(l: SourceLoc = L.loc()): None => None\n"
+    "trait T\n"
+    "  fun f(l: SourceLoc = __loc): None\n"
+    "trait V\n"
+    "  fun f(l: SourceLoc = L.loc()): None\n"
+    "trait N\n"
+    "  fun f(l: SourceLoc): None\n"
+    "interface CanOmit\n"
+    "  fun apply(l: SourceLoc = L.loc()): None\n"
+    "type Mixed is (T & V)\n"
+    "type Kinds is (A | B)\n"
+    "primitive P\n"
+    "  fun apply[X: " + type + "](u: X) =>\n"
+    "    let g = u~f()\n"
+    "    " + call;
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationOmitsArgumentThatEachMemberCan)
+{
+  for(const char* type : {"(B | D)", "(V & N)", "(N & V)", "(A | A)", "(T & N)",
+    "(N & T)", "((B | D) & N)", "(N & (B | D))", "((V & N) | D)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    TEST_COMPILE(partial_program(type, "g()").c_str());
+  }
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationOfUnionThatNeedsTheArgument)
+{
+  // A member has no default argument, or one member has `__loc` and another
+  // one doesn't. The partial application is accepted, but its result needs the
+  // argument.
+  for(const char* type : {"(B | C)", "(C | B)", "(A | B)", "(B | A)",
+    "((A | B) & N)", "(N & (A | B))", "(A | B | C)", "((T & V) | C)",
+    "(C | (T & V))"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    TEST_ERRORS_1(partial_program(type, "g()").c_str(), "not enough arguments");
+
+    // The error points to the parameter that has no default argument.
+    if(std::string(type).find('C') != std::string::npos)
+      DO(check_nth_info(0, 0, "definition is here", 8, 9));
+
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    TEST_ERRORS_1(partial_program(type, "let o: CanOmit = g").c_str(),
+      "right side must be a subtype of left side");
+
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    TEST_COMPILE(partial_program(type, "g(L.loc())").c_str());
+  }
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationOfIntersectionWithTwoKindsOfDefault)
+{
+  // An object of this type would need both kinds of default argument. This is
+  // an error even if each call of the lambda has the argument.
+  for(const char* type : {"(T & V)", "(V & T)", "Mixed", "(N & T & V)",
+    "((T & V) | B)", "(B | (V & T))", "(Mixed | (A | Mixed))",
+    "((A | B) & V)", "(T & (A | B))", "((T | V) & (A | B))",
+    "((Kinds | (A | Kinds)) & V)"})
+  {
+    for(const char* call : {"g()", "g(L.loc())"})
+    {
+      SCOPED_TRACE(std::string(type) + " " + call);
+      TearDown();
+      SetUp();
+      set_builtin(NULL);
+      TEST_ERRORS_1(partial_program(type, call).c_str(),
+        "can't partially apply 'f' without an argument for 'l': its default is "
+        "__loc in some members of the receiver's type, and a different default "
+        "in others");
+      EXPECT_TRUE(has_info("the parameter of one of them is here"));
+    }
+  }
+
+  // With the argument bound, the lambda has no parameter for it.
+  TearDown();
+  SetUp();
+  set_builtin(NULL);
+  std::string src = partial_program("(T & V)", "u~f(L.loc())()");
+  src.replace(src.find("    let g = u~f()\n"), 18, "");
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationWithLocationOfAnotherType)
+{
+  // The two methods take a different number of arguments, so the lambda has the
+  // parameters of the first one. A location doesn't fit in a String, so then
+  // the lambda needs the argument.
+  struct { const char* type; const char* arg; bool ok; } cases[] = {
+    {"(T & V)", "\"s\"", true}, {"(T & V)", "", false},
+    {"(V & T)", "", true}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.type) + " g(" + c.arg + ")");
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    std::string src =
+      "trait T\n"
+      "  fun f(x: String, y: U8 = 0): None\n"
+      "trait V\n"
+      "  fun f(x: SourceLoc = __loc): None\n"
+      "primitive P\n"
+      "  fun apply(u: " + std::string(c.type) + ") =>\n"
+      "    let g = u~f()\n"
+      "    g(" + c.arg + ")";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "not enough arguments");
+    }
+  }
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationWithDefaultForTheEnclosingThis)
+{
+  // The parameter's type has the viewpoint of the enclosing method's `this`.
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  fun box m[X](x: (X! | None) = None) => None\n"
+    "class E\n"
+    "  let c: C = C\n"
+    "  fun box f() =>\n"
+    "    (c~m[this->V]())()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationPassesTheOmittedArgumentOn)
+{
+  // Whether one method can run or more, the lambda has no copy of the default
+  // argument, and neither does a call of it.
+  const char* src =
+    "trait T\n"
+    "  fun f(x: U8 = 1): U8\n"
+    "class C is T\n"
+    "  fun f(x: U8 = 2): U8 => x\n"
+    "class D\n"
+    "  fun known(c: C): U8 => (c~f())()\n"
+    "  fun unknown(t: T): U8 => (t~f())()";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"known", "unknown"})
+  {
+    SCOPED_TRACE(name);
+    ast_t* call = ast_child(ast_childidx(lookup_member("D", name), 7));
+    ASSERT_ID(TK_CALL, call);
+    ASSERT_ID(TK_OMITTEDARG, ast_child(ast_childidx(call, 1)));
+  }
+
+  size_t lambdas = 0;
+
+  for(ast_t* def = ast_child(file); def != NULL; def = ast_sibling(def))
+  {
+    ast_t* apply = (ast_id(def) == TK_CLASS) ? lookup_in(def, "apply") : NULL;
+
+    if(apply == NULL)
+      continue;
+
+    ast_t* param = ast_child(ast_childidx(apply, 3));
+    ASSERT_ID(TK_OMITTEDARG, ast_child(ast_childidx(param, 2)));
+    lambdas++;
+  }
+
+  ASSERT_EQ(2u, lambdas);
+}
+
+TEST_F(DefaultArgsTest, PartialApplicationOfBareSpecializationInIftype)
+{
+  // The lambda is outside the iftype, where the type argument doesn't select
+  // the specialization with the default argument.
+  for(bool omits : {false, true})
+  {
+    SCOPED_TRACE(omits);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun @bare[A: Any val](a: U8, b: U8 = 2): U8 iftype A <: U8 => a\n"
+      "  fun @bare[A: Any val](a: U8, b: U8): U8 => a\n"
+      "primitive Q\n"
+      "  fun go[A: Any val](): U8 =>\n"
+      "    iftype A <: U8 then (P~bare[A]())(1") + (omits ? "" : ", 2") +
+      ") else 0 end";
+
+    if(omits)
+    {
+      TEST_ERRORS_1(src.c_str(), "not enough arguments");
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
   }
 }

@@ -68,15 +68,23 @@ struct reach_method_t
   // Mark as true if the method is a forwarding method.
   bool forwarding;
 
-  // A call that omits arguments uses this method of an abstract type, or a
-  // concrete type's forwarding method for it, and `m->fun` is the whole method.
-  // The parameters are the ones that the call has arguments for, and
-  // `present[i]` is the position in the whole method of parameter i, or
-  // `present` is NULL if there are none. A concrete type's version evaluates
-  // its own method's default arguments for the others. An abstract type has the
-  // method under the whole method's name, not under `name`.
+  // A call that omits arguments uses this method. It is one of an abstract
+  // type, a concrete type's forwarding method for that, or an omitting version,
+  // see `omitting`. The parameters are the ones that the call has arguments
+  // for, and `present[i]` is the position in the whole method of parameter i,
+  // or `present` is NULL if there are none. `m->fun` is the whole method, but
+  // that of an omitting version has only the parameters that are left. A
+  // forwarding method evaluates its type's own method's default arguments for
+  // the others, or calls an omitting version. A type has the method under the
+  // whole method's name, not under `name`.
   bool omits;
   size_t* present;
+
+  // With `omits`, a call that the type checker accepted on this method's type
+  // uses the method. If this is false, only omitting versions call it. The type
+  // checker didn't check a call without the argument on the type of the
+  // receiver that their lambda has.
+  bool checked_call;
 
   // The method evaluates one default argument of a concrete type's method. It
   // has no parameters. No vtable has it, and it doesn't read its receiver,
@@ -85,8 +93,23 @@ struct reach_method_t
 
   // For a concrete type's own method, the method that evaluates each
   // parameter's default argument, or NULL if no call needs that one. NULL if
-  // no call needs any.
+  // no call needs any. Not used for a default argument that
+  // is_passed_on_default accepts.
   reach_method_t** default_args;
+
+  // For the method of a partial application's lambda, the versions of it that
+  // calls need, linked by `next_omitting`. The version for a set of omitted
+  // arguments has no parameters for them, and omits them in the call in its
+  // body. It has `omits` and no `forwarding`.
+  reach_method_t* omitting;
+  reach_method_t* next_omitting;
+
+  // An omitting version whose own call omits an argument that the method it
+  // calls has no default argument for. The version only traps. If the program
+  // never makes the lambda, because the partial application is in an iftype
+  // branch that the type arguments exclude, the version never runs. Otherwise,
+  // reach_finish reports an error.
+  bool never_runs;
 
   // Placeholder in r_methods for a non-conflict bare method on an intersection
   // (or a union containing one). Stored only in r_methods with NULL
@@ -272,6 +295,26 @@ typedef struct reach_default_arg_ast_t
   struct reach_default_arg_ast_t* next;
 } reach_default_arg_ast_t;
 
+// The method `own` of the type `type` has no default argument at `index`, and
+// `version` is an omitting version that calls it without that argument.
+typedef struct reach_missing_default_t
+{
+  reach_method_t* version;
+  reach_type_t* type;
+  reach_method_t* own;
+  size_t index;
+  struct reach_missing_default_t* next;
+} reach_missing_default_t;
+
+typedef struct reach_omitting_ast_t
+{
+  ast_t* whole;
+  size_t count;
+  size_t* present;
+  ast_t* method;
+  struct reach_omitting_ast_t* next;
+} reach_omitting_ast_t;
+
 typedef struct reach_t
 {
   reach_types_t types;
@@ -319,6 +362,14 @@ typedef struct reach_t
   // The methods made from default arguments. Their ASTs aren't in the program,
   // and each belongs to one written default argument.
   reach_default_arg_ast_t* default_arg_asts;
+
+  // The omitting versions of the methods of partial applications' lambdas.
+  // `whole` is in the program, and `method` isn't. Both are the same for all
+  // the type arguments that the program uses the lambda with.
+  reach_omitting_ast_t* omitting_asts;
+
+  // Each one is an error in reach_finish if the program makes the lambda.
+  reach_missing_default_t* missing_defaults;
 
   // The pairs of a concrete type and an abstract type that aren't subtypes by
   // the check of their ASTs. In reach_finish they can get an edge, or an error
@@ -525,31 +576,51 @@ typedef struct reach_method_ref_t
  * The method that a call with the arguments `positional` uses. `m` is the one
  * that a call with all the arguments uses, and isn't a bare_isect_anchor.
  *
- * The result is another method than `m` only if `t` is abstract, the call has a
- * TK_OMITTEDARG, and `m` isn't a `conflict`, which no call can run. Reach adds
- * that method, and code generation finds it again.
+ * The result is another method than `m` only if the call has a TK_OMITTEDARG,
+ * `m` isn't a `conflict`, which no call can run, and `t` is abstract or `m`
+ * passes the omitted arguments on. Reach adds that method, and code generation
+ * finds it again.
  *
- * For a concrete `t`, reach also adds the methods that evaluate the omitted
- * default arguments of `m`. So reach has to call this for every call.
+ * If `t` is concrete and `m` doesn't pass the omitted arguments on, the result
+ * is `m`, and reach adds the methods that evaluate its omitted default
+ * arguments. So reach has to call this for every call.
  */
 reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, ast_t* positional, pass_opt_t* opt);
 
 /**
- * Whether `own`, a concrete type's own method or NULL, can run for `m`, which
- * omits arguments. It has to have each parameter that `m` has, and a default
- * argument other than `__loc` for each other one. False if `own` is NULL or a
- * bare_isect_anchor, or if an ifdef excludes it from this build.
+ * The method that runs for `m` on a concrete type whose own method is `own`, or
+ * NULL if none can. That is `own` if `m` has all the arguments. If `m` omits
+ * some, `own` has to have each parameter that `m` has, and a default argument
+ * other than `__loc` for each other one. The result is then its omitting
+ * version for them, or `own` if reach added the methods that evaluate those
+ * default arguments. It is NULL if reach added neither, if `own` is NULL or a
+ * bare_isect_anchor, or if `m` omits arguments and an ifdef excludes `own` from
+ * this build.
  */
-bool reach_fills_omitted(reach_method_t* own, reach_method_t* m,
+reach_method_t* reach_runs_for(reach_method_t* own, reach_method_t* m,
   pass_opt_t* opt);
 
 /**
- * Whether reach_fills_omitted holds, and reach added the method for each
- * default argument that `own` needs to run for `m`.
+ * The index in the parameters of `target`, which reach_runs_for gave for `m`,
+ * of the parameter at `index` of `m`.
  */
-bool reach_has_omitted_defaults(reach_method_t* own, reach_method_t* m,
-  pass_opt_t* opt);
+size_t reach_target_index(reach_method_t* m, reach_method_t* target,
+  size_t index);
+
+/**
+ * The reverse of reach_target_index: the index in the parameters of `m`, which
+ * omits arguments, of the parameter at `index` of `target`. REACH_OMITTED if
+ * `m` doesn't have it.
+ */
+size_t reach_source_index(reach_method_t* m, reach_method_t* target,
+  size_t index);
+
+/**
+ * Whether `m` only traps: an ifdef excludes it from this build, or it has
+ * `never_runs`. There can still be a call of it, in code that never runs.
+ */
+bool reach_never_runs(reach_method_t* m, pass_opt_t* opt);
 
 #define REACH_OMITTED ((size_t)-1)
 

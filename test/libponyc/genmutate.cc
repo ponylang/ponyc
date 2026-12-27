@@ -7422,8 +7422,12 @@ TEST_F(GenMutateCodegenTest, CopiedDefaultIntersectsCallerMutationSelector)
     SCOPED_TRACE(line);
     EXPECT_GT(count_category_at_file("", line, "aor"), 0u);
     EXPECT_EQ(count_category_at_file("", line, "uoi"), 0u);
-    EXPECT_EQ(count_category_at_file("", line, "cr"), 0u);
   }
+
+  // The default argument is copied only into the direct call. The lambda of the
+  // partial application leaves it to the method.
+  EXPECT_EQ(count_category_at_file("", 2, "cr"), 0u);
+  EXPECT_GT(count_category_at_file("", 3, "cr"), 0u);
   EXPECT_GT(count_category_at_file("", 9, "aor"), 0u);
   EXPECT_GT(count_category_at_file("", 9, "uoi"), 0u);
   EXPECT_EQ(count_category_at_file("", 9, "cr"), 0u);
@@ -7592,15 +7596,15 @@ TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureDefaults)
 }
 
 
-// A partial application still copies the default argument of the receiver's
-// static type (ponylang/ponyc#4088), with the annotation of that method.
+// A call of a partial application's lambda runs the default argument of the
+// method that runs, with the annotation of that method.
 TEST_F(GenMutateCodegenTest, MutationSelectorOnDefaultOfPartialApplication)
 {
   const char* src =
     "trait OnlyT\n"
     "  fun \\mutate_only(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
     "primitive Impl is OnlyT\n"
-    "  fun f(x: U64 = 0): U64 => x\n"
+    "  fun \\mutate_only(uoi)\\ f(x: U64 = U64(7) + 2): U64 => x\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let a: OnlyT val = Impl\n"
@@ -7610,8 +7614,10 @@ TEST_F(GenMutateCodegenTest, MutationSelectorOnDefaultOfPartialApplication)
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
   DO(test_compile(src, "ir"));
 
-  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
+  EXPECT_EQ(count_category_at_file("", 4, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "uoi"), 0u);
 }
 
 

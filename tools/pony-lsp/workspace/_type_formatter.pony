@@ -305,7 +305,9 @@ primitive _TypeFormatter
     """
     Return the source text of the default of a parameter or a type parameter, or
     an empty string if it has none. The text is `...` if it has more than one
-    line or can't be read.
+    line or can't be read. It is also `...` for a parameter of a partial
+    application on an intersection, if the default is that of another member's
+    method and isn't written at the parameter.
 
     In a method that a type inherits from a generic trait, this is the text in
     the trait, with the names of the trait's type parameters.

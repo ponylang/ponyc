@@ -2662,7 +2662,8 @@ ast_t* method_entity(ast_t* method)
 {
   ast_t* members = ast_parent(method);
 
-  // Reach makes a method from a default argument. It has a scope and no parent.
+  // A method made from a default argument, or by omitting_method_ast, has a
+  // scope and no parent.
   if(members == NULL)
     members = ast_scope_parent(method);
 

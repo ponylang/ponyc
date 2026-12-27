@@ -733,8 +733,8 @@ static reach_method_t* devirt_candidate_method(compile_t* c,
 static LLVMValueRef devirt_candidate_func(compile_t* c, reach_type_t* sub,
   reach_method_t* m, const char* method_name)
 {
-  // The function in the vtable fills in the omitted arguments. The vtable of a
-  // boxed value has a wrapper instead, which unboxes the receiver.
+  // The function in the vtable takes only the arguments that the call has. The
+  // vtable of a boxed value has a wrapper instead, which unboxes the receiver.
   if(m->omits)
   {
     reach_method_t* slot = sub->can_be_boxed ? NULL :
@@ -801,21 +801,23 @@ bool gencall_is_concrete(reach_type_t* t)
     (t->underlying == TK_PRIMITIVE);
 }
 
-// Whether a function with m's signature, which omits arguments, can call `own`,
-// sub's own method, without converting an argument or the result.
-static bool same_present_types(reach_method_t* m, reach_method_t* own)
+// Whether a function with m's signature, which omits arguments, can call
+// `target`, which reach_runs_for gave for it, without converting an argument or
+// the result.
+static bool same_present_types(reach_method_t* m, reach_method_t* target)
 {
   compile_method_t* c_m = (compile_method_t*)m->c_method;
-  compile_method_t* c_own = (compile_method_t*)own->c_method;
+  compile_method_t* c_target = (compile_method_t*)target->c_method;
 
-  if((c_m->is_partial != c_own->is_partial) ||
-    (LLVMGetReturnType(c_m->func_type) != LLVMGetReturnType(c_own->func_type)))
+  if((c_m->is_partial != c_target->is_partial) ||
+    (LLVMGetReturnType(c_m->func_type) !=
+      LLVMGetReturnType(c_target->func_type)))
     return false;
 
   for(size_t i = 0; i < m->param_count; i++)
   {
     reach_type_t* from = m->params[i].type;
-    reach_type_t* to = own->params[m->present[i]].type;
+    reach_type_t* to = target->params[reach_target_index(m, target, i)].type;
 
     if((((compile_type_t*)from->c_type)->use_type !=
       ((compile_type_t*)to->c_type)->use_type) || is_boxed_mismatch(from, to))
@@ -834,10 +836,9 @@ reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
 
   if(m->omits)
   {
-    reach_method_t* own = sub->can_be_boxed ? NULL :
-      reach_method(sub, m->cap, method_name, m->typeargs, c->opt);
-    return ((own != NULL) && reach_has_omitted_defaults(own, m, c->opt) &&
-      same_present_types(m, own)) ? own : NULL;
+    reach_method_t* target = sub->can_be_boxed ? NULL : reach_runs_for(
+      reach_method(sub, m->cap, method_name, m->typeargs, c->opt), m, c->opt);
+    return ((target != NULL) && same_present_types(m, target)) ? target : NULL;
   }
 
   reach_method_t* concrete = devirt_candidate_method(c, sub, m, method_name);
@@ -852,10 +853,11 @@ static void mark_virtual_call(compile_t* c, reach_type_t* t,
   reach_method_t* m, const char* method_name, LLVMValueRef func,
   LLVMValueRef call);
 
-// Calls `target`, the collecting copy of `own`, sub's own method, from a
-// function with m's signature, which omits arguments, and a last parameter for
-// the parent frame. `args` is that function's parameters. Nothing collects
-// between here and the copy, which keeps its arguments alive itself.
+// Calls `target`, the collecting copy of `own`, sub's own method or its
+// omitting version, from a function with m's signature, which omits arguments,
+// and a last parameter for the parent frame. `args` is that function's
+// parameters. Nothing collects between here and the copy, which keeps its
+// arguments alive itself.
 static LLVMValueRef call_with_defaults(compile_t* c, reach_type_t* sub,
   reach_method_t* own, reach_method_t* m, LLVMTypeRef type, LLVMValueRef target,
   LLVMValueRef* args)
@@ -868,7 +870,7 @@ static LLVMValueRef call_with_defaults(compile_t* c, reach_type_t* sub,
 
   for(size_t i = 0; i < own->param_count; i++)
   {
-    size_t index = reach_present_index(m, i);
+    size_t index = reach_source_index(m, own, i);
     values[i + 1] = (index != REACH_OMITTED) ? args[index + 1] :
       gencall_default_arg(c, sub, own, i);
   }
@@ -2223,7 +2225,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
     if(ast_id(arg_nodes[idx]) == TK_OMITTEDARG)
     {
-      // Without a known method, the one that runs evaluates it.
+      // If `m` omits the argument too, the method that has the default argument
+      // evaluates it.
       if(!m->omits)
       {
         codegen_debugloc(c, ast);

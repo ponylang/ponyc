@@ -43,6 +43,7 @@ actor \nodoc\ Main
         .> dispatch_with_default(1_000_000)
         .> dispatch_with_more_defaults(1_000_000)
         .> inherited_with_default(1_000_000)
+        .> apply_with_default(1_000_000)
         .> return_call(1_000_000)
         .> return_call_then_read(1_000_000)
         .> return_loop_then_read(1_000_000)

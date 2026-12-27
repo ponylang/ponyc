@@ -4501,6 +4501,57 @@ TEST_F(NoAllocLTOTest, OmittedDefaultThatOmitsAnArgument)
   }
 }
 
+TEST_F(NoAllocLTOTest, OmittedArgumentOfPartialApplication)
+{
+  // The lambda leaves the argument out of its own call, and the default
+  // argument that runs then leaves one out of a call through a trait. Each of
+  // those calls runs for a \noalloc\ method.
+  // Another caller of the lambda, without `\noalloc\`, can come first or last.
+  for(const char* calls : {"Quiet()", "l(); o.go()", "o.go(); l()"})
+  {
+    for(bool allocates : {false, true})
+    {
+      SCOPED_TRACE(std::string(calls) + (allocates ? " allocates" : ""));
+      TearDown();
+      SetUp();
+      opt.release = true;
+      std::string inner;
+
+      for(const char* name : {"G1", "G2", "G3", "G4", "G5"})
+      {
+        inner += "primitive " + std::string(name) + " is G\n"
+          "  fun \\noalloc\\ g(y: U64 = " +
+          (allocates ? "Make().a" : "(if true then 3 else 4 end)") +
+          "): U64 => y\n";
+      }
+
+      std::string src =
+        "class Object\n"
+        "  let a: U64\n"
+        "  new create(a': U64) => a = a'\n"
+        "primitive Make\n"
+        "  fun \\noinline\\ apply(): Object => Object(1)\n"
+        "trait val G\n"
+        "  fun \\noalloc\\ g(y: U64 = 0): U64\n"
+        "primitive Pick\n"
+        "  fun \\noalloc, noinline\\ apply(n: U64): G =>\n"
+        "    if n == 0 then G1 elseif n == 1 then G2 elseif n == 2 then G3\n"
+        "    elseif n == 3 then G4 else G5 end\n" + inner +
+        "primitive P\n"
+        "  fun \\noalloc\\ f(x: U64 = Pick(2).g()): U64 => x\n"
+        "primitive Quiet\n"
+        "  fun \\noalloc\\ apply(): U64 => (P~f())()\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let l = P~f()\n"
+        "    let o = object fun \\noalloc\\ go(): U64 => l() end\n"
+        "    " + calls;
+      TEST_COMPILE(src.c_str());
+      EXPECT_EQ(run_noalloc_check(), allocates) << errors_text();
+    }
+  }
+}
+
 TEST_F(NoAllocLTOTest, OmittedDefaultThatAllocates)
 {
   // The order in which the program reaches the callers doesn't matter.

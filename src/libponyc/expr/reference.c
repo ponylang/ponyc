@@ -172,6 +172,18 @@ bool expr_provides(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Gives the default argument `init` of a partial application's lambda, which
+// is_passed_on_default accepts, the type of a value for a parameter of type
+// `type`. The method that runs evaluates its own default argument, for its own
+// parameter, so there is nothing to compare. If `type` can't have a value, the
+// lambda's body consumes the parameter and gets the error.
+static void type_passed_on_default(pass_opt_t* opt, ast_t* type, ast_t* init)
+{
+  ast_t* value_type = consume_type(type, TK_NONE, false, NULL, opt);
+  ast_settype(init, (value_type != NULL) ? value_type :
+    ast_from(init, TK_ERRORTYPE));
+}
+
 bool expr_param(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, id, type, init);
@@ -180,6 +192,12 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
 
   if(ast_id(init) != TK_NONE)
   {
+    if(is_passed_on_default(init))
+    {
+      type_passed_on_default(opt, type, init);
+      return true;
+    }
+
     // Initialiser type must match declared type.
     if(!coerce_literals(&init, type, opt))
     {

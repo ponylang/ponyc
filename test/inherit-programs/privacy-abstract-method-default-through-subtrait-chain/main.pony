@@ -1,10 +1,10 @@
 // g is abstract in lib's T0, and its default uses lib's private _Priv, so it is
 // checked in lib. S1 and S2 take g from T0. A call through T0, S1 or S2 that
-// omits the argument runs the class's own default: 9 for C, and 8 for D. A
-// partial application still has a copy of T0's default, 7 (#4088). This
-// package's own _Priv gives 99, so a default looked up in this package would
-// print 99. E takes lib's p and q with their defaults, 7 and 8, which use the
-// private type and a private method of lib. Expects 9 9 8 9 7 9 7 8 15.
+// omits the argument runs the class's own default: 9 for C, and 8 for D. So
+// does a call of a partial application's lambda. This package's own _Priv gives
+// 99, so a default looked up in this package would print 99. E takes lib's p
+// and q with their defaults, 7 and 8, which use the private type and a private
+// method of lib. Expects 9 9 8 9 8 9 7 8 15.
 use l = "lib"
 
 primitive _Priv

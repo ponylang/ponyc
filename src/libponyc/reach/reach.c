@@ -2253,6 +2253,17 @@ static reach_method_t* new_forwarding_method(reach_method_t* m)
   return f;
 }
 
+static size_t* copy_positions(size_t count, const size_t* present)
+{
+  if(count == 0)
+    return NULL;
+
+  size_t size = count * sizeof(size_t);
+  size_t* copy = (size_t*)ponyint_pool_alloc_size(size);
+  memcpy(copy, present, size);
+  return copy;
+}
+
 // Copies m's parameters, and their positions in the whole method, to `f`, a
 // method that forwards for `m`.
 static void copy_params(reach_method_t* f, reach_method_t* m)
@@ -2268,11 +2279,7 @@ static void copy_params(reach_method_t* f, reach_method_t* m)
   memcpy(f->params, m->params, size);
 
   if(m->present != NULL)
-  {
-    size = m->param_count * sizeof(size_t);
-    f->present = (size_t*)ponyint_pool_alloc_size(size);
-    memcpy(f->present, m->present, size);
-  }
+    f->present = copy_positions(m->param_count, m->present);
 }
 
 static ast_t* omitted_default(reach_method_t* own, size_t index)
@@ -2297,7 +2304,6 @@ static ast_t* default_arg_method_ast(reach_t* r, ast_t* ast, size_t index)
   }
 
   ast_t* body = ast_dup_closed(def_arg);
-  ast_clearflag(body, AST_FLAG_PRESERVE);
 
   BUILD(method, def_arg,
     NODE(TK_FUN,
@@ -2412,6 +2418,129 @@ static void add_default_arg_method(reach_t* r, reach_type_t* t,
   r->method_stack = reach_method_stack_push(r->method_stack, m);
 }
 
+static bool same_positions(size_t count, const size_t* present,
+  size_t other_count, const size_t* other)
+{
+  return (count == other_count) && ((count == 0) ||
+    (memcmp(present, other, count * sizeof(size_t)) == 0));
+}
+
+// The name of a method for the calls of `m` that have only the arguments at the
+// `count` positions `present`. The number of parameters of `m` isn't in it,
+// because the methods that run can have more.
+static const char* omits_name(reach_method_t* m, size_t count,
+  const size_t* present, pass_opt_t* opt)
+{
+  printbuf_t* buf = printbuf_new();
+  printbuf(buf, "%s$$p", m->name);
+
+  for(size_t i = 0; i < count; i++)
+    printbuf(buf, __zu "$", present[i]);
+
+  const char* name = stringtab(opt->strtab, buf->m);
+  printbuf_free(buf);
+  return name;
+}
+
+// Gives `f`, which has no parameters yet, the ones of `m` at the `count`
+// positions `present`. The caller sets the result and the rest of the names.
+static void omit_params(reach_method_t* f, reach_method_t* m, size_t count,
+  const size_t* present, pass_opt_t* opt)
+{
+  f->name = omits_name(m, count, present, opt);
+  f->omits = true;
+  f->param_count = count;
+  f->present = copy_positions(count, present);
+
+  if(count > 0)
+    f->params = (reach_param_t*)ponyint_pool_alloc_size(
+      count * sizeof(reach_param_t));
+
+  for(size_t i = 0; i < count; i++)
+    f->params[i] = m->params[present[i]];
+}
+
+static bool is_omitting_version(reach_method_t* m)
+{
+  return m->omits && !m->forwarding;
+}
+
+// Whether `own` passes the argument at `index` on if a call omits it.
+static bool passes_on(reach_method_t* own, size_t index)
+{
+  ast_t* def_arg = omitted_default(own, index);
+  return (def_arg != NULL) && is_passed_on_default(def_arg);
+}
+
+static reach_method_t* find_omitting_version(reach_method_t* own, size_t count,
+  const size_t* present)
+{
+  for(reach_method_t* v = own->omitting; v != NULL; v = v->next_omitting)
+  {
+    if(same_positions(v->param_count, v->present, count, present))
+      return v;
+  }
+
+  return NULL;
+}
+
+static ast_t* omitting_ast(reach_t* r, ast_t* whole, size_t count,
+  const size_t* present)
+{
+  for(reach_omitting_ast_t* o = r->omitting_asts; o != NULL; o = o->next)
+  {
+    if((o->whole == whole) &&
+      same_positions(o->count, o->present, count, present))
+      return o->method;
+  }
+
+  reach_omitting_ast_t* o = POOL_ALLOC(reach_omitting_ast_t);
+  o->whole = whole;
+  o->count = count;
+  o->present = copy_positions(count, present);
+  o->method = omitting_method_ast(whole, count, present);
+  ast_freeze(o->method);
+  o->next = r->omitting_asts;
+  r->omitting_asts = o;
+  return o->method;
+}
+
+// The version of `own`, the own method of the concrete type `t`, for calls that
+// have only the arguments at the `count` positions `present`. Adds it if it
+// isn't there yet. `own` passes on each other argument. If an ifdef excludes
+// `own` from this build, the version traps like `own` does.
+static reach_method_t* add_omitting_version(reach_t* r, reach_type_t* t,
+  reach_method_t* own, size_t count, const size_t* present, pass_opt_t* opt)
+{
+  reach_method_t* v = find_omitting_version(own, count, present);
+
+  if(v != NULL)
+    return v;
+
+  pony_assert(!r->finished);
+  v = new_forwarding_method(own);
+  v->forwarding = false;
+  v->vtable_index = (uint32_t)-1;
+  v->fun->ast = omitting_ast(r, own->fun->ast, count, present);
+  v->result = own->result;
+  omit_params(v, own, count, present, opt);
+  make_mangled_name(v, opt);
+  v->full_name = genname_method(t->name, v->mangled_name, opt->strtab);
+
+  reach_method_name_t* n = reach_method_name(t,
+    ast_name(ast_childidx(own->fun->ast, 1)));
+  size_t index = HASHMAP_UNKNOWN;
+  reach_method_t* existing = reach_mangled_get(&n->r_mangled, v, &index);
+  pony_assert(existing == NULL);
+  (void)existing;
+  reach_mangled_putindex(&n->r_mangled, v, index);
+
+  v->next_omitting = own->omitting;
+  own->omitting = v;
+  r->method_stack = reach_method_stack_push(r->method_stack, v);
+  return v;
+}
+
 size_t reach_present_index(reach_method_t* m, size_t index)
 {
   pony_assert(m->omits);
@@ -2425,12 +2554,18 @@ size_t reach_present_index(reach_method_t* m, size_t index)
   return REACH_OMITTED;
 }
 
+// Whether `own`, a concrete type's own method or NULL, is a method and not only
+// a placeholder.
+static bool is_own_method(reach_method_t* own)
+{
+  return (own != NULL) && !own->bare_isect_anchor && (own->fun != NULL);
+}
+
 // Whether `own`, a concrete type's own method or NULL, has a body in this build
 // that a method for a call can run.
 static bool own_can_run(reach_method_t* own, pass_opt_t* opt)
 {
-  return (own != NULL) && !own->bare_isect_anchor && (own->fun != NULL) &&
-    !ifdef_excludes_method(own->fun->ast, opt);
+  return is_own_method(own) && !ifdef_excludes_method(own->fun->ast, opt);
 }
 
 // The first parameter of `own` that `m` omits and that has no default argument.
@@ -2447,40 +2582,89 @@ static size_t missing_default(reach_method_t* own, reach_method_t* m)
   return REACH_OMITTED;
 }
 
-bool reach_fills_omitted(reach_method_t* own, reach_method_t* m,
-  pass_opt_t* opt)
+// Whether `own`, a concrete type's own method or NULL, has each parameter that
+// `m` has, and a default argument other than `__loc` for each one that `m`
+// omits.
+static bool takes_omitted(reach_method_t* own, reach_method_t* m)
 {
   pony_assert(m->omits);
 
-  return own_can_run(own, opt) && (missing_default(own, m) == REACH_OMITTED) &&
+  return is_own_method(own) && (missing_default(own, m) == REACH_OMITTED) &&
     ((m->param_count == 0) ||
       (m->present[m->param_count - 1] < own->param_count));
 }
 
-bool reach_has_omitted_defaults(reach_method_t* own, reach_method_t* m,
+static bool fills_omitted(reach_method_t* own, reach_method_t* m,
   pass_opt_t* opt)
 {
-  if(!reach_fills_omitted(own, m, opt))
-    return false;
+  return takes_omitted(own, m) && own_can_run(own, opt);
+}
+
+// Whether `own` passes on the arguments that `m` omits. It passes on all of
+// them or none, because only a partial application's lambda does that.
+static bool passes_omitted_on(reach_method_t* own, reach_method_t* m)
+{
+  for(size_t i = 0; i < own->param_count; i++)
+  {
+    if(reach_present_index(m, i) == REACH_OMITTED)
+      return passes_on(own, i);
+  }
+
+  return false;
+}
+
+reach_method_t* reach_runs_for(reach_method_t* own, reach_method_t* m,
+  pass_opt_t* opt)
+{
+  if((own == NULL) || !m->omits)
+    return own;
+
+  if(!fills_omitted(own, m, opt))
+    return NULL;
+
+  if(passes_omitted_on(own, m))
+    return find_omitting_version(own, m->param_count, m->present);
 
   for(size_t i = 0; i < own->param_count; i++)
   {
     if((reach_present_index(m, i) == REACH_OMITTED) &&
       ((own->default_args == NULL) || (own->default_args[i] == NULL)))
-      return false;
+      return NULL;
   }
 
-  return true;
+  return own;
 }
 
-// Adds the methods that evaluate the default arguments of `own`, the own method
-// of the concrete type `t`, that running it for `m` needs.
+size_t reach_target_index(reach_method_t* m, reach_method_t* target,
+  size_t index)
+{
+  return (m->omits && !target->omits) ? m->present[index] : index;
+}
+
+size_t reach_source_index(reach_method_t* m, reach_method_t* target,
+  size_t index)
+{
+  return target->omits ? index : reach_present_index(m, index);
+}
+
+// Adds what running `own`, the own method of the concrete type `t`, for `m`
+// needs: its version that omits the same arguments, or the methods that
+// evaluate its default arguments.
 static void add_omitted_defaults(reach_t* r, reach_type_t* t,
   reach_method_t* own, reach_method_t* m, pass_opt_t* opt)
 {
   // With an intersection, `m` also gets to types that satisfy only one of its
   // members. No call for `m` can have an object of such a type.
-  if(is_abstract(t) || !reach_fills_omitted(own, m, opt))
+  if(is_abstract(t) || !takes_omitted(own, m))
+    return;
+
+  if(passes_omitted_on(own, m))
+  {
+    add_omitting_version(r, t, own, m->param_count, m->present, opt);
+    return;
+  }
+
+  if(!own_can_run(own, opt))
     return;
 
   for(size_t i = 0; i < own->param_count; i++)
@@ -5235,6 +5419,39 @@ static void record_callee(reach_method_t* m, ast_t* call, reach_type_t* t,
   m->gc_callees = e;
 }
 
+// If `m` is an omitting version that calls `callee`, the own method of the
+// concrete type `t`, without an argument that `callee` has no default argument
+// for, records that for reach_finish and gives the version `never_runs`.
+// Returns whether it did. On an abstract `t`, each subtype's method for the
+// call traps if it can't run without the argument.
+static bool record_missing_default(reach_t* r, reach_method_t* m,
+  reach_type_t* t, reach_method_t* callee, ast_t* positional)
+{
+  if(!is_omitting_version(m) || is_abstract(t))
+    return false;
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    size_t index = ast_index(arg);
+
+    if((ast_id(arg) != TK_OMITTEDARG) ||
+      (omitted_default(callee, index) != NULL))
+      continue;
+
+    reach_missing_default_t* missing = POOL_ALLOC(reach_missing_default_t);
+    missing->version = m;
+    missing->type = t;
+    missing->own = callee;
+    missing->index = index;
+    missing->next = r->missing_defaults;
+    r->missing_defaults = missing;
+    m->never_runs = true;
+    return true;
+  }
+
+  return false;
+}
+
 static void reachable_call(reach_t* r, reach_method_t* m,
   ast_t* ast, pass_opt_t* opt)
 {
@@ -5244,8 +5461,15 @@ static void reachable_call(reach_t* r, reach_method_t* m,
   reach_type_t* receiver = reachable_fun(r, reify, postfix, opt, NULL,
     &callee);
 
+  if((callee != NULL) &&
+    record_missing_default(r, m, receiver, callee, positional))
+    return;
+
   if((callee != NULL) && !r->limit_exceeded)
     callee = reach_call_method(r, receiver, callee, positional, opt);
+
+  if((callee != NULL) && callee->omits && !is_omitting_version(m))
+    callee->checked_call = true;
 
   record_callee(m, ast, receiver, callee, opt);
 
@@ -5692,7 +5916,7 @@ static void handle_method_stack(reach_t* r, pass_opt_t* opt)
     r->method_stack = reach_method_stack_pop(r->method_stack, &m);
 
     // Codegen doesn't generate this body either (gen_method_body).
-    if(ifdef_excludes_method(m->fun->ast, opt))
+    if(reach_never_runs(m, opt))
       continue;
 
     ast_t* body = ast_childidx(m->fun->ast, 7);
@@ -5714,6 +5938,8 @@ reach_t* reach_new()
   r->union_storage = NULL;
   r->stored_tuples = NULL;
   r->default_arg_asts = NULL;
+  r->omitting_asts = NULL;
+  r->missing_defaults = NULL;
   r->any_typeargs_differ = false;
   r->by_value_ffi = NULL;
   r->identities = type_identities_new();
@@ -5767,6 +5993,26 @@ void reach_free(reach_t* r)
     ast_free(r->default_arg_asts->method);
     POOL_FREE(reach_default_arg_ast_t, r->default_arg_asts);
     r->default_arg_asts = next;
+  }
+
+  while(r->omitting_asts != NULL)
+  {
+    reach_omitting_ast_t* next = r->omitting_asts->next;
+    ast_free(r->omitting_asts->method);
+
+    if(r->omitting_asts->present != NULL)
+      ponyint_pool_free_size(r->omitting_asts->count * sizeof(size_t),
+        r->omitting_asts->present);
+
+    POOL_FREE(reach_omitting_ast_t, r->omitting_asts);
+    r->omitting_asts = next;
+  }
+
+  while(r->missing_defaults != NULL)
+  {
+    reach_missing_default_t* next = r->missing_defaults->next;
+    POOL_FREE(reach_missing_default_t, r->missing_defaults);
+    r->missing_defaults = next;
   }
 
   if(r->pending != NULL)
@@ -7489,97 +7735,84 @@ reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
     ast_child(params), count, result, opt);
 }
 
-static size_t omitted_count(ast_t* positional)
+static bool omits_any(ast_t* positional)
 {
-  size_t count = 0;
-
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
     if(ast_id(arg) == TK_OMITTEDARG)
-      count++;
+      return true;
   }
 
-  return count;
+  return false;
 }
 
-// The name of the method that a call of `m` with the arguments `positional`
-// uses. Two calls share a method if they have arguments for the same
-// parameters. The number of parameters of the methods that run doesn't matter.
-static const char* omits_name(reach_method_t* m, ast_t* positional,
-  pass_opt_t* opt)
+// Puts the positions in `positional` of the arguments that a call has in
+// `present`. Returns how many there are.
+static size_t present_positions(ast_t* positional, size_t* present)
 {
-  printbuf_t* buf = printbuf_new();
-  printbuf(buf, "%s$$p", m->name);
+  size_t count = 0;
   size_t i = 0;
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
     if(ast_id(arg) != TK_OMITTEDARG)
-      printbuf(buf, __zu "$", i);
+      present[count++] = i;
 
     i++;
   }
 
-  const char* name = stringtab(opt->strtab, buf->m);
-  printbuf_free(buf);
-  return name;
+  return count;
+}
+
+// reach_call_method for a concrete type `t`.
+static reach_method_t* call_concrete_method(reach_t* r, reach_type_t* t,
+  reach_method_t* m, ast_t* positional, size_t count, const size_t* present,
+  pass_opt_t* opt)
+{
+  size_t i = 0;
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(ast_id(arg) == TK_OMITTEDARG)
+    {
+      // It passes all the omitted arguments on, see passes_omitted_on.
+      if(passes_on(m, i))
+        return add_omitting_version(r, t, m, count, present, opt);
+
+      if(!r->finished)
+        add_default_arg_method(r, t, m, i, opt);
+    }
+
+    i++;
+  }
+
+  return m;
 }
 
 reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, ast_t* positional, pass_opt_t* opt)
 {
   pony_assert(!m->bare_isect_anchor);
-  size_t omitted = omitted_count(positional);
 
   // If no call can run m, code generation doesn't get to the default arguments.
-  if((omitted == 0) || m->conflict)
+  if(!omits_any(positional) || m->conflict)
     return m;
 
   pony_assert(ast_childcount(positional) == m->param_count);
+  size_t present_size = m->param_count * sizeof(size_t);
+  size_t* present = (size_t*)ponyint_pool_alloc_size(present_size);
+  size_t count = present_positions(positional, present);
 
   if(!is_abstract(t))
   {
-    size_t i = 0;
-
-    for(ast_t* arg = ast_child(positional); arg != NULL;
-      arg = ast_sibling(arg))
-    {
-      if((ast_id(arg) == TK_OMITTEDARG) && !r->finished)
-        add_default_arg_method(r, t, m, i, opt);
-
-      i++;
-    }
-
+    m = call_concrete_method(r, t, m, positional, count, present, opt);
+    ponyint_pool_free_size(present_size, present);
     return m;
   }
 
   reach_method_t* f = new_forwarding_method(m);
-  f->name = omits_name(m, positional, opt);
-  f->omits = true;
-  f->param_count = m->param_count - omitted;
-
-  if(f->param_count > 0)
-  {
-    f->params = (reach_param_t*)ponyint_pool_alloc_size(
-      f->param_count * sizeof(reach_param_t));
-    f->present = (size_t*)ponyint_pool_alloc_size(
-      f->param_count * sizeof(size_t));
-    size_t i = 0;
-    size_t next = 0;
-
-    for(ast_t* arg = ast_child(positional); arg != NULL;
-      arg = ast_sibling(arg))
-    {
-      if(ast_id(arg) != TK_OMITTEDARG)
-      {
-        f->params[next] = m->params[i];
-        f->present[next++] = i;
-      }
-
-      i++;
-    }
-  }
-
+  omit_params(f, m, count, present, opt);
+  ponyint_pool_free_size(present_size, present);
   f->result = m->result;
   f->combined_result = reach_declared_result(m, opt);
   ast_set_scope(f->combined_result, NULL);
@@ -8063,6 +8296,42 @@ static void report_undecided_pair(reach_t* r, ast_t* program, pass_opt_t* opt)
       "type, and the program uses both");
 }
 
+// Whether the type checker can select different specializations of the method
+// `name` for two types that are both `t` at run time.
+static bool shares_specializations(reach_type_t* t, const char* name)
+{
+  if(!t->typeargs_differ && (t->next_same == t))
+    return false;
+
+  if(ast_id(t->ast) != TK_NOMINAL)
+    return true;
+
+  ast_t* def = ast_get((ast_t*)ast_data(t->ast), name);
+  return (def != NULL) && (ast_id(def) == TK_METHODGROUP);
+}
+
+// Whether an object of the concrete type `sub` can be the receiver of a call of
+// `name` on `t` although its method has no default argument that the call
+// needs. Then the type checker accepted the object for a type that shares its
+// code with another one. That is `sub`, `t`, or another supertype of `sub`.
+static bool arrives_through_shared_type(reach_type_t* t, reach_type_t* sub,
+  const char* name)
+{
+  if(shares_specializations(t, name) || shares_specializations(sub, name))
+    return true;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* super;
+
+  while((super = reach_type_cache_next(&sub->subtypes, &i)) != NULL)
+  {
+    if(shares_specializations(super, name))
+      return true;
+  }
+
+  return false;
+}
+
 // Reports the error of report_shared_default for the calls on the abstract type
 // `t`.
 static void check_shared_defaults(reach_type_t* t, pass_opt_t* opt)
@@ -8093,6 +8362,12 @@ static void check_shared_defaults(reach_type_t* t, pass_opt_t* opt)
         if(is_abstract(sub) || !reach_matches(t, sub))
           continue;
 
+        // The lambda of a partial application in an iftype can have a wider
+        // type for its receiver than the partial application, without the
+        // default argument. So `sub` can be a type that is never the receiver.
+        if(!m->checked_call && !arrives_through_shared_type(t, sub, n->name))
+          continue;
+
         reach_method_t* own = reach_method(sub, m->cap, n->name, m->typeargs,
           opt);
 
@@ -8111,6 +8386,44 @@ static void check_shared_defaults(reach_type_t* t, pass_opt_t* opt)
   }
 }
 
+// Whether the program makes an object of `t`, the type of a lambda. This looks
+// for any constructor, because a lambda's doesn't always have the name
+// `create`.
+static bool is_lambda_made(reach_type_t* t)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_method_name_t* n;
+
+  while((n = reach_method_names_next(&t->methods, &i)) != NULL)
+  {
+    if(n->id == TK_NEW)
+      return true;
+  }
+
+  return false;
+}
+
+// Reports the error of report_shared_default for the omitting versions with
+// `never_runs`. If the program makes the lambda, a call can run its version
+// after all: two types that differ only in a '^' share the lambda's code.
+static void check_missing_defaults(reach_t* r, pass_opt_t* opt)
+{
+  for(reach_missing_default_t* missing = r->missing_defaults; missing != NULL;
+    missing = missing->next)
+  {
+    reach_type_t* lambda = reach_type(r, missing->version->fun->thistype, opt);
+    pony_assert(lambda != NULL);
+
+    if(is_lambda_made(lambda))
+      report_shared_default(missing->type, missing->own, missing->index, opt);
+  }
+}
+
+bool reach_never_runs(reach_method_t* m, pass_opt_t* opt)
+{
+  return m->never_runs || ifdef_excludes_method(m->fun->ast, opt);
+}
+
 void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
 {
   pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
@@ -8124,6 +8437,7 @@ void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
   if(!r->limit_exceeded)
   {
     report_undecided_pair(r, program, opt);
+    check_missing_defaults(r, opt);
 
     size_t i = HASHMAP_BEGIN;
     reach_type_t* t;

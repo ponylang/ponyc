@@ -1,3 +1,77 @@
+## Fix partial applications that ran the wrong default argument
+
+A call of the result of a partial application now runs the default argument of the method that runs, if the call leaves out the argument. Before, it ran the default argument of the receiver's static type.
+
+```pony
+trait T
+  fun foo(x: String = "trait"): String
+
+class C is T
+  new create() => None
+  fun foo(x: String = "class"): String => x
+
+actor Main
+  new create(env: Env) =>
+    let t: T = C
+    let f = t~foo()
+    env.out.print(f())
+```
+
+This printed `trait`. It now prints `class`.
+
+The same goes for a partial application on a union, an intersection or a type parameter, of a constructor, a behavior or a bare function, and for a method with `iftype` specializations. The checks in a `_final` method, in a `\noalloc\` method and while a field is consumed also look at the default argument that runs. So `ponyc` accepts some programs that it rejected before, and rejects some that sent a message from `_final` or allocated in a `\noalloc\` method.
+
+## Fix valid calls rejected because of an `iftype` branch that doesn't run
+
+While a field is consumed, a call was rejected if the `else` branch of an `iftype` in the called code used the field, even if the type arguments show that the condition holds. `ponyc` now accepts such a call.
+
+## Require a default argument in every member of a union for a partial application
+
+The result of a partial application on a union now lets a call leave out an argument only if the method of every member has a default argument for it. Either all of these default arguments are `= __loc`, or none of them is. Otherwise, each call has to pass the argument, and the result doesn't fit an interface that has a default argument there. Before, the first member that fit decided, so the order of the members could change which programs compile.
+
+```pony
+class Foo
+  fun string(x: String = "foo"): String => x
+
+class Bar
+  fun string(x: String): String => x
+
+primitive P
+  // Before
+  fun apply(x: (Foo | Bar)): String =>
+    let f = x~string()
+    f()
+
+  // After
+  fun apply(x: (Foo | Bar)): String =>
+    let f = x~string()
+    f("foo")
+```
+
+On an intersection, a default argument in one member is enough. But if one member has `= __loc` and another member has a different default argument, the partial application is now an error, unless it binds that argument:
+
+```pony
+primitive Where
+  fun apply(loc: SourceLoc = __loc): SourceLoc => loc
+
+trait A
+  fun f(loc: SourceLoc = __loc): None
+
+trait B
+  fun f(loc: SourceLoc = Where()): None
+
+primitive Q
+  // Before
+  fun apply(x: (A & B)) =>
+    let f = x~f()
+    f(Where())
+
+  // After
+  fun apply(x: (A & B)) =>
+    let f = x~f(Where())
+    f()
+```
+
 ## Reject `iso^` and `trn^` type arguments that a constraint doesn't allow
 
 `ponyc` accepted an `iso^` type argument for each type parameter that allows an `iso`, and a `trn^` for each one that allows a `trn`. But it checked the generic code only for `iso` and `trn`. With an `iso`, `A!` is a `tag`, so the code can use an `A!` twice. With an `iso^`, `A!` is an `iso`. This program compiled, and both calls of `f` got the same `Counter iso`:
@@ -309,8 +383,6 @@ This printed `trait class other`. It now prints `class class class`.
 
 The same goes for a call on a type parameter, for a behavior or a constructor that is called through a trait, and for a call in generic code to a method with `iftype` specializations. That call ran the body of a specialization with the default argument of the method without a guard. It now runs the default argument of the specialization.
 
-A partial application that leaves out the argument, such as `t~foo()`, still uses the default argument of the receiver's static type.
-
 ## Fix valid calls rejected because of an omitted argument
 
 A call that leaves out an argument was rejected in these cases, although the default argument can't cause a problem:
@@ -445,8 +517,6 @@ primitive P
 
 A call on an intersection can leave out an argument if the method of at least one member has a default argument for it. In both cases, the call is an error if some of the default arguments are `= __loc` and others aren't.
 
-A partial application, such as `x~string()`, doesn't follow these rules yet.
-
 ## Check the default arguments that can run in `_final` and `\noalloc\` methods
 
 In a `_final` method, a call that leaves out an argument is now an error if the default argument that runs can send a message or create an actor. Before, `ponyc` checked the default argument of the receiver's static type.
@@ -493,7 +563,7 @@ fun describe(arg: AST box): String =>
 
 ## Change how `pony_compiler` represents an argument that a call leaves out
 
-When a call leaves out an argument, the argument in the AST can now be a node with the ID `TokenIds.tk_omittedarg()`. It has no children and no type. Before, it was a copy of a default argument. It is still a copy if the receiver's type is one class, actor, primitive or struct and the method has no `iftype` specializations. For `= __loc`, it is still the caller's location. `AST.visit` and `PositionIndex` skip the new node and the copies.
+When a call leaves out an argument, the argument in the AST can now be a node with the ID `TokenIds.tk_omittedarg()`. It has no children and no type. Before, it was a copy of a default argument. It is still a copy if the receiver's type is one class, actor, primitive or struct and the method has no `iftype` specializations, unless the call is on the result of a partial application. For `= __loc`, the argument is still the caller's location. A parameter that the compiler makes for a partial application has a `TK_SEQ` with the new node in it as its default value, if a call can leave out the argument and the default isn't `= __loc`. `AST.visit` and `PositionIndex` skip the new node, that `TK_SEQ` and the copies.
 
 ```pony
 // Before
