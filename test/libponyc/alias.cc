@@ -6840,7 +6840,7 @@ TEST_F(AliasTest, UsesOfAliasesThatRepeatThroughTuplesTakeLittleWork)
     "    let r: R iso = R(consume x)\n"
   };
 
-  enum { VAL, ISO, GENERIC, OPTIONAL, OPTIONAL_UNION, MEMBER, SHAPES };
+  enum { VAL, ISO, GENERIC, OPTIONAL_TUPLE, OPTIONAL_UNION, MEMBER, SHAPES };
 
   for(int shape = 0; shape < SHAPES; shape++)
   {
@@ -6861,7 +6861,7 @@ TEST_F(AliasTest, UsesOfAliasesThatRepeatThroughTuplesTakeLittleWork)
         std::string src = (shape == ISO) ? "class iso A\n" : "trait val A\n";
         src += aliases_through_tuples(levels, generic ? "(A | X)" : "A",
           generic ? "[X: Any val]" : "", generic ? "[X]" : "",
-          (shape == OPTIONAL) ? OPTIONAL_TWICE :
+          (shape == OPTIONAL_TUPLE) ? OPTIONAL_TWICE :
           (shape == OPTIONAL_UNION) ? OPTIONAL_IN_TWO_TUPLES :
           (shape == MEMBER) ? MEMBER_AND_IN_TUPLE : TWO_TUPLES);
         std::string type = "P" + std::to_string(levels) +
