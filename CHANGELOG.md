@@ -731,6 +731,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false `match` conflicts between a tuple case and a case of another type ([PR #9029](https://github.com/ponylang/ponyc/pull/9029))
 - Fix `Directory.entries` leaving out entries if the directory can't be read ([PR #9047](https://github.com/ponylang/ponyc/pull/9047))
 - Accept a type that combines traits with different default arguments ([PR #9045](https://github.com/ponylang/ponyc/pull/9045))
+- Fix a compiler crash when matching a view of a view ([PR #9052](https://github.com/ponylang/ponyc/pull/9052))
 
 ### Added
 
