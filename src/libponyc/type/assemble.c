@@ -463,7 +463,10 @@ ast_t* control_type_add_branch(pass_opt_t* opt, ast_t* control_type,
   ast_t* branch_type = ast_type(branch);
 
   if(is_typecheck_error(branch_type))
+  {
+    ast_free_unattached(control_type);
     return branch_type;
+  }
 
   if(is_type_literal(branch_type))
   {
@@ -512,11 +515,12 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
     ast_t* non_literal_type = ast_type(control_type);
     non_literal_type = type_union(opt, non_literal_type, type);
     ast_settype(control_type, non_literal_type);
+    ast_free_unattached(type);
     return control_type;
   }
 
   // No literals here, just union the types
-  return type_union(opt, control_type, type);
+  return type_union_owned(opt, control_type, type);
 }
 
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)

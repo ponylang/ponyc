@@ -40,17 +40,20 @@ ast_t* type_sugar_args(ast_t* from, const char* module, const char* name,
   ast_t* typeargs, pass_opt_t* opt);
 
 /**
-* Add a branch type to a control structure type.
+* Add a branch type to a control structure type. This takes ownership of
+* `control_type`: use only the result afterwards. If `control_type` has a
+* parent, it isn't freed, but a literal one is changed in place. The result is
+* `control_type`, the branch's own type, or a new tree, so free it only with
+* ast_free_unattached. If the branch's type is an error, that is the result.
 */
 ast_t* control_type_add_branch(pass_opt_t* opt, ast_t* control_type,
   ast_t* branch);
 
 /**
 * Add `type`, the type of a value that leaves a control structure and isn't a
-* literal, to the control structure's type. The result is `control_type`,
-* `type` itself, or a new tree. When `control_type` is a literal type, `type`
-* can become its non-literal part, so free `type` only if it isn't the result
-* and has no parent.
+* literal, to the control structure's type. This takes ownership of both types,
+* as type_union_owned does. The result is `control_type`, `type` itself, or a
+* new tree.
 */
 ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
   ast_t* type);
