@@ -311,9 +311,6 @@ ast_t* viewpoint_open(ast_t* type, pass_opt_t* opt)
   if(!viewpoint_can_open(type))
     return NULL;
 
-  if(viewpoint_recorded_type(type) != NULL)
-    return viewpoint_only_steps(type, opt);
-
   AST_GET_CHILDREN(type, left, right);
   return viewpoint_rebuild_arrow(type, left, right, opt);
 }
