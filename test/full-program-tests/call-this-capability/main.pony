@@ -72,8 +72,10 @@ class Two[A, B]
   let pair: (A, B)
   new create(a: A, b: B) => pair = (consume a, consume b)
 
-interface Source[V: K #any*, A]
-  fun ref get(): V->A
+interface SourceOf[Give: #any*]
+  fun ref get(): Give
+
+type Source[V: K #any*, A] is SourceOf[V->A]
 
 class Trns
   new create() => None
