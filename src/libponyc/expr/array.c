@@ -569,6 +569,27 @@ static guard_rel_t accepts_elements(pass_opt_t* opt, ast_t* candidate,
   return answer;
 }
 
+// Whether a branch of `iftype` that has been visited has an error.
+// visit_before_type (expr/infer.c) can visit the branches before visit_element
+// does, and that visit reports their errors.
+static bool has_branch_with_error(ast_t* iftype)
+{
+  pony_assert(ast_id(iftype) == TK_IFTYPE_SET);
+
+  for(ast_t* child = ast_child(iftype); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* branch = (ast_id(child) == TK_IFTYPE) ?
+      ast_childidx(child, 2) : child;
+
+    if(!ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) &&
+      is_typecheck_error(ast_type(branch)))
+      return true;
+  }
+
+  return false;
+}
+
 // Visits `*node`, an element or a part of one that gives it its value, in the
 // expr pass. If the branches of an iftype don't combine into one type, the
 // iftype can still fit the element type, once there is one. Then this visits
@@ -620,22 +641,25 @@ static ast_result_t visit_element(pass_opt_t* opt, ast_t** node)
   if(ast_id(*node) != TK_IFTYPE_SET)
     return ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR);
 
-  uint32_t pass = ast_checkflag(*node, AST_FLAG_PASS_MASK);
+  if(has_branch_with_error(*node))
+    return AST_ERROR;
+
+  // An error can leave some of the literals in the iftype with a type, and a
+  // later visit skips those. So the first visit is on a copy.
   errors_t* errors = opt->check.errors;
   opt->check.errors = errors_alloc();
-  result = ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+  ast_t* copy = ast_dup_closed(*node);
+  ast_swap(*node, copy);
+  result = ast_visit(&copy, pass_pre_expr, pass_expr, opt, PASS_EXPR);
+  ast_swap(copy, *node);
+  ast_free_unattached(copy);
   errors_free(opt->check.errors);
   opt->check.errors = errors;
-
-  if(result == AST_OK)
-    return AST_OK;
+  pony_assert(result != AST_FATAL);
 
   // The later visit reports the error if there still is one.
-  pony_assert(result == AST_ERROR);
-  ast_settype(*node, NULL);
-  ast_clearflag(*node, AST_FLAG_PASS_MASK);
-  ast_setflag(*node, pass);
-  return AST_OK;
+  return (result == AST_OK) ?
+    ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR) : AST_OK;
 }
 
 // Chooses the element type from `candidates`: the only one that accepts each
@@ -882,6 +906,7 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
 
     bool skipped_skippable = false;
     bool declares_local = false;
+    ast_result_t visited = AST_OK;
     ast_t* elements = ast_childidx(ast, 1);
 
     for(ast_t* elem = ast_child(elements); elem != NULL;
@@ -918,14 +943,28 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
       ast_result_t elem_res = visit_element(opt, &elem);
 
       if(elem_res != AST_OK)
-      {
-        astlist_free(possible_element_types);
-        astlist_free(uncertain);
-        free_unions(unions);
-        if(dot_owner != NULL)
-          ast_free_unattached(dot_owner);
-        return elem_res;
-      }
+        visited = elem_res;
+
+      if(elem_res == AST_FATAL)
+        break;
+    }
+
+    if(visited != AST_OK)
+    {
+      astlist_free(possible_element_types);
+      astlist_free(uncertain);
+      free_unions(unions);
+
+      if(dot_owner != NULL)
+        ast_free_unattached(dot_owner);
+
+      if(visited == AST_FATAL)
+        return visited;
+
+      // The array has no element type, so an enclosing expression would report
+      // a second error for a literal element.
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+      return AST_IGNORE;
     }
 
     untyped->typed_outside = untyped->literal != NULL;
@@ -1101,6 +1140,21 @@ static bool check_recover_not_needed(pass_opt_t* opt, ast_t* ast,
   return rec == ARRAY_RECOVER_NO;
 }
 
+// Whether an array literal's element has a type. Reports an error if the
+// element jumps away. For any other element without a type, the error is
+// reported already.
+static bool element_has_type(pass_opt_t* opt, ast_t* ele)
+{
+  if(ast_checkflag(ele, AST_FLAG_JUMPS_AWAY))
+  {
+    ast_error(opt->check.errors, ele,
+      "an array can't contain an expression that jumps away with no value");
+    return false;
+  }
+
+  return !is_typecheck_error(ast_type(ele));
+}
+
 bool expr_array(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -1121,6 +1175,9 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
 
   if(!told_type && (size == 0))
   {
+    if(infer_stopped_by_other_arg(ast))
+      return false;
+
     ast_error(opt->check.errors, ast, "an empty array literal must specify "
       "the element type or it must be inferable from context");
     return false;
@@ -1128,20 +1185,13 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
 
   for(ast_t* ele = ast_child(elements); ele != NULL; ele = ast_sibling(ele))
   {
-    if(ast_checkflag(ele, AST_FLAG_JUMPS_AWAY))
+    if(!element_has_type(opt, ele))
     {
-      ast_error(opt->check.errors, ele,
-          "an array can't contain an expression that jumps away with no value");
       ast_free_unattached(type);
       return false;
     }
 
     ast_t* c_type = ast_type(ele);
-    if(is_typecheck_error(c_type))
-    {
-      ast_free_unattached(type);
-      return false;
-    }
 
     if(told_type)
     {
@@ -1223,6 +1273,15 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
           ast_setdata(ast, NULL);
 
         ast_free_unattached(type);
+
+        // If a later element has an error, the array gets no type, so an
+        // enclosing expression reports no second error for the literals.
+        for(ast_t* e = ast_sibling(ele); e != NULL; e = ast_sibling(e))
+        {
+          if(!element_has_type(opt, e))
+            return false;
+        }
+
         make_literal_type(ast);
         return true;
       }

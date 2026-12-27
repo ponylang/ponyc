@@ -1073,7 +1073,9 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_settype(ast, type);
-  literal_unify_control(ast, opt);
+
+  if(!literal_unify_control(ast, opt))
+    return false;
 
   if(ast_id(ast) == TK_IFDEF)
     return resolve_ifdef(opt, ast);
@@ -1150,14 +1152,31 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
   return fits;
 }
 
-// Whether a branch (or loop break value) fits `target`. If not, adds to
-// `errorf` why, at the value that doesn't fit. When `retype` is true, a nested
-// control expression at the end of the branch that fits is given `target` as
-// its type.
+// Whether `branch` or its value has no type and an error is already reported.
+// If a statement before the value has the error, the value still has a type,
+// but `branch` doesn't. The value can also be a literal: an error in the
+// control-flow expression around `branch` leaves its literals without a type.
+static bool branch_has_error(pass_opt_t* opt, ast_t* branch)
+{
+  ast_t* value = branch_value(branch);
+
+  if((value == NULL) || (errors_get_count(opt->check.errors) == 0))
+    return false;
+
+  ast_t* type = ast_type(value);
+  return is_typecheck_error(ast_type(branch)) || is_typecheck_error(type) ||
+    is_type_literal(type);
+}
+
+// Whether a branch (or loop break value) fits `target`, or has an error that is
+// already reported. If not, adds to `errorf` why, at the value that doesn't
+// fit. When `retype` is true, a nested control expression at the end of the
+// branch that fits is given `target` as its type.
 static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
   control_fit_t fit, bool retype, bool in_non_iftype, errorframe_t* errorf)
 {
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
+    branch_has_error(opt, branch))
     return true;
 
   ast_t* branch_type = ast_type(branch);
@@ -1418,7 +1437,8 @@ static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch, bool in_non_iftype,
   (void)narrowing_store;
   branch_pass_ctx_t* ctx = (branch_pass_ctx_t*)raw_ctx;
 
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
+    branch_has_error(opt, branch))
     return true;
 
   ast_t* inner = control_of_value(branch, opt);
@@ -1436,7 +1456,7 @@ static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch, bool in_non_iftype,
 }
 
 // Whether the type of each non-jumping value-producing branch (and loop break
-// value) of `control` passes `check`.
+// value) of `control` passes `check`. Ignores a branch with an error.
 static bool branch_types_pass(pass_opt_t* opt, ast_t* control,
   value_type_check_t check, ast_t* context)
 {
@@ -1469,7 +1489,8 @@ static bool leaf_fits_unrecovered(ast_t* target, ast_t* type, pass_opt_t* opt)
 static bool fit_unrecovered_branch_cb(pass_opt_t* opt, ast_t* branch,
   bool in_non_iftype, ast_t* narrowing_store, void* raw_ctx)
 {
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
+    branch_has_error(opt, branch))
     return true;
 
   ast_t* base_target = (ast_t*)raw_ctx;
@@ -1819,7 +1840,8 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
   (void)narrowing_store;
   post_recovery_ctx_t* ctx = (post_recovery_ctx_t*)raw_ctx;
 
-  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
+    branch_has_error(opt, branch))
     return true;
 
   ast_t* inner = control_of_value(branch, opt);
@@ -1850,8 +1872,9 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 // Computes the union of the branch types of a non-iftype `control` after
 // replacing recoverable constructor-call leaves with their recovered types
 // under `target`. Sets `*recovered_any` when at least one leaf recovered.
-// Returns NULL if no branch produces a value or if any branch has a typecheck
-// error. The caller frees the result with ast_free_unattached.
+// Ignores a branch that has no type because an error is already reported.
+// Returns NULL if no branch produces a value or if any other branch has no
+// type. The caller frees the result with ast_free_unattached.
 static ast_t* non_iftype_post_recovery_type(pass_opt_t* opt, ast_t* control,
   ast_t* target, bool* recovered_any)
 {
@@ -2279,13 +2302,27 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  if(unify_now)
-    literal_unify_control(ast, opt);
-
-  return true;
+  return !unify_now || literal_unify_control(ast, opt);
 }
 
-bool expr_while(pass_opt_t* opt, ast_t* ast)
+// Returns `ok`, the result of the check of `loop`, unless an error leaves a
+// literal in the loop's type. After an error in a `break` value, the loop has
+// the type of its other values. After any other error, it has the type of its
+// `break` values. If that is a literal type, the loop gets the error type, so
+// an enclosing expression reports no second error for the literal.
+static bool loop_result(ast_t* loop, bool ok)
+{
+  if((!ok || ast_checkflag(loop, AST_FLAG_BREAK_ERROR)) &&
+    is_type_literal(ast_type(loop)))
+  {
+    ast_settype(loop, ast_from(loop, TK_ERRORTYPE));
+    return false;
+  }
+
+  return ok;
+}
+
+static bool type_while(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_WHILE);
   AST_GET_CHILDREN(ast, cond, body, else_clause);
@@ -2334,9 +2371,12 @@ bool expr_while(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_settype(ast, type);
-  literal_unify_control(ast, opt);
+  return literal_unify_control(ast, opt);
+}
 
-  return true;
+bool expr_while(pass_opt_t* opt, ast_t* ast)
+{
+  return loop_result(ast, type_while(opt, ast));
 }
 
 bool repeat_cond_reached(ast_t* ast)
@@ -2361,7 +2401,7 @@ bool try_has_else(ast_t* ast)
     raises_error(body);
 }
 
-bool expr_repeat(pass_opt_t* opt, ast_t* ast)
+static bool type_repeat(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_REPEAT);
   AST_GET_CHILDREN(ast, body, cond, else_clause);
@@ -2419,9 +2459,12 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_settype(ast, type);
-  literal_unify_control(ast, opt);
+  return literal_unify_control(ast, opt);
+}
 
-  return true;
+bool expr_repeat(pass_opt_t* opt, ast_t* ast)
+{
+  return loop_result(ast, type_repeat(opt, ast));
 }
 
 bool expr_try(pass_opt_t* opt, ast_t* ast)
@@ -2483,9 +2526,7 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, type);
 
-  literal_unify_control(ast, opt);
-
-  return true;
+  return literal_unify_control(ast, opt);
 }
 
 bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
@@ -2522,9 +2563,7 @@ bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, type);
 
-  literal_unify_control(ast, opt);
-
-  return true;
+  return literal_unify_control(ast, opt);
 }
 
 bool expr_recover(pass_opt_t* opt, ast_t* ast)
@@ -2569,7 +2608,7 @@ bool expr_recover(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-bool expr_break(pass_opt_t* opt, ast_t* ast)
+static bool type_break(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_BREAK);
 
@@ -2649,6 +2688,15 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
   }
 
   return true;
+}
+
+bool expr_break(pass_opt_t* opt, ast_t* ast)
+{
+  if(type_break(opt, ast))
+    return true;
+
+  ast_setflag(opt->check.frame->loop, AST_FLAG_BREAK_ERROR);
+  return false;
 }
 
 bool expr_return(pass_opt_t* opt, ast_t* ast)

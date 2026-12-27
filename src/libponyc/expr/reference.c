@@ -3373,9 +3373,6 @@ bool expr_tuple(pass_opt_t* opt, ast_t* ast)
     // would otherwise hide a later jumps-away element, or one with an error.
     for(ast_t* c = child; c != NULL; c = ast_sibling(c))
     {
-      if((ast_type(c) != NULL) && (ast_id(ast_type(c)) == TK_ERRORTYPE))
-        return false;
-
       if(ast_checkflag(c, AST_FLAG_JUMPS_AWAY))
       {
         ast_error(opt->check.errors, c,
@@ -3384,18 +3381,22 @@ bool expr_tuple(pass_opt_t* opt, ast_t* ast)
       }
     }
 
+    for(ast_t* c = child; c != NULL; c = ast_sibling(c))
+    {
+      // Not is_typecheck_error, because that includes TK_INFERTYPE, the type of
+      // a local that gets its type from the assignment: `(let a, let b) = ...`.
+      ast_t* c_type = ast_type(c);
+
+      if((c_type == NULL) || (ast_id(c_type) == TK_ERRORTYPE))
+        return false;
+    }
+
     bool alias_elems = tuple_is_value_expr(opt, ast);
     type = ast_from(ast, TK_TUPLETYPE);
 
     while(child != NULL)
     {
       ast_t* c_type = ast_type(child);
-
-      if((c_type == NULL) || (ast_id(c_type) == TK_ERRORTYPE))
-      {
-        ast_free(type);
-        return false;
-      }
 
       if(is_type_literal(c_type))
       {

@@ -20,6 +20,8 @@
 #include <string.h>
 
 
+#define UIF_MANY_FORMALS    -3  // More than one type parameter allows numbers
+#define UIF_AMBIGUOUS_UNION -2  // A union of a type parameter and a number type
 #define UIF_ERROR       -1
 #define UIF_NO_TYPES    0
 #define UIF_INT_MASK    0x03FFF
@@ -230,6 +232,10 @@ static bool coerce_literal_to_type(ast_t** literal_expr, ast_t* target_type,
 
 static bool unify(ast_t* ast, pass_opt_t* options, bool report_errors);
 
+static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
+  lit_chain_t* chain, pass_opt_t* opt, bool narrow_iftype, bool check_unify,
+  ast_t* outer_stop, ast_t** out_outside);
+
 
 static void chain_init_head(lit_chain_t* head)
 {
@@ -380,11 +386,7 @@ static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
 
   // Given formal parameter is legal to coerce to
   if(chain->formal != NULL && chain->formal != type_param)
-  {
-    ast_error(opt->check.errors, type_param_ref,
-      "Cannot infer a literal type with multiple formal parameters");
-    return UIF_ERROR;
-  }
+    return UIF_MANY_FORMALS;
 
   chain->formal = type_param;
   chain->name = ast_name(ast_child(type_param));
@@ -405,8 +407,8 @@ static int uifset_union(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
   {
     int r = uifset(opt, p, chain);
 
-    if(r == UIF_ERROR)  // Propagate errors
-      return UIF_ERROR;
+    if(r < UIF_NO_TYPES)  // Propagate errors
+      return r;
 
     bool child_valid = (r != UIF_NO_TYPES);
     bool child_formal = ((r & UIF_CONSTRAINED) != 0);
@@ -414,11 +416,7 @@ static int uifset_union(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
     bool others_formal = ((uif_set & UIF_CONSTRAINED) != 0);
 
     if(child_valid && others_valid && (child_formal != others_formal))
-    {
-      // We're unioning a formal parameter and a UIF type, not allowed
-      ast_error(opt->check.errors, type, "could not infer literal type, ambiguous union");
-      return UIF_ERROR;
-    }
+      return UIF_AMBIGUOUS_UNION;
 
     uif_set |= r;
   }
@@ -440,8 +438,8 @@ static int uifset_intersect(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
   {
     int r = uifset(opt, p, chain);
 
-    if(r == UIF_ERROR)  // Propagate errors
-      return UIF_ERROR;
+    if(r < UIF_NO_TYPES)  // Propagate errors
+      return r;
 
     if((r & UIF_CONSTRAINED) != 0)
     {
@@ -640,7 +638,9 @@ static ast_t* build_uif_type(pass_opt_t* opt, ast_t* from, int r,
 }
 
 
-// Fill the given UIF type cache
+// Fill the given UIF type cache. Reports an error if `type` allows more than
+// one type for the literal. If it allows none, reports an error only with
+// `report_errors`.
 static bool uif_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
   lit_chain_t* chain_head, bool report_errors)
 {
@@ -650,7 +650,15 @@ static bool uif_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
   chain_head->formal = NULL;
   int r = uifset(opt, type, chain_head->next);
 
-  if(r == UIF_ERROR)
+  if(r == UIF_AMBIGUOUS_UNION)
+    ast_error(opt->check.errors, literal,
+      "could not infer literal type, ambiguous union");
+
+  if(r == UIF_MANY_FORMALS)
+    ast_error(opt->check.errors, literal,
+      "Cannot infer a literal type with multiple formal parameters");
+
+  if(r < UIF_NO_TYPES)
     return false;
 
   if(r == UIF_NO_TYPES)
@@ -978,6 +986,66 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
 }
 
 
+// Reports the error that uif_type reports for a single literal, if an operator
+// got no type because `target_type` allows more than one.
+static void report_ambiguous_operator(ast_t* literal_expr, ast_t* target_type,
+  lit_chain_t* chain, pass_opt_t* opt)
+{
+  while(chain->cardinality != CHAIN_CARD_BASE)
+    chain = chain->next;
+
+  if(chain->cached_type != NULL)
+    return;
+
+  // The error is at the first literal.
+  while((ast_id(literal_expr) != TK_INT) && (ast_id(literal_expr) != TK_FLOAT))
+  {
+    ast_t* type = ast_type(literal_expr);
+
+    if((type == NULL) || ((ast_id(type) != TK_LITERAL) &&
+      (ast_id(type) != TK_OPERATORLITERAL)))
+      return;
+
+    if(ast_id(literal_expr) == TK_SEQ)
+    {
+      literal_expr = ast_childlast(literal_expr);
+    } else if(ast_child(type) != NULL) {
+      literal_expr = (ast_t*)ast_data(ast_child(type));
+    } else if(ast_id(literal_expr) == TK_RECOVER) {
+      literal_expr = ast_childidx(literal_expr, 1);
+    } else {
+      literal_expr = ast_child(literal_expr);
+    }
+
+    if(literal_expr == NULL)
+      return;
+  }
+
+  uif_type(opt, literal_expr, target_type, chain, false);
+  chain_clear_cache(chain);
+}
+
+// Whether `ast` is an operand of an operator on literals.
+static bool is_literal_operand(ast_t* ast)
+{
+  ast_t* parent = ast_parent(ast);
+
+  while((parent != NULL) && (ast_id(parent) == TK_SEQ))
+    parent = ast_parent(parent);
+
+  if(parent == NULL)
+    return false;
+
+  ast_t* type = ast_type((ast_id(parent) == TK_POSITIONALARGS) ?
+    ast_parent(parent) : parent);
+
+  if(type == NULL)
+    return false;
+
+  return (ast_id(parent) == TK_POSITIONALARGS) ?
+    (ast_id(type) == TK_LITERAL) : (ast_id(type) == TK_OPERATORLITERAL);
+}
+
 // Coerce a literal expression to given tuple or non-tuple types
 static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
   lit_chain_t* chain, pass_opt_t* opt, bool report_errors, bool narrow_iftype,
@@ -1047,6 +1115,18 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
     {
       AST_GET_CHILDREN(literal_expr, receiver, positional, named, question);
       ast_t* arg = ast_child(positional);
+
+      // The expected type can still give the literals a type later, but an
+      // operand that already has one keeps it. So either every operand gets a
+      // type here or none does. The check of the outermost operator includes
+      // the operators in its operands.
+      if(!report_errors && !is_literal_operand(literal_expr) &&
+        !literal_can_coerce(literal_expr, target_type, chain, opt,
+          narrow_iftype, false, NULL, NULL))
+      {
+        report_ambiguous_operator(literal_expr, target_type, chain, opt);
+        return false;
+      }
 
       if(!coerce_literal_to_type(&receiver, target_type, chain, opt,
         report_errors, narrow_iftype, sibling_fallback))
@@ -1379,7 +1459,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
       head->formal = NULL;
       int r = uifset(opt, target_type, head->next);
 
-      if((r == UIF_ERROR) || (r == UIF_NO_TYPES))
+      if(r <= UIF_NO_TYPES)
         return false;
 
       if((ast_id(literal_expr) == TK_FLOAT) && ((r & UIF_INT_MASK) != 0))
@@ -1551,7 +1631,8 @@ static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
     expr_crosses_iftype(literal_expr, outer_stop);
   ast_t* outside = NULL;
 
-  // uifset reports an error for an ambiguous union.
+  // check_joined_types reports an error if an operator has methods that don't
+  // combine.
   errors_t* errors = opt->check.errors;
   opt->check.errors = errors_alloc();
   bool r = literal_can_coerce(literal_expr, target_type, &chain, opt,
@@ -1825,7 +1906,19 @@ bool literal_is(ast_t* ast, pass_opt_t* opt)
 }
 
 
-void literal_unify_control(ast_t* ast, pass_opt_t* opt)
+bool literal_unify_control(ast_t* ast, pass_opt_t* opt)
 {
-  unify(ast, opt, false);
+  // An expected type can still give the literals a type if the other branches
+  // give none. unify reports no error then. The expected type isn't tried after
+  // an error.
+  size_t errors = errors_get_count(opt->check.errors);
+
+  if(unify(ast, opt, false) ||
+    (errors_get_count(opt->check.errors) == errors))
+    return true;
+
+  // The error type stops an enclosing expression from reporting a second error
+  // for this value.
+  ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+  return false;
 }

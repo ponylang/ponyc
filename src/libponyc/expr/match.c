@@ -1362,6 +1362,20 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
 }
 
 
+static bool has_case_with_error(ast_t* cases)
+{
+  for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* body = ast_childidx(c, 2);
+
+    if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY) &&
+      is_typecheck_error(ast_type(body)))
+      return true;
+  }
+
+  return false;
+}
+
 bool expr_match(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_MATCH);
@@ -1370,8 +1384,6 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
   if(jumps_away_no_value(opt, expr, "a match operand"))
     return false;
 
-  // A literal match expression should have been caught by the cases, but check
-  // again to avoid an assert if we've missed a case
   ast_t* expr_type = ast_type(expr);
 
   if(is_typecheck_error(expr_type))
@@ -1501,7 +1513,18 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
   }
 
   ast_settype(ast, type);
-  literal_unify_control(ast, opt);
+
+  if(!literal_unify_control(ast, opt))
+    return false;
+
+  // After an error in a case, the match has the type of its other values. If
+  // that leaves a literal with no type, the match gets the error type, so an
+  // enclosing expression reports no second error for the literal.
+  if(is_type_literal(ast_type(ast)) && has_case_with_error(cases))
+  {
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return false;
+  }
 
   return true;
 }
@@ -1834,24 +1857,6 @@ static void set_pattern_this_type(pass_opt_t* opt, ast_t* the_case,
   }
 
   ast_settype(eq, this_type);
-}
-
-// Infer the types of any literals in the pattern of the given case
-static bool infer_pattern_type(ast_t** astp, ast_t* match_expr_type,
-  pass_opt_t* opt)
-{
-  pony_assert(astp != NULL);
-  pony_assert(*astp != NULL);
-  pony_assert(match_expr_type != NULL);
-
-  if(is_type_literal(match_expr_type))
-  {
-    ast_error(opt->check.errors, match_expr_type,
-      "cannot infer type for literal match expression");
-    return false;
-  }
-
-  return coerce_literals(astp, match_expr_type, opt);
 }
 
 static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
@@ -3807,7 +3812,11 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
   if(is_typecheck_error(match_type))
     return false;
 
-  if(!infer_pattern_type(&pattern, match_type, opt))
+  // expr_match reports a literal operand once.
+  if(is_type_literal(match_type))
+    return true;
+
+  if(!coerce_literals(&pattern, match_type, opt))
     return false;
 
   ast_t* pattern_type = make_pattern_type(opt, pattern);

@@ -123,6 +123,12 @@ bool infer_visit_earlier_args_before_type(pass_opt_t* opt,
 bool infer_flush_deferred_args(pass_opt_t* opt, call_arg_order_t* ao,
   size_t limit, ast_t* target);
 
+// Whether `ast`, a call argument or a value in one, gets no type from its
+// context because another argument of the call has an error. That error is
+// reported already. The call has the error type, and any error of its own is
+// reported too.
+bool infer_stopped_by_other_arg(ast_t* ast);
+
 PONY_EXTERN_C_END
 
 #endif

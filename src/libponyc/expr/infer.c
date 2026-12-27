@@ -430,9 +430,18 @@ static bool antecedent_is_argument(ast_t* node, ast_t* argument,
   return node != NULL;
 }
 
+// Whether `node` was visited and has no type, because of an error or because it
+// jumps away. False for a TK_NONE, which stands for a missing argument.
+static bool visited_without_type(ast_t* node)
+{
+  return (ast_id(node) != TK_NONE) && expr_visit_done(node) &&
+    is_typecheck_error(ast_type(node));
+}
+
 // True when a node in the argument's subtree is antecedent-dependent:
 // an array literal, lambda, object literal, or `as` cast reachable through
-// propagation contexts from the argument root.
+// propagation contexts from the argument root. One with an error isn't,
+// because it never gets a type.
 static bool subtree_has_dependent(ast_t* node, ast_t* argument)
 {
   switch(ast_id(node))
@@ -442,7 +451,8 @@ static bool subtree_has_dependent(ast_t* node, ast_t* argument)
     case TK_BARELAMBDA:
     case TK_OBJECT:
     case TK_AS:
-      return antecedent_is_argument(node, argument, false);
+      return !visited_without_type(node) &&
+        antecedent_is_argument(node, argument, false);
 
     default:
       break;
@@ -3253,9 +3263,10 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
       continue;
     }
 
-    // Classification ORDER: (1) TK_NONE (above); (2) dependent;
-    // (3) type error; (4) literal; (5) evidence.
-    if(is_antecedent_dependent(arg))
+    // Classification ORDER: (1) TK_NONE (above); (2) visited, but no type;
+    // (3) dependent; (4) other type error; (5) literal; (6) evidence. (2) is
+    // before (3) because an argument with no type can look dependent.
+    if(!visited_without_type(arg) && is_antecedent_dependent(arg))
     {
       tp_node = ast_child(typeparams);
       for(size_t i = 0; i < tp_count; i++)
@@ -3517,4 +3528,55 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     ponyint_pool_free_size(arg_count * sizeof(bool), dep_cache);
 
   return typeargs;
+}
+
+bool infer_stopped_by_other_arg(ast_t* ast)
+{
+  ast_t* arg = ast;
+
+  for(ast_t* p = ast; p != NULL; p = antecedent_parent(p, true))
+    arg = p;
+
+  if(!antecedent_is_argument(ast, arg, true))
+    return false;
+
+  ast_t* args = ast_parent(arg);
+
+  if(ast_id(args) == TK_NAMEDARG)
+  {
+    arg = args;
+    args = ast_parent(arg);
+  }
+
+  if((ast_id(args) != TK_POSITIONALARGS) && (ast_id(args) != TK_NAMEDARGS))
+    return false;
+
+  ast_t* call = ast_parent(args);
+
+  // A call whose arguments still have to be visited has no type yet.
+  if((ast_type(call) == NULL) || (ast_id(ast_type(call)) != TK_ERRORTYPE))
+    return false;
+
+  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+
+  for(ast_t* other = ast_child(positional); other != NULL;
+    other = ast_sibling(other))
+  {
+    if((other != arg) && visited_without_type(other))
+      return true;
+  }
+
+  // Once the named arguments have a place in `positional`, a TK_ARGORDER
+  // replaces the TK_NAMEDARGS.
+  if(ast_id(namedargs) != TK_NAMEDARGS)
+    return false;
+
+  for(ast_t* named = ast_child(namedargs); named != NULL;
+    named = ast_sibling(named))
+  {
+    if((named != arg) && visited_without_type(ast_childidx(named, 1)))
+      return true;
+  }
+
+  return false;
 }

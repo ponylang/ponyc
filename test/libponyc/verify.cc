@@ -23154,21 +23154,19 @@ TEST_F(VerifyTest, EarlyVisitRegressionsAndEdgeCases)
 
   TearDown();
   SetUp();
-  TEST_ERRORS_3(replace_all(bad_match_query_src, "$",
+  TEST_ERRORS_2(replace_all(bad_match_query_src, "$",
     "Galleries.of(if flag then this else other end)"
     ".on_fn(match (1 + 2) | true => code = 1; {() => U8(3)} end); code = 0")
     .c_str(),
     "argument not assignable to parameter",
-    "cannot infer type for literal match expression",
     "cannot infer type for literal match expression");
 
   TearDown();
   SetUp();
-  TEST_ERRORS_3(replace_all(bad_match_query_src, "$",
+  TEST_ERRORS_2(replace_all(bad_match_query_src, "$",
     "Galleries.of(if flag then this else other end)"
     ".on_fn(match 1 | true => code = 1; {() => U8(3)} end); code = 0").c_str(),
     "argument not assignable to parameter",
-    "cannot infer type for literal match expression",
     "cannot infer type for literal match expression");
 
   TearDown();

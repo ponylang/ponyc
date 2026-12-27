@@ -124,7 +124,8 @@ ast_t* iftype_of_value(ast_t* value);
  * `target`, a declared type. For direct iftype chains (not enclosed in a
  * non-iftype control expression), the then branch is checked with the
  * condition's narrowings in `target` and the else branch without them. On
- * success, sets the type of the control expression, any nested control
+ * success (a branch with no type is ignored if an error is already reported),
+ * sets the type of the control expression, any nested control
  * expressions checked along the way, and each sequence around them to `target`,
  * and discards `errorf`. When `value` fails to fit, replaces `*errorf` with
  * the first failing branch's error only if `value` is a top-level iftype or
@@ -202,8 +203,9 @@ typedef bool (*value_type_check_t)(ast_t* context, ast_t* type,
  * Whether `value`, of type `type`, passes `check`. A control-flow expression
  * passes when `type` passes (provided `newref_recovered` is true or no branch
  * relied on constructor recovery), or when every non-jumping value-producing
- * branch (and loop break value) passes. A branch's type can be more precise
- * than the declared type that the control expression was given.
+ * branch (and loop break value) passes. A branch with no type is ignored if an
+ * error is already reported. A branch's type can be more precise than the
+ * declared type that the control expression was given.
  *
  * `newref_recovered` is whether constructor calls in the branches count as
  * recovered to the capability of the declared type. Pass false for an argument
