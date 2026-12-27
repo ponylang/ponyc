@@ -1467,6 +1467,155 @@ static ast_result_t narrow_guard(pass_opt_t* opt, ast_t* guard)
   }
 }
 
+// Whether `type`, the constraint of a type parameter in scope at `scope`, names
+// one that `owner`, an iftype or a guard, narrows. Names in it can be resolved
+// or not.
+static bool names_narrowed(ast_t* type, ast_t* scope, ast_t* owner)
+{
+  ast_t* name = NULL;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    name = ast_child(type);
+  else if((ast_id(type) == TK_NOMINAL) && !names_package(type))
+    name = ast_childidx(type, 1);
+
+  if(name != NULL)
+  {
+    ast_t* def = ast_get(scope, ast_name(name));
+
+    if((def != NULL) && typeparam_narrowed_by(def, owner) &&
+      ((ast_id(type) == TK_NOMINAL) || (typeparam_root(def) ==
+      typeparam_root((ast_t*)ast_data(type)))))
+      return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(names_narrowed(child, scope, owner))
+      return true;
+  }
+
+  return false;
+}
+
+// Adds to `store`, which `owner` has, a narrowing for each of `typeparams` that
+// `owner` doesn't narrow and whose constraint names one that it does. Returns
+// whether it added any.
+static bool narrow_dependents_in(pass_opt_t* opt, ast_t* scope, ast_t* owner,
+  ast_t* store, ast_t* typeparams)
+{
+  bool added = false;
+
+  for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
+  {
+    const char* name = ast_name(ast_child(p));
+    ast_t* def = ast_get(scope, name);
+
+    if((def == NULL) || (ast_id(def) != TK_TYPEPARAM) ||
+      (typeparam_root(def) != typeparam_root(p)) ||
+      typeparam_narrowed_by(def, owner))
+      continue;
+
+    ast_t* constraint = ast_childidx(def, 1);
+
+    if(!names_narrowed(constraint, scope, owner))
+      continue;
+
+    ast_set_copy_kind(constraint, COPY_SAME);
+    ast_t* copy = ast_dup(constraint);
+    ast_setflag_tree(copy, AST_FLAG_SYNTHESIZED);
+
+    BUILD(typeparam, def,
+      NODE(TK_TYPEPARAM,
+        ID(name)
+        TREE(copy)
+        NONE));
+
+    ast_setdata(typeparam, ast_data(def));
+    ast_setflag(typeparam, AST_FLAG_DEPENDENT_NARROWING);
+    ast_append(store, typeparam);
+
+    bool ok = (scope == owner) ?
+      set_scope(opt, scope, ast_child(typeparam), typeparam, true) :
+      set_scope_guard(opt, scope, typeparam);
+    pony_assert(ok);
+    (void)ok;
+    added = true;
+  }
+
+  return added;
+}
+
+// Narrows each type parameter in scope whose constraint names one that `owner`,
+// an iftype or a guard, narrows. With `A <: Foo`, a `B: Bar[A]` is a Bar of the
+// narrowed A where the condition holds. `scope` is the iftype or the guarded
+// method.
+static void narrow_dependents(pass_opt_t* opt, ast_t* scope, ast_t* owner)
+{
+  ast_t* clause = owner;
+
+  switch(ast_id(owner))
+  {
+    case TK_IFTYPE:
+    case TK_IFTYPEGUARD:
+      break;
+
+    case TK_IFTYPEGUARD_AND:
+      // The new narrowings can depend on those of every clause.
+      clause = ast_childlast(owner);
+      break;
+
+    case TK_IFTYPEGUARD_OR:
+      // An `or` guard has one store.
+      clause = ast_child(owner);
+      break;
+
+    default:
+      return;
+  }
+
+  ast_t* store = typeparam_narrowing_store(clause);
+  bool added;
+
+  do
+  {
+    added = false;
+
+    for(ast_t* p = scope; p != NULL; p = ast_parent(p))
+    {
+      ast_t* typeparams = NULL;
+
+      switch(ast_id(p))
+      {
+        case TK_FUN:
+        case TK_BE:
+        case TK_NEW:
+          // The constraints of a guarded method's type parameters already name
+          // the guard's narrowings.
+          if(p != scope)
+            typeparams = ast_childidx(p, 2);
+          break;
+
+        case TK_TYPE:
+        case TK_INTERFACE:
+        case TK_TRAIT:
+        case TK_PRIMITIVE:
+        case TK_STRUCT:
+        case TK_CLASS:
+        case TK_ACTOR:
+          typeparams = ast_childidx(p, 1);
+          break;
+
+        default: {}
+      }
+
+      if((typeparams != NULL) && narrow_dependents_in(opt, scope, owner, store,
+        typeparams))
+        added = true;
+    }
+  } while(added);
+}
+
 ast_result_t scope_narrowings(pass_opt_t* opt, ast_t* ast)
 {
   switch(ast_id(ast))
@@ -1475,6 +1624,7 @@ ast_result_t scope_narrowings(pass_opt_t* opt, ast_t* ast)
       if(scope_iftype(opt, ast) != AST_OK)
         return AST_FATAL;
 
+      narrow_dependents(opt, ast, ast);
       rebind_typeparamrefs(ast_childidx(ast, 3), ast);
       return AST_OK;
 
@@ -1487,6 +1637,7 @@ ast_result_t scope_narrowings(pass_opt_t* opt, ast_t* ast)
       if(narrow_guard(opt, guard) != AST_OK)
         return AST_FATAL;
 
+      narrow_dependents(opt, ast, guard);
       rebind_guard(guard, ast);
       return AST_OK;
     }

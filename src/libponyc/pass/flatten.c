@@ -630,6 +630,15 @@ static ast_t* effective_constraint(ast_t* def)
   return constraint;
 }
 
+// Whether the alias `def` uses its type parameter at `index` outside a nominal
+// type's type arguments and the left side of an arrow. Those are the positions
+// where constraint_reaches_root stops.
+static bool alias_param_is_inlined(ast_t* def, size_t index)
+{
+  const int stops = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+  return alias_paths_without(typealias_param_paths(def, index), stops) != 0;
+}
+
 // Walk a type's structure looking for a reference back to 'root' — the type
 // parameter whose constraint we are validating. Descent passes through the
 // structural positions that the subtype checker inlines a constraint into
@@ -653,8 +662,9 @@ static ast_t* effective_constraint(ast_t* def)
 // a bare-chain member (collapsed by effective_constraint) may be flagged at a
 // neighbouring parameter instead. Every cycle has at least one member flagged
 // at its own definition, so the constraint is always rejected; an all-compound
-// cycle flags every member.
-static bool constraint_reaches_root(ast_t* root, ast_t* type,
+// cycle flags every member. With 'each', the walk goes through every type
+// parameter in a bare chain, not only to the constraint at its end.
+static bool constraint_reaches_root(ast_t* root, ast_t* type, bool each,
   astlist_t** visited)
 {
   switch(ast_id(type))
@@ -666,7 +676,7 @@ static bool constraint_reaches_root(ast_t* root, ast_t* type,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(constraint_reaches_root(root, child, visited))
+        if(constraint_reaches_root(root, child, each, visited))
           return true;
       }
 
@@ -692,12 +702,13 @@ static bool constraint_reaches_root(ast_t* root, ast_t* type,
 
       *visited = astlist_push(*visited, def);
 
-      ast_t* constraint = effective_constraint(def);
+      ast_t* constraint = each ? ast_childidx(def, 1) :
+        effective_constraint(def);
 
       if(constraint == NULL)
         return false;
 
-      return constraint_reaches_root(root, constraint, visited);
+      return constraint_reaches_root(root, constraint, each, visited);
     }
 
     case TK_TYPEALIASREF:
@@ -708,14 +719,13 @@ static bool constraint_reaches_root(ast_t* root, ast_t* type,
       // arrow: the positions this function stops at. Unfolding instead would
       // reach each nested alias once for every path to it.
       ast_t* def = (ast_t*)ast_data(type);
-      const int stops = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
       size_t i = 0;
 
       for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
         arg = ast_sibling(arg), i++)
       {
-        if((alias_paths_without(typealias_param_paths(def, i), stops) != 0) &&
-          constraint_reaches_root(root, arg, visited))
+        if(alias_param_is_inlined(def, i) &&
+          constraint_reaches_root(root, arg, each, visited))
           return true;
       }
 
@@ -726,7 +736,8 @@ static bool constraint_reaches_root(ast_t* root, ast_t* type,
       // The syntax pass rejects an arrow written as a constraint, so an arrow
       // reaches here only inside a type alias's type argument. Walk the
       // right side.
-      return constraint_reaches_root(root, ast_childidx(type, 1), visited);
+      return constraint_reaches_root(root, ast_childidx(type, 1), each,
+        visited);
 
     default:
       // TK_NOMINAL and leaves stop the walk.
@@ -741,8 +752,13 @@ static bool check_own_constraint(pass_opt_t* opt, ast_t* def,
   if(constraint == NULL)
     return true;
 
+  // This can lead to a type parameter that it narrows, but not back to the
+  // narrowing. See keep_outer_dependents.
+  if((typeparam_origin(def) != NULL) && typeparam_is_dependent_narrowing(def))
+    return true;
+
   astlist_t* visited = NULL;
-  bool reaches = constraint_reaches_root(def, constraint, &visited);
+  bool reaches = constraint_reaches_root(def, constraint, false, &visited);
 
   // The list never owns the AST nodes it points at (the astlist free fn is
   // NULL), so this frees the cells only.
@@ -900,10 +916,220 @@ static bool finish_narrowing(pass_opt_t* opt, ast_t* def, bool use_right)
   return ok;
 }
 
+// In `type`, a part of the constraint of `subject` or of the right side for it,
+// name the outer type parameter in place of each dependent narrowing of `owner`
+// whose constraint leads back to `subject`. With `A <: B` and a `B: A`, the
+// narrowed A would otherwise be in its own constraint. Like
+// constraint_reaches_root, this stops at a nominal type: with `A <: Foo[B]`,
+// the B is the narrowed one.
+static void name_outer_dependents(ast_t* type, ast_t* subject, ast_t* owner)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        name_outer_dependents(child, subject, owner);
+      return;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(!typeparam_narrowed_by(def, owner) ||
+        !typeparam_is_dependent_narrowing(def))
+        return;
+
+      astlist_t* visited = NULL;
+
+      if(constraint_reaches_root(subject, type, true, &visited))
+      {
+        // The one outside can be a dependent narrowing too, and also lead back.
+        do
+        {
+          def = typeparam_parent(def);
+        } while((typeparam_origin(def) != NULL) &&
+          typeparam_is_dependent_narrowing(def));
+
+        ast_setdata(type, def);
+      }
+
+      astlist_free(visited);
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if(alias_param_is_inlined(def, i))
+          name_outer_dependents(arg, subject, owner);
+      }
+      return;
+    }
+
+    case TK_ARROW:
+      name_outer_dependents(ast_childidx(type, 1), subject, owner);
+      return;
+
+    default: {}
+  }
+}
+
+// name_outer_dependents for `right`, the right side that an iftype or a clause
+// of the guard `owner` has for `subject`.
+static void name_outer_in_right(ast_t* subject, ast_t* right, ast_t* owner)
+{
+  if(ast_id(subject) == TK_TUPLETYPE)
+  {
+    ast_t* r = ast_child(right);
+
+    for(ast_t* s = ast_child(subject); s != NULL; s = ast_sibling(s))
+    {
+      name_outer_in_right(s, r, owner);
+      r = ast_sibling(r);
+    }
+
+    return;
+  }
+
+  if(ast_id(subject) == TK_TYPEPARAMREF)
+    name_outer_dependents(right, (ast_t*)ast_data(subject), owner);
+}
+
+// Whether `outer` is further out than the type parameter that `def` narrows.
+// `def` is a narrowing that `owner` makes.
+static bool narrows_through_outer(ast_t* def, ast_t* outer, ast_t* owner)
+{
+  ast_t* p = typeparam_parent(def);
+
+  // Two clauses of a guard can narrow the same type parameter.
+  while(typeparam_narrowed_by(p, owner))
+    p = typeparam_parent(p);
+
+  for(p = typeparam_parent(p); p != NULL; p = typeparam_parent(p))
+  {
+    if(p == outer)
+      return true;
+  }
+
+  return false;
+}
+
+// The narrowing that `owner` makes for the type parameter `def`, or NULL.
+static ast_t* narrowing_for(ast_t* owner, ast_t* def)
+{
+  ast_t* found = NULL;
+
+  for(ast_t* n = next_narrowing(owner, NULL); n != NULL;
+    n = next_narrowing(owner, n))
+  {
+    if(typeparam_root(n) == typeparam_root(def))
+      found = n;
+  }
+
+  return found;
+}
+
+// Whether `type`, the constraint of a narrowing outside of `owner`, names a
+// type parameter that is itself narrowed there. name_outer_dependents leaves
+// such a name.
+static bool names_outer_dependent(ast_t* type, ast_t* owner)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* narrowing = narrowing_for(owner, def);
+
+    if((narrowing != NULL) && narrows_through_outer(narrowing, def, owner))
+      return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(names_outer_dependent(child, owner))
+      return true;
+  }
+
+  return false;
+}
+
+// Bind each reference in `type`, a copy of the constraint of a narrowing
+// outside of `owner`, to the narrowing that `owner` makes, except where that
+// constraint names an outer type parameter on purpose.
+static void rebind_to_narrowings(ast_t* type, ast_t* owner)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* narrowing = narrowing_for(owner, def);
+
+    if((narrowing != NULL) && !narrows_through_outer(narrowing, def, owner))
+    {
+      ast_setdata(type, narrowing);
+      // The capability comes from the constraint of what it names.
+      ast_setid(ast_childidx(type, 1), TK_NONE);
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    rebind_to_narrowings(child, owner);
+}
+
+// Keep each narrowing that `owner`, an iftype or a guard, makes out of its own
+// constraint, where the narrowing of another type parameter would lead back to
+// it.
+static void keep_outer_dependents(ast_t* owner)
+{
+  // The scope pass copied the constraint of a narrowing outside of `owner`
+  // before this changed it there.
+  for(ast_t* def = next_narrowing(owner, NULL); def != NULL;
+    def = next_narrowing(owner, def))
+  {
+    if(!typeparam_is_dependent_narrowing(def))
+      continue;
+
+    ast_t* outer = ast_childidx(typeparam_parent(def), 1);
+
+    if(names_outer_dependent(outer, owner))
+    {
+      ast_set_copy_kind(outer, COPY_SAME);
+      ast_t* copy = ast_dup(outer);
+      rebind_to_narrowings(copy, owner);
+      // This pass can be done for `outer`, but the copy has new references.
+      ast_resetpass(copy, PASS_NAME_RESOLUTION);
+      ast_t* constraint = ast_childidx(def, 1);
+      ast_replace(&constraint, copy);
+    }
+  }
+
+  for(ast_t* def = next_narrowing(owner, NULL); def != NULL;
+    def = next_narrowing(owner, def))
+  {
+    if(!typeparam_is_dependent_narrowing(def))
+      name_outer_dependents(ast_childidx(def, 1), def, owner);
+  }
+
+  // guard_simplify_on_method makes a narrowing again from the right sides.
+  bool clauses = (ast_id(owner) == TK_IFTYPEGUARD_AND) ||
+    (ast_id(owner) == TK_IFTYPEGUARD_OR);
+
+  for(ast_t* clause = clauses ? ast_child(owner) : owner; clause != NULL;
+    clause = clauses ? ast_sibling(clause) : NULL)
+    name_outer_in_right(ast_child(clause), ast_childidx(clause, 1), owner);
+}
+
 // Check and finish the narrowings that `ast`, an iftype or a guard, makes.
 // `typeparams` are as in check_narrowings.
 static bool finish_narrowings(pass_opt_t* opt, ast_t* ast, ast_t* typeparams)
 {
+  keep_outer_dependents(ast);
   bool use_right = check_narrowings(opt, ast, typeparams);
   bool ok = use_right;
 
@@ -940,20 +1166,30 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
   }
 
   token_id set_cap = typeparam_constraint_cap(ast);
+  ast_t* def = (ast_t*)ast_data(ast);
+
+  if((set_cap == TK_NONE) && (typeparam_origin(def) != NULL) &&
+    typeparam_is_dependent_narrowing(def))
+  {
+    // With `A <: C iso` and a `B: (A & C #read)`, no type arguments meet the
+    // condition. The condition doesn't name B, so that isn't an error.
+    typeparam_set_cap(ast);
+    set_cap = type_start_cap(ast);
+  }
+
   type_set_start_cap(ast, set_cap);
 
   if(set_cap == TK_NONE)
   {
     ast_error(opt->check.errors, constraint,
       "type parameter constraint has no valid capability");
-    ast_error_continue(opt->check.errors, (ast_t*)ast_data(ast),
+    ast_error_continue(opt->check.errors, def,
       "type parameter definition is here");
     return AST_ERROR;
   }
 
   if((cap != TK_NONE) && (cap != set_cap))
   {
-    ast_t* def = (ast_t*)ast_data(ast);
     ast_t* constraint = typeparam_constraint(ast);
 
     if(constraint != NULL)

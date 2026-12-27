@@ -3882,6 +3882,9 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
             for(ast_t* narrowed = ast_child(store0); narrowed != NULL;
               narrowed = ast_sibling(narrowed))
             {
+              if(typeparam_is_dependent_narrowing(narrowed))
+                continue;
+
               ast_t* new_constraint = ast_dup(union_super);
               ast_t* parent_tp = typeparam_parent(narrowed);
 

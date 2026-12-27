@@ -2320,6 +2320,19 @@ ast_t* typeparam_narrowing_store(ast_t* ast)
   }
 }
 
+bool typeparam_narrowed_by(ast_t* def, ast_t* owner)
+{
+  ast_t* origin = typeparam_origin(def);
+  return (origin != NULL) && ((origin == owner) ||
+    (ast_parent(origin) == owner));
+}
+
+bool typeparam_is_dependent_narrowing(ast_t* narrowing)
+{
+  pony_assert(typeparam_origin(narrowing) != NULL);
+  return ast_checkflag(narrowing, AST_FLAG_DEPENDENT_NARROWING) != 0;
+}
+
 ast_t* typeparam_origin(ast_t* def)
 {
   if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
@@ -3029,13 +3042,6 @@ ast_t* typeparam_parent(ast_t* def)
   return root;
 }
 
-// Whether `def` is a narrowing that the iftype `owner` makes.
-static bool narrowed_by(ast_t* def, ast_t* owner)
-{
-  pony_assert(ast_id(owner) == TK_IFTYPE);
-  return typeparam_origin(def) == owner;
-}
-
 // Whether `type` names a narrowing that the iftype `owner` makes, anywhere in
 // it.
 static bool names_narrowing_of(ast_t* type, ast_t* owner);
@@ -3058,7 +3064,7 @@ static void narrowings_to_parents(ast_t** astp, ast_t* owner)
   ast_t* ast = *astp;
 
   if((ast_id(ast) == TK_TYPEPARAMREF) &&
-    narrowed_by((ast_t*)ast_data(ast), owner))
+    typeparam_narrowed_by((ast_t*)ast_data(ast), owner))
   {
     ast_replace(astp, parent_ref(ast));
     return;
@@ -3605,12 +3611,17 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, bool aliased,
 // The type, outside the then branch of the iftype `owner`, of a value of
 // `ref`, a reference to a narrowed type parameter: the condition's supertype
 // for the narrowing, with the iftype's own narrowings replaced by their
-// parents, written by write_narrowed_value. NULL if the supertype breaks a
-// constraint once the narrowings are replaced, or has no valid type to write.
+// parents, written by write_narrowed_value. NULL if the condition doesn't name
+// the type parameter, if the supertype breaks a constraint once the narrowings
+// are replaced, or if it has no valid type to write.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(ref);
+
+  if(typeparam_is_dependent_narrowing(def))
+    return NULL;
+
   ast_t* subject;
   ast_t* t = condition_super_for(owner, ast_name(ast_child(def)), &subject);
   pony_assert(t != NULL);
@@ -3758,7 +3769,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
   {
     case TK_TYPEPARAMREF:
     {
-      if(!narrowed_by((ast_t*)ast_data(ast), ctx->owner))
+      if(!typeparam_narrowed_by((ast_t*)ast_data(ast), ctx->owner))
         return;
 
       ast_t* written = top ?
@@ -3883,7 +3894,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 static bool names_narrowing_of(ast_t* type, ast_t* owner)
 {
   if((ast_id(type) == TK_TYPEPARAMREF) &&
-    narrowed_by((ast_t*)ast_data(type), owner))
+    typeparam_narrowed_by((ast_t*)ast_data(type), owner))
     return true;
 
   for(ast_t* child = ast_child(type); child != NULL;

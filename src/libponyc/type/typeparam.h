@@ -74,6 +74,17 @@ void typeparam_record_written(ast_t* def, ast_t* constraint);
 // NULL if `ast` is neither an iftype nor a guard.
 ast_t* typeparam_narrowing_store(ast_t* ast);
 
+// Whether `def` is a narrowing that `owner` makes, an iftype or a method guard.
+// `owner` can be the TK_IFTYPEGUARD_AND or TK_IFTYPEGUARD_OR around the clause
+// that keeps the narrowing.
+bool typeparam_narrowed_by(ast_t* def, ast_t* owner);
+
+// Whether `narrowing` has no condition of its own: neither the iftype condition
+// nor the guard names the type parameter, but its constraint names one that is
+// narrowed, directly or through others. With a condition on A, the narrowing of
+// a `B: Foo[A]` has the constraint `Foo[A]`, where A is the narrowed one.
+bool typeparam_is_dependent_narrowing(ast_t* narrowing);
+
 // The flags for the TK_ISECTTYPE that is the constraint of a narrowing: its
 // first child is the constraint without the condition, and its second child is
 // the right side of the condition. `eph` is the `!` or `^` on the subject, or
