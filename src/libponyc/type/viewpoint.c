@@ -3812,11 +3812,8 @@ static bool arrow_left_is_simple_non_ephemeral(ast_t* left)
   return ok;
 }
 
-// `consume_type(TK_ARROW)` places `^` on the rightmost leaf, and `alias()`
-// only aliases that leaf. Consuming a sendable arrow is therefore sound only
-// when every left origin is simple and non-ephemeral and the rightmost leaf
-// is `iso` or `#send`; otherwise `alias()` would leave an ephemeral or
-// isolated left side unaliased and allow duplicating an `iso`.
+// Whether every left side in `type` is simple and non-ephemeral, and its
+// rightmost type is `iso` or `#send`.
 static bool arrow_rightmost_is_iso_or_send(ast_t* type)
 {
   ast_t* cur = type;
@@ -4193,7 +4190,11 @@ typedef enum
 
   // A type parameter has only the capabilities that its constraint and each
   // enclosing iftype leave it. The capability written on it can be a wider set.
-  POSSIBLE_CAPS_NARROWED
+  POSSIBLE_CAPS_NARROWED,
+
+  // As POSSIBLE_CAPS_NARROWED, but without the iftypes and guards that narrow a
+  // type parameter: the capabilities that its declared constraint allows.
+  POSSIBLE_CAPS_DECLARED
 } possible_caps_mode_t;
 
 static bool arrow_possible_caps(ast_t* arrow, token_id this_cap,
@@ -4206,7 +4207,8 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
   const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
   pass_opt_t* opt);
 
-static bool arrow_mods_are_identity(ast_t* arrow, pass_opt_t* opt);
+static bool arrow_mods_are_identity(ast_t* arrow, possible_caps_mode_t mode,
+  pass_opt_t* opt);
 
 // How many varying arrows one case can fix. Each doubles the number of cases.
 #define VIEW_CASE_MAX 4
@@ -4429,7 +4431,8 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
 
   // A `!` on a value that is always a val or a tag here has no effect. The type
   // arguments are the same outside, but the constraint that says so isn't.
-  if(!arrow_mods_empty(result) && arrow_mods_are_identity(result, opt))
+  if(!arrow_mods_empty(result) &&
+    arrow_mods_are_identity(result, POSSIBLE_CAPS_ALL, opt))
     ast_remove(arrow_mods(result));
 
   ast_t* ctx = ast_arrow_view_ctx(result);
@@ -5807,6 +5810,30 @@ bool viewpoint_narrowed_caps(ast_t* type, token_id* caps, token_id* ephs,
     POSSIBLE_CAPS_NARROWED, NULL, caps, ephs, count, opt);
 }
 
+// `ref`, a type parameter reference, or a copy of it that refers to the type
+// parameter as it's declared, without the iftypes and guards that narrow it.
+static ast_t* declared_ref(ast_t* ref)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  ast_t* root = typeparam_root(def);
+
+  if(root == def)
+    return ref;
+
+  // A narrowing gives a reference its capability too. A case split gives it
+  // another one, which stays.
+  ast_t* copy = ast_dup(ref);
+  typeparam_set_cap(copy);
+  bool narrowed_cap = type_start_cap(copy) == type_start_cap(ref);
+  type_set_start_cap(copy, type_start_cap(ref));
+  ast_setdata(copy, root);
+
+  if(narrowed_cap)
+    typeparam_set_cap(copy);
+
+  return copy;
+}
+
 // If `start` isn't NULL, the target of `type` starts from it rather than from
 // each capability that its start can stand for.
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
@@ -5860,13 +5887,21 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
         return true;
       }
 
-      if((mode == POSSIBLE_CAPS_NARROWED) && (ast_id(type) == TK_TYPEPARAMREF))
+      if(((mode == POSSIBLE_CAPS_NARROWED) ||
+        (mode == POSSIBLE_CAPS_DECLARED)) && (ast_id(type) == TK_TYPEPARAMREF))
       {
         token_id p_caps[CAP_SPLIT_MAX];
         token_id p_ephs[CAP_SPLIT_MAX];
         int p_count = 0;
+        ast_t* ref = (mode == POSSIBLE_CAPS_DECLARED) ? declared_ref(type) :
+          type;
+        bool listed = typeparamref_possible_caps(ref, p_caps, p_ephs,
+          &p_count);
 
-        if(!typeparamref_possible_caps(type, p_caps, p_ephs, &p_count))
+        if(ref != type)
+          ast_free_unattached(ref);
+
+        if(!listed)
           return false;
 
         for(int i = 0; i < p_count; i++)
@@ -5882,6 +5917,11 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
         return cap_series_possible_caps(type, caps, ephs, count, false);
 
       int n = cap_members(type_cap(type), type_eph(type), members);
+
+      // A name that isn't resolved yet can have no capability, and then what it
+      // can be isn't known.
+      if(n == 0)
+        return false;
 
       for(int i = 0; i < n; i++)
       {
@@ -5932,44 +5972,19 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
   return false;
 }
 
-// Whether an arrow's left side, after its downgrade, can be `iso` or
-// `trn`, ephemeral or not. For any other left side, the same step on the right
-// side gives the same result as a whole-type `!` or `^`, or a more
-// conservative one. True when the left side's capabilities can't be listed.
-static bool arrow_left_may_be_isolated(ast_t* arrow, pass_opt_t* opt)
-{
-  token_id caps[CAP_SPLIT_MAX];
-  token_id ephs[CAP_SPLIT_MAX];
-  int count = 0;
-
-  if(!viewpoint_possible_caps(ast_child(arrow), caps, ephs, &count, opt) ||
-    !viewpoint_arrow_left_caps(arrow, caps, ephs, &count, opt))
-    return true;
-
-  for(int i = 0; i < count; i++)
-  {
-    token_id cap = caps[i];
-    token_id eph = ephs[i];
-    cap_aliasing(&cap, &eph);
-
-    if((cap == TK_ISO) || (cap == TK_TRN))
-      return true;
-  }
-
-  return false;
-}
-
 // Whether an arrow's recorded steps leave every capability that the arrow
-// without them can have unchanged. False when those capabilities can't be
-// listed.
-static bool arrow_mods_are_identity(ast_t* arrow, pass_opt_t* opt)
+// without them can have unchanged. `mode` says which capabilities those are.
+// False when they aren't known, such as for an arrow with a name that isn't
+// resolved yet.
+static bool arrow_mods_are_identity(ast_t* arrow, possible_caps_mode_t mode,
+  pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, false, POSSIBLE_CAPS_ALL,
-    NULL, caps, ephs, &count, opt))
+  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, false, mode, NULL, caps,
+    ephs, &count, opt))
     return false;
 
   for(int i = 0; i < count; i++)
@@ -6042,17 +6057,25 @@ static ast_t* written_view(ast_t* arrow, token_id cap)
   return written;
 }
 
-// The text for a type from written_view, as a program writes it: a type
-// parameter there has no capability. The type can be from a check of one
-// capability of the type parameter, and then the text must not name that one.
+static void clear_typeparam_caps(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+  {
+    clear_typeparam_caps(ast_child(type));
+    clear_typeparam_caps(ast_childidx(type, 1));
+  } else if((ast_id(type) == TK_TYPEPARAMREF) &&
+    !cap_series_has_conversion(type)) {
+    type_set_start_cap(type, TK_NONE);
+  }
+}
+
+// The text for a viewpoint, as a program writes it: a type parameter there has
+// no capability. The type can be from a check of one capability of a type
+// parameter, and then the text must not name that one.
 static const char* written_view_text(ast_t* written, pass_opt_t* opt)
 {
   ast_t* copy = ast_dup(written);
-  ast_t* end = viewpoint_right_end(copy);
-
-  if((ast_id(end) == TK_TYPEPARAMREF) && !cap_series_has_conversion(end))
-    type_set_start_cap(end, TK_NONE);
-
+  clear_typeparam_caps(copy);
   const char* text = ast_print_type(copy, opt->strtab);
   ast_free_unattached(copy);
   return text;
@@ -6145,33 +6168,76 @@ void viewpoint_siblings_note(errorframe_t* errorf, ast_t* pos, ast_t* arrow,
   ast_free_unattached(element);
 }
 
-void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
+// When `type` is an arrow whose whole-type steps end in an alias, adds the
+// frame that says so, and returns the type of the value that was aliased, which
+// the caller frees. Otherwise, or if the error already has a frame of this
+// kind, returns NULL.
+static ast_t* alias_value_note(errorframe_t* errorf, ast_t* type,
   pass_opt_t* opt)
 {
-  if((errorf == NULL) || (ast_id(sub) != TK_ARROW) || arrow_mods_empty(sub))
-    return;
+  if((errorf == NULL) || (ast_id(type) != TK_ARROW) || arrow_mods_empty(type))
+    return NULL;
 
   // Only a record that ends in an alias needs a note: a value of the
   // consumed viewpoint fits a binding written as L->R.
-  if(!arrow_mods_may_end_aliased(sub))
-    return;
+  if(!arrow_mods_may_end_aliased(type))
+    return NULL;
 
   if(has_note(errorf, alias_note_text))
-    return;
+    return NULL;
 
   // The value aliased is the arrow with every step but the last.
   cap_eph_op_t ops[2];
-  size_t count = arrow_mods_ops(sub, ops);
-  ast_t* bare = ast_dup(sub);
+  size_t count = arrow_mods_ops(type, ops);
+  ast_t* bare = ast_dup(type);
   ast_remove(arrow_mods(bare));
 
   for(size_t i = 0; (i + 1) < count; i++)
-    arrow_mods_append(bare, ops[i], sub);
+    arrow_mods_append(bare, ops[i], type);
 
-  ast_error_frame(errorf, sub,
+  ast_error_frame(errorf, type,
     "%s %s %s. Pony has no syntax for `!` directly on a viewpoint",
-    ast_print_type(sub, opt->strtab), alias_note_text,
+    ast_print_type(type, opt->strtab), alias_note_text,
     ast_print_type(bare, opt->strtab));
+  return bare;
+}
+
+void viewpoint_alias_target_note(errorframe_t* errorf, ast_t* sub,
+  ast_t* super, pass_opt_t* opt)
+{
+  ast_t* written = alias_value_note(errorf, super, opt);
+
+  if(written == NULL)
+    return;
+
+  // The viewpoint with the alias on its right side, L->R!, can be written.
+  if(arrow_mods_empty(written))
+  {
+    ast_t* end = viewpoint_right_end(written);
+    ast_t* aliased = alias(end, opt);
+
+    if((aliased != NULL) && (aliased != end))
+      ast_replace(&end, aliased);
+
+    if((aliased != NULL) && is_subtype(sub, written, NULL, opt) &&
+      is_subtype(super, written, NULL, opt))
+    {
+      ast_error_frame(errorf, super, "if the compiler inferred %s for a type "
+        "argument or a local, write %s there instead",
+        ast_print_type(super, opt->strtab), written_view_text(written, opt));
+    }
+  }
+
+  ast_free_unattached(written);
+}
+
+void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  ast_t* bare = alias_value_note(errorf, sub, opt);
+
+  if(bare == NULL)
+    return;
 
   ast_t* consumed = consume_type(sub, TK_NONE, true, NULL, opt);
 
@@ -6427,10 +6493,90 @@ ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
   return viewpoint_arrow_join_target(arrow, true, NULL, kind, pos, NULL, opt);
 }
 
-bool viewpoint_arrow_takes_whole_eph(ast_t* arrow, pass_opt_t* opt)
+// The capabilities that the declared constraints allow. An iftype doesn't
+// change the answer, so a type has the same steps recorded inside it and
+// outside it.
+static bool declared_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt)
+{
+  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+    POSSIBLE_CAPS_DECLARED, NULL, caps, ephs, count, opt);
+}
+
+// Whether `op`, an alias, gives the same capability on `right` as on the whole
+// viewpoint. Compares them for each capability in `l_caps`, those of the left
+// side, with each one that `right` can have. False when those of `right` aren't
+// known. If the left side can be val and `right` can be iso, the two differ:
+// (val->iso)! is a val, and val->(iso!) is a tag.
+static bool arrow_right_takes_alias(const token_id* l_caps,
+  const token_id* l_ephs, int l_count, ast_t* right, cap_eph_op_t op,
+  pass_opt_t* opt)
+{
+  token_id r_caps[CAP_SPLIT_MAX];
+  token_id r_ephs[CAP_SPLIT_MAX];
+  int r_count = 0;
+
+  if(!declared_caps(right, r_caps, r_ephs, &r_count, opt))
+    return false;
+
+  for(int i = 0; i < l_count; i++)
+  {
+    for(int j = 0; j < r_count; j++)
+    {
+      token_id whole_cap = r_caps[j];
+      token_id whole_eph = r_ephs[j];
+      token_id right_cap = r_caps[j];
+      token_id right_eph = cap_apply_eph(r_caps[j], r_ephs[j], op);
+
+      // A left side that can't be read through gives no value.
+      if(!cap_view_upper(l_caps[i], l_ephs[i], &whole_cap, &whole_eph) ||
+        !cap_view_upper(l_caps[i], l_ephs[i], &right_cap, &right_eph))
+        continue;
+
+      whole_eph = cap_apply_eph(whole_cap, whole_eph, op);
+      cap_aliasing(&whole_cap, &whole_eph);
+      cap_aliasing(&right_cap, &right_eph);
+
+      if((whole_cap != right_cap) || (whole_eph != right_eph))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+bool viewpoint_arrow_takes_whole_eph(ast_t* arrow, cap_eph_op_t op,
+  pass_opt_t* opt)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
-  return !arrow_mods_empty(arrow) || arrow_left_may_be_isolated(arrow, opt);
+
+  if(!arrow_mods_empty(arrow))
+    return true;
+
+  AST_GET_CHILDREN(arrow, left, right);
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!declared_caps(left, caps, ephs, &count, opt) ||
+    !viewpoint_arrow_left_caps(arrow, caps, ephs, &count, opt))
+    return true;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id cap = caps[i];
+    token_id eph = ephs[i];
+    cap_aliasing(&cap, &eph);
+
+    if((cap == TK_ISO) || (cap == TK_TRN))
+      return true;
+  }
+
+  // For any other left side, consuming the right side gives the same result as
+  // consuming the whole viewpoint. An unalias goes to the right side too, where
+  // it undoes a `!`.
+  return ((op == CAP_EPH_ALIAS) || (op == CAP_EPH_ALIAS_KEEP_EPH)) &&
+    !arrow_right_takes_alias(caps, ephs, count, right, op, opt);
 }
 
 // Whether two lists of capabilities hold the same pairs.
@@ -6457,14 +6603,14 @@ static bool same_cap_pairs(const token_id* a_caps, const token_id* a_ephs,
 viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
   ast_t* pos, pass_opt_t* opt)
 {
-  if(!viewpoint_arrow_takes_whole_eph(arrow, opt))
+  if(!viewpoint_arrow_takes_whole_eph(arrow, op, opt))
     return VIEWPOINT_EPH_NOT_APPLICABLE;
 
   token_id before_caps[CAP_SPLIT_MAX];
   token_id before_ephs[CAP_SPLIT_MAX];
   int before_count = 0;
-  bool before_listed = viewpoint_possible_caps(arrow, before_caps,
-    before_ephs, &before_count, opt);
+  bool before_listed = declared_caps(arrow, before_caps, before_ephs,
+    &before_count, opt);
   ast_t* before = arrow_mods_empty(arrow) ? NULL : ast_dup(arrow_mods(arrow));
 
   arrow_mods_append(arrow, op, pos);
@@ -6473,7 +6619,7 @@ viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
   token_id after_ephs[CAP_SPLIT_MAX];
   int after_count = 0;
   bool unchanged = before_listed &&
-    viewpoint_possible_caps(arrow, after_caps, after_ephs, &after_count, opt) &&
+    declared_caps(arrow, after_caps, after_ephs, &after_count, opt) &&
     same_cap_pairs(before_caps, before_ephs, before_count, after_caps,
       after_ephs, after_count);
 
@@ -6489,7 +6635,8 @@ viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
       ast_add_sibling(ast_childidx(arrow, 1), before);
       before = NULL;
     }
-  } else if(!arrow_mods_empty(arrow) && arrow_mods_are_identity(arrow, opt)) {
+  } else if(!arrow_mods_empty(arrow) &&
+    arrow_mods_are_identity(arrow, POSSIBLE_CAPS_DECLARED, opt)) {
     ast_remove(arrow_mods(arrow));
   }
 

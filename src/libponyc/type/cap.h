@@ -800,7 +800,8 @@ token_id type_start_eph(ast_t* type);
  * reference. The changes are replayed on the new start (updating ephemerality
  * too for trailing views).
  * If `cap` is #send* or #any* and the type has a `!` or a `^` that isn't
- * recorded, this does to it what type_set_eph does.
+ * recorded, this does to it what type_set_eph does. If the recorded start has
+ * one, the start becomes the set without iso^, and the `^` stays.
  */
 void type_set_start_cap(ast_t* type, token_id cap);
 

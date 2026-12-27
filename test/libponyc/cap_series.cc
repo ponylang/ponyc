@@ -3190,6 +3190,32 @@ TEST_F(CapSeriesTest, IftypePreservesStartEphOnAliasedViewedTypeParam)
   ast_free_unattached(t);
 }
 
+// A #any* or #send* has no ephemerality of its own. When the recorded start is
+// ephemeral, the start becomes the set without iso^, and stays ephemeral.
+TEST_F(CapSeriesTest, SetStartCapStarKeepsStartEph)
+{
+  const char* src =
+    "class C1\n"
+    "class C2[A: C1 #any]\n"
+    "  fun z(t: A) => None\n";
+  TEST_COMPILE(src);
+
+  for(auto caps : {std::make_pair(TK_CAP_ANY_STAR, TK_CAP_ANY),
+    std::make_pair(TK_CAP_SEND_STAR, TK_CAP_SEND)})
+  {
+    ast_t* t = ast_dup(type_of("t"));
+    type_set_eph(t, TK_EPHEMERAL);
+    type_convert(t, CAPENTRY_CONSUME, TK_TAG, TK_NONE, TK_NONE, TK_NONE, t);
+    ASSERT_EQ(TK_EPHEMERAL, type_start_eph(t));
+
+    type_set_start_cap(t, caps.first);
+    ASSERT_EQ(caps.second, type_start_cap(t));
+    ASSERT_EQ(TK_EPHEMERAL, type_start_eph(t));
+    ASSERT_EQ(TK_TAG, type_cap(t));
+    ast_free_unattached(t);
+  }
+}
+
 // Case-splitting a viewed type parameter preserves post-view ephemerality on
 // each split without pre-aliasing the split capability before the view.
 TEST_F(CapSeriesTest, CaseSplitViewedTypeParamPreservesPostViewEph)
@@ -7467,15 +7493,16 @@ static void expect_possible_caps(ast_t* type,
   }
 }
 
-// viewpoint_arrow_apply_eph records a step only on an arrow whose left side
-// can be iso or trn, drops a record that changes no capability the arrow can
-// have, and possible caps apply the record to each capability before any
-// join.
+// If the left side can't be iso or trn, viewpoint_arrow_apply_eph records no
+// alias where one on the right side gives the same result. It drops a record
+// that changes no capability the arrow can have, and possible caps apply the
+// record to each capability before any join.
 TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
 {
   TEST_COMPILE(arrow_mods_src);
 
-  // No iso or trn on the left: the same step on the right side is exact.
+  // No iso or trn on the left, and a ref on the right: the same step on the
+  // right side is exact.
   const char* plain_lefts[] = {"c_ref", "c_val", "c_box", "r_read"};
 
   for(const char* left : plain_lefts)
@@ -7485,6 +7512,25 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
       viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt)) << left;
     ASSERT_TRUE(arrow_mods_empty(arrow));
     ast_free_unattached(arrow);
+  }
+
+  // R->iso is a val at R = val, and val aliases as itself. A `!` on the right
+  // side gives a tag there. Consuming is exact on the right side.
+  {
+    ast_t* arrow = make_test_arrow(type_of("r_read"), type_of("c_iso"));
+    ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_CONSUME, arrow, &opt));
+    ASSERT_TRUE(arrow_mods_empty(arrow));
+    ast_free_unattached(arrow);
+
+    for(cap_eph_op_t op : {CAP_EPH_ALIAS, CAP_EPH_ALIAS_KEEP_EPH})
+    {
+      arrow = make_test_arrow(type_of("r_read"), type_of("c_iso"));
+      ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
+        viewpoint_arrow_apply_eph(arrow, op, arrow, &opt));
+      expect_possible_caps(arrow, {{TK_TAG, TK_NONE}, {TK_VAL, TK_NONE}}, &opt);
+      ast_free_unattached(arrow);
+    }
   }
 
   // A tag left side can't read the right side, so there is no viewpoint to
@@ -7659,8 +7705,8 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
               recordable = false;
           }
 
-          // A left side that can't be iso or trn takes its steps on the right
-          // side.
+          // If the left side can't be iso or trn, a step that gives the same
+          // result on the right side goes there.
           if(!recordable)
           {
             ASSERT_STREQ("ur", l.name);

@@ -152,18 +152,22 @@ typedef enum viewpoint_eph_t
   // is unchanged, or the record changes none, so the arrow has none.
   VIEWPOINT_EPH_IDENTITY,
 
-  // The arrow has no recorded steps, and its left side can't be `iso` or
-  // `trn`. The same step on the right side gives the same result at every
-  // instantiation, or a more conservative one: apply it there.
+  // The arrow has no recorded steps: apply the step to its right side. An alias
+  // or a consume gives the same result there at every instantiation. An unalias
+  // there undoes a `!` that the right side has.
   VIEWPOINT_EPH_NOT_APPLICABLE
 } viewpoint_eph_t;
 
 /**
- * Whether a step on the arrow as a whole can give a less conservative result
- * than the same step on its right side, or must be recorded with the arrow's
- * other steps: the arrow records steps, or its left side can be iso or trn.
+ * Whether the step `op` has to be recorded on the arrow as a whole: the arrow
+ * records other steps, its left side can be iso or trn, or `op` is an alias
+ * that can give another result on the right side. `(val->iso)!` is a val, and
+ * `val->(iso!)` is a tag. The declared constraints say what the capabilities
+ * can be, also inside an iftype that narrows a type parameter. True when they
+ * aren't known.
  */
-bool viewpoint_arrow_takes_whole_eph(ast_t* arrow, pass_opt_t* opt);
+bool viewpoint_arrow_takes_whole_eph(ast_t* arrow, cap_eph_op_t op,
+  pass_opt_t* opt);
 
 /**
  * Apply `op` to an arrow the caller owns as a whole, `(L->R)!` and not
@@ -239,6 +243,16 @@ ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
  */
 void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
   pass_opt_t* opt);
+
+/**
+ * When `super` is an arrow whose whole-type steps end in an alias, add a frame
+ * to `errorf` that explains the type. If `L->(R!)` can take its place and `sub`
+ * is a subtype of that, add another frame that gives it. Does nothing for any
+ * other type, such as a tuple with such an arrow in it, when `errorf` is NULL,
+ * or when the error already has a frame about the alias of a viewpoint.
+ */
+void viewpoint_alias_target_note(errorframe_t* errorf, ast_t* sub,
+  ast_t* super, pass_opt_t* opt);
 
 /**
  * Returns `l_type->r_type` adapted as the arrow `orig`, whose sides are being

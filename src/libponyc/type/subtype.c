@@ -426,10 +426,16 @@ static void explain_different_typeargs(ast_t* a, ast_t* b,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   if(is_eqtype(a, b, errorf, opt))
+  {
     ast_error_frame(errorf, a,
       "the capabilities in %s and %s aren't the same, though each is a subtype "
       "of the other",
       ast_print_type(a, opt->strtab), ast_print_type(b, opt->strtab));
+    return;
+  }
+
+  viewpoint_alias_target_note(errorf, a, b, opt);
+  viewpoint_alias_target_note(errorf, b, a, opt);
 }
 
 static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
@@ -8656,7 +8662,12 @@ void subtype_count_work(bool on)
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_x_sub_x(sub, super, CHECK_CAP_SUB, errorf, opt);
+  bool ok = is_x_sub_x(sub, super, CHECK_CAP_SUB, errorf, opt);
+
+  if(!ok)
+    viewpoint_alias_target_note(errorf, sub, super, opt);
+
+  return ok;
 }
 
 static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
