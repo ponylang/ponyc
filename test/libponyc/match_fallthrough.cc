@@ -1742,8 +1742,9 @@ TEST_F(MatchFallthroughTest, StoppedConflictReportedWithoutDefiniteOne)
 // A1 reaches D iso through a chain of constraints, each an intersection with
 // Any #send. With 16 links, the reachability check of A1 against C stops at
 // its depth limit, so the conflict may not happen. With 15 links, the check
-// proves that no C is an A1.
-static std::string chain_src(size_t links)
+// proves that no C is an A1. The value is the first element of the innermost
+// of `tuples` nested tuples.
+static std::string chain_src(size_t links, size_t tuples = 0)
 {
   std::string params;
 
@@ -1753,12 +1754,24 @@ static std::string chain_src(size_t links)
 
   params += "A" + std::to_string(links + 1) + ": D iso";
 
+  std::string operand = "(C iso | A1)";
+  std::string first = "let r: C box";
+  std::string second = "let i: A1";
+
+  for(size_t i = 0; i < tuples; i++)
+  {
+    std::string element = ", let u" + std::to_string(i) + ": U8)";
+    operand = "(" + operand + ", U8)";
+    first = "(" + first + element;
+    second = "(" + second + element;
+  }
+
   return with_prelude((
     "primitive P\n"
-    "  fun f[" + params + "](x: (C iso | A1)) =>\n"
+    "  fun f[" + params + "](x: " + operand + ") =>\n"
     "    match consume x\n"
-    "    | let r: C box if Steal(r) => None\n"
-    "    | let i: A1 => None\n"
+    "    | " + first + " if Steal(r) => None\n"
+    "    | " + second + " => None\n"
     "    end").c_str());
 }
 
@@ -1774,6 +1787,20 @@ TEST_F(MatchFallthroughTest, ReachabilityBelowDepthLimitCompiles)
 {
   std::string src = chain_src(15);
   TEST_COMPILE(src.c_str());
+}
+
+// The depth of the tuple pattern around the A1 doesn't count toward the limit.
+TEST_F(MatchFallthroughTest, ReachabilityDepthLimitExcludesTuplePattern)
+{
+  std::string src = chain_src(15, 10);
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+  src = chain_src(16, 10);
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind an element of the match operand as A1 iso while an "
+    "earlier case exposes it as C box and falls through", reach_stopped));
 }
 
 // Under a work limit, could_overlap stops on C against I, so a value can't
@@ -2100,4 +2127,295 @@ TEST_F(MatchFallthroughTest, TypesThatDefinitelyDifferAreDisjoint)
     "    end\n";
 
   TEST_COMPILE(src.c_str());
+}
+
+// A value can reach both cases only through an operand member that both cases
+// can match. No member here matches both.
+TEST_F(MatchFallthroughTest, NonTupleOperandMemberDoesntReachTuplePattern)
+{
+  const char* const matches[] = {
+    "  fun f(x: (C iso | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: C val if Steal(a) => None\n"
+    "    | (let c: C ref, let u: U32) => None\n"
+    "    end\n",
+
+    "  fun f(x: (C iso | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | (let c: C val, let u: U32) if Steal(c) => None\n"
+    "    | let a: C ref => None\n"
+    "    end\n",
+
+    // A tuple with a NoSuper isn't an Any.
+    "  fun f(x: (Any iso | (C iso, NoSuper iso))) =>\n"
+    "    match consume x\n"
+    "    | let a: Any val if Steal(a) => None\n"
+    "    | (let c: C ref, let n: NoSuper ref) => None\n"
+    "    end\n",
+
+    "  fun f(x: ((C iso | (C iso, U32)), U8)) =>\n"
+    "    match consume x\n"
+    "    | (let a: C val, let n: U8) if Steal(a) => None\n"
+    "    | ((let c: C ref, let u: U32), let n: U8) => None\n"
+    "    end\n",
+
+    "  fun f(x: (T iso | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: T val if Steal(a) => None\n"
+    "    | (let c: C ref, let u: U32) => None\n"
+    "    end\n",
+
+    "  fun f[A: C iso](x: (A | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: C val if Steal(a) => None\n"
+    "    | (let c: C ref, let u: U32) => None\n"
+    "    end\n",
+
+    "  fun f(x: ((T iso & Any iso) | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: T val if Steal(a) => None\n"
+    "    | (let c: C ref, let u: U32) => None\n"
+    "    end\n",
+
+    "  fun f(x: (C iso | (C iso, U32)), v: Eq) =>\n"
+    "    match consume x\n"
+    "    | v => None\n"
+    "    | (let c: C iso, let u: U32) => None\n"
+    "    end\n",
+
+    "  fun f(x: (C iso | (C iso, U32)), v: Eq) =>\n"
+    "    match consume x\n"
+    "    | (v, let n: U32) => None\n"
+    "    | let c: C iso => None\n"
+    "    end\n",
+
+    "  fun f(x: (C iso | (C iso, D val))) =>\n"
+    "    match consume x\n"
+    "    | (let r: C ref, Holder(r)) => None\n"
+    "    | let c: C iso => None\n"
+    "    end\n"};
+
+  for(const char* match : matches)
+  {
+    SCOPED_TRACE(match);
+    std::string src = with_prelude("class \\nosupertype\\ NoSuper\n"
+      "class val Eq\n"
+      "  fun eq(that: C box): Bool => false\n"
+      "class Holder\n"
+      "  new create(r: C ref) => None\n"
+      "  fun eq(that: D box): Bool => false\n"
+      "trait T\n"
+      "primitive P\n") + match;
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// A type argument with a this-> isn't compared, but a Box is never a tuple,
+// whatever its type argument is.
+TEST_F(MatchFallthroughTest, ViewpointTypeArgumentDoesntReachTuplePattern)
+{
+  const char* const cases[] = {
+    "    | let a: Box[this->A] val if Steal(a) => None\n"
+    "    | (let c: C ref, let u: U32) => None\n",
+
+    "    | (let c: C val, let u: U32) if Steal(c) => None\n"
+    "    | let a: Box[this->A] ref => None\n"};
+
+  for(const char* both : cases)
+  {
+    SCOPED_TRACE(both);
+    std::string src = with_prelude(
+      "class Box[T: Any #any]\n"
+      "class K[A: Any ref]\n"
+      "  fun f(x: (Box[this->A] iso | (C iso, U32))) =>\n"
+      "    match consume x\n") + both +
+      "    end\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The check of a single capture uses the same comparison. No value of the first
+// operand member can reach the C iso capture if that member starts with a Box.
+TEST_F(MatchFallthroughTest, ViewpointTypeArgumentDoesntReachTupleCapture)
+{
+  auto src = [](const char* first)
+  {
+    std::string cls = std::string(
+      "class Box[T: Any #any]\n"
+      "class K[A: Any ref]\n"
+      "  fun f(x: ((") + first + ", C ref) | ((U8, U32), C iso))) =>\n"
+      "    match consume x\n"
+      "    | ((let a: U8, let b: U32), let c: C iso) => None\n"
+      "    end\n";
+    return with_prelude(cls.c_str());
+  };
+
+  TEST_COMPILE(src("Box[this->A] ref").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(src("(U8, U32)").c_str(),
+    "this capture violates capabilities");
+}
+
+// The operand can be a C or a tuple, but one value can't be both.
+TEST_F(MatchFallthroughTest, TupleAndClassPatternsShareNoValue)
+{
+  const char* const cases[] = {
+    "    | (let c: C val, let u: U32) if Steal(c) => None\n"
+    "    | let a: C ref => None\n",
+
+    "    | let a: C ref if Steal(a) => None\n"
+    "    | (let c: C val, let u: U32) => None\n"};
+
+  for(const char* both : cases)
+  {
+    SCOPED_TRACE(both);
+    std::string src = with_prelude(
+      "primitive P\n"
+      "  fun f(x: Any iso) =>\n"
+      "    match consume x\n") + both +
+      "    end\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// The check compares an operand with this many members as a whole, not member
+// by member.
+TEST_F(MatchFallthroughTest, OperandWithTooManyMembersToSplit)
+{
+  std::string classes;
+  std::string members;
+
+  for(int i = 0; i < 70; i++)
+  {
+    std::string name = "K" + std::to_string(i);
+    classes += "class " + name + "\n";
+    members += " | " + name + " iso";
+  }
+
+  auto src = [&](const char* first)
+  {
+    return with_prelude(classes.c_str()) +
+      "primitive P\n"
+      "  fun f(x: (C iso | (C iso, U32)" + members + ")) =>\n"
+      "    match consume x\n"
+      "    | " + first + " if Steal(a) => None\n"
+      "    | (let c: C ref, let u: U32) => None\n"
+      "    end\n";
+  };
+
+  TEST_COMPILE(src("let a: C val").c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(src("(let a: C val, let n: U32)").c_str(), conflict);
+}
+
+// A path into a pattern ends at its 16th tuple. The elements below that share
+// one path, but not one type.
+TEST_F(MatchFallthroughTest, ConflictBelowTheLongestPath)
+{
+  std::string operand = "C iso";
+  std::string first = "let a: C val";
+  std::string second = "let c: C ref";
+
+  for(int i = 0; i < 17; i++)
+  {
+    std::string n = std::to_string(i);
+    operand = "(" + operand + ", U8)";
+    first = "(" + first + ", let n" + n + ": U8)";
+    second = "(" + second + ", let n" + n + ": U8)";
+  }
+
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: ") + operand + ") =>\n"
+    "    match consume x\n"
+    "    | " + first + " if Steal(a) => None\n"
+    "    | " + second + " => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+// An Any or a type parameter can hold a tuple, so one value can reach both
+// cases.
+TEST_F(MatchFallthroughTest, TupleReachesTopTypePattern)
+{
+  const char* const matches[] = {
+    "  fun f(x: (C iso, D iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: Any val if Steal(a) => None\n"
+    "    | (let c: C ref, let d: D ref) => None\n"
+    "    end\n",
+
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let c: C val, let d: D val) if Steal(c) => None\n"
+    "    | let a: Any ref => None\n"
+    "    end\n",
+
+    "  fun f[A: Any iso](x: A) =>\n"
+    "    match consume x\n"
+    "    | (let c: C val, let d: D val) if Steal(c) => None\n"
+    "    | let a: Any ref => None\n"
+    "    end\n"};
+
+  for(const char* match : matches)
+  {
+    SCOPED_TRACE(match);
+    std::string src = with_prelude("primitive P\n") + match;
+    std::vector<std::string> errors;
+    EXPECT_FALSE(compiles(src, &errors));
+
+    for(const std::string& error : errors)
+    {
+      if(error.compare(0, 2, "  ") != 0)
+        EXPECT_NE(error.find(conflict), std::string::npos) << error;
+    }
+  }
+}
+
+// A match calls eq() only with a value of its parameter's type, and it tests
+// each element of a tuple for that.
+TEST_F(MatchFallthroughTest, ValuePatternWithTupleParameter)
+{
+  auto src = [](const char* parameter)
+  {
+    return with_prelude("class val Eq\n") +
+      "  fun eq(that: " + parameter + "): Bool => false\n"
+      "primitive P\n"
+      "  fun f(x: ((C iso, U32) | (C iso, D iso)), v: Eq) =>\n"
+      "    match consume x\n"
+      "    | v => None\n"
+      "    | (let c: C iso, let d: D iso) => None\n"
+      "    end\n";
+  };
+
+  TEST_COMPILE(src("(C box, U32)").c_str());
+
+  TearDown();
+  SetUp();
+  std::vector<std::string> errors;
+  EXPECT_FALSE(compiles(src("(C box, D box)"), &errors));
+  ASSERT_FALSE(errors.empty());
+  EXPECT_NE(errors[0].find(conflict), std::string::npos) << errors[0];
+}
+
+// The first case passes the C to eq() before it tests the next element, so it
+// exposes the C whatever that element is. No value matches both patterns.
+TEST_F(MatchFallthroughTest, ElementAfterValuePatternIsNotRequired)
+{
+  std::string src = with_prelude(
+    "class val Eq\n"
+    "  fun eq(that: C box): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: (C iso, (U8 | U32)), v: Eq) =>\n"
+    "    match consume x\n"
+    "    | (v, let n: U8) => None\n"
+    "    | (let c: C iso, let u: U32) => None\n"
+    "    end\n");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
 }

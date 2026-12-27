@@ -9375,9 +9375,10 @@ TEST_F(CapSafetyTest, EphemeralDeferredArrowAliasConstraintRejected)
 }
 
 // check_unguarded_declarations (traits.c) rejects this program.
-// viewpoint.c's type_can_be_tuple and bound_non_sendable_leaves rely on that
-// rule: it makes is_top_type exact for an interface bound. If the rule is
-// relaxed, change both first.
+// viewpoint.c's type_can_be_tuple and bound_non_sendable_leaves and
+// matchfallthrough.c's types_overlap_depth rely on that rule: it makes
+// is_top_type exact for an interface. If the rule is relaxed, change all three
+// first.
 TEST_F(CapSafetyTest, EphemeralGuardOnlyInterfaceNeedsDefault)
 {
   const char* src =
