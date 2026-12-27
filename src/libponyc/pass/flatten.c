@@ -759,8 +759,8 @@ static bool check_left_side(pass_opt_t* opt, ast_t* arrow)
 
   ast_t* left = ast_child(arrow);
 
-  // An alias's default put this tuple here. check_alias_viewpoints_in reports it
-  // at the use of the alias.
+  // An alias's default put this tuple here. check_alias_viewpoints_in reports
+  // it at the use of the alias.
   if((ast_id(left) == TK_TUPLETYPE) && in_alias_default(arrow))
     return true;
 

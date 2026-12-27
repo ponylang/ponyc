@@ -117,7 +117,7 @@ void program_set_draining(ast_t* ast, bool draining);
 /** A viewpoint in the definition of the alias `def`, as it was before the
  * flatten pass reduced it. The program owns `arrow`. `in_params` is whether
  * it's in the alias's type parameters. If it's in the default of one,
- * `default_of` is the index of that type parameter, and otherwise it's SIZE_MAX.
+ * `default_of` is the index of that type parameter, otherwise it's SIZE_MAX.
  */
 typedef struct alias_viewpoint_t
 {
