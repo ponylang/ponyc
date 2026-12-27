@@ -525,11 +525,12 @@ static bool alternatives(ast_t* type, ast_t** out, size_t* count)
   return true;
 }
 
-// Whether a type has an ephemeral component whose capability changes when it
-// is aliased: an iso^ or trn^, or a type parameter or viewpoint-adapted type
-// that can be one. Containers stay here because
+// has_ephemeral_iso_or_trn for `type`, which can be a part of a larger type.
+// `without` has the aliases found so far for which the answer is false. This
+// goes through members and elements itself because
 // viewpoint_left_is_ephemeral_isolated does not traverse TK_TUPLETYPE.
-static bool has_ephemeral_iso_or_trn(ast_t* type, pass_opt_t* opt)
+static bool find_ephemeral_iso_or_trn(ast_t* type, alias_memo_t** without,
+  pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -545,7 +546,7 @@ static bool has_ephemeral_iso_or_trn(ast_t* type, pass_opt_t* opt)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(has_ephemeral_iso_or_trn(child, opt))
+        if(find_ephemeral_iso_or_trn(child, without, opt))
           return true;
       }
 
@@ -554,19 +555,36 @@ static bool has_ephemeral_iso_or_trn(ast_t* type, pass_opt_t* opt)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      const void* found;
 
-      if(unfolded == NULL)
+      if(alias_memo_get(*without, type, &found))
         return false;
 
-      bool result = has_ephemeral_iso_or_trn(unfolded, opt);
+      ast_t* unfolded = typealias_unfold(type);
+      bool result = (unfolded != NULL) &&
+        find_ephemeral_iso_or_trn(unfolded, without, opt);
       ast_free_unattached(unfolded);
+
+      if(!result)
+        alias_memo_add(without, type, NULL);
+
       return result;
     }
 
     default:
       return false;
   }
+}
+
+// Whether a type has an ephemeral component whose capability changes when it
+// is aliased: an iso^ or trn^, or a type parameter or viewpoint-adapted type
+// that can be one.
+static bool has_ephemeral_iso_or_trn(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* without = NULL;
+  bool result = find_ephemeral_iso_or_trn(type, &without, opt);
+  alias_memo_free(without);
+  return result;
 }
 
 // Positions in an operand alternative that are ephemeral iso or trn.

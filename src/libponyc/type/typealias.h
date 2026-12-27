@@ -164,6 +164,30 @@ bool typealias_keeping_isects();
 ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref);
 
 /**
+ * Whether a walk through the aliases in a type comes to the same references
+ * very often. `visits` is how many references it comes to, and `count` is how
+ * many of them are different. Each caller decides which references count. The
+ * limit is MAX_VISITS_EACH for each different one, plus MAX_REPEATS
+ * (typealias.c).
+ */
+bool alias_repeats_often(size_t visits, size_t count);
+
+/**
+ * Between unfold_scope_begin and unfold_scope_end, this thread keeps the result
+ * of each unfold. If the same typealias_unfold function gets the same reference
+ * again, it returns a copy of that result, unless alias_keeping_elements() has
+ * a different value.
+ *
+ * Use a scope in code that builds a new type from the expansion of an alias.
+ * Begin it before the unfold, and end it after going through the result.
+ * Without a scope, each use of an alias with a `^` or `!` applies that modifier
+ * to the expansion again. Scopes can nest. Definitions of type aliases must not
+ * change while one is open.
+ */
+void unfold_scope_begin();
+void unfold_scope_end();
+
+/**
  * Like typealias_unfold, but stops at a reference to a recursive alias. With
  * `type Tree is (None | Array[Tree])` and `type Doc is Tree`, this gives `Tree`
  * for `Doc`. `typealiasref` itself can't name a recursive alias. Returns NULL

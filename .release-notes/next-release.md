@@ -20040,7 +20040,7 @@ When aliases repeat very often inside a type, `ponyc` and the language server ca
 
 Some of these types can still be slow. In these examples, `X0` is the level below, and `E` and `I` are other types.
 
-- Aliases that are nested in tuples.
+- Aliases that are nested in tuples, in some uses: a field, a viewpoint such as `box->X0`, a `match`, a `recover` expression, a parameter of a method that the program calls, some uses of `consume`, and some uses of a local variable.
 - Aliases that repeat and also refer to themselves through the type argument of a class, when you use them through a viewpoint such as `this->A2`.
 - Aliases that put a union in an intersection, like `type X1 is (X0 & (X0 | E ref))`. As a constraint, this affects checking a type argument against the constraint, an `iftype` guard on an inherited method, partial application, `==`, a call with a named argument, and a class with a type parameter that has the constraint. A field or a parameter can't have such a type, but the error for one can take a long time.
 - Generic aliases that use the level below with different type arguments, like `type X1[A: Any val] is (X0[(A & E)] & X0[(A & I)])`.

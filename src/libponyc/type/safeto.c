@@ -18,8 +18,9 @@ static token_id alias_cap(token_id cap, token_id eph)
   return cap;
 }
 
-static bool safe_field_move(token_id cap, ast_t* type, direction direction,
-  bool alias_type, pass_opt_t* opt)
+// `safe` has the aliases found safe to move so far.
+static bool all_safe_to_move(token_id cap, ast_t* type, direction direction,
+  bool alias_type, alias_memo_t** safe, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -32,7 +33,7 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
       while(child != NULL)
       {
-        if(!safe_field_move(cap, child, direction, alias_type, opt))
+        if(!all_safe_to_move(cap, child, direction, alias_type, safe, opt))
           return false;
 
         child = ast_sibling(child);
@@ -85,13 +86,19 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
     case TK_TYPEALIASREF:
     {
+      const void* found;
+
+      if(alias_memo_get(*safe, type, &found))
+        return true;
+
       ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool ok = safe_field_move(cap, unfolded, direction, alias_type, opt);
+      bool ok = (unfolded != NULL) &&
+        all_safe_to_move(cap, unfolded, direction, alias_type, safe, opt);
       ast_free_unattached(unfolded);
+
+      if(ok)
+        alias_memo_add(safe, type, NULL);
+
       return ok;
     }
 
@@ -100,6 +107,15 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
   pony_assert(0);
   return false;
+}
+
+static bool safe_field_move(token_id cap, ast_t* type, direction direction,
+  bool alias_type, pass_opt_t* opt)
+{
+  alias_memo_t* safe = NULL;
+  bool ok = all_safe_to_move(cap, type, direction, alias_type, &safe, opt);
+  alias_memo_free(safe);
+  return ok;
 }
 
 // The capability of a receiver of type `type`, or TK_NONE if no field can be

@@ -1167,23 +1167,32 @@ static token_id this_caps(pass_opt_t* opt)
 // capabilities, after resolving any `!`, is iso or trn, or, for a type whose
 // capabilities can't be listed, its alias differs from it. A tuple, union or
 // intersection loses capability when one of its members does. `this_cap` is
-// the capability or capability set of `this` in a this-> viewpoint.
+// the capability or capability set of `this` in a this-> viewpoint. `keeps` has
+// the aliases found so far for which the answer is false.
 static bool loses_cap_with_this(pass_opt_t* opt, ast_t* type,
-  token_id this_cap)
+  token_id this_cap, alias_memo_t** keeps)
 {
   switch(ast_id(type))
   {
     case TK_TYPEALIASREF:
     {
+      const void* found;
+
+      if(alias_memo_get(*keeps, type, &found))
+        return false;
+
       ast_t* unfolded = typealias_unfold(type);
 
-      if(unfolded != NULL)
-      {
-        bool loses = loses_cap_with_this(opt, unfolded, this_cap);
-        ast_free_unattached(unfolded);
-        return loses;
-      }
-      break;
+      if(unfolded == NULL)
+        break;
+
+      bool loses = loses_cap_with_this(opt, unfolded, this_cap, keeps);
+      ast_free_unattached(unfolded);
+
+      if(!loses)
+        alias_memo_add(keeps, type, NULL);
+
+      return loses;
     }
 
     case TK_TUPLETYPE:
@@ -1192,7 +1201,7 @@ static bool loses_cap_with_this(pass_opt_t* opt, ast_t* type,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(loses_cap_with_this(opt, child, this_cap))
+        if(loses_cap_with_this(opt, child, this_cap, keeps))
           return true;
       }
 
@@ -1232,7 +1241,10 @@ static bool loses_cap_with_this(pass_opt_t* opt, ast_t* type,
 
 bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type)
 {
-  return loses_cap_with_this(opt, type, this_caps(opt));
+  alias_memo_t* keeps = NULL;
+  bool loses = loses_cap_with_this(opt, type, this_caps(opt), &keeps);
+  alias_memo_free(keeps);
+  return loses;
 }
 
 // Whether no types can satisfy both `guard` and the iftypes around `ast`, which

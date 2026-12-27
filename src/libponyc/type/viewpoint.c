@@ -2049,14 +2049,13 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
 
     case TK_TYPEALIASREF:
     {
+      unfold_scope_begin();
       ast_t* unfolded = ((mode == VIEWPOINT_NORMAL) && l_is_eph_isolated) ?
         typealias_unfold_defer_arrows(r_type) : typealias_unfold(r_type);
-
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = viewpoint_type_mode(l_type, unfolded, mode, opt);
+      ast_t* result = (unfolded != NULL) ?
+        viewpoint_type_mode(l_type, unfolded, mode, opt) : NULL;
       ast_free_unattached(unfolded);
+      unfold_scope_end();
       return result;
     }
 

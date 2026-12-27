@@ -3,6 +3,7 @@
 #include "cap.h"
 #include "compattype.h"
 #include "type_assume.h"
+#include "reify.h"
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
@@ -338,7 +339,226 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
   return type;
 }
 
-static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt);
+// What a type alias that is an element of a tuple becomes when alias() or
+// consume_type() changes the tuple.
+typedef enum
+{
+  // The same reference, because nothing in it changes.
+  ELEMENT_UNCHANGED,
+
+  // The expansion, after alias() or consume_type().
+  ELEMENT_EXPANDS,
+
+  // A reference to the same type alias: without `^` or `!`, with `^`, and with
+  // `!`.
+  ELEMENT_PLAIN,
+  ELEMENT_EPHEMERAL,
+  ELEMENT_ALIASED
+} element_form_t;
+
+// The type aliases that are elements of tuples, for one call of alias() or
+// consume_type(). A member of a union that is an alias counts too, because
+// `(P | None)` can be an element, and because `(P | (P, B))` uses `P` twice.
+// consume_type() puts the expansion of each of these aliases in the result, and
+// alias() does so for each one that changes, unless they repeat often
+// (alias_repeats_often). The size of the result would then double with each
+// level of aliases that use the level below twice. In that case, a second walk
+// puts a reference to the alias in the result, if there is one that unfolds to
+// the type that the alias becomes. Types with few repeats get the expansion,
+// because code that compares types as written tells an alias in a tuple apart
+// from its expansion (type_written_same).
+typedef struct elements_t
+{
+  // Whether this walk keeps references.
+  bool keep;
+
+  // Whether the first walk stopped because aliases repeat often. Its result is
+  // NULL then.
+  bool often;
+
+  // Whether this call started the second walk.
+  bool restarted;
+
+  // How many elements the first walk came to, and how many different ones.
+  size_t visits;
+  size_t count;
+
+  // In the first walk, the different elements counted. In the second walk, what
+  // each different element became, as an element_form_t.
+  alias_memo_t* found;
+} elements_t;
+
+// Whether a second walk is in progress on this thread. An unfold in that walk
+// that applies a `^` or `!` also has to keep references, even to aliases that
+// don't repeat often. Otherwise its result has an expansion where the walk has
+// a reference, and find_element_form doesn't find a match.
+static __pony_thread_local bool keeping_elements;
+
+bool alias_keeping_elements()
+{
+  return keeping_elements;
+}
+
+static elements_t elements_start()
+{
+  elements_t elements = {keeping_elements, false, false, 0, 0, NULL};
+  return elements;
+}
+
+// After a walk, returns true if the caller has to walk again. The second walk
+// keeps references until elements_finish.
+static bool elements_restart(elements_t* elements)
+{
+  if(!elements->often)
+    return false;
+
+  alias_memo_free(elements->found);
+  elements->found = NULL;
+  elements->often = false;
+  elements->keep = true;
+  elements->restarted = true;
+  keeping_elements = true;
+  return true;
+}
+
+static void elements_finish(elements_t* elements)
+{
+  alias_memo_free(elements->found);
+
+  if(elements->restarted)
+    keeping_elements = false;
+}
+
+static ast_t* element_reference(ast_t* ref, element_form_t form)
+{
+  ast_t* r_type = ast_dup(ref);
+
+  switch(form)
+  {
+    case ELEMENT_EPHEMERAL: type_set_eph(r_type, TK_EPHEMERAL); break;
+    case ELEMENT_ALIASED: type_set_eph(r_type, TK_ALIASED); break;
+    default: type_set_eph(r_type, TK_NONE); break;
+  }
+
+  return r_type;
+}
+
+// The form of an element that is the reference `ref` and becomes `changed`: the
+// first of `ref` with a `^`, with no modifier and with a `!` that unfolds to
+// `changed`. One that unfolds to exactly the same tree goes before one that
+// differs by a `^` on a val, box or tag, which is still the same type. If none
+// does, it's ELEMENT_EXPANDS. With `type P is (A iso, B ref)`, that happens in
+// a consume of `P!`, which gives `(A iso!, B ref^)`.
+//
+// A recursive alias always expands. With `type Tree is (None | Array[Tree])`,
+// type argument inference tells `Tree` and `(None | Array[Tree])` apart. Its
+// expansion refers to it again only in type arguments, which stay as they are.
+static element_form_t find_element_form(ast_t* ref, ast_t* changed)
+{
+  static const element_form_t forms[] =
+    {ELEMENT_EPHEMERAL, ELEMENT_PLAIN, ELEMENT_ALIASED};
+  element_form_t form = ELEMENT_EXPANDS;
+
+  if(typealias_is_recursive((ast_t*)ast_data(ref)))
+    return form;
+
+  for(size_t i = 0; i < (sizeof(forms) / sizeof(forms[0])); i++)
+  {
+    ast_t* r_type = element_reference(ref, forms[i]);
+    ast_t* unfolded = typealias_unfold(r_type);
+    ast_free_unattached(r_type);
+
+    if(unfolded == NULL)
+      continue;
+
+    bool exact = type_same_tree(unfolded, changed);
+
+    if(exact || ((form == ELEMENT_EXPANDS) &&
+      type_written_same(unfolded, changed)))
+      form = forms[i];
+
+    ast_free_unattached(unfolded);
+
+    if(exact)
+      break;
+  }
+
+  return form;
+}
+
+// Returns false if the caller has to compute what the element `type` becomes.
+// Otherwise returns true, and `*r_type` is what it becomes: `type` itself, a
+// new type, or NULL if the walk has to stop because aliases repeat often.
+static bool find_element(elements_t* elements, ast_t* type, ast_t** r_type)
+{
+  if(ast_id(type) != TK_TYPEALIASREF)
+    return false;
+
+  *r_type = NULL;
+
+  if(elements->often)
+    return true;
+
+  const void* found;
+
+  if(!elements->keep)
+  {
+    elements->visits++;
+
+    if(!alias_memo_get(elements->found, type, &found))
+    {
+      elements->count++;
+      alias_memo_add(&elements->found, type, NULL);
+    }
+
+    elements->often = alias_repeats_often(elements->visits, elements->count);
+    return elements->often;
+  }
+
+  if(!alias_memo_get(elements->found, type, &found))
+    return false;
+
+  element_form_t form = (element_form_t)(uintptr_t)found;
+
+  switch(form)
+  {
+    case ELEMENT_EXPANDS: return false;
+    case ELEMENT_UNCHANGED: *r_type = type; return true;
+    default: *r_type = element_reference(type, form); return true;
+  }
+}
+
+// In a second walk, records the form of the element `type`. `changed` is what
+// it became, or NULL if it fails, which ends the walk. Returns the type to use
+// for the element. If that's a reference in place of `changed`, frees
+// `changed`.
+static ast_t* record_element(elements_t* elements, ast_t* type, ast_t* changed)
+{
+  const void* found;
+
+  if((changed == NULL) || !elements->keep ||
+    (ast_id(type) != TK_TYPEALIASREF) ||
+    alias_memo_get(elements->found, type, &found))
+    return changed;
+
+  element_form_t form;
+
+  if(changed == type)
+    form = ELEMENT_UNCHANGED;
+  else
+    form = find_element_form(type, changed);
+
+  alias_memo_add(&elements->found, type, (const void*)(uintptr_t)form);
+
+  if((form == ELEMENT_UNCHANGED) || (form == ELEMENT_EXPANDS))
+    return changed;
+
+  ast_free_unattached(changed);
+  return element_reference(type, form);
+}
+
+static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
+  elements_t* elements, pass_opt_t* opt);
 
 // `seen` in alias_members has the address of this for an alias whose members
 // changed.
@@ -347,13 +567,16 @@ static const char members_changed = 0;
 // Aliases each member of the union or intersection `type` and appends it to
 // `r_type`, which is the same kind of type. `last` is the last member of
 // `r_type`, or NULL. A nested type of that kind, or an alias to one, adds its
-// own members instead if any of them changes. Sets `changed` if any member
-// changes. Returns false if a type alias can't be unfolded.
-// `seen` records, for each alias to a nested type of that kind, whether its
-// members changed. If the alias repeats, changed members aren't added again,
-// and an unchanged alias is added again as it is.
+// own members instead if any of them changes, except when a second walk keeps
+// the alias (elements_t). Sets `changed` if any member changes. Returns false
+// if a type alias can't be unfolded, or if the walk has to stop because aliases
+// repeat often.
+// `seen` records, for each alias to a nested type of that kind that isn't kept,
+// whether its members changed. If the alias repeats, changed members aren't
+// added again, and an unchanged alias is added again as it is.
 static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
-  alias_memo_t* seen, bool keep_ephemeral, bool* changed, pass_opt_t* opt)
+  alias_memo_t* seen, bool keep_ephemeral, bool* changed,
+  elements_t* elements, pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
@@ -381,41 +604,61 @@ static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
     }
 
     bool ok = true;
+    bool nests = ast_id(member) == ast_id(r_type);
+    bool counts = (member != child) && (ast_id(r_type) == TK_UNIONTYPE);
+    ast_t* aliased = NULL;
 
-    if(ast_id(member) == ast_id(r_type))
+    if(nests && !(counts && elements->keep))
     {
-      ast_t* nested = ast_from(type, ast_id(type));
+      if(counts && find_element(elements, child, &aliased))
+      {
+        ast_free_unattached(member);
+        return false;
+      }
+
+      aliased = ast_from(type, ast_id(type));
       ast_t* nested_last = NULL;
       bool nested_changed = false;
-      ok = alias_members(member, nested, &nested_last, seen, keep_ephemeral,
-        &nested_changed, opt);
+      ok = alias_members(member, aliased, &nested_last, seen, keep_ephemeral,
+        &nested_changed, elements, opt);
 
-      if(nested_changed)
+      if(!ok || !nested_changed)
       {
-        *changed = true;
-
-        for(ast_t* m = ast_pop(nested); m != NULL; m = ast_pop(nested))
-          ast_list_append(r_type, last, m);
-      } else {
-        ast_list_append(r_type, last, child);
+        ast_free_unattached(aliased);
+        aliased = ok ? child : NULL;
       }
+    } else if(!counts || !find_element(elements, child, &aliased)) {
+      aliased = alias_impl(member, keep_ephemeral, elements, opt);
 
-      if(member != child)
-        alias_memo_put(seen, child, nested_changed ? &members_changed : NULL);
+      if(aliased == member)
+        aliased = child;
 
-      ast_free_unattached(nested);
-    } else {
-      ast_t* aliased = alias_impl(member, keep_ephemeral, opt);
-      ok = aliased != NULL;
-
-      if(ok && (aliased != member))
-      {
-        *changed = true;
-        ast_list_append(r_type, last, aliased);
-      } else if(ok) {
-        ast_list_append(r_type, last, child);
-      }
+      if(counts)
+        aliased = record_element(elements, child, aliased);
     }
+
+    ok = aliased != NULL;
+    bool member_changed = ok && (aliased != child);
+
+    if(member_changed)
+      *changed = true;
+
+    // A kept reference can repeat, so that a union never has only one member.
+    bool kept = counts && elements->keep && ok &&
+      (ast_id(aliased) == TK_TYPEALIASREF);
+
+    if(member_changed && nests && (ast_id(aliased) == ast_id(r_type)))
+    {
+      for(ast_t* m = ast_pop(aliased); m != NULL; m = ast_pop(aliased))
+        ast_list_append(r_type, last, m);
+
+      ast_free_unattached(aliased);
+    } else if(ok) {
+      ast_list_append(r_type, last, aliased);
+    }
+
+    if(ok && nests && (member != child) && !kept)
+      alias_memo_put(seen, child, member_changed ? &members_changed : NULL);
 
     if(member != child)
       ast_free_unattached(member);
@@ -427,7 +670,8 @@ static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
   return true;
 }
 
-static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
+static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
+  elements_t* elements, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -439,7 +683,7 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
       ast_t* last = NULL;
       bool changed = false;
       bool ok = alias_members(type, r_type, &last, seen, keep_ephemeral,
-        &changed, opt);
+        &changed, elements, opt);
       alias_memo_free(seen);
 
       if(ok && changed)
@@ -457,7 +701,11 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
 
       while(child != NULL)
       {
-        ast_t* aliased_child = alias_impl(child, keep_ephemeral, opt);
+        ast_t* aliased_child;
+
+        if(!find_element(elements, child, &aliased_child))
+          aliased_child = record_element(elements, child,
+            alias_impl(child, keep_ephemeral, elements, opt));
 
         if(aliased_child == NULL)
         {
@@ -492,20 +740,16 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
 
     case TK_TYPEALIASREF:
     {
+      unfold_scope_begin();
       ast_t* unfolded = typealias_unfold(type);
+      ast_t* result = (unfolded != NULL) ?
+        alias_impl(unfolded, keep_ephemeral, elements, opt) : NULL;
 
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = alias_impl(unfolded, keep_ephemeral, opt);
-
-      if(result == unfolded)
-      {
-        ast_free_unattached(unfolded);
-        return type;
-      }
+      if((result != NULL) && (result == unfolded))
+        result = type;
 
       ast_free_unattached(unfolded);
+      unfold_scope_end();
       return result;
     }
 
@@ -553,7 +797,7 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
       // The left side can't be iso or trn. Aliasing the right side instead is
       // exact for a ref left side, and gives tag where the whole viewpoint's
       // alias would be val for a left side that can be val or box.
-      ast_t* aliased_right = alias_impl(right, keep_ephemeral, opt);
+      ast_t* aliased_right = alias_impl(right, keep_ephemeral, elements, opt);
 
       if(aliased_right == NULL)
         return NULL;
@@ -579,14 +823,27 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
   return NULL;
 }
 
+static ast_t* alias_whole_type(ast_t* type, bool keep_ephemeral,
+  pass_opt_t* opt)
+{
+  elements_t elements = elements_start();
+  ast_t* aliased = alias_impl(type, keep_ephemeral, &elements, opt);
+
+  if(elements_restart(&elements))
+    aliased = alias_impl(type, keep_ephemeral, &elements, opt);
+
+  elements_finish(&elements);
+  return aliased;
+}
+
 ast_t* alias(ast_t* type, pass_opt_t* opt)
 {
-  return alias_impl(type, false, opt);
+  return alias_whole_type(type, false, opt);
 }
 
 ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt)
 {
-  return alias_impl(type, true, opt);
+  return alias_whole_type(type, true, opt);
 }
 
 // Adds each distinct member of `isect` to `members`. A nested intersection, or
@@ -894,13 +1151,13 @@ static bool arrow_caps_consume_to(ast_t* consumed, token_id cap,
 }
 
 static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
-  ast_t* pos, pass_opt_t* opt);
+  elements_t* elements, ast_t* pos, pass_opt_t* opt);
 
 // Consume an arrow without whole-type steps: check it against `rule`, then
 // record the consume on the whole arrow when its left side can be iso or trn,
 // or on its right side otherwise.
 static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
-  eph_rule_t rule, ast_t* pos, pass_opt_t* opt)
+  eph_rule_t rule, elements_t* elements, ast_t* pos, pass_opt_t* opt)
 {
   bool allow_ephemeral = (rule == EPH_KEEP);
   AST_GET_CHILDREN(type, left, right);
@@ -946,8 +1203,17 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   }
 
   bool to_cap = (cap != TK_NONE) && (cap != TK_ALIASED);
+
+  // `right` can have another rule or capability, so the same reference can
+  // become something else there. In a first walk, `count` can then include a
+  // reference once for each arrow. The second walk then starts later or not at
+  // all, which costs time but doesn't change the type.
+  alias_memo_t* found = elements->found;
+  elements->found = NULL;
   ast_t* r_right = consume_type_rule(right, to_cap ? TK_NONE : cap,
-    right_rule, pos, opt);
+    right_rule, elements, pos, opt);
+  alias_memo_free(elements->found);
+  elements->found = found;
 
   if(r_right == NULL)
     return NULL;
@@ -985,15 +1251,16 @@ bool add_member_copy(alias_memo_t** added, ast_t* member, token_id kind,
 // Consumes each member of the union or intersection `type` and appends it to
 // `r_type`, which is the same kind of type. `last` is the last member of
 // `r_type`, or NULL. A nested type of that kind, or an alias to one, adds its
-// own members instead. Returns false if a member can't be consumed or a type
-// alias can't be unfolded.
-// `seen` has the aliases to nested types of that kind, which add nothing when
-// they repeat. `added` has the members that those aliases add, for
-// add_member_copy. `in_alias` is whether `type` was reached through one of
-// those aliases. Only then does add_member_copy limit the copies of a member.
+// own members instead, except when a second walk keeps the alias (elements_t).
+// Returns false if a member can't be consumed, if a type alias can't be
+// unfolded, or if the walk has to stop because aliases repeat often.
+// `seen` has the aliases to nested types of that kind that aren't kept. They
+// add nothing when they repeat. `added` has the members that those aliases
+// add, for add_member_copy, which limits the copies only of members that come
+// from such an alias. `in_alias` is whether `type` was reached through one.
 static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
   alias_memo_t* seen, alias_memo_t** added, bool in_alias, token_id cap,
-  eph_rule_t rule, ast_t* pos, pass_opt_t* opt)
+  eph_rule_t rule, elements_t* elements, ast_t* pos, pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
@@ -1014,26 +1281,56 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
     }
 
     bool ok = true;
+    bool nests = ast_id(member) == ast_id(r_type);
+    bool counts = (member != child) && (ast_id(r_type) == TK_UNIONTYPE);
+    ast_t* consumed = NULL;
 
-    if(ast_id(member) == ast_id(r_type))
-    {
-      if(member != child)
-        alias_memo_put(seen, child, NULL);
+    if(nests && (member != child) && !(counts && elements->keep))
+      alias_memo_put(seen, child, NULL);
 
-      ok = consume_members(member, r_type, last, seen, added,
-        in_alias || (member != child), cap, rule, pos, opt);
-    } else if(!in_alias || add_member_copy(added, member,
-      ast_id(r_type), *last))
+    if(counts && find_element(elements, child, &consumed))
     {
-      ast_t* consumed = consume_type_rule(member, cap, rule, pos, opt);
       ok = consumed != NULL;
 
       if(ok)
         ast_list_append(r_type, last, consumed);
+    } else if(nests && !(counts && elements->keep)) {
+      ok = consume_members(member, r_type, last, seen, added,
+        in_alias || (member != child), cap, rule, elements, pos, opt);
+    } else if(nests || !in_alias || add_member_copy(added, member,
+      ast_id(r_type), *last))
+    {
+      consumed = consume_type_rule(member, cap, rule, elements, pos, opt);
 
-      // `r_type` owns `member` now, so don't free it.
+      // If `consumed` is `member`, the code below adds it to `r_type` or frees
+      // it, so don't free it again.
       if(consumed == member)
         member = child;
+
+      if(counts)
+        consumed = record_element(elements, child, consumed);
+
+      ok = consumed != NULL;
+
+      // A kept reference can repeat, so that a union never has only one member.
+      // An alias that expands adds its members once, and add_member_copy limits
+      // how often each of them repeats.
+      if(ok && nests && (ast_id(consumed) == ast_id(r_type)))
+      {
+        alias_memo_put(seen, child, NULL);
+
+        for(ast_t* m = ast_pop(consumed); m != NULL; m = ast_pop(consumed))
+        {
+          if(add_member_copy(added, m, ast_id(r_type), *last))
+            ast_list_append(r_type, last, m);
+          else
+            ast_free_unattached(m);
+        }
+
+        ast_free_unattached(consumed);
+      } else if(ok) {
+        ast_list_append(r_type, last, consumed);
+      }
     }
 
     if(member != child)
@@ -1047,7 +1344,7 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
 }
 
 static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
-  ast_t* pos, pass_opt_t* opt)
+  elements_t* elements, ast_t* pos, pass_opt_t* opt)
 {
   bool allow_ephemeral = (rule == EPH_KEEP);
 
@@ -1069,7 +1366,7 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
       alias_memo_t* added = NULL;
       ast_t* last = NULL;
       bool ok = consume_members(type, r_type, &last, seen, &added, false, cap,
-        rule, pos, opt);
+        rule, elements, pos, opt);
       alias_memo_free(seen);
       alias_memo_free(added);
 
@@ -1090,7 +1387,11 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 
       while(child != NULL)
       {
-        ast_t* r_right = consume_type_rule(child, cap, rule, pos, opt);
+        ast_t* r_right;
+
+        if(!find_element(elements, child, &r_right))
+          r_right = record_element(elements, child,
+            consume_type_rule(child, cap, rule, elements, pos, opt));
 
         if(r_right == NULL)
         {
@@ -1111,16 +1412,15 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 
     case TK_TYPEALIASREF:
     {
+      unfold_scope_begin();
       ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = consume_type_rule(unfolded, cap, rule, pos, opt);
+      ast_t* result = (unfolded != NULL) ?
+        consume_type_rule(unfolded, cap, rule, elements, pos, opt) : NULL;
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
 
+      unfold_scope_end();
       return result;
     }
 
@@ -1142,7 +1442,8 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
           (cap == TK_ALIASED) ? CAP_EPH_UNALIAS : CAP_EPH_CONSUME,
           (pos != NULL) ? pos : type, opt);
       } else {
-        consumed = consume_unmodified_arrow(type, cap, rule, pos, opt);
+        consumed = consume_unmodified_arrow(type, cap, rule, elements, pos,
+          opt);
 
         if(consumed == NULL)
           return NULL;
@@ -1179,13 +1480,26 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
   return NULL;
 }
 
-// consume_type_rule for a type that has to hold a value.
+static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
+  ast_t* pos, pass_opt_t* opt)
+{
+  elements_t elements = elements_start();
+  ast_t* consumed = consume_type_rule(type, cap, rule, &elements, pos, opt);
+
+  if(elements_restart(&elements))
+    consumed = consume_type_rule(type, cap, rule, &elements, pos, opt);
+
+  elements_finish(&elements);
+  return consumed;
+}
+
+// consume_whole_type for a type that has to hold a value.
 static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt)
 {
   // Folding compares every two members of a union, and it's needed only when a
   // member can't hold a value.
-  ast_t* consumed = consume_type_rule(type, cap, rule, pos, opt);
+  ast_t* consumed = consume_whole_type(type, cap, rule, pos, opt);
 
   if(consumed != NULL)
     return consumed;
@@ -1195,7 +1509,7 @@ static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
   if(folded == type)
     return NULL;
 
-  consumed = consume_type_rule(folded, cap, rule, pos, opt);
+  consumed = consume_whole_type(folded, cap, rule, pos, opt);
 
   if(consumed != folded)
     ast_free_unattached(folded);
@@ -1207,7 +1521,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt)
 {
   if(allow_ephemeral)
-    return consume_type_rule(type, cap, EPH_KEEP, pos, opt);
+    return consume_whole_type(type, cap, EPH_KEEP, pos, opt);
 
   return consume_value_type(type, cap, EPH_DENY_UNIQUE, pos, opt);
 }
