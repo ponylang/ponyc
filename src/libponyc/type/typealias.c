@@ -278,7 +278,12 @@ DEFINE_HASHMAP(unfold_defs, unfold_defs_t, unfold_def_t, unfold_def_hash,
   unfold_def_cmp, unfold_def_free);
 
 static __pony_thread_local unfold_defs_t unfolding;
+
+// How many unfolds are in progress on this thread, plus the open scopes.
 static __pony_thread_local size_t unfold_depth;
+
+// How many scopes are open on this thread (unfold_scope_begin).
+static __pony_thread_local size_t unfold_scopes;
 
 typedef struct same_tree_env_t
 {
@@ -526,16 +531,20 @@ typedef enum unfold_mode_t
   UNFOLD_KEEP_RECURSIVE
 } unfold_mode_t;
 
-// The unfolds that the outermost unfold in progress on this thread has
-// produced, keyed by reference, mode and whether the result is flat. An
-// unfold's result depends only on those: a reification inside it compares a
-// union member whose unfold is in progress as written, and that gives the same
-// answer as comparing its unfold (same_member in reify.c).
+// The unfolds that the outermost unfold or scope in progress on this thread
+// has produced, keyed by reference, mode, whether the result is flat, whether
+// it keeps intersections (typealias_unfold_keep_isects) and whether it keeps
+// aliases in tuples as references (alias_keeping_elements). An unfold's result
+// depends only on those: a reification inside it compares a union member whose
+// unfold is in progress as written, and that gives the same answer as comparing
+// its unfold (same_member in reify.c).
 typedef struct unfold_memo_entry_t
 {
   ast_t* ref;
   unfold_mode_t mode;
   bool flat;
+  bool isects;
+  bool elements;
   size_t hash;
   ast_t* unfolded;
 } unfold_memo_entry_t;
@@ -548,7 +557,8 @@ static size_t unfold_memo_hash(unfold_memo_entry_t* e)
 static bool unfold_memo_cmp(unfold_memo_entry_t* a, unfold_memo_entry_t* b)
 {
   return (a->hash == b->hash) && (a->mode == b->mode) &&
-    (a->flat == b->flat) && type_same_tree(a->ref, b->ref);
+    (a->flat == b->flat) && (a->isects == b->isects) &&
+    (a->elements == b->elements) && type_same_tree(a->ref, b->ref);
 }
 
 static void unfold_memo_free(unfold_memo_entry_t* e)
@@ -568,6 +578,8 @@ DEFINE_HASHMAP(unfold_memo_map, unfold_memo_map_t, unfold_memo_entry_t,
 static __pony_thread_local unfold_memo_map_t unfold_memo;
 
 static __pony_thread_local size_t unfold_count;
+
+static __pony_thread_local bool keeping_isects;
 
 bool is_lambda_type_def(ast_t* def)
 {
@@ -1070,6 +1082,11 @@ static size_t count_visits(ast_t* type, const alias_scope_t* scope,
   }
 }
 
+bool alias_repeats_often(size_t visits, size_t count)
+{
+  return visits > ((MAX_VISITS_EACH * count) + MAX_REPEATS);
+}
+
 // Whether an unfold of `typealiasref` makes a union or intersection flat.
 // Without that, a walk that goes through the aliases takes twice as long with
 // each level of aliases that use the level below twice.
@@ -1097,8 +1114,7 @@ static bool needs_flat(ast_t* typealiasref)
   search.too_many = false;
   size_t visits = count_visits(record ? typealias_body(def) : typealiasref,
     NULL, &search);
-  flat = !search.too_many &&
-    (visits > ((MAX_VISITS_EACH * search.count) + MAX_REPEATS));
+  flat = !search.too_many && alias_repeats_often(visits, search.count);
   reached_refs_destroy(&search.reached);
 
   if(record)
@@ -1139,6 +1155,36 @@ ast_t* typealias_flatten(ast_t* type)
     flatten_aliases(type, UNFOLD_ALL) : NULL;
 }
 
+static void unfold_enter()
+{
+  if(unfold_depth++ == 0)
+  {
+    unfold_defs_init(&unfolding, 8);
+    unfold_memo_map_init(&unfold_memo, 8);
+  }
+}
+
+static void unfold_leave()
+{
+  if(--unfold_depth == 0)
+  {
+    unfold_defs_destroy(&unfolding);
+    unfold_memo_map_destroy(&unfold_memo);
+  }
+}
+
+void unfold_scope_begin()
+{
+  unfold_scopes++;
+  unfold_enter();
+}
+
+void unfold_scope_end()
+{
+  unfold_leave();
+  unfold_scopes--;
+}
+
 static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   bool flat)
 {
@@ -1157,16 +1203,14 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   // A chain that reaches the same definition with the same type arguments
   // twice is a cycle. A nested use of the same alias, as in `Id[Id[A]]`,
   // reaches it with other type arguments.
-  if(unfold_depth == 0)
-  {
-    unfold_defs_init(&unfolding, 8);
-    unfold_memo_map_init(&unfold_memo, 8);
-  }
+  unfold_enter();
 
   unfold_memo_entry_t key;
   key.ref = typealiasref;
   key.mode = mode;
   key.flat = flat;
+  key.isects = keeping_isects;
+  key.elements = alias_keeping_elements();
   key.hash = type_tree_hash(typealiasref) + ((size_t)mode * 2) + flat;
   size_t memo_index = HASHMAP_UNKNOWN;
   unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
@@ -1176,11 +1220,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
   {
     ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
 
-    if(unfold_depth == 0)
-    {
-      unfold_defs_destroy(&unfolding);
-      unfold_memo_map_destroy(&unfold_memo);
-    }
+    unfold_leave();
 
     if(r != NULL)
       stamp_private_types(r, typealiasref);
@@ -1188,7 +1228,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
     return r;
   }
 
-  size_t chain = unfold_depth++;
+  size_t chain = unfold_depth;
 
   // The definitions whose links this chain pushed, in order, so that the
   // links can be popped when the chain ends. Bounded by chain length.
@@ -1329,24 +1369,23 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, unfold_mode_t mode,
 
   ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
 
-  // Recorded before the position stamps, which belong to this reference. The
-  // memo ends with the outermost unfold, so that one isn't recorded.
+  // Recorded before the position stamps, which belong to this reference. With
+  // no scope open, the memo ends with the outermost unfold, so that one isn't
+  // recorded.
   if(!retry_reduced && (unfold_depth > 1))
   {
     unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
     e->ref = ast_dup(typealiasref);
     e->mode = mode;
     e->flat = flat;
+    e->isects = key.isects;
+    e->elements = key.elements;
     e->hash = key.hash;
     e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
     unfold_memo_map_put(&unfold_memo, e);
   }
 
-  if(--unfold_depth == 0)
-  {
-    unfold_defs_destroy(&unfolding);
-    unfold_memo_map_destroy(&unfold_memo);
-  }
+  unfold_leave();
 
   if(retry_reduced)
     return typealias_unfold_impl(typealiasref, UNFOLD_ALL, flat);
@@ -1379,13 +1418,11 @@ ast_t* typealias_unfold_nested_keep_recursive(ast_t* typealiasref)
   return typealias_unfold_impl(typealiasref, UNFOLD_KEEP_RECURSIVE, false);
 }
 
-static __pony_thread_local bool keeping_isects;
-
 ast_t* typealias_unfold_keep_isects(ast_t* typealiasref)
 {
   // An unfold in progress can already have replaced an intersection with its
   // only member.
-  pony_assert(unfold_depth == 0);
+  pony_assert(unfold_depth == unfold_scopes);
   keeping_isects = true;
   ast_t* unfolded = typealias_unfold_nested(typealiasref);
   keeping_isects = false;

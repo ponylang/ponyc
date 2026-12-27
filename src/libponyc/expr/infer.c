@@ -1910,9 +1910,11 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
 // `type` with each viewpoint in it replaced by the viewpoint's upper bound,
 // or NULL if a viewpoint has no upper bound. Sets `changed` if `type` has a
 // viewpoint. The rest of the type keeps its capabilities, so an optional field
-// read as (this->String ref | None) becomes (String box | None).
-static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, ast_t* pos,
-  pass_opt_t* opt)
+// read as (this->String ref | None) becomes (String box | None). An alias stays
+// a reference if there is no viewpoint in it, and `plain` has those aliases.
+// Unless `look`, an alias that isn't in a tuple stays as it is too.
+static ast_t* viewpoints_to_upper(ast_t* type, bool look, bool* changed,
+  alias_memo_t** plain, ast_t* pos, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1929,7 +1931,8 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, ast_t* pos,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* r_child = viewpoints_to_upper(child, changed, pos, opt);
+        ast_t* r_child = viewpoints_to_upper(child,
+          look || (ast_id(type) == TK_TUPLETYPE), changed, plain, pos, opt);
 
         if(r_child == NULL)
         {
@@ -1941,6 +1944,39 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, ast_t* pos,
       }
 
       return unwrap_union_of_one(result);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* found;
+
+      if(!look || alias_memo_get(*plain, type, &found))
+        break;
+
+      unfold_scope_begin();
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+      {
+        unfold_scope_end();
+        return NULL;
+      }
+
+      bool in_alias = false;
+      ast_t* result = viewpoints_to_upper(unfolded, true, &in_alias, plain, pos,
+        opt);
+      ast_free_unattached(unfolded);
+      unfold_scope_end();
+
+      if((result == NULL) || in_alias)
+      {
+        *changed = true;
+        return result;
+      }
+
+      ast_free_unattached(result);
+      alias_memo_add(plain, type, NULL);
+      break;
     }
 
     default: {}
@@ -1972,6 +2008,37 @@ static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
   return ok;
 }
 
+// Returns `type` with each viewpoint at its upper bound (viewpoints_to_upper)
+// if `arg` can be passed as that and it can be the type argument for the type
+// parameter. Otherwise returns NULL.
+static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
+  ast_t* typeparams, ast_t* typeargs, ast_t* arg, pass_opt_t* opt)
+{
+  bool changed = false;
+  alias_memo_t* plain = NULL;
+  ast_t* upper = viewpoints_to_upper(type, look, &changed, &plain, arg, opt);
+  alias_memo_free(plain);
+
+  if(upper == NULL)
+    return NULL;
+
+  if(changed)
+  {
+    ast_t* wp = consume_type(upper, TK_NONE, false, NULL, opt);
+    bool fit = (wp != NULL) && is_subtype(ast_type(arg), wp, NULL, opt) &&
+      candidate_is_valid(typeparam, upper, typeparams, typeargs, opt);
+
+    if(wp != NULL)
+      ast_free_unattached(wp);
+
+    if(fit)
+      return upper;
+  }
+
+  ast_free_unattached(upper);
+  return NULL;
+}
+
 // Returns `type` with its capability widened so it can be the type argument
 // for the type parameter (candidate_is_valid), or NULL if `type` already can or
 // no widening applies. The result's capability is the unique most specific one
@@ -1998,26 +2065,11 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
 
   // First try each viewpoint at its upper bound, which keeps the
   // capabilities of the type's other members.
-  bool changed = false;
-  ast_t* upper = viewpoints_to_upper(type, &changed, arg, opt);
+  ast_t* upper = widen_viewpoints(type, false, typeparam, typeparams, typeargs,
+    arg, opt);
 
   if(upper != NULL)
-  {
-    if(changed)
-    {
-      ast_t* wp = consume_type(upper, TK_NONE, false, NULL, opt);
-      bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
-        candidate_is_valid(typeparam, upper, typeparams, typeargs, opt);
-
-      if(wp != NULL)
-        ast_free_unattached(wp);
-
-      if(fit)
-        return upper;
-    }
-
-    ast_free_unattached(upper);
-  }
+    return upper;
 
   static const token_id caps[] =
     {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
@@ -2051,6 +2103,12 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
       ast_free_unattached(candidate);
     }
   }
+
+  // A union can have an alias with a viewpoint next to a tuple, and no
+  // capability applies to a tuple.
+  if(fit_count == 0)
+    return widen_viewpoints(type, true, typeparam, typeparams, typeargs, arg,
+      opt);
 
   ast_t* result = NULL;
 

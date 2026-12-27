@@ -293,11 +293,12 @@ static ast_t* expand_bool_in_type(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
+      unfold_scope_begin();
       ast_t* unfolded = typealias_unfold(type);
-      if(unfolded == NULL)
-        return ast_dup(type);
-      ast_t* result = expand_bool_in_type(unfolded);
+      ast_t* result = (unfolded != NULL) ?
+        expand_bool_in_type(unfolded) : ast_dup(type);
       ast_free_unattached(unfolded);
+      unfold_scope_end();
       return result;
     }
 

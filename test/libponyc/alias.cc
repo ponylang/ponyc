@@ -4,8 +4,10 @@
 #include <type/assemble.h>
 #include <type/cap.h>
 #include <type/compattype.h>
+#include <type/reify.h>
 #include <type/subtype.h>
 #include <type/typealias.h>
+#include <type/viewpoint.h>
 #include <ast/ast.h>
 #include <expr/match.h>
 #include <pkg/program.h>
@@ -5922,4 +5924,852 @@ TEST_F(AliasTest, UnionInViewpointWithNonSendableMember)
   TearDown();
   SetUp();
   TEST_VERIFY(consumed);
+}
+
+
+typedef enum
+{
+  // ((P, T1) | (P, T1, T1))
+  TWO_TUPLES,
+
+  // ((P | None), (P | None))
+  OPTIONAL_TWICE,
+
+  // (((P | None), T1) | ((P | None), T1, T1))
+  OPTIONAL_IN_TWO_TUPLES,
+
+  // (P | (P, T1))
+  MEMBER_AND_IN_TUPLE
+} tuple_shape_t;
+
+// Aliases P0 to P<levels>. Each uses the one below in the way of `shape`, so
+// the expansion of the last one has 2^levels copies of the type of P0.
+static std::string aliases_through_tuples(int levels, const char* base,
+  const char* typeparams = "", const char* typeargs = "",
+  tuple_shape_t shape = TWO_TUPLES)
+{
+  std::string src = "trait val T1\ntype P0" + std::string(typeparams) +
+    " is " + base + "\n";
+
+  for(int n = 1; n <= levels; n++)
+  {
+    std::string p = "P" + std::to_string(n - 1) + typeargs;
+
+    src += "type P" + std::to_string(n) + typeparams + " is ";
+
+    if((shape == OPTIONAL_TWICE) || (shape == OPTIONAL_IN_TWO_TUPLES))
+      p = "(" + p + " | None)";
+
+    if(shape == OPTIONAL_TWICE)
+      src += "(" + p + ", " + p + ")\n";
+    else if(shape == MEMBER_AND_IN_TUPLE)
+      src += "(" + p + " | (" + p + ", T1))\n";
+    else
+      src += "((" + p + ", T1) | (" + p + ", T1, T1))\n";
+  }
+
+  return src;
+}
+
+// The first element of the first tuple in the type.
+static ast_t* first_tuple_element(ast_t* type)
+{
+  while(ast_id(type) == TK_UNIONTYPE)
+    type = ast_child(type);
+
+  return (ast_id(type) == TK_TUPLETYPE) ? ast_child(type) : NULL;
+}
+
+static ast_t* with_modifier(ast_t* type, token_id modifier)
+{
+  ast_t* r_type = ast_dup(type);
+  type_set_eph(r_type, modifier);
+  return r_type;
+}
+
+TEST_F(AliasTest, TupleKeepsAliasesThatRepeatOften)
+{
+  std::string src = "class iso A\n" + aliases_through_tuples(16, "A") +
+    "class C\n"
+    "  fun f(x: P16, plain: P15) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  ast_t* ephemeral = with_modifier(type_of("plain"), TK_EPHEMERAL);
+  ast_t* alias_of_plain = with_modifier(type_of("plain"), TK_ALIASED);
+
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_NE((void*)NULL, consumed);
+  ast_t* element = first_tuple_element(consumed);
+  ASSERT_NE((void*)NULL, element);
+  ASSERT_TRUE(type_same_tree(element, ephemeral));
+
+  // An alias of the consumed type is the type of `x` again: a consumed iso that
+  // gets a name is an iso.
+  ast_t* named = alias(consumed, &opt);
+  element = first_tuple_element(named);
+  ASSERT_NE((void*)NULL, element);
+  ASSERT_TRUE(type_same_tree(element, type_of("plain")));
+  ast_free_unattached(named);
+  ast_free_unattached(consumed);
+
+  ast_t* aliased = alias(type_of("x"), &opt);
+  element = first_tuple_element(aliased);
+  ASSERT_NE((void*)NULL, element);
+  ASSERT_TRUE(type_same_tree(element, alias_of_plain));
+  ast_free_unattached(aliased);
+  ast_free_unattached(alias_of_plain);
+  ast_free_unattached(ephemeral);
+}
+
+TEST_F(AliasTest, TupleExpandsAliasesThatRepeatAFewTimes)
+{
+  std::string src = "class iso A\n" + aliases_through_tuples(3, "A") +
+    "class C\n"
+    "  fun f(x: P3, one: ((A, T1) | (A, T1, T1))) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_NE((void*)NULL, consumed);
+  ast_t* one = consume_type(type_of("one"), TK_NONE, true, NULL, &opt);
+  ast_t* element = first_tuple_element(consumed);
+  ASSERT_NE((void*)NULL, element);
+  element = first_tuple_element(element);
+  ASSERT_NE((void*)NULL, element);
+  ASSERT_TRUE(type_same_tree(element, one));
+  ast_free_unattached(one);
+  ast_free_unattached(consumed);
+}
+
+// A copy of `type` with the type that each alias in its unions and tuples
+// stands for. A union in a union becomes its members.
+static ast_t* expand_aliases(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      ast_t* r_type = expand_aliases(unfolded);
+      ast_free_unattached(unfolded);
+      return r_type;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* r_type = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* expanded = expand_aliases(child);
+
+        if((ast_id(expanded) == TK_UNIONTYPE) && (ast_id(type) == TK_UNIONTYPE))
+        {
+          for(ast_t* m = ast_pop(expanded); m != NULL; m = ast_pop(expanded))
+            ast_append(r_type, m);
+
+          ast_free_unattached(expanded);
+        } else {
+          ast_append(r_type, expanded);
+        }
+      }
+
+      return r_type;
+    }
+
+    default:
+      return ast_dup(type);
+  }
+}
+
+TEST_F(AliasTest, TupleWithAliasesThatRepeatOftenIsTheTypeOfItsExpansion)
+{
+  // The first element repeats aliases often, so the second one can be a
+  // reference too. `full` has no aliases, so its result has no references.
+  const char* bases[] = {"A iso", "A trn", "A ref", "A val", "A box", "A tag",
+    "(A iso | B ref)", "X"};
+  tuple_shape_t shapes[] = {TWO_TUPLES, OPTIONAL_TWICE,
+    OPTIONAL_IN_TWO_TUPLES, MEMBER_AND_IN_TUPLE};
+  token_id modifiers[] = {TK_NONE, TK_EPHEMERAL, TK_ALIASED};
+  const int op_count = 6;
+
+  auto change = [&](int op, ast_t* type) -> ast_t*
+  {
+    switch(op)
+    {
+      case 0: return alias(type, &opt);
+      case 1: return alias_keep_ephemeral(type, &opt);
+      case 2: return consume_type(type, TK_NONE, true, NULL, &opt);
+      case 3: return consume_type(type, TK_NONE, false, NULL, &opt);
+      case 4: return consume_type(type, TK_ALIASED, true, NULL, &opt);
+      default: return consume_type(type, TK_VAL, true, type, &opt);
+    }
+  };
+
+  for(const char* base : bases)
+  {
+    for(tuple_shape_t shape : shapes)
+    {
+      // How a capability changes doesn't depend on the shape.
+      if((shape != TWO_TUPLES) && (strncmp(base, "(A iso", 6) != 0))
+        continue;
+
+      bool generic = strcmp(base, "X") == 0;
+      std::string src = "class A\nclass B\n" + aliases_through_tuples(7, base,
+        generic ? "[X: A #any]" : "", generic ? "[X]" : "", shape) +
+        "class C\n" + (generic ?
+        "  fun f[X: A #any](x: (P7[X], P7[X])) => None\n" :
+        "  fun f(x: (P7, P7)) => None\n");
+      TearDown();
+      SetUp();
+      TEST_VERIFY(src.c_str());
+
+      for(token_id modifier : modifiers)
+      {
+        for(int op = 0; op < op_count; op++)
+        {
+          SCOPED_TRACE(testing::Message() << base << " shape " << shape
+            << " modifier " << modifier << " op " << op);
+          ast_t* type = ast_dup(type_of("x"));
+          ast_t* full = expand_aliases(type);
+
+          if(modifier != TK_NONE)
+          {
+            type_set_eph(ast_childidx(type, 1), modifier);
+            ast_t* second = ast_childidx(full, 1);
+            ast_t* modified = apply_modifier(second, modifier, NULL);
+
+            if(modified != second)
+              ast_replace(&second, modified);
+          }
+
+          ast_t* actual = change(op, type);
+          ast_t* expected = change(op, full);
+          ASSERT_EQ(expected == NULL, actual == NULL);
+
+          if(actual != NULL)
+          {
+            // A consume to val can change a capability in the tuples. Then no
+            // reference stands for the result, so the alias expands.
+            if(op < 5)
+            {
+              ASSERT_ID(TK_TYPEALIASREF, ast_child(actual));
+            }
+
+            ast_t* expanded = expand_aliases(actual);
+            ASSERT_TRUE(type_written_same(expanded, expected));
+            ast_free_unattached(expanded);
+          }
+
+          if(actual != type)
+            ast_free_unattached(actual);
+
+          if(expected != full)
+            ast_free_unattached(expected);
+
+          ast_free_unattached(full);
+          ast_free_unattached(type);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(AliasTest, TupleExpandsManyDifferentAliases)
+{
+  // The limit for how often aliases repeat grows with the number of different
+  // ones, so this doesn't reach it.
+  const int count = 100;
+  std::string src = "class iso A\n";
+  std::string tuple = "(";
+
+  for(int i = 0; i < count; i++)
+  {
+    src += "type Q" + std::to_string(i) + " is A\n";
+    tuple += (i > 0 ? ", Q" : "Q") + std::to_string(i);
+  }
+
+  src += "class C\n  fun f(x: " + tuple + ")) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ast_t* aliased = alias(type_of("x"), &opt);
+
+  for(ast_t* type : {consumed, aliased})
+  {
+    ASSERT_ID(TK_TUPLETYPE, type);
+    ASSERT_EQ((size_t)count, ast_childcount(type));
+
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      ASSERT_ID(TK_NOMINAL, child);
+
+    ast_free_unattached(type);
+  }
+}
+
+TEST_F(AliasTest, ConsumeOfTupleThatKeepsAliasesCanFail)
+{
+  // The first element repeats aliases often, so the elements stay references.
+  // An ephemeral iso isn't allowed as the second one.
+  std::string src = "class iso A\n" + aliases_through_tuples(7, "A") +
+    "class C\n"
+    "  fun f(x: (P7, P7), plain: P7) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  ast_t* type = ast_dup(type_of("x"));
+  ast_t* ephemeral = with_modifier(type_of("plain"), TK_EPHEMERAL);
+  ast_t* consumed = consume_type(type, TK_NONE, false, NULL, &opt);
+  ASSERT_NE((void*)NULL, consumed);
+  ASSERT_TRUE(type_same_tree(ast_childidx(consumed, 1), ephemeral));
+  ast_free_unattached(consumed);
+
+  type_set_eph(ast_childidx(type, 1), TK_EPHEMERAL);
+  ASSERT_EQ((void*)NULL, consume_type(type, TK_NONE, false, NULL, &opt));
+  ASSERT_FALSE(alias_keeping_elements());
+  ast_free_unattached(ephemeral);
+  ast_free_unattached(type);
+}
+
+TEST_F(AliasTest, TupleExpandsAliasesThatRepeatUpToTheLimit)
+{
+  // With 72 references to 2 different aliases, `x` is at the limit, and `y` has
+  // one more.
+  std::string src = "class iso A\n"
+    "type Q is A\n"
+    "type R is A\n"
+    "class C\n"
+    "  fun f(x: (R";
+
+  for(int i = 0; i < 71; i++)
+    src += ", Q";
+
+  src += "), y: (R";
+
+  for(int i = 0; i < 72; i++)
+    src += ", Q";
+
+  src += ")) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_ID(TK_NOMINAL, ast_child(consumed));
+  ast_free_unattached(consumed);
+
+  consumed = consume_type(type_of("y"), TK_NONE, true, NULL, &opt);
+  ASSERT_ID(TK_TYPEALIASREF, ast_child(consumed));
+  ast_free_unattached(consumed);
+}
+
+TEST_F(AliasTest, TupleKeepsModifiersOfTheSameAliasApart)
+{
+  // In a consume, P7^ stays the same and P7! stays P7!, because its iso! can't
+  // become an iso^. The result for one of them must not be used for the other.
+  std::string src = "class iso A\n" + aliases_through_tuples(7, "A") +
+    "class C\n"
+    "  fun f(x: (P7, P7, P7, P7, P7), plain: P7) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  ast_t* type = ast_dup(type_of("x"));
+  token_id modifiers[] =
+    {TK_EPHEMERAL, TK_ALIASED, TK_NONE, TK_EPHEMERAL, TK_ALIASED};
+
+  for(size_t i = 0; i < 5; i++)
+    type_set_eph(ast_childidx(type, i), modifiers[i]);
+
+  ast_t* consumed = consume_type(type, TK_NONE, true, NULL, &opt);
+  ASSERT_NE((void*)NULL, consumed);
+  ast_t* e = with_modifier(type_of("plain"), TK_EPHEMERAL);
+  ast_t* aliased = with_modifier(type_of("plain"), TK_ALIASED);
+  ast_t* a = consume_type(aliased, TK_NONE, true, NULL, &opt);
+  ast_t* expected[] = {e, a, e, e, a};
+
+  for(size_t i = 0; i < 5; i++)
+  {
+    ast_t* element = ast_childidx(consumed, i);
+    ASSERT_TRUE(is_eqtype(element, expected[i], NULL, &opt)) << i;
+  }
+
+  ASSERT_FALSE(is_eqtype(e, a, NULL, &opt));
+  ast_free_unattached(e);
+  ast_free_unattached(a);
+  ast_free_unattached(aliased);
+  ast_free_unattached(consumed);
+  ast_free_unattached(type);
+}
+
+TEST_F(AliasTest, UsesOfAliasesThatRepeatThroughTuplesTakeLittleWork)
+{
+  const char* return_x =
+    "primitive Q\n"
+    "  fun f(x: @): @ => x\n";
+
+  const char* uses[] = {
+    return_x,
+
+    "primitive Q\n"
+    "  fun f(x: @) => None\n",
+
+    "primitive Q\n"
+    "  fun f(x: @) => None\n"
+    "  fun g(x: @) => f(consume x)\n",
+
+    "primitive Q\n"
+    "  fun f(x: @) =>\n"
+    "    let y: @ = consume x\n",
+
+    "primitive Q\n"
+    "  fun f(x: @) =>\n"
+    "    let y = consume x\n",
+
+    // An alias of a val type is the same type. An alias of an iso type has `!`.
+    "primitive Q\n"
+    "  fun f(x: @) =>\n"
+    "    let y = x\n",
+
+    "primitive Q\n"
+    "  fun f(x: @): @^ => consume x\n",
+
+    // For an iso, `y` has a `!`, and a consume of `y` keeps the iso!.
+    "primitive Q\n"
+    "  fun f(x: @) =>\n"
+    "    let y = x\n"
+    "    let z = consume y\n",
+
+    // `x` has to be safe to move into the recovered R.
+    "class R\n"
+    "  new create(x: @) => None\n"
+    "primitive Q\n"
+    "  fun f(x: @) =>\n"
+    "    let r: R iso = R(consume x)\n"
+  };
+
+  enum { VAL, ISO, GENERIC, OPTIONAL, OPTIONAL_UNION, MEMBER, SHAPES };
+
+  for(int shape = 0; shape < SHAPES; shape++)
+  {
+    bool generic = shape == GENERIC;
+
+    for(const char* use : uses)
+    {
+      // `x` still names the value, so an iso can't be the result.
+      if((shape == ISO) && (use == return_x))
+        continue;
+
+      SCOPED_TRACE(testing::Message() << "shape " << shape << "\n" << use);
+      size_t work[2];
+
+      for(int i = 0; i < 2; i++)
+      {
+        int levels = 9 * (i + 1);
+        std::string src = (shape == ISO) ? "class iso A\n" : "trait val A\n";
+        src += aliases_through_tuples(levels, generic ? "(A | X)" : "A",
+          generic ? "[X: Any val]" : "", generic ? "[X]" : "",
+          (shape == OPTIONAL) ? OPTIONAL_TWICE :
+          (shape == OPTIONAL_UNION) ? OPTIONAL_IN_TWO_TUPLES :
+          (shape == MEMBER) ? MEMBER_AND_IN_TUPLE : TWO_TUPLES);
+        std::string type = "P" + std::to_string(levels) +
+          (generic ? "[T1]" : "");
+        std::string body = use;
+
+        for(size_t at = body.find('@'); at != std::string::npos;
+          at = body.find('@'))
+          body.replace(at, 1, type);
+
+        src += body;
+        size_t before = typealias_unfold_count();
+        test_compile(src.c_str(), "verify");
+        work[i] = typealias_unfold_count() - before;
+        ASSERT_FALSE(HasFatalFailure());
+      }
+
+      // Each level would double the work if each use of an alias counted.
+      // The second run has twice as many levels. If the work grows with the
+      // cube of the levels, that is a factor of 8. If each level doubles the
+      // work, it is a factor of 512.
+      ASSERT_LT(work[1], work[0] * 20);
+    }
+  }
+}
+
+TEST_F(AliasTest, ConsumedTupleArgumentWithViewpointInAliasInfersUpperBound)
+{
+  TEST_VERIFY(
+    "type Opt[X] is (X | None)\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[B, A: B](b: B, a: A) => None\n"
+    "class D\n"
+    "  fun f(b: ((C box | None), U32), x: (Opt[this->C ref], U32)) =>\n"
+    "    P.f(b, consume x)\n");
+}
+
+TEST_F(AliasTest, ConsumedTupleArgumentWithAliasInfersTheSameTypeAsItsExpansion)
+{
+  TEST_VERIFY(
+    "type Opt[X] is (X | None)\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun pair[X, Y](x: X, y: Y): Array[(X | Y)] => Array[(X | Y)]\n"
+    "  fun split[A, B](a: Array[(A, B)]) => None\n"
+    "  fun f(x: (Opt[C], U32), y: ((C | None), U32)) =>\n"
+    "    split(pair(consume x, y))\n");
+}
+
+TEST_F(AliasTest, ConsumedTupleArgumentWithRecursiveAliasInfersItsExpansion)
+{
+  TEST_VERIFY(
+    "type Tree is (None | Array[Tree])\n"
+    "primitive P\n"
+    "  fun f[A](t: (A, U32), r: Array[A]) => None\n"
+    "  fun g(x: (Tree, U32), r: Array[(None | Array[Tree])]) =>\n"
+    "    f(consume x, r)\n");
+}
+
+TEST_F(AliasTest, TupleArgumentWithViewpointInAliasInfersUpperBound)
+{
+  TEST_VERIFY(
+    "type Opt[X] is (X | None)\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[B, A: B](b: B, a: A) => None\n"
+    "class D\n"
+    "  fun f(b: ((C box | None), U32), x: (Opt[this->C ref], U32)) =>\n"
+    "    P.f(b, x)\n");
+}
+
+TEST_F(AliasTest, ViewpointInAliasOutsideTupleInfersOneCapability)
+{
+  // `Q` is `(A box | None box)`, and not `(A box | None val)`.
+  TEST_VERIFY(
+    "class A\n"
+    "type V[X: Any #read] is (X->A | None)\n"
+    "primitive P\n"
+    "  fun wrap[Q: (A box | None #read)](x: Q): Array[Q] => Array[Q]\n"
+    "  fun f[X: Any #read](x: V[X]): Array[(A box | None box)] =>\n"
+    "    wrap(x)\n");
+}
+
+TEST_F(AliasTest, TupleArgumentWithAliasInfersTheSameTypeAsItsExpansion)
+{
+  TEST_VERIFY(
+    "type Opt[X] is (X | None)\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun pair[X, Y](x: X, y: Y): Array[(X | Y)] => Array[(X | Y)]\n"
+    "  fun split[A, B](a: Array[(A, B)]) => None\n"
+    "  fun f(x: (Opt[C], U32), y: ((C | None), U32)) =>\n"
+    "    split(pair(x, y))\n");
+}
+
+TEST_F(AliasTest, TupleArgumentWithAliasInUnionInfersTheSameTypeAsItsExpansion)
+{
+  // Each pair of elements is the same union, written with other aliases.
+  const char* elements[][2] =
+  {
+    {"(Opt[C] | D)", "(C | None | D)"},
+    {"Opt2[C]", "(Opt[C] | D)"},
+    {"Opt2[C]", "(C | None | D)"},
+    {"Opt2[C]", "Flat[C]"}
+  };
+
+  for(size_t i = 0; i < (sizeof(elements) / sizeof(elements[0])); i++)
+  {
+    SCOPED_TRACE(std::string(elements[i][0]) + " and " + elements[i][1]);
+    std::string src =
+      "type Opt[X] is (X | None)\n"
+      "type Opt2[X] is (Opt[X] | D)\n"
+      "type Flat[X] is (X | None | D)\n"
+      "class C\n"
+      "class D\n"
+      "primitive P\n"
+      "  fun pair[X, Y](x: X, y: Y): Array[(X | Y)] => Array[(X | Y)]\n"
+      "  fun split[A, B](a: Array[(A, B)]) => None\n"
+      "  fun f(x: (" + std::string(elements[i][0]) + ", U32), y: (" +
+      elements[i][1] + ", U32)) =>\n"
+      "    split(pair(x, y))\n";
+    TEST_VERIFY(src.c_str());
+  }
+}
+
+TEST_F(AliasTest,
+  TupleArgumentWithAliasForIntersectionInfersTheSameTypeAsItsExpansion)
+{
+  TEST_VERIFY(
+    "interface J\n"
+    "  fun j(): U8\n"
+    "interface K\n"
+    "  fun k(): U8\n"
+    "type Both[X] is (X & J)\n"
+    "primitive P\n"
+    "  fun pair[X, Y](x: X, y: Y): Array[(X | Y)] => Array[(X | Y)]\n"
+    "  fun split[A, B](a: Array[(A, B)]) => None\n"
+    "  fun f(x: (Both[K], U32), y: ((K & J), U32)) => split(pair(x, y))\n");
+}
+
+TEST_F(AliasTest, TupleArgumentWithOtherTypeInAliasStaysApart)
+{
+  // The two tuples differ, so the array's type argument is a union, and it has
+  // no elements to infer `A` and `B` from.
+  const char* src =
+    "type Opt[X] is (X | None)\n"
+    "class C\n"
+    "class D\n"
+    "primitive P\n"
+    "  fun pair[X, Y](x: X, y: Y): Array[(X | Y)] => Array[(X | Y)]\n"
+    "  fun split[A, B](a: Array[(A, B)]) => None\n"
+    "  fun f(x: (Opt[C], U32), y: ((D | None), U32)) =>\n"
+    "    split(pair(x, y))\n";
+  TEST_ERRORS_1(src, "could not infer the type arguments of 'split'");
+}
+
+TEST_F(AliasTest, InferenceLooksThroughAliasesThatStayInTuples)
+{
+  // P12 repeats aliases so often that `consume kept` keeps the aliases in the
+  // tuple.
+  std::string types = aliases_through_tuples(12, "I") +
+    "trait val I\n"
+    "type Opt[X] is (X | None)\n"
+    "type Opt2[X] is (Opt[X] | D)\n"
+    "type Tree is (None | Array[Tree])\n"
+    "class C\n"
+    "primitive Q\n"
+    "  fun upper[B, A: B](b: B, a: A) => None\n"
+    "  fun pair[X, Y](a: X, b: Y): Array[(X | Y)] => Array[(X | Y)]\n"
+    "  fun split[A, B](a: Array[(A, B)]) => None\n"
+    "  fun first[A, B](t: (A, B), a: Array[A]) => None\n"
+    "class D\n";
+
+  const char* calls[] =
+  {
+    "  fun f(b: ((C box | None), P12), kept: (Opt[this->C ref], P12)) =>\n"
+    "    Q.upper(b, consume kept)\n",
+
+    "  fun f(kept: (Opt[C], P12), y: ((C | None), P12)) =>\n"
+    "    Q.split(Q.pair(consume kept, consume y))\n",
+
+    "  fun f(kept: (Opt2[C], P12), y: ((C | None | D), P12)) =>\n"
+    "    Q.split(Q.pair(consume kept, consume y))\n",
+
+    "  fun f(kept: (Tree, P12), a: Array[(None | Array[Tree])]) =>\n"
+    "    Q.first(consume kept, a)\n"
+  };
+
+  for(size_t i = 0; i < (sizeof(calls) / sizeof(calls[0])); i++)
+  {
+    SCOPED_TRACE(calls[i]);
+    TEST_VERIFY((types + calls[i]).c_str());
+
+    ast_t* consumed = consume_type(type_of("kept"), TK_NONE, true, NULL, &opt);
+    ASSERT_ID(TK_TYPEALIASREF, ast_childidx(consumed, 1));
+    ast_free_unattached(consumed);
+  }
+}
+
+TEST_F(AliasTest, UpperBoundOfViewpointBesideRepeatedAliasesTakesLittleWork)
+{
+  size_t work[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    int levels = (i == 0) ? 9 : 18;
+    std::string top = "P" + std::to_string(levels);
+    std::string src = aliases_through_tuples(levels, "T1") +
+      "type Opt[X] is (X | None)\n"
+      "class C\n"
+      "primitive Q\n"
+      "  fun upper[B, A: B](b: B, a: A) => None\n"
+      "class D\n"
+      "  fun f(b: ((C box | None), " + top + "), x: (Opt[this->C ref], " +
+      top + ")) =>\n"
+      "    Q.upper(b, consume x)\n";
+
+    size_t before = typealias_unfold_count();
+    TEST_VERIFY(src.c_str());
+    work[i] = typealias_unfold_count() - before;
+  }
+
+  // If each level doubles the work, that is a factor of 512.
+  ASSERT_LT(work[1], work[0] * 20);
+}
+
+TEST_F(AliasTest, UnionThatKeepsAliasWithViewpointInfersUpperBound)
+{
+  std::string src = aliases_through_tuples(12, "T1") +
+    "type Opt[X] is (X | None)\n"
+    "class C\n"
+    "primitive Q\n"
+    "  fun upper[B, A: B](b: B, a: A) => None\n"
+    "class D\n"
+    "  fun f(b: (C box | None | P12), x: (Opt[this->C ref] | P12)) =>\n"
+    "    Q.upper(b, consume x)\n";
+  TEST_VERIFY(src.c_str());
+}
+
+TEST_F(AliasTest, ErrorForTupleThatKeepsAliasesNamesTheAlias)
+{
+  std::string src = "class iso A\n" + aliases_through_tuples(8, "A") +
+    "class C\n"
+    "  fun f(x: P8) =>\n"
+    "    let y: U8 = consume x\n";
+  DO(test_expected_error_with_frame(src.c_str(), "verify",
+    "right side must be a subtype of left side",
+    "(P7^, T1 val^) is not a subtype of U8 val^"));
+}
+
+TEST_F(AliasTest, TuplesOfDifferentAliasesForTheSameTypeMergeWithLittleWork)
+{
+  // `P` and `Q` have different names at each level, so the comparison has to go
+  // through all levels.
+  size_t work[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = "trait val T\ntype P0 is T\ntype Q0 is T\n";
+    size_t levels = (i + 1) * 10;
+
+    for(size_t j = 1; j <= levels; j++)
+    {
+      std::string now = std::to_string(j);
+      std::string below = std::to_string(j - 1);
+      src += "type P" + now + " is (P" + below + ", P" + below + ")\n";
+      src += "type Q" + now + " is (Q" + below + ", Q" + below + ")\n";
+    }
+
+    std::string top = std::to_string(levels);
+    src += "primitive F\n"
+      "  fun pair[X, Y](x: X, y: Y): Array[(X | Y)] => Array[(X | Y)]\n"
+      "  fun split[A, B](a: Array[(A, B)]) => None\n"
+      "  fun f(x: P" + top + ", y: Q" + top + ") => split(pair(x, y))\n";
+
+    size_t before = typealias_unfold_count();
+    TEST_VERIFY(src.c_str());
+    work[i] = typealias_unfold_count() - before;
+  }
+
+  // If each level doubles the work, that is a factor of 1024.
+  ASSERT_LT(work[1], work[0] * 8);
+}
+
+TEST_F(AliasTest, UnfoldScopeKeepsUnfoldsWithAndWithoutIntersectionsApart)
+{
+  const char* src =
+    "trait T\n"
+    "type I[X: T #any] is (X & X)\n"
+    "class C\n"
+    "  fun f(x: I[T ref]) => None\n";
+  TEST_VERIFY(src);
+
+  ast_t* ref = type_of("x");
+  ASSERT_ID(TK_TYPEALIASREF, ref);
+  ast_t* plain = typealias_unfold_nested(ref);
+  ast_t* kept = typealias_unfold_keep_isects(ref);
+  ASSERT_FALSE(type_same_tree(plain, kept));
+
+  for(int first = 0; first < 2; first++)
+  {
+    unfold_scope_begin();
+
+    for(int i = 0; i < 4; i++)
+    {
+      bool isects = (i % 2) == first;
+      ast_t* unfolded = isects ? typealias_unfold_keep_isects(ref) :
+        typealias_unfold_nested(ref);
+      ASSERT_TRUE(type_same_tree(unfolded, isects ? kept : plain)) << i;
+      ast_free_unattached(unfolded);
+    }
+
+    unfold_scope_end();
+  }
+
+  ast_free_unattached(plain);
+  ast_free_unattached(kept);
+}
+
+TEST_F(AliasTest, UnfoldScopeReusesUnfoldsButNotThoseThatKeepElements)
+{
+  std::string src = "class iso A\n" + aliases_through_tuples(8, "A") +
+    "class C\n"
+    "  fun f(x: P8, few: P3) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  ast_t* ref = with_modifier(type_of("few"), TK_EPHEMERAL);
+  ast_t* expected = typealias_unfold(ref);
+
+  unfold_scope_begin();
+  // This keeps references as elements, so in it P3^ unfolds to a type with P2^.
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_NE((void*)NULL, consumed);
+  ASSERT_ID(TK_TYPEALIASREF, first_tuple_element(consumed));
+
+  ast_t* unfolded = typealias_unfold(ref);
+  ASSERT_TRUE(type_same_tree(unfolded, expected));
+  ast_free_unattached(unfolded);
+
+  // The scope has the result now, so nothing inside it is unfolded again.
+  size_t before = typealias_unfold_count();
+  unfolded = typealias_unfold(ref);
+  ASSERT_EQ((size_t)1, typealias_unfold_count() - before);
+  ASSERT_TRUE(type_same_tree(unfolded, expected));
+  unfold_scope_end();
+
+  ast_free_unattached(unfolded);
+  ast_free_unattached(consumed);
+  ast_free_unattached(expected);
+  ast_free_unattached(ref);
+}
+
+TEST_F(AliasTest, MatchOnAliasesThatRepeatThroughTuplesUnfoldsLittle)
+{
+  // A match has to reuse the unfold of an alias at each use of the alias.
+  // Otherwise the `^` on it is applied to its expansion again each time, and
+  // the work about doubles with each level.
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    int levels = 8 * (i + 1);
+    std::string src = "trait val A\n" + aliases_through_tuples(levels, "A") +
+      "primitive Q\n"
+      "  fun f(x: (P" + std::to_string(levels) + " | None)) =>\n"
+      "    match consume x\n"
+      "    | None => None\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    size_t before = typealias_unfold_count();
+    TEST_VERIFY(src.c_str());
+    work[i] = typealias_unfold_count() - before;
+  }
+
+  ASSERT_LT(work[1], work[0] * 12);
+}
+
+TEST_F(AliasTest, ViewpointOfAliasesThatRepeatThroughTuplesUnfoldsLittle)
+{
+  // A viewpoint has to reuse the unfold of an alias at each use of the alias.
+  // Otherwise the work about doubles with each level.
+  std::string src = "class A\n" + aliases_through_tuples(14, "A") +
+    "class C\n"
+    "  fun f(x: P7, y: P14) => None\n";
+  TEST_VERIFY(src.c_str());
+
+  size_t work[2];
+  const char* names[] = {"x", "y"};
+
+  for(int i = 0; i < 2; i++)
+  {
+    ast_t* type = with_modifier(type_of(names[i]), TK_EPHEMERAL);
+    ast_t* box = ast_from(type, TK_BOX);
+    size_t before = typealias_unfold_count();
+    ast_t* view = viewpoint_type(box, type, &opt);
+    ASSERT_NE((void*)NULL, view);
+    work[i] = typealias_unfold_count() - before;
+    ast_free_unattached(view);
+    ast_free_unattached(box);
+    ast_free_unattached(type);
+  }
+
+  ASSERT_LT(work[1], work[0] * 20);
 }

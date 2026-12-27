@@ -15,7 +15,11 @@ PONY_EXTERN_C_BEGIN
 // each nested type of the same kind that also changes, written directly or
 // through a type alias, is replaced by its members. If an alias replaced this
 // way repeats, its members are added once. An alias that doesn't change stays,
-// each time it is written.
+// each time it is written. An element of a tuple that is an alias is replaced
+// by the type it becomes, if it changes. When aliases repeat often
+// (alias_repeats_often), an alias that is an element of a tuple or a member of
+// a union can become a reference to the same alias instead, with a `^`, with a
+// `!` or with neither, that unfolds to the type it becomes.
 ast_t* alias(ast_t* type, pass_opt_t* opt);
 
 // Alias non-ephemeral components of a type while keeping ephemeral components
@@ -30,6 +34,13 @@ ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt);
  * owns any other result.
  */
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
+
+/**
+ * Whether alias() or consume_type() is in a walk on this thread that keeps type
+ * aliases in tuples and unions as references, because they repeat often. The
+ * result of an unfold can depend on this.
+ */
+bool alias_keeping_elements();
 
 /**
  * Returns whether to add another copy of `member`, which comes from a type
@@ -77,6 +88,10 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
  * members are added once. If different aliases add the same member,
  * add_member_copy limits how many copies of it are added. The same applies to
  * an intersection nested in an intersection.
+ * When aliases repeat often (alias_repeats_often), an alias that is an element
+ * of a tuple or a member of a union can become a reference to the same alias
+ * instead, as for `alias`. The members of a nested union then stay behind that
+ * reference.
  * When cap is a capability and the type is an arrow, every capability the
  * consumed arrow can have must convert to cap. When those capabilities can't
  * be listed, its upper bound must, and an arrow with no upper bound gives

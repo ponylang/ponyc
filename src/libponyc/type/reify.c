@@ -473,11 +473,14 @@ static bool is_alias(member_t* m)
   return ast_id(m->type) == TK_TYPEALIASREF;
 }
 
-static ast_t* flat_type(member_t* m)
+// The unfold of an alias is flat only if aliases repeat often. With `nested`,
+// the result is flat for every alias. One member_t always gets the same
+// `nested`.
+static ast_t* flat_type(member_t* m, bool nested)
 {
   if(m->flat == NULL)
   {
-    ast_t* flat = is_alias(m) ? typealias_unfold(m->type) :
+    ast_t* flat = (is_alias(m) && !nested) ? typealias_unfold(m->type) :
       typealias_flatten(compared_type(m));
     m->flat = (flat != NULL) ? flat : compared_type(m);
   }
@@ -494,14 +497,80 @@ static void free_compared(member_t* m)
     ast_free_unattached(m->compared);
 }
 
+static bool same_member(member_t* a, member_t* b, bool nested,
+  alias_memo_t** same);
+
+// Whether two elements of tuples, or two members of unions or intersections in
+// them, are the same type. `same` has the pairs of aliases that the comparison
+// has come to. If one of those pairs differs, the whole comparison ends with
+// false, so a pair that repeats doesn't need another look.
+static bool same_element(ast_t* a, ast_t* b, alias_memo_t** same)
+{
+  if(type_written_same(a, b))
+    return true;
+
+  bool a_alias = ast_id(a) == TK_TYPEALIASREF;
+  bool b_alias = ast_id(b) == TK_TYPEALIASREF;
+
+  // Until PASS_TYPEALIAS_RECURSION has accepted the aliases, one can refer to
+  // itself through a tuple without end.
+  if((a_alias && !program_aliases_checked((ast_t*)ast_data(a))) ||
+    (b_alias && !program_aliases_checked((ast_t*)ast_data(b))))
+    return false;
+
+  if(a_alias && b_alias)
+  {
+    ast_t* pair = ast_from(a, TK_TUPLETYPE);
+    ast_append(pair, a);
+    ast_append(pair, b);
+    const void* ignored;
+    bool found = alias_memo_get(*same, pair, &ignored);
+
+    if(!found)
+      alias_memo_add(same, pair, NULL);
+
+    ast_free_unattached(pair);
+
+    if(found)
+      return true;
+  }
+
+  member_t ma = {a, NULL, NULL, false};
+  member_t mb = {b, NULL, NULL, false};
+  bool ok = same_member(&ma, &mb, true, same);
+  free_compared(&ma);
+  free_compared(&mb);
+  return ok;
+}
+
+static bool same_elements(ast_t* a, ast_t* b, alias_memo_t** same)
+{
+  ast_t* ca = ast_child(a);
+  ast_t* cb = ast_child(b);
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!same_element(ca, cb, same))
+      return false;
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  return (ca == NULL) && (cb == NULL);
+}
+
 // Whether two members of a union or intersection are the same type, looking
-// through type alias references. The same member of a type parameter's
-// constraint reaches reify either with the reference still in it or with it
-// unfolded, depending on the path, so a comparison that stopped at the
-// reference would keep a member on one path and drop it on the other. The
-// unfold of an alias can be flat, so if one member is such an alias and the
-// other isn't an alias, compare flat types too.
-static bool same_member(member_t* a, member_t* b)
+// through type alias references, including those in tuples. The same member
+// of a type parameter's constraint reaches reify either with the reference
+// still in it or with it unfolded, depending on the path, so a comparison
+// that stopped at the reference would keep a member on one path and drop it
+// on the other. The unfold of an alias can be flat, so if one member is such
+// an alias and the other isn't an alias, compare flat types too. `nested` is
+// whether this is for same_element. Then unions and intersections are always
+// compared as flat types.
+static bool same_member(member_t* a, member_t* b, bool nested,
+  alias_memo_t** same)
 {
   ast_t* ca = compared_type(a);
   ast_t* cb = compared_type(b);
@@ -509,11 +578,29 @@ static bool same_member(member_t* a, member_t* b)
   if(type_written_same(ca, cb))
     return true;
 
-  return (ast_id(ca) == ast_id(cb)) &&
-    ((ast_id(ca) == TK_UNIONTYPE) || (ast_id(ca) == TK_ISECTTYPE)) &&
-    (is_alias(a) != is_alias(b)) &&
+  if(ast_id(ca) != ast_id(cb))
+    return false;
+
+  if(ast_id(ca) == TK_TUPLETYPE)
+    return same_elements(ca, cb, same);
+
+  if((ast_id(ca) != TK_UNIONTYPE) && (ast_id(ca) != TK_ISECTTYPE))
+    return false;
+
+  if(nested)
+    return same_elements(flat_type(a, true), flat_type(b, true), same);
+
+  return (is_alias(a) != is_alias(b)) &&
     typealias_unfolds_flat(is_alias(a) ? a->type : b->type) &&
-    type_written_same(flat_type(a), flat_type(b));
+    type_written_same(flat_type(a, false), flat_type(b, false));
+}
+
+static bool same_members(member_t* a, member_t* b)
+{
+  alias_memo_t* same = NULL;
+  bool ok = same_member(a, b, false, &same);
+  alias_memo_free(same);
+  return ok;
 }
 
 // Whether this reification replaced a member of a union or intersection: a
@@ -535,7 +622,7 @@ static void append_member(ast_t* to, ast_t* m, bool m_subst, member_t* kept,
 
   for(size_t i = 0; i < *count; i++)
   {
-    if((m_subst || kept[i].subst) && same_member(&member, &kept[i]))
+    if((m_subst || kept[i].subst) && same_members(&member, &kept[i]))
     {
       free_compared(&member);
       return;
@@ -563,7 +650,7 @@ static bool has_substituted_repeat(ast_t* ast, ast_t** before, size_t count)
 
     for(size_t i = 0; (i < n) && !found; i++)
       found = (member.subst || members[i].subst) &&
-        same_member(&members[n], &members[i]);
+        same_members(&members[n], &members[i]);
 
     n++;
   }
