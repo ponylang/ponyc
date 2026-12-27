@@ -81,6 +81,10 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams);
 // that value isn't used if the loop's body always leaves the loop.
 bool infer_needs_antecedent_type(ast_t* arg);
 
+// True when `node` contains a `let` or `var` declaration in the enclosing
+// scope (not inside a sub-scope, method, lambda, or object literal).
+bool infer_has_scope_decl(ast_t* node);
+
 // Whether `ast` in a constructor (`TK_NEW`) can be visited early after an
 // earlier sibling stopped. Returns true only when `ast` assigns a field of
 // `this`, contains no `this` whose completeness depends on untyped code

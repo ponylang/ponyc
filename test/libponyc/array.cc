@@ -560,11 +560,11 @@ TEST_F(ArrayTest, InferElementTypeAllCandidatesUnconsumable)
     "  new create(env: Env) =>\n"
     "    let a: (I[A iso^] | I[(A iso^ | B iso^)]) = [A]";
 
-  TEST_ERRORS_1(src, "invalid specified array element type: (A iso^ | B iso^)");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 
-TEST_F(ArrayTest, InferElementTypeEmptyArrayWithUnconsumableCandidateRemainsAmbiguous)
+TEST_F(ArrayTest, InferElementTypeEmptyArrayDropsUnconsumableCandidate)
 {
   const char* src =
     "interface I[T: #any*]\n"
@@ -572,15 +572,16 @@ TEST_F(ArrayTest, InferElementTypeEmptyArrayWithUnconsumableCandidateRemainsAmbi
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (Array[U8] | I[String iso^]) = []";
+    "    let a: (Array[U8] | I[String iso^]) = []\n"
+    "    let b: (I[String iso^] | Array[U8]) = []\n"
+    "    let it1: (Iterator[String iso^] | Iterator[U8]) = [].values()\n"
+    "    let it2: (Iterator[U8] | Iterator[String iso^]) = [].values()";
 
-  TEST_ERRORS_1(src,
-    "an empty array literal must specify the element type or it must be "
-    "inferable from context");
+  TEST_COMPILE(src);
 }
 
 
-TEST_F(ArrayTest, InferElementTypeSingleUnconsumableCandidateReportsInvalid)
+TEST_F(ArrayTest, InferElementTypeSingleUnconsumableCandidateFallsBack)
 {
   const char* src =
     "interface I[T: #any*]\n"
@@ -590,11 +591,23 @@ TEST_F(ArrayTest, InferElementTypeSingleUnconsumableCandidateReportsInvalid)
     "  new create(env: Env) =>\n"
     "    let a: I[String iso^] = [recover iso String end]";
 
-  TEST_ERRORS_1(src, "invalid specified array element type");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  const char* explicit_as =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: I[String iso^] = [as String iso^: recover iso String end]";
+
+  TEST_ERRORS_1(explicit_as, "invalid specified array element type");
 }
 
 
-TEST_F(ArrayTest, InferElementTypeDuplicateUnconsumableCandidatesReportInvalid)
+TEST_F(ArrayTest, InferElementTypeDuplicateUnconsumableCandidatesFallBack)
 {
   const char* src =
     "interface I[T: #any*]\n"
@@ -605,13 +618,13 @@ TEST_F(ArrayTest, InferElementTypeDuplicateUnconsumableCandidatesReportInvalid)
     "    let a: (I[String iso^] | I[String iso^]) =\n"
     "      [recover iso String end]";
 
-  TEST_ERRORS_1(src, "invalid specified array element type");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 
 TEST_F(ArrayTest, InferElementTypeEmptyArraySingleUnconsumableIsRejected)
 {
-  const char* src =
+  const char* arr_src =
     "interface I[T: #any*]\n"
     "  fun apply(i: USize): this->T ?\n"
 
@@ -619,7 +632,20 @@ TEST_F(ArrayTest, InferElementTypeEmptyArraySingleUnconsumableIsRejected)
     "  new create(env: Env) =>\n"
     "    let a: I[String iso^] = []";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(arr_src,
+    "an empty array literal must specify the element type or it must be "
+    "inferable from context");
+
+  TearDown();
+  SetUp();
+  const char* iter_src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let it: Iterator[String iso^] = [].values()";
+
+  TEST_ERRORS_1(iter_src,
+    "an empty array literal must specify the element type or it must be "
+    "inferable from context");
 }
 
 
@@ -697,7 +723,7 @@ TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
     "primitive P\n  fun f(x: U8, y: U8): U8 => x\n"
     "struct S[A: Any val]\n"
     "class C\n  fun apply(i: (I1 & I2), u: (I1 | I2), s: S[I1],\n"
-    "    t: S[I2]) =>\n    let x: ";
+    "    t: S[I2], b: @{(I1): U8}) =>\n    let x: ";
 
   const char* valid[] =
   {
@@ -705,6 +731,7 @@ TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
     "(Array[I1] | Array[I2]) = [P]",
     "(Array[I2] | Array[I1]) = [P; i]",
     "(Array[I1] | Array[(I1 | None)] | Array[I2]) = [P]",
+    "(Array[I1] | Array[(I1 | None)] | Array[I2]) = [P; None]",
     "(Array[I1] | Array[I2] | Array[(I1 | I2)]) = [i; u]",
     "(Iterator[I1] | Iterator[I2]) = [P].values()",
     "(Array[T1] | Array[T2]) = [{(x) => x.f(7, 9) }]",
@@ -712,13 +739,14 @@ TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
     // A union has only one of these tuples.
     "(Array[(I1, U8)] | Array[(I2, U8)]) = [(P, 3)]",
     "(Array[(I2, U8)] | Array[(I1, U8)]) = [(P, 3)]",
-    // Different structs and bare types can't be in a union.
-    "(Array[S[I1]] | Array[S[I2]]) = []",
-    "(Array[S[I1]] | Array[S[I2]]) = [s; t]",
-    "(Array[S[I2]] | Array[S[I1]]) = [s; t]",
-    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = []",
-    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = [@{(y: I1): U8 => 1 }]",
-    "(Array[@{(I2): U8}] | Array[@{(I1): U8}]) = [@{(y: I1): U8 => 1 }]"
+    "(Array[S[I1]] | Array[S[I2]] | Array[U8]) = [U8(1)]",
+    // For non-empty literals with multiple uncombinable equivalent struct or
+    // bare-function candidates, the compiler types the literal from its
+    // elements.
+    "(Array[S[I1]] | Array[S[I2]]) = [s]",
+    "(Array[S[I2]] | Array[S[I1]]) = [s]",
+    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = [b]",
+    "(Array[@{(I2): U8}] | Array[@{(I1): U8}]) = [b]"
   };
 
   for(auto& local : valid)
@@ -728,6 +756,55 @@ TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
     TearDown();
     SetUp();
     TEST_COMPILE(src.c_str());
+  }
+
+  const char* empty_uncombinable[] =
+  {
+    "(Array[S[I1]] | Array[S[I2]]) = []",
+    "(Array[S[I2]] | Array[S[I1]]) = []",
+    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = []",
+    "(Array[@{(I2): U8}] | Array[@{(I1): U8}]) = []"
+  };
+
+  for(auto& local : empty_uncombinable)
+  {
+    std::string src = std::string(prelude) + local;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "an empty array literal must specify the element type or it must be "
+      "inferable from context");
+  }
+
+  const char* mixed_structs[] =
+  {
+    "(Array[S[I1]] | Array[S[I2]]) = [s; t]",
+    "(Array[S[I2]] | Array[S[I1]]) = [s; t]"
+  };
+
+  for(auto& local : mixed_structs)
+  {
+    std::string src = std::string(prelude) + local;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "a struct can't be a member of a union type");
+  }
+
+  const char* bare_literal_fallback[] =
+  {
+    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = [@{(y: I1): U8 => 1 }]",
+    "(Array[@{(I2): U8}] | Array[@{(I1): U8}]) = [@{(y: I1): U8 => 1 }]"
+  };
+
+  for(auto& local : bare_literal_fallback)
+  {
+    std::string src = std::string(prelude) + local;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
   }
 
   const char* bare[] =
@@ -1721,4 +1798,197 @@ TEST_F(ArrayTest, IndeterminateRecoverReportsError)
     TEST_ERRORS_1(err_src.c_str(),
       "right side must be a subtype of left side");
   }
+}
+
+TEST_F(ArrayTest, InferElementTypeDropsGenericEphemeralCandidates)
+{
+  const char* src =
+    "interface I[T: #any*]\n"
+    "  fun apply(i: USize): this->T ?\n"
+    "primitive P\n"
+    "  fun apply_ephemeral() =>\n"
+    "    let a: (I[String iso^] | Array[U8]) = []\n"
+    "    let b: (Array[U8] | I[String iso^]) = []\n"
+    "    let c: (I[String trn^] | Array[U8]) = []\n"
+    "    let d: (Array[U8] | I[String trn^]) = []\n"
+    "  fun send_eph[A: Any #send]() =>\n"
+    "    let it1: (Iterator[A^] | Iterator[U8]) = [].values()\n"
+    "    let it2: (Iterator[U8] | Iterator[A^]) = [].values()\n"
+    "    let it3: (Iterator[A^] | Iterator[U8]) = [1].values()\n"
+    "  fun send_star[A: Any #send*]() =>\n"
+    "    let a: (I[A] | Array[U8]) = []\n"
+    "    let b: (Array[U8] | I[A]) = []\n"
+    "  fun any_star[A: Any #any*]() =>\n"
+    "    let a: (I[A] | Array[U8]) = []\n"
+    "    let b: (Array[U8] | I[A]) = []\n"
+    "  fun fallback_supertype() =>\n"
+    "    let it: (Iterator[String iso^] | Any ref) =\n"
+    "      [recover iso String end].values()";
+
+  TEST_COMPILE(src);
+
+  TearDown();
+  SetUp();
+  const char* sole_generic_eph =
+    "primitive P\n"
+    "  fun send_eph[A: Any #send]() =>\n"
+    "    let it: Iterator[A^] = [].values()";
+
+  TEST_ERRORS_1(sole_generic_eph,
+    "an empty array literal must specify the element type or it must be "
+    "inferable from context");
+}
+
+TEST_F(ArrayTest, InferElementTypeFiltersTypedElementsBeforeSupertypeElimination)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let a: (Array[U8] | Array[(U8 | None)]) = [U8(1); None]\n"
+    "    let b: (Array[(U8 | None)] | Array[U8]) = [U8(1); None]\n"
+    "    let c: (Array[U8] | Array[(U8 | U16)]) = [1]\n"
+    "    let d: (Array[U8] | Array[(U8 | U16)]) = [U8(1); 2]\n"
+    "    let e: (Array[U8] | Array[(U8 | U16)]) = [U16(1)]\n"
+    "    let f: (Array[U8] val | Array[(U8 | None)] ref) = [1; 2]\n"
+    "    let f2: (Array[F32] val | Array[(F32 | None)] ref) = [1.0; 2.0]\n"
+    "    let f3: (Array[I8] val | Array[(I8 | None)] ref) = [-1]\n"
+    "    let f4: (Array[U8] val | Array[(U8 | None)] ref) = [1 + 2]\n"
+    "    let f5: (Array[U8] val | Array[(U8 | None)] ref) = [(1); 2]\n"
+    "    let f6: (Array[(U8, U8)] val | Array[((U8, U8) | None)] ref) =\n"
+    "      [(1, 2)]\n"
+    "    let g: (Array[U8] val | Array[(U8 | None)] ref) = [U8(1); None]\n"
+    "    let h1: (Array[U8] | Array[Any val]) = []\n"
+    "    let h2: (Array[Any val] | Array[U8]) = []\n"
+    "    let h3: (Iterator[U8] | Iterator[(U8 | None)]) = [].values()\n"
+    "    let h4: (Iterator[(U8 | None)] | Iterator[U8]) = [].values()";
+
+  TEST_COMPILE(src);
+
+  // Side-effecting literal sequences are visited outside `recover` and must
+  // not be wrapped in `recover iso` afterward.
+  TearDown();
+  SetUp();
+  const char* side_effect_lit =
+    "class Holder\n"
+    "  var n: U8 = 0\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    let a: (Array[U8] val | Array[(U8 | None)] ref) = [(h.n = 1; 1)]";
+
+  TEST_ERRORS_1(side_effect_lit, "right side must be a subtype of left side");
+}
+
+TEST_F(ArrayTest, InferElementTypeContinuesPastLiteralsAndDeferredElements)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(c: Bool) =>\n"
+    "    let a: (Array[U8] | Array[U16]) = [1; U16(2)]\n"
+    "    let b: (Array[U8] | Array[U16]) = [U16(2); 1]\n"
+    "    let a2: (Array[F32] | Array[F64]) = [1.0; F64(2.0)]\n"
+    "    let a3: (Array[U16] | Array[U8]) = [1 + 2; U8(3)]\n"
+    "    let d: (Array[U8] | Array[(U8 | None)]) = [1; None]\n"
+    "    let e: (Array[(U8, U8)] | Array[(U16, U16)]) =\n"
+    "      [(1, 2); (U16(3), U16(4))]\n"
+    "    let f: (Array[U8] | Array[U16]) =\n"
+    "      [if c then 1 else 2 end; U16(3)]\n"
+    "    let g: (Array[Array[U8]] | Array[Array[U16]]) = [[]; [as U16: 1]]\n"
+    "    let h: (Array[Array[U8]] | Array[Array[U16]]) = [[as U16: 1]; []]\n"
+    "    let k: (Array[{(U8): U8} val] | Array[{(U16): U16} val]) =\n"
+    "      [{(x) => x }; {(x: U16): U16 => x }]";
+
+  TEST_COMPILE(src);
+
+  TearDown();
+  SetUp();
+  const char* jumps_away =
+    "primitive P\n"
+    "  fun apply() ? =>\n"
+    "    let a: (Array[U8] | Array[U16]) = [U16(1); (error)]";
+
+  TEST_ERRORS_1(jumps_away,
+    "an array can't contain an expression that jumps away with no value");
+
+  TearDown();
+  SetUp();
+  const char* error_then_typed =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let a: (Array[U8] | Array[U32]) = [undefined; 1; U32(2)]";
+
+  TEST_ERRORS_1(error_then_typed, "can't find declaration of 'undefined'");
+}
+
+TEST_F(ArrayTest, InferElementTypeRespectsElementOrderingGuards)
+{
+  const char* ctor_op_and =
+    "primitive Mask\n"
+    "  fun op_and(v: Bool): Bool => v\n"
+    "class C\n"
+    "  var n: U16\n"
+    "  new create(mask: Mask) =>\n"
+    "    let a: (Array[Array[U8]] | Array[Array[U16]]) =\n"
+    "      [\n"
+    "        (mask and (n = 1; true); [])\n"
+    "        (let self = this; [as U16: self.get()])\n"
+    "        [as U16: 2]\n"
+    "      ]\n"
+    "  fun get(): U16 => n";
+
+  TEST_COMPILE(ctor_op_and);
+
+  TearDown();
+  SetUp();
+  const char* ctor_match =
+    "class C\n"
+    "  var n: U16\n"
+    "  new create(x: U16) =>\n"
+    "    let a: (Array[Array[U8]] | Array[Array[U16]]) =\n"
+    "      [\n"
+    "        (match x | let y: U16 => n = y end; [])\n"
+    "        (let self = this; [as U16: self.get()])\n"
+    "        [as U16: 2]\n"
+    "      ]\n"
+    "  fun get(): U16 => n";
+
+  TEST_COMPILE(ctor_match);
+
+  TearDown();
+  SetUp();
+  const char* discarded_assign =
+    "primitive P\n"
+    "  fun f(flag: Bool) =>\n"
+    "    var x: U8\n"
+    "    let a: (Array[Array[U8]] | Array[Array[U16]]) =\n"
+    "      [\n"
+    "        (flag and (x = U8(1); true); [])\n"
+    "        (if flag then x = U8(2) else 3 end; [as U16: 4])\n"
+    "        [as U16: 5]\n"
+    "      ]";
+
+  TEST_ERRORS_1(discarded_assign, "Cannot infer type of unused literal");
+
+  TearDown();
+  SetUp();
+  const char* scope_decl =
+    "primitive Mask\n"
+    "  fun op_and(v: Bool): Bool => v\n"
+    "class C\n"
+    "  var n: U16\n"
+    "  new create(mask: Mask) =>\n"
+    "    let a: (Array[Array[U8]] | Array[Array[U16]]) =\n"
+    "      [\n"
+    "        [as U16: 1]\n"
+    "        (mask and (n = 1; true); [])\n"
+    "        let v = this.get()\n"
+    "        v\n"
+    "      ]\n"
+    "  fun get(): Array[U16] => [1]";
+
+  const char* errs[] = {
+    "the left side is undefined but its value is used",
+    NULL
+  };
+  DO(test_expected_errors(scope_decl, "verify", errs));
 }

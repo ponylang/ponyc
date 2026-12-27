@@ -1,4 +1,5 @@
 #include "array.h"
+#include "infer.h"
 #include "literal.h"
 #include "reference.h"
 #include "../ast/astbuild.h"
@@ -354,19 +355,6 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
   return combined;
 }
 
-static bool all_equivalent(pass_opt_t* opt, astlist_t* types)
-{
-  ast_t* first = astlist_data(types);
-
-  for(astlist_t* c = astlist_next(types); c != NULL; c = astlist_next(c))
-  {
-    if(!is_eqtype_exact(first, astlist_data(c), NULL, opt))
-      return false;
-  }
-
-  return true;
-}
-
 static void free_unions(astlist_t* unions)
 {
   // ast_free_unattached leaves the one that became the element type alone.
@@ -516,19 +504,16 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
       possible_element_types, &unions);
   }
 
-  // For a non-empty array literal with multiple candidates, drop any candidate
-  // that cannot be consumed (expr_array rejects it for every element). Run
-  // this before supertype elimination so an unconsumable subtype cannot
-  // eliminate a valid supertype.
-  if((astlist_length(possible_element_types) > 1) && has_elements)
+  // Drop candidates that violate Array[A]'s non-ephemeral #any constraint.
+  if(possible_element_types != NULL)
   {
     astlist_t* new_list = NULL;
 
-    astlist_t* cursor = possible_element_types;
-    for(; cursor != NULL; cursor = astlist_next(cursor))
+    for(astlist_t* cursor = possible_element_types; cursor != NULL;
+      cursor = astlist_next(cursor))
     {
       ast_t* candidate = astlist_data(cursor);
-      ast_t* cursor_type = consume_type(candidate, TK_NONE, false, NULL, opt);
+      ast_t* cursor_type = consume_binding_type(candidate, opt);
 
       if(cursor_type != NULL)
       {
@@ -543,39 +528,8 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
     possible_element_types = new_list;
   }
 
-  // If there's still more than one possible element type, choose the most
-  // specific type (removing types that are strict supertypes of one or more
-  // others).
-  if(astlist_length(possible_element_types) > 1)
-  {
-    astlist_t* new_list = NULL;
-
-    astlist_t* super_cursor = possible_element_types;
-    for(; super_cursor != NULL; super_cursor = astlist_next(super_cursor))
-    {
-      bool supertype_of_any = false;
-      ast_t* super = astlist_data(super_cursor);
-
-      astlist_t* sub_cursor = possible_element_types;
-      for(; sub_cursor != NULL; sub_cursor = astlist_next(sub_cursor))
-      {
-        ast_t* sub = astlist_data(sub_cursor);
-
-        if((sub_cursor != super_cursor) && is_subtype(sub, super, NULL, opt) &&
-          !is_subtype(super, sub, NULL, opt))
-          supertype_of_any = true;
-      }
-
-      if(!supertype_of_any)
-        new_list = astlist_push(new_list, super);
-    }
-
-    astlist_free(possible_element_types);
-    possible_element_types = new_list;
-  }
-
-  // If there's still more than one possible type, test against the elements,
-  // creating a new list containing only the possibilities that are supertypes.
+  // Test against typed elements before strict-supertype elimination so a
+  // supertype candidate required by the elements is kept.
   if((astlist_length(possible_element_types) > 1) && has_elements)
   {
     // If the antecedent requires recovery, wrap before visiting elements so
@@ -600,45 +554,77 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
       }
     }
 
-    if(!is_recovered)
+    bool visited_any = false;
+    bool skipped_skippable = false;
+    ast_t* elements = ast_childidx(ast, 1);
+
+    for(ast_t* elem = ast_child(elements); elem != NULL;
+      elem = ast_sibling(elem))
+    {
+      if(expr_visit_done(elem))
+        continue;
+
+      if(is_pure_numeric_literal_expr(elem))
+        continue;
+
+      if(infer_needs_antecedent_type(elem) ||
+        (skipped_skippable &&
+          (has_this_completeness_may_change(opt, elem) ||
+            has_assign_previous_value_may_change(opt, elem))))
+      {
+        if(infer_has_scope_decl(elem))
+          break;
+
+        if(has_untyped_skippable(opt, elem))
+          skipped_skippable = true;
+
+        continue;
+      }
+
+      visited_any = true;
+      ast_result_t elem_res = ast_visit(&elem, pass_pre_expr, pass_expr, opt,
+        PASS_EXPR);
+
+      if(elem_res != AST_OK)
+      {
+        astlist_free(possible_element_types);
+        free_unions(unions);
+        if(dot_owner != NULL)
+          ast_free_unattached(dot_owner);
+        return elem_res;
+      }
+    }
+
+    if(!is_recovered && visited_any)
       *out_recover = ARRAY_INFER_RECOVER_VISITED_OUTSIDE;
 
     astlist_t* new_list = NULL;
 
-    astlist_t* cursor = possible_element_types;
-    for(; cursor != NULL; cursor = astlist_next(cursor))
+    for(astlist_t* cursor = possible_element_types; cursor != NULL;
+      cursor = astlist_next(cursor))
     {
       ast_t* candidate = astlist_data(cursor);
-      ast_t* cursor_type = consume_type(candidate, TK_NONE, false, NULL, opt);
-
-      if(cursor_type == NULL)
-        continue;
+      ast_t* cursor_type = consume_binding_type(candidate, opt);
+      pony_assert(cursor_type != NULL);
 
       bool supertype_of_all = true;
-      ast_t* elem = ast_child(ast_childidx(ast, 1));
-      for(; elem != NULL; elem = ast_sibling(elem))
+
+      for(ast_t* elem = ast_child(elements); elem != NULL;
+        elem = ast_sibling(elem))
       {
-        // Catch up the elem to the expr pass, so we can get its type.
-        ast_result_t elem_res = ast_visit(&elem, pass_pre_expr, pass_expr, opt,
-          PASS_EXPR);
-        if(elem_res != AST_OK)
-        {
-          if(cursor_type != candidate)
-            ast_free_unattached(cursor_type);
-          astlist_free(new_list);
-          astlist_free(possible_element_types);
-          free_unions(unions);
-          if(dot_owner != NULL)
-            ast_free_unattached(dot_owner);
-          return elem_res;
-        }
+        if(!expr_visit_done(elem) || ast_checkflag(elem, AST_FLAG_JUMPS_AWAY))
+          continue;
 
         ast_t* elem_type = ast_type(elem);
-        if(is_typecheck_error(elem_type) || ast_id(elem_type) == TK_LITERAL)
-          break;
+
+        if(is_typecheck_error(elem_type) || is_type_literal(elem_type))
+          continue;
 
         if(!is_subtype(elem_type, cursor_type, NULL, opt))
+        {
           supertype_of_all = false;
+          break;
+        }
       }
 
       if(supertype_of_all)
@@ -652,11 +638,38 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
     possible_element_types = new_list;
   }
 
-  // If more than one possible type remains, the elements were checked without
-  // one of them as context. So if they are all equivalent, any of them gives
-  // the same program.
-  if((possible_element_types != NULL) &&
-    all_equivalent(opt, possible_element_types))
+  if(astlist_length(possible_element_types) > 1)
+  {
+    astlist_t* new_list = NULL;
+
+    for(astlist_t* super_cursor = possible_element_types; super_cursor != NULL;
+      super_cursor = astlist_next(super_cursor))
+    {
+      bool supertype_of_any = false;
+      ast_t* super = astlist_data(super_cursor);
+
+      for(astlist_t* sub_cursor = possible_element_types; sub_cursor != NULL;
+        sub_cursor = astlist_next(sub_cursor))
+      {
+        ast_t* sub = astlist_data(sub_cursor);
+
+        if((sub_cursor != super_cursor) && is_subtype(sub, super, NULL, opt) &&
+          !is_subtype(super, sub, NULL, opt))
+        {
+          supertype_of_any = true;
+          break;
+        }
+      }
+
+      if(!supertype_of_any)
+        new_list = astlist_push(new_list, super);
+    }
+
+    astlist_free(possible_element_types);
+    possible_element_types = new_list;
+  }
+
+  if(astlist_length(possible_element_types) == 1)
     ast_replace(type_spec_p, astlist_data(possible_element_types));
 
   astlist_free(possible_element_types);

@@ -120,6 +120,78 @@ bool is_type_literal(ast_t* type)
 }
 
 
+bool is_pure_numeric_literal_expr(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  switch(ast_id(ast))
+  {
+    case TK_INT:
+    case TK_FLOAT:
+      return true;
+
+    case TK_SEQ:
+      return (ast_childcount(ast) == 1) &&
+        is_pure_numeric_literal_expr(ast_child(ast));
+
+    case TK_TUPLE:
+    {
+      if(ast_child(ast) == NULL)
+        return false;
+
+      for(ast_t* elem = ast_child(ast); elem != NULL; elem = ast_sibling(elem))
+      {
+        if(!is_pure_numeric_literal_expr(elem))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_CALL:
+    {
+      AST_GET_CHILDREN(ast, receiver, positional, named, question);
+
+      if((ast_id(receiver) != TK_DOT) || (ast_id(named) != TK_NONE) ||
+        (ast_id(question) != TK_NONE))
+        return false;
+
+      AST_GET_CHILDREN(receiver, lhs, op_id);
+
+      if(ast_id(op_id) != TK_ID)
+        return false;
+
+      const lit_op_info_t* op = lookup_literal_op(ast_name(op_id));
+
+      if((op == NULL) || !op->can_propogate_literal)
+        return false;
+
+      size_t argc = (ast_id(positional) == TK_NONE) ?
+        0 : ast_childcount(positional);
+
+      if(argc != op->arg_count)
+        return false;
+
+      if(!is_pure_numeric_literal_expr(lhs))
+        return false;
+
+      for(ast_t* arg = (argc > 0) ? ast_child(positional) : NULL; arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(!is_pure_numeric_literal_expr(arg))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}
+
+
 // Type chains
 
 // TODO: explain what the hell is going on
