@@ -1041,12 +1041,14 @@ static bool needs_expanding(ast_t* type)
 
 // Replace the subject of `ast`, an iftype condition or a clause of a guard, by
 // the type parameters that its type aliases stand for. The written subject
-// becomes the last child of `ast`, so the later passes check it.
+// becomes the last child of `ast`, so the later passes check it. Without a type
+// alias in the subject, this does nothing unless `always`. That is for a right
+// side that is expanded, as the written one comes after the written subject.
 static bool expand_subject_aliases(pass_opt_t* opt, ast_t* ast,
-  const char* what)
+  const char* what, bool always)
 {
   ast_t* written = ast_child(ast);
-  bool expand = needs_expanding(written);
+  bool expand = always || needs_expanding(written);
 
   if(ast_id(written) == TK_TUPLETYPE)
   {
@@ -1090,26 +1092,138 @@ static bool expand_subject_aliases(pass_opt_t* opt, ast_t* ast,
   return true;
 }
 
-static bool expand_iftype_subjects(pass_opt_t* opt, ast_t* ast)
+// Give `ast`, the tuple that `written` stands for, the position of `written`,
+// as an error in it is about the use of the alias there. The parts that are
+// type arguments of `written` keep their position, so an error in both the
+// tuple and one of those is reported once.
+static void set_expanded_pos(ast_t* ast, ast_t* written)
+{
+  for(ast_t* arg = ast_child(ast_childidx(written, 2)); arg != NULL;
+    arg = ast_sibling(arg))
+  {
+    if((ast_source(ast) == ast_source(arg)) &&
+      (ast_line(ast) == ast_line(arg)) && (ast_pos(ast) == ast_pos(arg)))
+      return;
+  }
+
+  ast_setpos(ast, ast_source(written), ast_line(written), ast_pos(written));
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    set_expanded_pos(child, written);
+}
+
+// Replace `*astp`, the right side of an iftype condition or of a clause of a
+// guard, by the type that it stands for if it's a type alias. `what` is
+// "condition" or "guard".
+static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
+{
+  while((ast_id(*astp) == TK_TYPEALIASREF) || needs_expanding(*astp))
+  {
+    // A name in the body of a recursive alias might not be resolved yet.
+    if(ast_visit_scope(astp, NULL, pass_names, opt,
+      PASS_NAME_RESOLUTION) != AST_OK)
+      return false;
+
+    if(ast_id(*astp) != TK_TYPEALIASREF)
+      return true;
+
+    // Unfolding this might not end.
+    ast_t* illegal = find_illegal_alias(opt, *astp);
+
+    if(illegal != NULL)
+    {
+      ast_error(opt->check.errors, illegal, "the supertype in an iftype %s "
+        "can't use a type alias that is infinitely recursive", what);
+      ast_error_continue(opt->check.errors, (ast_t*)ast_data(illegal),
+        "type alias '%s' is declared here", ast_name(ast_child(illegal)));
+      return false;
+    }
+
+    ast_t* unfolded = typealias_unfold(*astp);
+
+    if(unfolded == NULL)
+      return true;
+
+    ast_replace(astp, unfolded);
+  }
+
+  return true;
+}
+
+// If the subject of `ast`, an iftype condition or a clause of a guard, is a
+// tuple and the right side is a type alias of a tuple, replace the right side
+// by that tuple, so each element of the subject has its own right side. The
+// written subject and the written right side become the last children of `ast`,
+// so the later passes check them. `subject_expanded` is whether the written
+// subject is there already.
+static bool expand_right_alias(pass_opt_t* opt, ast_t* ast, const char* what,
+  bool subject_expanded)
+{
+  AST_GET_CHILDREN(ast, subject, written);
+
+  if((ast_id(subject) != TK_TUPLETYPE) || !needs_expanding(written))
+    return true;
+
+  // This leaves the names in `written` for the walk, which resolves them with
+  // the narrowings in scope.
+  ast_t* right = ast_dup(written);
+  ast_swap(written, right);
+  bool ok = unfold_right(opt, &right, what);
+
+  // A union in an alias can be folded already when the passes reach an object
+  // literal or a lambda. One of equal tuples is then a tuple.
+  if(!ok || (ast_id(right) != TK_TUPLETYPE) ||
+    ast_checkflag(right, AST_FLAG_WRITTEN_AS_UNION))
+  {
+    // scope_narrowings reports a right side that isn't a tuple.
+    ast_replace(&right, written);
+    return ok;
+  }
+
+  set_expanded_pos(right, written);
+  ast_set_copy_kind(written, COPY_SAME);
+  // In an object literal or a lambda, the alias can be past later passes. In a
+  // recursive alias, a name might not be resolved yet.
+  ast_resetpass(right, PASS_SCOPE);
+
+  if(!subject_expanded && !expand_subject_aliases(opt, ast, what, true))
+  {
+    ast_free_unattached(written);
+    return false;
+  }
+
+  ast_append(ast, written);
+  return true;
+}
+
+static bool expand_aliases(pass_opt_t* opt, ast_t* ast, const char* what)
+{
+  size_t children = ast_childcount(ast);
+
+  return expand_subject_aliases(opt, ast, what, false) &&
+    expand_right_alias(opt, ast, what, ast_childcount(ast) > children);
+}
+
+static bool expand_iftype_aliases(pass_opt_t* opt, ast_t* ast)
 {
   switch(ast_id(ast))
   {
     case TK_IFTYPE:
-      return expand_subject_aliases(opt, ast, "condition");
+      return expand_aliases(opt, ast, "condition");
 
     case TK_FUN:
     case TK_BE:
     case TK_NEW:
-      return expand_iftype_subjects(opt, ast_childidx(ast, 5));
+      return expand_iftype_aliases(opt, ast_childidx(ast, 5));
 
     case TK_IFTYPEGUARD:
-      return expand_subject_aliases(opt, ast, "guard");
+      return expand_aliases(opt, ast, "guard");
 
     case TK_IFTYPEGUARD_AND:
     case TK_IFTYPEGUARD_OR:
       for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
       {
-        if(!expand_iftype_subjects(opt, p))
+        if(!expand_iftype_aliases(opt, p))
           return false;
       }
       return true;
@@ -1130,9 +1244,10 @@ ast_result_t pre_pass_names(ast_t** astp, pass_opt_t* options)
     !resolve_default_typearg(options, ast, NULL))
     return AST_FATAL;
 
-  // Expand every subject before the narrowings are in scope, as the type
-  // arguments of an alias are outside the condition or guard.
-  if(!expand_iftype_subjects(options, ast))
+  // Expand the aliases before scope_narrowings, which pairs the elements of the
+  // two sides. The subject and the type arguments of its aliases are outside
+  // the condition or guard, so their names can't mean the narrowings.
+  if(!expand_iftype_aliases(options, ast))
     return AST_FATAL;
 
   return scope_narrowings(options, ast);

@@ -466,6 +466,45 @@ TEST_F(IsectTest, Constraints)
 }
 
 
+// The tuple that an alias on the right side of an iftype stands for has a
+// constraint for each type parameter.
+TEST_F(IsectTest, ConstraintsInAnAliasOfATuple)
+{
+  const char* decls = DEFS
+    "type W is ((C val & T1 val), (Any val & T1 box))\n"
+    "type Pair[A, B] is (A, B)\n"
+    "class X[A: Any val, B: Any val]\n";
+
+  for(const char* right : {"W", "Pair[(C val & T1 val), (Any val & T1 box)]"})
+  {
+    SCOPED_TRACE(right);
+    std::string cond = std::string("(A, B) <: ") + right;
+
+    std::string condition = std::string(decls) +
+      "  fun f() => iftype " + cond + " then None end\n" MAIN;
+    VALID(condition.c_str());
+
+    std::string guard = std::string(decls) +
+      "  fun f() => None\n"
+      "  fun f() iftype " + cond + " => None\n" MAIN;
+    VALID(guard.c_str());
+
+    std::string and_guard = std::string(decls) +
+      "  fun f[D1: Any val]() => None\n"
+      "  fun f[D1: Any val]() iftype D1 <: Any val and " + cond +
+      " => None\n" MAIN;
+    VALID(and_guard.c_str());
+  }
+
+  // In a type argument, it's an intersection type.
+  INVALID(DEFS
+    "type W is (G[(T1 ref & T2 val)] ref, U8)\n"
+    "class X[A: Any #any, B: Any val]\n"
+    "  fun f() => iftype (A, B) <: W then None end\n" MAIN,
+    CAPS("T1 ref", "T2 val"));
+}
+
+
 TEST_F(IsectTest, TypeArgumentInAConstraint)
 {
   VALID(DEFS "type P[T: (C val & T1 val)] is T\n" MAIN);

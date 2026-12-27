@@ -1408,10 +1408,10 @@ bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast)
 }
 
 // Bind each reference to a type parameter in `ast`, the narrowings of an iftype
-// condition or a guard, to the type parameter's narrowing in `scope`. A
-// narrowing's constraint has a copy of the constraint of the type parameter
-// that it narrows, in which names can be resolved already. With `A: T[A]`, the
-// narrowing of A is a T of the narrowing.
+// condition or a guard or a right side that was expanded, to the type
+// parameter's narrowing in `scope`. The names in both can be resolved before
+// the narrowings exist. With `A: T[A]`, the narrowing of A is a T of the
+// narrowing.
 static void rebind_typeparamrefs(ast_t* ast, ast_t* scope)
 {
   if(ast_id(ast) == TK_TYPEPARAMREF)
@@ -1434,6 +1434,10 @@ static void rebind_guard(ast_t* guard, ast_t* method)
   if(ast_id(guard) == TK_IFTYPEGUARD)
   {
     rebind_typeparamrefs(ast_childidx(guard, 2), method);
+
+    if(iftype_written_right(guard) != NULL)
+      rebind_typeparamrefs(ast_childidx(guard, 1), method);
+
     return;
   }
 
@@ -1626,6 +1630,10 @@ ast_result_t scope_narrowings(pass_opt_t* opt, ast_t* ast)
 
       narrow_dependents(opt, ast, ast);
       rebind_typeparamrefs(ast_childidx(ast, 3), ast);
+
+      if(iftype_written_right(ast) != NULL)
+        rebind_typeparamrefs(ast_childidx(ast, 1), ast);
+
       return AST_OK;
 
     case TK_FUN:

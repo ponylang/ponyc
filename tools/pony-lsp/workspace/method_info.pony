@@ -174,10 +174,12 @@ primitive _DeclarationReader
     match node.id()
     | TokenIds.tk_iftypeguard() =>
       try
-        // If the written subject has a type alias, it is the last child.
+        // If the compiler expanded a type alias in the guard, the written
+        // subject and right side are additional children.
         let subject = try node(3)? else node(0)? end
+        let right = try node(4)? else node(1)? end
         _TypeFormatter.extract_type(subject) + " <: " +
-          _TypeFormatter.extract_type(node(1)?)
+          _TypeFormatter.extract_type(right)
       else
         ""
       end

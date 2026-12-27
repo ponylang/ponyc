@@ -99,13 +99,27 @@ static bool amp_at(ast_t* ast, amp_t* amp)
         if((ast_childidx(parent, 2) == child) &&
           (ast_id(ast_parent(ast_parent(parent))) == TK_TYPE))
           return false;
-        // fall-through
-      case TK_IFTYPE:
-      case TK_IFTYPEGUARD:
+
         if(top && (ast_childidx(parent, 1) == child))
           *amp = AMP_CONSTRAINT;
 
         return true;
+
+      case TK_IFTYPE:
+      case TK_IFTYPEGUARD:
+      {
+        ast_t* right = ast_childidx(parent, 1);
+        ast_t* written = iftype_written_right(parent);
+
+        // The check of the written alias covers the tuple in its place.
+        if((written != NULL) && (child == right))
+          return false;
+
+        if(top && ((child == right) || (child == written)))
+          *amp = AMP_CONSTRAINT;
+
+        return true;
+      }
 
       default:
         return true;

@@ -33,7 +33,7 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_PrepareRenameLiteralTest.create(server))
     test(_PrepareRenameStdlibTest.create(server))
     test(_RenameTypeParamInNarrowedLiteralTest.create(server))
-    test(_RenameIftypeAliasSubjectTest.create(server))
+    test(_RenameIftypeAliasTest.create(server))
     test(_RenameSpecializedMethodTest.create(server))
     test(_RenameReplacedVersionTest.create(server))
     test(_RenameSplitVersionsTest.create(server))
@@ -634,17 +634,18 @@ class \nodoc\ iso _RenameTypeParamInNarrowedLiteralTest is UnitTest
         _DefinitionChecker(
           14, 20, [("narrowed.pony", (11, 26), (11, 43))]) ])
 
-class \nodoc\ iso _RenameIftypeAliasSubjectTest is UnitTest
+class \nodoc\ iso _RenameIftypeAliasTest is UnitTest
   """
   The compiler replaces a type alias in the subject of an `iftype` with the type
-  parameter that it stands for. That one isn't in the source.
+  parameter that it stands for, and one on the right side with its tuple. Those
+  aren't in the source.
   """
   let _server: _LspTestServer
 
   new iso create(server: _LspTestServer) =>
     _server = server
 
-  fun name(): String => "rename/integration/type_alias_in_iftype_subject"
+  fun name(): String => "rename/integration/type_alias_in_iftype"
 
   fun apply(h: TestHelper) =>
     let file = "iftype_alias.pony"
@@ -658,7 +659,8 @@ class \nodoc\ iso _RenameIftypeAliasSubjectTest is UnitTest
     let type_alias: Array[(String, I64, I64, I64, I64)] val =
       [ (file, 0, 5, 0, 19)
         (file, 4, 11, 4, 25)
-        (file, 8, 30, 8, 44) ]
+        (file, 8, 30, 8, 44)
+        (file, 47, 11, 47, 25) ]
     let second: Array[(String, I64, I64, I64, I64)] val =
       [ (file, 16, 36, 16, 37)
         (file, 17, 19, 17, 20)
@@ -670,6 +672,19 @@ class \nodoc\ iso _RenameIftypeAliasSubjectTest is UnitTest
       [ (file, 14, 5, 14, 21)
         (file, 18, 11, 18, 27)
         (file, 22, 30, 22, 46) ]
+    let right: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 30, 36, 30, 37)
+        (file, 31, 19, 31, 20)
+        (file, 32, 15, 32, 16)
+        (file, 32, 38, 32, 39)
+        (file, 36, 20, 36, 21)
+        (file, 36, 34, 36, 35)
+        (file, 36, 57, 36, 58)
+        (file, 39, 20, 39, 21) ]
+    let right_alias: Array[(String, I64, I64, I64, I64)] val =
+      [ (file, 28, 5, 28, 21)
+        (file, 32, 21, 32, 37)
+        (file, 36, 40, 36, 56) ]
     _RunLspChecks(
       h,
       _server,
@@ -692,7 +707,22 @@ class \nodoc\ iso _RenameIftypeAliasSubjectTest is UnitTest
         _HoverChecker(
           22,
           6,
-          ["iftype RenameIftypePair[A, B] <: (U8 val, String val)"]) ])
+          ["iftype RenameIftypePair[A, B] <: (U8 val, String val)"])
+        _RenameChecker(32, 15, "Item", right)
+        _RenameChecker(32, 38, "Item", right)
+        _RenameChecker(36, 57, "Item", right)
+        _RenameChecker(32, 21, "Other", right_alias)
+        _RenameChecker(36, 40, "Other", right_alias)
+        _DefinitionChecker(32, 21, [(file, (28, 0), (28, 53))])
+        _DefinitionChecker(36, 57, [(file, (30, 36), (30, 46))])
+        _HoverChecker(36, 6, ["iftype (A, B) <: RenameIftypeWant[B]"])
+        _RenameChecker(
+          47,
+          32,
+          "Other",
+          [ (file, 42, 6, 42, 23)
+            (file, 47, 32, 47, 49) ])
+        _DefinitionChecker(47, 32, [(file, (42, 0), (43, 24))]) ])
 
 class \nodoc\ iso _RenameSpecializedMethodTest is UnitTest
   """

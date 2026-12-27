@@ -121,10 +121,10 @@ class val PositionIndex
     the trait. It also skips the arguments that a call omits, except for
     `= __loc`: the text of the default argument is indexed in the parameter. It
     skips the inferred types of local variables: they'd hide the code at their
-    position. It skips the subject that the compiler makes for an `iftype` whose
-    written subject has a type alias. And it skips synthetic literal-field
-    lowering nodes and wrapper assignments while still indexing the user
-    initialiser expressions underneath.
+    position. It skips the subject and the right side that the compiler makes
+    for an `iftype` when it expands a type alias in it. And it skips synthetic
+    literal-field lowering nodes and wrapper assignments while still indexing
+    the user initialiser expressions underneath.
     """
     let filter_none = _is_filter_none_parent(ast.id())
     for child' in ast.children() do
@@ -142,8 +142,8 @@ class val PositionIndex
         None // not in the source
       elseif child'._is_synthetic_literal_field_node() then
         None // anonymous type holds the real TK_FLET/TK_FVAR/TK_EMBED
-      elseif child'._is_expanded_iftype_subject() then
-        None // the written subject is another child
+      elseif child'._is_expanded_iftype_side() then
+        None // the written one is another child
       elseif (child'.id() == TokenIds.tk_typeargs()) and
         (not child'.data[None]().is_null())
       then

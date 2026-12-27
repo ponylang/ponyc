@@ -107,7 +107,9 @@ Does not change the AST itself, only file symbol table entries.
 
 Resolves the names of types to their definitions. Replaces the type aliases in
 the subjects of iftype conditions and guards by the type parameters they stand
-for, and makes the narrowed type parameters of the conditions and guards.
+for. If a subject is a tuple, replaces a type alias on the right side by the
+tuple it stands for. Makes the narrowed type parameters of the conditions and
+guards.
 
 
 * Flatten pass (AST)

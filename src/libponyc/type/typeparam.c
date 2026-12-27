@@ -2489,6 +2489,16 @@ ast_t* typeparam_narrowing_store(ast_t* ast)
   }
 }
 
+ast_t* iftype_written_right(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_IFTYPE: return ast_childidx(ast, 5);
+    case TK_IFTYPEGUARD: return ast_childidx(ast, 4);
+    default: return NULL;
+  }
+}
+
 bool typeparam_narrowed_by(ast_t* def, ast_t* owner)
 {
   ast_t* origin = typeparam_origin(def);
