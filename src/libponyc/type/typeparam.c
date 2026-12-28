@@ -6075,6 +6075,28 @@ static capset_t permitted_capset_walk(ast_t* type,
       return acc;
     }
 
+    // A type argument can put a tuple in a constraint. As in
+    // cap_constraint_mask_walk, it has every capability that an element has.
+    case TK_TUPLETYPE:
+    {
+      capset_t set = CAPSET_NONE;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        capset_t child_set = permitted_capset_walk(child, memo, visited,
+          min_cycle_depth, declared_only);
+
+        // No type fits the element, so none fits the tuple.
+        if(child_set == CAPSET_NONE)
+          return CAPSET_NONE;
+
+        set |= child_set;
+      }
+
+      return set;
+    }
+
     case TK_NOMINAL:
     {
       if(!cap_series_empty(type) && cap_series_ends_in_view(type))

@@ -10405,6 +10405,74 @@ TEST_F(TypeParamsTest, GenericClassWithCombinedCapabilityFitsForEachTypeArg)
   }
 }
 
+// The type arguments of the class limit the capabilities that B and D can have.
+// That also has to work for a tuple, which has every capability that one of its
+// elements has.
+TEST_F(TypeParamsTest, GenericClassWithLimitedTypeParametersFitsForEachTypeArg)
+{
+  static const struct
+  {
+    const char* c;
+    const char* d;
+    const char* b;
+    const char* base;
+    const char* k;
+  } constraints[] =
+  {
+    {"Any val", "Any #any", "Any #any", "(C & B)", "B val"},
+    {"Any val", "Any #any", "T #any", "(C & B)", "B val"},
+    {"Any val", "Any #any", "Any #any", "(C & D)", "D val"},
+    {"Any val", "Any val", "Any #any", "((C | B) & (B & C val))", "B val"},
+    {"Any val", "Any #any", "C", "(B & D)", "D val"},
+    {"Any val", "Any val", "Any #any", "(D & C)", "C val"}
+  };
+
+  const char* cs[] = {"U8", "T val", "(U8, U8)", "(T val, U8)", "PairOf[U8]",
+    "((T val | U val), U8)", "((U8, U8) | None)", "((T val, U8), T val)"};
+  const char* ds[] = {"T val", "(T val, U8)", "((T val, U8) | T val)"};
+  const char* any_ds[] = {"T ref", "((T ref | T val), U8)", "(T ref, T val)"};
+
+  for(const auto& c : constraints)
+  {
+    std::string head = "[C: " + std::string(c.c) + ", D: " + c.d + "]";
+    std::string src =
+      "trait T\n"
+      "trait U\n"
+      "type PairOf[X: Any #any] is (X, X)\n"
+      "interface Base" + head + "\n"
+      "  fun f[B: " + c.b + ", A: " + c.base + "](): None\n"
+      "class K" + head + "\n"
+      "  fun f[B: " + c.b + ", A: " + c.k + "](): None => None\n"
+      "primitive P\n"
+      "  fun g" + head + "(k: K[C, D]): Base[C, D] => k\n";
+    size_t i = 0;
+
+    auto add = [&](const char* arg, const char* d)
+    {
+      std::string args = "[" + std::string(arg) + ", " + d + "]";
+      src += "  fun g" + std::to_string(i++) + "(k: K" + args + "): Base" +
+        args + " => k\n";
+    };
+
+    for(const char* arg : cs)
+    {
+      for(const char* d : ds)
+        add(arg, d);
+
+      if(std::string(c.d) == "Any #any")
+      {
+        for(const char* d : any_ds)
+          add(arg, d);
+      }
+    }
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
 // The first elements of the tuples can be the same type, and the second ones
 // can't. So no type argument fits both.
 TEST_F(TypeParamsTest, CombinedCapabilityOfTuplesThatDifferInOneElement)

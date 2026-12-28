@@ -19,8 +19,9 @@
 // capabilities rule out each choice from the unions. In KeepsOnlyVal, C is a
 // tuple, and that only fits if each element does. In KeepsBoth, an earlier
 // check of f needs the answer for only a part of a union. In KeepsAlias, the
-// constraints of f and g are only related if X and Y are the same type. Expects
-// "named 1 2 3 3 4 5 6 7 8 9 10".
+// constraints of f and g are only related if X and Y are the same type. In
+// KeepsLimited, C limits what B can be, also if C is a tuple. Expects "named 1
+// 2 3 3 4 5 6 7 8 9 10 11 12".
 interface val Make
   new val create()
 
@@ -173,7 +174,27 @@ class AlsoKeepsAlias[X: Any val, Y: Any val]
   fun f[A: Named val](): U8 => 0
   fun g[A: Named val](): U8 => 10
 
+interface TakesLimited[C: Any val]
+  fun f[B: Any #any, A: (C & B)](): U8
+  fun number(): U8
+
+class KeepsLimited[C: Any val]
+  let _number: U8
+  new create(number': U8) => _number = number'
+  fun f[B: Any #any, A: B val](): U8 => 0
+  fun number(): U8 => _number
+
+class AlsoKeepsLimited[C: Any val]
+  let _name: String = "also limited"
+  new create() => None
+  fun f[B: Any #any, A: B val](): U8 => 0
+  fun number(): U8 => _name.size().u8()
+
 primitive CheckInstances
+  fun limited[C: Any val](x: TakesLimited[C]): U8 => x.number()
+  fun as_limited[C: Any val](x: KeepsLimited[C]): U8 => limited[C](x)
+  fun also_limited[C: Any val](x: AlsoKeepsLimited[C]): U8 => limited[C](x)
+
   fun as_alias[X: Any val, Y: Any val](first: Bool): U8 =>
     let x: TakesAlias[X, Y] =
       if first then KeepsAlias[X, Y] else AlsoKeepsAlias[X, Y] end
@@ -204,6 +225,8 @@ primitive CheckInstances
         as_swapped[Unfit](KeepsBothSwapped[Unfit]).number().string()
         as_alias[U8, U8](true).string()
         as_alias[U8, U8](false).string()
+        as_limited[(U8, U8)](KeepsLimited[(U8, U8)](11)).string()
+        also_limited[(U8, U8)](AlsoKeepsLimited[(U8, U8)]).string()
       ].values())
 
 primitive CheckBoth
