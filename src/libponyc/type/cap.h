@@ -787,6 +787,33 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
 bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
 
 /**
+ * Make `type`, a type parameter, one capability that its type argument can
+ * have, without changes.
+ */
+void type_set_instance(ast_t* type, token_id cap, token_id eph);
+
+/**
+ * Whether type_set_instance or type_mark_instances made `type` an iso^ or a
+ * trn^, with or without changes since then.
+ */
+bool type_is_instance(ast_t* type);
+
+/**
+ * Mark each type parameter in `type`, the bound of a type parameter for which
+ * type_is_instance is true. If B is an iso^ and its constraint is A, A is an
+ * iso^ too.
+ */
+void type_mark_instances(ast_t* type);
+
+/**
+ * If type_is_instance(type) is true and `type` has no changes, record a `!` on
+ * it and return true. Otherwise returns false. A type parameter that is an iso
+ * without that record isn't the same: if its constraint is a C iso^, it's a
+ * C iso^.
+ */
+bool type_alias_instance(ast_t* type);
+
+/**
  * Do what `op` does to the ephemerality of `type`: with type_record_eph if
  * type_must_record_eph(type) is true, with type_apply_eph if
  * cap_series_owns_eph(type) is true, and with type_set_eph otherwise.

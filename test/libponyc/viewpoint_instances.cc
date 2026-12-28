@@ -387,6 +387,29 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
       "      match x | let y: (val->A | None) => None end\n"
       "    end", capture},
 
+    // x is an iso or a trn, and it's still in use. The `^` is only in the
+    // constraint of the type parameter that B is.
+    {"fun f[A: C #any*, B: C #any*](x: ref->B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: C val = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: ref->B!) =>\n"
+      "    iftype A <: C trn^ then\n"
+      "      iftype B <: A then let y: C ref = x end\n"
+      "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: iso->B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then match x | let y: C val => None end end\n"
+      "    end", capture},
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B!) =>\n"
+      "    iftype A <: C iso^ then let y: (C val | None) = x end", assign},
+    {"fun f[A: C #any*, B: C #any*, Z: C #any*](x: ref->Z!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then\n"
+      "        iftype Z <: B then let y: C val = x end\n"
+      "      end\n"
+      "    end", assign},
+
     // box->A can be a C tag.
     {"fun f[A: (C iso | None)](s: box->A) =>\n"
       "    match s | let y: (A | C box) => None end", capture},
@@ -841,11 +864,17 @@ TEST_F(ViewpointInstancesTest, NewErrors)
      "    end",
      "this capture violates capabilities"},
 
-    // No type argument is a C iso^, so nothing runs this branch. The types in
-    // it are still the ones that the condition gives.
-    {"fun f[A: C #any](x: ref->A) =>\n"
-     "    iftype A <: C iso^ then let q: A = x end",
-     "right side must be a subtype of left side"},
+    // s is a C iso that is still in use. The same patterns with A! are errors
+    // too.
+    {"fun f[A: C #send*](s: Id[A]!) =>\n"
+     "    iftype A <: C iso^ then match s | let y: val->A => None end end",
+     "this capture violates capabilities"},
+    {"fun f[A: C #send*](s: Id[A]!) =>\n"
+     "    iftype A <: C iso^ then try s as val->A end end",
+     "this capture violates capabilities"},
+    {"fun f[A: C #any*](s: Id[A]!) =>\n"
+     "    iftype A <: C trn^ then match s | let y: val->A => None end end",
+     "this capture violates capabilities"},
   };
 
   for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)

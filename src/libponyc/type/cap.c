@@ -3207,6 +3207,56 @@ static bool type_arg_can_be_ephemeral(ast_t* typeparamref)
   return (cap == TK_NONE) || is_cap_star(cap);
 }
 
+void type_set_instance(ast_t* type, token_id cap, token_id eph)
+{
+  pony_assert(ast_id(type) == TK_TYPEPARAMREF);
+  type_clear_changes(type);
+  type_set_eph(type, TK_NONE);
+  type_set_start_cap(type, cap);
+  type_set_eph(type, eph);
+
+  if(eph == TK_EPHEMERAL)
+    ast_setflag(cap_node(type), AST_FLAG_CAP_INSTANCE);
+}
+
+bool type_is_instance(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEPARAMREF) &&
+    (ast_checkflag(cap_node(type), AST_FLAG_CAP_INSTANCE) != 0);
+}
+
+void type_mark_instances(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        type_mark_instances(child);
+      break;
+
+    case TK_TYPEPARAMREF:
+      if(cap_series_empty(type) && (type_eph(type) == TK_EPHEMERAL))
+        ast_setflag(cap_node(type), AST_FLAG_CAP_INSTANCE);
+      break;
+
+    default: {}
+  }
+}
+
+bool type_alias_instance(ast_t* type)
+{
+  if(!type_is_instance(type) || !cap_series_empty(type) ||
+    (type_eph(type) != TK_EPHEMERAL))
+    return false;
+
+  cap_ensure_start(type);
+  cap_append_eph_raw(type, CAP_EPH_ALIAS, type);
+  cap_recompute(type);
+  return true;
+}
+
 void type_set_start_cap(ast_t* type, token_id cap)
 {
   pony_assert(cap_series_empty(type) || (ast_id(type) == TK_TYPEPARAMREF) ||
@@ -3274,7 +3324,7 @@ void type_clear_changes(ast_t* type)
   ast_setid(node, start);
 
   if(ast_id(type) == TK_TYPEPARAMREF)
-    ast_clearflag(node, AST_FLAG_WRITTEN_CAP);
+    ast_clearflag(node, AST_FLAG_WRITTEN_CAP | AST_FLAG_CAP_INSTANCE);
 }
 
 void type_replace_cap(ast_t* type, token_id cap)

@@ -7642,38 +7642,6 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     errorf, opt);
 }
 
-// Remove the `^` from each named type and type parameter in `type`, the bound
-// of a type parameter. Leaves tuples and type aliases as they are.
-static void clear_ephemerals(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        clear_ephemerals(child);
-      break;
-
-    case TK_ARROW:
-      clear_ephemerals(ast_childidx(type, 1));
-      break;
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-      if(type_eph(type) == TK_EPHEMERAL)
-      {
-        token_id cap = type_cap(type);
-        type_clear_changes(type);
-        type_set_start_cap(type, cap);
-        type_set_eph(type, TK_NONE);
-      }
-      break;
-
-    default: {}
-  }
-}
-
 // The viewpoint `arrow` with the upper bound of the type parameter at its right
 // end in place of the type parameter: (this->A | None) for this->T with
 // T: (A ref | None). NULL if no type parameter is there or it has no bound.
@@ -7689,14 +7657,6 @@ static ast_t* arrow_of_upper(ast_t* arrow, pass_opt_t* opt)
 
   if(upper == NULL)
     return NULL;
-
-  // When a viewpoint is compared for each capability, the type parameter can be
-  // an iso or a trn that is the alias of an iso^ or a trn^. The bound still
-  // has the `^`.
-  if((ast_id(right) == TK_TYPEPARAMREF) &&
-    ((type_start_cap(right) == TK_ISO) || (type_start_cap(right) == TK_TRN)) &&
-    (type_start_eph(right) == TK_NONE))
-    clear_ephemerals(upper);
 
   ast_t* view = viewpoint_rebuild_with_bound(arrow, upper, opt);
   ast_free_unattached(upper);

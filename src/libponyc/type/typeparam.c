@@ -2208,6 +2208,9 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
     r_constraint = unfolded;
   }
 
+  if(type_is_instance(typeparamref))
+    type_mark_instances(r_constraint);
+
   // The constraint, filtered by what is known about the type argument, then
   // changed as the value was changed.
   if(eph_only)

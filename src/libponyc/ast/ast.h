@@ -163,6 +163,7 @@ enum
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_FFI_BRANCHES.
   // On a TK_TYPEALIASREF, it's AST_FLAG_DEFERRED_MODIFIER.
   // On a type's ephemerality child, the bit is AST_FLAG_WRITTEN_EPHEMERAL.
+  // On the capability of a TK_TYPEPARAMREF, it's AST_FLAG_CAP_INSTANCE.
   AST_FLAG_ARROW_BUILT = 0x1000000,
   // On a TK_TYPEALIASREF only: the program didn't write the `!` or `^` after
   // it. The names pass put it there (typealias_defer_modifier).
@@ -179,6 +180,9 @@ enum
   // updating this, so read it only in the check of written types
   // (written_type.c).
   AST_FLAG_WRITTEN_EPHEMERAL = AST_FLAG_ARROW_BUILT,
+  // On the capability child of a TK_TYPEPARAMREF only (disjoint from the nodes
+  // above): type_set_instance made the type parameter an iso^ or a trn^.
+  AST_FLAG_CAP_INSTANCE = AST_FLAG_ARROW_BUILT,
   // On an argument's TK_SEQ only, a default argument copied into a call: every
   // method that the call can run is the one that the default was copied from,
   // with the type arguments that the copy has.

@@ -114,7 +114,10 @@ static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
         return type;
 
       type = ast_dup(type);
-      type_set_eph(type, TK_NONE);
+
+      if(!type_alias_instance(type))
+        type_set_eph(type, TK_NONE);
+
       return type;
 
     case TK_NONE:
