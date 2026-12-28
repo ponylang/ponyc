@@ -346,6 +346,10 @@ typedef enum
   // Keep it ephemeral.
   EPH_KEEP,
 
+  // Keep it ephemeral. Also change the members of an intersection that no value
+  // can have, such as `(A iso & A ref)`. The other rules reject one.
+  EPH_KEEP_ANY_ISECT,
+
   // Reject a type that is `iso^` or `trn^`, or a viewpoint with an `iso^` or
   // `trn^` left side that can be `iso^` or `trn^`.
   EPH_DENY_UNIQUE,
@@ -355,6 +359,11 @@ typedef enum
   // some type arguments.
   EPH_DENY_MAYBE_UNIQUE
 } eph_rule_t;
+
+static bool rule_keeps_eph(eph_rule_t rule)
+{
+  return (rule == EPH_KEEP) || (rule == EPH_KEEP_ANY_ISECT);
+}
 
 // Make `type` ephemeral, before a `consume` with a capability converts it.
 // Unlike type_change_eph, this keeps a `!` in type_eph, and it doesn't record a
@@ -376,7 +385,7 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
   token_id tcap = type_cap(type);
   token_id teph = type_eph(type);
 
-  if(rule != EPH_KEEP)
+  if(!rule_keeps_eph(rule))
   {
     if(cap_series_owns_eph(type))
     {
@@ -846,44 +855,62 @@ ast_t* viewpoint_recorded_type(ast_t* arrow)
     ast_childidx(arrow, 1) : NULL;
 }
 
-ast_t* add_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt)
-{
-  ast_t* result = NULL;
+static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
+  ast_t* pos, pass_opt_t* opt, bare_deferred_info_t* bare_deferred);
 
+// `type` after consume_type with `cap`, which is TK_NONE or TK_ALIASED. The
+// result can be `type`. consume_type gives NULL for an intersection that no
+// value can have. This changes its members, so that the check of the
+// intersection can report it.
+static ast_t* consume_step(ast_t* type, token_id cap, pass_opt_t* opt)
+{
+  ast_t* consumed = consume_whole_type(type, cap, EPH_KEEP_ANY_ISECT, NULL,
+    opt, NULL);
+  return (consumed != NULL) ? consumed : type;
+}
+
+// `type` with the step `op`. The result can be `type`. An alias that can't be
+// unfolded stays as it is.
+static ast_t* with_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt)
+{
   switch(op)
   {
     case CAP_EPH_ALIAS:
-      result = alias(type, opt);
-      break;
+    {
+      ast_t* aliased = alias(type, opt);
+      return (aliased != NULL) ? aliased : type;
+    }
 
     case CAP_EPH_CONSUME:
-      result = consume_type(type, TK_NONE, true, NULL, opt);
-      break;
+      return consume_step(type, TK_NONE, opt);
 
     case CAP_EPH_UNALIAS:
-      result = consume_type(type, TK_ALIASED, true, NULL, opt);
-      break;
+      return consume_step(type, TK_ALIASED, opt);
 
     // Each of these two is two steps: `!` then `^`, and `^` then `!`.
     case CAP_EPH_ALIAS_KEEP_EPH:
     case CAP_EPH_STRIP:
     {
       bool alias_first = (op == CAP_EPH_ALIAS_KEEP_EPH);
-      ast_t* first = alias_first ? alias(type, opt) :
-        consume_type(type, TK_NONE, true, NULL, opt);
+      ast_t* first = with_step(type,
+        alias_first ? CAP_EPH_ALIAS : CAP_EPH_CONSUME, opt);
+      ast_t* second = with_step(first,
+        alias_first ? CAP_EPH_CONSUME : CAP_EPH_ALIAS, opt);
 
-      if(first == NULL)
-        break;
-
-      result = alias_first ? consume_type(first, TK_NONE, true, NULL, opt) :
-        alias(first, opt);
-
-      if((first != type) && (first != result))
+      if((first != type) && (first != second))
         ast_free_unattached(first);
 
-      break;
+      return second;
     }
   }
+
+  pony_assert(0);
+  return type;
+}
+
+ast_t* add_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt)
+{
+  ast_t* result = with_step(type, op, opt);
 
   if(result != type)
     ast_free_unattached(type);
@@ -896,7 +923,7 @@ ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
 {
   ast_t* result = ast_dup(type);
 
-  for(size_t i = 0; (i < count) && (result != NULL); i++)
+  for(size_t i = 0; i < count; i++)
     result = add_step(result, ops[i], opt);
 
   return result;
@@ -1170,28 +1197,17 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt)
 
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)
 {
-  ast_t* r_type;
-
   switch(eph)
   {
     case TK_EPHEMERAL:
-      r_type = consume_type(type, TK_NONE, true, NULL, opt);
-      break;
+      return with_step(type, CAP_EPH_CONSUME, opt);
 
     case TK_ALIASED:
-      r_type = alias(type, opt);
-      break;
+      return with_step(type, CAP_EPH_ALIAS, opt);
 
     default:
       return type;
   }
-
-  // NULL when the modifier can't apply, such as `^` on an incompatible
-  // intersection. The type is then used without it.
-  if(r_type == NULL)
-    return type;
-
-  return r_type;
 }
 
 static bool cap_can_be_mutable(token_id cap, token_id eph)
@@ -1427,7 +1443,7 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   eph_rule_t rule, elements_t* elements, ast_t* pos, pass_opt_t* opt,
   bare_deferred_info_t* bare_deferred)
 {
-  bool allow_ephemeral = (rule == EPH_KEEP);
+  bool allow_ephemeral = rule_keeps_eph(rule);
   AST_GET_CHILDREN(type, left, right);
 
   bool reject = !allow_ephemeral &&
@@ -1616,7 +1632,7 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
   elements_t* elements, ast_t* pos, pass_opt_t* opt,
   bare_deferred_info_t* bare_deferred)
 {
-  bool allow_ephemeral = (rule == EPH_KEEP);
+  bool allow_ephemeral = rule_keeps_eph(rule);
 
   switch(ast_id(type))
   {
@@ -1625,7 +1641,8 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
 
     case TK_ISECTTYPE:
     {
-      if(!is_isect_compatible(type, allow_ephemeral, opt))
+      if((rule != EPH_KEEP_ANY_ISECT) &&
+        !is_isect_compatible(type, allow_ephemeral, opt))
         return NULL;
     }
     // fall-through
@@ -2531,98 +2548,9 @@ bool sendable(ast_t* type, pass_opt_t* opt)
   return ok;
 }
 
-// A copy of `type` after consume_type with `cap`. consume_type gives NULL for
-// an intersection that no value can have, such as `(A iso & A ref)`. This
-// changes the members of one too.
-static ast_t* consume_each(ast_t* type, token_id cap, pass_opt_t* opt)
-{
-  ast_t* consumed = consume_type(type, cap, true, NULL, opt);
-
-  if(consumed == type)
-    return ast_dup(type);
-
-  if(consumed != NULL)
-    return consumed;
-
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      ast_t* r_type = ast_from(type, ast_id(type));
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        ast_append(r_type, consume_each(child, cap, opt));
-
-      return r_type;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return ast_dup(type);
-
-      ast_t* r_type = consume_each(unfolded, cap, opt);
-      ast_free_unattached(unfolded);
-      return r_type;
-    }
-
-    default:
-      return ast_dup(type);
-  }
-}
-
 ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
 {
   cap_eph_op_t ops[CAP_EPH_OPS_MAX];
   int count = cap_series_eph_ops(from, ops);
-  ast_t* result = ast_dup(type);
-
-  for(int i = 0; i < count; i++)
-  {
-    ast_t* next = NULL;
-
-    switch(ops[i])
-    {
-      case CAP_EPH_ALIAS:
-        next = alias(result, opt);
-        break;
-
-      case CAP_EPH_ALIAS_KEEP_EPH:
-        next = alias_keep_ephemeral(result, opt);
-        break;
-
-      case CAP_EPH_CONSUME:
-        next = consume_each(result, TK_NONE, opt);
-        break;
-
-      case CAP_EPH_UNALIAS:
-        next = consume_each(result, TK_ALIASED, opt);
-        break;
-
-      case CAP_EPH_STRIP:
-      {
-        // A `^` and then a `!`. They don't change the type arguments.
-        ast_t* consumed = consume_each(result, TK_NONE, opt);
-        next = alias(consumed, opt);
-
-        if(next != consumed)
-          ast_free_unattached(consumed);
-        break;
-      }
-    }
-
-    // NULL is for a type alias that can't be unfolded.
-    if((next != NULL) && (next != result))
-    {
-      ast_free_unattached(result);
-      result = next;
-    }
-  }
-
-  return result;
+  return add_steps(type, ops, (size_t)count, opt);
 }

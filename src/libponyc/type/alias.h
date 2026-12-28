@@ -30,9 +30,8 @@ ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt);
 
 /**
  * Apply a `^` (TK_EPHEMERAL) or `!` (TK_ALIASED) written without a capability
- * to a whole type, as consume_type with no capability or alias does. May
- * return `type` itself, as it does when the modifier can't apply; the caller
- * owns any other result.
+ * to a whole type, as add_step does. May return `type` itself; the caller owns
+ * any other result.
  */
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
 
@@ -222,14 +221,15 @@ bool sendable(ast_t* type, pass_opt_t* opt);
 
 /**
  * Apply the step `op` to `type`, which the caller owns, as alias or
- * consume_type does. Returns the result, which may be `type`, or NULL if the
- * step can't be done. This frees `type` if it isn't the result.
+ * consume_type does. Where consume_type gives NULL, such as for an intersection
+ * of an iso and a ref, this changes each member. An alias that can't be
+ * unfolded stays as it is. Returns the result, which may be `type`. This frees
+ * `type` if it isn't the result.
  */
 ast_t* add_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt);
 
 /**
  * `type` with the `count` steps in `ops`, as a new type that the caller owns.
- * NULL if a step can't be done.
  */
 ast_t* add_steps(ast_t* type, const cap_eph_op_t* ops, size_t count,
   pass_opt_t* opt);

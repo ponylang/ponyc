@@ -51,6 +51,87 @@ class IsectTest : public PassTest
 {};
 
 
+// Aliases with a default type argument that puts a `^`, a `!` or both on a type
+// that can have one already.
+#define MODIFIERS(any) \
+  "type Id[A: " any "] is A\n" \
+  "type Consumed[A: " any ", B: " any " = A^] is B\n" \
+  "type Aliased[A: " any ", B: " any " = A!] is B\n" \
+  "type AliasedConsumed[A: " any ", B: " any " = A!, Z: " any " = B^] is Z\n" \
+  "type ConsumedAliased[A: " any ", B: " any " = A^, Z: " any " = B!] is Z\n"
+
+TEST_F(IsectTest, CapabilitiesDifferBehindADefaultTypeArgument)
+{
+  const struct
+  {
+    const char* type;
+    const char* err;
+  } cases[] = {
+    {"Consumed[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso^", "T2 ref^")},
+    {"Consumed[Id[(T1 iso & T2 ref)]!]", CAPS("T1 iso!", "T2 ref^")},
+    {"Aliased[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso", "T2 ref")},
+    {"Aliased[Id[(T1 iso & T2 ref)]!]", CAPS("T1 iso!", "T2 ref")},
+    {"AliasedConsumed[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso^", "T2 ref^")},
+    {"ConsumedAliased[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso", "T2 ref")},
+    {"Consumed[Id[((T1 iso & T2 ref) | None)]^]", CAPS("T1 iso^", "T2 ref^")}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.type);
+    std::string src = std::string(DEFS MODIFIERS("Any #any*")
+      "class User\n"
+      "  fun f(x: ") + c.type + ") => None\n" MAIN;
+    INVALID(src.c_str(), c.err);
+  }
+
+  // An iso^ isn't an #any.
+  INVALID(DEFS MODIFIERS("Any #any")
+    "class User\n"
+    "  fun f(x: Consumed[Id[(T1 iso & T2 ref)]^]) => None\n" MAIN,
+    "type argument is outside its constraint");
+
+  // The right side of a condition is a tuple behind the alias.
+  INVALID(DEFS MODIFIERS("Any #any*")
+    "class User[A: Any #any, B: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype (A, B) <: Consumed[Id[((T1 iso & T2 ref), T2 ref)]^]\n"
+    "    then None else None end\n" MAIN,
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(IsectTest, CapabilitiesAreTheSameBehindADefaultTypeArgument)
+{
+  for(const char* type : {"Consumed[Id[(T1 iso & T2 iso)]!]",
+    "Aliased[Id[(T1 iso & T2 iso)]^]", "Aliased[Id[(T1 iso & T2 iso)]!]",
+    "AliasedConsumed[Id[(T1 iso & T2 iso)]!]",
+    "ConsumedAliased[Id[(T1 iso & T2 iso)]^]"})
+  {
+    SCOPED_TRACE(type);
+    std::string src = std::string(DEFS MODIFIERS("Any #any*")
+      "class User\n"
+      "  fun f(x: ") + type + ") => None\n" MAIN;
+    VALID(src.c_str());
+  }
+}
+
+TEST_F(IsectTest, CapabilitiesDifferUnderRepeatedAliases)
+{
+  // No value has the type that Drop gets, but Drop doesn't use it.
+  std::string src = DEFS MODIFIERS("Any #any*")
+    "type Drop[A: Any #any*] is U64\n"
+    "type P0[A: Any #any*] is (A, A)\n";
+
+  for(int i = 1; i <= 26; i++)
+  {
+    std::string p = "P" + std::to_string(i - 1) + "[A]";
+    src += "type P" + std::to_string(i) + "[A: Any #any*] is (" + p + ", " + p +
+      ")\n";
+  }
+
+  VALID((src + "class User\n"
+    "  fun f(x: Drop[P26[(T1 iso & T2 ref)]^]) => None\n" MAIN).c_str());
+}
+
 TEST_F(IsectTest, TraitsWithOneCapability)
 {
   VALID(IN_CLASS("  fun f(x: (T1 ref & T2 ref)) => None\n"));
