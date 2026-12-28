@@ -36,6 +36,7 @@ protected:
       "  var x: T\n"
       "  new create(x': T) => x = consume x'\n"
       "type Id[X: Any #any*] is X\n"
+      "type IsoEph is C iso^\n"
       "class G[X]\n"
       "trait Tr\n"
       "interface Src[X: Any #any*]\n"
@@ -268,6 +269,24 @@ TEST_F(ViewpointInstancesTest, FitsForEachCapability)
     "fun f[V: D #read](d: V): (C ref | C val | None) =>\n"
     "    iftype V <: (D ref | D val) then d.c end",
 
+    // No type argument is a C iso^ or a C trn^, so nothing runs these branches.
+    "fun f[A: C #any](x: ref->A) =>\n"
+    "    iftype A <: C iso^ then let q: A = x end",
+    "fun f[A: C #any](x: ref->A) =>\n"
+    "    iftype A <: C trn^ then let q: A = x end",
+
+    // A consumed B! is an iso^, and a C iso fits a C tag.
+    "fun f[A: C #any*, B: C #any*](x: ref->B!) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      iftype B <: A then let y: C val = consume x end\n"
+    "    end",
+    "fun f[A: C #any*, B: (A | None)](x: ref->B!) =>\n"
+    "    iftype A <: C iso^ then let y: (C tag | None) = x end",
+    "fun f[A: C #send*](s: Id[A]!) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      match consume s | let y: val->A => None end\n"
+    "    end",
+
     // A consumed V->C iso is an iso^ or a val, and each fits a val.
     "fun f[V: D #read](s: V->C iso) =>\n"
     "    iftype V <: (D ref | D val) then let y: C val = consume s end",
@@ -387,8 +406,8 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
       "      match x | let y: (val->A | None) => None end\n"
       "    end", capture},
 
-    // x is an iso or a trn, and it's still in use. The `^` is only in the
-    // constraint of the type parameter that B is.
+    // x can be a C iso or a C trn that is still in use. Only the constraint of
+    // A has the `^`, and the constraint of the type parameter in x leads to A.
     {"fun f[A: C #any*, B: C #any*](x: ref->B!) =>\n"
       "    iftype A <: C iso^ then\n"
       "      iftype B <: A then let y: C val = x end\n"
@@ -409,6 +428,41 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
       "        iftype Z <: B then let y: C val = x end\n"
       "      end\n"
       "    end", assign},
+    {"fun f[A: C #any*, B: C #any*](x: B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then match x | let y: val->A => None end end\n"
+      "    end", capture},
+
+    // A! is an iso or a trn if A is an iso^ or a trn^, and x can't become a
+    // second one.
+    {"fun f[A: C #any*, B: (A | None)](x: ref->B!) =>\n"
+      "    let y: (A! | None) = x", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: val->B) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None)](x: box->B!) =>\n"
+      "    iftype A <: C trn^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: C #any*, B: (A | None), Z: B](x: val->Z) =>\n"
+      "    iftype A <: C iso^ then let y: (A! | None) = x end", assign},
+    {"fun f[A: Any #any*, B: Any #any*](x: ref->B!) =>\n"
+      "    iftype A <: C iso^ then\n"
+      "      iftype B <: A then let y: (A! | None) = x end\n"
+      "    end", assign},
+    {"fun f[A: C #send*, B: A, Z: C #any*](x: ref->Z!) =>\n"
+      "    iftype A <: IsoEph then\n"
+      "      iftype B <: A then\n"
+      "        iftype Z <: (A | B) then let y: ref->A! = x end\n"
+      "      end\n"
+      "    end", assign},
+
+    // The same patterns are errors for an A! too.
+    {"fun f[A: C #send*](s: Id[A]!) =>\n"
+      "    iftype A <: C iso^ then match s | let y: val->A => None end end",
+      capture},
+    {"fun f[A: C #send*](s: Id[A]!) =>\n"
+      "    iftype A <: C iso^ then try s as val->A end end", capture},
+    {"fun f[A: C #any*](s: Id[A]!) =>\n"
+      "    iftype A <: C trn^ then match s | let y: val->A => None end end",
+      capture},
 
     // box->A can be a C tag.
     {"fun f[A: (C iso | None)](s: box->A) =>\n"
@@ -862,18 +916,6 @@ TEST_F(ViewpointInstancesTest, NewErrors)
      "    else\n"
      "      None\n"
      "    end",
-     "this capture violates capabilities"},
-
-    // s is a C iso that is still in use. The same patterns with A! are errors
-    // too.
-    {"fun f[A: C #send*](s: Id[A]!) =>\n"
-     "    iftype A <: C iso^ then match s | let y: val->A => None end end",
-     "this capture violates capabilities"},
-    {"fun f[A: C #send*](s: Id[A]!) =>\n"
-     "    iftype A <: C iso^ then try s as val->A end end",
-     "this capture violates capabilities"},
-    {"fun f[A: C #any*](s: Id[A]!) =>\n"
-     "    iftype A <: C trn^ then match s | let y: val->A => None end end",
      "this capture violates capabilities"},
   };
 

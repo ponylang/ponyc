@@ -181,7 +181,8 @@ enum
   // (written_type.c).
   AST_FLAG_WRITTEN_EPHEMERAL = AST_FLAG_ARROW_BUILT,
   // On the capability child of a TK_TYPEPARAMREF only (disjoint from the nodes
-  // above): type_set_instance made the type parameter an iso^ or a trn^.
+  // above): the type parameter stands for an iso^ or a trn^. See
+  // type_is_instance.
   AST_FLAG_CAP_INSTANCE = AST_FLAG_ARROW_BUILT,
   // On an argument's TK_SEQ only, a default argument copied into a call: every
   // method that the call can run is the one that the default was copied from,
