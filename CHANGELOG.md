@@ -760,6 +760,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `ponyc` rejecting capability sets in `iftype` method specialization guards ([PR #9146](https://github.com/ponylang/ponyc/pull/9146))
 - Fix capability checks for viewpoint-adapted match operands and patterns ([PR #9163](https://github.com/ponylang/ponyc/pull/9163))
 - Fix valid calls rejected when a constraint rules out a type ([PR #9168](https://github.com/ponylang/ponyc/pull/9168))
+- Fix `TCPConnection` aborting the program or connecting twice before it has started ([PR #9187](https://github.com/ponylang/ponyc/pull/9187))
 
 ### Added
 
