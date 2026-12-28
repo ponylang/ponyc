@@ -758,6 +758,56 @@ TEST_P(CodegenFFIExtensionTest, MethodAddressConvention)
   EXPECT_EQ(calls, 1u);
 }
 
+TEST_F(CodegenFFITest, CallbackOfMethodWhoseResultIsAUnionOfNone)
+{
+  // A union whose members are all None is stored as None, so the function
+  // pointer has no result.
+  for(const char* result : {"None", "(None ref | None val)", "NoneAlias",
+    "OrNone[None ref]", "(None | U8)"})
+  {
+    SCOPED_TRACE(result);
+    std::string f = std::string("  fun f(): ") + result;
+    std::string src = "use @call[None](...)\n"
+      "type NoneAlias is (None ref | None val)\n"
+      "type OrNone[X] is (X | None)\n"
+      "trait T\n" + f + "\n"
+      "class A is T\n" + f + " => None\n"
+      "class B is T\n" + f + " => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: A ref = A\n"
+      "    @call(addressof a.f)\n"
+      "    take(a)\n"
+      "    take(B)\n"
+      "  fun take(t: T) => @call(addressof t.f)";
+
+    TEST_COMPILE(src.c_str());
+    bool none = strcmp(result, "(None | U8)") != 0;
+
+    for(const char* type : {"A", "B"})
+    {
+      SCOPED_TRACE(type);
+      reach_type_t* t = reach_type_name(compile->reach, type, &opt);
+      ASSERT_NE(t, nullptr);
+      reach_method_t* m = reach_method(t, TK_REF, stringtab(opt.strtab, "f"),
+        NULL, &opt);
+      ASSERT_NE(m, nullptr);
+      LLVMValueRef func = ((compile_method_t*)m->c_method)->func;
+      LLVMValueRef wrapper = LLVMGetNamedFunction(LLVMGetGlobalParent(func),
+        genname_program_fn(LLVMGetValueName(func), ".c_void_callback",
+          opt.strtab));
+      EXPECT_EQ(wrapper != nullptr, none);
+    }
+
+    reach_type_t* t = reach_type_name(compile->reach, "T", &opt);
+    ASSERT_NE(t, nullptr);
+    reach_method_t* slot = reach_method(t, TK_REF, stringtab(opt.strtab, "f"),
+      NULL, &opt);
+    ASSERT_NE(slot, nullptr);
+    EXPECT_EQ(slot->void_callback_index != UINT32_MAX, none);
+  }
+}
+
 // A method that returns None is a void function in C. One that returns a union
 // with None isn't.
 TEST_F(CodegenFFITest, ExportedMethodsThatReturnNone)

@@ -7396,7 +7396,7 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   pony_assert(fun != NULL);
 
   AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result);
-  ast_t* c_result = deferred_reify_for_check(fun, result, opt);
+  ast_t* c_result = deferred_reify(fun, result, opt);
   *returns_none = is_none(c_result);
   ast_free_unattached(c_result);
 
