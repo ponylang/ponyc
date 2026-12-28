@@ -169,24 +169,22 @@ class _ConnectionNone[TCP: TCPBackend ref, Asio: AsioBackend ref]
   fun ref send(conn: TCPConnection[TCP, Asio] ref,
     data: (ByteSeq | ByteSeqIter)): SendResult
   =>
-    _Unreachable()
     SendErrorNotConnected
 
   fun ref drained(conn: TCPConnection[TCP, Asio] ref) =>
     _Unreachable()
 
   fun ref close(conn: TCPConnection[TCP, Asio] ref) =>
-    _Unreachable()
+    // Nothing has been sent, so there's nothing to wait for.
+    hard_close(conn, _UnspecifiedCause)
 
   fun ref hard_close(conn: TCPConnection[TCP, Asio] ref,
     cause: _HardCloseCause)
   =>
-    // _finish_initialization is a self→self message queued during the
-    // constructor. dispose() comes from an external actor. Different senders
-    // have no ordering guarantee, so dispose() can arrive first — unlikely
-    // but possible. Transition to _Closed so _finish_initialization (which
-    // will still run) sees it and skips ASIO event creation. No ASIO event
-    // exists yet, so close the raw fd directly and dispose TLS.
+    // The actor can close a new connection before the message that starts it
+    // arrives, and so can another actor with dispose(). In the state _Closed,
+    // _finish_initialization doesn't start the connection. No ASIO event exists
+    // yet, so close the raw fd directly and dispose TLS.
     conn._set_state(_Closed[TCP, Asio])
     conn._close_raw_fd()
     conn._dispose_tls()
@@ -197,7 +195,6 @@ class _ConnectionNone[TCP: TCPBackend ref, Asio: AsioBackend ref]
     host: String)
     : (None | StartTLSError)
   =>
-    _Unreachable()
     StartTLSNotConnected
 
   fun ref read_again(conn: TCPConnection[TCP, Asio] ref) =>

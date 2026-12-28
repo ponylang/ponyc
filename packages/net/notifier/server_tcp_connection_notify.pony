@@ -78,7 +78,8 @@ trait ServerTCPConnectionNotify
 
   fun ref on_closed(conn: ServerTCPConnection ref) =>
     """
-    Called when the connection is closed.
+    Called when the connection is closed. Not called for a connection that is
+    closed before it was ready for application data.
     """
     None
 
@@ -86,7 +87,8 @@ trait ServerTCPConnectionNotify
     reason: net.StartFailureReason)
     """
     Called when a server connection fails to start — for example, an SSL
-    handshake failure before `on_accepted` would have fired.
+    handshake failure before `on_accepted` would have fired. Not called for a
+    connection that is closed before it has started.
     """
 
   fun ref on_tls_ready(conn: ServerTCPConnection ref) =>

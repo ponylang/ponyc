@@ -14,7 +14,8 @@ trait ServerLifecycleEventReceiver[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _on_closed() =>
     """
-    Called when the connection is closed.
+    Called when the connection is closed. Not called for a connection that is
+    closed before it was ready for application data.
     """
     None
 
@@ -114,6 +115,8 @@ trait ServerLifecycleEventReceiver[TCP: TCPBackend ref = RuntimeBackend,
 
     The `reason` parameter identifies the cause of the failure.
     `StartFailedSSL` indicates SSL session creation or handshake failure.
+
+    Not called for a connection that is closed before it has started.
     """
 
   fun ref _on_tls_ready() =>

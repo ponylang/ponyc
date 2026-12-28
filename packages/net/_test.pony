@@ -257,6 +257,14 @@ actor \nodoc\ Main is TestList
     test(
       _TestReplacedBeforeStart(
         _TestStartKindConnectedUDP, _TestPlaceholderBeforeStart))
+    test(_TestConnectionStart(_TestCloseBeforeStart))
+    test(_TestConnectionStart(_TestReplaceBeforeStart))
+    test(_TestConnectionStart(_TestCloseAndReplaceBeforeStart))
+    test(_TestConnectionStart(_TestPlaceholderBeforeStart))
+    test(_TestServerClosedBeforeStart(false))
+    test(_TestServerClosedBeforeStart(true))
+    test(_TestConnectionPlaceholderMethods)
+    test(_TestConnectionMethodsBeforeStart)
     test(_TestReplacedUDPSocketReadsAgain)
     test(_TestReplaceClosingConnection)
     test(_TestListenerForgetsReplacedConnection(_TestReplaceAtOnce))

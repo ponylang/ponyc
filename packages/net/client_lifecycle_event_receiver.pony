@@ -40,11 +40,14 @@ trait ClientLifecycleEventReceiver[TCP: TCPBackend ref = RuntimeBackend,
     (the connection attempt timed out before completing), or
     `ConnectionFailedTimerError` (the connect timer's ASIO event
     subscription failed).
+
+    Not called for a connection that is closed before it has started.
     """
 
   fun ref _on_closed() =>
     """
-    Called when the connection is closed.
+    Called when the connection is closed. Not called for a connection that is
+    closed before it was ready for application data.
     """
     None
 
