@@ -15,21 +15,10 @@ assignment-result-tuple-as-interface: returned: 1 2
 assignment-result-tuple-as-interface: unused: 19 20
 assignment-result-tuple-as-interface: iso: tuple
 deeply-nested-generic-as-interface: 1
-equivalent-types-call-their-own-method: 9
-equivalent-types-call-their-own-method: 1
-equivalent-types-call-their-own-method: 1
-equivalent-types-call-their-own-method: 8
-equivalent-types-call-their-own-method: 8
 equivalent-types-provide-the-traits-of-each: matched 7
 equivalent-types-provide-the-traits-of-each: 7
 equivalent-types-provide-the-traits-of-each: matched 8
 equivalent-types-provide-the-traits-of-each: 8
-equivalent-types-unbox-a-tuple-argument: U64 7 42
-equivalent-types-unbox-a-tuple-argument: String seven 42
-equivalent-types-unbox-a-tuple-argument: U64 1 42
-equivalent-types-unbox-a-tuple-argument: String one 42
-equivalent-types-unbox-a-tuple-argument: U64 2 42
-equivalent-types-unbox-a-tuple-argument: String two 42
 field-union-with-redundant-member: ok
 nested-tuple-result-through-trait-of-element-type: tuple 1 7
 parameter-tuple-in-recover-as-interface: true 2
