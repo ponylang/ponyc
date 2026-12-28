@@ -8299,9 +8299,9 @@ TEST_F(TypeArgInferenceTest, DefaultKept_IftypeInOtherControlStructure)
   }
 }
 
-// A G[A] is a HasN only where A is known to be a U8. Inside the if, that G[A]
-// has to fit the parameter outside the iftype. A break that leaves the iftype
-// gives its value to the loop, so there it's checked as in the branch.
+// A G[A] is a HasN only where A is known to be a U8. Inside the if, or as the
+// value of a break that leaves the iftype, that G[A] has to fit the parameter
+// outside the iftype.
 TEST_F(TypeArgInferenceTest, DefaultKept_FitsOnlyWithTheIftypeCondition)
 {
   struct { const char* value; const char* error; } const rows[] =
@@ -8309,9 +8309,10 @@ TEST_F(TypeArgInferenceTest, DefaultKept_FitsOnlyWithTheIftypeCondition)
     {"iftype A <: U8 then G[A] else D end", NULL},
     {"if c then iftype A <: U8 then G[A] else D end else D end",
       not_in_constraint},
-    {"while c do iftype A <: U8 then break G[A] end; D else D end", NULL},
+    {"while c do iftype A <: U8 then break G[A] end; D else D end",
+      not_in_constraint},
     {"while c do iftype A <: U8 then if c then break G[A] end end; D "
-      "else D end", NULL}
+      "else D end", not_in_constraint}
   };
 
   for(const auto& row : rows)
@@ -8334,26 +8335,44 @@ TEST_F(TypeArgInferenceTest, DefaultKept_FitsOnlyWithTheIftypeCondition)
 }
 
 // The [ct] needs X to be C tag, but it has no type yet when the type arguments
-// are picked. The G[A] fits with C tag, so the default doesn't stay.
-TEST_F(TypeArgInferenceTest, DefaultDropped_BreakFitsWithTheIftypeCondition)
+// are picked. The default doesn't stay if the other argument fits with C tag. A
+// G[A] fits only with the condition, so it doesn't fit outside of the iftype.
+TEST_F(TypeArgInferenceTest, DefaultDropped_BreakFitsOutsideTheIftype)
 {
-  TEST_COMPILE("class C\n"
-    "  new create() => None\n"
-    "interface val Fn[X: Any #share]\n"
-    "  fun apply(x: X): None\n"
-    "interface val Src[X: Any #share]\n"
-    "  fun n(): Fn[X]\n"
-    "class val G[T: Any val]\n"
-    "  new val create() => None\n"
-    "  fun n(): T => n()\n"
-    "class val D\n"
-    "  new val create() => None\n"
-    "  fun n(): Fn[C tag] => n()\n"
-    "primitive P\n"
-    "  fun f[X: Any #share = C val](x: X, y: Src[X], z: Array[X]) => None\n"
-    "  fun t[A: (Fn[C tag] | Fn[C val])](c: Bool, ct: C tag) =>\n"
-    "    f(C, while c do iftype A <: Fn[C tag] then break G[A] end; D\n"
-    "      else D end, [ct])\n");
+  const char* element_error =
+    "array element not a subtype of specified array type";
+
+  struct { const char* value; const char* error; } const rows[] =
+  {
+    {"while c do iftype A <: Fn[C tag] then break G[Fn[C tag]] end; D "
+      "else D end", NULL},
+    {"while c do iftype A <: Fn[C tag] then break G[A] end; D else D end",
+      element_error},
+    {"if c then iftype A <: Fn[C tag] then G[A] else D end else D end",
+      element_error}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "interface val Fn[X: Any #share]\n"
+      "  fun apply(x: X): None\n"
+      "interface val Src[X: Any #share]\n"
+      "  fun n(): Fn[X]\n"
+      "class val G[T: Any val]\n"
+      "  new val create() => None\n"
+      "  fun n(): T => n()\n"
+      "class val D\n"
+      "  new val create() => None\n"
+      "  fun n(): Fn[C tag] => n()\n"
+      "primitive P\n"
+      "  fun f[X: Any #share = C val](x: X, y: Src[X], z: Array[X]) => None\n"
+      "  fun t[A: (Fn[C tag] | Fn[C val])](c: Bool, ct: C tag) =>\n"
+      "    f(C, ") + row.value + ", [ct])\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
 }
 
 // The 1 has no type yet when we check the default, because it can't take the

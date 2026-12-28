@@ -159,9 +159,8 @@ ast_t* iftype_of_value(ast_t* value);
  * non-iftype control expression), the then branch is checked with the
  * condition's narrowings in `target` and the else branch without them. An
  * enclosed iftype doesn't narrow `target`, and the type of each of its values
- * must fit as it is outside that iftype. The value of a `break` that leaves the
- * iftype isn't one of its values: if no iftype around the loop is enclosed,
- * that value must fit with the type that it has at the `break`. On success (a
+ * must fit as it is outside that iftype. The same goes for the value of a
+ * `break` and each iftype between the `break` and its loop. On success (a
  * branch with no type is ignored if an error is already reported), sets the
  * type of the control expression, any nested control expressions checked along
  * the way, and each sequence around them to `target`, and discards `errorf`.
@@ -199,13 +198,12 @@ ast_t* type_at_outer(pass_opt_t* opt, ast_t* type, ast_t* from, ast_t* outer);
  * iftype then branch, `branch` itself or one around it, whose condition narrows
  * the type that `branch` must fit, or NULL if there is none. The condition of
  * an iftype inside another kind of control-flow expression doesn't narrow it.
- * If `branch` is a value of such an iftype, `enclosed` is the outermost one,
- * and the type that has to fit is the one outside of it (see type_at_outer).
- * Otherwise `enclosed` is NULL. A `break` that leaves an iftype gives its value
- * to the loop, so that isn't a value of the iftype.
+ * `outer` is the outermost control-flow expression around `branch` in the
+ * checked value that isn't an iftype, or NULL if there is none. The type that
+ * has to fit is the one that `branch` has at `outer` (see type_at_outer).
  */
 typedef bool (*branch_check_t)(pass_opt_t* opt, ast_t* branch,
-  ast_t* then_branch, ast_t* enclosed, void* ctx);
+  ast_t* then_branch, ast_t* outer, void* ctx);
 
 /**
  * Whether `value` is a control-flow expression, possibly in sequences, and

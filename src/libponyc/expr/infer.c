@@ -2853,11 +2853,11 @@ typedef struct typed_fit_ctx_t
 } typed_fit_ctx_t;
 
 static bool typed_branch_fits_trial(pass_opt_t* opt, ast_t* branch,
-  ast_t* then_branch, ast_t* enclosed, void* raw_ctx)
+  ast_t* then_branch, ast_t* outer, void* raw_ctx)
 {
   typed_fit_ctx_t* ctx = (typed_fit_ctx_t*)raw_ctx;
   return value_fits_trial(ctx->call, ctx->typeparam, ctx->trial,
-    ctx->param_type, branch, enclosed, then_branch, ctx->arg, ctx->as, opt);
+    ctx->param_type, branch, outer, then_branch, ctx->arg, ctx->as, opt);
 }
 
 // Whether the typed argument `arg` fits `param_type` with the type arguments in

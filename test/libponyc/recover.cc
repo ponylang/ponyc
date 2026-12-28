@@ -3451,7 +3451,7 @@ TEST_F(RecoverTest, CanAutoRecover_IftypeInOtherControlFlow)
     "try if d then error end; p else iftype A <: U8 then S else p end end",
     "match c | true => p else iftype A <: U8 then S else p end end",
 
-    // A `break` out of an iftype isn't a value of the iftype.
+    // A `break` value that leaves an iftype.
     "while c do iftype A <: U8 then break S else break p end else S end",
 
     // Nested.
@@ -3590,27 +3590,46 @@ TEST_F(RecoverTest, CanAutoRecover_IftypeInOtherControlFlowDeclaredTypes)
     "    if c then iftype A <: U8 then Box[A] else Box[A] end else Box[A] end\n"
     "  fun struct_type_argument(c: Bool, p: SBox[A] val): SBox[A] val =>\n"
     "    if c then iftype A <: U8 then SBox[A] else SBox[A] end else p end\n"
-    // A `break` value isn't a value of the iftype, so the type that it has in
-    // the branch counts.
+    // A `break` value fits with the type that it has at its loop.
     "class Breaks[A: Any val]\n"
-    "  fun narrowed(a: A, b: A, c: Bool): A =>\n"
-    "    while c do iftype A <: V then break a else break b end else b end\n"
-    "  fun in_if(a: A, b: A, c: Bool): A =>\n"
-    "    if c then\n"
-    "      while c do iftype A <: V then break a else break b end else b end\n"
-    "    else\n"
-    "      b\n"
-    "    end\n"
-    "class BreakViews[A: Key #read]\n"
-    "  fun f(c: Bool, d: Bool, y: A->Foo ref): Foo val =>\n"
+    "  fun narrowed_value(c: Bool, a: A): V val =>\n"
     "    while c do\n"
-    "      iftype A <: Key val then\n"
+    "      iftype A <: V val then break a else break V end\n"
+    "    else\n"
+    "      V\n"
+    "    end\n"
+    "  fun recovered_type_argument(c: Bool, p: Box[A] val): Box[A] val =>\n"
+    "    while c do iftype A <: V then break Box[A] else break p end\n"
+    "    else p end\n"
+    "  fun recovered(c: Bool, d: Bool, y: Foo val): Foo val =>\n"
+    "    while c do\n"
+    "      iftype A <: V then\n"
     "        break if d then y else Foo end\n"
     "      else\n"
     "        break Foo\n"
     "      end\n"
     "    else\n"
     "      Foo\n"
+    "    end\n"
+    // `Box[A]` is recovered with the type argument that it has at the loop.
+    "primitive BreakBox[A: Key #read]\n"
+    "  fun f(c: Bool): Box[A] val =>\n"
+    "    while c do\n"
+    "      iftype A <: Key box then break Box[A] else break Box[A] end\n"
+    "    else\n"
+    "      Box[A]\n"
+    "    end\n"
+    // An iftype around the loop still narrows the declared type.
+    "class BreakTarget[A: Key #read, B: Any val]\n"
+    "  fun f(c: Bool, y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      while c do\n"
+    "        iftype B <: U8 then break Foo else break y end\n"
+    "      else\n"
+    "        Foo\n"
+    "      end\n"
+    "    else\n"
+    "      y\n"
     "    end\n"
     "primitive Q[A: Any val]\n"
     "  fun narrowed_value(c: Bool, a: A): V val =>\n"
@@ -3637,10 +3656,11 @@ TEST_F(RecoverTest, CanAutoRecover_IftypeInOtherControlFlowDeclaredTypes)
     "    let b: SBox[U8] val = SBox[U8]\n"
     "    Structs[U8].f(b, true, true, true)\n"
     "    Q[V val].narrowed_value(true, v)\n"
-    "    Breaks[V val].narrowed(v, v, true)\n"
-    "    Breaks[U8].narrowed(1, 2, true)\n"
-    "    Breaks[V val].in_if(v, v, true)\n"
-    "    BreakViews[Key val].f(true, false, y)";
+    "    Breaks[V val].narrowed_value(true, v)\n"
+    "    BreakBox[Key val].f(true)\n"
+    "    BreakTarget[Key val, U8].f(true, y)\n"
+    "    Breaks[V val].recovered_type_argument(true, Box[V val])\n"
+    "    Breaks[U8].recovered(true, false, y)";
 
   TEST_COMPILE_IR(src);
 }
@@ -3723,7 +3743,7 @@ TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlow)
     {"fun f[A: Any val](c: Bool, d: Bool, a: A, b: A): A =>\n"
       "    if c then\n"
       "      iftype A <: Key val then\n"
-      "        while d do break a else b end\n"
+      "        while d do return b else a end\n"
       "      else\n"
       "        b\n"
       "      end\n"
@@ -3738,6 +3758,80 @@ TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlow)
       "      else\n"
       "        b\n"
       "      end\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+
+    // A `break` value that leaves an iftype follows the same rule.
+    {"fun f[A: Any val](c: Bool, a: A, b: A): A =>\n"
+      "    while c do iftype A <: Key val then break a else break b end\n"
+      "    else b end", body_error},
+    {"fun f[A: Any val](c: Bool, a: A, b: A): A =>\n"
+      "    if c then\n"
+      "      while c do iftype A <: Key val then break a else break b end\n"
+      "      else b end\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+    {"fun f[A: Any val](c: Bool, a: A, b: A): A =>\n"
+      "    repeat\n"
+      "      if c then iftype A <: Key val then break a end end\n"
+      "      b\n"
+      "    until c end", body_error},
+    {"fun f[A: Any val](c: Bool, d: Bool, a: A, b: A): A =>\n"
+      "    while c do\n"
+      "      iftype A <: Key val then break if d then a else b end end\n"
+      "      b\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+    {"fun f[A: Key #read](c: Bool, y: A->Foo ref, p: Foo val): Foo val =>\n"
+      "    while c do iftype A <: Key val then break y else break p end\n"
+      "    else p end", body_error},
+
+    // The loop is an argument.
+    {"fun take[A: Any val](x: A) => None\n"
+      "  fun f[A: Any val](c: Bool, a: A, b: A) =>\n"
+      "    take[A](while c do\n"
+      "      iftype A <: Key val then break a else break b end\n"
+      "    else b end)", "argument not assignable to parameter"},
+
+    // The `break` value has its own iftype, which changes no type.
+    {"fun f[A: Any val, B: Any val](c: Bool, a: A, b: A): A =>\n"
+      "    while c do\n"
+      "      iftype A <: Key val then\n"
+      "        break iftype B <: U8 then a else b end\n"
+      "      end\n"
+      "      b\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+
+    // The `break` value leaves no iftype, but the value of its loop does.
+    {"fun f[A: Any val](c: Bool, d: Bool, a: A, b: A): A =>\n"
+      "    if c then\n"
+      "      iftype A <: Key val then\n"
+      "        while d do break a else return b end\n"
+      "      else\n"
+      "        b\n"
+      "      end\n"
+      "    else\n"
+      "      b\n"
+      "    end", body_error},
+
+    // A number literal gets the type that `A` has in the branch.
+    {"fun f[A: (U8 | U16)](c: Bool, b: A): A =>\n"
+      "    while c do iftype A <: U8 then break 1 else break b end\n"
+      "    else b end", body_error},
+
+    // The `break` value leaves two iftypes, and only the outer one changes its
+    // type.
+    {"fun f[A: Any val, B: Any val](c: Bool, a: A, b: A): A =>\n"
+      "    while c do\n"
+      "      iftype A <: Key val then\n"
+      "        iftype B <: U8 then break a end\n"
+      "      end\n"
+      "      b\n"
       "    else\n"
       "      b\n"
       "    end", body_error},
@@ -3800,9 +3894,10 @@ TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlow)
 
 TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlowErrorType)
 {
-  // The error has the type that the value has outside the iftype. Only an error
-  // for an iftype around the `if` shows the type of a branch.
-  const char* src =
+  // The error has the type that the value has outside the iftype that it leaves.
+  // Only an error for an iftype around the `if` or the loop shows the type of a
+  // branch.
+  const char* src1 =
     "class val V\n"
     "  new val create() => None\n"
     "primitive P[A: Any val, B: Any val]\n"
@@ -3813,7 +3908,25 @@ TEST_F(RecoverTest, CantAutoRecover_IftypeInOtherControlFlowErrorType)
     "      b\n"
     "    end";
 
-  DO(test_expected_error_with_frame(src, "ir",
+  DO(test_expected_error_with_frame(src1, "ir",
+    "function body isn't the result type",
+    "this branch's value has type V val"));
+
+  TearDown();
+  SetUp();
+
+  const char* src2 =
+    "class val V\n"
+    "  new val create() => None\n"
+    "primitive P[A: Any val, B: Any val]\n"
+    "  fun f(c: Bool, a: A, b: A): A =>\n"
+    "    iftype B <: U8 then\n"
+    "      while c do iftype A <: V then break a else break b end else b end\n"
+    "    else\n"
+    "      b\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src2, "ir",
     "function body isn't the result type",
     "this branch's value has type V val"));
 }
