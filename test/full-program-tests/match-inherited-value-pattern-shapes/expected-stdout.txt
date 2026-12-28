@@ -1,2 +1,0 @@
-eq,else | eq,else | eq,else | eq,else | eq,else,else | cap,eq and cap,dc,else | pair,else,one,else,else | guard,eq,else
-eq,else | eq,else | eq,else | eq,else | eq,else,else | cap,eq and cap,dc,else | pair,else,one,else,else | guard,eq,else

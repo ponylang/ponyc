@@ -1,9 +1,0 @@
-tuple ok
-union ok
-alias of a union ok
-union of the same type ok
-structural ok
-recursive ok
-lambda ok
-intersection ok
-nested ok

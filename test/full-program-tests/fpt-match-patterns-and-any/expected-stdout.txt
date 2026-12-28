@@ -1,0 +1,135 @@
+match-captured-element-in-another-layout: 6,seven five
+match-captured-element-in-another-layout: 6,seven six
+match-captured-element-in-another-layout: wide 300,four five
+match-captured-element-in-another-layout: wide 300,four six
+match-captured-element-in-another-layout: else
+match-captured-element-in-another-layout: else
+match-inherited-value-pattern: ok
+match-inherited-value-pattern-generic-trait: eq,else,else
+match-inherited-value-pattern-generic-trait: eq,else,else
+match-inherited-value-pattern-generic-trait: eq,else
+match-inherited-value-pattern-generic-trait: eq,else
+match-inherited-value-pattern-generic-trait: eq,else
+match-inherited-value-pattern-generic-trait: eq,else
+match-inherited-value-pattern-generic-trait: eq,else
+match-inherited-value-pattern-generic-trait: eq/eq,else/else
+match-inherited-value-pattern-generic-trait: this,K2,U8
+match-inherited-value-pattern-generic-trait: this,this,U8
+match-inherited-value-pattern-needing-layout-change: eq
+match-inherited-value-pattern-needing-layout-change: eq
+match-inherited-value-pattern-needing-layout-change: eq
+match-inherited-value-pattern-needing-layout-change: eq
+match-inherited-value-pattern-shapes: eq,else | eq,else | eq,else | eq,else | eq,else,else | cap,eq and cap,dc,else | pair,else,one,else,else | guard,eq,else
+match-inherited-value-pattern-shapes: eq,else | eq,else | eq,else | eq,else | eq,else,else | cap,eq and cap,dc,else | pair,else,one,else,else | guard,eq,else
+match-inherited-value-pattern-tuple: ok
+match-on-viewpoint-of-union-constraint: J 7 8 None
+match-on-viewpoint-of-union-constraint: J None None None
+match-on-viewpoint-of-union-constraint: P 7 8 None
+match-on-viewpoint-of-union-constraint: TT 7,77;7,77;None,77;
+match-pattern-on-intersection: number: true false
+match-pattern-on-intersection: only_text_can_be_called: true false
+match-pattern-on-intersection: pointers: true false
+match-pattern-on-intersection: pair: true false
+match-pattern-on-intersection: in_a_tuple: true false
+match-pattern-on-intersection: in_an_unknown_tuple: true false
+match-pattern-on-intersection: alias: true false
+match-pattern-on-intersection: union: true false
+match-pattern-on-intersection: either_takes: true false
+match-pattern-on-intersection: either_takes: true false
+match-pattern-on-intersection: 1 1
+match-pointer-in-tuple-member: pointer false
+match-pointer-in-tuple-member: None
+match-pointer-in-tuple-member: nullable 7
+match-pointer-in-tuple-member: null
+match-pointer-in-tuple-member: None
+match-primitive-with-specialized-eq: known
+match-primitive-with-specialized-eq: P
+match-primitive-with-specialized-eq: generic
+match-primitive-with-specialized-eq: P
+match-primitive-with-specialized-eq: none
+match-primitive-with-specialized-eq: shadow
+match-primitive-with-specialized-eq: none
+match-primitive-with-specialized-eq: same
+match-primitive-with-specialized-eq: same
+match-primitive-with-specialized-eq: none
+match-primitive-with-specialized-eq: provided
+match-primitive-with-specialized-eq: none
+match-primitive-with-specialized-eq: end
+match-sequence-pattern-dynamic: union: first element
+match-sequence-pattern-dynamic: union: matched
+match-sequence-pattern-dynamic: nested: first element
+match-sequence-pattern-dynamic: nested: matched
+match-sequence-pattern-dynamic: element: first element
+match-sequence-pattern-dynamic: element: matched
+match-sequence-pattern-dynamic: last element: no match
+match-sequence-pattern-dynamic: let: 7
+match-sequence-pattern-dynamic: boxed: first element
+match-sequence-pattern-dynamic: boxed: matched
+match-sequence-pattern-dynamic: boxed let: 41
+match-sequence-pattern-dynamic: other type: no match
+match-sequence-pattern-dynamic: order: first
+match-sequence-pattern-dynamic: order: second
+match-sequence-pattern-dynamic: order: matched
+match-sequence-pattern-dynamic: stop: no match
+match-sequence-pattern-dynamic: side: called
+match-sequence-pattern-dynamic: side: matched
+match-sequence-pattern-dynamic: none: first element
+match-sequence-pattern-dynamic: none: matched
+match-tuple-as-empty-interface: direct:7:true
+match-tuple-as-empty-interface: valpat:matched
+match-tuple-as-empty-interface: valpat:else
+match-tuple-as-empty-interface: nested:3:false:ok
+match-tuple-as-empty-interface: union:5:true
+match-tuple-as-empty-interface: union:nosup:9
+match-tuple-as-empty-interface: cast:6:false
+match-tuple-as-empty-interface: cast:error
+match-tuple-as-empty-interface: nosupref:else
+match-tuple-as-empty-interface: nosupref:f32:2.5
+match-tuple-as-empty-interface: structref:else
+match-tuple-as-empty-interface: structref:f32:3.5
+match-tuple-as-empty-interface: as_aliased_iso:ok
+match-tuple-as-empty-interface: as_aliased_tp:ok
+match-tuple-as-empty-interface: as_iso_tuple:6
+match-tuple-pattern-from-any: 1 x 2
+match-union-of-tuples-element-by-element: One 10
+match-union-of-tuples-element-by-element: Two 20
+match-union-of-tuples-element-by-element: other 3,30
+match-union-of-tuples-element-by-element: Two 40
+match-union-of-tuples-element-by-element: b
+match-union-of-tuples-element-by-element: Two 60
+match-union-of-tuples-element-by-element: error
+match-union-of-tuples-element-by-element: One 80, OneOrNone
+match-union-of-tuples-element-by-element: One 80, OneOrNone
+match-union-of-tuples-element-by-element: Two 90, else
+match-union-of-tuples-element-by-element: One 80 in 1
+match-union-of-tuples-element-by-element: Two 90 in 2
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: c.s: ""
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: eq
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: else
+match-value-pattern-tests-checked-eq-type: eq
