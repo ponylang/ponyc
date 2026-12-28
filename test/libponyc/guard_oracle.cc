@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -137,9 +138,10 @@ const form_t forms[] =
   {"Id[A^]!", [](const std::string& c) { return alias(consume(c)); }}
 };
 
-// The cases to run. A test takes several times as long with a sanitizer, so a
-// sanitizer build runs one case in 17. 17 doesn't divide the length of any list
-// that the cases combine, so the ones it runs vary in all of them.
+// The cases to run before batching. A test takes several times as long with a
+// sanitizer, so a sanitizer build runs one case in 17. 17 doesn't divide the
+// length of any list that the cases combine, so the ones it runs vary in all
+// of them.
 template<typename P>
 static std::vector<P> to_run(const std::vector<P>& cases)
 {
@@ -153,6 +155,93 @@ static std::vector<P> to_run(const std::vector<P>& cases)
 #else
   return cases;
 #endif
+}
+
+enum batch_kind_t
+{
+  BATCH_VALID,
+  BATCH_UNREACHABLE,
+  BATCH_SINGLETON
+};
+
+template<typename P>
+struct batch_t
+{
+  batch_kind_t kind;
+  size_t index;
+  std::vector<P> cases;
+};
+
+template<typename P>
+static void PrintTo(const batch_t<P>& b, std::ostream* out)
+{
+  if(b.kind == BATCH_SINGLETON)
+    PrintTo(b.cases[0], out);
+  else if(b.kind == BATCH_VALID)
+    *out << "ValidBatch_" << b.index;
+  else
+    *out << "UnreachableBatch_" << b.index;
+}
+
+static size_t next_line(const std::string& src)
+{
+  return (size_t)std::count(src.begin(), src.end(), '\n') + 1;
+}
+
+static const size_t ORACLE_BATCH_SIZE = 32;
+static const char* const ORACLE_PRELUDE =
+  "class C\ntype Id[X: Any #any*] is X\n";
+
+static std::string wrap_main(const std::string& decls, const std::string& calls)
+{
+  return decls + "actor Main\n  new create(env: Env) =>\n" + calls;
+}
+
+// Sample with to_run() before partitioning so stride 17 steps across the
+// full case order; BATCH_SINGLETON holds cases that may compile or error.
+template<typename P, typename Classify>
+static std::vector<batch_t<P>> make_batches(const std::vector<P>& all_cases,
+  Classify classify, size_t max_batch = ORACLE_BATCH_SIZE)
+{
+  std::vector<P> selected = to_run(all_cases);
+  std::vector<P> valid;
+  std::vector<P> unreachable;
+  std::vector<P> singletons;
+
+  for(const P& c : selected)
+  {
+    batch_kind_t kind = classify(c);
+
+    if(kind == BATCH_VALID)
+      valid.push_back(c);
+    else if(kind == BATCH_UNREACHABLE)
+      unreachable.push_back(c);
+    else
+      singletons.push_back(c);
+  }
+
+  std::vector<batch_t<P>> batches;
+
+  auto append_chunks = [&batches, max_batch](batch_kind_t kind,
+    const std::vector<P>& list)
+  {
+    size_t idx = 0;
+
+    for(size_t i = 0; i < list.size(); i += max_batch)
+    {
+      size_t end = std::min(i + max_batch, list.size());
+      batches.push_back({kind, idx++,
+        std::vector<P>(list.begin() + i, list.begin() + end)});
+    }
+  };
+
+  append_chunks(BATCH_VALID, valid);
+  append_chunks(BATCH_UNREACHABLE, unreachable);
+
+  for(size_t i = 0; i < singletons.size(); i++)
+    batches.push_back({BATCH_SINGLETON, i, {singletons[i]}});
+
+  return batches;
 }
 
 // Whether to test `form` of a type parameter with the constraint `a`. Where no
@@ -236,7 +325,8 @@ static uint64_t expected(const guard_pair_t& p, const std::string& z,
     DEFAULT;
 }
 
-static std::string source(const guard_pair_t& p)
+static void emit_guard_pair(const guard_pair_t& p, const std::string& suffix,
+  std::string& decls, std::string& calls, size_t* second_line = NULL)
 {
   std::string head = std::string("  fun f[Z: C ") + p.z->cap + ", A: C " +
     p.a->cap + "](): U64 ";
@@ -248,27 +338,81 @@ static std::string source(const guard_pair_t& p)
   std::string second = head + "iftype " + p.second->text + " <: Z" +
     ((p.shape == SECOND_HAS_TWO_CLAUSES) ? " and A <: C #send" : "") +
     " => 2\n";
-  std::string src = "class C\ntype Id[X: Any #any*] is X\n";
 
   if(p.shape == INHERITED)
-    src += "trait val T\n" + fallback + second + "primitive P is T\n" + first;
-  else
-    src += "primitive P\n" + fallback + first + second;
-
-  src += "actor Main\n  new create(env: Env) =>\n";
+  {
+    decls += "trait val T" + suffix + "\n" + fallback;
+    if(second_line != NULL)
+      *second_line = next_line(decls);
+    decls += second + "primitive P" + suffix + " is T" + suffix + "\n" + first;
+  } else {
+    decls += "primitive P" + suffix + "\n" + fallback + first;
+    if(second_line != NULL)
+      *second_line = next_line(decls);
+    decls += second;
+  }
 
   for(const std::string& z : p.z->members)
   {
     for(const std::string& a : p.a->members)
-      src += "    P.f[C " + z + ", C " + a + "]()\n";
+      calls += "    P" + suffix + ".f[C " + z + ", C " + a + "]()\n";
+  }
+}
+
+struct guard_pair_summary_t
+{
+  bool first_holds_once;
+  bool second_holds_once;
+  bool second_needed;
+  bool same;
+};
+
+static guard_pair_summary_t summarize_guard_pair(const guard_pair_t& p)
+{
+  guard_pair_summary_t s = {false, false, false, true};
+
+  for(const std::string& z : p.z->members)
+  {
+    for(const std::string& a : p.a->members)
+    {
+      s.first_holds_once |= first_holds(p, z, a);
+      s.second_holds_once |= second_holds(p, z, a);
+      s.same &= first_holds(p, z, a) == second_holds(p, z, a);
+      s.second_needed |= expected(p, z, a) == SECOND;
+    }
   }
 
-  return src;
+  return s;
+}
+
+static batch_kind_t classify_guard_pair(const guard_pair_t& p)
+{
+  guard_pair_summary_t s = summarize_guard_pair(p);
+
+  if(!s.first_holds_once || !s.second_holds_once)
+    return BATCH_SINGLETON;
+
+  if(s.second_needed || ((p.shape == INHERITED) && s.same))
+    return BATCH_VALID;
+
+  if(p.shape != INHERITED)
+    return BATCH_UNREACHABLE;
+
+  return BATCH_SINGLETON;
 }
 
 class GuardOracleBase : public PassTest
 {
 protected:
+  struct reached_call_t
+  {
+    std::string x;
+    std::string y;
+    uint64_t result;
+  };
+
+  typedef std::map<std::string, std::vector<reached_call_t>> reached_map_t;
+
   // A guard, on the first line of the source that has `text`.
   struct guard_line_t
   {
@@ -281,6 +425,14 @@ protected:
     // the primitive replaces the inherited one, and that's no error.
     bool unreachable;
   };
+
+  static bool is_unreachable_error(const char* msg)
+  {
+    return (strcmp(msg, "specialization is unreachable because "
+      "a previous guard matches all the same types") == 0) ||
+      (strcmp(msg, "specialization is unreachable because previous "
+      "guards together match all the same types") == 0);
+  }
 
   // Check that each error is right. ponyc rejects some guards that never hold
   // (ponylang/ponyc#8002). That error can be for the declaration of a type
@@ -315,11 +467,49 @@ protected:
         else
           EXPECT_EQ((size_t)0, holds) << error->line;
       } else {
-        EXPECT_TRUE((strcmp(error->msg, "specialization is unreachable because "
-          "a previous guard matches all the same types") == 0) ||
-          (strcmp(error->msg, "specialization is unreachable because previous "
-          "guards together match all the same types") == 0)) << error->msg;
+        EXPECT_TRUE(is_unreachable_error(error->msg)) << error->msg;
         EXPECT_TRUE((guard != NULL) && guard->unreachable) << error->line;
+      }
+    }
+  }
+
+  void check_batch_unreachable_errors(const std::string& src,
+    const std::map<size_t, std::string>& expected_lines)
+  {
+    ASSERT_FALSE(expected_lines.empty());
+    SCOPED_TRACE(src);
+    DO(test_error(src.c_str(), "reach"));
+
+    std::set<size_t> seen;
+
+    for(errormsg_t* error = errors_get_first(opt.check.errors); error != NULL;
+      error = error->next)
+    {
+      auto it = expected_lines.find(error->line);
+      std::string ctx = (it != expected_lines.end()) ?
+        (" (" + it->second + ")") : "";
+
+      EXPECT_TRUE(is_unreachable_error(error->msg))
+        << "line " << error->line << ctx << ": " << error->msg;
+
+      if(it == expected_lines.end())
+      {
+        ADD_FAILURE() << "Unexpected error at line " << error->line << ": "
+          << error->msg;
+      }
+      else if(!seen.insert(error->line).second)
+      {
+        ADD_FAILURE() << "Duplicate error at line " << error->line << ctx
+          << ": " << error->msg;
+      }
+    }
+
+    for(const auto& entry : expected_lines)
+    {
+      if(seen.count(entry.first) == 0)
+      {
+        ADD_FAILURE() << "Missing unreachable error at line " << entry.first
+          << " (" << entry.second << ")";
       }
     }
   }
@@ -349,21 +539,25 @@ protected:
     return type.substr(type.find(' ') + 1);
   }
 
-  // Check the reached instantiations of f in the primitive `owner`. Each one
-  // has to be the specialization that `expect` gives for the two type arguments
-  // of f, or of `owner` if f has none. `calls` is the number of different pairs
-  // of type arguments that they have to have.
-  void check_calls(size_t calls, std::function<uint64_t(const std::string&,
-    const std::string&)> expect, const char* owner = "P")
+  // Filter by owner before calling first_int: in IftypeGuardOracleTest, the
+  // P primitives call Br0/Br1/Br2 and contain no integer literal.
+  void index_reached_calls(const char* owner_filter, bool exact_owner,
+    reached_map_t& out)
   {
-    std::set<std::string> checked;
+    size_t filter_len = strlen(owner_filter);
     size_t i = HASHMAP_BEGIN;
     reach_type_t* t;
 
     while((t = reach_types_next(&compile->reach->types, &i)) != NULL)
     {
-      if((ast_id(t->ast) != TK_NOMINAL) ||
-        (std::string(ast_name(ast_childidx(t->ast, 1))) != owner))
+      if(ast_id(t->ast) != TK_NOMINAL)
+        continue;
+
+      const char* name = ast_name(ast_childidx(t->ast, 1));
+      bool matches = exact_owner ? (strcmp(name, owner_filter) == 0) :
+        (strncmp(name, owner_filter, filter_len) == 0);
+
+      if(!matches)
         continue;
 
       size_t j = HASHMAP_BEGIN;
@@ -371,9 +565,10 @@ protected:
 
       while((n = reach_method_names_next(&t->methods, &j)) != NULL)
       {
-        if(std::string(n->name) != "f")
+        if(strcmp(n->name, "f") != 0)
           continue;
 
+        auto& bucket = out[name];
         size_t k = HASHMAP_BEGIN;
         reach_method_t* m;
 
@@ -384,42 +579,166 @@ protected:
           std::string x = typearg_cap(typeargs, 0);
           std::string y = typearg_cap(typeargs, 1);
           ast_t* result = first_int(ast_childidx(m->fun->ast, 7));
-          ASSERT_NE((void*)NULL, result);
-          EXPECT_EQ(expect(x, y), ast_int(result)->low)
-            << "f[C " << x << ", C " << y << "]";
-          checked.insert(x + " " + y);
+          ASSERT_NE((void*)NULL, result) << "owner " << name;
+          bucket.push_back({x, y, ast_int(result)->low});
         }
       }
     }
+  }
 
-    EXPECT_EQ(calls, checked.size());
+  void check_owner_calls(const reached_map_t& reached, const char* owner,
+    size_t calls,
+    std::function<uint64_t(const std::string&, const std::string&)> expect)
+  {
+    std::set<std::string> checked;
+    auto it = reached.find(owner);
+
+    if(it != reached.end())
+    {
+      for(const reached_call_t& call : it->second)
+      {
+        EXPECT_EQ(expect(call.x, call.y), call.result)
+          << owner << ".f[C " << call.x << ", C " << call.y << "]";
+        checked.insert(call.x + " " + call.y);
+      }
+    }
+
+    EXPECT_EQ(calls, checked.size()) << "owner " << owner;
+  }
+
+  // Check the reached instantiations of f in the primitive `owner`. Each one
+  // has to be the specialization that `expect` gives for the two type arguments
+  // of f, or of `owner` if f has none. `calls` is the number of different pairs
+  // of type arguments that they have to have.
+  void check_calls(size_t calls, std::function<uint64_t(const std::string&,
+    const std::string&)> expect, const char* owner = "P")
+  {
+    reached_map_t reached;
+    DO(index_reached_calls(owner, true, reached));
+    check_owner_calls(reached, owner, calls, expect);
+  }
+
+  template<typename P, typename Emit, typename Verify>
+  void run_valid_batch(const std::vector<P>& cases, const char* owner_prefix,
+    Emit emit, Verify verify)
+  {
+    std::string decls = ORACLE_PRELUDE;
+    std::string calls;
+    struct range_t { size_t d_start, d_end, c_start, c_end; };
+    std::vector<range_t> ranges;
+    ranges.reserve(cases.size());
+
+    for(size_t i = 0; i < cases.size(); i++)
+    {
+      size_t d_start = next_line(decls);
+      size_t c_start = next_line(calls);
+      emit(cases[i], "c" + std::to_string(i), decls, calls);
+      ranges.push_back({d_start, next_line(decls), c_start, next_line(calls)});
+    }
+
+    std::string header = decls + "actor Main\n  new create(env: Env) =>\n";
+    size_t call_offset = next_line(header) - 1;
+    std::string src = header + calls;
+    SCOPED_TRACE(src);
+    DO(test_compile_or_error(src.c_str(), "reach"));
+
+    if(program == NULL)
+    {
+      for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+        e = e->next)
+      {
+        std::string owner_case = "(unknown case)";
+
+        for(size_t i = 0; i < cases.size(); i++)
+        {
+          if(((e->line >= ranges[i].d_start) && (e->line < ranges[i].d_end)) ||
+            ((e->line >= call_offset + ranges[i].c_start) &&
+              (e->line < call_offset + ranges[i].c_end)))
+          {
+            owner_case = testing::PrintToString(cases[i]);
+            break;
+          }
+        }
+
+        ADD_FAILURE() << "Compile failed at line " << e->line << " ("
+          << owner_case << "): " << e->msg;
+      }
+
+      ASSERT_NE((void*)NULL, program);
+    }
+
+    reached_map_t reached;
+    DO(index_reached_calls(owner_prefix, false, reached));
+
+    for(size_t i = 0; i < cases.size(); i++)
+    {
+      SCOPED_TRACE(testing::PrintToString(cases[i]));
+      verify(cases[i], "c" + std::to_string(i), reached);
+    }
+  }
+
+  template<typename P, typename Emit>
+  void run_unreachable_batch(const std::vector<P>& cases, Emit emit)
+  {
+    std::string decls = ORACLE_PRELUDE;
+    std::string calls;
+    std::map<size_t, std::string> expected_lines;
+
+    for(size_t i = 0; i < cases.size(); i++)
+    {
+      size_t line = 0;
+      emit(cases[i], "c" + std::to_string(i), decls, calls, &line);
+      expected_lines[line] = testing::PrintToString(cases[i]);
+    }
+
+    DO(check_batch_unreachable_errors(wrap_main(decls, calls), expected_lines));
   }
 };
 
 class GuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<guard_pair_t>
+  public testing::WithParamInterface<batch_t<guard_pair_t>>
 {};
 
 TEST_P(GuardOracleTest, CallsSelectWhatTheTruthTableGives)
 {
-  const guard_pair_t& p = GetParam();
-  std::string src = source(p);
-  SCOPED_TRACE(src);
-  bool first_holds_once = false;
-  bool second_holds_once = false;
-  bool second_needed = false;
-  bool same = true;
+  const auto& batch = GetParam();
 
-  for(const std::string& z : p.z->members)
+  if(batch.kind == BATCH_VALID)
   {
-    for(const std::string& a : p.a->members)
-    {
-      first_holds_once |= first_holds(p, z, a);
-      second_holds_once |= second_holds(p, z, a);
-      same &= first_holds(p, z, a) == second_holds(p, z, a);
-      second_needed |= expected(p, z, a) == SECOND;
-    }
+    DO(run_valid_batch(batch.cases, "Pc",
+      [](const guard_pair_t& p, const std::string& suffix,
+        std::string& decls, std::string& calls)
+      {
+        emit_guard_pair(p, suffix, decls, calls);
+      },
+      [this](const guard_pair_t& p, const std::string& suffix,
+        const reached_map_t& reached)
+      {
+        check_owner_calls(reached, ("P" + suffix).c_str(),
+          p.z->members.size() * p.a->members.size(),
+          [&p](const std::string& z, const std::string& a)
+          {
+            return expected(p, z, a);
+          });
+      }));
+    return;
   }
+
+  if(batch.kind == BATCH_UNREACHABLE)
+  {
+    DO(run_unreachable_batch(batch.cases, emit_guard_pair));
+    return;
+  }
+
+  ASSERT_EQ(BATCH_SINGLETON, batch.kind);
+  ASSERT_EQ((size_t)1, batch.cases.size());
+  const guard_pair_t& p = batch.cases[0];
+  std::string decls = ORACLE_PRELUDE;
+  std::string calls;
+  emit_guard_pair(p, "", decls, calls);
+  std::string src = wrap_main(decls, calls);
+  SCOPED_TRACE(src);
+  guard_pair_summary_t s = summarize_guard_pair(p);
 
   DO(test_compile_or_error(src.c_str(), "reach"));
 
@@ -427,9 +746,9 @@ TEST_P(GuardOracleTest, CallsSelectWhatTheTruthTableGives)
   {
     // In one type, a guard that holds only where the first one does is an
     // error.
-    if((p.shape != INHERITED) && second_holds_once)
+    if((p.shape != INHERITED) && s.second_holds_once)
     {
-      EXPECT_TRUE(second_needed) << "no error for an unreachable guard";
+      EXPECT_TRUE(s.second_needed) << "no error for an unreachable guard";
     }
 
     DO(check_calls(p.z->members.size() * p.a->members.size(),
@@ -440,13 +759,14 @@ TEST_P(GuardOracleTest, CallsSelectWhatTheTruthTableGives)
     return;
   }
 
-  DO(check_errors(src, {{" => 1\n", first_holds_once, false},
-    {" => 2\n", second_holds_once,
-      !second_needed && ((p.shape != INHERITED) || !same)}}));
+  DO(check_errors(src, {{" => 1\n", s.first_holds_once, false},
+    {" => 2\n", s.second_holds_once,
+      !s.second_needed && ((p.shape != INHERITED) || !s.same)}}));
 }
 
 INSTANTIATE_TEST_SUITE_P(Pairs, GuardOracleTest,
-  testing::ValuesIn(to_run(guard_pairs())), case_name());
+  testing::ValuesIn(make_batches(guard_pairs(), classify_guard_pair)),
+  case_name());
 
 // The guards `form` <: C cap_a and B <: C cap_b in one primitive. `bound`, a
 // form of A, is the constraint of B. If `one_guard`, they are the clauses of
@@ -510,76 +830,130 @@ static std::vector<related_guard_t> related_guards()
   return guards;
 }
 
-class RelatedGuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<related_guard_t>
-{};
-
-TEST_P(RelatedGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+static uint64_t related_expected(const related_guard_t& p,
+  const std::string& a, const std::string& b)
 {
-  const related_guard_t& p = GetParam();
-  auto expect = [&p](const std::string& a, const std::string& b) -> uint64_t
-  {
-    bool a_holds = p.form->apply(a) == p.cap_a;
-    bool b_holds = b == p.cap_b;
+  bool a_holds = p.form->apply(a) == p.cap_a;
+  bool b_holds = b == p.cap_b;
 
-    if(p.one_guard)
-      return (a_holds && b_holds) ? FIRST : DEFAULT;
+  if(p.one_guard)
+    return (a_holds && b_holds) ? FIRST : DEFAULT;
 
-    return a_holds ? FIRST : b_holds ? SECOND : DEFAULT;
-  };
+  return a_holds ? FIRST : b_holds ? SECOND : DEFAULT;
+}
 
+static void emit_related_guard(const related_guard_t& p,
+  const std::string& suffix, std::string& decls, std::string& calls,
+  size_t* second_line = NULL)
+{
   std::string head = std::string("  fun f[A: C ") + p.a->cap +
     ", B: " + p.bound->text + "](): U64 ";
   std::string on_a = p.form->text + std::string(" <: C ") + p.cap_a;
   std::string on_b = std::string("B <: C ") + p.cap_b;
-  std::string src = "class C\ntype Id[X: Any #any*] is X\n";
 
   if(p.one_guard)
-    src += "trait val T\n" + head + "=> 0\n" + head + "iftype " + on_a +
-      " and " + on_b + " => 1\nprimitive P is T\n";
-  else
-    src += "primitive P\n" + head + "=> 0\n" + head + "iftype " + on_a +
-      " => 1\n" + head + "iftype " + on_b + " => 2\n";
-
-  src += "actor Main\n  new create(env: Env) =>\n";
-  bool first_selected = false;
-  bool second_selected = false;
+  {
+    decls += "trait val T" + suffix + "\n" + head + "=> 0\n" + head +
+      "iftype " + on_a + " and " + on_b + " => 1\nprimitive P" + suffix +
+      " is T" + suffix + "\n";
+  } else {
+    decls += "primitive P" + suffix + "\n" + head + "=> 0\n" + head +
+      "iftype " + on_a + " => 1\n";
+    if(second_line != NULL)
+      *second_line = next_line(decls);
+    decls += head + "iftype " + on_b + " => 2\n";
+  }
 
   // The type argument of B is the one that its constraint gives.
   for(const std::string& a : p.a->members)
   {
     std::string b = p.bound->apply(a);
-    src += "    P.f[C " + a + ", C " + b + "]()\n";
-    first_selected |= expect(a, b) == FIRST;
-    second_selected |= expect(a, b) == SECOND;
+    calls += "    P" + suffix + ".f[C " + a + ", C " + b + "]()\n";
+  }
+}
+
+static batch_kind_t classify_related_guard(const related_guard_t& p)
+{
+  bool first_selected = false;
+  bool second_selected = false;
+
+  for(const std::string& a : p.a->members)
+  {
+    std::string b = p.bound->apply(a);
+    uint64_t sel = related_expected(p, a, b);
+    first_selected |= sel == FIRST;
+    second_selected |= sel == SECOND;
   }
 
+  if(p.one_guard)
+    return first_selected ? BATCH_VALID : BATCH_SINGLETON;
+
+  return second_selected ? BATCH_VALID : BATCH_UNREACHABLE;
+}
+
+class RelatedGuardOracleTest : public GuardOracleBase,
+  public testing::WithParamInterface<batch_t<related_guard_t>>
+{};
+
+TEST_P(RelatedGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+{
+  const auto& batch = GetParam();
+
+  if(batch.kind == BATCH_VALID)
+  {
+    DO(run_valid_batch(batch.cases, "Pc",
+      [](const related_guard_t& p, const std::string& suffix,
+        std::string& decls, std::string& calls)
+      {
+        emit_related_guard(p, suffix, decls, calls);
+      },
+      [this](const related_guard_t& p, const std::string& suffix,
+        const reached_map_t& reached)
+      {
+        check_owner_calls(reached, ("P" + suffix).c_str(),
+          p.a->members.size(),
+          [&p](const std::string& a, const std::string& b)
+          {
+            return related_expected(p, a, b);
+          });
+      }));
+    return;
+  }
+
+  if(batch.kind == BATCH_UNREACHABLE)
+  {
+    DO(run_unreachable_batch(batch.cases, emit_related_guard));
+    return;
+  }
+
+  ASSERT_EQ(BATCH_SINGLETON, batch.kind);
+  ASSERT_EQ((size_t)1, batch.cases.size());
+  const related_guard_t& p = batch.cases[0];
+  ASSERT_TRUE(p.one_guard);
+  auto expect = [&p](const std::string& a, const std::string& b) -> uint64_t
+  {
+    return related_expected(p, a, b);
+  };
+
+  std::string decls = ORACLE_PRELUDE;
+  std::string calls;
+  emit_related_guard(p, "", decls, calls);
+  std::string src = wrap_main(decls, calls);
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
 
   if(program != NULL)
   {
-    if(!p.one_guard)
-    {
-      EXPECT_TRUE(second_selected) << "no error for an unreachable guard";
-    }
-
     DO(check_calls(p.a->members.size(), expect));
     return;
   }
 
-  if(p.one_guard)
-  {
-    DO(check_errors(src, {{" => 1\n", first_selected, false}}));
-    return;
-  }
-
-  DO(check_errors(src, {{" => 1\n", true, false},
-    {" => 2\n", true, !second_selected}}));
+  DO(check_errors(src, {{" => 1\n", false, false}}));
 }
 
 INSTANTIATE_TEST_SUITE_P(Guards, RelatedGuardOracleTest,
-  testing::ValuesIn(to_run(related_guards())), case_name());
+  testing::ValuesIn(make_batches(related_guards(), classify_related_guard)),
+  case_name());
 
 // The guard `form` <: B, or B <: `form` if `on_b`, where `bound`, a form of A,
 // is the constraint of B. If `inherited`, a trait has the methods.
@@ -630,36 +1004,74 @@ static std::vector<bound_guard_t> bound_guards()
   return guards;
 }
 
-class BoundGuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<bound_guard_t>
-{};
-
-TEST_P(BoundGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+static void emit_bound_guard(const bound_guard_t& p, const std::string& suffix,
+  std::string& decls, std::string& calls)
 {
-  const bound_guard_t& p = GetParam();
-  auto expect = [&p](const std::string& a, const std::string& b) -> uint64_t
-  {
-    return (p.form->apply(a) == b) ? FIRST : DEFAULT;
-  };
-
   std::string head = std::string("  fun f[A: C ") + p.a->cap +
     ", B: " + p.bound->text + "](): U64 ";
   std::string guard = p.on_b ? (std::string("B <: ") + p.form->text) :
     (p.form->text + std::string(" <: B"));
-  std::string src = std::string("class C\ntype Id[X: Any #any*] is X\n") +
-    (p.inherited ? "trait val T\n" : "primitive P\n") + head + "=> 0\n" +
-    head + "iftype " + guard + " => 1\n" +
-    (p.inherited ? "primitive P is T\n" : "") +
-    "actor Main\n  new create(env: Env) =>\n";
-  bool holds = false;
+  decls += (p.inherited ? ("trait val T" + suffix + "\n") :
+    ("primitive P" + suffix + "\n")) + head + "=> 0\n" + head + "iftype " +
+    guard + " => 1\n" +
+    (p.inherited ? ("primitive P" + suffix + " is T" + suffix + "\n") : "");
 
   // The type argument of B is the one that its constraint gives.
   for(const std::string& a : p.a->members)
   {
     std::string b = p.bound->apply(a);
-    src += "    P.f[C " + a + ", C " + b + "]()\n";
-    holds |= expect(a, b) == FIRST;
+    calls += "    P" + suffix + ".f[C " + a + ", C " + b + "]()\n";
   }
+}
+
+static batch_kind_t classify_bound_guard(const bound_guard_t& p)
+{
+  for(const std::string& a : p.a->members)
+  {
+    if(p.form->apply(a) == p.bound->apply(a))
+      return BATCH_VALID;
+  }
+
+  return BATCH_SINGLETON;
+}
+
+class BoundGuardOracleTest : public GuardOracleBase,
+  public testing::WithParamInterface<batch_t<bound_guard_t>>
+{};
+
+TEST_P(BoundGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+{
+  const auto& batch = GetParam();
+
+  if(batch.kind == BATCH_VALID)
+  {
+    DO(run_valid_batch(batch.cases, "Pc", emit_bound_guard,
+      [this](const bound_guard_t& p, const std::string& suffix,
+        const reached_map_t& reached)
+      {
+        check_owner_calls(reached, ("P" + suffix).c_str(),
+          p.a->members.size(),
+          [&p](const std::string& a, const std::string& b) -> uint64_t
+          {
+            return (p.form->apply(a) == b) ? FIRST : DEFAULT;
+          });
+      }));
+    return;
+  }
+
+  ASSERT_EQ(BATCH_SINGLETON, batch.kind);
+  ASSERT_EQ((size_t)1, batch.cases.size());
+  const bound_guard_t& p = batch.cases[0];
+  auto expect = [&p](const std::string& a, const std::string& b) -> uint64_t
+  {
+    return (p.form->apply(a) == b) ? FIRST : DEFAULT;
+  };
+
+  std::string decls = ORACLE_PRELUDE;
+  std::string calls;
+  emit_bound_guard(p, "", decls, calls);
+  std::string src = wrap_main(decls, calls);
+  bool holds = classify_bound_guard(p) == BATCH_VALID;
 
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
@@ -671,7 +1083,8 @@ TEST_P(BoundGuardOracleTest, CallsSelectWhatTheTruthTableGives)
 }
 
 INSTANTIATE_TEST_SUITE_P(Bounds, BoundGuardOracleTest,
-  testing::ValuesIn(to_run(bound_guards())), case_name());
+  testing::ValuesIn(make_batches(bound_guards(), classify_bound_guard)),
+  case_name());
 
 // The guards F <: Z and S <: Z, and then `F <: Z or G <: Z`, in one primitive,
 // where F, S and G are forms of A.
@@ -746,21 +1159,29 @@ static std::vector<or_guard_t> or_guards()
   return guards;
 }
 
-class OrGuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<or_guard_t>
-{};
-
-TEST_P(OrGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+static void emit_or_guard(const or_guard_t& p, const std::string& suffix,
+  std::string& decls, std::string& calls, size_t* third_line = NULL)
 {
-  const or_guard_t& p = GetParam();
   std::string head = std::string("  fun f[Z: C ") + p.z->cap + ", A: C " +
     p.a->cap + "](): U64 ";
   std::string first = p.first->text;
-  std::string src = "class C\ntype Id[X: Any #any*] is X\nprimitive P\n" +
-    head + "=> 0\n" + head + "iftype " + first + " <: Z => 1\n" + head +
-    "iftype " + p.second->text + " <: Z => 2\n" + head + "iftype " + first +
-    " <: Z or " + p.other->text + " <: Z => 3\n"
-    "actor Main\n  new create(env: Env) =>\n";
+  decls += "primitive P" + suffix + "\n" + head + "=> 0\n" + head + "iftype " +
+    first + " <: Z => 1\n" + head + "iftype " + p.second->text +
+    " <: Z => 2\n";
+  if(third_line != NULL)
+    *third_line = next_line(decls);
+  decls += head + "iftype " + first + " <: Z or " + p.other->text +
+    " <: Z => 3\n";
+
+  for(const std::string& z : p.z->members)
+  {
+    for(const std::string& a : p.a->members)
+      calls += "    P" + suffix + ".f[C " + z + ", C " + a + "]()\n";
+  }
+}
+
+static batch_kind_t classify_or_guard(const or_guard_t& p)
+{
   bool first_covers = true;
   bool second_covers = true;
 
@@ -768,8 +1189,6 @@ TEST_P(OrGuardOracleTest, CallsSelectWhatTheTruthTableGives)
   {
     for(const std::string& a : p.a->members)
     {
-      src += "    P.f[C " + z + ", C " + a + "]()\n";
-
       if(p.other->apply(a) == z)
       {
         first_covers &= p.first->apply(a) == z;
@@ -781,28 +1200,45 @@ TEST_P(OrGuardOracleTest, CallsSelectWhatTheTruthTableGives)
   // The first guard covers `F <: Z`. One guard alone has to cover the other
   // alternative (Guard coverage in
   // design/language/iftype-and-specializations.md).
-  bool covered = first_covers || second_covers;
+  return (first_covers || second_covers) ? BATCH_UNREACHABLE : BATCH_VALID;
+}
 
-  SCOPED_TRACE(src);
-  DO(test_compile_or_error(src.c_str(), "reach"));
+class OrGuardOracleTest : public GuardOracleBase,
+  public testing::WithParamInterface<batch_t<or_guard_t>>
+{};
 
-  if(program != NULL)
+TEST_P(OrGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+{
+  const auto& batch = GetParam();
+
+  if(batch.kind == BATCH_VALID)
   {
-    EXPECT_FALSE(covered) << "no error for an unreachable guard";
-    DO(check_calls(p.z->members.size() * p.a->members.size(),
-      [&p](const std::string& z, const std::string& a)
+    DO(run_valid_batch(batch.cases, "Pc",
+      [](const or_guard_t& p, const std::string& suffix,
+        std::string& decls, std::string& calls)
       {
-        return or_guard_selected(p, z, a);
+        emit_or_guard(p, suffix, decls, calls);
+      },
+      [this](const or_guard_t& p, const std::string& suffix,
+        const reached_map_t& reached)
+      {
+        check_owner_calls(reached, ("P" + suffix).c_str(),
+          p.z->members.size() * p.a->members.size(),
+          [&p](const std::string& z, const std::string& a)
+          {
+            return or_guard_selected(p, z, a);
+          });
       }));
     return;
   }
 
-  DO(check_errors(src, {{" => 1\n", true, false}, {" => 2\n", true, false},
-    {" => 3\n", true, covered}}));
+  ASSERT_EQ(BATCH_UNREACHABLE, batch.kind);
+  DO(run_unreachable_batch(batch.cases, emit_or_guard));
 }
 
 INSTANTIATE_TEST_SUITE_P(Guards, OrGuardOracleTest,
-  testing::ValuesIn(to_run(or_guards())), case_name());
+  testing::ValuesIn(make_batches(or_guards(), classify_or_guard)),
+  case_name());
 
 // Two guards on the one type parameter A, each with a capability or a
 // capability set of its own on the right.
@@ -873,71 +1309,146 @@ static std::vector<single_guards_t> single_guards()
   return guards;
 }
 
-class SingleGuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<single_guards_t>
-{};
-
-TEST_P(SingleGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+static uint64_t single_guard_expected(const single_guards_t& p,
+  const std::string& a)
 {
-  const single_guards_t& p = GetParam();
-  auto expect = [&p](const std::string&, const std::string& a) -> uint64_t
-  {
-    return in_set(p.first->apply(a), p.first_right) ? FIRST :
-      in_set(p.second->apply(a), p.second_right) ? SECOND : DEFAULT;
-  };
+  return in_set(p.first->apply(a), p.first_right) ? FIRST :
+    in_set(p.second->apply(a), p.second_right) ? SECOND : DEFAULT;
+}
 
-  // The first type parameter is only there for check_calls.
+static void emit_single_guard(const single_guards_t& p,
+  const std::string& suffix, std::string& decls, std::string& calls,
+  size_t* second_line = NULL)
+{
+  // The first type parameter is only there for index_reached_calls.
   std::string head = std::string("  fun f[Z: C tag, A: C ") + p.a->cap +
     "](): U64 ";
   std::string first = head + "iftype " + p.first->text + " <: C " +
     p.first_right->cap + " => 1\n";
   std::string second = head + "iftype " + p.second->text + " <: C " +
     p.second_right->cap + " => 2\n";
-  std::string src = "class C\ntype Id[X: Any #any*] is X\n";
 
   if(p.inherited)
-    src += "trait val T\n" + head + "=> 0\n" + second + "primitive P is T\n" +
-      first;
-  else
-    src += "primitive P\n" + head + "=> 0\n" + first + second;
+  {
+    decls += "trait val T" + suffix + "\n" + head + "=> 0\n";
+    if(second_line != NULL)
+      *second_line = next_line(decls);
+    decls += second + "primitive P" + suffix + " is T" + suffix + "\n" + first;
+  } else {
+    decls += "primitive P" + suffix + "\n" + head + "=> 0\n" + first;
+    if(second_line != NULL)
+      *second_line = next_line(decls);
+    decls += second;
+  }
 
-  src += "actor Main\n  new create(env: Env) =>\n";
-  bool first_holds_once = false;
-  bool second_holds_once = false;
-  bool second_needed = false;
-  bool same = true;
+  for(const std::string& a : p.a->members)
+    calls += "    P" + suffix + ".f[C tag, C " + a + "]()\n";
+}
+
+static guard_pair_summary_t summarize_single_guard(const single_guards_t& p)
+{
+  guard_pair_summary_t s = {false, false, false, true};
 
   for(const std::string& a : p.a->members)
   {
-    src += "    P.f[C tag, C " + a + "]()\n";
-    first_holds_once |= in_set(p.first->apply(a), p.first_right);
-    second_holds_once |= in_set(p.second->apply(a), p.second_right);
-    same &= in_set(p.first->apply(a), p.first_right) ==
-      in_set(p.second->apply(a), p.second_right);
-    second_needed |= expect("tag", a) == SECOND;
+    bool h1 = in_set(p.first->apply(a), p.first_right);
+    bool h2 = in_set(p.second->apply(a), p.second_right);
+    s.first_holds_once |= h1;
+    s.second_holds_once |= h2;
+    s.same &= h1 == h2;
+    s.second_needed |= single_guard_expected(p, a) == SECOND;
   }
+
+  return s;
+}
+
+static batch_kind_t classify_single_guard(const single_guards_t& p)
+{
+  guard_pair_summary_t s = summarize_single_guard(p);
+
+  if(!s.first_holds_once || !s.second_holds_once)
+    return BATCH_SINGLETON;
+
+  if(s.second_needed || (p.inherited && s.same))
+    return BATCH_VALID;
+
+  if(!p.inherited)
+    return BATCH_UNREACHABLE;
+
+  return BATCH_SINGLETON;
+}
+
+class SingleGuardOracleTest : public GuardOracleBase,
+  public testing::WithParamInterface<batch_t<single_guards_t>>
+{};
+
+TEST_P(SingleGuardOracleTest, CallsSelectWhatTheTruthTableGives)
+{
+  const auto& batch = GetParam();
+
+  if(batch.kind == BATCH_VALID)
+  {
+    DO(run_valid_batch(batch.cases, "Pc",
+      [](const single_guards_t& p, const std::string& suffix,
+        std::string& decls, std::string& calls)
+      {
+        emit_single_guard(p, suffix, decls, calls);
+      },
+      [this](const single_guards_t& p, const std::string& suffix,
+        const reached_map_t& reached)
+      {
+        check_owner_calls(reached, ("P" + suffix).c_str(),
+          p.a->members.size(),
+          [&p](const std::string&, const std::string& a)
+          {
+            return single_guard_expected(p, a);
+          });
+      }));
+    return;
+  }
+
+  if(batch.kind == BATCH_UNREACHABLE)
+  {
+    DO(run_unreachable_batch(batch.cases, emit_single_guard));
+    return;
+  }
+
+  ASSERT_EQ(BATCH_SINGLETON, batch.kind);
+  ASSERT_EQ((size_t)1, batch.cases.size());
+  const single_guards_t& p = batch.cases[0];
+  auto expect = [&p](const std::string&, const std::string& a) -> uint64_t
+  {
+    return single_guard_expected(p, a);
+  };
+
+  std::string decls = ORACLE_PRELUDE;
+  std::string calls;
+  emit_single_guard(p, "", decls, calls);
+  std::string src = wrap_main(decls, calls);
+  guard_pair_summary_t s = summarize_single_guard(p);
 
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
 
   if(program != NULL)
   {
-    if(!p.inherited && second_holds_once)
+    if(!p.inherited && s.second_holds_once)
     {
-      EXPECT_TRUE(second_needed) << "no error for an unreachable guard";
+      EXPECT_TRUE(s.second_needed) << "no error for an unreachable guard";
     }
 
     DO(check_calls(p.a->members.size(), expect));
     return;
   }
 
-  DO(check_errors(src, {{" => 1\n", first_holds_once, false},
-    {" => 2\n", second_holds_once,
-      !second_needed && (!p.inherited || !same)}}));
+  DO(check_errors(src, {{" => 1\n", s.first_holds_once, false},
+    {" => 2\n", s.second_holds_once,
+      !s.second_needed && (!p.inherited || !s.same)}}));
 }
 
 INSTANTIATE_TEST_SUITE_P(Guards, SingleGuardOracleTest,
-  testing::ValuesIn(to_run(single_guards())), case_name());
+  testing::ValuesIn(make_batches(single_guards(), classify_single_guard)),
+  case_name());
 
 struct two_forms_t
 {
@@ -996,8 +1507,85 @@ static std::vector<two_forms_t> shared_guards()
   return cases;
 }
 
+static void emit_shared_guard(const two_forms_t& p, const std::string& suffix,
+  std::string& decls, std::string& calls)
+{
+  std::string second_text = p.second->text;
+  second_text.replace(second_text.find('A'), 1, "B");
+  std::string zp = std::string("[Z: C ") + p.z->cap + ", A: C " + p.a->cap;
+  decls += "trait val T" + suffix + zp + ", B: C " + p.a->cap + "]\n"
+    "  fun f(): U64 => 0\n"
+    "  fun f(): U64 iftype " + p.first->text + " <: Z => 1\n"
+    "  fun f(): U64 iftype " + second_text + " <: Z => 2\n"
+    "trait val U" + suffix + zp + "] is T" + suffix + "[Z, A, A]\n"
+    "primitive P" + suffix + zp + "] is U" + suffix + "[Z, A]\n" +
+    (p.local ? std::string("  fun f(): U64 iftype ") + p.second->text +
+      " <: Z => 3\n" : "");
+
+  for(const std::string& zc : p.z->members)
+  {
+    for(const std::string& ac : p.a->members)
+      calls += "    P" + suffix + "[C " + zc + ", C " + ac + "].f()\n";
+  }
+}
+
+struct two_forms_summary_t
+{
+  bool first_holds_once;
+  bool second_holds_once;
+};
+
+static two_forms_summary_t summarize_two_forms(const two_forms_t& p)
+{
+  two_forms_summary_t s = {false, false};
+
+  for(const std::string& zc : p.z->members)
+  {
+    for(const std::string& ac : p.a->members)
+    {
+      s.first_holds_once |= p.first->apply(ac) == zc;
+      s.second_holds_once |= p.second->apply(ac) == zc;
+    }
+  }
+
+  return s;
+}
+
+static batch_kind_t classify_shared_guard(const two_forms_t& p)
+{
+  two_forms_summary_t s = summarize_two_forms(p);
+  return (s.first_holds_once && s.second_holds_once) ? BATCH_VALID :
+    BATCH_SINGLETON;
+}
+
+static uint64_t shared_guard_expected(const two_forms_t& p, bool covered,
+  const std::string& zc, const std::string& ac)
+{
+  bool is_first = p.first->apply(ac) == zc;
+  bool is_second = p.second->apply(ac) == zc;
+
+  if(p.local && covered && is_second)
+    return THIRD;
+
+  return is_first ? FIRST : is_second ? (p.local ? THIRD : SECOND) : DEFAULT;
+}
+
+static bool shared_guard_covered(const two_forms_t& p)
+{
+  for(const std::string& zc : p.z->members)
+  {
+    for(const std::string& ac : p.a->members)
+    {
+      if((p.first->apply(ac) != zc) && (p.second->apply(ac) == zc))
+        return false;
+    }
+  }
+
+  return true;
+}
+
 class SharedGuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<two_forms_t>
+  public testing::WithParamInterface<batch_t<two_forms_t>>
 {};
 
 // A trait has the guard `first` <: Z on its type parameter A, and then
@@ -1008,72 +1596,66 @@ class SharedGuardOracleTest : public GuardOracleBase,
 // guard takes the place of the inherited second one, after the first.
 TEST_P(SharedGuardOracleTest, CallsSelectWhatTheTruthTableGives)
 {
-  bool local = GetParam().local;
-  const form_t& first = *GetParam().first;
-  const form_t& second = *GetParam().second;
-  std::string second_text = second.text;
-  const constraint_t& a = *GetParam().a;
-  const constraint_t& z = *GetParam().z;
-  second_text.replace(second_text.find('A'), 1, "B");
-  std::string zp = std::string("[Z: C ") + z.cap + ", A: C " + a.cap;
-  std::string src = "class C\ntype Id[X: Any #any*] is X\n"
-    "trait val T" + zp + ", B: C " + a.cap + "]\n"
-    "  fun f(): U64 => 0\n"
-    "  fun f(): U64 iftype " + first.text + " <: Z => 1\n"
-    "  fun f(): U64 iftype " + second_text + " <: Z => 2\n"
-    "trait val U" + zp + "] is T[Z, A, A]\n"
-    "primitive P" + zp + "] is U[Z, A]\n" + (local ?
-      std::string("  fun f(): U64 iftype ") + second.text + " <: Z => 3\n" :
-      "") +
-    "actor Main\n  new create(env: Env) =>\n";
-  bool first_holds_once = false;
-  bool second_holds_once = false;
-  bool covered = true;
+  const auto& batch = GetParam();
 
-  for(const std::string& zc : z.members)
+  if(batch.kind == BATCH_VALID)
   {
-    for(const std::string& ac : a.members)
-    {
-      src += "    P[C " + zc + ", C " + ac + "].f()\n";
-      bool is_first = first.apply(ac) == zc;
-      bool is_second = second.apply(ac) == zc;
-      first_holds_once |= is_first;
-      second_holds_once |= is_second;
-      covered &= is_first || !is_second;
-    }
+    DO(run_valid_batch(batch.cases, "Pc",
+      [](const two_forms_t& p, const std::string& s, std::string& d,
+        std::string& c)
+      {
+        emit_shared_guard(p, s, d, c);
+      },
+      [this](const two_forms_t& p, const std::string& s,
+        const reached_map_t& reached)
+      {
+        bool covered = shared_guard_covered(p);
+        std::string owner = "P" + s;
+        check_owner_calls(reached, owner.c_str(),
+          p.z->members.size() * p.a->members.size(),
+          [&p, covered](const std::string& zc, const std::string& ac)
+          {
+            return shared_guard_expected(p, covered, zc, ac);
+          });
+      }));
+    return;
   }
 
-  auto expect = [&](const std::string& zc, const std::string& ac) -> uint64_t
-  {
-    bool is_first = first.apply(ac) == zc;
-    bool is_second = second.apply(ac) == zc;
-
-    if(local && covered && is_second)
-      return 3;
-
-    return is_first ? FIRST : is_second ? (local ? 3 : SECOND) : DEFAULT;
-  };
+  ASSERT_EQ(BATCH_SINGLETON, batch.kind);
+  ASSERT_EQ((size_t)1, batch.cases.size());
+  const two_forms_t& p = batch.cases[0];
+  std::string decls = ORACLE_PRELUDE;
+  std::string calls;
+  emit_shared_guard(p, "", decls, calls);
+  std::string src = wrap_main(decls, calls);
+  two_forms_summary_t s = summarize_two_forms(p);
+  bool covered = shared_guard_covered(p);
 
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
 
   if(program == NULL)
   {
-    std::vector<guard_line_t> guards = {{" => 1\n", first_holds_once, false},
-      {" => 2\n", second_holds_once, false}};
+    std::vector<guard_line_t> guards = {{" => 1\n", s.first_holds_once, false},
+      {" => 2\n", s.second_holds_once, false}};
 
-    if(local)
-      guards.push_back({" => 3\n", second_holds_once, false});
+    if(p.local)
+      guards.push_back({" => 3\n", s.second_holds_once, false});
 
     DO(check_errors(src, guards));
     return;
   }
 
-  DO(check_calls(z.members.size() * a.members.size(), expect));
+  DO(check_calls(p.z->members.size() * p.a->members.size(),
+    [&p, covered](const std::string& zc, const std::string& ac)
+    {
+      return shared_guard_expected(p, covered, zc, ac);
+    }));
 }
 
 INSTANTIATE_TEST_SUITE_P(Guards, SharedGuardOracleTest,
-  testing::ValuesIn(to_run(shared_guards())), case_name());
+  testing::ValuesIn(make_batches(shared_guards(), classify_shared_guard)),
+  case_name());
 
 // A form of A, and another way to write it.
 struct spelling_t
@@ -1139,8 +1721,54 @@ static std::vector<spelling_case_t> spelling_cases()
   return cases;
 }
 
+static void emit_spelling_case(const spelling_case_t& p,
+  const std::string& suffix, std::string& decls, std::string& calls)
+{
+  std::string head = std::string("  fun f[Z: C ") + p.z->cap + ", A: C " +
+    p.a->cap + "](): U64 ";
+  std::string one = head + "iftype " + p.spelling->form->text + " <: Z => ";
+  std::string other = head + "iftype " + p.spelling->other + " <: Z => ";
+  decls += "trait val T0" + suffix + "\n" + head + "=> 0\n"
+    "trait val T1" + suffix + " is T0" + suffix + "\n" +
+    (p.has_earlier ? head + "=> 0\n" + head + "iftype A <: C #read => 4\n" :
+      "") + one + "1\n"
+    "trait val T2" + suffix + " is T0" + suffix + "\n" + other + "2\n"
+    "primitive P" + suffix + " is " +
+    (p.has_earlier ? ("T1" + suffix) :
+      ("(T1" + suffix + " & T2" + suffix + ")")) + "\n" + other + "3\n";
+
+  for(const std::string& zc : p.z->members)
+  {
+    for(const std::string& ac : p.a->members)
+      calls += "    P" + suffix + ".f[C " + zc + ", C " + ac + "]()\n";
+  }
+}
+
+static batch_kind_t classify_spelling_case(const spelling_case_t& p)
+{
+  for(const std::string& zc : p.z->members)
+  {
+    for(const std::string& ac : p.a->members)
+    {
+      if(p.spelling->form->apply(ac) == zc)
+        return BATCH_VALID;
+    }
+  }
+
+  return BATCH_SINGLETON;
+}
+
+static uint64_t spelling_expected(const spelling_case_t& p,
+  const std::string& zc, const std::string& ac)
+{
+  if(p.has_earlier && is_read(ac))
+    return 4;
+
+  return (p.spelling->form->apply(ac) == zc) ? 3 : 0;
+}
+
 class SpellingGuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<spelling_case_t>
+  public testing::WithParamInterface<batch_t<spelling_case_t>>
 {};
 
 // Two traits have one guard in two spellings, and a primitive that is both has
@@ -1150,29 +1778,38 @@ class SpellingGuardOracleTest : public GuardOracleBase,
 // one, so it goes after A <: C #read.
 TEST_P(SpellingGuardOracleTest, GuardReplacesTheSameGuard)
 {
-  const spelling_case_t& p = GetParam();
-  std::string head = std::string("  fun f[Z: C ") + p.z->cap + ", A: C " +
-    p.a->cap + "](): U64 ";
-  std::string one = head + "iftype " + p.spelling->form->text + " <: Z => ";
-  std::string other = head + "iftype " + p.spelling->other + " <: Z => ";
-  std::string src = "class C\ntype Id[X: Any #any*] is X\n"
-    "trait val T0\n" + head + "=> 0\n"
-    "trait val T1 is T0\n" + (p.has_earlier ? head + "=> 0\n" + head +
-      "iftype A <: C #read => 4\n" : "") + one + "1\n"
-    "trait val T2 is T0\n" + other + "2\n"
-    "primitive P is " + (p.has_earlier ? "T1" : "(T1 & T2)") + "\n" + other +
-    "3\n"
-    "actor Main\n  new create(env: Env) =>\n";
-  bool used = false;
+  const auto& batch = GetParam();
 
-  for(const std::string& zc : p.z->members)
+  if(batch.kind == BATCH_VALID)
   {
-    for(const std::string& ac : p.a->members)
-    {
-      src += "    P.f[C " + zc + ", C " + ac + "]()\n";
-      used |= p.spelling->form->apply(ac) == zc;
-    }
+    DO(run_valid_batch(batch.cases, "Pc",
+      [](const spelling_case_t& p, const std::string& s, std::string& d,
+        std::string& c)
+      {
+        emit_spelling_case(p, s, d, c);
+      },
+      [this](const spelling_case_t& p, const std::string& s,
+        const reached_map_t& reached)
+      {
+        std::string owner = "P" + s;
+        check_owner_calls(reached, owner.c_str(),
+          p.z->members.size() * p.a->members.size(),
+          [&p](const std::string& zc, const std::string& ac)
+          {
+            return spelling_expected(p, zc, ac);
+          });
+      }));
+    return;
   }
+
+  ASSERT_EQ(BATCH_SINGLETON, batch.kind);
+  ASSERT_EQ((size_t)1, batch.cases.size());
+  const spelling_case_t& p = batch.cases[0];
+  std::string decls = ORACLE_PRELUDE;
+  std::string calls;
+  emit_spelling_case(p, "", decls, calls);
+  std::string src = wrap_main(decls, calls);
+  bool used = classify_spelling_case(p) == BATCH_VALID;
 
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
@@ -1184,75 +1821,130 @@ TEST_P(SpellingGuardOracleTest, GuardReplacesTheSameGuard)
   }
 
   DO(check_calls(p.z->members.size() * p.a->members.size(),
-    [&p](const std::string& zc, const std::string& ac) -> uint64_t
+    [&p](const std::string& zc, const std::string& ac)
     {
-      if(p.has_earlier && is_read(ac))
-        return 4;
-
-      return (p.spelling->form->apply(ac) == zc) ? 3 : 0;
+      return spelling_expected(p, zc, ac);
     }));
 }
 
 INSTANTIATE_TEST_SUITE_P(Guards, SpellingGuardOracleTest,
-  testing::ValuesIn(to_run(spelling_cases())), case_name());
+  testing::ValuesIn(make_batches(spelling_cases(), classify_spelling_case)),
+  case_name());
+
+static void emit_iftype_condition(const two_forms_t& p,
+  const std::string& suffix, std::string& decls, std::string& calls)
+{
+  std::string head = "  fun f[Z: Any #any*, A: Any #any*](): U64 => ";
+
+  for(const char* result : {"0", "1", "2"})
+    decls += std::string("primitive Br") + result + suffix + "\n" + head +
+      result + "\n";
+
+  decls += "primitive P" + suffix + "\n  fun f[Z: C " + p.z->cap + ", A: C " +
+    p.a->cap + "](): U64 =>\n"
+    "    iftype " + p.first->text + " <: Z then Br1" + suffix + ".f[Z, A]()\n"
+    "    elseif " + p.second->text + " <: Z then Br2" + suffix +
+    ".f[Z, A]()\n"
+    "    else Br0" + suffix + ".f[Z, A]() end\n";
+
+  for(const std::string& zc : p.z->members)
+  {
+    for(const std::string& ac : p.a->members)
+      calls += "    P" + suffix + ".f[C " + zc + ", C " + ac + "]()\n";
+  }
+}
+
+static batch_kind_t classify_iftype_condition(const two_forms_t& p)
+{
+  two_forms_summary_t s = summarize_two_forms(p);
+  return (s.first_holds_once && s.second_holds_once) ? BATCH_VALID :
+    BATCH_SINGLETON;
+}
+
+static uint64_t iftype_condition_expected(const two_forms_t& p,
+  const std::string& zc, const std::string& ac)
+{
+  return (p.first->apply(ac) == zc) ? FIRST :
+    (p.second->apply(ac) == zc) ? SECOND : DEFAULT;
+}
 
 class IftypeGuardOracleTest : public GuardOracleBase,
-  public testing::WithParamInterface<two_forms_t>
+  public testing::WithParamInterface<batch_t<two_forms_t>>
 {};
 
 // The conditions of an `iftype` expression. Each branch calls f in a primitive
 // of its own, so the reached f shows the branch and the type arguments.
 TEST_P(IftypeGuardOracleTest, CallsRunTheBranchThatTheTruthTableGives)
 {
-  const form_t& first = *GetParam().first;
-  const form_t& second = *GetParam().second;
-  const constraint_t& a = *GetParam().a;
-  const constraint_t& z = *GetParam().z;
-  std::string src = "class C\ntype Id[X: Any #any*] is X\n";
-  std::string head = "  fun f[Z: Any #any*, A: Any #any*](): U64 => ";
+  const auto& batch = GetParam();
 
-  for(const char* result : {"0", "1", "2"})
-    src += std::string("primitive B") + result + "\n" + head + result + "\n";
-
-  src += std::string("primitive P\n  fun f[Z: C ") + z.cap + ", A: C " +
-    a.cap + "](): U64 =>\n"
-    "    iftype " + first.text + " <: Z then B1.f[Z, A]()\n"
-    "    elseif " + second.text + " <: Z then B2.f[Z, A]()\n"
-    "    else B0.f[Z, A]() end\n"
-    "actor Main\n  new create(env: Env) =>\n";
-  size_t calls[3] = {0, 0, 0};
-  bool first_holds_once = false;
-  bool second_holds_once = false;
-  auto expect = [&](const std::string& zc, const std::string& ac) -> uint64_t
+  if(batch.kind == BATCH_VALID)
   {
-    return (first.apply(ac) == zc) ? FIRST : (second.apply(ac) == zc) ? SECOND :
-      DEFAULT;
-  };
+    DO(run_valid_batch(batch.cases, "Br",
+      [](const two_forms_t& p, const std::string& s, std::string& d,
+        std::string& c)
+      {
+        emit_iftype_condition(p, s, d, c);
+      },
+      [this](const two_forms_t& p, const std::string& s,
+        const reached_map_t& reached)
+      {
+        size_t branch_calls[3] = {0, 0, 0};
 
-  for(const std::string& zc : z.members)
-  {
-    for(const std::string& ac : a.members)
-    {
-      src += "    P.f[C " + zc + ", C " + ac + "]()\n";
-      calls[expect(zc, ac)]++;
-      first_holds_once |= first.apply(ac) == zc;
-      second_holds_once |= second.apply(ac) == zc;
-    }
+        for(const std::string& zc : p.z->members)
+        {
+          for(const std::string& ac : p.a->members)
+            branch_calls[iftype_condition_expected(p, zc, ac)]++;
+        }
+
+        auto expect = [&p](const std::string& zc, const std::string& ac)
+        {
+          return iftype_condition_expected(p, zc, ac);
+        };
+        check_owner_calls(reached, ("Br0" + s).c_str(), branch_calls[DEFAULT],
+          expect);
+        check_owner_calls(reached, ("Br1" + s).c_str(), branch_calls[FIRST],
+          expect);
+        check_owner_calls(reached, ("Br2" + s).c_str(), branch_calls[SECOND],
+          expect);
+      }));
+    return;
   }
+
+  ASSERT_EQ(BATCH_SINGLETON, batch.kind);
+  ASSERT_EQ((size_t)1, batch.cases.size());
+  const two_forms_t& p = batch.cases[0];
+  std::string decls = ORACLE_PRELUDE;
+  std::string calls;
+  emit_iftype_condition(p, "", decls, calls);
+  std::string src = wrap_main(decls, calls);
+  two_forms_summary_t s = summarize_two_forms(p);
+  size_t branch_calls[3] = {0, 0, 0};
+
+  for(const std::string& zc : p.z->members)
+  {
+    for(const std::string& ac : p.a->members)
+      branch_calls[iftype_condition_expected(p, zc, ac)]++;
+  }
+
+  auto expect = [&p](const std::string& zc, const std::string& ac)
+  {
+    return iftype_condition_expected(p, zc, ac);
+  };
 
   SCOPED_TRACE(src);
   DO(test_compile_or_error(src.c_str(), "reach"));
 
   if(program == NULL)
   {
-    DO(check_errors(src, {{" then B1", first_holds_once, false},
-      {" then B2", second_holds_once, false}}));
+    DO(check_errors(src, {{" then Br1", s.first_holds_once, false},
+      {" then Br2", s.second_holds_once, false}}));
     return;
   }
 
-  DO(check_calls(calls[DEFAULT], expect, "B0"));
-  DO(check_calls(calls[FIRST], expect, "B1"));
-  DO(check_calls(calls[SECOND], expect, "B2"));
+  DO(check_calls(branch_calls[DEFAULT], expect, "Br0"));
+  DO(check_calls(branch_calls[FIRST], expect, "Br1"));
+  DO(check_calls(branch_calls[SECOND], expect, "Br2"));
 }
 
 // Leaves out the ones where A has only one capability and a condition never
@@ -1274,7 +1966,9 @@ static std::vector<two_forms_t> iftype_conditions()
 }
 
 INSTANTIATE_TEST_SUITE_P(Conditions, IftypeGuardOracleTest,
-  testing::ValuesIn(to_run(iftype_conditions())), case_name());
+  testing::ValuesIn(make_batches(iftype_conditions(),
+    classify_iftype_condition)),
+  case_name());
 
 struct unmet_constraint_program_t
 {
@@ -1384,4 +2078,42 @@ TEST_F(OverriddenDefaultTest, CallsSelectTheLastGuard)
   {
     return (x == "val") ? 1 : 2;
   }));
+}
+
+TEST(GuardOracleBatchingTest, CoversAllSelectedCases)
+{
+  auto check_suite = [](const auto& raw, auto classify)
+  {
+    std::multiset<std::string> selected;
+
+    for(const auto& c : to_run(raw))
+      selected.insert(testing::PrintToString(c));
+
+    std::multiset<std::string> batched;
+
+    for(const auto& b : make_batches(raw, classify))
+    {
+      if(b.kind == BATCH_SINGLETON)
+      {
+        EXPECT_EQ((size_t)1, b.cases.size());
+      } else {
+        EXPECT_FALSE(b.cases.empty());
+        EXPECT_LE(b.cases.size(), ORACLE_BATCH_SIZE);
+      }
+
+      for(const auto& c : b.cases)
+        batched.insert(testing::PrintToString(c));
+    }
+
+    EXPECT_EQ(selected, batched);
+  };
+
+  check_suite(guard_pairs(), classify_guard_pair);
+  check_suite(related_guards(), classify_related_guard);
+  check_suite(bound_guards(), classify_bound_guard);
+  check_suite(or_guards(), classify_or_guard);
+  check_suite(single_guards(), classify_single_guard);
+  check_suite(shared_guards(), classify_shared_guard);
+  check_suite(spelling_cases(), classify_spelling_case);
+  check_suite(iftype_conditions(), classify_iftype_condition);
 }

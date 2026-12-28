@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <algorithm>
+#include <map>
+#include <set>
 #include <string>
 
 #include "util.h"
@@ -21,20 +24,87 @@ static const char* const outside =
 static const char* const tag_origin =
   "can't be a viewpoint, because it can be a tag";
 
+static size_t next_line(const std::string& src)
+{
+  return (size_t)std::count(src.begin(), src.end(), '\n') + 1;
+}
+
+static std::string replace_all(std::string s, const std::string& from,
+  const std::string& to)
+{
+  size_t pos = 0;
+
+  while((pos = s.find(from, pos)) != std::string::npos)
+  {
+    s.replace(pos, from.size(), to);
+    pos += to.size();
+  }
+
+  return s;
+}
+
+static void merge_offset_lines(const std::string& header,
+  const std::map<size_t, std::string>& rel_lines,
+  std::map<size_t, std::string>& out)
+{
+  size_t offset = next_line(header) - 1;
+
+  for(const auto& entry : rel_lines)
+    out[offset + entry.first] = entry.second;
+}
+
 class EphemeralTypeargsTest : public PassTest
 {
 protected:
-  void check(const std::string& src, bool ok, const char* error = outside)
+  void reset()
   {
-    SCOPED_TRACE(src);
     TearDown();
     SetUp();
+  }
 
-    if(ok)
+  void check_errors_at_lines(const std::string& src, const char* pass,
+    const std::map<size_t, std::string>& expected_lines,
+    const char* expected_msg, bool exact_msg = true)
+  {
+    ASSERT_FALSE(expected_lines.empty());
+    SCOPED_TRACE(src);
+    DO(test_error(src.c_str(), pass));
+
+    std::set<size_t> seen;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
     {
-      TEST_COMPILE(src.c_str());
-    } else {
-      TEST_ERRORS(src.c_str(), error);
+      auto it = expected_lines.find(e->line);
+      std::string ctx = (it != expected_lines.end()) ?
+        (" (" + it->second + ")") : "";
+
+      if(exact_msg)
+        EXPECT_STREQ(expected_msg, e->msg) << "at line " << e->line << ctx;
+      else
+        EXPECT_NE((const char*)NULL, strstr(e->msg, expected_msg))
+          << "Actual error at line " << e->line << ctx << ": " << e->msg
+          << "\nExpected substring: " << expected_msg;
+
+      if(it == expected_lines.end())
+      {
+        ADD_FAILURE() << "Unexpected error at line " << e->line << ": "
+          << e->msg;
+      }
+      else if(!seen.insert(e->line).second)
+      {
+        ADD_FAILURE() << "Duplicate error at line " << e->line << ctx << ": "
+          << e->msg;
+      }
+    }
+
+    for(const auto& entry : expected_lines)
+    {
+      if(seen.count(entry.first) == 0)
+      {
+        ADD_FAILURE() << "Missing expected error at line " << entry.first
+          << " (" << entry.second << ")";
+      }
     }
   }
 };
@@ -67,62 +137,184 @@ static const constraint_t constraints[] =
   {": (C iso | C #send*)", true, true, false, false},
 };
 
+enum constraint_shape_t
+{
+  SHAPE_FIELD,
+  SHAPE_METHOD,
+  SHAPE_DEFAULT,
+  SHAPE_TRAIT,
+  SHAPE_ALIAS
+};
+
+static const char* const constraint_shape_names[] =
+{
+  "field", "method", "default", "trait", "alias"
+};
+
+static void emit_constraint_shape(constraint_shape_t shape,
+  const constraint_t& c, const char* arg, const std::string& tag,
+  std::string& decls, std::string& body,
+  std::map<size_t, std::string>* decl_lines = NULL,
+  std::map<size_t, std::string>* body_lines = NULL)
+{
+  std::string param = std::string("[A") + c.text + "]";
+  std::string label = std::string(constraint_shape_names[shape]) + " [A" +
+    c.text + "] with " + arg;
+
+  switch(shape)
+  {
+    case SHAPE_FIELD:
+      decls += "class G" + tag + param + "\nclass H" + tag + "\n";
+      if(decl_lines != NULL)
+        (*decl_lines)[next_line(decls)] = label;
+      decls += "  var g: (G" + tag + "[" + arg + "] | None) = None\n";
+      body += "    H" + tag + "\n";
+      break;
+
+    case SHAPE_METHOD:
+      decls += "primitive P" + tag + "\n  fun f" + param + "() => None\n";
+      if(body_lines != NULL)
+        (*body_lines)[next_line(body)] = label;
+      body += "    P" + tag + ".f[" + arg + "]()\n";
+      break;
+
+    case SHAPE_DEFAULT:
+      // The compiler checks a default type argument where a type uses it.
+      decls += "class G" + tag + "[A" + c.text + " = " + arg + "]\n"
+        "class H" + tag + "\n";
+      if(decl_lines != NULL)
+        (*decl_lines)[next_line(decls)] = label;
+      decls += "  var g: (G" + tag + " | None) = None\n";
+      body += "    H" + tag + "\n";
+      break;
+
+    case SHAPE_TRAIT:
+      decls += "trait T" + tag + param + "\n";
+      if(decl_lines != NULL)
+        (*decl_lines)[next_line(decls)] = label;
+      decls += "class H" + tag + " is T" + tag + "[" + arg + "]\n";
+      body += "    H" + tag + "\n";
+      break;
+
+    case SHAPE_ALIAS:
+      decls += "type Al" + tag + " is " + arg + "\n"
+        "primitive P" + tag + "\n  fun f" + param + "() => None\n";
+      if(body_lines != NULL)
+        (*body_lines)[next_line(body)] = label;
+      body += "    P" + tag + ".f[Al" + tag + "]()\n";
+      break;
+  }
+}
+
 TEST_F(EphemeralTypeargsTest, TypeArgumentMatchesTheConstraintExactly)
 {
   const char* args[] = {"C iso", "C iso^", "C trn", "C trn^"};
-
-  for(const constraint_t& c : constraints)
+  const constraint_shape_t shapes[] =
   {
-    const bool ok[] = {c.iso, c.iso_eph, c.trn, c.trn_eph};
+    SHAPE_FIELD, SHAPE_METHOD, SHAPE_DEFAULT, SHAPE_TRAIT, SHAPE_ALIAS
+  };
+  const char* const shape_tags[] = {"F", "M", "D", "T", "A"};
 
-    for(int i = 0; i < 4; i++)
+  {
+    std::string decls = "class C\n";
+    std::string body;
+    size_t id = 0;
+
+    for(const constraint_t& c : constraints)
     {
-      std::string head = std::string("class C\n");
-      std::string arg = args[i];
-      std::string param = std::string("[A") + c.text + "]";
-      std::string main = "actor Main\n  new create(env: Env) => ";
+      const bool ok[] = {c.iso, c.iso_eph, c.trn, c.trn_eph};
 
-      // A field's type.
-      check(head + "class G" + param + "\nclass H\n  var g: (G[" + arg +
-        "] | None) = None\n" + main + "H\n", ok[i]);
+      for(int i = 0; i < 4; i++)
+      {
+        if(!ok[i])
+          continue;
 
-      // A method's type argument.
-      check(head + "primitive P\n  fun f" + param + "() => None\n" + main +
-        "P.f[" + arg + "]()\n", ok[i]);
+        std::string k = std::to_string(id++);
 
-      // A default type argument. The compiler checks it where a type uses it.
-      check(head + "class G[A" + c.text + " = " + arg + "]\nclass H\n"
-        "  var g: (G | None) = None\n" + main + "H\n", ok[i]);
-
-      // A provided trait.
-      check(head + "trait T" + param + "\nclass H is T[" + arg + "]\n" + main +
-        "H\n", ok[i]);
-
-      // A type argument that an alias names.
-      check(head + "type Al is " + arg + "\nprimitive P\n  fun f" + param +
-        "() => None\n" + main + "P.f[Al]()\n", ok[i]);
+        for(constraint_shape_t shape : shapes)
+        {
+          emit_constraint_shape(shape, c, args[i],
+            std::string(shape_tags[shape]) + k, decls, body);
+        }
+      }
     }
+
+    std::string src = decls + "actor Main\n  new create(env: Env) =>\n" + body;
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Group invalid cases by shape so PASS_NAME_RESOLUTION and PASS_EXPR errors
+  // do not mask each other.
+  for(constraint_shape_t shape : shapes)
+  {
+    reset();
+    std::string decls = "class C\n";
+    std::string body;
+    std::map<size_t, std::string> expected_lines;
+    std::map<size_t, std::string> body_lines;
+    size_t id = 0;
+
+    for(const constraint_t& c : constraints)
+    {
+      const bool ok[] = {c.iso, c.iso_eph, c.trn, c.trn_eph};
+
+      for(int i = 0; i < 4; i++)
+      {
+        if(ok[i])
+          continue;
+
+        emit_constraint_shape(shape, c, args[i], std::to_string(id++), decls,
+          body, &expected_lines, &body_lines);
+      }
+    }
+
+    std::string header = decls + "actor Main\n  new create(env: Env) =>\n";
+    merge_offset_lines(header, body_lines, expected_lines);
+    DO(check_errors_at_lines(header + body, "ir", expected_lines, outside));
   }
 }
 
 // A set that has no iso and no trn has nothing for a ^ to change.
 TEST_F(EphemeralTypeargsTest, SetWithoutIsoAndTrnRejectsEphemeral)
 {
+  std::string decls = "class C\n";
+  std::string body;
+  std::map<size_t, std::string> body_lines;
+  size_t id = 0;
+
   for(const char* set : {"#read", "#share", "#alias"})
   {
     for(const char* arg : {"C iso^", "C trn^"})
-      check(std::string("class C\nprimitive P\n  fun f[A: ") + set +
-        "]() => None\nactor Main\n  new create(env: Env) => P.f[" + arg +
-        "]()\n", false);
+    {
+      std::string k = std::to_string(id++);
+      decls += std::string("primitive P") + k + "\n  fun f[A: " + set +
+        "]() => None\n";
+      body_lines[next_line(body)] = std::string(set) + " with " + arg;
+      body += std::string("    P") + k + ".f[" + arg + "]()\n";
+    }
   }
+
+  std::string header = decls + "actor Main\n  new create(env: Env) =>\n";
+  std::map<size_t, std::string> expected_lines;
+  merge_offset_lines(header, body_lines, expected_lines);
+  DO(check_errors_at_lines(header + body, "ir", expected_lines, outside));
 }
 
 // ref^ and the like are the same as ref.
 TEST_F(EphemeralTypeargsTest, EphemeralOfOtherCapabilityIsAccepted)
 {
+  std::string src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
   for(const char* arg : {"C ref^", "C val^", "C box^", "C tag^"})
-    check(std::string("class C\nprimitive P\n  fun f[A]() => None\n"
-      "actor Main\n  new create(env: Env) => P.f[") + arg + "]()\n", true);
+    src += std::string("    P.f[") + arg + "]()\n";
+
+  TEST_COMPILE(src.c_str());
 }
 
 TEST_F(EphemeralTypeargsTest, TupleHoldsAnEphemeralElement)
@@ -249,22 +441,81 @@ TEST_F(EphemeralTypeargsTest, ViewAsTypeArgument)
     {"A: C #read", "A->C ref", true, nullptr},
   };
 
+  {
+    std::string src = "class C\nclass G[X]\n";
+    size_t id = 0;
+
+    for(const auto& row : rows)
+    {
+      if(!row.ok)
+        continue;
+
+      std::string k = std::to_string(id++);
+      src += "primitive P" + k + "\n"
+        "  fun g[X]() => None\n"
+        "  fun f1[" + std::string(row.params) + "]() => g[" + row.arg + "]()\n"
+        "  fun f2[" + std::string(row.params) + "](x: G[" + row.arg +
+        "]) => None\n";
+    }
+
+    src += "actor Main\n  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Split error cases by expected message so PASS_FLATTEN (tag_origin) errors
+  // do not stop compilation before PASS_EXPR checks outside errors.
+  const struct { const char* msg; bool exact; } error_groups[] =
+  {
+    {outside, true},
+    {tag_origin, false},
+  };
+
+  size_t expected_error_rows = 0;
+
   for(const auto& row : rows)
   {
-    check(std::string("class C\n"
-      "class G[X]\n"
-      "primitive P\n"
-      "  fun g[X]() => None\n"
-      "  fun f[") + row.params + "]() => g[" + row.arg + "]()\n"
-      "actor Main\n"
-      "  new create(env: Env) => None\n", row.ok, row.error);
-    check(std::string("class C\n"
-      "class G[X]\n"
-      "primitive P\n"
-      "  fun f[") + row.params + "](x: G[" + row.arg + "]) => None\n"
-      "actor Main\n"
-      "  new create(env: Env) => None\n", row.ok, row.error);
+    if(!row.ok)
+      expected_error_rows++;
   }
+
+  size_t matched_error_rows = 0;
+
+  for(const auto& group : error_groups)
+  {
+    reset();
+    std::string src = "class C\nclass G[X]\n";
+    std::map<size_t, std::string> expected_lines;
+    size_t id = 0;
+
+    for(const auto& row : rows)
+    {
+      if(row.ok)
+        continue;
+
+      ASSERT_NE((const char*)NULL, row.error);
+
+      if(strcmp(row.error, group.msg) != 0)
+        continue;
+
+      matched_error_rows++;
+      std::string k = std::to_string(id++);
+      std::string label = std::string(row.params) + " -> " + row.arg;
+      src += "primitive P" + k + "\n  fun g[X]() => None\n";
+      expected_lines[next_line(src)] = label + " (call)";
+      src += "  fun f1[" + std::string(row.params) + "]() => g[" + row.arg +
+        "]()\n";
+      expected_lines[next_line(src)] = label + " (param)";
+      src += "  fun f2[" + std::string(row.params) + "](x: G[" + row.arg +
+        "]) => None\n";
+    }
+
+    src += "actor Main\n  new create(env: Env) => None\n";
+    DO(check_errors_at_lines(src, "ir", expected_lines, group.msg,
+      group.exact));
+  }
+
+  ASSERT_EQ(expected_error_rows, matched_error_rows);
 }
 
 // A parameter is a variable, and a variable can't hold an iso^ or a trn^.
@@ -349,8 +600,7 @@ TEST_F(EphemeralTypeargsTest, ErrorsSayWhatToDo)
   const char** frames[] = {generic, builtin, init, NULL};
   DO(test_expected_error_frames(src, "verify", errs, frames));
 
-  TearDown();
-  SetUp();
+  reset();
   const char* param_src =
     "primitive P\n"
     "  fun a[A](x: A^) => None\n"
@@ -410,27 +660,63 @@ TEST_F(EphemeralTypeargsTest, CapabilityOnAnAliasReplacesTheModifier)
       "argument not assignable to parameter"}
   };
 
-  for(const auto& test : tests)
   {
-    TearDown();
-    SetUp();
-    std::string src = std::string(prelude) +
-      "primitive P\n"
-      "  " + test.body + "\n"
-      "actor Main\n"
-      "  new create(env: Env) =>\n"
-      "    let i: C iso = recover C end\n"
-      "    let t: C tag = C\n"
-      "    " + test.call + "\n";
-    SCOPED_TRACE(src);
+    std::string decls = prelude;
+    std::string main_calls;
+    std::string main_runs;
+    size_t id = 0;
 
-    if(test.error == NULL)
-      TEST_COMPILE(src.c_str());
-    else
+    for(const auto& test : tests)
     {
-      const char* errs[] = {test.error, NULL};
-      DO(test_expected_errors(src.c_str(), "verify", errs));
+      if(test.error != NULL)
+        continue;
+
+      std::string k = std::to_string(id++);
+      decls += "primitive P" + k + "\n  " + test.body + "\n";
+      main_calls += "    run" + k + "()\n";
+      main_runs += "  fun run" + k + "() =>\n"
+        "    let i: C iso = recover C end\n"
+        "    let t: C tag = C\n"
+        "    " + replace_all(test.call, "P.", "P" + k + ".") + "\n";
     }
+
+    std::string src = decls + "actor Main\n  new create(env: Env) =>\n" +
+      main_calls + main_runs;
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+
+  {
+    reset();
+    const char* const expected_err = "argument not assignable to parameter";
+    std::string decls = prelude;
+    std::string main_calls;
+    std::string main_runs;
+    std::map<size_t, std::string> run_lines;
+    size_t id = 0;
+
+    for(const auto& test : tests)
+    {
+      if(test.error == NULL)
+        continue;
+
+      ASSERT_STREQ(expected_err, test.error);
+      std::string k = std::to_string(id++);
+      decls += "primitive P" + k + "\n  " + test.body + "\n";
+      main_calls += "    run" + k + "()\n";
+      main_runs += "  fun run" + k + "() =>\n"
+        "    let i: C iso = recover C end\n"
+        "    let t: C tag = C\n";
+      run_lines[next_line(main_runs)] = "P" + k + ": " + test.call;
+      main_runs += "    " + replace_all(test.call, "P.", "P" + k + ".") + "\n";
+    }
+
+    std::string header = decls + "actor Main\n  new create(env: Env) =>\n" +
+      main_calls;
+    std::map<size_t, std::string> expected_lines;
+    merge_offset_lines(header, run_lines, expected_lines);
+    DO(check_errors_at_lines(header + main_runs, "verify", expected_lines,
+      expected_err));
   }
 }
 
@@ -453,8 +739,7 @@ TEST_F(EphemeralTypeargsTest, BodyCantDuplicateAnEphemeral)
 
   TEST_ERRORS(cell, outside);
 
-  TearDown();
-  SetUp();
+  reset();
 
   // The same class with #any* stores an A!, so get() returns an A!!.
   const char* star =
@@ -516,56 +801,50 @@ TEST_F(EphemeralTypeargsTest, IftypeNarrowsToWhatItNames)
 // type parameter without a constraint does.
 TEST_F(EphemeralTypeargsTest, MatchOnTypeParameterWithOnlyACapabilitySet)
 {
-  for(const char* c : {"A", "A: #any", "A: #send", "A: #any*", "A: #send*",
-    "B: #any*, A: (B & #alias)"})
   {
-    std::string src = std::string("class val C\n"
-      "primitive P\n"
-      "  fun f[") + c + "](x: (A! | None)): U8 =>\n"
-      "    match x\n"
-      "    | let c: C => 1\n"
-      "    else 2 end\n"
-      "actor Main\n"
-      "  new create(env: Env) => None\n";
+    std::string src =
+      "class val C\n"
+      "type Id[X: #any] is X\n";
+    size_t id = 0;
+
+    for(const char* c : {"A", "A: #any", "A: #send", "A: #any*", "A: #send*",
+      "B: #any*, A: (B & #alias)"})
+    {
+      src += "primitive P" + std::to_string(id++) + "\n"
+        "  fun f[" + std::string(c) + "](x: (A! | None)): U8 =>\n"
+        "    match x\n"
+        "    | let c: C => 1\n"
+        "    else 2 end\n";
+    }
+
+    // A member that is only a set makes a union one that allows any type. A
+    // type parameter as the pattern works in the same way, and so does the A
+    // of an `(A^ | None)`. An alias in the constraint makes no difference.
+    for(const char* fun : {
+      "fun f[A: (#share | C ref)](x: (A! | None)): U8 =>\n"
+        "    match x | let c: C => 1 else 2 end\n",
+      "fun f[A: #read](x: (C | None)): U8 =>\n"
+        "    match x | let c: A => 1 else 2 end\n",
+      "fun f[A: #send](g: {(): (A^ | None)}): U8 =>\n"
+        "    match g() | let a: A => 1 else 2 end\n",
+      "fun f[B: #any, A: (B & #send)](g: {(): (A^ | None)}): U8 =>\n"
+        "    match g() | let a: A => 1 else 2 end\n",
+      "fun f[B: #any, A: (Id[B] & #send)](g: {(): (A^ | None)}): U8 =>\n"
+        "    match g() | let a: A => 1 else 2 end\n",
+      "fun f[B, A: Id[B]](g: {(): (A^ | None)}): U8 =>\n"
+        "    match g() | let a: A => 1 else 2 end\n",
+      "fun f[A: (#any | C val)](g: {(): (A^ | None)}): U8 =>\n"
+        "    match g() | let a: A => 1 else 2 end\n"})
+    {
+      src += "primitive P" + std::to_string(id++) + "\n  " + fun;
+    }
+
+    src += "actor Main\n  new create(env: Env) => None\n";
     SCOPED_TRACE(src);
-    TearDown();
-    SetUp();
     TEST_COMPILE(src.c_str());
   }
 
-  // A member that is only a set makes a union one that allows any type. A type
-  // parameter as the pattern works in the same way, and so does the A of an
-  // `(A^ | None)`. An alias in the constraint makes no difference.
-  for(const char* fun : {
-    "fun f[A: (#share | C ref)](x: (A! | None)): U8 =>\n"
-      "    match x | let c: C => 1 else 2 end\n",
-    "fun f[A: #read](x: (C | None)): U8 =>\n"
-      "    match x | let c: A => 1 else 2 end\n",
-    "fun f[A: #send](g: {(): (A^ | None)}): U8 =>\n"
-      "    match g() | let a: A => 1 else 2 end\n",
-    "fun f[B: #any, A: (B & #send)](g: {(): (A^ | None)}): U8 =>\n"
-      "    match g() | let a: A => 1 else 2 end\n",
-    "fun f[B: #any, A: (Id[B] & #send)](g: {(): (A^ | None)}): U8 =>\n"
-      "    match g() | let a: A => 1 else 2 end\n",
-    "fun f[B, A: Id[B]](g: {(): (A^ | None)}): U8 =>\n"
-      "    match g() | let a: A => 1 else 2 end\n",
-    "fun f[A: (#any | C val)](g: {(): (A^ | None)}): U8 =>\n"
-      "    match g() | let a: A => 1 else 2 end\n"})
-  {
-    std::string src = std::string("class val C\n"
-      "type Id[X: #any] is X\n"
-      "primitive P\n"
-      "  ") + fun +
-      "actor Main\n"
-      "  new create(env: Env) => None\n";
-    SCOPED_TRACE(src);
-    TearDown();
-    SetUp();
-    TEST_COMPILE(src.c_str());
-  }
-
-  TearDown();
-  SetUp();
+  reset();
 
   const char* named =
     "class val C\n"
