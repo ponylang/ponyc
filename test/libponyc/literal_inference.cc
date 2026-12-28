@@ -4331,3 +4331,280 @@ TEST_F(LiteralTest, ErrorInArgumentOfInferredCallGivesOneError)
       row.second);
   }
 }
+
+
+// A program with the method `fun f(d: Bool)`, whose body is the line `body`.
+static std::string operator_program(const char* result, const char* body)
+{
+  return std::string("primitive NumLike\n"
+    "  fun add(y: F64): F64 => y\n"
+    "  fun neg(): String => \"\"\n"
+    "primitive P\n"
+    "  fun f(d: Bool): ") + result + " =>\n"
+    "    " + body + "\n";
+}
+
+
+// A `recover` has a literal type if one of its values is a literal that can't
+// take its type from the others. If it's the argument of an operator, all its
+// values need the type that the other operand gets.
+TEST_F(LiteralTest, OperatorArgumentRecoverWithAnotherType)
+{
+  struct { const char* value; size_t column; } const errors[] =
+  {
+    {"3 + (recover val if d then 2.5 else U8(7) end end)", 10},
+    {"3 + (recover val if d then 2.5 else P end end)", 10},
+    {"3 + (recover val match d | true => 2.5 end end)", 10},
+    {"3 + (recover val while d do 2.5 else None end end)", 10},
+    {"3 + (recover val recover val if d then 2.5 else U8(7) end end end)", 10},
+    {"3 + (if d then recover val if d then 2.5 else P end end else 1 end)", 10},
+    {"1 + (3 + (recover val if d then 2.5 else U8(7) end end))", 15},
+    {"(3 + (recover val if d then 2.5 else P end end)) + "
+      "(recover val if d then 2.5 else P end end)", 11},
+    {"if d then 3 + (recover val if d then 2.5 else P end end) else F64(1) end",
+      20}
+  };
+
+  for(const auto& row : errors)
+  {
+    SCOPED_TRACE(row.value);
+    std::string src = operator_program("F64", row.value);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+    DO(check_error_at(0, 6, row.column));
+  }
+
+  const char* const valid[] =
+  {
+    // All the values take the type of the other operand.
+    "79 + (recover if d then 2.5 else 1 end end)",
+    "79 + (recover val if d then 2.5 else return 1 end end)",
+
+    // The `recover` already has a type here, and gives it to the 79.
+    "let r = 79 + (recover val if d then 2.5 else F64(7) end end); r",
+    "let r = 1 + (79 + (recover val if d then 2.5 else F64(7) end end)); r"
+  };
+
+  for(const char* value : valid)
+  {
+    SCOPED_TRACE(value);
+    std::string src = operator_program("F64", value);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+    DO(check_type("F64", TK_NOMINAL, numeric_literal(79)));
+  }
+}
+
+
+// The same goes for a type parameter that is a number.
+TEST_F(LiteralTest, OperatorOnATypeParameterRecoverWithAnotherType)
+{
+  struct { const char* body; size_t column; const char* error; } const rows[] =
+  {
+    {"3 + (recover val if d then 2 else P end end)", 10,
+      "argument not assignable to parameter"},
+    {"3 + (recover box 2 end)", 10, "argument not assignable to parameter"},
+
+    // The condition of the iftype doesn't apply to the type of the `recover` or
+    // the `if` around it.
+    {"3 + (recover val iftype A <: U8 then 1 else 2 end end)", 10,
+      "argument not assignable to parameter"},
+    {"3 + (if d then iftype A <: U8 then 1 else 2 end else 1 end)", 10,
+      "argument not assignable to parameter"},
+    {"3 + -(iftype A <: U8 then 1 else 2 end)", 9,
+      "argument not assignable to parameter"},
+    {"(recover tag 2 end) + 3", 25,
+      "receiver type is not a subtype of target type"}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(row.body);
+    std::string src = std::string("primitive P\n"
+      "  fun f[A: (Real[A] val & Number)](d: Bool): A =>\n"
+      "    ") + row.body + "\n";
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+    TEST_ERRORS_1(src.c_str(), row.error);
+    DO(check_error_at(0, 3, row.column));
+  }
+}
+
+
+// The argument also has to be a val. A box can be read, but it isn't enough.
+TEST_F(LiteralTest, OperatorArgumentRecoverWithAnotherCapability)
+{
+  for(const char* value : {"3 + (recover box 2.5 end)",
+    "3 + (recover tag 2.5 end)",
+    "(recover box 3 end) + (recover box 2.5 end)"})
+  {
+    SCOPED_TRACE(value);
+    std::string src = operator_program("F64", value);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "argument not assignable to parameter",
+      "the literals in this operator have the type F64 val"));
+  }
+}
+
+
+// An array literal is a literal too, and it isn't a number.
+TEST_F(LiteralTest, OperatorArgumentArray)
+{
+  std::string src = operator_program("(F64 | Array[F64])", "3 + [1.5; 2.5]");
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+}
+
+
+// The operator gives an F64 val for a `box` receiver too. A `tag` receiver is
+// an error, because it can't be read.
+TEST_F(LiteralTest, OperatorReceiverRecoverWithAnotherCapability)
+{
+  for(const char* value : {"(recover box 2.5 end) + 79",
+    "3 + ((recover box 2.5 end) + 79)", "-(recover box -79 end)"})
+  {
+    SCOPED_TRACE(value);
+    std::string src = operator_program("F64", value);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+    DO(check_type("F64", TK_NOMINAL, numeric_literal(79)));
+  }
+
+  for(const char* value : {"(recover tag 2.5 end) + 1.5",
+    "-(recover tag 2.5 end)"})
+  {
+    SCOPED_TRACE(value);
+    std::string src = operator_program("F64 tag", value);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "receiver type is not a subtype of target type");
+  }
+}
+
+
+// The type that inference expects for the operator is the one that it gets.
+TEST_F(LiteralTest, OperatorReceiverRecoverInAGenericCall)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[X: Any val = (F64 | String)](x: X, z: X) => None\n"
+    "  fun f[A: Any val](d: Bool) =>\n"
+    "    g(\"a\", if d then\n"
+    "      iftype A <: U8 then (recover box 2.5 end) + 1.5 else 2 end\n"
+    "    else 3 end)\n";
+  TEST_COMPILE(src);
+}
+
+
+// The receiver can also be a value of another type that has the operator. Then
+// both methods have to accept the argument, and the type of the result is the
+// union of their result types.
+TEST_F(LiteralTest, OperatorReceiverRecoverWithAnotherTypeWithTheOperator)
+{
+#define RECEIVER "(recover val if d then 2.5 else NumLike end end)"
+
+  struct { const char* result; const char* value; const char* error; }
+    const rows[] =
+  {
+    {"F64", RECEIVER " + 1.5", NULL},
+    {"F64", "3 + (" RECEIVER " + 1.5)", NULL},
+    {"(F64 | String)", "-" RECEIVER, NULL},
+    {"(F64 | NumLike)", RECEIVER " + " RECEIVER,
+      "argument not assignable to parameter"},
+    {"(F64 | NumLike)", "-" RECEIVER, "function body isn't the result type"}
+  };
+
+#undef RECEIVER
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(row.value);
+    std::string src = operator_program(row.result, row.value);
+    TearDown();
+    SetUp();
+
+    if(row.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), row.error);
+    }
+  }
+}
+
+
+// If the number is a subtype of the other type in the receiver, the receiver
+// has that type, and that type isn't a number type. Neither is a type parameter
+// that can be another type.
+TEST_F(LiteralTest, OperatorReceiverRecoverWithASupertypeOfTheNumber)
+{
+#define VALUE \
+  "(recover val if d then 2.5 else let c: HasAdd ref = C; c end end)"
+
+  struct
+  {
+    const char* add_result;
+    const char* result;
+    const char* value;
+    const char* error;
+  } const rows[] =
+  {
+    {"F64", "F64", VALUE " + 1.5", NULL},
+    {"F64", "HasAdd val", VALUE " + 1.5", NULL},
+    {"(F64 | None)", "HasAdd val", VALUE " + 1.5",
+      "function body isn't the result type"},
+    {"F64", "HasAdd val", VALUE " + " VALUE,
+      "argument not assignable to parameter"},
+    {"F64", "HasAdd val", "1.5 + " VALUE,
+      "argument not assignable to parameter"}
+  };
+
+#undef VALUE
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(std::string(row.add_result) + ": " + row.value);
+    std::string src = std::string("interface HasAdd\n"
+      "  fun add(y: F64): ") + row.add_result + "\n"
+      "class C\n"
+      "  fun add(y: F64): F64 => y\n"
+      "primitive P\n"
+      "  fun f(d: Bool): " + row.result + " =>\n"
+      "    " + row.value + "\n";
+    TearDown();
+    SetUp();
+
+    if(row.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), row.error);
+    }
+  }
+
+  const char* src =
+    "interface val HasAdd\n"
+    "  fun add(y: F64): F64\n"
+    "primitive P\n"
+    "  fun f[A: HasAdd](a: A): F64 =>\n"
+    "    (recover val iftype A <: F64 then 2.5 else a end end) + 1.5\n";
+  TearDown();
+  SetUp();
+  TEST_COMPILE(src);
+
+  src =
+    "interface val HasAdd\n"
+    "  fun add(y: F64): F64\n"
+    "primitive P\n"
+    "  fun f[A: HasAdd](a: A): A =>\n"
+    "    (recover val iftype A <: F64 then 2.5 else a end end) + 1.5\n";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}

@@ -213,3 +213,44 @@ primitive RG05Run
     else
       out.exit("regression-4783", 1)
     end
+
+
+primitive RG06Shift[A: (Integer[A] & (U8 | U16 | U32))]
+  fun apply(): A => 1 << 2
+  fun nested(): A => (1 << 2) or 3
+  fun boxed(): A => (recover box 2 end) << 1
+  fun nested_boxed(): A => 1 + ((recover box 2 end) << 1)
+
+// The type of the `iftype` is a union, but each branch fits in an `A`.
+primitive RG06Iftype[A: (Real[A] val & Number)]
+  fun apply(): A => 3 + (iftype A <: U8 then 1 else 2 end)
+  fun nested(): A => 3 + (3 + (iftype A <: U8 then 1 else 2 end))
+  fun chain(): A =>
+    3 + (iftype A <: U8 then 1 elseif A <: F64 then 2.5 else 2 end)
+
+// This has the operator of an `I32` too.
+primitive RG06Shl
+  fun shl(y: U32): I32 => -1
+
+primitive RG06Run
+  fun apply(out: _SyncOut) =>
+    // The parameter of `I32.shl` is a `U32`, but both literals are `I32`s.
+    let shifted: I32 = 1 << 3
+    let some = shifted == 8
+    let value: F64 = 3 + (recover if some then 2.5 else 7 end end)
+    let boxed: F64 = (recover box 2.5 end) + 1.5
+    if (shifted == 8) and (RG06Shift[U8]() == 4) and
+      (RG06Shift[U32].nested() == 7) and (RG06Shift[U16].boxed() == 4) and
+      (RG06Shift[U8].nested_boxed() == 5) and (value == 5.5) and
+      (boxed == 4) and (either(true) == 8) and (either(false) == -1) and
+      (RG06Iftype[U8]() == 4) and
+      (RG06Iftype[I32]() == 5) and (RG06Iftype[U8].nested() == 7) and
+      (RG06Iftype[F64].chain() == 5.5)
+    then
+      out.push("regression-9322", "ok")
+    else
+      out.exit("regression-9322", 1)
+    end
+
+  fun either(some: Bool): I32 =>
+    (recover val if some then 1 else RG06Shl end end) << 3

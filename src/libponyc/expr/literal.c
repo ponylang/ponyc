@@ -1117,6 +1117,41 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
 }
 
 
+// The type that an operator on literals gives, and that its argument needs, for
+// a receiver of type `type`. A number is a val, and a `recover` around the
+// receiver can give it another capability. This isn't the type of the method's
+// parameter: a signed number is shifted by an unsigned one, but the literals
+// all get one type. The caller owns the type.
+static ast_t* number_type(ast_t* type)
+{
+  pony_assert((ast_id(type) == TK_NOMINAL) ||
+    (ast_id(type) == TK_TYPEPARAMREF));
+
+  ast_t* number = ast_dup(type);
+  type_clear_changes(number);
+  type_replace_cap_eph(number, TK_VAL, TK_NONE);
+  return number;
+}
+
+
+// Whether `type` is a number type that literals can get: one of the numeric
+// primitives, or a type parameter that can only be one of them.
+static bool is_literal_number_type(pass_opt_t* opt, ast_t* type)
+{
+  if(ast_id(type) == TK_NOMINAL)
+    return is_integer(type) || is_float(type);
+
+  if(ast_id(type) != TK_TYPEPARAMREF)
+    return false;
+
+  lit_chain_t chain;
+  chain_init_head(&chain);
+  int set = uifset(opt, type, &chain);
+  chain_clear_cache(&chain);
+  return set > UIF_NO_TYPES;
+}
+
+
 // Whether `ast` is an operand of an operator on literals.
 static bool is_literal_operand(ast_t* ast)
 {
@@ -1240,15 +1275,54 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
         report_errors, narrow_iftype, sibling_fallback))
         return false;
 
+      if(is_typecheck_error(ast_type(receiver)))
+        return false;
+
+      ast_t* receiver_type = ast_type(ast_child(receiver));
+
+      // The receiver isn't always a number. An iftype can have branches of
+      // different types, and a `recover` can have a value of another type with
+      // the same method in it. Then this is a call like any other, and a
+      // literal argument gets its type from the parameter.
+      if(!is_literal_number_type(opt, receiver_type))
+        break;
+
       if(arg != NULL &&
         !coerce_literal_to_type(&arg, target_type, chain, opt,
         report_errors, narrow_iftype, sibling_fallback))
         return false;
 
-      // The call gets its type here without another check, so store what `this`
-      // is too.
-      set_this_type(opt, receiver, ast_type(ast_child(receiver)));
-      ast_settype(literal_expr, ast_type(ast_child(receiver)));
+      // Nothing else checks this call. The receiver can be a `tag`.
+      if(!check_method_ref_receiver(opt, literal_expr, receiver))
+        return false;
+
+      ast_t* operand_type = number_type(receiver_type);
+
+      if((arg != NULL) && !is_typecheck_error(ast_type(arg)))
+      {
+        errorframe_t info = NULL;
+
+        // The argument can be an array, or a `recover` with another type or
+        // capability. The branches of an iftype can fit when its type doesn't.
+        if(!is_subtype(ast_type(arg), operand_type, &info, opt) &&
+          !control_retype_to_fit(opt, arg, operand_type, CONTROL_FIT_NORMAL,
+            &info))
+        {
+          errorframe_t frame = NULL;
+          ast_error_frame(&frame, arg, "argument not assignable to parameter");
+          ast_error_frame(&frame, arg, "argument type is %s",
+            ast_print_type(ast_type(arg), opt->strtab));
+          ast_error_frame(&frame, receiver,
+            "the literals in this operator have the type %s",
+            ast_print_type(operand_type, opt->strtab));
+          errorframe_append(&frame, &info);
+          errorframe_report(&frame, opt->check.errors);
+          ast_free_unattached(operand_type);
+          return false;
+        }
+      }
+
+      ast_settype(literal_expr, operand_type);
       return true;
     }
 
@@ -1719,8 +1793,29 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
 
       if(out_outside != NULL)
       {
-        ast_t* outside = (arg != NULL) ?
-          type_union_owned(opt, recv_outside, arg_outside) : recv_outside;
+        ast_t* outside = NULL;
+
+        // An operator on a number gives the number as a val.
+        if((recv_outside != NULL) && is_literal_number_type(opt, recv_outside))
+        {
+          outside = number_type(recv_outside);
+
+          if((arg_outside != NULL) &&
+            !is_subtype(arg_outside, outside, NULL, opt))
+          {
+            ast_free_unattached(outside);
+            outside = NULL;
+          }
+        }
+
+        if(outside != NULL)
+        {
+          ast_free_unattached(recv_outside);
+          ast_free_unattached(arg_outside);
+        } else {
+          outside = (arg != NULL) ?
+            type_union_owned(opt, recv_outside, arg_outside) : recv_outside;
+        }
 
         if((outside == NULL) || is_typecheck_error(outside))
         {

@@ -6,4 +6,5 @@ actor Main
     RG03Run(out)
     RG04Run(out)
     RG05Run(out)
+    RG06Run(out)
     out.print_all(env.out)
