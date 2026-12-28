@@ -409,7 +409,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset x86-64-release -L "ci-core|ci-weekly" -LE frontend
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs|mutation-reports)$"
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|mutation-reports)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.

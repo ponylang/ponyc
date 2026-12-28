@@ -96,7 +96,7 @@ def test_parse_diff_z() -> None:
     payload = (
         b'A\0test/frontend-programs/a b/main.pony\0'
         b'M\0test/full-program-tests/c/main.pony\0'
-        b'D\0test/inherit-programs/d/main.pony\0'
+        b'D\0test/frontend-programs/d/main.pony\0'
         b'R100\0test/full-program-tests/old/main.pony\0test/frontend-programs/new/main.pony\0'
         b'C095\0test/full-program-tests/x/main.pony\0test/full-program-tests/y/main.pony\0'
     )
@@ -104,7 +104,7 @@ def test_parse_diff_z() -> None:
     assert recs == [
         ('A', 'test/frontend-programs/a b/main.pony', None),
         ('M', 'test/full-program-tests/c/main.pony', None),
-        ('D', 'test/inherit-programs/d/main.pony', None),
+        ('D', 'test/frontend-programs/d/main.pony', None),
         ('R100', 'test/frontend-programs/new/main.pony', 'test/full-program-tests/old/main.pony'),
         ('C095', 'test/full-program-tests/y/main.pony', 'test/full-program-tests/x/main.pony'),
     ], recs
@@ -123,7 +123,7 @@ def test_check1_new_dir_cap_and_renames() -> None:
         root = Path(td)
         suites = [
             'test/frontend-programs/new-0',
-            'test/inherit-programs/new-1',
+            'test/full-program-tests/new-1',
             'test/full-program-tests/new-2',
             'test/frontend-programs/new-3',
         ]
@@ -132,7 +132,7 @@ def test_check1_new_dir_cap_and_renames() -> None:
             write_file(root, d + '/expected-stdout.txt', 'ok\n')
         diffs = [('A', d + '/main.pony', None) for d in suites]
 
-        # 4 new dirs across all 3 suites fails default limit of 3.
+        # 4 new dirs across both suites fails default limit of 3.
         v = cpt.check_changes(root, set(), diffs, allow_many=False)
         assert len(v) == 1 and '[new-dir-cap]' in v[0], v
 
@@ -142,7 +142,7 @@ def test_check1_new_dir_cap_and_renames() -> None:
         # Adding files to existing dirs, deleting files, and editing suite README do not count as new.
         existing = {suites[0], suites[1]}
         extra_diffs = diffs + [
-            ('D', 'test/inherit-programs/removed/main.pony', None),
+            ('D', 'test/frontend-programs/removed/main.pony', None),
             ('M', 'test/full-program-tests/README.md', None),
         ]
         assert cpt.check_changes(root, existing, extra_diffs, allow_many=False) == []
@@ -174,7 +174,7 @@ def test_check1_new_dir_cap_and_renames() -> None:
         v_txt = cpt.check_changes(root, set(), txt_rename_diffs, allow_many=False)
         assert len(v_txt) == 1 and '[new-dir-cap]' in v_txt[0], v_txt
 
-        # Rename from outside the 3 suites (e.g., examples/) MUST still count as new.
+        # Rename from outside both suites (e.g., examples/) MUST still count as new.
         ext_rename_diffs = diffs[:3] + [
             ('R100', 'test/frontend-programs/new-3/main.pony', 'examples/demo/main.pony')
         ]
@@ -263,16 +263,15 @@ def test_check2_full_program_compile_errors() -> None:
         )
         assert len(v_move) == 1 and '[full-program-compile-error]' in v_move[0], v_move
 
-        # Target-independent compile errors in frontend-programs and inherit-programs -> PASS.
-        for suite in ('test/frontend-programs', 'test/inherit-programs'):
-            d = suite + '/ok-suite-ce'
-            write_file(root, d + '/main.pony', 'actor Main\n  new create(env: Env) => None\n')
-            write_file(root, d + '/expected-compile-errors.txt', 'main.pony:1:1: err\n')
-            assert cpt.check_changes(
-                root,
-                set(),
-                [('A', d + '/main.pony', None), ('A', d + '/expected-compile-errors.txt', None)],
-            ) == []
+        # Target-independent compile errors in frontend-programs -> PASS.
+        d = 'test/frontend-programs/ok-suite-ce'
+        write_file(root, d + '/main.pony', 'actor Main\n  new create(env: Env) => None\n')
+        write_file(root, d + '/expected-compile-errors.txt', 'main.pony:1:1: err\n')
+        assert cpt.check_changes(
+            root,
+            set(),
+            [('A', d + '/main.pony', None), ('A', d + '/expected-compile-errors.txt', None)],
+        ) == []
 
         # Target-dependent cases -> PASS (ifdef, Platform, single-line & multi-line conditional use, lib:, c-src/ non-C file, .c file).
         ok_cases = [
@@ -337,8 +336,8 @@ def test_check4_empty_main() -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
 
-        # Bare compile-only empty Main (with docstring and comments) in frontend-programs and inherit-programs -> FAIL.
-        for suite in ('test/frontend-programs', 'test/inherit-programs'):
+        # Bare compile-only empty Main (with docstring and comments) in both suites -> FAIL.
+        for suite in ('test/frontend-programs', 'test/full-program-tests'):
             d = suite + '/empty-compile-only'
             write_file(
                 root,
@@ -402,8 +401,8 @@ def test_git_integration_and_cli() -> None:
                 'actor Main\n  new create(env: Env) => env.out.print("{}")\n'.format(i),
             )
         # End-to-end git mv across suites must not count toward cap.
-        (repo / 'test/inherit-programs/moved').mkdir(parents=True, exist_ok=True)
-        git(repo, 'mv', 'test/full-program-tests/to-move/main.pony', 'test/inherit-programs/moved/main.pony')
+        (repo / 'test/frontend-programs/moved').mkdir(parents=True, exist_ok=True)
+        git(repo, 'mv', 'test/full-program-tests/to-move/main.pony', 'test/frontend-programs/moved/main.pony')
         git(repo, 'add', '.')
         git(repo, 'commit', '-m', 'feature work')
 

@@ -139,10 +139,9 @@ selects release code generation.
   which compiles and runs each testable package registered in
   `packages/stdlib/_test.pony` individually to stay within the ILP32 address
   space limit.
-- **`ci-core` (minus `stdlib`) plus `inherit-programs`**: runs all `ci-core`
-  tests except `stdlib` plus `inherit-programs` (labeled `ci-weekly` in
-  `CMakeLists.txt`) under `PONY_DEBUG=1`, then re-runs `full-programs`,
-  `frontend-programs` and `inherit-programs` in release codegen.
+- **`ci-core` (minus `stdlib`)**: runs all `ci-core` tests except `stdlib`
+  under `PONY_DEBUG=1`, then re-runs `full-programs` and `frontend-programs`
+  in release codegen.
   (`midbehavior-gc` and `noalloc-link` run both codegen modes internally.)
   After configuring a preset (step 4a), list the exact `ci-core` set with:
 
@@ -252,11 +251,11 @@ ssh pi@pony-rpi4-32 bash -c '"tail -5 /home/pi/debug-stdlib-perpkg.log"'
 
 Wait for `DEBUG_STDLIB_PERPKG_EXIT_CODE=0`.
 
-### 4d. Run ci-core tests (minus stdlib) plus inherit-programs (debug runtime)
+### 4d. Run ci-core tests minus stdlib (debug runtime)
 
-Run the `ci-core` tests (excluding the monolithic `stdlib` test) and
-`inherit-programs` under debug codegen, then re-run `full-programs`,
-`frontend-programs` and `inherit-programs` under release codegen.
+Run the `ci-core` tests (excluding the monolithic `stdlib` test) under debug
+codegen, then re-run `full-programs` and `frontend-programs` under release
+codegen.
 
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
@@ -266,17 +265,14 @@ cd /home/pi/code/ponylang/ponyc
 echo "=== debug codegen (ci-core minus stdlib) ===" > /home/pi/debug-ci-core.log
 PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset debug -L ci-core -E "^stdlib$" >> /home/pi/debug-ci-core.log 2>&1
 rc1=$?
-echo "=== debug codegen (inherit-programs) ===" >> /home/pi/debug-ci-core.log
-PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset debug -R "^inherit-programs$" >> /home/pi/debug-ci-core.log 2>&1
+echo "=== release codegen (full-programs and frontend-programs) ===" >> /home/pi/debug-ci-core.log
+PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset debug -R "^(full-programs|frontend-programs)$" >> /home/pi/debug-ci-core.log 2>&1
 rc2=$?
-echo "=== release codegen (full-programs, frontend-programs and inherit-programs) ===" >> /home/pi/debug-ci-core.log
-PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset debug -R "^(full-programs|frontend-programs|inherit-programs)$" >> /home/pi/debug-ci-core.log 2>&1
-rc3=$?
 
-if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 0 ]; then
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
   echo "DEBUG_CI_CORE_EXIT_CODE=0" >> /home/pi/debug-ci-core.log
 else
-  echo "DEBUG_CI_CORE_EXIT_CODE=1 (ci_core_debug=$rc1 inherit_debug=$rc2 release_codegen=$rc3)" >> /home/pi/debug-ci-core.log
+  echo "DEBUG_CI_CORE_EXIT_CODE=1 (ci_core_debug=$rc1 release_codegen=$rc2)" >> /home/pi/debug-ci-core.log
 fi
 SCRIPT
 chmod +x /home/pi/run-debug-ci-core.sh
@@ -407,7 +403,7 @@ ENDSSH
 
 Poll and wait for `RELEASE_STDLIB_PERPKG_EXIT_CODE=0`.
 
-### 5d. Run ci-core tests (minus stdlib) plus inherit-programs (release runtime)
+### 5d. Run ci-core tests minus stdlib (release runtime)
 
 Same as step 4d but using the release preset.
 
@@ -419,17 +415,14 @@ cd /home/pi/code/ponylang/ponyc
 echo "=== debug codegen (ci-core minus stdlib) ===" > /home/pi/release-ci-core.log
 PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset release -L ci-core -E "^stdlib$" >> /home/pi/release-ci-core.log 2>&1
 rc1=$?
-echo "=== debug codegen (inherit-programs) ===" >> /home/pi/release-ci-core.log
-PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset release -R "^inherit-programs$" >> /home/pi/release-ci-core.log 2>&1
+echo "=== release codegen (full-programs and frontend-programs) ===" >> /home/pi/release-ci-core.log
+PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset release -R "^(full-programs|frontend-programs)$" >> /home/pi/release-ci-core.log 2>&1
 rc2=$?
-echo "=== release codegen (full-programs, frontend-programs and inherit-programs) ===" >> /home/pi/release-ci-core.log
-PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset release -R "^(full-programs|frontend-programs|inherit-programs)$" >> /home/pi/release-ci-core.log 2>&1
-rc3=$?
 
-if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 0 ]; then
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
   echo "RELEASE_CI_CORE_EXIT_CODE=0" >> /home/pi/release-ci-core.log
 else
-  echo "RELEASE_CI_CORE_EXIT_CODE=1 (ci_core_debug=$rc1 inherit_debug=$rc2 release_codegen=$rc3)" >> /home/pi/release-ci-core.log
+  echo "RELEASE_CI_CORE_EXIT_CODE=1 (ci_core_debug=$rc1 release_codegen=$rc2)" >> /home/pi/release-ci-core.log
 fi
 SCRIPT
 chmod +x /home/pi/run-release-ci-core.sh
@@ -483,14 +476,14 @@ Summarize which steps passed and which failed. Report each result individually:
 
 - LLVM version and whether it needed rebuilding
 - Debug runtime build: pass/fail (all nine binaries from step 4b built)
-- Debug runtime — ci-core (minus stdlib) plus inherit-programs (debug codegen): pass/fail
-- Debug runtime — full-programs, frontend-programs and inherit-programs (release codegen): pass/fail
+- Debug runtime — ci-core minus stdlib (debug codegen): pass/fail
+- Debug runtime — full-programs and frontend-programs (release codegen): pass/fail
 - Debug runtime — stdlib per-package (debug codegen): pass/fail per package
 - Debug runtime — stdlib per-package (release codegen): pass/fail per package
 - Debug runtime — tool tests: pass/fail
 - Release runtime build: pass/fail (all nine binaries from step 4b built)
-- Release runtime — ci-core (minus stdlib) plus inherit-programs (debug codegen): pass/fail
-- Release runtime — full-programs, frontend-programs and inherit-programs (release codegen): pass/fail
+- Release runtime — ci-core minus stdlib (debug codegen): pass/fail
+- Release runtime — full-programs and frontend-programs (release codegen): pass/fail
 - Release runtime — stdlib per-package (debug codegen): pass/fail per package
 - Release runtime — stdlib per-package (release codegen): pass/fail per package
 - Release runtime — tool tests: pass/fail
