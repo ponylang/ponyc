@@ -1136,9 +1136,11 @@ static bool visit_before_type(pass_opt_t* opt, ast_t** node, ast_t* argument,
       frame_pop(&opt->check);
 
     // An iftype can retype its branches to fit the expected type
-    // (control_value_type_ok), and control branches with different bare types
-    // or struct branches that rely on constructor recovery combine only as the
-    // expected type (control_combine_bare_branches, control_value_type_ok).
+    // (control_value_type_ok). Control branches with different bare types
+    // combine only as the expected type (control_combine_bare_branches). Struct
+    // branches with different capabilities can need their constructor calls
+    // recovered for the expected type before they combine
+    // (control_value_type_ok).
     if(ok && !*stopped && may_give_value &&
       ((ast_id(*node) == TK_IFTYPE_SET) ||
         (combines_branches(*node) &&

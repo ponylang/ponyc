@@ -311,6 +311,17 @@ primitive AL09Run
       return false
     end
 
+    let i1 = AL09IftypeCases[U8].nested(true, s_existing, 75)
+    let i2 = AL09IftypeCases[U16].nested(true, s_existing, 75)
+    let i3 = AL09IftypeCases[U8].nested(false, s_existing, 75)
+    let i4 = AL09IftypeCases[U8].in_loop(76)
+    let i5 = AL09IftypeCases[U16].in_loop(76)
+    if (i1.n != 75) or (i2.n != 70) or (i3.n != 77) or (i4.n != 76) or
+      (i5.n != 78)
+    then
+      return false
+    end
+
     let arr1 = [as AL09ArrayVal val: AL09ArrayVal(51); AL09ArrayVal(52)]
     let arr2: Array[AL09ArrayVal val] = [AL09ArrayVal(53)]
     try
@@ -446,6 +457,23 @@ primitive AL09StructCases
         end
       end
     s.n
+
+primitive AL09IftypeCases[A]
+  fun nested(flag: Bool, existing: AL09StructVal val, n: U8)
+    : AL09StructVal val
+  =>
+    if flag then
+      iftype A <: U8 then AL09StructVal(n) else existing end
+    else
+      AL09StructVal(77)
+    end
+
+  fun in_loop(n: U8): AL09ResultVal val =>
+    while true do
+      break iftype A <: U8 then AL09ResultVal(n) else AL09ResultVal(78) end
+    else
+      AL09ResultVal(0)
+    end
 
 class AL09ArrayVal
   let n: U8

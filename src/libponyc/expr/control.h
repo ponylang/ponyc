@@ -91,23 +91,23 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * is the result, but then only a `recover` to val, box or tag does this. An
  * iftype whose own type isn't valid, such as one with branches of different
  * struct types, can still go directly to a declared type, such as the type of a
- * local or a fixed parameter of a declared FFI call. A non-iftype control
- * expression whose union contains a struct member and no ordinary (non-struct,
- * non-bare) members can likewise go to a declared type (outside FFI calls and
- * partial applications) when automatic constructor recovery on its branches
- * eliminates the forbidden union and the resulting type fits that declared
- * type. If `control` is an iftype whose type is still TK_LITERAL and that goes
- * directly to a declared type or a call parameter, leaves its type unchanged
- * and returns true so literal coercion rechecks `control` once its literal
- * branches have types. Otherwise, if each branch fits the declared target type
- * (and for a non-iftype control expression, constructor recovery eliminates the
- * forbidden union), sets the type of `control` to that target type and returns
- * true. If `control` is an iftype that is an argument of a call on a union,
- * there might not be one target type, because the types that the union's
- * members take can't always be combined. If each branch then fits each of those
- * types, returns true and leaves the type of `control` as it is, although it
- * isn't valid. In every other case, reports an error and returns false, and the
- * caller must replace the type of `control`.
+ * local or a fixed parameter of a declared FFI call. Another control
+ * expression, or an iftype that goes to the declared type through one, can go
+ * there too (outside FFI calls and partial applications) if its union has a
+ * struct member and no ordinary (non-struct, non-bare) members, automatic
+ * constructor recovery on its branches eliminates the forbidden union, and the
+ * resulting type fits that declared type. Then the resulting type is the type
+ * of `control`. If `control` is an iftype whose type is still TK_LITERAL and
+ * that goes directly to a declared type or a call parameter, leaves its type
+ * unchanged and returns true so literal coercion rechecks `control` once its
+ * literal branches have types. Otherwise, if `control` is an iftype that goes
+ * directly to a declared type and each branch fits that type, sets the type of
+ * `control` to it and returns true. If `control` is an iftype that is an
+ * argument of a call on a union, there might not be one declared type, because
+ * the types that the union's members take can't always be combined. If each
+ * branch then fits each of those types, returns true and leaves the type of
+ * `control` as it is, although it isn't valid. In every other case, reports an
+ * error and returns false, and the caller must replace the type of `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
 
@@ -140,21 +140,24 @@ ast_t* iftype_of_value(ast_t* value);
  * non-jumping value-producing branches (and loop break values) each fit
  * `target`, a declared type. For direct iftype chains (not enclosed in a
  * non-iftype control expression), the then branch is checked with the
- * condition's narrowings in `target` and the else branch without them. On
- * success (a branch with no type is ignored if an error is already reported),
- * sets the type of the control expression, any nested control
- * expressions checked along the way, and each sequence around them to `target`,
- * and discards `errorf`. When `value` fails to fit, replaces `*errorf` with
- * the first failing branch's error only if `value` is a top-level iftype or
- * `*errorf` is NULL; otherwise leaves `*errorf` unchanged. `errorf` can be
- * NULL. For CONTROL_FIT_NORMAL and CONTROL_FIT_BARE, a branch that is a
- * constructor call can fit once it is recovered (recovered_newref_type).
- * CONTROL_FIT_BARE and CONTROL_FIT_BARE_MEMBER also use the bare-call
- * `Pointer[None]` rule (value_type_fits). CONTROL_FIT_FFI applies only to
- * direct `iftype` expressions, uses the FFI `Pointer[None]` rule
- * (ffi_void_star_param), rejects a branch that ffi_type_ok rejects, does not
- * recover constructor calls, and on success sets AST_FLAG_FFI_BRANCHES on
- * matched TK_IFTYPE_SET nodes.
+ * condition's narrowings in `target` and the else branch without them. An
+ * enclosed iftype doesn't narrow `target`, and the type of each of its values
+ * must fit as it is outside that iftype. The value of a `break` that leaves the
+ * iftype isn't one of its values: if no iftype around the loop is enclosed,
+ * that value must fit with the type that it has at the `break`. On success (a
+ * branch with no type is ignored if an error is already reported), sets the
+ * type of the control expression, any nested control expressions checked along
+ * the way, and each sequence around them to `target`, and discards `errorf`.
+ * When `value` fails to fit, replaces `*errorf` with the first failing branch's
+ * error only if `value` is a top-level iftype or `*errorf` is NULL; otherwise
+ * leaves `*errorf` unchanged. `errorf` can be NULL. For CONTROL_FIT_NORMAL and
+ * CONTROL_FIT_BARE, a branch that is a constructor call can fit once it is
+ * recovered (recovered_newref_type). CONTROL_FIT_BARE and
+ * CONTROL_FIT_BARE_MEMBER also use the bare-call `Pointer[None]` rule
+ * (value_type_fits). CONTROL_FIT_FFI applies only to direct `iftype`
+ * expressions, uses the FFI `Pointer[None]` rule (ffi_void_star_param), rejects
+ * a branch that ffi_type_ok rejects, does not recover constructor calls, and on
+ * success sets AST_FLAG_FFI_BRANCHES on matched TK_IFTYPE_SET nodes.
  */
 bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   control_fit_t fit, errorframe_t* errorf);

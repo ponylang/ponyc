@@ -346,7 +346,7 @@ static ast_t* control_of_value(ast_t* value, pass_opt_t* opt)
 }
 
 typedef bool (*control_branch_fn_t)(pass_opt_t* opt, ast_t* branch,
-  bool in_non_iftype, ast_t* narrowing_store, void* ctx);
+  ast_t* narrowing_store, void* ctx);
 
 static bool for_each_loop_break(pass_opt_t* opt, ast_t* loop, ast_t* node,
   control_branch_fn_t on_branch, void* ctx)
@@ -362,7 +362,7 @@ static bool for_each_loop_break(pass_opt_t* opt, ast_t* loop, ast_t* node,
 
       if((ast_id(brk_val) != TK_NONE) && (break_value_loop(node) == loop))
         return for_each_loop_break(opt, loop, brk_val, on_branch, ctx) &&
-          on_branch(opt, brk_val, true, NULL, ctx);
+          on_branch(opt, brk_val, NULL, ctx);
 
       return true;
     }
@@ -405,32 +405,32 @@ static bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
       if((store != NULL) && (ast_id(store) == TK_NONE))
         store = NULL;
 
-      return on_branch(opt, left, false, store, ctx) &&
-        on_branch(opt, right, false, NULL, ctx);
+      return on_branch(opt, left, store, ctx) &&
+        on_branch(opt, right, NULL, ctx);
     }
 
     case TK_IF:
     case TK_IFDEF:
-      return on_branch(opt, ast_childidx(control, 1), true, NULL, ctx) &&
-        on_branch(opt, ast_childidx(control, 2), true, NULL, ctx);
+      return on_branch(opt, ast_childidx(control, 1), NULL, ctx) &&
+        on_branch(opt, ast_childidx(control, 2), NULL, ctx);
 
     case TK_TRY:
     case TK_TRY_NO_CHECK:
     {
       AST_GET_CHILDREN(control, body, else_clause);
 
-      if(!on_branch(opt, body, true, NULL, ctx))
+      if(!on_branch(opt, body, NULL, ctx))
         return false;
 
       if(try_has_else(control) &&
-        !on_branch(opt, else_clause, true, NULL, ctx))
+        !on_branch(opt, else_clause, NULL, ctx))
         return false;
 
       return true;
     }
 
     case TK_DISPOSING_BLOCK:
-      return on_branch(opt, ast_child(control), true, NULL, ctx);
+      return on_branch(opt, ast_child(control), NULL, ctx);
 
     case TK_MATCH:
     {
@@ -441,7 +441,7 @@ static bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
       {
         for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
         {
-          if(!on_branch(opt, ast_childidx(c, 2), true, NULL, ctx))
+          if(!on_branch(opt, ast_childidx(c, 2), NULL, ctx))
             return false;
         }
       }
@@ -450,7 +450,7 @@ static bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
       // finalizes else_clause before control_value_type_ok runs, while
       // PASS_EXPR is not yet recorded on `control`.
       if((ast_id(else_clause) != TK_NONE) &&
-        !on_branch(opt, else_clause, true, NULL, ctx))
+        !on_branch(opt, else_clause, NULL, ctx))
         return false;
 
       return true;
@@ -464,8 +464,8 @@ static bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
         !for_each_loop_break(opt, control, body, on_branch, ctx))
         return false;
 
-      return on_branch(opt, body, true, NULL, ctx) &&
-        on_branch(opt, else_clause, true, NULL, ctx);
+      return on_branch(opt, body, NULL, ctx) &&
+        on_branch(opt, else_clause, NULL, ctx);
     }
 
     case TK_REPEAT:
@@ -479,11 +479,11 @@ static bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
         !for_each_loop_break(opt, control, cond, on_branch, ctx))
         return false;
 
-      if(!on_branch(opt, body, true, NULL, ctx))
+      if(!on_branch(opt, body, NULL, ctx))
         return false;
 
       if(repeat_has_else(control) &&
-        !on_branch(opt, else_clause, true, NULL, ctx))
+        !on_branch(opt, else_clause, NULL, ctx))
         return false;
 
       return true;
@@ -497,9 +497,8 @@ static bool for_each_control_branch(pass_opt_t* opt, ast_t* control,
 static bool alias_value(pass_opt_t* opt, ast_t* value);
 
 static bool alias_branch_cb(pass_opt_t* opt, ast_t* branch,
-  bool in_non_iftype, ast_t* narrowing_store, void* ctx)
+  ast_t* narrowing_store, void* ctx)
 {
-  (void)in_non_iftype;
   (void)narrowing_store;
   (void)ctx;
 
@@ -1166,7 +1165,8 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
 }
 
 static bool control_branches_check_fit(pass_opt_t* opt, ast_t* control,
-  ast_t* target, control_fit_t fit, bool retype, errorframe_t* errorf);
+  ast_t* target, control_fit_t fit, bool retype, ast_t* enclosed,
+  errorframe_t* errorf);
 
 ast_t* iftype_of_value(ast_t* value)
 {
@@ -1217,10 +1217,42 @@ static void retype_path(pass_opt_t* opt, ast_t* value, ast_t* control,
     ast_setflag(control, AST_FLAG_FFI_BRANCHES);
 }
 
+// `type`, the type of a value at `from`, as it is outside each iftype around
+// `from`, up to and including `outer` if that is an iftype. `outer` is an
+// expression around `from`. If it is NULL, the result is `type`. NULL if the
+// value has no type there. The caller frees the result if it isn't `type`.
+static ast_t* type_at_outer(pass_opt_t* opt, ast_t* type, ast_t* from,
+  ast_t* outer)
+{
+  if((outer == NULL) || is_type_literal(type) ||
+    (typeparam_then_iftype(from, outer) == NULL))
+    return type;
+
+  return iftype_write_leaving(opt, type, from, outer, from, outer, false, false,
+    NULL);
+}
+
+// The enclosed iftype for the branches of `inner`, a control-flow expression
+// that is the value of a branch of `control`. An iftype is enclosed if its
+// value goes through a control-flow expression of another kind. Then its
+// condition doesn't narrow the type that the value must fit, and the types of
+// its values count as they are outside of it. A `break` that leaves an iftype
+// gives its value to the loop, so it isn't a value of that iftype. `enclosed`
+// is the result for the branches of `control`: the outermost enclosed iftype,
+// or NULL if there is none.
+static ast_t* enclosed_iftype(ast_t* control, ast_t* inner, ast_t* enclosed)
+{
+  if(enclosed != NULL)
+    return enclosed;
+
+  return ((ast_id(control) != TK_IFTYPE_SET) &&
+    (ast_id(inner) == TK_IFTYPE_SET)) ? inner : NULL;
+}
+
 // Whether `value`, a branch's value of type `type`, fits `target`. `value` is
-// NULL for a part of a branch's value.
+// NULL for a part of a branch's value. `enclosed` is as for enclosed_iftype.
 static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
-  ast_t* target, control_fit_t fit, errorframe_t* errorf)
+  ast_t* target, control_fit_t fit, ast_t* enclosed, errorframe_t* errorf)
 {
   if(fit == CONTROL_FIT_FFI)
     return ffi_void_star_param(target, type, opt) ||
@@ -1230,10 +1262,15 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
   bool bare = (fit == CONTROL_FIT_BARE) || (fit == CONTROL_FIT_BARE_MEMBER);
   ast_t* recovered = (recover && (value != NULL)) ?
     recovered_newref_type(target, value, opt) : NULL;
-  bool fits = value_type_fits((recovered != NULL) ? recovered : type, target,
-    bare, errorf, opt);
-  ast_free_unattached(recovered);
+  ast_t* inside = (recovered != NULL) ? recovered : type;
+  ast_t* outside = type_at_outer(opt, inside, value, enclosed);
+  bool fits = (outside != NULL) &&
+    value_type_fits(outside, target, bare, errorf, opt);
 
+  if(outside != inside)
+    ast_free_unattached(outside);
+
+  ast_free_unattached(recovered);
   return fits;
 }
 
@@ -1256,9 +1293,11 @@ static bool branch_has_error(pass_opt_t* opt, ast_t* branch)
 // Whether a branch (or loop break value) fits `target`, or has an error that is
 // already reported. If not, adds to `errorf` why, at the value that doesn't
 // fit. When `retype` is true, a nested control expression at the end of the
-// branch that fits is given `target` as its type.
+// branch that fits is given `target` as its type. `branch` is a branch of
+// `control`, and `enclosed` is as for enclosed_iftype.
 static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
-  control_fit_t fit, bool retype, bool in_non_iftype, errorframe_t* errorf)
+  control_fit_t fit, bool retype, ast_t* control, ast_t* enclosed,
+  errorframe_t* errorf)
 {
   if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
     branch_has_error(opt, branch))
@@ -1279,29 +1318,30 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   // The type of an iftype that has no valid type of its own doesn't count.
   // Check its branches, which also gives it a type if `retype` is true.
-  bool no_own_type = !in_non_iftype && iftype_used_declared_target(branch);
+  bool no_own_type = (enclosed == NULL) &&
+    (ast_id(control) == TK_IFTYPE_SET) && iftype_used_declared_target(branch);
 
   if(!no_own_type && branch_value_fits(opt, value, branch_type, target, fit,
-    (errorf != NULL) ? &info : NULL))
+    enclosed, (errorf != NULL) ? &info : NULL))
     return true;
 
   ast_t* inner = (fit == CONTROL_FIT_FFI) ?
     iftype_of_value(branch) : control_of_value(branch, opt);
 
-  // An iftype inside another control-flow construct must have a valid type
-  // of its own and is not checked branch by branch against an outer target.
-  if((inner != NULL) && in_non_iftype && (ast_id(inner) == TK_IFTYPE_SET))
-    inner = NULL;
-
   if(inner == NULL)
   {
     if(errorf != NULL)
     {
+      ast_t* outside = type_at_outer(opt, branch_type, value, enclosed);
       ast_error_frame(errorf, value,
         "this branch's value has type %s, which isn't a subtype of %s",
-        ast_print_type(branch_type, opt->strtab),
+        ast_print_type((outside != NULL) ? outside : branch_type,
+          opt->strtab),
         ast_print_type(target, opt->strtab));
       errorframe_append(errorf, &info);
+
+      if(outside != branch_type)
+        ast_free_unattached(outside);
     }
 
     return false;
@@ -1309,7 +1349,8 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   errorframe_discard(&info);
 
-  if(!control_branches_check_fit(opt, inner, target, fit, retype, errorf))
+  if(!control_branches_check_fit(opt, inner, target, fit, retype,
+    enclosed_iftype(control, inner, enclosed), errorf))
     return false;
 
   if(retype)
@@ -1323,35 +1364,49 @@ typedef struct branch_fit_ctx_t
   ast_t* target;
   control_fit_t fit;
   bool retype;
+  ast_t* control;
+  ast_t* enclosed;
   errorframe_t* errorf;
 } branch_fit_ctx_t;
 
-static bool fit_branch_cb(pass_opt_t* opt, ast_t* branch, bool in_non_iftype,
+// The type that a branch must fit, when the control-flow expression that it's a
+// branch of must fit `target`. `store` has the narrowings of the branch, or is
+// NULL or a TK_NONE if it has none. `enclosed` is as for enclosed_iftype. The
+// caller frees the result if it isn't `target`.
+static ast_t* branch_target(ast_t* target, ast_t* store, ast_t* enclosed)
+{
+  if((store == NULL) || (ast_id(store) == TK_NONE) || (enclosed != NULL))
+    return target;
+
+  ast_t* narrowed = ast_dup(target);
+  typeparam_narrow(narrowed, store);
+  return narrowed;
+}
+
+static bool fit_branch_cb(pass_opt_t* opt, ast_t* branch,
   ast_t* narrowing_store, void* raw_ctx)
 {
   branch_fit_ctx_t* ctx = (branch_fit_ctx_t*)raw_ctx;
 
-  if(narrowing_store != NULL)
-  {
-    ast_t* narrowed = ast_dup(ctx->target);
-    typeparam_narrow(narrowed, narrowing_store);
-    bool ok = branch_check_fit(opt, branch, narrowed, ctx->fit, ctx->retype,
-      in_non_iftype, ctx->errorf);
-    ast_free_unattached(narrowed);
-    return ok;
-  }
+  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->enclosed);
+  bool ok = branch_check_fit(opt, branch, target, ctx->fit, ctx->retype,
+    ctx->control, ctx->enclosed, ctx->errorf);
 
-  return branch_check_fit(opt, branch, ctx->target, ctx->fit, ctx->retype,
-    in_non_iftype, ctx->errorf);
+  if(target != ctx->target)
+    ast_free_unattached(target);
+
+  return ok;
 }
 
 // Whether each non-jumping value-producing branch (and loop break value) of
-// `control` fits `target`, a declared type. For a direct iftype chain, the
-// then branch is checked against `target` with the condition's narrowings.
+// `control` fits `target`, a declared type. The then branch of an iftype that
+// isn't enclosed is checked against `target` with the condition's narrowings.
+// `enclosed` is as for enclosed_iftype.
 static bool control_branches_check_fit(pass_opt_t* opt, ast_t* control,
-  ast_t* target, control_fit_t fit, bool retype, errorframe_t* errorf)
+  ast_t* target, control_fit_t fit, bool retype, ast_t* enclosed,
+  errorframe_t* errorf)
 {
-  branch_fit_ctx_t ctx = { target, fit, retype, errorf };
+  branch_fit_ctx_t ctx = { target, fit, retype, control, enclosed, errorf };
   return for_each_control_branch(opt, control, fit_branch_cb, &ctx);
 }
 
@@ -1365,7 +1420,8 @@ static bool control_check_fit(pass_opt_t* opt, ast_t* value, ast_t* control,
   bool is_iftype = (ast_id(control) == TK_IFTYPE_SET);
 
   // Validate all branches before mutating any nested control node's type.
-  if(!control_branches_check_fit(opt, control, target, fit, false, &branches))
+  if(!control_branches_check_fit(opt, control, target, fit, false, NULL,
+    &branches))
   {
     if((errorf != NULL) && (is_iftype || (*errorf == NULL)))
     {
@@ -1384,7 +1440,7 @@ static bool control_check_fit(pass_opt_t* opt, ast_t* value, ast_t* control,
   if(retype)
   {
     bool retyped = control_branches_check_fit(opt, control, target, fit, true,
-      NULL);
+      NULL, NULL);
     pony_assert(retyped);
     (void)retyped;
     retype_path(opt, value, control, target, fit);
@@ -1519,10 +1575,9 @@ typedef struct branch_pass_ctx_t
 static bool branch_types_pass(pass_opt_t* opt, ast_t* control,
   value_type_check_t check, ast_t* context);
 
-static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch, bool in_non_iftype,
+static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch,
   ast_t* narrowing_store, void* raw_ctx)
 {
-  (void)in_non_iftype;
   (void)narrowing_store;
   branch_pass_ctx_t* ctx = (branch_pass_ctx_t*)raw_ctx;
 
@@ -1553,8 +1608,15 @@ static bool branch_types_pass(pass_opt_t* opt, ast_t* control,
   return for_each_control_branch(opt, control, pass_branch_cb, &ctx);
 }
 
+typedef struct branch_unrecovered_ctx_t
+{
+  ast_t* target;
+  ast_t* control;
+  ast_t* enclosed;
+} branch_unrecovered_ctx_t;
+
 static bool branch_types_fit_unrecovered(pass_opt_t* opt, ast_t* control,
-  ast_t* target);
+  ast_t* target, ast_t* enclosed);
 
 // Whether `type`, the type of a leaf branch, fits `target` without
 // constructor recovery. Constructor recovery applies only when `type` is a
@@ -1576,37 +1638,28 @@ static bool leaf_fits_unrecovered(ast_t* target, ast_t* type, pass_opt_t* opt)
 }
 
 static bool fit_unrecovered_branch_cb(pass_opt_t* opt, ast_t* branch,
-  bool in_non_iftype, ast_t* narrowing_store, void* raw_ctx)
+  ast_t* narrowing_store, void* raw_ctx)
 {
   if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) ||
     branch_has_error(opt, branch))
     return true;
 
-  ast_t* base_target = (ast_t*)raw_ctx;
-  ast_t* target = base_target;
-
-  if(narrowing_store != NULL)
-  {
-    target = ast_dup(base_target);
-    typeparam_narrow(target, narrowing_store);
-  }
-
+  branch_unrecovered_ctx_t* ctx = (branch_unrecovered_ctx_t*)raw_ctx;
+  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->enclosed);
   bool ok;
   ast_t* inner = control_of_value(branch, opt);
 
-  if((inner != NULL) && in_non_iftype && (ast_id(inner) == TK_IFTYPE_SET))
-    inner = NULL;
-
   if(inner != NULL)
   {
-    ok = branch_types_fit_unrecovered(opt, inner, target);
+    ok = branch_types_fit_unrecovered(opt, inner, target,
+      enclosed_iftype(ctx->control, inner, ctx->enclosed));
   } else {
     ast_t* value = branch_value(branch);
     ast_t* type = (value != NULL) ? ast_type(value) : NULL;
     ok = !is_typecheck_error(type) && leaf_fits_unrecovered(target, type, opt);
   }
 
-  if(target != base_target)
+  if(target != ctx->target)
     ast_free_unattached(target);
 
   return ok;
@@ -1615,10 +1668,11 @@ static bool fit_unrecovered_branch_cb(pass_opt_t* opt, ast_t* branch,
 // Whether each non-jumping value-producing branch (and loop break value) of
 // `control` fits `target` without constructor recovery.
 static bool branch_types_fit_unrecovered(pass_opt_t* opt, ast_t* control,
-  ast_t* target)
+  ast_t* target, ast_t* enclosed)
 {
+  branch_unrecovered_ctx_t ctx = { target, control, enclosed };
   return for_each_control_branch(opt, control, fit_unrecovered_branch_cb,
-    target);
+    &ctx);
 }
 
 bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
@@ -1630,7 +1684,7 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
     return check(context, type, opt);
 
   if(check(context, type, opt) && (newref_recovered ||
-    branch_types_fit_unrecovered(opt, control, type)))
+    branch_types_fit_unrecovered(opt, control, type, NULL)))
     return true;
 
   return branch_types_pass(opt, control, check, context);
@@ -1735,13 +1789,14 @@ static ast_t* consume_members(ast_t* type, pass_opt_t* opt)
   return members;
 }
 
-// The type that the taker of the value of `control` checks it against, when
-// the value goes to a declared type. Without `through_control`, only sequences
-// that end in it and branches of other iftypes can be between `control` and
-// the taker. With `through_control`, enclosing value-producing control-flow
-// constructs (including `break` into a loop) can also appear below any
-// enclosing iftype, and `break` does not carry narrowings from iftypes it
-// exits. When `call` is non-NULL, sets `*call` to the call (TK_CALL or
+// The type that the taker of the value of `control` checks it against, when the
+// value goes to a declared type. Without `through_control`, only sequences that
+// end in `control` and branches of other iftypes can be between `control` and
+// the taker. With `through_control`, the value can also go through other
+// control-flow expressions, and through a `break` to its loop. If it does, the
+// type has only the narrowings of the iftypes around the outermost of those
+// expressions. Otherwise it has the narrowings of all the iftypes around
+// `control`. When `call` is non-NULL, sets `*call` to the call (TK_CALL or
 // TK_FFICALL) that the value is an argument of, or to NULL if it isn't an
 // argument. When `call_target` is non-NULL, sets `*call_target` from
 // find_antecedent_type_with_ffi. Returns NULL if the value doesn't go to a
@@ -1770,7 +1825,6 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
   ast_t* value = control;
   ast_t* taker = ast_parent(value);
   ast_t* narrow_from = control;
-  bool seen_iftype = false;
 
   while(taker != NULL)
   {
@@ -1786,13 +1840,12 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
     if(((id == TK_IFTYPE) && (ast_childidx(taker, 2) == value)) ||
       (id == TK_IFTYPE_SET))
     {
-      seen_iftype = true;
       value = taker;
       taker = ast_parent(value);
       continue;
     }
 
-    if(!through_control || seen_iftype)
+    if(!through_control)
       break;
 
     if(id == TK_BREAK)
@@ -1839,6 +1892,7 @@ static ast_t* control_declared_target(pass_opt_t* opt, ast_t* control,
     if(!step)
       break;
 
+    narrow_from = taker;
     value = taker;
     taker = ast_parent(value);
   }
@@ -1997,15 +2051,15 @@ static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
 
 typedef struct post_recovery_ctx_t
 {
+  ast_t* control;
   ast_t* target;
   ast_t* result;
   bool recovered_any;
 } post_recovery_ctx_t;
 
 static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
-  bool in_non_iftype, ast_t* narrowing_store, void* raw_ctx)
+  ast_t* narrowing_store, void* raw_ctx)
 {
-  (void)in_non_iftype;
   (void)narrowing_store;
   post_recovery_ctx_t* ctx = (post_recovery_ctx_t*)raw_ctx;
 
@@ -2015,7 +2069,7 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 
   ast_t* inner = control_of_value(branch, opt);
 
-  if((inner != NULL) && (ast_id(inner) != TK_IFTYPE_SET))
+  if(inner != NULL)
     return for_each_control_branch(opt, inner, collect_post_recovery_branch,
       ctx);
 
@@ -2026,28 +2080,33 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 
   ast_t* value = branch_value(branch);
   ast_t* recovered = recovered_newref_type(ctx->target, value, opt);
+  ast_t* inside = (recovered != NULL) ? recovered : branch_type;
+  ast_t* outside = type_at_outer(opt, inside, value, ctx->control);
+
+  if(outside != recovered)
+    ast_free_unattached(recovered);
+
+  if(outside == NULL)
+    return false;
 
   if(recovered != NULL)
-  {
     ctx->recovered_any = true;
-    ctx->result = type_union_owned(opt, ctx->result, recovered);
-  } else {
-    ctx->result = type_union_owned(opt, ctx->result, branch_type);
-  }
 
+  ctx->result = type_union_owned(opt, ctx->result, outside);
   return true;
 }
 
-// Computes the union of the branch types of a non-iftype `control` after
-// replacing recoverable constructor-call leaves with their recovered types
-// under `target`. Sets `*recovered_any` when at least one leaf recovered.
-// Ignores a branch that has no type because an error is already reported.
-// Returns NULL if no branch produces a value or if any other branch has no
-// type. The caller frees the result with ast_free_unattached.
-static ast_t* non_iftype_post_recovery_type(pass_opt_t* opt, ast_t* control,
+// Computes the type that `control` has after replacing recoverable
+// constructor-call leaves with their recovered types under `target`: the union
+// of the types that its values have outside of `control` and the iftypes in
+// it. Sets `*recovered_any` when at least one leaf recovered. Ignores a branch
+// that has no type because an error is already reported. Returns NULL if no
+// branch produces a value or if any other branch has no such type. The caller
+// frees the result with ast_free_unattached.
+static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
   ast_t* target, bool* recovered_any)
 {
-  post_recovery_ctx_t ctx = { target, NULL, false };
+  post_recovery_ctx_t ctx = { control, target, NULL, false };
 
   if(!for_each_control_branch(opt, control, collect_post_recovery_branch,
     &ctx))
@@ -2189,19 +2248,7 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     }
   }
 
-  bool is_iftype = (ast_id(control) == TK_IFTYPE_SET);
-
-  if(!is_iftype)
-  {
-    if((control_of_value(control, opt) != control) ||
-      (kind != UNION_MEMBER_STRUCT) || other)
-    {
-      report_forbidden_member(opt, control, type, kind, &why);
-      return false;
-    }
-  }
-
-  if(is_iftype)
+  if(ast_id(control) == TK_IFTYPE_SET)
   {
     switch(iftype_fits_members(opt, control, &why))
     {
@@ -2218,15 +2265,27 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
     }
   }
 
-  ast_t* call;
-  ast_t* target = control_declared_target(opt, control, false, !is_iftype,
-    &call, NULL, NULL);
+  ast_t* call = NULL;
+  ast_t* target = (ast_id(control) == TK_IFTYPE_SET) ?
+    control_declared_target(opt, control, false, false, &call, NULL, NULL) :
+    NULL;
 
-  if(!is_iftype && (target != NULL) && (call != NULL) &&
-    ((ast_id(call) == TK_FFICALL) || call_is_partial_app(opt, call)))
+  // Whether `control` is an iftype with only sequences and other iftypes
+  // between it and a declared type.
+  bool by_branch = (target != NULL);
+
+  if(!by_branch && (control_of_value(control, opt) == control) &&
+    (kind == UNION_MEMBER_STRUCT) && !other)
   {
-    ast_free_unattached(target);
-    target = NULL;
+    target = control_declared_target(opt, control, false, true, &call, NULL,
+      NULL);
+
+    if((target != NULL) && (call != NULL) &&
+      ((ast_id(call) == TK_FFICALL) || call_is_partial_app(opt, call)))
+    {
+      ast_free_unattached(target);
+      target = NULL;
+    }
   }
 
   if(target == NULL)
@@ -2238,33 +2297,34 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   control_fit_t fit = fit_for_taker(opt, call);
   bool ok = false;
 
-  if(is_iftype)
+  if(by_branch)
   {
     ok = control_retype_to_fit(opt, control, target, fit, &why);
+
+    if(ok)
+      iftype_mark_declared_target(control);
   } else {
-    // A declared type doesn't let a non-iftype control expression form a struct
-    // union: allow retyping only when constructor recovery eliminates the
-    // forbidden union and the resulting type fits `target`.
+    // A declared type doesn't let this expression form a struct union, but the
+    // union can go away when the constructor calls in its branches are
+    // recovered for that type.
     bool recovered_any = false;
-    ast_t* post = non_iftype_post_recovery_type(opt, control, target,
-      &recovered_any);
+    ast_t* post = post_recovery_type(opt, control, target, &recovered_any);
 
     if(recovered_any && (post != NULL) &&
       control_type_members_ok(opt, control, post, false) &&
       value_type_fits(post, target, fit == CONTROL_FIT_BARE, &why, opt))
-      ok = control_retype_to_fit(opt, control, target, fit, &why);
-
-    ast_free_unattached(post);
+    {
+      ast_settype(control, post);
+      ok = true;
+    } else {
+      ast_free_unattached(post);
+    }
   }
 
   ast_free_unattached(target);
 
-  if(ok)
-  {
-    iftype_mark_declared_target(control);
-  } else {
+  if(!ok)
     report_forbidden_member(opt, control, type, kind, &why);
-  }
 
   return ok;
 }
@@ -2368,16 +2428,15 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
     return NULL;
 
   // The condition holds in the branch, so the target has its narrowings there.
-  ast_t* store = typeparam_narrowing_store(owner);
-  ast_t* narrowed = ast_dup(target);
+  ast_t* narrowed = branch_target(target, typeparam_narrowing_store(owner),
+    NULL);
 
-  if(ast_id(store) != TK_NONE)
-    typeparam_narrow(narrowed, store);
-
-  if(branch_value_fits(opt, value, type, narrowed, fit, errorf))
+  if(branch_value_fits(opt, value, type, narrowed, fit, NULL, errorf))
     written = ast_dup(target);
 
-  ast_free_unattached(narrowed);
+  if(narrowed != target)
+    ast_free_unattached(narrowed);
+
   return written;
 }
 
@@ -2410,16 +2469,14 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
     for(ast_t* m = ast_child(members); ok && (m != NULL); m = ast_sibling(m))
     {
       // The condition holds in the branch, so `m` has its narrowings there.
-      ast_t* store = typeparam_narrowing_store(owner);
-      ast_t* narrowed = ast_dup(m);
-
-      if(ast_id(store) != TK_NONE)
-        typeparam_narrow(narrowed, store);
-
+      ast_t* narrowed = branch_target(m, typeparam_narrowing_store(owner),
+        NULL);
       errorframe_t* errorf = report ? &why : NULL;
-      ok = branch_value_fits(opt, leaf, type, narrowed, fit, errorf) ||
+      ok = branch_value_fits(opt, leaf, type, narrowed, fit, NULL, errorf) ||
         iftype_fits(opt, leaf, narrowed, fit, errorf);
-      ast_free_unattached(narrowed);
+
+      if(narrowed != m)
+        ast_free_unattached(narrowed);
     }
 
     ast_free_unattached(members);
