@@ -904,8 +904,9 @@ static ast_t* case_covered_type(pass_opt_t* opt, ast_t* the_case,
 // elements. With six pairs, so 13 elements, this is enough. With seven pairs,
 // so 15 elements, it isn't.
 //
-// The full program match-exhaustive-after-too-many-combinations must need more
-// work than this, or it doesn't test what happens when the work is spent.
+// The match-exhaustive-after-too-many-combinations case in
+// fpt-match-patterns-and-exhaustive must need more work than this, or it
+// doesn't test what happens when the work is spent.
 #define MAX_MATCH_WORK 2000000
 
 // The work of comparing a type with one method of an interface. Such a check

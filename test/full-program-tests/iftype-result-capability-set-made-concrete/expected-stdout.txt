@@ -1,3 +1,0 @@
-string x
-stringable 3
-no

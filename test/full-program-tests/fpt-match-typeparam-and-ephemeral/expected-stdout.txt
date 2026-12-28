@@ -1,0 +1,83 @@
+as-type-arg-ephemeral: iso 0
+as-type-arg-ephemeral: trn 7
+as-type-arg-ephemeral: none err
+as-unconstrained-typeparam-soundness: c1: false true
+as-unconstrained-typeparam-soundness: c2: 0 42 2
+as-unconstrained-typeparam-soundness: c3: 0 3
+as-unconstrained-typeparam-soundness: c4: false true
+as-unconstrained-typeparam-soundness: c5: false true
+as-unconstrained-typeparam-soundness: c6: false true
+as-unconstrained-typeparam-soundness: c7: 0 7
+as-unconstrained-typeparam-soundness: c8: 0 8
+as-unconstrained-typeparam-soundness: c9: false true
+as-unconstrained-typeparam-soundness: val.n: 0
+match-ephemeral-type-arg-beside-type-param: else
+match-ephemeral-type-arg-beside-type-param: else
+match-ephemeral-type-arg-beside-type-param: else
+match-ephemeral-type-arg-case-left-out: found K
+match-ephemeral-type-arg-from-type-param: ok
+match-ephemeral-type-arg-in-recursive-alias-in-codegen: K
+match-type-arg-capture-after-case-that-takes-every-tuple: first
+match-type-arg-denies-capture-after-bool-literals: false
+match-type-arg-denies-capture-after-bool-literals: true
+match-type-arg-denies-capture-before-type-param-case: s
+match-type-arg-denies-capture-before-type-param-case: none
+match-type-arg-denies-capture-before-type-param-case: bob
+match-type-arg-denies-capture-before-type-param-case: other
+match-type-arg-denies-capture-before-type-param-case: other
+match-type-arg-denies-capture-before-type-param-case: other
+match-type-arg-denies-capture-before-type-param-case: other
+match-type-arg-denies-capture-with-large-unions: a
+match-type-arg-denies-capture-with-large-unions: failure
+match-type-arg-denies-capture-with-large-unions: u8
+match-type-arg-denies-capture-with-large-unions: string
+match-type-arg-denies-capture-with-large-unions: key
+match-type-arg-denies-capture-with-large-unions: empty
+match-type-arg-denies-ephemeral-type-arg-capture: else
+match-type-arg-ephemeral-in-dead-case: C
+match-type-arg-ephemeral-in-dead-case: none
+match-type-arg-ephemeral-in-dead-case: C
+match-type-arg-ephemeral-in-dead-case: else
+match-type-arg-ephemeral-without-hat: some
+match-type-arg-ephemeral-without-hat: none
+match-type-arg-ephemeral-without-hat: some
+match-type-arg-ephemeral-without-hat: none
+match-type-arg-ephemeral-without-hat: some
+match-type-args-with-hat-without-effect: ok
+match-type-args-with-hat-without-effect: ok
+match-type-args-with-hat-without-effect: ok
+match-type-args-with-hat-without-effect: ok
+match-type-args-with-hat-without-effect: ok
+match-type-args-with-hat-without-effect: ok
+match-type-args-with-hat-without-effect: ok
+match-type-args-with-hat-without-effect: ok
+match-typeparam-in-typearg-constraint-overlap-falls-through: 3
+match-typeparam-in-typearg-constraint-overlap-reifies: 42
+match-typeparam-in-typearg-falls-through: 2
+match-typeparam-in-typearg-interface-falls-through: 2
+match-typeparam-in-typearg-interface-reifies: 42
+match-typeparam-in-typearg-pattern-reachable: 3
+match-typeparam-in-typearg-reifies: 42
+match-typeparam-in-typearg-structural-interface-falls-through: 2
+match-typeparam-in-typearg-structural-interface-reifies: 42
+match-typeparam-in-typearg-trait-falls-through: 2
+match-typeparam-in-typearg-trait-pattern-reachable: 3
+match-typeparam-in-typearg-trait-reifies: 42
+match-typeparam-in-typearg-tuple-falls-through: 3
+match-typeparam-in-typearg-tuple-reifies: 42
+match-typeparam-in-typearg-union-arm-falls-through: 3
+match-typeparam-in-typearg-union-arm-reifies: 42
+match-types-apart-beside-ephemeral: not a T[Y iso]
+match-types-apart-beside-ephemeral: IsY
+match-types-apart-beside-ephemeral: not a T[Eph]
+match-types-apart-beside-ephemeral: IsEph
+match-types-apart-beside-ephemeral: none
+match-types-apart-beside-ephemeral: nine
+match-types-apart-beside-ephemeral: not nine
+match-types-apart-beside-ephemeral: G
+match-types-apart-beside-ephemeral: none
+match-types-apart-beside-ephemeral: lines
+types-differing-in-ephemerality-in-a-match: none
+types-differing-in-ephemerality-in-a-match: keeper
+types-differing-in-ephemerality-in-a-match: kept
+types-differing-in-ephemerality-in-a-match: other

@@ -1,0 +1,146 @@
+match-arrays-nested-five-levels: 2
+match-cases-triple-union: 1
+match-constraint-with-union-and-capability-set: 1
+match-constraint-with-union-and-capability-set: 2
+match-constraint-with-union-and-capability-set: 100
+match-constraint-with-union-and-capability-set: 100
+match-eq-of-members-with-different-parameters: 7 number true false
+match-eq-of-members-with-different-parameters: 7 tuple true false
+match-eq-of-members-with-different-parameters: 7 part true false
+match-eq-of-members-with-different-parameters: 8 number false true
+match-eq-of-members-with-different-parameters: 8 tuple false true
+match-eq-of-members-with-different-parameters: 8 part false true
+match-exhaustive-after-too-many-combinations: BA
+match-exhaustive-after-too-many-combinations: BB
+match-exhaustive-all-cases-including-dont-care-and-tuple: 3
+match-exhaustive-generic-primitives: G
+match-exhaustive-generic-primitives: H
+match-exhaustive-generic-primitives: G
+match-exhaustive-primitives-with-provided-eq: x
+match-exhaustive-primitives-with-provided-eq: y
+match-exhaustive-primitives-with-provided-eq: z
+match-exhaustive-primitives-with-provided-eq: w
+match-exhaustive-primitives-with-provided-eq: z_
+match-exhaustive-primitives-with-provided-eq: wf
+match-exhaustive-primitives-with-provided-eq: _t
+match-exhaustive-tuple-with-type-parameter: 1
+match-generic-ephemeral-capture: 255
+match-inherited-value-pattern-keeps-capabilities: false true
+match-inherited-value-pattern-keeps-capabilities: false true
+match-inherited-value-pattern-keeps-capabilities: false true
+match-interface-other-receiver-capability: ok
+match-intersection-beside-ephemeral-type-arg: IsEph
+match-intersection-beside-ephemeral-type-arg: none
+match-intersection-beside-ephemeral-type-arg: IsEph
+match-intersection-beside-ephemeral-type-arg: both
+match-intersection-beside-ephemeral-type-arg: none
+match-intersection-type-arg-denies-capture: else
+match-mutually-recursive-type-args: None
+match-mutually-recursive-type-args: G
+match-mutually-recursive-type-args: None
+match-mutually-recursive-type-args: Tr
+match-mutually-recursive-type-args: true
+match-mutually-recursive-type-args: G true
+match-mutually-recursive-type-args-provided-trait: K as Tr
+match-mutually-recursive-type-args-provided-trait: Tr as K
+match-mutually-recursive-type-args-provided-trait: Gives
+match-mutually-recursive-type-args-provided-trait: Giver as Gives
+match-mutually-recursive-type-args-provided-trait: Pair
+match-mutually-recursive-type-args-provided-trait: None
+match-mutually-recursive-type-args-provided-trait: KPair
+match-mutually-recursive-type-args-provided-trait: KPair as Pair
+match-mutually-recursive-type-args-provided-trait: K as Tr
+match-mutually-recursive-type-args-provided-trait: Tr as K
+match-mutually-recursive-type-args-provided-trait: Gives
+match-mutually-recursive-type-args-provided-trait: Giver as Gives
+match-mutually-recursive-type-args-provided-trait: Pair
+match-mutually-recursive-type-args-provided-trait: None
+match-mutually-recursive-type-args-provided-trait: KPair
+match-mutually-recursive-type-args-provided-trait: KPair as Pair
+match-mutually-recursive-type-args-provided-trait: K as Tr
+match-mutually-recursive-type-args-provided-trait: None
+match-primitive-whose-eq-does-not-take-it: fine
+match-recursive-alias-type-args: ok
+match-sequence-pattern-element-without-eq: matched
+match-sequence-pattern-exhaustive-bool: tuple: true case
+match-sequence-pattern-exhaustive-bool: 1
+match-sequence-pattern-exhaustive-bool: tuple: true case
+match-sequence-pattern-exhaustive-bool: tuple: false case
+match-sequence-pattern-exhaustive-bool: 2
+match-sequence-pattern-exhaustive-bool: plain: true case
+match-sequence-pattern-exhaustive-bool: 1
+match-sequence-pattern-exhaustive-bool: plain: true case
+match-sequence-pattern-exhaustive-bool: plain: false case
+match-sequence-pattern-exhaustive-bool: 2
+match-sequence-pattern-static: whole: first element
+match-sequence-pattern-static: whole: matched
+match-sequence-pattern-static: last element: no match
+match-sequence-pattern-static: element: first element
+match-sequence-pattern-static: element: matched
+match-sequence-pattern-static: other type first: matched
+match-sequence-pattern-static: let: 42
+match-sequence-pattern-static: guard: 5
+match-sequence-pattern-static: literal: first element
+match-sequence-pattern-static: literal: matched
+match-sequence-pattern-static: literals: first element
+match-sequence-pattern-static: literals: matched
+match-sequence-pattern-static: string: matched
+match-sequence-pattern-static: nested: first element
+match-sequence-pattern-static: nested: matched
+match-sequence-pattern-static: order: first
+match-sequence-pattern-static: order: second
+match-sequence-pattern-static: order: matched
+match-sequence-pattern-static: stop: no match
+match-sequence-pattern-static: generic: first element
+match-sequence-pattern-static: generic: matched
+match-sequence-pattern-static: generic: first element
+match-sequence-pattern-static: generic: no match
+match-sequence-pattern-static: side: called
+match-sequence-pattern-static: side: matched
+match-tuple-type-argument-in-another-layout: pair 7 true
+match-tuple-type-argument-in-another-layout: else
+match-tuple-type-argument-in-another-layout: named a false
+match-tuple-type-argument-in-another-layout: deep 8 9
+match-tuple-type-argument-in-another-layout: else
+match-tuple-type-argument-in-another-layout: pair 10 true
+match-tuple-type-argument-in-another-layout: eq
+match-tuple-type-argument-in-another-layout: else
+match-tuple-type-argument-in-another-layout: else
+match-tuple-type-argument-in-another-layout: 1 2
+match-tuple-type-argument-in-another-layout: else
+match-tuple-type-argument-needing-layout-change: 177
+match-type-parameter-with-only-a-capability-set: C
+match-type-parameter-with-only-a-capability-set: else
+match-type-parameter-with-only-a-capability-set: else
+match-type-parameter-with-only-a-capability-set: else
+match-type-parameter-with-only-a-capability-set: A
+match-type-parameter-with-only-a-capability-set: else
+match-type-parameter-with-only-a-capability-set: else
+match-union-member-coverage: 31
+match-union-of-tuples-captured-in-another-layout: 7 true
+match-union-of-tuples-captured-in-another-layout: seven false
+match-union-of-tuples-captured-in-another-layout: 7 true
+match-union-of-tuples-captured-in-another-layout: seven false
+match-value-pattern-alias-type: minus three other
+match-value-pattern-alias-type: no
+match-value-pattern-alias-type: half
+match-with-undecided-check-that-decides-nothing: object: yes
+match-with-undecided-check-that-decides-nothing: undecided part first: no
+match-with-undecided-check-that-decides-nothing: undecided part second: no
+pattern-match-interface-with-eq: ok
+typeparam-cap-exhaustive-match: 5
+typeparam-cap-exhaustive-match: 1
+typeparam-cap-exhaustive-match: 2
+typeparam-cap-exhaustive-match: T is B 6
+typeparam-cap-exhaustive-match: None
+typeparam-cap-exhaustive-match: T is None
+typeparam-cap-exhaustive-match: T is B 6
+typeparam-cap-exhaustive-match: T is None
+typeparam-cap-exhaustive-match: matched
+typeparam-cap-exhaustive-match: no match
+typeparam-cap-exhaustive-match: no match
+typeparam-cap-exhaustive-match: matched
+typeparam-consume-tag-unconstrained-match: 0
+undecided-match-of-unboxed-tuple: yes
+undecided-match-of-unboxed-tuple-against-value: yes
+value-pattern-with-private-types: yes no yes no

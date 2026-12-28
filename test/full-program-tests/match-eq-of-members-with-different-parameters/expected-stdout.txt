@@ -1,6 +1,0 @@
-7 number true false
-7 tuple true false
-7 part true false
-8 number false true
-8 tuple false true
-8 part false true

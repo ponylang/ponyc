@@ -1,7 +1,0 @@
-iso other iso^
-iso^ iso iso^
-trn other trn^
-trn^ trn trn^
-other other other
-other other other
-other other other

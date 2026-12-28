@@ -1,3 +1,0 @@
-iso 0
-trn 7
-none err
