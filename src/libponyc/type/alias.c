@@ -1227,14 +1227,14 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      if(cap_series_ends_in_view(type))
+      if((ast_id(type) == TK_TYPEPARAMREF) || cap_series_ends_in_view(type))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(!viewpoint_possible_caps(type, caps, ephs,
-          &count, opt) || (count == 0))
+        if(!viewpoint_narrowed_caps(type, caps, ephs, &count, opt) ||
+          (count == 0))
           return true;
 
         for(int i = 0; i < count; i++)
@@ -1276,7 +1276,7 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(viewpoint_possible_caps(type, caps, ephs, &count, opt) && (count > 0))
+      if(viewpoint_narrowed_caps(type, caps, ephs, &count, opt) && (count > 0))
       {
         for(int i = 0; i < count; i++)
         {
@@ -1310,8 +1310,8 @@ static bool arrow_maybe_unique_ephemeral(ast_t* type,
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  *listed = viewpoint_possible_caps(type, caps, ephs,
-    &count, opt) && (count > 0);
+  *listed = viewpoint_narrowed_caps(type, caps, ephs, &count, opt) &&
+    (count > 0);
 
   if(!*listed)
     return false;

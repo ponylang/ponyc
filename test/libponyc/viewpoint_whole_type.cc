@@ -2412,6 +2412,48 @@ TEST_F(ViewpointWholeTypeTest, LocalOfViewpointThatIsValStaysVal)
   TEST_COMPILE(src);
 }
 
+TEST_F(ViewpointWholeTypeTest, LocalOfEphemeralViewpointThatIsNeverMutable)
+{
+  // X can only be box or tag, so neither the pair's element nor T^->X can be an
+  // iso^. The set that X's constraint gives, #alias, has ref in it.
+  const char* types =
+    "class C\n"
+    "class Two[A: Any #any, B: Any #any]\n"
+    "  let pair: (A, B)\n"
+    "  new create(a: A, b: B) => pair = (consume a, consume b)\n"
+    "primitive P\n";
+  std::string src = types;
+  src +=
+    "  fun first[X: (C box | C tag)](h: Two[X, C iso] iso): X =>\n"
+    "    let p = (consume h).pair\n"
+    "    let y: C tag = p._1\n"
+    "    p._1\n"
+    "  fun written[X: (C box | C tag), T: C iso](x: C val) =>\n"
+    "    let y: T^->X = x\n"
+    "  fun nested[X: (C box | C tag), W: C #read, T: C iso](x: C val) =>\n"
+    "    let y: T^->W->X = x\n";
+
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+
+  // With ref, two copies of the element would be two C iso.
+  src = types;
+  src +=
+    "  fun first[X: (C ref | C tag)](h: Two[X, C iso] iso) =>\n"
+    "    let p = (consume h).pair\n"
+    "    let y: X = p._1\n"
+    "    let z: X = p._1\n"
+    "  fun written[X: (C ref | C tag), T: C iso](x: C iso) =>\n"
+    "    let y: T^->X = consume x\n";
+
+  DO(expect_errors_at(src.c_str(), {
+    {8, "right side must be a subtype of left side"},
+    {9, "right side must be a subtype of left side"},
+    {11, "Invalid type for field of assignment"}}));
+}
+
 TEST_F(ViewpointWholeTypeTest, AliasOfViewpointThatIsValRejectsTag)
 {
   // The type argument in each result type is the alias of a viewpoint through a
