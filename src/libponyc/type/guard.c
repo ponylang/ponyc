@@ -7383,6 +7383,14 @@ typedef struct possible_taken_t
   struct possible_taken_t* next;
 } possible_taken_t;
 
+// A type parameter that the value has as its type. The value's type can have a
+// modifier around the reference.
+typedef struct possible_param_t
+{
+  ast_t* ref;
+  const struct possible_param_t* next;
+} possible_param_t;
+
 // Unions to take a member of, in the order in which they're written.
 typedef struct possible_unions_t
 {
@@ -7418,6 +7426,8 @@ typedef struct possible_result_t
 {
   // The named types taken so far. `check` gave GUARD_PROPERTY_HOLDS for none.
   possible_taken_t* taken;
+  // The type parameters whose constraints the types came from.
+  const possible_param_t* params;
   // The first type for which `check` gave GUARD_PROPERTY_NEVER. If there is
   // none, the first one for which it gave GUARD_PROPERTY_FAILS, or NULL.
   const guard_possible_type_t* failed;
@@ -7587,6 +7597,236 @@ static bool never_both(const possible_list_t* a, const possible_list_t* b,
   return never;
 }
 
+// A copy of `type` that allows every capability. NULL if `type` has a part
+// other than a named type, outside of type arguments.
+static ast_t* with_any_cap(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* copy = ast_dup(type);
+      ast_setid(ast_childidx(copy, 3), TK_CAP_ANY_STAR);
+      ast_setid(ast_childidx(copy, 4), TK_NONE);
+      return copy;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* copy = with_any_cap(unfolded);
+      ast_free_unattached(unfolded);
+      return copy;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* copy = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* member = with_any_cap(child);
+
+        if(member == NULL)
+        {
+          ast_free_unattached(copy);
+          return NULL;
+        }
+
+        ast_append(copy, member);
+      }
+
+      return copy;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+// Add the clause that `sub` is a subtype of `sup`, without regard to their
+// capabilities. A clause compares capabilities as a constraint does, but a
+// method can take a tag where it gets a val. Leaving out a clause can only make
+// the check miss something.
+static void add_subtype_clause(ast_t* sub, ast_t* sup, guard_parts_t* parts)
+{
+  if((ast_id(sub) != TK_TYPEPARAMREF) && (ast_id(sub) != TK_NOMINAL))
+    return;
+
+  ast_t* any_sup = with_any_cap(sup);
+  ast_t* any_sub = (any_sup == NULL) ? with_any_cap(sub) : NULL;
+
+  if((any_sup == NULL) && (any_sub == NULL))
+    return;
+
+  ast_vec_push(&parts->subs, (any_sub != NULL) ? any_sub : ast_dup(sub));
+  ast_vec_push(&parts->sups, (any_sup != NULL) ? any_sup : ast_dup(sup));
+}
+
+// Add the clauses that make each type in the list `a` the same as the one in
+// the list `b`. A clause on a type parameter says the most, so this goes into
+// tuples and type arguments, but not into those of an interface: one interface
+// can be the same type for different type arguments.
+static void add_same_types(ast_t* a, ast_t* b, guard_parts_t* parts)
+{
+  ast_t* a_type = ast_child(a);
+  ast_t* b_type = ast_child(b);
+
+  while((a_type != NULL) && (b_type != NULL))
+  {
+    ast_vec_push(&parts->subs, ast_dup(a_type));
+    ast_vec_push(&parts->sups, ast_dup(b_type));
+    ast_vec_push(&parts->subs, ast_dup(b_type));
+    ast_vec_push(&parts->sups, ast_dup(a_type));
+
+    if((ast_id(a_type) == TK_TUPLETYPE) && (ast_id(b_type) == TK_TUPLETYPE))
+      add_same_types(a_type, b_type, parts);
+    else if((ast_id(a_type) == TK_NOMINAL) && (ast_id(b_type) == TK_NOMINAL) &&
+      (ast_data(a_type) == ast_data(b_type)) &&
+      (ast_id((ast_t*)ast_data(a_type)) != TK_INTERFACE))
+      add_same_types(ast_childidx(a_type, 2), ast_childidx(b_type, 2), parts);
+
+    a_type = ast_sibling(a_type);
+    b_type = ast_sibling(b_type);
+  }
+}
+
+// Add the clauses that make the type arguments of `a` and `b` the same. They
+// are named types with the same definition.
+static void add_same_typeargs(ast_t* a, ast_t* b, guard_parts_t* parts)
+{
+  add_same_types(ast_childidx(a, 2), ast_childidx(b, 2), parts);
+}
+
+// Add what has to hold for the parameters and the results if the concrete type
+// `type` has the methods of the interface `iface`.
+static void add_interface_clauses(ast_t* type, ast_t* iface,
+  guard_parts_t* parts, pass_opt_t* opt)
+{
+  ast_t* members = ast_childidx((ast_t*)ast_data(iface), 4);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if((ast_id(m) != TK_FUN) && (ast_id(m) != TK_BE))
+      continue;
+
+    const char* name = ast_name(ast_childidx(m, 1));
+    deferred_reification_t* sub = lookup_try(opt, NULL, type, name, true);
+    deferred_reification_t* super = lookup_try(opt, NULL, iface, name, true);
+
+    if((sub != NULL) && (super != NULL) &&
+      ((ast_id(sub->ast) == TK_FUN) || (ast_id(sub->ast) == TK_BE)) &&
+      (ast_id(ast_parent(sub->ast)) != TK_METHODGROUP) &&
+      (ast_id(ast_childidx(sub->ast, 2)) == TK_NONE) &&
+      (ast_id(ast_childidx(super->ast, 2)) == TK_NONE))
+    {
+      ast_t* sub_fun = deferred_reify_method_def(sub, sub->ast, opt);
+      ast_t* super_fun = deferred_reify_method_def(super, super->ast, opt);
+      ast_t* sub_param = ast_child(ast_childidx(sub_fun, 3));
+      ast_t* super_param = ast_child(ast_childidx(super_fun, 3));
+
+      while((sub_param != NULL) && (super_param != NULL))
+      {
+        add_subtype_clause(ast_childidx(super_param, 1),
+          ast_childidx(sub_param, 1), parts);
+        sub_param = ast_sibling(sub_param);
+        super_param = ast_sibling(super_param);
+      }
+
+      add_subtype_clause(ast_childidx(sub_fun, 4), ast_childidx(super_fun, 4),
+        parts);
+      ast_free_unattached(sub_fun);
+      ast_free_unattached(super_fun);
+    }
+
+    deferred_reify_free(sub);
+    deferred_reify_free(super);
+  }
+}
+
+// Add what has to hold for a value of the concrete type `type` that also has
+// the type `other`.
+static void add_other_type_clauses(ast_t* type, ast_t* other,
+  guard_parts_t* parts, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(other);
+
+  if(def == (ast_t*)ast_data(type))
+  {
+    add_same_typeargs(type, other, parts);
+    return;
+  }
+
+  if(ast_id(def) == TK_INTERFACE)
+  {
+    add_interface_clauses(type, other, parts, opt);
+    return;
+  }
+
+  ast_t* list = ast_from(type, TK_PROVIDES);
+  subtype_append_provided(type, list, opt);
+  ast_t* provided = NULL;
+  size_t count = 0;
+
+  for(ast_t* p = ast_child(list); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_data(p) == def)
+    {
+      provided = p;
+      count++;
+    }
+  }
+
+  // If there are more, the value only needs one of them to fit.
+  if(count == 1)
+    add_same_typeargs(provided, other, parts);
+
+  ast_free_unattached(list);
+}
+
+// Whether the compiler can tell that no type arguments let a value have all the
+// types in `so_far`. never_both compares only two types.
+static bool never_all(const possible_result_t* so_far, pass_opt_t* opt)
+{
+  const possible_taken_t* concrete = so_far->taken;
+
+  while((concrete != NULL) && !is_concrete_nominal(concrete->entry->t.type))
+    concrete = concrete->next;
+
+  if(concrete == NULL)
+    return false;
+
+  ast_t* type = concrete->entry->t.type;
+  guard_parts_t parts;
+  guard_parts_init(&parts);
+
+  for(const possible_taken_t* t = so_far->taken; t != NULL; t = t->next)
+  {
+    if(t != concrete)
+      add_other_type_clauses(type, t->entry->t.type, &parts, opt);
+  }
+
+  // The type argument can be a union that has more types than `type`. So `type`
+  // is on the left.
+  for(const possible_param_t* p = so_far->params; p != NULL; p = p->next)
+  {
+    ast_vec_push(&parts.subs, with_any_cap(type));
+    ast_vec_push(&parts.sups, case_ref_make(declared_typeparam(p->ref), opt));
+  }
+
+  bool never = parts_rule_each_other_out(parts.subs.items, parts.sups.items,
+    parts.subs.count, NULL, false, opt);
+  guard_parts_free(&parts);
+  return never;
+}
+
 static possible_order_t union_order(const guard_possible_check_t* check,
   ast_t* type)
 {
@@ -7648,6 +7888,9 @@ static guard_property_t check_possible(const guard_possible_check_t* check,
 
     if(so_far->failed == NULL)
       return GUARD_PROPERTY_UNKNOWN;
+
+    if(never_all(so_far, opt))
+      return GUARD_PROPERTY_HOLDS;
 
     check->failed(so_far->failed, check->arg, opt);
     return GUARD_PROPERTY_FAILS;
@@ -7747,7 +7990,10 @@ static guard_property_t check_possible(const guard_possible_check_t* check,
 
       next.next = todo.types;
       todo.types = &next;
-      return check_possible(check, todo, so_far, opt);
+      possible_param_t param = {type, so_far->params};
+      possible_result_t with_param = *so_far;
+      with_param.params = &param;
+      return check_possible(check, todo, &with_param, opt);
     }
 
     default: {}
@@ -7802,7 +8048,7 @@ guard_property_t guard_check_possible_types(
 {
   possible_list_t first = {{type, type}, false, NULL, NULL};
   possible_todo_t todo = {&first, {{NULL, NULL}}};
-  possible_result_t none = {NULL, NULL, false, false};
+  possible_result_t none = {NULL, NULL, NULL, false, false};
   return check_possible(check, todo, &none, opt);
 }
 
