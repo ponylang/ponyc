@@ -1890,7 +1890,7 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
     ok = false;
   }
 
-  if(!is_bool(result))
+  if(!is_bool_value(result, opt))
   {
     ast_error(opt->check.errors, pattern,
       "eq must return Bool when pattern matching");
@@ -4322,7 +4322,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     if(is_typecheck_error(guard_type))
     {
       ok = false;
-    } else if(!is_bool(guard_type)) {
+    } else if(!is_bool_value(guard_type, opt)) {
       ast_error(opt->check.errors, guard,
         "guard must be a boolean expression");
       ok = false;
@@ -4338,7 +4338,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
   return ok;
 }
 
-bool expr_match_capture(pass_opt_t* opt, ast_t* ast)
+bool expr_match_capture(ast_t* ast)
 {
   pony_assert(ast != NULL);
 
@@ -4350,7 +4350,7 @@ bool expr_match_capture(pass_opt_t* opt, ast_t* ast)
   pony_assert(type != NULL);
 
   // Capture type is as specified.
-  set_local_type(opt, ast, type);
+  set_local_type(ast, type);
   return true;
 }
 

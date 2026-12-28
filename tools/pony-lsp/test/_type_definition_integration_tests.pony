@@ -14,6 +14,7 @@ primitive \nodoc\ _TypeDefinitionIntegrationTests is TestList
     test(_TypeDefinitionParamIntegrationTest.create(server))
     test(_TypeDefinitionNoTypeIntegrationTest.create(server))
     test(_TypeDefinitionInferredIntegrationTest.create(server))
+    test(_TypeDefinitionUnionIntegrationTest.create(server))
     test(_TypeDefinitionNarrowedTypeParamTest.create(server))
 
 class \nodoc\ iso _TypeDefinitionLocalVarIntegrationTest is UnitTest
@@ -119,6 +120,38 @@ class \nodoc\ iso _TypeDefinitionInferredIntegrationTest is UnitTest
           35,
           4,
           [("type_definition.pony", (21, 0), (23, 8))])])
+
+class \nodoc\ iso _TypeDefinitionUnionIntegrationTest is UnitTest
+  """
+  Cursor on `both` and on `other` in `with_union()` (lines 43 and 44, col 4).
+  type_definition.pony layout (0-indexed lines/cols):
+    line 21:  class _TypeDefTarget          target declaration (21,0)-(23,8)
+    line 39:    fun with_union(
+    line 40:      both: (_TypeDefTarget ref | _TypeDefTarget box),
+    line 41:      other: (_TypeDefTarget | _TypeDefUser))
+    line 43:      both                               both at (43,4)
+    line 44:      other                              other at (44,4)
+
+  Expects type definition at class _TypeDefTarget (21,0)-(23,8) for `both`,
+  whose members have one definition, and an empty result for `other`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "type_definition/integration/union"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "type_definition/type_definition.pony",
+      [ _TypeDefinitionChecker(
+          43,
+          4,
+          [("type_definition.pony", (21, 0), (23, 8))])
+        _TypeDefinitionChecker(44, 4, [])])
 
 class \nodoc\ iso _TypeDefinitionNarrowedTypeParamTest is UnitTest
   """

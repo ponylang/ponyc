@@ -15,9 +15,9 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid);
 bool expr_typeref(pass_opt_t* opt, ast_t** astp);
 bool expr_dontcare(pass_opt_t* opt, ast_t* ast);
 
-// Set the type of `local`, a TK_LET, TK_VAR or TK_MATCH_CAPTURE, to `type` as
-// the type of a value (see fold_as_value in pass/expr.h). Doesn't free `type`.
-void set_local_type(pass_opt_t* opt, ast_t* local, ast_t* type);
+// Set the type of `local`, a TK_LET, TK_VAR or TK_MATCH_CAPTURE, to `type`.
+// Doesn't free `type`.
+void set_local_type(ast_t* local, ast_t* type);
 
 bool expr_local(pass_opt_t* opt, ast_t* ast);
 bool expr_localref(pass_opt_t* opt, ast_t* ast);

@@ -3841,12 +3841,18 @@ TEST_F(JoinedSignatureTest, TooLargeToDecideWhichResultTypeIsMoreSpecific)
     DO(check(call(first, second, receiver, "iftype A <: V then x.f() end"),
       no_type));
 
-    // W and H are equivalent, but neither is more specific. If two elements
-    // can't be joined, the call gives a union of two tuples, and code can't
-    // read an element of that.
-    DO(check(call("((" + first + " | W), U8)", "((" + second + " | H), U8)",
-      receiver, "iftype A <: V then x.f()._1 end"),
-      "can't lookup by name on a tuple"));
+    // Two equivalent tuples are joined without finding out which one is more
+    // specific, so code can read the element.
+    std::string all = "(" + first + " | " + second + " | W | H)";
+
+    for(const std::string& type : {all, std::string("(W | H)")})
+    {
+      std::string body = "iftype A <: V then let e: " + type +
+        " = x.f()._1 end";
+      DO(check(call("((" + first + " | W), U8)", "((" + second + " | H), U8)",
+        receiver, body.c_str()),
+        (type == all) ? NULL : "right side must be a subtype of left side"));
+    }
   }
 
   // The same size in the same order.

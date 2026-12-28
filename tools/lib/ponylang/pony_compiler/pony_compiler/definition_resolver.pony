@@ -184,6 +184,22 @@ primitive DefinitionResolver
       // the definition of the type is set as ast-data
       // in the names pass
       _data_ast(ast)
+    | TokenIds.tk_uniontype() =>
+      // `(C ref | C box)` has the definition of `C`. A union of types with
+      // different definitions has none.
+      let found = Array[AST]
+      for member in ast.children() do
+        let defs = resolve(member)
+        if defs.size() == 0 then
+          return []
+        end
+        for def in defs.values() do
+          if not found.contains(def, {(a, b) => a == b }) then
+            found.push(def)
+          end
+        end
+      end
+      if found.size() == 1 then found else [] end
     else
       // Debug(
       // "Dunno how to resolve definition for "

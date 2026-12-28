@@ -1,3 +1,23 @@
+## Fix a crash when you read a field through a `tag`
+
+You can't read a field through a `tag`. If the type of the field was a union, `ponyc` didn't notice and crashed:
+
+```pony
+class Counter
+  let count: (U64 | None) = 1
+
+  new create() => None
+
+actor Main
+  new create(env: Env) =>
+    let counter: Counter tag = Counter
+    counter.count
+```
+
+You get the error now: `can't read a field through Counter tag`.
+
+You also get it for a type parameter that can be a `tag`, like `[A: Counter #any]`. That compiled if no type argument was a `tag`. If the method reads the field, use a constraint like `Counter #read`.
+
 ## Reject tuples, viewpoints and ephemeral types as constraints in a type alias's lambda type
 
 The constraint of a type parameter can't be a tuple, a viewpoint (`->`) or an ephemeral type (`^`). A type alias can use its type parameter as a constraint in a lambda type. `ponyc` accepted a use of such an alias when the type argument was one of these types. Such a use is now an error.
@@ -19042,8 +19062,12 @@ let accounts: Array[Account box] = [Account; Account]
 - **Constraints.** `(C ref | C box)` doesn't fit a constraint of `C box` or `C #read` anymore. An alias of `(C ref | C box)` used as a constraint now accepts `C ref`.
 - **Constructors.** With `type R is (C ref | C box)`, you can't write `R` to create a `C`.
 - **Traits.** A class can't get the same trait from two places as `T[C box]` and as `T[(C ref | C box)]`.
-- **Inferred type arguments.** When a type argument is inferred from a value with a type like `(C ref | C box)`, it's `C box`. If you need the longer type, write it. `Box(c)` becomes `Box[(C ref | C box)](c)`, and the array `[c]` becomes `[as (C ref | C box): c]`. Two arguments that give `C box` and `(C ref | C box)` for the same type parameter are an error.
-- **`iftype`, specializations and `match`.** They can give another answer. This printed `a C box` and now prints `something else`, because a type that allows `C ref` isn't limited to `C box`:
+- **Inferred type arguments.** If you leave out a type argument, `ponyc` uses the type you stated for the value. With `c: (C ref | C box)`, `Box(c)` is a `Box[(C ref | C box)]`, and the array in `let a = [c]` is an `Array[(C ref | C box)]`. You could use them as a `Box[C box]` and an `Array[C box]` before. For that, write `Box[C box](c)` and `[as C box: c]`. Two arguments that give `C box` and `(C ref | C box)` for the same type parameter are an error. Write the type argument there too. If the constraint doesn't allow the stated type, as with `[A: C box]`, it's still `C box`. That doesn't work if the constraint is a union like `(C box | None)`, so write the type argument.
+- **Values from branches and array elements.** If the branches of an `if` or the elements of an array have different types, you haven't stated a type for all of them, and `ponyc` leaves out the members that a value doesn't need. With `d: C ref`, `Box(if b then c else d end)` is a `Box[C box]`, and the array in `let a = [c; d]` is an `Array[C box]`. You could use them as a `Box[(C ref | C box)]` and an `Array[(C ref | C box)]` before. For that, write the longer type. The same goes for an element that you take from a union of tuples, and for `Box(consume c)` with `c: (C trn | C box)`, which is a `Box[C box]`.
+- **Named arguments with `.>`.** With `c: (D ref | T box)`, where `D` is a `T`, `c.>f(where x = 1)` is an error if the two methods have different names for that parameter. Pass the argument by position.
+- **Inferring from a generic type.** With `fun f[A](x: Box[A] box)`, `ponyc` can't infer `A` from a value of type `(Box[U8] ref | Box[U8] box)` anymore. Write `f[U8](x)`.
+- **`addressof`.** With `var x: (U64 | U64 box)`, `addressof x` is a `Pointer[(U64 | U64 box)]`. You can't pass it to an FFI function that takes a `Pointer[U64 box]` anymore. Change the type in the `use` or the type of `x`.
+- **`iftype`, specializations and `match`.** They can give another answer, also for a type argument that `ponyc` infers. This printed `a C box` and now prints `something else`, because a type that allows `C ref` isn't limited to `C box`:
 
 ```pony
 class C

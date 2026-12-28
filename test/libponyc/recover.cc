@@ -1696,6 +1696,42 @@ TEST_F(RecoverTest, CantRecover_ThisChainResult)
   TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
 }
 
+TEST_F(RecoverTest, CantRecover_OuterChainResultOfAStatedUnion)
+{
+  // `c` is a value of `C box`, and the result has the type that is stated.
+  for(const char* chain : {"c.>f()", "(c.>f())", "c.>f().>f()",
+    "if true then c.>f() else c.>f() end"})
+  {
+    std::string src = std::string("class C\n"
+      "  fun f() => None\n"
+      "primitive P\n"
+      "  fun g(c: (C ref | C box)): C val =>\n"
+      "    recover val ") + chain + " end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+  }
+}
+
+TEST_F(RecoverTest, CantAccess_ChainOnAStatedUnionWithNonSendableArg)
+{
+  // A `D` keeps the X that the `recover` gives as an X val.
+  const char* src =
+    "class X\n"
+    "class C\n"
+    "  fun box set(x: X ref) => None\n"
+    "class D\n"
+    "  var x: X ref = X\n"
+    "  fun ref set(x': X ref) => x = x'\n"
+    "primitive P\n"
+    "  fun g(c: (C ref | C box | D ref)): X val =>\n"
+    "    recover val let y: X ref = X; c.>set(y); y end";
+
+  TEST_ERRORS_1(src,
+    "can't call method on non-sendable object inside of a recover expression");
+}
+
 TEST_F(RecoverTest, CantRecover_OuterTupleElementChainResult)
 {
   std::string src = std::string(outer_src) +

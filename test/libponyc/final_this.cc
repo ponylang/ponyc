@@ -167,6 +167,20 @@ TEST_F(FinalThisTest, ReadsAPrimitiveThroughATypeAlias)
   TEST_COMPILE(src);
 }
 
+// A value of `(U64 | U64 box)` is a primitive too.
+TEST_F(FinalThisTest, ReadsAUnionOfOnePrimitive)
+{
+  const char* src =
+    "class Foo\n"
+    "  let _x: (U64 | U64 box) = 1\n"
+    "  new create() => None\n"
+    "  fun _final() =>\n"
+    "    let a: U64 box = _x\n"
+    "    let b = {()(_x): U64 box => _x}\n";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(FinalThisTest, ReadsAPrimitiveThroughAViewpoint)
 {
   const char* src =

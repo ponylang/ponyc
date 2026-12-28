@@ -7504,6 +7504,38 @@ TEST_F(AliasTest, TuplesOfDifferentAliasesForTheSameTypeMergeWithLittleWork)
   ASSERT_LT(work[1], work[0] * 8);
 }
 
+TEST_F(AliasTest, ReadOfAUnionOfTuplesOfAliasesTakesLittleWork)
+{
+  // A value of `P` fits `Q`, but a type argument needs both. So the read looks
+  // for a `^` in all levels of `P`.
+  size_t work[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = "class C\ntype P0 is C ref\ntype Q0 is C box\n";
+    size_t levels = (i + 1) * 10;
+
+    for(size_t j = 1; j <= levels; j++)
+    {
+      std::string now = std::to_string(j);
+      std::string below = std::to_string(j - 1);
+      src += "type P" + now + " is (P" + below + ", P" + below + ")\n";
+      src += "type Q" + now + " is (Q" + below + ", Q" + below + ")\n";
+    }
+
+    std::string top = std::to_string(levels);
+    src += "primitive F\n"
+      "  fun f(x: (P" + top + " | Q" + top + ")) => x\n";
+
+    size_t before = typealias_unfold_count();
+    DO(test_compile(src.c_str(), "expr"));
+    work[i] = typealias_unfold_count() - before;
+  }
+
+  // If each level doubles the work, that is a factor of 1024.
+  ASSERT_LT(work[1], work[0] * 8);
+}
+
 TEST_F(AliasTest, UnfoldScopeKeepsUnfoldsWithAndWithoutIntersectionsApart)
 {
   const char* src =

@@ -1077,3 +1077,132 @@ primitive UT39Run
   fun apply(out: _SyncOut) =>
     let i: UT39I[UT39R1, UT39R2] = UT39G.g[UT39Q[UT39P1, UT39P2, UT39P3]](UT39Q[UT39P1, UT39P2, UT39P3](1))
     out.exit("value-through-interface-constraint-as-interface", i.f_ut39().o_ut39())
+
+// `(U64 | U64 box)` and `U64 box` are equal as types of a value, but a type
+// argument keeps both members. The value has to be right wherever it goes.
+class UT40C
+  let n: U64
+  new create(n': U64) => n = n'
+  fun get(): U64 => n
+  fun eq(that: UT40C box): UT40Bool => n == that.n
+
+type UT40Num is (U64 | U64 box)
+type UT40Obj is (UT40C ref | UT40C box)
+type UT40Bool is (Bool | Bool box)
+
+class UT40Box[A: Any #any]
+  var a: A
+  new create(a': A) => a = consume a'
+
+class UT40Fields
+  var num: UT40Num = 7
+  var obj: UT40Obj = UT40C(8)
+  let tuple: (UT40Num, UT40Obj) = (9, UT40C(10))
+  new create() => None
+  fun sum(): U64 =>
+    num.u64() + obj.get() + tuple._1.u64() + tuple._2.get()
+  fun ref set(num': UT40Num, obj': UT40Obj) =>
+    num = num'
+    obj = obj'
+
+interface UT40I
+  fun num(x: UT40Num): UT40Num
+  fun pair(x: (UT40Num, U8)): (UT40Num, U8)
+
+class UT40Impl is UT40I
+  fun num(x: U64 box): U64 => x.u64() + 3
+  fun pair(x: (U64 box, U8)): (U64, U8) => (x._1.u64() + 4, x._2)
+
+class val UT40Pattern
+  fun eq(that: (UT40Num, U8)): Bool => that._1.u64() == that._2.u64()
+
+primitive UT40P
+  fun both(x: UT40Num): U64 => x.u64() + 1
+  fun short(x: U64 box): U64 => x.u64() + 2
+  fun result(): UT40Num => 100
+  fun default(x: UT40Num = 55): U64 => x.u64()
+  fun generic[A: Any #any](a: A): A => consume a
+
+primitive UT40Run
+  fun apply(out: _SyncOut) =>
+    let name = "stated-union-as-an-implied-type-argument"
+    let a: (U64 | U64 box) = 1000
+    let b = a
+    let short: U64 box = b
+    out.push(name, "calls " + ", ".join([
+      UT40P.both(a); UT40P.both(b); UT40P.short(b); short.u64()
+      UT40P.both(UT40P.result()); UT40P.default()
+      UT40P.generic(a).u64()].values()))
+
+    let obj: (UT40C ref | UT40C box) = UT40C(5)
+    let fields = UT40Fields
+    out.push(name, "fields " + fields.sum().string())
+    fields.set(a, obj)
+    out.push(name, "fields " + fields.sum().string())
+
+    let box_a: UT40Box[(U64 | U64 box)] = UT40Box(a)
+    let box_obj: UT40Box[(UT40C ref | UT40C box)] = UT40Box(obj)
+    let box_field = UT40Box(fields.num)
+    out.push(name, "boxes " + ", ".join([
+      box_a.a.u64(); box_obj.a.get(); box_field.a.u64()
+      UT40P.both(box_a.a)].values()))
+    box_a.a = 77
+    out.push(name, "boxes " + UT40P.short(box_a.a).string())
+
+    var sum: U64 = 0
+    for x in [a; b; box_a.a].values() do sum = sum + x.u64() end
+    for x in [obj; obj].values() do sum = sum + x.get() end
+    out.push(name, "arrays " + sum.string())
+
+    let tuple = (a, obj)
+    (let first, let second) = tuple
+    out.push(name, "tuples " + ", ".join([
+      tuple._1.u64(); tuple._2.get(); first.u64(); second.get()].values()))
+
+    let captures = {(): U64 => a.u64() + obj.get()}
+    let takes = {(x: (U64 | U64 box)): U64 => x.u64() * 2}
+    out.push(name, "lambdas " + captures().string() + ", " + takes(4).string())
+
+    let any: Any box = a
+    let from_any: U64 = match any | let n: U64 box => n.u64() else 0 end
+    let maybe: (UT40Num | None) = b
+    let from_maybe: U64 = match maybe | let n: UT40Num => n.u64() else 0 end
+    let five = UT40C(5)
+    let from_eq: U64 = match UT40C(5) | five => 1 else 0 end
+    out.push(name, "match " + ", ".join([
+      from_any; from_maybe; from_eq].values()))
+
+    let pair: ((UT40Num, U8) | None) = (a, 7)
+    let parts: U64 = match pair
+    | (let n: UT40Num, let u: U8) => n.u64() - u.u64()
+    else
+      0
+    end
+    let same: UT40Pattern = UT40Pattern
+    let equal: (UT40Num, U8) = (9, 9)
+    let from_pattern: U64 = match equal | same => 1 else 0 end
+    let not_equal: (UT40Num, U8) = (a, 9)
+    let from_other: U64 = match not_equal | same => 1 else 0 end
+    out.push(name, "match-tuple " + ", ".join([
+      parts; from_pattern; from_other].values()))
+
+    let tuple_box: UT40Box[(UT40Num, U8)] = UT40Box[(UT40Num, U8)]((a, 1))
+    let first_read = tuple_box.a._1.u64()
+    tuple_box.a = (2, 3)
+    out.push(name, "tuple-box " + ", ".join([
+      first_read; tuple_box.a._1.u64(); tuple_box.a._2.u64()].values()))
+
+    let through: UT40I = UT40Impl
+    (let r1, let r2) = through.pair((a, 6))
+    out.push(name, "interface " + ", ".join([
+      through.num(a).u64(); r1.u64(); r2.u64()].values()))
+
+    let chained = a.>u64()
+    let chained_obj: UT40Box[UT40Obj] = UT40Box(obj.>get())
+    out.push(name, "chain " + chained.string() + ", " +
+      chained_obj.a.get().string())
+
+    let yes: (Bool | Bool box) = true
+    var i: U64 = 0
+    while (if i < 5 then yes else obj == UT40C(6) end) do i = i + 1 end
+    out.push(name, "conditions " + i.string())

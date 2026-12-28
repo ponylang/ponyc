@@ -1370,10 +1370,10 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
       }
 
       ast_t* prev_type = type;
-      type = type_union(opt, prev_type, c_type);
+      type = type_union_unstated(opt, prev_type, c_type);
 
-      // type_union may return prev_type, c_type, or a freshly-built tree.
-      // Free any input it did not return as-is: ast_free_unattached is a
+      // type_union_unstated may return prev_type, c_type, or a freshly-built
+      // tree. Free any input it did not return as-is: ast_free_unattached is a
       // no-op on aliases (still parented) and on NULL, so no ownership
       // tracking is needed.
       if(type != prev_type)
@@ -1400,7 +1400,11 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
 
   if(!told_type)
   {
-    ast_t* aliasable_type = type;
+    ast_t* aliasable_type = fold_as_held(type, opt);
+
+    if(aliasable_type != type)
+      ast_free_unattached(type);
+
     type = alias(aliasable_type, opt);
 
     if(type == NULL)

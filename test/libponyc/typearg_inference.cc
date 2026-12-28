@@ -3309,6 +3309,425 @@ TEST_F(TypeArgInferenceTest, SameNameCaller_Equiv)
 }
 
 
+// --- The type argument is the type that is stated for a value ---
+
+// A type argument is the type that is stated for the value, with each member of
+// a union. For a value, `(C ref | C box)` and `C box` are the same, but
+// `Box[(C ref | C box)]` and `Box[C box]` aren't.
+class StatedUnionTest : public TypeArgInferenceTest
+{
+protected:
+  // Checks that a method with the parameters `params`, the result type
+  // `result` and the body `body` compiles or gives `error`.
+  void check_method(const char* params, const char* result, const char* body,
+    const char* error)
+  {
+    std::string src = std::string(
+      "use @g[None](p: Pointer[None])\n"
+      "class C\n"
+      "  new create() => None\n"
+      "  fun get() => None\n"
+      "type R is (C ref | C box)\n"
+      "type B is (Bool | Bool box)\n"
+      "type V is (C iso^ | C val)\n"
+      "class Box[A]\n"
+      "  new create(a: A) => None\n"
+      "class Two[A]\n"
+      "  new create(a: A, b: A) => None\n"
+      "class Eq\n"
+      "  fun eq(that: Eq box): B => true\n"
+      "type Mixed is (R | D)\n"
+      "class D\n"
+      "  var x: (C ref | C box) = C\n"
+      "  var t: (C ref | C tag) = C\n"
+      "  var e: (Eq ref | C tag) = C\n"
+      "  fun get() => None\n"
+      "type T is ((C ref | C box), U8)\n"
+      "type Pair[A] is (A, U8)\n"
+      "type Alias[A] is A\n"
+      "type TR is (C ref, U8)\n"
+      "type TB is (C box, U8)\n"
+      "primitive P\n"
+      "  fun make(): (C ref | C box) => C\n"
+      "  fun tuple(): T => (C, 1)\n"
+      "  fun ephemeral(): (C iso^ | C val) => recover val C end\n"
+      "  fun value(x: C val) => None\n"
+      "  fun two[A: Any #any](a: A, b: A) => None\n"
+      "  fun elem[A: Any #any](x: Box[A] box) => None\n"
+      "  fun f(") + params + "): " + result + " =>\n"
+      "    " + body + "\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, error));
+  }
+};
+
+TEST_F(StatedUnionTest, TypeArgumentHasEachMember)
+{
+  const char* const whole = "Box[(C ref | C box)]";
+  const char* const shorter = "Box[C box]";
+  const char* const wrong = "function body isn't the result type";
+
+  const struct { const char* params; const char* body; } rows[] =
+  {
+    {"c: (C ref | C box)", "Box(c)"},
+    {"c: (C box | C ref)", "Box(c)"},
+    {"c: R", "Box(c)"},
+    {"c: (C ref | C box)", "Box(consume c)"},
+    {"c: (C ref | C box)", "Box((None; c))"},
+    {"c: (C ref | C box)", "let d = c; Box(d)"},
+    {"c: C ref", "let d: (C ref | C box) = c; Box(d)"},
+    {"t: ((C ref | C box), U8)", "Box(t._1)"},
+    {"t: ((C ref | C box), U8)", "(let c, let n) = t; Box(c)"},
+    {"t: (R, U8)", "(let c, let n) = t; Box(c)"},
+    {"t: T", "Box(t._1)"},
+    {"t: T", "let c = t._1; Box(c)"},
+    {"t: T", "(let c, let n) = t; Box(c)"},
+    {"t: (T, U8)", "Box(t._1._1)"},
+    {"t: Pair[(C ref | C box)]", "Box(t._1)"},
+    {"t: Pair[T]", "Box(t._1._1)"},
+    {"c: C", "Box(P.tuple()._1)"},
+
+    // A chain gives its receiver.
+    {"c: (C ref | C box)", "Box(c.>get())"},
+    {"c: R", "Box(c.>get())"},
+    {"c: R", "Box(c.>get().>get())"},
+    {"c: Alias[R]", "Box(c.>get())"},
+    {"c: (R | D)", "let d = c.>get(); match d | let r: R => Box(r) "
+      "else Box[(C ref | C box)](C) end"},
+    {"c: (C ref | C box)", "Box((c).>get())"},
+    {"c: (C ref | C box)", "let d = c.>get(); Box(d)"},
+    {"c: C", "Box(P.make())"},
+
+    // Each branch states the same type.
+    {"c: (C ref | C box), b: Bool", "Box(if b then c else c end)"},
+    {"c: (C ref | C box), d: R, b: Bool", "Box(if b then c else d end)"},
+    {"c: (C ref | C box), d: R, b: Bool",
+      "Box(if b then c elseif b then d else c end)"},
+    {"c: (C ref | C box), d: (C box | C ref), b: Bool",
+      "Box(if b then c else d end)"},
+    {"c: (C ref | C box), d: R, b: Bool",
+      "Box(if b then consume c else d end)"},
+    {"c: (C ref | C box), b: Bool",
+      "Box(while b do if b then break c end; c else c end)"},
+    {"t: (((C ref | C box), U8) | ((C box | C ref), U16))",
+      "(let c, let n) = t; Box(c)"}
+  };
+
+  for(const auto& row : rows)
+  {
+    DO(check_method(row.params, whole, row.body, NULL));
+    DO(check_method(row.params, shorter, row.body, wrong));
+  }
+
+  // The type stays as it's stated in the capture of an object literal or a
+  // lambda, and `as` and a match capture state one.
+  const char* const optional = "c: (C ref | C box | None)";
+  DO(check_method("c: (C ref | C box)", whole,
+    "let o = object fun ref m(): Box[(C ref | C box)] => Box(c) end; o.m()",
+    NULL));
+  DO(check_method("c: C", whole,
+    "let l = {(d: (C ref | C box)): Box[(C ref | C box)] => Box(d)}; l(c)",
+    NULL));
+  DO(check_method(optional, "Box[(C ref | C box)] ?",
+    "Box(c as (C ref | C box))", NULL));
+  DO(check_method(optional, whole,
+    "match c | let m: R => Box(m) else Box[(C ref | C box)](C) end", NULL));
+
+  // A union of tuples, in a tuple, that aliases name.
+  DO(check_method("t: (((TR | TB), U8), U8)",
+    "Box[((((C ref, U8) | (C box, U8)), U8), U8)]", "Box(t)", NULL));
+  DO(check_method("t: (((TR | TB), U8), U8)", "Box[((TB, U8), U8)]", "Box(t)",
+    wrong));
+
+  // The whole tuple has a stated type too.
+  DO(check_method("t: T", "Box[((C ref | C box), U8)]", "Box(t)", NULL));
+  DO(check_method("t: ((C ref | C box), U8)", "Box[(C box, U8)]", "Box(t)",
+    wrong));
+
+  // A type argument that is written out stays.
+  DO(check_method("c: (C ref | C box)", shorter, "Box[C box](c)", NULL));
+}
+
+TEST_F(StatedUnionTest, TypeArgumentFromTwoArguments)
+{
+  DO(check_method("c: (C ref | C box), d: C ref", "Two[(C ref | C box)]",
+    "Two(c, d)", NULL));
+  DO(check_method("c: (C ref | C box), d: R", "Two[(C ref | C box)]",
+    "Two(c, d)", NULL));
+  DO(check_method("c: (C ref | C box)", "Two[(C ref | C box)]",
+    "Two(c, c.>get())", NULL));
+  DO(check_method("c: (C ref | C box), d: C box", "Two[C box]",
+    "Two[C box](c, d)", NULL));
+
+  for(const char* body : {"Two(c, d)", "Two(d, c)"})
+    DO(check_method("c: (C ref | C box), d: C box", "Two[C box]", body,
+      "the arguments give conflicting types for type parameter 'A'"));
+
+  DO(check_method("c: ((C iso | C tag), U8), d: (C tag, U8)", "None",
+    "P.two(c, d)", NULL));
+
+  // The alias of a `C iso` is a `C tag`, and that of a `C trn` is a `C box`.
+  DO(check_method("c: (C iso | C tag), d: C tag", "None", "P.two(c, d)", NULL));
+  DO(check_method("c: (C trn | C box), d: C box", "None", "P.two(c, d)", NULL));
+}
+
+TEST_F(StatedUnionTest, ArrayLiteralElements)
+{
+  const char* const wrong = "function body isn't the result type";
+
+  for(const char* body : {"let a = [c]; a", "let a = [c; c]; a",
+    "let a = [c; d]; a", "let a = [d; c]; a"})
+  {
+    const char* params = "c: (C ref | C box), d: R";
+    DO(check_method(params, "Array[(C ref | C box)]", body, NULL));
+    DO(check_method(params, "Array[C box]", body, wrong));
+  }
+
+  DO(check_method("c: (C ref | C box)", "Array[C box]", "[c]", NULL));
+  DO(check_method("c: (C ref | C box), d: C ref", "Array[C box]",
+    "let a = [c; d]; a", NULL));
+}
+
+// Nobody states the union of the types of two branches, so it has no member
+// that a value doesn't need. The types can be written in any order.
+TEST_F(StatedUnionTest, BranchesWithDifferentTypes)
+{
+  const struct { const char* params; const char* x; const char* y;
+    const char* result; } rows[] =
+  {
+    {"x: C ref, y: C box", "x", "y", "Box[C box]"},
+    {"x: (C ref | C box), y: C ref", "x", "if b then x else y end",
+      "Box[C box]"},
+    {"x: (C ref | C box), y: C ref", "x", "y", "Box[C box]"},
+    {"x: (C ref | C box), y: C box", "x", "y", "Box[C box]"},
+    {"x: (C ref | C box), y: (C val | C box)", "x", "y", "Box[C box]"},
+    {"x: (C ref | C box)", "x", "None", "Box[(C box | None)]"},
+    {"x: (C ref | C box | None)", "x", "None", "Box[(C box | None)]"},
+    {"x: (C ref | C box), y: (C ref | C box | None)", "x", "y",
+      "Box[(C box | None)]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string params = std::string("b: Bool, ") + row.params;
+
+    for(bool swap : {false, true})
+    {
+      std::string x = swap ? row.y : row.x;
+      std::string y = swap ? row.x : row.y;
+      std::string bodies[] =
+      {
+        "Box(if b then " + x + " else " + y + " end)",
+        "Box(match b | true => " + x + " else " + y + " end)",
+        "Box(try if b then error end; " + x + " else " + y + " end)",
+        "Box(while b do if b then break " + x + " end; " + y + " else " + x +
+          " end)",
+        "(let p, let q) = if b then (" + x + ", U8(1)) else (" + y +
+          ", U16(2)) end; Box(p)"
+      };
+
+      for(const std::string& body : bodies)
+        DO(check_method(params.c_str(), row.result, body.c_str(), NULL));
+    }
+  }
+}
+
+// The same element from each tuple of a union, which can't be read as `_1`.
+TEST_F(StatedUnionTest, DestructuredUnionOfTuples)
+{
+  DO(check_method("t: ((C ref, U8) | (C box, U16))", "Box[C box]",
+    "(let c, let n) = t; Box(c)", NULL));
+}
+
+// A field can be captured by an object literal, and that reads it too.
+TEST_F(StatedUnionTest, Field)
+{
+  const struct { const char* type; const char* result; const char* body;
+    const char* error; } rows[] =
+  {
+    {"(C ref | C box)", "Box[(C ref | C box)]", "Box(x)", NULL},
+    {"R", "Box[(C ref | C box)]", "Box(x)", NULL},
+    {"(C ref | C box)", "Box[C box]", "Box(x)",
+      "function body isn't the result type"},
+    {"(C ref | C box)", "Box[(C ref | C box)]",
+      "let o = object let y: (C ref | C box) = x "
+      "fun ref m(): Box[(C ref | C box)] => Box(y) end; o.m()", NULL},
+    {"(C ref | C box)", "Box[(C ref | C box)]",
+      "let l = {ref()(x): Box[(C ref | C box)] => Box(x)}; l()", NULL},
+    {"(C iso^ | C val)", "Box[C val]", "Box(x)", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "type R is (C ref | C box)\n"
+      "class Box[A]\n"
+      "  new create(a: A) => None\n"
+      "class K\n"
+      "  let x: ") + row.type + "\n"
+      "  new create(x': " + row.type + ") => x = x'\n"
+      "  fun ref f(): " + row.result + " => " + row.body + "\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// An alias in the receiver's type can stand for a union with members that a
+// value doesn't need, also inside another alias or an intersection.
+TEST_F(StatedUnionTest, ReceiverWithAnAliasInItsType)
+{
+  for(const char* type : {"GR", "(GR & H box)", "Both", "(GR | D)", "Mixed"})
+  {
+    for(const char* call : {"c.get()", "c.>get()", "c.>get().>get()",
+      "W(c).f()", "W[A](c).f()"})
+    {
+      std::string body = call;
+      size_t at = body.find("[A]");
+
+      if(at != std::string::npos)
+        body.replace(at, 3, std::string("[") + type + "]");
+
+      std::string src = std::string("trait G\n"
+        "  fun get(): U8 => 1\n"
+        "trait H\n"
+        "  fun hh(): U8 => 2\n"
+        "class C is (G & H)\n"
+        "  new create() => None\n"
+        "class D is G\n"
+        "  new create() => None\n"
+        "type GR is (G ref | G box)\n"
+        "type Both is (GR & H box)\n"
+        "type Mixed is (GR | D)\n"
+        "class W[A: G #read]\n"
+        "  let a: A\n"
+        "  new create(a': A) => a = a'\n"
+        "  fun f(): U8 => a.get()\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let c: ") + type + " = C\n"
+        "    " + body + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE_IR(src.c_str());
+    }
+  }
+}
+
+// A `tag` doesn't allow a read of any member of the type of a field.
+TEST_F(StatedUnionTest, FieldThroughATag)
+{
+  for(const char* type : {"U64", "(U64 | U64 box)", "(U64 | None)",
+    "(U64, U8)", "((U64 | None), U8)"})
+  {
+    for(const char* method : {
+      "  fun f(d: K tag) => d.x\n",
+      "  fun f(d: K tag) => d.x is d.x\n",
+      "  fun tag f() => let l = {()(x) => None}\n"})
+    {
+      std::string src = std::string("class K\n"
+        "  let x: ") + type + "\n"
+        "  new create(x': " + type + ") => x = x'\n" + method;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_error(src.c_str(), "expr"));
+      errormsg_t* e = errors_get_first(opt.check.errors);
+      ASSERT_NE((void*)NULL, e);
+      ASSERT_STREQ("can't read a field through K tag", e->msg);
+    }
+
+    // A type parameter that can be a tag doesn't allow it either.
+    for(const char* cap : {"#any", "#read"})
+    {
+      std::string src = std::string("class K\n"
+        "  let x: ") + type + "\n"
+        "  new create(x': " + type + ") => x = x'\n"
+        "primitive P\n"
+        "  fun f[A: K " + cap + "](a: A) => a.x\n";
+      SCOPED_TRACE(src);
+      DO(check_default_row(src, (strcmp(cap, "#read") == 0) ? NULL :
+        "can't read a field through A #any"));
+    }
+  }
+}
+
+// A field, a parameter, a local, a capture or an array element can't hold an
+// ephemeral value, so an ephemeral member that another one makes redundant
+// isn't in its type.
+TEST_F(StatedUnionTest, EphemeralMember)
+{
+  const struct { const char* params; const char* result; const char* body; }
+    rows[] =
+  {
+    {"c: (C iso^ | C val)", "Box[C val]", "Box(c)"},
+    {"c: (C iso^ | C ref | C box)", "Box[(C ref | C box)]", "Box(c)"},
+    {"c: C", "Box[C val]", "Box(P.ephemeral())"},
+    {"c: C", "None", "let d = P.ephemeral(); P.value(d)"},
+    {"c: (C iso | C val)", "None", "let d = consume c; P.value(d)"},
+    {"c: (C iso | C val)", "None",
+      "(let d, let n) = (consume c, U8(1)); P.value(d)"},
+    {"c: (C iso | C val)", "None", "P.value((consume c).>get())"},
+    {"c: (C iso | C val)", "None",
+      "let l = {ref()(d = consume c) => P.value(d)}; l()"},
+    {"c: (C iso | C val)", "None",
+      "let a = [consume c]; for d in a.values() do P.value(d) end"},
+    {"c: C", "None",
+      "let d = recover let e: (C ref | C box) = C; e end; P.value(d); "
+      "P.value(d)"},
+    {"c: C", "None",
+      "P.elem(recover let e: (Box[U8] ref | Box[U8] box) = Box[U8](1); e end)"}
+  };
+
+  for(const auto& row : rows)
+    DO(check_method(row.params, row.result, row.body, NULL));
+}
+
+// A union never gives the type argument of a generic type in it.
+TEST_F(StatedUnionTest, GenericTypeInAUnion)
+{
+  DO(check_method("x: (Box[U8] ref | Box[U8] box)", "None", "P.elem[U8](x)",
+    NULL));
+  DO(check_method("x: (Box[U8] ref | Box[U8] box)", "None", "P.elem(x)",
+    "could not infer the type arguments of 'elem' from this call's arguments"));
+}
+
+// A value of `(Bool | Bool box)` can be used wherever a value of `Bool box`
+// can. The same goes for the other unions here.
+TEST_F(StatedUnionTest, UsesOfTheValue)
+{
+  const struct { const char* params; const char* result; const char* body; }
+    rows[] =
+  {
+    {"x: (Bool | Bool box)", "U8", "if x then 1 else 2 end"},
+    {"x: B", "U8", "if x then 1 else 2 end"},
+    {"x: B", "None", "while x do None end"},
+    {"x: B", "None", "repeat None until x end"},
+    {"x: B, n: U8", "U8", "match n | 1 if x => 1 else 2 end"},
+    {"x: Eq, y: Eq", "U8", "if x == y then 1 else 2 end"},
+    {"x: (R | D)", "None", "x.>get()"},
+    {"x: Mixed", "None", "x.>get()"},
+    {"x: Mixed", "None", "x.>get().>get()"},
+    {"x: (Mixed, U8)", "None", "x._1.>get()"},
+    {"x: Mixed", "None", "x.get()"},
+    {"x: Eq", "U8", "match x | Eq => 1 else 2 end"},
+    {"x: (USize | USize box)", "None", "@g(x)"},
+    {"b: Bool", "(C iso^ | C val)", "C"},
+    {"b: Bool", "V", "C"},
+    {"b: Bool", "(C iso^ | C val)", "if b then C else C end"},
+    // The type of the field is safe to write here, and in the next one the type
+    // of the value is.
+    {"d: D iso", "None", "d.t = C; None"},
+    {"d: D iso, x: (C ref | C tag)", "None", "d.e = x; None"},
+    {"d: D trn, x: (C ref | C tag)", "None", "d.t = x; None"},
+    {"d: D iso, x: (C ref | C tag)", "None", "(d.t, let n) = (x, U8(1)); None"}
+  };
+
+  for(const auto& row : rows)
+    DO(check_method(row.params, row.result, row.body, NULL));
+}
+
+
 // --- Pre-order hook: antecedent-dependent arguments ---
 
 TEST_F(TypeArgInferenceTest, PreOrder_LambdaGetsReifiedType)

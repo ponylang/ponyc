@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix a crash when you read a field through a `tag` ([PR #9361](https://github.com/ponylang/ponyc/pull/9361))
 - Fix valid programs rejected because of a capability on a type parameter that stands for a tuple ([PR #9242](https://github.com/ponylang/ponyc/pull/9242))
 - Fix a compiler crash for an array literal in a tuple whose type is an alias ([PR #9205](https://github.com/ponylang/ponyc/pull/9205))
 - Fix numeric-literal type inference in `iftype` branches ([PR #9084](https://github.com/ponylang/ponyc/pull/9084))

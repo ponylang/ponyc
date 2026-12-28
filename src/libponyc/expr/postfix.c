@@ -1024,6 +1024,33 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   if(ast_id(type) == TK_TUPLETYPE)
     return tuple_access(opt, ast);
 
+  // The method or field is looked up in the type of a value. That can turn a
+  // union of equivalent tuples into one tuple.
+  ast_t* folded = fold_as_value(type, opt);
+
+  if(folded == type)
+    return member_access(opt, ast);
+
+  if(ast_id(folded) == TK_TUPLETYPE)
+  {
+    ast_settype(left, folded);
+    return tuple_access(opt, ast);
+  }
+
+  if(ast_id(ast) != TK_CHAIN)
+  {
+    ast_settype(left, folded);
+    return member_access(opt, ast);
+  }
+
+  // The receiver of a chain is also its result, so it keeps the members of the
+  // type that is stated for it.
+  ast_free_unattached(folded);
+  ast_t* held = fold_as_held(type, opt);
+
+  if(held != type)
+    ast_settype(left, held);
+
   return member_access(opt, ast);
 }
 

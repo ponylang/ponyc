@@ -119,3 +119,17 @@ value-of-generic-alias-of-redundant-union: either 2
 value-of-generic-alias-of-redundant-union: pair 3
 value-of-generic-alias-of-redundant-union: add 5
 value-through-interface-constraint-as-interface: 2
+stated-union-as-an-implied-type-argument: calls 1001, 1001, 1002, 1000, 101, 55, 1000
+stated-union-as-an-implied-type-argument: fields 34
+stated-union-as-an-implied-type-argument: fields 1024
+stated-union-as-an-implied-type-argument: boxes 1000, 5, 1000, 1001
+stated-union-as-an-implied-type-argument: boxes 79
+stated-union-as-an-implied-type-argument: arrays 2087
+stated-union-as-an-implied-type-argument: tuples 1000, 5, 1000, 5
+stated-union-as-an-implied-type-argument: lambdas 1005, 8
+stated-union-as-an-implied-type-argument: match 1000, 1000, 1
+stated-union-as-an-implied-type-argument: match-tuple 993, 1, 0
+stated-union-as-an-implied-type-argument: tuple-box 1000, 2, 3
+stated-union-as-an-implied-type-argument: interface 1003, 1004, 6
+stated-union-as-an-implied-type-argument: chain 1000, 5
+stated-union-as-an-implied-type-argument: conditions 5

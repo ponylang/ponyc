@@ -1532,15 +1532,25 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
 // What `this` stands for in a method that a call at `from` runs on `type`, a
 // receiver or a member of one. `this_cap` is what lookup_this_cap gives for the
 // whole receiver. The caller frees the result.
-static ast_t* lookup_this_type(ast_t* type, token_id this_cap, ast_t* from)
+static ast_t* lookup_this_type(ast_t* type, token_id this_cap, ast_t* from,
+  pass_opt_t* opt)
 {
   if(this_cap == TK_NONE)
     return ast_dup(type);
 
+  // `this` is a value. The receiver of a `.>` can have more members than a
+  // value needs (entity_access).
+  ast_t* value = fold_as_value(type, opt);
+
   // This records the change, so a type argument that later replaces a type
   // parameter in `type` gets the capability too.
-  return convert_cap_and_ephemeral(type, this_cap, TK_NONE,
+  ast_t* result = convert_cap_and_ephemeral(value, this_cap, TK_NONE,
     CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : type);
+
+  if((value != type) && (value != result))
+    ast_free_unattached(value);
+
+  return result;
 }
 
 // lookup_this_type for a `fun box`. lookup_nominal makes the same change to
@@ -1549,7 +1559,7 @@ static ast_t* lookup_this_type(ast_t* type, token_id this_cap, ast_t* from)
 static ast_t* lookup_box_this_type(ast_t* type, token_id this_cap, ast_t* from,
   pass_opt_t* opt)
 {
-  ast_t* this_type = lookup_this_type(type, this_cap, from);
+  ast_t* this_type = lookup_this_type(type, this_cap, from, opt);
   ast_t* downcast = downcast_iso_trn_receiver_to_ref(this_type, from, opt);
 
   if(downcast != this_type)
@@ -1568,7 +1578,7 @@ static deferred_reification_t* lookup_with_this(pass_opt_t* opt, ast_t* from,
     return lookup_nominal(opt, from, orig, type, name, errors, allow_private,
       check_defaults);
 
-  ast_t* this_type = lookup_this_type(orig, this_cap, from);
+  ast_t* this_type = lookup_this_type(orig, this_cap, from, opt);
   deferred_reification_t* result = lookup_nominal(opt, from, this_type, type,
     name, errors, allow_private, check_defaults);
   ast_free_unattached(this_type);
@@ -1795,7 +1805,7 @@ static void set_thistype(deferred_reification_t* method, ast_t* orig,
   bool is_box = (ast_id(method->ast) == TK_FUN) &&
     (ast_id(ast_child(method->ast)) == TK_BOX);
   ast_t* thistype = is_box ? lookup_box_this_type(orig, this_cap, from, opt) :
-    lookup_this_type(orig, this_cap, from);
+    lookup_this_type(orig, this_cap, from, opt);
 
   ast_free(method->thistype);
   method->thistype = thistype;
