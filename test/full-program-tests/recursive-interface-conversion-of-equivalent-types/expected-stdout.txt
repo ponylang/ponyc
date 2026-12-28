@@ -1,3 +1,0 @@
-other one1
-hello two
-box: the text
