@@ -781,6 +781,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a type parameter being accepted outside its constraint ([PR #9295](https://github.com/ponylang/ponyc/pull/9295))
 - Fix lambdas being rejected for type parameters with a capability set ([PR #9297](https://github.com/ponylang/ponyc/pull/9297))
 - Fix `iso` and `trn` lambdas not getting their types from a union ([PR #9302](https://github.com/ponylang/ponyc/pull/9302))
+- Fix inferred struct type arguments being rejected ([PR #9291](https://github.com/ponylang/ponyc/pull/9291))
 
 ### Added
 
