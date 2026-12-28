@@ -1,4 +1,4 @@
-// As partial-application-of-type-with-ephemeral-form, for a bare function.
+// As PL16 in fpt-partial-and-lambdas, for a bare function.
 class Cell[A: Any #any*]
 primitive D[A: Any #any]
   fun @f(x: U8): U8 => x

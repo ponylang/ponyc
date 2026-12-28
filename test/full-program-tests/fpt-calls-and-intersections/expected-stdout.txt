@@ -1,0 +1,99 @@
+call-interface-iso-fun-class-tag-fun: 7
+call-interface-iso-fun-class-tag-fun: 8
+call-intersection-generic-aliased-type-argument: both
+call-intersection-generic-capability-of-type-argument: 3
+call-intersection-generic-capability-of-type-argument: 7
+call-intersection-generic-capability-of-type-argument: 7
+call-intersection-generic-capability-of-type-argument: 7
+call-intersection-generic-constraint-with-this: both
+call-intersection-generic-iso-in-receiver: dog
+call-intersection-generic-iso-in-receiver: both
+call-intersection-generic-iso-in-receiver: dog
+call-intersection-generic-iso-in-receiver: both
+call-intersection-generic-iso-in-type-argument: both
+call-intersection-generic-iso-in-type-argument: both
+call-intersection-generic-iso-in-type-argument: both
+call-intersection-generic-iso-in-type-argument: both
+call-intersection-generic-iso-in-type-argument: both
+call-intersection-generic-iso-in-type-argument: both
+call-intersection-generic-iso-in-type-argument: both
+call-intersection-generic-recursive-type-argument: both
+call-intersection-generic-recursive-type-argument: both
+call-intersection-generic-recursive-type-argument: both
+call-intersection-generic-recursive-type-argument: both
+call-intersection-generic-that-constraint-checks-miss: constraint: ran
+call-intersection-generic-that-constraint-checks-miss: argument: ran
+call-intersection-generic-that-constraint-checks-miss: capability: ran
+call-intersection-generic-that-constraint-checks-miss: this: ran
+call-intersection-generic-that-constraint-checks-miss: recursive: ran
+call-intersection-narrower-type-argument: 42
+call-intersection-narrower-type-argument: 43
+call-intersection-that-subtype-checks-miss: tuples 7
+call-intersection-that-subtype-checks-miss: arguments 7 123
+call-intersection-that-subtype-checks-miss: recursive 7
+call-intersection-with-equal-union-type-argument: none
+call-intersection-with-equal-union-type-argument: none
+call-intersection-with-equal-union-type-argument: none
+call-on-union-of-equivalent-types: 23 23 32
+call-on-union-of-equivalent-types: 1 12 1
+call-on-union-of-equivalent-types: 2 34
+call-on-union-of-equivalent-types: 45
+call-on-union-of-equivalent-types: keep 8
+call-on-union-of-equivalent-types: 2
+call-on-union-of-equivalent-types: 56 1 45
+call-on-union-of-equivalent-types: 0 9
+call-on-union-of-equivalent-types: 1 19
+call-on-union-of-equivalent-types: 2 29
+call-on-union-of-equivalent-types: 78
+call-on-union-of-equivalent-types: 78
+call-on-union-of-equivalent-types: 78
+call-on-union-of-equivalent-types: 7 67
+call-union-with-intersection-in-generic: 5
+call-union-with-intersection-in-generic: 7
+call-union-with-intersection-in-generic: 5
+call-union-with-intersection-in-generic: 9
+call-union-with-intersection-in-generic: item
+call-union-with-intersection-in-generic: item
+call-with-result-that-another-member-covers: array of 2
+call-with-result-that-another-member-covers: none
+call-with-result-that-another-member-covers: array of 3
+chain-member-methods-codegen: 100
+chain-weakened-type-param-codegen: 56
+codegen-call-through-generic-code-with-ephemeral-in-nested-aliases: V
+codegen-call-through-generic-code-with-ephemeral-in-nested-aliases: R
+codegen-call-through-generic-code-with-ephemeral-in-recursive-alias: V
+codegen-call-through-generic-code-with-ephemeral-in-recursive-alias: R
+codegen-call-through-generic-code-with-many-iso-types: V
+codegen-call-through-generic-code-with-many-iso-types: R
+codegen-call-through-generic-code-with-one-of-two-ephemerals: V
+codegen-call-through-generic-code-with-one-of-two-ephemerals: R
+forwarding-method-shared-by-two-signatures: 1
+forwarding-union-of-tuples-to-a-tuple-parameter: 1
+generic-apply-on-type-parameter: same 2
+generic-apply-on-type-parameter: same text
+generic-apply-on-type-parameter: field 2
+generic-apply-on-type-parameter: number 3
+generic-apply-on-type-parameter: string text
+generic-apply-on-type-parameter: named 4
+generic-apply-on-type-parameter: default argument 9
+generic-apply-on-type-parameter: argument 7
+generic-apply-on-type-parameter: of method 6
+generic-apply-on-type-parameter: in lambda 7
+generic-apply-on-type-parameter: in default 8
+generic-call-result-narrowed-by-type-argument: 7
+generic-call-result-narrowed-by-type-argument: u64 7
+generic-method-returning-a-union-of-type-parameters: just 1
+generic-method-returning-a-union-of-type-parameters: provides 2
+generic-method-returning-a-union-of-type-parameters: converts 3
+generic-union-argument-repeats-written-alias: 3
+interface-specializations-from-intersection-members: both 4 8 none
+interface-specializations-from-intersection-members: both 4 8 none
+interface-specializations-from-intersection-members: both 4 8 none
+interface-specializations-from-intersection-members: both 4 8 none
+isect-sub-interface-non-nominal-members: 1
+missing-parameter-of-intersection-in-union: 1
+missing-parameter-of-intersection-in-union: c
+number-union-parameters-of-two-traits: 5
+number-union-parameters-of-two-traits: true
+number-union-parameters-of-two-traits: 1.5
+number-union-parameters-of-two-traits: 7

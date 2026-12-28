@@ -1,5 +1,0 @@
-constraint: ran
-argument: ran
-capability: ran
-this: ran
-recursive: ran

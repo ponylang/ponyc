@@ -1,3 +1,0 @@
-tuples 7
-arguments 7 123
-recursive 7
