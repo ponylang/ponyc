@@ -209,6 +209,12 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
  * An interface can have a type parameter that its subtyping doesn't depend on.
  * Two of its types also merge if they have the same type parameter as that type
  * argument, with different capabilities.
+ *
+ * Equivalent tuples in a union count as the one tuple that they join to (see
+ * type_join_equivalent_tuples). A type can have them joined in one place and
+ * written with aliases in another. A join of tuples in a check like this one
+ * uses this function too, and gets false for two types that only merge if their
+ * own tuples are joined. That join starts again when it has joined something.
  */
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 
@@ -221,9 +227,8 @@ bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
  * with itself, and the capability of a type parameter counts. So does a `!` or
  * a `^` that changes it.
  *
- * Equivalent tuples in a union count as the one tuple that they join to (see
- * type_join_equivalent_tuples). A type can have them joined in one place and
- * written with aliases in another.
+ * Equivalent tuples in a union count as the one tuple that they join to, as they
+ * do there.
  */
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   pass_opt_t* opt);

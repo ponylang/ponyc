@@ -3921,6 +3921,56 @@ TEST_F(JoinedSignatureTest, ElementsThatAreAliasesForEquivalentTuples)
   }
 }
 
+// `x` and `y` have equal types. Only one of them uses the aliases, and a tuple
+// keeps those as they are written.
+TEST_F(JoinedSignatureTest, TypeArgumentsWithAliasesForEquivalentTuples)
+{
+  const std::string decls = std::string(prelude) +
+    "type W1 is (W, U8)\n"
+    "type H1 is (H, U8)\n"
+    "class Cell[X: Any #any]\n"
+    "  let v: X\n"
+    "  new create(v': X) => v = consume v'\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive Use\n";
+
+  const std::string aliases = "Cell[((W1 | H1), U8)]";
+
+  static const char* const same[] =
+  {
+    "Cell[(((W, U8) | (H, U8)), U8)]",
+    "Cell[(((W | H), U8), U8)]",
+    "Cell[((H1 | W1), U8)]"
+  };
+
+  static const char* const uses[] =
+  {
+    "(c: Bool, x: $X, y: $Y) =>\n    (if c then x else y end).v",
+    "(c: Bool, x: $X, y: $Y) =>\n    (match c | true => x | false => y end).v",
+    "(x: $X, y: $Y) ? =>\n    [x; y](0)?.v",
+    "(c: Bool, x: ($X, U8), y: ($Y, U8)) =>\n"
+      "    (if c then x else y end)._1.v",
+    "(x: ($X | $Y)) =>\n    x.v",
+    "(h: ({($X): None} val | {($Y): None} val)) => None\n"
+      "  fun g() => f({(x) => x.v })"
+  };
+
+  for(const char* use : uses)
+  {
+    std::string src = decls + "  fun f" + use + "\n";
+
+    for(const char* type : same)
+    {
+      DO(check(with(with(src, "$X", aliases), "$Y", type), NULL));
+      DO(check(with(with(src, "$X", type), "$Y", aliases), NULL));
+    }
+
+    DO(check(with(with(src, "$X", aliases), "$Y", "Cell[((W1 | H1), U16)]"),
+      ""));
+  }
+}
+
 // The aliases P, Q, R, M, N, S and T name 2^n types, and A has the members of
 // all the aliases below it. Joining or comparing all of them would take very
 // long.
